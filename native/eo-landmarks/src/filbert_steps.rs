@@ -465,15 +465,15 @@ impl CottageSpec {
 /// footprint (body + eaves + porch + gatehood) verified clear of `EXISTING_BUILDING_BOXES`,
 /// all stair/boardwalk walkways, the Grace Marchant brick path, and each other.
 const COTTAGE_SPECS: &[CottageSpec] = &[
-    // Cottage #224-inspired oxblood/barn-red horizontal clapboard cottage w/ white trim & porch (photo 02 & 05)
+    // Cottage #224-inspired weathered deep oxblood/barn-red horizontal clapboard cottage w/ white trim & scalloped porch (photo 02 & 05)
     CottageSpec {
         pos: [1363.2, -2667.9],
         yaw: 0.14,
         half_w: 2.4,
         half_d: 1.00,
         wall_h: 5.2,
-        siding: 0x7c2c26,
-        trim: 0xedeae2,
+        siding: 0x66231d,
+        trim: 0xe6e1d5,
         shingle_body: false,
         has_porch: true,
         has_gatehood: false,
@@ -485,8 +485,8 @@ const COTTAGE_SPECS: &[CottageSpec] = &[
         half_w: 2.8,
         half_d: 1.55,
         wall_h: 4.8,
-        siding: 0x7a6552,
-        trim: 0xe6e1d5,
+        siding: 0x725e4c,
+        trim: 0xe2ddd0,
         shingle_body: true,
         has_porch: true,
         has_gatehood: true,
@@ -498,21 +498,21 @@ const COTTAGE_SPECS: &[CottageSpec] = &[
         half_w: 2.4,
         half_d: 0.90,
         wall_h: 4.6,
-        siding: 0xcfd4cc,
-        trim: 0xf0eee8,
+        siding: 0xc4cabf,
+        trim: 0xe8e5dc,
         shingle_body: false,
         has_porch: false,
         has_gatehood: true,
     },
-    // Warm ochre-yellow clapboard cottage w/ crisp white window trim overlooking Grace Marchant Garden
+    // Warm weathered mustard-ochre clapboard cottage w/ crisp white window trim overlooking Grace Marchant Garden
     CottageSpec {
         pos: [1326.8, -2654.2],
         yaw: -2.98,
         half_w: 2.6,
         half_d: 1.45,
         wall_h: 4.9,
-        siding: 0xc9a857,
-        trim: 0xf1eee6,
+        siding: 0xb49048,
+        trim: 0xe8e3d6,
         shingle_body: false,
         has_porch: true,
         has_gatehood: false,
@@ -524,8 +524,8 @@ const COTTAGE_SPECS: &[CottageSpec] = &[
         half_w: 2.5,
         half_d: 1.45,
         wall_h: 4.5,
-        siding: 0x6f7a6c,
-        trim: 0xe8e4da,
+        siding: 0x677264,
+        trim: 0xe4dfd3,
         shingle_body: true,
         has_porch: true,
         has_gatehood: true,
@@ -814,7 +814,8 @@ struct Builder {
     terracotta: MeshArrays,       // :stone + lm-terracotta (limestone garden sculpture, urns)
     garden_soil: MeshArrays,      // :planting + garden-soil (rich dark garden soil & mulch terraces)
     utility_poles: MeshArrays,    // :planting (creosote-treated wooden SF utility poles — fibrous wood grain, zero clapboard seams)
-    glass: MeshArrays,            // glass-pane (cottage windows, streetlamp acorn globes, call-box beacon dome)
+    cottage_glass: MeshArrays,    // :glass opaque dark architectural glazing (bypasses BLEND_GLASS_RT_HOOK full-sky washout)
+    glass: MeshArrays,            // glass-pane (translucent streetlamp acorn globes, porch lanterns, call-box dome)
     wires: MeshArrays,            // wire pass (overhead utility lines & fine trellis wires)
     lights: Vec<LandmarkLight>,
     walk_faces: Vec<[[f32; 3]; 3]>,
@@ -836,6 +837,7 @@ impl Builder {
             terracotta: MeshArrays::new("filbert-steps:terracotta:stone"),
             garden_soil: MeshArrays::new("filbert-steps:garden-soil:planting"),
             utility_poles: MeshArrays::new("filbert-steps:utility-poles:planting"),
+            cottage_glass: MeshArrays::new("filbert-steps:cottage-glass:glass"),
             glass: MeshArrays::new("filbert-steps:glass"),
             wires: MeshArrays::wire("filbert-steps:wires", 0.018),
             lights: Vec::new(),
@@ -2516,16 +2518,254 @@ fn emit_redwood_bench(b: &mut Builder, cx: f64, y: f64, cz: f64, yaw: f64) {
     }
 }
 
-/// Historic Telegraph Hill cottage garden porches, shingled entry gatehoods,
-/// painted clapboard & cedar-shingle facades, white porch balusters, and garden
-/// fences bordering the wooden Filbert Steps (matching photos 02, 04, 05, 07).
-fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f64, f64) -> f64) {
-    let roof_shingle = srgb_hex(0x6b5c4d);
-    let door_col = srgb_hex(0x28392e);
-    let glass_col = srgb_hex(0x22303c);
-    let plinth_col = srgb_hex(0x88847c);
+/// Emit a multi-layered architectural Telegraph Hill cottage window onto any oriented elevation:
+/// deep dark charcoal interior recess cavity (preventing siding bleed behind transparent `glass-pane`),
+/// optional partial interior roller-blind/shade at varied draw heights, dark charcoal inner sash +
+/// multi-pane muntins (matching #224 Wikimedia photos), reflective `glass-pane` glazing, crisp
+/// cream-white outer casings, projecting molded head cornice drip hood, and sloped projecting sill
+/// with under-sill apron board.
+#[allow(clippy::too_many_arguments)]
+fn emit_cottage_window(
+    b: &mut Builder,
+    center: V3,
+    u_dir: [f64; 2],
+    out_n: [f64; 2],
+    half_w: f64,
+    half_h: f64,
+    mull_cols: usize,
+    mull_rows: usize,
+    blind_frac: f64,
+    trim_c: Rgb,
+    sash_c: Rgb,
+    glass_c: Rgb,
+) {
+    let pt = |u: f64, dy: f64, w: f64| -> V3 {
+        [
+            center[0] + u_dir[0] * u + out_n[0] * w,
+            center[1] + dy,
+            center[2] + u_dir[1] * u + out_n[1] * w,
+        ]
+    };
+    let n3 = [out_n[0], 0.0, out_n[1]];
+    let yaw = u_dir[1].atan2(u_dir[0]);
+    let blind_c = srgb_hex(0x22252a);
+    let muntin_c = shade(trim_c, 0.94);
 
-    for ct in COTTAGE_SPECS {
+    // 1–3. Opaque dark glossy Victorian architectural glazing (`cottage_glass`, `rough=0.16`, dielectric F0=0.04)
+    //      bypasses `BLEND_GLASS_RT_HOOK` full-sky washout so white 6-over-6 muntins pop sharply over deep dark glass.
+    //      When `blind_frac > 0.08`, splits cleanly into a deeply shaded indoor upper blind zone + dark lower glass
+    //      with zero coplanar overlap or Z-fighting.
+    let gx0 = -half_w + 0.015;
+    let gx1 = half_w - 0.015;
+    let gy0 = -half_h + 0.015;
+    let gy1 = half_h - 0.015;
+    if blind_frac > 0.08 {
+        let bf = blind_frac.clamp(0.10, 0.45);
+        let by0 = (gy1 - (gy1 - gy0) * bf).max(gy0 + 0.08);
+        // Deeply shaded upper indoor blind seen through dark glass
+        facing_quad(
+            &mut b.cottage_glass,
+            pt(gx0, by0, 0.024),
+            pt(gx1, by0, 0.024),
+            pt(gx1, gy1, 0.024),
+            pt(gx0, gy1, 0.024),
+            n3,
+            blind_c,
+        );
+        // Deep dark open lower pane
+        facing_quad(
+            &mut b.cottage_glass,
+            pt(gx0, gy0, 0.024),
+            pt(gx1, gy0, 0.024),
+            pt(gx1, by0, 0.024),
+            pt(gx0, by0, 0.024),
+            n3,
+            glass_c,
+        );
+        // Subtle dark shaded blind bottom bar
+        b.cottage_woodwork.beam(
+            pt(gx0 + 0.02, by0, 0.028),
+            pt(gx1 - 0.02, by0, 0.028),
+            0.012,
+            0.014,
+            shade(blind_c, 0.72),
+        );
+    } else {
+        facing_quad(
+            &mut b.cottage_glass,
+            pt(gx0, gy0, 0.024),
+            pt(gx1, gy0, 0.024),
+            pt(gx1, gy1, 0.024),
+            pt(gx0, gy1, 0.024),
+            n3,
+            glass_c,
+        );
+    }
+
+    // 4. Crisp painted wooden Victorian inner sash perimeter + double-hung meeting rail & fine muntin grid
+    //    popping cleanly over deep dark recessed glass (matching Wikimedia SF cottage refs)
+    let sf = 0.044;
+    let sw_mid = 0.036;
+    let sw_hd = 0.022;
+    let s_l = pt(-half_w + sf * 0.5, 0.0, sw_mid);
+    let s_r = pt(half_w - sf * 0.5, 0.0, sw_mid);
+    let s_c = pt(0.0, 0.0, sw_mid);
+    // Slim dark shadow jamb liner right behind the painted sash for crisp depth reveal
+    b.painted_steel.box_(s_l[0], s_l[2], center[1] - half_h, center[1] + half_h, sf * 0.42, 0.014, yaw, sash_c, ALL);
+    b.painted_steel.box_(s_r[0], s_r[2], center[1] - half_h, center[1] + half_h, sf * 0.42, 0.014, yaw, sash_c, ALL);
+    b.cottage_woodwork.box_(s_l[0], s_l[2], center[1] - half_h, center[1] + half_h, sf * 0.5, sw_hd, yaw, muntin_c, ALL);
+    b.cottage_woodwork.box_(s_r[0], s_r[2], center[1] - half_h, center[1] + half_h, sf * 0.5, sw_hd, yaw, muntin_c, ALL);
+    b.cottage_woodwork.box_(s_c[0], s_c[2], center[1] + half_h - sf, center[1] + half_h, half_w, sw_hd, yaw, muntin_c, ALL);
+    b.cottage_woodwork.box_(s_c[0], s_c[2], center[1] - half_h, center[1] - half_h + sf, half_w, sw_hd, yaw, muntin_c, ALL);
+    // Double-hung meeting rail slightly above center
+    let meet_y = half_h * 0.08;
+    let sm = pt(0.0, 0.0, sw_mid + 0.008);
+    b.cottage_woodwork.box_(sm[0], sm[2], center[1] + meet_y - 0.020, center[1] + meet_y + 0.020, half_w - sf * 0.5, 0.018, yaw, muntin_c, ALL);
+    // Vertical muntins / center mullion
+    for ci in 1..mull_cols {
+        let u = -half_w + (2.0 * half_w) * (ci as f64 / mull_cols as f64);
+        let mp = pt(u, 0.0, sw_mid + 0.006);
+        let hw_m = if mull_cols == 2 && half_w >= 0.56 { 0.024 } else { 0.014 };
+        b.cottage_woodwork.box_(mp[0], mp[2], center[1] - half_h + sf * 0.5, center[1] + half_h - sf * 0.5, hw_m, 0.018, yaw, muntin_c, ALL);
+    }
+    // Optional upper/lower horizontal muntins for 6-over-6 sash rhythm
+    if mull_rows >= 2 {
+        let hm = pt(0.0, 0.0, sw_mid + 0.004);
+        for &dy_m in &[(half_h + meet_y) * 0.5, (-half_h + meet_y) * 0.5] {
+            b.cottage_woodwork.box_(hm[0], hm[2], center[1] + dy_m - 0.011, center[1] + dy_m + 0.011, half_w - sf * 0.5, 0.013, yaw, muntin_c, ALL);
+        }
+    }
+
+    // 5. Crisp wide cream-white outer casings, projecting molded head drip cornice & sloped sill with apron
+    let cw = 0.095;
+    let c_depth = 0.072;
+    let c_mid = c_depth * 0.5;
+    // Left & right side casings
+    let lp = pt(-half_w - cw * 0.5, 0.0, c_mid);
+    let rp = pt(half_w + cw * 0.5, 0.0, c_mid);
+    b.cottage_woodwork.box_(lp[0], lp[2], center[1] - half_h - 0.02, center[1] + half_h + cw, cw * 0.5, c_depth * 0.5, yaw, trim_c, ALL);
+    b.cottage_woodwork.box_(rp[0], rp[2], center[1] - half_h - 0.02, center[1] + half_h + cw, cw * 0.5, c_depth * 0.5, yaw, trim_c, ALL);
+    // Top header casing + projecting cornice drip cap
+    let tp = pt(0.0, 0.0, c_mid);
+    b.cottage_woodwork.box_(tp[0], tp[2], center[1] + half_h, center[1] + half_h + cw, half_w + cw, c_depth * 0.5, yaw, trim_c, ALL);
+    let hp = pt(0.0, 0.0, 0.055);
+    b.cottage_woodwork.box_(hp[0], hp[2], center[1] + half_h + cw - 0.01, center[1] + half_h + cw + 0.055, half_w + cw + 0.055, 0.058, yaw, shade(trim_c, 0.96), ALL);
+    // Deep projecting sill ledge + under-sill apron board
+    let sp = pt(0.0, 0.0, 0.062);
+    b.cottage_woodwork.box_(sp[0], sp[2], center[1] - half_h - 0.065, center[1] - half_h + 0.005, half_w + cw + 0.045, 0.064, yaw, shade(trim_c, 0.94), ALL);
+    let ap = pt(0.0, 0.0, 0.026);
+    b.cottage_woodwork.box_(ap[0], ap[2], center[1] - half_h - 0.135, center[1] - half_h - 0.065, half_w + cw * 0.72, 0.028, yaw, shade(trim_c, 0.88), ALL);
+}
+
+/// Emit a small dark-louvered foundation/attic gable vent with crisp cream-white trim casing.
+#[allow(clippy::too_many_arguments)]
+fn emit_cottage_louver(
+    b: &mut Builder,
+    center: V3,
+    u_dir: [f64; 2],
+    out_n: [f64; 2],
+    half_w: f64,
+    half_h: f64,
+    trim_c: Rgb,
+    slat_c: Rgb,
+) {
+    let pt = |u: f64, dy: f64, w: f64| -> V3 {
+        [
+            center[0] + u_dir[0] * u + out_n[0] * w,
+            center[1] + dy,
+            center[2] + u_dir[1] * u + out_n[1] * w,
+        ]
+    };
+    let n3 = [out_n[0], 0.0, out_n[1]];
+    let yaw = u_dir[1].atan2(u_dir[0]);
+    facing_quad(
+        &mut b.painted_steel,
+        pt(-half_w, -half_h, 0.012),
+        pt(half_w, -half_h, 0.012),
+        pt(half_w, half_h, 0.012),
+        pt(-half_w, half_h, 0.012),
+        n3,
+        srgb_hex(0x0f1215),
+    );
+    let slats = ((2.0 * half_h) / 0.075).round().clamp(3.0, 7.0) as usize;
+    for si in 0..slats {
+        let dy = -half_h + (2.0 * half_h) * ((si as f64 + 0.5) / slats as f64);
+        b.cottage_woodwork.beam(pt(-half_w + 0.03, dy, 0.026), pt(half_w - 0.03, dy, 0.026), 0.022, 0.024, slat_c);
+    }
+    let cw = 0.065;
+    let lp = pt(-half_w - cw * 0.5, 0.0, 0.028);
+    let rp = pt(half_w + cw * 0.5, 0.0, 0.028);
+    let tp = pt(0.0, 0.0, 0.028);
+    b.cottage_woodwork.box_(lp[0], lp[2], center[1] - half_h - cw, center[1] + half_h + cw, cw * 0.5, 0.030, yaw, trim_c, ALL);
+    b.cottage_woodwork.box_(rp[0], rp[2], center[1] - half_h - cw, center[1] + half_h + cw, cw * 0.5, 0.030, yaw, trim_c, ALL);
+    b.cottage_woodwork.box_(tp[0], tp[2], center[1] + half_h, center[1] + half_h + cw, half_w + cw, 0.030, yaw, trim_c, ALL);
+    b.cottage_woodwork.box_(tp[0], tp[2], center[1] - half_h - cw, center[1] - half_h, half_w + cw, 0.030, yaw, shade(trim_c, 0.92), ALL);
+}
+
+/// Emit a Victorian scalloped porch balustrade run (top rail, bottom rail, corner newels, and
+/// classic waisted scalloped balusters matching #224 Filbert Steps Wikimedia references).
+#[allow(clippy::too_many_arguments)]
+fn emit_scalloped_balustrade(
+    b: &mut Builder,
+    p0: V3,
+    p1: V3,
+    rail_h: f64,
+    scalloped: bool,
+    trim_c: Rgb,
+) {
+    let dx = p1[0] - p0[0];
+    let dz = p1[2] - p0[2];
+    let span = dx.hypot(dz);
+    if span < 0.25 {
+        return;
+    }
+    let yaw = dz.atan2(dx);
+    // Molded top handrail cap + sub-rail + bottom rail
+    b.cottage_woodwork.beam([p0[0], p0[1] + rail_h, p0[2]], [p1[0], p1[1] + rail_h, p1[2]], 0.095, 0.048, trim_c);
+    b.cottage_woodwork.beam([p0[0], p0[1] + rail_h - 0.048, p0[2]], [p1[0], p1[1] + rail_h - 0.048, p1[2]], 0.062, 0.034, shade(trim_c, 0.94));
+    b.cottage_woodwork.beam([p0[0], p0[1] + 0.11, p0[2]], [p1[0], p1[1] + 0.11, p1[2]], 0.068, 0.042, shade(trim_c, 0.92));
+
+    let pitch = if scalloped { 0.155 } else { 0.165 };
+    let n_bal = (span / pitch).floor().max(2.0) as usize;
+    let y_bot = p0[1] + 0.12;
+    let y_top = p0[1] + rail_h - 0.05;
+    let h_bal = (y_top - y_bot).max(0.2);
+    for k in 1..n_bal {
+        let f = k as f64 / n_bal as f64;
+        let bx = p0[0] + dx * f;
+        let bz = p0[2] + dz * f;
+        if scalloped {
+            // Flat-cut Victorian scalloped slat: wider upper/lower swells flanking slender center waist
+            b.cottage_woodwork.box_(bx, bz, y_bot, y_top, 0.022, 0.015, yaw, trim_c, ALL);
+            b.cottage_woodwork.box_(bx, bz, y_bot + h_bal * 0.08, y_bot + h_bal * 0.36, 0.046, 0.014, yaw, shade(trim_c, 0.98), ALL);
+            b.cottage_woodwork.box_(bx, bz, y_bot + h_bal * 0.62, y_bot + h_bal * 0.90, 0.046, 0.014, yaw, shade(trim_c, 0.98), ALL);
+        } else {
+            b.cottage_woodwork.box_(bx, bz, y_bot, y_top, 0.026, 0.016, yaw, trim_c, ALL);
+        }
+    }
+    // Turned/capped corner newel posts
+    for np in [p0, p1] {
+        b.cottage_woodwork.box_(np[0], np[2], np[1] - 0.04, np[1] + rail_h + 0.09, 0.058, 0.058, yaw, trim_c, ALL);
+        b.cottage_woodwork.box_(np[0], np[2], np[1] + rail_h + 0.09, np[1] + rail_h + 0.14, 0.072, 0.072, yaw, shade(trim_c, 0.95), ALL);
+    }
+}
+
+/// Historic Telegraph Hill cottage garden porches, shingled entry gatehoods,
+/// painted clapboard & cedar-shingle facades, white corner boards, overhanging
+/// eaves with soffits & scalloped bargeboards, multi-pane trimmed windows on all
+/// visible elevations (including stair-facing gable ends!), masonry plinths with
+/// subtle base grime, and garden fences bordering the wooden Filbert Steps
+/// (matching Wikimedia photos 02, 04, 05, 07, 08, 09).
+fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f64, f64) -> f64) {
+    let roof_shingle = srgb_hex(0x635547);
+    let door_col = srgb_hex(0x213128);
+    let sash_dark = srgb_hex(0x161a1f);
+    let glass_col = srgb_hex(0x0b1219);
+    let stone_plinth = srgb_hex(0x7c776e);
+    let brick_plinth = srgb_hex(0x7d4537);
+    let chimney_brick = srgb_hex(0x83493a);
+
+    for (c_idx, ct) in COTTAGE_SPECS.iter().enumerate() {
         if !cottage_footprint_clear_raw(ct, 0.15, 1.15) {
             continue;
         }
@@ -2537,117 +2777,441 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
         let (lo_g, hi_g) = ground_band(ground, c_pt, [cy, sy], ct.half_w);
         let floor_y = hi_g + 0.18;
         let base_y = lo_g - 2.2;
+        let plinth_top = floor_y + 0.36;
         let eave_y = floor_y + ct.wall_h;
         let ridge_y = eave_y + 1.55;
         let body_c = srgb_hex(ct.siding);
         let trim_c = srgb_hex(ct.trim);
+        let is_224_or_ochre = !ct.shingle_body && ct.has_porch;
 
-        // Deeply grounded stepped concrete/stone foundation plinth
-        b.concrete_stairs.box_(c_pt[0], c_pt[1], base_y, floor_y + 0.35, ct.half_w + 0.06, ct.half_d + 0.06, ct.yaw, plinth_col, ALL);
+        // 1. Weathered stone/brick foundation plinth with darker damp garden-base grime skirt
+        //    and projecting stone/timber water-table drip cap separating masonry from siding.
+        let use_brick_base = c_idx == 0 || c_idx == 3;
+        let plinth_c = if use_brick_base { brick_plinth } else { stone_plinth };
+        let grime_y = (lo_g + 0.55).min(plinth_top - 0.18).max(base_y + 0.5);
+        {
+            let pm = if use_brick_base { &mut b.brick_landings } else { &mut b.stone_walls };
+            // Damp lower base band with subtle moss/splash darkening
+            pm.box_(c_pt[0], c_pt[1], base_y, grime_y, ct.half_w + 0.065, ct.half_d + 0.065, ct.yaw, shade(plinth_c, 0.76), ALL);
+            // Upper weathered masonry plinth wall
+            pm.box_(c_pt[0], c_pt[1], grime_y - 0.02, plinth_top, ct.half_w + 0.055, ct.half_d + 0.055, ct.yaw, plinth_c, ALL);
+        }
+        // Projecting water-table drip cap ledge around full perimeter
+        b.cottage_woodwork.box_(
+            c_pt[0],
+            c_pt[1],
+            plinth_top - 0.04,
+            plinth_top + 0.085,
+            ct.half_w + 0.095,
+            ct.half_d + 0.095,
+            ct.yaw,
+            shade(trim_c, 0.90),
+            ALL,
+        );
 
-        // Main cottage body (either weathered cedar shingle or horizontal painted clapboard)
-        let wall_mesh = if ct.shingle_body { &mut b.cottage_shingle } else { &mut b.cottage_woodwork };
-        wall_mesh.box_(c_pt[0], c_pt[1], floor_y + 0.32, eave_y, ct.half_w, ct.half_d, ct.yaw, body_c, ALL);
-
-        // Gable triangular end walls
-        for &sx in &[-ct.half_w, ct.half_w] {
-            let a = world_p(sx, eave_y, -ct.half_d);
-            let p_b = world_p(sx, eave_y, ct.half_d);
-            let apex = world_p(sx, ridge_y, 0.0);
-            if sx > 0.0 {
-                wall_mesh.tri(a, p_b, apex, shade(body_c, 0.94));
-            } else {
-                wall_mesh.tri(p_b, a, apex, shade(body_c, 0.94));
+        // 2. Main cottage body (two subtle weathering bands: lower storey slightly aged vs upper)
+        let mid_y = plinth_top + (eave_y - plinth_top) * 0.48;
+        {
+            let wall_mesh = if ct.shingle_body { &mut b.cottage_shingle } else { &mut b.cottage_woodwork };
+            wall_mesh.box_(c_pt[0], c_pt[1], plinth_top + 0.04, mid_y, ct.half_w, ct.half_d, ct.yaw, shade(body_c, 0.94), ALL);
+            wall_mesh.box_(c_pt[0], c_pt[1], mid_y - 0.01, eave_y, ct.half_w, ct.half_d, ct.yaw, body_c, ALL);
+            // Gable triangular end walls
+            for &sx in &[-ct.half_w, ct.half_w] {
+                let a = world_p(sx, eave_y, -ct.half_d);
+                let p_b = world_p(sx, eave_y, ct.half_d);
+                let apex = world_p(sx, ridge_y, 0.0);
+                if sx > 0.0 {
+                    wall_mesh.tri(a, p_b, apex, shade(body_c, 0.96));
+                } else {
+                    wall_mesh.tri(p_b, a, apex, shade(body_c, 0.96));
+                }
             }
         }
 
-        // Pitched cedar-shingle roof planes with overhanging eaves & white bargeboards
-        let ov_x = ct.half_w + 0.34;
-        let ov_z = ct.half_d + 0.38;
-        for &side in &[-1.0_f64, 1.0] {
-            let r0 = world_p(-ov_x, ridge_y + 0.06, 0.0);
-            let r1 = world_p(ov_x, ridge_y + 0.06, 0.0);
-            let e0 = world_p(-ov_x, eave_y - 0.14, side * ov_z);
-            let e1 = world_p(ov_x, eave_y - 0.14, side * ov_z);
-            up_quad(&mut b.cottage_shingle, r0, r1, e1, e0, shade(roof_shingle, if side > 0.0 { 1.0 } else { 0.90 }));
-            // White painted eave fascia & gable bargeboards
-            b.cottage_woodwork.beam(e0, e1, 0.08, 0.16, trim_c);
-            b.cottage_woodwork.beam(r0, e0, 0.07, 0.15, trim_c);
-            b.cottage_woodwork.beam(r1, e1, 0.07, 0.15, trim_c);
+        // 3. Crisp cream-white vertical corner trim boards on all 4 corners + eave frieze + mid-belt trim
+        for &cx_s in &[-1.0_f64, 1.0] {
+            for &cz_s in &[-1.0_f64, 1.0] {
+                let cp = world_p(cx_s * (ct.half_w - 0.015), 0.0, cz_s * (ct.half_d - 0.015));
+                b.cottage_woodwork.box_(cp[0], cp[2], plinth_top + 0.05, eave_y + 0.02, 0.075, 0.075, ct.yaw, trim_c, ALL);
+            }
+        }
+        // Horizontal under-eave frieze trim band around full perimeter
+        b.cottage_woodwork.box_(
+            c_pt[0],
+            c_pt[1],
+            eave_y - 0.16,
+            eave_y + 0.02,
+            ct.half_w + 0.035,
+            ct.half_d + 0.035,
+            ct.yaw,
+            shade(trim_c, 0.95),
+            ALL,
+        );
+        // Subtle horizontal mid-storey belt trim on tall 2-storey clapboard cottages
+        if ct.wall_h >= 4.7 {
+            b.cottage_woodwork.box_(
+                c_pt[0],
+                c_pt[1],
+                mid_y - 0.045,
+                mid_y + 0.045,
+                ct.half_w + 0.038,
+                ct.half_d + 0.038,
+                ct.yaw,
+                shade(trim_c, 0.92),
+                ALL,
+            );
         }
 
-        // Front facade (+z local faces the Filbert Steps): recessed mullioned windows & paneled entry door
-        let fz = ct.half_d + 0.025;
-        // Upper pair of white-trimmed mullioned windows
-        for &wx in &[-1.35_f64, 1.25] {
-            let wy = floor_y + ct.wall_h * 0.62;
-            // White surround frame
-            b.cottage_woodwork.beam(world_p(wx - 0.68, wy - 0.56, fz), world_p(wx + 0.68, wy - 0.56, fz), 0.10, 0.11, trim_c);
-            b.cottage_woodwork.beam(world_p(wx - 0.68, wy + 0.56, fz), world_p(wx + 0.68, wy + 0.56, fz), 0.10, 0.11, trim_c);
-            b.cottage_woodwork.beam(world_p(wx - 0.64, wy - 0.56, fz), world_p(wx - 0.64, wy + 0.56, fz), 0.09, 0.10, trim_c);
-            b.cottage_woodwork.beam(world_p(wx + 0.64, wy - 0.56, fz), world_p(wx + 0.64, wy + 0.56, fz), 0.09, 0.10, trim_c);
-            // Cross mullions
-            b.cottage_woodwork.beam(world_p(wx, wy - 0.52, fz + 0.01), world_p(wx, wy + 0.52, fz + 0.01), 0.045, 0.045, trim_c);
-            b.cottage_woodwork.beam(world_p(wx - 0.60, wy, fz + 0.01), world_p(wx + 0.60, wy, fz + 0.01), 0.045, 0.045, trim_c);
-            // Dark reflective window pane
-            facing_quad(
-                &mut b.glass,
-                world_p(wx - 0.58, wy - 0.50, fz - 0.01),
-                world_p(wx + 0.58, wy - 0.50, fz - 0.01),
-                world_p(wx + 0.58, wy + 0.50, fz - 0.01),
-                world_p(wx - 0.58, wy + 0.50, fz - 0.01),
-                [-sy, 0.0, cy],
+        // 4. Pitched cedar-shingle roof planes with overhanging eaves, solid painted soffits,
+        //    exposed rafter tails, scalloped bargeboards (#224 & ochre), ridge cap, brick chimney & dormer
+        let ov_x = ct.half_w + 0.34;
+        let ov_z = ct.half_d + 0.38;
+        let eave_drop_y = eave_y - 0.16;
+        let ridge_top_y = ridge_y + 0.08;
+        let soffit_c = shade(trim_c, 0.86);
+        for &side in &[-1.0_f64, 1.0] {
+            let r0 = world_p(-ov_x, ridge_top_y, 0.0);
+            let r1 = world_p(ov_x, ridge_top_y, 0.0);
+            let e0 = world_p(-ov_x, eave_drop_y, side * ov_z);
+            let e1 = world_p(ov_x, eave_drop_y, side * ov_z);
+            // Double-sided shingle plane so looking upward from the wooden stairs never back-face culls
+            double_quad(&mut b.cottage_shingle, r0, r1, e1, e0, shade(roof_shingle, if side > 0.0 { 1.0 } else { 0.90 }));
+            // Solid painted horizontal eave soffit underside between wall & fascia
+            let w0 = world_p(-ov_x, eave_drop_y + 0.02, side * ct.half_d);
+            let w1 = world_p(ov_x, eave_drop_y + 0.02, side * ct.half_d);
+            facing_quad(&mut b.cottage_woodwork, w0, w1, e1, e0, [0.0, -1.0, 0.0], soffit_c);
+            // Exposed painted timber rafter tails along overhanging eave soffit
+            let n_raft = ((2.0 * ov_x) / 0.54).floor().max(4.0) as usize;
+            for ri in 0..=n_raft {
+                let rx = -ov_x + 0.08 + (2.0 * ov_x - 0.16) * (ri as f64 / n_raft as f64);
+                b.cottage_woodwork.beam(
+                    world_p(rx, eave_drop_y + 0.03, side * (ct.half_d - 0.02)),
+                    world_p(rx, eave_drop_y - 0.01, side * (ov_z - 0.04)),
+                    0.046,
+                    0.072,
+                    shade(trim_c, 0.90),
+                );
+            }
+            // Crisp white eave fascia board + dark half-round gutter lip
+            b.cottage_woodwork.beam(e0, e1, 0.065, 0.17, trim_c);
+            b.painted_steel.beam(
+                world_p(-ov_x, eave_drop_y - 0.05, side * (ov_z + 0.025)),
+                world_p(ov_x, eave_drop_y - 0.05, side * (ov_z + 0.025)),
+                0.045,
+                0.055,
+                srgb_hex(0x3a4044),
+            );
+            // Gable rake bargeboards + underside rake soffit at both ends (-x and +x)
+            for &gx_s in &[-1.0_f64, 1.0] {
+                let rg_out = world_p(gx_s * ov_x, ridge_top_y, 0.0);
+                let eg_out = world_p(gx_s * ov_x, eave_drop_y, side * ov_z);
+                let rg_in = world_p(gx_s * ct.half_w, ridge_top_y - 0.06, 0.0);
+                let eg_in = world_p(gx_s * ct.half_w, eave_drop_y - 0.02, side * ov_z);
+                // Rake soffit underside
+                facing_quad(&mut b.cottage_woodwork, rg_in, rg_out, eg_out, eg_in, [0.0, -1.0, 0.0], soffit_c);
+                // Main white bargeboard along gable rake
+                b.cottage_woodwork.beam(rg_out, eg_out, 0.065, 0.18, trim_c);
+                // Victorian scalloped pendant edge beneath #224 & ochre bargeboards (Wikimedia photo 09!)
+                if is_224_or_ochre {
+                    let n_sc = 7usize;
+                    for si in 1..n_sc {
+                        let t = si as f64 / n_sc as f64;
+                        let p_sc = lerp3(rg_out, eg_out, t);
+                        b.cottage_woodwork.box_(p_sc[0], p_sc[2], p_sc[1] - 0.145, p_sc[1] - 0.055, 0.032, 0.052, ct.yaw, trim_c, ALL);
+                    }
+                }
+            }
+        }
+        // Roof ridge cap
+        b.painted_steel.beam(
+            world_p(-ov_x, ridge_top_y + 0.03, 0.0),
+            world_p(ov_x, ridge_top_y + 0.03, 0.0),
+            0.09,
+            0.06,
+            srgb_hex(0x3b3835),
+        );
+        // Weathered red-brick cottage chimney with corbel cap & terracotta flue pot
+        let ch_p = world_p(-ct.half_w * 0.48, 0.0, -ct.half_d * 0.36);
+        let ch_top = ridge_top_y + 0.62;
+        b.brick_landings.box_(ch_p[0], ch_p[2], eave_y + 0.25, ch_top, 0.28, 0.24, ct.yaw, chimney_brick, ALL);
+        b.brick_landings.box_(ch_p[0], ch_p[2], ch_top - 0.08, ch_top + 0.04, 0.33, 0.29, ct.yaw, shade(chimney_brick, 0.88), ALL);
+        cylinder_seg(&mut b.terracotta, [ch_p[0], ch_top + 0.02, ch_p[2]], [ch_p[0], ch_top + 0.28, ch_p[2]], 0.095, 0.082, 8, srgb_hex(0x9a583f));
+
+        // Roof shed/gable dormer on stair-facing slope of #224 & ochre cottage (photo 09)
+        if is_224_or_ochre && ct.half_w >= 2.2 {
+            let dm_x = -0.35;
+            let dm_z = ct.half_d * 0.56;
+            let dm_hw = 0.68;
+            let dm_y0 = eave_y + 0.36;
+            let dm_y1 = ridge_top_y - 0.08;
+            let dm_c = world_p(dm_x, 0.0, dm_z * 0.5);
+            b.cottage_woodwork.box_(dm_c[0], dm_c[2], dm_y0, dm_y1, dm_hw, dm_z * 0.5, ct.yaw, body_c, ALL);
+            let dr_c = world_p(dm_x, 0.0, dm_z * 0.5 + 0.08);
+            b.cottage_shingle.box_(dr_c[0], dr_c[2], dm_y1, dm_y1 + 0.14, dm_hw + 0.12, dm_z * 0.5 + 0.14, ct.yaw, roof_shingle, ALL);
+            b.cottage_woodwork.box_(dr_c[0], dr_c[2], dm_y1 - 0.04, dm_y1 + 0.04, dm_hw + 0.13, dm_z * 0.5 + 0.15, ct.yaw, trim_c, ALL);
+            emit_cottage_window(
+                b,
+                world_p(dm_x, 0.5 * (dm_y0 + dm_y1) + 0.04, dm_z),
+                [cy, sy],
+                [-sy, cy],
+                0.44,
+                0.34,
+                2,
+                1,
+                0.28,
+                trim_c,
+                sash_dark,
                 glass_col,
             );
         }
-        // Lower entry door with white casing & brass porch lantern
-        let dx_door = 0.85;
-        let d_bot = floor_y + 0.35;
-        let d_top = d_bot + 2.08;
+
+        // 5. Stair-approach GABLE END elevations (+x and -x): multi-pane trimmed windows on main &
+        //    upper storeys + attic gable window/louver + downhill foundation cellar louver!
+        //    (Directly faces the climber camera in `flb_01` and `flb_02` — eliminates blank sidewalls!)
+        let gable_win_hw = if ct.half_d >= 1.35 { 0.62 } else { 0.46 };
+        let gable_cols = if ct.half_d >= 1.35 { 2 } else { 2 };
+        for (g_i, &gx_s) in [-1.0_f64, 1.0].iter().enumerate() {
+            let out_n = [gx_s * cy, gx_s * sy];
+            // u_dir runs along local z so cross(u_dir, +Y) aligns with outward normal
+            let u_dir = if gx_s > 0.0 { [sy, -cy] } else { [-sy, cy] };
+            let gx = gx_s * ct.half_w;
+            let blind_lo = if (c_idx + g_i) % 2 == 0 { 0.0 } else { 0.30 };
+            let blind_hi = if (c_idx + g_i) % 2 == 0 { 0.34 } else { 0.0 };
+
+            // Lower-storey trimmed multi-pane window
+            let wy_lo = plinth_top + (mid_y - plinth_top) * 0.54;
+            if mid_y - plinth_top >= 1.6 {
+                emit_cottage_window(
+                    b,
+                    world_p(gx, wy_lo, 0.0),
+                    u_dir,
+                    out_n,
+                    gable_win_hw,
+                    0.56,
+                    gable_cols,
+                    2,
+                    blind_lo,
+                    trim_c,
+                    sash_dark,
+                    glass_col,
+                );
+            }
+            // Upper-storey trimmed multi-pane window
+            let wy_hi = mid_y + (eave_y - mid_y) * 0.50;
+            if eave_y - mid_y >= 1.6 {
+                emit_cottage_window(
+                    b,
+                    world_p(gx, wy_hi, 0.0),
+                    u_dir,
+                    out_n,
+                    gable_win_hw,
+                    0.58,
+                    gable_cols,
+                    2,
+                    blind_hi,
+                    trim_c,
+                    sash_dark,
+                    glass_col,
+                );
+            }
+            // Attic gable peak window or louvered vent centered in the gable triangle
+            let attic_y = eave_y + 0.62;
+            if (c_idx + g_i) % 2 == 0 {
+                emit_cottage_window(
+                    b,
+                    world_p(gx, attic_y, 0.0),
+                    u_dir,
+                    out_n,
+                    0.30,
+                    0.34,
+                    2,
+                    1,
+                    0.0,
+                    trim_c,
+                    sash_dark,
+                    glass_col,
+                );
+            } else {
+                emit_cottage_louver(b, world_p(gx, attic_y, 0.0), u_dir, out_n, 0.28, 0.32, trim_c, shade(trim_c, 0.78));
+            }
+            // Recessed cellar crawlspace louver on tall exposed downhill stone/brick plinths
+            let g_end = ground(world_p(gx, 0.0, 0.0)[0], world_p(gx, 0.0, 0.0)[2]);
+            let plinth_exp = plinth_top - g_end;
+            if plinth_exp >= 0.85 {
+                let vent_y = (plinth_top - 0.42).max(g_end + 0.35);
+                emit_cottage_louver(
+                    b,
+                    world_p(gx + gx_s * 0.055, vent_y, 0.0),
+                    u_dir,
+                    out_n,
+                    0.36,
+                    0.18,
+                    shade(trim_c, 0.82),
+                    srgb_hex(0x282d30),
+                );
+            }
+        }
+
+        // 6. Front facade (+z local faces Filbert Steps): upper paired windows + lower window +
+        //    recessed multi-pane French/paneled entry door + brass porch lantern + entry hood
+        let f_out = [-sy, cy];
+        let f_u = [cy, sy];
+        let wy_upper = mid_y + (eave_y - mid_y) * 0.52;
+        for (wi, &wx) in [-1.28_f64, 1.18].iter().enumerate() {
+            if wx.abs() + 0.68 <= ct.half_w - 0.14 {
+                emit_cottage_window(
+                    b,
+                    world_p(wx, wy_upper, ct.half_d),
+                    f_u,
+                    f_out,
+                    0.58,
+                    0.56,
+                    2,
+                    2,
+                    if (c_idx + wi) % 2 == 0 { 0.34 } else { 0.0 },
+                    trim_c,
+                    sash_dark,
+                    glass_col,
+                );
+            }
+        }
+        // Lower-storey garden window beside the entry door
+        let wx_low: f64 = -1.18;
+        let wy_low = plinth_top + (mid_y - plinth_top) * 0.56;
+        if wx_low.abs() + 0.62 <= ct.half_w - 0.14 && mid_y - plinth_top >= 1.5 {
+            emit_cottage_window(
+                b,
+                world_p(wx_low, wy_low, ct.half_d),
+                f_u,
+                f_out,
+                0.54,
+                0.56,
+                2,
+                2,
+                if c_idx % 2 == 0 { 0.0 } else { 0.36 },
+                trim_c,
+                sash_dark,
+                glass_col,
+            );
+        }
+        // Lower recessed paneled entry door with 6-pane glass upper light, white casing, drip hood & brass lantern
+        let dx_door = 0.88_f64.min(ct.half_w - 0.72);
+        let d_bot = plinth_top + 0.04;
+        let d_top = (d_bot + 2.08).min(mid_y - 0.12);
+        let d_mid = 0.5 * (d_bot + d_top);
+        let fz = ct.half_d + 0.025;
+        // Dark door leaf panel
         facing_quad(
             &mut b.cottage_woodwork,
-            world_p(dx_door - 0.45, d_bot, fz),
-            world_p(dx_door + 0.45, d_bot, fz),
-            world_p(dx_door + 0.45, d_top, fz),
-            world_p(dx_door - 0.45, d_top, fz),
+            world_p(dx_door - 0.44, d_bot, fz),
+            world_p(dx_door + 0.44, d_bot, fz),
+            world_p(dx_door + 0.44, d_top, fz),
+            world_p(dx_door - 0.44, d_top, fz),
             [-sy, 0.0, cy],
             door_col,
         );
-        b.cottage_woodwork.beam(world_p(dx_door - 0.50, d_bot, fz + 0.03), world_p(dx_door - 0.50, d_top + 0.06, fz + 0.03), 0.09, 0.09, trim_c);
-        b.cottage_woodwork.beam(world_p(dx_door + 0.50, d_bot, fz + 0.03), world_p(dx_door + 0.50, d_top + 0.06, fz + 0.03), 0.09, 0.09, trim_c);
-        b.cottage_woodwork.beam(world_p(dx_door - 0.54, d_top + 0.06, fz + 0.03), world_p(dx_door + 0.54, d_top + 0.06, fz + 0.03), 0.10, 0.10, trim_c);
+        // Upper 6-pane door glazing on dark opaque architectural glass
+        let dl_y0 = d_bot + (d_top - d_bot) * 0.46;
+        let dl_y1 = d_top - 0.14;
+        if dl_y1 - dl_y0 > 0.35 {
+            facing_quad(
+                &mut b.cottage_glass,
+                world_p(dx_door - 0.30, dl_y0, fz + 0.014),
+                world_p(dx_door + 0.30, dl_y0, fz + 0.014),
+                world_p(dx_door + 0.30, dl_y1, fz + 0.014),
+                world_p(dx_door - 0.30, dl_y1, fz + 0.014),
+                [-sy, 0.0, cy],
+                glass_col,
+            );
+            let dm_p = world_p(dx_door, 0.0, fz + 0.024);
+            b.cottage_woodwork.box_(dm_p[0], dm_p[2], dl_y0, dl_y1, 0.014, 0.014, ct.yaw, trim_c, ALL);
+            for frac in [0.33, 0.67] {
+                let ly = dl_y0 + (dl_y1 - dl_y0) * frac;
+                b.cottage_woodwork.box_(dm_p[0], dm_p[2], ly - 0.012, ly + 0.012, 0.29, 0.014, ct.yaw, trim_c, ALL);
+            }
+        }
+        // Crisp white door casing & projecting header cornice (wall-aligned boxes)
+        let d_jl = world_p(dx_door - 0.49, 0.0, fz + 0.03);
+        let d_jr = world_p(dx_door + 0.49, 0.0, fz + 0.03);
+        let d_hd = world_p(dx_door, 0.0, fz + 0.045);
+        b.cottage_woodwork.box_(d_jl[0], d_jl[2], d_bot, d_top + 0.09, 0.052, 0.048, ct.yaw, trim_c, ALL);
+        b.cottage_woodwork.box_(d_jr[0], d_jr[2], d_bot, d_top + 0.09, 0.052, 0.048, ct.yaw, trim_c, ALL);
+        b.cottage_woodwork.box_(d_hd[0], d_hd[2], d_top, d_top + 0.11, 0.56, 0.056, ct.yaw, trim_c, ALL);
+        b.cottage_woodwork.box_(d_hd[0], d_hd[2], d_top + 0.10, d_top + 0.155, 0.61, 0.072, ct.yaw, shade(trim_c, 0.94), ALL);
+        // Brass door handle & wall-mounted bronze porch sconce lantern beside entry
+        let knob = world_p(dx_door + 0.34, d_mid - 0.08, fz + 0.04);
+        b.painted_steel.box_(knob[0], knob[2], knob[1] - 0.04, knob[1] + 0.04, 0.025, 0.035, ct.yaw, srgb_hex(0xb8964e), ALL);
+        let lan = world_p(dx_door - 0.64, d_top - 0.32, fz + 0.10);
+        b.painted_steel.box_(lan[0], lan[2], lan[1] + 0.09, lan[1] + 0.14, 0.075, 0.075, ct.yaw, sash_dark, ALL);
+        b.glass.box_(lan[0], lan[2], lan[1] - 0.09, lan[1] + 0.09, 0.055, 0.055, ct.yaw, srgb_hex(0xf4e3bd), ALL);
 
-        // Wooden porch deck & white vertical balusters (photo ref 04 & 05)
+        // 7. Wooden porch deck, enclosed framed skirt, scalloped Victorian balusters & return railings
+        //    (return railings wrap both ±x ends so stair-climbing views read the full porch!)
         if ct.has_porch {
             let pz0 = ct.half_d;
             let pz1 = ct.half_d + ct.porch_depth();
-            let py = floor_y + 0.32;
+            let py = plinth_top;
             up_quad(
                 &mut b.timber_stairs,
                 world_p(-ct.half_w, py, pz0),
                 world_p(ct.half_w, py, pz0),
                 world_p(ct.half_w, py, pz1),
                 world_p(-ct.half_w, py, pz1),
-                srgb_hex(0x7c7062),
+                srgb_hex(0x74685b),
             );
-            // Grounded porch skirt & posts
+            // Projecting wooden porch deck rim fascia
+            b.cottage_woodwork.beam(world_p(-ct.half_w, py - 0.07, pz1), world_p(ct.half_w, py - 0.07, pz1), 0.06, 0.14, shade(trim_c, 0.90));
+            // Grounded enclosed porch skirt (front + both ±x side skirts down to base_y)
             facing_quad(
                 &mut b.cottage_woodwork,
                 world_p(-ct.half_w, base_y, pz1),
                 world_p(ct.half_w, base_y, pz1),
-                world_p(ct.half_w, py, pz1),
-                world_p(-ct.half_w, py, pz1),
+                world_p(ct.half_w, py - 0.08, pz1),
+                world_p(-ct.half_w, py - 0.08, pz1),
                 [-sy, 0.0, cy],
-                shade(body_c, 0.85),
+                shade(body_c, 0.80),
             );
-            // White painted porch rail & vertical balusters
+            for &sx in &[-1.0_f64, 1.0] {
+                let px = sx * ct.half_w;
+                facing_quad(
+                    &mut b.cottage_woodwork,
+                    world_p(px, base_y, pz0),
+                    world_p(px, base_y, pz1),
+                    world_p(px, py - 0.08, pz1),
+                    world_p(px, py - 0.08, pz0),
+                    [sx * cy, 0.0, sx * sy],
+                    shade(body_c, 0.78),
+                );
+                // Vertical corner trim post on under-porch skirt
+                let sp = world_p(px, 0.0, pz1);
+                b.cottage_woodwork.box_(sp[0], sp[2], base_y, py, 0.06, 0.06, ct.yaw, shade(trim_c, 0.86), ALL);
+            }
+            // Front scalloped Victorian balustrade + left/right porch return railings
             let rh = std.fence_max;
-            b.cottage_woodwork.beam(world_p(-ct.half_w, py + rh, pz1 - 0.04), world_p(ct.half_w, py + rh, pz1 - 0.04), 0.08, 0.05, trim_c);
-            b.cottage_woodwork.beam(world_p(-ct.half_w, py + 0.12, pz1 - 0.04), world_p(ct.half_w, py + 0.12, pz1 - 0.04), 0.06, 0.04, trim_c);
-            let n_bal = ((ct.half_w * 2.0) / 0.18).floor().max(4.0) as usize;
-            for k in 0..=n_bal {
-                let lx = -ct.half_w + (ct.half_w * 2.0) * (k as f64 / n_bal as f64);
-                b.cottage_woodwork.beam(world_p(lx, py + 0.12, pz1 - 0.04), world_p(lx, py + rh, pz1 - 0.04), 0.036, 0.022, trim_c);
+            let rail_z = pz1 - 0.045;
+            emit_scalloped_balustrade(b, world_p(-ct.half_w + 0.05, py, rail_z), world_p(ct.half_w - 0.05, py, rail_z), rh, is_224_or_ochre, trim_c);
+            emit_scalloped_balustrade(b, world_p(-ct.half_w + 0.05, py, pz0 + 0.06), world_p(-ct.half_w + 0.05, py, rail_z), rh, is_224_or_ochre, trim_c);
+            emit_scalloped_balustrade(b, world_p(ct.half_w - 0.05, py, pz0 + 0.06), world_p(ct.half_w - 0.05, py, rail_z), rh, is_224_or_ochre, trim_c);
+
+            // Sloped shingled porch entry awning / rain hood with knee brackets over the entry door
+            if !ct.has_gatehood && d_top + 0.55 < eave_y {
+                let aw_y0 = d_top + 0.14;
+                let aw_y1 = d_top + 0.46;
+                let aw_x0 = (dx_door - 0.72).max(-ct.half_w + 0.12);
+                let aw_x1 = (dx_door + 0.72).min(ct.half_w - 0.12);
+                let aw_z1 = pz0 + 0.86_f64.min(ct.porch_depth() - 0.12);
+                double_quad(
+                    &mut b.cottage_shingle,
+                    world_p(aw_x0, aw_y1, pz0 - 0.02),
+                    world_p(aw_x1, aw_y1, pz0 - 0.02),
+                    world_p(aw_x1, aw_y0, aw_z1),
+                    world_p(aw_x0, aw_y0, aw_z1),
+                    roof_shingle,
+                );
+                b.cottage_woodwork.beam(world_p(aw_x0, aw_y0, aw_z1), world_p(aw_x1, aw_y0, aw_z1), 0.055, 0.095, trim_c);
+                for &kx in &[aw_x0 + 0.10, aw_x1 - 0.10] {
+                    b.cottage_woodwork.beam(world_p(kx, aw_y0 - 0.42, pz0 + 0.02), world_p(kx, aw_y0, aw_z1 - 0.10), 0.052, 0.052, trim_c);
+                }
             }
         }
 
@@ -3578,6 +4142,12 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         b.utility_poles,
     );
     push(
+        "filbert-steps:cottage-glass:glass",
+        false,
+        plain_material(0.16, 0.0, "facade-glass"),
+        b.cottage_glass,
+    );
+    push(
         "filbert-steps:glass",
         false,
         Material { draw: Some("glass-pane".into()), ..plain_material(0.08, 0.0, "facade-glass") },
@@ -4412,6 +4982,69 @@ mod tests {
                 assert!(!inside_filbert_cottage_raw(rx, rz, 0.40), "fern inside cottage");
                 assert!(!on_stair_walkway_raw(rx, rz, 1.20), "fern intrudes on stairway");
             }
+        }
+    }
+
+    #[test]
+    fn cottages_carry_stair_facing_gable_windows_and_overhanging_eaves() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let s = eo_data::groundscale::scale();
+        set_enabled(true);
+        let built = build(&|x, z| 22.0 + (1420.0 * s - x) * 0.24 + (z + 2665.0 * s) * 0.04);
+        clear_override();
+
+        let glass = built
+            .structures
+            .iter()
+            .find(|st| st.name == "filbert-steps:cottage-glass:glass")
+            .expect("filbert-steps:cottage-glass:glass");
+        assert!(glass.material.draw.is_none(), "cottage glazing must stay opaque (draw=None) to avoid BLEND_GLASS_RT_HOOK sky washout");
+        let shingle = built.structures.iter().find(|st| st.name == "filbert-steps:cottage-shingle:wood").expect("cottage-shingle");
+        for (ci, ct) in COTTAGE_SPECS.iter().take(2).enumerate() {
+            let c_pt = plan(ct.pos);
+            let cx = c_pt[0];
+            let cz = c_pt[1];
+            let ux = ct.yaw.cos();
+            let uz = ct.yaw.sin();
+            let fx = -uz;
+            let fz = ux;
+            let (mut pos_x_gable_glass, mut neg_x_gable_glass, mut overhang_roof) = (0usize, 0usize, 0usize);
+            let (mut gable_luma_sum, mut gable_luma_n) = (0.0_f64, 0usize);
+            for (vi, p) in glass.mesh.positions.chunks_exact(3).enumerate() {
+                let dx = p[0] as f64 - cx;
+                let dz = p[2] as f64 - cz;
+                let lx = dx * ux + dz * uz;
+                let lz = dx * fx + dz * fz;
+                if lz.abs() <= ct.half_d + 0.3 {
+                    let is_pos = (lx - ct.half_w).abs() < 0.35;
+                    let is_neg = (lx + ct.half_w).abs() < 0.35;
+                    if is_pos {
+                        pos_x_gable_glass += 1;
+                    }
+                    if is_neg {
+                        neg_x_gable_glass += 1;
+                    }
+                    if (is_pos || is_neg) && vi * 3 + 2 < glass.mesh.colors.len() {
+                        let c = &glass.mesh.colors[vi * 3..vi * 3 + 3];
+                        gable_luma_sum += 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
+                        gable_luma_n += 1;
+                    }
+                }
+            }
+            for p in shingle.mesh.positions.chunks_exact(3) {
+                let dx = p[0] as f64 - cx;
+                let dz = p[2] as f64 - cz;
+                let lx = dx * ux + dz * uz;
+                let lz = dx * fx + dz * fz;
+                if lx.abs() > ct.half_w + 0.20 && lx.abs() <= ct.half_w + 0.70 && lz.abs() <= ct.half_d + 0.70 {
+                    overhang_roof += 1;
+                }
+            }
+            assert!(pos_x_gable_glass >= 4, "cottage #{ci} missing +x stair-facing gable window glass");
+            assert!(neg_x_gable_glass >= 4, "cottage #{ci} missing -x stair-facing gable window glass");
+            assert!(overhang_roof >= 4, "cottage #{ci} missing overhanging roof eaves past gable walls");
+            let avg_gable_luma = gable_luma_sum / gable_luma_n.max(1) as f64;
+            assert!(avg_gable_luma < 0.03, "cottage #{ci} glass tint must stay deeply dark, got linear luma {avg_gable_luma:.4}");
         }
     }
 }

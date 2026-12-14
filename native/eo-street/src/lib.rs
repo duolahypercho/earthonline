@@ -821,7 +821,7 @@ pub struct StreetWorld {
     pub(crate) streetscape_paving_overlay: std::sync::OnceLock<Option<Arc<eo_streetscape::paving_material::PavingOverlay>>>,
     /// (`--switchback-streets`) ultra-fast O(1) cached per-tile pre-check `(has_switchback, has_steps)`
     /// avoiding `StreetscapeWorld` builds on non-switchback tiles during prop/sign queries.
-    pub(crate) switchback_tile_candidates: Mutex<HashMap<(i32, i32), (bool, bool)>>,
+    pub(crate) switchback_tile_candidates: Mutex<HashMap<(i32, i32), (bool, bool, bool)>>,
 }
 
 /// (`--midblock-crossings`) A signalised, beaconed or flashing crossing
@@ -2391,7 +2391,7 @@ impl StreetWorld {
 
     /// The near (full) street surface of one tile.
     pub fn tile_mesh(&self, key: (i32, i32)) -> TileMesh {
-        if self.o.streetscape {
+        if self.uses_streetscape_for_tile(key) {
             if let Some(mut m) = self.streetscape_native_tile_mesh(key, eo_streetscape::mesh::StreetscapeLod::Near) {
                 self.apply_surface_overlays(key, &mut m);
                 // Ensure surface parking lots render cleanly under `--streetscape` (from S5
@@ -2603,7 +2603,7 @@ impl StreetWorld {
     pub fn tile_caches_line(&self) -> String {
         let line = |name: &str, h: &tile_cache::Held| format!("{name} {} tiles {:.0} MB ({} read, {} built)", h.tiles, h.bytes as f64 / (1 << 20) as f64, h.hits, h.misses);
         let mut parts: Vec<String> = self.tile_caches_held().iter().map(|(name, h)| line(name, h)).collect();
-        if self.o.streetscape {
+        if self.o.streetscape || self.o.real_switchbacks {
             parts.push(line("streetscape", &self.streetscape_cache.held()));
         }
         parts.join(", ")
@@ -2824,8 +2824,8 @@ impl StreetWorld {
         if let Some(s) = self.surface_cache.get(key) {
             return s;
         }
-        if self.o.streetscape {
-            // (`--streetscape`) `streetscape_native_tile_mesh` solves with a +/-128 m halo and
+        if self.uses_streetscape_for_tile(key) {
+            // (`--streetscape` / localized `--real-switchbacks`) `streetscape_native_tile_mesh` solves with a +/-128 m halo and
             // clips all streetscape geometry, verges, and lots cleanly to tile `key`'s exact
             // 128 m bounds (`[key.0 * 128, (key.0 + 1) * 128) x [key.1 * 128, (key.1 + 1) * 128)`),
             // so tile `key`'s own mesh already covers every point queried via `tile_key(x, z)`.

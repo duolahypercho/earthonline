@@ -579,3 +579,82 @@ fn lk_sky_dome(dir: vec3<f32>) -> vec3<f32> {
     let below = lk_smooth(0.035, -0.02, d.y);
     return mix(base, haze, clamp(band + below * 0.94, 0.0, 1.0));
 }
+// ---- Glass optics: the one place for the glass maths every pipeline shares ----
+// Building panes, city glass, car and rail glass, far facades and the traced
+// reflections all read their Fresnel here, so a change to how glass reflects is
+// made once. Pure scalar maths only (no environment reads), so the ray-traced
+// passes, which get this file but not look_light.wgsl, can call it too.
+// `nv` is the cosine between the normal and the eye, already guarded by the caller
+// (each site keeps its own floor, 0, 1e-4 or 1e-3, so its output is unchanged).
+
+// Schlick's Fresnel from a face's reflectance head-on `f0`, at exponent `p`
+// (5 is Schlick's own; the double-pane estimates use 4).
+fn glass_schlick(f0: f32, nv: f32, p: f32) -> f32 {
+    return f0 + (1.0 - f0) * pow(1.0 - nv, p);
+}
+
+fn glass_schlick3(f0: vec3<f32>, nv: f32, p: f32) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - nv, p);
+}
+
+// Two faces of reflectance `r` with the light bouncing between them (a single
+// sheet's two faces, or a sealed double-pane unit read as one coated face):
+// `2R / (1 + R)`, no absorption (rooms.wgsl `rm_pane_igu` is the absorbing model).
+fn glass_igu(r: f32) -> f32 {
+    return (2.0 * r) / (1.0 + r);
+}
+
+fn glass_igu3(r: vec3<f32>) -> vec3<f32> {
+    return (2.0 * r) / (vec3<f32>(1.0) + r);
+}
+
+// The share of a traced reflection kept under the surface's specular occlusion
+// `so`: real rays already resolve what blocks them, so only a little of the
+// screen's occlusion is applied on top.
+fn glass_trace_occ(so: f32) -> f32 {
+    return mix(0.86, 1.0, so);
+}
+
+// What a coated pane of reflectance `f0` reflects beyond the plain 0.04 the
+// light rig already gives every glass face (far facades: hlod_draw.wgsl
+// `hl_glass_sky`, far_box.wgsl `fb_glass_sky`).
+fn glass_far_extra(f0: vec3<f32>, nv: f32) -> vec3<f32> {
+    let fres = pow(1.0 - nv, 5.0);
+    let f = f0 + (vec3<f32>(1.0) - f0) * fres;
+    return max(f - vec3<f32>(0.04 + 0.96 * fres), vec3<f32>(0.0));
+}
+// sf:MIP_BIAS+
+
+// Global negative MIP bias gradient scale (`look.cam_fwd.w` carries log2 bias <= 0.0):
+// scales screen-space UV gradients by 2^bias when TSR or TAAU/DRS is active.
+fn taau_grad_scale() -> f32 {
+    return select(1.0, exp2(look.cam_fwd.w), look.cam_fwd.w < -1e-4);
+}
+// sf:end
+// sf:DRS+
+// Zero-allocation dynamic resolution scaling active sub-rect helpers.
+// `look.wb[0].w`, `look.wb[1].w`: current frame active scene sub-rect `(rw, rh)` (even, clamped 64..=out).
+// `look.wb[2].w`, `look.dome_zenith.w`: previous frame half-res AO/GI sub-rect `(ao_w, ao_h)` matching `look.ao_vp`.
+fn drs_active_dims(alloc: vec2<u32>) -> vec2<i32> {
+    let hi = max(vec2<i32>(alloc), vec2<i32>(1));
+    if (look.wb[0].w > 0.5 && look.wb[1].w > 0.5) {
+        return clamp(vec2<i32>(i32(look.wb[0].w + 0.5), i32(look.wb[1].w + 0.5)), vec2<i32>(1), hi);
+    }
+    return hi;
+}
+
+fn drs_ao_dims(alloc: vec2<u32>) -> vec2<i32> {
+    let hi = max(vec2<i32>(alloc), vec2<i32>(1));
+    if (look.wb[2].w > 0.5 && look.dome_zenith.w > 0.5) {
+        return clamp(vec2<i32>(i32(look.wb[2].w + 0.5), i32(look.dome_zenith.w + 0.5)), vec2<i32>(1), hi);
+    }
+    return hi;
+}
+
+fn drs_clamp_uv(uv: vec2<f32>, act: vec2<f32>, alloc: vec2<f32>) -> vec2<f32> {
+    let a = max(alloc, vec2<f32>(1.0));
+    let scale = clamp(act / a, vec2<f32>(0.0), vec2<f32>(1.0));
+    let ht = 0.5 / a;
+    return clamp(uv * scale, ht, max(scale - ht, ht));
+}
+// sf:end

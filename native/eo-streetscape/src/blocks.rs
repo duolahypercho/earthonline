@@ -492,7 +492,7 @@ fn build_continuous_corner_apron(
     let lb = &j.leg_mouths[fillet.leg_b];
     let ca = &net.corridors[la.corridor_idx];
     let cb = &net.corridors[lb.corridor_idx];
-    if (is_freeway(ca) && is_freeway(cb)) || ca.is_switchback || cb.is_switchback {
+    if (is_freeway(ca) && is_freeway(cb)) || (ca.is_switchback && cb.is_switchback) {
         return None;
     }
     let sa_sec = &sections[la.corridor_idx];
@@ -512,7 +512,7 @@ fn build_continuous_corner_apron(
 
     let walk_cutoff = if surveyed_frontages { 0.0 } else { 0.1 };
     // Outward-right of leg A -> corridor-right if `at_start`, corridor-left if `!at_start`.
-    let walk_a = if is_freeway(ca) || ca.rural_verge_ditch {
+    let walk_a = if is_freeway(ca) || ca.rural_verge_ditch || ca.is_switchback {
         0.0
     } else if la.at_start {
         let w = sa_sec.walk_right_at(s_a);
@@ -532,7 +532,7 @@ fn build_continuous_corner_apron(
     };
 
     // Outward-left of leg B -> corridor-left if `at_start`, corridor-right if `!at_start`.
-    let walk_b = if is_freeway(cb) || cb.rural_verge_ditch {
+    let walk_b = if is_freeway(cb) || cb.rural_verge_ditch || cb.is_switchback {
         0.0
     } else if lb.at_start {
         let w = sb_sec.walk_left_at(s_b);
@@ -758,11 +758,15 @@ fn build_continuous_corner_apron(
         mx[0] = mx[0].max(b[0]);
         mx[1] = mx[1].max(b[1]);
     }
-    let side_a = if la.at_start { 1 } else { -1 };
+    let (owner_corridor_idx, side_a) = if ca.is_switchback {
+        (lb.corridor_idx, if lb.at_start { -1 } else { 1 })
+    } else {
+        (la.corridor_idx, if la.at_start { 1 } else { -1 })
+    };
     Some(CornerApron {
         cluster_id: j.cluster_id,
         fillet_idx,
-        corridor_idx: la.corridor_idx,
+        corridor_idx: owner_corridor_idx,
         side_a,
         kind,
         polys,

@@ -260,9 +260,13 @@ POLL_S = 2.0
 def run_ab(out: Path, base_cmd: str, new_cmd: str, rounds: int, retries: int = 2,
            disturbed_ms: float = DISTURBED_MS, overlap: bool = True) -> tuple[list[str], list[str]]:
     wrapper = shlex.split(os.environ.get("EO_RUN_WRAPPER", ""))
+    if overlap and not wrapper and rounds >= 1:
+        print("bench_ab: EO_RUN_WRAPPER is unset; running sequentially without GPU gate coordination "
+              "(set EO_RUN_WRAPPER to overlap runs cleanly)", file=sys.stderr, flush=True)
     done = {"base": [], "new": []}
 
     def phase(order: list[tuple[str, str]], extra: list[str]) -> None:
+        t0 = time.monotonic()
         jobs = []
         for side, label in order:
             dest = out / label
@@ -270,8 +274,15 @@ def run_ab(out: Path, base_cmd: str, new_cmd: str, rounds: int, retries: int = 2
             cmd = wrapper + shlex.split(base_cmd if side == "base" else new_cmd) + extra + ["--out", str(dest), "--label", label]
             jobs.append((label, cmd, dest, out / f"{label}.log"))
         run_jobs(jobs, overlap and bool(wrapper))
+        waits = []
         for (side, _), job in zip(order, jobs):
             done[side].append(str(job[2]))
+            w = (load_run(str(job[2])).get("load_ms") or {}).get("gpu_turn_wait")
+            if isinstance(w, (int, float)):
+                waits.append(w / 1000.0)
+        wall_s = time.monotonic() - t0
+        wait_note = f", max gpu_turn_wait {max(waits):.1f} s" if waits else ""
+        print(f"bench_ab: phase done in {wall_s:.1f} s ({len(jobs)} runs{wait_note})", file=sys.stderr, flush=True)
 
     phase([(side, f"{side}-{i}") for i in range(1, rounds + 1)
            for side in (("base", "new") if i % 2 else ("new", "base"))], [])

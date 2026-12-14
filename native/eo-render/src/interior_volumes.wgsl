@@ -215,3 +215,17 @@ fn iv_env_fallback(r: vec3<f32>, tint: vec3<f32>, base_irrad: f32) -> vec3<f32> 
     let t = select(vec3<f32>(1.0), tint, any(tint > vec3<f32>(1e-4)));
     return mix(mix(floor_col, wall_col, up), ceil_col, ceil_hi) * t * base_irrad;
 }
+
+// Higher-contrast architectural interior fallback used under `--unified-gi` / `--hybrid-reflect`
+// so floors without a local parallax probe still reflect distinct overhead ceiling luminance over
+// darker lower walls instead of a uniform grey wash.
+fn iv_env_fallback_crisp(r: vec3<f32>, tint: vec3<f32>, base_irrad: f32) -> vec3<f32> {
+    let up = smoothstep(-0.12, 0.36, r.y);
+    let ceil_hi = smoothstep(0.30, 0.82, r.y);
+    let overhead_band = smoothstep(0.48, 0.92, r.y);
+    let floor_col = vec3<f32>(0.56, 0.55, 0.53) * 0.24;
+    let wall_col = vec3<f32>(0.46, 0.45, 0.44) * 0.36;
+    let ceil_col = vec3<f32>(0.98, 0.96, 0.92) * (0.78 + 0.42 * overhead_band);
+    let t = select(vec3<f32>(1.0), tint, any(tint > vec3<f32>(1e-4)));
+    return mix(mix(floor_col, wall_col, up), ceil_col, ceil_hi) * t * base_irrad;
+}

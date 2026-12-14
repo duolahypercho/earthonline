@@ -544,6 +544,10 @@ pub struct HeroLocoInput {
     pub airborne: bool,
     /// Optional native standing idle pose (from Rocketbox neutral idle clip).
     pub idle_pose: Option<CorePose>,
+    /// Pelvis height ratio when evaluating onto a different proportion group's bind
+    /// (e.g. a `--player-dna` archetype whose bind pelvis height differs from `hl.bind`);
+    /// `1.0` for the primary player skeleton.
+    pub pelvis_y_scale: f32,
 }
 
 impl Default for HeroLocoInput {
@@ -563,6 +567,7 @@ impl Default for HeroLocoInput {
             crouching: false,
             airborne: false,
             idle_pose: None,
+            pelvis_y_scale: 1.0,
         }
     }
 }
@@ -986,6 +991,10 @@ impl HeroLocomotionController {
 
         // Expand 22-joint core pose into full 55-joint BipPose with exact FK.
         let mut pose = blended_core.to_bip_pose(bind);
+        if (inp.pelvis_y_scale - 1.0).abs() > 1e-3 && inp.pelvis_y_scale.is_finite() {
+            pose.pos[J_PELVIS].y *= inp.pelvis_y_scale.clamp(0.75, 1.35);
+            pose.solve_fk(bind);
+        }
 
         // 4a. Gait-Aware Hand & Finger Articulation (preserves full natural athletic arm swing!).
         articulate_locomotion_hands(&mut pose, bind, self.shown_speed);

@@ -780,3 +780,47 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
         "non-switchback tiles must have near-zero switchback overhead (ON={on_ms:.1} ms vs OFF={off_ms:.1} ms)"
     );
 }
+
+#[test]
+fn localized_real_switchbacks_activates_lombard_hyde_and_leavenworth_only() {
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let elev = Arc::new(ElevationGrid::load(&paths).unwrap());
+    let rings: Vec<Vec<[f64; 2]>> = city
+        .buildings
+        .iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect();
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.streetscape = false;
+    o.real_switchbacks = true;
+    let lift = o.open_ground_lift;
+    let w = StreetWorld::build(
+        o,
+        StreetCity::load().unwrap(),
+        Terrain { grid: elev, carpet_lift: lift },
+        BuildingIndex::new(rings),
+    );
+    for key in [(-1, -21), (0, -21), (1, -21)] {
+        let uses = w.uses_streetscape_for_tile(key);
+        let mesh = w.tile_mesh(key);
+        let has_sem = !mesh.semantics.is_empty();
+        println!(
+            "tile {key:?}: uses_streetscape={uses}, verts={}, sem={}, tris={}",
+            mesh.positions.len(),
+            mesh.semantics.len(),
+            mesh.indices.len() / 3
+        );
+        assert!(uses, "Lombard tile {key:?} must activate localized streetscape under --real-switchbacks");
+        assert!(has_sem, "Lombard tile {key:?} must emit VertexSemantics under --real-switchbacks");
+    }
+    let hyde_y = w.paved_at(-13.20, -2650.46);
+    let hyde_layer = w.paved_layer_at(-13.20, -2650.46);
+    println!("Hyde/Lombard SE (-13.20, -2650.46): paved_at={hyde_y:?}, layer={hyde_layer:?}");
+    for normal in [(8, -10), (5, -4), (2, 12), (-12, -20)] {
+        assert!(
+            !w.uses_streetscape_for_tile(normal),
+            "non-switchback tile {normal:?} must stay legacy under --real-switchbacks"
+        );
+    }
+}

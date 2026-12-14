@@ -158,6 +158,24 @@ impl Out<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn put_hv(&mut self, id: usize, site: Site, x: f64, y: f64, z: f64, grad: [f32; 2], yaw: Option<f32>, scale_xz: f32, scale_y: f32, stretch: f32) {
+        self.put_tinted(id, site, x, y, z, grad, yaw, scale_xz, scale_y, stretch, [1.0; 3]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_tinted(
+        &mut self,
+        id: usize,
+        site: Site,
+        x: f64,
+        y: f64,
+        z: f64,
+        grad: [f32; 2],
+        yaw: Option<f32>,
+        scale_xz: f32,
+        scale_y: f32,
+        stretch: f32,
+        tint_mul: [f32; 3],
+    ) {
         let sp = &table()[id];
         let c = cell_of(sp, x, z);
         if !self.taken.insert((id as u16, c.0, c.1)) {
@@ -171,7 +189,7 @@ impl Out<'_> {
             yaw: yaw.unwrap_or(jyaw),
             scale: [s[0] * scale_xz, s[1] * scale_y, s[2] * scale_xz * stretch],
             lean,
-            tint,
+            tint: [tint[0] * tint_mul[0], tint[1] * tint_mul[1], tint[2] * tint_mul[2]],
             grad,
             seed,
         });
@@ -183,12 +201,18 @@ pub fn species_used(bits: u32) -> Vec<usize> {
     let mut names: Vec<&str> = vec![];
     if bits & BASIN != 0 {
         names.extend(["oxalis", "poa", "litter", "dandelion", "plantain", "bed", "agapanthus", "rosemary"]);
+        if eo_landmarks::ground_cover::corridor_grass() {
+            names.push("alyssum");
+        }
     }
     if bits & KERB != 0 {
         names.extend(["agapanthus", "lavender", "rosemary", "ceanothus", "salvia", "valerian", "aeonium", "alyssum", "bed", "litter", "poa", "dandelion"]);
     }
     if bits & CRACK != 0 {
         names.extend(["moss", "poa", "dandelion", "sowthistle", "alyssum", "plantain", "valerian", "agapanthus"]);
+        if eo_landmarks::ground_cover::corridor_grass() {
+            names.push("litter");
+        }
     }
     if bits & IVY != 0 {
         names.push("ivy");
@@ -300,8 +324,17 @@ fn basin(b: &Prop, o: &mut Out) {
             });
         }
     }
+    let corridor_basin = eo_landmarks::ground_cover::corridor_grass() && eo_landmarks::ground_cover::in_corridor_basin_zone(c[0], c[1]);
     let h = unit(hash_pos(c[0], c[1], 0xba51));
-    let mix: Vec<(usize, f64)> = if h < 0.16 {
+    let mix: Vec<(usize, f64)> = if corridor_basin {
+        if h < 0.25 {
+            ids(&[("litter", 0.32), ("poa", 0.28), ("oxalis", 0.22), ("alyssum", 0.10), ("dandelion", 0.08)])
+        } else if h < 0.72 {
+            ids(&[("oxalis", 0.50), ("poa", 0.20), ("alyssum", 0.12), ("litter", 0.10), ("dandelion", 0.08)])
+        } else {
+            ids(&[("poa", 0.34), ("dandelion", 0.16), ("plantain", 0.16), ("oxalis", 0.14), ("alyssum", 0.08), ("litter", 0.12)])
+        }
+    } else if h < 0.16 {
         ids(&[("litter", 0.55), ("poa", 0.30), ("oxalis", 0.15)])
     } else if h < 0.66 {
         ids(&[("oxalis", 0.8), ("poa", 0.1), ("litter", 0.05), ("dandelion", 0.05)])
@@ -310,7 +343,17 @@ fn basin(b: &Prop, o: &mut Out) {
     } else {
         ids(&[("poa", 0.3), ("dandelion", 0.2), ("plantain", 0.2), ("litter", 0.3)])
     };
-    let (pitch, keep) = if h < 0.16 { (0.28, 0.72) } else if h < 0.66 { (0.24, 0.92) } else if h < 0.88 { (0.19, 0.9) } else { (0.26, 0.6) };
+    let (pitch, keep) = if corridor_basin {
+        if h < 0.25 { (0.22, 0.86) } else if h < 0.72 { (0.20, 0.94) } else { (0.18, 0.92) }
+    } else if h < 0.16 {
+        (0.28, 0.72)
+    } else if h < 0.66 {
+        (0.24, 0.92)
+    } else if h < 0.88 {
+        (0.19, 0.9)
+    } else {
+        (0.26, 0.6)
+    };
     let (nu, nv) = ((across / pitch).ceil() as i32, (along / pitch).ceil() as i32);
     for i in 0..nu {
         for j in 0..nv {
@@ -334,7 +377,11 @@ fn basin(b: &Prop, o: &mut Out) {
     // (staying clear of the trunk and sidewalk throughway while remaining legible to 55 m).
     let accents = ids(&[("agapanthus", 0.62), ("rosemary", 0.38)]);
     if !accents.is_empty() {
-        let n_accents = 2 + usize::from(unit(hash_pos(c[0], c[1], 0xacc1)) < 0.55);
+        let n_accents = if corridor_basin {
+            3 + usize::from(unit(hash_pos(c[0], c[1], 0xacc1)) < 0.45)
+        } else {
+            2 + usize::from(unit(hash_pos(c[0], c[1], 0xacc1)) < 0.55)
+        };
         let a0 = unit(hash_pos(c[0], c[1], 0xacc2)) as f64 * std::f64::consts::TAU;
         let hu = (0.5 * across - 0.15).max(0.08);
         let hv = (0.5 * along - 0.16).max(0.10);
@@ -846,6 +893,27 @@ fn verge_tufts(w: &PropsWorld, e: &Entry, props: &[Prop], basins: &[&Prop], o: &
     let edge_mix = ids(&[("poa", 0.72), ("moss", 0.18), ("plantain", 0.10)]);
     let poa_id = index("poa");
     let strap_id = index("agapanthus");
+    let corridor_on = eo_landmarks::ground_cover::corridor_grass();
+    let vacant_edge_mix = ids(&[
+        ("poa", 0.30),
+        ("plantain", 0.17),
+        ("dandelion", 0.14),
+        ("sowthistle", 0.11),
+        ("alyssum", 0.08),
+        ("valerian", 0.06),
+        ("moss", 0.07),
+        ("litter", 0.07),
+    ]);
+    let vacant_core_mix = ids(&[
+        ("poa", 0.34),
+        ("sowthistle", 0.18),
+        ("dandelion", 0.16),
+        ("plantain", 0.14),
+        ("valerian", 0.10),
+        ("alyssum", 0.08),
+    ]);
+    let vacant_low_mix = ids(&[("poa", 0.42), ("plantain", 0.24), ("dandelion", 0.16), ("alyssum", 0.10), ("moss", 0.08)]);
+    let litter_id = index("litter");
     if grass_mix.is_empty() {
         return;
     }
@@ -955,6 +1023,111 @@ fn verge_tufts(w: &PropsWorld, e: &Entry, props: &[Prop], basins: &[&Prop], o: &
             let edge_du = 0.28 + 0.34 * unit(re.rotate_left(5)) as f64;
             let edge_ss = (s + (unit(re.rotate_left(11)) as f64 - 0.5) * 0.42).clamp(0.2, e.length - 0.2);
             let (ex, ez, ef) = at(e, edge_ss, side * (u_edge + edge_du));
+            let in_vacant_parcel = corridor_on && eo_landmarks::ground_cover::in_market_vacant_parcel(ex, ez);
+            if in_vacant_parcel {
+                // (`--corridor-grass`) Market Street open/vacant parcel: cohesive curb-hugging
+                // California coastal weed & dry grass ribbon + dry leaf/grit apron, then grouped
+                // interior colonies with warm olive-straw coastal tinting (zero isolated dark dots).
+                let dry_tint = |r: u32, sp_id: &str| -> [f32; 3] {
+                    let v = unit(r.rotate_left(31));
+                    if sp_id == "poa" {
+                        [1.18 + 0.18 * v, 1.02 + 0.08 * v, 0.64 + 0.14 * v]
+                    } else if matches!(sp_id, "sowthistle" | "dandelion" | "plantain") {
+                        [1.10 + 0.12 * v, 0.98 + 0.08 * v, 0.72 + 0.12 * v]
+                    } else {
+                        [1.04 + 0.08 * v, 0.98 + 0.06 * v, 0.86 + 0.10 * v]
+                    }
+                };
+                // 1a. Dense curb/sidewalk-edge coastal weed, dry grass & earth/litter seam (0.16..1.85 m).
+                for band in 0..3u32 {
+                    let rb = hash_pos(s * 1.7 + band as f64 * 13.3, outer + k as f64 * 23.0, 0x7c10 + band);
+                    let b_du = match band {
+                        0 => 0.18 + 0.34 * unit(rb.rotate_left(5)) as f64,
+                        1 => 0.56 + 0.58 * unit(rb.rotate_left(5)) as f64,
+                        _ => 1.15 + 0.72 * unit(rb.rotate_left(5)) as f64,
+                    };
+                    let b_ss = (s + (unit(rb.rotate_left(11)) as f64 - 0.5) * 0.40).clamp(0.2, e.length - 0.2);
+                    let (bx, bz, bf) = at(e, b_ss, side * (u_edge + b_du));
+                    let edge_p = 0.58 * verge_clump(bx, bz, 2.2) + 0.42 * verge_clump(bx - 4.7, bz + 7.9, 0.85);
+                    let thresh = if band == 0 { 0.68 + 0.30 * edge_p } else { 0.56 + 0.38 * edge_p };
+                    if (unit(rb) as f64) < thresh && clear_point(walk_y, bx, bz, &bf, 0.18, 0.72) {
+                        let id = pick(&vacant_edge_mix, unit(rb.rotate_left(17)) as f64);
+                        let sp = &table()[id];
+                        let sc = match sp.id.as_str() {
+                            "moss" => 1.65 + 0.90 * unit(rb.rotate_left(23)),
+                            "litter" => 1.35 + 0.70 * unit(rb.rotate_left(23)),
+                            "poa" => 1.05 + 0.62 * unit(rb.rotate_left(23)),
+                            "valerian" | "sowthistle" => 0.85 + 0.46 * unit(rb.rotate_left(23)),
+                            _ => 0.98 + 0.50 * unit(rb.rotate_left(23)),
+                        };
+                        let flat = matches!(sp.id.as_str(), "moss" | "litter");
+                        let yaw = flat.then(|| bf.tx.atan2(bf.tz) as f32);
+                        let stretch = if flat { 1.50 + 0.85 * unit(rb.rotate_left(27)) } else { 1.0 };
+                        o.put_tinted(id, Site::Crack, bx, w.ground(bx, bz), bz, grad_at(w, bx, bz), yaw, sc, sc, stretch, dry_tint(rb, &sp.id));
+                        if let Some(lid) = litter_id {
+                            if band <= 1 && unit(rb.rotate_left(29)) < 0.70 {
+                                let lx = bx + bf.tx * (unit(rb.rotate_left(7)) as f64 - 0.5) * 0.36 + bf.nx * side * 0.16;
+                                let lz = bz + bf.tz * (unit(rb.rotate_left(7)) as f64 - 0.5) * 0.36 + bf.nz * side * 0.16;
+                                if clear_point(walk_y, lx, lz, &bf, 0.18, 0.68) {
+                                    let lsc = 1.30 + 0.60 * unit(rb.rotate_left(13));
+                                    o.put_tinted(lid, Site::Crack, lx, w.ground(lx, lz), lz, grad_at(w, lx, lz), Some(bf.tx.atan2(bf.tz) as f32), lsc, lsc, 1.55, [1.02, 0.94, 0.82]);
+                                }
+                            }
+                        }
+                    }
+                }
+                // 1b. Cohesive multi-species California coastal weed & dry-grass drift islands across
+                //     the open parcel interior (1.20..18.0 m) grounded in litter aprons (no isolated dots).
+                let mut du = 1.20;
+                while du <= 18.0 {
+                    let r = hash_pos(s * 1.3 + du * 7.1, outer + k as f64 * 53.0 + e.points[0][1], 0x7c20);
+                    let ss = (s + (unit(r.rotate_left(3)) as f64 - 0.5) * 0.46).clamp(0.2, e.length - 0.2);
+                    let uu = u_edge + du + (unit(r.rotate_left(9)) as f64 - 0.5) * 0.40;
+                    let (x, z, f) = at(e, ss, side * uu);
+                    if w.street.buildings.contains(x, z) || w.roadway.hit(x, z, 0.35).is_some() {
+                        break;
+                    }
+                    let colony = 0.64 * verge_clump(x, z, 2.80) + 0.36 * verge_clump(x + 9.7, z - 6.3, 1.05);
+                    if colony > 0.34 && (unit(r) as f64) < ((colony - 0.28) * 1.30).min(0.86) && clear_point(walk_y, x, z, &f, 0.28, 0.72) {
+                        let cid = pick(&vacant_core_mix, unit(r.rotate_left(15)) as f64);
+                        let csp = &table()[cid];
+                        let csc = match csp.id.as_str() {
+                            "poa" => 1.15 + 0.65 * unit(r.rotate_left(21)),
+                            "valerian" | "sowthistle" => 0.90 + 0.48 * unit(r.rotate_left(21)),
+                            _ => 1.00 + 0.52 * unit(r.rotate_left(21)),
+                        };
+                        o.put_tinted(cid, Site::Crack, x, w.ground(x, z), z, grad_at(w, x, z), None, csc, csc, 1.0, dry_tint(r, &csp.id));
+                        // Ring the colony core with 4 tight companion weeds/grasses + grounding litter aprons.
+                        for m in 0..4u32 {
+                            let rm = r.rotate_left(7 + m * 7);
+                            let ang = (m as f64 * 0.25 + unit(rm) as f64 * 0.22) * std::f64::consts::TAU;
+                            let rad = 0.22 + 0.34 * unit(rm.rotate_left(5)) as f64;
+                            let (sx, sz) = (x + ang.cos() * rad, z + ang.sin() * rad);
+                            if !clear_point(walk_y, sx, sz, &f, 0.24, 0.72) {
+                                continue;
+                            }
+                            let sid = if m == 3 {
+                                litter_id.unwrap_or_else(|| pick(&vacant_low_mix, unit(rm.rotate_left(11)) as f64))
+                            } else {
+                                pick(&vacant_low_mix, unit(rm.rotate_left(11)) as f64)
+                            };
+                            let ssp = &table()[sid];
+                            let ssc = if ssp.id == "litter" {
+                                1.45 + 0.70 * unit(rm.rotate_left(17))
+                            } else if ssp.id == "moss" {
+                                1.75 + 0.85 * unit(rm.rotate_left(17))
+                            } else {
+                                0.92 + 0.54 * unit(rm.rotate_left(17))
+                            };
+                            let stretch = if matches!(ssp.id.as_str(), "litter" | "moss") { 1.48 } else { 1.0 };
+                            o.put_tinted(sid, Site::Crack, sx, w.ground(sx, sz), sz, grad_at(w, sx, sz), None, ssc, ssc, stretch, dry_tint(rm, &ssp.id));
+                        }
+                    }
+                    du += 0.64;
+                }
+                s += 0.38;
+                continue;
+            }
             let edge_patch = 0.6 * verge_clump(ex, ez, 2.0) + 0.4 * verge_clump(ex - 5.1, ez + 8.3, 0.9);
             if (unit(re) as f64) < (0.35 + 0.55 * edge_patch) && clear_point(walk_y, ex, ez, &ef, 0.24, 0.72) {
                 let id = pick(&edge_mix, unit(re.rotate_left(17)) as f64);
@@ -1174,5 +1347,20 @@ mod tests {
         let w = [(3usize, 1.0), (5, 3.0)];
         let n5 = (0..1000).filter(|i| pick(&w, *i as f64 / 1000.0) == 5).count();
         assert!((700..800).contains(&n5), "{n5}");
+    }
+
+    #[test]
+    fn corridor_grass_cooks_litter_and_alyssum_and_restores_when_off() {
+        let off_crack = eo_landmarks::ground_cover::with_corridor_grass(false, || species_used(CRACK));
+        let on_crack = eo_landmarks::ground_cover::with_corridor_grass(true, || species_used(CRACK));
+        let litter = index("litter").unwrap();
+        assert!(!off_crack.contains(&litter), "baseline CRACK species_used unchanged when OFF");
+        assert!(on_crack.contains(&litter), "corridor_grass ON cooks litter for vacant-parcel verges");
+
+        let off_basin = eo_landmarks::ground_cover::with_corridor_grass(false, || species_used(BASIN));
+        let on_basin = eo_landmarks::ground_cover::with_corridor_grass(true, || species_used(BASIN));
+        let alyssum = index("alyssum").unwrap();
+        assert!(!off_basin.contains(&alyssum), "baseline BASIN species_used unchanged when OFF");
+        assert!(on_basin.contains(&alyssum), "corridor_grass ON cooks alyssum for corridor tree wells");
     }
 }

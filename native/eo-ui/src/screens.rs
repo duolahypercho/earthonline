@@ -938,6 +938,16 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 live: true,
             },
             SettingRow {
+                label: "Dynamic Resolution",
+                value: settings::option_label(&s.performance.dynamic_res).to_string(),
+                kind: RowKind::Cycle,
+                action: Action::PlayerCycle("dynamicRes", 0),
+                frac: None,
+                toggle_on: false,
+                desc: "Automatically scales internal 3D resolution without stalling to hold a target frame rate (60\u{2013}120 fps). Off keeps fixed render scale.",
+                live: c.startup.is_none_or(|st| st.drs_compiled),
+            },
+            SettingRow {
                 label: "V-Sync",
                 value: if pl.vsync { "ON".into() } else { "OFF".into() },
                 kind: RowKind::Toggle,
@@ -969,13 +979,13 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
             },
             SettingRow {
                 label: "Anti-Aliasing",
-                value: settings::option_label(&s.performance.antialiasing).to_string(),
+                value: settings::option_label(s.effective_antialiasing(pd)).to_string(),
                 kind: RowKind::Cycle,
                 action: Action::PlayerCycle("antialiasing", 0),
                 frac: None,
                 toggle_on: false,
-                desc: "Smooths building edges, cables, and street markings using SMAA or lightweight FXAA.",
-                live: false,
+                desc: "Temporal Super Resolution (TSR) reconstructs crisp edges, cables, and distant brickwork; TAA uses standard temporal anti-aliasing; Off disables temporal AA.",
+                live: c.startup.is_none_or(|st| st.tsr_compiled),
             },
             SettingRow {
                 label: "Brightness",
@@ -1286,7 +1296,8 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
 
     let rows = player_settings_rows(c);
     let row_count = rows.len().max(1);
-    let row_h = ((avail_h / 10.0).clamp(44.0, 76.0)).floor();
+    let visible_slots = (row_count as f32).clamp(10.0, 11.0);
+    let row_h = ((avail_h / visible_slots).clamp(44.0, 76.0)).floor();
     let total_h = row_count as f32 * row_h;
     c.scroll_max = (total_h - avail_h).max(0.0);
 
@@ -1320,15 +1331,31 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
     let val_st = st(Stack::Pause, 500, val_sz);
     let mono_st = st(Stack::HudMono, 500, val_sz * 0.94);
 
-    // Left column: borderless hairline-separated rows.
+    // Left column: borderless hairline-separated rows, scissored so scrolling tabs stay clear of the footer bar.
     let mut ry = body_top - c.scroll;
+    let list_bottom = body_top + avail_h;
     let ctl_center_x = mx + left_w - c.len(Len::Clamp(theme::px(110.0), theme::vw(9.5), theme::px(168.0)));
     let ctl_right_x = mx + left_w - 18.0;
+    let screen = [w, h];
+    p.set_scissor(Some(Rect::new(mx - 4.0, body_top - 2.0, left_w + 8.0, avail_h + 4.0)), screen);
 
     for (i, row) in rows.iter().enumerate() {
         let rr = Rect::new(mx, ry, left_w, row_h);
-        let idx = c.hit(rr, row.action, true);
+        let visible = ry + row_h > body_top && ry < list_bottom;
+        let hit_rr = if visible {
+            let y0 = ry.max(body_top);
+            let y1 = (ry + row_h).min(list_bottom);
+            Rect::new(mx, y0, left_w, (y1 - y0).max(0.0))
+        } else {
+            Rect::new(0.0, 0.0, 0.0, 0.0)
+        };
+        let idx = c.hit(hit_rr, row.action, true);
         let active = i == inspected_row;
+        if !visible {
+            let _ = idx;
+            ry += row_h;
+            continue;
+        }
 
         // Only the hovered/active row gets a frosted surface wash, subtle outer rim & 3.5px copper left bar.
         if active {
@@ -1422,9 +1449,10 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
         let _ = idx;
         ry += row_h;
     }
+    p.set_scissor(None, screen);
 
     // 4. Right Column: Elevated Frosted-Glass Inspection & Live Preview Card (consistent height across all 5 tabs).
-    let card_h = (10.0 * row_h).min(avail_h).max(400.0);
+    let card_h = (visible_slots * row_h).min(avail_h).max(400.0);
     let card = Rect::new(right_x, body_top, right_w, card_h);
     p.shadow(card, 14.0, 10.0, 22.0, rgba(3, 5, 10, 0.52));
     p.glass(card, 14.0, rgba(24, 28, 36, 0.68), 0.16, 0.12);

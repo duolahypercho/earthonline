@@ -62,7 +62,7 @@ const VEL_PACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
 /// Complete WGSL source for `motion_blur.wgsl` composed after `look_common_source()`.
 pub fn shader_source() -> String {
-    format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("motion_blur.wgsl"))
+    format!("{}\n{}", crate::look::look_common_source(), crate::look::sf_select(crate::wgsl!("motion_blur.wgsl")))
 }
 
 struct CachedBinds {

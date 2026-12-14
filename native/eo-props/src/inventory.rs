@@ -152,6 +152,7 @@ pub struct Row {
 }
 
 const EMB: &str = "public/assets/street-props/embarcadero-props-v1.provenance.json";
+const VLOG: &str = "public/assets/street-props/sf-vlog-props-v1.provenance.json";
 
 /// The row of one model (every model has one: test `every_model_has_a_row`).
 pub fn row(model: Model) -> Row {
@@ -201,6 +202,12 @@ pub fn row(model: Model) -> Row {
         Model::LampEmbarcadero => (P::UnsourcedRule("hand-authored stations along the Ferry Building axis (embarcadero_props.rs PROMENADE_LAMP_U_SURVEYED), no survey record"), D::HeroGlb(EMB)),
         Model::FerryCafePatio => (P::UnsourcedRule("hand-authored bays (embarcadero_props.rs CAFE_BAY_U_SURVEYED), no survey record"), D::HeroGlb(EMB)),
         Model::EmbarcaderoTreeGrate => (P::UnsourcedRule("hand-authored stations (embarcadero_props.rs PROMENADE_TREE_U_SURVEYED), no DataSF tree record"), D::HeroGlb(EMB)),
+        Model::RecologyCartCluster => (P::SourcedRule("citywide residential frontage/curb edges clear of garage cuts & CaStandards throughway (vlog_street_props.rs)"), D::HeroGlb(VLOG)),
+        Model::SfGamewellBox => (P::SourcedRule("citywide SF street corners clear of kerb ramps & CaStandards throughway (vlog_street_props.rs)"), D::HeroGlb(VLOG)),
+        Model::SfKioskJCDecaux => (P::SourcedRule("wide SF downtown/transit commercial corners clear of subway pits & CaStandards throughway (vlog_street_props.rs)"), D::HeroGlb(VLOG)),
+        Model::SfCafeParklet => (P::SourcedRule("SF commercial retail corridors on wide sidewalks or non-bike-lane parking bays (vlog_street_props.rs)"), D::HeroGlb(VLOG)),
+        Model::SfAwssHydrant => (P::SourcedRule("SF surveyed hydrants & corner spacing with CaStandards clearances (vlog_street_props.rs)"), D::HeroGlb(VLOG)),
+        Model::SfBigbellyBin => (P::SourcedRule("SF commercial corners & Muni stop flanks clear of CaStandards throughway (vlog_street_props.rs)"), D::HeroGlb(VLOG)),
     };
     Row { model, position, drawn }
 }
@@ -214,7 +221,7 @@ pub fn all_models() -> Vec<Model> {
 pub fn model_from_index(i: u32) -> Option<Model> {
     use Model::*;
     const ALL: [Model; crate::MODEL_COUNT] = [
-        SignalPole, MastArm, SignalHead, PedHead, SignPost, SignPlate, Tree, Palm, TactilePad, Hydrant, ParkingMeter, PayStation, SignPole, Bollard, WasteBin, BikeRack, NewsBox, Mailbox, LampHistoric, LampBanner, LampCobra, Planter, Bench, TransitShelter, BusStopFlag, Standpipe, WallMeter, CafeSet, SandwichBoard, UtilityBox, Scaffold, Barricade, PosterHoarding, PedSignalPost, SignalCabinet, TreeBasin, LampEmbarcadero, FerryCafePatio, EmbarcaderoTreeGrate,
+        SignalPole, MastArm, SignalHead, PedHead, SignPost, SignPlate, Tree, Palm, TactilePad, Hydrant, ParkingMeter, PayStation, SignPole, Bollard, WasteBin, BikeRack, NewsBox, Mailbox, LampHistoric, LampBanner, LampCobra, Planter, Bench, TransitShelter, BusStopFlag, Standpipe, WallMeter, CafeSet, SandwichBoard, UtilityBox, Scaffold, Barricade, PosterHoarding, PedSignalPost, SignalCabinet, TreeBasin, LampEmbarcadero, FerryCafePatio, EmbarcaderoTreeGrate, RecologyCartCluster, SfGamewellBox, SfKioskJCDecaux, SfCafeParklet, SfAwssHydrant, SfBigbellyBin,
     ];
     ALL.get(i as usize).copied()
 }

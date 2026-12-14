@@ -326,6 +326,15 @@ fn yd_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec
     tone = mix(tone, YD_LITTER * bed.tint * mix(vec3<f32>(1.0), ratio, 0.3), under);
     if (c == 3u) {
         tone = tone * yd_slab(world.xz, at.own, dpx, dpy, la == CC0_L_CONCRETE_FLOOR_WORN_001);
+        // Architectural concrete/stone border edging & shaded moss crevice where a rear/between-building
+        // yard walkway (`c == 3u`) borders garden lawn or planting (`c2 == 1u || 2u`).
+        if ((at.c2 == 1u || at.c2 == 2u) && at.own < 0.94) {
+            let edge_band = smoothstep(0.45, 0.62, at.own) * (1.0 - smoothstep(0.78, 0.94, at.own)) * near;
+            let seam_crevice = smoothstep(0.40, 0.54, at.own) * (1.0 - smoothstep(0.54, 0.68, at.own)) * near;
+            let kerb_tone = vec3<f32>(0.42, 0.40, 0.37);
+            tone = mix(tone, kerb_tone, edge_band * 0.52);
+            tone = tone * (1.0 - 0.26 * seam_crevice);
+        }
     }
     (*s).albedo = tone;
     var rel = mix(ta.alb.rgb, tb.alb.rgb, w);

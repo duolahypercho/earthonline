@@ -631,9 +631,18 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         var normal_gain = m.params.z;
         // GENERATED_ATLAS_BEGIN
         let layer = m.layer;
+// sf:MIP_BIAS-
         alb = textureSampleGrad(kit_albedo, kit_sampler, in.uv, layer, duvx, duvy);
         orm = textureSampleGrad(kit_orm, kit_sampler, in.uv, layer, duvx, duvy);
         nxy = textureSampleGrad(kit_normal, kit_sampler, in.uv, layer, duvx, duvy).xy * 2.0 - 1.0;
+// sf:MIP_BIAS+
+        let gs = taau_grad_scale();
+        let gdux = duvx * gs;
+        let gduy = duvy * gs;
+        alb = textureSampleGrad(kit_albedo, kit_sampler, in.uv, layer, gdux, gduy);
+        orm = textureSampleGrad(kit_orm, kit_sampler, in.uv, layer, gdux, gduy);
+        nxy = textureSampleGrad(kit_normal, kit_sampler, in.uv, layer, gdux, gduy).xy * 2.0 - 1.0;
+// sf:end
         if (alb.a < 0.5) {
             discard;
         }
@@ -1068,7 +1077,11 @@ fn pb_ground(foot: vec3<f32>) -> vec4<f32> {
     if (look.ao_params.x < 0.5 || frame.copy_step.z > 0.5) {
         return vec4<f32>(0.0);
     }
+// sf:DRS-
     let dims = vec2<i32>(textureDimensions(lk_ao_z));
+// sf:DRS+
+    let dims = drs_ao_dims(textureDimensions(lk_ao_z));
+// sf:end
     var sum = vec3<f32>(0.0);
     var found = 0.0;
     var brightest = vec3<f32>(0.0);

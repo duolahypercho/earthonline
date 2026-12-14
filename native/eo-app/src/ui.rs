@@ -144,9 +144,20 @@ pub(crate) fn effective_render_scale(s: &eo_ui::settings::Settings, out_h: u32) 
     if clamped >= 0.999 { 1.0 } else { clamped }
 }
 
+fn parse_dynamic_res_fps(v: &str) -> f32 {
+    match v {
+        "60" => 60.0,
+        "90" => 90.0,
+        "100" => 100.0,
+        "120" => 120.0,
+        _ => 0.0,
+    }
+}
+
 /// Apply stored `earth-online.features.v1` overrides and performance live toggles
-/// (`shadows`, `reflections`, `postEffects`, `resolutionScale`, `internalResolution`)
-/// onto `args` without overriding any explicit CLI flag present in `raw`.
+/// (`shadows`, `reflections`, `postEffects`, `resolutionScale`, `internalResolution`,
+/// `antialiasing`, `dynamicRes`) onto `args` without overriding any explicit CLI flag
+/// present in `raw`.
 ///
 /// When `apply_globals` is true (startup before worker threads launch), also updates
 /// process-level feature switches (`models`, `facade`, `eo_street`, `agents`, etc.).
@@ -155,6 +166,16 @@ pub(crate) fn apply_feature_overrides(
     raw: &[String],
     args: &mut Args,
     apply_globals: bool,
+) {
+    apply_feature_overrides_with(s, raw, args, apply_globals, false);
+}
+
+pub(crate) fn apply_feature_overrides_with(
+    s: &eo_ui::settings::Settings,
+    raw: &[String],
+    args: &mut Args,
+    apply_globals: bool,
+    play_defaults: bool,
 ) {
     if !cli_has_any(raw, &["--quality"]) {
         if s.performance.reflections == "off" && !cli_has_any(raw, &["--no-ssr", "--no-sky"]) {
@@ -169,6 +190,37 @@ pub(crate) fn apply_feature_overrides(
         && (s.performance.preset_name() == "custom" || !s.features.is_empty())
     {
         args.look.sky.render_scale = effective_render_scale(s, args.height);
+    }
+    if !cli_has_any(raw, &["--tsr", "--no-tsr", "--taa", "--no-taa", "--no-sky"]) {
+        match s.performance.antialiasing.as_str() {
+            "off" => {
+                args.look.sky.taa = false;
+                args.look.sky.tsr = false;
+            }
+            "tsr" => {
+                if s.features.preset.is_some() || !cli_has_any(raw, &["--quality"]) {
+                    args.look.sky.taa = true;
+                    args.look.sky.tsr = true;
+                }
+            }
+            "taa" => {
+                if s.features.preset.is_some()
+                    || (!play_defaults
+                        && !cli_has_any(raw, &["--quality"])
+                        && matches!(s.performance.lighting.as_str(), "low" | "medium"))
+                {
+                    args.look.sky.taa = true;
+                    args.look.sky.tsr = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !cli_has_any(raw, &["--dynamic-res", "--no-dynamic-res", "--no-sky"]) {
+        let fps = parse_dynamic_res_fps(&s.performance.dynamic_res);
+        if fps > 0.0 || s.features.preset.is_some() || args.look.sky.drs_target_fps > 0.0 {
+            args.look.sky.drs_target_fps = fps;
+        }
     }
     let f = &s.features;
     if f.is_empty() {
@@ -458,6 +510,9 @@ pub(crate) fn apply_feature_overrides(
             if !cli_has_any(raw, &["--people-gait", "--no-people-gait"]) {
                 eo_agents::motion::set_realistic_gait(v);
             }
+            if !cli_has_any(raw, &["--npc-hero-gait", "--no-npc-hero-gait"]) {
+                eo_agents::npc_gait::set_enabled(v);
+            }
         }
     }
     if let Some(v) = f.car_finish {
@@ -579,7 +634,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
     if s.performance.shadows == "off" && !cli_has_any(raw, &["--no-shadows"]) {
         args.look.shadows = false;
     }
-    apply_feature_overrides(s, raw, args, true);
+    apply_feature_overrides_with(s, raw, args, true, true);
 }
 
 /// Apply live-mutable settings changes to a running renderer (used by both `--ui`
@@ -626,6 +681,8 @@ pub(crate) fn apply_live_settings(
                 a.look.sky.cine_camera = saved_sky.cine_camera;
                 a.look.sky.cam_bits = saved_sky.cam_bits;
                 a.look.sky.render_scale = saved_sky.render_scale;
+                a.look.sky.drs_target_fps = saved_sky.drs_target_fps;
+                a.look.sky.drs_min_scale = saved_sky.drs_min_scale;
                 a.look.nature = saved_nature;
                 (a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish, a.look.car_lamps, a.look.car_wet) = saved_cars;
                 (
@@ -642,7 +699,7 @@ pub(crate) fn apply_live_settings(
         if s.performance.shadows == "off" && !cli_has_any(raw, &["--no-shadows"]) {
             a.look.shadows = false;
         }
-        apply_feature_overrides(s, raw, &mut a, false);
+        apply_feature_overrides_with(s, raw, &mut a, false, true);
         a
     } else {
         match Flags::parse_with(raw, Some(s)) {
@@ -671,6 +728,11 @@ pub(crate) fn apply_live_settings(
     let look = live_look(&start.look, &wanted.look);
     if format!("{look:?}") != format!("{:?}", renderer.look.options) {
         renderer.look.set_options(device, look);
+        renderer.set_drs_config(eo_render::drs::DrsConfig {
+            target_fps: look.sky.drs_target_fps,
+            min_scale: look.sky.drs_min_scale,
+            ..Default::default()
+        });
     }
 
     // Live time of day updates (without clobbering `[` / `]` hotkeys on unrelated edits).
@@ -845,10 +907,17 @@ impl Flags {
                 "--no-spectral-sky" => args.look.sky.spectral_sky = false,
                 "--photo-tonemap" => args.look.photo_tonemap = true,
                 "--no-photo-tonemap" => args.look.photo_tonemap = false,
+                "--hyper-tonemap" => args.look.hyper_tonemap = true,
+                "--no-hyper-tonemap" => args.look.hyper_tonemap = false,
                 "--lawn-mix" | "--no-lawn-mix" => {}
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
+                "--corridor-grass" | "--no-corridor-grass" => {}
+                "--vlog-street-assets" | "--no-vlog-street-assets" => {}
+                "--street-props-4k" | "--no-street-props-4k" => {}
+                "--frontage-paths" | "--no-frontage-paths" => {}
+                "--real-switchbacks" | "--no-real-switchbacks" => {}
                 "--optics-pbr" | "--no-optics-pbr" => {}
                 "--volumetric-clouds" => args.look.sky.volumetric_clouds = true,
                 "--no-volumetric-clouds" => args.look.sky.volumetric_clouds = false,
@@ -912,6 +981,8 @@ impl Flags {
                 | "--street-trees" | "--no-street-trees"
                 | "--crowd" | "--no-crowd"
                 | "--people-gait" | "--no-people-gait"
+                | "--hero-locomotion" | "--no-hero-locomotion"
+                | "--npc-hero-gait" | "--no-npc-hero-gait"
                 | "--far-facades" | "--no-far-facades" => {}
                 "--no-vsync" => args.vsync = false,
                 "--no-props" => args.props = false, // props in the UI's street
@@ -1020,14 +1091,19 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let unified_reflect = start.unified_reflect && wanted.unified_reflect;
     let window_sunlight = start.window_sunlight && wanted.window_sunlight;
     let street_pbr = start.street_pbr && wanted.street_pbr;
+    let tsr = start.sky.tsr && wanted.sky.tsr;
     let taa_polish = start.sky.taa_polish && wanted.sky.taa_polish;
     let rcas = start.sky.rcas && wanted.sky.rcas;
     let auto_exposure_v2 = start.sky.auto_exposure_v2 && wanted.sky.auto_exposure_v2;
     let dof = start.sky.dof && wanted.sky.dof;
     let motion_blur = start.sky.motion_blur && wanted.sky.motion_blur;
     let bloom_karis = start.sky.bloom_karis && wanted.sky.bloom_karis;
+    let motion_vectors = start.sky.motion_vectors && wanted.sky.motion_vectors;
     let photo_tonemap = start.photo_tonemap && wanted.photo_tonemap;
-    let render_scale = if start.sky.render_scale < 0.999 || start.sky.taa_polish {
+    let hyper_tonemap = start.hyper_tonemap && wanted.hyper_tonemap;
+    let drs_target_fps = if start.sky.drs_target_fps > 0.0 { wanted.sky.drs_target_fps } else { 0.0 };
+    let drs_min_scale = wanted.sky.drs_min_scale.clamp(0.5, 1.0);
+    let render_scale = if start.sky.render_scale < 0.999 || start.sky.taa_polish || start.sky.tsr || start.sky.drs_target_fps > 0.0 {
         wanted.sky.render_scale.clamp(0.5, 1.0)
     } else {
         1.0
@@ -1041,13 +1117,18 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.unified_reflect = unified_reflect;
     out.window_sunlight = window_sunlight;
     out.street_pbr = street_pbr;
+    out.sky.tsr = tsr;
     out.sky.taa_polish = taa_polish;
     out.sky.rcas = rcas;
     out.sky.auto_exposure_v2 = auto_exposure_v2;
     out.sky.dof = dof;
     out.sky.motion_blur = motion_blur;
     out.sky.bloom_karis = bloom_karis;
+    out.sky.motion_vectors = motion_vectors;
     out.photo_tonemap = photo_tonemap;
+    out.hyper_tonemap = hyper_tonemap;
+    out.sky.drs_target_fps = drs_target_fps;
+    out.sky.drs_min_scale = drs_min_scale;
     out.sky.render_scale = render_scale;
     out.lake_gusts = start.lake_gusts;
     out
@@ -1216,6 +1297,10 @@ pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
+    eo_props::vlog_street_props::set_from_args(&flags.raw);
+    eo_assets::street_props_4k::set_from_args(&flags.raw);
+    eo_render::front_yard::set_frontage_paths_from_args(&flags.raw);
+    eo_street::options::set_real_switchbacks_from_args(&flags.raw);
     match flags.mode.clone() {
         Mode::Window => window::run(&flags, process_start),
         Mode::Capture(list) => capture(&flags.args, &list, process_start),
@@ -2374,7 +2459,8 @@ mod window {
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
             crate::perf_log::log_config("ui", &ctx, &self.args, &renderer);
             crate::perf_log::log_window("init", config.width, config.height, window.scale_factor(), 1, config.present_mode);
-            let perf = crate::perf_log::LivePerfTracker::new(&ctx);
+            let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
+            perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, 1);
             let models = ModelRuntime::start(&mut self.world, &self.args, base, self.cam.eye, self.process_start);
             let land = eo_data::LandCover::load(&self.world.paths).ok();
@@ -2387,7 +2473,11 @@ mod window {
                 Some(eo_ui::MapInputs { city: &self.world.city, tunnels: self.args.structures.is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: crate::bench::spawn() }),
             );
             ui.set_map_places(crate::map_pois::places_for_run(&self.world, &self.args)); // the places built this run (`--no-map-places`)
-            ui.capture_startup();
+            let mut snap = eo_ui::settings::StartupSnapshot::from_settings(&ui.settings, ui.play_defaults);
+            let sf = eo_render::look::shader_features();
+            snap.tsr_compiled = sf.tsr;
+            snap.drs_compiled = sf.drs;
+            ui.set_startup_snapshot(snap);
             crate::devlog::apply_stored_setting(&mut ui);
             self.last_time_pref = (ui.settings.features.time_of_day, ui.settings.features.live_sf_time);
             self.last_weather_pref = ui.settings.features.weather.clone();
@@ -2455,6 +2545,9 @@ mod window {
                 }
             }
             let mut fg = g.perf.frame_begin(&g.ctx.device);
+            if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
+                g.renderer.observe_drs_gpu_ms(gpu_ms);
+            }
             let t_acq = Instant::now();
             let frame = match g.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -2533,6 +2626,7 @@ mod window {
                         &mut self.last_time_pref,
                         &mut self.last_weather_pref,
                     );
+                    g.perf.set_drs_active(g.renderer.look.drs_active());
                 }
             }
             let cues = g.ui.take_cues(); // audio
@@ -2988,6 +3082,32 @@ mod tests {
         let live_med = live_look(&med, &scaled.look);
         assert!((live_med.sky.render_scale - 1.0).abs() < 1e-6);
         assert!(!live_med.sky.dof && !live_med.sky.motion_blur);
+        assert!(!live_med.sky.tsr && live_med.sky.drs_target_fps == 0.0);
+
+        // Settings Anti-Aliasing (`tsr`/`taa`/`off`) & Dynamic Resolution (`off`/`60`..`120`) wire cleanly with CLI precedence.
+        let mut aa = Settings::default();
+        aa.performance.lighting = "high".into();
+        aa.features.preset = Some("custom".into());
+        aa.performance.antialiasing = "taa".into();
+        let aa_taa = args(&["--ui"], Some(&aa));
+        assert!(aa_taa.look.sky.taa && !aa_taa.look.sky.tsr);
+        aa.performance.antialiasing = "off".into();
+        let aa_off = args(&["--ui"], Some(&aa));
+        assert!(!aa_off.look.sky.taa && !aa_off.look.sky.tsr);
+        aa.performance.antialiasing = "tsr".into();
+        aa.performance.dynamic_res = "90".into();
+        let aa_tsr_drs = args(&["--ui"], Some(&aa));
+        assert!(aa_tsr_drs.look.sky.taa && aa_tsr_drs.look.sky.tsr);
+        assert!((aa_tsr_drs.look.sky.drs_target_fps - 90.0).abs() < 1e-6);
+        // Explicit CLI `--no-tsr` & `--no-dynamic-res` beat stored Settings.
+        let cli_off = args(&["--ui", "--no-tsr", "--no-dynamic-res"], Some(&aa));
+        assert!(!cli_off.look.sky.tsr && cli_off.look.sky.drs_target_fps == 0.0);
+        // `live_look` toggles TSR live when started on `high` and DRS live when started with `--dynamic-res`.
+        assert!(!live_look(&hi, &aa_taa.look).sky.tsr && live_look(&hi, &aa_taa.look).sky.taa);
+        assert!(live_look(&hi, &aa_tsr_drs.look).sky.tsr && live_look(&hi, &aa_tsr_drs.look).sky.drs_target_fps == 0.0);
+        let drs_start = args(&["--ui", "--quality", "high", "--dynamic-res", "60"], None).look;
+        assert!((live_look(&drs_start, &aa_tsr_drs.look).sky.drs_target_fps - 90.0).abs() < 1e-6);
+        assert_eq!(live_look(&drs_start, &hi).sky.drs_target_fps, 0.0);
     }
 
     /// (`--stable-car-shadows`) on by default in `--ui`; `--no-stable-car-shadows` restores off.

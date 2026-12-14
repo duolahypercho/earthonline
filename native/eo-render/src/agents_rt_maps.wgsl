@@ -1,9 +1,10 @@
 // ---- (`--car-rt-maps`, with `--car-rt`; agents.rs `car_rt_maps_source`, `car_rt_maps`) Traced
-// reflections on the near cars' lacquer, glass and bare metal. Appended (with the traced
-// scene, rt_scene.wgsl through `rt_scene::blend_trace_wgsl(3)`, and agents_rt_common.wgsl)
-// only to the cars' own pipelines made for the switch (`AgentsGpu::enable_car_rt`), in place
-// of agents_rt.wgsl (`--car-rt` without `--car-rt-maps`); the agents' other pipelines, and
-// every pipeline without the switch, never see it, so their output is as before.
+// reflections on the near cars' lacquer, base coat, glass and bare metal — read purely from each
+// car's per-frame octahedral RT map (agents_car_rt.rs, agents_rt_probe.wgsl) with zero fragment-
+// shader ray queries (`wgpu_ray_query` stays confined to the coherent compute probe pass, keeping
+// full register occupancy in the vehicle draw passes). Appended only to the cars' own pipelines
+// made for the switch (`AgentsGpu::enable_car_rt`), in place of agents_rt.wgsl (`--car-rt`
+// without `--car-rt-maps`); every pipeline without the switch never sees it.
 //
 // What the reflections are made of: the traced scene (the city's static cells, the far
 // boxes, the traced cars, people, trees and props round the eye), lit by its own hit light
@@ -42,13 +43,9 @@
 // is about; past them the reflections as before (agents_car_rt.rs `RANGE_M`).
 const AG_RT_FULL_M: f32 = 40.0;
 const AG_RT_END_M: f32 = 60.0;
-// The ray leaves the surface this far along its normal, plus a share of the distance
-// (the depth buffer's and the traced copy's precision), m.
-const AG_RT_BIAS_M: f32 = 0.02;
-const AG_RT_BIAS_PER_M: f32 = 0.0005;
-// Bare metal (chrome trim, a lamp's reflector bowl, a polished wheel) traces its own
-// layer when it is this smooth; from the first roughness on, half its old environment
-// comes back by the second (its lobe wider than one mirror ray shows).
+// Bare metal (chrome trim, a lamp's reflector bowl, a polished wheel) reads the probe map
+// when it is this smooth; from the first roughness on, half its old environment comes back
+// by the second and its sample blends toward the coarse map.
 const AG_RT_METAL_ROUGH: f32 = 0.3;
 const AG_RT_METAL_SHARP: f32 = 0.1;
 // The base coat reads the fine map, and the coarse one (4 x 4 texels' means: ~13 degrees)
@@ -56,6 +53,22 @@ const AG_RT_METAL_SHARP: f32 = 0.1;
 // degrees, a fine texel; 0.45: ~15 degrees, a coarse one).
 const AG_RT_BASE_FINE: f32 = 0.2;
 const AG_RT_BASE_COARSE: f32 = 0.45;
+
+fn ag_rt_above(d: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
+    let dn = dot(d, ng);
+    if (dn < 0.02) {
+        return normalize(d + ng * (0.02 - dn));
+    }
+    return d;
+}
+
+fn ag_rt_oct(d: vec3<f32>) -> vec2<f32> {
+    var p = d.xz / max(abs(d.x) + abs(d.y) + abs(d.z), 1e-6);
+    if (d.y < 0.0) {
+        p = (vec2<f32>(1.0) - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    }
+    return p;
+}
 
 // (agents_car_rt.rs `CarProbes`) which map an agent has (`AG_RT_NONE`: none), the maps.
 @group(2) @binding(6) var ag_rt_slots: texture_2d<u32>;
@@ -104,9 +117,8 @@ fn ag_rt_map_lo(slot: u32, d: vec3<f32>) -> vec4<f32> {
     return mix(v0, v1, t.y);
 }
 
-// Before look_light: the car's layer that mirrors (the paint's lacquer and base coat from
-// the car's map, thin glass and smooth bare metal along a traced ray); nothing on the rest,
-// past the range, for a car without a map (the paint), or in a probe face.
+// Before look_light: sample the car's traced octahedral map for paint lacquer/base coat,
+// thin glass, and smooth bare metal (zero per-fragment ray queries).
 fn ag_rt_prepare(in: AgOut, g: AgSurf, k: AgCar, paint: bool) {
     ag_rt_mode = 0u;
     if (frame.copy_step.z > 0.5) {
@@ -117,21 +129,26 @@ fn ag_rt_prepare(in: AgOut, g: AgSurf, k: AgCar, paint: bool) {
     if (w <= 0.0) {
         return;
     }
+    let slot = ag_rt_slot(in.agent);
+    if (slot >= AG_RT_SLOTS) {
+        return;
+    }
     let v = g.v;
     var ng = g.n;
     if (dot(ng, v) < 0.0) {
         ng = -ng;
     }
     if (paint) {
-        let slot = ag_rt_slot(in.agent);
-        if (slot >= AG_RT_SLOTS) {
-            return;
-        }
         // the lacquer on the body's own normal (as look_light lays it), the base coat on
         // its shading normal, both kept over the body's horizon.
         var nb = g.s.n;
         if (dot(nb, v) < 0.0) {
             nb = -nb;
+        }
+        if (sky_coat > 0.0) {
+            let clean_k = 1.0 - smoothstep(0.14, 0.24, sky_coat_rough);
+            sky_coat_rough = mix(sky_coat_rough, min(sky_coat_rough * 0.52, 0.055), clean_k * w);
+            sky_coat = mix(sky_coat, max(sky_coat, 0.90), clean_k * w * smoothstep(0.35, 0.75, sky_coat));
         }
         ag_rt_coat_map = ag_rt_map_hi(slot, ag_rt_above(reflect(-v, ng), ng));
         let rb = ag_rt_above(reflect(-v, nb), ng);
@@ -140,28 +157,30 @@ fn ag_rt_prepare(in: AgOut, g: AgSurf, k: AgCar, paint: bool) {
         ag_rt_mode = 1u;
         return;
     }
-    var mode = 0u;
-    // glass on the body's own normal (as look_light lays its coat), bare metal on its
-    // shading normal.
-    var nl = ng;
-    if (k.glass) {
-        mode = 2u;
-    } else if ((k.role == AG_ROLE_CHROME || k.role == AG_ROLE_REFLECTOR || k.role == AG_ROLE_WHEEL || k.role == AG_ROLE_BADGE) && g.s.metal > 0.5 && g.s.rough < AG_RT_METAL_ROUGH) {
-        mode = 3u;
-        nl = g.s.n;
+    if (k.glass && k.role != AG_ROLE_LENS) {
+        // Skip interior-facing cabin glass backfaces viewed through the opposite window.
+        if (dot(g.ng, v) <= 0.0) {
+            return;
+        }
+        let s = ag_rt_map_hi(slot, ag_rt_above(reflect(-v, ng), ng));
+        ag_rt_rad = s.rgb;
+        ag_rt_sky = s.a;
+        ag_rt_w = w;
+        ag_rt_mode = 2u;
+        return;
+    }
+    if ((k.role == AG_ROLE_CHROME || k.role == AG_ROLE_REFLECTOR || k.role == AG_ROLE_WHEEL || k.role == AG_ROLE_BADGE) && g.s.metal > 0.5 && g.s.rough < AG_RT_METAL_ROUGH) {
+        var nl = g.s.n;
         if (dot(nl, v) < 0.0) {
             nl = -nl;
         }
+        let rm = ag_rt_above(reflect(-v, nl), ng);
+        let s = mix(ag_rt_map_hi(slot, rm), ag_rt_map_lo(slot, rm), lk_smooth(AG_RT_METAL_SHARP, AG_RT_METAL_ROUGH, g.s.rough));
+        ag_rt_rad = s.rgb;
+        ag_rt_sky = s.a;
+        ag_rt_w = w;
+        ag_rt_mode = 3u;
     }
-    if (mode == 0u) {
-        return;
-    }
-    let o = in.world + ng * (AG_RT_BIAS_M + dist * AG_RT_BIAS_PER_M);
-    let ray = ag_rt_trace(o, ag_rt_above(reflect(-v, nl), ng), 0.0, in.agent, 3u);
-    ag_rt_rad = ray.rad;
-    ag_rt_sky = ray.sky;
-    ag_rt_w = w;
-    ag_rt_mode = mode;
 }
 
 // Inside look_light: the lacquer's environment (`orig`, the sky or the ambient volume's
@@ -178,13 +197,27 @@ fn ag_rt_coat(orig: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
     return orig;
 }
 
+fn ag_rt_coat_occ(orig: f32, so: f32) -> f32 {
+    if (ag_rt_mode != 1u) {
+        return orig;
+    }
+    return mix(orig, glass_trace_occ(so), ag_rt_w);
+}
+
+fn ag_rt_coat_f0() -> f32 {
+    if (ag_rt_mode != 1u) {
+        return 0.04;
+    }
+    return mix(0.04, 0.054, ag_rt_w);
+}
+
 // Inside look_light: the base layer's indirect specular `orig` (look_light `sky_sr_spec`:
 // the environment with the screen-space trace over it, through the split sum `fss` under
 // the occlusion `so`) from the map or the ray, under the occlusion the traced glass keeps
 // (look.rs `BLEND_GLASS_RT_HOOK`), the open sky `sky` (the layer's own along its reflection,
 // before the volume's occlusion) for the share of it that was sky.
 fn ag_rt_base(orig: vec3<f32>, sky: vec3<f32>, rough: f32, fss: vec3<f32>, so: f32) -> vec3<f32> {
-    let occ = mix(0.86, 1.0, so);
+    let occ = glass_trace_occ(so);
     if (ag_rt_mode == 1u) {
         return mix(orig, (ag_rt_base_map.rgb + sky * ag_rt_base_map.a) * fss * occ, ag_rt_w);
     }

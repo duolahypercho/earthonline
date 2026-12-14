@@ -148,6 +148,19 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                     mw = mix(mw, mw * select(ground_w, sky_w, sky), pw);
                 }
             }
+// sf:HYPER_TONEMAP+
+            // Ground-aware center-lower metering by day: keep bright sky (especially coastal overcast)
+            // from under-exposing sunlit/shaded streets while letting the sky stay luminous.
+            let h_alt = degrees(asin(clamp(look.sun.y, -1.0, 1.0)));
+            let h_dt = clamp((h_alt + 9.0) / 11.0, 0.0, 1.0);
+            let h_day = h_dt * h_dt * (3.0 - 2.0 * h_dt);
+            if (h_day > 0.001) {
+                let h_ov = clamp(look.wx.x, 0.0, 1.0);
+                let h_sky_w = mix(0.42, 0.16, h_ov);
+                let h_ground_w = 1.0 + 0.30 * smoothstep(0.35, 0.80, uv.y) * (1.0 - 0.30 * smoothstep(0.22, 0.50, abs(uv.x - 0.5)));
+                mw = mix(mw, mw * select(h_ground_w, h_sky_w, sky), h_day);
+            }
+// sf:end
             atomicAdd(&wg_hist[hb], u32(mw * 64.0 + 0.5));
             if (SF_CAM_WB && !sky && am >= 2.0) {
                 // a surface lit near middle grey at the last frame's exposure, not a strong colour.
@@ -552,10 +565,15 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     // Return the outdoor-referenced sum to the histogram's units before
                     // constraining the gain. The global meter already cancels part of the lift.
                     let mean_sun = log2(0.18) + CAM_SUNLIT_EV.x + f32(atomicLoad(&cam_hist[CAM_SUNLIT_SLOT + 2u])) / (sw * CAM_SUNLIT_EV_SCALE) - portal_ev;
-// sf:PHOTOREAL+
+// sf:HYPER_TONEMAP+
+                    // Highlight protection on predominantly sunlit streets without local bilateral lifting:
+                    // keeps bright sunlit limestone facades from clipping while letting shaded alleys breathe.
+                    let h_ov = smoothstep(0.25, 0.85, clamp(look.wx.x, 0.0, 1.0));
+                    let hold = smoothstep(0.28, 0.62, sw / tot) * clamp(cine.cam8.z, 0.0, 1.0) * 0.74 * (1.0 - 0.85 * h_ov);
+// sf:PHOTOREAL&!HYPER_TONEMAP+
                     // (`--photoreal`) its 0.78 hold takes precedence over `--photo-tonemap`'s shade/wet terms.
                     let hold = smoothstep(CAM_SUNLIT_SHARE.x, CAM_SUNLIT_SHARE.y, sw / tot) * clamp(cine.cam8.z, 0.0, 1.0) * 0.78;
-// sf:PHOTOREAL-
+// sf:PHOTOREAL|HYPER_TONEMAP-
                     var share_lo = CAM_SUNLIT_SHARE.x;
                     var share_hi = CAM_SUNLIT_SHARE.y;
                     if (SF_PHOTO_TONEMAP) {
@@ -603,7 +621,10 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     ev = st.ev;
                 } else {
                     let eff = diff - sign(diff) * CAM_ADAPT_DEADBAND_EV;
-                    let rate = select(CAM_ADAPT_RATE_FALL, CAM_ADAPT_RATE_RISE, diff > 0.0);
+                    var rate = select(CAM_ADAPT_RATE_FALL, CAM_ADAPT_RATE_RISE, diff > 0.0);
+// sf:HYPER_TONEMAP+
+                    rate = select(CAM_ADAPT_RATE_FALL * 1.25, CAM_ADAPT_RATE_RISE * 1.40, diff > 0.0);
+// sf:end
                     ev = st.ev + eff * (1.0 - exp(-dt * rate));
                 }
             } else {
@@ -737,6 +758,11 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 }
             }
         }
+// sf:HYPER_TONEMAP+
+        // Single global exposure: bypass local bilateral shadow/highlight compression.
+        ks = 1.0;
+        kh = 1.0;
+// sf:end
         if (cut || !(st.k_shadow > 0.0) || !(st.k_high > 0.0)) {
             st.k_shadow = ks;
             st.k_high = kh;

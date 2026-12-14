@@ -59,6 +59,32 @@ pub fn draw_wgsl() -> String {
     draw_wgsl_with(eo_props::yards::enabled(), eo_props::yards::plants_enabled(), eo_props::yards::wood_enabled(), eo_props::eztree::tree_crowns_enabled(), chain.as_ref(), eo_props::survey_models::leaf_shapes::enabled())
 }
 
+/// Split `props_draw.wgsl` into lean opaque (`opaque = true`: keeps yards, chain-link, signals,
+/// tactile pads, rocks; strips cutout-only `--leaf-shapes` and `--tree-crowns`) and lean cutout
+/// (`opaque = false`: keeps `--leaf-shapes` and `--tree-crowns`; strips opaque-only yards,
+/// chain-link, signals, tactile pads, rocks) modules so Apple Metal (`AGXMetalG17X`) compiles
+/// `prop-opaque` / `prop-cutout` / `*-fade` with ample IR headroom under `--play-look`.
+pub fn draw_wgsl_split(opaque: bool) -> String {
+    let yd = opaque && eo_props::yards::enabled();
+    let cr = !opaque && eo_props::eztree::tree_crowns_enabled();
+    let lsh = !opaque && eo_props::survey_models::leaf_shapes::enabled();
+    let chain = if opaque && eo_props::underpass::enabled() {
+        eo_props::underpass::ChainLink::bundled().ok()
+    } else {
+        None
+    };
+    let base = draw_wgsl_with_ex(
+        yd,
+        eo_props::yards::plants_enabled(),
+        eo_props::yards::wood_enabled(),
+        cr,
+        chain.as_ref(),
+        lsh,
+        opaque,
+    );
+    base
+}
+
 /// `chain`: the chain-link fabric's shading (`--underpass-dressing`, props_lib2
 /// `chain_link_models`) with its sizes; None strips its `cl:` call out.
 /// (Without the survey trees' drawn leaves: `draw_wgsl_with`.)
@@ -92,7 +118,11 @@ pub(crate) fn leaf_shapes_wgsl() -> String {
 /// `draw_wgsl_for`, and with `lsh` (`--leaf-shapes`) the survey trees' drawn leaves: the
 /// `lsh:` blocks of props_draw.wgsl and `leaf_shapes_wgsl`; without, both stripped out.
 pub(crate) fn draw_wgsl_with(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option<&eo_props::underpass::ChainLink>, lsh: bool) -> String {
-    let base = select_tag(&select_tag(&select_tag(&select_tag(crate::wgsl!("props_draw.wgsl"), "lsh", lsh), "yd", yd), "cr", cr), "cl", chain.is_some());
+    draw_wgsl_with_ex(yd, plants, wood, cr, chain, lsh, true)
+}
+
+fn draw_wgsl_with_ex(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option<&eo_props::underpass::ChainLink>, lsh: bool, keep_opaque: bool) -> String {
+    let base = select_tag(&select_tag(&select_tag(&select_tag(&select_tag(crate::wgsl!("props_draw.wgsl"), "op", keep_opaque), "lsh", lsh), "yd", yd), "cr", cr), "cl", chain.is_some());
     // (`--no-leaf-venation`) the leaves' venation programs, or their blocks left out (props_leaf_vein.rs)
     let base = crate::props_leaf_vein::select(&base);
     let base = if lsh { format!("{base}\n{}", leaf_shapes_wgsl()) } else { base };

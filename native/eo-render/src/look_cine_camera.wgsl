@@ -897,13 +897,13 @@ fn cam_filmic_halation(
     );
     let ex_hal = max(mix(b, b_wide, 0.50) - part, vec3<f32>(0.0));
     let ex_hal_y = dot(ex_hal, CAM_LW) * e_bloom;
-    if (!(ex_hal_y > 0.08)) {
+    if (!(ex_hal_y > 0.10)) {
         return vec3<f32>(0.0);
     }
     let cur_y = dot(c, CAM_LW) * e_bloom;
-    let dark_edge = 1.0 - smoothstep(0.18, 0.95, cur_y);
-    let hal_gate = smoothstep(0.10, 0.42, ex_hal_y);
-    let hal_e = min(ex_hal_y * (0.14 * hal_gate * dark_edge), 0.12);
+    let dark_edge = 1.0 - smoothstep(0.18, 0.92, cur_y);
+    let hal_gate = smoothstep(0.12, 0.46, ex_hal_y);
+    let hal_e = min(ex_hal_y * (0.11 * hal_gate * dark_edge), 0.095);
     return vec3<f32>(1.0, 0.28, 0.06) * (hal_e / e_bloom);
 // sf:PHOTOREAL|OPTICS_PBR_ALL-
     let excess = max(b - part, vec3<f32>(0.0));
@@ -1136,8 +1136,12 @@ const CAM_SHADE_T0: f32 = -0.21074;
 /// off curve itself (0.09 of slope per sixteenth of a stop).
 fn cam_shade_rise(t: f32) -> f32 {
     let v = clamp(t - CAM_SHADE_T0, 0.0, 3.3 - CAM_SHADE_T0);
-    return v * v * (0.1256922 + v * (0.7977411 + v * (-1.446889 + v * (1.12184
-        + v * (-0.4267309 + v * (0.0781459 - 0.005529135 * v))))));
+    if (v <= 0.0) {
+        return 0.0;
+    }
+    let u = v * (2.0 / (3.3 - CAM_SHADE_T0)) - 1.0;
+    return max(0.0, 0.6958035 + u * (1.460193 + u * (0.8713188 + u * (-0.8680393
+        + u * (-1.771513 + u * (0.2636491 + u * (1.469456 + u * (-0.02490302 - 0.4341652 * u))))))));
 }
 
 /// (`--shade-tone`) the gain on a tone input `x`'s display, a channel at a time: the rise at its
@@ -1160,9 +1164,18 @@ fn cam_shade_gain(x: vec3<f32>) -> vec3<f32> {
     return exp2(w * (vec3<f32>(rise) + k * (own - vec3<f32>(rise))));
 }
 
+/// (`--shade-tone`) the gain read before the curve, carried to the finished display: one under
+/// `--one-camera`, whose branch has no shade tone.
+var<private> cam_shade_read: vec3<f32> = vec3<f32>(1.0);
+
 // sf:end
 /// The camera model's display value of a pixel.
 fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
+// sf:HYPER_TONEMAP+
+    if (!SF_ONE_CAMERA && cine.cam2.z < 1.5) {
+        return cine_camera_hyper(pos, dims);
+    }
+// sf:end
     let centre = textureLoad(hdr, vec2<i32>(pos), 0);
     var c = cam_lens(pos, dims, centre.rgb);
     // keep gameplay crisp: bypass legacy single-pass cam_dof when dedicated 3-pass DoF (`--dof`)
@@ -1249,9 +1262,6 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let vig_s = select(vig_k, vig_k * mix(1.0, 0.60, clamp(cine.grade.w, 0.0, 1.0)), SF_PHOTO_TONEMAP);
     let vig = 1.0 - vig_s * (1.0 - c2 * c2);
     c = c * vig;
-// sf:end
-// sf:SHADE_TONE+
-    var shade_gain = vec3<f32>(1.0);
 // sf:end
     var d: vec3<f32>;
     if (SF_ONE_CAMERA) {
@@ -1346,7 +1356,8 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             x = rgb * ((1.0 - 0.095 * foot) * gain);
         }
 // sf:SHADE_TONE+
-        shade_gain = cam_shade_gain(x);
+        let shade_gain = cam_shade_gain(x);
+        cam_shade_read = shade_gain;
 // sf:end
         // (`--camera-hue`) the curve on the luminance, the colour the scene's; else per channel.
         // (`--photo-tonemap`) daytime photographic AgX inset + velvety toe + airy shoulder, fading
@@ -1481,10 +1492,13 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         }
     }
 // sf:end
+// sf:CLEAR_WATER-
     }
+// sf:end
 // sf:SHADE_TONE+
     // (`--shade-tone`) the shade's gain on the finished display: after the grain, so its noise
     // keeps its stops, and before the dither.
+    let shade_gain = cam_shade_read;
     if (any(shade_gain != vec3<f32>(1.0))) {
         d = to_srgb(min(from_srgb(max(d, vec3<f32>(0.0))) * shade_gain, vec3<f32>(1.0)));
     }

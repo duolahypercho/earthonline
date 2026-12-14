@@ -674,6 +674,9 @@ struct LibFacts {
     wall_meter_recessed: bool,
     /// Whether the 3 Embarcadero hero GLBs cooked: `[LAMP_EMBARCADERO, FERRY_CAFE_PATIO, EMBARCADERO_TREE_GRATE]`.
     embarcadero_models: [bool; 3],
+    /// (`--vlog-street-assets`) whether the 6 SF street-vlog hero GLBs cooked:
+    /// `[RECOLOGY_CART_CLUSTER, SF_GAMEWELL_BOX, SF_KIOSK_JCDECAUX, SF_CAFE_PARKLET, SF_AWSS_HYDRANT, SF_BIGBELLY_BIN]`.
+    vlog_models: [bool; 6],
     /// GPU-instanced Russian Hill botanicals (`eo-landmarks::russian_hill_detail`) partitioned by 128 m tile key.
     russian_hill_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
 }
@@ -1364,7 +1367,9 @@ impl PropsRuntime {
                         heroes: heroes.as_deref().map(|h| h.as_slice()),
                         leaf_pbr: p2.leaf_pbr && arbor.is_some(),
                         tree_impostors: ti_on,
-                        switchback_plants: (street.o.switchback_streets && street.o.streetscape) || !russian_hill_plants.is_empty(),
+                        switchback_plants: street.switchbacks_active() || !russian_hill_plants.is_empty(),
+                        vlog_street_assets: eo_props::vlog_street_props::enabled(),
+                        street_props_4k: eo_assets::street_props_4k::enabled(),
                     };
                     eo_props::wall_meter::set_enabled(p2.wall_meter_model && p2.furniture);
                     let tree_cache = if p2.photoreal_trees && !p2.photoreal_trees_cache { None } else { cache.as_deref() };
@@ -1488,7 +1493,16 @@ impl PropsRuntime {
                     let wall_meter_recessed = lib.models.get(lib2::WALL_METER_RECESSED as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE);
                     let embarcadero_models = [lib2::LAMP_EMBARCADERO, lib2::FERRY_CAFE_PATIO, lib2::EMBARCADERO_TREE_GRATE]
                         .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
-                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, russian_hill_plants };
+                    let vlog_models = [
+                        lib2::RECOLOGY_CART_CLUSTER,
+                        lib2::SF_GAMEWELL_BOX,
+                        lib2::SF_KIOSK_JCDECAUX,
+                        lib2::SF_CAFE_PARKLET,
+                        lib2::SF_AWSS_HYDRANT,
+                        lib2::SF_BIGBELLY_BIN,
+                    ]
+                    .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
+                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
                     let ti = match (&facts.ti, &ez) {
@@ -2820,8 +2834,44 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
     if let Some(v) = veg.filter(|v| v.switches.ground_cover) {
         let c = vegetation::FINE_CELL_M;
         let (x0, z0) = (key.0 as f64 * c, key.1 as f64 * c);
+        let day = eo_look::sun::day_of_year();
         let mut plants = vec![];
-        eo_landmarks::vegetation::plant_fine_with(x0, z0, x0 + c, z0 + c, &|x, z| v.site(x, z), eo_look::sun::day_of_year(), v.switches, &v.extra(), &mut plants);
+        eo_landmarks::vegetation::plant_fine_with(x0, z0, x0 + c, z0 + c, &|x, z| v.site(x, z), day, v.switches, &v.extra(), &mut plants);
+        if eo_landmarks::ground_cover::corridor_grass() {
+            let cover = eo_landmarks::ground_cover::installed();
+            let sw = &world.street;
+            let vacant_site = |x: f64, z: f64| -> Option<(f64, [f32; 2], bool)> {
+                if sw.buildings.contains(x, z)
+                    || sw.paved_at(x, z).is_some()
+                    || eo_props::embarcadero_props::in_ferry_plaza_exclusion(x, z)
+                {
+                    return None;
+                }
+                if cover.is_some_and(|gc| gc.tone_name_at(x, z).is_some_and(|t| matches!(t, "grass" | "water" | "court" | "playSurface"))) {
+                    return None;
+                }
+                // Keep 0.36 m clearance from paved sidewalks/curbs/roadways and buildings.
+                for (dx, dz) in [(0.36, 0.0), (-0.36, 0.0), (0.0, 0.36), (0.0, -0.36)] {
+                    if sw.paved_at(x + dx, z + dz).is_some() || sw.buildings.contains(x + dx, z + dz) {
+                        return None;
+                    }
+                }
+                let y = world.ground(x, z);
+                if !y.is_finite() || y <= eo_water::SEA_LEVEL_Y + 0.5 {
+                    return None;
+                }
+                let d = 0.4;
+                let gx = ((world.ground(x + d, z) - world.ground(x - d, z)) / (2.0 * d)).clamp(-0.5, 0.5) as f32;
+                let gz = ((world.ground(x, z + d) - world.ground(x, z - d)) / (2.0 * d)).clamp(-0.5, 0.5) as f32;
+                let near_edge = [0.65, 1.45, 2.20].into_iter().any(|r| {
+                    [(r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r), (r * 0.71, r * 0.71), (-r * 0.71, r * 0.71), (r * 0.71, -r * 0.71), (-r * 0.71, -r * 0.71)]
+                        .into_iter()
+                        .any(|(dx, dz)| sw.paved_at(x + dx, z + dz).is_some() || sw.buildings.contains(x + dx, z + dz))
+                });
+                Some((y, [gx, gz], near_edge))
+            };
+            eo_landmarks::vegetation::plant_corridor_vacant_ground(x0, z0, x0 + c, z0 + c, &vacant_site, day, &mut plants);
+        }
         if eo_landmarks::palace::garden() {
             v.palace_verge(x0, z0, c, &mut plants);
         }
@@ -3050,7 +3100,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // (`--switchback-streets`) Universal trimmed evergreen border hedges & lush flowering terrace
     // bushes rooted on every solved `SwitchbackTerrace` (O(1) no-op on non-switchback tiles and
     // when `--switchback-streets` is off).
-    if world.street.o.switchback_streets && world.street.o.streetscape {
+    if world.street.switchbacks_active() {
         for sp in eo_props::switchback_plants::plan_tile(world, key) {
             let name = if sp.is_hedge {
                 "switchback border hedge"
@@ -3167,6 +3217,38 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 }
                 (lib2::EMBARCADERO_TREE_GRATE, p.scale)
             }
+            Model::RecologyCartCluster => {
+                if !facts.vlog_models[0] {
+                    continue;
+                }
+                (lib2::RECOLOGY_CART_CLUSTER, p.scale)
+            }
+            Model::SfGamewellBox => {
+                if !facts.vlog_models[1] {
+                    continue;
+                }
+                (lib2::SF_GAMEWELL_BOX, p.scale)
+            }
+            Model::SfKioskJCDecaux => {
+                if !facts.vlog_models[2] {
+                    continue;
+                }
+                (lib2::SF_KIOSK_JCDECAUX, p.scale)
+            }
+            Model::SfCafeParklet => {
+                if !facts.vlog_models[3] {
+                    continue;
+                }
+                (lib2::SF_CAFE_PARKLET, p.scale)
+            }
+            Model::SfAwssHydrant => (
+                if facts.vlog_models[4] { lib2::SF_AWSS_HYDRANT } else { Model::Hydrant as u32 },
+                p.scale,
+            ),
+            Model::SfBigbellyBin => (
+                if facts.vlog_models[5] { lib2::SF_BIGBELLY_BIN } else { Model::WasteBin as u32 },
+                p.scale,
+            ),
             _ => (p.model as u32, p.scale),
         };
         // a signal pole or mast arm drawn as its part (its own yaw: the pole turned to its arm)

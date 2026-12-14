@@ -422,6 +422,16 @@ fn sw_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
     )
 }
 
+/// Standalone dynamic motion-vector shader source for `--turf-sward` mown sward blades.
+pub fn velocity_wgsl() -> String {
+    format!(
+        "{}\n{}\n{}",
+        crate::look::look_common_source(),
+        sward_feature_consts(),
+        crate::look::sf_select(crate::wgsl!("lawn_blades_sward_velocity.wgsl")),
+    )
+}
+
 /// The blades' draw shader: the city source (with turf_sward.wgsl, the switch being on) and the pass.
 pub fn draw_wgsl() -> String {
     // Outdoor turf sward blades never enter parking garages; strip `GARAGE_LIGHTS` before WGSL/MSL compilation.
@@ -881,6 +891,11 @@ pub struct SwardGpu {
     draw_bg: wgpu::BindGroup,
     data_bg: wgpu::BindGroup,
     draw_pipe: wgpu::RenderPipeline,
+    device: wgpu::Device,
+    draw_layout: wgpu::PipelineLayout,
+    sample_count: u32,
+    debug_ids: bool,
+    vel: OnceLock<Option<wgpu::RenderPipeline>>,
     camera_late: AtomicBool,
     active: AtomicBool,
 }
@@ -1122,6 +1137,11 @@ impl SwardGpu {
             draw_bg,
             data_bg,
             draw_pipe,
+            device: d.clone(),
+            draw_layout,
+            sample_count,
+            debug_ids,
+            vel: OnceLock::new(),
             camera_late: AtomicBool::new(false),
             active: AtomicBool::new(false),
         }
@@ -1261,6 +1281,64 @@ impl SwardGpu {
         pass.set_bind_group(2, &self.data_bg, &[]);
         pass.draw_indirect(&self.args, 0);
         true
+    }
+
+    fn init_velocity(&self) -> Option<wgpu::RenderPipeline> {
+        if self.sample_count != 1 || self.debug_ids {
+            return None;
+        }
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lawn_blades_sward_velocity.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(velocity_wgsl().into()),
+        });
+        let targets = [Some(wgpu::ColorTargetState {
+            format: crate::sky::VEL_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        Some(self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sw-velocity"),
+            layout: Some(&self.draw_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("sward_vel_vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 4, slope_scale: 1.0, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("sward_vel_fs"),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        }))
+    }
+
+    /// Inside the `sky-velocity` pass (Rg16Float, read-only city depth): emit screen-space motion
+    /// vectors for wind-animated `--turf-sward` mown sward blades.
+    pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        if !self.active.load(Ordering::Relaxed) || self.sample_count != 1 || self.debug_ids {
+            return;
+        }
+        let Some(pipe) = self.vel.get_or_init(|| self.init_velocity()).as_ref() else {
+            return;
+        };
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &self.draw_bg, &[]);
+        look.bind_main(pass);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.draw_indirect(&self.args, 0);
     }
 }
 
@@ -1524,6 +1602,93 @@ mod tests {
                     });
                 });
             });
+        }
+    }
+
+    #[test]
+    fn sward_velocity_shader_validates_across_feature_variants() {
+        let validate_msl = |label: &str, src: &str| {
+            let module = wgpu::naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let mut found_clump = false;
+            for (_, ty) in module.types.iter() {
+                if ty.name.as_deref() == Some("SwClump") {
+                    if let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner {
+                        assert_eq!(span, 48, "{label}: SwClump stride mismatch");
+                        found_clump = true;
+                    }
+                }
+            }
+            assert!(found_clump, "{label}: SwClump struct not found");
+            #[cfg(target_os = "macos")]
+            {
+                let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                wgpu::naga::back::msl::write_string(
+                    &module,
+                    &info,
+                    &opts,
+                    &wgpu::naga::back::msl::PipelineOptions::default(),
+                )
+                .unwrap_or_else(|e| panic!("{label} (msl): {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        };
+
+        for natural_grass in [false, true] {
+            let mut sf = sward_features();
+            sf.natural_grass = natural_grass;
+            crate::look::with_shader_features(sf, || {
+                for (mix, kinds, photoreal) in [(false, false, false), (true, true, false), (true, true, true)] {
+                    with_lawn_mix(mix, || {
+                        with_lawn_kinds(kinds, || {
+                            with_lawn_photoreal(photoreal, || {
+                                let src = velocity_wgsl();
+                                assert!(!src.contains("fn look_light(") && !src.contains("fn ts_preset("), "sward velocity must stay lightweight");
+                                assert!(!src.contains("// sf:"), "stray sf marker");
+                                assert!(src.contains("fn sward_vel_vs(") && src.contains("fn sward_vel_fs("));
+                                assert!(!src.contains("discard;"), "sward velocity FS must stay discard-free");
+                                validate_msl(&format!("sward_vel nat={natural_grass} mix={mix} kinds={kinds} pr={photoreal}"), &src);
+                            });
+                        });
+                    });
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn sward_wind_velocity_math_sanity() {
+        let sw_wind = |t: f32, ws: f32, sway: f32| -> glam::Vec2 {
+            let p = glam::Vec2::new(42.0, -19.0);
+            let wd = glam::Vec2::new(0.94, 0.34);
+            let perp = glam::Vec2::new(-wd.y, wd.x);
+            let phase = 1.73f32;
+            let adv = p.dot(wd) * 0.042;
+            let cross_p = p.dot(perp) * 0.029;
+            let wave_spd = 1.15 + 2.35 * ws;
+            let squall = 0.5 + 0.5 * (adv * 0.45 - t * (0.42 + 0.65 * ws) + cross_p * 0.7).sin();
+            let g1 = (adv - t * wave_spd + phase * 0.35).sin();
+            let g2 = (adv * 1.75 - t * (wave_spd * 1.95) + phase * 1.15).sin();
+            let along = (0.30 + 0.58 * squall) * (0.55 * ws) + (g1 * 0.62 + g2 * 0.34) * (0.55 + 0.55 * squall);
+            let across = ((t * (1.05 + 1.45 * ws) + phase * 1.7).sin() * 0.36) * (0.35 + 0.65 * ws);
+            (wd * along + perp * across) * sway
+        };
+        let dt = 1.0 / 60.0f32;
+        for (ws, sway) in [(0.0, 0.012), (0.5, 0.021), (1.0, 0.030)] {
+            let cur = sw_wind(8.4, ws, sway);
+            assert_eq!(cur - sw_wind(8.4, ws, sway), glam::Vec2::ZERO, "zero dt => zero delta");
+            let prev = sw_wind(8.4 - dt, ws, sway);
+            let delta = cur - prev;
+            assert!(delta.is_finite(), "delta must be finite");
+            let mag = delta.length();
+            assert!(mag > 1e-6 && mag < 0.05, "ws={ws}: unexpected 60Hz sward wind delta {mag}");
         }
     }
 }

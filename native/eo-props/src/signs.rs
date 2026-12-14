@@ -298,22 +298,23 @@ pub fn snap_with(w: &PropsWorld, x: f64, z: f64, edge_m: f64, post_r: f64, paved
         r
     };
     let on_planned_sidewalk = |x: f64, z: f64| -> bool {
-        if !w.street.o.streetscape {
+        if !w.street.uses_streetscape_for_tile(eo_street::tile_key(x, z)) {
             return w.street.paved_at(x, z).is_some();
         }
-        // Under `--streetscape`, require actual `eo-streetscape` sidewalk paving strictly
-        // outside curb ramps, tactile detectable-warning pads, and crosswalk aprons
-        // (`embarcadero_mission` Pin ⑥), and never `Layer::Verge` slopes or deep building aprons.
+        // Under `--streetscape` (or localized `--real-switchbacks`), require actual `eo-streetscape`
+        // sidewalk paving strictly outside curb ramps, tactile detectable-warning pads, and
+        // crosswalk aprons (`embarcadero_mission` Pin ⑥), and never `Layer::Verge` slopes or deep building aprons.
         w.street.streetscape_is_walk_surface_at(x, z)
     };
     let clear = |x: f64, z: f64, clear_m: f64| {
         w.roadway.hit(x, z, clear_m).is_none()
             && !w.roadway.ramp_hit(x, z, ramp_r)
-            && (!w.street.o.streetscape
+            && (!w.street.uses_streetscape_for_tile(eo_street::tile_key(x, z))
                 || !w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, ramp_r))
             && (!paved || on_planned_sidewalk(x, z))
             && !w.street.streetscape_in_stairway_at(x, z, r.max(0.15))
             && !w.street.streetscape_in_switchback_roadway_at(x, z, clear_m)
+            && !w.street.streetscape_in_switchback_terrace_at(x, z, 0.25)
             && free(x, z)
     };
     let clear_m = edge + limited;

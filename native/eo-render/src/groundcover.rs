@@ -273,4 +273,14 @@ impl GroundCover {
         }
         drew
     }
+
+    /// (`--motion-vectors`) Write wind-swaying lawn blade & turf sward motion vectors into `sky-velocity`.
+    pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        if let Some(l) = self.lawn() {
+            l.draw_velocity(pass, look);
+        }
+        if let Some(s) = self.sward() {
+            s.draw_velocity(pass, look);
+        }
+    }
 }

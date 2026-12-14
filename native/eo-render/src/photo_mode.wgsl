@@ -278,11 +278,12 @@ fn gather(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var t = 0; t < n; t++) {
                 let a = turn + f32(t) * (2.0 * PI / f32(n));
                 let dir = vec2<f32>(cos(a), sin(a));
+                // (`--anamorphic-lens`) the oval bokeh's squeeze; one (no squeeze) off.
+                var squeeze = vec2<f32>(1.0);
 // sf:ANAMORPHIC+
-                let tq = clamp(vec2<i32>(floor(centre + dir * vec2f(0.625, 1.0) * r)), vec2<i32>(0), hmax);
-// sf:ANAMORPHIC-
-                let tq = clamp(vec2<i32>(floor(centre + dir * r)), vec2<i32>(0), hmax);
+                squeeze = vec2f(0.625, 1.0);
 // sf:end
+                let tq = clamp(vec2<i32>(floor(centre + dir * squeeze * r)), vec2<i32>(0), hmax);
                 // behind the focus the tap's disc reaches the centre along -dir; in
                 // front the pupil's image is the other way up (+dir).
                 var sh_f = 1.0;

@@ -498,10 +498,18 @@ pub(crate) fn grow(sp: &ArborSpecies, variant: usize, card_m: [f64; 2], clearanc
                 pts.push(q);
             }
         }
-        for _ in 0..rng.int(2, 5) {
+        // Mature crowns carry sculptural wind-carved hollows; young (`SizeClass::Small`) street
+        // trees keep cohesive interior attraction points so twigs & leaf clusters stay united
+        // rather than splitting into bare sticks with hollow gaps.
+        let (hole_lo, hole_hi, hole_k, keep_p) = match pl.size {
+            SizeClass::Small => (0u32, 1u32, 0.44, 0.55),
+            SizeClass::Medium => (1u32, 3u32, 0.78, 0.15),
+            SizeClass::Large => (2u32, 5u32, 1.0, 0.0),
+        };
+        for _ in 0..rng.int(hole_lo, hole_hi) {
             let c = add(centres[rng.int(0, centres.len() as u32 - 1) as usize], mul([gauss(&mut rng), gauss(&mut rng), gauss(&mut rng)], 0.6));
-            let hr = rng.range(0.7, 1.4) * (radius / 3.5).min(1.0).sqrt();
-            pts.retain(|p| len(sub(*p, c)) > hr);
+            let hr = rng.range(0.7, 1.4) * (radius / 3.5).min(1.0).sqrt() * hole_k;
+            pts.retain(|p| len(sub(*p, c)) > hr || (keep_p > 0.0 && rng.f() < keep_p));
         }
         let floor = walk + 0.2;
         pts.retain(|p| p[1] > floor);
@@ -765,7 +773,7 @@ pub(crate) fn grow(sp: &ArborSpecies, variant: usize, card_m: [f64; 2], clearanc
 
     let (branches, node_at) = chains(&nd, &kids, &r);
     let env = Envelope { y0, y1: h, radius, widest: vol.widest, bottom_p: vol.bottom_p, top_p: vol.top_p, lobe: 0.0, lobes: 0.0, phase: 0.0, offset: vol.centre };
-    let (cards, card_nodes) = cards(&nd, &kids, &r, &vol, g, card_m, &wand_nodes, &mut rng);
+    let (cards, card_nodes) = cards(&nd, &kids, &r, &vol, g, card_m, &wand_nodes, pl.size, &mut rng);
     // each card's shoot as the chains drew it: the branch and point its node became
     let card_on = card_nodes.iter().map(|j| node_at.get(j).map_or((0, 0), |&(b, k)| (b as u32, k as u32))).collect();
     let leaf_tint = {
@@ -907,15 +915,17 @@ const CARD_STEMS: f64 = 2600.0;
 const WAND_LEAF_P: f64 = 0.45;
 
 #[allow(clippy::too_many_arguments)]
-fn cards(nd: &Nodes, kids: &[Vec<usize>], r: &[f64], vol: &Volume, g: &Growth, card_m: [f64; 2], along: &[usize], rng: &mut Rng) -> (Vec<Card>, Vec<usize>) {
+fn cards(nd: &Nodes, kids: &[Vec<usize>], r: &[f64], vol: &Volume, g: &Growth, card_m: [f64; 2], along: &[usize], size_class: SizeClass, rng: &mut Rng) -> (Vec<Card>, Vec<usize>) {
     let n = nd.pos.len();
     let mut nodes = vec![];
-    let _ = (r, g);
+    let _ = g;
     let tips: Vec<usize> = (1..n).filter(|&i| kids[i].is_empty() && nd.lvl[i] >= 1).collect();
     let per = (CARD_STEMS / tips.len().max(1) as f64).clamp(0.25, 6.0);
     let mut cards = vec![];
+    let mut covered = vec![false; n];
+    let is_small = size_class == SizeClass::Small;
     // a card on the stem from node `j`'s parent to `j`
-    let lay = |j: usize, cards: &mut Vec<Card>, nodes: &mut Vec<usize>, rng: &mut Rng| -> Option<usize> {
+    let lay = |j: usize, inner_fill: bool, cards: &mut Vec<Card>, nodes: &mut Vec<usize>, covered: &mut [bool], rng: &mut Rng| -> Option<usize> {
         let pj = nd.par[j];
         if pj < 0 {
             return None;
@@ -935,21 +945,56 @@ fn cards(nd: &Nodes, kids: &[Vec<usize>], r: &[f64], vol: &Volume, g: &Growth, c
         let local = sub(p, nd.pos[anc]);
         let out = if len(local) > 1e-3 { norm(add(mul(norm(local), 0.6), mul(vol.outward(p), 0.4))) } else { vol.outward(p) };
         let tangent = |v: V3| sub(v, mul(out, dot(v, out)));
-        let mut up = norm(add(add(mul(tangent(d), 0.6), mul(tangent(UP), 0.45)), mul(perpendicular(out), rng.range(-0.45, 0.45))));
+        let mut up = norm(add(add(mul(tangent(d), 0.6), mul(tangent(UP), 0.45)), mul(perpendicular(out), rng.range(-0.48, 0.48))));
         if len(tangent(d)) < 1e-3 && len(tangent(UP)) < 1e-3 {
             up = perpendicular(out);
         }
-        let face0 = add(out, [0.0, 0.25, 0.0]);
+        let face0 = if inner_fill {
+            add(add(out, [0.0, 0.30, 0.0]), mul(perpendicular(out), rng.range(-0.45, 0.45)))
+        } else {
+            add(out, [0.0, 0.25, 0.0])
+        };
         let mut normal = norm(sub(face0, mul(up, dot(face0, up))));
-        normal = rotate(normal, up, rng.range(-0.5, 0.5));
-        let size = rng.range(0.85, 1.15);
+        let twist = if inner_fill || is_small { 0.68 } else { 0.52 };
+        normal = rotate(normal, up, rng.range(-twist, twist));
+        let size = if is_small { rng.range(0.94, 1.24) } else { rng.range(0.86, 1.16) };
         let mid = add(p, mul(up, 0.5 * card_m[1] * size));
         let rho = vol.rho(mid).min(1.2);
         let tt = ((mid[1] - vol.y0) / (vol.y1 - vol.y0).max(1e-6)).clamp(0.0, 1.0);
-        let rank = rho.min(1.1) + 0.3 * tt + 0.25 * rng.f();
+        // Keep interior branch-clothing cards competitive in spread rank on young crowns so
+        // twigs, forks, and outer tips read as one continuous living canopy rather than floating tips.
+        let rank = if is_small {
+            0.65 * rho.min(1.1) + 0.22 * tt + 0.38 * rng.f()
+        } else {
+            rho.min(1.1) + 0.3 * tt + 0.25 * rng.f()
+        };
         let index = cards.len() as u32;
         cards.push(Card { at: p, up, normal, size, card: (rng.f() < 0.5) as u8, rho, rank, jitter: rng.range(-1.0, 1.0), index });
         nodes.push(j);
+        // On young (`SizeClass::Small`) crowns, pair ~55% of twig clusters with an interlocking
+        // cross-angled companion card on the same stem (flat 4-corner card rotated ~65..95 deg)
+        // so twigs & leaf clusters read with true 3D volume from every angle instead of vanishing
+        // edge-on like floating stickers.
+        if is_small && rng.f() < 0.55 {
+            let p2 = add(a, mul(sub(b, a), rng.range(0.25, 0.85)));
+            let sign = if rng.f() < 0.5 { -1.0 } else { 1.0 };
+            let normal2 = rotate(normal, up, sign * rng.range(1.12, 1.62));
+            let size2 = rng.range(0.86, 1.14);
+            let index2 = cards.len() as u32;
+            cards.push(Card {
+                at: p2,
+                up,
+                normal: normal2,
+                size: size2,
+                card: (rng.f() < 0.5) as u8,
+                rho,
+                rank: rank - 0.04,
+                jitter: rng.range(-1.0, 1.0),
+                index: index2,
+            });
+            nodes.push(j);
+        }
+        covered[j] = true;
         Some(pj as usize)
     };
     for &t in &tips {
@@ -957,7 +1002,7 @@ fn cards(nd: &Nodes, kids: &[Vec<usize>], r: &[f64], vol: &Volume, g: &Growth, c
         // the stems one, two, three steps back from the tip along its shoot
         let mut j = t;
         for _ in 0..m {
-            match lay(j, &mut cards, &mut nodes, rng) {
+            match lay(j, false, &mut cards, &mut nodes, &mut covered, rng) {
                 Some(pj) => j = pj,
                 None => break,
             }
@@ -965,7 +1010,23 @@ fn cards(nd: &Nodes, kids: &[Vec<usize>], r: &[f64], vol: &Volume, g: &Growth, c
     }
     for &j in along {
         if !kids[j].is_empty() && rng.f() < WAND_LEAF_P {
-            lay(j, &mut cards, &mut nodes, rng);
+            lay(j, false, &mut cards, &mut nodes, &mut covered, rng);
+        }
+    }
+    // Clothe secondary twigs and upper scaffold forks inside the crown so young & mid street
+    // trees never expose bare inner sticks below detached tip cards.
+    let inner_p = match size_class {
+        SizeClass::Small => 0.56,
+        SizeClass::Medium => 0.28,
+        SizeClass::Large => 0.16,
+    };
+    let inner_y = vol.y0 + 0.14 * (vol.y1 - vol.y0);
+    for j in 1..n {
+        if covered[j] || kids[j].is_empty() || nd.lvl[j] < 1 {
+            continue;
+        }
+        if r[j] < 0.036 && nd.pos[j][1] >= inner_y && rng.f() < inner_p {
+            lay(j, true, &mut cards, &mut nodes, &mut covered, rng);
         }
     }
     (cards, nodes)

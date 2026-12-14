@@ -66,7 +66,7 @@ fn rs_glass_prev_uv(p: vec2<i32>, uv: vec2<f32>, rel: vec3<f32>) -> vec2<f32> {
     }
     // a transparent pane (drawn over the opaque city, so the one seen), else the opaque glass's trace
     var dist = 0.0;
-    if (all(vec2<u32>(p) < textureDimensions(rs_glass_hit))) {
+    if (all(vec2<u32>(p) < vec2<u32>(rs_active_dims(textureDimensions(rs_glass_hit))))) {
         dist = textureLoad(rs_glass_hit, p, 0).r;
     }
     if (!(dist > 0.0) && textureLoad(rs_gb_n, p, 0).a >= 0.85) {
@@ -105,12 +105,83 @@ fn rs_glass_history(h: vec3<f32>, cur: vec3<f32>, prev_uv: vec2<f32>, g_uv: vec2
     return (h * ws + hv * wv) / (ws + wv);
 }
 // sf:end
+// sf:TSR+
+// (`--tsr`) previous frame's per-pixel temporal confidence (R) and thin-detail lock (G) (`Rg8Unorm`, native `out_size`).
+@group(0) @binding(15) var rs_conf_prev: texture_2d<f32>;
+// sf:end
+// sf:MOTION_VECTORS+
+
+/// (`--motion-vectors`, `EO_VEL_DEBUG=1`) Exposure-invariant false-color overlay of `rs_vel`
+/// when `P5_BIT_VEL_DEBUG` (bit 8 = 256u) is set in `look.fog_color.w`:
+/// dimmed monochrome scene base + vivid directional RGB for coherent velocity (`v.x <= 1000.0`)
+/// + bright cyan for reactive water/rain masks (`1000.0 < v.x < 60000.0`).
+fn rs_vel_debug(outc: vec3<f32>, p: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
+    let mv_bits = u32(look.fog_color.w + 0.5);
+    if ((mv_bits & 256u) == 0u) {
+        return outc;
+    }
+    let dbg_s = 1.0 / max(look.key.w, 1e-4);
+    let bg = vec3<f32>(lk_luma(outc) * 0.22);
+    let vc = textureLoad(rs_vel, p, 0).xy;
+    if (vc.x <= 1000.0) {
+        let vpx = vc * vec2<f32>(dims);
+        let mag = clamp(length(vpx) / 3.0, 0.0, 1.0);
+        let dir_col = vec3<f32>(
+            max(vpx.x, 0.0),
+            max(vpx.y, 0.0),
+            max(-vpx.x, 0.0) + max(-vpx.y, 0.0),
+        );
+        let dir_norm = dir_col / max(length(dir_col), 1e-4);
+        return bg + (dir_norm * (0.20 + 0.95 * mag) + vec3<f32>(0.0, 0.22, 0.08)) * dbg_s;
+    }
+    if (vc.x > 1000.0 && vc.x < 60000.0) {
+        let reactive = clamp((vc.x - 2000.0) * 0.001, 0.0, 1.0);
+        let vis = select(0.0, mix(0.22, 1.0, sqrt(reactive)), reactive > 0.001);
+        return bg + vec3<f32>(0.0, 0.72, 0.95) * vis * dbg_s;
+    }
+    return bg;
+}
+
+/// (`--motion-vectors`) Gentle variance-box tightening for reactive water/rain pixels:
+/// quadratic in `reactive` so low-reactive grazing water keeps a wide static box (no
+/// variance-clipping shimmer) while high-reactive rain streaks tighten cleanly.
+fn rs_reactive_gamma(gamma: f32, reactive: f32) -> f32 {
+    return mix(gamma, 0.85, reactive * reactive);
+}
+
+/// (`--motion-vectors`) Reactive TAA blend weight with isolated specular-firefly guard:
+/// a 1-2 px bright outlier above its 3x3 box (`m1_y`, `sig9_y`) has z-score `sqrt((9-k)/k)`
+/// (`~2.83` for 1 px, `~1.87` for 2 px), whereas coherent 3+ px rain streaks (at any wind
+/// angle) and multi-pixel moving foam bands stay `<= sqrt(2) ~= 1.41`. Damping `reactive`
+/// on isolated spikes and applying `anti_flicker` afterward prevents single-pixel white
+/// specular fireflies on choppy grazing water without smearing rain streaks or foam.
+fn rs_reactive_alpha(base_a: f32, min_a: f32, max_a: f32, reactive: f32, cur_y: f32, m1_y: f32, sig9_y: f32) -> f32 {
+    let spike_ex = max(cur_y - m1_y, 0.0);
+    let spike_z = spike_ex / max(sig9_y, 0.015);
+    let spike_w = smoothstep(1.50, 2.05, spike_z) * smoothstep(0.025, 0.08, spike_ex);
+    let react_eff = reactive * (1.0 - spike_w);
+    let r_a = react_eff * (0.50 + 0.50 * react_eff);
+    return max(base_a, mix(min_a, max_a, r_a));
+}
+// sf:end
 
 @vertex
 fn resolve_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     let x = f32(i32(vi & 1u) * 4 - 1);
     let y = f32(i32(vi >> 1u) * 4 - 1);
     return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+/// Active scene sub-rect for DRS (`look.wb[0..1].w`, identical to `skyu.drs.xy`), falling back to
+/// full allocated dimensions when DRS is compiled out or inactive.
+fn rs_active_dims(alloc: vec2<u32>) -> vec2<i32> {
+    var d = max(vec2<i32>(alloc), vec2<i32>(1));
+// sf:DRS+
+    if (look.wb[0].w > 0.5 && look.wb[1].w > 0.5) {
+        d = clamp(vec2<i32>(i32(look.wb[0].w + 0.5), i32(look.wb[1].w + 0.5)), vec2<i32>(1), d);
+    }
+// sf:end
+    return d;
 }
 
 fn rs_ycocg(c: vec3<f32>) -> vec3<f32> {
@@ -288,7 +359,7 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
 /// The volume at a full-resolution pixel: four half-resolution texels,
 /// bilinear x depth agreement.
 fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
-    let vd = vec2<i32>(textureDimensions(rs_vol));
+    let vd = rs_active_dims(textureDimensions(rs_vol));
     let hv = uv * vec2<f32>(vd) - 0.5;
     let b = vec2<i32>(floor(hv));
     let f = fract(hv);
@@ -393,7 +464,7 @@ fn rs_soft_twi_cloud(
     sky_w_out: ptr<function, f32>,
     soft_a_out: ptr<function, f32>,
 ) -> vec4<f32> {
-    let vd = vec2<i32>(textureDimensions(rs_vol));
+    let vd = rs_active_dims(textureDimensions(rs_vol));
     let base = vec2<i32>(clamp(uv * vec2<f32>(vd), vec2<f32>(0.0), vec2<f32>(vd - 1)));
     let cz = textureLoad(rs_volz, base, 0).r;
     let ct = select(1.0, clamp(center.a + clamp(-cz - 1.0, 0.0, 1.0), 0.0, 1.0), cz < 0.0);
@@ -857,7 +928,7 @@ fn rs_moon_vnoise3(p: vec3<f32>) -> f32 {
 /// Exact bilinear cloud transmittance `T_cloud = clamp(vol.a + tdisc, 0, 1)` over sky pixels,
 /// invariant across day (`atmo2.y == 1`) and deep night (`atmo2.y == 0`).
 fn rs_sky_cloud_t(uv: vec2<f32>) -> f32 {
-    let vd = vec2<i32>(textureDimensions(rs_volz));
+    let vd = rs_active_dims(textureDimensions(rs_volz));
     let hv = uv * vec2<f32>(vd) - 0.5;
     let bi = vec2<i32>(floor(hv));
     let bf = fract(hv);
@@ -1021,7 +1092,7 @@ fn rs_lunar_optics_cs(ray: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     if (base_w <= 1e-6) {
         return vec3<f32>(0.0);
     }
-    let vd = vec2<i32>(textureDimensions(rs_volz));
+    let vd = rs_active_dims(textureDimensions(rs_volz));
     let hv = uv * vec2<f32>(vd) - 0.5;
     let bi = vec2<i32>(floor(hv));
     let bf = fract(hv);
@@ -1162,16 +1233,20 @@ fn rs_out(c: vec3<f32>, dist: f32) -> vec4<f32> {
     return vec4<f32>(c, 1.0);
 }
 
-@fragment
-fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let dims = vec2<i32>(textureDimensions(rs_hdr));
+fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f32> {
+    *out_conf = vec2<f32>(0.0, 0.0);
+    let dims = rs_active_dims(textureDimensions(rs_hdr));
     var out_dims = dims;
     var p = vec2<i32>(pos.xy);
     var uv = pos.xy / vec2<f32>(dims);
     var ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-// sf:TAA_POLISH|TAAU+
+    var tsr_on_flag = false;
+// sf:TSR+
+    tsr_on_flag = (u32(look.fog_color.w + 0.5) & 512u) != 0u;
+// sf:end
+// sf:TAA_POLISH|TAAU|TSR|DRS+
     out_dims = vec2<i32>(textureDimensions(rs_hist));
-    let taau_on = SF_TAAU && any(dims != out_dims);
+    let taau_on = (SF_TAAU || SF_TSR || SF_DRS) && any(dims != out_dims);
     uv = pos.xy / vec2<f32>(out_dims);
     let scene_f = uv * vec2<f32>(dims);
     p = clamp(vec2<i32>(floor(scene_f)), vec2<i32>(0), dims - 1);
@@ -1233,6 +1308,9 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (SF_PHOTO_TONEMAP && d <= 0.0 && sea_t >= 1e8) {
         c = rs_photo_sky(c, ray);
     }
+// sf:TSR+
+    let c_before_chroma = c;
+// sf:end
     // (`--spectral-air`) the clear air's transmittance colour on what it lets through (the blue
     // scattered out first); `--air-lens` carries its own (`rs_air_chroma`, below)
     if (skyu.flags.w == 1u && rs_spectral_air_on() && dist > 0.0 && dist < 1e8 && skyu.atmo2.x > 0.5
@@ -1247,10 +1325,13 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         c = c + sc * (rs_air_chroma(dist, ray) - vec3<f32>(1.0));
     }
 // sf:end
-// sf:TAAU+
-    if (taau_on) {
-        // Jitter-aware 3x3 Gaussian upsample centered on this native output pixel's unjittered
-        // render-space coordinate, with depth-edge preservation and Karis range compression.
+// sf:TSR+
+    let chroma_delta = c - c_before_chroma;
+// sf:end
+// sf:TAAU|DRS+
+    if (taau_on && !tsr_on_flag) {
+        // Legacy TAAU path (`--taau --no-tsr`): jitter-aware 3x3 Gaussian upsample centered on
+        // this native output pixel's unjittered render-space coordinate. Skipped when TSR is on.
         let jit_px = vec2<f32>(skyu.jitter.x * 0.5, -skyu.jitter.y * 0.5) * vec2<f32>(dims);
         var u_acc = vec3<f32>(0.0);
         var u_w = 0.0;
@@ -1298,6 +1379,9 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (skyu.cirrus.z > 2.5 && d > 0.0 && sea_t > dist) {
         c = max(c + rs_heat_shimmer_cs(p, dims, uv, d, dist, ray, rel, sea_t, vol.a), vec3<f32>(0.0));
     }
+// sf:TSR+
+    let c_before_fullres = c;
+// sf:end
     // the sun's disc (0.533 deg, limb-darkened, a one-pixel edge) at full
     // resolution, behind the share of it the volume lets through (its depth texel
     // stores -1 - that share over the sky): drawn in the volume at half resolution
@@ -1327,7 +1411,7 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let beam_vis = smoothstep(0.15, 0.6, skyu.cloud1.w);
         let sun_halo_reach = select(0.22, 0.44, spec_sky_sun);
         if (ang < r + px || ((vol_clouds || spec_sky_sun) && ang < sun_halo_reach && el_s > -0.015 && beam_vis > 0.001)) {
-            let vd = vec2<i32>(textureDimensions(rs_volz));
+            let vd = rs_active_dims(textureDimensions(rs_volz));
             let q = clamp(vec2<i32>(uv * vec2<f32>(vd)), vec2<i32>(0), vd - 1);
             // Smooth 2x2 bilinear sky transmittance when `--volumetric-clouds` is on so the sun disc
             // and corona feather cleanly around crisp cloud edges without half-res staircase edges.
@@ -1507,12 +1591,305 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // neighbourhood below takes it too, so the history is clipped to a box that holds it.
     let lit = rs_lit_fog(uv, dist, ray) * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0);
     c = c + lit;
+// sf:TSR+
+    let fullres_add = select(c - c_before_fullres, lit, any(c != c) || any(c_before_fullres != c_before_fullres));
+// sf:end
     if (any(c != c)) {
         c = vec3<f32>(0.0);
     }
+// sf:TSR+
+    if (tsr_on_flag && skyu.taa.x >= 0.5) {
+        // Pure-WGSL TSR core:
+        // Single unified 3x3 neighborhood loop (9 loads total) computing:
+        //   1. Jitter-aligned Blackman-Harris reconstruction with depth-edge & Karis luma weighting;
+        //   2. Rounded YCoCg moments (9-tap box + 5-tap cross) + min/max for variance clipping & contrast;
+        //   3. Reverse-Z closest-depth (max) velocity dilation;
+        //   4. Per-pixel History Confidence (R) & Thin-Detail Lock (G) accumulation with clean resets.
+        let jit_px = vec2<f32>(skyu.jitter.x * 0.5, -skyu.jitter.y * 0.5) * vec2<f32>(dims);
+        var best_p = p;
+        var best_d = d;
+        var d_min = d;
+        var m1 = vec3<f32>(0.0);
+        var m2 = vec3<f32>(0.0);
+        var c1 = vec3<f32>(0.0);
+        var c2 = vec3<f32>(0.0);
+        var c_min = vec3<f32>(1e6);
+        var c_max = vec3<f32>(-1e6);
+        var u_acc = vec3<f32>(0.0);
+        var u_w = 0.0;
+        var w_center = 0.0;
+        for (var k = 0; k < 9; k = k + 1) {
+            let ox = k % 3 - 1;
+            let oy = k / 3 - 1;
+            let q = clamp(p + vec2<i32>(ox, oy), vec2<i32>(0), dims - 1);
+            let dn = textureLoad(rs_depth, q, 0);
+            if (dn > best_d) {
+                best_d = dn;
+                best_p = q;
+            }
+            d_min = min(d_min, dn);
+            var vn = vol;
+            if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
+                let d_n = select(-1.0, dist, dn > 0.0);
+                let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
+                vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
+                vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
+                if (dn > 0.0 && gl_in > 0.0) {
+                    let gl_keep_n = mix(1.0, smoothstep(180.0, 420.0, d_n), gl_in);
+                    vn = vec4<f32>(vn.rgb * gl_keep_n, mix(1.0, vn.a, gl_keep_n));
+                }
+            }
+            var sn_rgb = rs_scene(q, dims, vn);
+            if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
+                sn_rgb = rs_photo_sky(sn_rgb, ray);
+            }
+            // Jitter-aligned Blackman-Harris kernel weight in render-pixel coordinates.
+            let q_pos = vec2<f32>(q) + 0.5 - jit_px;
+            let delta = q_pos - scene_f;
+            let w_bh = exp(-2.29 * dot(delta, delta));
+            var dw = 1.0;
+            if ((dn > 0.0) != (d > 0.0)) {
+                dw = 0.08;
+            } else if (d > 0.0 && dn > 0.0) {
+                let rel_d = abs(dn - d) / max(max(dn, d), 1e-5);
+                dw = exp(-rel_d * 6.0);
+            }
+            if (taau_on) {
+                let w_k = w_bh * dw / (1.0 + max(lk_luma(sn_rgb), 0.0));
+                u_acc = u_acc + sn_rgb * w_k;
+                u_w = u_w + w_k;
+                w_center = max(w_center, w_bh * select(0.25, 1.0, dw > 0.5));
+            } else if (ox == 0 && oy == 0) {
+                w_center = w_bh;
+            }
+            let s = rs_ycocg(rs_tm(sn_rgb + lit));
+            m1 = m1 + s;
+            m2 = m2 + s * s;
+            c_min = min(c_min, s);
+            c_max = max(c_max, s);
+            if (abs(ox) + abs(oy) <= 1) {
+                c1 = c1 + s;
+                c2 = c2 + s * s;
+            }
+        }
+        var c_cur = c;
+        if (taau_on && u_w > 1e-5) {
+            c_cur = max(u_acc / u_w, vec3<f32>(0.0)) + chroma_delta + fullres_add;
+            if (any(c_cur != c_cur)) {
+                c_cur = c;
+            }
+        }
+        // Frame 0 / camera cut: reset confidence and lock cleanly to 0, output clean reconstructed frame.
+        if (skyu.taa.y < 0.5) {
+            *out_conf = vec2<f32>(0.0, 0.0);
+// sf:TSR&MOTION_VECTORS+
+            return rs_out(rs_vel_debug(max(c_cur, vec3<f32>(0.0)), p, dims), dist);
+// sf:TSR&!MOTION_VECTORS+
+            return rs_out(max(c_cur, vec3<f32>(0.0)), dist);
+// sf:TSR+
+        }
+        let v = textureLoad(rs_vel, best_p, 0).xy;
+        let vc_vel = textureLoad(rs_vel, p, 0).xy;
+        var reactive = 0.0;
+// sf:TSR&MOTION_VECTORS+
+        if ((u32(look.fog_color.w + 0.5) & 128u) != 0u && v.x > 1000.0) {
+            let vr = select(v.x, vc_vel.x, vc_vel.x > 1000.0 && vc_vel.x < 60000.0);
+            if (vr > 1000.0 && vr < 60000.0) {
+                reactive = clamp((vr - 2000.0) * 0.001, 0.0, 1.0);
+            }
+        }
+// sf:TSR+
+        let hist_dims = vec2<f32>(out_dims);
+        // Closest-depth world offset at `best_p` for camera-only screen velocity `cam_v`.
+        var best_rel = rel;
+        if (best_d > d && best_d > 0.0) {
+            let buv = (vec2<f32>(best_p) + 0.5) / vec2<f32>(dims);
+            let bndc = vec2<f32>(buv.x * 2.0 - 1.0, 1.0 - buv.y * 2.0);
+            let bw = look.inv_view_proj * vec4<f32>(bndc, best_d, 1.0);
+            best_rel = bw.xyz / bw.w;
+            let bfwd = max(dot(normalize(best_rel), look.cam_fwd.xyz), 1e-3);
+            let bfar = 1e-9 / best_d / bfwd;
+            if (bfar > length(best_rel)) {
+                best_rel = normalize(best_rel) * bfar;
+            }
+        }
+        let cam_world = skyu.eye.xyz + best_rel;
+        var prev_world = cam_world;
+// sf:TSR&ESCALATORS+
+        if (v.x > 1000.0) {
+            prev_world = esc_prev_point(prev_world, skyu.wet.w, skyu.taa.w);
+        }
+// sf:TSR+
+        let pc = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
+        let cc = skyu.vp * vec4<f32>(cam_world, 1.0);
+        let cam_proj_ok = pc.w > 1e-4 && cc.w > 1e-4;
+        let pc_w = select(1.0, pc.w, abs(pc.w) > 1e-4);
+        let cc_w = select(1.0, cc.w, abs(cc.w) > 1e-4);
+        let puv = vec2<f32>(pc.x / pc_w * 0.5 + 0.5, 0.5 - pc.y / pc_w * 0.5);
+        let cur_uv = vec2<f32>(cc.x / cc_w * 0.5 + 0.5, 0.5 - cc.y / cc_w * 0.5);
+        let cam_v = cur_uv - puv;
+        let re_rel = select(rel, best_rel, v.x > 1000.0);
+        var prev_uv: vec2<f32>;
+        var moving = 0.0;
+        if (v.x > 1000.0) {
+            prev_uv = select(vec2<f32>(-1.0), uv - cam_v, cam_proj_ok);
+        } else {
+            prev_uv = uv - v;
+            // Measure object-relative screen motion (`v - cam_v`) so parked cars, calm trees,
+            // and 3D grass blades moving only with the camera stay at `moving ~= 0`.
+            let obj_v = select(v, v - cam_v, cam_proj_ok);
+            moving = smoothstep(0.15, 0.75, length(obj_v * hist_dims));
+        }
+        if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
+            *out_conf = vec2<f32>(0.0, 0.0);
+// sf:TSR&MOTION_VECTORS+
+            return rs_out(rs_vel_debug(max(c_cur, vec3<f32>(0.0)), p, dims), dist);
+// sf:TSR&!MOTION_VECTORS+
+            return rs_out(max(c_cur, vec3<f32>(0.0)), dist);
+// sf:TSR+
+        }
+
+        let speed = length((uv - prev_uv) * hist_dims);
+        // Compare effective screen velocities at `best_p` and `p` using camera-only `cam_v` for VEL_NONE
+        // pixels so parked cars/trees/grass bordering static asphalt or sky have `vel_disc ~= 0`.
+        let eff_v = select(v, cam_v, v.x > 1000.0);
+        let eff_vc = select(vc_vel, cam_v, vc_vel.x > 1000.0);
+        let vel_disc = select(0.0, smoothstep(1.0, 4.0, length((eff_v - eff_vc) * hist_dims)), cam_proj_ok || (v.x <= 1000.0 && vc_vel.x <= 1000.0));
+
+        // Rounded YCoCg moments (blend 9-tap box and 5-tap cross) + local high-frequency contrast.
+        m1 = m1 / 9.0;
+        let sig9 = sqrt(max(m2 / 9.0 - m1 * m1, vec3<f32>(0.0)));
+        c1 = c1 / 5.0;
+        let sig5 = sqrt(max(c2 / 5.0 - c1 * c1, vec3<f32>(0.0)));
+        let mu = 0.5 * (m1 + c1);
+        let sigma = 0.5 * (sig9 + sig5);
+        let hf = smoothstep(0.035, 0.14, (c_max.x - c_min.x) / max(mu.x + 0.08, 0.08));
+
+        // Previous frame's per-pixel temporal confidence (R) & thin-detail lock (G).
+        let prev_cl = textureSampleLevel(rs_conf_prev, rs_lin, prev_uv, 0.0).rg;
+        let prev_conf = prev_cl.r;
+        let prev_lock = prev_cl.g;
+
+        // Purely geometric depth + velocity discontinuity disocclusion rejection (matching TAA_POLISH).
+        let depth_edge = select(0.0, clamp((best_d - d_min) / max(best_d, 1e-5), 0.0, 1.0), best_d > 0.0);
+        var geom_disocc = max(
+            select(0.0, smoothstep(0.18, 0.55, depth_edge) * smoothstep(0.5, 3.0, speed), moving > 0.5),
+            vel_disc * 0.75,
+        );
+        if (SF_CAMERA) {
+            let hp = clamp(vec2<i32>(prev_uv * hist_dims), vec2<i32>(0), out_dims - 1);
+            let ha = textureLoad(rs_hist, hp, 0).a;
+            if (ha >= 2.0) {
+                let prev_sky = ha > 60000.0;
+                let cur_sky = dist < 0.0;
+                if (prev_sky != cur_sky) {
+                    geom_disocc = max(geom_disocc, smoothstep(0.35, 1.5, speed));
+                } else if (!cur_sky) {
+                    let prev_dist = ha - 2.0;
+                    let exp_dist = length(skyu.eye.xyz + re_rel - skyu.prev_eye.xyz);
+                    let rel_err = abs(prev_dist - exp_dist) / max(max(prev_dist, exp_dist), 2.0);
+                    geom_disocc = max(geom_disocc, smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2, speed));
+                }
+            }
+        }
+
+        // Sample 5-tap Catmull-Rom history (and glass reflection history when compiled in).
+        var h_raw = rs_ycocg(rs_tm(rs_history(prev_uv)));
+// sf:TSR&GLASS_REPROJECT+
+        if (moving < 0.5) {
+            h_raw = rs_glass_history(h_raw, rs_ycocg(rs_tm(c_cur)), prev_uv, rs_glass_prev_uv(p, uv, rel), hist_dims);
+        }
+// sf:TSR+
+        // Normalized YCoCg divergence against current 3x3 neighborhood (used only to release thin-detail
+        // lock and mildly cap confidence — never to slam temporal blend weight to 0.85 on jittered edges).
+        let clamp_err = length((h_raw - mu) / max(sigma + vec3<f32>(0.025), vec3<f32>(0.025)));
+        let color_disocc = smoothstep(2.6, 5.2, clamp_err) * smoothstep(0.35, 2.0, speed + moving * 2.0);
+
+        // Effective thin-detail lock (active only on stable, non-disoccluded, non-reactive pixels).
+        let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, geom_disocc));
+        let lock_eff = prev_lock * still_w * (1.0 - color_disocc) * (1.0 - smoothstep(0.05, 0.25, reactive));
+
+        // Dynamic variance clipping box: thin-detail lock widens gamma smoothly up to <= 1.85;
+        // genuine object motion, geometric disocclusion, and reactive masks tighten cleanly to prevent ghosting.
+        let base_still = select(1.50, 1.65, SF_CAM_RESOLVE);
+        let locked_still = min(mix(base_still, 1.85, lock_eff), 1.85);
+        var gamma = mix(locked_still, 0.95, smoothstep(0.08, 1.2, speed));
+        gamma = mix(gamma, 0.72, max(moving, geom_disocc));
+// sf:TSR&MOTION_VECTORS+
+        if (reactive > 0.0) {
+            gamma = rs_reactive_gamma(gamma, reactive);
+        }
+// sf:TSR+
+        let lo = mu - gamma * sigma;
+        let hi = mu + gamma * sigma;
+
+        let ctr = 0.5 * (lo + hi);
+        let ext = max(0.5 * (hi - lo), vec3<f32>(1e-5));
+        let off = h_raw - ctr;
+        let ts = abs(off / ext);
+        let mx = max(ts.x, max(ts.y, ts.z));
+        var h = h_raw;
+        if (mx > 1.0) {
+            h = ctr + off / mx;
+        }
+        let clip_disocc = smoothstep(1.35, 3.0, mx) * smoothstep(0.25, 1.5, speed + moving * 1.5);
+        let color_shift = max(color_disocc, clip_disocc * 0.75);
+
+        // Per-pixel History Confidence (R: normalized accumulated samples 0..1) and Thin-Detail Lock (G: 0..1).
+        // Gentle motion decay retains ~6-10 effective samples during smooth camera walks while geometric
+        // disocclusion resets cleanly to 0; quadratic reactive decay preserves grazing water stability.
+        let motion_decay = mix(1.0, 0.90, smoothstep(1.0, 18.0, speed));
+        let valid_decay = motion_decay * (1.0 - geom_disocc) * (1.0 - reactive * reactive * 0.75) * (1.0 - moving * 0.25);
+        let sample_w = select(1.0, clamp(w_center, 0.15, 1.0), taau_on);
+        let eff_prev_conf = min(prev_conf * valid_decay, mix(1.0, 0.55, color_shift));
+        let new_conf = clamp(eff_prev_conf + sample_w / 10.0, 0.0, 1.0);
+
+        let lock_break = max(geom_disocc, color_shift);
+        let can_lock = still_w * hf * (1.0 - smoothstep(0.05, 0.25, reactive)) * (1.0 - smoothstep(0.15, 0.5, lock_break));
+        let new_lock = select(0.0, clamp(prev_lock * 0.92 + 0.18 * can_lock, 0.0, 1.0), can_lock > 0.15);
+        *out_conf = vec2<f32>(new_conf, new_lock);
+
+        // Confidence- and lock-driven blend weight.
+        let cur = rs_ycocg(rs_tm(c_cur));
+        let eff_samples = eff_prev_conf * 10.0;
+        let conf_a = sample_w / max(eff_samples + sample_w, 1e-4);
+        let warmup_w = 1.0 - smoothstep(0.35, 0.85, eff_prev_conf);
+        var a = mix(0.06, 0.35, clamp(speed / 35.0, 0.0, 1.0) * 0.55 + moving * 0.20);
+        a = a * mix(1.0, 0.65, lock_eff);
+        if (taau_on) {
+            a = a * mix(0.35, 1.0, clamp(w_center, 0.0, 1.0));
+        }
+        a = max(a, min(conf_a, 0.85) * warmup_w);
+// sf:TSR&MOTION_VECTORS+
+        // Preserve 627fd1673 Bay water specular firefly damping (`rs_reactive_alpha` before `anti_flicker`).
+        if (reactive > 0.0) {
+            a = rs_reactive_alpha(a, 0.06, 0.45, reactive, cur.x, m1.x, sig9.x);
+        }
+// sf:TSR+
+        let luma_diff = abs(cur.x - h.x) / max(max(cur.x, h.x), 0.05);
+        let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
+        a = a * anti_flicker;
+        a = mix(a, 0.85, geom_disocc);
+        a = max(a, 1.0 / (skyu.taa.y + 1.0));
+        a = clamp(a, 0.02, 1.0);
+
+        let outc = rs_itm(rs_rgb(mix(h, cur, a)));
+// sf:TSR&MOTION_VECTORS+
+        return rs_out(rs_vel_debug(max(outc, vec3<f32>(0.0)), p, dims), dist);
+// sf:TSR&!MOTION_VECTORS+
+        return rs_out(max(outc, vec3<f32>(0.0)), dist);
+// sf:TSR+
+    }
+// sf:end
+// sf:MOTION_VECTORS+
+    if (skyu.taa.x < 0.5 || skyu.taa.y < 0.5) {
+        return rs_out(rs_vel_debug(c, p, dims), dist);
+    }
+// sf:MOTION_VECTORS-
     if (skyu.taa.x < 0.5 || skyu.taa.y < 0.5) {
         return rs_out(c, dist);
     }
+// sf:end
 // sf:TAA_POLISH+
     let taa_polish_on = (u32(look.fog_color.w + 0.5) & 1u) != 0u;
     if (taa_polish_on) {
@@ -1554,6 +1931,16 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         let v = textureLoad(rs_vel, best_p, 0).xy;
+// sf:TAA_POLISH&MOTION_VECTORS+
+        var reactive = 0.0;
+        if ((u32(look.fog_color.w + 0.5) & 128u) != 0u && v.x > 1000.0) {
+            let vc = textureLoad(rs_vel, p, 0).xy;
+            let vr = select(v.x, vc.x, vc.x > 1000.0 && vc.x < 60000.0);
+            if (vr > 1000.0 && vr < 60000.0) {
+                reactive = clamp((vr - 2000.0) * 0.001, 0.0, 1.0);
+            }
+        }
+// sf:TAA_POLISH+
         var prev_uv: vec2<f32>;
         var moving = 0.0;
         var re_rel = rel;
@@ -1582,11 +1969,21 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             prev_uv = uv + (puv - cur_uv);
         } else {
             prev_uv = uv - v;
+// sf:TAA_POLISH&MOTION_VECTORS+
+            moving = smoothstep(0.05, 0.45, length(v * vec2<f32>(out_dims)));
+// sf:TAA_POLISH&!MOTION_VECTORS+
             moving = 1.0;
+// sf:TAA_POLISH+
         }
+// sf:TAA_POLISH&MOTION_VECTORS+
+        if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
+            return rs_out(rs_vel_debug(c, p, dims), dist);
+        }
+// sf:TAA_POLISH&!MOTION_VECTORS+
         if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
             return rs_out(c, dist);
         }
+// sf:TAA_POLISH+
         // Rounded YCoCg variance clipping: blend 9-tap box and 5-tap cross moments.
         m1 = m1 / 9.0;
         let sig9 = sqrt(max(m2 / 9.0 - m1 * m1, vec3<f32>(0.0)));
@@ -1621,6 +2018,11 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let still_gamma = select(1.85, CAM_RESOLVE_GAMMA, SF_CAM_RESOLVE);
         var gamma = mix(still_gamma, 0.95, smoothstep(0.08, 1.2, speed));
         gamma = mix(gamma, 0.72, max(moving, disocc));
+// sf:TAA_POLISH&MOTION_VECTORS+
+        if (reactive > 0.0) {
+            gamma = rs_reactive_gamma(gamma, reactive);
+        }
+// sf:TAA_POLISH+
         let lo = mu - gamma * sigma;
         let hi = mu + gamma * sigma;
 
@@ -1646,6 +2048,11 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, disocc));
         let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
         var a = mix(0.06, 0.35, clamp(speed / 35.0, 0.0, 1.0) * 0.55 + moving * 0.20);
+// sf:TAA_POLISH&MOTION_VECTORS+
+        if (reactive > 0.0) {
+            a = rs_reactive_alpha(a, 0.06, 0.45, reactive, cur.x, m1.x, sig9.x);
+        }
+// sf:TAA_POLISH+
         a = a * anti_flicker;
         a = mix(a, 0.85, disocc);
         a = max(a, 1.0 / (skyu.taa.y + 1.0));
@@ -1653,38 +2060,89 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             a = mix(a * mix(0.55, 1.0, taau_conf), a, disocc);
         }
         let outc = rs_itm(rs_rgb(mix(h, cur, a)));
+// sf:TAA_POLISH&MOTION_VECTORS+
+        return rs_out(rs_vel_debug(max(outc, vec3<f32>(0.0)), p, dims), dist);
+// sf:TAA_POLISH&!MOTION_VECTORS+
         return rs_out(max(outc, vec3<f32>(0.0)), dist);
+// sf:TAA_POLISH+
     }
 // sf:end
     // Where this pixel was last frame.
-    let v = textureLoad(rs_vel, p, 0).xy;
+    var vel_p = p;
+    var vel_d = d;
+    var re_rel_fb = rel;
+// sf:TAAU|DRS+
+    // Fix legacy `--taau` without `--taa-polish`: apply 3x3 closest-depth velocity dilation.
+    if (taau_on) {
+        for (var k = 0; k < 9; k = k + 1) {
+            let q = clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), dims - 1);
+            let dn = textureLoad(rs_depth, q, 0);
+            if (dn > vel_d) {
+                vel_d = dn;
+                vel_p = q;
+            }
+        }
+        if (vel_d > d && vel_d > 0.0) {
+            let buv = (vec2<f32>(vel_p) + 0.5) / vec2<f32>(dims);
+            let bndc = vec2<f32>(buv.x * 2.0 - 1.0, 1.0 - buv.y * 2.0);
+            let bw = look.inv_view_proj * vec4<f32>(bndc, vel_d, 1.0);
+            re_rel_fb = bw.xyz / bw.w;
+            let bfwd = max(dot(normalize(re_rel_fb), look.cam_fwd.xyz), 1e-3);
+            let bfar = 1e-9 / vel_d / bfwd;
+            if (bfar > length(re_rel_fb)) {
+                re_rel_fb = normalize(re_rel_fb) * bfar;
+            }
+        }
+    }
+// sf:end
+    let v = textureLoad(rs_vel, vel_p, 0).xy;
+// sf:MOTION_VECTORS+
+    var reactive = 0.0;
+    if ((u32(look.fog_color.w + 0.5) & 128u) != 0u && v.x > 1000.0 && v.x < 60000.0) {
+        reactive = clamp((v.x - 2000.0) * 0.001, 0.0, 1.0);
+    }
+// sf:end
     var prev_uv: vec2<f32>;
     var moving = 0.0;
     if (v.x > 1000.0) {
-        var prev_world = skyu.eye.xyz + rel;
+        var prev_world = skyu.eye.xyz + re_rel_fb;
 // sf:ESCALATORS+
         // (`--subway`) a running escalator's step was a frame's run back along its belt
         prev_world = esc_prev_point(prev_world, skyu.wet.w, skyu.taa.w);
 // sf:end
         let pc = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
         prev_uv = vec2<f32>(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
-        if (SF_CAM_RESOLVE) {
-            // (`--camera-resolve`) the camera's motion of the point alone, without this frame's
+        var comp_jitter = SF_CAM_RESOLVE;
+// sf:TAAU|DRS+
+        comp_jitter = comp_jitter || taau_on;
+// sf:end
+        if (comp_jitter) {
+            // (`--camera-resolve` / `--taau`) the camera's motion of the point alone, without this frame's
             // jitter: `rel` is the point the jittered pixel shows, and `prev_vp` (unjittered)
             // puts it half a pixel or so off the pixel even when nothing moved; read there, the
             // history was resampled at a random sub-pixel offset every frame and blurred. The
             // agents' velocity below is unjittered at both ends already.
-            let cc = skyu.vp * vec4<f32>(skyu.eye.xyz + rel, 1.0);
+            let cc = skyu.vp * vec4<f32>(skyu.eye.xyz + re_rel_fb, 1.0);
             let cur_uv = vec2<f32>(cc.x / cc.w * 0.5 + 0.5, 0.5 - cc.y / cc.w * 0.5);
             prev_uv = uv + (prev_uv - cur_uv);
         }
     } else {
         prev_uv = uv - v;
+// sf:MOTION_VECTORS+
+        moving = smoothstep(0.05, 0.45, length(v * vec2<f32>(out_dims)));
+// sf:MOTION_VECTORS-
         moving = 1.0;
+// sf:end
     }
+// sf:MOTION_VECTORS+
+    if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
+        return rs_out(rs_vel_debug(c, p, dims), dist);
+    }
+// sf:MOTION_VECTORS-
     if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
         return rs_out(c, dist);
     }
+// sf:end
     // Neighbourhood moments (YCoCg, range-compressed).
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
@@ -1716,8 +2174,8 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     m1 = m1 / 9.0;
     let sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec3<f32>(0.0)));
-    // the pixel's motion across the screen (px; with `--camera-resolve` the jitter is not motion).
-    let speed = length((uv - prev_uv) * vec2<f32>(dims));
+    // the pixel's motion across the screen (px; with `--camera-resolve` / `--taau` the jitter is not motion).
+    let speed = length((uv - prev_uv) * vec2<f32>(out_dims));
     var gamma = mix(1.25, 0.75, moving);
     if (SF_CAM_RESOLVE) {
         // (`--camera-resolve`) a still pixel's box widened: an edge, a wire or a frond's tip
@@ -1726,6 +2184,11 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // on (a stair-stepped edge); past half a pixel of motion the box is the model's again.
         gamma = mix(mix(CAM_RESOLVE_GAMMA, 1.25, smoothstep(0.05, 0.5, speed)), 0.75, moving);
     }
+// sf:MOTION_VECTORS+
+    if (reactive > 0.0) {
+        gamma = rs_reactive_gamma(gamma, reactive);
+    }
+// sf:end
     let lo = m1 - gamma * sigma;
     let hi = m1 + gamma * sigma;
     var h = rs_ycocg(rs_tm(rs_history(prev_uv)));
@@ -1746,12 +2209,50 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cur = rs_ycocg(rs_tm(c));
     // More of the new frame while the pixel moves fast across the screen.
     var a = mix(skyu.taa.z, 0.35, clamp(speed / 40.0, 0.0, 1.0) * 0.5 + moving * 0.15);
+// sf:MOTION_VECTORS+
+    if (reactive > 0.0) {
+        let luma_diff = abs(cur.x - h.x) / max(max(cur.x, h.x), 0.05);
+        let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - moving);
+        let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
+        a = rs_reactive_alpha(a, skyu.taa.z, 0.42, reactive, cur.x, m1.x, sigma.x) * anti_flicker;
+    }
+// sf:end
     if (SF_CAM_RESOLVE) {
         // (`--camera-resolve`) the first frames after a cut averaged evenly (frame n weighs
         // 1 / (n + 1)) until the steady weight takes over: the first, unresolved frame no
         // longer stands for a tenth of the picture twenty frames on.
         a = max(a, 1.0 / (skyu.taa.y + 1.0));
     }
+// sf:TAAU|DRS+
+    if (taau_on) {
+        a = a * mix(0.55, 1.0, taau_conf);
+        a = max(a, 1.0 / (skyu.taa.y + 1.0));
+    }
+// sf:end
     let outc = rs_itm(rs_rgb(mix(h, cur, a)));
+// sf:MOTION_VECTORS+
+    return rs_out(rs_vel_debug(max(outc, vec3<f32>(0.0)), p, dims), dist);
+// sf:MOTION_VECTORS-
     return rs_out(max(outc, vec3<f32>(0.0)), dist);
+// sf:end
 }
+
+@fragment
+fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    var conf = vec2<f32>(0.0, 0.0);
+    return rs_resolve_impl(pos, &conf);
+}
+// sf:TSR+
+
+struct ResolveOut {
+    @location(0) color: vec4<f32>,
+    @location(1) conf: vec4<f32>,
+};
+
+@fragment
+fn resolve_fs_tsr(@builtin(position) pos: vec4<f32>) -> ResolveOut {
+    var conf = vec2<f32>(0.0, 0.0);
+    let color = rs_resolve_impl(pos, &conf);
+    return ResolveOut(color, vec4<f32>(conf, 0.0, 1.0));
+}
+// sf:end

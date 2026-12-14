@@ -34,7 +34,15 @@ const RP_NEAR_ROUND: f32 = 0.998;
 /// Level 1's Hi-Z: the view depth at its own texel.
 fn rp_near_first(p: vec2<u32>) -> f32 {
     let zd = textureDimensions(rp_z);
+// sf:DRS-
     let z = textureLoad(rp_z, min(p, zd - 1u), 0).r;
+// sf:DRS+
+    let od = textureDimensions(rp_dst);
+    let z_active = select(vec2<f32>(zd), clamp(max(skyu.drs.xy * 0.5, vec2<f32>(1.0)), vec2<f32>(1.0), vec2<f32>(zd)), skyu.drs.x > 0.5);
+    let uv = (vec2<f32>(p) + 0.5) / max(vec2<f32>(od), vec2<f32>(1.0));
+    let zp = min(vec2<u32>(uv * z_active), vec2<u32>(max(z_active - vec2<f32>(1.0), vec2<f32>(0.0))));
+    let z = textureLoad(rp_z, min(zp, zd - 1u), 0).r;
+// sf:end
     return select(RP_FAR_M, min(z * RP_NEAR_ROUND, RP_FAR_M), z > 0.0);
 }
 

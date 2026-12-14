@@ -1759,7 +1759,7 @@ impl Furniture {
         }
     }
 
-    fn is_trade_frontage(&self, x: f64, z: f64, reach: f64) -> bool {
+    pub(crate) fn is_trade_frontage(&self, x: f64, z: f64, reach: f64) -> bool {
         let Some(id) = self.buildings.frontage_at(x, z, reach) else { return false };
         let r = &self.buildings.recs[id as usize];
         r.retail
@@ -2523,6 +2523,7 @@ impl<'a> Walk<'a> {
             let (qx, qz) = (x + ax * t, z + az * t);
             self.f.roadway.hit(qx, qz, depth)
                 || self.w.street.streetscape_in_switchback_roadway_at(qx, qz, depth)
+                || self.w.street.streetscape_in_switchback_terrace_at(qx, qz, 0.25)
         })
     }
 

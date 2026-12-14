@@ -492,6 +492,11 @@ pub fn build_ez_tree(species_id: &str, tier: &str, variant: u32) -> Result<EzMes
     build_with_leaves(species_id, tier, variant, crate::survey_models::natural_leaves())
 }
 
+/// [`build_ez_tree`] with an explicit `natural` leaves flag rather than the process global.
+pub fn build_ez_tree_with_leaves(species_id: &str, tier: &str, variant: u32, natural: bool) -> Result<EzMesh> {
+    build_with_leaves(species_id, tier, variant, natural)
+}
+
 pub(super) fn build_with_leaves(species_id: &str, tier: &str, variant: u32, natural: bool) -> Result<EzMesh> {
     let data = EzData::get()?;
     let sp = data.species(species_id)?;

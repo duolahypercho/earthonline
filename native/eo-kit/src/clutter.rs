@@ -2165,7 +2165,12 @@ pub fn plan(planned: &Planned, level: u8) -> ClutterPlan {
         _ => 0.0,
     };
     let max_fe_year = if detail_on { 1948.0 } else { 1936.0 };
-    let fe_share = if detail_on { (escape_share(district) * 1.25).min(0.92) } else { escape_share(district) };
+    let base_fe_share = if detail_on && matches!(district, "Russian Hill" | "North Beach" | "Telegraph Hill") {
+        escape_share(district).max(0.56)
+    } else {
+        escape_share(district)
+    };
+    let fe_share = if detail_on { (base_fe_share * 1.25).min(0.92) } else { base_fe_share };
     let eligible = (3..=max_fe_storeys).contains(&storeys) && year < max_fe_year && multi && arch_k > 0.0;
     let wants = eligible && roll < fe_share * arch_k;
     for fi in 0..faces.len() {

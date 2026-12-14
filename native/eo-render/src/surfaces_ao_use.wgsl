@@ -22,12 +22,24 @@ fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return none;
     }
+// sf:DRS-
     let dims = vec2<i32>(textureDimensions(lk_ao_z));
-// sf:GI_VISIBILITY+
+// sf:DRS+
+    let alloc_d = textureDimensions(lk_ao_z);
+    let dims = drs_ao_dims(alloc_d);
+    let active_f = vec2<f32>(dims);
+    let alloc_f = max(vec2<f32>(alloc_d), vec2<f32>(1.0));
+    let uv_c = min(drs_clamp_uv(uv, active_f, alloc_f), max(active_f - vec2<f32>(0.501), vec2<f32>(0.0)) / alloc_f);
+// sf:end
+// sf:GI_VISIBILITY&!DRS+
     let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
     let res = gi_visible_bilinear(uv, expect, 0.04 * expect + 0.12, lk_ao, lk_ao_z, lk_ao_samp);
     if (res.a < 0.) { return none; }
-// sf:GI_VISIBILITY-
+// sf:GI_VISIBILITY&DRS+
+    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    let res = gi_visible_bilinear(uv_c, expect, 0.04 * expect + 0.12, lk_ao, lk_ao_z, lk_ao_samp);
+    if (res.a < 0.) { return none; }
+// sf:!GI_VISIBILITY&!DRS+
     let tp = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
     let z = textureLoad(lk_ao_z, tp, 0).r;
     let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
@@ -35,6 +47,14 @@ fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
         return none;
     }
     let res = textureSampleLevel(lk_ao, lk_ao_samp, uv, 0.0);
+// sf:!GI_VISIBILITY&DRS+
+    let tp = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
+    let z = textureLoad(lk_ao_z, tp, 0).r;
+    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    if (z < 0.0 || abs(z - expect) > 0.04 * expect + 0.12) {
+        return none;
+    }
+    let res = textureSampleLevel(lk_ao, lk_ao_samp, drs_clamp_uv(uv, active_f, alloc_f), 0.0);
 // sf:end
     if (SF_REF_LOOKDEV && look.lx[17].w > 0.05) {
         // (`--ref-lookdev`) Depth-aware 5-tap cross-bilateral smoothing on real screen-space color
@@ -51,17 +71,31 @@ fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
         );
         for (var i = 0; i < 4; i = i + 1) {
             let uv_k = clamp(uv + offs[i], vec2<f32>(0.0), vec2<f32>(1.0));
-// sf:GI_VISIBILITY+
+// sf:GI_VISIBILITY&!DRS+
             let tap = gi_visible_bilinear(uv_k, expect, z_tol, lk_ao, lk_ao_z, lk_ao_samp);
             if (tap.a >= 0.) {
                 b_sum += tap.rgb;
                 b_w += 1.;
             }
-// sf:GI_VISIBILITY-
+// sf:GI_VISIBILITY&DRS+
+            let uv_kc = min(drs_clamp_uv(uv_k, active_f, alloc_f), max(active_f - vec2<f32>(0.501), vec2<f32>(0.0)) / alloc_f);
+            let tap = gi_visible_bilinear(uv_kc, expect, z_tol, lk_ao, lk_ao_z, lk_ao_samp);
+            if (tap.a >= 0.) {
+                b_sum += tap.rgb;
+                b_w += 1.;
+            }
+// sf:!GI_VISIBILITY&!DRS+
             let tp_k = clamp(vec2<i32>(uv_k * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
             let zk = textureLoad(lk_ao_z, tp_k, 0).r;
             if (zk > 0.0 && abs(zk - expect) <= z_tol) {
                 b_sum = b_sum + textureSampleLevel(lk_ao, lk_ao_samp, uv_k, 0.0).rgb;
+                b_w = b_w + 1.0;
+            }
+// sf:!GI_VISIBILITY&DRS+
+            let tp_k = clamp(vec2<i32>(uv_k * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
+            let zk = textureLoad(lk_ao_z, tp_k, 0).r;
+            if (zk > 0.0 && abs(zk - expect) <= z_tol) {
+                b_sum = b_sum + textureSampleLevel(lk_ao, lk_ao_samp, drs_clamp_uv(uv_k, active_f, alloc_f), 0.0).rgb;
                 b_w = b_w + 1.0;
             }
 // sf:end

@@ -182,8 +182,20 @@ pub const LAMP_EMBARCADERO: u32 = WALL_METER_RECESSED + 1;
 pub const FERRY_CAFE_PATIO: u32 = LAMP_EMBARCADERO + 1;
 /// Flush circular cast-iron Embarcadero tree grate (`embarcaderoTreeGrate-v1.glb`).
 pub const EMBARCADERO_TREE_GRATE: u32 = FERRY_CAFE_PATIO + 1;
-/// The rear-yard fence (props_yards.rs, eo-app `--yard-detail`), after the Embarcadero prop slots.
-pub const YARD_FENCE: u32 = EMBARCADERO_TREE_GRATE + 1;
+/// (`--vlog-street-assets`) SF residential Recology 3-bin wheeled cart cluster (`recologyCartCluster-v1.glb`).
+pub const RECOLOGY_CART_CLUSTER: u32 = EMBARCADERO_TREE_GRATE + 1;
+/// (`--vlog-street-assets`) Historic SF red cast-iron Gamewell fire-alarm box (`sfGamewellBox-v1.glb`).
+pub const SF_GAMEWELL_BOX: u32 = RECOLOGY_CART_CLUSTER + 1;
+/// (`--vlog-street-assets`) SF hunter-green domed JCDecaux street kiosk (`sfKioskJCDecaux-v1.glb`).
+pub const SF_KIOSK_JCDECAUX: u32 = SF_GAMEWELL_BOX + 1;
+/// (`--vlog-street-assets`) SF Shared Spaces redwood curbside cafe parklet (`sfCafeParklet-v1.glb`).
+pub const SF_CAFE_PARKLET: u32 = SF_KIOSK_JCDECAUX + 1;
+/// (`--vlog-street-assets`) SF high-pressure white AWSS fire hydrant (`sfAwssHydrant-v1.glb`).
+pub const SF_AWSS_HYDRANT: u32 = SF_CAFE_PARKLET + 1;
+/// (`--vlog-street-assets`) SF Bigbelly solar compactor trash/recycling duo (`sfBigbellyBin-v1.glb`).
+pub const SF_BIGBELLY_BIN: u32 = SF_AWSS_HYDRANT + 1;
+/// The rear-yard fence (props_yards.rs, eo-app `--yard-detail`), after the SF street-vlog prop slots.
+pub const YARD_FENCE: u32 = SF_BIGBELLY_BIN + 1;
 /// The rear yards' objects (`yard_items.rs`; `--yard-detail` with the canopy map, off with `--no-yard-objects`).
 pub const YARD_ITEM_BASE: u32 = YARD_FENCE + 1;
 /// The backs of the yards' houses (`yard_backs.rs`; with the objects' switch's plants, off with `--no-yard-stairs`).
@@ -334,6 +346,14 @@ pub struct LibExtras<'a> {
     /// hydrangeas, and hillside shrubs rooted on switchback terraces (`switchback_plants`).
     /// Off (the default): 0 meshes cooked and `PropLibrary::key_with` unchanged.
     pub switchback_plants: bool,
+    /// (eo-app `--vlog-street-assets`) citywide SF street-vlog 4K hero props (`sf-vlog-props-v1`):
+    /// Recology 3-bin cluster, Gamewell call box, JCDecaux kiosk, SF cafe parklet, AWSS hydrant,
+    /// and Bigbelly solar bin duo. Off on default `medium` (0 extra meshes/BC7 layers, `.eopl` key unchanged).
+    pub vlog_street_assets: bool,
+    /// (eo-app `--street-props-4k`) Cycles-baked 4K PBR hero upgrades for the 10 highest-visibility
+    /// recurring sidewalk furniture assets (`sf-street-props-4k-v1`). Off on default `medium`
+    /// (exact `street-props-v2` parity, 0 extra BC7 VRAM, `.eopl` key unchanged).
+    pub street_props_4k: bool,
 }
 
 /// The street trees' mid level's end (m, the props' 3D distance to the bounding sphere): their
@@ -1177,9 +1197,84 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
     } else {
         None
     };
+    let props_4k = x.street_props_4k.then(|| eo_assets::street_props_4k::try_load(repo)).flatten();
+    let flat_n_4k = flat_layer([128, 128, 255, 255], AUX_RES);
+    let flat_orm_4k = flat_layer([255, 255, 0, 255], AUX_RES);
+    let white_4k = flat_layer([255; 4], ALBEDO_RES);
     for (name, model, lod, h) in glbs {
         let glow = x.luminaires && matches!(model, Model::LampCobra | Model::LampBanner | Model::LampHistoric);
         let flange = matches!(model, Model::LampCobra | Model::LampBanner).then_some(m_metal);
+        if let Some(entry) = props_4k.and_then(|m| m.get(name)) {
+            let prop = eo_props::data::StreetProp {
+                path: entry.path.clone(),
+                sha256: entry.sha256.clone(),
+                bytes: entry.bytes,
+                triangles: Some(entry.triangles),
+                dimensions_m: Some(entry.dimensions_m.to_vec()),
+            };
+            if let Ok(g) = read_glb(repo, &prop) {
+                let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
+                    Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                    None => d.clone(),
+                };
+                out.layers.push([map(0, ALBEDO_RES, &white_4k), map(1, AUX_RES, &flat_n_4k), map(2, AUX_RES, &flat_orm_4k)]);
+                out.sources.push(format!("{name}-4k: {} (sha256 {})", entry.path, &entry.sha256[..12]));
+                let layer = out.layers.len() as i32 - 1;
+                info.hero_pbr.push(HeroPbrAsset {
+                    label: format!("{name}-4k"),
+                    path: entry.path.clone(),
+                    sha256: entry.sha256.clone(),
+                    bytes: entry.bytes,
+                });
+                let hero_param = info.hero_pbr.len() as f32;
+                let glow_4k = glow || (x.luminaires && matches!(model, Model::TransitShelter));
+                let sockets = if glow_4k { crate::props_lib::luminaire_sockets(&crate::props_lib::glow_parts(&g)) } else { vec![] };
+                let glow_params = sockets.first().map(|(_, params)| *params);
+                let mut mat_cache: std::collections::HashMap<(u32, bool), u32> = std::collections::HashMap::new();
+                let mut mat_for = |tag: u32, is_glow: bool| -> u32 {
+                    *mat_cache.entry((tag, is_glow)).or_insert_with(|| {
+                        let k = glb_mat(out.materials, layer);
+                        let mat = &mut out.materials[k as usize];
+                        mat.params[3] = hero_param;
+                        mat.flags |= surface_tag_flags(tag);
+                        if is_glow {
+                            if let Some(params) = glow_params {
+                                mat.flags |= crate::props_lib::P_LAMP_GLOW;
+                                mat.emissive = params;
+                            }
+                        }
+                        k
+                    })
+                };
+                let fallback_mat = mat_for(SURFACE_TAG_GENERIC, false);
+                let mut vmat = vec![fallback_mat; g.positions.len()];
+                for (pname, first, count) in &g.parts {
+                    let tag = surface_tag_for_material(pname);
+                    let end = (*first + *count).min(g.positions.len() as u32);
+                    for k in *first..end {
+                        let is_glow = glow_params.is_some() && g.glow.iter().any(|&(gf, gn)| k >= gf && k < gf + gn);
+                        vmat[k as usize] = mat_for(tag, is_glow);
+                    }
+                }
+                let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for p in &g.positions {
+                    for a in 0..3 {
+                        mn[a] = mn[a].min(p[a]);
+                        mx[a] = mx[a].max(p[a]);
+                    }
+                }
+                let diag = ((mx[0] - mn[0]).powi(2) + (mx[1] - mn[1]).powi(2) + (mx[2] - mn[2]).powi(2)).sqrt().max(0.1);
+                add_mesh_glow_multi(&mut out.b, &g, &vmat, glow_params);
+                let m0 = out.finish();
+                // Keep crisp full m0 beveled geometry & baked 4K UVs through LOD1; cluster at LOD2.
+                let m1 = m0;
+                let (p2, n2, u2, vm2, i2) = cluster_with_mats(&g, diag / 11.0, &vmat);
+                add_mesh_multi(&mut out.b, &p2, &n2, &u2, &vm2, &i2);
+                let m2 = out.finish();
+                out.set(model as u32, [m0, m1, m2], lod, cascades_for(h), 0.0);
+                continue;
+            }
+        }
         if !glb_model(out, repo, js, name, model as u32, lod, cascades_for(h), glow, flange) {
             let drawn = x.stand_ins && {
                 let (pm, cx) = stand_kit(&mut stand, out, js, x, [m_paint, m_metal, m_matte]);
@@ -1405,6 +1500,88 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         load_emb("lampEmbarcadero", &emb.lamp, LAMP_EMBARCADERO, [40.0, 90.0, 0.0, near], cascades_for(5.45), x.luminaires, None, Some(14.0));
         load_emb("ferryCafePatio", &emb.cafe_patio, FERRY_CAFE_PATIO, [28.0, 70.0, 0.0, near], cascades_for(2.58), false, Some(26.0), Some(11.0));
         load_emb("embarcaderoTreeGrate", &emb.tree_grate, EMBARCADERO_TREE_GRATE, [24.0, 55.0, 0.0, 80.0], 0, false, None, None);
+    }
+    // (`--vlog-street-assets`) Citywide SF street-vlog 4K hero props (`sf-vlog-props-v1.provenance.json`):
+    // cooked strictly when `x.vlog_street_assets` is true so default `medium` stays at 0 extra meshes,
+    // 0 extra 4K BC7 VRAM, and bit-identical `.eopl` cache key. Aggressive LOD distances keep all 5
+    // `STANDARD_SEGMENTS` well inside frame budget.
+    if x.vlog_street_assets {
+        if let Some(vlog) = eo_assets::vlog_props::try_load(repo) {
+            let flat_n = flat_layer([128, 128, 255, 255], AUX_RES);
+            let flat_orm = flat_layer([255, 255, 0, 255], AUX_RES);
+            let white = flat_layer([255; 4], ALBEDO_RES);
+            let mut load_vlog = |entry: &eo_assets::vlog_props::VlogPropEntry, slot: u32, lod: [f32; 4], cast: u32, cluster_l2: f32| {
+                let prop = eo_props::data::StreetProp {
+                    path: entry.path.clone(),
+                    sha256: entry.sha256.clone(),
+                    bytes: entry.bytes,
+                    triangles: entry.triangles,
+                    dimensions_m: Some(entry.dimensions_m.to_vec()),
+                };
+                let Ok(g) = read_glb(repo, &prop) else {
+                    out.missing.push(format!("{}: {} (unreadable or sha256 mismatch)", entry.key, entry.path));
+                    return;
+                };
+                let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
+                    Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                    None => d.clone(),
+                };
+                out.layers.push([map(0, ALBEDO_RES, &white), map(1, AUX_RES, &flat_n), map(2, AUX_RES, &flat_orm)]);
+                out.sources.push(format!("{}: {} (sha256 {})", entry.key, entry.path, &entry.sha256[..12]));
+                let layer = out.layers.len() as i32 - 1;
+                info.hero_pbr.push(HeroPbrAsset {
+                    label: entry.key.clone(),
+                    path: entry.path.clone(),
+                    sha256: entry.sha256.clone(),
+                    bytes: entry.bytes,
+                });
+                let hero_param = info.hero_pbr.len() as f32;
+                let mut mat_cache: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+                let mut mat_for = |tag: u32| -> u32 {
+                    *mat_cache.entry(tag).or_insert_with(|| {
+                        let k = glb_mat(out.materials, layer);
+                        let mat = &mut out.materials[k as usize];
+                        mat.params[3] = hero_param;
+                        mat.flags |= surface_tag_flags(tag);
+                        k
+                    })
+                };
+                let fallback_mat = mat_for(SURFACE_TAG_GENERIC);
+                let mut vmat = vec![fallback_mat; g.positions.len()];
+                for (name, first, count) in &g.parts {
+                    let tag = surface_tag_for_material(name);
+                    let end = (*first + *count).min(g.positions.len() as u32);
+                    for k in *first..end {
+                        vmat[k as usize] = mat_for(tag);
+                    }
+                }
+                let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for p in &g.positions {
+                    for a in 0..3 {
+                        mn[a] = mn[a].min(p[a]);
+                        mx[a] = mx[a].max(p[a]);
+                    }
+                }
+                let diag = ((mx[0] - mn[0]).powi(2) + (mx[1] - mn[1]).powi(2) + (mx[2] - mn[2]).powi(2)).sqrt().max(0.1);
+                add_mesh_glow_multi(&mut out.b, &g, &vmat, None);
+                let m0 = out.finish();
+                // Keep full `m0` geometry & baked 4K UVs through LOD1 (matching `lampEmbarcadero`)
+                // so mid-range views (35-100 m) never punch dome holes or smear kiosk posters.
+                let m1 = m0;
+                let (p2, n2, u2, vm2, i2) = cluster_with_mats(&g, diag / cluster_l2, &vmat);
+                add_mesh_multi(&mut out.b, &p2, &n2, &u2, &vm2, &i2);
+                let m2 = out.finish();
+                out.set(slot, [m0, m1, m2], lod, cast, 0.0);
+            };
+            load_vlog(&vlog.recology_cart_cluster, RECOLOGY_CART_CLUSTER, [45.0, 75.0, 0.0, 95.0], cascades_for(1.06), 12.0);
+            load_vlog(&vlog.sf_gamewell_box, SF_GAMEWELL_BOX, [45.0, 75.0, 0.0, 95.0], cascades_for(2.06), 12.0);
+            load_vlog(&vlog.sf_kiosk_jcdecaux, SF_KIOSK_JCDECAUX, [65.0, 100.0, 0.0, 150.0], cascades_for(4.15), 16.0);
+            load_vlog(&vlog.sf_cafe_parklet, SF_CAFE_PARKLET, [60.0, 95.0, 0.0, 135.0], cascades_for(2.62), 15.0);
+            load_vlog(&vlog.sf_awss_hydrant, SF_AWSS_HYDRANT, [45.0, 75.0, 0.0, 95.0], cascades_for(0.88), 12.0);
+            load_vlog(&vlog.sf_bigbelly_bin, SF_BIGBELLY_BIN, [45.0, 75.0, 0.0, 95.0], cascades_for(1.28), 12.0);
+        } else {
+            out.missing.push(format!("vlogStreetProps: {} (manifest not present)", eo_assets::vlog_props::PROVENANCE_PATH));
+        }
     }
     // pedestrian signal post
     {

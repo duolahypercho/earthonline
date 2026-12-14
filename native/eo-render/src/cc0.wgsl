@@ -71,9 +71,18 @@ struct Cc0Tap {
 
 fn cc0_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     var t: Cc0Tap;
+// sf:MIP_BIAS-
     t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, gx, gy);
     t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, gx, gy).xy * 2.0 - 1.0;
     let r = textureSampleGrad(cc0_rhm, cc0_samp, uv, layer, gx, gy);
+// sf:MIP_BIAS+
+    let gs = taau_grad_scale();
+    let sgx = gx * gs;
+    let sgy = gy * gs;
+    t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, sgx, sgy);
+    t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, sgx, sgy).xy * 2.0 - 1.0;
+    let r = textureSampleGrad(cc0_rhm, cc0_samp, uv, layer, sgx, sgy);
+// sf:end
     t.rough = r.x;
     t.ao = r.y;
     t.h = r.z;
@@ -137,8 +146,16 @@ fn cc0_cladding_tap(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, off: vec2<f32>, 
 // Albedo and relief only (two reads): for second layers over a full tap.
 fn cc0_tap2(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     var t: Cc0Tap;
+// sf:MIP_BIAS-
     t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, gx, gy);
     t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, gx, gy).xy * 2.0 - 1.0;
+// sf:MIP_BIAS+
+    let gs = taau_grad_scale();
+    let sgx = gx * gs;
+    let sgy = gy * gs;
+    t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, sgx, sgy);
+    t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, sgx, sgy).xy * 2.0 - 1.0;
+// sf:end
     t.rough = cc0_lmisc(layer).x;
     t.ao = cc0_lmisc(layer).y;
     t.h = cc0_lmisc(layer).z;
@@ -148,9 +165,18 @@ fn cc0_tap2(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
 
 fn cc0_dtap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     var t: Cc0Tap;
+// sf:MIP_BIAS-
     t.alb = textureSampleGrad(cc0_dalbedo, cc0_samp, uv, layer, gx, gy);
     t.n = textureSampleGrad(cc0_dnormal, cc0_samp, uv, layer, gx, gy).xy * 2.0 - 1.0;
     let r = textureSampleGrad(cc0_drhm, cc0_samp, uv, layer, gx, gy);
+// sf:MIP_BIAS+
+    let gs = taau_grad_scale();
+    let sgx = gx * gs;
+    let sgy = gy * gs;
+    t.alb = textureSampleGrad(cc0_dalbedo, cc0_samp, uv, layer, sgx, sgy);
+    t.n = textureSampleGrad(cc0_dnormal, cc0_samp, uv, layer, sgx, sgy).xy * 2.0 - 1.0;
+    let r = textureSampleGrad(cc0_drhm, cc0_samp, uv, layer, sgx, sgy);
+// sf:end
     t.rough = r.x;
     t.ao = r.y;
     t.h = r.z;
@@ -4645,7 +4671,12 @@ fn cc0_kerb_grime(s: ptr<function, Surface>, p: vec2<f32>, gx: vec2<f32>, gy: ve
     let size = cc0_dsize(li);
     let reach = CC0_CURB_H * 1.5;
     let uv = vec2<f32>(p.x / size.x, clamp(1.0 - h / reach, 0.0, 0.995));
+// sf:MIP_BIAS-
     let a = textureSampleGrad(cc0_dalbedo, cc0_samp, uv, li, vec2<f32>(gx.x / size.x, -gx.y / reach), vec2<f32>(gy.x / size.x, -gy.y / reach)).a;
+// sf:MIP_BIAS+
+    let gs = taau_grad_scale();
+    let a = textureSampleGrad(cc0_dalbedo, cc0_samp, uv, li, vec2<f32>(gx.x / size.x, -gx.y / reach) * gs, vec2<f32>(gy.x / size.x, -gy.y / reach) * gs).a;
+// sf:end
     let m = a * (1.0 - smoothstep(reach * 0.5, reach, h));
     (*s).albedo = (*s).albedo * (1.0 - select(0.38, 0.16, SF_PHOTO_TONEMAP) * m);
     (*s).rough = min(1.0, (*s).rough + 0.05 * m);

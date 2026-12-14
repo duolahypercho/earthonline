@@ -410,6 +410,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let mut subs: Vec<eo_render::wgpu::SubmissionIndex> = Vec::with_capacity(frames + 1);
     let (mut records, mut late_max) = (vec![], 0f64);
     let mut liquid_imps = Vec::with_capacity(eo_render::liquid::MAX_IMPULSES);
+    let drs_on = io.renderer.look.drs_active();
+    let mut drs_perf = (drs_on || eo_render::perf_log::enabled()).then(|| {
+        let mut p = crate::perf_log::LivePerfTracker::new(io.ctx);
+        p.set_drs_active(drs_on);
+        p
+    });
     for i in 0..=frames {
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
         let now = Instant::now();
@@ -536,10 +542,35 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             );
             io.renderer.set_liquid_impulses(&liquid_imps);
         }
+        let drs_fg = if let Some(p) = drs_perf.as_mut() {
+            let fg = p.frame_begin(&io.ctx.device);
+            if let Some(gpu_ms) = p.take_last_gpu_ms() {
+                io.renderer.observe_drs_gpu_ms(gpu_ms);
+            }
+            if drs_on {
+                let _ = eo_render::hitch::take();
+            }
+            Some(fg)
+        } else {
+            None
+        };
         io.renderer.update(&io.ctx.queue, &cam);
         let mut enc = io.ctx.device.create_command_encoder(&Default::default());
-        io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, None);
+        {
+            let ts = match (drs_perf.as_mut(), drs_fg.as_ref()) {
+                (Some(p), Some(fg)) => p.gpu_ts_begin(io.renderer, fg),
+                _ => None,
+            };
+            io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
+        }
+        if let Some(p) = drs_perf.as_mut() {
+            p.gpu_ts_resolve(&mut enc, io.renderer);
+        }
         subs.push(eo_render::pace::submit(&io.ctx.queue, [enc.finish()]));
+        let drs_hitch = drs_on.then(eo_render::hitch::take);
+        if let (Some(p), Some(fg)) = (drs_perf.as_mut(), drs_fg) {
+            p.frame_end(io.renderer, cam.eye, fg);
+        }
         if i % every == 0 {
             let n = i / every;
             let rgba = read_color(io.ctx, io.color)?;
@@ -549,6 +580,19 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 "eye": cam.eye.to_array(), "yaw_rad": cam.yaw, "pitch_rad": cam.pitch,
                 "uploads_pending": io.models.uploads.pending(), "streaming_settled": io.models.settled(), "bytes_uploaded": pf.bytes, "late_ms": late,
             });
+            if let Some(tr) = &drs_hitch {
+                let st = io.renderer.drs_stats();
+                let act = io.renderer.drs_active_size();
+                record["drs"] = json!({
+                    "scale": st.scale,
+                    "active_size": [act.0, act.1],
+                    "ema_gpu_ms": st.ema_gpu_ms,
+                    "budget_ms": st.budget_ms,
+                    "changes": st.changes,
+                    "bind_group_created": tr.marks[eo_render::hitch::Mark::BindGroupCreated as usize],
+                    "resource_created": tr.marks[eo_render::hitch::Mark::ResourceCreated as usize],
+                });
+            }
             if let Some(c) = &io.renderer.cluster_draw {
                 c.capture_feedback(io.ctx);
             }

@@ -33,6 +33,8 @@ struct RtTrace {
     cam: vec4<f32>,
     // xyz forward, w ray reach (m)
     fwd: vec4<f32>,
+    // the current frame's camera (world -> clip), for screen-space ray marching
+    cur_vp: mat4x4<f32>,
     // the previous frame's camera (world -> clip), its eye (w 1: a history is
     // usable) and its forward
     prev_vp: mat4x4<f32>,
@@ -54,6 +56,9 @@ struct RtTrace {
 @group(1) @binding(0) var<uniform> rt: RtTrace;
 @group(1) @binding(1) var rt_depth: texture_depth_2d;
 @group(1) @binding(2) var rt_gb_n: texture_2d<f32>;
+// st:SCREEN_TRACE+
+@group(1) @binding(4) var rt_prev_hdr: texture_2d<f32>;
+// st:end
 
 // The stage's own targets (group 2; rt_gi.rs makes one layout a stage with
 // only the bindings its entry point reads): trace 4 5; temporal 0 1 2 3 8, 4 5;
@@ -104,16 +109,175 @@ const RT_NONE: f32 = -1.0;
 const RT_LUMA_SIGMA: f32 = 4.0;
 const RT_LUMA_FLOOR: f32 = 0.1;
 
+// The surface point from an already-loaded depth sample, camera-relative.
+fn rt_pos_from_depth(p: vec2<i32>, d: f32) -> vec3<f32> {
+    let dims = vec2<f32>(rt.size.zw);
+    let uv = (vec2<f32>(p) + 0.5) / dims;
+    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    let w = look.inv_view_proj * ndc;
+    return w.xyz / w.w;
+}
+
 // The surface point from the depth (surfaces_ao.wgsl `ao_pos`), camera-relative.
 fn rt_pos(px: vec2<i32>) -> vec4<f32> {
     let dims = vec2<i32>(rt.size.zw);
     let p = clamp(px, vec2<i32>(0), dims - 1);
     let d = textureLoad(rt_depth, p, 0);
-    let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(dims);
-    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    let w = look.inv_view_proj * ndc;
-    return vec4<f32>(w.xyz / w.w, d);
+    return vec4<f32>(rt_pos_from_depth(p, d), d);
 }
+
+// st:SCREEN_TRACE+
+// Lumen-style Screen-Trace-First: fast 8-step jittered screen-space ray march
+// (0.15 m to 4.5 m) against the current depth buffer, sampling previous-frame
+// lit HDR radiance on a thickness-validated hit so hardware BVH traversal can
+// be skipped for nearby bounce (walls, foliage, cars, pedestrians, emissives).
+// Returns vec4(radiance.rgb, 1.0) on a valid hit, or vec4(0.0) on miss/edge.
+fn rt_screen_trace(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
+    if (rt.prev_cam.w <= 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let hdr_dims = vec2<i32>(textureDimensions(rt_prev_hdr, 0));
+    if (hdr_dims.x <= 1 || hdr_dims.y <= 1) {
+        return vec4<f32>(0.0);
+    }
+    let depth_dims = vec2<i32>(rt.size.zw);
+    let depth_dims_f = vec2<f32>(depth_dims);
+    let hdr_dims_f = vec2<f32>(hdr_dims);
+    const STEPS: i32 = 8;
+    for (var i = 0; i < STEPS; i++) {
+        let u0 = (f32(i) + jitter) / f32(STEPS);
+        let t = mix(0.15, 4.5, u0 * u0);
+        let p_w = o + d * t;
+        let clip = rt.cur_vp * vec4<f32>(p_w, 1.0);
+        if (clip.w <= 1e-4) {
+            break;
+        }
+        let inv_w = 1.0 / clip.w;
+        let uv = vec2<f32>(clip.x * inv_w * 0.5 + 0.5, 0.5 - clip.y * inv_w * 0.5);
+        if (any(uv < vec2<f32>(0.01)) || any(uv > vec2<f32>(0.99))) {
+            break;
+        }
+        let ray_ndc_z = clip.z * inv_w;
+        let sp = clamp(vec2<i32>(uv * depth_dims_f), vec2<i32>(0), depth_dims - 1);
+        let depth_z = textureLoad(rt_depth, sp, 0);
+        if (depth_z <= 0.0) {
+            continue;
+        }
+        // Reverse-Z: smaller NDC z is farther from the camera (behind the surface).
+        if (ray_ndc_z < depth_z) {
+            let surf_pos = rt_pos_from_depth(sp, depth_z);
+            let ray_vd = dot(p_w - rt.cam.xyz, rt.fwd.xyz);
+            let surf_vd = dot(surf_pos, rt.fwd.xyz);
+            let dz = ray_vd - surf_vd;
+            let thickness = clamp(0.18 + 0.012 * surf_vd, 0.18, 0.35);
+            if (dz > 0.01 && dz < thickness) {
+                let hit_w = surf_pos + rt.cam.xyz;
+                let prev_clip = rt.prev_vp * vec4<f32>(hit_w, 1.0);
+                if (prev_clip.w > 1e-4) {
+                    let prev_inv_w = 1.0 / prev_clip.w;
+                    let prev_uv = vec2<f32>(prev_clip.x * prev_inv_w * 0.5 + 0.5, 0.5 - prev_clip.y * prev_inv_w * 0.5);
+                    let edge = min(min(prev_uv.x, 1.0 - prev_uv.x), min(prev_uv.y, 1.0 - prev_uv.y));
+                    let border_ok = smoothstep(0.01, 0.06, edge);
+                    if (border_ok > 0.25) {
+                        let hp_prev = clamp(vec2<i32>(prev_uv * hdr_dims_f), vec2<i32>(0), hdr_dims - 1);
+                        var rad = max(textureLoad(rt_prev_hdr, hp_prev, 0).rgb, vec3<f32>(0.0));
+                        let rad_cap = 12.0 / max(look.key.w, 0.1);
+                        let rad_lum = lk_luma(rad);
+                        if (rad_lum > rad_cap) {
+                            rad = rad * (rad_cap / max(rad_lum, 1e-5));
+                        }
+                        return vec4<f32>(rad, 1.0);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
+// Importance-sampled hemisphere guidance: estimates the dominant bright incoming
+// direction (using the nearest C0 DDGI probe when `RADIANCE_CACHE` is active,
+// falling back to sky/key direction) and returns vec4(guide_dir, mix_alpha).
+fn rt_guide_lobe(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+// sf:RADIANCE_CACHE+
+    let os = rc.origin_spacing[0];
+    let c0_dims = rc.dims_pad[0].xyz;
+    if (os.w > 0.0 && c0_dims.x >= 2u && c0_dims.y >= 2u && c0_dims.z >= 2u) {
+        let gf = (world - os.xyz) / os.w;
+        let max_c = vec3<f32>(c0_dims) - vec3<f32>(1.0);
+        if (all(gf >= vec3<f32>(0.0)) && all(gf <= max_c)) {
+            let gcell = vec3<i32>(round(gf)) + rc.scroll_offset[0].xyz;
+            let tcoord = rc_toroidal_coord(gcell, c0_dims);
+            let tb = rt_basis(n);
+            let d0 = normalize(n + 0.65 * tb[0]);
+            let d1 = normalize(n - 0.65 * tb[0]);
+            let d2 = normalize(n + 0.65 * tb[1]);
+            let d3 = normalize(n - 0.65 * tb[1]);
+            let atlas = vec2<f32>(f32(RC_IRR_ATLAS_W), f32(RC_IRR_ATLAS_H));
+            let s0 = textureSampleLevel(rc_irr_tex, rc_samp, rc_probe_atlas_uv(tcoord, c0_dims, d0, f32(RC_IRR_OCT), f32(RC_IRR_TILE), atlas), 0, 0.0);
+            let s1 = textureSampleLevel(rc_irr_tex, rc_samp, rc_probe_atlas_uv(tcoord, c0_dims, d1, f32(RC_IRR_OCT), f32(RC_IRR_TILE), atlas), 0, 0.0);
+            let s2 = textureSampleLevel(rc_irr_tex, rc_samp, rc_probe_atlas_uv(tcoord, c0_dims, d2, f32(RC_IRR_OCT), f32(RC_IRR_TILE), atlas), 0, 0.0);
+            let s3 = textureSampleLevel(rc_irr_tex, rc_samp, rc_probe_atlas_uv(tcoord, c0_dims, d3, f32(RC_IRR_OCT), f32(RC_IRR_TILE), atlas), 0, 0.0);
+            let l0 = lk_luma(max(s0.rgb, vec3<f32>(0.0))) * step(0.05, s0.a);
+            let l1 = lk_luma(max(s1.rgb, vec3<f32>(0.0))) * step(0.05, s1.a);
+            let l2 = lk_luma(max(s2.rgb, vec3<f32>(0.0))) * step(0.05, s2.a);
+            let l3 = lk_luma(max(s3.rgb, vec3<f32>(0.0))) * step(0.05, s3.a);
+            let l_sum = l0 + l1 + l2 + l3;
+            let l_max = max(max(l0, l1), max(l2, l3));
+            let l_min = min(min(l0, l1), min(l2, l3));
+            let contrast = (l_max - l_min) / max(l_max + l_min, 1e-4);
+            if (l_sum > 1e-4 && contrast > 0.15) {
+                let gvec = d0 * l0 + d1 * l1 + d2 * l2 + d3 * l3;
+                let glen = length(gvec);
+                if (glen > 1e-4) {
+                    return vec4<f32>(gvec / glen, clamp(contrast * 0.40, 0.0, 0.35));
+                }
+            }
+        }
+    }
+// sf:end
+    let sky_vec = look.key_dir.xyz * max(lk_luma(look.key.rgb), 0.05)
+                + vec3<f32>(0.0, 1.0, 0.0) * max(lk_luma(look.hemi_sky.rgb), 0.15);
+    let sky_len = length(sky_vec);
+    if (sky_len > 1e-4) {
+        let gd = sky_vec / sky_len;
+        let ndg = dot(n, gd);
+        if (ndg > 0.35) {
+            return vec4<f32>(gd, 0.22 * smoothstep(0.35, 0.75, ndg));
+        }
+    }
+    return vec4<f32>(n, 0.0);
+}
+
+// Energy-conserved 2-component MIS hemisphere sampler:
+//   p_mix(d) = (1 - alpha) * (dot(n, d) / pi) + alpha * ((k + 1) / (2 * pi)) * max(dot(g, d), 0)^k
+// Returns vec4(dir.xyz, inv_pdf_weight) where inv_pdf_weight = dot(n, d) / p_mix(d).
+fn rt_sample_guided(n: vec3<f32>, g_alpha: vec4<f32>, u: vec2<f32>, u_sel: f32) -> vec4<f32> {
+    const LOBE_K: f32 = 5.0;
+    let g = g_alpha.xyz;
+    let alpha = clamp(g_alpha.w, 0.0, 0.35);
+    var d: vec3<f32>;
+    if (alpha > 1e-4 && u_sel < alpha) {
+        let cos_t = pow(max(1.0 - u.x, 1e-6), 1.0 / (LOBE_K + 1.0));
+        let sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+        let phi = 6.2831853 * u.y;
+        let gb = rt_basis(g);
+        d = normalize(gb[0] * (sin_t * cos(phi)) + gb[1] * (sin_t * sin(phi)) + g * cos_t);
+    } else {
+        d = rt_cosine(n, u);
+    }
+    let nd = max(dot(n, d), 0.0);
+    if (nd <= 1e-4) {
+        return vec4<f32>(d, 0.0);
+    }
+    let p_cos = nd * (1.0 / LK_PI);
+    let gd = max(dot(g, d), 0.0);
+    let p_lobe = ((LOBE_K + 1.0) / (2.0 * LK_PI)) * pow(gd, LOBE_K);
+    let p_mix = (1.0 - alpha) * p_cos + alpha * p_lobe;
+    return vec4<f32>(d, nd / max(p_mix, 1e-6));
+}
+// st:end
 
 // The filter's guide: the irradiance a texel's (irradiance, open share) stands
 // for at normal n, the environment's share at the painted-facade class.
@@ -154,44 +318,76 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (`--rt-refine`) up close the ray starts nearer the surface (a shelf, a sill, a kerb's lip)
     let o = world + n * (min(rt.params.x, max(0.004, vd * 0.005)) + rt.params.y * vd);
 // sf:end
+    var l = vec3<f32>(0.0);
+    var open = 0.0;
+// st:SCREEN_TRACE+
+    let u_main = rt_rand2(gid.xy, u32(rt.cam.w), 0u);
+    let u_aux = rt_rand2(gid.xy, u32(rt.cam.w), 1u);
+    let g_alpha = rt_guide_lobe(world, n);
+    let samp = rt_sample_guided(n, g_alpha, u_main, u_aux.y);
+    let d = samp.xyz;
+    let inv_pdf = samp.w;
+    var need_hw = inv_pdf > 0.0;
+    if (need_hw) {
+        let st_hit = rt_screen_trace(o, d, u_aux.x);
+        if (st_hit.a > 0.5) {
+            l = st_hit.rgb;
+            open = 0.0;
+            need_hw = false;
+        }
+    }
+// st:SCREEN_TRACE-
     let d = rt_cosine(n, rt_rand2(gid.xy, u32(rt.cam.w), 0u));
-    let h = rt_hit(o, d, 0.0, rt.fwd.w);
-    var l = rt_hemi_radiance(d);
-    var open = 1.0;
-    if (h.hit) {
+    let inv_pdf = LK_PI;
+    let need_hw = true;
+// st:end
+    if (need_hw) {
+        let h = rt_hit(o, d, 0.0, rt.fwd.w);
+        l = rt_hemi_radiance(d);
+        open = 1.0;
+        if (h.hit) {
 // sf:RADIANCE_CACHE+
-        let rc_hit_p = o + d * h.t;
-        let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);
+            let rc_hit_p = o + d * h.t;
+            let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);
+            let rc_w = clamp(rc_mb.a, 0.0, 1.0);
 // sf:DYNAMIC_LIGHTING+
-        let hit_sky_eff = 0.0;
+            let hit_sky_eff = 0.0;
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
-        let hit_sky_eff = rt.params.z * (1.0 - 0.85 * rc_mb.a);
+            let hit_sky_eff = rt.params.z * (1.0 - rc_w);
 // sf:RADIANCE_CACHE-
-        let hit_sky_eff = rt.params.z;
+            let hit_sky_eff = rt.params.z;
 // sf:end
 // sf:RT_REFINE-
-        l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w);
+            l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w);
 // sf:RT_REFINE&!SURFACE_LIGHTING+
-        l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w, 0.55);
+            l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w, 0.55);
 // sf:RT_REFINE&SURFACE_LIGHTING+
-        // A sampled emitter has the same radiance on glossy and diffuse paths.
-        // The irradiance firefly limit below still applies.
-        l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w, 1.0);
+            // A sampled emitter has the same radiance on glossy and diffuse paths.
+            // The irradiance firefly limit below still applies.
+            l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w, 1.0);
 // sf:end
 // sf:RADIANCE_CACHE+
-        l = l + rc_mb.rgb * (h.albedo / LK_PI) * (0.85 * rc_mb.a);
+            if ((h.flags & RT_HF_WATER) == 0u) {
+                let rc_albedo = clamp(h.albedo, vec3<f32>(0.0), vec3<f32>(0.92));
+                l = l + rc_mb.rgb * (rc_albedo / LK_PI) * (0.85 * rc_w);
+            }
 // sf:end
-        open = 0.0;
+            open = 0.0;
 // sf:ENCLOSED_LIGHT+
-    } else {
-        let escape = rt_escape(world);
-        l = escape.rgb + l * escape.a;
-        open = escape.a;
+        } else {
+            let escape = rt_escape(world);
+            l = escape.rgb + l * escape.a;
+            open = escape.a;
 // sf:end
+        }
     }
-    // one cosine-distributed sample: the irradiance estimate is pi x its radiance,
-    // soft-clamped relative to exposure to eliminate single-ray bounce fireflies.
-    var irr = l * LK_PI;
+    // Importance-sampled irradiance estimate: (dot(n, d) / p_mix(d)) * radiance
+    // (reduces to pi * radiance for pure cosine sampling), soft-clamped relative
+    // to exposure to eliminate single-ray bounce fireflies.
+    var irr = l * inv_pdf;
+// st:SCREEN_TRACE+
+    open = clamp(open * (inv_pdf / LK_PI), 0.0, 1.5);
+// st:end
 // sf:RT_REFINE-
     let gi_cap = 14.0 / max(look.key.w, 0.1);
 // sf:RT_REFINE+
@@ -246,10 +442,19 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (clip.w > 1e-4) {
             let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
             let dims = vec2<i32>(rt.size.xy);
+// sf:DRS-
             let f = uv * vec2<f32>(dims) - 0.5;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             let expect = dot(world - rt.prev_cam.xyz, rt.prev_fwd.xyz);
+// sf:DRS+
+            let packed_p = u32(max(rt.prev_fwd.w, 0.0) + 0.5);
+            let pdims = select(dims, max(vec2<i32>(i32(packed_p & 4095u), i32(packed_p >> 12u)), vec2<i32>(1)), packed_p != 0u);
+            let f = uv * vec2<f32>(pdims) - 0.5;
+            let base = vec2<i32>(floor(f));
+            let fr = f - floor(f);
+            let expect = dot(world - rt.prev_cam.xyz, rt.prev_fwd.xyz);
+// sf:end
 // sf:RT_REFINE+
             let z_tol = 0.03 * expect + min(0.10, 0.02 * expect + 0.008); // (`--rt-refine`) tighter up close
 // sf:end
@@ -257,7 +462,11 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             for (var k = 0; k < 4; k++) {
                 let o = vec2<i32>(k & 1, k >> 1);
                 let q = base + o;
+// sf:DRS-
                 if (any(q < vec2<i32>(0)) || any(q >= dims)) {
+// sf:DRS+
+                if (any(q < vec2<i32>(0)) || any(q >= pdims)) {
+// sf:end
                     continue;
                 }
                 let pg = textureLoad(rt_in_c, q, 0);
@@ -423,7 +632,6 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dims = vec2<i32>(rt.size.xy);
     let p0 = rt_ray_rel(hp, g0.w);
-    let kern = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
     // the plane tolerance grows with the depth and the step (a texel's footprint).
 // sf:RT_REFINE-
     let tol = rt.fade.w * (1.0 + 0.02 * g0.w) * f32(step);
@@ -447,7 +655,27 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i0 = rt_guide(c0, g0.xyz);
     let sd = sqrt(var3 / 9.0) / (1.0 + f32(rt_step.z));
     let young = 1.0 - lk_smooth(1.0, 6.0, n0);
+// st:SCREEN_TRACE+
+    // Variance-guided spatial kernel adaptation: widen the filter kernel in
+    // high-variance noisy regions (dark interiors, freshly disoccluded pixels)
+    // while keeping crisp contact edges in converged low-variance regions.
+    let local_var = max(var3 / 9.0, 0.0);
+    let rel_sd = sqrt(local_var) / max(i0, 0.02);
+    let noise_level = clamp(max(lk_smooth(0.15, 0.85, rel_sd), young), 0.0, 1.0);
+    let kern_sharp = array<f32, 5>(0.02, 0.20, 0.56, 0.20, 0.02);
+    let kern_wide = array<f32, 5>(0.16, 0.22, 0.24, 0.22, 0.16);
+    var kern = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
+    for (var ki = 0; ki < 5; ki++) {
+        kern[ki] = mix(kern_sharp[ki], kern_wide[ki], noise_level);
+    }
+    let tol_eff = tol * mix(0.80, 1.15, noise_level);
+    let luma_floor_eff = mix(0.06, 0.14, noise_level);
+    let lstop = RT_LUMA_SIGMA * sd + (luma_floor_eff + young) * max(i0, 1e-3);
+// st:SCREEN_TRACE-
+    let kern = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
+    let tol_eff = tol;
     let lstop = RT_LUMA_SIGMA * sd + (RT_LUMA_FLOOR + young) * max(i0, 1e-3);
+// st:end
 // sf:SURFACE_LIGHTING+
     var direction_sum = vec2f(0.);
     // The final pass reads the angular moments directly. The finish
@@ -469,7 +697,7 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let wn = pow(max(dot(g0.xyz, gq.xyz), 0.0), rt.fade.z);
             let pq = rt_ray_rel(q, gq.w);
             let dist = abs(dot(pq - p0, g0.xyz));
-            let wp = exp(-dist / tol);
+            let wp = exp(-dist / tol_eff);
             let cq = textureLoad(rt_in_a, q, 0);
 // sf:SURFACE_LIGHTING-
             let wl = exp(-abs(rt_guide(cq, gq.xyz) - i0) / lstop);

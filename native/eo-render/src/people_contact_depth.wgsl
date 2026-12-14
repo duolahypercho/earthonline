@@ -43,7 +43,11 @@ fn pd_seg(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> f32 {
 }
 
 fn pd_factor(in: PkOut) -> f32 {
+// sf:DRS-
     let dims = vec2<i32>(textureDimensions(ag_ct_depth));
+// sf:DRS+
+    let dims = drs_active_dims(textureDimensions(ag_ct_depth));
+// sf:end
     let px = vec2<i32>(in.clip.xy);
     if (textureLoad(ag_ct_depth, clamp(px, vec2<i32>(0), dims - 1), 0) <= 0.0) {
         return 1.0; // the sky

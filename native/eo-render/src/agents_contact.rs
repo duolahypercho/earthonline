@@ -89,6 +89,13 @@ impl Contact {
     /// `draw_bg` and `data_bg` the agents' groups 0 and 2 (the look binds 1).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(&self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, draw_bg: &wgpu::BindGroup, data_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, count: u32) {
+        let ht = hdr.texture();
+        self.encode_active(device, enc, draw_bg, data_bg, look, hdr, depth, count, (ht.width(), ht.height()));
+    }
+
+    /// DRS-aware variant restricting rasterization to `(0..active_size.0, 0..active_size.1)` inside `hdr`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_active(&self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, draw_bg: &wgpu::BindGroup, data_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, count: u32, active_size: (u32, u32)) {
         if count == 0 {
             return;
         }
@@ -112,6 +119,10 @@ impl Contact {
             });
             *bind = Some((dt.clone(), bg));
         }
+        let ht = hdr.texture();
+        let (hw, hh) = (ht.width().max(1), ht.height().max(1));
+        let aw = active_size.0.clamp(1, hw);
+        let ah = active_size.1.clamp(1, hh);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("agents-contact"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: hdr, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
@@ -120,6 +131,10 @@ impl Contact {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if (aw, ah) != (hw, hh) {
+            pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, aw, ah);
+        }
         pass.set_bind_group(0, draw_bg, &[]);
         look.bind_main(&mut pass);
         pass.set_bind_group(2, data_bg, &[]);
