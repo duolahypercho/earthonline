@@ -458,6 +458,9 @@ fn cache_key(def: &Park4kSetDef, a: &Park4kAsset) -> String {
     h.update(TEX_RES.to_le_bytes());
     h.update(def.layer.to_le_bytes());
     h.update(def.id.as_bytes());
+    if crate::cc0::rough_mips() {
+        h.update(b"toksvig-v1");
+    }
     for f in &a.files {
         h.update(f.role.as_bytes());
         h.update(f.sha256.as_bytes());
@@ -542,8 +545,7 @@ pub fn cook(root: &Path, def: &Park4kSetDef) -> Result<CookedPark4kSet> {
     let mean_height = (sh * inv_n) as f32;
 
     let ca = mips_rgba(alb, res, false);
-    let cn = mips_rgba(nrm, res, true);
-    let cr = mips_rgba(rhm, res, false);
+    let (cn, cr) = crate::cc0::mips_normal_and_rough(nrm, rhm, res, crate::cc0::rough_mips());
 
     let mut maps: [Vec<Vec<u8>>; 3] = [
         Vec::with_capacity(ca.len()),

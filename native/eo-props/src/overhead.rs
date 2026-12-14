@@ -64,6 +64,35 @@ pub fn set_chinatown(on: bool) {
     CHINATOWN.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Provenance manifest beside the 4K Cycles-baked 1925 Chinatown Grant Avenue dragon streetlamp GLB.
+pub const CHINATOWN_LAMP_PROVENANCE: &str = "public/assets/street-props/chinatown-props-v1.provenance.json";
+
+/// Read `assets.lampGrantDragon` from `chinatown-props-v1.provenance.json` (SHA-256 verified by `eo-render`).
+pub fn try_load_chinatown_lamp(repo: &std::path::Path) -> Option<crate::data::StreetProp> {
+    let path = repo.join(CHINATOWN_LAMP_PROVENANCE);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let a = v["assets"]["lampGrantDragon"].as_object()?;
+    Some(crate::data::StreetProp {
+        path: a.get("path")?.as_str()?.to_string(),
+        sha256: a.get("sha256")?.as_str()?.to_string(),
+        bytes: a.get("bytes")?.as_u64()?,
+        triangles: a.get("triangles").and_then(Value::as_u64),
+        dimensions_m: a.get("dimensionsM").and_then(Value::as_array).map(|d| d.iter().filter_map(Value::as_f64).collect()),
+    })
+}
+
+/// Cached Chinatown dragon streetlamp provenance entry for the discovered repo root.
+pub fn cached_chinatown_lamp() -> Option<&'static crate::data::StreetProp> {
+    static ASSET: OnceLock<Option<crate::data::StreetProp>> = OnceLock::new();
+    ASSET
+        .get_or_init(|| {
+            let paths = eo_data::DataPaths::discover().ok()?;
+            try_load_chinatown_lamp(&paths.repo_root)
+        })
+        .as_ref()
+}
+
 /// (`--no-one-cabinet` off) One controller cabinet a signalised junction (the city's inventory
 /// has one per signal: DataSF Traffic Signals, field CABINET_SI): the walk's furniture draws none
 /// (`signalCabinet`) and the nodes of one junction ([`JUNCTION_LINK_M`]) share the first one any
@@ -3595,4 +3624,20 @@ pub fn plan_tile_stats(w: &PropsWorld, key: (i32, i32)) -> (OverheadTile, crate:
         crate::clearance::clear_overhead(w, s, key, &mut t, &mut stats);
     }
     (t, stats)
+}
+
+#[cfg(test)]
+mod chinatown_lamp_tests {
+    use super::*;
+
+    #[test]
+    fn chinatown_lamp_provenance_matches_shipped_glb() {
+        let paths = eo_data::DataPaths::discover().expect("discover repo root");
+        let prop = try_load_chinatown_lamp(&paths.repo_root).expect("load chinatown-props-v1.provenance.json");
+        assert_eq!(prop.path, "public/assets/street-props/lampGrantDragon-v1.glb");
+        let glb = paths.repo_root.join(&prop.path);
+        let meta = std::fs::metadata(&glb).expect("shipped lampGrantDragon-v1.glb exists");
+        assert_eq!(meta.len(), prop.bytes, "GLB byte length must match provenance");
+        assert_eq!(prop.sha256.len(), 64, "SHA-256 hex digest");
+    }
 }
