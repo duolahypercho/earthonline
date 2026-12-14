@@ -22,7 +22,7 @@ const EMA_ALPHA: f64 = 0.25;
 const DOWN_RATIO: f64 = 0.96;
 const UP_RATIO: f64 = 0.78;
 const TARGET_BAND_RATIO: f64 = 0.90;
-const DOWN_COOLDOWN_FRAMES: u32 = 4;
+const DOWN_COOLDOWN_FRAMES: u32 = 6;
 const UP_COOLDOWN_FRAMES: u32 = 24;
 const MIN_DOWN_STEP: f32 = 0.02;
 const MAX_DOWN_STEP: f32 = 0.08;
@@ -290,7 +290,14 @@ impl DrsController {
         if (next - self.scale).abs() <= SCALE_EPS {
             return None;
         }
+        let old_scale = self.scale.max(SCALE_MIN_FLOOR);
         self.scale = next;
+        // Pre-adjust EMA for the expected partial pixel-load shift so 2-3 frames of async
+        // GPU timestamp readback lag don't trigger stacked overshoot drops (resolution pumping).
+        if self.ema_ready {
+            let ratio = (next / old_scale).clamp(0.5, 1.5) as f64;
+            self.ema_gpu_ms *= 0.35 + 0.65 * ratio * ratio;
+        }
         self.min_seen = self.min_seen.min(next);
         self.max_seen = self.max_seen.max(next);
         self.changes = self.changes.saturating_add(1);
@@ -510,5 +517,36 @@ mod tests {
             assert_eq!(c.observe_gpu_ms(gpu_ms), None, "controller hunted after convergence");
         }
         assert_eq!(c.stats().changes, changes_at_200);
+    }
+
+    #[test]
+    fn async_readback_lag_does_not_pump_or_overshoot() {
+        // Simulate a 3-frame async GPU timestamp readback ring where a pan from open Bay
+        // (11 ms at 1.0x) to Financial District (16.5 ms at 1.0x) crosses the 60 fps budget.
+        let mut c = DrsController::new(DrsConfig { target_fps: 60.0, min_scale: 0.50, ..Default::default() });
+        let mut ring = std::collections::VecDeque::from([11.0, 11.0, 11.0]);
+        for _ in 0..30 {
+            let s = c.current_scale() as f64;
+            ring.push_back(2.5 + 8.5 * s * s);
+            c.observe_gpu_ms(ring.pop_front().unwrap());
+        }
+        assert!((c.current_scale() - 1.0).abs() < 1e-4);
+        // Sudden heavy scene load (2.5 + 14.0 * s^2 -> 16.5 ms at 1.0x; equilibrium ~0.91x).
+        for _ in 0..120 {
+            let s = c.current_scale() as f64;
+            ring.push_back(2.5 + 14.0 * s * s);
+            c.observe_gpu_ms(ring.pop_front().unwrap());
+        }
+        let settled = c.current_scale();
+        let changes_at_120 = c.stats().changes;
+        assert!(settled > 0.80 && settled < 0.96, "overshot or failed to scale under 3-frame lag: {settled}");
+        assert!(c.stats().min_seen >= settled - 0.05, "excessive overshoot drop: min_seen={} settled={settled}", c.stats().min_seen);
+        // Must hold steady for 120 more frames with zero pumping.
+        for _ in 0..120 {
+            let s = c.current_scale() as f64;
+            ring.push_back(2.5 + 14.0 * s * s);
+            assert_eq!(c.observe_gpu_ms(ring.pop_front().unwrap()), None, "pumped under 3-frame lag");
+        }
+        assert_eq!(c.stats().changes, changes_at_120);
     }
 }

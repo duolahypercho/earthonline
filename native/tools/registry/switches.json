@@ -29634,6 +29634,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,

@@ -1123,16 +1123,16 @@ fn hero_locomotion_and_npc_hero_gait_wire_into_play_and_kill_switches() {
     );
 }
 
-/// ReSTIR DI / MegaLights (`--restir-di` / `--megalights`) is strictly OFF by default in
-/// `--play`, `--play-look`, `--play --bench`, `--connect`, and `--ui`, auto-enables
-/// `rt_local_lights` when turned on (unless `--no-rt-local-lights`), and honors `--no-*`.
+/// ReSTIR DI / MegaLights (`--restir-di` / `--megalights`) is ON by default in
+/// `--play` and `--play-look`, strictly OFF by default in `--play --bench`, `--connect`,
+/// and `--ui`, auto-enables `rt_local_lights` (unless `--no-rt-local-lights`), and honors `--no-*`.
 #[test]
-fn restir_di_is_opt_in_across_play_connect_and_ui() {
+fn restir_di_is_default_in_play_and_opt_in_elsewhere() {
     let (p, g) = play(&[]);
-    assert!(!p.look.restir_di, "--play defaults restir_di off");
+    assert!(p.look.restir_di && p.look.rt_local_lights, "--play defaults restir_di on");
     let m = main_parse(&["--play-look"]);
-    assert!(!m.look.restir_di, "--play-look defaults restir_di off");
-    assert_same_frame(&p, &g, &m, "--play vs --play-look restir_di off");
+    assert!(m.look.restir_di && m.look.rt_local_lights, "--play-look defaults restir_di on");
+    assert_same_frame(&p, &g, &m, "--play vs --play-look restir_di default on");
 
     let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
     assert!(!pb.look.restir_di, "--play --bench defaults restir_di off");
@@ -1156,10 +1156,12 @@ fn restir_di_is_opt_in_across_play_connect_and_ui() {
         assert!(p_no_ll.look.restir_di && !p_no_ll.look.rt_local_lights, "--play {flag} --no-rt-local-lights");
     }
 
-    let (p_off, _) = play(&["--restir-di", "--no-restir-di"]);
-    assert!(!p_off.look.restir_di, "--play --restir-di --no-restir-di");
-    let (p_off_alias, _) = play(&["--megalights", "--no-megalights"]);
-    assert!(!p_off_alias.look.restir_di, "--play --megalights --no-megalights");
+    let (p_off, g_off) = play(&["--no-restir-di"]);
+    let m_off = main_parse(&["--play-look", "--no-restir-di"]);
+    assert!(!p_off.look.restir_di && !m_off.look.restir_di, "--no-restir-di disables default");
+    assert_same_frame(&p_off, &g_off, &m_off, "--play vs --play-look --no-restir-di");
+    let (p_off_alias, _) = play(&["--no-megalights"]);
+    assert!(!p_off_alias.look.restir_di, "--play --no-megalights disables default");
     let (p_cross_off, _) = play(&["--restir-di", "--no-megalights"]);
     assert!(!p_cross_off.look.restir_di, "--play --restir-di --no-megalights");
 
