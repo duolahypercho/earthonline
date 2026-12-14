@@ -8755,7 +8755,7 @@ const KERB_CLOSE_PROBE_M: f64 = 0.3;
 const KERB_CLOSE_FOOT_M: f64 = 0.02;
 /// An existing face closes an edge when it passes within this of the edge's midpoint in plan,
 /// game metres.
-const KERB_CLOSE_TOUCH_M: f64 = 0.06;
+const KERB_CLOSE_TOUCH_M: f64 = 0.02;
 /// Plan positions are matched to this, game metres, to pair two triangles' shared edges.
 const KERB_CLOSE_WELD_M: f64 = 0.001;
 
@@ -8790,7 +8790,6 @@ fn close_open_kerb_edges(mesh: &mut TileMesh, curb_height_m: f64) {
     let n_tris = mesh.indices.len() / 3;
     let mut carr_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     let mut face_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-    let mut ramp_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     let mut edges: HashMap<((i64, i64), (i64, i64)), u32> = HashMap::new();
     let mut tris: Vec<[[f64; 3]; 3]> = Vec::with_capacity(n_tris);
     for t in 0..n_tris {
@@ -8800,9 +8799,6 @@ fn close_open_kerb_edges(mesh: &mut TileMesh, curb_height_m: f64) {
             Layer::Carriageway => insert_grid(&mut carr_grid, t, &tri_bbox(&p), 4.0),
             Layer::CurbFace => insert_grid(&mut face_grid, t, &tri_bbox(&p), 4.0),
             Layer::CurbTop | Layer::Sidewalk | Layer::Ramp => {
-                if mesh.layers[t] == Layer::Ramp {
-                    insert_grid(&mut ramp_grid, t, &tri_bbox(&p), 4.0);
-                }
                 for e in 0..3 {
                     let (a, b) = ((q(p[e][0]), q(p[e][2])), (q(p[(e + 1) % 3][0]), q(p[(e + 1) % 3][2])));
                     *edges.entry(if a <= b { (a, b) } else { (b, a) }).or_default() += 1;
@@ -8814,31 +8810,6 @@ fn close_open_kerb_edges(mesh: &mut TileMesh, curb_height_m: f64) {
     let carr_y = |x: f64, z: f64| -> Option<f64> {
         let list = carr_grid.get(&((x / 4.0).floor() as i32, (z / 4.0).floor() as i32))?;
         list.iter().filter_map(|&ti| tri_height_at(&tris[ti], x, z)).reduce(f64::max)
-    };
-    let near_ramp = |x: f64, z: f64, tol: f64| -> bool {
-        let gx = (x / 4.0).floor() as i32;
-        let gz = (z / 4.0).floor() as i32;
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(list) = ramp_grid.get(&(gx + dx, gz + dz)) else { continue };
-                for &ti in list {
-                    let p = &tris[ti];
-                    if tri_height_at(p, x, z).is_some() {
-                        return true;
-                    }
-                    for e in 0..3 {
-                        let (a, b) = (p[e], p[(e + 1) % 3]);
-                        let (ex, ez) = (b[0] - a[0], b[2] - a[2]);
-                        let l2 = ex * ex + ez * ez;
-                        let s = if l2 < 1e-12 { 0.0 } else { (((x - a[0]) * ex + (z - a[2]) * ez) / l2).clamp(0.0, 1.0) };
-                        if (a[0] + s * ex - x).hypot(a[2] + s * ez - z) <= tol {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        false
     };
     // whether a kerb face passing the point spans [lo, hi] (within `tol`)
     let faced = |x: f64, z: f64, lo: f64, hi: f64, tol: f64| -> bool {
@@ -8896,9 +8867,6 @@ fn close_open_kerb_edges(mesh: &mut TileMesh, curb_height_m: f64) {
             let mid = [(a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5];
             if (c[0] - mid[0]) * n[0] + (c[2] - mid[1]) * n[1] > 0.0 {
                 n = [-n[0], -n[1]];
-            }
-            if near_ramp(mid[0], mid[1], 0.08) {
-                continue;
             }
             let probe = [mid[0] + n[0] * KERB_CLOSE_PROBE_M, mid[1] + n[1] * KERB_CLOSE_PROBE_M];
             let Some(below) = carr_y(probe[0], probe[1]) else { continue };
