@@ -376,9 +376,9 @@ fn w_atmo_dome(d: vec3<f32>) -> vec3<f32> {
     let raw = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(d_up, skyu.atmo.xyz, el_h), 0.0).rgb;
     var at = at_spectral(raw * gain, select(ph, 0.0, spec_sky));
 // sf:CINEMATIC_REFLECTIONS-
-    let ph = 0.0;
-    let gain = vec3<f32>(w_atmo_g);
-    var at = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(d_up, skyu.atmo.xyz, el_h), 0.0).rgb * w_atmo_g; // (the gain cached)
+    let ph = select(0.0, select(0.0, clamp(skyu.atmo4.w, 0.0, 1.0), SF_PHYS_SKY), spec_sky);
+    let gain = mix(vec3<f32>(w_atmo_g), skyu.atmo4.rgb, ph);
+    var at = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(d_up, skyu.atmo.xyz, el_h), 0.0).rgb * gain;
 // sf:end
     if (spec_sky) {
         // Match `sky_volume.wgsl::vol_atmo_sky` near-sun twilight aureole scaling + horizon limiter 1:1
@@ -455,16 +455,27 @@ var<private> w_atmo_g: f32 = 0.0;
 // this fragment's pixel (w_shade sets it; the reflection march's dither)
 var<private> w_frag_px: vec2<f32> = vec2<f32>(0.0);
 
+// (`--spectral-sky`) Matches `sky_volume.wgsl::at_sp_twi_lift` 1:1 so Bay reflections track twilight sky exposure.
+fn at_sp_twi_lift(sun_y: f32) -> f32 {
+    let civ = (1.0 - smoothstep(-0.008, 0.025, sun_y)) * smoothstep(-0.175, -0.095, sun_y);
+    let deep = (1.0 - smoothstep(-0.080, -0.048, sun_y)) * smoothstep(-0.155, -0.092, sun_y);
+    return 1.0 + 0.92 * civ + 0.62 * deep;
+}
+
 // the table's gain so its zenith matches the drawn one (sky_volume.wgsl `vol_atmo_gain`)
 fn w_atmo_gain() -> f32 {
     if (skyu.atmo2.x < 0.5 || skyu.atmo2.y <= 0.0) {
         return 0.0;
     }
-    let zl = sqrt(lk_luma(lk_sky_dome(vec3<f32>(0.0, 1.0, 0.0))) * lk_luma(look.dome_zenith.xyz));
+    let spec_on = at_spectral_sky_on(skyu.atmo_g.w);
+    var zl = sqrt(lk_luma(lk_sky_dome(vec3<f32>(0.0, 1.0, 0.0))) * lk_luma(look.dome_zenith.xyz));
+    if (spec_on) {
+        zl = zl * at_sp_twi_lift(skyu.atmo.y);
+    }
     let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
     let z = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz, el_h), 0.0).rgb;
     let g = zl / max(lk_luma(z), 1e-9);
-    return select(g, clamp(g, 0.2 * skyu.atmo.w, 400.0 * skyu.atmo.w), at_spectral_sky_on(skyu.atmo_g.w));
+    return select(g, clamp(g, 0.2 * skyu.atmo.w, 900.0 * skyu.atmo.w), spec_on);
 }
 
 // The shore field at a world point: x signed distance (m), y beach weight.
@@ -3527,6 +3538,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let vh = normalize(v.xz + vec2<f32>(1e-5, 0.0));
         let dome_main = w_atmo_dome(rup);
         let carry = dome / max(dome_main, vec3<f32>(1e-5));
+        let spec_sky_g = at_spectral_sky_on(skyu.atmo_g.w);
+        let dm_l = max(lk_luma(dome_main), 1e-5);
+        let d_l = max(lk_luma(dome), 1e-5);
+        let w_ov = smoothstep(0.10, 0.45, length(dome / d_l - dome_main / dm_l));
+        let lum_ratio = d_l / dm_l;
         let nodes = array<f32, 6>(-2.0, -1.2, -0.4, 0.4, 1.2, 2.0);
         var acc = vec3<f32>(0.0);
         var acc_f = 0.0;
@@ -3569,7 +3585,17 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             let fk = wo_fresnel(cv, WO_IOR);
             let rk = reflect(-v, nk);
             let dk = normalize(vec3<f32>(rk.x, max(rk.y, 0.004), rk.z));
-            var lk = w_atmo_dome(dk) * carry * mix(0.35, 1.0, wg_smooth(-0.12, 0.08, rk.y));
+            let sky_k = w_atmo_dome(dk);
+            // (`--spectral-sky`) Avoid per-channel `dome / dome_main` channel explosion (which turns
+            // white cloud reflections pink and blue-hour reflections purple whenever saturated sky
+            // has tiny linear R): keep exact `sky_k` gradient on open sky and scalar-scaled `dome`
+            // on clouds / drawn-sky overrides.
+            let lk_base = select(
+                sky_k * carry,
+                mix(sky_k * lum_ratio, dome * clamp(lk_luma(sky_k) / dm_l, 0.25, 2.5), w_ov),
+                spec_sky_g,
+            );
+            var lk = lk_base * mix(0.35, 1.0, wg_smooth(-0.12, 0.08, rk.y));
             let ppr_rk_min = select(-0.02, -0.06, SF_LIQUID_PHYSICS);
             if (ppr_blur && t0 > 0.0 && rk.y > ppr_rk_min) {
                 // (ppr blur) the sideways turn: + and - the spread across the view on alternate tilts
@@ -3617,6 +3643,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // afterglow turned the bay magenta), pending a cited replacement.
         grey_k = 0.3 * dusk_d;
     }
+    if (at_spectral_sky_on(skyu.atmo_g.w)) {
+        // (`--spectral-sky`) 12-band Chappuis optics resolve true blue-hour sapphire & coral sunset
+        // without the 3-band magenta floor, so drop the legacy 58% grey desaturation wash on Bay water.
+        grey_k = 0.06;
+    }
     var sky = mix(sky0, vec3<f32>(lk_luma(sky0)), grey_k);
     // what the mirror cannot see in the frame but stands over the
     // water (the pier deck over its own shade): the reflected ray a few metres
@@ -3662,7 +3693,8 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     }
     // at night the city's glow on the low sky stands in the water
     // between the lamp columns (never darker than half the horizon's glow)
-    if (skyu.night.z > 0.6) {
+    let night_floor_on = skyu.night.z > 0.6 && (!at_spectral_sky_on(skyu.atmo_g.w) || skyu.atmo.y < -0.105);
+    if (night_floor_on) {
         // (night only: at blue hour the pink horizon band floored the bay magenta)
         let hg = w_atmo_dome(normalize(vec3<f32>(r.x, 0.03, r.z)));
 // sf:AAA_BUILDINGS-

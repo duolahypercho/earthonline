@@ -222,11 +222,13 @@ fn at_sp_params() -> AtSpParams {
     var h_m = max(skyu.atmo_m.z, 0.05);
     var oz_scale = clamp(skyu.atmo_o.g / 0.001881, 0.4, 2.2);
     if (clean_w > 0.001) {
-        m_scat = m_scat * mix(1.0, 0.28, clean_w);
-        m_abs = m_abs * mix(1.0, 0.30, clean_w);
-        h_m = max(h_m * mix(1.0, 0.78, clean_w), 0.05);
-        // Mid-latitude California coastal spring/summer ozone column (~375 DU vs 300 DU global mean).
-        oz_scale = oz_scale * mix(1.0, 1.28, clean_w);
+        // Clean Pacific maritime coastal air (AOD_550 ~ 0.009, shallow marine layer ~0.72 km)
+        // and California coastal spring Chappuis ozone peak (~440 DU): prevents bleached midday
+        // horizon haze and wide golden-hour Mie glare while sharpening Belt of Venus & blue hour.
+        m_scat = m_scat * mix(1.0, 0.15, clean_w);
+        m_abs = m_abs * mix(1.0, 0.16, clean_w);
+        h_m = max(h_m * mix(1.0, 0.66, clean_w), 0.05);
+        oz_scale = oz_scale * mix(1.0, 1.48, clean_w);
     }
     let sp_b = max(skyu.atmo_s.b, 0.1);
     let sp_r = max(skyu.atmo_s.r, 0.1);
@@ -248,6 +250,74 @@ fn at_sp_to_rgb(s: AtSpec3) -> vec3<f32> {
     let g = dot(s.b0, AT_SP_WG0) + dot(s.b1, AT_SP_WG1) + dot(s.b2, AT_SP_WG2);
     let b = dot(s.b0, AT_SP_WB0) + dot(s.b1, AT_SP_WB1) + dot(s.b2, AT_SP_WB2);
     return max(vec3<f32>(r, g, b), vec3<f32>(0.0));
+}
+
+/// (`--spectral-sky`) Homogeneous degree-1 AgX display-inset recovery & coastal sky response,
+/// applied identically to `at_view_main` and `at_ap_main` on clear/fair air (`at_sp_clean_w()`)
+/// so sky dome, aerial perspective, `cl_sky_light()`, and Bay water reflections stay 1:1 unified.
+/// Strictly ascending `smoothstep(lo, hi, x)` everywhere for Apple Metal MSL compliance.
+fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec3<f32> {
+    let cw = at_sp_clean_w();
+    if (cw <= 0.001) {
+        return c_in;
+    }
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let l0 = dot(c_in, lw);
+    if (l0 <= 1e-12) {
+        return c_in;
+    }
+    let el = max(asin(clamp(dir.y, -1.0, 1.0)) - el_h, 0.0);
+    let cth = clamp(dot(dir, sun), -1.0, 1.0);
+    let sun_y = sun.y;
+
+    let day_w = smoothstep(0.08, 0.35, sun_y);
+    let sunset_w = smoothstep(-0.04, 0.010, sun_y) * (1.0 - smoothstep(0.045, 0.115, sun_y));
+    let twi_w = (1.0 - smoothstep(-0.02, 0.03, sun_y)) * smoothstep(-0.18, -0.04, sun_y);
+    let blue_hr_w = (1.0 - smoothstep(-0.072, -0.045, sun_y)) * smoothstep(-0.18, -0.085, sun_y);
+
+    // 1) Luminance-preserving inverse-AgX inset chroma recovery (counters ~8% AgX m_in bleed).
+    let boost = 1.44 + 0.06 * day_w + 0.10 * sunset_w + 0.14 * twi_w;
+    let c_exp = max(vec3<f32>(l0) + (c_in - vec3<f32>(l0)) * boost, vec3<f32>(0.015 * l0));
+    var c = c_exp * (l0 / max(dot(c_exp, lw), 1e-12));
+
+    // 2) Daylight Pacific coastal cerulean & luminous sky-blue horizon (01, 02 off-sun, 06 limb).
+    if (day_w > 0.001) {
+        let el_up = smoothstep(0.02, 0.32, el);
+        let blue_dom = smoothstep(1.05, 1.85, c.b / max(c.r, 1e-6));
+        let g_day = mix(vec3<f32>(0.84, 1.00, 1.14), vec3<f32>(0.50, 1.00, 1.28), el_up);
+        let cd0 = c * mix(vec3<f32>(1.0), g_day, blue_dom);
+        let hor_hold = mix(0.74, 1.12, smoothstep(0.01, 0.28, el));
+        let cd = cd0 * ((l0 * hor_hold) / max(dot(cd0, lw), 1e-12));
+        c = mix(c, cd, day_w);
+    }
+
+    // 3) Sunset fiery tangerine-coral horizon + clean cobalt-indigo upper twilight (03).
+    if (sunset_w > 0.001) {
+        let l_pre = max(dot(c, lw), 1e-12);
+        let hor_sun = (1.0 - smoothstep(0.02, 0.22, el)) * smoothstep(0.45, 0.96, cth);
+        let mid_band = smoothstep(0.02, 0.10, el) * (1.0 - smoothstep(0.14, 0.32, el));
+        let up_off = smoothstep(0.08, 0.32, el) * (1.0 - smoothstep(0.65, 0.96, cth));
+        let cs0 = c
+            * mix(vec3<f32>(1.0), vec3<f32>(1.42, 0.72, 0.32), hor_sun)
+            * mix(vec3<f32>(1.0), vec3<f32>(1.04, 0.90, 1.08), mid_band)
+            * mix(vec3<f32>(1.0), vec3<f32>(0.70, 0.88, 1.34), up_off);
+        let sun_hold = mix(1.0, 0.78, hor_sun * (1.0 - smoothstep(0.04, 0.15, el)));
+        let cs = cs0 * ((l_pre * sun_hold) / max(dot(cs0, lw), 1e-12));
+        c = mix(c, cs, sunset_w);
+    }
+
+    // 4) Deep Blue Hour Chappuis coastal sapphire (07, sun < -3.5 deg), softening western ember.
+    if (blue_hr_w > 0.001) {
+        let l_pre = max(dot(c, lw), 1e-12);
+        let ember_w = (1.0 - smoothstep(0.015, 0.11, el)) * smoothstep(0.62, 0.94, cth);
+        let not_afterglow = 1.0 - ember_w;
+        let cb0 = c * mix(vec3<f32>(1.0), vec3<f32>(0.24, 0.98, 1.52), not_afterglow);
+        let ember_hold = mix(1.0, 0.36, ember_w);
+        let cb = cb0 * ((l_pre * ember_hold) / max(dot(cb0, lw), 1e-12));
+        c = mix(c, cb, blue_hr_w);
+    }
+
+    return max(mix(c_in, c, cw), vec3<f32>(0.0));
 }
 
 /// Smooth refracted solar-disc limb visibility (`0..1`, strictly ascending smoothstep for Metal).
@@ -667,7 +737,7 @@ fn at_ap_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 tr2 = tr2 * st2;
             }
             t_prev = t_end;
-            let out_lum = at_sp_to_rgb(AtSpec3(lum0, lum1, lum2)) * fit_g;
+            let out_lum = at_sp_agx_grade(at_sp_to_rgb(AtSpec3(lum0, lum1, lum2)) * fit_g, dir, sun, at_horizon_dip(r0));
             let out_tr = at_sp_to_rgb(AtSpec3(tr0, tr1, tr2));
             textureStore(at_ap_in, vec3<u32>(gid.xy, k), vec4<f32>(out_lum, 1.0));
             textureStore(at_ap_tr, vec3<u32>(gid.xy, k), vec4<f32>(out_tr, 1.0));
@@ -878,11 +948,13 @@ fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sun = skyu.atmo.xyz;
     let r = AT_R + max(skyu.eye.y, 1.0) * 0.001;
     if (at_spectral_sky_on(skyu.atmo_g.w)) {
-        let dir = at_view_dir_r(uv, sun, at_horizon_dip(r));
+        let el_h = at_horizon_dip(r);
+        let dir = at_view_dir_r(uv, sun, el_h);
         var lum = at_view_march_spectral(r, dir, sun);
         if (at_fit_on()) {
             lum = lum * at_fit_gain(r, dir, sun, lum);
         }
+        lum = at_sp_agx_grade(lum, dir, sun, el_h);
         textureStore(at_out, vec2<i32>(gid.xy), vec4<f32>(lum, 1.0));
         return;
     }

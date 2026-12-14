@@ -73,7 +73,17 @@ fn at_view_color_r(table: texture_2d<f32>, samp: sampler, incident: vec3f, d: ve
     return at_day_color(c, d.y, sun.y, veil, cover, photoreal);
 }
 
+/// (`--spectral-sky`) Civil & nautical blue-hour sky exposure lift (`1.0` by day & deep night;
+/// lifts `-1.5..-5.5 deg` twilight sky out of `SF_CAM_TONE` shadow desaturation to match real
+/// photographic twilight exposure; mirrored 1:1 in `water.wgsl::w_atmo_gain`).
+fn at_sp_twi_lift(sun_y: f32) -> f32 {
+    let civ = (1.0 - smoothstep(-0.008, 0.025, sun_y)) * smoothstep(-0.175, -0.095, sun_y);
+    let deep = (1.0 - smoothstep(-0.080, -0.048, sun_y)) * smoothstep(-0.155, -0.092, sun_y);
+    return 1.0 + 0.92 * civ + 0.62 * deep;
+}
+
 fn vol_atmo_gain() -> f32 {
+    let spec_on = at_spectral_sky_on(skyu.atmo_g.w);
     let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
     let z = textureSampleLevel(vol_at_view, vol_lin, at_view_uv_r(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz, el_h), 0.0).rgb;
     let lz = dot(z, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -83,8 +93,11 @@ fn vol_atmo_gain() -> f32 {
     // (12-37 sRGB) under a golden-hour exposure; the grade's zenith keeps the
     // evening ladder monotone (golden brighter than blue hour brighter than night).
     // (geometric mean with the model zenith: the graded zenith alone washed a golden sky pale)
-    let tgt = sqrt(lk_luma(lk_sky_dome(vec3<f32>(0.0, 1.0, 0.0))) * dot(look.dome_zenith.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)));
-    return clamp(tgt / max(lz, 1e-9), 0.2 * skyu.atmo.w, 400.0 * skyu.atmo.w);
+    var tgt = sqrt(lk_luma(lk_sky_dome(vec3<f32>(0.0, 1.0, 0.0))) * dot(look.dome_zenith.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    if (spec_on) {
+        tgt = tgt * at_sp_twi_lift(skyu.atmo.y);
+    }
+    return clamp(tgt / max(lz, 1e-9), 0.2 * skyu.atmo.w, select(400.0, 900.0, spec_on) * skyu.atmo.w);
 }
 
 /// the physical daylight's weight (`atmo4.w`; compiled out with `--no-phys-sky` at
@@ -141,7 +154,7 @@ fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
             let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
             if (l > lref) {
                 // (stage L4, the cinematic look) VOL_CINE_AUREOLE_KEEP of the cut: the low sun's glow
-                let ns = select(near_sun, near_sun * select(VOL_CINE_AUREOLE_KEEP, 1.0, cl_cloud_sculpt_on()), vol_cine_on());
+                let ns = select(near_sun, near_sun * select(VOL_CINE_AUREOLE_KEEP, 1.0, cl_cloud_sculpt_on() || spec_sky), vol_cine_on());
                 let k = mix(1.0, min(g_model / max(g_look, 1e-9), 1.0), ns * (1.0 - ph));
                 c = c * ((lref + (l - lref) * k) / l);
             }
@@ -636,7 +649,7 @@ fn vol_air_aerial(dir: vec3<f32>, dist: f32, eye_y: f32, has_veil: bool, wv: f32
     let golden = skyu.atmo3.y * VOL_CINE_GOLDEN_GAIN * vol_cine_low_sun() * vol_cine_density(eye_y, eye_y + dir.y * dl);
     let near_ap = select(1.0, smoothstep(35.0, 260.0, dl), SF_PHOTOREAL);
     var tau_x = select((urban + golden) * dl, (0.45 * urban + 0.55 * golden) * dl * near_ap, SF_PHOTOREAL);
-    let cs_clean = cl_cloud_sculpt_on() && !has_veil;
+    let cs_clean = (cl_cloud_sculpt_on() || spec_sky) && !has_veil;
     if (cs_clean) {
         // (`--cloud-sculpt`) Keep `--air-lens` golden/urban delta minimal & tightly forward-focused
         // so positive low-sun golden hour (`02`, `03`, `07`) never adds a wide khaki-beige glare dome.
@@ -846,11 +859,13 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
     }
     var dens = sky_path_density(dh);
     // (stage L4) the golden haze: its own height law and the low sun's marine air.
+    let spec_sky_a = at_spectral_sky_on(skyu.atmo_g.w);
+    let clean_sky = (cs_on || spec_sky_a) && !has_veil;
     var aer = skyu.atmo3.y;
     if (cine) {
         dens = vol_cine_density(eye_y, eye_y + dh);
-        aer = select(vol_cine_aerosol(), skyu.atmo3.y, cs_on && !has_veil);
-        if (cs_on && !has_veil) {
+        aer = select(vol_cine_aerosol(), skyu.atmo3.y, clean_sky);
+        if (clean_sky) {
             // Preserve crisp architectural contrast & backlit cloud depth (`02`, `03`, `07`, `08`)
             // without double-counting golden-hour aerosol on top of the purified atmosphere LUTs.
             aer = aer * mix(0.60, 0.92, smoothstep(800.0, 5200.0, dist));
@@ -875,7 +890,7 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
         let tr = dot(ray, vec3<f32>(0.2126, 0.7152, 0.0722)) * dist;
         let share = ta / max(ta + tr, 1e-12);
         let tv = dot(t, vec3<f32>(0.2126, 0.7152, 0.0722));
-        if (cs_on && !has_veil) {
+        if (clean_sky) {
             // (`--cloud-sculpt`) Tight diffraction-angle aerosol glow (`~12-18 deg`): eliminates
             // wide khaki-beige golden-hour glare wash (`02`, `03`, `07`) and foreground pier haze (`08`).
             let cs_mu = dot(dir, skyu.atmo.xyz);
@@ -3326,9 +3341,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         if (vc_on) {
             // Chappuis-ozone warm rose-peach balance across the low golden-hour horizon transition
-            // eliminates any greenish-yellow band where blue Rayleigh sky meets sunset orange.
+            // eliminates any greenish-yellow band where blue Rayleigh sky meets sunset orange
+            // (skipped for `--spectral-sky`, which already integrates exact 12-band Chappuis ozone).
             let low_sk = smoothstep(0.28, 0.03, skyu.atmo.y) * smoothstep(-0.08, 0.01, skyu.atmo.y);
-            if (low_sk > 0.001) {
+            if (!at_spectral_sky_on(skyu.atmo_g.w) && low_sk > 0.001) {
                 let hor_band = smoothstep(0.24, 0.02, abs(dir.y));
                 let g_excess = max(a.g - max(a.r, a.b) * 0.90, 0.0);
                 a = vec3<f32>(a.r + g_excess * 0.28 * low_sk * hor_band, a.g - g_excess * 0.36 * low_sk * hor_band, a.b + g_excess * 0.08 * low_sk * hor_band);
