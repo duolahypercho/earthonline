@@ -498,7 +498,7 @@ impl StreetWorld {
     /// vertical `CurbFace` slab cliffs so `ground_overlay` stitches the entire plaza flush to the
     /// surrounding sidewalks.
     pub(crate) fn flanked_plaza_side(&self, p: [f64; 2], y: f64, out: [f64; 2], own: Option<usize>) -> bool {
-        if !self.o.blend_sidewalk_edges() || !street_ground_on() {
+        if !self.blend_sidewalk_edges_for_tile(crate::tile_key(p[0], p[1])) || !street_ground_on() {
             return false;
         }
         let probe = self.o.walk_probe_m.max(self.o.frontage_step).max(0.05);
@@ -791,16 +791,18 @@ impl StreetWorld {
     /// decks/tunnels and include live walkable `Layer::Verge` graded aprons so the 2 m
     /// ground-overlay lattice snaps flush to the apron's outer foot with zero overlap.
     fn low_paving_layer(&self, x: f64, z: f64) -> Option<(f64, Layer)> {
-        if !self.o.blend_sidewalk_edges() && !self.o.switchback_streets {
+        let blend_here = self.blend_sidewalk_edges_for_tile(crate::tile_key(x, z));
+        let sb_active = self.switchbacks_active();
+        if !blend_here && !sb_active {
             let (p, l) = self
                 .paved_layers(x, z)
                 .into_iter()
-                .filter(|&(_, l)| !self.o.streetscape || l != Layer::Verge)
+                .filter(|&(_, l)| !self.uses_streetscape_for_tile(crate::tile_key(x, z)) || l != Layer::Verge)
                 .reduce(|a, b| if b.0 < a.0 { b } else { a })?;
             return (p - self.street_ground(x, z) < CLEAR_M).then_some((p, l));
         }
         let sg = self.street_ground(x, z);
-        let gap = if self.o.blend_sidewalk_edges() { level_gap_m() } else { CLEAR_M };
+        let gap = if blend_here { level_gap_m() } else { CLEAR_M };
         let mut paved: Option<(f64, Layer)> = None;
         let mut verge: Option<f64> = None;
         for (p, l) in self.paved_layers(x, z) {
@@ -938,7 +940,7 @@ impl StreetWorld {
         let at = |i: i64, j: i64| (i as f64 * FINE_STEP_M, j as f64 * FINE_STEP_M);
         // the paving under the lattice, out to the islands' window
         let islands_on = street_islands();
-        let blend = self.o.blend_sidewalk_edges();
+        let blend = self.blend_sidewalk_edges_for_tile(key);
         let wr = if islands_on || blend { R + ISLAND_WINDOW } else { pe_r };
         let we = side + 2 * wr as usize;
         let mut wmin = vec![f64::INFINITY; we * we];
@@ -2146,8 +2148,9 @@ impl StreetWorld {
         let plaza_rgba = (crate::mesh::rgba(crate::material::StreetMaterial::get().tint("sidewalk"))
             & 0x00ff_ffff)
             | (PLAZA_GROUND_MARK << 24);
+        let blend_tile = self.blend_sidewalk_edges_for_tile(key);
         let mut index = vec![u32::MAX; side * side];
-        let mut index_plaza = vec![u32::MAX; if self.o.blend_sidewalk_edges() { side * side } else { 0 }];
+        let mut index_plaza = vec![u32::MAX; if blend_tile { side * side } else { 0 }];
         let mut vert = |m: &mut TileMesh, i: usize, j: usize, plaza: bool| -> u32 {
             let k = j * side + i;
             let slot = if plaza { &mut index_plaza[k] } else { &mut index[k] };
@@ -2161,7 +2164,7 @@ impl StreetWorld {
             }
             *slot
         };
-        let sb_sw = (self.o.blend_sidewalk_edges() && self.o.switchback_streets)
+        let sb_sw = (blend_tile && self.switchbacks_active())
             .then(|| self.streetscape_tile(key))
             .flatten()
             .filter(|sw| !sw.switchbacks.is_empty());
@@ -2172,7 +2175,7 @@ impl StreetWorld {
                     if !g.drawn[j * ncell + i][t] {
                         continue;
                     }
-                    let mut is_plaza = self.o.blend_sidewalk_edges()
+                    let mut is_plaza = blend_tile
                         && tri.iter().all(|&(a, b)| g.plaza_stitch[b * side + a]);
                     if is_plaza {
                         if let Some(ref sw) = sb_sw {

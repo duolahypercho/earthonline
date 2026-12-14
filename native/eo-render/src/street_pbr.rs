@@ -1266,9 +1266,9 @@ pub fn wgsl() -> String {
         s.push_str(&format!("const SA_MEAN_AO{i}: f32 = {};\n", f(*ao)));
         s.push_str(&format!("const SA_MEAN_TOPS{i}: f32 = {};\n", f(*tops)));
     }
-    // (`--real-paving` / `--no-real-paving`) compile-time shader feature toggle and canonical IDs.
+    // (`--real-paving` / `--no-real-paving`, or localized `--real-switchbacks`) compile-time shader feature toggle and canonical IDs.
     // When off (default), emits empty 1-line stubs so default/agent/prop Metal shaders pay zero IR cost.
-    let rp_on = real_paving() || (crate::look::shader_features().street & crate::look::REAL_PAVING != 0);
+    let rp_on = real_paving() || (crate::look::shader_features().street & (crate::look::REAL_PAVING | crate::look::REAL_SWITCHBACKS) != 0);
     s.push_str(&format!("const SF_REAL_PAVING: bool = {rp_on};\n"));
     // (`--slab-pours`) the walk's measured pours
     s.push_str(&format!("const SF_SLAB_POURS: bool = {};\n", slab_pours()));
@@ -1335,6 +1335,7 @@ const RP_WGSL_STUBS: &str = r#"
 fn rp_is_scored_concrete(pave_id: u32) -> bool { return true; }
 fn rp_block_concrete_tint(s: ptr<function, Surface>, world_xz: vec2<f32>, vseed: f32, fw: f32) {}
 fn rp_paving_apply(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, fw: f32, pave_id: u32, vseed: f32, is_road: bool) {}
+fn rp_brick_roadway_apply(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, fw: f32, road_uv: vec2<f32>, road_gx: vec2<f32>, road_gy: vec2<f32>, wheel_u: f32, gutter_d: f32, vseed: f32) {}
 fn rp_curb_apply(s: ptr<function, Surface>, world: vec3<f32>, face: bool, kd: f32, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, fw: f32, curb_id: u32) -> f32 { return 0.0; }
 "#;
 
@@ -1639,9 +1640,10 @@ fn rp_paving_apply(
         }
         case RP_MAT_BRICK_RUNNING_BOND: {
             la = CC0_L_RED_BRICKS_04;
-            base_alb = vec3<f32>(SP_BRICK_PAVER_ALBEDO) * vec3<f32>(1.12, 0.50, 0.36);
-            target_rough = 0.78;
-            uv_scale = 1.35;
+            // Weathered SF rose-burgundy clay stair & landing bricks (matching real Lombard stairs).
+            base_alb = vec3<f32>(SP_BRICK_PAVER_ALBEDO) * vec3<f32>(0.68, 0.33, 0.32);
+            target_rough = 0.80;
+            uv_scale = 1.40;
             n_str = 0.94;
         }
         case RP_MAT_GRANITE_SETT: {
@@ -1734,7 +1736,11 @@ fn rp_paving_apply(
                 is_brick,
             );
             alb = alb * kiln_tint * (1.0 + grain_n * 0.09) * (1.0 + 0.07 * crown_k);
-            let mortar_col = select(vec3<f32>(0.24, 0.23, 0.21), vec3<f32>(0.18, 0.16, 0.14), is_brick);
+            let mortar_col = select(
+                vec3<f32>(0.24, 0.23, 0.21),
+                select(vec3<f32>(0.18, 0.16, 0.14), vec3<f32>(0.220, 0.214, 0.206), pave_id == RP_MAT_BRICK_RUNNING_BOND),
+                is_brick,
+            );
             alb = mix(alb, mortar_col, joint_k * 0.45);
             rough = clamp(mix(rough * mix(1.0, 0.84, crown_k), 0.94, joint_k), 0.32, 0.98);
             ao = clamp(ao * (1.0 - 0.28 * joint_k), 0.26, 1.0);
@@ -1783,6 +1789,151 @@ fn rp_paving_apply(
     if (rp_is_scored_concrete(pave_id)) {
         rp_block_concrete_tint(s, world.xz, vseed, fw);
     }
+}
+
+// Curve-following 4K PBR clay paving brick roadway blocks for brick carriageways (e.g. Lombard St
+// 1000 block): transverse running-bond courses (~21.5 x 10.5 cm) curving continuously with `road_uv`
+// `(s_along, u_across)`, 1-brick longitudinal header border along both concrete curbs, pale dusty
+// warm-grey mortar joints, deep weathered rose-red/terracotta/plum-clinker kiln brick variation,
+// 4K `CC0_L_RED_BRICKS_04` clay micro-grain & normal detail, and subtle downhill tire-track wear.
+fn rp_brick_roadway_apply(
+    s: ptr<function, Surface>,
+    world: vec3<f32>,
+    n_geom: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    fw: f32,
+    road_uv: vec2<f32>,
+    road_gx: vec2<f32>,
+    road_gy: vec2<f32>,
+    wheel_u: f32,
+    gutter_d: f32,
+    vseed: f32,
+) {
+    let dist = length(frame.cam_pos.xyz - world);
+    let near_k = 1.0 - smoothstep(CC0_EXTRA_FAR * 0.75, CC0_EXTRA_FAR * 1.15, dist);
+    let keep = 1.0 - smoothstep(0.014, 0.15, fw);
+
+    // Recover curve-aligned world-XZ tangent `(s_dir)` and across `(u_dir)` basis from screen derivatives.
+    let det_r = dpx.x * dpy.z - dpx.z * dpy.x;
+    var s_dir = vec2<f32>(1.0, 0.0);
+    var u_dir = vec2<f32>(0.0, 1.0);
+    if (abs(det_r) > 1e-10) {
+        let g_s = vec2<f32>(road_gx.x * dpy.z - road_gy.x * dpx.z, dpx.x * road_gy.x - dpy.x * road_gx.x) / det_r;
+        let g_u = vec2<f32>(road_gx.y * dpy.z - road_gy.y * dpx.z, dpx.x * road_gy.y - dpy.x * road_gx.y) / det_r;
+        let ls = length(g_s);
+        let lu = length(g_u);
+        if (ls > 1e-4) { s_dir = g_s / ls; }
+        if (lu > 1e-4) { u_dir = g_u / lu; }
+    }
+
+    // 1-brick longitudinal header/soldier border course along both concrete curbs (`gutter_d < 0.22 m`),
+    // transitioning cleanly into transverse running-bond paving brick blocks (`0.105 m` course along `s`,
+    // `0.215 m` length across `u`, half-brick staggered per course).
+    let is_border = gutter_d >= 0.0 && gutter_d < 0.22;
+    var bid = vec2<f32>(0.0, 0.0);
+    var du = 0.0;
+    var dv = 0.0;
+    var gs = 0.0;
+    var gu = 0.0;
+    if (is_border) {
+        let side_id = select(-1000.0, 1000.0, road_uv.y >= 0.0);
+        let row_b = floor(road_uv.x / 0.105);
+        let fs_b = fract(road_uv.x / 0.105);
+        let fu_b = clamp(gutter_d / 0.22, 0.0, 1.0);
+        bid = vec2<f32>(row_b, side_id);
+        dv = min(fs_b, 1.0 - fs_b) * 0.105;
+        du = min(fu_b, 1.0 - fu_b) * 0.22;
+        gs = select(1.0, -1.0, fs_b < 0.5);
+        let curb_out = select(-1.0, 1.0, road_uv.y >= 0.0);
+        gu = select(-curb_out, curb_out, fu_b < 0.5);
+    } else {
+        let row = floor(road_uv.x / 0.105);
+        let fs = fract(road_uv.x / 0.105);
+        let stag = 0.5 * (row - 2.0 * floor(row * 0.5));
+        let col_f = road_uv.y / 0.215 + stag;
+        let col = floor(col_f);
+        let fu = col_f - col;
+        bid = vec2<f32>(row, col);
+        dv = min(fs, 1.0 - fs) * 0.105;
+        du = min(fu, 1.0 - fu) * 0.215;
+        gs = select(1.0, -1.0, fs < 0.5);
+        gu = select(1.0, -1.0, fu < 0.5);
+    }
+
+    let wob = (st_noise(road_uv * 24.0 + vec2<f32>(3.1, 7.7)) - 0.5) * 0.0022 * keep;
+    let de = min(du, dv) + wob;
+    let joint = (1.0 - smoothstep(0.0040, 0.0082 + 0.65 * fw, de)) * keep;
+    let bevel = (1.0 - smoothstep(0.0072, 0.0185 + 0.60 * fw, de)) * (1.0 - joint) * keep;
+
+    let h0 = st_hash(bid + vec2<f32>(17.3, 41.9));
+    let h1 = st_hash(bid + vec2<f32>(63.1, 13.7));
+    let h2 = st_hash(bid + vec2<f32>(91.7, 29.3));
+    let h3 = st_hash(bid + vec2<f32>(31.1, 79.1));
+
+    // Authentic weathered Lombard Street clay brick palette (measured against real eye-level photos):
+    // deeper rose-burgundy, muted rust-brown, warm terracotta accents, kiln-burned plum clinkers, and dusty-rose.
+    let c_rose = vec3<f32>(0.158, 0.068, 0.066);
+    let c_rust = vec3<f32>(0.122, 0.056, 0.056);
+    let c_terra = vec3<f32>(0.188, 0.076, 0.066);
+    let c_plum = vec3<f32>(0.082, 0.046, 0.052);
+    let c_dust = vec3<f32>(0.194, 0.106, 0.102);
+    var brick_c = mix(mix(c_rust, c_rose, h0), c_terra, h1 * 0.45);
+    if (h2 > 0.76) {
+        brick_c = mix(brick_c, c_plum, 0.70);
+    } else if (h2 < 0.15) {
+        brick_c = mix(brick_c, c_dust, 0.55);
+    }
+
+    let macro_wear = 0.91 + 0.18 * st_noise(road_uv / 5.4 + vec2<f32>(vseed * 7.0 + 2.3, 4.9));
+    let clay_m = (st_noise(road_uv / 0.028 + vec2<f32>(4.1, 9.7)) - 0.5) * keep;
+    let clay_f = (st_noise(road_uv / 0.011 + vec2<f32>(13.3, 2.9)) - 0.5) * keep;
+    brick_c = brick_c * (0.91 + 0.18 * h3) * (1.0 + 0.16 * (clay_m * 0.6 + clay_f * 0.4)) * macro_wear;
+
+    // Pale dusty warm-grey sand/mortar joints between red clay brick blocks (signature of real Lombard).
+    let mortar_n = 0.88 + 0.24 * st_noise(road_uv * 36.0 + vec2<f32>(5.1, 2.3));
+    let mortar_c = vec3<f32>(0.228, 0.222, 0.214) * mortar_n;
+
+    var rough = mix(clamp(0.72 + 0.14 * h1 + 0.06 * clay_m, 0.68, 0.88), 0.95, joint);
+    var ao = mix(0.95, mix(0.98, 0.54, joint) * (1.0 - 0.10 * bevel), keep);
+
+    // World-space brick-edge bevel + per-brick seating micro-tilt + clay pore grain normal.
+    let edge_s = select(0.0, gs, dv <= du);
+    let edge_u = select(0.0, gu, du < dv);
+    let bevel_xz = (s_dir * edge_s + u_dir * edge_u) * (0.46 * bevel);
+    let tilt_xz = (s_dir * (h0 - 0.5) + u_dir * (h1 - 0.5)) * (0.065 * keep * (1.0 - joint));
+    var n_pert = bevel_xz + tilt_xz + (s_dir * clay_m + u_dir * clay_f) * (0.10 * keep * (1.0 - joint));
+
+    // Blend monolithic 4K scanned mineral pore relief (`CC0_L_CONCRETE_FLOOR_WORN_001` — no wall-brick
+    // sub-seams!) onto each individual clay paving brick face for authentic fired-clay micro-grain.
+    if (near_k > 0.01 && cc0_on(CC0_RUN_STREET)) {
+        let la = CC0_L_CONCRETE_FLOOR_WORN_001;
+        let inv = cc0_linv(la) * 1.90;
+        let t = cc0_tap(road_uv * inv + vec2<f32>(0.17, 0.43), road_gx * inv, road_gy * inv, la);
+        let lm = cc0_lmean(la);
+        let lx = cc0_lmisc(la);
+        let rel = clamp(t.alb.rgb / max(lm.rgb, vec3<f32>(1e-3)), vec3<f32>(0.68), vec3<f32>(1.32));
+        brick_c = brick_c * mix(vec3<f32>(1.0), rel, 0.30 * near_k);
+        rough = clamp(rough * mix(1.0, t.rough / max(lx.x, 0.05), 0.38 * near_k * (1.0 - joint)), 0.58, 0.96);
+        ao = clamp(ao * mix(1.0, clamp(t.ao / max(lx.y, 0.05), 0.72, 1.05), 0.32 * near_k * (1.0 - joint)), 0.36, 1.0);
+        n_pert = n_pert + (s_dir * t.n.x + u_dir * (-t.n.y)) * (0.36 * near_k * (1.0 - joint));
+    }
+
+    // Subtle downhill rubber wheel-track patina along the dual car wheel ruts + gutter dust along curbs.
+    let wheel_dt = abs(abs(wheel_u) - 0.42);
+    let wheel_k = select(0.0, exp(-(wheel_dt * wheel_dt) / 0.048), wheel_u > -1.5);
+    let curb_dust = select(0.0, (1.0 - smoothstep(0.0, 0.28, gutter_d)) * 0.24, gutter_d >= 0.0);
+
+    let near_alb = mix(brick_c, mortar_c, joint);
+    let far_mean = vec3<f32>(0.146, 0.074, 0.074) * macro_wear;
+    var alb = mix(far_mean, near_alb, 0.22 + 0.78 * keep);
+    alb = alb * (1.0 - 0.09 * wheel_k) * mix(vec3<f32>(1.0), vec3<f32>(0.86, 0.85, 0.82), curb_dust);
+    rough = clamp(rough * (1.0 - 0.10 * wheel_k) + 0.06 * curb_dust, 0.54, 0.97);
+
+    (*s).albedo = mix((*s).albedo, alb, 0.97);
+    (*s).rough = mix((*s).rough, rough, 0.96);
+    (*s).ao = mix((*s).ao, ao, 0.96);
+    (*s).n = normalize(n_geom + vec3<f32>(n_pert.x, 0.0, n_pert.y));
 }
 
 // Single-tap 4K CC0 curb material dispatch (`ConcreteCurb`, `GraniteCurb`, `FlushCurb`).

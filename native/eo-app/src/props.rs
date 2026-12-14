@@ -1367,7 +1367,7 @@ impl PropsRuntime {
                         heroes: heroes.as_deref().map(|h| h.as_slice()),
                         leaf_pbr: p2.leaf_pbr && arbor.is_some(),
                         tree_impostors: ti_on,
-                        switchback_plants: (street.o.switchback_streets && street.o.streetscape) || !russian_hill_plants.is_empty(),
+                        switchback_plants: street.switchbacks_active() || !russian_hill_plants.is_empty(),
                         vlog_street_assets: eo_props::vlog_street_props::enabled(),
                         street_props_4k: eo_assets::street_props_4k::enabled(),
                     };
@@ -3100,7 +3100,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // (`--switchback-streets`) Universal trimmed evergreen border hedges & lush flowering terrace
     // bushes rooted on every solved `SwitchbackTerrace` (O(1) no-op on non-switchback tiles and
     // when `--switchback-streets` is off).
-    if world.street.o.switchback_streets && world.street.o.streetscape {
+    if world.street.switchbacks_active() {
         for sp in eo_props::switchback_plants::plan_tile(world, key) {
             let name = if sp.is_hedge {
                 "switchback border hedge"

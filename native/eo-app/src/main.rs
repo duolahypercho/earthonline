@@ -1642,6 +1642,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_props::vlog_street_props::SWITCHES.contains(&s) => {} // read by its crate (`--vlog-street-assets`; play look sets it via PlayGlobals)
             s if eo_assets::street_props_4k::SWITCHES.contains(&s) => {} // read by its crate (`--street-props-4k`; play look sets it via PlayGlobals)
             s if eo_render::front_yard::SWITCHES.contains(&s) => {} // read by its crate (`--frontage-paths`; play look sets it via PlayGlobals)
+            s if eo_street::options::REAL_SWITCHBACKS_SWITCHES.contains(&s) => {} // read by its crate (`--real-switchbacks`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
@@ -2055,6 +2056,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_props::vlog_street_props::set_from_args(raw);
     eo_assets::street_props_4k::set_from_args(raw);
     eo_render::front_yard::set_frontage_paths_from_args(raw);
+    eo_street::options::set_real_switchbacks_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
@@ -2527,6 +2529,13 @@ pub fn real_paving() -> bool {
 /// `--streetscape` (`eo_street::options::switchback_streets`). Off by default.
 pub fn switchback_streets() -> bool {
     last_switch("switchback-streets").unwrap_or(false)
+}
+
+/// `--real-switchbacks`: localized 1:1 curve-aligned 4K brick switchbacks, light-grey curved
+/// retaining walls, flanking brick stairs, and terraced gardens activated strictly on switchback
+/// tiles without enabling full citywide `--streetscape`. Off by default; on in `--play-look`.
+pub fn real_switchbacks() -> bool {
+    last_switch("real-switchbacks").unwrap_or(false)
 }
 
 pub fn street_tapers() -> bool {
@@ -4254,7 +4263,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     .collect();
                 let rail_lift = sw.o.junction_paint_lift + (sw.o.junction_paint_lift - sw.o.marking_lift).abs();
                 let rh_cache = cache_dir(args);
-                let switchback_active = sw.o.switchback_streets && sw.o.streetscape;
+                let switchback_active = sw.switchbacks_active();
                 if let Err(e) = set.add_russian_hill_detail(
                     &paths.repo_root,
                     rh_cache.as_deref(),
@@ -4794,6 +4803,7 @@ fn main() -> Result<()> {
     eo_street::options::set_real_paving(real_paving());
     eo_render::street_pbr::set_real_paving(real_paving());
     eo_street::options::set_switchback_streets(switchback_streets());
+    eo_street::options::set_real_switchbacks(real_switchbacks());
     eo_street::options::set_market_brick(market_brick());
     // `--subway` / `--subway-art` (off unless named, except in the play look) and companion switches:
     // initialized before `net::intercept`, `play::intercept`, `ui::run`, and `parse_args()` so every mode

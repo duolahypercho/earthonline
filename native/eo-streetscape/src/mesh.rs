@@ -268,7 +268,7 @@ fn color_for_surface(kind: SurfaceKind) -> u32 {
         SurfaceKind::Verge | SurfaceKind::Grass => [114, 146, 92],
         SurfaceKind::DrivewayApron => [172, 168, 160],
         SurfaceKind::ParkingLot => [88, 92, 98],
-        SurfaceKind::RetainingWall => [138, 132, 124],
+        SurfaceKind::RetainingWall => [168, 167, 164],
         SurfaceKind::Plaza => [204, 194, 176],
         SurfaceKind::BikeLane => [62, 148, 98],
         SurfaceKind::Median => [124, 138, 114],

@@ -897,6 +897,14 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if streetscape_look {
         features.street |= eo_render::look::STREETSCAPE_LOOK;
     }
+    let real_switchbacks = opt_street_switch(
+        "real-switchbacks",
+        crate::real_switchbacks() || eo_street::options::real_switchbacks(),
+    );
+    eo_render::street::set_real_switchbacks(real_switchbacks);
+    if real_switchbacks {
+        features.street |= eo_render::look::REAL_SWITCHBACKS;
+    }
     let aged_signs = opt_street_switch(
         "aged-signs",
         crate::aged_signs() || eo_render::props::aged_signs() || (streetscape_on && streetscape_look),
@@ -1004,7 +1012,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if let Some(c) = &r.cluster_draw {
         c.set_diagnostics(crate::last_switch("cluster-view") == Some(true));
     }
-    if streetscape_look && street.vertex_capacity > 0 {
+    if (streetscape_look || real_switchbacks) && street.vertex_capacity > 0 {
         r.bytes.vertex += r.attach_street_semantics(ctx, street);
     }
     // the house's first layer in the texture array: after the kit's bake, shore rock, market, park AAA, Phase 3 hero, and gas-station maps (main.rs `load_world`).

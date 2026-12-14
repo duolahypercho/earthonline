@@ -159,6 +159,7 @@ pub struct PlayGlobals {
     vlog_street_assets: Option<bool>,
     street_props_4k: Option<bool>,
     frontage_paths: Option<bool>,
+    real_switchbacks: Option<bool>,
     car_density: Option<bool>,
     car_panels: Option<bool>,
     car_rt: Option<bool>,
@@ -242,6 +243,9 @@ impl PlayGlobals {
     pub(crate) fn frontage_paths(&self) -> Option<bool> {
         self.frontage_paths
     }
+    pub(crate) fn real_switchbacks(&self) -> Option<bool> {
+        self.real_switchbacks
+    }
 }
 
 impl PlayGlobals {
@@ -290,6 +294,7 @@ impl PlayGlobals {
             eo_render::street_pbr::set_real_paving(v);
         }
         if let Some(v) = self.switchback_streets { eo_street::options::set_switchback_streets(v); }
+        if let Some(v) = self.real_switchbacks { eo_street::options::set_real_switchbacks(v); }
         if let Some(v) = self.market_brick { eo_street::options::set_market_brick(v); }
         if let Some(v) = self.rocketbox_motions { eo_agents::motion::set_enabled(v); }
         if let Some(v) = self.palm_detail { eo_landmarks::features::set_palm_detail(v); }
@@ -366,6 +371,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_props::vlog_street_props::set_from_args(&raw);
         eo_assets::street_props_4k::set_from_args(&raw);
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
+        eo_street::options::set_real_switchbacks_from_args(&raw);
         globals.apply();
         if settings_apply {
             if let Some(p) = eo_ui::settings::default_path() {
@@ -1177,6 +1183,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-street-props-4k" => g.street_props_4k = Some(false),
             "--frontage-paths" => g.frontage_paths = Some(true),
             "--no-frontage-paths" => g.frontage_paths = Some(false),
+            "--real-switchbacks" => g.real_switchbacks = Some(true),
+            "--no-real-switchbacks" => g.real_switchbacks = Some(false),
             "--optics-pbr" => g.optics_pbr = Some(true),
             "--no-optics-pbr" => g.optics_pbr = Some(false),
             "--lawn-pattern" => a.look.nature |= eo_render::look::NATURE_LAWN_PATTERN,
@@ -1825,6 +1833,8 @@ fn play_look_defaults_with(
     g.street_props_4k = Some(query("--street-props-4k", "--no-street-props-4k", None));
     // (`--frontage-paths`) 4K CC0 residential/commercial entry paths, beveled path curbs, and narrow between-building side passages
     g.frontage_paths = Some(query("--frontage-paths", "--no-frontage-paths", None));
+    // (`--real-switchbacks`) localized 1:1 curve-aligned 4K brick switchbacks, curved architectural concrete retaining walls, flanking brick stairs, and terraced gardens
+    g.real_switchbacks = Some(query("--real-switchbacks", "--no-real-switchbacks", None));
     // (`--optics-pbr`, `--aged-signs`) remain opt-in until reviewed under the visual gate (AGENTS.md).
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and
