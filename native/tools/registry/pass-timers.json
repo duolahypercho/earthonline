@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 110,
+  "sites": 111,
   "timed": 16,
-  "conditional": 62,
+  "conditional": 63,
   "untimed": 31,
   "unknown": 1
  },
@@ -247,6 +247,12 @@
   "native/eo-render/src/radiance_cache.rs": {
    "timed": 1,
    "conditional": 2,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/restir_di.rs": {
+   "timed": 0,
+   "conditional": 1,
    "untimed": 0,
    "unknown": 0
   },
@@ -845,6 +851,13 @@
    "n": 3,
    "kind": "compute",
    "label": "radiance-cache-commit",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/restir_di.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "restir-di",
    "timer": "conditional"
   },
   {
