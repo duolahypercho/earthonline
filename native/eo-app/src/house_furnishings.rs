@@ -708,12 +708,20 @@ impl StuccoHouseInterior {
 
             match room.kind.as_str() {
                 "living" => {
-                    // 1. Hand-knotted Moroccan diamond wool rug centered on the honey-oak floorboards.
-                    let rug_s = ms + 0.04;
-                    let rug_w = (w_front_in - 2.15).clamp(r[2] + 1.55, w_front_in - 1.35);
+                    let wide_living = span_s >= 4.5 && span_w >= 4.2;
+
+                    // 1. Hand-knotted Moroccan diamond wool rug anchoring the seating & hearth zone.
+                    let rug_s = if wide_living {
+                        (s_left_in + span_s * 0.60).clamp(s_left_in + 1.65, s_right_in - 1.45)
+                    } else {
+                        ms + 0.04
+                    };
+                    let rug_w = (w_front_in - 2.02).clamp(r[2] + 1.55, w_front_in - 1.35);
                     if stage.has_hero("woven_rug_hero") {
-                        // Orient 2.80 m length along room's longer axis (w on sunset-classic).
-                        let (ds, dw, sx, sz) = if span_w >= span_s {
+                        let (ds, dw, sx, sz) = if wide_living {
+                            // 2.80 m along w, 2.35 m across s: front legs of floating sofa on rug, coffee table centered, hearth edge framed!
+                            (1.0, 0.0, ((span_w - 1.75) / 2.80).clamp(0.86, 1.08) as f32, 1.12f32)
+                        } else if span_w >= span_s {
                             (1.0, 0.0, ((span_w - 1.25) / 2.80).clamp(0.72, 1.05) as f32, ((span_s - 1.10) / 2.10).clamp(0.78, 1.05) as f32)
                         } else {
                             (0.0, 1.0, ((span_s - 1.25) / 2.80).clamp(0.72, 1.05) as f32, ((span_w - 1.10) / 2.10).clamp(0.78, 1.05) as f32)
@@ -732,12 +740,14 @@ impl StuccoHouseInterior {
                     }
 
                     // 2. Classic 1940s SF Sunset plaster & zellige-tile fireplace + arched brass mirror
-                    //    flush on the solid front-right coat-closet wall (directly opposite the bouclé sofa!).
+                    //    flush on the solid front-right wall (well clear of the rear-right front entry door!).
                     let ceil_h = (room.ceiling_y - y).max(2.30);
                     let fp_sy = ((ceil_h + 0.01) / 2.49).clamp(0.96, 1.12) as f32;
-                    let fp_w = (w_front_in - 2.08).max(r[2] + 1.65);
-                    for (fs, fw, ds, dw, rect) in [
+                    let fp_w = (w_front_in - 2.02).max(r[2] + 1.75);
+                    let mut fp_on_right = false;
+                    for (is_right, fs, fw, ds, dw, rect) in [
                         (
+                            true,
                             s_right_in - 0.22,
                             fp_w,
                             -1.0,
@@ -745,6 +755,7 @@ impl StuccoHouseInterior {
                             [s_right_in - 0.58, s_right_in, fp_w - 0.84, fp_w + 0.84],
                         ),
                         (
+                            false,
                             s_left_in + 0.28,
                             fp_w,
                             1.0,
@@ -755,98 +766,33 @@ impl StuccoHouseInterior {
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.45)
                             && stage.add_hero("sunset_fireplace_hero", fs, y, fw, ds, dw, Vec3::new(1.0, fp_sy, 1.0), [1.66, 2.49, 0.56], true, &mut occupied)
                         {
+                            fp_on_right = is_right;
                             break;
                         }
                     }
 
-                    // 3. Sculpted 3-seat cream bouclé sofa (true 1:1 scale: 0.44 m seat / 0.84 m back)
-                    //    with draped terracotta knit throw & accent pillows facing directly across the
-                    //    Moroccan woven rug toward the fireplace on the solid front-left wall!
-                    let mut sofa_placed = None;
-                    let sofa_candidates = [
-                        (s_right_in - 0.48, w_front_in - 1.48, -1.0, 0.0, 1.0f32),
-                        (s_right_in - 0.48, w_front_in - 1.72, -1.0, 0.0, 0.92f32),
-                        (s_right_in - 0.48, w_front_in - 1.38, -1.0, 0.0, 0.88f32),
-                        (s_right_in - 0.48, mw, -1.0, 0.0, 0.90f32),
-                        (s_left_in + 0.48, w_front_in - 1.60, 1.0, 0.0, 0.94f32),
-                        (ms, r[2] + 0.48, 0.0, 1.0, 0.92f32),
-                    ];
-                    for (sx, sw, ds, dw, w_sc) in sofa_candidates {
-                        let hw = 1.12 * w_sc as f64;
-                        let hs = 0.44;
-                        let (rx, rw) = if ds != 0.0 { (hs, hw) } else { (hw, hs) };
-                        let rect = [sx - rx, sx + rx, sw - rw, sw + rw];
-                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.42) {
-                            let placed_ok = if stage.has_hero("boucle_sofa_hero") {
-                                stage.add_hero("boucle_sofa_hero", sx, y, sw, ds, dw, Vec3::new(w_sc, 1.0, 1.0), [2.25, 0.86, 0.88], true, &mut occupied)
-                            } else {
-                                stage.add_piece("upholstered-sofa", sx, y, sw, ds, dw, Vec3::new(0.92, 1.0, w_sc), true, &mut occupied);
-                                true
-                            };
-                            if placed_ok {
-                                // Framed coastal artwork centered at eye level above the bouclé sofa.
-                                let art_y = y + 1.54;
-                                let (ax, aw) = (sx - ds * 0.44, sw - dw * 0.44);
-                                stage.add_piece("framed-coastal-print", ax, art_y, aw, -dw, ds, Vec3::splat(0.88), false, &mut occupied);
-                                sofa_placed = Some((sx, sw, ds, dw));
-                                break;
-                            }
+                    // 3. Mid-century fluted-oak credenza with sculptural stoneware vases, glowing warm linen
+                    //    lamp & framed coastal artwork along the opposite gallery wall (matching 1575 43rd Ave!).
+                    let cred_candidates: Vec<(f64, f64, f64, f64, f64, f64, bool)> = if wide_living {
+                        if fp_on_right {
+                            vec![
+                                (s_left_in + 0.25, w_front_in - 2.38, 1.0, 0.0, 0.24, 0.78, true),
+                                (s_left_in + 0.25, r[2] + 1.10, 1.0, 0.0, 0.24, 0.78, true),
+                            ]
+                        } else {
+                            vec![
+                                (s_right_in - 0.25, w_front_in - 2.38, -1.0, 0.0, 0.24, 0.78, true),
+                                (s_right_in - 0.25, r[2] + 1.10, -1.0, 0.0, 0.24, 0.78, true),
+                            ]
                         }
-                    }
-
-                    // 4. Solid walnut pill-top coffee table styled with tray, art books & candle
-                    //    (true 0.42 m height, leaving wide sunlit standing promenade on the woven rug!).
-                    if let Some((sx, sw, ds, dw)) = sofa_placed {
-                        let (cx, cw) = (sx + ds * 0.98, sw + dw * 0.98);
-                        let (hs, hw) = if ds != 0.0 { (0.34, 0.62) } else { (0.62, 0.34) };
-                        let rect = [cx - hs, cx + hs, cw - hw, cw + hw];
-                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.50) {
-                            if !stage.add_hero("walnut_coffee_table_hero", cx, y, cw, ds, dw, Vec3::ONE, [1.24, 0.58, 0.68], true, &mut occupied) {
-                                stage.add_piece("coffee-table", cx, y, cw, ds, dw, Vec3::new(0.86, 1.0, 0.86), true, &mut occupied);
-                                stage.add_piece("clothbound-book", cx - ds * 0.06, y + 0.42, cw - dw * 0.06 + 0.16, ds, dw, Vec3::ONE, false, &mut occupied);
-                                stage.add_piece("sitting-room-coffee-cup", cx + ds * 0.08, y + 0.42, cw + dw * 0.08 - 0.16, ds, dw, Vec3::ONE, false, &mut occupied);
-                            }
-                        }
-                    }
-
-                    // 5. Towering 2.23 m (7.3 ft) sculptural indoor olive tree beside the sunny bay window & fireplace
-                    //    (rising gracefully above the 1.75 m standing avatar, matching 1575 43rd Ave!).
-                    for (px, pw) in [
-                        (s_left_in + 0.52, w_front_in - 0.54),
-                        (s_left_in + 0.52, r[2] + 0.68),
-                        (s_right_in - 0.52, w_front_in - 0.54),
-                    ] {
-                        let rect = [px - 0.28, px + 0.28, pw - 0.28, pw + 0.28];
-                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.40) {
-                            if !stage.add_hero("olive_tree_hero", px, y, pw, 0.5, -0.86, Vec3::ONE, [0.56, 2.23, 0.56], true, &mut occupied) {
-                                stage.add_piece("living-plant", px, y, pw, 1.0, 0.0, Vec3::splat(1.0), true, &mut occupied);
-                            }
-                            break;
-                        }
-                    }
-
-                    // 6. Curved barrel bouclé accent armchair angled casually by the sunlit front bay window
-                    //    (frames the bay window without crowding either the olive tree or the bouclé sofa!).
-                    for (ax, aw, ds, dw) in [
-                        (ms + 0.32, w_front_in - 0.56, -0.34, -0.94),
-                        (ms - 0.15, w_front_in - 0.56, 0.28, -0.96),
-                        (s_right_in - 0.78, w_front_in - 0.48, -0.76, -0.65),
-                    ] {
-                        let rect = [ax - 0.35, ax + 0.35, aw - 0.35, aw + 0.35];
-                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.45)
-                            && stage.add_hero("boucle_accent_chair_hero", ax, y, aw, ds, dw, Vec3::ONE, [0.78, 0.79, 0.72], true, &mut occupied)
-                        {
-                            break;
-                        }
-                    }
-
-                    // 6. Mid-century fluted-oak credenza with sculptural stoneware vases & glowing linen lamp
-                    //    (true 0.86 m cabinet height, NEVER vertically compressed!).
-                    for (bx, bw, ds, dw, hs, hw) in [
-                        (s_left_in + 0.25, r[2] + 1.04, 1.0, 0.0, 0.24, 0.78),
-                        (s_right_in - 0.25, r[2] + 1.04, -1.0, 0.0, 0.24, 0.78),
-                        (s_right_in - 0.25, w_front_in - 1.08, -1.0, 0.0, 0.24, 0.78),
-                    ] {
+                    } else {
+                        vec![
+                            (s_left_in + 0.25, r[2] + 1.04, 1.0, 0.0, 0.24, 0.78, false),
+                            (s_right_in - 0.25, r[2] + 1.04, -1.0, 0.0, 0.24, 0.78, false),
+                            (s_right_in - 0.25, w_front_in - 1.08, -1.0, 0.0, 0.24, 0.78, false),
+                        ]
+                    };
+                    for (bx, bw, ds, dw, hs, hw, add_art) in cred_candidates {
                         let rect = [bx - hs, bx + hs, bw - hw, bw + hw];
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.58) {
                             if stage.add_hero("fluted_credenza_hero", bx, y, bw, ds, dw, Vec3::ONE, [1.54, 1.44, 0.46], true, &mut occupied) {
@@ -864,6 +810,11 @@ impl StuccoHouseInterior {
                                     INTERIOR_TUBE_Y_KIND,
                                     false,
                                 ));
+                                if add_art {
+                                    let art_y = y + 1.62;
+                                    let (ax, aw) = (bx - ds * 0.20, bw - dw * 0.20);
+                                    stage.add_piece("framed-coastal-print", ax, art_y, aw, -dw, ds, Vec3::splat(0.95), false, &mut occupied);
+                                }
                                 break;
                             } else {
                                 stage.add_piece("oak-sideboard", bx, y, bw, ds, dw, Vec3::new(0.92, 1.0, 0.92), true, &mut occupied);
@@ -885,8 +836,117 @@ impl StuccoHouseInterior {
                         }
                     }
 
+                    // 4. Sculpted 3-seat cream bouclé sofa (true 1:1 scale: 0.44 m seat / 0.84 m back)
+                    //    with draped terracotta knit throw & accent pillows. On full-bay Sunset living rooms
+                    //    (>= 4.5 m wide), float the sofa 1.9 m off the credenza wall facing the fireplace
+                    //    across the Moroccan rug (golden 2.25 m hearth conversation distance + open gallery aisle!).
+                    let mut sofa_placed = None;
+                    let sofa_candidates: Vec<(f64, f64, f64, f64, f32, bool)> = if wide_living {
+                        if fp_on_right {
+                            vec![
+                                (s_left_in + 1.92, fp_w, 1.0, 0.0, 1.0f32, false),
+                                (s_left_in + 1.72, fp_w, 1.0, 0.0, 0.96f32, false),
+                                (s_left_in + 0.48, fp_w, 1.0, 0.0, 0.96f32, true),
+                            ]
+                        } else {
+                            vec![
+                                (s_right_in - 1.92, fp_w, -1.0, 0.0, 1.0f32, false),
+                                (s_right_in - 1.72, fp_w, -1.0, 0.0, 0.96f32, false),
+                                (s_right_in - 0.48, fp_w, -1.0, 0.0, 0.96f32, true),
+                            ]
+                        }
+                    } else {
+                        vec![
+                            (s_right_in - 0.48, w_front_in - 1.48, -1.0, 0.0, 1.0f32, true),
+                            (s_right_in - 0.48, w_front_in - 1.72, -1.0, 0.0, 0.92f32, true),
+                            (s_right_in - 0.48, w_front_in - 1.38, -1.0, 0.0, 0.88f32, true),
+                            (s_right_in - 0.48, mw, -1.0, 0.0, 0.90f32, true),
+                            (s_left_in + 0.48, w_front_in - 1.60, 1.0, 0.0, 0.94f32, true),
+                            (ms, r[2] + 0.48, 0.0, 1.0, 0.92f32, true),
+                        ]
+                    };
+                    for (sx, sw, ds, dw, w_sc, wall_backed) in sofa_candidates {
+                        let hw = 1.12 * w_sc as f64;
+                        let hs = 0.44;
+                        let (rx, rw) = if ds != 0.0 { (hs, hw) } else { (hw, hs) };
+                        let rect = [sx - rx, sx + rx, sw - rw, sw + rw];
+                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.42) {
+                            let placed_ok = if stage.has_hero("boucle_sofa_hero") {
+                                stage.add_hero("boucle_sofa_hero", sx, y, sw, ds, dw, Vec3::new(w_sc, 1.0, 1.0), [2.25, 0.86, 0.88], true, &mut occupied)
+                            } else {
+                                stage.add_piece("upholstered-sofa", sx, y, sw, ds, dw, Vec3::new(0.92, 1.0, w_sc), true, &mut occupied);
+                                true
+                            };
+                            if placed_ok {
+                                if wall_backed {
+                                    let art_y = y + 1.54;
+                                    let (ax, aw) = (sx - ds * 0.44, sw - dw * 0.44);
+                                    stage.add_piece("framed-coastal-print", ax, art_y, aw, -dw, ds, Vec3::splat(0.88), false, &mut occupied);
+                                }
+                                sofa_placed = Some((sx, sw, ds, dw));
+                                break;
+                            }
+                        }
+                    }
+
+                    // 5. Solid walnut pill-top coffee table styled with tray, art books & candle
+                    //    (true 0.42 m height, leaving wide sunlit standing promenade on the woven rug!).
+                    if let Some((sx, sw, ds, dw)) = sofa_placed {
+                        let offset = if wide_living { 1.04 } else { 0.98 };
+                        let (cx, cw) = (sx + ds * offset, sw + dw * offset);
+                        let (hs, hw) = if ds != 0.0 { (0.34, 0.62) } else { (0.62, 0.34) };
+                        let rect = [cx - hs, cx + hs, cw - hw, cw + hw];
+                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.50) {
+                            if !stage.add_hero("walnut_coffee_table_hero", cx, y, cw, ds, dw, Vec3::ONE, [1.24, 0.58, 0.68], true, &mut occupied) {
+                                stage.add_piece("coffee-table", cx, y, cw, ds, dw, Vec3::new(0.86, 1.0, 0.86), true, &mut occupied);
+                                stage.add_piece("clothbound-book", cx - ds * 0.06, y + 0.42, cw - dw * 0.06 + 0.16, ds, dw, Vec3::ONE, false, &mut occupied);
+                                stage.add_piece("sitting-room-coffee-cup", cx + ds * 0.08, y + 0.42, cw + dw * 0.08 - 0.16, ds, dw, Vec3::ONE, false, &mut occupied);
+                            }
+                        }
+                    }
+
+                    // 6. Towering 2.23 m (7.3 ft) sculptural indoor olive tree in the sunny front bay corner
+                    //    beside the fluted credenza (rising cleanly above the standing avatar, matching 1575 43rd Ave!).
+                    for (px, pw) in [
+                        (s_left_in + 0.50, w_front_in - 0.58),
+                        (s_right_in - 0.52, w_front_in - 0.58),
+                        (s_left_in + 0.52, r[2] + 0.68),
+                    ] {
+                        let rect = [px - 0.28, px + 0.28, pw - 0.28, pw + 0.28];
+                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.40) {
+                            if !stage.add_hero("olive_tree_hero", px, y, pw, 0.5, -0.86, Vec3::ONE, [0.56, 2.23, 0.56], true, &mut occupied) {
+                                stage.add_piece("living-plant", px, y, pw, 1.0, 0.0, Vec3::splat(1.0), true, &mut occupied);
+                            }
+                            break;
+                        }
+                    }
+
+                    // 7. Curved barrel bouclé accent armchair angled casually by the sunlit front bay window
+                    //    (frames the bay window without crowding either the olive tree or the bouclé sofa!).
+                    let chair_candidates = if wide_living {
+                        [
+                            (s_left_in + span_s * 0.66, w_front_in - 0.64, -0.38, -0.92),
+                            (s_left_in + span_s * 0.36, w_front_in - 0.64, 0.34, -0.94),
+                            (s_right_in - 0.85, w_front_in - 0.60, -0.72, -0.69),
+                        ]
+                    } else {
+                        [
+                            (ms + 0.32, w_front_in - 0.56, -0.34, -0.94),
+                            (ms - 0.15, w_front_in - 0.56, 0.28, -0.96),
+                            (s_right_in - 0.78, w_front_in - 0.48, -0.76, -0.65),
+                        ]
+                    };
+                    for (ax, aw, ds, dw) in chair_candidates {
+                        let rect = [ax - 0.35, ax + 0.35, aw - 0.35, aw + 0.35];
+                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.45)
+                            && stage.add_hero("boucle_accent_chair_hero", ax, y, aw, ds, dw, Vec3::ONE, [0.78, 0.79, 0.72], true, &mut occupied)
+                        {
+                            break;
+                        }
+                    }
+
                     // 8. Full-height pleated flax linen bay window drapery panels on slim brushed-brass rod
-                    //    framing the ENTIRE front bay window expanse (clamped cleanly inside the living room!).
+                    //    framing the ENTIRE front bay window expanse (outer panels clear of all glass!).
                     let front_wins: Vec<_> = entry
                         .interior
                         .windows
@@ -905,8 +965,9 @@ impl StuccoHouseInterior {
                             u_s1 = u_s1.max(win.s1.min(s_right_in - 0.06));
                             max_y1 = max_y1.max(win.y1);
                         }
-                        let span_want = ((u_s1 - u_s0) + 0.44).min((s_right_in - s_left_in) - 0.12).max(1.80);
-                        let rod_s = ((u_s0 + u_s1) * 0.5).clamp(s_left_in + span_want * 0.5 + 0.06, s_right_in - span_want * 0.5 - 0.06);
+                        let pad = if wide_living { 0.84 } else { 0.44 };
+                        let span_want = ((u_s1 - u_s0) + pad).min((s_right_in - s_left_in) - 0.08).max(1.80);
+                        let rod_s = ((u_s0 + u_s1) * 0.5).clamp(s_left_in + span_want * 0.5 + 0.04, s_right_in - span_want * 0.5 - 0.04);
                         let rod_y = (max_y1 + 0.14).min(room.ceiling_y - 0.09);
                         let drop_h = (rod_y - y - 0.02).clamp(2.05, 2.75);
                         let sx = (span_want / 2.60) as f32;

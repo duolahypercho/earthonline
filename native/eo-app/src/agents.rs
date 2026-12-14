@@ -4766,7 +4766,7 @@ impl PlayerVisual {
             1.0
         };
         let scale = if let Some(d) = self.dna.as_ref() {
-            eo_data::groundscale::people() as f32 * d.height_scale
+            lib.meta.model_scale(d.model) as f32 * d.height_scale
         } else if lib.generator.is_some() {
             lib.meta.model_scale(lib.meta.player_model) as f32
         } else {
@@ -4902,7 +4902,7 @@ impl PlayerVisual {
                 b.map(|mut b| {
                     if let Some(d) = self.dna.as_ref() {
                         b.model = d.model;
-                        b.scale = eo_data::groundscale::people() as f32 * d.height_scale;
+                        b.scale = lib.meta.model_scale(d.model) as f32 * d.height_scale;
                     }
                     b
                 })

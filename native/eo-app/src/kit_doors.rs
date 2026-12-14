@@ -631,10 +631,19 @@ fn templated_tour_route(e: &KitEntry, obstacles: &[eo_player::solids::SolidBox])
             if let Some(hops) = bfs_hops(&cur, &target) {
                 append_hops(&mut waypoints, hops);
                 let r = rooms[&target].1;
+                let span_s = r[1] - r[0];
                 let (pref_s, pref_w) = if want_kind == "living" {
-                    // Stand in the open heart of the woven rug (between coffee table and oak sideboard),
-                    // well clear of the foyer doorway leaf!
-                    ((r[0] + r[1]) * 0.5 + 0.12, (r[2] + r[3]) * 0.5 + 0.18)
+                    if span_s >= 4.5 {
+                        // First step cleanly into the open rear-living entry gallery (avoiding the
+                        // fireplace hearth corner on the +s wall) before gliding onto the woven rug!
+                        let entry_wp = open_spot_in_room(r, floors[target.0], r[0] + span_s * 0.72, r[2] + 0.82, bs, obstacles);
+                        route_within_room(&mut waypoints, entry_wp, r, floors[target.0], bs, obstacles);
+                        // Stand in the open sunlit heart of the Moroccan rug between coffee table and
+                        // fireplace hearth, ~3.9 m ahead of the rear-right gallery camera!
+                        (r[0] + span_s * 0.73, r[3] - 2.02)
+                    } else {
+                        ((r[0] + r[1]) * 0.5 + 0.12, (r[2] + r[3]) * 0.5 + 0.18)
+                    }
                 } else {
                     ((r[0] + r[1]) * 0.5, (r[2] + r[3]) * 0.5)
                 };
@@ -642,8 +651,12 @@ fn templated_tour_route(e: &KitEntry, obstacles: &[eo_player::solids::SolidBox])
                 route_within_room(&mut waypoints, spot, r, floors[target.0], bs, obstacles);
                 if want_kind == "living" {
                     stand_index = Some(waypoints.len() - 1);
-                    // Face gently toward the living room camera corner so standing posture & feet read clearly.
-                    let (cx, cz) = room_camera_corner(e, &r, target.0, &target.1, want_kind);
+                    // Face gently toward the rear-right gallery camera so standing posture & shoes read clearly.
+                    let (cx, cz) = if span_s >= 4.5 {
+                        bs.at(r[0] + 0.80, r[2] + 0.28)
+                    } else {
+                        room_camera_corner(e, &r, target.0, &target.1, want_kind)
+                    };
                     stand_yaw = (cx - spot[0]).atan2(cz - spot[1]);
                 }
                 cur = target;
@@ -660,8 +673,8 @@ fn templated_tour_route(e: &KitEntry, obstacles: &[eo_player::solids::SolidBox])
             // framing character + glossy coupe + wide-open sunlit garage door onto 37th Avenue!
             let door_s = e.interior.garage_opening.as_ref().map_or((r[0] + r[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
             let aisle_side = if r[1] - door_s >= door_s - r[0] { 1.0 } else { -1.0 };
-            let pref_s = (door_s + aisle_side * 1.60).clamp(r[0] + 0.55, r[1] - 0.55);
-            let pref_w = (r[2] + 2.35).min(r[3] - 1.65);
+            let pref_s = (door_s + aisle_side * 1.55).clamp(r[0] + 0.55, r[1] - 0.55);
+            let pref_w = (r[2] + 3.05).min(r[3] - 1.55);
             let spot = open_spot_in_room(r, floors[garage.0], pref_s, pref_w, bs, obstacles);
             route_within_room(&mut waypoints, spot, r, floors[garage.0], bs, obstacles);
         }
@@ -845,36 +858,42 @@ pub fn showcase_camera(
                 });
             if let Some((idx, r)) = best_room {
                 let (ex, ez) = if r.kind == "living" {
-                    // Smooth eye-level dolly-sweep along the back of the living room during the standing
-                    // showcase (`stand_t: 0..1`), staying clear of the entry doorway cheek while framing
-                    // BOTH sunlit transparent front windows onto 37th Ave AND the furnished room!
+                    // Smooth eye-level architectural dolly-sweep along the rear gallery of the living room
+                    // (~3.8-4.3 m from the standing figure so she reads full head-to-toe at ~45% frame height
+                    // with full 9'0" ceiling headroom, all sunlit front bay windows, and all furnishings!).
                     let u = stand_t.clamp(0.0, 1.0);
                     let u = u * u * (3.0 - 2.0 * u);
-                    let s_start = r.rect[1] - 0.56;
-                    let s_end = r.rect[0] + 0.52;
+                    let span_s = r.rect[1] - r.rect[0];
+                    let (s_start, s_end) = if span_s >= 4.5 {
+                        // Keep camera strictly outside the dining archway lane (s >= 1.40) so the
+                        // avatar never walks into the lens when transitioning to the dining room, while
+                        // smoothly revealing fireplace, full front bay windows, sofa, olive tree & credenza!
+                        (r.rect[0] + 1.08, r.rect[0] + 0.44)
+                    } else {
+                        (r.rect[1] - 0.56, r.rect[0] + 0.52)
+                    };
                     let cam_s = s_start + (s_end - s_start) * u;
-                    let cam_w = r.rect[2] + 0.28 + 0.28 * (u * std::f64::consts::PI).sin();
+                    let cam_w = r.rect[2] + 0.24 + 0.12 * (u * std::f64::consts::PI).sin();
                     bs.at(cam_s, cam_w)
                 } else if r.kind == "garage" {
-                    // Dedicated eye-level rear-aisle dolly sweep looking DIAGONALLY FORWARD (+bs.n)
-                    // past the standing character and glossy sports coupe STRAIGHT OUT the wide-open
-                    // sunlit garage door onto 37th Avenue!
+                    // Dedicated eye-level rear-aisle dolly sweep (~3.2 m behind standing character so full
+                    // head-to-toe figure, glossy sports coupe & sunlit open garage door frame together!).
                     let u = stand_t.clamp(0.0, 1.0);
                     let u = u * u * (3.0 - 2.0 * u);
                     let door_s = e.interior.garage_opening.as_ref().map_or((r.rect[0] + r.rect[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
                     let side = if r.rect[1] - door_s >= door_s - r.rect[0] { 1.0 } else { -1.0 };
-                    let s_a = (door_s + side * 2.25).clamp(r.rect[0] + 0.40, r.rect[1] - 0.40);
-                    let s_b = (door_s + side * 1.35).clamp(r.rect[0] + 0.40, r.rect[1] - 0.40);
+                    let s_a = (door_s + side * 2.30).clamp(r.rect[0] + 0.40, r.rect[1] - 0.40);
+                    let s_b = (door_s + side * 1.45).clamp(r.rect[0] + 0.40, r.rect[1] - 0.40);
                     let cam_s = s_a + (s_b - s_a) * u;
-                    let cam_w = r.rect[2] + 0.42 + 0.35 * u;
+                    let cam_w = r.rect[2] + 0.30 + 0.22 * u;
                     bs.at(cam_s, cam_w)
                 } else {
                     room_camera_corner(e, &r.rect, r.storey, &r.id, &r.kind)
                 };
-                let cam_y = (r.floor_y + 1.36).min(r.ceiling_y - 0.35);
+                let cam_y = (r.floor_y + 1.38).min(r.ceiling_y - 0.35);
                 // Match authentic 22-24 mm real-life house-tour vlog lenses (58-60 deg vertical FOV
-                // at chest-eye height 1.36 m) so floor, 9'0" ceiling, tall bay windows, hero furnishings
-                // and standing avatar read with true architectural proportion and spaciousness.
+                // at chest-eye height 1.38 m) so floor, 9'0" ceiling, tall bay windows, hero furnishings
+                // and full head-to-toe avatar read with true architectural proportion and spaciousness.
                 let fov = if r.kind == "garage" {
                     58.0f32
                 } else if matches!(r.kind.as_str(), "living" | "dining") {
@@ -886,15 +905,15 @@ pub fn showcase_camera(
                 // onto 37th Avenue (garage) so the outdoor connection anchors the composition.
                 let target = if r.kind == "living" {
                     let (wx, wz) = bs.at((r.rect[0] + r.rect[1]) * 0.5, r.rect[3]);
-                    let win_mid = DVec3::new(wx, r.floor_y + 1.44, wz);
-                    (feet + DVec3::Y * 1.18).lerp(win_mid, 0.26)
+                    let win_mid = DVec3::new(wx, r.floor_y + 1.34, wz);
+                    (feet + DVec3::Y * 1.04).lerp(win_mid, 0.34)
                 } else if r.kind == "garage" {
                     let door_s = e.interior.garage_opening.as_ref().map_or((r.rect[0] + r.rect[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
                     let (gx, gz) = bs.at(door_s, r.rect[3]);
-                    let door_mid = DVec3::new(gx, r.floor_y + 1.18, gz);
-                    (feet + DVec3::Y * 1.10).lerp(door_mid, 0.44)
+                    let door_mid = DVec3::new(gx, r.floor_y + 1.14, gz);
+                    (feet + DVec3::Y * 0.96).lerp(door_mid, 0.42)
                 } else {
-                    feet + DVec3::Y * 1.12
+                    feet + DVec3::Y * 1.08
                 };
                 (DVec3::new(ex, cam_y, ez), target, fov, idx as i32)
             } else {

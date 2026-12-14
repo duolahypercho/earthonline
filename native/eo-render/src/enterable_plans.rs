@@ -97,6 +97,10 @@ fn crossings(ring: &[[f64; 2]], s_of: &dyn Fn([f64; 2]) -> f64, w_of: &dyn Fn([f
 /// wing is left as open floor), and the shallowest rear across it; so a fitted room lies
 /// inside the outline however it jogs.
 fn inner_box(ring: &[[f64; 2]], s_of: &dyn Fn([f64; 2]) -> f64, w_of: &dyn Fn([f64; 2]) -> f64) -> Option<(f64, f64, f64)> {
+    inner_box_for(ring, s_of, w_of, house_interior_detail())
+}
+
+fn inner_box_for(ring: &[[f64; 2]], s_of: &dyn Fn([f64; 2]) -> f64, w_of: &dyn Fn([f64; 2]) -> f64, wide_front: bool) -> Option<(f64, f64, f64)> {
     let (smin, smax) = ring.iter().map(|p| s_of(*p)).fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v), a.1.max(v)));
     let rear_over = |s0: f64, s1: f64| -> Option<f64> {
         let mut rear = f64::MIN;
@@ -109,11 +113,26 @@ fn inner_box(ring: &[[f64; 2]], s_of: &dyn Fn([f64; 2]) -> f64, w_of: &dyn Fn([f
     };
     let quarter = (smax - smin) / 4.0;
     let deepest = rear_over(smin + quarter, smax - quarter)?;
-    let front = crossings(ring, s_of, w_of, -0.3, true)?;
+    // On SF row houses with a projecting front bay (0.6-1.5 m ahead of the entry wall),
+    // sampling only w = -0.3 locks onto the narrow bay instead of the full main-body width.
+    let (mut front_w, mut front) = (-0.3, crossings(ring, s_of, w_of, -0.3, true)?);
+    if wide_front {
+        for probe in [-0.8, -1.3, -1.8] {
+            if probe <= deepest + 2.0 {
+                break;
+            }
+            if let Some(span) = crossings(ring, s_of, w_of, probe, true)
+                && (span.1 - span.0) > (front.1 - front.0) + 0.15
+            {
+                front_w = probe;
+                front = span;
+            }
+        }
+    }
     let keep = 0.85 * (front.1 - front.0);
     let (mut lo, mut hi) = front;
     let mut body_rear = deepest;
-    let mut w = -0.55;
+    let mut w = front_w - 0.25;
     while w >= deepest + 0.3 {
         let (a, b) = crossings(ring, s_of, w_of, w, true)?;
         if b.min(hi) - a.max(lo) < keep {
@@ -449,6 +468,81 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     } else {
         None
     };
+    // (`--house-interior-detail`) Real SF Sunset / Marina row houses open their main living room
+    // across the full front bay width beside the entry stair (no dead front coat-closet wall slicing
+    // through the center front bay window). When a front `living` room sits beside an adjacent front
+    // `storage`/`entry` column (e.g. `coat` + `foyer` on `sunset-classic`), fold that column into
+    // one grand full-bay living room while preserving all surrounding walls and doorways cleanly.
+    struct MergedLiving {
+        living_id: String,
+        absorbed: Vec<String>,
+        union: [f64; 4],
+        seam_s: f64,
+        col_s: [f64; 2],
+        col_w: [f64; 2],
+    }
+    let merged_living: Option<MergedLiving> = if detail_on
+        && let Some(lve) = hp.levels.get(entry)
+    {
+        lve.rooms
+            .iter()
+            .find(|r| r.kind == "living" && !r.is_void() && to_basis(r.rect)[3] > -1.2)
+            .and_then(|lv_r| {
+                let lv_b = to_basis(lv_r.rect);
+                // Look for an adjacent column on either the high-s or low-s side of `living`.
+                for high_side in [true, false] {
+                    let seam_edge = if high_side { lv_b[1] } else { lv_b[0] };
+                    let mut side_rooms: Vec<(&Room, [f64; 4])> = Vec::new();
+                    for cand in lve.rooms.iter().filter(|r| !r.is_void() && r.id != lv_r.id && matches!(r.kind.as_str(), "storage" | "entry")) {
+                        let cb = to_basis(cand.rect);
+                        let touches_seam = if high_side {
+                            (cb[0] - seam_edge).abs() <= 0.35
+                        } else {
+                            (cb[1] - seam_edge).abs() <= 0.35
+                        };
+                        let in_front_band = cb[3] <= lv_b[3] + 0.25 && cb[2] >= lv_b[2] - 0.55;
+                        let reasonable_w = (cb[1] - cb[0]) >= 0.65 && (cb[1] - cb[0]) <= 2.40;
+                        if touches_seam && in_front_band && reasonable_w {
+                            side_rooms.push((cand, cb));
+                        }
+                    }
+                    if side_rooms.is_empty() {
+                        continue;
+                    }
+                    let has_front_storage = side_rooms.iter().any(|(r, cb)| r.kind == "storage" && cb[3] >= lv_b[3] - 0.35);
+                    if !has_front_storage {
+                        continue;
+                    }
+                    let col_s0 = side_rooms.iter().map(|(_, b)| b[0]).fold(f64::INFINITY, f64::min);
+                    let col_s1 = side_rooms.iter().map(|(_, b)| b[1]).fold(f64::NEG_INFINITY, f64::max);
+                    let col_w0 = side_rooms.iter().map(|(_, b)| b[2]).fold(f64::INFINITY, f64::min);
+                    let col_w1 = side_rooms.iter().map(|(_, b)| b[3]).fold(f64::NEG_INFINITY, f64::max);
+                    // Side rooms must share the same column width and span from the front wall back to living's rear.
+                    let aligned_col = side_rooms.iter().all(|(_, b)| (b[0] - col_s0).abs() < 0.25 && (b[1] - col_s1).abs() < 0.25);
+                    let spans_band = col_w1 >= lv_b[3] - 0.35 && col_w0 <= lv_b[2] + 0.55;
+                    let absorbed: Vec<String> = side_rooms.iter().map(|(r, _)| r.id.clone()).collect();
+                    let linked = lve.doors.iter().any(|d| {
+                        (d.from == lv_r.id && absorbed.iter().any(|a| a == &d.to))
+                            || (d.to == lv_r.id && absorbed.iter().any(|a| a == &d.from))
+                    });
+                    if aligned_col && spans_band && linked {
+                        let seam_s = if high_side { (lv_b[1] + col_s0) * 0.5 } else { (col_s1 + lv_b[0]) * 0.5 };
+                        let union = [lv_b[0].min(col_s0), lv_b[1].max(col_s1), lv_b[2], lv_b[3]];
+                        return Some(MergedLiving {
+                            living_id: lv_r.id.clone(),
+                            absorbed,
+                            union,
+                            seam_s,
+                            col_s: [col_s0, col_s1],
+                            col_w: [col_w0, col_w1],
+                        });
+                    }
+                }
+                None
+            })
+    } else {
+        None
+    };
     let finish = (!hp.finishes.is_empty()).then(|| &hp.finishes[(seed >> 8) as usize % hp.finishes.len()]);
     out.wall_rgb = finish
         .and_then(|f| f.by_kind.get("living").or_else(|| f.by_kind.values().next()))
@@ -511,10 +605,20 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         // a wall's top flush with the floor would fight it in depth
         let top = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] };
         let holes: Vec<[f64; 4]> = hp.levels[k].doors.iter().map(|d| opening(d).0).collect();
+        let mut wall_holes = holes.clone();
+        if k == entry
+            && let Some(ml) = &merged_living
+        {
+            // Cut away the dividing wall between `living` and the merged front `coat`/`foyer`
+            // column (even when the rasterized partition continues past `living` into `dining`/`linen`),
+            // plus any internal partition inside the absorbed column (e.g. `coat <-> foyer`).
+            wall_holes.push([ml.seam_s - 0.16, ml.seam_s + 0.16, ml.union[2] - 0.04, ml.union[3] + 0.08]);
+            wall_holes.push([ml.col_s[0] - 0.06, ml.col_s[1] + 0.06, ml.col_w[0] + 0.10, ml.col_w[1] - 0.10]);
+        }
         for &r in partitions_cached(hp, k).iter() {
             for b in less_recess(to_basis(r), y) {
                 let mut pieces = vec![b];
-                for h in &holes {
+                for h in &wall_holes {
                     pieces = pieces.into_iter().flat_map(|p| minus(p, *h)).collect();
                 }
                 for b in pieces {
@@ -542,8 +646,13 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             if k == 0 && merged_garage.as_ref().is_some_and(|(_, st_id, _)| r.id == *st_id) {
                 continue;
             }
+            if k == entry && merged_living.as_ref().is_some_and(|ml| ml.absorbed.iter().any(|a| a == &r.id)) {
+                continue;
+            }
             let rect = if k == 0 && let Some((gr_id, _, union)) = &merged_garage && r.id == *gr_id {
                 *union
+            } else if k == entry && let Some(ml) = &merged_living && r.id == ml.living_id {
+                ml.union
             } else {
                 to_basis(r.rect)
             };
@@ -593,10 +702,25 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                             }
                         }
                     }
-                    for (w0, w1, s_lo, s_hi, cuts) in [
-                        (rect[2], rect[2] + thick, rect[0], rect[1], cuts_on_w(rect[2])),
-                        (rect[3] - thick, rect[3], rect[0], rect[1], cuts_on_w(rect[3])),
-                    ] {
+                    let merged_rear_step = (k == entry)
+                        .then_some(merged_living.as_ref())
+                        .flatten()
+                        .filter(|ml| ml.living_id == r.id && ml.col_w[0] < rect[2] - 0.04);
+                    let mut rear_w_runs: Vec<(f64, f64, f64, f64)> = Vec::new();
+                    if let Some(ml) = merged_rear_step {
+                        if ml.col_s[0] > rect[0] + 0.12 {
+                            rear_w_runs.push((rect[2], rect[2] + thick, rect[0], ml.col_s[0]));
+                        }
+                        if rect[1] > ml.col_s[1] + 0.12 {
+                            rear_w_runs.push((rect[2], rect[2] + thick, ml.col_s[1], rect[1]));
+                        }
+                        rear_w_runs.push((ml.col_w[0], ml.col_w[0] + thick, ml.col_s[0], ml.col_s[1]));
+                    } else {
+                        rear_w_runs.push((rect[2], rect[2] + thick, rect[0], rect[1]));
+                    }
+                    rear_w_runs.push((rect[3] - thick, rect[3], rect[0], rect[1]));
+                    for (w0, w1, s_lo, s_hi) in rear_w_runs {
+                        let cuts = cuts_on_w(w0);
                         for (a, b) in subtract_intervals(s_lo, s_hi, &cuts, 0.12) {
                             let bx = [a, b, w0, w1];
                             if less_recess(bx, y).len() == 1 && centre_in(bx) {
@@ -609,29 +733,60 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                 if matches!(r.kind.as_str(), "living" | "dining" | "bedroom" | "hall" | "entry" | "landing") && ceil_y - y > 2.2 {
                     let ch = 0.062;
                     let cp = 0.030;
-                    for bx in [
+                    let merged_rear_step = (k == entry)
+                        .then_some(merged_living.as_ref())
+                        .flatten()
+                        .filter(|ml| ml.living_id == r.id && ml.col_w[0] < rect[2] - 0.04);
+                    let mut crown_boxes = vec![
                         [rect[0], rect[0] + cp, rect[2], rect[3]],
                         [rect[1] - cp, rect[1], rect[2], rect[3]],
-                        [rect[0] + cp, rect[1] - cp, rect[2], rect[2] + cp],
                         [rect[0] + cp, rect[1] - cp, rect[3] - cp, rect[3]],
-                    ] {
+                    ];
+                    if let Some(ml) = merged_rear_step {
+                        if ml.col_s[0] > rect[0] + cp + 0.04 {
+                            crown_boxes.push([rect[0] + cp, ml.col_s[0], rect[2], rect[2] + cp]);
+                        }
+                        if rect[1] - cp > ml.col_s[1] + 0.04 {
+                            crown_boxes.push([ml.col_s[1], rect[1] - cp, rect[2], rect[2] + cp]);
+                        }
+                        crown_boxes.push([ml.col_s[0], ml.col_s[1], ml.col_w[0], ml.col_w[0] + cp]);
+                    } else {
+                        crown_boxes.push([rect[0] + cp, rect[1] - cp, rect[2], rect[2] + cp]);
+                    }
+                    for bx in crown_boxes {
                         if (bx[1] - bx[0]) > 0.02 && (bx[3] - bx[2]) > 0.02 && less_recess(bx, ceil_y - ch).len() == 1 && centre_in(bx) {
                             out.trim_boxes.push(ColoredBox { bx: boxed(bx, ceil_y - ch, ceil_y), rgb: trim_rgb });
                         }
                     }
                 }
-                // Centered ceiling luminaire for every major room.
-                if area >= 1.8 && ceil_y - y > 2.1 {
-                    let (ms, mw) = ((rect[0] + rect[1]) * 0.5, (rect[2] + rect[3]) * 0.5);
-                    if inside(ms, mw) {
-                        let (fx, fz) = bs.at(ms, mw);
-                        let kind = match r.kind.as_str() {
-                            "kitchen" | "bath" | "laundry" => 1,
-                            "garage" | "utility" | "storage" => 2,
-                            _ => 0,
-                        };
-                        let radius = if matches!(r.kind.as_str(), "living" | "dining") { 0.22 } else if matches!(r.kind.as_str(), "bedroom" | "kitchen" | "garage") { 0.18 } else { 0.14 };
-                        out.fixtures.push(CeilingFixture { pos: [fx, ceil_y, fz], radius, kind });
+                // Ceiling luminaires: architectural 2x2 recessed LED cans in spacious Sunset living rooms
+                // (matching real renovated SF Sunset ceilings), single centered luminaire elsewhere.
+                let min_light_area = if matches!(r.kind.as_str(), "landing" | "entry") { 0.85 } else { 1.8 };
+                if area >= min_light_area && ceil_y - y > 2.1 {
+                    let span_s = rect[1] - rect[0];
+                    let span_w = rect[3] - rect[2];
+                    if r.kind == "living" && span_s >= 4.2 && span_w >= 4.0 {
+                        for fs_u in [0.27, 0.73] {
+                            for fw_u in [0.28, 0.72] {
+                                let (fs, fw) = (rect[0] + span_s * fs_u, rect[2] + span_w * fw_u);
+                                if inside(fs, fw) {
+                                    let (fx, fz) = bs.at(fs, fw);
+                                    out.fixtures.push(CeilingFixture { pos: [fx, ceil_y, fz], radius: 0.11, kind: 0 });
+                                }
+                            }
+                        }
+                    } else {
+                        let (ms, mw) = ((rect[0] + rect[1]) * 0.5, (rect[2] + rect[3]) * 0.5);
+                        if inside(ms, mw) {
+                            let (fx, fz) = bs.at(ms, mw);
+                            let kind = match r.kind.as_str() {
+                                "kitchen" | "bath" | "laundry" => 1,
+                                "garage" | "utility" | "storage" => 2,
+                                _ => 0,
+                            };
+                            let radius = if matches!(r.kind.as_str(), "living" | "dining") { 0.22 } else if matches!(r.kind.as_str(), "bedroom" | "kitchen" | "garage") { 0.18 } else { 0.14 };
+                            out.fixtures.push(CeilingFixture { pos: [fx, ceil_y, fz], radius, kind });
+                        }
                     }
                 }
             }
@@ -644,11 +799,20 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             {
                 continue;
             }
+            if k == entry
+                && let Some(ml) = &merged_living
+                && (d.from == ml.living_id || ml.absorbed.iter().any(|a| a == &d.from))
+                && (d.to == ml.living_id || ml.absorbed.iter().any(|a| a == &d.to))
+            {
+                continue;
+            }
             let (hole, c, along_s) = opening(d);
             let width = if along_s { hole[3] - hole[2] } else { hole[1] - hole[0] };
             let remap = |id: &str| -> String {
                 if k == 0 && let Some((gr_id, st_id, _)) = &merged_garage && id == st_id {
                     gr_id.clone()
+                } else if k == entry && let Some(ml) = &merged_living && ml.absorbed.iter().any(|a| a == id) {
+                    ml.living_id.clone()
                 } else {
                     id.to_string()
                 }
@@ -713,6 +877,13 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             if k == 0
                 && let Some((gr_id, st_id, _)) = &merged_garage
                 && ((d.from == *gr_id && d.to == *st_id) || (d.from == *st_id && d.to == *gr_id))
+            {
+                continue;
+            }
+            if k == entry
+                && let Some(ml) = &merged_living
+                && (d.from == ml.living_id || ml.absorbed.iter().any(|a| a == &d.from))
+                && (d.to == ml.living_id || ml.absorbed.iter().any(|a| a == &d.to))
             {
                 continue;
             }
