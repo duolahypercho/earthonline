@@ -1505,7 +1505,19 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 {
                     continue;
                 }
-                let pal = match set.palette_index.get(base) {
+                // (`--enterable-houses` + `--house-interior-detail`) On the furnished house, route
+                // exterior window frames (`painted-white`) to crisp `scanned-painted-plaster` so
+                // `facade_age.wgsl`'s heavy sash paint peeling does not put brown blotches onto
+                // clean maintained Sunset white window frames (matching real 37th–43rd Ave POV).
+                let is_furnished_near = k == 0
+                    && crate::enterable::furnished_building() == Some(b)
+                    && crate::enterable::house_interior_detail();
+                let base_resolved = if is_furnished_near && base == "painted-white" {
+                    "scanned-painted-plaster"
+                } else {
+                    base
+                };
+                let pal = match set.palette_index.get(base_resolved) {
                     Some(p) => *p,
                     None => {
                         *st.unknown_materials.entry(base.to_string()).or_default() += 1;
@@ -1513,7 +1525,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     }
                 };
                 // (a material painted after its `@`: the garages' marks, columns and bays)
-                let rgb = tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff);
+                let rgb = if is_furnished_near && base == "painted-white" {
+                    0xf7f5ef
+                } else {
+                    tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff)
+                };
                 let color = ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
                 let first_vertex = pack.vertices.len() as u32 - vertex_start;
                 let split_start = pack.indices.len() as u32;
@@ -1926,7 +1942,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             // that moves drawn geometry) and the data it reads
             h.update(b"house-plans-v2"); // v2: walls stop under the slab above
             if crate::enterable::house_interior_detail() {
-                h.update(b"house-interior-detail-v6");
+                h.update(b"house-interior-detail-v8");
                 if let Some(fb) = crate::enterable::furnished_building() {
                     h.update(&fb.to_le_bytes());
                 }

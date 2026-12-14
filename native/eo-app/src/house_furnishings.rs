@@ -468,15 +468,17 @@ impl StuccoHouseInterior {
         eo_render::enterable::set_furnished_building(Some(entry.building));
 
         let shell_mats = ShellMaterials {
-            oak: shell_material(materials, "structure:stucco-house:oak", 0.28, 0.0, [0.0; 3]),
-            furniture_oak: shell_material(materials, "structure:stucco-house:furniture-oak", 0.34, 0.0, [0.0; 3]),
+            // Varnished 1940s California honey-amber oak strip flooring (roughness 0.20 catches
+            // broad daylight window specular bounce just like real Sunset Doelger interiors).
+            oak: shell_material(materials, "structure:stucco-house:oak", 0.20, 0.0, [0.0; 3]),
+            furniture_oak: shell_material(materials, "structure:stucco-house:furniture-oak", 0.32, 0.0, [0.0; 3]),
             upholstery: shell_material(materials, "structure:stucco-house:upholstery", 0.90, 0.0, [0.0; 3]),
             rug: shell_material(materials, "structure:stucco-house:rug", 0.94, 0.0, [0.0; 3]),
-            plaster: shell_material(materials, "structure:stucco-house:plaster", 0.86, 0.0, [0.0; 3]),
-            trim: shell_material(materials, "structure:stucco-house:trim", 0.34, 0.0, [0.0; 3]),
+            plaster: shell_material(materials, "structure:stucco-house:plaster", 0.85, 0.0, [0.0; 3]),
+            trim: shell_material(materials, "structure:stucco-house:trim", 0.30, 0.0, [0.0; 3]),
             tile: shell_material(materials, "structure:stucco-house:tile", 0.32, 0.0, [0.0; 3]),
-            garage_floor: shell_material(materials, "structure:stucco-house:garage-floor", 0.64, 0.0, [0.0; 3]),
-            garage_wall: shell_material(materials, "structure:stucco-house:garage-wall", 0.88, 0.0, [0.0; 3]),
+            garage_floor: shell_material(materials, "structure:stucco-house:garage-floor", 0.62, 0.0, [0.0; 3]),
+            garage_wall: shell_material(materials, "structure:stucco-house:garage-wall", 0.86, 0.0, [0.0; 3]),
             ceramic: shell_material(materials, "structure:stucco-house:ceramic", 0.20, 0.0, [0.0; 3]),
             foliage: shell_material(materials, "structure:stucco-house:foliage", 0.48, 0.0, [0.0; 3]),
             concrete: shell_material(materials, "structure:stucco-house:concrete", 0.78, 0.0, [0.0; 3]),
@@ -1104,7 +1106,7 @@ impl StuccoHouseInterior {
             let y_top = (r.floor_y + if r.storey == 0 { 0.032 } else { 0.003 }) as f32;
             match r.floor_mat {
                 FloorMaterial::OakHardwood | FloorMaterial::FirHardwood => {
-                    let base_rgb = if r.floor_mat == FloorMaterial::OakHardwood { 0xb58350 } else { 0xa97848 };
+                    let base_rgb = if r.floor_mat == FloorMaterial::OakHardwood { 0xc68e52 } else { 0xb57f48 };
                     let strip_w = 0.125;
                     let plank_len = 1.65;
                     let mut col_idx = 0i32;
@@ -1185,28 +1187,98 @@ impl StuccoHouseInterior {
             }
         }
 
-        // 4. Hand-troweled warm plaster upper-storey partitions + painted gypsum ground-floor walls.
+        // 4. Hand-troweled warm buttery-cream plaster upper-storey partitions + crisp white garage walls.
         let upper_y = inner.floors.get(1).map_or(self.entry.sill, |f| f.0) - 0.4;
+        let warm_plaster_rgb = 0xf4ebd6;
         for bx in &inner.walls {
             if bx.y0 < upper_y {
-                push_box(sm.garage_wall, bx, 0xe4dfd5, &mut by_mat);
+                push_box(sm.garage_wall, bx, 0xf0ede6, &mut by_mat);
             } else {
-                push_box(sm.plaster, bx, inner.wall_rgb, &mut by_mat);
+                push_box(sm.plaster, bx, warm_plaster_rgb, &mut by_mat);
             }
         }
-        // Thin interior drywall liner on the garage's solid outer party wall so exterior stucco
-        // weathering bands never bleed onto the interior garage wall face.
-        for room in inner.rooms.iter().filter(|r| r.kind == "garage") {
+        // Clean interior wall liners on exterior-facing front & side walls (clipped strictly around
+        // every window and open garage doorway) so real interior warm-cream plaster / painted garage
+        // drywall replaces the exterior stucco face (eliminating cool grey wall cast and damp bands).
+        let subtract_2d = |rects: Vec<[f64; 4]>, hole: [f64; 4]| -> Vec<[f64; 4]> {
+            let mut out = Vec::with_capacity(rects.len() + 4);
+            for r in rects {
+                if hole[1] <= r[0] || hole[0] >= r[1] || hole[3] <= r[2] || hole[2] >= r[3] {
+                    out.push(r);
+                    continue;
+                }
+                if hole[0] > r[0] + 0.02 {
+                    out.push([r[0], hole[0], r[2], r[3]]);
+                }
+                if hole[1] < r[1] - 0.02 {
+                    out.push([hole[1], r[1], r[2], r[3]]);
+                }
+                let (sa, sb) = (r[0].max(hole[0]), r[1].min(hole[1]));
+                if sb > sa + 0.02 {
+                    if hole[2] > r[2] + 0.02 {
+                        out.push([sa, sb, r[2], hole[2]]);
+                    }
+                    if hole[3] < r[3] - 0.02 {
+                        out.push([sa, sb, hole[3], r[3]]);
+                    }
+                }
+            }
+            out
+        };
+        let (ring_smin, ring_smax) = self.entry.ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            let s = (p[0] - bs.origin[0]) * bs.u[0] + (p[1] - bs.origin[1]) * bs.u[1];
+            (lo.min(s), hi.max(s))
+        });
+        for room in inner.rooms.iter().filter(|r| matches!(r.kind.as_str(), "garage" | "living" | "dining")) {
             let r = room.rect;
             let (y0, y1) = (room.floor_y, room.ceiling_y);
+            let (mat, rgb) = if room.kind == "garage" {
+                (sm.garage_wall, 0xf0ede6)
+            } else {
+                (sm.plaster, warm_plaster_rgb)
+            };
             let has_door_near = |s_wall: f64| {
                 inner.doors.iter().any(|d| d.storey == room.storey && d.along_s && (d.at[0] - s_wall).abs() < 0.35)
             };
-            if !has_door_near(r[0]) {
-                push_box(sm.garage_wall, &BasisBox { basis: bs, s0: r[0], s1: r[0] + 0.022, y0, y1, w0: r[2] + 0.02, w1: r[3] - 0.02 }, 0xe6e1d7, &mut by_mat);
+            let has_win_near_s = |s_wall: f64| {
+                inner.windows.iter().any(|w| w.y1 > y0 && w.y0 < y1 && (w.s1 - w.s0) < (w.w1 - w.w0) && ((w.s0 + w.s1) * 0.5 - s_wall).abs() < 0.35)
+            };
+            let mouth_w = (self.entry.mouth[0] - bs.origin[0]) * bs.n[0] + (self.entry.mouth[1] - bs.origin[1]) * bs.n[1];
+            let w_front_in = r[3].min(mouth_w - 0.295);
+            let w_hi = if r[3] > mouth_w - 1.5 { w_front_in } else { r[3] - 0.02 };
+            if !has_door_near(r[0]) && !has_win_near_s(r[0]) && (r[0] - ring_smin).abs() < 0.8 {
+                let s_in = r[0].max(ring_smin + 0.295);
+                push_box(mat, &BasisBox { basis: bs, s0: s_in - 0.002, s1: s_in + 0.018, y0, y1, w0: r[2] + 0.02, w1: w_hi }, rgb, &mut by_mat);
             }
-            if !has_door_near(r[1]) {
-                push_box(sm.garage_wall, &BasisBox { basis: bs, s0: r[1] - 0.022, s1: r[1], y0, y1, w0: r[2] + 0.02, w1: r[3] - 0.02 }, 0xe6e1d7, &mut by_mat);
+            if !has_door_near(r[1]) && !has_win_near_s(r[1]) && (ring_smax - r[1]).abs() < 0.8 {
+                let s_in = r[1].min(ring_smax - 0.295);
+                push_box(mat, &BasisBox { basis: bs, s0: s_in - 0.018, s1: s_in + 0.002, y0, y1, w0: r[2] + 0.02, w1: w_hi }, rgb, &mut by_mat);
+            }
+            // Front exterior wall liner (`w_front_in` placed cleanly inside the 0.28 m exterior kit
+            // wall face `mouth_w - 0.28`) for front living room & garage, cleanly cut around every
+            // front window AND the wide-open garage doorway!
+            if matches!(room.kind.as_str(), "garage" | "living") && r[3] > mouth_w - 1.5 {
+                let s_lo = if (r[0] - ring_smin).abs() < 0.8 { r[0].max(ring_smin + 0.295) } else { r[0] + 0.02 };
+                let s_hi = if (ring_smax - r[1]).abs() < 0.8 { r[1].min(ring_smax - 0.295) } else { r[1] - 0.02 };
+                let mut panels = vec![[s_lo, s_hi, y0, y1]];
+                for win in &inner.windows {
+                    if win.y1 > y0 && win.y0 < y1 && (win.w0 + win.w1) * 0.5 >= w_front_in - 0.45 {
+                        panels = subtract_2d(panels, [win.s0 - 0.01, win.s1 + 0.01, win.y0 - 0.01, win.y1 + 0.01]);
+                    }
+                }
+                if room.kind == "garage" && let Some(go) = &inner.garage_opening {
+                    panels = subtract_2d(panels, [go.s0 - 0.02, go.s1 + 0.02, y0 - 0.05, go.y1 + 0.02]);
+                }
+                for p in panels {
+                    if p[1] - p[0] > 0.04 && p[3] - p[2] > 0.04 {
+                        push_box(
+                            mat,
+                            &BasisBox { basis: bs, s0: p[0], s1: p[1], y0: p[2], y1: p[3], w0: w_front_in - 0.018, w1: w_front_in + 0.002 },
+                            rgb,
+                            &mut by_mat,
+                        );
+                    }
+                }
             }
         }
         for bx in &inner.leaves {
@@ -1215,11 +1287,16 @@ impl StuccoHouseInterior {
 
         // 5. Architectural trim: baseboards, crown moulding, doorway casings, header panels.
         for tb in &inner.trim_boxes {
-            let mat = if tb.rgb == inner.wall_rgb { sm.plaster } else { sm.trim };
-            push_box(mat, &tb.bx, tb.rgb, &mut by_mat);
+            let (mat, rgb) = if tb.rgb == inner.wall_rgb {
+                (sm.plaster, warm_plaster_rgb)
+            } else {
+                (sm.trim, tb.rgb)
+            };
+            push_box(mat, &tb.bx, rgb, &mut by_mat);
         }
 
         // 6. Interior painted-wood window casings, protruding sills & aprons + crystal-clear architectural thin glass!
+        let mouth_w_front = (self.entry.mouth[0] - bs.origin[0]) * bs.n[0] + (self.entry.mouth[1] - bs.origin[1]) * bs.n[1];
         let mut glass_buf = MeshBuf { verts: vec![], idx: vec![] };
         for win in &inner.windows {
             let ds = (win.s1 - win.s0).abs();
@@ -1227,12 +1304,16 @@ impl StuccoHouseInterior {
             let along_s = ds >= dw;
             let cw = 0.085;
             let cd = 0.028;
-            let trim_rgb = 0xf4eee2;
+            let trim_rgb = 0xf6f2ea;
             if along_s {
                 // Window sits on a front/rear wall (`w ≈ const`). Wrap spotless painted-wood interior
-                // jambs, casing, protruding stool & apron cleanly through the interior reveal so exterior
-                // coastal weathering stays strictly outdoors.
-                let w_in = win.w0 - 0.02;
+                // jambs, casing, protruding stool & apron cleanly through the full interior reveal.
+                let is_front_win = (win.w0 + win.w1) * 0.5 > mouth_w_front - 0.8;
+                let w_in = if is_front_win {
+                    (win.w0 - 0.02).min(mouth_w_front - 0.315)
+                } else {
+                    win.w0 - 0.02
+                };
                 let w_jamb_out = win.w1 - 0.01;
                 let casing = |s0: f64, s1: f64, y0: f64, y1: f64, d_extra: f64| BasisBox {
                     basis: bs,
@@ -1593,5 +1674,5 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
         y1,
         IV_SEAL_SKY | IV_MICRO_AO,
     )
-    .map(|v| v.with_ambient_floor([1.0, 0.91, 0.78], 0.13))
+    .map(|v| v.with_ambient_floor([1.0, 0.90, 0.72], 0.16))
 }

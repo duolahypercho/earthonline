@@ -932,13 +932,14 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     if detail {
         let (px, pz) = bs.at((door.s0 + door.s1) * 0.5, w_leaf + 0.48);
         out.fixtures.push(CeilingFixture { pos: [px, door.y1 + 0.14, pz], radius: 0.14, kind: 3 });
-        let upper_floor_min = ys.get(1).copied().unwrap_or(floor + 2.0) - 0.15;
+        let win_floor_min = floor + 0.45;
         for part in &plan.parts {
-            // Collect individual punched wall window openings (`Shape::Box` glass parts) for
-            // crystal-clear thin glass, interior painted-wood casings/sills, and bespoke per-window blinds.
+            // Collect individual punched wall window openings (`Shape::Box` glass parts) across both
+            // ground-floor garage and upper living storeys for crystal-clear thin glass, interior
+            // painted-wood casings/sills, clean interior front-wall liners, and per-window blinds.
             let is_win = matches!(part.shape, eo_kit::elevation::Shape::Box)
                 && (part.kind == "glass" || part.slot == "glass" || part.slot == "glassBlock");
-            if !is_win || part.y1 <= upper_floor_min || (part.y1 - part.y0) < 0.35 {
+            if !is_win || part.y1 <= win_floor_min || (part.y1 - part.y0) < 0.35 {
                 continue;
             }
             let (mut s0, mut s1, mut w0, mut w1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
