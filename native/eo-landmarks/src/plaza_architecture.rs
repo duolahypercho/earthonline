@@ -636,13 +636,13 @@ pub fn emit_ferry_gate_arch_pavilion(
     yaw: f64,
     canopy_len: f64,
 ) {
-    let plinth_gran: Rgb = [0.13, 0.14, 0.15]; // dark grounded granite base plinth (`m.granite`)
-    let ashlar_main: Rgb = [0.22, 0.23, 0.24]; // smooth dressed monolithic Beaux-Arts ashlar stone (`m.concrete`)
-    let ashlar_trim: Rgb = [0.29, 0.30, 0.31]; // chamfered water-table collar, pilasters, capital & cornice cap
-    let frieze_dark: Rgb = [0.052, 0.048, 0.044]; // rubbed dark bronze-charcoal header fascia recess
+    let plinth_gran: Rgb = [0.15, 0.16, 0.17]; // dark grounded granite base plinth (`m.granite`)
+    let ashlar_main: Rgb = [0.32, 0.32, 0.31]; // smooth dressed monolithic Beaux-Arts ashlar stone (`m.concrete`)
+    let ashlar_trim: Rgb = [0.40, 0.40, 0.39]; // chamfered water-table collar, pilasters, capital & cornice cap
+    let frieze_dark: Rgb = [0.10, 0.095, 0.090]; // rubbed warm bronze-charcoal header fascia recess
     let steel_rib: Rgb = [0.028, 0.048, 0.044]; // deep dark marine steel framing & pier corbels
-    let metal_brow: Rgb = [0.46, 0.48, 0.49]; // brushed-aluminum curved brow & fascia trim
-    let letter_col: Rgb = [0.76, 0.78, 0.80];
+    let metal_brow: Rgb = [0.54, 0.56, 0.58]; // brushed-aluminum curved brow & fascia trim
+    let letter_col: Rgb = [0.84, 0.86, 0.88];
     let glass_roof: Rgb = [0.52, 0.58, 0.56]; // translucent warm-cool skylight glass (`F_GLASS | F_BLEND`)
     let tactile_yel: Rgb = [0.62, 0.42, 0.06]; // non-slip yellow boarding ramp threshold (`sheet_08` #08)
 
@@ -680,10 +680,15 @@ pub fn emit_ferry_gate_arch_pavilion(
     // Sleek projecting brushed-aluminum brow canopy on the promenade-facing side (`-bay_axis`).
     let brow_p = pt(0.0, -1.25);
     m.metal.box_(brow_p[0], brow_p[1], y0 + 4.34, y0 + 4.84, 3.06, 0.42, yaw, metal_brow, Faces { top: true, bottom: true });
-    // Raised brushed-aluminum `GATE B` / `GATE G` fascia lettering cleanly framed on the promenade brow.
+    // Raised brushed-aluminum `GATE B` / `GATE G` fascia lettering on BOTH promenade (-bay) and bay (+bay) faces!
     let face_o = pt(0.0, -1.70);
     let west_out = [-bay_axis[0], -bay_axis[1]];
     emit_gate_fascia_text(m, label, face_o, u_axis, west_out, y0 + 4.42, 2.35, 0.34, letter_col);
+    let bay_frieze = pt(0.0, 0.92);
+    m.metal.box_(bay_frieze[0], bay_frieze[1], y0 + 4.40, y0 + 4.92, 2.95, 0.06, yaw, metal_brow, Faces { top: true, bottom: true });
+    let bay_face_o = pt(0.0, 0.99);
+    let bay_u_rev = [-u_axis[0], -u_axis[1]];
+    emit_gate_fascia_text(m, label, bay_face_o, bay_u_rev, bay_axis, y0 + 4.49, 2.25, 0.32, frieze_dark);
     // Warm yellow non-slip tactile boarding threshold across the gate mouth (`sheet_08` frame `08`).
     let thr = pt(0.0, 0.6);
     m.concrete.box_(thr[0], thr[1], y0 + 0.004, y0 + 0.020, 1.88, 0.42, yaw, tactile_yel, Faces { top: true, bottom: false });
@@ -1294,11 +1299,12 @@ pub fn bayfront_pier_night_pools(base_y: f64) -> Vec<LandmarkLight> {
         (148.0, -50.5, 4.6, 1_650.0, 18.0),
         (178.0, -50.5, 4.6, 1_650.0, 18.0),
         // 5 Ferry Boarding Gate under-canopy warm night pools (`GATE B`, `C`, `E`, `F`, `G`).
-        (47.5, -62.5, 4.2, 2_100.0, 19.0),
+        // Gate B elevated slightly (`5.6 m`) so its wide warm wash illuminates both the bay-facing ashlar entablature & deck.
+        (47.5, -62.0, 5.6, 2_180.0, 19.5),
         (-5.4, -60.6, 3.8, 1_900.0, 18.0),
         (166.0, -63.0, 3.8, 2_150.0, 19.5),
         (186.0, -66.5, 3.8, 2_050.0, 19.0),
-        (166.0, -83.5, 4.2, 2_150.0, 19.5),
+        (166.0, -83.5, 5.2, 2_150.0, 19.5),
         // Open South Ferry Plaza pier promenade pool bridging the central-south bayfront plaza.
         (144.0, -56.5, 5.4, 1_850.0, 20.0),
     ];
@@ -1306,13 +1312,15 @@ pub fn bayfront_pier_night_pools(base_y: f64) -> Vec<LandmarkLight> {
         .into_iter()
         .map(|(pu, pv, h, cd, range)| {
             let p = at_uv(pu, pv);
+            let aim = if (pu - 47.5).abs() < 0.5 { at_uv(pu, pv + 2.4) } else { p };
+            let cone = if (pu - 47.5).abs() < 0.5 { 104.0_f64.to_radians() } else { 82.0_f64.to_radians() };
             let mut l = crate::lights::light(
                 [p[0], base_y + h, p[1]],
-                [p[0], base_y, p[1]],
+                [aim[0], base_y, aim[1]],
                 colour,
                 cd,
                 range,
-                82.0_f64.to_radians(),
+                cone,
                 0.60,
             );
             l.covered_road = true;

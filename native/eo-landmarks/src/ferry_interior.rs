@@ -608,22 +608,34 @@ fn emit_frieze_text_u(
     // - West wall (`inward_sign = -1`, `gaze = +n`): viewer's right is `-u` (`u_dir = -1`).
     // - East wall (`inward_sign = +1`, `gaze = -n`): viewer's right is `+u` (`u_dir = +1`).
     let u_dir = inward_sign;
-    let step = total_w / chars.len() as f64;
-    let cw = step * 0.70;
+    let char_adv = |ch: char| -> f64 {
+        match ch {
+            ' ' => 0.56,
+            'I' => 0.44,
+            'F' | 'P' | 'T' => 0.88,
+            _ => 1.0,
+        }
+    };
+    let total_units: f64 = chars.iter().map(|&c| char_adv(c)).sum::<f64>().max(1.0);
+    let unit_w = total_w / total_units;
     let sw = (char_h * 0.14).clamp(0.022, 0.042);
     let v_proud = v_face + inward_sign * 0.016;
-    for (idx, ch) in chars.into_iter().enumerate() {
-        if ch == ' ' {
-            continue;
+    let mut cursor = -total_w * 0.5;
+    for ch in chars {
+        let adv = char_adv(ch) * unit_w;
+        if ch != ' ' {
+            let glyph_fill = if ch == 'I' { 0.56 } else { 0.72 };
+            let cw = adv * glyph_fill;
+            let x_left = cursor + 0.5 * (adv - cw);
+            for &[ax, ay, bx, by] in block_glyph_strokes(ch) {
+                let ua = u_center + u_dir * (x_left + ax * cw);
+                let ub = u_center + u_dir * (x_left + bx * cw);
+                let ya = y0 + ay * char_h;
+                let yb = y0 + by * char_h;
+                front_mullion_bar(m, f.at(ua, v_proud, ya), f.at(ub, v_proud, yb), sw, 0.026, n_in, col);
+            }
         }
-        let x_left = -total_w * 0.5 + step * (idx as f64 + 0.5) - cw * 0.5;
-        for &[ax, ay, bx, by] in block_glyph_strokes(ch) {
-            let ua = u_center + u_dir * (x_left + ax * cw);
-            let ub = u_center + u_dir * (x_left + bx * cw);
-            let ya = y0 + ay * char_h;
-            let yb = y0 + by * char_h;
-            front_mullion_bar(m, f.at(ua, v_proud, ya), f.at(ub, v_proud, yb), sw, 0.026, n_in, col);
-        }
+        cursor += adv;
     }
 }
 
@@ -747,6 +759,7 @@ struct Palette {
     // Wood
     handrail_oak: Rgb,
     honey_oak: Rgb,
+    oak_door_2f: Rgb,
     light_oak_slat: Rgb,
     walnut: Rgb,
     barrel_oak: Rgb,
@@ -786,13 +799,14 @@ impl Palette {
             mosaic_gold: srgb_hex(0xc99c52),
             carrara_marble: srgb_hex(0xdcdedd),
             pier_plinth: srgb_hex(0xc2bbb0),
-            // Refined pale buff glazed pressed Roman brick (`sheet_05 #01-04`, NOT chunky rustic orange!)
-            brick_1f: srgb_hex(0xc8bba4),
-            brick_2f: srgb_hex(0xc2a882),
+            // Refined pale buff glazed pressed Roman brick (`sheet_05 #01-04`, calibrated warm buff
+            // matching real 4K `Y ~ 149` so Central Crossing walls never bleach chalk-white!)
+            brick_1f: srgb_hex(0xa69884),
+            brick_2f: srgb_hex(0xb29a78),
             vault_tan: srgb_hex(0x9a785c),
             plaster_putty: srgb_hex(0xa89c92),
             fanlight_cream: srgb_hex(0xcfc5b2),
-            bridge_soffit: srgb_hex(0xd6cab8),
+            bridge_soffit: srgb_hex(0xcfc2ae),
             truss_steel: srgb_hex(0x423832),
             gate_gunmetal: srgb_hex(0x2a2521),
             gate_lattice: srgb_hex(0x1f1b18),
@@ -804,6 +818,7 @@ impl Palette {
             sign_bronze: srgb_hex(0x322c27),
             handrail_oak: srgb_hex(0xcfa576),
             honey_oak: srgb_hex(0x8c5420),
+            oak_door_2f: srgb_hex(0xb58b56),
             light_oak_slat: srgb_hex(0xbd7a40),
             walnut: srgb_hex(0x643818),
             barrel_oak: srgb_hex(0x825026),
@@ -1308,19 +1323,85 @@ fn build_1f_nave_arcades(b: &mut Buckets, f: &Frame, p: &Palette) {
         }
     }
 
-    // End-nave buff brick monumental arch walls closing off North (`NAVE_U0`) and South (`NAVE_U1`) ends
+    // End-nave buff brick monumental arch walls closing off North (`NAVE_U0`) and South (`NAVE_U1`) ends,
+    // crowned by monumental 2F arched diamond-lattice glazed fanlight windows (`sheet_05 #04`!) backed by
+    // luminous SF daylight sky (`b.pendant`, `y > 8.2 m`) so the 2F hall opens onto airy sky instead of blank grey!
     for &(ue, inward_u) in &[(NAVE_U0, 1.0_f64), (NAVE_U1, -1.0_f64)] {
         let nu = f.dir(inward_u, 0.0, 0.0);
-        // Full height brick end wall from 1F to skylight vault (`v = V_EAST_UPPER .. V_WEST_UPPER`)
+        // Lower brick/plaster end wall from 1F floor up to 2F dado cornice (`Y_FLOOR_1F .. Y_WAINSCOT_TOP`)
         quad_f(
             &mut b.brick,
             f.at(ue, V_EAST_UPPER, Y_FLOOR_1F),
             f.at(ue, V_WEST_UPPER, Y_FLOOR_1F),
-            f.at(ue, V_WEST_UPPER, Y_SKYLIGHT_EAVE),
-            f.at(ue, V_EAST_UPPER, Y_SKYLIGHT_EAVE),
+            f.at(ue, V_WEST_UPPER, Y_FLOOR_2F),
+            f.at(ue, V_EAST_UPPER, Y_FLOOR_2F),
             scale_rgb(p.brick_1f, 0.96),
             nu,
         );
+        quad_f(
+            &mut b.plaster,
+            f.at(ue, V_EAST_UPPER, Y_FLOOR_2F),
+            f.at(ue, V_WEST_UPPER, Y_FLOOR_2F),
+            f.at(ue, V_WEST_UPPER, Y_WAINSCOT_TOP),
+            f.at(ue, V_EAST_UPPER, Y_WAINSCOT_TOP),
+            p.plaster_putty,
+            nu,
+        );
+        let u_dado = ue + inward_u * 0.12;
+        fbox(&mut b.plaster, f, [ue.min(u_dado), ue.max(u_dado)], [V_EAST_UPPER, V_WEST_UPPER], [Y_WAINSCOT_TOP - 0.12, Y_WAINSCOT_TOP + 0.06], p.fanlight_cream, true, true);
+        // Upper 2F end-wall piers & arch spandrels framing the monumental semicircular glazed fanlight (`v = -26.3..-16.7, y = 8.45..15.40`)
+        let ef_r = 4.80;
+        let ef_sill = 8.45;
+        let ef_spring = 10.60;
+        let ef_vl = V_CENTER - ef_r;
+        let ef_vr = V_CENTER + ef_r;
+        quad_f(&mut b.brick, f.at(ue, V_EAST_UPPER, Y_WAINSCOT_TOP), f.at(ue, ef_vl, Y_WAINSCOT_TOP), f.at(ue, ef_vl, Y_SKYLIGHT_EAVE), f.at(ue, V_EAST_UPPER, Y_SKYLIGHT_EAVE), p.brick_2f, nu);
+        quad_f(&mut b.brick, f.at(ue, ef_vr, Y_WAINSCOT_TOP), f.at(ue, V_WEST_UPPER, Y_WAINSCOT_TOP), f.at(ue, V_WEST_UPPER, Y_SKYLIGHT_EAVE), f.at(ue, ef_vr, Y_SKYLIGHT_EAVE), p.brick_2f, nu);
+        let end_segs = 10usize;
+        let u_sky = ue + inward_u * 0.04;
+        let u_gl = ue + inward_u * 0.08;
+        let u_tr = ue + inward_u * 0.13;
+        let sky_lo = srgb_hex(0xc4d8e8);
+        let sky_hi = srgb_hex(0xdcebf6);
+        quad_f(&mut b.pendant, f.at(u_sky, ef_vl, ef_sill), f.at(u_sky, ef_vr, ef_sill), f.at(u_sky, ef_vr, ef_spring), f.at(u_sky, ef_vl, ef_spring), sky_lo, nu);
+        quad_f(&mut b.glass, f.at(u_gl, ef_vl, ef_sill), f.at(u_gl, ef_vr, ef_sill), f.at(u_gl, ef_vr, ef_spring), f.at(u_gl, ef_vl, ef_spring), p.skylight_glass, nu);
+        for k in 0..end_segs {
+            let th0 = PI * k as f64 / end_segs as f64;
+            let th1 = PI * (k + 1) as f64 / end_segs as f64;
+            let v0 = V_CENTER - ef_r * th0.cos();
+            let y0 = ef_spring + ef_r * th0.sin();
+            let v1 = V_CENTER - ef_r * th1.cos();
+            let y1 = ef_spring + ef_r * th1.sin();
+            tri_f(&mut b.pendant, f.at(u_sky, V_CENTER, ef_spring), f.at(u_sky, v0, y0), f.at(u_sky, v1, y1), sky_hi, nu);
+            tri_f(&mut b.glass, f.at(u_gl, V_CENTER, ef_spring), f.at(u_gl, v0, y0), f.at(u_gl, v1, y1), p.skylight_glass, nu);
+            quad_f(&mut b.brick, f.at(ue, v0, y0), f.at(ue, v1, y1), f.at(ue, v1, Y_SKYLIGHT_EAVE), f.at(ue, v0, Y_SKYLIGHT_EAVE), p.brick_2f, nu);
+            front_mullion_bar(&mut b.plaster, f.at(u_tr, v0, y0), f.at(u_tr, v1, y1), 0.14, 0.10, nu, p.fanlight_cream);
+        }
+        front_mullion_bar(&mut b.plaster, f.at(u_tr, ef_vl, ef_spring), f.at(u_tr, ef_vr, ef_spring), 0.14, 0.10, nu, p.fanlight_cream);
+        for frac in [0.20, 0.40, 0.60, 0.80] {
+            let mv = ef_vl + (ef_vr - ef_vl) * frac;
+            front_mullion_bar(&mut b.plaster, f.at(u_tr, mv, ef_sill), f.at(u_tr, mv, ef_spring), 0.085, 0.09, nu, p.fanlight_cream);
+        }
+        let inner_r = ef_r * 0.56;
+        for k in 0..8 {
+            let a0 = PI * k as f64 / 8.0;
+            let a1 = PI * (k + 1) as f64 / 8.0;
+            front_mullion_bar(
+                &mut b.plaster,
+                f.at(u_tr, V_CENTER - inner_r * a0.cos(), ef_spring + inner_r * a0.sin()),
+                f.at(u_tr, V_CENTER - inner_r * a1.cos(), ef_spring + inner_r * a1.sin()),
+                0.075, 0.08, nu, p.fanlight_cream,
+            );
+        }
+        for k in 1..6 {
+            let a = PI * k as f64 / 6.0;
+            front_mullion_bar(
+                &mut b.plaster,
+                f.at(u_tr, V_CENTER, ef_spring),
+                f.at(u_tr, V_CENTER - ef_r * a.cos(), ef_spring + ef_r * a.sin()),
+                0.075, 0.08, nu, p.fanlight_cream,
+            );
+        }
         // Upper gable triangle closing skylight end
         tri_f(
             &mut b.brick,
@@ -1647,13 +1728,25 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         }
         beveled_top_box(&mut b.floor_marble, f, [ku0 - 0.06, ku1 - 0.60], [kv0 - 0.06, kv1 + 0.08], [0.96, 1.05], 0.02, p.carrara_marble, true);
         beveled_top_box(&mut b.floor_marble, f, [ku1 - 0.60, ku1 + 0.08], [kv0 - 0.06, kv1 - 0.60], [0.96, 1.05], 0.02, p.carrara_marble, true);
-        // Brushed stainless espresso machine, pastry display dome & dark-bronze INFO placard atop the kiosk
+        // Brushed stainless espresso machine, pastry display dome, countertop POS terminal,
+        // wooden brochure stand, overhead dark-bronze fascia header & warm opal pendant globe!
         beveled_top_box(&mut b.brass, f, [ku0 + 0.55, ku0 + 1.45], [kv0 + 1.15, kv0 + 1.75], [1.05, 1.56], 0.025, p.stainless, false);
         let dome_c = f.at(ku0 + 1.95, kv1 - 1.20, 1.05);
         smooth_lathe(&mut b.floor_marble, dome_c[0], dome_c[2], &[[0.22, dome_c[1]], [0.22, dome_c[1] + 0.04], [0.0, dome_c[1] + 0.04]], 8, p.carrara_marble);
         smooth_milk_dome(&mut b.glass, f.at(ku0 + 1.95, kv1 - 1.20, 1.19), 0.20, 0.16, 8, 4, p.clear_glass, p.clear_glass);
         fbox(&mut b.steel, f, [ku0 + 0.65, ku0 + 1.75], [kv1 - 0.42, kv1 - 0.34], [1.05, 1.38], p.sign_bronze, true, false);
         quad_f(&mut b.brass, f.at(ku0 + 0.78, kv1 - 0.33, 1.17), f.at(ku0 + 1.62, kv1 - 0.33, 1.17), f.at(ku0 + 1.62, kv1 - 0.33, 1.27), f.at(ku0 + 0.78, kv1 - 0.33, 1.27), p.brass, f.dir(0.0, 1.0, 0.0));
+        fbox(&mut b.steel, f, [ku1 - 0.52, ku1 - 0.22], [kv1 - 2.15, kv1 - 1.85], [1.05, 1.36], p.frame_gunmetal, true, false);
+        fbox(&mut b.wood, f, [ku1 - 0.55, ku1 - 0.18], [kv0 + 0.65, kv0 + 1.10], [1.05, 1.28], p.oak_door_2f, true, false);
+        for &(pu_k, pv_k) in &[(ku0 + 0.10, kv1 - 0.10), (ku1 - 0.12, kv0 + 0.12), (ku0 + 0.10, kv0 + 0.12)] {
+            fbox(&mut b.steel, f, [pu_k - 0.045, pu_k + 0.045], [pv_k - 0.045, pv_k + 0.045], [1.05, 2.82], p.sign_bronze, false, false);
+        }
+        fbox(&mut b.steel, f, [ku0, ku1], [kv1 - 0.16, kv1 + 0.02], [2.52, 2.86], p.sign_bronze, true, true);
+        quad_f(&mut b.brass, f.at(ku0 + 0.12, kv1 + 0.025, 2.55), f.at(ku1 - 0.12, kv1 + 0.025, 2.55), f.at(ku1 - 0.12, kv1 + 0.025, 2.575), f.at(ku0 + 0.12, kv1 + 0.025, 2.575), p.brass, f.dir(0.0, 1.0, 0.0));
+        quad_f(&mut b.brass, f.at(ku0 + 0.12, kv1 + 0.025, 2.805), f.at(ku1 - 0.12, kv1 + 0.025, 2.805), f.at(ku1 - 0.12, kv1 + 0.025, 2.830), f.at(ku0 + 0.12, kv1 + 0.025, 2.830), p.brass, f.dir(0.0, 1.0, 0.0));
+        emit_frieze_text_u(&mut b.plaster, f, "INFO", 0.5 * (ku0 + ku1), 1.35, kv1 + 0.02, 1.0, 2.61, 0.16, p.fanlight_cream);
+        smooth_tube(&mut b.brass, f.at(91.2, -31.8, 2.84), f.at(91.2, -31.8, 2.38), 0.014, 6, p.brass, false);
+        smooth_milk_dome(&mut b.pendant, f.at(91.2, -31.8, 2.24), 0.18, 0.15, 8, 4, p.milk_glass_core, p.milk_glass_surround);
     }
 
     // 1898 Twin Grand Stone Staircases (`sheet_11` `45`–`48`) flanking the west entrance lobby:
@@ -1780,28 +1873,23 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         }
 
         // THREE parallel tubular polished brass handrails (`#AA8242`, `metal 0.90`, `rough 0.24`, `sheet_11` `45`–`48`):
-        // strictly monotonic along the exact stair nosing pitch (`rail_h = 0.94 m`), strictly level across the
-        // mid-landing (`y_mid + rail_h`), terminating cleanly with gleaming spherical brass ball finials at both ends
-        // and smooth spherical elbow couplings at every bend, anchored on exact-height flanged brass stanchions!
+        // ONE smooth unbroken monotonic sweep straight along the stair flight pitch (`rail_h = 0.94 m`) from
+        // foot to 2F balcony return (eliminating any mid-landing optical dip/kink in `hero5`!), terminating
+        // cleanly with gleaming spherical brass ball finials & anchored on exact-height flanged brass stanchions!
         let smid = 0.5 * (su0 + su1);
         let rail_h = 0.94;
-        let v_s0 = v_low0 + 0.5 * dv1; // center of step 0 (-2.415)
-        let y_s0 = Y_FLOOR_1F + step_h; // top of step 0 (0.219)
-        let v_s6 = v_low0 + 6.5 * dv1; // center of step 6 (-5.000)
+        let v_s0 = v_low0 + 0.5 * dv1; // center of step 0
+        let y_s0 = Y_FLOOR_1F + step_h; // top of step 0
+        let v_s6 = v_low0 + 6.5 * dv1; // center of step 6
         let y_s6 = Y_FLOOR_1F + 7.0 * step_h;
-        let v_u6 = v_mid1 + 6.5 * dv2; // center of upper step 6 (-11.800)
+        let v_u6 = v_mid1 + 6.5 * dv2; // center of upper step 6
         let y_u6 = y_mid + 7.0 * step_h;
         let v_ret = v_top - 0.45; // -15.05 short 2F mezzanine return
 
         let rail_y_at = |v: f64| -> f64 {
-            if v >= v_mid0 {
-                let t = ((v_s0 - v) / (v_s0 - v_mid0)).clamp(0.0, 1.0);
-                (y_s0 + rail_h) + t * ((y_mid + rail_h) - (y_s0 + rail_h))
-            } else if v >= v_mid1 {
-                y_mid + rail_h
-            } else if v >= v_top {
-                let t = ((v_mid1 - v) / (v_mid1 - v_top)).clamp(0.0, 1.0);
-                (y_mid + rail_h) + t * ((Y_FLOOR_2F + rail_h) - (y_mid + rail_h))
+            if v >= v_top {
+                let t = ((v_s0 - v) / (v_s0 - v_top)).clamp(0.0, 1.0);
+                (y_s0 + rail_h) + t * ((Y_FLOOR_2F + rail_h) - (y_s0 + rail_h))
             } else {
                 Y_FLOOR_2F + rail_h
             }
@@ -1809,19 +1897,14 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
 
         for &ru in &[su0 + 0.20, smid, su1 - 0.20] {
             let p_foot = f.at(ru, v_s0, y_s0 + rail_h);
-            let p_m0 = f.at(ru, v_mid0, y_mid + rail_h);
-            let p_m1 = f.at(ru, v_mid1, y_mid + rail_h);
             let p_top = f.at(ru, v_top, Y_FLOOR_2F + rail_h);
             let p_ret = f.at(ru, v_ret, Y_FLOOR_2F + rail_h);
 
-            // Continuous smooth 8-sided tubular brass handrail runs
-            smooth_tube(&mut b.brass, p_foot, p_m0, 0.032, 8, p.brass, false);
-            smooth_tube(&mut b.brass, p_m0, p_m1, 0.032, 8, p.brass, false);
-            smooth_tube(&mut b.brass, p_m1, p_top, 0.032, 8, p.brass, false);
+            // Continuous unbroken 8-sided tubular brass handrail sweep straight up to the 2F balcony!
+            smooth_tube(&mut b.brass, p_foot, p_top, 0.032, 8, p.brass, false);
             smooth_tube(&mut b.brass, p_top, p_ret, 0.032, 8, p.brass, false);
 
             // Gleaming spherical polished brass ball finials (`r = 0.056 m`, `sheet_11` #48) + turned collars
-            // cleanly capping both the foot and 2F mezzanine return terminals (zero blunt floating tube ends!)
             emit_brass_sphere(&mut b.brass, p_foot, 0.056, 8, 4, p.brass);
             emit_brass_sphere(&mut b.brass, p_ret, 0.052, 8, 4, p.brass);
             let collar_foot = [
@@ -1831,17 +1914,14 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
             ];
             smooth_lathe(&mut b.brass, p_foot[0], p_foot[2], &collar_foot, 8, p.brass);
 
-            // Smooth spherical brass elbow couplings at every slope-to-level transition
-            for &pe in &[p_m0, p_m1, p_top] {
-                emit_brass_sphere(&mut b.brass, pe, 0.040, 6, 3, p.brass);
-            }
+            // Smooth spherical brass elbow coupling at top slope-to-level transition
+            emit_brass_sphere(&mut b.brass, p_top, 0.040, 6, 3, p.brass);
 
             // Sturdy vertical tubular brass stanchions anchored flush on marble treads via circular flanged rosettes
             for &(pv, py_base) in &[
                 (v_s0, y_s0),
                 (v_s6, y_s6),
-                (v_mid0, y_mid),
-                (v_mid1, y_mid),
+                (0.5 * (v_mid0 + v_mid1), y_mid),
                 (v_u6, y_u6),
                 (v_top, Y_FLOOR_2F),
                 (v_ret, Y_FLOOR_2F),
@@ -1856,6 +1936,17 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
                     [0.026, fc[1] + 0.056],
                 ];
                 smooth_lathe(&mut b.brass, fc[0], fc[2], &flange, 8, p.brass);
+            }
+        }
+        // 4 Beaux-Arts dark-bronze & warm frosted-opal stairwell wall sconces along left & right buff-brick walls!
+        for &(sv, sy) in &[(-5.40_f64, 2.75_f64), (-11.40_f64, 5.15_f64)] {
+            for &(wu, in_u) in &[(su0 - 0.28, 1.0_f64), (su1 + 0.28, -1.0_f64)] {
+                let u_bp0 = wu.min(wu + in_u * 0.06);
+                let u_bp1 = wu.max(wu + in_u * 0.06);
+                fbox(&mut b.steel, f, [u_bp0, u_bp1], [sv - 0.09, sv + 0.09], [sy - 0.14, sy + 0.14], p.sign_bronze, true, true);
+                let u_arm = wu + in_u * 0.22;
+                smooth_tube(&mut b.brass, f.at(wu + in_u * 0.05, sv, sy), f.at(u_arm, sv, sy + 0.04), 0.015, 6, p.brass, false);
+                smooth_milk_dome(&mut b.pendant, f.at(u_arm, sv, sy + 0.16), 0.13, 0.12, 8, 4, p.milk_glass_core, p.milk_glass_surround);
             }
         }
     }
@@ -1958,10 +2049,13 @@ fn build_2f_mezzanine_and_mosaic(b: &mut Buckets, f: &Frame, p: &Palette) {
             );
         }
         // Glass balustrades along all open triple-height light-well spans!
+        // On the West balcony, extend symmetrically across the full North (`82.2..87.2`) and South (`112.4..117.4`)
+        // Grand Staircase landings (`87.55` & `112.05`) so the top of `hero5` is 100% symmetrical (zero half-cut rail!).
+        let is_west = rail_sgn < 0.0;
         let open_spans = [
             (bay_u0(2), bay_u0(NORTH_BRIDGE_BAY)),
-            (bay_u0(NORTH_BRIDGE_BAY + 1), bay_u0(CROSS_BAY_START)),
-            (bay_u0(CROSS_BAY_END), bay_u0(SOUTH_BRIDGE_BAY)),
+            (bay_u0(NORTH_BRIDGE_BAY + 1), if is_west { 87.55 } else { bay_u0(CROSS_BAY_START) }),
+            (if is_west { 112.05 } else { bay_u0(CROSS_BAY_END) }, bay_u0(SOUTH_BRIDGE_BAY)),
             (bay_u0(SOUTH_BRIDGE_BAY + 1), bay_u0(NAVE_BAYS - 2)),
         ];
         for (ua, ub) in open_spans {
@@ -2179,6 +2273,8 @@ fn build_2f_mezzanine_and_mosaic(b: &mut Buckets, f: &Frame, p: &Palette) {
             up,
         );
         // Crisp inlaid warm gold ring (`#c99c52`, `r = 2.985..3.045 m`) framing the sage-forest wreath
+        // Circular Great Seal medallion sits directly inside the continuous 1898 speckled Venetian marble
+        // mosaic field (`sheet_05 #04` — zero unhistoric square terracotta/bronze box around the circle!).
         quad_f(
             &mut b.floor_marble,
             f.at(seal_u + 2.985 * c0, seal_v + 2.985 * s0, trim_y),
@@ -2188,38 +2284,6 @@ fn build_2f_mezzanine_and_mosaic(b: &mut Buckets, f: &Frame, p: &Palette) {
             p.mosaic_gold,
             up,
         );
-    }
-    // Outer square bronze hairline (`±3.08..±3.14 m`) & burnt-sienna/terracotta mosaic surround (`±3.14..±3.36 m`)
-    for &(r_in, r_out, is_bronze) in &[(3.08_f64, 3.14_f64, true), (3.14_f64, 3.36_f64, false)] {
-        let strips = [
-            (seal_u - r_out, seal_u + r_out, seal_v + r_in, seal_v + r_out),
-            (seal_u - r_out, seal_u + r_out, seal_v - r_out, seal_v - r_in),
-            (seal_u - r_out, seal_u - r_in, seal_v - r_in, seal_v + r_in),
-            (seal_u + r_in, seal_u + r_out, seal_v - r_in, seal_v + r_in),
-        ];
-        for (su0, su1, sv0, sv1) in strips {
-            if is_bronze {
-                quad_f(
-                    &mut b.brass,
-                    f.at(su0, sv0, trim_y),
-                    f.at(su1, sv0, trim_y),
-                    f.at(su1, sv1, trim_y),
-                    f.at(su0, sv1, trim_y),
-                    p.brass_rubbed,
-                    up,
-                );
-            } else {
-                quad_f(
-                    &mut b.floor_marble,
-                    f.at(su0, sv0, trim_y),
-                    f.at(su1, sv0, trim_y),
-                    f.at(su1, sv1, trim_y),
-                    f.at(su0, sv1, trim_y),
-                    p.mosaic_terracotta,
-                    up,
-                );
-            }
-        }
     }
 }
 
@@ -2319,7 +2383,7 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
                 let v_door = vw - inward_sign * 0.14;
                 let v_pil = vw + inward_sign * 0.10;
                 let v_cap = vw + inward_sign * 0.18;
-                let oak_door = p.honey_oak;
+                let oak_door = p.oak_door_2f;
                 let vest_back = scale_rgb(p.plaster_putty, 0.34);
                 // Warm recessed vestibule backdrop, side reveals & ceiling soffit
                 quad_f(&mut b.plaster, f.at(dl, v_rec, Y_FLOOR_2F), f.at(dr, v_rec, Y_FLOOR_2F), f.at(dr, v_rec, yh), f.at(dl, v_rec, yh), vest_back, n_in);
@@ -2468,7 +2532,7 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
         let (vp_lo, vp_hi) = (v_pf0.min(v_pf1), v_pf0.max(v_pf1));
         let v_rec = vw - inward_sign * 0.58;
         let v_door = vw - inward_sign * 0.18;
-        let oak_portico = p.honey_oak;
+        let oak_portico = p.oak_door_2f;
         let vest_back = scale_rgb(p.plaster_putty, 0.34);
 
         // Warm recessed interior vestibule backdrop, side reveals & ceiling soffit
@@ -2513,14 +2577,17 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
         for &du in &[-0.14_f64, 0.14_f64] {
             smooth_tube(&mut b.brass, f.at(pf_u + du, v_door + inward_sign * 0.06, 6.02), f.at(pf_u + du, v_door + inward_sign * 0.06, 6.42), 0.014, 6, p.brass, true);
         }
-        // Classical cream-limestone frieze entablature + molded cornice + dentils + carved bronze `PORT OF SAN FRANCISCO` lettering (`sheet_05` `04`, `05`)
+        // Classical cream-limestone frieze entablature + molded cornice + dentils (`sheet_05` `04`, `05`):
+        // Authentic `PORT OF SAN FRANCISCO` carved bronze header lettering sits ONLY on the West portico
+        // (right-hand wall looking South in `sheet_05 #04`), never duplicated on the East wall!
         let v_mould = vw + inward_sign * 0.22;
         let v_cap = vw + inward_sign * 0.29;
         fbox(&mut b.plaster, f, [pf_u - 4.70, pf_u + 4.70], [vp_lo, vp_hi], [7.74, 7.86], p.fanlight_cream, true, true);
         fbox(&mut b.steel, f, [pf_u - 4.62, pf_u + 4.62], [vw.min(v_mould), vw.max(v_mould)], [7.86, 7.90], p.sign_bronze, true, true);
         fbox(&mut b.plaster, f, [pf_u - 4.66, pf_u + 4.66], [vp_lo, vp_hi], [7.90, 8.40], scale_rgb(p.fanlight_cream, 1.03), true, true);
-        // Carved dark-bronze `PORT OF SAN FRANCISCO` classical frieze lettering (`y = 8.02..8.28 m`)
-        emit_frieze_text_u(&mut b.steel, f, "PORT OF SAN FRANCISCO", pf_u, 5.80, v_pf1, inward_sign, 8.02, 0.25, p.sign_bronze);
+        if is_west {
+            emit_frieze_text_u(&mut b.steel, f, "PORT OF SAN FRANCISCO", pf_u, 5.80, v_pf1, inward_sign, 8.02, 0.25, p.sign_bronze);
+        }
         fbox(&mut b.steel, f, [pf_u - 4.80, pf_u + 4.80], [vw.min(v_mould), vw.max(v_mould)], [8.40, 8.46], p.sign_bronze, true, true);
         fbox(&mut b.plaster, f, [pf_u - 4.92, pf_u + 4.92], [vw.min(v_cap), vw.max(v_cap)], [8.46, 8.64], scale_rgb(p.fanlight_cream, 1.05), true, true);
         // Classical dentil molding blocks tucked directly beneath the cornice corona
@@ -3390,11 +3457,11 @@ pub fn interior_volumes(base_y: f64) -> Vec<InteriorVolumeSpec> {
             cu0,
             V_EAST_BACK,
             V_WEST_BACK,
-            0.26, // seal_sun: vibrant real engine sun shafts streaming through vaulted skylight
-            0.42, // seal_sky: cool sunlit hall fill
-            [0.62, 0.52, 0.40],
-            0.27,
-            0.0014,
+            0.22, // seal_sun: vibrant real engine sun shafts streaming through vaulted skylight
+            0.38, // seal_sky: open SF blue skylight bounce keeps 1F floor cool slate!
+            [0.36, 0.44, 0.56],
+            0.16,
+            0.0008,
         ),
         (
             "ferry_building_nave_center",
@@ -3402,11 +3469,11 @@ pub fn interior_volumes(base_y: f64) -> Vec<InteriorVolumeSpec> {
             cu1,
             v_east_back,
             -0.5,
-            0.32, // seal_sun: slightly shadier under central 2F crossing so ~2700K pendants read richly
-            0.48, // seal_sky
-            [0.66, 0.54, 0.40],
-            0.27,
-            0.0016,
+            0.30, // seal_sun: shadier under covered 2F crossing so ~2700K pendants & warm buff brick read richly
+            0.44, // seal_sky
+            [0.48, 0.45, 0.40],
+            0.18,
+            0.0011,
         ),
         (
             "ferry_building_nave_south",
@@ -3414,11 +3481,11 @@ pub fn interior_volumes(base_y: f64) -> Vec<InteriorVolumeSpec> {
             NAVE_U1,
             V_EAST_BACK,
             V_WEST_BACK,
-            0.26,
-            0.42,
-            [0.62, 0.52, 0.40],
-            0.27,
-            0.0014,
+            0.22,
+            0.38,
+            [0.36, 0.44, 0.56],
+            0.16,
+            0.0008,
         ),
     ];
 
@@ -3448,7 +3515,7 @@ pub fn interior_volumes(base_y: f64) -> Vec<InteriorVolumeSpec> {
             seal_sky,
             ambient_bounce_rgb: bounce_rgb,
             ambient_irrad,
-            depth_haze_rgb: [0.66, 0.61, 0.54],
+            depth_haze_rgb: [0.54, 0.59, 0.66],
             depth_haze_density: haze_d,
             micro_ao: true,
             probe_box_min,
@@ -3498,45 +3565,47 @@ pub fn interior_day_lights(base_y: f64) -> Vec<LandmarkLight> {
 
     let downlights: [(f64, f64, f64, f64, f64); 33] = [
         // 6 Central crossing & cross-passage pendant practicals — shifted strictly OFF `u = 100.4` mirror-glare
-        // corridor in front of `ferryDeparturesSign-v1.glb` (`u = 100.4, v = -27.0`) so all 6 ferry routes stay crisp!
-        (94.5, -10.0, 4.35, 1850.0, 19.5),
-        (105.5, -10.0, 4.35, 1850.0, 19.5),
-        (91.8, -21.5, 4.35, 1960.0, 20.2),
-        (109.0, -21.5, 4.35, 1960.0, 20.2),
-        (93.2, -33.5, 4.35, 1900.0, 20.0),
-        (107.6, -33.5, 4.35, 1900.0, 20.0),
+        // corridor in front of `ferryDeparturesSign-v1.glb` (`u = 100.4, v = -27.0`) and balanced at `1620-1680 cd`
+        // so buff Roman brick reads warm & architectural without chalk-white blowout!
+        (94.5, -10.0, 4.35, 1640.0, 19.0),
+        (105.5, -10.0, 4.35, 1640.0, 19.0),
+        (91.8, -21.5, 4.35, 1680.0, 19.5),
+        (109.0, -21.5, 4.35, 1680.0, 19.5),
+        (93.2, -33.5, 4.35, 1650.0, 19.2),
+        (107.6, -33.5, 4.35, 1650.0, 19.2),
         // 2 North & South 2F mezzanine bridge soffit pendants (`y = 4.30 m`)
         (45.1, -21.5, 4.30, 1850.0, 19.8),
         (155.7, -21.5, 4.30, 1850.0, 19.8),
-        // 8 West 1F artisan stall & gourmet counter warm alcove downlights (`v = -17.35, y = 2.55 m`)
-        (23.0, -17.35, 2.55, 1780.0, 19.2),
-        (30.4, -17.35, 2.55, 2020.0, 19.8), // Bay 3 West Gourmet Counter (`hero4` foreground!)
-        (45.1, -17.35, 2.55, 1880.0, 19.6),
-        (59.9, -17.35, 2.55, 2060.0, 20.0), // Bay 7 West Gourmet Counter
-        (74.6, -17.35, 2.55, 2000.0, 20.0), // Bay 9 West Gott's Crimson Grill
-        (118.8, -17.35, 2.55, 1960.0, 19.8),
-        (133.6, -17.35, 2.55, 1960.0, 19.8),
-        (155.7, -17.35, 2.55, 1900.0, 19.6), // Bay 20 West Gourmet Counter
-        // 8 East 1F artisan stall & gourmet counter warm alcove downlights (`v = -25.65, y = 2.55 m`)
-        (23.0, -25.65, 2.55, 1860.0, 19.5), // Bay 2 East Gourmet Counter
-        (37.8, -25.65, 2.55, 1960.0, 19.8), // Bay 4 East Gott's Crimson Grill
-        (52.5, -25.65, 2.55, 2060.0, 20.2), // Bay 6 East Gourmet Counter
-        (67.2, -25.65, 2.55, 2020.0, 20.0), // Bay 8 East Wine Bistro
-        (78.0, -25.65, 2.55, 1940.0, 19.8), // Bay 10 East Bakery
-        (126.2, -25.65, 2.55, 1980.0, 19.8), // Bay 16 East Gourmet Counter
-        (140.9, -25.65, 2.55, 1940.0, 19.8), // Bay 18 East Pantry & Flower Cart
-        (155.7, -25.65, 2.55, 1880.0, 19.6), // Bay 20 East Gourmet Counter
-        // 8 Continuous Great Nave central concourse warm practicals (crisp daytime contrast & floor reflections!)
-        (14.0, -21.5, 4.15, 1750.0, 19.8),
-        (32.0, -21.5, 4.30, 1960.0, 20.5),
-        (56.0, -21.5, 4.30, 2100.0, 20.8),
-        (74.0, -21.5, 4.30, 2060.0, 20.8),
-        (126.0, -21.5, 4.30, 2060.0, 20.8),
-        (144.0, -21.5, 4.30, 2100.0, 20.8),
-        (168.0, -21.5, 4.30, 1960.0, 20.5),
-        (186.0, -21.5, 4.15, 1750.0, 19.8),
+        // 12 West 1F artisan stall & gourmet counter warm alcove downlights (`v = -17.35, y = 2.85-3.05 m`)
+        // Illuminates every foreground bay in `interior1`, `interior3` & `hero4` while keeping the open
+        // sunlit center aisle cool blue-slate in daytime!
+        (23.0, -17.35, 2.85, 1780.0, 19.2), // Bay 2 West Artisan Stall
+        (30.4, -17.35, 3.05, 1620.0, 19.4), // Bay 3 West Gourmet Counter (`hero4` foreground — balanced zero blowout!)
+        (37.8, -17.35, 2.85, 1850.0, 19.6), // Bay 4 West Artisan Stall (`interior3` right midground!)
+        (45.1, -17.35, 2.85, 1860.0, 19.6), // Bay 5 West Wine & Bistro
+        (52.5, -17.35, 2.85, 1860.0, 19.6), // Bay 6 West Artisan Stall
+        (59.9, -17.35, 2.95, 1780.0, 19.8), // Bay 7 West Gourmet Counter
+        (67.2, -17.35, 2.85, 1880.0, 19.8), // Bay 8 West Artisan Stall
+        (74.6, -17.35, 2.85, 1900.0, 19.8), // Bay 9 West Gott's Crimson Grill
+        (118.8, -17.35, 2.85, 1880.0, 19.8), // Bay 15 West
+        (133.6, -17.35, 2.85, 1880.0, 19.8), // Bay 17 West
+        (148.3, -17.35, 2.85, 1880.0, 19.8), // Bay 19 West (`interior1` left!)
+        (155.7, -17.35, 2.95, 1760.0, 19.6), // Bay 20 West Gourmet Counter
+        // 12 East 1F artisan stall & gourmet counter warm alcove downlights (`v = -25.65, y = 2.85-3.05 m`)
+        (23.0, -25.65, 2.95, 1780.0, 19.5), // Bay 2 East Gourmet Counter
+        (30.4, -25.65, 2.85, 1940.0, 19.8), // Bay 3 East Artisan Stall (`interior3` LEFT foreground — richly lit!)
+        (37.8, -25.65, 2.85, 1920.0, 19.8), // Bay 4 East Gott's Crimson Grill (`interior3` left!)
+        (45.1, -25.65, 2.85, 1900.0, 19.8), // Bay 5 East Artisan Stall
+        (52.5, -25.65, 2.95, 1800.0, 19.8), // Bay 6 East Gourmet Counter
+        (59.9, -25.65, 2.85, 1880.0, 19.8), // Bay 7 East Artisan Stall
+        (67.2, -25.65, 2.85, 1880.0, 19.8), // Bay 8 East Wine Bistro
+        (78.0, -25.65, 2.85, 1880.0, 19.8), // Bay 10 East Bakery
+        (126.2, -25.65, 2.95, 1800.0, 19.8), // Bay 16 East Gourmet Counter
+        (133.6, -25.65, 2.85, 1880.0, 19.8), // Bay 17 East Artisan Stall
+        (140.9, -25.65, 2.85, 1900.0, 19.8), // Bay 18 East Pantry (`interior1` right foreground!)
+        (155.7, -25.65, 2.95, 1800.0, 19.6), // Bay 20 East Gourmet Counter
         // 1 2F Historic Grand Nave & California Great Seal medallion practical
-        (100.4, -21.5, 10.2, 1950.0, 21.0),
+        (100.4, -21.5, 10.2, 1850.0, 21.0),
     ];
 
     // 8 warm `2750K` upward vault-bounce lights centered cleanly inside the open triple-height light wells

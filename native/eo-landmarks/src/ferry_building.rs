@@ -3192,8 +3192,8 @@ pub fn build_stitched(
         let sign_y1 = sign_y0 + sign_h;
         let port_s0 = (length - pu1 - 35.0).max(6.0);
         let port_s1 = (length - pu1 - 13.5).max(port_s0 + 18.0);
-        let sf_s0 = (length - pu0 + 22.5).min(length - 35.0);
-        let sf_s1 = (length - pu0 + 51.5).min(length - 6.0);
+        let sf_s0 = (length - pu0 + 11.5).min(length - 36.0);
+        let sf_s1 = (length - pu0 + 40.5).min(length - 6.0);
         let emit_sign_run = |b: &mut B, text: &str, rs0: f64, rs1: f64| {
             let truss_d = 0.0;
             // Structural open dark-steel backing rails, stanchions & roof stay braces strictly in
