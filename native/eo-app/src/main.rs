@@ -1807,6 +1807,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --global-gi          Unified engine-wide multi-bounce SSGI across streets and interiors (opt-in; off in all presets; --no-global-gi: off)\n\
     --hybrid-reflect     Unified hybrid reflections: textured Hi-Z SSR first with hardware RT fallback (opt-in; off in all presets; --no-hybrid-reflect: off)\n\
     --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (opt-in; requires ray queries; off in all presets; --no-radiance-cache: off)\n\
+    --realtime-gi        Lumen-style hybrid real-time GI: --unified-gi + half-res per-pixel 1st-bounce --rt-gi with DDGI multi-bounce (opt-in; --no-realtime-gi: off)\n\
+    --rt-dynamic-lights  Feed dynamic moving vehicle headlights/taillights into real-time GI local-light bounce (auto with --realtime-gi / --radiance-cache + --rt-local-lights unless --no-rt-dynamic-lights)\n\
     --rt-canopy          Add lightweight tree-crown canopy proxies for park specimens, forked grove trees & tea trees to RtScene (on with --radiance-cache unless --no-rt-canopy)\n\
     --rt-underground     Trace underground station art (--subway-art) & playable interiors (--gas-station, --beaver-house) in RtScene (on with --radiance-cache unless --no-rt-underground)\n\
     --global-patina      Global material-class surface patina, stair wear & grounding citywide (opt-in; off in all presets; --no-global-patina: off)\n\

@@ -565,6 +565,8 @@ pub struct Switches {
     underwater_gi_atten: Option<bool>,
     // unified deferred GI bundle (`--unified-gi` / `--no-unified-gi`; opt-in, enables `--radiance-cache` + `--underwater-gi-atten` + `--rt-local-lights` + `--hybrid-reflect` + `--rail-lighting`/`--train-platform-light` with full kill-switch override).
     unified_gi: Option<bool>,
+    // Lumen-style hybrid real-time GI preset (`--realtime-gi` / `--no-realtime-gi`; opt-in, enables `--unified-gi` + `--rt-gi` with full kill-switch override).
+    realtime_gi: Option<bool>,
     // platform/train rail lighting & doorway spill (`--rail-lighting` / `--no-rail-lighting`, aliases `--train-platform-light` / `--no-train-platform-light`; opt-in, auto-enabled by `--unified-gi` or `--ride-train`).
     rail_lighting: Option<bool>,
     // global material-class surface patina & stair wear (`--global-patina` / `--no-global-patina`; opt-in, off in all tiers).
@@ -991,6 +993,12 @@ impl Switches {
                 self.unified_gi = Some(flag == "--unified-gi");
                 0
             }
+            "--realtime-gi" | "--no-realtime-gi" => {
+                self.realtime_gi = Some(flag == "--realtime-gi");
+                0
+            }
+            // (`--rt-dynamic-lights` / `--no-rt-dynamic-lights`): accepted across all CLI parsers; read via eo-render's atomic/process switch.
+            "--rt-dynamic-lights" | "--no-rt-dynamic-lights" => 0,
             "--rail-lighting" | "--no-rail-lighting" | "--train-platform-light" | "--no-train-platform-light" => {
                 self.rail_lighting = Some(flag == "--rail-lighting" || flag == "--train-platform-light");
                 0
@@ -1471,7 +1479,8 @@ impl Switches {
         given(&mut l.headlight_shadows, self.headlight_shadows);
         given(&mut l.lit_fog, self.lit_fog);
         given_b(&mut l.smooth_time, self.smooth_time);
-        given_b(&mut l.rt_gi, self.rt_gi);
+        let realtime_gi = self.realtime_gi.unwrap_or(false);
+        given_b(&mut l.rt_gi, self.rt_gi.or(realtime_gi.then_some(true)));
         given_b(&mut l.rt_reflect, self.rt_reflect);
         given_b(&mut l.path_trace, self.path_trace);
         // the ground bounce lives in the ambient volume: on with it unless `--no-ground-bounce`, never without it.
@@ -1620,7 +1629,8 @@ impl Switches {
         // (`--global-gi`, `--hybrid-reflect`, `--radiance-cache`, `--global-patina`): opt-in
         // engine-wide lighting & patina switches; strictly false by default on all tiers & `--play-look`.
         a.look.global_gi = self.global_gi.unwrap_or(false);
-        let unified_gi = self.unified_gi.unwrap_or(false);
+        let realtime_gi = self.realtime_gi.unwrap_or(false);
+        let unified_gi = self.unified_gi.unwrap_or(realtime_gi);
         a.look.hybrid_reflect = self.hybrid_reflect.unwrap_or(unified_gi);
         a.look.radiance_cache = self.radiance_cache.unwrap_or(unified_gi);
         a.look.underwater_gi_atten = self.underwater_gi_atten.unwrap_or(a.look.radiance_cache);
@@ -2257,6 +2267,8 @@ mod tests {
             "--radiance-cache", "--no-radiance-cache",
             "--underwater-gi-atten", "--no-underwater-gi-atten",
             "--unified-gi", "--no-unified-gi",
+            "--realtime-gi", "--no-realtime-gi",
+            "--rt-dynamic-lights", "--no-rt-dynamic-lights",
             "--global-patina", "--no-global-patina",
         ].map(String::from)).is_ok());
 
@@ -2300,6 +2312,45 @@ mod tests {
                 && !ugi_off.look.hybrid_reflect
                 && !ugi_off.look.rail_lighting
         );
+
+        // `--realtime-gi` bundles `--unified-gi` + `--rt-gi` (Lumen-style hybrid per-pixel 1st-bounce + DDGI multi-bounce),
+        // stays strictly opt-in on all tiers & `--play-look`, and honors every individual `--no-*` kill switch.
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
+            let a = parse(line);
+            assert!(!a.look.lighting.rt_gi && !a.look.radiance_cache, "baseline must keep realtime-gi off: {line:?}");
+        }
+        let rgi = parse(&["--realtime-gi"]);
+        assert!(
+            rgi.look.lighting.rt_gi
+                && rgi.look.radiance_cache
+                && rgi.look.underwater_gi_atten
+                && rgi.look.rt_local_lights
+                && rgi.look.hybrid_reflect
+                && rgi.look.rail_lighting
+        );
+        assert!(eo_render::rt_scene::rt_canopy() && eo_render::rt_scene::rt_underground());
+        assert_eq!(lighting_json(&rgi)["rt_gi"], true);
+        assert_eq!(lighting_json(&rgi)["radiance_cache"], true);
+        // Individual kill switches override `--realtime-gi` in either argument order.
+        assert!(!parse(&["--realtime-gi", "--no-rt-gi"]).look.lighting.rt_gi);
+        assert!(parse(&["--realtime-gi", "--no-rt-gi"]).look.radiance_cache);
+        assert!(!parse(&["--no-rt-gi", "--realtime-gi"]).look.lighting.rt_gi);
+        assert!(!parse(&["--realtime-gi", "--no-radiance-cache"]).look.radiance_cache);
+        assert!(parse(&["--realtime-gi", "--no-radiance-cache"]).look.lighting.rt_gi);
+        assert!(!parse(&["--realtime-gi", "--no-underwater-gi-atten"]).look.underwater_gi_atten);
+        assert!(!parse(&["--realtime-gi", "--no-hybrid-reflect"]).look.hybrid_reflect);
+        assert!(!parse(&["--realtime-gi", "--no-rt-local-lights"]).look.rt_local_lights);
+        assert!(!parse(&["--realtime-gi", "--no-rail-lighting"]).look.rail_lighting);
+        let rgi_no_ugi = parse(&["--realtime-gi", "--no-unified-gi"]);
+        assert!(rgi_no_ugi.look.lighting.rt_gi && !rgi_no_ugi.look.radiance_cache && !rgi_no_ugi.look.hybrid_reflect);
+        // `--no-realtime-gi` restores baseline identically, and `--rt-dynamic-lights` / `--no-rt-dynamic-lights` parse cleanly.
+        let rgi_off = parse(&["--realtime-gi", "--no-realtime-gi"]);
+        assert!(same(&rgi_off, &parse(&[])));
+        assert!(same(&parse(&["--rt-dynamic-lights", "--no-rt-dynamic-lights"]), &parse(&[])));
+        let play_rgi = parse(&["--play-look", "--realtime-gi"]);
+        assert!(play_rgi.look.lighting.rt_gi && play_rgi.look.radiance_cache && play_rgi.look.hybrid_reflect && play_rgi.look.rt_refine);
+        // Reset global rt_canopy / rt_underground to default after test.
+        let _ = parse(&[]);
     }
 
     /// (`--ms-ggx`, SU1) off on every tier and the play look; the switch and its `--no-` form parse, the last wins.

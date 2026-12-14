@@ -1299,10 +1299,31 @@ fn check_lake(@builtin(global_invocation_id) id: vec3u) {
                     ..crate::look::ShaderFeatures::ALL
                 },
             ),
+            (
+                "realtime_gi_play_look",
+                crate::look::ShaderFeatures {
+                    rt_gi: true,
+                    radiance_cache: true,
+                    underwater_gi_atten: true,
+                    hybrid_reflect: true,
+                    interior_volumes: true,
+                    station_patina: true,
+                    rt_reflect: true,
+                    glass_rt: true,
+                    rt_shadows: true,
+                    rt_refine: true,
+                    surface_lighting: true,
+                    ..crate::look::ShaderFeatures::ALL
+                },
+            ),
         ] {
             crate::look::with_shader_features(f, || {
                 let src = shader_source();
                 assert_eq!(src.contains("fn rc_underwater_gi_atten("), f.underwater_gi_atten, "{name}: underwater GI helper gating");
+                if f.rt_gi && f.radiance_cache {
+                    assert!(src.contains("var rt_gi_applied = false;"), "{name}: missing hybrid rt_gi_applied no-double-count guard");
+                    assert!(src.contains("!rt_gi_applied && rc_view.misc.x <= 1.5"), "{name}: missing DDGI silhouette fallback guard");
+                }
                 let m = wgpu::naga::front::wgsl::parse_str(&src)
                     .unwrap_or_else(|e| panic!("{name}: parse:\n{}", e.emit_to_string(&src)));
                 wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())

@@ -409,6 +409,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     var add = vec3<f32>(0.0);
     var dbg = vec3<f32>(0.0);
     var any_term = false;
+    var rt_gi_applied = false;
 // sf:SURFACE_LIGHTING+
     // Cosine-filtered incident light. A valid black field replaces a bright probe.
     var broad = vec4f(0.);
@@ -437,6 +438,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             add = fade * s.w * (traced - ga.rgb);
             dbg = traced;
             any_term = true;
+            rt_gi_applied = true;
         }
     } else
 // sf:end
@@ -488,11 +490,16 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let e = s.v.rgb + look.ambient.xyz * amb_scale + rc_sh(n) * ga.a * mix(0.08 * (1.0 - inside), 1.0, sky_vis);
 // sf:RT_REFINE&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING+
             // (`--rt-refine`) the sky floor in the traced shade outdoors, none inside sealed interiors.
+            // When the 3-cascade DDGI radiance cache is live, `s.v.rgb` already carries true
+            // multi-bounce indirect light at 1st-bounce hits: drop the 1-bounce synthetic sky
+            // floor so alleys and underpasses are not double-counted or washed out.
+            let rc_live = rc_view.shadow_dbg.z > 0.5;
             let day_out = smoothstep(0.02, 0.16, look.sun.y) * (1.0 - inside);
             let cool_sh = mix(vec3<f32>(1.0), mix(vec3<f32>(0.90, 0.97, 1.12), vec3<f32>(1.0), sky_vis), day_out);
             let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
-            let hemi_floor = hemi * cool_sh * (select(0.24, 0.0, SF_PHOTOREAL) * (1.0 - sky_vis) * (1.0 - inside));
-            let e = s.v.rgb + hemi_floor + look.ambient.xyz * amb_scale + rc_sh(n) * cool_sh * ga.a * mix(select(0.26, 0.08, SF_PHOTOREAL) * (1.0 - inside), 1.0, sky_vis);
+            let hemi_floor = hemi * cool_sh * (select(0.24, 0.0, SF_PHOTOREAL || rc_live) * (1.0 - sky_vis) * (1.0 - inside));
+            let sh_floor = select(select(0.26, 0.08, SF_PHOTOREAL), 0.06, rc_live);
+            let e = s.v.rgb + hemi_floor + look.ambient.xyz * amb_scale + rc_sh(n) * cool_sh * ga.a * mix(sh_floor * (1.0 - inside), 1.0, sky_vis);
 // sf:end
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
             let ao = rc_multi_bounce(mix(gb.a, 1.0, 1.0 - rc_view.gi.x));
@@ -508,11 +515,12 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             add = add + fade * (traced - ga.rgb);
             dbg = select(select(s.v.rgb, vec3<f32>(s.v.a), rc_view.misc.z < 2.5), traced, rc_view.misc.z < 1.5);
             any_term = true;
+            rt_gi_applied = true;
         }
         }
     }
 // sf:RADIANCE_CACHE+
-    if (rc_view.shadow_dbg.z > 0.5 && (rc_view.misc.x <= 0.5 || rc_view.shadow_dbg.w > 0.5)) {
+    if (rc_view.shadow_dbg.z > 0.5 && ((!rt_gi_applied && rc_view.misc.x <= 1.5 && rc_view.misc.z <= 0.5) || rc_view.shadow_dbg.w > 0.5)) {
         let rc_dbg = rc_view.shadow_dbg.w;
         if (rc_dbg > 0.5) {
             let world_rc = rel + look.cam_pos.xyz;

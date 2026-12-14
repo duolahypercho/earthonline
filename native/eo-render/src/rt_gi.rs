@@ -126,6 +126,68 @@ struct Cam {
     fwd: Vec3,
 }
 
+/// Snapshot of the global lighting state used to detect sharp time-of-day or
+/// weather shifts and shorten per-pixel RT-GI temporal history without ghosting.
+#[derive(Clone, Copy, Debug)]
+struct LightingSnapshot {
+    key_dir: Vec3,
+    sun_luma: f32,
+    sky_luma: f32,
+}
+
+impl LightingSnapshot {
+    fn from_frame(f: &eo_look::LookFrame) -> Self {
+        let luma = |c: eo_look::math::Rgb| (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(0.0) as f32;
+        Self {
+            key_dir: Vec3::new(f.key_dir[0] as f32, f.key_dir[1] as f32, f.key_dir[2] as f32).normalize_or_zero(),
+            sun_luma: luma(f.key),
+            sky_luma: luma(f.hemi_sky) + luma(f.ambient),
+        }
+    }
+}
+
+/// Adaptive temporal responsiveness tracker: keeps steady-state history at exact
+/// `base_max_frames` (zero extra noise), and drops effective max frames down to
+/// `MIN_ADAPTIVE_FRAMES` during sharp sun/sky shifts so per-pixel GI converges
+/// rapidly without ghosting, then exponentially recovers back to `base_max_frames`.
+#[derive(Clone, Copy, Debug, Default)]
+struct TemporalResponsiveness {
+    prev: Option<LightingSnapshot>,
+    shift_heat: f32,
+}
+
+impl TemporalResponsiveness {
+    const MIN_ADAPTIVE_FRAMES: f32 = 3.0;
+    const DECAY: f32 = 0.80;
+
+    fn step(&mut self, base_max_frames: f32, cur: LightingSnapshot) -> f32 {
+        let stim = if let Some(prev) = self.prev {
+            let cos_a = prev.key_dir.dot(cur.key_dir).clamp(-1.0, 1.0);
+            let angle_delta = (1.0 - cos_a).max(0.0).sqrt();
+            let sun_rel = (cur.sun_luma - prev.sun_luma).abs() / cur.sun_luma.max(prev.sun_luma).max(1e-3);
+            let sky_rel = (cur.sky_luma - prev.sky_luma).abs() / cur.sky_luma.max(prev.sky_luma).max(1e-3);
+            if sun_rel < 0.04 && sky_rel < 0.04 && angle_delta < 0.025 {
+                0.0
+            } else {
+                ((sun_rel - 0.04) * 2.5)
+                    .max((sky_rel - 0.04) * 2.5)
+                    .max((angle_delta - 0.025) * 6.0)
+                    .clamp(0.0, 1.0)
+            }
+        } else {
+            0.0
+        };
+        self.prev = Some(cur);
+        self.shift_heat = (self.shift_heat * Self::DECAY).max(stim);
+        if self.shift_heat < 0.01 {
+            self.shift_heat = 0.0;
+            return base_max_frames;
+        }
+        let min_frames = Self::MIN_ADAPTIVE_FRAMES.min(base_max_frames);
+        base_max_frames + (min_frames - base_max_frames) * self.shift_heat
+    }
+}
+
 /// The half-resolution targets and their bind groups (per history parity).
 struct Targets {
     size: (u32, u32),
@@ -141,6 +203,7 @@ struct State {
     frame: u32,
     /// The camera the history in the targets was made with.
     made: Option<Cam>,
+    temporal_resp: TemporalResponsiveness,
     targets: Option<Targets>,
     /// The G-buffer may be reallocated independently of the depth texture.
     frame_bg: Option<((wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>), wgpu::BindGroup)>,
@@ -276,7 +339,7 @@ impl RtGi {
             trace,
             temporal,
             atrous,
-            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, stats: RtGiStats::default() }),
+            state: Mutex::new(State { frame: 0, made: None, temporal_resp: TemporalResponsiveness::default(), targets: None, frame_bg: None, stats: RtGiStats::default() }),
             bytes: 512,
         }
     }
@@ -421,13 +484,14 @@ impl RtGi {
         }
         st.frame = st.frame.wrapping_add(1);
         let prev = st.made;
+        let max_frames = st.temporal_resp.step(cfg.max_frames, LightingSnapshot::from_frame(&look.frame()));
         let tr = RtTrace {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
             prev_vp: prev.map(|p| p.vp.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
             prev_cam: prev.map(|p| p.eye.extend(1.0).to_array()).unwrap_or([0.0; 4]),
             prev_fwd: prev.map(|p| p.fwd.extend(0.0).to_array()).unwrap_or([0.0; 4]),
-            params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames],
+            params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, max_frames],
             fade: [cfg.fade_start_m, cfg.fade_end_m, cfg.normal_power, cfg.plane_m],
             size: [size.0, size.1, size_full.0, size_full.1],
         };
@@ -505,5 +569,66 @@ mod tests {
         let s = crate::rt_scene::RtSceneConfig::default();
         assert!(c.fade_start_m < c.fade_end_m && c.fade_end_m <= s.scene_radius_m, "the traced light fades out inside the traced set");
         assert!(c.reach_m <= s.scene_radius_m);
+    }
+
+    #[test]
+    fn adaptive_temporal_responsiveness_holds_steady_state_and_flushes_on_lighting_shift() {
+        let base = RtGiConfig::default().max_frames;
+        let noon = LightingSnapshot { key_dir: Vec3::new(0.2, 0.96, 0.2).normalize(), sun_luma: 10.0, sky_luma: 2.5 };
+        let dusk = LightingSnapshot { key_dir: Vec3::new(-0.85, 0.15, 0.5).normalize(), sun_luma: 1.2, sky_luma: 0.4 };
+        let mut resp = TemporalResponsiveness::default();
+
+        // Steady-state frames preserve exact base_max_frames (24.0).
+        for _ in 0..8 {
+            assert_eq!(resp.step(base, noon), base);
+        }
+
+        // Sharp time-of-day jump drops effective max_frames immediately to avoid ghosting.
+        let jumped = resp.step(base, dusk);
+        assert!(jumped <= 4.0, "expected rapid history flush on noon->dusk shift, got {jumped}");
+
+        // Calm frames smoothly recover monotonically back to exact steady-state base_max_frames.
+        let mut prev = jumped;
+        for _ in 0..30 {
+            let cur = resp.step(base, dusk);
+            assert!(cur >= prev, "recovery must be monotonic: {prev} -> {cur}");
+            prev = cur;
+        }
+        assert_eq!(prev, base, "steady-state must recover back to exact base_max_frames");
+    }
+
+    #[test]
+    fn hybrid_radiance_cache_rt_gi_variants_validate_and_conserve_energy() {
+        for (name, f) in [
+            ("rt_gi_only", crate::look::ShaderFeatures { rt_gi: true, ..crate::look::ShaderFeatures::NONE }),
+            ("rt_gi_rc", crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE }),
+            (
+                "realtime_gi_play_look",
+                crate::look::ShaderFeatures {
+                    rt_gi: true,
+                    radiance_cache: true,
+                    rt_refine: true,
+                    underwater_gi_atten: true,
+                    hybrid_reflect: true,
+                    interior_volumes: true,
+                    station_patina: true,
+                    surface_lighting: true,
+                    ..crate::look::ShaderFeatures::ALL
+                },
+            ),
+        ] {
+            let src = crate::look::with_shader_features(f, shader_source);
+            let m = wgpu::naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            if f.radiance_cache {
+                assert!(src.contains("let rc_w = clamp(rc_mb.a, 0.0, 1.0);"), "{name}: missing clamped DDGI confidence");
+                assert!(src.contains("clamp(h.albedo, vec3<f32>(0.0), vec3<f32>(0.92))"), "{name}: missing energy-conserved multi-bounce albedo clamp");
+            } else {
+                assert!(!src.contains("rc_sample_irradiance"), "{name}: off-state must not sample radiance cache");
+            }
+        }
     }
 }

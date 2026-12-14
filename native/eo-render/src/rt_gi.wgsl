@@ -162,10 +162,11 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:RADIANCE_CACHE+
         let rc_hit_p = o + d * h.t;
         let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);
+        let rc_w = clamp(rc_mb.a, 0.0, 1.0);
 // sf:DYNAMIC_LIGHTING+
         let hit_sky_eff = 0.0;
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
-        let hit_sky_eff = rt.params.z * (1.0 - 0.85 * rc_mb.a);
+        let hit_sky_eff = rt.params.z * (1.0 - rc_w);
 // sf:RADIANCE_CACHE-
         let hit_sky_eff = rt.params.z;
 // sf:end
@@ -179,7 +180,10 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w, 1.0);
 // sf:end
 // sf:RADIANCE_CACHE+
-        l = l + rc_mb.rgb * (h.albedo / LK_PI) * (0.85 * rc_mb.a);
+        if ((h.flags & RT_HF_WATER) == 0u) {
+            let rc_albedo = clamp(h.albedo, vec3<f32>(0.0), vec3<f32>(0.92));
+            l = l + rc_mb.rgb * (rc_albedo / LK_PI) * (0.85 * rc_w);
+        }
 // sf:end
         open = 0.0;
 // sf:ENCLOSED_LIGHT+
