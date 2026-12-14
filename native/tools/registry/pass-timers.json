@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 111,
+  "sites": 112,
   "timed": 16,
-  "conditional": 63,
+  "conditional": 64,
   "untimed": 31,
   "unknown": 1
  },
@@ -30,7 +30,7 @@
   },
   "native/eo-render/src/sky.rs": {
    "timed": 4,
-   "conditional": 7,
+   "conditional": 8,
    "untimed": 2,
    "unknown": 0
   },
@@ -947,51 +947,51 @@
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 5,
+   "kind": "render",
+   "label": "rt-pre-velocity",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/sky.rs",
+   "n": 6,
    "kind": "compute",
    "label": "sky (off)",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 6,
+   "n": 7,
    "kind": "render",
    "label": "sky-fx",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 7,
+   "n": 8,
    "kind": "render",
    "label": "sky-velocity",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 8,
+   "n": 9,
    "kind": "compute",
    "label": "sky-atmosphere",
    "timer": "untimed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 9,
+   "n": 10,
    "kind": "compute",
    "label": "sky-volume",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 10,
+   "n": 11,
    "kind": "render",
    "label": "sky-resolve",
    "timer": "conditional"
-  },
-  {
-   "file": "native/eo-render/src/sky.rs",
-   "n": 11,
-   "kind": "compute",
-   "label": "sky-bloom (off)",
-   "timer": "timed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
@@ -1003,6 +1003,13 @@
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 13,
+   "kind": "compute",
+   "label": "sky-bloom (off)",
+   "timer": "timed"
+  },
+  {
+   "file": "native/eo-render/src/sky.rs",
+   "n": 14,
    "kind": "compute",
    "label": "sky-bloom",
    "timer": "conditional"
