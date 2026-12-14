@@ -4826,10 +4826,14 @@ impl Renderer {
                     prev_vp,
                     eye.to_array(),
                     frame_idx,
+                    lts,
                 );
                 st.prev_vp = cur_vp;
                 Some(st.pass.view().clone())
             });
+            if restir_view.is_none() {
+                lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
+            }
             match (&self.rt_path_trace, pt) {
                 (Some(p), Some(pt)) => {
                     let pt_in = pt.as_ref().map(|(r, z)| p.composite_input(r, z));
@@ -4848,6 +4852,7 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_SHADOW, "rt-shadow (off)");
+            lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_COMPOSITE, "rt-composite (off)");
             lighting::empty_span(enc, lts, lighting::Q_CITY_REST, "city rest (in the city pass)");
         }

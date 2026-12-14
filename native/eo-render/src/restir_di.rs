@@ -465,8 +465,10 @@ impl RestirDi {
         prev_vp: [[f32; 4]; 4],
         cam_pos: [f32; 3],
         frame_idx: u32,
+        ts: crate::lighting::Ts<'_>,
     ) {
         if !rt.live() {
+            crate::lighting::empty_span(encoder, ts, crate::lighting::Q_RESTIR_DI, "restir-di (no rt)");
             self.has_history = false;
             return;
         }
@@ -530,7 +532,7 @@ impl RestirDi {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("restir-di"),
-                timestamp_writes: None,
+                timestamp_writes: crate::lighting::compute_writes(ts, crate::lighting::Q_RESTIR_DI),
             });
             pass.set_bind_group(0, rt.bind_group(), &[]);
             pass.set_bind_group(1, frame_bg, &[]);
