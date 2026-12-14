@@ -113,6 +113,7 @@ pub struct Bases {
     pub structures: eo_render::structures::StructuresArena,
     /// where their groups and materials are (default unless drawn).
     pub structures_placement: eo_render::structures::Placement,
+    pub stucco_house_light_base: Option<u32>,
     shop_lights: ShopLightRegistration,
 }
 
@@ -1508,8 +1509,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if (world.hlod.is_some() || args.cove_detail || park_crowns > 0) && world.hlod_trees.is_some() {
         r.bytes.draws += r.attach_far_trees_for_park(ctx, park_crowns);
     }
+    let stucco_house_light_base = world.stucco_house.as_ref().map(|_| {
+        world.supermarket.as_ref().map_or(0u32, |sm| supermarket_shop_lights(sm).len() as u32)
+    });
     let shop_lights = ShopLightRegistration::new(features.source_lighting, initial_interior_lights);
-    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, shop_lights }))
+    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights }))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1702,6 +1706,10 @@ pub struct ModelRuntime {
     /// world-decal-only tiles (e.g. over-water bridge main spans) stream via `world_decal_slots`.
     street_tile_keys: std::collections::HashSet<(i32, i32)>,
     world_decal_slots: [Option<(i32, i32)>; eo_render::cc0::SLOTS as usize],
+    /// Offset of `world.stucco_house.lights` inside `Sky`'s `shops` storage buffer.
+    pub stucco_house_light_base: Option<u32>,
+    /// Incremented whenever `Sky::set_shop_lights` replaces the buffer so interactive toggles re-apply.
+    pub shop_lights_generation: u64,
 }
 
 /// (`--world-decals`) a world-decal-only tile's upload, on bit 63. The structures' near packs
@@ -1916,6 +1924,7 @@ impl ModelRuntime {
             );
             eo_render::structures::StructuresRuntime::start(p.set.clone(), bases.structures_placement, near, crate::structures::NEAR_THREADS, camera)
         });
+        let stucco_house_light_base = bases.stucco_house_light_base;
         let model_gated = gated && streamer.is_some();
         Self {
             model_state: vec![ModelState::Absent; world.authored.buildings.len()],
@@ -1952,6 +1961,8 @@ impl ModelRuntime {
             cc0_cache: cache_dir(args),
             street_tile_keys,
             world_decal_slots: [None; eo_render::cc0::SLOTS as usize],
+            stucco_house_light_base,
+            shop_lights_generation: 0,
         }
     }
 
@@ -2007,6 +2018,19 @@ impl ModelRuntime {
                 lights
             });
             renderer.look.sky.set_shop_lights(&ctx.queue, &all);
+            self.stucco_house_light_base = world.stucco_house.as_ref().map(|_| {
+                let mut base = 0u32;
+                if self.bases.shop_lights.explicit.is_none() && self.bases.shop_lights.windows.is_some()
+                    && let Some(gs) = &world.gas_station
+                {
+                    base += gas_station_shop_lights(gs).len() as u32;
+                }
+                if let Some(sm) = &world.supermarket {
+                    base += supermarket_shop_lights(sm).len() as u32;
+                }
+                base
+            });
+            self.shop_lights_generation = self.shop_lights_generation.wrapping_add(1);
         }
         if let Some(k) = &mut self.kit {
             k.begin_frame();

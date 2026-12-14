@@ -922,45 +922,77 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             let Some(b) = tries.into_iter().find(|b| clear(b)) else { continue };
             let h = (DOOR_HEAD_M - 0.02).min(top - y - 0.1);
             if less_recess(b, y).len() == 1 && centre_in(b) {
-                out.leaves.push(boxed(b, y + 0.01, y + h));
                 if detail {
-                    // Two-panel recessed trim relief and brushed-brass handle hardware on open interior doors.
-                    let (ds, dw) = (b[1] - b[0], b[3] - b[2]);
-                    let rail_rgb = 0xeae2d4;
-                    let brass_rgb = 0xc9a356;
-                    if ds > dw {
-                        let pad = 0.11;
-                        let p0 = b[0] + pad;
-                        let p1 = b[1] - pad;
-                        if p1 - p0 > 0.2 {
-                            // Subtle projecting panel borders on both leaf faces.
-                            for (py0, py1) in [(y + 0.16, y + 0.86), (y + 1.02, y + h - 0.16)] {
-                                out.trim_boxes.push(ColoredBox { bx: boxed([p0, p1, b[2] - 0.008, b[3] + 0.008], py0, py1), rgb: rail_rgb });
-                            }
-                            let hx = if (b[0] - c[0]).abs() > (b[1] - c[0]).abs() { b[0] + 0.085 } else { b[1] - 0.085 };
-                            let dir = if hx < (b[0] + b[1]) * 0.5 { 1.0 } else { -1.0 };
-                            // Slim brass rosette backplate + slender horizontal lever handle at waist height.
-                            out.brass_boxes.push(ColoredBox { bx: boxed([hx - 0.022, hx + 0.022, b[2] - 0.010, b[3] + 0.010], y + 0.90, y + 0.945), rgb: brass_rgb });
-                            let (la, lb) = (hx.min(hx + dir * 0.11), hx.max(hx + dir * 0.11));
-                            out.brass_boxes.push(ColoredBox { bx: boxed([la, lb, b[2] - 0.044, b[2] - 0.026], y + 0.916, y + 0.934), rgb: brass_rgb });
-                            out.brass_boxes.push(ColoredBox { bx: boxed([la, lb, b[3] + 0.026, b[3] + 0.044], y + 0.916, y + 0.934), rgb: brass_rgb });
-                        }
+                    // (`--house-interior-detail`) Build every interior room door CLOSED in its frame
+                    // with exact hinge pivot & clear swing direction so `HouseInteraction` animates
+                    // it smoothly open/closed with real blocking collision and brass lever handles!
+                    let half_t = LEAF_M * 0.5;
+                    let pad = 0.012;
+                    let (closed_rect, hinge_sw, latch_sw, open_far_sw, leaf_w) = if along_s {
+                        let w0 = hole[2] + pad;
+                        let w1 = hole[3] - pad;
+                        let lw = (w1 - w0).max(0.45);
+                        let bm = (b[2] + b[3]) * 0.5;
+                        let hinge_high = (bm - w1).abs() < (bm - w0).abs();
+                        let (hw, lw_far) = if hinge_high { (w1, w0) } else { (w0, w1) };
+                        let open_far_s = if (b[0] - c[0]).abs() > (b[1] - c[0]).abs() { b[0] } else { b[1] };
+                        ([c[0] - half_t, c[0] + half_t, w0, w1], [c[0], hw], [c[0], lw_far], [open_far_s, hw], lw)
                     } else {
-                        let pad = 0.11;
-                        let p0 = b[2] + pad;
-                        let p1 = b[3] - pad;
-                        if p1 - p0 > 0.2 {
-                            for (py0, py1) in [(y + 0.16, y + 0.86), (y + 1.02, y + h - 0.16)] {
-                                out.trim_boxes.push(ColoredBox { bx: boxed([b[0] - 0.008, b[1] + 0.008, p0, p1], py0, py1), rgb: rail_rgb });
-                            }
-                            let hw = if (b[2] - c[1]).abs() > (b[3] - c[1]).abs() { b[2] + 0.085 } else { b[3] - 0.085 };
-                            let dir = if hw < (b[2] + b[3]) * 0.5 { 1.0 } else { -1.0 };
-                            out.brass_boxes.push(ColoredBox { bx: boxed([b[0] - 0.010, b[1] + 0.010, hw - 0.022, hw + 0.022], y + 0.90, y + 0.945), rgb: brass_rgb });
-                            let (la, lb) = (hw.min(hw + dir * 0.11), hw.max(hw + dir * 0.11));
-                            out.brass_boxes.push(ColoredBox { bx: boxed([b[0] - 0.044, b[0] - 0.026, la, lb], y + 0.916, y + 0.934), rgb: brass_rgb });
-                            out.brass_boxes.push(ColoredBox { bx: boxed([b[1] + 0.026, b[1] + 0.044, la, lb], y + 0.916, y + 0.934), rgb: brass_rgb });
+                        let s0 = hole[0] + pad;
+                        let s1 = hole[1] - pad;
+                        let lw = (s1 - s0).max(0.45);
+                        let bm = (b[0] + b[1]) * 0.5;
+                        let hinge_high = (bm - s1).abs() < (bm - s0).abs();
+                        let (hs, ls_far) = if hinge_high { (s1, s0) } else { (s0, s1) };
+                        let open_far_w = if (b[2] - c[1]).abs() > (b[3] - c[1]).abs() { b[2] } else { b[3] };
+                        ([s0, s1, c[1] - half_t, c[1] + half_t], [hs, c[1]], [ls_far, c[1]], [hs, open_far_w], lw)
+                    };
+                    let (hx, hz) = bs.at(hinge_sw[0], hinge_sw[1]);
+                    let (lx, lz) = bs.at(latch_sw[0], latch_sw[1]);
+                    let (ox, oz) = bs.at(open_far_sw[0], open_far_sw[1]);
+                    let v_closed = glam::DVec3::new(lx - hx, 0.0, lz - hz).normalize_or(glam::DVec3::X);
+                    let v_open = glam::DVec3::new(ox - hx, 0.0, oz - hz).normalize_or(glam::DVec3::Z);
+                    let max_rad = 93.0_f64.to_radians();
+                    let dot_pos = (glam::DQuat::from_rotation_y(max_rad) * v_closed).dot(v_open);
+                    let dot_neg = (glam::DQuat::from_rotation_y(-max_rad) * v_closed).dot(v_open);
+                    let swing_rad = if dot_pos >= dot_neg { max_rad } else { -max_rad };
+                    let closed_yaw = v_closed.z.atan2(v_closed.x);
+                    let leaf_h = (h - 0.01).max(1.60);
+                    let mid_y = y + 0.01 + leaf_h * 0.5;
+                    let (cx_w, cz_w) = ((hx + lx) * 0.5, (hz + lz) * 0.5);
+                    let handle_frac = 0.87;
+                    let handle_world = [
+                        hx + (lx - hx) * handle_frac,
+                        y + 0.93,
+                        hz + (lz - hz) * handle_frac,
+                    ];
+                    let remap = |id: &str| -> String {
+                        if k == 0 && let Some((gr_id, st_id, _)) = &merged_garage && id == st_id {
+                            gr_id.clone()
+                        } else if k == entry && let Some(ml) = &merged_living && ml.absorbed.iter().any(|a| a == id) {
+                            ml.living_id.clone()
+                        } else {
+                            id.to_string()
                         }
-                    }
+                    };
+                    out.interactive_doors.push(crate::enterable::InteractiveDoor {
+                        id: format!("L{k}_{}", d.id),
+                        storey: k,
+                        from: remap(&d.from),
+                        to: remap(&d.to),
+                        closed_box: boxed(closed_rect, y + 0.01, y + h),
+                        hinge: [hx, y + 0.01, hz],
+                        closed_centre: [cx_w, mid_y, cz_w],
+                        half: [leaf_w * 0.5, leaf_h * 0.5, half_t],
+                        closed_yaw: -closed_yaw,
+                        swing_rad,
+                        handle_world,
+                        along_s,
+                        width: leaf_w,
+                        height: leaf_h,
+                    });
+                } else {
+                    out.leaves.push(boxed(b, y + 0.01, y + h));
                 }
             }
         }
@@ -1108,7 +1140,12 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             // Collect individual punched wall window openings (`Shape::Box` glass parts) across both
             // ground-floor garage and upper living storeys for crystal-clear thin glass, interior
             // painted-wood casings/sills, clean interior front-wall liners, and per-window blinds.
-            let is_win = matches!(part.shape, eo_kit::elevation::Shape::Box)
+            let is_door_glass = part.meta.get("close").and_then(|v| v.as_str()) == Some("door")
+                || part.meta.get("part").and_then(|v| v.as_str()) == Some("door-lite")
+                || part.kind == "door-leaf"
+                || part.kind == "transom-glass";
+            let is_win = !is_door_glass
+                && matches!(part.shape, eo_kit::elevation::Shape::Box)
                 && (part.kind == "glass" || part.slot == "glass" || part.slot == "glassBlock");
             if !is_win || part.y1 <= win_floor_min || (part.y1 - part.y0) < 0.35 {
                 continue;

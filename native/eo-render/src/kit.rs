@@ -1447,15 +1447,16 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         planned.plan.parts = saved_parts
                             .iter()
                             .filter(|p| {
-                                !matches!(
-                                    p.kind.as_str(),
-                                    "roller-door" | "roller-slat" | "roller-bar" | "door-rib" | "door-panel" | "roller-hardware" | "porch-lantern"
-                                ) && !matches!(
-                                    p.meta.get("part").and_then(|v| v.as_str()),
-                                    Some("door-panel" | "door-rib" | "door-lite" | "garage-handle")
-                                ) && p.meta.get("porchLantern").is_none()
-                                    && !(p.kind == "door-lite" && p.storey == Some(0))
-                                    && !in_garage_opening(p)
+                                d.is_door_part(p)
+                                    || (!matches!(
+                                        p.kind.as_str(),
+                                        "roller-door" | "roller-slat" | "roller-bar" | "door-rib" | "door-panel" | "roller-hardware" | "porch-lantern"
+                                    ) && !matches!(
+                                        p.meta.get("part").and_then(|v| v.as_str()),
+                                        Some("door-panel" | "door-rib" | "door-lite" | "garage-handle")
+                                    ) && p.meta.get("porchLantern").is_none()
+                                        && !(p.kind == "door-lite" && p.storey == Some(0))
+                                        && !in_garage_opening(p))
                             })
                             .cloned()
                             .collect();

@@ -2576,8 +2576,17 @@ impl AgentsGpu {
             agents,
             bones,
             test_palette_offset: lib.test_player.as_ref().map(|player| u64::from(player.palette) * 48),
-            hero_palette_offset: lib.hero_locomotion.as_ref().map(|hl| u64::from(hl.palette) * 48),
-            hero_palette_bytes: lib.hero_locomotion.as_ref().map_or(0, |hl| u64::from(hl.joints) * 48),
+            hero_palette_offset: lib
+                .hero_locomotion
+                .as_ref()
+                .map(|hl| u64::from(hl.palette) * 48)
+                .or_else(|| lib.player_live_rig.as_ref().map(|r| u64::from(r.palette) * 48)),
+            hero_palette_bytes: lib
+                .hero_locomotion
+                .as_ref()
+                .map(|hl| u64::from(hl.joints) * 48)
+                .or_else(|| lib.player_live_rig.as_ref().map(|r| u64::from(r.joints) * 48))
+                .unwrap_or(0),
             params,
             frame,
             counts,

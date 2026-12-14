@@ -131,6 +131,37 @@ pub struct Interior {
     /// (`--house-interior-detail`) Ground-floor front garage roller opening (in the door basis),
     /// kept open for driving/parking a car cleanly inside the garage bay.
     pub garage_opening: Option<BasisBox>,
+    /// (`--house-interior-detail`) Hinged interior room doors built closed in their frames for
+    /// smooth interactive open/close animation and dynamic blocking collision.
+    pub interactive_doors: Vec<InteractiveDoor>,
+}
+
+/// (`--house-interior-detail`) One interior room door's exact closed geometry, hinge pivot,
+/// clear open swing angle (`±93°`), and brass handle position for interactive swinging & arm IK.
+#[derive(Clone, Debug)]
+pub struct InteractiveDoor {
+    pub id: String,
+    pub storey: usize,
+    pub from: String,
+    pub to: String,
+    /// Closed door leaf box inside the doorway opening.
+    pub closed_box: BasisBox,
+    /// Vertical hinge pivot in world coordinates `[x, floor_y, z]`.
+    pub hinge: [f64; 3],
+    /// Closed door leaf center in world coordinates `[x, mid_y, z]`.
+    pub closed_centre: [f64; 3],
+    /// Leaf half-extents `[half_x, half_y, half_z]` aligned to `closed_yaw`.
+    pub half: [f64; 3],
+    /// World yaw (radians around +Y) of the closed leaf.
+    pub closed_yaw: f64,
+    /// Signed open swing angle in radians (rotates `closed_box` onto the clear open-leaf position).
+    pub swing_rad: f64,
+    /// World coordinates of the closed door handle (for right-arm reach IK & click picking).
+    pub handle_world: [f64; 3],
+    /// Whether traffic passes along basis `s` (true) or `w` (false).
+    pub along_s: bool,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// A fitted room: its storey, the template's id and kind, its clear rectangle (s0, s1, w0, w1),

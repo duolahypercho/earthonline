@@ -21,6 +21,7 @@ mod bicycle;
 mod boarding;
 mod house;
 mod house_furnishings; // (`--enterable-houses` + `--house-interior-detail`) realistic stucco-row furnishings & lighting
+mod house_interact; // (`--enterable-houses` + `--house-interior-detail`) interactive closed doors, garage wall button, switches, hearth & seats
 mod kit_doors; // (`--enterable-houses`, `--play`) walking into the kit's houses
 mod supermarket; // the walkable Bay Market (`--supermarket`)
 mod gas_station; // the hand-built fuel station on 19th Avenue (`--gas-station`)
@@ -2699,6 +2700,7 @@ pub struct World {
     pub house_vertex_base: usize,
     pub house: Option<Arc<house::House>>,
     pub stucco_house: Option<Arc<house_furnishings::StuccoHouseInterior>>,
+    pub stucco_house_dynamic: Option<house_furnishings::StuccoHouseDynamic>,
     pub park: Option<Arc<park::Preview>>,
     pub paths: DataPaths,
     pub city: Arc<City>,
@@ -4064,10 +4066,17 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         house.append(&mut scene, &authored.materials, args.house_photo_lod);
         (first, scene.objects.len())
     });
+    let mut stucco_house_dynamic = None;
     if let Some(sh) = &stucco_house {
         let hero_lib = stucco_house_heroes_idx.and_then(|i| hero_uv0.get(i));
-        let count = sh.append(&mut scene, &authored.materials, hero_lib);
-        eprintln!("stucco house interior: {count} furniture draw objects appended");
+        let (count, dyn_handles) = sh.append(&mut scene, &authored.materials, hero_lib);
+        eprintln!(
+            "stucco house interior: {count} draw objects appended ({} interior doors, {} switches, {} seats)",
+            dyn_handles.interior_doors.len(),
+            dyn_handles.light_switches.len(),
+            dyn_handles.seats.len(),
+        );
+        stucco_house_dynamic = Some(dyn_handles);
     }
     let supermarket_handles = supermarket.as_ref().map(|sm| sm.append(&mut scene, &authored.materials)); // (`--supermarket`)
     let gas_station_objects = gas_station.as_ref().map(|gs| gs.append(&mut scene, &authored.materials)); // (`--gas-station`)
@@ -4566,7 +4575,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if args.shader_lab {
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, stucco_house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, stucco_house, stucco_house_dynamic, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {

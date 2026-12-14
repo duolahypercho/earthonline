@@ -51,6 +51,8 @@ pub struct KitDoors {
     closing: Vec<OpenHouse>,
     /// Optional per-building extra barrier triangles (e.g., placed interior furniture solids).
     extra_barriers: HashMap<u32, Vec<[[f64; 3]; 3]>>,
+    /// Buildings whose front door stays closed until explicitly toggled (click / `E` / script).
+    manual_only: std::collections::HashSet<u32>,
     /// The door clip to play this frame (a leaf started to swing).
     pub started: bool,
 }
@@ -93,6 +95,57 @@ impl KitDoors {
             }
         }
         self.extra_barriers.insert(building, tris);
+    }
+
+    /// Prevent proximity auto-open on `building`'s front door so it remains closed until clicked
+    /// or toggled via `toggle_front_door` / `set_front_door_open`.
+    pub fn set_manual_only(&mut self, building: u32, manual: bool) {
+        if manual {
+            self.manual_only.insert(building);
+        } else {
+            self.manual_only.remove(&building);
+        }
+    }
+
+    /// Explicitly command `building`'s front door open (`true`) or closed (`false`).
+    /// Returns `true` if the target state changed.
+    pub fn set_front_door_open(&mut self, building: u32, open: bool) -> bool {
+        let Some(h) = self.open.get_mut(&building) else {
+            return false;
+        };
+        if h.opening == open {
+            return false;
+        }
+        h.opening = open;
+        h.dirty = true;
+        if open {
+            self.started = true;
+        }
+        true
+    }
+
+    /// Toggle `building`'s front door between open and closed. Returns the new target state.
+    pub fn toggle_front_door(&mut self, building: u32) -> Option<bool> {
+        let h = self.open.get_mut(&building)?;
+        h.opening = !h.opening;
+        h.dirty = true;
+        if h.opening {
+            self.started = true;
+        }
+        Some(h.opening)
+    }
+
+    /// Current front-door state for `building`: `(signed_angle_rad, target_open, is_moving)`.
+    pub fn front_door_state(&self, building: u32) -> Option<(f64, bool, bool)> {
+        let h = self.open.get(&building)?;
+        let a = angle(h.fraction) * h.entry.swing;
+        let moving = (h.opening && h.fraction < 1.0) || (!h.opening && h.fraction > 0.0);
+        Some((a, h.opening, moving))
+    }
+
+    /// Whether `building`'s enterable shell is currently open in the collision world.
+    pub fn is_house_open(&self, building: u32) -> bool {
+        self.open.contains_key(&building)
     }
 
     /// The houses near `feet`: open the near ones' shells, close the far ones,
@@ -167,19 +220,27 @@ impl KitDoors {
                 }
             }
         }
-        // the leaf the player walks up to swings in; the swinging ones advance
+        // the leaf the player walks up to swings in (unless manual-only); all swinging leaves advance
         let mut started = false;
         for h in self.open.values_mut() {
             let e = &h.entry;
-            if !h.opening {
+            if !h.opening && !self.manual_only.contains(&e.building) {
                 let touch = (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < TOUCH_M && (feet.y - e.sill).abs() < TOUCH_RISE_M;
                 if touch {
                     h.opening = true;
                     started = true;
                 }
             }
-            if h.opening && h.fraction < 1.0 {
+            let moved = if h.opening && h.fraction < 1.0 {
                 h.fraction = (h.fraction + dt / SWING_S).min(1.0);
+                true
+            } else if !h.opening && h.fraction > 0.0 {
+                h.fraction = (h.fraction - dt / SWING_S).max(0.0);
+                true
+            } else {
+                false
+            };
+            if moved {
                 let a = angle(h.fraction) * e.swing;
                 let hinge = DVec3::from_array(e.hinge);
                 let centre = hinge + DQuat::from_rotation_y(a) * (DVec3::from_array(e.leaf_centre) - hinge);
@@ -429,7 +490,7 @@ fn route_within_room(
         waypoints.push(to);
         return;
     };
-    if obstacles.is_empty() || segment_clear(from, to, y, obstacles, 0.44) {
+    if obstacles.is_empty() || segment_clear(from, to, y, obstacles, 0.56) {
         waypoints.push(to);
         return;
     }
@@ -453,12 +514,17 @@ fn route_within_room(
     let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     // 1-hop detour around coffee/dining table
     let mut best_1: Option<([f64; 2], f64)> = None;
-    for &mid in &cands {
-        if segment_clear(from, mid, y, obstacles, 0.42) && segment_clear(mid, to, y, obstacles, 0.42) {
-            let len = dist(from, mid) + dist(mid, to);
-            if best_1.is_none_or(|b| len < b.1) {
-                best_1 = Some((mid, len));
+    for pad in [0.50, 0.42] {
+        for &mid in &cands {
+            if segment_clear(from, mid, y, obstacles, pad) && segment_clear(mid, to, y, obstacles, pad) {
+                let len = dist(from, mid) + dist(mid, to);
+                if best_1.is_none_or(|b| len < b.1) {
+                    best_1 = Some((mid, len));
+                }
             }
+        }
+        if best_1.is_some() {
+            break;
         }
     }
     if let Some((mid, _)) = best_1 {

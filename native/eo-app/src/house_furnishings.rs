@@ -92,6 +92,177 @@ struct ShellMaterials {
     lamp: u32,
     lamp_shade: u32,
     glass: u32,
+    led_amber: u32,
+    led_green: u32,
+    flame_outer: u32,
+    flame_core: u32,
+}
+
+/// Contiguous vertex range in the static scene owned by an interactive house element,
+/// rewritten in-place on the GPU via `renderer.write_vertices`.
+#[derive(Clone, Debug)]
+pub struct DynamicVertSpan {
+    pub vertex_at: u32,
+    pub rest: Vec<Vertex>,
+}
+
+/// Hinged interior room door built closed inside its frame.
+#[derive(Clone, Debug)]
+pub struct DynamicInteriorDoor {
+    pub id: String,
+    pub label: String,
+    pub storey: usize,
+    pub from: String,
+    pub to: String,
+    pub hinge: [f64; 3],
+    pub closed_centre: [f64; 3],
+    pub half: [f64; 3],
+    pub closed_yaw: f64,
+    pub swing_rad: f64,
+    pub handle_world: [f64; 3],
+    pub along_s: bool,
+    pub width: f64,
+    pub spans: Vec<DynamicVertSpan>,
+}
+
+/// Warm-white 2-panel interior door liner + brass lever synced to `KitDoors`'s exterior front door.
+#[derive(Clone, Debug)]
+pub struct DynamicFrontDoorLiner {
+    pub hinge: [f64; 3],
+    pub handle_world: [f64; 3],
+    pub pick_min: [f64; 3],
+    pub pick_max: [f64; 3],
+    pub spans: Vec<DynamicVertSpan>,
+}
+
+/// Articulated 4-panel sectional steel garage door (closed vertically at rest) with top frosted lites,
+/// overhead opener trolley, curved L-track kinematics, and closed Rapier barrier metadata.
+#[derive(Clone, Debug)]
+pub struct DynamicGarageDoor {
+    pub basis: eo_kit::frame::Basis,
+    pub s0: f64,
+    pub s1: f64,
+    pub floor_y: f64,
+    pub header_y: f64,
+    pub track_y: f64,
+    pub curve_r: f64,
+    pub w_closed: f64,
+    pub panel_h: f64,
+    pub travel: f64,
+    pub panels: [Vec<DynamicVertSpan>; 4],
+    pub trolley_spans: Vec<DynamicVertSpan>,
+    pub trolley_w0: f64,
+    pub barrier_centre: [f64; 3],
+    pub barrier_half: [f64; 3],
+    pub barrier_yaw: f64,
+    pub pick_min: [f64; 3],
+    pub pick_max: [f64; 3],
+}
+
+/// Physical LiftMaster-style garage wall button console (clickable / `E`) on the interior garage wall.
+#[derive(Clone, Debug)]
+pub struct DynamicWallButton {
+    pub world_pos: [f64; 3],
+    /// Unit normal pointing from the wall INTO the garage interior.
+    pub out_normal: [f64; 3],
+    /// Clear floor standing spot & yaw facing the button for scripted walkthroughs.
+    pub stand_pos: [f64; 3],
+    pub face_yaw: f64,
+    pub pick_min: [f64; 3],
+    pub pick_max: [f64; 3],
+    pub pad_spans: Vec<DynamicVertSpan>,
+    pub led_amber_span: Option<DynamicVertSpan>,
+    pub led_green_span: Option<DynamicVertSpan>,
+    pub led_pivot: [f32; 3],
+}
+
+/// Wall-mounted rocker light switch toggling a room's ceiling practicals and bulb glow.
+#[derive(Clone, Debug)]
+pub struct DynamicLightSwitch {
+    pub room_id: String,
+    pub label: String,
+    pub world_pos: [f64; 3],
+    pub pivot: [f64; 3],
+    pub tilt_axis: [f64; 3],
+    pub pick_min: [f64; 3],
+    pub pick_max: [f64; 3],
+    pub paddle_spans: Vec<DynamicVertSpan>,
+    pub bulb_spans: Vec<DynamicVertSpan>,
+    pub bulb_pivots: Vec<[f32; 3]>,
+    pub light_indices: Vec<usize>,
+}
+
+/// Interactive credenza table lamp toggle.
+#[derive(Clone, Debug)]
+pub struct DynamicLamp {
+    pub label: String,
+    pub world_pos: [f64; 3],
+    pub pick_min: [f64; 3],
+    pub pick_max: [f64; 3],
+    pub light_index: usize,
+}
+
+/// Interactive 1940s Sunset fireplace hearth with flickering animated flames & warm 2100K firelight.
+#[derive(Clone, Debug)]
+pub struct DynamicFireplace {
+    pub world_pos: [f64; 3],
+    pub fire_origin: [f32; 3],
+    pub pick_min: [f64; 3],
+    pub pick_max: [f64; 3],
+    pub flame_spans: Vec<DynamicVertSpan>,
+    pub ember_spans: Vec<DynamicVertSpan>,
+    pub light_index: usize,
+}
+
+/// Interactive seat anchor (bouclé sofa, accent chair, dining chairs).
+#[derive(Clone, Debug)]
+pub struct InteractiveSeat {
+    pub label: String,
+    pub seat_feet: [f64; 3],
+    pub stand_feet: [f64; 3],
+    pub yaw: f64,
+    pub pick_min: [f64; 3],
+    pub pick_max: [f64; 3],
+}
+
+/// Dynamic vertex spans and interactive prop descriptors emitted by `StuccoHouseInterior::append`.
+#[derive(Clone, Debug, Default)]
+pub struct StuccoHouseDynamic {
+    pub building: u32,
+    pub front_door: Option<DynamicFrontDoorLiner>,
+    pub interior_doors: Vec<DynamicInteriorDoor>,
+    pub garage_door: Option<DynamicGarageDoor>,
+    pub wall_button: Option<DynamicWallButton>,
+    pub light_switches: Vec<DynamicLightSwitch>,
+    pub lamps: Vec<DynamicLamp>,
+    pub fireplace: Option<DynamicFireplace>,
+    pub seats: Vec<InteractiveSeat>,
+    pub garage_work_light_index: Option<usize>,
+    pub base_lights: Vec<GpuShopLight>,
+}
+
+#[derive(Clone, Debug)]
+struct FireplaceMeta {
+    /// Hearth firebox floor center in basis `(s, y, w)`.
+    s: f64,
+    y: f64,
+    w: f64,
+    /// Unit direction pointing out of the firebox into the living room (`ds, dw`).
+    ds: f64,
+    dw: f64,
+    light_index: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+struct InteractiveMeta {
+    fireplace: Option<FireplaceMeta>,
+    lamps: Vec<DynamicLamp>,
+    seats: Vec<InteractiveSeat>,
+    garage_work_light_index: Option<usize>,
+    /// Maps each index into `entry.interior.fixtures` -> its index inside `StuccoHouseInterior::lights`.
+    fixture_light_indices: Vec<usize>,
+    /// Placed garage occupied rectangles `[s0, s1, w0, w1]` so the wall button stays 100% clear.
+    garage_occupied: Vec<[f64; 4]>,
 }
 
 /// Furnished interior state for one opened enterable house.
@@ -110,6 +281,7 @@ pub struct StuccoHouseInterior {
     /// Box-parallax local interior reflection probes (living floor + ground garage).
     pub interior_probes: Vec<InteriorProbe>,
     pub colliders: Vec<SolidBox>,
+    interactive_meta: InteractiveMeta,
 }
 
 const PIECE_KEYS: &[&str] = &[
@@ -525,6 +697,10 @@ impl StuccoHouseInterior {
             lamp: shell_material(materials, "structure:stucco-house:lamp", 0.22, 0.0, [3.6, 2.7, 1.5]),
             lamp_shade: shell_material(materials, "structure:stucco-house:upholstery", 0.86, 0.0, [2.6, 1.80, 0.85]),
             glass: glass_material(materials),
+            led_amber: shell_material(materials, "structure:stucco-house:led-amber", 0.14, 0.0, [4.2, 2.0, 0.25]),
+            led_green: shell_material(materials, "structure:stucco-house:led-green", 0.14, 0.0, [0.35, 4.6, 0.85]),
+            flame_outer: shell_material(materials, "structure:stucco-house:flame-outer", 0.45, 0.0, [6.4, 2.2, 0.28]),
+            flame_core: shell_material(materials, "structure:stucco-house:flame-core", 0.40, 0.0, [9.2, 5.6, 1.6]),
         };
 
         let dir = repo_root.join(FURNITURE_DIR);
@@ -674,6 +850,7 @@ impl StuccoHouseInterior {
             colliders: Vec::new(),
         };
         let mut extra_lights: Vec<GpuShopLight> = Vec::new();
+        let mut interactive_meta = InteractiveMeta::default();
 
         let (ring_smin, ring_smax) = entry.ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
             let s = (p[0] - bs.origin[0]) * bs.u[0] + (p[1] - bs.origin[1]) * bs.u[1];
@@ -767,6 +944,28 @@ impl StuccoHouseInterior {
                             && stage.add_hero("sunset_fireplace_hero", fs, y, fw, ds, dw, Vec3::new(1.0, fp_sy, 1.0), [1.66, 2.49, 0.56], true, &mut occupied)
                         {
                             fp_on_right = is_right;
+                            let hearth_s = fs + ds * 0.05;
+                            let hearth_w = fw + dw * 0.05;
+                            let fp_pos = to_world(hearth_s + ds * 0.24, y + 0.42, hearth_w + dw * 0.24);
+                            let fp_light_idx = extra_lights.len();
+                            extra_lights.push(interior_practical(
+                                fp_pos.to_array(),
+                                [ds as f32 * bs.u[0] as f32, 0.25, ds as f32 * bs.u[1] as f32],
+                                [1.0, 0.56, 0.20],
+                                0.0, // starts unlit; flickers warmly when lit by clicking / pressing E!
+                                6.2,
+                                0.14,
+                                INTERIOR_TUBE_Y_KIND,
+                                false,
+                            ));
+                            interactive_meta.fireplace = Some(FireplaceMeta {
+                                s: hearth_s,
+                                y,
+                                w: hearth_w,
+                                ds,
+                                dw,
+                                light_index: fp_light_idx,
+                            });
                             break;
                         }
                     }
@@ -800,6 +999,7 @@ impl StuccoHouseInterior {
                                 let lamp_s = bx + ds * 0.06;
                                 let lamp_w = bw + if ds > 0.0 { -0.48 } else { 0.48 };
                                 let lp = to_world(lamp_s, y + 1.32, lamp_w);
+                                let lamp_idx = extra_lights.len();
                                 extra_lights.push(interior_practical(
                                     lp.to_array(),
                                     [0.0, -1.0, 0.0],
@@ -810,6 +1010,13 @@ impl StuccoHouseInterior {
                                     INTERIOR_TUBE_Y_KIND,
                                     false,
                                 ));
+                                interactive_meta.lamps.push(DynamicLamp {
+                                    label: "Living Room Lamp".into(),
+                                    world_pos: [lp.x as f64, lp.y as f64, lp.z as f64],
+                                    pick_min: [lp.x as f64 - 0.24, y + 0.86, lp.z as f64 - 0.24],
+                                    pick_max: [lp.x as f64 + 0.24, y + 1.48, lp.z as f64 + 0.24],
+                                    light_index: lamp_idx,
+                                });
                                 if add_art {
                                     let art_y = y + 1.62;
                                     let (ax, aw) = (bx - ds * 0.20, bw - dw * 0.20);
@@ -883,6 +1090,23 @@ impl StuccoHouseInterior {
                                     let (ax, aw) = (sx - ds * 0.44, sw - dw * 0.44);
                                     stage.add_piece("framed-coastal-print", ax, art_y, aw, -dw, ds, Vec3::splat(0.88), false, &mut occupied);
                                 }
+                                // Register two interactive seats on the bouclé sofa (left & right cushions).
+                                let face_v = basis_vec(&bs, ds, dw);
+                                let seat_yaw = face_v[0].atan2(face_v[1]);
+                                for (idx, off) in [(-0.52_f64, "Bouclé Sofa"), (0.52_f64, "Bouclé Sofa")] {
+                                    let (ss, sw_p) = if ds != 0.0 { (sx + ds * 0.14, sw + idx) } else { (sx + idx, sw + dw * 0.14) };
+                                    let (st_s, st_w) = (ss + ds * 0.56, sw_p + dw * 0.56);
+                                    let (fx, fz) = bs.at(ss, sw_p);
+                                    let (tx, tz) = bs.at(st_s, st_w);
+                                    interactive_meta.seats.push(InteractiveSeat {
+                                        label: off.into(),
+                                        seat_feet: [fx, y, fz],
+                                        stand_feet: [tx, y, tz],
+                                        yaw: seat_yaw,
+                                        pick_min: [fx - 0.46, y + 0.18, fz - 0.46],
+                                        pick_max: [fx + 0.46, y + 0.88, fz + 0.46],
+                                    });
+                                }
                                 sofa_placed = Some((sx, sw, ds, dw));
                                 break;
                             }
@@ -941,6 +1165,18 @@ impl StuccoHouseInterior {
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.45)
                             && stage.add_hero("boucle_accent_chair_hero", ax, y, aw, ds, dw, Vec3::ONE, [0.78, 0.79, 0.72], true, &mut occupied)
                         {
+                            let face_v = basis_vec(&bs, ds, dw);
+                            let chair_yaw = face_v[0].atan2(face_v[1]);
+                            let (fx, fz) = bs.at(ax + ds * 0.06, aw + dw * 0.06);
+                            let (tx, tz) = bs.at(ax + ds * 0.68, aw + dw * 0.68);
+                            interactive_meta.seats.push(InteractiveSeat {
+                                label: "Bouclé Accent Chair".into(),
+                                seat_feet: [fx, y, fz],
+                                stand_feet: [tx, y, tz],
+                                yaw: chair_yaw,
+                                pick_min: [fx - 0.42, y + 0.18, fz - 0.42],
+                                pick_max: [fx + 0.42, y + 0.84, fz + 0.42],
+                            });
                             break;
                         }
                     }
@@ -1053,10 +1289,23 @@ impl StuccoHouseInterior {
                                     (dt_s + side * side_off, dt_w + slot * along_off, -side, 0.0)
                                 };
                                 let crect = [cs - 0.24, cs + 0.24, cw - 0.24, cw + 0.24];
-                                if rect_clear(crect, r, room.storey, doors, flights, no_table, 0.06, 0.54)
-                                    && !stage.add_hero("sculpted_dining_chair_hero", cs, y, cw, cds, cdw, Vec3::ONE, [0.51, 0.81, 0.49], false, &mut occupied)
-                                {
-                                    stage.add_piece("dining-chair", cs, y, cw, cds, cdw, Vec3::new(0.94, 1.0, 0.94), false, &mut occupied);
+                                if rect_clear(crect, r, room.storey, doors, flights, no_table, 0.06, 0.54) {
+                                    let ok = stage.add_hero("sculpted_dining_chair_hero", cs, y, cw, cds, cdw, Vec3::ONE, [0.51, 0.81, 0.49], false, &mut occupied);
+                                    if !ok {
+                                        stage.add_piece("dining-chair", cs, y, cw, cds, cdw, Vec3::new(0.94, 1.0, 0.94), false, &mut occupied);
+                                    }
+                                    let face_v = basis_vec(&bs, cds, cdw);
+                                    let cyaw = face_v[0].atan2(face_v[1]);
+                                    let (fx, fz) = bs.at(cs, cw);
+                                    let (tx, tz) = bs.at(cs - cds * 0.52, cw - cdw * 0.52);
+                                    interactive_meta.seats.push(InteractiveSeat {
+                                        label: "Walnut Dining Chair".into(),
+                                        seat_feet: [fx, y, fz],
+                                        stand_feet: [tx, y, tz],
+                                        yaw: cyaw,
+                                        pick_min: [fx - 0.30, y + 0.20, fz - 0.30],
+                                        pick_max: [fx + 0.30, y + 0.85, fz + 0.30],
+                                    });
                                 }
                             }
                         }
@@ -1074,6 +1323,7 @@ impl StuccoHouseInterior {
                             let lamp_s = bx + ds * 0.06 + if dw != 0.0 { 0.48 * dw } else { 0.0 };
                             let lamp_w = bw + dw * 0.06 + if ds != 0.0 { -0.48 * ds } else { 0.0 };
                             let lp = to_world(lamp_s, y + 1.32, lamp_w);
+                            let lamp_idx = extra_lights.len();
                             extra_lights.push(interior_practical(
                                 lp.to_array(),
                                 [0.0, -1.0, 0.0],
@@ -1084,6 +1334,13 @@ impl StuccoHouseInterior {
                                 INTERIOR_TUBE_Y_KIND,
                                 false,
                             ));
+                            interactive_meta.lamps.push(DynamicLamp {
+                                label: "Dining Buffet Lamp".into(),
+                                world_pos: [lp.x as f64, lp.y as f64, lp.z as f64],
+                                pick_min: [lp.x as f64 - 0.24, y + 0.86, lp.z as f64 - 0.24],
+                                pick_max: [lp.x as f64 + 0.24, y + 1.48, lp.z as f64 + 0.24],
+                                light_index: lamp_idx,
+                            });
                             break;
                         }
                     }
@@ -1191,6 +1448,18 @@ impl StuccoHouseInterior {
                     if stage.has_hero("garage_opener_hero") {
                         let op_w = (w_front_in - 2.66).max(r[2] + 0.55);
                         stage.add_hero("garage_opener_hero", door_s, room.ceiling_y - 0.005, op_w, 0.0, 1.0, Vec3::ONE, [0.38, 0.35, 2.93], false, &mut occupied);
+                        let wl_pos = to_world(door_s, room.ceiling_y - 0.28, op_w);
+                        interactive_meta.garage_work_light_index = Some(extra_lights.len());
+                        extra_lights.push(interior_practical(
+                            wl_pos.to_array(),
+                            [0.0, -1.0, 0.0],
+                            [1.0, 0.96, 0.88],
+                            0.0, // turns ON automatically when the wall button activates the garage opener!
+                            8.5,
+                            0.18,
+                            INTERIOR_TUBE_Y_KIND,
+                            false,
+                        ));
                     }
                     // Authentic 4-tier steel & plywood garage storage rack stocked with totes, boxes & red toolbox!
                     for (ok, gx, gw, ds, dw, hs, hw) in [
@@ -1209,6 +1478,7 @@ impl StuccoHouseInterior {
                             break;
                         }
                     }
+                    interactive_meta.garage_occupied = occupied.clone();
                     placed_kinds.insert("garage".into());
                 }
                 "entry" => {
@@ -1234,6 +1504,7 @@ impl StuccoHouseInterior {
                 3 => ([1.0, 0.80, 0.50], 240.0, 5.2, 0.14), // Porch soffit lantern 2700K
                 _ => ([1.0, 0.86, 0.64], 250.0, 7.6, 0.22), // Living / Dining / Bedroom / Hall 2900K warm fill
             };
+            interactive_meta.fixture_light_indices.push(lights.len());
             lights.push(interior_practical(
                 [fx.pos[0] as f32, (fx.pos[1] - 0.22) as f32, fx.pos[2] as f32],
                 [0.0, -1.0, 0.0],
@@ -1277,15 +1548,17 @@ impl StuccoHouseInterior {
                 volume,
                 interior_probes,
                 colliders,
+                interactive_meta,
             },
             hero_lib,
         ))
     }
 
     /// Append the 4K CC0 PBR architectural interior shell, transparent window glazing, Cycles-baked
-    /// `F_UV0_MAPS` interior heroes, and placed Blender furniture meshes into `scene`.
-    pub fn append(&self, scene: &mut Scene, materials: &MaterialTable, hero_lib: Option<&Uv0HeroLibrary>) -> usize {
-        let mut objects_added = self.append_architecture(scene);
+    /// `F_UV0_MAPS` interior heroes, placed Blender furniture meshes, and closed dynamic doors /
+    /// garage wall button / switches / hearth flames into `scene`, returning `(objects_added, dynamic_handles)`.
+    pub fn append(&self, scene: &mut Scene, materials: &MaterialTable, hero_lib: Option<&Uv0HeroLibrary>) -> (usize, StuccoHouseDynamic) {
+        let (mut objects_added, dyn_handles) = self.append_architecture(scene);
         if let Some(lib) = hero_lib {
             let mut stats = Uv0HeroStats::default();
             for &(key, placement) in &self.hero_placements {
@@ -1363,15 +1636,13 @@ impl StuccoHouseInterior {
                 objects_added += 1;
             }
         }
-        objects_added
+        (objects_added, dyn_handles)
     }
 
-    /// Emit the 4K CC0 PBR interior architectural surfaces (narrow-strip satin oiled-oak floorboards,
-    /// warm ceramic/quarry tiles, worn troweled garage concrete, hand-troweled plaster walls & ceilings,
-    /// baseboards, crown moulding, doorway & window casings + protruding sills, crystal-clear thin
-    /// architectural window glass, crafted oak/white stairs + continuous sloped oak handrail, brushed
-    /// brass hardware, and warm flush-mount ceiling luminaires).
-    fn append_architecture(&self, scene: &mut Scene) -> usize {
+    /// Emit the 4K CC0 PBR interior architectural surfaces, dynamic closed doors (front interior liner,
+    /// hinged interior doors, 4-panel sectional garage door), physical garage wall button, room light
+    /// switches, and fireplace hearth flames.
+    fn append_architecture(&self, scene: &mut Scene) -> (usize, StuccoHouseDynamic) {
         let inner = &self.entry.interior;
         let bs = self.entry.door.basis;
         let sm = self.shell_mats;
@@ -1775,43 +2046,149 @@ impl StuccoHouseInterior {
             push_box(mat, &bb.bx, bb.rgb, &mut by_mat);
         }
 
-        // 9. Warm glowing flush-mount architectural ceiling luminaires.
-        for fx in &inner.fixtures {
-            emit_model_fixture(*fx, sm.brass, sm.lamp, &mut by_mat);
-        }
-
-        // 10. Raised sectional white garage door tucked horizontally on overhead steel tracks beneath garage ceiling.
-        if let Some(go) = &inner.garage_opening {
-            let ceil_y = inner
+        // 9. Warm glowing flush-mount architectural ceiling luminaires (static brass bezel + unlit
+        //    inner core; glowing emissive domes committed dynamically per room so wall switches work!).
+        let mut dyn_handles = StuccoHouseDynamic {
+            building: self.building,
+            lamps: self.interactive_meta.lamps.clone(),
+            seats: self.interactive_meta.seats.clone(),
+            garage_work_light_index: self.interactive_meta.garage_work_light_index,
+            base_lights: self.lights.clone(),
+            ..Default::default()
+        };
+        let mut room_fixtures: HashMap<String, Vec<(usize, CeilingFixture)>> = HashMap::new();
+        for (fx_idx, &fx) in inner.fixtures.iter().enumerate() {
+            let fs = (fx.pos[0] - bs.origin[0]) * bs.u[0] + (fx.pos[2] - bs.origin[1]) * bs.u[1];
+            let fw = (fx.pos[0] - bs.origin[0]) * bs.n[0] + (fx.pos[2] - bs.origin[1]) * bs.n[1];
+            let owner = inner
                 .rooms
                 .iter()
-                .find(|r| r.kind == "garage")
-                .map_or(go.y1 + 0.30, |r| r.ceiling_y);
-            let track_y = (ceil_y - 0.14).max(go.y1 + 0.04);
-            let w_front = go.w0 - 0.15;
-            let w_back = w_front - 2.10;
-            // 4 horizontal sectional panels tucked overhead + left/right steel ceiling track rails.
-            for p in 0..4 {
-                let pa = w_front - p as f64 * 0.52;
-                let pb = pa - 0.49;
-                push_box(
-                    sm.trim,
-                    &BasisBox { basis: bs, s0: go.s0 + 0.04, s1: go.s1 - 0.04, y0: track_y, y1: track_y + 0.042, w0: pb, w1: pa },
-                    0xeae5db,
-                    &mut by_mat,
-                );
-            }
-            for sx in [go.s0 + 0.01, go.s1 - 0.04] {
-                push_box(
-                    sm.dark_metal,
-                    &BasisBox { basis: bs, s0: sx, s1: sx + 0.03, y0: track_y - 0.02, y1: track_y + 0.06, w0: w_back - 0.10, w1: w_front + 0.10 },
-                    0x505458,
-                    &mut by_mat,
-                );
+                .find(|r| {
+                    r.kind != "stair"
+                        && (fx.pos[1] - r.ceiling_y).abs() < 0.65
+                        && fs >= r.rect[0] - 0.15
+                        && fs <= r.rect[1] + 0.15
+                        && fw >= r.rect[2] - 0.15
+                        && fw <= r.rect[3] + 0.15
+                })
+                .map(|r| r.id.clone());
+            if let Some(rid) = owner {
+                emit_model_fixture_static(fx, sm.brass, sm.ceramic, &mut by_mat);
+                room_fixtures.entry(rid).or_default().push((fx_idx, fx));
+            } else {
+                emit_model_fixture(fx, sm.brass, sm.lamp, &mut by_mat);
             }
         }
 
-        // Commit each opaque material bucket into `scene` as clean `ObjectKind::Model` draw objects.
+        // 10. Static galvanized steel L-shaped garage door side tracks + header torsion spring bar
+        //     (the 4 articulated sectional panels + trolley are committed dynamically below, CLOSED at rest!).
+        if let Some(go) = &inner.garage_opening {
+            let g_room = inner.rooms.iter().find(|r| r.kind == "garage");
+            let floor_y = g_room.map_or(go.y0, |r| r.floor_y + 0.032);
+            let ceil_y = g_room.map_or(go.y1 + 0.30, |r| r.ceiling_y);
+            let track_y = (ceil_y - 0.14).max(go.y1 + 0.08);
+            let curve_r = (track_y - (go.y1 - 0.18)).clamp(0.18, 0.34);
+            let y_curve = track_y - curve_r;
+            let travel = (y_curve - floor_y).max(0.2) + std::f64::consts::FRAC_PI_2 * curve_r + 0.14;
+            let w_closed = ((go.w0 + go.w1) * 0.5 - 0.04).min(go.w0 - 0.02);
+            // Left & right L-tracks (vertical jamb track + 6-segment curved elbow + horizontal ceiling rail).
+            for sx in [go.s0 - 0.015, go.s1 - 0.022] {
+                // Vertical track beside jamb
+                push_box(
+                    sm.dark_metal,
+                    &BasisBox { basis: bs, s0: sx, s1: sx + 0.036, y0: floor_y, y1: y_curve + 0.02, w0: w_closed - 0.035, w1: w_closed + 0.025 },
+                    0x6a7076,
+                    &mut by_mat,
+                );
+                // 6-segment curved corner elbow
+                for seg in 0..6 {
+                    let t0 = (seg as f64 / 6.0) * std::f64::consts::FRAC_PI_2;
+                    let t1 = ((seg + 1) as f64 / 6.0) * std::f64::consts::FRAC_PI_2;
+                    let y0 = y_curve + curve_r * t0.sin();
+                    let y1 = y_curve + curve_r * t1.sin();
+                    let w0 = w_closed - curve_r * (1.0 - t0.cos());
+                    let w1 = w_closed - curve_r * (1.0 - t1.cos());
+                    push_box(
+                        sm.dark_metal,
+                        &BasisBox {
+                            basis: bs,
+                            s0: sx,
+                            s1: sx + 0.036,
+                            y0: y0.min(y1) - 0.018,
+                            y1: y0.max(y1) + 0.018,
+                            w0: w0.min(w1) - 0.018,
+                            w1: w0.max(w1) + 0.018,
+                        },
+                        0x6a7076,
+                        &mut by_mat,
+                    );
+                }
+                // Horizontal ceiling rail
+                let w_back = w_closed - curve_r - travel - 0.12;
+                push_box(
+                    sm.dark_metal,
+                    &BasisBox { basis: bs, s0: sx, s1: sx + 0.036, y0: track_y - 0.024, y1: track_y + 0.032, w0: w_back, w1: w_closed - curve_r + 0.03 },
+                    0x6a7076,
+                    &mut by_mat,
+                );
+                // Ceiling suspension hang bracket at rear end of rail
+                push_box(
+                    sm.dark_metal,
+                    &BasisBox { basis: bs, s0: sx + 0.008, s1: sx + 0.028, y0: track_y + 0.02, y1: ceil_y, w0: w_back + 0.14, w1: w_back + 0.17 },
+                    0x5c6168,
+                    &mut by_mat,
+                );
+            }
+            // Header galvanized torsion spring bar & center winding drum
+            let bar_y = (go.y1 + 0.09).min(ceil_y - 0.05);
+            push_box(
+                sm.dark_metal,
+                &BasisBox { basis: bs, s0: go.s0 - 0.02, s1: go.s1 + 0.02, y0: bar_y - 0.022, y1: bar_y + 0.022, w0: w_closed - 0.05, w1: w_closed - 0.005 },
+                0x545960,
+                &mut by_mat,
+            );
+            let mid_s = (go.s0 + go.s1) * 0.5;
+            push_box(
+                sm.dark_metal,
+                &BasisBox { basis: bs, s0: mid_s - 0.30, s1: mid_s + 0.30, y0: bar_y - 0.036, y1: bar_y + 0.036, w0: w_closed - 0.064, w1: w_closed + 0.008 },
+                0x3b4046,
+                &mut by_mat,
+            );
+        }
+
+        // 11. Fireplace cast-iron grate & seasoned charred oak logs inside `sunset_fireplace_hero`.
+        if let Some(fp) = &self.interactive_meta.fireplace {
+            let (s0, s1) = (fp.s - 0.10, fp.s + 0.10);
+            let (w0, w1) = (fp.w - 0.28, fp.w + 0.28);
+            // Cast-iron firebox grate
+            push_box(
+                sm.dark_metal,
+                &BasisBox { basis: bs, s0, s1, y0: fp.y + 0.12, y1: fp.y + 0.16, w0, w1 },
+                0x282726,
+                &mut by_mat,
+            );
+            // Three stacked charred oak logs
+            push_box(
+                sm.furniture_oak,
+                &BasisBox { basis: bs, s0: fp.s - 0.06, s1: fp.s + 0.05, y0: fp.y + 0.16, y1: fp.y + 0.24, w0: fp.w - 0.24, w1: fp.w + 0.24 },
+                0x3e2a1d,
+                &mut by_mat,
+            );
+            push_box(
+                sm.furniture_oak,
+                &BasisBox { basis: bs, s0: fp.s - 0.08, s1: fp.s + 0.02, y0: fp.y + 0.20, y1: fp.y + 0.28, w0: fp.w - 0.18, w1: fp.w + 0.20 },
+                0x332116,
+                &mut by_mat,
+            );
+            push_box(
+                sm.furniture_oak,
+                &BasisBox { basis: bs, s0: fp.s - 0.02, s1: fp.s + 0.07, y0: fp.y + 0.23, y1: fp.y + 0.30, w0: fp.w - 0.20, w1: fp.w + 0.14 },
+                0x473022,
+                &mut by_mat,
+            );
+        }
+
+        // Commit each static opaque material bucket into `scene` as clean `ObjectKind::Model` draw objects.
         let mut objects_added = 0usize;
         for (mat_id, buf) in by_mat {
             if buf.idx.is_empty() {
@@ -1868,7 +2245,30 @@ impl StuccoHouseInterior {
             objects_added += 1;
         }
 
-        objects_added
+        // 12. Dynamic interactive elements (each committed with expanded motion-envelope AABBs
+        //     so GPU frustum culling never culls a moving door, garage panel, switch, or flame!).
+        objects_added += emit_dynamic_front_door_liner(scene, &self.entry, sm, &mut dyn_handles);
+        objects_added += emit_dynamic_interior_doors(scene, &self.entry, sm, &mut dyn_handles);
+        objects_added += emit_dynamic_garage_door_and_button(
+            scene,
+            &self.entry,
+            sm,
+            &self.interactive_meta.garage_occupied,
+            &mut dyn_handles,
+        );
+        objects_added += emit_dynamic_light_switches(
+            scene,
+            &self.entry,
+            sm,
+            &room_fixtures,
+            &self.interactive_meta.fixture_light_indices,
+            &mut dyn_handles,
+        );
+        if let Some(fp) = &self.interactive_meta.fireplace {
+            objects_added += emit_dynamic_fireplace(scene, bs, fp, sm, &mut dyn_handles);
+        }
+
+        (objects_added, dyn_handles)
     }
 }
 
@@ -2104,4 +2504,1040 @@ fn build_house_probes(entry: &KitEntry) -> Vec<InteriorProbe> {
         });
     }
     out
+}
+
+fn push_box_buf(buf: &mut MeshBuf, bx: &BasisBox, rgb: u32) {
+    let c = |s: f64, w: f64| {
+        let (x, z) = bx.basis.at(s, w);
+        [x, z]
+    };
+    let q = [c(bx.s0, bx.w0), c(bx.s1, bx.w0), c(bx.s1, bx.w1), c(bx.s0, bx.w1)];
+    let (y0, y1) = (bx.y0 as f32, bx.y1 as f32);
+    let color = pack_srgb(rgb);
+    let p = |pt: [f64; 2], y: f32| [pt[0] as f32, y, pt[1] as f32];
+    let centre = Vec3::new(((q[0][0] + q[2][0]) * 0.5) as f32, (y0 + y1) * 0.5, ((q[0][1] + q[2][1]) * 0.5) as f32);
+    let mut face = |corners: [[f32; 3]; 4]| {
+        let (a, b, c) = (Vec3::from(corners[0]), Vec3::from(corners[1]), Vec3::from(corners[2]));
+        let mid = corners.iter().fold(Vec3::ZERO, |m, k| m + Vec3::from(*k)) * 0.25;
+        let mut n = (b - a).cross(c - a).normalize_or(Vec3::Y);
+        if n.dot(mid - centre) < 0.0 {
+            n = -n;
+        }
+        let normal = eo_assets::glb::pack_normal(n);
+        let o = buf.verts.len() as u32;
+        for k in corners {
+            buf.verts.push(Vertex { pos: k, normal, color });
+        }
+        buf.idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+    };
+    face([p(q[0], y1), p(q[3], y1), p(q[2], y1), p(q[1], y1)]);
+    face([p(q[0], y0), p(q[1], y0), p(q[2], y0), p(q[3], y0)]);
+    for e in 0..4 {
+        let (a, b) = (q[e], q[(e + 1) % 4]);
+        face([p(a, y0), p(a, y1), p(b, y1), p(b, y0)]);
+    }
+}
+
+fn commit_dynamic_mesh(
+    scene: &mut Scene,
+    mat_id: u32,
+    blend: bool,
+    buf: MeshBuf,
+    extra_lo: Vec3,
+    extra_hi: Vec3,
+    initial_collapse: Option<[f32; 3]>,
+) -> Option<DynamicVertSpan> {
+    if buf.idx.is_empty() || buf.verts.is_empty() {
+        return None;
+    }
+    let vertex_at = scene.vertices.len() as u32;
+    let base_vertex = vertex_at as i32;
+    let first_index = scene.indices.len() as u32;
+    let mut lo = extra_lo;
+    let mut hi = extra_hi;
+    for v in &buf.verts {
+        let p = Vec3::from_array(v.pos);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    let rest = buf.verts;
+    if let Some(pivot) = initial_collapse {
+        for v in &rest {
+            scene.vertices.push(Vertex { pos: pivot, ..*v });
+        }
+    } else {
+        scene.vertices.extend(rest.iter().copied());
+    }
+    scene.indices.extend(buf.idx.iter().copied());
+    let mut obj = GpuObject::new(
+        ObjectKind::Model,
+        lo.to_array(),
+        hi.to_array(),
+        first_index,
+        buf.idx.len() as u32,
+        base_vertex,
+    );
+    if blend {
+        obj.kind |= BLEND_BIT;
+    }
+    obj.material = mat_id;
+    scene.objects.push(obj);
+    Some(DynamicVertSpan { vertex_at, rest })
+}
+
+fn rotated_bounds(verts: &[Vertex], pivot: Vec3, angles: &[f32]) -> (Vec3, Vec3) {
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for &a in angles {
+        let q = glam::Quat::from_rotation_y(a);
+        for v in verts {
+            let p = pivot + q * (Vec3::from_array(v.pos) - pivot);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    (lo - Vec3::splat(0.05), hi + Vec3::splat(0.05))
+}
+
+fn emit_model_fixture_static(
+    fx: CeilingFixture,
+    mat_brass: u32,
+    mat_ceramic: u32,
+    by_mat: &mut HashMap<u32, MeshBuf>,
+) {
+    const N: usize = 12;
+    let cx = fx.pos[0] as f32;
+    let y_ceil = fx.pos[1] as f32;
+    let cz = fx.pos[2] as f32;
+    let r_bezel = (fx.radius as f32).clamp(0.11, 0.28);
+    let r_dome = r_bezel * 0.86;
+    let r_tip = r_bezel * 0.56;
+    let y_bezel_bot = y_ceil - 0.016;
+    let y_dome_bot = y_ceil - 0.050;
+
+    let ring = |rad: f32, y: f32| -> [[f32; 3]; N] {
+        let mut pts = [[0.0; 3]; N];
+        for (i, slot) in pts.iter_mut().enumerate() {
+            let a = (i as f32 / N as f32) * std::f32::consts::TAU;
+            *slot = [cx + rad * a.cos(), y, cz + rad * a.sin()];
+        }
+        pts
+    };
+
+    {
+        let buf = by_mat.entry(mat_brass).or_insert_with(|| MeshBuf { verts: vec![], idx: vec![] });
+        let col = pack_srgb(0xc6a05c);
+        let top = ring(r_bezel, y_ceil);
+        let bot = ring(r_bezel, y_bezel_bot);
+        let inner = ring(r_dome, y_bezel_bot);
+        for i in 0..N {
+            let j = (i + 1) % N;
+            let a = (i as f32 + 0.5) / N as f32 * std::f32::consts::TAU;
+            let n_out = eo_assets::glb::pack_normal(Vec3::new(a.cos(), 0.0, a.sin()));
+            let o = buf.verts.len() as u32;
+            buf.verts.push(Vertex { pos: top[i], normal: n_out, color: col });
+            buf.verts.push(Vertex { pos: bot[i], normal: n_out, color: col });
+            buf.verts.push(Vertex { pos: bot[j], normal: n_out, color: col });
+            buf.verts.push(Vertex { pos: top[j], normal: n_out, color: col });
+            buf.idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+
+            let n_dn = eo_assets::glb::pack_normal(-Vec3::Y);
+            let o2 = buf.verts.len() as u32;
+            buf.verts.push(Vertex { pos: bot[i], normal: n_dn, color: col });
+            buf.verts.push(Vertex { pos: inner[i], normal: n_dn, color: col });
+            buf.verts.push(Vertex { pos: inner[j], normal: n_dn, color: col });
+            buf.verts.push(Vertex { pos: bot[j], normal: n_dn, color: col });
+            buf.idx.extend_from_slice(&[o2, o2 + 1, o2 + 2, o2, o2 + 2, o2 + 3]);
+        }
+    }
+    // Unlit inner matte opal glass dome (revealed cleanly when the wall light switch turns OFF).
+    {
+        let buf = by_mat.entry(mat_ceramic).or_insert_with(|| MeshBuf { verts: vec![], idx: vec![] });
+        let col = pack_srgb(0xd8d3c9);
+        let r0 = ring(r_dome * 0.96, y_bezel_bot + 0.002);
+        let r1 = ring(r_tip, y_dome_bot);
+        for i in 0..N {
+            let j = (i + 1) % N;
+            let a = (i as f32 + 0.5) / N as f32 * std::f32::consts::TAU;
+            let n_bev = eo_assets::glb::pack_normal(Vec3::new(a.cos() * 0.55, -0.83, a.sin() * 0.55).normalize());
+            let o = buf.verts.len() as u32;
+            buf.verts.push(Vertex { pos: r0[i], normal: n_bev, color: col });
+            buf.verts.push(Vertex { pos: r1[i], normal: n_bev, color: col });
+            buf.verts.push(Vertex { pos: r1[j], normal: n_bev, color: col });
+            buf.verts.push(Vertex { pos: r0[j], normal: n_bev, color: col });
+            buf.idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+        }
+        let n_dn = eo_assets::glb::pack_normal(-Vec3::Y);
+        let c_idx = buf.verts.len() as u32;
+        buf.verts.push(Vertex { pos: [cx, y_dome_bot - 0.002, cz], normal: n_dn, color: col });
+        let ring_start = buf.verts.len() as u32;
+        for pt in r1 {
+            buf.verts.push(Vertex { pos: pt, normal: n_dn, color: col });
+        }
+        for i in 0..N as u32 {
+            buf.idx.extend_from_slice(&[c_idx, ring_start + i, ring_start + ((i + 1) % N as u32)]);
+        }
+    }
+}
+
+fn build_fixture_bulb_buf(fx: CeilingFixture) -> MeshBuf {
+    const N: usize = 12;
+    let cx = fx.pos[0] as f32;
+    let y_ceil = fx.pos[1] as f32;
+    let cz = fx.pos[2] as f32;
+    let r_bezel = (fx.radius as f32).clamp(0.11, 0.28);
+    let r_dome = r_bezel * 0.86;
+    let r_tip = r_bezel * 0.58;
+    let y_bezel_bot = y_ceil - 0.016;
+    let y_dome_mid = y_ceil - 0.044;
+    let y_dome_bot = y_ceil - 0.056;
+    let ring = |rad: f32, y: f32| -> [[f32; 3]; N] {
+        let mut pts = [[0.0; 3]; N];
+        for (i, slot) in pts.iter_mut().enumerate() {
+            let a = (i as f32 / N as f32) * std::f32::consts::TAU;
+            *slot = [cx + rad * a.cos(), y, cz + rad * a.sin()];
+        }
+        pts
+    };
+    let mut buf = MeshBuf { verts: vec![], idx: vec![] };
+    let col = pack_srgb(0xfff4e0);
+    let r0 = ring(r_dome, y_bezel_bot);
+    let r1 = ring(r_dome * 0.92, y_dome_mid);
+    let r2 = ring(r_tip, y_dome_bot);
+    for i in 0..N {
+        let j = (i + 1) % N;
+        let a = (i as f32 + 0.5) / N as f32 * std::f32::consts::TAU;
+        let n_side = eo_assets::glb::pack_normal(Vec3::new(a.cos(), -0.35, a.sin()).normalize());
+        let o = buf.verts.len() as u32;
+        buf.verts.push(Vertex { pos: r0[i], normal: n_side, color: col });
+        buf.verts.push(Vertex { pos: r1[i], normal: n_side, color: col });
+        buf.verts.push(Vertex { pos: r1[j], normal: n_side, color: col });
+        buf.verts.push(Vertex { pos: r0[j], normal: n_side, color: col });
+        buf.idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+
+        let n_bev = eo_assets::glb::pack_normal(Vec3::new(a.cos() * 0.55, -0.83, a.sin() * 0.55).normalize());
+        let o2 = buf.verts.len() as u32;
+        buf.verts.push(Vertex { pos: r1[i], normal: n_bev, color: col });
+        buf.verts.push(Vertex { pos: r2[i], normal: n_bev, color: col });
+        buf.verts.push(Vertex { pos: r2[j], normal: n_bev, color: col });
+        buf.verts.push(Vertex { pos: r1[j], normal: n_bev, color: col });
+        buf.idx.extend_from_slice(&[o2, o2 + 1, o2 + 2, o2, o2 + 2, o2 + 3]);
+    }
+    let n_dn = eo_assets::glb::pack_normal(-Vec3::Y);
+    let c_idx = buf.verts.len() as u32;
+    buf.verts.push(Vertex { pos: [cx, y_dome_bot - 0.004, cz], normal: n_dn, color: col });
+    let ring_start = buf.verts.len() as u32;
+    for pt in r2 {
+        buf.verts.push(Vertex { pos: pt, normal: n_dn, color: col });
+    }
+    for i in 0..N as u32 {
+        buf.idx.extend_from_slice(&[c_idx, ring_start + i, ring_start + ((i + 1) % N as u32)]);
+    }
+    buf
+}
+
+/// Emit a warm-white 2-panel residential interior liner + brushed-brass lever handles on BOTH
+/// faces of the exterior front house door, rotating in exact lockstep with `KitDoors`.
+fn emit_dynamic_front_door_liner(
+    scene: &mut Scene,
+    entry: &KitEntry,
+    sm: ShellMaterials,
+    out: &mut StuccoHouseDynamic,
+) -> usize {
+    let d = &entry.door;
+    let bs = d.basis;
+    let hinge_s = (entry.hinge[0] - bs.origin[0]) * bs.u[0] + (entry.hinge[2] - bs.origin[1]) * bs.u[1];
+    let near_s0 = (hinge_s - d.s0).abs() < (d.s1 - hinge_s).abs();
+    let handle_s = if near_s0 { d.s1 - 0.11 } else { d.s0 + 0.11 };
+    let lever_dir = if near_s0 { -1.0 } else { 1.0 };
+    let y0 = d.y0 + 0.006;
+    let y1 = d.y1 - 0.008;
+    let h = (y1 - y0).max(1.8);
+    let w_in0 = d.w0 - 0.024;
+    let w_in1 = d.w0 - 0.004;
+
+    let mut trim_buf = MeshBuf { verts: vec![], idx: vec![] };
+    // Full warm-white residential interior door slab (replaces dark exterior door face inside!)
+    push_box_buf(
+        &mut trim_buf,
+        &BasisBox { basis: bs, s0: d.s0 + 0.012, s1: d.s1 - 0.012, y0, y1, w0: w_in0, w1: w_in1 },
+        0xf4efe6,
+    );
+    // Two raised 2-panel shaker moldings on the interior face
+    let p_s0 = d.s0 + 0.13;
+    let p_s1 = d.s1 - 0.13;
+    if p_s1 > p_s0 + 0.12 {
+        push_box_buf(
+            &mut trim_buf,
+            &BasisBox { basis: bs, s0: p_s0, s1: p_s1, y0: y0 + 0.18, y1: y0 + h * 0.44, w0: w_in0 - 0.008, w1: w_in0 },
+            0xfaf7f2,
+        );
+        push_box_buf(
+            &mut trim_buf,
+            &BasisBox { basis: bs, s0: p_s0, s1: p_s1, y0: y0 + h * 0.50, y1: y1 - 0.18, w0: w_in0 - 0.008, w1: w_in0 },
+            0xfaf7f2,
+        );
+    }
+
+    let mut brass_buf = MeshBuf { verts: vec![], idx: vec![] };
+    let hy = y0 + 0.96;
+    let (ls0, ls1) = if lever_dir > 0.0 {
+        (handle_s - 0.018, handle_s + 0.115)
+    } else {
+        (handle_s - 0.115, handle_s + 0.018)
+    };
+    // Interior brushed-brass rosette, lever handle & deadbolt thumbturn
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: handle_s - 0.032, s1: handle_s + 0.032, y0: hy - 0.032, y1: hy + 0.032, w0: w_in0 - 0.014, w1: w_in0 },
+        0xcba358,
+    );
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: ls0, s1: ls1, y0: hy - 0.012, y1: hy + 0.012, w0: w_in0 - 0.056, w1: w_in0 - 0.034 },
+        0xd8b164,
+    );
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: handle_s - 0.012, s1: handle_s + 0.012, y0: hy - 0.012, y1: hy + 0.012, w0: w_in0 - 0.044, w1: w_in0 - 0.010 },
+        0xcba358,
+    );
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: handle_s - 0.026, s1: handle_s + 0.026, y0: hy + 0.10, y1: hy + 0.152, w0: w_in0 - 0.016, w1: w_in0 },
+        0xcba358,
+    );
+    // Exterior brushed-brass rosette & lever handle
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: handle_s - 0.032, s1: handle_s + 0.032, y0: hy - 0.032, y1: hy + 0.032, w0: d.w1, w1: d.w1 + 0.014 },
+        0xcba358,
+    );
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: ls0, s1: ls1, y0: hy - 0.012, y1: hy + 0.012, w0: d.w1 + 0.034, w1: d.w1 + 0.056 },
+        0xd8b164,
+    );
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: handle_s - 0.012, s1: handle_s + 0.012, y0: hy - 0.012, y1: hy + 0.012, w0: d.w1 + 0.010, w1: d.w1 + 0.044 },
+        0xcba358,
+    );
+
+    let pivot = Vec3::new(entry.hinge[0] as f32, entry.hinge[1] as f32, entry.hinge[2] as f32);
+    let swing = (std::f64::consts::FRAC_PI_2 * entry.swing) as f32;
+    let angles = [0.0, swing * 0.5, swing];
+    let (lo_t, hi_t) = rotated_bounds(&trim_buf.verts, pivot, &angles);
+    let (lo_b, hi_b) = rotated_bounds(&brass_buf.verts, pivot, &angles);
+    let mut spans = Vec::new();
+    let mut added = 0;
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.trim, false, trim_buf, lo_t, hi_t, None) {
+        spans.push(sp);
+        added += 1;
+    }
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.brass, false, brass_buf, lo_b, hi_b, None) {
+        spans.push(sp);
+        added += 1;
+    }
+    let (hx, hz) = bs.at(handle_s, (d.w0 + d.w1) * 0.5);
+    let c0 = bs.at(d.s0, d.w0 - 0.05);
+    let c1 = bs.at(d.s1, d.w1 + 0.05);
+    let c2 = bs.at(d.s0, d.w1 + 0.05);
+    let c3 = bs.at(d.s1, d.w0 - 0.05);
+    let (mut pmin_x, mut pmax_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut pmin_z, mut pmax_z) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (x, z) in [c0, c1, c2, c3] {
+        pmin_x = pmin_x.min(x);
+        pmax_x = pmax_x.max(x);
+        pmin_z = pmin_z.min(z);
+        pmax_z = pmax_z.max(z);
+    }
+    out.front_door = Some(DynamicFrontDoorLiner {
+        hinge: entry.hinge,
+        handle_world: [hx, hy, hz],
+        pick_min: [pmin_x - 0.08, y0, pmin_z - 0.08],
+        pick_max: [pmax_x + 0.08, y1, pmax_z + 0.08],
+        spans,
+    });
+    added
+}
+
+fn friendly_door_label(from: &str, to: &str, rooms: &[PlanRoom]) -> String {
+    let kind_of = |id: &str| -> &str {
+        rooms.iter().find(|r| r.id == id).map(|r| r.kind.as_str()).unwrap_or("")
+    };
+    let (a, b) = (kind_of(from), kind_of(to));
+    for pref in ["garage", "bedroom", "bath", "kitchen", "dining", "living", "utility", "hall"] {
+        if a == pref || b == pref {
+            let cap = match pref {
+                "garage" => "Garage Entry Door",
+                "bedroom" => "Bedroom Door",
+                "bath" => "Bathroom Door",
+                "kitchen" => "Kitchen Door",
+                "dining" => "Dining Door",
+                "living" => "Living Room Door",
+                "utility" => "Utility Door",
+                _ => "Hallway Door",
+            };
+            return cap.into();
+        }
+    }
+    "Interior Door".into()
+}
+
+/// Emit every interior room door CLOSED inside its jamb with 2-panel shaker moldings and
+/// brushed-brass lever handles on both sides.
+fn emit_dynamic_interior_doors(
+    scene: &mut Scene,
+    entry: &KitEntry,
+    sm: ShellMaterials,
+    out: &mut StuccoHouseDynamic,
+) -> usize {
+    let mut added = 0;
+    for idoor in &entry.interior.interactive_doors {
+        let bx = idoor.closed_box;
+        let bs = bx.basis;
+        let mut trim_buf = MeshBuf { verts: vec![], idx: vec![] };
+        push_box_buf(&mut trim_buf, &bx, 0xf2ece0);
+
+        let h = (bx.y1 - bx.y0).max(1.8);
+        let hs = (idoor.handle_world[0] - bs.origin[0]) * bs.u[0] + (idoor.handle_world[2] - bs.origin[1]) * bs.u[1];
+        let hw = (idoor.handle_world[0] - bs.origin[0]) * bs.n[0] + (idoor.handle_world[2] - bs.origin[1]) * bs.n[1];
+        let hy = idoor.handle_world[1];
+
+        let mut brass_buf = MeshBuf { verts: vec![], idx: vec![] };
+        if idoor.along_s {
+            // Leaf runs along `w`, thickness along `s`
+            let pw0 = bx.w0 + 0.12;
+            let pw1 = bx.w1 - 0.12;
+            if pw1 > pw0 + 0.12 {
+                for (sa, sb) in [(bx.s0 - 0.006, bx.s0), (bx.s1, bx.s1 + 0.006)] {
+                    push_box_buf(&mut trim_buf, &BasisBox { basis: bs, s0: sa, s1: sb, y0: bx.y0 + 0.18, y1: bx.y0 + h * 0.44, w0: pw0, w1: pw1 }, 0xfaf7f2);
+                    push_box_buf(&mut trim_buf, &BasisBox { basis: bs, s0: sa, s1: sb, y0: bx.y0 + h * 0.50, y1: bx.y1 - 0.18, w0: pw0, w1: pw1 }, 0xfaf7f2);
+                }
+            }
+            let hinge_w = (idoor.hinge[0] - bs.origin[0]) * bs.n[0] + (idoor.hinge[2] - bs.origin[1]) * bs.n[1];
+            let dir = (hinge_w - hw).signum();
+            let (lw0, lw1) = if dir > 0.0 { (hw - 0.015, hw + 0.105) } else { (hw - 0.105, hw + 0.015) };
+            for (s_rose0, s_rose1, s_lev0, s_lev1) in [
+                (bx.s0 - 0.014, bx.s0, bx.s0 - 0.054, bx.s0 - 0.032),
+                (bx.s1, bx.s1 + 0.014, bx.s1 + 0.032, bx.s1 + 0.054),
+            ] {
+                push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: s_rose0, s1: s_rose1, y0: hy - 0.030, y1: hy + 0.030, w0: hw - 0.030, w1: hw + 0.030 }, 0xcba358);
+                push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: s_lev0, s1: s_lev1, y0: hy - 0.011, y1: hy + 0.011, w0: lw0, w1: lw1 }, 0xd8b164);
+                push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: s_rose0.min(s_lev0), s1: s_rose1.max(s_lev1), y0: hy - 0.010, y1: hy + 0.010, w0: hw - 0.010, w1: hw + 0.010 }, 0xcba358);
+            }
+        } else {
+            // Leaf runs along `s`, thickness along `w`
+            let ps0 = bx.s0 + 0.12;
+            let ps1 = bx.s1 - 0.12;
+            if ps1 > ps0 + 0.12 {
+                for (wa, wb) in [(bx.w0 - 0.006, bx.w0), (bx.w1, bx.w1 + 0.006)] {
+                    push_box_buf(&mut trim_buf, &BasisBox { basis: bs, s0: ps0, s1: ps1, y0: bx.y0 + 0.18, y1: bx.y0 + h * 0.44, w0: wa, w1: wb }, 0xfaf7f2);
+                    push_box_buf(&mut trim_buf, &BasisBox { basis: bs, s0: ps0, s1: ps1, y0: bx.y0 + h * 0.50, y1: bx.y1 - 0.18, w0: wa, w1: wb }, 0xfaf7f2);
+                }
+            }
+            let hinge_s = (idoor.hinge[0] - bs.origin[0]) * bs.u[0] + (idoor.hinge[2] - bs.origin[1]) * bs.u[1];
+            let dir = (hinge_s - hs).signum();
+            let (ls0, ls1) = if dir > 0.0 { (hs - 0.015, hs + 0.105) } else { (hs - 0.105, hs + 0.015) };
+            for (w_rose0, w_rose1, w_lev0, w_lev1) in [
+                (bx.w0 - 0.014, bx.w0, bx.w0 - 0.054, bx.w0 - 0.032),
+                (bx.w1, bx.w1 + 0.014, bx.w1 + 0.032, bx.w1 + 0.054),
+            ] {
+                push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: hs - 0.030, s1: hs + 0.030, y0: hy - 0.030, y1: hy + 0.030, w0: w_rose0, w1: w_rose1 }, 0xcba358);
+                push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: ls0, s1: ls1, y0: hy - 0.011, y1: hy + 0.011, w0: w_lev0, w1: w_lev1 }, 0xd8b164);
+                push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: hs - 0.010, s1: hs + 0.010, y0: hy - 0.010, y1: hy + 0.010, w0: w_rose0.min(w_lev0), w1: w_rose1.max(w_lev1) }, 0xcba358);
+            }
+        }
+
+        let pivot = Vec3::new(idoor.hinge[0] as f32, idoor.hinge[1] as f32, idoor.hinge[2] as f32);
+        let sw = idoor.swing_rad as f32;
+        let angles = [0.0, sw * 0.5, sw];
+        let (lo_t, hi_t) = rotated_bounds(&trim_buf.verts, pivot, &angles);
+        let (lo_b, hi_b) = rotated_bounds(&brass_buf.verts, pivot, &angles);
+        let mut spans = Vec::new();
+        if let Some(sp) = commit_dynamic_mesh(scene, sm.trim, false, trim_buf, lo_t, hi_t, None) {
+            spans.push(sp);
+            added += 1;
+        }
+        if let Some(sp) = commit_dynamic_mesh(scene, sm.brass, false, brass_buf, lo_b, hi_b, None) {
+            spans.push(sp);
+            added += 1;
+        }
+        out.interior_doors.push(DynamicInteriorDoor {
+            id: idoor.id.clone(),
+            label: friendly_door_label(&idoor.from, &idoor.to, &entry.interior.rooms),
+            storey: idoor.storey,
+            from: idoor.from.clone(),
+            to: idoor.to.clone(),
+            hinge: idoor.hinge,
+            closed_centre: idoor.closed_centre,
+            half: idoor.half,
+            closed_yaw: idoor.closed_yaw,
+            swing_rad: idoor.swing_rad,
+            handle_world: idoor.handle_world,
+            along_s: idoor.along_s,
+            width: idoor.width,
+            spans,
+        });
+    }
+    added
+}
+
+/// Emit the 4-panel articulated sectional steel garage door (CLOSED vertically at rest with
+/// top-row frosted glass lites), overhead LiftMaster trolley, and the physical clickable
+/// garage wall button console (with EMT conduit, tactile push pad & dual amber/green LEDs).
+fn emit_dynamic_garage_door_and_button(
+    scene: &mut Scene,
+    entry: &KitEntry,
+    sm: ShellMaterials,
+    garage_occupied: &[[f64; 4]],
+    out: &mut StuccoHouseDynamic,
+) -> usize {
+    let Some(go) = &entry.interior.garage_opening else {
+        return 0;
+    };
+    let bs = entry.door.basis;
+    let g_room = entry.interior.rooms.iter().find(|r| r.kind == "garage");
+    let floor_y = g_room.map_or(go.y0, |r| r.floor_y + 0.032);
+    let ceil_y = g_room.map_or(go.y1 + 0.30, |r| r.ceiling_y);
+    let track_y = (ceil_y - 0.14).max(go.y1 + 0.08);
+    let door_h = (go.y1 - floor_y).max(1.80);
+    let panel_h = door_h / 4.0;
+    let curve_r = (track_y - (go.y1 - 0.18)).clamp(0.18, 0.34);
+    let travel = (track_y - curve_r - floor_y).max(0.2) + std::f64::consts::FRAC_PI_2 * curve_r + 0.14;
+    let w_closed = ((go.w0 + go.w1) * 0.5 - 0.04).min(go.w0 - 0.02);
+    let s0 = go.s0 + 0.012;
+    let s1 = go.s1 - 0.012;
+    let width = (s1 - s0).max(1.2);
+    let half_t = 0.024;
+
+    // Expanded AABB covering the ENTIRE vertical-to-horizontal L-track travel envelope.
+    let w_env_lo = w_closed - curve_r - travel - 0.25;
+    let w_env_hi = w_closed + 0.18;
+    let mut env_lo = Vec3::splat(f32::INFINITY);
+    let mut env_hi = Vec3::splat(f32::NEG_INFINITY);
+    for &s in &[s0 - 0.08, s1 + 0.08] {
+        for &w in &[w_env_lo, w_env_hi] {
+            let (x, z) = bs.at(s, w);
+            for &y in &[floor_y - 0.05, track_y + 0.16] {
+                let p = Vec3::new(x as f32, y as f32, z as f32);
+                env_lo = env_lo.min(p);
+                env_hi = env_hi.max(p);
+            }
+        }
+    }
+
+    let mut added = 0usize;
+    let mut panels: [Vec<DynamicVertSpan>; 4] = Default::default();
+    let bay_n = 4usize;
+    let bay_w = (width - 0.18) / bay_n as f64;
+    for p in 0..4usize {
+        let py0 = floor_y + p as f64 * panel_h + 0.003;
+        let py1 = floor_y + (p + 1) as f64 * panel_h - 0.003;
+        let mut paint_buf = MeshBuf { verts: vec![], idx: vec![] };
+        let mut metal_buf = MeshBuf { verts: vec![], idx: vec![] };
+        let mut lite_buf = MeshBuf { verts: vec![], idx: vec![] };
+
+        if p < 3 {
+            // Solid insulated carriage steel section
+            push_box_buf(
+                &mut paint_buf,
+                &BasisBox { basis: bs, s0, s1, y0: py0, y1: py1, w0: w_closed - half_t, w1: w_closed + half_t },
+                0xede8df,
+            );
+            // 4 raised carriage-panel molding frames on exterior (+w) & interior (-w) faces
+            let my0 = py0 + 0.085;
+            let my1 = py1 - 0.085;
+            if my1 > my0 + 0.08 {
+                for b in 0..bay_n {
+                    let ms0 = s0 + 0.09 + b as f64 * bay_w + 0.05;
+                    let ms1 = s0 + 0.09 + (b + 1) as f64 * bay_w - 0.05;
+                    if ms1 > ms0 + 0.10 {
+                        push_box_buf(
+                            &mut paint_buf,
+                            &BasisBox { basis: bs, s0: ms0, s1: ms1, y0: my0, y1: my1, w0: w_closed + half_t, w1: w_closed + half_t + 0.009 },
+                            0xf6f2ea,
+                        );
+                        push_box_buf(
+                            &mut paint_buf,
+                            &BasisBox { basis: bs, s0: ms0, s1: ms1, y0: my0, y1: my1, w0: w_closed - half_t - 0.006, w1: w_closed - half_t },
+                            0xe3ddd3,
+                        );
+                    }
+                }
+            }
+            // Bottom EPDM rubber weatherseal on panel 0
+            if p == 0 {
+                push_box_buf(
+                    &mut metal_buf,
+                    &BasisBox { basis: bs, s0, s1, y0: floor_y, y1: floor_y + 0.028, w0: w_closed - half_t - 0.002, w1: w_closed + half_t + 0.002 },
+                    0x26282b,
+                );
+            }
+        } else {
+            // Top section (panel 3): steel frame stiles/rails around 4 frosted glass window lites!
+            let wy0 = py0 + 0.105;
+            let wy1 = py1 - 0.105;
+            push_box_buf(&mut paint_buf, &BasisBox { basis: bs, s0, s1, y0: py0, y1: wy0, w0: w_closed - half_t, w1: w_closed + half_t }, 0xede8df);
+            push_box_buf(&mut paint_buf, &BasisBox { basis: bs, s0, s1, y0: wy1, y1: py1, w0: w_closed - half_t, w1: w_closed + half_t }, 0xede8df);
+            // Outer stiles + 3 mullions separating the 4 top lites
+            let stile_w = 0.11;
+            push_box_buf(&mut paint_buf, &BasisBox { basis: bs, s0, s1: s0 + stile_w, y0: wy0, y1: wy1, w0: w_closed - half_t, w1: w_closed + half_t }, 0xede8df);
+            push_box_buf(&mut paint_buf, &BasisBox { basis: bs, s0: s1 - stile_w, s1, y0: wy0, y1: wy1, w0: w_closed - half_t, w1: w_closed + half_t }, 0xede8df);
+            let inner_span = (s1 - stile_w) - (s0 + stile_w);
+            let mullion_w = 0.075;
+            let lite_w = (inner_span - 3.0 * mullion_w) / 4.0;
+            for b in 0..4usize {
+                let ls0 = s0 + stile_w + b as f64 * (lite_w + mullion_w);
+                let ls1 = ls0 + lite_w;
+                if b < 3 {
+                    push_box_buf(&mut paint_buf, &BasisBox { basis: bs, s0: ls1, s1: ls1 + mullion_w, y0: wy0, y1: wy1, w0: w_closed - half_t, w1: w_closed + half_t }, 0xede8df);
+                }
+                // Frosted window lite pane (translucent architectural glass, zero shadow cast!)
+                let (x0, z0) = bs.at(ls0, w_closed);
+                let (x1, z1) = bs.at(ls1, w_closed);
+                let n = eo_assets::glb::pack_normal(Vec3::new(bs.n[0] as f32, 0.0, bs.n[1] as f32));
+                let col = pack_srgb(0xf4f7fa);
+                let o = lite_buf.verts.len() as u32;
+                lite_buf.verts.push(Vertex { pos: [x0 as f32, wy0 as f32, z0 as f32], normal: n, color: col });
+                lite_buf.verts.push(Vertex { pos: [x1 as f32, wy0 as f32, z1 as f32], normal: n, color: col });
+                lite_buf.verts.push(Vertex { pos: [x1 as f32, wy1 as f32, z1 as f32], normal: n, color: col });
+                lite_buf.verts.push(Vertex { pos: [x0 as f32, wy1 as f32, z0 as f32], normal: n, color: col });
+                lite_buf.idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+            }
+        }
+        // Galvanized interior reinforcement hinge brackets at panel ends & center
+        for &hs in &[s0 + 0.04, (s0 + s1) * 0.5, s1 - 0.08] {
+            push_box_buf(
+                &mut metal_buf,
+                &BasisBox { basis: bs, s0: hs, s1: hs + 0.045, y0: py1 - 0.06, y1: py1 - 0.005, w0: w_closed - half_t - 0.014, w1: w_closed - half_t },
+                0x6e7378,
+            );
+        }
+        if let Some(sp) = commit_dynamic_mesh(scene, sm.trim, false, paint_buf, env_lo, env_hi, None) {
+            panels[p].push(sp);
+            added += 1;
+        }
+        if let Some(sp) = commit_dynamic_mesh(scene, sm.dark_metal, false, metal_buf, env_lo, env_hi, None) {
+            panels[p].push(sp);
+            added += 1;
+        }
+        if let Some(sp) = commit_dynamic_mesh(scene, sm.glass, true, lite_buf, env_lo, env_hi, None) {
+            panels[p].push(sp);
+            added += 1;
+        }
+    }
+
+    // Overhead LiftMaster trolley carriage sliding backward along the central T-rail
+    let mid_s = (s0 + s1) * 0.5;
+    let trolley_w0 = w_closed - 0.14;
+    let mut trolley_buf = MeshBuf { verts: vec![], idx: vec![] };
+    push_box_buf(
+        &mut trolley_buf,
+        &BasisBox { basis: bs, s0: mid_s - 0.055, s1: mid_s + 0.055, y0: track_y + 0.02, y1: track_y + 0.095, w0: trolley_w0 - 0.10, w1: trolley_w0 + 0.10 },
+        0x363a40,
+    );
+    let mut trolley_spans = Vec::new();
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.dark_metal, false, trolley_buf, env_lo, env_hi, None) {
+        trolley_spans.push(sp);
+        added += 1;
+    }
+
+    // Closed barrier collider & pick AABB
+    let (bcx, bcz) = bs.at(mid_s, w_closed);
+    let barrier_yaw = (-bs.u[1]).atan2(bs.u[0]);
+    let mut pmin = [f64::INFINITY; 3];
+    let mut pmax = [f64::NEG_INFINITY; 3];
+    for &s in &[s0, s1] {
+        for &w in &[w_closed - 0.08, w_closed + 0.08] {
+            let (x, z) = bs.at(s, w);
+            pmin[0] = pmin[0].min(x);
+            pmax[0] = pmax[0].max(x);
+            pmin[2] = pmin[2].min(z);
+            pmax[2] = pmax[2].max(z);
+        }
+    }
+    pmin[1] = floor_y;
+    pmax[1] = go.y1;
+
+    out.garage_door = Some(DynamicGarageDoor {
+        basis: bs,
+        s0,
+        s1,
+        floor_y,
+        header_y: go.y1,
+        track_y,
+        curve_r,
+        w_closed,
+        panel_h,
+        travel,
+        panels,
+        trolley_spans,
+        trolley_w0,
+        barrier_centre: [bcx, (floor_y + go.y1) * 0.5, bcz],
+        barrier_half: [width * 0.5, door_h * 0.5, 0.06],
+        barrier_yaw,
+        pick_min: pmin,
+        pick_max: pmax,
+    });
+
+    // Physical LiftMaster-style wall button console on the wide interior garage aisle wall!
+    if let Some(gr) = g_room {
+        let aisle_side = if gr.rect[1] - mid_s >= mid_s - gr.rect[0] { 1.0 } else { -1.0 };
+        let (s_face, in_s) = if aisle_side > 0.0 {
+            (gr.rect[1] - 0.072, -1.0)
+        } else {
+            (gr.rect[0] + 0.072, 1.0)
+        };
+        let is_clear_w = |w: f64| -> bool {
+            if w < gr.rect[2] + 0.45 || w > gr.rect[3] - 0.85 {
+                return false;
+            }
+            let b_s0 = s_face.min(s_face + in_s * 0.30);
+            let b_s1 = s_face.max(s_face + in_s * 0.30);
+            !garage_occupied.iter().any(|o| b_s1 > o[0] - 0.08 && b_s0 < o[1] + 0.08 && (w + 0.24) > o[2] && (w - 0.24) < o[3])
+        };
+        let w_btn = [
+            gr.rect[2] + 3.05,
+            gr.rect[2] + 2.85,
+            gr.rect[2] + 2.48,
+            gr.rect[2] + 2.18,
+            (gr.rect[2] + gr.rect[3]) * 0.5,
+        ]
+        .into_iter()
+        .find(|&w| is_clear_w(w))
+        .unwrap_or((gr.rect[2] + gr.rect[3]) * 0.5);
+        let y_btn = gr.floor_y + 1.32;
+        let s_box = |d0: f64, d1: f64| {
+            let a = s_face + in_s * d0;
+            let b = s_face + in_s * d1;
+            (a.min(b), a.max(b))
+        };
+
+        // Static wall console plate, dark bezel, & vertical galvanized EMT conduit up to ceiling
+        let mut housing_buf = MeshBuf { verts: vec![], idx: vec![] };
+        let (hs0, hs1) = s_box(0.0, 0.028);
+        push_box_buf(&mut housing_buf, &BasisBox { basis: bs, s0: hs0, s1: hs1, y0: y_btn - 0.092, y1: y_btn + 0.092, w0: w_btn - 0.062, w1: w_btn + 0.062 }, 0xf4f2ec);
+        let mut bezel_buf = MeshBuf { verts: vec![], idx: vec![] };
+        let (bs0, bs1) = s_box(0.026, 0.036);
+        push_box_buf(&mut bezel_buf, &BasisBox { basis: bs, s0: bs0, s1: bs1, y0: y_btn - 0.076, y1: y_btn + 0.076, w0: w_btn - 0.048, w1: w_btn + 0.048 }, 0x262a30);
+        // Vertical steel EMT conduit pipe running from top of button console up to the ceiling
+        let (cs0, cs1) = s_box(0.0, 0.022);
+        push_box_buf(&mut bezel_buf, &BasisBox { basis: bs, s0: cs0, s1: cs1, y0: y_btn + 0.090, y1: ceil_y - 0.02, w0: w_btn - 0.011, w1: w_btn + 0.011 }, 0x8d9399);
+
+        let pad_ext = Vec3::splat(0.06);
+        let (wx, wz) = bs.at(s_face + in_s * 0.035, w_btn);
+        let btn_v = Vec3::new(wx as f32, y_btn as f32, wz as f32);
+        if commit_dynamic_mesh(scene, sm.trim, false, housing_buf, btn_v - pad_ext, btn_v + pad_ext, None).is_some() {
+            added += 1;
+        }
+        if commit_dynamic_mesh(scene, sm.dark_metal, false, bezel_buf, btn_v - pad_ext, btn_v + pad_ext, None).is_some() {
+            added += 1;
+        }
+
+        // Dynamic tactile push-button bar (depresses 9 mm inward when clicked!)
+        let mut pad_buf = MeshBuf { verts: vec![], idx: vec![] };
+        let (ps0, ps1) = s_box(0.034, 0.052);
+        push_box_buf(&mut pad_buf, &BasisBox { basis: bs, s0: ps0, s1: ps1, y0: y_btn - 0.056, y1: y_btn + 0.012, w0: w_btn - 0.038, w1: w_btn + 0.038 }, 0xe4e8ee);
+        let mut pad_spans = Vec::new();
+        if let Some(sp) = commit_dynamic_mesh(scene, sm.ceramic, false, pad_buf, btn_v - pad_ext, btn_v + pad_ext, None) {
+            pad_spans.push(sp);
+            added += 1;
+        }
+
+        // Dynamic amber (closed) & green (moving/open) glowing status LEDs right above push bar
+        let (ls0, ls1) = s_box(0.035, 0.046);
+        let (lx, lz) = bs.at(s_face + in_s * 0.038, w_btn);
+        let led_pivot = [lx as f32, (y_btn + 0.044) as f32, lz as f32];
+        let mut amber_buf = MeshBuf { verts: vec![], idx: vec![] };
+        push_box_buf(&mut amber_buf, &BasisBox { basis: bs, s0: ls0, s1: ls1, y0: y_btn + 0.034, y1: y_btn + 0.054, w0: w_btn - 0.030, w1: w_btn + 0.030 }, 0xffb84d);
+        let mut green_buf = MeshBuf { verts: vec![], idx: vec![] };
+        push_box_buf(&mut green_buf, &BasisBox { basis: bs, s0: ls0, s1: ls1, y0: y_btn + 0.034, y1: y_btn + 0.054, w0: w_btn - 0.030, w1: w_btn + 0.030 }, 0x4dff88);
+
+        let led_amber_span = commit_dynamic_mesh(scene, sm.led_amber, false, amber_buf, btn_v - pad_ext, btn_v + pad_ext, None);
+        if led_amber_span.is_some() {
+            added += 1;
+        }
+        // Green LED starts collapsed until garage button is clicked!
+        let led_green_span = commit_dynamic_mesh(scene, sm.led_green, false, green_buf, btn_v - pad_ext, btn_v + pad_ext, Some(led_pivot));
+        if led_green_span.is_some() {
+            added += 1;
+        }
+
+        let (sx, sz) = bs.at(s_face + in_s * 0.46, w_btn);
+        let out_n = [in_s * bs.u[0], 0.0, in_s * bs.u[1]];
+        let face_yaw = (-out_n[0]).atan2(-out_n[2]);
+        out.wall_button = Some(DynamicWallButton {
+            world_pos: [wx, y_btn, wz],
+            out_normal: out_n,
+            stand_pos: [sx, gr.floor_y + 0.032, sz],
+            face_yaw,
+            pick_min: [wx - 0.16, y_btn - 0.18, wz - 0.16],
+            pick_max: [wx + 0.16, y_btn + 0.18, wz + 0.16],
+            pad_spans,
+            led_amber_span,
+            led_green_span,
+            led_pivot,
+        });
+    }
+
+    added
+}
+
+/// Emit wall-mounted rocker light switches beside room doorways + dynamic ceiling bulb domes
+/// so every room's lights can be clicked / pressed with `E` to turn ON/OFF!
+fn emit_dynamic_light_switches(
+    scene: &mut Scene,
+    entry: &KitEntry,
+    sm: ShellMaterials,
+    room_fixtures: &HashMap<String, Vec<(usize, CeilingFixture)>>,
+    fixture_light_indices: &[usize],
+    out: &mut StuccoHouseDynamic,
+) -> usize {
+    let bs = entry.door.basis;
+    let mut added = 0usize;
+    for r in &entry.interior.rooms {
+        if matches!(r.kind.as_str(), "stair" | "landing" | "closet") {
+            continue;
+        }
+        let Some(fxs) = room_fixtures.get(&r.id) else {
+            continue;
+        };
+        if fxs.is_empty() {
+            continue;
+        }
+        // Commit each room's glowing ceiling fixture domes as dynamic spans
+        let mut bulb_spans = Vec::new();
+        let mut bulb_pivots = Vec::new();
+        let mut light_indices = Vec::new();
+        for &(fx_idx, fx) in fxs {
+            let b_buf = build_fixture_bulb_buf(fx);
+            let piv = [fx.pos[0] as f32, (fx.pos[1] - 0.012) as f32, fx.pos[2] as f32];
+            let p = Vec3::from_array(piv);
+            if let Some(sp) = commit_dynamic_mesh(scene, sm.lamp, false, b_buf, p - Vec3::splat(0.32), p + Vec3::splat(0.32), None) {
+                bulb_spans.push(sp);
+                bulb_pivots.push(piv);
+                added += 1;
+            }
+            if let Some(&li) = fixture_light_indices.get(fx_idx) {
+                light_indices.push(li);
+            }
+        }
+        if light_indices.is_empty() {
+            continue;
+        }
+
+        // Mount a satin-white wall rocker switch at y = floor + 1.22 m strictly on a SOLID wall
+        // span (clear of every doorway, front door, and window opening!).
+        let y_sw = r.floor_y + 1.22;
+        let wall_spot_clear = |s_w: f64, w_w: f64| -> bool {
+            let near_door = entry.interior.doors.iter().any(|d| {
+                d.storey == r.storey
+                    && (d.at[0] - s_w).abs() < (if d.along_s { 0.45 } else { d.width * 0.5 + 0.25 })
+                    && (d.at[1] - w_w).abs() < (if d.along_s { d.width * 0.5 + 0.25 } else { 0.45 })
+            });
+            let near_front = (entry.sill - r.floor_y).abs() < 0.6
+                && s_w >= entry.door.s0 - 0.35
+                && s_w <= entry.door.s1 + 0.35
+                && w_w >= entry.door.w0 - 0.45
+                && w_w <= entry.door.w1 + 0.45;
+            let near_win = entry.interior.windows.iter().any(|win| {
+                win.y0 <= y_sw + 0.25
+                    && win.y1 >= y_sw - 0.25
+                    && s_w >= win.s0 - 0.25
+                    && s_w <= win.s1 + 0.25
+                    && w_w >= win.w0 - 0.25
+                    && w_w <= win.w1 + 0.25
+            });
+            !near_door && !near_front && !near_win
+        };
+        let mut chosen: Option<(f64, f64, f64)> = None;
+        let s_left = r.rect[0] + 0.072;
+        let s_right = r.rect[1] - 0.072;
+        let w_lo = r.rect[2] + 0.36;
+        let w_hi = r.rect[3] - 0.36;
+        let w_mid = (r.rect[2] + r.rect[3]) * 0.5;
+        let candidates: Vec<(f64, f64, f64)> = if r.kind == "living" {
+            vec![
+                (s_right, -1.0, (r.rect[2] + 1.48).clamp(w_lo, w_hi)),
+                (s_left, 1.0, (r.rect[2] + 0.55).clamp(w_lo, w_hi)),
+                (s_left, 1.0, w_mid),
+                (s_right, -1.0, w_mid),
+            ]
+        } else if r.kind == "garage" {
+            let mid_s = entry.interior.garage_opening.as_ref().map_or((r.rect[0] + r.rect[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
+            if r.rect[1] - mid_s >= mid_s - r.rect[0] {
+                vec![(s_right, -1.0, w_lo), (s_right, -1.0, (r.rect[2] + 0.72).clamp(w_lo, w_hi)), (s_left, 1.0, w_lo)]
+            } else {
+                vec![(s_left, 1.0, w_lo), (s_left, 1.0, (r.rect[2] + 0.72).clamp(w_lo, w_hi)), (s_right, -1.0, w_lo)]
+            }
+        } else {
+            vec![
+                (s_left, 1.0, w_mid),
+                (s_right, -1.0, w_mid),
+                (s_left, 1.0, w_lo),
+                (s_right, -1.0, w_lo),
+                (s_left, 1.0, w_hi),
+                (s_right, -1.0, w_hi),
+            ]
+        };
+        for (sf, ins, ww) in candidates {
+            if wall_spot_clear(sf, ww) {
+                chosen = Some((sf, ins, ww));
+                break;
+            }
+        }
+        let Some((s_face, in_s, w_sw)) = chosen else {
+            continue;
+        };
+        let s_box = |d0: f64, d1: f64| {
+            let a = s_face + in_s * d0;
+            let b = s_face + in_s * d1;
+            (a.min(b), a.max(b))
+        };
+        let (wx, wz) = bs.at(s_face + in_s * 0.016, w_sw);
+        let sw_v = Vec3::new(wx as f32, y_sw as f32, wz as f32);
+        let mut plate_buf = MeshBuf { verts: vec![], idx: vec![] };
+        let (ps0, ps1) = s_box(0.0, 0.012);
+        push_box_buf(&mut plate_buf, &BasisBox { basis: bs, s0: ps0, s1: ps1, y0: y_sw - 0.062, y1: y_sw + 0.062, w0: w_sw - 0.042, w1: w_sw + 0.042 }, 0xf8f6f0);
+        if commit_dynamic_mesh(scene, sm.trim, false, plate_buf, sw_v - Vec3::splat(0.08), sw_v + Vec3::splat(0.08), None).is_some() {
+            added += 1;
+        }
+        let mut paddle_buf = MeshBuf { verts: vec![], idx: vec![] };
+        let (rs0, rs1) = s_box(0.010, 0.024);
+        push_box_buf(&mut paddle_buf, &BasisBox { basis: bs, s0: rs0, s1: rs1, y0: y_sw - 0.032, y1: y_sw + 0.032, w0: w_sw - 0.018, w1: w_sw + 0.018 }, 0xedeae2);
+        let mut paddle_spans = Vec::new();
+        if let Some(sp) = commit_dynamic_mesh(scene, sm.ceramic, false, paddle_buf, sw_v - Vec3::splat(0.08), sw_v + Vec3::splat(0.08), None) {
+            paddle_spans.push(sp);
+            added += 1;
+        }
+        let room_label = match r.kind.as_str() {
+            "living" => "Living Room Lights",
+            "dining" => "Dining Room Lights",
+            "kitchen" => "Kitchen Lights",
+            "bedroom" => "Bedroom Lights",
+            "bath" => "Bathroom Lights",
+            "garage" => "Garage Lights",
+            "utility" => "Utility Lights",
+            _ => "Room Lights",
+        };
+        out.light_switches.push(DynamicLightSwitch {
+            room_id: r.id.clone(),
+            label: room_label.into(),
+            world_pos: [wx, y_sw, wz],
+            pivot: [wx, y_sw, wz],
+            tilt_axis: [bs.n[0], 0.0, bs.n[1]],
+            pick_min: [wx - 0.14, y_sw - 0.16, wz - 0.14],
+            pick_max: [wx + 0.14, y_sw + 0.16, wz + 0.14],
+            paddle_spans,
+            bulb_spans,
+            bulb_pivots,
+            light_indices,
+        });
+    }
+    added
+}
+
+/// Emit sculpted multi-layered fireplace flames & glowing hearth ember coals (starts collapsed
+/// / unlit at rest; expands and flickers smoothly when lit!).
+fn emit_dynamic_fireplace(
+    scene: &mut Scene,
+    bs: eo_kit::frame::Basis,
+    fp: &FireplaceMeta,
+    sm: ShellMaterials,
+    out: &mut StuccoHouseDynamic,
+) -> usize {
+    let (fx, fz) = bs.at(fp.s, fp.w);
+    let fire_origin = [fx as f32, (fp.y + 0.22) as f32, fz as f32];
+    let origin_v = Vec3::from_array(fire_origin);
+    let ext = Vec3::new(0.45, 0.55, 0.45);
+    let mut added = 0usize;
+
+    // Glowing ember coal bed beneath the oak logs
+    let mut ember_buf = MeshBuf { verts: vec![], idx: vec![] };
+    push_box_buf(
+        &mut ember_buf,
+        &BasisBox { basis: bs, s0: fp.s - 0.075, s1: fp.s + 0.075, y0: fp.y + 0.14, y1: fp.y + 0.21, w0: fp.w - 0.22, w1: fp.w + 0.22 },
+        0xff5518,
+    );
+    let mut ember_spans = Vec::new();
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.flame_outer, false, ember_buf, origin_v - ext, origin_v + ext, Some(fire_origin)) {
+        ember_spans.push(sp);
+        added += 1;
+    }
+
+    // Sculpted diamond-tapered outer orange & inner gold flame tongues
+    let push_flame_tongue = |buf: &mut MeshBuf, s_off: f64, w_off: f64, y_base: f64, h: f64, r_s: f64, r_w: f64, rgb: u32| {
+        let (cx, cz) = bs.at(fp.s + s_off, fp.w + w_off);
+        let mid_y = (y_base + h * 0.34) as f32;
+        let top_y = (y_base + h) as f32;
+        let bot_y = y_base as f32;
+        let u = Vec3::new(bs.u[0] as f32, 0.0, bs.u[1] as f32);
+        let n = Vec3::new(bs.n[0] as f32, 0.0, bs.n[1] as f32);
+        let c = Vec3::new(cx as f32, mid_y, cz as f32);
+        let ring = [
+            c - u * r_s as f32,
+            c + n * r_w as f32,
+            c + u * r_s as f32,
+            c - n * r_w as f32,
+        ];
+        let bot = Vec3::new(cx as f32, bot_y, cz as f32);
+        let top = Vec3::new(cx as f32, top_y, cz as f32);
+        let col = pack_srgb(rgb);
+        let mut tri = |a: Vec3, b: Vec3, d: Vec3| {
+            let norm = eo_assets::glb::pack_normal((b - a).cross(d - a).normalize_or(Vec3::Y));
+            let o = buf.verts.len() as u32;
+            buf.verts.push(Vertex { pos: a.to_array(), normal: norm, color: col });
+            buf.verts.push(Vertex { pos: b.to_array(), normal: norm, color: col });
+            buf.verts.push(Vertex { pos: d.to_array(), normal: norm, color: col });
+            buf.idx.extend_from_slice(&[o, o + 1, o + 2]);
+        };
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            tri(bot, ring[j], ring[i]);
+            tri(ring[i], ring[j], top);
+        }
+    };
+
+    let mut outer_buf = MeshBuf { verts: vec![], idx: vec![] };
+    for &(so, wo, h, rs, rw) in &[
+        (0.00, 0.00, 0.34, 0.055, 0.095),
+        (-0.02, -0.11, 0.27, 0.045, 0.075),
+        (0.01, 0.12, 0.29, 0.045, 0.080),
+        (0.02, -0.05, 0.24, 0.040, 0.065),
+        (-0.01, 0.06, 0.25, 0.040, 0.065),
+    ] {
+        push_flame_tongue(&mut outer_buf, so, wo, fp.y + 0.20, h, rs, rw, 0xff6e1a);
+    }
+    let mut core_buf = MeshBuf { verts: vec![], idx: vec![] };
+    for &(so, wo, h, rs, rw) in &[
+        (0.00, 0.00, 0.22, 0.032, 0.052),
+        (-0.01, -0.09, 0.17, 0.026, 0.042),
+        (0.01, 0.09, 0.18, 0.026, 0.044),
+    ] {
+        push_flame_tongue(&mut core_buf, so, wo, fp.y + 0.21, h, rs, rw, 0xffe484);
+    }
+
+    let mut flame_spans = Vec::new();
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.flame_outer, false, outer_buf, origin_v - ext, origin_v + ext, Some(fire_origin)) {
+        flame_spans.push(sp);
+        added += 1;
+    }
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.flame_core, false, core_buf, origin_v - ext, origin_v + ext, Some(fire_origin)) {
+        flame_spans.push(sp);
+        added += 1;
+    }
+
+    let (px, pz) = bs.at(fp.s + fp.ds * 0.22, fp.w + fp.dw * 0.22);
+    out.fireplace = Some(DynamicFireplace {
+        world_pos: [px, fp.y + 0.45, pz],
+        fire_origin,
+        pick_min: [px - 0.55, fp.y + 0.05, pz - 0.55],
+        pick_max: [px + 0.55, fp.y + 0.92, pz + 0.55],
+        flame_spans,
+        ember_spans,
+        light_index: fp.light_index,
+    });
+    added
 }
