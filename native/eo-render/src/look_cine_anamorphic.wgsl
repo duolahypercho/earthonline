@@ -31,7 +31,10 @@ fn cam_anamorphic_stars(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         }
         let across = across_px / max(px, 1e-4);
         let w = ANAM_STAR_WIDTH.x + ANAM_STAR_WIDTH.y * along;
-        let v_prof = exp(-(across * across) / (w * w)) / w;
+        let w_veil = w * ANAM_STAR_VEIL.x;
+        let vw = ANAM_STAR_VEIL.y;
+        let v_prof = (1.0 - vw) * exp(-(across * across) / (w * w)) / w
+            + vw * exp(-(across * across) / (w_veil * w_veil)) / w_veil;
         let taper = 1.0 - smoothstep(0.32, 1.0, along / len_1080);
         let r = vec3<f32>(along) / ANAM_DISPERSION;
         let fall = pow(vec3<f32>(r0) / (vec3<f32>(r0) + r), vec3<f32>(p)) / ANAM_DISPERSION;
