@@ -312,6 +312,9 @@ fn yd_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec
     if (!YD_CANOPY) {
         (*s).albedo = tones[c - 1u];
         cc0_ground_apply(s, n, mix(ta.alb.rgb, tb.alb.rgb, w), mix(ta.rough, tb.rough, w), mix(ta.ao, tb.ao, w), mix(ta.n, tb.n, w) * near, 0.9);
+        if (c == 1u) {
+            cc0_yard_lawn_override(s, world, n, dpx, dpy, 1.0, near, 1.0);
+        }
         return true;
     }
     // the ratio's brightness, and a third of its hue (the aerial's colour is
@@ -344,5 +347,9 @@ fn yd_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec
         rel = mix(vec3<f32>(dot(rel, CC0_LUMA)), rel, mix(1.0, 0.5, under));
     }
     cc0_ground_apply(s, n, rel, mix(ta.rough, tb.rough, w), mix(ta.ao, tb.ao, w), mix(ta.n, tb.n, w) * near, 0.9);
+    if (c == 1u) {
+        let edge_keep = select(1.0, 1.0 - at.t, at.c2 != 0u && at.c2 != 1u);
+        cc0_yard_lawn_override(s, world, n, dpx, dpy, rl, near, edge_keep);
+    }
     return true;
 }
