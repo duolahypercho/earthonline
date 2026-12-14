@@ -852,6 +852,7 @@ impl Flags {
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
                 "--corridor-grass" | "--no-corridor-grass" => {}
                 "--vlog-street-assets" | "--no-vlog-street-assets" => {}
+                "--street-props-4k" | "--no-street-props-4k" => {}
                 "--optics-pbr" | "--no-optics-pbr" => {}
                 "--volumetric-clouds" => args.look.sky.volumetric_clouds = true,
                 "--no-volumetric-clouds" => args.look.sky.volumetric_clouds = false,
@@ -1224,6 +1225,7 @@ pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
     eo_props::vlog_street_props::set_from_args(&flags.raw);
+    eo_assets::street_props_4k::set_from_args(&flags.raw);
     match flags.mode.clone() {
         Mode::Window => window::run(&flags, process_start),
         Mode::Capture(list) => capture(&flags.args, &list, process_start),
