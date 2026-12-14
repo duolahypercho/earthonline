@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 28;
+pub const QUERIES_PER_FRAME: u32 = 30;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -46,8 +46,10 @@ pub const Q_CINE_CAMERA: u32 = 22;
 pub const Q_DOF: u32 = 24;
 /// Per-pixel camera & object motion blur (`motion_blur`, `--motion-blur`).
 pub const Q_MOTION_BLUR: u32 = 26;
+/// Pure-WGSL compute CMAA2 spatial anti-aliasing (`cmaa2`, `--cmaa2`).
+pub const Q_CMAA2: u32 = 28;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 14] = [
+pub const PASSES: [(&str, u32); 15] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -62,6 +64,7 @@ pub const PASSES: [(&str, u32); 14] = [
     ("cine_camera", Q_CINE_CAMERA),
     ("dof", Q_DOF),
     ("motion_blur", Q_MOTION_BLUR),
+    ("cmaa2", Q_CMAA2),
 ];
 
 /// This frame's lighting timestamps: the set and its first slot for this frame.

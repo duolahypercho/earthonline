@@ -955,6 +955,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         if !args.landmarks2 || world.landmarks.is_none() { return None; }
         world.street.as_ref().and_then(|s| crate::palace_walk_width(&s.world))
     });
+    eo_render::facade::set_aniso_16x(args.look.aniso_16x);
     eo_render::look::set_shader_features(features);
     let cluster_set = crate::cluster_scene::prepare(world, args)?;
     let mut r = Renderer::from_init_with_clusters(
