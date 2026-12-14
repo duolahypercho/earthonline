@@ -4805,26 +4805,30 @@ fn lm_ferry_concrete_floor(
         return;
     }
 
-    // Calibrated cool dark honed charcoal-slate concrete base (`#525a60`-`#646e74` rendered sheen)
-    // with multi-scale power-trowel mottling & authentic cool mineral aggregate variation.
+    // Calibrated cool dark honed charcoal-slate concrete base (`#525a60`-`#646e74` rendered sheen,
+    // matched to real 4K Ferry Building `sheet_05 #02` & `sheet_07 #25-30`) with rich multi-scale
+    // power-trowel mottling & cool mineral aggregate variation (never flat khaki/beige!).
     let slab_id = floor(p_uv / 3.0);
     let slab_h = lm_ferry_hash2(slab_id + vec2<f32>(3.1, 7.9));
-    let m_broad = lm_ferry_vnoise(p_uv * 0.36 + vec2<f32>(2.3, 6.1));
-    let m_med = lm_ferry_vnoise(p_uv * 1.35 + vec2<f32>(9.4, 3.7));
-    let m_fine = lm_ferry_vnoise(p_uv * 5.80 + vec2<f32>(14.2, 8.5));
-    let trowel = m_broad * 0.52 + m_med * 0.33 + m_fine * 0.15;
+    let m_macro = lm_ferry_vnoise(p_uv * 0.14 + vec2<f32>(5.7, 1.9));
+    let m_broad = lm_ferry_vnoise(p_uv * 0.38 + vec2<f32>(2.3, 6.1));
+    let m_med = lm_ferry_vnoise(p_uv * 1.45 + vec2<f32>(9.4, 3.7));
+    let m_fine = lm_ferry_vnoise(p_uv * 6.20 + vec2<f32>(14.2, 8.5));
+    let trowel = m_macro * 0.28 + m_broad * 0.36 + m_med * 0.24 + m_fine * 0.12;
     let fine_keep = 1.0 - lm_ss(0.015, 0.085, fp);
-    let mineral = mix(vec3<f32>(0.93, 0.975, 1.05), vec3<f32>(1.03, 1.00, 0.96), m_med);
-    let slab_var = 1.0 + (slab_h.y - 0.5) * 0.09;
-    var alb = (*s).albedo * vec3<f32>(0.80, 0.86, 0.95) * mineral * slab_var
-        * (0.88 + 0.22 * trowel) * (1.0 + (m_fine - 0.5) * 0.09 * fine_keep);
+    let mineral = mix(vec3<f32>(0.88, 0.96, 1.08), vec3<f32>(1.04, 1.01, 0.96), m_med);
+    let slab_var = 1.0 + (slab_h.y - 0.5) * 0.12;
+    var alb = (*s).albedo * vec3<f32>(0.54, 0.65, 0.78) * mineral * slab_var
+        * (0.78 + 0.42 * trowel) * (1.0 + (m_fine - 0.5) * 0.12 * fine_keep);
 
-    // Sleek traffic-polished central concourse (`0.095-0.16`, catching gleaming skylight & warm
-    // shopfront RT reflections like `sheet_05 #02` & `sheet_07 #25-30`) grading to `0.17-0.24` near piers.
-    let aisle_edge = lm_ss(1.2, 5.8, abs(p_uv.y));
-    var rough = clamp(mix(0.100, 0.195, aisle_edge) + (0.5 - trowel) * 0.055 + (slab_h.y - 0.5) * 0.025, 0.09, 0.25);
+    // High-polish traffic-burnished central concourse (`0.065-0.125`, catching crisp skylight,
+    // pedestrian, lattice-gate & warm shopfront reflections) grading to `0.13-0.20` near piers.
+    let aisle_edge = lm_ss(1.4, 5.4, abs(p_uv.y));
+    var rough = clamp(mix(0.068, 0.150, aisle_edge) + (0.5 - trowel) * 0.048 + (slab_h.y - 0.5) * 0.024, 0.060, 0.21);
     var ao = (*s).ao;
     var n_tilt = vec2<f32>(0.0);
+    var joint_m = 0.0;
+    var crack_m = 0.0;
 
     // 1. Ferry-Building-aligned 3.0 m x 3.0 m razor-crisp saw-cut control joints (~4 mm chamfer groove).
     let near_j = 1.0 - lm_ss(0.016, 0.085, fp);
@@ -4837,7 +4841,7 @@ fn lm_ferry_concrete_floor(
         let ju = 1.0 - lm_ss(0.0014 - aa_j * 0.30, 0.0020 + aa_j * 0.85, du_j);
         let jv = 1.0 - lm_ss(0.0014 - aa_j * 0.30, 0.0020 + aa_j * 0.85, dv_j);
         let cov_j = clamp(0.0038 / max(0.0038, fp * 0.90), 0.24, 1.0);
-        let joint_m = max(ju, jv) * near_j * cov_j;
+        joint_m = max(ju, jv) * near_j * cov_j;
         alb = alb * (1.0 - 0.30 * joint_m);
         ao = ao * (1.0 - 0.26 * joint_m);
         rough = mix(rough, 0.78, joint_m);
@@ -4849,13 +4853,12 @@ fn lm_ferry_concrete_floor(
         n_tilt = n_tilt + vec2<f32>(su * bu, sv * bv) * (0.20 * near_j);
     }
 
-    // 2. Organic meandering hairline shrinkage cracks (~68% of slabs, crisp 2.8-6.4 mm jagged
-    //    tensile fissures with secondary branches & micro-chipped specular lips, readable out to ~20 m,
-    //    matched directly to `sheet_07 #30`!).
-    let near_cr = 1.0 - lm_ss(0.018, 0.085, fp);
+    // 2. Organic meandering hairline shrinkage cracks (~52% of slabs, crisp 1.8-4.4 mm jagged
+    //    tensile fissures with secondary branches & pale micro-chipped specular lips, matched to `sheet_07 #30`!).
+    let near_cr = 1.0 - lm_ss(0.016, 0.078, fp);
     let macro_patch = lm_ferry_vnoise(p_uv * 0.16 + vec2<f32>(11.4, 5.2));
-    let slab_score = slab_h.x * 0.65 + macro_patch * 0.35;
-    let slab_crack = lm_ss(0.28, 0.44, slab_score);
+    let slab_score = slab_h.x * 0.62 + macro_patch * 0.38;
+    let slab_crack = lm_ss(0.34, 0.52, slab_score);
     if (near_cr > 0.005 && slab_crack > 0.005) {
         // Multi-scale FBM domain warp produces authentic meandering & jagged tensile fractures.
         let w1 = vec2<f32>(
@@ -4871,26 +4874,26 @@ fn lm_ferry_concrete_floor(
             lm_ferry_vnoise(p_uv * 13.5 + vec2<f32>(9.1, 17.2)) - 0.5,
         );
         let warp = w1 * 0.26 + w2 * 0.072 + w3 * 0.019;
-        // Primary meandering fracture network (1.85 m cell scale).
-        let vc1 = lm_ferry_voronoi(p_uv / 1.85 + warp, 0.88, true);
-        let d_c1 = vc1.d_edge * 1.85;
+        // Primary meandering fracture network (1.95 m cell scale).
+        let vc1 = lm_ferry_voronoi(p_uv / 1.95 + warp, 0.88, true);
+        let d_c1 = vc1.d_edge * 1.95;
         // Continuity taper breaks closed loops into authentic tapering hairline cracks.
-        let cont = lm_ss(0.24, 0.56, lm_ferry_vnoise(p_uv * 0.52 + vec2<f32>(9.3, 2.7)) * 0.65 + m_med * 0.35);
+        let cont = lm_ss(0.28, 0.60, lm_ferry_vnoise(p_uv * 0.52 + vec2<f32>(9.3, 2.7)) * 0.65 + m_med * 0.35);
         let width_n = lm_ferry_vnoise(p_uv * 2.4 + vec2<f32>(3.8, 12.1));
-        let half_w1 = mix(0.0014, 0.0034, width_n * cont) * slab_crack;
-        let aa_c = max(fp * 0.78, 0.0005);
-        let cov1 = clamp((half_w1 * 2.6) / max(half_w1 * 2.6, fp * 0.85), 0.42, 1.0);
-        var crack_m = (1.0 - lm_ss(half_w1 * 0.35, half_w1 + aa_c, d_c1)) * cont * slab_crack * near_cr * cov1;
+        let half_w1 = mix(0.0009, 0.0022, width_n * cont) * slab_crack;
+        let aa_c = max(fp * 0.78, 0.00045);
+        let cov1 = clamp((half_w1 * 2.5) / max(half_w1 * 2.5, fp * 0.85), 0.36, 1.0);
+        crack_m = (1.0 - lm_ss(half_w1 * 0.35, half_w1 + aa_c, d_c1)) * cont * slab_crack * near_cr * cov1;
         var cr_lip = (1.0 - lm_ss(half_w1, half_w1 * 3.4 + aa_c, d_c1)) * lm_ss(half_w1 * 0.25, half_w1 * 1.1, d_c1) * cont * slab_crack * near_cr;
         var cr_dir = vc1.edge_dir;
 
         // Secondary fine branching hairline fractures radiating off primary crack corridors.
-        if (d_c1 < 0.52 && slab_crack > 0.20) {
-            let vc2 = lm_ferry_voronoi(p_uv / 0.74 + warp * 1.65 + vec2<f32>(5.7, 11.2), 0.86, true);
-            let d_c2 = vc2.d_edge * 0.74;
-            let br_env = lm_ss(0.52, 0.03, d_c1) * lm_ss(0.36, 0.68, lm_ferry_vnoise(p_uv * 1.45 + vec2<f32>(16.2, 4.9)));
-            let half_w2 = mix(0.0010, 0.0022, width_n) * br_env;
-            let cov2 = clamp((half_w2 * 2.5) / max(half_w2 * 2.5, fp * 0.85), 0.34, 1.0);
+        if (d_c1 < 0.48 && slab_crack > 0.22) {
+            let vc2 = lm_ferry_voronoi(p_uv / 0.78 + warp * 1.65 + vec2<f32>(5.7, 11.2), 0.86, true);
+            let d_c2 = vc2.d_edge * 0.78;
+            let br_env = lm_ss(0.48, 0.03, d_c1) * lm_ss(0.40, 0.72, lm_ferry_vnoise(p_uv * 1.45 + vec2<f32>(16.2, 4.9)));
+            let half_w2 = mix(0.0007, 0.0016, width_n) * br_env;
+            let cov2 = clamp((half_w2 * 2.4) / max(half_w2 * 2.4, fp * 0.85), 0.28, 1.0);
             let cm2 = (1.0 - lm_ss(half_w2 * 0.30, half_w2 + aa_c, d_c2)) * br_env * slab_crack * near_cr * cov2;
             let lip2 = (1.0 - lm_ss(half_w2, half_w2 * 3.2 + aa_c, d_c2)) * lm_ss(half_w2 * 0.25, half_w2 * 1.1, d_c2) * br_env * slab_crack * near_cr;
             if (cm2 > crack_m) {
@@ -4901,17 +4904,51 @@ fn lm_ferry_concrete_floor(
                 cr_dir = vc2.edge_dir;
             }
         }
-        alb = alb * (1.0 - 0.62 * crack_m);
-        ao = ao * (1.0 - 0.44 * crack_m);
-        rough = mix(rough, 0.86, crack_m);
-        n_tilt = n_tilt + cr_dir * (0.32 * cr_lip);
+        alb = alb * (1.0 - 0.48 * crack_m) * (1.0 + 0.09 * cr_lip);
+        ao = ao * (1.0 - 0.38 * crack_m);
+        rough = mix(rough, 0.88, crack_m);
+        n_tilt = n_tilt + cr_dir * (0.28 * cr_lip);
     }
 
+    let n_fl = normalize(n + u3 * n_tilt.x + v3 * n_tilt.y);
     (*s).albedo = alb;
-    (*s).rough = clamp(rough, 0.085, 0.88);
+    (*s).rough = clamp(rough, 0.060, 0.88);
     (*s).ao = clamp(ao, 0.20, 1.0);
     (*s).metal = 0.0;
-    (*s).n = normalize(n + u3 * n_tilt.x + v3 * n_tilt.y);
+    (*s).n = n_fl;
+
+    // 3. Physically Fresnel-weighted honed-concrete grazing reflections of the vaulted SF skylight
+    //    (daytime cool blue-silver aisle reflection ribbon modulated by the 27 steel arch trusses,
+    //    matching `sheet_05 #02`) and warm ~2700K evening pendant & glowing shopfront reflections
+    //    (matching `sheet_07 #25-#26`), cleanly broken by hairline cracks and saw-cut control joints.
+    let v_dir = normalize(frame.cam_pos.xyz - world);
+    let nv = clamp(dot(n_fl, v_dir), 0.001, 1.0);
+    let fres = 0.04 + 0.96 * pow(1.0 - nv, 4.2);
+    let r_fl = reflect(-v_dir, n_fl);
+    let r_uv = vec2<f32>(dot(r_fl.xz, LM_FERRY_U), dot(r_fl.xz, LM_FERRY_V));
+    let gloss_w = (1.0 - lm_ss(0.06, 0.24, (*s).rough)) * (1.0 - 0.85 * crack_m) * (1.0 - 0.78 * joint_m);
+    let night_w = clamp(skyu.night.x, 0.0, 1.0);
+    let day_w = 1.0 - night_w;
+
+    // Project reflected ray to vaulted skylight (`y_rel = 17.8 m`) and lower shop/pendant band (`y_rel = 3.8 m`).
+    let t_sky = 17.8 / max(r_fl.y, 0.055);
+    let hit_sky = p_uv + r_uv * t_sky;
+    let in_sky_strip = 1.0 - lm_ss(2.6, 5.2, abs(hit_sky.y));
+    let out_crossing = lm_ss(12.5, 18.0, abs(hit_sky.x));
+    let out_bridge = lm_ss(2.8, 5.6, abs(abs(hit_sky.x) - 55.3));
+    let truss_mod = 0.72 + 0.28 * lm_ss(-0.25, 0.45, cos(hit_sky.x * 0.8526));
+    let sky_band = in_sky_strip * out_crossing * out_bridge * truss_mod;
+
+    let t_low = 3.8 / max(r_fl.y, 0.075);
+    let hit_low = p_uv + r_uv * t_low;
+    let shop_flank = lm_ss(1.1, 4.6, abs(hit_low.y)) * (1.0 - lm_ss(7.2, 10.5, abs(hit_low.y)));
+    let bay_pulse = 0.52 + 0.48 * lm_ss(-0.35, 0.55, cos(hit_low.x * 0.8526));
+    let cross_pend = (1.0 - lm_ss(10.0, 17.0, abs(p_uv.x))) * (0.45 + 0.55 * lm_ss(0.15, 0.85, cos(hit_low.x * 0.58) * cos(hit_low.y * 0.58)));
+
+    let day_sky_refl = vec3<f32>(0.25, 0.34, 0.46) * (fres * sky_band * day_w * gloss_w * mix(0.68, 1.18, trowel));
+    let day_shop_refl = vec3<f32>(0.10, 0.076, 0.046) * (fres * (shop_flank * bay_pulse * 0.65 + cross_pend * 0.55) * day_w * gloss_w);
+    let night_amber_refl = vec3<f32>(0.29, 0.145, 0.042) * (fres * (0.28 + 0.72 * shop_flank * bay_pulse + 0.55 * cross_pend) * night_w * gloss_w * mix(0.70, 1.16, trowel));
+    rm_emit = rm_emit + day_sky_refl + day_shop_refl + night_amber_refl;
 }
 
 // 2F 1898 Hand-Laid Speckled Venetian Marble Tesserae Mosaic Floor (`LM_FERRY_MOSAIC_FLOOR`):
@@ -4944,19 +4981,31 @@ fn lm_ferry_mosaic_floor(
         // neutral cream promenade field has saturation ~0.28 (cleanly separated across 0.42..0.58).
         let border_w = lm_ss(0.42, 0.58, sat);
 
-        let tess_fade = 1.0 - lm_ss(0.015, 0.056, fp);
+        // Anisotropic geometric-mean footprint keeps 2.8 cm Venetian marble tesserae resolved 3x further
+        // down the grazing 2F mezzanine hall (eliminating the ~4 m mid-ground blur-out around the Great Seal!).
+        let fp_iso = sqrt(max(length(dpx.xz) * length(dpy.xz), 1e-8));
+        let tess_fade = 1.0 - lm_ss(0.008, 0.044, fp_iso);
         let mortar_col = vec3<f32>(0.345, 0.315, 0.280);
-        // Band-limited multi-scale Venetian marble granule speckle for mid/far grazing angles so
-        // the 2F hall NEVER drops off into flat smooth grey plaster around the California Great Seal!
-        let mid_keep = 1.0 - lm_ss(0.045, 0.16, fp);
-        let far_keep = 1.0 - lm_ss(0.10, 0.36, fp);
-        let sp_hi = lm_ferry_vnoise(p_uv * 11.5 + vec2<f32>(3.1, 8.4));
-        let sp_md = lm_ferry_vnoise(p_uv * 4.8 + vec2<f32>(12.7, 5.2));
+        // High-definition multi-scale Venetian marble granule speckle for mid/far grazing angles so
+        // the 2F hall stays sparkly and granular all the way past the California Great Seal!
+        let hi_keep = 1.0 - lm_ss(0.025, 0.11, fp_iso);
+        let mid_keep = 1.0 - lm_ss(0.055, 0.24, fp_iso);
+        let far_keep = 1.0 - lm_ss(0.12, 0.48, fp_iso);
+        let sp_uh = lm_ferry_hash2(floor(p_uv * 28.0) + vec2<f32>(1.7, 4.3));
+        let sp_hi = lm_ferry_vnoise(p_uv * 13.5 + vec2<f32>(3.1, 8.4));
+        let sp_md = lm_ferry_vnoise(p_uv * 5.2 + vec2<f32>(12.7, 5.2));
         let sp_lo = lm_ferry_vnoise(p_uv * 1.9 + vec2<f32>(19.3, 14.6));
-        let sp_tone = mix(vec3<f32>(0.48, 0.44, 0.39), vec3<f32>(0.58, 0.51, 0.42), sp_md);
-        let sp_warm = mix(sp_tone, vec3<f32>(0.44, 0.29, 0.20), lm_ss(0.68, 0.92, sp_hi) * 0.42 * mid_keep);
-        let field_far = sp_warm * (0.91 + 0.18 * (sp_hi * 0.55 * mid_keep + sp_md * 0.30 * far_keep + sp_lo * 0.15));
-        var alb = mix(field_far, vc * (0.88 + 0.16 * sp_md * mid_keep), border_w);
+        var sp_col = mix(vec3<f32>(0.50, 0.46, 0.41), vec3<f32>(0.64, 0.58, 0.50), sp_md);
+        // Crisp mid-field Venetian marble accent chips (terracotta, golden Siena ochre & dove charcoal)
+        let sp_terra = lm_ss(0.84, 0.96, sp_uh.x) * hi_keep;
+        let sp_ochre = lm_ss(0.76, 0.92, sp_uh.y) * hi_keep;
+        let sp_slate = lm_ss(0.80, 0.94, sp_hi) * mid_keep;
+        sp_col = mix(sp_col, vec3<f32>(0.36, 0.17, 0.11), sp_terra * 0.52);
+        sp_col = mix(sp_col, vec3<f32>(0.46, 0.32, 0.16), sp_ochre * 0.44);
+        sp_col = mix(sp_col, vec3<f32>(0.29, 0.27, 0.25), sp_slate * 0.34);
+        let grain_mod = 1.0 + (sp_uh.x - 0.5) * 0.26 * hi_keep + (sp_hi - 0.5) * 0.22 * mid_keep + (sp_lo - 0.5) * 0.10 * far_keep;
+        let field_far = sp_col * grain_mod;
+        var alb = mix(field_far, vc * (0.86 + 0.22 * sp_md * mid_keep), border_w);
         var rough = clamp(0.24 + (0.5 - sp_md) * 0.06, 0.19, 0.30);
         var ao = (*s).ao;
         var n_tilt = vec2<f32>(0.0);
@@ -4964,7 +5013,7 @@ fn lm_ferry_mosaic_floor(
         if (tess_fade > 0.005) {
             let vor = lm_ferry_voronoi(p_uv * 35.0, 0.62, true);
             let d_edge_m = vor.d_edge / 35.0;
-            let aa_g = max(fp * 0.80, 0.00035);
+            let aa_g = max(fp_iso * 0.82, 0.00035);
             let grout_m = (1.0 - lm_ss(0.00080 - aa_g * 0.30, 0.00120 + aa_g * 0.80, d_edge_m)) * tess_fade;
 
             // Authentic 1898 luminous ivory-dominant Venetian marble tesserae palette (`sheet_05 #04, #05`):
@@ -5006,26 +5055,26 @@ fn lm_ferry_mosaic_floor(
         let patina = lm_ferry_vnoise(p_uv * 0.34 + vec2<f32>(2.1, 6.4));
         alb = alb * (0.95 + 0.10 * patina);
 
-        // Historic 1898 readable meandering hairline settlement cracks (~1.8-3.0 mm aged mortar fissures).
-        let near_sc = 1.0 - lm_ss(0.016, 0.068, fp);
-        let settle_patch = lm_ss(0.38, 0.56, lm_ferry_vnoise(p_uv * 0.21 + vec2<f32>(8.3, 14.7)));
+        // Historic 1898 readable meandering hairline settlement cracks (~1.8-3.2 mm aged mortar fissures).
+        let near_sc = 1.0 - lm_ss(0.016, 0.076, fp_iso);
+        let settle_patch = lm_ss(0.22, 0.44, lm_ferry_vnoise(p_uv * 0.23 + vec2<f32>(4.7, 9.2)));
         if (near_sc > 0.005 && settle_patch > 0.005) {
             let sw = vec2<f32>(
                 lm_ferry_vnoise(p_uv * 1.40 + vec2<f32>(3.5, 9.1)) - 0.5,
                 lm_ferry_vnoise(p_uv * 1.40 + vec2<f32>(12.8, 1.9)) - 0.5,
             ) * 0.24;
-            let vs = lm_ferry_voronoi(p_uv / 2.35 + sw, 0.86, true);
-            let ds_m = vs.d_edge * 2.35;
-            let sc_cont = lm_ss(0.26, 0.58, lm_ferry_vnoise(p_uv * 0.65 + vec2<f32>(5.1, 13.4)));
-            let hw_s = 0.0018 * settle_patch;
-            let aa_s = max(fp * 0.80, 0.00045);
-            let cov_s = clamp(0.0040 / max(0.0040, fp * 0.85), 0.38, 1.0);
+            let vs = lm_ferry_voronoi(p_uv / 2.25 + sw, 0.86, true);
+            let ds_m = vs.d_edge * 2.25;
+            let sc_cont = lm_ss(0.22, 0.54, lm_ferry_vnoise(p_uv * 0.62 + vec2<f32>(5.1, 13.4)));
+            let hw_s = 0.0020 * settle_patch;
+            let aa_s = max(fp_iso * 0.80, 0.00045);
+            let cov_s = clamp(0.0044 / max(0.0044, fp_iso * 0.85), 0.42, 1.0);
             let sc_m = (1.0 - lm_ss(hw_s * 0.30, hw_s + aa_s, ds_m)) * sc_cont * settle_patch * near_sc * cov_s;
             let sc_lip = (1.0 - lm_ss(hw_s, hw_s * 3.2 + aa_s, ds_m)) * lm_ss(hw_s * 0.25, hw_s * 1.1, ds_m) * sc_cont * settle_patch * near_sc;
-            alb = alb * (1.0 - 0.54 * sc_m);
-            ao = ao * (1.0 - 0.38 * sc_m);
-            rough = mix(rough, 0.84, sc_m);
-            n_tilt = n_tilt + vs.edge_dir * (0.26 * sc_lip);
+            alb = alb * (1.0 - 0.58 * sc_m);
+            ao = ao * (1.0 - 0.42 * sc_m);
+            rough = mix(rough, 0.86, sc_m);
+            n_tilt = n_tilt + vs.edge_dir * (0.28 * sc_lip);
         }
 
         (*s).albedo = alb;
@@ -5083,9 +5132,12 @@ fn lm_ferry_pendant_opal(s: ptr<function, Surface>, m: Material, world: vec3<f32
     (*s).rough = 0.28;
     (*s).metal = 0.0;
     (*s).env = 0;
-    let core_w = mix(0.86, 1.08, clamp(0.5 - 0.5 * n.y, 0.0, 1.0));
-    let opal_emit = mix(vec3<f32>(0.95, 0.80, 0.52), vec3<f32>(3.40, 2.75, 1.70), lamps);
-    rm_emit = rm_emit + opal_emit * core_w;
+    // AgX-calibrated saturated warm ~2700K tungsten amber opal glass (glowing honey core + warm
+    // amber frosted rim; keeps G/B below AgX path-to-white threshold so globes NEVER bleach white!).
+    let bottom_core = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);
+    let day_opal = mix(vec3<f32>(0.92, 0.52, 0.16), vec3<f32>(1.28, 0.78, 0.28), bottom_core);
+    let night_opal = mix(vec3<f32>(1.95, 0.74, 0.12), vec3<f32>(2.65, 1.32, 0.32), bottom_core);
+    rm_emit = rm_emit + mix(day_opal, night_opal, lamps);
 }
 
 fn lm_conservatory_surface(
@@ -5253,8 +5305,10 @@ fn lm_conservatory_surface(
     (*s).env = 0;
     let lamps_cl = skyu.night.x;
     if (lamps_cl > 0.001) {
-        let side_w = 0.45 + 0.55 * (1.0 - abs(n.y));
-        rm_emit = rm_emit + vec3<f32>(0.34, 0.25, 0.14) * (lamps_cl * side_w);
+        let is_vert = 1.0 - lm_ss(0.25, 0.55, abs(n.y));
+        let vert_glow = vec3<f32>(0.94, 0.62, 0.26);
+        let roof_glow = vec3<f32>(0.34, 0.25, 0.14);
+        rm_emit = rm_emit + mix(roof_glow, vert_glow, is_vert) * lamps_cl;
     }
 }
 
