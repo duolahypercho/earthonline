@@ -822,6 +822,8 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             if detail
                 && d.from != "outside"
                 && d.to != "outside"
+                && d.from != "entry_bottom"
+                && d.to != "entry_bottom"
                 && !d.from.contains("void")
                 && !d.to.contains("void")
                 && !d.from.contains("recess")
@@ -852,8 +854,10 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                     };
                     for (ci, cb) in casing_boxes.into_iter().enumerate() {
                         let (y0, y1) = if ci < 2 { (y, head_y + cw) } else { (head_y, head_y + cw) };
-                        if less_recess(cb, y0).len() == 1 && centre_in(cb) {
-                            out.trim_boxes.push(ColoredBox { bx: boxed(cb, y0, y1), rgb: trim_rgb });
+                        for piece in less_recess(cb, y0) {
+                            if centre_in(piece) {
+                                out.trim_boxes.push(ColoredBox { bx: boxed(piece, y0, y1), rgb: trim_rgb });
+                            }
                         }
                     }
                     // Header wall lintel panel above the doorway up to the ceiling so doorways have real headers!
@@ -862,8 +866,12 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                     } else {
                         [l_lo, l_hi, hole[2] + DOOR_CUT_M, hole[3] - DOOR_CUT_M]
                     };
-                    if head_y + 0.02 < top && less_recess(wall_span, head_y).len() == 1 && centre_in(wall_span) {
-                        out.trim_boxes.push(ColoredBox { bx: boxed(wall_span, head_y, top), rgb: out.wall_rgb });
+                    if head_y + 0.02 < top {
+                        for piece in less_recess(wall_span, head_y) {
+                            if centre_in(piece) {
+                                out.trim_boxes.push(ColoredBox { bx: boxed(piece, head_y, top), rgb: out.wall_rgb });
+                            }
+                        }
                     }
                 }
             }
@@ -873,7 +881,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         let room = |id: &str| lv.rooms.iter().find(|r| r.id == id);
         // (a template's `entry` door is its front door: the house's own leaf at the back of the porch
         // is that, so the template's stands open without a leaf)
-        for d in lv.doors.iter().filter(|d| d.swings() && d.kind != "entry") {
+        for d in lv.doors.iter().filter(|d| d.swings() && d.kind != "entry" && d.from != "entry_bottom" && d.to != "entry_bottom") {
             if k == 0
                 && let Some((gr_id, st_id, _)) = &merged_garage
                 && ((d.from == *gr_id && d.to == *st_id) || (d.from == *st_id && d.to == *gr_id))

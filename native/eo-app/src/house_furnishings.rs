@@ -21,7 +21,7 @@ use eo_render::authored::{
     F_BLEND, F_GLASS, F_THIN_GLASS, GpuMaterial, MaterialTable, Uv0HeroLibrary, Uv0HeroPlacement, Uv0HeroStats,
 };
 use eo_render::enterable::{BasisBox, CeilingFixture, FloorMaterial, KitEntry, PlanDoor, PlanFlight, PlanRoom};
-use eo_render::interior_volumes::{IV_MICRO_AO, IV_PARALLAX_PROBE, IV_SEAL_SKY, InteriorVolume};
+use eo_render::interior_volumes::{IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_FRONT, IV_SEAL_SKY, InteriorVolume};
 use eo_render::probe_grid::InteriorProbe;
 use eo_render::scene::{BLEND_BIT, GpuObject, ObjectKind, Scene, Vertex};
 use eo_render::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, interior_practical};
@@ -1498,15 +1498,15 @@ impl StuccoHouseInterior {
         // letting real golden California sunlight through the transparent windows lead the contrast ratio!
         let mut lights = extra_lights;
         for fx in &entry.interior.fixtures {
-            let (colour, candela, range, half_len) = match fx.kind {
-                1 => ([1.0, 0.92, 0.78], 270.0, 6.2, 0.16), // Kitchen / Bath 3400K
-                2 => ([0.98, 0.96, 0.92], 340.0, 8.2, 0.36), // Garage / Utility warm daylight 3600K
-                3 => ([1.0, 0.80, 0.50], 240.0, 5.2, 0.14), // Porch soffit lantern 2700K
-                _ => ([1.0, 0.86, 0.64], 250.0, 7.6, 0.22), // Living / Dining / Bedroom / Hall 2900K warm fill
+            let (colour, candela, range, half_len, drop_y) = match fx.kind {
+                1 => ([1.0, 0.92, 0.78], 270.0, 6.2, 0.16, 0.22), // Kitchen / Bath 3400K
+                2 => ([0.98, 0.96, 0.92], 340.0, 8.2, 0.36, 0.22), // Garage / Utility warm daylight 3600K
+                3 => ([1.0, 0.84, 0.56], 420.0, 6.4, 0.16, 0.10), // Bright inviting porch soffit lantern 2800K
+                _ => ([1.0, 0.86, 0.64], 250.0, 7.6, 0.22, 0.22), // Living / Dining / Bedroom / Hall 2900K warm fill
             };
             interactive_meta.fixture_light_indices.push(lights.len());
             lights.push(interior_practical(
-                [fx.pos[0] as f32, (fx.pos[1] - 0.22) as f32, fx.pos[2] as f32],
+                [fx.pos[0] as f32, (fx.pos[1] - drop_y) as f32, fx.pos[2] as f32],
                 [0.0, -1.0, 0.0],
                 colour,
                 candela,
@@ -1852,7 +1852,7 @@ impl StuccoHouseInterior {
             if y1 - y0 < 0.5 || r[1] - r[0] < 0.3 || r[3] - r[2] < 0.3 {
                 continue;
             }
-            if room.kind == "landing" {
+            if room.kind == "landing" || (room.kind == "stair" && room.storey == 0 && room.id == "entry_stair") {
                 continue;
             }
             let (mat, rgb) = if room.storey == 0 {
@@ -2453,23 +2453,30 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
     if !(s1 - s0 > 2.0 && w1 - w0 > 2.0) {
         return None;
     }
-    let (ox, oz) = bs.at(s0, w0);
+    // Orient the volume from the front street facade (`w1`) looking inward (`-bs.n`) and open
+    // `IV_PORTAL_FRONT` across the exterior stair mouth (`recess_s0..recess_s1`) so real SF
+    // outdoor daylight pours cleanly up the open entry stairs and landing (no pitch-black porch!),
+    // while keeping the enclosed house interior warm and sealed behind the front door.
+    let (ox, oz) = bs.at(s0, w1);
     let y0 = entry.interior.floors.first().map_or(entry.floor, |f| f.0).min(entry.floor) - 0.1;
     let y1 = entry.interior.ceilings.last().map_or(entry.sill + 3.0, |c| c.0) + 0.1;
-    // Seal out cold outdoor sky leakage through the solid roof/ceilings (`IV_SEAL_SKY`) while
-    // keeping `IV_SEAL_SUN` OFF so golden morning California sunlight pours straight through the
-    // transparent front bay windows! `IV_PARALLAX_PROBE` routes floor & coupe reflections to our
-    // living-room & garage local cubemap probes.
+    let w_leaf = (entry.door.w0 + entry.door.w1) * 0.5;
+    let porch_depth = (w1 - w_leaf).max(1.0);
+    let portal_u0 = (entry.door.recess_s0 - s0 - 0.25).max(0.0) as f32;
+    let portal_u1 = (entry.door.recess_s1 - s0 + 0.25).min(s1 - s0) as f32;
     InteriorVolume::from_basis(
         [ox, oz],
         [bs.u[0], bs.u[1]],
-        [bs.n[0], bs.n[1]],
+        [-bs.n[0], -bs.n[1]],
         [s1 - s0, w1 - w0],
         y0,
         y1,
         IV_SEAL_SKY | IV_MICRO_AO | IV_PARALLAX_PROBE,
     )
-    .map(|v| v.with_ambient_floor([1.0, 0.90, 0.72], 0.16))
+    .map(|v| {
+        v.with_portal(portal_u0, portal_u1, IV_PORTAL_FRONT, (porch_depth + 0.85) as f32)
+            .with_ambient_floor([1.0, 0.91, 0.74], 0.20)
+    })
 }
 
 /// Build box-parallax-corrected local reflection cubemap probes inside the living room and garage

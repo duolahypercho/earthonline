@@ -2661,7 +2661,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         // Start far enough before the steepest stretch that the path crosses
         // several blocks on the level and then climbs it.
         let lead = if driving { 500.0 } else { 450.0 };
-        let frames = replay.as_ref().map(|r| r.frames.len()).or(opts.frames).unwrap_or(if keyboard_drive { 390 } else if hero_showcase || npc_gait_showcase { 360 } else if crossing { 180 } else if access_path { ACCESS_FRAMES } else if walk_in { 2040 } else if dock_to_helm { 420 } else if boat_access || npc_turn { 150 } else if npc_driver { 90 } else if bicycle_ride { bicycle_bench::FRAMES } else if bicycle_mount { 220 } else if driving { 3600 } else { 7200 });
+        let frames = replay.as_ref().map(|r| r.frames.len()).or(opts.frames).unwrap_or(if keyboard_drive { 390 } else if hero_showcase || npc_gait_showcase { 360 } else if crossing { 180 } else if access_path { ACCESS_FRAMES } else if walk_in { 2650 } else if dock_to_helm { 420 } else if boat_access || npc_turn { 150 } else if npc_driver { 90 } else if bicycle_ride { bicycle_bench::FRAMES } else if bicycle_mount { 220 } else if driving { 3600 } else { 7200 });
         let cabin_timer = cabin_count.and_then(|_| boarding_bench::CabinTimer::new(&gpu_state.as_ref()?.0, frames));
         let path = from_arc(&path, (steep_s - lead).max(0.0));
         let (mut cw, _door) = collision_world(&world, opts.collision_threads, args.landmark_access)?;
@@ -2907,6 +2907,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let mut showcase_zone: Option<i32> = None;
         let mut showcase_eye = DVec3::ZERO;
         let mut showcase_target = DVec3::ZERO;
+        let mut showcase_feet = DVec3::ZERO;
         let mut in_room_frames = 0usize;
         let mut entry_handoff = None;
         let mut traffic = Default::default();
@@ -3274,15 +3275,24 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         } else {
                             0.0
                         };
+                        if showcase_zone.is_none() {
+                            showcase_feet = pos;
+                        } else {
+                            let a_xz = (1.0 - (-6.5 * dt).exp()).clamp(0.0, 1.0);
+                            let a_y = (1.0 - (-4.5 * dt).exp()).clamp(0.0, 1.0);
+                            showcase_feet.x += (pos.x - showcase_feet.x) * a_xz;
+                            showcase_feet.z += (pos.z - showcase_feet.z) * a_xz;
+                            showcase_feet.y += (pos.y - showcase_feet.y) * a_y;
+                        }
                         let (raw_cam, zone, raw_eye, raw_target) =
-                            crate::kit_doors::showcase_camera(e, pos, inside_at.is_some(), stand_t, aspect, args.far);
+                            crate::kit_doors::showcase_camera(e, showcase_feet, inside_at.is_some(), stand_t, aspect, args.far);
                         if showcase_zone != Some(zone) {
                             showcase_zone = Some(zone);
                             showcase_eye = raw_eye;
                             showcase_target = raw_target;
                             raw_cam
                         } else {
-                            let alpha = (1.0 - (-8.5 * dt).exp()).clamp(0.0, 1.0);
+                            let alpha = (1.0 - (-5.5 * dt).exp()).clamp(0.0, 1.0);
                             showcase_eye = showcase_eye.lerp(raw_eye, alpha);
                             showcase_target = showcase_target.lerp(raw_target, alpha);
                             let fwd = (showcase_target - showcase_eye).normalize_or(DVec3::Z);
@@ -3391,6 +3401,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     visual.house_action = hi.player_action_pose();
                     hi.upload(renderer, &ctx.queue, models.stucco_house_light_base, models.shop_lights_generation);
                 }
+                visual.stair_treads = kit_doors.as_ref().and_then(|d| d.stair_tread_frame(player.drawn_feet(), player.facing_yaw));
                 if let (Some(p), Some(rt)) = (props_rt.as_mut(), agents_rt.as_mut()) {
                     // tiles, lamps on the simulation clock, parked cars to the agents.
                     if boat_access && let Some(h) = &cw.harbour { p.set_boat_physics(h.poses(&cw.physics), |i| h.is_unmoored(i)); }
@@ -5059,6 +5070,7 @@ mod window {
                 g.visual.house_action = hi.player_action_pose();
                 hi.upload(&g.renderer, &g.ctx.queue, g.models.stucco_house_light_base, g.models.shop_lights_generation);
             }
+            g.visual.stair_treads = self.kit_doors.as_ref().and_then(|d| d.stair_tread_frame(self.player.drawn_feet(), self.player.facing_yaw));
             if let Some(h) = self.cw.harbour.as_ref() {
                 g.props.set_boat_physics(h.poses(&self.cw.physics), |i| h.is_unmoored(i));
             }

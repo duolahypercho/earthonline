@@ -193,6 +193,17 @@ pub struct PlanDoor {
     pub width: f64,
 }
 
+/// Exact physical visual tread surface underneath a world point on a house's
+/// exterior porch stairs or interior staircase (used by `PlayerRigState` for
+/// millimeter-accurate 1-step-per-tread foot locking with zero clipping).
+#[derive(Clone, Copy, Debug)]
+pub struct StairTreadSample {
+    pub tread_y: f64,
+    pub tread_depth: f64,
+    pub riser_h: f64,
+    pub tread_center_xz: [f64; 2],
+}
+
 /// A fitted flight: from the room at its foot on storey `lo` to the room at its head on `hi`;
 /// a point before its first riser and one past its top edge (s, w).
 #[derive(Clone, Debug)]
@@ -314,6 +325,208 @@ pub struct KitEntry {
     pub ring: Vec<[f64; 2]>,
     /// Its floors and stairs.
     pub interior: Interior,
+}
+
+fn sloped_walk_quad(out: &mut Vec<Tri>, p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], p3: [f64; 3]) {
+    let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+    let ny = e1[2] * e2[0] - e1[0] * e2[2];
+    if ny >= 0.0 {
+        out.push([p0, p1, p2]);
+        out.push([p0, p2, p3]);
+    } else {
+        out.push([p0, p2, p1]);
+        out.push([p0, p3, p2]);
+    }
+}
+
+/// Emit smooth continuous walkable stair ramps (matching `subway_deck.rs` subway stairs &
+/// escalators) for a slice of stepped `BasisBox` risers so the Rapier capsule glides up and
+/// down without single-tick autostep teleports, kerb-lift hovers, or descent airborne drops.
+/// Visual steps remain crisp and stepped; `KitEntry::stair_tread_at` exposes exact tread tops.
+fn emit_stair_ramps(walk: &mut Vec<Tri>, barrier: &mut Vec<Tri>, steps: &[BasisBox], floor_fallback: Option<f64>) {
+    if steps.is_empty() {
+        return;
+    }
+    let emit_box = |walk: &mut Vec<Tri>, barrier: &mut Vec<Tri>, p: &BasisBox| {
+        let c = |s: f64, w: f64| -> [f64; 2] {
+            let (x, z) = p.basis.at(s, w);
+            [x, z]
+        };
+        let (a, b2, c2, d) = (c(p.s0, p.w0), c(p.s1, p.w0), c(p.s1, p.w1), c(p.s0, p.w1));
+        flat(walk, &[a, b2, c2, d], p.y1);
+        for (e0, e1) in [(a, b2), (b2, c2), (c2, d), (d, a)] {
+            quad(barrier, e0, e1, p.y0, p.y1);
+        }
+    };
+    // Partition into contiguous ascending flights.
+    let mut flights: Vec<Vec<&BasisBox>> = Vec::new();
+    for st in steps {
+        let new_flight = match flights.last().and_then(|f| f.last()) {
+            None => true,
+            Some(prev) => {
+                let dy = st.y1 - prev.y1;
+                let same_basis = (st.basis.origin[0] - prev.basis.origin[0]).abs() < 1e-4
+                    && (st.basis.origin[1] - prev.basis.origin[1]).abs() < 1e-4
+                    && (st.basis.u[0] - prev.basis.u[0]).abs() < 1e-4;
+                !same_basis || dy <= 0.02 || dy > 0.35
+            }
+        };
+        if new_flight {
+            flights.push(vec![st]);
+        } else {
+            flights.last_mut().unwrap().push(st);
+        }
+    }
+    for fl in flights {
+        if fl.len() < 2 {
+            emit_box(walk, barrier, fl[0]);
+            continue;
+        }
+        let first = fl[0];
+        let last = fl[fl.len() - 1];
+        let bs = first.basis;
+        let pt = |s: f64, w: f64, y: f64| -> [f64; 3] {
+            let (x, z) = bs.at(s, w);
+            [x, y, z]
+        };
+        let xz = |s: f64, w: f64| -> [f64; 2] {
+            let (x, z) = bs.at(s, w);
+            [x, z]
+        };
+        let y_bot = floor_fallback.map_or(first.y0, |f| first.y0.max(f));
+        let y_top = last.y1;
+
+        // Exterior stoop-steps all share `w0 = -depth` while `w1` recedes monotonically inward.
+        let nested_w = (first.w0 - last.w0).abs() < 0.02 && (first.w1 - last.w1).abs() > 0.15;
+        if nested_w {
+            let sign = (last.w1 - first.w1).signum();
+            let w_bot = first.w1 - sign * 0.08;
+            let w_top_raw = last.w1 + sign * 0.12;
+            let w_top = if sign < 0.0 { w_top_raw.max(last.w0) } else { w_top_raw.min(last.w0) };
+            let (s0, s1) = (first.s0.min(last.s0), first.s1.max(last.s1));
+            sloped_walk_quad(walk, pt(s0, w_bot, y_bot), pt(s1, w_bot, y_bot), pt(s1, w_top, y_top), pt(s0, w_top, y_top));
+            if (w_top - last.w0).abs() > 0.02 {
+                let (la, lb) = (last.w0.min(w_top), last.w0.max(w_top));
+                flat(walk, &[xz(s0, la), xz(s1, la), xz(s1, lb), xz(s0, lb)], y_top);
+            }
+            continue;
+        }
+
+        // Non-overlapping interior treads: climb either along `s` or along `w`.
+        let ds = (last.s0 + last.s1) * 0.5 - (first.s0 + first.s1) * 0.5;
+        let dw = (last.w0 + last.w1) * 0.5 - (first.w0 + first.w1) * 0.5;
+        if ds.abs() >= dw.abs() && ds.abs() > 0.15 {
+            let sign = ds.signum();
+            let first_front = if sign > 0.0 { first.s0 } else { first.s1 };
+            let last_front = if sign > 0.0 { last.s0 } else { last.s1 };
+            let last_back = if sign > 0.0 { last.s1 } else { last.s0 };
+            let s_bot = first_front - sign * 0.10;
+            let s_top_raw = last_front + sign * 0.12;
+            let s_top = if sign > 0.0 { s_top_raw.min(last_back) } else { s_top_raw.max(last_back) };
+            let (w0, w1) = (first.w0.min(last.w0), first.w1.max(last.w1));
+            sloped_walk_quad(walk, pt(s_bot, w0, y_bot), pt(s_bot, w1, y_bot), pt(s_top, w1, y_top), pt(s_top, w0, y_top));
+            if (last_back - s_top).abs() > 0.01 {
+                let (la, lb) = (s_top.min(last_back), s_top.max(last_back));
+                flat(walk, &[xz(la, w0), xz(lb, w0), xz(lb, w1), xz(la, w1)], y_top);
+            }
+            quad(barrier, xz(s_bot, w0), xz(last_back, w0), y_bot, y_bot + (y_top - y_bot) * 0.35);
+            quad(barrier, xz(s_bot, w1), xz(last_back, w1), y_bot, y_bot + (y_top - y_bot) * 0.35);
+        } else if dw.abs() > 0.15 {
+            let sign = dw.signum();
+            let first_front = if sign > 0.0 { first.w0 } else { first.w1 };
+            let last_front = if sign > 0.0 { last.w0 } else { last.w1 };
+            let last_back = if sign > 0.0 { last.w1 } else { last.w0 };
+            let w_bot = first_front - sign * 0.10;
+            let w_top_raw = last_front + sign * 0.12;
+            let w_top = if sign > 0.0 { w_top_raw.min(last_back) } else { w_top_raw.max(last_back) };
+            let (s0, s1) = (first.s0.min(last.s0), first.s1.max(last.s1));
+            sloped_walk_quad(walk, pt(s0, w_bot, y_bot), pt(s1, w_bot, y_bot), pt(s1, w_top, y_top), pt(s0, w_top, y_top));
+            if (last_back - w_top).abs() > 0.01 {
+                let (la, lb) = (w_top.min(last_back), w_top.max(last_back));
+                flat(walk, &[xz(s0, la), xz(s1, la), xz(s1, lb), xz(s0, lb)], y_top);
+            }
+            quad(barrier, xz(s0, w_bot), xz(s0, last_back), y_bot, y_bot + (y_top - y_bot) * 0.35);
+            quad(barrier, xz(s1, w_bot), xz(s1, last_back), y_bot, y_bot + (y_top - y_bot) * 0.35);
+        } else {
+            for p in fl {
+                emit_box(walk, barrier, p);
+            }
+        }
+    }
+}
+
+impl KitEntry {
+    /// Query the exact physical visual tread surface underneath `(wx, wz)` near `ref_y` across
+    /// both exterior porch stairs (`door.steps`) and interior flights (`interior.steps`).
+    pub fn stair_tread_at(&self, wx: f64, wz: f64, ref_y: f64) -> Option<StairTreadSample> {
+        let mut best: Option<StairTreadSample> = None;
+        let pad = 0.04;
+        // 1. Exterior porch steps (nested `w0 = -depth`, take highest `y1` containing `(s, w)`).
+        if !self.door.steps.is_empty() {
+            let tread_depth = if self.door.steps.len() >= 2 {
+                (self.door.steps[0].w1 - self.door.steps[1].w1).abs().clamp(0.22, 0.34)
+            } else {
+                0.26
+            };
+            let riser_h = if self.door.steps.len() >= 2 {
+                (self.door.steps[1].y1 - self.door.steps[0].y1).abs().clamp(0.14, 0.22)
+            } else {
+                0.19
+            };
+            for st in &self.door.steps {
+                if (st.y1 - ref_y).abs() > 0.75 {
+                    continue;
+                }
+                let bs = st.basis;
+                let s = (wx - bs.origin[0]) * bs.u[0] + (wz - bs.origin[1]) * bs.u[1];
+                let w = (wx - bs.origin[0]) * bs.n[0] + (wz - bs.origin[1]) * bs.n[1];
+                if s >= st.s0 - pad && s <= st.s1 + pad && w >= st.w0 - pad && w <= st.w1 + pad {
+                    if best.is_none_or(|b| st.y1 > b.tread_y) {
+                        let cw = (st.w1 - tread_depth * 0.5).max(st.w0 + 0.12);
+                        let (cx, cz) = bs.at(s.clamp(st.s0 + 0.08, st.s1 - 0.08), cw);
+                        best = Some(StairTreadSample {
+                            tread_y: st.y1,
+                            tread_depth,
+                            riser_h,
+                            tread_center_xz: [cx, cz],
+                        });
+                    }
+                }
+            }
+        }
+        // 2. Interior staircase steps (non-overlapping per-tread boxes).
+        if !self.interior.steps.is_empty() {
+            let riser_h = self
+                .interior
+                .steps
+                .windows(2)
+                .map(|w| (w[1].y1 - w[0].y1).abs())
+                .find(|&d| d > 0.05 && d < 0.30)
+                .unwrap_or(0.185);
+            for st in &self.interior.steps {
+                if (st.y1 - ref_y).abs() > 0.75 {
+                    continue;
+                }
+                let bs = st.basis;
+                let s = (wx - bs.origin[0]) * bs.u[0] + (wz - bs.origin[1]) * bs.u[1];
+                let w = (wx - bs.origin[0]) * bs.n[0] + (wz - bs.origin[1]) * bs.n[1];
+                if s >= st.s0 - pad && s <= st.s1 + pad && w >= st.w0 - pad && w <= st.w1 + pad {
+                    let tread_depth = (st.s1 - st.s0).min(st.w1 - st.w0).clamp(0.22, 0.34);
+                    if best.is_none_or(|b| (st.y1 - ref_y).abs() < (b.tread_y - ref_y).abs()) {
+                        let (cx, cz) = bs.at((st.s0 + st.s1) * 0.5, (st.w0 + st.w1) * 0.5);
+                        best = Some(StairTreadSample {
+                            tread_y: st.y1,
+                            tread_depth,
+                            riser_h,
+                            tread_center_xz: [cx, cz],
+                        });
+                    }
+                }
+            }
+        }
+        best
+    }
 }
 
 pub(crate) fn quad(out: &mut Vec<Tri>, a: [f64; 2], b: [f64; 2], y0: f64, y1: f64) {
@@ -647,36 +860,21 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     quad(&mut barrier, at(door.s1, w_leaf), at(rs1, w_leaf), foot, recess_top);
     quad(&mut barrier, at(door.s0, w_leaf), at(door.s1, w_leaf), door.y1, recess_top);
     quad(&mut barrier, at(door.s0, w_leaf), at(door.s1, w_leaf), foot, sill);
-    // the steps: tops to walk on, faces to meet
-    for p in &door.steps {
-        let pb = p.basis;
-        let c = |s: f64, w: f64| -> [f64; 2] {
-            let (x, z) = pb.at(s, w);
-            [x, z]
-        };
-        let (a, b2, c2, d) = (c(p.s0, p.w0), c(p.s1, p.w0), c(p.s1, p.w1), c(p.s0, p.w1));
-        flat(&mut walk, &[a, b2, c2, d], p.y1);
-        for (e0, e1) in [(a, b2), (b2, c2), (c2, d), (d, a)] {
-            quad(&mut barrier, e0, e1, p.y0, p.y1);
-        }
-    }
-    // inside: a floor at every storey and the stairs between them
+    // Exterior steps: smooth walkable stair ramp (matching subway escalators/stairs) so the
+    // character glides seamlessly without single-tick autostep teleports or descent drops.
+    let door_step_boxes: Vec<BasisBox> = door
+        .steps
+        .iter()
+        .map(|p| BasisBox { basis: p.basis, s0: p.s0, s1: p.s1, y0: p.y0, y1: p.y1, w0: p.w0, w1: p.w1 })
+        .collect();
+    emit_stair_ramps(&mut walk, &mut barrier, &door_step_boxes, Some(floor));
+    // inside: a floor at every storey and smooth walkable stair ramps between them
     for (y, polys) in &inner.floors {
         for p in polys {
             flat(&mut walk, p, *y);
         }
     }
-    for st in &inner.steps {
-        let c = |s: f64, w: f64| -> [f64; 2] {
-            let (x, z) = st.basis.at(s, w);
-            [x, z]
-        };
-        let (a, b2, c2, d) = (c(st.s0, st.w0), c(st.s1, st.w0), c(st.s1, st.w1), c(st.s0, st.w1));
-        flat(&mut walk, &[a, b2, c2, d], st.y1);
-        for (e0, e1) in [(a, b2), (b2, c2), (c2, d), (d, a)] {
-            quad(&mut barrier, e0, e1, st.y0, st.y1);
-        }
-    }
+    emit_stair_ramps(&mut walk, &mut barrier, &inner.steps, None);
     // (`--house-plans`) the partitions and the open leaves: their sides to meet
     for bx in inner.walls.iter().chain(&inner.leaves) {
         let c = |s: f64, w: f64| -> [f64; 2] {

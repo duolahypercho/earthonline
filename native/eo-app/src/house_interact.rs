@@ -1339,7 +1339,7 @@ mod tests {
             eprintln!("  wp[{wi:02}]: s={s:.2} w={w:.2}");
         }
 
-        for frame in 0..2500usize {
+        for frame in 0..2900usize {
             let p = player.position(&cw);
             // Simulate front door + interior doors opening on approach
             let mut door_wait = false;

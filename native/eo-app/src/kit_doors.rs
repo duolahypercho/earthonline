@@ -69,6 +69,39 @@ fn inside(ring: &[[f64; 2]], x: f64, z: f64) -> bool {
 const ENTRIES_PER_FRAME: usize = 1;
 
 impl KitDoors {
+    /// Sample exact physical visual stair tread heights around `feet` along `facing_yaw`
+    /// (`[-2, -1, 0, +1, +2]` treads) across open houses for millimeter-accurate foot locking.
+    pub fn stair_tread_frame(&self, feet: DVec3, facing_yaw: f64) -> Option<eo_agents::player_rig::StairTreadFrame> {
+        let fwd = DVec3::new(facing_yaw.sin(), 0.0, facing_yaw.cos());
+        let mut hit = None;
+        for h in self.open.values() {
+            for off in [0.0, 0.26, -0.26, 0.52] {
+                let p = feet + fwd * off;
+                if let Some(s) = h.entry.stair_tread_at(p.x, p.z, feet.y) {
+                    hit = Some((&h.entry, s));
+                    break;
+                }
+            }
+            if hit.is_some() {
+                break;
+            }
+        }
+        let (entry, sample) = hit?;
+        let td = sample.tread_depth.clamp(0.22, 0.34);
+        let mut tread_y = [None; 5];
+        for (slot, k) in (-2..=2).enumerate() {
+            let p = feet + fwd * (k as f64 * td);
+            if let Some(s) = entry.stair_tread_at(p.x, p.z, feet.y) {
+                tread_y[slot] = Some(s.tread_y as f32);
+            }
+        }
+        Some(eo_agents::player_rig::StairTreadFrame {
+            tread_depth: td as f32,
+            riser_height: sample.riser_h as f32,
+            tread_y,
+        })
+    }
+
     /// Register additional solid barrier boxes (such as furnished interior pieces) for building `b`.
     pub fn set_extra_boxes(&mut self, building: u32, boxes: &[eo_player::solids::SolidBox]) {
         let mut tris = Vec::with_capacity(boxes.len() * 12);
@@ -839,35 +872,53 @@ pub fn showcase_camera(
         let mouth_w = (e.mouth[0] - bs.origin[0]) * bs.n[0] + (e.mouth[1] - bs.origin[1]) * bs.n[1];
         let w_leaf = (d.w0 + d.w1) * 0.5;
         let sm = (d.s0 + d.s1) * 0.5;
-        let approach_t = ((mouth_w + 4.2 - fw) / 3.6).clamp(0.0, 1.0);
-        // Shift initial street vantage toward the garage & front bay window so both open garage + car
-        // and see-through upper living room bay window read unmistakably in the opening seconds!
         let garage_side = e
             .interior
             .garage_opening
             .as_ref()
             .map_or(sm - 2.4, |g| (g.s0 + g.s1) * 0.5);
-        let cam_w = if fw > mouth_w + 0.6 {
-            mouth_w + 7.8 - 3.95 * approach_t
-        } else {
-            (fw + 2.35).min(mouth_w + 3.85)
-        };
-        let cam_s = sm + (1.0 - approach_t) * (garage_side - sm).clamp(-3.2, 3.2);
-        let stair_frac = ((mouth_w - cam_w) / (mouth_w - w_leaf).max(0.5)).clamp(0.0, 1.0);
-        let y_under_cam = e.floor + (e.sill - e.floor) * stair_frac;
-        let outside_lift = ((cam_w - (mouth_w + 0.35)) / 2.6).clamp(0.0, 1.0) * 0.85;
-        let cam_y = y_under_cam + 1.48 + outside_lift;
+
+        // One C1-smooth architectural camera track (zero jump discontinuities, zero header cut-offs!):
+        // 1. Opens wide on sunlit 37th Avenue framing the full stucco-row facade, garage, bay window & entry.
+        // 2. Glides to an inviting wider exterior 3/4 vantage showing the spacious ~1.46 m Outer Sunset
+        //    entry portal and lower steps with full head-to-toe foot placement.
+        // 3. Smoothly ducks UNDER the portal header (y <= floor + 2.15 m across w = mouth_w) into the
+        //    stair shaft for the upper steps & front door so the stucco lintel NEVER clips her head!
+        let street_t = ((mouth_w + 4.4 - fw) / 4.4).clamp(0.0, 1.0);
+        let st = street_t * street_t * (3.0 - 2.0 * street_t);
+        let climb_t = ((mouth_w - 0.10 - fw) / (mouth_w - w_leaf - 0.10).max(1.0)).clamp(0.0, 1.0);
+        let cs = climb_t * climb_t * (3.0 - 2.0 * climb_t);
+
+        let street_w = mouth_w + 7.6 - 4.4 * st;
+        let inside_w = (fw + 2.05).min(mouth_w + 2.8);
+        let cam_w = street_w * (1.0 - cs) + inside_w * cs;
+
+        // Subtle exterior 3/4 lateral angle on the street/lower steps, gently centering inside the
+        // stair shaft so cheek walls never block the frame while keeping leg & arm profiles clear!
+        let half_clear = ((d.recess_s1 - d.recess_s0) * 0.5 - 0.34).clamp(0.0, 0.38);
+        let portal_side_off = (garage_side - sm).signum() * half_clear.min(0.24);
+        let street_s = sm + (garage_side - sm).clamp(-2.8, 2.8) * (1.0 - st) + portal_side_off * st;
+        let cam_s = street_s * (1.0 - cs) + (sm + portal_side_off * 0.35) * cs;
+
+        // Keep cam_y smoothly below the front portal lintel (~2.68 m) until cam_w has passed cleanly
+        // inside the mouth (`mouth_w - 0.35`), then glide smoothly up along the raked stair soffit!
+        let smooth_stair_frac = ((mouth_w - fw) / (mouth_w - w_leaf).max(0.5)).clamp(0.0, 1.0);
+        let smooth_feet_y = e.floor + (e.sill - e.floor) * smooth_stair_frac;
+        let cam_in_frac = ((mouth_w - 0.32 - cam_w) / (mouth_w - w_leaf - 0.32).max(0.8)).clamp(0.0, 1.0);
+        let cam_in_s = cam_in_frac * cam_in_frac * (3.0 - 2.0 * cam_in_frac);
+        let street_cam_y = e.floor + 1.56 + (1.0 - st) * 0.62;
+        let stair_cam_y = e.floor + 1.56 + cam_in_s * (e.sill - e.floor) * 0.85;
+        let cam_y = street_cam_y * (1.0 - cam_in_s) + stair_cam_y * cam_in_s;
         let (ex, ez) = bs.at(cam_s, cam_w);
-        // Early street shot aims slightly up toward the whole facade (open garage + bay window + walker).
-        let look_at = if approach_t < 0.75 {
-            let (hx, hz) = bs.at((sm + garage_side) * 0.5, mouth_w);
-            let house_mid = DVec3::new(hx, e.floor + 2.35, hz);
-            let w_b = (approach_t / 0.75).clamp(0.0, 1.0);
-            house_mid.lerp(feet + DVec3::Y * 1.05, w_b * w_b * (3.0 - 2.0 * w_b))
-        } else {
-            feet + DVec3::Y * 1.05
-        };
-        (DVec3::new(ex, cam_y, ez), look_at, 48.0f32, -1)
+
+        let (hx, hz) = bs.at((sm + garage_side) * 0.5, mouth_w);
+        let house_mid = DVec3::new(hx, e.floor + 2.40, hz);
+        let look_blend = ((street_t / 0.80).clamp(0.0, 1.0)).powf(1.2);
+        let look_s = look_blend * look_blend * (3.0 - 2.0 * look_blend);
+        let body_aim = DVec3::new(feet.x, smooth_feet_y + 1.04, feet.z);
+        let look_at = house_mid.lerp(body_aim, look_s);
+        let fov = (50.0 + 4.5 * st) as f32;
+        (DVec3::new(ex, cam_y, ez), look_at, fov, -1)
     } else {
         let nearest_floor_dy = e
             .interior
@@ -882,7 +933,7 @@ pub fn showcase_camera(
                 && fw >= r.rect[2] - 0.10
                 && fw <= r.rect[3] + 0.10
         });
-        if (nearest_floor_dy > 0.24 || in_stair_room) && !e.interior.flights.is_empty() {
+        if (nearest_floor_dy > 0.24 || (in_stair_room && nearest_floor_dy > 0.08)) && !e.interior.flights.is_empty() {
             let fl = e
                 .interior
                 .flights
@@ -900,14 +951,11 @@ pub fn showcase_camera(
             let t_along = (((fs - fl.foot[0]) * us + (fw - fl.foot[1]) * uw) / len).clamp(0.0, 1.0);
             let lo_y = e.interior.floors.get(fl.lo).map_or(e.floor, |f| f.0);
             let hi_y = e.interior.floors.get(fl.hi).map_or(e.sill, |f| f.0);
-            // Frame the character HEAD-TO-TOE looking UP the honey-oak staircase (matching real front-view
-            // stair descent references so arm swing, relaxed hands, knees, and forefoot tread contacts all
-            // read unmistakably!). While she is on the upper/mid flight, sit just past the lower doorway
-            // header inside the clean white-walled stairwell (zero soffit beam blocking the top edge),
-            // then smoothly dolly back into the lower landing as she steps off the bottom treads.
-            let pull_t = ((0.36 - t_along) / 0.36).clamp(0.0, 1.0);
-            let pull_s = pull_t * pull_t * (3.0 - 2.0 * pull_t);
-            let offset_along = 0.28 - pull_s * 0.86;
+            // Smooth C1 pullback: stay cleanly inside the white-walled stairwell shaft (offset +0.34,
+            // zero dark doorway header at the top!) for the upper 65% of descent, then glide gently
+            // back into the lower landing on the bottom steps while aiming at smooth ramp-projected height.
+            let pull_s = (1.0 - t_along).powf(2.4);
+            let offset_along = 0.34 - pull_s * 0.82;
             let (ps, pw) = (-uw, us);
             let mut cam_s = fl.foot[0] + us * offset_along + ps * 0.12;
             let mut cam_w = fl.foot[1] + uw * offset_along + pw * 0.12;
@@ -918,9 +966,10 @@ pub fn showcase_camera(
                     cam_w = cam_w.clamp(bot.rect[2] + m, bot.rect[3] - m);
                 }
             }
-            let cam_y = (lo_y + 1.22 + (1.0 - pull_s) * 0.12).min(hi_y + 0.85);
+            let cam_y = (lo_y + 1.30 - pull_s * 0.06).min(hi_y + 0.85);
+            let smooth_y = lo_y + (hi_y - lo_y) * t_along;
             let (ex, ez) = bs.at(cam_s, cam_w);
-            (DVec3::new(ex, cam_y, ez), feet + DVec3::Y * 0.94, 56.0f32, -2)
+            (DVec3::new(ex, cam_y, ez), DVec3::new(feet.x, smooth_y + 0.96, feet.z), 56.0f32, -2)
         } else {
             let best_room = e
                 .interior

@@ -4580,6 +4580,8 @@ pub struct PlayerVisual {
     pub rig_state: eo_agents::player_rig::PlayerRigState,
     /// Active house interaction animation overlay (door handle, garage wall button, light switch, sofa seat).
     pub house_action: eo_agents::player_rig::PlayerActionPose,
+    /// Exact physical visual stair tread frame around the player (populated by `KitDoors`).
+    pub stair_treads: Option<eo_agents::player_rig::StairTreadFrame>,
     /// Local player emote / lounging pose (shown in both offline `--play` and online `--connect`).
     pub emote: eo_net::presence::Emote,
     emote_started: f64,
@@ -4997,6 +4999,15 @@ impl PlayerVisual {
                     } else {
                         (None, None, 0)
                     };
+                    let tread_frame = self.stair_treads.unwrap_or_else(|| {
+                        let mut tf = eo_agents::player_rig::StairTreadFrame { tread_depth: 0.26, riser_height: 0.185, tread_y: [None; 5] };
+                        if stair_grade.abs() > 0.15 {
+                            for (slot, k) in (-2..=2).enumerate() {
+                                tf.tread_y[slot] = sample_ground(f + fwd * (k as f64 * 0.26));
+                            }
+                        }
+                        tf
+                    });
                     let rig_in = eo_agents::player_rig::PlayerRigInput {
                         feet: glam::Vec3::new(f.x as f32, f.y as f32, f.z as f32),
                         yaw: yaw_f,
@@ -5010,6 +5021,7 @@ impl PlayerVisual {
                         stair_grade,
                         left_foot_y,
                         right_foot_y,
+                        tread_frame,
                         handrail_side,
                         action: self.house_action,
                     };

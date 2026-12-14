@@ -138,7 +138,7 @@ pub fn cache_tag() -> String {
         (variety(), "stucco-variety-v1"),
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
-        (open_bay_windows(), "open-bay-windows-v3"),
+        (open_bay_windows(), "open-bay-windows-v4"),
     ]
     .into_iter()
     .filter(|t| t.0)
@@ -581,6 +581,7 @@ fn front_bays(available: f64, garage: bool, centre_entry: bool, no_entry: bool) 
     let mut kinds: Vec<&'static str> = vec![];
     let mut widths: Vec<f64> = vec![];
     let count_for = |rest: f64| if rest >= 1.3 { js_round(rest / WINDOW_BAY_M).max(1.0) as usize } else { 0 };
+    let entry_bay_m = if open_bay_windows() { 1.82 } else { ENTRY_BAY_M };
     if no_entry {
         if garage && available >= GARAGE_DOOR_WIDTH + 0.4 {
             let rest = available - GARAGE_BAY_M;
@@ -595,13 +596,13 @@ fn front_bays(available: f64, garage: bool, centre_entry: bool, no_entry: bool) 
             kinds.push("window");
             widths.push(available);
         }
-    } else if available < ENTRY_BAY_M + 0.2 {
+    } else if available < entry_bay_m + 0.2 {
         kinds.push("entry");
         widths.push(available);
-    } else if !garage || available < ENTRY_BAY_M + GARAGE_BAY_M - 0.4 {
+    } else if !garage || available < entry_bay_m + GARAGE_BAY_M - 0.4 {
         kinds.push("entry");
-        widths.push(ENTRY_BAY_M);
-        let rest = available - ENTRY_BAY_M;
+        widths.push(entry_bay_m);
+        let rest = available - entry_bay_m;
         let count = count_for(rest);
         for _ in 0..count {
             kinds.push("window");
@@ -611,17 +612,17 @@ fn front_bays(available: f64, garage: bool, centre_entry: bool, no_entry: bool) 
             widths[0] = available;
         }
     } else {
-        let rest = available - ENTRY_BAY_M - GARAGE_BAY_M;
+        let rest = available - entry_bay_m - GARAGE_BAY_M;
         let count = count_for(rest);
         let garage_w = GARAGE_BAY_M + if count > 0 { 0.0 } else { rest };
         if centre_entry && count > 0 {
             kinds.push("garage");
             widths.push(garage_w);
             kinds.push("entry");
-            widths.push(ENTRY_BAY_M);
+            widths.push(entry_bay_m);
         } else {
             kinds.push("entry");
-            widths.push(ENTRY_BAY_M);
+            widths.push(entry_bay_m);
             kinds.push("garage");
             widths.push(garage_w);
         }
@@ -668,7 +669,8 @@ fn fit_stair_porch(frame: &Frame, edge: Option<&Edge>, bay_s: [f64; 2], rise: f6
     let risers = (rise / STAIR_MAX_RISER).ceil();
     let riser = rise / risers;
     let bay_width = bay_s[1] - bay_s[0];
-    let width = STAIR_MAX_WIDTH.min(bay_width - 0.45);
+    let (stair_max_w, pier_margin) = if open_bay_windows() { (1.46, 0.36) } else { (STAIR_MAX_WIDTH, 0.45) };
+    let width = stair_max_w.min(bay_width - pier_margin);
     let edge = edge?;
     if !(width >= 0.9) {
         return None;
@@ -915,7 +917,8 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         let start = FRONT_END_PIER_M + widths[..eb].iter().fold(0.0, |a, b| a + b);
         stair = fit_stair_porch(frame, front, [start, start + widths[eb]], storeys[0]);
     }
-    let porch_head = if stair.is_some() { storeys[0] - 0.12 } else { (storeys[0] - 0.12).min(risers as f64 * RISER_M + stoop_door_clear()) };
+    let head_inset = if open_bay_windows() { 0.05 } else { 0.12 };
+    let porch_head = if stair.is_some() { storeys[0] - head_inset } else { (storeys[0] - 0.12).min(risers as f64 * RISER_M + stoop_door_clear()) };
     let front_elevation = json!({
         "bays": bays,
         "endPier": FRONT_END_PIER_M,
@@ -1363,6 +1366,7 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
     let top = base + rise;
     let door = stair_door();
     let head = top + door + 0.15;
+    let step_inset = if open_bay_windows() { 0.004 } else { 0.0 };
     let mut k = 1.0;
     while draw_steps && k <= risers {
         let feet = k == 1.0 && crate::typology::wall_feet();
@@ -1377,7 +1381,7 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
         }
         plan.add_box(
             &basis,
-            PartArgs::new("stoop-step", "base", entry.s0, entry.s1, step_y0, base + k * riser, -depth, -(k - 1.0) * tread)
+            PartArgs::new("stoop-step", "base", entry.s0 + step_inset, entry.s1 - step_inset, step_y0, base + k * riser, -depth, -(k - 1.0) * tread)
                 .edge(ei)
                 .storey(0)
                 .bay(entry_bay)
@@ -2923,6 +2927,7 @@ fn add_stucco_row_close_detail(
         }
         let steps: Vec<Part> = plan.parts.iter().filter(|p| p.kind == "stoop-step" && p.edge == Some(entry_edge.index)).cloned().collect();
         let stoop = json!({ "stoop": true });
+        let nosing_lift = if open_bay_windows() { 0.002 } else { 0.0 };
         for step in &steps {
             cx.bx(
                 plan,
@@ -2930,7 +2935,7 @@ fn add_stucco_row_close_detail(
                 CK::TRIM,
                 "base",
                 "nosing",
-                [step.s0, step.s1, step.y1 - 0.035, step.y1, step.w1 - 0.01, (step.w1 + 0.02).min(fit(step.w1 + 0.02, entry_edge))],
+                [step.s0, step.s1, step.y1 - 0.035, step.y1 + nosing_lift, step.w1 - 0.01, (step.w1 + 0.02).min(fit(step.w1 + 0.02, entry_edge))],
                 Some(&stoop),
             );
         }

@@ -791,8 +791,22 @@ impl Player {
             speed::WALK_MPS
         };
         let before = self.character.feet();
+        // On steep residential staircases (> 32 deg, e.g. 35-38 deg house flights — zero effect on
+        // SF streets <= 18 deg or 30 deg subway ramps), naturally pace walking speed down from flat
+        // WALK_MPS (1.6 m/s) to realistic human stair cadence (~0.70 m/s -> 1 footstep per tread).
+        let stair_pace = if self.character.grounded && !input.sprint && !crouched && !input.aim {
+            world
+                .raycast(before + DVec3::Y * 0.18, DVec3::NEG_Y, 0.42, crate::world::layer::WORLD | crate::world::layer::STREET, None)
+                .filter(|h| h.normal.y < 0.848 && h.normal.y >= 0.70)
+                .map_or(1.0, |h| {
+                    let t = ((0.848 - h.normal.y) / (0.848 - 0.814)).clamp(0.0, 1.0);
+                    1.0 - t * 0.5625
+                })
+        } else {
+            1.0
+        };
         let (wx_speed_scale, wx_push_x, wx_push_z) = self.weather.on_foot_modifiers(before.x, before.z, lx, lz);
-        let eff_speed = target_speed * wx_speed_scale;
+        let eff_speed = target_speed * stair_pace * wx_speed_scale;
         let (mut dx, mut dz) = self.momentum.step(lx * eff_speed + wx_push_x, lz * eff_speed + wx_push_z, dt, input.aim || crouched, before.x, before.z);
         // (`Character::jump_assist`; off, a Jump only from the ground as before)
         if let Some(start) = self.character.jump_step(input.jump && !crouched, speed::JUMP_MPS) {
