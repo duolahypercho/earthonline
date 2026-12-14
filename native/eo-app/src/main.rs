@@ -1407,7 +1407,15 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--walk-chroma" | "--no-walk-chroma"
             // (`--brick-tone`, SU1; opt-in) the brick pavers' colour measured against their concrete (eo-render street_pbr.rs)
             | "--brick-tone" | "--no-brick-tone"
-            | "--switchback-streets" | "--no-switchback-streets"
+            // (`--market-corridor-look`; opt-in) Market Street 1:1 vlog-referenced corridor lookdev & architectural fidelity
+            | "--market-corridor-look" | "--no-market-corridor-look" => {
+                if s == "--market-corridor-look" || s == "--no-market-corridor-look" {
+                    let on = s == "--market-corridor-look";
+                    eo_landmarks::features::set_market_corridor_look(on);
+                    eo_render::street_pbr::set_market_corridor_look(on);
+                }
+            }
+            "--switchback-streets" | "--no-switchback-streets"
             | "--road-wear" | "--no-road-wear" | "--pavement-age" | "--no-pavement-age"
             | "--street-tapers" | "--no-street-tapers" | "--bikeways" | "--no-bikeways"
             | "--bike-lane-green" | "--no-bike-lane-green"

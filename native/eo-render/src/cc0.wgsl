@@ -2178,9 +2178,15 @@ fn cc0_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: ve
     if (!cc0_on(CC0_RUN_GROUND) || world.y < LM_SEA_LEVEL_Y - 0.5) {
         return;
     }
-    let sets = cc0_ground_sets((*s).albedo);
-    if (sets.x < 0) {
+    let sets_raw = cc0_ground_sets((*s).albedo);
+    if (sets_raw.x < 0) {
         return;
+    }
+    let mcl_fc_g = mcl_fidi_forecourt(world.xz);
+    let mcl_granite = SF_MARKET_CORRIDOR_LOOK && (CITY_CLASS == 0u || CITY_CLASS == 1u) && mcl_fc_g.x > -1e8 && n.y > 0.94 && world.y < LM_SEA_LEVEL_Y + 8.5;
+    let sets = select(sets_raw, vec3<i32>(CC0_L_CONCRETE_FLOOR_WORN_001, CC0_L_CONCRETE_FLOOR_WORN_001, 55), mcl_granite);
+    if (mcl_granite) {
+        (*s).albedo = select(vec3<f32>(0.620, 0.625, 0.645), vec3<f32>(0.495, 0.555, 0.540), abs(mcl_fc_g.y) < 16.4);
     }
 // sf:LAWN_PHOTOREAL-
     let is_lawn = sets.x == CC0_L_GRASS004;
@@ -2202,7 +2208,7 @@ fn cc0_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: ve
     // (`--aaa-buildings`) Subtle organic multi-scale variation on open ground and steep
     // urban cut-banks, without discontinuous parcel-cell seams or blurry paint blotches.
     var aaa_tn = vec2<f32>(0.0);
-    let aaa_paved = SF_AAA_DETAIL && n.y > 0.97 && world.y < LM_SEA_LEVEL_Y + 6.5 && hm_ground_w < 0.05 && sets.x == CC0_L_CONCRETE_FLOOR_WORN_001;
+    let aaa_paved = (SF_AAA_DETAIL && n.y > 0.97 && world.y < LM_SEA_LEVEL_Y + 6.5 && hm_ground_w < 0.05 && sets.x == CC0_L_CONCRETE_FLOOR_WORN_001) || mcl_granite;
     if (SF_AAA_DETAIL && !aaa_paved) {
         let mid_fade = 1.0 - smoothstep(550.0, 1050.0, dist);
         if (mid_fade > 0.001) {
@@ -2533,7 +2539,18 @@ fn cc0_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: ve
         (*s).ao *= 1.0 - 0.36 * cavity * reach;
         (*s).albedo *= mix(vec3<f32>(1.0), vec3<f32>(0.91, 0.99, 1.04) * (1.0 - 0.26 * cavity), reach);
     }
-    if (aaa_paved) {
+    if (mcl_granite) {
+        // (`--market-corridor-look`) Ultra-lean 1.25 m Market-aligned honed granite slab scoring
+        // reusing `cc0_ground`'s already-sampled 4K stone scan and `dist`/`dpx`/`dpy` (zero register spill).
+        let c = mcl_fc_g * 0.8;
+        let d = abs(fract(c + 0.5) - 0.5);
+        let fw = max(length(dpx.xz), length(dpy.xz)) * 0.8;
+        let g = (1.0 - smoothstep(0.005, 0.005 + fw * 1.15, min(d.x, d.y))) * (1.0 - smoothstep(0.22, 0.72, fw)) * (1.0 - smoothstep(35.0, 105.0, dist));
+        let r = st_hash(floor(c) + vec2<f32>(5.3, 11.7));
+        (*s).albedo *= (1.0 + (r - 0.5) * 0.09) * (1.0 - 0.22 * g);
+        (*s).ao *= (1.0 - 0.24 * g);
+        (*s).rough = clamp(select(0.46, 0.54, abs(mcl_fc_g.y) < 16.4) + 0.20 * g, 0.34, 0.90);
+    } else if (aaa_paved) {
         // Paved waterfront / urban concrete terrain (`w27146063` Embarcadero promenade in `08`):
         // applied after `cc0_ground_apply` so architectural joint grooves & bevelled normals survive intact.
         cc0_promenade_scoring(s, world, n, dpx, dpy);
@@ -2901,7 +2918,12 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
         let pv = sp_pave(la, p, gx, gy, world, la == CC0_L_COBBLESTONE_FLOOR_08);
         // at its material's albedo: the post's 0.92 share of the pattern carries the scale over the tint's concrete base
         var cal = vec3<f32>(max((sp_pave_cal(la) / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, 0.05));
-        if (SF_BRICK_TONE && la == CC0_L_HERRINGBONE_PAVEMENT) {
+        if (SF_MARKET_CORRIDOR_LOOK && la == CC0_L_HERRINGBONE_PAVEMENT) {
+            // (`--market-corridor-look`) Real Market St dusty rose-terracotta herringbone brick calibrated
+            // to eye-level shade & sun vlogs (01_market_spear_sw_1to1.png & 07_market_embarcadero_sunny_bricks.png).
+            let mcl_brick = vec3<f32>(0.455, 0.335, 0.330) / max(CC0_PLAZA_BRICK, vec3<f32>(0.02));
+            cal = max((mcl_brick / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, vec3<f32>(0.05));
+        } else if (SF_BRICK_TONE && la == CC0_L_HERRINGBONE_PAVEMENT) {
             // (`--brick-tone`) the brick's colour as measured against its concrete (street_pbr.rs BRICK_OVER_*)
             cal = max((sp_pave_cal(la) * SP_BRICK_TONE_FIX / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, vec3<f32>(0.05));
         }
@@ -3234,6 +3256,21 @@ fn cc0_scoring(s: ptr<function, Surface>, rel: vec3<f32>, n_geom: vec3<f32>, acr
 // and horizontal waterfront concrete decks): anisotropic-safe 1.60 m architectural expansion-joint
 // grid, 6.40 m control-joint saw cuts, per-slab pour tone variation, joint silt/AO, bevelled
 // normals, and broomed coastal concrete aggregate mottling.
+// (`--market-corridor-look`) Financial District Market Street forecourt coordinates `(along, perp)`
+// in Market Street's exact corridor frame (Embarcadero to 2nd St, strictly outside surveyed
+// Embarcadero / Harry Bridges Plazas `w27146063` & `r13012670`). Compiled out outside CITY_GENERAL/CITY_ALL.
+fn mcl_fidi_forecourt(wxz: vec2<f32>) -> vec2<f32> {
+    if (!SF_MARKET_CORRIDOR_LOOK || (CITY_CLASS != 0u && CITY_CLASS != 1u)) {
+        return vec2<f32>(-1e9, 0.0);
+    }
+    let excl = (wxz.x >= 2071.0 && wxz.y <= -1757.5) || (wxz.x >= 2160.0 && wxz.y <= -1810.0);
+    let rel = wxz - vec2<f32>(2206.4, -1865.1);
+    let along = dot(rel, vec2<f32>(-0.7082, 0.7060));
+    let perp = dot(rel, vec2<f32>(0.7060, 0.7082));
+    let inside = !excl && along >= -15.0 && along <= 680.0 && abs(perp) >= 7.0 && abs(perp) <= 68.0;
+    return select(vec2<f32>(-1e9, 0.0), vec2<f32>(along, perp), inside);
+}
+
 fn cc0_promenade_scoring(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
     // Several upward-facing slabs and station platforms lack a kerb coordinate.
     // Their scanned concrete already supplies its finish. A world-aligned square

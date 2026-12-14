@@ -44,7 +44,7 @@ pub(crate) fn add(
             .map(|id| id.trim_start_matches("sf-building-").to_string()),
     );
 
-    let cache_tag = format!(
+    let mut cache_tag = format!(
         "runs={};claimed={};streetscape={};brick={};ml={:.4};rl={:.4};ctw={:.4};fl={:.4};og={:.4}",
         market_entries.len(),
         claimed_buildings.len(),
@@ -56,6 +56,9 @@ pub(crate) fn add(
         o.footway_lift,
         o.open_ground_lift,
     );
+    if eo_landmarks::features::market_corridor_look() {
+        cache_tag.push_str(";mcl=1");
+    }
 
     let surface_at = |x: f64, z: f64| sw.surface_at(x, z, None);
     let is_sidewalk = |x: f64, z: f64| {

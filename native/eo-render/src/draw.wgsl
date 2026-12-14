@@ -3543,23 +3543,24 @@ fn shade(in: VOut) -> vec4<f32> {
         cc0_ground(&s, in.world, n, g_dpx, g_dpy); // (`--bare-ground`) not under the bare ground and the rock: they draw their own
     }
 // sf:end
+    let mcl_fidi_paved = SF_MARKET_CORRIDOR_LOOK && (CITY_CLASS == 0u || CITY_CLASS == 1u) && cc0_plain && mcl_fidi_forecourt(in.world.xz).x > -1e8 && n.y > 0.94 && in.world.y < LM_SEA_LEVEL_Y + 8.5;
 // sf:TURF+
-    if (cc0_plain) {
+    if (cc0_plain && !mcl_fidi_paved) {
         nt_turf(&s, nt_w, in.world, n, dpx, dpy); // (`--turf`) the grass as a canopy (landmarks_surface.wgsl)
     }
 // sf:end
 // sf:COVER+
-    if (cc0_plain) {
+    if (cc0_plain && !mcl_fidi_paved) {
         nt_cover(&s, nc_w, in.world, n, dpx, dpy); // (`--ground-cover`) grass, brush, groves and chert (landmarks_surface.wgsl)
     }
 // sf:end
 // sf:BARE+
-    if (cc0_plain && nb_w.x > 0.0) {
+    if (cc0_plain && !mcl_fidi_paved && nb_w.x > 0.0) {
         nt_bare(&s, nb_w, in.world, n, dpx, dpy); // (`--bare-ground`) gravel, fines and weeds; a revetment's rock (landmarks_surface.wgsl)
     }
 // sf:end
 // sf:NATURAL_GROUND+
-    if (cc0_plain || gg3_ground) {
+    if ((cc0_plain && !mcl_fidi_paved) || gg3_ground) {
         ng_ground(&s, in.world, n, dpx, dpy, vcol, in.aux, gg3_ground); // (`--natural-ground`) wild grass, scrub, wood and trails as a canopy (terrain_cover.wgsl)
     }
 // sf:end

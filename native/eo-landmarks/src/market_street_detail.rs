@@ -424,6 +424,8 @@ struct Batches {
     utility_patches: MeshArrays,
     vault_hatches: MeshArrays,
     kiosk_green: MeshArrays,
+    kiosk_enamel: MeshArrays,
+    kiosk_brass: MeshArrays,
     bigbelly: MeshArrays,
     floral_foliage: MeshArrays,
     floral_petals: MeshArrays,
@@ -454,6 +456,8 @@ impl Batches {
             utility_patches: MeshArrays::new("market-st:utility-patches:precast"),
             vault_hatches: MeshArrays::new("market-st:vault-hatches:steel"),
             kiosk_green: MeshArrays::new("market-st:kiosk-green:steel"),
+            kiosk_enamel: MeshArrays::new("market-st:kiosk-enamel:steel"),
+            kiosk_brass: MeshArrays::new("market-st:kiosk-brass:metallic"),
             bigbelly: MeshArrays::new("market-st:bigbelly:steel"),
             floral_foliage: MeshArrays::new("market-st:floral-foliage:grass"),
             floral_petals: MeshArrays::new("market-st:floral-petals:stucco"),
@@ -507,6 +511,8 @@ impl Batches {
         push(self.utility_patches, false, false, None, plain_material(0.86, 0.0, "sidewalk"));
         push(self.vault_hatches, false, false, None, plain_material(0.58, 0.55, "facade-metal"));
         push(self.kiosk_green, true, false, None, plain_material(0.44, 0.12, "painted-metal"));
+        push(self.kiosk_enamel, true, false, None, plain_material(0.26, 0.14, "painted-metal"));
+        push(self.kiosk_brass, true, false, None, plain_material(0.24, 0.90, "facade-metal"));
         push(self.bigbelly, true, false, None, plain_material(0.48, 0.18, "painted-metal"));
         push(self.floral_foliage, true, false, None, plain_material(0.72, 0.0, "facade-painted"));
         push(self.floral_petals, true, false, None, plain_material(0.76, 0.0, "facade-painted"));
@@ -1561,25 +1567,69 @@ fn build_sidewalk_and_furniture(
                         if can_place_at(kx, kz, 0.85, &placed_furniture) && !near_any(&placed_kiosks, [kx, kz], 58.0) {
                             let ky = (q.surface_at)(kx, kz);
                             let kf = LocalFrame::from_dir([kx, ky, kz], tan);
-                            // Circular molded cast-iron base plinth embedded into sidewalk
-                            kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, -0.06, 0.34, 0.72, 0.68, 14, kiosk_green, true);
-                            kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 0.34, 0.68, 0.64, 0.60, 14, kiosk_green, true);
-                            // Illuminated cylindrical poster drum
-                            kf.add_cyl(&mut b.shelter_vitrine, 0.0, 0.0, 0.68, 2.58, 0.56, 0.56, 14, poster_cream, false);
-                            // 4 fluted vertical dark-green cast-iron pilasters framing poster bays
-                            for k_i in 0..4 {
-                                let ang = k_i as f64 * (PI * 0.5) + 0.4;
-                                let (px, pz) = (ang.cos() * 0.57, ang.sin() * 0.57);
-                                kf.add_cyl(&mut b.kiosk_green, px, pz, 0.66, 2.62, 0.055, 0.050, 6, kiosk_green, true);
+                            if crate::features::market_corridor_look() {
+                                // (`--market-corridor-look`, 01_market_spear_sw_1to1.png): authentic glossy
+                                // hunter-green cast-iron JCDecaux Morris kiosk with metallic brass trim,
+                                // multi-band backlit SF cultural poster drum, and curved reflective glass.
+                                let enamel_green = srgb_hex(0x224637);
+                                let enamel_dark = srgb_hex(0x19362a);
+                                let brass_gold = srgb_hex(0xd4af58);
+                                let poster_alt = (placed_kiosks.len() + ri) % 2 == 1;
+                                let (p_main, p_head, p_band, p_accent) = if poster_alt {
+                                    (srgb_hex(0x1f5278), srgb_hex(0xebe5da), srgb_hex(0xc43c2c), srgb_hex(0xd8a846))
+                                } else {
+                                    (srgb_hex(0x155ea8), srgb_hex(0x3a8ed8), srgb_hex(0xede8de), srgb_hex(0xc83c2c))
+                                };
+                                // Stepped molded cast-iron pedestal plinth + brass base collar
+                                kf.add_cyl(&mut b.kiosk_enamel, 0.0, 0.0, -0.06, 0.28, 0.74, 0.70, 16, enamel_dark, true);
+                                kf.add_cyl(&mut b.kiosk_enamel, 0.0, 0.0, 0.28, 0.64, 0.66, 0.60, 16, enamel_green, true);
+                                kf.add_cyl(&mut b.kiosk_brass, 0.0, 0.0, 0.64, 0.70, 0.615, 0.605, 16, brass_gold, true);
+                                // Backlit multi-band SF cultural poster drum (deep cobalt/ivory/vermilion blocks)
+                                kf.add_cyl(&mut b.shelter_vitrine, 0.0, 0.0, 0.70, 0.96, 0.545, 0.545, 16, p_accent, false);
+                                kf.add_cyl(&mut b.shelter_vitrine, 0.0, 0.0, 0.96, 1.56, 0.545, 0.545, 16, p_main, false);
+                                kf.add_cyl(&mut b.shelter_vitrine, 0.0, 0.0, 1.56, 1.98, 0.545, 0.545, 16, p_band, false);
+                                kf.add_cyl(&mut b.shelter_vitrine, 0.0, 0.0, 1.98, 2.34, 0.545, 0.545, 16, p_main, false);
+                                kf.add_cyl(&mut b.shelter_vitrine, 0.0, 0.0, 2.34, 2.58, 0.545, 0.545, 16, p_head, false);
+                                // Curved reflective tempered-glass outer vitrine cylinder
+                                kf.add_cyl(&mut b.shelter_glass, 0.0, 0.0, 0.70, 2.58, 0.570, 0.570, 16, srgb_hex(0xb8c8d4), false);
+                                // 4 fluted hunter-green cast-iron pilasters with metallic brass capitals
+                                for k_i in 0..4 {
+                                    let ang = k_i as f64 * (PI * 0.5) + 0.4;
+                                    let (px, pz) = (ang.cos() * 0.582, ang.sin() * 0.582);
+                                    kf.add_cyl(&mut b.kiosk_enamel, px, pz, 0.66, 2.52, 0.052, 0.048, 8, enamel_green, true);
+                                    kf.add_cyl(&mut b.kiosk_brass, px, pz, 2.50, 2.60, 0.062, 0.068, 8, brass_gold, true);
+                                }
+                                // Ornate cornice + gleaming metallic brass "SAN FRANCISCO" frieze ring
+                                kf.add_cyl(&mut b.kiosk_enamel, 0.0, 0.0, 2.58, 2.86, 0.66, 0.74, 16, enamel_green, true);
+                                kf.add_cyl(&mut b.kiosk_brass, 0.0, 0.0, 2.65, 2.78, 0.715, 0.725, 16, brass_gold, false);
+                                // Stepped ribbed bell-dome roof + brass crown collar, orb & finial spire
+                                kf.add_cyl(&mut b.kiosk_enamel, 0.0, 0.0, 2.86, 3.26, 0.70, 0.54, 16, enamel_green, true);
+                                kf.add_cyl(&mut b.kiosk_enamel, 0.0, 0.0, 3.26, 3.64, 0.54, 0.24, 16, enamel_dark, true);
+                                kf.add_cyl(&mut b.kiosk_brass, 0.0, 0.0, 3.62, 3.74, 0.24, 0.16, 12, brass_gold, true);
+                                kf.add_cyl(&mut b.kiosk_enamel, 0.0, 0.0, 3.74, 3.92, 0.15, 0.09, 12, enamel_green, true);
+                                kf.add_cyl(&mut b.kiosk_brass, 0.0, 0.0, 3.92, 4.04, 0.095, 0.095, 10, brass_gold, true);
+                                kf.add_cyl(&mut b.kiosk_brass, 0.0, 0.0, 4.04, 4.30, 0.045, 0.014, 8, brass_gold, true);
+                            } else {
+                                // Circular molded cast-iron base plinth embedded into sidewalk
+                                kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, -0.06, 0.34, 0.72, 0.68, 14, kiosk_green, true);
+                                kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 0.34, 0.68, 0.64, 0.60, 14, kiosk_green, true);
+                                // Illuminated cylindrical poster drum
+                                kf.add_cyl(&mut b.shelter_vitrine, 0.0, 0.0, 0.68, 2.58, 0.56, 0.56, 14, poster_cream, false);
+                                // 4 fluted vertical dark-green cast-iron pilasters framing poster bays
+                                for k_i in 0..4 {
+                                    let ang = k_i as f64 * (PI * 0.5) + 0.4;
+                                    let (px, pz) = (ang.cos() * 0.57, ang.sin() * 0.57);
+                                    kf.add_cyl(&mut b.kiosk_green, px, pz, 0.66, 2.62, 0.055, 0.050, 6, kiosk_green, true);
+                                }
+                                // Cornice frieze ring + gold-bronze "SAN FRANCISCO" trim accent
+                                kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 2.58, 2.84, 0.65, 0.72, 14, kiosk_green, true);
+                                kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 2.66, 2.75, 0.69, 0.69, 14, kiosk_gold, false);
+                                // Stepped ribbed bell-dome roof + finial spire
+                                kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 2.84, 3.24, 0.68, 0.52, 14, kiosk_green, true);
+                                kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 3.24, 3.62, 0.52, 0.24, 14, kiosk_green, true);
+                                kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 3.62, 3.88, 0.16, 0.08, 10, kiosk_green, true);
+                                kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 3.88, 4.24, 0.045, 0.018, 8, kiosk_gold, true);
                             }
-                            // Cornice frieze ring + gold-bronze "SAN FRANCISCO" trim accent
-                            kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 2.58, 2.84, 0.65, 0.72, 14, kiosk_green, true);
-                            kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 2.66, 2.75, 0.69, 0.69, 14, kiosk_gold, false);
-                            // Stepped ribbed bell-dome roof + finial spire
-                            kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 2.84, 3.24, 0.68, 0.52, 14, kiosk_green, true);
-                            kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 3.24, 3.62, 0.52, 0.24, 14, kiosk_green, true);
-                            kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 3.62, 3.88, 0.16, 0.08, 10, kiosk_green, true);
-                            kf.add_cyl(&mut b.kiosk_green, 0.0, 0.0, 3.88, 4.24, 0.045, 0.018, 8, kiosk_gold, true);
 
                             // Soft warm poster-drum night glow
                             b.lights.push(LandmarkLight {
@@ -1755,39 +1805,44 @@ fn build_sidewalk_and_furniture(
 
     // 8. Flush concrete tree-well collar rings strictly outside `EmbarcaderoTreeGrate`
     //    (`basins.rs` grate outer radius = `0.5 * across * 0.92`; `0.96` keeps >= 30 mm radial clearance).
-    let collar_r_inner = 0.5 * std.tree_basin_m * 0.96;
-    let collar_r_outer = collar_r_inner + 0.14;
-    for &tsite in &q.tree_sites {
-        if !corridor.in_corridor(tsite, 26.0)
-            || !(q.is_sidewalk)(tsite[0], tsite[1])
-            || (q.is_building)(tsite[0], tsite[1])
-            || (q.is_carriageway)(tsite[0], tsite[1])
-        {
-            continue;
-        }
-        let segs = 12usize;
-        let outer_clear = (0..segs).all(|i| {
-            let a = (i as f64 / segs as f64) * TAU;
-            let ox = tsite[0] + a.cos() * collar_r_outer;
-            let oz = tsite[1] + a.sin() * collar_r_outer;
-            !(q.is_building)(ox, oz) && !(q.is_carriageway)(ox, oz)
-        });
-        if !outer_clear {
-            continue;
-        }
-        for i in 0..segs {
-            let a0 = (i as f64 / segs as f64) * TAU;
-            let a1 = ((i + 1) as f64 / segs as f64) * TAU;
-            let pt = |ang: f64, r: f64| -> V3 {
-                let x = tsite[0] + ang.cos() * r;
-                let z = tsite[1] + ang.sin() * r;
-                [x, (q.surface_at)(x, z) + 0.005, z]
-            };
-            push_up_quad_world(
-                &mut b.utility_patches,
-                [pt(a0, collar_r_inner), pt(a0, collar_r_outer), pt(a1, collar_r_outer), pt(a1, collar_r_inner)],
-                tree_collar_col,
-            );
+    //    Under `--market-corridor-look` (01_market_spear_sw_1to1.png & 06_market_main_tree_grates.png),
+    //    real Market St cast-iron tree grates sit flush in the clay bricks without pale concrete rings
+    //    (and empty unplanted survey sites must never show floating white circles on bare brick).
+    if !crate::features::market_corridor_look() {
+        let collar_r_inner = 0.5 * std.tree_basin_m * 0.96;
+        let collar_r_outer = collar_r_inner + 0.14;
+        for &tsite in &q.tree_sites {
+            if !corridor.in_corridor(tsite, 26.0)
+                || !(q.is_sidewalk)(tsite[0], tsite[1])
+                || (q.is_building)(tsite[0], tsite[1])
+                || (q.is_carriageway)(tsite[0], tsite[1])
+            {
+                continue;
+            }
+            let segs = 12usize;
+            let outer_clear = (0..segs).all(|i| {
+                let a = (i as f64 / segs as f64) * TAU;
+                let ox = tsite[0] + a.cos() * collar_r_outer;
+                let oz = tsite[1] + a.sin() * collar_r_outer;
+                !(q.is_building)(ox, oz) && !(q.is_carriageway)(ox, oz)
+            });
+            if !outer_clear {
+                continue;
+            }
+            for i in 0..segs {
+                let a0 = (i as f64 / segs as f64) * TAU;
+                let a1 = ((i + 1) as f64 / segs as f64) * TAU;
+                let pt = |ang: f64, r: f64| -> V3 {
+                    let x = tsite[0] + ang.cos() * r;
+                    let z = tsite[1] + ang.sin() * r;
+                    [x, (q.surface_at)(x, z) + 0.005, z]
+                };
+                push_up_quad_world(
+                    &mut b.utility_patches,
+                    [pt(a0, collar_r_inner), pt(a0, collar_r_outer), pt(a1, collar_r_outer), pt(a1, collar_r_inner)],
+                    tree_collar_col,
+                );
+            }
         }
     }
 
