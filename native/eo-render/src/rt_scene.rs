@@ -1900,6 +1900,18 @@ impl RtScene {
     /// (`--rt-dynamic-lights`) Extract up to 32 nearest moving vehicle headlights + taillights
     /// (zero per-frame heap allocation) and merge them into `rt_local_lights` ahead of RTGI/DDGI.
     pub fn sync_dynamic_lights(&self, enc: &mut wgpu::CommandEncoder, agents: Option<&crate::agents::AgentsGpu>, eye: Vec3, look: &crate::look::LookGpu) {
+        self.sync_dynamic_lights_with_ts(enc, agents, eye, look, None);
+    }
+
+    /// Timestamped variant of [`Self::sync_dynamic_lights`] writing a begin/end pair at `ts`.
+    pub fn sync_dynamic_lights_with_ts(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        agents: Option<&crate::agents::AgentsGpu>,
+        eye: Vec3,
+        look: &crate::look::LookGpu,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+    ) {
         let Some(gpu) = &self.dyn_lights_gpu else { return };
         if !look.options.rt_local_lights {
             self.set_local_lights_mode(0.0);
@@ -1915,7 +1927,7 @@ impl RtScene {
         } else {
             ext.extract(eye, &[], ctx).len()
         };
-        gpu.encode(&self.queue, enc, &ext.emitters()[..emitters_len]);
+        gpu.encode(&self.queue, enc, &ext.emitters()[..emitters_len], ts);
         drop(ext);
         // `2.0` signals active dynamic vehicle emitters so daytime tunnels also evaluate `rt_eval_local_lights`.
         self.set_local_lights_mode(if emitters_len > 0 { 2.0 } else { 1.0 });

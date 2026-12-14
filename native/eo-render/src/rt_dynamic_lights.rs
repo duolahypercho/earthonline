@@ -618,7 +618,13 @@ impl RtDynamicLightsGpu {
     }
 
     /// Upload the extracted dynamic emitters and encode the GPU merge pass into `merged_lights`.
-    pub(crate) fn encode(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, emitters: &[RtDynamicLight]) {
+    pub(crate) fn encode(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        emitters: &[RtDynamicLight],
+        ts: Option<(&wgpu::QuerySet, u32)>,
+    ) {
         let count = emitters.len().min(MAX_RT_DYNAMIC_LIGHTS);
         if count > 0 {
             queue.write_buffer(&self.dyn_lights, 0, bytemuck::cast_slice(&emitters[..count]));
@@ -633,7 +639,11 @@ impl RtDynamicLightsGpu {
 
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("rt-dynamic-lights-merge"),
-            timestamp_writes: None,
+            timestamp_writes: ts.map(|(q, slot)| wgpu::ComputePassTimestampWrites {
+                query_set: q,
+                beginning_of_pass_write_index: Some(slot),
+                end_of_pass_write_index: Some(slot + 1),
+            }),
         });
         pass.set_bind_group(0, &self.merge_bg, &[]);
         pass.set_pipeline(&self.merge_dyn_pipe);
