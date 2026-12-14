@@ -1230,6 +1230,24 @@ pub fn append_with_water_profiles(
             gm.rough_flatten = FERRY_INTERIOR_WARM_TAG;
             gm.base = [0.0, ferry_base_y as f32, 0.0, 1.0];
             materials.named("structure:ferry-interior:vault-plaster", gm)
+        } else if s.name == "ferry-interior:tile-accent" {
+            // Ferry Building 1F merchant subway/emerald/crimson glazed tiles: preserves 4K `rectangular_facade_tiles`
+            // and adds warm ~2700K evening practical shop-interior glow inside 1F alcoves (zero daytime change!).
+            let mut gm = material(&s.material, ferry_nave_center, false);
+            gm.flags = F_VERTEX_COLOUR | surface_flags(SURFACE_PRECAST);
+            gm.params[0] = 0.18;
+            gm.rough_flatten = FERRY_INTERIOR_WARM_TAG;
+            gm.base = [0.0, ferry_base_y as f32, 0.0, 1.0];
+            materials.named("structure:ferry-interior:tile-accent", gm)
+        } else if s.name == "ferry-interior:wood" {
+            // Ferry Building honey-oak shop counters, walnut kiosks & 2F handrails: preserves 4K `WoodSiding009`
+            // and adds warm ~2700K evening practical shop-interior spill inside 1F alcoves (zero daytime change!).
+            let mut gm = material(&s.material, ferry_nave_center, false);
+            gm.flags = F_VERTEX_COLOUR | surface_flags(SURFACE_PRECAST);
+            gm.params[0] = 0.40;
+            gm.rough_flatten = FERRY_INTERIOR_WARM_TAG;
+            gm.base = [0.0, ferry_base_y as f32, 0.0, 1.0];
+            materials.named("structure:ferry-interior:wood", gm)
         } else if s.name == "ferry-building:clock-hands" {
             // Live animated tower clock hands: crisp dark-bronze painted steel matching
             // `ferry-building:frame` (casting shadows cleanly when `s.cast` is true).

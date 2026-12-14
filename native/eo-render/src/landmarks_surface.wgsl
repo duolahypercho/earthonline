@@ -4805,27 +4805,35 @@ fn lm_ferry_concrete_floor(
         return;
     }
 
-    // Calibrated deep cool charcoal-slate honed concrete (`#525a60`-`#646e74` rendered sheen,
+    // Calibrated deep cool charcoal-slate honed concrete (`#4a5258`-`#5e686f` rendered sheen,
     // matched 1:1 to real 4K Ferry Building `sheet_05 #02` & `sheet_07 #25-30`) with rich cloudy
-    // multi-scale power-trowel mottling & cool slate-blue mineral aggregate (zero khaki/beige cast!).
+    // multi-scale power-trowel mottling, speckled mineral aggregate & foot-traffic wear breakup!
     let slab_id = floor(p_uv / 3.0);
     let slab_h = lm_ferry_hash2(slab_id + vec2<f32>(3.1, 7.9));
-    let m_macro = lm_ferry_vnoise(p_uv * 0.14 + vec2<f32>(5.7, 1.9));
-    let m_broad = lm_ferry_vnoise(p_uv * 0.38 + vec2<f32>(2.3, 6.1));
-    let m_med = lm_ferry_vnoise(p_uv * 1.45 + vec2<f32>(9.4, 3.7));
-    let m_fine = lm_ferry_vnoise(p_uv * 6.20 + vec2<f32>(14.2, 8.5));
+    let m_macro = lm_ferry_vnoise(p_uv * 0.16 + vec2<f32>(5.7, 1.9));
+    let m_broad = lm_ferry_vnoise(p_uv * 0.44 + vec2<f32>(2.3, 6.1));
+    let m_med = lm_ferry_vnoise(p_uv * 1.65 + vec2<f32>(9.4, 3.7));
+    let m_fine = lm_ferry_vnoise(p_uv * 6.80 + vec2<f32>(14.2, 8.5));
+    let agg_h = lm_ferry_hash2(floor(p_uv * 38.0) + vec2<f32>(4.1, 9.7));
     let trowel = m_macro * 0.30 + m_broad * 0.36 + m_med * 0.22 + m_fine * 0.12;
-    let fine_keep = 1.0 - lm_ss(0.015, 0.085, fp);
-    let mineral = mix(vec3<f32>(0.84, 0.95, 1.12), vec3<f32>(1.00, 1.01, 1.02), m_med);
-    let slab_var = 1.0 + (slab_h.y - 0.5) * 0.12;
-    var alb = (*s).albedo * vec3<f32>(0.42, 0.56, 0.72) * mineral * slab_var
-        * (0.76 + 0.46 * trowel) * (1.0 + (m_fine - 0.5) * 0.12 * fine_keep);
+    let fine_keep = 1.0 - lm_ss(0.014, 0.080, fp);
+    let agg_keep = 1.0 - lm_ss(0.006, 0.036, fp);
+    let mineral = mix(vec3<f32>(0.80, 0.92, 1.08), vec3<f32>(1.03, 1.01, 0.98), m_med);
+    let slab_var = 1.0 + (slab_h.y - 0.5) * 0.16;
+    let agg_grain = 1.0 + (agg_h.x - 0.5) * 0.16 * agg_keep + (m_fine - 0.5) * 0.18 * fine_keep;
+    var alb = (*s).albedo * vec3<f32>(0.34, 0.46, 0.59) * mineral * slab_var
+        * (0.58 + 0.78 * trowel) * agg_grain;
 
-    // High-polish satin-gloss traffic-burnished central concourse (`0.048-0.112`, catching crisp
-    // skylight, pedestrian, lattice-gate & warm shopfront reflections matching `sheet_05 #02` & `#30`)
-    // grading smoothly to `0.11-0.18` near piers.
-    let aisle_edge = lm_ss(1.4, 5.4, abs(p_uv.y));
-    var rough = clamp(mix(0.050, 0.132, aisle_edge) + (0.5 - trowel) * 0.042 + (slab_h.y - 0.5) * 0.020, 0.046, 0.19);
+    // Localized foot-traffic burnished central concourse (`0.048..0.15` mottled gloss) grading to
+    // scuffed satin (`0.14..0.28`) near piers & under the covered Central Crossing ceiling (suppressing
+    // unphysical cool-blue overhead sky-IBL sheen under the solid crossing soffit!).
+    let aisle_edge = lm_ss(1.3, 5.2, abs(p_uv.y));
+    let in_cross_ceil = 1.0 - lm_ss(13.0, 18.5, abs(p_uv.x));
+    let wear_cloud = (0.5 - m_broad) * 0.085 + (0.5 - m_med) * 0.045;
+    let base_r = mix(0.056, 0.165, aisle_edge) + wear_cloud + (slab_h.y - 0.5) * 0.032;
+    // Slightly higher roughness under covered crossing so raw sky-IBL does NOT paint a pale-blue stripe
+    // across the floor in front of solid brick walls, while bespoke warm 2700K pendant streaks shine crisply!
+    var rough = clamp(mix(base_r, max(base_r, 0.20), in_cross_ceil * 0.85), 0.046, 0.28);
     var ao = (*s).ao;
     var n_tilt = vec2<f32>(0.0);
     var joint_m = 0.0;
@@ -4919,44 +4927,65 @@ fn lm_ferry_concrete_floor(
     (*s).ao = clamp(ao, 0.20, 1.0);
     (*s).metal = 0.0;
     (*s).n = n_fl;
+    // Suppress exterior blue sky IBL inside the covered Central Crossing (`in_cross_ceil > 0.5`) so
+    // solid brick walls NEVER produce a cool-blue horizon sheen on the crossing floor (`interior2`)!
+    if (in_cross_ceil > 0.45) {
+        (*s).env = 1;
+    }
 
-    // 3. Physically Fresnel-weighted honed-concrete grazing reflections of the vaulted SF skylight
-    //    (daytime luminous satin-gloss cool blue-silver aisle reflection modulated by the 27 steel
-    //    arch trusses, matching `sheet_05 #02` & `#30`), warm golden Central Crossing orb reflections
-    //    under the covered crossing (`abs(p_uv.x) < 16.5`, ZERO blue sky bleed!), and rich ~2700K
-    //    evening pendant & shopfront reflections (`sheet_07 #25-#26`), cleanly broken by hairline cracks.
+    // 3. Physically Fresnel-weighted honed-concrete grazing & mid-angle reflections:
+    //    - Daytime open nave: cool blue-silver skylight reflection modulated by steel trusses (`sheet_05 #02`)
+    //    - Daytime Central Crossing: rich warm 2700K golden orb reflections directly beneath the hanging
+    //      milk-glass pendants + crisp warm bay-portal spill strictly aligned with the 3 open East portals!
+    //    - Evening/Night (`interior3`): lush glossy golden-amber 2700K pendant & glowing shopfront reflection
+    //      pools streaking down the honed concrete at BOTH foreground & grazing angles (`sheet_07 #25`).
     let v_dir = normalize(frame.cam_pos.xyz - world);
     let nv = clamp(dot(n_fl, v_dir), 0.001, 1.0);
-    let fres = 0.055 + 0.945 * pow(1.0 - nv, 3.8);
+    let fres = 0.065 + 0.935 * pow(1.0 - nv, 3.6);
+    let fres_warm = 0.26 + 0.74 * pow(1.0 - nv, 2.1);
     let r_fl = reflect(-v_dir, n_fl);
     let r_uv = vec2<f32>(dot(r_fl.xz, LM_FERRY_U), dot(r_fl.xz, LM_FERRY_V));
-    let gloss_w = (1.0 - lm_ss(0.05, 0.23, (*s).rough)) * (1.0 - 0.85 * crack_m) * (1.0 - 0.78 * joint_m);
+    let gloss_w = (1.0 - lm_ss(0.05, 0.30, base_r)) * (1.0 - 0.85 * crack_m) * (1.0 - 0.78 * joint_m);
     let night_w = clamp(skyu.night.x, 0.0, 1.0);
     let day_w = 1.0 - night_w;
 
-    // Project reflected ray to vaulted skylight (`y_rel = 17.8 m`) with GGX rough-lobe spread so
-    // the daytime skylight reflection forms a BROAD, LUMINOUS SATIN-GLOSS cool blue-silver wash
-    // strictly across the open nave light wells (`out_crossing = lm_ss(15.5, 22.0, abs(p_uv.x))`).
+    // Project reflected ray to vaulted skylight (`y_rel = 17.8 m`) strictly outside the Central Crossing.
     let t_sky = 17.8 / max(r_fl.y, 0.16);
     let hit_sky = p_uv + r_uv * t_sky;
     let aisle_sky = 1.0 - lm_ss(2.0, 5.6, abs(p_uv.y));
     let lobe_sky = 1.0 - lm_ss(4.8, 20.0, abs(hit_sky.y));
-    let out_crossing = lm_ss(15.5, 22.0, abs(p_uv.x));
+    let out_crossing = lm_ss(16.0, 22.5, abs(p_uv.x));
     let out_bridge = lm_ss(2.6, 5.8, abs(abs(p_uv.x) - 55.3));
     let truss_mod = 0.88 + 0.12 * cos(hit_sky.x * 0.8526);
     let sky_band = (0.54 * aisle_sky + 0.46 * lobe_sky) * out_crossing * out_bridge * truss_mod;
 
-    let t_low = 3.8 / max(r_fl.y, 0.12);
+    // Project reflected ray to 1F pendant / shopfront plane (`y_rel = 4.0 m`).
+    let t_low = 4.0 / max(r_fl.y, 0.10);
     let hit_low = p_uv + r_uv * t_low;
-    let shop_flank = lm_ss(1.0, 4.4, abs(p_uv.y)) * (1.0 - lm_ss(6.5, 10.5, abs(p_uv.y)));
-    let bay_pulse = 0.64 + 0.36 * lm_ss(-0.35, 0.55, cos(hit_low.x * 0.8526));
-    let in_crossing = 1.0 - lm_ss(13.5, 20.0, abs(p_uv.x));
-    let cross_pend = in_crossing * (0.62 + 0.38 * lm_ss(0.05, 0.85, cos(hit_low.x * 0.58) * cos(hit_low.y * 0.58)));
+    let shop_flank = lm_ss(0.8, 4.4, abs(p_uv.y)) * (1.0 - lm_ss(6.8, 10.5, abs(p_uv.y)));
+    let bay_pulse = 0.56 + 0.44 * lm_ss(-0.30, 0.65, cos(hit_low.x * 0.8526));
+    let in_crossing = 1.0 - lm_ss(13.5, 19.5, abs(p_uv.x));
 
-    let day_sky_refl = vec3<f32>(0.32, 0.44, 0.58) * (fres * sky_band * day_w * gloss_w * mix(0.76, 1.22, trowel));
-    let day_shop_refl = vec3<f32>(0.155, 0.112, 0.060) * (fres * (shop_flank * bay_pulse * 0.58 + cross_pend * 1.28) * day_w * gloss_w);
-    let night_amber_refl = vec3<f32>(0.54, 0.29, 0.088) * (fres * (0.42 + 0.72 * shop_flank * bay_pulse + 0.68 * cross_pend) * night_w * gloss_w * mix(0.75, 1.20, trowel));
-    rm_emit = rm_emit + day_sky_refl + day_shop_refl + night_amber_refl;
+    // Crisp individual warm pendant orb reflection streaks across the Central Crossing floor (`r13_04`)
+    let p_grid_x = cos((hit_low.x - 0.0) * 0.8526);
+    let p_grid_y = cos((hit_low.y + 0.5) * 0.52);
+    let orb_spot = lm_ss(0.32, 0.94, p_grid_x * p_grid_y);
+    let cross_warm = in_crossing * (0.48 + 0.92 * orb_spot);
+    // Open East bay portal daylight spill strictly aligned with the 3 open East doors (`p_uv.x ~ -13.4, -4.5, +4.4`)
+    let door_a = 1.0 - lm_ss(1.8, 3.6, abs(p_uv.x + 13.41));
+    let door_b = 1.0 - lm_ss(1.8, 3.6, abs(p_uv.x + 4.49));
+    let door_c = 1.0 - lm_ss(1.8, 3.6, abs(p_uv.x - 4.44));
+    let east_door_spill = in_crossing * max(door_a, max(door_b, door_c)) * lm_ss(-2.0, -14.0, p_uv.y) * 0.34;
+
+    // Evening longitudinal center-aisle pendant ribbon + glowing flank shop reflections (`r13_06`)
+    let aisle_pend = (1.0 - lm_ss(0.8, 4.6, abs(hit_low.y))) * (0.58 + 0.42 * lm_ss(-0.2, 0.8, cos(hit_low.x * 0.8526)));
+    let wear_mod = mix(0.68, 1.32, trowel);
+
+    let day_sky_refl = vec3<f32>(0.30, 0.42, 0.56) * (fres * sky_band * day_w * gloss_w * wear_mod);
+    let day_cross_refl = vec3<f32>(0.42, 0.27, 0.11) * (fres_warm * (shop_flank * bay_pulse * 0.28 + cross_warm * 0.72) * day_w * gloss_w * wear_mod);
+    let day_door_refl = vec3<f32>(0.24, 0.28, 0.34) * (fres * east_door_spill * day_w * gloss_w);
+    let night_amber_refl = vec3<f32>(1.18, 0.60, 0.17) * (fres_warm * (0.28 + 0.82 * shop_flank * bay_pulse + 0.68 * aisle_pend + 0.65 * cross_warm) * night_w * gloss_w * wear_mod);
+    rm_emit = rm_emit + day_sky_refl + day_cross_refl + day_door_refl + night_amber_refl;
 }
 
 // 2F 1898 Hand-Laid Speckled Venetian Marble Tesserae Mosaic Floor (`LM_FERRY_MOSAIC_FLOOR`):
@@ -5085,11 +5114,19 @@ fn lm_ferry_mosaic_floor(
             n_tilt = n_tilt + vs.edge_dir * (0.28 * sc_lip);
         }
 
+        let n_mos = normalize(n + u3 * n_tilt.x + v3 * n_tilt.y);
         (*s).albedo = alb;
-        (*s).rough = clamp(rough, 0.17, 0.86);
+        (*s).rough = clamp(rough * 0.66, 0.10, 0.86);
         (*s).ao = clamp(ao, 0.24, 1.0);
         (*s).metal = 0.0;
-        (*s).n = normalize(n + u3 * n_tilt.x + v3 * n_tilt.y);
+        (*s).n = n_mos;
+        // Polished 1898 Venetian marble terrazzo sunlit grazing sheen (matching Real Vlog #04!)
+        let v_m = normalize(frame.cam_pos.xyz - world);
+        let nv_m = clamp(dot(n_mos, v_m), 0.001, 1.0);
+        let fres_m = 0.04 + 0.96 * pow(1.0 - nv_m, 4.0);
+        let day_m = 1.0 - clamp(skyu.night.x, 0.0, 1.0);
+        let pol_m = 1.0 - lm_ss(0.14, 0.42, (*s).rough);
+        rm_emit = rm_emit + vec3<f32>(0.16, 0.19, 0.23) * (fres_m * pol_m * day_m * (0.85 + 0.30 * patina));
         return;
     }
 
@@ -5131,9 +5168,14 @@ fn lm_ferry_pendant_opal(s: ptr<function, Surface>, m: Material, world: vec3<f32
         (*s).rough = 0.08;
         (*s).metal = 0.0;
         (*s).env = 0;
+        // Luminous San Francisco coastal sky gradient with subtle sunlit cumulus cloud wisps so 2F
+        // arched clerestory & lower panes read as bright open coastal daylight, not flat frosted cardboard!
         let grad = clamp((h_rel - 8.35) / 5.8, 0.0, 1.0);
-        let day_sky = mix(vec3<f32>(0.76, 0.88, 1.02), vec3<f32>(0.62, 0.80, 1.06), grad);
-        let night_sky = vec3<f32>(0.024, 0.040, 0.078);
+        let cloud_n = lm_ferry_vnoise(vec2<f32>(world.x * 0.06 + world.z * 0.06, h_rel * 0.35)) * 0.65
+            + lm_ferry_vnoise(vec2<f32>(world.x * 0.15 - world.z * 0.12, h_rel * 0.85)) * 0.35;
+        let sky_base = mix(vec3<f32>(0.76, 0.85, 0.94), vec3<f32>(0.48, 0.72, 1.04), pow(grad, 0.85));
+        let day_sky = mix(sky_base, vec3<f32>(0.96, 0.98, 1.00), lm_ss(0.48, 0.82, cloud_n) * (0.28 + 0.22 * (1.0 - grad)));
+        let night_sky = vec3<f32>(0.024, 0.042, 0.082);
         rm_emit = rm_emit + mix(day_sky, night_sky, lamps);
         return;
     }
@@ -5169,15 +5211,17 @@ fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f3
         rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.24, 0.165, 0.088) * (in_cross * pend_pool * day_w);
     }
 
-    // Warm ~2700K architectural evening radiosity across 1F buff brick arches, crossing walls & vaulted coffers.
+    // Warm ~2700K architectural evening radiosity across 1F buff brick arches, crossing walls, vaulted
+    // ceiling coffers AND inviting warm practical spill inside 1F open shop alcoves (`tile-accent`/`wood`)!
     if (lamps > 0.001) {
-        let bay_mod = 0.74 + 0.26 * cos(p_uv.x * 0.8526);
+        let bay_mod = 0.72 + 0.28 * cos(p_uv.x * 0.8526);
         let arch_1f = (1.0 - lm_ss(4.2, 6.4, h_rel)) * lm_ss(0.10, 0.90, h_rel);
         let gallery_2f = lm_ss(5.4, 7.2, h_rel) * (1.0 - lm_ss(12.5, 14.5, h_rel));
         let vault_hi = lm_ss(12.8, 15.8, h_rel);
-        let soffit_boost = select(1.0, 1.32, n.y < -0.35);
-        let warm_str = (arch_1f * 0.44 + gallery_2f * 0.16 + vault_hi * 0.36) * bay_mod * soffit_boost;
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(1.18, 0.62, 0.22) * (warm_str * lamps);
+        let in_shop_bay = lm_ss(4.4, 5.8, abs(p_uv.y)) * (1.0 - lm_ss(3.8, 5.0, h_rel));
+        let soffit_boost = select(1.0, 1.38, n.y < -0.35);
+        let warm_str = (arch_1f * 0.74 + in_shop_bay * 0.42 + gallery_2f * 0.18 + vault_hi * 0.42) * bay_mod * soffit_boost;
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(1.42, 0.72, 0.23) * (warm_str * lamps);
     }
 }
 
