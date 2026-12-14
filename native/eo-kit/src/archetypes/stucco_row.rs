@@ -132,10 +132,32 @@ pub fn storey_heights() -> bool {
     STOREY_HEIGHTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A tag for the kit tile cache key (empty with both switches off).
+/// A tag for the kit tile cache key (empty with all switches off).
 pub fn cache_tag() -> String {
-    let tags: Vec<&str> = [(variety(), "stucco-variety-v1"), (storey_heights(), "stucco-storeys-v1"), (ground_level_storeys(), "ground-level-storeys-v1")].into_iter().filter(|t| t.0).map(|t| t.1).collect();
+    let tags: Vec<&str> = [
+        (variety(), "stucco-variety-v1"),
+        (storey_heights(), "stucco-storeys-v1"),
+        (ground_level_storeys(), "ground-level-storeys-v1"),
+        (open_bay_windows(), "open-bay-windows-v1"),
+    ]
+    .into_iter()
+    .filter(|t| t.0)
+    .map(|t| t.1)
+    .collect();
     tags.join("+")
+}
+
+static OPEN_BAY_WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (`--enterable-houses` with `--house-interior-detail`, off by default) Cut real window openings
+/// behind projecting stucco-row bays and split canted-bay walls into apron + head bands so
+/// two-way glazing lets daylight in and lets viewers see out/in through the bay window.
+pub fn set_open_bay_windows(on: bool) {
+    OPEN_BAY_WINDOWS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn open_bay_windows() -> bool {
+    OPEN_BAY_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 static GROUND_LEVEL_STOREYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -828,21 +850,30 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             // (`--ground-level`) the head under the storey's top by a header, uncapped
             let head = if banded { storeys[s] - HEADER_M } else { (storeys[s] - 0.32).min(2.3) };
             let ornate = s <= ORNAMENT_STOREYS;
-            let v = if covered {
-                json!("blind")
-            } else if is_picture {
-                if st.truthy("moderneBay") && s == 1 {
-                    json!("blind")
-                } else {
+            let v = if covered || (is_picture && st.truthy("moderneBay") && s == 1) {
+                if open_bay_windows() {
+                    // Cut a real window portal behind projecting bays so two-way glazing lets
+                    // daylight pour in and lets viewers see straight out/in through the bay window.
                     json!({
                         "window": "punched",
-                        "openingWidth": PICTURE_MAX_M.min(width - 0.7),
-                        "sillHeight": if style == "marina-mediterranean" && s == 1 { 0.35 } else { 0.75 },
+                        "openingWidth": (width - 0.55).max(0.85),
+                        "sillHeight": 0.78,
                         "head": head,
-                        "mullions": if ornate { st.at("pictureMullions").cloned().unwrap_or(J::Null) } else { json!(1) },
-                        "transoms": if style == "richmond-row" { 1 } else { 0 },
+                        "mullions": 0,
+                        "transoms": 0,
                     })
+                } else {
+                    json!("blind")
                 }
+            } else if is_picture {
+                json!({
+                    "window": "punched",
+                    "openingWidth": PICTURE_MAX_M.min(width - 0.7),
+                    "sillHeight": if style == "marina-mediterranean" && s == 1 { 0.35 } else { 0.75 },
+                    "head": head,
+                    "mullions": if ornate { st.at("pictureMullions").cloned().unwrap_or(J::Null) } else { json!(1) },
+                    "transoms": if style == "richmond-row" { 1 } else { 0 },
+                })
             } else if kind == "entry" {
                 json!({
                     "window": "punched", "openingWidth": 0.85f64.min(width - 0.8), "sillHeight": 1.0, "head": head,
@@ -1308,7 +1339,10 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
     let ei = entry_edge.index;
     let mine = |p: &Part| p.edge == Some(ei) && p.storey == Some(0) && p.bay == Some(entry_bay);
     plan.parts.retain(|p| !(mine(p) && ["door-leaf", "door-frame", "transom-glass", "threshold"].contains(&p.kind.as_str())));
-    let lintel = 1.0f64.min(depth / 3.0);
+    // Exterior wall thickness header (0.28 m) so the raked stair soffit clears
+    // every tread with California Residential Code R311.7.2 headroom (>= 2.15 m)
+    // and levels cleanly over the top landing ahead of the front door.
+    let lintel = 0.28f64.min(depth / 6.0);
     for p in plan.parts.iter_mut() {
         if mine(p) && p.kind == "recess" && p.y0 >= entry.y1 - 1e-3 {
             p.w0 = -lintel;
@@ -1341,7 +1375,20 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
         k += 1.0;
     }
     let cheek = 0.12;
-    let rake = vec![[-lintel, entry.y1], [-depth - 0.1, head], [-depth - 0.1, head + 0.12], [-lintel, entry.y1 + 0.12]];
+    let landing_front = -((risers - 1.0) * tread).min((depth - 0.45).max(lintel + 0.25));
+    let rake_mid_y = (top + 2.20).min(head);
+    let rake = if landing_front < -lintel - 0.15 {
+        vec![
+            [-lintel, entry.y1],
+            [landing_front, rake_mid_y],
+            [-depth - 0.1, head],
+            [-depth - 0.1, head + 0.12],
+            [landing_front, rake_mid_y + 0.12],
+            [-lintel, entry.y1 + 0.12],
+        ]
+    } else {
+        vec![[-lintel, entry.y1], [-depth - 0.1, head], [-depth - 0.1, head + 0.12], [-lintel, entry.y1 + 0.12]]
+    };
     plan.add_profile(&basis, PartArgs::profile("recess", "recess", entry.s0 - cheek, entry.s1 + cheek, rake).edge(ei).meta(tag("stair-soffit")));
     let wall = vec![[-lintel, entry.y1], [-depth - 0.1, entry.y1], [-depth - 0.1, head + 0.12], [-lintel, entry.y1 + 0.12]];
     plan.add_profile(&basis, PartArgs::profile("recess", "recess", entry.s0 - cheek, entry.s0, wall.clone()).edge(ei).meta(tag("stair-wall")));
@@ -1401,8 +1448,24 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
     let outline = |grow: f64| {
         vec![on_edge(&fb, b0 - grow, -0.05), on_edge(&fb, f0 - grow * 0.4, depth + grow), on_edge(&fb, f1 + grow * 0.4, depth + grow), on_edge(&fb, b1 + grow, -0.05)]
     };
-    plan.add_prism(prism_args("bay", "wall", outline(0.0), y_base, wall_top, tag("canted-bay"), None));
     plan.add_prism(prism_args("bay-sill", "trim", outline(0.025), y_base - 0.06, y_base + 0.04, tag("canted-bay-sill"), None));
+    if open_bay_windows() {
+        // Emit apron + head wall bands instead of one solid wall block so canted-bay windows stay two-way see-through.
+        let mut y_band = y_base;
+        for st in storeys.iter().skip(1) {
+            let y_sill = (y_base + 0.25).max(lift + st.y0 + 0.75);
+            let y_head = lift + st.y1 - 0.32;
+            if y_sill > y_band + 0.02 {
+                plan.add_prism(prism_args("bay", "wall", outline(0.0), y_band, y_sill, tag("canted-bay-apron"), None));
+            }
+            y_band = y_head;
+        }
+        if wall_top > y_band + 0.02 {
+            plan.add_prism(prism_args("bay", "wall", outline(0.0), y_band, wall_top, tag("canted-bay-head"), None));
+        }
+    } else {
+        plan.add_prism(prism_args("bay", "wall", outline(0.0), y_base, wall_top, tag("canted-bay"), None));
+    }
     let corners = [on_edge(&fb, b0, 0.0), on_edge(&fb, f0, depth), on_edge(&fb, f1, depth), on_edge(&fb, b1, 0.0)];
     for f in 0..3 {
         let a = corners[f];

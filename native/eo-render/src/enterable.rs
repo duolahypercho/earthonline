@@ -62,6 +62,37 @@ pub struct BasisBox {
     pub w1: f64,
 }
 
+/// Floor finish class read from `house-plans.json`'s room finish table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FloorMaterial {
+    #[default]
+    OakHardwood,
+    FirHardwood,
+    CeramicTile,
+    KitchenTile,
+    QuarryTile,
+    SealedConcrete,
+}
+
+/// An interior box (trim, casing, tread, riser, hardware) paired with its sRGB paint/tint.
+#[derive(Clone, Copy, Debug)]
+pub struct ColoredBox {
+    pub bx: BasisBox,
+    pub rgb: u32,
+}
+
+/// A ceiling-mounted architectural luminaire inside an enterable room (or porch soffit).
+#[derive(Clone, Copy, Debug)]
+pub struct CeilingFixture {
+    /// World position of the ceiling mount point `(x, ceiling_y, z)`.
+    pub pos: [f64; 3],
+    /// Fixture outer bezel radius (m).
+    pub radius: f64,
+    /// Warmth/room class: 0 = residential warm (living/dining/bed/hall/entry),
+    /// 1 = kitchen/bath crisp warm, 2 = garage/utility practical, 3 = porch lantern.
+    pub kind: u8,
+}
+
 /// A house's interior: its floors (world y and the polygons each covers) and its stairs' steps;
 /// with a floor-plan template (`--house-plans`), its partitions and open door leaves too.
 #[derive(Clone, Debug, Default)]
@@ -80,15 +111,43 @@ pub struct Interior {
     pub rooms: Vec<PlanRoom>,
     pub doors: Vec<PlanDoor>,
     pub flights: Vec<PlanFlight>,
+    /// (`--house-interior-detail`) Per-storey painted plaster ceilings (including top storey).
+    pub ceilings: Vec<(f64, u32, Vec<Vec<[f64; 2]>>)>,
+    /// (`--house-interior-detail`) Painted architectural trim: baseboards, crown moulding, door casings, door panels.
+    pub trim_boxes: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Warm hardwood trim: stair handrails, top cap rails, sills.
+    pub wood_trim: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Brushed brass / dark metal hardware: door knobs, handrail brackets, fixture bezels.
+    pub brass_boxes: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Crafted hardwood overhanging stair treads (visual; `steps` carries collision).
+    pub stair_treads: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Crisp painted stair risers and side stringers.
+    pub stair_risers: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Ceiling light fixtures in habitable rooms, garage, and front porch.
+    pub fixtures: Vec<CeilingFixture>,
+    /// (`--house-interior-detail`) Exterior window apertures (in the door basis) for transparent glass,
+    /// interior wood casings/sills, and flax Roman blinds.
+    pub windows: Vec<BasisBox>,
+    /// (`--house-interior-detail`) Ground-floor front garage roller opening (in the door basis),
+    /// kept open for driving/parking a car cleanly inside the garage bay.
+    pub garage_opening: Option<BasisBox>,
 }
 
-/// A fitted room: its storey, the template's id and kind, its clear rectangle (s0, s1, w0, w1).
+/// A fitted room: its storey, the template's id and kind, its clear rectangle (s0, s1, w0, w1),
+/// and its measured finishes from `house-plans.json`.
 #[derive(Clone, Debug)]
 pub struct PlanRoom {
     pub storey: usize,
     pub id: String,
     pub kind: String,
     pub rect: [f64; 4],
+    pub floor_y: f64,
+    pub ceiling_y: f64,
+    pub floor_mat: FloorMaterial,
+    pub wall_rgb: u32,
+    pub ceiling_rgb: u32,
+    pub trim_rgb: u32,
+    pub trim_height_m: f64,
 }
 
 /// A fitted doorway: the rooms either side, its middle (s, w), whether it is passed along s
@@ -125,6 +184,42 @@ pub fn set_house_plans(on: bool) {
 
 pub fn house_plans() -> bool {
     HOUSE_PLANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (`--house-interior-detail`, with `--enterable-houses`; on) realistic room finishes, plaster
+/// ceilings, baseboards, crown moulding, doorway casings, brass hardware, crafted stairs with
+/// handrails, ceiling luminaires, residential lighting, and fitted furnishings; `--no-house-interior-detail`
+/// restores the bare enterable shell for matched A/B comparison.
+static HOUSE_INTERIOR_DETAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_house_interior_detail(on: bool) {
+    HOUSE_INTERIOR_DETAIL.store(on, std::sync::atomic::Ordering::Relaxed);
+    eo_kit::archetypes::stucco_row::set_open_bay_windows(crate::kit::enterable_houses() && on);
+}
+
+pub fn house_interior_detail() -> bool {
+    HOUSE_INTERIOR_DETAIL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Optional building index whose interior finish shell is drawn directly as high-detail
+/// `ObjectKind::Model` meshes (`house_furnishings.rs`), so `kit.rs` omits duplicate interior
+/// geometry for that building while keeping its exterior walls, transparent windows, and swinging door.
+static FURNISHED_BUILDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+pub fn set_furnished_building(building: Option<u32>) {
+    FURNISHED_BUILDING.store(building.unwrap_or(u32::MAX), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn furnished_building() -> Option<u32> {
+    let v = FURNISHED_BUILDING.load(std::sync::atomic::Ordering::Relaxed);
+    (v != u32::MAX).then_some(v)
+}
+
+/// Triangulate a simple 2D polygon ring into triangle vertex indices.
+pub fn triangulate_ring(poly: &[[f64; 2]]) -> Vec<u32> {
+    let mut tri = Vec::new();
+    earcut::Earcut::<f64>::new().earcut(poly.iter().copied(), &[] as &[u32], &mut tri);
+    tri
 }
 
 /// A house's interior: its template's when one fits (`--house-plans`), else the open plan.
@@ -439,6 +534,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     // porch); a house whose entry storey is its top storey, to the roof
     let (storeys, _) = storey_floors(&planned.plan, &door, floor);
     let recess_top = storeys.iter().copied().find(|y| *y > sill + 1.0).unwrap_or(top).min(top);
+    let inner = interior_of(&planned, &door, floor, &ring, b);
     let (mut walk, mut barrier) = (vec![], vec![]);
     // the outline's walls, open across the recess's mouth; the mouth's wall line
     let mut mouth_w: Option<f64> = None;
@@ -460,24 +556,56 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
             continue;
         }
         mouth_w = Some(mouth_w.map_or((wa + wc) / 2.0, |m: f64| m.max((wa + wc) / 2.0)));
-        // the pieces of the edge outside [rs0, rs1] (by s, on the edge itself)
+        // the pieces of the edge outside [rs0, rs1] and (when open) the ground-floor garage opening
         let point = |s: f64| {
             let t = ((s - sa) / (sc - sa)).clamp(0.0, 1.0);
             [a[0] + dx * t, a[1] + dz * t]
         };
         let (lo, hi) = (sa.min(sc), sa.max(sc));
-        if lo < rs0 {
-            quad(&mut barrier, point(lo), point(rs0), foot, top);
-        }
-        if hi > rs1 {
-            quad(&mut barrier, point(rs1), point(hi), foot, top);
-        }
+        let garage_cut = inner
+            .garage_opening
+            .as_ref()
+            .filter(|_| house_interior_detail())
+            .map(|g| (g.s0.max(lo), g.s1.min(hi), g.y1.min(top)))
+            .filter(|(g0, g1, _)| g1 - g0 > 1.5);
+        let mut wall_span = |a_s: f64, b_s: f64| {
+            if b_s <= a_s + 0.01 {
+                return;
+            }
+            if let Some((g0, g1, gy1)) = garage_cut {
+                if g0 < b_s && g1 > a_s {
+                    if a_s < g0 {
+                        quad(&mut barrier, point(a_s), point(g0), foot, top);
+                    }
+                    if g1 < b_s {
+                        quad(&mut barrier, point(g1), point(b_s), foot, top);
+                    }
+                    if gy1 < top {
+                        quad(&mut barrier, point(a_s.max(g0)), point(b_s.min(g1)), gy1, top);
+                    }
+                    return;
+                }
+            }
+            quad(&mut barrier, point(a_s), point(b_s), foot, top);
+        };
+        wall_span(lo, rs0.min(hi));
+        wall_span(rs1.max(lo), hi);
         // the front wall over the recess's mouth, from its top up
         if recess_top < top {
             quad(&mut barrier, point(lo.max(rs0)), point(hi.min(rs1)), recess_top, top);
         }
     }
     let mouth_w = mouth_w.unwrap_or(0.0);
+    // Flat walkable/driveable apron across the open garage door mouth so cars & walkers enter smoothly.
+    if house_interior_detail()
+        && let Some(g) = &inner.garage_opening
+    {
+        flat(
+            &mut walk,
+            &[at(g.s0, mouth_w - 0.6), at(g.s1, mouth_w - 0.6), at(g.s1, mouth_w + 1.2), at(g.s0, mouth_w + 1.2)],
+            floor,
+        );
+    }
     // the recess: cheeks, the leaf's wall open across the doorway, its floor
     if mouth_w - w_leaf > 0.05 {
         quad(&mut barrier, at(rs0, mouth_w), at(rs0, w_leaf), foot, recess_top);
@@ -502,7 +630,6 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         }
     }
     // inside: a floor at every storey and the stairs between them
-    let inner = interior_of(&planned, &door, floor, &ring, b);
     for (y, polys) in &inner.floors {
         for p in polys {
             flat(&mut walk, p, *y);

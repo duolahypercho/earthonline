@@ -140,6 +140,12 @@ pub struct KindFinish {
     pub wall_color_srgb: Option<String>,
     #[serde(default)]
     pub floor: Option<String>,
+    #[serde(default)]
+    pub ceiling_color_srgb: Option<String>,
+    #[serde(default)]
+    pub base_trim_color_srgb: Option<String>,
+    #[serde(default)]
+    pub base_trim_height_m: Option<f64>,
 }
 
 /// The templates, read once (empty if the file is missing or unreadable: houses keep the open plan).

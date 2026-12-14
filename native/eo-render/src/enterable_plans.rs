@@ -17,7 +17,10 @@
 //! the house's storey heights. A template that cannot be fitted (no entry
 //! column, a stretch past 2:1, a flight that does not fit) leaves the open plan.
 
-use crate::enterable::{BasisBox, CHEEK_M, Interior, PlanDoor, PlanFlight, PlanRoom, eo_player_free_point_in_ring, storey_floors, subtract_rect};
+use crate::enterable::{
+    BasisBox, CHEEK_M, CeilingFixture, ColoredBox, FloorMaterial, Interior, PlanDoor, PlanFlight, PlanRoom,
+    eo_player_free_point_in_ring, house_interior_detail, storey_floors, subtract_rect,
+};
 use eo_kit::doors::FrontDoor;
 use eo_kit::house_plans::{HousePlan, Room};
 
@@ -258,6 +261,46 @@ fn hex_rgb(h: &str) -> Option<u32> {
     u32::from_str_radix(h.trim_start_matches('#'), 16).ok()
 }
 
+fn classify_floor(floor_desc: Option<&str>, kind: &str) -> FloorMaterial {
+    let s = floor_desc.unwrap_or("").to_ascii_lowercase();
+    if s.contains("concrete") || matches!(kind, "garage" | "utility") {
+        FloorMaterial::SealedConcrete
+    } else if s.contains("hexagonal") || kind == "bath" {
+        FloorMaterial::CeramicTile
+    } else if s.contains("linoleum") || kind == "kitchen" {
+        FloorMaterial::KitchenTile
+    } else if s.contains("quarry") || s.contains("terrazzo") || matches!(kind, "entry" | "landing") {
+        FloorMaterial::QuarryTile
+    } else if s.contains("fir") {
+        FloorMaterial::FirHardwood
+    } else {
+        FloorMaterial::OakHardwood
+    }
+}
+
+/// Subtract open intervals `cuts` from `[a0, a1]`, keeping pieces at least `min_len` long.
+fn subtract_intervals(a0: f64, a1: f64, cuts: &[(f64, f64)], min_len: f64) -> Vec<(f64, f64)> {
+    let mut segs = vec![(a0, a1)];
+    for &(c0, c1) in cuts {
+        let (lo, hi) = (c0.min(c1), c0.max(c1));
+        let mut next = Vec::with_capacity(segs.len() + 1);
+        for (s0, s1) in segs {
+            if hi <= s0 || lo >= s1 {
+                next.push((s0, s1));
+            } else {
+                if lo > s0 + min_len {
+                    next.push((s0, lo));
+                }
+                if hi < s1 - min_len {
+                    next.push((hi, s1));
+                }
+            }
+        }
+        segs = next;
+    }
+    segs.into_iter().filter(|(s0, s1)| s1 - s0 >= min_len).collect()
+}
+
 /// `planned`'s interior from a template, or None (the open plan then).
 pub fn plan_interior(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]], building: u32) -> Option<Interior> {
     fit(planned, door, floor, ring, building).ok()
@@ -328,8 +371,84 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     };
     let recess = [rs0 - CHEEK_M, rs1 + CHEEK_M, w_leaf, 1.0];
     let head = door.y1 + 0.2;
-    let tops: Vec<f64> = (0..ys.len()).map(|k| ys.get(k + 1).copied().unwrap_or_else(|| ys[k] + plan.storeys.get(k).map_or(2.7, |s| s.height))).collect();
+    let roof_underside_y = plan
+        .parts
+        .iter()
+        .filter(|p| p.kind == "roof-slab")
+        .map(|p| p.y0)
+        .fold(f64::INFINITY, f64::min);
+    let tops: Vec<f64> = (0..ys.len())
+        .map(|k| {
+            let mut top = ys.get(k + 1).copied().unwrap_or_else(|| ys[k] + plan.storeys.get(k).map_or(2.7, |s| s.height));
+            if k + 1 == ys.len() && roof_underside_y.is_finite() && roof_underside_y > ys[k] + 2.20 {
+                top = top.min(roof_underside_y - 0.02);
+            }
+            top
+        })
+        .collect();
     let mut out = Interior { template: Some(hp.id.as_str()), ..Default::default() };
+    let detail_on = house_interior_detail();
+    // Locate the ground-floor front garage roller-door opening first so we can keep the
+    // garage bay aligned with the real exterior door (no interior partition slicing across it!).
+    if detail_on {
+        for part in &plan.parts {
+            if part.kind != "roller-door" || part.y0 > floor + 1.0 {
+                continue;
+            }
+            let (mut s0, mut s1, mut w0, mut w1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            for &(ps, pw) in &[(part.s0, part.w0), (part.s1, part.w0), (part.s1, part.w1), (part.s0, part.w1)] {
+                let (x, z) = part.basis.at(ps, pw);
+                let s = s_of([x, z]);
+                let w = w_of([x, z]);
+                s0 = s0.min(s);
+                s1 = s1.max(s);
+                w0 = w0.min(w);
+                w1 = w1.max(w);
+            }
+            if s1.is_finite() && (s1 - s0) > 1.8 {
+                out.garage_opening = Some(BasisBox { basis: bs, s0, s1, y0: floor, y1: part.y1, w0, w1 });
+                break;
+            }
+        }
+    }
+    // If storey 0 has a front garage + adjacent front storage room separated by a partition that
+    // falls across or within 0.45 m of the real exterior garage opening, merge storage into one
+    // unified open Sunset concrete garage bay (eliminating any wall/oak floor slicing the opening).
+    let merged_garage: Option<(String, String, [f64; 4])> = if detail_on
+        && let Some(go) = &out.garage_opening
+        && let Some(lv0) = hp.levels.first()
+    {
+        let garage_room = lv0.rooms.iter().find(|r| r.kind == "garage" && !r.is_void());
+        garage_room.and_then(|gr| {
+            let gr_b = to_basis(gr.rect);
+            lv0.rooms.iter().find_map(|st| {
+                if st.id == gr.id || st.kind != "storage" || st.is_void() {
+                    return None;
+                }
+                let st_b = to_basis(st.rect);
+                // Must sit side-by-side at the front of storey 0 (similar front/rear depth).
+                let same_band = (st_b[2] - gr_b[2]).abs() < 0.6 && (st_b[3] - gr_b[3]).abs() < 0.6;
+                let seam_s = if st_b[0] >= gr_b[1] - 0.35 && st_b[0] <= gr_b[1] + 0.35 {
+                    Some((gr_b[1] + st_b[0]) * 0.5)
+                } else if gr_b[0] >= st_b[1] - 0.35 && gr_b[0] <= st_b[1] + 0.35 {
+                    Some((st_b[1] + gr_b[0]) * 0.5)
+                } else {
+                    None
+                };
+                if same_band && let Some(seam) = seam_s && seam >= go.s0 - 0.45 && seam <= go.s1 + 0.45 {
+                    Some((
+                        gr.id.clone(),
+                        st.id.clone(),
+                        [gr_b[0].min(st_b[0]), gr_b[1].max(st_b[1]), gr_b[2].min(st_b[2]), gr_b[3].max(st_b[3])],
+                    ))
+                } else {
+                    None
+                }
+            })
+        })
+    } else {
+        None
+    };
     let finish = (!hp.finishes.is_empty()).then(|| &hp.finishes[(seed >> 8) as usize % hp.finishes.len()]);
     out.wall_rgb = finish
         .and_then(|f| f.by_kind.get("living").or_else(|| f.by_kind.values().next()))
@@ -368,12 +487,22 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         if along_s {
             let (a, b) = (across.at(mx(f0)), across.at(mx(f1)));
             let (l0, l1) = (back.at(d.at[1] - half), back.at(d.at[1] + half));
-            let width = (l1 - l0).abs().max(d.width_m);
+            // Keep hinged single-leaf interior doors at authentic US residential millwork width
+            // (0.76–0.86 m = 30"–34"), never stretched by lot scale; wide archways keep planned span.
+            let width = if d.width_m <= 1.15 {
+                d.width_m.clamp(0.76, 0.86)
+            } else {
+                (l1 - l0).abs().max(d.width_m)
+            };
             ([a.min(b) - DOOR_CUT_M, a.max(b) + DOOR_CUT_M, c[1] - width / 2.0, c[1] + width / 2.0], c, true)
         } else {
             let (a, b) = (back.at(f0), back.at(f1));
             let (l0, l1) = (across.at(mx(d.at[0] - half)), across.at(mx(d.at[0] + half)));
-            let width = (l1 - l0).abs().max(d.width_m);
+            let width = if d.width_m <= 1.15 {
+                d.width_m.clamp(0.76, 0.86)
+            } else {
+                (l1 - l0).abs().max(d.width_m)
+            };
             ([c[0] - width / 2.0, c[0] + width / 2.0, a.min(b) - DOOR_CUT_M, a.max(b) + DOOR_CUT_M], c, false)
         }
     };
@@ -389,6 +518,15 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                     pieces = pieces.into_iter().flat_map(|p| minus(p, *h)).collect();
                 }
                 for b in pieces {
+                    if k == 0
+                        && let Some((_, _, union)) = &merged_garage
+                        && b[0] > union[0] + 0.08
+                        && b[1] < union[1] - 0.08
+                        && b[2] > union[2] - 0.20
+                        && b[3] < union[3] + 0.20
+                    {
+                        continue;
+                    }
                     if (b[1] - b[0]).min(b[3] - b[2]) > 0.02 && (b[1] - b[0]).max(b[3] - b[2]) > 0.08 && centre_in(b) {
                         out.walls.push(boxed(b, y - 0.02, top));
                     }
@@ -396,18 +534,175 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             }
         }
         let lv = &hp.levels[k];
+        let detail = house_interior_detail();
+        let ceil_y = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] - 0.02 };
+        let default_ceil_rgb = 0xfaf4e8;
+        let default_trim_rgb = 0xf5ecdd;
         for r in lv.rooms.iter().filter(|r| !r.is_void()) {
-            let rect = to_basis(r.rect);
+            if k == 0 && merged_garage.as_ref().is_some_and(|(_, st_id, _)| r.id == *st_id) {
+                continue;
+            }
+            let rect = if k == 0 && let Some((gr_id, _, union)) = &merged_garage && r.id == *gr_id {
+                *union
+            } else {
+                to_basis(r.rect)
+            };
             let porch = rect[0] >= recess[0] - 0.05 && rect[1] <= recess[1] + 0.05 && rect[2] >= w_leaf - 0.05 && y < head;
             if !porch && matches!(r.kind.as_str(), "hall" | "stair" | "landing") && (rect[1] - rect[0]).min(rect[3] - rect[2]) < MIN_CLEAR_M.min((r.rect[2] - r.rect[0]).min(r.rect[3] - r.rect[1]) - 0.01) {
                 return Err(format!("{}: L{k} {} {} squeezed to {:.2} m", hp.id, r.kind, r.id, (rect[1] - rect[0]).min(rect[3] - rect[2])));
             }
-            out.rooms.push(PlanRoom { storey: k, id: r.id.clone(), kind: r.kind.clone(), rect });
+            let kf = finish.and_then(|f| f.by_kind.get(&r.kind));
+            let floor_mat = classify_floor(kf.and_then(|f| f.floor.as_deref()), &r.kind);
+            let wall_rgb = kf.and_then(|f| f.wall_color_srgb.as_deref()).and_then(hex_rgb).unwrap_or(out.wall_rgb);
+            let ceiling_rgb = kf.and_then(|f| f.ceiling_color_srgb.as_deref()).and_then(hex_rgb).unwrap_or(default_ceil_rgb);
+            let trim_rgb = kf.and_then(|f| f.base_trim_color_srgb.as_deref()).and_then(hex_rgb).unwrap_or(default_trim_rgb);
+            let trim_height_m = kf.and_then(|f| f.base_trim_height_m).unwrap_or(if matches!(r.kind.as_str(), "garage" | "utility" | "stair") { 0.0 } else { 0.095 });
+            let room_rec = PlanRoom {
+                storey: k,
+                id: r.id.clone(),
+                kind: r.kind.clone(),
+                rect,
+                floor_y: y,
+                ceiling_y: ceil_y,
+                floor_mat,
+                wall_rgb,
+                ceiling_rgb,
+                trim_rgb,
+                trim_height_m,
+            };
+            if detail && !porch && r.kind != "stair" {
+                let area = (rect[1] - rect[0]).max(0.0) * (rect[3] - rect[2]).max(0.0);
+                // Baseboards along the 4 inner walls, clipped cleanly at every doorway opening.
+                if trim_height_m > 0.01 {
+                    let thick = 0.018;
+                    let pad = 0.03;
+                    let cuts_on_s = |s_wall: f64| -> Vec<(f64, f64)> {
+                        holes.iter().filter(|h| h[0] <= s_wall + 0.16 && h[1] >= s_wall - 0.16).map(|h| (h[2] - pad, h[3] + pad)).collect()
+                    };
+                    let cuts_on_w = |w_wall: f64| -> Vec<(f64, f64)> {
+                        holes.iter().filter(|h| h[2] <= w_wall + 0.16 && h[3] >= w_wall - 0.16).map(|h| (h[0] - pad, h[1] + pad)).collect()
+                    };
+                    for (s0, s1, w_lo, w_hi, cuts) in [
+                        (rect[0], rect[0] + thick, rect[2], rect[3], cuts_on_s(rect[0])),
+                        (rect[1] - thick, rect[1], rect[2], rect[3], cuts_on_s(rect[1])),
+                    ] {
+                        for (a, b) in subtract_intervals(w_lo, w_hi, &cuts, 0.12) {
+                            let bx = [s0, s1, a, b];
+                            if less_recess(bx, y).len() == 1 && centre_in(bx) {
+                                out.trim_boxes.push(ColoredBox { bx: boxed(bx, y, y + trim_height_m), rgb: trim_rgb });
+                            }
+                        }
+                    }
+                    for (w0, w1, s_lo, s_hi, cuts) in [
+                        (rect[2], rect[2] + thick, rect[0], rect[1], cuts_on_w(rect[2])),
+                        (rect[3] - thick, rect[3], rect[0], rect[1], cuts_on_w(rect[3])),
+                    ] {
+                        for (a, b) in subtract_intervals(s_lo, s_hi, &cuts, 0.12) {
+                            let bx = [a, b, w0, w1];
+                            if less_recess(bx, y).len() == 1 && centre_in(bx) {
+                                out.trim_boxes.push(ColoredBox { bx: boxed(bx, y, y + trim_height_m), rgb: trim_rgb });
+                            }
+                        }
+                    }
+                }
+                // Period crown moulding along ceiling perimeter in habitable rooms.
+                if matches!(r.kind.as_str(), "living" | "dining" | "bedroom" | "hall" | "entry" | "landing") && ceil_y - y > 2.2 {
+                    let ch = 0.062;
+                    let cp = 0.030;
+                    for bx in [
+                        [rect[0], rect[0] + cp, rect[2], rect[3]],
+                        [rect[1] - cp, rect[1], rect[2], rect[3]],
+                        [rect[0] + cp, rect[1] - cp, rect[2], rect[2] + cp],
+                        [rect[0] + cp, rect[1] - cp, rect[3] - cp, rect[3]],
+                    ] {
+                        if (bx[1] - bx[0]) > 0.02 && (bx[3] - bx[2]) > 0.02 && less_recess(bx, ceil_y - ch).len() == 1 && centre_in(bx) {
+                            out.trim_boxes.push(ColoredBox { bx: boxed(bx, ceil_y - ch, ceil_y), rgb: trim_rgb });
+                        }
+                    }
+                }
+                // Centered ceiling luminaire for every major room.
+                if area >= 1.8 && ceil_y - y > 2.1 {
+                    let (ms, mw) = ((rect[0] + rect[1]) * 0.5, (rect[2] + rect[3]) * 0.5);
+                    if inside(ms, mw) {
+                        let (fx, fz) = bs.at(ms, mw);
+                        let kind = match r.kind.as_str() {
+                            "kitchen" | "bath" | "laundry" => 1,
+                            "garage" | "utility" | "storage" => 2,
+                            _ => 0,
+                        };
+                        let radius = if matches!(r.kind.as_str(), "living" | "dining") { 0.22 } else if matches!(r.kind.as_str(), "bedroom" | "kitchen" | "garage") { 0.18 } else { 0.14 };
+                        out.fixtures.push(CeilingFixture { pos: [fx, ceil_y, fz], radius, kind });
+                    }
+                }
+            }
+            out.rooms.push(room_rec);
         }
         for d in &lv.doors {
+            if k == 0
+                && let Some((gr_id, st_id, _)) = &merged_garage
+                && ((d.from == *gr_id && d.to == *st_id) || (d.from == *st_id && d.to == *gr_id))
+            {
+                continue;
+            }
             let (hole, c, along_s) = opening(d);
             let width = if along_s { hole[3] - hole[2] } else { hole[1] - hole[0] };
-            out.doors.push(PlanDoor { storey: k, from: d.from.clone(), to: d.to.clone(), at: c, along_s, width });
+            let remap = |id: &str| -> String {
+                if k == 0 && let Some((gr_id, st_id, _)) = &merged_garage && id == st_id {
+                    gr_id.clone()
+                } else {
+                    id.to_string()
+                }
+            };
+            out.doors.push(PlanDoor { storey: k, from: remap(&d.from), to: remap(&d.to), at: c, along_s, width });
+            // Interior doorway casings & headers (pure visual trim, never narrows walk width).
+            if detail
+                && d.from != "outside"
+                && d.to != "outside"
+                && !d.from.contains("void")
+                && !d.to.contains("void")
+                && !d.from.contains("recess")
+                && !d.to.contains("recess")
+            {
+                let head_y = (y + DOOR_HEAD_M).min(top - 0.10);
+                if head_y > y + 1.8 {
+                    let cw = 0.085;
+                    let proud = 0.022;
+                    let trim_rgb = default_trim_rgb;
+                    let (w_lo, w_hi, l_lo, l_hi) = if along_s {
+                        (hole[0] + DOOR_CUT_M - proud, hole[1] - DOOR_CUT_M + proud, hole[2], hole[3])
+                    } else {
+                        (hole[2] + DOOR_CUT_M - proud, hole[3] - DOOR_CUT_M + proud, hole[0], hole[1])
+                    };
+                    let casing_boxes = if along_s {
+                        [
+                            [w_lo, w_hi, l_lo - cw, l_lo],
+                            [w_lo, w_hi, l_hi, l_hi + cw],
+                            [w_lo, w_hi, l_lo - cw, l_hi + cw],
+                        ]
+                    } else {
+                        [
+                            [l_lo - cw, l_lo, w_lo, w_hi],
+                            [l_hi, l_hi + cw, w_lo, w_hi],
+                            [l_lo - cw, l_hi + cw, w_lo, w_hi],
+                        ]
+                    };
+                    for (ci, cb) in casing_boxes.into_iter().enumerate() {
+                        let (y0, y1) = if ci < 2 { (y, head_y + cw) } else { (head_y, head_y + cw) };
+                        if less_recess(cb, y0).len() == 1 && centre_in(cb) {
+                            out.trim_boxes.push(ColoredBox { bx: boxed(cb, y0, y1), rgb: trim_rgb });
+                        }
+                    }
+                    // Header wall lintel panel above the doorway up to the ceiling so doorways have real headers!
+                    let wall_span = if along_s {
+                        [hole[0] + DOOR_CUT_M, hole[1] - DOOR_CUT_M, l_lo, l_hi]
+                    } else {
+                        [l_lo, l_hi, hole[2] + DOOR_CUT_M, hole[3] - DOOR_CUT_M]
+                    };
+                    if head_y + 0.02 < top && less_recess(wall_span, head_y).len() == 1 && centre_in(wall_span) {
+                        out.trim_boxes.push(ColoredBox { bx: boxed(wall_span, head_y, top), rgb: out.wall_rgb });
+                    }
+                }
+            }
         }
         // the rooms' doors, open flat against the wall beside the doorway, hinged on the side
         // nearer the room's corner so the leaf folds out of the way
@@ -415,6 +710,12 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         // (a template's `entry` door is its front door: the house's own leaf at the back of the porch
         // is that, so the template's stands open without a leaf)
         for d in lv.doors.iter().filter(|d| d.swings() && d.kind != "entry") {
+            if k == 0
+                && let Some((gr_id, st_id, _)) = &merged_garage
+                && ((d.from == *gr_id && d.to == *st_id) || (d.from == *st_id && d.to == *gr_id))
+            {
+                continue;
+            }
             let (Some(_), Some(_)) = (room(&d.from), room(&d.to)) else { continue };
             let Some(into) = d.swing_into.as_deref().and_then(room).or_else(|| room(&d.to)) else { continue };
             // an open leaf never stands across a hall, a landing or an entry: it swings into the room
@@ -451,10 +752,50 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             let h = (DOOR_HEAD_M - 0.02).min(top - y - 0.1);
             if less_recess(b, y).len() == 1 && centre_in(b) {
                 out.leaves.push(boxed(b, y + 0.01, y + h));
+                if detail {
+                    // Two-panel recessed trim relief and brushed-brass handle hardware on open interior doors.
+                    let (ds, dw) = (b[1] - b[0], b[3] - b[2]);
+                    let rail_rgb = 0xeae2d4;
+                    let brass_rgb = 0xc9a356;
+                    if ds > dw {
+                        let pad = 0.11;
+                        let p0 = b[0] + pad;
+                        let p1 = b[1] - pad;
+                        if p1 - p0 > 0.2 {
+                            // Subtle projecting panel borders on both leaf faces.
+                            for (py0, py1) in [(y + 0.16, y + 0.86), (y + 1.02, y + h - 0.16)] {
+                                out.trim_boxes.push(ColoredBox { bx: boxed([p0, p1, b[2] - 0.008, b[3] + 0.008], py0, py1), rgb: rail_rgb });
+                            }
+                            let hx = if (b[0] - c[0]).abs() > (b[1] - c[0]).abs() { b[0] + 0.085 } else { b[1] - 0.085 };
+                            let dir = if hx < (b[0] + b[1]) * 0.5 { 1.0 } else { -1.0 };
+                            // Slim brass rosette backplate + slender horizontal lever handle at waist height.
+                            out.brass_boxes.push(ColoredBox { bx: boxed([hx - 0.022, hx + 0.022, b[2] - 0.010, b[3] + 0.010], y + 0.90, y + 0.945), rgb: brass_rgb });
+                            let (la, lb) = (hx.min(hx + dir * 0.11), hx.max(hx + dir * 0.11));
+                            out.brass_boxes.push(ColoredBox { bx: boxed([la, lb, b[2] - 0.044, b[2] - 0.026], y + 0.916, y + 0.934), rgb: brass_rgb });
+                            out.brass_boxes.push(ColoredBox { bx: boxed([la, lb, b[3] + 0.026, b[3] + 0.044], y + 0.916, y + 0.934), rgb: brass_rgb });
+                        }
+                    } else {
+                        let pad = 0.11;
+                        let p0 = b[2] + pad;
+                        let p1 = b[3] - pad;
+                        if p1 - p0 > 0.2 {
+                            for (py0, py1) in [(y + 0.16, y + 0.86), (y + 1.02, y + h - 0.16)] {
+                                out.trim_boxes.push(ColoredBox { bx: boxed([b[0] - 0.008, b[1] + 0.008, p0, p1], py0, py1), rgb: rail_rgb });
+                            }
+                            let hw = if (b[2] - c[1]).abs() > (b[3] - c[1]).abs() { b[2] + 0.085 } else { b[3] - 0.085 };
+                            let dir = if hw < (b[2] + b[3]) * 0.5 { 1.0 } else { -1.0 };
+                            out.brass_boxes.push(ColoredBox { bx: boxed([b[0] - 0.010, b[1] + 0.010, hw - 0.022, hw + 0.022], y + 0.90, y + 0.945), rgb: brass_rgb });
+                            let (la, lb) = (hw.min(hw + dir * 0.11), hw.max(hw + dir * 0.11));
+                            out.brass_boxes.push(ColoredBox { bx: boxed([b[0] - 0.044, b[0] - 0.026, la, lb], y + 0.916, y + 0.934), rgb: brass_rgb });
+                            out.brass_boxes.push(ColoredBox { bx: boxed([b[1] + 0.026, b[1] + 0.044, la, lb], y + 0.916, y + 0.934), rgb: brass_rgb });
+                        }
+                    }
+                }
             }
         }
     }
     // the template's flights but the porch's (the house's own porch steps), to the house's storeys
+    let detail = house_interior_detail();
     let mut wells: Vec<Vec<[f64; 4]>> = vec![vec![]; ys.len()];
     for (k, lv) in hp.levels.iter().enumerate() {
         for st in &lv.stairs {
@@ -502,7 +843,34 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                 let (far, near) = (top_edge - sign * (n - i as f64 - 1.0) * tread, top_edge - sign * (n - i as f64) * tread);
                 let (a, c) = (far.min(near), far.max(near));
                 let r = if along_s { [a, c, b[2], b[3]] } else { [b[0], b[1], a, c] };
-                out.steps.push(boxed(r, ys[lo], ys[lo] + i as f64 * riser));
+                let step_top = ys[lo] + i as f64 * riser;
+                out.steps.push(boxed(r, ys[lo], step_top));
+                if detail {
+                    // Crafted staircase: crisp warm-white painted riser/carriage + overhanging honey-oak bullnose tread.
+                    let tread_t = 0.036;
+                    let nosing = 0.022;
+                    let nose_near = near - sign * nosing;
+                    let (ta, tc) = (far.min(nose_near), far.max(nose_near));
+                    let tread_r = if along_s { [ta, tc, b[2], b[3]] } else { [b[0], b[1], ta, tc] };
+                    out.stair_risers.push(ColoredBox { bx: boxed(r, ys[lo], step_top - tread_t), rgb: 0xf2ece0 });
+                    out.stair_treads.push(ColoredBox { bx: boxed(tread_r, step_top - tread_t, step_top), rgb: 0xd0a77a });
+                    // Wall-mounted honey-oak handrail segment along one side wall + bronze bracket every 4th step.
+                    let rail_y = step_top + 0.88;
+                    let rail_r = if along_s {
+                        [a, c, b[2] + 0.04, b[2] + 0.09]
+                    } else {
+                        [b[0] + 0.04, b[0] + 0.09, a, c]
+                    };
+                    out.wood_trim.push(ColoredBox { bx: boxed(rail_r, rail_y, rail_y + 0.052), rgb: 0xc29362 });
+                    if i % 4 == 2 {
+                        let brk_r = if along_s {
+                            [a + 0.08, (a + 0.14).min(c), b[2], b[2] + 0.07]
+                        } else {
+                            [b[0], b[0] + 0.07, a + 0.08, (a + 0.14).min(c)]
+                        };
+                        out.brass_boxes.push(ColoredBox { bx: boxed(brk_r, rail_y - 0.06, rail_y + 0.01), rgb: 0x3f3a35 });
+                    }
+                }
             }
             // the way on and off it: 0.75 m before the first riser, 0.55 m past the top edge, mid-width
             let foot_along = top_edge - sign * ((n - 1.0) * tread + 0.75);
@@ -545,6 +913,48 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             polys = polys.iter().flat_map(|p| subtract_rect(p, &s_of2, &w_of2, *r)).collect();
         }
         out.floors.push((*y, polys));
+        if detail {
+            let ceil_y = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] - 0.02 };
+            let mut cpolys = vec![ring.to_vec()];
+            if ceil_y < head + 0.05 {
+                cpolys = cpolys.iter().flat_map(|p| subtract_rect(p, &s_of2, &w_of2, recess)).collect();
+            }
+            if let Some(upper_wells) = wells.get(k + 1) {
+                for r in upper_wells {
+                    cpolys = cpolys.iter().flat_map(|p| subtract_rect(p, &s_of2, &w_of2, *r)).collect();
+                }
+            }
+            out.ceilings.push((ceil_y, 0xfaf4e8, cpolys));
+        }
+    }
+    // Warm recessed porch ceiling luminaire right over the front door landing, plus exterior
+    // window aperture boxes (for crystal-clear thin glass, interior casings/sills, and blinds).
+    if detail {
+        let (px, pz) = bs.at((door.s0 + door.s1) * 0.5, w_leaf + 0.48);
+        out.fixtures.push(CeilingFixture { pos: [px, door.y1 + 0.14, pz], radius: 0.14, kind: 3 });
+        let upper_floor_min = ys.get(1).copied().unwrap_or(floor + 2.0) - 0.15;
+        for part in &plan.parts {
+            // Collect individual punched wall window openings (`Shape::Box` glass parts) for
+            // crystal-clear thin glass, interior painted-wood casings/sills, and bespoke per-window blinds.
+            let is_win = matches!(part.shape, eo_kit::elevation::Shape::Box)
+                && (part.kind == "glass" || part.slot == "glass" || part.slot == "glassBlock");
+            if !is_win || part.y1 <= upper_floor_min || (part.y1 - part.y0) < 0.35 {
+                continue;
+            }
+            let (mut s0, mut s1, mut w0, mut w1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            for &(ps, pw) in &[(part.s0, part.w0), (part.s1, part.w0), (part.s1, part.w1), (part.s0, part.w1)] {
+                let (x, z) = part.basis.at(ps, pw);
+                let s = s_of([x, z]);
+                let w = w_of([x, z]);
+                s0 = s0.min(s);
+                s1 = s1.max(s);
+                w0 = w0.min(w);
+                w1 = w1.max(w);
+            }
+            if s1.is_finite() && w1.is_finite() && (s1 - s0).max(w1 - w0) > 0.35 {
+                out.windows.push(BasisBox { basis: bs, s0, s1, y0: part.y0, y1: part.y1, w0, w1 });
+            }
+        }
     }
     Ok(out)
 }

@@ -320,8 +320,23 @@ fn machinery_scans(station: bool, grain: bool) -> impl Iterator<Item = &'static 
     GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN))
 }
 
+fn enterable_fabric_present() -> bool {
+    crate::kit::enterable_houses()
+        && crate::enterable::house_interior_detail()
+        && ac::root().is_some_and(|root| {
+            ac::Cc0Manifest::get().asset("Fabric030").is_some_and(|a| {
+                a.files.iter().filter(|f| f.role != "archive").all(|f| {
+                    std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+                })
+            })
+        })
+}
+
 fn gas_station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
-    machinery_scans(gas_station_sets_on(), CLADDING_GRAIN_ON.load(Ordering::Relaxed))
+    let station = gas_station_sets_on();
+    let grain = CLADDING_GRAIN_ON.load(Ordering::Relaxed);
+    let fabric = enterable_fabric_present();
+    GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN) || (fabric && d.id == "Fabric030"))
 }
 
 #[test]
@@ -680,6 +695,61 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         }
         if key.ends_with(":pendant-opal") {
             return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.08, 0.0, 0.0, 0.10));
+        }
+        return None;
+    }
+    // Enterable Sunset stucco-row residential interior architectural & furniture finishes (`house_furnishings.rs`):
+    // authentic 4K CC0 PBR micro-detail around exact vertex colours, zero exterior peeling/weathering.
+    if key.starts_with("structure:stucco-house:") {
+        if key.ends_with(":oak") {
+            return Some(cu("Planks010", None, MODE_PAINTED, DRIVE_NONE, 0.36, 0.0, 0.06, 0.42));
+        }
+        if key.ends_with(":furniture-oak") {
+            return Some(cu("Planks010", None, MODE_PAINTED, DRIVE_NONE, 0.54, 0.0, 0.08, 0.50));
+        }
+        if key.ends_with(":upholstery") {
+            let set = if layer_of("Fabric030").is_some() { "Fabric030" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.92, 0.002, 0.14, 0.58));
+        }
+        if key.ends_with(":rug") {
+            let set = if layer_of("Fabric030").is_some() { "Fabric030" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.003, 0.18, 0.72));
+        }
+        if key.ends_with(":plaster") {
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.30, 0.0, 0.07, 0.28));
+        }
+        if key.ends_with(":trim") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.03, 0.15));
+        }
+        if key.ends_with(":tile") {
+            return Some(cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 0.34, 0.0, 0.08, 0.34));
+        }
+        if key.ends_with(":garage-floor") {
+            let set = if layer_of("dirty_concrete").is_some() { "dirty_concrete" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.85, 0.0, 0.30, 0.42));
+        }
+        if key.ends_with(":garage-wall") {
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.42, 0.0, 0.10, 0.34));
+        }
+        if key.ends_with(":ceramic") {
+            return Some(cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 0.16, 0.0, 0.04, 0.18));
+        }
+        if key.ends_with(":foliage") {
+            return Some(cu("leafy_grass", None, MODE_PAINTED, DRIVE_NONE, 0.68, 0.0, 0.12, 0.58));
+        }
+        if key.ends_with(":concrete") {
+            return Some(cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 0.48, 0.0, 0.14, 0.46));
+        }
+        if key.ends_with(":brass") {
+            return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.34, 0.0, 0.08, 0.38));
+        }
+        if key.ends_with(":dark-metal") {
+            return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.46, 0.0, 0.10, 0.42));
+        }
+        if key.ends_with(":lamp") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.0, 0.08));
         }
         return None;
     }

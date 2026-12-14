@@ -549,6 +549,9 @@ fn collect_interior_shop_lights(
     if let Some(sm) = &world.supermarket {
         out.extend(supermarket_shop_lights(sm));
     }
+    if let Some(sh) = &world.stucco_house {
+        out.extend(sh.lights.iter().copied());
+    }
     if interior_volumes {
         if let Some(st) = &world.station
             && let Some(ls) = st.lights_spec()
@@ -1368,9 +1371,15 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // and parallax-corrected local reflection cubemap probe boxes across Bay Market, Embarcadero
     // Station, and upgraded landmarks (zero outdoor `medium` cost when `interior_volumes` is off).
     if args.look.interior_volumes {
-        let vols = collect_interior_volumes(
+        let mut vols = collect_interior_volumes(
             market, gas_shop, world.station.as_ref().and_then(|s| s.lights_spec()), world.landmarks.is_some(),
         );
+        if let Some(v) = world.stucco_house.as_ref().and_then(|h| h.volume) {
+            if vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
+                vols.pop();
+            }
+            vols.push(v);
+        }
         let probes = collect_interior_probes(world);
         if !vols.is_empty() {
             r.set_interior_volumes(&ctx.queue, &vols);

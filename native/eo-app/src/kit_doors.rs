@@ -49,6 +49,8 @@ pub struct KitDoors {
     open: HashMap<u32, OpenHouse>,
     /// Houses just closed whose leaf is still drawn open (shut at the next upload).
     closing: Vec<OpenHouse>,
+    /// Optional per-building extra barrier triangles (e.g., placed interior furniture solids).
+    extra_barriers: HashMap<u32, Vec<[[f64; 3]; 3]>>,
     /// The door clip to play this frame (a leaf started to swing).
     pub started: bool,
 }
@@ -65,6 +67,34 @@ fn inside(ring: &[[f64; 2]], x: f64, z: f64) -> bool {
 const ENTRIES_PER_FRAME: usize = 1;
 
 impl KitDoors {
+    /// Register additional solid barrier boxes (such as furnished interior pieces) for building `b`.
+    pub fn set_extra_boxes(&mut self, building: u32, boxes: &[eo_player::solids::SolidBox]) {
+        let mut tris = Vec::with_capacity(boxes.len() * 12);
+        for bx in boxes {
+            let rot = DQuat::from_rotation_y(bx.yaw);
+            let c = DVec3::from_array(bx.center);
+            let h = DVec3::from_array(bx.half);
+            let corner = |sx: f64, sy: f64, sz: f64| -> [f64; 3] {
+                (c + rot * DVec3::new(h.x * sx, h.y * sy, h.z * sz)).to_array()
+            };
+            let v = [
+                corner(-1.0, -1.0, -1.0),
+                corner(1.0, -1.0, -1.0),
+                corner(1.0, -1.0, 1.0),
+                corner(-1.0, -1.0, 1.0),
+                corner(-1.0, 1.0, -1.0),
+                corner(1.0, 1.0, -1.0),
+                corner(1.0, 1.0, 1.0),
+                corner(-1.0, 1.0, 1.0),
+            ];
+            for [a, b, c, d] in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [4, 5, 6, 7]] {
+                tris.push([v[a], v[b], v[c]]);
+                tris.push([v[a], v[c], v[d]]);
+            }
+        }
+        self.extra_barriers.insert(building, tris);
+    }
+
     /// The houses near `feet`: open the near ones' shells, close the far ones,
     /// swing a leaf the player walks up to and advance the ones swinging.
     pub fn update(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld, kit: &KitRuntime) {
@@ -105,7 +135,13 @@ impl KitDoors {
         for e in near {
             let d = (e.mouth[0] - feet.x).hypot(e.mouth[1] - feet.z);
             if d <= OPEN_M && !self.open.contains_key(&e.building) {
-                cw.open_building(e.building, &e.ring, &e.walk, &e.barrier);
+                if let Some(extra) = self.extra_barriers.get(&e.building) {
+                    let mut barrier = e.barrier.clone();
+                    barrier.extend_from_slice(extra);
+                    cw.open_building(e.building, &e.ring, &e.walk, &barrier);
+                } else {
+                    cw.open_building(e.building, &e.ring, &e.walk, &e.barrier);
+                }
                 let leaf = MovableBox::new(cw, DVec3::from_array(e.leaf_half), DVec3::from_array(e.leaf_centre), e.leaf_yaw);
                 self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, written: None, dirty: false });
             }
@@ -235,13 +271,43 @@ pub fn walk_in_start(e: &KitEntry) -> ([f64; 2], f64) {
     ([x, z], (-d.basis.n[0]).atan2(-d.basis.n[1]))
 }
 
-/// The way from inside the door to the next storey by the house's flight from
-/// the entry storey: up it (its foot, its first step, a metre past its top
-/// step) or, where the door opens onto the top storey (a stucco row over its
-/// garage), down it (a metre past its top step, its top step, its first step
-/// and past its foot); world x, z, and the floor it ends on. None for a house
-/// of one storey.
+/// Planned interior walkthrough route: world `(x, z)` waypoints, optional living-room standing
+/// showcase waypoint index & facing yaw, and destination storey floor `y`.
+pub struct TourRoute {
+    pub waypoints: Vec<[f64; 2]>,
+    pub stand_index: Option<usize>,
+    pub stand_yaw: f64,
+    pub dest_y: f64,
+}
+
+/// The way from inside the door through the fitted rooms (living room first when present) and
+/// down/up the interior flight to the next storey; world x, z waypoints and the destination floor y.
+/// Falls back to a direct flight route for open-plan houses (`--no-house-plans`).
 pub fn stair_route(e: &KitEntry) -> Option<(Vec<[f64; 2]>, f64)> {
+    tour_route(e, &[]).map(|r| (r.waypoints, r.dest_y))
+}
+
+/// Obstacle-aware interior walkthrough route avoiding placed furniture solids and open interior
+/// door leaves, with an open living-room standing pause spot so the player showcases standing
+/// cleanly on the floor/rug.
+pub fn tour_route(e: &KitEntry, obstacles: &[eo_player::solids::SolidBox]) -> Option<TourRoute> {
+    if !e.interior.rooms.is_empty() && !e.interior.doors.is_empty() && !e.interior.flights.is_empty() {
+        let mut all_obs: Vec<eo_player::solids::SolidBox> = Vec::with_capacity(obstacles.len() + e.interior.leaves.len());
+        all_obs.extend_from_slice(obstacles);
+        for leaf in &e.interior.leaves {
+            let (cx, cz) = leaf.basis.at((leaf.s0 + leaf.s1) * 0.5, (leaf.w0 + leaf.w1) * 0.5);
+            let yaw = (-leaf.basis.u[1]).atan2(leaf.basis.u[0]);
+            all_obs.push(eo_player::solids::SolidBox {
+                center: [cx, (leaf.y0 + leaf.y1) * 0.5, cz],
+                half: [((leaf.s1 - leaf.s0).abs() * 0.5).max(0.05), ((leaf.y1 - leaf.y0).abs() * 0.5).max(0.5), ((leaf.w1 - leaf.w0).abs() * 0.5).max(0.05)],
+                yaw,
+                support: false,
+            });
+        }
+        if let Some(routed) = templated_tour_route(e, &all_obs) {
+            return Some(routed);
+        }
+    }
     let fl = &e.interior.floors;
     let k = fl.iter().position(|f| (f.0 - e.sill).abs() < 0.3)?;
     let flight_from = |j: usize| -> Option<([f64; 2], [f64; 2], [f64; 2])> {
@@ -257,11 +323,591 @@ pub fn stair_route(e: &KitEntry) -> Option<(Vec<[f64; 2]>, f64)> {
     };
     if k + 1 < fl.len() {
         if let Some((a, b, u)) = flight_from(k) {
-            return Some((vec![[a[0] - u[0] * 0.7, a[1] - u[1] * 0.7], a, [b[0] + u[0], b[1] + u[1]]], fl[k + 1].0));
+            return Some(TourRoute {
+                waypoints: vec![[a[0] - u[0] * 0.7, a[1] - u[1] * 0.7], a, [b[0] + u[0], b[1] + u[1]]],
+                stand_index: None,
+                stand_yaw: 0.0,
+                dest_y: fl[k + 1].0,
+            });
         }
     }
     let (a, b, u) = flight_from(k.checked_sub(1)?)?;
-    Some((vec![[b[0] + u[0], b[1] + u[1]], b, a, [a[0] - u[0] * 0.8, a[1] - u[1] * 0.8]], fl[k - 1].0))
+    Some(TourRoute {
+        waypoints: vec![[b[0] + u[0], b[1] + u[1]], b, a, [a[0] - u[0] * 0.8, a[1] - u[1] * 0.8]],
+        stand_index: None,
+        stand_yaw: 0.0,
+        dest_y: fl[k - 1].0,
+    })
+}
+
+fn obstacle_clearance(x: f64, z: f64, y: f64, obstacles: &[eo_player::solids::SolidBox]) -> f64 {
+    let mut best = f64::INFINITY;
+    for bx in obstacles {
+        if (y + 0.85 - bx.center[1]).abs() > bx.half[1] + 0.90 {
+            continue;
+        }
+        let dx = x - bx.center[0];
+        let dz = z - bx.center[2];
+        let c = bx.yaw.cos();
+        let s = bx.yaw.sin();
+        // World -> local box coordinates (inverse of rotation_y(yaw)).
+        let lx = c * dx - s * dz;
+        let lz = s * dx + c * dz;
+        let ox = lx.abs() - bx.half[0];
+        let oz = lz.abs() - bx.half[2];
+        let d = if ox > 0.0 || oz > 0.0 {
+            ox.max(0.0).hypot(oz.max(0.0))
+        } else {
+            ox.max(oz)
+        };
+        best = best.min(d);
+    }
+    best
+}
+
+fn segment_clear(a: [f64; 2], b: [f64; 2], y: f64, obstacles: &[eo_player::solids::SolidBox], pad: f64) -> bool {
+    if obstacles.is_empty() {
+        return true;
+    }
+    for k in 0..=12 {
+        let t = k as f64 / 12.0;
+        let x = a[0] + (b[0] - a[0]) * t;
+        let z = a[1] + (b[1] - a[1]) * t;
+        if obstacle_clearance(x, z, y, obstacles) < pad {
+            return false;
+        }
+    }
+    true
+}
+
+fn open_spot_in_room(
+    r: [f64; 4],
+    y: f64,
+    pref_s: f64,
+    pref_w: f64,
+    bs: eo_kit::frame::Basis,
+    obstacles: &[eo_player::solids::SolidBox],
+) -> [f64; 2] {
+    let margin = 0.52f64.min((r[1] - r[0]) * 0.35).min((r[3] - r[2]) * 0.35);
+    let (s0, s1) = (r[0] + margin, r[1] - margin);
+    let (w0, w1) = (r[2] + margin, r[3] - margin);
+    let mut best_pt = {
+        let (x, z) = bs.at((r[0] + r[1]) * 0.5, (r[2] + r[3]) * 0.5);
+        [x, z]
+    };
+    let mut best_score = f64::NEG_INFINITY;
+    for i in 0..=8 {
+        let s = s0 + (s1 - s0) * (i as f64 / 8.0);
+        for j in 0..=8 {
+            let w = w0 + (w1 - w0) * (j as f64 / 8.0);
+            let (x, z) = bs.at(s, w);
+            let clr = obstacle_clearance(x, z, y, obstacles);
+            let dist_pref = (s - pref_s).hypot(w - pref_w);
+            let score = if clr >= 0.56 {
+                100.0 + clr.min(1.0) * 1.2 - dist_pref * 0.85
+            } else {
+                clr * 20.0 - dist_pref * 0.2
+            };
+            if score > best_score {
+                best_score = score;
+                best_pt = [x, z];
+            }
+        }
+    }
+    best_pt
+}
+
+fn route_within_room(
+    waypoints: &mut Vec<[f64; 2]>,
+    to: [f64; 2],
+    r: [f64; 4],
+    y: f64,
+    bs: eo_kit::frame::Basis,
+    obstacles: &[eo_player::solids::SolidBox],
+) {
+    let Some(&from) = waypoints.last() else {
+        waypoints.push(to);
+        return;
+    };
+    if obstacles.is_empty() || segment_clear(from, to, y, obstacles, 0.44) {
+        waypoints.push(to);
+        return;
+    }
+    let m = 0.50f64.min((r[1] - r[0]) * 0.32).min((r[3] - r[2]) * 0.32);
+    let (s0, s1, ms) = (r[0] + m, r[1] - m, (r[0] + r[1]) * 0.5);
+    let (w0, w1, mw) = (r[2] + m, r[3] - m, (r[2] + r[3]) * 0.5);
+    let to_xz = |s: f64, w: f64| {
+        let (x, z) = bs.at(s, w);
+        [x, z]
+    };
+    let cands = [
+        to_xz(s0, w0),
+        to_xz(s1, w0),
+        to_xz(s0, w1),
+        to_xz(s1, w1),
+        to_xz(ms, w0),
+        to_xz(ms, w1),
+        to_xz(s0, mw),
+        to_xz(s1, mw),
+    ];
+    let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // 1-hop detour around coffee/dining table
+    let mut best_1: Option<([f64; 2], f64)> = None;
+    for &mid in &cands {
+        if segment_clear(from, mid, y, obstacles, 0.42) && segment_clear(mid, to, y, obstacles, 0.42) {
+            let len = dist(from, mid) + dist(mid, to);
+            if best_1.is_none_or(|b| len < b.1) {
+                best_1 = Some((mid, len));
+            }
+        }
+    }
+    if let Some((mid, _)) = best_1 {
+        waypoints.push(mid);
+        waypoints.push(to);
+        return;
+    }
+    // 2-hop perimeter detour when passing diagonally across a furnished room
+    let mut best_2: Option<([f64; 2], [f64; 2], f64)> = None;
+    for &m1 in &cands {
+        if !segment_clear(from, m1, y, obstacles, 0.40) {
+            continue;
+        }
+        for &m2 in &cands {
+            if segment_clear(m1, m2, y, obstacles, 0.40) && segment_clear(m2, to, y, obstacles, 0.40) {
+                let len = dist(from, m1) + dist(m1, m2) + dist(m2, to);
+                if best_2.is_none_or(|b| len < b.2) {
+                    best_2 = Some((m1, m2, len));
+                }
+            }
+        }
+    }
+    if let Some((m1, m2, _)) = best_2 {
+        waypoints.push(m1);
+        waypoints.push(m2);
+    }
+    waypoints.push(to);
+}
+
+/// Shortest-path doorway-graph route for templated houses (`--house-plans`):
+/// Entry landing -> foyer -> living room (open standing showcase stop!) -> dining/hall -> interior flight -> other storey.
+fn templated_tour_route(e: &KitEntry, obstacles: &[eo_player::solids::SolidBox]) -> Option<TourRoute> {
+    use std::collections::{BTreeMap, VecDeque};
+    const RADIUS: f64 = 0.42;
+    let inner = &e.interior;
+    let d = &e.door;
+    let bs = d.basis;
+    let w_leaf = (d.w0 + d.w1) * 0.5;
+    let head = d.y1 + 0.2;
+    let floors: Vec<f64> = inner.floors.iter().map(|f| f.0).collect();
+    let in_recess = |s: f64, w: f64, k: usize| floors[k] < head && w > w_leaf - 0.05 && s > d.recess_s0 - 0.2 && s < d.recess_s1 + 0.2;
+    type Node = (usize, String);
+    let mut rooms: BTreeMap<Node, (String, [f64; 4])> = BTreeMap::new();
+    for r in &inner.rooms {
+        if r.kind == "stair" {
+            continue;
+        }
+        let (ms, mw) = ((r.rect[0] + r.rect[1]) * 0.5, (r.rect[2] + r.rect[3]) * 0.5);
+        let (x, z) = bs.at(ms, mw);
+        if !in_recess(ms, mw, r.storey) && inside(&e.ring, x, z) {
+            rooms.insert((r.storey, r.id.clone()), (r.kind.clone(), r.rect));
+        }
+    }
+    let clamp = |key: &Node, s: f64, w: f64| -> (f64, f64) {
+        let r = rooms[key].1;
+        let (cs, cw) = ((r[0] + r[1]) * 0.5, (r[2] + r[3]) * 0.5);
+        let (lo_s, hi_s) = if r[1] - r[0] > 2.0 * RADIUS { (r[0] + RADIUS, r[1] - RADIUS) } else { (cs, cs) };
+        let (lo_w, hi_w) = if r[3] - r[2] > 2.0 * RADIUS { (r[2] + RADIUS, r[3] - RADIUS) } else { (cw, cw) };
+        (s.clamp(lo_s, hi_s), w.clamp(lo_w, hi_w))
+    };
+    let to_xz = |s: f64, w: f64| -> [f64; 2] {
+        let (x, z) = bs.at(s, w);
+        [x, z]
+    };
+    let mut adj: BTreeMap<Node, Vec<(Node, Vec<[f64; 2]>)>> = BTreeMap::new();
+    for dr in &inner.doors {
+        let a = (dr.storey, dr.from.clone());
+        let b = (dr.storey, dr.to.clone());
+        if !rooms.contains_key(&a) || !rooms.contains_key(&b) || in_recess(dr.at[0], dr.at[1], dr.storey) {
+            continue;
+        }
+        let approach = |key: &Node| {
+            let r = rooms[key].1;
+            let side = if dr.along_s { (r[0] + r[1]) * 0.5 - dr.at[0] } else { (r[2] + r[3]) * 0.5 - dr.at[1] }.signum();
+            let g = side * 0.85;
+            let (s, w) = if dr.along_s { (dr.at[0] + g, dr.at[1]) } else { (dr.at[0], dr.at[1] + g) };
+            let (cs, cw) = clamp(key, s, w);
+            to_xz(cs, cw)
+        };
+        let pa = approach(&a);
+        let pm = to_xz(dr.at[0], dr.at[1]);
+        let pb = approach(&b);
+        adj.entry(a.clone()).or_default().push((b.clone(), vec![pa, pm, pb]));
+        adj.entry(b).or_default().push((a, vec![pb, pm, pa]));
+    }
+    for f in &inner.flights {
+        let a = (f.lo, f.bottom.clone());
+        let b = (f.hi, f.top.clone());
+        if !rooms.contains_key(&a) || !rooms.contains_key(&b) {
+            continue;
+        }
+        let pf = to_xz(f.foot[0], f.foot[1]);
+        let ph = to_xz(f.head[0], f.head[1]);
+        adj.entry(a.clone()).or_default().push((b.clone(), vec![pf, ph]));
+        adj.entry(b).or_default().push((a, vec![ph, pf]));
+    }
+    let bfs_hops = |start: &Node, goal: &Node| -> Option<Vec<(Node, Vec<[f64; 2]>)>> {
+        let mut prev: BTreeMap<Node, (Node, Vec<[f64; 2]>)> = BTreeMap::new();
+        let mut q = VecDeque::new();
+        q.push_back(start.clone());
+        let mut visited = std::collections::BTreeSet::new();
+        visited.insert(start.clone());
+        while let Some(cur) = q.pop_front() {
+            if &cur == goal {
+                let mut hops = Vec::new();
+                let mut at = cur;
+                while &at != start {
+                    let (p, pts) = prev.remove(&at)?;
+                    hops.push((p.clone(), pts));
+                    at = p;
+                }
+                hops.reverse();
+                return Some(hops);
+            }
+            if let Some(nexts) = adj.get(&cur) {
+                for (nxt, pts) in nexts {
+                    if visited.insert(nxt.clone()) {
+                        prev.insert(nxt.clone(), (cur.clone(), pts.clone()));
+                        q.push_back(nxt.clone());
+                    }
+                }
+            }
+        }
+        None
+    };
+    let append_hops = |waypoints: &mut Vec<[f64; 2]>, hops: Vec<(Node, Vec<[f64; 2]>)>| {
+        for (from_node, pts) in hops {
+            if let Some((&first, rest)) = pts.split_first() {
+                let r = rooms[&from_node].1;
+                route_within_room(waypoints, first, r, floors[from_node.0], bs, obstacles);
+                waypoints.extend_from_slice(rest);
+            }
+        }
+    };
+
+    let entry = floors.iter().enumerate().min_by(|p, q| (p.1 - e.sill).abs().total_cmp(&(q.1 - e.sill).abs())).map_or(0, |p| p.0);
+    let sm = (d.s0 + d.s1) * 0.5;
+    let start_node = rooms
+        .iter()
+        .filter(|(k, _)| k.0 == entry)
+        .min_by(|p, q| {
+            let dist = |r: &[f64; 4]| {
+                ((r[0] + r[1]) * 0.5 - sm).hypot((r[2] + r[3]) * 0.5 - (w_leaf - 0.5))
+                    - if r[0] <= sm && sm <= r[1] && r[2] <= w_leaf - 0.5 && w_leaf - 0.5 <= r[3] { 100.0 } else { 0.0 }
+            };
+            dist(&p.1.1).total_cmp(&dist(&q.1.1))
+        })?
+        .0
+        .clone();
+
+    let flight = inner
+        .flights
+        .iter()
+        .find(|f| f.hi == entry && rooms.contains_key(&(f.lo, f.bottom.clone())) && rooms.contains_key(&(f.hi, f.top.clone())))
+        .or_else(|| inner.flights.iter().find(|f| f.lo == entry && rooms.contains_key(&(f.lo, f.bottom.clone())) && rooms.contains_key(&(f.hi, f.top.clone()))))?;
+    let dest_node = if flight.hi == entry {
+        (flight.lo, flight.bottom.clone())
+    } else {
+        (flight.hi, flight.top.clone())
+    };
+    let dest_y = floors[dest_node.0];
+
+    let mut waypoints = Vec::new();
+    let mut cur = start_node.clone();
+    let mut stand_index = None;
+    let mut stand_yaw = 0.0;
+
+    for want_kind in ["living", "dining"] {
+        if let Some(target) = rooms.iter().find(|(k, (kind, _))| k.0 == entry && kind == want_kind).map(|(k, _)| k.clone()) {
+            if let Some(hops) = bfs_hops(&cur, &target) {
+                append_hops(&mut waypoints, hops);
+                let r = rooms[&target].1;
+                let (pref_s, pref_w) = if want_kind == "living" {
+                    // Stand in the open heart of the woven rug (between coffee table and oak sideboard),
+                    // well clear of the foyer doorway leaf!
+                    ((r[0] + r[1]) * 0.5 + 0.12, (r[2] + r[3]) * 0.5 + 0.18)
+                } else {
+                    ((r[0] + r[1]) * 0.5, (r[2] + r[3]) * 0.5)
+                };
+                let spot = open_spot_in_room(r, floors[target.0], pref_s, pref_w, bs, obstacles);
+                route_within_room(&mut waypoints, spot, r, floors[target.0], bs, obstacles);
+                if want_kind == "living" {
+                    stand_index = Some(waypoints.len() - 1);
+                    // Face gently toward the living room camera corner so standing posture & feet read clearly.
+                    let (cx, cz) = room_camera_corner(e, &r, target.0, &target.1, want_kind);
+                    stand_yaw = (cx - spot[0]).atan2(cz - spot[1]);
+                }
+                cur = target;
+            }
+        }
+    }
+    let final_hops = bfs_hops(&cur, &dest_node)?;
+    append_hops(&mut waypoints, final_hops);
+    if let Some(garage) = rooms.iter().find(|(k, (kind, _))| k.0 == dest_node.0 && kind == "garage").map(|(k, _)| k.clone()) {
+        if let Some(g_hops) = bfs_hops(&dest_node, &garage) {
+            append_hops(&mut waypoints, g_hops);
+            let r = rooms[&garage].1;
+            // Stand cleanly in the wide concrete aisle right beside the parked coupe's driver door,
+            // framing character + glossy coupe + wide-open sunlit garage door onto 37th Avenue!
+            let door_s = e.interior.garage_opening.as_ref().map_or((r[0] + r[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
+            let aisle_side = if r[1] - door_s >= door_s - r[0] { 1.0 } else { -1.0 };
+            let pref_s = (door_s + aisle_side * 1.60).clamp(r[0] + 0.55, r[1] - 0.55);
+            let pref_w = (r[2] + 2.35).min(r[3] - 1.65);
+            let spot = open_spot_in_room(r, floors[garage.0], pref_s, pref_w, bs, obstacles);
+            route_within_room(&mut waypoints, spot, r, floors[garage.0], bs, obstacles);
+        }
+    } else {
+        let r = rooms[&dest_node].1;
+        let spot = open_spot_in_room(r, floors[dest_node.0], (r[0] + r[1]) * 0.5, (r[2] + r[3]) * 0.5, bs, obstacles);
+        route_within_room(&mut waypoints, spot, r, floors[dest_node.0], bs, obstacles);
+    }
+    Some(TourRoute { waypoints, stand_index, stand_yaw, dest_y })
+}
+
+/// Deterministic best eye-level architectural camera corner `(x, z)` for a room:
+/// - In the living room, shoots from the back/dining-side corner looking diagonally FORWARD toward
+///   the sunlit front bay window (+w), framing real outdoor sky, golden sunbeams slashing across the
+///   satin oak floor, the flax Roman blind, sofa, coffee table, glowing sideboard lamp, and character!
+/// - In other rooms, shoots from the clearest corner farthest from doorways & open door leaves.
+fn room_camera_corner(e: &KitEntry, rect: &[f64; 4], storey: usize, room_id: &str, room_kind: &str) -> (f64, f64) {
+    let bs = e.door.basis;
+    let inset_s = 0.28f64.min((rect[1] - rect[0]) * 0.22);
+    let inset_w = 0.28f64.min((rect[3] - rect[2]) * 0.22);
+    let corners = [
+        (rect[0] + inset_s, rect[2] + inset_w),
+        (rect[1] - inset_s, rect[2] + inset_w),
+        (rect[0] + inset_s, rect[3] - inset_w),
+        (rect[1] - inset_s, rect[3] - inset_w),
+    ];
+    let doors: Vec<&eo_render::enterable::PlanDoor> = e
+        .interior
+        .doors
+        .iter()
+        .filter(|d| d.storey == storey && (d.from == room_id || d.to == room_id))
+        .collect();
+    let floor_y = e.interior.floors.get(storey).map_or(e.sill, |f| f.0);
+    let &(cs, cw) = corners
+        .iter()
+        .max_by(|a, b| {
+            let score = |c: &(f64, f64)| {
+                let d_doors = if doors.is_empty() {
+                    0.0
+                } else {
+                    doors.iter().map(|d| (c.0 - d.at[0]).hypot(c.1 - d.at[1])).sum::<f64>() / doors.len() as f64
+                };
+                let leaf_penalty = e
+                    .interior
+                    .leaves
+                    .iter()
+                    .filter(|l| (l.y0 - floor_y).abs() < 0.5)
+                    .map(|l| {
+                        let ls = (l.s0 + l.s1) * 0.5;
+                        let lw = (l.w0 + l.w1) * 0.5;
+                        if (c.0 - ls).hypot(c.1 - lw) < 1.35 { 8.0 } else { 0.0 }
+                    })
+                    .fold(0.0f64, f64::max);
+                let w_norm = (c.1 - rect[2]) / (rect[3] - rect[2]).max(0.5);
+                let s_norm = (c.0 - rect[0]) / (rect[1] - rect[0]).max(0.5);
+                if room_kind == "living" {
+                    // Strongly prefer the back-right corner (low w, high s) looking diagonally FORWARD
+                    // toward the sunlit East-facing front bay window, Roman blind, sofa & sunbeams!
+                    (1.0 - w_norm) * 3.8 + s_norm * 1.4 - leaf_penalty
+                } else if room_kind == "garage" {
+                    // Shoot from the rear of the garage (low w) looking FORWARD past the character and
+                    // parked sports coupe straight out the wide open garage door onto sunlit 37th Avenue!
+                    (1.0 - w_norm) * 4.2 + s_norm * 0.9 - leaf_penalty
+                } else {
+                    d_doors + w_norm * 0.65 + s_norm * 0.25 - leaf_penalty
+                }
+            };
+            score(a).total_cmp(&score(b))
+        })
+        .unwrap();
+    bs.at(cs, cw)
+}
+
+/// Dynamic eye-level cinematic camera for `house_walk_in`:
+/// - On 37th Avenue: opens wide showing the full Sunset stucco-row facade, open garage with parked
+///   sports coupe, and transparent upper bay window, then glides smoothly behind her up the porch stairs.
+/// - In the living room: eye-level 38mm dolly-sweep (`stand_t`: 0..1) looking diagonally forward through
+///   the sunlit transparent bay window onto 37th Avenue while smoothly orbiting past her and the furnishings.
+/// - On the stairs & in the garage: smooth stairwell tracking into an eye-level shot beside her parked
+///   coupe looking straight out the open sunlit garage door onto 37th Avenue.
+pub fn showcase_camera(
+    e: &KitEntry,
+    feet: DVec3,
+    inside_house: bool,
+    stand_t: f64,
+    aspect: f32,
+    far: f32,
+) -> (eo_render::camera::Camera, i32, DVec3, DVec3) {
+    let bs = e.door.basis;
+    let d = &e.door;
+    let s_of = |p: DVec3| (p.x - bs.origin[0]) * bs.u[0] + (p.z - bs.origin[1]) * bs.u[1];
+    let w_of = |p: DVec3| (p.x - bs.origin[0]) * bs.n[0] + (p.z - bs.origin[1]) * bs.n[1];
+    let (fs, fw) = (s_of(feet), w_of(feet));
+
+    let (eye, target, fov_y_deg, zone) = if !inside_house {
+        let mouth_w = (e.mouth[0] - bs.origin[0]) * bs.n[0] + (e.mouth[1] - bs.origin[1]) * bs.n[1];
+        let w_leaf = (d.w0 + d.w1) * 0.5;
+        let sm = (d.s0 + d.s1) * 0.5;
+        let approach_t = ((mouth_w + 4.2 - fw) / 3.6).clamp(0.0, 1.0);
+        // Shift initial street vantage toward the garage & front bay window so both open garage + car
+        // and see-through upper living room bay window read unmistakably in the opening seconds!
+        let garage_side = e
+            .interior
+            .garage_opening
+            .as_ref()
+            .map_or(sm - 2.4, |g| (g.s0 + g.s1) * 0.5);
+        let cam_w = if fw > mouth_w + 0.6 {
+            mouth_w + 7.8 - 3.95 * approach_t
+        } else {
+            (fw + 2.35).min(mouth_w + 3.85)
+        };
+        let cam_s = sm + (1.0 - approach_t) * (garage_side - sm).clamp(-3.2, 3.2);
+        let stair_frac = ((mouth_w - cam_w) / (mouth_w - w_leaf).max(0.5)).clamp(0.0, 1.0);
+        let y_under_cam = e.floor + (e.sill - e.floor) * stair_frac;
+        let outside_lift = ((cam_w - (mouth_w + 0.35)) / 2.6).clamp(0.0, 1.0) * 0.85;
+        let cam_y = y_under_cam + 1.48 + outside_lift;
+        let (ex, ez) = bs.at(cam_s, cam_w);
+        // Early street shot aims slightly up toward the whole facade (open garage + bay window + walker).
+        let look_at = if approach_t < 0.75 {
+            let (hx, hz) = bs.at((sm + garage_side) * 0.5, mouth_w);
+            let house_mid = DVec3::new(hx, e.floor + 2.35, hz);
+            let w_b = (approach_t / 0.75).clamp(0.0, 1.0);
+            house_mid.lerp(feet + DVec3::Y * 1.05, w_b * w_b * (3.0 - 2.0 * w_b))
+        } else {
+            feet + DVec3::Y * 1.05
+        };
+        (DVec3::new(ex, cam_y, ez), look_at, 48.0f32, -1)
+    } else {
+        let nearest_floor_dy = e
+            .interior
+            .floors
+            .iter()
+            .map(|f| (feet.y - f.0).abs())
+            .fold(f64::INFINITY, f64::min);
+        let in_stair_room = e.interior.rooms.iter().any(|r| {
+            r.kind == "stair"
+                && fs >= r.rect[0] - 0.10
+                && fs <= r.rect[1] + 0.10
+                && fw >= r.rect[2] - 0.10
+                && fw <= r.rect[3] + 0.10
+        });
+        if (nearest_floor_dy > 0.24 || in_stair_room) && !e.interior.flights.is_empty() {
+            let fl = e
+                .interior
+                .flights
+                .iter()
+                .min_by(|a, b| {
+                    let da = (((a.foot[0] + a.head[0]) * 0.5) - fs).hypot(((a.foot[1] + a.head[1]) * 0.5) - fw);
+                    let db = (((b.foot[0] + b.head[0]) * 0.5) - fs).hypot(((b.foot[1] + b.head[1]) * 0.5) - fw);
+                    da.total_cmp(&db)
+                })
+                .unwrap();
+            let ds = fl.head[0] - fl.foot[0];
+            let dw = fl.head[1] - fl.foot[1];
+            let len = ds.hypot(dw).max(0.5);
+            let (us, uw) = (ds / len, dw / len);
+            let t_along = (((fs - fl.foot[0]) * us + (fw - fl.foot[1]) * uw) / len).clamp(0.0, 1.0);
+            let cam_t = (t_along + 0.24).min(0.84);
+            let cam_s = fl.foot[0] + ds * cam_t;
+            let cam_w = fl.foot[1] + dw * cam_t;
+            let hi_y = e.interior.floors.get(fl.hi).map_or(e.sill, |f| f.0);
+            let cam_y = (feet.y + 1.16).min(hi_y - 0.34);
+            let (ex, ez) = bs.at(cam_s, cam_w);
+            (DVec3::new(ex, cam_y, ez), feet + DVec3::Y * 0.88, 50.0f32, -2)
+        } else {
+            let best_room = e
+                .interior
+                .rooms
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.kind != "stair" && (feet.y - r.floor_y).abs() < 1.1)
+                .min_by(|(_, a), (_, b)| {
+                    let score = |r: &eo_render::enterable::PlanRoom| {
+                        let inside_r = fs >= r.rect[0] - 0.12 && fs <= r.rect[1] + 0.12 && fw >= r.rect[2] - 0.12 && fw <= r.rect[3] + 0.12;
+                        let dist = ((r.rect[0] + r.rect[1]) * 0.5 - fs).hypot((r.rect[2] + r.rect[3]) * 0.5 - fw);
+                        if inside_r { dist - 100.0 } else { dist }
+                    };
+                    score(a).total_cmp(&score(b))
+                });
+            if let Some((idx, r)) = best_room {
+                let (ex, ez) = if r.kind == "living" {
+                    // Smooth eye-level dolly-sweep along the back of the living room during the standing
+                    // showcase (`stand_t: 0..1`), staying clear of the entry doorway cheek while framing
+                    // BOTH sunlit transparent front windows onto 37th Ave AND the furnished room!
+                    let u = stand_t.clamp(0.0, 1.0);
+                    let u = u * u * (3.0 - 2.0 * u);
+                    let s_start = r.rect[1] - 0.56;
+                    let s_end = r.rect[0] + 0.52;
+                    let cam_s = s_start + (s_end - s_start) * u;
+                    let cam_w = r.rect[2] + 0.28 + 0.28 * (u * std::f64::consts::PI).sin();
+                    bs.at(cam_s, cam_w)
+                } else if r.kind == "garage" {
+                    // Dedicated eye-level rear-aisle dolly sweep looking DIAGONALLY FORWARD (+bs.n)
+                    // past the standing character and glossy sports coupe STRAIGHT OUT the wide-open
+                    // sunlit garage door onto 37th Avenue!
+                    let u = stand_t.clamp(0.0, 1.0);
+                    let u = u * u * (3.0 - 2.0 * u);
+                    let door_s = e.interior.garage_opening.as_ref().map_or((r.rect[0] + r.rect[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
+                    let side = if r.rect[1] - door_s >= door_s - r.rect[0] { 1.0 } else { -1.0 };
+                    let s_a = (door_s + side * 2.25).clamp(r.rect[0] + 0.40, r.rect[1] - 0.40);
+                    let s_b = (door_s + side * 1.35).clamp(r.rect[0] + 0.40, r.rect[1] - 0.40);
+                    let cam_s = s_a + (s_b - s_a) * u;
+                    let cam_w = r.rect[2] + 0.42 + 0.35 * u;
+                    bs.at(cam_s, cam_w)
+                } else {
+                    room_camera_corner(e, &r.rect, r.storey, &r.id, &r.kind)
+                };
+                let cam_y = (r.floor_y + 1.44).min(r.ceiling_y - 0.35);
+                let fov = if r.kind == "garage" {
+                    50.0f32
+                } else if matches!(r.kind.as_str(), "living" | "dining") {
+                    46.0f32
+                } else {
+                    52.0f32
+                };
+                // Blend aim gently toward the sunlit front windows (living) or wide-open garage doorway
+                // onto 37th Avenue (garage) so the outdoor connection anchors the composition.
+                let target = if r.kind == "living" {
+                    let (wx, wz) = bs.at((r.rect[0] + r.rect[1]) * 0.5, r.rect[3]);
+                    let win_mid = DVec3::new(wx, r.floor_y + 1.38, wz);
+                    (feet + DVec3::Y * 1.05).lerp(win_mid, 0.24)
+                } else if r.kind == "garage" {
+                    let door_s = e.interior.garage_opening.as_ref().map_or((r.rect[0] + r.rect[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
+                    let (gx, gz) = bs.at(door_s, r.rect[3]);
+                    let door_mid = DVec3::new(gx, r.floor_y + 1.15, gz);
+                    (feet + DVec3::Y * 1.05).lerp(door_mid, 0.48)
+                } else {
+                    feet + DVec3::Y * 1.04
+                };
+                (DVec3::new(ex, cam_y, ez), target, fov, idx as i32)
+            } else {
+                let (ex, ez) = bs.at(fs, fw + 1.4);
+                (DVec3::new(ex, feet.y + 1.55, ez), feet + DVec3::Y * 0.96, 52.0f32, -3)
+            }
+        }
+    };
+
+    let fwd = (target - eye).normalize_or(DVec3::Z);
+    let cyaw = fwd.x.atan2(-fwd.z) as f32;
+    let cpitch = fwd.y.clamp(-1.0, 1.0).asin() as f32;
+    let cam = eo_render::camera::Camera {
+        fov_y_deg,
+        far,
+        ..eo_render::camera::Camera::new(Vec3::new(eye.x as f32, eye.y as f32, eye.z as f32), cyaw, cpitch, aspect)
+    };
+    (cam, zone, eye, target)
 }
 
 /// How far behind the leaf's plane `p` stands (m, positive inside).
