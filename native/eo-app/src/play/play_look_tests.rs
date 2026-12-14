@@ -1173,3 +1173,64 @@ fn restir_di_is_opt_in_across_play_connect_and_ui() {
     let ui_off = crate::ui::parse_args(&raw(&["--ui", "--restir-di", "--no-megalights"])).unwrap();
     assert!(!ui_off.look.restir_di, "--ui --restir-di --no-megalights");
 }
+
+/// Transient dark-to-light eye-adaptation glare (`--adapt-glare` / `--no-adapt-glare`) is
+/// ON by default in interactive `--play` and `--play-look`, OFF in plain `medium`, every
+/// `--quality` tier, `--bench`, `--play --bench`, `--ui`, and `--connect` unless requested,
+/// preserved across `apply_play_settings`, and cleanly overridden by `--no-adapt-glare`.
+#[test]
+fn play_look_enables_adapt_glare_by_default_with_kill_switch() {
+    let glare = eo_render::cine_post::CAM_BIT_ADAPT_GLARE;
+    let (p, g) = play(&[]);
+    let m = main_parse(&["--play-look"]);
+    assert_ne!(p.look.sky.cam_bits & glare, 0, "--play enables CAM_BIT_ADAPT_GLARE by default");
+    assert_ne!(m.look.sky.cam_bits & glare, 0, "--play-look enables CAM_BIT_ADAPT_GLARE by default");
+    assert_same_frame(&p, &g, &m, "--play vs --play-look with default --adapt-glare");
+    assert!(play_look_switches().iter().any(|s| s == "--adapt-glare"));
+    assert!(play_look_switches().iter().any(|s| s == "--no-adapt-glare"));
+
+    // `--no-adapt-glare` clears only `CAM_BIT_ADAPT_GLARE`; last switch wins.
+    let (p_off, g_off) = play(&["--no-adapt-glare"]);
+    let m_off = main_parse(&["--play-look", "--no-adapt-glare"]);
+    assert_same_frame(&p_off, &g_off, &m_off, "--no-adapt-glare");
+    assert_eq!(p_off.look.sky.cam_bits & glare, 0);
+    assert_eq!(m_off.look.sky.cam_bits & glare, 0);
+    assert_eq!(p_off.look.sky.cam_bits | glare, p.look.sky.cam_bits, "only CAM_BIT_ADAPT_GLARE moves");
+    assert_ne!(play(&["--no-adapt-glare", "--adapt-glare"]).0.look.sky.cam_bits & glare, 0);
+    assert_ne!(main_parse(&["--play-look", "--no-adapt-glare", "--adapt-glare"]).look.sky.cam_bits & glare, 0);
+
+    // Preserved across stored play settings (both default and saved lighting/cine_camera overrides).
+    let mut a_def = play(&[]).0;
+    crate::ui::apply_play_settings(&eo_ui::settings::Settings::default(), &raw(&["--play"]), &mut a_def);
+    assert_ne!(a_def.look.sky.cam_bits & glare, 0, "default settings preserve CAM_BIT_ADAPT_GLARE");
+    let mut a_saved = play(&[]).0;
+    let mut saved = eo_ui::settings::Settings::default();
+    saved.performance.lighting = "medium".to_string();
+    saved.features.cine_camera = Some(true);
+    crate::ui::apply_play_settings(&saved, &raw(&["--play"]), &mut a_saved);
+    assert_ne!(a_saved.look.sky.cam_bits & glare, 0, "saved lighting + cine_camera preserve CAM_BIT_ADAPT_GLARE");
+
+    // Plain `medium`, `--quality` tiers, `--bench`, `--play --bench`, `--ui`, and `--connect` stay untouched.
+    for line in [
+        &[][..],
+        &["--quality", "low"],
+        &["--quality", "medium"],
+        &["--quality", "high"],
+        &["--quality", "hyper"],
+        &["--bench"],
+    ] {
+        assert_eq!(main_parse(line).look.sky.cam_bits & glare, 0, "non-play-look line stays off: {line:?}");
+    }
+    let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert_eq!(pb.look.sky.cam_bits & glare, 0, "--play --bench stays off");
+
+    // Explicit toggles work in `--connect` and `--ui`.
+    let net_on = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--adapt-glare"])).unwrap();
+    assert_ne!(net_on.look.sky.cam_bits & glare, 0);
+    let net_off = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--adapt-glare", "--no-adapt-glare"])).unwrap();
+    assert_eq!(net_off.look.sky.cam_bits & glare, 0);
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--adapt-glare"])).unwrap();
+    assert_ne!(ui_on.look.sky.cam_bits & glare, 0);
+    let ui_off = crate::ui::parse_args(&raw(&["--ui", "--adapt-glare", "--no-adapt-glare"])).unwrap();
+    assert_eq!(ui_off.look.sky.cam_bits & glare, 0);
+}

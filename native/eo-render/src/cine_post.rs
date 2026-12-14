@@ -697,6 +697,11 @@ pub const CAM_BIT_ANAMORPHIC: u32 = 8192;
 /// Explicit local exposure adjustment. The standard camera bundle keeps
 /// its original settings even when selected with --cine-camera.
 pub const CAM_BIT_SHADE_EXPOSURE: u32 = 1 << 14;
+/// (`--adapt-glare` / `--no-adapt-glare`) transient dark-to-light eye-adaptation glare
+/// (dazzling onset horizontal streak + shimmering ciliary starburst + localized bloom halo
+/// that smoothly fades to exact zero over ~0.6-1.6 s as the eye adapts). Auto-ON in
+/// `--play` and `--play-look`; kept out of `CAM_BITS_ALL` so plain/`--quality` tiers stay untouched.
+pub const CAM_BIT_ADAPT_GLARE: u32 = 1 << 15;
 pub const CAM_BITS_ALL: u32 = CAM_BIT_TONE | CAM_BIT_WB | CAM_BIT_HALATION | CAM_BIT_SHARPEN | CAM_BIT_FLARE | CAM_BIT_RESOLVE | CAM_BIT_PRINT | CAM_BIT_HUE | CAM_BIT_METER | CAM_BIT_CHROMA | CAM_BIT_WB_LUMA | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL | CAM_BIT_ANAMORPHIC;
 /// (`--camera-chroma`) the profile's chroma gain about luminance (INFERRED: 0.061 / 0.051,
 /// rounded down so the shaded leaves, 0.025 against 0.027, are not pushed past the photos).
@@ -1499,7 +1504,7 @@ pub fn gamut(c: [f64; 3]) -> [f64; 3] {
 // (`--cine-camera`) the camera model's constants.
 
 /// The meter's state buffer (cine_camera.wgsl `CamState`).
-pub const CAM_STATE_BYTES: u64 = 68;
+pub const CAM_STATE_BYTES: u64 = 88;
 /// The histogram's bins over `CAM_HIST_EV` (log2 of the luminance exposed by
 /// the hour's exposure: middle grey is log2 0.18 = -2.47).
 pub const CAM_HIST_BINS: u32 = 128;
@@ -2108,6 +2113,13 @@ struct CamState {
     wb_ok: f32,
     // Smoothed daylight hold excluding any extra stop-down from an opening.
     outdoor_held: f32,
+    // (`--adapt-glare`) exposure-invariant dark-adaptation baseline, peak baseline, transient
+    // burst envelope (0..1), organic shimmer phase (rad), and global tunnel-exit veil (0..1).
+    glare_adapt_ev: f32,
+    glare_peak_ev: f32,
+    glare_burst: f32,
+    glare_phase: f32,
+    glare_veil: f32,
 };
 ";
 
@@ -2242,6 +2254,8 @@ fn later_wgsl() -> String {
     o += &format!("const CAM_AIR_SHARPEN_EDGE: vec2<f32> = vec2<f32>({}, {});\n", f(CAM_AIR_SHARPEN_EDGE[0]), f(CAM_AIR_SHARPEN_EDGE[1]));
     // (`--anamorphic-lens`) cylindrical anamorphic lens optics constants & guard
     o += &crate::anamorphic::wgsl(bits & CAM_BIT_ANAMORPHIC != 0);
+    // (`--adapt-glare`) transient dark-to-light eye-adaptation glare constants & guard
+    o += &crate::adapt_glare::wgsl(bits & CAM_BIT_ADAPT_GLARE != 0);
     // (`--hyper-tonemap`) unified sensitometric AgX + neutral-safe Oklab constants (empty when off)
     o += &crate::hyper_tonemap::wgsl(crate::look::shader_features().hyper_tonemap);
     o
@@ -2276,13 +2290,14 @@ pub fn shader_source() -> String {
             "{}{}\n@group(0) @binding(9) var<storage, read> cam_state: CamState;\n@group(0) @binding(10) var cam_grid: texture_3d<f32>;\n{}{}",
             camera_wgsl(),
             bloom_part_wgsl(true),
-            // (`--lens-flare` / `--anamorphic-lens`) the meter's point sources and their optical streaks; stubs without them.
+            // (`--lens-flare` / `--anamorphic-lens` / `--adapt-glare`) the meter's point sources and optical streaks; stubs without them.
             {
                 let bits = crate::look::shader_features().camera_bits;
                 let has_flare = bits & CAM_BIT_FLARE != 0;
                 let has_anam = bits & CAM_BIT_ANAMORPHIC != 0;
+                let has_glare = bits & CAM_BIT_ADAPT_GLARE != 0;
                 let mut s = String::new();
-                if has_flare || has_anam {
+                if has_flare || has_anam || has_glare {
                     s.push_str("@group(0) @binding(11) var<storage, read> cam_stars: CamStarsR;\n");
                 }
                 if has_flare {
@@ -2295,6 +2310,12 @@ pub fn shader_source() -> String {
                     s.push_str(crate::wgsl!("look_cine_anamorphic.wgsl"));
                 } else {
                     s.push_str("\nfn cam_anamorphic(pos: vec2<f32>, uv: vec2<f32>, dims: vec2<f32>, e_exp: f32) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n");
+                }
+                if has_glare {
+                    s.push_str("\n");
+                    s.push_str(crate::wgsl!("look_cine_adapt_glare.wgsl"));
+                } else {
+                    s.push_str("\nfn cam_adapt_glare(pos: vec2<f32>, uv: vec2<f32>, dims: vec2<f32>, e_exp: f32) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n");
                 }
                 s
             },
@@ -2332,7 +2353,11 @@ pub fn shader_source() -> String {
 
 /// (`--cine-camera`) the meter's, the grid's and the sun's compute passes.
 pub fn camera_compute_source() -> String {
-    let stars = if crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0 { CAM_STARS_COMPUTE_WGSL } else { CAM_STARS_STUB_WGSL };
+    let stars = if crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC | CAM_BIT_ADAPT_GLARE) != 0 {
+        CAM_STARS_COMPUTE_WGSL
+    } else {
+        CAM_STARS_STUB_WGSL
+    };
     format!(
         "{}\n{}{}\n{}\n{}",
         crate::look::look_common_source(),
@@ -2343,7 +2368,7 @@ pub fn camera_compute_source() -> String {
     )
 }
 
-/// (`--lens-flare`) the meter's side of the source list: its binding and the append.
+/// (`--lens-flare` / `--anamorphic-lens` / `--adapt-glare`) the meter's side of the source list: its binding, append, and foveal flux helper.
 const CAM_STARS_COMPUTE_WGSL: &str = "
 struct CamStarsW {
     count: atomic<u32>,
@@ -2361,11 +2386,28 @@ fn cam_star_push(a: vec4<f32>, b: vec4<f32>) {
         cam_stars.s[2u * i + 1u] = b;
     }
 }
+
+fn cam_star_foveal_flux(dims: vec2<f32>) -> f32 {
+    let n = min(atomicLoad(&cam_stars.count), CAM_FLARE_SOURCES);
+    let inv_d = 1.0 / max(dims, vec2<f32>(1.0));
+    var flux = 0.0;
+    for (var i = 0u; i < n; i = i + 1u) {
+        let a = cam_stars.s[2u * i];
+        let uv = a.xy * inv_d;
+        let dv = uv - vec2<f32>(0.5, 0.48);
+        let w = 0.25 + 0.75 * exp(-dot(dv, dv) / (0.28 * 0.28));
+        flux = flux + max(a.z, 0.0) * w;
+    }
+    return flux;
+}
 ";
 
-/// Without `--lens-flare`: no list, the append a stub (`cam_build`'s call sits behind `SF_CAM_FLARE`).
+/// Without point-source optics: no list, append and foveal flux are stubs.
 const CAM_STARS_STUB_WGSL: &str = "
 fn cam_star_push(a: vec4<f32>, b: vec4<f32>) {}
+fn cam_star_foveal_flux(dims: vec2<f32>) -> f32 {
+    return 0.0;
+}
 ";
 
 /// The table's texels as RGBA f16 (alpha 1).
@@ -2443,7 +2485,7 @@ impl CameraGpu {
         let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: cs, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let sbuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None };
-        let flare = crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0;
+        let flare = crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC | CAM_BIT_ADAPT_GLARE) != 0;
         // the look, the sky, the frame, a linear sampler, the histogram, the state, the cells,
         // the columns, the grid texture, the pass's uniform; (`--lens-flare`) the source list.
         let mut entries = vec![
@@ -2637,8 +2679,8 @@ impl CineGpu {
             // (`--cine-camera`) the meter's state and the local exposure's grid.
             entries.push(e(9, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }));
             entries.push(e(10, tex(wgpu::TextureViewDimension::D3)));
-            if crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0 {
-                // (`--lens-flare` / `--anamorphic-lens`) the meter's point sources.
+            if crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC | CAM_BIT_ADAPT_GLARE) != 0 {
+                // (`--lens-flare` / `--anamorphic-lens` / `--adapt-glare`) the meter's point sources.
                 entries.push(e(11, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }));
             }
         }
@@ -3339,7 +3381,7 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             module
         };
-        for bits in [0, CAM_BIT_TONE, CAM_BIT_WB, CAM_BIT_HALATION, CAM_BIT_SHARPEN, CAM_BIT_FLARE, CAM_BIT_ANAMORPHIC, CAM_BIT_RESOLVE, CAM_BIT_PRINT, CAM_BIT_HUE, CAM_BITS_ALL] {
+        for bits in [0, CAM_BIT_TONE, CAM_BIT_WB, CAM_BIT_HALATION, CAM_BIT_SHARPEN, CAM_BIT_FLARE, CAM_BIT_ANAMORPHIC, CAM_BIT_ADAPT_GLARE, CAM_BIT_RESOLVE, CAM_BIT_PRINT, CAM_BIT_HUE, CAM_BITS_ALL, CAM_BITS_ALL | CAM_BIT_ADAPT_GLARE] {
         let on = crate::look::ShaderFeatures { cinematic: true, camera: true, camera_bits: bits, ..crate::look::ShaderFeatures::NONE };
         crate::look::with_shader_features(on, || {
             let m = validate("look_cine.wgsl + camera", &shader_source());
@@ -3370,12 +3412,14 @@ mod tests {
             assert!(post.contains(&format!("const SF_CAM_SHARPEN: bool = {};", bits & CAM_BIT_SHARPEN != 0)));
             assert!(post.contains(&format!("const SF_CAM_FLARE: bool = {};", bits & CAM_BIT_FLARE != 0)));
             assert!(post.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {};", bits & CAM_BIT_ANAMORPHIC != 0)));
+            assert!(post.contains(&format!("const SF_CAM_ADAPT_GLARE: bool = {};", bits & CAM_BIT_ADAPT_GLARE != 0)));
             assert!(post.contains(&format!("const SF_CAM_PRINT: bool = {};", bits & CAM_BIT_PRINT != 0)));
             assert!(post.contains(&format!("const SF_CAM_HUE: bool = {};", bits & CAM_BIT_HUE != 0)));
-            // (`--lens-flare` / `--anamorphic-lens`) the source list is bound in the meter and the pass only with either bit.
-            let flare = bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0;
+            // (`--lens-flare` / `--anamorphic-lens` / `--adapt-glare`) the source list is bound in the meter and the pass only with any of these bits.
+            let flare = bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC | CAM_BIT_ADAPT_GLARE) != 0;
             assert_eq!(post.contains("var<storage, read> cam_stars"), flare);
             assert_eq!(camera_compute_source().contains("var<storage, read_write> cam_stars"), flare);
+            assert_eq!(post.contains("fn cam_adapt_glare_stars("), bits & CAM_BIT_ADAPT_GLARE != 0);
             // (`--one-camera`, CA1) the pass and the meter validate with it on as well.
             let off = crate::one_camera::wgsl(false);
             assert!(post.contains(&off) && camera_compute_source().contains(&off));
@@ -4340,6 +4384,61 @@ mod tests {
                     validate("cine_camera.wgsl (hyper_tonemap)", &camera_compute_source());
                     validate("look_cine.wgsl (hyper_tonemap)", &shader_source());
                 });
+            }
+        }
+    }
+
+    #[test]
+    fn adapt_glare_validates_wgsl_and_metal_msl_across_all_permutations() {
+        assert_eq!(CAM_BIT_ADAPT_GLARE & CAM_BITS_ALL, 0, "kept out of CAM_BITS_ALL so tiers stay untouched");
+        let validate = |label: &str, src: &str| {
+            let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{label} validate: {e:?}"));
+            #[cfg(target_os = "macos")]
+            {
+                let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                    .unwrap_or_else(|e| panic!("{label} MSL: {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        };
+
+        for glare in [false, true] {
+            for hyper in [false, true] {
+                for anam in [false, true] {
+                    for flare in [false, true] {
+                        let mut bits = CAM_BITS_ALL & !(CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC);
+                        if flare {
+                            bits |= CAM_BIT_FLARE;
+                        }
+                        if anam {
+                            bits |= CAM_BIT_ANAMORPHIC;
+                        }
+                        if glare {
+                            bits |= CAM_BIT_ADAPT_GLARE;
+                        }
+                        let mut f = crate::look::ShaderFeatures::NONE;
+                        f.cinematic = true;
+                        f.camera = true;
+                        f.camera_bits = bits;
+                        f.hyper_tonemap = hyper;
+                        f.anamorphic = anam;
+                        f.auto_exposure_v2 = true;
+                        f.cinematic_shaders = true;
+                        crate::look::with_shader_features(f, || {
+                            let post = shader_source();
+                            let comp = camera_compute_source();
+                            assert_eq!(post.contains("fn cam_adapt_glare_stars("), glare, "glare={glare}");
+                            assert_eq!(post.contains("const SF_CAM_ADAPT_GLARE: bool = true;"), glare);
+                            let label = format!("glare={glare} hyper={hyper} anam={anam} flare={flare}");
+                            validate(&format!("cine_camera.wgsl ({label})"), &comp);
+                            validate(&format!("look_cine.wgsl ({label})"), &post);
+                        });
+                    }
+                }
             }
         }
     }

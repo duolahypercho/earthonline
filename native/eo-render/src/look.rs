@@ -3034,7 +3034,11 @@ impl ShaderFeatures {
             wet_relief: o.sky.wet_relief,
             lamp_streaks: o.sky.lamp_streaks,
             camera: o.look.is_cinematic() && o.sky.cine_camera,
-            camera_bits: if o.look.is_cinematic() && o.sky.cine_camera { o.sky.cam_bits & (crate::cine_post::CAM_BITS_ALL | crate::cine_post::CAM_BIT_SHADE_EXPOSURE) } else { 0 },
+            camera_bits: if o.look.is_cinematic() && o.sky.cine_camera {
+                o.sky.cam_bits & (crate::cine_post::CAM_BITS_ALL | crate::cine_post::CAM_BIT_SHADE_EXPOSURE | crate::cine_post::CAM_BIT_ADAPT_GLARE)
+            } else {
+                0
+            },
             car_materials: o.car_materials > 0,
             car_reflections: o.car_materials > 0 && o.car_reflections > 0,
             car_lamps: o.car_materials > 0 && o.car_lamps > 0,

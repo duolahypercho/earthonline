@@ -243,6 +243,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     if (SF_CAM_ANAMORPHIC) {
         x = x + cam_anamorphic(pos, pos / dims, dims, e_exp) * (wbg * vig);
     }
+    if (SF_CAM_ADAPT_GLARE) {
+        x = x + cam_adapt_glare(pos, pos / dims, dims, e_exp) * (wbg * vig);
+    }
 
     // 7. Physical ISO-coupled luminance sensor noise (clean in daylight, natural at night).
     let seed = u32(max(look.post2.w, 0.0)) % 4096u;
