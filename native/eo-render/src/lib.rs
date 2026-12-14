@@ -427,6 +427,8 @@ pub struct GpuContext {
     /// `rt_gi::wanted()`, on Metal (the one backend tested) where the adapter
     /// has `EXPERIMENTAL_RAY_QUERY`.
     pub ray_query: bool,
+    /// Declared last so `device`/`queue` finish dropping before any shared GPU lease releases.
+    _gpu_lease: Option<gpu_turn::SharedLease>,
 }
 
 impl GpuContext {
@@ -445,7 +447,7 @@ impl GpuContext {
     }
 
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, options: GpuOptions) -> Result<Self> {
-        gpu_turn::on_open()?; // EO_GPU_GATE: wait for this process's turn on the GPU
+        let _gpu_lease = gpu_turn::on_open()?; // EO_GPU_GATE / EO_GPU_LOCK_FILE: wait for this process's turn on the GPU
         pipeline_threads::observe_builds(); // each pipeline's build under the `shader` perf tag
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -549,6 +551,7 @@ impl GpuContext {
             options,
             bc, // cc0
             ray_query,
+            _gpu_lease,
         };
         if devlog::channel_on(devlog::Channel::Gpu) {
             devlog::info(
