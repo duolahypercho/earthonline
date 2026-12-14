@@ -1,0 +1,46 @@
+{
+  "base": "--play-look --no-clump-sward (origin/main 0af69cd26 parity)",
+  "after": "--play-look --clump-sward (rebased HEAD 694d3d09f)",
+  "pairs": [
+    {
+      "name": "dolores_down_1m",
+      "note": "Mission Dolores 1\u20133 m close-up: 4K patchy PBR ground + 1:1 3D grass/clover/dandelion/dry-grass volumetization over bare dirt",
+      "changedPercent": 98.11,
+      "before": "before/dolores_down_1m.jpg",
+      "after": "after/dolores_down_1m.jpg",
+      "diff": "diff/dolores_down_1m.jpg"
+    },
+    {
+      "name": "dolores_curb_edge",
+      "note": "Mission Dolores mid-slope & palm shadows: organic patch breakup, weathered turf roughness, and grounded palm fronds",
+      "changedPercent": 89.04,
+      "before": "before/dolores_curb_edge.jpg",
+      "after": "after/dolores_curb_edge.jpg",
+      "diff": "diff/dolores_curb_edge.jpg"
+    },
+    {
+      "name": "dolores_standing",
+      "note": "Mission Dolores shaded hillside: deep olive-cypress palm crowns and natural low-albedo shaded turf",
+      "changedPercent": 46.5,
+      "before": "before/dolores_standing.jpg",
+      "after": "after/dolores_standing.jpg",
+      "diff": "diff/dolores_standing.jpg"
+    },
+    {
+      "name": "alamo_standing",
+      "note": "Alamo Square sunlit hillside: near-to-far hillside dappling, straw-olive grass variation, and harmonized background tree crowns",
+      "changedPercent": 96.98,
+      "before": "before/alamo_standing.jpg",
+      "after": "after/alamo_standing.jpg",
+      "diff": "diff/alamo_standing.jpg"
+    },
+    {
+      "name": "ggp_standing",
+      "note": "Golden Gate Park Conservatory Valley: matched near/far lawn exposure, far-lawn micro-grain, under-tree ground continuity, and olive-cypress foliage",
+      "changedPercent": 78.84,
+      "before": "before/ggp_standing.jpg",
+      "after": "after/ggp_standing.jpg",
+      "diff": "diff/ggp_standing.jpg"
+    }
+  ]
+}
