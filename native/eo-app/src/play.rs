@@ -1837,6 +1837,8 @@ fn play_look_defaults_with(
     g.lawn_kinds = Some(query("--lawn-kinds", "--no-lawn-kinds", None));
     g.lawn_photoreal = Some(query("--lawn-photoreal", "--no-lawn-photoreal", None));
     g.foliage_photoreal = Some(query("--foliage-photoreal", "--no-foliage-photoreal", None));
+    // (`--clump-sward`) global 4K patchy park/yard turf PBR, 1:1 3D multi-species blades, rolling wind, and olive-cypress foliage harmony (on in `--play` and `--play-look`; off on default `medium`)
+    a.look.clump_sward = query("--clump-sward", "--no-clump-sward", None);
     // (`--corridor-grass`) photorealistic corridor hillside grass blades, Market St open-parcel ground cover & Filbert/Embarcadero understory
     g.corridor_grass = Some(query("--corridor-grass", "--no-corridor-grass", None));
     // (`--vlog-street-assets`) citywide SF street-vlog 4K hero props & maximized shipped street-prop reuse
@@ -7052,25 +7054,34 @@ mod play_defaults_tests {
     }
 
     #[test]
-    fn clump_sward_is_opt_in_across_play_and_captures() {
-        for (flags, enabled) in [
-            (&[][..], false),
-            (&["--clump-sward"], true),
-            (&["--clump-sward", "--no-clump-sward"], false),
-            (&["--no-clump-sward", "--clump-sward"], true),
+    fn clump_sward_is_default_in_play_and_opt_in_in_plain_captures() {
+        // On by default in `--play` and `--play-look`; strictly off in plain/medium unless asked.
+        for (flags, play_on, plain_on) in [
+            (&[][..], true, false),
+            (&["--clump-sward"], true, true),
+            (&["--no-clump-sward"], false, false),
+            (&["--clump-sward", "--no-clump-sward"], false, false),
+            (&["--no-clump-sward", "--clump-sward"], true, true),
         ] {
             let args = |prefix: &[&str]| raw(&[prefix, flags].concat());
             let play = parse_full(&args(&["--play"])).unwrap().0;
             let capture = crate::parse_args_from(&args(&["--play-look"])).unwrap();
             let plain = crate::parse_args_from(&args(&[])).unwrap();
-            for a in [&play, &capture, &plain] {
-                assert_eq!(a.look.clump_sward, enabled, "{flags:?}");
-                if enabled {
+            for a in [&play, &capture] {
+                assert_eq!(a.look.clump_sward, play_on, "play/play-look {flags:?}");
+                if play_on {
                     assert_ne!(a.look.nature & eo_render::look::NATURE_TURF, 0);
                 }
             }
+            assert_eq!(plain.look.clump_sward, plain_on, "plain {flags:?}");
+            if plain_on {
+                assert_ne!(plain.look.nature & eo_render::look::NATURE_TURF, 0);
+            }
             crate::net::parse_connect_for_test(&args(&["--connect", "local"])).unwrap();
         }
+        // `--no-turf` disables `--clump-sward` in play and plain captures alike.
+        assert!(!parse_full(&raw(&["--play", "--no-turf"])).unwrap().0.look.clump_sward);
+        assert!(!crate::parse_args_from(&raw(&["--play-look", "--no-turf"])).unwrap().look.clump_sward);
         let plain = crate::parse_args_from(&[]).unwrap();
         let off = crate::parse_args_from(&raw(&["--clump-sward", "--no-clump-sward"])).unwrap();
         assert_eq!(plain.look.nature, off.look.nature);
@@ -7494,29 +7505,31 @@ mod play_defaults_tests {
     }
 
     #[test]
-    fn cloud_sculpt_is_off_in_play_and_every_tier_until_asked_for() {
+    fn cloud_sculpt_is_on_by_default_across_modes_and_tiers_with_kill_switch() {
         for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--volumetric-clouds"]] {
-            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.cloud_sculpt, "{line:?}");
+            assert!(parse_full(&raw(line)).unwrap().0.look.sky.cloud_sculpt, "{line:?}");
         }
-        assert!(parse_full(&raw(&["--play", "--cloud-sculpt", "--quality", "hyper"])).unwrap().0.look.sky.cloud_sculpt, "a tier does not undo it");
+        assert!(crate::parse_args_from(&raw(&[])).is_ok_and(|a| a.look.sky.cloud_sculpt), "bare default mode enables cloud_sculpt");
+        assert!(!parse_full(&raw(&["--play", "--no-cloud-sculpt", "--quality", "hyper"])).unwrap().0.look.sky.cloud_sculpt, "a tier does not undo --no-cloud-sculpt");
         assert!(!parse_full(&raw(&["--play", "--cloud-sculpt", "--no-cloud-sculpt"])).unwrap().0.look.sky.cloud_sculpt, "the last word wins");
         assert!(parse_full(&raw(&["--play", "--no-cloud-sculpt", "--cloud-sculpt"])).unwrap().0.look.sky.cloud_sculpt, "the last word wins");
-        assert!(!play_look_switches().iter().any(|s| s.contains("cloud-sculpt")), "--cloud-sculpt is not part of the play look");
-        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--cloud-sculpt"])).is_ok(), "--connect accepts it");
-        assert!(crate::parse_args_from(&raw(&["--cloud-sculpt"])).is_ok_and(|a| a.look.sky.cloud_sculpt));
+        assert!(!crate::parse_args_from(&raw(&["--no-sky"])).unwrap().look.sky.cloud_sculpt, "--no-sky turns cloud_sculpt off");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--no-cloud-sculpt"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--no-cloud-sculpt"])).is_ok_and(|a| !a.look.sky.cloud_sculpt));
     }
 
     #[test]
-    fn spectral_sky_is_off_in_play_and_every_tier_until_asked_for() {
+    fn spectral_sky_is_on_by_default_across_modes_and_tiers_with_kill_switch() {
         for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--phys-sky"]] {
-            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.spectral_sky, "{line:?}");
+            assert!(parse_full(&raw(line)).unwrap().0.look.sky.spectral_sky, "{line:?}");
         }
-        assert!(parse_full(&raw(&["--play", "--spectral-sky", "--quality", "hyper"])).unwrap().0.look.sky.spectral_sky, "a tier does not undo it");
+        assert!(crate::parse_args_from(&raw(&[])).is_ok_and(|a| a.look.sky.spectral_sky), "bare default mode enables spectral_sky");
+        assert!(!parse_full(&raw(&["--play", "--no-spectral-sky", "--quality", "hyper"])).unwrap().0.look.sky.spectral_sky, "a tier does not undo --no-spectral-sky");
         assert!(!parse_full(&raw(&["--play", "--spectral-sky", "--no-spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
         assert!(parse_full(&raw(&["--play", "--no-spectral-sky", "--spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
-        assert!(!play_look_switches().iter().any(|s| s.contains("spectral-sky")), "--spectral-sky is not part of the play look");
-        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--spectral-sky"])).is_ok(), "--connect accepts it");
-        assert!(crate::parse_args_from(&raw(&["--spectral-sky"])).is_ok_and(|a| a.look.sky.spectral_sky));
+        assert!(!crate::parse_args_from(&raw(&["--no-sky"])).unwrap().look.sky.spectral_sky, "--no-sky turns spectral_sky off");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--no-spectral-sky"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--no-spectral-sky"])).is_ok_and(|a| !a.look.sky.spectral_sky));
     }
 
     #[test]

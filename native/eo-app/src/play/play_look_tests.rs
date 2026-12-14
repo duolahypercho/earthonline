@@ -489,6 +489,10 @@ fn play_look_draws_the_sky_tracks_features() {
     assert_eq!(g_no_rsb.real_switchbacks, Some(false));
     let (_, g_re_rsb) = play(&["--no-real-switchbacks", "--real-switchbacks"]);
     assert_eq!(g_re_rsb.real_switchbacks, Some(true));
+    assert!(on.look.clump_sward && m.look.clump_sward && !plain.look.clump_sward);
+    assert!(!play(&["--no-clump-sward"]).0.look.clump_sward);
+    assert!(!main_parse(&["--play-look", "--no-clump-sward"]).look.clump_sward);
+    assert!(play(&["--no-clump-sward", "--clump-sward"]).0.look.clump_sward);
     assert!(plain.play_globals.is_none());
 }
 
