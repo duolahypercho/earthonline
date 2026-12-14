@@ -113,6 +113,7 @@ pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain res
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
 pub mod camera_curve; // (`--camera-curve`, CA7) one display tone curve on the lightness, fitted to the colour match
+pub mod hyper_tonemap; // (`--hyper-tonemap`) unified global physical exposure, sensitometric AgX & neutral-safe Oklab color
 pub mod hybrid_rooms; // (`--hybrid-rooms`) Stage 2 Tier A real instanced 3D interior rooms
 pub mod light_env; // (`EO_LIGHT_*`, `EO_FLOOR_*`, `EO_SURFACE_*`, `EO_EXPOSURE_EV`) global lighting, bounce & surface env controls
 pub mod light_balance; // (`--light-balance`) indirect light of the right amount and kind
@@ -1882,6 +1883,134 @@ impl Renderer {
             })
         };
         let make_with = |module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| make_with_layout(&draw_layout, module, label, blend, rt);
+        // (`--rt-gi`, `--rt-reflect`, `--glass-rt`) build the traced scene's GPU shell early so
+        // `draw-blend-rt` can be queued onto `pipeline_threads` workers before the opaque classes;
+        // the static cells are populated below while the workers compile the heaviest pipelines.
+        let rt_scene = rt_live.then(|| {
+            let rt_albedo_view = array_view(&albedo_tex);
+            let mut s = rt_scene::RtScene::new_with_cloud_refl(
+                d,
+                &ctx.queue,
+                rt_scene::RtSceneInit {
+                    vertex_buf: &vertex_buf,
+                    index_buf: &index_buf,
+                    material_buf: &material_buf,
+                    look_buf: look_gpu.look_buffer(),
+                    kit_albedo_view: Some(&rt_albedo_view),
+                    kit_layers: init.kit_layers,
+                },
+                Some(look_gpu.sky.cloud_refl_view()),
+            );
+            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache, look_gpu.options.rt_local_lights);
+            s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights, dyn_lights_on);
+            s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
+            if rt_shad_on {
+                // Every-frame dynamic TLAS rebuild so primary RT shadows track rolling wheels and walking feet with zero lag.
+                s.set_dyn_tlas_min_gap(1);
+            }
+            s
+        });
+        // Always build the slim Group 0 layout for `draw-blend-rt` (omits opaque-terrain-only
+        // `yd_map` binding 31, park-ground bindings 33..=36 and the true-4K park arrays 38..=40)
+        // so combined with `city_blend_bgl` (binding 5 `rt_mats` COMPUTE-only), Group 0 (10) +
+        // Group 1 (9) + Group 2 (<=10) <= 29 fragment buffers even with every feature
+        // (`--supermarket --interior-pbr --subway`) on.
+        let needs_slim_blend_rt = rt_scene.is_some() && rt_features.glass_rt;
+        let blend_rt_draw_bgl = needs_slim_blend_rt.then(|| {
+            let slim_entries: Vec<_> = draw_entries
+                .iter()
+                .copied()
+                .filter(|e| e.binding != 31 && !(33..=36).contains(&e.binding) && !(38..=40).contains(&e.binding))
+                .collect();
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("draw-blend-rt-bgl"),
+                entries: &slim_entries,
+            })
+        });
+        // (`--glass-reproject`) group 3 of `draw-blend-rt`: the panes' mirror-image distances
+        let glass_hit_bgl = (rt_scene.is_some() && rt_features.glass_rt && rt_features.glass_reproject).then(|| {
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("glass-hit-bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: GLASS_HIT_FORMAT, view_dimension: wgpu::TextureViewDimension::D2 },
+                        count: None,
+                    },
+                    // the scene's depth (read-only in the glass's pass): a pane behind it writes nothing
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                        count: None,
+                    },
+                ],
+            })
+        });
+        // Longest-compile-first pipeline submission (`pipeline_threads::defer`): `draw-blend-rt`,
+        // `draw-blend`, and `probe-draw` are the heaviest Metal compiles (~26–35 s cold), so queue
+        // them onto workers immediately before the 14 opaque class pipelines to avoid 7–9 s queue tail.
+        let blend_rt_pipeline = rt_scene.as_ref().filter(|_| rt_features.glass_rt).map(|scene| {
+            let rt_t0 = std::time::Instant::now();
+            let group0_bgl = blend_rt_draw_bgl.as_ref().unwrap_or(&draw_bgl);
+            let blend_rt_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("draw-blend-rt-layout"),
+                bind_group_layouts: &[Some(group0_bgl), Some(look_gpu.main_bind_group_layout()), Some(scene.city_blend_bind_group_layout()), glass_hit_bgl.as_ref()],
+                immediate_size: 0,
+            });
+            let raw_blend_rt_src = look::city_shader_source_blend_rt(&rt_scene::city_blend_trace_wgsl(2));
+            let blend_rt_src = if blend_rt_draw_bgl.is_some() {
+                strip_park_bindings_for_blend_rt(raw_blend_rt_src)
+            } else {
+                raw_blend_rt_src
+            };
+            let blend_rt_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("draw-blend-rt"),
+                source: wgpu::ShaderSource::Wgsl(blend_rt_src.as_str().into()),
+            });
+            let pipe = make_with_layout(&blend_rt_layout, &blend_rt_module, "draw-blend-rt", true, false);
+            perf_log::log_shader("draw-blend-rt", &blend_rt_src, rt_t0.elapsed().as_secs_f64() * 1e3);
+            pipe
+        });
+        let blend_t0 = std::time::Instant::now();
+        let blend_src = look::city_shader_source_blend();
+        let blend_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("draw-blend"),
+            source: wgpu::ShaderSource::Wgsl(blend_src.as_str().into()),
+        });
+        let blend_pipeline = make_with(&blend_module, "draw-blend", true, false);
+        perf_log::log_shader("draw-blend", &blend_src, blend_t0.elapsed().as_secs_f64() * 1e3);
+        // the scene probe (its face pass draws with a lean probe-specialized city shader).
+        let probe_t0 = std::time::Instant::now();
+        let probe_draw_src = look::city_shader_source_probe();
+        let probe_draw_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("draw-probe.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(probe_draw_src.as_str().into()),
+        });
+        let probe_gpu = probe::ProbeGpu::new(
+            d,
+            &probe::ProbeInit {
+                object_buf: &object_buf,
+                group_buf: &group_buf,
+                object_count,
+                look_buf: look_gpu.look_buffer(),
+                draw_module: &probe_draw_module,
+                draw_layout: &draw_layout,
+                vertex_stride: std::mem::size_of::<Vertex>() as u64,
+                attrs: &attrs,
+                hdr_format: look::HDR_FORMAT,
+                depth_format: DEPTH_FORMAT,
+                bounded: ctx.bounded_draws,
+            },
+        );
+        perf_log::log_shader("probe-draw", &probe_draw_src, probe_t0.elapsed().as_secs_f64() * 1e3);
+        // (the bounded draws: the single probe's faces take their bounds from its
+        // count pass; the probe grid, which draws its faces through this list and
+        // has no count pass, puts it in the emulation when attached)
+        if let Some(c) = counts.as_ref().filter(|_| !ctx.bounded_draws) {
+            probe_gpu.register_counts(c);
+        }
         let opaque_pipeline = (!classes || init.debug_ids).then(|| {
             let (draw_src, draw_t0, draw_module) = uber_module.as_ref().expect("uber_module built when needed");
             let pipe = make_with(draw_module, "draw-opaque", false, false);
@@ -1889,7 +2018,8 @@ impl Renderer {
             pipe
         });
         // (`CityClasses`) one opaque pipeline a class, each with the others' surfaces compiled out
-        // (and when `rt_live`, matching G-buffer `fs_rtg` pipelines from the same modules).
+        // (and when `rt_live`, matching G-buffer `fs_rtg` pipelines from the same modules),
+        // ordered longest-compile-first (landmark -> special -> glass -> general -> street).
         let (class_pipelines, class_rt_pipelines) = if classes {
             let strip_frag_ssr_rt = rt_live && rt_refl_on && !crate::light_balance::enabled();
             let build_class = |class: u32, label: &str, rt_label: &str, free: bool| {
@@ -1941,17 +2071,6 @@ impl Renderer {
                 });
                 (pipe, rt_pipe)
             };
-            let (general, rt_general) = build_class(look::CITY_GENERAL, "draw-opaque-general", "draw-opaque-rt-general", false);
-            let (street, rt_street) = build_class(look::CITY_STREET, "draw-opaque-street", "draw-opaque-rt-street", false);
-            // (`VolumeClasses`) those two as they are for the objects a volume can reach, and
-            // their volume-free twins for the rest of each class
-            let (general, rt_general, general_near, rt_general_near, street, rt_street, street_near, rt_street_near) = if volume_classes {
-                let (gf, rgf) = build_class(look::CITY_GENERAL, "draw-opaque-general-free", "draw-opaque-rt-general-free", true);
-                let (sf, rsf) = build_class(look::CITY_STREET, "draw-opaque-street-free", "draw-opaque-rt-street-free", true);
-                (gf, rgf, Some(general), rt_general, sf, rsf, Some(street), rt_street)
-            } else {
-                (general, rt_general, None, None, street, rt_street, None, None)
-            };
             let (landmark, rt_landmark) = build_class(look::CITY_LANDMARK, "draw-opaque-landmark", "draw-opaque-rt-landmark", false);
             let (special, rt_special) = if special_active {
                 let (s, rs) = build_class(look::CITY_SPECIAL, "draw-opaque-special", "draw-opaque-rt-special", false);
@@ -1964,6 +2083,23 @@ impl Renderer {
                 (Some(g), rg)
             } else {
                 (None, None)
+            };
+            let (general, rt_general) = build_class(look::CITY_GENERAL, "draw-opaque-general", "draw-opaque-rt-general", false);
+            // (`VolumeClasses`) general and street as they are for objects a volume can reach,
+            // and their volume-free twins for the rest of each class.
+            let (general, rt_general, general_near, rt_general_near) = if volume_classes {
+                let (gf, rgf) = build_class(look::CITY_GENERAL, "draw-opaque-general-free", "draw-opaque-rt-general-free", true);
+                (gf, rgf, Some(general), rt_general)
+            } else {
+                (general, rt_general, None, None)
+            };
+            let (street, rt_street, street_near, rt_street_near) = if volume_classes {
+                let (sf, rsf) = build_class(look::CITY_STREET, "draw-opaque-street-free", "draw-opaque-rt-street-free", true);
+                let (sn, rsn) = build_class(look::CITY_STREET, "draw-opaque-street", "draw-opaque-rt-street", false);
+                (sf, rsf, Some(sn), rsn)
+            } else {
+                let (st, rst) = build_class(look::CITY_STREET, "draw-opaque-street", "draw-opaque-rt-street", false);
+                (st, rst, None, None)
             };
             let std_cp = ClassPipelines { general, street, landmark, special, glass, general_near, street_near };
             let rt_cp = rt_live.then(|| ClassPipelines {
@@ -1987,36 +2123,6 @@ impl Renderer {
             perf_log::log_shader("draw-opaque-rt", draw_src, rt0.elapsed().as_secs_f64() * 1e3);
             pipe
         });
-        // the scene probe (its face pass draws with a lean probe-specialized city shader).
-        let probe_t0 = std::time::Instant::now();
-        let probe_draw_src = look::city_shader_source_probe();
-        let probe_draw_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("draw-probe.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(probe_draw_src.as_str().into()),
-        });
-        let probe_gpu = probe::ProbeGpu::new(
-            d,
-            &probe::ProbeInit {
-                object_buf: &object_buf,
-                group_buf: &group_buf,
-                object_count,
-                look_buf: look_gpu.look_buffer(),
-                draw_module: &probe_draw_module,
-                draw_layout: &draw_layout,
-                vertex_stride: std::mem::size_of::<Vertex>() as u64,
-                attrs: &attrs,
-                hdr_format: look::HDR_FORMAT,
-                depth_format: DEPTH_FORMAT,
-                bounded: ctx.bounded_draws,
-            },
-        );
-        perf_log::log_shader("probe-draw", &probe_draw_src, probe_t0.elapsed().as_secs_f64() * 1e3);
-        // (the bounded draws: the single probe's faces take their bounds from its
-        // count pass; the probe grid, which draws its faces through this list and
-        // has no count pass, puts it in the emulation when attached)
-        if let Some(c) = counts.as_ref().filter(|_| !ctx.bounded_draws) {
-            probe_gpu.register_counts(c);
-        }
         // one bind group per probe front cube, both made now.
         let cc0_gpu = cc0::Cc0Gpu::new(d); // placeholders until attached
         // the shop signs' words (stage S1): drawn with `--facade-clutter` (waits for the worker), else a stand-in.
@@ -2082,25 +2188,8 @@ impl Renderer {
             bytes.index += index_bytes;
             bytes.draws += s.buffer_bytes - index_bytes;
         }
-        // (`--rt-gi`, `--rt-reflect`, `--glass-rt`) the traced scene with its static cells, far boxes, and passes.
-        let rt_scene = rt_live.then(|| {
-            let rt_albedo_view = array_view(&albedo_tex);
-            let mut s = rt_scene::RtScene::new_with_cloud_refl(
-                d,
-                &ctx.queue,
-                rt_scene::RtSceneInit {
-                    vertex_buf: &vertex_buf,
-                    index_buf: &index_buf,
-                    material_buf: &material_buf,
-                    look_buf: look_gpu.look_buffer(),
-                    kit_albedo_view: Some(&rt_albedo_view),
-                    kit_layers: init.kit_layers,
-                },
-                Some(look_gpu.sky.cloud_refl_view()),
-            );
-            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache, look_gpu.options.rt_local_lights);
-            s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights, dyn_lights_on);
-            s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
+        // Populate the traced scene's static cells and far boxes while pipeline workers compile.
+        if let Some(s) = &rt_scene {
             let rt_objs = rt_static_objects(init.objects, init.materials);
             // (`--rt-near-streets`) each street tile's far strips their own source, hidden where its near pack is traced
             let near_streets = street_render::rt_near_streets();
@@ -2110,37 +2199,7 @@ impl Renderer {
                 s.add(k, g, mn, mx);
             }
             s.sync_far_boxes(init.objects, init.indices, vertex_capacity);
-            if rt_shad_on {
-                // Every-frame dynamic TLAS rebuild so primary RT shadows track rolling wheels and walking feet with zero lag.
-                s.set_dyn_tlas_min_gap(1);
-            }
-            s
-        });
-        let blend_t0 = std::time::Instant::now();
-        let blend_src = look::city_shader_source_blend();
-        let blend_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("draw-blend"),
-            source: wgpu::ShaderSource::Wgsl(blend_src.as_str().into()),
-        });
-        let blend_pipeline = make_with(&blend_module, "draw-blend", true, false);
-        perf_log::log_shader("draw-blend", &blend_src, blend_t0.elapsed().as_secs_f64() * 1e3);
-        // Always build the slim Group 0 layout for `draw-blend-rt` (omits opaque-terrain-only
-        // `yd_map` binding 31, park-ground bindings 33..=36 and the true-4K park arrays 38..=40)
-        // so combined with `city_blend_bgl` (binding 5 `rt_mats` COMPUTE-only), Group 0 (10) +
-        // Group 1 (9) + Group 2 (<=10) <= 29 fragment buffers even with every feature
-        // (`--supermarket --interior-pbr --subway`) on.
-        let needs_slim_blend_rt = rt_scene.is_some() && rt_features.glass_rt;
-        let blend_rt_draw_bgl = needs_slim_blend_rt.then(|| {
-            let slim_entries: Vec<_> = draw_entries
-                .iter()
-                .copied()
-                .filter(|e| e.binding != 31 && !(33..=36).contains(&e.binding) && !(38..=40).contains(&e.binding))
-                .collect();
-            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("draw-blend-rt-bgl"),
-                entries: &slim_entries,
-            })
-        });
+        }
         let blend_rt_draw_bg = blend_rt_draw_bgl.as_ref().map(|bgl| {
             std::sync::Mutex::new([0, 1].map(|f| {
                 make_draw_bg(
@@ -2170,49 +2229,6 @@ impl Renderer {
                     station_signs_view,
                 )
             }))
-        });
-        // (`--glass-reproject`) group 3 of `draw-blend-rt`: the panes' mirror-image distances
-        let glass_hit_bgl = (rt_scene.is_some() && rt_features.glass_rt && rt_features.glass_reproject).then(|| {
-            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("glass-hit-bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: GLASS_HIT_FORMAT, view_dimension: wgpu::TextureViewDimension::D2 },
-                        count: None,
-                    },
-                    // the scene's depth (read-only in the glass's pass): a pane behind it writes nothing
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
-                        count: None,
-                    },
-                ],
-            })
-        });
-        let blend_rt_pipeline = rt_scene.as_ref().filter(|_| rt_features.glass_rt).map(|scene| {
-            let rt_t0 = std::time::Instant::now();
-            let group0_bgl = blend_rt_draw_bgl.as_ref().unwrap_or(&draw_bgl);
-            let blend_rt_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("draw-blend-rt-layout"),
-                bind_group_layouts: &[Some(group0_bgl), Some(look_gpu.main_bind_group_layout()), Some(scene.city_blend_bind_group_layout()), glass_hit_bgl.as_ref()],
-                immediate_size: 0,
-            });
-            let raw_blend_rt_src = look::city_shader_source_blend_rt(&rt_scene::city_blend_trace_wgsl(2));
-            let blend_rt_src = if blend_rt_draw_bgl.is_some() {
-                strip_park_bindings_for_blend_rt(raw_blend_rt_src)
-            } else {
-                raw_blend_rt_src
-            };
-            let blend_rt_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("draw-blend-rt"),
-                source: wgpu::ShaderSource::Wgsl(blend_rt_src.as_str().into()),
-            });
-            let pipe = make_with_layout(&blend_rt_layout, &blend_rt_module, "draw-blend-rt", true, false);
-            perf_log::log_shader("draw-blend-rt", &blend_rt_src, rt_t0.elapsed().as_secs_f64() * 1e3);
-            pipe
         });
         let radiance_cache = rt_scene.as_ref().filter(|_| rt_features.radiance_cache).map(|s| {
             let rc = radiance_cache::RadianceCache::new(d, s);

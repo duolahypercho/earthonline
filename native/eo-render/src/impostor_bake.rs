@@ -845,6 +845,10 @@ pub fn set_geometry_impostors(on: bool) {
     GEOMETRY_IMPOSTORS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+pub fn geometry_impostors() -> bool {
+    GEOMETRY_IMPOSTORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static PLANE_CROWNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Request finer distant views for the two surveyed plane species. The

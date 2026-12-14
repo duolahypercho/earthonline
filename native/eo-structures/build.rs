@@ -25,6 +25,49 @@ fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Strip `#[cfg(test)]` and `#[test]` items so test-only switch literals never pollute `NAMED_ARGS`.
+fn strip_tests(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t != "#[cfg(test)]" && t != "#[test]" {
+            out.push_str(lines[i]);
+            out.push('\n');
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < lines.len() && lines[j].trim_start().starts_with("#[") {
+            j += 1;
+        }
+        if lines.get(j).is_some_and(|l| l.trim().ends_with(';')) {
+            i = j + 1;
+            continue;
+        }
+        let (mut depth, mut opened, mut k) = (0i32, false, j);
+        while k < lines.len() {
+            for c in lines[k].chars() {
+                match c {
+                    '{' => {
+                        depth += 1;
+                        opened = true;
+                    }
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            k += 1;
+            if opened && depth <= 0 {
+                break;
+            }
+        }
+        i = k;
+    }
+    out
+}
+
 /// The string literals in `text` that start with `prefix` and run on in `[A-Za-z0-9_-]`.
 fn literals(text: &str, prefix: &str, out: &mut std::collections::BTreeSet<String>) {
     let quoted = format!("\"{prefix}");
@@ -68,7 +111,7 @@ fn main() {
     let (mut args, mut env) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     // (cache.rs names switches only to leave them out of the key and in its tests)
     for f in scanned.iter().filter(|f| f.extension().is_some_and(|x| x == "rs") && !f.ends_with("src/cache.rs")) {
-        let text = std::fs::read_to_string(f).unwrap_or_default();
+        let text = strip_tests(&std::fs::read_to_string(f).unwrap_or_default());
         literals(&text, "--", &mut args);
         literals(&text, "EO_", &mut env);
     }

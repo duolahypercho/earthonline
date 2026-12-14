@@ -657,6 +657,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
             "stable_shadows": f.stable_shadows,
             "daylight_highlights": f.daylight_highlights,
             "shade_tone": f.shade_tone,
+            "hyper_tonemap": f.hyper_tonemap,
             "radiance_cache": f.radiance_cache,
             "dynamic_lighting": f.dynamic_lighting && f.radiance_cache,
             "global_patina": f.global_patina,
@@ -682,8 +683,21 @@ const SETTLE_IDLE_PERIOD: std::time::Duration = std::time::Duration::from_micros
 /// ... and its pause while something is (as before the pacing).
 const SETTLE_BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
+/// (`EO_GPU_GATE_HOLD_SETTLE=1`) Hold the GPU gate across inter-segment streaming settles
+/// as before; by default the bench releases the gate between paths so parallel A/B runs
+/// overlap their CPU/streaming settles and take the GPU only for RT builds and measured drawing.
+fn hold_gpu_gate_across_settle() -> bool {
+    matches!(std::env::var("EO_GPU_GATE_HOLD_SETTLE").as_deref(), Ok("1" | "true" | "TRUE" | "yes"))
+}
+
 /// `settle`, also until the street props around `cam` are resident.
-fn settle_p(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut ModelRuntime, mut props: Option<&mut crate::props::PropsRuntime>, cam: &Camera, timeout_s: f64) -> Result<f64> {
+fn settle_p(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut ModelRuntime, props: Option<&mut crate::props::PropsRuntime>, cam: &Camera, timeout_s: f64) -> Result<f64> {
+    settle_p_mode(ctx, renderer, world, models, props, cam, timeout_s, true)
+}
+
+/// `settle_p`, optionally deferring RT acceleration-structure builds (`run_rt = false`) so CPU
+/// and streaming settles can run outside an `EO_GPU_GATE` turn without touching GPU compute/RT.
+fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut ModelRuntime, mut props: Option<&mut crate::props::PropsRuntime>, cam: &Camera, timeout_s: f64, run_rt: bool) -> Result<f64> {
     let t = Instant::now();
     models.set_camera(cam.eye);
     let mut last = Instant::now(); // the view clock moves with the wall while settling
@@ -702,7 +716,7 @@ fn settle_p(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut M
         renderer.update(&ctx.queue, cam);
         eo_render::pace::submit_tick(&ctx.device, &ctx.queue); // always counted (an empty submit counts only with queued writes)
         // (`--rt-gi`) the traced scene round the camera built before a frame is drawn (nothing without the pass).
-        let rt_ready = renderer.rt_prepare();
+        let rt_ready = !run_rt || renderer.rt_prepare();
         // Reclaim finished submissions' staging memory, as a presenting loop would.
         let _ = ctx.device.poll(wgpu::PollType::Poll);
         if models.settled() && props.as_deref().is_none_or(|p| p.settled()) && renderer.ambient.settled() && rt_ready { // props // the ambient volume (lighting)
@@ -728,6 +742,28 @@ fn settle_p(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut M
             || !renderer.ambient.settled()
             || !rt_ready;
         std::thread::sleep(if pace && !busy { SETTLE_IDLE_PERIOD.saturating_sub(now.elapsed()) } else { SETTLE_BUSY_PAUSE });
+    }
+    ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
+    Ok(t.elapsed().as_secs_f64() * 1e3)
+}
+
+/// Finish the RT acceleration-structure builds for `cam` (runs inside a GPU turn).
+fn settle_rt(ctx: &GpuContext, renderer: &Renderer, cam: &Camera, timeout_s: f64) -> Result<f64> {
+    if renderer.rt_scene().is_none() {
+        return Ok(0.0);
+    }
+    let t = Instant::now();
+    renderer.update(&ctx.queue, cam);
+    loop {
+        if renderer.rt_prepare() {
+            break;
+        }
+        let _ = ctx.device.poll(wgpu::PollType::Poll);
+        if t.elapsed().as_secs_f64() > timeout_s {
+            eprintln!("settle: RT scene timed out after {timeout_s:.0} s at eye ({:.0}, {:.0}, {:.0})", cam.eye.x, cam.eye.y, cam.eye.z);
+            break;
+        }
+        std::thread::sleep(SETTLE_BUSY_PAUSE);
     }
     ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
     Ok(t.elapsed().as_secs_f64() * 1e3)
@@ -904,6 +940,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let mut audio = crate::audio::AudioRuntime::start(&world, eo_audio::Output::Null, args); // the null output (a bench never sounds); `--no-audio` for A/B
 
     // First frame: the load-time end point (footprints stand in for everything streamed).
+    let hold_settle = hold_gpu_gate_across_settle();
     eo_render::gpu_turn::take()?; // EO_GPU_GATE: everything drawn from here on is drawn in a turn
     {
         renderer.update(&ctx.queue, &first_cam);
@@ -1093,7 +1130,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let cw = COUNTER_WORDS as u64 * 4;
     let mut kit_after_paths = vec![];
     for (k, seg) in segs.iter().enumerate() {
-        if k > 0 {
+        if hold_settle && k > 0 {
             eo_render::gpu_turn::pass(&ctx.device)?; // EO_GPU_GATE: another bench's path may run between two of ours
         }
         // camera positions along the path; with `Pace::Realtime` the
@@ -1110,8 +1147,17 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         // a night, rain or fog path runs under its own hour and weather.
         let sky_restore = sky_shots::enter(&renderer, args, seg.name);
         // Settle at the path's start (the drive streams from there on).
+        let start_cam = (seg.camera)(0, path_frames);
         let mut vd = view_bench::PathTrack::begin(&models, &props);
-        let settle_ms = settle_p(&ctx, &renderer, &world, &mut models, Some(&mut props), &(seg.camera)(0, path_frames), 600.0)?;
+        let settle_ms = if hold_settle || k == 0 {
+            settle_p(&ctx, &renderer, &world, &mut models, Some(&mut props), &start_cam, 600.0)?
+        } else {
+            // Stream tiles, models, props and ambient outside the GPU gate, then take the turn
+            // for RT scene builds and timed frames so concurrent A/B runs overlap their settles.
+            let stream_ms = settle_p_mode(&ctx, &renderer, &world, &mut models, Some(&mut props), &start_cam, 600.0, false)?;
+            eo_render::gpu_turn::take()?;
+            stream_ms + settle_rt(&ctx, &renderer, &start_cam, 600.0)?
+        };
         // the path's view clock is its camera time from here.
         vd.settled(&models, &props);
         let path_t0 = view_bench::clock();
@@ -2146,6 +2192,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         report["hlod_after"] = json!(models.hlod.as_ref().map(|h| h.stats_json()));
         report["hlod_last_frame"] = json!(renderer.hlod.get().map(|h| h.readback(&ctx.queue)));
         seg_reports.push(report);
+        if !hold_settle {
+            eo_render::gpu_turn::release(&ctx.device)?; // EO_GPU_GATE: hand the GPU back before the next path settles
+        }
     }
 
     let st = &world.scene.stats;

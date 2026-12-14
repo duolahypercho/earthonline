@@ -133,6 +133,11 @@ fn ag_rt_prepare(in: AgOut, g: AgSurf, k: AgCar, paint: bool) {
         if (dot(nb, v) < 0.0) {
             nb = -nb;
         }
+        if (sky_coat > 0.0) {
+            let clean_k = 1.0 - smoothstep(0.14, 0.24, sky_coat_rough);
+            sky_coat_rough = mix(sky_coat_rough, min(sky_coat_rough * 0.52, 0.055), clean_k * w);
+            sky_coat = mix(sky_coat, max(sky_coat, 0.90), clean_k * w * smoothstep(0.35, 0.75, sky_coat));
+        }
         ag_rt_coat_map = ag_rt_map_hi(slot, ag_rt_above(reflect(-v, ng), ng));
         let rb = ag_rt_above(reflect(-v, nb), ng);
         ag_rt_base_map = mix(ag_rt_map_hi(slot, rb), ag_rt_map_lo(slot, rb), lk_smooth(AG_RT_BASE_FINE, AG_RT_BASE_COARSE, g.s.rough));
@@ -178,13 +183,27 @@ fn ag_rt_coat(orig: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
     return orig;
 }
 
+fn ag_rt_coat_occ(orig: f32, so: f32) -> f32 {
+    if (ag_rt_mode != 1u) {
+        return orig;
+    }
+    return mix(orig, glass_trace_occ(so), ag_rt_w);
+}
+
+fn ag_rt_coat_f0() -> f32 {
+    if (ag_rt_mode != 1u) {
+        return 0.04;
+    }
+    return mix(0.04, 0.054, ag_rt_w);
+}
+
 // Inside look_light: the base layer's indirect specular `orig` (look_light `sky_sr_spec`:
 // the environment with the screen-space trace over it, through the split sum `fss` under
 // the occlusion `so`) from the map or the ray, under the occlusion the traced glass keeps
 // (look.rs `BLEND_GLASS_RT_HOOK`), the open sky `sky` (the layer's own along its reflection,
 // before the volume's occlusion) for the share of it that was sky.
 fn ag_rt_base(orig: vec3<f32>, sky: vec3<f32>, rough: f32, fss: vec3<f32>, so: f32) -> vec3<f32> {
-    let occ = mix(0.86, 1.0, so);
+    let occ = glass_trace_occ(so);
     if (ag_rt_mode == 1u) {
         return mix(orig, (ag_rt_base_map.rgb + sky * ag_rt_base_map.a) * fss * occ, ag_rt_w);
     }

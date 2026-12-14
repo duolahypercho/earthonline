@@ -1924,7 +1924,8 @@ fn build_storefront_details(
     let recess_dark = srgb_hex(0x0c0e11);
     let glass_tint = srgb_hex(0xb8ccd6);
     let terracotta_pot = srgb_hex(0x9b573b);
-    let shrub_green = srgb_hex(0x274c28);
+    let recess_tones = [srgb_hex(0x0b0e12), srgb_hex(0x110e0c), srgb_hex(0x0b1015), srgb_hex(0x0f0d12)];
+    let fascia_colors = [srgb_hex(0x1d232b), srgb_hex(0x471e1e), srgb_hex(0x1b2f26), srgb_hex(0x2b2928), srgb_hex(0x212c3c)];
     let blade_colors = [srgb_hex(0x263242), srgb_hex(0x6b2824), srgb_hex(0x1e382e), srgb_hex(0x363438)];
 
     let clear_head_m = 2.62; // > 2.44 m SF Planning Code minimum awning clearance
@@ -2043,26 +2044,72 @@ fn build_storefront_details(
                     sf.add_box(&mut b.storefront_stone, door_x1, hw - pil_w, riser_h, riser_h + 0.05, -0.05, 0.17, plinth_col, ALL);
                 }
 
-                // 3. Recessed shadowed commercial doorway reveal + dark-bronze frame + transom glass + vertical window mullions.
-                // Deep dark shadowed entry backing & side jamb reveals
-                sf.add_box(&mut b.storefront_metal, door_x0, door_x1, -sink, 2.38, -0.04, 0.05, recess_dark, ALL);
-                sf.add_box(&mut b.storefront_metal, door_x0 - 0.05, door_x0 + 0.04, -sink, bay_h - 0.25, -0.04, 0.22, dark_bronze, ALL);
-                sf.add_box(&mut b.storefront_metal, door_x1 - 0.04, door_x1 + 0.05, -sink, bay_h - 0.25, -0.04, 0.22, dark_bronze, ALL);
-                // Door push-bar / brass pull accent
-                sf.add_box(&mut b.kiosk_green, door_cx + 0.36, door_cx + 0.41, 0.92, 1.38, 0.05, 0.11, srgb_hex(0xc29e52), ALL);
-                // Horizontal transom bar across full bay at y = 2.42 m + upper cornice fascia molding
-                sf.add_box(&mut b.storefront_metal, -hw + pil_w, hw - pil_w, 2.38, 2.47, -0.04, 0.18, dark_bronze, ALL);
-                sf.add_box(&mut b.storefront_stone, -hw, hw, bay_h - 0.24, bay_h, -0.06, 0.22, plinth_col, ALL);
-                // Vertical window mullions across display glazing + reflective storefront glass pane
+                // 3. Deeply recessed shadowed commercial doorway vestibule + full-height dark-backed
+                //    display glazing + dark-bronze mullions + weathered commercial fascia signboard.
+                let bay_recess_c = recess_tones[(hash_u32(bay_seed ^ 37) as usize) % recess_tones.len()];
+                let fascia_col = fascia_colors[(hash_u32(bay_seed ^ 61) as usize) % fascia_colors.len()];
+                let fascia_y0 = (bay_h - 0.58).max(2.68);
+                let fascia_y1 = bay_h - 0.22;
+
+                // Deep dark shadowed entry vestibule backing, recessed ceiling soffit, and deep jamb cheeks
+                sf.add_box(&mut b.storefront_metal, door_x0, door_x1, -sink, 2.38, -0.05, 0.025, recess_dark, ALL);
+                sf.add_box(&mut b.storefront_metal, door_x0, door_x1, 2.32, 2.40, -0.04, 0.23, dark_bronze, ALL);
+                sf.add_box(&mut b.storefront_metal, door_x0 - 0.06, door_x0 + 0.045, -sink, bay_h - 0.22, -0.05, 0.24, dark_bronze, ALL);
+                sf.add_box(&mut b.storefront_metal, door_x1 - 0.045, door_x1 + 0.06, -sink, bay_h - 0.22, -0.05, 0.24, dark_bronze, ALL);
+                // Recessed shop door lower kickplate, reflective door glass, & brass vertical pull handle
+                sf.add_box(&mut b.storefront_metal, door_x0 + 0.05, door_x1 - 0.05, 0.0, 0.28, 0.02, 0.075, dark_bronze, ALL);
+                sf.add_box(&mut b.storefront_glass, door_x0 + 0.08, door_x1 - 0.08, 0.30, 2.28, 0.045, 0.065, glass_tint, ALL);
+                sf.add_box(&mut b.kiosk_green, door_cx + 0.34, door_cx + 0.39, 0.92, 1.38, 0.065, 0.125, srgb_hex(0xc29e52), ALL);
+
+                // Dark shadowed interior display cavity & full-height reflective plate glass on BOTH display wings
+                for &(wx0, wx1) in &[(-hw + pil_w, door_x0 - 0.04), (door_x1 + 0.04, hw - pil_w)] {
+                    if wx1 - wx0 > 0.38 {
+                        // Recessed dark low-contrast shop interior backing (prevents pale kit-wall bleed-through)
+                        sf.add_box(&mut b.storefront_metal, wx0, wx1, riser_h + 0.03, 2.38, -0.05, 0.022, bay_recess_c, ALL);
+                        // Subtle recessed interior display ledge / warm back-panel depth hint on ~45% of bays
+                        if hash_f64(bay_seed ^ 71) < 0.45 {
+                            sf.add_box(&mut b.storefront_stone, wx0 + 0.14, wx1 - 0.14, riser_h + 0.12, riser_h + 0.62, 0.022, 0.042, srgb_hex(0x24201c), ALL);
+                            sf.add_box(&mut b.shelter_vitrine, wx0 + 0.18, wx1 - 0.18, 2.16, 2.28, 0.022, 0.036, srgb_hex(0x5a4c38), ALL);
+                        }
+                        // Full-height reflective storefront plate glass (`glass-pane`, proud of dark recess)
+                        sf.add_box(&mut b.storefront_glass, wx0 + 0.015, wx1 - 0.015, riser_h + 0.05, 2.38, 0.068, 0.088, glass_tint, ALL);
+                    }
+                }
+
+                // Horizontal transom bar across full bay at y = 2.40 m + upper stone cornice fascia molding
+                sf.add_box(&mut b.storefront_metal, -hw + pil_w, hw - pil_w, 2.37, 2.47, -0.04, 0.21, dark_bronze, ALL);
+                sf.add_box(&mut b.storefront_stone, -hw - 0.02, hw + 0.02, bay_h - 0.22, bay_h + 0.02, -0.06, 0.25, plinth_col, ALL);
+
+                // Weathered commercial fascia signboard above transom (matte framed panel + graphic relief bars)
+                if fascia_y1 - fascia_y0 >= 0.30 {
+                    let fx0 = -hw + pil_w + 0.04;
+                    let fx1 = hw - pil_w - 0.04;
+                    if fx1 - fx0 > 1.2 {
+                        sf.add_box(&mut b.storefront_metal, fx0, fx1, fascia_y0, fascia_y1, -0.02, 0.17, fascia_col, ALL);
+                        // Slim dark-bronze trim border frame around fascia signboard
+                        sf.add_box(&mut b.storefront_metal, fx0 - 0.02, fx1 + 0.02, fascia_y1 - 0.03, fascia_y1 + 0.02, 0.04, 0.20, dark_bronze, ALL);
+                        sf.add_box(&mut b.storefront_metal, fx0 - 0.02, fx1 + 0.02, fascia_y0 - 0.02, fascia_y0 + 0.03, 0.04, 0.20, dark_bronze, ALL);
+                        // Weathered cream/gold commercial lettering-band relief bars (zero brand names)
+                        let sign_mid_y = 0.5 * (fascia_y0 + fascia_y1);
+                        let lx0 = fx0 + (fx1 - fx0) * 0.14;
+                        let lx1 = fx1 - (fx1 - fx0) * 0.14;
+                        sf.add_box(&mut b.shelter_vitrine, lx0, lx1, sign_mid_y - 0.045, sign_mid_y + 0.055, 0.165, 0.188, banner_accent, ALL);
+                    }
+                }
+
+                // Vertical window mullions across display glazing + dark-backed transom glass strip
                 let n_mull = ((bw - 2.0 * pil_w) / 1.35).round().max(2.0) as usize;
                 for mi in 1..n_mull {
                     let mx = (-hw + pil_w) + (bw - 2.0 * pil_w) * (mi as f64 / n_mull as f64);
                     if (mx - door_cx).abs() > 0.5 * door_w + 0.10 {
-                        sf.add_box(&mut b.storefront_metal, mx - 0.028, mx + 0.028, riser_h + 0.04, bay_h - 0.24, 0.02, 0.14, dark_bronze, ALL);
+                        sf.add_box(&mut b.storefront_metal, mx - 0.032, mx + 0.032, riser_h + 0.04, fascia_y0, 0.01, 0.16, dark_bronze, ALL);
                     }
                 }
-                // Crisp reflective transom & display glass layer proud of dark interior backing
-                sf.add_box(&mut b.storefront_glass, -hw + pil_w + 0.02, hw - pil_w - 0.02, 2.48, bay_h - 0.26, 0.06, 0.085, glass_tint, ALL);
+                // Crisp reflective transom glass strip above transom bar (over dark interior shadow)
+                if fascia_y0 - 2.48 >= 0.16 {
+                    sf.add_box(&mut b.storefront_metal, -hw + pil_w, hw - pil_w, 2.47, fascia_y0, -0.04, 0.025, recess_dark, ALL);
+                    sf.add_box(&mut b.storefront_glass, -hw + pil_w + 0.02, hw - pil_w - 0.02, 2.48, fascia_y0 - 0.01, 0.068, 0.088, glass_tint, ALL);
+                }
 
                 // 4. Cantilevered Dark-Steel Canopy (660 Market style) OR Sloped Woven-Fabric Commercial Awning (`08_No_Cars`).
                 let aw_x0 = -hw + pil_w + 0.06;
@@ -2122,17 +2169,18 @@ fn build_storefront_details(
                     sf.add_box(&mut b.shelter_vitrine, bl_x - 0.052, bl_x + 0.052, bl_y0 + 0.12, bl_y1 - 0.12, 0.28, 0.78, srgb_hex(0xe2d6be), ALL);
                 }
 
-                // 6. Flanking Terracotta Storefront Planter Pots with Evergreen Shrubs (`07_F_Market` right arcade!).
-                if hash_f64(bay_seed ^ 211) < 0.45 {
+                // 6. Flanking Grounded Terracotta Storefront Planter Urns (strictly architectural vessels;
+                //    zero hand-coded primitive foliage cylinders/cones per Asset-First rule).
+                if hash_f64(bay_seed ^ 211) < 0.35 {
                     let pot_x = hw - 0.42;
                     let pot_z = 0.38;
                     let wp = sf.pt(pot_x, 0.0, pot_z);
                     if (q.is_sidewalk)(wp[0], wp[2]) && !(q.is_carriageway)(wp[0], wp[2]) && !(q.is_building)(wp[0], wp[2]) {
                         let py = (q.surface_at)(wp[0], wp[2]) - sf.oy;
-                        sf.add_cyl(&mut b.storefront_tile, pot_x, pot_z, py - 0.04, py + 0.56, 0.20, 0.27, 10, terracotta_pot, true);
-                        sf.add_cyl(&mut b.storefront_tile, pot_x, pot_z, py + 0.50, py + 0.58, 0.28, 0.29, 10, terracotta_pot, true);
-                        sf.add_cyl(&mut b.floral_foliage, pot_x, pot_z, py + 0.54, py + 1.18, 0.24, 0.30, 8, shrub_green, true);
-                        sf.add_cyl(&mut b.floral_foliage, pot_x, pot_z, py + 1.05, py + 1.38, 0.28, 0.10, 8, shrub_green, true);
+                        sf.add_cyl(&mut b.storefront_tile, pot_x, pot_z, py - 0.04, py + 0.54, 0.20, 0.27, 12, terracotta_pot, true);
+                        sf.add_cyl(&mut b.storefront_tile, pot_x, pot_z, py + 0.48, py + 0.56, 0.28, 0.29, 12, terracotta_pot, true);
+                        // Dark damp potting-soil bed inside the rim
+                        sf.add_cyl(&mut b.storefront_stone, pot_x, pot_z, py + 0.46, py + 0.51, 0.23, 0.23, 10, srgb_hex(0x28211b), true);
                     }
                 }
 
@@ -2622,6 +2670,9 @@ mod tests {
         // Verify grounded floral standard bases embed below the 5.0 m synthetic sidewalk datum.
         let frame_mesh = built.structures.iter().find(|s| s.name == "market-st:shelter-frame:steel").expect("shelter-frame");
         assert!(frame_mesh.mesh.min_y < 4.97, "grounded standards must embed into sidewalk, min_y={}", frame_mesh.mesh.min_y);
+        // Verify Market St storefronts carry full-height display plate glass (below 1.5 m above sidewalk, not only >2.48 m transoms).
+        let sf_glass = built.structures.iter().find(|s| s.name == "market-st:storefront-glass:glass").expect("storefront-glass");
+        assert!(sf_glass.mesh.min_y < 5.0 + 1.5, "storefront glazing must extend into display windows, min_y={}", sf_glass.mesh.min_y);
 
         // Verify build-once startup disk cache binary codec round-trips losslessly.
         let encoded = encode_detail(&built);

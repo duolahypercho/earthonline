@@ -416,8 +416,8 @@ fn wg_window_hit(h: RtHit, o: vec3<f32>, d: vec3<f32>, rad_rig: vec3<f32>, env_i
     // a shop's or a home's clear glass low down (F0 0.04 a face), an office tower's coated glass high
     // up (F0 ~0.14, as look_light.wgsl weighs the tower's own panes: reflective low-E, INFERRED)
     let f0 = mix(0.04, 0.14, smoothstep(9.0, 24.0, y_g));
-    let r1 = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
-    let fr = (2.0 * r1) / (1.0 + r1);
+    let r1 = glass_schlick(f0, nv, 5.0);
+    let fr = glass_igu(r1);
     // the pane's reflection: the street it faces, traced once more near by day, its sky (partly
     // hidden by the street's far side) past the reach and by night
     let gr = reflect(d, n);
@@ -1232,6 +1232,28 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
         t = hit.t;
 // sf:TRACED_WINDOWS+
         rad = wg_window_hit(hit, o, l, rad, gd.a); // (`--traced-windows`) a window across the street: its reflection over its room
+// sf:end
+// sf:OPTICS_PBR_ALL+
+        // (`--optics-pbr`) Porous leafy-canopy sky transmission & cool-olive scatter floor for
+        // glass-reflected tree crowns (`RT_HF_FOLIAGE`): closed low-poly BVH tree hulls otherwise
+        // shade downward/back faces to near-black against bright sky, creating harsh binary
+        // cow-spot cutouts on bay windows (`r2_08`). Real leafy canopies filter overhead sky and
+        // canopy bounce softly through leaf gaps while staying dark at night (`day_fol == 0`).
+        if ((hit.flags & RT_HF_FOLIAGE) != 0u) {
+            let day_fol = smoothstep(-0.02, 0.14, look.sun.y);
+            if (day_fol > 0.001) {
+                let sky_up_f = normalize(vec3<f32>(l.x, max(l.y, 0.12), l.z) + vec3<f32>(1e-5, 0.0, 0.0));
+                let sky_ref = rr_miss_sky(sky_up_f, 0.18, gd.a * 4.0);
+                let hit_pos = o + l * hit.t;
+                let leaf_gap = rt_vnoise3(hit_pos * 4.2) * 0.65 + rt_vnoise3(hit_pos * 11.5 + vec3<f32>(7.3, 19.1, 3.7)) * 0.35;
+                let fol_alb = max(hit.albedo, vec3<f32>(0.036, 0.058, 0.026));
+                let canopy_amb = rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * vec3<f32>(0.84, 0.98, 1.06) * (fol_alb * (0.62 / LK_PI));
+                let fol_base = max(rad, canopy_amb * (0.85 + 0.35 * leaf_gap) * day_fol) + canopy_amb * (0.28 * day_fol);
+                let edge_open = clamp(0.14 + 0.24 * (1.0 - abs(dot(hit.n, l))) + 0.16 * smoothstep(0.38, 0.80, leaf_gap), 0.0, 0.48);
+                let sky_filter = sky_ref * mix(vec3<f32>(0.36, 0.46, 0.38), vec3<f32>(0.54, 0.62, 0.56), leaf_gap);
+                rad = mix(fol_base, max(fol_base, sky_filter), edge_open * day_fol);
+            }
+        }
 // sf:end
     } else {
         let miss = rr_eval_miss(world, n, o, l, min(gc.a, 0.06), gd.a * 4.0);

@@ -36,6 +36,9 @@ pub struct FeedLifeConfig {
     /// with `CookOptions::creatures`) on a leash from the owner's right hand
     /// (`emit_dogs`); off (`--no-npc-dogs`), or without the bulldog: the box dog as before.
     pub skinned_dogs: bool,
+    /// True when the user explicitly disabled NPC dogs (`eo-app` `NpcOptions::no_dogs`),
+    /// suppressing citywide ambient leashed dogs even when `--play-look` is active.
+    pub no_npc_dogs: bool,
     /// Smooth screen-space dither fade-in/out for live-spawned NPCs & building portal transitions.
     pub npc_fade: bool,
 }
@@ -1699,6 +1702,31 @@ impl Feeder {
         (roof > 0.0).then_some(roof)
     }
 
+    /// (`--corridor-life`) Keep simulated street walkers inside everyday SF street
+    /// attire (no repeated traditional robes, neon hoodies, or sports uniforms) while
+    /// preserving exact prior draws when `--no-corridor-life` is active or `generator`
+    /// supplies custom outfits.
+    fn everyday_sf_pool(&self, lib: &Library, key: &str, pool: usize) -> usize {
+        if !self.corridor_life || lib.generator.is_some() {
+            return pool;
+        }
+        let fams = &lib.meta.people_models;
+        let ok = |i: usize| {
+            fams.get(i)
+                .and_then(|&m| lib.meta.model_names.get(m as usize))
+                .map_or(true, |n| crate::corridor_life::is_everyday_sf_avatar(n))
+        };
+        if ok(pool) {
+            return pool;
+        }
+        let count = (0..fams.len()).filter(|&i| ok(i)).count();
+        if count == 0 {
+            return pool;
+        }
+        let target = ((eo_sim::rng::keyed_random(key, "sf-everyday-avatar") * count as f64) as usize).min(count - 1);
+        (0..fams.len()).filter(|&i| ok(i)).nth(target).unwrap_or(pool)
+    }
+
     /// (`--npc-life`) A resident's person model and pool index: its avatar override
     /// when the sim sets one, else a keyed draw on its citizen id (stable across
     /// walking, driving and venues). (`--npc-hero`) A hero candidate with no
@@ -1717,14 +1745,16 @@ impl Feeder {
             let pool = g.model(outfit, fams.len());
             return Some((fams[pool], pool));
         }
+        let k = format!("citizen-{citizen_id}");
         if self.hero.hero_cast && hero_candidate && !lib.meta.hero_cast_models.is_empty() {
             let hc = &lib.meta.hero_cast_models;
             let m = hc[(citizen_id as usize) % hc.len()];
-            let pool = fams.iter().position(|&pm| pm == m).unwrap_or(0);
-            return Some((m, pool));
+            let raw_pool = fams.iter().position(|&pm| pm == m).unwrap_or(0);
+            let pool = self.everyday_sf_pool(lib, &k, raw_pool);
+            return Some((fams[pool], pool));
         }
-        let k = format!("citizen-{citizen_id}");
-        let pool = ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1);
+        let raw_pool = ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1);
+        let pool = self.everyday_sf_pool(lib, &k, raw_pool);
         Some((fams[pool], pool))
     }
 
@@ -1772,9 +1802,18 @@ impl Feeder {
                 }
             }
         }
+        let everyday_ok = |i: usize| {
+            !self.corridor_life
+                || self.lib.meta.model_names
+                    .get(models[i] as usize)
+                    .map_or(true, |n| crate::corridor_life::is_everyday_sf_avatar(n))
+        };
         let salt = eo_sim::rng::Key::new().str(key).sep().str("civilian-family-");
         for n in 1..TWIN_DRAWS {
             let i = (salt.int(u64::from(n)).draw() * models.len() as f64) as usize;
+            if !everyday_ok(i) {
+                continue;
+            }
             let available = if space_outfits { distances[outfits[i]] == radius_sq } else { !near((models[i], i)) };
             if available {
                 return (models[i], i);
@@ -1788,6 +1827,9 @@ impl Feeder {
         // as possible. Break ties from the walker's initial choice in pool order.
         let mut best = first.1;
         for i in (first.1 + 1..models.len()).chain(0..first.1) {
+            if !everyday_ok(i) {
+                continue;
+            }
             if distances[outfits[i]] > distances[outfits[best]] {
                 best = i;
                 if distances[outfits[i]] == radius_sq {
@@ -1992,21 +2034,25 @@ impl Feeder {
 
     /// The corridor walker drawn for `key`: family, clothing, height and clip offset.
     fn walker_entry(&mut self, lib: &Library, key: (usize, u32), id: u32) -> Walker {
-        *self.walkers.entry(key).or_insert_with(|| {
-            let k = format!("ambient-{}", id);
-            let fams = &lib.meta.people_models;
-            let outfit = Person::corridor(lib, id).outfit;
-            let f = lib.generator.map_or_else(
-                || ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1),
-                |g| g.model(outfit, fams.len()),
-            );
-            // `NPC_HEIGHT_SHAPE_RANGE`: height x (1 +- 0.04 shape).
-            let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
-            let mut loco = crate::locomotion::LocomotionState::default();
-            let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
-            loco.seed_phase(offset as f64);
-            Walker { model: fams[f], outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [0.0; 2], support_y: None, seen: 0.0, first_seen: -10.0, vis_yaw: None, vis_speed: None, vis_bank: 0.0 } // * person_scale: the mean stature of its sex, times the trial's people scale
-        })
+        if let Some(&w) = self.walkers.get(&key) {
+            return w;
+        }
+        let k = format!("ambient-{}", id);
+        let fams = &lib.meta.people_models;
+        let outfit = Person::corridor(lib, id).outfit;
+        let raw_f = lib.generator.map_or_else(
+            || ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1),
+            |g| g.model(outfit, fams.len()),
+        );
+        let f = self.everyday_sf_pool(lib, &k, raw_f);
+        // `NPC_HEIGHT_SHAPE_RANGE`: height x (1 +- 0.04 shape).
+        let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
+        let mut loco = crate::locomotion::LocomotionState::default();
+        let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
+        loco.seed_phase(offset as f64);
+        let w = Walker { model: fams[f], outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [0.0; 2], support_y: None, seen: 0.0, first_seen: -10.0, vis_yaw: None, vis_speed: None, vis_bank: 0.0 }; // * person_scale: the mean stature of its sex, times the trial's people scale
+        self.walkers.insert(key, w);
+        w
     }
 
     fn remember_walker(&mut self, key: (usize, u32), id: u64, index: usize, feet: [f32; 3], speed: f32, anim: f32, active: Option<(usize, f32, f32)>) {
@@ -2423,7 +2469,7 @@ impl Feeder {
                     let fams = &lib.meta.people_models;
                     let pick = |salt: &str| ((eo_sim::rng::keyed_random(&k, salt) * fams.len() as f64) as usize).min(fams.len() - 1);
                     let outfit = lib.generator.map_or(u32::MAX, |g| g.walker(ri, a.id));
-                    let mut f = lib.generator.map_or_else(|| pick("civilian-family"), |g| g.model(outfit, fams.len()));
+                    let mut f = lib.generator.map_or_else(|| self.everyday_sf_pool(&lib, &k, pick("civilian-family")), |g| g.model(outfit, fams.len()));
                     if self.separate && lib.generator.is_none() {
                         f = self.crowd_model(ri, [sx, sz], &k, (fams[f], f)).1;
                     }
@@ -2542,9 +2588,30 @@ impl Feeder {
                 .to_array();
                 let mut active_slot = None;
                 let dt_w = (frame.time - w.seen).clamp(0.0, 0.25);
-                let on_phone = activity == 3 || rich.is_some_and(|nr| nr.held_prop == HeldPropKind::Phone);
-                let carrying_non_phone_prop = self.life.handheld_props
-                    && (rich.is_some_and(|nr| !matches!(nr.held_prop, HeldPropKind::None | HeldPropKind::Phone))
+                // (`--no-corridor-life`) Citywide everyday SF street-life enrichment runs ONLY
+                // when `--play-look` / `--npc-hero-gait` or `--npc-life` (`handheld_props`) is
+                // active alongside `corridor_life`, guaranteeing 0.000 ms default `medium` parity.
+                let citywide_play = self.corridor_life && (self.life.handheld_props || lib.meta.motion.npc_hero_gait);
+                let city_prop = if citywide_play
+                    && interior_y.is_none()
+                    && !in_car_access
+                    && !lib.meta.handheld_prop_models.is_empty()
+                    && rich.is_none_or(|nr| nr.held_prop == HeldPropKind::None)
+                    && activity != 3
+                    && activity != 6
+                {
+                    crate::corridor_life::everyday_walker_prop(a.id, x, z)
+                } else {
+                    None
+                };
+                let effective_prop = rich
+                    .map(|nr| nr.held_prop)
+                    .filter(|&p| p != HeldPropKind::None)
+                    .or(city_prop);
+                let on_phone = activity == 3 || effective_prop == Some(HeldPropKind::Phone);
+                let has_handheld_pool = self.life.handheld_props || (citywide_play && !lib.meta.handheld_prop_models.is_empty());
+                let carrying_non_phone_prop = has_handheld_pool
+                    && (effective_prop.is_some_and(|p| !matches!(p, HeldPropKind::None | HeldPropKind::Phone))
                         || activity == 6);
                 // (`--no-corridor-life`) Sample local terrain grade along walking heading for
                 // slope-adapted uphill/downhill posture and natural uphill pace reduction.
@@ -2565,7 +2632,7 @@ impl Feeder {
                         match crate::corridor_life::classify_slope_gait(slope_grade) {
                             Some(crate::motion::GaitKind::UphillWalk) => mo.uphill_style,
                             Some(crate::motion::GaitKind::DownhillWalk) => mo.downhill_style,
-                            _ if carrying_non_phone_prop && !on_phone => match rich.map(|nr| nr.held_prop) {
+                            _ if carrying_non_phone_prop && !on_phone => match effective_prop {
                                 Some(HeldPropKind::CoffeeCup) => mo.carry_coffee_style,
                                 Some(HeldPropKind::GroceryBag | HeldPropKind::Briefcase) => mo.carry_bag_style,
                                 _ => None,
@@ -2576,11 +2643,18 @@ impl Feeder {
                         None
                     };
                     if let Some(ws) = self.walkers.get_mut(&key) {
-                        // (`--npc-life`) a resident's standing loop from its social state and errand.
+                        // (`--npc-life`) a resident's standing loop from its social state and errand;
+                        // (`--no-corridor-life`) citywide sidewalk waiters, phone browsers & view admirers.
                         let rich_loop = rich
                             .and_then(crate::motion::MotionMeta::rich_standing_family)
                             .and_then(|fam| crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id));
-                        if let Some((slot, l)) = rich_loop.or_else(|| crate::motion::standing_with_props(mo, &mut ws.motion, activity, a.flags as u32, a.id, self.life.handheld_props)) {
+                        let city_stand = if rich_loop.is_none() && citywide_play && a.speed <= 0.10 {
+                            let fam = crate::corridor_life::everyday_standing_family(a.id, activity, a.flags as u32, on_phone);
+                            crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id)
+                        } else {
+                            None
+                        };
+                        if let Some((slot, l)) = rich_loop.or(city_stand).or_else(|| crate::motion::standing_with_props(mo, &mut ws.motion, activity, a.flags as u32, a.id, has_handheld_pool)) {
                             clip = slot as u32;
                             clip_phase = mo.clip_phase(slot, l, frame.time / mo.loop_seconds(slot, l).max(0.1) + w.offset as f64);
                         }
@@ -2694,10 +2768,8 @@ impl Feeder {
                 if !in_car_access {
                     self.remember_walker(key, ((ri as u64) << 32) | u64::from(a.id), agent_index, [x as f32, y as f32, z as f32], a.speed, anim, active_slot);
                 }
-                if self.life.handheld_props {
-                    let prop_kind = rich
-                        .map(|nr| nr.held_prop)
-                        .filter(|&p| p != HeldPropKind::None)
+                if has_handheld_pool {
+                    let prop_kind = effective_prop
                         .or_else(|| on_phone.then_some(HeldPropKind::Phone))
                         .or_else(|| {
                             (activity == 6).then(|| match a.id % 3 {
@@ -2708,6 +2780,48 @@ impl Feeder {
                         });
                     if let Some(kind) = prop_kind {
                         held.push((agent_index, kind, y as f32));
+                    }
+                }
+                // (`--no-corridor-life`, `--no-npc-dogs`) Citywide neighborhood dog walkers: a
+                // natural ~6.5% share of free-handed solo outdoor walkers on any SF sidewalk stroll
+                // with a grounded skinned French bulldog on a catenary leash (strictly gated by
+                // `citywide_play` for 0.000 ms default `medium` parity, and respecting `--no-npc-dogs`).
+                if citywide_play
+                    && !self.life.skinned_dogs
+                    && !self.life.no_npc_dogs
+                    && dogs.len() < 6
+                    && interior_y.is_none()
+                    && !in_car_access
+                    && effective_prop.is_none()
+                    && !on_phone
+                    && activity != 6
+                    && (a.flags & FLAG_PARTY) == 0
+                    && (0.65..=1.55).contains(&drawn_speed)
+                    && crate::corridor_life::everyday_dog_walker(a.id)
+                    && lib.creature(crate::creatures::BULLDOG.name).is_some()
+                    && lib.meta.leash_model.is_some()
+                {
+                    let (sy, cy) = (out_yaw as f64).sin_cos();
+                    let (rx, rz) = (-cy, sy); // right perpendicular
+                    let pick_side = |s: f64| -> Option<[f64; 2]> {
+                        let px = x + sy * 0.42 + rx * s;
+                        let pz = z + cy * 0.42 + rz * s;
+                        let on_road = self.carriageways.as_ref().is_some_and(|c| c.footway_beside(px, pz).is_some());
+                        (!on_road).then_some([px, pz])
+                    };
+                    if let Some([dx, dz]) = pick_side(0.46).or_else(|| pick_side(-0.46)) {
+                        let dy = self.walker_y(dx, dz, Some(([x, z], y)));
+                        let dog_owner_id = 0x8000_0000u32 | (a.id & 0x7fff_ffff);
+                        owners.insert((ri, dog_owner_id), (agent_index, ((ri as u64) << 32) | u64::from(a.id)));
+                        dogs.push(PendingDog {
+                            key: (ri, dog_owner_id),
+                            owner: (ri, dog_owner_id),
+                            pos: [dx as f32, dy as f32, dz as f32],
+                            heading: out_yaw,
+                            speed: drawn_speed,
+                            state: None,
+                            origin: [ox, oz],
+                        });
                     }
                 }
                 if self.life.skinned_dogs {
@@ -3202,7 +3316,7 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
     let mo = &lib.meta.motion;
     let (anim, clip_phase) = if mo.any() {
         let idle_s = if mo.looped(CLIP_IDLE as usize) { mo.player_seconds[CLIP_IDLE as usize].max(0.1) as f64 } else { secs };
-        (mo.walk_anim(0, walk_phase), mo.clip_phase(CLIP_IDLE as usize, 0, time / idle_s))
+        (mo.walk_anim(mo.player_walk_style(), walk_phase), mo.clip_phase(CLIP_IDLE as usize, 0, time / idle_s))
     } else {
         (fract(walk_phase) as f32, fract(time / secs) as f32)
     };
@@ -3247,9 +3361,13 @@ pub fn player_body_loco(
     }
     let model = lib.meta.player_model;
     let pool = if lib.generator.is_some() { lib.meta.people_models.iter().position(|&m| m == model).unwrap_or(0) } else { 0 };
-    let scale = eo_data::groundscale::people() as f32;
+    let scale = if lib.generator.is_some() {
+        lib.meta.model_scale(model) as f32
+    } else {
+        lib.meta.person_scale(0) as f32
+    };
     let mo = &lib.meta.motion;
-    if !mo.realistic_gait || !mo.styled() {
+    if !(mo.realistic_gait || mo.npc_hero_gait) || !mo.styled() {
         let h = lib.meta.family_heights.get(pool).copied().unwrap_or(crate::gait::REFERENCE_HEIGHT_M as f32) as f64;
         loco.phase = crate::gait::advance_phase(loco.phase, speed, dt, h);
         return player_body(lib, feet, yaw, speed, loco.phase, time);
@@ -3275,10 +3393,10 @@ pub fn player_body_loco(
             dt,
             scale,
             pool,
-            walk_style: 0,
-            jog_style: mo.jog_style,
-            run_style: mo.run_style,
-            sprint_style: mo.sprint_style,
+            walk_style: mo.player_walk_style(),
+            jog_style: mo.player_jog_style(),
+            run_style: mo.player_run_style(),
+            sprint_style: mo.player_sprint_style(),
             stand_clip,
             stand_phase,
             crouch_idle,
@@ -4278,5 +4396,212 @@ mod lamp_flag_tests {
         feeder_off.build(&mk_frame(uphill_yaw), &mut out_off);
         assert_eq!(feeder_off.walker_slots[0].style, 0, "off mode must keep Neutral walk");
         assert!((out_off[0].speed - 1.30).abs() < 1e-4, "off mode must preserve speed");
+    }
+
+    #[test]
+    fn player_body_loco_and_fallback_use_hold_vicon_gaits_when_npc_hero_gait_enabled() {
+        let mut lib = Library::default();
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meta.people_models.push(0);
+        lib.meta.player_model = 0;
+        lib.meta.family_heights.push(1.75);
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        lib.meta.motion.walk = "100style".into();
+        lib.meta.motion.walk_frames = crate::motion::WALK_FRAMES;
+        lib.meta.motion.styles = vec![
+            crate::motion::StyleMeta { name: "Neutral".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.0, stride: 1.30, speed: 1.30, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldWalkStroll".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.15, stride: 1.18, speed: 1.03, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldWalkEveryday".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.02, stride: 1.34, speed: 1.31, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunEasyJog".into(), kind: crate::motion::GaitKind::Jog, seconds: 0.72, stride: 1.85, speed: 2.57, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunUrgent".into(), kind: crate::motion::GaitKind::Run, seconds: 0.58, stride: 2.45, speed: 4.22, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunSprint".into(), kind: crate::motion::GaitKind::Sprint, seconds: 0.50, stride: 3.10, speed: 6.20, ..Default::default() },
+        ];
+        lib.meta.motion.person_group = vec![0];
+        lib.meta.motion.group_walk = vec![vec![[1.30, 1.30], [1.18, 1.03], [1.34, 1.31], [1.85, 2.57], [2.45, 4.22], [3.10, 6.20]]];
+        lib.meta.motion.npc_walk_styles = vec![1, 2];
+        lib.meta.motion.jog_styles = vec![3];
+        lib.meta.motion.run_styles = vec![4];
+        lib.meta.motion.sprint_styles = vec![5];
+
+        // Off: keeps style 0 on player_body_with_dna.
+        lib.meta.motion.npc_hero_gait = false;
+        assert_eq!(lib.meta.motion.player_walk_style(), 0);
+        let b_off = player_body_with_dna(&lib, None, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
+        assert!((b_off.anim - lib.meta.motion.walk_anim(0, 0.25)).abs() < 1e-6);
+
+        // On: selects HoldWalkEveryday (style 2) on both player_body_with_dna and player_body_loco,
+        // even when realistic_gait is off!
+        lib.meta.motion.npc_hero_gait = true;
+        lib.meta.motion.realistic_gait = false;
+        assert_eq!(lib.meta.motion.player_walk_style(), 2);
+        assert_eq!(lib.meta.motion.player_jog_style(), Some(3));
+        assert_eq!(lib.meta.motion.player_run_style(), Some(4));
+        assert_eq!(lib.meta.motion.player_sprint_style(), Some(5));
+        let b_on = player_body_with_dna(&lib, None, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
+        assert!((b_on.anim - lib.meta.motion.walk_anim(2, 0.25)).abs() < 1e-6);
+
+        let mut loco = crate::locomotion::LocomotionState::default();
+        let mut last = None;
+        for i in 0..30 {
+            last = player_body_loco(&lib, &mut loco, [0.0, 0.0, i as f64 * 0.02], 0.0, 1.35, false, false, i as f64 / 60.0, 1.0 / 60.0);
+        }
+        let b_loco = last.expect("player_body_loco runs with npc_hero_gait alone");
+        let style_span = 1.0 / lib.meta.motion.styles.len() as f32;
+        let lo = 2.0 * style_span;
+        let hi = 3.0 * style_span;
+        assert!(
+            b_loco.anim >= lo && b_loco.anim <= hi,
+            "expected HoldWalkEveryday band [{lo:.3}, {hi:.3}], got anim={:.4}",
+            b_loco.anim
+        );
+    }
+
+    #[test]
+    fn feeder_corridor_life_filters_robe_and_neon_outliers_from_simulated_crowds() {
+        let mut lib = Library::default();
+        let names = [
+            "female-adult-08",
+            "male-adult-07",
+            "male-adult-19",
+            "male-adult-21",
+            "female-adult-12",
+            "business-male-02",
+        ];
+        for (i, &nm) in names.iter().enumerate() {
+            lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+            lib.meta.model_names.push(nm.into());
+            lib.meta.people_models.push(i as u32);
+            lib.meta.family_heights.push(1.74);
+        }
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        let lib = Arc::new(lib);
+
+        let mut frame = eo_sim::world::Frame { time: 1.0, ..Default::default() };
+        let mut reg = eo_sim::output::AgentBuffer { origin: [0.0, 0.0], ..Default::default() };
+        for id in 1..=48u32 {
+            reg.walkers.push(eo_sim::output::AgentInstance {
+                id,
+                kind: KIND_WALKER_BASE,
+                pos: [(id % 8) as f32 * 2.5, 0.0, (id / 8) as f32 * 2.5],
+                heading: 0.0,
+                speed: 1.35,
+                anim: 0.2,
+                flags: 0,
+            });
+        }
+        frame.regions.push(reg);
+
+        let mut feeder_on = Feeder::new(lib.clone(), Ground::Flat, None, 7).unwrap();
+        feeder_on.corridor_life = true;
+        let mut out_on = vec![];
+        feeder_on.build(&frame, &mut out_on);
+        assert_eq!(out_on.len(), 48);
+        for a in &out_on {
+            let nm = &lib.meta.model_names[a.model as usize];
+            assert!(
+                crate::corridor_life::is_everyday_sf_avatar(nm),
+                "corridor_life ON must exclude outlier {nm} from simulated crowd"
+            );
+        }
+
+        // Kill switch (`corridor_life = false`): all models remain eligible as before.
+        let mut feeder_off = Feeder::new(lib.clone(), Ground::Flat, None, 7).unwrap();
+        feeder_off.corridor_life = false;
+        let mut out_off = vec![];
+        feeder_off.build(&frame, &mut out_off);
+        let saw_outlier = out_off.iter().any(|a| !crate::corridor_life::is_everyday_sf_avatar(&lib.meta.model_names[a.model as usize]));
+        assert!(saw_outlier, "corridor_life OFF preserves legacy unfiltered pool");
+    }
+
+    #[test]
+    fn feeder_corridor_life_enriches_citywide_walkers_with_props_and_carry_gaits() {
+        use crate::creatures::testing::{TINY, tiny_dir};
+        let mut lib = Library::default();
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meta.model_names.push("female-adult-08".into());
+        lib.meta.people_models.push(0);
+        lib.meta.family_heights.push(1.72);
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        // Register cooked handheld prop models (CoffeeCup, Phone, Briefcase, GroceryBag)
+        for p in 1..=4u32 {
+            lib.models.push(crate::GpuModel { ..Default::default() });
+            lib.meta.model_names.push(format!("prop-{p}"));
+        }
+        lib.meta.handheld_prop_models = vec![1, 2, 3, 4, 1, 2];
+        // Register bulldog + leash models to test citywide ambient dog gating & --no-npc-dogs.
+        let dir = tiny_dir("feed-citywide-dogs");
+        lib.install_creature_from(&dir, &crate::creatures::Spec { name: crate::creatures::BULLDOG.name, ..TINY }).unwrap();
+        lib.models.push(crate::GpuModel { ..Default::default() });
+        lib.meta.leash_model = Some((lib.models.len() - 1) as u32);
+        let dog_model = lib.creature(crate::creatures::BULLDOG.name).unwrap().model;
+
+        lib.meta.motion.walk = "100style".into();
+        lib.meta.motion.walk_frames = crate::motion::WALK_FRAMES;
+        lib.meta.motion.corridor_life = true;
+        lib.meta.motion.styles = vec![
+            crate::motion::StyleMeta { name: "Neutral".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.0, stride: 1.3, speed: 1.3, ..Default::default() },
+            crate::motion::StyleMeta { name: "CarryCoffeeRight".into(), kind: crate::motion::GaitKind::CarryCoffee, seconds: 1.0, stride: 1.25, speed: 1.25, ..Default::default() },
+            crate::motion::StyleMeta { name: "CarryBagRight".into(), kind: crate::motion::GaitKind::CarryBag, seconds: 1.0, stride: 1.22, speed: 1.22, ..Default::default() },
+        ];
+        lib.meta.motion.carry_coffee_style = Some(1);
+        lib.meta.motion.carry_bag_style = Some(2);
+        lib.meta.motion.person_group = vec![0];
+        lib.meta.motion.group_walk = vec![vec![[1.3, 1.3], [1.25, 1.25], [1.22, 1.22]]];
+
+        let mut frame = eo_sim::world::Frame { time: 1.0, ..Default::default() };
+        let mut reg = eo_sim::output::AgentBuffer { origin: [0.0, 0.0], ..Default::default() };
+        for id in 1..=80u32 {
+            reg.walkers.push(eo_sim::output::AgentInstance {
+                id,
+                kind: KIND_WALKER_BASE,
+                pos: [(id % 10) as f32 * 3.0, 0.0, (id / 10) as f32 * 3.0],
+                heading: 0.0,
+                speed: 1.30,
+                anim: 0.3,
+                flags: 0,
+            });
+        }
+        frame.regions.push(reg);
+
+        // 1. Default `medium` parity (`corridor_life=true, handheld_props=false, npc_hero_gait=false`):
+        //    must emit ZERO extra props, ZERO dogs, and keep style 0 on all walkers!
+        lib.meta.motion.npc_hero_gait = false;
+        let lib_med = Arc::new(lib.clone());
+        let mut feeder_med = Feeder::new(lib_med, Ground::Flat, None, 9).unwrap();
+        feeder_med.corridor_life = true;
+        let mut out_med = vec![];
+        feeder_med.build(&frame, &mut out_med);
+        assert_eq!(out_med.len(), 80, "default medium must emit zero extra props/dogs");
+        assert!(feeder_med.walker_slots.iter().all(|w| w.style == 0), "default medium keeps style 0");
+
+        // 2. Play-look (`corridor_life=true, npc_hero_gait=true`): enriches citywide walkers with
+        //    handheld props, CarryCoffee/CarryBag gaits, and ambient leashed dogs.
+        lib.meta.motion.npc_hero_gait = true;
+        let lib_play = Arc::new(lib);
+        let mut feeder_on = Feeder::new(lib_play.clone(), Ground::Flat, None, 9).unwrap();
+        feeder_on.corridor_life = true;
+        let mut out_on = vec![];
+        feeder_on.build(&frame, &mut out_on);
+        let coffee_gaits = feeder_on.walker_slots.iter().filter(|w| w.style == 1).count();
+        let bag_gaits = feeder_on.walker_slots.iter().filter(|w| w.style == 2).count();
+        let dogs_on = out_on.iter().filter(|a| a.model == dog_model).count();
+        assert!(coffee_gaits >= 4, "citywide play-look walkers should pick CarryCoffeeRight, got {coffee_gaits}");
+        assert!(bag_gaits >= 4, "citywide play-look walkers should pick CarryBagRight, got {bag_gaits}");
+        assert!(dogs_on >= 1, "citywide play-look walkers should emit ambient dog walker, got {dogs_on}");
+
+        // 3. Explicit `no_npc_dogs` (`--no-npc-dogs`): suppresses ambient dogs while keeping props/gaits intact.
+        let mut feeder_nodog = Feeder::new(lib_play.clone(), Ground::Flat, None, 9).unwrap();
+        feeder_nodog.corridor_life = true;
+        feeder_nodog.life.no_npc_dogs = true;
+        let mut out_nodog = vec![];
+        feeder_nodog.build(&frame, &mut out_nodog);
+        assert_eq!(out_nodog.iter().filter(|a| a.model == dog_model).count(), 0, "--no-npc-dogs must suppress citywide ambient dogs");
+
+        // 4. Kill switch `--no-corridor-life` (`corridor_life=false`): zero extra props or dogs.
+        let mut feeder_off = Feeder::new(lib_play, Ground::Flat, None, 9).unwrap();
+        feeder_off.corridor_life = false;
+        let mut out_off = vec![];
+        feeder_off.build(&frame, &mut out_off);
+        assert_eq!(out_off.len(), 80, "corridor_life OFF emits no extra props or dogs");
     }
 }

@@ -368,7 +368,8 @@ fn play_look_draws_the_sky_tracks_features() {
             && on.look.sky.deck_sun
             && on.look.sky.ground_light
             && on.look.sky.cloud_fringe
-            && on.look.photo_tonemap,
+            && on.look.photo_tonemap
+            && on.look.hyper_tonemap,
         "the play look draws them"
     );
     let m = main_parse(&["--play-look"]);
@@ -380,6 +381,7 @@ fn play_look_draws_the_sky_tracks_features() {
             && m.look.sky.ground_light
             && m.look.sky.cloud_fringe
             && m.look.photo_tonemap
+            && m.look.hyper_tonemap
     );
     for (flag, get) in [
         ("--no-fair-cumulus", (|a: &Args| a.look.sky.fair_cumulus) as fn(&Args) -> bool),
@@ -389,6 +391,7 @@ fn play_look_draws_the_sky_tracks_features() {
         ("--no-ground-light", |a: &Args| a.look.sky.ground_light),
         ("--no-cloud-fringe", |a: &Args| a.look.sky.cloud_fringe),
         ("--no-photo-tonemap", |a: &Args| a.look.photo_tonemap),
+        ("--no-hyper-tonemap", |a: &Args| a.look.hyper_tonemap),
     ] {
         let off = main_parse(&["--play-look", flag]);
         assert!(!get(&off), "{flag}");
@@ -403,6 +406,7 @@ fn play_look_draws_the_sky_tracks_features() {
         back.sky.ground_light = true;
         back.sky.cloud_fringe = true;
         back.photo_tonemap = true;
+        back.hyper_tonemap = true;
         assert_eq!(format!("{back:?}"), format!("{:?}", m.look), "{flag} changes only its feature");
     }
     let plain = main_parse(&["--shots", "cards.json", "--out", "caps"]);
@@ -413,7 +417,8 @@ fn play_look_draws_the_sky_tracks_features() {
             && !plain.look.sky.deck_sun
             && !plain.look.sky.ground_light
             && !plain.look.sky.cloud_fringe
-            && !plain.look.photo_tonemap,
+            && !plain.look.photo_tonemap
+            && !plain.look.hyper_tonemap,
         "off without the play look"
     );
     let asked = main_parse(&[
@@ -428,6 +433,7 @@ fn play_look_draws_the_sky_tracks_features() {
         "--ground-light",
         "--cloud-fringe",
         "--photo-tonemap",
+        "--hyper-tonemap",
     ]);
     assert!(
         asked.look.sky.fair_cumulus
@@ -436,7 +442,8 @@ fn play_look_draws_the_sky_tracks_features() {
             && asked.look.sky.deck_sun
             && asked.look.sky.ground_light
             && asked.look.sky.cloud_fringe
-            && asked.look.photo_tonemap,
+            && asked.look.photo_tonemap
+            && asked.look.hyper_tonemap,
         "asked for without the play look"
     );
     // Stage 4-5 lawn & foliage switches: on in play look, each `--no-` disables its own, off on plain medium
@@ -457,6 +464,16 @@ fn play_look_draws_the_sky_tracks_features() {
     let (_, g_no_foliage_pr) = play(&["--no-foliage-photoreal"]);
     assert_eq!(g_no_foliage_pr.lawn_photoreal, Some(true));
     assert_eq!(g_no_foliage_pr.foliage_photoreal, Some(false));
+    assert_eq!(g_on.corridor_grass, Some(true));
+    let (_, g_no_cg) = play(&["--no-corridor-grass"]);
+    assert_eq!(g_no_cg.corridor_grass, Some(false));
+    let (_, g_re_cg) = play(&["--no-corridor-grass", "--corridor-grass"]);
+    assert_eq!(g_re_cg.corridor_grass, Some(true));
+    assert_eq!(g_on.vlog_street_assets, Some(true));
+    let (_, g_no_vlog) = play(&["--no-vlog-street-assets"]);
+    assert_eq!(g_no_vlog.vlog_street_assets, Some(false));
+    let (_, g_re_vlog) = play(&["--no-vlog-street-assets", "--vlog-street-assets"]);
+    assert_eq!(g_re_vlog.vlog_street_assets, Some(true));
     assert!(plain.play_globals.is_none());
 }
 
@@ -955,4 +972,57 @@ fn anamorphic_optics_pbr_and_aged_signs_stay_opt_in_in_play_look_with_switches()
     assert_ne!(ui_on.look.sky.cam_bits & anam, 0, "--ui --anamorphic-lens sets CAM_BIT_ANAMORPHIC");
     let ui_off = crate::ui::parse_args(&raw(&["--ui", "--anamorphic-lens", "--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"])).unwrap();
     assert_eq!(ui_off.look.sky.cam_bits & anam, 0, "--ui --no-anamorphic-lens clears CAM_BIT_ANAMORPHIC");
+}
+
+/// (`--hero-locomotion`, `--npc-hero-gait`) Main character 6-layer continuous Vicon
+/// locomotion and 8-archetype Vicon NPC walk/run gaits are wired on by default in
+/// `--play` and `--play-look` (with `--npc-hero-gait` grouped under `--crowd`), keep
+/// working `--no-*` kill switches, stay off in plain default `medium` and `--play --bench`
+/// without `--play-look`, and parse cleanly in `--connect` and `--ui`.
+#[test]
+fn hero_locomotion_and_npc_hero_gait_wire_into_play_and_kill_switches() {
+    let (p, g_play) = play(&[]);
+    assert_eq!(g_play.hero_locomotion, Some(true), "hero_locomotion on in --play");
+    assert_eq!(g_play.npc_hero_gait, Some(true), "npc_hero_gait on in --play");
+    let m_look = main_parse(&["--play-look"]);
+    assert_same_frame(&p, &g_play, &m_look, "--play-look hero/npc locomotion");
+    assert_eq!(m_look.play_globals.as_ref().unwrap().hero_locomotion, Some(true), "hero_locomotion on in --play-look");
+    assert_eq!(m_look.play_globals.as_ref().unwrap().npc_hero_gait, Some(true), "npc_hero_gait on in --play-look");
+
+    let (_, g_no_hero) = play(&["--no-hero-locomotion"]);
+    assert_eq!(g_no_hero.hero_locomotion, Some(false), "--no-hero-locomotion clears only hero_locomotion");
+    assert_eq!(g_no_hero.npc_hero_gait, Some(true), "npc_hero_gait stays on");
+    assert_eq!(g_no_hero.people_gait, Some(true), "people_gait stays on");
+
+    let (_, g_no_npc) = play(&["--no-npc-hero-gait"]);
+    assert_eq!(g_no_npc.npc_hero_gait, Some(false), "--no-npc-hero-gait clears only npc_hero_gait");
+    assert_eq!(g_no_npc.hero_locomotion, Some(true), "hero_locomotion stays on");
+
+    let (_, g_nocrowd) = play(&["--no-crowd"]);
+    assert_eq!(g_nocrowd.npc_hero_gait, Some(false), "--no-crowd turns npc_hero_gait off");
+    assert_eq!(g_nocrowd.hero_locomotion, Some(true), "--no-crowd leaves player hero_locomotion on");
+
+    let (_, g_override) = play(&["--no-crowd", "--npc-hero-gait"]);
+    assert_eq!(g_override.npc_hero_gait, Some(true), "explicit --npc-hero-gait wins after --no-crowd");
+
+    let plain = main_parse(&[]);
+    assert!(plain.play_globals.is_none(), "plain default medium stays unchanged");
+    let (_, _, bg) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert_eq!(bg.hero_locomotion, None, "--play --bench alone keeps old defaults");
+    assert_eq!(bg.npc_hero_gait, None, "--play --bench alone keeps old defaults");
+
+    assert!(
+        crate::net::parse_connect_for_test(&raw(&[
+            "--connect", "local", "--hero-locomotion", "--no-hero-locomotion", "--npc-hero-gait", "--no-npc-hero-gait"
+        ]))
+        .is_ok(),
+        "--connect accepts both forms"
+    );
+    assert!(
+        crate::ui::parse_args(&raw(&[
+            "--ui", "--hero-locomotion", "--no-hero-locomotion", "--npc-hero-gait", "--no-npc-hero-gait"
+        ]))
+        .is_ok(),
+        "--ui accepts both forms"
+    );
 }

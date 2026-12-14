@@ -1134,6 +1134,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
+            "--hyper-tonemap" => a.look.hyper_tonemap = true,
+            "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             // canonical group 3: volumetric clouds (`--volumetric-clouds` / `--no-volumetric-clouds`)
             "--volumetric-clouds" | "--no-volumetric-clouds" => {
                 let on = s == "--volumetric-clouds";
@@ -1501,6 +1503,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 eo_agents::motion::set_steady_heads(on);
                 eo_agents::motion::set_more_idles(on);
                 eo_agents::motion::set_realistic_gait(on);
+                eo_agents::npc_gait::set_enabled(on);
             }
             "--people-gait" | "--no-people-gait" => {
                 eo_agents::motion::set_realistic_gait(s == "--people-gait");
@@ -1635,6 +1638,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lawn_blades::sward::LAWN_KINDS_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-kinds`; play look sets it via PlayGlobals)
             s if eo_render::lawn_blades::sward::LAWN_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-photoreal`; play look sets it via PlayGlobals)
             s if eo_render::props_lib2::FOLIAGE_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--foliage-photoreal`; play look sets it via PlayGlobals)
+            s if eo_landmarks::ground_cover::CORRIDOR_GRASS_SWITCHES.contains(&s) => {} // read by its crate (`--corridor-grass`; play look sets it via PlayGlobals)
+            s if eo_props::vlog_street_props::SWITCHES.contains(&s) => {} // read by its crate (`--vlog-street-assets`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
@@ -1881,6 +1886,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
                          --taa, --taa-polish, --render-scale <0.5..1.0>, --taau, --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
     --anamorphic         Add horizontal streaks and oval bokeh with the cinematic camera (--play or --play-look)\n\
     --no-anamorphic      Restore the standard lens (default)\n\
+    --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (on in --play / --play-look; --no-hyper-tonemap: off)\n\
     --cinematic-reflections    Match reflected light to the sky's radiance\n\
     --no-cinematic-reflections Restore the standard reflection lighting (default)\n\
   Experimental (Metal caution — off in all presets):\n\
@@ -2043,6 +2049,8 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::lawn_blades::sward::set_lawn_kinds_from_args(raw);
     eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(raw);
     eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(raw));
+    eo_landmarks::ground_cover::set_corridor_grass_from_args(raw);
+    eo_props::vlog_street_props::set_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);

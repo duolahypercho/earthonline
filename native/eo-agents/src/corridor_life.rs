@@ -9,7 +9,8 @@
 //! previous output and cache keys.
 
 use crate::library::Library;
-use crate::motion::GaitKind;
+use crate::motion::{Family, GaitKind};
+use eo_sim::output::HeldPropKind;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -20,6 +21,18 @@ pub const SWITCH_ON: &str = "--corridor-life";
 
 // 0 = read CLI args, 1 = forced off, 2 = forced on (for deterministic unit tests).
 static OVERRIDE: AtomicU8 = AtomicU8::new(0);
+
+/// Zero-allocation deterministic `splitmix64` unit float in `[0, 1)` keyed by
+/// `(walker_id, domain_salt)` for hot-loop per-walker street-life rolls.
+#[inline]
+fn city_hash_unit(walker_id: u32, salt: u64) -> f64 {
+    let mut z = (u64::from(walker_id)).wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(salt);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    // Top 53 bits -> uniform [0, 1) f64.
+    ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+}
 
 /// Force corridor street-life enhancements on or off (primarily for tests).
 pub fn set_enabled(on: bool) {
@@ -137,10 +150,11 @@ pub fn calibrate_cloth_albedo(rgb: [f32; 3]) -> [f32; 3] {
     let max_c = r.max(g).max(b);
     let min_c = r.min(g).min(b);
 
-    // 1. Softly tame excessive synthetic chroma while preserving natural hues.
+    // 1. Softly tame excessive synthetic chroma while preserving natural SF hues
+    //    (75-85% muted matte neutrals + 15-25% realistic garment accents).
     let sat = if max_c > 1e-4 { (max_c - min_c) / max_c } else { 0.0 };
-    let desat = if sat > 0.45 {
-        ((sat - 0.45) / 0.55).clamp(0.0, 1.0) * 0.24
+    let desat = if sat > 0.38 {
+        ((sat - 0.38) / 0.62).clamp(0.0, 1.0) * 0.28
     } else {
         0.0
     };
@@ -215,17 +229,38 @@ pub fn cloth_micro_ao_and_roughness(rgb_lin: [f32; 3], normal: [f32; 3]) -> (f32
 
 // ------------------------------------------------------------------ Curated SF avatar pools
 
+/// Whether a Rocketbox avatar ID fits everyday San Francisco street attire
+/// (excludes formal/traditional robes, neon graphic hoodies, high-chroma party
+/// outfits, and reserved sports uniforms so SF corridors match real street-life
+/// wardrobe diversity: ~75-85% muted matte neutrals + 15-25% natural accents).
+pub fn is_everyday_sf_avatar(name: &str) -> bool {
+    !matches!(
+        name,
+        "female-adult-03"
+            | "female-adult-06"
+            | "female-adult-10"
+            | "female-adult-12"
+            | "male-adult-04"
+            | "male-adult-06"
+            | "male-adult-15"
+            | "male-adult-19"
+            | "male-adult-21"
+    ) && !name.starts_with("sports-")
+}
+
 /// Athletic joggers / runners along The Embarcadero waterfront: verified pool
 /// avatars wearing athletic hoodies, track jackets, tees, shorts, and sneakers
-/// (occasional authentic bright jogger accents; zero swimwear or sports uniforms).
+/// (muted matte SF neutrals with occasional realistic athletic accents; zero
+/// neon prints, swimwear, or sports uniforms).
 pub const SF_JOGGER_AVATARS: &[&str] = &[
     "male-adult-17",   // royal blue/white sporty zip hoodie + sneakers
-    "female-adult-12", // charcoal athletic hoodie + bright running shoes
+    "female-adult-08", // heather grey active tee + sneakers
+    "male-adult-09",   // charcoal athletic tee + jeans/pants + sneakers
+    "female-adult-17", // sage/teal athletic tee + light pants + sneakers
     "male-adult-10",   // crimson track jacket + dark athletic pants + sneakers
-    "female-adult-17", // teal athletic tee + light pants + sneakers
-    "male-adult-06",   // red athletic tee + black pants + sneakers
-    "female-adult-01", // coral active top + casual pants
+    "female-adult-09", // navy casual active top + white-sole sneakers
     "male-adult-01",   // striped tee + khaki shorts + sneakers
+    "female-adult-01", // muted coral active top + casual pants
 ];
 
 /// Market Street / Financial District weekday commuters: smart-casual jackets,
@@ -270,7 +305,7 @@ pub const SF_CASUAL_AVATARS: &[&str] = &[
     "male-adult-11",   // olive casual shirt + blue jeans
     "female-adult-07", // warm brown jacket + blue jeans
     "male-adult-13",   // grey sweater + blue jeans
-    "female-adult-12", // charcoal hoodie + jeans + sneakers
+    "male-adult-18",   // heather grey knit henley + charcoal pants + sneakers
     "male-adult-02",   // warm beige polo + dark pants
     "female-adult-13", // charcoal knit top + blue jeans
     "male-adult-16",   // slate-blue tee + blue jeans
@@ -287,8 +322,6 @@ pub const SF_CASUAL_AVATARS: &[&str] = &[
     "female-adult-14", // casual neutral cardigan + jeans
     "male-adult-12",   // denim casual + sneakers
     "female-adult-05", // soft muted top + blue jeans
-    "male-adult-18",   // dark sweater + casual pants
-    "female-adult-03", // muted plum top + dark pants
     "male-adult-03",   // casual jacket + pants
     "wood-male-01",    // everyday workwear plaid/denim
 ];
@@ -312,6 +345,98 @@ pub fn resolve_avatar_pool(lib: &Library, names: &[&str]) -> Vec<(usize, u32)> {
         out = lib.meta.people_models.iter().copied().enumerate().collect();
     }
     out
+}
+
+// ------------------------------------------------------------------ Citywide SF everyday life
+
+/// Deterministic everyday San Francisco handheld prop assignment for ambient
+/// simulated walkers on ANY SF street when `--corridor-life` is active.
+///
+/// Keyed stably on `walker_id` (zero frame-to-frame flicker) with gentle district
+/// awareness: Downtown / Financial District / Nob Hill leans slightly more toward
+/// briefcases and coffee cups, while neighborhood commercial streets & parks lean
+/// toward coffee cups, shopping/grocery bags, and phones. Leaves ~50% free-handed
+/// for natural Vicon walk variety and neighborhood dog walkers.
+pub fn everyday_walker_prop(walker_id: u32, world_x: f64, world_z: f64) -> Option<HeldPropKind> {
+    let r = city_hash_unit(walker_id, 0x517c_c1b7_2722_0a95);
+    let inv = 1.0 / eo_data::groundscale::scale().max(1e-6);
+    let (rx, rz) = (world_x * inv, world_z * inv);
+    let is_downtown = (400.0..=2350.0).contains(&rx) && (-2100.0..=-850.0).contains(&rz);
+    if is_downtown {
+        if r < 0.18 {
+            Some(HeldPropKind::CoffeeCup)
+        } else if r < 0.34 {
+            Some(HeldPropKind::Briefcase)
+        } else if r < 0.43 {
+            Some(HeldPropKind::GroceryBag)
+        } else if r < 0.53 {
+            Some(HeldPropKind::Phone)
+        } else {
+            None
+        }
+    } else if r < 0.16 {
+        Some(HeldPropKind::CoffeeCup)
+    } else if r < 0.31 {
+        Some(HeldPropKind::GroceryBag)
+    } else if r < 0.38 {
+        Some(HeldPropKind::Briefcase)
+    } else if r < 0.49 {
+        Some(HeldPropKind::Phone)
+    } else {
+        None
+    }
+}
+
+/// Whether a free-handed outdoor ambient sidewalk walker deterministically walks
+/// a leashed French bulldog (~6.5% of free-handed solo walkers citywide).
+#[inline]
+pub fn everyday_dog_walker(walker_id: u32) -> bool {
+    city_hash_unit(walker_id, 0x94d0_49bb_1331_11eb) < 0.065
+}
+
+/// Citywide standing/waiting pose family for ambient pedestrians when `--corridor-life`
+/// is active: turns generic idle loops into realistic SF sidewalk moments (crosswalk
+/// waiting, phone browsing/calls, social talk/listen, occasional view admiring).
+#[inline]
+pub fn everyday_standing_family(walker_id: u32, activity: u16, flags: u32, has_phone: bool) -> Family {
+    if flags & eo_sim::output::FLAG_KERB_WAIT as u32 != 0 {
+        if has_phone {
+            return Family::PhoneBrowse;
+        }
+        return Family::Wait;
+    }
+    match activity {
+        1 => {
+            if has_phone {
+                Family::PhoneBrowse
+            } else {
+                Family::Wait
+            }
+        }
+        2 if walker_id % 2 == 0 => Family::Talk,
+        2 => Family::Listen,
+        3 => {
+            if city_hash_unit(walker_id, 0xbf58_476d_1ce4_e5b9) < 0.52 {
+                Family::Call
+            } else {
+                Family::PhoneBrowse
+            }
+        }
+        _ => {
+            let r = city_hash_unit(walker_id, 0x6c62_272e_07bb_0142);
+            if has_phone {
+                if r < 0.65 { Family::PhoneBrowse } else { Family::Call }
+            } else if r < 0.32 {
+                Family::Wait
+            } else if r < 0.46 {
+                Family::Point
+            } else if r < 0.56 {
+                Family::Photo
+            } else {
+                Family::Idle
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -379,5 +504,62 @@ mod tests {
         assert!(!skin_like_broad(0.32, 0.34, 0.24), "olive jacket rejected");
         assert!(!skin_like_broad(0.12, 0.12, 0.13), "charcoal rejected");
         assert!(!skin_like_broad(0.78, 0.74, 0.56), "khaki pants rejected");
+    }
+
+    #[test]
+    fn curated_pools_and_everyday_filter_exclude_neon_and_robe_outliers() {
+        for &id in SF_JOGGER_AVATARS
+            .iter()
+            .chain(SF_COMMUTER_AVATARS.iter())
+            .chain(SF_CASUAL_AVATARS.iter())
+        {
+            assert!(is_everyday_sf_avatar(id), "curated SF pool contains excluded outlier {id}");
+        }
+        for outlier in [
+            "female-adult-03",
+            "female-adult-12",
+            "male-adult-04",
+            "male-adult-19",
+            "male-adult-21",
+            "male-adult-15",
+            "female-adult-10",
+            "sports-male-01",
+        ] {
+            assert!(!is_everyday_sf_avatar(outlier), "outlier {outlier} must be filtered");
+        }
+    }
+
+    #[test]
+    fn citywide_everyday_props_dogs_and_standing_families_are_balanced() {
+        let s = eo_data::groundscale::scale();
+        let (mut dt_brief, mut nb_bag, mut coffee, mut phone, mut none, mut dogs) = (0, 0, 0, 0, 0, 0);
+        for id in 0..400u32 {
+            match everyday_walker_prop(id, 1050.0 * s, -1100.0 * s) {
+                Some(HeldPropKind::Briefcase) => dt_brief += 1,
+                Some(HeldPropKind::CoffeeCup) => coffee += 1,
+                Some(HeldPropKind::Phone) => phone += 1,
+                None => {
+                    none += 1;
+                    if everyday_dog_walker(id) {
+                        dogs += 1;
+                    }
+                }
+                _ => {}
+            }
+            if everyday_walker_prop(id, -190.0 * s, 1900.0 * s) == Some(HeldPropKind::GroceryBag) {
+                nb_bag += 1;
+            }
+        }
+        assert!(dt_brief >= 35, "downtown should carry briefcases, got {dt_brief}");
+        assert!(nb_bag >= 35, "neighborhood streets should carry shopping bags, got {nb_bag}");
+        assert!(coffee >= 40, "SF streets should carry coffee cups, got {coffee}");
+        assert!(phone >= 20, "SF streets should include phone walkers, got {phone}");
+        assert!(none >= 140, "half of walkers stay free-handed, got {none}");
+        assert!(dogs >= 4 && dogs <= 35, "natural dog-walker share expected, got {dogs}");
+
+        assert_eq!(everyday_standing_family(1, 0, eo_sim::output::FLAG_KERB_WAIT as u32, false), Family::Wait);
+        assert_eq!(everyday_standing_family(1, 0, eo_sim::output::FLAG_KERB_WAIT as u32, true), Family::PhoneBrowse);
+        assert_eq!(everyday_standing_family(2, 2, 0, false), Family::Talk);
+        assert_eq!(everyday_standing_family(3, 2, 0, false), Family::Listen);
     }
 }
