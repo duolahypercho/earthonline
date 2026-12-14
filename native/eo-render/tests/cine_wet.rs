@@ -38,6 +38,9 @@ fn the_streak_pick_is_compiled_in_only_with_the_look_and_validates() {
     let off = eo_render::sky::cine_lamps_wgsl(false);
     assert!(on.contains("fn lights_streaks") && on.contains(&format!("const LT_STREAK_CAP: u32 = {}u;", eo_render::sky::STREAK_CAP)));
     assert!(!off.contains("lights_streaks") && !off.contains("LT_STREAK_CAP"), "the default's gather is today's");
+    let sky_lights = eo_render::look::with_shader_features(eo_render::look::ShaderFeatures::NONE, || {
+        eo_render::look::sf_select(include_str!("../src/sky_lights.wgsl"))
+    });
     for flag in [true, false] {
         let src = format!(
             "{}\n{}\nconst LT_TILE_M: f32 = 1.0;\n{}{}{}",
@@ -45,7 +48,7 @@ fn the_streak_pick_is_compiled_in_only_with_the_look_and_validates() {
             eo_render::sky::sea_wgsl(),
             eo_render::shop_lights::wgsl(),
             eo_render::sky::cine_lamps_wgsl(flag) + &eo_render::sky::night_photometry_wgsl() + &eo_render::sky::lamp_bounce_wgsl() + &eo_render::sky::lamp_units_wgsl(),
-            include_str!("../src/sky_lights.wgsl")
+            sky_lights
         );
         let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&m).unwrap();

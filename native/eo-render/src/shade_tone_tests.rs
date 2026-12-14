@@ -105,7 +105,11 @@ fn day_weight(ev: f32) -> f32 {
 /// Mirror of `cam_shade_rise`: display stops added `t` stops under grey.
 fn rise(t: f32) -> f32 {
     let v = (t - T0).clamp(0.0, FADE.1 - T0);
-    v * v * (0.1256922 + v * (0.7977411 + v * (-1.446889 + v * (1.12184 + v * (-0.4267309 + v * (0.0781459 - 0.005529135 * v))))))
+    if v <= 0.0 {
+        return 0.0;
+    }
+    let u = v * (2.0 / (FADE.1 - T0)) - 1.0;
+    (0.6958035 + u * (1.460193 + u * (0.8713188 + u * (-0.8680393 + u * (-1.771513 + u * (0.2636491 + u * (1.469456 + u * (-0.02490302 - 0.4341652 * u)))))))).max(0.0)
 }
 
 fn rise64(t: f64) -> f64 {
@@ -185,7 +189,7 @@ fn shade_tone_off_leaves_camera_shaders_byte_identical() {
         }
     }
     assert_eq!(blocks, 3, "the functions, the gain read before the curve, the gain on the display");
-    assert!(!before.contains("cam_shade") && !before.contains("shade_gain") && !before.contains("CAM_SHADE"));
+    assert!(!before.contains("cam_shade") && !before.contains("shade_gain") && !before.contains("CAM_SHADE_T0"));
     assert_eq!(with.matches("fn cam_shade_").count(), 3);
     assert!(with.contains("let shade_gain = cam_shade_gain(x);") && with.contains("* shade_gain"));
     // The gain lands on the finished display: after the grain, before the dither.

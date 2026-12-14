@@ -1122,10 +1122,11 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         // (a layer index past the arrays when the terrain's sets are off: never sampled then, GG3_MATERIALS false)
         s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), ac::MATERIAL_SETS.len() + k));
     }
-    // WGSL resolves names even in disabled branches of the shared draw
-    // module. Keep unloaded layers at the same -1 sentinel as partial sets.
-    for (_, d) in SET_A_SETS.iter() {
-        s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), layer_of(d.id).map_or(-1, |l| l as i32)));
+    // (set A) a loaded set's layer; a set not loaded is -1, read only by code its use compiles in
+    if set_a_uses() != 0 {
+        for (_, d) in SET_A_SETS.iter() {
+            s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), layer_of(d.id).map_or(-1, |l| l as i32)));
+        }
     }
     // Optional station scans may follow terrain and set A. The railway
     // uses their resolved indices, never a fixed layer or a duplicate array.

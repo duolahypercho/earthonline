@@ -21330,7 +21330,8 @@
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/switches.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -25693,7 +25694,8 @@
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/props.rs"
+    "native/eo-app/src/props.rs",
+    "native/eo-app/src/switches.rs"
    ],
    "read": true,
    "read_by": "direct",

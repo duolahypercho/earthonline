@@ -2654,7 +2654,12 @@ pub(crate) fn build_sections_with_frontages(
         let main_leg = cl.legs.iter().copied().find(|l| {
             let c = &net.corridors[l.corridor_idx];
             let is_link = c.level_kind == LevelKind::Ramp || c.highway.ends_with("_link");
-            matches!(c.highway.as_str(), "motorway" | "trunk")
+            let main_ok = if surveyed_frontages {
+                matches!(c.highway.as_str(), "motorway" | "trunk")
+            } else {
+                !c.is_pedestrian_only()
+            };
+            main_ok
                 && !is_link
                 && if is_merge {
                     corridor_flows_out_of_cluster(c, l.at_start)

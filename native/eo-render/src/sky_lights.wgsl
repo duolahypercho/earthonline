@@ -1231,13 +1231,14 @@ fn lt_cluster_hit(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     if (!lt_fit_light(l, lo, hi)) {
         return false;
     }
-// sf:SOURCE_LIGHTING+
-    let center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
-    let rad = select(lt_cell_reach(l), 0.55 * l.range, is_head);
-// sf:SOURCE_LIGHTING-
-    let is_int_down = (l.kind == 4u || l.kind == 11u) && l.cos_outer < 0.0 && l.dir.y < -0.7;
+// sf:end
     var center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
     var rad = select(l.range, 0.55 * l.range, is_head);
+// sf:SOURCE_LIGHTING+
+    rad = select(lt_cell_reach(l), 0.55 * l.range, is_head);
+// sf:end
+// sf:SOURCE_LIGHTING-
+    let is_int_down = (l.kind == 4u || l.kind == 11u) && l.cos_outer < 0.0 && l.dir.y < -0.7;
     if (is_int_down) {
         center = l.pos + l.dir * (0.25 * l.range);
         rad = 0.88 * l.range;

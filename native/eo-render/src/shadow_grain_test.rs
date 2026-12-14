@@ -276,7 +276,7 @@ var<private> cine: Sensor;
 var<private> cam_state: Sensor;
 @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
 "#);
-    for name in ["CAM_LW", "SF_CAM_TONE", "SF_CINEMATIC_SHADERS", "SF_GAME_CINEMATIC"] {
+    for name in ["CAM_LW", "SF_CAM_TONE", "SF_CINEMATIC_SHADERS", "SF_GAME_CINEMATIC", "SF_SENSOR_NOISE", "SF_ONE_CAMERA"] {
         let start = on.find(&format!("const {name}:")).unwrap();
         let decl = on[start..].split_once(';').unwrap().0;
         writeln!(src, "{decl};").unwrap();
