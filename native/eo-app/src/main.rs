@@ -1871,7 +1871,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-animal-sounds   Silent dogs, pigeons and crows: no paws, barks, breath, wings, coos or caws (on whenever they are drawn)\n\
     --npc-interact       In --play: bump and shove walkers (off in all presets)\n\
     --no-car-theft       In --play: disable taking parked and slow traffic cars with F (on by default)\n\
-    --npc-hero           Near-field hero people: live poses (IK, car entry and exit, seated drivers with --npc-life), HD heads, facial morphs, subsurface skin, eyes, hair (off in all presets)\n\
+    --npc-hero           Near-field hero people: live poses (IK, car entry and exit, seated drivers with --npc-life), HD heads, facial morphs, subsurface skin, eyes, hair, street bounce probe (on in --play / --play-look; opt-in in quality tiers; --no-npc-hero or granular --no-people-* / --no-hero-probe kill switches)\n\
     --portrait-dof       With --npc-hero or --player-dna, under the camera model: depth of field focused on the nearest hero's eyes (off in all presets)\n\
     --human-closeup / --no-human-closeup  Refine eyes, hairline, skin and hands with --human-sculpt.\n\
     --human-sculpt / --no-human-sculpt      Use the revised anatomy on fitted or training figures.\n\
@@ -2081,8 +2081,9 @@ Display, world, capture, streaming & hardware:\n\
     }
     a.test_character = test_character.selection(a.agents)?;
     configure_survey_foliage(&a)?;
-    // (`--npc-fade`) smooth screen-space dither fade for live NPC spawns & building portal transitions
-    eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.any()));
+    // (`--npc-fade`) smooth screen-space dither fade for live `--npc-life` spawns & building portal transitions
+    // (gated on `NPC_LIFE_SIM_MASK` rather than `a.npc.any()` so `--npc-hero` in `--play-look` does not alter crowd shaders).
+    eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0));
     // (`--people-contact`, `--people-capsules`) universal NPC soft contact shadows default ON
     // across all tiers (`--no-people-contact` restores prior output cleanly); full 13-capsule
     // shadows on `high`/`hyper`/`--crowd` (`--no-people-capsules` falls back to soft contact).

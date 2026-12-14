@@ -278,51 +278,18 @@ fn hskin_anatomical_wrinkles(
     return vec3<f32>(g_xy, cav);
 }
 
-// The street round a hero's feet lighting them from below, as the crowd has it (agents_draw.wgsl
-// `pb_ground`, `pb_person`): the previous frame's radiance L of the ground on a 0.9 m ring round
-// the feet (six points, each kept where the previous depth shows that ground), its irradiance
-// pi L (1 - n.y) / 2 in place of the rig's ground lobe, by the share of the ring found. (At
-// 0.42 L (1 - n.y) / 2 a sunlit or lamp-lit street gave a hero a seventh of the crowd's light
-// from below: cloth grey and dim beside the same people in the crowd.) May be negative where
-// the ground is darker than the rig's.
-fn hskin_ground_bounce(foot: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// The street round a hero's feet lighting them from below (precomputed once per active hero
+// in `people_hero_ground_bounce.wgsl` -> `h_ground_bounce[slot]`, bit-identical to the 6-tap
+// 0.9 m ring around `inst.pos_scale.xyz`), scaled per pixel by `(0.5 - 0.5 * n.y)`.
+fn hskin_ground_bounce(slot: u32, n: vec3<f32>) -> vec3<f32> {
     if (look.ao_params.x < 0.5) {
         return vec3<f32>(0.0);
     }
     let lower = 0.5 - 0.5 * n.y;
-    if (lower <= 0.02) {
+    if (lower <= 0.02 || slot >= arrayLength(&h_ground_bounce)) {
         return vec3<f32>(0.0);
     }
-    let dims = vec2<i32>(textureDimensions(lk_ao_z));
-    var sum = vec3<f32>(0.0);
-    var found = 0.0;
-    for (var k = 0u; k < 6u; k = k + 1u) {
-        let a = (f32(k) + 0.5) * (2.0 * HERO_PI / 6.0);
-        let p = foot + vec3<f32>(cos(a) * 0.9, 0.02, sin(a) * 0.9);
-        let clip = look.ao_vp * vec4<f32>(p, 1.0);
-        if (clip.w <= 1e-3) {
-            continue;
-        }
-        let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-        if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
-            continue;
-        }
-        let z = textureLoad(lk_ao_z, clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1), 0).r;
-        let zr = dot(p - look.ao_cam.xyz, look.ao_fwd.xyz);
-        if (z <= 0.0 || abs(zr - z) > 0.2 + 0.02 * zr) {
-            continue;
-        }
-        let tap = max(textureSampleLevel(sky_prev, lk_ao_samp, uv, 0.0).rgb, vec3<f32>(0.0));
-        let tl = lk_luma(tap);
-        let cap = min(1.4, 0.65 / max(look.key.w, 0.25)) * mix(1.0, 0.72, clamp(skyu.wet.x, 0.0, 1.0));
-        let soft = tl / (1.0 + tl / max(cap, 0.05));
-        sum = sum + tap * (soft / max(tl, 1e-4));
-        found = found + 1.0;
-    }
-    if (found < 1.0) {
-        return vec3<f32>(0.0);
-    }
-    return (HERO_PI * sum / found - look.hemi_ground.xyz) * (lower * found / 6.0);
+    return h_ground_bounce[slot].rgb * lower;
 }
 
 // Resolved surface material state shared between diffuse, specular, and SSSS mask passes.
@@ -356,7 +323,7 @@ struct HeroSkinSample {
     alpha: f32,
 };
 
-fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bool) -> HeroSkinSample {
+fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bool, for_sss_mask: bool) -> HeroSkinSample {
     let mat = h_materials[hero_mat_id(in.packed_tag)];
     let vflags = hero_vflags(in.packed_tag);
     let hd_layer = hero_hd_layer(in.hero_aux);
@@ -437,6 +404,10 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
     if (use_hd_body) {
         let alb = textureSampleGrad(h_hd_body_albedo, h_samp_clamp, in.uv, i32(hd_layer), duvx, duvy);
         let skin_mask = clamp(alb.a, 0.0, 1.0);
+        if (for_sss_mask && skin_mask <= 0.50) {
+            out.is_skin = false;
+            return out;
+        }
         out.body_skin_mask = skin_mask;
         // Soften normal-map & dark-border albedo spikes strictly along the collar-to-neck transition band
         // so pink/light shirt collars meet neck skin seamlessly with ZERO 2-px jagged black stair-step edge!
@@ -498,6 +469,9 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
     let is_skin = is_face || is_lips || is_body;
     out.role = role;
     out.is_skin = is_skin;
+    if (for_sss_mask && !is_skin) {
+        return out;
+    }
     out.is_cloth = role == HERO_ROLE_CLOTH;
     out.is_dna = is_human_dna;
     out.thickness = clamp(in.world_thick.w, 0.04, 1.0);
@@ -784,7 +758,7 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         let fade1 = 1.0 - smoothstep(1.25, 3.80, dist);
         let fade2 = 1.0 - smoothstep(0.85, 2.65, dist);
 
-        if (HF_WRINKLES && head_env > 0.01) {
+        if (HF_WRINKLES && head_env > 0.01 && fade1 > 0.005) {
             // 3-octave organic sub-dermal melanin mottling & pink dermal micro-capillary grain
             let m0 = hskin_vnoise2(hl.xy * 13.0 + vec2<f32>(hl.z * 7.0, 5.1));
             let m1 = hskin_vnoise2(hl.xy * 31.0 + vec2<f32>(hl.z * 13.0, 2.7));
@@ -812,39 +786,50 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
 
         // ---- 4. Native 2K Langer-Sulci & Concave Pore Detail (`skin-pore-detail.png`, 2048x2048) ----
         // Calibrated below Nyquist (`scale1=6.5, scale2=14.5`) with subtle close-up mip sharpness (< 1.6 m);
-        // keep night cheeks smooth (`0.55`) while keeping close-up hands (`is_body`) crisp & tactile (`0.84`)!
-        let day_clarity = smoothstep(0.08, 0.45, lk_luma(look.key.xyz));
-        let light_clarity = mix(select(0.84, 0.55, is_face || is_lips), 1.0, day_clarity);
-        let scale1 = select(6.2, 6.5, is_face || is_lips);
-        let scale2 = select(13.5, 14.5, is_face || is_lips);
-        let mip_sharp = mix(1.0, 0.65, 1.0 - smoothstep(0.65, 1.65, dist));
-        let uv2 = vec2<f32>(in.uv.x * 0.80 - in.uv.y * 0.60, in.uv.x * 0.60 + in.uv.y * 0.80);
-        let duvx2 = vec2<f32>(duvx.x * 0.80 - duvx.y * 0.60, duvx.x * 0.60 + duvx.y * 0.80);
-        let duvy2 = vec2<f32>(duvy.x * 0.80 - duvy.y * 0.60, duvy.x * 0.60 + duvy.y * 0.80);
-        let p1 = textureSampleGrad(h_pore_detail, h_samp_repeat, in.uv * scale1, duvx * (scale1 * mip_sharp), duvy * (scale1 * mip_sharp));
-        let p2 = textureSampleGrad(h_pore_detail, h_samp_repeat, uv2 * scale2 + vec2<f32>(0.37, 0.61), duvx2 * (scale2 * mip_sharp), duvy2 * (scale2 * mip_sharp));
+        // gated strictly by `fade1 > 0.005` (`dist < 3.8 m`) to skip 2x 2K fetches at mid-distance!
+        var micro_nxy = vec2<f32>(0.0);
+        var p1_a = 0.5;
+        var p2_a = 0.5;
+        var p2_b = 1.0;
+        var p2_rg = vec2<f32>(0.5);
+        if (fade1 > 0.005) {
+            let day_clarity = smoothstep(0.08, 0.45, lk_luma(look.key.xyz));
+            let light_clarity = mix(select(0.84, 0.55, is_face || is_lips), 1.0, day_clarity);
+            let scale1 = select(6.2, 6.5, is_face || is_lips);
+            let scale2 = select(13.5, 14.5, is_face || is_lips);
+            let mip_sharp = mix(1.0, 0.65, 1.0 - smoothstep(0.65, 1.65, dist));
+            let uv2 = vec2<f32>(in.uv.x * 0.80 - in.uv.y * 0.60, in.uv.x * 0.60 + in.uv.y * 0.80);
+            let duvx2 = vec2<f32>(duvx.x * 0.80 - duvx.y * 0.60, duvx.x * 0.60 + duvx.y * 0.80);
+            let duvy2 = vec2<f32>(duvy.x * 0.80 - duvy.y * 0.60, duvy.x * 0.60 + duvy.y * 0.80);
+            let p1 = textureSampleGrad(h_pore_detail, h_samp_repeat, in.uv * scale1, duvx * (scale1 * mip_sharp), duvy * (scale1 * mip_sharp));
+            let p2 = textureSampleGrad(h_pore_detail, h_samp_repeat, uv2 * scale2 + vec2<f32>(0.37, 0.61), duvx2 * (scale2 * mip_sharp), duvy2 * (scale2 * mip_sharp));
+            p1_a = p1.a;
+            p2_a = p2.a;
+            p2_b = p2.b;
+            p2_rg = p2.rg;
 
-        let pore_boost = select(1.0, 1.28, HF_WRINKLES) * light_clarity;
-        let face_p_w = select(1.06, mix(1.08, 1.45, clamp(t_zone + cheek_m * 0.90, 0.0, 1.0)), is_face || is_lips) * pore_boost;
-        let p1_n = (p1.rg * 2.0 - 1.0) * (1.18 * face_p_w * fade1);
-        let p2_n = (p2.rg * 2.0 - 1.0) * (0.62 * face_p_w * fade2);
-        var micro_nxy = p1_n + p2_n;
+            let pore_boost = select(1.0, 1.28, HF_WRINKLES) * light_clarity;
+            let face_p_w = select(1.06, mix(1.08, 1.45, clamp(t_zone + cheek_m * 0.90, 0.0, 1.0)), is_face || is_lips) * pore_boost;
+            let p1_n = (p1.rg * 2.0 - 1.0) * (1.18 * face_p_w * fade1);
+            let p2_n = (p2.rg * 2.0 - 1.0) * (0.62 * face_p_w * fade2);
+            micro_nxy = p1_n + p2_n;
 
-        // Deep concave pore & Langer-sulcus cavity AO (`B` in [0.40..1.00]) + epidermal micro-albedo relief
-        let cav1 = mix(1.0, mix(0.42, 1.0, p1.b), fade1 * light_clarity * select(0.76, 0.98, is_face || is_lips));
-        let cav2 = mix(1.0, mix(0.66, 1.0, p2.b), fade2 * light_clarity * select(0.56, 0.86, is_face || is_lips));
-        out.pore_cav = cav1 * cav2;
-        out.albedo = out.albedo * mix(1.0, mix(0.86, 1.02, out.pore_cav), fade1 * light_clarity * select(0.62, 0.78, is_face || is_lips));
+            // Deep concave pore & Langer-sulcus cavity AO (`B` in [0.40..1.00]) + epidermal micro-albedo relief
+            let cav1 = mix(1.0, mix(0.42, 1.0, p1.b), fade1 * light_clarity * select(0.76, 0.98, is_face || is_lips));
+            let cav2 = mix(1.0, mix(0.66, 1.0, p2.b), fade2 * light_clarity * select(0.56, 0.86, is_face || is_lips));
+            out.pore_cav = cav1 * cav2;
+            out.albedo = out.albedo * mix(1.0, mix(0.86, 1.02, out.pore_cav), fade1 * light_clarity * select(0.62, 0.78, is_face || is_lips));
+            // Raised epidermal plateaus & pore rims (`high B, low A`) catch crisp sebum glints; pits stay matte!
+            let micro_ridge = smoothstep(0.48, 0.88, out.pore_cav) * smoothstep(0.78, 0.28, p1.a * 0.68 + p2.a * 0.32);
+            out.ridge_mask = mix(1.0, clamp(0.14 + 1.02 * micro_ridge, 0.12, 1.15), fade1 * light_clarity);
+        }
         // Living dermal knuckle/palm warmth & organic skin mottling on close-up hands & neck (`is_body`)!
-        if (is_body) {
+        if (is_body && fade1 > 0.005) {
             let hand_warm = hskin_vnoise2(in.uv * 24.0 + vec2<f32>(3.7, 1.9));
             let hand_fine = hskin_vnoise2(in.uv * 68.0 - vec2<f32>(5.1, 2.3));
             out.albedo = mix(out.albedo, out.albedo * vec3<f32>(1.065, 0.940, 0.915), hand_warm * 0.56 * chrom_s);
             out.albedo = out.albedo * (vec3<f32>(1.0) + vec3<f32>(0.035, 0.018, -0.015) * ((hand_fine - 0.5) * 2.0 * fade1));
         }
-        // Raised epidermal plateaus & pore rims (`high B, low A`) catch crisp sebum glints; pits stay matte!
-        let micro_ridge = smoothstep(0.48, 0.88, out.pore_cav) * smoothstep(0.78, 0.28, p1.a * 0.68 + p2.a * 0.32);
-        out.ridge_mask = mix(1.0, clamp(0.14 + 1.02 * micro_ridge, 0.12, 1.15), fade1 * light_clarity);
 
         // ---- 5. Male Jaw / Upper-Lip Dark Follicle Dots & Beard Undertone (`HERO_IFLAG_IS_MALE` / `HERO_IFLAG_STUBBLE`) ----
         // Grounded dark beard-follicle micro-dots directly underneath the 2,400 dense 3D slanted whiskers (`kind=4`)!
@@ -859,11 +844,13 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 stub_matte = clamp(stub_z * stub_mul, 0.0, 1.0);
                 out.albedo = mix(out.albedo, out.albedo * vec3<f32>(0.920, 0.952, 1.005), clamp(stub_matte * 0.42 * chrom_s, 0.0, 0.55));
                 let stub_fade = stub_matte * fade2;
-                let follicle = smoothstep(0.48, 0.80, 1.0 - p2.b);
-                let fol_dot = hskin_freckle_layer(hl.xy * vec2<f32>(112.0, 112.0) + vec2<f32>(hl.z * 18.0, 4.1), 0.36, 0.62);
-                let fol_dark = clamp(follicle * 0.42 + fol_dot * 0.68, 0.0, 1.0);
-                out.albedo = out.albedo * mix(1.0, 0.58, clamp(fol_dark * stub_fade * 0.68, 0.0, 0.40));
-                micro_nxy = micro_nxy + (p2.rg * 2.0 - 1.0) * (0.42 * stub_fade);
+                if (stub_fade > 0.005) {
+                    let follicle = smoothstep(0.48, 0.80, 1.0 - p2_b);
+                    let fol_dot = hskin_freckle_layer(hl.xy * vec2<f32>(112.0, 112.0) + vec2<f32>(hl.z * 18.0, 4.1), 0.36, 0.62);
+                    let fol_dark = clamp(follicle * 0.42 + fol_dot * 0.68, 0.0, 1.0);
+                    out.albedo = out.albedo * mix(1.0, 0.58, clamp(fol_dark * stub_fade * 0.68, 0.0, 0.40));
+                    micro_nxy = micro_nxy + (p2_rg * 2.0 - 1.0) * (0.42 * stub_fade);
+                }
             }
         }
 
@@ -904,7 +891,7 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         // ---- 8. Anatomical Dual-Lobe Pore-Masked Specular Roughness & Rain-Wet Droplets ----
         // `is_face` and `is_lips` share the EXACT same unified perioral-safe roughness ramp so the
         // coarse Rocketbox `M_ROLE_LIPS` bone boundary NEVER creates a glossy patch on chin or philtrum!
-        let micro_sebum = (p1.a - 0.5) * 0.24 * fade1 + (p2.a - 0.5) * 0.14 * fade2;
+        let micro_sebum = (p1_a - 0.5) * 0.24 * fade1 + (p2_a - 0.5) * 0.14 * fade2;
         let pit_dull = (1.0 - out.pore_cav) * 0.34;
         let lip_crease_r = (1.0 - wrk.z) * 0.28 * lip_crease_w;
         let mel_spec_boost = mix(1.0, 1.06, out.melanin);
@@ -928,7 +915,7 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
 
         if (rain_wet > 0.02) {
             let skin_wet = rain_wet * mix(0.35, 1.0, up_expo);
-            let drop_p = smoothstep(0.62, 0.86, p1.a * 0.6 + p2.b * 0.4) * fade1;
+            let drop_p = smoothstep(0.62, 0.86, p1_a * 0.6 + p2_b * 0.4) * fade1;
             out.rain_droplet = skin_wet * (0.28 + 0.72 * drop_p);
             out.rough_broad = mix(out.rough_broad, 0.28, skin_wet * 0.45);
             out.rough_sharp = mix(out.rough_sharp, 0.12, out.rain_droplet * 0.75);
@@ -1041,11 +1028,14 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 let weave_rate = max(length(duvx * w_scale), length(duvy * w_scale)) * 256.0;
                 let aa_fade = cloth_fade * (1.0 - smoothstep(0.32, 0.88, weave_rate));
                 let dna_cloth_w = select(1.0, 0.18, is_human_dna);
-                let w_uv = in.uv * w_scale;
-                let weave = textureSampleGrad(h_cloth_weave, h_samp_repeat, w_uv, duvx * w_scale, duvy * w_scale);
-                comb_xy = comb_xy + (weave.rg * 2.0 - 1.0) * (w_norm * aa_fade * dna_cloth_w);
-                out.pore_cav = mix(1.0, mix(0.68, 1.0, weave.b), w_cav * aa_fade * select(1.0, 0.35, is_human_dna));
-                let fuzz_h = mix(0.76, 1.32, weave.a);
+                var fuzz_h = 1.04;
+                if (aa_fade > 0.005) {
+                    let w_uv = in.uv * w_scale;
+                    let weave = textureSampleGrad(h_cloth_weave, h_samp_repeat, w_uv, duvx * w_scale, duvy * w_scale);
+                    comb_xy = comb_xy + (weave.rg * 2.0 - 1.0) * (w_norm * aa_fade * dna_cloth_w);
+                    out.pore_cav = mix(1.0, mix(0.68, 1.0, weave.b), w_cav * aa_fade * select(1.0, 0.35, is_human_dna));
+                    fuzz_h = mix(0.76, 1.32, weave.a);
+                }
                 out.rough_broad = clamp(base_r, 0.68, 0.96);
                 out.sheen_str = sh_str * fuzz_h * select(1.0, 0.62, is_human_dna);
                 out.sheen_rough = sh_r;
@@ -1082,60 +1072,104 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
     return out;
 }
 
-// Compute dermal / cloth diffuse irradiance (separated cleanly for diffuse-only 2-pass SSSS!).
-fn hskin_shade_diffuse(in: HeroVertOut, s: HeroSkinSample) -> vec3<f32> {
+// Unified dermal / cloth diffuse + optional specular shading in ONE lighting pass:
+// shares `iv`, `vis_key`, `ind_irr`, `cl`, and one clustered local-light loop across diffuse
+// and specular (eliminating 2x shadow PCF, 2x SSAO/ambient, and 2x light loops on cloth and
+// mid-distance skin while keeping `n_diff` / `n_spec` distinct for dot products).
+fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f32, with_spec: bool) -> vec3<f32> {
     let world = in.world_thick.xyz;
     let v = normalize(hframe.cam_pos.xyz - world);
-    let n = s.n_diff;
+    let n_d = s.n_diff;
+    let n_s = s.n_spec;
     let ng = s.ng_world;
-    let nv = max(dot(n, v), 1e-4);
-    let inst = h_instances[hero_slot(in.hero_aux)];
+    let nv_d = max(dot(n_d, v), 1e-4);
+    let nv_s = max(dot(n_s, v), 1e-4);
+    let slot = hero_slot(in.hero_aux);
 
-    let sm_enc = hero_sm_enclosure(world);
+    let sm_enc = hero_sm_enclosure_iv(world, iv);
     let out_w = 1.0 - sm_enc;
     let cloth_f0 = select(0.04, 0.018, s.is_cloth && s.rough_broad > 0.70);
-    let f0 = select(mix(vec3<f32>(cloth_f0), s.albedo, s.metal), vec3<f32>(HSKIN_F0), s.is_skin);
+    let f0_d = select(mix(vec3<f32>(cloth_f0), s.albedo, s.metal), vec3<f32>(HSKIN_F0), s.is_skin);
+    let f0_s = select(
+        select(mix(vec3<f32>(cloth_f0), s.albedo, s.metal), vec3<f32>(0.042), s.role == HERO_ROLE_TEETH),
+        vec3<f32>(HSKIN_F0),
+        s.is_skin,
+    );
     let wrap_gain = select(1.05, 0.72, HF_SSS) * select(1.0, 0.36, s.is_dna);
     let sigma = HSKIN_MFP_MM / HSKIN_FEATURE_MM;
+    let broad_w = select(1.0, 1.0 - s.sharp_w * 0.45, s.is_skin || s.role == HERO_ROLE_TEETH);
+    let sharp_eff = s.sharp_w * s.ridge_mask;
+    let vellus_col = mix(s.albedo, vec3<f32>(1.0, 0.91, 0.80), 0.68);
+    let sheen_tint = select(
+        sqrt(max(s.albedo, vec3<f32>(0.0))),
+        mix(s.albedo * 1.45 + vec3<f32>(0.012), sqrt(max(s.albedo, vec3<f32>(0.008))), 0.26),
+        s.is_dna && s.is_cloth,
+    );
 
     var diffuse_acc = vec3<f32>(0.0);
+    var spec_acc = vec3<f32>(0.0);
 
     let l_key = look.key_dir.xyz;
-    let nl_key = dot(n, l_key);
+    let nl_key_d = dot(n_d, l_key);
+    let nl_key_s = dot(n_s, l_key);
     let vis_dom = select(1.0, hero_strand_dom_vis(world), HF_STRAND_HAIR && s.is_skin);
-    let vis_key = hero_sun_vis(world, ng) * vis_dom;
+    let vis_key = hero_sun_vis_iv(world, ng, dist, iv) * vis_dom;
     let e_key = look.key.xyz * vis_key;
-    // Allow generous golden-hour crimson translucency strictly through thin ear cartilage & nostril alae
-    // (`s.thickness < 0.55` -> `is_thin_cart`), ZERO glow through solid chin/lips/hands (`thickness >= 0.86`)!
     let is_thin_cart = smoothstep(0.70, 0.40, s.thickness);
-    // Light through the thin cartilage only where the sun reaches (a floor of 42 % of the key
-    // once lit shaded ears red when backlit).
     let e_key_back = look.key.xyz * vis_key * (is_thin_cart * out_w);
 
     if (s.is_skin) {
-        let lambert = max(nl_key, 0.0);
-        let sss_raw = hskin_terminator(nl_key, sigma, s.melanin) * wrap_gain;
+        let lambert = max(nl_key_d, 0.0);
+        let sss_raw = hskin_terminator(nl_key_d, sigma, s.melanin) * wrap_gain;
         let sss_wrap = mix(sss_raw, vec3<f32>(lk_luma(sss_raw)) * vec3<f32>(1.06, 0.98, 0.95), select(0.0, 0.54, s.is_dna));
-        // The cavities' occlusion mostly on the fill: the key's own shadow is the shadow map's
-        // (at 52 % on the sun, the occlusion drew dark red rings round sunlit eyes).
         let dir_ao = mix(vec3<f32>(1.0), hskin_cavity_tint(s.ao, s.melanin), 0.20);
         let pore_dir = mix(1.0, s.pore_cav, 0.34);
         diffuse_acc = diffuse_acc + e_key * (vec3<f32>(lambert) + sss_wrap) * (s.albedo / HERO_PI) * (dir_ao * pore_dir);
-        diffuse_acc = diffuse_acc + e_key_back * hskin_backlit(n, v, l_key, s.thickness, s.albedo, s.melanin);
+        diffuse_acc = diffuse_acc + e_key_back * hskin_backlit(n_d, v, l_key, s.thickness, s.albedo, s.melanin);
+        if (with_spec) {
+            if (nl_key_s > 0.0) {
+                let g_broad = hero_ggx(n_s, v, l_key, f0_s, s.rough_broad) * broad_w;
+                let g_sharp = hero_ggx(n_s, v, l_key, f0_s, s.rough_sharp) * sharp_eff;
+                spec_acc = spec_acc + e_key * nl_key_s * (g_broad + g_sharp) * (s.pore_cav * s.mouth_spec_damp);
+            }
+            if (s.vellus_mask > 0.01 && nl_key_s > -0.35) {
+                let h_k = normalize(l_key + v);
+                let nh_k = max(dot(n_s, h_k), 0.0);
+                let graz = pow(1.0 - nv_s, 3.4) * smoothstep(-0.35, 0.35, nl_key_s);
+                let fuzz = hero_charlie_d(nh_k, 0.72) * graz * s.vellus_mask * 0.18;
+                spec_acc = spec_acc + e_key * fuzz * vellus_col;
+            }
+        }
     } else {
-        let lambert = max(nl_key, 0.0);
+        let lambert = max(nl_key_d, 0.0);
         let teeth_dir_ao = select(1.0, s.ao, s.role == HERO_ROLE_TEETH);
         diffuse_acc = diffuse_acc + e_key * lambert * (s.albedo * (1.0 - s.metal) / HERO_PI) * (s.pore_cav * teeth_dir_ao);
         if (s.cloth_trans > 0.005) {
-            let back_c = pow(clamp(dot(-n, l_key) * 0.5 + 0.5, 0.0, 1.0), 2.0) * pow(clamp(dot(v, -l_key), 0.0, 1.0), 2.0);
+            let back_c = pow(clamp(dot(-n_d, l_key) * 0.5 + 0.5, 0.0, 1.0), 2.0) * pow(clamp(dot(v, -l_key), 0.0, 1.0), 2.0);
             diffuse_acc = diffuse_acc + e_key_back * (s.albedo * s.cloth_trans * back_c);
+        }
+        if (with_spec && nl_key_s > 0.0) {
+            let g_b = hero_ggx(n_s, v, l_key, f0_s, s.rough_broad) * broad_w;
+            let g_s = select(vec3<f32>(0.0), hero_ggx(n_s, v, l_key, f0_s, s.rough_sharp) * s.sharp_w, s.sharp_w > 0.01);
+            spec_acc = spec_acc + e_key * nl_key_s * (g_b + g_s) * (s.pore_cav * s.mouth_spec_damp);
+            if (s.sheen_str > 0.01) {
+                spec_acc = spec_acc + e_key * nl_key_s * hskin_cloth_sheen(n_s, v, l_key, s.sheen_rough) * s.sheen_str * sheen_tint;
+            }
         }
     }
 
     let l_rim = look.rim_dir.xyz;
-    let nl_rim = max(dot(n, l_rim), 0.0);
-    if (nl_rim > 0.0 && out_w > 0.005) {
-        diffuse_acc = diffuse_acc + look.rim.xyz * (nl_rim * out_w) * (s.albedo * (1.0 - s.metal) / HERO_PI);
+    if (out_w > 0.005) {
+        let nl_rim_d = max(dot(n_d, l_rim), 0.0);
+        if (nl_rim_d > 0.0) {
+            diffuse_acc = diffuse_acc + look.rim.xyz * (nl_rim_d * out_w) * (s.albedo * (1.0 - s.metal) / HERO_PI);
+        }
+        if (with_spec) {
+            let nl_rim_s = max(dot(n_s, l_rim), 0.0);
+            if (nl_rim_s > 0.0) {
+                spec_acc = spec_acc + look.rim.xyz * (nl_rim_s * out_w) * hero_ggx(n_s, v, l_rim, f0_s, s.rough_broad) * (broad_w * s.pore_cav * s.mouth_spec_damp);
+            }
+        }
     }
 
     var local_diff = vec3<f32>(0.0);
@@ -1145,33 +1179,52 @@ fn hskin_shade_diffuse(in: HeroVertOut, s: HeroSkinSample) -> vec3<f32> {
         let d = li.pos - world;
         let dist_l = max(length(d), 1e-3);
         let l = d / dist_l;
-        let nl = dot(n, l);
         let e = hero_local_light_e(li, l, dist_l);
         if (e <= 1e-5) {
             continue;
         }
-        // Match `sky_light.wgsl:518-521, 599-600` indoor diffuser crevice occlusion inside Bay Market
-        // so 15+ overhead ceiling troffers carve crisp facial & dark-suit shading matching store shelves!
         let is_int_diff = sm_enc > 0.05 && li.kind >= 4u && li.cos_outer < 0.0;
         let int_scale = select(1.0, mix(1.0, s.ao, 0.60) * mix(1.0, 0.26, sm_enc), is_int_diff);
         let rad_raw = li.color * (e * int_scale);
         let rl = lk_luma(rad_raw);
         let rad = select(rad_raw, rad_raw * (5.0 / max(rl, 1e-4)), rl > 5.0);
+        let nl_d = dot(n_d, l);
+        let nl_s = dot(n_s, l);
         if (s.is_skin) {
-            let sss_l_raw = hskin_terminator(nl, sigma, s.melanin) * wrap_gain;
+            let sss_l_raw = hskin_terminator(nl_d, sigma, s.melanin) * wrap_gain;
             let sss_l = mix(sss_l_raw, vec3<f32>(lk_luma(sss_l_raw)) * vec3<f32>(1.06, 0.98, 0.95), select(0.0, 0.54, s.is_dna));
             let dir_ao = mix(vec3<f32>(1.0), hskin_cavity_tint(s.ao, s.melanin), 0.20);
-            local_diff = local_diff + rad * (vec3<f32>(max(nl, 0.0)) + sss_l) * (s.albedo / HERO_PI) * dir_ao;
-            // Gate local-light backlit crimson transmission strictly to thin ear/nostril cartilage
-            // (`is_thin_cart`), eliminating neon-orange glowing hands under SF streetlamps!
-            local_diff = local_diff + min(rad, vec3<f32>(2.0)) * hskin_backlit(n, v, l, s.thickness, s.albedo, s.melanin) * (0.65 * is_thin_cart);
-        } else if (nl > 0.0) {
-            let teeth_dir_ao = select(1.0, s.ao, s.role == HERO_ROLE_TEETH);
-            local_diff = local_diff + rad * nl * (s.albedo * (1.0 - s.metal) / HERO_PI) * (s.pore_cav * teeth_dir_ao);
+            local_diff = local_diff + rad * (vec3<f32>(max(nl_d, 0.0)) + sss_l) * (s.albedo / HERO_PI) * dir_ao;
+            local_diff = local_diff + min(rad, vec3<f32>(2.0)) * hskin_backlit(n_d, v, l, s.thickness, s.albedo, s.melanin) * (0.65 * is_thin_cart);
+            if (with_spec) {
+                if (nl_s > 0.0) {
+                    let g_b = hero_ggx(n_s, v, l, f0_s, s.rough_broad) * broad_w;
+                    let g_s = hero_ggx(n_s, v, l, f0_s, s.rough_sharp) * sharp_eff;
+                    spec_acc = spec_acc + rad * nl_s * (g_b + g_s) * (s.pore_cav * s.mouth_spec_damp);
+                }
+                if (s.vellus_mask > 0.01 && nl_s > -0.30) {
+                    let h_l = normalize(l + v);
+                    let nh_l = max(dot(n_s, h_l), 0.0);
+                    let graz_l = pow(1.0 - nv_s, 3.4) * smoothstep(-0.30, 0.35, nl_s);
+                    spec_acc = spec_acc + rad * (hero_charlie_d(nh_l, 0.72) * graz_l * s.vellus_mask * 0.14) * vellus_col;
+                }
+            }
+        } else {
+            if (nl_d > 0.0) {
+                let teeth_dir_ao = select(1.0, s.ao, s.role == HERO_ROLE_TEETH);
+                local_diff = local_diff + rad * nl_d * (s.albedo * (1.0 - s.metal) / HERO_PI) * (s.pore_cav * teeth_dir_ao);
+            }
+            if (with_spec && nl_s > 0.0) {
+                let g_b = hero_ggx(n_s, v, l, f0_s, s.rough_broad) * broad_w;
+                let g_s = select(vec3<f32>(0.0), hero_ggx(n_s, v, l, f0_s, s.rough_sharp) * s.sharp_w, s.sharp_w > 0.01);
+                spec_acc = spec_acc + rad * nl_s * (g_b + g_s) * (s.pore_cav * s.mouth_spec_damp);
+                if (s.sheen_str > 0.01) {
+                    spec_acc = spec_acc + rad * nl_s * hskin_cloth_sheen(n_s, v, l, s.sheen_rough) * s.sheen_str * sheen_tint;
+                }
+            }
         }
     }
     if (sm_enc > 0.05) {
-        // Soft-cap summed indoor multi-troffer diffuse so dark suits & skin match shadowed aisles 1:1
         let ld_l = lk_luma(local_diff);
         let alb_l = max(lk_luma(s.albedo), 0.02);
         let cap_d = alb_l * 1.45;
@@ -1182,78 +1235,83 @@ fn hskin_shade_diffuse(in: HeroVertOut, s: HeroSkinSample) -> vec3<f32> {
     }
     diffuse_acc = diffuse_acc + local_diff;
 
-    let ind_irr = max(hero_indirect_irradiance(world, n) + hskin_ground_bounce(inst.pos_scale.xyz, n) * out_w, vec3<f32>(0.0));
-    let dfg = hero_dfg(nv, s.rough_broad);
-    let fss = f0 * dfg.x + vec3<f32>(dfg.y);
-    let kd = (vec3<f32>(1.0) - fss) * (1.0 - s.metal);
+    let ind_base = hero_indirect_irradiance_iv(world, n_d, dist, iv);
+    let ind_irr_d = max(ind_base + hskin_ground_bounce(slot, n_d) * out_w, vec3<f32>(0.0));
+    let dfg_d = hero_dfg(nv_d, s.rough_broad);
+    let fss_d = f0_d * dfg_d.x + vec3<f32>(dfg_d.y);
+    let kd = (vec3<f32>(1.0) - fss_d) * (1.0 - s.metal);
     let cav_d = select(s.pore_cav, mix(1.0, s.pore_cav, 0.65), s.is_skin);
     let ao_rgb = select(vec3<f32>(s.ao), hskin_cavity_tint(s.ao, s.melanin), s.is_skin);
-    diffuse_acc = diffuse_acc + ind_irr * kd * (s.albedo / HERO_PI) * (ao_rgb * cav_d);
+    diffuse_acc = diffuse_acc + ind_irr_d * kd * (s.albedo / HERO_PI) * (ao_rgb * cav_d);
+    let diff_out = min(select(vec3<f32>(0.0), max(diffuse_acc, vec3<f32>(0.0)), all(diffuse_acc == diffuse_acc)), vec3<f32>(32.0));
 
-    return min(select(vec3<f32>(0.0), max(diffuse_acc, vec3<f32>(0.0)), all(diffuse_acc == diffuse_acc)), vec3<f32>(32.0));
+    if (!with_spec) {
+        return diff_out;
+    }
+
+    let ind_irr_s = max(ind_base + hskin_ground_bounce(slot, n_s) * out_w, vec3<f32>(0.0));
+    let dfg_s_broad = select(dfg_d, hero_dfg(nv_s, s.rough_broad), s.is_skin);
+    let fss_s_broad = f0_s * dfg_s_broad.x + vec3<f32>(dfg_s_broad.y);
+    let ao_spec = s.ao * s.pore_cav * s.mouth_spec_damp;
+
+    let refl = reflect(-v, n_s);
+    let env_broad = hero_env_occluded(hero_env_radiance_at_iv(world, refl, s.rough_broad, iv), ind_irr_s) * fss_s_broad * broad_w;
+    var env_sharp = vec3<f32>(0.0);
+    if (sharp_eff > 0.01) {
+        let dfg_s = hero_dfg(nv_s, s.rough_sharp);
+        let fss_s = f0_s * dfg_s.x + vec3<f32>(dfg_s.y);
+        env_sharp = hero_env_occluded(hero_env_radiance_at_iv(world, refl, s.rough_sharp, iv), ind_irr_s) * fss_s * sharp_eff;
+    }
+    let env_teeth_scale = select(1.0, 0.06, s.role == HERO_ROLE_TEETH);
+    spec_acc = spec_acc + (env_broad + env_sharp) * (ao_spec * env_teeth_scale * s.mouth_env_damp);
+
+    if (s.vellus_mask > 0.01) {
+        spec_acc = spec_acc + ind_irr_s * pow(1.0 - nv_s, 3.8) * s.vellus_mask * 0.042 * vellus_col * s.ao;
+    }
+    if (s.sheen_str > 0.01) {
+        spec_acc = spec_acc + ind_irr_s * pow(1.0 - nv_s, 3.2) * (s.sheen_str * 0.14) * sheen_tint * s.ao;
+    }
+
+    let spec_out = min(select(vec3<f32>(0.0), max(spec_acc, vec3<f32>(0.0)), all(spec_acc == spec_acc)), vec3<f32>(18.0));
+    return diff_out + spec_out;
 }
 
-// Compute crisp unblurred dual-lobe pore-ridge-masked specular + vellus peach-fuzz + cloth Charlie sheen.
-fn hskin_shade_spec(in: HeroVertOut, s: HeroSkinSample) -> vec3<f32> {
+// Compute crisp unblurred dual-lobe pore-ridge-masked specular + vellus peach-fuzz for `hero_sss_mask_fs` (skin only).
+fn hskin_shade_spec_iv(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f32) -> vec3<f32> {
     let world = in.world_thick.xyz;
     let v = normalize(hframe.cam_pos.xyz - world);
     let n = s.n_spec;
     let ng = s.ng_world;
     let nv = max(dot(n, v), 1e-4);
-    let inst = h_instances[hero_slot(in.hero_aux)];
+    let slot = hero_slot(in.hero_aux);
 
-    let cloth_f0 = select(0.04, 0.018, s.is_cloth && s.rough_broad > 0.70);
-    let f0 = select(
-        select(mix(vec3<f32>(cloth_f0), s.albedo, s.metal), vec3<f32>(0.042), s.role == HERO_ROLE_TEETH),
-        vec3<f32>(HSKIN_F0),
-        s.is_skin,
-    );
-    let broad_w = select(1.0, 1.0 - s.sharp_w * 0.45, s.is_skin || s.role == HERO_ROLE_TEETH);
+    let f0 = vec3<f32>(HSKIN_F0);
+    let broad_w = 1.0 - s.sharp_w * 0.45;
     let sharp_eff = s.sharp_w * s.ridge_mask;
     let vellus_col = mix(s.albedo, vec3<f32>(1.0, 0.91, 0.80), 0.68);
-    // Physically albedo-coupled microfiber sheen: dark tailored wool/suiting reflects subtle dark
-    // charcoal sheen instead of an additive 0.33 white veil under 16 overhead Bay Market troffers!
-    let sheen_tint = select(
-        // the fabric's own colour's square root, as the crowd's cloth sheen (agents_draw.wgsl
-        // `pp_lobes`): a 22 % white lift made dark trousers grey and a grey hoodie cream under lamps.
-        sqrt(max(s.albedo, vec3<f32>(0.0))),
-        mix(s.albedo * 1.45 + vec3<f32>(0.012), sqrt(max(s.albedo, vec3<f32>(0.008))), 0.26),
-        s.is_dna && s.is_cloth,
-    );
 
     var spec_acc = vec3<f32>(0.0);
 
     let l_key = look.key_dir.xyz;
     let nl_key = dot(n, l_key);
-    let vis_dom = select(1.0, hero_strand_dom_vis(world), HF_STRAND_HAIR && s.is_skin);
-    let vis_key = hero_sun_vis(world, ng) * vis_dom;
+    let vis_dom = select(1.0, hero_strand_dom_vis(world), HF_STRAND_HAIR);
+    let vis_key = hero_sun_vis_iv(world, ng, dist, iv) * vis_dom;
     let e_key = look.key.xyz * vis_key;
 
-    if (s.is_skin) {
-        if (nl_key > 0.0) {
-            let g_broad = hero_ggx(n, v, l_key, f0, s.rough_broad) * broad_w;
-            let g_sharp = hero_ggx(n, v, l_key, f0, s.rough_sharp) * sharp_eff;
-            spec_acc = spec_acc + e_key * nl_key * (g_broad + g_sharp) * (s.pore_cav * s.mouth_spec_damp);
-        }
-        if (s.vellus_mask > 0.01 && nl_key > -0.35) {
-            let h_k = normalize(l_key + v);
-            let nh_k = max(dot(n, h_k), 0.0);
-            let graz = pow(1.0 - nv, 3.4) * smoothstep(-0.35, 0.35, nl_key);
-            let fuzz = hero_charlie_d(nh_k, 0.72) * graz * s.vellus_mask * 0.18;
-            spec_acc = spec_acc + e_key * fuzz * vellus_col;
-        }
-    } else {
-        if (nl_key > 0.0) {
-            let g_b = hero_ggx(n, v, l_key, f0, s.rough_broad) * broad_w;
-            let g_s = select(vec3<f32>(0.0), hero_ggx(n, v, l_key, f0, s.rough_sharp) * s.sharp_w, s.sharp_w > 0.01);
-            spec_acc = spec_acc + e_key * nl_key * (g_b + g_s) * (s.pore_cav * s.mouth_spec_damp);
-            if (s.sheen_str > 0.01) {
-                spec_acc = spec_acc + e_key * nl_key * hskin_cloth_sheen(n, v, l_key, s.sheen_rough) * s.sheen_str * sheen_tint;
-            }
-        }
+    if (nl_key > 0.0) {
+        let g_broad = hero_ggx(n, v, l_key, f0, s.rough_broad) * broad_w;
+        let g_sharp = hero_ggx(n, v, l_key, f0, s.rough_sharp) * sharp_eff;
+        spec_acc = spec_acc + e_key * nl_key * (g_broad + g_sharp) * (s.pore_cav * s.mouth_spec_damp);
+    }
+    if (s.vellus_mask > 0.01 && nl_key > -0.35) {
+        let h_k = normalize(l_key + v);
+        let nh_k = max(dot(n, h_k), 0.0);
+        let graz = pow(1.0 - nv, 3.4) * smoothstep(-0.35, 0.35, nl_key);
+        let fuzz = hero_charlie_d(nh_k, 0.72) * graz * s.vellus_mask * 0.18;
+        spec_acc = spec_acc + e_key * fuzz * vellus_col;
     }
 
-    let sm_enc = hero_sm_enclosure(world);
+    let sm_enc = hero_sm_enclosure_iv(world, iv);
     let out_w = 1.0 - sm_enc;
     let l_rim = look.rim_dir.xyz;
     let nl_rim = max(dot(n, l_rim), 0.0);
@@ -1277,49 +1335,36 @@ fn hskin_shade_spec(in: HeroVertOut, s: HeroSkinSample) -> vec3<f32> {
         let rad_raw = li.color * (e * int_scale);
         let rl = lk_luma(rad_raw);
         let rad = select(rad_raw, rad_raw * (5.0 / max(rl, 1e-4)), rl > 5.0);
-        if (s.is_skin) {
-            if (nl > 0.0) {
-                let g_b = hero_ggx(n, v, l, f0, s.rough_broad) * broad_w;
-                let g_s = hero_ggx(n, v, l, f0, s.rough_sharp) * sharp_eff;
-                spec_acc = spec_acc + rad * nl * (g_b + g_s) * (s.pore_cav * s.mouth_spec_damp);
-            }
-            if (s.vellus_mask > 0.01 && nl > -0.30) {
-                let h_l = normalize(l + v);
-                let nh_l = max(dot(n, h_l), 0.0);
-                let graz_l = pow(1.0 - nv, 3.4) * smoothstep(-0.30, 0.35, nl);
-                spec_acc = spec_acc + rad * (hero_charlie_d(nh_l, 0.72) * graz_l * s.vellus_mask * 0.14) * vellus_col;
-            }
-        } else if (nl > 0.0) {
+        if (nl > 0.0) {
             let g_b = hero_ggx(n, v, l, f0, s.rough_broad) * broad_w;
-            let g_s = select(vec3<f32>(0.0), hero_ggx(n, v, l, f0, s.rough_sharp) * s.sharp_w, s.sharp_w > 0.01);
+            let g_s = hero_ggx(n, v, l, f0, s.rough_sharp) * sharp_eff;
             spec_acc = spec_acc + rad * nl * (g_b + g_s) * (s.pore_cav * s.mouth_spec_damp);
-            if (s.sheen_str > 0.01) {
-                spec_acc = spec_acc + rad * nl * hskin_cloth_sheen(n, v, l, s.sheen_rough) * s.sheen_str * sheen_tint;
-            }
+        }
+        if (s.vellus_mask > 0.01 && nl > -0.30) {
+            let h_l = normalize(l + v);
+            let nh_l = max(dot(n, h_l), 0.0);
+            let graz_l = pow(1.0 - nv, 3.4) * smoothstep(-0.30, 0.35, nl);
+            spec_acc = spec_acc + rad * (hero_charlie_d(nh_l, 0.72) * graz_l * s.vellus_mask * 0.14) * vellus_col;
         }
     }
 
-    let ind_irr = max(hero_indirect_irradiance(world, n) + hskin_ground_bounce(inst.pos_scale.xyz, n) * out_w, vec3<f32>(0.0));
+    let ind_irr = max(hero_indirect_irradiance_iv(world, n, dist, iv) + hskin_ground_bounce(slot, n) * out_w, vec3<f32>(0.0));
     let dfg = hero_dfg(nv, s.rough_broad);
     let fss = f0 * dfg.x + vec3<f32>(dfg.y);
     let ao_spec = s.ao * s.pore_cav * s.mouth_spec_damp;
 
     let refl = reflect(-v, n);
-    let env_broad = hero_env_occluded(hero_env_radiance_at(world, refl, s.rough_broad), ind_irr) * fss * broad_w;
+    let env_broad = hero_env_occluded(hero_env_radiance_at_iv(world, refl, s.rough_broad, iv), ind_irr) * fss * broad_w;
     var env_sharp = vec3<f32>(0.0);
     if (sharp_eff > 0.01) {
         let dfg_s = hero_dfg(nv, s.rough_sharp);
         let fss_s = f0 * dfg_s.x + vec3<f32>(dfg_s.y);
-        env_sharp = hero_env_occluded(hero_env_radiance_at(world, refl, s.rough_sharp), ind_irr) * fss_s * sharp_eff;
+        env_sharp = hero_env_occluded(hero_env_radiance_at_iv(world, refl, s.rough_sharp, iv), ind_irr) * fss_s * sharp_eff;
     }
-    let env_teeth_scale = select(1.0, 0.06, s.role == HERO_ROLE_TEETH);
-    spec_acc = spec_acc + (env_broad + env_sharp) * (ao_spec * env_teeth_scale * s.mouth_env_damp);
+    spec_acc = spec_acc + (env_broad + env_sharp) * (ao_spec * s.mouth_env_damp);
 
     if (s.vellus_mask > 0.01) {
         spec_acc = spec_acc + ind_irr * pow(1.0 - nv, 3.8) * s.vellus_mask * 0.042 * vellus_col * s.ao;
-    }
-    if (s.sheen_str > 0.01) {
-        spec_acc = spec_acc + ind_irr * pow(1.0 - nv, 3.2) * (s.sheen_str * 0.14) * sheen_tint * s.ao;
     }
 
     return min(select(vec3<f32>(0.0), max(spec_acc, vec3<f32>(0.0)), all(spec_acc == spec_acc)), vec3<f32>(18.0));
@@ -1328,18 +1373,15 @@ fn hskin_shade_spec(in: HeroVertOut, s: HeroSkinSample) -> vec3<f32> {
 fn hero_skin_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let duvx = dpdx(in.uv);
     let duvy = dpdy(in.uv);
-    let s = hskin_resolve(in, duvx, duvy, is_front);
-    if (s.alpha < 0.5) {
-        discard;
-    }
-
+    // Solid opaque skin/cloth/teeth/gear mesh (hair/brows/lashes are split into `hair_core`/`hair_fringe`):
+    // no fragment `discard` here so Apple TBDR hardware Early-Z/HSR rejects occluded pedestrians!
+    let s = hskin_resolve(in, duvx, duvy, is_front, false);
     let world = in.world_thick.xyz;
-    let diff = hskin_shade_diffuse(in, s);
-    if (HF_SSS && s.is_skin && s.sss_strength > 0.001) {
-        return vec4<f32>(hero_apply_fog(world, diff), 1.0);
-    }
-    let spec = hskin_shade_spec(in, s);
-    return vec4<f32>(hero_apply_fog(world, diff + spec), 1.0);
+    let dist = length(world - hframe.cam_pos.xyz);
+    let iv = hero_eval_iv(world);
+    let want_spec = !(HF_SSS && s.is_skin && s.sss_strength > 0.001);
+    let lit = hskin_shade_combined(in, s, iv, dist, want_spec);
+    return vec4<f32>(hero_apply_fog_iv(world, lit, iv), 1.0);
 }
 
 @fragment
@@ -1356,15 +1398,26 @@ struct HeroSssMaskOut {
 fn hero_sss_mask_fs(in: HeroVertOut, @builtin(front_facing) is_front: bool) -> HeroSssMaskOut {
     let duvx = dpdx(in.uv);
     let duvy = dpdy(in.uv);
-    let s = hskin_resolve(in, duvx, duvy, is_front);
+    let world = in.world_thick.xyz;
+    let dist = length(world - hframe.cam_pos.xyz);
+    if (dist >= HERO_SSS_FAR_M) {
+        discard;
+    }
+    let early_role = hero_role_id(in.packed_tag);
+    let early_vflags = hero_vflags(in.packed_tag);
+    if (early_role == HERO_ROLE_TEETH || early_role == HERO_ROLE_GEAR
+        || (early_role == HERO_ROLE_CLOTH && (early_vflags & HERO_VF_HD_BODY) == 0u)) {
+        discard;
+    }
+    let s = hskin_resolve(in, duvx, duvy, is_front, true);
     if (s.alpha < 0.5 || !s.is_skin || s.sss_strength <= 0.001) {
         discard;
     }
-    let world = in.world_thick.xyz;
+    let iv = hero_eval_iv(world);
     let z_view = max(dot(world - look.cam_pos.xyz, look.cam_fwd.xyz), 0.01);
     let oct_n = hero_oct_encode(normalize(s.n_diff));
-    let fog_f = hero_fog_factor(world);
-    let spec = hskin_shade_spec(in, s) * (1.0 - fog_f);
+    let fog_f = hero_fog_factor_iv(world, iv);
+    let spec = hskin_shade_spec_iv(in, s, iv, dist) * (1.0 - fog_f);
 
     var out: HeroSssMaskOut;
     out.mask = vec4<f32>(s.sss_strength, z_view, oct_n.x, oct_n.y);

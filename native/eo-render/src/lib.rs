@@ -3858,7 +3858,9 @@ impl Renderer {
         let uploaded = self.frame_upload_bytes.swap(0, std::sync::atomic::Ordering::Relaxed);
         let fx = self.facade_flags.load(std::sync::atomic::Ordering::Relaxed);
         // (and none on a frame that draws a tile of the far sun shadow map, lighting)
-        if fx & facade::RUN_PROBE_DEFER != 0 && (self.look.encoded_shadow_mask() & 0b110 != 0 || uploaded >= PROBE_DEFER_UPLOAD_BYTES || self.far_shadow.draws_this_frame()) {
+        let defer_probes = fx & facade::RUN_PROBE_DEFER != 0
+            && (self.look.encoded_shadow_mask() & 0b110 != 0 || uploaded >= PROBE_DEFER_UPLOAD_BYTES || self.far_shadow.draws_this_frame());
+        if defer_probes {
             if self.look.options.lighting.smooth_time {
                 // the hour moving: never more than PROBE_DEFER_MAX frames in a row.
                 self.probe.defer_this_frame_within(smooth_time::PROBE_DEFER_MAX);
@@ -3867,6 +3869,12 @@ impl Renderer {
             }
             // the probe grid's face by the same rules (lighting; nothing to move while it is off).
             self.probe_grid.defer(self.look.options.lighting.smooth_time.then_some(smooth_time::PROBE_DEFER_MAX));
+        }
+        // Defer hero-probe re-captures on heavy cascade/probe frames (cold start is never deferred).
+        if let Some(hp) = &self.hero_probe
+            && (defer_probes || self.probe.job().is_some() || self.probe_grid.draws_this_frame())
+        {
+            hp.defer_this_frame();
         }
         if self.bounded {
             self.plan_bounds(queue, cam, occlusion, ring_margin);

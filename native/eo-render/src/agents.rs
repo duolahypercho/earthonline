@@ -2917,7 +2917,15 @@ impl AgentsGpu {
         self.hero.as_ref().and_then(|h| h.nearest_hero_eye_dist(cam_eye))
     }
 
-    /// (`--npc-hero`) The nearest hero's eye-height point within 24 m (the hero probe's place).
+    /// (`--npc-hero`) Set the runtime hero draw radius and maximum visible hero slot cap
+    /// (`eo-app` uses 16 m / 12 slots on non-hyper and 22 m / 64 slots on hyper).
+    pub fn set_hero_draw_budget(&self, radius_m: f32, max_slots: usize) {
+        if let Some(h) = &self.hero {
+            h.set_draw_budget(radius_m, max_slots);
+        }
+    }
+
+    /// (`--npc-hero`) The nearest hero's eye-height point within close-up eye range (the hero probe's place).
     pub fn hero_probe_anchor(&self, cam_eye: glam::Vec3) -> Option<glam::Vec3> {
         self.hero.as_ref().and_then(|h| h.hero_probe_anchor(cam_eye))
     }
@@ -3110,9 +3118,10 @@ impl AgentsGpu {
         let n = self.count();
         let on = self.enabled() && n > 0;
         self.active.store(on, Ordering::Relaxed);
-        // (`--npc-hero`) the heroes' morphed and skinned vertices for this frame.
+        // (`--npc-hero`) the heroes' morphed and skinned vertices and hoisted per-hero ground bounce.
         if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
             h.encode_morph(enc);
+            h.encode_ground_bounce(enc, look);
         }
         if !on {
             return;
