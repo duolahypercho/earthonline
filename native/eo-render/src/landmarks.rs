@@ -279,6 +279,9 @@ pub struct LandmarkStatic {
     /// Live Ferry Building tower clock hands (`ferry-building:clock-hands`): `(v_start, v_count)` in
     /// `Scene::vertices` so the host can animate real-time SF clock hands via `Renderer::write_vertices`.
     pub ferry_clock_hands: Option<(u32, u32)>,
+    /// Surveyed Ferry Building floor datum `base_y` (world Y, metres) paired with `ferry_clock_hands`
+    /// so `eo_landmarks::ferry_building::clock_face_specs(ferry_base_y)` matches the emitted dial hubs.
+    pub ferry_base_y: f64,
 }
 
 fn srgb_byte(c: f32) -> u32 {
@@ -937,6 +940,7 @@ pub fn append_with_water_profiles(
         .find(|s| s.name == "ferry-building:dial")
         .map(|s| s.mesh.max_y - eo_landmarks::ferry_building::spec().tower.flagstaff_top_m)
         .unwrap_or(2.4);
+    out.ferry_base_y = ferry_base_y;
     let ferry_nave_center = {
         let sp = eo_landmarks::ferry_building::spec();
         let sc = eo_data::groundscale::scale();

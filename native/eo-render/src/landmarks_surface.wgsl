@@ -5052,14 +5052,28 @@ fn lm_ferry_mosaic_floor(
     }
 }
 
-// Luminous Warm ~2750K Frosted Milk-Glass Opal Pendants (`LM_FERRY_PENDANT_OPAL`):
-// glows softly warm against the shaded crossing ceiling in daytime indoor shade and ramps
-// smoothly with `skyu.night.x` into evening/night `interior3`.
-fn lm_ferry_pendant_opal(s: ptr<function, Surface>, n: vec3<f32>) {
+// Luminous Warm ~2750K Frosted Milk-Glass Opal Pendants & 2F Clerestory Sky-Backing (`LM_FERRY_PENDANT_OPAL`):
+// - Below `y = base_y + 8.2 m` (1F pendants, wall sconces, order-pass globes): glows softly warm
+//   against the shaded crossing ceiling in daytime indoor shade and ramps smoothly with `skyu.night.x`
+//   into evening/night `interior3`.
+// - Above `y = base_y + 8.2 m` (2F arched clerestory sky-backing `8.35..14.80 m`): bright pale SF
+//   daylight sky gradient by day, authentic deep-blue night sky reflection after sunset (zero orange wash).
+fn lm_ferry_pendant_opal(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>) {
+    let lamps = clamp(skyu.night.x, 0.0, 1.0);
+    let h_rel = world.y - m.base.y;
+    if (h_rel > 8.2) {
+        (*s).rough = 0.08;
+        (*s).metal = 0.0;
+        (*s).env = 0;
+        let grad = clamp((h_rel - 8.35) / 5.8, 0.0, 1.0);
+        let day_sky = mix(vec3<f32>(0.76, 0.88, 1.02), vec3<f32>(0.62, 0.80, 1.06), grad);
+        let night_sky = vec3<f32>(0.024, 0.040, 0.078);
+        rm_emit = rm_emit + mix(day_sky, night_sky, lamps);
+        return;
+    }
     (*s).rough = 0.28;
     (*s).metal = 0.0;
     (*s).env = 0;
-    let lamps = clamp(skyu.night.x, 0.0, 1.0);
     let core_w = mix(0.86, 1.08, clamp(0.5 - 0.5 * n.y, 0.0, 1.0));
     let opal_emit = mix(vec3<f32>(0.95, 0.80, 0.52), vec3<f32>(3.40, 2.75, 1.70), lamps);
     rm_emit = rm_emit + opal_emit * core_w;
@@ -5202,7 +5216,7 @@ fn lm_conservatory_surface(
         return;
     }
     if (abs(tag - LM_FERRY_PENDANT_OPAL) < 0.45) {
-        lm_ferry_pendant_opal(s, n);
+        lm_ferry_pendant_opal(s, m, world, n);
         return;
     }
     if (LM_SHOP_ON && tag < LM_SHOPFRONT + 0.5) {

@@ -2745,10 +2745,11 @@ fn build_artisan_stalls(b: &mut Buckets, f: &Frame, p: &Palette) {
                 emit_gourmet_alcove_framing(b, f, p, is_west, i, u0, u1, uc, v_nave, deep, n_in);
                 continue;
             }
-            // Keep West bay 10 right beside the North Grand Staircase clean as stair vestibule access
-            // (backing onto `v_stair_back_1f = -15.35` with a tidy glazed subway-tile dado).
-            if is_west && i == CROSS_BAY_START - 1 {
-                let v_st = vd(1.42);
+            // Dedicated open Artisan Flower & Market Cart alcoves at Bay 10 (`West bay 10` beside the
+            // North Grand Staircase vestibule, `East bay 10` directly opposite north of the East Crossing):
+            // 100% clear of ALL procedural counters, GLB stalls, gourmet counters, and bistro sets!
+            if i == CROSS_BAY_START - 1 {
+                let v_st = if is_west { vd(1.42) } else { vd(4.62) };
                 quad_f(
                     &mut b.tile,
                     f.at(u0 + 0.08, v_st, Y_FLOOR_1F),
@@ -2758,6 +2759,10 @@ fn build_artisan_stalls(b: &mut Buckets, f: &Frame, p: &Palette) {
                     p.subway_white,
                     n_in,
                 );
+                emit_artisan_flower_cart(b, f, uc, vd(0.68), inward, p);
+                if !is_west {
+                    emit_oak_wine_barrel(b, f, u1 - 0.42, vd(0.62), p);
+                }
                 continue;
             }
             let theme = sched[i % sched.len()];
@@ -2965,13 +2970,6 @@ fn build_artisan_stalls(b: &mut Buckets, f: &Frame, p: &Palette) {
                     fbox(&mut b.steel, f, [u0 + 0.24, u0 + 1.06], vspan(2.25, 3.05), [Y_FLOOR_1F, 2.15], p.frame_gunmetal, true, false);
                     double_glass_quad(&mut b.glass, f.at(u0 + 0.32, vd(2.23), 0.30), f.at(u0 + 0.98, vd(2.23), 0.30), f.at(u0 + 0.98, vd(2.23), 2.02), f.at(u0 + 0.32, vd(2.23), 2.02), n_in, 0.012, p.clear_glass);
                 }
-            }
-
-            // Signature wheeled dark-green/wood artisan flower & market display carts (`sheet_07` `34`)
-            // tucked neatly at bay edges (`West bay 1` & `East bay 18`, strictly clear of `NAVE_WALK_V`
-            // and ALL 4K GLB bays — sculpted spoked wheels, slatted timber bed, 6 colorful flower buckets!).
-            if (is_west && i == 1) || (!is_west && i == 18) {
-                emit_artisan_flower_cart(b, f, u1 - 1.15, vd(0.68), inward, p);
             }
         }
     }
