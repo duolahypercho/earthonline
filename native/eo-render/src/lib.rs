@@ -2235,7 +2235,7 @@ impl Renderer {
         });
         let rt_gi = rt_scene.as_ref().filter(|_| rt_features.rt_gi && !rt_features.path_trace).map(|s| {
             let r = rt_gi::RtGi::new_with_radiance_cache(d, &ctx.queue, s, rc_bgl);
-            eprintln!("rt-gi: on (radiance_cache={}, {:?})", rc_bgl.is_some(), r.config);
+            eprintln!("rt-gi: on (radiance_cache={}, screen_trace={}, {:?})", rc_bgl.is_some(), r.screen_trace, r.config);
             r
         });
         let rt_reflect = rt_scene.as_ref().filter(|_| rt_refl_on).map(|s| {
