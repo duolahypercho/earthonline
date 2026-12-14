@@ -36,6 +36,9 @@ pub struct FeedLifeConfig {
     /// with `CookOptions::creatures`) on a leash from the owner's right hand
     /// (`emit_dogs`); off (`--no-npc-dogs`), or without the bulldog: the box dog as before.
     pub skinned_dogs: bool,
+    /// True when the user explicitly disabled NPC dogs (`eo-app` `NpcOptions::no_dogs`),
+    /// suppressing citywide ambient leashed dogs even when `--play-look` is active.
+    pub no_npc_dogs: bool,
     /// Smooth screen-space dither fade-in/out for live-spawned NPCs & building portal transitions.
     pub npc_fade: bool,
 }
@@ -2585,10 +2588,11 @@ impl Feeder {
                 .to_array();
                 let mut active_slot = None;
                 let dt_w = (frame.time - w.seen).clamp(0.0, 0.25);
-                // (`--no-corridor-life`) Citywide everyday SF handheld prop enrichment on any
-                // street when the sim didn't already assign a specific prop and handheld prop
-                // models are cooked into the library.
-                let city_prop = if self.corridor_life
+                // (`--no-corridor-life`) Citywide everyday SF street-life enrichment runs ONLY
+                // when `--play-look` / `--npc-hero-gait` or `--npc-life` (`handheld_props`) is
+                // active alongside `corridor_life`, guaranteeing 0.000 ms default `medium` parity.
+                let citywide_play = self.corridor_life && (self.life.handheld_props || lib.meta.motion.npc_hero_gait);
+                let city_prop = if citywide_play
                     && interior_y.is_none()
                     && !in_car_access
                     && !lib.meta.handheld_prop_models.is_empty()
@@ -2605,7 +2609,7 @@ impl Feeder {
                     .filter(|&p| p != HeldPropKind::None)
                     .or(city_prop);
                 let on_phone = activity == 3 || effective_prop == Some(HeldPropKind::Phone);
-                let has_handheld_pool = self.life.handheld_props || (self.corridor_life && !lib.meta.handheld_prop_models.is_empty());
+                let has_handheld_pool = self.life.handheld_props || (citywide_play && !lib.meta.handheld_prop_models.is_empty());
                 let carrying_non_phone_prop = has_handheld_pool
                     && (effective_prop.is_some_and(|p| !matches!(p, HeldPropKind::None | HeldPropKind::Phone))
                         || activity == 6);
@@ -2644,7 +2648,7 @@ impl Feeder {
                         let rich_loop = rich
                             .and_then(crate::motion::MotionMeta::rich_standing_family)
                             .and_then(|fam| crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id));
-                        let city_stand = if rich_loop.is_none() && self.corridor_life && a.speed <= 0.10 {
+                        let city_stand = if rich_loop.is_none() && citywide_play && a.speed <= 0.10 {
                             let fam = crate::corridor_life::everyday_standing_family(a.id, activity, a.flags as u32, on_phone);
                             crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id)
                         } else {
@@ -2778,11 +2782,13 @@ impl Feeder {
                         held.push((agent_index, kind, y as f32));
                     }
                 }
-                // (`--no-corridor-life`) Citywide neighborhood dog walkers: a natural ~6.5%
-                // share of free-handed solo outdoor walkers on any SF sidewalk stroll with a
-                // grounded skinned French bulldog on a catenary leash (when sim didn't emit dogs).
-                if self.corridor_life
+                // (`--no-corridor-life`, `--no-npc-dogs`) Citywide neighborhood dog walkers: a
+                // natural ~6.5% share of free-handed solo outdoor walkers on any SF sidewalk stroll
+                // with a grounded skinned French bulldog on a catenary leash (strictly gated by
+                // `citywide_play` for 0.000 ms default `medium` parity, and respecting `--no-npc-dogs`).
+                if citywide_play
                     && !self.life.skinned_dogs
+                    && !self.life.no_npc_dogs
                     && dogs.len() < 6
                     && interior_y.is_none()
                     && !in_car_access
@@ -4509,6 +4515,7 @@ mod lamp_flag_tests {
 
     #[test]
     fn feeder_corridor_life_enriches_citywide_walkers_with_props_and_carry_gaits() {
+        use crate::creatures::testing::{TINY, tiny_dir};
         let mut lib = Library::default();
         lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
         lib.meta.model_names.push("female-adult-08".into());
@@ -4521,6 +4528,13 @@ mod lamp_flag_tests {
             lib.meta.model_names.push(format!("prop-{p}"));
         }
         lib.meta.handheld_prop_models = vec![1, 2, 3, 4, 1, 2];
+        // Register bulldog + leash models to test citywide ambient dog gating & --no-npc-dogs.
+        let dir = tiny_dir("feed-citywide-dogs");
+        lib.install_creature_from(&dir, &crate::creatures::Spec { name: crate::creatures::BULLDOG.name, ..TINY }).unwrap();
+        lib.models.push(crate::GpuModel { ..Default::default() });
+        lib.meta.leash_model = Some((lib.models.len() - 1) as u32);
+        let dog_model = lib.creature(crate::creatures::BULLDOG.name).unwrap().model;
+
         lib.meta.motion.walk = "100style".into();
         lib.meta.motion.walk_frames = crate::motion::WALK_FRAMES;
         lib.meta.motion.corridor_life = true;
@@ -4533,11 +4547,10 @@ mod lamp_flag_tests {
         lib.meta.motion.carry_bag_style = Some(2);
         lib.meta.motion.person_group = vec![0];
         lib.meta.motion.group_walk = vec![vec![[1.3, 1.3], [1.25, 1.25], [1.22, 1.22]]];
-        let lib = Arc::new(lib);
 
         let mut frame = eo_sim::world::Frame { time: 1.0, ..Default::default() };
         let mut reg = eo_sim::output::AgentBuffer { origin: [0.0, 0.0], ..Default::default() };
-        for id in 1..=60u32 {
+        for id in 1..=80u32 {
             reg.walkers.push(eo_sim::output::AgentInstance {
                 id,
                 kind: KIND_WALKER_BASE,
@@ -4550,21 +4563,45 @@ mod lamp_flag_tests {
         }
         frame.regions.push(reg);
 
-        let mut feeder_on = Feeder::new(lib.clone(), Ground::Flat, None, 9).unwrap();
+        // 1. Default `medium` parity (`corridor_life=true, handheld_props=false, npc_hero_gait=false`):
+        //    must emit ZERO extra props, ZERO dogs, and keep style 0 on all walkers!
+        lib.meta.motion.npc_hero_gait = false;
+        let lib_med = Arc::new(lib.clone());
+        let mut feeder_med = Feeder::new(lib_med, Ground::Flat, None, 9).unwrap();
+        feeder_med.corridor_life = true;
+        let mut out_med = vec![];
+        feeder_med.build(&frame, &mut out_med);
+        assert_eq!(out_med.len(), 80, "default medium must emit zero extra props/dogs");
+        assert!(feeder_med.walker_slots.iter().all(|w| w.style == 0), "default medium keeps style 0");
+
+        // 2. Play-look (`corridor_life=true, npc_hero_gait=true`): enriches citywide walkers with
+        //    handheld props, CarryCoffee/CarryBag gaits, and ambient leashed dogs.
+        lib.meta.motion.npc_hero_gait = true;
+        let lib_play = Arc::new(lib);
+        let mut feeder_on = Feeder::new(lib_play.clone(), Ground::Flat, None, 9).unwrap();
         feeder_on.corridor_life = true;
         let mut out_on = vec![];
         feeder_on.build(&frame, &mut out_on);
         let coffee_gaits = feeder_on.walker_slots.iter().filter(|w| w.style == 1).count();
         let bag_gaits = feeder_on.walker_slots.iter().filter(|w| w.style == 2).count();
-        assert!(coffee_gaits >= 3, "citywide walkers should pick CarryCoffeeRight, got {coffee_gaits}");
-        assert!(bag_gaits >= 3, "citywide walkers should pick CarryBagRight, got {bag_gaits}");
+        let dogs_on = out_on.iter().filter(|a| a.model == dog_model).count();
+        assert!(coffee_gaits >= 4, "citywide play-look walkers should pick CarryCoffeeRight, got {coffee_gaits}");
+        assert!(bag_gaits >= 4, "citywide play-look walkers should pick CarryBagRight, got {bag_gaits}");
+        assert!(dogs_on >= 1, "citywide play-look walkers should emit ambient dog walker, got {dogs_on}");
 
-        // Kill switch OFF: zero corridor carry overrides when handheld_props is off.
-        let mut feeder_off = Feeder::new(lib, Ground::Flat, None, 9).unwrap();
+        // 3. Explicit `no_npc_dogs` (`--no-npc-dogs`): suppresses ambient dogs while keeping props/gaits intact.
+        let mut feeder_nodog = Feeder::new(lib_play.clone(), Ground::Flat, None, 9).unwrap();
+        feeder_nodog.corridor_life = true;
+        feeder_nodog.life.no_npc_dogs = true;
+        let mut out_nodog = vec![];
+        feeder_nodog.build(&frame, &mut out_nodog);
+        assert_eq!(out_nodog.iter().filter(|a| a.model == dog_model).count(), 0, "--no-npc-dogs must suppress citywide ambient dogs");
+
+        // 4. Kill switch `--no-corridor-life` (`corridor_life=false`): zero extra props or dogs.
+        let mut feeder_off = Feeder::new(lib_play, Ground::Flat, None, 9).unwrap();
         feeder_off.corridor_life = false;
         let mut out_off = vec![];
         feeder_off.build(&frame, &mut out_off);
-        assert_eq!(out_off.len(), 60, "corridor_life OFF emits no extra props when handheld_props is off");
-        assert!(feeder_off.walker_slots.iter().all(|w| w.style == 0), "corridor_life OFF keeps style 0");
+        assert_eq!(out_off.len(), 80, "corridor_life OFF emits no extra props or dogs");
     }
 }

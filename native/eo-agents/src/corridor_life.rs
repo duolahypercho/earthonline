@@ -22,6 +22,18 @@ pub const SWITCH_ON: &str = "--corridor-life";
 // 0 = read CLI args, 1 = forced off, 2 = forced on (for deterministic unit tests).
 static OVERRIDE: AtomicU8 = AtomicU8::new(0);
 
+/// Zero-allocation deterministic `splitmix64` unit float in `[0, 1)` keyed by
+/// `(walker_id, domain_salt)` for hot-loop per-walker street-life rolls.
+#[inline]
+fn city_hash_unit(walker_id: u32, salt: u64) -> f64 {
+    let mut z = (u64::from(walker_id)).wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(salt);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    // Top 53 bits -> uniform [0, 1) f64.
+    ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+}
+
 /// Force corridor street-life enhancements on or off (primarily for tests).
 pub fn set_enabled(on: bool) {
     OVERRIDE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
@@ -346,8 +358,7 @@ pub fn resolve_avatar_pool(lib: &Library, names: &[&str]) -> Vec<(usize, u32)> {
 /// toward coffee cups, shopping/grocery bags, and phones. Leaves ~50% free-handed
 /// for natural Vicon walk variety and neighborhood dog walkers.
 pub fn everyday_walker_prop(walker_id: u32, world_x: f64, world_z: f64) -> Option<HeldPropKind> {
-    let key = format!("sf-city-prop-{walker_id}");
-    let r = eo_sim::rng::keyed_random(&key, "prop-kind");
+    let r = city_hash_unit(walker_id, 0x517c_c1b7_2722_0a95);
     let inv = 1.0 / eo_data::groundscale::scale().max(1e-6);
     let (rx, rz) = (world_x * inv, world_z * inv);
     let is_downtown = (400.0..=2350.0).contains(&rx) && (-2100.0..=-850.0).contains(&rz);
@@ -378,14 +389,15 @@ pub fn everyday_walker_prop(walker_id: u32, world_x: f64, world_z: f64) -> Optio
 
 /// Whether a free-handed outdoor ambient sidewalk walker deterministically walks
 /// a leashed French bulldog (~6.5% of free-handed solo walkers citywide).
+#[inline]
 pub fn everyday_dog_walker(walker_id: u32) -> bool {
-    let key = format!("sf-city-dog-{walker_id}");
-    eo_sim::rng::keyed_random(&key, "dog-owner") < 0.065
+    city_hash_unit(walker_id, 0x94d0_49bb_1331_11eb) < 0.065
 }
 
 /// Citywide standing/waiting pose family for ambient pedestrians when `--corridor-life`
 /// is active: turns generic idle loops into realistic SF sidewalk moments (crosswalk
 /// waiting, phone browsing/calls, social talk/listen, occasional view admiring).
+#[inline]
 pub fn everyday_standing_family(walker_id: u32, activity: u16, flags: u32, has_phone: bool) -> Family {
     if flags & eo_sim::output::FLAG_KERB_WAIT as u32 != 0 {
         if has_phone {
@@ -404,16 +416,14 @@ pub fn everyday_standing_family(walker_id: u32, activity: u16, flags: u32, has_p
         2 if walker_id % 2 == 0 => Family::Talk,
         2 => Family::Listen,
         3 => {
-            let key = format!("sf-city-stand-{walker_id}");
-            if eo_sim::rng::keyed_random(&key, "phone-pose") < 0.52 {
+            if city_hash_unit(walker_id, 0xbf58_476d_1ce4_e5b9) < 0.52 {
                 Family::Call
             } else {
                 Family::PhoneBrowse
             }
         }
         _ => {
-            let key = format!("sf-city-stand-{walker_id}");
-            let r = eo_sim::rng::keyed_random(&key, "idle-pose");
+            let r = city_hash_unit(walker_id, 0x6c62_272e_07bb_0142);
             if has_phone {
                 if r < 0.65 { Family::PhoneBrowse } else { Family::Call }
             } else if r < 0.32 {

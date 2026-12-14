@@ -1605,6 +1605,11 @@ mod tests {
             MARKET_CENTER_RAW,
             RUSSIAN_HILL_CENTER_RAW,
             FILBERT_STEPS_CENTER_RAW,
+            VALENCIA_CENTER_RAW,
+            ALAMO_SQUARE_CENTER_RAW,
+            NORTH_BEACH_CENTER_RAW,
+            NOB_HILL_CENTER_RAW,
+            UNION_SQUARE_CENTER_RAW,
         ] {
             let c = plan(c_raw);
             assert!(!active_near([c[0], c[1], 0.0]), "inactive when --no-corridor-life is set");
@@ -1776,7 +1781,17 @@ mod tests {
 
         // Kill switch `--no-corridor-life` emits zero agents everywhere.
         set_enabled(false);
-        for center_raw in [EMBARCADERO_CENTER_RAW, MARKET_CENTER_RAW, RUSSIAN_HILL_CENTER_RAW, FILBERT_STEPS_CENTER_RAW] {
+        for center_raw in [
+            EMBARCADERO_CENTER_RAW,
+            MARKET_CENTER_RAW,
+            RUSSIAN_HILL_CENTER_RAW,
+            FILBERT_STEPS_CENTER_RAW,
+            VALENCIA_CENTER_RAW,
+            ALAMO_SQUARE_CENTER_RAW,
+            NORTH_BEACH_CENTER_RAW,
+            NOB_HILL_CENTER_RAW,
+            UNION_SQUARE_CENTER_RAW,
+        ] {
             let c = plan(center_raw);
             let mut out = Vec::new();
             append_people(&lib, &ground, None, [c[0], c[1], 0.0], 2.5, &mut out);
