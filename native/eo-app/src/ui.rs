@@ -917,6 +917,7 @@ impl Flags {
                 "--lawn-mix" | "--no-lawn-mix" => {}
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
+                "--clump-sward" | "--no-clump-sward" => args.look.clump_sward = s == "--clump-sward",
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
                 "--corridor-grass" | "--no-corridor-grass" => {}
                 "--vlog-street-assets" | "--no-vlog-street-assets" => {}
