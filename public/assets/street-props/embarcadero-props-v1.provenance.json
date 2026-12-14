@@ -195,6 +195,125 @@
       "bayWallClearZ": 0.95,
       "walkwayClearZ": -2.25
     },
+    "ferryBistroSet": {
+      "path": "public/assets/street-props/ferryBistroSet-v1.glb",
+      "url": "/assets/street-props/ferryBistroSet-v1.glb",
+      "sha256": "de5037594b022dd07f16d441f2823fb6de1a5c9982892d599c229d3b8139951d",
+      "bytes": 5143052,
+      "triangles": 4012,
+      "triangleBudget": 4500,
+      "dimensionsM": [
+        1.5753,
+        1.094,
+        1.3203
+      ],
+      "boundsM": {
+        "min": [
+          -0.8133,
+          -0.0027,
+          -0.6472
+        ],
+        "max": [
+          0.7621,
+          1.0913,
+          0.6731
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "bistro_carrara_marble:stone",
+        "bistro_rattan_weave:fabric",
+        "bistro_honey_oak:wood",
+        "bistro_chalkboard_slate:painted-metal",
+        "bistro_brass_rim:metal",
+        "bistro_cast_iron_base:iron",
+        "bistro_vase_glass:clear-glass",
+        "bistro_floral_bouquet:foliage"
+      ],
+      "materialTags": {
+        "bistro_carrara_marble:stone": {
+          "shaderTag": "stone",
+          "surfaceClass": "stone-concrete",
+          "surfaceTagId": 9
+        },
+        "bistro_rattan_weave:fabric": {
+          "shaderTag": "fabric",
+          "surfaceClass": "fabric",
+          "surfaceTagId": 5
+        },
+        "bistro_honey_oak:wood": {
+          "shaderTag": "wood",
+          "surfaceClass": "wood",
+          "surfaceTagId": 6
+        },
+        "bistro_chalkboard_slate:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "bistro_brass_rim:metal": {
+          "shaderTag": "metal",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "bistro_cast_iron_base:iron": {
+          "shaderTag": "iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "bistro_vase_glass:clear-glass": {
+          "shaderTag": "clear-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        },
+        "bistro_floral_bouquet:foliage": {
+          "shaderTag": "foliage",
+          "surfaceClass": "foliage",
+          "surfaceTagId": 7
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 2067734
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1874340
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1013365
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
+        "script": "scripts/assets/build-ferry-heroes-v1.py",
+        "scriptSha256": "04b76af8501415596c80d0c9ef40fb619fc818d69cf8f97eb8f985f38b0d561b",
+        "blender": "5.3.0",
+        "license": "CC0-1.0"
+      },
+      "front": "-Z (faces into Great Nave walking spine; strictly clear of v in [-24.4, -18.6])",
+      "widthM": 1.55,
+      "depthM": 1.32,
+      "heightM": 1.1
+    },
     "ferryBronzePlaque": {
       "path": "public/assets/street-props/ferryBronzePlaque-v1.glb",
       "url": "/assets/street-props/ferryBronzePlaque-v1.glb",
@@ -389,8 +508,8 @@
     "ferryDeparturesSign": {
       "path": "public/assets/street-props/ferryDeparturesSign-v1.glb",
       "url": "/assets/street-props/ferryDeparturesSign-v1.glb",
-      "sha256": "77ac474fc0bcce808aac98e4e5a3ccd097f866a9a737e318c47d2ec418ab7806",
-      "bytes": 3486488,
+      "sha256": "e7946aa3f5c4d93ff9f49b97c0550b9a641feed79a34fb5032f3ca74294a70c9",
+      "bytes": 3493992,
       "triangles": 1236,
       "triangleBudget": 1800,
       "dimensionsM": [
@@ -460,13 +579,13 @@
             4096,
             4096
           ],
-          "bytes": 846788
+          "bytes": 854291
         }
       ],
       "source": {
         "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
         "script": "scripts/assets/build-ferry-heroes-v1.py",
-        "scriptSha256": "64dd6692b920414465a72e439176fcf226d6b4ca8e9dd879f2f75ab10b922d72",
+        "scriptSha256": "04b76af8501415596c80d0c9ef40fb619fc818d69cf8f97eb8f985f38b0d561b",
         "blender": "5.3.0",
         "license": "CC0-1.0"
       },
@@ -475,6 +594,119 @@
       "widthM": 4.8,
       "depthM": 0.24,
       "heightM": 1.25
+    },
+    "ferryGourmetCounter": {
+      "path": "public/assets/street-props/ferryGourmetCounter-v1.glb",
+      "url": "/assets/street-props/ferryGourmetCounter-v1.glb",
+      "sha256": "6a43705117f27ef5240a7c38c65b34635f123d8283dea5b9cfc45d07f53d6c53",
+      "bytes": 4482264,
+      "triangles": 2398,
+      "triangleBudget": 5500,
+      "dimensionsM": [
+        3.7,
+        2.85,
+        1.4
+      ],
+      "boundsM": {
+        "min": [
+          -1.85,
+          0,
+          -0.7
+        ],
+        "max": [
+          1.85,
+          2.85,
+          0.7
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "gourmet_honey_oak:wood",
+        "gourmet_marble_tile:stone",
+        "gourmet_stainless_brass:metal",
+        "gourmet_bronze_canopy:bronze",
+        "gourmet_chalkboard_slate:painted-metal",
+        "gourmet_vitrine_glass:clear-glass",
+        "gourmet_artisan_pastry:fabric"
+      ],
+      "materialTags": {
+        "gourmet_honey_oak:wood": {
+          "shaderTag": "wood",
+          "surfaceClass": "wood",
+          "surfaceTagId": 6
+        },
+        "gourmet_marble_tile:stone": {
+          "shaderTag": "stone",
+          "surfaceClass": "stone-concrete",
+          "surfaceTagId": 9
+        },
+        "gourmet_stainless_brass:metal": {
+          "shaderTag": "metal",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "gourmet_bronze_canopy:bronze": {
+          "shaderTag": "bronze",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "gourmet_chalkboard_slate:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "gourmet_vitrine_glass:clear-glass": {
+          "shaderTag": "clear-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        },
+        "gourmet_artisan_pastry:fabric": {
+          "shaderTag": "fabric",
+          "surfaceClass": "fabric",
+          "surfaceTagId": 5
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1621505
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1653925
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1073971
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
+        "script": "scripts/assets/build-ferry-heroes-v1.py",
+        "scriptSha256": "04b76af8501415596c80d0c9ef40fb619fc818d69cf8f97eb8f985f38b0d561b",
+        "blender": "5.3.0",
+        "license": "CC0-1.0"
+      },
+      "front": "-Z (faces into Great Nave concourse; matches ferryMarketStall-v1.glb orientation)",
+      "widthM": 3.7,
+      "depthM": 1.4,
+      "heightM": 2.85
     },
     "ferryGreatSeal": {
       "path": "public/assets/street-props/ferryGreatSeal-v1.glb",
@@ -827,6 +1059,18 @@
       "value": "San Francisco Ferry Building 1898 historic cast-bronze architectural dedication plaque (Architect A. Page Brown, Est. 1898, Port of San Francisco) framed in carved Colusa sandstone plinth surround (1.15 m x 0.10 m x 0.85 m)",
       "url": "https://www.ferrybuildingmarketplace.com/history/",
       "usedFor": "ferryBronzePlaque-v1.glb 1.15 m x 0.10 m x 0.85 m cast-bronze plaque & sandstone plinth"
+    },
+    {
+      "id": "sf-ferry-building-gourmet-counters",
+      "value": "San Francisco Ferry Building Marketplace 1F honey-oak slatted & Carrara marble gourmet bakery and espresso alcoves (3.70 m W x 1.40 m D x 2.85 m H; pastry & cheese display showcase, commercial dual-group stainless espresso bar, glazed white subway tile & framed slate chalkboard, honey-oak gourmet pantry shelving)",
+      "url": "https://www.ferrybuildingmarketplace.com/merchants/",
+      "usedFor": "ferryGourmetCounter-v1.glb 3.70 m x 1.40 m x 2.85 m honey-oak & marble bakery/espresso hero counter"
+    },
+    {
+      "id": "sf-ferry-building-bistro-sets",
+      "value": "San Francisco Ferry Building Marketplace 1F interior Parisian caf\u00e9 seating clusters beside open alcove flanks (1.55 m W x 1.32 m D x 1.10 m H; veined Carrara marble brass-rimmed caf\u00e9 table, woven French rattan bistro chairs, floral vase & espresso cups, standing walnut A-frame menu chalkboard)",
+      "url": "https://www.ferrybuildingmarketplace.com/merchants/",
+      "usedFor": "ferryBistroSet-v1.glb 1.55 m x 1.32 m x 1.10 m Parisian bistro seating & A-frame chalkboard hero set"
     }
   ],
   "surfaceTagRegistry": {
@@ -867,13 +1111,28 @@
     "stall_artisan_goods:fabric": "linen-lined sourdough bread & croissant baskets and lush California dahlia, sunflower & hydrangea market bouquets",
     "departures_bronze_frame:bronze": "beveled dark-bronze overhead signage cabinet with raised brushed-brass FERRY DEPARTURES header lettering & corner rivets",
     "departures_hanger_steel:iron": "gunmetal-steel vertical ceiling suspension rods, clevis shackles and soffit escutcheon flanges",
-    "departures_led_glass:emissive-glass": "double-sided recessed dark-glass warm amber-LED departure schedule display matrix",
+    "departures_led_glass:emissive-glass": "double-sided recessed matte anti-glare dark-glass warm amber-LED departure schedule display matrix",
     "bay_patio_cedar:wood": "weathered coastal cedar waterfront dining pergola posts, knee braces, sculpted beams, rafters & wood umbrella pole",
     "bay_patio_umbrella_canvas:fabric": "navy-blue and cream striped woven Sunbrella canvas octagonal market umbrella & pergola header valance",
     "bay_patio_bistro_metal:painted-metal": "dark coastal charcoal-green powder-coated Parisian bistro tables/chairs and coastal-weathered aluminum FERRY PLAZA wayfinding sign",
     "bay_patio_heater_stainless:metal": "tall brushed-stainless commercial mushroom waterfront patio heater & spun parabolic reflector hood",
     "bay_patio_iron_hardware:iron": "bolted dark gunmetal cast-iron pergola post shoes, tie brackets, umbrella weighted base & coastal sign post",
     "plaque_cast_bronze:bronze": "aged 1898 cast-bronze historic landmark dedication plaque with raised brass lettering, beaded border & verdigris crevices",
-    "plaque_sandstone_plinth:stone": "carved Beaux-Arts Colusa sandstone rosette coffer, dentil frieze and stepped architectural plinth surround"
+    "plaque_sandstone_plinth:stone": "carved Beaux-Arts Colusa sandstone rosette coffer, dentil frieze and stepped architectural plinth surround",
+    "gourmet_honey_oak:wood": "tightly spaced vertical golden honey-oak counter slats, oak chalkboard frame, gourmet back pantry shelving & espresso portafilter handles",
+    "gourmet_marble_tile:stone": "veined Carrara marble countertop slab, white glazed ceramic subway tile back wall & porcelain espresso cups",
+    "gourmet_stainless_brass:metal": "brushed stainless-steel commercial dual-group espresso machine, gleaming brass customer footrail, showcase mullions & soffit spotlight bezels",
+    "gourmet_bronze_canopy:bronze": "dark-bronze architectural canopy header rail, alcove framing pilasters, recessed toe-kick & coffee grinder base",
+    "gourmet_chalkboard_slate:painted-metal": "oak-framed matte black slate BAY BAKERY & ESPRESSO menu chalkboard",
+    "gourmet_vitrine_glass:clear-glass": "crystal-clear low-iron tempered pastry showcase glazing canopy, sneeze shield, side cheeks & glossy olive oil bottles",
+    "gourmet_artisan_pastry:fabric": "tiered artisan bakery croissants, sourdough boules, fruit tarts, cheese wheels & woven gourmet pantry baskets",
+    "bistro_carrara_marble:stone": "veined white Carrara marble square cafe tabletop & glazed porcelain espresso cups and saucers",
+    "bistro_rattan_weave:fabric": "black-and-white woven Parisian French rattan bistro chair seats and curved backrests",
+    "bistro_honey_oak:wood": "sculpted steam-bent golden honey-oak bistro chair frames & standing walnut/oak A-frame menu chalkboard rails",
+    "bistro_chalkboard_slate:painted-metal": "double-sided matte black slate FERRY BUILDING MARKETPLACE A-frame menu chalkboard panels",
+    "bistro_brass_rim:metal": "gleaming brushed-brass cafe tabletop perimeter band & A-frame top folding hinges",
+    "bistro_cast_iron_base:iron": "matte sand-cast iron Parisian cafe table pedestal column, curved scroll feet & A-frame spreader stays",
+    "bistro_vase_glass:clear-glass": "clear low-iron glass tabletop flower vase with glossy specular water-line shimmer",
+    "bistro_floral_bouquet:foliage": "sunlit yellow daisy blooms & coastal olive foliage tabletop centerpiece bouquet"
   }
 }

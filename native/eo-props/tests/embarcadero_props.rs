@@ -24,6 +24,8 @@ fn embarcadero_provenance_matches_shipped_glbs() {
         ("ferryDeparturesSign", &assets.departures_sign),
         ("ferryBayPatio", &assets.bay_patio),
         ("ferryBronzePlaque", &assets.bronze_plaque),
+        ("ferryGourmetCounter", &assets.gourmet_counter),
+        ("ferryBistroSet", &assets.bistro_set),
     ] {
         let p = paths.repo_root.join(&prop.path);
         let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{label}: read {} failed: {e}", p.display()));
@@ -292,7 +294,8 @@ fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
     eo_landmarks::features::set_corridor_plaza_arch(false);
     assert!(collect_heroes().is_empty(), "both switches OFF must emit 0 Ferry hero props");
 
-    // 2. Only `ferry_interior` ON -> 1 Great Seal + 16 Market Stalls + 1 Departures Sign; 0 exterior heroes.
+    // 2. Only `ferry_interior` ON -> 1 Great Seal + 16 Market Stalls + 1 Departures Sign
+    //    + 8 Gourmet Counters + 8 Bistro Sets (= 34 total); 0 exterior heroes.
     eo_landmarks::features::set_ferry_interior(true);
     eo_landmarks::features::set_corridor_plaza_arch(false);
     let base_y = embarcadero_props::ferry_base_y(&w);
@@ -300,10 +303,14 @@ fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
     let seals: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_GREAT_SEAL_VARIANT).collect();
     let stalls: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_MARKET_STALL_VARIANT).collect();
     let signs: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_DEPARTURES_SIGN_VARIANT).collect();
+    let gourmets: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_GOURMET_COUNTER_VARIANT).collect();
+    let bistros: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_BISTRO_SET_VARIANT).collect();
     assert_eq!(seals.len(), 1, "expected 1 Great Seal medallion");
     assert_eq!(stalls.len(), 16, "expected 16 open-alcove artisan market stalls");
     assert_eq!(signs.len(), 1, "expected 1 overhead departures signboard");
-    assert_eq!(int_heroes.len(), 18, "interior-only mode must not emit exterior bay patios or plaques");
+    assert_eq!(gourmets.len(), 8, "expected 8 honey-oak & marble gourmet bakery/espresso counters");
+    assert_eq!(bistros.len(), 8, "expected 8 Parisian woven-rattan bistro sets");
+    assert_eq!(int_heroes.len(), 34, "interior-only mode must not emit exterior bay patios or plaques");
 
     // Verify Great Seal exact position & elevation
     let (seal_p, seal_u, seal_v) = seals[0];
@@ -342,6 +349,55 @@ fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
     let (dep_p, dep_u, dep_v) = signs[0];
     assert!((*dep_u - 100.4).abs() < 0.05 && (*dep_v - (-27.0)).abs() < 0.05);
     assert!((dep_p.pos[1] - (base_y + 3.67)).abs() < 1e-4);
+
+    // Verify all 8 Gourmet Counters (`3.70 m W x 1.40 m D`, front `±0.70 m`) sit dead-center inside
+    // their reserved 26-bay alcoves, disjoint from all 16 Market Stalls, strictly outside `[-25.6, -17.4]`
+    // walkway, and `>= 0.50 m` clear of brick piers & accordion gates (Bay 3 West anchors `hero4`!).
+    let stall_bays: HashSet<(bool, usize)> = stalls
+        .iter()
+        .map(|(_, us, vs)| (*vs > -21.5, ((*us - nave_u0) / bay_pitch).floor() as usize))
+        .collect();
+    let mut gourmet_bays: HashSet<(bool, usize)> = HashSet::new();
+    for (p, us, vs) in &gourmets {
+        assert!((p.pos[1] - (base_y + 0.02)).abs() < 1e-4, "gourmet counter at u={us:.2} wrong y");
+        let is_west = *vs > -21.5;
+        let front_v = if is_west { *vs - 0.70 } else { *vs + 0.70 };
+        assert!(
+            front_v >= -17.4 || front_v <= -25.6,
+            "gourmet counter at u={us:.2} v={vs:.2} front_v={front_v:.3} intrudes into [-25.6, -17.4] walkway!"
+        );
+        let bay_f = (*us - nave_u0) / bay_pitch;
+        let bay = bay_f.floor() as usize;
+        let expected_u = nave_u0 + (bay as f64 + 0.5) * bay_pitch;
+        assert!((*us - expected_u).abs() < 0.05, "gourmet counter at u={us:.2} misaligned from bay {bay} center {expected_u:.2}");
+        assert!(!stall_bays.contains(&(is_west, bay)), "gourmet counter overlaps market stall in bay {bay}");
+        assert!(gourmet_bays.insert((is_west, bay)), "duplicate gourmet counter in bay {bay}");
+        let dist_to_nearest_pier = ((bay_f - bay_f.round()).abs()) * bay_pitch;
+        assert!(dist_to_nearest_pier >= 1.85 + 1.24 + 0.50, "gourmet counter at u={us:.2} clips pier/gate");
+    }
+    assert!(gourmet_bays.contains(&(true, 3)), "expected Bay 3 West gourmet counter in hero4 foreground");
+
+    // Verify all 8 Parisian Bistro Sets sit strictly beside open alcove flanks outside the `5.8 m`
+    // central walking spine (`v in [-24.4, -18.6]`, front extent `0.6472 m`) and disjoint from stall/gourmet bays!
+    for (p, us, vs) in &bistros {
+        assert!((p.pos[1] - (base_y + 0.02)).abs() < 1e-4, "bistro set at u={us:.2} wrong y");
+        let is_west = *vs > -21.5;
+        let expect_v = if is_west {
+            embarcadero_props::BISTRO_SET_WEST_V_SURVEYED
+        } else {
+            embarcadero_props::BISTRO_SET_EAST_V_SURVEYED
+        };
+        assert!((*vs - expect_v).abs() < 0.05, "bistro set at u={us:.2} v={vs:.2} != {expect_v:.2}");
+        let front_v = if is_west { *vs - 0.648 } else { *vs + 0.648 };
+        assert!(
+            front_v >= -18.6 || front_v <= -24.4,
+            "bistro set at u={us:.2} v={vs:.2} front_v={front_v:.3} encroaches on 5.8 m central spine [-24.4, -18.6]!"
+        );
+        let bay = ((*us - nave_u0) / bay_pitch).floor() as usize;
+        assert!(!stall_bays.contains(&(is_west, bay)), "bistro set overlaps market stall in bay {bay}");
+        assert!(!gourmet_bays.contains(&(is_west, bay)), "bistro set overlaps gourmet counter in bay {bay}");
+        assert!(embarcadero_props::has_ferry_hero_tile(eo_street::tile_key(p.pos[0], p.pos[2])));
+    }
 
     // 3. Only `corridor_plaza_arch` ON -> 5 Bay Patios + 2 Bronze Plaques; 0 interior heroes.
     eo_landmarks::features::set_ferry_interior(false);

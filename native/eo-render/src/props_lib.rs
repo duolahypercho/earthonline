@@ -874,7 +874,7 @@ impl PropLibrary {
         }
         // Embarcadero & Ferry Building hero street props (`embarcadero-props-v1.provenance.json`).
         if let Some(emb) = eo_props::embarcadero_props::cached() {
-            h.update(b"embarcadero-props-v3-ferry-heroes-4k");
+            h.update(b"embarcadero-props-v4-ferry-heroes-4k");
             h.update(emb.lamp.sha256.as_bytes());
             h.update(emb.cafe_patio.sha256.as_bytes());
             h.update(emb.tree_grate.sha256.as_bytes());
@@ -883,6 +883,8 @@ impl PropLibrary {
             h.update(emb.departures_sign.sha256.as_bytes());
             h.update(emb.bay_patio.sha256.as_bytes());
             h.update(emb.bronze_plaque.sha256.as_bytes());
+            h.update(emb.gourmet_counter.sha256.as_bytes());
+            h.update(emb.bistro_set.sha256.as_bytes());
         }
         h.update(bytemuck::cast_slice(&dome));
         if let Some(ez) = x.ez {
@@ -2477,9 +2479,10 @@ pub fn is_rt_tree_model(model: u32) -> bool {
 /// bike racks, news boxes, boats, yard fences/items/backs — skipping only flat ground pads/grass).
 pub fn is_rt_prop_model(model: u32) -> bool {
     use crate::props_lib2::{
-        BOAT_BASE, FERRY_BAY_PATIO, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO, FERRY_DEPARTURES_SIGN, FERRY_MARKET_STALL, GRANT_LAMP,
-        LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_BASE, OH_SIGN_BASE, SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_LAMP_MODELS,
-        SIGNAL_POLE_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE, yard_backs,
+        BOAT_BASE, FERRY_BAY_PATIO, FERRY_BISTRO_SET, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO, FERRY_DEPARTURES_SIGN,
+        FERRY_GOURMET_COUNTER, FERRY_MARKET_STALL, GRANT_LAMP, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_BASE,
+        OH_SIGN_BASE, SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_LAMP_MODELS, SIGNAL_POLE_BASE, YARD_BACK_BASE,
+        YARD_FENCE, YARD_ITEM_BASE, yard_backs,
     };
     use eo_props::Model as M;
     if is_rt_tree_model(model) {
@@ -2496,6 +2499,8 @@ pub fn is_rt_prop_model(model: u32) -> bool {
         || model == FERRY_DEPARTURES_SIGN
         || model == FERRY_BAY_PATIO
         || model == FERRY_BRONZE_PLAQUE
+        || model == FERRY_GOURMET_COUNTER
+        || model == FERRY_BISTRO_SET
         || model == YARD_FENCE
         || (YARD_ITEM_BASE..YARD_BACK_BASE + yard_backs::COUNT).contains(&model)
     {
@@ -2914,10 +2919,10 @@ mod atlas_tests {
     #[test]
     fn rt_prop_and_tree_filters_cover_street_furniture_signs_boats_and_all_coastal_trees() {
         use crate::props_lib2::{
-            BOAT_BASE, EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO, FERRY_DEPARTURES_SIGN,
-            FERRY_GREAT_SEAL, FERRY_MARKET_STALL, GRANT_LAMP, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_SIGN_BASE,
-            SIGN_MODEL_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
-            arbor_models::ARBOR_BASE,
+            BOAT_BASE, EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BISTRO_SET, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO,
+            FERRY_DEPARTURES_SIGN, FERRY_GOURMET_COUNTER, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, GRANT_LAMP,
+            LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_SIGN_BASE, SIGN_MODEL_BASE, YARD_BACK_BASE, YARD_FENCE,
+            YARD_ITEM_BASE, arbor_models::ARBOR_BASE,
             vegetation_models::{V_GARDEN, V_GARDEN_TREE, V_GARDEN_TREES, V_GRASS, V_SHRUB, V_TREE, V_TREES},
         };
         use eo_props::Model as M;
@@ -2948,6 +2953,8 @@ mod atlas_tests {
         assert!(is_rt_prop_model(FERRY_DEPARTURES_SIGN));
         assert!(is_rt_prop_model(FERRY_BAY_PATIO));
         assert!(is_rt_prop_model(FERRY_BRONZE_PLAQUE));
+        assert!(is_rt_prop_model(FERRY_GOURMET_COUNTER));
+        assert!(is_rt_prop_model(FERRY_BISTRO_SET));
         assert!(is_rt_prop_model(YARD_FENCE));
         assert!(is_rt_prop_model(YARD_ITEM_BASE));
         assert!(is_rt_prop_model(YARD_BACK_BASE));
@@ -3042,6 +3049,18 @@ mod atlas_tests {
         check("ferryDeparturesSign", &emb.departures_sign, &[SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS]);
         check("ferryBayPatio", &emb.bay_patio, &[SURFACE_TAG_WOOD, SURFACE_TAG_FABRIC, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON]);
         check("ferryBronzePlaque", &emb.bronze_plaque, &[SURFACE_TAG_BARE_METAL, SURFACE_TAG_STONE_CONCRETE]);
+        check("ferryGourmetCounter", &emb.gourmet_counter, &[SURFACE_TAG_WOOD, SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_BARE_METAL, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FABRIC]);
+        check("ferryBistroSet", &emb.bistro_set, &[SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_FABRIC, SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FOLIAGE]);
+        // Verify `ferryDeparturesSign-v1.glb` LED screen anti-glare roughness (`interior2` C5: rough ~ 0.64, metal == 0).
+        let dep = read_glb(&repo, &emb.departures_sign).expect("read ferryDeparturesSign");
+        let (ow, oh, orm) = dep.maps[2].as_ref().expect("departures ORM");
+        let mid_y = oh / 2; // middle of LED display panel (`v in 0.14..0.72`)
+        let mid_x = ow / 2;
+        let o = (mid_y * ow + mid_x) * 3;
+        let led_r = orm[o + 1] as f32 / 255.0;
+        let led_m = orm[o + 2] as f32 / 255.0;
+        assert!(led_r >= 0.55 && led_r <= 0.76, "departures LED panel must be matte anti-glare (~0.64), got rough={led_r:.3}");
+        assert!(led_m <= 0.05, "departures LED panel must remain dielectric, got metal={led_m:.3}");
     }
 
     #[test]
@@ -3074,14 +3093,15 @@ mod atlas_tests {
     #[test]
     fn embarcadero_cooked_library_assigns_semantic_tags_and_hero_layers_with_zero_extra_meshes() {
         use crate::props_lib2::{
-            EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO, FERRY_DEPARTURES_SIGN,
-            FERRY_GREAT_SEAL, FERRY_MARKET_STALL, LAMP_EMBARCADERO, LibExtras,
+            EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BISTRO_SET, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO,
+            FERRY_DEPARTURES_SIGN, FERRY_GOURMET_COUNTER, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, LAMP_EMBARCADERO,
+            LibExtras,
         };
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let js = eo_props::JsProps::load().expect("js props");
         let extras = LibExtras { luminaires: true, ..Default::default() };
         let lib = PropLibrary::cook_full(&repo, &js, 0.30, &extras, [0.0; 4]).expect("cook library");
-        assert_eq!(lib.hero_pbr.len(), 8, "expected 8 Embarcadero/Ferry hero PBR assets, got {}", lib.hero_pbr.len());
+        assert_eq!(lib.hero_pbr.len(), 10, "expected 10 Embarcadero/Ferry hero PBR assets, got {}", lib.hero_pbr.len());
         let check_model = |model_id: u32, want_hero_param: f32, want_tags: &[u32], require_glow: bool| {
             let model = lib.models[model_id as usize];
             assert_ne!(model.meshes[0], NONE, "model {model_id} missing LOD0 mesh");
@@ -3115,6 +3135,8 @@ mod atlas_tests {
         check_model(FERRY_DEPARTURES_SIGN, 6.0, &[SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS], false);
         check_model(FERRY_BAY_PATIO, 7.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_FABRIC, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON], false);
         check_model(FERRY_BRONZE_PLAQUE, 8.0, &[SURFACE_TAG_BARE_METAL, SURFACE_TAG_STONE_CONCRETE], false);
+        check_model(FERRY_GOURMET_COUNTER, 9.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_BARE_METAL, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FABRIC], false);
+        check_model(FERRY_BISTRO_SET, 10.0, &[SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_FABRIC, SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FOLIAGE], false);
         // Verify `.eopl` cache serialization roundtrips `hero_pbr` intact.
         let tmp = std::env::temp_dir().join(format!("eo-props-lib-roundtrip-{}.eopl", std::process::id()));
         lib.write_cache(&tmp).expect("write eopl");

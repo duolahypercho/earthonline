@@ -212,7 +212,11 @@ pub const FERRY_DEPARTURES_SIGN: u32 = FERRY_MARKET_STALL + 1;
 pub const FERRY_BAY_PATIO: u32 = FERRY_DEPARTURES_SIGN + 1;
 /// Ornate 1898 cast-bronze Ferry Building historic landmark plaque & sandstone plinth (`ferryBronzePlaque-v1.glb`).
 pub const FERRY_BRONZE_PLAQUE: u32 = FERRY_BAY_PATIO + 1;
-pub const RENDER_MODEL_COUNT: usize = FERRY_BRONZE_PLAQUE as usize + 1;
+/// 1F Great Nave honey-oak & Carrara marble gourmet bakery and espresso counter (`ferryGourmetCounter-v1.glb`).
+pub const FERRY_GOURMET_COUNTER: u32 = FERRY_BRONZE_PLAQUE + 1;
+/// 1F Great Nave Parisian woven-rattan bistro dining set & A-frame menu chalkboard (`ferryBistroSet-v1.glb`).
+pub const FERRY_BISTRO_SET: u32 = FERRY_GOURMET_COUNTER + 1;
+pub const RENDER_MODEL_COUNT: usize = FERRY_BISTRO_SET as usize + 1;
 /// A pole lamp leaves out the triangles of its light's mesh wholly below this (m over its foot):
 /// the district lights' base cover (`lampCobra-v2`, `lampBanner-v2`: 0.185 m round to 0.39 m
 /// up, wider than the mast pole). The post (one tube from 0.3 m inside the cover to its top)
@@ -1420,6 +1424,8 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         load_emb("ferryDeparturesSign", &emb.departures_sign, FERRY_DEPARTURES_SIGN, [40.0, 85.0, 0.0, 120.0], cascades_for(1.25), false, None, None);
         load_emb("ferryBayPatio", &emb.bay_patio, FERRY_BAY_PATIO, [34.0, 80.0, 0.0, near], cascades_for(2.75), false, Some(24.0), Some(11.0));
         load_emb("ferryBronzePlaque", &emb.bronze_plaque, FERRY_BRONZE_PLAQUE, [30.0, 65.0, 0.0, 90.0], cascades_for(0.85), false, None, None);
+        load_emb("ferryGourmetCounter", &emb.gourmet_counter, FERRY_GOURMET_COUNTER, [36.0, 75.0, 0.0, 120.0], cascades_for(2.85), false, Some(26.0), None);
+        load_emb("ferryBistroSet", &emb.bistro_set, FERRY_BISTRO_SET, [30.0, 68.0, 0.0, 110.0], cascades_for(1.10), false, Some(22.0), None);
     }
     // pedestrian signal post
     {

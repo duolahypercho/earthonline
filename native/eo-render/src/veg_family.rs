@@ -23,8 +23,9 @@ use crate::props_lib2::arbor_models::{ARBOR_BASE, ARBOR_MODELS};
 use crate::props_lib2::ground_plant_models::GROUND_PLANT_BASE;
 use crate::props_lib2::vegetation_models as vm;
 use crate::props_lib2::{
-    BEDDING_BASE, BOAT_BASE, CHAIN_LINK_BASE, CUT_TURF, EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO,
-    FERRY_DEPARTURES_SIGN, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, GRANT_LAMP, HUMMINGBIRD, LAMP_EMBARCADERO, MALLARD_BASE, MONKEYFLOWER_BASE,
+    BEDDING_BASE, BOAT_BASE, CHAIN_LINK_BASE, CUT_TURF, EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BISTRO_SET,
+    FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO, FERRY_DEPARTURES_SIGN, FERRY_GOURMET_COUNTER, FERRY_GREAT_SEAL,
+    FERRY_MARKET_STALL, GRANT_LAMP, HUMMINGBIRD, LAMP_EMBARCADERO, MALLARD_BASE, MONKEYFLOWER_BASE,
     OH_BASE, SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_POLE_BASE, SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE,
     VERGE_LIFE_BASE, WALL_METER_RECESSED, WORN_TURF_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
 };
@@ -247,6 +248,8 @@ pub const ROWS: &[Row] = &[
     one(FERRY_DEPARTURES_SIGN, None, "the Ferry Building Central Crossing overhead departures signboard"),
     one(FERRY_BAY_PATIO, None, "the Ferry Building bayfront East Pier waterfront dining pergola patio"),
     one(FERRY_BRONZE_PLAQUE, None, "the Ferry Building 1898 historic cast-bronze landmark plaque"),
+    one(FERRY_GOURMET_COUNTER, None, "the Ferry Building 1F honey-oak and Carrara marble gourmet bakery and espresso counter"),
+    one(FERRY_BISTRO_SET, None, "the Ferry Building 1F Parisian woven-rattan bistro dining set and A-frame chalkboard"),
     row(ARBOR_BASE, MODEL_END, Some(StreetTree), "the arbor street trees (`--arbor`)"),
 ];
 
@@ -308,7 +311,8 @@ mod tests {
         }
         for m in [
             vm::V_ROCK, vm::V_ROCK + vm::V_ROCKS - 1, HUMMINGBIRD, MALLARD_BASE, MALLARD_BASE + 1, YARD_FENCE, YARD_ITEM_BASE, BOAT_BASE,
-            CHAIN_LINK_BASE, GRANT_LAMP, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, FERRY_DEPARTURES_SIGN, FERRY_BAY_PATIO, FERRY_BRONZE_PLAQUE,
+            CHAIN_LINK_BASE, GRANT_LAMP, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, FERRY_DEPARTURES_SIGN, FERRY_BAY_PATIO,
+            FERRY_BRONZE_PLAQUE, FERRY_GOURMET_COUNTER, FERRY_BISTRO_SET,
         ] {
             assert_eq!(family_of(m), None, "model {m}");
         }

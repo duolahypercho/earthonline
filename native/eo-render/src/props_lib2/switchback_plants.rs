@@ -1220,9 +1220,9 @@ mod tests {
 
     #[test]
     fn model_ids_and_shader_constants_stay_aligned() {
-        use crate::props_lib2::{FERRY_BRONZE_PLAQUE, GRANT_LAMP, RENDER_MODEL_COUNT, SWITCHBACK_PLANT_BASE};
+        use crate::props_lib2::{FERRY_BISTRO_SET, GRANT_LAMP, RENDER_MODEL_COUNT, SWITCHBACK_PLANT_BASE};
         assert_eq!(SWITCHBACK_PLANT_BASE + COUNT, GRANT_LAMP);
-        assert_eq!(FERRY_BRONZE_PLAQUE as usize + 1, RENDER_MODEL_COUNT);
+        assert_eq!(FERRY_BISTRO_SET as usize + 1, RENDER_MODEL_COUNT);
         let types = crate::props::pr_types_src();
         assert!(types.contains(&format!("const PR_SB_PLANT_BASE: u32 = {}u;", crate::props_lib2::SWITCHBACK_PLANT_BASE)));
         assert!(types.contains(&format!("const PR_SB_PLANT_END: u32 = {}u;", crate::props_lib2::SWITCHBACK_PLANT_BASE + COUNT)));

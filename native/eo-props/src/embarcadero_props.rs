@@ -95,6 +95,22 @@ pub const MARKET_STALL_WEST_V_SURVEYED: f64 = -16.45;
 pub const MARKET_STALL_EAST_V_SURVEYED: f64 = -26.55;
 pub const MARKET_STALL_Y_REL_M: f64 = 0.02;
 
+/// 1F Great Nave honey-oak & Carrara marble gourmet bakery and espresso counter alcoves
+/// (`ferryGourmetCounter-v1.glb`, 3.70 m W x 1.40 m D x 2.85 m H, depth `±0.70 m`),
+/// strictly recessed outside the `v in [-25.6, -17.4]` central concourse walkway in the
+/// 8 reserved gourmet bays (Bay 3 West anchors the `hero4` foreground).
+pub const WEST_GOURMET_BAYS: [usize; 4] = [3, 7, 16, 20];
+pub const EAST_GOURMET_BAYS: [usize; 4] = [2, 6, 16, 20];
+
+/// 1F Great Nave Parisian woven-rattan bistro dining sets + companion A-frame menu chalkboards
+/// (`ferryBistroSet-v1.glb`, 1.58 m W x 1.32 m D x 1.10 m H, front `-0.647 m`), tucked neatly
+/// beside open shop alcove flanks leaving an unobstructed `5.8 m` central walking spine
+/// (`v in [-24.4, -18.6]`).
+pub const WEST_BISTRO_BAYS: [usize; 4] = [1, 5, 9, 18];
+pub const EAST_BISTRO_BAYS: [usize; 4] = [1, 4, 8, 18];
+pub const BISTRO_SET_WEST_V_SURVEYED: f64 = -17.95;
+pub const BISTRO_SET_EAST_V_SURVEYED: f64 = -25.05;
+
 /// Bay center `u` (surveyed metres) for 1F Great Nave artisan marketplace stall alcove `bay` (`0..26`),
 /// matching `eo-landmarks::ferry_interior` (`NAVE_U0 = 4.6`, `NAVE_U1 = 196.2`, `NAVE_BAYS = 26`).
 #[inline]
@@ -134,6 +150,8 @@ pub struct EmbarcaderoAssets {
     pub departures_sign: StreetProp,
     pub bay_patio: StreetProp,
     pub bronze_plaque: StreetProp,
+    pub gourmet_counter: StreetProp,
+    pub bistro_set: StreetProp,
 }
 
 fn load_entry(repo: &Path, key: &str) -> Result<StreetProp> {
@@ -167,6 +185,8 @@ pub fn load(repo: &Path) -> Result<EmbarcaderoAssets> {
         departures_sign: load_entry(repo, "ferryDeparturesSign")?,
         bay_patio: load_entry(repo, "ferryBayPatio")?,
         bronze_plaque: load_entry(repo, "ferryBronzePlaque")?,
+        gourmet_counter: load_entry(repo, "ferryGourmetCounter")?,
+        bistro_set: load_entry(repo, "ferryBistroSet")?,
     })
 }
 
@@ -775,6 +795,26 @@ pub fn has_ferry_hero_tile(key: (i32, i32)) -> bool {
                 return true;
             }
         }
+        for &b in &WEST_GOURMET_BAYS {
+            if hits(market_stall_bay_u(b), MARKET_STALL_WEST_V_SURVEYED) {
+                return true;
+            }
+        }
+        for &b in &EAST_GOURMET_BAYS {
+            if hits(market_stall_bay_u(b), MARKET_STALL_EAST_V_SURVEYED) {
+                return true;
+            }
+        }
+        for &b in &WEST_BISTRO_BAYS {
+            if hits(market_stall_bay_u(b), BISTRO_SET_WEST_V_SURVEYED) {
+                return true;
+            }
+        }
+        for &b in &EAST_BISTRO_BAYS {
+            if hits(market_stall_bay_u(b), BISTRO_SET_EAST_V_SURVEYED) {
+                return true;
+            }
+        }
     }
     if corridor_on {
         for &u_s in &BAY_PATIO_U_SURVEYED {
@@ -796,7 +836,9 @@ pub fn has_ferry_hero_tile(key: (i32, i32)) -> bool {
 /// grounded non-vegetation everyday promenade furniture (`WasteBin`, `BikeRack`, `SandwichBoard`,
 /// `NewsBox`), and switch-gated true-4K Ferry Building interior & waterfront hero GLBs:
 /// - `ferry_interior()` ON: 2F Great Seal medallion (`ferryGreatSeal-v1.glb`), 16 1F open-alcove
-///   artisan marketplace stalls (`ferryMarketStall-v1.glb`), and Central Crossing double-sided
+///   artisan marketplace stalls (`ferryMarketStall-v1.glb`), 8 1F honey-oak & marble gourmet
+///   bakery/espresso counters (`ferryGourmetCounter-v1.glb`), 8 1F Parisian woven-rattan bistro
+///   sets + A-frame chalkboards (`ferryBistroSet-v1.glb`), and Central Crossing double-sided
 ///   amber-LED departures sign (`ferryDeparturesSign-v1.glb`).
 /// - `corridor_plaza_arch()` ON: 5 bayfront East Pier cedar waterfront dining pergolas
 ///   (`ferryBayPatio-v1.glb`) and 2 central west pavilion 1898 cast-bronze plaques
@@ -920,6 +962,66 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
                 variant: crate::FERRY_DEPARTURES_SIGN_VARIANT,
                 live: Live::None,
             });
+        }
+
+        // 4. 8 1F honey-oak & Carrara marble gourmet bakery/espresso counters in the 8 reserved bays:
+        //    4 West alcoves (`WEST_GOURMET_BAYS`, v = -16.45, facing East -> yaw + PI) &
+        //    4 East alcoves (`EAST_GOURMET_BAYS`, v = -26.55, facing West -> yaw).
+        for &bay in &WEST_GOURMET_BAYS {
+            let [gx, gz] = ferry_xz(market_stall_bay_u(bay) * s, MARKET_STALL_WEST_V_SURVEYED * s);
+            if eo_street::tile_key(gx, gz) == key {
+                out.props.push(Prop {
+                    model: Model::FerryCafePatio,
+                    pos: [gx, get_base_y() + MARKET_STALL_Y_REL_M, gz],
+                    yaw: yaw + PI,
+                    scale: [1.0, 1.0, 1.0],
+                    variant: crate::FERRY_GOURMET_COUNTER_VARIANT,
+                    live: Live::None,
+                });
+            }
+        }
+        for &bay in &EAST_GOURMET_BAYS {
+            let [gx, gz] = ferry_xz(market_stall_bay_u(bay) * s, MARKET_STALL_EAST_V_SURVEYED * s);
+            if eo_street::tile_key(gx, gz) == key {
+                out.props.push(Prop {
+                    model: Model::FerryCafePatio,
+                    pos: [gx, get_base_y() + MARKET_STALL_Y_REL_M, gz],
+                    yaw,
+                    scale: [1.0, 1.0, 1.0],
+                    variant: crate::FERRY_GOURMET_COUNTER_VARIANT,
+                    live: Live::None,
+                });
+            }
+        }
+
+        // 5. 8 1F Parisian woven-rattan bistro seating clusters + companion A-frame menu chalkboards
+        //    tucked beside open alcove flanks (`WEST_BISTRO_BAYS` at v = -17.95 facing East, `EAST_BISTRO_BAYS`
+        //    at v = -25.05 facing West), leaving an unobstructed `5.8 m` central spine (`v = -24.4..-18.6`).
+        for &bay in &WEST_BISTRO_BAYS {
+            let [bx, bz] = ferry_xz(market_stall_bay_u(bay) * s, BISTRO_SET_WEST_V_SURVEYED * s);
+            if eo_street::tile_key(bx, bz) == key {
+                out.props.push(Prop {
+                    model: Model::FerryCafePatio,
+                    pos: [bx, get_base_y() + MARKET_STALL_Y_REL_M, bz],
+                    yaw: yaw + PI,
+                    scale: [1.0, 1.0, 1.0],
+                    variant: crate::FERRY_BISTRO_SET_VARIANT,
+                    live: Live::None,
+                });
+            }
+        }
+        for &bay in &EAST_BISTRO_BAYS {
+            let [bx, bz] = ferry_xz(market_stall_bay_u(bay) * s, BISTRO_SET_EAST_V_SURVEYED * s);
+            if eo_street::tile_key(bx, bz) == key {
+                out.props.push(Prop {
+                    model: Model::FerryCafePatio,
+                    pos: [bx, get_base_y() + MARKET_STALL_Y_REL_M, bz],
+                    yaw,
+                    scale: [1.0, 1.0, 1.0],
+                    variant: crate::FERRY_BISTRO_SET_VARIANT,
+                    live: Live::None,
+                });
+            }
         }
     }
 

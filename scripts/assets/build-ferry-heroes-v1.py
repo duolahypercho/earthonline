@@ -1,9 +1,9 @@
-"""Build the 5 true-4K Ferry Building Corridor & Interior hero GLBs (v1, 4K PBR + semantic shader tags).
+"""Build the 7 true-4K Ferry Building Corridor & Interior hero GLBs (v1, 4K PBR + semantic shader tags).
 
 Usage (headless, Blender 5.3.0):
   /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup \\
       --python scripts/assets/build-ferry-heroes-v1.py -- \\
-      [kind ...] [--pbr-dir DIR] [--renders DIR] [--no-build]
+      [kind ...] [--pbr-dir DIR] [--interior-pbr-dir DIR] [--renders DIR] [--no-build]
 
 Assets built into public/assets/street-props/:
   1. ferryGreatSeal-v1.glb       - 1898 2F Grand Nave circular State of California Great Seal
@@ -22,8 +22,8 @@ Assets built into public/assets/street-props/:
   3. ferryDeparturesSign-v1.glb  - Central Crossing overhead double-sided hanging dark-bronze
                                    amber-LED `FERRY DEPARTURES - GATES B C E F G` board
                                    (4.80 m W x 0.24 m D x 1.25 m H including ceiling suspension
-                                   rods; `:emissive-glass` amber LED schedule display on both
-                                   sides; <= 1,800 tris).
+                                   rods; anti-glare matte `:emissive-glass` amber LED schedule
+                                   display on both sides; <= 1,800 tris).
   4. ferryBayPatio-v1.glb        - Bayfront East Pier weathered cedar waterfront dining pergola
                                    (5.20 m W x 3.20 m D x 2.75 m H; cedar frame & rafters,
                                    navy/cream striped Sunbrella market umbrella & valance,
@@ -33,6 +33,24 @@ Assets built into public/assets/street-props/:
   5. ferryBronzePlaque-v1.glb    - Ornate 1898 cast-bronze historic landmark plaque with verdigris
                                    crevices & carved Beaux-Arts Colusa sandstone rosette/dentil
                                    plinth surround (1.15 m W x 0.10 m D x 0.85 m H; <= 900 tris).
+  6. ferryGourmetCounter-v1.glb  - 1F Great Nave honey-oak & Carrara marble gourmet bakery and
+                                   espresso counter alcove (3.70 m W x 1.40 m D x 2.85 m H;
+                                   vertical golden honey-oak slatted base, bronze toe-kick &
+                                   brass footrail, Carrara marble countertop, open-front brass &
+                                   low-iron glass pastry vitrine with tiered sourdough/croissant/
+                                   tart/cheese shelves, brushed stainless dual-group espresso
+                                   machine & conical hopper grinder, white ceramic subway-tile
+                                   wall + framed `BAY BAKERY & ESPRESSO` slate chalkboard, warm
+                                   honey-oak gourmet pantry shelving, dark-bronze canopy rail &
+                                   recessed brass soffit spotlights; <= 5,500 tris).
+  7. ferryBistroSet-v1.glb       - 1F Great Nave Parisian woven French rattan bistro dining set
+                                   with companion A-frame chalkboard menu stand (1.55 m W x
+                                   1.32 m D x 1.10 m H; veined Carrara marble square cafe table
+                                   with brass rim & cast-iron pedestal, glass flower vase with
+                                   sunlit yellow daisy bouquet, twin porcelain espresso cups on
+                                   saucers, two curved honey-oak bentwood & woven rattan bistro
+                                   chairs, double-sided `FERRY BUILDING MARKETPLACE` walnut
+                                   A-frame chalkboard menu stand; <= 4,500 tris).
 
 Provenance manifest updated alongside the GLBs (preserving existing entries untouched):
   public/assets/street-props/embarcadero-props-v1.provenance.json
@@ -68,6 +86,10 @@ OUT_PROV = os.path.join(OUT_DIR, 'embarcadero-props-v1.provenance.json')
 DEFAULT_PBR_DIR = os.environ.get(
     'NANO_BANANA_PBR_DIR',
     '/Users/ziwenxu/.gemini/antigravity/brain/de379d5f-893f-4ae5-b73c-f8f8d893918b/scratch/ferry-corridor-audit/nano-banana-pbr',
+)
+DEFAULT_INTERIOR_PBR_DIR = os.environ.get(
+    'NANO_BANANA_INTERIOR_DIR',
+    '/Users/ziwenxu/.gemini/antigravity/brain/de379d5f-893f-4ae5-b73c-f8f8d893918b/scratch/ferry-corridor-audit/nb-interior',
 )
 
 ATLAS_PX = 4096
@@ -109,6 +131,18 @@ HERO_SOURCES = [
         value='San Francisco Ferry Building 1898 historic cast-bronze architectural dedication plaque (Architect A. Page Brown, Est. 1898, Port of San Francisco) framed in carved Colusa sandstone plinth surround (1.15 m x 0.10 m x 0.85 m)',
         url='https://www.ferrybuildingmarketplace.com/history/',
         usedFor='ferryBronzePlaque-v1.glb 1.15 m x 0.10 m x 0.85 m cast-bronze plaque & sandstone plinth',
+    ),
+    dict(
+        id='sf-ferry-building-gourmet-counters',
+        value='San Francisco Ferry Building Marketplace 1F honey-oak slatted & Carrara marble gourmet bakery and espresso alcoves (3.70 m W x 1.40 m D x 2.85 m H; pastry & cheese display showcase, commercial dual-group stainless espresso bar, glazed white subway tile & framed slate chalkboard, honey-oak gourmet pantry shelving)',
+        url='https://www.ferrybuildingmarketplace.com/merchants/',
+        usedFor='ferryGourmetCounter-v1.glb 3.70 m x 1.40 m x 2.85 m honey-oak & marble bakery/espresso hero counter',
+    ),
+    dict(
+        id='sf-ferry-building-bistro-sets',
+        value='San Francisco Ferry Building Marketplace 1F interior Parisian café seating clusters beside open alcove flanks (1.55 m W x 1.32 m D x 1.10 m H; veined Carrara marble brass-rimmed café table, woven French rattan bistro chairs, floral vase & espresso cups, standing walnut A-frame menu chalkboard)',
+        url='https://www.ferrybuildingmarketplace.com/merchants/',
+        usedFor='ferryBistroSet-v1.glb 1.55 m x 1.32 m x 1.10 m Parisian bistro seating & A-frame chalkboard hero set',
     ),
 ]
 
@@ -163,6 +197,40 @@ SEMANTIC_MATS = {
         dict(name='plaque_sandstone_plinth:stone', shaderTag='stone', surfaceClass='stone-concrete',
              surfaceTagId=9, is_metal=False),
     ],
+    'ferryGourmetCounter': [
+        dict(name='gourmet_honey_oak:wood', shaderTag='wood', surfaceClass='wood',
+             surfaceTagId=6, is_metal=False),
+        dict(name='gourmet_marble_tile:stone', shaderTag='stone', surfaceClass='stone-concrete',
+             surfaceTagId=9, is_metal=False),
+        dict(name='gourmet_stainless_brass:metal', shaderTag='metal', surfaceClass='bare-metal',
+             surfaceTagId=2, is_metal=True),
+        dict(name='gourmet_bronze_canopy:bronze', shaderTag='bronze', surfaceClass='bare-metal',
+             surfaceTagId=2, is_metal=True),
+        dict(name='gourmet_chalkboard_slate:painted-metal', shaderTag='painted-metal', surfaceClass='painted-metal',
+             surfaceTagId=1, is_metal=False),
+        dict(name='gourmet_vitrine_glass:clear-glass', shaderTag='clear-glass', surfaceClass='emissive-glass',
+             surfaceTagId=4, is_metal=False, alpha_blend=0.24),
+        dict(name='gourmet_artisan_pastry:fabric', shaderTag='fabric', surfaceClass='fabric',
+             surfaceTagId=5, is_metal=False),
+    ],
+    'ferryBistroSet': [
+        dict(name='bistro_carrara_marble:stone', shaderTag='stone', surfaceClass='stone-concrete',
+             surfaceTagId=9, is_metal=False),
+        dict(name='bistro_rattan_weave:fabric', shaderTag='fabric', surfaceClass='fabric',
+             surfaceTagId=5, is_metal=False),
+        dict(name='bistro_honey_oak:wood', shaderTag='wood', surfaceClass='wood',
+             surfaceTagId=6, is_metal=False),
+        dict(name='bistro_chalkboard_slate:painted-metal', shaderTag='painted-metal', surfaceClass='painted-metal',
+             surfaceTagId=1, is_metal=False),
+        dict(name='bistro_brass_rim:metal', shaderTag='metal', surfaceClass='bare-metal',
+             surfaceTagId=2, is_metal=True),
+        dict(name='bistro_cast_iron_base:iron', shaderTag='iron', surfaceClass='cast-iron',
+             surfaceTagId=3, is_metal=True),
+        dict(name='bistro_vase_glass:clear-glass', shaderTag='clear-glass', surfaceClass='emissive-glass',
+             surfaceTagId=4, is_metal=False, alpha_blend=0.24),
+        dict(name='bistro_floral_bouquet:foliage', shaderTag='foliage', surfaceClass='foliage',
+             surfaceTagId=7, is_metal=False),
+    ],
 }
 
 MATERIAL_DESCRIPTIONS = {
@@ -177,7 +245,7 @@ MATERIAL_DESCRIPTIONS = {
     'stall_artisan_goods:fabric': 'linen-lined sourdough bread & croissant baskets and lush California dahlia, sunflower & hydrangea market bouquets',
     'departures_bronze_frame:bronze': 'beveled dark-bronze overhead signage cabinet with raised brushed-brass FERRY DEPARTURES header lettering & corner rivets',
     'departures_hanger_steel:iron': 'gunmetal-steel vertical ceiling suspension rods, clevis shackles and soffit escutcheon flanges',
-    'departures_led_glass:emissive-glass': 'double-sided recessed dark-glass warm amber-LED departure schedule display matrix',
+    'departures_led_glass:emissive-glass': 'double-sided recessed matte anti-glare dark-glass warm amber-LED departure schedule display matrix',
     'bay_patio_cedar:wood': 'weathered coastal cedar waterfront dining pergola posts, knee braces, sculpted beams, rafters & wood umbrella pole',
     'bay_patio_umbrella_canvas:fabric': 'navy-blue and cream striped woven Sunbrella canvas octagonal market umbrella & pergola header valance',
     'bay_patio_bistro_metal:painted-metal': 'dark coastal charcoal-green powder-coated Parisian bistro tables/chairs and coastal-weathered aluminum FERRY PLAZA wayfinding sign',
@@ -185,6 +253,21 @@ MATERIAL_DESCRIPTIONS = {
     'bay_patio_iron_hardware:iron': 'bolted dark gunmetal cast-iron pergola post shoes, tie brackets, umbrella weighted base & coastal sign post',
     'plaque_cast_bronze:bronze': 'aged 1898 cast-bronze historic landmark dedication plaque with raised brass lettering, beaded border & verdigris crevices',
     'plaque_sandstone_plinth:stone': 'carved Beaux-Arts Colusa sandstone rosette coffer, dentil frieze and stepped architectural plinth surround',
+    'gourmet_honey_oak:wood': 'tightly spaced vertical golden honey-oak counter slats, oak chalkboard frame, gourmet back pantry shelving & espresso portafilter handles',
+    'gourmet_marble_tile:stone': 'veined Carrara marble countertop slab, white glazed ceramic subway tile back wall & porcelain espresso cups',
+    'gourmet_stainless_brass:metal': 'brushed stainless-steel commercial dual-group espresso machine, gleaming brass customer footrail, showcase mullions & soffit spotlight bezels',
+    'gourmet_bronze_canopy:bronze': 'dark-bronze architectural canopy header rail, alcove framing pilasters, recessed toe-kick & coffee grinder base',
+    'gourmet_chalkboard_slate:painted-metal': 'oak-framed matte black slate BAY BAKERY & ESPRESSO menu chalkboard',
+    'gourmet_vitrine_glass:clear-glass': 'crystal-clear low-iron tempered pastry showcase glazing canopy, sneeze shield, side cheeks & glossy olive oil bottles',
+    'gourmet_artisan_pastry:fabric': 'tiered artisan bakery croissants, sourdough boules, fruit tarts, cheese wheels & woven gourmet pantry baskets',
+    'bistro_carrara_marble:stone': 'veined white Carrara marble square cafe tabletop & glazed porcelain espresso cups and saucers',
+    'bistro_rattan_weave:fabric': 'black-and-white woven Parisian French rattan bistro chair seats and curved backrests',
+    'bistro_honey_oak:wood': 'sculpted steam-bent golden honey-oak bistro chair frames & standing walnut/oak A-frame menu chalkboard rails',
+    'bistro_chalkboard_slate:painted-metal': 'double-sided matte black slate FERRY BUILDING MARKETPLACE A-frame menu chalkboard panels',
+    'bistro_brass_rim:metal': 'gleaming brushed-brass cafe tabletop perimeter band & A-frame top folding hinges',
+    'bistro_cast_iron_base:iron': 'matte sand-cast iron Parisian cafe table pedestal column, curved scroll feet & A-frame spreader stays',
+    'bistro_vase_glass:clear-glass': 'clear low-iron glass tabletop flower vase with glossy specular water-line shimmer',
+    'bistro_floral_bouquet:foliage': 'sunlit yellow daisy blooms & coastal olive foliage tabletop centerpiece bouquet',
 }
 
 
@@ -651,7 +734,10 @@ def build_atlas_departures_sign(masters):
     dark_glass = np.clip(led_lin, np.float32(0.032), np.float32(0.95))
     amber_boost = dark_glass * (np.float32(1.0) + led_glow[:, :, None] * (np.float32(0.35) + np.float32(0.25) * dot_grid[:, :, None]))
     alb[y_bot:y_hdr] = np.clip(amber_boost, np.float32(0.032), np.float32(0.98))
-    rough[y_bot:y_hdr] = np.clip(np.float32(0.09) + (np.float32(1.0) - led_glow) * np.float32(0.03), 0.06, 0.14)
+    # Matte anti-glare etched optical display surface (`rough ~ 0.64`, `metallic = 0.0`) so overhead
+    # Central Crossing skylight & crossing lamps NEVER create a white specular glare blob washing out
+    # `OAKLAND 12:40` / `TIBURON 12:45` (`interior2` C5).
+    rough[y_bot:y_hdr] = np.clip(np.float32(0.64) + (np.float32(1.0) - led_glow) * np.float32(0.04), 0.60, 0.70)
     metal[y_bot:y_hdr] = np.float32(0.0)
     ao[y_bot:y_hdr] = np.float32(1.0)
     height[y_bot:y_hdr] = led_glow * dot_grid * np.float32(0.06)
@@ -1017,6 +1103,365 @@ def build_atlas_bay_patio(masters):
     metal[:t, q:] = ir_m
     ao[:t, q:] = ir_ao
     height[:t, q:] = ir_h
+
+    nrm = scharr_normal(height, strength=4.2)
+    return alb, rough, metal, ao, nrm
+
+
+def build_atlas_gourmet_counter(masters):
+    """Full 4096x4096 composite PBR atlas for ferryGourmetCounter-v1.glb.
+    Layout (Blender UV v=0 bottom, v=1 top):
+      - TL [0.00..0.50, 0.5625..1.00] (2048x1792): Stocked pastry, sourdough, tart & cheese shelves
+      - TR [0.50..1.00, 0.5625..1.00] (2048x1792): White glazed ceramic subway tile + oak-framed
+                                                   `BAY BAKERY & ESPRESSO` slate chalkboard
+      - ML [0.00..0.50, 0.125..0.5625] (2048x1792):
+          * Upper [0.4219..0.5625] (2048x576): Veined white Carrara marble countertop slab
+          * Lower [0.1250..0.4219] (2048x1216): Tightly spaced vertical golden honey-oak slats
+      - MR [0.50..1.00, 0.125..0.5625] (2048x1792): Honey-oak gourmet pantry & espresso bar shelving
+      - Bottom Hardware Strip [0.00..1.00, 0.00..0.125] (4096x512):
+          * [0.00..0.25]: Brushed stainless steel (commercial dual-group espresso machine)
+          * [0.25..0.50]: Gleaming architectural brass (footrail, showcase mullions, spotlight bezels)
+          * [0.50..0.75]: Dark architectural bronze (canopy header rail, pilasters, toe-kick)
+          * [0.75..1.00, 0.0625..0.125]: Clear low-iron tempered pastry showcase glass
+          * [0.75..0.875, 0.00..0.0625]: Glazed porcelain espresso cups
+          * [0.875..1.00, 0.00..0.0625]: Warm recessed soffit spotlight diffuser lens
+    """
+    H = W = ATLAS_PX
+    y_hw = H // 8         # 512 px (v = 0.125)
+    y_mid = y_hw + (H - y_hw) // 2  # 2304 px (v = 0.5625)
+    h_q = H - y_mid       # 1792 px
+    x_mid = W // 2        # 2048 px
+    t = W // 4            # 1024 px
+
+    alb = np.zeros((H, W, 3), dtype=np.float32)
+    rough = np.full((H, W), 0.65, dtype=np.float32)
+    metal = np.zeros((H, W), dtype=np.float32)
+    ao = np.ones((H, W), dtype=np.float32)
+    height = np.zeros((H, W), dtype=np.float32)
+
+    gc = masters['gourmet']
+
+    # 1. TL: Stocked artisan bakery pastry, sourdough, fruit tart & cheese display shelves
+    tl_src = crop_quad(gc, 0.000, 0.500, 0.500, 1.000)
+    tl_up = unsharp_srgb(lanczos3_resize(tl_src, h_q, x_mid), amount=0.52, passes=2)
+    tl_lin = clamp_dielectric_linear(
+        srgb_decode(tl_up) * np.array([1.10, 1.07, 1.02], dtype=np.float32), lo=0.036, hi=0.84,
+    )
+    tl_lum = luma_rgb(tl_up)
+    tl_sat = np.max(tl_up, axis=2) - np.min(tl_up, axis=2)
+    tl_blur = box_blur_3x3(box_blur_3x3(tl_lum))
+    is_marble_platter = ss_np(0.62, 0.80, tl_lum) * (np.float32(1.0) - ss_np(0.04, 0.14, tl_sat))
+    alb[y_mid:, :x_mid] = tl_lin
+    rough[y_mid:, :x_mid] = np.clip(
+        np.float32(0.64) - is_marble_platter * np.float32(0.42) + (np.float32(0.5) - tl_lum) * np.float32(0.10),
+        0.18, 0.84,
+    )
+    metal[y_mid:, :x_mid] = np.float32(0.0)
+    ao[y_mid:, :x_mid] = np.clip(np.float32(0.58) + tl_lum * np.float32(0.42), 0.46, 1.0)
+    height[y_mid:, :x_mid] = (
+        (np.float32(1.0) - is_marble_platter) * np.float32(0.28)
+        + (tl_lum - tl_blur) * np.float32(0.95)
+        + tl_lum * np.float32(0.22)
+    )
+
+    # 2. TR: White glazed ceramic subway tile wall + oak-framed `BAY BAKERY & ESPRESSO` slate chalkboard
+    tr_src = crop_quad(gc, 0.500, 0.500, 1.000, 1.000)
+    tr_up = unsharp_srgb(lanczos3_resize(tr_src, h_q, x_mid), amount=0.55, passes=2)
+    tr_lin = clamp_dielectric_linear(srgb_decode(tr_up), lo=0.032, hi=0.84)
+    tr_lum = luma_rgb(tr_up)
+    tr_blur = box_blur_3x3(box_blur_3x3(box_blur_3x3(tr_lum)))
+    tr_fine = hash_noise_2d(h_q, x_mid, 384, 384, 6601)
+    # Exact chalkboard slate mask inside TR (`x_rel 84..427, y_rel 140..359` out of 512x512)
+    yy_r = np.linspace(0.0, 1.0, h_q, dtype=np.float32)[:, None]
+    xx_r = np.linspace(0.0, 1.0, x_mid, dtype=np.float32)[None, :]
+    in_slate = ((xx_r >= 84.0 / 512.0) & (xx_r <= 427.0 / 512.0)
+                & (yy_r >= 140.0 / 512.0) & (yy_r <= 359.0 / 512.0)).astype(np.float32)
+    in_frame_box = ((xx_r >= 72.0 / 512.0) & (xx_r <= 439.0 / 512.0)
+                    & (yy_r >= 128.0 / 512.0) & (yy_r <= 371.0 / 512.0)).astype(np.float32)
+    in_oak_frame = np.clip(in_frame_box - in_slate, 0.0, 1.0)
+    in_tile = np.clip(np.float32(1.0) - in_frame_box, 0.0, 1.0)
+    grout = ss_np(-0.015, -0.095, tr_lum - tr_blur) * in_tile
+    alb[y_mid:, x_mid:] = tr_lin
+    rough[y_mid:, x_mid:] = np.clip(
+        in_tile * (np.float32(0.18) + grout * np.float32(0.64))
+        + in_oak_frame * (np.float32(0.46) + (tr_fine - np.float32(0.5)) * np.float32(0.08))
+        + in_slate * (np.float32(0.86) + (tr_fine - np.float32(0.5)) * np.float32(0.05)),
+        0.16, 0.92,
+    )
+    metal[y_mid:, x_mid:] = np.float32(0.0)
+    ao[y_mid:, x_mid:] = np.clip(
+        in_tile * (np.float32(0.96) - grout * np.float32(0.32))
+        + in_oak_frame * np.float32(0.90)
+        + in_slate * np.float32(0.88),
+        0.52, 1.0,
+    )
+    height[y_mid:, x_mid:] = (
+        in_tile * ((tr_lum - tr_blur) * np.float32(0.55) - grout * np.float32(0.38))
+        + in_oak_frame * (np.float32(0.30) + (tr_fine - np.float32(0.5)) * np.float32(0.06))
+        + in_slate * ((tr_fine - np.float32(0.5)) * np.float32(0.04) + (tr_lum - tr_blur) * np.float32(0.18))
+    )
+
+    # 3. ML: Upper pure Carrara marble slab (`y_slat..y_mid`, 576 px) + Lower pure vertical golden honey-oak slats (`y_hw..y_slat`, 1216 px)
+    h_slat = 1216
+    y_slat = y_hw + h_slat   # 1728 px (v = 0.421875)
+    h_marb = y_mid - y_slat  # 576 px
+
+    # 3a. Pure veined Carrara marble countertop slab (cropped cleanly from GC BL v 0.374..0.496)
+    mb_src = crop_quad(gc, 0.004, 0.374, 0.496, 0.496)
+    mb_up = unsharp_srgb(lanczos3_resize(mb_src, h_marb, x_mid), amount=0.40, passes=2)
+    mb_lin = clamp_dielectric_linear(srgb_decode(mb_up), lo=0.05, hi=0.82)
+    mb_lum = luma_rgb(mb_up)
+    mb_fine = hash_noise_2d(h_marb, x_mid, 160, 320, 6602)
+    alb[y_slat:y_mid, :x_mid] = mb_lin
+    rough[y_slat:y_mid, :x_mid] = np.clip(
+        np.float32(0.18) + (np.float32(0.92) - mb_lum) * np.float32(0.14) + (mb_fine - np.float32(0.5)) * np.float32(0.04),
+        0.15, 0.32,
+    )
+    metal[y_slat:y_mid, :x_mid] = np.float32(0.0)
+    ao[y_slat:y_mid, :x_mid] = np.clip(np.float32(0.92) + mb_lum * np.float32(0.08), 0.84, 1.0)
+    height[y_slat:y_mid, :x_mid] = mb_lum * np.float32(0.12) + (mb_fine - np.float32(0.5)) * np.float32(0.03)
+
+    # 3b. Tightly spaced vertical golden honey-oak counter slats (cropped cleanly from GC BL v 0.004..0.318)
+    sl_src = crop_quad(gc, 0.004, 0.004, 0.496, 0.318)
+    sl_up = unsharp_srgb(lanczos3_resize(sl_src, h_slat, x_mid), amount=0.52, passes=2)
+    sl_lin = clamp_dielectric_linear(srgb_decode(sl_up), lo=0.036, hi=0.80)
+    sl_lum = luma_rgb(sl_up)
+    sl_blur = box_blur_3x3(box_blur_3x3(sl_lum))
+    sl_fine = hash_noise_2d(h_slat, x_mid, 64, 512, 6603)
+    slat_groove = ss_np(0.32, 0.14, sl_lum)
+    alb[y_hw:y_slat, :x_mid] = clamp_dielectric_linear(
+        sl_lin * (np.float32(0.96) + np.float32(0.08) * sl_fine[:, :, None]), lo=0.036, hi=0.80,
+    )
+    rough[y_hw:y_slat, :x_mid] = np.clip(
+        np.float32(0.46) + slat_groove * np.float32(0.32) + (sl_fine - np.float32(0.5)) * np.float32(0.08),
+        0.38, 0.84,
+    )
+    metal[y_hw:y_slat, :x_mid] = np.float32(0.0)
+    ao[y_hw:y_slat, :x_mid] = np.clip(np.float32(0.96) - slat_groove * np.float32(0.52), 0.36, 1.0)
+    height[y_hw:y_slat, :x_mid] = (
+        sl_lum * np.float32(0.65)
+        + (sl_lum - sl_blur) * np.float32(0.85)
+        - slat_groove * np.float32(0.45)
+        + (sl_fine - np.float32(0.5)) * np.float32(0.06)
+    )
+
+    # 4. MR: Honey-oak gourmet pantry & espresso bar back shelving (olive oil bottles, jars, cups, copper, baskets)
+    mr_src = crop_quad(gc, 0.500, 0.000, 1.000, 0.500)
+    mr_up = unsharp_srgb(lanczos3_resize(mr_src, h_q, x_mid), amount=0.52, passes=2)
+    mr_lin = clamp_dielectric_linear(
+        srgb_decode(mr_up) * np.array([1.10, 1.07, 1.02], dtype=np.float32), lo=0.034, hi=0.84,
+    )
+    mr_lum = luma_rgb(mr_up)
+    mr_blur = box_blur_3x3(box_blur_3x3(mr_lum))
+    mr_sat = np.max(mr_up, axis=2) - np.min(mr_up, axis=2)
+    is_glass_jar = ss_np(0.28, 0.12, mr_lum)
+    is_cup = ss_np(0.74, 0.88, mr_lum) * (np.float32(1.0) - ss_np(0.04, 0.14, mr_sat))
+    alb[y_hw:y_mid, x_mid:] = mr_lin
+    rough[y_hw:y_mid, x_mid:] = np.clip(
+        np.float32(0.56) - is_glass_jar * np.float32(0.34) - is_cup * np.float32(0.36),
+        0.16, 0.84,
+    )
+    metal[y_hw:y_mid, x_mid:] = np.float32(0.0)
+    ao[y_hw:y_mid, x_mid:] = np.clip(np.float32(0.64) + mr_lum * np.float32(0.36), 0.48, 1.0)
+    height[y_hw:y_mid, x_mid:] = mr_lum * np.float32(0.34) + (mr_lum - mr_blur) * np.float32(0.72)
+
+    # 5. Bottom 512 px hardware/metal/glass strip (`y in [0..512]`)
+    def put_hw(x0, x1, y0, y1, ta, tr, tm, tao, th):
+        alb[y0:y1, x0:x1] = ta
+        rough[y0:y1, x0:x1] = tr
+        metal[y0:y1, x0:x1] = tm
+        ao[y0:y1, x0:x1] = tao
+        height[y0:y1, x0:x1] = th
+
+    # [0.00..0.25]: Brushed stainless steel (commercial dual-group espresso machine)
+    put_hw(0, t, 0, y_hw, *synth_brushed_metal_tile(y_hw, t, base_hex='#dce0e4', rough_mid=0.22, metal_val=0.88, seed=6611))
+    # [0.25..0.50]: Gleaming architectural brass (footrail, showcase mullions, spotlight bezels)
+    put_hw(t, 2 * t, 0, y_hw, *synth_brushed_metal_tile(y_hw, t, base_hex='#cfa454', rough_mid=0.24, metal_val=0.90, seed=6612))
+    # [0.50..0.75]: Dark architectural bronze (canopy rail, pilasters, recessed toe-kick, hopper collar)
+    put_hw(2 * t, 3 * t, 0, y_hw, *synth_brushed_metal_tile(y_hw, t, base_hex='#362d26', rough_mid=0.36, metal_val=0.84, seed=6613))
+    # [0.75..1.00, top half]: Clear low-iron tempered pastry showcase glass (`rough = 0.08`)
+    y_gh = y_hw // 2
+    g_alb = np.broadcast_to(lin_hex('#8ea8b2')[None, None, :], (y_hw - y_gh, W - 3 * t, 3)).copy()
+    put_hw(3 * t, W, y_gh, y_hw, g_alb, np.full((y_hw - y_gh, W - 3 * t), 0.08, dtype=np.float32),
+           np.zeros((y_hw - y_gh, W - 3 * t), dtype=np.float32), np.ones((y_hw - y_gh, W - 3 * t), dtype=np.float32),
+           np.zeros((y_hw - y_gh, W - 3 * t), dtype=np.float32))
+    # [0.75..0.875, bottom half]: Glazed porcelain espresso cups (left) + clean solid golden honey-oak grain (right)
+    x_sp = 3 * t + t // 2
+    x_oak = 3 * t + t // 4
+    c_alb = np.broadcast_to(lin_hex('#ece8df')[None, None, :], (y_gh, x_oak - 3 * t, 3)).copy()
+    put_hw(3 * t, x_oak, 0, y_gh, c_alb, np.full((y_gh, x_oak - 3 * t), 0.16, dtype=np.float32),
+           np.zeros((y_gh, x_oak - 3 * t), dtype=np.float32), np.ones((y_gh, x_oak - 3 * t), dtype=np.float32),
+           np.zeros((y_gh, x_oak - 3 * t), dtype=np.float32))
+    # Clean ungrooved golden honey-oak timber grain for soffit, chalkboard miter frame & pantry shelf ledges!
+    oh_w = x_sp - x_oak
+    gy_o = hash_noise_2d(y_gh, oh_w, 8, 48, 6618)
+    gf_o = hash_noise_2d(y_gh, oh_w, 32, 240, 6619)
+    gr_o = gy_o * np.float32(0.55) + gf_o * np.float32(0.45)
+    oak_lo = lin_hex('#8a5f34')
+    oak_hi = lin_hex('#b88952')
+    oak_a = clamp_dielectric_linear(oak_lo[None, None, :] + (oak_hi - oak_lo)[None, None, :] * gr_o[:, :, None], lo=0.04, hi=0.78)
+    put_hw(x_oak, x_sp, 0, y_gh, oak_a,
+           np.clip(np.float32(0.46) + (np.float32(0.5) - gr_o) * np.float32(0.12), 0.38, 0.62),
+           np.zeros((y_gh, oh_w), dtype=np.float32),
+           np.clip(np.float32(0.90) + gr_o * np.float32(0.10), 0.80, 1.0),
+           (gr_o - np.float32(0.5)) * np.float32(0.10))
+    # [0.875..1.00, bottom half]: Warm recessed soffit spotlight lens / dark roasted espresso beans
+    x_bn = x_sp + (W - x_sp) // 2
+    l_alb = np.broadcast_to(lin_hex('#f2d088')[None, None, :], (y_gh, x_bn - x_sp, 3)).copy()
+    put_hw(x_sp, x_bn, 0, y_gh, l_alb, np.full((y_gh, x_bn - x_sp), 0.20, dtype=np.float32),
+           np.zeros((y_gh, x_bn - x_sp), dtype=np.float32), np.ones((y_gh, x_bn - x_sp), dtype=np.float32),
+           np.zeros((y_gh, x_bn - x_sp), dtype=np.float32))
+    bn_n = hash_noise_2d(y_gh, W - x_bn, 96, 96, 6621)
+    bn_a = clamp_dielectric_linear(lin_hex('#3b2213')[None, None, :] * (np.float32(0.75) + np.float32(0.50) * bn_n[:, :, None]), lo=0.032, hi=0.45)
+    put_hw(x_bn, W, 0, y_gh, bn_a, np.full((y_gh, W - x_bn), 0.34, dtype=np.float32),
+           np.zeros((y_gh, W - x_bn), dtype=np.float32), np.clip(np.float32(0.75) + np.float32(0.25) * bn_n, 0.55, 1.0),
+           (bn_n - np.float32(0.5)) * np.float32(0.22))
+
+    nrm = scharr_normal(height, strength=4.2)
+    return alb, rough, metal, ao, nrm
+
+
+def build_atlas_bistro_set(masters):
+    """Full 4096x4096 composite PBR atlas for ferryBistroSet-v1.glb.
+    Layout (Blender UV v=0 bottom, v=1 top):
+      - TL [0.00..0.50, 0.5625..1.00] (2048x1792): Veined white Carrara marble tabletop
+      - TR [0.50..1.00, 0.5625..1.00] (2048x1792): Black-and-white woven French rattan chair weave
+      - ML [0.00..0.50, 0.125..0.5625] (2048x1792): Dark walnut-framed A-frame chalkboard menu sign
+                                                    (`FERRY BUILDING MARKETPLACE`)
+      - MR-L [0.50..0.75, 0.125..0.5625] (1024x1792): Golden honey-oak grain (chair frames & A-frame)
+      - MR-R [0.75..1.00, 0.125..0.5625] (1024x1792): Sunlit yellow daisies & olive foliage bouquet
+      - Bottom Hardware Strip [0.00..1.00, 0.00..0.125] (4096x512):
+          * [0.00..0.25]: Gleaming brushed brass (tabletop perimeter rim & A-frame hinges)
+          * [0.25..0.50]: Matte sand-cast iron (cafe table pedestal & scroll feet)
+          * [0.50..0.625]: Glazed white porcelain (espresso cups & saucers)
+          * [0.625..0.75]: Rich dark espresso crema
+          * [0.75..1.00]: Clear architectural glass flower vase (`rough = 0.08`)
+    """
+    H = W = ATLAS_PX
+    y_hw = H // 8                   # 512 px (v = 0.125)
+    y_mid = y_hw + (H - y_hw) // 2  # 2304 px (v = 0.5625)
+    h_q = H - y_mid                 # 1792 px
+    x_mid = W // 2                  # 2048 px
+    t = W // 4                      # 1024 px
+
+    alb = np.zeros((H, W, 3), dtype=np.float32)
+    rough = np.full((H, W), 0.65, dtype=np.float32)
+    metal = np.zeros((H, W), dtype=np.float32)
+    ao = np.ones((H, W), dtype=np.float32)
+    height = np.zeros((H, W), dtype=np.float32)
+
+    bs = masters['bistro']
+
+    # 1. TL: Veined white Carrara marble tabletop (`rough = 0.16..0.28`)
+    tl_src = crop_quad(bs, 0.000, 0.500, 0.500, 1.000)
+    tl_up = unsharp_srgb(lanczos3_resize(tl_src, h_q, x_mid), amount=0.40, passes=2)
+    tl_lin = clamp_dielectric_linear(srgb_decode(tl_up), lo=0.05, hi=0.82)
+    tl_lum = luma_rgb(tl_up)
+    tl_fine = hash_noise_2d(h_q, x_mid, 256, 256, 7701)
+    alb[y_mid:, :x_mid] = tl_lin
+    rough[y_mid:, :x_mid] = np.clip(
+        np.float32(0.16) + (np.float32(0.94) - tl_lum) * np.float32(0.16) + (tl_fine - np.float32(0.5)) * np.float32(0.04),
+        0.14, 0.30,
+    )
+    metal[y_mid:, :x_mid] = np.float32(0.0)
+    ao[y_mid:, :x_mid] = np.clip(np.float32(0.92) + tl_lum * np.float32(0.08), 0.84, 1.0)
+    height[y_mid:, :x_mid] = tl_lum * np.float32(0.14) + (tl_fine - np.float32(0.5)) * np.float32(0.03)
+
+    # 2. TR: Black-and-white woven Parisian French rattan chair pattern
+    tr_src = crop_quad(bs, 0.500, 0.500, 1.000, 1.000)
+    tr_up = unsharp_srgb(lanczos3_resize(tr_src, h_q, x_mid), amount=0.55, passes=2)
+    tr_lin = clamp_dielectric_linear(srgb_decode(tr_up), lo=0.034, hi=0.82)
+    tr_lum = luma_rgb(tr_up)
+    tr_blur = box_blur_3x3(box_blur_3x3(tr_lum))
+    gap = ss_np(0.18, 0.05, tr_lum)
+    alb[y_mid:, x_mid:] = tr_lin
+    rough[y_mid:, x_mid:] = np.clip(np.float32(0.46) + gap * np.float32(0.38), 0.40, 0.88)
+    metal[y_mid:, x_mid:] = np.float32(0.0)
+    ao[y_mid:, x_mid:] = np.clip(np.float32(0.96) - gap * np.float32(0.55), 0.36, 1.0)
+    height[y_mid:, x_mid:] = tr_lum * np.float32(0.48) + (tr_lum - tr_blur) * np.float32(0.95) - gap * np.float32(0.42)
+
+    # 3. ML: Dark walnut-framed A-frame chalkboard menu sign (`FERRY BUILDING MARKETPLACE`)
+    ml_src = crop_quad(bs, 0.000, 0.000, 0.500, 0.500)
+    ml_up = unsharp_srgb(lanczos3_resize(ml_src, h_q, x_mid), amount=0.55, passes=2)
+    ml_lin = clamp_dielectric_linear(srgb_decode(ml_up), lo=0.032, hi=0.84)
+    ml_lum = luma_rgb(ml_up)
+    ml_blur = box_blur_3x3(box_blur_3x3(ml_lum))
+    ml_fine = hash_noise_2d(h_q, x_mid, 320, 320, 7702)
+    yy_m = np.linspace(0.0, 1.0, h_q, dtype=np.float32)[:, None]
+    xx_m = np.linspace(0.0, 1.0, x_mid, dtype=np.float32)[None, :]
+    in_slate = ((xx_m >= 26.0 / 512.0) & (xx_m <= 486.0 / 512.0)
+                & (yy_m >= 26.0 / 512.0) & (yy_m <= 486.0 / 512.0)).astype(np.float32)
+    in_walnut = np.float32(1.0) - in_slate
+    alb[y_hw:y_mid, :x_mid] = ml_lin
+    rough[y_hw:y_mid, :x_mid] = np.clip(
+        in_slate * (np.float32(0.86) + (ml_fine - np.float32(0.5)) * np.float32(0.05))
+        + in_walnut * (np.float32(0.44) + (ml_fine - np.float32(0.5)) * np.float32(0.08)),
+        0.38, 0.92,
+    )
+    metal[y_hw:y_mid, :x_mid] = np.float32(0.0)
+    ao[y_hw:y_mid, :x_mid] = np.clip(in_slate * np.float32(0.88) + in_walnut * np.float32(0.92), 0.72, 1.0)
+    height[y_hw:y_mid, :x_mid] = (
+        in_walnut * (np.float32(0.32) + (ml_fine - np.float32(0.5)) * np.float32(0.08))
+        + in_slate * ((ml_fine - np.float32(0.5)) * np.float32(0.04) + (ml_lum - ml_blur) * np.float32(0.18))
+    )
+
+    # 4a. MR-Left [0.50..0.75, 0.125..0.5625]: Warm golden honey-oak grain (bentwood chairs & A-frame legs)
+    ok_src = crop_quad(bs, 0.504, 0.004, 0.746, 0.496)
+    ok_up = unsharp_srgb(lanczos3_resize(ok_src, h_q, t), amount=0.45, passes=2)
+    ok_lin = clamp_dielectric_linear(srgb_decode(ok_up), lo=0.04, hi=0.78)
+    ok_lum = luma_rgb(ok_up)
+    ok_fine = hash_noise_2d(h_q, t, 64, 384, 7703)
+    alb[y_hw:y_mid, x_mid:x_mid + t] = ok_lin
+    rough[y_hw:y_mid, x_mid:x_mid + t] = np.clip(
+        np.float32(0.46) + (np.float32(0.5) - ok_lum) * np.float32(0.14) + (ok_fine - np.float32(0.5)) * np.float32(0.06),
+        0.36, 0.64,
+    )
+    metal[y_hw:y_mid, x_mid:x_mid + t] = np.float32(0.0)
+    ao[y_hw:y_mid, x_mid:x_mid + t] = np.clip(np.float32(0.88) + ok_lum * np.float32(0.12), 0.76, 1.0)
+    height[y_hw:y_mid, x_mid:x_mid + t] = ok_lum * np.float32(0.24) + (ok_fine - np.float32(0.5)) * np.float32(0.08)
+
+    # 4b. MR-Right [0.75..1.00, 0.125..0.5625]: Sunlit yellow daisies & olive foliage bouquet
+    fl_src = crop_quad(bs, 0.754, 0.004, 0.996, 0.496)
+    fl_up = unsharp_srgb(lanczos3_resize(fl_src, h_q, W - x_mid - t), amount=0.50, passes=2)
+    fl_lin = clamp_dielectric_linear(
+        srgb_decode(fl_up) * np.array([1.12, 1.10, 1.02], dtype=np.float32), lo=0.034, hi=0.84,
+    )
+    fl_lum = luma_rgb(fl_up)
+    fl_blur = box_blur_3x3(box_blur_3x3(fl_lum))
+    alb[y_hw:y_mid, x_mid + t:] = fl_lin
+    rough[y_hw:y_mid, x_mid + t:] = np.clip(np.float32(0.72) - fl_lum * np.float32(0.10), 0.56, 0.80)
+    metal[y_hw:y_mid, x_mid + t:] = np.float32(0.0)
+    ao[y_hw:y_mid, x_mid + t:] = np.clip(np.float32(0.56) + fl_lum * np.float32(0.44), 0.44, 1.0)
+    height[y_hw:y_mid, x_mid + t:] = fl_lum * np.float32(0.42) + (fl_lum - fl_blur) * np.float32(0.65)
+
+    # 5. Bottom 512 px hardware/ceramic/glass strip
+    def put_hw(x0, x1, ta, tr, tm, tao, th):
+        alb[:y_hw, x0:x1] = ta
+        rough[:y_hw, x0:x1] = tr
+        metal[:y_hw, x0:x1] = tm
+        ao[:y_hw, x0:x1] = tao
+        height[:y_hw, x0:x1] = th
+
+    # [0.00..0.25]: Gleaming brass tabletop perimeter rim & A-frame hinges (`metallic = 0.88`)
+    put_hw(0, t, *synth_brushed_metal_tile(y_hw, t, base_hex='#cfa252', rough_mid=0.22, metal_val=0.88, seed=7711))
+    # [0.25..0.50]: Sand-cast iron pedestal base & scroll feet
+    put_hw(t, 2 * t, *synth_dark_iron_tile(y_hw, t, base_hex='#27292c', rough_mid=0.46, metal_val=0.82, seed=7712))
+    # [0.50..0.625]: Glazed white porcelain espresso cups & saucers
+    x_cr = 2 * t + t // 2
+    p_alb = np.broadcast_to(lin_hex('#ede9e1')[None, None, :], (y_hw, x_cr - 2 * t, 3)).copy()
+    put_hw(2 * t, x_cr, p_alb, np.full((y_hw, x_cr - 2 * t), 0.16, dtype=np.float32),
+           np.zeros((y_hw, x_cr - 2 * t), dtype=np.float32), np.ones((y_hw, x_cr - 2 * t), dtype=np.float32),
+           np.zeros((y_hw, x_cr - 2 * t), dtype=np.float32))
+    # [0.625..0.750]: Rich dark espresso crema
+    e_alb = np.broadcast_to(lin_hex('#4d2a14')[None, None, :], (y_hw, 3 * t - x_cr, 3)).copy()
+    put_hw(x_cr, 3 * t, e_alb, np.full((y_hw, 3 * t - x_cr), 0.22, dtype=np.float32),
+           np.zeros((y_hw, 3 * t - x_cr), dtype=np.float32), np.ones((y_hw, 3 * t - x_cr), dtype=np.float32),
+           np.zeros((y_hw, 3 * t - x_cr), dtype=np.float32))
+    # [0.75..1.00]: Clear low-iron architectural glass flower vase (`rough = 0.08`)
+    v_alb = np.broadcast_to(lin_hex('#8aa8a8')[None, None, :], (y_hw, W - 3 * t, 3)).copy()
+    put_hw(3 * t, W, v_alb, np.full((y_hw, W - 3 * t), 0.08, dtype=np.float32),
+           np.zeros((y_hw, W - 3 * t), dtype=np.float32), np.ones((y_hw, W - 3 * t), dtype=np.float32),
+           np.zeros((y_hw, W - 3 * t), dtype=np.float32))
 
     nrm = scharr_normal(height, strength=4.2)
     return alb, rough, metal, ao, nrm
@@ -1963,6 +2408,537 @@ def build_ferry_bay_patio(m):
     }
 
 
+# ============================================================================ 6. ferryGourmetCounter (<= 5,500 tris)
+
+def build_ferry_gourmet_counter(m):
+    """3.70 m W x 1.40 m D x 2.85 m H honey-oak & Carrara marble gourmet bakery and espresso counter
+    hero asset for 1F Great Nave alcoves (exact same facing & origin convention as ferryMarketStall-v1.glb).
+    Strictly bounded x in [-1.85, +1.85], z in [-0.70, +0.70], y in [0.00, 2.85]. Front faces -Z."""
+    # Exact UV rects matching `build_atlas_gourmet_counter`:
+    # Pastry shelf rows inside TL [0.00..0.50, 0.5625..1.00]
+    uv_pastry_full = (0.006, 0.568, 0.494, 0.994)
+    uv_pastry_r0   = (0.006, 0.566, 0.494, 0.650)  # bottom croissants / brie / sourdough
+    uv_pastry_r1   = (0.006, 0.654, 0.494, 0.732)  # brie / lattice tart / loaf
+    uv_pastry_r2   = (0.006, 0.736, 0.494, 0.814)  # berry tarts / quiche / boules
+    uv_pastry_r3   = (0.006, 0.818, 0.494, 0.902)  # danishes / fruit tarts / boules
+    uv_pastry_r4   = (0.006, 0.906, 0.494, 0.994)  # top croissants / pastries / boules
+    # White ceramic subway tile strips & oak-framed `BAY BAKERY & ESPRESSO` slate chalkboard inside TR
+    uv_tile_top    = (0.504, 0.886, 0.996, 0.994)
+    uv_tile_bot    = (0.504, 0.566, 0.996, 0.664)
+    uv_tile_side   = (0.504, 0.566, 0.564, 0.994)
+    uv_chalk_slate = (0.583, 0.683, 0.916, 0.868)  # exact 1.56:1 matte black slate chalkboard
+    # Veined Carrara marble countertop slab & vertical golden honey-oak slats inside ML
+    uv_marble      = (0.006, 0.426, 0.494, 0.558)
+    uv_slats       = (0.006, 0.130, 0.494, 0.416)
+    uv_oak_plain   = (0.818, 0.008, 0.870, 0.056)  # clean ungrooved golden honey-oak timber grain!
+    # Gourmet pantry & espresso bar back shelving inside MR
+    uv_pantry      = (0.504, 0.130, 0.996, 0.558)
+    # Bottom hardware strip [0.00..0.125]
+    uv_stainless   = (0.008, 0.008, 0.242, 0.118)
+    uv_brass       = (0.258, 0.008, 0.492, 0.118)
+    uv_bronze      = (0.508, 0.008, 0.742, 0.118)
+    uv_glass       = (0.758, 0.068, 0.992, 0.118)
+    uv_porcelain   = (0.756, 0.008, 0.808, 0.056)
+    uv_spot_lens   = (0.882, 0.008, 0.932, 0.056)
+    uv_beans       = (0.942, 0.008, 0.992, 0.056)
+
+    # 1. Recessed Dark-Bronze Toe-Kick & Vertical Golden Honey-Oak Slatted Counter Base (`y = 0.00..0.90`)
+    box_uv(m, (-1.70, 0.00, -0.54), (1.70, 0.10, 0.04), uv_bronze, 'gourmet_bronze_canopy:bronze')
+    # Solid honey-oak counter core (`x in [-1.74, +1.74], z in [-0.62, +0.06], y in [0.10, 0.89]`)
+    box_uv(m, (-1.74, 0.10, -0.61), (1.74, 0.89, 0.06), uv_oak_plain, 'gourmet_honey_oak:wood')
+    # Two crisp tiled vertical honey-oak slatted front panels (1:1 slat density!) + side slatted returns
+    front_sign_quad(m, 0.00, 1.74, 0.10, 0.89, -0.614, uv_slats, 'gourmet_honey_oak:wood', face_front_neg_z=True)
+    front_sign_quad(m, -1.74, 0.00, 0.10, 0.89, -0.614, uv_slats, 'gourmet_honey_oak:wood', face_front_neg_z=True)
+    quad_uv(m, (1.744, 0.10, 0.05), (1.744, 0.10, -0.61), (1.744, 0.89, -0.61), (1.744, 0.89, 0.05), uv_slats, 'gourmet_honey_oak:wood', outward=(1, 0, 0))
+    quad_uv(m, (-1.744, 0.10, -0.61), (-1.744, 0.10, 0.05), (-1.744, 0.89, 0.05), (-1.744, 0.89, -0.61), uv_slats, 'gourmet_honey_oak:wood', outward=(-1, 0, 0))
+    # Slim brass architectural reveal shadow-line strip beneath the Carrara marble countertop
+    box_uv(m, (-1.75, 0.885, -0.626), (1.75, 0.902, 0.065), uv_brass, 'gourmet_stainless_brass:metal')
+
+    # Gleaming brushed-brass customer footrail (`z = -0.674 m`, foot pads strictly inside `z >= -0.70 m`!)
+    lathe_uv(m, [(0.017, -1.64), (0.017, 1.64)], 10, uv_brass, 'gourmet_stainless_brass:metal', at=(0.0, 0.17, -0.674), axis=(1, 0, 0))
+    for fx in (-1.42, -0.48, 0.48, 1.42):
+        bar_uv(m, (fx, 0.17, -0.674), (fx, 0.17, -0.580), 0.018, 0.018, uv_brass, 'gourmet_stainless_brass:metal')
+        bar_uv(m, (fx, 0.00, -0.674), (fx, 0.17, -0.674), 0.018, 0.018, uv_brass, 'gourmet_stainless_brass:metal')
+        lathe_uv(m, [(0.025, 0.00), (0.025, 0.012), (0.018, 0.020)], 8, uv_brass, 'gourmet_stainless_brass:metal', at=(fx, 0.0, -0.674))
+
+    # 2. Thick Veined Carrara Marble Countertop Slab (`y = 0.90..0.96 m`, stepped bullnose profile)
+    box_uv(m, (-1.79, 0.902, -0.655), (1.79, 0.948, 0.080), uv_marble, 'gourmet_marble_tile:stone')
+    box_uv(m, (-1.78, 0.948, -0.646), (1.78, 0.960, 0.072), uv_marble, 'gourmet_marble_tile:stone')
+
+    # 3. Open-Front Brushed-Brass & Low-Iron Glass Pastry Display Showcase (viewer's LEFT/CENTER: `x in [-0.46, +1.66]`)
+    # Uses open-front sneeze-guard + full glass roof + slim corner cheek fins so golden croissants, sourdough,
+    # fruit tarts & cheese shelves remain 100% vividly unobstructed in `eo-render` while flashing crisp specular glass!
+    vx0, vx1 = -0.46, 1.66
+    vz0, vz1 = -0.60, -0.02
+    vy0, vy1 = 0.96, 1.60
+    # Gleaming brushed-brass corner & center vertical mullions + upper rectangular showcase frame
+    for px in (vx0, 0.60, vx1):
+        box_uv(m, (px - 0.014, vy0, vz0 - 0.014), (px + 0.014, vy1, vz0 + 0.014), uv_brass, 'gourmet_stainless_brass:metal')
+        box_uv(m, (px - 0.014, vy0, vz1 - 0.014), (px + 0.014, vy1, vz1 + 0.014), uv_brass, 'gourmet_stainless_brass:metal')
+    box_uv(m, (vx0 - 0.016, vy1 - 0.016, vz0 - 0.016), (vx1 + 0.016, vy1 + 0.012, vz0 + 0.016), uv_brass, 'gourmet_stainless_brass:metal')
+    box_uv(m, (vx0 - 0.016, vy1 - 0.016, vz1 - 0.016), (vx1 + 0.016, vy1 + 0.012, vz1 + 0.016), uv_brass, 'gourmet_stainless_brass:metal')
+    for px in (vx0, vx1):
+        box_uv(m, (px - 0.016, vy1 - 0.016, vz0), (px + 0.016, vy1 + 0.012, vz1), uv_brass, 'gourmet_stainless_brass:metal')
+        box_uv(m, (px - 0.014, vy0, vz0), (px + 0.014, vy0 + 0.022, vz1), uv_brass, 'gourmet_stainless_brass:metal')
+
+    # Clean honed Carrara marble interior backdrop behind the 3 pastry tiers (zero double-exposed backdrop!)
+    front_sign_quad(m, vx0 + 0.016, vx1 - 0.016, vy0 + 0.01, vy1 - 0.015, -0.036, uv_marble, 'gourmet_marble_tile:stone', face_front_neg_z=True)
+    # 3 stepped Carrara marble display shelves with 3D sloped golden pastry & cheese beds angled toward shopper
+    tiers = [
+        (0.975, -0.56, -0.04, uv_pastry_r0),  # lower tier: croissants, brie & cheddar, sourdough boules
+        (1.175, -0.50, -0.04, uv_pastry_r2),  # mid tier: berry tarts, quiche, golden loaves
+        (1.375, -0.44, -0.04, uv_pastry_r4),  # upper tier: butter croissants, danishes, artisan sourdough
+    ]
+    for (sy, zf, zb, uv_row) in tiers:
+        # Thin veined Carrara marble display shelf deck with brass front trim strip
+        box_uv(m, (vx0 + 0.016, sy, zf), (vx1 - 0.016, sy + 0.022, zb), uv_marble, 'gourmet_marble_tile:stone')
+        box_uv(m, (vx0 + 0.016, sy, zf - 0.008), (vx1 - 0.016, sy + 0.024, zf + 0.004), uv_brass, 'gourmet_stainless_brass:metal')
+        # Mounded 3D sloped pastry/sourdough bed facing viewer (-Z / +Y) so golden crust reads crisply at any angle!
+        quad_uv(
+            m,
+            (vx1 - 0.024, sy + 0.024, zf + 0.016),
+            (vx0 + 0.024, sy + 0.024, zf + 0.016),
+            (vx0 + 0.024, sy + 0.165, zb - 0.008),
+            (vx1 - 0.024, sy + 0.165, zb - 0.008),
+            uv_row, 'gourmet_artisan_pastry:fabric', outward=(0, 1, -0.42),
+        )
+    # Crystal-clear low-iron tempered vitrine glass roof + angled upper sneeze shield + slim side corner cheeks
+    box_uv(m, (vx0 + 0.015, vy1 - 0.006, vz0 + 0.015), (vx1 - 0.015, vy1 + 0.006, vz1 - 0.015), uv_glass, 'gourmet_vitrine_glass:clear-glass')
+    # Angled upper sneeze-guard visor (`y = 1.485..1.595`, front lip strictly inside `z >= -0.625 m`)
+    quad_uv(
+        m,
+        (vx1 - 0.016, 1.485, vz0 - 0.022),
+        (vx0 + 0.016, 1.485, vz0 - 0.022),
+        (vx0 + 0.016, vy1 - 0.005, vz0 + 0.005),
+        (vx1 - 0.016, vy1 - 0.005, vz0 + 0.005),
+        uv_glass, 'gourmet_vitrine_glass:clear-glass', outward=(0, 0.25, -1),
+    )
+    # Slim outer side glass cheeks (`z = -0.58..-0.40`)
+    for px in (vx0 + 0.005, vx1 - 0.005):
+        box_uv(m, (px - 0.005, vy0 + 0.022, vz0 + 0.016), (px + 0.005, vy1 - 0.016, -0.40), uv_glass, 'gourmet_vitrine_glass:clear-glass')
+
+    # 4. Brushed Stainless-Steel Commercial Dual-Group Espresso Machine + Coffee Hopper Grinder (viewer's RIGHT: `x in [-1.68, -0.60]`)
+    # Lower stainless drip-tray plinth + dark-bronze slotted drip grate + stepped commercial boiler chassis
+    box_uv(m, (-1.34, 0.960, -0.52), (-0.60, 1.035, -0.04), uv_stainless, 'gourmet_stainless_brass:metal')
+    box_uv(m, (-1.30, 1.033, -0.50), (-0.64, 1.044, -0.37), uv_bronze, 'gourmet_bronze_canopy:bronze')
+    box_uv(m, (-1.32, 1.035, -0.37), (-0.62, 1.425, -0.05), uv_stainless, 'gourmet_stainless_brass:metal')
+    # Sleek dark-bronze side cheek panels & recessed lower backplate shadow cavity behind brew groups
+    box_uv(m, (-1.345, 1.035, -0.38), (-1.318, 1.440, -0.04), uv_bronze, 'gourmet_bronze_canopy:bronze')
+    box_uv(m, (-0.622, 1.035, -0.38), (-0.595, 1.440, -0.04), uv_bronze, 'gourmet_bronze_canopy:bronze')
+    box_uv(m, (-1.28, 1.045, -0.375), (-0.66, 1.245, -0.358), uv_bronze, 'gourmet_bronze_canopy:bronze')
+    box_uv(m, (-1.34, 1.380, -0.47), (-0.60, 1.455, -0.04), uv_stainless, 'gourmet_stainless_brass:metal')
+    # Center twin circular brass-bezel boiler pressure gauges + dark nameplate strip on espresso fascia
+    box_uv(m, (-1.03, 1.390, -0.474), (-0.91, 1.442, -0.464), uv_bronze, 'gourmet_bronze_canopy:bronze')
+    lathe_uv(m, [(0.024, 0.0), (0.024, 0.010), (0.018, 0.012)], 10, uv_brass, 'gourmet_stainless_brass:metal',
+             at=(-0.97, 1.315, -0.468), axis=(0, 0, -1), caps=(False, True))
+    # Brass cup-warmer perimeter guard rail atop espresso machine (`y = 1.485`)
+    for (p0, p1) in [
+        ((-1.32, 1.485, -0.44), (-0.62, 1.485, -0.44)),
+        ((-1.32, 1.485, -0.06), (-0.62, 1.485, -0.06)),
+        ((-1.32, 1.485, -0.44), (-1.32, 1.485, -0.06)),
+        ((-0.62, 1.485, -0.44), (-0.62, 1.485, -0.06)),
+    ]:
+        bar_uv(m, p0, p1, 0.012, 0.012, uv_brass, 'gourmet_stainless_brass:metal')
+    # Twin cylindrical stainless brew group heads + angled honey-oak handled portafilters + curved steam wands
+    for gx in (-1.13, -0.81):
+        lathe_uv(m, [(0.046, 0.0), (0.046, 0.095), (0.036, 0.115)], 12, uv_stainless, 'gourmet_stainless_brass:metal', at=(gx, 1.25, -0.43))
+        bar_uv(m, (gx, 1.25, -0.43), (gx, 1.19, -0.57), 0.018, 0.018, uv_oak_plain, 'gourmet_honey_oak:wood')
+    for sx in (-1.26, -0.68):
+        wand = [(sx, 1.34, -0.40), (sx, 1.23, -0.47), (sx, 1.11, -0.49)]
+        sweep_uv(m, wand, [0.008], 6, uv_stainless, 'gourmet_stainless_brass:metal')
+    # Stacked glazed porcelain espresso cups warming on top of espresso machine (`y = 1.455`)
+    for cx_cup in (-1.18, -1.04, -0.90, -0.76):
+        cup_p = [(0.028, 0.0), (0.034, 0.056), (0.030, 0.058)]
+        lathe_uv(m, cup_p, 10, uv_porcelain, 'gourmet_marble_tile:stone', at=(cx_cup, 1.455, -0.24), caps=(False, True))
+    # Companion commercial conical espresso grinder + roasted beans inside clear smoked-glass bean hopper (`x = -1.54, z = -0.26`)
+    grinder_prof = [
+        (0.095, 0.000), (0.095, 0.045), (0.078, 0.080), (0.072, 0.300),
+        (0.084, 0.320), (0.052, 0.355),
+    ]
+    lathe_uv(m, grinder_prof, 12, uv_bronze, 'gourmet_bronze_canopy:bronze', at=(-1.54, 0.96, -0.26), caps=(True, True))
+    # Dark roasted whole espresso bean mound visible inside lower half of conical hopper
+    beans_prof = [(0.044, 0.355), (0.086, 0.470), (0.055, 0.488), (0.0, 0.492)]
+    lathe_uv(m, beans_prof, 12, uv_beans, 'gourmet_honey_oak:wood', at=(-1.54, 0.96, -0.26), caps=(False, False))
+    hopper_prof = [(0.048, 0.352), (0.105, 0.545), (0.105, 0.575), (0.0, 0.580)]
+    lathe_uv(m, hopper_prof, 14, uv_glass, 'gourmet_vitrine_glass:clear-glass', at=(-1.54, 0.96, -0.26), caps=(False, False))
+
+    # 5. Back Credenza, Glazed White Ceramic Subway-Tile Wall, Framed `BAY BAKERY & ESPRESSO` Chalkboard
+    #    & Warm Honey-Oak Gourmet Pantry Shelving (`z = +0.36..+0.70 m`)
+    box_uv(m, (-1.80, 0.00, 0.36), (1.80, 0.90, 0.70), uv_oak_plain, 'gourmet_honey_oak:wood')
+    box_uv(m, (-1.80, 0.90, 0.35), (1.80, 0.96, 0.70), uv_marble, 'gourmet_marble_tile:stone')
+    # Solid rear structural wall backing (`z = +0.62..+0.70, y = 0.96..2.68`)
+    box_uv(m, (-1.82, 0.96, 0.62), (1.82, 2.68, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
+
+    # 5a. Viewer's LEFT/CENTER Back Wall (`x in [-0.14, +1.78]`): White glazed ceramic subway tile surrounding
+    #     the raised 3D oak-framed `BAY BAKERY & ESPRESSO` black slate menu chalkboard!
+    cb_x0, cb_x1 = 0.14, 1.48
+    cb_y0, cb_y1 = 1.62, 2.48
+    front_sign_quad(m, -0.14, 1.78, 0.96, cb_y0, 0.616, uv_tile_bot, 'gourmet_marble_tile:stone', face_front_neg_z=True)
+    front_sign_quad(m, -0.14, 1.78, cb_y1, 2.68, 0.616, uv_tile_top, 'gourmet_marble_tile:stone', face_front_neg_z=True)
+    front_sign_quad(m, -0.14, cb_x0, cb_y0, cb_y1, 0.616, uv_tile_side, 'gourmet_marble_tile:stone', face_front_neg_z=True)
+    front_sign_quad(m, cb_x1, 1.78, cb_y0, cb_y1, 0.616, uv_tile_side, 'gourmet_marble_tile:stone', face_front_neg_z=True)
+    # Raised 3D golden honey-oak chalkboard mitered perimeter frame (`z = 0.588..0.618`)
+    fw = 0.036
+    box_uv(m, (cb_x0 - fw, cb_y0 - fw, 0.588), (cb_x1 + fw, cb_y0, 0.618), uv_oak_plain, 'gourmet_honey_oak:wood')
+    box_uv(m, (cb_x0 - fw, cb_y1, 0.588), (cb_x1 + fw, cb_y1 + fw, 0.618), uv_oak_plain, 'gourmet_honey_oak:wood')
+    box_uv(m, (cb_x0 - fw, cb_y0, 0.588), (cb_x0, cb_y1, 0.618), uv_oak_plain, 'gourmet_honey_oak:wood')
+    box_uv(m, (cb_x1, cb_y0, 0.588), (cb_x1 + fw, cb_y1, 0.618), uv_oak_plain, 'gourmet_honey_oak:wood')
+    # Crisp unmirrored right-side-up `BAY BAKERY & ESPRESSO` matte black slate chalkboard quad!
+    front_sign_quad(m, cb_x0, cb_x1, cb_y0, cb_y1, 0.594, uv_chalk_slate, 'gourmet_chalkboard_slate:painted-metal', face_front_neg_z=True)
+
+    # 5b. Viewer's RIGHT Back Wall (`x in [-1.78, -0.16]`): Warm honey-oak gourmet pantry & espresso bar shelving
+    box_uv(m, (-1.78, 0.96, 0.48), (-0.16, 2.66, 0.618), uv_oak_plain, 'gourmet_honey_oak:wood')
+    front_sign_quad(m, -1.75, -0.19, 0.99, 2.61, 0.476, uv_pantry, 'gourmet_honey_oak:wood', face_front_neg_z=True)
+    # 5 real 3D protruding clean honey-oak shelf ledges aligned seamlessly with the pantry shelf planks!
+    for sy in (1.03, 1.44, 1.80, 2.18, 2.61):
+        box_uv(m, (-1.78, sy, 0.36), (-0.16, sy + 0.036, 0.49), uv_oak_plain, 'gourmet_honey_oak:wood')
+    # 3D glossy olive-oil bottles & gleaming brass coffee canisters aligned cleanly on viewer-left of pantry (`x = -0.30..-0.54`)
+    for bx in (-0.30, -0.40, -0.50):
+        btl = [(0.028, 0.0), (0.028, 0.15), (0.012, 0.20), (0.011, 0.25), (0.014, 0.26)]
+        lathe_uv(m, btl, 8, uv_glass, 'gourmet_vitrine_glass:clear-glass', at=(bx, 2.216, 0.415), caps=(False, True))
+    for cx_can in (-0.32, -0.46):
+        lathe_uv(m, [(0.044, 0.0), (0.044, 0.145), (0.040, 0.158)], 10, uv_brass, 'gourmet_stainless_brass:metal', at=(cx_can, 1.476, 0.415), caps=(False, True))
+
+    # 6. Dark-Bronze Architectural Canopy Header Rail, Framing Pilasters & Twin+Center Recessed Brass Soffit Spotlights (`y = 2.66..2.85 m`)
+    for sx in (-1.0, 1.0):
+        x0, x1 = (sx * 1.77, sx * 1.85) if sx > 0 else (sx * 1.85, sx * 1.77)
+        box_uv(m, (x0, 0.00, 0.56), (x1, 2.70, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
+        box_uv(m, (x0, 0.00, -0.68), (x1, 2.70, -0.60), uv_bronze, 'gourmet_bronze_canopy:bronze')
+        # Slim side overhead bronze tie rail connecting front & back pilasters
+        box_uv(m, (x0, 2.62, -0.68), (x1, 2.70, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
+    # Full-width dark-bronze architectural canopy header beam (`x in [-1.85, +1.85], z in [-0.70, +0.70], y in [2.68, 2.85]`)
+    box_uv(m, (-1.85, 2.70, -0.70), (1.85, 2.85, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
+    # Recessed warm honey-oak canopy soffit underside (`y = 2.665..2.70`) + brass cornice accent rule
+    box_uv(m, (-1.78, 2.665, -0.64), (1.78, 2.700, 0.62), uv_oak_plain, 'gourmet_honey_oak:wood')
+    box_uv(m, (-1.85, 2.680, -0.700), (1.85, 2.712, -0.665), uv_brass, 'gourmet_stainless_brass:metal')
+    # Three recessed spun-brass downward soffit spotlights illuminating pastry showcase & espresso bar
+    for lx in (-1.05, 0.05, 1.05):
+        can_prof = [(0.056, 0.000), (0.056, 0.012), (0.044, 0.036), (0.038, 0.036)]
+        lathe_uv(m, can_prof, 12, uv_brass, 'gourmet_stainless_brass:metal', at=(lx, 2.666, -0.32), axis=(0, -1, 0), caps=(False, False))
+        # Warm honey-gold spotlight optical lens disk facing down (-Y)
+        lathe_uv(m, [(0.038, 0.0), (0.038, 0.006)], 10, uv_spot_lens, 'gourmet_vitrine_glass:clear-glass', at=(lx, 2.634, -0.32), caps=(True, False))
+
+    return {
+        'front': '-Z (faces into Great Nave concourse; matches ferryMarketStall-v1.glb orientation)',
+        'widthM': 3.70,
+        'depthM': 1.40,
+        'heightM': 2.85,
+    }
+
+
+# ============================================================================ 7. ferryBistroSet (<= 4,500 tris)
+
+def _build_parisian_rattan_chair(m, cx, cz, yaw_deg, uv_rattan, uv_oak):
+    """Sculpted Parisian bentwood honey-oak & black-and-white woven French rattan bistro chair.
+    Origin y = 0.0 grounded cleanly on floor, seat at y = 0.45 m, arched backrest to y = 0.87 m.
+    Local chair faces +Z (front of seat at +Z, curved backrest at -Z)."""
+    mk = m.mark()
+    w = 0.195
+    # 1. Four steam-bent honey-oak tubular legs + curved arched rear backrest hoop (`sweep_uv`)
+    for sx in (-1.0, 1.0):
+        # Continuous steam-bent rear leg sweeping smoothly up into backrest stile
+        rear_pts = bez([
+            (sx * (w + 0.020), 0.000, -0.215),
+            (sx * (w + 0.004), 0.240, -0.185),
+            (sx * (w - 0.002), 0.470, -0.178),
+            (sx * (w - 0.006), 0.785, -0.232),
+        ], 7)
+        sweep_uv(m, rear_pts, [0.013, 0.013, 0.012, 0.012, 0.012, 0.012, 0.012, 0.011], 6, uv_oak, 'bistro_honey_oak:wood', caps=True)
+        # Tapered front bentwood leg rising smoothly into curved side seat rail
+        front_pts = bez([
+            (sx * (w + 0.010), 0.000, 0.175),
+            (sx * (w + 0.003), 0.215, 0.168),
+            (sx * w,           0.422, 0.164),
+            (sx * w,           0.438, -0.172),
+        ], 6)
+        sweep_uv(m, front_pts, [0.012], 6, uv_oak, 'bistro_honey_oak:wood', caps=True)
+    # Smooth 16-segment steam-bent oval under-seat stretcher ring (`y = 0.23 m`) welded cleanly into all 4 legs!
+    ring_pts = []
+    for k in range(17):
+        a = TAU * k / 16.0
+        ring_pts.append(((w + 0.002) * math.cos(a), 0.230, -0.008 + 0.174 * math.sin(a)))
+    sweep_uv(m, ring_pts, [0.009], 5, uv_oak, 'bistro_honey_oak:wood', caps=False)
+    # Sweeping Parisian bentwood top arch connecting left & right backrest stiles (`y = 0.785..0.870`)
+    arch_pts = bez([
+        (-w + 0.006, 0.785, -0.232),
+        (-w * 0.55,  0.882, -0.245),
+        ( w * 0.55,  0.882, -0.245),
+        ( w - 0.006, 0.785, -0.232),
+    ], 7)
+    sweep_uv(m, arch_pts, [0.012], 6, uv_oak, 'bistro_honey_oak:wood', caps=True)
+    # Front & rear bentwood seat perimeter crossbars
+    bar_uv(m, (-w, 0.435, 0.166), (w, 0.435, 0.166), 0.022, 0.022, uv_oak, 'bistro_honey_oak:wood')
+    bar_uv(m, (-w, 0.438, -0.172), (w, 0.438, -0.172), 0.022, 0.022, uv_oak, 'bistro_honey_oak:wood')
+
+    # 2. Contoured Woven French Rattan Seat Panel (`y = 0.442..0.464`, superellipse rounded square)
+    sq_seat = superellipse(4.2)
+    seat_prof = [(0.178, 0.440), (0.194, 0.447), (0.196, 0.456), (0.186, 0.463)]
+    lathe_uv(m, seat_prof, 16, uv_rattan, 'bistro_rattan_weave:fabric', at=(0.0, 0.0, -0.005), shape=sq_seat, caps=(True, True), pad=0.03)
+
+    # 3. Sculpted Curved Woven French Rattan Backrest Panel (`y = 0.56..0.845`, subtly wrapped in XZ around sitter!)
+    u0, v0, u1, v1 = _pad_rect(uv_rattan, 0.06)
+    nx, ny = 6, 4
+    # Front (+Z toward sitter) and back (-Z outward) curved sheets + thin perimeter thickness
+    for side_sign in (1.0, -1.0):
+        grid = []
+        for iy in range(ny + 1):
+            ty = iy / ny
+            row = []
+            # Subtle arched top silhouette
+            y_base = 0.565 + ty * 0.265
+            z_tilt = -0.192 - ty * 0.044
+            for ix in range(nx + 1):
+                tx = ix / nx
+                s = tx * 2.0 - 1.0  # -1..+1
+                x_p = s * (w - 0.012)
+                # Gentle ergonomic lumbar curve backward at center, forward at edges
+                z_curve = -0.028 * (1.0 - s * s)
+                y_arch = 0.022 * (1.0 - s * s) * ty
+                row.append(m.vert((x_p, y_base + y_arch, z_tilt + z_curve + side_sign * 0.008)))
+            grid.append(row)
+        for iy in range(ny):
+            va = v0 + (v1 - v0) * (iy / ny)
+            vb = v0 + (v1 - v0) * ((iy + 1) / ny)
+            for ix in range(nx):
+                ua = u0 + (u1 - u0) * (ix / nx)
+                ub = u0 + (u1 - u0) * ((ix + 1) / nx)
+                a, b, c, d = grid[iy][ix], grid[iy][ix + 1], grid[iy + 1][ix + 1], grid[iy + 1][ix]
+                m.face([a, b, c, d], [(ua, va), (ub, va), (ub, vb), (ua, vb)], 'bistro_rattan_weave:fabric')
+                m.orient_cap(len(m.f) - 1, (0, 0, side_sign))
+
+    m.place(mk, at=(cx, 0.0, cz), q=Quaternion((0, 1, 0), math.radians(yaw_deg)))
+
+
+def _build_bistro_aframe_sign(m, ax, az, yaw_deg, uv_chalk, uv_oak, uv_brass, uv_iron):
+    """Companion standing wooden A-frame chalkboard menu stand (`0.52 m W x 0.92 m H`, grounded at y = 0.0)
+    with crisp RIGHT-SIDE-UP, UNMIRRORED `FERRY BUILDING MARKETPLACE` chalkboard graphics on BOTH sloped faces!"""
+    mk = m.mark()
+    hw = 0.255     # 0.51 m total width (including frame stiles -> 0.52 m)
+    h_top = 0.915  # 0.92 m apex height
+    z_foot = 0.215 # half-spread at floor (`0.43 m` foot stance)
+    z_top = 0.018  # half-thickness at hinged apex
+
+    def z_at(y):
+        t = y / h_top
+        return z_foot * (1.0 - t) + z_top * t
+
+    # 1. Left & right sloped honey-oak outer frame legs + cross rails on BOTH faces (`s_z = -1` front, `+1` back)
+    for sz in (-1.0, 1.0):
+        for sx in (-1.0, 1.0):
+            p_bot = (sx * hw, 0.000, sz * z_foot)
+            p_top = (sx * hw, h_top, sz * z_top)
+            bar_uv(m, p_bot, p_top, 0.032, 0.026, uv_oak, 'bistro_honey_oak:wood')
+        # Horizontal wooden rails framing chalkboard panel (`y = 0.19` bottom rail, `y = 0.875` top rail)
+        for ry in (0.195, 0.875):
+            bar_uv(m, (-hw, ry, sz * z_at(ry)), (hw, ry, sz * z_at(ry)), 0.030, 0.026, uv_oak, 'bistro_honey_oak:wood')
+
+    # 2. Slim flush brass apex hinges (`y = 0.892..0.916`) & twin dark cast-iron side spreader stays (`y = 0.31`)
+    for sx in (-0.15, 0.15):
+        box_uv(m, (sx - 0.024, 0.896, -0.024), (sx + 0.024, 0.915, 0.024), uv_brass, 'bistro_brass_rim:metal')
+    for sx in (-1.0, 1.0):
+        z_st = z_at(0.31)
+        bar_uv(m, (sx * (hw - 0.005), 0.31, -z_st), (sx * (hw - 0.005), 0.31, z_st), 0.009, 0.014, uv_iron, 'bistro_cast_iron_base:iron')
+
+    # 3. Sloped wooden backing boards + crisp RIGHT-SIDE-UP UNMIRRORED `FERRY BUILDING MARKETPLACE` chalkboard quads!
+    # Panel span: `x in [-0.240, +0.240]` (0.48 m W), `y in [0.215, 0.855]` (sloped length = 0.654 m -> crisp balanced aspect!)
+    pw = 0.240
+    py0, py1 = 0.215, 0.855
+    zb0, zb1 = z_at(py0), z_at(py1)
+    slope_dy = py1 - py0
+    slope_dz = zb0 - zb1
+    # Front sloped face (normal points `-Z` and slightly `+Y`): viewer stands at `-Z` looking `+Z` -> LEFT = `+X`, RIGHT = `-X`!
+    zf0, zf1 = -(zb0 + 0.015), -(zb1 + 0.015)
+    quad_uv(
+        m,
+        ( pw, py0, zf0),   # BL from viewer -> (u0, v0)
+        (-pw, py0, zf0),   # BR from viewer -> (u1, v0)
+        (-pw, py1, zf1),   # TR from viewer -> (u1, v1)
+        ( pw, py1, zf1),   # TL from viewer -> (u0, v1)
+        uv_chalk, 'bistro_chalkboard_slate:painted-metal', outward=(0.0, slope_dz, -slope_dy),
+    )
+    # Inner back of front board (closes solid backing)
+    quad_uv(
+        m,
+        (-pw, py0, zf0 + 0.018), (pw, py0, zf0 + 0.018), (pw, py1, zf1 + 0.018), (-pw, py1, zf1 + 0.018),
+        uv_oak, 'bistro_honey_oak:wood', outward=(0.0, -slope_dz, slope_dy),
+    )
+    # Back sloped face (normal points `+Z` and slightly `+Y`): viewer stands at `+Z` looking `-Z` -> LEFT = `-X`, RIGHT = `+X`!
+    zr0, zr1 = +(zb0 + 0.015), +(zb1 + 0.015)
+    quad_uv(
+        m,
+        (-pw, py0, zr0),   # BL from viewer -> (u0, v0)
+        ( pw, py0, zr0),   # BR from viewer -> (u1, v0)
+        ( pw, py1, zr1),   # TR from viewer -> (u1, v1)
+        (-pw, py1, zr1),   # TL from viewer -> (u0, v1)
+        uv_chalk, 'bistro_chalkboard_slate:painted-metal', outward=(0.0, slope_dz, slope_dy),
+    )
+    quad_uv(
+        m,
+        (pw, py0, zr0 - 0.018), (-pw, py0, zr0 - 0.018), (-pw, py1, zr1 - 0.018), (pw, py1, zr1 - 0.018),
+        uv_oak, 'bistro_honey_oak:wood', outward=(0.0, -slope_dz, -slope_dy),
+    )
+
+    m.place(mk, at=(ax, 0.0, az), q=Quaternion((0, 1, 0), math.radians(yaw_deg)))
+
+
+def build_ferry_bistro_set(m):
+    """1.55 m W x 1.32 m D x 1.10 m H compact Parisian woven French rattan bistro set + companion
+    standing A-frame chalkboard menu sign for 1F Great Nave alcove flanks.
+    Strictly bounded x in [-0.775, +0.775], z in [-0.64, +0.68], y in [0.00, 1.10]. Front faces -Z."""
+    uv_marble    = (0.008, 0.570, 0.492, 0.992)
+    uv_rattan    = (0.508, 0.570, 0.992, 0.992)
+    uv_chalk     = (0.006, 0.130, 0.494, 0.558)
+    uv_oak       = (0.508, 0.132, 0.742, 0.556)
+    uv_daisies   = (0.758, 0.132, 0.992, 0.556)
+    uv_brass     = (0.008, 0.008, 0.242, 0.118)
+    uv_iron      = (0.258, 0.008, 0.492, 0.118)
+    uv_porcelain = (0.508, 0.008, 0.618, 0.118)
+    uv_crema     = (0.632, 0.008, 0.742, 0.118)
+    uv_vase      = (0.758, 0.008, 0.992, 0.118)
+
+    # 1. Square Veined Carrara Marble Bistro Café Table (`0.78 m x 0.78 m`, `y = 0.74 m`, centered at `tx = +0.20, tz = +0.02`)
+    tx, tz = 0.20, 0.02
+    sq_tbl = superellipse(7.0)
+    # Beveled Carrara marble tabletop slab (`0.77 m x 0.77 m`, `y = 0.720..0.748 m`)
+    slab_prof = [(0.370, 0.720), (0.382, 0.724), (0.384, 0.742), (0.378, 0.748)]
+    lathe_uv(m, slab_prof, 24, uv_marble, 'bistro_carrara_marble:stone', at=(tx, 0.0, tz), shape=sq_tbl, caps=(True, True), pad=0.02)
+    # Gleaming brushed-brass perimeter rim band hugging the marble slab edge (`r = 0.390 m`)
+    rim_prof = [(0.384, 0.716), (0.391, 0.720), (0.391, 0.743), (0.384, 0.745)]
+    lathe_uv(m, rim_prof, 24, uv_brass, 'bistro_brass_rim:metal', at=(tx, 0.0, tz), shape=sq_tbl, caps=(False, False), pad=0.02)
+    # Parisian cast-iron fluted pedestal column + decorative collar rings + 4 curved scroll claw feet grounded at y = 0.0!
+    ped_prof = [
+        (0.088, 0.055), (0.098, 0.095), (0.070, 0.155), (0.050, 0.215),
+        (0.036, 0.255), (0.036, 0.620), (0.054, 0.655), (0.044, 0.680),
+        (0.115, 0.706), (0.125, 0.720),
+    ]
+    lathe_uv(m, ped_prof, 14, uv_iron, 'bistro_cast_iron_base:iron', at=(tx, 0.0, tz), caps=(True, True))
+    for k in range(4):
+        a = (k * 0.5 + 0.25) * math.pi
+        ca, sa = math.cos(a), math.sin(a)
+        foot_pts = bez([
+            (tx + 0.055 * ca, 0.145, tz + 0.055 * sa),
+            (tx + 0.135 * ca, 0.115, tz + 0.135 * sa),
+            (tx + 0.210 * ca, 0.055, tz + 0.210 * sa),
+            (tx + 0.232 * ca, 0.008, tz + 0.232 * sa),
+        ], 5)
+        sweep_uv(m, foot_pts, [0.017, 0.015, 0.014, 0.013, 0.013, 0.014], 6, uv_iron, 'bistro_cast_iron_base:iron', caps=True)
+        # Grounded circular cast-iron foot pad flush at y = 0.0
+        lathe_uv(m, [(0.024, 0.000), (0.024, 0.012), (0.016, 0.018)], 8, uv_iron, 'bistro_cast_iron_base:iron',
+                 at=(tx + 0.232 * ca, 0.0, tz + 0.232 * sa), caps=(True, True))
+
+    # 2. Clear Architectural Glass Flower Vase with Vibrant Sunlit Yellow Daisy Bouquet (`y = 0.748..1.08 m`)
+    vx, vz = tx - 0.02, tz + 0.03
+    vase_prof = [
+        (0.042, 0.000), (0.048, 0.022), (0.054, 0.075), (0.044, 0.130),
+        (0.052, 0.165), (0.046, 0.168), (0.040, 0.132),
+    ]
+    lathe_uv(m, vase_prof, 14, uv_vase, 'bistro_vase_glass:clear-glass', at=(vx, 0.748, vz), caps=(True, False))
+    # Slender leafy stems rising from inside the glass vase into an airy multi-bloom daisy & olive bouquet!
+    uv_stem = (0.762, 0.250, 0.806, 0.310)
+    # 1. Ten slender olive-green stems + arching lanceolate olive leaves bursting out of the glass vase neck
+    for k in range(10):
+        a = TAU * k / 10.0 + 0.18
+        ca, sa = math.cos(a), math.sin(a)
+        r_tip = 0.095 + 0.030 * (k % 3)
+        y_tip = 0.945 + 0.055 * ((k + 1) % 3)
+        # Stem descending into clear glass vase
+        if k % 2 == 0:
+            bar_uv(m, (vx + 0.012 * ca, 0.768, vz + 0.012 * sa), (vx + 0.048 * ca, 0.960, vz + 0.048 * sa),
+                   0.005, 0.005, uv_stem, 'bistro_floral_bouquet:foliage')
+        # Tapered arching double-sided olive foliage leaf blade
+        tx_v, tz_v = -sa, ca
+        p_base = Vector((vx + 0.022 * ca, 0.910, vz + 0.022 * sa))
+        p_mid  = Vector((vx + r_tip * 0.56 * ca, 0.5 * (0.910 + y_tip) + 0.022, vz + r_tip * 0.56 * sa))
+        p_end  = Vector((vx + r_tip * ca, y_tip, vz + r_tip * sa))
+        w_l = 0.022
+        l_l = p_mid + Vector((tx_v * w_l, 0.0, tz_v * w_l))
+        l_r = p_mid - Vector((tx_v * w_l, 0.0, tz_v * w_l))
+        u0s, v0s, u1s, v1s = uv_stem
+        for flip_n in (1.0, -1.0):
+            vb = m.vert(p_base); vl = m.vert(l_l); ve = m.vert(p_end); vr = m.vert(l_r)
+            m.face([vb, vl, ve, vr], [(0.5 * (u0s + u1s), v0s), (u0s, 0.5 * (v0s + v1s)), (0.5 * (u0s + u1s), v1s), (u1s, 0.5 * (v0s + v1s))],
+                   'bistro_floral_bouquet:foliage')
+            m.orient_cap(len(m.f) - 1, (ca * 0.3 * flip_n, flip_n, sa * 0.3 * flip_n))
+
+    # 2. Eleven individually angled, gently cupped golden-yellow daisy flowerheads with EXACT planar blossom UVs!
+    #    Centers directly sample the 3 crisp yellow daisies in `ferry_bistro_set_albedo.png` BR-right (ZERO pinwheel stretch!).
+    daisy_uvs = [(0.8711, 0.4429), (0.8711, 0.2241), (0.9258, 0.1831)]
+    blooms = [
+        ( 0.000, 1.078,  0.005, 0.044, ( 0.06, 1.00,  0.05)),
+        ( 0.058, 1.042,  0.036, 0.042, ( 0.54, 0.78,  0.32)),
+        (-0.056, 1.048,  0.038, 0.042, (-0.52, 0.78,  0.34)),
+        ( 0.044, 1.032, -0.056, 0.042, ( 0.44, 0.74, -0.52)),
+        (-0.048, 1.028, -0.052, 0.040, (-0.46, 0.74, -0.48)),
+        ( 0.092, 0.985, -0.012, 0.038, ( 0.85, 0.52, -0.10)),
+        (-0.088, 0.990, -0.010, 0.038, (-0.84, 0.54, -0.08)),
+        ( 0.010, 0.992,  0.088, 0.040, ( 0.10, 0.52,  0.85)),
+        (-0.012, 0.978, -0.086, 0.038, (-0.12, 0.48, -0.87)),
+        ( 0.064, 0.952,  0.068, 0.036, ( 0.65, 0.42,  0.64)),
+        (-0.062, 0.955,  0.066, 0.036, (-0.64, 0.42,  0.65)),
+    ]
+    for bi, (ox, by, oz, r_b, ax_dir) in enumerate(blooms):
+        uc, vc = daisy_uvs[bi % len(daisy_uvs)]
+        ru_d, rv_d = 0.024, 0.021
+        n_d = Vector(ax_dir).normalized()
+        ref = Vector((1, 0, 0)) if abs(n_d.x) < 0.8 else Vector((0, 0, 1))
+        t1 = n_d.cross(ref).normalized()
+        t2 = n_d.cross(t1).normalized()
+        ctr = Vector((vx + ox, by, vz + oz))
+        # Short green stem connecting vase core to flower calyx
+        bar_uv(m, (vx + ox * 0.25, 0.900, vz + oz * 0.25), ctr - n_d * 0.008, 0.0045, 0.0045, uv_stem, 'bistro_floral_bouquet:foliage')
+        # Double-sided gently cupped 10-sided planar-UV daisy rosette
+        sides_d = 10
+        for s_face in (1.0, -1.0):
+            c_pt = ctr + n_d * (0.004 * s_face)
+            cv = m.vert(c_pt)
+            ring = []
+            for s in range(sides_d):
+                ang = TAU * s / sides_d
+                ca, sa = math.cos(ang), math.sin(ang)
+                # Subtle petal cup rising +7 mm toward outer rim along flower normal
+                p_r = ctr + (t1 * ca + t2 * sa) * r_b + n_d * (0.007 + 0.003 * s_face)
+                ring.append((m.vert(p_r), (uc + ru_d * ca, vc + rv_d * sa)))
+            for s in range(sides_d):
+                ns = (s + 1) % sides_d
+                v1, uv1 = ring[s]
+                v2, uv2 = ring[ns]
+                m.face([cv, v1, v2], [(uc, vc), uv1, uv2], 'bistro_floral_bouquet:foliage')
+                m.orient_cap(len(m.f) - 1, n_d * s_face)
+
+    # 3. Two Tiny Glazed White Porcelain Espresso Cups on Saucers with Crema (`y = 0.748..0.818 m`)
+    for (ex, ez, handle_ang) in [(tx + 0.18, tz - 0.16, 0.55), (tx - 0.16, tz + 0.18, 3.65)]:
+        saucer_prof = [(0.036, 0.000), (0.062, 0.011), (0.060, 0.014), (0.034, 0.006)]
+        lathe_uv(m, saucer_prof, 12, uv_porcelain, 'bistro_carrara_marble:stone', at=(ex, 0.748, ez), caps=(True, True))
+        cup_prof = [(0.024, 0.006), (0.033, 0.056), (0.035, 0.064), (0.031, 0.064), (0.025, 0.050)]
+        lathe_uv(m, cup_prof, 12, uv_porcelain, 'bistro_carrara_marble:stone', at=(ex, 0.748, ez), caps=(False, False))
+        # Rich espresso crema surface inside cup
+        lathe_uv(m, [(0.030, 0.054), (0.030, 0.056)], 10, uv_crema, 'bistro_carrara_marble:stone', at=(ex, 0.748, ez), caps=(False, True))
+        # Tiny porcelain handle loop
+        ca, sa = math.cos(handle_ang), math.sin(handle_ang)
+        h_pts = [
+            (ex + 0.033 * ca, 0.748 + 0.054, ez + 0.033 * sa),
+            (ex + 0.050 * ca, 0.748 + 0.048, ez + 0.050 * sa),
+            (ex + 0.048 * ca, 0.748 + 0.028, ez + 0.048 * sa),
+            (ex + 0.029 * ca, 0.748 + 0.024, ez + 0.029 * sa),
+        ]
+        sweep_uv(m, h_pts, [0.0045], 5, uv_porcelain, 'bistro_carrara_marble:stone', caps=False)
+
+    # 4. Two Sculpted Parisian Woven French Rattan Bistro Chairs angled naturally on opposite diagonal flanks
+    #    keeping total footprint strictly inside `1.55 m W x 1.32 m D` (`Z in [-0.62, +0.64]`)!
+    _build_parisian_rattan_chair(m, tx + 0.25, tz + 0.34, -144.0, uv_rattan, uv_oak)
+    _build_parisian_rattan_chair(m, tx - 0.14, tz - 0.37, 22.0, uv_rattan, uv_oak)
+
+    # 5. Companion Standing Wooden A-Frame Chalkboard Menu Sign offset neatly on `-X` flank (`x = -0.49, z = +0.10`, yaw `+16 deg`)
+    _build_bistro_aframe_sign(m, -0.49, 0.10, 16.0, uv_chalk, uv_oak, uv_brass, uv_iron)
+
+    return {
+        'front': '-Z (faces into Great Nave walking spine; strictly clear of v in [-24.4, -18.6])',
+        'widthM': 1.55,
+        'depthM': 1.32,
+        'heightM': 1.10,
+    }
+
+
 # ============================================================================ Blender plumbing, Cycles AO bake & GLB export
 
 def reset():
@@ -2137,6 +3113,8 @@ def apply_materials(obj, kind, face_mats, maps):
         if sp.get('emissive'):
             bsdf.inputs['Emission Color'].default_value = (*sp['emissive'], 1.0)
             bsdf.inputs['Emission Strength'].default_value = 1.0
+        if sp.get('alpha_blend') is not None:
+            bsdf.inputs['Alpha'].default_value = float(sp['alpha_blend'])
 
         me.materials.append(mat)
 
@@ -2180,13 +3158,18 @@ def postprocess_glb(path, kind):
             tris.sort()
             struct.pack_into(f'<{n}{fmt}', blob, start, *[i for t in tris for i in t])
 
-    # 2. Enforce exact glTF metallicFactor / roughnessFactor rules per Docs/ASSET-PBR-UV-SHADERS.md
+    # 2. Enforce exact glTF metallicFactor / roughnessFactor / alphaMode rules per Docs/ASSET-PBR-UV-SHADERS.md
     metal_by_name = {sp['name']: bool(sp['is_metal']) for sp in SEMANTIC_MATS[kind]}
+    alpha_by_name = {sp['name']: sp.get('alpha_blend') for sp in SEMANTIC_MATS[kind]}
     for mat in gj.get('materials', []):
         pbr = mat.setdefault('pbrMetallicRoughness', {})
         mname = mat.get('name', '')
         pbr['metallicFactor'] = 1.0 if metal_by_name.get(mname, False) else 0.0
         pbr['roughnessFactor'] = 1.0
+        ab = alpha_by_name.get(mname)
+        if ab is not None:
+            mat['alphaMode'] = 'BLEND'
+            pbr['baseColorFactor'] = [0.85, 0.92, 0.96, float(ab)]
 
     # Re-pack 4-byte aligned GLB
     jbytes = json.dumps(gj, separators=(',', ':')).encode('utf-8')
@@ -2320,16 +3303,37 @@ KINDS = {
         budget=900,
         bake_ao=False,
     ),
+    'ferryGourmetCounter': dict(
+        build=build_ferry_gourmet_counter,
+        atlas=build_atlas_gourmet_counter,
+        budget=5500,
+        bake_ao=False,
+    ),
+    'ferryBistroSet': dict(
+        build=build_ferry_bistro_set,
+        atlas=build_atlas_bistro_set,
+        budget=4500,
+        bake_ao=False,
+    ),
 }
 
 
-def load_all_masters(pbr_dir):
-    return {
-        'seal': load_master_srgb(os.path.join(pbr_dir, 'ca_great_seal_mosaic_albedo.jpg')),
-        'signage': load_master_srgb(os.path.join(pbr_dir, 'ferry_market_signage_atlas_albedo.jpg')),
-        'goods': load_master_srgb(os.path.join(pbr_dir, 'ferry_artisan_goods_atlas_albedo.jpg')),
-        'exterior': load_master_srgb(os.path.join(pbr_dir, 'ferry_exterior_plaque_and_craft_atlas_albedo.jpg')),
-    }
+def load_all_masters(pbr_dir, interior_pbr_dir, only=None):
+    need = set(only or KINDS)
+    masters = {}
+    if 'ferryGreatSeal' in need:
+        masters['seal'] = load_master_srgb(os.path.join(pbr_dir, 'ca_great_seal_mosaic_albedo.jpg'))
+    if need & {'ferryDeparturesSign', 'ferryMarketStall'}:
+        masters['signage'] = load_master_srgb(os.path.join(pbr_dir, 'ferry_market_signage_atlas_albedo.jpg'))
+    if 'ferryMarketStall' in need:
+        masters['goods'] = load_master_srgb(os.path.join(pbr_dir, 'ferry_artisan_goods_atlas_albedo.jpg'))
+    if need & {'ferryBayPatio', 'ferryBronzePlaque'}:
+        masters['exterior'] = load_master_srgb(os.path.join(pbr_dir, 'ferry_exterior_plaque_and_craft_atlas_albedo.jpg'))
+    if 'ferryGourmetCounter' in need:
+        masters['gourmet'] = load_master_srgb(os.path.join(interior_pbr_dir, 'ferry_gourmet_counter_albedo.png'))
+    if 'ferryBistroSet' in need:
+        masters['bistro'] = load_master_srgb(os.path.join(interior_pbr_dir, 'ferry_bistro_set_albedo.png'))
+    return masters
 
 
 def build_kind(kind, masters):
@@ -2561,6 +3565,26 @@ def render_critique_sheets(render_dir, kinds):
         shoot_cam(sc, os.path.join(render_dir, '05_bronze_plaque_3q.png'),
                   (-0.85, 1.35, 0.56), (0.0, 0.0, 0.44), lens=50.0, res=(960, 760))
 
+    if 'ferryGourmetCounter' in kinds:
+        sc = setup_studio_scene()
+        import_glb(os.path.join(OUT_DIR, 'ferryGourmetCounter-v1.glb'))
+        # Straight-on front elevation from Great Nave walkway (glTF -Z = Blender +Y)
+        shoot_cam(sc, os.path.join(render_dir, '06_gourmet_counter_front.png'),
+                  (0.0, 4.8, 1.48), (0.0, 0.0, 1.38), lens=42.0, res=(1280, 880))
+        # Hero 3/4 angle matching `hero4` perspective (pastry showcase, espresso machine, slats, chalkboard, pantry)
+        shoot_cam(sc, os.path.join(render_dir, '06_gourmet_counter_3q.png'),
+                  (-2.7, 3.8, 1.72), (0.0, -0.05, 1.28), lens=38.0, res=(1280, 880))
+
+    if 'ferryBistroSet' in kinds:
+        sc = setup_studio_scene()
+        import_glb(os.path.join(OUT_DIR, 'ferryBistroSet-v1.glb'))
+        # Front 3/4 view (marble table, daisy bouquet, espresso cups, rattan chairs, front face of A-frame chalkboard)
+        shoot_cam(sc, os.path.join(render_dir, '07_bistro_set_front3q.png'),
+                  (-1.15, 2.25, 1.25), (-0.06, 0.0, 0.52), lens=42.0, res=(1120, 820))
+        # Rear 3/4 view (verifying BACK face of A-frame chalkboard is ALSO right-side-up & unmirrored!)
+        shoot_cam(sc, os.path.join(render_dir, '07_bistro_set_back3q.png'),
+                  (-1.05, -2.15, 1.18), (-0.18, 0.0, 0.50), lens=42.0, res=(1120, 820))
+
     print(f'[ferry-heroes-v1] studio critique renders written to {render_dir}')
 
 
@@ -2568,6 +3592,7 @@ def main():
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     render_dir = None
     pbr_dir = DEFAULT_PBR_DIR
+    interior_pbr_dir = DEFAULT_INTERIOR_PBR_DIR
     if '--renders' in argv:
         i = argv.index('--renders')
         render_dir = argv[i + 1]
@@ -2575,6 +3600,10 @@ def main():
     if '--pbr-dir' in argv:
         i = argv.index('--pbr-dir')
         pbr_dir = argv[i + 1]
+        del argv[i:i + 2]
+    if '--interior-pbr-dir' in argv:
+        i = argv.index('--interior-pbr-dir')
+        interior_pbr_dir = argv[i + 1]
         del argv[i:i + 2]
     no_build = '--no-build' in argv
     argv = [a for a in argv if not a.startswith('--')]
@@ -2586,7 +3615,7 @@ def main():
     assets = prov.setdefault('assets', {})
 
     if not no_build:
-        masters = load_all_masters(pbr_dir)
+        masters = load_all_masters(pbr_dir, interior_pbr_dir, only=only)
         for kind in only:
             assets[kind] = build_kind(kind, masters)
 

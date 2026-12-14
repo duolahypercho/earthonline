@@ -231,6 +231,8 @@ pub const FERRY_MARKET_STALL_VARIANT: u16 = 2;
 pub const FERRY_DEPARTURES_SIGN_VARIANT: u16 = 3;
 pub const FERRY_BAY_PATIO_VARIANT: u16 = 4;
 pub const FERRY_BRONZE_PLAQUE_VARIANT: u16 = 5;
+pub const FERRY_GOURMET_COUNTER_VARIANT: u16 = 6;
+pub const FERRY_BISTRO_SET_VARIANT: u16 = 7;
 
 fn grant_lamp_way(id: Option<&str>) -> bool {
     // sf-city.json.gz, Grant Avenue from Bush to Broadway, south to north.
