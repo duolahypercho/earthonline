@@ -604,9 +604,10 @@ fn emit_frieze_text_u(
     }
     let n_in = f.dir(0.0, inward_sign, 0.0);
     // Viewer facing wall (`gaze = -n_in`): viewer's right is `gaze x up`.
-    // For West wall (`inward_sign = -1`, `gaze = +v`): viewer's right is `+u` (`u_dir = +1`).
-    // For East wall (`inward_sign = +1`, `gaze = -v`): viewer's right is `-u` (`u_dir = -1`).
-    let u_dir = -inward_sign;
+    // In this right-handed Y-up frame (`u x n = -up`, so `n x up = -u`):
+    // - West wall (`inward_sign = -1`, `gaze = +n`): viewer's right is `-u` (`u_dir = -1`).
+    // - East wall (`inward_sign = +1`, `gaze = -n`): viewer's right is `+u` (`u_dir = +1`).
+    let u_dir = inward_sign;
     let step = total_w / chars.len() as f64;
     let cw = step * 0.70;
     let sw = (char_h * 0.14).clamp(0.022, 0.042);
@@ -769,8 +770,8 @@ impl Palette {
         Self {
             // 1F authentic dark charcoal-slate honed concrete (`sheet_05 #01, #02`, `sheet_07 #25-30`)
             // + flush dark charcoal walk-off entrance mats (`#232629`, `sheet_05 #10`)
-            conc_field: srgb_hex(0x545c61),
-            conc_sheen_lane: srgb_hex(0x5e676d),
+            conc_field: srgb_hex(0x464e54),
+            conc_sheen_lane: srgb_hex(0x4d565d),
             conc_joint: srgb_hex(0x31363a),
             walk_off_mat: srgb_hex(0x232629),
             stair_marble: srgb_hex(0xc8bda8),
@@ -866,8 +867,10 @@ fn build_1f_floor(b: &mut Buckets, f: &Frame, p: &Palette) {
     // East central cross-passage walk-deck meeting exterior bayfront gallery floor cleanly
     push_walk_rect(&mut b.walk_deck, east_cu0, cu1, v_east_gallery_back - 0.15, V_EAST_NAVE);
 
-    // Visual polished dark-slate monolithic concrete 1F floor (`y = 0.020 m`) with subtle scored
-    // expansion control joints every half-bay (~3.68 m) and gently burnished center foot-traffic lane.
+    // Visual polished dark charcoal-slate monolithic concrete 1F floor (`y = 0.020 m`):
+    // seamless flush slabs (ZERO legacy 30 mm dark geometric joint quads!) so `LM_FERRY_CONCRETE_FLOOR`
+    // owns 100% of the authentic 4 mm saw-cut control joints, organic meandering hairline shrinkage
+    // cracks, trowel mottling, and sleek skylight/shopfront reflections (`sheet_05 #02`, `sheet_07 #30`).
     let v_bands: [(f64, f64, Rgb); 5] = [
         (V_WEST_BACK, V_WEST_NAVE, scale_rgb(p.conc_field, 0.94)),
         (V_WEST_NAVE, -19.0, p.conc_field),
@@ -877,52 +880,28 @@ fn build_1f_floor(b: &mut Buckets, f: &Frame, p: &Palette) {
     ];
     let step_u = bay_pitch() * 0.5;
     let n_u = NAVE_BAYS * 2;
-    let jw = 0.028;
+    let _ = p.conc_joint;
     for iu in 0..n_u {
         let u0 = NAVE_U0 + iu as f64 * step_u;
         let u1 = u0 + step_u;
         for (bi, &(va, vb, base_col)) in v_bands.iter().enumerate() {
             let v_lo = va.min(vb);
             let v_hi = va.max(vb);
-            let var = 0.97 + 0.06 * h01(iu as i64, bi as i64, 17);
+            let var = 0.98 + 0.04 * h01(iu as i64, bi as i64, 17);
             let col = scale_rgb(base_col, var);
             quad_f(
                 &mut b.floor_conc,
-                f.at(u0 + jw * 0.5, v_lo, Y_FLOOR_1F),
-                f.at(u1 - jw * 0.5, v_lo, Y_FLOOR_1F),
-                f.at(u1 - jw * 0.5, v_hi, Y_FLOOR_1F),
-                f.at(u0 + jw * 0.5, v_hi, Y_FLOOR_1F),
+                f.at(u0, v_lo, Y_FLOOR_1F),
+                f.at(u1, v_lo, Y_FLOOR_1F),
+                f.at(u1, v_hi, Y_FLOOR_1F),
+                f.at(u0, v_hi, Y_FLOOR_1F),
                 col,
                 up,
             );
         }
-        // Thin scored dark concrete control joint line across the central concourse
-        if iu > 0 {
-            quad_f(
-                &mut b.floor_conc,
-                f.at(u0 - jw * 0.5, V_EAST_NAVE, Y_FLOOR_1F),
-                f.at(u0 + jw * 0.5, V_EAST_NAVE, Y_FLOOR_1F),
-                f.at(u0 + jw * 0.5, V_WEST_NAVE, Y_FLOOR_1F),
-                f.at(u0 - jw * 0.5, V_WEST_NAVE, Y_FLOOR_1F),
-                p.conc_joint,
-                up,
-            );
-        }
-    }
-    // Longitudinal scored control-joint lines along the concourse edges (`v = -19.0`, `v = -24.0`)
-    for vj in [-19.0, -24.0] {
-        quad_f(
-            &mut b.floor_conc,
-            f.at(NAVE_U0, vj - 0.015, Y_FLOOR_1F + 0.001),
-            f.at(NAVE_U1, vj - 0.015, Y_FLOOR_1F + 0.001),
-            f.at(NAVE_U1, vj + 0.015, Y_FLOOR_1F + 0.001),
-            f.at(NAVE_U0, vj + 0.015, Y_FLOOR_1F + 0.001),
-            p.conc_joint,
-            up,
-        );
     }
 
-    // West & East Central Cross-Passage scored dark charcoal-slate concrete floors (`±3%` slab variation!)
+    // West & East Central Cross-Passage flush dark charcoal-slate concrete floors (`±2%` slab variation!)
     for &(pu0, pu1, pv0, pv1, nx, ny, salt) in &[
         (81.5, 118.2, V_WEST_NAVE, v_west_portal_in + 0.05, 8usize, 4usize, 101_i64),
         (east_cu0, cu1, v_east_gallery_back - 0.05, V_EAST_NAVE, 7usize, 4usize, 137_i64),
@@ -933,7 +912,7 @@ fn build_1f_floor(b: &mut Buckets, f: &Frame, p: &Palette) {
             for iy in 0..ny {
                 let va = pv0 + (pv1 - pv0) * iy as f64 / ny as f64;
                 let vb = pv0 + (pv1 - pv0) * (iy + 1) as f64 / ny as f64;
-                let var = 0.97 + 0.06 * h01(ix as i64, iy as i64, salt);
+                let var = 0.98 + 0.04 * h01(ix as i64, iy as i64, salt);
                 quad_f(
                     &mut b.floor_conc,
                     f.at(xa, va, Y_FLOOR_1F),
@@ -941,17 +920,6 @@ fn build_1f_floor(b: &mut Buckets, f: &Frame, p: &Palette) {
                     f.at(xb, vb, Y_FLOOR_1F),
                     f.at(xa, vb, Y_FLOOR_1F),
                     scale_rgb(p.conc_field, var),
-                    up,
-                );
-            }
-            if ix > 0 {
-                quad_f(
-                    &mut b.floor_conc,
-                    f.at(xa - 0.014, pv0, Y_FLOOR_1F + 0.001),
-                    f.at(xa + 0.014, pv0, Y_FLOOR_1F + 0.001),
-                    f.at(xa + 0.014, pv1, Y_FLOOR_1F + 0.001),
-                    f.at(xa - 0.014, pv1, Y_FLOOR_1F + 0.001),
-                    p.conc_joint,
                     up,
                 );
             }
@@ -3571,17 +3539,18 @@ pub fn interior_day_lights(base_y: f64) -> Vec<LandmarkLight> {
         (100.4, -21.5, 10.2, 1950.0, 21.0),
     ];
 
-    // 8 warm `2750K` upward vault-bounce lights positioned along the 2F mezzanine rail aimed UP into the
-    // curved dark-bronze riveted steel roof trusses & warm tan coffered ceiling (`y = 6.2 -> 17.5 m`, `1,800 cd`, `range = 20 m`)
+    // 8 warm `2750K` upward vault-bounce lights centered cleanly inside the open triple-height light wells
+    // (`v = -19.5 / -23.5`, `y = 10.6 -> 18.0 m`, `2,150 cd`, `range = 21.2 m`, wide `136 deg` wash)
+    // bathing the curved bronze-steel roof trusses, upper 2F arches & warm tan ceiling coffers at evening!
     let vault_uplights: [(f64, f64); 8] = [
-        (28.0, -17.0),
-        (46.0, -26.0),
-        (64.0, -17.0),
-        (78.0, -26.0),
-        (124.0, -17.0),
-        (142.0, -26.0),
-        (160.0, -17.0),
-        (178.0, -26.0),
+        (28.0, -19.5),
+        (46.0, -23.5),
+        (64.0, -19.5),
+        (78.0, -23.5),
+        (124.0, -19.5),
+        (142.0, -23.5),
+        (160.0, -19.5),
+        (178.0, -23.5),
     ];
 
     let mut out: Vec<LandmarkLight> = Vec::with_capacity(downlights.len() + vault_uplights.len());
@@ -3590,8 +3559,9 @@ pub fn interior_day_lights(base_y: f64) -> Vec<LandmarkLight> {
         l.covered_road = true;
         out.push(l);
     }
+    let vault_angle = 136.0_f64.to_radians();
     for (u, v) in vault_uplights {
-        let mut l = light(f.at(u, v, 6.2), f.at(u, v, 17.5), warm_2750k, 1800.0, 20.0, angle, 0.60);
+        let mut l = light(f.at(u, v, 10.6), f.at(u, v, 18.0), warm_2750k, 2150.0, 21.2, vault_angle, 0.65);
         l.covered_road = true;
         out.push(l);
     }
@@ -3783,8 +3753,8 @@ mod tests {
             }
             if l.base[1] > l.pos[1] + 5.0 {
                 vault_up_count += 1;
-                assert!((l.pos[1] - (base_y + 6.2)).abs() < 1e-3);
-                assert!((l.base[1] - (base_y + 17.5)).abs() < 1e-3);
+                assert!((l.pos[1] - (base_y + 10.6)).abs() < 1e-3);
+                assert!((l.base[1] - (base_y + 18.0)).abs() < 1e-3);
             }
         }
         assert_eq!(vault_up_count, 8, "expected 8 warm 2750K upward vault-bounce lights");

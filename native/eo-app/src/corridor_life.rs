@@ -764,10 +764,13 @@ fn emit_ferry_interior_person(
     {
         return;
     }
-    // Query exact 1F Great Nave walkable deck (`WALK_DECK_1F = base_y + 0.012 m`).
-    // Skip cleanly if the Ferry interior deck is not loaded at `(wx, wz)`.
-    let base_g = ground.y(wx, wz);
-    let Some(y_deck_1f) = decks.support(wx, wz, base_g + 2.5).filter(|&top| top >= base_g - 1.5) else {
+    // Query exact 1F Great Nave walkable deck (`WALK_DECK_1F = base_y + 0.012 m`, covering
+    // `v in [-26.2, -16.8]`). Clamp the sample `v` into the central concourse band so behind-the-counter
+    // shop vendors (`v = -14.55 / -28.45`) and outer 2F portico visitors still resolve exact flat
+    // Ferry Building slab elevation when `ferry_interior` is loaded, and skip cleanly when absent.
+    let [sx, sz] = eo_props::embarcadero_props::ferry_xz(u_s * s, v_s.clamp(-25.8, -17.2) * s);
+    let base_g = ground.y(sx, sz);
+    let Some(y_deck_1f) = decks.support(sx, sz, base_g + 2.5).filter(|&top| top >= base_g - 1.5) else {
         return;
     };
     // Exact floor elevation: 1F polished concrete sits at `base_y + 0.020 m` (+0.008 above walk deck);
@@ -846,7 +849,7 @@ fn append_ferry_interior_life(
     //    `hero4`, `interior-gourmet-bistro-vendors`, `interior1` & `interior3` — zero counter clipping!).
     let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 8] = [
         // West Bay 3 (`ferryGourmetCounter-v1.glb`): open side-pass host + 2 pastry/espresso browsers
-        ("gourmet-w3-host",   bay_u(3) + 2.32, -16.85, bay_u(3) + 0.5, -18.50, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ("gourmet-w3-host",   bay_u(3) + 2.15, -16.55, bay_u(3) + 0.5, -18.80, Family::Talk, Some(HeldPropKind::CoffeeCup)),
         ("gourmet-w3-shop-a", bay_u(3) - 0.65, -17.88, bay_u(3) - 0.4, -16.45, Family::Point, Some(HeldPropKind::CoffeeCup)),
         ("gourmet-w3-shop-b", bay_u(3) + 0.55, -17.96, bay_u(3) + 0.2, -16.45, Family::Talk, Some(HeldPropKind::GroceryBag)),
         // East Bay 2 (`ferryGourmetCounter-v1.glb`) & West Bay 7 (`ferryGourmetCounter-v1.glb`)
