@@ -803,6 +803,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--radiance-cache`) 3-cascade toroidal world-space DDGI cache requires hardware ray queries;
     // gracefully falls back to screen-space GI + ambient volume / probe grid when unavailable.
     features.radiance_cache = args.look.radiance_cache && ctx.ray_query;
+    // (`--restir-di` / `--megalights`) stochastic many-light ReSTIR DI shadowing requires hardware ray queries;
+    // gracefully falls back to raster local lighting when unavailable.
+    features.restir_di = args.look.restir_di && ctx.ray_query;
     let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace;
     features.cache_precision = compact_cache && crate::last_switch("cache-precision").unwrap_or(false);
     features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
@@ -811,7 +814,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // reflections make one). Elsewhere off, the frame as before, so the sidecar reports what ran.
     features.contact_visibility = light.has(light_sw::CONTACT_VISIBILITY)
         && ctx.ray_query
-        && (features.rt_gi || features.rt_reflect || features.path_trace || features.radiance_cache || features.glass_rt || features.rt_shadows);
+        && (features.rt_gi || features.rt_reflect || features.path_trace || features.radiance_cache || features.glass_rt || features.rt_shadows || features.restir_di);
     // (`--night-sky`) the clear night sky from its sources: the natural sky, the moonlight, the
     // street lamps' glow (eo-sky night_sky.rs); set here, before the lamps are placed below, which
     // measure the glow (eo-render sky.rs `set_lamps_with_registered_prefix`).
@@ -819,6 +822,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if args.look.radiance_cache && !ctx.ray_query {
         eprintln!(
             "radiance-cache: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); falling back to screen-space GI and ambient volume",
+            ctx.info.name, ctx.info.backend
+        );
+    }
+    if args.look.restir_di && !ctx.ray_query {
+        eprintln!(
+            "restir-di: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); falling back to raster local lighting",
             ctx.info.name, ctx.info.backend
         );
     }

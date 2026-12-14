@@ -387,7 +387,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         crate::props::ground_plants::apply(&args);
         eo_kit::typology::set_detail(args.kit_detail);
         eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
-        eo_render::rt_scene::set_wanted(args.look.lighting.rt_gi || args.look.lighting.rt_reflect || args.look.lighting.path_trace || args.look.glass_rt || args.look.rt_shadows || args.look.radiance_cache);
+        eo_render::rt_scene::set_wanted(args.look.lighting.rt_gi || args.look.lighting.rt_reflect || args.look.lighting.path_trace || args.look.glass_rt || args.look.rt_shadows || args.look.radiance_cache || args.look.restir_di);
         eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(&raw).unwrap_or(args.look.radiance_cache));
         eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(&raw).unwrap_or(args.look.radiance_cache));
         eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(&raw, args.look.radiance_cache || args.look.lighting.rt_gi));

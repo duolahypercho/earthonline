@@ -1122,3 +1122,54 @@ fn hero_locomotion_and_npc_hero_gait_wire_into_play_and_kill_switches() {
         "--ui accepts both forms"
     );
 }
+
+/// ReSTIR DI / MegaLights (`--restir-di` / `--megalights`) is strictly OFF by default in
+/// `--play`, `--play-look`, `--play --bench`, `--connect`, and `--ui`, auto-enables
+/// `rt_local_lights` when turned on (unless `--no-rt-local-lights`), and honors `--no-*`.
+#[test]
+fn restir_di_is_opt_in_across_play_connect_and_ui() {
+    let (p, g) = play(&[]);
+    assert!(!p.look.restir_di, "--play defaults restir_di off");
+    let m = main_parse(&["--play-look"]);
+    assert!(!m.look.restir_di, "--play-look defaults restir_di off");
+    assert_same_frame(&p, &g, &m, "--play vs --play-look restir_di off");
+
+    let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert!(!pb.look.restir_di, "--play --bench defaults restir_di off");
+
+    assert!(
+        crate::net::parse_connect_for_test(&raw(&["--connect", "local"])).is_ok(),
+        "--connect parses cleanly"
+    );
+
+    let ui_default = crate::ui::parse_args(&raw(&["--ui"])).unwrap();
+    assert!(!ui_default.look.restir_di, "--ui defaults restir_di off");
+
+    for flag in ["--restir-di", "--megalights"] {
+        let (p_on, g_on) = play(&[flag]);
+        assert!(p_on.look.restir_di && p_on.look.rt_local_lights, "--play {flag}");
+        let m_on = main_parse(&["--play-look", flag]);
+        assert!(m_on.look.restir_di && m_on.look.rt_local_lights, "--play-look {flag}");
+        assert_same_frame(&p_on, &g_on, &m_on, "--play vs --play-look with restir_di");
+
+        let (p_no_ll, _) = play(&[flag, "--no-rt-local-lights"]);
+        assert!(p_no_ll.look.restir_di && !p_no_ll.look.rt_local_lights, "--play {flag} --no-rt-local-lights");
+    }
+
+    let (p_off, _) = play(&["--restir-di", "--no-restir-di"]);
+    assert!(!p_off.look.restir_di, "--play --restir-di --no-restir-di");
+    let (p_off_alias, _) = play(&["--megalights", "--no-megalights"]);
+    assert!(!p_off_alias.look.restir_di, "--play --megalights --no-megalights");
+    let (p_cross_off, _) = play(&["--restir-di", "--no-megalights"]);
+    assert!(!p_cross_off.look.restir_di, "--play --restir-di --no-megalights");
+
+    assert!(
+        crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--restir-di", "--no-restir-di", "--megalights", "--no-megalights"])).is_ok(),
+        "--connect accepts restir-di / megalights and --no-* forms"
+    );
+
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--restir-di"])).unwrap();
+    assert!(ui_on.look.restir_di && ui_on.look.rt_local_lights, "--ui --restir-di");
+    let ui_off = crate::ui::parse_args(&raw(&["--ui", "--restir-di", "--no-megalights"])).unwrap();
+    assert!(!ui_off.look.restir_di, "--ui --restir-di --no-megalights");
+}
