@@ -1427,9 +1427,9 @@ pub struct SkyGpu {
     atmo_pipes: [wgpu::ComputePipeline; 3],
     atmo_bgs: [wgpu::BindGroup; 3],
     atmo_sizes: [(u32, u32); 3],
-    // (`--spectral-sky`) 12-band column airmass (256x64) and packed spectral multi-scattering (96x32)
-    atmo_spec_pipes: [wgpu::ComputePipeline; 2],
-    atmo_spec_bgs: [wgpu::BindGroup; 4],
+    // (`--spectral-sky`) 12-band column airmass (256x64) and ping-pong packed spectral multi-scattering (96x32)
+    atmo_spec_pipes: [wgpu::ComputePipeline; 3],
+    atmo_spec_bgs: [wgpu::BindGroup; 6],
     ap_spec_bg: wgpu::BindGroup,
     /// the aerial-perspective volume (in-scattered light, transmittance) and its pass
     ap_views: [wgpu::TextureView; 2],
@@ -1938,9 +1938,13 @@ impl SkyGpu {
             })
         };
         let atmo_bgs = [atmo_bg(0, &dummy_view, &dummy_view), atmo_bg(1, &atmo_views[0], &dummy_view), atmo_bg(2, &atmo_views[0], &atmo_views[1])];
-        // (`--spectral-sky`) Two internal 2D LUTs reusing `atmo_bgl` / `ap_bgl`:
-        // 0: 256x64 Rayleigh/Mie/Ozone column airmass; 1: 96x32 packed 3x32 12-band multi-scattering.
-        let atmo_spec_tex: Vec<wgpu::Texture> = [("sky-atmo-airmass", (256u32, 64u32)), ("sky-atmo-ms-spec", (96u32, 32u32))]
+        // (`--spectral-sky`) Three internal 2D LUTs reusing `atmo_bgl` / `ap_bgl` (176 KB total):
+        // 0: 256x64 Rayleigh/Mie/Ozone column airmass; 1 & 2: 96x32 ping-pong packed 3x32 12-band multi-scattering.
+        let atmo_spec_tex: Vec<wgpu::Texture> = [
+            ("sky-atmo-airmass", (256u32, 64u32)),
+            ("sky-atmo-ms-spec", (96u32, 32u32)),
+            ("sky-atmo-ms-spec-tmp", (96u32, 32u32)),
+        ]
             .iter()
             .map(|(l, s)| {
                 d.create_texture(&wgpu::TextureDescriptor {
@@ -1955,10 +1959,11 @@ impl SkyGpu {
                 })
             })
             .collect();
-        let atmo_spec_views: [wgpu::TextureView; 2] = std::array::from_fn(|i| atmo_spec_tex[i].create_view(&Default::default()));
+        let atmo_spec_views: [wgpu::TextureView; 3] = std::array::from_fn(|i| atmo_spec_tex[i].create_view(&Default::default()));
         let atmo_spec_pipes = [
             compute("sky_atmo_airmass", &al, &am, "at_airmass_main"),
             compute("sky_atmo_ms_spec", &al, &am, "at_ms_spec_main"),
+            compute("sky_atmo_ms_spec_bounce", &al, &am, "at_ms_spec_bounce_main"),
         ];
         let atmo_spec_bg = |out_view: &wgpu::TextureView, tr: &wgpu::TextureView, ms: &wgpu::TextureView| {
             d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1974,10 +1979,12 @@ impl SkyGpu {
             })
         };
         let atmo_spec_bgs = [
-            atmo_spec_bg(&atmo_spec_views[0], &dummy_view, &dummy_view),
-            atmo_spec_bg(&atmo_views[0], &atmo_spec_views[0], &dummy_view),
-            atmo_spec_bg(&atmo_spec_views[1], &atmo_spec_views[0], &dummy_view),
-            atmo_spec_bg(&atmo_views[2], &atmo_spec_views[0], &atmo_spec_views[1]),
+            atmo_spec_bg(&atmo_spec_views[0], &dummy_view, &dummy_view),          // 0: airmass out
+            atmo_spec_bg(&atmo_views[0], &atmo_spec_views[0], &dummy_view),       // 1: RGB transmittance out
+            atmo_spec_bg(&atmo_spec_views[2], &atmo_spec_views[0], &dummy_view),  // 2: pass 1 L_2 -> ms_tmp
+            atmo_spec_bg(&atmo_spec_views[1], &atmo_spec_views[0], &atmo_spec_views[2]), // 3: bounce ms_tmp -> ms
+            atmo_spec_bg(&atmo_spec_views[2], &atmo_spec_views[0], &atmo_spec_views[1]), // 4: bounce ms -> ms_tmp
+            atmo_spec_bg(&atmo_views[2], &atmo_spec_views[0], &atmo_spec_views[1]),      // 5: sky-view out
         ];
         // the aerial-perspective volume (sky_atmo_luts.wgsl `at_ap_main`): two 3D tables, written
         // after the sky view from the same transmittance and multiple-scattering tables.
@@ -3488,7 +3495,8 @@ impl SkyGpu {
         } else {
             atmo_g
         };
-        s.atmo_medium =[[atmo_m[0], atmo_m[1], atmo_m[2], if o.cloud_sculpt { 1.0 } else { 0.0 }], atmo_s, atmo_r, atmo_o, atmo_g];
+        let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
+        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key], atmo_s, atmo_r, atmo_o, atmo_g];
         let atmo_r0 = 6360.0_f32 + cam.eye.y.max(1.0) * 0.001_f32;
         s.atmo_view_key = Some((s.atmo_medium, [(m.sun.x as f32).to_bits(), (m.sun.y as f32).to_bits(), (m.sun.z as f32).to_bits()], atmo_r0.to_bits()));
         // (`--haze-medium`) how much the cinematic haze is the tables' medium: the physical
@@ -4447,14 +4455,20 @@ impl SkyGpu {
                         pass.set_pipeline(&self.atmo_pipes[0]);
                         pass.set_bind_group(0, &self.atmo_spec_bgs[1], &[]);
                         pass.dispatch_workgroups(self.atmo_sizes[0].0.div_ceil(8), self.atmo_sizes[0].1.div_ceil(8), 1);
-                        // 2: 32x32 threads writing 96x32 packed 12-band multi-scattering LUT
+                        // 2: 4-pass coupled 12-band multi-scattering (L_2 -> L_2+L_3 -> L_2..L_4 -> L_2..L_5 -> ms_spec)
+                        let (ms_gx, ms_gy) = (self.atmo_sizes[1].0.div_ceil(8), self.atmo_sizes[1].1.div_ceil(8));
                         pass.set_pipeline(&self.atmo_spec_pipes[1]);
                         pass.set_bind_group(0, &self.atmo_spec_bgs[2], &[]);
-                        pass.dispatch_workgroups(self.atmo_sizes[1].0.div_ceil(8), self.atmo_sizes[1].1.div_ceil(8), 1);
+                        pass.dispatch_workgroups(ms_gx, ms_gy, 1);
+                        pass.set_pipeline(&self.atmo_spec_pipes[2]);
+                        for &bg_i in &[3usize, 4usize, 3usize] {
+                            pass.set_bind_group(0, &self.atmo_spec_bgs[bg_i], &[]);
+                            pass.dispatch_workgroups(ms_gx, ms_gy, 1);
+                        }
                     }
                     if rebuild_view {
                         pass.set_pipeline(&self.atmo_pipes[2]);
-                        pass.set_bind_group(0, &self.atmo_spec_bgs[3], &[]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[5], &[]);
                         pass.dispatch_workgroups(self.atmo_sizes[2].0.div_ceil(8), self.atmo_sizes[2].1.div_ceil(8), 1);
                     }
                     if rebuild_ap {

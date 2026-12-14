@@ -205,17 +205,28 @@ struct AtSpParams {
     ms2: vec4<f32>,
 };
 
+fn at_sp_clean_w() -> f32 {
+    // Clean Pacific maritime coastal air on clear/fair daylight & twilight (`atmo_m.x ~ 0.04..0.09`,
+    // `atmo3.x == 0`), untouched on foggy/hazy/rainy/stormy weather (`atmo_m.x > 0.10` or `atmo3.x > 0.5`)
+    // and legacy low-aerosol tables (`atmo_m.x < 0.015`). Strictly ascending `smoothstep` for Metal.
+    let clear_air = smoothstep(0.015, 0.042, skyu.atmo_m.x)
+        * (1.0 - smoothstep(0.095, 0.135, skyu.atmo_m.x))
+        * (1.0 - clamp(skyu.atmo3.x, 0.0, 1.0));
+    return max(at_cs_clean_w(), clear_air);
+}
+
 fn at_sp_params() -> AtSpParams {
-    let cw = at_cs_clean_w();
+    let clean_w = at_sp_clean_w();
     var m_scat = skyu.atmo_m.x;
     var m_abs = skyu.atmo_m.y;
     var h_m = max(skyu.atmo_m.z, 0.05);
     var oz_scale = clamp(skyu.atmo_o.g / 0.001881, 0.4, 2.2);
-    if (cw > 0.001) {
-        m_scat = m_scat * mix(1.0, 0.34, cw);
-        m_abs = m_abs * mix(1.0, 0.38, cw);
-        h_m = max(h_m * mix(1.0, 0.72, cw), 0.05);
-        oz_scale = oz_scale * mix(1.0, 1.14, cw);
+    if (clean_w > 0.001) {
+        m_scat = m_scat * mix(1.0, 0.28, clean_w);
+        m_abs = m_abs * mix(1.0, 0.30, clean_w);
+        h_m = max(h_m * mix(1.0, 0.78, clean_w), 0.05);
+        // Mid-latitude California coastal spring/summer ozone column (~375 DU vs 300 DU global mean).
+        oz_scale = oz_scale * mix(1.0, 1.28, clean_w);
     }
     let sp_b = max(skyu.atmo_s.b, 0.1);
     let sp_r = max(skyu.atmo_s.r, 0.1);
@@ -245,8 +256,19 @@ fn at_sp_limb_vis(pr: f32, mus: f32) -> f32 {
     return smoothstep(mu_h - 0.014, mu_h + 0.005, mus);
 }
 
-/// 2-lobe Mie phase adding subtle aerosol backscatter (Mie theory x ~ 1..5 / Junge sulfate layer)
-/// while preserving the forward solar aureole lobe identically.
+/// Fine-particle stratospheric Junge sulfate aerosol phase (~0.15 um droplets: gentle forward
+/// scattering `g = 0.55` + subtle `-0.35` backscatter, without coarse sea-spray diffraction spike).
+fn at_sp_junge_phase(cth: f32) -> f32 {
+    let gf = 0.55;
+    let gf2 = gf * gf;
+    let pf = (1.0 - gf2) / (4.0 * AT_PI * pow(max(1.0 + gf2 - 2.0 * gf * cth, 1e-4), 1.5));
+    let gb = -0.35;
+    let gb2 = gb * gb;
+    let pb = (1.0 - gb2) / (4.0 * AT_PI * pow(max(1.0 + gb2 - 2.0 * gb * cth, 1e-4), 1.5));
+    return 0.85 * pf + 0.15 * pb;
+}
+
+/// 2-lobe Mie phase for marine boundary-layer aerosol.
 fn at_sp_mie_phase(cth: f32, cw: f32) -> f32 {
     let pf = select(at_mie_phase(cth), mix(at_mie_phase(cth), at_mie_phase_cs(cth), cw), cw > 0.001);
     let gb = -0.38;
@@ -278,11 +300,29 @@ fn at_sp_sun_trans(pr: f32, mus: f32, p: AtSpParams) -> AtSpec3 {
     return out;
 }
 
-/// Sample 12-band infinite-bounce multi-scattering from `@binding(3) at_ms` (`96 x 32` packed
-/// 3 x 32-wide spectral bands with half-texel clamp to guarantee zero cross-band bleed).
+/// Twilight-concentrated solar-zenith mapping `u in [0, 1] -> mu_s in [-1, 1]` placing 18 of 32
+/// texels across `[-15 deg, +15 deg]` so civil/nautical twilight has < 0.9 deg angular spacing.
+fn at_sp_u_to_mus(u: f32) -> f32 {
+    let s = 2.0 * u - 1.0;
+    return 0.25 * s + 0.75 * s * s * s;
+}
+
+/// Exact Newton inverse of `at_sp_u_to_mus` (strictly monotone `f'(s) >= 0.25`; < 1e-7 in 6 steps).
+fn at_sp_mus_to_u(mus: f32) -> f32 {
+    let m = clamp(mus, -1.0, 1.0);
+    var s = m;
+    for (var k = 0; k < 6; k = k + 1) {
+        s = s - (0.25 * s + 0.75 * s * s * s - m) / (0.25 + 2.25 * s * s);
+    }
+    return clamp(0.5 * s + 0.5, 0.0, 1.0);
+}
+
+/// Sample 12-band coupled multi-scattering from `@binding(3) at_ms` (`96 x 32` packed
+/// 3 x 32-wide spectral bands with twilight-concentrated `mu_s`, quadratic altitude spacing,
+/// and half-texel clamp to guarantee zero cross-band bleed).
 fn at_sp_multi(pr: f32, mus: f32) -> AtSpec3 {
-    let u_in = clamp(mus * 0.5 + 0.5, 0.0, 1.0);
-    let v_in = clamp((pr - AT_R) / (AT_TOP - AT_R), 0.0, 1.0);
+    let u_in = at_sp_mus_to_u(mus);
+    let v_in = sqrt(clamp((pr - AT_R) / (AT_TOP - AT_R), 0.0, 1.0));
     let u_local = (0.5 + u_in * 31.0) / 32.0;
     let v_band = (0.5 + v_in * 31.0) / 32.0;
     var out: AtSpec3;
@@ -328,33 +368,34 @@ fn at_airmass_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(at_out, vec2<i32>(gid.xy), vec4<f32>(mr, mm, mo, 1.0));
 }
 
-/// (`--spectral-sky`) 12-band infinite-bounce multiple-scattering transfer (`96 x 32` packed
-/// 3 x 32-wide bands; dispatched as 32 x 32 threads, each writing its 3 spectral bands).
-@compute @workgroup_size(8, 8)
-fn at_ms_spec_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+/// (`--spectral-sky`) One coupled spherical multi-scattering iteration over the 64-dir Fibonacci
+/// sphere with twilight-concentrated `mu_s`, quadratic altitude spacing, and quadratic ray steps:
+///  * `use_prev == false` (`at_ms_spec_main`): exact 2nd-order transfer `L_2` from sunlit air.
+///  * `use_prev == true` (`at_ms_spec_bounce_main`): integrates `L_1 + psi_prev` to propagate
+///    overhead sunlit stratospheric Rayleigh/Chappuis skylight down into Earth's shadow (3rd..5th
+///    orders), yielding natural powder-steel Earth shadow and rose-pink Belt of Venus without hacks.
+fn at_ms_spec_step(gid: vec3<u32>, use_prev: bool) {
     let dim = textureDimensions(at_out);
     let w_band = dim.x / 3u;
     if (gid.x >= w_band || gid.y >= dim.y) {
         return;
     }
     let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(f32(w_band), f32(dim.y));
-    let mu_s = uv.x * 2.0 - 1.0;
-    let r = AT_R + max(uv.y, 0.002) * (AT_TOP - AT_R);
+    let mu_s = at_sp_u_to_mus(uv.x);
+    let r = AT_R + max(uv.y * uv.y * (AT_TOP - AT_R), 0.05);
     let sun = vec3<f32>(sqrt(max(1.0 - mu_s * mu_s, 0.0)), mu_s, 0.0);
     let p = at_sp_params();
     let use_ground = (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 1u) != 0u;
-    let g_rgb = select(vec3<f32>(0.14, 0.15, 0.16), skyu.atmo_g.rgb, use_ground);
+    let g_rgb = select(vec3<f32>(0.12, 0.13, 0.14), skyu.atmo_g.rgb, use_ground);
     let g_alb0 = vec4<f32>(g_rgb.b);
     let g_alb1 = vec4<f32>(g_rgb.g);
     let g_alb2 = vec4<f32>(g_rgb.r);
 
-    var l2_0 = vec4<f32>(0.0);
-    var l2_1 = vec4<f32>(0.0);
-    var l2_2 = vec4<f32>(0.0);
-    var fms_0 = vec4<f32>(0.0);
-    var fms_1 = vec4<f32>(0.0);
-    var fms_2 = vec4<f32>(0.0);
+    var acc0 = vec4<f32>(0.0);
+    var acc1 = vec4<f32>(0.0);
+    var acc2 = vec4<f32>(0.0);
     let nd = 64;
+    let iso = 1.0 / (4.0 * AT_PI);
     for (var k = 0; k < nd; k = k + 1) {
         let z = 1.0 - (f32(k) + 0.5) * 2.0 / f32(nd);
         let rr = sqrt(max(1.0 - z * z, 0.0));
@@ -367,39 +408,51 @@ fn at_ms_spec_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             len = g;
         }
         len = max(len, 0.0);
-        let steps = 20;
-        let dt = len / f32(steps);
+        let steps = 16;
         var tr0 = vec4<f32>(1.0);
         var tr1 = vec4<f32>(1.0);
         var tr2 = vec4<f32>(1.0);
+        var t_prev = 0.0;
         for (var i = 0; i < steps; i = i + 1) {
-            let t = (f32(i) + 0.5) * dt;
+            let sn = f32(i + 1) / f32(steps);
+            let tn = len * sn * sn;
+            let dt = tn - t_prev;
+            let t = t_prev + 0.5 * dt;
+            t_prev = tn;
             let pos = vec3<f32>(0.0, r, 0.0) + dir * t;
             let pr = length(pos);
             let h = max(pr - AT_R, 0.0);
+            let mu1 = dot(pos / pr, sun);
             let dr = exp(-h / p.h_r);
             let dm = exp(-h / p.h_m);
+            let hj = (h - 19.0) / 5.5;
+            let mj = 0.00065 * exp(-0.5 * hj * hj);
             let doz = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
-            let sc0 = AT_SP_RAY0 * dr + (p.m_scat * dm) * p.ms0;
-            let sc1 = AT_SP_RAY1 * dr + (p.m_scat * dm) * p.ms1;
-            let sc2 = AT_SP_RAY2 * dr + (p.m_scat * dm) * p.ms2;
-            let ex0 = AT_SP_RAY0 * dr + (p.m_ext * dm) * p.ms0 + (AT_SP_O3_0 * p.oz_scale) * doz;
-            let ex1 = AT_SP_RAY1 * dr + (p.m_ext * dm) * p.ms1 + (AT_SP_O3_1 * p.oz_scale) * doz;
-            let ex2 = AT_SP_RAY2 * dr + (p.m_ext * dm) * p.ms2 + (AT_SP_O3_2 * p.oz_scale) * doz;
-            let ts = at_sp_sun_trans(pr, dot(pos / pr, sun), p);
+            let sc0 = AT_SP_RAY0 * dr + (p.m_scat * dm + mj) * p.ms0;
+            let sc1 = AT_SP_RAY1 * dr + (p.m_scat * dm + mj) * p.ms1;
+            let sc2 = AT_SP_RAY2 * dr + (p.m_scat * dm + mj) * p.ms2;
+            let ex0 = AT_SP_RAY0 * dr + (p.m_ext * dm + mj * 1.05) * p.ms0 + (AT_SP_O3_0 * p.oz_scale) * doz;
+            let ex1 = AT_SP_RAY1 * dr + (p.m_ext * dm + mj * 1.05) * p.ms1 + (AT_SP_O3_1 * p.oz_scale) * doz;
+            let ex2 = AT_SP_RAY2 * dr + (p.m_ext * dm + mj * 1.05) * p.ms2 + (AT_SP_O3_2 * p.oz_scale) * doz;
+            let ts = at_sp_sun_trans(pr, mu1, p);
+            var src0 = ts.b0 * iso;
+            var src1 = ts.b1 * iso;
+            var src2 = ts.b2 * iso;
+            if (use_prev) {
+                let prev = at_sp_multi(pr, mu1);
+                src0 = src0 + prev.b0;
+                src1 = src1 + prev.b1;
+                src2 = src2 + prev.b2;
+            }
             let st0 = exp(-ex0 * dt);
             let st1 = exp(-ex1 * dt);
             let st2 = exp(-ex2 * dt);
             let ki0 = (vec4<f32>(1.0) - st0) / max(ex0, vec4<f32>(1e-7));
             let ki1 = (vec4<f32>(1.0) - st1) / max(ex1, vec4<f32>(1e-7));
             let ki2 = (vec4<f32>(1.0) - st2) / max(ex2, vec4<f32>(1e-7));
-            let iso = 1.0 / (4.0 * AT_PI);
-            l2_0 = l2_0 + tr0 * sc0 * ts.b0 * iso * ki0;
-            l2_1 = l2_1 + tr1 * sc1 * ts.b1 * iso * ki1;
-            l2_2 = l2_2 + tr2 * sc2 * ts.b2 * iso * ki2;
-            fms_0 = fms_0 + tr0 * sc0 * ki0;
-            fms_1 = fms_1 + tr1 * sc1 * ki1;
-            fms_2 = fms_2 + tr2 * sc2 * ki2;
+            acc0 = acc0 + tr0 * sc0 * src0 * ki0;
+            acc1 = acc1 + tr1 * sc1 * src1 * ki1;
+            acc2 = acc2 + tr2 * sc2 * src2 * ki2;
             tr0 = tr0 * st0;
             tr1 = tr1 * st1;
             tr2 = tr2 * st2;
@@ -410,20 +463,27 @@ fn at_ms_spec_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let mu_g = dot(pg / rg, sun);
             let tg = at_sp_sun_trans(rg + 1e-3, mu_g, p);
             let ndl = max(mu_g, 0.0) / AT_PI;
-            l2_0 = l2_0 + tr0 * tg.b0 * g_alb0 * ndl;
-            l2_1 = l2_1 + tr1 * tg.b1 * g_alb1 * ndl;
-            l2_2 = l2_2 + tr2 * tg.b2 * g_alb2 * ndl;
+            acc0 = acc0 + tr0 * tg.b0 * g_alb0 * ndl;
+            acc1 = acc1 + tr1 * tg.b1 * g_alb1 * ndl;
+            acc2 = acc2 + tr2 * tg.b2 * g_alb2 * ndl;
         }
     }
     let inv_nd = 1.0 / f32(nd);
-    let psi0 = (l2_0 * inv_nd) / max(vec4<f32>(1.0) - fms_0 * inv_nd, vec4<f32>(1e-3));
-    let psi1 = (l2_1 * inv_nd) / max(vec4<f32>(1.0) - fms_1 * inv_nd, vec4<f32>(1e-3));
-    let psi2 = (l2_2 * inv_nd) / max(vec4<f32>(1.0) - fms_2 * inv_nd, vec4<f32>(1e-3));
     let wb = i32(w_band);
     let y = i32(gid.y);
-    textureStore(at_out, vec2<i32>(i32(gid.x), y), psi0);
-    textureStore(at_out, vec2<i32>(i32(gid.x) + wb, y), psi1);
-    textureStore(at_out, vec2<i32>(i32(gid.x) + wb * 2, y), psi2);
+    textureStore(at_out, vec2<i32>(i32(gid.x), y), acc0 * inv_nd);
+    textureStore(at_out, vec2<i32>(i32(gid.x) + wb, y), acc1 * inv_nd);
+    textureStore(at_out, vec2<i32>(i32(gid.x) + wb * 2, y), acc2 * inv_nd);
+}
+
+@compute @workgroup_size(8, 8)
+fn at_ms_spec_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    at_ms_spec_step(gid, false);
+}
+
+@compute @workgroup_size(8, 8)
+fn at_ms_spec_bounce_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    at_ms_spec_step(gid, true);
 }
 
 @compute @workgroup_size(8, 8)
@@ -553,6 +613,7 @@ fn at_ap_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let reach = skyu.atmo_s.w;
     if (spec_on) {
         let p = at_sp_params();
+        let p_mie_sp = at_sp_mie_phase(cth, at_sp_clean_w());
         var fit_g = 1.0;
         if (at_fit_on()) {
             fit_g = at_fit_gain(r0, dir, sun, at_view_march_spectral(r0, dir, sun));
@@ -589,9 +650,9 @@ fn at_ap_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let ex2 = r2_s + (p.m_ext * dm) * p.ms2 + (AT_SP_O3_2 * p.oz_scale) * doz;
                 let ts = at_sp_sun_trans(pr, mus, p);
                 let ms = at_sp_multi(pr, mus);
-                let sc0 = (r0_s * p_ray + m0_s * p_mie) * ts.b0 + (r0_s + m0_s) * ms.b0;
-                let sc1 = (r1_s * p_ray + m1_s * p_mie) * ts.b1 + (r1_s + m1_s) * ms.b1;
-                let sc2 = (r2_s * p_ray + m2_s * p_mie) * ts.b2 + (r2_s + m2_s) * ms.b2;
+                let sc0 = (r0_s * p_ray + m0_s * p_mie_sp) * ts.b0 + (r0_s + m0_s) * ms.b0;
+                let sc1 = (r1_s * p_ray + m1_s * p_mie_sp) * ts.b1 + (r1_s + m1_s) * ms.b1;
+                let sc2 = (r2_s * p_ray + m2_s * p_mie_sp) * ts.b2 + (r2_s + m2_s) * ms.b2;
                 let st0 = exp(-ex0 * seg);
                 let st1 = exp(-ex1 * seg);
                 let st2 = exp(-ex2 * seg);
@@ -733,10 +794,8 @@ fn at_view_march_spectral(r: f32, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     let p = at_sp_params();
     let cth = dot(dir, sun);
     let p_ray = at_rayleigh_phase(cth);
-    let cw = at_cs_clean_w();
-    let p_mie = at_sp_mie_phase(cth, cw);
-    // Twilight anisotropy weight (strictly ascending smoothstep for Metal): active only for low/sub-horizon sun.
-    let twi_w = 1.0 - smoothstep(-0.02, 0.08, sun.y);
+    let p_mie = at_sp_mie_phase(cth, at_sp_clean_w());
+    let p_junge = at_sp_junge_phase(cth);
     let steps = 48;
     var lum0 = vec4<f32>(0.0);
     var lum1 = vec4<f32>(0.0);
@@ -758,28 +817,27 @@ fn at_view_march_spectral(r: f32, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
         let dr = exp(-h / p.h_r);
         let dm = exp(-h / p.h_m);
         // Permanent stratospheric Junge sulfate aerosol layer (peak ~19 km, sigma ~5.5 km, tau ~0.008):
-        // negligible at midday, resolves grazing backscattered Belt of Venus at civil twilight.
+        // fine ~0.15 um particles use `p_junge` (no coarse sea-spray forward diffraction spike at deep twilight).
         let hj = (h - 19.0) / 5.5;
         let mj = 0.00065 * exp(-0.5 * hj * hj);
         let doz = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
         let r0_s = AT_SP_RAY0 * dr;
         let r1_s = AT_SP_RAY1 * dr;
         let r2_s = AT_SP_RAY2 * dr;
-        let m0_s = (p.m_scat * dm + mj) * p.ms0;
-        let m1_s = (p.m_scat * dm + mj) * p.ms1;
-        let m2_s = (p.m_scat * dm + mj) * p.ms2;
+        let m0_bl = (p.m_scat * dm) * p.ms0;
+        let m1_bl = (p.m_scat * dm) * p.ms1;
+        let m2_bl = (p.m_scat * dm) * p.ms2;
+        let m0_jg = mj * p.ms0;
+        let m1_jg = mj * p.ms1;
+        let m2_jg = mj * p.ms2;
         let ex0 = r0_s + (p.m_ext * dm + mj * 1.05) * p.ms0 + (AT_SP_O3_0 * p.oz_scale) * doz;
         let ex1 = r1_s + (p.m_ext * dm + mj * 1.05) * p.ms1 + (AT_SP_O3_1 * p.oz_scale) * doz;
         let ex2 = r2_s + (p.m_ext * dm + mj * 1.05) * p.ms2 + (AT_SP_O3_2 * p.oz_scale) * doz;
-        let limb = at_sp_limb_vis(pr, mus);
         let ts = at_sp_sun_trans(pr, mus, p);
         let ms = at_sp_multi(pr, mus);
-        // Shadowed-hemisphere twilight anisotropy: isotropic 2nd-order LUT over-fills Earth's dark
-        // anti-solar shadow wedge; attenuate shadow-side multi-scatter smoothly toward the anti-solar point.
-        let ms_aniso = mix(1.0, 0.24 + 0.76 * (0.5 + 0.5 * cth), twi_w * (1.0 - limb));
-        let sc0 = (r0_s * p_ray + m0_s * p_mie) * ts.b0 + (r0_s + m0_s) * ms.b0 * ms_aniso;
-        let sc1 = (r1_s * p_ray + m1_s * p_mie) * ts.b1 + (r1_s + m1_s) * ms.b1 * ms_aniso;
-        let sc2 = (r2_s * p_ray + m2_s * p_mie) * ts.b2 + (r2_s + m2_s) * ms.b2 * ms_aniso;
+        let sc0 = (r0_s * p_ray + m0_bl * p_mie + m0_jg * p_junge) * ts.b0 + (r0_s + m0_bl + m0_jg) * ms.b0;
+        let sc1 = (r1_s * p_ray + m1_bl * p_mie + m1_jg * p_junge) * ts.b1 + (r1_s + m1_bl + m1_jg) * ms.b1;
+        let sc2 = (r2_s * p_ray + m2_bl * p_mie + m2_jg * p_junge) * ts.b2 + (r2_s + m2_bl + m2_jg) * ms.b2;
         let st0 = exp(-ex0 * dt);
         let st1 = exp(-ex1 * dt);
         let st2 = exp(-ex2 * dt);
