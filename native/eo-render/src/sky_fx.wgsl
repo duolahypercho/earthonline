@@ -642,26 +642,3 @@ fn rain_fs(in: FxOut) -> @location(0) vec4<f32> {
     let a = in.color.w * edge * along;
     return vec4<f32>(in.color.rgb * a, 0.25 * a);
 }
-// sf:MOTION_VECTORS+
-
-/// (`--motion-vectors`) Reactive mask for falling rain streaks in `sky-velocity`.
-/// Reuses `rain_vs` and writes `2000.0 + reactive * 1000.0` so TAA drops stale history on
-/// streaks while `motion_blur.wgsl` (`abs(v.x) < 1000.0`) ignores them.
-@fragment
-fn rain_vel_fs(in: FxOut) -> @location(0) vec4<f32> {
-    if (skyu.taa.w <= 0.0005 && (u32(look.fog_color.w + 0.5) & 256u) == 0u) {
-        discard;
-    }
-    let e = max(1.0 - abs(in.uv.x), 0.0);
-    let vc_on = sky_vol_clouds_on(skyu.cirrus);
-    let edge = select(e, e * e, vc_on);
-    let tip = max(1.0 - in.uv.y * in.uv.y, 0.0);
-    let along = select(0.6 + 0.4 * (1.0 - abs(in.uv.y)), tip * (0.65 + 0.35 * clamp(-in.uv.y, 0.0, 1.0)), vc_on);
-    let a = in.color.w * edge * along;
-    if (a < 0.015) {
-        discard;
-    }
-    let reactive = clamp(a * 4.5, 0.25, 0.95);
-    return vec4<f32>(2000.0 + reactive * 1000.0, 0.0, 0.0, 1.0);
-}
-// sf:end

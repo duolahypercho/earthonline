@@ -1275,9 +1275,24 @@ impl WaterGpu {
                 entry(2, cs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None }),
             ],
         });
+        let ppr_src = {
+            let raw = crate::wgsl!("water_ppr.wgsl");
+            let body: std::borrow::Cow<'_, str> = if crate::look::shader_features().drs {
+                const DIMS_ANCHOR: &str = "    let dims = vec2<i32>(textureDimensions(p_depth));";
+                const DIMS_PATCH: &str = "    let alloc = vec2<i32>(textureDimensions(p_depth));\n    let dims = select(alloc, clamp(max(vec2<i32>(wu.wv_misc.zw), vec2<i32>(1)), vec2<i32>(1), alloc), wu.wv_misc.z > 0.5);";
+                const BUF_ANCHOR: &str = "    atomicMax(&p_buf[u32(q.y) * u32(dims.x) + u32(q.x)], v);";
+                const BUF_PATCH: &str = "    atomicMax(&p_buf[u32(q.y) * u32(alloc.x) + u32(q.x)], v);";
+                debug_assert!(raw.contains(DIMS_ANCHOR), "water_ppr.wgsl missing DRS dims anchor");
+                debug_assert!(raw.contains(BUF_ANCHOR), "water_ppr.wgsl missing DRS buf anchor");
+                std::borrow::Cow::Owned(raw.replacen(DIMS_ANCHOR, DIMS_PATCH, 1).replacen(BUF_ANCHOR, BUF_PATCH, 1))
+            } else {
+                std::borrow::Cow::Borrowed(raw)
+            };
+            format!("{common}\n{body}")
+        };
         let ppr_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("water_ppr.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("water_ppr.wgsl"))).into()),
+            source: wgpu::ShaderSource::Wgsl(ppr_src.into()),
         });
         let ppr_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-ppr"), bind_group_layouts: &[Some(&ppr_bgl)], immediate_size: 0 });
         let ppr_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ppr_project"), layout: Some(&ppr_layout), module: &ppr_module, entry_point: Some("ppr_project"), compilation_options: Default::default(), cache: None });

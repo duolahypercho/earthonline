@@ -1028,11 +1028,63 @@ pub(crate) fn resolve_source(common: &str) -> String {
     format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")))
 }
 
+/// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when
+/// `ShaderFeatures::drs` is enabled, keeping `sky_volume.wgsl` raw-valid and byte-identical when off.
+const DRS_VOLUME_DIMS_ANCHOR: &str = "    let od = vec2<i32>(textureDimensions(vol_out));\n    let hp = vec2<i32>(gid.xy);\n    if (hp.x >= od.x || hp.y >= od.y) {\n        return;\n    }\n    let dd = vec2<i32>(textureDimensions(vol_depth));\n    // the depth texel this volume texel stands for (full or half resolution)\n    let sc = max(dd.x / max(od.x, 1), 1);";
+const DRS_VOLUME_DIMS_PATCH: &str = "    let od_alloc = vec2<i32>(textureDimensions(vol_out));\n    let dd_alloc = vec2<i32>(textureDimensions(vol_depth));\n    let sc_alloc = max(dd_alloc.x / max(od_alloc.x, 1), 1);\n    let dd = select(dd_alloc, clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), dd_alloc), skyu.drs.x > 0.5);\n    let od = select(od_alloc, clamp(max(dd / sc_alloc, vec2<i32>(1)), vec2<i32>(1), od_alloc), skyu.drs.x > 0.5);\n    let hp = vec2<i32>(gid.xy);\n    if (hp.x >= od.x || hp.y >= od.y) {\n        return;\n    }\n    // the depth texel this volume texel stands for (full or half resolution)\n    let sc = max(dd.x / max(od.x, 1), 1);";
+const DRS_VOLUME_PREV_ANCHOR: &str = "                let pd = vec2<i32>(textureDimensions(vol_prevz));\n                let hz = textureLoad(vol_prevz, clamp(vec2<i32>(puv * vec2<f32>(pd)), vec2<i32>(0), pd - 1), 0).r;\n                let same = select(hz >= 0.0 && abs(hz - dist) < 0.05 * dist + 1.0, hz < 0.0, d <= 0.0);\n                if (same) {\n                    let h = textureSampleLevel(vol_prev, vol_lin, puv, 0.0);";
+const DRS_VOLUME_PREV_PATCH: &str = "                let pd_alloc = vec2<i32>(textureDimensions(vol_prevz));\n                let pd = select(pd_alloc, clamp(max(vec2<i32>(skyu.drs.zw) / sc_alloc, vec2<i32>(1)), vec2<i32>(1), pd_alloc), skyu.drs.z > 0.5);\n                let hz = textureLoad(vol_prevz, clamp(vec2<i32>(puv * vec2<f32>(pd)), vec2<i32>(0), pd - 1), 0).r;\n                let same = select(hz >= 0.0 && abs(hz - dist) < 0.05 * dist + 1.0, hz < 0.0, d <= 0.0);\n                if (same) {\n                    let h = textureSampleLevel(vol_prev, vol_lin, drs_clamp_uv(puv, vec2<f32>(pd), vec2<f32>(pd_alloc)), 0.0);";
+
+pub(crate) fn drs_volume(vol_src: &str) -> std::borrow::Cow<'_, str> {
+    if !crate::look::shader_features().drs {
+        return std::borrow::Cow::Borrowed(vol_src);
+    }
+    debug_assert!(vol_src.contains(DRS_VOLUME_DIMS_ANCHOR), "sky_volume.wgsl missing DRS dims anchor");
+    debug_assert!(vol_src.contains(DRS_VOLUME_PREV_ANCHOR), "sky_volume.wgsl missing DRS prev anchor");
+    std::borrow::Cow::Owned(
+        vol_src
+            .replacen(DRS_VOLUME_DIMS_ANCHOR, DRS_VOLUME_DIMS_PATCH, 1)
+            .replacen(DRS_VOLUME_PREV_ANCHOR, DRS_VOLUME_PREV_PATCH, 1),
+    )
+}
+
+/// (`--motion-vectors`) Reactive mask for falling rain streaks in `sky-velocity`.
+/// Appended to `sky_fx.wgsl` only when `ShaderFeatures::motion_vectors` is enabled so
+/// `sky_fx.wgsl` keeps `--lamp-ownership` as its sole `// sf:` switch block.
+const RAIN_VEL_FS_WGSL: &str = r#"
+/// (`--motion-vectors`) Reactive mask for falling rain streaks in `sky-velocity`.
+/// Reuses `rain_vs` and writes `2000.0 + reactive * 1000.0` so TAA drops stale history on
+/// streaks while `motion_blur.wgsl` (`abs(v.x) < 1000.0`) ignores them.
+@fragment
+fn rain_vel_fs(in: FxOut) -> @location(0) vec4<f32> {
+    if (skyu.taa.w <= 0.0005 && (u32(look.fog_color.w + 0.5) & 256u) == 0u) {
+        discard;
+    }
+    let e = max(1.0 - abs(in.uv.x), 0.0);
+    let vc_on = sky_vol_clouds_on(skyu.cirrus);
+    let edge = select(e, e * e, vc_on);
+    let tip = max(1.0 - in.uv.y * in.uv.y, 0.0);
+    let along = select(0.6 + 0.4 * (1.0 - abs(in.uv.y)), tip * (0.65 + 0.35 * clamp(-in.uv.y, 0.0, 1.0)), vc_on);
+    let a = in.color.w * edge * along;
+    if (a < 0.015) {
+        discard;
+    }
+    let reactive = clamp(a * 4.5, 0.25, 0.95);
+    return vec4<f32>(2000.0 + reactive * 1000.0, 0.0, 0.0, 1.0);
+}
+"#;
+
+pub(crate) fn fx_source(common: &str) -> String {
+    let mv = if crate::look::shader_features().motion_vectors { RAIN_VEL_FS_WGSL } else { "" };
+    format!("{common}\n{}{mv}", crate::look::sf_select(crate::wgsl!("sky_fx.wgsl")))
+}
+
 /// The volume's source after the common look source: sky_volume.wgsl up to its noise module,
 /// the clouds (sky_clouds.wgsl), and (`--night-sky`) the switch's glow and night_sky.wgsl.
 pub(crate) fn volume_source(common: &str, vol_src: &str) -> String {
     let vol = night_sky_volume(vol_src);
-    format!("{common}\n{}\n{}{}", crate::look::sf_select(&vol), crate::wgsl!("sky_clouds.wgsl"), night_sky_wgsl())
+    let vol = drs_volume(&vol);
+    format!("{common}\n{vol}\n{}{}", crate::wgsl!("sky_clouds.wgsl"), night_sky_wgsl())
 }
 
 /// The aerial-perspective volume: texels (azimuth about the sun, elevation, distance) and reach.
@@ -2138,7 +2190,7 @@ impl SkyGpu {
             ],
         });
         // (`--lamp-ownership` is the file's one switch block: cut out, the text is as it was.)
-        let fm = module("sky_fx.wgsl", format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_fx.wgsl"))));
+        let fm = module("sky_fx.wgsl", fx_source(&common));
         let fl = layout("sky-fx-layout", &fx_bgl);
         let fx_pipe = |label: &str, vs: &str, fsn: &str, blend: wgpu::BlendState| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

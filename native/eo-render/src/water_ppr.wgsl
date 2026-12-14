@@ -44,12 +44,7 @@ fn pp_world(px: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
 
 @compute @workgroup_size(8, 8)
 fn ppr_project(@builtin(global_invocation_id) id: vec3<u32>) {
-// sf:DRS-
     let dims = vec2<i32>(textureDimensions(p_depth));
-// sf:DRS+
-    let alloc = vec2<i32>(textureDimensions(p_depth));
-    let dims = select(alloc, clamp(max(vec2<i32>(wu.wv_misc.zw), vec2<i32>(1)), vec2<i32>(1), alloc), wu.wv_misc.z > 0.5);
-// sf:end
     let px = vec2<i32>(id.xy);
     if (px.x >= dims.x || px.y >= dims.y) {
         return;
@@ -121,9 +116,5 @@ fn ppr_project(@builtin(global_invocation_id) id: vec3<u32>) {
     let lk = clamp(log2(max(c.w, 0.25) / 0.25) * (2047.0 / 18.0), 0.0, 2046.0);
     let key = 2047u - u32(lk);
     let v = (key << 21u) | (u32(oy) << 10u) | u32(ox + 512);
-// sf:DRS-
     atomicMax(&p_buf[u32(q.y) * u32(dims.x) + u32(q.x)], v);
-// sf:DRS+
-    atomicMax(&p_buf[u32(q.y) * u32(alloc.x) + u32(q.x)], v);
-// sf:end
 }

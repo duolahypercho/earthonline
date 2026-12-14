@@ -9805,7 +9805,7 @@ mod rt_shadows_tests {
                     assert_eq!(resolve.contains("fn rs_vel_debug("), motion_vectors, "resolve taa_polish={taa_polish} mv={motion_vectors}");
                     validate_msl(&format!("sky_resolve(taa_polish={taa_polish}, mv={motion_vectors})"), &resolve);
 
-                    let fx = format!("{common}\n{}", sf_select(crate::wgsl!("sky_fx.wgsl")));
+                    let fx = crate::sky::fx_source(&common);
                     assert_eq!(fx.contains("fn rain_vel_fs("), motion_vectors, "sky_fx mv={motion_vectors}");
                     validate_msl(&format!("sky_fx(mv={motion_vectors})"), &fx);
                 });
