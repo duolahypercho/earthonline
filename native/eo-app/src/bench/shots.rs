@@ -1449,6 +1449,12 @@ fn capture_stats(io: &Io, m: &mut Map<String, Value>) {
     if let Some(p) = io.renderer.rt_path_trace() {
         m.insert("rt_path_trace".into(), p.stats().json());
     }
+    if let Some(sh) = io.renderer.rt_sharc() {
+        m.insert("rt_sharc".into(), sh.stats().json());
+    }
+    if let Some(di) = io.renderer.rt_restir_di() {
+        m.insert("rt_restir_di".into(), di.stats().json());
+    }
 }
 
 /// Each traced pass's frame counters now: the frames it encoded, the frames it traced and, for

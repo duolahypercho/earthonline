@@ -793,17 +793,31 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.skip_cladding_flood = !crate::last_switch("cladding-flood").unwrap_or(true);
     features.continuous_surfaces = crate::last_switch("continuous-surfaces").unwrap_or(false);
     features.far_city |= eo_render::facade::far_city_from_args(); // (`--far-city`: no runtime gate, so only with its switch)
-    // (`--rt-gi`, `--rt-reflect`, `--path-trace`) only on a device with ray queries; otherwise off, the frame as before, and one line saying so.
+    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`) only on a device with ray queries; otherwise off, the frame as before, and one line saying so.
     features.rt_gi = args.look.lighting.rt_gi && ctx.ray_query;
     features.rt_reflect = args.look.lighting.rt_reflect && ctx.ray_query;
     features.path_trace = args.look.lighting.path_trace && ctx.ray_query;
-    if (args.look.lighting.rt_gi || args.look.lighting.rt_reflect || args.look.lighting.path_trace) && !ctx.ray_query {
-        eprintln!("rt-gi, rt-reflect, path-trace: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); the rig's ambient light and reflections as before", ctx.info.name, ctx.info.backend);
+    features.restir_di = args.look.lighting.restir_di && ctx.ray_query;
+    features.sharc = args.look.lighting.sharc && ctx.ray_query;
+    features.restir_gi = args.look.lighting.restir_gi && ctx.ray_query;
+    features.pt_specular = args.look.lighting.pt_specular && ctx.ray_query;
+    features.pt_reference = args.look.lighting.pt_reference && ctx.ray_query;
+    if (args.look.lighting.rt_gi
+        || args.look.lighting.rt_reflect
+        || args.look.lighting.path_trace
+        || args.look.lighting.restir_di
+        || args.look.lighting.sharc
+        || args.look.lighting.restir_gi
+        || args.look.lighting.pt_specular
+        || args.look.lighting.pt_reference)
+        && !ctx.ray_query
+    {
+        eprintln!("rt-gi, rt-reflect, path-trace, realtime-pt: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); the rig's ambient light and reflections as before", ctx.info.name, ctx.info.backend);
     }
     // (`--radiance-cache`) 3-cascade toroidal world-space DDGI cache requires hardware ray queries;
     // gracefully falls back to screen-space GI + ambient volume / probe grid when unavailable.
     features.radiance_cache = args.look.radiance_cache && ctx.ray_query;
-    let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace;
+    let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.restir_di;
     features.cache_precision = compact_cache && crate::last_switch("cache-precision").unwrap_or(false);
     features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
     // (`--contact-visibility`) live only where its traced pass can be made (eo-render

@@ -2101,6 +2101,12 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         if let Some(r) = renderer.rt_path_trace() {
             report["rt_path_trace"] = r.stats().json();
         }
+        if let Some(r) = renderer.rt_sharc() {
+            report["rt_sharc"] = r.stats().json();
+        }
+        if let Some(r) = renderer.rt_restir_di() {
+            report["rt_restir_di"] = r.stats().json();
+        }
         if let Some(c) = crate::cluster_scene::stats(&renderer) {
             report["cluster_geometry"] = c;
         }
