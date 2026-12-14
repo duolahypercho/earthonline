@@ -33,12 +33,23 @@ fn rc_offset(frame: u32) -> vec2<i32> {
 
 @compute @workgroup_size(8, 8)
 fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+// sf:DRS-
     let od = vec2<i32>(textureDimensions(rc_out));
     let p = vec2<i32>(gid.xy);
     if (p.x >= od.x || p.y >= od.y) {
         return;
     }
     let dd = vec2<i32>(textureDimensions(rc_depth));
+// sf:DRS+
+    let od_alloc = vec2<i32>(textureDimensions(rc_out));
+    let od = select(od_alloc, clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), od_alloc), skyu.drs.x > 0.5);
+    let p = vec2<i32>(gid.xy);
+    if (p.x >= od.x || p.y >= od.y) {
+        return;
+    }
+    let dd_alloc = vec2<i32>(textureDimensions(rc_depth));
+    let dd = select(dd_alloc, clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), dd_alloc), skyu.drs.x > 0.5);
+// sf:end
     let pd = min(p, dd - 1);
     let d = textureLoad(rc_depth, pd, 0);
     let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(od);
@@ -56,7 +67,12 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let geo = dist < 1e8;
 
     // The four nearest traced samples (the volume texels round this pixel), by depth.
+// sf:DRS-
     let vd = vec2<i32>(textureDimensions(rc_vol));
+// sf:DRS+
+    let vd_alloc = vec2<i32>(textureDimensions(rc_vol));
+    let vd = select(vd_alloc, clamp(max(od / 2, vec2<i32>(1)), vec2<i32>(1), vd_alloc), skyu.drs.x > 0.5);
+// sf:end
     let hv = (vec2<f32>(p) + 0.5) * vec2<f32>(vd) / vec2<f32>(od) - 0.5;
     let b = vec2<i32>(floor(hv));
     let f = fract(hv);
@@ -128,11 +144,20 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (pc.w > 1e-3) {
             let puv = vec2<f32>(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
             if (all(puv >= vec2<f32>(0.0)) && all(puv <= vec2<f32>(1.0))) {
+// sf:DRS-
                 let hd = vec2<i32>(textureDimensions(rc_prevz));
                 let hz = textureLoad(rc_prevz, clamp(vec2<i32>(puv * vec2<f32>(hd)), vec2<i32>(0), hd - 1), 0).r;
                 let same = select((hz < 0.0), (hz >= 0.0) && (abs(hz - dist) < 0.05 * dist + 1.0), geo);
                 if (same) {
                     var h = textureSampleLevel(rc_prev, rc_lin, puv, 0.0);
+// sf:DRS+
+                let hd_alloc = vec2<i32>(textureDimensions(rc_prevz));
+                let hd = select(hd_alloc, clamp(max(vec2<i32>(skyu.drs.zw), vec2<i32>(1)), vec2<i32>(1), hd_alloc), skyu.drs.z > 0.5);
+                let hz = textureLoad(rc_prevz, clamp(vec2<i32>(puv * vec2<f32>(hd)), vec2<i32>(0), hd - 1), 0).r;
+                let same = select((hz < 0.0), (hz >= 0.0) && (abs(hz - dist) < 0.05 * dist + 1.0), geo);
+                if (same) {
+                    var h = textureSampleLevel(rc_prev, rc_lin, drs_clamp_uv(puv, vec2<f32>(hd), vec2<f32>(hd_alloc)), 0.0);
+// sf:end
                     if (all(h == h)) {
                         // how far the history moved on screen (pixels): a still view keeps
                         // averaging its samples instead of being pulled back to this frame's noisy

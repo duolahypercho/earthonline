@@ -708,7 +708,9 @@ fn pillar_5_camera_post_taau_dof_motion_blur_compile_and_render_on_gpu() {
         };
         let prop_src = look::with_shader_features(high_f, look::props_city_base_source);
         assert!(!prop_src.contains("lk_spec_aa_var"), "props_city_base_source must omit TAA_POLISH specular-AA private var");
-        assert!(!prop_src.contains("fn taau_grad_scale"), "props_city_base_source must omit TAAU grad helper");
+        assert!(prop_src.contains("fn taau_grad_scale"), "props_city_base_source includes lightweight MIP_BIAS helper when TAAU/TSR is active");
+        let prop_med = look::with_shader_features(ShaderFeatures::ALL, look::props_city_base_source);
+        assert!(!prop_med.contains("fn taau_grad_scale"), "props_city_base_source must omit MIP_BIAS helper on medium (!taau && !tsr)");
         for sf in ["SF_TAA_POLISH", "SF_TAAU", "SF_RCAS", "SF_AUTO_EXP_V2", "SF_DOF", "SF_MOTION_BLUR", "SF_BLOOM_KARIS"] {
             assert!(!prop_src.contains(&format!("const {sf}: bool = true;")), "props_city_base_source must fold {sf} to false");
         }

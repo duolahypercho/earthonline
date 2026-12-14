@@ -408,7 +408,13 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
             let cur_uv = (vec2<f32>(hp) + 0.5) / vec2<f32>(dims);
             vel_px = length((uv - cur_uv) * vec2<f32>(dims));
+// sf:DRS-
             let f = uv * vec2<f32>(dims) - 0.5;
+// sf:DRS+
+            let packed_p = u32(max(rs.prev_fwd.w, 0.0) + 0.5);
+            let pdims = select(dims, max(vec2<i32>(i32(packed_p & 4095u), i32(packed_p >> 12u)), vec2<i32>(1)), packed_p != 0u);
+            let f = uv * vec2<f32>(pdims) - 0.5;
+// sf:end
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             let expect = dot(world - rs.prev_cam.xyz, rs.prev_fwd.xyz);
@@ -417,7 +423,11 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             for (var k = 0; k < 4; k++) {
                 let o = vec2<i32>(k & 1, k >> 1);
                 let q = base + o;
+// sf:DRS-
                 if (any(q < vec2<i32>(0)) || any(q >= dims)) {
+// sf:DRS+
+                if (any(q < vec2<i32>(0)) || any(q >= pdims)) {
+// sf:end
                     continue;
                 }
                 let pg = textureLoad(rs_in_c, q, 0);

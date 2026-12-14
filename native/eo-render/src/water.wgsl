@@ -1088,6 +1088,30 @@ fn w_rain_impacts(p: vec2<f32>, t: f32, rain: f32, v: vec3<f32>, footprint: f32)
     return vec3<f32>(g.x, g.y, spark * rain);
 }
 
+// sf:DRS+
+fn w_active_dims() -> vec2<i32> {
+    let alloc = vec2<i32>(textureDimensions(w_depth));
+    if (skyu.drs.x > 0.5) {
+        return clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), alloc);
+    }
+    return alloc;
+}
+
+fn w_scene_uv(uv: vec2<f32>) -> vec2<f32> {
+    let alloc = vec2<f32>(textureDimensions(w_scene));
+    let act = vec2<f32>(w_active_dims());
+    return drs_clamp_uv(uv, act, alloc);
+}
+// sf:DRS-
+fn w_active_dims() -> vec2<i32> {
+    return vec2<i32>(textureDimensions(w_depth));
+}
+
+fn w_scene_uv(uv: vec2<f32>) -> vec2<f32> {
+    return uv;
+}
+// sf:end
+
 // w_depth belongs to wu.view_proj. Only the resolved colour in sky_prev
 // belongs to skyu.prev_vp. A direction behind either eye has no sample.
 fn w_clip_uv(c: vec4<f32>) -> vec2<f32> {
@@ -1150,7 +1174,7 @@ fn w_drawn_sky(d: vec3<f32>, dome: vec3<f32>) -> vec3<f32> {
         let ahead = select(c.w > 1e-4, dot(wu.fwd.xyz, d) > 1e-4, W_REPROJECT);
         return w_sky_ratio(d, dome, current_uv, ahead);
     }
-    let fs_far = textureLoad(w_depth, vec2<i32>(clamp(current_uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(textureDimensions(w_depth))), 0) < 1e-12; // the far land (depth 1e-9 / view depth past the far plane, DEPTH_K) mirrors as the sky does, at infinity
+    let fs_far = textureLoad(w_depth, vec2<i32>(clamp(current_uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(w_active_dims())), 0) < 1e-12; // the far land (depth 1e-9 / view depth past the far plane, DEPTH_K) mirrors as the sky does, at infinity
     let sky_here = select(0.0, 1.0, w_scene_depth(current_uv) > 1e8 || fs_far); // + the far land (1e-9 / view depth, DEPTH_K)
     var drawn = textureSampleLevel(sky_prev, sky_rep, uv, 0.0).rgb;
     drawn = drawn * min(1.0, (lk_luma(dome) * 3.0 + 1e-4) / max(lk_luma(drawn), 1e-6));
@@ -1175,7 +1199,7 @@ fn fs_far_mirror(r: vec3<f32>, dome: vec3<f32>) -> vec3<f32> {
     if (W_REPROJECT && !w_uv_valid(current_uv)) {
         return dome;
     }
-    let dz = textureLoad(w_depth, vec2<i32>(current_uv * vec2<f32>(textureDimensions(w_depth))), 0);
+    let dz = textureLoad(w_depth, vec2<i32>(current_uv * vec2<f32>(w_active_dims())), 0);
     if (dz <= 0.0 || dz >= 1e-12) {
         return dome;
     }
@@ -1831,7 +1855,7 @@ fn w_to_screen(p: vec3<f32>) -> vec3<f32> {
 // View depth (along the camera's forward axis) of what the frame holds at uv;
 // 1e9 for the sky.
 fn w_scene_depth(uv: vec2<f32>) -> f32 {
-    let px = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(textureDimensions(w_depth)));
+    let px = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(w_active_dims()));
     let d = textureLoad(w_depth, px, 0);
     if (d <= 0.0) {
         return 1e9;
@@ -2015,11 +2039,12 @@ fn w_far_tap(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 
 // the source pixel of the mirror image at pixel q, or x -1
 fn w_ppr_src(q: vec2<i32>) -> vec2<i32> {
-    let dims = vec2<i32>(textureDimensions(w_depth));
+    let dims = w_active_dims();
     if (any(q < vec2<i32>(0)) || any(q >= dims)) {
         return vec2<i32>(-1);
     }
-    let v = w_ppr[u32(q.y) * u32(dims.x) + u32(q.x)];
+    let stride = textureDimensions(w_depth).x;
+    let v = w_ppr[u32(q.y) * stride + u32(q.x)];
     if (v == 0u) {
         return vec2<i32>(-1);
     }
@@ -2040,7 +2065,7 @@ fn w_ppr_src3(q: vec2<i32>) -> vec2<i32> {
 
 // the world point the frame holds at a pixel (the far layer's depth form included)
 fn w_px_world(q: vec2<i32>) -> vec3<f32> {
-    let dims = vec2<f32>(textureDimensions(w_depth));
+    let dims = vec2<f32>(w_active_dims());
     let d = max(textureLoad(w_depth, q, 0), 1e-30);
     let uv = (vec2<f32>(q) + 0.5) / dims;
     return w_world_at_depth(uv, d);
@@ -2056,7 +2081,7 @@ fn w_px_world(q: vec2<i32>) -> vec3<f32> {
 // resolved last frame (its haze and fog) as the march's taps are. Returns
 // (rgb, coverage of the taps x the screen-edge fade).
 fn w_ppr_reflect(world: vec3<f32>, r: vec3<f32>, frag: vec2<f32>, smear: f32) -> vec4<f32> {
-    let dims = vec2<f32>(textureDimensions(w_depth));
+    let dims = vec2<f32>(w_active_dims());
     let s0 = w_ppr_src3(vec2<i32>(frag));
     let rm = vec3<f32>(r.x, -max(r.y, 0.002), r.z);
     var c = wu.view_proj * vec4<f32>(rm, 0.0);
@@ -2077,7 +2102,7 @@ fn w_ppr_reflect(world: vec3<f32>, r: vec3<f32>, frag: vec2<f32>, smear: f32) ->
         let sk = w_ppr_src3(vec2<i32>(floor(uk * dims)));
         if (sk.x >= 0) {
             let su = (vec2<f32>(sk) + 0.5) / dims;
-            var tap = textureSampleLevel(w_scene, w_clamp, su, 0.0).rgb;
+            var tap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(su), 0.0).rgb;
             if (prev_ok) {
                 let pu = w_prev_uv(su);
                 if (all(pu > vec2<f32>(0.0)) && all(pu < vec2<f32>(1.0))) {
@@ -2138,7 +2163,7 @@ fn w_ppr_tap(world: vec3<f32>, r: vec3<f32>, t0: f32) -> vec4<f32> {
     if (near <= 0.0) {
         return vec4<f32>(0.0);
     }
-    var tap = textureSampleLevel(w_scene, w_clamp, uvq, 0.0).rgb;
+    var tap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(uvq), 0.0).rgb;
     if (skyu.flags.x != 0u && skyu.taa.y > 0.5) {
         let pu = w_prev_uv(uvq);
         if (all(pu > vec2<f32>(0.0)) && all(pu < vec2<f32>(1.0))) {
@@ -2315,7 +2340,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     let p = world.xz;
     // The water column under this pixel: the frame's depth behind the surface
     // along the view ray, made vertical (water-surface.js `column`).
-    let uv_here = frag.xy / vec2<f32>(textureDimensions(w_depth));
+    let uv_here = frag.xy / vec2<f32>(w_active_dims());
     let ray_scale = dist / view_dist;
     let straight = max(w_scene_depth(uv_here) - view_dist, 0.0) * ray_scale;
     var column = min(straight, 400.0) * max(abs(v.y), 0.02);
@@ -2414,7 +2439,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     var contact_occ = 0.0;
     var wall_near = 0.0;
     if (shore_feat && view_dist < 400.0) {
-        let dimsi = vec2<i32>(textureDimensions(w_depth));
+        let dimsi = w_active_dims();
         let taps = array<f32, 3>(3.0, 9.0, 20.0);
         for (var k = 0; k < 3; k = k + 1) {
             let q = vec2<i32>(frag.xy + vec2<f32>(0.0, taps[k]));
@@ -3588,7 +3613,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                 }
             }
             let sq = w_to_screen(world + r * b);
-            hcol = textureSampleLevel(w_scene, w_clamp, sq.xy, 0.0).rgb * 0.9;
+            hcol = textureSampleLevel(w_scene, w_clamp, w_scene_uv(sq.xy), 0.0).rgb * 0.9;
         }
         sky = mix(sky, min(hcol, sky * 2.0), hid);
     }
@@ -4405,7 +4430,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
 
 // where this frame's point at `uv` stood in the previous frame.
 fn w_prev_uv(uv: vec2<f32>) -> vec2<f32> {
-    let px = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(textureDimensions(w_depth)));
+    let px = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(w_active_dims()));
     let d = textureLoad(w_depth, px, 0);
     if (W_REPROJECT) {
         return w_history_uv(uv, d);
@@ -4421,7 +4446,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
     wv_far_slope = i.wv_far;
     let fpx = max(length(dpdx(i.world.xz)), length(dpdy(i.world.xz)));
     let s = w_shade(i.world, i.base, i.clip, true);
-    let bottom = textureSampleLevel(w_scene, w_clamp, s.uv, 0.0).rgb;
+    let bottom = textureSampleLevel(w_scene, w_clamp, w_scene_uv(s.uv), 0.0).rgb;
     var refl = s.sky;
     if (wv_feat(256u) && s.refl_k > 0.002 && sf_inj.rough < 0.5 && s.ppr_in < 0.5 && (!SF_LIQUID_PHYSICS || s.r.y < 0.38)) {
         // (ppr) the frame's own geometry in the mirror
@@ -4438,7 +4463,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         if (pr.w < 0.2 && s.r.y < 0.24 && s.r.y > -0.02) {
             let far = w_far_tap(i.world, vec3<f32>(s.r.x, max(s.r.y, 0.003), s.r.z));
             if (far.z > 0.01) {
-                let ftap = textureSampleLevel(w_scene, w_clamp, far.xy, 0.0).rgb;
+                let ftap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(far.xy), 0.0).rgb;
                 let fscene = min(max(ftap, vec3<f32>(0.0)), max(s.sky * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR)));
                 refl = mix(refl, fscene, far.z * (1.0 - pr.w));
             }
@@ -4451,7 +4476,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         // without re-running the expensive 5-call `w_ppr_reflect` loop on open-Bay water.
         let far = w_far_tap(i.world, vec3<f32>(s.r.x, max(s.r.y, 0.003), s.r.z));
         if (far.z > 0.01) {
-            let ftap = textureSampleLevel(w_scene, w_clamp, far.xy, 0.0).rgb;
+            let ftap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(far.xy), 0.0).rgb;
             let fscene = min(max(ftap, vec3<f32>(0.0)), max(s.sky * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR)));
             refl = mix(refl, fscene, far.z);
         }
@@ -4461,11 +4486,11 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         // A short vertical smear up the frame (the chop the eye cannot resolve).
         let u = s.mirror_uv;
         let sm = s.smear;
-        var tap = textureSampleLevel(w_scene, w_clamp, u, 0.0).rgb * 0.4
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 0.5), 0.0).rgb * 0.25
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm), 0.0).rgb * 0.2
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 1.5), 0.0).rgb * 0.1
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 2.0), 0.0).rgb * 0.05;
+        var tap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(u), 0.0).rgb * 0.4
+            + textureSampleLevel(w_scene, w_clamp, w_scene_uv(u - vec2<f32>(0.0, sm * 0.5)), 0.0).rgb * 0.25
+            + textureSampleLevel(w_scene, w_clamp, w_scene_uv(u - vec2<f32>(0.0, sm)), 0.0).rgb * 0.2
+            + textureSampleLevel(w_scene, w_clamp, w_scene_uv(u - vec2<f32>(0.0, sm * 1.5)), 0.0).rgb * 0.1
+            + textureSampleLevel(w_scene, w_clamp, w_scene_uv(u - vec2<f32>(0.0, sm * 2.0)), 0.0).rgb * 0.05;
         // what the mirror shows, as the frame finally drew it: the
         // same point in the sky slice's resolved previous frame, so the fog and
         // haze that hide a tower hide its reflection too.
@@ -4508,7 +4533,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
     // the exposure, weighted by how likely the chop tilts a facet that far
     // (Gaussian, 0.13 rad), on the facets that face the eye.
     if (skyu.night.z > 0.05 && s.dash > 0.0 && skyu.taa.y > 0.5) {
-        let dims_f = vec2<f32>(textureDimensions(w_depth));
+        let dims_f = vec2<f32>(w_active_dims());
         let px = i.clip.xy / dims_f;
         let hc = wu.view_proj * vec4<f32>(normalize(vec3<f32>(wu.fwd.x, 0.0, wu.fwd.z) + vec3<f32>(1e-5, 0.0, 0.0)), 0.0);
         let yh = 0.5 - hc.y / max(hc.w, 1e-4) * 0.5;

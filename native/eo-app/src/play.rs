@@ -1887,13 +1887,15 @@ fn play_look_defaults_with(
     // 10a. Authentic 35mm film shadow tone, optical halation, subtle vignetting & film grain
     // (`--cinematic-shaders` / `--no-cinematic-shaders`; on in `--play` / `--play-look`, off on default `medium`).
     a.look.cinematic_shaders = a.look.look.is_cinematic() && query("--cinematic-shaders", "--no-cinematic-shaders", None);
-    // 10b. Pillar 5 camera & post-processing polish (on in --play / --play-look; every switch individually toggleable)
+    // 10b. Pillar 5 camera & post-processing polish (on in --play / --play-look; every switch individually toggleable; DRS stays OFF by default per R36)
+    a.look.sky.tsr = query("--tsr", "--no-tsr", None);
     a.look.sky.taa_polish = query("--taa-polish", "--no-taa-polish", None);
     a.look.sky.rcas = query("--rcas", "--no-rcas", None);
     a.look.sky.auto_exposure_v2 = query("--auto-exposure-v2", "--no-auto-exposure-v2", None);
     a.look.sky.dof = query("--dof", "--no-dof", None);
     a.look.sky.motion_blur = query("--motion-blur", "--no-motion-blur", None);
     a.look.sky.bloom_karis = query("--bloom-karis", "--no-bloom-karis", None);
+    a.look.sky.motion_vectors = query("--motion-vectors", "--no-motion-vectors", None);
     // 10c. Hardware RT glass reflections and Stage 2 Hybrid 3D rooms
     // (on in --play / --play-look; off in plain/tier runs; every switch individually toggleable).
     let glass_rt = query("--glass-rt", "--no-glass-rt", None);
@@ -3875,7 +3877,8 @@ mod window {
             crate::startup::phase("gpu: renderer", t_r);
             crate::perf_log::log_config("play", &ctx, &self.args, &renderer);
             crate::perf_log::log_window("init", config.width, config.height, window.scale_factor(), self.args.msaa, config.present_mode);
-            let perf = crate::perf_log::LivePerfTracker::new(&ctx);
+            let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
+            perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, self.args.msaa);
             let p = self.player.position(&self.cw);
             let models = ModelRuntime::start(&mut self.world, &self.args, base, Vec3::new(p.x as f32, p.y as f32, p.z as f32), self.process_start);
@@ -3952,7 +3955,11 @@ mod window {
                 }
                 .into();
             }
-            u.capture_startup();
+            let mut snap = eo_ui::settings::StartupSnapshot::from_settings(&u.settings, u.play_defaults);
+            let sf = eo_render::look::shader_features();
+            snap.tsr_compiled = sf.tsr;
+            snap.drs_compiled = sf.drs;
+            u.set_startup_snapshot(snap);
             crate::devlog::apply_stored_setting(&mut u);
             self.last_time_pref = (u.settings.features.time_of_day, u.settings.features.live_sf_time);
             self.last_weather_pref = u.settings.features.weather.clone();
@@ -4681,6 +4688,9 @@ mod window {
             self.player_ms_sum += ms;
             let Some(g) = self.gfx.as_mut() else { return };
             let mut fg = g.perf.frame_begin(&g.ctx.device);
+            if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
+                g.renderer.observe_drs_gpu_ms(gpu_ms);
+            }
             if !photo_on && !fly_on && self.player.mode == Mode::OnFoot && self.player.lift.is_none() && !self.player.in_lift_cab(&self.cw) {
                 if bench_step.camera_drop_m > 1e-4 {
                     // Smooth 3rd-person seated framing (subtle torso-level drop) and 1st-person eye-level drop.
@@ -4968,6 +4978,7 @@ mod window {
                                 &mut self.last_time_pref,
                                 &mut self.last_weather_pref,
                             );
+                            g.perf.set_drs_active(g.renderer.look.drs_active());
                         }
                     }
                 }

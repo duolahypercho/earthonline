@@ -110,7 +110,14 @@ fn pr_leaf_pbr(in: PrOut, front: bool) -> vec4<f32> {
     let duvy = dpdy(in.uv);
     let dpx = dpdx(in.world);
     let dpy = dpdy(in.world);
+// sf:MIP_BIAS-
     let tex = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx, duvy);
+// sf:MIP_BIAS+
+    let gs_lp = taau_grad_scale();
+    let gdux = duvx * gs_lp;
+    let gduy = duvy * gs_lp;
+    let tex = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, gdux, gduy);
+// sf:end
     // The leaves' outline, anti-aliased: the alpha one mip finer than the footprint, its contour
     // (the props' alpha test) spread over one pixel as coverage, dithered with the moving
     // interleaved-gradient noise (`pr_dither`, as `--temporal-lod-fade`) so the temporal resolve
@@ -118,14 +125,23 @@ fn pr_leaf_pbr(in: PrOut, front: bool) -> vec4<f32> {
     // turning edge-on fades out the same way as its own face turns from LP_EDGE_FACE.y to .x of
     // the eye (seen edge-on, a card's sprays smear into streaks; a raised test left only its
     // densest texels, as blocks).
+// sf:MIP_BIAS-
     let a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx * LP_ALPHA_K, duvy * LP_ALPHA_K).a;
+// sf:MIP_BIAS+
+    let a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, gdux * LP_ALPHA_K, gduy * LP_ALPHA_K).a;
+// sf:end
     let face = abs(dot(normalize(cross(dpx, dpy)), normalize(frame.cam_pos.xyz - in.world)));
     let cov = clamp((a - pr.lens.y) / max(fwidth(a), 1e-3) + 0.5, 0.0, 1.0) * smoothstep(LP_EDGE_FACE.x, LP_EDGE_FACE.y, face);
     if (cov <= pr_dither(floor(in.clip.xy) + vec2<f32>(5.588238 * look.post2.w))) {
         discard;
     }
+// sf:MIP_BIAS-
     let orm = textureSampleGrad(kit_orm, kit_sampler, in.uv, m.layer, duvx, duvy);
     let nt = textureSampleGrad(kit_normal, kit_sampler, in.uv, m.layer, duvx, duvy);
+// sf:MIP_BIAS+
+    let orm = textureSampleGrad(kit_orm, kit_sampler, in.uv, m.layer, gdux, gduy);
+    let nt = textureSampleGrad(kit_normal, kit_sampler, in.uv, m.layer, gdux, gduy);
+// sf:end
     let v = normalize(frame.cam_pos.xyz - in.world);
     var n = normalize(in.normal);
     if (dot(n, v) < 0.0) {

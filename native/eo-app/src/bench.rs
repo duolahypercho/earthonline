@@ -1253,6 +1253,41 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let mut idle_ms = 0.0; // the last frame's wait for the GPU (prepay included)
         let bounds_before = renderer.bound_stats(); // (`--bounded-draws`) the bounded lists over this path (warm-up included)
         let counted_before = renderer.counts.as_ref().map(|c| c.stats()); // (the count emulation) its lists over this path, the same way
+        // (`--dynamic-res`) Zero-stall 4-slot async timestamp readback ring feeding `observe_drs_gpu_ms`.
+        // Strictly `None` (zero allocations / zero overhead) when DRS is off.
+        struct DrsBenchSlot {
+            resolve: wgpu::Buffer,
+            readback: wgpu::Buffer,
+            state: std::sync::Arc<std::sync::atomic::AtomicU8>, // 0 = free, 1 = mapping, 2 = ok, 3 = err
+        }
+        let drs_on = renderer.look.drs_active();
+        if drs_on {
+            renderer.set_drs_config(eo_render::drs::DrsConfig {
+                target_fps: args.look.sky.drs_target_fps,
+                min_scale: args.look.sky.drs_min_scale,
+                ..Default::default()
+            });
+        }
+        let mut drs_ring: Option<Vec<DrsBenchSlot>> = (drs_on && !qsets.is_empty()).then(|| {
+            (0..4)
+                .map(|_| DrsBenchSlot {
+                    resolve: ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("drs-bench-ts-resolve"),
+                        size: 256,
+                        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                        mapped_at_creation: false,
+                    }),
+                    readback: ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("drs-bench-ts-readback"),
+                        size: 80,
+                        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }),
+                    state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
+                })
+                .collect()
+        });
+        let mut drs_scales: Vec<f64> = Vec::new();
         let seg_start = Instant::now();
         for i in 0..total {
             let cam_i = if realtime { (seg_start.elapsed().as_secs_f64() / FRAME_PERIOD_S) as usize } else { i };
@@ -1284,6 +1319,26 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 ctx.device
                     .poll(wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None })
                     .map_err(|e| if DEVICE_LOST.load(std::sync::atomic::Ordering::Relaxed) { anyhow!("[{}] the GPU device was lost before frame {i} (see the line above): {e}", seg.name) } else { anyhow!("{e}") })?;
+            }
+            if let Some(slots) = drs_ring.as_mut() {
+                let _ = ctx.device.poll(wgpu::PollType::Poll);
+                for sl in slots.iter_mut() {
+                    let st = sl.state.load(std::sync::atomic::Ordering::Acquire);
+                    if st == 2 {
+                        let gpu_ms = sl.readback.slice(..).get_mapped_range().ok().and_then(|view| {
+                            let ts: &[u64] = bytemuck::cast_slice(&view);
+                            (ts.len() >= 10 && ts[9] >= ts[0] && ts[0] != 0)
+                                .then(|| (ts[9] - ts[0]) as f64 * period_ns / 1e6)
+                        });
+                        sl.readback.unmap();
+                        sl.state.store(0, std::sync::atomic::Ordering::Release);
+                        if let Some(ms) = gpu_ms {
+                            renderer.observe_drs_gpu_ms(ms);
+                        }
+                    } else if st == 3 {
+                        sl.state.store(0, std::sync::atomic::Ordering::Release);
+                    }
+                }
             }
             let wait_ms = tw.elapsed().as_secs_f64() * 1e3;
             let overran = prepay.submissions > 0 && wait_ms < PREPAY_FREE_WAIT_MS;
@@ -1355,6 +1410,19 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 resolve_chunk(&mut enc, i / TS_FRAMES - 1); // its frames are all done: resolve, free the slot
                 resolved = i / TS_FRAMES;
             }
+            let drs_pending_slot = if i >= 2 {
+                drs_ring.as_mut().and_then(|slots| {
+                    let idx = slots.iter().position(|sl| sl.state.load(std::sync::atomic::Ordering::Acquire) == 0)?;
+                    let prev = i - 2;
+                    let prev_qs = (prev / TS_FRAMES) % ring;
+                    let prev_base = QUERIES_PER_FRAME * (prev % TS_FRAMES) as u32;
+                    enc.resolve_query_set(&qsets[prev_qs], prev_base..prev_base + 10, &slots[idx].resolve, 0);
+                    enc.copy_buffer_to_buffer(&slots[idx].resolve, 0, &slots[idx].readback, 0, 80);
+                    Some(idx)
+                })
+            } else {
+                None
+            };
             drop(enc_span);
             if let Some((issued, slots)) = renderer.draw_range_stats() {
                 range_slots.push((issued as f64, slots as f64));
@@ -1362,6 +1430,16 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             let cmds = hitch::timed(hitch::Phase::Finish, || renderer.finish_frame(enc)); // (and the parts' workers)
             let t1 = Instant::now();
             subs.push(hitch::timed(hitch::Phase::Submit, || eo_render::pace::submit(&ctx.queue, cmds))); // counted
+            if let (Some(slots), Some(idx)) = (drs_ring.as_mut(), drs_pending_slot) {
+                slots[idx].state.store(1, std::sync::atomic::Ordering::Release);
+                let st = std::sync::Arc::clone(&slots[idx].state);
+                slots[idx].readback.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+                    st.store(if res.is_ok() { 2 } else { 3 }, std::sync::atomic::Ordering::Release);
+                });
+            }
+            if drs_on && i >= warmup {
+                drs_scales.push(renderer.drs_scale() as f64);
+            }
             let t2 = Instant::now();
             let c1 = hitch::thread_cycles();
             traces.push(FrameRecord { trace: hitch::take(), on_cpu_ms: hitch::on_cpu_ms(c0, c1), wait_ms, alloc, prepay: (prepay, prepay_ms, charged_ms) }); // + prepay
@@ -2037,6 +2115,22 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             report["structures"] = json!({
                 "triangles_drawn_per_frame": summary(&structure_tris),
                 "near_after": models.structures.as_ref().map(structures_bench::stats_json),
+            });
+        }
+        if drs_on {
+            let st = renderer.drs_stats();
+            let act = renderer.drs_active_size();
+            report["drs"] = json!({
+                "target_fps": args.look.sky.drs_target_fps,
+                "min_scale_cfg": args.look.sky.drs_min_scale,
+                "final_scale": st.scale,
+                "min_scale_seen": st.min_seen,
+                "max_scale_seen": st.max_seen,
+                "active_size": [act.0, act.1],
+                "ema_gpu_ms": st.ema_gpu_ms,
+                "budget_ms": st.budget_ms,
+                "changes": st.changes,
+                "scale_per_frame": summary(&drs_scales),
             });
         }
         println!("  street objects/frame   median {:.0}  p95 {:.0}  (street triangles median {:.0}, p95 {:.0})", percentile(&street_objs, 50.0), percentile(&street_objs, 95.0), percentile(&street_tris, 50.0), percentile(&street_tris, 95.0));

@@ -3083,6 +3083,14 @@ impl PeopleHeroGpu {
     /// Stage 3 (after `city_pass`, before AO/bloom/post): Jimenez 2-Pass Separable
     /// Subsurface Scattering (`hero-sss-mask` -> tile-culled `ssss_h_cs` -> `ssss_v_fs` into `hdr`).
     pub fn encode_ssss(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView) {
+        let ht = hdr.texture();
+        self.encode_ssss_active(enc, look, hdr, depth, (ht.width(), ht.height()));
+    }
+
+    /// DRS-aware variant: keeps internal SSSS targets allocated at `hdr`'s full dimensions (zero
+    /// reallocation) while restricting viewport, scissor, `SsssParams.screen`, and compute dispatch
+    /// to `(0..active_size.0, 0..active_size.1)`.
+    pub fn encode_ssss_active(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, active_size: (u32, u32)) {
         if !self.features.sss {
             return;
         }
@@ -3099,6 +3107,8 @@ impl PeopleHeroGpu {
         if w == 0 || h == 0 {
             return;
         }
+        let aw = active_size.0.clamp(1, w);
+        let ah = active_size.1.clamp(1, h);
         // The targets are made on the first frame, hero or not: made when the first hero came
         // into view, they hitched that frame.
         self.ensure_ssss_targets(w, h);
@@ -3116,15 +3126,15 @@ impl PeopleHeroGpu {
             // Compute yaw/pitch-invariant projection focal length in pixels from active camera
             // (row 0 / row 1 upper-3x3 norms of `P * V` equal `|P[0][0]|` and `|P[1][1]|`).
             let (focal_x, focal_y) = if let Some((vp, _, _, _)) = look.current_camera() {
-                let fx = glam::Vec3::new(vp.x_axis.x, vp.y_axis.x, vp.z_axis.x).length().max(0.2) * (w as f32) * 0.5;
-                let fy = glam::Vec3::new(vp.x_axis.y, vp.y_axis.y, vp.z_axis.y).length().max(0.2) * (h as f32) * 0.5;
+                let fx = glam::Vec3::new(vp.x_axis.x, vp.y_axis.x, vp.z_axis.x).length().max(0.2) * (aw as f32) * 0.5;
+                let fy = glam::Vec3::new(vp.x_axis.y, vp.y_axis.y, vp.z_axis.y).length().max(0.2) * (ah as f32) * 0.5;
                 (fx, fy)
             } else {
-                let fy = (h as f32) * 0.866_025_4;
+                let fy = (ah as f32) * 0.866_025_4;
                 (fy, fy)
             };
             let params = SsssParams {
-                screen: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
+                screen: [aw as f32, ah as f32, 1.0 / aw as f32, 1.0 / ah as f32],
                 proj: [focal_x, focal_y, 0.0044, 16.0],
                 bilateral: [0.009, 5.5, 0.25, 1.0],
             };
@@ -3185,6 +3195,10 @@ impl PeopleHeroGpu {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                if (aw, ah) != (w, h) {
+                    pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(0, 0, aw, ah);
+                }
                 pass.set_pipeline(mask_pipe);
                 pass.set_bind_group(0, &*draw_bg, &[]);
                 look.bind_main(&mut pass);
@@ -3205,7 +3219,7 @@ impl PeopleHeroGpu {
                 });
                 pass.set_pipeline(h_pipe);
                 pass.set_bind_group(0, targets.h_bg.as_ref().unwrap(), &[]);
-                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+                pass.dispatch_workgroups(aw.div_ceil(8), ah.div_ceil(8), 1);
             }
 
             // Pass 2: Vertical Bilateral SSSS Render Pass directly back into `hdr` (non-skin discarded).
@@ -3223,6 +3237,10 @@ impl PeopleHeroGpu {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                if (aw, ah) != (w, h) {
+                    pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(0, 0, aw, ah);
+                }
                 pass.set_pipeline(v_pipe);
                 pass.set_bind_group(0, &targets.v_bg, &[]);
                 pass.draw(0..3, 0..1);
@@ -3258,6 +3276,10 @@ impl PeopleHeroGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if (aw, ah) != (w, h) {
+                pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, aw, ah);
+            }
             pass.set_bind_group(0, &*draw_bg, &[]);
             look.bind_main(&mut pass);
             pass.set_vertex_buffer(0, self.skinned_vb.slice(..));

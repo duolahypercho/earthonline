@@ -57,8 +57,14 @@ pub(crate) struct ReflectTargets {
 }
 
 fn pyramid_shader(depth_aware: bool) -> String {
-    format!("{}\nconst RP_DEPTH_AWARE: bool = {depth_aware};\n{}",
-        crate::wgsl!("sky_common.wgsl"), crate::wgsl!("sky_reflect.wgsl"))
+    let sky_common = crate::wgsl!("sky_common.wgsl").replace(
+        "    atmo_g: vec4<f32>,\n};",
+        "    atmo_g: vec4<f32>,\n// sf:DRS+\n    glow_c: vec4<f32>,\n    glow_l: vec4<f32>,\n    drs: vec4<f32>,\n// sf:end\n};",
+    );
+    crate::look::sf_select(&format!(
+        "{sky_common}\nconst RP_DEPTH_AWARE: bool = {depth_aware};\n{}",
+        crate::wgsl!("sky_reflect.wgsl"),
+    ))
 }
 
 impl ReflectPyramid {

@@ -407,20 +407,12 @@ struct StTap {
     tn: vec2<f32>,
 };
 
-// sf:TAAU+
-/// (`--render-scale < 1.0`) Texture gradient scale `exp2(look.cam_fwd.w) == render_scale`
-/// applying negative MIP bias `-log2(1/scale)` to explicit `textureSampleGrad` fetches.
-fn taau_grad_scale() -> f32 {
-    return select(1.0, exp2(look.cam_fwd.w), look.cam_fwd.w < -1e-4);
-}
-// sf:end
-
 /// The street's gradient scale for every texture read and footprint fade of the
-/// street material, its paint and its banks: the TAAU mip bias (`taau_grad_scale`)
+/// street material, its paint and its banks: the TAAU/TSR mip bias (`taau_grad_scale`)
 /// with `--no-street-sharp` off, else 1 (only the 2K scans' `st_tap` took it).
 fn street_grad_scale() -> f32 {
     var gs = 1.0;
-// sf:TAAU&STREET_SHARP+
+// sf:MIP_BIAS&STREET_SHARP+
     gs = taau_grad_scale();
 // sf:end
     return gs;
@@ -473,14 +465,14 @@ fn st_crack_read(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, g: f32) -> StCrack
 }
 
 // sf:end
-// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS&TAAU+
-// The cracks' gradient scale: the TAAU mip bias, as the 2K scans' `st_tap` takes it.
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS&MIP_BIAS+
+// The cracks' gradient scale: the TAAU/TSR mip bias, as the 2K scans' `st_tap` takes it.
 fn st_crack_grad_scale() -> f32 {
     return taau_grad_scale();
 }
 // sf:end
-// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS&!TAAU+
-// The cracks' gradient scale (no TAAU compiled in: none).
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS&!MIP_BIAS+
+// The cracks' gradient scale (no TAAU/TSR MIP bias compiled in: none).
 fn st_crack_grad_scale() -> f32 {
     return 1.0;
 }
@@ -519,11 +511,11 @@ fn st_scan_cracks(f: ptr<function, StTap>, uv: vec2<f32>, gx: vec2<f32>, gy: vec
 
 fn st_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> StTap {
     var t: StTap;
-// sf:TAAU-
+// sf:MIP_BIAS-
     let d = textureSampleGrad(street_albedo, street_sampler, uv, layer, gx, gy);
     let m = textureSampleGrad(street_nra, street_sampler, uv, layer, gx, gy);
 // sf:end
-// sf:TAAU+
+// sf:MIP_BIAS+
     let gs = taau_grad_scale();
     let d = textureSampleGrad(street_albedo, street_sampler, uv, layer, gx * gs, gy * gs);
     let m = textureSampleGrad(street_nra, street_sampler, uv, layer, gx * gs, gy * gs);
@@ -942,12 +934,12 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     let cc0_concrete = concrete && near_scan && cc0_on(CC0_RUN_STREET);
     if (cc0_concrete) {
         // (a surveyed slab plaza: the walk's concrete, not its style's pavers by its tone)
-        cc0_street_concrete(&f, p, gx * sg, gy * sg, in.world, cls, mean, mean_rough, mean_ao, in.color, in.aux.y >= 0.0 || slab_plaza || palace_hall);
+        cc0_street_concrete(&f, p, gx, gy, in.world, cls, mean, mean_rough, mean_ao, in.color, in.aux.y >= 0.0 || slab_plaza || palace_hall);
 // sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
     } else if (!concrete && near_scan && cc0_on(CC0_RUN_STREET)) {
         // (`--no-street-asphalt-4k` off, the play look's set A loaded) the carriageway's base: the 4K
         // CC0 `asphalt_04` (cc0.wgsl)
-        cc0_street_asphalt_base(&f, p, gx * sg, gy * sg, in.world, mean, mean_rough, mean_ao);
+        cc0_street_asphalt_base(&f, p, gx, gy, in.world, mean, mean_rough, mean_ao);
 // sf:end
 // sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS+
         // (`--no-street-scan-cracks` off) and the 2K scan's cracks where they lay (its tile, the raw
@@ -979,7 +971,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
             // 4K `asphalt_04`, the same turn, rescale and offset in metres (cc0.wgsl `cc0_asphalt_scan`)
             var q: StTap;
             if (cc0_on(CC0_RUN_STREET)) {
-                q = cc0_asphalt_scan(puv * tile, pgx * (tile * sg), pgy * (tile * sg), CC0_L_ASPHALT_04, mean, mean_rough, mean_ao);
+                q = cc0_asphalt_scan(puv * tile, pgx * tile, pgy * tile, CC0_L_ASPHALT_04, mean, mean_rough, mean_ao);
             } else {
                 q = st_tap(puv, pgx, pgy, 0);
             }
@@ -992,14 +984,14 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     }
     // cracked asphalt under a slow field, and the tile's street decals (scan stage).
     if (!concrete && near_scan && cc0_on(CC0_RUN_STREET)) {
-        cc0_street_asphalt(&f, p, gx * sg, gy * sg, in.world, select(-1.0, in.aux.y * 6.35, cls == SC_ASPHALT), mean, mean_rough, mean_ao);
+        cc0_street_asphalt(&f, p, gx, gy, in.world, select(-1.0, in.aux.y * 6.35, cls == SC_ASPHALT), mean, mean_rough, mean_ao);
     }
     // a structure's deck (kind 11) takes none of the street tile's decals below it.
     if (near_scan && (objects[in.object].kind & 255u) != 11u) {
         if (sl_level() != 0u) {
             sl_kd = in.aux.y * 6.35; // street life (`--street-life`): the kerb distance its decals read
         }
-        cc0_street_decals(&f, in.world, cls, dpx, dpy, mean, mean_rough, mean_ao);
+        cc0_street_decals(&f, in.world, cls, dpx_raw, dpy_raw, mean, mean_rough, mean_ao);
     } else {
         cc0_reset_post();
     }
@@ -1027,7 +1019,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         // 2K scan magnified over ST_AGG_TILE
         var g: StTap;
         if (cc0_street) {
-            g = cc0_street_asphalt_agg(p, gx * sg, gy * sg, mean, mean_rough, mean_ao);
+            g = cc0_street_asphalt_agg(p, gx, gy, mean, mean_rough, mean_ao);
         } else {
             g = st_tap(p * ka, gx * ka, gy * ka, 0);
         }
@@ -1114,7 +1106,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         } else if (cls == SC_GUTTER || cls == SC_ASPHALT) {
             cc0_gutter_grime(&s, in.rel, in.aux.y * 6.35, g, rx, ry);
         } else if (cls == SC_KERB_FACE) {
-            cc0_kerb_grime(&s, p, gx * sg, gy * sg, in.aux.y * 6.35);
+            cc0_kerb_grime(&s, p, gx, gy, in.aux.y * 6.35);
         }
     } else if (slab_plaza && !ssl_no_slabs && near_scan && cc0_street && cc0_p_plaza.w < 0.05) {
         // a surveyed slab plaza, in every class (the street class compiles
@@ -3802,9 +3794,9 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:CONTINUOUS_SURFACES+
     } else if (atlas && fa_curved) {
         let c = fa_chart;
-// sf:CONTINUOUS_SURFACES&TAAU+
+// sf:CONTINUOUS_SURFACES&MIP_BIAS+
         let grad = taau_grad_scale();
-// sf:CONTINUOUS_SURFACES&!TAAU+
+// sf:CONTINUOUS_SURFACES&!MIP_BIAS+
         let grad = 1.;
 // sf:CONTINUOUS_SURFACES+
         let a = fa_finish_atlas(in.world, cc0_drx * grad, cc0_dry * grad, c.t, m);
@@ -3827,11 +3819,11 @@ fn shade(in: VOut) -> vec4<f32> {
         let fl = vec2<f32>(1.0, -1.0);
         let uva = uvm * k * fl;
         let uvb = (uvm + vec2<f32>(0.73, 1.19)) * k * fl;
-// sf:TAAU-
+// sf:MIP_BIAS-
         let ga = gxm * k * fl;
         let gb = gym * k * fl;
 // sf:end
-// sf:TAAU+
+// sf:MIP_BIAS+
         let gs_at = taau_grad_scale();
         let ga = gxm * k * fl * gs_at;
         let gb = gym * k * fl * gs_at;
@@ -3852,11 +3844,11 @@ fn shade(in: VOut) -> vec4<f32> {
         // Triplanar in world space, `params.w` repeats per metre.
         let k = m.params.w;
         let p = in.world * k;
-// sf:TAAU-
+// sf:MIP_BIAS-
         let gx = dpx * k;
         let gy = dpy * k;
 // sf:end
-// sf:TAAU+
+// sf:MIP_BIAS+
         let gs_tp = taau_grad_scale();
         let gx = dpx * k * gs_tp;
         let gy = dpy * k * gs_tp;
@@ -3917,10 +3909,10 @@ fn shade(in: VOut) -> vec4<f32> {
         // (`--supermarket`, `--park-aaa-assets`, `--gas-station`) direct UV0-mapped PBR maps:
         // 512x512 in `kit_*` by default, or native 4096x4096 BC7/BC5 in `cc0_*` (16x aniso)
         // when `cc0_mats[in.material * 4u].w > 0.5` (`--gas-station` 4K hero assets).
-// sf:UV0_MAPS&!TAAU+
+// sf:UV0_MAPS&!MIP_BIAS+
         let uv0_dx = scan_dx;
         let uv0_dy = scan_dy;
-// sf:UV0_MAPS&TAAU+
+// sf:UV0_MAPS&MIP_BIAS+
         let gs_u0 = taau_grad_scale();
         let uv0_dx = scan_dx * gs_u0;
         let uv0_dy = scan_dy * gs_u0;
@@ -4596,12 +4588,12 @@ fn shade(in: VOut) -> vec4<f32> {
             uv_dx = vec2<f32>(grain*.5*scan_dx.y, .86/(.18*8.)*scan_dx.x);
             uv_dy = vec2<f32>(grain*.5*scan_dy.y, .86/(.18*8.)*scan_dy.x);
         }
-// sf:TAAU-
+// sf:MIP_BIAS-
         s.albedo = textureSampleGrad(kit_albedo, kit_sampler, uv, layer, uv_dx, uv_dy).rgb * select(vec3<f32>(1.0), m.base.rgb, local_scan);
         s.rough = textureSampleGrad(kit_orm, kit_sampler, uv, layer, uv_dx, uv_dy).g;
         let bump = textureSampleGrad(kit_normal, kit_sampler, uv, layer, uv_dx, uv_dy).xyz * 2.0 - 1.0;
 // sf:end
-// sf:TAAU+
+// sf:MIP_BIAS+
         let gs_u = taau_grad_scale();
         s.albedo = textureSampleGrad(kit_albedo, kit_sampler, uv, layer, uv_dx * gs_u, uv_dy * gs_u).rgb * select(vec3<f32>(1.0), m.base.rgb, local_scan);
         s.rough = textureSampleGrad(kit_orm, kit_sampler, uv, layer, uv_dx * gs_u, uv_dy * gs_u).g;
