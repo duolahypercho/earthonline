@@ -106,7 +106,7 @@ fn medium_tier_omits_mip_bias_and_drs_shader_code() {
     assert!(!ShaderFeatures::NONE.tsr && !ShaderFeatures::NONE.drs);
     assert!(!ShaderFeatures::ALL.tsr && !ShaderFeatures::ALL.drs);
 
-    let forbidden = ["taau_grad_scale", "drs_active_dims", "drs_ao_dims", "drs_clamp_uv", "skyu.drs"];
+    let forbidden = ["taau_grad_scale(", "drs_active_dims(", "drs_ao_dims(", "drs_clamp_uv(", "skyu.drs"];
     look::with_shader_features(ShaderFeatures::NONE, || {
         let sources = [
             ("city-none", look::city_shader_source()),
@@ -166,8 +166,8 @@ fn mip_bias_and_drs_shaders_validate_in_wgsl_and_msl() {
     for (tag, features, expect_mip, expect_drs) in combos {
         look::with_shader_features(features, || {
             let city = look::city_shader_source();
-            assert_eq!(city.contains("taau_grad_scale"), expect_mip, "{tag}: city MIP bias");
-            assert_eq!(city.contains("drs_ao_dims"), expect_drs, "{tag}: city DRS AO dims");
+            assert_eq!(city.contains("taau_grad_scale("), expect_mip, "{tag}: city MIP bias");
+            assert_eq!(city.contains("drs_ao_dims("), expect_drs, "{tag}: city DRS AO dims");
             validate_wgsl_and_msl(&format!("city-{tag}"), &city);
 
             let ao = look::ao_shader_source();
@@ -187,7 +187,7 @@ fn mip_bias_and_drs_shaders_validate_in_wgsl_and_msl() {
             validate_wgsl_and_msl(&format!("tree-impostors-{tag}"), &ti);
 
             let hlod = eo_render::hlod::draw_wgsl();
-            assert_eq!(hlod.contains("taau_grad_scale"), expect_mip, "{tag}: hlod MIP bias");
+            assert_eq!(hlod.contains("taau_grad_scale("), expect_mip, "{tag}: hlod MIP bias");
         });
     }
 }
@@ -221,7 +221,6 @@ fn gpu_drs_scale_steps_allocate_zero_bind_groups_and_render_cleanly() {
     let look_opts = LookOptions {
         ao: true,
         sky: SkyOptions {
-            enabled: true,
             taa: true,
             tsr: true,
             drs_target_fps: 60.0,

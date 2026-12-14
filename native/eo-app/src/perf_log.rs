@@ -155,6 +155,7 @@ pub fn log_window(event: &str, width: u32, height: u32, scale_factor: f64, msaa:
 /// Per-frame token returned by [`LivePerfTracker::frame_begin`].
 pub struct FrameGuard {
     active: bool,
+    gpu_ts: bool,
     frame_id: u64,
     start: Instant,
     c0: u64,
@@ -162,19 +163,21 @@ pub struct FrameGuard {
 }
 
 /// Live per-window performance logger (GPU timestamp ring + CPU phases + hitches + draws).
-/// Zero-cost when `--perf-log` / `EO_PERF_LOG` / `--devlogs` is disabled, and
-/// automatically activates/deactivates when DevLogs Mode is toggled live (`F9` / Settings).
+/// Zero-cost when `--perf-log` / `EO_PERF_LOG` / `--devlogs` and Dynamic Resolution are disabled,
+/// automatically activates/deactivates when DevLogs Mode or DRS is toggled live (`F9` / Settings).
 pub struct LivePerfTracker {
     device: wgpu::Device,
     queue: wgpu::Queue,
     timestamps: bool,
     clear_lighting: bool,
+    drs_active: bool,
+    frame_id: u64,
+    last_drs_gpu_ms: Option<f64>,
+    gpu_timer: Option<LiveGpuTimer>,
     inner: Option<TrackerInner>,
 }
 
 struct TrackerInner {
-    gpu_timer: Option<LiveGpuTimer>,
-    frame_id: u64,
     last_frame_start: Option<Instant>,
     last_eye: Option<Vec3>,
     last_summary: Instant,
@@ -194,17 +197,10 @@ struct TrackerInner {
 }
 
 impl LivePerfTracker {
-    fn build_inner(device: &wgpu::Device, queue: &wgpu::Queue, timestamps: bool) -> TrackerInner {
+    fn build_inner() -> TrackerInner {
         let _ = hitch::cycles_per_ms(); // calibrate once upfront
-        let gpu_timer = if perf_log::tag_on(Tag::Gpu) || perf_log::tag_on(Tag::Hitch) {
-            LiveGpuTimer::new(device, queue, timestamps)
-        } else {
-            None
-        };
         let now = Instant::now();
         TrackerInner {
-            gpu_timer,
-            frame_id: 0,
             last_frame_start: None,
             last_eye: None,
             last_summary: now,
@@ -224,41 +220,84 @@ impl LivePerfTracker {
     }
 
     pub fn new(ctx: &GpuContext) -> Self {
-        let inner = perf_log::enabled().then(|| Self::build_inner(&ctx.device, &ctx.queue, ctx.timestamps));
+        let perf_on = perf_log::enabled();
+        let inner = perf_on.then(Self::build_inner);
+        let gpu_timer = if perf_on && (perf_log::tag_on(Tag::Gpu) || perf_log::tag_on(Tag::Hitch)) {
+            LiveGpuTimer::new(&ctx.device, &ctx.queue, ctx.timestamps)
+        } else {
+            None
+        };
         Self {
             device: ctx.device.clone(),
             queue: ctx.queue.clone(),
             timestamps: ctx.timestamps,
             clear_lighting: false,
+            drs_active: false,
+            frame_id: 0,
+            last_drs_gpu_ms: None,
+            gpu_timer,
             inner,
         }
     }
 
+    /// Enable or disable lightweight GPU timestamp collection for closed-loop Dynamic Resolution
+    /// without turning on perf-log text output or CPU hitch accounting.
+    pub fn set_drs_active(&mut self, on: bool) {
+        self.drs_active = on;
+        if !on {
+            self.last_drs_gpu_ms = None;
+        }
+    }
+
+    /// Take the most recently completed GPU frame duration (ms) for `Renderer::observe_drs_gpu_ms`.
+    pub fn take_last_gpu_ms(&mut self) -> Option<f64> {
+        self.last_drs_gpu_ms.take()
+    }
+
     pub fn frame_begin(&mut self, device: &wgpu::Device) -> FrameGuard {
-        if !perf_log::enabled() {
-            if self.inner.take().is_some() {
-                self.clear_lighting = true;
+        let perf_on = perf_log::enabled();
+        let need_timer = (perf_on && (perf_log::tag_on(Tag::Gpu) || perf_log::tag_on(Tag::Hitch))) || self.drs_active;
+        if !perf_on {
+            self.inner = None;
+        } else if self.inner.is_none() {
+            self.inner = Some(Self::build_inner());
+        }
+        if need_timer && self.timestamps {
+            if self.gpu_timer.is_none() {
+                self.gpu_timer = LiveGpuTimer::new(&self.device, &self.queue, self.timestamps);
+                self.clear_lighting = false;
             }
-            return FrameGuard { active: false, frame_id: 0, start: Instant::now(), c0: 0, present_wait_ms: 0.0 };
+        } else if self.gpu_timer.take().is_some() {
+            self.clear_lighting = true;
         }
-        if self.inner.is_none() {
-            self.inner = Some(Self::build_inner(&self.device, &self.queue, self.timestamps));
-            self.clear_lighting = false;
-        }
-        let Some(t) = self.inner.as_mut() else {
-            return FrameGuard { active: false, frame_id: 0, start: Instant::now(), c0: 0, present_wait_ms: 0.0 };
-        };
-        if let Some(gt) = t.gpu_timer.as_mut() {
+
+        if let Some(gt) = self.gpu_timer.as_mut() {
             for sample in gt.poll(device) {
-                t.last_gpu = Some(sample.clone());
-                t.gpu_samples.push(sample);
+                if self.drs_active {
+                    self.last_drs_gpu_ms = Some(sample.total_ms);
+                }
+                if let Some(t) = self.inner.as_mut() {
+                    t.last_gpu = Some(sample.clone());
+                    t.gpu_samples.push(sample);
+                }
             }
         }
+
+        let gpu_ts = self.gpu_timer.is_some();
+        if !perf_on {
+            if !gpu_ts {
+                return FrameGuard { active: false, gpu_ts: false, frame_id: 0, start: Instant::now(), c0: 0, present_wait_ms: 0.0 };
+            }
+            self.frame_id += 1;
+            return FrameGuard { active: false, gpu_ts: true, frame_id: self.frame_id, start: Instant::now(), c0: 0, present_wait_ms: 0.0 };
+        }
+
         let _ = hitch::take(); // clear anything outside the frame
-        t.frame_id += 1;
+        self.frame_id += 1;
         FrameGuard {
             active: true,
-            frame_id: t.frame_id,
+            gpu_ts,
+            frame_id: self.frame_id,
             start: Instant::now(),
             c0: hitch::thread_cycles(),
             present_wait_ms: 0.0,
@@ -272,32 +311,33 @@ impl LivePerfTracker {
     }
 
     pub fn gpu_ts_begin(&mut self, renderer: &Renderer, fg: &FrameGuard) -> Option<(&wgpu::QuerySet, u32)> {
-        if !fg.active {
+        if !fg.gpu_ts {
             if self.clear_lighting {
                 renderer.set_lighting_timestamps(None);
                 self.clear_lighting = false;
             }
             return None;
         }
-        let t = self.inner.as_mut()?;
-        t.gpu_timer.as_mut()?.begin_frame(renderer, fg.frame_id)
+        self.gpu_timer.as_mut()?.begin_frame(renderer, fg.frame_id)
     }
 
     pub fn gpu_ts_resolve(&mut self, enc: &mut wgpu::CommandEncoder, renderer: &Renderer) {
-        let Some(t) = self.inner.as_mut() else { return };
-        if let Some(gt) = t.gpu_timer.as_mut() {
+        if let Some(gt) = self.gpu_timer.as_mut() {
             gt.resolve_into(enc, renderer);
         }
     }
 
     pub fn frame_end(&mut self, renderer: &Renderer, eye: Vec3, fg: FrameGuard) {
+        if fg.gpu_ts {
+            if let Some(gt) = self.gpu_timer.as_mut() {
+                gt.after_submit();
+            }
+        }
         if !fg.active {
             return;
         }
+        let skipped = self.gpu_timer.as_ref().map_or(0, |gt| gt.skipped_frames);
         let Some(t) = self.inner.as_mut() else { return };
-        if let Some(gt) = t.gpu_timer.as_mut() {
-            gt.after_submit();
-        }
         let trace = hitch::take();
         let now = Instant::now();
         let frame_exec_ms = (now - fg.start).as_secs_f64() * 1e3;
@@ -381,14 +421,14 @@ impl LivePerfTracker {
         }
 
         if t.last_summary.elapsed().as_millis() as u64 >= perf_log::interval_ms() {
-            t.flush_summary(renderer);
+            t.flush_summary(renderer, skipped);
             t.last_summary = now;
         }
     }
 }
 
 impl TrackerInner {
-    fn flush_summary(&mut self, renderer: &Renderer) {
+    fn flush_summary(&mut self, renderer: &Renderer, skipped: u64) {
         let n = self.wall_ms.len();
         if n == 0 {
             return;
@@ -452,7 +492,6 @@ impl TrackerInner {
             let mut sorted_by_tot = self.gpu_samples.clone();
             sorted_by_tot.sort_by(|a, b| a.total_ms.total_cmp(&b.total_ms));
             let top_str = sorted_by_tot[mid_idx].format_top(8);
-            let skipped = self.gpu_timer.as_ref().map_or(0, |gt| gt.skipped_frames);
 
             perf_log::emit(
                 Tag::Gpu,

@@ -2192,6 +2192,7 @@ mod window {
         probe: TagProbe,
         fade: crate::fade::Fade, // the landmark lift's fade
         radio: Option<crate::audio::RadioOutput>,
+        perf: crate::perf_log::LivePerfTracker,
     }
 
     struct App {
@@ -2274,6 +2275,8 @@ mod window {
             config.present_mode = if self.args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
             surface.configure(&ctx.device, &config);
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
+            let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
+            perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, 1);
             let eye = Vec3::new(self.spawn[0] as f32, 0.0, self.spawn[1] as f32);
             let models = ModelRuntime::start(&mut self.world, &self.args, base, eye, self.process_start);
@@ -2286,7 +2289,7 @@ mod window {
             let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
             let probe = TagProbe::new(&ctx.device);
             let fade = crate::fade::Fade::new(&ctx.device, format);
-            self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, agents, props, ui, pacer, probe, fade, radio: None });
+            self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, agents, props, ui, pacer, probe, fade, radio: None, perf });
             Ok(())
         }
 
@@ -2355,6 +2358,10 @@ mod window {
             g.ui.tags = s.name_tags(&cam, g.config.width, g.config.height, dt);
             g.ui.tag_avoid.clone_from(&s.tag_avoid);
             self.net_ms_max = self.net_ms_max.max(s.net_ms);
+            let fg = g.perf.frame_begin(&g.ctx.device);
+            if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
+                g.renderer.observe_drs_gpu_ms(gpu_ms);
+            }
             let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
             let surf = match acquired {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -2387,7 +2394,11 @@ mod window {
             }
             g.renderer.update(&g.ctx.queue, &cam);
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-            g.renderer.encode(&mut enc, &view, None, &g.targets.depth, None);
+            {
+                let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
+                g.renderer.encode(&mut enc, &view, None, &g.targets.depth, ts);
+            }
+            g.perf.gpu_ts_resolve(&mut enc, &g.renderer);
             // The heads under the name tags, tested against this frame's depth.
             let probed = if s.presence.tags { g.probe.encode(&g.ctx.device, &g.ctx.queue, &mut enc, &g.targets.depth, &s.probe_asks) } else { None };
             // a landmark lift ride: the predicted player's fade (the server runs the same ride);
@@ -2435,6 +2446,7 @@ mod window {
             g.probe.submitted(probed);
             g.window.pre_present_notify();
             g.ctx.queue.present(surf);
+            g.perf.frame_end(&g.renderer, cam.eye, fg);
             if let Some(ph) = self.photo.as_mut() {
                 if let Some(scale) = ph.request.take() {
                     match crate::photo::capture(&g.ctx, &g.renderer, &cam, (g.config.width, g.config.height), g.config.format, scale, ph.describe(&cam)) {

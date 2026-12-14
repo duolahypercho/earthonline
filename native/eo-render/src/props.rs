@@ -3337,6 +3337,16 @@ impl PropsGpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if look.drs_active() {
+            let (cw, ch) = (color.texture().width(), color.texture().height());
+            let (aw, ah) = look.drs_active_size();
+            let aw = aw.clamp(1, cw.max(1));
+            let ah = ah.clamp(1, ch.max(1));
+            if (aw, ah) != (cw, ch) {
+                pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, aw, ah);
+            }
+        }
         pass.set_pipeline(&self.wire_pipe);
         pass.set_bind_group(0, &self.wire_draw_bg, &[]);
         look.bind_main(&mut pass);

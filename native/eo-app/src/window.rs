@@ -128,7 +128,8 @@ impl App {
         let (renderer, base): (Renderer, _) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
         crate::perf_log::log_config("window", &ctx, &self.args, &renderer);
         crate::perf_log::log_window("init", config.width, config.height, window.scale_factor(), self.msaa, config.present_mode);
-        let perf = crate::perf_log::LivePerfTracker::new(&ctx);
+        let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
+        perf.set_drs_active(renderer.look.drs_active());
         let targets = Targets::new(&ctx.device, config.width, config.height, format, self.msaa);
         println!(
             "adapter {} ({:?}); indirect count {}; {} static objects, {} triangles loaded; {} Blender buildings streaming",
@@ -231,6 +232,9 @@ impl App {
         self.step_camera(dt);
         let Some(g) = self.gfx.as_mut() else { return };
         let mut fg = g.perf.frame_begin(&g.ctx.device);
+        if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
+            g.renderer.observe_drs_gpu_ms(gpu_ms);
+        }
         let t_acq = Instant::now();
         let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
         g.perf.note_present_wait(&mut fg, t_acq.elapsed().as_secs_f64() * 1e3);

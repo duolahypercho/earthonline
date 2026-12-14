@@ -35,6 +35,7 @@ pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos a
 pub mod cc0; // the CC0 scanned sets
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
+pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller
 pub mod facade; // facade
 pub mod far_box; // the far box's facade
 pub mod far_shadow; // the far sun shadow hook (lighting)
@@ -1049,6 +1050,8 @@ pub struct Renderer {
     pub dof: Option<dof::DofPass>,
     /// Pillar 5 per-pixel camera & object motion blur (`--motion-blur`; `None` when compiled out for 0 VRAM on `medium`).
     pub motion_blur: Option<motion_blur::MotionBlurPass>,
+    /// (`--dynamic-res`) Closed-loop dynamic resolution controller (zero allocations on scale changes).
+    drs: std::sync::Mutex<drs::DrsController>,
 }
 
 /// a frame that uploads this much (a quarter of the default 4 MiB budget)
@@ -2425,6 +2428,7 @@ impl Renderer {
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
             dof: look::shader_features().dof.then(|| dof::DofPass::new(&ctx.device)),
             motion_blur: look::shader_features().motion_blur.then(|| motion_blur::MotionBlurPass::new(&ctx.device)),
+            drs: std::sync::Mutex::new(drs::DrsController::new(drs::DrsConfig::default())),
         })
     }
 
@@ -2448,6 +2452,41 @@ impl Renderer {
     /// Bytes allocated by Pillar 5 per-pixel Motion Blur (`0` when compiled out / off).
     pub fn motion_blur_bytes(&self) -> u64 {
         self.motion_blur.as_ref().map_or(0, |m| m.bytes())
+    }
+
+    /// Configure the closed-loop Dynamic Resolution Scaling (`--dynamic-res`) controller.
+    /// Zero GPU allocations or bind-group rebuilds; changes take effect on the next frame.
+    pub fn set_drs_config(&self, cfg: drs::DrsConfig) {
+        self.drs.lock().unwrap().set_config(cfg);
+    }
+
+    /// Feed the latest measured GPU frame time (ms) into the Dynamic Resolution controller.
+    /// Returns `Some(new_scale)` when the active linear render scale stepped.
+    pub fn observe_drs_gpu_ms(&self, gpu_ms: f64) -> Option<f32> {
+        if !self.look.drs_active() {
+            return None;
+        }
+        self.drs.lock().unwrap().observe_gpu_ms(gpu_ms)
+    }
+
+    /// Current linear DRS render scale (`1.0` when DRS is disabled).
+    pub fn drs_scale(&self) -> f32 {
+        self.drs.lock().unwrap().current_scale()
+    }
+
+    /// Snapshot of Dynamic Resolution statistics (scale, EMA GPU ms, budget, transitions).
+    pub fn drs_stats(&self) -> drs::DrsStats {
+        self.drs.lock().unwrap().stats()
+    }
+
+    /// Current quantized active render size `(rw, rh)` for the active output dimensions.
+    pub fn drs_active_size(&self) -> (u32, u32) {
+        let out = self.look.out_size();
+        if self.look.drs_active() {
+            self.drs.lock().unwrap().active_dims(out)
+        } else {
+            self.look.render_size()
+        }
     }
 
     /// (`--rt-gi`) Whether a traced scene exists (a ray-traced pass runs: the
@@ -3498,6 +3537,20 @@ impl Renderer {
     }
 
     fn update_with(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool) {
+        // (`--dynamic-res`) Publish this frame's quantized active sub-rect before any pass
+        // reads `look.render_size()`, jitter, `LookUniform::drs_cur`, `skyu.drs`, or MIP bias.
+        let drs_active = if self.look.drs_active() {
+            let active = self.drs.lock().unwrap().active_dims(self.look.out_size());
+            self.look.sky.set_active_render_size(active);
+            self.look.set_drs_active_size(active, (0, 0));
+            Some(active)
+        } else {
+            if look::shader_features().drs {
+                self.look.sky.set_active_render_size((0, 0));
+                self.look.set_drs_active_size((0, 0), (0, 0));
+            }
+            None
+        };
         if let Some(c) = &self.cluster_draw {
             c.update(queue, cam, self.look.render_size().1);
         }
@@ -3829,6 +3882,9 @@ impl Renderer {
             let clock = if self.look.options.water_optics { self.look.sky.world_time() } else { 0.0 };
             w.set_south_reach(if cine_world { water::CINEMATIC_SOUTH_REACH_M } else { 0.0 }); // stage L5
             let fog_far = if cine_world { cine_fog_far } else { self.look.frame().aerial.far as f32 };
+            if look::shader_features().drs {
+                w.set_active_size(drs_active);
+            }
             w.update_at_time(queue, cam, probe, eff_water_active, fog_far, clock, mapped_ocean, inland);
         }
         if let Some(s) = self.surf.get() {
@@ -4191,6 +4247,17 @@ impl Renderer {
         let (hdr, scaled_depth) = self.look.hdr_target_scaled(out_size.0, out_size.1, allow_scale);
         let active_depth = scaled_depth.as_ref().unwrap_or(depth);
         let render_size = (hdr.texture().width(), hdr.texture().height());
+        let drs_active_size = if allow_scale && self.look.drs_active() {
+            let active = self.drs.lock().unwrap().active_dims(out_size);
+            let clamped = (active.0.min(render_size.0).max(1), active.1.min(render_size.1).max(1));
+            self.look.sky.set_active_render_size(clamped);
+            self.look.set_drs_active_size(clamped, (0, 0));
+            Some(clamped)
+        } else {
+            None
+        };
+        let active_size = drs_active_size.unwrap_or(render_size);
+        let drs_subrect = active_size != render_size;
         let (color, resolve) = if resolve.is_some() { (color, Some(&hdr)) } else { (&hdr, None) };
         // the occlusion pass reads the depth after the city pass.
         // only a single-sample depth (the pyramid also reads MSAA depth, so usage alone no longer says it).
@@ -4347,6 +4414,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if drs_subrect {
+                pass.set_viewport(0.0, 0.0, active_size.0 as f32, active_size.1 as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, active_size.0, active_size.1);
+            }
             pass.set_bind_group(0, &draw_bg, &[]);
             self.look.bind_main(&mut pass); // look
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
@@ -4524,6 +4595,9 @@ impl Renderer {
         if occlusion {
             city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)));
             {
+                if look::shader_features().drs {
+                    self.occlusion.set_active_size(&self.queue, active_depth, active_size);
+                }
                 let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites {
                     query_set: q,
                     beginning_of_pass_write_index: Some(b + Q_OCCLUSION),
@@ -4598,6 +4672,18 @@ impl Renderer {
             let rc_debug = self.radiance_cache.as_ref().map_or(0, |rc| rc.config.debug_mode);
             // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--radiance-cache`) trace against the scene
             // updated before the opaque city pass, composite onto the opaque city, then draw the rest over it.
+            if look::shader_features().drs {
+                if let Some(g) = &self.rt_gi {
+                    g.set_active_size(drs_active_size);
+                }
+                if let Some(r) = &self.rt_reflect {
+                    r.set_active_size(drs_active_size);
+                }
+                if let Some(sh) = &self.rt_shadow {
+                    sh.set_active_size(drs_active_size);
+                }
+                comp.set_active_size(drs_active_size);
+            }
             let gb = |slot| comp.view(slot);
             // (`--path-trace`) the multi-bounce path tracer takes the one-bounce GI's place, its timer slot
             // and its composite term (`rt_gi` is not made with it); without it, the frame as before.
@@ -4673,13 +4759,21 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_CITY_REST, "city rest (in the city pass)");
         }
         if let Some(a) = self.agents.get() {
-            a.encode_contact(enc, &self.look, &hdr, active_depth); // (`--car-contact`) the street round the cars, before the water and the occlusion pass
-            a.encode_hero_ssss(enc, &self.look, &hdr, active_depth); // (`--npc-hero`) the heroes' separable subsurface blur
+            if drs_subrect {
+                a.encode_contact_active(enc, &self.look, &hdr, active_depth, active_size); // (`--car-contact`) DRS-clamped
+                a.encode_hero_ssss_active(enc, &self.look, &hdr, active_depth, active_size); // (`--npc-hero`) DRS-clamped
+            } else {
+                a.encode_contact(enc, &self.look, &hdr, active_depth); // (`--car-contact`) the street round the cars, before the water and the occlusion pass
+                a.encode_hero_ssss(enc, &self.look, &hdr, active_depth); // (`--npc-hero`) the heroes' separable subsurface blur
+            }
         }
         self.cut_frame(enc); // (split finish) the city passes finish on a worker
         // the FFT (+ the plain patch cull), the frame copy and the water
         // pass, the city's and the agents' glass drawn over it in the same pass.
         if let Some(w) = water {
+            if look::shader_features().drs {
+                w.set_active_size(drs_active_size);
+            }
             w.encode_compute(enc, occlusion, ts.map(|(q, b)| (q, b + Q_WATER_FFT)));
             let (front, _) = self.probe.front();
             // The glass in the same pass, after the water (it tests the read-only depth, never writes it).
@@ -4729,7 +4823,11 @@ impl Renderer {
                 }
             });
             if let Some(s) = self.surf.get() {
-                s.encode(enc, w, &self.look, &hdr, front); // the surf strip over the sea, its own depth
+                if drs_subrect {
+                    s.encode_active(enc, w, &self.look, &hdr, front, active_size); // DRS-clamped surf strip
+                } else {
+                    s.encode(enc, w, &self.look, &hdr, front); // the surf strip over the sea, its own depth
+                }
             }
         } else if let Some((q, b)) = ts {
             // Every slot a frame resolves is written (empty passes).
