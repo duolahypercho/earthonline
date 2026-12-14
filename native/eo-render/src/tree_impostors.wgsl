@@ -340,11 +340,26 @@ fn ti_shade(in: TiOut) -> TiLit {
         albedo = mix(albedo, mix(albedo, TI_LEAF_CHROMA * lum, 0.5), leaf);
     }
 // sf:end
+// sf:CLUMP_SWARD+
+    // (`--clump-sward`) Harmonize distant tree impostors (woodland backdrops & hill crests)
+    // with the DSLR California olive-cypress palette and grounded inner-crown shadow depth
+    // so far trees never pop bright neon lime above the park turf.
+    var cs_ti_ao = 1.0;
+    if (leaf > 0.01) {
+        let cs_ti_l = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cs_ti_k = mix(vec3<f32>(0.76, 0.78, 0.94), vec3<f32>(0.54, 0.58, 0.82), smoothstep(0.04, 0.14, cs_ti_l));
+        albedo = mix(albedo, albedo * cs_ti_k, leaf);
+        cs_ti_ao = mix(1.0, mix(0.56, 1.0, clamp(nw.y * 0.5 + 0.5, 0.0, 1.0)), leaf);
+    }
+// sf:end
     var s: Surface;
     s.albedo = albedo;
     s.rough = mix(TI_BARK_ROUGH, select(TI_LEAF_ROUGH, TI_ARBOR_ROUGH, (flags & TI_FLAG_ARBOR) != 0u), leaf);
     s.metal = 0.0;
     s.ao = 1.0;
+// sf:CLUMP_SWARD+
+    s.ao = cs_ti_ao;
+// sf:end
     s.n = nw;
     s.alpha = 1.0;
     s.env = -1;
@@ -388,6 +403,11 @@ fn ti_shade(in: TiOut) -> TiLit {
         let irr = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, b.y * 0.5 + 0.5) + look.ambient.xyz + lk_sh(b) * env_i;
         through = tr * (e + irr) / LK_PI;
     }
+// sf:CLUMP_SWARD+
+    if (look.sun.y > 0.04) {
+        through = through * vec3<f32>(0.64, 0.60, 0.88);
+    }
+// sf:end
     var m: Material;
     m.base = vec4<f32>(1.0);
     m.emissive = vec4<f32>(through / lk_practical_gain(), 0.0);

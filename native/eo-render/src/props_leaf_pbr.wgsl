@@ -247,6 +247,15 @@ fn pr_leaf_pbr(in: PrOut, front: bool) -> vec4<f32> {
         s.rough = mix(s.rough, min(s.rough, 0.30), lw_p * 0.82);
     }
 // sf:end
+// sf:CLUMP_SWARD+
+    // (`--clump-sward`) Harmonize arbor tree canopies with the DSLR park turf palette:
+    // ground bright lime foliage into natural Mediterranean oak/cypress olive-green with
+    // deep inner-canopy shadow cavities (`p10 ~26`) and balanced backlit translucency.
+    let cs_ar_lum = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    s.albedo = s.albedo * mix(vec3<f32>(0.78, 0.80, 0.94), vec3<f32>(0.56, 0.60, 0.82), smoothstep(0.04, 0.14, cs_ar_lum));
+    t = t * vec3<f32>(0.64, 0.62, 0.88);
+    s.ao = pow(clamp(s.ao, 0.04, 1.0), 1.32);
+// sf:end
     let sun_in = exp(-LP_CROWN_KL * clamp((1.0 - tone) / 0.6, 0.0, 1.0));
     var sh = 0.0;
     if (dot(-n, look.key_dir.xyz) > 0.0) {
@@ -283,6 +292,13 @@ fn pr_leaf_pbr(in: PrOut, front: bool) -> vec4<f32> {
     let fp_sky_c = (look.hemi_sky.xyz * 0.72 + look.ambient.xyz * 0.38) * vec3<f32>(0.88, 0.95, 1.08);
     let fp_sheen = fp_sky_c * (0.30 * fp_fres * fp_up * smoothstep(0.24, 0.88, s.ao) * (1.0 - 0.50 * s.rough) * fp_day / LK_PI);
     through = through + fp_sss + fp_gnd + fp_mb + fp_sheen;
+// sf:end
+// sf:CLUMP_SWARD+
+    // Restrain daytime multi-bounce lime washout on arbor canopies so backlit tree crowns
+    // retain deep photographic California eucalyptus/cypress contrast beside the park lawn.
+    if (look.sun.y > 0.04) {
+        through = through * vec3<f32>(0.66, 0.62, 0.88);
+    }
 // sf:end
     if (skyu.lights.x != 0u) {
         // the street's lamps on the far face pass through as the sun does
