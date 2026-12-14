@@ -510,6 +510,9 @@ pub(crate) fn apply_feature_overrides_with(
             if !cli_has_any(raw, &["--people-gait", "--no-people-gait"]) {
                 eo_agents::motion::set_realistic_gait(v);
             }
+            if !cli_has_any(raw, &["--npc-hero-gait", "--no-npc-hero-gait"]) {
+                eo_agents::npc_gait::set_enabled(v);
+            }
         }
     }
     if let Some(v) = f.car_finish {
@@ -900,10 +903,14 @@ impl Flags {
                 "--no-cloud-fringe" => args.look.sky.cloud_fringe = false,
                 "--photo-tonemap" => args.look.photo_tonemap = true,
                 "--no-photo-tonemap" => args.look.photo_tonemap = false,
+                "--hyper-tonemap" => args.look.hyper_tonemap = true,
+                "--no-hyper-tonemap" => args.look.hyper_tonemap = false,
                 "--lawn-mix" | "--no-lawn-mix" => {}
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
+                "--corridor-grass" | "--no-corridor-grass" => {}
+                "--vlog-street-assets" | "--no-vlog-street-assets" => {}
                 "--optics-pbr" | "--no-optics-pbr" => {}
                 "--volumetric-clouds" => args.look.sky.volumetric_clouds = true,
                 "--no-volumetric-clouds" => args.look.sky.volumetric_clouds = false,
@@ -967,6 +974,8 @@ impl Flags {
                 | "--street-trees" | "--no-street-trees"
                 | "--crowd" | "--no-crowd"
                 | "--people-gait" | "--no-people-gait"
+                | "--hero-locomotion" | "--no-hero-locomotion"
+                | "--npc-hero-gait" | "--no-npc-hero-gait"
                 | "--far-facades" | "--no-far-facades" => {}
                 "--no-vsync" => args.vsync = false,
                 "--no-props" => args.props = false, // props in the UI's street
@@ -1084,6 +1093,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let bloom_karis = start.sky.bloom_karis && wanted.sky.bloom_karis;
     let motion_vectors = start.sky.motion_vectors && wanted.sky.motion_vectors;
     let photo_tonemap = start.photo_tonemap && wanted.photo_tonemap;
+    let hyper_tonemap = start.hyper_tonemap && wanted.hyper_tonemap;
     let drs_target_fps = if start.sky.drs_target_fps > 0.0 { wanted.sky.drs_target_fps } else { 0.0 };
     let drs_min_scale = wanted.sky.drs_min_scale.clamp(0.5, 1.0);
     let render_scale = if start.sky.render_scale < 0.999 || start.sky.taa_polish || start.sky.tsr || start.sky.drs_target_fps > 0.0 {
@@ -1109,6 +1119,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.sky.bloom_karis = bloom_karis;
     out.sky.motion_vectors = motion_vectors;
     out.photo_tonemap = photo_tonemap;
+    out.hyper_tonemap = hyper_tonemap;
     out.sky.drs_target_fps = drs_target_fps;
     out.sky.drs_min_scale = drs_min_scale;
     out.sky.render_scale = render_scale;
@@ -1279,6 +1290,7 @@ pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
+    eo_props::vlog_street_props::set_from_args(&flags.raw);
     match flags.mode.clone() {
         Mode::Window => window::run(&flags, process_start),
         Mode::Capture(list) => capture(&flags.args, &list, process_start),

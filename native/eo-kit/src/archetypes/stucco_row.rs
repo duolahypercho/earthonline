@@ -1266,6 +1266,16 @@ fn add_stoop(
             -0.02
         };
         let first = k == 1.0;
+        let feet = first && crate::typology::wall_feet();
+        let step_y0 = if feet {
+            entry.y0 - crate::typology::WALL_FOOT_BELOW_FLOOR_M
+        } else {
+            entry.y0 + (k - 1.0) * riser - if first { 0.02 } else { 0.0 }
+        };
+        let mut sm = tag("stoop");
+        if feet {
+            set(&mut sm, "belowFloor", json!(true));
+        }
         plan.add_box(
             &entry_edge.basis,
             PartArgs::new(
@@ -1273,7 +1283,7 @@ fn add_stoop(
                 "base",
                 entry.s0 - if first { 0.04 } else { 0.0 },
                 entry.s1 + if first { 0.04 } else { 0.0 },
-                entry.y0 + (k - 1.0) * riser - if first { 0.02 } else { 0.0 },
+                step_y0,
                 entry.y0 + k * riser,
                 -recess,
                 reach,
@@ -1281,7 +1291,7 @@ fn add_stoop(
             .edge(entry_edge.index)
             .storey(0)
             .bay(entry_bay)
-            .meta(tag("stoop")),
+            .meta(sm),
         );
         k += 1.0;
     }
@@ -1310,13 +1320,23 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
     let head = top + door + 0.15;
     let mut k = 1.0;
     while draw_steps && k <= risers {
+        let feet = k == 1.0 && crate::typology::wall_feet();
+        let step_y0 = if feet {
+            base - crate::typology::WALL_FOOT_BELOW_FLOOR_M
+        } else {
+            base + (k - 1.0) * riser - if k == 1.0 { 0.02 } else { 0.0 }
+        };
+        let mut sm = tag("stair");
+        if feet {
+            set(&mut sm, "belowFloor", json!(true));
+        }
         plan.add_box(
             &basis,
-            PartArgs::new("stoop-step", "base", entry.s0, entry.s1, base + (k - 1.0) * riser - if k == 1.0 { 0.02 } else { 0.0 }, base + k * riser, -depth, -(k - 1.0) * tread)
+            PartArgs::new("stoop-step", "base", entry.s0, entry.s1, step_y0, base + k * riser, -depth, -(k - 1.0) * tread)
                 .edge(ei)
                 .storey(0)
                 .bay(entry_bay)
-                .meta(tag("stair")),
+                .meta(sm),
         );
         k += 1.0;
     }
@@ -1396,6 +1416,7 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
         if w1 - w0 < 0.45 {
             continue;
         }
+        let detail_on = crate::typology::detail_enabled();
         for (s, st) in storeys.iter().enumerate().skip(1) {
             let y_sill = (y_base + 0.25).max(lift + st.y0 + 0.75);
             let y_head = lift + st.y1 - 0.32;
@@ -1406,14 +1427,42 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
             let si = s as i64;
             plan.add_box(&basis, PartArgs::new("glass", "glass", w0, w1, y_sill, y_head, 0.002, 0.012).edge(front.index).storey(si).meta(m.clone()).shadow(false));
             let fw = 0.07;
+            let f_depth = if detail_on { 0.074 } else { 0.05 };
             for (p0, p1, q0, q1) in [(w0, w0 + fw, y_sill, y_head), (w1 - fw, w1, y_sill, y_head), (w0, w1, y_head - fw, y_head), (w0, w1, y_sill, y_sill + fw)] {
-                plan.add_box(&basis, PartArgs::new("frame", "frame", p0, p1, q0, q1, 0.0, 0.05).edge(front.index).storey(si).meta(m.clone()));
+                plan.add_box(&basis, PartArgs::new("frame", "frame", p0, p1, q0, q1, 0.0, f_depth).edge(front.index).storey(si).meta(m.clone()));
             }
-            plan.add_box(&basis, PartArgs::new("sill", "trim", w0 - 0.04, w1 + 0.04, y_sill - 0.06, y_sill, 0.0, 0.06).edge(front.index).storey(si).meta(m.clone()));
+            let sill_depth = if detail_on { 0.092 } else { 0.06 };
+            plan.add_box(&basis, PartArgs::new("sill", "trim", w0 - 0.04, w1 + 0.04, y_sill - 0.06, y_sill, 0.0, sill_depth).edge(front.index).storey(si).meta(m.clone()));
             if f == 1 {
+                let m_depth = if detail_on { 0.068 } else { 0.045 };
                 for t in [1.0 / 3.0, 2.0 / 3.0] {
                     let mm = w0 + (w1 - w0) * t;
-                    plan.add_box(&basis, PartArgs::new("mullion", "frame", mm - 0.035, mm + 0.035, y_sill, y_head, 0.0, 0.045).edge(front.index).storey(si).meta(m.clone()));
+                    plan.add_box(&basis, PartArgs::new("mullion", "frame", mm - 0.035, mm + 0.035, y_sill, y_head, 0.0, m_depth).edge(front.index).storey(si).meta(m.clone()));
+                }
+            }
+            if detail_on {
+                // Double-hung meeting rail, head cornice hood, under-sill shadow lip & lived-in blind variation
+                let y_mid = y_sill + (y_head - y_sill) * 0.54;
+                plan.add_box(&basis, PartArgs::new("mullion", "frame", w0 + fw * 0.5, w1 - fw * 0.5, y_mid - 0.02, y_mid + 0.02, 0.014, 0.060).edge(front.index).storey(si).meta(m.clone()));
+                plan.add_box(&basis, PartArgs::new("window-head", "trim", w0 - 0.05, w1 + 0.05, y_head, y_head + 0.09, 0.0, 0.088).edge(front.index).storey(si).meta(m.clone()));
+                plan.add_box(&basis, PartArgs::new("sill-drip", "recess", w0 - 0.02, w1 + 0.02, y_sill - 0.095, y_sill - 0.06, 0.0, 0.068).edge(front.index).storey(si).meta(m.clone()).shadow(false));
+                let bh = ((front.index as u64).wrapping_mul(0x9e37_79b9)
+                    ^ ((s as u64).wrapping_mul(0x517c_c1b7))
+                    ^ ((f as u64).wrapping_mul(0x2545_f491))
+                    ^ ((w0 * 100.0).round() as i64 as u64))
+                    >> 2;
+                if bh % 5 < 2 {
+                    plan.materials.entry("glassBlind".into()).or_insert_with(|| "glass-louvre".into());
+                    plan.materials.entry("glassShade".into()).or_insert_with(|| "glass-dark".into());
+                    let slot = if (bh & 4) == 0 { "glassBlind" } else { "glassShade" };
+                    let drop = 0.38 + ((bh >> 3) % 4) as f64 * 0.10;
+                    let by1 = y_head - fw * 0.7;
+                    let by0 = (by1 - (y_head - y_sill - fw * 1.4) * drop).max(y_sill + fw * 0.8);
+                    if by1 - by0 > 0.22 {
+                        let mut bm = m;
+                        set(&mut bm, "faces", json!(1));
+                        plan.add_box(&basis, PartArgs::new("window-blind", slot, w0 + fw * 0.7, w1 - fw * 0.7, by0, by1, 0.014, 0.020).edge(front.index).storey(si).shadow(false).meta(bm));
+                    }
                 }
             }
         }

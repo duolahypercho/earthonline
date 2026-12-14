@@ -113,7 +113,11 @@ mod tests {
                 let city = crate::look::city_shader_source();
                 assert!(city.contains("const SF_OPTICS_PBR: bool = false;"));
                 assert!(!city.contains("let op_ndev ="), "OPTICS_PBR block stripped on medium");
+                assert!(!city.contains("let op_day_g ="), "OPTICS_PBR glass depth block stripped on medium");
+                assert!(!city.contains("let coastal_fill ="), "OPTICS_PBR coastal bounce block stripped on medium");
                 validate_msl("city-medium-off", &city);
+                let rt_refl_off = crate::rt_reflect::shader_source();
+                assert!(!rt_refl_off.contains("let canopy_amb ="), "OPTICS_PBR_ALL foliage glass block stripped on medium");
             });
         });
         // 2. Enabled on play-look-like feature set: active in city near, AO, and post; stripped from props/agents/far for Metal IR safety.
@@ -136,15 +140,42 @@ mod tests {
                 let city = crate::look::city_shader_source();
                 assert!(city.contains("const SF_OPTICS_PBR: bool = true;"));
                 assert!(city.contains("let op_ndev ="), "OPTICS_PBR active in near city shader");
+                assert!(city.contains("let op_day_g ="), "OPTICS_PBR glass depth active in near city shader");
+                assert!(city.contains("let coastal_fill ="), "OPTICS_PBR coastal bounce active in near city shader");
                 validate_msl("city-optics-pbr-on", &city);
                 validate_msl("city-street-optics-pbr-on", &crate::look::city_shader_source_class(crate::look::CITY_STREET));
                 validate_msl("city-general-optics-pbr-on", &crate::look::city_shader_source_class(crate::look::CITY_GENERAL));
+
+                // Also validate with `--window-glass` (`WINDOW_GLASS`) enabled alongside `OPTICS_PBR`
+                // so the anti-blotch `wg_dirt` glass path and inline `BLEND_GLASS_RT_HOOK` foliage
+                // reflection fix compile cleanly in WGSL + MSL 2.4.
+                let play_wg = crate::look::ShaderFeatures { window_glass: true, ..play_sf };
+                crate::look::with_shader_features(play_wg, || {
+                    let city_wg = crate::look::city_shader_source();
+                    assert!(city_wg.contains("wg_dirt * op_day_g"), "OPTICS_PBR&WINDOW_GLASS block active");
+                    validate_msl("city-optics-pbr-window-glass-on", &city_wg);
+
+                    let blend_rt = crate::look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2));
+                    assert!(blend_rt.contains("let b_canopy_amb ="), "OPTICS_PBR inline foliage glass block active in blend-rt");
+                    assert!(blend_rt.contains("let b_wg_sg ="), "OPTICS_PBR&WINDOW_GLASS inline residential cap active in blend-rt");
+                    validate_msl("city-blend-rt-optics-pbr-on", &blend_rt);
+                });
+                // Confirm inline `BLEND_GLASS_RT_HOOK` strips OPTICS_PBR blocks cleanly when `--no-optics-pbr` is set.
+                with_enabled(false, || {
+                    let blend_rt_off = crate::look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2));
+                    assert!(!blend_rt_off.contains("let b_canopy_amb ="), "OPTICS_PBR inline foliage block stripped when off");
+                    assert!(!blend_rt_off.contains("let b_wg_sg ="), "OPTICS_PBR&WINDOW_GLASS inline cap stripped when off");
+                });
 
                 let post = crate::cine_post::shader_source();
                 assert!(post.contains("const SF_CAM_ANAMORPHIC: bool = true;"));
                 assert!(post.contains("fn cam_anamorphic_stars"));
                 validate_msl("cine-post-anamorphic-optics-on", &post);
                 validate_msl("cine-camera-compute-anamorphic-on", &crate::cine_post::camera_compute_source());
+
+                let rt_refl_on = crate::rt_reflect::shader_source();
+                assert!(rt_refl_on.contains("let canopy_amb ="), "OPTICS_PBR_ALL foliage glass block active in rt_reflect");
+                validate_msl("rt-reflect-optics-pbr-on", &rt_refl_on);
 
                 let props = crate::props::prop_draw_source();
                 assert!(props.contains("const SF_AGED_SIGNS: bool = true;"));
@@ -163,6 +194,8 @@ mod tests {
                 );
                 assert!(agents_city.contains("const SF_OPTICS_PBR: bool = false;"), "SF_OPTICS_PBR must fold false in agents city base");
                 assert!(!agents_city.contains("let op_ndev ="), "OPTICS_PBR must strip from agents for Metal IR safety & rim-light parity");
+                assert!(!agents_city.contains("let coastal_fill ="), "OPTICS_PBR coastal bounce must strip from agents");
+                assert!(!agents_city.contains("let op_day_g ="), "OPTICS_PBR glass depth must strip from agents");
                 validate_msl("agents-city-optics-pbr-stripped", &agents_city);
 
                 let far = crate::look::city_shader_source_far();

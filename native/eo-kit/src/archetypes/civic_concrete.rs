@@ -451,27 +451,36 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             let mid = (bay.s0 + bay.s1) / 2.0;
             let s0 = mid - width / 2.0;
             let s1 = mid + width / 2.0;
-            let mut stair = vec![[-0.05, base_y]];
+            let feet = crate::typology::wall_feet();
+            let step_foot = if feet { base_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { base_y };
+            let mut stair = vec![[-0.05, step_foot]];
             let mut i = 0.0;
             while i < steps {
-                stair.push([run - i * going, base_y + i * riser]);
+                let bot = if i == 0.0 { step_foot } else { base_y + i * riser };
+                stair.push([run - i * going, bot]);
                 stair.push([run - i * going, base_y + (i + 1.0) * riser]);
                 i += 1.0;
             }
             stair.push([-0.05, base_y + rise]);
             plan.add_profile(
                 &basis,
-                PartArgs::profile("entry-steps", "base", s0, s1, stair).edge(fi).meta(json!({ "archetype": kind, "part": "entry-steps" })),
+                PartArgs::profile("entry-steps", "base", s0, s1, stair).edge(fi).meta(if feet {
+                    json!({ "archetype": kind, "part": "entry-steps", "belowFloor": true })
+                } else {
+                    json!({ "archetype": kind, "part": "entry-steps" })
+                }),
             );
             let cheek_top = y_cap.min(base_y + rise + 0.52);
             if cheek_top > base_y + rise + 0.1 {
-                let cheek = vec![[-0.05, base_y], [run, base_y], [run, base_y + rise * 0.5], [run * 0.2, cheek_top], [-0.05, cheek_top]];
+                let cheek = vec![[-0.05, step_foot], [run, step_foot], [run, base_y + rise * 0.5], [run * 0.2, cheek_top], [-0.05, cheek_top]];
                 for cs in [s0 - 0.16, s1] {
                     plan.add_profile(
                         &basis,
-                        PartArgs::profile("entry-cheek", "trim", cs, cs + 0.16, cheek.clone())
-                            .edge(fi)
-                            .meta(json!({ "archetype": kind, "part": "entry-cheek" })),
+                        PartArgs::profile("entry-cheek", "trim", cs, cs + 0.16, cheek.clone()).edge(fi).meta(if feet {
+                            json!({ "archetype": kind, "part": "entry-cheek", "belowFloor": true })
+                        } else {
+                            json!({ "archetype": kind, "part": "entry-cheek" })
+                        }),
                     );
                 }
             }
@@ -499,12 +508,18 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                 Some(a) => [a.s0 - col_width - 0.08, a.s1 + 0.08],
                 None => [bay.s0 + 0.12, bay.s1 - 0.12 - col_width],
             };
+            let col_feet = crate::typology::wall_feet();
+            let col_foot_y = if col_feet { floor_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { floor_y };
             for cs in jambs {
+                let mut pm = m("column-plinth");
+                if col_feet {
+                    set(&mut pm, "belowFloor", json!(true));
+                }
                 plan.add_box(
                     &basis,
-                    PartArgs::new("column-plinth", "base", cs - 0.06, cs + col_width + 0.06, floor_y, floor_y + 0.34, -0.02, reach)
+                    PartArgs::new("column-plinth", "base", cs - 0.06, cs + col_width + 0.06, col_foot_y, floor_y + 0.34, -0.02, reach)
                         .edge(fi)
-                        .meta(m("column-plinth")),
+                        .meta(pm),
                 );
                 plan.add_box(
                     &basis,

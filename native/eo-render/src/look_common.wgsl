@@ -579,6 +579,50 @@ fn lk_sky_dome(dir: vec3<f32>) -> vec3<f32> {
     let below = lk_smooth(0.035, -0.02, d.y);
     return mix(base, haze, clamp(band + below * 0.94, 0.0, 1.0));
 }
+// ---- Glass optics: the one place for the glass maths every pipeline shares ----
+// Building panes, city glass, car and rail glass, far facades and the traced
+// reflections all read their Fresnel here, so a change to how glass reflects is
+// made once. Pure scalar maths only (no environment reads), so the ray-traced
+// passes, which get this file but not look_light.wgsl, can call it too.
+// `nv` is the cosine between the normal and the eye, already guarded by the caller
+// (each site keeps its own floor, 0, 1e-4 or 1e-3, so its output is unchanged).
+
+// Schlick's Fresnel from a face's reflectance head-on `f0`, at exponent `p`
+// (5 is Schlick's own; the double-pane estimates use 4).
+fn glass_schlick(f0: f32, nv: f32, p: f32) -> f32 {
+    return f0 + (1.0 - f0) * pow(1.0 - nv, p);
+}
+
+fn glass_schlick3(f0: vec3<f32>, nv: f32, p: f32) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - nv, p);
+}
+
+// Two faces of reflectance `r` with the light bouncing between them (a single
+// sheet's two faces, or a sealed double-pane unit read as one coated face):
+// `2R / (1 + R)`, no absorption (rooms.wgsl `rm_pane_igu` is the absorbing model).
+fn glass_igu(r: f32) -> f32 {
+    return (2.0 * r) / (1.0 + r);
+}
+
+fn glass_igu3(r: vec3<f32>) -> vec3<f32> {
+    return (2.0 * r) / (vec3<f32>(1.0) + r);
+}
+
+// The share of a traced reflection kept under the surface's specular occlusion
+// `so`: real rays already resolve what blocks them, so only a little of the
+// screen's occlusion is applied on top.
+fn glass_trace_occ(so: f32) -> f32 {
+    return mix(0.86, 1.0, so);
+}
+
+// What a coated pane of reflectance `f0` reflects beyond the plain 0.04 the
+// light rig already gives every glass face (far facades: hlod_draw.wgsl
+// `hl_glass_sky`, far_box.wgsl `fb_glass_sky`).
+fn glass_far_extra(f0: vec3<f32>, nv: f32) -> vec3<f32> {
+    let fres = pow(1.0 - nv, 5.0);
+    let f = f0 + (vec3<f32>(1.0) - f0) * fres;
+    return max(f - vec3<f32>(0.04 + 0.96 * fres), vec3<f32>(0.0));
+}
 // sf:MIP_BIAS+
 
 // Global negative MIP bias gradient scale (`look.cam_fwd.w` carries log2 bias <= 0.0):

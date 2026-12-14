@@ -206,6 +206,12 @@ pub fn extents(d: &Dims, p: &Prop, out: &mut Vec<Extent>) {
         }
         Model::TactilePad | Model::TreeBasin | Model::EmbarcaderoTreeGrate => out.push(Extent::new(x, z, sc(0).max(sc(2)) / 2.0, y, y + 0.05)),
         Model::FerryCafePatio => out.push(Extent::new(x, z, 2.1 * sc(0), y, y + 2.6 * sc(1))),
+        Model::RecologyCartCluster => out.push(Extent::new(x, z, 1.05 * sc(0), y, y + 1.06 * sc(1))),
+        Model::SfGamewellBox => out.push(Extent::new(x, z, 0.25 * sc(0), y, y + 2.06 * sc(1))),
+        Model::SfKioskJCDecaux => out.push(Extent::new(x, z, 0.80 * sc(0), y, y + 4.15 * sc(1))),
+        Model::SfCafeParklet => out.push(Extent::new(x, z, 2.88 * sc(0), y, y + 2.62 * sc(1))),
+        Model::SfAwssHydrant => out.push(Extent::new(x, z, 0.28 * sc(0), y, y + 0.88 * sc(1))),
+        Model::SfBigbellyBin => out.push(Extent::new(x, z, 0.74 * sc(0), y, y + 1.28 * sc(1))),
         Model::LampHistoric | Model::LampBanner | Model::LampCobra | Model::LampEmbarcadero => {
             let (head, reach) = d.lamp_head(p);
             let default_h = if p.model == Model::LampEmbarcadero { 5.45 } else { 7.62 };

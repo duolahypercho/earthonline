@@ -799,7 +799,13 @@ fn add_porch(plan: &mut Plan, front: &Edge, door: &OpeningRecord, meta: &J, base
     let edge = front.index;
     let level = meta.num("level");
     if level >= 1.0 {
-        plan.add_box(&basis, PartArgs::new("canopy", "base", s0, s1, base_y, base_y + deck_top, -0.02, depth).edge(edge).meta(part_meta(&kind, "porch-deck")));
+        let feet = crate::typology::wall_feet();
+        let deck_foot = if feet { base_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { base_y };
+        let mut dm = part_meta(&kind, "porch-deck");
+        if feet {
+            set(&mut dm, "belowFloor", json!(true));
+        }
+        plan.add_box(&basis, PartArgs::new("canopy", "base", s0, s1, deck_foot, base_y + deck_top, -0.02, depth).edge(edge).meta(dm));
         for s in [s0 + 0.08, s1 - 0.2] {
             plan.add_box(&basis, PartArgs::new("canopy-rod", "trim", s, s + 0.12, base_y + deck_top, base_y + y0, depth - 0.16, depth - 0.04).edge(edge).meta(part_meta(&kind, "porch-post")));
         }
@@ -837,7 +843,13 @@ fn add_stoop(plan: &mut Plan, front: &Edge, door: &OpeningRecord, meta: &J, base
     let kind = meta.at("kind").cloned().unwrap_or(J::Null);
     let s0 = 0.05f64.max(door.s0 - 0.3);
     let s1 = (front.length - 0.05).min(door.s1 + 0.3);
-    plan.add_box(&basis, PartArgs::new("canopy", "base", s0, s1, base_y, base_y + 0.15, -0.02, 0.9).edge(front.index).meta(part_meta(&kind, "entry-step")));
+    let feet = crate::typology::wall_feet();
+    let step_foot = if feet { base_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { base_y };
+    let mut sm = part_meta(&kind, "entry-step");
+    if feet {
+        set(&mut sm, "belowFloor", json!(true));
+    }
+    plan.add_box(&basis, PartArgs::new("canopy", "base", s0, s1, step_foot, base_y + 0.15, -0.02, 0.9).edge(front.index).meta(sm));
     if meta.num("level") >= 2.0 {
         let y0 = door.y1 + 0.12;
         if y0 + 0.1 <= base_y + meta.get_nn("roof").num("eave") + 0.02 {

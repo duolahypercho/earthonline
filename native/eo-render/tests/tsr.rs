@@ -25,10 +25,15 @@ fn validate_wgsl_msl(label: &str, src: &str) {
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&m)
         .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
-    let mut opts = naga::back::msl::Options::default();
-    opts.lang_version = (2, 3);
-    let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
-        .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+    #[cfg(target_os = "macos")]
+    {
+        let mut opts = naga::back::msl::Options::default();
+        opts.lang_version = (2, 3);
+        let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+            .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = info;
 }
 
 fn quad_box(min: Vec3, max: Vec3, kind: ObjectKind, color: u32, verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject>) {

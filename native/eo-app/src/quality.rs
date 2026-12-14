@@ -2226,8 +2226,6 @@ mod tests {
             &["--quality", "medium"],
             &["--quality", "high"],
             &["--quality", "hyper"],
-            &["--play-look"],
-            &["--play-look", "--quality", "hyper"],
             &["--subway"],
         ] {
             let a = parse(line);
@@ -2241,6 +2239,17 @@ mod tests {
             assert_eq!(j["radiance_cache"], false, "{line:?}");
             assert_eq!(j["global_patina"], false, "{line:?}");
         }
+        // `--play-look` promotes `--radiance-cache` while keeping global_gi / hybrid_reflect / global_patina opt-in.
+        for line in [&["--play-look"][..], &["--play-look", "--quality", "hyper"]] {
+            let a = parse(line);
+            assert!(
+                !a.look.global_gi && !a.look.hybrid_reflect && a.look.radiance_cache && !a.look.global_patina,
+                "radiance_cache defaults on in play-look while the other 3 stay opt-in for {line:?}"
+            );
+            let j = lighting_json(&a);
+            assert_eq!(j["radiance_cache"], true, "{line:?}");
+        }
+        assert!(!parse(&["--play-look", "--no-radiance-cache"]).look.radiance_cache);
 
         // Individual opt-in, independence, tier survival, `--play-look` survival, and last-flag-wins kill switches.
         let gi = parse(&["--global-gi", "--quality", "hyper"]);

@@ -218,7 +218,7 @@ fn rm_atlas_quad(layer: i32, qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec4<
 // from outside: each surface by Schlick on the glass's own F0 (n 1.52), each lite with the light
 // that goes back and forth inside it (`RM_PANE_TAU2`, from the lite's Tv 0.89), then the two lites.
 fn rm_pane_igu(cos_v: f32) -> f32 {
-    let r = RM_PANE_F0 + (1.0 - RM_PANE_F0) * pow(1.0 - clamp(cos_v, 0.0, 1.0), 5.0);
+    let r = glass_schlick(RM_PANE_F0, clamp(cos_v, 0.0, 1.0), 5.0);
     let den = max(1.0 - r * r * RM_PANE_TAU2, 1e-4);
     let rl = r + r * (1.0 - r) * (1.0 - r) * RM_PANE_TAU2 / den;
     let tl = (1.0 - r) * (1.0 - r) * sqrt(RM_PANE_TAU2) / den;
@@ -234,7 +234,7 @@ fn rm_pane_clear(flags: u32, metal: f32, room: u32) -> bool {
 
 // Physical double-pane dielectric Fresnel reflectance (two air-glass interfaces, n=1.5).
 fn rm_double_fresnel(cos_t: f32) -> f32 {
-    let f1 = 0.04 + 0.96 * pow(1.0 - clamp(cos_t, 0.0, 1.0), 5.0);
+    let f1 = glass_schlick(0.04, clamp(cos_t, 0.0, 1.0), 5.0);
     return clamp(f1 + (1.0 - f1) * (1.0 - f1) * f1 / max(1.0 - f1 * f1, 0.02), 0.075, 1.0);
 }
 
@@ -2014,7 +2014,7 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
 // sf:end
     }
 
-    let fresnel = 0.04 + 0.96 * pow(1.0 - into, 5.0);
+    let fresnel = glass_schlick(0.04, into, 5.0);
     let far = rm_ss(140.0, 420.0, distance) * 0.55;
     let show = (1.0 - fresnel) * (1.0 - far) * 0.95;
     o.day = vec4<f32>(min(day_room * 1.2, vec3<f32>(1.0)) * RM_DAY_THROUGH, show);
@@ -2574,7 +2574,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
         let over = peak / cap;
         radiance = radiance * pow(1.0 + over * over * over, -1.0 / 3.0);
     }
-    let fresnel = 0.04 + 0.96 * pow(1.0 - into, 5.0);
+    let fresnel = glass_schlick(0.04, into, 5.0);
     let day_level = mix(0.62, 1.18, rm_h(seed, 3.0));
     let far = rm_ss(140.0, 420.0, distance) * 0.55;
     let show = (1.0 - fresnel) * has_room * (1.0 - far) * 0.95;
@@ -2686,7 +2686,7 @@ fn rm_shop_pane(f: SrFront, pos: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, distan
     sr_surface = 1.0;
     // (seen as the eye adapted to this window sees it: `sr_adapt`)
     let light = select(vec3<f32>(0.0), rm_shop_override.rgb, rm_shop_override.w > 0.0) * sr_adapt(f.lum);
-    let fresnel = select(0.04 + 0.96 * pow(1.0 - into, 5.0), rm_double_fresnel(into), rm_atlas_active());
+    let fresnel = select(glass_schlick(0.04, into, 5.0), rm_double_fresnel(into), rm_atlas_active());
     let far = rm_ss(140.0, 420.0, distance) * 0.55;
     let show = (1.0 - fresnel) * (1.0 - far) * 0.95;
     let day_level = mix(0.85, 1.1, sr_r(f.key, 3u, 0));
@@ -3351,7 +3351,7 @@ fn rm_authored_glass(s: ptr<function, Surface>, m: ptr<function, Material>, worl
     rad = rad * pow(1.0 + over * over * over, -1.0 / 3.0);
     let lit_share = select(look.rooms_env.y, look.rooms_env.z, room == 2u);
     let lit = rm_ss(rm_h(rseed, 1.0) - 0.05, rm_h(rseed, 1.0) + 0.05, lit_share);
-    let fresnel = 0.04 + 0.96 * pow(1.0 - dir.z, 5.0);
+    let fresnel = glass_schlick(0.04, dir.z, 5.0);
     let far = rm_ss(140.0, 420.0, cam_d) * 0.55;
     let show = (1.0 - fresnel) * (1.0 - far) * 0.95;
     var through = 1.0;

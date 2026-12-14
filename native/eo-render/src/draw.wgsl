@@ -4027,7 +4027,7 @@ fn shade(in: VOut) -> vec4<f32> {
             s.alpha = clamp(m.base.a * alb.a, 0.0, 1.0);
             if ((m.flags & F_GLASS) != 0u) {
                 let nv = clamp(dot(s.n, v), 0.0, 1.0);
-                let fres = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+                let fres = glass_schlick(0.04, nv, 5.0);
                 s.alpha = clamp(s.alpha + fres * 0.55 * (1.0 - s.alpha), 0.0, 1.0);
             }
         }
@@ -4166,8 +4166,8 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_sash_cov = 0.0;
                     if (SF_GLASS_RT) {
                         let nv_a = max(dot(n_light, v), 1e-4);
-                        let fv_a = lk_win_f0 + (1.0 - lk_win_f0) * pow(1.0 - nv_a, 4.0);
-                        let fv_igu = (2.0 * fv_a) / (1.0 + fv_a);
+                        let fv_a = glass_schlick(lk_win_f0, nv_a, 4.0);
+                        let fv_igu = glass_igu(fv_a);
                         let alpha_est = clamp(mix(s.alpha, 1.0, fv_igu), 0.08, 1.0);
                         rm_emit = tier_b_rad * (tb_w / alpha_est);
                     } else {

@@ -766,6 +766,24 @@ impl PropLibrary {
     }
 
     fn key_for_surfaces(js: &JsProps, x: &crate::props_lib2::LibExtras, dome: [f32; 4], continuous: bool) -> String {
+        Self::key_for_inputs(
+            js,
+            x,
+            dome,
+            continuous,
+            eo_props::ground_plants::switches(),
+            eo_landmarks::ground_cover::corridor_grass(),
+        )
+    }
+
+    fn key_for_inputs(
+        js: &JsProps,
+        x: &crate::props_lib2::LibExtras,
+        dome: [f32; 4],
+        continuous: bool,
+        gp_switches: u32,
+        corridor_grass: bool,
+    ) -> String {
         use sha2::Digest;
         let mut h = sha2::Sha256::new();
         h.update(PROPS_LIB_VERSION.as_bytes());
@@ -847,9 +865,12 @@ impl PropLibrary {
         }
         // the ground plants only with one of their switches (off: the key as before): which,
         // and everything that grows them.
-        if eo_props::ground_plants::any() {
+        if gp_switches != 0 {
             h.update(b"ground-plants");
-            h.update(eo_props::ground_plants::switches().to_le_bytes());
+            h.update(gp_switches.to_le_bytes());
+            if corridor_grass {
+                h.update(b"corridor-grass-v1");
+            }
             h.update(include_bytes!("props_lib2/ground_plant_models.rs"));
             h.update(include_bytes!("../../eo-props/src/ground_plants/generator.rs"));
             h.update(include_bytes!("../../eo-props/src/ground_plants/mod.rs"));
@@ -878,6 +899,16 @@ impl PropLibrary {
             h.update(emb.lamp.sha256.as_bytes());
             h.update(emb.cafe_patio.sha256.as_bytes());
             h.update(emb.tree_grate.sha256.as_bytes());
+        }
+        // (`--vlog-street-assets`) SF street-vlog 4K hero props (`sf-vlog-props-v1.provenance.json`),
+        // hashed strictly when requested so default `medium` keeps its `.eopl` cache key intact.
+        if x.vlog_street_assets {
+            h.update(b"vlog-street-assets-v2");
+            if let Some(vlog) = eo_assets::vlog_props::cached() {
+                for entry in vlog.all_entries() {
+                    h.update(entry.sha256.as_bytes());
+                }
+            }
         }
         h.update(bytemuck::cast_slice(&dome));
         if let Some(ez) = x.ez {
@@ -3088,6 +3119,93 @@ mod atlas_tests {
         check_model(EMBARCADERO_TREE_GRATE, 3.0, &[SURFACE_TAG_CAST_IRON, SURFACE_TAG_SOIL_MULCH], false);
         // Verify `.eopl` cache serialization roundtrips `hero_pbr` intact.
         let tmp = std::env::temp_dir().join(format!("eo-props-lib-roundtrip-{}.eopl", std::process::id()));
+        lib.write_cache(&tmp).expect("write eopl");
+        let reloaded = PropLibrary::read_cache(&tmp).expect("read eopl");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(reloaded.hero_pbr, lib.hero_pbr);
+        assert_eq!(reloaded.materials.len(), lib.materials.len());
+    }
+
+    #[test]
+    fn prop_library_cache_key_isolates_corridor_grass_only_when_ground_plants_active() {
+        let js = eo_props::JsProps::load().expect("js props");
+        let extras = crate::props_lib2::LibExtras::default();
+        // When ground_plants is off (e.g. default medium), corridor_grass does not alter the key.
+        let k_none_off = PropLibrary::key_for_inputs(&js, &extras, [0.0; 4], false, 0, false);
+        let k_none_on = PropLibrary::key_for_inputs(&js, &extras, [0.0; 4], false, 0, true);
+        assert_eq!(k_none_off, k_none_on, "default medium cache key must stay unchanged when ground_plants == 0");
+
+        // Under partial or full ground_plants flags, corridor_grass isolates its cooked species cache.
+        for bits in [eo_props::ground_plants::BASIN, eo_props::ground_plants::CRACK, eo_props::ground_plants::ALL] {
+            let k_off = PropLibrary::key_for_inputs(&js, &extras, [0.0; 4], false, bits, false);
+            let k_on = PropLibrary::key_for_inputs(&js, &extras, [0.0; 4], false, bits, true);
+            assert_ne!(k_off, k_on, "corridor_grass must salt PropLibrary cache key when ground_plants={bits:#x}");
+        }
+    }
+
+    #[test]
+    fn vlog_street_assets_cook_six_4k_hero_slots_only_when_enabled() {
+        use crate::props_lib2::{
+            LibExtras, RECOLOGY_CART_CLUSTER, SF_AWSS_HYDRANT, SF_BIGBELLY_BIN, SF_CAFE_PARKLET,
+            SF_GAMEWELL_BOX, SF_KIOSK_JCDECAUX,
+        };
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let js = eo_props::JsProps::load().expect("js props");
+
+        // Default medium (`vlog_street_assets: false`) isolates its key & cooks 0 vlog slots.
+        let extras_off = LibExtras::default();
+        let extras_on = LibExtras { vlog_street_assets: true, ..Default::default() };
+        let k_off = PropLibrary::key_for_inputs(&js, &extras_off, [0.0; 4], false, 0, false);
+        let k_on = PropLibrary::key_for_inputs(&js, &extras_on, [0.0; 4], false, 0, false);
+        assert_ne!(k_off, k_on, "vlog_street_assets must isolate PropLibrary cache key");
+
+        let Some(vlog) = eo_assets::vlog_props::try_load(&repo) else {
+            eprintln!("vlog_street_assets: provenance not present yet; skipping full 6-GLB cook assertion");
+            return;
+        };
+        let lib = PropLibrary::cook_full(&repo, &js, 0.30, &extras_on, [0.0; 4]).expect("cook vlog library");
+        assert_eq!(lib.hero_pbr.len(), 9, "expected 3 Embarcadero + 6 SF vlog hero PBR assets, got {}", lib.hero_pbr.len());
+        let slots: &[(u32, &eo_assets::vlog_props::VlogPropEntry, f32, &[u32])] = &[
+            (RECOLOGY_CART_CLUSTER, &vlog.recology_cart_cluster, 4.0f32, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON]),
+            (SF_GAMEWELL_BOX, &vlog.sf_gamewell_box, 5.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_KIOSK_JCDECAUX, &vlog.sf_kiosk_jcdecaux, 6.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_CAFE_PARKLET, &vlog.sf_cafe_parklet, 7.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_SOIL_MULCH, SURFACE_TAG_FOLIAGE, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_AWSS_HYDRANT, &vlog.sf_awss_hydrant, 8.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL]),
+            (SF_BIGBELLY_BIN, &vlog.sf_bigbelly_bin, 9.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS]),
+        ];
+        for &(slot, entry, want_hero_param, want_tags) in slots {
+            let prop = eo_props::data::StreetProp {
+                path: entry.path.clone(),
+                sha256: entry.sha256.clone(),
+                bytes: entry.bytes,
+                triangles: entry.triangles,
+                dimensions_m: Some(entry.dimensions_m.to_vec()),
+            };
+            let g = read_glb(&repo, &prop).unwrap_or_else(|e| panic!("{}: read_glb failed: {e:#}", entry.key));
+            for (k, ch_name) in [(0, "albedo"), (1, "normal"), (2, "orm")] {
+                let (w, h, _) = g.maps[k].as_ref().unwrap_or_else(|| panic!("{}: missing {ch_name} map", entry.key));
+                assert_eq!((*w, *h), (4096, 4096), "{}: {ch_name} must be native 4096x4096, got {w}x{h}", entry.key);
+            }
+            let model = lib.models[slot as usize];
+            assert_ne!(model.meshes[0], NONE, "{} missing LOD0 mesh", entry.key);
+            assert_eq!(model.meshes[1], model.meshes[0], "{} LOD1 must retain full m0 geometry to avoid dome/poster shredding", entry.key);
+            assert_ne!(model.meshes[2], NONE, "{} missing LOD2 mesh", entry.key);
+            assert!(model.lod[3] > 0.0 && model.lod[3] <= 150.0, "{} must enforce distance culling (got {:?})", entry.key, model.lod);
+            let gm = lib.meshes[model.meshes[0] as usize];
+            let mut got_tags = std::collections::BTreeSet::new();
+            for &idx in &lib.indices[gm.first as usize..(gm.first + gm.count) as usize] {
+                let v = lib.vertices[(gm.base_vertex + idx as i32) as usize];
+                let mat = lib.materials[v.material as usize];
+                assert_eq!(mat.params[3], want_hero_param, "{} vertex missing hero BC7 layer param", entry.key);
+                assert!(mat.layer > 0, "{} must keep valid fallback kit layer", entry.key);
+                got_tags.insert(surface_tag_of(mat.flags));
+            }
+            for &t in want_tags {
+                assert!(got_tags.contains(&t), "{} LOD0 missing semantic tag {t}; got {got_tags:?}", entry.key);
+            }
+        }
+        // Verify `.eopl` cache serialization roundtrips all 9 `hero_pbr` layers intact.
+        let tmp = std::env::temp_dir().join(format!("eo-vlog-props-lib-roundtrip-{}.eopl", std::process::id()));
         lib.write_cache(&tmp).expect("write eopl");
         let reloaded = PropLibrary::read_cache(&tmp).expect("read eopl");
         let _ = std::fs::remove_file(&tmp);

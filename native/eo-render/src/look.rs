@@ -814,6 +814,12 @@ pub struct LookOptions {
     /// hue-preserving highlight roll-off, and sky-suppressed ground-weighted overcast exposure
     /// metering (`ShaderFeatures::photo_tonemap`, `SF_PHOTO_TONEMAP`). Off: previous output bit for bit.
     pub photo_tonemap: bool,
+    /// (`--hyper-tonemap` / `--no-hyper-tonemap`; on in `--play` / `--play-look`, off by default in
+    /// plain runs and every quality tier) Unified global physical exposure, strict `f(0) = 0` black
+    /// anchor, single C1 sensitometric AgX inset/outset tone mapper with high luminous highlight
+    /// headroom, neutral-safe bimodal Oklab color rendering, and ISO-coupled luminance sensor noise
+    /// (`ShaderFeatures::hyper_tonemap`, `// sf:HYPER_TONEMAP+`). Off: compiles out completely.
+    pub hyper_tonemap: bool,
     /// Realistic station wear, scratches of time, worn multi-walk stairs, damp reflective recesses,
     /// and directional non-flat real-world station lighting (`--station-patina` / `--no-station-patina`;
     /// auto-enabled with `--subway`; off in outdoor `medium` so default city frames stay bit-identical).
@@ -1177,6 +1183,7 @@ impl Default for LookOptions {
             liquid_micro: true,
             photoreal: false,
             photo_tonemap: false,
+            hyper_tonemap: false,
             station_patina: false,
             station_gi: false,
             global_gi: false,
@@ -2608,6 +2615,9 @@ pub struct ShaderFeatures {
     /// Photographic filmic tone mapping and ground-weighted exposure metering (`--photo-tonemap`;
     /// `SF_PHOTO_TONEMAP`). Opt-in (`ALL` and `NONE` leave it false; inert on `medium`).
     pub photo_tonemap: bool,
+    /// Unified global physical exposure and sensitometric AgX tone mapping (`--hyper-tonemap`;
+    /// `// sf:HYPER_TONEMAP+`). Opt-in (`ALL` and `NONE` leave it false; 0 bytes when off).
+    pub hyper_tonemap: bool,
     /// Lived-in station wear, multi-walk stairs, damp reflective recesses, deep recessed micro-AO,
     /// and directional real-world lighting without flat room-filling ambient wash (`--station-patina`;
     /// `SF_STATION_PATINA`, `// sf:STATION_PATINA+`). Opt-in (`ALL` and `NONE` leave it false).
@@ -2705,7 +2715,7 @@ impl ShaderFeatures {
         clear_water: false,
         water_waves: false,
         wave_optics: false,
-        lake_gusts: true,
+        lake_gusts: false, // (gated by `wave_optics`, which `ALL` leaves out)
         cinematic_reflections: false,
         anamorphic: false,
         enclosed_light: false,
@@ -2735,6 +2745,7 @@ impl ShaderFeatures {
         skip_cladding_flood: false,
         photoreal: false,
         photo_tonemap: false,
+        hyper_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
@@ -2846,6 +2857,7 @@ impl ShaderFeatures {
         skip_cladding_flood: false,
         photoreal: false,
         photo_tonemap: false,
+        hyper_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
@@ -3013,6 +3025,7 @@ impl ShaderFeatures {
             skip_cladding_flood: false,
             photoreal: o.photoreal,
             photo_tonemap: o.photo_tonemap,
+            hyper_tonemap: o.hyper_tonemap,
             station_patina: o.station_patina,
             global_gi: o.global_gi,
             hybrid_reflect: o.hybrid_reflect,
@@ -3208,8 +3221,12 @@ impl ShaderFeatures {
         l.water_profiles &= self.water_profiles;
         l.clear_water &= self.clear_water;
         l.water_waves &= self.water_waves;
+        // (`--lake-gusts`) a sub-switch of `--wave-optics`: limited only where wave optics are asked,
+        // left as asked otherwise (its default is on, its parent's off).
+        if l.wave_optics {
+            l.lake_gusts &= self.wave_optics && self.lake_gusts;
+        }
         l.wave_optics &= self.wave_optics;
-        l.lake_gusts &= l.wave_optics && self.lake_gusts;
         l.cinematic_reflections &= self.cinematic_reflections;
         l.anamorphic &= self.anamorphic;
         if !self.aerial_ocean {
@@ -3217,6 +3234,7 @@ impl ShaderFeatures {
         }
         l.photoreal &= self.photoreal;
         l.photo_tonemap &= self.photo_tonemap;
+        l.hyper_tonemap &= self.hyper_tonemap;
         l.station_patina &= self.station_patina;
         l.global_gi &= self.global_gi;
         l.hybrid_reflect &= self.hybrid_reflect;
@@ -3658,6 +3676,7 @@ fn sf_select_full(
         "OPTICS_PBR" => crate::optics_pbr::enabled() && weather_fx_floor,
         "OPTICS_PBR_ALL" => crate::optics_pbr::enabled(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
+        "HYPER_TONEMAP" => f.hyper_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
         "STATION_PATINA_ALL" => f.station_patina,
         // (`--global-gi`, `--hybrid-reflect`, `--radiance-cache`, `--global-patina`)
@@ -4483,6 +4502,29 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
 // sf:RT_REFINE+
                 b_rad = rt_hit_light(b_hit, b_orig, b_dir, 0.72, 760.0, 1.0);
 // sf:end
+// sf:OPTICS_PBR+
+                // (`--optics-pbr`) Porous leafy-canopy sky transmission & cool-olive scatter floor
+                // for inline glass-reflected tree crowns (`RT_HF_FOLIAGE`): closed low-poly BVH
+                // tree hulls otherwise shade downward/back faces to pitch black (`~0.002`) against
+                // bright sky, producing binary cow-spot cutouts on bay windows (`r2_08`). Real
+                // leafy canopies filter overhead coastal sky & canopy bounce through leaf gaps
+                // while staying dark at night (`b_day_fol == 0`).
+                if ((b_hit.flags & RT_HF_FOLIAGE) != 0u) {
+                    let b_day_fol = smoothstep(-0.02, 0.14, look.sun.y);
+                    if (b_day_fol > 0.001) {
+                        let b_sky_up = normalize(vec3<f32>(b_dir.x, max(b_dir.y, 0.12), b_dir.z) + vec3<f32>(1e-5, 0.0, 0.0));
+                        let b_sky_ref = aaa_building_env(b_sky_up, 0.18, world, ng, false) * env_s;
+                        let b_hit_p = b_orig + b_dir * b_hit.t;
+                        let b_gap = rt_vnoise3(b_hit_p * 4.2) * 0.65 + rt_vnoise3(b_hit_p * 11.5 + vec3<f32>(7.3, 19.1, 3.7)) * 0.35;
+                        let b_fol_alb = max(b_hit.albedo, vec3<f32>(0.042, 0.068, 0.030));
+                        let b_canopy_amb = rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * vec3<f32>(0.84, 0.98, 1.06) * (b_fol_alb * (0.72 / LK_PI));
+                        let b_fol_base = max(b_rad, b_canopy_amb * (0.85 + 0.35 * b_gap) * b_day_fol) + b_canopy_amb * (0.28 * b_day_fol);
+                        let b_edge_open = clamp(0.18 + 0.28 * (1.0 - abs(dot(b_hit.n, b_dir))) + 0.20 * smoothstep(0.35, 0.78, b_gap), 0.0, 0.56);
+                        let b_sky_filt = b_sky_ref * mix(vec3<f32>(0.34, 0.44, 0.36), vec3<f32>(0.56, 0.64, 0.58), b_gap);
+                        b_rad = mix(b_fol_base, max(b_fol_base, b_sky_filt), b_edge_open * b_day_fol);
+                    }
+                }
+// sf:end
             } else {
                 // BVH already traced 380 m of real 3D buildings/FarBoxes/near water; check shore-masked
                 // far Bay/Pacific water past 380 m before falling back to physical sky + live clouds.
@@ -4515,14 +4557,23 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             textureStore(lk_glass_hit, b_px, vec4<f32>(b_vd + b_img, 0.0, 0.0, 0.0));
 // sf:end
             // Double-pane IGU Fresnel (`2R / (1 + R)`); real 3D rays already resolve geometric occlusion.
-            let b_r1 = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(n, v), 1e-3), 4.0);
-            var b_igu = (2.0 * b_r1) / (vec3<f32>(1.0) + b_r1);
+// sf:OPTICS_PBR-
+            let b_r1 = glass_schlick3(f0, max(dot(n, v), 1e-3), 4.0);
+// sf:OPTICS_PBR+
+            let b_r1 = glass_schlick3(f0, max(dot(n, v), 1e-3), 5.0);
+// sf:end
+            var b_igu = glass_igu3(b_r1);
+// sf:WINDOW_GLASS&OPTICS_PBR+
+            let b_wg_r1 = glass_schlick(0.04, max(dot(n, v), 1e-3), 5.0);
+            let b_wg_sg = min(glass_igu(b_wg_r1), 0.72);
+            b_igu = mix(b_igu, min(b_igu, vec3<f32>(b_wg_sg)), wg_single);
+// sf:end
             if (RM_PANE_PHYS && lk_pane_clear) {
                 // (`--pane-reflectance`) a clear pane: the clear unit's reflectance from its glass (rooms.wgsl `rm_pane_igu`)
                 b_igu = vec3<f32>(rm_pane_igu(max(dot(n, v), 1e-3)));
             }
             let b_fade = 1.0 - smoothstep(180.0, 220.0, b_vd);
-            indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * mix(0.86, 1.0, spec_occ), b_fade);
+            indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * glass_trace_occ(spec_occ), b_fade);
         }
     }"#;
 
@@ -9701,10 +9752,15 @@ mod rt_shadows_tests {
             let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&m)
                 .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
-            let mut opts = naga::back::msl::Options::default();
-            opts.lang_version = (2, 3);
-            let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
-                .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+            #[cfg(target_os = "macos")]
+            {
+                let mut opts = naga::back::msl::Options::default();
+                opts.lang_version = (2, 3);
+                let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                    .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
         };
 
         for taa_polish in [false, true] {
@@ -10452,10 +10508,15 @@ mod tsr_tests {
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&m)
             .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
-        let mut opts = naga::back::msl::Options::default();
-        opts.lang_version = (2, 3);
-        let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
-            .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+        #[cfg(target_os = "macos")]
+        {
+            let mut opts = naga::back::msl::Options::default();
+            opts.lang_version = (2, 3);
+            let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = info;
         m
     }
 

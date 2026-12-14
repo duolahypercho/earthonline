@@ -3,5 +3,6 @@
 
 mod from_kit;
 mod no_literals;
+mod outputs;
 mod planner;
 mod skeleton;
