@@ -14,7 +14,7 @@
 //!   vertical/horizontal lattice muntins, polished brass handle plates & clipped menu chalkboards.
 //! - **Central Cross-Passage (`u = 85..115, v = -42.3..+5.3`) & 1898 Twin Grand Stone Staircases:**
 //!   100% open pass-through connecting the 3 west `MARKETPLACE AND FERRIES` portals
-//!   (`u = 91.22, 99.62, 108.02`) through the central crossing out to the 3 east bayfront
+//!   (`u = 90.39, 99.62, 108.85`, matching Sheet A-01 `PAV_V2_PITCH_M = 9.23 m`) through the central crossing out to the 3 east bayfront
 //!   portals (`u = 86.99, 95.91, 104.84`), flanked by twin unobstructed 1898 Grand Stone Staircases
 //!   with warm Beaux-Arts cream limestone bullnose risers (`#C8BDA8` / `#D6CCB9`), recessed
 //!   bronze-brown diamond anti-slip tread bands (`#6E4D32`), sloped limestone cheek stringers,
@@ -74,8 +74,9 @@ pub const CLEAR_GLASS: &str = "ferry-interior:clear-glass";
 pub const NAVE_WALK_U: [f64; 2] = [6.0, 194.8];
 pub const NAVE_WALK_V: [f64; 2] = [-25.6, -17.4];
 
-/// Surveyed central portal `u` centers (unscaled `Frame` metres) opened when `ferry_interior()` is ON.
-pub const WEST_OPEN_PORTAL_US: [f64; 3] = [91.22, 99.62, 108.02];
+/// Surveyed central portal `u` centers (unscaled `Frame` metres) opened when `ferry_interior()` is ON,
+/// aligned 1:1 with Sheet A-01 `PAV_V2_PITCH_M = 9.23 m` (`99.62 ± 9.23`).
+pub const WEST_OPEN_PORTAL_US: [f64; 3] = [90.39, 99.62, 108.85];
 pub const EAST_OPEN_PORTAL_US: [f64; 3] = [86.99, 95.91, 104.84];
 
 /// Open-nave bays reserved for 4K `ferryMarketStall-v1.glb` hero artisan stalls:
@@ -814,8 +815,14 @@ fn build_1f_floor(b: &mut Buckets, f: &Frame, p: &Palette) {
         up,
     );
 
-    // Flush dark-charcoal walk-off mats just inside every open West & East portal (`sheet_05` `09`, `10`)
-    for &wu in &WEST_OPEN_PORTAL_US {
+    // Flush dark-charcoal walk-off mats just inside every open West & East portal (`sheet_05` `09`, `10`).
+    // Under `--ferry-architecture`, the Right West portal (`idx == 2`, `u = 108.85`) reveals the open
+    // Grand Stone Staircase rising straight back into the pavilion, so omit the mat there.
+    let arch_v2 = crate::features::ferry_architecture();
+    for (idx, &wu) in WEST_OPEN_PORTAL_US.iter().enumerate() {
+        if arch_v2 && idx == 2 {
+            continue;
+        }
         quad_f(
             &mut b.floor_conc,
             f.at(wu - 2.05, v_west_portal_in - 2.15, Y_FLOOR_1F + 0.003),
@@ -1185,19 +1192,42 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
     let v_east_gallery_back = -(f.depth - (crate::ferry_building::spec().inferred.wall_m + crate::ferry_building::spec().inferred.gallery_depth_m)) / f.s;
     let down = [0.0, -1.0, 0.0];
 
+    let arch_v2 = crate::features::ferry_architecture();
     // Continuous unbroken Central Crossing plaster ceiling soffit (`u = 87.8..111.8`, spanning seamlessly
     // from `v_east_gallery_back - 0.1` to `v_west_portal_in + 0.1` at `y = Y_CEIL_1F` with ZERO T-junction
     // seams or coplanar marble overlap, while leaving both grand stairwells `[81.6..87.8]` & `[111.8..118.0]`
-    // 100% open to climb seamlessly up to the 2F balcony!).
-    quad_f(
-        &mut b.plaster,
-        f.at(87.8, v_east_gallery_back - 0.1, Y_CEIL_1F),
-        f.at(111.8, v_east_gallery_back - 0.1, Y_CEIL_1F),
-        f.at(111.8, v_west_portal_in + 0.1, Y_CEIL_1F),
-        f.at(87.8, v_west_portal_in + 0.1, Y_CEIL_1F),
-        p.bridge_soffit,
-        down,
-    );
+    // AND under `--ferry-architecture` the Right-bay visible Grand Staircase shaft `[105.55..111.8, -2.20..v_west_portal_in]`
+    // 100% open with full unobstructed headroom!).
+    if arch_v2 {
+        quad_f(
+            &mut b.plaster,
+            f.at(87.8, v_east_gallery_back - 0.1, Y_CEIL_1F),
+            f.at(105.55, v_east_gallery_back - 0.1, Y_CEIL_1F),
+            f.at(105.55, v_west_portal_in + 0.1, Y_CEIL_1F),
+            f.at(87.8, v_west_portal_in + 0.1, Y_CEIL_1F),
+            p.bridge_soffit,
+            down,
+        );
+        quad_f(
+            &mut b.plaster,
+            f.at(105.55, v_east_gallery_back - 0.1, Y_CEIL_1F),
+            f.at(111.8, v_east_gallery_back - 0.1, Y_CEIL_1F),
+            f.at(111.8, -2.20, Y_CEIL_1F),
+            f.at(105.55, -2.20, Y_CEIL_1F),
+            p.bridge_soffit,
+            down,
+        );
+    } else {
+        quad_f(
+            &mut b.plaster,
+            f.at(87.8, v_east_gallery_back - 0.1, Y_CEIL_1F),
+            f.at(111.8, v_east_gallery_back - 0.1, Y_CEIL_1F),
+            f.at(111.8, v_west_portal_in + 0.1, Y_CEIL_1F),
+            f.at(87.8, v_west_portal_in + 0.1, Y_CEIL_1F),
+            p.bridge_soffit,
+            down,
+        );
+    }
     // Flush non-overlapping side-wing ceiling strips for the wider nave crossing (`85.66..87.8`, `111.8..115.14`)
     // and east bayfront cross-passage (`EAST_CROSS_U0..87.8`, `111.8..cu1`)
     for &(wu0, wu1, wv0, wv1) in &[
@@ -1279,11 +1309,12 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
     // from East portal wall straight to West portal wall, locked into 4 wall-to-wall transverse cross-girders
     // (ZERO floating disconnected short beams anywhere on the crossing ceiling!).
     for gi in (CROSS_BAY_START + 1)..CROSS_BAY_END {
+        let v_beam_end = if arch_v2 && gi == CROSS_BAY_END - 1 { -2.20 } else { v_west_portal_in };
         steel_i_beam_v(
             &mut b.steel,
             f,
             bay_u0(gi),
-            [v_east_gallery_back, v_west_portal_in],
+            [v_east_gallery_back, v_beam_end],
             [Y_CEIL_1F - 0.36, Y_CEIL_1F],
             0.30,
             p.truss_steel,
@@ -1300,8 +1331,10 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
 
     // Inward-facing interior brick surround wall behind the 3 West Central Portals (`v = v_west_portal_in`,
     // facing -v east into the lobby) with open 4.30 m double-door thresholds, sidelights, glazed transoms &
-    // glass double door leaves swung 90 deg inward (`sheet_05` `08`, `10`).
-    let emit_portal_wall = |b: &mut Buckets, u_min: f64, u_max: f64, v_wall: f64, inward_sign: f64, ext_lip: f64, portals: &[f64], op_half_w: f64, frame_col: Rgb| {
+    // glass double door leaves swung 90 deg inward (`sheet_05` `08`, `10`). Under `--ferry-architecture`,
+    // the Right West portal (`108.85`, `u = 105.55..111.75`) stays 100% open full-height (`Y_FLOOR_1F..Y_CEIL_1F`)
+    // so zero interior brick, transom bar, or glass door blocks the visible Grand Stone Staircase!
+    let emit_portal_wall = |b: &mut Buckets, u_min: f64, u_max: f64, v_wall: f64, inward_sign: f64, ext_lip: f64, portals: &[f64], op_half_w: f64, frame_col: Rgb, open_stair_portal: Option<f64>| {
         let n_in = f.dir(0.0, inward_sign, 0.0);
         let door_h = 2.75;
         let head_h = 3.86;
@@ -1309,10 +1342,16 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         sorted.sort_by(f64::total_cmp);
         let mut cur_u = u_min;
         for &pc in &sorted {
-            let l = (pc - op_half_w).max(u_min);
-            let r = (pc + op_half_w).min(u_max);
+            let is_open_stair = open_stair_portal.is_some_and(|su| (pc - su).abs() < 0.25);
+            let hw = if is_open_stair { 3.30 } else { op_half_w };
+            let l = (pc - hw).max(u_min);
+            let r = (pc + hw).min(if is_open_stair { 111.75_f64.min(u_max) } else { u_max });
             if l > cur_u + 0.02 {
                 quad_f(&mut b.brick, f.at(cur_u, v_wall, Y_FLOOR_1F), f.at(l, v_wall, Y_FLOOR_1F), f.at(l, v_wall, Y_CEIL_1F), f.at(cur_u, v_wall, Y_CEIL_1F), p.brick_1f, n_in);
+            }
+            if is_open_stair {
+                cur_u = r;
+                continue;
             }
             // Brick lintel above glazed transom (`head_h .. Y_CEIL_1F`)
             quad_f(&mut b.brick, f.at(l, v_wall, head_h), f.at(r, v_wall, head_h), f.at(r, v_wall, Y_CEIL_1F), f.at(l, v_wall, Y_CEIL_1F), p.brick_1f, n_in);
@@ -1357,8 +1396,8 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
     // closed exterior bayfront shop glazing/diamond mullions at `-0.25 m`, eliminating the 2 stray
     // upper-right-back poke-through triangles in `interior2`), bridging the 3 open portals cleanly via `ext_lip`.
     let v_east_portal_wall = v_east_gallery_back + 0.40 / f.s;
-    emit_portal_wall(b, 81.5, 118.2, v_west_portal_in - 0.04 / f.s, -1.0, 0.0, &WEST_OPEN_PORTAL_US, 2.80, p.stainless);
-    emit_portal_wall(b, east_cu0, cu1, v_east_portal_wall, 1.0, 0.16 / f.s, &EAST_OPEN_PORTAL_US, 2.50, p.truss_steel);
+    emit_portal_wall(b, 81.5, 118.2, v_west_portal_in - 0.04 / f.s, -1.0, 0.0, &WEST_OPEN_PORTAL_US, 2.80, p.stainless, arch_v2.then_some(WEST_OPEN_PORTAL_US[2]));
+    emit_portal_wall(b, east_cu0, cu1, v_east_portal_wall, 1.0, 0.16 / f.s, &EAST_OPEN_PORTAL_US, 2.50, p.truss_steel, None);
 
     // (`ferryDeparturesSign-v1.glb` at `u = 100.4, v = -27.0, y = 3.67 m` carries its own twin
     // dark-steel ceiling hanger T-brackets reaching `y = 4.92 m` flush to the soffit.)
@@ -3218,6 +3257,55 @@ mod tests {
                     assert!(
                         (lv - (V_WEST_UPPER + 0.34)).abs() > 0.12 && (lv - (V_EAST_UPPER - 0.34)).abs() > 0.12,
                         "opaque vault-plaster backing blocks 2F translucent fanlight at u={lu:.2}, v={lv:.2}, y={rel_y:.2}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ferry_interior_with_arch_v2_keeps_right_bay_grand_staircase_portal_unobstructed() {
+        let _g = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+        let base_y = 2.4;
+        crate::features::set_ferry_architecture(true);
+        crate::features::set_ferry_interior(true);
+        let structs = build_structures(base_y);
+        crate::features::set_ferry_interior(false);
+        crate::features::set_ferry_architecture(false);
+
+        assert_eq!(WEST_OPEN_PORTAL_US, [90.39, 99.62, 108.85]);
+        assert_eq!(NORTH_STAIR_BOUNDS_UV, ([81.6, 87.8], [-16.6, -0.8]));
+        assert!(structs.len() <= MAX_BUCKETS);
+        let total_tris: usize = structs.iter().map(|s| s.mesh.triangles()).sum();
+        assert!(total_tris < MAX_TRIANGLES, "interior+arch_v2 triangles {total_tris} >= {MAX_TRIANGLES}");
+
+        let f = Frame::compute(base_y);
+        let to_uv = |vx: f64, vz: f64| -> (f64, f64) {
+            let (dx, dz) = (vx - f.o[0], vz - f.o[1]);
+            ((dx * f.u[0] + dz * f.u[1]) / f.s, (dx * f.n[0] + dz * f.n[1]) / f.s)
+        };
+        let v_portal = (f.pd - (crate::ferry_building::spec().inferred.wall_m + 2.8)) / f.s;
+        for s in &structs {
+            if matches!(s.name.as_str(), WALK_DECK_1F | FLOOR_CONCRETE) {
+                continue;
+            }
+            for tri in s.mesh.indices.chunks_exact(3) {
+                let mut cx = 0.0;
+                let mut cy = 0.0;
+                let mut cz = 0.0;
+                for &idx in tri {
+                    let k = 3 * idx as usize;
+                    cx += f64::from(s.mesh.positions[k]);
+                    cy += f64::from(s.mesh.positions[k + 1]);
+                    cz += f64::from(s.mesh.positions[k + 2]);
+                }
+                let rel_y = cy / 3.0 - base_y;
+                let (lu, lv) = to_uv(cx / 3.0, cz / 3.0);
+                // Zero interior wall, lintel, transom bar, or glass door blocking Right-bay Grand Staircase at v_portal!
+                if (lu > 105.65 && lu < 111.65) && (lv - v_portal).abs() < 0.35 && (0.10..=4.90).contains(&rel_y) {
+                    panic!(
+                        "structure {} blocks Right-bay visible Grand Staircase opening at u={lu:.2}, v={lv:.2}, y={rel_y:.2}",
+                        s.name
                     );
                 }
             }
