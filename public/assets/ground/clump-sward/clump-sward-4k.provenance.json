@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "asset": "clump-sward-4k",
+  "license": "CC0-1.0",
+  "author": "Earth Online contributors",
+  "physicalWidthMetres": 3.6,
+  "resolution": 4096,
+  "intent": "seamless 4K patchy park-turf PBR material pair (lush and worn states) for --clump-sward",
+  "generator": {
+    "path": "scripts/assets/build_clump_sward_pbr4k.py",
+    "sha256": "1a3d088069cc02b8b7adb0cab0f01b3a903bdbe1cf7a44fcbca5f9b433acb708",
+    "algorithm": "2x2 uniquely oriented toroidal organic-seam quilt at 4096x4096 with periodic macro equalization, botanical/mineral heightfield extraction, multi-scale periodic OpenGL +Y tangent normal synthesis, and per-substrate ORM (R=AO, G=roughness 0.54..0.97, B=metalness=0)"
+  },
+  "outputs": {
+    "lush_albedo": {
+      "path": "clump-sward-lush_albedo.jpg",
+      "bytes": 6220990,
+      "sha256": "a63efaccd7ec3ddb25352e37bba4297d486910063982e517afddb030110de71d",
+      "encoding": "4096x4096 sRGB seamless albedo (JPEG Q88, 4:4:4)"
+    },
+    "lush_normal": {
+      "path": "clump-sward-lush_normal.jpg",
+      "bytes": 11205031,
+      "sha256": "c12333bb39da81342c9d2367c39544b5c60a49144db628369953d4eefe9b41e5",
+      "encoding": "4096x4096 linear OpenGL +Y tangent normal (JPEG Q86, 4:4:4)"
+    },
+    "lush_orm": {
+      "path": "clump-sward-lush_orm.jpg",
+      "bytes": 10039022,
+      "sha256": "9d82000426fe65d130053e391b96e71893214df3ecd211f2f3eb81c59c8131df",
+      "encoding": "4096x4096 linear ORM [R=AO, G=roughness, B=metalness=0] (JPEG Q85, 4:4:4)"
+    },
+    "worn_albedo": {
+      "path": "clump-sward-worn_albedo.jpg",
+      "bytes": 6386605,
+      "sha256": "25fd6aa4f619465047ed6e9da47cb840d49f85f25be0c2703418255e85d28c42",
+      "encoding": "4096x4096 sRGB seamless albedo (JPEG Q88, 4:4:4)"
+    },
+    "worn_normal": {
+      "path": "clump-sward-worn_normal.jpg",
+      "bytes": 11531498,
+      "sha256": "3d04a8bde141c9a44a701d0560c481971cdf6557fc982183df25e0f961755a0c",
+      "encoding": "4096x4096 linear OpenGL +Y tangent normal (JPEG Q86, 4:4:4)"
+    },
+    "worn_orm": {
+      "path": "clump-sward-worn_orm.jpg",
+      "bytes": 10197699,
+      "sha256": "14ae2cb135c044b2c069fea8b2d00464ecfce3cfcc92115c12c2903a45a37694",
+      "encoding": "4096x4096 linear ORM [R=AO, G=roughness, B=metalness=0] (JPEG Q85, 4:4:4)"
+    },
+    "mulch_albedo": {
+      "path": "clump-sward-mulch_albedo.jpg",
+      "bytes": 6192342,
+      "sha256": "842712c0d01bb0c2044c4fe9efd3594bf0f75bce5b5fc7fcd5a2bbc050de32f2",
+      "encoding": "4096x4096 sRGB seamless albedo (JPEG Q88, 4:4:4)"
+    },
+    "mulch_normal": {
+      "path": "clump-sward-mulch_normal.jpg",
+      "bytes": 13150717,
+      "sha256": "6c99cd216ce343cd5e6cda477620134d2b4328714f74593058702c1a97bbd732",
+      "encoding": "4096x4096 linear OpenGL +Y tangent normal (JPEG Q86, 4:4:4)"
+    },
+    "mulch_orm": {
+      "path": "clump-sward-mulch_orm.jpg",
+      "bytes": 11459376,
+      "sha256": "10aed0fb1e90d2e6978e03d8f3ed8d8b78df320d55f2d2f3987aebecaf2fa871",
+      "encoding": "4096x4096 linear ORM [R=AO, G=roughness, B=metalness=0] (JPEG Q85, 4:4:4)"
+    }
+  }
+}

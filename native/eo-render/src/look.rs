@@ -727,6 +727,12 @@ pub struct LookOptions {
     pub natural_ground: bool,
     /// The mapped lawns and their blades share one filtered field of growth and wear.
     pub natural_grass: bool,
+    /// (`--clump-sward` / `--no-clump-sward`; off by default) Unified multi-scale
+    /// clumped sward system: fine multi-species radial tufts, shared macro wear/soil/straw
+    /// field across blades and terrain, continuous multi-octave ground anti-tiling, deep
+    /// root-cavity micro-AO with directional clump shadowing, traveling 2D wind gusts, and
+    /// live entity bending.
+    pub clump_sward: bool,
     /// (`--rt-local-lights` / `--no-rt-local-lights`; default on when RT is active) Evaluate
     /// `SkyGpu`'s real per-frame `lt_frame` local lights (streetlamps, storefronts, neon signs,
     /// vehicle headlights/taillights) on night `RtScene` hits instead of the legacy 28 m
@@ -1187,6 +1193,7 @@ impl Default for LookOptions {
             turf_sward: false,
             natural_ground: false,
             natural_grass: false,
+            clump_sward: false,
             rt_local_lights: true,
             street_pbr: false,
             air_lens: false,
@@ -2506,6 +2513,10 @@ pub struct ShaderFeatures {
     pub natural_ground: bool,
     /// The mapped lawns and their blades share one filtered field of growth and wear.
     pub natural_grass: bool,
+    /// (`--clump-sward`) Unified multi-scale clumped sward shading, fine multi-species
+    /// tufts, ground micro-shadowing, and continuous anti-tiling (`clump_sward.wgsl`,
+    /// `// sf:CLUMP_SWARD+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub clump_sward: bool,
     /// Pillar 5 TAA polish + wire/curb/window anti-shimmer (`--taa-polish`; `SF_TAA_POLISH`,
     /// `// sf:TAA_POLISH+`). Opt-in (`ALL` and `NONE` leave it false so `medium` stays bit-identical).
     pub taa_polish: bool,
@@ -2793,6 +2804,7 @@ impl ShaderFeatures {
         turf_sward: false,
         natural_ground: false,
         natural_grass: false,
+        clump_sward: false,
         taa_polish: false,
         taau: false,
         rcas: false,
@@ -2909,6 +2921,7 @@ impl ShaderFeatures {
         turf_sward: false,
         natural_ground: false,
         natural_grass: false,
+        clump_sward: false,
         taa_polish: false,
         taau: false,
         rcas: false,
@@ -3080,6 +3093,7 @@ impl ShaderFeatures {
             turf_sward: o.turf_sward,
             natural_ground: o.natural_ground,
             natural_grass: o.natural_grass,
+            clump_sward: o.clump_sward,
             taa_polish: o.sky.taa_polish,
             taau: o.sky.render_scale < 0.999 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || (o.sky.drs_target_fps > 0.0 && o.sky.taa),
             rcas: o.sky.rcas,
@@ -3320,6 +3334,7 @@ impl ShaderFeatures {
         l.rt_shadows &= self.rt_shadows;
         l.natural_ground &= self.natural_ground;
         l.natural_grass &= self.natural_grass;
+        l.clump_sward &= self.clump_sward;
         l.street_pbr &= self.street_pbr;
         l.sky.taa_polish &= self.taa_polish;
         if !self.taau && l.sky.render_scale < 1.0 {
@@ -3714,6 +3729,7 @@ fn sf_select_full(
         "NATURAL_GROUND" => f.natural_ground && weather_fx_floor,
         // Only terrain draws keep the field here. Blade passes select their own blocks.
         "NATURAL_GRASS" => f.natural_grass && aaa_buildings,
+        "CLUMP_SWARD" => f.clump_sward && f.nature & NATURE_TURF != 0 && aaa_buildings,
         // Pillar 5 camera & post-processing polish (opt-in; compiled out when off so `medium` stays bit-identical).
         // `TAA_POLISH` and `TAAU` stay out of `props_city_base_source()` (`prop-opaque`/`prop-cutout`),
         // `agents`, and `hlod-draw` (`weather_fx_floor == false`), keeping those shaders well under
@@ -5314,6 +5330,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     // Metal can exhaust its compiler budget before pruning this path.
     let mut features = shader_features();
     features.natural_grass &= terrain && features.nature & NATURE_TURF != 0;
+    features.clump_sward &= terrain && features.nature & NATURE_TURF != 0;
     let mut s = with_shader_features(features, || {
         sf_select_full(
             &city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings, park_pbr4k),
@@ -5540,6 +5557,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + &if shader_features().natural_ground { crate::farshore::terrain_cover::city_wgsl() } else { String::new() } // (`--natural-ground`) the natural ground's canopy model
         + "\n" + crate::wgsl!("far_box.wgsl") // the far box's facade
         + if f.natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
+        + if f.clump_sward { crate::wgsl!("clump_sward.wgsl") } else { "" }
         + &crate::lawn_blades::sward::wgsl() // (`--turf-sward`) the lawn sward's material and presets: nothing without it
         + if shader_features().park_margins { crate::wgsl!("park_margins.wgsl") } else { "\nfn park_margin_sample(p:vec2<f32>) -> vec4<f32> {return vec4<f32>(3.0,9.0,-128.0,0.0); }\n" }
         + if shader_features().park_aerial_ground { crate::wgsl!("park_aerial.wgsl") } else { "\nfn park_observation(p:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>) -> vec4<f32> {return vec4<f32>(0.0); }\n" }
@@ -8867,6 +8885,62 @@ fn natural_grass_leaves_non_terrain_city_shaders_identical() {
     };
     for (i, (off, on)) in sources(false).into_iter().zip(sources(true)).enumerate() {
         assert!(off == on, "non-terrain variant {i} changed with natural grass");
+    }
+}
+
+#[test]
+fn clump_sward_ground_is_opt_in_and_valid_across_combinations() {
+    use wgpu::naga;
+    assert!(!LookOptions::default().clump_sward);
+    assert!(!ShaderFeatures::ALL.clump_sward && !ShaderFeatures::NONE.clump_sward);
+    let options = LookOptions { clump_sward: true, nature: NATURE_TURF, ..LookOptions::default() };
+    let f = ShaderFeatures::of(&options, false, false, false);
+    assert!(f.clump_sward && f.limit(&options).clump_sward);
+    assert!(!ShaderFeatures::NONE.limit(&options).clump_sward);
+    for (on, natural_grass, sward, photoreal) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, false, false, true),
+        (true, false, true, true),
+        (true, true, true, true),
+    ] {
+        let features = ShaderFeatures { clump_sward: on, natural_grass, turf_sward: sward, ..f };
+        crate::lawn_blades::sward::with_lawn_photoreal(photoreal, || with_shader_features(features, || {
+            for (label, source, active) in [
+                ("opaque", city_shader_source(), on),
+                ("terrain", city_shader_source_class(CITY_GENERAL), on),
+                ("far buildings", city_shader_source_far(), false),
+            ] {
+                assert_eq!(source.contains("cs_apply_ground("), active, "{label}");
+                assert_eq!(source.matches("fn cs_field(").count(), usize::from(active), "{label}");
+                let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
+            }
+        }));
+    }
+}
+
+#[test]
+fn clump_sward_leaves_non_terrain_city_shaders_identical() {
+    let sources = |clump_sward| {
+        let f = ShaderFeatures { clump_sward, nature: NATURE_TURF, glass_rt: true, ..ShaderFeatures::ALL };
+        with_shader_features(f, || [
+            city_shader_source_blend_rt(&crate::rt_scene::blend_trace_wgsl(2)),
+            city_shader_source_blend(),
+            city_shader_source_class(CITY_GLASS),
+            city_shader_source_class(CITY_STREET),
+            city_shader_source_class(CITY_SPECIAL),
+            city_shader_source_class(CITY_LANDMARK),
+            city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
+            city_shader_source_far(),
+            city_shader_source_wire(),
+            city_shader_source_probe(),
+        ])
+    };
+    for (i, (off, on)) in sources(false).into_iter().zip(sources(true)).enumerate() {
+        assert!(off == on, "non-terrain variant {i} changed with clump sward");
     }
 }
 

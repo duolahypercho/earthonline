@@ -4241,6 +4241,16 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
     }
 // sf:end
+// sf:CLUMP_SWARD+
+    // (`--clump-sward`) Harmonize solid park/street tree crown cores (`PR_CROWN`, e.g. Alamo Square
+    // hill crest & GGP woodland backdrop) with the grounded DSLR olive-cypress palette.
+    if ((m.flags & PR_CROWN) != 0u) {
+        let cs_cr_l = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cs_cr_lime = smoothstep(0.04, 0.14, cs_cr_l);
+        s.albedo = s.albedo * mix(vec3<f32>(0.76, 0.68, 0.86), vec3<f32>(0.62, 0.50, 0.74), cs_cr_lime);
+        s.ao = pow(clamp(s.ao, 0.03, 1.0), 1.48);
+    }
+// sf:end
 // sf:LEAF_SHADE+
     // (`--leaf-shade`) the crown this pixel stands in, for the lights without a map (`sky_leaf_t`)
     if (inst.model == PR_LS_PALM && (in.uv.x >= 0.5 || in.local.y > PR_LS_PALM_HEART - 2.0)) {
@@ -4387,6 +4397,21 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let fp_ao_floor = mix(0.34, 0.52, fp_low_shrub);
         s.ao = mix(fp_ao_floor, 1.0, clamp(s.ao, 0.0, 1.0));
 // sf:end
+// sf:FOLIAGE&CLUMP_SWARD+
+        // (`--clump-sward`) Harmonize palm fronds & park tree canopies into the same DSLR
+        // California daylight palette as the turf: ground chartreuse/lime canopies into rich
+        // olive-pine reflectance with authentic dark inner-crown shadow pockets.
+        let cs_lf_lum = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        if (inst.model == PR_PALM) {
+            s.albedo = s.albedo * vec3<f32>(0.68, 0.70, 0.90);
+            s.ao = pow(clamp(s.ao, 0.04, 1.0), 1.42);
+        } else {
+            let cs_lime = smoothstep(0.04, 0.14, cs_lf_lum);
+            // Pull excess neon-green G channel harder than R/B into authentic California olive-cypress.
+            s.albedo = s.albedo * mix(vec3<f32>(0.80, 0.72, 0.90), vec3<f32>(0.66, 0.54, 0.78), cs_lime);
+            s.ao = pow(clamp(s.ao, 0.03, 1.0), 1.48);
+        }
+// sf:end
 // sf:FOLIAGE+
         // it passes the light on its far face (in the emissive slot: look_light
         // adds it before its fog); sample shadow across backlit & oblique grazing sun angles.
@@ -4503,6 +4528,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let fp_sky_c = (look.hemi_sky.xyz * 0.76 + look.ambient.xyz * 0.42) * vec3<f32>(0.88, 0.95, 1.08);
         let fp_sheen = fp_sky_c * (0.32 * fp_fres * fp_up * smoothstep(0.22, 0.88, s.ao) * (1.0 - 0.48 * s.rough) * fp_day / LK_PI);
         m.emissive = vec4<f32>(m.emissive.rgb + (fp_sss + fp_gnd + fp_mb + fp_sky_wrap + fp_sheen) * leaf_g, m.emissive.w);
+        }
+// sf:end
+// sf:FOLIAGE&CLUMP_SWARD+
+        // Restrain stacked daytime chartreuse leaf-transmission glow so sunlit palm fronds and
+        // tree crowns retain deep DSLR shadow contrast instead of washing out neon lime.
+        if (look.sun.y > 0.04) {
+            let cs_em_k = select(vec3<f32>(0.68, 0.64, 0.88), vec3<f32>(0.46, 0.44, 0.80), inst.model == PR_PALM);
+            m.emissive = vec4<f32>(m.emissive.rgb * cs_em_k, m.emissive.w);
         }
 // sf:end
 // sf:FOLIAGE+

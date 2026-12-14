@@ -432,6 +432,8 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["set_lawn_mask_threads(", "lawn_mask_threads("]),
     row("--turf-sward", "--no-turf-sward", C::Args, L::Leaves, false, false, "eo-render look turf_sward (turf_sward.wgsl, lawn_blades_sward.rs)", "the mapped lawns as a mown sward (opt-in in every mode)")
         .probe(|a, _| Some(a.look.turf_sward)),
+    row("--clump-sward", "--no-clump-sward", C::Args, L::Leaves, false, false, "eo-render look clump_sward (clump_sward.wgsl, lawn_blades_clump_draw.wgsl, draw.wgsl cs_apply_ground)", "unified multi-scale clumped sward: fine multi-species radial tufts, shared macro wear/soil/straw field, continuous anti-tiling, deep root micro-AO, traveling 2D wind and live entity bending (opt-in in every mode)")
+        .probe(|a, _| Some(a.look.clump_sward)),
     row("", "--no-sward-park-map", C::CommandLine, L::Leaves, true, true, "eo-landmarks park_verge_life::sward_park_map (with --turf-sward; ground_cover.rs sward_lawn_at, eo-render lawn_blades.rs tufts_beside_sward, groundcover.rs init_lawn)", "with --turf-sward, Golden Gate Park's surveyed open lawn on the sward (in place of the park's lawn mats) and today's tufts on the grass the sward leaves")
         .calls(&["set_turf_sward(", "sward_park_map(", "sward_lawn_at(", "tufts_beside_sward("]),
     row("--canopy-light", "--no-canopy-light", C::Args, L::Leaves, false, false, "eo-render canopy.rs (ShaderFeatures::canopy_light)", "the trees' crowns over the ground in the occlusion pass (opt-in in every mode)")

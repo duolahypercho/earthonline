@@ -1343,6 +1343,16 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
     s.push_str(&format!("const CC0_L_CLADDING_GRAIN: i32 = {grain};\n"));
     let detail_base = if crate::pbr_pipeline::detail_layer() { ac::DECAL_SETS.len() as i32 } else { -1 };
     s.push_str(&format!("const CC0_DETAIL_BASE: i32 = {detail_base};\n"));
+    if crate::look::shader_features().clump_sward {
+        for (c_name, key) in [
+            ("LUSH", "clump-sward/lush"),
+            ("WORN", "clump-sward/worn"),
+            ("MULCH", "clump-sward/mulch"),
+        ] {
+            let l = uv4k_layer_of(key).map_or(-1, |i| i as i32);
+            s.push_str(&format!("const CC0_L_CLUMP_SWARD_{c_name}: i32 = {l};\n"));
+        }
+    }
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
     s.push_str(&format!(
         "const CC0_SLOT_SIDE: i32 = {SLOT_SIDE};\nconst CC0_SLOTS: u32 = {SLOTS}u;\nconst CC0_CELLS: u32 = {}u;\nconst CC0_MAX_DECALS: u32 = {}u;\nconst CC0_TILE_M: f32 = {:.1};\n",
@@ -2467,5 +2477,48 @@ mod tests {
         assert_eq!((bronze_code >> 12) & 0x3, 2, "aged wear tier");
         assert!(on_t[i_glass * MAT_VEC4][0] < 0.0, "glass must never receive an opaque CC0 scan");
         assert!(on_t[i_plain * MAT_VEC4][0] < 0.0, "untagged material stays unmapped");
+    }
+
+    #[test]
+    fn clump_sward_uv4k_constants_are_opt_in_and_match_layers() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_uv4k = uv4k_materials();
+        let off = crate::look::with_shader_features(
+            crate::look::ShaderFeatures { clump_sward: false, ..crate::look::ShaderFeatures::NONE },
+            || wgsl_constants(0.914),
+        );
+        assert!(!off.contains("CC0_L_CLUMP_SWARD_"), "clump-sward constants must stay omitted while off");
+
+        set_uv4k_materials(Vec::new());
+        let on_unregistered = crate::look::with_shader_features(
+            crate::look::ShaderFeatures { clump_sward: true, ..crate::look::ShaderFeatures::NONE },
+            || wgsl_constants(0.914),
+        );
+        for tag in ["LUSH", "WORN", "MULCH"] {
+            assert!(
+                on_unregistered.contains(&format!("const CC0_L_CLUMP_SWARD_{tag}: i32 = -1;")),
+                "expected -1 for unregistered {tag}"
+            );
+        }
+
+        let keys = vec![
+            "clump-sward/lush".to_string(),
+            "clump-sward/worn".to_string(),
+            "clump-sward/mulch".to_string(),
+        ];
+        set_uv4k_materials(keys);
+        let base = uv4k_base_layer() as i32;
+        let on_registered = crate::look::with_shader_features(
+            crate::look::ShaderFeatures { clump_sward: true, ..crate::look::ShaderFeatures::NONE },
+            || wgsl_constants(0.914),
+        );
+        for (i, tag) in ["LUSH", "WORN", "MULCH"].iter().enumerate() {
+            assert!(
+                on_registered.contains(&format!("const CC0_L_CLUMP_SWARD_{tag}: i32 = {};", base + i as i32)),
+                "expected layer {} for {tag}",
+                base + i as i32
+            );
+        }
+        set_uv4k_materials(saved_uv4k);
     }
 }

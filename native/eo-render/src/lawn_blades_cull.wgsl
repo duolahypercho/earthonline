@@ -32,6 +32,8 @@ struct LbParams {
     ring1: vec4<f32>,
     // x = r0_fade_start, y = r0_max, z = r1_fade_start, w = r1_max
     radii: vec4<f32>,
+    // (`--clump-sward`) x = lush layer, y = worn layer, z = mulch layer, w = resident ready (0/1)
+    pbr_layers: vec4<i32>,
 };
 
 struct LbVert {
@@ -67,6 +69,63 @@ const LB_WALL_WORDS: u32 = 512u;
 @group(0) @binding(7) var<storage, read> lb_ov_slot: array<u32>;
 @group(0) @binding(8) var<storage, read> lb_ov_data: array<u32>;
 @group(0) @binding(9) var<storage, read> lb_wall_mask: array<u32>;
+// sf:CLUMP_SWARD+
+// Resident 4K CC0 albedo & RHM arrays bound for 1:1 PBR-to-3D grass volumetization.
+@group(0) @binding(10) var lb_pbr_albedo: texture_2d_array<f32>;
+@group(0) @binding(11) var lb_pbr_rhm: texture_2d_array<f32>;
+@group(0) @binding(12) var lb_pbr_samp: sampler;
+
+struct CsPbrSample {
+    col: vec3<f32>,
+    live: f32,
+    broadleaf: f32,
+    yellow: f32,
+    grass_cover: f32,
+    valid: f32,
+};
+
+fn cs_pbr_tap_cull(xz: vec2<f32>, layer: i32, tile_m: f32, off: f32, lod: f32) -> vec4<f32> {
+    let uv1 = cs_pbr_oct_uv(xz, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
+    let uv2 = cs_pbr_oct_uv(xz, tile_m * 1.23, off * 1.31 + 0.68, vec2<f32>(off * 0.37 + 0.43, off * 0.71 + 0.29));
+    let w = cs_pbr_blend_w(xz, tile_m, off);
+    let a1 = textureSampleLevel(lb_pbr_albedo, lb_pbr_samp, uv1, layer, lod).rgb;
+    let a2 = textureSampleLevel(lb_pbr_albedo, lb_pbr_samp, uv2, layer, lod).rgb;
+    let r1 = textureSampleLevel(lb_pbr_rhm, lb_pbr_samp, uv1, layer, lod).x;
+    let r2 = textureSampleLevel(lb_pbr_rhm, lb_pbr_samp, uv2, layer, lod).x;
+    return vec4<f32>(mix(a1, a2, w), mix(r1, r2, w));
+}
+
+fn cs_sample_pbr_at(xz: vec2<f32>, f: CsField, lod: f32) -> CsPbrSample {
+    if (lb.pbr_layers.w == 0 || lb.pbr_layers.x < 0 || lb.pbr_layers.y < 0) {
+        return CsPbrSample(cs_live_albedo(f), 1.0, 0.0, f.stress * 0.30, 1.0, 0.0);
+    }
+    let far_mip = smoothstep(2.4, 4.5, lod);
+    let vig_tint = mix(vec3<f32>(1.03, 0.99, 0.95), vec3<f32>(0.92, 1.04, 0.96), f.moisture);
+    let mow_k = 0.97 + 0.06 * f.mow;
+    let worn_w = cs_worn_weight(f);
+    let t_lush = cs_pbr_tap_cull(xz, lb.pbr_layers.x, CS_PBR_TILE_M, 0.0, lod);
+    let c_lush = cs_classify_pbr(t_lush.rgb, t_lush.w);
+    var col = cs_calibrate_pbr(t_lush.rgb, c_lush, false, far_mip, vig_tint, worn_w) * mow_k;
+    var live = c_lush.live;
+    var broadleaf = c_lush.broadleaf;
+    var yellow = c_lush.yellow;
+    // Keep healthy lush lawns cohesive while letting every genuine soil pocket expose clean dirt
+    // and keeping 100% of green, rounded-broadleaf, and yellow dry-grass patches covered in 3D foliage.
+    let dirt_open = mix(0.42, 1.0, smoothstep(0.04, 0.36, worn_w));
+    var cover = mix(1.0, c_lush.grass_cover, dirt_open);
+    if (worn_w > 0.02) {
+        let t_worn = cs_pbr_tap_cull(xz, lb.pbr_layers.y, CS_PBR_TILE_M, 1.7, lod);
+        let c_worn = cs_classify_pbr(t_worn.rgb, t_worn.w);
+        let w_col = cs_calibrate_pbr(t_worn.rgb, c_worn, true, far_mip, vig_tint, worn_w);
+        col = mix(col, w_col, worn_w);
+        live = mix(live, c_worn.live, worn_w);
+        broadleaf = mix(broadleaf, c_worn.broadleaf, worn_w);
+        yellow = mix(yellow, c_worn.yellow, worn_w);
+        cover = mix(cover, c_worn.grass_cover, worn_w);
+    }
+    return CsPbrSample(col, live, broadleaf, yellow, cover, 1.0);
+}
+// sf:end
 
 fn lb_pcg(v: u32) -> u32 {
     let state = v * 747796405u + 2891336453u;
@@ -220,6 +279,28 @@ fn lb_make_tuft(pos_h: vec4<f32>, packed: u32, lush: f32, scale: f32, seed: f32)
     }
 // sf:NATURAL_GRASS+
     t.wear = max(t.wear, vec2<f32>(g.wear, g.soil) * (1.0 - 0.55 * clamp(lush, 0.0, 1.0)));
+// sf:end
+// sf:CLUMP_SWARD+
+    let cs = cs_field(p);
+    t.wear = vec2<f32>(cs.thin, cs.bare);
+    t.dan_col = cs.moisture;
+    t.dai_col = cs.stress;
+    t.weed_col = cs.weed;
+    t.stalk_col = cs.clump;
+    t.leaf_drift = cs.mow;
+    t.clover_p = atan2(cs.grain.y, cs.grain.x);
+    let csw = vec2<f32>(
+        lb_noise2(p / 0.58 + vec2<f32>(3.7, 8.2)),
+        lb_noise2(p / 0.58 + vec2<f32>(9.1, 2.5)),
+    ) - 0.5;
+    let p_csw = p + csw * 0.085;
+    let ctc_id = floor(p_csw / 0.155);
+    let ctc_j = vec2<f32>(lb_hash2(ctc_id + vec2<f32>(1.3, 7.1)), lb_hash2(ctc_id + vec2<f32>(5.9, 2.4)));
+    let ctc_center = (ctc_id + 0.16 + 0.68 * ctc_j) * 0.155;
+    t.to_crown = ctc_center - p_csw;
+    let pbr_lod = mix(1.4, 3.6, smoothstep(7.0, 26.0, distance(pos_h.xyz, lb.cam.xyz)));
+    let pbr_s = cs_sample_pbr_at(p, cs, pbr_lod);
+    lb_pack_pbr(&t, pbr_s.col, pbr_s.yellow, pbr_s.grass_cover, pbr_s.broadleaf, pbr_s.valid);
 // sf:end
     return t;
 }
@@ -718,15 +799,25 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
                 wall_foot = true;
                 wall_k = wall_edge * mix(0.45, 1.0, clump_k);
                 edge_lean = e_dir * wall_k;
+// sf:CLUMP_SWARD-
                 let wall_h = mix(1.30, select(2.02, 2.18, LB_CORRIDOR_GRASS), clump_k) * mix(0.92, 1.18, h3);
+// sf:end
+// sf:CLUMP_SWARD+
+                let wall_h = mix(1.12, 1.54, clump_k) * mix(0.92, 1.16, h3);
+// sf:end
                 h_boost = max(h_boost, mix(1.0, wall_h, wall_edge));
                 lush_ring = max(lush_ring, mix(0.55, 0.96, clump_k) * wall_edge);
             } else {
-                // Flush sidewalk / walkway / curb lip: richer irregular 10-18 cm overhanging
-                // clusters draping organically across the concrete lip with full curb-kissing coverage.
+                // Flush sidewalk / walkway / curb lip.
                 flush_edge = true;
                 edge_lean = e_dir * (direct_edge * mix(0.46, 1.0, clump_k));
+// sf:CLUMP_SWARD-
                 let edge_h = mix(1.20, 1.76, clump_k) * mix(0.92, 1.18, h3);
+// sf:end
+// sf:CLUMP_SWARD+
+                // Mown curb trim: subtle organic irregular rim tufts without spiky overhangs.
+                let edge_h = mix(0.90, 1.24, clump_k) * mix(0.92, 1.14, h3);
+// sf:end
                 h_boost = max(h_boost, mix(1.0, edge_h, direct_edge));
                 lush_ring = max(lush_ring, mix(0.20, 0.42, clump_k) * direct_edge);
             }
@@ -752,6 +843,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     var wear_h_mul = 1.0;
     var near_stub_k = 0.0;
     var wear_bare_cull = 0.0;
+// sf:CLUMP_SWARD-
     if (LB_LAWN_PHOTOREAL) {
         let slope_guard = smoothstep(0.76, 0.93, n.y);
         let curb_guard = select(1.0, 0.0, ov_grass > 0.5 && (near_edge || n.y < 0.92));
@@ -800,6 +892,38 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             wear_h_mul = mix(1.0, 0.76, thin_w) * mix(1.0, mix(0.60, 0.40, near_stub_k), bare_w);
         }
     }
+// sf:end
+// sf:CLUMP_SWARD+
+    var cs_w_root = cs_field(vec2<f32>(wx, wz));
+    var cs_pbr_shelter = 0.0;
+    var cs_pbr_active = false;
+    {
+        // Direct 1:1 4K PBR volumetization matching `cs_apply_ground`:
+        // wherever the 4K PBR carries green grass, rounded broadleaf weeds, OR yellow dry grass
+        // (even inside worn pockets!), guarantee full 3D foliage right on top; only clear blades
+        // off genuine bare-dirt texels (`grass_cover < 0.14`) so there is zero double-culling.
+        let cs_w = cs_w_root;
+        let cs_shelter = clamp(max(lush_ring, max(wall_k, edge_clump_k * 0.45)), 0.0, 1.0);
+        cs_pbr_shelter = cs_shelter;
+        near_stub_k = 1.0 - smoothstep(4.0, 10.0, dist);
+        let pbr_lod0 = mix(1.4, 3.6, smoothstep(7.0, 26.0, dist));
+        let pbr0 = cs_sample_pbr_at(vec2<f32>(wx, wz), cs_w, pbr_lod0);
+        cs_pbr_active = pbr0.valid > 0.5;
+        let pbr_near = 1.0 - smoothstep(15.0, 32.0, dist) * 0.55;
+        let pbr_keep = mix(smoothstep(0.10, 0.42, pbr0.grass_cover), 1.0, 0.40 * cs_shelter);
+        // When 4K PBR is active up close, let the 4K PBR itself drive survival & bare gaps (no
+        // double-thinning on grass islands inside worn zones); blend smoothly at far mip distances.
+        wear_keep = mix(cs_keep_prob(cs_w, cs_shelter), pbr_keep, pbr0.valid * pbr_near);
+        wear_bare_cull = select(cs_w.bare * (1.0 - 0.65 * cs_shelter), 0.0, cs_pbr_active && dist < 16.0);
+        let h_wear = lb_hash_cell(wx_i, wz_i, ring_salt ^ 0x517cc1b7u);
+        if (h_wear > wear_keep) {
+            return;
+        }
+        let pbr_h = mix(0.62, 1.14, smoothstep(0.14, 0.72, pbr0.grass_cover));
+        let macro_h = clamp(0.86 + 0.16 * cs_w.moisture + 0.12 * cs_w.clump - 0.10 * cs_w.thin, 0.68, 1.18);
+        wear_h_mul = select(cs_height_mul(cs_w, cs_shelter), macro_h * pbr_h, cs_pbr_active);
+    }
+// sf:end
 
 // sf:NATURAL_GRASS+
     // After terrain, paving, tree and visibility tests. This extra stable
@@ -841,11 +965,21 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         select(smoothstep(0.18, 0.48, lawn_w), smoothstep(0.14, 0.30, lawn_w), near_edge),
         LB_LAWN_PHOTOREAL,
     );
+// sf:CLUMP_SWARD-
     let base_h = mix(0.068, 0.132, h3) * h_boost * mulch_h_mul * wear_h_mul;
     let h = base_h * edge_k * ring_fade;
     if (h < 0.015) {
         return;
     }
+// sf:end
+// sf:CLUMP_SWARD+
+    // Lush manicured park turf height (6.6..11.6 cm open; rises gently along sheltered collars/walls).
+    let base_h = mix(0.066, 0.116, h3) * h_boost * mulch_h_mul * wear_h_mul;
+    let h = base_h * edge_k * ring_fade;
+    if (h < 0.014) {
+        return;
+    }
+// sf:end
 
     // Anti-aliased width compensation with distance to prevent sub-pixel TAA shimmer.
     let w_scale = select(
@@ -869,6 +1003,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         // clump field so ~15-22% natural inter-tuft soil & thatch crevices remain visible, with
         // staggered per-cell jittered distance fades for a completely seamless near-to-mid transition.
         let p_xz = vec2<f32>(wx, wz);
+// sf:CLUMP_SWARD-
         let cw = vec2<f32>(
             lb_noise2(p_xz / 0.72 + vec2<f32>(2.3, 6.7)),
             lb_noise2(p_xz / 0.72 + vec2<f32>(8.9, 1.4)),
@@ -878,6 +1013,14 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             + lb_noise2(pw / 0.58 + vec2<f32>(11.7, 3.2)) * 0.38;
         let in_gap = clump_f < 0.33;
         let in_deep_gap = clump_f < 0.22;
+// sf:end
+// sf:CLUMP_SWARD+
+        // When 4K PBR is active, let the exact 4K PBR grass-cover mask carve gaps per sub-tuft
+        // rather than punching procedural holes over real 4K grass, broadleaf, or yellow patches.
+        let clump_f = cs_clump_height(p_xz);
+        let in_gap = !cs_pbr_active && clump_f < 0.24 && cs_w_root.thin > 0.25;
+        let in_deep_gap = !cs_pbr_active && clump_f < 0.14 && cs_w_root.thin > 0.40;
+// sf:end
 
         // Per-sub-tuft staggered fade ranges (start, end) with cell-hash jitter so no ring forms.
         let j_dist = (h1 - 0.5) * 1.1;
@@ -960,10 +1103,30 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
                     }
                 }
             }
+// sf:CLUMP_SWARD-
             let sh = mix(0.068, 0.132, sh3) * h_boost * mulch_h_mul * wear_h_mul * edge_k * ring_fade * sqrt(sub_fade);
             if (sh < 0.015) {
                 continue;
             }
+// sf:end
+// sf:CLUMP_SWARD+
+            var sub_pbr_h = 1.0;
+            {
+                let spbr = cs_sample_pbr_at(vec2<f32>(sx, sz), cs_w_root, 1.4);
+                if (spbr.valid > 0.5) {
+                    let sub_pbr_keep = mix(smoothstep(0.12, 0.44, spbr.grass_cover), 1.0, 0.35 * cs_pbr_shelter);
+                    let sh_pbr = lb_hash_cell(wx_i, wz_i, ring_salt ^ (0x632be59bu * (k + 1u)));
+                    if (sh_pbr > sub_pbr_keep) {
+                        continue;
+                    }
+                    sub_pbr_h = mix(0.62, 1.15, smoothstep(0.14, 0.72, spbr.grass_cover));
+                }
+            }
+            let sh = mix(0.062, 0.112, sh3) * h_boost * mulch_h_mul * wear_h_mul * sub_pbr_h * edge_k * ring_fade * sqrt(sub_fade);
+            if (sh < 0.014) {
+                continue;
+            }
+// sf:end
             sub_pos[extra_n] = vec3<f32>(sx, sy, sz);
             sub_h[extra_n] = sh;
             sub_seed[extra_n] = sh2;
