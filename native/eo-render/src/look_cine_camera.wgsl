@@ -1122,6 +1122,11 @@ var<private> cam_shade_read: vec3<f32> = vec3<f32>(1.0);
 // sf:end
 /// The camera model's display value of a pixel.
 fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
+// sf:HYPER_TONEMAP+
+    if (!SF_ONE_CAMERA && cine.cam2.z < 1.5) {
+        return cine_camera_hyper(pos, dims);
+    }
+// sf:end
     let centre = textureLoad(hdr, vec2<i32>(pos), 0);
     var c = cam_lens(pos, dims, centre.rgb);
     // keep gameplay crisp: bypass legacy single-pass cam_dof when dedicated 3-pass DoF (`--dof`)

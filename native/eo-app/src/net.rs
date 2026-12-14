@@ -430,6 +430,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
+            "--hyper-tonemap" => a.look.hyper_tonemap = true,
+            "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--cine-camera" | "--no-cine-camera" => {

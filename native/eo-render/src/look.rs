@@ -814,6 +814,12 @@ pub struct LookOptions {
     /// hue-preserving highlight roll-off, and sky-suppressed ground-weighted overcast exposure
     /// metering (`ShaderFeatures::photo_tonemap`, `SF_PHOTO_TONEMAP`). Off: previous output bit for bit.
     pub photo_tonemap: bool,
+    /// (`--hyper-tonemap` / `--no-hyper-tonemap`; opt-in everywhere, off by default in all tiers
+    /// and `--play-look`) Unified global physical exposure, strict `f(0) = 0` black anchor, single
+    /// C1 sensitometric AgX inset/outset tone mapper with high luminous highlight headroom,
+    /// neutral-safe bimodal Oklab color rendering, and ISO-coupled luminance sensor noise
+    /// (`ShaderFeatures::hyper_tonemap`, `// sf:HYPER_TONEMAP+`). Off: compiles out completely.
+    pub hyper_tonemap: bool,
     /// Realistic station wear, scratches of time, worn multi-walk stairs, damp reflective recesses,
     /// and directional non-flat real-world station lighting (`--station-patina` / `--no-station-patina`;
     /// auto-enabled with `--subway`; off in outdoor `medium` so default city frames stay bit-identical).
@@ -1177,6 +1183,7 @@ impl Default for LookOptions {
             liquid_micro: true,
             photoreal: false,
             photo_tonemap: false,
+            hyper_tonemap: false,
             station_patina: false,
             station_gi: false,
             global_gi: false,
@@ -2527,6 +2534,9 @@ pub struct ShaderFeatures {
     /// Photographic filmic tone mapping and ground-weighted exposure metering (`--photo-tonemap`;
     /// `SF_PHOTO_TONEMAP`). Opt-in (`ALL` and `NONE` leave it false; inert on `medium`).
     pub photo_tonemap: bool,
+    /// Unified global physical exposure and sensitometric AgX tone mapping (`--hyper-tonemap`;
+    /// `// sf:HYPER_TONEMAP+`). Opt-in (`ALL` and `NONE` leave it false; 0 bytes when off).
+    pub hyper_tonemap: bool,
     /// Lived-in station wear, multi-walk stairs, damp reflective recesses, deep recessed micro-AO,
     /// and directional real-world lighting without flat room-filling ambient wash (`--station-patina`;
     /// `SF_STATION_PATINA`, `// sf:STATION_PATINA+`). Opt-in (`ALL` and `NONE` leave it false).
@@ -2651,6 +2661,7 @@ impl ShaderFeatures {
         skip_cladding_flood: false,
         photoreal: false,
         photo_tonemap: false,
+        hyper_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
@@ -2759,6 +2770,7 @@ impl ShaderFeatures {
         skip_cladding_flood: false,
         photoreal: false,
         photo_tonemap: false,
+        hyper_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
@@ -2923,6 +2935,7 @@ impl ShaderFeatures {
             skip_cladding_flood: false,
             photoreal: o.photoreal,
             photo_tonemap: o.photo_tonemap,
+            hyper_tonemap: o.hyper_tonemap,
             station_patina: o.station_patina,
             global_gi: o.global_gi,
             hybrid_reflect: o.hybrid_reflect,
@@ -3126,6 +3139,7 @@ impl ShaderFeatures {
         }
         l.photoreal &= self.photoreal;
         l.photo_tonemap &= self.photo_tonemap;
+        l.hyper_tonemap &= self.hyper_tonemap;
         l.station_patina &= self.station_patina;
         l.global_gi &= self.global_gi;
         l.hybrid_reflect &= self.hybrid_reflect;
@@ -3559,6 +3573,7 @@ fn sf_select_full(
         "OPTICS_PBR" => crate::optics_pbr::enabled() && weather_fx_floor,
         "OPTICS_PBR_ALL" => crate::optics_pbr::enabled(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
+        "HYPER_TONEMAP" => f.hyper_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
         "STATION_PATINA_ALL" => f.station_patina,
         // (`--global-gi`, `--hybrid-reflect`, `--radiance-cache`, `--global-patina`)

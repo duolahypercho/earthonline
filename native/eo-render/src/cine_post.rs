@@ -2242,6 +2242,8 @@ fn later_wgsl() -> String {
     o += &format!("const CAM_AIR_SHARPEN_EDGE: vec2<f32> = vec2<f32>({}, {});\n", f(CAM_AIR_SHARPEN_EDGE[0]), f(CAM_AIR_SHARPEN_EDGE[1]));
     // (`--anamorphic-lens`) cylindrical anamorphic lens optics constants & guard
     o += &crate::anamorphic::wgsl(bits & CAM_BIT_ANAMORPHIC != 0);
+    // (`--hyper-tonemap`) unified sensitometric AgX + neutral-safe Oklab constants (empty when off)
+    o += &crate::hyper_tonemap::wgsl(crate::look::shader_features().hyper_tonemap);
     o
 }
 
@@ -2308,6 +2310,10 @@ pub fn shader_source() -> String {
                     camera.push_str(crate::wgsl!("anamorphic.wgsl"));
                 }
                 camera.push_str(&crate::look::sf_select(crate::wgsl!("look_cine_camera.wgsl")));
+                if features.hyper_tonemap {
+                    camera.push_str("\n");
+                    camera.push_str(crate::wgsl!("hyper_tonemap.wgsl"));
+                }
                 camera
             }
         )
@@ -2872,7 +2878,10 @@ impl CineGpu {
         if camera && crate::look::shader_features().air_lens {
             air_lens_terms(&mut u, sun_alt_deg);
         }
-        if camera && crate::look::shader_features().photoreal {
+        if camera && crate::look::shader_features().hyper_tonemap {
+            let indoor = lift_car_w.clamp(0.0, 1.0).max(f64::from(garage_indoor.clamp(0.0, 1.0))).max(f64::from(station_indoor.clamp(0.0, 1.0)));
+            crate::hyper_tonemap::apply_uniform(&mut u, sun_alt_deg, overcast, bits, indoor);
+        } else if camera && crate::look::shader_features().photoreal {
             // (merge #88) an underground station (`station_indoor`) is indoor too: its exposure is the station's.
             let indoor = lift_car_w.clamp(0.0, 1.0).max(f64::from(garage_indoor.clamp(0.0, 1.0))).max(f64::from(station_indoor.clamp(0.0, 1.0)));
             photoreal_terms(&mut u, sun_alt_deg, overcast, bits, indoor);
@@ -4279,5 +4288,59 @@ mod tests {
         assert!((inside.cam3[1] as f64 - CAM_STATION_INDOOR_HIGHLIGHT_ROOM_EV).abs() < 1e-4, "highlight room expanded: {}", inside.cam3[1]);
         assert!((inside.cam9[3] - 1.0).abs() < 1e-6, "station_w carried in cam9.w");
         assert_eq!(inside.cam7[0], 1.0, "outdoor hour WB neutralized underground");
+    }
+
+    #[test]
+    fn hyper_tonemap_defaults_off_and_validates_wgsl_with_and_without_anamorphic() {
+        let def = crate::look::LookOptions::default();
+        assert!(!def.hyper_tonemap, "hyper_tonemap must default off");
+        assert!(!crate::look::ShaderFeatures::ALL.hyper_tonemap, "ALL leaves hyper_tonemap off");
+        assert!(!crate::look::ShaderFeatures::NONE.hyper_tonemap, "NONE leaves hyper_tonemap off");
+
+        let validate = |label: &str, src: &str| {
+            let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{label} validate: {e:?}"));
+            #[cfg(target_os = "macos")]
+            {
+                let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                    .unwrap_or_else(|e| panic!("{label} MSL: {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        };
+
+        // Off must emit zero hyper_tonemap shader code.
+        let mut f_off = crate::look::ShaderFeatures::NONE;
+        f_off.cinematic = true;
+        f_off.camera = true;
+        f_off.camera_bits = CAM_BITS_ALL;
+        crate::look::with_shader_features(f_off, || {
+            let post = shader_source();
+            assert!(!post.contains("cam_hyper_tonemap"), "off must strip hyper_tonemap completely");
+            assert!(!post.contains("HYPER_VIGNETTE"), "off must omit hyper_tonemap constants");
+        });
+
+        // On validates WGSL + Apple Metal MSL cleanly with/without `--anamorphic-lens` and `--photoreal`.
+        for anam in [false, true] {
+            for photoreal in [false, true] {
+                let mut f = crate::look::ShaderFeatures::NONE;
+                f.cinematic = true;
+                f.camera = true;
+                f.camera_bits = if anam { CAM_BITS_ALL | CAM_BIT_ANAMORPHIC } else { CAM_BITS_ALL };
+                f.anamorphic = anam;
+                f.photoreal = photoreal;
+                f.photo_tonemap = true;
+                f.cinematic_shaders = true;
+                f.auto_exposure_v2 = true;
+                f.hyper_tonemap = true;
+                crate::look::with_shader_features(f, || {
+                    validate("cine_camera.wgsl (hyper_tonemap)", &camera_compute_source());
+                    validate("look_cine.wgsl (hyper_tonemap)", &shader_source());
+                });
+            }
+        }
     }
 }
