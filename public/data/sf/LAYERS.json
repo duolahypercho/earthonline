@@ -1201,7 +1201,6 @@
     "eo-assets",
     "eo-data",
     "eo-landmarks",
-    "eo-render",
     "eo-streetscape"
    ],
    "tier": null,
