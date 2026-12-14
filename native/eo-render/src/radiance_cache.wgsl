@@ -131,6 +131,81 @@ fn rc_sanitize_rgb(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(rx, ry, rz);
 }
 
+// sf:SOURCE_LIGHTING-
+// Sample interior practical tubes (`li.kind == 4u && li.cos_outer < 0.0`, e.g. station ceiling
+// fluorescent bays, booth lights, and motivated BART train-doorway spill) that
+// `rt_eval_local_lights` skips when `SF_SOURCE_LIGHTING` is off, so DDGI probes inside
+// underground stations and covered interiors get genuine multi-bounce indirect light from
+// practicals with BVH wall-occlusion testing and strict Lambert energy conservation.
+fn rc_eval_interior_practicals(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+    if (rt_water.lights.x <= 0.5) {
+        return vec3<f32>(0.0);
+    }
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING+
+    // Bay Market's dedicated `rt_int_lights` loop already evaluated inside `rt_hit_light_ex`.
+    if (rt_in_interior_lights(p) > 0.001) {
+        return vec3<f32>(0.0);
+    }
+// sf:SOURCE_LIGHTING-
+    let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);
+    let frame_count = min(rt_local_count[0], max_l);
+    if (frame_count == 0u) {
+        return vec3<f32>(0.0);
+    }
+    var sum = vec3<f32>(0.0);
+    var dom_rgb = vec3<f32>(0.0);
+    var dom_score = 0.0;
+    var dom_dir = vec3<f32>(0.0, 1.0, 0.0);
+    var dom_t = 0.0;
+    for (var i = 0u; i < frame_count; i = i + 1u) {
+        let li = rt_fetch_local_light(i);
+        if (li.kind != 4u || li.cos_outer >= 0.0) {
+            continue;
+        }
+        let rng = li.range;
+        let dv = li.pos - p;
+        let d2 = dot(dv, dv);
+        if (d2 >= rng * rng || rng <= 0.1 || li.intensity <= 0.0) {
+            continue;
+        }
+        let d2c = max(d2, 0.12);
+        let dist = sqrt(d2c);
+        let l = dv / dist;
+        let nl = max(dot(n, l), 0.0);
+        if (nl <= 0.0) {
+            continue;
+        }
+        let ca = dot(-l, li.dir);
+        let shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+        if (shape <= 0.001) {
+            continue;
+        }
+        let u = dist / rng;
+        let u2 = u * u;
+        let win = clamp(1.0 - u2 * u2, 0.0, 1.0);
+        let atten = li.intensity * shape * win * win / d2c * nl;
+        let contrib = li.color * atten;
+        sum = sum + contrib;
+        let score = lk_luma(contrib);
+        if (score > dom_score) {
+            dom_score = score;
+            dom_rgb = contrib;
+            dom_dir = l;
+            dom_t = dist - 0.25;
+        }
+    }
+    if (dom_score > 0.001 && dom_t > 0.20) {
+        let vis = rt_sun_visible(p, dom_dir, dom_t);
+        if (vis < 0.5) {
+            // Drop occluded dominant fixture and damp residual sum so probes behind solid
+            // walls/slabs never leak practical light across rooms or station levels.
+            sum = max(sum - dom_rgb, vec3<f32>(0.0)) * 0.35;
+        }
+    }
+    return (clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)) / LK_PI) * sum;
+}
+// sf:end
+
 // Exact octahedral 1px gutter border-copy map: maps tile-local `(lx, ly) in 0..(oct_res + 2)`
 // to interior source coordinate `(sx, sy) in 0..oct_res`.
 fn rc_gutter_src(l: vec2<u32>, oct_res: u32) -> vec2<u32> {
@@ -276,9 +351,13 @@ fn rc_trace(
     rt_lamp_sequence = rt_pcg(pidx ^ rt_pcg(ray_idx ^ rt_pcg(rc.update_counts.z)));
 // sf:end
 // sf:RT_REFINE-
-    let direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, false);
+    var direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, false);
 // sf:RT_REFINE+
-    let direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, 0.65, false);
+    var direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, 0.65, false);
+// sf:SOURCE_LIGHTING-
+    if ((h.flags & RT_HF_WATER) == 0u) {
+        direct = direct + rc_eval_interior_practicals(hit_p + h.n * 0.03, h.n, h.albedo);
+    }
 // sf:end
 // sf:DYNAMIC_LIGHTING+
     let bounce = rc_diffuse_return(prev_irr, h.albedo, rc.params.w);

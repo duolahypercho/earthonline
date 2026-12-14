@@ -1854,4 +1854,52 @@ fn test_sample() {
             });
         }
     }
+
+    #[test]
+    fn radiance_cache_shader_samples_interior_practicals_without_source_lighting_and_validates() {
+        for source_lighting in [false, true] {
+            for interior_pbr in [false, true] {
+                for rt_refine in [false, true] {
+                    let f = crate::look::ShaderFeatures {
+                        radiance_cache: true,
+                        underwater_gi_atten: true,
+                        hybrid_reflect: true,
+                        interior_volumes: true,
+                        supermarket: interior_pbr,
+                        interior_pbr,
+                        rt_refine,
+                        source_lighting,
+                        ..crate::look::ShaderFeatures::NONE
+                    };
+                    crate::look::with_shader_features(f, || {
+                        let src = shader_source();
+                        assert_eq!(
+                            src.contains("fn rc_eval_interior_practicals("),
+                            !source_lighting,
+                            "source_lighting={source_lighting}, interior_pbr={interior_pbr}, rt_refine={rt_refine}"
+                        );
+                        assert_eq!(
+                            src.contains("rt_in_interior_lights(p) > 0.001"),
+                            interior_pbr && !source_lighting,
+                            "Bay Market double-count guard mismatch"
+                        );
+                        let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| {
+                            panic!(
+                                "sl={source_lighting} ipbr={interior_pbr} ref={rt_refine} parse:\n{}",
+                                e.emit_to_string(&src)
+                            )
+                        });
+                        wgpu::naga::valid::Validator::new(
+                            wgpu::naga::valid::ValidationFlags::all(),
+                            wgpu::naga::valid::Capabilities::all(),
+                        )
+                        .validate(&m)
+                        .unwrap_or_else(|e| {
+                            panic!("sl={source_lighting} ipbr={interior_pbr} ref={rt_refine} validate: {e:?}")
+                        });
+                    });
+                }
+            }
+        }
+    }
 }
