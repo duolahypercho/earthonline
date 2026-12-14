@@ -23,17 +23,18 @@
 
 // Full weight to this distance from the eye, none past the second (m): the cars a shot
 // is about; past them the reflections as before.
-const AG_RT_FULL_M: f32 = 24.0;
-const AG_RT_END_M: f32 = 40.0;
+const AG_RT_FULL_M: f32 = 30.0;
+const AG_RT_END_M: f32 = 46.0;
 // The ray leaves the surface this far along its normal, plus a share of the distance
 // (the depth buffer's and the traced copy's precision), m; reach covers the opposing street
 // canyon and nearby towers (`AG_RT_REACH_M`), with a compact secondary sun-shadow reach
 // (`AG_RT_SHADOW_REACH_M`) and sky-light share (`AG_RT_HIT_SKY`).
 const AG_RT_BIAS_M: f32 = 0.035;
 const AG_RT_BIAS_PER_M: f32 = 0.0008;
-const AG_RT_REACH_M: f32 = 160.0;
+const AG_RT_REACH_M: f32 = 200.0;
 const AG_RT_SHADOW_REACH_M: f32 = 100.0;
 const AG_RT_HIT_SKY: f32 = 0.72;
+const AG_RT_CROWN_GAP: f32 = 0.35;
 // The traced copy of a car is its simpler body (agents.rs `build_vehicle_rt_library`:
 // LOD 1), not the one drawn: starting the hardware ray query past the car's own OBB exit
 // (plus this margin for the copy's lag behind a moving car) skips self-hits in one traversal.
@@ -51,6 +52,7 @@ const AG_RT_MAX_WHITE: f32 = 32.0;
 var<private> ag_rt_mode: u32 = 0u;
 var<private> ag_rt_w: f32 = 0.0;
 var<private> ag_rt_hit: bool = false;
+var<private> ag_rt_sky_share: f32 = 1.0;
 var<private> ag_rt_rad: vec3<f32> = vec3<f32>(0.0);
 
 // Analytical exit distance past the shaded car's own traced LOD 1 proxy box in car-local
@@ -131,7 +133,13 @@ fn ag_rt_prepare(in: AgOut, g: AgSurf, k: AgCar, paint: bool) {
     var rough = sky_coat_rough;
     if (paint && sky_coat > 0.0) {
         mode = 1u;
-        w = w * (1.0 - smoothstep(0.16, 0.30, rough));
+        // Preserve authentic factory polyurethane clearcoat gloss (`0.028..0.055`) on clean
+        // body panels while keeping weathered/filmed or failed-lacquer cars naturally dull.
+        let clean_k = 1.0 - smoothstep(0.14, 0.24, rough);
+        sky_coat_rough = mix(rough, min(rough * 0.52, 0.055), clean_k * w);
+        sky_coat = mix(sky_coat, max(sky_coat, 0.90), clean_k * w * smoothstep(0.35, 0.75, sky_coat));
+        rough = sky_coat_rough;
+        w = w * (1.0 - smoothstep(0.18, 0.34, rough));
     } else if (k.glass && k.role != AG_ROLE_LENS) {
         mode = 2u;
         rough = g.s.rough;
@@ -161,16 +169,20 @@ fn ag_rt_prepare(in: AgOut, g: AgSurf, k: AgCar, paint: bool) {
     let tmin = ag_rt_self_exit(o, d, in.agent);
     let h = rt_hit(o, d, tmin, AG_RT_REACH_M);
     var rad = vec3<f32>(0.0);
+    var sky_share = 1.0;
     if (h.hit) {
 // sf:RT_REFINE-
         rad = rt_hit_light(h, o, d, AG_RT_HIT_SKY, AG_RT_SHADOW_REACH_M);
 // sf:RT_REFINE+
         rad = rt_hit_light(h, o, d, AG_RT_HIT_SKY, AG_RT_SHADOW_REACH_M, 1.0);
 // sf:end
+        sky_share = select(0.0, AG_RT_CROWN_GAP, (h.flags & RT_HF_FOLIAGE) != 0u);
+        rad = rad * (1.0 - sky_share);
     }
     let cap = AG_RT_MAX_WHITE / max(look.key.w, 0.15);
     ag_rt_rad = clamp(max(rad, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(cap));
     ag_rt_hit = h.hit;
+    ag_rt_sky_share = sky_share;
     ag_rt_w = w;
     ag_rt_mode = mode;
 }
@@ -217,7 +229,25 @@ fn ag_rt_coat(orig: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
     if (ag_rt_mode != 1u && ag_rt_mode != 2u) {
         return orig;
     }
-    return mix(orig, select(sky, ag_rt_rad, ag_rt_hit), ag_rt_w);
+    let traced = ag_rt_rad + sky * ag_rt_sky_share;
+    return mix(orig, traced, ag_rt_w);
+}
+
+// Traced clearcoat already resolves true 3D building/canyon occlusion via BVH traversal;
+// avoid double-occluding it with diffuse canyon `ao` (matching `ag_rt_base` on glass).
+fn ag_rt_coat_occ(orig: f32, so: f32) -> f32 {
+    if (ag_rt_mode != 1u) {
+        return orig;
+    }
+    return mix(orig, glass_trace_occ(so), ag_rt_w);
+}
+
+// Automotive polyurethane clearcoat Fresnel F0 (~0.054, IOR 1.60) on traced car paint.
+fn ag_rt_coat_f0() -> f32 {
+    if (ag_rt_mode != 1u) {
+        return 0.04;
+    }
+    return mix(0.04, 0.054, ag_rt_w);
 }
 
 // Inside look_light: the base layer's indirect specular `orig` (look_light `sky_sr_spec`:
@@ -229,8 +259,9 @@ fn ag_rt_coat(orig: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
 // marched at the lacquer's sharp lobe on the body's normal and laid over the rough base as
 // sharp, broken patches; the lacquer over it carries the sharp reflection.
 fn ag_rt_base(orig: vec3<f32>, sky: vec3<f32>, rad_e: vec3<f32>, fss: vec3<f32>, so: f32) -> vec3<f32> {
+    let traced_env = ag_rt_rad + sky * ag_rt_sky_share;
     if (ag_rt_mode == 2u || ag_rt_mode == 3u) {
-        let traced = select(sky, ag_rt_rad, ag_rt_hit) * fss * glass_trace_occ(so);
+        let traced = traced_env * fss * glass_trace_occ(so);
         return mix(orig, traced, ag_rt_w);
     }
     if (ag_rt_mode == 1u) {
