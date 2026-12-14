@@ -138,7 +138,7 @@ pub fn cache_tag() -> String {
         (variety(), "stucco-variety-v1"),
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
-        (open_bay_windows(), "open-bay-windows-v1"),
+        (open_bay_windows(), "open-bay-windows-v3"),
     ]
     .into_iter()
     .filter(|t| t.0)
@@ -751,7 +751,10 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             reserve = MEASURED_ROOF_ZONE_M.0 + z * (MEASURED_ROOF_ZONE_M.1 - MEASURED_ROOF_ZONE_M.0);
             parapet_h = reserve - ROOF_DECK_M;
         }
-        height = height.max(garage_storey + MEASURED_UPPER_STOREY_M + reserve);
+        let upper_min = if open_bay_windows() { 2.98 } else { MEASURED_UPPER_STOREY_M };
+        height = height.max(garage_storey + upper_min + reserve);
+    } else if open_bay_windows() && !retail {
+        height = height.max(garage_storey + 2.98 + reserve);
     }
     // (`--ground-level`) the height laid out in storeys of a real band
     let banded = ground_level_storeys() && !retail;
@@ -847,8 +850,16 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         };
         per.insert("0".into(), g);
         for s in 1..storeys.len() {
-            // (`--ground-level`) the head under the storey's top by a header, uncapped
-            let head = if banded { storeys[s] - HEADER_M } else { (storeys[s] - 0.32).min(2.3) };
+            // (`--ground-level`) the head under the storey's top by a header, uncapped;
+            // (`open_bay_windows`, enterable Sunset houses) real 1940s SF Sunset 9'0" living-floor
+            // windows run from knee-height sill (~0.52 m) up to ~2.44 m head (well above a 1.75 m person).
+            let head = if open_bay_windows() && s == 1 {
+                (storeys[s] - 0.34).min(2.46)
+            } else if banded {
+                storeys[s] - HEADER_M
+            } else {
+                (storeys[s] - 0.32).min(2.3)
+            };
             let ornate = s <= ORNAMENT_STOREYS;
             let v = if covered || (is_picture && st.truthy("moderneBay") && s == 1) {
                 if open_bay_windows() {
@@ -856,8 +867,8 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
                     // daylight pour in and lets viewers see straight out/in through the bay window.
                     json!({
                         "window": "punched",
-                        "openingWidth": (width - 0.55).max(0.85),
-                        "sillHeight": 0.78,
+                        "openingWidth": (width - 0.38).max(0.95),
+                        "sillHeight": if s == 1 { 0.52 } else { 0.78 },
                         "head": head,
                         "mullions": 0,
                         "transoms": 0,
@@ -869,7 +880,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
                 json!({
                     "window": "punched",
                     "openingWidth": PICTURE_MAX_M.min(width - 0.7),
-                    "sillHeight": if style == "marina-mediterranean" && s == 1 { 0.35 } else { 0.75 },
+                    "sillHeight": if style == "marina-mediterranean" && s == 1 { 0.35 } else if open_bay_windows() && s == 1 { 0.52 } else { 0.75 },
                     "head": head,
                     "mullions": if ornate { st.at("pictureMullions").cloned().unwrap_or(J::Null) } else { json!(1) },
                     "transoms": if style == "richmond-row" { 1 } else { 0 },
@@ -882,7 +893,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
                 })
             } else {
                 json!({
-                    "window": "punched", "openingWidth": 1.4f64.min(width - 0.8), "sillHeight": 0.9, "head": head,
+                    "window": "punched", "openingWidth": 1.4f64.min(width - 0.8), "sillHeight": if open_bay_windows() && s == 1 { 0.56 } else { 0.9 }, "head": head,
                     "mullions": st.at("smallMullions").cloned().unwrap_or(J::Null),
                     "transoms": if s == 1 { st.at("smallTransoms").cloned().unwrap_or(J::Null) } else { json!(0) },
                 })
@@ -1452,9 +1463,10 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
     if open_bay_windows() {
         // Emit apron + head wall bands instead of one solid wall block so canted-bay windows stay two-way see-through.
         let mut y_band = y_base;
-        for st in storeys.iter().skip(1) {
-            let y_sill = (y_base + 0.25).max(lift + st.y0 + 0.75);
-            let y_head = lift + st.y1 - 0.32;
+        for (s, st) in storeys.iter().enumerate().skip(1) {
+            let sill_off = if s == 1 { 0.52 } else { 0.75 };
+            let y_sill = (y_base + 0.16).max(lift + st.y0 + sill_off);
+            let y_head = lift + st.y1 - 0.34;
             if y_sill > y_band + 0.02 {
                 plan.add_prism(prism_args("bay", "wall", outline(0.0), y_band, y_sill, tag("canted-bay-apron"), None));
             }
@@ -1481,8 +1493,9 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
         }
         let detail_on = crate::typology::detail_enabled();
         for (s, st) in storeys.iter().enumerate().skip(1) {
-            let y_sill = (y_base + 0.25).max(lift + st.y0 + 0.75);
-            let y_head = lift + st.y1 - 0.32;
+            let sill_off = if open_bay_windows() && s == 1 { 0.52 } else { 0.75 };
+            let y_sill = (y_base + if open_bay_windows() { 0.16 } else { 0.25 }).max(lift + st.y0 + sill_off);
+            let y_head = lift + st.y1 - if open_bay_windows() { 0.34 } else { 0.32 };
             if !(y_head - y_sill > 0.8) {
                 continue;
             }
@@ -1561,8 +1574,9 @@ fn add_curved_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
     ));
     let mut y = y_base;
     for (s, st) in storeys.iter().enumerate().skip(1) {
-        let y_sill = (y_base + 0.25).max(lift + st.y0 + 0.75);
-        let y_head = lift + st.y1 - 0.32;
+        let sill_off = if open_bay_windows() && s == 1 { 0.52 } else { 0.75 };
+        let y_sill = (y_base + if open_bay_windows() { 0.16 } else { 0.25 }).max(lift + st.y0 + sill_off);
+        let y_head = lift + st.y1 - if open_bay_windows() { 0.34 } else { 0.32 };
         if !(y_head - y_sill > 0.8) {
             continue;
         }
@@ -1776,8 +1790,8 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
         let radius = 0.36f64.min(depth - 0.02);
         let storey = &storeys[1];
         let y0 = lift + storey.y0 + 0.1;
-        let y_sill = lift + storey.y0 + 0.8;
-        let y_head = lift + storey.y1 - 0.38;
+        let y_sill = lift + storey.y0 + if open_bay_windows() { 0.52 } else { 0.8 };
+        let y_head = lift + storey.y1 - if open_bay_windows() { 0.36 } else { 0.38 };
         let y1 = lift + storey.y1 - 0.12;
         if y_head - y_sill > 0.6 && width > 2.0 * radius + 0.4 {
             let solid = rounded_bay(&front.basis, s0, s1, depth, radius, 3);

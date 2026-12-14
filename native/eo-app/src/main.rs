@@ -3278,19 +3278,30 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         let ground = |x, z| street_world.as_ref().map_or_else(|| elevation.ground(x, z), |w| w.surface_at(x, z, None));
         Some(Arc::new(house::House::build(args.interior_lighting, finishes.as_ref(), record, &ground, street_world.as_deref(), &paths.repo_root, kit_lib.as_ref().unwrap(), &mut authored.materials)?))
     } else { None };
-    // (`--enterable-houses` + `--house-interior-detail`) furnished interior, warm ceiling lighting,
-    // and walkable furniture collision for the featured Sunset stucco-row house on 37th Avenue.
-    let stucco_house = if eo_render::kit::enterable_houses()
+    // (`--enterable-houses` + `--house-interior-detail`) furnished interior, Cycles-baked F_UV0_MAPS
+    // hero assets, warm ceiling lighting, local reflection probes, and walkable furniture collision
+    // for the featured Sunset stucco-row house on 37th Avenue.
+    let (stucco_house, mut stucco_house_hero_lib) = if eo_render::kit::enterable_houses()
         && eo_render::enterable::house_interior_detail()
         && let (Some(sw), Some(kl)) = (street_world.as_deref(), kit_lib.as_ref())
     {
         let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).map_err(|e| anyhow::anyhow!("{e}"))?;
         let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
         match kit_doors::walk_in_house(&kc, &city, sw) {
-            Some(entry) => Some(Arc::new(house_furnishings::StuccoHouseInterior::build_for_entry(&paths.repo_root, &entry, kl, &mut authored.materials)?)),
-            None => None,
+            Some(entry) => {
+                let (interior, hero_lib) = house_furnishings::StuccoHouseInterior::build_for_entry(
+                    &paths.repo_root,
+                    &entry,
+                    kl,
+                    &mut authored.materials,
+                )?;
+                (Some(Arc::new(interior)), hero_lib)
+            }
+            None => (None, None),
         }
-    } else { None };
+    } else {
+        (None, None)
+    };
     // (`--supermarket`) the walkable Bay Market on its footprint, claimed from the kit and the far layer.
     let mut supermarket_loaded = if args.supermarket {
         let record = city.buildings.iter().find(|b| supermarket::owns(&b.id)).ok_or_else(|| anyhow::anyhow!("missing the Bay Market's footprint ({})", supermarket::ID))?;
@@ -3422,7 +3433,11 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut station_heroes_idx: Option<usize> = None;
     let mut ggb_heroes_idx: Option<usize> = None;
     let mut city_heroes_idx: Option<usize> = None;
+    let mut stucco_house_heroes_idx: Option<usize> = None;
     if uv0_maps_enabled() && kit_lib.is_some() {
+        if let Some(lib) = stucco_house_hero_lib.take() && !lib.is_empty() {
+            stucco_house_heroes_idx = Some(hero_uv0.register(lib));
+        }
         if eo_landmarks::features::subway() {
             let loaded = station_modular::StationModularAssets::load(&paths.repo_root, &mut authored.materials);
             if !loaded.is_empty() {
@@ -4050,7 +4065,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         (first, scene.objects.len())
     });
     if let Some(sh) = &stucco_house {
-        let count = sh.append(&mut scene);
+        let hero_lib = stucco_house_heroes_idx.and_then(|i| hero_uv0.get(i));
+        let count = sh.append(&mut scene, &authored.materials, hero_lib);
         eprintln!("stucco house interior: {count} furniture draw objects appended");
     }
     let supermarket_handles = supermarket.as_ref().map(|sm| sm.append(&mut scene, &authored.materials)); // (`--supermarket`)

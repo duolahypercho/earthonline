@@ -819,13 +819,15 @@ pub fn showcase_camera(
             let len = ds.hypot(dw).max(0.5);
             let (us, uw) = (ds / len, dw / len);
             let t_along = (((fs - fl.foot[0]) * us + (fw - fl.foot[1]) * uw) / len).clamp(0.0, 1.0);
-            let cam_t = (t_along + 0.24).min(0.84);
+            let cam_t = (t_along + 0.30).min(0.94);
             let cam_s = fl.foot[0] + ds * cam_t;
             let cam_w = fl.foot[1] + dw * cam_t;
+            let lo_y = e.interior.floors.get(fl.lo).map_or(e.floor, |f| f.0);
             let hi_y = e.interior.floors.get(fl.hi).map_or(e.sill, |f| f.0);
-            let cam_y = (feet.y + 1.16).min(hi_y - 0.34);
+            let stair_y_at_cam = lo_y + (hi_y - lo_y) * cam_t;
+            let cam_y = (stair_y_at_cam + 1.48).min(hi_y + 1.42);
             let (ex, ez) = bs.at(cam_s, cam_w);
-            (DVec3::new(ex, cam_y, ez), feet + DVec3::Y * 0.88, 50.0f32, -2)
+            (DVec3::new(ex, cam_y, ez), feet + DVec3::Y * 1.05, 58.0f32, -2)
         } else {
             let best_room = e
                 .interior
@@ -869,27 +871,30 @@ pub fn showcase_camera(
                 } else {
                     room_camera_corner(e, &r.rect, r.storey, &r.id, &r.kind)
                 };
-                let cam_y = (r.floor_y + 1.44).min(r.ceiling_y - 0.35);
+                let cam_y = (r.floor_y + 1.36).min(r.ceiling_y - 0.35);
+                // Match authentic 22-24 mm real-life house-tour vlog lenses (58-60 deg vertical FOV
+                // at chest-eye height 1.36 m) so floor, 9'0" ceiling, tall bay windows, hero furnishings
+                // and standing avatar read with true architectural proportion and spaciousness.
                 let fov = if r.kind == "garage" {
-                    50.0f32
+                    58.0f32
                 } else if matches!(r.kind.as_str(), "living" | "dining") {
-                    46.0f32
+                    60.0f32
                 } else {
-                    52.0f32
+                    56.0f32
                 };
-                // Blend aim gently toward the sunlit front windows (living) or wide-open garage doorway
+                // Blend aim gently toward the sunlit front bay windows (living) or wide-open garage doorway
                 // onto 37th Avenue (garage) so the outdoor connection anchors the composition.
                 let target = if r.kind == "living" {
                     let (wx, wz) = bs.at((r.rect[0] + r.rect[1]) * 0.5, r.rect[3]);
-                    let win_mid = DVec3::new(wx, r.floor_y + 1.38, wz);
-                    (feet + DVec3::Y * 1.05).lerp(win_mid, 0.24)
+                    let win_mid = DVec3::new(wx, r.floor_y + 1.44, wz);
+                    (feet + DVec3::Y * 1.18).lerp(win_mid, 0.26)
                 } else if r.kind == "garage" {
                     let door_s = e.interior.garage_opening.as_ref().map_or((r.rect[0] + r.rect[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
                     let (gx, gz) = bs.at(door_s, r.rect[3]);
-                    let door_mid = DVec3::new(gx, r.floor_y + 1.15, gz);
-                    (feet + DVec3::Y * 1.05).lerp(door_mid, 0.48)
+                    let door_mid = DVec3::new(gx, r.floor_y + 1.18, gz);
+                    (feet + DVec3::Y * 1.10).lerp(door_mid, 0.44)
                 } else {
-                    feet + DVec3::Y * 1.04
+                    feet + DVec3::Y * 1.12
                 };
                 (DVec3::new(ex, cam_y, ez), target, fov, idx as i32)
             } else {

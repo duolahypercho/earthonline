@@ -478,6 +478,9 @@ fn collect_interior_probes(world: &World) -> Vec<eo_render::probe_grid::Interior
     {
         probes.push(p);
     }
+    if let Some(sh) = &world.stucco_house {
+        probes.extend(sh.interior_probes.iter().copied());
+    }
     if let Some(st) = &world.station
         && let Some(ls) = st.lights_spec()
     {

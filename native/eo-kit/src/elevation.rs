@@ -1489,8 +1489,11 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
                     plan.add_box(&basis, PartArgs::new("door-leaf", "metal", ls0 + 0.02, ls1 - 0.02, op.y0 + 0.02, op.y0 + 0.18, w_leaf + 0.016, w_leaf + 0.036).common(&common).shadow(false).meta(leaf_meta(false)));
                 }
             }
-            // Recessed wrought-iron residential porch sconce lantern (strictly inside vestibule, w < 0, zero clutter conflict)
+            // Recessed wrought-iron residential porch sconce lantern (strictly inside vestibule, w < 0, zero clutter conflict).
+            // Skip on openable stair-porch entries (`open_bay_windows`) where a hanging mouth lantern
+            // sits inside the player's stair headroom envelope.
             if detail
+                && !crate::archetypes::stucco_row::open_bay_windows()
                 && storey.index == 0
                 && recess >= 0.28
                 && (op.s1 - op.s0) >= 0.85

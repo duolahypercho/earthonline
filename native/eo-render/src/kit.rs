@@ -1432,18 +1432,30 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     let open_garage = crate::enterable::furnished_building() == Some(b) && crate::enterable::house_interior_detail();
                     if open_garage {
                         let saved_parts = std::mem::take(&mut planned.plan.parts);
-                        // Remove closed ground-floor garage roller curtain AND close-detail slats/panels/handle
-                        // so the garage door opens completely onto 37th Ave (frames, stucco casing & weatherstrip remain).
+                        let garage_bounds: Vec<(f64, f64, f64, f64)> = saved_parts
+                            .iter()
+                            .filter(|p| p.kind == "roller-door")
+                            .map(|p| (p.s0 - 0.05, p.s1 + 0.05, p.y0 - 0.05, p.y1 + 0.05))
+                            .collect();
+                        let in_garage_opening = |p: &eo_kit::elevation::Part| {
+                            p.storey == Some(0)
+                                && matches!(p.kind.as_str(), "frame" | "glass")
+                                && garage_bounds.iter().any(|&(s0, s1, y0, y1)| p.s0 >= s0 && p.s1 <= s1 && p.y0 >= y0 && p.y1 <= y1)
+                        };
+                        // Remove closed ground-floor garage roller curtain, close-detail slats/panels/lites/handle,
+                        // and low-hanging `--kit-detail` porch-mouth lanterns that obstruct stair headroom.
                         planned.plan.parts = saved_parts
                             .iter()
                             .filter(|p| {
                                 !matches!(
                                     p.kind.as_str(),
-                                    "roller-door" | "roller-slat" | "roller-bar" | "door-rib" | "door-panel" | "roller-hardware"
+                                    "roller-door" | "roller-slat" | "roller-bar" | "door-rib" | "door-panel" | "roller-hardware" | "porch-lantern"
                                 ) && !matches!(
                                     p.meta.get("part").and_then(|v| v.as_str()),
                                     Some("door-panel" | "door-rib" | "door-lite" | "garage-handle")
-                                ) && !(p.kind == "door-lite" && p.storey == Some(0))
+                                ) && p.meta.get("porchLantern").is_none()
+                                    && !(p.kind == "door-lite" && p.storey == Some(0))
+                                    && !in_garage_opening(p)
                             })
                             .cloned()
                             .collect();
@@ -1942,7 +1954,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             // that moves drawn geometry) and the data it reads
             h.update(b"house-plans-v2"); // v2: walls stop under the slab above
             if crate::enterable::house_interior_detail() {
-                h.update(b"house-interior-detail-v8");
+                h.update(b"house-interior-detail-v10");
                 if let Some(fb) = crate::enterable::furnished_building() {
                     h.update(&fb.to_le_bytes());
                 }
