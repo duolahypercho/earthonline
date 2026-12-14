@@ -538,12 +538,16 @@ enum F {
     /// the projecting pavilion cornice corona (`y = 15.10 m`), stepping cleanly around all 6 column
     /// resaults (cream-stone albedo by day with 0% daytime glow; razor-sharp `5000K` graze at night).
     CorniceCove,
+    /// (`--ferry-architecture`) Live-animatable 4-face tower clock hands emitted at exact `12:00`
+    /// in deterministic `[face0_hour, face0_minute, ..., face3_hour, face3_minute]` order (`24`
+    /// vertices per hand, `192` vertices total) for real-time rotation via `clock_face_specs`.
+    ClockHands,
 }
 
 /// key, kit finish (kit-material-specs.json), casts, footway, and a vertex-colour part's roughness and metalness.
 /// Every part carries either a shared 4K CC0 kit finish or an explicit `:surface` semantic tag suffix.
 type PartSpec = (&'static str, Option<&'static str>, bool, bool, f64, f64);
-const PARTS: [PartSpec; 20] = [
+const PARTS: [PartSpec; 21] = [
     ("stone", None, true, false, 0.0, 0.0),       // main body Colusa sandstone (limestone-ashlar), set below
     ("trim", Some("cast-stone-trim"), true, false, 0.0, 0.0),
     ("tower", None, true, false, 0.0, 0.0),       // smooth painted off-white clock tower, set below
@@ -572,6 +576,7 @@ const PARTS: [PartSpec; 20] = [
     ("neon:emissive-glass", None, false, false, 0.22, 0.0),
     ("pavilion-glass:clear-glass", None, false, false, 0.05, 0.0),
     ("cornice-cove:emissive-glass", None, false, false, 0.25, 0.0),
+    ("clock-hands", Some("painted-steel"), true, false, 0.0, 0.0),
 ];
 
 struct B {
@@ -2366,9 +2371,9 @@ pub fn build_stitched(
             .iter()
             .map(|&c| {
                 if bay_mezz {
-                    // Bayward lunette arches sitting directly above the cantilevered glass mezzanine
-                    // (10_Ferry_Building_clock_tower_as_seen_from_the_Nort.jpg).
-                    Op { s: c, w: 5.2, sill: 9.0, spring: 9.6, arch: true }
+                    // Bayward lunette arches sitting cleanly above the cantilevered glass mezzanine
+                    // (`y_top = 8.45 m`, lunette sill `9.20 m`, spring `9.85 m`, crown `12.45 m`).
+                    Op { s: c, w: 5.2, sill: 9.20, spring: 9.85, arch: true }
                 } else {
                     Op { s: c, w: inf.upper_arch_width_m, sill: inf.upper_sill_m, spring: inf.upper_spring_m, arch: true }
                 }
@@ -2393,7 +2398,26 @@ pub fn build_stitched(
         }
         for o in &upper {
             if bay_mezz {
-                b.opening_in(F::BayMetal, F::BayMetal, &w, o, upper_reveal, Back::Glass, 0.3, true, true);
+                // Sleek shallow standing-seam metal reveal (`0.22 m` instead of `0.70 m` masonry cave)
+                // with a slim flush metal arch rim (NO chunky projecting stone keystone!) so `hero6`
+                // views the real glazed diamond-lattice lunettes cleanly above the mezzanine canopy.
+                b.opening_in(F::BayMetal, F::BayMetal, &w, o, 0.22, Back::Glass, 0.0, true, true);
+                let rim_c = mul(b.tone(F::BayMetal), 0.90);
+                let want_b = b.wn(&w, 1.0);
+                let (r0, r1, pr_r) = (o.r(), o.r() + 0.11, 0.055);
+                for ai in 0..ARC {
+                    let a0 = PI - PI * ai as f64 / ARC as f64;
+                    let a1 = PI - PI * (ai + 1) as f64 / ARC as f64;
+                    let at = |b: &B, th: f64, rr: f64, dd: f64| b.p(&w, o.s + rr * th.cos(), o.spring + rr * th.sin(), dd);
+                    let f_q = [at(&b, a0, r0, pr_r), at(&b, a1, r0, pr_r), at(&b, a1, r1, pr_r), at(&b, a0, r1, pr_r)];
+                    let o_q = [at(&b, a0, r1, 0.0), at(&b, a1, r1, 0.0), at(&b, a1, r1, pr_r), at(&b, a0, r1, pr_r)];
+                    let mid_a = 0.5 * (a0 + a1);
+                    let t_a = b.wt(&w, mid_a.cos());
+                    let out_n = [t_a[0], mid_a.sin(), t_a[2]];
+                    let m_bm = b.mesh(F::BayMetal);
+                    quad(m_bm, f_q[0], f_q[1], f_q[2], f_q[3], rim_c, want_b);
+                    quad(m_bm, o_q[0], o_q[1], o_q[2], o_q[3], rim_c, out_n);
+                }
             } else {
                 b.opening(&w, o, upper_reveal, Back::Glass, 0.3, true, true);
                 // dirt washed off the sill, down to the string course and over its face
@@ -2960,7 +2984,20 @@ pub fn build_stitched(
         ops.extend(mezz_ops);
         let scy = if b.arch_v2 { 7.60 } else { inf.pavilion_arch_spring_m + inf.pavilion_arch_width_m / 2.0 + 0.25 };
         let side_ptop = ptop;
-        b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, side_ptop - 0.28], &[scy], 0.0, &ops, 1.0);
+        if interior_on {
+            // (`--ferry-interior`) Keep the projecting exterior pavilion return (`v = 0..pd`) 100% intact
+            // full height while clipping the hidden interior tail (`v = pback..0`) strictly above the wing
+            // roof (`c1 - 0.1 .. side_ptop - 0.28`) so zero blank stone curtain blocks 2F clerestory arches!
+            let (ext_span, int_span) = if front_at_end {
+                ([w.len - pd, w.len], [0.0, w.len - pd])
+            } else {
+                ([0.0, pd], [pd, w.len])
+            };
+            b.panel_bands(F::Stone, &w, ext_span, [foot, side_ptop - 0.28], &[scy], 0.0, &ops, 1.0);
+            b.panel(F::Stone, &w, int_span, [c1 - 0.1, side_ptop - 0.28], 0.0, 1.0, &[], 1.0);
+        } else {
+            b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, side_ptop - 0.28], &[scy], 0.0, &ops, 1.0);
+        }
         b.opening(&w, &ground_op, wall_t + 0.6, Back::Shop, 0.42, false, false);
         if b.arch_v2 {
             b.fanlight_diamond_tracery(&w, &ground_op, -(wall_t + 0.6), 0.10, 0.12, F::Sash);
@@ -3001,13 +3038,24 @@ pub fn build_stitched(
             b.wbox(F::Trim, &w, ext(0.5), [side_ptop - 0.6, side_ptop - 0.3], [0.0, 0.5], false, true, 1.0);
             b.wbox(F::Stone, &w, [0.0, w.len], [side_ptop - 0.3, side_ptop], [-0.5, 0.0], true, false, 1.0);
         }
-        let spans = [[0.0, ground_op.l()], [ground_op.rt(), w.len]];
+        let spans = if interior_on {
+            if front_at_end {
+                [[w.len - pd, ground_op.l()], [ground_op.rt(), w.len]]
+            } else {
+                [[0.0, ground_op.l()], [ground_op.rt(), pd]]
+            }
+        } else {
+            [[0.0, ground_op.l()], [ground_op.rt(), w.len]]
+        };
         b.plinth(&w, &spans, foot, (inf.plinth_m, 0.14));
         b.rustication(&w, &spans, if b.arch_v2 { 4.90 } else { inf.pavilion_arch_spring_m });
     }
     {
         let w = prear;
-        b.panel(F::Stone, &w, [0.0, w.len], [c1 - 1.0, ptop - 0.3], 0.0, 1.0, &[], 1.0);
+        // (`--ferry-interior`) Start `prear` cleanly above wing roof eave (`c1 + 0.1 = 15.7 m`) so
+        // the pavilion attic rear wall stays watertight outside while leaving the 2F clerestory light-court open.
+        let prear_y0 = if interior_on { c1 + 0.1 } else { c1 - 1.0 };
+        b.panel(F::Stone, &w, [0.0, w.len], [prear_y0, ptop - 0.3], 0.0, 1.0, &[], 1.0);
         b.wbox(F::Stone, &w, [0.0, w.len], [ptop - 0.3, ptop], [-0.5, 0.0], true, false, 1.0);
         b.wbox(F::Trim, &w, [-0.5, w.len + 0.5], [ptop - 0.6, ptop - 0.3], [0.0, 0.5], false, true, 1.0);
     }
@@ -3085,12 +3133,13 @@ pub fn build_stitched(
     if b.arch_v2 {
         // 1. Bayward cantilevered brushed-pewter steel-and-glass mezzanine overhang (`12_day_bay_mezzanine_cafes.jpg`
         //    & `10_Ferry_Building_clock_tower...jpg`): weathered slate-pewter fascia (`F::BayMetal`), diagonal
-        //    pier brackets, and clear ribbon glazing topping out at `y = 8.55 m` cleanly below lunette sills (`9.0 m`).
-        let proj = 2.55;
-        let (y_bot, y_sill, y_head, y_top) = (5.05, 5.45, 8.15, 8.55);
+        //    pier brackets, and clear ribbon glazing topping out at `y = 8.45 m` cleanly below lunette sills (`9.20 m`),
+        //    with flush roof cap `d = -0.15..proj + 0.14` so ZERO arch rims ever clip through the canopy (`hero6`).
+        let proj = 2.25;
+        let (y_bot, y_sill, y_head, y_top) = (5.05, 5.45, 8.05, 8.45);
         let (s0, s1) = (2.0, bay.len - 2.0);
         b.wbox(F::BayMetal, &bay, [s0, s1], [y_bot, y_sill], [0.0, proj], false, true, 0.90);
-        b.wbox(F::BayMetal, &bay, [s0, s1], [y_head, y_top], [0.0, proj + 0.14], false, true, 0.96);
+        b.wbox(F::BayMetal, &bay, [s0, s1], [y_head, y_top], [-0.15, proj + 0.14], false, true, 0.96);
         b.wbox(F::BayMetal, &bay, [s0, s0 + 0.35], [y_sill, y_head], [0.0, proj], false, false, 0.94);
         b.wbox(F::BayMetal, &bay, [s1 - 0.35, s1], [y_sill, y_head], [0.0, proj], false, false, 0.94);
         // Continuous ribbon glazing set back 0.14 m inside the pewter fascia.
@@ -3130,16 +3179,16 @@ pub fn build_stitched(
         }
 
         // 2. Iconic two-sided open-backed rooftop `PORT OF SAN FRANCISCO` crimson neon sign
-        //    (Sheet A-01 sightline calibration): anchored cleanly onto the east slope of the nave
-        //    roof monitor (`v = -0.62 * depth`, `y = 20.60..23.00 m`) with solid `F::Frame` vertical
-        //    stanchions & angled stay braces down to the roof deck (NEVER floating!). From street
-        //    level on Harry Bridges Plaza (`04_..._night.jpg`) only the authentic subtle crimson
-        //    edge peeks over the west cornice, while East Bayfront (`hero1`) and elevated skyline
-        //    views (`01_..._night.jpg`) display the full vivid `PORT OF SAN FRANCISCO` sign.
-        let sign_v = -0.62 * depth;
+        //    (Sheet A-02 sightline calibration): positioned near the East bayfront roof slope at
+        //    `v = -0.84 * depth`, `y = 21.40..23.85 m` (mid `22.625 m`, matched 1:1 with `eo-render`
+        //    `FERRY_NEON_DEPTH_FRAC = -0.84`, `FERRY_NEON_Y_MID_M = 22.625`) with solid `F::Frame`
+        //    vertical stanchions & angled stay braces down to `roof_eave_m` (NEVER floating!).
+        //    100% of `PORT OF SAN FRANCISCO` clears the East bay parapet in `hero1` while staying
+        //    cleanly tucked behind the West wing parapet from Harry Bridges Plaza (`corridor7`).
+        let sign_v = -0.84 * depth;
         let sign_w = Wall::new([length, sign_v], [0.0, sign_v], [0.0, -1.0]);
-        let sign_y0 = 20.60;
-        let sign_h = 2.40;
+        let sign_y0 = 21.40;
+        let sign_h = 2.45;
         let sign_y1 = sign_y0 + sign_h;
         let port_s0 = (length - pu1 - 35.0).max(6.0);
         let port_s1 = (length - pu1 - 13.5).max(port_s0 + 18.0);
@@ -3157,10 +3206,10 @@ pub fn build_stitched(
                 let ps = (rs0 - 0.25) + ((rs1 - rs0) + 0.5) * (i as f64 / posts as f64);
                 // Vertical steel stanchion anchored solidly down to the nave roof deck (`roof_eave_m`).
                 b.wbox(F::Frame, &sign_w, [ps - 0.055, ps + 0.055], [inf.roof_eave_m, sign_y1 - 0.18], [truss_d - 0.045, truss_d + 0.045], true, false, 0.90);
-                // Asymmetric East (hipped roof slope) & West (monitor clerestory) angled stay braces.
+                // Asymmetric East (lower hipped roof slope) & West (upper roof slope) angled stay braces.
                 let brace_top = b.p(&sign_w, ps, sign_y0 + 0.36, truss_d);
-                let brace_e = b.p(&sign_w, ps, inf.roof_eave_m + 1.85, truss_d + 2.8);
-                let brace_w = b.p(&sign_w, ps, inf.roof_monitor_foot_m + 0.60, truss_d - 2.4);
+                let brace_e = b.p(&sign_w, ps, inf.roof_eave_m + 0.55, truss_d + 2.8);
+                let brace_w = b.p(&sign_w, ps, inf.roof_eave_m + 1.90, truss_d - 2.8);
                 b.mesh(F::Frame).beam_up(brace_top, brace_e, 0.085, 0.085, fc, None);
                 b.mesh(F::Frame).beam_up(brace_top, brace_w, 0.085, 0.085, fc, None);
                 if i < posts {
@@ -3406,16 +3455,52 @@ pub fn build_stitched(
                     b.mesh(F::Frame).beam_up(p0, p1, if k % 3 == 0 { 0.30 } else { 0.17 }, 0.05, col, Some(up));
                 }
             }
-            let hour = inf.clock_hour.rem_euclid(12.0);
-            let hand_d = if b.arch_v2 { 0.31 } else { 0.225 };
-            let hand_col: Rgb = if b.arch_v2 { [0.020, 0.022, 0.024] } else { b.tone(F::Frame) };
-            for (len_m, wdt, ang) in [(t.clock.hour_hand_m, if b.arch_v2 { 0.34 } else { 0.30 }, hour / 12.0 * 2.0 * PI), (t.clock.minute_hand_m.min(dial_r - 0.15), if b.arch_v2 { 0.23 } else { 0.20 }, (inf.clock_hour.fract()) * 2.0 * PI)] {
-                let (sx, sy) = (ang.sin(), ang.cos());
-                let (p0, p1) = (b.p(&w, cs - sx * 0.40, dial_y - sy * 0.40, hand_d), b.p(&w, cs + sx * len_m, dial_y + sy * len_m, hand_d));
-                let up = b.wn(&w, 1.0);
-                b.mesh(F::Frame).beam_up(p0, p1, wdt, 0.065, hand_col, Some(up));
+            if b.arch_v2 {
+                // (`--ferry-architecture`, Sheet A-02) Live-animatable sculpted 3D dark-bronze clock hands
+                // emitted into `F::ClockHands` at exact `12:00` (`ang = 0.0`) in strict deterministic order
+                // `[face0_hour, face0_minute, ..., face3_hour, face3_minute]`, with EXACTLY 24 vertices
+                // (6 outward quads = 12 triangles) per hand (192 vertices total across all 8 hands).
+                let hand_col: Rgb = [0.020, 0.022, 0.024];
+                let emit_tapered_hand = |b: &mut B, tail_m: f64, len_m: f64, tail_w: f64, tip_w: f64, d_mid: f64, thick: f64| {
+                    let (ht0, ht1, hd) = (tail_w * 0.5, tip_w * 0.5, thick * 0.5);
+                    let (y0, y1) = (dial_y - tail_m, dial_y + len_m);
+                    let (d0, d1) = (d_mid - hd, d_mid + hd);
+                    // 8 corners of tapered 3D clock hand pointing straight UP (`12:00`):
+                    // bottom ring at `y0` (tail), top ring at `y1` (tip)
+                    let b_lf = b.p(&w, cs - ht0, y0, d1);
+                    let b_rf = b.p(&w, cs + ht0, y0, d1);
+                    let b_rb = b.p(&w, cs + ht0, y0, d0);
+                    let b_lb = b.p(&w, cs - ht0, y0, d0);
+                    let t_lf = b.p(&w, cs - ht1, y1, d1);
+                    let t_rf = b.p(&w, cs + ht1, y1, d1);
+                    let t_rb = b.p(&w, cs + ht1, y1, d0);
+                    let t_lb = b.p(&w, cs - ht1, y1, d0);
+                    let n_out = b.wn(&w, 1.0);
+                    let n_in = b.wn(&w, -1.0);
+                    let n_rt = b.wt(&w, 1.0);
+                    let n_lt = b.wt(&w, -1.0);
+                    let m = b.mesh(F::ClockHands);
+                    quad(m, b_lf, b_rf, t_rf, t_lf, hand_col, n_out); // front face (+normal)
+                    quad(m, b_rb, b_lb, t_lb, t_rb, hand_col, n_in);  // back face (-normal)
+                    quad(m, b_rf, b_rb, t_rb, t_rf, hand_col, n_rt);  // right flank (+right)
+                    quad(m, b_lb, b_lf, t_lf, t_lb, hand_col, n_lt);  // left flank (-right)
+                    quad(m, b_lb, b_rb, b_rf, b_lf, hand_col, [0.0, -1.0, 0.0]); // tail cap
+                    quad(m, t_lf, t_rf, t_rb, t_lb, hand_col, [0.0, 1.0, 0.0]);  // tip cap
+                };
+                emit_tapered_hand(&mut b, 0.45, t.clock.hour_hand_m, 0.36, 0.12, 0.320, 0.036);
+                emit_tapered_hand(&mut b, 0.50, t.clock.minute_hand_m.min(dial_r - 0.15), 0.25, 0.08, 0.366, 0.032);
+            } else {
+                let hour = inf.clock_hour.rem_euclid(12.0);
+                let hand_d = 0.225;
+                let hand_col = b.tone(F::Frame);
+                for (len_m, wdt, ang) in [(t.clock.hour_hand_m, 0.30, hour / 12.0 * 2.0 * PI), (t.clock.minute_hand_m.min(dial_r - 0.15), 0.20, (inf.clock_hour.fract()) * 2.0 * PI)] {
+                    let (sx, sy) = (ang.sin(), ang.cos());
+                    let (p0, p1) = (b.p(&w, cs - sx * 0.40, dial_y - sy * 0.40, hand_d), b.p(&w, cs + sx * len_m, dial_y + sy * len_m, hand_d));
+                    let up = b.wn(&w, 1.0);
+                    b.mesh(F::Frame).beam_up(p0, p1, wdt, 0.065, hand_col, Some(up));
+                }
             }
-            let (hub_r, hub_d1) = if arch_v2 { (0.28, 0.36) } else { (0.24, 0.26) };
+            let (hub_r, hub_d1) = if arch_v2 { (0.30, 0.41) } else { (0.24, 0.26) };
             ring(&mut b, 0.0, hub_r, 0.18, hub_d1, F::Frame);
         }
         // the shaft's cornice, and the balustrade round the belfry's foot on it
@@ -4365,6 +4450,55 @@ pub fn dial_emissive_ceiling_y(base_y: f64) -> f64 {
     base_y + spec().tower.stages[0].top_m
 }
 
+/// Geometric pivot & right-handed orthonormal dial basis for one of the four Ferry Building clock
+/// faces (`[0] West (+v)`, `[1] South (+u)`, `[2] East (-v)`, `[3] North (-u)`), matching the exact
+/// deterministic face order of `ferry-building:clock-hands`.
+///
+/// For every face:
+/// - `up == [0.0, 1.0, 0.0]` points to `12 o'clock`,
+/// - `right` points to `3 o'clock` as seen from outside facing the clock dial,
+/// - `normal` points outward from the tower face, with `right × up == +normal`.
+///
+/// Rotating clockwise by `theta` (`12 -> 3 -> 6 -> 9`) maps dial-plane offset `(x, y)` to
+/// `(x * cos(theta) + y * sin(theta), -x * sin(theta) + y * cos(theta))`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClockFaceSpec {
+    pub hub: [f64; 3],
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    pub normal: [f64; 3],
+}
+
+/// Exact world-space hub pivots and dial bases for all four Ferry Building clock faces at `base_y`
+/// (`--ferry-architecture` dial height `PAV_V2_DIAL_Y_M = 37.15 m`).
+pub fn clock_face_specs(base_y: f64) -> [ClockFaceSpec; 4] {
+    let sp = spec();
+    let ap = arcade_plan(base_y);
+    let s = eo_data::groundscale::scale();
+    let tc = ap.frame.local([sp.tower.centre_surveyed[0] * s, sp.tower.centre_surveyed[1] * s]);
+    let h0 = sp.tower.stages[0].side_m / 2.0;
+    let dial_y = PAV_V2_DIAL_Y_M;
+    let hand_d = 0.343;
+    let walls = [
+        Wall::new([tc[0] - h0, tc[1] + h0], [tc[0] + h0, tc[1] + h0], [0.0, 1.0]),
+        Wall::new([tc[0] + h0, tc[1] + h0], [tc[0] + h0, tc[1] - h0], [1.0, 0.0]),
+        Wall::new([tc[0] + h0, tc[1] - h0], [tc[0] - h0, tc[1] - h0], [0.0, -1.0]),
+        Wall::new([tc[0] - h0, tc[1] - h0], [tc[0] - h0, tc[1] + h0], [-1.0, 0.0]),
+    ];
+    std::array::from_fn(|i| {
+        let w = walls[i];
+        let cs = w.len * 0.5;
+        let hu = w.a[0] + w.t[0] * cs + w.n[0] * hand_d;
+        let hv = w.a[1] + w.t[1] * cs + w.n[1] * hand_d;
+        ClockFaceSpec {
+            hub: ap.frame.at(hu, hv, dial_y),
+            right: ap.frame.dir(w.t[0], w.t[1], 0.0),
+            up: [0.0, 1.0, 0.0],
+            normal: ap.frame.dir(w.n[0], w.n[1], 0.0),
+        }
+    })
+}
+
 struct ArcadePlan {
     frame: Frame,
     length: f64,
@@ -4955,6 +5089,7 @@ pub(crate) mod tests {
         assert!(base_a.parts.iter().all(|p| p.key != "neon:emissive-glass"), "baseline must omit neon:emissive-glass");
         assert!(base_a.parts.iter().all(|p| p.key != "pavilion-glass:clear-glass"), "baseline must omit pavilion-glass:clear-glass");
         assert!(base_a.parts.iter().all(|p| p.key != "cornice-cove:emissive-glass"), "baseline must omit cornice-cove:emissive-glass");
+        assert!(base_a.parts.iter().all(|p| p.key != "clock-hands"), "baseline must omit clock-hands");
 
         let sash = arch.parts.iter().find(|p| p.key == "sash").expect("sash part present with --ferry-architecture");
         assert_eq!(sash.kit, Some("painted-white"));
@@ -4978,11 +5113,16 @@ pub(crate) mod tests {
         let neon = arch.parts.iter().find(|p| p.key == "neon:emissive-glass").expect("neon:emissive-glass part present with --ferry-architecture");
         assert!(neon.kit.is_none() && !neon.cast && neon.mesh.triangles() > 1_000, "expected two-sided rooftop crimson neon tubes, got {}", neon.mesh.triangles());
         assert!(
-            neon.mesh.min_y >= 3.0 + 20.40 && neon.mesh.max_y <= 3.0 + 23.20,
-            "Sheet A-01 rooftop neon must sit at 20.60..23.00 m on east monitor slope, got {:.2}..{:.2}",
+            neon.mesh.min_y >= 3.0 + 21.20 && neon.mesh.max_y <= 3.0 + 24.05,
+            "Sheet A-02 rooftop neon must sit at 21.40..23.85 m on east roof slope, got {:.2}..{:.2}",
             neon.mesh.min_y - 3.0,
             neon.mesh.max_y - 3.0
         );
+        let clock_hands = arch.parts.iter().find(|p| p.key == "clock-hands").expect("clock-hands part present with --ferry-architecture");
+        assert_eq!(clock_hands.kit, Some("painted-steel"));
+        assert!(clock_hands.cast && !clock_hands.footway);
+        assert_eq!(clock_hands.mesh.vertices(), 192, "expected 8 clock hands * 24 vertices = 192 vertices");
+        assert_eq!(clock_hands.mesh.triangles(), 96, "expected 8 clock hands * 12 triangles = 96 triangles");
         for p in &arch.parts {
             assert!(p.kit.is_some() || p.key == "glass" || p.key.contains(':'), "part `{}` lacks semantic/kit tag", p.key);
             for n in p.mesh.normals.chunks_exact(3) {
@@ -5080,6 +5220,96 @@ pub(crate) mod tests {
         assert_eq!(vols_on.len(), 6);
         assert_eq!(probes_off.len(), 3);
         assert_eq!(probes_on.len(), 6);
-        assert_eq!(lights_on.len(), lights_off.len() + 30);
+        let expected_int_lights = crate::ferry_interior::interior_day_lights(2.4).len();
+        crate::features::set_ferry_interior(true);
+        let expected_int_lights_on = crate::ferry_interior::interior_day_lights(2.4).len();
+        crate::features::set_ferry_interior(false);
+        assert_eq!(expected_int_lights, 0);
+        assert!(expected_int_lights_on >= 38 && expected_int_lights_on <= crate::ferry_interior::MAX_LIGHTS);
+        assert_eq!(lights_on.len(), lights_off.len() + expected_int_lights_on);
+    }
+
+    #[test]
+    fn clock_face_specs_and_clock_hands_match_clockwise_twelve_oclock_contract() {
+        let _g = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+        let base_y = 2.4;
+        crate::features::set_ferry_building_detail(true);
+        crate::features::set_ferry_building_relief(true);
+        crate::features::set_ferry_architecture(true);
+        let built = build(&|_, _| base_y);
+        let specs = clock_face_specs(base_y);
+        crate::features::set_ferry_architecture(false);
+
+        let hands = built.parts.iter().find(|p| p.key == "clock-hands").expect("clock-hands part");
+        assert_eq!(hands.mesh.vertices(), 192);
+        assert_eq!(hands.mesh.triangles(), 96);
+
+        let sp = spec();
+        let hr_len = sp.tower.clock.hour_hand_m;
+        let min_len = sp.tower.clock.minute_hand_m.min(sp.tower.clock.dial_diameter_m * 0.5 - 0.15);
+
+        for (fi, spec) in specs.iter().enumerate() {
+            // Orthonormal right-handed basis: `right × up == +normal`, `up == [0, 1, 0]`,
+            // and viewing from outside (`gaze = -normal`), viewer's right (`3 o'clock`) = `gaze × up == right`.
+            assert_eq!(spec.up, [0.0, 1.0, 0.0]);
+            let lr = (spec.right[0].powi(2) + spec.right[1].powi(2) + spec.right[2].powi(2)).sqrt();
+            let ln = (spec.normal[0].powi(2) + spec.normal[1].powi(2) + spec.normal[2].powi(2)).sqrt();
+            assert!((lr - 1.0).abs() < 1e-9 && (ln - 1.0).abs() < 1e-9);
+            assert!(dot(spec.right, spec.up).abs() < 1e-9);
+            assert!(dot(spec.right, spec.normal).abs() < 1e-9);
+            assert!(dot(spec.up, spec.normal).abs() < 1e-9);
+            let rxu = cross(spec.right, spec.up);
+            assert!((dot(rxu, spec.normal) - 1.0).abs() < 1e-9, "face {fi}: right x up must equal +normal");
+            let gaze = [-spec.normal[0], -spec.normal[1], -spec.normal[2]];
+            let viewer_right = cross(gaze, spec.up);
+            assert!((dot(viewer_right, spec.right) - 1.0).abs() < 1e-9, "face {fi}: right must point to 3 o'clock");
+
+            // Check clockwise 12 -> 3 -> 6 -> 9 rotation math for (x=0, y=1) at 12:00:
+            for (theta, want) in [
+                (0.0_f64, spec.up),
+                (PI * 0.5, spec.right),
+                (PI, [0.0, -1.0, 0.0]),
+                (PI * 1.5, [-spec.right[0], -spec.right[1], -spec.right[2]]),
+            ] {
+                let (rx, ry) = (theta.sin(), theta.cos());
+                let dir = [
+                    spec.right[0] * rx + spec.up[0] * ry,
+                    spec.right[1] * rx + spec.up[1] * ry,
+                    spec.right[2] * rx + spec.up[2] * ry,
+                ];
+                assert!((dot(dir, want) - 1.0).abs() < 1e-9, "face {fi}: clockwise theta={theta:.2} mismatch");
+            }
+
+            // Verify both hour (slot 0) and minute (slot 1) hands in deterministic order `[face0_h, face0_m, ...]`
+            // lie cleanly at exact `12:00` centered on `spec.hub` with exact 24 vertices each.
+            for (slot, want_len) in [(0usize, hr_len), (1usize, min_len)] {
+                let v_start = (fi * 2 + slot) * 24;
+                let mut min_u = f64::INFINITY;
+                let mut max_u = f64::NEG_INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                let mut max_abs_n = 0.0_f64;
+                for vi in v_start..(v_start + 24) {
+                    let p = [
+                        f64::from(hands.mesh.positions[3 * vi]),
+                        f64::from(hands.mesh.positions[3 * vi + 1]),
+                        f64::from(hands.mesh.positions[3 * vi + 2]),
+                    ];
+                    let rel = sub(p, spec.hub);
+                    let ru = dot(rel, spec.right);
+                    let ry = dot(rel, spec.up);
+                    let rn = dot(rel, spec.normal);
+                    min_u = min_u.min(ru);
+                    max_u = max_u.max(ru);
+                    min_y = min_y.min(ry);
+                    max_y = max_y.max(ry);
+                    max_abs_n = max_abs_n.max(rn.abs());
+                }
+                assert!((min_u + max_u).abs() < 1e-3, "face {fi} slot {slot}: hand not centered at 12:00 ({min_u:.3}..{max_u:.3})");
+                assert!((max_y - want_len).abs() < 1e-3, "face {fi} slot {slot}: tip {max_y:.3} != {want_len:.3}");
+                assert!(min_y < -0.35 && min_y > -0.60, "face {fi} slot {slot}: tail {min_y:.3}");
+                assert!(max_abs_n < 0.08, "face {fi} slot {slot}: depth offset {max_abs_n:.3} too large");
+            }
+        }
     }
 }
