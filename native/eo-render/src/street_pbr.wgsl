@@ -4521,9 +4521,9 @@ fn ssl_retaining_wall(
 ) {
     let dist = length(frame.cam_pos.xyz - world);
     let near_k = 1.0 - smoothstep(CC0_EXTRA_FAR * 0.65, CC0_EXTRA_FAR, dist);
-    // Clean weathered SF poured architectural concrete base (light neutral warm-grey matching curbs).
-    let conc_base = vec3<f32>(0.365, 0.360, 0.348);
-    (*s).albedo = mix((*s).albedo, conc_base, 0.55);
+    // Clean weathered SF poured architectural concrete base (warm light-cream concrete matching SF retaining walls).
+    let conc_base = vec3<f32>(0.585, 0.572, 0.542);
+    (*s).albedo = mix((*s).albedo, conc_base, 0.74);
     if (near_k > 0.01 && cc0_on(CC0_RUN_STREET)) {
         let la = CC0_L_CONCRETE_FLOOR_WORN_001;
         let lb = CC0_L_DIRTY_CONCRETE;
