@@ -845,6 +845,12 @@ pub struct RtScene {
     /// Read-only `SkyGpu::light_count_buffer()` (`array<u32>`, binding 17, compute + fragment;
     /// 32 B zeroed dummy buffer until `bind_local_lights` is called).
     local_count_buf: wgpu::Buffer,
+    /// Unmodified `SkyGpu::light_count_buffer()` for `city_blend_bg` (which reads Group 1's `sky_lights`).
+    sky_count_buf: wgpu::Buffer,
+    /// (`--rt-dynamic-lights`) GPU merge pass and dynamic vehicle emitter buffers (None when off).
+    dyn_lights_gpu: Option<crate::rt_dynamic_lights::RtDynamicLightsGpu>,
+    /// (`--rt-dynamic-lights`) Pre-allocated zero-allocation per-frame vehicle emitter extractor.
+    dyn_lights_extractor: Mutex<crate::rt_dynamic_lights::RtDynamicLightsExtractor>,
     /// (`--interior-pbr`) rt_scene.wgsl bindings 7 and 8 (made only with its code compiled in).
     interior_bufs: Option<(wgpu::Buffer, wgpu::Buffer)>,
     source_lighting: bool,
@@ -1517,8 +1523,11 @@ impl RtScene {
             water_field_view,
             water_samp,
             water_buf,
+            sky_count_buf: local_count_buf.clone(),
             local_lights_buf,
             local_count_buf,
+            dyn_lights_gpu: None,
+            dyn_lights_extractor: Mutex::new(crate::rt_dynamic_lights::RtDynamicLightsExtractor::new()),
             interior_bufs,
             source_lighting: features.source_lighting,
             interior_volumes_buf,
@@ -1660,7 +1669,7 @@ impl RtScene {
             &self.water_samp,
             &self.water_buf,
             &self.local_lights_buf,
-            &self.local_count_buf,
+            &self.sky_count_buf,
             self.interior_volumes_buf.as_ref(),
         );
     }
@@ -1690,8 +1699,24 @@ impl RtScene {
     /// (`light_count_buffer`) before storing `RtScene`, replacing the legacy 28 m streetlamp
     /// grid on night RT hits when `enabled` is true (`--rt-local-lights`).
     pub fn bind_local_lights(&mut self, lights: &wgpu::Buffer, count: &wgpu::Buffer, enabled: bool) {
-        self.local_lights_buf = lights.clone();
-        self.local_count_buf = count.clone();
+        self.bind_local_lights_with_dynamic(lights, count, enabled, false);
+    }
+
+    /// Bind `SkyGpu`'s frame light list with optional `--rt-dynamic-lights` moving-vehicle
+    /// emitter merging into an RT-owned `rt_local_lights` buffer (when `dynamic_enabled` is
+    /// false, binds `SkyGpu`'s buffers directly with zero extra allocation or passes).
+    pub fn bind_local_lights_with_dynamic(&mut self, lights: &wgpu::Buffer, count: &wgpu::Buffer, enabled: bool, dynamic_enabled: bool) {
+        self.sky_count_buf = count.clone();
+        if enabled && dynamic_enabled {
+            let gpu = crate::rt_dynamic_lights::RtDynamicLightsGpu::new(&self.device, lights, count);
+            self.local_lights_buf = gpu.merged_lights.clone();
+            self.local_count_buf = gpu.merged_count.clone();
+            self.dyn_lights_gpu = Some(gpu);
+        } else {
+            self.local_lights_buf = lights.clone();
+            self.local_count_buf = count.clone();
+            self.dyn_lights_gpu = None;
+        }
         self.rebuild_bg();
         self.set_local_lights_enabled(enabled);
     }
@@ -1699,14 +1724,41 @@ impl RtScene {
     /// Runtime switch for real night local lights in `RtScene` (`--rt-local-lights` /
     /// `--no-rt-local-lights`): `false` restores the legacy `rt_night_streetlamps` fallback.
     pub fn set_local_lights_enabled(&self, enabled: bool) {
+        self.set_local_lights_mode(if enabled { 1.0 } else { 0.0 });
+    }
+
+    fn set_local_lights_mode(&self, next: f32) {
         let mut st = self.state.lock().unwrap();
-        let next = if enabled { 1.0 } else { 0.0 };
         if st.water_params.lights[0] != next {
             st.water_params.lights[0] = next;
             let wp = st.water_params;
             drop(st);
             self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&wp));
         }
+    }
+
+    /// (`--rt-dynamic-lights`) Extract up to 32 nearest moving vehicle headlights + taillights
+    /// (zero per-frame heap allocation) and merge them into `rt_local_lights` ahead of RTGI/DDGI.
+    pub fn sync_dynamic_lights(&self, enc: &mut wgpu::CommandEncoder, agents: Option<&crate::agents::AgentsGpu>, eye: Vec3, look: &crate::look::LookGpu) {
+        let Some(gpu) = &self.dyn_lights_gpu else { return };
+        if !look.options.rt_local_lights {
+            self.set_local_lights_mode(0.0);
+            return;
+        }
+        let ctx = crate::rt_dynamic_lights::DynamicLightContext::from_sky_terms(look.sky_terms(), look.sky.options().lights);
+        let mut ext = self.dyn_lights_extractor.lock().unwrap();
+        let emitters_len = if eye.y <= RT_OVERVIEW_SKIP_ALT_M {
+            match agents {
+                Some(a) => a.visit_rt_vehicles(|vehicles| ext.extract(eye, vehicles, ctx).len()),
+                None => ext.extract(eye, &[], ctx).len(),
+            }
+        } else {
+            ext.extract(eye, &[], ctx).len()
+        };
+        gpu.encode(&self.queue, enc, &ext.emitters()[..emitters_len]);
+        drop(ext);
+        // `2.0` signals active dynamic vehicle emitters so daytime tunnels also evaluate `rt_eval_local_lights`.
+        self.set_local_lights_mode(if emitters_len > 0 { 2.0 } else { 1.0 });
     }
 
     /// Group 0 of every tracing pipeline (rt_scene.wgsl).

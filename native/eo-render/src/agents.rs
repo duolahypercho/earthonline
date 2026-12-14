@@ -2646,6 +2646,15 @@ impl AgentsGpu {
         self.rt_person_lib.clone()
     }
 
+    /// Zero-allocation read-only visitor over the current frame's RT vehicle instances.
+    pub fn visit_rt_vehicles<R>(&self, f: impl FnOnce(&[crate::rt_scene::RtAgentInstance]) -> R) -> R {
+        if self.rt_lib.is_none() {
+            return f(&[]);
+        }
+        let guard = self.rt_vehicles.lock().unwrap();
+        f(&guard)
+    }
+
     /// Snapshot the nearest moving and parked vehicles within `radius_m` of `eye` for `RtScene`.
     pub fn rt_vehicles_snapshot(&self, eye: glam::Vec3, radius_m: f32, max_count: usize, out: &mut Vec<crate::rt_scene::RtAgentInstance>) {
         out.clear();

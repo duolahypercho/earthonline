@@ -2099,7 +2099,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
         e = e + rl_iv.rgb;
     }
 // sf:!SOURCE_LIGHTING&!DYNAMIC_LIGHTING+
-    else if (night_w > 0.02 && in_enc < 0.5) {
+    else if ((night_w > 0.02 || rt_water.lights.x > 1.5) && in_enc < 0.5) {
         if (rt_water.lights.x > 0.5) {
             let rl = rt_eval_local_lights(p, h.n, h, -d, &local_metal);
             let canopy_occ = select(1.0, 0.42, is_foliage);

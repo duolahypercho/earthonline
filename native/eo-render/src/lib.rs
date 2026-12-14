@@ -122,6 +122,7 @@ pub mod light_samples;
 pub mod cluster_geometry;
 pub mod radiance_cache; // cascaded world-space multi-bounce DDGI radiance cache (`--radiance-cache`)
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
+pub mod rt_dynamic_lights; // dynamic moving-vehicle headlights & taillights for RTGI/DDGI (`--rt-dynamic-lights`)
 pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
 pub mod rt_path_trace; // opt-in multi-bounce path tracer (`--path-trace`)
 pub mod rt_reflect; // ray-traced reflections (`--rt-reflect`)
@@ -2097,7 +2098,8 @@ impl Renderer {
                 },
                 Some(look_gpu.sky.cloud_refl_view()),
             );
-            s.bind_local_lights(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights);
+            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache, look_gpu.options.rt_local_lights);
+            s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights, dyn_lights_on);
             s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
             let rt_objs = rt_static_objects(init.objects, init.materials);
             // (`--rt-near-streets`) each street tile's far strips their own source, hidden where its near pack is traced
@@ -4224,6 +4226,7 @@ impl Renderer {
                         scene.sync_agents_from(a, eye);
                         scene.sync_people_from(a, eye);
                     }
+                    scene.sync_dynamic_lights(enc, self.agents.get(), eye, &self.look);
                     scene.update(enc, eye);
                 }
             }
