@@ -505,6 +505,7 @@ fn car_signals_pipelines_compile_across_high_hyper_and_play_stacks() {
         rt_gi: false,
         rt_reflect: false,
         path_trace: false,
+        ..LightingOptions::OFF
     };
     let hyper_lx = LightingOptions {
         far_shadows: 2,

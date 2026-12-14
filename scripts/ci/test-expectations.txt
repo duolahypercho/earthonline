@@ -235,6 +235,7 @@ needs-gpu  eo-render  test:integration  metal_panel::reflection_follows_a_moving
 needs-gpu  eo-render  test:integration  metal_panel::same_receiver_across_ray_cutoff
 needs-gpu  eo-render  test:integration  metal_panel::secondary_copper_preserves_directional_light
 needs-gpu  eo-render  test:integration  rt_gi::traced_light_runs_and_sees_the_canopy
+needs-gpu  eo-render  test:integration  rt_gi::realtime_pt_and_reference_run_on_gpu
 needs-gpu  eo-render  test:integration  shader_features::a_feature_compiled_in_alone_draws_as_with_every_feature_in
 needs-gpu  eo-render  test:integration  shader_features::compiling_the_features_out_leaves_the_default_frame_unchanged
 needs-gpu  eo-render  test:integration  shader_features::glass_rt_compiles_and_renders_with_fragment_ray_query_on_gpu

@@ -47,6 +47,10 @@ struct RtCompositeView {
     int_inv_basis: vec4<f32>,
     int_y_active: vec4<f32>,
 // sf:end
+// sf:RESTIR_DI+
+    // (`--restir-di`) x active (1/0), y weight, z fade start (m), w fade end (m)
+    di: vec4<f32>,
+// sf:end
 };
 
 @group(0) @binding(0) var<uniform> look: Look;
@@ -65,6 +69,11 @@ struct RtCompositeView {
 @group(0) @binding(13) var rc_gb_k: texture_2d<f32>;
 @group(0) @binding(14) var rc_shadow: texture_2d<f32>;
 @group(0) @binding(15) var rc_shadow_z: texture_2d<f32>;
+// sf:RESTIR_DI+
+@group(0) @binding(17) var rc_gb_l: texture_2d<f32>;
+@group(0) @binding(18) var rc_di: texture_2d<f32>;
+@group(0) @binding(19) var rc_di_z: texture_2d<f32>;
+// sf:end
 
 // Architectural glass alpha threshold in `rc_gb_n.a` (Rgb10a2Unorm: 0 sky, 0.67 non-glass, 1.0 glass).
 const RC_GLASS_ALPHA: f32 = 0.85;
@@ -199,7 +208,7 @@ fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n
     return RcSample(s / wsum, 1.0, angular / wsum);
 // sf:end
 }
-// sf:PATH_TRACE|LAKE_REFLECTIONS|CACHE_VISIBILITY+
+// sf:PATH_TRACE|RESTIR_DI|LAKE_REFLECTIONS|CACHE_VISIBILITY+
 
 // Camera-relative point at the actual full-resolution sample of a half-res ray.
 fn rc_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
@@ -247,7 +256,7 @@ fn rc_lake_reflection(p: vec2<i32>, height: f32) -> RcSample {
     }
     return rc_value(s / total, 1.0);
 }
-// sf:PATH_TRACE+
+// sf:PATH_TRACE|RESTIR_DI+
 
 // Joint-bilateral (exact plane-distance + normal) upsample for half-res
 // demodulated path-traced irradiance. Using plane distance `abs(dot(pq - p0, n_full))`
@@ -734,6 +743,20 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         }
         }
     }
+// sf:RESTIR_DI+
+    if (rc_view.di.x > 0.5) {
+        let di_fade = (1.0 - lk_smooth(rc_view.di.z, rc_view.di.w, vd)) * rc_view.di.y;
+        if (di_fade > 0.0) {
+            let p0_di = w4.xyz / w4.w;
+            let s_di = rc_upsample_pt(rc_di, rc_di_z, p, vd, p0_di, n_up);
+            if (s_di.w > 0.0) {
+                let gl = textureLoad(rc_gb_l, p, 0);
+                add = add + di_fade * s_di.w * (s_di.v.rgb - gl.rgb);
+                any_term = true;
+            }
+        }
+    }
+// sf:end
     if (!any_term) {
         discard;
     }

@@ -676,8 +676,14 @@ var<private> sky_headlamp_pavement_n: vec3<f32>;
 // sf:SOURCE_LIGHTING+
 var<private> sky_street_pool: vec4f;
 // sf:end
+// sf:RESTIR_DI+
+var<private> sky_local_keep: vec3<f32>;
+// sf:end
 
 fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
+// sf:RESTIR_DI+
+    sky_local_keep = vec3<f32>(0.0);
+// sf:end
     if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
         return vec3<f32>(0.0);
     }
@@ -1404,9 +1410,14 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
 // sf:end
 // sf:GARAGE_LIGHTS+
     out = out + GL_RGB * (gl_deck * ao) * (diffuse / LK_PI); // (`--garage-lights`) the deck fill: diffuse alone (an even ceiling's broad lobe)
+// sf:GARAGE_LIGHTS&RESTIR_DI+
+    sky_local_keep = sky_local_keep + GL_RGB * (gl_deck * ao) * (diffuse / LK_PI);
 // sf:end
     if (LK_STREAKS && SKY_CINE_FULL && cine && sky_streak_w > 0.0) {
         let le_st = select(1.0, EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, n.y > 0.65), EO_LIGHT_ENV_ACTIVE);
+// sf:RESTIR_DI+
+        let out_pre_st = out;
+// sf:end
 // sf:SOURCE_LIGHTING&INTERIOR_PBR|SOURCE_LIGHTING&INTERIOR_VOLUMES+
         out = out + sky_cine_streaks(world, n, v, is_thin_glass_loc) * le_st;
 // sf:SOURCE_LIGHTING&!INTERIOR_PBR&!INTERIOR_VOLUMES+
@@ -1414,10 +1425,16 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
 // sf:SOURCE_LIGHTING-
         out = out + sky_cine_streaks(world, n, v) * le_st; // (stage L3) the lights' streaks on the wet street
 // sf:end
+// sf:RESTIR_DI+
+        sky_local_keep = sky_local_keep + (out - out_pre_st);
+// sf:end
     }
     if (EO_LIGHT_ENV_ACTIVE) {
         out = out * EO_LIGHT_LOCAL_GAIN;
         sky_coat_lights = sky_coat_lights * (EO_LIGHT_LOCAL_GAIN * EO_SURFACE_SPEC_GAIN);
+// sf:RESTIR_DI+
+        sky_local_keep = sky_local_keep * EO_LIGHT_LOCAL_GAIN;
+// sf:end
     }
     return out;
 }

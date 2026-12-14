@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 28;
+pub const QUERIES_PER_FRAME: u32 = 32;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -46,8 +46,12 @@ pub const Q_CINE_CAMERA: u32 = 22;
 pub const Q_DOF: u32 = 24;
 /// Per-pixel camera & object motion blur (`motion_blur`, `--motion-blur`).
 pub const Q_MOTION_BLUR: u32 = 26;
+/// Spatial Hash Radiance Cache update & resolve (`rt_sharc`, `--sharc` / `--realtime-pt`).
+pub const Q_RT_SHARC: u32 = 28;
+/// ReSTIR DI direct local-light resampling (`rt_restir_di`, `--restir-di` / `--realtime-pt`).
+pub const Q_RT_RESTIR_DI: u32 = 30;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 14] = [
+pub const PASSES: [(&str, u32); 16] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -62,6 +66,8 @@ pub const PASSES: [(&str, u32); 14] = [
     ("cine_camera", Q_CINE_CAMERA),
     ("dof", Q_DOF),
     ("motion_blur", Q_MOTION_BLUR),
+    ("rt_sharc", Q_RT_SHARC),
+    ("rt_restir_di", Q_RT_RESTIR_DI),
 ];
 
 /// This frame's lighting timestamps: the set and its first slot for this frame.

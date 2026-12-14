@@ -101,18 +101,38 @@ fn half_to_f32(h: u16) -> f32 {
     }
 }
 
-// One test (the option's device request is process-wide): the frame without
-// the option on a device that did not ask for ray queries, then on one that
-// did, bit for bit; then the pass.
+fn sample_luma(f: &[u8], p: Vec3) -> f32 {
+    let cam = camera();
+    let c = cam.view_proj() * p.extend(1.0);
+    let (x, y) = (((c.x / c.w * 0.5 + 0.5) * W as f32) as i32, ((0.5 - c.y / c.w * 0.5) * H as f32) as i32);
+    let mut sum = 0.0;
+    for dy in -2..=2 {
+        for dx in -2..=2 {
+            let k = ((y + dy).clamp(0, H as i32 - 1) * W as i32 + (x + dx).clamp(0, W as i32 - 1)) as usize * 8;
+            let c: Vec<f32> = (0..3).map(|i| f16(&f[k + i * 2..])).collect();
+            sum += 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        }
+    }
+    sum / 25.0
+}
+
+static RT_WANTED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// The option's device request (`rt_scene::set_wanted`) is process-wide, so
+// tests serialize `set_wanted` + `GpuContext::new` via `RT_WANTED_LOCK`.
 #[test]
 fn traced_light_runs_and_sees_the_canopy() {
     let opts = GpuOptions::default();
-    eo_render::rt_scene::set_wanted(false);
-    let plain_ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
-    assert!(!plain_ctx.ray_query, "no ray queries unless asked for");
+    let (plain_ctx, ctx) = {
+        let _lock = RT_WANTED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        eo_render::rt_scene::set_wanted(false);
+        let plain_ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
+        assert!(!plain_ctx.ray_query, "no ray queries unless asked for");
+        eo_render::rt_scene::set_wanted(true);
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
+        (plain_ctx, ctx)
+    };
     let plain = eo_render::look::with_shader_features(ShaderFeatures::ALL, || render(&plain_ctx, &scene(&plain_ctx), 30));
-    eo_render::rt_scene::set_wanted(true);
-    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
     if !ctx.ray_query {
         println!("SKIP: {} ({:?}) offers no inline ray queries (the pass is Metal only)", ctx.info.name, ctx.info.backend);
         return;
@@ -203,8 +223,8 @@ fn traced_light_runs_and_sees_the_canopy() {
         let err = pollster::block_on(scope.pop());
         assert!(err.is_none(), "path tracer validation: {err:?}");
         assert!(frame.chunks_exact(2).all(|h| f16(h).is_finite()));
-        let sheltered = luma(&frame, Vec3::new(25.0, 0.0, 9.0));
-        let exposed = luma(&frame, Vec3::new(25.0, 0.0, -40.0));
+        let sheltered = sample_luma(&frame, Vec3::new(25.0, 0.0, 9.0));
+        let exposed = sample_luma(&frame, Vec3::new(25.0, 0.0, -40.0));
         println!("two bounces, surface lighting {surface_lighting}: sheltered {sheltered:.5}, exposed {exposed:.5}");
         assert!(sheltered >= 0.0 && sheltered < exposed, "sheltered {sheltered}, exposed {exposed}");
         shade[usize::from(surface_lighting)] = sheltered;
@@ -236,5 +256,60 @@ fn traced_light_runs_and_sees_the_canopy() {
             traced += (f32::from_le_bytes(zb[k * 4..k * 4 + 4].try_into().unwrap()) >= 0.0) as usize;
         }
         println!("reflections (with the diffuse light: {gi}): {traced} texels traced; {:?}", p.stats());
+    }
+}
+
+/// (`--realtime-pt` & `--pt-reference`) Full NVIDIA-style real-time path tracing stack
+/// on hardware Metal ray queries: SHaRC world-space hash cache + ReSTIR DI + ReSTIR GI +
+/// unified multi-bounce GGX specular PT + hardware RT shadows.
+#[test]
+fn realtime_pt_and_reference_run_on_gpu() {
+    let opts = GpuOptions::default();
+    let ctx = {
+        let _lock = RT_WANTED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        eo_render::rt_scene::set_wanted(true);
+        GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required")
+    };
+    if !ctx.ray_query {
+        println!("SKIP: {} ({:?}) offers no inline ray queries (the pass is Metal only)", ctx.info.name, ctx.info.backend);
+        return;
+    }
+    for pt_reference in [false, true] {
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let features = ShaderFeatures {
+            path_trace: true,
+            restir_di: true,
+            sharc: !pt_reference,
+            restir_gi: !pt_reference,
+            pt_specular: true,
+            pt_reference,
+            rt_shadows: true,
+            rt_refine: true,
+            ..ShaderFeatures::ALL
+        };
+        let frame = eo_render::look::with_shader_features(features, || {
+            let r = scene(&ctx);
+            assert!(r.rt_path_trace().is_some(), "rt_path_trace active");
+            assert!(r.rt_restir_di().is_some(), "rt_restir_di active");
+            assert_eq!(r.rt_sharc().is_some(), !pt_reference, "rt_sharc matches !pt_reference");
+            assert!(r.rt_reflect().is_none(), "pt_specular replaces half-res rt_reflect");
+            let frame = render(&ctx, &r, 12);
+            let pt = r.rt_path_trace().unwrap();
+            assert!(pt.stats().traced_frames >= 11, "pt stats: {:?}", pt.stats());
+            assert!(pt.stats().spec_frames >= 11, "pt spec stats: {:?}", pt.stats());
+            let di = r.rt_restir_di().unwrap();
+            assert!(di.stats().traced_frames >= 11, "di stats: {:?}", di.stats());
+            if let Some(sh) = r.rt_sharc() {
+                assert!(sh.stats().updated_frames >= 11, "sharc stats: {:?}", sh.stats());
+            }
+            frame
+        });
+        let err = pollster::block_on(scope.pop());
+        assert!(err.is_none(), "realtime-pt validation (ref={pt_reference}): {err:?}");
+        assert!(frame.chunks_exact(2).all(|h| f16(h).is_finite()), "realtime-pt frame finite (ref={pt_reference})");
+        let sheltered = sample_luma(&frame, Vec3::new(25.0, 0.0, 9.0));
+        let exposed = sample_luma(&frame, Vec3::new(25.0, 0.0, -40.0));
+        println!("realtime-pt (reference={pt_reference}): sheltered {sheltered:.5}, exposed {exposed:.5}");
+        assert!(sheltered >= 0.0 && sheltered < exposed, "sheltered {sheltered} < exposed {exposed}");
     }
 }
