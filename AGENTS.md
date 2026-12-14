@@ -418,6 +418,17 @@ landmark, prop, or street:
     scanned PBR set / triplanar detail slot and substrate-accurate aging,
     rust/verdigris patina, and weathered roughness under `--tag-materials`
     without per-asset texture rework ([Docs/ASSET-PBR-UV-SHADERS.md](Docs/ASSET-PBR-UV-SHADERS.md)).
+  - **Grass, lawns, parks, medians, verges, and residential yards**: always
+    route every grass/turf surface through the shared `--clump-sward` 4K PBR
+    (`public/assets/ground/clump-sward/{lush,worn,mulch}`) and `lawn_blades`
+    3D multi-species pipeline (on by default in `--play` and `--play-look`;
+    `--no-clump-sward` kill switch, off on default `medium`). Use standard
+    park/open-ground terrain (`draw.wgsl::cs_apply_ground` + `lawn_blades`),
+    `yards.wgsl` class `1` for rear yards, `front_yard::Finish::Lawn` for
+    residential front yards, or a `:grass` / `:park` tag suffix in
+    `CITY_GENERAL` so `cc0.wgsl::cc0_clump_sward_apply()` shades it with the
+    same 4K patchy California turf PBR automatically. Never author flat
+    untagged green grass meshes or ad-hoc custom grass shaders.
   - **New CC0 sets**: only introduce a new material set when no existing shared
     material fits. Fetch at 4K (or higher) under `CC0-1.0` through
     `native/tools/fetch-cc0.mjs` / `native/tools/fetch_cc0.py` with provenance

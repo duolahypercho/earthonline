@@ -976,6 +976,17 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             return false;
         }
     }
+// sf:CLUMP_SWARD+
+    // Global 4K patchy park/yard turf on residential front lawns (`front_yard::Finish::Lawn`,
+    // `0x7a9050` linear g ~ 0.278 > 0.20) and any `:grass` / `:park` surface drawn in `CITY_GENERAL`.
+    let is_front_yard_lawn = !vertex_colour && n.y > 0.90 && layer == CC0_L_CONCRETE_FLOOR_WORN_001
+        && vcol.g > 0.20 && vcol.g > vcol.r * 1.25 && vcol.g > vcol.b * 2.2;
+    if (CC0_L_CLUMP_SWARD_LUSH >= 0 && (is_front_yard_lawn || (cc0_is_grass(layer) && n.y > 0.35))) {
+        cc0_clump_sward_apply(s, world, n, dpx, dpy, vfade, 1.0, select(0.0, -0.18, is_front_yard_lawn));
+        cc0_wall_hit = true;
+        return true;
+    }
+// sf:end
     if (SF_STREET_PBR && mode == CC0_MODE_PLAZA && n.y > 0.9) {
         // (`--street-pbr`, street_pbr.wgsl) the paving's scan stochastically tiled (the random setts), in relief, self-shadowed
         let pv = sp_pave(layer, world.xz, dpx.xz, dpy.xz, world, layer == CC0_L_COBBLESTONE_FLOOR_08);
@@ -2846,6 +2857,79 @@ fn cc0_clump_sward_tap(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32,
         t.ao = clamp(mix(t.ao, tf.ao, far_w), 0.32, 1.0);
     }
     return t;
+}
+
+// Global calibrated 4K clumped-turf application shared by residential front yards
+// (`front_yard::Finish::Lawn`), rear yards (`yards.wgsl`), and `:grass` / `:park` surfaces
+// drawn in `CITY_GENERAL` so every lawn across the city matches park turf 1:1.
+fn cc0_clump_sward_apply(
+    s: ptr<function, Surface>,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    blend: f32,
+    tone_luma: f32,
+    wear_bias: f32,
+) {
+    if (blend <= 0.001 || CC0_L_CLUMP_SWARD_LUSH < 0) {
+        return;
+    }
+    let p = world.xz;
+    let dist = distance(frame.cam_pos.xyz, world);
+    let fw = max(length(dpx), length(dpy));
+    let f = cs_field(p);
+    let worn_w = clamp(cs_worn_weight(f) + wear_bias, 0.0, 1.0);
+    let far_mip = smoothstep(0.012, 0.075, fw);
+    let vig_tint = mix(vec3<f32>(1.03, 0.99, 0.95), vec3<f32>(0.92, 1.04, 0.96), f.moisture);
+    let mow_k = 0.97 + 0.06 * f.mow;
+    let t_lush = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_LUSH, CS_PBR_TILE_M, 0.0);
+    let lush_cls = cs_classify_pbr(t_lush.alb.rgb, t_lush.rough);
+    var p_alb = cs_calibrate_pbr(t_lush.alb.rgb, lush_cls, false, far_mip, vig_tint, worn_w) * mow_k;
+    var p_n = t_lush.n;
+    var p_rough = t_lush.rough;
+    var p_ao = t_lush.ao;
+    if (worn_w > 0.02 && CC0_L_CLUMP_SWARD_WORN >= 0) {
+        let t_worn = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_WORN, CS_PBR_TILE_M, 1.7);
+        let worn_cls = cs_classify_pbr(t_worn.alb.rgb, t_worn.rough);
+        let w_alb = cs_calibrate_pbr(t_worn.alb.rgb, worn_cls, true, far_mip, vig_tint, worn_w);
+        p_alb = mix(p_alb, w_alb, worn_w);
+        p_n = mix(p_n, t_worn.n, worn_w);
+        p_rough = mix(p_rough, t_worn.rough, worn_w);
+        p_ao = mix(p_ao, t_worn.ao, worn_w);
+    }
+    let far_d_w = smoothstep(10.0, 28.0, dist);
+    let fw_horiz = min(length(dpx.xz), length(dpy.xz));
+    let far_det = cs_far_turf_detail(p, fw_horiz, f);
+    let far_hue_tint = mix(vec3<f32>(0.85, 1.06, 0.92), vec3<f32>(1.14, 1.02, 0.85), far_det.y * 0.5 + 0.5);
+    let far_mac = mix(0.93, 1.07, f.moisture)
+        * mix(1.0, far_det.x, far_d_w)
+        * mix(1.0, 0.84, smoothstep(14.0, 30.0, dist) * (1.0 - f.bare * 0.72));
+    let luma_mod = clamp(tone_luma, 0.74, 1.24);
+    let col = p_alb * far_mac * mix(vec3<f32>(1.0), far_hue_tint, far_d_w * 0.65) * luma_mod;
+    let scan_ao = clamp(p_ao, 0.28, 1.02);
+    let scan_rough = clamp(0.78 + (p_rough - 0.78) * 1.45, 0.44, 0.97);
+    let fr = fa_frame(n);
+    let n_boost = mix(1.38, 1.0, smoothstep(4.0, 22.0, dist));
+    let far_nt = far_det.zw * (0.85 * far_d_w * (1.0 - smoothstep(180.0, 340.0, dist)));
+    let tn = clamp(p_n * n_boost * (1.0 - smoothstep(180.0, 340.0, dist)) + far_nt, vec2<f32>(-0.92), vec2<f32>(0.92));
+    let z = sqrt(max(0.0, 1.0 - dot(tn, tn)));
+    let n_scan = normalize(fr.t * tn.x + fr.b * tn.y + n * z);
+    (*s).albedo = mix((*s).albedo, col, blend);
+    (*s).rough = mix((*s).rough, scan_rough, blend);
+    (*s).ao = mix((*s).ao, min((*s).ao, scan_ao), blend * 0.85);
+    (*s).n = normalize(mix((*s).n, n_scan, blend * 0.92));
+}
+
+fn cc0_yard_lawn_override(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, rl: f32, near: f32, edge_keep: f32) {
+    if (CC0_L_CLUMP_SWARD_LUSH < 0) {
+        return;
+    }
+    cc0_clump_sward_apply(s, world, n, dpx, dpy, edge_keep * mix(0.85, 1.0, near), rl, -0.14);
+}
+// sf:end
+// sf:CLUMP_SWARD-
+fn cc0_yard_lawn_override(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, rl: f32, near: f32, edge_keep: f32) {
 }
 // sf:end
 

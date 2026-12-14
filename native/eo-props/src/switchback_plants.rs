@@ -20,12 +20,12 @@ use crate::PropsWorld;
 use eo_street::StreetWorld;
 use eo_streetscape::geom2d::{
     P2, add, arc_lengths, bbox, dist, distance_to_ring_boundary, dot, normalize, point_in_polygon,
-    sample_polyline, scale, sub,
+    project_point_to_segment, sample_polyline, scale, sub,
 };
 use eo_streetscape::switchback::{
     SwitchbackCorridor, SwitchbackGardenStyle, SwitchbackTerrace,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Burial depth (m) below exact welded `SwitchbackTerrace::eval_y` soil surface so sloped
 /// hill roots & basal skirts never show an air gap underneath.
@@ -602,6 +602,407 @@ pub fn plan_street_tile(street: &StreetWorld, key: (i32, i32)) -> Vec<Switchback
                         }
                     }
                 }
+            }
+        }
+    }
+
+    out
+}
+
+/// One mature evergreen/broadleaf tree placed on the uphill hillside flank slope adjacent to a
+/// `FormalOrnamental` switchback stairway or retaining-wall corner lot (routed through Earth
+/// Online's Arbor 2 / ez-tree `Model::Tree` pipeline — zero primitive meshes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwitchbackFlankTree {
+    pub pos: [f64; 3],
+    pub yaw: f64,
+    pub height_m: f32,
+    pub crown_r_m: f32,
+    pub taxon: crate::arbor::Taxon,
+    pub seed: u32,
+}
+
+const FLANK_SEARCH_PAD_M: f64 = 17.5;
+const COMPASS_8: [(f64, f64); 8] = [
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, 1.0),
+    (0.0, -1.0),
+    (0.7071, 0.7071),
+    (-0.7071, 0.7071),
+    (0.7071, -0.7071),
+    (-0.7071, -0.7071),
+];
+
+/// Collect unique `FormalOrnamental` switchbacks (and all their stairway footprints + retaining
+/// walls) across tile `key` and its 8 neighbors so uphill flank banks straddling a 128 m tile
+/// seam (e.g. a cross-street corner retaining wall) are populated identically with zero gaps.
+fn nearby_formal_switchbacks(
+    street: &StreetWorld,
+    key: (i32, i32),
+) -> (Vec<SwitchbackCorridor>, Vec<Vec<P2>>, Vec<([f64; 2], [f64; 2], f64)>) {
+    if !street.switchbacks_active() {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let tile_m = eo_street::STREET_TILE_M;
+    let tx0 = key.0 as f64 * tile_m;
+    let tz0 = key.1 as f64 * tile_m;
+    let (tx1, tz1) = (tx0 + tile_m, tz0 + tile_m);
+    let mut seen_ids: HashSet<u64> = HashSet::new();
+    let mut corridors = Vec::new();
+    let mut stair_fps = Vec::new();
+    let mut cut_walls = Vec::new();
+
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let nk = (key.0 + dx, key.1 + dz);
+            if !street.has_switchback_candidate_tile(nk) {
+                continue;
+            }
+            let Some(sw) = street.streetscape_tile(nk) else {
+                continue;
+            };
+            if sw.switchbacks.corridors.is_empty() {
+                continue;
+            }
+            for sf in sw.switchbacks.all_stairway_footprints() {
+                if sf.len() >= 3 {
+                    stair_fps.push(sf.to_vec());
+                }
+            }
+            for rw in &sw.heights.retaining_walls {
+                let top_y = 0.5 * (rw.a_top[1] + rw.b_top[1]);
+                let bot_y = 0.5 * (rw.a_bot[1] + rw.b_bot[1]);
+                if top_y - bot_y >= 0.35 {
+                    cut_walls.push(([rw.a_bot[0], rw.a_bot[2]], [rw.b_bot[0], rw.b_bot[2]], top_y));
+                }
+            }
+            for sb in &sw.switchbacks.corridors {
+                if sb.garden_style != SwitchbackGardenStyle::FormalOrnamental
+                    || sb.flanks.is_empty()
+                    || !seen_ids.insert(sb.id)
+                {
+                    continue;
+                }
+                let (mn, mx) = bbox(&sb.envelope_polygon);
+                if mx[0] + FLANK_SEARCH_PAD_M < tx0
+                    || mn[0] - FLANK_SEARCH_PAD_M > tx1
+                    || mx[1] + FLANK_SEARCH_PAD_M < tz0
+                    || mn[1] - FLANK_SEARCH_PAD_M > tz1
+                {
+                    continue;
+                }
+                corridors.push(sb.clone());
+            }
+        }
+    }
+    (corridors, stair_fps, cut_walls)
+}
+
+#[inline]
+fn ground_grad(world: &PropsWorld, x: f64, z: f64) -> [f32; 2] {
+    let d = 0.5;
+    let gx = ((world.ground(x + d, z) - world.ground(x - d, z)) / (2.0 * d)).clamp(-0.65, 0.65);
+    let gz = ((world.ground(x, z + d) - world.ground(x, z - d)) / (2.0 * d)).clamp(-0.65, 0.65);
+    [gx as f32, gz as f32]
+}
+
+#[inline]
+fn min_dist_to_flank_outer(p: P2, sb: &SwitchbackCorridor) -> f64 {
+    let mut best = f64::INFINITY;
+    for fl in &sb.flanks {
+        for w in fl.outer_edge_3d.windows(2) {
+            let a = [w[0][0], w[0][2]];
+            let b = [w[1][0], w[1][2]];
+            best = best.min(project_point_to_segment(p, a, b).2);
+        }
+    }
+    best
+}
+
+/// Plan lush evergreen shrubs and cascading wall-crest greenery blanketing bare uphill hillside
+/// slopes outside `FormalOrnamental` switchback flanking stairways & uphill retaining walls.
+/// Strictly clear of roadways, sidewalks, stairways, retaining wall faces, and buildings, and
+/// O(1) empty when `--switchback-streets`/`--real-switchbacks` is off or far from switchbacks.
+pub fn plan_flank_bank_tile(world: &PropsWorld, key: (i32, i32)) -> Vec<SwitchbackPlant> {
+    let street = &world.street;
+    let (corridors, stair_fps, cut_walls) = nearby_formal_switchbacks(street, key);
+    if corridors.is_empty() {
+        return Vec::new();
+    }
+    let tile_m = eo_street::STREET_TILE_M;
+    let tx0 = key.0 as f64 * tile_m;
+    let tz0 = key.1 as f64 * tile_m;
+    let (tx1, tz1) = (tx0 + tile_m, tz0 + tile_m);
+    let mut out = Vec::new();
+
+    for sb in &corridors {
+        let (ebb_min, ebb_max) = bbox(&sb.envelope_polygon);
+        let sx0 = (ebb_min[0] - FLANK_SEARCH_PAD_M).max(tx0);
+        let sx1 = (ebb_max[0] + FLANK_SEARCH_PAD_M).min(tx1);
+        let sz0 = (ebb_min[1] - FLANK_SEARCH_PAD_M).max(tz0);
+        let sz1 = (ebb_max[1] + FLANK_SEARCH_PAD_M).min(tz1);
+        if sx0 >= sx1 || sz0 >= sz1 {
+            continue;
+        }
+        let local_bldgs = street.buildings.rings_in_aabb(sx0 - 4.0, sx1 + 4.0, sz0 - 4.0, sz1 + 4.0);
+        let dx = 1.02;
+        let dz = dx * 0.866_025_4;
+        let jitter = dx * 0.42;
+        let gx0 = (sx0 / dx).floor() as i64 - 1;
+        let gx1 = (sx1 / dx).ceil() as i64 + 1;
+        let gz0 = (sz0 / dz).floor() as i64 - 1;
+        let gz1 = (sz1 / dz).ceil() as i64 + 1;
+
+        for gz in gz0..=gz1 {
+            let row_shift = if gz & 1 != 0 { 0.5 * dx } else { 0.0 };
+            for gx in gx0..=gx1 {
+                let h = hash_cell(gx, gz, sb.id ^ 0x464c_4e4b);
+                let px = gx as f64 * dx + row_shift + (unit_f64(h, 0) - 0.5) * jitter;
+                let pz = gz as f64 * dz + (unit_f64(h, 16) - 0.5) * jitter;
+                if eo_street::tile_key(px, pz) != key {
+                    continue;
+                }
+                if px < sx0 || px > sx1 || pz < sz0 || pz > sz1 {
+                    continue;
+                }
+                let p = [px, pz];
+                if point_in_polygon(p, &sb.envelope_polygon) {
+                    continue;
+                }
+                let d_flank = min_dist_to_flank_outer(p, sb);
+                if d_flank > 16.5 || d_flank < 0.65 {
+                    continue;
+                }
+                // Keep strictly clear of stairways, buildings, roadways, and concrete sidewalks.
+                if stair_fps
+                    .iter()
+                    .any(|sf| point_in_polygon(p, sf) || distance_to_ring_boundary(p, sf) < 0.68)
+                {
+                    continue;
+                }
+                if street.buildings.contains(px, pz)
+                    || local_bldgs.iter().any(|b| {
+                        b.len() >= 3
+                            && (point_in_polygon(p, b) || distance_to_ring_boundary(p, b) < 0.82)
+                    })
+                {
+                    continue;
+                }
+                if street.paved_at(px, pz).is_some() {
+                    continue;
+                }
+                let mut near_paving = false;
+                let mut near_wall_edge = false;
+                for &(cx, cz) in &COMPASS_8 {
+                    if street.paved_at(px + cx * 0.50, pz + cz * 0.50).is_some() {
+                        near_paving = true;
+                        break;
+                    }
+                    if street.paved_at(px + cx * 2.2, pz + cz * 2.2).is_some() {
+                        near_wall_edge = true;
+                    }
+                }
+                if near_paving {
+                    continue;
+                }
+
+                let y_g = world.ground(px, pz);
+                if !y_g.is_finite() {
+                    continue;
+                }
+                let grad = ground_grad(world, px, pz);
+                let grad_mag = grad[0].hypot(grad[1]);
+                let near_cut_wall = cut_walls.iter().any(|&(wa, wb, top_y)| {
+                    project_point_to_segment(p, wa, wb).2 <= 4.5 && y_g >= top_y - 1.6
+                });
+                // Restrict to genuine sloped hillside flank banks & retaining-wall crests.
+                if grad_mag < 0.09 && !near_cut_wall {
+                    continue;
+                }
+                if unit_f32(h, 48) > 0.90 {
+                    continue;
+                }
+
+                let pick = unit_f32(h, 32);
+                let kind = if near_wall_edge || near_cut_wall {
+                    if pick < 0.62 {
+                        SwitchbackPlantKind::HillsideEvergreenShrub
+                    } else if pick < 0.86 {
+                        SwitchbackPlantKind::HedgeBoxwoodCorner
+                    } else if pick < 0.94 {
+                        SwitchbackPlantKind::HydrangeaCream
+                    } else {
+                        SwitchbackPlantKind::HydrangeaRose
+                    }
+                } else if pick < 0.72 {
+                    SwitchbackPlantKind::HillsideEvergreenShrub
+                } else if pick < 0.90 {
+                    SwitchbackPlantKind::HillsidePerennialBush
+                } else if pick < 0.96 {
+                    SwitchbackPlantKind::HydrangeaLavender
+                } else {
+                    SwitchbackPlantKind::HydrangeaCream
+                };
+
+                let base_s = if near_wall_edge {
+                    0.96 + 0.36 * unit_f32(h, 40)
+                } else {
+                    1.08 + 0.44 * unit_f32(h, 40)
+                };
+                let sx = base_s;
+                let sz = base_s * (0.90 + 0.20 * unit_f32(h, 8));
+                let sy = base_s * (0.92 + 0.30 * unit_f32(h, 24));
+                // Rich deep evergreen foliage tint matching SF coastal hillside plantings.
+                let mut tint = foliage_tint(h, 0.04);
+                tint[0] *= 0.90;
+                tint[1] *= 0.95;
+                tint[2] *= 0.90;
+
+                out.push(SwitchbackPlant {
+                    kind,
+                    pos: [px, y_g - 0.14, pz],
+                    yaw: unit_f32(h, 52) * std::f32::consts::TAU,
+                    scale: [sx, sy, sz],
+                    tint,
+                    grad,
+                    seed: ((h >> 8) & 0xff) as u32,
+                    terrace_id: 0,
+                    crown_radius_m: kind.base_radius_m() * sx.max(sz) as f64,
+                    is_hedge: kind == SwitchbackPlantKind::HedgeBoxwoodCorner,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+/// Plan mature evergreen broadleaf hillside canopy trees (`Model::Tree` / Arbor 2 hero taxa)
+/// crowning the uphill hillside slopes & retaining-wall corner lots beside `FormalOrnamental`
+/// switchback flanking stairways. Strictly clear of buildings (`>= 2.35 m`), roadways/sidewalks
+/// (`>= 1.85 m`), stairways (`>= 1.55 m`), and existing trees (`>= 3.40 m`).
+pub fn plan_flank_trees(
+    world: &PropsWorld,
+    key: (i32, i32),
+    existing_trees: &[[f64; 2]],
+) -> Vec<SwitchbackFlankTree> {
+    use crate::arbor::Taxon;
+    const TAXA: [Taxon; 4] = [
+        Taxon::IndianLaurelFig,
+        Taxon::BrisbaneBox,
+        Taxon::SouthernMagnolia,
+        Taxon::IndianLaurelFig,
+    ];
+    let street = &world.street;
+    let (corridors, stair_fps, cut_walls) = nearby_formal_switchbacks(street, key);
+    if corridors.is_empty() {
+        return Vec::new();
+    }
+    let tile_m = eo_street::STREET_TILE_M;
+    let tx0 = key.0 as f64 * tile_m;
+    let tz0 = key.1 as f64 * tile_m;
+    let (tx1, tz1) = (tx0 + tile_m, tz0 + tile_m);
+    let mut placed_pts: Vec<P2> = existing_trees.to_vec();
+    let mut out = Vec::new();
+
+    for sb in &corridors {
+        let (ebb_min, ebb_max) = bbox(&sb.envelope_polygon);
+        let sx0 = (ebb_min[0] - FLANK_SEARCH_PAD_M).max(tx0);
+        let sx1 = (ebb_max[0] + FLANK_SEARCH_PAD_M).min(tx1);
+        let sz0 = (ebb_min[1] - FLANK_SEARCH_PAD_M).max(tz0);
+        let sz1 = (ebb_max[1] + FLANK_SEARCH_PAD_M).min(tz1);
+        if sx0 >= sx1 || sz0 >= sz1 {
+            continue;
+        }
+        let local_bldgs = street.buildings.rings_in_aabb(sx0 - 5.0, sx1 + 5.0, sz0 - 5.0, sz1 + 5.0);
+        let step = 3.50;
+        let dz = step * 0.866_025_4;
+        let jitter = step * 0.34;
+        let gx0 = (sx0 / step).floor() as i64 - 1;
+        let gx1 = (sx1 / step).ceil() as i64 + 1;
+        let gz0 = (sz0 / dz).floor() as i64 - 1;
+        let gz1 = (sz1 / dz).ceil() as i64 + 1;
+
+        for gz in gz0..=gz1 {
+            let row_shift = if gz & 1 != 0 { 0.5 * step } else { 0.0 };
+            for gx in gx0..=gx1 {
+                let h = hash_cell(gx, gz, sb.id ^ 0x5452_4545);
+                let px = gx as f64 * step + row_shift + (unit_f64(h, 0) - 0.5) * jitter;
+                let pz = gz as f64 * dz + (unit_f64(h, 16) - 0.5) * jitter;
+                if eo_street::tile_key(px, pz) != key {
+                    continue;
+                }
+                if px < sx0 || px > sx1 || pz < sz0 || pz > sz1 {
+                    continue;
+                }
+                let p = [px, pz];
+                if point_in_polygon(p, &sb.envelope_polygon)
+                    || distance_to_ring_boundary(p, &sb.envelope_polygon) < 1.25
+                {
+                    continue;
+                }
+                let d_flank = min_dist_to_flank_outer(p, sb);
+                if d_flank > 15.5 || d_flank < 1.55 {
+                    continue;
+                }
+                if stair_fps
+                    .iter()
+                    .any(|sf| point_in_polygon(p, sf) || distance_to_ring_boundary(p, sf) < 1.55)
+                {
+                    continue;
+                }
+                if street.buildings.contains(px, pz)
+                    || local_bldgs.iter().any(|b| {
+                        b.len() >= 3
+                            && (point_in_polygon(p, b) || distance_to_ring_boundary(p, b) < 2.35)
+                    })
+                {
+                    continue;
+                }
+                if street.paved_at(px, pz).is_some() {
+                    continue;
+                }
+                let mut clear_paving = true;
+                'ring: for &r in &[1.25_f64, 1.85] {
+                    for &(cx, cz) in &COMPASS_8 {
+                        if street.paved_at(px + cx * r, pz + cz * r).is_some() {
+                            clear_paving = false;
+                            break 'ring;
+                        }
+                    }
+                }
+                if !clear_paving {
+                    continue;
+                }
+                let y_g = world.ground(px, pz);
+                if !y_g.is_finite() {
+                    continue;
+                }
+                let grad = ground_grad(world, px, pz);
+                let grad_mag = grad[0].hypot(grad[1]);
+                let near_cut_wall = cut_walls.iter().any(|&(wa, wb, top_y)| {
+                    project_point_to_segment(p, wa, wb).2 <= 6.5 && y_g >= top_y - 1.6
+                });
+                if grad_mag < 0.09 && !near_cut_wall {
+                    continue;
+                }
+                if placed_pts.iter().any(|&q| dist(p, q) < 3.40) {
+                    continue;
+                }
+                placed_pts.push(p);
+
+                let taxon = TAXA[((h >> 24) as usize) % TAXA.len()];
+                let height_m = 7.4 + 3.6 * unit_f32(h, 32);
+                let crown_r_m = 3.1 + 1.4 * unit_f32(h, 44);
+                out.push(SwitchbackFlankTree {
+                    pos: [px, y_g - 0.28, pz],
+                    yaw: unit_f64(h, 52) * std::f64::consts::TAU,
+                    height_m,
+                    crown_r_m,
+                    taxon,
+                    seed: (h & 0xffff_ffff) as u32,
+                });
             }
         }
     }

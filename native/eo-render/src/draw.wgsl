@@ -4179,6 +4179,7 @@ fn shade(in: VOut) -> vec4<f32> {
             park_upper_track(&s,in.world,n,dpx,dpy,margin);
         }
     }
+// sf:CLUMP_SWARD-
     if (PALACE_GARDEN_INV > 0.0 && cc0_terrain && !cc0_sand && !surveyed_landing && n.y > 0.68) {
         var east = 0.0;
         // The non-cinematic garden palette also tints city lawns outside
@@ -4215,6 +4216,7 @@ fn shade(in: VOut) -> vec4<f32> {
             s.n = normalize(s.n + vec3<f32>(turf.n.x, 0.0, -turf.n.y) * (0.42 * east));
         }
     }
+// sf:end
     if (cc0_sand) {
         cc0_beach(&s, in.world, n, dpx, dpy, in.aux.x / 1.5 - 64.0); // the dry and damp sand scans under lm_beach's bands
 // sf:WAVE_OPTICS+

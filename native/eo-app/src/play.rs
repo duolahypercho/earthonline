@@ -1838,6 +1838,8 @@ fn play_look_defaults_with(
     g.lawn_kinds = Some(query("--lawn-kinds", "--no-lawn-kinds", None));
     g.lawn_photoreal = Some(query("--lawn-photoreal", "--no-lawn-photoreal", None));
     g.foliage_photoreal = Some(query("--foliage-photoreal", "--no-foliage-photoreal", None));
+    // (`--clump-sward`) global 4K patchy park/yard turf PBR, 1:1 3D multi-species blades, rolling wind, and olive-cypress foliage harmony (on in `--play` and `--play-look`; off on default `medium`)
+    a.look.clump_sward = query("--clump-sward", "--no-clump-sward", None);
     // (`--corridor-grass`) photorealistic corridor hillside grass blades, Market St open-parcel ground cover & Filbert/Embarcadero understory
     g.corridor_grass = Some(query("--corridor-grass", "--no-corridor-grass", None));
     // (`--vlog-street-assets`) citywide SF street-vlog 4K hero props & maximized shipped street-prop reuse
@@ -7053,25 +7055,34 @@ mod play_defaults_tests {
     }
 
     #[test]
-    fn clump_sward_is_opt_in_across_play_and_captures() {
-        for (flags, enabled) in [
-            (&[][..], false),
-            (&["--clump-sward"], true),
-            (&["--clump-sward", "--no-clump-sward"], false),
-            (&["--no-clump-sward", "--clump-sward"], true),
+    fn clump_sward_is_default_in_play_and_opt_in_in_plain_captures() {
+        // On by default in `--play` and `--play-look`; strictly off in plain/medium unless asked.
+        for (flags, play_on, plain_on) in [
+            (&[][..], true, false),
+            (&["--clump-sward"], true, true),
+            (&["--no-clump-sward"], false, false),
+            (&["--clump-sward", "--no-clump-sward"], false, false),
+            (&["--no-clump-sward", "--clump-sward"], true, true),
         ] {
             let args = |prefix: &[&str]| raw(&[prefix, flags].concat());
             let play = parse_full(&args(&["--play"])).unwrap().0;
             let capture = crate::parse_args_from(&args(&["--play-look"])).unwrap();
             let plain = crate::parse_args_from(&args(&[])).unwrap();
-            for a in [&play, &capture, &plain] {
-                assert_eq!(a.look.clump_sward, enabled, "{flags:?}");
-                if enabled {
+            for a in [&play, &capture] {
+                assert_eq!(a.look.clump_sward, play_on, "play/play-look {flags:?}");
+                if play_on {
                     assert_ne!(a.look.nature & eo_render::look::NATURE_TURF, 0);
                 }
             }
+            assert_eq!(plain.look.clump_sward, plain_on, "plain {flags:?}");
+            if plain_on {
+                assert_ne!(plain.look.nature & eo_render::look::NATURE_TURF, 0);
+            }
             crate::net::parse_connect_for_test(&args(&["--connect", "local"])).unwrap();
         }
+        // `--no-turf` disables `--clump-sward` in play and plain captures alike.
+        assert!(!parse_full(&raw(&["--play", "--no-turf"])).unwrap().0.look.clump_sward);
+        assert!(!crate::parse_args_from(&raw(&["--play-look", "--no-turf"])).unwrap().look.clump_sward);
         let plain = crate::parse_args_from(&[]).unwrap();
         let off = crate::parse_args_from(&raw(&["--clump-sward", "--no-clump-sward"])).unwrap();
         assert_eq!(plain.look.nature, off.look.nature);

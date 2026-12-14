@@ -351,12 +351,46 @@ fn live_sf_lombard_and_vermont_switchback_hedges_bushes_invariants_and_kill_swit
         "8 non-switchback dense SF tiles took {normal_ms:.2} ms (must be O(1) fast!)"
     );
 
+    // 3b. Uphill flank evergreen shrubs & Arbor 2 canopy trees blanket bare hillside banks
+    // across `(0, -21)` & `(0, -22)` (straddling z = -2688) while staying clear of buildings,
+    // sidewalks, roadways, and stairways — and emit 0 when switchbacks are off.
+    let mut flank_shrubs_total = 0usize;
+    let mut flank_trees_total = 0usize;
+    for key in [(-1, -21), (0, -21), (0, -22)] {
+        let shrubs = eo_props::switchback_plants::plan_flank_bank_tile(&props_on, key);
+        for s in &shrubs {
+            assert_eq!(eo_street::tile_key(s.pos[0], s.pos[2]), key);
+            assert!(!street_on.buildings.contains(s.pos[0], s.pos[2]));
+            assert!(street_on.paved_at(s.pos[0], s.pos[2]).is_none());
+        }
+        flank_shrubs_total += shrubs.len();
+
+        let trees = eo_props::switchback_plants::plan_flank_trees(&props_on, key, &[]);
+        for t in &trees {
+            assert_eq!(eo_street::tile_key(t.pos[0], t.pos[2]), key);
+            assert!(!street_on.buildings.contains(t.pos[0], t.pos[2]));
+            assert!(street_on.paved_at(t.pos[0], t.pos[2]).is_none());
+        }
+        flank_trees_total += trees.len();
+    }
+    println!("Lombard uphill flank planting: shrubs={flank_shrubs_total}, trees={flank_trees_total}");
+    assert!(flank_shrubs_total >= 40, "expected dense uphill flank evergreen shrubs (>= 40), got {flank_shrubs_total}");
+    assert!(flank_trees_total >= 5, "expected uphill flank evergreen canopy trees (>= 5), got {flank_trees_total}");
+
     // 4. Strict kill-switch parity: switchback_streets = false emits 0 instances everywhere!
-    let (street_off, _) = build_sf_worlds(false);
-    for key in [(-1, -21), (0, -21), (10, 16), (10, 17)] {
+    let (street_off, props_off) = build_sf_worlds(false);
+    for key in [(-1, -21), (0, -21), (0, -22), (10, 16), (10, 17)] {
         assert!(
             plan_street_tile(&street_off, key).is_empty(),
             "switchback_streets=false must emit 0 switchback plants on {key:?}"
+        );
+        assert!(
+            eo_props::switchback_plants::plan_flank_bank_tile(&props_off, key).is_empty(),
+            "switchback_streets=false must emit 0 flank shrubs on {key:?}"
+        );
+        assert!(
+            eo_props::switchback_plants::plan_flank_trees(&props_off, key, &[]).is_empty(),
+            "switchback_streets=false must emit 0 flank trees on {key:?}"
         );
         assert!(
             !street_off.has_switchback_candidate_tile(key),

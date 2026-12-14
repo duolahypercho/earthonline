@@ -1054,6 +1054,7 @@ impl StreetscapeWorld {
             rb,
             corridor_enclosed_sides,
             opts.surveyed_frontages,
+            opts.switchback_streets && !switchback_way_ids.is_empty(),
         )?;
         let mut access = access::build_access_and_roadside(active_src, &network, &sections, &junctions, &blocks, rb)?;
         let mut contract = contract::build_street_contract_with_options(
