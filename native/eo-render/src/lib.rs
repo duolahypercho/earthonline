@@ -4592,7 +4592,7 @@ impl Renderer {
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                rc.encode(&self.queue, enc, eye, scene, frame_idx);
+                rc.encode_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx);
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());
             let rc_debug = self.radiance_cache.as_ref().map_or(0, |rc| rc.config.debug_mode);
