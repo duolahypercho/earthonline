@@ -1935,6 +1935,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\
     --rt-local-lights    Evaluate real per-frame lt_frame local lights inside RtScene at night (on when RT is active; --no-rt-local-lights restores legacy grid)\n\
+    --restir-di          ReSTIR DI / MegaLights stochastic many-light RT shadowing (alias --megalights; opt-in, off in all presets; --no-restir-di / --no-megalights: off)\n\
     --hybrid-rooms       Hybrid 3D interiors: Tier A instanced 3D rooms (<56 m) + Tier B dual-BC7 parallax interiors (off in all presets)\n\
     --window-glass       Windows: coherent pane reflections, aged glass, tenant-run office floors, varied night window light (off in all presets)\n\
     --traced-windows     With --glass-rt: a window the traced glass reflection meets shows its own reflection over its room (off in all presets and the play look)\n\
@@ -2041,8 +2042,8 @@ Display, world, capture, streaming & hardware:\n\
         }
     }
     crate::quality::apply_dynamic_lighting(raw, &mut a);
-    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`) the device asks for ray queries.
-    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || a.look.lighting.path_trace || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache);
+    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
+    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || a.look.lighting.path_trace || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
     // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI unless kill-switched; off by default.
     eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache));
     eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache));
