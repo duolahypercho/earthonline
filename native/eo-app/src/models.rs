@@ -395,13 +395,16 @@ fn landmark_probe_to_gpu(spec: &eo_landmarks::lights::InteriorProbeSpec) -> eo_r
 /// Golden Gate Toll Plaza canopy lane practicals) into a `GpuShopLight` for `lt_interior_shop`.
 fn landmark_covered_shop_light(l: &eo_landmarks::LandmarkLight, shadowed: bool) -> eo_render::shop_lights::GpuShopLight {
     let cd = (l.intensity as f64 / eo_sky::night::lamp_units_per_lux()) as f32;
-    let candela = practical_candela(cd, l.colour_linear, l.range_m, 80.0, 2400.0);
+    let corridor_on = eo_landmarks::features::corridor_plaza_arch() || eo_landmarks::features::ferry_architecture();
+    let max_cd = if corridor_on { 16_000.0 } else { 2_400.0 };
+    let max_range = if corridor_on { 32.0 } else { 20.0 };
+    let candela = practical_candela(cd, l.colour_linear, l.range_m, 80.0, max_cd);
     eo_render::shop_lights::interior_practical(
         [l.pos[0] as f32, (l.pos[1] + l.source_lift_m as f64) as f32, l.pos[2] as f32],
         [0.0, -1.0, 0.0],
         l.colour_linear,
         candela,
-        l.range_m.clamp(4.0, 20.0),
+        l.range_m.clamp(4.0, max_range),
         0.35,
         eo_render::shop_lights::INTERIOR_TUBE_Z_KIND,
         shadowed,

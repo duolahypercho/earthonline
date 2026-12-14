@@ -1346,16 +1346,18 @@ pub fn harry_bridges_plaza_night_pools(base_y: f64) -> Vec<LandmarkLight> {
         let (lu, lv) = (lu_s * s, lv_s * s);
         [nw[0] + u[0] * lu + n[0] * lv, nw[1] + u[1] * lu + n[1] * lv]
     };
-    let colour = crate::lights::unit_luminance(0xffb454);
-    let specs: [(f64, f64, f64, f64, f64); 8] = [
-        (68.0, 58.5, 7.2, 5_200.0, 24.5),  // North Harry Bridges Plaza twin beacon tower
-        (86.0, 58.5, 6.4, 5_200.0, 24.5),  // North civic plaza lamp standard
-        (101.2, 54.0, 6.2, 4_800.0, 24.5), // Central Market St crosswalk granite approach
-        (105.0, 64.5, 6.4, 5_000.0, 24.5), // Foreground Harry Bridges Plaza granite center
-        (119.5, 58.5, 6.4, 5_600.0, 24.5), // South civic plaza lamp standard (`corridor7` Pin #4)
-        (131.2, 58.5, 7.2, 5_200.0, 24.5), // South Harry Bridges Plaza twin beacon tower
-        (86.0, 22.0, 5.8, 4_200.0, 22.0),  // North pavilion crosswalk-mouth & west sidewalk apron
-        (113.5, 22.0, 5.8, 4_200.0, 22.0), // South pavilion crosswalk-mouth & west sidewalk apron
+    let colour = crate::lights::unit_luminance(0xffbb5c);
+    let specs: [(f64, f64, f64, f64, f64); 10] = [
+        (68.0, 56.5, 8.6, 12_500.0, 30.0),  // North Harry Bridges Plaza twin beacon tower
+        (86.0, 56.5, 8.2, 12_500.0, 30.0),  // North civic plaza lamp standard
+        (100.0, 52.0, 8.2, 13_500.0, 30.0), // Central Market St crosswalk granite approach
+        (100.0, 67.5, 8.4, 13_500.0, 30.0), // Foreground Harry Bridges Plaza granite center
+        (119.5, 56.5, 8.2, 13_000.0, 30.0), // South civic plaza lamp standard (`corridor7` Pin #4)
+        (131.2, 56.5, 8.6, 12_500.0, 30.0), // South Harry Bridges Plaza twin beacon tower
+        (85.0, 36.0, 8.4, 11_500.0, 28.0),  // North Embarcadero roadway & crosswalk warm golden wash
+        (114.5, 36.0, 8.4, 11_500.0, 28.0), // South Embarcadero roadway & crosswalk warm golden wash
+        (86.0, 20.0, 7.6, 9_500.0, 26.0),   // North pavilion crosswalk-mouth & west sidewalk apron
+        (113.5, 20.0, 7.6, 9_500.0, 26.0),  // South pavilion crosswalk-mouth & west sidewalk apron
     ];
     specs
         .into_iter()
@@ -1367,8 +1369,8 @@ pub fn harry_bridges_plaza_night_pools(base_y: f64) -> Vec<LandmarkLight> {
                 colour,
                 cd,
                 range,
-                82.0_f64.to_radians(),
-                0.60,
+                104.0_f64.to_radians(),
+                0.65,
             );
             l.covered_road = true;
             l
@@ -1454,9 +1456,9 @@ mod tests {
         let bay_pools = bayfront_pier_night_pools(2.5);
         crate::features::set_corridor_plaza_arch(false);
 
-        assert_eq!(pools.len(), 8, "expected 8 covered_road 2700K Harry Bridges Plaza & pavilion apron night pools");
-        let min_plaza_int = (4_199.0 * eo_sky::night::lamp_units_per_lux()) as f32;
-        assert!(pools.iter().all(|l| l.covered_road && l.intensity >= min_plaza_int && l.range_m <= 24.5));
+        assert_eq!(pools.len(), 10, "expected 10 covered_road 2700K Harry Bridges Plaza, crosswalk & pavilion apron night pools");
+        let min_plaza_int = (9_000.0 * eo_sky::night::lamp_units_per_lux()) as f32;
+        assert!(pools.iter().all(|l| l.covered_road && l.intensity >= min_plaza_int && l.range_m <= 30.5));
         assert_eq!(bay_pools.len(), 12, "expected 12 covered_road 2700K bayfront pier & gate night pools");
         assert!(bay_pools.iter().all(|l| l.covered_road && l.intensity > 0.0 && l.range_m <= 20.0));
 

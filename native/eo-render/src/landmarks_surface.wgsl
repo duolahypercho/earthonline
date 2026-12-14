@@ -5961,11 +5961,11 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
         var rgb = LM_TOWER_FLOOD_RGB;
         if (c.w >= 0.5) {
             if (c.w < 1.5) {
-                rgb = vec3<f32>(0.96, 1.00, 1.08);
+                rgb = vec3<f32>(0.96, 1.00, 1.14);
             } else if (c.w < 2.5) {
-                rgb = vec3<f32>(1.28, 0.86, 0.34);
+                rgb = vec3<f32>(1.42, 0.80, 0.22);
             } else if (c.w < 3.5) {
-                rgb = vec3<f32>(1.02, 1.04, 1.15);
+                rgb = vec3<f32>(1.00, 1.04, 1.22);
             } else {
                 rgb = vec3<f32>(1.0, 1.0, 1.0);
             }

@@ -2480,10 +2480,12 @@ fn cam_anam_prime_point(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         }
 
         // 3. Filled translucent coated-lens vertical oval counter-ghosts (1.90x aspect, zero O-rings).
-        if (a.z > 0.14) {
+        //    High luminance gate (`a.z > 0.42`) ensures only genuine intense glare sources spawn
+        //    restrained cinema counter-ghosts without dropping floating ovals into dark night skies.
+        if (a.z > 0.42) {
             let axis_px = half - a.xy;
             let axis_norm = length(axis_px * inv_dims);
-            let ghost_gate = smoothstep(0.14, 0.52, a.z) * smoothstep(0.02, 0.08, axis_norm);
+            let ghost_gate = smoothstep(0.42, 1.15, a.z) * smoothstep(0.02, 0.08, axis_norm);
             if (ghost_gate > 0.001) {
                 for (var g = 0; g < 2; g = g + 1) {
                     let frac = select(1.28, 0.52, g == 0);
@@ -2502,7 +2504,7 @@ fn cam_anam_prime_point(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
                             let base_t = cam_anam_coat_tint(src, select(0.76, 0.42, g == 0));
                             let coat_blush = select(vec3<f32>(1.14, 0.84, 0.48), vec3<f32>(0.55, 0.92, 1.45), g == 0);
                             let g_col = mix(base_t, coat_blush, select(0.22, 0.25, g == 0));
-                            let gain = select(0.020, 0.032, g == 0);
+                            let gain = select(0.007, 0.011, g == 0);
                             acc = acc + g_col * (flux * ghost_gate * gain * fill);
                         }
                     }

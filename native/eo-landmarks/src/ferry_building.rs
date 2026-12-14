@@ -632,9 +632,9 @@ impl B {
             F::TowerTrim => self.tower_trim,
             // cool weathered slate-granite base course (darker than the sandstone above).
             F::Plinth => self.dt.as_ref().map(|d| d.plinth_linear).unwrap_or([0.35, 0.42, 0.58]),
-            // Under `--ferry-architecture`, warm deep charcoal recess (`#312b24` by day, ZERO daytime glow)
-            // that illuminates cleanly to warm golden-alabaster (`#F0E2DB`) via `LM_PROJ` belfry flood rig at night.
-            F::Dark => if self.arch_v2 { [0.030, 0.023, 0.017] } else { [0.014, 0.015, 0.017] },
+            // Under `--ferry-architecture`, pure neutral deep charcoal recess by day (ZERO daytime glow)
+            // that illuminates cleanly to crisp 5200K architectural white via `LM_PROJ` belfry flood rig at night.
+            F::Dark => if self.arch_v2 { [0.022, 0.024, 0.027] } else { [0.014, 0.015, 0.017] },
             // the room behind the upper windows in daylight (INFERRED: a dim interior seen through it).
             F::Glass => [0.028, 0.032, 0.036],
             // warm inviting marketplace shopfront glazing inside the shadowed arcade loggia.
@@ -1669,17 +1669,18 @@ impl B {
         let nt = self.wt(w, 1.0);
         let up = [0.0, 1.0, 0.0];
 
-        // Cream limestone bullnose & dark bronze-brown non-slip tread (`#6E4D32`) linear colors.
-        let riser_col = mul(self.tone(F::Trim), 1.06);
-        let tread_col: Rgb = [0.16, 0.088, 0.044];
+        // Toned limestone bullnose risers & deep charcoal-slate architectural stair treads matching real night/day photos.
+        let riser_col = mul(self.tone(F::Trim), 0.72);
+        let tread_col: Rgb = [0.048, 0.052, 0.058];
 
-        // 1. 22 crisp architectural marble/sandstone steps (lean front riser + top tread + dark bronze inlay).
+        // 1. 22 crisp architectural stone steps (toned limestone riser + deep dark-slate non-slip tread
+        //    recessed 4 cm behind the pale stone bullnose lip so every horizontal tread stripe reads crisply).
         for k in 0..steps {
             let d0 = d_start - k as f64 * step_run;
             let d1 = d0 - step_run;
             let y0 = y_bot + k as f64 * step_h;
             let y1 = y_bot + (k + 1) as f64 * step_h;
-            // Cream bullnose riser face (facing West toward Harry Bridges Plaza).
+            // Limestone bullnose riser face (facing West toward Harry Bridges Plaza).
             let rf = [
                 self.p(w, st_l, y0, d0),
                 self.p(w, st_r, y0, d0),
@@ -1687,23 +1688,24 @@ impl B {
                 self.p(w, st_l, y1, d0 + 0.018),
             ];
             quad(self.mesh(F::Trim), rf[0], rf[1], rf[2], rf[3], riser_col, want_out);
-            // Cream limestone tread top surface.
+            // Crisp pale bullnose front strip (`4.5 cm` lip) + full-width dark slate-charcoal tread slab.
             let tf = [
                 self.p(w, st_l, y1, d0 + 0.018),
                 self.p(w, st_r, y1, d0 + 0.018),
-                self.p(w, st_r, y1, d1),
-                self.p(w, st_l, y1, d1),
+                self.p(w, st_r, y1, d0 - 0.035),
+                self.p(w, st_l, y1, d0 - 0.035),
             ];
-            quad(self.mesh(F::Trim), tf[0], tf[1], tf[2], tf[3], mul(riser_col, 0.96), up);
-            // Recessed dark bronze-brown non-slip tread band (6 cm behind bullnose edge, +4 mm proud).
+            quad(self.mesh(F::Trim), tf[0], tf[1], tf[2], tf[3], mul(riser_col, 1.05), up);
             let ti = [
-                self.p(w, st_l + 0.10, y1 + 0.004, d0 - 0.055),
-                self.p(w, st_r - 0.10, y1 + 0.004, d0 - 0.055),
-                self.p(w, st_r - 0.10, y1 + 0.004, d1 + 0.030),
-                self.p(w, st_l + 0.10, y1 + 0.004, d1 + 0.030),
+                self.p(w, st_l + 0.02, y1 + 0.002, d0 - 0.035),
+                self.p(w, st_r - 0.02, y1 + 0.002, d0 - 0.035),
+                self.p(w, st_r - 0.02, y1 + 0.002, d1),
+                self.p(w, st_l + 0.02, y1 + 0.002, d1),
             ];
             quad(self.mesh(F::Frame), ti[0], ti[1], ti[2], ti[3], tread_col, up);
         }
+        // Dark architectural steel vestibule transom beam framing the stair bay opening (`y = 3.52..3.72 m`, `d = -1.65 m`).
+        self.wbox(F::Frame, w, [o.l(), o.rt()], [3.52, 3.72], [-1.75, -1.55], true, true, 0.72);
 
         // Upper landing slab (`d_end .. d_land`, `y = 4.88..5.20 m`) & sloped structural underside carriage.
         self.wbox(F::Trim, w, [st_l, st_r], [y_top - 0.32, y_top], [d_land, d_end], true, true, 1.02);
@@ -1907,8 +1909,8 @@ impl B {
         self.wbox(F::Trim, w, [p - 1.14, p + 1.14], [15.04, 15.14], [0.0, 0.82], false, false, 0.96);
         self.wbox(F::Trim, w, [p - 1.18, p + 1.18], [15.14, pc1], [0.0, 1.20], false, true, 1.0);
         self.wbox(F::Trim, w, [p - 1.22, p + 1.22], [pc1, pc1 + 0.14], [0.0, 1.24], false, true, 1.0);
-        // Forward-stepped horizontal `F::CorniceCove` LED strip tucked cleanly under the resault corona (`y = 15.04..15.14 m`).
-        self.wbox(F::CorniceCove, w, [p - 1.16, p + 1.16], [15.04, 15.14], [0.82, 1.18], false, true, 1.0);
+        // Forward-stepped horizontal `F::CorniceCove` LED ribbon along the upper cornice crown ledge (`y = 15.72..15.88 m`).
+        self.wbox(F::CorniceCove, w, [p - 1.24, p + 1.24], [15.72, 15.88], [1.02, 1.32], true, true, 1.0);
         // Aligned parapet attic die (`15.80..die_top`, proud `0.26 m`) with coping cap.
         self.wbox(F::Trim, w, [p - 1.08, p + 1.08], [pc1, die_top - 0.28], [0.0, 0.26], false, true, 0.99);
         self.wbox(F::Trim, w, [p - 1.14, p + 1.14], [die_top - 0.28, die_top], [-0.62, 0.34], true, true, 1.0);
@@ -2783,8 +2785,8 @@ pub fn build_stitched(
             b.modillions(&w, [0.4, w.len - 0.4], 15.14, 0.56, 0.96);
             b.crown(&w, [-1.02, w.len + 1.02], pc1, 0.96);
             b.under_cornice(&w, [0.0, w.len], pc0, 13.80);
-            // Continuous razor-sharp horizontal LED cove strip directly beneath the projecting corona (`y = 15.04..15.14 m`).
-            b.wbox(F::CorniceCove, &w, [-0.84, w.len + 0.84], [15.04, 15.14], [0.68, 0.84], false, true, 1.0);
+            // Continuous razor-sharp horizontal LED cove ribbon along the upper cornice crown ledge (`y = 15.72..15.88 m`).
+            b.wbox(F::CorniceCove, &w, [-1.04, w.len + 1.04], [15.72, 15.88], [0.86, 1.04], true, true, 1.0);
 
             // Sleek `2.10 m` classical parapet (`15.80..17.90 m`) — only `+1.80 m` taller than the `16.10 m` wings!
             b.wbox(F::Stone, &w, [0.0, w.len], [pc1, ptop - 0.28], [-0.55, 0.0], true, false, 1.0);
@@ -2986,7 +2988,7 @@ pub fn build_stitched(
         b.crown(&w, ext(cor_proj + 0.06), pc1, cor_proj);
         b.under_cornice(&w, [0.0, w.len], pc0, mspring + 0.2);
         if b.arch_v2 {
-            b.wbox(F::CorniceCove, &w, ext(0.84), [15.04, 15.14], [0.68, 0.84], false, true, 1.0);
+            b.wbox(F::CorniceCove, &w, ext(1.04), [15.72, 15.88], [0.86, 1.04], true, true, 1.0);
             b.wbox(F::Trim, &w, ext(0.24), [side_ptop - 0.28, side_ptop], [-0.62, 0.24], true, true, 1.0);
         } else {
             b.wbox(F::Trim, &w, ext(0.5), [side_ptop - 0.6, side_ptop - 0.3], [0.0, 0.5], false, true, 1.0);
@@ -4566,18 +4568,18 @@ pub fn pavilion_gallery_2f_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
     let pd = pav[1][1].max(pav[2][1]);
     let mid_pav = 0.5 * (ap.pu0 + ap.pu1);
     let pp = PAV_V2_PITCH_M;
-    let warm_3500k = crate::lights::unit_luminance(0xffdfba);
+    let warm_2900k = crate::lights::unit_luminance(0xffc074);
     [mid_pav - pp, mid_pav, mid_pav + pp]
         .into_iter()
         .map(|cx| {
             let mut l = crate::lights::light(
-                ap.frame.at(cx, pd - 3.6, 11.6),
-                ap.frame.at(cx, pd - 3.6, 5.55),
-                warm_3500k,
-                2_400.0,
-                15.5,
-                96.0_f64.to_radians(),
-                0.52,
+                ap.frame.at(cx, pd - 3.4, 11.8),
+                ap.frame.at(cx, pd - 3.4, 5.55),
+                warm_2900k,
+                6_400.0,
+                19.0,
+                104.0_f64.to_radians(),
+                0.58,
             );
             l.covered_road = true;
             l
@@ -4962,7 +4964,7 @@ pub(crate) mod tests {
         assert!(pav_glass.kit.is_none() && !pav_glass.cast && pav_glass.mesh.triangles() >= 48, "expected 3 transparent 2F pavilion arches, got {}", pav_glass.mesh.triangles());
         let cove = arch.parts.iter().find(|p| p.key == "cornice-cove:emissive-glass").expect("cornice-cove:emissive-glass present");
         assert!(cove.kit.is_none() && !cove.cast && cove.mesh.triangles() >= 60, "expected continuous cornice cove LED + 6 resault steps, got {}", cove.mesh.triangles());
-        assert!(cove.mesh.min_y >= 3.0 + 15.0 && cove.mesh.max_y <= 3.0 + 15.20, "cornice cove Y bounds {:.2}..{:.2}", cove.mesh.min_y - 3.0, cove.mesh.max_y - 3.0);
+        assert!(cove.mesh.min_y >= 3.0 + 15.65 && cove.mesh.max_y <= 3.0 + 15.95, "cornice cove Y bounds {:.2}..{:.2}", cove.mesh.min_y - 3.0, cove.mesh.max_y - 3.0);
         let bay_metal = arch.parts.iter().find(|p| p.key == "bay-metal").expect("bay-metal part present with --ferry-architecture");
         assert_eq!(bay_metal.kit, Some("painted-steel-light"));
         assert!(bay_metal.mesh.triangles() > 2_000, "expected bayward seafoam-sage metal spandrel & lunette tracery, got {}", bay_metal.mesh.triangles());

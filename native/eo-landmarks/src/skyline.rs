@@ -3471,9 +3471,11 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
             }
         }
         // 2. Giralda clock tower belfry & lantern open-arch glowing interiors:
-        // Keep all stages in `arcade_near` (`sf-ferry-arcade-glow`: matte dark `#1c1916` recess
-        // by day with ZERO daytime red paint in `corridor2`/`corridor6`, and warm 2500K golden-amber
-        // architectural glow at night). Keep `arcade_far` for the 1.15 km Bay skyline (`06a`).
+        // Under `--no-ferry-architecture`, keep `arcade_near` (`sf-ferry-arcade-glow`) for baseline parity;
+        // under `--ferry-architecture`, omit `arcade_near` on the belfry/lantern so Sheet A-01's 5-opening
+        // colonnaded `belfry-void:dark` (`5200K` `LM_PROJ`) + dark cast-iron hanging bell stay 100% unobstructed
+        // without legacy multi-colored office-room quads sitting 4 cm proud (`hs - 0.44` vs `hs - 0.48`).
+        // Keep `arcade_far` untouched for the 1.15 km Bay skyline (`06a`).
         let mut sy = shaft_top;
         for stg in st.iter().skip(1) {
             let hs = stg.side_m * 0.5;
@@ -3481,7 +3483,9 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
             let y0 = base + sy + tall * 0.16;
             let y1 = base + stg.top_m - 0.50;
             let hw = (stg.side_m * 0.42).max(0.85);
-            push_q(&mut arcade_near, face_pt(-hw, y0, hs - 0.44), face_pt(hw, y0, hs - 0.44), face_pt(hw, y1, hs - 0.44), face_pt(-hw, y1, hs - 0.44), wn, belfry_col);
+            if !crate::features::ferry_architecture() {
+                push_q(&mut arcade_near, face_pt(-hw, y0, hs - 0.44), face_pt(hw, y0, hs - 0.44), face_pt(hw, y1, hs - 0.44), face_pt(-hw, y1, hs - 0.44), wn, belfry_col);
+            }
             push_q(&mut arcade_far, face_pt(-hw, y0, hs - 0.24), face_pt(hw, y0, hs - 0.24), face_pt(hw, y1, hs - 0.24), face_pt(-hw, y1, hs - 0.24), wn, belfry_col);
             // Warm Colusa-sandstone architectural uplight wash on Giralda tower upper cornices & belfry piers in Role::Far ONLY
             // (matches Colusa sandstone in daylight, glows warm golden-amber across SF Bay in 06a_night_skyline; 0% drawn in Near `08`!).
