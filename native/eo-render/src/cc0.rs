@@ -375,6 +375,141 @@ pub fn material_layers() -> usize {
     uv4k_base_layer() + UV4K_MATERIALS.read().map(|r| r.len()).unwrap_or(0)
 }
 
+/// (`--texture-stream`, Priority 5 / SU2) Mip-tail atlas grid per slice (8x8 = 64 layers per slice at mat_res/8).
+pub const STREAM_TAIL_GRID: usize = 8;
+pub const STREAM_TAIL_CELLS: usize = STREAM_TAIL_GRID * STREAM_TAIL_GRID;
+
+/// Number of mip-tail atlas slices needed to keep all material layers resident from frame 1.
+pub fn stream_tail_slices() -> usize {
+    material_layers().div_ceil(STREAM_TAIL_CELLS).max(1)
+}
+
+/// Number of full-resolution (4K/2K) slices in the bounded `--texture-stream` VRAM pool.
+pub fn stream_pool_slots() -> usize {
+    let total = material_layers();
+    if !crate::pbr_pipeline::texture_stream() {
+        return total;
+    }
+    let per_set = 3 * array_bytes(ac::material_res(), 1);
+    let budget_bytes = crate::pbr_pipeline::texture_pool_mb() as u64 * 1_000_000;
+    let tails = stream_tail_slices();
+    let max_slices = (budget_bytes / per_set.max(1)) as usize;
+    max_slices.saturating_sub(tails).clamp(4.min(total), total)
+}
+
+/// Actual allocated slices in the `cc0_albedo`/`cc0_normal`/`cc0_rhm` GPU arrays.
+pub fn gpu_material_slices() -> usize {
+    if crate::pbr_pipeline::texture_stream() {
+        (stream_tail_slices() + stream_pool_slots()).min(material_layers())
+    } else {
+        material_layers()
+    }
+}
+
+/// Priority score for promoting a material layer into the bounded 4K streaming pool:
+/// streets, sidewalks, primary walls, stone, brick, concrete, and lawns get top residency.
+pub fn stream_layer_priority(layer: usize) -> u32 {
+    let id = ac::MATERIAL_SETS.get(layer).map(|d| d.id).unwrap_or("");
+    match id {
+        "worn_asphalt" | "road_damaged" | "clean_asphalt" | "dirty_concrete" | "concrete_floor_worn_001" => 100,
+        "white_stucco" | "red_bricks_04" | "brick_wall_006" | "concrete_wall_008" | "granite_wall" => 90,
+        "white_sandstone_blocks_02" | "cobblestone_floor_08" | "herringbone_pavement" | "patterned_concrete_pavers" => 85,
+        "Grass004" | "leafy_grass" | "blue_metal_plate" | "WoodSiding009" | "Planks010" => 80,
+        _ => 40,
+    }
+}
+
+/// Bounded LRU/priority residency table for `--texture-stream`.
+/// Maps each logical material layer `0..total_layers` to either a full-res 4K pool slice
+/// (`>= tail_slices`) or `None` (sampled seamlessly from its 512 px mip-tail cell in slice `layer / 64`).
+#[derive(Clone, Debug)]
+pub struct StreamResidency {
+    pub total_layers: usize,
+    pub tail_slices: usize,
+    pub pool_slots: usize,
+    /// `Some(gpu_slice)` when resident at full 4K in the pool; `None` when tail-only.
+    pub slot_of: Vec<Option<usize>>,
+    /// Owner layer of each pool slot (`0..pool_slots`).
+    pub owners: Vec<Option<usize>>,
+    pub last_used: Vec<u64>,
+    pub tick: u64,
+}
+
+impl StreamResidency {
+    pub fn new(total_layers: usize, tail_slices: usize, pool_slots: usize) -> Self {
+        Self {
+            total_layers,
+            tail_slices,
+            pool_slots,
+            slot_of: vec![None; total_layers],
+            owners: vec![None; pool_slots],
+            last_used: vec![0; pool_slots],
+            tick: 0,
+        }
+    }
+
+    /// Assign or touch a layer in the bounded 4K pool, evicting the lowest-priority / LRU victim if full.
+    /// Returns `Some(gpu_slice)` if this layer should upload full-res 4K into `gpu_slice`.
+    pub fn request(&mut self, layer: usize, priority: u32) -> Option<usize> {
+        if layer >= self.total_layers || self.pool_slots == 0 {
+            return None;
+        }
+        self.tick += 1;
+        if let Some(slice) = self.slot_of[layer] {
+            let s = slice - self.tail_slices;
+            self.last_used[s] = self.tick;
+            return None; // already resident at full 4K
+        }
+        if let Some(free) = self.owners.iter().position(|o| o.is_none()) {
+            let gpu_slice = self.tail_slices + free;
+            self.owners[free] = Some(layer);
+            self.last_used[free] = self.tick;
+            self.slot_of[layer] = Some(gpu_slice);
+            return Some(gpu_slice);
+        }
+        // Evict only if the requester has strictly higher priority than the weakest resident slot.
+        let mut victim: Option<(usize, u32, u64)> = None;
+        for (s, owner) in self.owners.iter().enumerate() {
+            if let Some(ol) = *owner {
+                let op = stream_layer_priority(ol);
+                if op < priority {
+                    let cand = (s, op, self.last_used[s]);
+                    if victim.is_none_or(|v| (cand.1, cand.2) < (v.1, v.2)) {
+                        victim = Some(cand);
+                    }
+                }
+            }
+        }
+        let (s, _, _) = victim?;
+        if let Some(old_owner) = self.owners[s].take() {
+            self.slot_of[old_owner] = None;
+        }
+        let gpu_slice = self.tail_slices + s;
+        self.owners[s] = Some(layer);
+        self.last_used[s] = self.tick;
+        self.slot_of[layer] = Some(gpu_slice);
+        Some(gpu_slice)
+    }
+
+    /// Encode the residency float stored in `cc0_layers[layer * 3 + 1].w`.
+    /// `>= 1.0` => full-res GPU slice index; `<= 0.0` => tail-only (slice `layer / 64`).
+    pub fn layer_w(&self, layer: usize) -> f32 {
+        match self.slot_of.get(layer).copied().flatten() {
+            Some(slice) => slice as f32,
+            None => -((layer / STREAM_TAIL_CELLS) as f32 + 1.0),
+        }
+    }
+
+    pub fn resident_4k_count(&self) -> usize {
+        self.owners.iter().filter(|o| o.is_some()).count()
+    }
+}
+
+/// Decal/detail 1024 px array layer count: 14 wear decals + 8 close-range micro-detail maps when `--detail-layer` is on.
+pub fn decal_layers() -> usize {
+    ac::DECAL_SETS.len() + if crate::pbr_pipeline::detail_layer() { ac::DETAIL_LAYER_COUNT } else { 0 }
+}
+
 /// Every set the runtime loads: eo-assets `all_sets`, then the terrain's, set A's, stations', gas station's.
 pub fn all_sets() -> Vec<(ac::SetKind, u32, ac::SetDef)> {
     let mut v = ac::all_sets();
@@ -728,21 +863,28 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     if key == "structure:dragon-gate:wood" {
         return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.22, 0.72));
     }
+    let parsed_tags = eo_assets::material_tags::parse_material_tags(key);
+    let has_aged_wear = matches!(
+        parsed_tags.wear,
+        eo_assets::material_tags::WearTier::Aged | eo_assets::material_tags::WearTier::Rusty
+    );
     // Tagged architectural stone, granite, masonry, stucco, and timber.
-    if key.ends_with(":granite") || key.contains(":granite:") {
-        return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.35, 0.85));
-    }
-    if key.ends_with(":stone") || key.contains(":stone:") {
-        return Some(architectural_stone(key, city_hall_granite()));
-    }
-    if key.ends_with(":brick") || key.contains(":brick:") {
-        return Some(cu("red_bricks_04", None, MODE_DETAIL, DRIVE_NONE, 1.00, 0.0, 0.40, 0.88));
-    }
-    if key.ends_with(":stucco") || key.contains(":stucco:") {
-        return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.85, 0.0, 0.28, 0.85));
-    }
-    if key.ends_with(":wood") || key.contains(":wood:") {
-        return Some(cu("WoodSiding009", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.35, 0.88));
+    if !has_aged_wear {
+        if key.ends_with(":granite") || key.contains(":granite:") {
+            return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.35, 0.85));
+        }
+        if key.ends_with(":stone") || key.contains(":stone:") {
+            return Some(architectural_stone(key, city_hall_granite()));
+        }
+        if key.ends_with(":brick") || key.contains(":brick:") {
+            return Some(cu("red_bricks_04", None, MODE_DETAIL, DRIVE_NONE, 1.00, 0.0, 0.40, 0.88));
+        }
+        if key.ends_with(":stucco") || key.contains(":stucco:") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.85, 0.0, 0.28, 0.85));
+        }
+        if key.ends_with(":wood") || key.contains(":wood:") {
+            return Some(cu("WoodSiding009", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.35, 0.88));
+        }
     }
     // Parks, turf, plazas, and asphalt surfaces.
     if key.ends_with(":park") || key.contains(":park:") || key.ends_with(":grass") || key.contains(":grass:") {
@@ -774,6 +916,20 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         || key.contains("anchorage")
     {
         return Some(cu("wood_textured_concrete", None, MODE_DETAIL, DRIVE_NONE, 0.8, 0.0, 0.3, 0.8));
+    }
+    // Earth-wide unified semantic tag fallback (`eo_assets::material_tags`):
+    // any tagged asset material (`:painted-metal`, `:cast-iron`, `:bronze`, `:rusted-metal`,
+    // `:corten`, `:fabric`, `:terracotta`, `:plaster`, `:rubber`, `:plastic`, etc., plus
+    // `:clean` / `:aged` / `:rusty` modifiers) automatically resolves its 4K CC0 scan set.
+    let parsed = eo_assets::material_tags::parse_material_tags(key);
+    if let Some(b) = parsed.cc0_binding() {
+        let set = if layer_of(b.primary_set).is_some() {
+            b.primary_set
+        } else {
+            b.fallback_set
+        };
+        let mode = if b.painted_mode { MODE_PAINTED } else { MODE_DETAIL };
+        return Some(cu(set, None, mode, DRIVE_NONE, b.normal_strength, b.pom_m, b.grime, b.contrast));
     }
     None
 }
@@ -813,15 +969,26 @@ impl LayerInfo {
     }
 }
 
-/// The per-layer table (material layers, then decal layers).
-pub fn layer_table(mats: &[LayerInfo], decals: &[LayerInfo]) -> Vec<[f32; 4]> {
+/// The per-layer table (material layers, then decal layers), optionally carrying `--texture-stream` pool slots.
+pub fn layer_table_with_residency(mats: &[LayerInfo], decals: &[LayerInfo], residency: Option<&StreamResidency>) -> Vec<[f32; 4]> {
     let mut v = vec![];
-    for l in mats.iter().chain(decals.iter()) {
+    for (idx, l) in mats.iter().enumerate() {
+        let slot_w = residency.map_or(0.0, |r| r.layer_w(idx));
+        v.push([l.mean_rgb[0], l.mean_rgb[1], l.mean_rgb[2], l.luma()]);
+        v.push([l.mean_rough, l.mean_ao, l.mean_height, slot_w]);
+        v.push([1.0 / l.size_m[0].max(0.01), 1.0 / l.size_m[1].max(0.01), l.size_m[0], l.size_m[1]]);
+    }
+    for l in decals {
         v.push([l.mean_rgb[0], l.mean_rgb[1], l.mean_rgb[2], l.luma()]);
         v.push([l.mean_rough, l.mean_ao, l.mean_height, 0.0]);
         v.push([1.0 / l.size_m[0].max(0.01), 1.0 / l.size_m[1].max(0.01), l.size_m[0], l.size_m[1]]);
     }
     v
+}
+
+/// The per-layer table (material layers, then decal layers).
+pub fn layer_table(mats: &[LayerInfo], decals: &[LayerInfo]) -> Vec<[f32; 4]> {
+    layer_table_with_residency(mats, decals, None)
 }
 
 /// Negative optic tag encoded into `cc0_mats[i * 4].y` (ignored by `cc0.wgsl`, which only
@@ -882,8 +1049,21 @@ pub fn structure_optic_tag(name: &str) -> f32 {
 pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[LayerInfo]) -> (Vec<[f32; 4]>, usize) {
     let mut v = vec![[-1.0f32, -1.0, 0.0, 0.0]; mt.gpu.len() * MAT_VEC4];
     let mut mapped = 0;
+    let encode_tags = crate::pbr_pipeline::tag_materials() || crate::pbr_pipeline::smooth_uv();
     for (i, g) in mt.gpu.iter().enumerate() {
         let name = mt.names.get(i).map(|s| s.as_str()).unwrap_or("");
+        let tag_bits = if encode_tags {
+            let p = eo_assets::material_tags::parse_material_tags(name);
+            (p.surface.id() << 8) | (p.wear.id() << 12)
+        } else {
+            0
+        };
+        if tag_bits != 0 {
+            // Preserve semantic `(surface_tag, wear_tier)` in `cc0_mats[i * 4 + 1].w` bits `8..=13`
+            // even for materials that do not bind a CC0 scan (`draw.wgsl` reads them collision-free
+            // of `landmarks.rs` flag bits `25..=31`).
+            v[i * MAT_VEC4 + 1][3] = tag_bits as f32;
+        }
         if g.flags & F_UV0_MAPS != 0 {
             if let Some(l4) = uv4k_layer_of(name) {
                 v[i * MAT_VEC4] = [l4 as f32, 0.0, 0.0, 1.0];
@@ -921,6 +1101,18 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
                     continue;
                 }
             }
+        } else if crate::pbr_pipeline::tag_materials()
+            && g.flags & (F_GLASS | F_BLEND | F_UV0_MAPS) == 0
+            && g.layer < 0
+            && eo_assets::material_tags::parse_material_tags(name).cc0_binding().is_some()
+        {
+            // (`--tag-materials`) Any non-kit tagged GLB / world material (e.g. `railing:cast-iron:rusty`,
+            // `collar:bronze:aged`, `bench:wood`, `base:concrete`) automatically binds its matching 4K CC0
+            // scanned PBR texture set without per-asset Rust wiring.
+            match structure_class_for(name, g.flags) {
+                Some(c) => (c, [1.0, 1.0, 1.0]),
+                None => continue,
+            }
         } else {
             continue;
         };
@@ -937,7 +1129,7 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         let ma = mul(la);
         let mb = lb.map(mul).unwrap_or(ma);
         v[i * MAT_VEC4] = [la as f32, lb.map(|l| l as f32).unwrap_or(optic_tag), 1.0 / (la_info.size_m[0] * rep), 1.0 / (la_info.size_m[1] * rep)];
-        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], (c.mode | c.drive << 4) as f32];
+        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits) as f32];
         // (A scaled finish is dressed stone at a larger course, not a larger rough
         // block: its relief keeps the scan's height, so its slopes ease by the scale.)
         // Under `--ferry-architecture`, the Ferry Building's scaled Colusa sandstone
@@ -1141,6 +1333,8 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         -1
     };
     s.push_str(&format!("const CC0_L_CLADDING_GRAIN: i32 = {grain};\n"));
+    let detail_base = if crate::pbr_pipeline::detail_layer() { ac::DECAL_SETS.len() as i32 } else { -1 };
+    s.push_str(&format!("const CC0_DETAIL_BASE: i32 = {detail_base};\n"));
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
     s.push_str(&format!(
         "const CC0_SLOT_SIDE: i32 = {SLOT_SIDE};\nconst CC0_SLOTS: u32 = {SLOTS}u;\nconst CC0_CELLS: u32 = {}u;\nconst CC0_MAX_DECALS: u32 = {}u;\nconst CC0_TILE_M: f32 = {:.1};\n",
@@ -1471,10 +1665,12 @@ impl Cc0Gpu {
         let names = ["cc0-albedo", "cc0-normal", "cc0-rhm"];
         let dnames = ["cc0-decal-albedo", "cc0-decal-normal", "cc0-decal-rhm"];
         let mat_res = ac::material_res();
-        let mat = [0, 1, 2].map(|k| tex(names[k], FORMATS[k], mat_res, material_layers() as u32));
-        let decal = [0, 1, 2].map(|k| tex(dnames[k], FORMATS[k], ac::DECAL_RES, ac::DECAL_SETS.len() as u32));
+        let mat_slices = gpu_material_slices();
+        let dec_layers = decal_layers();
+        let mat = [0, 1, 2].map(|k| tex(names[k], FORMATS[k], mat_res, mat_slices as u32));
+        let decal = [0, 1, 2].map(|k| tex(dnames[k], FORMATS[k], ac::DECAL_RES, dec_layers as u32));
         let mats = (material_count.max(1) * MAT_VEC4 * 16) as u64;
-        let layers = ((material_layers() + ac::DECAL_SETS.len()) * LAYER_VEC4 * 16) as u64;
+        let layers = ((material_layers() + dec_layers) * LAYER_VEC4 * 16) as u64;
         // the street life's own cells after the grid, with its level on (none by default)
         let life = crate::street_life::level() > 0;
         let grid_vec4 = GRID_VEC4 + if life { LIFE_GRID_VEC4 } else { 0 };
@@ -1486,7 +1682,7 @@ impl Cc0Gpu {
             grid: storage(d, "cc0-grid", grid_vec4 * 16),
             decals: storage(d, "cc0-decals", DECAL_VEC4 * 16),
         };
-        let bytes = 3 * (array_bytes(mat_res, material_layers()) + array_bytes(ac::DECAL_RES, ac::DECAL_SETS.len())) + mats + layers + grid_vec4 * 16 + DECAL_VEC4 * 16;
+        let bytes = 3 * (array_bytes(mat_res, mat_slices) + array_bytes(ac::DECAL_RES, dec_layers)) + mats + layers + grid_vec4 * 16 + DECAL_VEC4 * 16;
         if self.res.set(r).is_err() {
             return 0;
         }
@@ -1501,8 +1697,8 @@ impl Cc0Gpu {
         let Some(r) = self.res.get() else {
             return (0, 0, 0);
         };
-        let mat = 3 * array_bytes(r.mat[0].width(), material_layers());
-        let dec = 3 * array_bytes(ac::DECAL_RES, ac::DECAL_SETS.len());
+        let mat = 3 * array_bytes(r.mat[0].width(), gpu_material_slices());
+        let dec = 3 * array_bytes(ac::DECAL_RES, decal_layers());
         let total = self.bytes.load(Ordering::Relaxed);
         (mat, dec, total.saturating_sub(mat + dec))
     }
@@ -1529,6 +1725,44 @@ impl Cc0Gpu {
             crate::upload::Target::Cc0Grid => q.write_buffer(&r.grid, offset, data),
             crate::upload::Target::Cc0Decals => q.write_buffer(&r.decals, offset, data),
             _ => {}
+        }
+    }
+
+    /// (`--texture-stream`) Upload one material layer's 512 px..4 px mip tail into its
+    /// dedicated 8x8 cell inside the resident mip-tail atlas slice (`layer / 64`).
+    pub fn write_stream_tail(&self, q: &wgpu::Queue, layer: usize, set: &ac::CookedSet) {
+        let Some(r) = self.res.get() else { return };
+        let tail_slice = (layer / STREAM_TAIL_CELLS) as u32;
+        let cell = layer % STREAM_TAIL_CELLS;
+        let cx = (cell % STREAM_TAIL_GRID) as u32;
+        let cy = (cell / STREAM_TAIL_GRID) as u32;
+        let full_res = r.mat[0].width();
+        let cell_base = full_res / STREAM_TAIL_GRID as u32; // 512 for 4K, 256 for 2K
+        // Mip 3 of `set` has width == `cell_base`, mip 4 == `cell_base / 2`, ..., down to 4x4.
+        let src_start = 3usize;
+        for map in 0..3usize {
+            let tex = &r.mat[map];
+            let mips = &set.maps[map];
+            for (dst_mip, src_mip) in (src_start..mips.len()).enumerate() {
+                let w = (cell_base >> dst_mip).max(4);
+                let data = &mips[src_mip];
+                let row_bytes = w * 4; // BC7 / BC5: 16 bytes per 4x4 block -> 4 bytes per texel-width row of blocks
+                let rows = w / 4;
+                if data.len() < (row_bytes * rows) as usize {
+                    continue;
+                }
+                q.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: tex,
+                        mip_level: dst_mip as u32,
+                        origin: wgpu::Origin3d { x: cx * w, y: cy * w, z: tail_slice },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    data,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: Some(rows) },
+                    wgpu::Extent3d { width: w, height: w, depth_or_array_layers: 1 },
+                );
+            }
         }
     }
 
@@ -1614,6 +1848,28 @@ mod tests {
     fn scoring_pitch_reads_the_standards_table() {
         // caMetric('sidewalk-scoring-grid-sf'): 3 ft.
         assert!((scoring_pitch_m() - 0.914).abs() < 1e-3, "{}", scoring_pitch_m());
+    }
+
+    #[test]
+    fn texture_stream_residency_bounds_pool_and_evicts_lower_priority() {
+        let mut r = StreamResidency::new(59, 1, 4);
+        assert_eq!(r.resident_4k_count(), 0);
+        assert!(r.layer_w(0) < 0.0, "unpromoted layer must sample tail slice");
+        // Fill 4 slots with low-priority layers (priority 40).
+        for l in 0..4 {
+            let slot = r.request(l, 40).expect("free slot");
+            assert!((1..=4).contains(&slot));
+            assert!(r.layer_w(l) >= 1.0);
+        }
+        assert_eq!(r.resident_4k_count(), 4);
+        // Another low-priority layer cannot evict equal-priority resident slots.
+        assert_eq!(r.request(10, 40), None);
+        // High-priority road layer (100) evicts the lowest-priority slot cleanly
+        // (layer 3 has base priority 40 vs layers 0..=2 with 80..=90).
+        let evicted_slot = r.request(17, 100).expect("high priority evicts lowest-priority slot");
+        assert_eq!(evicted_slot, 4);
+        assert!(r.layer_w(3) < 0.0, "evicted layer falls back seamlessly to tail slice");
+        assert_eq!(r.layer_w(17), 4.0);
     }
 
     /// The city shader with the CC0 code appended parses and validates (naga,
@@ -2147,5 +2403,61 @@ mod tests {
         // Clear glass skylight / balustrades / pastry cases stay excluded (blended Schlick Fresnel glazing).
         assert!(structure_class("structure:ferry-interior:clear-glass").is_none());
         assert!(structure_class_for("structure:ferry-interior:clear-glass", F_GLASS | F_BLEND).is_none());
+    }
+
+    #[test]
+    fn tag_materials_auto_binds_4k_cc0_for_non_kit_glb_materials_and_restores_off() {
+        let kit = eo_assets::kit::KitLibrary::load().expect("kit");
+        let mut mt = MaterialTable::new();
+        let make_mat = |name: &str, metallic: f32, roughness: f32| eo_assets::glb::CookedMaterial {
+            name: name.into(),
+            base_color: [0.35, 0.32, 0.28, 1.0],
+            metallic,
+            roughness,
+            emissive: [0.0; 3],
+            emissive_strength: 1.0,
+            alpha_mode: eo_assets::glb::AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+        };
+        let i_iron = mt.resolve(&kit, &make_mat("hydrant:cast-iron:rusty", 0.0, 0.65)) as usize;
+        let i_bronze = mt.resolve(&kit, &make_mat("collar:bronze:aged", 0.9, 0.35)) as usize;
+        let i_wood = mt.resolve(&kit, &make_mat("bench:wood:aged", 0.0, 0.80)) as usize;
+        let i_brick = mt.resolve(&kit, &make_mat("wall:brick:weathered", 0.0, 0.85)) as usize;
+        let i_glass = mt.resolve(&kit, &make_mat("pane:glass", 0.0, 0.08)) as usize;
+        let i_plain = mt.resolve(&kit, &make_mat("plain_untagged", 0.0, 0.5)) as usize;
+
+        // `GpuMaterial.flags` stays completely free of landmark bits 25..=31 (`SURFACE_SHIFT` / `F_LANDMARK`).
+        assert_eq!(mt.gpu[i_iron].flags & 0xfe00_0000, 0);
+        assert_eq!(mt.gpu[i_wood].flags & 0xfe00_0000, 0);
+
+        let kit_means = vec![[0.5; 3]; kit.specs.len().max(1)];
+        let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9, mean_height: 0.5, size_m: [2.0, 2.0] }; material_layers()];
+
+        // Kill-switch parity: off leaves non-kit GLB factor materials untouched.
+        let (off_t, off_mapped) = crate::pbr_pipeline::with_mask(0, || material_table(&mt, &kit_means, &infos));
+        assert_eq!(off_mapped, 0);
+        assert!(off_t[i_iron * MAT_VEC4][0] < 0.0);
+        assert_eq!(off_t[i_iron * MAT_VEC4 + 1][3], 0.0);
+
+        // `--tag-materials`: every tagged opaque non-kit GLB material binds its 4K CC0 set automatically
+        // AND packs `(surface_tag, wear_tier)` into `cc0_mats[i * 4 + 1].w` bits `8..=13`.
+        let (on_t, on_mapped) = crate::pbr_pipeline::with_mask(
+            crate::pbr_pipeline::BIT_TAG_MATERIALS,
+            || material_table(&mt, &kit_means, &infos),
+        );
+        assert_eq!(on_mapped, 4);
+        assert_eq!(on_t[i_iron * MAT_VEC4][0], layer_of("blue_metal_plate").unwrap() as f32);
+        assert_eq!(on_t[i_bronze * MAT_VEC4][0], layer_of("blue_metal_plate").unwrap() as f32);
+        assert_eq!(on_t[i_wood * MAT_VEC4][0], layer_of("Planks010").unwrap() as f32);
+        assert_eq!(on_t[i_brick * MAT_VEC4][0], layer_of("brick_wall_006").unwrap() as f32);
+        let iron_code = (on_t[i_iron * MAT_VEC4 + 1][3] + 0.5) as u32;
+        assert_eq!((iron_code >> 8) & 0xf, 3, "cast-iron tag ID");
+        assert_eq!((iron_code >> 12) & 0x3, 3, "rusty wear tier");
+        let bronze_code = (on_t[i_bronze * MAT_VEC4 + 1][3] + 0.5) as u32;
+        assert_eq!((bronze_code >> 8) & 0xf, 11, "bronze-copper tag ID");
+        assert_eq!((bronze_code >> 12) & 0x3, 2, "aged wear tier");
+        assert!(on_t[i_glass * MAT_VEC4][0] < 0.0, "glass must never receive an opaque CC0 scan");
+        assert!(on_t[i_plain * MAT_VEC4][0] < 0.0, "untagged material stays unmapped");
     }
 }

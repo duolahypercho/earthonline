@@ -1100,7 +1100,14 @@ impl FarTrees {
                 cull_3d = true;
             }
         }
-        let c = CullParams { planes, view_proj: view_proj.to_cols_array_2d(), cam: [eye.x, eye.y, eye.z, cull_near], counts: [self.block_count(), cull_3d as u32, 0, 0], wide: [[0.0; 4]; 6], guard: [0.0; 4] };
+        let c = CullParams {
+            planes,
+            view_proj: view_proj.to_cols_array_2d(),
+            cam: [eye.x, eye.y, eye.z, cull_near],
+            counts: [self.block_count(), cull_3d as u32, u32::from(crate::pbr_pipeline::screen_cull()), 0],
+            wide: [[0.0; 4]; 6],
+            guard: [0.0; 4],
+        };
         queue.write_buffer(&self.cull_params, 0, bytemuck::bytes_of(&c));
     }
 

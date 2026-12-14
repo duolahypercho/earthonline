@@ -1962,6 +1962,9 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
         fr_sun_vis = fr_sun_vis * mix(1.0, fcy_sun(in.world, n, look.key_dir.xyz, fcy_j), fcy_w);
     }
 // sf:end
+// sf:FAR_SURFACE+
+    far_surface_apply(&s, in.world, n, length(in.world - frame.cam_pos.xyz), false, false);
+// sf:end
     // Object 0 is a building: the painted-facade environment class.
     return look_light(s, m, v, in.world, n, 0u);
 }

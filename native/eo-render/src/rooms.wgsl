@@ -1075,20 +1075,25 @@ fn rm_hyb_shade_point(
             let sun_e = look.key.xyz * (rm_ws_sun_vis * tv_in * ap_vis * nl);
             direct_rad = (albedo / LK_PI) * sun_e;
             let r_eff = clamp(rough, 0.08, 0.96);
-            let h_vec = normalize(l_room + v_room);
-            let ndh = max(dot(n_hit, h_vec), 0.0);
-            let ndv = max(dot(n_hit, v_room), 0.04);
-            let vdh = max(dot(v_room, h_vec), 0.0);
-            let a2 = r_eff * r_eff * r_eff * r_eff;
-            let denom = ndh * ndh * (a2 - 1.0) + 1.0;
-            let d_ggx = a2 / (LK_PI * max(denom * denom, 1e-4));
             let f0_int = mix(0.04, 0.07, 1.0 - r_eff);
-            let f_sch = f0_int + (1.0 - f0_int) * pow(1.0 - vdh, 5.0);
-            let k_g = (r_eff + 1.0) * (r_eff + 1.0) * 0.125;
-            let g_v = ndv / (ndv * (1.0 - k_g) + k_g);
-            let g_l = nl / (nl * (1.0 - k_g) + k_g);
-            let spec_brdf = min((d_ggx * f_sch * g_v * g_l) / max(4.0 * ndv * nl, 0.02), 8.0);
-            direct_rad = direct_rad + sun_e * spec_brdf;
+            if (SF_ONE_BRDF) {
+                let spec_brdf_rgb = min(lk_ggx(n_hit, v_room, l_room, vec3<f32>(f0_int), r_eff), vec3<f32>(8.0));
+                direct_rad = direct_rad + sun_e * spec_brdf_rgb;
+            } else {
+                let h_vec = normalize(l_room + v_room);
+                let ndh = max(dot(n_hit, h_vec), 0.0);
+                let ndv = max(dot(n_hit, v_room), 0.04);
+                let vdh = max(dot(v_room, h_vec), 0.0);
+                let a2 = r_eff * r_eff * r_eff * r_eff;
+                let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+                let d_ggx = a2 / (LK_PI * max(denom * denom, 1e-4));
+                let f_sch = f0_int + (1.0 - f0_int) * pow(1.0 - vdh, 5.0);
+                let k_g = (r_eff + 1.0) * (r_eff + 1.0) * 0.125;
+                let g_v = ndv / (ndv * (1.0 - k_g) + k_g);
+                let g_l = nl / (nl * (1.0 - k_g) + k_g);
+                let spec_brdf = min((d_ggx * f_sch * g_v * g_l) / max(4.0 * ndv * nl, 0.02), 8.0);
+                direct_rad = direct_rad + sun_e * spec_brdf;
+            }
         }
     }
     let win_area = max(W * H, 0.35);

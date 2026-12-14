@@ -1127,13 +1127,13 @@ fn sp_hex_hs(uv: vec2<f32>, hx: SpHex, m: vec3<f32>, la: i32, gx: vec2<f32>, gy:
     let sgy = gy * gs_hx;
 // sf:end
     if (m.x > 0.0) {
-        h.x = textureSampleGrad(cc0_rhm, cc0_samp, uv + hx.o0, la, sgx, sgy).z;
+        h.x = cc0_sample_rhm(uv + hx.o0, la, sgx, sgy).z;
     }
     if (m.y > 0.0) {
-        h.y = textureSampleGrad(cc0_rhm, cc0_samp, uv + hx.o1, la, sgx, sgy).z;
+        h.y = cc0_sample_rhm(uv + hx.o1, la, sgx, sgy).z;
     }
     if (m.z > 0.0) {
-        h.z = textureSampleGrad(cc0_rhm, cc0_samp, uv + hx.o2, la, sgx, sgy).z;
+        h.z = cc0_sample_rhm(uv + hx.o2, la, sgx, sgy).z;
     }
     return h;
 }
@@ -1191,13 +1191,13 @@ fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, stochastic: bool, la: i32, ugx: vec2<f
     var r1 = vec4<f32>(0.0);
     var r2 = vec4<f32>(0.0);
     if (m.x > 0.0) {
-        r0 = textureSampleGrad(cc0_rhm, cc0_samp, uv + hx.o0, la, gx_p, gy_p);
+        r0 = cc0_sample_rhm(uv + hx.o0, la, gx_p, gy_p);
     }
     if (m.y > 0.0) {
-        r1 = textureSampleGrad(cc0_rhm, cc0_samp, uv + hx.o1, la, gx_p, gy_p);
+        r1 = cc0_sample_rhm(uv + hx.o1, la, gx_p, gy_p);
     }
     if (m.z > 0.0) {
-        r2 = textureSampleGrad(cc0_rhm, cc0_samp, uv + hx.o2, la, gx_p, gy_p);
+        r2 = cc0_sample_rhm(uv + hx.o2, la, gx_p, gy_p);
     }
     var hs = vec3<f32>(r0.z, r1.z, r2.z);
     t.mask = m;
@@ -1228,8 +1228,8 @@ fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, stochastic: bool, la: i32, ugx: vec2<f
             off = hx.o2;
         }
         let q = uv + off;
-        t.alb = t.alb + wk * textureSampleGrad(cc0_albedo, cc0_samp, q, la, gx_p, gy_p).rgb;
-        t.nrm = t.nrm + wk * (textureSampleGrad(cc0_normal, cc0_samp, q, la, gx_p, gy_p).xy * 2.0 - 1.0);
+        t.alb = t.alb + wk * cc0_sample_albedo(q, la, gx_p, gy_p).rgb;
+        t.nrm = t.nrm + wk * (cc0_sample_normal(q, la, gx_p, gy_p).xy * 2.0 - 1.0);
         // each tile its own small shift of tone (another quarry lot, another soiling); none on the scan's own tiling
         t.tone = t.tone + wk * select(0.0, st_hash(off * 97.0 + 1.7) - 0.5, any(off != vec2<f32>(0.0)));
     }
@@ -1296,14 +1296,14 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
         let steps = i32(mix(6.0, 16.0, clamp(1.0 - v.y, 0.0, 1.0)));
         let dl = 1.0 / f32(steps);
         var prev_d = 0.0;
-        var prev_s = 1.0 - max(textureSampleGrad(cc0_rhm, cc0_samp, uv, la, ugx, ugy).z, fill);
+        var prev_s = 1.0 - max(cc0_sample_rhm(uv, la, ugx, ugy).z, fill);
         for (var i = 1; i <= steps; i = i + 1) {
             if (prev_s <= 0.0) {
                 break;
             }
             let d = f32(i) * dl;
             let q = uv + full * d;
-            let s = 1.0 - max(textureSampleGrad(cc0_rhm, cc0_samp, q, la, ugx, ugy).z, fill);
+            let s = 1.0 - max(cc0_sample_rhm(q, la, ugx, ugy).z, fill);
             if (d >= s) {
                 let a = prev_s - prev_d;
                 let b = d - s;
@@ -2293,7 +2293,7 @@ fn ss_setts(o: ptr<function, SpPave>, crown_g: ptr<function, f32>, p: vec2<f32>,
     ss_here = 1.0;
     // the stone's relief over its neighbourhood (the scan blurred over a stone):
     // the crown and its rounded arrises stand above it, the joints below
-    let hm = textureSampleGrad(cc0_rhm, cc0_samp, uv, la, ugx * SS_BLUR, ugy * SS_BLUR).z;
+    let hm = cc0_sample_rhm(uv, la, ugx * SS_BLUR, ugy * SS_BLUR).z;
     let convex = clamp((h - hm) * 3.0, 0.0, 1.0);
     let top = smoothstep(0.42, 0.62, h);
     // each sett its own wear and soiling

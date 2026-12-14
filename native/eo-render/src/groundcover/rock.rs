@@ -370,16 +370,30 @@ impl RockGpu {
             }
         };
         let chains: Vec<Vec<Vec<u8>>> = std::thread::scope(|s| {
-            let hs: Vec<_> = (0..3)
-                .flat_map(|m| lib.kinds.iter().zip(&maps).map(move |(k, maps)| (m, k, maps)))
-                .map(|(m, k, maps)| {
-                    s.spawn(move || {
-                        let c = crate::authored::mip_chain(&maps[m], k.tex_res as usize, m == 0);
-                        if m == 0 { c } else { c.into_iter().map(|l| l.chunks_exact(4).flat_map(|p| [p[0], p[1]]).collect()).collect() }
-                    })
-                })
+            let alb_h: Vec<_> = lib.kinds.iter().zip(&maps)
+                .map(|(k, maps)| s.spawn(move || crate::authored::mip_chain(&maps[0], k.tex_res as usize, true)))
                 .collect();
-            hs.into_iter().map(|h| h.join().expect("mip thread")).collect()
+            let pair_h: Vec<_> = lib.kinds.iter().zip(&maps)
+                .map(|(k, maps)| s.spawn(move || {
+                    let (nc, ac) = crate::authored::mip_chain_normal_orm(&maps[1], &maps[2], k.tex_res as usize);
+                    let to_rg = |c: Vec<Vec<u8>>| -> Vec<Vec<u8>> {
+                        c.into_iter().map(|l| l.chunks_exact(4).flat_map(|p| [p[0], p[1]]).collect()).collect()
+                    };
+                    (to_rg(nc), to_rg(ac))
+                }))
+                .collect();
+            let mut out = Vec::with_capacity(3 * KINDS as usize);
+            for h in alb_h {
+                out.push(h.join().expect("mip thread"));
+            }
+            let pairs: Vec<_> = pair_h.into_iter().map(|h| h.join().expect("mip thread")).collect();
+            for (n, _) in &pairs {
+                out.push(n.clone());
+            }
+            for (_, a) in pairs {
+                out.push(a);
+            }
+            out
         });
         drop(maps);
         let mut tex_bytes = 0u64;

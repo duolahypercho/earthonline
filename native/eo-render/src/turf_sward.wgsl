@@ -269,10 +269,15 @@ fn ts_canopy_tint(alb: vec3<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, shar
     let trans = TS_T_OVER_R * (fwd * 0.55) * c.sun;
     // GGX sheen on the blades' mean normal (rough 0.42, F0 0.04), as an albedo share
     let h = normalize(l + v);
-    let a2 = 0.42 * 0.42 * 0.42 * 0.42;
     let ndh = clamp(dot(n, h), 0.0, 1.0);
-    let dd = ndh * ndh * (a2 - 1.0) + 1.0;
-    let ggx = a2 / max(3.14159265 * dd * dd, 1e-4);
+    var ggx: f32;
+    if (SF_ONE_BRDF) {
+        ggx = brdf_d_ggx(ndh, 0.42);
+    } else {
+        let a2 = 0.42 * 0.42 * 0.42 * 0.42;
+        let dd = ndh * ndh * (a2 - 1.0) + 1.0;
+        ggx = a2 / max(3.14159265 * dd * dd, 1e-4);
+    }
     let sheen = 0.04 * ggx * pow(graz, 1.5) / max(pr.green_luma * 12.0, 1e-3);
     var tint = vec3<f32>(1.0) + share * (trans + vec3<f32>(min(sheen, 0.6)));
     if (TS_LAWN_PHOTOREAL) {
