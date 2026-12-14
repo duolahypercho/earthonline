@@ -138,11 +138,11 @@ pub fn wall_feet() -> bool {
 
 /// A tag for the kit tile cache key (empty when off).
 pub fn cache_tag() -> String {
-    let feet = if wall_feet() { "+wall-feet-v1" } else { "" };
+    let feet = if wall_feet() { "+wall-feet-v2" } else { "" };
     if !enabled() {
         String::new()
     } else if detail_enabled() {
-        format!("typology-v{VERSION}-d2{feet}")
+        format!("typology-v{VERSION}-d3{feet}")
     } else {
         format!("typology-v{VERSION}-nodetail")
     }

@@ -697,14 +697,24 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             let mid = (es0 + es1) / 2.0;
             let ss0 = mid - width / 2.0;
             let ss1 = mid + width / 2.0;
-            let mut stair = vec![[-0.05, base_y]];
+            let feet = crate::typology::wall_feet();
+            let stoop_foot = if feet { base_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { base_y };
+            let mut stair = vec![[-0.05, stoop_foot]];
             for i in 0..steps as usize {
                 let fi = i as f64;
-                stair.push([run - fi * step_going, base_y + fi * riser]);
+                let step_bot = if i == 0 { stoop_foot } else { base_y + fi * riser };
+                stair.push([run - fi * step_going, step_bot]);
                 stair.push([run - fi * step_going, base_y + (fi + 1.0) * riser]);
             }
             stair.push([-0.05, base_y + rise]);
-            plan.add_profile(&basis, PartArgs::profile("stoop", "base", ss0, ss1, stair).edge(front.index).meta(json!({ "archetype": kind })));
+            plan.add_profile(
+                &basis,
+                PartArgs::profile("stoop", "base", ss0, ss1, stair).edge(front.index).meta(if feet {
+                    json!({ "archetype": kind, "belowFloor": true })
+                } else {
+                    json!({ "archetype": kind })
+                }),
+            );
             if crate::typology::detail_enabled() {
                 // Overhanging cast-stone step treads on Victorian stoop stairs
                 for i in 0..steps as usize {
@@ -721,9 +731,16 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                 }
             }
             let rail_top = base_y + rise + 0.92;
-            let cheek = vec![[-0.05, base_y], [run, base_y], [run, base_y + 0.9], [run * 0.18, rail_top], [-0.05, rail_top]];
+            let cheek = vec![[-0.05, stoop_foot], [run, stoop_foot], [run, base_y + 0.9], [run * 0.18, rail_top], [-0.05, rail_top]];
             for cs in [ss0, ss1 - 0.14] {
-                plan.add_profile(&basis, PartArgs::profile("stoop-cheek", "trim", cs, cs + 0.14, cheek.clone()).edge(front.index).meta(json!({ "archetype": kind })));
+                plan.add_profile(
+                    &basis,
+                    PartArgs::profile("stoop-cheek", "trim", cs, cs + 0.14, cheek.clone()).edge(front.index).meta(if feet {
+                        json!({ "archetype": kind, "belowFloor": true })
+                    } else {
+                        json!({ "archetype": kind })
+                    }),
+                );
                 if crate::typology::detail_enabled() {
                     // Molded newel post & cap at foot of stoop cheek + wrought-iron handrail bar above cheek
                     plan.add_box(
