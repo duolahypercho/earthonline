@@ -2430,7 +2430,7 @@ impl StreetWorld {
         };
 
         let sampler = StreetWorldSampler::for_tile(self, key);
-        let walk_slope_cap_m = sw.heights.curb_height_m * 10.0;
+        let walk_slope_cap_m = sw.blocks.walk_slope_cap_m(sw.heights.curb_height_m);
         // Match `eo-streetscape/src/mesh.rs::eval_walk_y` + `convert_streetscape_tile_mesh`
         // to 0.000 mm so urban frontages, curb coping caps, and retaining walls attach flush.
         let walk_y = |p: P2| -> f64 {
@@ -2500,15 +2500,21 @@ impl StreetWorld {
             let cz = ab[0] * ac[1] - ab[1] * ac[0];
             let flip = cx * want_n[0] + cy * want_n[1] + cz * want_n[2] < 0.0;
             let base = mesh.positions.len() as u32;
+            let (dx_w, dz_w) = (p1[0] - p0[0], p1[1] - p0[1]);
+            let hlen_w = dx_w.hypot(dz_w).max(1e-6);
+            let (tx_w, tz_w) = (dx_w / hlen_w, dz_w / hlen_w);
             for pt in &clipped {
+                let u_along = pt[0] * tx_w + pt[2] * tz_w;
+                let t_seg = (((pt[0] - p0[0]) * tx_w + (pt[2] - p0[1]) * tz_w) / hlen_w).clamp(0.0, 1.0);
+                let top_y = y0_top + (y1_top - y0_top) * t_seg;
                 let sem = VertexSemantics {
                     surface_kind: SurfaceKind::RetainingWall as u8,
                     material_id: SurfaceKind::RetainingWall as u8,
                     lane_id: 0,
-                    uv: [pt[0] as f32, pt[2] as f32],
+                    uv: [u_along as f32, pt[1] as f32],
                     wheel_path_coord: -2.0,
                     stop_line_dist_m: -1.0,
-                    gutter_dist_m: -1.0,
+                    gutter_dist_m: (top_y - pt[1]).max(0.0) as f32,
                     wear_seed: seed,
                     flags: 0,
                 };
@@ -3572,15 +3578,29 @@ impl StreetWorld {
             let cz = ab[0] * ac[1] - ab[1] * ac[0];
             let flip = cx * want_n[0] + cy * want_n[1] + cz * want_n[2] < 0.0;
             let base = mesh.positions.len() as u32;
+            let is_top_cap = want_n[1].abs() > 0.5;
+            let (dx_q, dz_q) = (q[1][0] - q[0][0], q[1][2] - q[0][2]);
+            let hlen_q = dx_q.hypot(dz_q).max(1e-6);
+            let (tx_q, tz_q) = (dx_q / hlen_q, dz_q / hlen_q);
+            let y0_top = q[0][1].max(q[3][1]);
+            let y1_top = q[1][1].max(q[2][1]);
             for pt in &clipped {
+                let (uv, depth) = if is_top_cap {
+                    ([pt[0] as f32, pt[2] as f32], 0.0_f32)
+                } else {
+                    let u_along = pt[0] * tx_q + pt[2] * tz_q;
+                    let t_seg = (((pt[0] - q[0][0]) * tx_q + (pt[2] - q[0][2]) * tz_q) / hlen_q).clamp(0.0, 1.0);
+                    let top_y = y0_top + (y1_top - y0_top) * t_seg;
+                    ([u_along as f32, pt[1] as f32], (top_y - pt[1]).max(0.0) as f32)
+                };
                 let sem = VertexSemantics {
                     surface_kind: SurfaceKind::RetainingWall as u8,
                     material_id: SurfaceKind::RetainingWall as u8,
                     lane_id: 0,
-                    uv: [pt[0] as f32, pt[2] as f32],
+                    uv,
                     wheel_path_coord: -2.0,
                     stop_line_dist_m: -1.0,
-                    gutter_dist_m: -1.0,
+                    gutter_dist_m: depth,
                     wear_seed: seed,
                     flags: 0,
                 };
@@ -3834,7 +3854,20 @@ impl StreetWorld {
                     }
                 }
 
-                let (mode, reach) = if let Some(d) = bldg_d {
+                let has_uphill_cut_wall = sw.heights.retaining_walls.iter().any(|rw| {
+                    let top_y = 0.5 * (rw.a_top[1] + rw.b_top[1]);
+                    if top_y <= ym + curb_h * 1.2 {
+                        return false;
+                    }
+                    let ra = [rw.a_bot[0], rw.a_bot[2]];
+                    let rb = [rw.b_bot[0], rw.b_bot[2]];
+                    eo_streetscape::geom2d::project_point_to_segment(mid, ra, rb).2 <= 0.60
+                });
+                let (mode, reach) = if has_uphill_cut_wall {
+                    // An uphill cut retaining wall from `heights.retaining_walls` already holds back
+                    // the hillside behind this walk edge — never replace it with a downward verge!
+                    (EdgeMode::None, 0.0)
+                } else if let Some(d) = bldg_d {
                     let r = (d + step_m * 2.0).min(frontage_limit).min(max_clear);
                     if r >= step_m {
                         (EdgeMode::UrbanFrontage, r)
@@ -4130,11 +4163,34 @@ impl StreetWorld {
                 let emit_retaining_up = |mesh: &mut TileMesh| {
                     let ga = self.drawn_open_ground(a[0] + ei.out_n[0] * probe_m, a[1] + ei.out_n[1] * probe_m).max(ya);
                     let gb = self.drawn_open_ground(b[0] + ei.out_n[0] * probe_m, b[1] + ei.out_n[1] * probe_m).max(yb);
-                    emit_retaining_quad(
-                        mesh,
-                        [[a[0], ya - embed_m, a[1]], [b[0], yb - embed_m, b[1]], [b[0], gb, b[1]], [a[0], ga, a[1]]],
-                        [-ei.out_n[0], 0.0, -ei.out_n[1]],
-                    );
+                    if self.switchbacks_active() && (ga - ya).max(gb - yb) > curb_h * 0.5 {
+                        let cap_d = 0.28;
+                        let a_cap = [a[0] + ei.out_n[0] * cap_d, a[1] + ei.out_n[1] * cap_d];
+                        let b_cap = [b[0] + ei.out_n[0] * cap_d, b[1] + ei.out_n[1] * cap_d];
+                        let ga_top = ga.max(self.drawn_open_ground(a_cap[0], a_cap[1])) + 0.08;
+                        let gb_top = gb.max(self.drawn_open_ground(b_cap[0], b_cap[1])) + 0.08;
+                        emit_retaining_quad(
+                            mesh,
+                            [[a[0], ya - embed_m, a[1]], [b[0], yb - embed_m, b[1]], [b[0], gb_top, b[1]], [a[0], ga_top, a[1]]],
+                            [-ei.out_n[0], 0.0, -ei.out_n[1]],
+                        );
+                        emit_retaining_quad(
+                            mesh,
+                            [[a[0], ga_top, a[1]], [b[0], gb_top, b[1]], [b_cap[0], gb_top, b_cap[1]], [a_cap[0], ga_top, a_cap[1]]],
+                            [0.0, 1.0, 0.0],
+                        );
+                        emit_retaining_quad(
+                            mesh,
+                            [[a_cap[0], ga_top, a_cap[1]], [b_cap[0], gb_top, b_cap[1]], [b_cap[0], gb_top - 0.18, b_cap[1]], [a_cap[0], ga_top - 0.18, a_cap[1]]],
+                            [ei.out_n[0], 0.0, ei.out_n[1]],
+                        );
+                    } else {
+                        emit_retaining_quad(
+                            mesh,
+                            [[a[0], ya - embed_m, a[1]], [b[0], yb - embed_m, b[1]], [b[0], gb, b[1]], [a[0], ga, a[1]]],
+                            [-ei.out_n[0], 0.0, -ei.out_n[1]],
+                        );
+                    }
                 };
 
                 match ei.mode {
@@ -8779,11 +8835,21 @@ fn close_open_kerb_edges(mesh: &mut TileMesh, curb_height_m: f64) {
     let (min_step, max_step) = (kerb_close_min_step_m(), KERB_CLOSE_MAX_CURBS * curb_height_m);
     let mat = crate::material::StreetMaterial::get();
     let face_rgba = crate::mesh::rgba(mat.tint("curbFace"));
-    let mut quads: Vec<([[f64; 3]; 4], [f32; 3])> = vec![];
+    let mut quads: Vec<([[f64; 3]; 4], [f32; 3], u32, u32)> = vec![];
     for t in 0..n_tris {
         if !matches!(mesh.layers[t], Layer::CurbTop | Layer::Sidewalk) {
             continue;
         }
+        let parent_vi = mesh.indices[3 * t] as usize;
+        let parent_flags = mesh
+            .semantics
+            .get(parent_vi)
+            .map_or(0, |s| s.flags & (sem_flags::RED_CURB | sem_flags::NO_PARK_ZONE));
+        let quad_rgba = if parent_flags & sem_flags::RED_CURB != 0 {
+            mesh.colors[parent_vi]
+        } else {
+            face_rgba
+        };
         let p = &tris[t];
         for e in 0..3 {
             let (a, b, c) = (p[e], p[(e + 1) % 3], p[(e + 2) % 3]);
@@ -8814,10 +8880,10 @@ fn close_open_kerb_edges(mesh: &mut TileMesh, curb_height_m: f64) {
             }
             let foot = |v: [f64; 3]| carr_y(v[0] + n[0] * KERB_CLOSE_FOOT_M, v[2] + n[1] * KERB_CLOSE_FOOT_M).unwrap_or(below).min(v[1]);
             let (fa, fb) = (foot(a), foot(b));
-            quads.push(([[a[0], fa, a[2]], [b[0], fb, b[2]], b, a], [n[0] as f32, 0.0, n[1] as f32]));
+            quads.push(([[a[0], fa, a[2]], [b[0], fb, b[2]], b, a], [n[0] as f32, 0.0, n[1] as f32], parent_flags, quad_rgba));
         }
     }
-    for (quad, nrm) in quads {
+    for (quad, nrm, q_flags, q_rgba) in quads {
         let base = mesh.positions.len() as u32;
         let along = [0.0, (quad[1][0] - quad[0][0]).hypot(quad[1][2] - quad[0][2])];
         for (k, v) in quad.iter().enumerate() {
@@ -8831,11 +8897,11 @@ fn close_open_kerb_edges(mesh: &mut TileMesh, curb_height_m: f64) {
                 stop_line_dist_m: -1.0,
                 gutter_dist_m: h as f32,
                 wear_seed: 0,
-                flags: 0,
+                flags: q_flags,
             };
             mesh.positions.push([v[0] as f32, v[1] as f32, v[2] as f32]);
             mesh.normals.push(nrm);
-            mesh.colors.push(real_paving_vertex_rgba(mat, sem, face_rgba));
+            mesh.colors.push(if q_flags & sem_flags::RED_CURB != 0 { q_rgba } else { real_paving_vertex_rgba(mat, sem, q_rgba) });
             mesh.kerb.push(h as f32);
             mesh.semantics.push(sem);
         }
