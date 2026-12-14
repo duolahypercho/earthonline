@@ -1142,10 +1142,12 @@ def build_atlas_gourmet_counter(masters):
     gc = masters['gourmet']
 
     # 1. TL: Stocked artisan bakery pastry, sourdough, fruit tart & cheese display shelves
+    #    Calibrated dielectric albedo (`0.68x` linear, hi `0.58`) so bright golden pastries & white
+    #    ceramic platters keep rich crust detail under 1F alcove spotlights with ZERO `#ffffff` blowout!
     tl_src = crop_quad(gc, 0.000, 0.500, 0.500, 1.000)
     tl_up = unsharp_srgb(lanczos3_resize(tl_src, h_q, x_mid), amount=0.52, passes=2)
     tl_lin = clamp_dielectric_linear(
-        srgb_decode(tl_up) * np.array([1.10, 1.07, 1.02], dtype=np.float32), lo=0.036, hi=0.84,
+        srgb_decode(tl_up) * np.array([0.70, 0.66, 0.60], dtype=np.float32), lo=0.030, hi=0.56,
     )
     tl_lum = luma_rgb(tl_up)
     tl_sat = np.max(tl_up, axis=2) - np.min(tl_up, axis=2)
@@ -1167,7 +1169,9 @@ def build_atlas_gourmet_counter(masters):
     # 2. TR: White glazed ceramic subway tile wall + oak-framed `BAY BAKERY & ESPRESSO` slate chalkboard
     tr_src = crop_quad(gc, 0.500, 0.500, 1.000, 1.000)
     tr_up = unsharp_srgb(lanczos3_resize(tr_src, h_q, x_mid), amount=0.55, passes=2)
-    tr_lin = clamp_dielectric_linear(srgb_decode(tr_up), lo=0.032, hi=0.84)
+    tr_lin = clamp_dielectric_linear(
+        srgb_decode(tr_up) * np.array([0.74, 0.72, 0.69], dtype=np.float32), lo=0.028, hi=0.62,
+    )
     tr_lum = luma_rgb(tr_up)
     tr_blur = box_blur_3x3(box_blur_3x3(box_blur_3x3(tr_lum)))
     tr_fine = hash_noise_2d(h_q, x_mid, 384, 384, 6601)
@@ -1209,7 +1213,9 @@ def build_atlas_gourmet_counter(masters):
     # 3a. Pure veined Carrara marble countertop slab (cropped cleanly from GC BL v 0.374..0.496)
     mb_src = crop_quad(gc, 0.004, 0.374, 0.496, 0.496)
     mb_up = unsharp_srgb(lanczos3_resize(mb_src, h_marb, x_mid), amount=0.40, passes=2)
-    mb_lin = clamp_dielectric_linear(srgb_decode(mb_up), lo=0.05, hi=0.82)
+    mb_lin = clamp_dielectric_linear(
+        srgb_decode(mb_up) * np.array([0.76, 0.76, 0.77], dtype=np.float32), lo=0.045, hi=0.62,
+    )
     mb_lum = luma_rgb(mb_up)
     mb_fine = hash_noise_2d(h_marb, x_mid, 160, 320, 6602)
     alb[y_slat:y_mid, :x_mid] = mb_lin
@@ -1246,10 +1252,11 @@ def build_atlas_gourmet_counter(masters):
     )
 
     # 4. MR: Honey-oak gourmet pantry & espresso bar back shelving (olive oil bottles, jars, cups, copper, baskets)
+    #    Calibrated dielectric albedo (`0.66x` linear, hi `0.56`) so white jars & wood shelves stay richly modeled.
     mr_src = crop_quad(gc, 0.500, 0.000, 1.000, 0.500)
     mr_up = unsharp_srgb(lanczos3_resize(mr_src, h_q, x_mid), amount=0.52, passes=2)
     mr_lin = clamp_dielectric_linear(
-        srgb_decode(mr_up) * np.array([1.10, 1.07, 1.02], dtype=np.float32), lo=0.034, hi=0.84,
+        srgb_decode(mr_up) * np.array([0.68, 0.64, 0.58], dtype=np.float32), lo=0.030, hi=0.56,
     )
     mr_lum = luma_rgb(mr_up)
     mr_blur = box_blur_3x3(box_blur_3x3(mr_lum))
@@ -2796,8 +2803,8 @@ def build_ferry_bistro_set(m):
     uv_crema     = (0.632, 0.008, 0.742, 0.118)
     uv_vase      = (0.758, 0.008, 0.992, 0.118)
 
-    # 1. Square Veined Carrara Marble Bistro Café Table (`0.78 m x 0.78 m`, `y = 0.74 m`, centered at `tx = +0.20, tz = +0.02`)
-    tx, tz = 0.20, 0.02
+    # 1. Square Veined Carrara Marble Bistro Café Table (`0.78 m x 0.78 m`, `y = 0.74 m`, centered at `tx = +0.26, tz = +0.01`)
+    tx, tz = 0.26, 0.01
     sq_tbl = superellipse(7.0)
     # Beveled Carrara marble tabletop slab (`0.77 m x 0.77 m`, `y = 0.720..0.748 m`)
     slab_prof = [(0.370, 0.720), (0.382, 0.724), (0.384, 0.742), (0.378, 0.748)]
@@ -2923,13 +2930,14 @@ def build_ferry_bistro_set(m):
         ]
         sweep_uv(m, h_pts, [0.0045], 5, uv_porcelain, 'bistro_carrara_marble:stone', caps=False)
 
-    # 4. Two Sculpted Parisian Woven French Rattan Bistro Chairs angled naturally on opposite diagonal flanks
-    #    keeping total footprint strictly inside `1.55 m W x 1.32 m D` (`Z in [-0.62, +0.64]`)!
-    _build_parisian_rattan_chair(m, tx + 0.25, tz + 0.34, -144.0, uv_rattan, uv_oak)
-    _build_parisian_rattan_chair(m, tx - 0.14, tz - 0.37, 22.0, uv_rattan, uv_oak)
+    # 4. Two Sculpted Parisian Woven French Rattan Bistro Chairs placed cleanly on the `+X` flanks of the
+    #    table (`x_min >= +0.16`, `>33 cm` clear of the `-X` A-frame chalkboard at `x_max = -0.175`, ZERO clipping!)
+    #    while keeping the total footprint strictly inside `1.55 m W x 1.32 m D` (`Z in [-0.63, +0.65]`)!
+    _build_parisian_rattan_chair(m, tx + 0.22, tz + 0.38, -148.0, uv_rattan, uv_oak)
+    _build_parisian_rattan_chair(m, tx + 0.15, tz - 0.38, 18.0, uv_rattan, uv_oak)
 
-    # 5. Companion Standing Wooden A-Frame Chalkboard Menu Sign offset neatly on `-X` flank (`x = -0.49, z = +0.10`, yaw `+16 deg`)
-    _build_bistro_aframe_sign(m, -0.49, 0.10, 16.0, uv_chalk, uv_oak, uv_brass, uv_iron)
+    # 5. Companion Standing Wooden A-Frame Chalkboard Menu Sign offset cleanly on `-X` flank (`x = -0.475, z = +0.08`, yaw `+8 deg`)
+    _build_bistro_aframe_sign(m, -0.475, 0.08, 8.0, uv_chalk, uv_oak, uv_brass, uv_iron)
 
     return {
         'front': '-Z (faces into Great Nave walking spine; strictly clear of v in [-24.4, -18.6])',
