@@ -40,6 +40,8 @@ struct RtCompositeView {
     shadow_dbg: vec4<f32>,
     // (`--underwater-gi-atten`) x sea_level_y (m), y active (1/0), z waterline blend half-width (m), w scatter gain
     water_gi: vec4<f32>,
+    // (`--restir-di`) x restir_on (0 off, 1 full gb_b, 2 compact 3x-packed gb_b), y weight, zw spare
+    restir: vec4<f32>,
 // sf:INTERIOR_PBR+
     // (`--interior-pbr`) the market's enclosure (rt_scene.wgsl `RtInteriorParams`): xy origin_xz,
     // zw extent_xz; the inverse basis (xy inv_x, zw inv_z); x floor_y, y ceiling_y, z 1 when set
@@ -65,6 +67,9 @@ struct RtCompositeView {
 @group(0) @binding(13) var rc_gb_k: texture_2d<f32>;
 @group(0) @binding(14) var rc_shadow: texture_2d<f32>;
 @group(0) @binding(15) var rc_shadow_z: texture_2d<f32>;
+// sf:RESTIR_DI+
+@group(0) @binding(17) var rc_restir_di: texture_2d<f32>;
+// sf:end
 
 // Architectural glass alpha threshold in `rc_gb_n.a` (Rgb10a2Unorm: 0 sky, 0.67 non-glass, 1.0 glass).
 const RC_GLASS_ALPHA: f32 = 0.85;
@@ -337,6 +342,70 @@ fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd:
     }
     return rc_value(s / wsum, 1.0);
 }
+// sf:RESTIR_DI+
+
+// Joint-bilateral depth + normal upsample for half-resolution ReSTIR DI shadowed local-light
+// diffuse irradiance (`rc_restir_di`). Matches `restir_di.wgsl`'s `fp = q * 2` sample grid and
+// rejects depth/normal discontinuities so shadowed light never leaks across walls or corners.
+fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
+    let fd = vec2<i32>(rc_view.size.zw);
+    let hd = vec2<i32>(rc_view.size.xy);
+    let z_tol = 0.05 * vd + 0.08;
+    let f = vec2<f32>(p) * 0.5;
+    let base = vec2<i32>(floor(f));
+    let fr = f - floor(f);
+    var s = vec4<f32>(0.0);
+    var wsum = 0.0;
+    var best_q = clamp(base, vec2<i32>(0), hd - 1);
+    var best_score = 1e30;
+    var any_fb = false;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let q = clamp(base + o, vec2<i32>(0), hd - 1);
+        let fp = min(q * 2, fd - 1);
+        let gnq = textureLoad(rc_gb_n, fp, 0);
+        if (gnq.a < 0.5) {
+            continue;
+        }
+        let dq = textureLoad(rc_depth, fp, 0);
+        if (dq <= 0.0) {
+            continue;
+        }
+        let uvq = (vec2<f32>(fp) + 0.5) / rc_view.size.zw;
+        let w4q = look.inv_view_proj * vec4<f32>(uvq.x * 2.0 - 1.0, 1.0 - uvq.y * 2.0, dq, 1.0);
+        let zq = dot(w4q.xyz / w4q.w, look.cam_fwd.xyz);
+        let dz = abs(zq - vd);
+        if (zq <= 0.0) {
+            continue;
+        }
+        let nq = normalize(gnq.xyz * 2.0 - 1.0);
+        let nd = dot(n_full, nq);
+        if (nd > 0.5 && dz <= z_tol * 2.0) {
+            let score = dz / max(z_tol, 1e-4) + (1.0 - nd) * 4.0;
+            if (score < best_score) {
+                best_score = score;
+                best_q = q;
+                any_fb = true;
+            }
+        }
+        if (dz > z_tol || nd < 0.80) {
+            continue;
+        }
+        let nw = pow(nd, 16.0);
+        let zw = exp(-dz / max(0.025 * vd + 0.04, 1e-4));
+        let bw = (select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1) + 1e-4) * nw * zw;
+        s = s + textureLoad(rc_restir_di, q, 0) * bw;
+        wsum = wsum + bw;
+    }
+    if (wsum <= 1e-6) {
+        if (any_fb) {
+            return rc_value(textureLoad(rc_restir_di, best_q, 0), 1.0);
+        }
+        return rc_value(vec4<f32>(0.0), 0.0);
+    }
+    return rc_value(s / wsum, 1.0);
+}
+// sf:end
 
 // sf:SURFACE_LIGHTING+
 // As a reflected lobe broadens the filtered environment becomes its estimate.
@@ -734,6 +803,20 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         }
         }
     }
+// sf:RESTIR_DI+
+    if (rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA) {
+        let rdi_s = rc_upsample_restir(p, vd, n_up);
+        if (rdi_s.w > 0.0) {
+            let gb_rdi = textureLoad(rc_gb_b, p, 0);
+            // `gb_rdi.rgb` carries `albedo / PI * diffuse_share * s.ao * rg_keep`
+            // (scaled by 3.0 when compact `Rgba8Unorm` G-buffer is active: `rc_view.restir.x > 1.5`).
+            let gb_rdi_rgb = gb_rdi.rgb * select(1.0, 1.0 / 3.0, rc_view.restir.x > 1.5);
+            let ao_rdi = rc_multi_bounce(mix(gb_rdi.a, 1.0, 0.35));
+            add = add + max(rdi_s.v.rgb, vec3<f32>(0.0)) * gb_rdi_rgb * ao_rdi * rc_view.restir.y;
+            any_term = true;
+        }
+    }
+// sf:end
     if (!any_term) {
         discard;
     }

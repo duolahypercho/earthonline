@@ -3469,8 +3469,26 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:SUPERMARKET+
     sky_loc_ng = ng;
 // sf:end
-// sf:INTERIOR_VOLUMES+
+// sf:RESTIR_DI+
+    // (`--restir-di`) On opaque G-buffer-covered surfaces (not glass, not water, not probes, not
+    // garage/car-wash enclosures where `rtg_b` is zeroed, and not props/agents where `SF_RESTIR_DI`
+    // is folded false), suppress unshadowed forward local-light diffuse so ReSTIR DI's RT-shadowed
+    // diffuse in `rt_composite` never double-counts or leaks through walls/floors/columns; keep
+    // crisp local-light specular highlights and emissives intact. A tiny epsilon floor (2e-4) keeps
+    // smooth non-glass dielectrics out of `sky_local_lights_ao`'s `is_thin_glass_loc` fast-path.
+    var rdi_skip = glass || lake || s.env == ENV_SUBMERGED || s.env == ENV_INDOOR_WATER || s.env == 10 || frame.copy_step.z >= 0.5 || look.ao_params.z >= 9.5;
+// sf:RESTIR_DI&GARAGE_LIGHTS+
+    rdi_skip = rdi_skip || (GL_ENCLOSURE && gl_e < 0.99);
+// sf:RESTIR_DI&SUPERMARKET+
+    rdi_skip = rdi_skip || gs_wet_tun;
+// sf:RESTIR_DI+
+    let rdi_diff = select(select(vec3<f32>(0.0), vec3<f32>(2e-4), rough_loc < 0.14 && f0.r < 0.06), diffuse, !SF_RESTIR_DI || rdi_skip);
+// sf:end
+// sf:INTERIOR_VOLUMES&!RESTIR_DI+
     var loc_diff = diffuse;
+// sf:INTERIOR_VOLUMES&RESTIR_DI+
+    var loc_diff = rdi_diff;
+// sf:INTERIOR_VOLUMES+
     if (glass && ((m.flags & F_THIN_GLASS) != 0u || iv_clear_glass)) {
         // Clear architectural interior glass reflects specular glints only (zero opaque Lambertian
         // diffuse wash divided by `alpha` on booth, elevator shaft/cab/door, and balustrade panes).
@@ -3480,7 +3498,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     iv_tube_inv_basis = iv_inv_basis_of(iv, world.y);
     var local_lit = sky_local_lights_ao(world, n, v, loc_diff, f0, rough_loc, ao);
     iv_tube_on = false;
-// sf:INTERIOR_VOLUMES-
+// sf:!INTERIOR_VOLUMES&RESTIR_DI+
+    var local_lit = sky_local_lights_ao(world, n, v, rdi_diff, f0, rough_loc, ao);
+// sf:!INTERIOR_VOLUMES&!RESTIR_DI+
     var local_lit = sky_local_lights_ao(world, n, v, diffuse, f0, rough_loc, ao); // street lamps, headlamps (`ao` and their shadows only with the light shadows on)
 // sf:end
 // sf:SUPERMARKET+

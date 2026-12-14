@@ -130,6 +130,7 @@ pub mod cluster_draw;
 pub mod light_samples;
 pub mod cluster_geometry;
 pub mod radiance_cache; // cascaded world-space multi-bounce DDGI radiance cache (`--radiance-cache`)
+pub mod restir_di; // ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di`)
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_dynamic_lights; // dynamic moving-vehicle headlights & taillights for RTGI/DDGI (`--rt-dynamic-lights`)
 pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
@@ -836,6 +837,13 @@ struct ClassPipelines {
     street_near: Option<wgpu::RenderPipeline>,
 }
 
+struct RestirState {
+    pass: restir_di::RestirDi,
+    device: wgpu::Device,
+    prev_vp: [[f32; 4]; 4],
+    frame_idx: u32,
+}
+
 pub struct Renderer {
     pub object_count: u32,
     /// Objects of one copy (the real table) when multiplied.
@@ -1034,6 +1042,7 @@ pub struct Renderer {
     rt_scene: Option<rt_scene::RtScene>,
     radiance_cache: Option<radiance_cache::RadianceCache>,
     rc_frame: std::sync::atomic::AtomicU32,
+    restir_di: Option<std::sync::Mutex<RestirState>>,
     rt_composite: Option<rt_composite::RtComposite>,
     rt_gi: Option<rt_gi::RtGi>,
     rt_reflect: Option<rt_reflect::RtReflect>,
@@ -1478,9 +1487,10 @@ impl Renderer {
         // (`--rt-gi`) the arena is the acceleration structures' input too, with the pass only.
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) the traced passes: a device with ray queries and a
         // single-sample target without the debug ids (the city's opaque pass writes their G-buffer).
-        let rt_gi_or_rc = rt_features.rt_gi || rt_features.radiance_cache;
-        // (`--radiance-cache` without `--rt-gi`) the compact diffuse G-buffer; the path tracer reads the full one
-        let rc_only_compact = rt_features.radiance_cache && !rt_features.rt_gi && !rt_features.path_trace;
+        let rt_restir_on = rt_features.restir_di;
+        let rt_gi_or_rc = rt_features.rt_gi || rt_features.radiance_cache || rt_restir_on;
+        // (`--radiance-cache` or `--restir-di` without `--rt-gi`) the compact diffuse G-buffer; the path tracer reads the full one
+        let rc_only_compact = (rt_features.radiance_cache || rt_restir_on) && !rt_features.rt_gi && !rt_features.path_trace;
         let rt_refl_on = rt_features.rt_reflect || rt_features.glass_rt;
         let rt_shad_on = rt_features.rt_shadows;
         let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.path_trace) && ctx.ray_query && n == 1 && !init.debug_ids;
@@ -1915,8 +1925,9 @@ impl Renderer {
                 },
                 Some(look_gpu.sky.cloud_refl_view()),
             );
-            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache, look_gpu.options.rt_local_lights);
-            s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights, dyn_lights_on);
+            let rt_local_on = look_gpu.options.rt_local_lights || rt_restir_on;
+            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache || rt_restir_on, rt_local_on);
+            s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), rt_local_on, dyn_lights_on);
             s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
             if rt_shad_on {
                 // Every-frame dynamic TLAS rebuild so primary RT shadows track rolling wheels and walking feet with zero lag.
@@ -2250,6 +2261,16 @@ impl Renderer {
             eprintln!("radiance-cache: on ({:.1} MB, {:?})", rc.target_bytes() as f64 / 1e6, rc.config);
             rc
         });
+        let restir_di = rt_scene.as_ref().filter(|_| rt_restir_on && ctx.ray_query).map(|s| {
+            let r = restir_di::RestirDi::new(d, 1, 1, s, look_gpu.main_bind_group_layout());
+            eprintln!("restir-di: on (half-res stochastic many-light shadowing)");
+            std::sync::Mutex::new(RestirState {
+                pass: r,
+                device: d.clone(),
+                prev_vp: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                frame_idx: 0,
+            })
+        });
         let rc_bgl = radiance_cache.as_ref().map(|rc| rc.sample_bind_group_layout());
         let rt_composite = rt_scene.as_ref().map(|_| {
             rt_composite::RtComposite::new_with_interiors_and_rc(
@@ -2445,6 +2466,7 @@ impl Renderer {
             rt_scene,
             radiance_cache,
             rc_frame: std::sync::atomic::AtomicU32::new(0),
+            restir_di,
             rt_composite,
             rt_gi,
             rt_reflect,
@@ -2578,6 +2600,11 @@ impl Renderer {
     /// (`--radiance-cache`) The 3-cascade toroidal world-space DDGI radiance cache, when active.
     pub fn radiance_cache(&self) -> Option<&radiance_cache::RadianceCache> {
         self.radiance_cache.as_ref()
+    }
+
+    /// (`--restir-di`) Whether the half-resolution ReSTIR DI stochastic many-light shadowing pass is active.
+    pub fn restir_di_active(&self) -> bool {
+        self.restir_di.is_some()
     }
 
     /// (`--rt-gi`) The diffuse light's pass, when it runs.
@@ -3906,7 +3933,9 @@ impl Renderer {
         let uploaded = self.frame_upload_bytes.swap(0, std::sync::atomic::Ordering::Relaxed);
         let fx = self.facade_flags.load(std::sync::atomic::Ordering::Relaxed);
         // (and none on a frame that draws a tile of the far sun shadow map, lighting)
-        if fx & facade::RUN_PROBE_DEFER != 0 && (self.look.encoded_shadow_mask() & 0b110 != 0 || uploaded >= PROBE_DEFER_UPLOAD_BYTES || self.far_shadow.draws_this_frame()) {
+        let defer_probes = fx & facade::RUN_PROBE_DEFER != 0
+            && (self.look.encoded_shadow_mask() & 0b110 != 0 || uploaded >= PROBE_DEFER_UPLOAD_BYTES || self.far_shadow.draws_this_frame());
+        if defer_probes {
             if self.look.options.lighting.smooth_time {
                 // the hour moving: never more than PROBE_DEFER_MAX frames in a row.
                 self.probe.defer_this_frame_within(smooth_time::PROBE_DEFER_MAX);
@@ -3915,6 +3944,12 @@ impl Renderer {
             }
             // the probe grid's face by the same rules (lighting; nothing to move while it is off).
             self.probe_grid.defer(self.look.options.lighting.smooth_time.then_some(smooth_time::PROBE_DEFER_MAX));
+        }
+        // Defer hero-probe re-captures on heavy cascade/probe frames (cold start is never deferred).
+        if let Some(hp) = &self.hero_probe
+            && (defer_probes || self.probe.job().is_some() || self.probe_grid.draws_this_frame())
+        {
+            hp.defer_this_frame();
         }
         if self.bounded {
             self.plan_bounds(queue, cam, occlusion, ring_margin);
@@ -4347,7 +4382,7 @@ impl Renderer {
         if rt_eligible {
             if let Some(scene) = &self.rt_scene {
                 scene.sync_interior_scale(&self.look); // (`--interior-pbr`) the practicals at the hour (nothing without them)
-                scene.set_local_lights_enabled(self.look.options.rt_local_lights); // (`--rt-local-lights` / `--no-rt-local-lights`)
+                scene.set_local_lights_enabled(self.look.options.rt_local_lights || self.restir_di.is_some()); // (`--rt-local-lights` / `--no-rt-local-lights`, always on with `--restir-di`)
                 if let Some(w) = self.water.get() {
                     let wind_rough = w.plan().map(|p| (p.state.bay.u10 as f32 / 14.0).clamp(0.12, 1.0)).unwrap_or(0.35);
                     scene.sync_water(self.water_active(), self.water_clock() as f32, wind_rough);
@@ -4810,12 +4845,43 @@ impl Renderer {
             if crate::look::shader_features().glass_reproject {
                 glass_reproject = gb(rt_composite::GSlot::N).zip(glass_view.clone());
             }
+            let restir_view = self.restir_di.as_ref().and_then(|rdi_m| {
+                let (vp, eye, _, _) = self.look.current_camera()?;
+                let (gb_a, gb_b, gb_n) = (gb(rt_composite::GSlot::A)?, gb(rt_composite::GSlot::B)?, gb(rt_composite::GSlot::N)?);
+                let mut st = rdi_m.lock().unwrap();
+                let cur_vp = vp.to_cols_array_2d();
+                let prev_vp = st.prev_vp;
+                let frame_idx = st.frame_idx;
+                st.frame_idx = frame_idx.wrapping_add(1);
+                let dev = st.device.clone();
+                st.pass.encode(
+                    &dev,
+                    &self.queue,
+                    enc,
+                    scene,
+                    scene.bind_group(),
+                    active_depth,
+                    &gb_a,
+                    &gb_b,
+                    &gb_n,
+                    cur_vp,
+                    prev_vp,
+                    eye.to_array(),
+                    frame_idx,
+                    lts,
+                );
+                st.prev_vp = cur_vp;
+                Some(st.pass.view().clone())
+            });
+            if restir_view.is_none() {
+                lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
+            }
             match (&self.rt_path_trace, pt) {
                 (Some(p), Some(pt)) => {
                     let pt_in = pt.as_ref().map(|(r, z)| p.composite_input(r, z));
-                    comp.encode_path_trace_with_rc(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, rc_bg, rc_debug, scene.interior_box_gpu(), lts);
+                    comp.encode_path_trace_with_rc_and_restir(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
                 }
-                _ => comp.encode_all_with_rc(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, rc_bg, rc_debug, scene.interior_box_gpu(), lts),
+                _ => comp.encode_all_with_rc_and_restir(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
             }
             if let Some(m) = samples {
                 m.capture(enc, "composite", &hdr);
@@ -4828,6 +4894,7 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_SHADOW, "rt-shadow (off)");
+            lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_COMPOSITE, "rt-composite (off)");
             lighting::empty_span(enc, lts, lighting::Q_CITY_REST, "city rest (in the city pass)");
         }

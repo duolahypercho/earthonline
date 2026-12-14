@@ -286,6 +286,7 @@ fn all_hero_shaders_validate_with_naga_in_all_feature_modes() {
             let srcs = people_hero::hero_shader_sources(features, debug_ids);
             for (name, src) in [
                 ("people_skin_morph", &srcs.morph),
+                ("people_hero_ground_bounce", &srcs.ground_bounce),
                 ("people_hero_skin", &srcs.skin),
                 ("people_hero_eye", &srcs.eye),
                 ("people_hero_hair", &srcs.hair),

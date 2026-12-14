@@ -608,6 +608,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
         let mut sw = crate::quality::Switches::default();
         if sw.take("--quality", Some(s.performance.lighting.as_str())).is_ok() {
             let saved_structures = args.structures;
+            let saved_npc = (args.npc, args.player_dna.clone());
             let saved_rt = (
                 args.look.glass_rt,
                 args.look.rt_shadows,
@@ -619,6 +620,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
             );
             sw.apply(args);
             args.structures = saved_structures;
+            (args.npc, args.player_dna) = saved_npc;
             (
                 args.look.glass_rt,
                 args.look.rt_shadows,
@@ -668,6 +670,7 @@ pub(crate) fn apply_live_settings(
             let mut sw = crate::quality::Switches::default();
             if sw.take("--quality", Some(s.performance.lighting.as_str())).is_ok() {
                 let saved_structures = a.structures;
+                let saved_npc = (a.npc, a.player_dna.clone());
                 let saved_sky = a.look.sky;
                 let saved_nature = a.look.nature;
                 let saved_cars = (a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish, a.look.car_lamps, a.look.car_wet);
@@ -682,10 +685,13 @@ pub(crate) fn apply_live_settings(
                 );
                 sw.apply(&mut a);
                 a.structures = saved_structures;
+                (a.npc, a.player_dna) = saved_npc;
                 // Keep live-runtime sky weather and play-mode extras intact when stepping tier.
                 a.look.sky.weather = saved_sky.weather;
                 a.look.sky.volumetric_clouds = saved_sky.volumetric_clouds;
                 a.look.sky.weather_fx = saved_sky.weather_fx;
+                a.look.sky.cloud_sculpt = saved_sky.cloud_sculpt;
+                a.look.sky.spectral_sky = saved_sky.spectral_sky;
                 a.look.sky.cine_camera = saved_sky.cine_camera;
                 a.look.sky.cam_bits = saved_sky.cam_bits;
                 a.look.sky.render_scale = saved_sky.render_scale;
