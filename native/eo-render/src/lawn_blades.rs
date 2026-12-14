@@ -3064,7 +3064,7 @@ impl LawnBladesGpu {
     /// Inside the `sky-velocity` pass (Rg16Float, read-only city depth): emit screen-space motion
     /// vectors for wind-animated 3D manicured lawn grass blades.
     pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        if !self.active.load(Ordering::Relaxed) || self.sample_count != 1 || self.debug_ids {
+        if self.clump_sward || !self.active.load(Ordering::Relaxed) || self.sample_count != 1 || self.debug_ids {
             return;
         }
         let Some(pipe) = self.vel.get_or_init(|| self.init_velocity()).as_ref() else {
