@@ -1103,6 +1103,10 @@ pub const REAL_PAVING: u32 = 1024;
 /// weathered posts). Auto-enabled under `--streetscape` (with `--streetscape-look`) unless
 /// `--no-aged-signs` is passed; off by default (`medium` compiles `SF_AGED_SIGNS` completely out).
 pub const AGED_SIGNS: u32 = 2048;
+/// `--real-switchbacks` (`SF_REAL_SWITCHBACKS`): localized 1:1 curve-aligned 4K brick
+/// switchbacks, light-grey curved retaining walls, and flanking stairs active strictly on
+/// switchback tiles (zero overhead on default `medium`, untouched outside switchback tiles).
+pub const REAL_SWITCHBACKS: u32 = 4096;
 /// Every natural-detail bit.
 pub const NATURE_ALL: u32 = NATURE_FOLIAGE | NATURE_LOD_FADE | NATURE_TURF | NATURE_PALM | NATURE_HILLS | NATURE_COVER | NATURE_BARE | NATURE_PALM_VARIETY | NATURE_CROWN | NATURE_FAR_PALMS | NATURE_PROP_FAR | NATURE_HILL_RELIEF | NATURE_LEAF_SHADE | NATURE_WET_FOLIAGE | NATURE_LAWN_ALBEDO | NATURE_LAWN_PATTERN | NATURE_LAWN_TONE | NATURE_LAWN_KEEP;
 
@@ -2009,6 +2013,7 @@ pub fn city_shader_source_far() -> String {
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_MATERIALS",
             "SF_CAR_REFLECTIONS",
@@ -2068,6 +2073,7 @@ pub fn city_shader_source_wire() -> String {
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_MATERIALS",
             "SF_CAR_REFLECTIONS",
@@ -3395,6 +3401,7 @@ impl ShaderFeatures {
                 ("SF_STREETSCAPE_LOOK", self.street & STREETSCAPE_LOOK != 0),
                 ("SF_STREETSCAPE_SEAMS", self.street & STREETSCAPE_LOOK != 0),
                 ("SF_AGED_SIGNS", self.street & AGED_SIGNS != 0),
+                ("SF_REAL_SWITCHBACKS", self.street & REAL_SWITCHBACKS != 0),
                 ("SF_STRUCTURE_WEATHER", self.structure_weather),
                 ("SF_CAR_SIGNALS", self.car_signals),
                 // the light track
@@ -3602,7 +3609,7 @@ fn sf_select_full(
         // (`--road-wear`, `--pavement-age`) their code out of every pipeline without them: the shader as before
         "ROAD_WEAR" => f.street & ROAD_WEAR != 0,
         "PAVEMENT_AGE" => f.street & PAVEMENT_AGE != 0,
-        "STREETSCAPE_LOOK" => f.street & STREETSCAPE_LOOK != 0 && weather_fx_floor,
+        "STREETSCAPE_LOOK" => (f.street & (STREETSCAPE_LOOK | REAL_SWITCHBACKS)) != 0 && weather_fx_floor,
         "STREETSCAPE_SEAMS" => f.street & STREETSCAPE_LOOK != 0 && weather_fx_floor,
         "STREETSCAPE_PROPS" => f.street & STREETSCAPE_LOOK != 0,
         "AGED_SIGNS" => f.street & AGED_SIGNS != 0,
@@ -4156,6 +4163,7 @@ fn landmark_class_folds() -> Vec<&'static str> {
         "SF_STREETSCAPE_LOOK",
         "SF_AGED_SIGNS",
         "SF_REAL_PAVING",
+        "SF_REAL_SWITCHBACKS",
         "SF_STRUCTURE_WEATHER",
         "SF_PALM",
         "SF_AAA_LEAF_TINT",
@@ -4223,7 +4231,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
     };
     let streetscape_v = match class {
         CITY_GENERAL | CITY_LANDMARK | CITY_SPECIAL | CITY_GLASS => false,
-        _ => f.street & STREETSCAPE_LOOK != 0,
+        _ => (f.street & (STREETSCAPE_LOOK | REAL_SWITCHBACKS)) != 0,
     };
     // Route alpha-cutout `F_ALPHA_MASK` (`discard;`) exclusively to `CITY_SPECIAL` (plus `CITY_ALL`),
     // keeping `CITY_GENERAL`, `CITY_LANDMARK`, and `CITY_STREET` strictly discard-free for TBDR Early-Z.
@@ -4314,6 +4322,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_PAVEMENT_AGE",
                 "SF_STREETSCAPE_LOOK",
                 "SF_REAL_PAVING",
+                "SF_REAL_SWITCHBACKS",
                 "SF_PALM",
                 "SF_AAA_LEAF_TINT",
                 "SF_AAA_LEAF_SKY_WRAP",
@@ -4375,6 +4384,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_STREETSCAPE_LOOK",
                 "SF_STREETSCAPE_SEAMS",
                 "SF_AGED_SIGNS",
+                "SF_REAL_SWITCHBACKS",
                 "SF_FACADE_WEATHER",
                 "SF_FACADE_CLUTTER",
                 "SF_FACADE_PATINA",
@@ -4427,6 +4437,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_STREETSCAPE_SEAMS",
                 "SF_AGED_SIGNS",
                 "SF_REAL_PAVING",
+                "SF_REAL_SWITCHBACKS",
                 "SF_FACADE_GLASS",
                 "SF_FACADE_WEATHER",
                 "SF_CANYON_GLASS",
@@ -4496,6 +4507,7 @@ pub fn city_shader_source_blend() -> String {
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_PALM",
             "SF_AAA_LEAF_TINT",
@@ -4556,6 +4568,7 @@ pub fn city_shader_source_probe() -> String {
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_CAR_SIGNALS",
             "SF_CAMERA",
             "SF_CAM_RESOLVE",
@@ -4713,6 +4726,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
             "SF_PAVEMENT_AGE",
             "SF_STREETSCAPE_LOOK",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_PALM",
             "SF_CAR_MATERIALS",
@@ -4823,6 +4837,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_WALK_RELIEF",
             "SF_STREETSCAPE_SEAMS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
             "SF_FACADE_GLASS",
@@ -5162,7 +5177,7 @@ pub fn props_city_base_source() -> String {
 
 pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool) -> String {
     let f = shader_features();
-    let streetscape_on = single_probe && shadow != ShadowLevels::Far && (f.street & STREETSCAPE_LOOK != 0);
+    let streetscape_on = single_probe && shadow != ShadowLevels::Far && (f.street & (STREETSCAPE_LOOK | REAL_SWITCHBACKS) != 0);
     let terrain = single_probe && shadow != ShadowLevels::Far;
     let wd_mask = if terrain { WD_ALL } else { 0 };
     city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && terrain, streetscape_on, single_probe, terrain, wd_mask, terrain)
@@ -5285,6 +5300,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
             "SF_FACADE_GLASS",

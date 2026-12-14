@@ -771,7 +771,7 @@ impl PropsWorld {
         }
         // (`--vlog-street-assets`) citywide SF street-vlog hero props & maximized shipped prop reuse.
         vlog_street_props::plan_tile(self, key, clear, &mut out);
-        if self.street.o.switchback_streets && self.street.has_switchback_candidate_tile(key) {
+        if self.street.switchbacks_active() && self.street.has_switchback_candidate_tile(key) {
             out.props.retain(|p| {
                 let clear_r = match p.model {
                     Model::Tree | Model::Palm | Model::TreeBasin => 0.45,
@@ -779,16 +779,22 @@ impl PropsWorld {
                 };
                 !self.street.streetscape_in_switchback_roadway_at(p.pos[0], p.pos[2], clear_r)
                     && !self.street.streetscape_in_stairway_at(p.pos[0], p.pos[2], 0.12)
+                    && !self.street.streetscape_in_switchback_terrace_at(p.pos[0], p.pos[2], 0.25)
             });
             out.parked.retain(|c| {
                 !self.street.streetscape_in_switchback_roadway_at(c.pos[0], c.pos[2], 0.85)
+                    && !self.street.streetscape_in_switchback_envelope_at(c.pos[0], c.pos[2], 2.2)
+                    && !self.street.streetscape_in_stairway_at(c.pos[0], c.pos[2], 1.5)
             });
             out.lights.retain(|l| {
                 !self.street.streetscape_in_switchback_roadway_at(l.base[0], l.base[2], 0.25)
+                    && !self.street.streetscape_in_switchback_terrace_at(l.base[0], l.base[2], 0.25)
             });
             for (_, at) in &mut out.trees {
                 if let Some(p) = *at {
-                    if self.street.streetscape_in_switchback_roadway_at(p[0], p[1], 0.45) {
+                    if self.street.streetscape_in_switchback_roadway_at(p[0], p[1], 0.45)
+                        || self.street.streetscape_in_switchback_terrace_at(p[0], p[1], 0.35)
+                    {
                         *at = None;
                     }
                 }

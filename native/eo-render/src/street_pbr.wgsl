@@ -4413,7 +4413,7 @@ fn ssl_kerb(
         wr_kerb(s, world, cls, kd, n_geom, fw);
     }
     var granite = 0.0;
-    if (SF_REAL_PAVING && rp_packed) {
+    if ((SF_REAL_PAVING || SF_REAL_SWITCHBACKS) && rp_packed) {
         granite = rp_curb_apply(s, world, face, kd, n_geom, dpx, dpy, fw, rp_curb_id);
     } else {
         granite = sp_kerb_granite(s, world, face, kd, fw);
@@ -4521,6 +4521,9 @@ fn ssl_retaining_wall(
 ) {
     let dist = length(frame.cam_pos.xyz - world);
     let near_k = 1.0 - smoothstep(CC0_EXTRA_FAR * 0.65, CC0_EXTRA_FAR, dist);
+    // Clean weathered SF poured architectural concrete base (light neutral warm-grey matching curbs).
+    let conc_base = vec3<f32>(0.365, 0.360, 0.348);
+    (*s).albedo = mix((*s).albedo, conc_base, 0.55);
     if (near_k > 0.01 && cc0_on(CC0_RUN_STREET)) {
         let la = CC0_L_CONCRETE_FLOOR_WORN_001;
         let lb = CC0_L_DIRTY_CONCRETE;
@@ -4528,21 +4531,21 @@ fn ssl_retaining_wall(
         let ib = cc0_linv(lb) * 0.75;
         let ta = cc0_tap(wall_uv * ia, wall_gx * ia, wall_gy * ia, la);
         let tb = cc0_tap(wall_uv * ib + vec2<f32>(0.37, 0.19), wall_gx * ib, wall_gy * ib, lb);
-        let ra = clamp(ta.alb.rgb / max(cc0_lmean(la).rgb, vec3<f32>(1e-3)), vec3<f32>(0.55), vec3<f32>(1.45));
-        let rb = clamp(tb.alb.rgb / max(cc0_lmean(lb).rgb, vec3<f32>(1e-3)), vec3<f32>(0.55), vec3<f32>(1.45));
-        let wm = smoothstep(0.28, 0.72, st_noise(wall_uv / 2.6 + vseed * 7.0));
-        let rel = mix(ra, rb, wm * 0.55);
-        let ao_a = clamp(ta.ao / max(cc0_lmisc(la).y, 0.05), 0.55, 1.05);
-        let ao_b = clamp(tb.ao / max(cc0_lmisc(lb).y, 0.05), 0.55, 1.05);
-        let rough_a = clamp(ta.rough / max(cc0_lmisc(la).x, 0.05), 0.65, 1.25);
-        let rough_b = clamp(tb.rough / max(cc0_lmisc(lb).x, 0.05), 0.65, 1.25);
-        (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), rel, 0.88 * near_k);
-        (*s).ao = (*s).ao * mix(1.0, mix(ao_a, ao_b, wm * 0.55), 0.72 * near_k);
-        (*s).rough = clamp((*s).rough * mix(1.0, mix(rough_a, rough_b, wm * 0.55), 0.70 * near_k), 0.58, 0.96);
+        let ra = clamp(ta.alb.rgb / max(cc0_lmean(la).rgb, vec3<f32>(1e-3)), vec3<f32>(0.68), vec3<f32>(1.32));
+        let rb = clamp(tb.alb.rgb / max(cc0_lmean(lb).rgb, vec3<f32>(1e-3)), vec3<f32>(0.68), vec3<f32>(1.32));
+        let wm = smoothstep(0.32, 0.78, st_noise(wall_uv / 2.8 + vseed * 7.0));
+        let rel = mix(ra, rb, wm * 0.24);
+        let ao_a = clamp(ta.ao / max(cc0_lmisc(la).y, 0.05), 0.68, 1.05);
+        let ao_b = clamp(tb.ao / max(cc0_lmisc(lb).y, 0.05), 0.68, 1.05);
+        let rough_a = clamp(ta.rough / max(cc0_lmisc(la).x, 0.05), 0.68, 1.22);
+        let rough_b = clamp(tb.rough / max(cc0_lmisc(lb).x, 0.05), 0.68, 1.22);
+        (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), rel, 0.78 * near_k);
+        (*s).ao = (*s).ao * mix(1.0, mix(ao_a, ao_b, wm * 0.24), 0.62 * near_k);
+        (*s).rough = clamp((*s).rough * mix(1.0, mix(rough_a, rough_b, wm * 0.24), 0.68 * near_k), 0.60, 0.95);
 
         // Perturb shading normal along exact curved wall tangent + vertical up axis (or horizontal
         // coping tangent frame when `abs(n_geom.y) > 0.5` on stair cheek-wall top caps).
-        let tn = mix(ta.n, tb.n, wm * 0.55) * (0.45 * near_k);
+        let tn = mix(ta.n, tb.n, wm * 0.24) * (0.42 * near_k);
         if (abs(n_geom.y) > 0.5) {
             let wt = normalize(vec3<f32>(1.0, 0.0, 0.0) - n_geom * n_geom.x);
             let wb = normalize(cross(n_geom, wt));
@@ -4556,24 +4559,23 @@ fn ssl_retaining_wall(
         }
     }
 
-    // Subtle 3.0 m vertical expansion joints, bay-to-bay pour tone variation,
+    // Subtle 2.4 m vertical expansion joints, bay-to-bay pour tone variation,
     // 0.6 m horizontal board-form lift seams, and crisp lip shadow under coping.
-    let bay = floor(wall_uv.x / 3.0);
+    let bay = floor(wall_uv.x / 2.4);
     let bay_h = st_hash(vec2<f32>(bay, vseed * 17.0 + 3.1));
-    let bay_tone = mix(0.94, 1.05, bay_h);
-    let jx = abs(wall_uv.x - round(wall_uv.x / 3.0) * 3.0);
-    let v_joint = wx_band(jx, 0.012, fw) * wx_keep(0.03, fw);
+    let bay_tone = mix(0.96, 1.04, bay_h);
+    let jx = abs(wall_uv.x - round(wall_uv.x / 2.4) * 2.4);
+    let v_joint = wx_band(jx, 0.011, fw) * wx_keep(0.03, fw);
     let is_top_cap = abs(n_geom.y) > 0.5;
     let jy = abs(wall_uv.y - round(wall_uv.y / 0.60) * 0.60);
-    let h_seam = select(wx_band(jy, 0.008, fw) * wx_keep(0.04, fw) * 0.45, 0.0, is_top_cap);
-    let coping_lip = select((1.0 - smoothstep(0.0, 0.09, max(depth_below_coping, 0.0))) * 0.16, 0.0, is_top_cap);
-    let weather_streak = (st_noise(vec2<f32>(wall_uv.x / 0.45, wall_uv.y / 2.2 + vseed * 5.0)) - 0.5) * select(0.12, 0.06, is_top_cap);
-    let darken = (1.0 - 0.28 * v_joint) * (1.0 - 0.16 * h_seam) * (1.0 - coping_lip) * (1.0 + weather_streak);
+    let h_seam = select(wx_band(jy, 0.007, fw) * wx_keep(0.04, fw) * 0.35, 0.0, is_top_cap);
+    let coping_lip = select((1.0 - smoothstep(0.0, 0.08, max(depth_below_coping, 0.0))) * 0.11, 0.0, is_top_cap);
+    let weather_streak = (st_noise(vec2<f32>(wall_uv.x / 0.45, wall_uv.y / 2.2 + vseed * 5.0)) - 0.5) * select(0.08, 0.05, is_top_cap);
+    let darken = (1.0 - 0.24 * v_joint) * (1.0 - 0.12 * h_seam) * (1.0 - coping_lip) * (1.0 + weather_streak);
     (*s).albedo = (*s).albedo * bay_tone * darken;
-    (*s).ao = (*s).ao * (1.0 - 0.35 * v_joint) * (1.0 - 0.22 * coping_lip);
-    (*s).rough = clamp((*s).rough + 0.08 * v_joint, select(0.58, 0.42, SF_GAME_CINEMATIC), 0.98);
-    // (`--streetscape-look`) Physical coping-lip micro-bevel & sidewalk/grass footing seam contact
-    // along park and hillside retaining curbs (breaks 0 mm CAD edges while keeping concrete grain crisp).
+    (*s).ao = (*s).ao * (1.0 - 0.30 * v_joint) * (1.0 - 0.16 * coping_lip);
+    (*s).rough = clamp((*s).rough + 0.07 * v_joint, select(0.58, 0.44, SF_GAME_CINEMATIC), 0.96);
+    // (`--streetscape-look` / `--real-switchbacks`) Physical coping-lip micro-bevel & restrained footing contact.
     if (!SF_GAME_CINEMATIC) {
         let keep_s = wx_keep(0.030, fw);
         let d_cop_s = max(depth_below_coping, 0.0);
@@ -4582,23 +4584,23 @@ fn ssl_retaining_wall(
             let cop_bev = (1.0 - smoothstep(0.0, 0.024 + 0.5 * fw, d_cop_s)) * keep_s;
             if (cop_bev > 0.005) {
                 (*s).n = normalize(mix((*s).n, normalize((*s).n + vec3<f32>(0.0, 0.70, 0.0)), cop_bev * 0.46));
-                (*s).rough = mix((*s).rough, 0.48, cop_bev * 0.45);
+                (*s).rough = mix((*s).rough, 0.50, cop_bev * 0.42);
             }
             var h_foot = 1.0;
             if (amb_on()) {
                 h_foot = max(world.y - amb_plane(world.xz + n_geom.xz * 0.35).z, 0.0);
             }
-            let foot_ao = 1.0 - smoothstep(0.0, 0.14, h_foot);
-            let foot_silt = (1.0 - smoothstep(0.0, 0.32, h_foot)) * (0.50 + 0.50 * st_noise(vec2<f32>(wall_uv.x * 1.8, wall_uv.y * 4.5 + 2.3)));
-            let moss_s = smoothstep(0.46, 0.80, st_noise(vec2<f32>(wall_uv.x * 1.4 + 5.7, wall_uv.y * 2.8))) * (foot_silt * 0.75 + smoothstep(0.0, 0.14, d_cop_s) * (1.0 - smoothstep(0.14, 0.42, d_cop_s)) * 0.35);
-            (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), vec3<f32>(0.68, 0.66, 0.60), foot_silt * 0.44) * mix(vec3<f32>(1.0), vec3<f32>(0.54, 0.64, 0.46), moss_s * (0.36 + 0.16 * wet_s));
-            (*s).ao = (*s).ao * (1.0 - 0.44 * foot_ao - 0.14 * foot_silt);
-            (*s).rough = clamp((*s).rough + 0.09 * foot_silt + 0.06 * moss_s, 0.56, 0.98);
+            let foot_ao = 1.0 - smoothstep(0.0, 0.12, h_foot);
+            let foot_silt = (1.0 - smoothstep(0.0, 0.26, h_foot)) * (0.50 + 0.50 * st_noise(vec2<f32>(wall_uv.x * 1.8, wall_uv.y * 4.5 + 2.3)));
+            let moss_s = smoothstep(0.52, 0.84, st_noise(vec2<f32>(wall_uv.x * 1.4 + 5.7, wall_uv.y * 2.8))) * (foot_silt * 0.65 + smoothstep(0.0, 0.14, d_cop_s) * (1.0 - smoothstep(0.14, 0.38, d_cop_s)) * 0.25);
+            (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), vec3<f32>(0.78, 0.76, 0.72), foot_silt * 0.26) * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.70, 0.56), moss_s * (0.20 + 0.14 * wet_s));
+            (*s).ao = (*s).ao * (1.0 - 0.28 * foot_ao - 0.08 * foot_silt);
+            (*s).rough = clamp((*s).rough + 0.07 * foot_silt + 0.05 * moss_s, 0.56, 0.96);
         } else {
             let cap_edge_s = 1.0 - smoothstep(0.0, 0.024 + 0.5 * fw, min(wall_uv.y, max(0.22 - wall_uv.y, 0.0)));
-            let moss_lip = smoothstep(0.52, 0.84, st_noise(wall_uv * 2.2 + 7.3)) * cap_edge_s;
-            (*s).albedo = (*s).albedo * mix(1.0, 1.06, cap_edge_s * keep_s) * mix(vec3<f32>(1.0), vec3<f32>(0.56, 0.65, 0.48), moss_lip * 0.32);
-            (*s).rough = clamp((*s).rough - 0.06 * cap_edge_s + 0.08 * moss_lip, 0.48, 0.96);
+            let moss_lip = smoothstep(0.58, 0.86, st_noise(wall_uv * 2.2 + 7.3)) * cap_edge_s;
+            (*s).albedo = (*s).albedo * mix(1.0, 1.06, cap_edge_s * keep_s) * mix(vec3<f32>(1.0), vec3<f32>(0.64, 0.72, 0.58), moss_lip * 0.20);
+            (*s).rough = clamp((*s).rough - 0.05 * cap_edge_s + 0.06 * moss_lip, 0.50, 0.95);
         }
     }
     if (SF_GAME_CINEMATIC) {
@@ -4872,8 +4874,9 @@ fn ssl_walk(
         return;
     }
 
-    let rp_laid_paver = SF_REAL_PAVING && rp_packed && !rp_is_scored_concrete(rp_pave_id);
-    if (SF_REAL_PAVING) {
+    let rp_en_walk = SF_REAL_PAVING || SF_REAL_SWITCHBACKS;
+    let rp_laid_paver = rp_en_walk && rp_packed && !rp_is_scored_concrete(rp_pave_id);
+    if (rp_en_walk) {
         if (rp_packed) {
             rp_paving_apply(s, world, n_geom, dpx, dpy, fw, rp_pave_id, vseed, false);
         } else {
@@ -5147,7 +5150,8 @@ fn ssl_street(
     let has_sem = sm.w != 0u && gut_w.w > 0.5;
     let sk = select(255u, sm.x & 255u, has_sem);
     let mat_id = select(0u, (sm.x >> 8u) & 255u, has_sem);
-    let rp_packed = SF_REAL_PAVING && has_sem && (mat_id & RP_PACKED_BIT) != 0u;
+    let rp_en = SF_REAL_PAVING || SF_REAL_SWITCHBACKS;
+    let rp_packed = rp_en && has_sem && (mat_id & RP_PACKED_BIT) != 0u;
     let rp_pave_id = mat_id & 15u;
     let rp_curb_id = (mat_id >> 4u) & 7u;
     let lane_id = (sm.x >> 16u) & 65535u;
@@ -5164,7 +5168,7 @@ fn ssl_street(
         || (!has_sem && (cls == SC_KERB_FACE || cls == SC_KERB_TOP));
     let is_retaining = has_sem && sk == SSL_KIND_RETAINING_WALL;
     let is_handrail = has_sem && sk == SSL_KIND_HANDRAIL;
-    let is_walk = (has_sem && (sk == SSL_KIND_SIDEWALK || sk == SSL_KIND_CURB_RAMP || sk == SSL_KIND_MEDIAN || sk == SSL_KIND_DRIVEWAY || (SF_REAL_PAVING && sk == SSL_KIND_PLAZA)))
+    let is_walk = (has_sem && (sk == SSL_KIND_SIDEWALK || sk == SSL_KIND_CURB_RAMP || sk == SSL_KIND_MEDIAN || sk == SSL_KIND_DRIVEWAY || (rp_en && sk == SSL_KIND_PLAZA)))
         || (!has_sem && (cls == SC_FOOTWAY || cls == SC_RAMP));
 
     // Compute curved retaining-wall & cheek-wall coping UV derivatives in uniform control flow (WGSL uniformity).
@@ -5193,12 +5197,17 @@ fn ssl_street(
     } else if (is_road) {
         let is_junc = (has_sem && (sk == SSL_KIND_JUNCTION || (flags & SSL_FLAG_JUNCTION) != 0u)) || (!has_sem && cls == SC_PAD);
         let is_bike = has_sem && sk == SSL_KIND_BIKE_LANE;
-        let is_non_asphalt_road = SF_REAL_PAVING && rp_packed && !is_bike
+        let is_non_asphalt_road = rp_en && rp_packed && !is_bike
             && rp_pave_id != RP_MAT_ASPHALT_FRESH
             && rp_pave_id != RP_MAT_ASPHALT_WORN
             && rp_pave_id != RP_MAT_ASPHALT_DAMAGED;
         if (is_non_asphalt_road) {
-            rp_paving_apply(s, in.world, n_geom, dpx, dpy, fw, rp_pave_id, vseed, true);
+            let is_brick_road = rp_pave_id == RP_MAT_BRICK_HERRINGBONE || rp_pave_id == RP_MAT_BRICK_RUNNING_BOND;
+            if (is_brick_road && has_sem) {
+                rp_brick_roadway_apply(s, in.world, n_geom, dpx, dpy, fw, wall_uv_h, wall_gx_h, wall_gy_h, uv_wp.z, eff_kd, vseed);
+            } else {
+                rp_paving_apply(s, in.world, n_geom, dpx, dpy, fw, rp_pave_id, vseed, true);
+            }
             let wet = ssl_wet_factor();
             if (wet > 0.01) {
                 let dip = SP_BIRDBATH_M * (0.5 * smoothstep(0.60, 0.90, st_noise(in.world.xz / 4.1 + 7.1)) + low_spot_w);
@@ -5210,7 +5219,7 @@ fn ssl_street(
             }
         } else {
             ssl_road(s, in.world, kd, eff_kd, n_geom, fw, has_sem, is_junc, is_bike, tint, uv_wp, low_spot_w, lane_id, flags, vseed);
-            if (SF_REAL_PAVING && rp_packed && !is_bike && rp_pave_id != RP_MAT_ASPHALT_WORN) {
+            if (rp_en && rp_packed && !is_bike && rp_pave_id != RP_MAT_ASPHALT_WORN) {
                 rp_paving_apply(s, in.world, n_geom, dpx, dpy, fw, rp_pave_id, vseed, true);
             }
         }
