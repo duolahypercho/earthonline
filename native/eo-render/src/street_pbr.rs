@@ -2215,6 +2215,12 @@ mod tests {
                     || {
                         for class in [CITY_STREET, CITY_LANDMARK, CITY_GENERAL] {
                             let src = city_shader_source_class(class);
+                            if class == CITY_GENERAL {
+                                assert!(
+                                    src.contains("const SF_MARKET_CORRIDOR_LOOK: bool = false;"),
+                                    "CITY_GENERAL must fold SF_MARKET_CORRIDOR_LOOK out for zero city-wide GPU cost"
+                                );
+                            }
                             let module = wgpu::naga::front::wgsl::parse_str(&src)
                                 .unwrap_or_else(|e| panic!("market-corridor-look {on} class {class}: {}", e.emit_to_string(&src)));
                             wgpu::naga::valid::Validator::new(

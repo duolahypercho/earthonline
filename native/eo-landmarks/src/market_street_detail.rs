@@ -261,6 +261,8 @@ pub struct MarketBuilding {
 pub struct StreetQuery<'a> {
     /// Drawn surface elevation (road or sidewalk) at `(x, z)`.
     pub surface_at: &'a dyn Fn(f64, f64) -> f64,
+    /// Highest drawn open-ground elevation (`street_ground.max(surface_at)`) for terrain-draped plazas.
+    pub open_ground_at: Option<&'a dyn Fn(f64, f64) -> f64>,
     /// True when `(x, z)` lies on hard sidewalk paving.
     pub is_sidewalk: &'a dyn Fn(f64, f64) -> bool,
     /// True when `(x, z)` lies on carriageway/gutter/crossing asphalt.
@@ -435,6 +437,8 @@ struct Batches {
     storefront_metal: MeshArrays,
     storefront_awning: MeshArrays,
     storefront_glass: MeshArrays,
+    forecourt_granite: MeshArrays,
+    forecourt_mortar: MeshArrays,
     walk_faces: Vec<[[f32; 3]; 3]>,
     barrier_faces: Vec<[[f32; 3]; 3]>,
     lights: Vec<LandmarkLight>,
@@ -467,6 +471,8 @@ impl Batches {
             storefront_metal: MeshArrays::new("market-st:storefront-metal:steel"),
             storefront_awning: MeshArrays::new("market-st:storefront-awning:stucco"),
             storefront_glass: MeshArrays::new("market-st:storefront-glass:glass"),
+            forecourt_granite: MeshArrays::new("market-st:forecourt-granite:honed-granite"),
+            forecourt_mortar: MeshArrays::new("market-st:forecourt-mortar:honed-granite"),
             walk_faces: Vec::new(),
             barrier_faces: Vec::new(),
             lights: Vec::new(),
@@ -522,6 +528,8 @@ impl Batches {
         push(self.storefront_metal, true, false, None, plain_material(0.40, 0.35, "painted-metal"));
         push(self.storefront_awning, true, false, None, plain_material(0.90, 0.0, "fabric"));
         push(self.storefront_glass, false, false, None, glass_mat(0.38));
+        push(self.forecourt_granite, false, false, None, plain_material(0.48, 0.0, "sidewalk"));
+        push(self.forecourt_mortar, false, false, None, plain_material(0.68, 0.0, "sidewalk"));
 
         out
     }
@@ -2197,6 +2205,128 @@ fn build_storefront_details(
     }
 }
 
+/// (`--market-corridor-look`) Build terrain-conformed 1.25 m Market-aligned honed silver-grey
+/// Embarcadero Center granite forecourt plazas with a flush 1.25 m sage-slate border runner on
+/// bare Financial District setback terrain (Embarcadero to 2nd St, strictly outside surveyed
+/// Embarcadero / Harry Bridges Plazas, brick sidewalks, roadways, ramps, stairwells, and buildings).
+/// Keeps `CITY_GENERAL` (`cc0_ground`) 100% untouched for 0.00 ms city-wide GPU overhead.
+fn build_fidi_honed_granite_forecourts(
+    corridor: &CorridorFrame,
+    q: &StreetQuery<'_>,
+    b: &mut Batches,
+) {
+    let pitch = 1.25_f64;
+    let inset = 0.007_f64; // 14 mm mortar joint between adjacent 1.25 m slabs
+    let scale = eo_data::groundscale::scale();
+    let excl_x1 = 2071.0 * scale;
+    let excl_z1 = -1757.5 * scale;
+    let excl_x2 = 2160.0 * scale;
+    let excl_z2 = -1810.0 * scale;
+    let in_surveyed_plaza = |x: f64, z: f64| (x >= excl_x1 && z <= excl_z1) || (x >= excl_x2 && z <= excl_z2);
+    let ground_y = |x: f64, z: f64| -> f64 {
+        let s = (q.surface_at)(x, z);
+        match q.open_ground_at {
+            Some(og) => og(x, z).max(s),
+            None => s,
+        }
+    };
+    let to_world = |u: f64, v: f64| -> [f64; 2] {
+        [
+            corridor.start[0] + corridor.u[0] * u + corridor.n_se[0] * v,
+            corridor.start[1] + corridor.u[1] * u + corridor.n_se[1] * v,
+        ]
+    };
+
+    let iu_min = (-15.0 / pitch).floor() as i32;
+    let iu_max = (680.0 / pitch).ceil() as i32;
+    let iv_max = (68.0 / pitch).ceil() as i32;
+    let iv_min_abs = (7.0 / pitch).floor() as i32;
+
+    // Calibrated physical honed Embarcadero silver-grey granite & flush sage-slate border runner
+    // (mean-one multiplied by 4K `Concrete042A` in `MODE_PAINTED`, matching real vlog shade med ~105).
+    let granite_base: Rgb = [0.300, 0.306, 0.322];
+    let runner_base: Rgb = [0.235, 0.268, 0.262];
+    let mortar_granite: Rgb = [0.215, 0.220, 0.232];
+    let mortar_runner: Rgb = [0.175, 0.200, 0.196];
+
+    for iu in iu_min..iu_max {
+        let u0 = iu as f64 * pitch;
+        let u1 = u0 + pitch;
+        let uc = 0.5 * (u0 + u1);
+        for iv in -iv_max..iv_max {
+            if iv.abs() < iv_min_abs {
+                continue;
+            }
+            let v0 = iv as f64 * pitch;
+            let v1 = v0 + pitch;
+            let vc = 0.5 * (v0 + v1);
+            let c = to_world(uc, vc);
+            if in_surveyed_plaza(c[0], c[1])
+                || (q.is_carriageway)(c[0], c[1])
+                || (q.is_sidewalk)(c[0], c[1])
+                || (q.is_ramp)(c[0], c[1])
+                || (q.is_building)(c[0], c[1])
+            {
+                continue;
+            }
+            // Keep slabs clear of roadways and ADA ramps on all four corners.
+            let corners_m = [
+                to_world(u0, v0),
+                to_world(u1, v0),
+                to_world(u1, v1),
+                to_world(u0, v1),
+            ];
+            if corners_m.iter().any(|p| (q.is_carriageway)(p[0], p[1]) || (q.is_ramp)(p[0], p[1])) {
+                continue;
+            }
+            let yc = ground_y(c[0], c[1]);
+            // Skip steep hillside / cut-bank terrain outside flat downtown plaza decks.
+            if yc > 9.0 {
+                continue;
+            }
+            let sample_y = |p: [f64; 2]| -> f64 {
+                if (q.is_sidewalk)(p[0], p[1]) || (q.is_building)(p[0], p[1]) {
+                    yc
+                } else {
+                    let y = ground_y(p[0], p[1]);
+                    yc + (y - yc).clamp(-0.22, 0.22)
+                }
+            };
+            let is_runner = vc.abs() < 16.4;
+            let mortar_col = if is_runner { mortar_runner } else { mortar_granite };
+            let qm = [
+                [corners_m[0][0], sample_y(corners_m[0]) + 0.036, corners_m[0][1]],
+                [corners_m[1][0], sample_y(corners_m[1]) + 0.036, corners_m[1][1]],
+                [corners_m[2][0], sample_y(corners_m[2]) + 0.036, corners_m[2][1]],
+                [corners_m[3][0], sample_y(corners_m[3]) + 0.036, corners_m[3][1]],
+            ];
+            push_up_quad_world(&mut b.forecourt_mortar, qm, mortar_col);
+
+            let corners_s = [
+                to_world(u0 + inset, v0 + inset),
+                to_world(u1 - inset, v0 + inset),
+                to_world(u1 - inset, v1 - inset),
+                to_world(u0 + inset, v1 - inset),
+            ];
+            let rnd = hash_f64(((iu as i64 as u64).wrapping_mul(73856093)) ^ ((iv as i64 as u64).wrapping_mul(19349663)));
+            let tone = 1.0 + (rnd - 0.5) * 0.09;
+            let base = if is_runner { runner_base } else { granite_base };
+            let slab_col: Rgb = [
+                (base[0] * tone * (1.0 + (rnd - 0.5) * 0.020)).clamp(0.0, 1.0),
+                (base[1] * tone).clamp(0.0, 1.0),
+                (base[2] * tone * (1.0 - (rnd - 0.5) * 0.022)).clamp(0.0, 1.0),
+            ];
+            let qs = [
+                [corners_s[0][0], sample_y(corners_s[0]) + 0.043, corners_s[0][1]],
+                [corners_s[1][0], sample_y(corners_s[1]) + 0.043, corners_s[1][1]],
+                [corners_s[2][0], sample_y(corners_s[2]) + 0.043, corners_s[2][1]],
+                [corners_s[3][0], sample_y(corners_s[3]) + 0.043, corners_s[3][1]],
+            ];
+            push_up_quad_world(&mut b.forecourt_granite, qs, slab_col);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Public entry point
 // ---------------------------------------------------------------------------
@@ -2220,6 +2350,9 @@ pub fn build(repo_root: &Path, ca: &CaStandards, q: &StreetQuery<'_>) -> Result<
     build_extended_rails_and_transit_lanes(repo_root, &corridor, &std, q, &mut batches, &mut extra_structures, &mut report);
     build_sidewalk_and_furniture(&corridor, &std, q, &subway_entrances, &mut batches, &mut report);
     build_storefront_details(repo_root, &corridor, &std, q, &subway_entrances, &mut batches, &mut report);
+    if crate::features::market_corridor_look() {
+        build_fidi_honed_granite_forecourts(&corridor, q, &mut batches);
+    }
 
     let walk_faces = std::mem::take(&mut batches.walk_faces);
     let barrier_faces = std::mem::take(&mut batches.barrier_faces);
@@ -2585,6 +2718,7 @@ mod tests {
         set_enabled(false);
         let q = StreetQuery {
             surface_at: &|_, _| 5.0,
+            open_ground_at: None,
             is_sidewalk: &|_, _| true,
             is_carriageway: &|_, _| false,
             is_building: &|_, _| false,
@@ -2627,6 +2761,7 @@ mod tests {
         set_enabled(true);
         let q = StreetQuery {
             surface_at: &|_, _| 5.0,
+            open_ground_at: None,
             is_sidewalk: &|x, z| corridor.uv([x, z]).1.abs() >= 8.5,
             is_carriageway: &|x, z| corridor.uv([x, z]).1.abs() < 8.5,
             is_building: &|_, _| false,

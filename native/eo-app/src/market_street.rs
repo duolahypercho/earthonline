@@ -57,10 +57,11 @@ pub(crate) fn add(
         o.open_ground_lift,
     );
     if eo_landmarks::features::market_corridor_look() {
-        cache_tag.push_str(";mcl=1");
+        cache_tag.push_str(";mcl=3");
     }
 
     let surface_at = |x: f64, z: f64| sw.surface_at(x, z, None);
+    let open_ground_at = |x: f64, z: f64| sw.street_ground(x, z).max(sw.open_ground_at(x, z));
     let is_sidewalk = |x: f64, z: f64| {
         matches!(
             sw.paved_layer_at(x, z),
@@ -163,6 +164,7 @@ pub(crate) fn add(
 
         StreetQuery {
             surface_at: &surface_at,
+            open_ground_at: Some(&open_ground_at),
             is_sidewalk: &is_sidewalk,
             is_carriageway: &is_carriageway,
             is_building: &is_building,

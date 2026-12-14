@@ -163,18 +163,17 @@ fn sp_photo_dry_day_asphalt(a: ptr<function, vec3<f32>>, rough: ptr<function, f3
     let dust_m = st_noise(q / 5.4 + vec2<f32>(4.1, 8.7)) * 0.60 + st_noise(q / 1.45 + vec2<f32>(9.3, 2.5)) * 0.40;
     let fine_d = mix(0.5, st_noise(q / 0.28 + vec2<f32>(2.3, 7.9)), wx_keep(0.28, fw));
     let track_lift = 0.085 * clamp(wp, 0.0, 1.0);
-    let lift = 1.165 + (dust_m - 0.5) * 0.07 + (fine_d - 0.5) * 0.04 + track_lift;
     let ov_a = smoothstep(0.30, 0.85, clamp(look.wx.x, 0.0, 1.0));
-    let tint = mix(vec3<f32>(0.985, 0.998, 1.018), vec3<f32>(1.012, 1.004, 0.988), ov_a);
-    *a = *a * mix(vec3<f32>(1.0), tint * lift, dry_day);
+    var lift = 1.165 + (dust_m - 0.5) * 0.07 + (fine_d - 0.5) * 0.04 + track_lift;
+    var tint = mix(vec3<f32>(0.985, 0.998, 1.018), vec3<f32>(1.012, 1.004, 0.988), ov_a);
     if (SF_MARKET_CORRIDOR_LOOK) {
         // (`--market-corridor-look`, 02_market_drumm_sw_sunny_a.png & 04_market_spear_main_roadway.png):
         // Sun-bleached cool blue-grey SF weathered limestone aggregate asphalt catching open sky dome
         // in canyon shade (real med ~98-118, B/R ~1.26-1.33 vs crushed neutral black ~34).
-        let mcl_patch = 0.90 + 0.20 * dust_m + 0.08 * (fine_d - 0.5);
-        let mcl_asph = mix(vec3<f32>(1.82, 1.94, 2.24), vec3<f32>(1.56, 1.62, 1.74), ov_a) * mcl_patch;
-        *a = *a * mix(vec3<f32>(1.0), mcl_asph, dry_day);
+        lift = lift * (0.90 + 0.20 * dust_m + 0.08 * (fine_d - 0.5));
+        tint = tint * mix(vec3<f32>(1.82, 1.94, 2.24), vec3<f32>(1.56, 1.62, 1.74), ov_a);
     }
+    *a = *a * mix(vec3<f32>(1.0), tint * lift, dry_day);
     *rough = clamp(*rough + (0.032 - 0.024 * clamp(wp, 0.0, 1.0)) * dry_day, 0.12, 1.0);
 }
 

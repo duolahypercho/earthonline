@@ -729,6 +729,13 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.22, 0.72));
     }
     // Tagged architectural stone, granite, masonry, stucco, and timber.
+    if key.ends_with(":honed-granite") {
+        // (`--market-corridor-look`) Seamless 4K honed granite/stone slab surface (`Concrete042A`
+        // fallback `white_stucco`) in `MODE_PAINTED`: preserves calibrated slab vertex tone while
+        // bypassing `cc0_promenade_scoring`'s 45-degree World-XZ grid and Dolores Park curb darkening.
+        let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "white_stucco" };
+        return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.24, 0.0, 0.14, 0.42));
+    }
     if key.ends_with(":granite") || key.contains(":granite:") {
         return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.35, 0.85));
     }
