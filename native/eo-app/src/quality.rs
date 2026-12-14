@@ -554,6 +554,8 @@ pub struct Switches {
     rt_shadows: Option<bool>,
     // real per-frame `lt_frame` local lights inside `RtScene` (`--rt-local-lights`, `--no-rt-local-lights`; default true when RT is active).
     rt_local_lights: Option<bool>,
+    // ReSTIR DI / MegaLights stochastic many-light shadowing (`--restir-di` / `--no-restir-di`, aliases `--megalights` / `--no-megalights`; opt-in everywhere).
+    restir_di: Option<bool>,
     // Stage 2 Hybrid Interiors: Tier A real 3D rooms + Tier B dual-BC7 Cycles atlas (`--hybrid-rooms`, `--no-hybrid-rooms`; no tier sets it).
     hybrid_rooms: Option<bool>,
     // the walkable market's interior shading (`--interior-pbr`, `--no-interior-pbr`; no tier sets it).
@@ -880,6 +882,12 @@ impl Switches {
             // (`--rt-local-lights` / `--no-rt-local-lights`; default on when RT is active) real `lt_frame` local lights inside `RtScene`.
             "--rt-local-lights" | "--no-rt-local-lights" => {
                 self.rt_local_lights = Some(flag == "--rt-local-lights");
+                0
+            }
+            // (`--restir-di` / `--no-restir-di`, aliases `--megalights` / `--no-megalights`; opt-in everywhere)
+            // ReSTIR DI / MegaLights stochastic many-light RT shadowing over `RtScene`.
+            "--restir-di" | "--no-restir-di" | "--megalights" | "--no-megalights" => {
+                self.restir_di = Some(flag == "--restir-di" || flag == "--megalights");
                 0
             }
             // (`--neon-lights` / `--no-neon-lights`; high and hyper) analytical neon sign local lights & wet streaks.
@@ -1608,6 +1616,12 @@ impl Switches {
         if let Some(v) = self.rt_local_lights {
             a.look.rt_local_lights = v;
         }
+        if let Some(v) = self.restir_di {
+            a.look.restir_di = v;
+            if v && self.rt_local_lights.is_none() {
+                a.look.rt_local_lights = true;
+            }
+        }
         if let Some(v) = self.street_pbr.or(t.street_pbr) {
             a.look.street_pbr = v;
         }
@@ -1857,6 +1871,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("global_gi".into(), args.look.global_gi.into());
         m.insert("hybrid_reflect".into(), args.look.hybrid_reflect.into());
         m.insert("radiance_cache".into(), args.look.radiance_cache.into());
+        m.insert("restir_di".into(), args.look.restir_di.into());
         m.insert("underwater_gi_atten".into(), args.look.underwater_gi_atten.into());
         m.insert("global_patina".into(), args.look.global_patina.into());
         m.insert("ms_ggx".into(), args.look.ms_ggx.into());
@@ -2517,6 +2532,50 @@ mod tests {
         let play_rgi = parse(&["--play-look", "--realtime-gi"]);
         assert!(play_rgi.look.lighting.rt_gi && play_rgi.look.radiance_cache && play_rgi.look.hybrid_reflect && play_rgi.look.rt_refine);
         // Reset global rt_canopy / rt_underground to default after test.
+        let _ = parse(&[]);
+    }
+
+    /// (`--restir-di` / `--megalights`) strictly opt-in everywhere; auto-enables `rt_local_lights`
+    /// unless `--no-rt-local-lights` is given; last switch wins across both aliases.
+    #[test]
+    fn restir_di_and_megalights_are_opt_in() {
+        for line in [
+            &[][..],
+            &["--quality", "low"],
+            &["--quality", "medium"],
+            &["--quality", "high"],
+            &["--quality", "hyper"],
+            &["--play-look"],
+            &["--play-look", "--quality", "hyper"],
+            &["--bench"],
+        ] {
+            let a = parse(line);
+            assert!(!a.look.restir_di, "restir_di must default off: {line:?}");
+            assert_eq!(lighting_json(&a)["restir_di"], false, "{line:?}");
+        }
+        for flag in ["--restir-di", "--megalights"] {
+            let a = parse(&[flag]);
+            assert!(a.look.restir_di, "{flag} enables restir_di");
+            assert!(a.look.rt_local_lights, "{flag} auto-enables rt_local_lights");
+            assert_eq!(lighting_json(&a)["restir_di"], true);
+            let no_ll = parse(&[flag, "--no-rt-local-lights"]);
+            assert!(no_ll.look.restir_di && !no_ll.look.rt_local_lights, "{flag} honors --no-rt-local-lights");
+            let no_ll_first = parse(&["--no-rt-local-lights", flag]);
+            assert!(no_ll_first.look.restir_di && !no_ll_first.look.rt_local_lights, "--no-rt-local-lights before {flag}");
+        }
+        // Last switch wins across `--restir-di`, `--no-restir-di`, `--megalights`, `--no-megalights`.
+        assert!(!parse(&["--restir-di", "--no-restir-di"]).look.restir_di);
+        assert!(!parse(&["--megalights", "--no-megalights"]).look.restir_di);
+        assert!(!parse(&["--restir-di", "--no-megalights"]).look.restir_di);
+        assert!(!parse(&["--megalights", "--no-restir-di"]).look.restir_di);
+        assert!(parse(&["--no-restir-di", "--restir-di"]).look.restir_di);
+        assert!(parse(&["--no-megalights", "--megalights"]).look.restir_di);
+        assert!(parse(&["--no-restir-di", "--megalights"]).look.restir_di);
+        assert!(parse(&["--no-megalights", "--restir-di"]).look.restir_di);
+        assert_eq!(lighting_json(&parse(&["--restir-di", "--no-restir-di"]))["restir_di"], false);
+        assert!(parse(&["--play-look", "--restir-di"]).look.restir_di);
+        assert!(!parse(&["--play-look", "--restir-di", "--no-restir-di"]).look.restir_di);
+        // Reset global rt_scene wanted state after test.
         let _ = parse(&[]);
     }
 
