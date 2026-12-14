@@ -4645,6 +4645,25 @@ pub fn props_city_source(src: String) -> String {
             "SF_BLOOM_KARIS",
             "SF_INTERIOR_VOLUMES",
             "SF_OPTICS_PBR",
+            // Underground station patina, sealed-interior global GI, hybrid floor reflections,
+            // deferred radiance cache, enclosed interiors, parking garages, far-city HLOD,
+            // ocean/liquid micro ripples, and post/camera-only flags never execute on outdoor
+            // street props. Folding them out removes dead IR from `look_light` and the per-light
+            // loop in `sky_light` so `prop-cutout` / `prop-cutout-fade` keep ample Apple Metal headroom.
+            "SF_AAA_BUILDINGS",
+            "SF_STATION_PATINA",
+            "SF_GLOBAL_GI",
+            "SF_HYBRID_REFLECT",
+            "SF_RADIANCE_CACHE",
+            "SF_ENCLOSED_LIGHT",
+            "SF_GARAGE_CINEMATIC",
+            "SF_GARAGE_GRIME",
+            "SF_FAR_CITY",
+            "SF_AERIAL_OCEAN",
+            "SF_AIR_LENS",
+            "SF_BLENDER_CAMERA",
+            "SF_PHOTO_MODE",
+            "SF_LIQUID_MICRO",
         ],
     )
 }
