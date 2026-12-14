@@ -310,6 +310,15 @@ const RT_DYN_VTAG_HEADLIGHT: u32 = 4u;
 const RT_DYN_VTAG_TAILLIGHT: u32 = 5u;
 const RT_DYN_VTAG_LAMP_GLOW: u32 = 6u;
 const RT_DYN_VTAG_PERSON: u32 = 7u;
+const RT_DYN_VTAG_EMISSIVE: u32 = 248u;
+
+// (`--rt-emissive-bounce`) Lumen-style emissive mesh bounce clamp & gain constants (mirrored in rt_scene.rs).
+const RT_EMISSIVE_DIFFUSE_KNEE: f32 = 2.5;
+const RT_EMISSIVE_DIFFUSE_CAP: f32 = 6.0;
+const RT_EMISSIVE_SPEC_KNEE: f32 = 8.0;
+const RT_EMISSIVE_SPEC_CAP: f32 = 16.0;
+const RT_EMISSIVE_BOUNCE_GAIN: f32 = 0.85;
+const RT_EMISSIVE_LOCAL_WHITE_GAIN: f32 = 0.55;
 
 // Vehicle extra_flags bits in `rt_dyn[ib + 6u]` (mirrored in rt_scene.rs).
 const RT_VEH_IN_BORE: u32 = 1u;
@@ -1334,6 +1343,12 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         } else if (vtag == RT_DYN_VTAG_LAMP_GLOW) {
             r.albedo = vec3<f32>(0.85, 0.78, 0.65);
             r.flags = RT_HF_LAMP_GLOW;
+        } else if (RT_EMISSIVE_BOUNCE && vtag == RT_DYN_VTAG_EMISSIVE) {
+            let tint = select(vec3<f32>(1.0), inst_col, dyn_kind == RT_DYN_KIND_PROP);
+            let em_col = max(base_rgb * tint, vec3<f32>(0.0));
+            r.albedo = clamp(em_col, vec3<f32>(0.015), vec3<f32>(0.95));
+            r.emissive = em_col * 2.5;
+            r.flags = 0u;
         } else {
             let tint = select(vec3<f32>(1.0), inst_col, dyn_kind == RT_DYN_KIND_PROP);
             r.albedo = clamp(base_rgb * tint, vec3<f32>(0.015), vec3<f32>(0.92));
@@ -1448,6 +1463,14 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         r.albedo = rt_uv0_albedo(mu, colour, c1, c2, h.barycentrics);
     }
 // sf:end
+    if (RT_EMISSIVE_BOUNCE && (r.flags & RT_HF_NEON_SIGN) == 0u) {
+// sf:UV0_MAPS+
+        let is_tex_em = is_uv0 || (m_hit.flags & RT_F_TEXTURED) != 0u;
+// sf:UV0_MAPS-
+        let is_tex_em = (m_hit.flags & RT_F_TEXTURED) != 0u;
+// sf:end
+        r.emissive = rt_extract_material_emissive(m_hit, r.albedo, n.y, is_tex_em);
+    }
     // Modelled panes keep their painted tint and glass response. Neither
     // they nor their masonry and trim receive a synthetic office grid at night.
     let is_lm_hit = kind == 9u || kind == 10u;
@@ -1945,6 +1968,65 @@ fn rt_emitted(h: RtHit) -> vec3f {
     return h.emissive * (dusk * inv_ex * rt_water.lights.y * gi);
 }
 
+// (`--rt-emissive-bounce`) Extract physical linear HDR emissive radiance from a static
+// `RtMat`, modulating textured backlit displays/signs/posters by `albedo / max(base, 0.04)`
+// (matching `draw.wgsl`) and applying gentle AgX rolloff on vertical backlit panels.
+fn rt_extract_material_emissive(m: RtMat, albedo: vec3<f32>, n_y: f32, is_textured: bool) -> vec3<f32> {
+    let raw = max(m.emissive.rgb, vec3<f32>(0.0));
+    let max_e = max(raw.r, max(raw.g, raw.b));
+    if (max_e <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    var em = raw;
+    if (is_textured && any(abs(albedo - m.base.rgb) > vec3<f32>(0.005))) {
+        em = raw * clamp(albedo / max(m.base.rgb, vec3<f32>(0.04)), vec3<f32>(0.0), vec3<f32>(2.4));
+    }
+    if (max_e < 2.4 && abs(n_y) < 0.35 && m.params.y < 0.2) {
+        let e_luma = lk_luma(em);
+        em = em / (1.0 + 0.22 * e_luma);
+    }
+    return em;
+}
+
+// (`--rt-emissive-bounce`) C1-continuous, hue-preserving soft-knee firefly clamp.
+fn rt_emissive_soft_clamp(rgb: vec3<f32>, knee: f32, cap: f32) -> vec3<f32> {
+    let clean = max(rgb, vec3<f32>(0.0));
+    let luma = lk_luma(clean);
+    if (luma <= knee || cap <= knee) {
+        return clean;
+    }
+    let excess = luma - knee;
+    let headroom = cap - knee;
+    let compressed = knee + headroom * excess / (excess + headroom);
+    return clean * (compressed / max(luma, 1e-5));
+}
+
+// (`--rt-emissive-bounce`) Lumen-style arbitrary emissive mesh bounce evaluation shared by
+// DDGI (`radiance_cache.wgsl`), 1-bounce diffuse GI (`rt_gi.wgsl`), and reflections.
+// Guards against double-counting neutral-white ceiling luminaires when explicit `rt_local_lights`
+// practicals are active while preserving vivid colored bounce from neon, LEDs, and displays.
+fn rt_hit_emissive(h: RtHit, diffuse_bounce: bool) -> vec3<f32> {
+    if (!RT_EMISSIVE_BOUNCE || (h.flags & RT_HF_NEON_SIGN) != 0u) {
+        return vec3<f32>(0.0);
+    }
+    let em = max(h.emissive, vec3<f32>(0.0));
+    let max_c = max(em.r, max(em.g, em.b));
+    if (max_c <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    if (diffuse_bounce) {
+        var gain = RT_EMISSIVE_BOUNCE_GAIN;
+        if (rt_water.lights.x > 0.5) {
+            let min_c = min(em.r, min(em.g, em.b));
+            let sat = (max_c - min_c) / max(max_c, 1e-4);
+            let bright_white = (1.0 - smoothstep(0.18, 0.45, sat)) * smoothstep(2.0, 4.0, lk_luma(em));
+            gain = mix(RT_EMISSIVE_BOUNCE_GAIN, RT_EMISSIVE_LOCAL_WHITE_GAIN, bright_white);
+        }
+        return rt_emissive_soft_clamp(em * gain, RT_EMISSIVE_DIFFUSE_KNEE, RT_EMISSIVE_DIFFUSE_CAP);
+    }
+    return rt_emissive_soft_clamp(em, RT_EMISSIVE_SPEC_KNEE, RT_EMISSIVE_SPEC_CAP);
+}
+
 // The radiance a hit sends back along the ray: Lambert multi-bounce matching `look_light.wgsl`'s
 // sunlit and shaded dynamic range, shore-masked Bay water, foliage translucency wrap, pedestrians,
 // automotive paint clearcoat (skipped on diffuse GI bounces via `include_specular`), secondary
@@ -2234,10 +2316,18 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
     if ((h.flags & RT_HF_NEON_SIGN) != 0u) {
         out += rt_emitted(h);
     }
+// sf:RT_REFINE-
+    if (RT_EMISSIVE_BOUNCE) {
+        out = out + rt_hit_emissive(h, !include_specular);
+    }
 // sf:RT_REFINE+
-    // (`--rt-refine`) emissive surfaces light and reflect; for the diffuse light a soft knee
-    // (toward ~5.2) so a glowing strip lights its surroundings without fireflies.
-    if (emissive_scale > 0.0 && (h.flags & RT_HF_NEON_SIGN) == 0u) {
+    if (RT_EMISSIVE_BOUNCE) {
+        if (emissive_scale > 0.0) {
+            out = out + rt_hit_emissive(h, !include_specular || emissive_scale < 0.99);
+        }
+    } else if (emissive_scale > 0.0 && (h.flags & RT_HF_NEON_SIGN) == 0u) {
+        // (`--rt-refine`) emissive surfaces light and reflect; for the diffuse light a soft knee
+        // (toward ~5.2) so a glowing strip lights its surroundings without fireflies.
         var em = h.emissive * emissive_scale;
         if (emissive_scale < 0.99) {
             let el = lk_luma(em);

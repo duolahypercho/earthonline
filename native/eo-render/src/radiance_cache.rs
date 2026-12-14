@@ -2423,4 +2423,30 @@ fn test_sample() {
         assert_eq!(s0.hysteresis, 0.93);
         assert!(s1.hysteresis < 0.60, "noon -> sunset LookFrame jump got hyst {}", s1.hysteresis);
     }
+
+    #[test]
+    fn radiance_cache_shader_validates_with_and_without_rt_emissive_bounce() {
+        let variants = [
+            ("NONE", ShaderFeatures::NONE),
+            ("RC_ONLY", ShaderFeatures { radiance_cache: true, ..ShaderFeatures::NONE }),
+            ("RC_REFINE", ShaderFeatures { radiance_cache: true, rt_refine: true, uv0_maps: true, ..ShaderFeatures::NONE }),
+            ("RC_DYN_SRC", ShaderFeatures { radiance_cache: true, dynamic_lighting: true, source_lighting: true, ..ShaderFeatures::NONE }),
+            ("ALL", ShaderFeatures::ALL),
+        ];
+        for eb in [false, true] {
+            crate::rt_scene::with_rt_emissive_bounce(eb, || {
+                let expected = format!("const RT_EMISSIVE_BOUNCE: bool = {eb};");
+                for (name, sf) in variants {
+                    let src = look::with_shader_features(sf, shader_source);
+                    assert!(src.contains(&expected), "{name} (eb={eb}): missing `{expected}`");
+                    assert!(src.contains("fn rt_hit_emissive("), "{name} (eb={eb}): missing rt_hit_emissive");
+                    let module = validate_wgsl(&format!("{name}_eb_{eb}"), &src);
+                    let entries: Vec<&str> = module.entry_points.iter().map(|ep| ep.name.as_str()).collect();
+                    for req in ["rc_reset_probes", "rc_trace", "rc_blend_irr", "rc_blend_vis", "rc_commit_irr", "rc_commit_vis"] {
+                        assert!(entries.contains(&req), "{name} (eb={eb}): missing entry point {req}");
+                    }
+                }
+            });
+        }
+    }
 }

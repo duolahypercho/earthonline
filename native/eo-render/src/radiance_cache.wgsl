@@ -351,6 +351,7 @@ fn rc_trace(
     rt_lamp_sequence = rt_pcg(pidx ^ rt_pcg(ray_idx ^ rt_pcg(rc.update_counts.z)));
 // sf:end
 // sf:RT_REFINE-
+    // Includes firefly-clamped HDR emissive mesh bounce via `rt_hit_emissive(h, true)` when `RT_EMISSIVE_BOUNCE` is on.
     var direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, false);
 // sf:RT_REFINE+
     var direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, 0.65, false);

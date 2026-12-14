@@ -148,6 +148,56 @@ pub fn with_rt_underground<R>(on: bool, body: impl FnOnce() -> R) -> R {
     body()
 }
 
+/// (`--rt-emissive-bounce` / `--no-rt-emissive-bounce`) Lumen-style arbitrary emissive mesh
+/// bounce in `RtScene` and DDGI (`radiance_cache` / `rt_gi`): any glowing emissive material
+/// (neon signs, lit storefront displays, BART digital LED signs, glowing ceiling strip fixtures,
+/// landmark beacons, glowing dynamic props) contributes firefly-clamped HDR radiance to bounced
+/// GI rays (default off; auto-on with `--radiance-cache` / `--realtime-gi` unless
+/// `--no-rt-emissive-bounce` is passed).
+pub const RT_EMISSIVE_BOUNCE_SWITCH: &str = "--rt-emissive-bounce";
+pub const NO_RT_EMISSIVE_BOUNCE_SWITCH: &str = "--no-rt-emissive-bounce";
+pub const RT_EMISSIVE_BOUNCE_SWITCHES: [&str; 2] = [RT_EMISSIVE_BOUNCE_SWITCH, NO_RT_EMISSIVE_BOUNCE_SWITCH];
+
+static RT_EMISSIVE_BOUNCE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static RT_EMISSIVE_BOUNCE_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub fn set_rt_emissive_bounce(on: bool) {
+    RT_EMISSIVE_BOUNCE_ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub fn rt_emissive_bounce() -> bool {
+    RT_EMISSIVE_BOUNCE_SCOPED.with(|s| s.get()).unwrap_or_else(|| RT_EMISSIVE_BOUNCE_ENABLED.load(Ordering::Relaxed))
+}
+
+pub fn rt_emissive_bounce_last_given<S: AsRef<str>>(args: &[S]) -> Option<bool> {
+    args.iter()
+        .rev()
+        .map(|a| a.as_ref())
+        .find(|a| *a == RT_EMISSIVE_BOUNCE_SWITCH || *a == NO_RT_EMISSIVE_BOUNCE_SWITCH)
+        .map(|a| a == RT_EMISSIVE_BOUNCE_SWITCH)
+}
+
+/// Resolve `--rt-emissive-bounce` / `--no-rt-emissive-bounce` with last-flag-wins precedence,
+/// falling back to `default_on` (e.g. `radiance_cache || realtime_gi`).
+pub fn rt_emissive_bounce_resolved<S: AsRef<str>>(args: &[S], default_on: bool) -> bool {
+    rt_emissive_bounce_last_given(args).unwrap_or(default_on)
+}
+
+pub fn with_rt_emissive_bounce<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = RT_EMISSIVE_BOUNCE_SCOPED.with(|s| s.replace(Some(on)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RT_EMISSIVE_BOUNCE_SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
 /// (`--supermarket`, `--rt-underground`) The initial table's objects that are static hand-built
 /// models to trace (the market's, and when `--rt-underground` is active, the underground subway
 /// station's, gas station's, and playable house's: eo-app sets them before it makes the renderer);
@@ -287,6 +337,114 @@ pub const RT_DYN_VTAG_HEADLIGHT: u8 = 4;
 pub const RT_DYN_VTAG_TAILLIGHT: u8 = 5;
 pub const RT_DYN_VTAG_LAMP_GLOW: u8 = 6;
 pub const RT_DYN_VTAG_PERSON: u8 = 7;
+/// Emissive dynamic prop surface (glowing kiosk screen, digital shelter ad, fixture).
+/// Sits above `opaque_material_tag`'s `8..=247` range so it never aliases opaque roughness/metal tags.
+pub const RT_DYN_VTAG_EMISSIVE: u8 = 248;
+
+/// (`--rt-emissive-bounce`) Shared emissive bounce clamp & gain constants (mirrored verbatim in `rt_scene.wgsl`).
+pub const RT_EMISSIVE_DIFFUSE_KNEE: f32 = 2.5;
+pub const RT_EMISSIVE_DIFFUSE_CAP: f32 = 6.0;
+pub const RT_EMISSIVE_SPEC_KNEE: f32 = 8.0;
+pub const RT_EMISSIVE_SPEC_CAP: f32 = 16.0;
+pub const RT_EMISSIVE_BOUNCE_GAIN: f32 = 0.85;
+pub const RT_EMISSIVE_LOCAL_WHITE_GAIN: f32 = 0.55;
+
+#[inline]
+fn rt_luma_cpu(rgb: [f32; 3]) -> f32 {
+    0.2126 * rgb[0].max(0.0) + 0.7152 * rgb[1].max(0.0) + 0.0722 * rgb[2].max(0.0)
+}
+
+#[inline]
+fn rt_smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CPU mirror of `rt_scene.wgsl::rt_extract_material_emissive`: extracts physical linear HDR
+/// emissive radiance from a `GpuMaterial`, modulating backlit textured displays/posters by
+/// `albedo / max(base, 0.04)` (matching `draw.wgsl`) and applying gentle AgX rolloff on
+/// vertical backlit panels.
+pub fn extract_material_emissive_rgb(
+    base_rgb: [f32; 3],
+    emissive_rgb: [f32; 3],
+    albedo_rgb: [f32; 3],
+    metallic: f32,
+    normal_y: f32,
+    is_textured: bool,
+) -> [f32; 3] {
+    let raw = [
+        if emissive_rgb[0].is_finite() { emissive_rgb[0].max(0.0) } else { 0.0 },
+        if emissive_rgb[1].is_finite() { emissive_rgb[1].max(0.0) } else { 0.0 },
+        if emissive_rgb[2].is_finite() { emissive_rgb[2].max(0.0) } else { 0.0 },
+    ];
+    let max_e = raw[0].max(raw[1]).max(raw[2]);
+    if max_e <= 0.001 {
+        return [0.0; 3];
+    }
+    let mut em = raw;
+    if is_textured
+        && ((albedo_rgb[0] - base_rgb[0]).abs() > 0.005
+            || (albedo_rgb[1] - base_rgb[1]).abs() > 0.005
+            || (albedo_rgb[2] - base_rgb[2]).abs() > 0.005)
+    {
+        for c in 0..3 {
+            let ratio = (albedo_rgb[c] / base_rgb[c].max(0.04)).clamp(0.0, 2.4);
+            em[c] *= ratio;
+        }
+    }
+    if max_e < 2.4 && normal_y.abs() < 0.35 && metallic < 0.2 {
+        let e_luma = rt_luma_cpu(em);
+        let k = 1.0 / (1.0 + 0.22 * e_luma);
+        em = [em[0] * k, em[1] * k, em[2] * k];
+    }
+    em
+}
+
+/// CPU mirror of `rt_scene.wgsl::rt_emissive_soft_clamp`: C1-continuous, hue-preserving
+/// soft-knee firefly clamp. Linear below `knee`, smoothly compressing toward `cap` above `knee`.
+pub fn clamp_emissive_bounce_rgb(rgb: [f32; 3], knee: f32, cap: f32) -> [f32; 3] {
+    let clean = [
+        if rgb[0].is_finite() { rgb[0].max(0.0) } else { 0.0 },
+        if rgb[1].is_finite() { rgb[1].max(0.0) } else { 0.0 },
+        if rgb[2].is_finite() { rgb[2].max(0.0) } else { 0.0 },
+    ];
+    let luma = rt_luma_cpu(clean);
+    if luma <= knee || cap <= knee {
+        return clean;
+    }
+    let excess = luma - knee;
+    let headroom = cap - knee;
+    let compressed = knee + headroom * excess / (excess + headroom);
+    let scale = compressed / luma.max(1e-5);
+    [clean[0] * scale, clean[1] * scale, clean[2] * scale]
+}
+
+/// CPU mirror of `rt_scene.wgsl::rt_hit_emissive`: evaluates firefly-clamped HDR emissive
+/// mesh bounce radiance with saturation-aware double-count guarding against explicit
+/// `rt_local_lights` ceiling practicals.
+pub fn eval_emissive_bounce_rgb(emissive_rgb: [f32; 3], diffuse_bounce: bool, local_lights_active: bool) -> [f32; 3] {
+    let em = [
+        if emissive_rgb[0].is_finite() { emissive_rgb[0].max(0.0) } else { 0.0 },
+        if emissive_rgb[1].is_finite() { emissive_rgb[1].max(0.0) } else { 0.0 },
+        if emissive_rgb[2].is_finite() { emissive_rgb[2].max(0.0) } else { 0.0 },
+    ];
+    let max_c = em[0].max(em[1]).max(em[2]);
+    if max_c <= 0.001 {
+        return [0.0; 3];
+    }
+    if diffuse_bounce {
+        let mut gain = RT_EMISSIVE_BOUNCE_GAIN;
+        if local_lights_active {
+            let min_c = em[0].min(em[1]).min(em[2]);
+            let sat = (max_c - min_c) / max_c.max(1e-4);
+            let bright_white = (1.0 - rt_smoothstep_cpu(0.18, 0.45, sat)) * rt_smoothstep_cpu(2.0, 4.0, rt_luma_cpu(em));
+            gain = RT_EMISSIVE_BOUNCE_GAIN + (RT_EMISSIVE_LOCAL_WHITE_GAIN - RT_EMISSIVE_BOUNCE_GAIN) * bright_white;
+        }
+        clamp_emissive_bounce_rgb([em[0] * gain, em[1] * gain, em[2] * gain], RT_EMISSIVE_DIFFUSE_KNEE, RT_EMISSIVE_DIFFUSE_CAP)
+    } else {
+        clamp_emissive_bounce_rgb(em, RT_EMISSIVE_SPEC_KNEE, RT_EMISSIVE_SPEC_CAP)
+    }
+}
 
 /// Opaque surfaces only. Reserve 0..=7 for unclassified and special hits.
 /// The proxy has one byte after RGB. The remaining 248 codes fit 15 metallic
@@ -887,6 +1045,8 @@ pub const SCENE_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(||
 
 pub(crate) fn selected_scene() -> String {
     let mut source = crate::look::sf_select(&SCENE_WGSL);
+    let eb = rt_emissive_bounce();
+    source.push_str(&format!("\nconst RT_EMISSIVE_BOUNCE: bool = {eb};\n"));
     if source.contains("fn rt_gilt_finish(") {
         let gc = &eo_landmarks::LandmarksJs::get().surfaces.kinds["gilded-cladding"];
         let n = |key| eo_landmarks::data::num(gc, key);
@@ -3102,5 +3262,117 @@ mod tests {
         let cells = static_cells_ranges(&objs, &indices, 64, &[0..1, 2..4], false);
         let bases: Vec<u32> = cells.iter().flat_map(|(_, gs, _, _)| gs.iter().map(|g| g.base_vertex)).collect();
         assert_eq!(bases, vec![0, 8], "expected house (base 0) and opaque station shell (base 8) only");
+    }
+
+    #[test]
+    fn rt_emissive_bounce_switch_parses_last_wins_auto_resolves_and_scopes_per_thread() {
+        assert!(!rt_emissive_bounce(), "process default must be off for baseline parity");
+        assert_eq!(rt_emissive_bounce_last_given::<&str>(&[]), None);
+        assert_eq!(rt_emissive_bounce_last_given(&["--radiance-cache", "--rt-emissive-bounce"]), Some(true));
+        assert_eq!(rt_emissive_bounce_last_given(&["--rt-emissive-bounce", "--no-rt-emissive-bounce"]), Some(false));
+        assert_eq!(rt_emissive_bounce_last_given(&["--no-rt-emissive-bounce", "--rt-emissive-bounce"]), Some(true));
+
+        // Auto-on with --radiance-cache / --realtime-gi unless kill-switched; off by default otherwise.
+        assert!(!rt_emissive_bounce_resolved::<&str>(&[], false));
+        assert!(rt_emissive_bounce_resolved::<&str>(&[], true));
+        assert!(!rt_emissive_bounce_resolved(&["--no-rt-emissive-bounce"], true));
+        assert!(rt_emissive_bounce_resolved(&["--rt-emissive-bounce"], false));
+        assert!(rt_emissive_bounce_resolved(&["--no-rt-emissive-bounce", "--rt-emissive-bounce"], false));
+
+        with_rt_emissive_bounce(true, || {
+            assert!(rt_emissive_bounce());
+            let other = std::thread::spawn(rt_emissive_bounce).join().unwrap();
+            assert!(!other, "other thread sees process default (off)");
+            with_rt_emissive_bounce(false, || assert!(!rt_emissive_bounce()));
+            assert!(rt_emissive_bounce());
+        });
+        assert!(!rt_emissive_bounce());
+    }
+
+    #[test]
+    fn emissive_material_extraction_and_firefly_clamp_preserve_hue_and_guard_double_counting() {
+        // Non-emissive and malformed inputs produce zero radiance.
+        assert_eq!(extract_material_emissive_rgb([0.5; 3], [0.0; 3], [0.5; 3], 0.0, 0.0, false), [0.0; 3]);
+        assert_eq!(extract_material_emissive_rgb([0.5; 3], [-1.0, f32::NAN, f32::INFINITY], [0.5; 3], 0.0, 0.0, false), [0.0; 3]);
+
+        // Flat bright ceiling strip / LED fixture preserves exact linear HDR emissive.
+        let led = extract_material_emissive_rgb([1.0; 3], [4.5, 0.8, 0.2], [1.0; 3], 0.0, -1.0, false);
+        assert_eq!(led, [4.5, 0.8, 0.2]);
+
+        // Textured vertical backlit display modulates backlight by sampled texture albedo and keeps hue.
+        let poster = extract_material_emissive_rgb([0.5; 3], [1.2, 1.2, 1.2], [0.10, 0.80, 0.20], 0.0, 0.0, true);
+        assert!(poster[1] > poster[2] && poster[2] > poster[0] && poster[0] > 0.0, "expected green-dominant backlit poster, got {poster:?}");
+
+        // Firefly clamp: linear below knee, strictly bounded below cap above knee, exact hue ratio.
+        let below = clamp_emissive_bounce_rgb([1.2, 0.4, 0.2], RT_EMISSIVE_DIFFUSE_KNEE, RT_EMISSIVE_DIFFUSE_CAP);
+        assert_eq!(below, [1.2, 0.4, 0.2]);
+        let hot = [40.0, 8.0, 4.0];
+        let clamped = clamp_emissive_bounce_rgb(hot, RT_EMISSIVE_DIFFUSE_KNEE, RT_EMISSIVE_DIFFUSE_CAP);
+        let luma = rt_luma_cpu(clamped);
+        assert!(luma > RT_EMISSIVE_DIFFUSE_KNEE && luma < RT_EMISSIVE_DIFFUSE_CAP, "clamped luma = {luma}");
+        assert!(((clamped[0] / clamped[1]) - (hot[0] / hot[1])).abs() < 1e-4, "hue ratio drifted: {clamped:?}");
+        assert!(((clamped[1] / clamped[2]) - (hot[1] / hot[2])).abs() < 1e-4, "hue ratio drifted: {clamped:?}");
+
+        // Double-count guard: bright neutral-white ceiling luminaire is damped when local lights are active,
+        // while saturated colored neon/LED retains full bounce gain.
+        let white_no_local = eval_emissive_bounce_rgb([5.0, 5.0, 5.0], true, false);
+        let white_with_local = eval_emissive_bounce_rgb([5.0, 5.0, 5.0], true, true);
+        assert!(rt_luma_cpu(white_with_local) < rt_luma_cpu(white_no_local) * 0.9, "white ceiling strip should damp under local lights: {white_with_local:?} vs {white_no_local:?}");
+
+        let cyan_no_local = eval_emissive_bounce_rgb([0.1, 4.0, 4.0], true, false);
+        let cyan_with_local = eval_emissive_bounce_rgb([0.1, 4.0, 4.0], true, true);
+        assert!((rt_luma_cpu(cyan_with_local) - rt_luma_cpu(cyan_no_local)).abs() < 1e-4, "saturated cyan LED should keep full bounce gain: {cyan_with_local:?} vs {cyan_no_local:?}");
+
+        // Specular reflection path preserves higher headroom than diffuse bounce.
+        let spec_hot = eval_emissive_bounce_rgb([25.0, 25.0, 25.0], false, true);
+        let diff_hot = eval_emissive_bounce_rgb([25.0, 25.0, 25.0], true, true);
+        assert!(rt_luma_cpu(spec_hot) > rt_luma_cpu(diff_hot) && rt_luma_cpu(spec_hot) < RT_EMISSIVE_SPEC_CAP);
+
+        // Dynamic emissive vtag sits strictly above opaque_material_tag range (8..=247).
+        assert!(RT_DYN_VTAG_EMISSIVE > opaque_material_tag(1.0, 1.0));
+    }
+
+    #[test]
+    fn rt_emissive_bounce_wgsl_validates_on_and_off_across_permutations_with_off_parity() {
+        assert!(SCENE_WGSL.contains(&format!("const RT_DYN_VTAG_EMISSIVE: u32 = {RT_DYN_VTAG_EMISSIVE}u;")));
+        assert!(SCENE_WGSL.contains("fn rt_extract_material_emissive("));
+        assert!(SCENE_WGSL.contains("fn rt_emissive_soft_clamp("));
+        assert!(SCENE_WGSL.contains("fn rt_hit_emissive("));
+
+        let perms = [
+            crate::look::ShaderFeatures::NONE,
+            crate::look::ShaderFeatures::ALL,
+            crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, rt_refine: true, uv0_maps: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, dynamic_lighting: true, source_lighting: true, ..crate::look::ShaderFeatures::NONE },
+        ];
+        for eb in [false, true] {
+            with_rt_emissive_bounce(eb, || {
+                for f in perms {
+                    crate::look::with_shader_features(f, || {
+                        let expected_const = format!("const RT_EMISSIVE_BOUNCE: bool = {eb};");
+                        for (name, src) in [
+                            ("rt_gi", crate::rt_gi::shader_source()),
+                            ("rt_reflect", crate::rt_reflect::shader_source()),
+                            ("rt_path_trace", crate::rt_path_trace::shader_source()),
+                        ] {
+                            assert!(src.contains(&expected_const), "{name} missing `{expected_const}`");
+                            let m = wgpu::naga::front::wgsl::parse_str(&src)
+                                .unwrap_or_else(|e| panic!("{name} (eb={eb}, {f:?}): {}", e.emit_to_string(&src)));
+                            wgpu::naga::valid::Validator::new(
+                                wgpu::naga::valid::ValidationFlags::all(),
+                                wgpu::naga::valid::Capabilities::all(),
+                            )
+                            .validate(&m)
+                            .unwrap_or_else(|e| panic!("{name} validate (eb={eb}, {f:?}): {e:#}"));
+                        }
+                        let blend = blend_trace_wgsl(2);
+                        assert!(blend.contains(&expected_const));
+                        let city_blend = city_blend_trace_wgsl(2);
+                        assert!(city_blend.contains(&expected_const));
+                    });
+                }
+            });
+        }
     }
 }
