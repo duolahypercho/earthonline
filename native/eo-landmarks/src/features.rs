@@ -468,3 +468,21 @@ pub fn ferry_interior() -> bool {
 pub fn set_ferry_interior(on: bool) {
     FERRY_INTERIOR.store(on, Ordering::Relaxed);
 }
+
+static MARKET_CORRIDOR_LOOK: AtomicBool = AtomicBool::new(false);
+
+/// Market Street 1:1 vlog-referenced corridor lookdev & architectural fidelity:
+/// edge-aligned skyline tower frames (fixing rotated overhangs on 101 Market / 1 Market),
+/// Financial District granite forecourt plazas with flush 1.05 m sage-slate border runners,
+/// upgraded JCDecaux Morris kiosks (hunter-green enamel, metallic brass crown, multi-color
+/// backlit SF poster drums, curved reflective glass), removal of empty concrete tree-well
+/// rings, downtown paved-corridor weed exclusion, calibrated 4K terracotta herringbone brick
+/// shading, and grazing-angle Beaux-Arts recessed window reveals
+/// (`--market-corridor-look` / `--no-market-corridor-look`; opt-in, off by default).
+pub fn market_corridor_look() -> bool {
+    MARKET_CORRIDOR_LOOK.load(Ordering::Relaxed)
+}
+
+pub fn set_market_corridor_look(on: bool) {
+    MARKET_CORRIDOR_LOOK.store(on, Ordering::Relaxed);
+}

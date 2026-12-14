@@ -57,6 +57,10 @@ pub enum Kind {
     /// fog bank (`top ~130-240 m`) pouring through the Golden Gate Strait over
     /// Ocean Beach, Crissy Field, and Marin Headlands.
     Marine,
+    /// Explicit winter snowfall preset (`--weather snow` / `snowfall`; never
+    /// produced by the natural SF weather schedule): crisp cool winter overcast
+    /// with gentle swirling 3D snowflakes (`SKY_SNOW`) and damp pavement.
+    Snow,
 }
 
 impl Kind {
@@ -73,6 +77,7 @@ impl Kind {
             Kind::Storm => "storm",
             Kind::Damp => "damp",
             Kind::Marine => "marine",
+            Kind::Snow => "snow",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -88,6 +93,7 @@ impl Kind {
             "storm" => Kind::Storm,
             "damp" => Kind::Damp,
             "marine" | "marine-layer" => Kind::Marine,
+            "snow" | "snowfall" => Kind::Snow,
             _ => return None,
         })
     }
@@ -144,6 +150,8 @@ pub fn atmos(kind: Kind) -> [f64; 3] {
         Kind::Damp => DAMP_ATMOS,
         // (`--weather marine`) clean coastal air with mild maritime aerosol above the bank.
         Kind::Marine => MARINE_ATMOS,
+        // (`--weather snow`) crisp winter snowfall air with moderate ice-crystal haze.
+        Kind::Snow => SNOW_ATMOS,
     }
 }
 
@@ -258,10 +266,33 @@ pub const MARINE: Profile = p(
     MARINE_ATMOS,
 );
 
+/// (`--weather snow`) Explicit winter snowfall atmosphere (turbidity, Mie, Mie g).
+pub const SNOW_ATMOS: [f64; 3] = [5.2, 0.011, 0.74];
+/// (`--weather snow`) Explicit winter snowfall preset (never produced by the natural SF schedule):
+/// crisp cool overcast sky, soft visibility falloff, and gentle lamp-lit snow haze.
+pub const SNOW: Profile = p(
+    0.86,
+    0.72,
+    0.72,
+    0.16,
+    1.0,
+    0.76,
+    [0.97, 0.99, 1.03],
+    0.95,
+    0.85,
+    [0.88, 0.94, 0.45],
+    [0.54, 0.70],
+    0.34,
+    1.45,
+    0.0,
+    SNOW_ATMOS,
+);
+
 pub fn profile(kind: Kind) -> Profile {
     match kind {
         Kind::Damp => DAMP,
         Kind::Marine => MARINE,
+        Kind::Snow => SNOW,
         Kind::Clear => CLEAR,
         Kind::Fog => FOG,
         Kind::Overcast => OVERCAST,
@@ -821,6 +852,7 @@ pub fn preset(kind: Kind) -> WeatherState {
         Kind::Storm => (22.0, 0.4, 0.9, [11.5, 4.2], 4.0),
         Kind::Damp => (0.0, DAMP_FILM_MM, DAMP_PUDDLE_FILL, [1.2, 0.5], 0.5),
         Kind::Marine => (0.0, 0.002, 0.0, [3.2, 0.6], 0.15),
+        Kind::Snow => (4.5, 0.03, 0.0, [2.2, 0.8], 2.2),
     };
     WeatherState {
         severity,
@@ -1105,5 +1137,23 @@ mod tests {
         // Existing presets remain unchanged.
         assert_eq!(profile(Kind::Clear), CLEAR);
         assert_eq!(profile(Kind::Fog), FOG);
+    }
+
+    #[test]
+    fn snow_preset_is_explicit_only_and_never_scheduled() {
+        let s = preset(Kind::Snow);
+        assert_eq!(Kind::parse("snow"), Some(Kind::Snow));
+        assert_eq!(Kind::parse("snowfall"), Some(Kind::Snow));
+        assert_eq!(Kind::Snow.name(), "snow");
+        assert_eq!(s.kind, Kind::Snow);
+        assert!(s.rain_mm_h > 0.0, "snow carries snowfall rate: {}", s.rain_mm_h);
+        assert_eq!(s.puddle_fill, 0.0, "snow does not pond liquid puddles");
+        assert_eq!(s.flash, 0.0, "no thunderstorm flash in snow preset");
+        assert!(s.profile.overcast > 0.5 && s.profile.beam < 0.3);
+        let mut cs = ContinuousSchedule::new(42);
+        for step in 0..400 {
+            let state = cs.state((step as f64) * 3600.0);
+            assert_ne!(state.kind, Kind::Snow, "natural SF schedule must never emit Kind::Snow");
+        }
     }
 }

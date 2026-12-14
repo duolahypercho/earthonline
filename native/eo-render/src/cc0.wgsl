@@ -2927,7 +2927,12 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
         let pv = sp_pave(la, p, gx, gy, world, la == CC0_L_COBBLESTONE_FLOOR_08);
         // at its material's albedo: the post's 0.92 share of the pattern carries the scale over the tint's concrete base
         var cal = vec3<f32>(max((sp_pave_cal(la) / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, 0.05));
-        if (SF_BRICK_TONE && la == CC0_L_HERRINGBONE_PAVEMENT) {
+        if (SF_MARKET_CORRIDOR_LOOK && la == CC0_L_HERRINGBONE_PAVEMENT) {
+            // (`--market-corridor-look`) Real Market St dusty rose-terracotta herringbone brick calibrated
+            // to eye-level shade & sun vlogs (01_market_spear_sw_1to1.png & 07_market_embarcadero_sunny_bricks.png).
+            let mcl_brick = vec3<f32>(0.455, 0.335, 0.330) / max(CC0_PLAZA_BRICK, vec3<f32>(0.02));
+            cal = max((mcl_brick / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, vec3<f32>(0.05));
+        } else if (SF_BRICK_TONE && la == CC0_L_HERRINGBONE_PAVEMENT) {
             // (`--brick-tone`) the brick's colour as measured against its concrete (street_pbr.rs BRICK_OVER_*)
             cal = max((sp_pave_cal(la) * SP_BRICK_TONE_FIX / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, vec3<f32>(0.05));
         }
