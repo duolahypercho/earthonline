@@ -399,7 +399,7 @@ fn landmark_covered_shop_light(l: &eo_landmarks::LandmarkLight, shadowed: bool) 
     let max_cd = if corridor_on { 16_000.0 } else { 2_400.0 };
     let max_range = if corridor_on { 32.0 } else { 20.0 };
     let candela = practical_candela(cd, l.colour_linear, l.range_m, 80.0, max_cd);
-    eo_render::shop_lights::interior_practical(
+    let mut gpu = eo_render::shop_lights::interior_practical(
         [l.pos[0] as f32, (l.pos[1] + l.source_lift_m as f64) as f32, l.pos[2] as f32],
         [0.0, -1.0, 0.0],
         l.colour_linear,
@@ -408,7 +408,14 @@ fn landmark_covered_shop_light(l: &eo_landmarks::LandmarkLight, shadowed: bool) 
         0.35,
         eo_render::shop_lights::INTERIOR_TUBE_Z_KIND,
         shadowed,
-    )
+    );
+    // Exterior/upper dusk-to-dawn corridor pools (`> 2,400 cd`, e.g. Harry Bridges Plaza golden
+    // pools & 2F pavilion night gallery practicals) use the engine's native photocell ramp
+    // (`security = 0.0` -> `lt.interior.z = interior_night_k`: strictly 0 in daylight, full power at dusk/night).
+    if corridor_on && cd > 2_400.0 {
+        gpu.security = 0.0;
+    }
+    gpu
 }
 
 /// Parallax-corrected local cubemap probe centered inside the walkable Bay Market (`--supermarket`).

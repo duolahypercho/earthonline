@@ -1673,39 +1673,46 @@ impl B {
         let riser_col = mul(self.tone(F::Trim), 0.72);
         let tread_col: Rgb = [0.048, 0.052, 0.058];
 
-        // 1. 22 crisp architectural stone steps (toned limestone riser + deep dark-slate non-slip tread
-        //    recessed 4 cm behind the pale stone bullnose lip so every horizontal tread stripe reads crisply).
+        // 1. 22 crisp architectural stone steps (toned limestone riser + crisp dark slate-bronze front
+        //    stair nosing strip on every riser top so steps above eye level remain individually legible,
+        //    plus full-width dark slate-charcoal non-slip tread slab).
         for k in 0..steps {
             let d0 = d_start - k as f64 * step_run;
             let d1 = d0 - step_run;
             let y0 = y_bot + k as f64 * step_h;
             let y1 = y_bot + (k + 1) as f64 * step_h;
-            // Limestone bullnose riser face (facing West toward Harry Bridges Plaza).
+            let y_nose = y1 - 0.048;
+            // Limestone lower riser face (facing West toward Harry Bridges Plaza).
             let rf = [
                 self.p(w, st_l, y0, d0),
                 self.p(w, st_r, y0, d0),
-                self.p(w, st_r, y1, d0 + 0.018),
-                self.p(w, st_l, y1, d0 + 0.018),
+                self.p(w, st_r, y_nose, d0 + 0.012),
+                self.p(w, st_l, y_nose, d0 + 0.012),
             ];
             quad(self.mesh(F::Trim), rf[0], rf[1], rf[2], rf[3], riser_col, want_out);
-            // Crisp pale bullnose front strip (`4.5 cm` lip) + full-width dark slate-charcoal tread slab.
-            let tf = [
-                self.p(w, st_l, y1, d0 + 0.018),
-                self.p(w, st_r, y1, d0 + 0.018),
-                self.p(w, st_r, y1, d0 - 0.035),
-                self.p(w, st_l, y1, d0 - 0.035),
+            // Crisp dark slate-bronze front stair nosing lip (`4.8 cm` tall, +8 mm proud) so every step
+            // reads sharply even on upper steps viewed from eye level (`hero2`, `hero3`, `corridor1`).
+            let nf = [
+                self.p(w, st_l, y_nose, d0 + 0.020),
+                self.p(w, st_r, y_nose, d0 + 0.020),
+                self.p(w, st_r, y1, d0 + 0.020),
+                self.p(w, st_l, y1, d0 + 0.020),
             ];
-            quad(self.mesh(F::Trim), tf[0], tf[1], tf[2], tf[3], mul(riser_col, 1.05), up);
+            quad(self.mesh(F::Frame), nf[0], nf[1], nf[2], nf[3], tread_col, want_out);
+            // Full-width dark slate-charcoal tread slab behind the nosing lip.
             let ti = [
-                self.p(w, st_l + 0.02, y1 + 0.002, d0 - 0.035),
-                self.p(w, st_r - 0.02, y1 + 0.002, d0 - 0.035),
-                self.p(w, st_r - 0.02, y1 + 0.002, d1),
-                self.p(w, st_l + 0.02, y1 + 0.002, d1),
+                self.p(w, st_l, y1, d0 + 0.020),
+                self.p(w, st_r, y1, d0 + 0.020),
+                self.p(w, st_r, y1, d1),
+                self.p(w, st_l, y1, d1),
             ];
             quad(self.mesh(F::Frame), ti[0], ti[1], ti[2], ti[3], tread_col, up);
         }
-        // Dark architectural steel vestibule transom beam framing the stair bay opening (`y = 3.52..3.72 m`, `d = -1.65 m`).
-        self.wbox(F::Frame, w, [o.l(), o.rt()], [3.52, 3.72], [-1.75, -1.55], true, true, 0.72);
+        // Flush-framed dark-bronze portal vestibule transom bar (`d = -0.52..-0.34 m`, anchored cleanly
+        // into twin vertical jamb posts from `y = 0.0` to `o.spring` with zero overhanging ends).
+        self.wbox(F::Frame, w, [o.l(), o.l() + 0.14], [0.0, o.spring], [-0.52, -0.34], true, false, 0.72);
+        self.wbox(F::Frame, w, [o.rt() - 0.14, o.rt()], [0.0, o.spring], [-0.52, -0.34], true, false, 0.72);
+        self.wbox(F::Frame, w, [o.l() + 0.14, o.rt() - 0.14], [3.52, 3.70], [-0.52, -0.34], true, true, 0.72);
 
         // Upper landing slab (`d_end .. d_land`, `y = 4.88..5.20 m`) & sloped structural underside carriage.
         self.wbox(F::Trim, w, [st_l, st_r], [y_top - 0.32, y_top], [d_land, d_end], true, true, 1.02);
