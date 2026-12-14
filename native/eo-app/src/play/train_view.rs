@@ -93,7 +93,10 @@ mod tests {
     #[test]
     fn train_platform_light_is_opt_in_and_respects_overrides() {
         let parse = |v: &[&str]| super::super::parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap().0.look.rail_lighting;
-        assert!(!parse(&["--play"]));
+        // `--play` enables `--realtime-gi` (including `rail_lighting`); `--no-realtime-gi` keeps it off unless `--ride-train`.
+        assert!(parse(&["--play"]));
+        assert!(!parse(&["--play", "--no-realtime-gi"]));
+        assert!(parse(&["--play", "--no-realtime-gi", "--ride-train", "BART"]));
         assert!(parse(&["--play", "--ride-train", "BART"]));
         assert!(!parse(&["--play", "--no-rail-lighting", "--ride-train", "T"]));
         assert!(parse(&["--play", "--no-rail-lighting", "--rail-lighting", "--no-rail-riders"]));

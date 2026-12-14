@@ -5036,8 +5036,10 @@ mod tests {
     #[test]
     fn dynamic_lighting_is_independent_and_respects_overrides() {
         let parse = |args: &[&str]| super::parse_args_from(&args.iter().map(|&x| x.into()).collect::<Vec<_>>()).unwrap().look;
-        let off = parse(&["--play-look", "--dynamic-lighting", "--no-dynamic-lighting"]);
+        let off = parse(&["--play-look", "--no-realtime-gi", "--dynamic-lighting", "--no-dynamic-lighting"]);
         assert!(!off.dynamic_lighting && !off.radiance_cache);
+        let plain_off = parse(&["--dynamic-lighting", "--no-dynamic-lighting"]);
+        assert!(!plain_off.dynamic_lighting && !plain_off.radiance_cache);
         let on = parse(&["--play-look", "--dynamic-lighting"]);
         assert!(on.dynamic_lighting && on.radiance_cache && on.lighting.rt_reflect);
         assert!(on.hybrid_reflect && on.screen_gi && on.sky.ssr && on.rt_local_lights);
@@ -5114,7 +5116,8 @@ mod tests {
         eprintln!("play look: ambient volume {}, ground bounce {}, occluder light {}, interior volumes {}, leaf pbr {}, lawn pattern {}, sward {}, GI {}, PT {}",
             sky.ambient_volume, sky.ground_bounce, normal.look.occluder_light, normal.look.interior_volumes,
             normal.props2.leaf_pbr, normal.look.nature & eo_render::look::NATURE_LAWN_PATTERN != 0, normal.look.turf_sward, sky.rt_gi, sky.path_trace);
-        assert!(!sky.rt_gi && !sky.path_trace);
+        assert!(sky.rt_gi && !sky.path_trace);
+        assert!(!super::parse_args_from(&["--play-look".into(), "--no-realtime-gi".into()]).unwrap().look.lighting.rt_gi);
         for form in ["--source-lighting", "--no-source-lighting", "--lamp-ownership", "--no-lamp-ownership", "--far-lamp-photometry", "--no-far-lamp-photometry", "--pool-return", "--no-pool-return", "--cluster-fit", "--no-cluster-fit", "--true-lamp-colour", "--no-true-lamp-colour","--visible-bounce", "--no-visible-bounce", "--sky-transport", "--no-sky-transport", "--shadow-grain", "--no-shadow-grain", "--gi-visibility", "--no-gi-visibility", "--contact-visibility", "--no-contact-visibility", "--night-sky", "--no-night-sky", "--cache-precision", "--no-cache-precision", "--cache-visibility", "--no-cache-visibility", "--stable-shadows", "--no-stable-shadows", "--daylight-highlights", "--no-daylight-highlights", "--shade-tone", "--no-shade-tone", "--continuous-surfaces", "--no-continuous-surfaces", "--coit-openings", "--no-coit-openings", "--civic-entrance", "--no-civic-entrance", "--dome-cladding", "--no-dome-cladding", "--tunnel-portal-exposure", "--no-tunnel-portal-exposure", "--physical-portal-sky", "--no-physical-portal-sky", "--no-tunnel-portal-sky", "--tunnel-portal-sky", "--tunnel-lamps", "--no-tunnel-lamps", "--light-samples", "--no-light-samples", "--enclosed-light", "--no-enclosed-light", "--surface-lighting", "--no-surface-lighting", "--water-reprojection", "--no-water-reprojection"] {
             assert!(super::parse_args_from(&[form.into()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.into(), "--play-look".into(), "--path-trace".into()]).is_ok(), "{form} with tracing");
