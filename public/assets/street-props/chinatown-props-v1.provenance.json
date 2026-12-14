@@ -1,0 +1,156 @@
+{
+  "version": "chinatown-props-v1",
+  "note": "Historic 1925 San Francisco Chinatown Grant Avenue dragon streetlamp modelled from parameters by scripts/assets/build-chinatown-lamp-v1.py in Blender: no imported, generated or traced geometry and no downloaded imagery. Frame: glTF Y up, origin at ground centre y = 0.0, +X along Grant Avenue frontage, -Z toward roadway front. Embeds ONE shared 4K (4096x4096) baseline JPEG PBR triple (sRGB albedo, OpenGL +Y tangent-space normal, linear ORM R=AO G=rough B=metal) reused across explicit semantic material slots carrying extras.shaderTag / extras.surfaceClass / extras.surfaceTagId.",
+  "assets": {
+    "lampGrantDragon": {
+      "path": "public/assets/street-props/lampGrantDragon-v1.glb",
+      "url": "/assets/street-props/lampGrantDragon-v1.glb",
+      "sha256": "2c36c4eab686789b683ca0d6ad54cf3db2faf9a650a1b480bee8ee30066d9aee",
+      "bytes": 7591740,
+      "triangles": 23034,
+      "triangleBudget": 25000,
+      "dimensionsM": [
+        1.0161,
+        6.266,
+        0.8804
+      ],
+      "boundsM": {
+        "min": [
+          -0.5081,
+          0,
+          -0.4402
+        ],
+        "max": [
+          0.5081,
+          6.266,
+          0.4402
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "grant_base_red:painted-metal",
+        "grant_base_cream:painted-metal",
+        "grant_shaft_jade:painted-metal",
+        "grant_lantern_red:painted-metal",
+        "grant_dragon_bronze:bronze:aged",
+        "grant_fretwork_gold:bronze:aged",
+        "grant_fasteners:cast-iron",
+        "lamp_glass:emissive-glass"
+      ],
+      "materialTags": {
+        "grant_base_red:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "grant_base_cream:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "grant_shaft_jade:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "grant_lantern_red:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "grant_dragon_bronze:bronze:aged": {
+          "shaderTag": "bronze:aged",
+          "surfaceClass": "bronze-copper",
+          "surfaceTagId": 11
+        },
+        "grant_fretwork_gold:bronze:aged": {
+          "shaderTag": "bronze:aged",
+          "surfaceClass": "bronze-copper",
+          "surfaceTagId": 11
+        },
+        "grant_fasteners:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "lamp_glass:emissive-glass": {
+          "shaderTag": "emissive-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 779355
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 2149198
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 3572131
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model and 4K Cycles-baked PBR weathering atlas (this script); no imported, generated or traced geometry",
+        "script": "scripts/assets/build-chinatown-lamp-v1.py",
+        "scriptSha256": "3e9f1bf064f2cb457986cccbb5b8e2d9ce8c4f48491e083362628faed1cb6022",
+        "blender": "5.3.0",
+        "license": "authored for this repository"
+      },
+      "front": "-Z (Grant Avenue roadway)",
+      "lights": [
+        [
+          0.0,
+          5.12,
+          0.0
+        ]
+      ],
+      "heightM": 6.266,
+      "luminaireCenterY": 5.12,
+      "lightNote": "hexagonal frosted milk-glass pagoda lantern centered at y = 5.120 m (LAMP_HEAD.column)"
+    }
+  },
+  "dimensionSources": [
+    {
+      "id": "sf-chinatown-dragon-streetlight-1925",
+      "value": "Historic 1925 San Francisco Chinatown Grant Avenue dragon streetlamp designed by Walter D'Arcy Ryan (43 cast-iron standards along Grant Ave from Bush to Broadway, ~20.5 ft / 6.26 m overall height, luminaire center 5.12 m, octagonal oxblood-red & cream-gold paneled base, fluted jade-turquoise lotus bulb and bamboo-node shaft, twin coiling antique-bronze Chinese dragons gripping a hexagonal Chinese-red pagoda lantern with gold huiwen key-fret lattice, bamboo frieze, curved fluted pagoda roof with 6 upturned scroll eaves and 12 stacked hanging bronze bells)",
+      "url": "https://www.sfpuc.gov/sites/default/files/documents/20220201StreetlightCatalog.pdf",
+      "usedFor": "lampGrantDragon-v1.glb overall height (6.26 m), luminaire center (5.12 m), octagonal paneled pedestal, fluted jade-turquoise bamboo shaft, twin coiling bronze dragons, hexagonal red pagoda lantern, gold fretwork and 12 hanging bells"
+    }
+  ],
+  "surfaceTagRegistry": {
+    "1": "painted-metal",
+    "3": "cast-iron",
+    "4": "emissive-glass",
+    "11": "bronze-copper"
+  },
+  "materialNames": {
+    "grant_base_red:painted-metal": "weathered oxblood-crimson cast-iron octagonal pedestal plinth, panel frames and scotia moldings",
+    "grant_base_cream:painted-metal": "warm parchment-cream enamel beveled octagonal shield plaques and swelled torus cushions",
+    "grant_shaft_jade:painted-metal": "weathered SF jade-turquoise 16-flute lotus bulb, bamboo-fluted shaft and matching bamboo node rings",
+    "grant_lantern_red:painted-metal": "sun-weathered Chinese-red pagoda lantern frame, mullions, fluted curved roof with 6 upturned scroll eaves and red lotus capital",
+    "grant_dragon_bronze:bronze:aged": "twin sculpted 3D coiling antique-bronze Chinese dragons with 4K diamond scale relief, dorsal spines, claws and horned heads",
+    "grant_fretwork_gold:bronze:aged": "weathered antique gilt-bronze Chinese huiwen key-fretwork brackets, carved bamboo-leaf transom frieze and 12 hanging temple bells",
+    "grant_fasteners:cast-iron": "weathered cast-iron base anchor bolts and lower utility door screws",
+    "lamp_glass:emissive-glass": "frosted warm-ivory milk-glass hexagonal pagoda lantern panes centered at y = 5.120 m"
+  }
+}

@@ -855,6 +855,7 @@ mod tests {
         foliage_photoreal: bool,
         tree_impostors: [bool; 2],
         render: [bool; 5],
+        pbr_pipeline: (u32, u32),
         agents: [bool; 3],
     }
 
@@ -869,6 +870,7 @@ mod tests {
                 foliage_photoreal: eo_render::props_lib2::foliage_photoreal_enabled(),
                 tree_impostors: [ti::requested(), ti::shadows()],
                 render: [eo_render::rt_scene::wanted(), eo_render::shade_fix::enabled(), eo_render::hybrid_rooms::enabled(), eo_render::light_balance::enabled(), eo_render::optics_pbr::enabled()],
+                pbr_pipeline: eo_render::pbr_pipeline::snapshot(),
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
             }
         }
@@ -891,6 +893,7 @@ mod tests {
             eo_render::hybrid_rooms::set_enabled(self.render[2]);
             eo_render::light_balance::set_enabled(self.render[3]);
             eo_render::optics_pbr::set_enabled(self.render[4]);
+            eo_render::pbr_pipeline::restore(self.pbr_pipeline);
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);
             ag::set_people_capsules(self.agents[2]);

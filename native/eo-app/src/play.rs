@@ -260,6 +260,7 @@ impl PlayGlobals {
         if let Some(v) = self.optics_pbr {
             eo_render::optics_pbr::set_enabled(v);
         }
+        eo_render::pbr_pipeline::set_from_args(&std::env::args().skip(1).collect::<Vec<_>>());
         if let Some(v) = self.auto_merge_gaps { eo_street::options::set_auto_merge_gaps(v); }
         if let Some(v) = self.procedural_signs { eo_street::options::set_procedural_signs(v); }
         if let Some(v) = self.streetscape_traffic_laws { eo_street::options::set_streetscape_traffic_laws(v); }
@@ -1009,7 +1010,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if s == crate::props::vegetation::CITY_LITHOLOGY_SWITCH => {} // read by props/vegetation.rs (the city's bedrock map)
             s if s == eo_landmarks::vegetation::CITY_GRASS_SWITCH => {} // read by its crate (the city's annual grassland)
             "--no-external" => {} // main's `external_flag`
-            "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
+            "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
+            s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
+            s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
             "--uv0-maps" | "--no-uv0-maps" | "--world-decals" | "--no-world-decals" => {} // main's Phase 3 UV0 hero & world decal switches
             "--cc0-res" => {
                 val()?;
