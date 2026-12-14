@@ -537,15 +537,20 @@ pub(crate) fn read_glb(repo: &Path, prop: &eo_props::data::StreetProp) -> Result
     let mut g = Glb { positions: vec![], normals: vec![], uvs: vec![], indices: vec![], maps: [None, None, None], glow: vec![], glazing: None, parts: vec![] };
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next()).ok_or_else(|| anyhow!("no scene"))?;
     let mut stack: Vec<(gltf::Node, glam::Mat4)> = scene.nodes().map(|n| (n, glam::Mat4::IDENTITY)).collect();
-    // A v2 file's blended primitives (the shelter's glazing) are left out: this loader draws
-    // one opaque material, and an opaque pane would stand as a grey wall.
+    // A v2 file's blended primitives (the shelter's glazing) — and the 4K transit shelter's
+    // clear-glass windbreak panes — are left out: this loader draws opaque materials, and an
+    // opaque pane would stand as a solid grey wall instead of a see-through glass shelter.
     let skip_blend = eo_props::props_v2::active().is_some_and(|v| v.is_v2(prop));
+    let skip_shelter_glass = prop.path.ends_with("transitShelter-4k-v1.glb");
     while let Some((node, parent)) = stack.pop() {
         let m = parent * glam::Mat4::from_cols_array_2d(&node.transform().matrix());
         if let Some(mesh) = node.mesh() {
             let nm = glam::Mat3::from_mat4(m).inverse().transpose();
             for prim in mesh.primitives() {
                 if skip_blend && prim.material().alpha_mode() == gltf::material::AlphaMode::Blend {
+                    continue;
+                }
+                if skip_shelter_glass && prim.material().name() == Some("shelter_glass:clear-glass") {
                     continue;
                 }
                 let r = prim.reader(|b| if b.index() == 0 { Some(blob) } else { None });
@@ -913,7 +918,7 @@ impl PropLibrary {
         // (`--street-props-4k`) 10 Cycles-baked 4K PBR recurring sidewalk hero upgrades,
         // hashed strictly when requested so default `medium` keeps its `.eopl` cache key intact.
         if x.street_props_4k {
-            h.update(b"street-props-4k-v1");
+            h.update(b"street-props-4k-v2");
             if let Some(p4k) = eo_assets::street_props_4k::cached() {
                 for entry in p4k.all_entries() {
                     h.update(entry.sha256.as_bytes());
