@@ -1142,7 +1142,12 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         let dj_p = min(min(fuv_p.x, 1.0 - fuv_p.x), min(fuv_p.y, 1.0 - fuv_p.y)) * pitch_p;
         let ww_p = smoothstep(0.08, 0.45, skyu.wet.x);
         let j_var = 0.45 + 0.55 * st_noise(in.world.xz * 1.15 + vec2<f32>(9.3, 4.7));
-        let j_soak = (1.0 - smoothstep(0.004, 0.020 + fw_p * 0.65, dj_p)) * (1.0 - smoothstep(0.05, 0.24, fw_p)) * j_var;
+        var j_soak = (1.0 - smoothstep(0.004, 0.020 + fw_p * 0.65, dj_p)) * (1.0 - smoothstep(0.05, 0.24, fw_p)) * j_var;
+// sf:PHOTOREAL_CITY&PROCEDURAL_AA+
+        let fw_p2 = (abs(dpx.xz) + abs(dpy.xz)) / pitch_p;
+        j_soak = aa_filtered_grid((in.world.xz + vec2<f32>(j_warp, -j_warp)) / pitch_p, vec2<f32>(0.024 / pitch_p), fw_p2)
+            * mix(0.725, j_var, 1.0 - smoothstep(0.20, 0.80, fw_p));
+// sf:PHOTOREAL_CITY+
         let slab_cell = floor(in.world.xz / pitch_p);
         let slab_tone = (st_hash(slab_cell + vec2<f32>(7.3, 19.1)) - 0.5) * 0.14;
         s.albedo = s.albedo * (1.0 + slab_tone * (1.0 - smoothstep(0.08, 0.45, fw_p))) * (1.0 - 0.24 * j_soak * ww_p);
@@ -1419,6 +1424,19 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx_raw: vec3<f32>,
                 ssl_paint(&s, in, in.aux.y * 6.35, dpx, dpy);
             }
 // sf:end
+// sf:PROCEDURAL_AA+
+            if (paint_kind == 7u && !post && !area && gg > 0.0025) {
+                let an_p = in.aux.y * 6.35;
+                if (an_p >= 0.0 && an_p <= 1.0) {
+                    let fw_an = (abs(cc0_daux.x) + abs(cc0_daux.y)) * 6.35 * street_grad_scale();
+                    let stripe_cov = clamp(aa_smooth_step(0.0, an_p, fw_an) - aa_smooth_step(1.0, an_p, fw_an), 0.0, 1.0);
+                    let wet_pa = select(0.0, clamp(skyu.wet.x, 0.0, 1.0), sky_on(skyu.flags.x, SKY_WET));
+                    let road_base = CC0_ASPHALT_TINT * CC0_ASPHALT_ALBEDO * mix(1.0, 0.58, wet_pa);
+                    s.albedo = mix(road_base, s.albedo, stripe_cov);
+                    s.rough = clamp(sqrt(s.rough * s.rough + (1.0 - stripe_cov) * 0.25), 0.04, 1.0);
+                }
+            }
+// sf:end
         } else {
             s.rough = ST_CONCRETE_ROUGHNESS;
             s.env = ENV_SIDEWALK;
@@ -1588,19 +1606,23 @@ fn ft_facade(s: ptr<function, Surface>, m: ptr<function, Material>, world: vec3<
                 let sdg = ft_rect(hit, c, half - vec2<f32>(fr));
                 var pane = ft_cov(sdg, fwm);
                 if (kind == 0) {
-// sf:TAA_POLISH-
-                    pane = pane * (1.0 - ft_cov(abs(hit.y - c.y) - 0.022, fw.y));
-// sf:end
+                    var bar = ft_cov(abs(hit.y - c.y) - 0.022, fw.y);
 // sf:TAA_POLISH+
-                    pane = pane * (1.0 - select(ft_cov(abs(hit.y - c.y) - 0.022, fw.y), ft_bar_cov(hit.y - c.y, 0.022, fw.y), (u32(look.fog_color.w + 0.5) & 1u) != 0u));
+                    bar = select(bar, ft_bar_cov(hit.y - c.y, 0.022, fw.y), (u32(look.fog_color.w + 0.5) & 1u) != 0u);
 // sf:end
+// sf:PROCEDURAL_AA+
+                    bar = clamp(aa_smooth_step(-0.022, hit.y - c.y, fw.y) - aa_smooth_step(0.022, hit.y - c.y, fw.y), 0.0, 1.0);
+// sf:end
+                    pane = pane * (1.0 - bar);
                 } else if (kind == 1) {
-// sf:TAA_POLISH-
-                    pane = pane * (1.0 - ft_cov(abs(hit.x) - 0.025, fw.x));
-// sf:end
+                    var bar = ft_cov(abs(hit.x) - 0.025, fw.x);
 // sf:TAA_POLISH+
-                    pane = pane * (1.0 - select(ft_cov(abs(hit.x) - 0.025, fw.x), ft_bar_cov(hit.x, 0.025, fw.x), (u32(look.fog_color.w + 0.5) & 1u) != 0u));
+                    bar = select(bar, ft_bar_cov(hit.x, 0.025, fw.x), (u32(look.fog_color.w + 0.5) & 1u) != 0u);
 // sf:end
+// sf:PROCEDURAL_AA+
+                    bar = clamp(aa_smooth_step(-0.025, hit.x, fw.x) - aa_smooth_step(0.025, hit.x, fw.x), 0.0, 1.0);
+// sf:end
+                    pane = pane * (1.0 - bar);
                 }
                 col = trim * 0.96;
                 rough = 0.5;
@@ -1618,7 +1640,11 @@ fn ft_facade(s: ptr<function, Surface>, m: ptr<function, Material>, world: vec3<
                     let pa = ft_rect(hit, vec2<f32>(0.0, y0 + 0.55), vec2<f32>(hw - 0.2, 0.36));
                     let pb = ft_rect(hit, vec2<f32>(0.0, y0 + 1.5), vec2<f32>(hw - 0.2, 0.42));
                     let sunk = max(ft_cov(pa, fwm), ft_cov(pb, fwm));
-                    let rim = smoothstep(0.03, 0.0, abs(min(pa, pb)));
+                    var rim = smoothstep(0.03, 0.0, abs(min(pa, pb)));
+// sf:PROCEDURAL_AA+
+                    let rim_d = min(pa, pb);
+                    rim = clamp(aa_smooth_step(-0.015, rim_d, fwm) - aa_smooth_step(0.015, rim_d, fwm), 0.0, 1.0);
+// sf:end
                     col = mix(trim * 0.96, paint * mix(1.0, 0.8, sunk) * mix(1.0, 0.6, rim), pane);
                     rough = mix(0.5, 0.35, pane);
                 } else if (pane > 0.0) {
@@ -1736,7 +1762,10 @@ fn ft_facade(s: ptr<function, Surface>, m: ptr<function, Material>, world: vec3<
             cn = normalize(n + up * (0.8 * smoothstep(0.37, 0.34, dt)));
         } else if (dt >= 0.46) {
             let gcell = abs(fract(along / 0.26) - 0.5) * 0.26;
-            let block = ft_cov(gcell - 0.07, fw.x);
+            var block = ft_cov(gcell - 0.07, fw.x);
+// sf:PROCEDURAL_AA+
+            block = aa_filtered_line(along / 0.26 + 0.5, 0.14 / 0.26, fw.x / 0.26);
+// sf:end
             cc = mix(trim * 0.3, trim, block);
             co = mix(0.8, 1.0, block);
         }
@@ -2661,6 +2690,10 @@ fn st_ceiling_env(
     let in_v = 1.0 - smoothstep(max(0.61 - cone_v, 0.0), 0.61 + cone_v * 1.45, dv);
     let norm_u = 0.16 / (0.16 + cone_u);
     let norm_v = 0.61 / (0.61 + cone_v);
+    var trough_u = in_u * norm_u;
+// sf:STATION&PROCEDURAL_AA+
+    trough_u = aa_filtered_line(hit_u / 3.0 + 0.5, 0.18 / 3.0, max(2.0 * cone_u, 0.18) / 3.0);
+// sf:STATION+
     let in_box = 1.0 - smoothstep(half_w * 0.92, half_w * 1.08, abs(hit_v));
     let dist_fade = 1.0 - smoothstep(26.0, 40.0, t_ceil);
     let rough_fade = 1.0 - smoothstep(0.46, 0.72, rough);
@@ -2668,10 +2701,13 @@ fn st_ceiling_env(
     let light_luma = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
     // Smoothly compressed overhead trough gate prevents abrupt reflection jumps across soft floor shadows.
     let lit_gate = mix(0.32, 1.12, smoothstep(0.25, 3.2, light_luma));
-    let trough_w = in_u * in_v * norm_u * norm_v * in_box * dist_fade * rough_fade * up_fade * lit_gate;
+    let trough_w = trough_u * in_v * norm_v * in_box * dist_fade * rough_fade * up_fade * lit_gate;
     // Coffered concrete ceiling beams between luminaire bays darken the reflected ceiling rhythm.
     let du_beam = abs(fract(hit_u / 3.0 + 0.5) - 0.5) * 3.0;
-    let beam_mask = (1.0 - smoothstep(0.16, 0.18 + cone_u, du_beam)) * in_box * up_fade * dist_fade;
+    var beam_mask = (1.0 - smoothstep(0.16, 0.18 + cone_u, du_beam)) * in_box * up_fade * dist_fade;
+// sf:STATION&PROCEDURAL_AA+
+    beam_mask = aa_filtered_line(hit_u / 3.0, 0.34 / 3.0, max(2.0 * cone_u, 0.10) / 3.0) * in_box * up_fade * dist_fade;
+// sf:STATION+
     let ceil_coffer = mix(1.0, 0.52, beam_mask * (1.0 - smoothstep(0.25, 0.65, rough)));
     let bay_tint = mix(vec3<f32>(0.96, 1.00, 0.95), vec3<f32>(1.04, 0.99, 0.90), st_hash(vec2<f32>(floor(hit_u / 3.0), 3.7)));
     let trough_rad = bay_tint * (15.0 * trough_w);
@@ -2915,7 +2951,10 @@ fn st_baked_light(
         let tile_f = fract(tile_u);
         let seam_d = min(tile_f, 1.0 - tile_f) * 0.60;
         let keep_seam = 1.0 - smoothstep(0.004, 0.024, fw);
-        let seam_m = (1.0 - smoothstep(0.0020, 0.0050 + fw * 0.5, seam_d)) * keep_seam;
+        var seam_m = (1.0 - smoothstep(0.0020, 0.0050 + fw * 0.5, seam_d)) * keep_seam;
+// sf:STATION&PROCEDURAL_AA+
+        seam_m = aa_filtered_line(tile_u, 0.007 / 0.60, fw / 0.60);
+// sf:STATION+
         let scuff_lane = st_noise(p * vec2<f32>(0.75, 2.8) + vec2<f32>(2.3, 6.1));
         let scuff_fine = st_noise(p * vec2<f32>(5.2, 8.6) + vec2<f32>(8.7, 1.4));
         let wear_scuff = 0.65 * scuff_lane + 0.35 * scuff_fine;
@@ -2946,7 +2985,11 @@ fn st_baked_light(
             let keep = 1.0 - smoothstep(0.012, 0.048, fw);
             let e = max(fw * 0.72, 0.0012);
             let dome_mask = (1.0 - seam_m) * (1.0 - clamp(bolt_head + bolt_ring, 0.0, 1.0));
-            let dome = (1.0 - smoothstep(0.0115 - e, 0.0155 + e, d)) * dome_mask;
+            var dome = (1.0 - smoothstep(0.0115 - e, 0.0155 + e, d)) * dome_mask;
+// sf:STATION&PROCEDURAL_AA+
+            let dome_near = (1.0 - aa_smooth_step(0.0135, d, max(fw, 0.004))) * dome_mask;
+            dome = mix(dome_near, 0.159 * dome_mask, smoothstep(0.018, 0.055, fw));
+// sf:STATION+
             let crown = (1.0 - smoothstep(0.0085 - e, 0.012 + e, d)) * dome_mask;
             let shoulder = smoothstep(0.0085, 0.0125, d) * (1.0 - smoothstep(0.0125, 0.017 + e, d)) * dome_mask;
             // Multi-scale commuter wear: brake-dust / rubber-heel scuffs settled in valleys + burnished crowns.
@@ -3163,6 +3206,10 @@ fn st_textured(s: ptr<function, Surface>, mi: u32, world: vec3<f32>, n: vec3<f32
         let fw = max(abs(gp) + abs(gq), vec2<f32>(1e-4));
         let k = vec2<f32>(1.0) - smoothstep(-fw, fw, e - vec2<f32>(hw));
         joint_m = max(k.x, k.y);
+// sf:STATION&PROCEDURAL_AA+
+        let j_inv = vec2<f32>(1.0) / max(t.joints.xy, vec2<f32>(1e-4));
+        joint_m = aa_filtered_grid(p * j_inv, vec2<f32>(t.joints.z) * j_inv, fw * j_inv);
+// sf:STATION+
         let g_var = 0.88 + 0.20 * st_noise(p * 3.2 + vec2<f32>(1.9, 5.4));
         c = mix(c, t.joint_colour * g_var, joint_m);
         // Physical bevel / grout valley normal perturbation (tilts toward joint centreline along edges).
@@ -3658,12 +3705,19 @@ fn shade(in: VOut) -> vec4<f32> {
                 let station = c / LM_GG_MEDIAN_PITCH;
                 let px = max(abs(dot(dpx.xz, LM_GG_AXIS)), abs(dot(dpy.xz, LM_GG_AXIS))) / LM_GG_MEDIAN_PITCH;
                 let edge = abs(fract(station + 0.5) - 0.5);
-                let joint = (1. - smoothstep(0.0, 0.012 + px, edge)) * (1. - smoothstep(0.12, 0.5, px));
+                var joint = (1. - smoothstep(0.0, 0.012 + px, edge)) * (1. - smoothstep(0.12, 0.5, px));
+// sf:PROCEDURAL_AA+
+                joint = aa_filtered_line(station, 0.012, px);
+// sf:end
                 // The District's street-level photo shows the yellow side strip
                 // below the formed steel lip. Its proportions are photo estimates.
                 let height = (in.world.y - lm_gg_deck_top(c)) / LM_GG_MEDIAN_HEIGHT;
                 let blur = max(0.015, max(abs(dpx.y), abs(dpy.y)) / LM_GG_MEDIAN_HEIGHT);
-                let stripe = smoothstep(0.13-blur, 0.13+blur, height) * (1.-smoothstep(0.35-blur, 0.35+blur, height));
+                var stripe = smoothstep(0.13-blur, 0.13+blur, height) * (1.-smoothstep(0.35-blur, 0.35+blur, height));
+// sf:PROCEDURAL_AA+
+                let fw_h = max((abs(dpx.y) + abs(dpy.y)) / LM_GG_MEDIAN_HEIGHT, 0.015);
+                stripe = clamp(aa_smooth_step(0.13, height, fw_h) - aa_smooth_step(0.35, height, fw_h), 0.0, 1.0);
+// sf:end
                 let steel = vec3<f32>(dot(LM_GG_MEDIAN, vec3<f32>(0.2126,0.7152,0.0722)));
                 s.albedo = mix(steel, LM_GG_STRIPE, stripe * (1.-abs(n.y))) * (1.-0.38*joint);
                 s.rough = mix(0.62, ST_PAINT_ROUGHNESS, stripe);
@@ -5063,7 +5117,10 @@ fn shade(in: VOut) -> vec4<f32> {
                         let v_p = -in.world.x * 0.7071068 + in.world.z * 0.7071068;
                         let d1 = abs(fract(u_p / 0.028) - 0.5);
                         let d2 = abs(fract(v_p / 0.028) - 0.5);
-                        let lug = (1.0 - smoothstep(0.09, 0.24, min(d1, d2))) * keep_p;
+                        var lug = (1.0 - smoothstep(0.09, 0.24, min(d1, d2))) * keep_p;
+// sf:PROCEDURAL_AA+
+                        lug = aa_filtered_grid(vec2<f32>(u_p, v_p) / 0.028 + vec2<f32>(0.5), vec2<f32>(0.33), vec2<f32>(acc_fw / 0.028));
+// sf:end
                         let scuff = st_noise(in.world.xz * 1.9 + vec2<f32>(3.1, 7.4));
                         s.albedo = mix(s.albedo, silver_base, 0.78) * (0.82 + 0.14 * scuff + 0.22 * lug);
                         s.rough = clamp(0.36 - 0.14 * lug + 0.10 * (scuff - 0.5), 0.18, 0.52);
@@ -5119,7 +5176,11 @@ fn shade(in: VOut) -> vec4<f32> {
                         let js = abs(fract((s_w + 0.55) / 1.15) - 0.5) * 1.15;
                         let jx = abs(fract((x_w + 0.55) / 1.15) - 0.5) * 1.15;
                         let joint_d = min(js, jx);
-                        let joint = (1.0 - smoothstep(0.0025, 0.0065 + acc_fw * 0.5, joint_d)) * keep_j * select(1.0, 0.25, (SF_STATION_PATINA || SF_GLOBAL_PATINA) && on_flight);
+                        var joint = (1.0 - smoothstep(0.0025, 0.0065 + acc_fw * 0.5, joint_d)) * keep_j * select(1.0, 0.25, (SF_STATION_PATINA || SF_GLOBAL_PATINA) && on_flight);
+// sf:PROCEDURAL_AA+
+                        joint = aa_filtered_grid((vec2<f32>(s_w, x_w) + vec2<f32>(0.55)) / 1.15 + vec2<f32>(0.5), vec2<f32>(0.009 / 1.15), vec2<f32>(acc_fw / 1.15))
+                            * select(1.0, 0.25, (SF_STATION_PATINA || SF_GLOBAL_PATINA) && on_flight);
+// sf:end
                         let slab_id = floor((s_w + 0.55) / 1.15) * 13.7 + floor((x_w + 0.55) / 1.15) * 29.3;
                         let slab_var = 0.96 + 0.07 * st_noise(vec2<f32>(slab_id, 4.1));
                         let broom = (st_noise(vec2<f32>(s_w * 42.0, x_w * 6.0)) - 0.5) * (1.0 - smoothstep(0.003, 0.016, acc_fw));

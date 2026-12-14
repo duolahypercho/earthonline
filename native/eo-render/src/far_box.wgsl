@@ -375,7 +375,10 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
         // The band over the top storey: a cornice (residential and masonry) or a tower's crown screen.
         let tower = cls == FB_CURTAIN || cls == FB_RIBBON || cls == FB_MASONRY;
         if (tower && top_band > 1.5) {
-            let louvre = fb_pulse((y - wall_top) / 0.25, 0.5, fy / 0.25);
+            var louvre = fb_pulse((y - wall_top) / 0.25, 0.5, fy / 0.25);
+// sf:PROCEDURAL_AA+
+            louvre = aa_filtered_stripe((y - wall_top) / 0.25, 0.5, fy / 0.25);
+// sf:end
             (*s).albedo = mix(wall, wall * FB_CROWN_SHADE, 0.35 + 0.4 * louvre);
 // sf:AAA_BUILDINGS+
             if (SF_AAA_DETAIL) {
@@ -427,22 +430,30 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
             k = 1.0 + floor(vs);
             if (cls == FB_CURTAIN) {
                 // Vision glass to the spandrel band, a mullion at every pane.
-                let cv = fb_pulse(vs - sill, wh, vert_fy);
+                var cv = fb_pulse(vs - sill, wh, vert_fy);
                 let mull = 1.0 - ww;
-                let cm = fb_pulse(bay_x + 0.5 * mull, mull, fu);
+                var cm = fb_pulse(bay_x + 0.5 * mull, mull, fu);
+// sf:PROCEDURAL_AA+
+                cv = aa_filtered_stripe(vs - sill, wh, vert_fy);
+                cm = aa_filtered_stripe(bay_x + 0.5 * mull, mull, fu);
+// sf:end
                 cov = cv * (1.0 - cm);
                 frame_cov = cm;
                 dark_cov = (1.0 - cv) * (1.0 - cm);
             } else if (cls == FB_RIBBON) {
                 // A glass band per floor; piers (the wall) at the bay; mullions in the band.
-                let cv = fb_pulse(vs - sill, wh, vert_fy);
+                var cv = fb_pulse(vs - sill, wh, vert_fy);
                 var pier = 1.0 - ww;
                 if (sys == FB_SYS_PRECAST_FIN) {
                     // A fin's side hides the glass beside it as the wall turns from the eye.
                     let side = FB_FIN_M * abs(dot(v, t)) / max(abs(dot(v, n)), 0.25) / max(bay_m, 0.5);
                     pier = min(pier + min(side, 0.45), 0.85);
                 }
-                let cp = fb_pulse(bay_x + 0.5 * pier, pier, fu);
+                var cp = fb_pulse(bay_x + 0.5 * pier, pier, fu);
+// sf:PROCEDURAL_AA+
+                cv = aa_filtered_stripe(vs - sill, wh, vert_fy);
+                cp = aa_filtered_stripe(bay_x + 0.5 * pier, pier, fu);
+// sf:end
                 let lm = min(0.4, (lights - 1.0) * FB_MULLION_M / max(bay_m * ww, 0.3));
                 cov = cv * (1.0 - cp) * (1.0 - lm);
                 frame_cov = cv * (1.0 - cp) * lm;
@@ -450,20 +461,31 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
                 // A clerestory band in the top storey only, under the eave.
                 let band = wh * storey;
                 let cv = fb_span(y, wall_top - 0.35 - band, wall_top - 0.35, fy);
-                let cm = fb_pulse(bay_x, 0.08, fu);
+                var cm = fb_pulse(bay_x, 0.08, fu);
+// sf:PROCEDURAL_AA+
+                cm = aa_filtered_stripe(bay_x, 0.08, fu);
+// sf:end
                 cov = cv * (1.0 - cm);
                 frame_cov = cv * cm;
             } else {
                 // Punched windows (with a surround on a row, a masonry grid's two lights, a warehouse's sash).
-                let cu = fb_pulse(bay_x - 0.5 * (1.0 - ww), ww, fu);
-                let cv = fb_pulse(vs - sill, wh, vert_fy);
+                var cu = fb_pulse(bay_x - 0.5 * (1.0 - ww), ww, fu);
+                var cv = fb_pulse(vs - sill, wh, vert_fy);
+// sf:PROCEDURAL_AA+
+                cu = aa_filtered_stripe(bay_x - 0.5 * (1.0 - ww), ww, fu);
+                cv = aa_filtered_stripe(vs - sill, wh, vert_fy);
+// sf:end
                 let win = cu * cv;
                 var sur = 0.0;
                 if (cls == FB_ROW_BAYS || cls == FB_PUNCHED) {
                     let ws = min(ww + 2.0 * FB_SURROUND_M / max(bay_m, 0.5), 0.98);
                     let hs = min(wh + 2.0 * FB_SURROUND_M / storey, 0.98);
-                    let su = fb_pulse(bay_x - 0.5 * (1.0 - ws), ws, fu);
-                    let sv = fb_pulse(vs - sill + FB_SURROUND_M / storey, hs, vert_fy);
+                    var su = fb_pulse(bay_x - 0.5 * (1.0 - ws), ws, fu);
+                    var sv = fb_pulse(vs - sill + FB_SURROUND_M / storey, hs, vert_fy);
+// sf:PROCEDURAL_AA+
+                    su = aa_filtered_stripe(bay_x - 0.5 * (1.0 - ws), ws, fu);
+                    sv = aa_filtered_stripe(vs - sill + FB_SURROUND_M / storey, hs, vert_fy);
+// sf:end
                     sur = max(su * sv - win, 0.0);
                 }
                 // Mullions and muntins: their share of the window, drawn as lines once a light is a few pixels.
@@ -473,7 +495,10 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
                 }
                 lm = min(lm, 0.5);
                 let lines = fb_pulse((bay_x - 0.5 * (1.0 - ww)) / ww * lights + 0.5 * lm, lm, fu / ww * lights);
-                let mull = mix(lines, lm, smoothstep(0.3, 0.8, fu / ww * lights));
+                var mull = mix(lines, lm, smoothstep(0.3, 0.8, fu / ww * lights));
+// sf:PROCEDURAL_AA+
+                mull = aa_filtered_line((bay_x - 0.5 * (1.0 - ww)) / ww * lights, lm, fu / ww * lights);
+// sf:end
                 cov = win * (1.0 - mull);
                 frame_cov = win * mull + sur * select(0.45, 0.9, cls == FB_ROW_BAYS);
                 if (cls == FB_MASONRY || cls == FB_INDUSTRIAL) {
@@ -583,8 +608,13 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
         let v_in = clamp((vs_p - sill) / max(wh, 0.15), 0.0, 1.0);
         let ceil_grad = (0.50 + 0.64 * smoothstep(0.08, 0.88, v_in)) * (1.0 - 0.18 * smoothstep(0.88, 1.0, v_in));
         let b_drop = select(0.0, mix(0.24, 0.72, fb_h(in.object, bcell, 44u)), fb_h(in.object, bcell, 45u) < 0.48);
-        let in_blind = smoothstep(1.0 - b_drop - 0.04, 1.0 - b_drop + 0.04, v_in) * step(0.05, b_drop);
-        let v_slat = 0.85 + 0.15 * sin((u_in * 7.0 + fb_h(in.object, cell, 46u) * 3.14) * 6.2831853);
+        var in_blind = smoothstep(1.0 - b_drop - 0.04, 1.0 - b_drop + 0.04, v_in) * step(0.05, b_drop);
+        let slat_phase = (u_in * 7.0 + fb_h(in.object, cell, 46u) * 3.14) * 6.2831853;
+        var v_slat = 0.85 + 0.15 * sin(slat_phase);
+// sf:PROCEDURAL_AA+
+        in_blind = aa_smooth_step(1.0 - b_drop, v_in, max(0.08, vert_fy / max(wh, 0.15))) * step(0.05, b_drop);
+        v_slat = 0.85 + 0.15 * aa_filtered_sin(slat_phase, (fu / max(ww, 0.15)) * 7.0 * 6.2831853);
+// sf:end
         let v_bay = mix(0.74, 1.0, smoothstep(0.0, 0.16, min(u_in, 1.0 - u_in)));
         let prof = mix(ceil_grad * v_bay, ceil_grad * 0.46 * v_slat, in_blind);
         let desk_occ = mix(0.70 + 0.30 * fb_h(in.object, cell, 47u), 1.0, smoothstep(0.18, 0.42, v_in));
@@ -616,7 +646,10 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
                 let drop = aaa_cov * (0.88 * mech);
                 aaa_cov = aaa_cov - drop;
                 aaa_dark_cov = clamp(aaa_dark_cov + drop, 0.0, 1.0);
-                let lv_stripe = fb_pulse(y / 0.65, 0.45, fy / 0.65);
+                var lv_stripe = fb_pulse(y / 0.65, 0.45, fy / 0.65);
+// sf:AAA_BUILDINGS&PROCEDURAL_AA+
+                lv_stripe = aa_filtered_stripe(y / 0.65, 0.45, fy / 0.65);
+// sf:AAA_BUILDINGS+
                 aaa_dark_c = mix(aaa_dark_c, wall * (0.28 + 0.14 * lv_stripe), mech);
                 aaa_metal = 0.30 * mech;
             }
@@ -672,7 +705,10 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
         (*s).metal = aaa_metal;
         if (SF_AAA_DETAIL && a < 0.95) {
             let cornice_u = smoothstep(2.0, 0.35, wall_top - y) * step(10.0, wall_top) * (1.0 - a);
-            let sill_fb = (1.0 - smoothstep(0.0, 0.10, abs(fract((y - ground) / storey) - sill))) * (1.0 - aaa_cov) * (1.0 - a);
+            var sill_fb = (1.0 - smoothstep(0.0, 0.10, abs(fract((y - ground) / storey) - sill))) * (1.0 - aaa_cov) * (1.0 - a);
+// sf:AAA_BUILDINGS&PROCEDURAL_AA+
+            sill_fb = aa_filtered_line((y - ground) / storey - sill, 0.10, vert_fy) * (1.0 - aaa_cov) * (1.0 - a);
+// sf:AAA_BUILDINGS+
             (*s).n = normalize((*s).n + vec3<f32>(0.0, 0.30 * sill_fb - 0.32 * cornice_u, 0.0));
             (*s).ao = clamp((*s).ao * (1.0 - 0.22 * cornice_u), 0.18, 1.0);
         }

@@ -213,7 +213,10 @@ fn sp_kerb_paint_wear_opt(
     let tire_rubber = smoothstep(0.38, 0.70, rub_n) * rub_band;
 
     // 3. Flaking along cast contraction joints + fine concrete pore bleed + gutter-toe paint erosion.
-    let joint_chip = (1.0 - smoothstep(0.004, 0.036, dj)) * smoothstep(0.36, 0.72, arris_n);
+    var joint_chip = (1.0 - smoothstep(0.004, 0.036, dj)) * smoothstep(0.36, 0.72, arris_n);
+// sf:OPTICS_PBR&PROCEDURAL_AA+
+    joint_chip = (1.0 - aa_smooth_step(0.020, dj, max(fw, 0.032))) * smoothstep(0.36, 0.72, arris_n);
+// sf:OPTICS_PBR+
     let pore_n = st_noise(world.xz * 28.0 + vec2<f32>(world.y * 22.0, 5.1));
     let pin_bleed = smoothstep(0.76 - 0.08 * local_fade, 0.92, pore_n) * (1.0 - arris_band) * 0.55;
     let toe_erode = select(0.0, (1.0 - smoothstep(0.0, 0.048, kd)) * (0.45 + 0.55 * pore_n), face);
@@ -449,7 +452,10 @@ fn sp_market_brick_opt(s: ptr<function, Surface>, world: vec3<f32>, fw: f32) {
             // 45-degree cast-iron diamond-plate checker ribs on the interior lid
             let d_uv = vec2<f32>(h_loc.x + h_loc.y, h_loc.x - h_loc.y) * 28.0;
             let d_f = abs(fract(d_uv) - 0.5);
-            let rib = (1.0 - smoothstep(0.08, 0.19, min(d_f.x, d_f.y))) * (1.0 - collar) * keep_h;
+            var rib = (1.0 - smoothstep(0.08, 0.19, min(d_f.x, d_f.y))) * (1.0 - collar) * keep_h;
+// sf:OPTICS_PBR&PROCEDURAL_AA+
+            rib = aa_filtered_grid(d_uv + vec2<f32>(0.5), vec2<f32>(0.27), vec2<f32>(fw * 39.598)) * (1.0 - collar);
+// sf:OPTICS_PBR+
             // Subtle center seam / lift keyhole groove
             let mid_x = abs(h_loc.x - (x0 + hlen * 0.5));
             let mid_y = abs(h_loc.y - (y0 + hwid * 0.5));
@@ -547,7 +553,10 @@ fn sp_concrete_utility_opt(
         let rim = smoothstep(0.0, 0.004 + fw, lid_edge) * (1.0 - smoothstep(0.022, 0.028 + fw, lid_edge)) * in_lid;
         let d_uv = vec2<f32>(la + across, la - across) * 30.0;
         let d_f = abs(fract(d_uv) - 0.5);
-        let rib = (1.0 - smoothstep(0.08, 0.19, min(d_f.x, d_f.y))) * (1.0 - rim) * keep_h;
+        var rib = (1.0 - smoothstep(0.08, 0.19, min(d_f.x, d_f.y))) * (1.0 - rim) * keep_h;
+// sf:OPTICS_PBR&PROCEDURAL_AA+
+        rib = aa_filtered_grid(d_uv + vec2<f32>(0.5), vec2<f32>(0.27), vec2<f32>(fw * 42.426)) * (1.0 - rim);
+// sf:OPTICS_PBR+
         let mid_x = abs(la - (x0 + hlen * 0.5));
         let mid_y = abs(across - (y0 + hwid * 0.5));
         let slot = (1.0 - smoothstep(0.006, 0.011 + fw, mid_x)) * (1.0 - smoothstep(0.022, 0.030 + fw, mid_y)) * keep_h * in_lid;
@@ -1495,7 +1504,12 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         let ww_ramp = smoothstep(0.08, 0.45, skyu.wet.x);
         // Organic, variable-wear wet expansion joints (never uniform razor-black CAD grid lines)
         let j_var = 0.45 + 0.55 * st_noise(world.xz * 1.15 + vec2<f32>(9.3, 4.7));
-        let j_soak = (1.0 - smoothstep(0.004, 0.020 + fw * 0.65, dj)) * (1.0 - smoothstep(0.05, 0.24, fw)) * j_var;
+        var j_soak = (1.0 - smoothstep(0.004, 0.020 + fw * 0.65, dj)) * (1.0 - smoothstep(0.05, 0.24, fw)) * j_var;
+// sf:PHOTOREAL_CITY&PROCEDURAL_AA|OPTICS_PBR&PROCEDURAL_AA+
+        let fw_soak2 = vec2<f32>(abs(dot(dpx.xz, tan)) + abs(dot(dpy.xz, tan)), abs(dot(dpx.xz, nrm)) + abs(dot(dpy.xz, nrm))) / pitch;
+        j_soak = aa_filtered_grid(vec2<f32>(r.along, kd) / pitch, vec2<f32>(0.024 / pitch), fw_soak2)
+            * mix(0.725, j_var, 1.0 - smoothstep(0.20, 0.80, fw));
+// sf:PHOTOREAL_CITY|OPTICS_PBR+
         (*s).albedo = (*s).albedo * (1.0 - 0.22 * j_soak * ww_ramp);
         (*s).ao = (*s).ao * (1.0 - 0.24 * j_soak * ww_ramp);
         // Only suppress default `sky_w2_puddle` when `--photoreal` is active (its `draw.wgsl`
@@ -1510,7 +1524,12 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         wr_joints(s, world, n_geom, r.along, r.k, kd, tan, nrm, dpx, dpy);
     } else {
         // the joints: tooled grooves holding dirt, their floor in shadow
-        let jk = wx_band(dj, pitch * select(0.007, 0.0042, SF_PHOTO_TONEMAP), fw) * (0.6 + 0.4 * keep);
+        var jk = wx_band(dj, pitch * select(0.007, 0.0042, SF_PHOTO_TONEMAP), fw) * (0.6 + 0.4 * keep);
+// sf:PROCEDURAL_AA+
+        let fw_sl = vec2<f32>(abs(dot(dpx.xz, tan)) + abs(dot(dpy.xz, tan)), abs(dot(dpx.xz, nrm)) + abs(dot(dpy.xz, nrm))) / pitch;
+        let jw_sl = 2.0 * select(0.007, 0.0042, SF_PHOTO_TONEMAP);
+        jk = aa_filtered_grid(vec2<f32>(r.along, kd) / pitch, vec2<f32>(jw_sl), fw_sl);
+// sf:end
         (*s).albedo = (*s).albedo * (1.0 - select(0.5, 0.40, SF_PHOTO_TONEMAP) * jk);
         (*s).ao = (*s).ao * (1.0 - select(0.45, 0.38, SF_PHOTO_TONEMAP) * jk);
         (*s).rough = min(1.0, (*s).rough + select(0.1, 0.09, SF_PHOTO_TONEMAP) * jk);
@@ -3486,7 +3505,22 @@ fn wr_joints(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, al:
             let cy = floor(kd / pitch);
             let hl = wr_slab_h(vec2<f32>(j - 1.0 + k, cy)) * h_scale;
             let hr = wr_slab_h(vec2<f32>(j + k, cy)) * h_scale;
-            let r = wr_joint(x, t, select(hr, hl, sg > 0.0), select(hl, hr, sg > 0.0), fx, tan * sg);
+            var r = wr_joint(x, t, select(hr, hl, sg > 0.0), select(hl, hr, sg > 0.0), fx, tan * sg);
+// sf:PROCEDURAL_AA+
+            let wr_nyq = smoothstep(0.35, 1.0, fx / pitch);
+            if (wr_nyq > 0.0) {
+                let hw_aa = select(WR_JOINT_HALF_M, 0.0036, SF_PHOTO_TONEMAP);
+                let m_aa = select(WR_NOSE_M, 0.0052, SF_PHOTO_TONEMAP) + select(WR_MARGIN_M, 0.0065, SF_PHOTO_TONEMAP);
+                let f_cov = aa_filtered_line(al / pitch, (2.0 * hw_aa) / pitch, fx / pitch);
+                let m_cov = aa_filtered_line(al / pitch, (2.0 * (hw_aa + m_aa)) / pitch, fx / pitch);
+                let f_tone = select(WR_FLOOR_TONE, 0.36, SF_PHOTO_TONEMAP);
+                let m_tone = select(WR_MARGIN_TONE, 0.86, SF_PHOTO_TONEMAP);
+                let f_ao = select(WR_FLOOR_AO, 0.38, SF_PHOTO_TONEMAP);
+                let r_aa_alb = (1.0 - (1.0 - f_tone) * f_cov) * (1.0 - (1.0 - m_tone) * m_cov);
+                let r_aa_occ = 1.0 - (1.0 - f_ao) * f_cov;
+                r = vec4<f32>(mix(r.x, r_aa_alb, wr_nyq), mix(r.y, r_aa_occ, wr_nyq), r.zw * (1.0 - wr_nyq));
+            }
+// sf:end
             alb = alb * r.x;
             occ = occ * r.y;
             lean = lean + r.zw;
@@ -3503,7 +3537,22 @@ fn wr_joints(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, al:
             let cx = floor(al / pitch) + k;
             let hl = wr_slab_h(vec2<f32>(cx, j - 1.0)) * h_scale;
             let hr = wr_slab_h(vec2<f32>(cx, j)) * h_scale;
-            let r = wr_joint(x, t, select(hr, hl, sg > 0.0), select(hl, hr, sg > 0.0), fx, nrm * sg);
+            var r = wr_joint(x, t, select(hr, hl, sg > 0.0), select(hl, hr, sg > 0.0), fx, nrm * sg);
+// sf:PROCEDURAL_AA+
+            let wr_nyq = smoothstep(0.35, 1.0, fx / pitch);
+            if (wr_nyq > 0.0) {
+                let hw_aa = select(WR_JOINT_HALF_M, 0.0036, SF_PHOTO_TONEMAP);
+                let m_aa = select(WR_NOSE_M, 0.0052, SF_PHOTO_TONEMAP) + select(WR_MARGIN_M, 0.0065, SF_PHOTO_TONEMAP);
+                let f_cov = aa_filtered_line(kd / pitch, (2.0 * hw_aa) / pitch, fx / pitch);
+                let m_cov = aa_filtered_line(kd / pitch, (2.0 * (hw_aa + m_aa)) / pitch, fx / pitch);
+                let f_tone = select(WR_FLOOR_TONE, 0.36, SF_PHOTO_TONEMAP);
+                let m_tone = select(WR_MARGIN_TONE, 0.86, SF_PHOTO_TONEMAP);
+                let f_ao = select(WR_FLOOR_AO, 0.38, SF_PHOTO_TONEMAP);
+                let r_aa_alb = (1.0 - (1.0 - f_tone) * f_cov) * (1.0 - (1.0 - m_tone) * m_cov);
+                let r_aa_occ = 1.0 - (1.0 - f_ao) * f_cov;
+                r = vec4<f32>(mix(r.x, r_aa_alb, wr_nyq), mix(r.y, r_aa_occ, wr_nyq), r.zw * (1.0 - wr_nyq));
+            }
+// sf:end
             alb = alb * r.x;
             occ = occ * r.y;
             lean = lean + r.zw;
@@ -4979,7 +5028,12 @@ fn ssl_walk(
         // Recessed dirt-packed contraction joints with subtle normal bevel.
         // (`--photo-tonemap`: thinner, lighter tooled grooves.)
         let j_str = select(strength, 0.85, has_sem);
-        let jk = wx_band(dj, pitch * select(0.011, 0.0042, SF_PHOTO_TONEMAP), fw) * (0.72 + 0.28 * keep) * j_str;
+        var jk = wx_band(dj, pitch * select(0.011, 0.0042, SF_PHOTO_TONEMAP), fw) * (0.72 + 0.28 * keep) * j_str;
+// sf:STREETSCAPE_LOOK&PROCEDURAL_AA+
+        let fw_ssl = vec2<f32>(abs(dot(dpx.xz, tan)) + abs(dot(dpy.xz, tan)), abs(dot(dpx.xz, nrm)) + abs(dot(dpy.xz, nrm))) / pitch;
+        let jw_ssl = 2.0 * select(0.011, 0.0042, SF_PHOTO_TONEMAP);
+        jk = aa_filtered_grid(vec2<f32>(along, across) / pitch, vec2<f32>(jw_ssl), fw_ssl) * j_str;
+// sf:STREETSCAPE_LOOK+
         (*s).albedo = (*s).albedo * (1.0 - select(0.58, 0.40, SF_PHOTO_TONEMAP) * jk);
         (*s).ao = (*s).ao * (1.0 - select(0.50, 0.38, SF_PHOTO_TONEMAP) * jk);
         (*s).rough = min(1.0, (*s).rough + select(0.12, 0.09, SF_PHOTO_TONEMAP) * jk);
@@ -5029,7 +5083,12 @@ fn ssl_walk(
         let cell_d = fract(local_p / dpitch) - 0.5;
         let r = length(cell_d) * dpitch;
         let keep_d = wx_keep(dpitch * 0.7, fw);
-        let dome = (1.0 - smoothstep(dome_r - 0.0025 - 0.5 * fw, dome_r + 0.002 + 0.5 * fw, r)) * keep_d;
+        var dome = (1.0 - smoothstep(dome_r - 0.0025 - 0.5 * fw, dome_r + 0.002 + 0.5 * fw, r)) * keep_d;
+// sf:STREETSCAPE_LOOK&PROCEDURAL_AA+
+        let dome_mean = min(1.0, 3.14159265 * dome_r * dome_r / max(dpitch * dpitch, 1e-5));
+        let dome_near = 1.0 - aa_smooth_step(dome_r, r, max(fw, 0.0045));
+        dome = mix(dome_near, dome_mean, smoothstep(0.35, 1.0, fw / dpitch));
+// sf:STREETSCAPE_LOOK+
         let valley_ao = 1.0 - 0.22 * (1.0 - dome) * keep_d;
         let soil = 0.84 + 0.16 * st_noise(world.xz / 0.35 + 2.3);
         // Federal Yellow (FS 595B #33538, SFPW RX-6 note 8), subtly soiled in valleys

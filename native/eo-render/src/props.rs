@@ -2101,7 +2101,7 @@ impl PropsGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
+            anisotropy_clamp: crate::facade::aniso_clamp(8),
             ..Default::default()
         });
 

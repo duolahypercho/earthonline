@@ -658,3 +658,47 @@ fn drs_clamp_uv(uv: vec2<f32>, act: vec2<f32>, alloc: vec2<f32>) -> vec2<f32> {
     return clamp(uv * scale, ht, max(scale - ht, ht));
 }
 // sf:end
+// sf:PROCEDURAL_AA_ALL+
+// Analytic box-filtered procedural anti-aliasing (`--procedural-aa` / `--no-procedural-aa`,
+// `SF_PROCEDURAL_AA`): band-limits high-frequency procedural steps, periodic stripes, grids,
+// and sine waves over the screen-space pixel footprint `fw`, converging smoothly to the exact
+// analytical DC mean as frequency approaches Nyquist. Compiled out completely when off.
+
+fn aa_smooth_step(edge: f32, x: f32, fw: f32) -> f32 {
+    return clamp((x - edge) / max(fw, 1e-4) + 0.5, 0.0, 1.0);
+}
+
+fn aa_filtered_stripe(coord: f32, duty: f32, fw: f32) -> f32 {
+    let d = clamp(duty, 0.0, 1.0);
+    if (d <= 0.0) {
+        return 0.0;
+    }
+    if (d >= 1.0) {
+        return 1.0;
+    }
+    let w = max(fw, 1e-4);
+    let u = fract(coord);
+    let x0 = u - 0.5 * w;
+    let x1 = u + 0.5 * w;
+    let i0 = floor(x0) * d + min(fract(x0), d);
+    let i1 = floor(x1) * d + min(fract(x1), d);
+    let box_avg = clamp((i1 - i0) / w, 0.0, 1.0);
+    return mix(box_avg, d, smoothstep(0.75, 1.5, w));
+}
+
+fn aa_filtered_line(coord: f32, line_w: f32, fw: f32) -> f32 {
+    let d = clamp(line_w, 0.0, 1.0);
+    return aa_filtered_stripe(coord + 0.5 * d, d, fw);
+}
+
+fn aa_filtered_grid(coord: vec2<f32>, line_w: vec2<f32>, fw: vec2<f32>) -> f32 {
+    let lx = aa_filtered_line(coord.x, line_w.x, fw.x);
+    let ly = aa_filtered_line(coord.y, line_w.y, fw.y);
+    return lx + ly - lx * ly;
+}
+
+fn aa_filtered_sin(phase: f32, fw_phase: f32) -> f32 {
+    let fw = min(max(fw_phase, 0.0), 32.0);
+    return sin(phase) * exp(-0.125 * fw * fw);
+}
+// sf:end
