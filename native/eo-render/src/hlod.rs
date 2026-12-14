@@ -572,7 +572,7 @@ impl HlodGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
+            anisotropy_clamp: crate::facade::aniso_clamp(8),
             ..Default::default()
         });
         // Cull: group 0 its own, group 1 the pyramid (the hzb variant).

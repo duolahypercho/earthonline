@@ -80,7 +80,7 @@ impl Materials {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 4,
+            anisotropy_clamp: crate::facade::aniso_clamp(4),
             ..Default::default()
         });
         let entries = std::array::from_fn::<_, 4, _>(|i| wgpu::BindGroupLayoutEntry {

@@ -163,7 +163,15 @@ fn wx_walk(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u32
             let dc = min(lc, 1.0 - lc);
             let fill_a = 0.25 + 0.75 * st_hash(vec2<f32>(floor(r.along / pitch + 0.5) + r.k, 7.7));
             let fill_c = 0.25 + 0.75 * st_hash(vec2<f32>(floor(kd / pitch + 0.5), 19.3));
-            let j = wx_band(min(da, dc) * pitch, WX_JOINT_DIRT_M, fw) * select(fill_c, fill_a, da < dc);
+            var j = wx_band(min(da, dc) * pitch, WX_JOINT_DIRT_M, fw) * select(fill_c, fill_a, da < dc);
+// sf:PROCEDURAL_AA+
+            let gl_w = max(length(g), 1e-6);
+            let nrm_w = g / gl_w;
+            let tan_w = vec2<f32>(-nrm_w.y, nrm_w.x);
+            let fw_w2 = vec2<f32>(abs(dot(cc0_drx.xz, tan_w)) + abs(dot(cc0_dry.xz, tan_w)), abs(dot(cc0_drx.xz, nrm_w)) + abs(dot(cc0_dry.xz, nrm_w))) / pitch;
+            let fill_aa = mix(0.625, select(fill_c, fill_a, da < dc), keep);
+            j = aa_filtered_grid(vec2<f32>(r.along, kd) / pitch, vec2<f32>((2.0 * WX_JOINT_DIRT_M) / pitch), fw_w2) * fill_aa;
+// sf:end
             if (!SF_WALK_RELIEF) {
                 // (`--walk-relief`: the dirt lies on the groove's floor, street_pbr.wgsl `wr_joint`)
                 (*s).albedo = (*s).albedo * (1.0 - WX_JOINT_DARK * j);
@@ -309,19 +317,29 @@ fn wx_kerb_paint(world: vec3<f32>, along: f32, half_len: f32, seed: f32, fw: f32
     let col = mix(WX_PAINT_RED, WX_PAINT_RED_FADED, fade);
     // Chipped to bare concrete: under `--streetscape-look`, elongate wear along curb scrape lines
     // and avoid mid-curb polka-dot blotches; preserve legacy path verbatim when off.
-    let ends = smoothstep(half_len, half_len - 0.25, abs(along));
+    var ends = smoothstep(half_len, half_len - 0.25, abs(along));
+// sf:PROCEDURAL_AA+
+    ends = 1.0 - aa_smooth_step(half_len - 0.125, abs(along), max(fw, 0.25));
+// sf:end
     if (SF_STREETSCAPE_LOOK) {
         let scrape = st_noise(vec2<f32>(along * 5.5 + rnd * 11.0, world.y * 28.0)) * 0.62
             + st_noise(vec2<f32>(along * 19.0 + rnd * 5.0, world.y * 62.0)) * 0.38;
         let pore = st_noise(world.xz * 24.0 + world.y * 17.0);
         let lo = 0.74 - 0.16 * fade;
-        let bare = clamp(smoothstep(lo, lo + 0.10, scrape) * 0.72 + smoothstep(0.84, 0.94, pore) * 0.32, 0.0, 1.0);
+        var bare = clamp(smoothstep(lo, lo + 0.10, scrape) * 0.72 + smoothstep(0.84, 0.94, pore) * 0.32, 0.0, 1.0);
+// sf:PROCEDURAL_AA+
+        let fw_kb = max(0.10, fw * 2.5);
+        bare = clamp(aa_smooth_step(lo + 0.05, scrape, fw_kb) * 0.72 + aa_smooth_step(0.89, pore, fw_kb) * 0.32, 0.0, 1.0);
+// sf:end
         let cover = mix(1.0 - (0.12 + 0.22 * fade), 1.0 - bare, wx_keep(0.04, fw));
         return vec4<f32>(col * (0.95 + 0.09 * pore), cover * ends);
     }
     let ch = st_noise(world.xz / 0.05 + world.y * 13.0 + rnd * 5.0) * 0.55 + st_noise(world.xz / 0.19 + world.y * 5.0) * 0.45;
     let lo = 0.62 - 0.22 * fade;
-    let bare = smoothstep(lo, lo + 0.08, ch);
+    var bare = smoothstep(lo, lo + 0.08, ch);
+// sf:PROCEDURAL_AA+
+    bare = aa_smooth_step(lo + 0.04, ch, max(0.08, fw * 2.0));
+// sf:end
     let cover = mix(1.0 - (0.2 + 0.4 * fade), 1.0 - bare, wx_keep(0.05, fw));
     return vec4<f32>(col, cover * ends);
 }
@@ -609,7 +627,10 @@ fn wx_paint(s: ptr<function, Surface>, world: vec3<f32>, dpx: vec3<f32>, dpy: ve
     }
     let ch = st_noise(world.xz / 0.08 + 1.7) * 0.55 + st_noise(world.xz / 0.31 + 7.1) * 0.45;
     let lo = 0.66 - 0.3 * age;
-    let bare_near = smoothstep(lo, lo + 0.08, ch);
+    var bare_near = smoothstep(lo, lo + 0.08, ch);
+// sf:PROCEDURAL_AA+
+    bare_near = aa_smooth_step(lo + 0.04, ch, max(0.08, fw / 0.08 * 0.35));
+// sf:end
     let bare = mix(0.1 + 0.45 * age, bare_near, wx_keep(0.08, fw)) * WX_PAINT_BARE;
     (*s).albedo = mix((*s).albedo * (1.0 - 0.3 * age), CC0_ASPHALT_TINT * CC0_ASPHALT_ALBEDO, clamp(bare, 0.0, 1.0));
     (*s).rough = mix((*s).rough, 0.85, clamp(bare + 0.3 * age, 0.0, 1.0));
@@ -641,12 +662,18 @@ fn wx_paint_wear(s: ptr<function, Surface>, world: vec3<f32>, fw: f32, age: f32)
     // the aggregate through the worn binder: sub-centimetre specks of the road's tone.
     let share = mix(WX_PAINT_SPECK, WX_PAINT_SPECK_OLD, age);
     let sp = st_noise(world.xz / 0.011 + 3.9);
-    let speck = mix(share, smoothstep(1.0 - share - 0.03, 1.0 - share + 0.03, sp), wx_keep(0.011, fw));
+    var speck = mix(share, smoothstep(1.0 - share - 0.03, 1.0 - share + 0.03, sp), wx_keep(0.011, fw));
+// sf:PROCEDURAL_AA+
+    speck = mix(share, aa_smooth_step(1.0 - share, sp, max(0.06, fw / 0.011 * 0.35)), wx_keep(0.011, fw));
+// sf:end
     a = mix(a, road * 1.3, speck);
     // a few chips to the road.
     let cshare = mix(WX_PAINT_CHIP, WX_PAINT_CHIP_OLD, age);
     let cn = st_noise(world.xz / 0.045 + 1.7) * 0.7 + st_noise(world.xz / 0.013 + 5.2) * 0.3;
-    let chip = mix(cshare, smoothstep(1.0 - cshare - 0.02, 1.0 - cshare + 0.02, cn), wx_keep(0.045, fw));
+    var chip = mix(cshare, smoothstep(1.0 - cshare - 0.02, 1.0 - cshare + 0.02, cn), wx_keep(0.045, fw));
+// sf:PROCEDURAL_AA+
+    chip = mix(cshare, aa_smooth_step(1.0 - cshare, cn, max(0.04, fw / 0.045 * 0.35)), wx_keep(0.045, fw));
+// sf:end
     a = mix(a, road, chip);
     (*s).albedo = a;
     (*s).rough = mix(mix((*s).rough, 0.72, soil), 0.85, chip) - 0.08 * tyre;
@@ -671,7 +698,10 @@ fn wx_area_paint(s: ptr<function, Surface>, world: vec3<f32>, an: f32, g: vec2<f
     let grey = vec3<f32>(dot(a, vec3<f32>(0.2126, 0.7152, 0.0722)));
     a = mix(a, grey, WX_AREA_FADE * age * (0.8 + 0.4 * st_noise(world.xz / 6.0 + 3.3)));
     // an even film of road dust, gathered at the edges.
-    let edge = 1.0 - smoothstep(0.0, 0.25, min(x, w - x));
+    var edge = 1.0 - smoothstep(0.0, 0.25, min(x, w - x));
+// sf:PROCEDURAL_AA+
+    edge = 1.0 - aa_smooth_step(0.125, min(x, w - x), max(fw, 0.25));
+// sf:end
     a = a * (1.0 - mix(WX_AREA_SOIL, WX_AREA_SOIL_OLD, age) - WX_AREA_EDGE_DIRT * edge);
     // the wheel path down the middle: soft streaks along the travel.
     let path = 1.0 - smoothstep(0.15, 0.45, abs(x - 0.5 * w));
@@ -682,12 +712,18 @@ fn wx_area_paint(s: ptr<function, Surface>, world: vec3<f32>, an: f32, g: vec2<f
     // the aggregate through the worn binder, at half the lines' share.
     let share = 0.5 * mix(WX_PAINT_SPECK, WX_PAINT_SPECK_OLD, age);
     let sp = st_noise(world.xz / 0.011 + 3.9);
-    let speck = mix(share, smoothstep(1.0 - share - 0.03, 1.0 - share + 0.03, sp), wx_keep(0.011, fw));
+    var speck = mix(share, smoothstep(1.0 - share - 0.03, 1.0 - share + 0.03, sp), wx_keep(0.011, fw));
+// sf:PROCEDURAL_AA+
+    speck = mix(share, aa_smooth_step(1.0 - share, sp, max(0.06, fw / 0.011 * 0.35)), wx_keep(0.011, fw));
+// sf:end
     a = mix(a, road * 1.3, speck);
     // a few chips, at the edges only.
     let cshare = mix(WX_PAINT_CHIP, WX_PAINT_CHIP_OLD, age) * edge;
     let cn = st_noise(world.xz / 0.045 + 1.7) * 0.7 + st_noise(world.xz / 0.013 + 5.2) * 0.3;
-    let chip = mix(cshare, smoothstep(1.0 - cshare - 0.02, 1.0 - cshare + 0.02, cn), wx_keep(0.045, fw));
+    var chip = mix(cshare, smoothstep(1.0 - cshare - 0.02, 1.0 - cshare + 0.02, cn), wx_keep(0.045, fw));
+// sf:PROCEDURAL_AA+
+    chip = mix(cshare, aa_smooth_step(1.0 - cshare, cn, max(0.04, fw / 0.045 * 0.35)), wx_keep(0.045, fw));
+// sf:end
     a = mix(a, road, chip);
     (*s).albedo = a;
     (*s).rough = clamp(mix((*s).rough, 0.8, 0.3 * age) + 0.3 * chip - 0.06 * tyre, 0.03, 1.0);
