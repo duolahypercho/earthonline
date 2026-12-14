@@ -1810,6 +1810,9 @@ pub struct LookGpu {
     /// True when the camera is deep inside `StationZone` (`weight >= 1.0`) so exposure is fixed and
     /// the GPU scene meter pass + blocking readback are unnecessary.
     station_fixed_exposure: std::sync::atomic::AtomicBool,
+    /// True when the primary solar key light is active (`key_dir.w > 0 && sun.y > -0.02`),
+    /// allowing `rt_shadow` to skip full-frame no-op compute dispatches at night.
+    sun_shadow_active: std::sync::atomic::AtomicBool,
     /// the cascade planes and refresh mask the last `update` wrote for the shadow cull.
     shadow_planes: Mutex<([[f32; 4]; 18], u32)>,
     /// the shadow-cull uniform the last `update` wrote, the count recovery's
@@ -6104,6 +6107,7 @@ impl LookGpu {
             shadow_lists,
             shadows_suppressed: std::sync::atomic::AtomicBool::new(false),
             station_fixed_exposure: std::sync::atomic::AtomicBool::new(false),
+            sun_shadow_active: std::sync::atomic::AtomicBool::new(true),
             shadow_planes: Mutex::new(([[0.0; 4]; 18], 0)),
             cull_params: Mutex::new((None, None, false)),
             shadow_ranges: Mutex::new(None),
@@ -6289,6 +6293,11 @@ impl LookGpu {
     /// The camera of the last `update` (world view-projection, eye, forward, vertical fov in radians).
     pub fn current_camera(&self) -> Option<(glam::Mat4, glam::Vec3, glam::Vec3, f32)> {
         self.state.lock().unwrap().cur_cam
+    }
+
+    /// True when the solar key light casts shadows this frame (`key_dir.w > 0 && sun.y > -0.02`).
+    pub fn sun_shadow_active(&self) -> bool {
+        self.sun_shadow_active.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The stand-ins group 1 bindings 12-18 hold while no feature binds its own.
@@ -7745,6 +7754,11 @@ impl LookGpu {
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
+        let l_len2 = u.key_dir[0] * u.key_dir[0] + u.key_dir[1] * u.key_dir[1] + u.key_dir[2] * u.key_dir[2];
+        self.sun_shadow_active.store(
+            u.key_dir[3] > 0.0 && u.sun[1] > -0.02 && l_len2 >= 1e-6,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let garage_indoor = *self.garage_indoor.lock().unwrap();
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
         if self.compiled.sky_transport && u.hemi_sky[3] > 0.0

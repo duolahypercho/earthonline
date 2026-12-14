@@ -10,13 +10,14 @@
 // leaking and producing soft area-light penumbrae.
 //
 // Composed via `rt_scene::module_source(...)` (group 0 = `RtScene`):
-//  * `di_build_cdf`:      single-workgroup power-weighted CDF over all lights
-//  * `di_initial`:        12-candidate RIS + 1 hardware visibility ray
+//  * `di_initial`:        exact per-froxel cluster RIS (`sky_clusters`, <= 32 lights/froxel)
+//                         + 1 hardware visibility ray, with immediate `DI_NONE` early-out
 //  * `di_temporal`:       motion-reprojected temporal reservoir combine (with
 //                         16-bit light-position tag validation so index shifts
 //                         never cross-talk)
 //  * `di_spatial_shade`:  4-neighbor unbiased pairwise-MIS spatial reuse +
 //                         1 final area-jittered visibility ray + BRDF shade
+//  * `di_rad_temporal`:   NRD-style temporal radiance accumulation + variance moments
 //  * `di_atrous`:         2-pass edge-aware plane-distance + normal filter
 
 const RT_PASS_GI: bool = false;
@@ -40,6 +41,14 @@ struct RtRestirDi {
     size: vec4<u32>,
     // xy: prev half-res active size, z: compact_ab flag (1u = B scaled by 3.0 in Rgba8Unorm), w: spare
     prev_size: vec4<u32>,
+    // xyz: camera right, w: nightness (0..1)
+    cam_right: vec4<f32>,
+    // xyz: camera up, w: lamps_on (0/1)
+    cam_up: vec4<f32>,
+    // froxel cluster params: near_m, far_m, tan_half_y, aspect
+    cluster: vec4<f32>,
+    // froxel cluster grid: gx, gy, gz, cap (0 = lights off)
+    cl_grid: vec4<u32>,
 };
 
 // Compact 16-byte reservoir (8.3 MiB at 960x540 half-res).
@@ -54,14 +63,10 @@ struct DiReservoir {
     target_pdf: f32,
 };
 
-struct DiLightMeta {
-    count: u32,
-    frame_count: u32,
-    total_weight: f32,
-    is_active: u32,
-};
-
-// Frame inputs (`@group(1)`): uniform, depth, G-buffer N, B, C, D, pre-composite agent velocity.
+// Frame inputs (`@group(1)`): uniform, depth, G-buffer N, B, C, D, pre-composite agent velocity,
+// and `SkyGpu`'s matching froxel cluster list + frame light array + counter (`sky_lights.wgsl`).
+// Binding `SkyGpu::lights_buffer()` directly guarantees 1:1 index alignment with `di_clusters`
+// even when `RtScene::rt_local_lights` holds `--rt-dynamic-lights`'s re-ordered merged buffer.
 @group(1) @binding(0) var<uniform> di: RtRestirDi;
 @group(1) @binding(1) var di_depth: texture_depth_2d;
 @group(1) @binding(2) var di_gb_n: texture_2d<f32>;
@@ -69,16 +74,11 @@ struct DiLightMeta {
 @group(1) @binding(4) var di_gb_c: texture_2d<f32>;
 @group(1) @binding(5) var di_gb_d: texture_2d<f32>;
 @group(1) @binding(6) var di_vel: texture_2d<f32>;
+@group(1) @binding(7) var<storage, read> di_clusters: array<u32>;
+@group(1) @binding(8) var<storage, read> di_sky_lights: array<RtLocalLight>;
+@group(1) @binding(9) var<storage, read> di_sky_count: array<u32>;
 
 // Stage bindings (`@group(2)`).
-@group(2) @binding(0) var<storage, read_write> di_cdf_rw: array<f32>;
-@group(2) @binding(1) var<storage, read_write> di_pdf_rw: array<f32>;
-@group(2) @binding(2) var<storage, read_write> di_meta_rw: DiLightMeta;
-
-@group(2) @binding(3) var<storage, read> di_cdf_ro: array<f32>;
-@group(2) @binding(4) var<storage, read> di_pdf_ro: array<f32>;
-@group(2) @binding(5) var<storage, read> di_meta_ro: DiLightMeta;
-
 @group(2) @binding(6) var<storage, read_write> di_res_out: array<DiReservoir>;
 @group(2) @binding(7) var<storage, read> di_res_in_a: array<DiReservoir>;
 @group(2) @binding(8) var<storage, read> di_res_in_b: array<DiReservoir>;
@@ -98,8 +98,44 @@ struct DiLightMeta {
 const DI_NONE: f32 = -1.0;
 const DI_EMPTY_IDX: u32 = 0xFFFFu;
 const DI_MAX_LIGHTS: u32 = 1088u; // 1024 frame lights + 64 interior practicals
-const DI_INITIAL_CANDIDATES: u32 = 12u;
 const DI_SPATIAL_NEIGHBORS: u32 = 4u;
+
+fn di_frame_count() -> u32 {
+    let max_frame = min(u32(rt_water.lights.z + 0.5), 1024u);
+    return select(0u, min(di_sky_count[0], max_frame), di.cl_grid.w != 0u && rt_water.lights.x > 0.5);
+}
+
+fn di_extra_int_count() -> u32 {
+    var extra = 0u;
+// sf:INTERIOR_PBR+
+    if (rt_int.y_active.z > 0.5) {
+        extra = min(u32(rt_int.light_scale.w + 0.5), 64u);
+    }
+// sf:end
+    return extra;
+}
+
+// Look up the pixel's froxel cluster `(count, base)` in `di_clusters` (matching `sky_light.wgsl`).
+fn di_cluster_cell(rel: vec3<f32>) -> vec2<u32> {
+    if (di.cl_grid.w == 0u || rt_water.lights.x <= 0.5) {
+        return vec2<u32>(0u, 0u);
+    }
+    let vz = dot(rel, di.fwd.xyz);
+    if (vz < di.cluster.x || vz > di.cluster.y) {
+        return vec2<u32>(0u, 0u);
+    }
+    let vx = dot(rel, di.cam_right.xyz);
+    let vy = dot(rel, di.cam_up.xyz);
+    let ndc = vec2<f32>(vx / (vz * di.cluster.z * di.cluster.w), vy / (vz * di.cluster.z));
+    let g = di.cl_grid.xyz;
+    let tx = u32(clamp((ndc.x * 0.5 + 0.5) * f32(g.x), 0.0, f32(g.x) - 1.0));
+    let ty = u32(clamp((0.5 - ndc.y * 0.5) * f32(g.y), 0.0, f32(g.y) - 1.0));
+    let tz = u32(clamp(log(vz / di.cluster.x) / log(di.cluster.y / di.cluster.x) * f32(g.z), 0.0, f32(g.z) - 1.0));
+    let c = (tz * g.y + ty) * g.x + tx;
+    let cl_count = min(di_clusters[c], di.cl_grid.w);
+    let cl_base = g.x * g.y * g.z + c * di.cl_grid.w;
+    return vec2<u32>(cl_count, cl_base);
+}
 
 fn di_empty_reservoir() -> DiReservoir {
     return DiReservoir(DI_EMPTY_IDX, 0.0, 0.0, 0.0);
@@ -123,7 +159,7 @@ fn di_pack_tag(idx: u32, pos: vec3<f32>) -> u32 {
 
 fn di_fetch_unified_light(idx: u32, frame_count: u32) -> RtLocalLight {
     if (idx < frame_count) {
-        return rt_fetch_local_light(idx);
+        return di_sky_lights[idx];
     }
     var li: RtLocalLight;
     li.pos = vec3<f32>(0.0);
@@ -280,13 +316,19 @@ fn di_eval_light(
     }
     let dv = li.pos - world;
     let d2_raw = dot(dv, dv);
-    let r_max = max(li.range, 1e-4);
-    if (d2_raw >= r_max * r_max) {
-        return out;
-    }
     let is_neon = li.kind == RT_NEON_LIGHT_KIND;
     let is_shop = li.kind == 4u && li.cos_outer >= 0.0;
     let is_int_diff = (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0;
+    var r_max = max(li.range, 1e-4);
+// sf:PHOTOREAL_CITY+
+    // Match `sky_light.wgsl` night streetlamp, Chinatown lantern, and shop-bay reach boost.
+    let ph_night = smoothstep(0.35, 0.75, di.cam_right.w);
+    let ph_rng_k = select(1.0, select(1.42, 1.38, is_shop), ph_night > 0.01 && (li.kind == 0u || li.kind == 3u || is_shop));
+    r_max = max(li.range * ph_rng_k, 1e-4);
+// sf:end
+    if (d2_raw >= r_max * r_max) {
+        return out;
+    }
     if (!is_neon && dot(n, dv) <= 0.0) {
         return out;
     }
@@ -303,7 +345,29 @@ fn di_eval_light(
     let ca = dot(-l, li.dir);
     var shape = smoothstep(li.cos_outer, li.cos_inner, ca);
     if (li.kind == 0u) {
-        shape = (1.0 + 1.5 * max(1.0 - ca * ca, 0.0)) * shape;
+        // Match `sky_light.wgsl` (`sky_nl_cobra` under `--night-light`, `sky_cine_cobra` under
+        // `--look cinematic`, and standard RP-8 batwing otherwise).
+        if (SF_CINEMATIC) {
+            let c_y = l.y;
+            let ax = li.dir.xz;
+            var along2 = 0.5;
+            if (dot(ax, ax) > 1e-6) {
+                let hd = -l.xz;
+                let k_ax = dot(hd, ax);
+                along2 = k_ax * k_ax / max(dot(hd, hd) * dot(ax, ax), 1e-12);
+            }
+// sf:NIGHT_LIGHT+
+            let lo = mix(0.7660444, 0.6427876, along2);
+            let hi = mix(0.3090170, 0.1736482, along2);
+            shape = (1.0 + 1.0 * max(1.0 - c_y * c_y, 0.0) * along2) * smoothstep(hi, lo, c_y);
+// sf:NIGHT_LIGHT-
+            let lo = mix(0.7431448, 0.4694716, along2);
+            let hi = mix(0.3420201, 0.1391731, along2);
+            shape = (1.0 + 2.2 * max(1.0 - c_y * c_y, 0.0) * along2) * smoothstep(hi, lo, c_y);
+// sf:end
+        } else {
+            shape = (1.0 + 1.5 * max(1.0 - ca * ca, 0.0)) * shape;
+        }
     } else if (li.kind == 1u) {
         // Tighter lateral low-beam cutoff matching `--look cinematic` so passing vehicles
         // don't over-blast adjacent sidewalks off-axis.
@@ -314,7 +378,11 @@ fn di_eval_light(
         shape = smoothstep(-0.35, 0.65, ca);
     } else if (li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
         // Hanging streetlamp cone penumbra softening matching `sky_light.wgsl` (`--night-light`).
-        shape = smoothstep(li.cos_outer, mix(li.cos_outer, 1.0, 0.72), ca);
+// sf:NIGHT_LIGHT+
+        shape = smoothstep(li.cos_outer, mix(li.cos_outer, 1.0, 0.6), ca);
+// sf:NIGHT_LIGHT-
+        shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+// sf:end
     } else if (is_int_diff) {
         if (ca <= li.cos_outer) {
             return out;
@@ -325,6 +393,7 @@ fn di_eval_light(
     let nl_raw = dot(n, l);
     var nl = max(nl_raw, 0.0);
     var d2_eff = d2;
+    let is_wet_sentinel = rough >= 0.985 && n.y > 0.5;
     if (is_neon) {
         let area = max(li.size, 0.12);
         let sin_a = clamp(0.5 * sqrt(area) / max(dist, 0.25), 0.0, 0.85);
@@ -333,8 +402,15 @@ fn di_eval_light(
     } else if (is_shop) {
         let area = max(li.size, 0.5);
         let transom = 1.0 - 0.30 * smoothstep(0.28, 0.78, max(-l.y, 0.0));
+// sf:PHOTOREAL&!SOURCE_LIGHTING+
+        let matte_verge = select(smoothstep(0.50, 0.80, n.y) * smoothstep(0.58, 0.86, rough), 0.0, is_wet_sentinel);
+        let verge_clamp = (1.0 - 0.58 * smoothstep(0.18, 0.62, max(l.y, 0.0)) * smoothstep(0.50, 0.80, n.y)) * (1.0 - 0.54 * matte_verge);
+        shape = smoothstep(-0.22, 0.62, ca) * transom * verge_clamp * 0.66;
+        d2_eff = d2 + 5.20 * area + 12.20;
+// sf:!PHOTOREAL|SOURCE_LIGHTING+
         shape = smoothstep(-0.22, 0.62, ca) * transom * 0.66;
         d2_eff = d2 + 2.40 * area + 4.80;
+// sf:end
     } else if (is_int_diff) {
         let diff_r = clamp(li.size, 0.25, 1.2);
         d2_eff = d2 + 0.45 * diff_r + 0.22;
@@ -345,25 +421,8 @@ fn di_eval_light(
         return out;
     }
 
-    // Match `rt_scene.wgsl` / `sky_light.wgsl` warm San Francisco night streetlamp & storefront CCT.
-    var lcol = li.color;
-// sf:PHOTOREAL&!SOURCE_LIGHTING+
-    let night_w = 1.0 - smoothstep(-0.06, 0.06, look.sun.y);
-    if (night_w > 0.01) {
-        if (is_shop) {
-            let l_in = max(lk_luma(lcol), 1e-4);
-            let warm_s = vec3<f32>(1.34, 0.78, 0.25);
-            lcol = mix(lcol, warm_s * (l_in / max(lk_luma(warm_s), 1e-4)), 0.86 * night_w);
-        } else if (li.kind == 0u || li.kind == 3u) {
-            let l_in = max(lk_luma(lcol), 1e-4);
-            let warm_l = lcol * vec3<f32>(1.30, 0.84, 0.36);
-            lcol = mix(lcol, warm_l * (l_in / max(lk_luma(warm_l), 1e-4)), 0.78 * night_w);
-        }
-    }
-// sf:end
-
-    // Finite-emitter lobe broadening + cap matching `sky_light.wgsl:1176-1207` so wet bumpy
-    // asphalt micro-normals never explode into point-light fireflies, and hand off wet-film
+    // Match `sky_light.wgsl` finite-emitter lobe broadening + cap so wet bumpy asphalt
+    // micro-normals never explode into point-light fireflies, and hand off wet-film
     // specular ribbons to `sky_cine_streaks` (preserved via `sky_local_keep`).
     let src_r = select(
         select(0.22, 0.10, li.kind == 1u),
@@ -376,30 +435,76 @@ fn di_eval_light(
         // Wet-film upward pavement hands sharp grazing reflection streaks to `sky_cine_streaks`.
         spec *= smoothstep(0.08, 0.35, rough);
     }
-    let rad = lcol * irr * (gb_b_rgb + spec);
+
+    // Match `sky_light.wgsl:1272-1306` (`PHOTOREAL_CITY`) warm SF night streetlamp/lantern &
+    // storefront CCT, 1.78x streetlamp/lantern night reach irradiance, and satin masonry sheen.
+    var lcol = li.color;
+    var ph_e = irr;
+// sf:PHOTOREAL_CITY+
+    if (ph_night > 0.01) {
+        let satin_k = 1.0 - smoothstep(0.42, 0.78, rough);
+        // `GSlot::C.a == 1.0` (`gc_wet_film` / `LB_NO_TRACE_ROUGH`) marks wet asphalt/sidewalk film,
+        // and damp asphalt/concrete sit around `0.68..0.85`; restrict nadir taper to true matte
+        // grass/soil verges (`0.84..0.94`) so road pools and sidewalks keep full 1.78x streetlamp glow.
+        let matte_gnd = select(smoothstep(0.50, 0.80, n.y) * smoothstep(0.84, 0.94, rough), 0.0, is_wet_sentinel);
+        if (is_shop) {
+            let l_in = max(lk_luma(lcol), 1e-4);
+            let warm_s = vec3<f32>(1.34, 0.78, 0.25);
+            lcol = mix(lcol, warm_s * (l_in / max(lk_luma(warm_s), 1e-4)), 0.86 * ph_night);
+            spec = spec * mix(1.0, 2.25, satin_k);
+        } else if (li.kind == 0u || li.kind == 3u) {
+            let l_in = max(lk_luma(lcol), 1e-4);
+            let warm_l = lcol * vec3<f32>(1.30, 0.84, 0.36);
+            lcol = mix(lcol, warm_l * (l_in / max(lk_luma(warm_l), 1e-4)), 0.78 * ph_night);
+            let nadir_verge = smoothstep(0.32, 0.76, l.y) * matte_gnd;
+            ph_e = ph_e * mix(1.0, mix(1.78, 0.85, nadir_verge), ph_night);
+            spec = spec * mix(1.0, mix(1.0, 2.15, satin_k), ph_night);
+        }
+        if (matte_gnd > 0.01) {
+            spec = mix(spec, min(spec, vec3<f32>(0.12)), matte_gnd * ph_night);
+        }
+    }
+// sf:end
+    let rad = lcol * ph_e * (gb_b_rgb + spec);
     let pdf = lk_luma(rad);
     if (pdf <= 1e-6) {
         return out;
     }
-    let emitter_r = clamp(select(0.08, sqrt(max(li.size, 0.04)) * 0.25, li.size > 0.05 && li.kind != 3u), 0.04, 0.32);
-    // Emitter self-clearance pad matching `rt_scene.wgsl:1845` (lantern housings, neon blades,
-    // and shop glazing need clearance so their own mesh never self-blocks adjacent illumination).
-    let pad = select(
-        select(
-            select(select(0.50, 0.68, li.kind == 3u), 0.36, li.kind == 1u || li.kind == 2u),
-            max(0.55, sqrt(max(li.size, 0.12)) * 0.75),
-            is_neon
-        ),
-        0.65,
-        is_shop
-    );
+    // Physical area-emitter radius and housing/recessed-bay clearance:
+    //  * `kind == 0u`: overhead cobra streetlamp; aim 0.38 m beneath the luminaire lens with
+    //    `pad = 0.90` & `emitter_r = 0.25` so upward road rays never self-hit the cobra housing
+    //    or mast arm while cars, buildings, poles, and pedestrians cast crisp RT shadows.
+    //  * `kind == 3u`: lifted decorative/Chinatown lantern globe (`di_lamp_head`, `pad = 0.85`).
+    //  * `is_neon`: wide fascia/blade tube mounted 0.08 m off a recessed `RUNG_NEAR` storefront
+    //    between pilasters; project `aim_head` forward clear of the bay & `RUNG_MID` envelope so
+    //    adjacent brick walls & awning undersides receive full crimson wash while balcony slabs
+    //    and opposing buildings still cast real RT shadows.
+    //  * `is_shop`: placed `SETBACK_M = 0.30 m` behind glass inside the shop; project `aim_head`
+    //    0.58 m along `li.dir` (`0.28 m` outside the glazing) so oblique sidewalk rays clear the wall.
+    let area_r = sqrt(max(li.size, 0.12));
+    let is_veh = li.kind == 1u || li.kind == 2u || li.kind == 7u || li.kind == 8u;
+    var emitter_r = select(0.25, select(0.06, 0.14, li.kind == 3u), is_veh || li.kind == 3u);
+    var pad = select(select(0.90, 0.85, li.kind == 3u), 0.36, is_veh);
+    var aim_head = select(di_lamp_head(li), li.pos - vec3<f32>(0.0, 0.38, 0.0), li.kind == 0u);
+    if (is_neon) {
+        emitter_r = clamp(area_r * 0.52, 0.28, 0.75);
+        pad = max(1.65, area_r * 1.35);
+        aim_head = li.pos + li.dir * 0.58;
+    } else if (is_shop) {
+        emitter_r = clamp(area_r * 0.40, 0.22, 0.60);
+        pad = max(0.95, area_r * 0.55);
+        aim_head = li.pos + li.dir * 0.58;
+    } else if (is_int_diff) {
+        emitter_r = clamp(area_r * 0.25, 0.08, 0.32);
+        pad = 0.55;
+    }
     out.rad = rad;
     out.target_pdf = pdf;
     out.dir = l;
     out.dist = dist;
     out.radius = emitter_r;
     out.pad = pad;
-    out.head = di_lamp_head(li);
+    out.head = aim_head;
     out.valid = true;
     return out;
 }
@@ -428,102 +533,14 @@ fn di_visibility(origin: vec3<f32>, light_pos: vec3<f32>, radius: f32, pad: f32,
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1: Single-workgroup power-weighted CDF over all active lights.
-// ---------------------------------------------------------------------------
-
-var<workgroup> di_wg_weights: array<f32, 256>;
-var<workgroup> di_wg_prefix: array<f32, 256>;
-
-@compute @workgroup_size(256)
-fn di_build_cdf(@builtin(local_invocation_id) lid: vec3<u32>) {
-    let tid = lid.x;
-    let max_frame = min(u32(rt_water.lights.z + 0.5), 1024u);
-    let frame_count = select(0u, min(rt_local_count[0], max_frame), rt_water.lights.x > 0.5);
-    var extra = 0u;
-// sf:INTERIOR_PBR+
-    if (rt_int.y_active.z > 0.5) {
-        extra = min(u32(rt_int.light_scale.w + 0.5), 64u);
-    }
-// sf:end
-    let total = min(frame_count + extra, DI_MAX_LIGHTS);
-    let focus = di.cam.xyz + di.fwd.xyz * 25.0;
-
-    // Each of 256 threads handles up to 5 lights (256 * 5 = 1280 >= 1088).
-    let per_thread = 5u;
-    let start = tid * per_thread;
-    var local_sum = 0.0;
-    var w_local: array<f32, 5>;
-    for (var k = 0u; k < per_thread; k = k + 1u) {
-        let idx = start + k;
-        var w = 0.0;
-        if (idx < total) {
-            let li = di_fetch_unified_light(idx, frame_count);
-            if (li.intensity > 0.0 && li.range > 0.05 && !di_skip_kind(li.kind)) {
-                let d_focus = max(length(li.pos - focus), 4.0);
-                let r2 = li.range * li.range;
-                let power = lk_luma(li.color) * li.intensity * r2 / (d_focus * d_focus + r2 * 0.35);
-                w = max(power, 1e-4);
-            }
-        }
-        w_local[k] = w;
-        local_sum += w;
-    }
-    di_wg_weights[tid] = local_sum;
-    workgroupBarrier();
-
-    // Inclusive scan across 256 thread buckets (Hillis-Steele in shared memory).
-    var acc = di_wg_weights[tid];
-    di_wg_prefix[tid] = acc;
-    workgroupBarrier();
-    for (var offset = 1u; offset < 256u; offset = offset << 1u) {
-        let prev = select(0.0, di_wg_prefix[tid - offset], tid >= offset);
-        workgroupBarrier();
-        di_wg_prefix[tid] = di_wg_prefix[tid] + prev;
-        workgroupBarrier();
-    }
-
-    let total_w = di_wg_prefix[255];
-    let bucket_base = select(0.0, di_wg_prefix[tid - 1u], tid > 0u);
-    let inv_total = select(0.0, 1.0 / total_w, total_w > 1e-8);
-
-    var run = bucket_base;
-    for (var k = 0u; k < per_thread; k = k + 1u) {
-        let idx = start + k;
-        if (idx < DI_MAX_LIGHTS) {
-            run += w_local[k];
-            di_cdf_rw[idx] = select(1.0, run * inv_total, idx + 1u < total);
-            di_pdf_rw[idx] = w_local[k] * inv_total;
-        }
-    }
-
-    if (tid == 0u) {
-        di_meta_rw.count = total;
-        di_meta_rw.frame_count = frame_count;
-        di_meta_rw.total_weight = total_w;
-        di_meta_rw.is_active = select(0u, 1u, total > 0u && total_w > 1e-8);
-    }
-}
-
-// Binary search the power-weighted light CDF (`u` in [0, 1)).
-fn di_sample_cdf(u: f32, count: u32) -> u32 {
-    var lo = 0u;
-    var hi = count - 1u;
-    for (var it = 0u; it < 11u; it = it + 1u) {
-        if (lo >= hi) {
-            break;
-        }
-        let mid = (lo + hi) >> 1u;
-        if (di_cdf_ro[mid] < u) {
-            lo = mid + 1u;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
-
-// ---------------------------------------------------------------------------
-// Stage 2: Initial RIS candidate sampling (12 candidates) + 1 visibility ray.
+// Stage 1: Exact Per-Froxel Cluster RIS (`sky_clusters`, <= 32 lights/froxel)
+//          + 1 Hardware Visibility Ray.
+//
+// Evaluates every light overlapping the pixel's 3D froxel deterministically
+// (`p_src = 1.0`, unbiased `W = w_sum / best_pdf`, `m = 1.0`), guaranteeing
+// 100% coverage of small neon signs, shop windows, and nearby lanterns on
+// frame 1 while immediately writing `DI_NONE` on unlit daytime/roof texels so
+// all downstream temporal/spatial/a-trous stages skip them on line 1.
 // ---------------------------------------------------------------------------
 
 @compute @workgroup_size(8, 8)
@@ -538,7 +555,18 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = di_pos(px);
     let vd = dot(c.xyz, di.fwd.xyz);
 
-    if (gn.a < 0.5 || c.w <= 0.0 || vd >= di.limits.y || di_meta_ro.is_active == 0u) {
+    if (gn.a < 0.5 || c.w <= 0.0 || vd >= di.limits.y) {
+        di_res_out[lin] = di_empty_reservoir();
+        textureStore(di_g_out, hp, vec4<f32>(0.0, 1.0, 0.0, DI_NONE));
+        return;
+    }
+
+    let cell = di_cluster_cell(c.xyz);
+    let cl_count = cell.x;
+    let cl_base = cell.y;
+    let extra_int = di_extra_int_count();
+    let total_local = cl_count + extra_int;
+    if (total_local == 0u) {
         di_res_out[lin] = di_empty_reservoir();
         textureStore(di_g_out, hp, vec4<f32>(0.0, 1.0, 0.0, DI_NONE));
         return;
@@ -567,8 +595,7 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     let f0 = di_recover_f0(gd_f, n, v);
     let world = c.xyz + di.cam.xyz;
     let frame = u32(di.cam.w);
-    let count = di_meta_ro.count;
-    let frame_count = di_meta_ro.frame_count;
+    let frame_count = di_frame_count();
 
     var w_sum = 0.0;
     var best_idx = DI_EMPTY_IDX;
@@ -578,17 +605,18 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     var best_rad = 0.08;
     var best_pad = 0.45;
 
-    let m_cand = DI_INITIAL_CANDIDATES;
-    for (var k = 0u; k < m_cand; k = k + 1u) {
-        let u2 = rt_rand2(gid.xy, frame, 0x9e3779b9u + k * 0x85ebca6bu);
-        let idx = di_sample_cdf(u2.x, count);
-        let p_src = max(di_pdf_ro[idx], 1e-7);
+    for (var k = 0u; k < total_local; k = k + 1u) {
+        let idx = select(frame_count + (k - cl_count), di_clusters[cl_base + k], k < cl_count);
+        if (k < cl_count && idx >= frame_count) {
+            continue;
+        }
         let li = di_fetch_unified_light(idx, frame_count);
         let ev = di_eval_light(li, world, n, v, gb_rgb, f0, rough);
         if (ev.valid) {
-            let wi = ev.target_pdf / p_src;
+            let wi = ev.target_pdf;
             w_sum += wi;
-            if (u2.y * w_sum <= wi) {
+            let u_sel = rt_rand2(gid.xy, frame, 0x9e3779b9u + k * 0x85ebca6bu).x;
+            if (u_sel * w_sum <= wi) {
                 best_idx = idx;
                 best_tag = di_pack_tag(idx, li.pos);
                 best_pdf = ev.target_pdf;
@@ -600,9 +628,9 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var res = di_empty_reservoir();
-    res.m = f32(m_cand);
+    res.m = 1.0;
     if (best_idx != DI_EMPTY_IDX && best_pdf > 1e-7) {
-        var W = w_sum / (f32(m_cand) * best_pdf);
+        var W = w_sum / best_pdf;
         // Unbiased visibility test on initial RIS winner (Bitterli et al. Algorithm 4).
         let ray_o = world + n * (di.params.x + di.params.y * vd);
         let u_vis = rt_rand2(gid.xy, frame, 0x517cc1b7u);
@@ -620,7 +648,7 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // ---------------------------------------------------------------------------
-// Stage 3: Temporal reservoir reuse with motion-vector reprojection & tag check.
+// Stage 2: Temporal reservoir reuse with static-world reprojection & tag check.
 // ---------------------------------------------------------------------------
 
 @compute @workgroup_size(8, 8)
@@ -633,8 +661,8 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cur = di_res_in_a[lin];
     let g = textureLoad(di_g_cur, hp, 0);
 
-    // Reference mode skips biased reuse or uses pure temporal unbiased merge.
-    if (g.w < 0.0 || di_meta_ro.is_active == 0u || di.prev_cam.w <= 0.5 || di.limits.w > 0.5) {
+    // Reference mode skips biased reuse; DI_NONE skips unlit daytime/roof pixels immediately.
+    if (g.w < 0.0 || di.prev_cam.w <= 0.5 || di.limits.w > 0.5) {
         di_res_out[lin] = cur;
         return;
     }
@@ -674,16 +702,46 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let prev_lin = u32(q.y) * di.prev_size.x + u32(q.x);
     var prev = di_res_in_b[prev_lin];
     let p_idx = di_light_index(prev);
-    let frame_count = di_meta_ro.frame_count;
-    let count = di_meta_ro.count;
+    let frame_count = di_frame_count();
+    let count = min(frame_count + di_extra_int_count(), DI_MAX_LIGHTS);
 
-    // Validate that the previous light index still maps to the same physical light
-    // (16-bit spatial position tag check guards against per-frame list re-sorting).
+    // Validate that the previous light index still maps to the same physical light.
+    // Because `sky_lights.wgsl` appends visible lights via parallel `atomicAdd`, a static lamp's
+    // slot can shift between frames; on a direct-slot tag miss we perform a tiny RTXDI-style
+    // froxel-local remap (`<= 32` entries in `di_clusters`) by 16-bit spatial hash so temporal
+    // reservoir history (`M = 20`) survives atomic re-indexing with zero extra memory.
     var prev_valid = false;
     var p_hat_prev = 0.0;
-    if (p_idx < count && prev.w > 0.0 && prev.m > 0.0) {
-        let li = di_fetch_unified_light(p_idx, frame_count);
-        if (di_pack_tag(p_idx, li.pos) == prev.light_tag) {
+    var remapped_tag = prev.light_tag;
+    if (prev.w > 0.0 && prev.m > 0.0 && p_idx != DI_EMPTY_IDX) {
+        let prev_hash = prev.light_tag >> 16u;
+        var matched_idx = DI_EMPTY_IDX;
+        var matched_li: RtLocalLight;
+        if (p_idx < count) {
+            let li0 = di_fetch_unified_light(p_idx, frame_count);
+            if (di_pack_tag(p_idx, li0.pos) == prev.light_tag) {
+                matched_idx = p_idx;
+                matched_li = li0;
+            }
+        }
+        if (matched_idx == DI_EMPTY_IDX && prev_hash != 0u) {
+            let cell = di_cluster_cell(c.xyz);
+            let cl_count = cell.x;
+            let cl_base = cell.y;
+            for (var k = 0u; k < cl_count; k = k + 1u) {
+                let c_idx = di_clusters[cl_base + k];
+                if (c_idx < frame_count) {
+                    let cand = di_sky_lights[c_idx];
+                    if (di_light_pos_hash16(cand.pos) == prev_hash) {
+                        matched_idx = c_idx;
+                        matched_li = cand;
+                        remapped_tag = di_pack_tag(c_idx, cand.pos);
+                        break;
+                    }
+                }
+            }
+        }
+        if (matched_idx != DI_EMPTY_IDX) {
             let gb = textureLoad(di_gb_b, px, 0);
             let gb_rgb = di_gb_b_decode(gb.rgb);
             let gc = textureLoad(di_gb_c, px, 0);
@@ -692,7 +750,7 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             let rough = abs(gc.a);
             let gd_f = select(gd.rgb, vec3<f32>(gd.r), gc.a < 0.0);
             let f0 = di_recover_f0(gd_f, g.xyz, v);
-            let ev = di_eval_light(li, world, g.xyz, v, gb_rgb, f0, rough);
+            let ev = di_eval_light(matched_li, world, g.xyz, v, gb_rgb, f0, rough);
             if (ev.valid) {
                 p_hat_prev = ev.target_pdf;
                 prev_valid = true;
@@ -709,7 +767,7 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (react > 0.01) {
         max_m = min(max_m, mix(8.0, 3.0, react));
     }
-    prev.m = min(prev.m, max_m * f32(DI_INITIAL_CANDIDATES));
+    prev.m = min(prev.m, max_m);
 
     // Unbiased 2-reservoir RIS combine.
     let w_cur = cur.target_pdf * cur.w * cur.m;
@@ -725,7 +783,7 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         out.w = 0.0;
         out.target_pdf = 0.0;
     } else if (u * w_sum < w_prev) {
-        out.light_tag = prev.light_tag;
+        out.light_tag = remapped_tag;
         out.target_pdf = p_hat_prev;
         out.w = min(w_sum / max(m_total * p_hat_prev, 1e-7), 1e4);
     } else {
@@ -747,7 +805,7 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hp = vec2<i32>(gid.xy);
     let lin = gid.y * di.size.x + gid.x;
     let g0 = textureLoad(di_g_cur, hp, 0);
-    if (g0.w < 0.0 || di_meta_ro.is_active == 0u) {
+    if (g0.w < 0.0) {
         textureStore(di_tex_out, hp, vec4<f32>(0.0));
         return;
     }
@@ -768,8 +826,8 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let center = di_res_in_a[lin];
     let frame = u32(di.cam.w);
-    let count = di_meta_ro.count;
-    let frame_count = di_meta_ro.frame_count;
+    let frame_count = di_frame_count();
+    let count = min(frame_count + di_extra_int_count(), DI_MAX_LIGHTS);
 
     var chosen_tag = center.light_tag;
     var chosen_w = center.w;

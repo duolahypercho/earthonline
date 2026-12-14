@@ -9,12 +9,16 @@
 //! fixtures), recovering `f0` from `GSlot::D`.
 //!
 //! Stages (all inside one compute pass timed under `lighting::Q_RT_RESTIR_DI`):
-//! 1. `di_build_cdf`:      power-weighted light CDF (1 workgroup, 256 threads)
-//! 2. `di_initial`:        12-candidate RIS + 1 hardware visibility ray
-//! 3. `di_temporal`:       motion-vector reprojected temporal combine + tag check
-//! 4. `di_spatial_shade`:  4-neighbor unbiased pairwise-MIS spatial reuse + 1
+//! 1. `di_initial`:        exact per-froxel cluster RIS (`sky_clusters`, <= 32
+//!                         lights/froxel + interior fixtures) + 1 hardware
+//!                         visibility ray (instant `DI_NONE` early-out on unlit
+//!                         daytime / roof texels)
+//! 2. `di_temporal`:       static-world reprojected temporal combine + tag check
+//!                         + 9-tap dilated dynamic agent reactive clamping
+//! 3. `di_spatial_shade`:  4-neighbor unbiased pairwise-MIS spatial reuse + 1
 //!                         area-jittered shadow ray + diffuse+GGX BRDF shading
-//! 5. `di_atrous`:         2-pass edge-stopping plane+normal penumbra filter
+//! 4. `di_rad_temporal`:   NRD-style temporal radiance accumulation + moments
+//! 5. `di_atrous`:         2-pass variance-guided edge-stopping penumbra filter
 
 use crate::lighting;
 use crate::rt_scene::RtScene;
@@ -25,7 +29,6 @@ use wgpu::util::DeviceExt;
 const RESULT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const Z_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const G_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-const DI_MAX_LIGHTS: u64 = 1088;
 const DI_RESERVOIR_BYTES: u64 = 16;
 
 /// ReSTIR DI tunables.
@@ -64,7 +67,7 @@ impl Default for RtRestirDiConfig {
             fade_start_m: 140.0,
             fade_end_m: 200.0,
             clamp: 24.0,
-            atrous: 3,
+            atrous: 2,
             weight: 1.0,
             reference: false,
             debug: 0,
@@ -88,7 +91,7 @@ impl RtRestirDiConfig {
     }
 }
 
-/// Uniform matching `rt_restir_di.wgsl::RtRestirDi` (192 bytes).
+/// Uniform matching `rt_restir_di.wgsl::RtRestirDi` (256 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct RtRestirDiUniform {
@@ -101,6 +104,10 @@ struct RtRestirDiUniform {
     limits: [f32; 4],
     size: [u32; 4],
     prev_size: [u32; 4],
+    cam_right: [f32; 4],
+    cam_up: [f32; 4],
+    cluster: [f32; 4],
+    cl_grid: [u32; 4],
 }
 
 /// Per-run ReSTIR DI telemetry.
@@ -157,9 +164,6 @@ pub struct RtRestirDi {
     device: wgpu::Device,
     queue: wgpu::Queue,
     uni_buf: wgpu::Buffer,
-    cdf_buf: wgpu::Buffer,
-    pdf_buf: wgpu::Buffer,
-    meta_buf: wgpu::Buffer,
     dummy_vel: wgpu::TextureView,
     step_bufs: Vec<wgpu::Buffer>,
     bgl_frame: wgpu::BindGroupLayout,
@@ -168,8 +172,6 @@ pub struct RtRestirDi {
     bgl_spatial: wgpu::BindGroupLayout,
     bgl_rad_temporal: wgpu::BindGroupLayout,
     bgl_atrous: wgpu::BindGroupLayout,
-    cdf_bg: wgpu::BindGroup,
-    cdf_pipe: wgpu::ComputePipeline,
     init_pipe: wgpu::ComputePipeline,
     temporal_pipe: wgpu::ComputePipeline,
     spatial_pipe: wgpu::ComputePipeline,
@@ -209,24 +211,6 @@ impl RtRestirDi {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let cdf_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rt-restir-di-cdf"),
-            size: DI_MAX_LIGHTS * 4,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let pdf_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rt-restir-di-pdf"),
-            size: DI_MAX_LIGHTS * 4,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let meta_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rt-restir-di-meta"),
-            size: 16,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
         let dummy_vel = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("rt-restir-di-vel-dummy"),
@@ -263,32 +247,30 @@ impl RtRestirDi {
 
         let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-restir-di-bgl-frame"),
-            entries: &[e(0, ubuf), e(1, depth_tex), e(2, tex), e(3, tex), e(4, tex), e(5, tex), e(6, tex)],
-        });
-        let bgl_cdf = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rt-restir-di-bgl-cdf"),
-            entries: &[e(0, rw_buf), e(1, rw_buf), e(2, rw_buf)],
-        });
-        let cdf_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rt-restir-di-cdf-bg"),
-            layout: &bgl_cdf,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: cdf_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: pdf_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: meta_buf.as_entire_binding() },
+                e(0, ubuf),
+                e(1, depth_tex),
+                e(2, tex),
+                e(3, tex),
+                e(4, tex),
+                e(5, tex),
+                e(6, tex),
+                e(7, ro_buf),
+                e(8, ro_buf),
+                e(9, ro_buf),
             ],
         });
         let bgl_init = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-restir-di-bgl-init"),
-            entries: &[e(3, ro_buf), e(4, ro_buf), e(5, ro_buf), e(6, rw_buf), e(9, store(G_FORMAT))],
+            entries: &[e(6, rw_buf), e(9, store(G_FORMAT))],
         });
         let bgl_temporal = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-restir-di-bgl-temporal"),
-            entries: &[e(5, ro_buf), e(6, rw_buf), e(7, ro_buf), e(8, ro_buf), e(10, tex), e(11, tex)],
+            entries: &[e(6, rw_buf), e(7, ro_buf), e(8, ro_buf), e(10, tex), e(11, tex)],
         });
         let bgl_spatial = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-restir-di-bgl-spatial"),
-            entries: &[e(5, ro_buf), e(7, ro_buf), e(10, tex), e(13, store(RESULT_FORMAT))],
+            entries: &[e(7, ro_buf), e(10, tex), e(13, store(RESULT_FORMAT))],
         });
         let bgl_rad_temporal = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-restir-di-bgl-rad-temporal"),
@@ -326,7 +308,6 @@ impl RtRestirDi {
                 cache: None,
             })
         };
-        let cdf_pipe = make_pipe("di_build_cdf", &bgl_cdf);
         let init_pipe = make_pipe("di_initial", &bgl_init);
         let temporal_pipe = make_pipe("di_temporal", &bgl_temporal);
         let spatial_pipe = make_pipe("di_spatial_shade", &bgl_spatial);
@@ -338,9 +319,6 @@ impl RtRestirDi {
             device: device.clone(),
             queue: queue.clone(),
             uni_buf,
-            cdf_buf,
-            pdf_buf,
-            meta_buf,
             dummy_vel,
             step_bufs,
             bgl_frame,
@@ -349,8 +327,6 @@ impl RtRestirDi {
             bgl_spatial,
             bgl_rad_temporal,
             bgl_atrous,
-            cdf_bg,
-            cdf_pipe,
             init_pipe,
             temporal_pipe,
             spatial_pipe,
@@ -410,17 +386,7 @@ impl RtRestirDi {
         };
 
         let init_bg = std::array::from_fn(|p| {
-            bg(
-                "rt-di-init",
-                &self.bgl_init,
-                &[
-                    (3, self.cdf_buf.as_entire_binding()),
-                    (4, self.pdf_buf.as_entire_binding()),
-                    (5, self.meta_buf.as_entire_binding()),
-                    (6, res_init.as_entire_binding()),
-                    (9, tv(&g[p])),
-                ],
-            )
+            bg("rt-di-init", &self.bgl_init, &[(6, res_init.as_entire_binding()), (9, tv(&g[p]))])
         });
         let temporal_bg = std::array::from_fn(|p| {
             let prev = 1 - p;
@@ -428,7 +394,6 @@ impl RtRestirDi {
                 "rt-di-temporal",
                 &self.bgl_temporal,
                 &[
-                    (5, self.meta_buf.as_entire_binding()),
                     (6, res_hist[p].as_entire_binding()),
                     (7, res_init.as_entire_binding()),
                     (8, res_hist[prev].as_entire_binding()),
@@ -438,11 +403,7 @@ impl RtRestirDi {
             )
         });
         let spatial_bg = std::array::from_fn(|p| {
-            bg(
-                "rt-di-spatial",
-                &self.bgl_spatial,
-                &[(5, self.meta_buf.as_entire_binding()), (7, res_hist[p].as_entire_binding()), (10, tv(&g[p])), (13, tv(&raw))],
-            )
+            bg("rt-di-spatial", &self.bgl_spatial, &[(7, res_hist[p].as_entire_binding()), (10, tv(&g[p])), (13, tv(&raw))])
         });
         let rad_temporal_bg = std::array::from_fn(|p| {
             let prev = 1 - p;
@@ -539,6 +500,9 @@ impl RtRestirDi {
                     wgpu::BindGroupEntry { binding: 4, resource: tv(gb_c) },
                     wgpu::BindGroupEntry { binding: 5, resource: tv(gb_d) },
                     wgpu::BindGroupEntry { binding: 6, resource: tv(vel_view) },
+                    wgpu::BindGroupEntry { binding: 7, resource: look.sky.clusters_buffer().as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 8, resource: look.sky.lights_buffer().as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 9, resource: look.sky.light_count_buffer().as_entire_binding() },
                 ],
             });
             st.frame_bg = Some((key, bg));
@@ -546,6 +510,7 @@ impl RtRestirDi {
 
         let prev = st.made;
         let stationary = prev.is_some_and(|p| (p.eye - eye).length_squared() < 1e-8 && p.fwd.dot(fwd) > 0.999999);
+        let (cam_right, cam_up, cluster, cl_grid) = look.sky.cluster_di_params();
         let u = RtRestirDiUniform {
             cam: [eye.x, eye.y, eye.z, st.frame as f32],
             fwd: [fwd.x, fwd.y, fwd.z, self.config.reach_m],
@@ -556,6 +521,10 @@ impl RtRestirDi {
             limits: [self.config.fade_start_m, self.config.fade_end_m, self.config.clamp, if self.config.reference { 1.0 } else { 0.0 }],
             size: [half.0, half.1, full.0, full.1],
             prev_size: [prev.map_or(half.0, |c| c.half.0), prev.map_or(half.1, |c| c.half.1), if compact_ab { 1 } else { 0 }, 0],
+            cam_right,
+            cam_up,
+            cluster,
+            cl_grid,
         };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
 
@@ -571,10 +540,6 @@ impl RtRestirDi {
             });
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, frame_bg, &[]);
-
-            pass.set_pipeline(&self.cdf_pipe);
-            pass.set_bind_group(2, &self.cdf_bg, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
 
             pass.set_pipeline(&self.init_pipe);
             pass.set_bind_group(2, &targets.init_bg[p], &[]);
@@ -619,15 +584,20 @@ mod tests {
         use crate::look::{ShaderFeatures, with_shader_features};
         for interior_pbr in [false, true] {
             for source_lighting in [false, true] {
-                let f = ShaderFeatures { interior_pbr, source_lighting, ..ShaderFeatures::ALL };
-                let src = with_shader_features(f, shader_source);
-                let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
-                    .validate(&m)
-                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-                let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("RtRestirDi")).expect("RtRestirDi");
-                let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner else { panic!() };
-                assert_eq!(span as usize, std::mem::size_of::<RtRestirDiUniform>());
+                for photoreal in [false, true] {
+                    for night_light in [false, true] {
+                        let f = ShaderFeatures { interior_pbr, source_lighting, photoreal, night_light, ..ShaderFeatures::ALL };
+                        let src = with_shader_features(f, shader_source);
+                        let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                            .validate(&m)
+                            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                        let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("RtRestirDi")).expect("RtRestirDi");
+                        let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner else { panic!() };
+                        assert_eq!(span as usize, std::mem::size_of::<RtRestirDiUniform>());
+                        assert_eq!(std::mem::size_of::<RtRestirDiUniform>(), 256);
+                    }
+                }
             }
         }
     }

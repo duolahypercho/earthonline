@@ -1364,6 +1364,9 @@ struct State {
     frame_bloom: bool,
     /// the uniform's bloom terms this frame (`bloom_terms`).
     bloom_terms: [f32; 4],
+    /// Froxel cluster grid & camera basis for ReSTIR DI (`cluster_di_params`):
+    /// `(cam_right + nightness, cam_up + lamps_on, cluster, [gx, gy, gz, cap])`.
+    cluster_di: ([f32; 4], [f32; 4], [f32; 4], [u32; 4]),
     /// the frame of the last cut or turn the scene meter snapped for: no reading
     /// older (of the view before it) sets the exposure after it.
     meter_floor: u32,
@@ -2371,6 +2374,7 @@ impl SkyGpu {
                 ug_frame: UndergroundFrame::default(),
                 frame_bloom: false,
                 bloom_terms: [0.0; 4],
+                cluster_di: ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [CLUSTER_NEAR_M, CLUSTER_FAR_M, 1.0, 1.0], [CLUSTERS[0], CLUSTERS[1], CLUSTERS[2], 0]),
                 meter_floor: 0,
                 atmo_built: None,
                 atmo_medium: [[0.0; 4]; 5],
@@ -2504,6 +2508,18 @@ impl SkyGpu {
     /// in `lights_buffer()`, clamped to `FRAME_LIGHT_CAP`), for RT night lighting.
     pub fn light_count_buffer(&self) -> &wgpu::Buffer {
         &self.counter
+    }
+
+    /// Read-only access to this frame's froxel light cluster buffer (`array<u32>`), for
+    /// cluster-guided ReSTIR DI (`rt_restir_di.rs`).
+    pub fn clusters_buffer(&self) -> &wgpu::Buffer {
+        &self.clusters
+    }
+
+    /// Current frame's froxel cluster basis & grid for `RtRestirDi`:
+    /// `(cam_right + nightness, cam_up + lamps_on, cluster, [gx, gy, gz, cap])`.
+    pub fn cluster_di_params(&self) -> ([f32; 4], [f32; 4], [f32; 4], [u32; 4]) {
+        self.state.lock().unwrap().cluster_di
     }
 
     /// Stage A8 (`--tunnels`; Renderer::update, before the look's update):
@@ -3857,6 +3873,12 @@ impl SkyGpu {
         s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         s.bloom_terms = [u.bloom[0], u.bloom[1], u.bloom_w2[1], u.bloom[3]];
+        s.cluster_di = (
+            [right.x, right.y, right.z, terms.nightness as f32],
+            [up.x, up.y, up.z, lamps_on as f32],
+            u.cluster,
+            [u.lights[1], u.lights[2], u.lights[3], if o.lights { CLUSTER_CAP } else { 0 }],
+        );
         // The lights' scales: candela -> irradiance units, on with the lamps.
         let agents = s.agents_bg.as_ref().map(|a| a.0).unwrap_or(0);
         // The props lamps carry the JS practical's intensity in the JS's light
