@@ -5,6 +5,16 @@
 // for wet ground. Its bindings and the cloud shadow are in sky_light_core.wgsl
 // (appended before this; the water shader takes that part too).
 
+// sf:DRS+
+fn sky_ao_z_dims() -> vec2<i32> {
+    return drs_ao_dims(textureDimensions(lk_ao_z));
+}
+// sf:DRS-
+fn sky_ao_z_dims() -> vec2<i32> {
+    return vec2<i32>(textureDimensions(lk_ao_z));
+}
+// sf:end
+
 /// Contact shadows (post-chain.js contact shadow: 0.85 m toward the key,
 /// bias 0.022 m, thickness 0.5 m, intensity 0.72, faded 45-80 m), marched
 /// here through the previous frame's half-resolution depth (the occlusion
@@ -36,7 +46,7 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
     if (ph_ground <= 0.001) {
         return 1.0;
     }
-    let dims = vec2<i32>(textureDimensions(lk_ao_z));
+    let dims = sky_ao_z_dims();
     let cine = (SF_CINEMATIC_SHADERS || SF_PHOTOREAL || SF_OPTICS_PBR) && SKY_CINE_FULL && sky_on(skyu.flags.x, SKY_CINEMATIC);
     let graz = 1.0 - clamp(nl, 0.0, 1.0);
     let bias = select(max(0.022, dist * 0.0015), max(0.013, dist * 0.0012) * (1.0 + 1.35 * graz), cine);
@@ -79,7 +89,7 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
     return 1.0 - occ * select(0.72, select(0.82, 0.86, SF_PHOTOREAL || SF_OPTICS_PBR), cine) * fade * smoothstep(select(0.0, 0.02, cine), 0.25, nl) * ph_ground;
 // sf:end
 // sf:WEATHER_FX_FLOOR-
-    let dims = vec2<i32>(textureDimensions(lk_ao_z));
+    let dims = sky_ao_z_dims();
     let bias = max(0.022, dist * 0.0015);
     let start = world + ng * bias;
     var hits = 0.0;
@@ -326,7 +336,7 @@ fn sky_interior_shadow(world: vec3<f32>, n: vec3<f32>, l_dir: vec3<f32>, max_dis
     if (fade <= 0.0) {
         return 1.0;
     }
-    let dims = vec2<i32>(textureDimensions(lk_ao_z));
+    let dims = sky_ao_z_dims();
     let bias = max(0.014, dist * 0.0018);
     let start = world + n * bias;
     let march_len = min(0.65, max(max_dist - 0.12, 0.14));
@@ -2148,7 +2158,7 @@ fn sky_surface_reflection(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f
         return vec4<f32>(0.0);
     }
 // sf:end
-    let dims = vec2<i32>(textureDimensions(lk_ao_z));
+    let dims = sky_ao_z_dims();
     let range = length(world - skyu.eye.xyz);
 // sf:INTERIOR_VOLUMES+
     if (iv_int_ssr && range > select(26.0, 42.0, iv_fl_hi)) {
@@ -2342,7 +2352,7 @@ fn sky_ssr_cine(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec
         return vec4<f32>(0.0);
     }
 // sf:end
-    let dims = vec2<i32>(textureDimensions(lk_ao_z));
+    let dims = sky_ao_z_dims();
     let range = length(world - skyu.eye.xyz);
 // sf:UNIFIED_REFLECT+
     if (ur_vert && range > 110.0) {
@@ -3324,8 +3334,17 @@ fn sky_sr_depth_lin(s: vec2<f32>, top: vec2<i32>) -> f32 {
 /// half-resolution depth's own texel, `top` its last; sky and nothing: far).
 fn sky_sr_hiz(c: vec2<i32>, l: i32, top: vec2<i32>) -> f32 {
     if (l == 0) {
+// sf:DRS-
         let z = textureLoad(lk_ao_z, clamp(c, vec2<i32>(0), top), 0).r;
         return select(SKY_SR_HIZ_FAR, z, z > 0.0);
+// sf:DRS+
+        if (textureNumLevels(sky_prev) > 2u && all(textureDimensions(sky_prev, 1) == textureDimensions(lk_ao_z))) {
+            let d1 = vec2<i32>(textureDimensions(sky_prev, 1)) - 1;
+            return textureLoad(sky_prev, clamp(c, vec2<i32>(0), d1), 1).a;
+        }
+        let z = textureLoad(lk_ao_z, clamp(c, vec2<i32>(0), top), 0).r;
+        return select(SKY_SR_HIZ_FAR, z, z > 0.0);
+// sf:end
     }
     let d = vec2<i32>(textureDimensions(sky_prev, l + 1)) - 1;
     return textureLoad(sky_prev, clamp(c, vec2<i32>(0), d), l + 1).a;
@@ -3334,7 +3353,7 @@ fn sky_sr_hiz(c: vec2<i32>, l: i32, top: vec2<i32>) -> f32 {
 /// Open sky at the frame's `q` (uv): the share of five depth texels round it
 /// (`rho` uv apart) that are sky or scenery past `SKY_SR_FAR_M`.
 fn sky_sr_open(q: vec2<f32>, rho: f32) -> f32 {
-    let dims = vec2<f32>(textureDimensions(lk_ao_z));
+    let dims = vec2<f32>(sky_ao_z_dims());
     let top = vec2<i32>(dims) - 1;
     var open = 0.0;
     for (var k = 0; k < 5; k = k + 1) {
@@ -3373,8 +3392,17 @@ fn sky_sr_width(s: vec2<f32>, dir: vec2<f32>, z: f32, top: vec2<i32>) -> f32 {
 /// test's fade). No hit: z -1 where the ray escaped (it stayed on the frame
 /// to its full reach), else 0.
 fn sky_sr_trace(p0: vec3<f32>, r: vec3<f32>, j: f32) -> vec4<f32> {
+// sf:DRS-
     let dims = vec2<f32>(textureDimensions(lk_ao_z));
     let top = vec2<i32>(dims) - 1;
+// sf:DRS+
+    let ao_dims = vec2<f32>(drs_ao_dims(textureDimensions(lk_ao_z)));
+    let ao_top = vec2<i32>(ao_dims) - 1;
+    let drs_hiz = textureNumLevels(sky_prev) > 2u && all(textureDimensions(sky_prev, 1) == textureDimensions(lk_ao_z));
+    let dims = select(ao_dims, vec2<f32>(textureDimensions(sky_prev, 1)), drs_hiz);
+    let top = vec2<i32>(dims) - 1;
+    let ao_scale = ao_dims / max(dims, vec2<f32>(1.0));
+// sf:end
     let fwd = look.ao_fwd.xyz;
     let d0 = dot(p0 - look.ao_cam.xyz, fwd);
     let dr = dot(r, fwd);
@@ -3484,7 +3512,11 @@ fn sky_sr_trace(p0: vec3<f32>, r: vec3<f32>, j: f32) -> vec4<f32> {
         // measured again only for another thing (one call site).
         if ((inside && gap > cross) || (past && !behind)) {
             if (w_z <= 0.0 || abs(z - w_z) > SKY_SR_WIDE.y * w_z) {
+// sf:DRS-
                 w_m = sky_sr_width(s0 + ds * f, ds / len, z, top) * z * 2.0 * skyu.cluster.z / dims.y;
+// sf:DRS+
+                w_m = sky_sr_width((s0 + ds * f) * ao_scale, ds / len, z, ao_top) * z * 2.0 * skyu.cluster.z / ao_dims.y;
+// sf:end
                 w_z = z;
             }
         }
@@ -3515,7 +3547,11 @@ fn sky_sr_trace(p0: vec3<f32>, r: vec3<f32>, j: f32) -> vec4<f32> {
     var gh = 0.0;
     for (var i = 0; i < SKY_SR_REFINE + 2; i = i + 1) {
         let mid = select(select(hi, lo, i == SKY_SR_REFINE), 0.5 * (lo + hi), i < SKY_SR_REFINE);
+// sf:DRS-
         let z = sky_sr_depth_lin(s0 + ds * mid, top);
+// sf:DRS+
+        let z = sky_sr_depth_lin((s0 + ds * mid) * ao_scale, ao_top);
+// sf:end
         let g = select(-1.0, mix(q0, q1, mid) / mix(k0, k1, mid) - z, z > 0.0);
         if (i == SKY_SR_REFINE) {
             gl = g;
@@ -3532,7 +3568,11 @@ fn sky_sr_trace(p0: vec3<f32>, r: vec3<f32>, j: f32) -> vec4<f32> {
         fx = mix(lo, hi, clamp(-gl / (gh - gl), 0.0, 1.0));
     }
     let k = mix(k0, k1, fx);
+// sf:DRS-
     let z = sky_sr_depth(s0 + ds * fx, top);
+// sf:DRS+
+    let z = sky_sr_depth((s0 + ds * fx) * ao_scale, ao_top);
+// sf:end
     let thick = SKY_SR_THICK.x + SKY_SR_THICK.y * z;
     let solid = 1.0 - smoothstep(thick, 2.0 * thick, mix(q0, q1, fx) / k - z);
     if (z <= 0.0 || solid <= 0.0) {
@@ -3625,7 +3665,7 @@ fn sky_sr_ssr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<
                 let cn2 = textureSampleLevel(sky_prev, sky_rep, clamp(qn + vec2<f32>(0.0, 0.028), pad_b, vec2<f32>(1.0) - pad_b), lod_n).rgb;
                 c_near = cn0 * 0.48 + (cn1 + cn2) * 0.26;
                 w_near = wn;
-                let z_dims = vec2<f32>(textureDimensions(lk_ao_z));
+                let z_dims = vec2<f32>(sky_ao_z_dims());
                 let z_top = vec2<i32>(z_dims) - 1;
                 let z_n = sky_sr_depth(clamp(qn, vec2<f32>(0.0), vec2<f32>(1.0)) * z_dims, z_top);
                 let d_n = dot(p_near - look.ao_cam.xyz, look.ao_fwd.xyz);
@@ -3743,7 +3783,7 @@ fn sky_sr_ssr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<
             // and the surface's differ by about range / depth radians, so
             // what the frame shows there is what the ray meets (the far
             // towers in a puddle, which a trace's steps can pass between)
-            let zd = vec2<f32>(textureDimensions(lk_ao_z));
+            let zd = vec2<f32>(sky_ao_z_dims());
             let zq = sky_sr_depth(qc * zd, vec2<i32>(zd) - 1);
             let far = select(0.0, 1.0 - smoothstep(SKY_SR_PARALLAX.x, SKY_SR_PARALLAX.y, range / max(zq, 1e-3)), zq > 0.0);
             // open sky there (or far scenery); an escaped ray whose direction

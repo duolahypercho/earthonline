@@ -287,6 +287,8 @@ struct State {
     /// The bind group and what it was made over (depth, GI or half-res DDGI, half-res reflection, full-res glass reflection, shadow).
     bg: Option<(BgKey, wgpu::BindGroup)>,
     rc_half: Option<RcHalfState>,
+    /// Active DRS sub-rectangle inside `gbuf` (`None` when DRS is off).
+    active_size: Option<(u32, u32)>,
 }
 
 /// Half-resolution compute pre-pass for standalone `--radiance-cache` (`!rt_gi`): evaluates the
@@ -574,8 +576,14 @@ impl RtComposite {
             add,
             replace,
             stand_in,
-            state: std::sync::Mutex::new(State { gbuf: None, bg: None, rc_half: None }),
+            state: std::sync::Mutex::new(State { gbuf: None, bg: None, rc_half: None, active_size: None }),
         }
+    }
+
+    /// Set the active DRS render sub-rectangle (`None` when DRS is off or at full scale).
+    /// G-buffer and half-res DDGI targets remain allocated at full output size (zero reallocation).
+    pub fn set_active_size(&self, active: Option<(u32, u32)>) {
+        self.state.lock().unwrap().active_size = active;
     }
 
     /// The G-buffer's formats in attachment order (the city's `opaque_rt_pipeline`).
@@ -763,23 +771,26 @@ impl RtComposite {
         }
         let dt = depth.texture();
         let mut st = self.state.lock().unwrap();
-        let Some((size, gb)) = st.gbuf.clone() else {
+        let Some((alloc_size, gb)) = st.gbuf.clone() else {
             lighting::empty_span(enc, ts, lighting::Q_RT_COMPOSITE, "rt-composite (no G-buffer)");
             return;
         };
+        let active_size = st.active_size.map_or(alloc_size, |(w, h)| (w.clamp(1, alloc_size.0.max(1)), h.clamp(1, alloc_size.1.max(1))));
+        let size = active_size;
         let glass_bound = glass_refl.filter(|_| refl.is_some());
         let shadow_bound = shadow.filter(|_| self.shadows);
         let rc_dbg_active = if rc_active { rc_debug } else { 0 };
         let use_rc_half = rc_active && gi.is_none() && rc_dbg_active == 0 && self.rc_eval_pipe.is_some();
+        let alloc_half = ((alloc_size.0 / 2).max(1), (alloc_size.1 / 2).max(1));
         let half_u = ((size.0 / 2).max(1), (size.1 / 2).max(1));
         if use_rc_half {
-            let need_alloc = st.rc_half.as_ref().is_none_or(|h| h.size != half_u);
+            let need_alloc = st.rc_half.as_ref().is_none_or(|h| h.size != alloc_half);
             if need_alloc {
                 let make_half = |label: &str, format| {
                     self.device
                         .create_texture(&wgpu::TextureDescriptor {
                             label: Some(label),
-                            size: wgpu::Extent3d { width: half_u.0, height: half_u.1, depth_or_array_layers: 1 },
+                            size: wgpu::Extent3d { width: alloc_half.0, height: alloc_half.1, depth_or_array_layers: 1 },
                             mip_level_count: 1,
                             sample_count: 1,
                             dimension: wgpu::TextureDimension::D2,
@@ -790,7 +801,7 @@ impl RtComposite {
                         .create_view(&Default::default())
                 };
                 st.rc_half = Some(RcHalfState {
-                    size: half_u,
+                    size: alloc_half,
                     irr: make_half("rc-half-irr", wgpu::TextureFormat::Rgba16Float),
                     z: make_half("rc-half-z", wgpu::TextureFormat::R32Float),
                     bg: None,
@@ -924,6 +935,10 @@ impl RtComposite {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if active_size != alloc_size {
+            pass.set_viewport(0.0, 0.0, active_size.0 as f32, active_size.1 as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, active_size.0, active_size.1);
+        }
         pass.set_pipeline(if debug.0 > 0 || debug.1 > 0 || debug.2 > 0 || rc_dbg_active > 0 { &self.replace } else { &self.add });
         pass.set_bind_group(0, &st.bg.as_ref().unwrap().1, &[]);
         if let (Some(ebg), Some(rbg)) = (self.empty_bg.as_ref(), rc_bg.filter(|_| self.radiance_cache)) {

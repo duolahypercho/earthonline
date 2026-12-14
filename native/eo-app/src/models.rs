@@ -1142,6 +1142,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         r.look.sky.set_shop_lights(&ctx.queue, &initial_interior_lights);
     }
     r.look.set_options(&ctx.device, args.look);
+    r.set_drs_config(eo_render::drs::DrsConfig {
+        target_fps: args.look.sky.drs_target_fps,
+        min_scale: args.look.sky.drs_min_scale,
+        ..Default::default()
+    });
     // surface weathering (`--grime`): its street decals (kerb paint, building-line dirt) placed from the first tile on.
     eo_render::cc0_decals::set_weathering(args.look.grime > 0);
     // (`--road-wear`, `--pavement-age`) the lanes' wear and the pavement's age, placed from the first tile on.

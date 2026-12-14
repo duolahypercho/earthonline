@@ -165,6 +165,7 @@ needs-gpu  eo-render  test:integration  culling::planted_offscreen_objects_are_c
 needs-gpu  eo-render  test:integration  culling::planted_offscreen_objects_are_culled_fallback_path
 needs-gpu  eo-render  test:integration  culling::real_city_gpu_cull_matches_cpu_reference
 needs-gpu  eo-render  test:integration  daytime_shadow::noon_interior_source_alone_shadows_the_blocked_receiver
+needs-gpu  eo-render  test:integration  drs::gpu_drs_scale_steps_allocate_zero_bind_groups_and_render_cleanly
 needs-gpu  eo-render  test:integration  far_shadow::a_far_box_shadows_the_ground_with_the_far_map_and_not_without
 needs-gpu  eo-render  test:integration  far_shadow::from_the_street_ring_1_ends_softly_and_ring_2_reaches_on
 needs-gpu  eo-render  test:integration  far_shadow::the_cascade_blend_changes_only_the_bands_before_the_splits
@@ -262,6 +263,8 @@ needs-gpu  eo-render  test:integration  split_finish::arm_drops_a_frame_left_beh
 needs-gpu  eo-render  test:integration  split_finish::parts_run_in_their_order
 needs-gpu  eo-render  test:integration  structures::real_city_structures_draw_each_tile_at_one_level_while_streaming
 needs-gpu  eo-render  test:integration  structures::the_concrete_casts_at_the_level_its_group_shows
+needs-gpu  eo-render  test:integration  tsr::tsr_camera_walk_retains_confidence_on_parked_agent_and_adapts_on_moving_agent
+needs-gpu  eo-render  test:integration  tsr::tsr_gpu_renders_cleanly_converges_confidence_resets_on_cut_and_keeps_medium_parity
 needs-gpu  eo-render  test:integration  upload::cc0_bc_mips_go_in_block_row_bands_within_the_budget
 needs-gpu  eo-render  test:integration  upload::empty_mesh_ranges_cannot_block_later_jobs_or_their_finish_writes
 needs-gpu  eo-render  test:integration  upload::staged_uploads_equal_direct_writes_and_cancellation_never_lands

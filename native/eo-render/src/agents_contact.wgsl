@@ -328,7 +328,11 @@ fn ag_ct_pos(px: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
 @fragment
 fn ag_contact_fs(in: AgCtOut) -> @location(0) vec4<f32> {
     let none = vec4<f32>(1.0);
+// sf:DRS-
     let dims = vec2<i32>(textureDimensions(ag_ct_depth));
+// sf:DRS+
+    let dims = drs_active_dims(textureDimensions(ag_ct_depth));
+// sf:end
     let px = vec2<i32>(in.clip.xy);
     if (textureLoad(ag_ct_depth, clamp(px, vec2<i32>(0), dims - 1), 0) <= 0.0) {
         return none; // the sky

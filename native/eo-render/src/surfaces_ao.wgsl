@@ -78,12 +78,21 @@ fn ao_iv_micro_inside(world: vec3<f32>) -> bool {
 // sf:end
 @compute @workgroup_size(8, 8)
 fn ao_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+// sf:DRS-
     let half_dims = vec2<i32>(textureDimensions(ao_out));
     let hp = vec2<i32>(gid.xy);
     if (hp.x >= half_dims.x || hp.y >= half_dims.y) {
         return;
     }
     let dims = vec2<i32>(textureDimensions(ao_depth_in));
+// sf:DRS+
+    let dims = drs_active_dims(textureDimensions(ao_depth_in));
+    let half_dims = min(max(dims / 2, vec2<i32>(1)), vec2<i32>(textureDimensions(ao_out)));
+    let hp = vec2<i32>(gid.xy);
+    if (hp.x >= half_dims.x || hp.y >= half_dims.y) {
+        return;
+    }
+// sf:end
     let px = hp * 2;
     let c = ao_pos(px, dims);
     let fwd = look.cam_fwd.xyz;

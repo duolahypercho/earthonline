@@ -379,12 +379,14 @@ pub struct Tier {
     /// `--marine-fog` (`SkyOptions::marine_fog`, 2D SF geographic marine layer & 16-step march: high and hyper).
     pub marine_fog: Option<bool>,
     /// Pillar 5 camera & post-processing polish (`high` and `hyper`; OFF in `low`/`medium` so `medium` stays bit-identical).
+    pub tsr: Option<bool>,
     pub taa_polish: Option<bool>,
     pub rcas: Option<bool>,
     pub auto_exposure_v2: Option<bool>,
     pub dof: Option<bool>,
     pub motion_blur: Option<bool>,
     pub bloom_karis: Option<bool>,
+    pub motion_vectors: Option<bool>,
     pub lighting: LightingOptions,
 }
 
@@ -441,7 +443,7 @@ impl Quality {
             signal_spill: None, vehicle_signal_lights: None, night_photometry: None, lit_rooms: None,
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
-            taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None,
+            tsr: None, taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
             lighting: LightingOptions::OFF,
         };
         let high = LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, rt_gi: false, rt_reflect: false, path_trace: false };
@@ -461,8 +463,9 @@ impl Quality {
                 night_photometry: Some(true), lit_rooms: Some(true), room_depth: Some(true),
                 office_floors: Some(true), lamp_bounce: Some(true), lamp_units: Some(true),
                 luminaires: Some(true), god_rays: Some(true), marine_fog: Some(true),
-                taa_polish: Some(true), rcas: Some(true), auto_exposure_v2: Some(true),
+                tsr: Some(true), taa_polish: Some(true), rcas: Some(true), auto_exposure_v2: Some(true),
                 dof: Some(true), motion_blur: Some(true), bloom_karis: Some(true),
+                motion_vectors: Some(true),
                 lighting: high, ..none
             },
             Quality::Hyper => Tier {
@@ -500,12 +503,14 @@ impl Quality {
                 luminaires: Some(true),
                 god_rays: Some(true),
                 marine_fog: Some(true),
+                tsr: Some(true),
                 taa_polish: Some(true),
                 rcas: Some(true),
                 auto_exposure_v2: Some(true),
                 dof: Some(true),
                 motion_blur: Some(true),
                 bloom_karis: Some(true),
+                motion_vectors: Some(true),
                 lighting: LightingOptions { far_shadows: 2, ambient_volume: 2, probe_grid: 2, light_shadows: 3, light_shadow_moving: true, headlight_shadows: 8, lit_fog: 2, ..high },
                 ..none
             },
@@ -609,16 +614,20 @@ pub struct Switches {
     shafts: Option<bool>,
     god_rays: Option<bool>,
     marine_fog: Option<bool>,
-    // Pillar 5 camera & post-processing switches (`--taa`, `--taa-polish`, `--render-scale`/`--taau`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
+    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--taa-polish`, `--render-scale`/`--taau`, `--dynamic-res`/`--drs-min`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
     taa: Option<bool>,
+    tsr: Option<bool>,
     taa_polish: Option<bool>,
     render_scale: Option<f32>,
+    drs_target_fps: Option<f32>,
+    drs_min_scale: Option<f32>,
     rcas: Option<bool>,
     auto_exposure_v2: Option<bool>,
     dof: Option<bool>,
     motion_blur: Option<bool>,
     bloom: Option<bool>,
     bloom_karis: Option<bool>,
+    motion_vectors: Option<bool>,
     // a shadow switch a tier sets (each wins over the tier).
     shadow_slope_bias: Option<bool>,
     // surface weathering (`--grime [1|2]`, `--no-grime`; wins over the tier).
@@ -697,7 +706,7 @@ fn unit_float(flag: &str, next: Option<&str>, default: f32) -> Result<(f32, usiz
     }
 }
 
-/// `--render-scale <0.5..=1.0>` or optional `--taau [0.5..=1.0]`.
+/// `--render-scale <0.5..=1.0>`, `--drs-min <0.5..=1.0>`, or optional `--taau [0.5..=1.0]`.
 fn scale_float(flag: &str, next: Option<&str>, default: Option<f32>) -> Result<(f32, usize)> {
     match next {
         Some(s) if !s.starts_with("--") => match s.parse::<f32>() {
@@ -709,6 +718,18 @@ fn scale_float(flag: &str, next: Option<&str>, default: Option<f32>) -> Result<(
             Some(d) => Ok((d, 0)),
             None => bail!("{flag} needs a value in 0.5..=1.0"),
         },
+    }
+}
+
+/// `--dynamic-res [fps]`: optional positive target frame rate in `20.0..=240.0` (default `60.0`).
+fn drs_fps_float(flag: &str, next: Option<&str>, default: f32) -> Result<(f32, usize)> {
+    match next {
+        Some(s) if !s.starts_with("--") => match s.parse::<f32>() {
+            Ok(v) if v.is_finite() && (20.0..=240.0).contains(&v) => Ok((v, 1)),
+            Ok(v) => bail!("{flag} takes a target fps in 20.0..=240.0, not {v}"),
+            Err(_) => bail!("{flag} takes a target fps in 20.0..=240.0, not {s}"),
+        },
+        _ => Ok((default, 0)),
     }
 }
 
@@ -1154,6 +1175,10 @@ impl Switches {
                 self.taa = Some(flag == "--taa");
                 0
             }
+            "--tsr" | "--no-tsr" => {
+                self.tsr = Some(flag == "--tsr");
+                0
+            }
             "--taa-polish" | "--no-taa-polish" => {
                 self.taa_polish = Some(flag == "--taa-polish");
                 0
@@ -1171,6 +1196,20 @@ impl Switches {
             "--no-taau" => {
                 self.render_scale = Some(1.0);
                 0
+            }
+            "--dynamic-res" => {
+                let (v, n) = drs_fps_float(flag, next, 60.0)?;
+                self.drs_target_fps = Some(v);
+                n
+            }
+            "--no-dynamic-res" => {
+                self.drs_target_fps = Some(0.0);
+                0
+            }
+            "--drs-min" => {
+                let (v, n) = scale_float(flag, next, None)?;
+                self.drs_min_scale = Some(v);
+                n
             }
             "--rcas" | "--no-rcas" => {
                 self.rcas = Some(flag == "--rcas");
@@ -1194,6 +1233,10 @@ impl Switches {
             }
             "--bloom-karis" | "--no-bloom-karis" => {
                 self.bloom_karis = Some(flag == "--bloom-karis");
+                0
+            }
+            "--motion-vectors" | "--no-motion-vectors" => {
+                self.motion_vectors = Some(flag == "--motion-vectors");
                 0
             }
             // the sea's wind texture and lean: a `--no-` form wins wherever it stands
@@ -1384,8 +1427,8 @@ impl Switches {
             "--no-sky" => {
                 (self.ssr_given, self.contact_given, self.sky_quality_given, self.no_sky_given) = (true, true, true, true);
                 (self.fog, self.shafts, self.god_rays, self.marine_fog) = (None, None, None, None);
-                (self.taa, self.taa_polish, self.render_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis) =
-                    (None, None, None, None, None, None, None, None, None);
+                (self.taa, self.tsr, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
+                    (None, None, None, None, None, None, None, None, None, None, None, None, None);
                 return Ok(None);
             }
             _ => return Ok(None),
@@ -1583,11 +1626,20 @@ impl Switches {
         if let Some(v) = self.taa {
             a.look.sky.taa = v;
         }
+        if let Some(v) = self.tsr.or(sky_t(t.tsr)) {
+            a.look.sky.tsr = v;
+        }
         if let Some(v) = self.taa_polish.or(sky_t(t.taa_polish)) {
             a.look.sky.taa_polish = v;
         }
         if let Some(v) = self.render_scale {
             a.look.sky.render_scale = v;
+        }
+        if let Some(v) = self.drs_target_fps {
+            a.look.sky.drs_target_fps = v;
+        }
+        if let Some(v) = self.drs_min_scale {
+            a.look.sky.drs_min_scale = v;
         }
         if let Some(v) = self.rcas.or(sky_t(t.rcas)) {
             a.look.sky.rcas = v;
@@ -1603,6 +1655,9 @@ impl Switches {
         }
         if let Some(v) = self.bloom_karis.or(sky_t(t.bloom_karis)) {
             a.look.sky.bloom_karis = v;
+        }
+        if let Some(v) = self.motion_vectors.or(sky_t(t.motion_vectors)) {
+            a.look.sky.motion_vectors = v;
         }
         if let Some(on) = self.night_photometry_group {
             eo_render::sky::set_headlamp_stray(on);
@@ -1740,14 +1795,18 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("ms_ggx".into(), args.look.ms_ggx.into());
         m.insert("kit_scan_gaps".into(), args.look.kit_scan_gaps.into());
         m.insert("taa".into(), args.look.sky.taa.into());
+        m.insert("tsr".into(), args.look.sky.tsr.into());
         m.insert("taa_polish".into(), args.look.sky.taa_polish.into());
         m.insert("render_scale".into(), args.look.sky.render_scale.into());
+        m.insert("drs_target_fps".into(), args.look.sky.drs_target_fps.into());
+        m.insert("drs_min_scale".into(), args.look.sky.drs_min_scale.into());
         m.insert("rcas".into(), args.look.sky.rcas.into());
         m.insert("auto_exposure_v2".into(), args.look.sky.auto_exposure_v2.into());
         m.insert("dof".into(), args.look.sky.dof.into());
         m.insert("motion_blur".into(), args.look.sky.motion_blur.into());
         m.insert("bloom".into(), args.look.sky.bloom.into());
         m.insert("bloom_karis".into(), args.look.sky.bloom_karis.into());
+        m.insert("motion_vectors".into(), args.look.sky.motion_vectors.into());
         m.insert("photoreal".into(), args.look.photoreal.into());
     }
     v
@@ -2570,7 +2629,7 @@ mod tests {
             signal_spill: None, vehicle_signal_lights: None, night_photometry: None, lit_rooms: None,
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
-            taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None,
+            tsr: None, taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
             lighting: LightingOptions::OFF,
         });
         assert_eq!((none.look.grime, none.props2.stand_ins, none.props2.surveyed_furniture), (1, true, true), "no flag is the street look");
@@ -3297,47 +3356,69 @@ mod tests {
 
     #[test]
     fn pillar_5_camera_post_switches_and_tiers() {
-        // Default `medium` and `low` leave all Pillar 5 post features OFF and render_scale == 1.0 so `medium` stays 100% bit-identical.
+        // Default `medium` and `low` leave all Pillar 5 post features (incl. TSR & DRS) OFF and render_scale == 1.0 so `medium` stays 100% bit-identical.
         let med = parse(&[]);
         assert!(med.look.sky.taa && med.look.sky.bloom);
+        assert!(!med.look.sky.tsr && med.look.sky.drs_target_fps == 0.0 && (med.look.sky.drs_min_scale - 0.50).abs() < 1e-6);
         assert!(!med.look.sky.taa_polish && !med.look.sky.rcas && !med.look.sky.auto_exposure_v2);
         assert!(!med.look.sky.dof && !med.look.sky.motion_blur && !med.look.sky.bloom_karis);
         assert!((med.look.sky.render_scale - 1.0).abs() < 1e-6);
 
         let low = parse(&["--quality", "low"]);
         assert!(low.look.sky.taa && !low.look.sky.bloom);
+        assert!(!low.look.sky.tsr && low.look.sky.drs_target_fps == 0.0);
         assert!(!low.look.sky.taa_polish && !low.look.sky.rcas && !low.look.sky.auto_exposure_v2);
-        assert!(!low.look.sky.dof && !low.look.sky.motion_blur && !low.look.sky.bloom_karis);
+        assert!(!low.look.sky.dof && !low.look.sky.motion_blur && !low.look.sky.bloom_karis && !low.look.sky.motion_vectors);
         assert!((low.look.sky.render_scale - 1.0).abs() < 1e-6);
+        let med = parse(&["--quality", "medium"]);
+        assert!(!med.look.sky.motion_vectors && !med.look.sky.tsr && med.look.sky.drs_target_fps == 0.0);
+        assert_eq!(lighting_json(&med)["motion_vectors"], false);
+        assert_eq!(lighting_json(&med)["tsr"], false);
+        assert_eq!(lighting_json(&med)["drs_target_fps"], 0.0);
         // `--bloom` overrides `low`'s default off wherever it stands.
         assert!(parse(&["--quality", "low", "--bloom"]).look.sky.bloom);
         assert!(parse(&["--bloom", "--quality", "low"]).look.sky.bloom);
 
-        // `high`, `hyper`, and `--play-look` enable all 6 Pillar 5 polish features while leaving render_scale == 1.0 native.
+        // `high`, `hyper`, and `--play-look` enable TSR + Pillar 5 polish at native 1.0 while keeping DRS strictly OFF by default (Rule R36).
         for line in [&["--quality", "high"][..], &["--quality", "hyper"], &["--play-look"]] {
             let a = parse(line);
-            assert!(a.look.sky.taa && a.look.sky.bloom, "{line:?}");
+            assert!(a.look.sky.taa && a.look.sky.tsr && a.look.sky.bloom, "{line:?}");
+            assert_eq!(a.look.sky.drs_target_fps, 0.0, "DRS must stay OFF by default for {line:?}");
             assert!(a.look.sky.taa_polish && a.look.sky.rcas && a.look.sky.auto_exposure_v2, "{line:?}");
-            assert!(a.look.sky.dof && a.look.sky.motion_blur && a.look.sky.bloom_karis, "{line:?}");
+            assert!(a.look.sky.dof && a.look.sky.motion_blur && a.look.sky.bloom_karis && a.look.sky.motion_vectors, "{line:?}");
             assert!((a.look.sky.render_scale - 1.0).abs() < 1e-6, "{line:?}");
             let j = lighting_json(&a);
+            assert_eq!(j["tsr"], true);
+            assert_eq!(j["drs_target_fps"], 0.0);
+            assert_eq!(j["drs_min_scale"], 0.5);
             assert_eq!(j["taa_polish"], true);
             assert_eq!(j["rcas"], true);
             assert_eq!(j["auto_exposure_v2"], true);
             assert_eq!(j["dof"], true);
             assert_eq!(j["motion_blur"], true);
             assert_eq!(j["bloom_karis"], true);
+            assert_eq!(j["motion_vectors"], true);
         }
 
         // Kill switches win over `high` / `hyper` wherever they stand on the command line.
         let killed = parse(&[
-            "--no-taa", "--no-taa-polish", "--no-rcas", "--no-auto-exposure-v2",
+            "--no-taa", "--no-tsr", "--no-taa-polish", "--no-rcas", "--no-auto-exposure-v2",
             "--no-dof", "--no-motion-blur", "--no-bloom", "--no-bloom-karis",
-            "--quality", "hyper",
+            "--no-motion-vectors", "--quality", "hyper",
         ]);
-        assert!(!killed.look.sky.taa && !killed.look.sky.taa_polish && !killed.look.sky.rcas);
+        assert!(!killed.look.sky.taa && !killed.look.sky.tsr && !killed.look.sky.taa_polish && !killed.look.sky.rcas);
         assert!(!killed.look.sky.auto_exposure_v2 && !killed.look.sky.dof && !killed.look.sky.motion_blur);
-        assert!(!killed.look.sky.bloom && !killed.look.sky.bloom_karis);
+        assert!(!killed.look.sky.bloom && !killed.look.sky.bloom_karis && !killed.look.sky.motion_vectors);
+        assert!(!parse(&["--play-look", "--no-tsr"]).look.sky.tsr);
+        assert!(!parse(&["--play-look", "--no-motion-vectors"]).look.sky.motion_vectors);
+
+        // `--dynamic-res [fps]` / `--no-dynamic-res` / `--drs-min <0.5..=1.0>`.
+        assert!((parse(&["--dynamic-res"]).look.sky.drs_target_fps - 60.0).abs() < 1e-6);
+        assert!((parse(&["--dynamic-res", "90"]).look.sky.drs_target_fps - 90.0).abs() < 1e-6);
+        assert!((parse(&["--dynamic-res", "--bench"]).look.sky.drs_target_fps - 60.0).abs() < 1e-6);
+        assert!(parse(&["--dynamic-res", "--bench"]).bench);
+        assert_eq!(parse(&["--dynamic-res", "90", "--no-dynamic-res"]).look.sky.drs_target_fps, 0.0);
+        assert!((parse(&["--dynamic-res", "120", "--drs-min", "0.65"]).look.sky.drs_min_scale - 0.65).abs() < 1e-6);
 
         // `--render-scale <0.5..=1.0>`, `--taau [0.5..=1.0]`, and `--no-taau`.
         assert!((parse(&["--render-scale", "0.75"]).look.sky.render_scale - 0.75).abs() < 1e-6);
@@ -3351,6 +3432,11 @@ mod tests {
         assert!(raw(&["--render-scale", "0.49"]).is_err());
         assert!(raw(&["--render-scale", "1.05"]).is_err());
         assert!(raw(&["--taau", "0.4"]).is_err());
+        assert!(raw(&["--dynamic-res", "10"]).is_err());
+        assert!(raw(&["--dynamic-res", "300"]).is_err());
+        assert!(raw(&["--drs-min"]).is_err());
+        assert!(raw(&["--drs-min", "0.49"]).is_err());
+        assert!(raw(&["--drs-min", "1.01"]).is_err());
 
         // Opting into each Pillar 5 feature on `medium` moves only its own field.
         let mut s = parse(&["--bench", "--dof"]);
@@ -3360,15 +3446,19 @@ mod tests {
 
         // `--no-sky` suppresses tier Pillar 5 sky options.
         let ns = parse(&["--quality", "high", "--no-sky"]);
-        assert!(!ns.look.sky.taa && !ns.look.sky.taa_polish && !ns.look.sky.dof && !ns.look.sky.motion_blur && !ns.look.sky.bloom);
+        assert!(!ns.look.sky.taa && !ns.look.sky.tsr && !ns.look.sky.taa_polish && !ns.look.sky.dof && !ns.look.sky.motion_blur && !ns.look.sky.bloom && !ns.look.sky.motion_vectors);
+        assert_eq!(ns.look.sky.drs_target_fps, 0.0);
 
         // `--connect` accepts all Pillar 5 switches symmetrically.
         assert!(crate::net::parse_connect_for_test(&[
-            "--connect", "local", "--taa", "--no-taa", "--taa-polish", "--no-taa-polish",
-            "--render-scale", "0.75", "--taau", "--no-taau", "--rcas", "--no-rcas",
+            "--connect", "local", "--taa", "--no-taa", "--tsr", "--no-tsr",
+            "--taa-polish", "--no-taa-polish",
+            "--render-scale", "0.75", "--taau", "--no-taau",
+            "--dynamic-res", "90", "--no-dynamic-res", "--drs-min", "0.60",
+            "--rcas", "--no-rcas",
             "--auto-exposure-v2", "--no-auto-exposure-v2", "--dof", "--no-dof",
             "--motion-blur", "--no-motion-blur", "--bloom", "--no-bloom",
-            "--bloom-karis", "--no-bloom-karis",
+            "--bloom-karis", "--no-bloom-karis", "--motion-vectors", "--no-motion-vectors",
         ].map(String::from)).is_ok());
     }
 

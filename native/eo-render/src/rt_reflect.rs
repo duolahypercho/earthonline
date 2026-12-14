@@ -131,6 +131,7 @@ struct Cam {
     vp: Mat4,
     eye: Vec3,
     fwd: Vec3,
+    prev_half: Option<(u32, u32)>,
 }
 
 impl Cam {
@@ -201,6 +202,8 @@ struct State {
     frame_bgs: Vec<(FrameBgKey, wgpu::BindGroup)>,
     /// Optional explicit hybrid SSR inputs supplied via [`RtReflect::set_hybrid_ssr_inputs`].
     hybrid_ssr: Option<HybridSsrBound>,
+    /// Active DRS sub-rectangle inside the full-size targets (`None` when DRS is off).
+    active_size: Option<(u32, u32)>,
     stats: RtReflectStats,
 }
 
@@ -402,8 +405,14 @@ impl RtReflect {
             trace_glass,
             temporal,
             atrous,
-            state: Mutex::new(State { frame: 0, made: None, glass_ready: false, targets: None, frame_bgs: Vec::new(), hybrid_ssr: None, stats: RtReflectStats::default() }),
+            state: Mutex::new(State { frame: 0, made: None, glass_ready: false, targets: None, frame_bgs: Vec::new(), hybrid_ssr: None, active_size: None, stats: RtReflectStats::default() }),
         }
+    }
+
+    /// Set the active DRS render sub-rectangle (`None` when DRS is off or at full scale).
+    /// Targets stay allocated at the full depth size (zero reallocation).
+    pub fn set_active_size(&self, active: Option<(u32, u32)>) {
+        self.state.lock().unwrap().active_size = active;
     }
 
     /// Whether the hybrid SSR-first + hardware RT fallback path (`--hybrid-reflect`) was compiled in.
@@ -522,8 +531,8 @@ impl RtReflect {
         let st: &mut State = &mut guard;
         st.stats.frames += 1;
         let dt = depth.texture();
-        let size_full = (dt.width(), dt.height());
-        let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT && gb_n.texture().width() == size_full.0 && gb_n.texture().height() == size_full.1;
+        let alloc_full = (dt.width(), dt.height());
+        let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT && gb_n.texture().width() == alloc_full.0 && gb_n.texture().height() == alloc_full.1;
         let Some((vp, eye, fwd, _)) = look.current_camera().filter(|_| usable && scene.live()) else {
             st.made = None;
             st.glass_ready = false;
@@ -532,11 +541,13 @@ impl RtReflect {
         };
         let cfg = self.config;
         let glass_on = self.glass_rt.load(Ordering::Relaxed);
-        let size = ((size_full.0 / 2).max(1), (size_full.1 / 2).max(1));
-        if st.targets.as_ref().map(|t| (t.size, t.full_size, t.glass_view.is_some())) != Some((size, size_full, glass_on)) {
-            st.targets = Some(self.make_targets(size, size_full, glass_on));
+        let alloc_half = ((alloc_full.0 / 2).max(1), (alloc_full.1 / 2).max(1));
+        if st.targets.as_ref().map(|t| (t.size, t.full_size, t.glass_view.is_some())) != Some((alloc_half, alloc_full, glass_on)) {
+            st.targets = Some(self.make_targets(alloc_half, alloc_full, glass_on));
             st.made = None;
         }
+        let size_full = st.active_size.map_or(alloc_full, |(w, h)| (w.clamp(1, alloc_full.0.max(1)), h.clamp(1, alloc_full.1.max(1))));
+        let size = ((size_full.0 / 2).max(1), (size_full.1 / 2).max(1));
         let skyline_view = look.lighting_bindings().skyline_field;
         let sky_p = look.sky.parity();
         let ssr_on = look.sky.options().ssr;
@@ -627,7 +638,12 @@ impl RtReflect {
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
             prev_vp: prev.map(|p| p.vp.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
             prev_cam: prev.map(|p| p.eye.extend(1.0).to_array()).unwrap_or([0.0; 4]),
-            prev_fwd: prev.map(|p| p.fwd.extend(0.0).to_array()).unwrap_or([0.0; 4]),
+            prev_fwd: prev
+                .map(|p| {
+                    let packed = p.prev_half.map_or(0.0, |(w, h)| (w.min(4095) + h.min(4095) * 4096) as f32);
+                    p.fwd.extend(packed).to_array()
+                })
+                .unwrap_or([0.0; 4]),
             prev_height: prev.filter(|_| look.options.wave_optics).map(Cam::height_plane).unwrap_or_default(),
             params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames],
             limits: [cfg.fade_start_m, cfg.fade_end_m, cfg.max_rough, cfg.clamp],
@@ -665,7 +681,7 @@ impl RtReflect {
             }
         }
         let out = (t.out_view.clone(), t.z_view.clone());
-        st.made = Some(Cam { vp, eye, fwd });
+        st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
         st.glass_ready = t.glass_view.is_some();
         st.stats.traced_frames += 1;
         if st.glass_ready {
@@ -711,7 +727,7 @@ mod tests {
         for (roll, jitter) in [(0.0, [0.0, 0.0]), (0.34, [0.004, -0.002])] {
             camera.roll = roll;
             camera.jitter = jitter;
-            let cam = Cam { vp: camera.view_proj(), eye, fwd: camera.forward() };
+            let cam = Cam { vp: camera.view_proj(), eye, fwd: camera.forward(), prev_half: None };
             let [x, y, intercept, _] = cam.height_plane();
             for offset in [Vec3::new(-42.0, -2.66, 10.0), Vec3::new(-290.0, -2.66, 125.0), Vec3::new(-320.0, 12.0, 165.0)] {
                 let clip = cam.vp * (eye + offset).extend(1.0);

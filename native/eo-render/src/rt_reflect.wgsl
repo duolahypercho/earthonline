@@ -743,7 +743,11 @@ fn rr_hybrid_ssr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, vd: f32, rough: f
     if (look.ao_params.x < 0.5 || rr.prev_cam.w < 0.5) {
         return miss;
     }
+// sf:HYBRID_REFLECT&!DRS+
     let z_dims = vec2<i32>(textureDimensions(rr_ao_z));
+// sf:HYBRID_REFLECT&DRS+
+    let z_dims = drs_ao_dims(textureDimensions(rr_ao_z));
+// sf:HYBRID_REFLECT+
     let h_dims = vec2<i32>(textureDimensions(rr_prev_hdr));
     if (z_dims.x <= 1 || h_dims.x <= 1) {
         return miss;
@@ -1332,10 +1336,19 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (clip.w > 1e-4) {
             let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
             let dims = vec2<i32>(rr.size.xy);
+// sf:DRS-
             let f = uv * vec2<f32>(dims) - 0.5;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             let expect = dot(world - rr.prev_cam.xyz, rr.prev_fwd.xyz);
+// sf:DRS+
+            let packed_p = u32(max(rr.prev_fwd.w, 0.0) + 0.5);
+            let pdims = select(dims, max(vec2<i32>(i32(packed_p & 4095u), i32(packed_p >> 12u)), vec2<i32>(1)), packed_p != 0u);
+            let f = uv * vec2<f32>(pdims) - 0.5;
+            let base = vec2<i32>(floor(f));
+            let fr = f - floor(f);
+            let expect = dot(world - rr.prev_cam.xyz, rr.prev_fwd.xyz);
+// sf:end
 // sf:RT_REFINE+
             let z_tol = 0.03 * expect + min(0.10, 0.02 * expect + 0.008); // (`--rt-refine`) tighter up close
 // sf:end
@@ -1343,7 +1356,11 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             for (var k = 0; k < 4; k++) {
                 let o = vec2<i32>(k & 1, k >> 1);
                 let q = base + o;
+// sf:DRS-
                 if (any(q < vec2<i32>(0)) || any(q >= dims)) {
+// sf:DRS+
+                if (any(q < vec2<i32>(0)) || any(q >= pdims)) {
+// sf:end
                     continue;
                 }
                 let pg = textureLoad(rr_in_c, q, 0);
