@@ -157,6 +157,8 @@ pub struct PlayGlobals {
     foliage_photoreal: Option<bool>,
     corridor_grass: Option<bool>,
     vlog_street_assets: Option<bool>,
+    street_props_4k: Option<bool>,
+    frontage_paths: Option<bool>,
     car_density: Option<bool>,
     car_panels: Option<bool>,
     car_rt: Option<bool>,
@@ -234,6 +236,12 @@ impl PlayGlobals {
     pub(crate) fn vlog_street_assets(&self) -> Option<bool> {
         self.vlog_street_assets
     }
+    pub(crate) fn street_props_4k(&self) -> Option<bool> {
+        self.street_props_4k
+    }
+    pub(crate) fn frontage_paths(&self) -> Option<bool> {
+        self.frontage_paths
+    }
 }
 
 impl PlayGlobals {
@@ -292,6 +300,8 @@ impl PlayGlobals {
         if let Some(v) = self.foliage_photoreal { eo_render::props_lib2::set_foliage_photoreal(v); }
         if let Some(v) = self.corridor_grass { eo_landmarks::ground_cover::set_corridor_grass(v); }
         if let Some(v) = self.vlog_street_assets { eo_props::vlog_street_props::set_enabled(v); }
+        if let Some(v) = self.street_props_4k { eo_assets::street_props_4k::set_enabled(v); }
+        if let Some(v) = self.frontage_paths { eo_render::front_yard::set_frontage_paths(v); }
         if let Some(v) = self.car_density { crate::agents::set_car_density(v); }
         if let Some(v) = self.car_panels { eo_render::agents::set_car_panels(v); }
         if let Some(v) = self.car_rt { eo_render::agents::set_car_rt(v); }
@@ -354,6 +364,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(&raw));
         eo_landmarks::ground_cover::set_corridor_grass_from_args(&raw);
         eo_props::vlog_street_props::set_from_args(&raw);
+        eo_assets::street_props_4k::set_from_args(&raw);
+        eo_render::front_yard::set_frontage_paths_from_args(&raw);
         globals.apply();
         if settings_apply {
             if let Some(p) = eo_ui::settings::default_path() {
@@ -1155,6 +1167,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-corridor-grass" => g.corridor_grass = Some(false),
             "--vlog-street-assets" => g.vlog_street_assets = Some(true),
             "--no-vlog-street-assets" => g.vlog_street_assets = Some(false),
+            "--street-props-4k" => g.street_props_4k = Some(true),
+            "--no-street-props-4k" => g.street_props_4k = Some(false),
+            "--frontage-paths" => g.frontage_paths = Some(true),
+            "--no-frontage-paths" => g.frontage_paths = Some(false),
             "--optics-pbr" => g.optics_pbr = Some(true),
             "--no-optics-pbr" => g.optics_pbr = Some(false),
             "--lawn-pattern" => a.look.nature |= eo_render::look::NATURE_LAWN_PATTERN,
@@ -1798,6 +1814,10 @@ fn play_look_defaults_with(
     g.corridor_grass = Some(query("--corridor-grass", "--no-corridor-grass", None));
     // (`--vlog-street-assets`) citywide SF street-vlog 4K hero props & maximized shipped street-prop reuse
     g.vlog_street_assets = Some(query("--vlog-street-assets", "--no-vlog-street-assets", None));
+    // (`--street-props-4k`) Cycles-baked 4K PBR hero upgrades for recurring sidewalk street furniture
+    g.street_props_4k = Some(query("--street-props-4k", "--no-street-props-4k", None));
+    // (`--frontage-paths`) 4K CC0 residential/commercial entry paths, beveled path curbs, and narrow between-building side passages
+    g.frontage_paths = Some(query("--frontage-paths", "--no-frontage-paths", None));
     // (`--optics-pbr`, `--aged-signs`) remain opt-in until reviewed under the visual gate (AGENTS.md).
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and

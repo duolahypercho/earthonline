@@ -141,6 +141,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         crate::props::ground_plants::apply(&args);
         eo_render::optics_pbr::set_from_args(&raw);
         eo_props::vlog_street_props::set_from_args(&raw);
+        eo_assets::street_props_4k::set_from_args(&raw);
+        eo_render::front_yard::set_frontage_paths_from_args(&raw);
         Ok((args, o))
     }).and_then(|(args, o)| match o.mode {
         Mode2::Window => window::run(&args, &o, process_start),
@@ -449,6 +451,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--foliage-photoreal" | "--no-foliage-photoreal" => {}
             "--corridor-grass" | "--no-corridor-grass" => {}
             "--vlog-street-assets" | "--no-vlog-street-assets" => {}
+            "--street-props-4k" | "--no-street-props-4k" => {}
+            "--frontage-paths" | "--no-frontage-paths" => {}
             "--optics-pbr" | "--no-optics-pbr" => {} // applied at startup in net::intercept
             "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
             "--no-anamorphic-lens" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,

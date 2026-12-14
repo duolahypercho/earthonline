@@ -414,6 +414,12 @@ pub const SWITCHES: &[Switch] = &[
     row("--vlog-street-assets", "--no-vlog-street-assets", C::PlayGlobals, L::Query, false, true, "eo-props vlog_street_props::enabled (eo-props vlog_street_props, eo-render props_lib/props_lib2, eo-app props)", "citywide San Francisco street-vlog 4K hero props (Recology carts, Gamewell boxes, JCDecaux kiosks, cafe parklets, AWSS hydrants, Bigbelly bins) and shipped prop reuse")
         .probe(|a, r| pg(a, crate::play::PlayGlobals::vlog_street_assets).or(Some(eo_props::vlog_street_props::last_given(r).unwrap_or(false))))
         .calls(&["vlog_street_props::set_enabled(", "vlog_street_props::enabled("]),
+    row("--street-props-4k", "--no-street-props-4k", C::PlayGlobals, L::Query, false, true, "eo-assets street_props_4k::enabled (eo-render props_lib/props_lib2, eo-app props)", "Cycles-baked 4K PBR hero upgrades for 10 recurring San Francisco sidewalk street props (transit shelter, bench, historic lamp, parking meter, pay station, mailbox, newsbox, bike rack, cafe set, sandwich board)")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::street_props_4k).or(Some(eo_assets::street_props_4k::last_given(r).unwrap_or(false))))
+        .calls(&["street_props_4k::set_enabled(", "street_props_4k::enabled("]),
+    row("--frontage-paths", "--no-frontage-paths", C::PlayGlobals, L::Query, false, true, "eo-render front_yard::frontage_paths (eo-render front_yard, eo-render kit)", "4K CC0 masonry/stone residential entry paths, beveled path curbing, recessed storefront entry vestibules, and narrow between-building side passages")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::frontage_paths).or(Some(eo_render::front_yard::frontage_paths_last_given(r).unwrap_or(false))))
+        .calls(&["front_yard::set_frontage_paths(", "front_yard::frontage_paths("]),
     // (`--no-turf` is this row's group because eo-render lawn_blades.rs `enabled` reads it too)
     row("", "--no-lawn-blades", C::CommandLine, L::Leaves, true, true, "eo-render lawn_blades::enabled", "the near 3D lawn blades (drawn only with --turf)")
         .group("--no-turf"),
@@ -896,6 +902,8 @@ mod tests {
         foliage_photoreal: bool,
         corridor_grass: bool,
         vlog_street_assets: bool,
+        street_props_4k: bool,
+        frontage_paths: bool,
         tree_impostors: [bool; 2],
         survey_models: [bool; 7],
         impostor_bake: [bool; 3],
@@ -915,6 +923,8 @@ mod tests {
                 foliage_photoreal: eo_render::props_lib2::foliage_photoreal_enabled(),
                 corridor_grass: eo_landmarks::ground_cover::corridor_grass(),
                 vlog_street_assets: eo_props::vlog_street_props::enabled(),
+                street_props_4k: eo_assets::street_props_4k::enabled(),
+                frontage_paths: eo_render::front_yard::frontage_paths(),
                 tree_impostors: [ti::requested(), ti::shadows()],
                 survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
@@ -937,6 +947,8 @@ mod tests {
             eo_render::props_lib2::set_foliage_photoreal(self.foliage_photoreal);
             eo_landmarks::ground_cover::set_corridor_grass(self.corridor_grass);
             eo_props::vlog_street_props::set_enabled(self.vlog_street_assets);
+            eo_assets::street_props_4k::set_enabled(self.street_props_4k);
+            eo_render::front_yard::set_frontage_paths(self.frontage_paths);
             ti::set_enabled(self.tree_impostors[0]);
             ti::set_shadows(self.tree_impostors[1]);
             sm::set_natural_leaves(self.survey_models[0]);
