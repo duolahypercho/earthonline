@@ -159,6 +159,8 @@ pub struct PlayGlobals {
     vlog_street_assets: Option<bool>,
     car_density: Option<bool>,
     car_panels: Option<bool>,
+    car_rt: Option<bool>,
+    car_rt_maps: Option<bool>,
     traffic_street_plan: Option<bool>,
     traffic_incidents: Option<bool>,
     traffic_emergencies: Option<bool>,
@@ -292,6 +294,8 @@ impl PlayGlobals {
         if let Some(v) = self.vlog_street_assets { eo_props::vlog_street_props::set_enabled(v); }
         if let Some(v) = self.car_density { crate::agents::set_car_density(v); }
         if let Some(v) = self.car_panels { eo_render::agents::set_car_panels(v); }
+        if let Some(v) = self.car_rt { eo_render::agents::set_car_rt(v); }
+        if let Some(v) = self.car_rt_maps { eo_render::agents::set_car_rt_maps(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
         if let Some(v) = self.traffic_incidents { crate::agents::set_traffic_incidents(v); }
         if let Some(v) = self.traffic_emergencies { crate::agents::set_traffic_emergencies(v); }
@@ -1692,6 +1696,8 @@ fn play_look_defaults_with(
     a.look.sun_bounce = a.look.lighting.far_shadows > 0 && query("--sun-bounce", "--no-sun-bounce", Some(("--screen-gi", "--no-screen-gi")));
     a.look.screen_gi = query("--screen-gi", "--no-screen-gi", None);
     a.look.soft_shadows = query("--soft-shadows", "--no-soft-shadows", None);
+    a.look.rt_contact = query("--rt-contact", "--no-rt-contact", None);
+    a.look.radiance_cache = query("--radiance-cache", "--no-radiance-cache", None);
     // 5. Reflect track (`--wet-surfaces`)
     a.look.sky.wet_surfaces = query("--wet-surfaces", "--no-wet-surfaces", None);
     a.look.sky.screen_reflect = query("--screen-reflect", "--no-screen-reflect", Some(("--wet-surfaces", "--no-wet-surfaces")));
@@ -1709,6 +1715,9 @@ fn play_look_defaults_with(
     a.studio_cars = query("--studio-cars", "--no-studio-cars", Some(("--fleet-v4", "--no-fleet-v4")));
     g.car_panels = Some(query("--car-panels", "--no-car-panels", Some(("--car-finish", "--no-car-finish"))));
     g.car_density = Some(query("--car-density", "--no-car-density", Some(("--car-finish", "--no-car-finish"))));
+    let car_rt = query("--car-rt", "--no-car-rt", None);
+    g.car_rt = Some(car_rt);
+    g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
     g.traffic_street_plan = Some(query("--traffic-street-plan", "--no-traffic-street-plan", None));
     if a.look.car_lamps > 0 || a.look.car_wet > 0 {
         a.look.car_materials = 1;
@@ -7105,20 +7114,30 @@ mod play_defaults_tests {
         }
     }
 
-    /// `--car-rt-maps` (eo-render `agents::set_car_rt_maps`, a process-wide switch: this is
-    /// the one test that sets it) parses in main.rs, `--play` and `--connect`, the last form
-    /// winning, and is not part of the play look.
+    /// `--car-rt` / `--car-rt-maps` are promoted in `--play` and `--play-look` via `PlayGlobals`
+    /// (probe-only maps, zero fragment ray queries) with `--no-car-rt` / `--no-car-rt-maps` kill
+    /// switches, while staying opt-in in plain main.rs, quality tiers, and `--connect`.
     #[test]
     fn the_car_rt_maps_switch_parses_in_every_mode_and_stays_opt_in() {
         use eo_render::agents::{car_rt_maps, set_car_rt_maps};
         set_car_rt_maps(false);
-        crate::parse_args_from(&raw(&["--play-look"])).unwrap();
-        assert!(!car_rt_maps(), "not in the play look");
-        assert!(!play_look_switches().iter().any(|s| s.contains("car-rt-maps")), "opt-in, not part of the play look");
-        parse_full(&raw(&["--play", "--car-rt-maps"])).unwrap();
-        assert!(car_rt_maps(), "--play");
-        parse_full(&raw(&["--play", "--car-rt-maps", "--no-car-rt-maps"])).unwrap();
-        assert!(!car_rt_maps(), "--play: the last form wins");
+        let look = crate::parse_args_from(&raw(&["--play-look"])).unwrap();
+        let g = look.play_globals.as_ref().expect("--play-look populates play_globals");
+        assert_eq!((g.car_rt, g.car_rt_maps), (Some(true), Some(true)), "on in the play look");
+        assert!(play_look_switches().iter().any(|s| s == "--no-car-rt-maps"), "kill switch registered");
+        let look_off = crate::parse_args_from(&raw(&["--play-look", "--no-car-rt"])).unwrap();
+        let g_off = look_off.play_globals.as_ref().unwrap();
+        assert_eq!((g_off.car_rt, g_off.car_rt_maps), (Some(false), Some(false)), "--no-car-rt disables both");
+        let look_no_maps = crate::parse_args_from(&raw(&["--play-look", "--no-car-rt-maps"])).unwrap();
+        let g_nm = look_no_maps.play_globals.as_ref().unwrap();
+        assert_eq!((g_nm.car_rt, g_nm.car_rt_maps), (Some(true), Some(false)), "--no-car-rt-maps keeps --car-rt");
+        let (_, _, gp) = parse_full(&raw(&["--play", "--car-rt-maps"])).unwrap();
+        assert_eq!(gp.car_rt_maps, Some(true), "--play");
+        let (_, _, gp_off) = parse_full(&raw(&["--play", "--car-rt-maps", "--no-car-rt-maps"])).unwrap();
+        assert_eq!(gp_off.car_rt_maps, Some(false), "--play: the last form wins");
+        set_car_rt_maps(false);
+        crate::parse_args_from(&raw(&["--quality", "hyper"])).unwrap();
+        assert!(!car_rt_maps(), "tiers stay opt-in");
         crate::parse_args_from(&raw(&["--car-rt-maps"])).unwrap();
         assert!(car_rt_maps(), "main");
         crate::parse_args_from(&raw(&["--car-rt-maps", "--no-car-rt-maps"])).unwrap();
