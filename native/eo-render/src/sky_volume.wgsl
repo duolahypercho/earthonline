@@ -154,7 +154,9 @@ fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
             let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
             if (l > lref) {
                 // (stage L4, the cinematic look) VOL_CINE_AUREOLE_KEEP of the cut: the low sun's glow
-                let ns = select(near_sun, near_sun * select(VOL_CINE_AUREOLE_KEEP, 1.0, cl_cloud_sculpt_on() || spec_sky), vol_cine_on());
+                // (`skyu.cirrus.z > 2.5` mirrors `cl_cloud_sculpt_on()` without depending on sky_clouds.wgsl,
+                // because `probe_grid::atmo_source()` slices `vol_atmo_sky` into `probe_sky.wgsl` standalone).
+                let ns = select(near_sun, near_sun * select(VOL_CINE_AUREOLE_KEEP, 1.0, skyu.cirrus.z > 2.5 || spec_sky), vol_cine_on());
                 let k = mix(1.0, min(g_model / max(g_look, 1e-9), 1.0), ns * (1.0 - ph));
                 c = c * ((lref + (l - lref) * k) / l);
             }
