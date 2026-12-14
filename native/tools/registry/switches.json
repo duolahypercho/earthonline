@@ -4,12 +4,12 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1171,
-  "names": 1895,
+  "features": 1172,
+  "names": 1897,
   "kill_only": 306,
   "opt_in_only": 141,
-  "both_forms": 724,
-  "play_look_on": 238,
+  "both_forms": 725,
+  "play_look_on": 239,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 30,
@@ -22,7 +22,7 @@
   "CA": 58,
   "CH": 36,
   "DA": 2,
-  "GA": 313,
+  "GA": 314,
   "LF": 19,
   "LI": 127,
   "ON": 8,
@@ -27984,6 +27984,47 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "real-switchbacks",
+   "on": "--real-switchbacks",
+   "off": "--no-real-switchbacks",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-street"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
+    "native/eo-street/src/options.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-14",
+   "added_commit": "b5769ccd",
+   "parser": {
+    "--real-switchbacks": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-real-switchbacks": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
