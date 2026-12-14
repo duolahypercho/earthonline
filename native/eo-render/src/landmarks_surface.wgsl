@@ -4840,15 +4840,16 @@ fn lm_conservatory_surface(
         }
         return;
     }
-    // Ferry Building nave roof monitor clerestory & skylight (`LM_FERRY_CLERESTORY`): smooth architectural
-    // glazing by day, subtle warm golden interior clerestory HDR glow at dusk/night.
+    // Ferry Building nave roof monitor clerestory & wing 2F arched windows (`LM_FERRY_CLERESTORY`):
+    // smooth reflective architectural glazing by day, subtle warm reflective interior ambience at
+    // dusk/night (`Y ~ 48-70`, while the 3 central pavilion arches use transparent `pavilion-glass:clear-glass`).
     (*s).rough = 0.08;
     (*s).metal = 0.0;
     (*s).env = 0;
     let lamps_cl = skyu.night.x;
     if (lamps_cl > 0.001) {
         let side_w = 0.45 + 0.55 * (1.0 - abs(n.y));
-        rm_emit = rm_emit + vec3<f32>(1.15, 0.80, 0.40) * (lamps_cl * side_w);
+        rm_emit = rm_emit + vec3<f32>(0.34, 0.25, 0.14) * (lamps_cl * side_w);
     }
 }
 
@@ -5917,13 +5918,16 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
 // `lm_flood3`: a floodlit material lit by its projector rig (`base`: first
 // projector, the rig's origin y, count; LM_PROJ three rows a projector:
 // offset from (anchor x, origin y, anchor z) and axis cd, aim and cos of
-// the field angle, cos of the beam angle, spill share, interior flag). Each
-// projector gives E = I(theta) N.L / d^2 lux, I full inside the beam,
-// smoothstepped to none at the field, plus its spill over the forward
-// hemisphere; the lit surface's radiance is E (albedo (1 - metal) / pi +
-// GGX), in the floodlights' colour (3,500 K), in the night lighting's units
-// (lamp_k a lux), times the scene AO. An interior projector lights a
-// translucent skin from inside: |N.L|, E albedo / pi.
+// the field angle, cos of the beam angle, spill share, interior flag,
+// colour-temperature mode in `c.w`). Each projector gives E = I(theta) N.L / d^2
+// lux, I full inside the beam, smoothstepped to none at the field, plus its
+// spill over the forward hemisphere; the lit surface's radiance is
+// E (albedo (1 - metal) / pi + GGX), tinted per projector (`c.w`: 0 default
+// `LM_TOWER_FLOOD_RGB`, 1 5000K cool-neutral architectural LED white, 2 2800K
+// golden-amber sunburst, 3 5200K crisp architectural white, 4 pure neutral
+// white `[1, 1, 1]`), in the night lighting's units (lamp_k a lux), times the
+// scene AO. An interior / two-sided projector (`c.z > 0.5`) lights a surface
+// with |N.L|, E albedo / pi.
 fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
     if ((m.flags & LM_F_FLOOD) == 0u) {
         return;
@@ -5954,18 +5958,30 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
             continue;
         }
         let e = a.w * beam / d2;
+        var rgb = LM_TOWER_FLOOD_RGB;
+        if (c.w >= 0.5) {
+            if (c.w < 1.5) {
+                rgb = vec3<f32>(0.96, 1.00, 1.08);
+            } else if (c.w < 2.5) {
+                rgb = vec3<f32>(1.28, 0.86, 0.34);
+            } else if (c.w < 3.5) {
+                rgb = vec3<f32>(1.02, 1.04, 1.15);
+            } else {
+                rgb = vec3<f32>(1.0, 1.0, 1.0);
+            }
+        }
         if (c.z > 0.5) {
-            lo = lo + e * abs(dot(nn, l)) * (*s).albedo / LK_PI;
+            lo = lo + e * abs(dot(nn, l)) * (*s).albedo * rgb / LK_PI;
             continue;
         }
         let nl = dot(nn, l);
         if (nl <= 0.0) {
             continue;
         }
-        lo = lo + e * nl * (diffuse / LK_PI + lk_ggx(nn, v, l, f0, rough));
+        lo = lo + e * nl * (diffuse / LK_PI + lk_ggx(nn, v, l, f0, rough)) * rgb;
     }
     let ao = ao_multi_bounce(ao_fetch(world).a);
-    rm_emit = rm_emit + lo * ao * LM_TOWER_FLOOD_RGB * skyu.bloom_w2.z * dusk;
+    rm_emit = rm_emit + lo * ao * skyu.bloom_w2.z * dusk;
 }
 
 fn lm_precast_height(uv: vec2<f32>, cellm: vec2<f32>) -> f32 {
