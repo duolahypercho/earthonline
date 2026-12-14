@@ -1134,6 +1134,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
+            "--hyper-tonemap" => a.look.hyper_tonemap = true,
+            "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             // canonical group 3: volumetric clouds (`--volumetric-clouds` / `--no-volumetric-clouds`)
             "--volumetric-clouds" | "--no-volumetric-clouds" => {
                 let on = s == "--volumetric-clouds";
@@ -1874,6 +1876,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
                          --taa, --taa-polish, --render-scale <0.5..1.0>, --taau, --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
     --anamorphic         Add horizontal streaks and oval bokeh with the cinematic camera (--play or --play-look)\n\
     --no-anamorphic      Restore the standard lens (default)\n\
+    --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (opt-in; --no-hyper-tonemap: off)\n\
     --cinematic-reflections    Match reflected light to the sky's radiance\n\
     --no-cinematic-reflections Restore the standard reflection lighting (default)\n\
   Experimental (Metal caution — off in all presets):\n\
