@@ -4,12 +4,12 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1191,
-  "names": 1936,
+  "features": 1192,
+  "names": 1938,
   "kill_only": 305,
   "opt_in_only": 141,
-  "both_forms": 745,
-  "play_look_on": 242,
+  "both_forms": 746,
+  "play_look_on": 243,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 29,
@@ -22,7 +22,7 @@
   "CA": 58,
   "CH": 45,
   "DA": 2,
-  "GA": 320,
+  "GA": 321,
   "LF": 19,
   "LI": 128,
   "ON": 8,
@@ -166,6 +166,47 @@
      "ui": "accepted"
     },
     "--no-aaa-buildings": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "adapt-glare",
+   "on": "--adapt-glare",
+   "off": "--no-adapt-glare",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/adapt_glare.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-14",
+   "added_commit": "249c6ae7",
+   "parser": {
+    "--adapt-glare": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-adapt-glare": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",

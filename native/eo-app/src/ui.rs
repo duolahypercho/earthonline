@@ -546,7 +546,9 @@ pub(crate) fn apply_feature_overrides_with(
                 args.look.sky.cinematic = true;
                 args.look.sky.cine_camera = true;
                 let keep_opt_in = args.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_ANAMORPHIC | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE);
+                    & (eo_render::cine_post::CAM_BIT_ANAMORPHIC
+                        | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE
+                        | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
                 args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
                 if args.look.photo_finish == 0 {
                     args.look.photo_finish = 1;
@@ -612,6 +614,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
         if sw.take("--quality", Some(s.performance.lighting.as_str())).is_ok() {
             let saved_structures = args.structures;
             let saved_npc = (args.npc, args.player_dna.clone());
+            let saved_cam_bits = args.look.sky.cam_bits;
             let saved_rt = (
                 args.look.glass_rt,
                 args.look.rt_shadows,
@@ -624,6 +627,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
             sw.apply(args);
             args.structures = saved_structures;
             (args.npc, args.player_dna) = saved_npc;
+            args.look.sky.cam_bits = saved_cam_bits;
             (
                 args.look.glass_rt,
                 args.look.rt_shadows,
@@ -956,6 +960,8 @@ impl Flags {
                 "--no-camera-hue" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_HUE,
                 "--anamorphic-lens" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
                 "--no-anamorphic-lens" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+                "--adapt-glare" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
+                "--no-adapt-glare" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
                 "--shade-exposure" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
                 "--no-shade-exposure" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
                 "--car-finish" => args.look.car_finish = 1,

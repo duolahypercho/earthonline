@@ -266,9 +266,9 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
         }
         cam_cols[col] = t;
     }
-    // (`--lens-flare` / `--anamorphic-lens`) the cell's point source: its brightest block over the threshold, the
+    // (`--lens-flare` / `--anamorphic-lens` / `--adapt-glare`) the cell's point source: its brightest block over the threshold, the
     // first thread holding it refines and tests it.
-    if (SF_CAM_FLARE || SF_CAM_ANAMORPHIC) {
+    if (SF_CAM_FLARE || SF_CAM_ANAMORPHIC || SF_CAM_ADAPT_GLARE) {
         if (blk > CAM_FLARE_DETECT) {
             atomicMax(&wg_star, bitcast<u32>(blk));
         }
@@ -421,8 +421,8 @@ var<workgroup> wa_sun: array<f32, 64>;
 var<workgroup> wa_af: array<vec2<f32>, 64>;
 // the frame's range: the log luminance (exposed by the hour's exposure) at its dark
 // end (`CAM_RANGE_SHARE.x` of the metered weight), its bright end (`CAM_RANGE_SHARE.y`
-// of the whole frame) and its brightest sources (`CAM_TOP_SHARE` of the whole frame).
-var<workgroup> wa_range: array<f32, 3>;
+// of the whole frame), its brightest sources (`CAM_TOP_SHARE`), and its 99.98% peak (`GLARE_PEAK_SHARE`).
+var<workgroup> wa_range: array<f32, 4>;
 
 @compute @workgroup_size(128)
 fn cam_adapt(@builtin(local_invocation_index) li: u32) {
@@ -466,6 +466,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         wa_range[0] = CAM_HIST_LO;
         wa_range[1] = CAM_HIST_HI;
         wa_range[2] = CAM_HIST_HI;
+        wa_range[3] = CAM_HIST_HI;
     }
     workgroupBarrier();
     let bw = (CAM_HIST_HI - CAM_HIST_LO) / f32(CAM_HIST_BINS);
@@ -475,8 +476,9 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         wa_range[0] = edge + bw * clamp((q0 - a) / v, 0.0, 1.0);
     }
     let a2 = wa_cum2[i] - v2;
-    for (var e = 1u; e < 3u; e = e + 1u) {
-        let q = select(CAM_RANGE_SHARE.y, CAM_TOP_SHARE, e == 2u) * total2;
+    for (var e = 1u; e < 4u; e = e + 1u) {
+        let share = select(select(CAM_RANGE_SHARE.y, CAM_TOP_SHARE, e == 2u), GLARE_PEAK_SHARE, e == 3u);
+        let q = share * total2;
         if (v2 > 0.0 && a2 < q && wa_cum2[i] >= q) {
             wa_range[e] = edge + bw * clamp((q - a2) / v2, 0.0, 1.0);
         }
@@ -633,6 +635,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         }
         // Looking away from the opening releases the target immediately. Keep the
         // previous exposure in range while it converges to that darker scene.
+        let prev_gain = select(1.0, max(st.gain, 1e-6), st.init > 0.5 && st.gain > 0.0 && st.gain == st.gain);
         let rel = clamp(ev - ev_hour, -history_limit, lift_limit);
         st.ev = ev_hour + rel;
         st.gain = exp2(rel);
@@ -819,6 +822,70 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             st.wb_g = wb.g;
             st.wb_b = wb.b;
             st.wb_ok = 1.0;
+        }
+        // (`--adapt-glare`) transient dark-to-light eye-adaptation glare state machine.
+        if (SF_CAM_ADAPT_GLARE) {
+            let mean_scene = st.mean - ev_hour;
+            let top_scene = max(wa_range[2] - ev_hour, wa_range[3] - ev_hour - 0.5);
+            let dims_f = vec2<f32>(textureDimensions(cam_src));
+            let star_flux_exp = cam_star_foveal_flux(dims_f);
+            let star_ev_scene = select(
+                mean_scene,
+                log2(max(star_flux_exp / 0.015, 1e-4)) - log2(max(look.key.w * prev_gain, 1e-6)),
+                star_flux_exp > 1e-4,
+            );
+            let sun_ev_scene = select(
+                mean_scene,
+                log2(max(wa_sun[0] / 64.0 / max(look.key.w, 1e-6), 1e-6)),
+                wa_sun[0] > 1e-4,
+            );
+            let peak_scene = max(max(top_scene, mean_scene), max(star_ev_scene, sun_ev_scene));
+            if (cut || !(st.glare_adapt_ev == st.glare_adapt_ev) || !(st.glare_peak_ev == st.glare_peak_ev)) {
+                st.glare_adapt_ev = mean_scene;
+                st.glare_peak_ev = peak_scene;
+                st.glare_burst = 0.0;
+                st.glare_phase = 0.0;
+                st.glare_veil = 0.0;
+            } else {
+                let dt = clamp(skyu.taa.w, 1.0 / 240.0, 0.25);
+                let alt_deg = degrees(asin(clamp(look.sun.y, -1.0, 1.0)));
+                let day = smoothstep(-9.0, 2.0, alt_deg);
+                let day_pupil = 1.0 - smoothstep(GLARE_PUPIL_DAY_EV.x, GLARE_PUPIL_DAY_EV.y, st.glare_adapt_ev);
+                let pupil_open = clamp(max(day_pupil, GLARE_PUPIL_NIGHT_MIN * (1.0 - day)), 0.0, 1.0);
+                let drv_global = smoothstep(GLARE_GLOBAL_JUMP_EV.x, GLARE_GLOBAL_JUMP_EV.y, max(mean_scene - st.glare_adapt_ev, 0.0));
+                let drv_peak = smoothstep(GLARE_PEAK_JUMP_EV.x, GLARE_PEAK_JUMP_EV.y, max(peak_scene - st.glare_peak_ev, 0.0));
+                let bright_gate = smoothstep(GLARE_BRIGHT_GATE_EV.x, GLARE_BRIGHT_GATE_EV.y, peak_scene + st.ev - log2(0.18));
+                let drive = clamp(max(drv_global, drv_peak) * pupil_open * bright_gate, 0.0, 1.0);
+                let veil_drive = clamp(drv_global * pupil_open * bright_gate, 0.0, 1.0);
+
+                let b_rate = select(GLARE_DECAY_RATE, GLARE_ATTACK_RATE, drive > st.glare_burst);
+                var burst = st.glare_burst + (drive - st.glare_burst) * (1.0 - exp(-dt * b_rate));
+                if (drive < 0.002 && burst < 0.004) {
+                    burst = 0.0;
+                }
+                let v_rate = select(GLARE_VEIL_DECAY_RATE, GLARE_ATTACK_RATE * 0.65, veil_drive > st.glare_veil);
+                var veil = st.glare_veil + (veil_drive - st.glare_veil) * (1.0 - exp(-dt * v_rate));
+                if (veil_drive < 0.002 && veil < 0.004) {
+                    veil = 0.0;
+                }
+                let a_rate = select(GLARE_ADAPT_DOWN_RATE, GLARE_ADAPT_UP_RATE, mean_scene > st.glare_adapt_ev);
+                let p_rate = select(GLARE_PEAK_DOWN_RATE, GLARE_PEAK_UP_RATE, peak_scene > st.glare_peak_ev);
+                st.glare_adapt_ev = st.glare_adapt_ev + (mean_scene - st.glare_adapt_ev) * (1.0 - exp(-dt * a_rate));
+                st.glare_peak_ev = st.glare_peak_ev + (peak_scene - st.glare_peak_ev) * (1.0 - exp(-dt * p_rate));
+                st.glare_burst = clamp(burst, 0.0, 1.0);
+                st.glare_veil = clamp(veil, 0.0, 1.0);
+                if (st.glare_burst > 0.0) {
+                    st.glare_phase = (st.glare_phase + dt * GLARE_SHIMMER_SPEED) % 62.831853;
+                } else {
+                    st.glare_phase = 0.0;
+                }
+            }
+        } else {
+            st.glare_adapt_ev = 0.0;
+            st.glare_peak_ev = 0.0;
+            st.glare_burst = 0.0;
+            st.glare_phase = 0.0;
+            st.glare_veil = 0.0;
         }
         st.init = 1.0;
         cam_state = st;
