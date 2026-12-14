@@ -1,12 +1,15 @@
 //! Pure-WGSL Temporal Super Resolution (`--tsr` / `--no-tsr`), edge-aware depth upsampling,
 //! and zero-allocation DRS target/sub-rect plumbing tests.
 
+use eo_agents::library::Library;
+use eo_agents::people::Atlas;
+use eo_agents::{AgentMaterial, AgentVertex, CLASS_VEHICLE, GpuAgent, GpuMesh, GpuModel, M_PAINT};
 use eo_render::camera::Camera;
 use eo_render::look::{self, LightingOptions, LookOptions, ShaderFeatures};
 use eo_render::scene::{GpuObject, ObjectKind, Vertex};
 use eo_render::sky::SkyOptions;
 use eo_render::{GpuContext, GpuOptions, Renderer, Targets, read_mapped, wgpu};
-use glam::Vec3;
+use glam::{Quat, Vec3, Vec4};
 use wgpu::naga;
 
 const W: u32 = 192;
@@ -351,5 +354,235 @@ fn tsr_gpu_renders_cleanly_converges_confidence_resets_on_cut_and_keeps_medium_p
         if let Some(e) = pollster::block_on(scope.pop()) {
             panic!("DRS sub-rect validation error: {e}");
         }
+    }
+}
+
+fn synthetic_vehicle_library() -> Library {
+    let mut lib = Library::default();
+    let mut atlas = Atlas { res: 4, ..Default::default() };
+    for k in 0..3 {
+        let px = match k {
+            0 => [220u8, 220, 224, 255],
+            1 => [128u8, 128, 255, 255],
+            _ => [255u8, 128, 0, 255],
+        };
+        atlas.maps[k] = px.repeat(16);
+    }
+    lib.atlases.push(atlas);
+    lib.meta.atlas_res = 4;
+    lib.meta.clip_frames = [1, 1, 1, 1];
+    lib.meta.clip_base = [0, 1, 2, 3];
+    lib.materials.push(AgentMaterial {
+        base: [0.88, 0.90, 0.92, 1.0],
+        params: [0.28, 0.15, 1.0, 0.0],
+        flags: M_PAINT,
+        ..Default::default()
+    });
+    for _ in 0..8 {
+        lib.bones.push([1.0, 0.0, 0.0, 0.0]);
+        lib.bones.push([0.0, 1.0, 0.0, 0.0]);
+        lib.bones.push([0.0, 0.0, 1.0, 0.0]);
+    }
+    // Solid vehicle box [-2.0, 0.0, -1.0]..[2.0, 2.2, 1.0] with outward face normals.
+    let (mn, mx) = ([-2.0f32, 0.0, -1.0], [2.0f32, 2.2, 1.0]);
+    let faces: [([[f32; 3]; 4], [i8; 4]); 6] = [
+        ([[mn[0], mn[1], mx[2]], [mx[0], mn[1], mx[2]], [mx[0], mx[1], mx[2]], [mn[0], mx[1], mx[2]]], [0, 0, 127, 0]),
+        ([[mx[0], mn[1], mn[2]], [mn[0], mn[1], mn[2]], [mn[0], mx[1], mn[2]], [mx[0], mx[1], mn[2]]], [0, 0, -127, 0]),
+        ([[mn[0], mx[1], mx[2]], [mx[0], mx[1], mx[2]], [mx[0], mx[1], mn[2]], [mn[0], mx[1], mn[2]]], [0, 127, 0, 0]),
+        ([[mn[0], mn[1], mn[2]], [mx[0], mn[1], mn[2]], [mx[0], mn[1], mx[2]], [mn[0], mn[1], mx[2]]], [0, -127, 0, 0]),
+        ([[mx[0], mn[1], mx[2]], [mx[0], mn[1], mn[2]], [mx[0], mx[1], mn[2]], [mx[0], mx[1], mx[2]]], [127, 0, 0, 0]),
+        ([[mn[0], mn[1], mn[2]], [mn[0], mn[1], mx[2]], [mn[0], mx[1], mx[2]], [mn[0], mx[1], mn[2]]], [-127, 0, 0, 0]),
+    ];
+    for (quad, nrm) in faces {
+        let b = lib.vertices.len() as u32;
+        for pos in quad {
+            lib.vertices.push(AgentVertex { pos, normal: nrm, uv: [0, 0], joints: [0; 4], weights: [0; 4], tag: 0 });
+        }
+        lib.indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+    lib.meshes.push(GpuMesh {
+        first_index: 0,
+        index_count: lib.indices.len() as u32,
+        glass_first: lib.indices.len() as u32,
+        glass_count: 0,
+        base_vertex: 0,
+        pad: [0, 0, 0],
+    });
+    lib.models.push(GpuModel {
+        meshes: [0, 0, 0, 0],
+        center: [0.0, 1.1, 0.0],
+        radius: 2.5,
+        class: CLASS_VEHICLE,
+        ..Default::default()
+    });
+    lib
+}
+
+fn project_box_px(cam: &Camera, center: Vec3, half: Vec3) -> (u32, u32, u32, u32) {
+    let vp = cam.view_proj();
+    let (mut x0, mut y0, mut x1, mut y1) = (W as f32, H as f32, 0.0f32, 0.0f32);
+    for i in 0..8 {
+        let p = Vec3::new(
+            center.x + if i & 1 != 0 { half.x } else { -half.x },
+            center.y + if i & 2 != 0 { half.y } else { -half.y },
+            center.z + if i & 4 != 0 { half.z } else { -half.z },
+        );
+        let c: Vec4 = vp * p.extend(1.0);
+        if c.w > 1e-4 {
+            let sx = (c.x / c.w * 0.5 + 0.5) * W as f32;
+            let sy = (0.5 - c.y / c.w * 0.5) * H as f32;
+            x0 = x0.min(sx);
+            x1 = x1.max(sx);
+            y0 = y0.min(sy);
+            y1 = y1.max(sy);
+        }
+    }
+    let px0 = (x0.ceil() as i32).clamp(0, W as i32 - 1) as u32;
+    let py0 = (y0.ceil() as i32).clamp(0, H as i32 - 1) as u32;
+    let px1 = (x1.floor() as i32).clamp(px0 as i32, W as i32 - 1) as u32;
+    let py1 = (y1.floor() as i32).clamp(py0 as i32, H as i32 - 1) as u32;
+    (px0, py0, px1, py1)
+}
+
+fn mean_conf_rect(raw: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
+    let mut sum = 0.0f32;
+    let mut count = 0u32;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let idx = ((y * W + x) * 2) as usize;
+            sum += raw[idx] as f32 / 255.0;
+            count += 1;
+        }
+    }
+    sum / count.max(1) as f32
+}
+
+/// Regression test for camera-relative motion (`v - cam_v`), geometric-only disocclusion,
+/// and gentle camera-walk confidence decay in Pure-WGSL TSR:
+/// - A parked vehicle (`rs_vel` contains camera-only motion `v == cam_v`) during a smooth
+///   camera walk (~2 px/frame) must retain high temporal confidence (`> 0.60`), at both
+///   native (`1.0`) and upscaled (`0.67`) render scales.
+/// - A genuinely driving vehicle (`obj_v = v - cam_v >> 0.75 px/frame`) during the same
+///   camera walk must still drop temporal confidence cleanly to prevent ghosting.
+#[test]
+fn tsr_camera_walk_retains_confidence_on_parked_agent_and_adapts_on_moving_agent() {
+    let ctx = ctx();
+    let d = &ctx.device;
+    let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
+
+    let mut opts = LookOptions {
+        ao: false,
+        lighting: LightingOptions::OFF,
+        sky: SkyOptions {
+            tsr: true,
+            taa: true,
+            taa_polish: true,
+            motion_vectors: true,
+            render_scale: 1.0,
+            ..SkyOptions::default()
+        },
+        ..LookOptions::default()
+    };
+    let f = ShaderFeatures::of(&opts, false, false, false);
+    let mut r = build_scene(&ctx, f, opts);
+    let lib = synthetic_vehicle_library();
+    r.attach_agents(&ctx, &lib).expect("attach synthetic vehicle library");
+
+    look::with_shader_features(f, || {
+        let (_out, ov) = make_out_target(d);
+        let targets = Targets::new(d, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+
+        for (label, render_scale) in [("walk-1.0", 1.0_f32), ("walk-0.67", 0.67_f32)] {
+            opts.sky.render_scale = render_scale;
+            r.look.set_options(d, opts);
+
+            // Reset history with a camera cut far away before each walk sequence.
+            let reset_cam = Camera::new(Vec3::new(80.0, 12.0, 80.0), 0.0, -0.2, W as f32 / H as f32);
+            r.look.sky.set_clock(10.0, 1.0 / 60.0);
+            r.update(&ctx.queue, &reset_cam);
+            {
+                let mut enc = d.create_command_encoder(&Default::default());
+                r.encode(&mut enc, &ov, None, &targets.depth, None);
+                ctx.queue.submit([enc.finish()]);
+            }
+
+            // 1. Parked vehicle (`speed = 0.0`, fixed world position) under smooth lateral camera walk (~2 px/frame).
+            let parked_pos = Vec3::new(0.0, 0.0, 2.0);
+            let parked_agent = GpuAgent {
+                pos: parked_pos.to_array(),
+                model: 0,
+                rot: Quat::IDENTITY.to_array(),
+                color: 0xffe8e8ec,
+                scale: 1.0,
+                speed: 0.0,
+                ..Default::default()
+            };
+            let mut last_cam = reset_cam;
+            for step in 0..14u32 {
+                r.look.sky.set_clock(20.0 + step as f64 / 60.0, 1.0 / 60.0);
+                r.agents.get().unwrap().upload(&ctx.queue, &[parked_agent]);
+                let cam = Camera::new(Vec3::new(-1.3 + step as f32 * 0.20, 1.6, 11.5), 0.0, -0.05, W as f32 / H as f32);
+                r.update(&ctx.queue, &cam);
+                let mut enc = d.create_command_encoder(&Default::default());
+                r.encode(&mut enc, &ov, None, &targets.depth, None);
+                ctx.queue.submit([enc.finish()]);
+                last_cam = cam;
+            }
+            let (px0, py0, px1, py1) = project_box_px(&last_cam, parked_pos + Vec3::new(0.0, 1.1, 0.0), Vec3::new(1.5, 0.75, 0.6));
+            assert!(px1 > px0 + 8 && py1 > py0 + 6, "{label}: parked car must project to a sizeable screen rect ({px0},{py0})..({px1},{py1})");
+            let c0 = read_texture_bytes(&ctx, r.look.sky.tsr_conf_view(0).unwrap().texture(), 2);
+            let c1 = read_texture_bytes(&ctx, r.look.sky.tsr_conf_view(1).unwrap().texture(), 2);
+            let parked_conf = mean_conf_rect(&c0, px0, py0, px1, py1).max(mean_conf_rect(&c1, px0, py0, px1, py1));
+            assert!(
+                parked_conf > 0.60,
+                "{label}: parked vehicle under camera walk must retain high TSR confidence > 0.60 (got {parked_conf:.3})"
+            );
+
+            // Reset history before driving-vehicle pass.
+            r.look.sky.set_clock(40.0, 1.0 / 60.0);
+            r.update(&ctx.queue, &reset_cam);
+            {
+                let mut enc = d.create_command_encoder(&Default::default());
+                r.encode(&mut enc, &ov, None, &targets.depth, None);
+                ctx.queue.submit([enc.finish()]);
+            }
+
+            // 2. Genuinely driving vehicle (`obj_v >> 0.75 px/frame`) under the same camera walk.
+            let mut last_drive_pos = Vec3::ZERO;
+            for step in 0..14u32 {
+                r.look.sky.set_clock(50.0 + step as f64 / 60.0, 1.0 / 60.0);
+                let drive_pos = Vec3::new(-3.2 + step as f32 * 0.45, 0.0, 2.0);
+                let driving_agent = GpuAgent {
+                    pos: drive_pos.to_array(),
+                    model: 0,
+                    rot: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
+                    color: 0xffe8e8ec,
+                    scale: 1.0,
+                    speed: 27.0,
+                    ..Default::default()
+                };
+                r.agents.get().unwrap().upload(&ctx.queue, &[driving_agent]);
+                let cam = Camera::new(Vec3::new(-1.3 + step as f32 * 0.20, 1.6, 11.5), 0.0, -0.05, W as f32 / H as f32);
+                r.update(&ctx.queue, &cam);
+                let mut enc = d.create_command_encoder(&Default::default());
+                r.encode(&mut enc, &ov, None, &targets.depth, None);
+                ctx.queue.submit([enc.finish()]);
+                last_cam = cam;
+                last_drive_pos = drive_pos;
+            }
+            let (dx0, dy0, dx1, dy1) = project_box_px(&last_cam, last_drive_pos + Vec3::new(0.0, 1.1, 0.0), Vec3::new(0.6, 0.75, 1.5));
+            assert!(dx1 > dx0 + 4 && dy1 > dy0 + 6, "{label}: driving car must project to a valid screen rect ({dx0},{dy0})..({dx1},{dy1})");
+            let d0 = read_texture_bytes(&ctx, r.look.sky.tsr_conf_view(0).unwrap().texture(), 2);
+            let d1 = read_texture_bytes(&ctx, r.look.sky.tsr_conf_view(1).unwrap().texture(), 2);
+            let driving_conf = mean_conf_rect(&d0, dx0, dy0, dx1, dy1).min(mean_conf_rect(&d1, dx0, dy0, dx1, dy1));
+            assert!(
+                driving_conf < parked_conf - 0.15,
+                "{label}: genuinely driving vehicle must decay TSR confidence below parked vehicle (driving={driving_conf:.3}, parked={parked_conf:.3})"
+            );
+        }
+    });
+
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        panic!("TSR camera walk validation error: {e}");
     }
 }

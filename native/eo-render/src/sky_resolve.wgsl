@@ -1268,36 +1268,45 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
         }
 // sf:TSR+
         let hist_dims = vec2<f32>(out_dims);
+        // Closest-depth world offset at `best_p` for camera-only screen velocity `cam_v`.
+        var best_rel = rel;
+        if (best_d > d && best_d > 0.0) {
+            let buv = (vec2<f32>(best_p) + 0.5) / vec2<f32>(dims);
+            let bndc = vec2<f32>(buv.x * 2.0 - 1.0, 1.0 - buv.y * 2.0);
+            let bw = look.inv_view_proj * vec4<f32>(bndc, best_d, 1.0);
+            best_rel = bw.xyz / bw.w;
+            let bfwd = max(dot(normalize(best_rel), look.cam_fwd.xyz), 1e-3);
+            let bfar = 1e-9 / best_d / bfwd;
+            if (bfar > length(best_rel)) {
+                best_rel = normalize(best_rel) * bfar;
+            }
+        }
+        let cam_world = skyu.eye.xyz + best_rel;
+        var prev_world = cam_world;
+// sf:TSR&ESCALATORS+
+        if (v.x > 1000.0) {
+            prev_world = esc_prev_point(prev_world, skyu.wet.w, skyu.taa.w);
+        }
+// sf:TSR+
+        let pc = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
+        let cc = skyu.vp * vec4<f32>(cam_world, 1.0);
+        let cam_proj_ok = pc.w > 1e-4 && cc.w > 1e-4;
+        let pc_w = select(1.0, pc.w, abs(pc.w) > 1e-4);
+        let cc_w = select(1.0, cc.w, abs(cc.w) > 1e-4);
+        let puv = vec2<f32>(pc.x / pc_w * 0.5 + 0.5, 0.5 - pc.y / pc_w * 0.5);
+        let cur_uv = vec2<f32>(cc.x / cc_w * 0.5 + 0.5, 0.5 - cc.y / cc_w * 0.5);
+        let cam_v = cur_uv - puv;
+        let re_rel = select(rel, best_rel, v.x > 1000.0);
         var prev_uv: vec2<f32>;
         var moving = 0.0;
-        var re_rel = rel;
         if (v.x > 1000.0) {
-            if (best_d > d && best_d > 0.0) {
-                let buv = (vec2<f32>(best_p) + 0.5) / vec2<f32>(dims);
-                let bndc = vec2<f32>(buv.x * 2.0 - 1.0, 1.0 - buv.y * 2.0);
-                let bw = look.inv_view_proj * vec4<f32>(bndc, best_d, 1.0);
-                re_rel = bw.xyz / bw.w;
-                let bfwd = max(dot(normalize(re_rel), look.cam_fwd.xyz), 1e-3);
-                let bfar = 1e-9 / best_d / bfwd;
-                if (bfar > length(re_rel)) {
-                    re_rel = normalize(re_rel) * bfar;
-                }
-            }
-            var prev_world = skyu.eye.xyz + re_rel;
-// sf:TSR&ESCALATORS+
-            prev_world = esc_prev_point(prev_world, skyu.wet.w, skyu.taa.w);
-// sf:TSR+
-            let pc = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
-            let puv = vec2<f32>(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
-            let cc = skyu.vp * vec4<f32>(skyu.eye.xyz + re_rel, 1.0);
-            let cur_uv = vec2<f32>(cc.x / cc.w * 0.5 + 0.5, 0.5 - cc.y / cc.w * 0.5);
-            prev_uv = uv + (puv - cur_uv);
+            prev_uv = select(vec2<f32>(-1.0), uv - cam_v, cam_proj_ok);
         } else {
             prev_uv = uv - v;
-            moving = 1.0;
-// sf:TSR&MOTION_VECTORS+
-            moving = smoothstep(0.05, 0.45, length(v * hist_dims));
-// sf:TSR+
+            // Measure object-relative screen motion (`v - cam_v`) so parked cars, calm trees,
+            // and 3D grass blades moving only with the camera stay at `moving ~= 0`.
+            let obj_v = select(v, v - cam_v, cam_proj_ok);
+            moving = smoothstep(0.15, 0.75, length(obj_v * hist_dims));
         }
         if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
             *out_conf = vec2<f32>(0.0, 0.0);
@@ -1309,12 +1318,11 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
         }
 
         let speed = length((uv - prev_uv) * hist_dims);
-        var vel_disc = 0.0;
-        if (v.x <= 1000.0 && vc_vel.x <= 1000.0) {
-            vel_disc = smoothstep(1.0, 4.0, length((v - vc_vel) * hist_dims));
-        } else if ((v.x <= 1000.0) != (vc_vel.x <= 1000.0)) {
-            vel_disc = smoothstep(0.5, 2.5, speed);
-        }
+        // Compare effective screen velocities at `best_p` and `p` using camera-only `cam_v` for VEL_NONE
+        // pixels so parked cars/trees/grass bordering static asphalt or sky have `vel_disc ~= 0`.
+        let eff_v = select(v, cam_v, v.x > 1000.0);
+        let eff_vc = select(vc_vel, cam_v, vc_vel.x > 1000.0);
+        let vel_disc = select(0.0, smoothstep(1.0, 4.0, length((eff_v - eff_vc) * hist_dims)), cam_proj_ok || (v.x <= 1000.0 && vc_vel.x <= 1000.0));
 
         // Rounded YCoCg moments (blend 9-tap box and 5-tap cross) + local high-frequency contrast.
         m1 = m1 / 9.0;
@@ -1330,9 +1338,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
         let prev_conf = prev_cl.r;
         let prev_lock = prev_cl.g;
 
-        // Depth + velocity discontinuity disocclusion rejection.
+        // Purely geometric depth + velocity discontinuity disocclusion rejection (matching TAA_POLISH).
         let depth_edge = select(0.0, clamp((best_d - d_min) / max(best_d, 1e-5), 0.0, 1.0), best_d > 0.0);
-        var disocc = max(
+        var geom_disocc = max(
             select(0.0, smoothstep(0.18, 0.55, depth_edge) * smoothstep(0.5, 3.0, speed), moving > 0.5),
             vel_disc * 0.75,
         );
@@ -1343,12 +1351,12 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
                 let prev_sky = ha > 60000.0;
                 let cur_sky = dist < 0.0;
                 if (prev_sky != cur_sky) {
-                    disocc = max(disocc, smoothstep(0.35, 1.5, speed));
+                    geom_disocc = max(geom_disocc, smoothstep(0.35, 1.5, speed));
                 } else if (!cur_sky) {
                     let prev_dist = ha - 2.0;
                     let exp_dist = length(skyu.eye.xyz + re_rel - skyu.prev_eye.xyz);
                     let rel_err = abs(prev_dist - exp_dist) / max(max(prev_dist, exp_dist), 2.0);
-                    disocc = max(disocc, smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2, speed));
+                    geom_disocc = max(geom_disocc, smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2, speed));
                 }
             }
         }
@@ -1360,21 +1368,21 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
             h_raw = rs_glass_history(h_raw, rs_ycocg(rs_tm(c_cur)), prev_uv, rs_glass_prev_uv(p, uv, rel), hist_dims);
         }
 // sf:TSR+
-        // Normalized YCoCg divergence against current 3x3 neighborhood catches disocclusion even without depth alpha.
+        // Normalized YCoCg divergence against current 3x3 neighborhood (used only to release thin-detail
+        // lock and mildly cap confidence — never to slam temporal blend weight to 0.85 on jittered edges).
         let clamp_err = length((h_raw - mu) / max(sigma + vec3<f32>(0.025), vec3<f32>(0.025)));
         let color_disocc = smoothstep(2.6, 5.2, clamp_err) * smoothstep(0.35, 2.0, speed + moving * 2.0);
-        disocc = max(disocc, color_disocc);
 
         // Effective thin-detail lock (active only on stable, non-disoccluded, non-reactive pixels).
-        let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, disocc));
-        let lock_eff = prev_lock * still_w * (1.0 - smoothstep(0.05, 0.25, reactive));
+        let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, geom_disocc));
+        let lock_eff = prev_lock * still_w * (1.0 - color_disocc) * (1.0 - smoothstep(0.05, 0.25, reactive));
 
         // Dynamic variance clipping box: thin-detail lock widens gamma smoothly up to <= 1.85;
-        // motion, disocclusion, and reactive masks tighten cleanly to eliminate ghosting.
+        // genuine object motion, geometric disocclusion, and reactive masks tighten cleanly to prevent ghosting.
         let base_still = select(1.50, 1.65, SF_CAM_RESOLVE);
         let locked_still = min(mix(base_still, 1.85, lock_eff), 1.85);
-        var gamma = mix(locked_still, 0.92, smoothstep(0.08, 1.2, speed));
-        gamma = mix(gamma, 0.72, max(moving, disocc));
+        var gamma = mix(locked_still, 0.95, smoothstep(0.08, 1.2, speed));
+        gamma = mix(gamma, 0.72, max(moving, geom_disocc));
 // sf:TSR&MOTION_VECTORS+
         if (reactive > 0.0) {
             gamma = rs_reactive_gamma(gamma, reactive);
@@ -1393,17 +1401,19 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
             h = ctr + off / mx;
         }
         let clip_disocc = smoothstep(1.35, 3.0, mx) * smoothstep(0.25, 1.5, speed + moving * 1.5);
-        let disocc_final = max(disocc, clip_disocc * 0.85);
+        let color_shift = max(color_disocc, clip_disocc * 0.75);
 
         // Per-pixel History Confidence (R: normalized accumulated samples 0..1) and Thin-Detail Lock (G: 0..1).
-        // Quadratic reactive decay preserves low-reactive grazing water firefly stability while resetting rain streaks.
-        let motion_decay = mix(1.0, 0.55, smoothstep(0.5, 12.0, speed));
-        let valid_decay = motion_decay * (1.0 - disocc_final) * (1.0 - reactive * reactive * 0.75) * (1.0 - moving * 0.65);
+        // Gentle motion decay retains ~6-10 effective samples during smooth camera walks while geometric
+        // disocclusion resets cleanly to 0; quadratic reactive decay preserves grazing water stability.
+        let motion_decay = mix(1.0, 0.90, smoothstep(1.0, 18.0, speed));
+        let valid_decay = motion_decay * (1.0 - geom_disocc) * (1.0 - reactive * reactive * 0.75) * (1.0 - moving * 0.25);
         let sample_w = select(1.0, clamp(w_center, 0.15, 1.0), taau_on);
-        let eff_prev_conf = prev_conf * valid_decay;
+        let eff_prev_conf = min(prev_conf * valid_decay, mix(1.0, 0.55, color_shift));
         let new_conf = clamp(eff_prev_conf + sample_w / 10.0, 0.0, 1.0);
 
-        let can_lock = still_w * hf * (1.0 - smoothstep(0.05, 0.25, reactive)) * (1.0 - smoothstep(0.15, 0.5, disocc_final));
+        let lock_break = max(geom_disocc, color_shift);
+        let can_lock = still_w * hf * (1.0 - smoothstep(0.05, 0.25, reactive)) * (1.0 - smoothstep(0.15, 0.5, lock_break));
         let new_lock = select(0.0, clamp(prev_lock * 0.92 + 0.18 * can_lock, 0.0, 1.0), can_lock > 0.15);
         *out_conf = vec2<f32>(new_conf, new_lock);
 
@@ -1427,7 +1437,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
         let luma_diff = abs(cur.x - h.x) / max(max(cur.x, h.x), 0.05);
         let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
         a = a * anti_flicker;
-        a = mix(a, 0.85, disocc_final);
+        a = mix(a, 0.85, geom_disocc);
         a = max(a, 1.0 / (skyu.taa.y + 1.0));
         a = clamp(a, 0.02, 1.0);
 
