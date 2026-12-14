@@ -4,12 +4,12 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1155,
-  "names": 1864,
+  "features": 1156,
+  "names": 1866,
   "kill_only": 306,
   "opt_in_only": 140,
-  "both_forms": 709,
-  "play_look_on": 228,
+  "both_forms": 710,
+  "play_look_on": 229,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 30,
@@ -30,7 +30,7 @@
   "PH": 2,
   "PR": 5,
   "SK": 52,
-  "ST": 59,
+  "ST": 60,
   "SU": 13,
   "TE": 45,
   "VG": 103,
@@ -38197,6 +38197,46 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "vlog-street-assets",
+   "on": "--vlog-street-assets",
+   "off": "--no-vlog-street-assets",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-props"
+   ],
+   "files": [
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
+    "native/eo-props/src/vlog_street_props.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-13",
+   "added_commit": "ace31e92",
+   "parser": {
+    "--vlog-street-assets": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-vlog-street-assets": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
