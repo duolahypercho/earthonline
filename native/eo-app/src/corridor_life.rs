@@ -850,10 +850,10 @@ fn append_ferry_interior_life(
     // 2. 4K Gourmet Counter & Wheeled Flower-Cart Hosts + Browsing Shoppers (hero foregrounds in
     //    `hero4`, `interior-gourmet-bistro-vendors`, `interior1` & `interior3` — zero counter clipping!).
     let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 8] = [
-        // West Bay 3 (`ferryGourmetCounter-v1.glb`): open side-pass host + 2 pastry/espresso browsers
-        ("gourmet-w3-host",   bay_u(3) + 2.15, -16.55, bay_u(3) + 0.5, -18.80, Family::Talk, Some(HeldPropKind::CoffeeCup)),
-        ("gourmet-w3-shop-a", bay_u(3) - 0.65, -17.88, bay_u(3) - 0.4, -16.45, Family::Point, Some(HeldPropKind::CoffeeCup)),
-        ("gourmet-w3-shop-b", bay_u(3) + 0.55, -17.96, bay_u(3) + 0.2, -16.45, Family::Talk, Some(HeldPropKind::GroceryBag)),
+        // West Bay 3 (`ferryGourmetCounter-v1.glb`): visible barista beside espresso bar + pastry shopper
+        ("gourmet-w3-host",   bay_u(3) + 1.48, -17.36, bay_u(3) + 0.55, -17.96, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ("gourmet-w3-shop-a", bay_u(3) - 0.85, -17.88, bay_u(3) - 0.4, -16.45, Family::Point, Some(HeldPropKind::CoffeeCup)),
+        ("gourmet-w3-shop-b", bay_u(3) + 0.45, -17.96, bay_u(3) + 0.2, -16.45, Family::Talk, Some(HeldPropKind::GroceryBag)),
         // East Bay 2 (`ferryGourmetCounter-v1.glb`) & West Bay 7 (`ferryGourmetCounter-v1.glb`)
         ("gourmet-e2-shop",   bay_u(2) - 0.30, -25.12, bay_u(2),       -26.55, Family::Idle, Some(HeldPropKind::CoffeeCup)),
         ("gourmet-w7-shop",   bay_u(7) + 0.35, -17.88, bay_u(7),       -16.45, Family::Talk, Some(HeldPropKind::GroceryBag)),
