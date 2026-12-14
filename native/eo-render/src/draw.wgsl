@@ -1077,13 +1077,13 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     }
     var ssl_no_slabs = false;
 // sf:STREETSCAPE_LOOK+
-    if (SF_STREETSCAPE_LOOK && cls == SC_FOOTWAY) {
+    if ((SF_STREETSCAPE_LOOK || SF_REAL_SWITCHBACKS) && cls == SC_FOOTWAY) {
         let sm_pre = vo_ss_meta(in);
         let gw_pre = vo_ss_gut_w(in);
         if (sm_pre.w != 0u && gw_pre.w > 0.5) {
             let sk_pre = sm_pre.x & 255u;
             let mid_pre = (sm_pre.x >> 8u) & 255u;
-            let rp_laid_pre = SF_REAL_PAVING && (mid_pre & RP_PACKED_BIT) != 0u && !rp_is_scored_concrete(mid_pre & 15u);
+            let rp_laid_pre = (SF_REAL_PAVING || SF_REAL_SWITCHBACKS) && (mid_pre & RP_PACKED_BIT) != 0u && !rp_is_scored_concrete(mid_pre & 15u);
             ssl_no_slabs = sk_pre == SSL_KIND_DRIVEWAY || rp_laid_pre;
         }
     }
@@ -1151,8 +1151,9 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     }
 // sf:end
 // sf:STREETSCAPE_LOOK+
-    if (SF_STREETSCAPE_LOOK && (objects[in.object].kind & 255u) != 11u) {
-        ssl_street(&s, in, cls, in.aux.y * 6.35, n_geom, dpx, dpy, in.color); // layout-driven PBR & weathering (`--streetscape-look`, street_pbr.wgsl)
+    let ssl_sem_on = vo_ss_meta(in).w != 0u && vo_ss_gut_w(in).w > 0.5;
+    if ((SF_STREETSCAPE_LOOK || (SF_REAL_SWITCHBACKS && ssl_sem_on)) && (objects[in.object].kind & 255u) != 11u) {
+        ssl_street(&s, in, cls, in.aux.y * 6.35, n_geom, dpx, dpy, in.color); // layout-driven PBR & weathering (`--streetscape-look` / `--real-switchbacks`, street_pbr.wgsl)
     }
 // sf:end
 // sf:STRUCTURE_WEATHER+
@@ -1177,7 +1178,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
 // sf:STREETSCAPE_LOOK+
     var ssl_skip_street_wet = false;
     var ssl_retaining_wet = false;
-    if (SF_GAME_CINEMATIC && SF_STREETSCAPE_LOOK && (objects[in.object].kind & 255u) != 11u) {
+    if (SF_GAME_CINEMATIC && (SF_STREETSCAPE_LOOK || SF_REAL_SWITCHBACKS) && (objects[in.object].kind & 255u) != 11u) {
         let sm_w = vo_ss_meta(in);
         let gw_w = vo_ss_gut_w(in);
         if (sm_w.w != 0u && gw_w.w > 0.5) {
@@ -1414,7 +1415,7 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx_raw: vec3<f32>,
                 sp_paint_wet(&s);
             }
 // sf:STREETSCAPE_LOOK+
-            if (SF_STREETSCAPE_LOOK && paint_kind == 7u && !post) {
+            if ((SF_STREETSCAPE_LOOK || (SF_REAL_SWITCHBACKS && vo_ss_meta(in).w != 0u && vo_ss_gut_w(in).w > 0.5)) && paint_kind == 7u && !post) {
                 ssl_paint(&s, in, in.aux.y * 6.35, dpx, dpy);
             }
 // sf:end

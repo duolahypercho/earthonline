@@ -185,7 +185,7 @@ pub fn plan_tile(world: &PropsWorld, key: (i32, i32)) -> Vec<SwitchbackPlant> {
 /// directly from `StreetWorld` (zero work and empty output when `--switchback-streets` is off
 /// or on non-switchback tiles).
 pub fn plan_street_tile(street: &StreetWorld, key: (i32, i32)) -> Vec<SwitchbackPlant> {
-    if !street.o.switchback_streets || !street.o.streetscape {
+    if !street.switchbacks_active() {
         return Vec::new();
     }
     if !street.has_switchback_candidate_tile(key) {
@@ -235,8 +235,9 @@ pub fn plan_street_tile(street: &StreetWorld, key: (i32, i32)) -> Vec<Switchback
             }
 
             if formal {
-                // Continuous seamless trimmed dark-green evergreen boxwood border hedge ribbon.
-                let step_m = 0.74;
+                // Continuous seamless trimmed dark-green evergreen boxwood border hedge ribbon
+                // clearly rising along every curved retaining-wall lip (matching real Lombard beds).
+                let step_m = 0.60;
                 let n_segs = (total_len / step_m).ceil().max(1.0) as usize;
                 let seg_len = total_len / n_segs as f64;
                 let half_w = (run.width_m * 0.5).clamp(0.18, 0.24);
@@ -301,9 +302,9 @@ pub fn plan_street_tile(street: &StreetWorld, key: (i32, i32)) -> Vec<Switchback
                         let (y_surf, grad) =
                             street.streetscape_terrace_surface(key, ter, mid[0], mid[1]);
                         let yaw = dir[0].atan2(dir[1]) as f32;
-                        let sx = (run.width_m / 0.44) as f32 * (0.95 + 0.10 * unit_f32(h, 8));
-                        let sy = (run.height_m / 0.52) as f32 * (0.94 + 0.12 * unit_f32(h, 24));
-                        let sz = ((chord + 0.22) / 0.92).clamp(0.56, 1.24) as f32;
+                        let sx = (run.width_m / 0.40) as f32 * (0.98 + 0.10 * unit_f32(h, 8));
+                        let sy = (run.height_m / 0.40) as f32 * (0.98 + 0.12 * unit_f32(h, 24));
+                        let sz = ((chord + 0.24) / 0.92).clamp(0.58, 1.28) as f32;
 
                         out.push(SwitchbackPlant {
                             kind: SwitchbackPlantKind::HedgeBoxwoodSeg,
@@ -328,8 +329,8 @@ pub fn plan_street_tile(street: &StreetWorld, key: (i32, i32)) -> Vec<Switchback
                             let hc = hash_pos(p0[0], p0[1], run.id ^ 0x434f_524e);
                             let (yc, gc) =
                                 street.streetscape_terrace_surface(key, ter, p0[0], p0[1]);
-                            let sy = (run.height_m / 0.50) as f32 * (0.94 + 0.10 * unit_f32(hc, 12));
-                            let sc = (run.width_m / 0.46) as f32 * (0.94 + 0.10 * unit_f32(hc, 28));
+                            let sy = (run.height_m / 0.39) as f32 * (0.98 + 0.10 * unit_f32(hc, 12));
+                            let sc = (run.width_m / 0.42) as f32 * (0.98 + 0.10 * unit_f32(hc, 28));
                             out.push(SwitchbackPlant {
                                 kind: SwitchbackPlantKind::HedgeBoxwoodCorner,
                                 pos: [p0[0], yc - ROOT_BURIAL_M, p0[1]],
@@ -355,8 +356,8 @@ pub fn plan_street_tile(street: &StreetWorld, key: (i32, i32)) -> Vec<Switchback
                 {
                     let hc = hash_pos(p_end[0], p_end[1], run.id ^ 0x454e_4443);
                     let (yc, gc) = street.streetscape_terrace_surface(key, ter, p_end[0], p_end[1]);
-                    let sy = (run.height_m / 0.50) as f32 * (0.94 + 0.10 * unit_f32(hc, 12));
-                    let sc = (run.width_m / 0.46) as f32 * (0.94 + 0.10 * unit_f32(hc, 28));
+                    let sy = (run.height_m / 0.39) as f32 * (0.98 + 0.10 * unit_f32(hc, 12));
+                    let sc = (run.width_m / 0.42) as f32 * (0.98 + 0.10 * unit_f32(hc, 28));
                     out.push(SwitchbackPlant {
                         kind: SwitchbackPlantKind::HedgeBoxwoodCorner,
                         pos: [p_end[0], yc - ROOT_BURIAL_M, p_end[1]],
@@ -497,16 +498,16 @@ pub fn plan_street_tile(street: &StreetWorld, key: (i32, i32)) -> Vec<Switchback
                     let mix_u = (drift + 0.22 * (unit_f32(h, 24) - 0.5)).clamp(0.0, 1.0);
 
                     let kind = if formal {
-                        if unit_f32(h, 32) > 0.92 {
+                        if unit_f32(h, 32) > 0.94 {
                             SwitchbackPlantKind::HillsideEvergreenShrub
-                        } else if mix_u < 0.34 {
+                        } else if mix_u < 0.26 {
                             SwitchbackPlantKind::HydrangeaRose
-                        } else if mix_u < 0.64 {
-                            SwitchbackPlantKind::HydrangeaMauve
-                        } else if mix_u < 0.86 {
+                        } else if mix_u < 0.58 {
                             SwitchbackPlantKind::HydrangeaLavender
-                        } else {
+                        } else if mix_u < 0.84 {
                             SwitchbackPlantKind::HydrangeaCream
+                        } else {
+                            SwitchbackPlantKind::HydrangeaMauve
                         }
                     } else if mix_u < 0.56 {
                         SwitchbackPlantKind::HillsideEvergreenShrub

@@ -484,6 +484,11 @@ fn play_look_draws_the_sky_tracks_features() {
     assert_eq!(g_no_fp.frontage_paths, Some(false));
     let (_, g_re_fp) = play(&["--no-frontage-paths", "--frontage-paths"]);
     assert_eq!(g_re_fp.frontage_paths, Some(true));
+    assert_eq!(g_on.real_switchbacks, Some(true));
+    let (_, g_no_rsb) = play(&["--no-real-switchbacks"]);
+    assert_eq!(g_no_rsb.real_switchbacks, Some(false));
+    let (_, g_re_rsb) = play(&["--no-real-switchbacks", "--real-switchbacks"]);
+    assert_eq!(g_re_rsb.real_switchbacks, Some(true));
     assert!(plain.play_globals.is_none());
 }
 

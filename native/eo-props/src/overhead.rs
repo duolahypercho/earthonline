@@ -2003,6 +2003,7 @@ impl Overhead {
         if w.roadway.hit(x, z, h.pole_r_base).is_some()
             || w.roadway.ramp_hit(x, z, h.pole_r_base)
             || w.street.streetscape_in_switchback_roadway_at(x, z, h.pole_r_base + 0.20)
+            || w.street.streetscape_in_switchback_terrace_at(x, z, 0.25)
         {
             return None;
         }
@@ -2215,6 +2216,7 @@ impl Overhead {
             || w.roadway.hit(x + ax * plate_half + fx, z + az * plate_half + fz, 0.02).is_some()
             || w.roadway.hit(x - ax * plate_half + fx, z - az * plate_half + fz, 0.02).is_some()
             || w.street.streetscape_in_switchback_roadway_at(x, z, self.h.sign_post_section + 0.15)
+            || w.street.streetscape_in_switchback_terrace_at(x, z, 0.25)
     }
 
     fn assembly(&self, pos: [f64; 3], yaw: f64, scale: f64, variant: u16, on_pole: bool) -> SignAssembly {
@@ -2620,6 +2622,7 @@ impl Overhead {
             if w.roadway.hit(x, z, h.pole_r_base).is_some()
             || w.roadway.ramp_hit(x, z, h.pole_r_base)
             || w.street.streetscape_in_switchback_roadway_at(x, z, h.pole_r_base + 0.20)
+            || w.street.streetscape_in_switchback_terrace_at(x, z, 0.25)
         {
                 continue;
             }
@@ -2660,6 +2663,7 @@ impl Overhead {
                 if w.roadway.hit(x, z, h.pole_r_base).is_some()
             || w.roadway.ramp_hit(x, z, h.pole_r_base)
             || w.street.streetscape_in_switchback_roadway_at(x, z, h.pole_r_base + 0.20)
+            || w.street.streetscape_in_switchback_terrace_at(x, z, 0.25)
         {
                     continue;
                 }
@@ -3048,6 +3052,7 @@ impl Overhead {
                         let Some(g) = self.support_pole_at(w, e, sf, s, &band, windows, &inputs, &supports) else { continue };
                         if w.roadway.hit(g[0], g[2], comm_offset).is_some()
                             || w.street.streetscape_in_switchback_roadway_at(g[0], g[2], comm_offset + 0.25)
+                            || w.street.streetscape_in_switchback_terrace_at(g[0], g[2], 0.25)
                         {
                             continue;
                         }

@@ -74,7 +74,7 @@ pub const CACHE_SWITCH: &str = "--no-russian-hill-detail-cache";
 /// Subdirectory under the native cache folder (`<cache>/russian-hill-detail/`).
 pub const CACHE_DIR: &str = "russian-hill-detail";
 const CACHE_MAGIC: &[u8; 8] = b"EORHDT01";
-const CACHE_FORMAT: u32 = 4;
+const CACHE_FORMAT: u32 = 5;
 const SOURCE_BYTES: &[u8] = include_bytes!("russian_hill_detail.rs");
 
 /// Burial depth (m) matching `eo_props::switchback_plants::ROOT_BURIAL_M` so GPU-sheared
@@ -3271,43 +3271,46 @@ fn build_steep_street_span(
 
         // -----------------------------------------------------------------
         // 10. Steep-Grade Grooved Concrete Sidewalk Traction Bands (grade >= 10%)
-        //     (skips driveways and stepped sidewalk stair flights cleanly!)
+        //     (skips driveways, stepped sidewalk stair flights, and Lombard's
+        //     brick switchback block cleanly!)
         // -----------------------------------------------------------------
-        let groove_pitch = std.scoring_grid_m; // 3 ft = 0.914 m (`sidewalk-scoring-grid-sf`)
-        let mut s_cur = s0 + 1.2;
-        let mut idx_g = 0usize;
-        while s_cur < s1 - 1.2 {
-            if !intervals_overlap(&intervals.driveways, s_cur - 0.2, s_cur + 0.2)
-                && !intervals_overlap(&intervals.stairs, s_cur - 0.2, s_cur + 0.2)
-            {
-                let (p0, t0, n0) = sample_poly(&span.points, &cum, s_cur);
-                let (p1, _, _) = sample_poly(&span.points, &cum, (s_cur + groove_pitch).min(s1));
-                let local_grade = ((surface_at(p1[0], p1[1]) - surface_at(p0[0], p0[1])) / groove_pitch).abs();
+        if !is_lombard {
+            let groove_pitch = std.scoring_grid_m; // 3 ft = 0.914 m (`sidewalk-scoring-grid-sf`)
+            let mut s_cur = s0 + 1.2;
+            let mut idx_g = 0usize;
+            while s_cur < s1 - 1.2 {
+                if !intervals_overlap(&intervals.driveways, s_cur - 0.2, s_cur + 0.2)
+                    && !intervals_overlap(&intervals.stairs, s_cur - 0.2, s_cur + 0.2)
+                {
+                    let (p0, t0, n0) = sample_poly(&span.points, &cum, s_cur);
+                    let (p1, _, _) = sample_poly(&span.points, &cum, (s_cur + groove_pitch).min(s1));
+                    let local_grade = ((surface_at(p1[0], p1[1]) - surface_at(p0[0], p0[1])) / groove_pitch).abs();
 
-                if local_grade >= std.steep_rough_grade {
-                    let lat_in = curb_lat + side_sign * 0.20;
-                    let lat_out = back_lat - side_sign * 0.25;
-                    let q0 = [p0[0] + n0[0] * lat_in, p0[1] + n0[1] * lat_in];
-                    let q1 = [p0[0] + n0[0] * lat_out, p0[1] + n0[1] * lat_out];
-                    if !in_building(q1[0], q1[1]) {
-                        let is_exp = idx_g % 10 == 0; // ~9.144 m (`sidewalk-transverse-joint-sf`)
-                        let gw = if is_exp { 0.042 } else { 0.022 };
-                        let y_in = surface_at(q0[0], q0[1]) + 0.014;
-                        let y_out = surface_at(q1[0], q1[1]) + 0.014;
-                        let col = if is_exp { shade_rgb(groove_dark, 0.72) } else { groove_dark };
-                        push_flat_strip(
-                            &mut b.precast,
-                            [q0[0] - t0[0] * gw, y_in, q0[1] - t0[1] * gw],
-                            [q1[0] - t0[0] * gw, y_out, q1[1] - t0[1] * gw],
-                            [q0[0] + t0[0] * gw, y_in, q0[1] + t0[1] * gw],
-                            [q1[0] + t0[0] * gw, y_out, q1[1] + t0[1] * gw],
-                            col,
-                        );
+                    if local_grade >= std.steep_rough_grade {
+                        let lat_in = curb_lat + side_sign * 0.20;
+                        let lat_out = back_lat - side_sign * 0.25;
+                        let q0 = [p0[0] + n0[0] * lat_in, p0[1] + n0[1] * lat_in];
+                        let q1 = [p0[0] + n0[0] * lat_out, p0[1] + n0[1] * lat_out];
+                        if !in_building(q1[0], q1[1]) {
+                            let is_exp = idx_g % 10 == 0; // ~9.144 m (`sidewalk-transverse-joint-sf`)
+                            let gw = if is_exp { 0.042 } else { 0.022 };
+                            let y_in = surface_at(q0[0], q0[1]) + 0.014;
+                            let y_out = surface_at(q1[0], q1[1]) + 0.014;
+                            let col = if is_exp { shade_rgb(groove_dark, 0.72) } else { groove_dark };
+                            push_flat_strip(
+                                &mut b.precast,
+                                [q0[0] - t0[0] * gw, y_in, q0[1] - t0[1] * gw],
+                                [q1[0] - t0[0] * gw, y_out, q1[1] - t0[1] * gw],
+                                [q0[0] + t0[0] * gw, y_in, q0[1] + t0[1] * gw],
+                                [q1[0] + t0[0] * gw, y_out, q1[1] + t0[1] * gw],
+                                col,
+                            );
+                        }
                     }
                 }
+                s_cur += groove_pitch;
+                idx_g += 1;
             }
-            s_cur += groove_pitch;
-            idx_g += 1;
         }
 
         out_intervals[side_idx] = Some(intervals);

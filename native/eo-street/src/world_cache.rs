@@ -510,6 +510,7 @@ fn switches() -> Vec<(&'static str, bool)> {
         ("DRIVEWAY_CUTS", options::driveway_cuts()),
         ("REAL_PAVING", options::real_paving()),
         ("SWITCHBACK_STREETS", options::switchback_streets()),
+        ("REAL_SWITCHBACKS", options::real_switchbacks()),
         ("SURVEY_PARKING", options::survey_parking()),
         ("MIDBLOCK", options::midblock()),
         ("LOT_SURFACE", options::lot_surface()),
