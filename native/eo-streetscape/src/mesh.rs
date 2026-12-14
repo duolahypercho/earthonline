@@ -4221,18 +4221,30 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             let elev_base_y = eval_junction_raw_y(ji, r.kerb_point);
             for tri in rt {
                 let pts = tri.map(|vi| {
-                    let p2 = rv[vi];
+                    let mut p2 = rv[vi];
                     let d_back = ((p2[0] - r.kerb_point[0]) * r.outward_normal[0]
                         + (p2[1] - r.kerb_point[1]) * r.outward_normal[1])
                         .clamp(0.0, r.run_m);
-                    let frac = d_back / r.run_m.max(0.1);
-                    // Sample per-vertex terrain on ground ramps so steep SF hills (27% grade)
-                    // never project a flat horizontal yellow triangle 50 cm into mid-air, and
-                    // match the gutter invert at `frac == 0` cleanly!
-                    let y = if j.level_id == 0 {
+                    // On switchback junctions, keep tactile ADA ramp pads cleanly inset behind the
+                    // 15 cm curb top and flush with the sidewalk so the yellow pad never clips
+                    // through the vertical kerb face or opens a dark slot beside red curbs.
+                    let y = if j.level_id == 0 && !switchbacks.is_empty() {
+                        let min_inset = (heights.curb_height_m + 0.06).min(r.run_m * 0.45);
+                        if d_back < min_inset {
+                            let shift = min_inset - d_back;
+                            p2 = [
+                                p2[0] + r.outward_normal[0] * shift,
+                                p2[1] + r.outward_normal[1] * shift,
+                            ];
+                        }
                         let base_y = terrain.sample_street_datum(p2[0], p2[1]) + heights.road_lift_m;
+                        heights.sidewalk_y(base_y, d_back.max(min_inset)) + 0.008
+                    } else if j.level_id == 0 {
+                        let base_y = terrain.sample_street_datum(p2[0], p2[1]) + heights.road_lift_m;
+                        let frac = d_back / r.run_m.max(0.1);
                         (base_y - heights.gutter_depth_m) + frac * heights.curb_height_m + 0.004
                     } else {
+                        let frac = d_back / r.run_m.max(0.1);
                         elev_base_y + frac * heights.curb_height_m + 0.004
                     };
                     [p2[0], y, p2[1]]
@@ -5802,26 +5814,46 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             continue;
         }
         let seed = (rw.id & 0xFFFF_FFFF) as u32;
-        let seg_len = (rw.b_bot[0] - rw.a_bot[0]).hypot(rw.b_bot[2] - rw.a_bot[2]) as f32;
+        let dx = rw.b_bot[0] - rw.a_bot[0];
+        let dz = rw.b_bot[2] - rw.a_bot[2];
+        let seg_len = dx.hypot(dz).max(1e-6);
+        let (tx, tz) = (dx / seg_len, dz / seg_len);
+        let u_a = (rw.a_bot[0] * tx + rw.a_bot[2] * tz) as f32;
+        let u_b = (rw.b_bot[0] * tx + rw.b_bot[2] * tz) as f32;
         let ha = (rw.a_top[1] - rw.a_bot[1]).max(0.0) as f32;
         let hb = (rw.b_top[1] - rw.b_bot[1]).max(0.0) as f32;
-        let mk_rw_sem = |u_m: f32, v_m: f32| VertexSemantics {
+        let mk_rw_sem = |u_m: f32, v_m: f32, depth_m: f32, lane_id: u16| VertexSemantics {
             surface_kind: SurfaceKind::RetainingWall as u8,
             material_id: rw_mat_id,
-            lane_id: 0,
+            lane_id,
             uv: [u_m, v_m],
             wheel_path_coord: -2.0,
             stop_line_dist_m: -1.0,
-            gutter_dist_m: -1.0,
+            gutter_dist_m: depth_m,
             wear_seed: seed,
             flags: 0,
         };
-        let sa_b = mk_rw_sem(0.0, 0.0);
-        let sb_b = mk_rw_sem(seg_len, 0.0);
-        let sb_t = mk_rw_sem(seg_len, hb);
-        let sa_t = mk_rw_sem(0.0, ha);
+        let sa_b = mk_rw_sem(u_a, rw.a_bot[1] as f32, ha, 0);
+        let sb_b = mk_rw_sem(u_b, rw.b_bot[1] as f32, hb, 0);
+        let sb_t = mk_rw_sem(u_b, rw.b_top[1] as f32, 0.0, 0);
+        let sa_t = mk_rw_sem(u_a, rw.a_top[1] as f32, 0.0, 0);
         emit_tri!([rw.a_bot, rw.b_bot, rw.b_top], rw_rgba, SurfaceKind::RetainingWall, [sa_b, sb_b, sb_t]);
         emit_tri!([rw.a_bot, rw.b_top, rw.a_top], rw_rgba, SurfaceKind::RetainingWall, [sa_b, sb_t, sa_t]);
+        if !switchbacks.is_empty() && ha.max(hb) > heights.curb_height_m as f32 {
+            // Architectural poured-concrete top coping cap (`0.30 m` deep into the bank, opposite
+            // face normal `(-tz, tx)`) with `lane_id = 1` so `TileBuilder::finish` keeps its sharp
+            // upward `(0, 1, 0)` normal intact.
+            let cap_d = 0.30;
+            let (bx, bz) = (tz * cap_d, -tx * cap_d);
+            let a_back = [rw.a_top[0] + bx, rw.a_top[1], rw.a_top[2] + bz];
+            let b_back = [rw.b_top[0] + bx, rw.b_top[1], rw.b_top[2] + bz];
+            let sa_c = mk_rw_sem(rw.a_top[0] as f32, rw.a_top[2] as f32, 0.0, 1);
+            let sb_c = mk_rw_sem(rw.b_top[0] as f32, rw.b_top[2] as f32, 0.0, 1);
+            let sb_cb = mk_rw_sem(b_back[0] as f32, b_back[2] as f32, 0.0, 1);
+            let sa_cb = mk_rw_sem(a_back[0] as f32, a_back[2] as f32, 0.0, 1);
+            emit_tri!([rw.a_top, rw.b_top, b_back], rw_rgba, SurfaceKind::RetainingWall, [sa_c, sb_c, sb_cb]);
+            emit_tri!([rw.a_top, b_back, a_back], rw_rgba, SurfaceKind::RetainingWall, [sa_c, sb_cb, sa_cb]);
+        }
     }
 
     // 5. Pavement markings lifted cleanly 12 mm above exact solved carriageway elevation,

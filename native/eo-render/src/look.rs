@@ -8773,11 +8773,25 @@ fn clump_sward_ground_is_opt_in_and_valid_across_combinations() {
                 ("far buildings", city_shader_source_far(), false),
             ] {
                 assert_eq!(source.contains("cs_apply_ground("), active, "{label}");
+                assert_eq!(source.contains("cc0_clump_sward_apply("), active, "{label}");
                 assert_eq!(source.matches("fn cs_field(").count(), usize::from(active), "{label}");
+                assert_eq!(source.contains("palace_layered_ground(&s,"), !active, "{label}");
                 let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&module)
                     .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
+                if label == "terrain" && source.contains(crate::yards::YD_STUB_WGSL) {
+                    let yards_live = format!(
+                        "\nconst YD_ON: bool = true;\nconst YD_CANOPY: bool = true;\nconst YD_TONES: array<vec3<f32>, 4> = array<vec3<f32>, 4>(vec3<f32>(0.1), vec3<f32>(0.1), vec3<f32>(0.3), vec3<f32>(0.2));\nconst YD_LITTER: vec3<f32> = vec3<f32>(0.06);\nconst YD_RATIO_MAX: f32 = 2.0;\nconst YD_PLANTS_M: vec2<f32> = vec2<f32>(35.0, 65.0);\n{}\n",
+                        crate::wgsl!("yards.wgsl"),
+                    );
+                    let with_yards = source.replacen(crate::yards::YD_STUB_WGSL, &yards_live, 1);
+                    assert!(with_yards.contains("cc0_yard_lawn_override("));
+                    let ym = naga::front::wgsl::parse_str(&with_yards).unwrap_or_else(|e| panic!("terrain+yards: {}", e.emit_to_string(&with_yards)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&ym)
+                        .unwrap_or_else(|e| panic!("terrain+yards: {}", e.emit_to_string(&with_yards)));
+                }
             }
         }));
     }
