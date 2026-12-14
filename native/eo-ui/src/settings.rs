@@ -160,13 +160,13 @@ pub fn presets() -> [Preset; 4] {
             key: "medium",
             label: "Medium",
             description: "Fewer unique cars and people, shorter view. Shadows stay on.",
-            fields: preset_fields(0.85, "medium", ["on", "on", "medium", "medium", "medium", "medium", "taa", "1440p"]),
+            fields: preset_fields(0.85, "medium", ["on", "on", "medium", "medium", "medium", "medium", "tsr", "1440p"]),
         },
         Preset {
             key: "low",
             label: "Low",
             description: "Playable on weaker machines: no sun shadows, fewer cars and people, short view.",
-            fields: preset_fields(0.65, "low", ["off", "off", "low", "low", "low", "low", "taa", "1080p"]),
+            fields: preset_fields(0.65, "low", ["off", "off", "low", "low", "low", "low", "tsr", "1080p"]),
         },
     ]
 }
@@ -297,7 +297,7 @@ impl PerformanceSettings {
         if !LIGHTING_LEVELS.contains(&self.lighting.as_str()) {
             self.lighting = self.implied_lighting().into();
         }
-        let tier_default_aa = if matches!(self.lighting.as_str(), "high" | "hyper") { "tsr" } else { "taa" };
+        let tier_default_aa = "tsr";
         self.antialiasing = match self.antialiasing.as_str() {
             "tsr" | "taa" | "cmaa2" | "off" => self.antialiasing,
             "smaa" => tier_default_aa.into(),
@@ -1325,11 +1325,12 @@ impl StartupSnapshot {
             restart_flags,
             compiled_flags,
             tsr_compiled: s.effective_antialiasing(play_defaults) == "tsr",
-            drs_compiled: s.performance.dynamic_res != "off",
+            drs_compiled: s.performance.dynamic_res != "off"
+                || s.effective_antialiasing(play_defaults) == "tsr",
             ssaa_compiled: s.performance.resolution_scale > 1.001
                 || play_defaults
                 || matches!(s.performance.lighting.as_str(), "high" | "hyper")
-                || s.effective_antialiasing(play_defaults) == "cmaa2",
+                || matches!(s.effective_antialiasing(play_defaults), "tsr" | "cmaa2"),
         }
     }
 }
@@ -1569,7 +1570,7 @@ impl Settings {
     pub fn effective_antialiasing(&self, play_defaults: bool) -> &str {
         if self.features.preset.is_none()
             && self.performance.antialiasing == "taa"
-            && (play_defaults || matches!(self.performance.lighting.as_str(), "high" | "hyper"))
+            && (play_defaults || matches!(self.performance.lighting.as_str(), "low" | "high" | "hyper"))
         {
             "tsr"
         } else {
@@ -2086,8 +2087,8 @@ mod tests {
         };
         let s = |v: [&str; 9]| v.map(String::from).to_vec();
         assert_eq!(rows("high"), (1.0, s(["on", "on", "high", "high", "high", "high", "tsr", "native", "off"]), "high".into(), false));
-        assert_eq!(rows("medium"), (0.85, s(["on", "on", "medium", "medium", "medium", "medium", "taa", "1440p", "off"]), "medium".into(), false));
-        assert_eq!(rows("low"), (0.65, s(["off", "off", "low", "low", "low", "low", "taa", "1080p", "off"]), "low".into(), false));
+        assert_eq!(rows("medium"), (0.85, s(["on", "on", "medium", "medium", "medium", "medium", "tsr", "1440p", "off"]), "medium".into(), false));
+        assert_eq!(rows("low"), (0.65, s(["off", "off", "low", "low", "low", "low", "tsr", "1080p", "off"]), "low".into(), false));
         // the row order of the JS after the native first row, followed by native dynamicRes.
         let keys: Vec<&str> = GRAPHICS_OPTIONS.iter().map(|(k, _, _)| *k).collect();
         assert_eq!(keys, ["lighting", "shadows", "reflections", "postEffects", "crowd", "vehicles", "drawDistance", "antialiasing", "internalResolution", "dynamicRes"]);
@@ -2357,8 +2358,8 @@ mod tests {
     #[test]
     fn legacy_smaa_and_fxaa_settings_migrate_cleanly() {
         let path = temp_file("aa-migration");
-        // Legacy JS presets (no `lighting`, no `dynamicRes`, `"antialiasing": "smaa"`) stay their tier and map cleanly.
-        for (key, want_aa) in [("high", "tsr"), ("medium", "taa"), ("low", "taa")] {
+        // Legacy JS presets (no `lighting`, no `dynamicRes`, `"antialiasing": "smaa"`) stay their tier and map cleanly to TSR.
+        for (key, want_aa) in [("high", "tsr"), ("medium", "tsr"), ("low", "tsr")] {
             let mut rec = without_lighting(&preset(key));
             rec["antialiasing"] = json!("smaa");
             rec.as_object_mut().unwrap().remove("dynamicRes");
@@ -2389,7 +2390,7 @@ mod tests {
         // Unknown AA and dynamicRes values normalize safely.
         write(&path, &json!({ PERFORMANCE_STORAGE_KEY: { "lighting": "medium", "antialiasing": "msaa16x", "dynamicRes": "999" } }));
         let loaded = Settings::load(&path);
-        assert_eq!(loaded.performance.antialiasing, "taa");
+        assert_eq!(loaded.performance.antialiasing, "tsr");
         assert_eq!(loaded.performance.dynamic_res, "off");
         done(&path);
     }
@@ -2443,14 +2444,19 @@ mod tests {
         s.performance.dynamic_res = "off".into();
         assert!(!s.needs_restart(&med_snap, false));
 
-        // Started under `--play` (`play_defaults = true`): TSR is compiled, so AA switches live.
+        // Started under `--play` (`play_defaults = true`): TSR and DRS are both pre-compiled,
+        // so switching AA modes OR toggling Dynamic Resolution on/off works live without restart.
         let mut play_s = Settings::default();
         let play_snap = StartupSnapshot::from_settings(&play_s, true);
-        assert!(play_snap.tsr_compiled && !play_snap.drs_compiled);
+        assert!(play_snap.tsr_compiled && play_snap.drs_compiled && play_snap.ssaa_compiled);
         play_s.features.preset = Some("custom".into());
         for mode in ANTIALIAS_LEVELS {
             play_s.performance.antialiasing = (*mode).into();
             assert!(!play_s.needs_restart(&play_snap, true), "mode {mode} should be live when TSR compiled");
+        }
+        for level in DYNAMIC_RES_LEVELS {
+            play_s.performance.dynamic_res = (*level).into();
+            assert!(!play_s.needs_restart(&play_snap, true), "DRS {level} should be live in --play");
         }
 
         // Started with DRS compiled: switching target FPS or turning DRS off is live.

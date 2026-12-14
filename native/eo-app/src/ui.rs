@@ -187,7 +187,10 @@ pub(crate) fn apply_feature_overrides_with(
         }
     }
     if !cli_has_any(raw, &["--render-scale", "--taau", "--no-taau", "--ssaa", "--no-ssaa", "--no-sky"])
-        && (s.performance.preset_name() == "custom" || !s.features.is_empty())
+        && (s.performance.preset_name() == "custom"
+            || !s.features.is_empty()
+            || (!cli_has_any(raw, &["--quality"])
+                && (s.performance.resolution_scale - 1.0).abs() > 1e-4))
     {
         args.look.sky.render_scale = effective_render_scale(s, args.height);
     }
@@ -214,7 +217,7 @@ pub(crate) fn apply_feature_overrides_with(
                 if s.features.preset.is_some()
                     || (!play_defaults
                         && !cli_has_any(raw, &["--quality"])
-                        && matches!(s.performance.lighting.as_str(), "low" | "medium"))
+                        && s.performance.lighting == "medium")
                 {
                     args.look.sky.taa = true;
                     args.look.sky.tsr = false;
@@ -726,9 +729,7 @@ pub(crate) fn apply_live_settings(
         }
     };
 
-    if !cli_has_any(raw, &["--render-scale", "--taau", "--no-taau", "--ssaa", "--no-ssaa", "--no-sky"])
-        && (s.performance.preset_name() == "custom" || !s.features.is_empty())
-    {
+    if !cli_has_any(raw, &["--render-scale", "--taau", "--no-taau", "--ssaa", "--no-ssaa", "--no-sky"]) {
         wanted.look.sky.render_scale = effective_render_scale(s, renderer.look.out_size().1);
     }
 
@@ -1120,10 +1121,11 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let motion_vectors = start.sky.motion_vectors && wanted.sky.motion_vectors;
     let photo_tonemap = start.photo_tonemap && wanted.photo_tonemap;
     let hyper_tonemap = start.hyper_tonemap && wanted.hyper_tonemap;
-    let drs_target_fps = if start.sky.drs_target_fps > 0.0 { wanted.sky.drs_target_fps } else { 0.0 };
+    let drs_compiled = (start.sky.drs_target_fps > 0.0 || (start.sky.tsr && start.sky.taa)) && start.sky.taa;
+    let drs_target_fps = if drs_compiled { wanted.sky.drs_target_fps } else { 0.0 };
     let drs_min_scale = wanted.sky.drs_min_scale.clamp(0.5, 1.0);
     let ssaa_compiled = start.sky.render_scale > 1.001 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.cmaa2;
-    let taau_compiled = start.sky.render_scale < 0.999 || start.sky.taa_polish || start.sky.tsr || start.sky.drs_target_fps > 0.0;
+    let taau_compiled = start.sky.render_scale < 0.999 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.drs_target_fps > 0.0 || start.sky.cmaa2;
     let render_scale = if wanted.sky.render_scale > 1.001 {
         if ssaa_compiled { wanted.sky.render_scale.clamp(1.0, 2.0) } else { 1.0 }
     } else if wanted.sky.render_scale < 0.999 {
@@ -2896,15 +2898,24 @@ mod tests {
             assert_eq!(a.quality, q);
             assert!(same(&a, &args(&["--ui", "--quality", q.name()], None)), "{q:?}");
         }
-        // each preset: its tier, and Low's "Sun shadows" off as `--no-shadows`.
+        // each preset: its tier, its render scale when < 1.0, its AA override over CLI `medium`,
+        // and Low's "Sun shadows" off as `--no-shadows`.
         for p in eo_ui::settings::presets() {
             let mut s = Settings::default();
             s.performance.apply_preset(p.key);
-            let mut want = vec!["--ui", "--quality", p.fields.lighting.as_str()];
+            let mut want: Vec<String> = vec!["--ui".into(), "--quality".into(), p.fields.lighting.clone()];
             if p.fields.shadows == "off" {
-                want.push("--no-shadows");
+                want.push("--no-shadows".into());
             }
-            assert!(same(&args(&["--ui"], Some(&s)), &args(&want, None)), "{}", p.key);
+            if (p.fields.resolution_scale - 1.0).abs() > 1e-4 {
+                want.push("--render-scale".into());
+                want.push(format!("{:.2}", p.fields.resolution_scale));
+            }
+            if p.fields.lighting == "medium" && p.fields.antialiasing == "tsr" {
+                want.push("--tsr".into());
+            }
+            let refs: Vec<&str> = want.iter().map(String::as_str).collect();
+            assert!(same(&args(&["--ui"], Some(&s)), &args(&refs, None)), "{}", p.key);
         }
         let off = args(&["--ui"], Some(&stored("medium", "off", "off")));
         assert!(!off.look.shadows);
@@ -3129,12 +3140,35 @@ mod tests {
         // Explicit CLI `--no-tsr` & `--no-dynamic-res` beat stored Settings.
         let cli_off = args(&["--ui", "--no-tsr", "--no-dynamic-res"], Some(&aa));
         assert!(!cli_off.look.sky.tsr && cli_off.look.sky.drs_target_fps == 0.0);
-        // `live_look` toggles TSR live when started on `high` and DRS live when started with `--dynamic-res`.
+        // `live_look` toggles TSR and DRS live when started on `high` (TSR pre-compiles DRS) while keeping `medium` compiled-out.
         assert!(!live_look(&hi, &aa_taa.look).sky.tsr && live_look(&hi, &aa_taa.look).sky.taa);
-        assert!(live_look(&hi, &aa_tsr_drs.look).sky.tsr && live_look(&hi, &aa_tsr_drs.look).sky.drs_target_fps == 0.0);
+        assert!(live_look(&hi, &aa_tsr_drs.look).sky.tsr && (live_look(&hi, &aa_tsr_drs.look).sky.drs_target_fps - 90.0).abs() < 1e-6);
+        assert_eq!(live_look(&med, &aa_tsr_drs.look).sky.drs_target_fps, 0.0, "medium does not pre-compile DRS");
         let drs_start = args(&["--ui", "--quality", "high", "--dynamic-res", "60"], None).look;
         assert!((live_look(&drs_start, &aa_tsr_drs.look).sky.drs_target_fps - 90.0).abs() < 1e-6);
         assert_eq!(live_look(&drs_start, &hi).sky.drs_target_fps, 0.0);
+
+        // Built-in `low` (65%) and `medium` (85%) UI presets must actually apply their Render Scale and TSR at startup!
+        let mut low_preset = Settings::default();
+        low_preset.performance.apply_preset("low");
+        let low_args = args(&["--ui"], Some(&low_preset));
+        assert!((low_args.look.sky.render_scale - 0.65).abs() < 1e-4, "Low preset must apply 65% scale, got {}", low_args.look.sky.render_scale);
+        assert!(low_args.look.sky.tsr && low_args.look.sky.taa, "Low preset must use TSR");
+        let mut med_preset = Settings::default();
+        med_preset.performance.apply_preset("medium");
+        let med_preset_args = args(&["--ui"], Some(&med_preset));
+        assert!((med_preset_args.look.sky.render_scale - 0.85).abs() < 1e-4, "Medium preset must apply 85% scale, got {}", med_preset_args.look.sky.render_scale);
+        assert!(med_preset_args.look.sky.tsr && med_preset_args.look.sky.taa, "Medium UI preset must use TSR");
+
+        // CMAA2 + sub-100% spatial render scale works both at startup and live without clamping back to 1.0.
+        let mut cmaa_lo = Settings::default();
+        cmaa_lo.performance.lighting = "high".into();
+        cmaa_lo.features.preset = Some("custom".into());
+        cmaa_lo.performance.antialiasing = "cmaa2".into();
+        cmaa_lo.performance.resolution_scale = 0.75;
+        let cmaa_lo_args = args(&["--ui"], Some(&cmaa_lo));
+        assert!(cmaa_lo_args.look.sky.cmaa2 && !cmaa_lo_args.look.sky.taa && (cmaa_lo_args.look.sky.render_scale - 0.75).abs() < 1e-4);
+        assert!((live_look(&cmaa_lo_args.look, &cmaa_lo_args.look).sky.render_scale - 0.75).abs() < 1e-4);
 
         // Settings Anti-Aliasing `cmaa2` and SSAA Render Scale > 100% wire cleanly with CLI precedence & live_look rules.
         let mut cmaa_s = Settings::default();

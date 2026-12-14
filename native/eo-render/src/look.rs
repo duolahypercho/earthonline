@@ -1450,6 +1450,7 @@ pub const P5_BIT_MOTION_VECTORS: u32 = 1 << 7;
 pub const P5_BIT_VEL_DEBUG: u32 = 1 << 8;
 pub const P5_BIT_TSR: u32 = 1 << 9;
 pub const P5_BIT_DRS: u32 = 1 << 10;
+pub const P5_BIT_CMAA2: u32 = 1 << 11;
 
 /// Whether `EO_VEL_DEBUG` is enabled (cached once per process; non-empty and not `"0"`).
 pub(crate) fn vel_debug_enabled() -> bool {
@@ -3077,7 +3078,7 @@ impl ShaderFeatures {
             natural_grass: o.natural_grass,
             clump_sward: o.clump_sward,
             taa_polish: o.sky.taa_polish,
-            taau: o.sky.render_scale < 0.999 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || (o.sky.drs_target_fps > 0.0 && o.sky.taa),
+            taau: o.sky.render_scale < 0.999 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || (o.sky.drs_target_fps > 0.0 && o.sky.taa) || o.sky.cmaa2,
             rcas: o.sky.rcas,
             auto_exposure_v2: o.sky.auto_exposure_v2,
             dof: o.sky.dof,
@@ -3085,7 +3086,7 @@ impl ShaderFeatures {
             bloom_karis: o.sky.bloom_karis,
             motion_vectors: o.sky.motion_vectors,
             tsr: o.sky.tsr && o.sky.taa,
-            drs: o.sky.drs_target_fps > 0.0 && o.sky.taa,
+            drs: (o.sky.drs_target_fps > 0.0 || (o.sky.tsr && o.sky.taa)) && o.sky.taa,
             station: false,
             escalators: false,
             lift_car: false,
@@ -6806,7 +6807,7 @@ impl LookGpu {
 
     /// Effective internal render scale (`1.0` when TAAU/DRS/SSAA is compiled out or inactive).
     /// DRS (`<= 1.0`, requires TAA) -> SSAA (`1.0..=2.0`, works with TSR, TAA, CMAA2, and Off) ->
-    /// TAAU (`0.5..=1.0`, requires TAA) -> `1.0`.
+    /// Upscale (`0.5..=1.0`, temporal TSR/TAAU with TAA or clamped Lanczos2 with CMAA2/Off) -> `1.0`.
     pub fn effective_render_scale(&self) -> f32 {
         let o = self.sky.options();
         if self.compiled.drs && o.taa && o.drs_target_fps > 0.0 {
@@ -6820,7 +6821,7 @@ impl LookGpu {
         if self.compiled.ssaa && o.render_scale > 1.001 {
             return o.render_scale.clamp(1.0, RENDER_SCALE_MAX);
         }
-        if o.taa && self.compiled.taau && o.render_scale < 0.999 {
+        if self.compiled.taau && o.render_scale < 0.999 {
             o.render_scale.clamp(RENDER_SCALE_MIN, 1.0)
         } else {
             1.0
@@ -6915,6 +6916,9 @@ impl LookGpu {
         }
         if self.compiled.drs && o.drs_target_fps > 0.0 && o.taa {
             m |= P5_BIT_DRS;
+        }
+        if o.cmaa2 {
+            m |= P5_BIT_CMAA2;
         }
         m
     }
@@ -7634,7 +7638,13 @@ impl LookGpu {
         let taau_mip_bias = if eff_scale > 1.001 {
             0.0
         } else if self.compiled.taau && eff_scale < 0.999 {
-            (eff_scale.clamp(0.5, 1.0).log2() - 0.15).max(-1.25)
+            if self.sky.options().taa {
+                (eff_scale.clamp(0.5, 1.0).log2() - 0.15).max(-1.25)
+            } else {
+                // Non-temporal spatial upscale (`CMAA2` / `Off`): half-strength MIP bias keeps
+                // oblique textures crisp without introducing unjittered sub-pixel shimmer.
+                (eff_scale.clamp(0.5, 1.0).log2() * 0.5).max(-0.5)
+            }
         } else if tsr_on {
             -0.25
         } else {
@@ -7750,7 +7760,7 @@ impl LookGpu {
             // w: (`--interior-pbr`) the enclosure's ceiling (m; 0 without it).
             fog: { let g = night_gain(self.sky.options().night_photometry && terms.is_some(), &f); if atmo_ap { [1.0e7, 2.0e7, g, enc_lanes[4]] } else { [f.aerial.near as f32, f.aerial.far as f32, g, enc_lanes[4]] } },
             fog_color: v4(fog, p5_mask_lane as f64),
-            cam_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
+            cam_pos: [cam.eye.x, cam.eye.y, cam.eye.z, eff_scale],
             cam_fwd: [fwd.x, fwd.y, fwd.z, taau_mip_bias],
             inv_view_proj: inv.to_cols_array_2d(),
             cascade_vp: [cascades[0].view_proj, cascades[1].view_proj, cascades[2].view_proj],
@@ -10819,7 +10829,9 @@ mod tsr_tests {
             false,
             false,
         );
-        assert!(tsr_f.tsr && tsr_f.taau && !tsr_f.drs);
+        // TSR pre-compiles `drs` so toggling Dynamic Resolution live in Settings works without restart
+        // (`drs_active()` stays false with 0 ms overhead while `drs_target_fps == 0.0`).
+        assert!(tsr_f.tsr && tsr_f.taau && tsr_f.drs);
         let tsr_no_taa = ShaderFeatures::of(
             &LookOptions { sky: crate::sky::SkyOptions { tsr: true, taa: false, ..sky_def }, ..LookOptions::default() },
             false,
@@ -11244,7 +11256,8 @@ mod ssaa_tests {
         );
         assert!(ssaa_off_taa.ssaa && !ssaa_off_taa.taau && !ssaa_off_taa.tsr);
 
-        // CMAA2 compiles SSAA hook so live render_scale > 1.0 works without restart.
+        // CMAA2 compiles both SSAA and spatial upscale (`taau`) hooks so live `render_scale`
+        // across the full 50%..200% range works without restart.
         let cmaa2_f = ShaderFeatures::of(
             &LookOptions {
                 sky: crate::sky::SkyOptions { cmaa2: true, taa: false, ..sky_def },
@@ -11254,7 +11267,7 @@ mod ssaa_tests {
             false,
             false,
         );
-        assert!(cmaa2_f.ssaa && !cmaa2_f.tsr);
+        assert!(cmaa2_f.ssaa && cmaa2_f.taau && !cmaa2_f.tsr && !cmaa2_f.drs);
 
         // `limit` clamps > 1.0 on `!ssaa` and < 1.0 on `!taau` independently, leaving `cmaa2` live.
         let req_hi = LookOptions {
