@@ -47,6 +47,14 @@ pub const GROUND_LIGHT_RES: u32 = 256;
 /// via 4x4 Bayer staggered dispatch = 1,024 threads for ~0.03 ms steady-state cost incl. mip chain).
 pub const REFL_RES: u32 = 128;
 pub const REFL_MIPS: u32 = 5;
+/// World-snapped 3D cloud radiance & multi-bounce cache (`--cloud-sculpt`): 96 x 40 x 96 RGBA8
+/// with 4 exact power-of-two-divisible mips (96x40x96 -> 48x20x48 -> 24x10x24 -> 12x5x12, ~1.68 MB).
+/// Stores (R: sun-cone visibility, G: upper sky aperture, B: illuminated mass for 3D mip indirect
+/// lobe-to-lobe bounce, A: side/lower hemisphere visibility). Updated 1/8 depth slices per steady
+/// frame (~0.10 ms incl. mip chain) and full refresh on camera-grid snap, sun move, or cut.
+pub const RAD_XZ: u32 = 96;
+pub const RAD_Y: u32 = 40;
+pub const RAD_MIPS: u32 = 4;
 
 /// The baked noise volumes and their one-time bake (GPU).
 pub struct CloudNoise {
@@ -81,6 +89,8 @@ pub struct CloudGpu {
     pub(crate) ground_light_view: wgpu::TextureView,
     /// Hemispherical cloud reflection dome (water pass group-0 binding 21, look group-1 binding 23; 128^2, 5 mips).
     pub(crate) refl_view: wgpu::TextureView,
+    /// World-snapped 3D cloud radiance & multi-bounce cache (`--cloud-sculpt`; 96x40x96 RGBA8, 4 mips).
+    pub(crate) rad_view: wgpu::TextureView,
     blue: wgpu::Texture,
     blue_ready: AtomicBool,
     baked: AtomicBool,
@@ -96,6 +106,11 @@ pub struct CloudGpu {
     refl_bg: wgpu::BindGroup,
     refl_down_pipe: wgpu::ComputePipeline,
     refl_down_bgs: Vec<(wgpu::BindGroup, u32)>,
+    rad_pipe: wgpu::ComputePipeline,
+    rad_full_pipe: wgpu::ComputePipeline,
+    rad_bg: wgpu::BindGroup,
+    rad_down_pipe: wgpu::ComputePipeline,
+    rad_down_bgs: Vec<(wgpu::BindGroup, [u32; 3])>,
     pub bytes: u64,
 }
 
@@ -266,9 +281,21 @@ impl CloudGpu {
         let ground_light = tex2(d, "clouds-ground-light", GROUND_LIGHT_RES, wgpu::TextureFormat::Rgba16Float, su);
         let refl = tex2_mips(d, "clouds-refl-dome", REFL_RES, REFL_MIPS, wgpu::TextureFormat::Rgba16Float, su);
         let refl_mip = |m: u32| refl.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() });
+        let rad = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("clouds-rad-3d"),
+            size: wgpu::Extent3d { width: RAD_XZ, height: RAD_Y, depth_or_array_layers: RAD_XZ },
+            mip_level_count: RAD_MIPS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: su,
+            view_formats: &[],
+        });
+        let rad_mip = |m: u32| rad.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() });
         let cs = wgpu::ShaderStages::COMPUTE;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: cs, ty, count: None };
         let st2 = |format| wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 };
+        let st3 = |format| wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D3 };
         let t3 = |filterable| wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false };
         let t2 = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
@@ -293,6 +320,7 @@ impl CloudGpu {
         let shadow_view = shadow.create_view(&Default::default());
         let ground_light_view = ground_light.create_view(&Default::default());
         let refl_view = refl.create_view(&Default::default());
+        let rad_view = rad.create_view(&Default::default());
         let shadow_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("clouds-shadow-bg"),
             layout: &shadow_bgl,
@@ -357,6 +385,7 @@ impl CloudGpu {
                 entry(23, t3(true)),
                 entry(24, t2),
                 entry(25, st2(wgpu::TextureFormat::Rgba16Float)),
+                entry(28, t3(true)),
             ],
         });
         let refl_layout = layout("clouds-refl-layout", &refl_bgl);
@@ -379,6 +408,7 @@ impl CloudGpu {
                 wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&vol_detail_view) },
                 wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&vol_weather_view) },
                 wgpu::BindGroupEntry { binding: 25, resource: wgpu::BindingResource::TextureView(&refl_mip0) },
+                wgpu::BindGroupEntry { binding: 28, resource: wgpu::BindingResource::TextureView(&rad_view) },
             ],
         });
         let t2_unfilt = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
@@ -402,6 +432,57 @@ impl CloudGpu {
                 (bg, (REFL_RES >> m).max(1))
             })
             .collect();
+        let rad_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("clouds-rad-3d-bgl"),
+            entries: &[
+                entry(0, ubuf),
+                entry(1, ubuf),
+                entry(5, samp),
+                entry(15, t3(true)),
+                entry(17, t2),
+                entry(23, t3(true)),
+                entry(24, t2),
+                entry(29, st3(wgpu::TextureFormat::Rgba8Unorm)),
+            ],
+        });
+        let rad_layout = layout("clouds-rad-3d-layout", &rad_bgl);
+        let rad_pipe = compute("clouds-rad-3d", &rad_layout, inp.module, "cl_light3d_main");
+        let rad_full_pipe = compute("clouds-rad-3d-full", &rad_layout, inp.module, "cl_light3d_full_main");
+        let rad_mip0 = rad_mip(0);
+        let rad_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("clouds-rad-3d-bg"),
+            layout: &rad_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: inp.look_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: inp.sky_uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(inp.repeat) },
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&base_view) },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&curl_view) },
+                wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&vol_detail_view) },
+                wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&vol_weather_view) },
+                wgpu::BindGroupEntry { binding: 29, resource: wgpu::BindingResource::TextureView(&rad_mip0) },
+            ],
+        });
+        let rad_down_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("clouds-rad-3d-down-bgl"),
+            entries: &[entry(28, t3(false)), entry(29, st3(wgpu::TextureFormat::Rgba8Unorm))],
+        });
+        let rad_down_pipe = compute("clouds-rad-3d-down", &layout("clouds-rad-3d-down-layout", &rad_down_bgl), inp.module, "cl_light3d_down_main");
+        let rad_down_bgs = (1..RAD_MIPS)
+            .map(|m| {
+                let dst = rad_mip(m);
+                let src = rad_mip(m - 1);
+                let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("clouds-rad-3d-down-bg"),
+                    layout: &rad_down_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 28, resource: wgpu::BindingResource::TextureView(&src) },
+                        wgpu::BindGroupEntry { binding: 29, resource: wgpu::BindingResource::TextureView(&dst) },
+                    ],
+                });
+                (bg, [(RAD_XZ >> m).max(1), (RAD_Y >> m).max(1), (RAD_XZ >> m).max(1)])
+            })
+            .collect();
         let bytes = (BASE_RES as u64).pow(3) * 4 * 8 / 7
             + (DETAIL_RES as u64).pow(3) * 4 * 8 / 7
             + (CURL_RES as u64).pow(2) * 4
@@ -410,7 +491,8 @@ impl CloudGpu {
             + (BLUE_RES as u64).pow(2) * 4
             + (SHADOW_RES as u64).pow(2) * 8
             + (GROUND_LIGHT_RES as u64).pow(2) * 8
-            + (REFL_RES as u64).pow(2) * 8 * 4 / 3;
+            + (REFL_RES as u64).pow(2) * 8 * 4 / 3
+            + (RAD_XZ as u64) * (RAD_Y as u64) * (RAD_XZ as u64) * 4 * 8 / 7;
         Self {
             detail_view: noise.detail.create_view(&Default::default()),
             noise,
@@ -423,6 +505,7 @@ impl CloudGpu {
             shadow_view,
             ground_light_view,
             refl_view,
+            rad_view,
             blue,
             blue_ready: AtomicBool::new(false),
             baked: AtomicBool::new(false),
@@ -438,6 +521,11 @@ impl CloudGpu {
             refl_bg,
             refl_down_pipe,
             refl_down_bgs,
+            rad_pipe,
+            rad_full_pipe,
+            rad_bg,
+            rad_down_pipe,
+            rad_down_bgs,
             bytes,
         }
     }
@@ -513,6 +601,22 @@ impl CloudGpu {
         for (bg, res) in &self.refl_down_bgs {
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(res.div_ceil(8), res.div_ceil(8), 1);
+        }
+    }
+
+    /// World-snapped 3D cloud radiance & multi-bounce cache (`--cloud-sculpt`, run at the start
+    /// of `sky-volume` right before the volumetric raymarch): refreshes 1/8 depth slices per steady
+    /// frame (or all 96 slices on cuts, sun moves, or 2 km camera-grid snaps), then downsamples
+    /// its 3 mip levels (`48x20x48 -> 24x10x24 -> 12x5x12`) for 3D neighbor-lobe multi-bounce.
+    pub(crate) fn encode_rad(&self, pass: &mut wgpu::ComputePass, full_refresh: bool) {
+        pass.set_pipeline(if full_refresh { &self.rad_full_pipe } else { &self.rad_pipe });
+        pass.set_bind_group(0, &self.rad_bg, &[]);
+        let dz = if full_refresh { RAD_XZ } else { RAD_XZ / 8 };
+        pass.dispatch_workgroups(RAD_XZ.div_ceil(4), RAD_Y.div_ceil(4), dz.div_ceil(4));
+        pass.set_pipeline(&self.rad_down_pipe);
+        for (bg, dim) in &self.rad_down_bgs {
+            pass.set_bind_group(0, bg, &[]);
+            pass.dispatch_workgroups(dim[0].div_ceil(4), dim[1].div_ceil(4), dim[2].div_ceil(4));
         }
     }
 }

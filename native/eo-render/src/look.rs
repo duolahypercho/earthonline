@@ -4327,6 +4327,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // street paint, structure decks, playable house, structures, tunnels, seabed,
                 // clearcoat (`sky_coat`) and wet-street light streaks (`sky_streak_w`) never run.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -4388,6 +4389,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // reflections while compiling out streets, CC0 wall PBR, patina, far boxes,
                 // structures, tunnels, seabed, house, foliage, vehicles, and clearcoat.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -4440,6 +4442,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // underwater seabed habitats, the playable Beaver House, and opaque Embarcadero
                 // Station geometry (`F_STATION_SPECIAL`); never kit/street/landmark/far-box.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -5249,6 +5252,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             &[
                 "SF_HOUSE",
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",

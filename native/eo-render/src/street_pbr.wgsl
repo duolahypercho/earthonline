@@ -684,9 +684,16 @@ fn sp_photo_dry_day_asphalt(a: ptr<function, vec3<f32>>, rough: ptr<function, f3
     let dust_m = st_noise(q / 5.4 + vec2<f32>(4.1, 8.7)) * 0.60 + st_noise(q / 1.45 + vec2<f32>(9.3, 2.5)) * 0.40;
     let fine_d = mix(0.5, st_noise(q / 0.28 + vec2<f32>(2.3, 7.9)), wx_keep(0.28, fw));
     let track_lift = 0.085 * clamp(wp, 0.0, 1.0);
-    let lift = 1.165 + (dust_m - 0.5) * 0.07 + (fine_d - 0.5) * 0.04 + track_lift;
     let ov_a = smoothstep(0.30, 0.85, clamp(look.wx.x, 0.0, 1.0));
-    let tint = mix(vec3<f32>(0.985, 0.998, 1.018), vec3<f32>(1.012, 1.004, 0.988), ov_a);
+    var lift = 1.165 + (dust_m - 0.5) * 0.07 + (fine_d - 0.5) * 0.04 + track_lift;
+    var tint = mix(vec3<f32>(0.985, 0.998, 1.018), vec3<f32>(1.012, 1.004, 0.988), ov_a);
+    if (SF_MARKET_CORRIDOR_LOOK) {
+        // (`--market-corridor-look`, 02_market_drumm_sw_sunny_a.png & 04_market_spear_main_roadway.png):
+        // Sun-bleached cool blue-grey SF weathered limestone aggregate asphalt catching open sky dome
+        // in canyon shade (real med ~98-118, B/R ~1.26-1.33 vs crushed neutral black ~34).
+        lift = lift * (0.90 + 0.20 * dust_m + 0.08 * (fine_d - 0.5));
+        tint = tint * mix(vec3<f32>(1.82, 1.94, 2.24), vec3<f32>(1.56, 1.62, 1.74), ov_a);
+    }
     *a = *a * mix(vec3<f32>(1.0), tint * lift, dry_day);
     *rough = clamp(*rough + (0.032 - 0.024 * clamp(wp, 0.0, 1.0)) * dry_day, 0.12, 1.0);
 }
@@ -2071,6 +2078,38 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
     o.tn = vec2<f32>(t.nrm.x, -t.nrm.y);
 // sf:PHOTOREAL_CITY+
     if (la == CC0_L_HERRINGBONE_PAVEMENT) {
+        if (SF_MARKET_CORRIDOR_LOOK) {
+            // (`--market-corridor-look`) Authentic Market St dusty rose-terracotta clay herringbone pavers
+            // with pale sandy-grey filled mortar joints, kiln-fired rose/russet per-brick variation,
+            // and subtle foot-worn satin crown sheen (calibrated to real eye-level shade & sun vlogs).
+            let fw_p = max(length(gx), length(gy));
+            let joint_k = low * (1.0 - smoothstep(0.015, 0.14, fw_p));
+            let day_b = smoothstep(0.10, 0.36, look.sun.y) * (1.0 - clamp(look.wx.x, 0.0, 1.0) * 0.75);
+            // Soft sandy mortar joint AO (filled joints, never pitch-black deep trenches in shadow).
+            o.ao = clamp(o.ao * (1.0 - mix(0.20, 0.14, day_b) * joint_k), 0.66, 1.25);
+            let brick_h = st_noise(p * 6.8 + vec2<f32>(3.1, 8.7));
+            let patch_h = st_noise(p * 2.1 + vec2<f32>(9.4, 2.3));
+            let paver_v = mix(0.90, 1.11, 0.62 * brick_h + 0.38 * patch_h);
+            // Cool dusty rose-terracotta <-> russet kiln variation balanced around neutral luma.
+            let kiln_rose = mix(vec3<f32>(1.03, 0.91, 0.95), vec3<f32>(1.09, 0.95, 0.92), brick_h);
+            let kiln_dust = mix(kiln_rose, vec3<f32>(1.00, 0.99, 0.99), smoothstep(0.55, 0.90, patch_h) * 0.38);
+            var b_alb = o.alb * paver_v * mix(vec3<f32>(1.0), kiln_dust, 0.55 + 0.45 * crown);
+            // Gently restrain direct-sun peak while letting canyon shade stay rich terracotta.
+            b_alb = b_alb * mix(1.0, 0.91, day_b * crown);
+            // Pale dusty sandy-grey filled mortar joints outlining every 4K clay brick.
+            if (joint_k > 0.01) {
+                let jl = max(dot(b_alb, CC0_LUMA), 0.16);
+                let mortar_col = vec3<f32>(jl * mix(1.24, 1.28, day_b)) * vec3<f32>(0.93, 0.99, 1.06);
+                b_alb = mix(b_alb, mortar_col, joint_k * 0.72);
+            }
+            o.alb = b_alb;
+            let tilt_k = (1.0 - smoothstep(0.012, 0.09, fw_p)) * (1.0 - joint_k) * 0.09;
+            o.tn = o.tn * 0.78 + vec2<f32>(brick_h - 0.5, patch_h - 0.5) * tilt_k;
+            let brick_r = mix(mix(mix(0.38, 0.54, day_b), mix(0.24, 0.40, day_b), traffic), 0.86, low);
+            let aa_s2 = min(0.055, 0.045 * smoothstep(0.025, 0.16, fw_p));
+            let aa_r = sqrt(clamp(brick_r * brick_r + aa_s2, 0.0009, 1.0));
+            o.rough = clamp(aa_r / max(lx.x, 0.05), 0.22, 1.5);
+        } else {
         // Crisp Market St clay herringbone brick: deep sandy mortar-joint cavity AO, rich sunlit
         // terracotta warmth & per-brick kiln variance in midday sun (card1 Pin 3), and foot-polished
         // worn brick crowns (0.18-0.34 at night with Tokuyoshi-Kaplanyan AA) so card6 Pin 3 catches
@@ -2097,6 +2136,7 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
         let aa_s2 = min(0.055, 0.045 * smoothstep(0.025, 0.16, fw_p));
         let aa_r = sqrt(clamp(brick_r * brick_r + aa_s2, 0.0009, 1.0));
         o.rough = clamp(aa_r / max(lx.x, 0.05), 0.18, 1.6);
+        }
     }
 // sf:end
     var crown_g = crown;

@@ -82,6 +82,7 @@ fn lf_world(v: vec3<f32>, z: f32) -> vec3<f32> {
 fn lf_density_info(p: vec3<f32>) -> vec3<f32> {
     let bits = skyu.flags.x;
     let mf_mode = skyu.cam_right.w;
+    let cs_on = skyu.cirrus.z > 2.5;
     var s = 0.0;
     var marine_sig = 0.0;
     var marine_top = skyu.cloud3.y;
@@ -91,12 +92,14 @@ fn lf_density_info(p: vec3<f32>) -> vec3<f32> {
         let fq = textureSampleLevel(lf_noise, lf_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0);
         if (mf_mode < 0.5) {
             var top = skyu.cloud3.y + skyu.cloud3.z * (sh.b * 2.0 - 1.0);
-            let off = smoothstep(-13000.0, -16000.0, p.x);
+            let off = select(smoothstep(-13000.0, -16000.0, p.x), 1.0 - smoothstep(-16000.0, -13000.0, p.x), cs_on);
             if (skyu.cloud3.x <= 0.0) {
                 top = top * 0.55;
             }
             let sig0 = max(skyu.cloud3.x, 0.35 * skyu.cloud3.w * off);
-            marine_sig = sig0 * smoothstep(top, top - mix(70.0, 180.0, off), p.y) * (0.55 + 0.9 * sh.a) * (0.35 + 1.3 * fq.r);
+            let roll0 = mix(70.0, 180.0, off);
+            let top_f = select(smoothstep(top, top - roll0, p.y), 1.0 - smoothstep(top - roll0, top, p.y), cs_on);
+            marine_sig = sig0 * top_f * (0.55 + 0.9 * sh.a) * (0.35 + 1.3 * fq.r);
             marine_top = top;
         } else {
             // (`--marine-fog`) 2D SF geographic advection: Pacific -> Ocean Beach -> Golden Gate
@@ -110,7 +113,7 @@ fn lf_density_info(p: vec3<f32>) -> vec3<f32> {
             let gate = (1.0 - smoothstep(half_w * 0.45, half_w * 1.25, across))
                 * smoothstep(-4500.0, -500.0, along)
                 * (1.0 - smoothstep(4800.0, 10800.0, along));
-            let ocean = smoothstep(-5800.0, -11200.0, p.x);
+            let ocean = select(smoothstep(-5800.0, -11200.0, p.x), 1.0 - smoothstep(-11200.0, -5800.0, p.x), cs_on);
             let d_tp = length((p.xz - vec2<f32>(-3500.0, 3100.0)) / vec2<f32>(2600.0, 2800.0));
             let d_mh = length((p.xz - vec2<f32>(-8000.0, -7600.0)) / vec2<f32>(2800.0, 2200.0));
             let dam = max(exp(-d_tp * d_tp), exp(-d_mh * d_mh));
@@ -130,7 +133,7 @@ fn lf_density_info(p: vec3<f32>) -> vec3<f32> {
                 top = top + 35.0 * dam;
                 roll = mix(75.0, 60.0, adv);
             } else {
-                let off_clear = smoothstep(-11500.0, -15000.0, p.x);
+                let off_clear = select(smoothstep(-11500.0, -15000.0, p.x), 1.0 - smoothstep(-15000.0, -11500.0, p.x), cs_on);
                 let gate_mouth = (1.0 - smoothstep(1400.0, 3200.0, across))
                     * smoothstep(-5000.0, -1200.0, along)
                     * (1.0 - smoothstep(-200.0, 1600.0, along));
@@ -140,10 +143,20 @@ fn lf_density_info(p: vec3<f32>) -> vec3<f32> {
                 roll = 140.0;
             }
             let wisp = (0.30 + 1.15 * fq.r) * (0.72 + 0.56 * fq.g);
-            marine_sig = sig0 * smoothstep(top, top - roll, p.y) * (0.55 + 0.9 * sh.a) * wisp;
+            let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_on);
+            marine_sig = sig0 * top_f * (0.55 + 0.9 * sh.a) * wisp;
             marine_top = top;
         }
         s = s + marine_sig;
+    }
+    if (cs_on) {
+        // (`--cloud-sculpt`) Couple closed-form analytical Exponential Height Fog basin density
+        // directly into near-field `0.5..300 m` froxels (`09-bay-exp-fog`, matches `sky_volume.wgsl` 1:1).
+        let cs_storm_lf = smoothstep(6.0, 16.0, skyu.wet.z) * smoothstep(0.78, 0.94, skyu.cloud0.z);
+        let exp_mar = clamp(skyu.cloud3.x / 0.0040, 0.0, 1.0) * (1.0 - cs_storm_lf) * (1.0 - clamp(skyu.atmo3.x * 0.82, 0.0, 0.82));
+        if (exp_mar > 0.001) {
+            s = s + 0.00024 * exp_mar * exp(-max(p.y - SKY_SEA_Y, 0.0) / 115.0);
+        }
     }
     // the weather's veil (`vol_aerial`: the range-fog law, 95 % at `atmo3.w`) under the low deck's top,
     // gated by SKY_FOG, scaled linearly by `atmo3.x`, and coordinated with the marine layer to avoid
@@ -292,8 +305,10 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
     if (skyu.cam_fwd.w <= 0.5 || !sky_on(skyu.flags.x, SKY_SHAFTS) || look.key_dir.w <= 0.0 || skyu.sun_rad.w >= 0.5 || skyu.atmo.y <= -0.05) {
         return vec3<f32>(0.0);
     }
+    let cs_on = skyu.cirrus.z > 2.5;
+    let cs_storm_kill = select(1.0, smoothstep(0.04, 0.25, skyu.cloud1.w), cs_on && skyu.wet.z > 6.0);
     let alt_deg = asin(clamp(skyu.atmo.y, -1.0, 1.0)) * 57.29578;
-    let day_sun = smoothstep(-3.0, 1.5, alt_deg);
+    let day_sun = smoothstep(-3.0, 1.5, alt_deg) * cs_storm_kill;
     if (day_sun <= 0.0) {
         return vec3<f32>(0.0);
     }
@@ -323,7 +338,12 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
     }
     // (`--photoreal`) Keep clear-air near-camera foreground (0..24 m) free of golden-hour
     // fog smear over glass storefronts while preserving marine/fog shafts and canyon beams.
-    let near_clean = select(1.0, smoothstep(12.0, 36.0, vd), SF_PHOTOREAL && skyu.cloud3.x <= 0.0002 && skyu.atmo3.x <= 0.15);
+    let cs_clear = cs_on && skyu.cloud3.x <= 0.0002 && skyu.atmo3.x <= 0.15;
+    let near_clean = select(
+        select(1.0, smoothstep(12.0, 36.0, vd), SF_PHOTOREAL && skyu.cloud3.x <= 0.0002 && skyu.atmo3.x <= 0.15),
+        smoothstep(32.0, 120.0, vd) * 0.22,
+        cs_clear,
+    );
     var in_scat = sun_rgb * (sigma * near_clean);
 
     // Cinematic strictly forward-scattered crepuscular sun shafts + soft coastal Mie solar/horizon
@@ -338,18 +358,29 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
 
             // (1) Delicate forward-scattered crepuscular sun shafts (`vd = 2 .. 68 m`),
             // strictly gated to `cos_sun > 0.45` so outdoor air away from the sun stays crystal clear.
-            let fwd_ray = smoothstep(0.45, 0.88, cs);
+            let fwd_ray = select(smoothstep(0.45, 0.88, cs), smoothstep(0.62, 0.94, cs), cs_clear);
             let ray_in = select(smoothstep(2.0, 7.0, vd), smoothstep(24.0, 58.0, vd), SF_PHOTOREAL);
             let ray_dist = ray_in * (1.0 - smoothstep(38.0, 68.0, vd)) * alt_damp;
             let ph_ray = min(lf_hg(cs, 0.82), 2.6) * fwd_ray;
-            let sig_ray = select(mix(0.00018, 0.00072, low_sun), mix(0.00009, 0.00028, low_sun), SF_PHOTOREAL) * ray_dist * clear_air;
+            let sig_ray = select(mix(0.00018, 0.00072, low_sun), mix(0.00009, 0.00028, low_sun), SF_PHOTOREAL) * ray_dist * clear_air * select(1.0, 0.40, cs_clear);
 
             // (2) Soft coastal Mie forward-scattered sunlight glow around the sun & horizon (`vd > 14 m`).
+            // Under `--cloud-sculpt` clear air, tightly focus the aureole (`~12-18 deg`) so zero wide
+            // khaki-beige glare pancake leaks over golden-hour skies & foreground silhouettes (`02`, `03`, `07`, `08`).
             let ang_gate = smoothstep(0.0, 0.24, cs);
-            let mie_fwd = (pow(cs, 4.5) * 0.28 + min(lf_hg(cs, 0.84), 2.2) * 0.13) * ang_gate;
-            let hz_glow = exp(-max(dir.y, 0.0) * 6.5) * (0.28 + 0.72 * low_sun) * pow(cs, 2.2) * 0.18 * ang_gate;
+            let cs_ang_gate = smoothstep(0.82, 0.97, cs);
+            let mie_fwd = select(
+                (pow(cs, 4.5) * 0.28 + min(lf_hg(cs, 0.84), 2.2) * 0.13) * ang_gate,
+                (pow(cs, 14.0) * 0.14 + min(lf_hg(cs, 0.90), 1.8) * 0.06) * cs_ang_gate,
+                cs_clear,
+            );
+            let hz_glow = select(
+                exp(-max(dir.y, 0.0) * 6.5) * (0.28 + 0.72 * low_sun) * pow(cs, 2.2) * 0.18 * ang_gate,
+                exp(-max(dir.y, 0.0) * 10.0) * (0.20 + 0.80 * low_sun) * pow(cs, 12.0) * 0.06 * cs_ang_gate,
+                cs_clear,
+            );
             let mie_dist = select(smoothstep(14.0, 75.0, vd), smoothstep(45.0, 140.0, vd), SF_PHOTOREAL) * alt_damp;
-            let sig_mie = select(mix(0.00013, 0.00038, low_sun), mix(0.00008, 0.00022, low_sun), SF_PHOTOREAL) * mie_dist * clear_air;
+            let sig_mie = select(mix(0.00013, 0.00038, low_sun), mix(0.00008, 0.00022, low_sun), SF_PHOTOREAL) * mie_dist * clear_air * select(1.0, 0.12, cs_clear);
 
             let total_phase_sig = ph_ray * sig_ray + (mie_fwd + hz_glow) * sig_mie;
             if (total_phase_sig > 0.0) {
@@ -360,6 +391,31 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
                     mie_rgb = mie_rgb * (mie_cap / ml);
                 }
                 in_scat = in_scat + mie_rgb * total_phase_sig;
+            }
+        }
+    }
+    // (`--cloud-sculpt`) Physically lit golden-hour street-canyon dust / coastal sea-spray
+    // micro-aerosol luminance (`10-golden-dust-haze`, strictly low-altitude `p.y < 95 m`,
+    // `sun.y` `0.03..0.28`, shadow-carved by `vis_sun`, zero fairy-dust noise, zero `02`/`08` glare).
+    if (cs_on && p.y < 95.0 && cos_sun > 0.12) {
+        let dust_sun = smoothstep(0.03, 0.09, skyu.atmo.y) * (1.0 - smoothstep(0.24, 0.34, skyu.atmo.y));
+        let dust_el = 1.0 - smoothstep(0.06, 0.22, dir.y);
+        let dust_w = dust_sun * dust_el * (1.0 - clamp(skyu.atmo3.x * 0.85, 0.0, 0.85));
+        if (dust_w > 0.002) {
+            let dust_h = exp(-max(p.y - SKY_SEA_Y, 0.0) / 42.0) * (1.0 - smoothstep(55.0, 95.0, p.y));
+            let dust_dist = smoothstep(8.0, 28.0, vd) * (1.0 - smoothstep(140.0, 260.0, vd));
+            let vis_sharp = smoothstep(0.15, 0.85, vis_sun);
+            let cs_d = max(cos_sun, 0.0);
+            let ph_dust = min(0.68 * lf_hg(cs_d, 0.78) + 0.32 * lf_hg(cs_d, 0.32), 2.2) * smoothstep(0.12, 0.65, cs_d);
+            let sig_dust = 0.00026 * dust_w * dust_h * dust_dist * vis_sharp;
+            if (sig_dust > 1e-7) {
+                var dust_rgb = skyu.sun_rad.xyz * vec3<f32>(1.18, 0.96, 0.68) * (cloud_t * sun_atten * day_sun);
+                let d_cap = sun_luma_ref * 0.95;
+                let dl = dot(dust_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+                if (dl > d_cap) {
+                    dust_rgb = dust_rgb * (d_cap / dl);
+                }
+                in_scat = in_scat + dust_rgb * (ph_dust * sig_dust);
             }
         }
     }
