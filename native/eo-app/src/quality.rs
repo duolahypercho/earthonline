@@ -11,7 +11,7 @@
 //!
 //! | Tier | Sets |
 //! | --- | --- |
-//! | low | `--shadow-map 2048`, `--no-ssr`, `--no-contact-shadows`, `--sky-quality low`, `--no-ao`, `--no-shafts`, `--no-bloom`, `--surveyed-furniture`, `--tree-basins` |
+//! | low | `--shadow-map 2048`, `--no-ssr`, `--no-contact-shadows`, `--sky-quality low`, `--no-ao`, `--no-shafts`, `--no-bloom`, `--surveyed-furniture`, `--tree-basins`, `--tsr`, `--rcas`, `--motion-vectors`, `--aniso-16x`, `--procedural-aa` |
 //! | medium | `--grime 1`, `--stand-ins`, `--surveyed-furniture`, `--tree-basins` (the street look, made the default with the owner's approval of 2026-11-20) |
 //! | high | `--cascade-blend`, `--far-shadows 1`, `--ambient-volume 1` (with `--ground-bounce`), `--light-shadows 16`, `--headlight-shadows 2`, `--lit-fog 1`, `--god-rays`, `--marine-fog`, `--smooth-time`, `--shadow-slope-bias`, `--grime 1`, `--street-life 1`, `--stand-ins`, `--photo-finish 1`, `--facade-clutter 1`, `--shop-light 1`, `--neon-lights`, `--car-detail 1`, `--surveyed-furniture`, `--tree-basins`, `--look cinematic`, `--water-wind-texture`, `--water-lean`, `--aaa-buildings`, `--street-pbr`, `--wet-surfaces`, `--wet-relief`, `--screen-reflect`, `--lamp-streaks`, `--rear-lamps`, `--signal-spill`, `--vehicle-signal-lights`, `--night-photometry`, `--lit-rooms`, `--room-depth`, `--office-floors`, `--lamp-bounce`, `--lamp-units`, `--luminaires`, `--tsr`, `--taa-polish`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom-karis`, `--motion-vectors` |
 //! | hyper | high, then `--shadow-map 4096`, `--sky-quality high`, `--far-shadows 2`, `--ambient-volume 2`, `--probe-grid 2`, `--light-shadows 48`, `--light-shadow-moving`, `--headlight-shadows 8`, `--lit-fog 2`, `--grime 2`, `--street-life 2`, `--photo-finish 2`, `--facade-clutter 2`, `--shop-light 2`, `--car-detail 2`, `--surveyed-furniture`, `--tree-basins`, `--look cinematic` |
@@ -452,7 +452,12 @@ impl Quality {
         };
         let high = LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, rt_gi: false, rt_reflect: false, path_trace: false };
         match self {
-            Quality::Low => Tier { shadow_map: Some(2048), ssr: Some(false), contact_shadows: Some(false), sky_quality: Some(0), ao: Some(false), shafts: Some(false), bloom: Some(false), surveyed_furniture: Some(true), tree_basins: Some(true), ..none },
+            Quality::Low => Tier {
+                shadow_map: Some(2048), ssr: Some(false), contact_shadows: Some(false), sky_quality: Some(0),
+                ao: Some(false), shafts: Some(false), bloom: Some(false), surveyed_furniture: Some(true),
+                tree_basins: Some(true), tsr: Some(true), rcas: Some(true), motion_vectors: Some(true),
+                aniso_16x: Some(true), procedural_aa: Some(true), ..none
+            },
             // the street look, the default since the owner's approval of 2026-11-20 (citywide street audit).
             Quality::Medium => Tier { grime: Some(1), stand_ins: Some(true), surveyed_furniture: Some(true), tree_basins: Some(true), ..none },
             Quality::High => Tier {
@@ -3439,9 +3444,10 @@ mod tests {
 
         let low = parse(&["--quality", "low"]);
         assert!(low.look.sky.taa && !low.look.sky.bloom);
-        assert!(!low.look.sky.tsr && low.look.sky.drs_target_fps == 0.0);
-        assert!(!low.look.sky.taa_polish && !low.look.sky.rcas && !low.look.sky.auto_exposure_v2);
-        assert!(!low.look.sky.dof && !low.look.sky.motion_blur && !low.look.sky.bloom_karis && !low.look.sky.motion_vectors);
+        assert!(low.look.sky.tsr && low.look.sky.rcas && low.look.sky.motion_vectors);
+        assert!(low.look.aniso_16x && low.look.procedural_aa && low.look.sky.drs_target_fps == 0.0);
+        assert!(!low.look.sky.taa_polish && !low.look.sky.auto_exposure_v2);
+        assert!(!low.look.sky.dof && !low.look.sky.motion_blur && !low.look.sky.bloom_karis);
         assert!((low.look.sky.render_scale - 1.0).abs() < 1e-6);
         let med = parse(&["--quality", "medium"]);
         assert!(!med.look.sky.motion_vectors && !med.look.sky.tsr && med.look.sky.drs_target_fps == 0.0);
@@ -3550,8 +3556,8 @@ mod tests {
 
     #[test]
     fn aa2_aniso16x_cmaa2_ssaa_and_procedural_aa_switches_and_tiers() {
-        // Low and medium keep all 4 upgrades OFF / 1.0 so medium remains 100% bit-identical.
-        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"]] {
+        // Default and medium keep all 4 upgrades OFF / 1.0 so medium remains 100% bit-identical.
+        for line in [&[][..], &["--quality", "medium"]] {
             let a = parse(line);
             assert!(!a.look.aniso_16x && !a.look.sky.cmaa2 && !a.look.procedural_aa, "{line:?}");
             assert!((a.look.sky.render_scale - 1.0).abs() < 1e-6, "{line:?}");
@@ -3560,8 +3566,8 @@ mod tests {
             assert_eq!((j["aniso_16x"].as_bool(), j["cmaa2"].as_bool(), j["procedural_aa"].as_bool()), (Some(false), Some(false), Some(false)));
         }
 
-        // High, hyper, and --play-look turn on aniso_16x and procedural_aa while keeping cmaa2 OFF and render_scale == 1.0.
-        for line in [&["--quality", "high"][..], &["--quality", "hyper"], &["--play-look"]] {
+        // Low, high, hyper, and --play-look turn on aniso_16x and procedural_aa while keeping cmaa2 OFF and render_scale == 1.0.
+        for line in [&["--quality", "low"][..], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
             let a = parse(line);
             assert!(a.look.aniso_16x && a.look.procedural_aa, "{line:?}");
             assert!(!a.look.sky.cmaa2 && (a.look.sky.render_scale - 1.0).abs() < 1e-6 && a.look.sky.drs_target_fps == 0.0, "{line:?}");
