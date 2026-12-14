@@ -308,3 +308,97 @@ fn the_lod_pass_draws_every_building_at_one_level_or_a_crossfade_pair() {
     }
     assert!(fades[0] > 0 && fades[1] > 0, "both kinds of cross-fade were seen: {fades:?}");
 }
+
+#[test]
+fn citywide_street_facade_and_hlod_shaders_validate_wgsl_and_msl24() {
+    use eo_render::look::{
+        AAA_ALL, CITY_GENERAL, CITY_STREET, STREETSCAPE_LOOK, WALK_RELIEF, ShaderFeatures,
+        city_shader_source_class, city_shader_source_far, with_shader_features,
+    };
+
+    let validate_msl = |label: &str, src: &str| {
+        let module = wgpu::naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{label} WGSL parse:\n{}", e.emit_to_string(src)));
+        let info = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{label} WGSL validate: {e:?}"));
+        #[cfg(target_os = "macos")]
+        {
+            let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+            wgpu::naga::back::msl::write_string(
+                &module,
+                &info,
+                &opts,
+                &wgpu::naga::back::msl::PipelineOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("{label} MSL 2.4: {e:?}"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = info;
+    };
+
+    // 1. Default `medium` (`NONE`): zero new street_pbr / hlod / far_box / facade_age detail leaks in.
+    eo_render::optics_pbr::with_enabled(false, || {
+        with_shader_features(ShaderFeatures::NONE, || {
+            let street = city_shader_source_class(CITY_STREET);
+            assert!(street.contains("const SF_STREET_PBR: bool = false;"));
+            assert!(!street.contains("fn sp_concrete_utility_opt("), "street utility boxes stripped on medium");
+            validate_msl("city-street-medium", &street);
+
+            let general = city_shader_source_class(CITY_GENERAL);
+            assert!(general.contains("const SF_AAA_DETAIL: bool = false;"));
+            validate_msl("city-general-medium", &general);
+
+            let hlod_const = eo_render::hlod::far_constants_wgsl(&eo_render::hlod::HlodOptions::from_env());
+            let hlod = format!("{}\n{}{}", city_shader_source_far(), hlod_const, eo_render::hlod::draw_wgsl());
+            assert!(hlod.contains("const SF_AAA_DETAIL: bool = false;"));
+            assert!(!hlod.contains("let lot_sz = 7.62;"), "HLOD far-city roof detail stripped on medium");
+            validate_msl("hlod-draw-medium", &hlod);
+        });
+    });
+
+    // 2. `--play-look` feature set (`photo_tonemap`, `street_pbr`, `streetscape_look`, `AAA_ALL`,
+    //    `facade_patina`, `facade_weather`, `optics_pbr = false`): citywide sidewalks, curbs,
+    //    utility boxes, sloped facade grounding, and far-city HLOD roof/window detail all active.
+    let play_look = ShaderFeatures {
+        photo_tonemap: true,
+        street_pbr: true,
+        street: WALK_RELIEF | STREETSCAPE_LOOK,
+        aaa_buildings: AAA_ALL,
+        facade_patina: true,
+        facade_weather: true,
+        ..ShaderFeatures::NONE
+    };
+    eo_render::optics_pbr::with_enabled(false, || {
+        with_shader_features(play_look, || {
+            let street = city_shader_source_class(CITY_STREET);
+            assert!(street.contains("fn sp_concrete_utility_opt("), "citywide utility hatches active in play-look");
+            assert!(street.contains("let weathered_blu ="), "CVC 21458 blue/white/yellow/red curb paint active in play-look");
+            validate_msl("city-street-play-look", &street);
+
+            let general = city_shader_source_class(CITY_GENERAL);
+            assert!(general.contains("amb_plane(world.xz + ng.xz * 0.55).z"), "sloped sidewalk grounding active in facade_age");
+            validate_msl("city-general-play-look", &general);
+
+            let hlod_const = eo_render::hlod::far_constants_wgsl(&eo_render::hlod::HlodOptions::from_env());
+            let hlod = format!("{}\n{}{}", city_shader_source_far(), hlod_const, eo_render::hlod::draw_wgsl());
+            assert!(hlod.contains("const SF_AAA_DETAIL: bool = true;"));
+            assert!(hlod.contains("let lot_sz = 7.62;"), "HLOD far-city roof readability active in play-look");
+            validate_msl("hlod-draw-play-look", &hlod);
+        });
+    });
+
+    // 3. `--optics-pbr` + `--play-look` combined permutation.
+    eo_render::optics_pbr::with_enabled(true, || {
+        with_shader_features(play_look, || {
+            let street = city_shader_source_class(CITY_STREET);
+            validate_msl("city-street-play-look-optics", &street);
+            let hlod_const = eo_render::hlod::far_constants_wgsl(&eo_render::hlod::HlodOptions::from_env());
+            let hlod = format!("{}\n{}{}", city_shader_source_far(), hlod_const, eo_render::hlod::draw_wgsl());
+            validate_msl("hlod-draw-play-look-optics", &hlod);
+        });
+    });
+}
