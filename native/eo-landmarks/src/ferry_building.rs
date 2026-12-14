@@ -3274,8 +3274,8 @@ pub fn build_stitched(
         let sign_y0 = 21.40;
         let sign_h = 2.45;
         let sign_y1 = sign_y0 + sign_h;
-        let port_s0 = (length - pu1 - 31.0).max(6.0);
-        let port_s1 = (length - pu1 - 9.5).max(port_s0 + 18.0);
+        let port_s0 = (length - pu1 - 35.0).max(6.0);
+        let port_s1 = (length - pu1 - 13.5).max(port_s0 + 18.0);
         let sf_s0 = (length - pu0 + 4.5).min(length - 36.0);
         let sf_s1 = (length - pu0 + 32.5).min(length - 6.0);
         let emit_sign_run = |b: &mut B, text: &str, rs0: f64, rs1: f64| {
@@ -3495,8 +3495,8 @@ pub fn build_stitched(
             // seen from outside a face, `t` runs to the viewer's right (the frame keeps n = t turned a
             // quarter turn the same way on every wall), so clockwise from 12 is +t.
             if b.arch_v2 {
-                // Pure-black Roman numerals (`XII..XI`) cleanly centered inside the `0.58..1.00 * dial_r` chapter ring.
-                let numerals: [&str; 12] = ["XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
+                // Authentic 1898 watchmaker's Roman numerals (`XII..XI` with historic `IIII`) centered inside chapter ring.
+                let numerals: [&str; 12] = ["XII", "I", "II", "III", "IIII", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
                 let num_col: Rgb = [0.020, 0.022, 0.024];
                 let up = b.wn(&w, 1.0);
                 let r_mid = 0.79 * dial_r;
