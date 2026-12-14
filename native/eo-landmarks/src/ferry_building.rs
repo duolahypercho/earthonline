@@ -2842,27 +2842,97 @@ pub fn build_stitched(
             }
 
             // 5 tapered white roofline flagpoles seated cleanly along the `17.90 m` pavilion parapet
-            // + 6 along the north and south `16.10 m` nave parapets, with billowing civic flags.
+            // + 6 along the north and south `16.10 m` nave parapets, with multi-stripe billowing civic flags.
             let sash_col = b.tone(F::Sash);
             let base = b.f.base;
-            let emit_flag = |b: &mut B, fu: f64, fv: f64, y_top: f64, flen: f64, fh: f64, col_top: Rgb, col_bot: Rgb| {
-                let segs = 3usize;
+            #[derive(Clone, Copy)]
+            enum FlagStyle {
+                Us,
+                California,
+                SfCity,
+                PortSf,
+                NavyCivic,
+            }
+            let emit_flag = |b: &mut B, fu: f64, fv: f64, y_top: f64, flen: f64, fh: f64, style: FlagStyle| {
+                let segs = 5usize;
+                let rows = 5usize;
+                let navy: Rgb = [0.06, 0.11, 0.30];
+                let red: Rgb = [0.62, 0.09, 0.09];
+                let cream: Rgb = [0.88, 0.86, 0.81];
+                let gold: Rgb = [0.84, 0.68, 0.16];
+                let bear_brn: Rgb = [0.34, 0.21, 0.11];
+                let sf_blue: Rgb = [0.12, 0.24, 0.48];
                 for i in 0..segs {
                     let t0 = i as f64 / segs as f64;
                     let t1 = (i + 1) as f64 / segs as f64;
-                    let w0 = (t0 * PI * 1.4).sin() * 0.18;
-                    let w1 = (t1 * PI * 1.4).sin() * 0.18;
+                    let w0 = (t0 * PI * 1.65).sin() * 0.16;
+                    let w1 = (t1 * PI * 1.65).sin() * 0.16;
+                    let droop0 = -0.14 * t0 * t0;
+                    let droop1 = -0.14 * t1 * t1;
                     let u0 = fu + 0.06 + flen * t0;
                     let u1 = fu + 0.06 + flen * t1;
                     let v0 = fv - flen * 0.18 * t0 + w0;
                     let v1 = fv - flen * 0.18 * t1 + w1;
-                    let ym = y_top - fh * 0.5;
-                    let yb = y_top - fh;
-                    for (ya, yc, c) in [(ym, y_top, col_top), (yb, ym, col_bot)] {
-                        let a = b.f.at(u0, v0, ya);
-                        let bb = b.f.at(u1, v1, ya);
-                        let cc = b.f.at(u1, v1, yc);
-                        let dd = b.f.at(u0, v0, yc);
+                    let shade = 0.90 + 0.14 * (t0 * PI * 1.65).cos();
+                    for r_idx in 0..rows {
+                        let f0 = r_idx as f64 / rows as f64;
+                        let f1 = (r_idx + 1) as f64 / rows as f64;
+                        let c_raw = match style {
+                            FlagStyle::Us => {
+                                if i < 2 && r_idx >= 2 {
+                                    navy
+                                } else if r_idx % 2 == 0 {
+                                    red
+                                } else {
+                                    cream
+                                }
+                            }
+                            FlagStyle::California => {
+                                if r_idx == 0 {
+                                    red
+                                } else if i == 0 && r_idx == 4 {
+                                    red
+                                } else if (i == 2 || i == 3) && r_idx == 2 {
+                                    bear_brn
+                                } else {
+                                    cream
+                                }
+                            }
+                            FlagStyle::SfCity => {
+                                if r_idx == 0 || r_idx == rows - 1 || i == 0 || i == segs - 1 {
+                                    gold
+                                } else if (i == 2) && (r_idx == 2 || r_idx == 3) {
+                                    gold
+                                } else {
+                                    cream
+                                }
+                            }
+                            FlagStyle::PortSf => {
+                                if r_idx == 0 || r_idx == rows - 1 {
+                                    sf_blue
+                                } else if i == 2 && r_idx == 2 {
+                                    gold
+                                } else {
+                                    cream
+                                }
+                            }
+                            FlagStyle::NavyCivic => {
+                                if r_idx == 2 && (i == 2 || i == 3) {
+                                    gold
+                                } else {
+                                    navy
+                                }
+                            }
+                        };
+                        let c = mul(c_raw, shade);
+                        let ya0 = y_top - fh + fh * f0 + droop0;
+                        let yc0 = y_top - fh + fh * f1 + droop0;
+                        let ya1 = y_top - fh + fh * f0 + droop1;
+                        let yc1 = y_top - fh + fh * f1 + droop1;
+                        let a = b.f.at(u0, v0, ya0);
+                        let bb = b.f.at(u1, v1, ya1);
+                        let cc = b.f.at(u1, v1, yc1);
+                        let dd = b.f.at(u0, v0, yc0);
                         let nw_f = b.f.dir(0.0, 1.0, 0.0);
                         let sw_f = b.f.dir(0.0, -1.0, 0.0);
                         quad(b.mesh(F::Sash), a, bb, cc, dd, c, nw_f);
@@ -2870,20 +2940,20 @@ pub fn build_stitched(
                     }
                 }
             };
-            let flag_specs: [(f64, f64, f64, f64, Option<(Rgb, Rgb)>); 11] = [
-                (pu0 + 2.8, pd - 0.35, ptop, 6.2, Some(([0.06, 0.11, 0.28], [0.06, 0.11, 0.28]))),       // navy civic banner
-                (pu0 + 11.2, pd - 0.35, ptop, 6.8, Some(([0.88, 0.86, 0.80], [0.58, 0.08, 0.08]))),      // California Bear Flag
-                ((pu0 + pu1) * 0.5, pd - 0.35, ptop, 7.2, Some(([0.86, 0.72, 0.18], [0.88, 0.86, 0.80]))), // SF City Flag
-                (pu1 - 11.2, pd - 0.35, ptop, 6.8, Some(([0.86, 0.86, 0.84], [0.78, 0.80, 0.82]))),      // Port of SF white flag
-                (pu1 - 2.8, pd - 0.35, ptop, 6.2, Some(([0.06, 0.11, 0.28], [0.06, 0.11, 0.28]))),       // navy civic banner
-                (18.0, -0.35, top, 5.8, Some(([0.52, 0.12, 0.12], [0.82, 0.78, 0.72]))),
+            let flag_specs: [(f64, f64, f64, f64, Option<FlagStyle>); 11] = [
+                (pu0 + 2.8, pd - 0.35, ptop, 6.2, Some(FlagStyle::NavyCivic)),
+                (pu0 + 11.2, pd - 0.35, ptop, 6.8, Some(FlagStyle::California)),
+                ((pu0 + pu1) * 0.5, pd - 0.35, ptop, 7.2, Some(FlagStyle::SfCity)),
+                (pu1 - 11.2, pd - 0.35, ptop, 6.8, Some(FlagStyle::PortSf)),
+                (pu1 - 2.8, pd - 0.35, ptop, 6.2, Some(FlagStyle::NavyCivic)),
+                (18.0, -0.35, top, 5.8, Some(FlagStyle::Us)),
                 (42.0, -0.35, top, 5.8, None),
-                (pu0 - 10.0, -0.35, top, 5.8, Some(([0.14, 0.22, 0.44], [0.82, 0.82, 0.78]))),
-                (pu1 + 10.0, -0.35, top, 5.8, Some(([0.78, 0.62, 0.16], [0.86, 0.84, 0.78]))),
+                (pu0 - 10.0, -0.35, top, 5.8, Some(FlagStyle::PortSf)),
+                (pu1 + 10.0, -0.35, top, 5.8, Some(FlagStyle::SfCity)),
                 (length - 42.0, -0.35, top, 5.8, None),
-                (length - 18.0, -0.35, top, 5.8, Some(([0.14, 0.22, 0.44], [0.82, 0.82, 0.78]))),
+                (length - 18.0, -0.35, top, 5.8, Some(FlagStyle::California)),
             ];
-            for (fp_u, fp_v, y_foot, pole_h, flag_cols) in flag_specs {
+            for (fp_u, fp_v, y_foot, pole_h, flag_style) in flag_specs {
                 let p = b.f.at(fp_u, fp_v, 0.0);
                 let prof = [
                     [0.095, base + y_foot],
@@ -2893,13 +2963,13 @@ pub fn build_stitched(
                     [0.0, base + y_foot + pole_h + 0.26],
                 ];
                 b.mesh(F::Sash).lathe(p[0], p[2], &prof, 6, sash_col, None, None);
-                if let Some((ct, cb)) = flag_cols {
-                    emit_flag(&mut b, fp_u, fp_v, y_foot + pole_h - 0.15, 2.35, 1.45, ct, cb);
+                if let Some(style) = flag_style {
+                    emit_flag(&mut b, fp_u, fp_v, y_foot + pole_h - 0.15, 2.35, 1.45, style);
                 }
             }
             // Iconic American flag atop the 83.1 m Ferry Building clock tower flagstaff.
             let tc_flag = b.f.local(sc(sp.tower.centre_surveyed));
-            emit_flag(&mut b, tc_flag[0], tc_flag[1], sp.tower.flagstaff_top_m - 0.45, 3.2, 1.95, [0.06, 0.10, 0.28], [0.60, 0.09, 0.09]);
+            emit_flag(&mut b, tc_flag[0], tc_flag[1], sp.tower.flagstaff_top_m - 0.45, 3.2, 1.95, FlagStyle::Us);
         } else {
             let mut centres: Vec<f64> = vec![mid - pp, mid, mid + pp];
             let inner = pp + inf.pavilion_arch_width_m / 2.0 + 1.6;
@@ -3148,32 +3218,46 @@ pub fn build_stitched(
         let bays_m = ((m_gl.w / 2.25).round().max(12.0)) as usize;
         let bw_m = m_gl.w / bays_m as f64;
         let want_bay = b.wn(&bay, 1.0);
-        let base_g = b.tone(F::Glass);
+        // Bright coastal sky-reflective slate-blue glazing so 2F bayfront ribbon windows reflect SF sky
+        // (with subtle warm lower interior office band) instead of reading dead black in `hero6`.
+        let base_g_sky: Rgb = [0.24, 0.34, 0.42];
+        let base_g_low: Rgb = [0.20, 0.25, 0.28];
+        let y_gl_split = y_sill + (y_head - y_sill) * 0.34;
         for k in 0..bays_m {
             let x0 = m_gl.l() + bw_m * k as f64;
             let x1 = x0 + bw_m;
-            let t = 0.85 + 0.45 * h01(x0, 91.0, 51 + k as i64);
-            let q = [
+            let t = 0.88 + 0.26 * h01(x0, 91.0, 51 + k as i64);
+            let q_lo = [
                 b.p(&bay, x0, y_sill, glass_d),
                 b.p(&bay, x1, y_sill, glass_d),
+                b.p(&bay, x1, y_gl_split, glass_d),
+                b.p(&bay, x0, y_gl_split, glass_d),
+            ];
+            let q_hi = [
+                b.p(&bay, x0, y_gl_split, glass_d),
+                b.p(&bay, x1, y_gl_split, glass_d),
                 b.p(&bay, x1, y_head, glass_d),
                 b.p(&bay, x0, y_head, glass_d),
             ];
-            quad(b.mesh(F::Glass), q[0], q[1], q[2], q[3], mul(base_g, t), want_bay);
+            quad(b.mesh(F::Glass), q_lo[0], q_lo[1], q_lo[2], q_lo[3], mul(base_g_low, t), want_bay);
+            quad(b.mesh(F::Glass), q_hi[0], q_hi[1], q_hi[2], q_hi[3], mul(base_g_sky, t), want_bay);
             if k > 0 {
                 b.wbox(F::BayMetal, &bay, [x0 - 0.045, x0 + 0.045], [y_sill, y_head], [glass_d, proj], false, false, 0.88);
             }
         }
         let mid_my = y_sill + (y_head - y_sill) * 0.65;
         b.wbox(F::BayMetal, &bay, [m_gl.l(), m_gl.rt()], [mid_my - 0.04, mid_my + 0.04], [glass_d, proj], false, true, 0.88);
-        // Cantilevered diagonal steel brackets beneath the mezzanine at every nave pier.
+        // Cantilevered diagonal steel brackets beneath the mezzanine at every nave pier, anchored solidly
+        // into bolted pewter steel wall corbel plates (`d = -0.05..0.14`) and upper soffit gussets (ZERO gap!).
         let frame_c = b.tone(F::BayMetal);
         let bay_centres = bays(0.0, bay.len, pitch, corner_pier);
         for w_pair in bay_centres.windows(2) {
             let pier_s = (w_pair[0] + w_pair[1]) * 0.5;
             if pier_s > s0 + 1.0 && pier_s < s1 - 1.0 {
-                let p0 = b.p(&bay, pier_s, y_bot - 1.05, 0.05);
-                let p1 = b.p(&bay, pier_s, y_bot, proj - 0.25);
+                b.wbox(F::BayMetal, &bay, [pier_s - 0.18, pier_s + 0.18], [y_bot - 1.24, y_bot - 0.82], [-0.05, 0.14], true, true, 0.86);
+                b.wbox(F::BayMetal, &bay, [pier_s - 0.14, pier_s + 0.14], [y_bot - 0.12, y_bot + 0.02], [proj - 0.42, proj - 0.14], true, true, 0.86);
+                let p0 = b.p(&bay, pier_s, y_bot - 1.04, -0.04);
+                let p1 = b.p(&bay, pier_s, y_bot + 0.02, proj - 0.25);
                 b.mesh(F::BayMetal).beam_up(p0, p1, 0.16, 0.18, mul(frame_c, 0.82), None);
             }
         }
@@ -3183,17 +3267,17 @@ pub fn build_stitched(
         //    `v = -0.84 * depth`, `y = 21.40..23.85 m` (mid `22.625 m`, matched 1:1 with `eo-render`
         //    `FERRY_NEON_DEPTH_FRAC = -0.84`, `FERRY_NEON_Y_MID_M = 22.625`) with solid `F::Frame`
         //    vertical stanchions & angled stay braces down to `roof_eave_m` (NEVER floating!).
-        //    100% of `PORT OF SAN FRANCISCO` clears the East bay parapet in `hero1` while staying
-        //    cleanly tucked behind the West wing parapet from Harry Bridges Plaza (`corridor7`).
+        //    100% of `PORT OF SAN FRANCISCO` clears both the East bay parapet AND Pier 1 roof in `hero1`
+        //    while staying cleanly tucked behind the West wing parapet from Harry Bridges Plaza (`corridor7`).
         let sign_v = -0.84 * depth;
         let sign_w = Wall::new([length, sign_v], [0.0, sign_v], [0.0, -1.0]);
         let sign_y0 = 21.40;
         let sign_h = 2.45;
         let sign_y1 = sign_y0 + sign_h;
-        let port_s0 = (length - pu1 - 35.0).max(6.0);
-        let port_s1 = (length - pu1 - 13.5).max(port_s0 + 18.0);
-        let sf_s0 = (length - pu0 + 11.5).min(length - 36.0);
-        let sf_s1 = (length - pu0 + 40.5).min(length - 6.0);
+        let port_s0 = (length - pu1 - 31.0).max(6.0);
+        let port_s1 = (length - pu1 - 9.5).max(port_s0 + 18.0);
+        let sf_s0 = (length - pu0 + 4.5).min(length - 36.0);
+        let sf_s1 = (length - pu0 + 32.5).min(length - 6.0);
         let emit_sign_run = |b: &mut B, text: &str, rs0: f64, rs1: f64| {
             let truss_d = 0.0;
             // Structural open dark-steel backing rails, stanchions & roof stay braces strictly in
