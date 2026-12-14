@@ -13,7 +13,7 @@
 //! | --- | --- |
 //! | low | `--shadow-map 2048`, `--no-ssr`, `--no-contact-shadows`, `--sky-quality low`, `--no-ao`, `--no-shafts`, `--no-bloom`, `--surveyed-furniture`, `--tree-basins` |
 //! | medium | `--grime 1`, `--stand-ins`, `--surveyed-furniture`, `--tree-basins` (the street look, made the default with the owner's approval of 2026-11-20) |
-//! | high | `--cascade-blend`, `--far-shadows 1`, `--ambient-volume 1` (with `--ground-bounce`), `--light-shadows 16`, `--headlight-shadows 2`, `--lit-fog 1`, `--god-rays`, `--marine-fog`, `--smooth-time`, `--shadow-slope-bias`, `--grime 1`, `--street-life 1`, `--stand-ins`, `--photo-finish 1`, `--facade-clutter 1`, `--shop-light 1`, `--neon-lights`, `--car-detail 1`, `--surveyed-furniture`, `--tree-basins`, `--look cinematic`, `--water-wind-texture`, `--water-lean`, `--aaa-buildings`, `--street-pbr`, `--wet-surfaces`, `--wet-relief`, `--screen-reflect`, `--lamp-streaks`, `--rear-lamps`, `--signal-spill`, `--vehicle-signal-lights`, `--night-photometry`, `--lit-rooms`, `--room-depth`, `--office-floors`, `--lamp-bounce`, `--lamp-units`, `--luminaires`, `--taa-polish`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom-karis` |
+//! | high | `--cascade-blend`, `--far-shadows 1`, `--ambient-volume 1` (with `--ground-bounce`), `--light-shadows 16`, `--headlight-shadows 2`, `--lit-fog 1`, `--god-rays`, `--marine-fog`, `--smooth-time`, `--shadow-slope-bias`, `--grime 1`, `--street-life 1`, `--stand-ins`, `--photo-finish 1`, `--facade-clutter 1`, `--shop-light 1`, `--neon-lights`, `--car-detail 1`, `--surveyed-furniture`, `--tree-basins`, `--look cinematic`, `--water-wind-texture`, `--water-lean`, `--aaa-buildings`, `--street-pbr`, `--wet-surfaces`, `--wet-relief`, `--screen-reflect`, `--lamp-streaks`, `--rear-lamps`, `--signal-spill`, `--vehicle-signal-lights`, `--night-photometry`, `--lit-rooms`, `--room-depth`, `--office-floors`, `--lamp-bounce`, `--lamp-units`, `--luminaires`, `--tsr`, `--taa-polish`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom-karis`, `--motion-vectors` |
 //! | hyper | high, then `--shadow-map 4096`, `--sky-quality high`, `--far-shadows 2`, `--ambient-volume 2`, `--probe-grid 2`, `--light-shadows 48`, `--light-shadow-moving`, `--headlight-shadows 8`, `--lit-fog 2`, `--grime 2`, `--street-life 2`, `--photo-finish 2`, `--facade-clutter 2`, `--shop-light 2`, `--car-detail 2`, `--surveyed-furniture`, `--tree-basins`, `--look cinematic` |
 //!
 //! Each tier has its own frame budget for the bench's checks (`budget_ms`).
@@ -389,6 +389,9 @@ pub struct Tier {
     pub motion_blur: Option<bool>,
     pub bloom_karis: Option<bool>,
     pub motion_vectors: Option<bool>,
+    /// Native AA upgrades (#3 `16×` anisotropy, #6 analytic procedural AA; `high`/`hyper` only so `medium` stays bit-identical).
+    pub aniso_16x: Option<bool>,
+    pub procedural_aa: Option<bool>,
     pub lighting: LightingOptions,
 }
 
@@ -446,6 +449,7 @@ impl Quality {
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
             tsr: None, taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
+            aniso_16x: None, procedural_aa: None,
             lighting: LightingOptions::OFF,
         };
         let high = LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, rt_gi: false, rt_reflect: false, path_trace: false };
@@ -467,7 +471,7 @@ impl Quality {
                 luminaires: Some(true), god_rays: Some(true), marine_fog: Some(true),
                 tsr: Some(true), taa_polish: Some(true), rcas: Some(true), auto_exposure_v2: Some(true),
                 dof: Some(true), motion_blur: Some(true), bloom_karis: Some(true),
-                motion_vectors: Some(true),
+                motion_vectors: Some(true), aniso_16x: Some(true), procedural_aa: Some(true),
                 lighting: high, ..none
             },
             Quality::Hyper => Tier {
@@ -513,6 +517,8 @@ impl Quality {
                 motion_blur: Some(true),
                 bloom_karis: Some(true),
                 motion_vectors: Some(true),
+                aniso_16x: Some(true),
+                procedural_aa: Some(true),
                 lighting: LightingOptions { far_shadows: 2, ambient_volume: 2, probe_grid: 2, light_shadows: 3, light_shadow_moving: true, headlight_shadows: 8, lit_fog: 2, ..high },
                 ..none
             },
@@ -616,9 +622,10 @@ pub struct Switches {
     shafts: Option<bool>,
     god_rays: Option<bool>,
     marine_fog: Option<bool>,
-    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--taa-polish`, `--render-scale`/`--taau`, `--dynamic-res`/`--drs-min`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
+    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--cmaa2`, `--taa-polish`, `--render-scale`/`--taau`/`--ssaa`, `--dynamic-res`/`--drs-min`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
     taa: Option<bool>,
     tsr: Option<bool>,
+    cmaa2: Option<bool>,
     taa_polish: Option<bool>,
     render_scale: Option<f32>,
     drs_target_fps: Option<f32>,
@@ -630,6 +637,8 @@ pub struct Switches {
     bloom: Option<bool>,
     bloom_karis: Option<bool>,
     motion_vectors: Option<bool>,
+    aniso_16x: Option<bool>,
+    procedural_aa: Option<bool>,
     // a shadow switch a tier sets (each wins over the tier).
     shadow_slope_bias: Option<bool>,
     // surface weathering (`--grime [1|2]`, `--no-grime`; wins over the tier).
@@ -710,7 +719,7 @@ fn unit_float(flag: &str, next: Option<&str>, default: f32) -> Result<(f32, usiz
     }
 }
 
-/// `--render-scale <0.5..=1.0>`, `--drs-min <0.5..=1.0>`, or optional `--taau [0.5..=1.0]`.
+/// `--drs-min <0.5..=1.0>`, or optional `--taau [0.5..=1.0]`.
 fn scale_float(flag: &str, next: Option<&str>, default: Option<f32>) -> Result<(f32, usize)> {
     match next {
         Some(s) if !s.starts_with("--") => match s.parse::<f32>() {
@@ -722,6 +731,30 @@ fn scale_float(flag: &str, next: Option<&str>, default: Option<f32>) -> Result<(
             Some(d) => Ok((d, 0)),
             None => bail!("{flag} needs a value in 0.5..=1.0"),
         },
+    }
+}
+
+/// `--render-scale <0.5..=2.0>`: internal render scale (TAAU `< 1.0` or gameplay SSAA `> 1.0`).
+fn render_scale_float(flag: &str, next: Option<&str>) -> Result<(f32, usize)> {
+    match next {
+        Some(s) if !s.starts_with("--") => match s.parse::<f32>() {
+            Ok(v) if v.is_finite() && (0.5..=2.0).contains(&v) => Ok((v, 1)),
+            Ok(v) => bail!("{flag} takes a value in 0.5..=2.0, not {v}"),
+            Err(_) => bail!("{flag} takes a value in 0.5..=2.0, not {s}"),
+        },
+        _ => bail!("{flag} needs a value in 0.5..=2.0"),
+    }
+}
+
+/// `--ssaa [1.0..=2.0]`: optional gameplay SSAA supersampling scale (bare `--ssaa` defaults to `1.5`).
+fn ssaa_float(flag: &str, next: Option<&str>, default: f32) -> Result<(f32, usize)> {
+    match next {
+        Some(s) if !s.starts_with("--") => match s.parse::<f32>() {
+            Ok(v) if v.is_finite() && (1.0..=2.0).contains(&v) => Ok((v, 1)),
+            Ok(v) => bail!("{flag} takes a value in 1.0..=2.0, not {v}"),
+            Err(_) => bail!("{flag} takes a value in 1.0..=2.0, not {s}"),
+        },
+        _ => Ok((default, 0)),
     }
 }
 
@@ -1183,14 +1216,35 @@ impl Switches {
                 self.tsr = Some(flag == "--tsr");
                 0
             }
+            "--cmaa2" | "--no-cmaa2" => {
+                self.cmaa2 = Some(flag == "--cmaa2");
+                0
+            }
+            "--aniso-16x" | "--no-aniso-16x" => {
+                self.aniso_16x = Some(flag == "--aniso-16x");
+                0
+            }
+            "--procedural-aa" | "--no-procedural-aa" => {
+                self.procedural_aa = Some(flag == "--procedural-aa");
+                0
+            }
             "--taa-polish" | "--no-taa-polish" => {
                 self.taa_polish = Some(flag == "--taa-polish");
                 0
             }
             "--render-scale" => {
-                let (v, n) = scale_float(flag, next, None)?;
+                let (v, n) = render_scale_float(flag, next)?;
                 self.render_scale = Some(v);
                 n
+            }
+            "--ssaa" => {
+                let (v, n) = ssaa_float(flag, next, 1.5)?;
+                self.render_scale = Some(v);
+                n
+            }
+            "--no-ssaa" => {
+                self.render_scale = Some(1.0);
+                0
             }
             "--taau" => {
                 let (v, n) = scale_float(flag, next, Some(0.75))?;
@@ -1474,8 +1528,8 @@ impl Switches {
             "--no-sky" => {
                 (self.ssr_given, self.contact_given, self.sky_quality_given, self.no_sky_given) = (true, true, true, true);
                 (self.fog, self.shafts, self.god_rays, self.marine_fog) = (None, None, None, None);
-                (self.taa, self.tsr, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
-                    (None, None, None, None, None, None, None, None, None, None, None, None, None);
+                (self.taa, self.tsr, self.cmaa2, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
+                    (None, None, None, None, None, None, None, None, None, None, None, None, None, None);
                 return Ok(None);
             }
             _ => return Ok(None),
@@ -1676,6 +1730,19 @@ impl Switches {
         if let Some(v) = self.tsr.or(sky_t(t.tsr)) {
             a.look.sky.tsr = v;
         }
+        if let Some(v) = self.cmaa2 {
+            a.look.sky.cmaa2 = v;
+        }
+        if a.look.sky.cmaa2 && self.taa.is_none() && self.tsr.is_none() {
+            a.look.sky.taa = false;
+            a.look.sky.tsr = false;
+        }
+        if let Some(v) = self.aniso_16x.or(t.aniso_16x) {
+            a.look.aniso_16x = v;
+        }
+        if let Some(v) = self.procedural_aa.or(t.procedural_aa) {
+            a.look.procedural_aa = v;
+        }
         if let Some(v) = self.taa_polish.or(sky_t(t.taa_polish)) {
             a.look.sky.taa_polish = v;
         }
@@ -1845,6 +1912,9 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("kit_scan_gaps".into(), args.look.kit_scan_gaps.into());
         m.insert("taa".into(), args.look.sky.taa.into());
         m.insert("tsr".into(), args.look.sky.tsr.into());
+        m.insert("cmaa2".into(), args.look.sky.cmaa2.into());
+        m.insert("aniso_16x".into(), args.look.aniso_16x.into());
+        m.insert("procedural_aa".into(), args.look.procedural_aa.into());
         m.insert("taa_polish".into(), args.look.sky.taa_polish.into());
         m.insert("render_scale".into(), args.look.sky.render_scale.into());
         m.insert("drs_target_fps".into(), args.look.sky.drs_target_fps.into());
@@ -2700,6 +2770,7 @@ mod tests {
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
             tsr: None, taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
+            aniso_16x: None, procedural_aa: None,
             lighting: LightingOptions::OFF,
         });
         assert_eq!((none.look.grime, none.props2.stand_ins, none.props2.surveyed_furniture), (1, true, true), "no flag is the street look");
@@ -2768,6 +2839,8 @@ mod tests {
             assert!(t.dof != Some(d.look.sky.dof), "{q:?}");
             assert!(t.motion_blur != Some(d.look.sky.motion_blur), "{q:?}");
             assert!(t.bloom_karis != Some(d.look.sky.bloom_karis), "{q:?}");
+            assert!(t.aniso_16x != Some(d.look.aniso_16x), "{q:?}");
+            assert!(t.procedural_aa != Some(d.look.procedural_aa), "{q:?}");
         }
         let budgets: Vec<f64> = Quality::ALL.iter().map(|q| q.budget_ms()).collect();
         assert_eq!(budgets, vec![8.0, 10.0, 16.6, 33.3]);
@@ -3490,8 +3563,15 @@ mod tests {
         assert_eq!(parse(&["--dynamic-res", "90", "--no-dynamic-res"]).look.sky.drs_target_fps, 0.0);
         assert!((parse(&["--dynamic-res", "120", "--drs-min", "0.65"]).look.sky.drs_min_scale - 0.65).abs() < 1e-6);
 
-        // `--render-scale <0.5..=1.0>`, `--taau [0.5..=1.0]`, and `--no-taau`.
+        // `--render-scale <0.5..=2.0>`, `--taau [0.5..=1.0]`, `--no-taau`, `--ssaa [1.0..=2.0]`, and `--no-ssaa`.
         assert!((parse(&["--render-scale", "0.75"]).look.sky.render_scale - 0.75).abs() < 1e-6);
+        assert!((parse(&["--render-scale", "1.05"]).look.sky.render_scale - 1.05).abs() < 1e-6);
+        assert!((parse(&["--render-scale", "2.0"]).look.sky.render_scale - 2.0).abs() < 1e-6);
+        assert!((parse(&["--ssaa"]).look.sky.render_scale - 1.5).abs() < 1e-6);
+        assert!((parse(&["--ssaa", "1.75"]).look.sky.render_scale - 1.75).abs() < 1e-6);
+        assert!((parse(&["--ssaa", "--bench"]).look.sky.render_scale - 1.5).abs() < 1e-6);
+        assert!(parse(&["--ssaa", "--bench"]).bench);
+        assert!((parse(&["--ssaa", "1.75", "--no-ssaa"]).look.sky.render_scale - 1.0).abs() < 1e-6);
         assert!((parse(&["--taau"]).look.sky.render_scale - 0.75).abs() < 1e-6);
         assert!((parse(&["--taau", "0.65"]).look.sky.render_scale - 0.65).abs() < 1e-6);
         assert!((parse(&["--taau", "--bench"]).look.sky.render_scale - 0.75).abs() < 1e-6);
@@ -3500,13 +3580,17 @@ mod tests {
         let raw = |line: &[&str]| crate::parse_args_from(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(raw(&["--render-scale"]).is_err());
         assert!(raw(&["--render-scale", "0.49"]).is_err());
-        assert!(raw(&["--render-scale", "1.05"]).is_err());
+        assert!(raw(&["--render-scale", "2.05"]).is_err());
+        assert!(raw(&["--ssaa", "0.9"]).is_err());
+        assert!(raw(&["--ssaa", "2.1"]).is_err());
         assert!(raw(&["--taau", "0.4"]).is_err());
+        assert!(raw(&["--taau", "1.1"]).is_err());
         assert!(raw(&["--dynamic-res", "10"]).is_err());
         assert!(raw(&["--dynamic-res", "300"]).is_err());
         assert!(raw(&["--drs-min"]).is_err());
         assert!(raw(&["--drs-min", "0.49"]).is_err());
         assert!(raw(&["--drs-min", "1.01"]).is_err());
+        assert!(raw(&["--drs-min", "1.1"]).is_err());
 
         // Opting into each Pillar 5 feature on `medium` moves only its own field.
         let mut s = parse(&["--bench", "--dof"]);
@@ -3519,17 +3603,75 @@ mod tests {
         assert!(!ns.look.sky.taa && !ns.look.sky.tsr && !ns.look.sky.taa_polish && !ns.look.sky.dof && !ns.look.sky.motion_blur && !ns.look.sky.bloom && !ns.look.sky.motion_vectors);
         assert_eq!(ns.look.sky.drs_target_fps, 0.0);
 
-        // `--connect` accepts all Pillar 5 switches symmetrically.
+        // `--connect` accepts all Pillar 5 + AA2 switches symmetrically.
         assert!(crate::net::parse_connect_for_test(&[
             "--connect", "local", "--taa", "--no-taa", "--tsr", "--no-tsr",
+            "--cmaa2", "--no-cmaa2", "--aniso-16x", "--no-aniso-16x",
+            "--procedural-aa", "--no-procedural-aa",
             "--taa-polish", "--no-taa-polish",
-            "--render-scale", "0.75", "--taau", "--no-taau",
+            "--render-scale", "1.5", "--taau", "--no-taau", "--ssaa", "1.5", "--no-ssaa",
             "--dynamic-res", "90", "--no-dynamic-res", "--drs-min", "0.60",
             "--rcas", "--no-rcas",
             "--auto-exposure-v2", "--no-auto-exposure-v2", "--dof", "--no-dof",
             "--motion-blur", "--no-motion-blur", "--bloom", "--no-bloom",
             "--bloom-karis", "--no-bloom-karis", "--motion-vectors", "--no-motion-vectors",
         ].map(String::from)).is_ok());
+    }
+
+    #[test]
+    fn aa2_aniso16x_cmaa2_ssaa_and_procedural_aa_switches_and_tiers() {
+        // Low and medium keep all 4 upgrades OFF / 1.0 so medium remains 100% bit-identical.
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"]] {
+            let a = parse(line);
+            assert!(!a.look.aniso_16x && !a.look.sky.cmaa2 && !a.look.procedural_aa, "{line:?}");
+            assert!((a.look.sky.render_scale - 1.0).abs() < 1e-6, "{line:?}");
+            assert_eq!(a.look.sky.drs_target_fps, 0.0, "{line:?}");
+            let j = lighting_json(&a);
+            assert_eq!((j["aniso_16x"].as_bool(), j["cmaa2"].as_bool(), j["procedural_aa"].as_bool()), (Some(false), Some(false), Some(false)));
+        }
+
+        // High, hyper, and --play-look turn on aniso_16x and procedural_aa while keeping cmaa2 OFF and render_scale == 1.0.
+        for line in [&["--quality", "high"][..], &["--quality", "hyper"], &["--play-look"]] {
+            let a = parse(line);
+            assert!(a.look.aniso_16x && a.look.procedural_aa, "{line:?}");
+            assert!(!a.look.sky.cmaa2 && (a.look.sky.render_scale - 1.0).abs() < 1e-6 && a.look.sky.drs_target_fps == 0.0, "{line:?}");
+            let j = lighting_json(&a);
+            assert_eq!((j["aniso_16x"].as_bool(), j["cmaa2"].as_bool(), j["procedural_aa"].as_bool()), (Some(true), Some(false), Some(true)));
+        }
+
+        // Kill switches win over high/hyper/--play-look regardless of position.
+        let killed = parse(&["--no-aniso-16x", "--no-procedural-aa", "--quality", "hyper"]);
+        assert!(!killed.look.aniso_16x && !killed.look.procedural_aa);
+        let killed_play = parse(&["--play-look", "--no-aniso-16x", "--no-procedural-aa"]);
+        assert!(!killed_play.look.aniso_16x && !killed_play.look.procedural_aa);
+
+        // --cmaa2 disables TAA and TSR when neither is explicitly passed (on medium, high, and --play-look).
+        for line in [&["--cmaa2"][..], &["--quality", "high", "--cmaa2"], &["--play-look", "--cmaa2"]] {
+            let a = parse(line);
+            assert!(a.look.sky.cmaa2 && !a.look.sky.taa && !a.look.sky.tsr, "{line:?}");
+            assert_eq!(lighting_json(&a)["cmaa2"], true);
+        }
+        // Explicit --taa or --tsr always wins alongside --cmaa2.
+        let cmaa_taa = parse(&["--cmaa2", "--taa"]);
+        assert!(cmaa_taa.look.sky.cmaa2 && cmaa_taa.look.sky.taa && !cmaa_taa.look.sky.tsr);
+        let cmaa_tsr = parse(&["--cmaa2", "--tsr"]);
+        assert!(cmaa_tsr.look.sky.cmaa2 && cmaa_tsr.look.sky.taa && cmaa_tsr.look.sky.tsr);
+        let cmaa_play_tsr = parse(&["--play-look", "--cmaa2", "--tsr"]);
+        assert!(cmaa_play_tsr.look.sky.cmaa2 && cmaa_play_tsr.look.sky.taa && cmaa_play_tsr.look.sky.tsr);
+        // --no-cmaa2 restores defaults cleanly.
+        let cmaa_off = parse(&["--quality", "high", "--cmaa2", "--no-cmaa2"]);
+        assert!(!cmaa_off.look.sky.cmaa2 && cmaa_off.look.sky.taa && cmaa_off.look.sky.tsr);
+
+        // Opting in on medium moves only the toggled field.
+        let mut a16 = parse(&["--bench", "--aniso-16x"]);
+        assert!(a16.look.aniso_16x);
+        a16.look.aniso_16x = false;
+        assert!(same(&a16, &parse(&["--bench"])));
+
+        let mut paa = parse(&["--bench", "--procedural-aa"]);
+        assert!(paa.look.procedural_aa);
+        paa.look.procedural_aa = false;
+        assert!(same(&paa, &parse(&["--bench"])));
     }
 
     #[test]

@@ -432,6 +432,15 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-ground-light" => a.look.sky.ground_light = false,
             "--cloud-fringe" => a.look.sky.cloud_fringe = true,
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
+            "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
+            "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--spectral-sky" => a.look.sky.spectral_sky = true,
+            "--no-spectral-sky" => a.look.sky.spectral_sky = false,
+            "--market-corridor-look" | "--no-market-corridor-look" => {
+                let on = s == "--market-corridor-look";
+                eo_landmarks::features::set_market_corridor_look(on);
+                eo_render::street_pbr::set_market_corridor_look(on);
+            }
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--hyper-tonemap" => a.look.hyper_tonemap = true,

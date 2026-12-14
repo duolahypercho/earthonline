@@ -46,7 +46,7 @@ pub const PLAYER_STORAGE_KEY: &str = "earth-online.player.v1";
 pub const GRAPHICS_LEVELS: &[&str] = &["high", "medium", "low"];
 pub const POST_EFFECT_LEVELS: &[&str] = &["high", "medium", "low", "off"];
 pub const TOGGLE_LEVELS: &[&str] = &["on", "off"];
-pub const ANTIALIAS_LEVELS: &[&str] = &["tsr", "taa", "off"];
+pub const ANTIALIAS_LEVELS: &[&str] = &["tsr", "taa", "cmaa2", "off"];
 pub const DYNAMIC_RES_LEVELS: &[&str] = &["off", "60", "90", "100", "120"];
 pub const INTERNAL_RESOLUTION_LEVELS: &[&str] = &["native", "1440p", "1080p"];
 /// The "Lighting and detail" row: eo-app's `--quality` tiers by their own
@@ -290,7 +290,7 @@ impl PerformanceSettings {
         pick(&mut self.internal_resolution, INTERNAL_RESOLUTION_LEVELS, &base.internal_resolution);
         pick(&mut self.dynamic_res, DYNAMIC_RES_LEVELS, "off");
         self.resolution_scale = if self.resolution_scale.is_finite() {
-            (self.resolution_scale.clamp(0.5, 1.0) * 100.0).round() / 100.0
+            (self.resolution_scale.clamp(0.5, 2.0) * 100.0).round() / 100.0
         } else {
             base.resolution_scale
         };
@@ -299,7 +299,7 @@ impl PerformanceSettings {
         }
         let tier_default_aa = if matches!(self.lighting.as_str(), "high" | "hyper") { "tsr" } else { "taa" };
         self.antialiasing = match self.antialiasing.as_str() {
-            "tsr" | "taa" | "off" => self.antialiasing,
+            "tsr" | "taa" | "cmaa2" | "off" => self.antialiasing,
             "smaa" => tier_default_aa.into(),
             "fxaa" => "taa".into(),
             _ => tier_default_aa.into(),
@@ -359,6 +359,7 @@ pub fn option_label(value: &str) -> &str {
         "low" => "Low",
         "tsr" => "TSR",
         "taa" => "TAA",
+        "cmaa2" => "CMAA2",
         "60" => "60 fps",
         "90" => "90 fps",
         "100" => "100 fps",
@@ -1299,6 +1300,7 @@ pub struct StartupSnapshot {
     pub compiled_flags: Vec<(&'static str, bool)>,
     pub tsr_compiled: bool,
     pub drs_compiled: bool,
+    pub ssaa_compiled: bool,
 }
 
 impl StartupSnapshot {
@@ -1324,6 +1326,10 @@ impl StartupSnapshot {
             compiled_flags,
             tsr_compiled: s.effective_antialiasing(play_defaults) == "tsr",
             drs_compiled: s.performance.dynamic_res != "off",
+            ssaa_compiled: s.performance.resolution_scale > 1.001
+                || play_defaults
+                || matches!(s.performance.lighting.as_str(), "high" | "hyper")
+                || s.effective_antialiasing(play_defaults) == "cmaa2",
         }
     }
 }
@@ -1557,7 +1563,7 @@ impl Settings {
         self.performance.preset_name()
     }
 
-    /// Active anti-aliasing mode (`"tsr"`, `"taa"`, or `"off"`). Returns `"tsr"` on a
+    /// Active anti-aliasing mode (`"tsr"`, `"taa"`, `"cmaa2"`, or `"off"`). Returns `"tsr"` on a
     /// fresh install under `--play` (`play_defaults`) or `high`/`hyper` tiers until an
     /// explicit preset or custom override is stored.
     pub fn effective_antialiasing(&self, play_defaults: bool) -> &str {
@@ -1583,6 +1589,9 @@ impl Settings {
             return true;
         }
         if !startup.drs_compiled && self.performance.dynamic_res != "off" {
+            return true;
+        }
+        if !startup.ssaa_compiled && self.performance.resolution_scale > 1.001 {
             return true;
         }
         let tier = self.performance.lighting.as_str();
@@ -2453,5 +2462,69 @@ mod tests {
             drs_s.performance.dynamic_res = (*level).into();
             assert!(!drs_s.needs_restart(&drs_snap, false), "DRS {level} should be live when compiled");
         }
+    }
+
+    #[test]
+    fn cmaa2_and_ssaa_render_scale_normalize_roundtrip_and_restart_rules() {
+        assert_eq!(ANTIALIAS_LEVELS, &["tsr", "taa", "cmaa2", "off"]);
+        assert_eq!(option_label("cmaa2"), "CMAA2");
+
+        // Presets stay unchanged: 100%, 100%, 85%, 65%.
+        let scales: Vec<(&str, f64)> = presets().iter().map(|p| (p.key, p.fields.resolution_scale)).collect();
+        assert_eq!(scales, vec![("hyper", 1.0), ("high", 1.0), ("medium", 0.85), ("low", 0.65)]);
+
+        // Round-trip CMAA2 and SSAA render scales up to 2.0, clamping out-of-range values to 0.5..=2.0.
+        let path = temp_file("cmaa2-ssaa");
+        let mut s = Settings::default();
+        s.performance.antialiasing = "cmaa2".into();
+        s.performance.resolution_scale = 1.5;
+        s.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.performance.antialiasing, "cmaa2");
+        assert!((loaded.performance.resolution_scale - 1.5).abs() < 1e-9);
+
+        write(&path, &json!({ PERFORMANCE_STORAGE_KEY: { "lighting": "medium", "antialiasing": "cmaa2", "resolutionScale": 2.75 } }));
+        let clamped_hi = Settings::load(&path);
+        assert_eq!(clamped_hi.performance.antialiasing, "cmaa2");
+        assert!((clamped_hi.performance.resolution_scale - 2.0).abs() < 1e-9);
+
+        write(&path, &json!({ PERFORMANCE_STORAGE_KEY: { "lighting": "medium", "antialiasing": "cmaa2", "resolutionScale": 0.25 } }));
+        let clamped_lo = Settings::load(&path);
+        assert!((clamped_lo.performance.resolution_scale - 0.5).abs() < 1e-9);
+        done(&path);
+
+        // Restart rules:
+        // - Switching to CMAA2 NEVER requires restart (even when started on medium).
+        // - Dragging Render Scale > 1.0 requires restart on medium, but is live on high/hyper/--play/cmaa2/ssaa startups.
+        let mut med = Settings::default();
+        let med_snap = StartupSnapshot::from_settings(&med, false);
+        assert!(!med_snap.ssaa_compiled);
+        med.performance.antialiasing = "cmaa2".into();
+        assert!(!med.needs_restart(&med_snap, false), "CMAA2 must never require restart");
+        med.performance.resolution_scale = 1.5;
+        assert!(med.needs_restart(&med_snap, false), "SSAA > 1.0 needs restart when started on medium");
+        med.performance.resolution_scale = 1.0;
+        assert!(!med.needs_restart(&med_snap, false));
+
+        // Started on play_defaults, high, hyper, cmaa2, or resolution_scale > 1.0 -> ssaa_compiled = true.
+        let mut play = Settings::default();
+        let play_snap = StartupSnapshot::from_settings(&play, true);
+        assert!(play_snap.ssaa_compiled);
+        play.performance.resolution_scale = 2.0;
+        assert!(!play.needs_restart(&play_snap, true));
+
+        let mut cmaa_start = Settings::default();
+        cmaa_start.performance.antialiasing = "cmaa2".into();
+        let cmaa_snap = StartupSnapshot::from_settings(&cmaa_start, false);
+        assert!(cmaa_snap.ssaa_compiled);
+        cmaa_start.performance.resolution_scale = 1.5;
+        assert!(!cmaa_start.needs_restart(&cmaa_snap, false));
+
+        let mut ssaa_start = Settings::default();
+        ssaa_start.performance.resolution_scale = 1.5;
+        let ssaa_snap = StartupSnapshot::from_settings(&ssaa_start, false);
+        assert!(ssaa_snap.ssaa_compiled);
+        ssaa_start.performance.resolution_scale = 2.0;
+        assert!(!ssaa_start.needs_restart(&ssaa_snap, false));
     }
 }

@@ -638,6 +638,223 @@ pub fn spectral_chroma(c: Rgb) -> Rgb {
 /// (asphalt, concrete and roofs).
 pub const URBAN_GROUND_ALBEDO: Rgb = [0.165, 0.150, 0.130];
 
+// ---- (`--spectral-sky`) 12-band broadband spectral physical atmosphere ----
+// 12 uniformly spaced wavelengths across 380..710 nm (30 nm spacing), packed as 3 x vec4
+// in GPU LUT passes (`sky_atmo_luts.wgsl`). Eliminates 3-band [680, 550, 440] nm ozone/Rayleigh
+// hue bias (lavender twilight, green-yellow horizon) and resolves Chappuis ozone cobalt +
+// anti-solar Belt of Venus / Earth's shadow directly from spherical atmospheric physics.
+
+/// 12-band wavelengths (nm), 380..710 nm at 30 nm spacing.
+pub const SPECTRAL_NM: [f64; 12] = [
+    380.0, 410.0, 440.0, 470.0, 500.0, 530.0, 560.0, 590.0, 620.0, 650.0, 680.0, 710.0,
+];
+
+/// Sea-level dry-air Rayleigh scattering coefficients (km^-1), Bodhaine et al. (1999)
+/// with Peck-Reeder refractive index dispersion and King depolarization factor.
+pub const SPECTRAL_RAYLEIGH_KM: [f64; 12] = [
+    0.052607, 0.038359, 0.028647, 0.021837, 0.016943, 0.013351,
+    0.010665, 0.008624, 0.007050, 0.005820, 0.004848, 0.004070,
+];
+
+/// Peak Chappuis-band ozone absorption coefficients (km^-1 at 25 km tent peak, 300 DU column),
+/// Serdyuchenko et al. (2014) / Brion-Daumont-Malicet 223 K cross-sections.
+pub const SPECTRAL_OZONE_KM: [f64; 12] = [
+    0.000000, 0.000002, 0.000078, 0.000244, 0.000709, 0.001392,
+    0.002128, 0.002445, 0.002246, 0.001354, 0.000709, 0.000387,
+];
+
+/// CIE 1931 2-deg observer x 5772 K solar spectrum -> D65 linear sRGB channel weights,
+/// normalized per channel so a unit-transmittance solar spectrum maps to `(1.0, 1.0, 1.0)`
+/// (matching `Daylight::sun_toa`'s unit-solar-illuminance LUT convention without double-tinting).
+pub const SPECTRAL_W_R: [f64; 12] = [
+    0.000245, 0.008359, 0.055350, -0.038291, -0.160364, -0.209275,
+    0.100007, 0.530167, 0.514363, 0.169546, 0.026758, 0.003135,
+];
+pub const SPECTRAL_W_G: [f64; 12] = [
+    -0.000240, -0.008440, -0.063714, 0.010344, 0.183848, 0.434755,
+    0.376818, 0.120353, -0.030823, -0.019201, -0.003307, -0.000393,
+];
+pub const SPECTRAL_W_B: [f64; 12] = [
+    0.001782, 0.063369, 0.567189, 0.426374, 0.070660, -0.038603,
+    -0.051349, -0.028860, -0.008644, -0.001666, -0.000226, -0.000026,
+];
+
+/// Curved planetary horizon dip angle (rad, <= 0) from radius `r_km >= R_GROUND_KM`.
+pub fn spectral_horizon_dip(r_km: f64) -> f64 {
+    -(R_GROUND_KM / r_km.max(R_GROUND_KM)).clamp(0.0, 1.0).acos()
+}
+
+/// Curved-horizon sky-view LUT UV mapping (Hillaire 2020, section 5.3): centers the
+/// non-linear horizon density band at `el_h = spectral_horizon_dip(r_km)` (`v = 0.5`).
+/// Reduces identically to the flat-horizon mapping when `el_h == 0.0`.
+pub fn spectral_view_uv(d: [f64; 3], sun: [f64; 3], el_h: f64) -> [f64; 2] {
+    let el = d[1].clamp(-1.0, 1.0).asin();
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let v = if el >= el_h {
+        let span = (half_pi - el_h).max(1e-6);
+        0.5 + 0.5 * ((el - el_h) / span).clamp(0.0, 1.0).sqrt()
+    } else {
+        let span = (half_pi + el_h).max(1e-6);
+        0.5 - 0.5 * ((el_h - el) / span).clamp(0.0, 1.0).sqrt()
+    };
+    let a = d[2].atan2(d[0]) - sun[2].atan2(sun[0]);
+    let mut u = a / (2.0 * std::f64::consts::PI) + 0.5;
+    u -= u.floor();
+    [u, v]
+}
+
+/// Exact inverse of `spectral_view_uv`.
+pub fn spectral_view_dir(uv: [f64; 2], sun: [f64; 3], el_h: f64) -> [f64; 3] {
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let el = if uv[1] >= 0.5 {
+        let s = (uv[1] - 0.5) * 2.0;
+        el_h + s * s * (half_pi - el_h)
+    } else {
+        let s = (0.5 - uv[1]) * 2.0;
+        el_h - s * s * (half_pi + el_h)
+    };
+    let a = (uv[0] - 0.5) * 2.0 * std::f64::consts::PI + sun[2].atan2(sun[0]);
+    [el.cos() * a.cos(), el.sin(), el.cos() * a.sin()]
+}
+
+/// Smooth refracted solar-disc limb visibility (`0..1`) at planet radius `pr_km` and sun cosine `mu_s`.
+/// Accounts for ~0.57 deg atmospheric limb refraction + ~0.27 deg solar semi-diameter penumbra.
+pub fn spectral_limb_vis(pr_km: f64, mu_s: f64) -> f64 {
+    let mu_h = -(1.0 - (R_GROUND_KM * R_GROUND_KM) / (pr_km * pr_km)).max(0.0).sqrt();
+    smoothstep(mu_h - 0.014, mu_h + 0.005, mu_s)
+}
+
+/// Convert a 12-band spectrum to non-negative D65 linear sRGB.
+pub fn spectral_to_rgb(spec: &[f64; 12]) -> Rgb {
+    let (mut r, mut g, mut b) = (0.0, 0.0, 0.0);
+    for i in 0..12 {
+        r += spec[i] * SPECTRAL_W_R[i];
+        g += spec[i] * SPECTRAL_W_G[i];
+        b += spec[i] * SPECTRAL_W_B[i];
+    }
+    [r.max(0.0), g.max(0.0), b.max(0.0)]
+}
+
+/// Column optical airmasses `[M_rayleigh, M_mie, M_ozone, limb_vis]` (km) along a ray from `(r_km, mu)`
+/// to the top of the atmosphere, with refracted horizon-limb visibility.
+pub fn spectral_airmass(r_km: f64, mu: f64, h_r_km: f64, h_m_km: f64) -> [f64; 4] {
+    let limb = spectral_limb_vis(r_km, mu);
+    if limb <= 0.0 {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+    let mu_h = -(1.0 - (R_GROUND_KM * R_GROUND_KM) / (r_km * r_km)).max(0.0).sqrt();
+    let mu_c = mu.max(mu_h + 1e-4);
+    let len = sphere(r_km, mu_c, R_TOP_KM).max(0.0);
+    let steps = 64usize;
+    let dt = len / steps as f64;
+    let (mut mr, mut mm, mut mo) = (0.0, 0.0, 0.0);
+    let hr = h_r_km.max(0.5);
+    let hm = h_m_km.max(0.05);
+    for i in 0..steps {
+        let t = (i as f64 + 0.5) * dt;
+        let h = ((r_km * r_km + t * t + 2.0 * r_km * mu_c * t).sqrt() - R_GROUND_KM).max(0.0);
+        mr += (-h / hr).exp() * dt;
+        mm += (-h / hm).exp() * dt;
+        mo += (1.0 - (h - 25.0).abs() / 15.0).max(0.0) * dt;
+    }
+    [mr, mm, mo, limb]
+}
+
+/// 12-band spectrally integrated solar transmittance in D65 linear sRGB.
+pub fn spectral_transmittance(
+    r_km: f64,
+    mu: f64,
+    aerosol_ext_550: f64,
+    angstrom: f64,
+    h_r_km: f64,
+    h_m_km: f64,
+    ozone_scale: f64,
+) -> Rgb {
+    let am = spectral_airmass(r_km, mu, h_r_km, h_m_km);
+    if am[3] <= 0.0 {
+        return [0.0; 3];
+    }
+    let mut spec = [0.0; 12];
+    for i in 0..12 {
+        let ms = (SPECTRAL_NM[i] / 550.0).powf(-angstrom);
+        let tau = SPECTRAL_RAYLEIGH_KM[i] * am[0]
+            + aerosol_ext_550 * ms * am[1]
+            + SPECTRAL_OZONE_KM[i] * ozone_scale * am[2];
+        spec[i] = am[3] * (-tau).exp();
+    }
+    spectral_to_rgb(&spec)
+}
+
+/// Single + twilight-floor 12-band spectral sky radiance (unit solar illuminance) for pure-CPU
+/// regression testing of midday blue, sunset reddening, Chappuis cobalt, and anti-solar Belt of Venus.
+pub fn spectral_sky_radiance(
+    dir: [f64; 3],
+    sun: [f64; 3],
+    eye_y_m: f64,
+    aerosol_scat_550: f64,
+    aerosol_abs_550: f64,
+    angstrom: f64,
+    h_r_km: f64,
+    h_m_km: f64,
+    ozone_scale: f64,
+) -> Rgb {
+    let r0 = R_GROUND_KM + eye_y_m.max(1.0) * 1e-3;
+    let mut len = sphere(r0, dir[1], R_TOP_KM);
+    let g = sphere(r0, dir[1], R_GROUND_KM);
+    if g > 0.0 {
+        len = g;
+    }
+    len = len.clamp(0.0, 1200.0);
+    let steps = 48usize;
+    let cth = (dir[0] * sun[0] + dir[1] * sun[1] + dir[2] * sun[2]).clamp(-1.0, 1.0);
+    let p_ray = rayleigh_phase(cth);
+    let p_mie = aerosol_phase(cth);
+    let m_spec: [f64; 12] = std::array::from_fn(|i| (SPECTRAL_NM[i] / 550.0).powf(-angstrom));
+    let mut lum = [0.0; 12];
+    let mut tr = [1.0; 12];
+    let mut t_prev = 0.0;
+    let hr = h_r_km.max(0.5);
+    let hm = h_m_km.max(0.05);
+    for i in 0..steps {
+        let s_next = (i as f64 + 1.0) / steps as f64;
+        let t_next = len * s_next * s_next;
+        let dt = t_next - t_prev;
+        let t = t_prev + 0.5 * dt;
+        t_prev = t_next;
+        let p = [dir[0] * t, r0 + dir[1] * t, dir[2] * t];
+        let pr = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        let h = (pr - R_GROUND_KM).max(0.0);
+        let mus = (p[0] * sun[0] + p[1] * sun[1] + p[2] * sun[2]) / pr;
+        let am = spectral_airmass(pr, mus, hr, hm);
+        let dr = (-h / hr).exp();
+        let dm = (-h / hm).exp();
+        let doz = (1.0 - (h - 25.0).abs() / 15.0).max(0.0);
+        let ms_twi = 0.0008 * smoothstep(-0.18, 0.12, mus);
+        for j in 0..12 {
+            let sr = SPECTRAL_RAYLEIGH_KM[j] * dr;
+            let sm = aerosol_scat_550 * m_spec[j] * dm;
+            let se = sr + (aerosol_scat_550 + aerosol_abs_550) * m_spec[j] * dm
+                + SPECTRAL_OZONE_KM[j] * ozone_scale * doz;
+            let ts = if am[3] > 0.0 {
+                am[3]
+                    * (-(SPECTRAL_RAYLEIGH_KM[j] * am[0]
+                        + (aerosol_scat_550 + aerosol_abs_550) * m_spec[j] * am[1]
+                        + SPECTRAL_OZONE_KM[j] * ozone_scale * am[2]))
+                        .exp()
+            } else {
+                0.0
+            };
+            let ms = ms_twi * (SPECTRAL_RAYLEIGH_KM[j] / SPECTRAL_RAYLEIGH_KM[5]) * (sr + sm);
+            let sc = (sr * p_ray + sm * p_mie) * ts + ms;
+            let st = (-se * dt).exp();
+            let k_int = (1.0 - st) / se.max(1e-8);
+            lum[j] += tr[j] * sc * k_int;
+            tr[j] *= st;
+        }
+    }
+    spectral_to_rgb(&lum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1059,6 +1276,66 @@ mod cie_sky_tests {
                     row.push_str(&format!(" | az {az:3.0} el {el:2.0}: xy {:.3} {:.3} C/L {cl:.4} B/R {:.2}", xy[0], xy[1], c[2] / c[0].max(1e-12)));
                 }
                 eprintln!("{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn spectral_weights_preserve_unit_solar_white_point() {
+        let white = spectral_to_rgb(&[1.0; 12]);
+        for (c, v) in white.iter().enumerate() {
+            assert!((v - 1.0).abs() < 1e-5, "channel {c} unit white = {v}");
+        }
+        // Top-of-atmosphere zenith transmittance must also stay near 1.0
+        let tr_toa = spectral_transmittance(R_TOP_KM - 0.01, 1.0, 0.02, 1.15, 8.0, 1.2, 1.0);
+        assert!(tr_toa[0] > 0.99 && tr_toa[1] > 0.99 && tr_toa[2] > 0.99, "{tr_toa:?}");
+    }
+
+    #[test]
+    fn spectral_sky_produces_cerulean_day_crimson_sunset_and_belt_of_venus() {
+        let sun_at = |alt_deg: f64| [(alt_deg * DEG).cos(), (alt_deg * DEG).sin(), 0.0];
+        let midday = spectral_sky_radiance([0.0, 1.0, 0.0], sun_at(60.0), 50.0, 0.02, 0.002, 1.15, 8.0, 1.2, 1.0);
+        assert!(midday[2] > midday[1] && midday[1] > midday[0], "midday zenith must be clean blue: {midday:?}");
+
+        let sunset_h = spectral_sky_radiance([(3.0 * DEG).cos(), (3.0 * DEG).sin(), 0.0], sun_at(1.0), 50.0, 0.02, 0.002, 1.15, 8.0, 1.2, 1.0);
+        assert!(sunset_h[0] > sunset_h[1] && sunset_h[1] > sunset_h[2], "sunset horizon must redden: {sunset_h:?}");
+
+        // Civil twilight (-2.5 deg): zenith stays Chappuis cobalt (not lavender r > g),
+        // and anti-solar Belt of Venus (el 8-12 deg) rises brighter and rosier than Earth's shadow (el 1-3 deg).
+        let twi_sun = sun_at(-2.5);
+        let twi_zen = spectral_sky_radiance([0.0, 0.996, 0.087], twi_sun, 50.0, 0.02, 0.002, 1.15, 8.0, 1.2, 1.0);
+        assert!(twi_zen[2] > twi_zen[1] && twi_zen[1] > twi_zen[0], "twilight zenith must be Chappuis cobalt: {twi_zen:?}");
+
+        let shadow = spectral_sky_radiance([-(2.0 * DEG).cos(), (2.0 * DEG).sin(), 0.0], twi_sun, 50.0, 0.02, 0.002, 1.15, 8.0, 1.2, 1.0);
+        let belt = spectral_sky_radiance([-(10.0 * DEG).cos(), (10.0 * DEG).sin(), 0.0], twi_sun, 50.0, 0.02, 0.002, 1.15, 8.0, 1.2, 1.0);
+        let y_sh = luminance(shadow);
+        let y_bt = luminance(belt);
+        assert!(y_bt > y_sh, "Belt of Venus ({y_bt}) must glow brighter than Earth's shadow ({y_sh})");
+        assert!(belt[0] / y_bt > shadow[0] / y_sh * 1.4, "Belt of Venus must carry warm rose-pink chroma above Earth shadow: shadow={shadow:?} belt={belt:?}");
+    }
+
+    #[test]
+    fn spectral_curved_horizon_uv_roundtrips_at_ground_and_stratosphere() {
+        let sun = [(15.0 * DEG).cos(), (15.0 * DEG).sin(), 0.0];
+        for alt_m in [10.0, 1_500.0, 15_000.0, 45_000.0] {
+            let r_km = R_GROUND_KM + alt_m * 1e-3;
+            let el_h = spectral_horizon_dip(r_km);
+            assert!(el_h < 0.0, "dip angle at {alt_m} m must be negative: {el_h}");
+            // Direction on the exact curved horizon must map to v == 0.5
+            let d_h = [el_h.cos(), el_h.sin(), 0.0];
+            let uv_h = spectral_view_uv(d_h, sun, el_h);
+            assert!((uv_h[1] - 0.5).abs() < 1e-9, "horizon dip v != 0.5 at {alt_m} m: {}", uv_h[1]);
+            for el_deg in [-25.0, -4.0, -0.5, 0.0, 2.0, 15.0, 60.0] {
+                for az_deg in [0.0, 45.0, 135.0, -90.0] {
+                    let el = el_deg * DEG;
+                    let az = az_deg * DEG;
+                    let d = [el.cos() * az.cos(), el.sin(), el.cos() * az.sin()];
+                    let uv = spectral_view_uv(d, sun, el_h);
+                    let d2 = spectral_view_dir(uv, sun, el_h);
+                    for k in 0..3 {
+                        assert!((d[k] - d2[k]).abs() < 1e-6, "roundtrip mismatch at alt={alt_m} el={el_deg} az={az_deg}: {d:?} vs {d2:?}");
+                    }
+                }
             }
         }
     }

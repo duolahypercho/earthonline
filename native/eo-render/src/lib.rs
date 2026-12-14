@@ -95,6 +95,7 @@ pub mod anamorphic; // (`--anamorphic-lens`) cylindrical-element anamorphic lens
 pub mod optics_pbr; // (`--optics-pbr`) roughness-first PBR, reflection purity, contact grounding & 4K micro-detail
 pub mod dof; // subtle real-time gameplay depth of field (`--dof`, Pillar 5)
 pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, Pillar 5)
+pub use look::cmaa2; // pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`)
 pub mod props; // props
 pub mod props_lib; // props
 pub mod props_lib2;
@@ -1052,6 +1053,8 @@ pub struct Renderer {
     pub dof: Option<dof::DofPass>,
     /// Pillar 5 per-pixel camera & object motion blur (`--motion-blur`; `None` when compiled out for 0 VRAM on `medium`).
     pub motion_blur: Option<motion_blur::MotionBlurPass>,
+    /// Pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`; lazy-initialized on first live use for 0 VRAM when off).
+    pub cmaa2: std::sync::OnceLock<cmaa2::Cmaa2Pass>,
     /// (`--dynamic-res`) Closed-loop dynamic resolution controller (zero allocations on scale changes).
     drs: std::sync::Mutex<drs::DrsController>,
 }
@@ -2446,6 +2449,7 @@ impl Renderer {
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
             dof: look::shader_features().dof.then(|| dof::DofPass::new(&ctx.device)),
             motion_blur: look::shader_features().motion_blur.then(|| motion_blur::MotionBlurPass::new(&ctx.device)),
+            cmaa2: std::sync::OnceLock::new(),
             drs: std::sync::Mutex::new(drs::DrsController::new(drs::DrsConfig::default())),
         })
     }
@@ -2470,6 +2474,11 @@ impl Renderer {
     /// Bytes allocated by Pillar 5 per-pixel Motion Blur (`0` when compiled out / off).
     pub fn motion_blur_bytes(&self) -> u64 {
         self.motion_blur.as_ref().map_or(0, |m| m.bytes())
+    }
+
+    /// Bytes allocated by CMAA2 spatial anti-aliasing (`0` until enabled).
+    pub fn cmaa2_bytes(&self) -> u64 {
+        self.cmaa2.get().map_or(0, |c| c.bytes())
     }
 
     /// Configure the closed-loop Dynamic Resolution Scaling (`--dynamic-res`) controller.
@@ -3826,6 +3835,17 @@ impl Renderer {
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();
         self.photo_mode.update(queue, cam, out_size, self.look.post_bloom(), self.look.sky.drawn_exposure().unwrap_or(1.0));
+        // Pure-WGSL compute CMAA2 spatial anti-aliasing (lazy-initialized on first live use).
+        if self.look.cmaa2_active() {
+            let pass = self.cmaa2.get_or_init(|| cmaa2::Cmaa2Pass::new(&self.look.device));
+            pass.update(
+                queue,
+                out_size,
+                cmaa2::Cmaa2Params { enabled: true, exposure: self.look.current_exposure(), ..Default::default() },
+            );
+        } else if let Some(pass) = self.cmaa2.get() {
+            pass.update(queue, out_size, cmaa2::Cmaa2Params { enabled: false, ..Default::default() });
+        }
         // Pillar 5 subtle real-time gameplay DoF & per-pixel Motion Blur (suppressed while Photo Mode is active;
         // also suppressed inside moving finished lift cars so static-world reprojection never smears the cab, and
         // when standing right in front of an open lift doorway so half-res near-DoF never blurs the doorway frame).
@@ -4960,7 +4980,17 @@ impl Renderer {
             }
         }
         let resolved_fallback = self.look.resolved_view();
-        // Pillar 5 subtle gameplay DoF (after wire overlay, before Motion Blur & bloom).
+        // Pure-WGSL compute CMAA2 spatial anti-aliasing (after post-resolve wires, before DoF, Motion Blur & bloom).
+        if self.look.cmaa2_active() {
+            let src = cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr);
+            let pass = self.cmaa2.get_or_init(|| cmaa2::Cmaa2Pass::new(&self.look.device));
+            if let Some(out) = pass.encode(enc, src, out_size, lts.map(|(q, b)| (q, b + lighting::Q_CMAA2))) {
+                cur_hdr = Some(out);
+            }
+        } else {
+            lighting::empty_span(enc, lts, lighting::Q_CMAA2, "cmaa2 (off)");
+        }
+        // Pillar 5 subtle gameplay DoF (after wire overlay & CMAA2, before Motion Blur & bloom).
         if let Some(dof) = &self.dof {
             let src = cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr);
             if let Some(out) = dof.encode(enc, src, depth, &self.look.sky.uniform, out_size, lts) {

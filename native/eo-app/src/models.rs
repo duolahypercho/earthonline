@@ -880,6 +880,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--brick-tone`, SU1; opt-in in every mode and the play look) the brick pavers' measured colour
     let brick_tone = opt_street_switch("brick-tone", false);
     eo_render::street_pbr::set_brick_tone(brick_tone);
+    let market_corridor_look = opt_street_switch("market-corridor-look", eo_landmarks::features::market_corridor_look());
+    eo_landmarks::features::set_market_corridor_look(market_corridor_look);
+    eo_render::street_pbr::set_market_corridor_look(market_corridor_look);
+    if market_corridor_look {
+        eprintln!("market-corridor-look: on: Market Street 1:1 vlog-referenced brick, granite plazas, kiosk, weed exclusion & tower frame alignment");
+    }
     if brick_tone {
         let (t, x) = (eo_render::street_pbr::plaza_brick_linear(), eo_render::street_pbr::brick_tone_fix());
         let (r, o) = (eo_render::street_pbr::BRICK_OVER_CONCRETE_REAL, eo_render::street_pbr::BRICK_OVER_KERB_OURS);
@@ -963,6 +969,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         if !args.landmarks2 || world.landmarks.is_none() { return None; }
         world.street.as_ref().and_then(|s| crate::palace_walk_width(&s.world))
     });
+    eo_render::facade::set_aniso_16x(args.look.aniso_16x);
     eo_render::look::set_shader_features(features);
     let cluster_set = crate::cluster_scene::prepare(world, args)?;
     let mut r = Renderer::from_init_with_clusters(

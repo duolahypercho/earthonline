@@ -1132,6 +1132,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-ground-light" => a.look.sky.ground_light = false,
             "--cloud-fringe" => a.look.sky.cloud_fringe = true,
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
+            "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
+            "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--spectral-sky" => a.look.sky.spectral_sky = true,
+            "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--hyper-tonemap" => a.look.hyper_tonemap = true,
@@ -1238,7 +1242,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--natural-ground" | "--no-natural-ground" => a.look.natural_ground = s == "--natural-ground",
             "--natural-grass" | "--no-natural-grass" => a.look.natural_grass = s == "--natural-grass",
             // `--fog`/`--no-fog`, `--shafts`/`--no-shafts`, `--god-rays`/`--no-god-rays`, `--marine-fog`/`--no-marine-fog`,
-            // `--taa`/`--no-taa`, `--taa-polish`/`--no-taa-polish`, `--render-scale`/`--taau`/`--no-taau`, `--rcas`/`--no-rcas`,
+            // `--taa`/`--no-taa`, `--tsr`/`--no-tsr`, `--cmaa2`/`--no-cmaa2`, `--aniso-16x`/`--no-aniso-16x`,
+            // `--procedural-aa`/`--no-procedural-aa`, `--taa-polish`/`--no-taa-polish`,
+            // `--render-scale`/`--taau`/`--no-taau`/`--ssaa`/`--no-ssaa`, `--rcas`/`--no-rcas`,
             // `--auto-exposure-v2`/`--no-auto-exposure-v2`, `--dof`/`--no-dof`, `--motion-blur`/`--no-motion-blur`,
             // `--bloom`/`--no-bloom`, and `--bloom-karis`/`--no-bloom-karis` are handled by quality::Switches.
             "--no-ssr" => a.look.sky.ssr = false,
@@ -1405,7 +1411,15 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--walk-chroma" | "--no-walk-chroma"
             // (`--brick-tone`, SU1; opt-in) the brick pavers' colour measured against their concrete (eo-render street_pbr.rs)
             | "--brick-tone" | "--no-brick-tone"
-            | "--switchback-streets" | "--no-switchback-streets"
+            // (`--market-corridor-look`; opt-in) Market Street 1:1 vlog-referenced corridor lookdev & architectural fidelity
+            | "--market-corridor-look" | "--no-market-corridor-look" => {
+                if s == "--market-corridor-look" || s == "--no-market-corridor-look" {
+                    let on = s == "--market-corridor-look";
+                    eo_landmarks::features::set_market_corridor_look(on);
+                    eo_render::street_pbr::set_market_corridor_look(on);
+                }
+            }
+            "--switchback-streets" | "--no-switchback-streets"
             | "--road-wear" | "--no-road-wear" | "--pavement-age" | "--no-pavement-age"
             | "--street-tapers" | "--no-street-tapers" | "--bikeways" | "--no-bikeways"
             | "--bike-lane-green" | "--no-bike-lane-green"
@@ -1537,7 +1551,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // the Golden Gate photo-realism pass's switches, each read by its crate from the command line
             // (the bridges' own are in eo_landmarks::suspension::SWITCHES, above).
             "--no-gg2-camera" | "--no-camera-look" | "--no-scene-meter" | "--no-lamp-photocell" | "--no-night-lift" => {} // read by its crate (the camera)
-            "--no-gg2-daylight" | "--no-ground-albedo" | "--no-photo-date" | "--no-cirrus" | "--no-clear-sky-state" | "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" | "--no-terminator-bias" | "--no-spectral-sky" => {} // read by its crate (the daylight)
+            "--no-gg2-daylight" | "--no-ground-albedo" | "--no-photo-date" | "--no-cirrus" | "--no-clear-sky-state" | "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" | "--no-terminator-bias" => {} // read by its crate (the daylight)
             "--sky-fit" | "--no-sky-fit" => {} // eo-look features::sky_fit (the clear sky inside the CIE clear skies)
             "--overcast-measured" | "--no-overcast-measured" => {} // eo-look features::overcast_measured (no display lift of a dry overcast sky)
             "--deck-law" | "--no-deck-law" => {} // eo-look features::deck_law (a dry deck from its optical depth under the CIE overcast law)
@@ -1707,15 +1721,15 @@ Quality tiers (--quality low|medium|high|hyper; default medium, explicit switche
                           --photo-finish 1, --facade-clutter 1, --shop-light 1, --neon-lights, --car-detail 1, --look cinematic,\n\
                           --water-detail, --aaa-buildings, --street-pbr, --wet-surfaces, --rear-lamps, --signal-spill,\n\
                           --vehicle-signal-lights, --night-photometry, --lit-rooms, --room-depth, --office-floors,\n\
-                          --lamp-bounce, --lamp-units, --luminaires, --taa-polish, --rcas, --auto-exposure-v2,\n\
-                          --dof, --motion-blur, --bloom-karis)\n\
+                          --lamp-bounce, --lamp-units, --luminaires, --tsr, --taa-polish, --aniso-16x, --procedural-aa,\n\
+                          --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom-karis, --motion-vectors)\n\
   hyper  33.3 ms budget  (high at level 2, --shadow-map 4096, --sky-quality high, --probe-grid 2, --light-shadows 48, --light-shadow-moving)\n\
 \n\
 Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
   Lighting & Sky:\n\
     --soft-shadows       Soft sun penumbra & distant shadow refinements (--shadow-slope-bias, --cascade-blend, --far-shadows)\n\
     --screen-gi          Screen-space GI, sun bounce, albedo AO, occluder light & sky dome env (--ambient-volume, --probe-grid)\n\
-    --volumetric-clouds  Deep volumetric cloudscape & cloud depth haze (--god-rays, --marine-fog, --fog, --shafts)\n\
+    --volumetric-clouds  Deep volumetric cloudscape & cloud depth haze (--cloud-sculpt, --spectral-sky, --god-rays, --marine-fog, --fog, --shafts)\n\
     --weather-fx         Physical rain splashes, standing puddles, wind sway & wet driving physics\n\
     --wet-surfaces       Porous wet darkening, rut ponding, screen reflections & wet tail-lamp streaks (--wet [0..1] / --no-wet)\n\
     --night-photometry   Night photometry, lamp bounce, urban sky, office floors, luminaires & lit windows (--shop-light, --neon-lights, --light-shadows, --lit-fog)\n\
@@ -1886,7 +1900,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-finish         Vehicle materials, contact occlusion, reflections, panels & class-based density (--car-detail)\n\
     --cinematic-surfaces Global material, reflection and daylight lens response (--no-cinematic-surfaces restores the prior look)\n\
     --cine-camera        Cinematic camera response, tone, white balance, halation, flare & photo mode (--look, --photo-finish, --no-photo-mode,\n\
-                         --taa, --taa-polish, --render-scale <0.5..1.0>, --taau, --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
+                         --taa, --tsr, --cmaa2, --aniso-16x, --procedural-aa, --taa-polish, --render-scale <0.5..=2.0>, --taau, --ssaa [1.0..=2.0], --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
     --anamorphic         Add horizontal streaks and oval bokeh with the cinematic camera (--play or --play-look)\n\
     --no-anamorphic      Restore the standard lens (default)\n\
     --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (on in --play / --play-look; --no-hyper-tonemap: off)\n\

@@ -910,6 +910,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-ground-light" => a.look.sky.ground_light = false,
             "--cloud-fringe" => a.look.sky.cloud_fringe = true,
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
+            "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
+            "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--spectral-sky" => a.look.sky.spectral_sky = true,
+            "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--hyper-tonemap" => a.look.hyper_tonemap = true,
@@ -1336,6 +1340,11 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--street-wear" | "--no-street-wear" | "--street-glare" | "--no-street-glare"
             | "--lot-surface" | "--no-lot-surface" | "--lot-oil" | "--no-lot-oil" | "--lot-cars" | "--no-lot-cars" | "--garage-structures" | "--no-garage-structures" | "--garage-excavation" | "--no-garage-excavation" | "--garage-lights" | "--no-garage-lights" | "--garage-deck-fill" | "--no-garage-deck-fill" | "--garage-enclosure" | "--no-garage-enclosure" | "--garage-cinematic" | "--no-garage-cinematic" | "--garage-grime" | "--no-garage-grime" | "--ref-lookdev" | "--no-ref-lookdev" | "--garage-deck-finish" | "--no-garage-deck-finish" | "--garage-floor" | "--no-garage-floor" | "--garage-floor-decals" | "--no-garage-floor-decals" | "--garage-patina" | "--no-garage-patina" | "--garage-arrows" | "--no-garage-arrows" | "--garage-pillars" | "--no-garage-pillars" | "--garage-bays" | "--no-garage-bays" | "--garage-recorded-levels" | "--no-garage-recorded-levels" | "--garage-cores" | "--no-garage-cores" | "--garage-ceiling" | "--no-garage-ceiling" | "--kerb-stalls" | "--no-kerb-stalls"
             | "--street-aggregate" | "--no-street-aggregate" | "--plaza-setts" | "--no-plaza-setts" | "--walk-relief" | "--no-walk-relief" | "--matte-wheel-paths" | "--no-matte-wheel-paths" | "--aged-aggregate" | "--no-aged-aggregate" | "--slab-pours" | "--no-slab-pours" | "--lane-wear" | "--no-lane-wear" | "--walk-chroma" | "--no-walk-chroma" | "--brick-tone" | "--no-brick-tone" => {}
+            "--market-corridor-look" | "--no-market-corridor-look" => {
+                let on = s == "--market-corridor-look";
+                eo_landmarks::features::set_market_corridor_look(on);
+                eo_render::street_pbr::set_market_corridor_look(on);
+            }
             // the map's marks over its cartography (map_pois.rs): on by default, `--no-map-pois` leaves the map as before,
             // `--no-map-places` leaves out only the places built by hand (the landmarks, a fuel station)
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
@@ -1890,7 +1899,8 @@ fn play_look_defaults_with(
     // (`--cinematic-shaders` / `--no-cinematic-shaders`; on in `--play` / `--play-look`, off on default `medium`).
     a.look.cinematic_shaders = a.look.look.is_cinematic() && query("--cinematic-shaders", "--no-cinematic-shaders", None);
     // 10b. Pillar 5 camera & post-processing polish (on in --play / --play-look; every switch individually toggleable; DRS stays OFF by default per R36)
-    a.look.sky.tsr = query("--tsr", "--no-tsr", None);
+    let tsr_q = query("--tsr", "--no-tsr", None);
+    a.look.sky.tsr = if a.look.sky.cmaa2 { a.look.sky.tsr && tsr_q } else { tsr_q };
     a.look.sky.taa_polish = query("--taa-polish", "--no-taa-polish", None);
     a.look.sky.rcas = query("--rcas", "--no-rcas", None);
     a.look.sky.auto_exposure_v2 = query("--auto-exposure-v2", "--no-auto-exposure-v2", None);
@@ -1898,6 +1908,8 @@ fn play_look_defaults_with(
     a.look.sky.motion_blur = query("--motion-blur", "--no-motion-blur", None);
     a.look.sky.bloom_karis = query("--bloom-karis", "--no-bloom-karis", None);
     a.look.sky.motion_vectors = query("--motion-vectors", "--no-motion-vectors", None);
+    a.look.aniso_16x = query("--aniso-16x", "--no-aniso-16x", None);
+    a.look.procedural_aa = query("--procedural-aa", "--no-procedural-aa", None);
     // 10c. Hardware RT glass reflections and Stage 2 Hybrid 3D rooms
     // (on in --play / --play-look; off in plain/tier runs; every switch individually toggleable).
     let glass_rt = query("--glass-rt", "--no-glass-rt", None);
@@ -3961,6 +3973,7 @@ mod window {
             let sf = eo_render::look::shader_features();
             snap.tsr_compiled = sf.tsr;
             snap.drs_compiled = sf.drs;
+            snap.ssaa_compiled = sf.ssaa;
             u.set_startup_snapshot(snap);
             crate::devlog::apply_stored_setting(&mut u);
             self.last_time_pref = (u.settings.features.time_of_day, u.settings.features.live_sf_time);
@@ -5387,7 +5400,7 @@ mod window {
         ((secs / 3600.0) + eo_look::sun::UTC_OFFSET_HOURS).rem_euclid(24.0)
     }
 
-    pub(super) const WEATHER_CYCLE: [eo_render::sky::WeatherMode; 12] = [
+    pub(super) const WEATHER_CYCLE: [eo_render::sky::WeatherMode; 13] = [
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Clear),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Marine),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::SunRain),
@@ -5399,6 +5412,7 @@ mod window {
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::HeavyRain),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Storm),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Damp),
+        eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Snow),
         eo_render::sky::WeatherMode::Schedule,
     ];
 
@@ -5421,6 +5435,7 @@ mod window {
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::HeavyRain) => "heavy-rain",
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Storm) => "storm",
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Damp) => "damp",
+            eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Snow) => "snow",
         }
     }
 
@@ -5827,9 +5842,23 @@ mod house_tests {
     /// `--play` accepts the walk's opt-in surface switches, both ways (eo-app models.rs reads them).
     #[test]
     fn play_accepts_the_walk_surface_switches() {
-        for name in ["--slab-pours", "--no-slab-pours", "--lane-wear", "--no-lane-wear", "--walk-chroma", "--no-walk-chroma", "--brick-tone", "--no-brick-tone"] {
+        for name in [
+            "--slab-pours",
+            "--no-slab-pours",
+            "--lane-wear",
+            "--no-lane-wear",
+            "--walk-chroma",
+            "--no-walk-chroma",
+            "--brick-tone",
+            "--no-brick-tone",
+            "--market-corridor-look",
+            "--no-market-corridor-look",
+        ] {
             assert!(parse(&[name.to_string()]).is_ok(), "{name}");
         }
+        // Reset global toggle after test parsing.
+        eo_landmarks::features::set_market_corridor_look(false);
+        eo_render::street_pbr::set_market_corridor_look(false);
     }
 
     /// `--connect` accepts the underwater light-and-effects switches too (render-only).
@@ -7436,6 +7465,32 @@ mod play_defaults_tests {
         assert!(!play_look_switches().iter().any(|s| s.contains("audio-cues")), "--audio-cues is not part of the play look");
         assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--audio-cues"])).is_ok(), "--connect accepts it");
         assert!(crate::parse_args_from(&raw(&["--audio-cues"])).is_ok_and(|a| a.audio_cues));
+    }
+
+    #[test]
+    fn cloud_sculpt_is_off_in_play_and_every_tier_until_asked_for() {
+        for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--volumetric-clouds"]] {
+            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.cloud_sculpt, "{line:?}");
+        }
+        assert!(parse_full(&raw(&["--play", "--cloud-sculpt", "--quality", "hyper"])).unwrap().0.look.sky.cloud_sculpt, "a tier does not undo it");
+        assert!(!parse_full(&raw(&["--play", "--cloud-sculpt", "--no-cloud-sculpt"])).unwrap().0.look.sky.cloud_sculpt, "the last word wins");
+        assert!(parse_full(&raw(&["--play", "--no-cloud-sculpt", "--cloud-sculpt"])).unwrap().0.look.sky.cloud_sculpt, "the last word wins");
+        assert!(!play_look_switches().iter().any(|s| s.contains("cloud-sculpt")), "--cloud-sculpt is not part of the play look");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--cloud-sculpt"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--cloud-sculpt"])).is_ok_and(|a| a.look.sky.cloud_sculpt));
+    }
+
+    #[test]
+    fn spectral_sky_is_off_in_play_and_every_tier_until_asked_for() {
+        for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--phys-sky"]] {
+            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.spectral_sky, "{line:?}");
+        }
+        assert!(parse_full(&raw(&["--play", "--spectral-sky", "--quality", "hyper"])).unwrap().0.look.sky.spectral_sky, "a tier does not undo it");
+        assert!(!parse_full(&raw(&["--play", "--spectral-sky", "--no-spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
+        assert!(parse_full(&raw(&["--play", "--no-spectral-sky", "--spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
+        assert!(!play_look_switches().iter().any(|s| s.contains("spectral-sky")), "--spectral-sky is not part of the play look");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--spectral-sky"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--spectral-sky"])).is_ok_and(|a| a.look.sky.spectral_sky));
     }
 
     #[test]

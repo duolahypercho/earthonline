@@ -33,6 +33,9 @@ pub mod camera_look;
 pub use camera_look::CameraSwitches;
 /// the scene meter (`--no-scene-meter`).
 pub mod scene_meter;
+/// Pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2` / `--no-cmaa2`).
+#[path = "cmaa2.rs"]
+pub mod cmaa2;
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// 16-bit is enough along the light (900 m range: 1.4 cm steps against
@@ -859,6 +862,13 @@ pub struct LookOptions {
     /// (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2; cc0.rs `set_kit_scan_gaps`) kit finishes with
     /// no scan take the scan class of their kind. Opt-in.
     pub kit_scan_gaps: bool,
+    /// (`--aniso-16x` / `--no-aniso-16x`) Upgrade remaining 4x/8x texture samplers to 16x
+    /// anisotropic filtering. Off in `low`/`medium`; on in `high`/`hyper`/`--play`.
+    pub aniso_16x: bool,
+    /// (`--procedural-aa` / `--no-procedural-aa`, `SF_PROCEDURAL_AA`) Analytic `fwidth`
+    /// box-filtered procedural anti-aliasing for mullions, stripes, joints, and louvres.
+    /// Off in `low`/`medium`; on in `high`/`hyper`/`--play`.
+    pub procedural_aa: bool,
 }
 
 /// (`--interior-pbr`) An oriented ground-floor enclosure (the walkable market's):
@@ -1203,6 +1213,8 @@ impl Default for LookOptions {
             global_patina: false,
             ms_ggx: false,
             kit_scan_gaps: false,
+            aniso_16x: false,
+            procedural_aa: false,
         } // + rooms, agent pyramid test, probe deferral // water // sky
     }
 }
@@ -1472,6 +1484,30 @@ fn fs_main(in: VOut) -> FOut {
         out.depth = textureLoad(src_depth, p, 0);
         return out;
     }
+    // SSAA downsample (`active > out`): reverse-Z closest foreground depth (`max`) over the
+    // full supersampled pixel footprint (`<= 3x3` bounded loop for scale <= 2.0) so post-resolve
+    // wires, DoF, Motion Blur, and Photo Mode match foreground silhouettes at native resolution.
+    if (du.z > 0u && du.w > 0u && (u32(act.x) > du.z || u32(act.y) > du.w)) {
+        let hi = act - 1;
+        let scale = vec2<f32>(act) / vec2<f32>(du.zw);
+        let p_out = vec2<f32>(floor(in.pos.xy));
+        let lo = clamp(vec2<i32>(floor(p_out * scale)), vec2<i32>(0), hi);
+        let hi_fp = clamp(vec2<i32>(ceil((p_out + vec2<f32>(1.0)) * scale)) - vec2<i32>(1), lo, min(lo + vec2<i32>(2), hi));
+        var z_max = 0.0;
+        for (var oy = 0; oy <= 2; oy = oy + 1) {
+            let sy = lo.y + oy;
+            if (sy <= hi_fp.y) {
+                for (var ox = 0; ox <= 2; ox = ox + 1) {
+                    let sx = lo.x + ox;
+                    if (sx <= hi_fp.x) {
+                        z_max = max(z_max, textureLoad(src_depth, vec2<i32>(sx, sy), 0));
+                    }
+                }
+            }
+        }
+        out.depth = z_max;
+        return out;
+    }
     let hi = act - 1;
     let coord = in.uv * vec2<f32>(act) - vec2<f32>(0.5);
     let p0 = vec2<i32>(floor(coord));
@@ -1576,16 +1612,45 @@ impl TaauDepthUpsample {
     }
 }
 
-/// Compute scaled internal TAAU scene dimensions for `(out_w, out_h)` and `scale`.
-/// Keeps even dimensions >= 2 so half-res passes align cleanly; returns `out_size` verbatim when `scale >= 0.999`.
-pub fn scaled_render_size(out_size: (u32, u32), scale: f32) -> (u32, u32) {
-    if scale >= 0.999 {
+/// Minimum and maximum supported internal scene render scale (`--render-scale`, `--ssaa`).
+pub const RENDER_SCALE_MIN: f32 = 0.5;
+pub const RENDER_SCALE_MAX: f32 = 2.0;
+
+/// Compute scaled internal TAAU/SSAA scene dimensions for `(out_w, out_h)` and `scale`,
+/// preserving aspect ratio under `max_dim` (`device.limits().max_texture_dimension_2d`) so
+/// supersampling on 4K/5K outputs never exceeds GPU texture limits.
+/// Keeps even dimensions >= 2 so half-res passes align cleanly; returns `out_size` verbatim
+/// when `!scale.is_finite() || (scale - 1.0).abs() < 0.001`.
+pub fn scaled_render_size_clamped(out_size: (u32, u32), scale: f32, max_dim: u32) -> (u32, u32) {
+    if !scale.is_finite() || (scale - 1.0).abs() < 0.001 {
         return out_size;
     }
-    let s = scale.clamp(0.5, 1.0);
+    let max_d = (max_dim & !1).max(2);
+    let mut s = scale.clamp(RENDER_SCALE_MIN, RENDER_SCALE_MAX);
+    if s > 1.0 {
+        let peak = out_size.0.max(out_size.1).max(1) as f32;
+        if peak >= max_d as f32 {
+            return out_size;
+        }
+        if peak * s > max_d as f32 {
+            s = max_d as f32 / peak;
+        }
+        if (s - 1.0).abs() < 0.001 {
+            return out_size;
+        }
+        let rw = ((out_size.0 as f32 * s).round() as u32).clamp(2, max_d);
+        let rh = ((out_size.1 as f32 * s).round() as u32).clamp(2, max_d);
+        return ((rw & !1).max(2), (rh & !1).max(2));
+    }
     let rw = ((out_size.0 as f32 * s).round() as u32).clamp(2, out_size.0.max(2));
     let rh = ((out_size.1 as f32 * s).round() as u32).clamp(2, out_size.1.max(2));
     ((rw & !1).max(2), (rh & !1).max(2))
+}
+
+/// Compute scaled internal TAAU/SSAA scene dimensions for `(out_w, out_h)` and `scale`
+/// using the portable 8192 px texture dimension ceiling.
+pub fn scaled_render_size(out_size: (u32, u32), scale: f32) -> (u32, u32) {
+    scaled_render_size_clamped(out_size, scale, 8192)
 }
 
 /// (photo mode) post's bind groups over photo mode's output, its bloom
@@ -2652,6 +2717,14 @@ pub struct ShaderFeatures {
     pub global_patina: bool,
     /// (`--ms-ggx`) the GGX multiple-scattering term (`SF_MS_GGX`, brdf.rs). Opt-in (`ALL` and `NONE` leave it false).
     pub ms_ggx: bool,
+    /// (`--aniso-16x`) Upgrade remaining 4x/8x samplers to 16x anisotropic filtering. Opt-in (`ALL` and `NONE` leave it false).
+    pub aniso_16x: bool,
+    /// (`--ssaa` / `--render-scale > 1.0`) Gameplay SSAA Mitchell-Netravali downsample in
+    /// `sky_resolve.wgsl` (`SF_SSAA`, `// sf:SSAA+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub ssaa: bool,
+    /// (`--procedural-aa`) Analytic `fwidth` box-filtered procedural AA (`SF_PROCEDURAL_AA`,
+    /// `// sf:PROCEDURAL_AA+`, `// sf:PROCEDURAL_AA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub procedural_aa: bool,
 }
 
 impl ShaderFeatures {
@@ -2769,6 +2842,9 @@ impl ShaderFeatures {
         dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
+        aniso_16x: false,
+        ssaa: false,
+        procedural_aa: false,
     };
     /// No opt-in feature compiled in (the default frame's pipelines: the
     /// features on by default, `phys_sky`, `ap_lut`, `far_facade`, `volumetric_clouds` and `weather_fx`, stay in).
@@ -2882,6 +2958,9 @@ impl ShaderFeatures {
         dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
+        aniso_16x: false,
+        ssaa: false,
+        procedural_aa: false,
     };
 
     /// The features the look's options ask for, with the world's (`structures`,
@@ -3051,6 +3130,9 @@ impl ShaderFeatures {
             dynamic_lighting: o.dynamic_lighting,
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
+            aniso_16x: o.aniso_16x,
+            ssaa: o.sky.render_scale > 1.001 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || o.sky.cmaa2,
+            procedural_aa: o.procedural_aa,
         }
     }
 
@@ -3212,7 +3294,10 @@ impl ShaderFeatures {
         l.natural_grass &= self.natural_grass;
         l.street_pbr &= self.street_pbr;
         l.sky.taa_polish &= self.taa_polish;
-        if !self.taau {
+        if !self.taau && l.sky.render_scale < 1.0 {
+            l.sky.render_scale = 1.0;
+        }
+        if !self.ssaa && l.sky.render_scale > 1.0 {
             l.sky.render_scale = 1.0;
         }
         l.sky.rcas &= self.rcas;
@@ -3260,6 +3345,8 @@ impl ShaderFeatures {
         l.underwater_gi_atten &= self.underwater_gi_atten;
         l.global_patina &= self.global_patina;
         l.ms_ggx &= self.ms_ggx;
+        l.aniso_16x &= self.aniso_16x;
+        l.procedural_aa &= self.procedural_aa;
         l
     }
 
@@ -3401,6 +3488,8 @@ impl ShaderFeatures {
                 ("SF_RADIANCE_CACHE", self.radiance_cache),
                 ("SF_GLOBAL_PATINA", self.global_patina),
                 ("SF_MS_GGX", self.ms_ggx),
+                ("SF_SSAA", self.ssaa),
+                ("SF_PROCEDURAL_AA", self.procedural_aa),
             ]
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
@@ -3593,6 +3682,9 @@ fn sf_select_full(
         "TAAU_ALL" => f.taau,
         "TSR" => f.tsr,
         "DRS" => f.drs,
+        "SSAA" => f.ssaa,
+        "PROCEDURAL_AA" => f.procedural_aa && weather_fx_floor,
+        "PROCEDURAL_AA_ALL" => f.procedural_aa,
         "MIP_BIAS" => f.taau || f.tsr,
         "RCAS" => f.rcas,
         "AUTO_EXP_V2" => f.auto_exposure_v2,
@@ -4219,6 +4311,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // street paint, structure decks, playable house, structures, tunnels, seabed,
                 // clearcoat (`sky_coat`) and wet-street light streaks (`sky_streak_w`) never run.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -4280,6 +4373,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // reflections while compiling out streets, CC0 wall PBR, patina, far boxes,
                 // structures, tunnels, seabed, house, foliage, vehicles, and clearcoat.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -4332,6 +4426,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // underwater seabed habitats, the playable Beaver House, and opaque Embarcadero
                 // Station geometry (`F_STATION_SPECIAL`); never kit/street/landmark/far-box.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -5140,6 +5235,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             &[
                 "SF_HOUSE",
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -6026,7 +6122,7 @@ impl LookGpu {
         let cam_switches = CameraSwitches::from_env();
         let meter = scene_meter::SceneMeter::new(device);
         let compiled = shader_features();
-        let taau_depth_buf = (compiled.taau || compiled.drs).then(|| buffer("taau-depth-upsample-u", 16, uni));
+        let taau_depth_buf = (compiled.taau || compiled.drs || compiled.ssaa).then(|| buffer("taau-depth-upsample-u", 16, uni));
         let bytes = meter.bytes + shadow_bytes + draws_bytes + (SHADOW_COUNTER_WORDS * 4) as u64 + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16) + taau_depth_buf.as_ref().map_or(0, |b| b.size()); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
         Self {
             guard_move: std::sync::atomic::AtomicU32::new(SHADOW_GUARD_MOVE_M.to_bits()),
@@ -6675,22 +6771,24 @@ impl LookGpu {
         self.drs_sizes.lock().unwrap().1
     }
 
-    /// Effective internal render scale (`1.0` when TAAU/DRS is compiled out, TAA is off, or scale >= 0.999).
+    /// Effective internal render scale (`1.0` when TAAU/DRS/SSAA is compiled out or inactive).
+    /// DRS (`<= 1.0`, requires TAA) -> SSAA (`1.0..=2.0`, works with TSR, TAA, CMAA2, and Off) ->
+    /// TAAU (`0.5..=1.0`, requires TAA) -> `1.0`.
     pub fn effective_render_scale(&self) -> f32 {
         let o = self.sky.options();
-        if !o.taa {
-            return 1.0;
-        }
-        if self.compiled.drs && o.drs_target_fps > 0.0 {
+        if self.compiled.drs && o.taa && o.drs_target_fps > 0.0 {
             let out = self.out_size();
             let cur = self.drs_sizes.lock().unwrap().0;
             if cur.0 > 0 && out.0 > 0 {
-                return (cur.0 as f32 / out.0 as f32).clamp(0.5, 1.0);
+                return (cur.0 as f32 / out.0 as f32).clamp(RENDER_SCALE_MIN, 1.0);
             }
             return 1.0;
         }
-        if self.compiled.taau && o.render_scale < 0.999 {
-            o.render_scale.clamp(0.5, 1.0)
+        if self.compiled.ssaa && o.render_scale > 1.001 {
+            return o.render_scale.clamp(1.0, RENDER_SCALE_MAX);
+        }
+        if o.taa && self.compiled.taau && o.render_scale < 0.999 {
+            o.render_scale.clamp(RENDER_SCALE_MIN, 1.0)
         } else {
             1.0
         }
@@ -6707,7 +6805,28 @@ impl LookGpu {
             }
             return out;
         }
-        scaled_render_size(out, self.effective_render_scale())
+        scaled_render_size_clamped(out, self.effective_render_scale(), self.device.limits().max_texture_dimension_2d)
+    }
+
+    /// Whether pure-WGSL compute CMAA2 (`--cmaa2`) is active at runtime.
+    pub fn cmaa2_active(&self) -> bool {
+        self.sky.options().cmaa2
+    }
+
+    /// Current frame exposure for post-resolve passes (`cmaa2` perceptual HDR transform).
+    pub fn current_exposure(&self) -> f32 {
+        if let Some(e) = self.sky.drawn_exposure() {
+            if e.is_finite() && e > 1e-4 {
+                return e as f32;
+            }
+        }
+        let st = self.state.lock().unwrap();
+        if let Some(f) = &st.frame {
+            if f.exposure.is_finite() && f.exposure > 1e-4 {
+                return f.exposure as f32;
+            }
+        }
+        1.0
     }
 
     /// Whether Pillar 5 TAA polish (`--taa-polish`) is both compiled in and active at runtime.
@@ -7479,7 +7598,9 @@ impl LookGpu {
         let eff_scale = self.effective_render_scale();
         let tsr_on = self.tsr_active();
         let drs_on = self.drs_active();
-        let taau_mip_bias = if self.compiled.taau && eff_scale < 0.999 {
+        let taau_mip_bias = if eff_scale > 1.001 {
+            0.0
+        } else if self.compiled.taau && eff_scale < 0.999 {
             (eff_scale.clamp(0.5, 1.0).log2() - 0.15).max(-1.25)
         } else if tsr_on {
             -0.25
@@ -8144,9 +8265,13 @@ impl LookGpu {
     pub(crate) fn hdr_target_scaled(&self, out_w: u32, out_h: u32, allow_scale: bool) -> (wgpu::TextureView, Option<wgpu::TextureView>) {
         let device = &self.device;
         let out_size = (out_w, out_h);
-        let drs_alloc = self.compiled.drs && allow_scale;
+        let drs_alloc = self.compiled.drs && self.drs_active() && allow_scale;
         let scale = if allow_scale && !drs_alloc { self.effective_render_scale() } else { 1.0 };
-        let render_size = if drs_alloc { out_size } else { scaled_render_size(out_size, scale) };
+        let render_size = if drs_alloc {
+            out_size
+        } else {
+            scaled_render_size_clamped(out_size, scale, device.limits().max_texture_dimension_2d)
+        };
         let need_scaled_depth = drs_alloc || render_size != out_size;
         let mut p = self.post.lock().unwrap();
         if p.as_ref().map(|t| (t.size, t.render_size, t.scaled_depth.is_some())) != Some((out_size, render_size, need_scaled_depth)) {
@@ -10932,6 +11057,183 @@ mod tsr_tests {
             if let Some(e) = pollster::block_on(scope.pop()) {
                 panic!("DRS sub-rect validation error: {e}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod ssaa_tests {
+    use super::*;
+    use wgpu::naga;
+
+    fn validate_msl(label: &str, src: &str) -> naga::Module {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        #[cfg(target_os = "macos")]
+        {
+            let mut opts = naga::back::msl::Options::default();
+            opts.lang_version = (2, 3);
+            let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = info;
+        m
+    }
+
+    #[test]
+    fn ssaa_render_scale_clamping_and_aspect_preservation() {
+        assert_eq!(RENDER_SCALE_MIN, 0.5);
+        assert_eq!(RENDER_SCALE_MAX, 2.0);
+        // Native 1.0 (and non-finite) return out_size verbatim even when odd.
+        assert_eq!(scaled_render_size((1920, 1080), 1.0), (1920, 1080));
+        assert_eq!(scaled_render_size((1919, 1079), 1.0), (1919, 1079));
+        assert_eq!(scaled_render_size((1920, 1080), f32::NAN), (1920, 1080));
+        // Downscale TAAU preserved identically.
+        assert_eq!(scaled_render_size((1920, 1080), 0.75), (1440, 810));
+        assert_eq!(scaled_render_size((1920, 1080), 0.20), (960, 540));
+        // Gameplay SSAA 1.5x and 2.0x.
+        assert_eq!(scaled_render_size((1920, 1080), 1.5), (2880, 1620));
+        assert_eq!(scaled_render_size((1920, 1080), 2.0), (3840, 2160));
+        assert_eq!(scaled_render_size((1920, 1080), 3.0), (3840, 2160));
+        // 4K x 2.0 fits inside 8192; 5K x 2.0 caps cleanly preserving 16:9 aspect ratio and even dims.
+        assert_eq!(scaled_render_size_clamped((3840, 2160), 2.0, 8192), (7680, 4320));
+        let (w5k, h5k) = scaled_render_size_clamped((5120, 2880), 2.0, 8192);
+        assert_eq!((w5k, h5k), (8192, 4608));
+        assert!(w5k <= 8192 && h5k <= 8192 && w5k % 2 == 0 && h5k % 2 == 0);
+        let (w4k_cap, h4k_cap) = scaled_render_size_clamped((3840, 2160), 2.0, 4096);
+        assert_eq!((w4k_cap, h4k_cap), (4096, 2304));
+        // Already at or above max_dim never shrinks when supersampling.
+        assert_eq!(scaled_render_size_clamped((8192, 4320), 2.0, 8192), (8192, 4320));
+    }
+
+    #[test]
+    fn ssaa_cmaa2_aniso_procaa_features_and_medium_parity() {
+        let sky_def = crate::sky::SkyOptions::default();
+        let sky_off = crate::sky::SkyOptions::off();
+        let look_def = LookOptions::default();
+        assert!(!sky_def.cmaa2 && !sky_off.cmaa2);
+        assert!((sky_def.render_scale - 1.0).abs() < 1e-6);
+        assert!(!look_def.aniso_16x && !look_def.procedural_aa);
+        assert!(!sky_def.needs_post_hdr() && !sky_off.needs_post_hdr());
+        assert!(crate::sky::SkyOptions { cmaa2: true, ..sky_off }.any_post());
+        assert!(crate::sky::SkyOptions { cmaa2: true, ..sky_off }.needs_post_hdr());
+        assert!(crate::sky::SkyOptions { render_scale: 1.5, ..sky_off }.any_post());
+        assert!(crate::sky::SkyOptions { render_scale: 1.5, ..sky_off }.needs_post_hdr());
+
+        for f in [ShaderFeatures::ALL, ShaderFeatures::NONE] {
+            assert!(!f.aniso_16x && !f.ssaa && !f.procedural_aa);
+        }
+        let med = ShaderFeatures::of(&look_def, false, false, false);
+        assert!(!med.aniso_16x && !med.ssaa && !med.procedural_aa);
+
+        // SSAA activates even with TAA off (CMAA2 / Off + SSAA).
+        let ssaa_off_taa = ShaderFeatures::of(
+            &LookOptions {
+                sky: crate::sky::SkyOptions { render_scale: 1.5, taa: false, ..sky_def },
+                ..look_def
+            },
+            false,
+            false,
+            false,
+        );
+        assert!(ssaa_off_taa.ssaa && !ssaa_off_taa.taau && !ssaa_off_taa.tsr);
+
+        // CMAA2 compiles SSAA hook so live render_scale > 1.0 works without restart.
+        let cmaa2_f = ShaderFeatures::of(
+            &LookOptions {
+                sky: crate::sky::SkyOptions { cmaa2: true, taa: false, ..sky_def },
+                ..look_def
+            },
+            false,
+            false,
+            false,
+        );
+        assert!(cmaa2_f.ssaa && !cmaa2_f.tsr);
+
+        // `limit` clamps > 1.0 on `!ssaa` and < 1.0 on `!taau` independently, leaving `cmaa2` live.
+        let req_hi = LookOptions {
+            aniso_16x: true,
+            procedural_aa: true,
+            sky: crate::sky::SkyOptions { render_scale: 1.5, cmaa2: true, ..sky_def },
+            ..look_def
+        };
+        let lim_none = ShaderFeatures::NONE.limit(&req_hi);
+        assert!(!lim_none.aniso_16x && !lim_none.procedural_aa);
+        assert!((lim_none.sky.render_scale - 1.0).abs() < 1e-6);
+        assert!(lim_none.sky.cmaa2, "cmaa2 is lazy-initialized and always live");
+
+        let only_ssaa = ShaderFeatures { ssaa: true, ..ShaderFeatures::NONE };
+        assert!((only_ssaa.limit(&req_hi).sky.render_scale - 1.5).abs() < 1e-6);
+        let req_lo = LookOptions { sky: crate::sky::SkyOptions { render_scale: 0.75, ..sky_def }, ..look_def };
+        assert!((only_ssaa.limit(&req_lo).sky.render_scale - 1.0).abs() < 1e-6);
+
+        let only_taau = ShaderFeatures { taau: true, ..ShaderFeatures::NONE };
+        assert!((only_taau.limit(&req_lo).sky.render_scale - 0.75).abs() < 1e-6);
+        assert!((only_taau.limit(&req_hi).sky.render_scale - 1.0).abs() < 1e-6);
+
+        // Medium (`NONE`) shader sources omit all SSAA helpers completely.
+        with_shader_features(ShaderFeatures::NONE, || {
+            let common = look_common_source();
+            assert!(common.contains("const SF_SSAA: bool = false;"));
+            assert!(common.contains("const SF_PROCEDURAL_AA: bool = false;"));
+            let resolve = crate::sky::resolve_source(&common);
+            assert!(!resolve.contains("fn rs_mitchell("));
+            assert!(!resolve.contains("let ssaa_on ="));
+        });
+    }
+
+    #[test]
+    fn ssaa_resolve_and_depth_downsample_validate_wgsl_and_msl() {
+        validate_msl("taau_depth_upsample(ssaa)", TAAU_DEPTH_UPSAMPLE_WGSL);
+        validate_msl("cmaa2", &cmaa2::shader_source());
+
+        // Validate every SSAA resolve permutation in Naga + macOS MSL.
+        let perms = [
+            ("ssaa_only", ShaderFeatures { ssaa: true, ..ShaderFeatures::NONE }),
+            ("ssaa+taa_polish", ShaderFeatures { ssaa: true, taa_polish: true, ..ShaderFeatures::NONE }),
+            (
+                "ssaa+tsr+mv",
+                ShaderFeatures { ssaa: true, tsr: true, taau: true, taa_polish: true, motion_vectors: true, ..ShaderFeatures::NONE },
+            ),
+            (
+                "ssaa+tsr+drs+cam+glass+esc",
+                ShaderFeatures {
+                    ssaa: true,
+                    tsr: true,
+                    drs: true,
+                    taau: true,
+                    taa_polish: true,
+                    motion_vectors: true,
+                    camera: true,
+                    camera_bits: crate::cine_post::CAM_BIT_RESOLVE,
+                    glass_reproject: true,
+                    escalators: true,
+                    ..ShaderFeatures::NONE
+                },
+            ),
+            (
+                "ssaa+photo+air+haze",
+                ShaderFeatures {
+                    ssaa: true,
+                    photo_tonemap: true,
+                    cinematic: true,
+                    air_lens: true,
+                    far_haze: true,
+                    ..ShaderFeatures::ALL
+                },
+            ),
+        ];
+        for (label, f) in perms {
+            with_shader_features(f, || {
+                let common = look_common_source();
+                let resolve = crate::sky::resolve_source(&common);
+                assert!(resolve.contains("fn rs_mitchell("), "{label}: must include Mitchell kernel");
+                assert!(resolve.contains("let ssaa_on ="), "{label}: must include ssaa_on");
+                validate_msl(&format!("sky_resolve({label})"), &resolve);
+            });
         }
     }
 }

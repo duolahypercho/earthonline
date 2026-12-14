@@ -740,6 +740,69 @@ impl PlanFrame {
         Self { c, a, b, u_lo, u_hi, v_lo, v_hi }
     }
 
+    /// Edge-length-weighted principal frame (`--market-corridor-look`): computes the dominant
+    /// orthogonal axis from polygon edges (`4*theta` mod 90°) instead of raw vertex-cloud PCA,
+    /// so near-square footprints with extra collinear midpoint vertices (e.g. Federal Reserve
+    /// Bank `32612362` and Southern Pacific Building `132238425`) align cleanly to their true
+    /// street walls instead of rotating upper tiers up to 43° into mid-air over neighboring lots.
+    fn from_ring_aligned(ring: &[[f64; 2]]) -> Self {
+        let pca = Self::from_ring(ring);
+        let n = ring.len();
+        if n < 3 || n > 8 {
+            return pca;
+        }
+        let (mut sx4, mut sy4, mut total_w) = (0.0, 0.0, 0.0);
+        for i in 0..n {
+            let p = ring[i];
+            let q = ring[(i + 1) % n];
+            let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+            let len = dx.hypot(dz);
+            if len < 0.25 {
+                continue;
+            }
+            let th = dz.atan2(dx);
+            let w = len * len;
+            sx4 += w * (4.0 * th).cos();
+            sy4 += w * (4.0 * th).sin();
+            total_w += w;
+        }
+        if total_w <= 1e-6 || sx4.hypot(sy4) < 0.05 * total_w {
+            return pca;
+        }
+        let ang = 0.25 * sy4.atan2(sx4);
+        let mut a = [ang.cos(), ang.sin()];
+        let mut b = [-a[1], a[0]];
+        let c = pca.c;
+        let bounds = |ax: [f64; 2], bx: [f64; 2]| -> (f64, f64, f64, f64) {
+            let (mut ul, mut uh, mut vl, mut vh) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for p in ring {
+                let (dx, dz) = (p[0] - c[0], p[1] - c[1]);
+                let u = dx * ax[0] + dz * ax[1];
+                let v = dx * bx[0] + dz * bx[1];
+                ul = ul.min(u);
+                uh = uh.max(u);
+                vl = vl.min(v);
+                vh = vh.max(v);
+            }
+            (ul, uh, vl, vh)
+        };
+        let (mut u_lo, mut u_hi, mut v_lo, mut v_hi) = bounds(a, b);
+        // Keep `a` as the longer footprint axis, matching `from_ring`'s convention.
+        if (v_hi - v_lo) > (u_hi - u_lo) + 1e-3 {
+            a = b;
+            b = [-a[1], a[0]];
+            (u_lo, u_hi, v_lo, v_hi) = bounds(a, b);
+        }
+        // Preserve axis hemisphere relative to PCA so asymmetric `alongShift`/`acrossShift`
+        // sub-towers (e.g. One Market Plaza Spear & Steuart Towers) stay on the same side.
+        if a[0] * pca.a[0] + a[1] * pca.a[1] < 0.0 {
+            a = [-a[0], -a[1]];
+            b = [-a[1], a[0]];
+            (u_lo, u_hi, v_lo, v_hi) = bounds(a, b);
+        }
+        Self { c, a, b, u_lo, u_hi, v_lo, v_hi }
+    }
+
     fn u_mid(&self) -> f64 {
         0.5 * (self.u_lo + self.u_hi)
     }
@@ -2318,7 +2381,7 @@ pub struct BuiltTower {
 /// Emit a deeply recessed 3D ground-floor colonnade / lobby arcade in Near for tall skyline
 /// towers (`h >= 50 m`), restoring authentic street-level depth along downtown canyons
 /// (e.g. California St) in both `--play` and default `medium` while keeping `Role::Far` untouched.
-fn emit_ground_arcade(ms: &mut TowerMeshes, near_ring: &[[f64; 2]], y0: f64, base: f64, y_lobby: f64, stone: Rgb) {
+fn emit_ground_arcade(ms: &mut TowerMeshes, near_ring: &[[f64; 2]], y0: f64, base: f64, y_lobby: f64, stone: Rgb, skip_shop_depth: bool) {
     let pts = orient_ring(near_ring);
     let n = pts.len();
     if n < 3 || y_lobby <= base + 3.0 {
@@ -2389,7 +2452,7 @@ fn emit_ground_arcade(ms: &mut TowerMeshes, near_ring: &[[f64; 2]], y0: f64, bas
         ms.roof_near.loft(&curb_ring, sill_y - 0.018, &lobby_ring, sill_y + 0.008, sill_wash_c, false);
     }
 
-    if crate::features::shop_depth() {
+    if crate::features::shop_depth() && !skip_shop_depth {
         // (`--shop-depth`) clear glass over the room: its floor the street at the base, its
         // ceiling the lintel's soffit, its depth the lobby plan's 2A/P (shopfront.rs).
         // Each edge in the mullions' bays (below), so a tenancy's demising walls meet the glass on them.
@@ -2534,7 +2597,11 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
     if ring.len() < 3 {
         return None;
     }
-    let frame = PlanFrame::from_ring(&ring);
+    let frame = if crate::features::market_corridor_look() {
+        PlanFrame::from_ring_aligned(&ring)
+    } else {
+        PlanFrame::from_ring(&ring)
+    };
     let c = frame.c;
     let base = ring.iter().map(|p| ground_at(p[0], p[1])).fold(f64::INFINITY, f64::min);
     let base = if base.is_finite() { base } else { 0.0 };
@@ -2562,7 +2629,8 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
         let has_arcade = t_idx == 0 && h >= 50.0 && !t.recess_band && t.twist_deg.abs() <= 0.5 && (t.taper - 1.0).abs() <= 1e-3 && (y1 - base) >= 14.0;
         if has_arcade {
             let y_lobby = base + 6.2_f64.min((y1 - base) * 0.42);
-            emit_ground_arcade(&mut ms, &near_plan, y_prev, base, y_lobby, t_stone);
+            let skip_shop_depth = e.record == "132238425" && crate::features::market_corridor_look();
+            emit_ground_arcade(&mut ms, &near_plan, y_prev, base, y_lobby, t_stone, skip_shop_depth);
             // Keep Role::Far full-height (including mechanical bands) while Role::Near shaft rises above the recessed arcade.
             walls(ms.facade_far(t_style, t_rough), &far_plan, y_prev, y_lobby, t_stone);
             emit_shaft_span(&mut ms, &near_plan, &far_plan, y_lobby, y1, t_style, t_rough, t_stone, roof_c, t.taper, t.twist_deg, &mech_ys, false);
@@ -3258,33 +3326,81 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
             }
             e_photo = patched;
             e = &e_photo;
-        } else if e.record == "28319370" && crate::features::corridor_plaza_arch() {
-            // (`--corridor-plaza-arch`, corridor4 Hyatt Regency San Francisco): deepen travertine concrete
-            // tone slightly so 18:25 golden sun never clips to flat white, and express Portman's vertical
-            // precast balcony fins + horizontal balcony bands across all 6 stepped ziggurat tiers.
+        } else if e.record == "28319370" && (crate::features::corridor_plaza_arch() || crate::features::market_corridor_look()) {
             let mut patched = e.clone();
-            patched.stone_srgb = "#b5aea0".into();
-            patched.stone_roughness = 0.82;
-            if let Some(ribs) = patched.ribs.as_mut() {
-                ribs.corners_only = false;
-                ribs.spacing_m = 4.6;
-                ribs.width_m = 0.52;
-                ribs.depth_m = 0.48;
-                ribs.srgb = Some("#b0a899".into());
-                ribs.all_tiers = true;
-            }
-            if let Some(sh) = patched.sunshades.as_mut() {
-                sh.srgb = Some("#b8b0a1".into());
+            if crate::features::market_corridor_look() {
+                // (`--market-corridor-look`, 12_market_hyatt_sunrise.png):
+                // Authentic John Portman (1973) pale warm-off-white precast concrete ziggurat
+                // (`sf-precast-concrete-ribs`, matte concrete piers `rough=0.76` above RT cutoff)
+                // with crisp corner precast piers & horizontal terrace bands framing recessed hotel windows.
+                patched.stone_srgb = "#d6d5cf".into();
+                patched.stone_roughness = 0.76;
+                if let Some(ribs) = patched.ribs.as_mut() {
+                    ribs.srgb = Some("#d8d7d2".into());
+                }
+                if let Some(sh) = patched.sunshades.as_mut() {
+                    sh.srgb = Some("#d6d5d0".into());
+                }
+            } else {
+                // (`--corridor-plaza-arch`, corridor4 Hyatt Regency San Francisco): deepen travertine concrete
+                // tone slightly so 18:25 golden sun never clips to flat white, and express Portman's vertical
+                // precast balcony fins + horizontal balcony bands across all 6 stepped ziggurat tiers.
+                patched.stone_srgb = "#b5aea0".into();
+                patched.stone_roughness = 0.82;
+                if let Some(ribs) = patched.ribs.as_mut() {
+                    ribs.corners_only = false;
+                    ribs.spacing_m = 4.6;
+                    ribs.width_m = 0.52;
+                    ribs.depth_m = 0.48;
+                    ribs.srgb = Some("#b0a899".into());
+                    ribs.all_tiers = true;
+                }
+                if let Some(sh) = patched.sunshades.as_mut() {
+                    sh.srgb = Some("#b8b0a1".into());
+                }
             }
             e_photo = patched;
             e = &e_photo;
-        } else if e.record == "132238425" && crate::features::corridor_plaza_arch() {
-            // (`--corridor-plaza-arch`, corridor4 Southern Pacific Building): extend Beaux-Arts pilasters
-            // down onto the ground podium so grazing golden-hour corners show sculpted vertical relief.
+        } else if e.record == "132238425" && (crate::features::corridor_plaza_arch() || crate::features::market_corridor_look()) {
             let mut patched = e.clone();
-            if let Some(ribs) = patched.ribs.as_mut() {
+            if crate::features::market_corridor_look() {
+                // (`--market-corridor-look`, 01_market_spear_sw_1to1.png & 07_market_embarcadero_sunny_bricks.png):
+                // Southern Pacific Building (1 Market, Bliss & Faville 1917): authentic two-tone Beaux-Arts
+                // composition (`sf-beaux-arts-stone` punched windows) with a pale buff limestone 2-story
+                // recessed colonnade base (`tiers[0]`) and warm historic salmon-terracotta brick upper
+                // H-plan facade (`tiers[1]`).
+                patched.stone_srgb = "#d6d1c6".into();
+                patched.stone_roughness = 0.74;
+                patched.ribs = None;
+                patched.plinth_m = 0.0;
+                patched.belt_frac = 0.0;
+                if let Some(t0) = patched.tiers.first_mut() {
+                    t0.to = t0.to.max(0.24);
+                    t0.stone_srgb = Some("#d8d3c8".into());
+                    t0.stone_roughness = Some(0.68);
+                }
+                if let Some(t1) = patched.tiers.get_mut(1) {
+                    t1.stone_srgb = Some("#c98f76".into());
+                    t1.stone_roughness = Some(0.76);
+                }
+            } else if let Some(ribs) = patched.ribs.as_mut() {
+                // (`--corridor-plaza-arch`, corridor4 Southern Pacific Building): extend Beaux-Arts pilasters
+                // down onto the ground podium so grazing golden-hour corners show sculpted vertical relief.
                 ribs.from_frac = 0.0;
                 ribs.all_tiers = true;
+            }
+            e_photo = patched;
+            e = &e_photo;
+        } else if e.record == "32612362" && crate::features::market_corridor_look() {
+            // (`--market-corridor-look`): Federal Reserve Bank (101 Market Street, SOM 1983)
+            // rises straight up on its full rectangular Market/Spear granite block rather than
+            // stepping back 18% on tiers[1], preserving both its authentic street-wall silhouette
+            // and true downtown corridor occlusion behind 101 Market.
+            let mut patched = e.clone();
+            if let Some(t1) = patched.tiers.get_mut(1) {
+                t1.along_frac = 1.0;
+                t1.across_frac = 1.0;
+                t1.shape = "plan".into();
             }
             e_photo = patched;
             e = &e_photo;
@@ -4313,5 +4429,38 @@ mod record_height_tests {
         crate::features::set_ferry_architecture(false);
         assert!((off_cd - 16.0).abs() < 1e-3, "OFF sf-beacon-red window_cd={off_cd} != 16.0");
         assert!((on_cd - 1.25).abs() < 1e-3, "ON sf-beacon-red window_cd={on_cd} != 1.25 (AgX crimson)");
+    }
+
+    #[test]
+    fn aligned_plan_frame_eliminates_collinear_vertex_twist() {
+        // Surveyed Federal Reserve Bank (101 Market, record 32612362): 5-vertex rectangle with one
+        // extra collinear midpoint vertex that twists raw unweighted vertex PCA by ~43.3 degrees.
+        let fed_ring = [
+            [2161.0, -1655.8],
+            [2102.8, -1599.2],
+            [2041.2, -1661.8],
+            [2099.4, -1718.4],
+            [2143.0, -1674.1],
+        ];
+        let true_edge: [f64; 2] = [2041.2 - 2102.8, -1661.8 - (-1599.2)];
+        let true_deg = true_edge[1].atan2(true_edge[0]).to_degrees();
+        let aligned = PlanFrame::from_ring_aligned(&fed_ring);
+        let aligned_deg = aligned.yaw().to_degrees();
+        let diff = ((aligned_deg - true_deg + 45.0).rem_euclid(90.0)) - 45.0;
+        assert!(
+            diff.abs() < 0.5,
+            "aligned frame must match building street wall within 0.5 deg, got {diff:+.2} deg"
+        );
+        // Complex multi-vertex/curved polygons (`len > 8`, e.g. 101 California / Embarcadero 4)
+        // must preserve the PCA frame untouched so curved drums never rotate unexpectedly.
+        let drum_12: Vec<[f64; 2]> = (0..12)
+            .map(|i| {
+                let a = (i as f64 / 12.0) * std::f64::consts::TAU + 0.37;
+                [a.cos() * 30.0, a.sin() * 20.0]
+            })
+            .collect();
+        let drum_pca = PlanFrame::from_ring(&drum_12);
+        let drum_aligned = PlanFrame::from_ring_aligned(&drum_12);
+        assert!((drum_aligned.yaw() - drum_pca.yaw()).abs() < 1e-9);
     }
 }
