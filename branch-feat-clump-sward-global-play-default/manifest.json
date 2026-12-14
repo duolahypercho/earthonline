@@ -1,0 +1,30 @@
+{
+  "base": "--play-look --no-clump-sward",
+  "after": "--play-look (default ON, no extra flags)",
+  "pairs": [
+    {
+      "name": "veg-front-gardens",
+      "note": "Outer Sunset residential front yard: front lawn (`front_yard::Finish::Lawn`) upgrades from flat lime concrete to calibrated 4K patchy California turf PBR + harmonized street trees",
+      "changedPercent": 1.49,
+      "before": "before/veg-front-gardens.jpg",
+      "after": "after/veg-front-gardens.jpg",
+      "diff": "diff/veg-front-gardens.jpg"
+    },
+    {
+      "name": "veg-lawn-1m",
+      "note": "Mission Dolores 1 m close-up (plain `--play-look`, no extra flags): `--clump-sward` automatically ON by default with 4K patchy PBR + 1:1 3D grass/clover/dandelion/dry-grass volumetization",
+      "changedPercent": 96.09,
+      "before": "before/veg-lawn-1m.jpg",
+      "after": "after/veg-lawn-1m.jpg",
+      "diff": "diff/veg-lawn-1m.jpg"
+    },
+    {
+      "name": "veg-park-lawn",
+      "note": "Mission Dolores Park walkways & palms (plain `--play-look`, no extra flags): global olive-straw park turf, dappled far lawns, and grounded palm crowns active out of the box",
+      "changedPercent": 65.63,
+      "before": "before/veg-park-lawn.jpg",
+      "after": "after/veg-park-lawn.jpg",
+      "diff": "diff/veg-park-lawn.jpg"
+    }
+  ]
+}
