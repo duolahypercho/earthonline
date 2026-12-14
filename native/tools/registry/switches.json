@@ -9,7 +9,7 @@
   "kill_only": 306,
   "opt_in_only": 140,
   "both_forms": 710,
-  "play_look_on": 229,
+  "play_look_on": 230,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 30,
@@ -16425,7 +16425,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-14",
    "added_commit": "026a8ff8",
    "parser": {

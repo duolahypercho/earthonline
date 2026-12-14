@@ -1681,6 +1681,7 @@ fn play_look_defaults_with(
     a.look.sky.ground_light = query("--ground-light", "--no-ground-light", None);
     a.look.sky.cloud_fringe = query("--cloud-fringe", "--no-cloud-fringe", None);
     a.look.photo_tonemap = query("--photo-tonemap", "--no-photo-tonemap", None);
+    a.look.hyper_tonemap = query("--hyper-tonemap", "--no-hyper-tonemap", None);
     a.look.sky.god_rays = query("--god-rays", "--no-god-rays", None);
     a.look.sky.marine_fog = query("--marine-fog", "--no-marine-fog", None);
     // 4. Light track (`--soft-shadows`, `--screen-gi`)
@@ -7434,7 +7435,7 @@ mod play_defaults_tests {
         assert_eq!(g.aged_signs, None, "--aged-signs remains opt-in until visual-gate review");
         assert_eq!(g.optics_pbr, None, "--optics-pbr remains opt-in until visual-gate review");
         assert_eq!(a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0, "--anamorphic-lens remains opt-in until visual-gate review");
-        assert!(!a.look.hyper_tonemap, "--hyper-tonemap remains opt-in until visual-gate review");
+        assert!(a.look.hyper_tonemap, "--hyper-tonemap is on by default in --play / --play-look");
         assert_eq!(g.auto_merge_gaps, None);
         assert_eq!(g.procedural_signs, None);
         assert_eq!(g.streetscape_traffic_laws, None);
@@ -7471,8 +7472,8 @@ mod play_defaults_tests {
         assert_eq!(parse_full(&raw(&["--play", "--optics-pbr", "--no-optics-pbr"])).unwrap().2.optics_pbr, Some(false));
         assert_ne!(parse_full(&raw(&["--play", "--anamorphic-lens"])).unwrap().0.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0);
         assert_eq!(parse_full(&raw(&["--play", "--anamorphic-lens", "--no-anamorphic-lens"])).unwrap().0.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0);
-        assert!(parse_full(&raw(&["--play", "--hyper-tonemap"])).unwrap().0.look.hyper_tonemap);
-        assert!(!parse_full(&raw(&["--play", "--hyper-tonemap", "--no-hyper-tonemap"])).unwrap().0.look.hyper_tonemap);
+        assert!(!parse_full(&raw(&["--play", "--no-hyper-tonemap"])).unwrap().0.look.hyper_tonemap);
+        assert!(parse_full(&raw(&["--play", "--no-hyper-tonemap", "--hyper-tonemap"])).unwrap().0.look.hyper_tonemap);
         assert_eq!(parse_full(&raw(&["--play", "--streetscape", "--no-aged-signs"])).unwrap().2.aged_signs, Some(false));
         assert_eq!(parse_full(&raw(&["--play", "--aged-signs"])).unwrap().2.aged_signs, Some(true));
         assert_eq!(g_off.auto_merge_gaps, Some(false));

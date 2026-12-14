@@ -1877,7 +1877,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
                          --taa, --taa-polish, --render-scale <0.5..1.0>, --taau, --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
     --anamorphic         Add horizontal streaks and oval bokeh with the cinematic camera (--play or --play-look)\n\
     --no-anamorphic      Restore the standard lens (default)\n\
-    --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (opt-in; --no-hyper-tonemap: off)\n\
+    --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (on in --play / --play-look; --no-hyper-tonemap: off)\n\
     --cinematic-reflections    Match reflected light to the sky's radiance\n\
     --no-cinematic-reflections Restore the standard reflection lighting (default)\n\
   Experimental (Metal caution — off in all presets):\n\
