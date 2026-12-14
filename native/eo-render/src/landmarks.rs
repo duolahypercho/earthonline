@@ -167,6 +167,10 @@ const FERRY_MOSAIC_FLOOR_TAG: f32 = -27.0;
 /// Ferry Building frosted milk-glass opal pendants emitting warm ~2750K tungsten glow
 /// (`landmarks_surface.wgsl` `LM_FERRY_PENDANT_OPAL`).
 const FERRY_PENDANT_OPAL_TAG: f32 = -28.0;
+/// Ferry Building 1F/2F buff Roman brick & vaulted plaster ceiling with warm ~2700K evening
+/// indirect architectural bounce wash and warm daytime Central Crossing soffit lift
+/// (`landmarks_surface.wgsl` `LM_FERRY_INTERIOR_WARM`).
+const FERRY_INTERIOR_WARM_TAG: f32 = -29.0;
 
 /// Map named high-detail landmark PBR surface tags (`"lm-*"`) to their negative
 /// `SURFACE_PRECAST` (`kind == 4u`) sentinel IDs in `landmarks_surface.wgsl`.
@@ -201,6 +205,7 @@ pub fn detail_surface_tag(kind: Option<&str>, options: Option<&serde_json::Value
         "lm-ferry-concrete-floor" => Some(FERRY_CONCRETE_FLOOR_TAG),
         "lm-ferry-mosaic-floor" => Some(FERRY_MOSAIC_FLOOR_TAG),
         "lm-ferry-pendant-opal" => Some(FERRY_PENDANT_OPAL_TAG),
+        "lm-ferry-interior-warm" => Some(FERRY_INTERIOR_WARM_TAG),
         _ => None,
     }
 }
@@ -456,20 +461,20 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
     }
     let body_count = rows.len() as u32;
 
-    // 7. Eight two-zone backlit Roman clock-dial projectors (2 per face × 4 faces):
-    //    7a: 4x Inner 2800K golden-amber sunburst spotlights (`cct = 2.0`, `lux = 68.0`,
-    //        `14.5..29.0 deg` cone preserving rich AgX golden-amber `RGB ~ 236, 200, 122`).
+    // 7. Eight balanced backlit Roman clock-dial projectors (2 per face × 4 faces):
+    //    7a: 4x Inner warm-ivory center glow (`cct = 2.0`, `lux = 26.0`, broad `22..40 deg` cone
+    //        avoiding an artificial orange bullseye while preserving subtle warm center richness).
     for (nd, wn) in face_ns {
         let src = at_frame(tc[0] + nd[0] * (h0 + 5.2), tc[1] + nd[1] * (h0 + 5.2), dial_y_rel);
         let tgt = at_frame(tc[0] + nd[0] * (h0 + 0.12), tc[1] + nd[1] * (h0 + 0.12), dial_y_rel);
-        rows.push(make_proj(src, tgt, wn, 68.0, 14.5, 29.0, 0.0, 0.0, CCT_2800K_GOLD));
+        rows.push(make_proj(src, tgt, wn, 26.0, 22.0, 40.0, 0.0, 0.0, CCT_2800K_GOLD));
     }
-    //    7b: 4x Outer cool-grey chapter ring fills (`cct = 1.0`, `lux = 14.0`, wide `34..52 deg`
-    //        cone softly lighting the Roman numeral ring to `Y ~ 90` for dramatic two-zone contrast).
+    //    7b: 4x Outer full-face frosted white chapter-ring fills (`cct = 3.0`, `lux = 28.0`, wide
+    //        `38..58 deg` cone so the entire 22-ft milk-glass dial reads evenly backlit at night).
     for (nd, wn) in face_ns {
         let src = at_frame(tc[0] + nd[0] * (h0 + 5.5), tc[1] + nd[1] * (h0 + 5.5), dial_y_rel);
         let tgt = at_frame(tc[0] + nd[0] * (h0 + 0.12), tc[1] + nd[1] * (h0 + 0.12), dial_y_rel);
-        rows.push(make_proj(src, tgt, wn, 14.0, 34.0, 52.0, 0.02, 0.0, CCT_5000K_COOL));
+        rows.push(make_proj(src, tgt, wn, 28.0, 38.0, 58.0, 0.02, 0.0, CCT_5000K_COOL));
     }
     let dial_count = rows.len() as u32 - body_count;
 
@@ -1208,10 +1213,23 @@ pub fn append_with_water_profiles(
             materials.named("structure:ferry-interior:pendant-opal", gm)
         } else if s.name == "ferry-interior:brick" {
             // Authentic Ferry Building pale buff glazed pressed Roman brick (`rough = 0.56`,
-            // gentle 4K CC0 `brick_wall_006` micro-relief via `cc0.rs`).
-            let mut gm = material(&s.material, [0.0, 0.0], false);
+            // gentle 4K CC0 `brick_wall_006` micro-relief via `cc0.rs`, plus `LM_FERRY_INTERIOR_WARM`
+            // evening ~2700K indirect architectural bounce wash across 1F arches & piers).
+            let mut gm = material(&s.material, ferry_nave_center, false);
+            gm.flags = F_VERTEX_COLOUR | surface_flags(SURFACE_PRECAST);
             gm.params[0] = 0.56;
+            gm.rough_flatten = FERRY_INTERIOR_WARM_TAG;
+            gm.base = [0.0, ferry_base_y as f32, 0.0, 1.0];
             materials.named("structure:ferry-interior:brick", gm)
+        } else if s.name == "ferry-interior:vault-plaster" {
+            // Ferry Building interior vault coffers, 2F plaster wainscot & Central Crossing ceiling soffit
+            // (4K `plastered_wall_02` via `cc0.rs` + `LM_FERRY_INTERIOR_WARM` warm crossing lift & evening bounce).
+            let mut gm = material(&s.material, ferry_nave_center, false);
+            gm.flags = F_VERTEX_COLOUR | surface_flags(SURFACE_PRECAST);
+            gm.params[0] = 0.72;
+            gm.rough_flatten = FERRY_INTERIOR_WARM_TAG;
+            gm.base = [0.0, ferry_base_y as f32, 0.0, 1.0];
+            materials.named("structure:ferry-interior:vault-plaster", gm)
         } else if s.name == "ferry-building:clock-hands" {
             // Live animated tower clock hands: crisp dark-bronze painted steel matching
             // `ferry-building:frame` (casting shadows cleanly when `s.cast` is true).
@@ -1579,6 +1597,7 @@ pub fn landmarks_constants_wgsl() -> String {
         ("LM_FERRY_CONCRETE_FLOOR", f(FERRY_CONCRETE_FLOOR_TAG as f64)),
         ("LM_FERRY_MOSAIC_FLOOR", f(FERRY_MOSAIC_FLOOR_TAG as f64)),
         ("LM_FERRY_PENDANT_OPAL", f(FERRY_PENDANT_OPAL_TAG as f64)),
+        ("LM_FERRY_INTERIOR_WARM", f(FERRY_INTERIOR_WARM_TAG as f64)),
         ("LM_SURFACE_SHIFT", format!("{}u", SURFACE_SHIFT)),
         ("LM_SURFACE_HIGH_SHIFT", format!("{}u", SURFACE_HIGH_SHIFT)),
         ("LM_SEA_LEVEL_Y", f(js.sea_level_y)),
@@ -3373,6 +3392,7 @@ mod bridge_pavement_tests {
                 "if (abs(tag - LM_FERRY_CONCRETE_FLOOR) < 0.45)",
                 "if (abs(tag - LM_FERRY_MOSAIC_FLOOR) < 0.45)",
                 "if (abs(tag - LM_FERRY_PENDANT_OPAL) < 0.45)",
+                "if (abs(tag - LM_FERRY_INTERIOR_WARM) < 0.45)",
             ] {
                 let p = src.find(pat).unwrap_or_else(|| panic!("missing dispatch branch {pat}"));
                 assert!(p < shop_pos, "{pat} must dispatch BEFORE LM_SHOPFRONT catch-all");
