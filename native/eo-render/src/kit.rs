@@ -1794,7 +1794,7 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
         tag.push_str(SKIRT_NORMALS_CACHE_TAG); // (`--skirt-normals`) the skirts' normals cook into their own folder
     }
     if crate::front_yard::frontage_paths() {
-        tag.push_str(":frontage-paths-v1"); // (`--frontage-paths`) 4K entry paths, vestibules & between-building passages
+        tag.push_str(":frontage-paths-v3"); // (`--frontage-paths`) 4K entry paths, vestibules & between-building passages
     }
     if tag.is_empty() {
         return inputs_key.to_string();

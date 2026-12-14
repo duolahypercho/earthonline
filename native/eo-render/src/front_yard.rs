@@ -100,15 +100,20 @@ const SOFT_INSET_M: f64 = 0.1;
 const PAVE_LIFT_M: f64 = 0.014;
 const LAWN_LIFT_M: f64 = 0.018;
 /// Path border curbing (`--frontage-paths`): low beveled architectural edge (m).
-const PATH_KERB_H_M: f64 = 0.048;
-const PATH_KERB_W_M: f64 = 0.068;
+const PATH_KERB_H_M: f64 = 0.056;
+const PATH_KERB_W_M: f64 = 0.072;
 /// Narrow between-building side passage bounds (`--frontage-paths`, m).
 const PASSAGE_MIN_W_M: f64 = 0.72;
-const PASSAGE_MAX_W_M: f64 = 3.60;
+const PASSAGE_MAX_W_M: f64 = 5.20;
+const PASSAGE_FULL_PAVE_MAX_W_M: f64 = 1.90;
+const PASSAGE_GARDEN_WALK_W_M: f64 = 1.28;
 const PASSAGE_WALL_CLEAR_M: f64 = 0.06;
-const PASSAGE_MAX_DEPTH_M: f64 = 8.0;
+const PASSAGE_MAX_DEPTH_M: f64 = 12.0;
 const PASSAGE_STEP_M: f64 = 0.75;
 const PASSAGE_MAX_STEP_DY_M: f64 = 0.42;
+/// Lift over open terrain (`--one-ground` / `ground_overlay`) so the paved passage slab
+/// stays crisp above interpolated grass triangles without clipping.
+const PASSAGE_GROUND_LIFT_M: f64 = 0.036;
 /// Narrower pieces are dropped (m).
 const MIN_PIECE_M: f64 = 0.3;
 
@@ -243,18 +248,19 @@ fn yard_paving(sw: &StreetWorld, x: f64, z: f64) -> Option<f64> {
     (sw.paved_layer_at(x, z) == Some(Layer::Sidewalk)).then(|| sw.paved_at(x, z)).flatten()
 }
 
-/// Walkable surface height inside a narrow between-building passage (sidewalk paving near the front,
-/// smoothly transitioning onto the street terrain carpet inside the passage).
-fn passage_surface(sw: &StreetWorld, x: f64, z: f64) -> Option<f64> {
+/// Walkable surface height inside a narrow between-building passage and whether it rests
+/// on sidewalk paving (`true`) or open terrain (`false`, using the exact rendered ground
+/// elevation `open_ground_at().max(drawn_open_ground())` so `--one-ground` grass never buries it).
+fn passage_surface(sw: &StreetWorld, x: f64, z: f64) -> Option<(f64, bool)> {
     if let Some(layer) = sw.paved_layer_at(x, z) {
         if layer == Layer::Sidewalk {
-            return sw.paved_at(x, z);
+            return sw.paved_at(x, z).map(|y| (y, true));
         }
         // Never draw a walkway across a roadway carriageway or kerb apron.
         return None;
     }
-    let y = sw.carpet_y(x, z);
-    y.is_finite().then_some(y)
+    let y = sw.open_ground_at(x, z).max(sw.drawn_open_ground(x, z));
+    y.is_finite().then_some((y, false))
 }
 
 /// True if `(x, z)` is clear of every building other than `b` and safely outside the public street right of way.
@@ -555,34 +561,63 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
         let pass_fin = path_finish_for(planned.classified.archetype, b ^ 0x55a5, true);
         for side_dir in [-1.0f64, 1.0f64] {
             let s_edge = if side_dir < 0.0 { 0.0 } else { len };
-            // Probe laterally behind the front wall line (`w = -0.35 m`) to detect an adjacent neighbor building.
-            let mut gap_w = None;
+            // Probe laterally behind the front wall line at three depths so stepped-back
+            // adjacent buildings and notched SF bay corners are detected cleanly. Track
+            // `self_extent` so the clear air gap starts strictly outside building `b`'s own bay.
+            let mut gap_start = 0.0f64;
+            let mut gap_end = 0.0f64;
             let mut neighbor_id = None;
-            let mut probe = 0.20;
-            while probe <= PASSAGE_MAX_W_M + 0.20 {
-                let s = s_edge + side_dir * probe;
-                let [px, pz] = at(s, -0.35);
-                if let Some(hit) = sw.buildings.at(px, pz) {
-                    if hit != b {
-                        gap_w = Some(probe);
-                        neighbor_id = Some(hit);
-                        break;
+            for probe_w in [-0.35f64, -1.60, -3.20] {
+                let mut self_ext = 0.0f64;
+                let mut probe = 0.15;
+                while probe <= PASSAGE_MAX_W_M + 2.80 {
+                    let s = s_edge + side_dir * probe;
+                    let [px, pz] = at(s, probe_w);
+                    if let Some(hit) = sw.buildings.at(px, pz) {
+                        if hit == b {
+                            self_ext = probe;
+                        } else {
+                            gap_start = self_ext;
+                            gap_end = probe;
+                            neighbor_id = Some(hit);
+                            break;
+                        }
                     }
+                    probe += 0.15;
                 }
-                probe += 0.15;
+                if neighbor_id.is_some() {
+                    break;
+                }
             }
-            let (Some(gw), Some(nb)) = (gap_w, neighbor_id) else { continue };
+            let Some(nb) = neighbor_id else { continue };
+            let gw = gap_end - gap_start;
             if gw < PASSAGE_MIN_W_M || gw > PASSAGE_MAX_W_M || b >= nb {
                 continue;
             }
-            // Passage lateral span tucked cleanly off BOTH walls (`PASSAGE_WALL_CLEAR_M` each side).
-            let s_a = s_edge + side_dir * PASSAGE_WALL_CLEAR_M;
-            let s_b = s_edge + side_dir * (gw - PASSAGE_WALL_CLEAR_M);
+            // Narrow gangways (`<= 1.90 m`) pave wall-to-wall with `0.06 m` wall clearance;
+            // wider side yards (`1.90..5.20 m`) get a centered `1.28 m` stone-curbed garden walkway
+            // leaving crisp SF side-yard grass strips along both house foundations.
+            let (s_a, s_b) = if gw <= PASSAGE_FULL_PAVE_MAX_W_M {
+                (s_edge + side_dir * (gap_start + PASSAGE_WALL_CLEAR_M), s_edge + side_dir * (gap_end - PASSAGE_WALL_CLEAR_M))
+            } else {
+                let mid = s_edge + side_dir * (0.5 * (gap_start + gap_end));
+                let half_w = 0.5 * PASSAGE_GARDEN_WALK_W_M;
+                (mid - half_w, mid + half_w)
+            };
             let (ps0, ps1) = (s_a.min(s_b), s_a.max(s_b));
             if ps1 - ps0 < 0.55 {
                 continue;
             }
-            // Start cleanly right inside private ground at the back of the public sidewalk.
+            // Ensure the walkway never clips building `b` itself either (important for notched bays).
+            let pass_elev_info = |s: f64, w: f64| -> Option<(f64, bool)> {
+                let [x, z] = at(s, w);
+                if sw.buildings.at(x, z).is_some() || !private_clear(sw, b, x, z) {
+                    return None;
+                }
+                passage_surface(sw, x, z)
+            };
+            // Connect cleanly all the way out to the back edge of the public sidewalk (even across
+            // a front setback lawn), stopping strictly outside the street right of way.
             let mut w_front = 0.0f64;
             let mut wm = MARCH_M;
             while wm < SEARCH_M {
@@ -591,18 +626,14 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
                     w_front = (wm - MARCH_M).max(0.0);
                     break;
                 }
-                if yard_paving(sw, mx, mz).is_none() || sw.buildings.at(mx, mz).is_some() {
+                if passage_surface(sw, mx, mz).is_none() || sw.buildings.at(mx, mz).is_some() {
                     break;
                 }
                 w_front = wm;
                 wm += MARCH_M;
             }
-            let pass_elev = |s: f64, w: f64| -> Option<f64> {
-                let [x, z] = at(s, w);
-                if !private_clear(sw, b, x, z) {
-                    return None;
-                }
-                passage_surface(sw, x, z)
+            let pass_kerb_base = |s: f64, w: f64| -> Option<f64> {
+                pass_elev_info(s, w).map(|(y, is_paving)| if is_paving { y } else { y + 0.018 })
             };
             // March from `w_front` back into the gap between the two buildings up to `-PASSAGE_MAX_DEPTH_M`.
             let mut cur_w = w_front;
@@ -617,8 +648,9 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
                 let mut mean_y = 0.0;
                 for (i, &(s, w)) in corners_sw.iter().enumerate() {
                     let [x, z] = at(s, w);
-                    if let Some(y) = pass_elev(s, w) {
-                        corners[i] = [x, y + PAVE_LIFT_M + 0.004, z];
+                    if let Some((y, is_paving)) = pass_elev_info(s, w) {
+                        let lift = if is_paving { PAVE_LIFT_M + 0.004 } else { PASSAGE_GROUND_LIFT_M };
+                        corners[i] = [x, y + lift, z];
                         mean_y += y;
                     } else {
                         ok = false;
@@ -626,6 +658,10 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
                     }
                 }
                 if !ok {
+                    if segs_drawn == 0 && cur_w > -2.0 {
+                        cur_w -= 0.25;
+                        continue;
+                    }
                     break;
                 }
                 mean_y *= 0.25;
@@ -636,9 +672,9 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
                 }
                 prev_y = Some(mean_y);
                 quads.push(Quad { finish: pass_fin, corners, normal: [0.0, 1.0, 0.0] });
-                // Low beveled cast-stone wall-edge curbs hugging both sides of the narrow passage
-                kerb_box_sized(&mut quads, &at, &pass_elev, ps0, ps0 + PATH_KERB_W_M, next_w, cur_w, PATH_KERB_H_M, Finish::StoneKerb, u, n);
-                kerb_box_sized(&mut quads, &at, &pass_elev, ps1 - PATH_KERB_W_M, ps1, next_w, cur_w, PATH_KERB_H_M, Finish::StoneKerb, u, n);
+                // Low beveled cast-stone border curbs hugging both flanks of the passage
+                kerb_box_sized(&mut quads, &at, &pass_kerb_base, ps0, ps0 + PATH_KERB_W_M, next_w, cur_w, PATH_KERB_H_M, Finish::StoneKerb, u, n);
+                kerb_box_sized(&mut quads, &at, &pass_kerb_base, ps1 - PATH_KERB_W_M, ps1, next_w, cur_w, PATH_KERB_H_M, Finish::StoneKerb, u, n);
                 segs_drawn += 1;
                 cur_w = next_w;
             }
