@@ -3630,7 +3630,7 @@ pub fn interior_day_lights(base_y: f64) -> Vec<LandmarkLight> {
     }
     let vault_angle = 136.0_f64.to_radians();
     for (u, v) in vault_uplights {
-        let mut l = light(f.at(u, v, 10.6), f.at(u, v, 18.0), warm_2750k, 2150.0, 21.2, vault_angle, 0.65);
+        let mut l = light(f.at(u, v, 10.6), f.at(u, v, 18.0), warm_2750k, 2200.0, 21.4, vault_angle, 0.65);
         l.covered_road = true;
         out.push(l);
     }

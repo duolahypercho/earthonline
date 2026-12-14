@@ -636,9 +636,9 @@ pub fn emit_ferry_gate_arch_pavilion(
     yaw: f64,
     canopy_len: f64,
 ) {
-    let plinth_gran: Rgb = [0.15, 0.16, 0.17]; // dark grounded granite base plinth (`m.granite`)
-    let ashlar_main: Rgb = [0.32, 0.32, 0.31]; // smooth dressed monolithic Beaux-Arts ashlar stone (`m.concrete`)
-    let ashlar_trim: Rgb = [0.40, 0.40, 0.39]; // chamfered water-table collar, pilasters, capital & cornice cap
+    let plinth_gran: Rgb = [0.16, 0.17, 0.18]; // dark grounded granite base plinth (`m.granite`)
+    let ashlar_main: Rgb = [0.38, 0.38, 0.37]; // smooth dressed monolithic Beaux-Arts ashlar stone (`m.concrete`)
+    let ashlar_trim: Rgb = [0.46, 0.46, 0.45]; // chamfered water-table collar, pilasters, capital & cornice cap
     let frieze_dark: Rgb = [0.10, 0.095, 0.090]; // rubbed warm bronze-charcoal header fascia recess
     let steel_rib: Rgb = [0.028, 0.048, 0.044]; // deep dark marine steel framing & pier corbels
     let metal_brow: Rgb = [0.54, 0.56, 0.58]; // brushed-aluminum curved brow & fascia trim
@@ -681,14 +681,16 @@ pub fn emit_ferry_gate_arch_pavilion(
     let brow_p = pt(0.0, -1.25);
     m.metal.box_(brow_p[0], brow_p[1], y0 + 4.34, y0 + 4.84, 3.06, 0.42, yaw, metal_brow, Faces { top: true, bottom: true });
     // Raised brushed-aluminum `GATE B` / `GATE G` fascia lettering on BOTH promenade (-bay) and bay (+bay) faces!
+    // Bay-facing fascia sits cleanly on the upper entablature (`y0 + 4.98..5.54 m`), strictly above the
+    // barrel-vault canopy apex (`y0 + 4.40 m`) so 100% of `GATE B` reads unobstructed from SF Bay (`hero1`)!
     let face_o = pt(0.0, -1.70);
     let west_out = [-bay_axis[0], -bay_axis[1]];
     emit_gate_fascia_text(m, label, face_o, u_axis, west_out, y0 + 4.42, 2.35, 0.34, letter_col);
     let bay_frieze = pt(0.0, 0.92);
-    m.metal.box_(bay_frieze[0], bay_frieze[1], y0 + 4.40, y0 + 4.92, 2.95, 0.06, yaw, metal_brow, Faces { top: true, bottom: true });
+    m.metal.box_(bay_frieze[0], bay_frieze[1], y0 + 4.98, y0 + 5.54, 2.95, 0.06, yaw, metal_brow, Faces { top: true, bottom: true });
     let bay_face_o = pt(0.0, 0.99);
     let bay_u_rev = [-u_axis[0], -u_axis[1]];
-    emit_gate_fascia_text(m, label, bay_face_o, bay_u_rev, bay_axis, y0 + 4.49, 2.25, 0.32, frieze_dark);
+    emit_gate_fascia_text(m, label, bay_face_o, bay_u_rev, bay_axis, y0 + 5.08, 2.25, 0.34, frieze_dark);
     // Warm yellow non-slip tactile boarding threshold across the gate mouth (`sheet_08` frame `08`).
     let thr = pt(0.0, 0.6);
     m.concrete.box_(thr[0], thr[1], y0 + 0.004, y0 + 0.020, 1.88, 0.42, yaw, tactile_yel, Faces { top: true, bottom: false });
