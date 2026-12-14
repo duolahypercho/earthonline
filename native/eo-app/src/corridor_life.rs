@@ -849,15 +849,19 @@ fn append_ferry_interior_life(
     }
 
     // 2. 4K Gourmet Counter & Wheeled Flower-Cart Hosts + Browsing Shoppers (hero foregrounds in
-    //    `hero4`, `interior-gourmet-bistro-vendors`, `interior1` & `interior3` — zero counter clipping,
-    //    distinct dark barista attire at Bay 3 and zero repeated pink-top blonde avatars!).
-    let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, bool, usize); 8] = [
-        // West Bay 3 (`ferryGourmetCounter-v1.glb`): crisp dark-attire barista beside open espresso pass + pastry shoppers
-        ("gourmet-w3-host",   bay_u(3) + 1.50, -17.32, bay_u(3) + 0.55, -17.96, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 1),
+    //    `hero4`, `interior-gourmet-bistro-vendors`, `interior1` & `interior3` — TWO active baristas
+    //    standing directly inside the open behind-counter barista corridor `v = -16.18` of `BAY BAKERY & ESPRESSO`
+    //    plus East Bay 2 barista, zero counter clipping, zero repeated pink-top blonde avatars!).
+    let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, bool, usize); 10] = [
+        // West Bay 3 (`ferryGourmetCounter-v1.glb`): TWO active baristas behind pastry case & espresso bar + shoppers!
+        ("gourmet-w3-barista-a", bay_u(3) - 0.30, -16.18, bay_u(3) - 0.30, -18.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 1),
+        ("gourmet-w3-barista-b", bay_u(3) + 0.85, -16.18, bay_u(3) + 0.55, -18.50, Family::Idle, Some(HeldPropKind::CoffeeCup), true, 4),
         ("gourmet-w3-shop-a", bay_u(3) - 0.85, -17.88, bay_u(3) - 0.4, -16.45, Family::Point, Some(HeldPropKind::CoffeeCup), false, 2),
         ("gourmet-w3-shop-b", bay_u(3) + 0.45, -17.96, bay_u(3) + 0.2, -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 5),
-        // East Bay 2 (`ferryGourmetCounter-v1.glb`) & West Bay 7 (`ferryGourmetCounter-v1.glb`)
-        ("gourmet-e2-shop",   bay_u(2) - 0.30, -25.12, bay_u(2),       -26.55, Family::Idle, Some(HeldPropKind::CoffeeCup), false, 7),
+        // East Bay 2 (`ferryGourmetCounter-v1.glb`): active behind-counter vendor + shopper
+        ("gourmet-e2-barista", bay_u(2) + 0.25, -26.82, bay_u(2) + 0.25, -24.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 6),
+        ("gourmet-e2-shop",    bay_u(2) - 0.30, -25.12, bay_u(2),        -26.55, Family::Idle, Some(HeldPropKind::CoffeeCup), false, 7),
+        // West Bay 7 & East Bay 6 (`ferryGourmetCounter-v1.glb`)
         ("gourmet-w7-shop",   bay_u(7) + 0.35, -17.88, bay_u(7),       -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 10),
         ("gourmet-e6-shop",   bay_u(6) - 0.25, -25.12, bay_u(6),       -26.55, Family::Wait, Some(HeldPropKind::CoffeeCup), false, 11),
         // Bay 10 Wheeled Artisan Flower Carts (`West bay 10` & `East bay 10`)
@@ -867,13 +871,13 @@ fn append_ferry_interior_life(
     for &(key, u, v, lu, lv, fam, prop, use_commuter, slot) in &gourmet_life {
         let pool = if use_commuter { &commuters } else { &casual };
         emit_ferry_interior_person(
-            lib, ground, decks, focus, pool, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.65, placed, out,
+            lib, ground, decks, focus, pool, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.58, placed, out,
         );
     }
 
-    // 3. Cozy Parisian Bistro Café Patrons beside `ferryBistroSet-v1.glb` clusters + 2 family stroller parents
-    //    (strictly clear of the ±0.86 m bistro footprints and clear of the `v = -19.25..-23.75` walking lanes!).
-    let bistro_patrons: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, usize); 8] = [
+    // 3. Cozy Parisian Bistro Café Patrons, 2 family stroller parents & foreground Central Crossing shoppers
+    //    (strictly clear of bistro table footprints and clear of the `v = -19.25..-23.75` walking lanes!).
+    let bistro_patrons: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, usize); 11] = [
         // Beside West Bay 1 bistro set (`u = 15.65 ± 0.86`)
         ("bistro-w1-a", bay_u(1) + 1.42, -17.95, bay_u(1) + 2.26, -17.95, Family::Talk, Some(HeldPropKind::CoffeeCup), 3),
         ("bistro-w1-b", bay_u(1) + 2.26, -17.95, bay_u(1) + 1.42, -17.95, Family::Listen, None, 8),
@@ -884,8 +888,12 @@ fn append_ferry_interior_life(
         ("bistro-w5-solo",  bay_u(5) + 1.45,  -17.95, bay_u(5),  -17.95, Family::PhoneBrowse, Some(HeldPropKind::CoffeeCup), 18),
         ("bistro-w18-solo", bay_u(18) + 1.45, -17.95, bay_u(18), -17.95, Family::Idle, Some(HeldPropKind::CoffeeCup), 21),
         // Parents standing cleanly behind the handles of the 2 sculpted 1F nave family strollers!
-        ("stroller-parent-south", 145.32, -17.18, 140.00, -17.18, Family::Idle, Some(HeldPropKind::CoffeeCup), 6),
+        ("stroller-parent-south", 137.98, -25.86, 132.00, -25.86, Family::Idle, Some(HeldPropKind::CoffeeCup), 6),
         ("stroller-parent-north",  33.35, -25.84,  38.00, -25.84, Family::Idle, Some(HeldPropKind::CoffeeCup), 15),
+        // Warm foreground Central Crossing visitors (`r14_04`, animating the wide concourse & SE Market Showcase!)
+        ("crossing-chat-a",   96.40, -19.60,  97.60, -19.80, Family::Talk, Some(HeldPropKind::CoffeeCup), 20),
+        ("crossing-chat-b",   97.60, -19.80,  96.40, -19.60, Family::Listen, Some(HeldPropKind::GroceryBag), 23),
+        ("crossing-market-v", 110.80, -34.20, 111.50, -37.20, Family::Point, Some(HeldPropKind::CoffeeCup), 25),
     ];
     for &(key, u, v, lu, lv, fam, prop, slot) in &bistro_patrons {
         emit_ferry_interior_person(
