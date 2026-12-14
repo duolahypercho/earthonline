@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 108,
+  "sites": 111,
   "timed": 16,
-  "conditional": 60,
+  "conditional": 63,
   "untimed": 31,
   "unknown": 1
  },
@@ -264,7 +264,7 @@
   },
   "native/eo-render/src/rt_path_trace.rs": {
    "timed": 0,
-   "conditional": 1,
+   "conditional": 2,
    "untimed": 0,
    "unknown": 0
   },
@@ -274,7 +274,19 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/rt_restir_di.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/rt_shadow.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_sharc.rs": {
    "timed": 0,
    "conditional": 1,
    "untimed": 0,
@@ -870,6 +882,13 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/rt_path_trace.rs",
+   "n": 2,
+   "kind": "compute",
+   "label": "rt-path-trace-spec",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/rt_reflect.rs",
    "n": 1,
    "kind": "compute",
@@ -877,10 +896,24 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/rt_restir_di.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "rt-restir-di",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/rt_shadow.rs",
    "n": 1,
    "kind": "compute",
    "label": "rt-shadow",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_sharc.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "rt-sharc",
    "timer": "conditional"
   },
   {
