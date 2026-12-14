@@ -3120,8 +3120,7 @@ impl AgentsGpu {
         self.active.store(on, Ordering::Relaxed);
         // (`--npc-hero`) the heroes' morphed and skinned vertices and hoisted per-hero ground bounce.
         if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
-            h.encode_morph(enc);
-            h.encode_ground_bounce(enc, look);
+            h.encode_morph_and_ground_bounce(enc, Some(look));
         }
         if !on {
             return;

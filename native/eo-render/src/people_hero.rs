@@ -3006,11 +3006,17 @@ impl PeopleHeroGpu {
         }
     }
 
-    /// Stage 1: GPU compute morph + skinning pass (`people_skin_morph.wgsl`), followed by
-    /// GPU 3D strand hair skinning/sway & 256x256 DOM pass (`--strand-hair`), before `city_pass`.
+    /// Stage 1: GPU compute morph + skinning pass (`people_skin_morph.wgsl`), optionally
+    /// fused with the per-hero hoisted 6-tap street ground-bounce pass (1 workgroup, <= 64
+    /// threads), followed by GPU 3D strand hair skinning/sway & 256x256 DOM pass (`--strand-hair`).
     pub fn encode_morph(&self, enc: &mut wgpu::CommandEncoder) {
+        self.encode_morph_and_ground_bounce(enc, None);
+    }
+
+    pub fn encode_morph_and_ground_bounce(&self, enc: &mut wgpu::CommandEncoder, look: Option<&LookGpu>) {
         let verts = self.active_verts.load(Ordering::Relaxed);
-        if verts == 0 {
+        let heroes = self.active_heroes.load(Ordering::Relaxed);
+        if verts == 0 && (look.is_none() || heroes == 0) {
             return;
         }
         let bg = self.morph_bg.lock().unwrap();
@@ -3019,28 +3025,25 @@ impl PeopleHeroGpu {
                 label: Some("people-hero-morph"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.morph_pipe);
-            pass.set_bind_group(0, &*bg, &[]);
-            pass.dispatch_workgroups(verts.div_ceil(64), 1, 1);
+            if verts > 0 {
+                pass.set_pipeline(&self.morph_pipe);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.dispatch_workgroups(verts.div_ceil(64), 1, 1);
+            }
+            if let Some(look) = look {
+                if heroes > 0 {
+                    pass.set_pipeline(&self.gb_pipe);
+                    pass.set_bind_group(0, &self.gb_bg, &[]);
+                    look.bind_main_compute(&mut pass);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
+            }
         }
-        if let Some(strands) = &self.strands {
-            strands.encode_sim_and_dom(enc);
+        if verts > 0 {
+            if let Some(strands) = &self.strands {
+                strands.encode_sim_and_dom(enc);
+            }
         }
-    }
-
-    /// Stage 1a: Per-hero hoisted 6-tap street ground-bounce compute pass (1 workgroup, <= 64 threads).
-    pub fn encode_ground_bounce(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu) {
-        if self.active_heroes.load(Ordering::Relaxed) == 0 {
-            return;
-        }
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("people-hero-ground-bounce"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.gb_pipe);
-        pass.set_bind_group(0, &self.gb_bg, &[]);
-        look.bind_main_compute(&mut pass);
-        pass.dispatch_workgroups(1, 1, 1);
     }
 
     /// Stage 1b (inside cascade 0 `agents-casters` pass): cast exact live morphed+skinned
