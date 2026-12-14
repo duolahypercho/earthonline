@@ -4695,6 +4695,376 @@ fn lm_shopfront(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
 // sf:end
 }
 
+// Ferry Building world plan unit axes derived from `ferry-building.json`
+// (`northWest -> southWest` longitudinal Great Nave axis `u`, west-normal transverse axis `v`).
+const LM_FERRY_U: vec2<f32> = vec2<f32>(0.5933, 0.8050);
+const LM_FERRY_V: vec2<f32> = vec2<f32>(-0.8050, 0.5933);
+
+fn lm_ferry_hash2(c: vec2<f32>) -> vec2<f32> {
+    let xi = u32(max(floor(c.x) + 1048576.0, 0.0));
+    let yi = u32(max(floor(c.y) + 1048576.0, 0.0));
+    let h1 = lm_pcg(xi ^ lm_pcg(yi * 2654435761u));
+    let h2 = lm_pcg(h1 ^ 0x9e3779b9u);
+    return vec2<f32>(f32(h1), f32(h2)) * (1.0 / 4294967296.0);
+}
+
+fn lm_ferry_vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = lm_ferry_hash2(i + vec2<f32>(0.0, 0.0)).x;
+    let b = lm_ferry_hash2(i + vec2<f32>(1.0, 0.0)).x;
+    let c = lm_ferry_hash2(i + vec2<f32>(0.0, 1.0)).x;
+    let d = lm_ferry_hash2(i + vec2<f32>(1.0, 1.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+struct LmFerryVor {
+    d_edge: f32,
+    edge_dir: vec2<f32>,
+    cell_r: vec2<f32>,
+};
+
+// Exact two-pass 3x3 Voronoi returning uniform Euclidean distance to nearest cell border,
+// unit vector pointing toward that border (for bevel/crack micro-normals), and cell randoms.
+fn lm_ferry_voronoi(p: vec2<f32>, jitter: f32, need_edge: bool) -> LmFerryVor {
+    let n = floor(p);
+    let f = fract(p);
+    var mg = vec2<f32>(0.0);
+    var mr = vec2<f32>(0.0);
+    var mc = vec2<f32>(0.0);
+    var md = 8.0;
+    for (var j = -1; j <= 1; j = j + 1) {
+        for (var i = -1; i <= 1; i = i + 1) {
+            let g = vec2<f32>(f32(i), f32(j));
+            let cell = n + g;
+            let o = vec2<f32>(0.5) + (lm_ferry_hash2(cell) - vec2<f32>(0.5)) * jitter;
+            let r = g + o - f;
+            let d = dot(r, r);
+            if (d < md) {
+                md = d;
+                mr = r;
+                mg = g;
+                mc = cell;
+            }
+        }
+    }
+    var edge_d = 1.0;
+    var edge_dir = vec2<f32>(0.0);
+    if (need_edge) {
+        edge_d = 8.0;
+        for (var j = -1; j <= 1; j = j + 1) {
+            for (var i = -1; i <= 1; i = i + 1) {
+                let g = mg + vec2<f32>(f32(i), f32(j));
+                let cell = n + g;
+                let o = vec2<f32>(0.5) + (lm_ferry_hash2(cell) - vec2<f32>(0.5)) * jitter;
+                let r = g + o - f;
+                let diff = r - mr;
+                let diff2 = dot(diff, diff);
+                if (diff2 > 1e-5) {
+                    let dir = diff * inverseSqrt(diff2);
+                    let dist = dot(0.5 * (mr + r), dir);
+                    if (dist < edge_d) {
+                        edge_d = dist;
+                        edge_dir = dir;
+                    }
+                }
+            }
+        }
+    }
+    let cr = lm_ferry_hash2(mc + vec2<f32>(17.3, 43.1));
+    return LmFerryVor(max(edge_d, 0.0), edge_dir, cr);
+}
+
+// 1F Dark Honed Charcoal-Slate Concrete Floor (`LM_FERRY_CONCRETE_FLOOR`):
+// Ferry-aligned 3.0 m x 3.0 m saw-cut control joints (~4 mm chamfer), organic meandering
+// hairline shrinkage cracks (~35% of slabs, 0.6-2.2 mm branching), trowel mottling, and
+// traffic-burnished slab roughness (0.18-0.30 along the central concourse aisle).
+fn lm_ferry_concrete_floor(
+    s: ptr<function, Surface>,
+    m: Material,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+) {
+    let rel = world.xz - m.params.zw;
+    let p_uv = vec2<f32>(dot(rel, LM_FERRY_U), dot(rel, LM_FERRY_V));
+    let fp = max(length(dpx.xz), length(dpy.xz));
+    let u3 = vec3<f32>(LM_FERRY_U.x, 0.0, LM_FERRY_U.y);
+    let v3 = vec3<f32>(LM_FERRY_V.x, 0.0, LM_FERRY_V.y);
+
+    // Keep flush dark-charcoal textile portal walk-off mats matte & ribbed (zero concrete cracks).
+    let base_lum = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if (base_lum < 0.043) {
+        let rib_fade = 1.0 - lm_ss(0.004, 0.022, fp);
+        let rib = sin(p_uv.x * 220.0) * 0.5 + 0.5;
+        (*s).albedo = (*s).albedo * (0.94 + 0.12 * rib * rib_fade);
+        (*s).rough = 0.88;
+        (*s).metal = 0.0;
+        return;
+    }
+
+    // Calibrated dark honed charcoal-slate concrete base (`#565e63` linear neighborhood) with
+    // multi-scale power-trowel mottling & warm/cool concrete mineral aggregate variation.
+    let slab_id = floor(p_uv / 3.0);
+    let slab_h = lm_ferry_hash2(slab_id + vec2<f32>(3.1, 7.9));
+    let m_broad = lm_ferry_vnoise(p_uv * 0.36 + vec2<f32>(2.3, 6.1));
+    let m_med = lm_ferry_vnoise(p_uv * 1.35 + vec2<f32>(9.4, 3.7));
+    let m_fine = lm_ferry_vnoise(p_uv * 5.80 + vec2<f32>(14.2, 8.5));
+    let trowel = m_broad * 0.52 + m_med * 0.33 + m_fine * 0.15;
+    let fine_keep = 1.0 - lm_ss(0.015, 0.085, fp);
+    let mineral = mix(vec3<f32>(0.96, 0.985, 1.035), vec3<f32>(1.04, 1.01, 0.96), m_med);
+    let slab_var = 1.0 + (slab_h.y - 0.5) * 0.07;
+    var alb = (*s).albedo * vec3<f32>(0.93, 0.925, 0.92) * mineral * slab_var
+        * (0.91 + 0.17 * trowel) * (1.0 + (m_fine - 0.5) * 0.07 * fine_keep);
+
+    // Sleeker foot-traffic polished aisle center (0.18-0.23) grading to 0.26-0.32 near edges.
+    let aisle_edge = lm_ss(1.2, 5.8, abs(p_uv.y));
+    var rough = clamp(mix(0.185, 0.285, aisle_edge) + (0.5 - trowel) * 0.065 + (slab_h.y - 0.5) * 0.025, 0.18, 0.32);
+    var ao = (*s).ao;
+    var n_tilt = vec2<f32>(0.0);
+
+    // 1. Ferry-Building-aligned 3.0 m x 3.0 m saw-cut control joints (~4 mm chamfer groove).
+    let near_j = 1.0 - lm_ss(0.016, 0.085, fp);
+    if (near_j > 0.005) {
+        let fu = fract(p_uv.x / 3.0);
+        let fv = fract(p_uv.y / 3.0);
+        let du_j = min(fu, 1.0 - fu) * 3.0;
+        let dv_j = min(fv, 1.0 - fv) * 3.0;
+        let aa_j = max(fp * 0.85, 0.0008);
+        let ju = 1.0 - lm_ss(0.0018 - aa_j * 0.35, 0.0022 + aa_j * 0.95, du_j);
+        let jv = 1.0 - lm_ss(0.0018 - aa_j * 0.35, 0.0022 + aa_j * 0.95, dv_j);
+        let cov_j = clamp(0.0040 / max(0.0040, fp * 0.95), 0.22, 1.0);
+        let joint_m = max(ju, jv) * near_j * cov_j;
+        alb = alb * (1.0 - 0.38 * joint_m);
+        ao = ao * (1.0 - 0.34 * joint_m);
+        rough = mix(rough, 0.80, joint_m);
+        // Symmetric chamfer bevel micro-normals along both lips of the saw-cut groove.
+        let bu = (1.0 - lm_ss(0.0020, 0.0060 + aa_j, du_j)) * lm_ss(0.0005, 0.0022, du_j);
+        let bv = (1.0 - lm_ss(0.0020, 0.0060 + aa_j, dv_j)) * lm_ss(0.0005, 0.0022, dv_j);
+        let su = select(1.0, -1.0, fu < 0.5);
+        let sv = select(1.0, -1.0, fv < 0.5);
+        n_tilt = n_tilt + vec2<f32>(su * bu, sv * bv) * (0.24 * near_j);
+    }
+
+    // 2. Organic meandering hairline shrinkage cracks (~35% of slabs, 0.6-2.2 mm branching,
+    //    arresting naturally at the 3.0 m saw-cut control joints).
+    let near_cr = 1.0 - lm_ss(0.008, 0.048, fp);
+    let macro_patch = lm_ferry_vnoise(p_uv * 0.16 + vec2<f32>(11.4, 5.2));
+    let slab_score = slab_h.x * 0.68 + macro_patch * 0.32;
+    let slab_crack = lm_ss(0.54, 0.65, slab_score);
+    if (near_cr > 0.005 && slab_crack > 0.005) {
+        // Multi-scale FBM domain warp produces authentic meandering & jagged tensile fractures.
+        let w1 = vec2<f32>(
+            lm_ferry_vnoise(p_uv * 1.15 + vec2<f32>(4.2, 8.7)) - 0.5,
+            lm_ferry_vnoise(p_uv * 1.15 + vec2<f32>(19.6, 2.4)) - 0.5,
+        );
+        let w2 = vec2<f32>(
+            lm_ferry_vnoise(p_uv * 4.30 + vec2<f32>(7.1, 13.5)) - 0.5,
+            lm_ferry_vnoise(p_uv * 4.30 + vec2<f32>(2.9, 21.8)) - 0.5,
+        );
+        let w3 = vec2<f32>(
+            lm_ferry_vnoise(p_uv * 13.5 + vec2<f32>(15.3, 6.4)) - 0.5,
+            lm_ferry_vnoise(p_uv * 13.5 + vec2<f32>(9.1, 17.2)) - 0.5,
+        );
+        let warp = w1 * 0.25 + w2 * 0.068 + w3 * 0.017;
+        // Primary meandering fracture network (1.85 m cell scale).
+        let vc1 = lm_ferry_voronoi(p_uv / 1.85 + warp, 0.88, true);
+        let d_c1 = vc1.d_edge * 1.85;
+        // Continuity taper breaks closed loops into authentic tapering cracks.
+        let cont = lm_ss(0.28, 0.62, lm_ferry_vnoise(p_uv * 0.52 + vec2<f32>(9.3, 2.7)) * 0.65 + m_med * 0.35);
+        let width_n = lm_ferry_vnoise(p_uv * 2.4 + vec2<f32>(3.8, 12.1));
+        let half_w1 = mix(0.00030, 0.00110, width_n * cont) * slab_crack;
+        let aa_c = max(fp * 0.85, 0.00035);
+        let cov1 = clamp((half_w1 * 2.0) / max(half_w1 * 2.0, fp * 0.90), 0.16, 1.0);
+        var crack_m = (1.0 - lm_ss(half_w1 * 0.35, half_w1 + aa_c, d_c1)) * cont * slab_crack * near_cr * cov1;
+        var cr_lip = (1.0 - lm_ss(half_w1, half_w1 * 3.2 + aa_c, d_c1)) * lm_ss(half_w1 * 0.25, half_w1 * 1.1, d_c1) * cont * slab_crack * near_cr;
+        var cr_dir = vc1.edge_dir;
+
+        // Secondary fine branching hairline fractures near primary crack corridors.
+        if (d_c1 < 0.42 && slab_crack > 0.22) {
+            let vc2 = lm_ferry_voronoi(p_uv / 0.72 + warp * 1.65 + vec2<f32>(5.7, 11.2), 0.86, true);
+            let d_c2 = vc2.d_edge * 0.72;
+            let br_env = lm_ss(0.42, 0.03, d_c1) * lm_ss(0.42, 0.74, lm_ferry_vnoise(p_uv * 1.45 + vec2<f32>(16.2, 4.9)));
+            let half_w2 = mix(0.00028, 0.00068, width_n) * br_env;
+            let cov2 = clamp((half_w2 * 2.0) / max(half_w2 * 2.0, fp * 0.90), 0.14, 1.0);
+            let cm2 = (1.0 - lm_ss(half_w2 * 0.30, half_w2 + aa_c, d_c2)) * br_env * slab_crack * near_cr * cov2;
+            let lip2 = (1.0 - lm_ss(half_w2, half_w2 * 3.0 + aa_c, d_c2)) * lm_ss(half_w2 * 0.25, half_w2 * 1.1, d_c2) * br_env * slab_crack * near_cr;
+            if (cm2 > crack_m) {
+                crack_m = cm2;
+            }
+            if (lip2 > cr_lip) {
+                cr_lip = lip2;
+                cr_dir = vc2.edge_dir;
+            }
+        }
+        alb = alb * (1.0 - 0.45 * crack_m);
+        ao = ao * (1.0 - 0.32 * crack_m);
+        rough = mix(rough, 0.82, crack_m);
+        n_tilt = n_tilt + cr_dir * (0.18 * cr_lip);
+    }
+
+    (*s).albedo = alb;
+    (*s).rough = clamp(rough, 0.16, 0.88);
+    (*s).ao = clamp(ao, 0.20, 1.0);
+    (*s).metal = 0.0;
+    (*s).n = normalize(n + u3 * n_tilt.x + v3 * n_tilt.y);
+}
+
+// 2F 1898 Hand-Laid Speckled Venetian Marble Tesserae Mosaic Floor (`LM_FERRY_MOSAIC_FLOOR`):
+// On upward-facing 2F promenade deck (`n.y > 0.7 && world.y > m.base.y + 4.8`), renders irregular
+// 2.8 cm hand-laid marble tesserae (35 cells/m) with 2.2 mm warm-putty mortar grout, authentic
+// 6-stone palette matching historic `#9e9695` median, preserved saturated decorative borders,
+// subtle chip micro-tilt normals, and historic hairline settlement cracks. Below 2F or on
+// non-upward faces (1F pier plinths, grand marble staircases, Carrara counters), renders honed
+// veined Carrara marble/limestone (`rough 0.24-0.34`, zero tesserae).
+fn lm_ferry_mosaic_floor(
+    s: ptr<function, Surface>,
+    m: Material,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+) {
+    let rel = world.xz - m.params.zw;
+    let p_uv = vec2<f32>(dot(rel, LM_FERRY_U), dot(rel, LM_FERRY_V));
+    let fp = max(length(dpx.xz), length(dpy.xz));
+    let u3 = vec3<f32>(LM_FERRY_U.x, 0.0, LM_FERRY_U.y);
+    let v3 = vec3<f32>(LM_FERRY_V.x, 0.0, LM_FERRY_V.y);
+
+    if (n.y > 0.7 && world.y > m.base.y + 4.8) {
+        let vc = (*s).albedo;
+        let cmax = max(vc.r, max(vc.g, vc.b));
+        let cmin = min(vc.r, min(vc.g, vc.b));
+        let sat = (cmax - cmin) / max(cmax, 1e-4);
+        // Decorative olive/terracotta/gold mosaic border bands have saturation >= 0.68, while
+        // neutral cream promenade field has saturation ~0.28 (cleanly separated across 0.42..0.58).
+        let border_w = lm_ss(0.42, 0.58, sat);
+
+        let tess_fade = 1.0 - lm_ss(0.008, 0.032, fp);
+        let mortar_col = vec3<f32>(0.235, 0.205, 0.175);
+        // Area-weighted far-distance mean of the 6 linear marble species + 2.2 mm warm-putty grout
+        // (sRGB `#9e9695` neighborhood, zero distant moire shimmer).
+        let field_mean = vec3<f32>(0.365, 0.304, 0.252);
+        var alb = mix(field_mean, vc * 0.90, border_w);
+        var rough = 0.33;
+        var ao = (*s).ao;
+        var n_tilt = vec2<f32>(0.0);
+
+        if (tess_fade > 0.005) {
+            let vor = lm_ferry_voronoi(p_uv * 35.0, 0.62, true);
+            let d_edge_m = vor.d_edge / 35.0;
+            let aa_g = max(fp * 0.85, 0.00035);
+            let grout_m = (1.0 - lm_ss(0.00085 - aa_g * 0.35, 0.00125 + aa_g * 0.85, d_edge_m)) * tess_fade;
+
+            // 6-chip 1898 Venetian marble tesserae palette (linearized from sRGB `[0.78,0.73,0.67]`,
+            // `[0.72,0.66,0.60]`, `[0.58,0.45,0.30]`, `[0.55,0.33,0.24]`, `[0.46,0.48,0.42]`, `[0.44,0.41,0.39]`).
+            let pk = vor.cell_r.x;
+            var field_chip = vec3<f32>(0.578, 0.500, 0.415); // warm ivory
+            if (pk > 0.92) {
+                field_chip = vec3<f32>(0.268, 0.087, 0.043); // soft terracotta
+            } else if (pk > 0.83) {
+                field_chip = vec3<f32>(0.181, 0.199, 0.148); // pale sage
+            } else if (pk > 0.72) {
+                field_chip = vec3<f32>(0.301, 0.173, 0.071); // muted golden ochre
+            } else if (pk > 0.58) {
+                field_chip = vec3<f32>(0.164, 0.141, 0.126); // warm grey
+            } else if (pk > 0.32) {
+                field_chip = vec3<f32>(0.485, 0.401, 0.325); // cream
+            }
+            field_chip = field_chip * (0.91 + 0.18 * vor.cell_r.y);
+
+            // Preserve rich vertex-colored decorative border tesserae with hand-cut stone tonal jitter.
+            let warm_j = (vor.cell_r.y - 0.5) * 0.08;
+            let border_chip = vc * (0.84 + 0.32 * vor.cell_r.x) * vec3<f32>(1.0 + warm_j, 1.0, 1.0 - warm_j);
+            let chip_col = mix(field_chip, border_chip, border_w);
+            let near_col = mix(chip_col, mortar_col, grout_m);
+            alb = mix(alb, near_col, tess_fade);
+
+            let chip_rough = mix(0.22, 0.30, vor.cell_r.y);
+            let near_rough = mix(chip_rough, 0.72, grout_m);
+            rough = mix(rough, near_rough, tess_fade);
+            ao = ao * (1.0 - 0.18 * grout_m);
+
+            // Subtle per-chip hand-laid micro-tilt (+/-0.03) + delicate tumbled tessera edge bevel.
+            let chip_tilt = (vor.cell_r - vec2<f32>(0.5)) * (0.06 * tess_fade * (1.0 - grout_m));
+            let bevel = (1.0 - lm_ss(0.0012, 0.0046 + aa_g, d_edge_m)) * lm_ss(0.0005, 0.0015, d_edge_m);
+            n_tilt = chip_tilt + vor.edge_dir * (0.085 * bevel * tess_fade);
+        }
+
+        // Broad historic traffic sheen variation across the 1898 2F promenade.
+        let patina = lm_ferry_vnoise(p_uv * 0.34 + vec2<f32>(2.1, 6.4));
+        alb = alb * (0.94 + 0.12 * patina);
+
+        // Historic 1898 subtle hairline settlement cracks (~1.0 mm wide, sparse Voronoi borders).
+        let near_sc = 1.0 - lm_ss(0.006, 0.036, fp);
+        let settle_patch = lm_ss(0.58, 0.74, lm_ferry_vnoise(p_uv * 0.21 + vec2<f32>(8.3, 14.7)));
+        if (near_sc > 0.005 && settle_patch > 0.005) {
+            let sw = vec2<f32>(
+                lm_ferry_vnoise(p_uv * 1.40 + vec2<f32>(3.5, 9.1)) - 0.5,
+                lm_ferry_vnoise(p_uv * 1.40 + vec2<f32>(12.8, 1.9)) - 0.5,
+            ) * 0.22;
+            let vs = lm_ferry_voronoi(p_uv / 2.35 + sw, 0.86, true);
+            let ds_m = vs.d_edge * 2.35;
+            let sc_cont = lm_ss(0.32, 0.64, lm_ferry_vnoise(p_uv * 0.65 + vec2<f32>(5.1, 13.4)));
+            let hw_s = 0.00055 * settle_patch;
+            let aa_s = max(fp * 0.85, 0.00035);
+            let cov_s = clamp(0.0011 / max(0.0011, fp * 0.90), 0.16, 1.0);
+            let sc_m = (1.0 - lm_ss(hw_s * 0.30, hw_s + aa_s, ds_m)) * sc_cont * settle_patch * near_sc * cov_s;
+            let sc_lip = (1.0 - lm_ss(hw_s, hw_s * 3.0 + aa_s, ds_m)) * lm_ss(hw_s * 0.25, hw_s * 1.1, ds_m) * sc_cont * settle_patch * near_sc;
+            alb = alb * (1.0 - 0.38 * sc_m);
+            ao = ao * (1.0 - 0.28 * sc_m);
+            rough = mix(rough, 0.78, sc_m);
+            n_tilt = n_tilt + vs.edge_dir * (0.14 * sc_lip);
+        }
+
+        (*s).albedo = alb;
+        (*s).rough = clamp(rough, 0.20, 0.82);
+        (*s).ao = clamp(ao, 0.24, 1.0);
+        (*s).metal = 0.0;
+        (*s).n = normalize(n + u3 * n_tilt.x + v3 * n_tilt.y);
+        return;
+    }
+
+    // Below 2F (`world.y <= m.base.y + 4.8`) or non-upward faces (1F pier plinths, grand marble
+    // staircases, Carrara merchant counters): crisp honed veined Carrara marble/limestone.
+    let fp3 = max(length(dpx), length(dpy));
+    let v_keep = 1.0 - lm_ss(0.012, 0.075, fp3);
+    let q = vec3<f32>(p_uv.x * 0.85, world.y * 1.15, p_uv.y * 0.85);
+    let vw1 = lm_noise(q * 1.45 + vec3<f32>(2.1, 4.7, 8.3));
+    let vw2 = lm_noise(q * 4.20 + vec3<f32>(7.4, 1.9, 3.6));
+    let vein_arg = (q.x * 2.4 + q.y * 1.9 + q.z * 1.1) + vw1 * 2.1 + vw2 * 0.45;
+    let vein = pow(1.0 - abs(sin(vein_arg)), 5.0) * v_keep;
+    let cloud = lm_noise(q * 0.75 + vec3<f32>(11.3, 6.2, 1.5)) * 0.5 + 0.5;
+    let vein_col = (*s).albedo * vec3<f32>(0.86, 0.87, 0.89);
+    (*s).albedo = mix((*s).albedo * (0.96 + 0.08 * cloud), vein_col, 0.42 * vein);
+    let base_mr = mix(0.29, 0.25, lm_ss(0.4, 0.85, n.y));
+    (*s).rough = clamp(base_mr + (0.5 - cloud) * 0.06 + 0.04 * vein, 0.24, 0.34);
+    (*s).metal = 0.0;
+    if (v_keep > 0.01) {
+        let h0 = -0.0018 * vein;
+        let qx = q + vec3<f32>(dot(dpx.xz, LM_FERRY_U) * 0.85, dpx.y * 1.15, dot(dpx.xz, LM_FERRY_V) * 0.85);
+        let qy = q + vec3<f32>(dot(dpy.xz, LM_FERRY_U) * 0.85, dpy.y * 1.15, dot(dpy.xz, LM_FERRY_V) * 0.85);
+        let vx = pow(1.0 - abs(sin((qx.x * 2.4 + qx.y * 1.9 + qx.z * 1.1) + vw1 * 2.1 + vw2 * 0.45)), 5.0) * v_keep;
+        let vy = pow(1.0 - abs(sin((qy.x * 2.4 + qy.y * 1.9 + qy.z * 1.1) + vw1 * 2.1 + vw2 * 0.45)), 5.0) * v_keep;
+        (*s).n = lm_bump(n, dpx, dpy, h0, -0.0018 * vx, -0.0018 * vy);
+    }
+}
+
+// Luminous Warm ~2750K Frosted Milk-Glass Opal Pendants (`LM_FERRY_PENDANT_OPAL`):
+// glows softly warm against the shaded crossing ceiling in daytime indoor shade and ramps
+// smoothly with `skyu.night.x` into evening/night `interior3`.
+fn lm_ferry_pendant_opal(s: ptr<function, Surface>, n: vec3<f32>) {
+    (*s).rough = 0.28;
+    (*s).metal = 0.0;
+    (*s).env = 0;
+    let lamps = clamp(skyu.night.x, 0.0, 1.0);
+    let core_w = mix(0.86, 1.08, clamp(0.5 - 0.5 * n.y, 0.0, 1.0));
+    let opal_emit = mix(vec3<f32>(0.95, 0.80, 0.52), vec3<f32>(3.40, 2.75, 1.70), lamps);
+    rm_emit = rm_emit + opal_emit * core_w;
+}
+
 fn lm_conservatory_surface(
     s: ptr<function, Surface>,
     m: Material,
@@ -4821,6 +5191,18 @@ fn lm_conservatory_surface(
     }
     if (tag > LM_PARK_BRIDGE_BRICK - 0.5) {
         lm_bridge_brick(s, m, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
+        return;
+    }
+    if (abs(tag - LM_FERRY_CONCRETE_FLOOR) < 0.45) {
+        lm_ferry_concrete_floor(s, m, world, n, dpx, dpy);
+        return;
+    }
+    if (abs(tag - LM_FERRY_MOSAIC_FLOOR) < 0.45) {
+        lm_ferry_mosaic_floor(s, m, world, n, dpx, dpy);
+        return;
+    }
+    if (abs(tag - LM_FERRY_PENDANT_OPAL) < 0.45) {
+        lm_ferry_pendant_opal(s, n);
         return;
     }
     if (LM_SHOP_ON && tag < LM_SHOPFRONT + 0.5) {
