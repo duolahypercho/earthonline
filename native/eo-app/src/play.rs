@@ -7490,29 +7490,31 @@ mod play_defaults_tests {
     }
 
     #[test]
-    fn cloud_sculpt_is_off_in_play_and_every_tier_until_asked_for() {
+    fn cloud_sculpt_is_on_by_default_across_modes_and_tiers_with_kill_switch() {
         for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--volumetric-clouds"]] {
-            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.cloud_sculpt, "{line:?}");
+            assert!(parse_full(&raw(line)).unwrap().0.look.sky.cloud_sculpt, "{line:?}");
         }
-        assert!(parse_full(&raw(&["--play", "--cloud-sculpt", "--quality", "hyper"])).unwrap().0.look.sky.cloud_sculpt, "a tier does not undo it");
+        assert!(crate::parse_args_from(&raw(&[])).is_ok_and(|a| a.look.sky.cloud_sculpt), "bare default mode enables cloud_sculpt");
+        assert!(!parse_full(&raw(&["--play", "--no-cloud-sculpt", "--quality", "hyper"])).unwrap().0.look.sky.cloud_sculpt, "a tier does not undo --no-cloud-sculpt");
         assert!(!parse_full(&raw(&["--play", "--cloud-sculpt", "--no-cloud-sculpt"])).unwrap().0.look.sky.cloud_sculpt, "the last word wins");
         assert!(parse_full(&raw(&["--play", "--no-cloud-sculpt", "--cloud-sculpt"])).unwrap().0.look.sky.cloud_sculpt, "the last word wins");
-        assert!(!play_look_switches().iter().any(|s| s.contains("cloud-sculpt")), "--cloud-sculpt is not part of the play look");
-        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--cloud-sculpt"])).is_ok(), "--connect accepts it");
-        assert!(crate::parse_args_from(&raw(&["--cloud-sculpt"])).is_ok_and(|a| a.look.sky.cloud_sculpt));
+        assert!(!crate::parse_args_from(&raw(&["--no-sky"])).unwrap().look.sky.cloud_sculpt, "--no-sky turns cloud_sculpt off");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--no-cloud-sculpt"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--no-cloud-sculpt"])).is_ok_and(|a| !a.look.sky.cloud_sculpt));
     }
 
     #[test]
-    fn spectral_sky_is_off_in_play_and_every_tier_until_asked_for() {
+    fn spectral_sky_is_on_by_default_across_modes_and_tiers_with_kill_switch() {
         for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--phys-sky"]] {
-            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.spectral_sky, "{line:?}");
+            assert!(parse_full(&raw(line)).unwrap().0.look.sky.spectral_sky, "{line:?}");
         }
-        assert!(parse_full(&raw(&["--play", "--spectral-sky", "--quality", "hyper"])).unwrap().0.look.sky.spectral_sky, "a tier does not undo it");
+        assert!(crate::parse_args_from(&raw(&[])).is_ok_and(|a| a.look.sky.spectral_sky), "bare default mode enables spectral_sky");
+        assert!(!parse_full(&raw(&["--play", "--no-spectral-sky", "--quality", "hyper"])).unwrap().0.look.sky.spectral_sky, "a tier does not undo --no-spectral-sky");
         assert!(!parse_full(&raw(&["--play", "--spectral-sky", "--no-spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
         assert!(parse_full(&raw(&["--play", "--no-spectral-sky", "--spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
-        assert!(!play_look_switches().iter().any(|s| s.contains("spectral-sky")), "--spectral-sky is not part of the play look");
-        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--spectral-sky"])).is_ok(), "--connect accepts it");
-        assert!(crate::parse_args_from(&raw(&["--spectral-sky"])).is_ok_and(|a| a.look.sky.spectral_sky));
+        assert!(!crate::parse_args_from(&raw(&["--no-sky"])).unwrap().look.sky.spectral_sky, "--no-sky turns spectral_sky off");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--no-spectral-sky"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--no-spectral-sky"])).is_ok_and(|a| !a.look.sky.spectral_sky));
     }
 
     #[test]
