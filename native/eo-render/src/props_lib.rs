@@ -903,7 +903,7 @@ impl PropLibrary {
         // (`--vlog-street-assets`) SF street-vlog 4K hero props (`sf-vlog-props-v1.provenance.json`),
         // hashed strictly when requested so default `medium` keeps its `.eopl` cache key intact.
         if x.vlog_street_assets {
-            h.update(b"vlog-street-assets-v1");
+            h.update(b"vlog-street-assets-v2");
             if let Some(vlog) = eo_assets::vlog_props::cached() {
                 for entry in vlog.all_entries() {
                     h.update(entry.sha256.as_bytes());
@@ -3188,7 +3188,7 @@ mod atlas_tests {
             }
             let model = lib.models[slot as usize];
             assert_ne!(model.meshes[0], NONE, "{} missing LOD0 mesh", entry.key);
-            assert_ne!(model.meshes[1], NONE, "{} missing LOD1 mesh", entry.key);
+            assert_eq!(model.meshes[1], model.meshes[0], "{} LOD1 must retain full m0 geometry to avoid dome/poster shredding", entry.key);
             assert_ne!(model.meshes[2], NONE, "{} missing LOD2 mesh", entry.key);
             assert!(model.lod[3] > 0.0 && model.lod[3] <= 150.0, "{} must enforce distance culling (got {:?})", entry.key, model.lod);
             let gm = lib.meshes[model.meshes[0] as usize];

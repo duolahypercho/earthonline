@@ -1431,7 +1431,7 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
             let flat_n = flat_layer([128, 128, 255, 255], AUX_RES);
             let flat_orm = flat_layer([255, 255, 0, 255], AUX_RES);
             let white = flat_layer([255; 4], ALBEDO_RES);
-            let mut load_vlog = |entry: &eo_assets::vlog_props::VlogPropEntry, slot: u32, lod: [f32; 4], cast: u32, cluster_l1: f32, cluster_l2: f32| {
+            let mut load_vlog = |entry: &eo_assets::vlog_props::VlogPropEntry, slot: u32, lod: [f32; 4], cast: u32, cluster_l2: f32| {
                 let prop = eo_props::data::StreetProp {
                     path: entry.path.clone(),
                     sha256: entry.sha256.clone(),
@@ -1486,20 +1486,20 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
                 let diag = ((mx[0] - mn[0]).powi(2) + (mx[1] - mn[1]).powi(2) + (mx[2] - mn[2]).powi(2)).sqrt().max(0.1);
                 add_mesh_glow_multi(&mut out.b, &g, &vmat, None);
                 let m0 = out.finish();
-                let (p1, n1, u1, vm1, i1) = cluster_with_mats(&g, diag / cluster_l1, &vmat);
-                add_mesh_multi(&mut out.b, &p1, &n1, &u1, &vm1, &i1);
-                let m1 = out.finish();
+                // Keep full `m0` geometry & baked 4K UVs through LOD1 (matching `lampEmbarcadero`)
+                // so mid-range views (35-100 m) never punch dome holes or smear kiosk posters.
+                let m1 = m0;
                 let (p2, n2, u2, vm2, i2) = cluster_with_mats(&g, diag / cluster_l2, &vmat);
                 add_mesh_multi(&mut out.b, &p2, &n2, &u2, &vm2, &i2);
                 let m2 = out.finish();
                 out.set(slot, [m0, m1, m2], lod, cast, 0.0);
             };
-            load_vlog(&vlog.recology_cart_cluster, RECOLOGY_CART_CLUSTER, [22.0, 52.0, 0.0, 85.0], cascades_for(1.06), 24.0, 10.0);
-            load_vlog(&vlog.sf_gamewell_box, SF_GAMEWELL_BOX, [22.0, 50.0, 0.0, 85.0], cascades_for(2.06), 24.0, 10.0);
-            load_vlog(&vlog.sf_kiosk_jcdecaux, SF_KIOSK_JCDECAUX, [35.0, 80.0, 0.0, 145.0], cascades_for(4.15), 26.0, 12.0);
-            load_vlog(&vlog.sf_cafe_parklet, SF_CAFE_PARKLET, [32.0, 75.0, 0.0, 130.0], cascades_for(2.62), 26.0, 11.0);
-            load_vlog(&vlog.sf_awss_hydrant, SF_AWSS_HYDRANT, [20.0, 48.0, 0.0, 80.0], cascades_for(0.88), 20.0, 10.0);
-            load_vlog(&vlog.sf_bigbelly_bin, SF_BIGBELLY_BIN, [22.0, 52.0, 0.0, 85.0], cascades_for(1.28), 22.0, 10.0);
+            load_vlog(&vlog.recology_cart_cluster, RECOLOGY_CART_CLUSTER, [45.0, 75.0, 0.0, 95.0], cascades_for(1.06), 12.0);
+            load_vlog(&vlog.sf_gamewell_box, SF_GAMEWELL_BOX, [45.0, 75.0, 0.0, 95.0], cascades_for(2.06), 12.0);
+            load_vlog(&vlog.sf_kiosk_jcdecaux, SF_KIOSK_JCDECAUX, [65.0, 100.0, 0.0, 150.0], cascades_for(4.15), 16.0);
+            load_vlog(&vlog.sf_cafe_parklet, SF_CAFE_PARKLET, [60.0, 95.0, 0.0, 135.0], cascades_for(2.62), 15.0);
+            load_vlog(&vlog.sf_awss_hydrant, SF_AWSS_HYDRANT, [45.0, 75.0, 0.0, 95.0], cascades_for(0.88), 12.0);
+            load_vlog(&vlog.sf_bigbelly_bin, SF_BIGBELLY_BIN, [45.0, 75.0, 0.0, 95.0], cascades_for(1.28), 12.0);
         } else {
             out.missing.push(format!("vlogStreetProps: {} (manifest not present)", eo_assets::vlog_props::PROVENANCE_PATH));
         }
