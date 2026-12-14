@@ -2335,7 +2335,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (iv.seal_sky > 0.05) {
         lk_blend_rt_skip = true;
     }
-    if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= 0.10 && (ng.y < 0.70 || (!SF_HYBRID_REFLECT && SF_STATION_PATINA && world.y < 0.0))) {
+    if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= 0.10 && (ng.y < 0.70 || (!(SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) && SF_STATION_PATINA && world.y < 0.0))) {
         lk_iv_skip_rt = true;
     }
 // sf:end
@@ -2384,10 +2384,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     var spec_occ = clamp(pow(nv + ao_spec, exp2(-16.0 * rough - 1.0)) - 1.0 + ao_spec, 0.0, 1.0);
 // sf:end
 // sf:INTERIOR_VOLUMES+
-    if (((SF_GLOBAL_GI || SF_HYBRID_REFLECT) || (SF_STATION_PATINA && world.y < 1.8)) && iv.seal_sky > 0.05 && !glass && ng.y > 0.70 && rough <= 0.48) {
+    let iv_refl_r_max = select(0.48, 0.56, SF_RADIANCE_CACHE || SF_HYBRID_REFLECT);
+    if (((SF_GLOBAL_GI || SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) || (SF_STATION_PATINA && world.y < 1.8)) && iv.seal_sky > 0.05 && !glass && ng.y > 0.70 && rough <= iv_refl_r_max) {
         // Complement deeply occluded damp recessed ground & honed/burnished granite and marble with
         // crisp real-time grazing reflections (SSR + RT reflections + parallax probes) off the floor.
-        let damp_refl_keep = 1.0 - smoothstep(0.18, 0.48, rough);
+        let damp_refl_keep = 1.0 - smoothstep(0.18, iv_refl_r_max, rough);
         spec_occ = mix(spec_occ, max(spec_occ, s.ao * (0.66 + 0.34 * ao_vis)), damp_refl_keep * 0.80);
     }
 // sf:end
@@ -2499,7 +2500,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
 // sf:INTERIOR_VOLUMES+
         if (iv.seal_sky > 0.0 || (iv.weight > 0.05 && (iv_flags_of(iv, world.y) & IV_PARALLAX_PROBE) != 0u)) {
-            let iv_fb_rad = iv_env_fallback(r, iv_ambient_floor_of(iv, world.y).rgb, iv_reflection_base);
+            let iv_fb_rad = select(
+                iv_env_fallback(r, iv_ambient_floor_of(iv, world.y).rgb, iv_reflection_base),
+                iv_env_fallback_crisp(r, iv_ambient_floor_of(iv, world.y).rgb, iv_reflection_base),
+                SF_RADIANCE_CACHE || SF_HYBRID_REFLECT
+            );
             var iv_env_rad = iv_fb_rad;
             if (frame.copy_step.z < 0.5 && (iv_flags_of(iv, world.y) & IV_PARALLAX_PROBE) != 0u && (glass || s.metal > 0.15 || rough <= 0.72)) {
                 // Single-probe parallax lookup on stacked thin transparent glass (`slot_hint < -1.5`).
@@ -3318,7 +3323,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // diffuse wash divided by `alpha` on booth, elevator shaft/cab/door, and balustrade panes).
         loc_diff = vec3<f32>(0.0);
     }
-    iv_tube_on = iv.weight > 0.05 && (iv_flags_of(iv, world.y) & IV_TUBE_SPEC) != 0u;
+    iv_tube_on = iv.weight > 0.05 && ((iv_flags_of(iv, world.y) & IV_TUBE_SPEC) != 0u || ((SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && ng.y > 0.70));
     iv_tube_inv_basis = iv_inv_basis_of(iv, world.y);
     var local_lit = sky_local_lights_ao(world, n, v, loc_diff, f0, rough_loc, ao);
     iv_tube_on = false;
