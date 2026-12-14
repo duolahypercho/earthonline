@@ -231,6 +231,30 @@ pub const SWITCHES: &[Switch] = &[
     row("", "--no-tree-impostor-shadow", C::Args, L::Leaves, true, true, "eo-render tree_impostors::set_shadows (main.rs)", "(with --tree-impostors) the impostors cast into the far sun map")
         .probe(|a, _| Some(a.props2.tree_impostor_shadow))
         .calls(&["tree_impostors::set_shadows("]),
+    row("--photoreal-trees", "--no-photoreal-trees", C::Args, L::Query, false, true, "eo-props survey_models::configure (main.rs configure_survey_foliage)", "generated forms for positively identified, placed street trees (its --no- form also turns off --photoreal-impostors)")
+        .probe(|a, _| Some(a.props2.photoreal_trees))
+        .calls(&["survey_models::configure(", "survey_models::enabled("]),
+    row("--photoreal-impostors", "--no-photoreal-impostors", C::Args, L::Query, false, true, "eo-render impostor_bake::set_photoreal (main.rs configure_survey_foliage)", "(with --tree-impostors) octahedral impostors for identified survey species")
+        .group("--no-photoreal-trees")
+        .probe(|a, _| Some(a.props2.photoreal_impostors))
+        .calls(&["set_photoreal(", "photoreal("]),
+    row("", "--no-photoreal-trees-cache", C::Args, L::Leaves, true, true, "eo-app props.rs (`photoreal_trees_cache`)", "the photoreal survey trees and geometry impostors read from and written to the cache (same pixels)")
+        .probe(|a, _| Some(a.props2.photoreal_trees_cache)),
+    row("--natural-leaves", "--no-natural-leaves", C::Args, L::Query, false, true, "eo-props survey_models::set_natural_leaves (main.rs configure_survey_foliage; eztree::build_ez_tree)", "curved leaf sprays and individual blades on near trees")
+        .probe(|a, _| Some(a.props2.natural_leaves))
+        .calls(&["set_natural_leaves(", "natural_leaves("]),
+    row("--leaf-geometry", "--no-leaf-geometry", C::Args, L::Query, false, true, "eo-props survey_models::set_leaf_geometry (main.rs configure_survey_foliage)", "(with --photoreal-trees --natural-leaves) close camera leaf meshes on surveyed trees")
+        .probe(|a, _| Some(a.props2.leaf_geometry))
+        .calls(&["set_leaf_geometry(", "leaf_geometry("]),
+    row("--leaf-shapes", "--no-leaf-shapes", C::Args, L::Query, false, true, "eo-props survey_models::leaf_shapes::set (main.rs configure_survey_foliage; eo-render props_leaf_shapes.wgsl)", "(with --leaf-geometry) cut each species kind's own leaves out of the close blade polygons")
+        .probe(|a, _| Some(a.props2.leaf_shapes))
+        .calls(&["leaf_shapes::set(", "leaf_shapes::enabled("]),
+    row("--geometry-impostors", "--no-geometry-impostors", C::Args, L::Query, false, true, "eo-render impostor_bake::set_geometry_impostors (main.rs configure_survey_foliage)", "(with --leaf-geometry --photoreal-impostors --tree-impostors) bake distant impostors from close leaf-geometry models")
+        .probe(|a, _| Some(a.props2.geometry_impostors))
+        .calls(&["set_geometry_impostors("]),
+    row("--plane-crowns", "--no-plane-crowns", C::Args, L::Query, false, true, "eo-render impostor_bake::set_plane_crowns (main.rs configure_survey_foliage)", "(with --photoreal-impostors) finer distant impostor views for the surveyed plane species")
+        .probe(|a, _| Some(a.props2.plane_crowns))
+        .calls(&["set_plane_crowns(", "plane_crowns("]),
     row("", "--no-hlod-trees", C::CommandLine, L::Leaves, true, true, "eo-render hlod::HlodOptions::from_env (`trees`); eo-app props.rs `ti_on`", "the distant trees' far layer (hlod_trees)")
         .calls(&["HlodOptions::from_env("]),
     row("", "--no-far-tree-density", C::CommandLine, L::Leaves, true, true, "eo-render far_city::FarCity::from_args (`tree_density`, hlod_trees.rs)", "the far layer's park trees sampled finer than the old 512 m blocks")
@@ -384,6 +408,21 @@ pub const SWITCHES: &[Switch] = &[
     row("--foliage-photoreal", "--no-foliage-photoreal", C::PlayGlobals, L::Query, false, true, "eo-render props_lib2::foliage_photoreal (props_leaf_pbr.wgsl, props_draw.wgsl)", "multi-bounce foliage light, backlit leaf translucency and cuticle sheen")
         .probe(|a, r| pg(a, crate::play::PlayGlobals::foliage_photoreal).or(Some(eo_render::props_lib2::foliage_photoreal_in_args(r))))
         .calls(&["set_foliage_photoreal(", "foliage_photoreal_enabled("]),
+    row("--corridor-grass", "--no-corridor-grass", C::PlayGlobals, L::Query, false, true, "eo-landmarks ground_cover::corridor_grass (lawn_blades, ground_plants, vegetation, filbert_foliage)", "corridor hillside 3D grass blades, Market Street open-parcel coastal ground cover and Filbert/Embarcadero garden understory")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::corridor_grass).or(Some(eo_landmarks::ground_cover::corridor_grass_last_given(r).unwrap_or(false))))
+        .calls(&["set_corridor_grass(", "corridor_grass("]),
+    row("--vlog-street-assets", "--no-vlog-street-assets", C::PlayGlobals, L::Query, false, true, "eo-props vlog_street_props::enabled (eo-props vlog_street_props, eo-render props_lib/props_lib2, eo-app props)", "citywide San Francisco street-vlog 4K hero props (Recology carts, Gamewell boxes, JCDecaux kiosks, cafe parklets, AWSS hydrants, Bigbelly bins) and shipped prop reuse")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::vlog_street_assets).or(Some(eo_props::vlog_street_props::last_given(r).unwrap_or(false))))
+        .calls(&["vlog_street_props::set_enabled(", "vlog_street_props::enabled("]),
+    row("--street-props-4k", "--no-street-props-4k", C::PlayGlobals, L::Query, false, true, "eo-assets street_props_4k::enabled (eo-render props_lib/props_lib2, eo-app props)", "Cycles-baked 4K PBR hero upgrades for 10 recurring San Francisco sidewalk street props (transit shelter, bench, historic lamp, parking meter, pay station, mailbox, newsbox, bike rack, cafe set, sandwich board)")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::street_props_4k).or(Some(eo_assets::street_props_4k::last_given(r).unwrap_or(false))))
+        .calls(&["street_props_4k::set_enabled(", "street_props_4k::enabled("]),
+    row("--frontage-paths", "--no-frontage-paths", C::PlayGlobals, L::Query, false, true, "eo-render front_yard::frontage_paths (eo-render front_yard, eo-render kit)", "4K CC0 masonry/stone residential entry paths, beveled path curbing, recessed storefront entry vestibules, and narrow between-building side passages")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::frontage_paths).or(Some(eo_render::front_yard::frontage_paths_last_given(r).unwrap_or(false))))
+        .calls(&["front_yard::set_frontage_paths(", "front_yard::frontage_paths("]),
+    row("--real-switchbacks", "--no-real-switchbacks", C::PlayGlobals, L::Query, false, true, "eo-street options::real_switchbacks (eo-street streetscape_adapter, eo-render street_pbr, eo-props switchback_plants)", "localized 1:1 curve-aligned 4K brick switchbacks, light-grey curved retaining walls, flanking brick stairs, and terraced gardens activated strictly on switchback tiles")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::real_switchbacks).or(Some(eo_street::options::real_switchbacks_last_given(r).unwrap_or(false))))
+        .calls(&["options::set_real_switchbacks(", "options::real_switchbacks("]),
     // (`--no-turf` is this row's group because eo-render lawn_blades.rs `enabled` reads it too)
     row("", "--no-lawn-blades", C::CommandLine, L::Leaves, true, true, "eo-render lawn_blades::enabled", "the near 3D lawn blades (drawn only with --turf)")
         .group("--no-turf"),
@@ -402,6 +441,8 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["set_a_from_args(", "SET_A_LEAF_LITTER"]),
     row("--natural-ground", "--no-natural-ground", C::Args, L::Leaves, false, false, "eo-render look natural_ground (terrain_cover.rs, terrain_cover.wgsl; ShaderFeatures::natural_ground)", "unbuilt, unirrigated ground (hills, coastal scrub, wild grassland) as a statistical canopy of grass, scrub and wood over its floor (opt-in, not in the play look)")
         .probe(|a, _| Some(a.look.natural_ground)),
+    row("--natural-grass", "--no-natural-grass", C::Args, L::Leaves, false, false, "eo-render look natural_grass (lawn_blades.rs, draw.wgsl; ShaderFeatures::natural_grass)", "opt-in natural lawn turf variation and sward floor field (with --turf, not in the play look)")
+        .probe(|a, _| Some(a.look.natural_grass)),
     // ---- the street trees' leaf light by tier (eo-render look AAA bits) ----
     row("--leaf-tint", "--no-leaf-tint", C::Tier, L::Tier, false, true, "eo-render look AAA_LEAF_TINT (props_draw.wgsl t_col)", "the street trees' light through their leaves tinted a fixed yellow-green")
         .group("--no-aaa-buildings")
@@ -627,6 +668,15 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["yards::set_enabled(", "yards::enabled("]),
     row("--house-street-garden", "--no-house-street-garden", C::Args, L::Leaves, false, false, "eo-app house.rs (house/street_garden.rs)", "the Beaver Street house's surveyed front planter, its rosettes and grass clumps")
         .probe(|a, _| Some(a.house_street_garden)),
+    // ---- Palace of Fine Arts garden and turf (eo-landmarks palace, eo-render landmarks) ----
+    row("--palace-garden", "--no-palace-garden", C::CommandLine, L::Leaves, false, false, "eo-landmarks palace::garden (eo-app props.rs, props/vegetation.rs; eo-render look PALACE_GARDEN)", "the Palace of Fine Arts lagoon garden beds, trees, shrubs and ground cover (opt-in)")
+        .calls(&["palace::garden("]),
+    row("--palace-verge", "--no-palace-verge", C::CommandLine, L::Leaves, false, false, "eo-landmarks palace::verge (eo-app props/vegetation/palace.rs; eo-render landmarks PALACE_VERGE)", "the Palace of Fine Arts east walk verge plantings and lagoon edge layers (opt-in, with --palace-garden)")
+        .calls(&["palace::verge("]),
+    row("--palace-lawn-layers", "--no-palace-lawn-layers", C::CommandLine, L::Leaves, false, false, "eo-render landmarks::palace_lawn_layers (palace_turf.wgsl, lawn_blades_draw.wgsl)", "layered turf shading and paving-edge distance field on the Palace of Fine Arts lawns (opt-in, with --palace-garden)")
+        .calls(&["palace_lawn_layers("]),
+    row("--palace-turf-cover", "--no-palace-turf-cover", C::CommandLine, L::Leaves, false, false, "eo-render landmarks::palace_turf_cover (palace_turf.wgsl, lawn_blades_draw.wgsl)", "living-leaf turf cover on the Palace of Fine Arts lawns and east verge (opt-in, with --palace-lawn-layers)")
+        .calls(&["palace_turf_cover("]),
     // ---- taken by the `--ui` window's parser only (ui.rs:880, "main's roofs_flags"), read by nothing since e79a3fb02 ----
     row("--yard-lidar-trees", "--no-yard-lidar-trees", C::CommandLine, L::Leaves, false, false, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it: main.rs:3634-3645)", "INERT: eo-props lidar_trees::set_enabled (lidar_trees.rs:40) has no caller since e79a3fb02, so ENABLED stays false (lidar_trees.rs:38) and the residential lidar trees (eo-app props.rs:2690) are never drawn. main.rs and play.rs refuse it")
         .inert()
@@ -668,6 +718,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-front-yards", "as --front-yards"),
     ("--canopy-shade", "the trees' and the corridor palms' crowns shading the ground with measured crown optics (eo-look light_truth canopy_shade, LI5.4): light"),
     ("--no-canopy-shade", "as --canopy-shade"),
+    ("--rt-canopy", "lightweight tree-crown canopy proxy hulls in RtScene for DDGI radiance-cache occlusion and bounce (eo-render rt_scene.rs): light"),
+    ("--no-rt-canopy", "as --rt-canopy"),
     ("--palm-leaf-light", "the sun and sky through a palm leaflet as a measured leaf passes them (eo-look light_truth palm_leaf_light, draw.wgsl PL_LEAF_LUM): light"),
     ("--no-palm-leaf-light", "as --palm-leaf-light"),
     ("--fit-name-blades", "a mast arm's Street Name sign scaled down to fit between its heads (eo-props signal_poles.rs, CA MUTCD 2D.43): signs"),
@@ -720,14 +772,14 @@ pub const UI_ONLY: &[&str] = &["--yard-lidar-trees", "--no-yard-lidar-trees", "-
 /// census keeps this list exact; the window's parsing is A2's (`--ui` is not the play look).
 pub const UI_REFUSES: &[&str] = &[
     "--bank-casters", "--bare-ground", "--canopy-light", "--crown-light", "--far-palms", "--fern-pinnae", "--ground-cover", "--grove-trees", "--hill-cover", "--house-street-garden", "--ivy-albedo", "--lawn-albedo",
-    "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--mown-grass", "--natural-ground",
+    "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--mown-grass", "--natural-grass", "--natural-ground",
     "--no-bank-casters", "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
     "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-coastal-trees", "--no-crown-light", "--no-far-palms", "--no-far-species",
     "--no-far-tree-density", "--no-far-tree-light", "--no-fern-pinnae", "--no-flora", "--no-flora-flowers", "--no-gg2-far", "--no-gg2-vegetation", "--no-gg3",
     "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grove-trees", "--no-grass-ramp", "--no-grass2", "--no-grass3", "--no-ground-cover",
     "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-ivy-albedo", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
     "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-meadow-breakup", "--no-meadow-cover",
-    "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
+    "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-grass", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
     "--no-park-aaa-assets", "--no-park-aerial-ground", "--no-park-bank-flowers", "--no-park-bed-edges", "--no-park-canopy", "--no-park-conservatory",
     "--no-park-crown-views", "--no-park-cycle-verge", "--no-park-flower-detail", "--no-park-ground-cover", "--no-park-habitat", "--no-park-margins",
     "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-plant-cast-rule", "--no-plant-detail", "--no-scrub-bloom",
@@ -853,23 +905,47 @@ mod tests {
         lawn_mask_threads: bool,
         lawn: [bool; 3],
         foliage_photoreal: bool,
+        corridor_grass: bool,
+        vlog_street_assets: bool,
+        street_props_4k: bool,
+        frontage_paths: bool,
+        real_switchbacks: bool,
         tree_impostors: [bool; 2],
-        render: [bool; 5],
+        survey_models: [bool; 7],
+        impostor_bake: [bool; 3],
+        render: [bool; 8],
         pbr_pipeline: (u32, u32),
         agents: [bool; 3],
     }
 
     impl Globals {
         fn keep() -> Self {
+            use eo_props::survey_models as sm;
             use eo_render::lawn_blades::sward as sw;
-            use eo_render::{agents as ag, tree_impostors as ti};
+            use eo_render::{agents as ag, impostor_bake as ib, tree_impostors as ti};
             Globals {
                 palm_detail: eo_landmarks::features::palm_detail(),
                 lawn_mask_threads: eo_render::lawn_blades::lawn_mask_threads(),
                 lawn: [sw::lawn_mix_enabled(), sw::lawn_kinds_enabled(), sw::lawn_photoreal_enabled()],
                 foliage_photoreal: eo_render::props_lib2::foliage_photoreal_enabled(),
+                corridor_grass: eo_landmarks::ground_cover::corridor_grass(),
+                vlog_street_assets: eo_props::vlog_street_props::enabled(),
+                street_props_4k: eo_assets::street_props_4k::enabled(),
+                frontage_paths: eo_render::front_yard::frontage_paths(),
+                real_switchbacks: eo_street::options::real_switchbacks(),
                 tree_impostors: [ti::requested(), ti::shadows()],
-                render: [eo_render::rt_scene::wanted(), eo_render::shade_fix::enabled(), eo_render::hybrid_rooms::enabled(), eo_render::light_balance::enabled(), eo_render::optics_pbr::enabled()],
+                survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
+                impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
+                render: [
+                    eo_render::rt_scene::wanted(),
+                    eo_render::shade_fix::enabled(),
+                    eo_render::hybrid_rooms::enabled(),
+                    eo_render::light_balance::enabled(),
+                    eo_render::optics_pbr::enabled(),
+                    eo_render::rt_scene::rt_canopy(),
+                    eo_render::rt_scene::rt_underground(),
+                    eo_render::rt_scene::rt_emissive_bounce(),
+                ],
                 pbr_pipeline: eo_render::pbr_pipeline::snapshot(),
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
             }
@@ -878,21 +954,39 @@ mod tests {
 
     impl Drop for Globals {
         fn drop(&mut self) {
+            use eo_props::survey_models as sm;
             use eo_render::lawn_blades::sward as sw;
-            use eo_render::{agents as ag, tree_impostors as ti};
+            use eo_render::{agents as ag, impostor_bake as ib, tree_impostors as ti};
             eo_landmarks::features::set_palm_detail(self.palm_detail);
             eo_render::lawn_blades::set_lawn_mask_threads(self.lawn_mask_threads);
             sw::set_lawn_mix(self.lawn[0]);
             sw::set_lawn_kinds(self.lawn[1]);
             sw::set_lawn_photoreal(self.lawn[2]);
             eo_render::props_lib2::set_foliage_photoreal(self.foliage_photoreal);
+            eo_landmarks::ground_cover::set_corridor_grass(self.corridor_grass);
+            eo_props::vlog_street_props::set_enabled(self.vlog_street_assets);
+            eo_assets::street_props_4k::set_enabled(self.street_props_4k);
+            eo_render::front_yard::set_frontage_paths(self.frontage_paths);
+            eo_street::options::set_real_switchbacks(self.real_switchbacks);
             ti::set_enabled(self.tree_impostors[0]);
             ti::set_shadows(self.tree_impostors[1]);
+            sm::set_natural_leaves(self.survey_models[0]);
+            sm::configure(self.survey_models[1], self.survey_models[2]);
+            sm::set_leaf_geometry(self.survey_models[3]);
+            sm::set_botanical_box(self.survey_models[4]);
+            sm::set_box_growth(self.survey_models[5]);
+            sm::leaf_shapes::set(self.survey_models[6]);
+            ib::set_photoreal(self.impostor_bake[0]);
+            ib::set_geometry_impostors(self.impostor_bake[1]);
+            ib::set_plane_crowns(self.impostor_bake[2]);
             eo_render::rt_scene::set_wanted(self.render[0]);
             eo_render::shade_fix::set_enabled(self.render[1]);
             eo_render::hybrid_rooms::set_enabled(self.render[2]);
             eo_render::light_balance::set_enabled(self.render[3]);
             eo_render::optics_pbr::set_enabled(self.render[4]);
+            eo_render::rt_scene::set_rt_canopy(self.render[5]);
+            eo_render::rt_scene::set_rt_underground(self.render[6]);
+            eo_render::rt_scene::set_rt_emissive_bounce(self.render[7]);
             eo_render::pbr_pipeline::restore(self.pbr_pipeline);
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);

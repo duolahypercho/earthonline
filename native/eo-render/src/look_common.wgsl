@@ -579,3 +579,126 @@ fn lk_sky_dome(dir: vec3<f32>) -> vec3<f32> {
     let below = lk_smooth(0.035, -0.02, d.y);
     return mix(base, haze, clamp(band + below * 0.94, 0.0, 1.0));
 }
+// ---- Glass optics: the one place for the glass maths every pipeline shares ----
+// Building panes, city glass, car and rail glass, far facades and the traced
+// reflections all read their Fresnel here, so a change to how glass reflects is
+// made once. Pure scalar maths only (no environment reads), so the ray-traced
+// passes, which get this file but not look_light.wgsl, can call it too.
+// `nv` is the cosine between the normal and the eye, already guarded by the caller
+// (each site keeps its own floor, 0, 1e-4 or 1e-3, so its output is unchanged).
+
+// Schlick's Fresnel from a face's reflectance head-on `f0`, at exponent `p`
+// (5 is Schlick's own; the double-pane estimates use 4).
+fn glass_schlick(f0: f32, nv: f32, p: f32) -> f32 {
+    return f0 + (1.0 - f0) * pow(1.0 - nv, p);
+}
+
+fn glass_schlick3(f0: vec3<f32>, nv: f32, p: f32) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - nv, p);
+}
+
+// Two faces of reflectance `r` with the light bouncing between them (a single
+// sheet's two faces, or a sealed double-pane unit read as one coated face):
+// `2R / (1 + R)`, no absorption (rooms.wgsl `rm_pane_igu` is the absorbing model).
+fn glass_igu(r: f32) -> f32 {
+    return (2.0 * r) / (1.0 + r);
+}
+
+fn glass_igu3(r: vec3<f32>) -> vec3<f32> {
+    return (2.0 * r) / (vec3<f32>(1.0) + r);
+}
+
+// The share of a traced reflection kept under the surface's specular occlusion
+// `so`: real rays already resolve what blocks them, so only a little of the
+// screen's occlusion is applied on top.
+fn glass_trace_occ(so: f32) -> f32 {
+    return mix(0.86, 1.0, so);
+}
+
+// What a coated pane of reflectance `f0` reflects beyond the plain 0.04 the
+// light rig already gives every glass face (far facades: hlod_draw.wgsl
+// `hl_glass_sky`, far_box.wgsl `fb_glass_sky`).
+fn glass_far_extra(f0: vec3<f32>, nv: f32) -> vec3<f32> {
+    let fres = pow(1.0 - nv, 5.0);
+    let f = f0 + (vec3<f32>(1.0) - f0) * fres;
+    return max(f - vec3<f32>(0.04 + 0.96 * fres), vec3<f32>(0.0));
+}
+// sf:MIP_BIAS+
+
+// Global negative MIP bias gradient scale (`look.cam_fwd.w` carries log2 bias <= 0.0):
+// scales screen-space UV gradients by 2^bias when TSR or TAAU/DRS is active.
+fn taau_grad_scale() -> f32 {
+    return select(1.0, exp2(look.cam_fwd.w), look.cam_fwd.w < -1e-4);
+}
+// sf:end
+// sf:DRS+
+// Zero-allocation dynamic resolution scaling active sub-rect helpers.
+// `look.wb[0].w`, `look.wb[1].w`: current frame active scene sub-rect `(rw, rh)` (even, clamped 64..=out).
+// `look.wb[2].w`, `look.dome_zenith.w`: previous frame half-res AO/GI sub-rect `(ao_w, ao_h)` matching `look.ao_vp`.
+fn drs_active_dims(alloc: vec2<u32>) -> vec2<i32> {
+    let hi = max(vec2<i32>(alloc), vec2<i32>(1));
+    if (look.wb[0].w > 0.5 && look.wb[1].w > 0.5) {
+        return clamp(vec2<i32>(i32(look.wb[0].w + 0.5), i32(look.wb[1].w + 0.5)), vec2<i32>(1), hi);
+    }
+    return hi;
+}
+
+fn drs_ao_dims(alloc: vec2<u32>) -> vec2<i32> {
+    let hi = max(vec2<i32>(alloc), vec2<i32>(1));
+    if (look.wb[2].w > 0.5 && look.dome_zenith.w > 0.5) {
+        return clamp(vec2<i32>(i32(look.wb[2].w + 0.5), i32(look.dome_zenith.w + 0.5)), vec2<i32>(1), hi);
+    }
+    return hi;
+}
+
+fn drs_clamp_uv(uv: vec2<f32>, act: vec2<f32>, alloc: vec2<f32>) -> vec2<f32> {
+    let a = max(alloc, vec2<f32>(1.0));
+    let scale = clamp(act / a, vec2<f32>(0.0), vec2<f32>(1.0));
+    let ht = 0.5 / a;
+    return clamp(uv * scale, ht, max(scale - ht, ht));
+}
+// sf:end
+// sf:PROCEDURAL_AA_ALL+
+// Analytic box-filtered procedural anti-aliasing (`--procedural-aa` / `--no-procedural-aa`,
+// `SF_PROCEDURAL_AA`): band-limits high-frequency procedural steps, periodic stripes, grids,
+// and sine waves over the screen-space pixel footprint `fw`, converging smoothly to the exact
+// analytical DC mean as frequency approaches Nyquist. Compiled out completely when off.
+
+fn aa_smooth_step(edge: f32, x: f32, fw: f32) -> f32 {
+    return clamp((x - edge) / max(fw, 1e-4) + 0.5, 0.0, 1.0);
+}
+
+fn aa_filtered_stripe(coord: f32, duty: f32, fw: f32) -> f32 {
+    let d = clamp(duty, 0.0, 1.0);
+    if (d <= 0.0) {
+        return 0.0;
+    }
+    if (d >= 1.0) {
+        return 1.0;
+    }
+    let w = max(fw, 1e-4);
+    let u = fract(coord);
+    let x0 = u - 0.5 * w;
+    let x1 = u + 0.5 * w;
+    let i0 = floor(x0) * d + min(fract(x0), d);
+    let i1 = floor(x1) * d + min(fract(x1), d);
+    let box_avg = clamp((i1 - i0) / w, 0.0, 1.0);
+    return mix(box_avg, d, smoothstep(0.75, 1.5, w));
+}
+
+fn aa_filtered_line(coord: f32, line_w: f32, fw: f32) -> f32 {
+    let d = clamp(line_w, 0.0, 1.0);
+    return aa_filtered_stripe(coord + 0.5 * d, d, fw);
+}
+
+fn aa_filtered_grid(coord: vec2<f32>, line_w: vec2<f32>, fw: vec2<f32>) -> f32 {
+    let lx = aa_filtered_line(coord.x, line_w.x, fw.x);
+    let ly = aa_filtered_line(coord.y, line_w.y, fw.y);
+    return lx + ly - lx * ly;
+}
+
+fn aa_filtered_sin(phase: f32, fw_phase: f32) -> f32 {
+    let fw = min(max(fw_phase, 0.0), 32.0);
+    return sin(phase) * exp(-0.125 * fw * fw);
+}
+// sf:end

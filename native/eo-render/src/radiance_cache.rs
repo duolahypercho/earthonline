@@ -136,6 +136,9 @@ pub struct RadianceCacheConfig {
     pub bounce_gain: f32,
     /// Debug visualization mode (`EO_RADIANCE_CACHE_DEBUG`: 0 off, 1 irradiance, 2 cascade, 3 confidence).
     pub debug_mode: u32,
+    /// Adaptively lower temporal hysteresis and boost Cascade-0 share during rapid lighting,
+    /// weather, camera-warp, or underground transitions (`EO_RC_ADAPTIVE=0` disables).
+    pub adaptive_convergence: bool,
 }
 
 impl Default for RadianceCacheConfig {
@@ -148,6 +151,7 @@ impl Default for RadianceCacheConfig {
             view_bias: 0.16,
             bounce_gain: 0.85,
             debug_mode: 0,
+            adaptive_convergence: true,
         }
     }
 }
@@ -158,6 +162,11 @@ impl RadianceCacheConfig {
         if let Ok(v) = std::env::var("EO_RC_DEBUG").or_else(|_| std::env::var("EO_RADIANCE_CACHE_DEBUG")) {
             if let Ok(d) = v.parse::<u32>() {
                 cfg.debug_mode = d;
+            }
+        }
+        if let Ok(v) = std::env::var("EO_RC_ADAPTIVE") {
+            if v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") {
+                cfg.adaptive_convergence = false;
             }
         }
         cfg
@@ -172,6 +181,7 @@ impl RadianceCacheConfig {
             "view_bias": self.view_bias,
             "bounce_gain": self.bounce_gain,
             "debug_mode": self.debug_mode,
+            "adaptive_convergence": self.adaptive_convergence,
             "cascades": CASCADES,
             "total_probes": TOTAL_PROBES,
         })
@@ -207,6 +217,8 @@ pub struct RadianceCacheStats {
     pub probes_updated: u64,
     pub probes_scrolled: u64,
     pub dirty_backlog: usize,
+    pub effective_hysteresis: f32,
+    pub adaptive_stress: f32,
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
@@ -219,10 +231,291 @@ impl RadianceCacheStats {
             "probes_updated": self.probes_updated,
             "probes_scrolled": self.probes_scrolled,
             "dirty_backlog": self.dirty_backlog,
+            "effective_hysteresis": self.effective_hysteresis,
+            "adaptive_stress": self.adaptive_stress,
             "target_bytes": target_bytes,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Adaptive real-time temporal convergence for lighting, weather, and warp shifts
+// ---------------------------------------------------------------------------
+
+/// Minimum effective temporal hysteresis during a maximum lighting or environment shift.
+pub const ADAPTIVE_MIN_HYSTERESIS: f32 = 0.45;
+/// Sun direction angular deadband (radians, ~0.86 deg) below which slow drift keeps steady state.
+const ADAPTIVE_SUN_ANGLE_DEADBAND_RAD: f32 = 0.015;
+/// Sun direction angular jump (radians, ~11.5 deg) producing full adaptive response.
+const ADAPTIVE_SUN_ANGLE_FULL_RAD: f32 = 0.20;
+/// Relative luminance change deadband (3%) below which steady-state frames keep base hysteresis.
+const ADAPTIVE_LUMA_REL_DEADBAND: f32 = 0.03;
+/// Relative luminance change (45%) producing full adaptive response.
+const ADAPTIVE_LUMA_REL_FULL: f32 = 0.45;
+/// Minimum linear luminance floor used as relative-change denominator to avoid dark noise spikes.
+const ADAPTIVE_LUMA_FLOOR: f32 = 0.05;
+/// Camera jump distance deadband (m) below which normal movement does not trigger lighting stress.
+const ADAPTIVE_CAM_JUMP_DEADBAND_M: f32 = 12.0;
+/// Camera jump distance (m) producing full adaptive response.
+const ADAPTIVE_CAM_JUMP_FULL_M: f32 = 40.0;
+/// Per-frame exponential recovery factor (`0.78^16 ≈ 0.019 < 0.02`, recovering in ~12-16 calm frames).
+const ADAPTIVE_RECOVERY_DECAY: f32 = 0.78;
+/// Stress snap-to-zero threshold so steady-state frames return cleanly to exact `base_hysteresis`.
+const ADAPTIVE_STRESS_EPS: f32 = 0.02;
+
+#[inline]
+fn rgb_luma(rgb: [f32; 3]) -> f32 {
+    0.2126 * rgb[0].max(0.0) + 0.7152 * rgb[1].max(0.0) + 0.0722 * rgb[2].max(0.0)
+}
+
+/// Per-frame lighting and camera snapshot driving [`AdaptiveConvergence`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightingSnapshot {
+    /// Unit vector toward the key light (sun while up, moon at night).
+    pub sun_dir: Vec3,
+    /// Linear key light (sun/moon) radiance luminance.
+    pub sun_luma: f32,
+    /// Linear sky + ambient irradiance luminance.
+    pub sky_luma: f32,
+    /// Current camera world position (metres).
+    pub camera_pos: Vec3,
+    /// True when the camera is below street level (e.g. tunnel or underground station).
+    pub underground: bool,
+}
+
+impl LightingSnapshot {
+    /// Construct from explicit RGB sun radiance and sky ambient irradiance.
+    pub fn new(
+        sun_dir: Vec3,
+        sun_radiance: [f32; 3],
+        sky_ambient: [f32; 3],
+        camera_pos: Vec3,
+        underground: bool,
+    ) -> Self {
+        Self {
+            sun_dir: sun_dir.normalize_or_zero(),
+            sun_luma: rgb_luma(sun_radiance),
+            sky_luma: rgb_luma(sky_ambient),
+            camera_pos,
+            underground,
+        }
+    }
+
+    /// Extract a lighting snapshot from a [`eo_look::LookFrame`].
+    pub fn from_look_frame(frame: &eo_look::LookFrame, camera_pos: Vec3, underground: bool) -> Self {
+        let sun_dir = Vec3::new(
+            frame.key_dir[0] as f32,
+            frame.key_dir[1] as f32,
+            frame.key_dir[2] as f32,
+        )
+        .normalize_or_zero();
+        let sun_rgb = [frame.key[0] as f32, frame.key[1] as f32, frame.key[2] as f32];
+        let sky_rig_rgb = [
+            (frame.hemi_sky[0] + frame.ambient[0]) as f32,
+            (frame.hemi_sky[1] + frame.ambient[1]) as f32,
+            (frame.hemi_sky[2] + frame.ambient[2]) as f32,
+        ];
+        // Include DC spherical-harmonic sky irradiance so physical-sky weather shifts are captured
+        // even when legacy rig terms are muted.
+        const Y00: f32 = 0.282_094_8;
+        let sh0_rgb = [
+            frame.env_sh[0][0] as f32 * Y00,
+            frame.env_sh[0][1] as f32 * Y00,
+            frame.env_sh[0][2] as f32 * Y00,
+        ];
+        Self {
+            sun_dir,
+            sun_luma: rgb_luma(sun_rgb),
+            sky_luma: rgb_luma(sky_rig_rgb).max(rgb_luma(sh0_rgb)),
+            camera_pos,
+            underground,
+        }
+    }
+
+    /// Extract a lighting snapshot from [`crate::look::LookGpu`].
+    pub fn from_look(look: &crate::look::LookGpu, camera_pos: Vec3, underground: bool) -> Self {
+        Self::from_look_frame(&look.frame(), camera_pos, underground)
+    }
+}
+
+/// Per-frame output of [`AdaptiveConvergence::step`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptiveStep {
+    /// Effective temporal hysteresis written to `RcUniform::params[0]`.
+    pub hysteresis: f32,
+    /// Normalized Cascade-0 (near-camera) probe-share boost in `[0.0, 1.0]`.
+    pub c0_boost: f32,
+    /// Instantaneous lighting/environment shift magnitude detected on this frame `[0.0, 1.0]`.
+    pub instant_delta: f32,
+    /// Smoothed active convergence stress in `[0.0, 1.0]`.
+    pub stress: f32,
+}
+
+/// Adaptive temporal convergence tracker for [`RadianceCache`].
+///
+/// Tracks the previous frame's sun direction, sun luminance, sky ambient luminance,
+/// camera position, and underground state. Rapid transitions (time-of-day steps,
+/// weather toggles, camera warps, or tunnel/subway entry/exit) lower effective
+/// temporal hysteresis from `base_hysteresis` (0.93) down to `0.45` and boost
+/// Cascade-0 probe update share, then exponentially recover back to `base_hysteresis`
+/// over ~12-16 calm frames with zero steady-state flicker.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AdaptiveConvergence {
+    prev_sun_dir: Option<Vec3>,
+    prev_sun_luma: Option<f32>,
+    prev_sky_luma: Option<f32>,
+    prev_camera_pos: Option<Vec3>,
+    prev_underground: Option<bool>,
+    stress: f32,
+}
+
+impl AdaptiveConvergence {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn stress(&self) -> f32 {
+        self.stress
+    }
+
+    pub fn is_adapting(&self) -> bool {
+        self.stress > 0.0
+    }
+
+    /// Advance one frame using a full [`LightingSnapshot`].
+    pub fn step(&mut self, snap: LightingSnapshot, base_hysteresis: f32, enabled: bool) -> AdaptiveStep {
+        let base_h = base_hysteresis.clamp(0.0, 0.99);
+        if !enabled {
+            self.prev_sun_dir = Some(snap.sun_dir);
+            self.prev_sun_luma = Some(snap.sun_luma);
+            self.prev_sky_luma = Some(snap.sky_luma);
+            self.prev_camera_pos = Some(snap.camera_pos);
+            self.prev_underground = Some(snap.underground);
+            self.stress = 0.0;
+            return AdaptiveStep {
+                hysteresis: base_h,
+                c0_boost: 0.0,
+                instant_delta: 0.0,
+                stress: 0.0,
+            };
+        }
+
+        let sun_dir_delta = match (self.prev_sun_dir, self.prev_sun_luma) {
+            (Some(prev_dir), Some(prev_sl))
+                if prev_dir.length_squared() > 0.25
+                    && snap.sun_dir.length_squared() > 0.25
+                    && prev_sl.max(snap.sun_luma) > 0.01 =>
+            {
+                let angle = prev_dir.dot(snap.sun_dir).clamp(-1.0, 1.0).acos();
+                ((angle - ADAPTIVE_SUN_ANGLE_DEADBAND_RAD)
+                    / (ADAPTIVE_SUN_ANGLE_FULL_RAD - ADAPTIVE_SUN_ANGLE_DEADBAND_RAD))
+                    .clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+
+        let sun_luma_delta = match self.prev_sun_luma {
+            Some(prev_sl) => {
+                let denom = prev_sl.max(snap.sun_luma).max(ADAPTIVE_LUMA_FLOOR);
+                let rel = (snap.sun_luma - prev_sl).abs() / denom;
+                ((rel - ADAPTIVE_LUMA_REL_DEADBAND)
+                    / (ADAPTIVE_LUMA_REL_FULL - ADAPTIVE_LUMA_REL_DEADBAND))
+                    .clamp(0.0, 1.0)
+            }
+            None => 0.0,
+        };
+
+        let sky_luma_delta = match self.prev_sky_luma {
+            Some(prev_sky) => {
+                let denom = prev_sky.max(snap.sky_luma).max(ADAPTIVE_LUMA_FLOOR);
+                let rel = (snap.sky_luma - prev_sky).abs() / denom;
+                ((rel - ADAPTIVE_LUMA_REL_DEADBAND)
+                    / (ADAPTIVE_LUMA_REL_FULL - ADAPTIVE_LUMA_REL_DEADBAND))
+                    .clamp(0.0, 1.0)
+            }
+            None => 0.0,
+        };
+
+        let cam_jump_delta = match self.prev_camera_pos {
+            Some(prev_cam) if prev_cam.is_finite() && snap.camera_pos.is_finite() => {
+                let dist = prev_cam.distance(snap.camera_pos);
+                ((dist - ADAPTIVE_CAM_JUMP_DEADBAND_M)
+                    / (ADAPTIVE_CAM_JUMP_FULL_M - ADAPTIVE_CAM_JUMP_DEADBAND_M))
+                    .clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+
+        let underground_delta = match self.prev_underground {
+            Some(prev_ug) if prev_ug != snap.underground => 1.0,
+            _ => 0.0,
+        };
+
+        self.prev_sun_dir = Some(snap.sun_dir);
+        self.prev_sun_luma = Some(snap.sun_luma);
+        self.prev_sky_luma = Some(snap.sky_luma);
+        self.prev_camera_pos = Some(snap.camera_pos);
+        self.prev_underground = Some(snap.underground);
+
+        let instant_delta = sun_dir_delta
+            .max(sun_luma_delta)
+            .max(sky_luma_delta)
+            .max(cam_jump_delta)
+            .max(underground_delta);
+
+        self.finish_step(instant_delta, base_h)
+    }
+
+    /// Advance one frame when only camera position is available (legacy `encode` path).
+    pub fn step_camera_only(&mut self, camera_pos: Vec3, base_hysteresis: f32, enabled: bool) -> AdaptiveStep {
+        let base_h = base_hysteresis.clamp(0.0, 0.99);
+        if !enabled {
+            self.prev_camera_pos = Some(camera_pos);
+            self.stress = 0.0;
+            return AdaptiveStep {
+                hysteresis: base_h,
+                c0_boost: 0.0,
+                instant_delta: 0.0,
+                stress: 0.0,
+            };
+        }
+
+        let cam_jump_delta = match self.prev_camera_pos {
+            Some(prev_cam) if prev_cam.is_finite() && camera_pos.is_finite() => {
+                let dist = prev_cam.distance(camera_pos);
+                ((dist - ADAPTIVE_CAM_JUMP_DEADBAND_M)
+                    / (ADAPTIVE_CAM_JUMP_FULL_M - ADAPTIVE_CAM_JUMP_DEADBAND_M))
+                    .clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+        self.prev_camera_pos = Some(camera_pos);
+        self.finish_step(cam_jump_delta, base_h)
+    }
+
+    fn finish_step(&mut self, instant_delta: f32, base_h: f32) -> AdaptiveStep {
+        let decayed = self.stress * ADAPTIVE_RECOVERY_DECAY;
+        let next = decayed.max(instant_delta).clamp(0.0, 1.0);
+        self.stress = if next < ADAPTIVE_STRESS_EPS { 0.0 } else { next };
+
+        let min_h = ADAPTIVE_MIN_HYSTERESIS.min(base_h);
+        let hysteresis = if self.stress > 0.0 {
+            base_h - (base_h - min_h) * self.stress
+        } else {
+            base_h
+        };
+        AdaptiveStep {
+            hysteresis,
+            c0_boost: self.stress,
+            instant_delta,
+            stress: self.stress,
+        }
     }
 }
 
@@ -393,6 +686,56 @@ pub const fn gutter_src_cpu(lx: u32, ly: u32, oct_res: u32) -> (u32, u32) {
     (sx, sy)
 }
 
+/// Beer-Lambert RGB depth extinction coefficients (1/m) for underwater GI medium attenuation:
+/// red absorbs fastest, green second, blue penetrates deepest (mirrored in `radiance_cache.wgsl`
+/// and `rt_composite.wgsl`).
+pub const UW_SIGMA_RGB: [f32; 3] = [0.45, 0.15, 0.09];
+pub const UW_SCATTER_TINT: [f32; 3] = [0.04, 0.16, 0.24];
+pub const UW_SCATTER_SIGMA: [f32; 3] = [0.32, 0.13, 0.08];
+
+fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CPU mirror of `rt_composite.wgsl::rc_underwater_gi_atten`: attenuates dry-air indirect
+/// irradiance below `sea_level_y` via Beer-Lambert RGB extinction and blends smoothly across the
+/// waterline with depth-attenuated underwater scattering. Sealed interiors (`in_box`) are excluded.
+pub fn underwater_gi_atten_cpu(
+    world_y: f32,
+    sea_level_y: f32,
+    normal_y: f32,
+    dry_irr: [f32; 3],
+    in_box: f32,
+    wl_half: f32,
+    scatter_gain: f32,
+) -> [f32; 3] {
+    let uw_mask = 1.0 - smoothstep_cpu(0.05, 0.35, in_box);
+    if uw_mask <= 0.001 {
+        return dry_irr;
+    }
+    let wl = wl_half.max(0.05);
+    let raw_depth = sea_level_y - world_y;
+    if raw_depth <= -wl {
+        return dry_irr;
+    }
+    let submerge_w = smoothstep_cpu(-wl, wl, raw_depth) * uw_mask;
+    let depth = raw_depth.max(0.0);
+    let dry_luma = 0.2126 * dry_irr[0].max(0.0) + 0.7152 * dry_irr[1].max(0.0) + 0.0722 * dry_irr[2].max(0.0);
+    let up_w = 0.28 + (1.0 - 0.28) * (normal_y * 0.5 + 0.5).clamp(0.0, 1.0);
+    let scatter_ramp = smoothstep_cpu(0.0, 1.5, depth);
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let trans = (-UW_SIGMA_RGB[c] * depth).exp();
+        let scatter = UW_SCATTER_TINT[c] * (dry_luma * scatter_gain * up_w)
+            * (-UW_SCATTER_SIGMA[c] * depth).exp()
+            * scatter_ramp;
+        let uw = dry_irr[c] * trans + scatter;
+        out[c] = dry_irr[c] + (uw - dry_irr[c]) * submerge_w;
+    }
+    out
+}
+
 /// Select the tightest cascade covering `world` and its smooth 1-cell border fade `[0..1]`,
 /// mirroring `rc_eval_cascade` / `rc_sample_irradiance`'s cascade coverage logic.
 pub fn select_cascade_cpu(origin_spacing: [[f32; 4]; CASCADES], world: Vec3) -> Option<(usize, f32)> {
@@ -528,6 +871,19 @@ impl ProbeScheduler {
         false
     }
 
+    /// Compute per-cascade rolling-refresh probe shares for `rem` slots given `c0_boost` in `[0, 1]`.
+    /// Steady state (`c0_boost == 0`): `50% C0, 30% C1, 20% C2`.
+    /// Full transition boost (`c0_boost == 1`): `80% C0, 12% C1, 8% C2`.
+    pub fn rolling_shares(rem: usize, c0_boost: f32) -> [usize; CASCADES] {
+        let b = c0_boost.clamp(0.0, 1.0);
+        let c0_pct = (50.0 + 30.0 * b).round() as usize;
+        let c1_pct = (30.0 - 18.0 * b).round() as usize;
+        let c0 = (rem * c0_pct) / 100;
+        let c1 = (rem * c1_pct) / 100;
+        let c2 = rem.saturating_sub(c0 + c1);
+        [c0, c1, c2]
+    }
+
     /// Advance the 3 toroidal cascades for `camera_pos`, appending any invalidated probe flat
     /// indices to `out_resets` and populating up to `budget` entries `[cascade, tx, ty, tz]`
     /// into `out_updates`. Returns `(scrolled_count, active_count)`.
@@ -535,6 +891,19 @@ impl ProbeScheduler {
         &mut self,
         camera_pos: Vec3,
         budget: usize,
+        out_resets: &mut Vec<u32>,
+        out_updates: &mut Vec<[u32; 4]>,
+    ) -> (usize, usize) {
+        self.step_with_c0_boost(camera_pos, budget, 0.0, out_resets, out_updates)
+    }
+
+    /// Like [`Self::step`], with an optional Cascade-0 (near-camera) update-share boost
+    /// `c0_boost` in `[0.0, 1.0]` used during rapid lighting, weather, or underground shifts.
+    pub fn step_with_c0_boost(
+        &mut self,
+        camera_pos: Vec3,
+        budget: usize,
+        c0_boost: f32,
         out_resets: &mut Vec<u32>,
         out_updates: &mut Vec<[u32; 4]>,
     ) -> (usize, usize) {
@@ -600,12 +969,14 @@ impl ProbeScheduler {
         let gen_tag = self.select_gen;
 
         // Priority 1: Drain freshly scrolled dirty probes with balanced per-cascade shares
-        // (60% C0, 25% C1, 15% C2), spilling unused shares to remaining dirty cascades.
-        let dirty_shares = [
-            (budget * 60) / 100,
-            (budget * 25) / 100,
-            budget - (budget * 60) / 100 - (budget * 25) / 100,
-        ];
+        // (60% C0, 25% C1, 15% C2 at steady state; up to 80% C0 during fast lighting transitions),
+        // spilling unused shares to remaining dirty cascades.
+        let b = c0_boost.clamp(0.0, 1.0);
+        let d0_pct = (60.0 + 20.0 * b).round() as usize;
+        let d1_pct = (25.0 - 12.0 * b).round() as usize;
+        let d0 = (budget * d0_pct) / 100;
+        let d1 = (budget * d1_pct) / 100;
+        let dirty_shares = [d0, d1, budget.saturating_sub(d0 + d1)];
         for c in 0..CASCADES {
             let mut take = dirty_shares[c].min(budget - out_updates.len());
             while take > 0 {
@@ -636,14 +1007,11 @@ impl ProbeScheduler {
             }
         }
 
-        // Priority 2: Steady-state rolling refresh across all 3 cascades (50% C0, 30% C1, 20% C2).
+        // Priority 2: Rolling refresh across all 3 cascades (50% C0, 30% C1, 20% C2 at steady
+        // state; smoothly boosted up to 80% C0 during fast lighting/environment transitions).
         let rem = budget.saturating_sub(out_updates.len());
         if rem > 0 {
-            let rr_shares = [
-                (rem * 50) / 100,
-                (rem * 30) / 100,
-                rem - (rem * 50) / 100 - (rem * 30) / 100,
-            ];
+            let rr_shares = Self::rolling_shares(rem, b);
             for c in 0..CASCADES {
                 let dims = CASCADE_DIMS[c];
                 let count = CASCADE_COUNTS[c];
@@ -732,6 +1100,7 @@ fn create_atlas(device: &wgpu::Device, label: &str, width: u32, height: u32) -> 
 
 struct RcRuntimeState {
     scheduler: ProbeScheduler,
+    adaptive: AdaptiveConvergence,
     scratch_resets: Vec<u32>,
     scratch_updates: Vec<[u32; 4]>,
     stats: RadianceCacheStats,
@@ -1051,6 +1420,7 @@ impl RadianceCache {
             pipe_commit_vis,
             state: Mutex::new(RcRuntimeState {
                 scheduler: ProbeScheduler::new(),
+                adaptive: AdaptiveConvergence::new(),
                 scratch_resets: Vec::with_capacity(TOTAL_PROBES),
                 scratch_updates: Vec::with_capacity(MAX_ACTIVE_PROBES),
                 stats: RadianceCacheStats::default(),
@@ -1099,6 +1469,35 @@ impl RadianceCache {
         self.encode_with_ts(queue, enc, camera_pos, rt_scene, frame_idx, ts);
     }
 
+    /// Interior-mutable entry point for `Renderer::encode_with_ids(&self, ...)` that feeds
+    /// current sun/sky lighting and underground state into adaptive temporal convergence.
+    pub fn encode_with_look(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        camera_pos: Vec3,
+        rt_scene: &RtScene,
+        look: &crate::look::LookGpu,
+        underground: bool,
+        frame_idx: u32,
+    ) {
+        let snap = LightingSnapshot::from_look(look, camera_pos, underground);
+        self.encode_with_lighting_ts(queue, enc, camera_pos, rt_scene, frame_idx, Some(snap), None);
+    }
+
+    /// Interior-mutable entry point accepting an explicit [`LightingSnapshot`].
+    pub fn encode_with_lighting(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        camera_pos: Vec3,
+        rt_scene: &RtScene,
+        frame_idx: u32,
+        lighting: Option<LightingSnapshot>,
+    ) {
+        self.encode_with_lighting_ts(queue, enc, camera_pos, rt_scene, frame_idx, lighting, None);
+    }
+
     /// Interior-mutable version of [`Self::update_with_ts`].
     pub fn encode_with_ts(
         &self,
@@ -1107,6 +1506,20 @@ impl RadianceCache {
         camera_pos: Vec3,
         rt_scene: &RtScene,
         frame_idx: u32,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+    ) {
+        self.encode_with_lighting_ts(queue, enc, camera_pos, rt_scene, frame_idx, None, ts);
+    }
+
+    /// Full interior-mutable update entry point with optional [`LightingSnapshot`] and GPU timestamps.
+    pub fn encode_with_lighting_ts(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        camera_pos: Vec3,
+        rt_scene: &RtScene,
+        frame_idx: u32,
+        lighting: Option<LightingSnapshot>,
         ts: Option<(&wgpu::QuerySet, u32)>,
     ) {
         let t0 = std::time::Instant::now();
@@ -1128,13 +1541,19 @@ impl RadianceCache {
         }
 
         let rays_per_probe = self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE);
-        let RcRuntimeState { scheduler, scratch_resets, scratch_updates, stats, converge_frames } = &mut *st;
+        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames } = &mut *st;
+        let adaptive_step = match lighting {
+            Some(snap) => adaptive.step(snap, self.config.hysteresis, self.config.adaptive_convergence),
+            None => adaptive.step_camera_only(camera_pos, self.config.hysteresis, self.config.adaptive_convergence),
+        };
         // Once all 16,128 probes have finished >= 6 full convergence passes (`converge_frames == 0`),
-        // no dirty probes remain, and the camera is not scrolling a cascade slice, cruise at 512 probes
-        // x full 32 rays/probe (zero angular variance loss), bursting back to 1,024 immediately on scroll/warp.
+        // no dirty probes remain, no adaptive lighting transition is active, and the camera is not
+        // scrolling a cascade slice, cruise at 512 probes x full 32 rays/probe (zero angular
+        // variance loss), bursting back to 1,024 immediately on scroll/warp/lighting shift.
         let steady_state = *converge_frames == 0
             && scheduler.dirty_backlog() == 0
             && !scheduler.will_scroll(camera_pos)
+            && adaptive_step.c0_boost <= 0.0
             && self.config.active_probes_per_frame == MAX_ACTIVE_PROBES as u32
             && self.config.rays_per_probe == DEFAULT_RAYS_PER_PROBE;
         let budget = if steady_state {
@@ -1142,9 +1561,10 @@ impl RadianceCache {
         } else {
             (self.config.active_probes_per_frame as usize).clamp(1, MAX_ACTIVE_PROBES)
         };
-        let (scrolled, active) = scheduler.step(
+        let (scrolled, active) = scheduler.step_with_c0_boost(
             camera_pos,
             budget,
+            adaptive_step.c0_boost,
             scratch_resets,
             scratch_updates,
         );
@@ -1174,7 +1594,7 @@ impl RadianceCache {
             scroll_offset,
             frame_rot: frame_rotation_quat(frame_idx),
             params: [
-                self.config.hysteresis.clamp(0.0, 0.99),
+                adaptive_step.hysteresis,
                 self.config.normal_bias.max(0.0),
                 self.config.view_bias.max(0.0),
                 self.config.bounce_gain.clamp(0.0, 0.95),
@@ -1257,6 +1677,8 @@ impl RadianceCache {
         stats.probes_updated += active as u64;
         stats.probes_scrolled += scrolled as u64;
         stats.dirty_backlog = scheduler.dirty_backlog();
+        stats.effective_hysteresis = adaptive_step.hysteresis;
+        stats.adaptive_stress = adaptive_step.stress;
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         stats.encode_ms_sum += ms;
         stats.encode_ms_max = stats.encode_ms_max.max(ms);
@@ -1266,6 +1688,7 @@ impl RadianceCache {
     pub fn reset(&self) {
         let mut st = self.state.lock().unwrap();
         st.scheduler.reset();
+        st.adaptive.reset();
         st.converge_frames = 96;
     }
 
@@ -1748,5 +2171,282 @@ fn test_sample() {
         let bytes = compute_target_bytes();
         // ~13.8 MB irr + ~27.1 MB vis + ~4.2 MB scratch/state ≈ 45.1 MB
         assert!(bytes > 40_000_000 && bytes < 50_000_000, "unexpected target_bytes = {bytes}");
+    }
+
+    #[test]
+    fn underwater_gi_atten_physics_waterline_and_interior_exclusion() {
+        let sea = eo_data::SEA_LEVEL_Y as f32;
+        let dry = [1.0, 1.0, 1.0];
+
+        // Strictly above waterline: untouched.
+        assert_eq!(underwater_gi_atten_cpu(sea + 0.5, sea, 1.0, dry, 0.0, 0.25, 0.45), dry);
+
+        // Sealed underground station well below sea level (e.g. Embarcadero at y=-12.4): untouched.
+        assert_eq!(underwater_gi_atten_cpu(-12.4, sea, 1.0, dry, 1.0, 0.25, 0.45), dry);
+
+        // Night / zero dry irradiance underwater: stays zero (no artificial glow).
+        assert_eq!(underwater_gi_atten_cpu(sea - 4.0, sea, 1.0, [0.0; 3], 0.0, 0.25, 0.45), [0.0; 3]);
+
+        // Beer-Lambert RGB ordering: at depth 3 m, red absorbs fastest, then green, then blue.
+        let d3 = underwater_gi_atten_cpu(sea - 3.0, sea, 1.0, dry, 0.0, 0.25, 0.45);
+        assert!(d3[0] > 0.0 && d3[0] < d3[1] && d3[1] < d3[2] && d3[2] < 1.0, "expected 0 < R < G < B < 1 at 3 m, got {d3:?}");
+
+        // Monotonic decay with depth (3 m -> 10 m).
+        let d10 = underwater_gi_atten_cpu(sea - 10.0, sea, 1.0, dry, 0.0, 0.25, 0.45);
+        for c in 0..3 {
+            assert!(d10[c] < d3[c], "channel {c} must decay from 3 m ({}) to 10 m ({})", d3[c], d10[c]);
+        }
+
+        // Smooth transition across waterline (no sudden jump at sea_level_y).
+        let just_above = underwater_gi_atten_cpu(sea + 0.01, sea, 1.0, dry, 0.0, 0.25, 0.45);
+        let just_below = underwater_gi_atten_cpu(sea - 0.01, sea, 1.0, dry, 0.0, 0.25, 0.45);
+        for c in 0..3 {
+            assert!((just_above[c] - just_below[c]).abs() < 0.02, "waterline seam on ch {c}: {just_above:?} vs {just_below:?}");
+        }
+    }
+
+    #[test]
+    fn radiance_cache_shader_validates_with_and_without_underwater_gi_atten() {
+        for uw in [false, true] {
+            let f = crate::look::ShaderFeatures {
+                radiance_cache: true,
+                underwater_gi_atten: uw,
+                ..crate::look::ShaderFeatures::NONE
+            };
+            crate::look::with_shader_features(f, || {
+                let src = shader_source();
+                assert_eq!(src.contains("RC_UW_SIGMA"), uw, "uw={uw}: RC_UW_SIGMA presence mismatch");
+                let m = wgpu::naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("uw={uw} parse:\n{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(
+                    wgpu::naga::valid::ValidationFlags::all(),
+                    wgpu::naga::valid::Capabilities::all(),
+                )
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("uw={uw} validate: {e:?}"));
+            });
+        }
+    }
+
+    #[test]
+    fn radiance_cache_shader_samples_interior_practicals_without_source_lighting_and_validates() {
+        for source_lighting in [false, true] {
+            for interior_pbr in [false, true] {
+                for rt_refine in [false, true] {
+                    let f = crate::look::ShaderFeatures {
+                        radiance_cache: true,
+                        underwater_gi_atten: true,
+                        hybrid_reflect: true,
+                        interior_volumes: true,
+                        supermarket: interior_pbr,
+                        interior_pbr,
+                        rt_refine,
+                        source_lighting,
+                        ..crate::look::ShaderFeatures::NONE
+                    };
+                    crate::look::with_shader_features(f, || {
+                        let src = shader_source();
+                        assert_eq!(
+                            src.contains("fn rc_eval_interior_practicals("),
+                            !source_lighting,
+                            "source_lighting={source_lighting}, interior_pbr={interior_pbr}, rt_refine={rt_refine}"
+                        );
+                        assert_eq!(
+                            src.contains("rt_in_interior_lights(p) > 0.001"),
+                            interior_pbr && !source_lighting,
+                            "Bay Market double-count guard mismatch"
+                        );
+                        let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| {
+                            panic!(
+                                "sl={source_lighting} ipbr={interior_pbr} ref={rt_refine} parse:\n{}",
+                                e.emit_to_string(&src)
+                            )
+                        });
+                        wgpu::naga::valid::Validator::new(
+                            wgpu::naga::valid::ValidationFlags::all(),
+                            wgpu::naga::valid::Capabilities::all(),
+                        )
+                        .validate(&m)
+                        .unwrap_or_else(|e| {
+                            panic!("sl={source_lighting} ipbr={interior_pbr} ref={rt_refine} validate: {e:?}")
+                        });
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adaptive_convergence_preserves_steady_state_hysteresis() {
+        let base_h = RadianceCacheConfig::default().hysteresis;
+        assert!((base_h - 0.93).abs() < 1e-6);
+
+        let mut ac = AdaptiveConvergence::new();
+        let sun = Vec3::new(0.4, 0.75, 0.52).normalize();
+        let mut cam = Vec3::new(10.0, 2.0, -5.0);
+
+        // Cold frame + 30 calm walking frames with slight sub-deadband sun drift & camera motion.
+        for i in 0..31 {
+            let drift = (i as f32) * 0.002; // < 0.015 rad/frame deadband
+            let dir = Vec3::new(sun.x + drift.sin() * 0.005, sun.y, sun.z).normalize();
+            cam.x += 0.35; // normal walking speed (~21 m/s at 60 fps << 12 m/frame deadband)
+            let snap = LightingSnapshot::new(dir, [2.8, 2.6, 2.3], [0.65, 0.78, 1.0], cam, false);
+            let step = ac.step(snap, base_h, true);
+            assert_eq!(step.hysteresis, base_h, "steady-state frame {i} altered hysteresis");
+            assert_eq!(step.c0_boost, 0.0, "steady-state frame {i} triggered c0_boost");
+            assert_eq!(step.stress, 0.0);
+        }
+        assert!(!ac.is_adapting());
+    }
+
+    #[test]
+    fn adaptive_convergence_responds_to_sun_weather_and_underground_jumps_then_recovers() {
+        let base_h = RadianceCacheConfig::default().hysteresis;
+        let mut ac = AdaptiveConvergence::new();
+        let mut sched = ProbeScheduler::new();
+        let mut resets = Vec::new();
+        let mut updates = Vec::new();
+
+        // Warm up scheduler past initial dirty backlog so rolling-refresh shares are measured cleanly.
+        for _ in 0..16 {
+            sched.step(Vec3::ZERO, MAX_ACTIVE_PROBES, &mut resets, &mut updates);
+        }
+        assert_eq!(sched.dirty_backlog(), 0);
+
+        let noon_dir = Vec3::new(0.15, 0.92, 0.36).normalize();
+        let calm_noon = LightingSnapshot::new(noon_dir, [3.2, 3.0, 2.7], [0.7, 0.85, 1.1], Vec3::ZERO, false);
+        let s0 = ac.step(calm_noon, base_h, true);
+        assert_eq!(s0.hysteresis, base_h);
+
+        // 1) Sun angle jump (e.g. stepping time-of-day `[` / `]`): ~30 deg sun shift.
+        let late_dir = Vec3::new(0.75, 0.45, 0.48).normalize();
+        let tod_jump = LightingSnapshot::new(late_dir, [2.4, 1.6, 0.9], [0.55, 0.5, 0.6], Vec3::ZERO, false);
+        let sj = ac.step(tod_jump, base_h, true);
+        assert!(
+            sj.hysteresis <= 0.50 && sj.hysteresis >= ADAPTIVE_MIN_HYSTERESIS,
+            "expected sharp hysteresis drop on TOD jump, got {}",
+            sj.hysteresis
+        );
+        assert!(sj.c0_boost > 0.9, "expected strong C0 boost on TOD jump, got {}", sj.c0_boost);
+
+        // Verify Cascade-0 probe update share is boosted well above steady-state 50%.
+        let (_, act_steady) = sched.step_with_c0_boost(Vec3::ZERO, 512, 0.0, &mut resets, &mut updates);
+        let c0_steady = updates.iter().filter(|u| u[0] == 0).count();
+        assert_eq!(act_steady, 512);
+        assert_eq!(c0_steady, 256);
+
+        let (_, act_boost) = sched.step_with_c0_boost(Vec3::ZERO, MAX_ACTIVE_PROBES, sj.c0_boost, &mut resets, &mut updates);
+        let c0_boosted = updates.iter().filter(|u| u[0] == 0).count();
+        assert_eq!(act_boost, MAX_ACTIVE_PROBES);
+        assert!(c0_boosted >= 780, "expected >=780 C0 probes/frame during transition, got {c0_boosted}");
+
+        // Smooth monotonic exponential recovery back to exact 0.93 over ~12-16 calm frames.
+        let mut prev_h = sj.hysteresis;
+        let mut recovered_at = None;
+        for f in 1..=24 {
+            let st = ac.step(tod_jump, base_h, true);
+            assert!(st.hysteresis >= prev_h, "hysteresis must recover monotonically on frame {f}");
+            prev_h = st.hysteresis;
+            if st.hysteresis == base_h && st.c0_boost == 0.0 && recovered_at.is_none() {
+                recovered_at = Some(f);
+            }
+        }
+        let rec = recovered_at.expect("must recover back to exact steady-state 0.93");
+        assert!((12..=18).contains(&rec), "expected recovery in ~12-16 frames, recovered at frame {rec}");
+
+        // 2) Weather / sky ambient luminance jump (e.g. toggling `K` clear -> dense fog/overcast).
+        let overcast = LightingSnapshot::new(late_dir, [0.4, 0.4, 0.42], [0.22, 0.24, 0.27], Vec3::ZERO, false);
+        let sw = ac.step(overcast, base_h, true);
+        assert!(sw.hysteresis < 0.65, "weather jump must lower hysteresis, got {}", sw.hysteresis);
+        assert!(sw.c0_boost > 0.5, "weather jump must boost C0 share, got {}", sw.c0_boost);
+        for _ in 0..20 {
+            ac.step(overcast, base_h, true);
+        }
+        assert_eq!(ac.stress(), 0.0);
+
+        // 3) Underground / tunnel transition (`underground: false -> true`) immediately spikes convergence.
+        let tunnel = LightingSnapshot::new(late_dir, [0.4, 0.4, 0.42], [0.22, 0.24, 0.27], Vec3::ZERO, true);
+        let su = ac.step(tunnel, base_h, true);
+        assert!((su.hysteresis - ADAPTIVE_MIN_HYSTERESIS).abs() < 1e-6, "underground entry got {}", su.hysteresis);
+        assert!((su.c0_boost - 1.0).abs() < 1e-6);
+
+        // 4) Moderate proportional shift lands strictly between ADAPTIVE_MIN_HYSTERESIS and base_h.
+        for _ in 0..20 {
+            ac.step(tunnel, base_h, true);
+        }
+        let mild_sky = LightingSnapshot::new(late_dir, [0.4, 0.4, 0.42], [0.30, 0.32, 0.36], Vec3::ZERO, true);
+        let sm = ac.step(mild_sky, base_h, true);
+        assert!(
+            sm.hysteresis > ADAPTIVE_MIN_HYSTERESIS + 0.05 && sm.hysteresis < base_h - 0.05,
+            "moderate sky shift should produce proportional hysteresis, got {}",
+            sm.hysteresis
+        );
+    }
+
+    #[test]
+    fn adaptive_convergence_off_state_is_untouched() {
+        let base_h = RadianceCacheConfig::default().hysteresis;
+        let mut ac = AdaptiveConvergence::new();
+
+        let noon = LightingSnapshot::new(Vec3::new(0.1, 0.95, 0.2).normalize(), [3.5; 3], [1.0; 3], Vec3::ZERO, false);
+        let night_tunnel = LightingSnapshot::new(Vec3::new(-0.8, 0.2, -0.5).normalize(), [0.02; 3], [0.03; 3], Vec3::new(500.0, -15.0, 300.0), true);
+
+        let s0 = ac.step(noon, base_h, false);
+        let s1 = ac.step(night_tunnel, base_h, false);
+        assert_eq!(s0.hysteresis, base_h);
+        assert_eq!(s1.hysteresis, base_h);
+        assert_eq!(s1.c0_boost, 0.0);
+        assert_eq!(s1.stress, 0.0);
+        assert!(!ac.is_adapting());
+
+        // Rolling shares at c0_boost == 0.0 remain exact 50% / 30% / 20%.
+        assert_eq!(ProbeScheduler::rolling_shares(512, 0.0), [256, 153, 103]);
+        assert_eq!(ProbeScheduler::rolling_shares(1024, 0.0), [512, 307, 205]);
+
+        // Off-state `ShaderFeatures::NONE` keeps `radiance_cache` disabled.
+        assert!(!ShaderFeatures::NONE.radiance_cache);
+    }
+
+    #[test]
+    fn lighting_snapshot_extracts_look_frame_sun_and_sky_changes() {
+        let noon_f = eo_look::LookFrame::new(12.5);
+        let sunset_f = eo_look::LookFrame::new(18.5);
+        let noon = LightingSnapshot::from_look_frame(&noon_f, Vec3::ZERO, false);
+        let sunset = LightingSnapshot::from_look_frame(&sunset_f, Vec3::ZERO, false);
+        assert!(noon.sun_dir.length() > 0.99 && sunset.sun_dir.length() > 0.99);
+        assert!(noon.sun_luma > sunset.sun_luma, "noon sun ({}) should exceed sunset ({})", noon.sun_luma, sunset.sun_luma);
+        assert!(noon.sky_luma > 0.0 && sunset.sky_luma > 0.0);
+
+        let mut ac = AdaptiveConvergence::new();
+        let s0 = ac.step(noon, 0.93, true);
+        let s1 = ac.step(sunset, 0.93, true);
+        assert_eq!(s0.hysteresis, 0.93);
+        assert!(s1.hysteresis < 0.60, "noon -> sunset LookFrame jump got hyst {}", s1.hysteresis);
+    }
+
+    #[test]
+    fn radiance_cache_shader_validates_with_and_without_rt_emissive_bounce() {
+        let variants = [
+            ("NONE", ShaderFeatures::NONE),
+            ("RC_ONLY", ShaderFeatures { radiance_cache: true, ..ShaderFeatures::NONE }),
+            ("RC_REFINE", ShaderFeatures { radiance_cache: true, rt_refine: true, uv0_maps: true, ..ShaderFeatures::NONE }),
+            ("RC_DYN_SRC", ShaderFeatures { radiance_cache: true, dynamic_lighting: true, source_lighting: true, ..ShaderFeatures::NONE }),
+            ("ALL", ShaderFeatures::ALL),
+        ];
+        for eb in [false, true] {
+            crate::rt_scene::with_rt_emissive_bounce(eb, || {
+                let expected = format!("const RT_EMISSIVE_BOUNCE: bool = {eb};");
+                for (name, sf) in variants {
+                    let src = look::with_shader_features(sf, shader_source);
+                    assert!(src.contains(&expected), "{name} (eb={eb}): missing `{expected}`");
+                    assert!(src.contains("fn rt_hit_emissive("), "{name} (eb={eb}): missing rt_hit_emissive");
+                    let module = validate_wgsl(&format!("{name}_eb_{eb}"), &src);
+                    let entries: Vec<&str> = module.entry_points.iter().map(|ep| ep.name.as_str()).collect();
+                    for req in ["rc_reset_probes", "rc_trace", "rc_blend_irr", "rc_blend_vis", "rc_commit_irr", "rc_commit_vis"] {
+                        assert!(entries.contains(&req), "{name} (eb={eb}): missing entry point {req}");
+                    }
+                }
+            });
+        }
     }
 }

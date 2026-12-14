@@ -15,8 +15,10 @@ pub mod mesh_polish;
 pub mod park_models; // CC0 scanned park models (external/park-models) & shared textured GLB loader
 pub mod park_textures_4k; // true 4K (4096px) CC0 photogrammetry PBR texture sets (external/park-textures-4k)
 pub mod street_maps;
+pub mod street_props_4k; // hash-verified 4K PBR upgrades of recurring SF sidewalk props
 pub mod trim_sheet; // Priority 8 (`--trim-sheets`): 4K PBR architectural trim sheet layout & profile baker
 pub mod validate;   // Priority 8: cook-time AAA asset quality validator, weighted normals, curvature & SU10 scan gate
+pub mod vlog_props; // hash-verified SF street-vlog hero prop manifest & GLB verifier
 pub mod manifest;
 pub mod placement;
 

@@ -123,9 +123,10 @@ pub(super) struct Leaves {
 /// `budget::LevelBudget::leaf_room`).
 pub(super) fn leaves(out: &mut FormOut, level: Level, room: usize, crown: &Crown, sk: &Skeleton, optics: &CardOptics) -> Leaves {
     let (mut per_card, cap, mut fold) = level_cards(level);
+    let compact_arbor2 = sk.leaf_light && sk.env.y1 < 7.5;
     if sk.leaf_light {
         // (`--arbor2`) the cards v2 are clumps whose leaves carry their own turn in the normal
-        // map: drawn flat (two triangles), twice as many in the near level's room
+        // map: drawn flat (two triangles, four corners each), twice as many in the near level's room
         (per_card, fold) = (2, false);
     }
     let room = room / per_card;
@@ -134,7 +135,8 @@ pub(super) fn leaves(out: &mut FormOut, level: Level, room: usize, crown: &Crown
     let hold = if level == Level::Near { crown.true_leaf } else { None };
     let cap = hold.map_or(cap, |m| cap.min(m));
     let pool = spread(&crown.ranked, room.min(crown.ranked.len()));
-    let (chosen, scale, _) = crown_search(&pool, optics, crown.target, room, cap, level == Level::Near, hold);
+    let thin_floor = if compact_arbor2 { 0.78 } else { 0.55 };
+    let (chosen, scale, _) = crown_search(&pool, optics, crown.target, room, cap, level == Level::Near, hold, thin_floor);
     // the cards under the walk's leaf clearance at this level's scale go
     let clearance = crown.clearance;
     let drawn: Vec<&Card> = chosen
@@ -217,15 +219,15 @@ fn cover_of(cards: &[&Card], optics: &CardOptics, scale: f64, hold: Option<f64>)
 /// near pool, spreads evenly across the ranked list so inner and lower crown fill stays cohesive.
 /// `hold`: `card_wh`'s.
 #[allow(clippy::too_many_arguments)]
-fn crown_search<'a>(ranked: &[&'a Card], optics: &CardOptics, target: f64, max_cards: usize, cap: f64, thin: bool, hold: Option<f64>) -> (Vec<&'a Card>, f64, f64) {
+fn crown_search<'a>(ranked: &[&'a Card], optics: &CardOptics, target: f64, max_cards: usize, cap: f64, thin: bool, hold: Option<f64>, thin_floor: f64) -> (Vec<&'a Card>, f64, f64) {
     let n0 = ranked.len().min(max_cards).max(1.min(ranked.len()));
     let mut chosen = if n0 < ranked.len() { spread(ranked, n0) } else { ranked[..n0].to_vec() };
     let mut scale = 1.0;
     let mut cover = cover_of(&chosen, optics, scale, hold);
     if thin && cover > target * 1.08 && chosen.len() > 1 {
         // Too dense: keep a representative subset spread across both outer and inner crown
-        // rather than slicing off the inner/lower half, never under 55 %.
-        let floor = (chosen.len() as f64 * 0.55) as usize;
+        // rather than slicing off the inner/lower half, respecting `thin_floor`.
+        let floor = (chosen.len() as f64 * thin_floor) as usize;
         let want = ((chosen.len() as f64 * target / cover).ceil() as usize).max(floor).max(1);
         if want < chosen.len() {
             chosen = spread(&chosen, want);

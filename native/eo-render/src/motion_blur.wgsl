@@ -78,7 +78,12 @@ fn mb_vel_tile(
         let p = vec2<i32>(gid.xy);
         // Zero motion blur on camera cuts / teleports / first frame.
         if (skyu.taa.y >= 0.5) {
+// sf:DRS-
             let vdims = vec2<i32>(textureDimensions(mb_vel));
+// sf:DRS+
+            let vdims_alloc = vec2<i32>(textureDimensions(mb_vel));
+            let vdims = select(vdims_alloc, clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), vdims_alloc), skyu.drs.x > 0.5);
+// sf:end
             let raw_v = textureLoad(mb_vel, mb_map_coord(p, vdims), 0).xy;
             if (abs(raw_v.x) < MB_VEL_NONE && raw_v.x == raw_v.x && raw_v.y == raw_v.y) {
                 // Moving agent/object screen velocity (already unjittered cur_uv - prev_uv).

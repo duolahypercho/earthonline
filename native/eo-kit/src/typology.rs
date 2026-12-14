@@ -138,11 +138,11 @@ pub fn wall_feet() -> bool {
 
 /// A tag for the kit tile cache key (empty when off).
 pub fn cache_tag() -> String {
-    let feet = if wall_feet() { "+wall-feet-v1" } else { "" };
+    let feet = if wall_feet() { "+wall-feet-v2" } else { "" };
     if !enabled() {
         String::new()
     } else if detail_enabled() {
-        format!("typology-v{VERSION}{feet}")
+        format!("typology-v{VERSION}-d3{feet}")
     } else {
         format!("typology-v{VERSION}-nodetail")
     }
@@ -429,6 +429,22 @@ const CURTAIN_METAL: [&str; 4] = ["anodized-aluminium", "painted-steel-mid", "pe
 /// limestone and a pink-grey granite).
 const STONE: [&str; 4] = ["concrete-precast", "limestone-ashlar", "cast-stone", "painted-block"];
 const STONE_TONES: [u32; 6] = [0xffffff, 0xf6f2ea, 0xe8e6e2, 0xf2e6d6, 0xd9d6d0, 0xeee4dc];
+/// Calibrated real-world SF Financial District / Market Street stone, granite, and precast tones
+/// used when `--kit-detail` is active (warm limestone buff, sandstone tan, rose-grey granite,
+/// weathered precast grey, slate-charcoal granite, bronze-taupe precast) — breaks up uniform
+/// pale-white tower facades while keeping linear dielectric reflectance in measured physical ranges.
+const STONE_TONES_DETAIL: [u32; 10] = [
+    0xd9cbb4, // warm buff limestone
+    0xc6b397, // sandstone tan
+    0xc4aba1, // rose-grey granite
+    0xb8b4ab, // weathered grey precast
+    0x787d83, // coastal slate granite
+    0x94897c, // bronze-taupe precast
+    0xd9d4c8, // muted off-white stone (no chalk blowout)
+    0xd1cfc8, // cool architectural concrete
+    0xccb89a, // warm ochre terracotta-stone
+    0x8a8b8d, // mid pewter granite
+];
 
 fn weighted<'a>(roll: f64, list: &[(&'a str, f64)]) -> &'a str {
     let total: f64 = list.iter().map(|e| e.1).sum();
@@ -476,13 +492,42 @@ pub fn tower(c: &Classified, family: &'static str) -> Option<Tower> {
             }
         },
     };
+    let detail_on = detail_enabled();
     let stone = STONE[(u[1] * STONE.len() as f64) as usize % STONE.len()];
-    let tone = STONE_TONES[(u[2] * STONE_TONES.len() as f64) as usize % STONE_TONES.len()];
+    let tone = if detail_on {
+        STONE_TONES_DETAIL[(u[2] * STONE_TONES_DETAIL.len() as f64) as usize % STONE_TONES_DETAIL.len()]
+    } else {
+        STONE_TONES[(u[2] * STONE_TONES.len() as f64) as usize % STONE_TONES.len()]
+    };
     let glass = weighted(u[3], &CURTAIN_GLASS);
     let metal = CURTAIN_METAL[(u[4] * CURTAIN_METAL.len() as f64) as usize % CURTAIN_METAL.len()];
     // Unitised panel modules: 5 ft (1.524 m) most often, 4 ft (1.219 m), 1.5 m metric, 6 ft (1.829 m).
     let pane = [1.524, 1.524, 1.219, 1.5, 1.829][(u[5] * 5.0) as usize % 5];
     let t = |i: usize, a: f64, b: f64| lerp(a, b, u[i]);
+    let masonry_glass = if detail_on {
+        if u[9] < 0.35 {
+            "glass-dark"
+        } else if u[9] < 0.65 {
+            "glass-clear"
+        } else {
+            glass
+        }
+    } else {
+        "glass-clear"
+    };
+    let punched_glass = if detail_on {
+        if u[9] < 0.38 {
+            "glass-dark"
+        } else if u[9] < 0.68 {
+            glass
+        } else {
+            "glass-clear"
+        }
+    } else if u[9] < 0.7 {
+        "glass-clear"
+    } else {
+        glass
+    };
     let tw = match system {
         "curtain-flush" => Tower {
             system,
@@ -564,14 +609,14 @@ pub fn tower(c: &Classified, family: &'static str) -> Option<Tower> {
             family: "prewar-masonry",
             wall: if u[9] < 0.6 { "limestone-ashlar" } else { "cast-stone" },
             spandrel: "cast-stone",
-            glass: "glass-clear",
+            glass: masonry_glass,
             trim: "cast-stone-trim",
             spandrel_band: t(6, 1.1, 1.6),
             pier_width: t(7, 0.75, 1.3),
-            pier_projection: t(8, 0.08, 0.16),
+            pier_projection: t(8, 0.08, 0.16) + if detail_on { 0.05 } else { 0.0 },
             pier_spacing: t(5, 2.4, 3.6),
-            band_projection: 0.06,
-            reveal: 0.3,
+            band_projection: if detail_on { 0.10 } else { 0.06 },
+            reveal: if detail_on { 0.34 } else { 0.3 },
             stone_tint: Some(tone),
         },
         // precast-punched
@@ -580,14 +625,14 @@ pub fn tower(c: &Classified, family: &'static str) -> Option<Tower> {
             family: "punched-grid",
             wall: stone,
             spandrel: stone,
-            glass: if u[9] < 0.7 { "glass-clear" } else { glass },
+            glass: punched_glass,
             trim: stone,
             spandrel_band: t(6, 1.2, 1.7),
             pier_width: t(7, 0.7, 1.3),
-            pier_projection: t(8, 0.12, 0.26),
+            pier_projection: t(8, 0.12, 0.26) + if detail_on { 0.06 } else { 0.0 },
             pier_spacing: t(5, 2.6, 4.6),
-            band_projection: 0.12,
-            reveal: 0.26,
+            band_projection: if detail_on { 0.16 } else { 0.12 },
+            reveal: if detail_on { 0.32 } else { 0.26 },
             stone_tint: Some(tone),
         },
     };
@@ -689,5 +734,16 @@ mod tests {
         let mut c = classified(crate::classify::DOWNTOWN_TOWER, 3);
         c.record_id = "sf-building-288511106".into();
         assert_eq!(tower(&c, "punched-grid").unwrap().system, "granite-bay");
+    }
+
+    #[test]
+    fn detail_tower_stone_palette_offers_broad_natural_variety() {
+        let distinct: std::collections::BTreeSet<u32> = STONE_TONES_DETAIL.iter().copied().collect();
+        assert!(distinct.len() >= 8, "expected >= 8 distinct calibrated downtown stone tones, got {}", distinct.len());
+        for &c in &STONE_TONES_DETAIL {
+            let max_ch = ((c >> 16) & 0xff).max((c >> 8) & 0xff).max(c & 0xff);
+            let min_ch = ((c >> 16) & 0xff).min((c >> 8) & 0xff).min(c & 0xff);
+            assert!(max_ch <= 0xdf && min_ch >= 0x48, "stone tone {c:06x} out of calibrated albedo range");
+        }
     }
 }

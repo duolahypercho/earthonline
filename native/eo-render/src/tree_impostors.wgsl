@@ -239,7 +239,11 @@ fn ti_shade(in: TiOut) -> TiLit {
     // the views' level: the pixel's footprint over a view texel
     let px = max(length(dpdx(in.world)), length(dpdy(in.world)));
     let texel = 2.0 * rr * max(max(in.scale.x, in.scale.y), in.scale.z) / TI_FRAME;
+// sf:MIP_BIAS-
     let footprint = log2(max(px / texel, 1e-4));
+// sf:MIP_BIAS+
+    let footprint = log2(max(px / texel, 1e-4)) + look.cam_fwd.w;
+// sf:end
     var lod = clamp(footprint, 0.0, f32(TI_LEVELS - 1u));
     // a pixel well outside the crown leaves before the views' reads: the heaviest view's coverage
     // where the ray meets its plane, two levels coarser (a texel there spans the parallax step's

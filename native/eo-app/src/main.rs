@@ -1132,8 +1132,14 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-ground-light" => a.look.sky.ground_light = false,
             "--cloud-fringe" => a.look.sky.cloud_fringe = true,
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
+            "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
+            "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--spectral-sky" => a.look.sky.spectral_sky = true,
+            "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
+            "--hyper-tonemap" => a.look.hyper_tonemap = true,
+            "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             // canonical group 3: volumetric clouds (`--volumetric-clouds` / `--no-volumetric-clouds`)
             "--volumetric-clouds" | "--no-volumetric-clouds" => {
                 let on = s == "--volumetric-clouds";
@@ -1236,7 +1242,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--natural-ground" | "--no-natural-ground" => a.look.natural_ground = s == "--natural-ground",
             "--natural-grass" | "--no-natural-grass" => a.look.natural_grass = s == "--natural-grass",
             // `--fog`/`--no-fog`, `--shafts`/`--no-shafts`, `--god-rays`/`--no-god-rays`, `--marine-fog`/`--no-marine-fog`,
-            // `--taa`/`--no-taa`, `--taa-polish`/`--no-taa-polish`, `--render-scale`/`--taau`/`--no-taau`, `--rcas`/`--no-rcas`,
+            // `--taa`/`--no-taa`, `--tsr`/`--no-tsr`, `--cmaa2`/`--no-cmaa2`, `--aniso-16x`/`--no-aniso-16x`,
+            // `--procedural-aa`/`--no-procedural-aa`, `--taa-polish`/`--no-taa-polish`,
+            // `--render-scale`/`--taau`/`--no-taau`/`--ssaa`/`--no-ssaa`, `--rcas`/`--no-rcas`,
             // `--auto-exposure-v2`/`--no-auto-exposure-v2`, `--dof`/`--no-dof`, `--motion-blur`/`--no-motion-blur`,
             // `--bloom`/`--no-bloom`, and `--bloom-karis`/`--no-bloom-karis` are handled by quality::Switches.
             "--no-ssr" => a.look.sky.ssr = false,
@@ -1405,7 +1413,15 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--walk-chroma" | "--no-walk-chroma"
             // (`--brick-tone`, SU1; opt-in) the brick pavers' colour measured against their concrete (eo-render street_pbr.rs)
             | "--brick-tone" | "--no-brick-tone"
-            | "--switchback-streets" | "--no-switchback-streets"
+            // (`--market-corridor-look`; opt-in) Market Street 1:1 vlog-referenced corridor lookdev & architectural fidelity
+            | "--market-corridor-look" | "--no-market-corridor-look" => {
+                if s == "--market-corridor-look" || s == "--no-market-corridor-look" {
+                    let on = s == "--market-corridor-look";
+                    eo_landmarks::features::set_market_corridor_look(on);
+                    eo_render::street_pbr::set_market_corridor_look(on);
+                }
+            }
+            "--switchback-streets" | "--no-switchback-streets"
             | "--road-wear" | "--no-road-wear" | "--pavement-age" | "--no-pavement-age"
             | "--street-tapers" | "--no-street-tapers" | "--bikeways" | "--no-bikeways"
             | "--bike-lane-green" | "--no-bike-lane-green"
@@ -1503,6 +1519,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 eo_agents::motion::set_steady_heads(on);
                 eo_agents::motion::set_more_idles(on);
                 eo_agents::motion::set_realistic_gait(on);
+                eo_agents::npc_gait::set_enabled(on);
             }
             "--people-gait" | "--no-people-gait" => {
                 eo_agents::motion::set_realistic_gait(s == "--people-gait");
@@ -1536,7 +1553,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // the Golden Gate photo-realism pass's switches, each read by its crate from the command line
             // (the bridges' own are in eo_landmarks::suspension::SWITCHES, above).
             "--no-gg2-camera" | "--no-camera-look" | "--no-scene-meter" | "--no-lamp-photocell" | "--no-night-lift" => {} // read by its crate (the camera)
-            "--no-gg2-daylight" | "--no-ground-albedo" | "--no-photo-date" | "--no-cirrus" | "--no-clear-sky-state" | "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" | "--no-terminator-bias" | "--no-spectral-sky" => {} // read by its crate (the daylight)
+            "--no-gg2-daylight" | "--no-ground-albedo" | "--no-photo-date" | "--no-cirrus" | "--no-clear-sky-state" | "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" | "--no-terminator-bias" => {} // read by its crate (the daylight)
             "--sky-fit" | "--no-sky-fit" => {} // eo-look features::sky_fit (the clear sky inside the CIE clear skies)
             "--overcast-measured" | "--no-overcast-measured" => {} // eo-look features::overcast_measured (no display lift of a dry overcast sky)
             "--deck-law" | "--no-deck-law" => {} // eo-look features::deck_law (a dry deck from its optical depth under the CIE overcast law)
@@ -1630,10 +1647,18 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {} // read by its crate (the underwater light and effects)
             s if eo_landmarks::suspension::GG3_SWITCHES.contains(&s) => {} // read by its crate (the bridge finish)
             s if eo_render::shade_fix::SWITCHES.contains(&s) => {} // read by its crate (`--shade-fix`: the traced sun shadow only darkens)
+            s if eo_render::rt_scene::RT_CANOPY_SWITCHES.contains(&s) => {} // read by its crate (`--rt-canopy` / `--no-rt-canopy`)
+            s if eo_render::rt_scene::RT_UNDERGROUND_SWITCHES.contains(&s) => {} // read by its crate (`--rt-underground` / `--no-rt-underground`)
+            s if eo_render::rt_scene::RT_EMISSIVE_BOUNCE_SWITCHES.contains(&s) => {} // read by its crate (`--rt-emissive-bounce` / `--no-rt-emissive-bounce`)
             s if eo_render::lawn_blades::sward::LAWN_MIX_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-mix`; play look sets it via PlayGlobals)
             s if eo_render::lawn_blades::sward::LAWN_KINDS_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-kinds`; play look sets it via PlayGlobals)
             s if eo_render::lawn_blades::sward::LAWN_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-photoreal`; play look sets it via PlayGlobals)
             s if eo_render::props_lib2::FOLIAGE_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--foliage-photoreal`; play look sets it via PlayGlobals)
+            s if eo_landmarks::ground_cover::CORRIDOR_GRASS_SWITCHES.contains(&s) => {} // read by its crate (`--corridor-grass`; play look sets it via PlayGlobals)
+            s if eo_props::vlog_street_props::SWITCHES.contains(&s) => {} // read by its crate (`--vlog-street-assets`; play look sets it via PlayGlobals)
+            s if eo_assets::street_props_4k::SWITCHES.contains(&s) => {} // read by its crate (`--street-props-4k`; play look sets it via PlayGlobals)
+            s if eo_render::front_yard::SWITCHES.contains(&s) => {} // read by its crate (`--frontage-paths`; play look sets it via PlayGlobals)
+            s if eo_street::options::REAL_SWITCHBACKS_SWITCHES.contains(&s) => {} // read by its crate (`--real-switchbacks`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
             s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8 PBR & geometry pipeline)
             s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
@@ -1700,15 +1725,15 @@ Quality tiers (--quality low|medium|high|hyper; default medium, explicit switche
                           --photo-finish 1, --facade-clutter 1, --shop-light 1, --neon-lights, --car-detail 1, --look cinematic,\n\
                           --water-detail, --aaa-buildings, --street-pbr, --wet-surfaces, --rear-lamps, --signal-spill,\n\
                           --vehicle-signal-lights, --night-photometry, --lit-rooms, --room-depth, --office-floors,\n\
-                          --lamp-bounce, --lamp-units, --luminaires, --taa-polish, --rcas, --auto-exposure-v2,\n\
-                          --dof, --motion-blur, --bloom-karis)\n\
+                          --lamp-bounce, --lamp-units, --luminaires, --tsr, --taa-polish, --aniso-16x, --procedural-aa,\n\
+                          --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom-karis, --motion-vectors)\n\
   hyper  33.3 ms budget  (high at level 2, --shadow-map 4096, --sky-quality high, --probe-grid 2, --light-shadows 48, --light-shadow-moving)\n\
 \n\
 Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
   Lighting & Sky:\n\
     --soft-shadows       Soft sun penumbra & distant shadow refinements (--shadow-slope-bias, --cascade-blend, --far-shadows)\n\
     --screen-gi          Screen-space GI, sun bounce, albedo AO, occluder light & sky dome env (--ambient-volume, --probe-grid)\n\
-    --volumetric-clouds  Deep volumetric cloudscape & cloud depth haze (--god-rays, --marine-fog, --fog, --shafts)\n\
+    --volumetric-clouds  Deep volumetric cloudscape & cloud depth haze (--cloud-sculpt, --spectral-sky, --god-rays, --marine-fog, --fog, --shafts)\n\
     --weather-fx         Physical rain splashes, standing puddles, wind sway & wet driving physics\n\
     --wet-surfaces       Porous wet darkening, rut ponding, screen reflections & wet tail-lamp streaks (--wet [0..1] / --no-wet)\n\
     --night-photometry   Night photometry, lamp bounce, urban sky, office floors, luminaires & lit windows (--shop-light, --neon-lights, --light-shadows, --lit-fog)\n\
@@ -1808,7 +1833,13 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --station-gi         Recursive temporal visibility-bitmask multi-bounce SSGI inside underground stations (auto with --station-patina; --no-station-gi: off)\n\
     --global-gi          Unified engine-wide multi-bounce SSGI across streets and interiors (opt-in; off in all presets; --no-global-gi: off)\n\
     --hybrid-reflect     Unified hybrid reflections: textured Hi-Z SSR first with hardware RT fallback (opt-in; off in all presets; --no-hybrid-reflect: off)\n\
-    --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (opt-in; requires ray queries; off in all presets; --no-radiance-cache: off)\n\
+    --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (on in --play/--play-look; opt-in in quality tiers; --no-radiance-cache: off)\n\
+    --realtime-gi        Lumen-style hybrid real-time GI: --unified-gi + half-res per-pixel 1st-bounce --rt-gi with DDGI multi-bounce (on in --play/--play-look; opt-in in quality tiers; --no-realtime-gi: off)\n\
+    --rt-dynamic-lights  Feed dynamic moving vehicle headlights/taillights into real-time GI local-light bounce (auto with --realtime-gi / --radiance-cache + --rt-local-lights unless --no-rt-dynamic-lights)\n\
+    --rt-canopy          Add lightweight tree-crown canopy proxies for park specimens, forked grove trees & tea trees to RtScene (on with --radiance-cache unless --no-rt-canopy)\n\
+    --rt-underground     Trace underground station art (--subway-art) & playable interiors (--gas-station, --beaver-house) in RtScene (on with --radiance-cache unless --no-rt-underground)\n\
+    --rt-emissive-bounce Inject emissive mesh bounce (neon signs, lit windows, streetlamps) into RtScene & DDGI (on with --radiance-cache or --rt-gi unless --no-rt-emissive-bounce)\n\
+    --rt-screen-trace    Lumen-style screen-space Hi-Z trace before hardware ray fallback in --rt-gi (on with --rt-gi unless --no-rt-screen-trace)\n\
     --global-patina      Global material-class surface patina, stair wear & grounding citywide (opt-in; off in all presets; --no-global-patina: off)\n\
     --ms-ggx             The GGX lobe's multiple-scattering term (Turquin 2019; SU1; opt-in; --no-ms-ggx: off)\n\
     --slab-pours         Walk slabs poured in lot-long runs, their tones from photographs of SF walks (SU3; opt-in; --no-slab-pours: off)\n\
@@ -1873,9 +1904,10 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-finish         Vehicle materials, contact occlusion, reflections, panels & class-based density (--car-detail)\n\
     --cinematic-surfaces Global material, reflection and daylight lens response (--no-cinematic-surfaces restores the prior look)\n\
     --cine-camera        Cinematic camera response, tone, white balance, halation, flare & photo mode (--look, --photo-finish, --no-photo-mode,\n\
-                         --taa, --taa-polish, --render-scale <0.5..1.0>, --taau, --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
+                         --taa, --tsr, --cmaa2, --aniso-16x, --procedural-aa, --taa-polish, --render-scale <0.5..=2.0>, --taau, --ssaa [1.0..=2.0], --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
     --anamorphic         Add horizontal streaks and oval bokeh with the cinematic camera (--play or --play-look)\n\
     --no-anamorphic      Restore the standard lens (default)\n\
+    --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (on in --play / --play-look; --no-hyper-tonemap: off)\n\
     --cinematic-reflections    Match reflected light to the sky's radiance\n\
     --no-cinematic-reflections Restore the standard reflection lighting (default)\n\
   Experimental (Metal caution — off in all presets):\n\
@@ -1911,12 +1943,12 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --rt-refine          With --rt-gi/--rt-reflect: near-field offsets, emissive hits, normal-aware upsample, shade sky floor\n\
     --glass-rt           True 3D hardware RT reflections on building glass (opaque + blended; activates --rt-reflect + glass optics)\n\
     --rt-shadows         Primary hardware RT sun shadows (full-scene contact shadows & soft penumbrae; off in all presets)\n\
-    --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (with an RT switch and --car-finish; off in all presets)\n\
+    --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (on in --play/--play-look with --car-rt-maps; opt-in in quality tiers; --no-car-rt: off)\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
     --muni-livery        The city bus in the Muni livery measured on a real Muni bus: silver with red bands (opt-in; off: the bus's own paint, as before)\n\
-    --car-rt-maps        With --car-rt: the near cars' paint reflects each car's own traced environment map (off in all presets and the play look)\n\
-    --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (off in all presets)\n\
+    --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
+    --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\
     --rt-local-lights    Evaluate real per-frame lt_frame local lights inside RtScene at night (on when RT is active; --no-rt-local-lights restores legacy grid)\n\
     --hybrid-rooms       Hybrid 3D interiors: Tier A instanced 3D rooms (<56 m) + Tier B dual-BC7 parallax interiors (off in all presets)\n\
@@ -2027,6 +2059,10 @@ Display, world, capture, streaming & hardware:\n\
     crate::quality::apply_dynamic_lighting(raw, &mut a);
     // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`) the device asks for ray queries.
     eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || a.look.lighting.path_trace || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache);
+    // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI unless kill-switched; off by default.
+    eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache));
+    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache));
+    eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(raw, a.look.radiance_cache || a.look.lighting.rt_gi));
     // (`--shade-fix`, off by default; bundled with `--photoreal` unless `--no-shade-fix`) before any pipeline or the traced prop library is made.
     eo_render::shade_fix::set_enabled(quality::photoreal_shade_fix(raw, a.look.photoreal));
     // (`--lawn-mix`, `--lawn-kinds`, `--lawn-photoreal`, `--foliage-photoreal`; off by default on medium, enabled by `--play-look` via PlayGlobals)
@@ -2034,6 +2070,11 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::lawn_blades::sward::set_lawn_kinds_from_args(raw);
     eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(raw);
     eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(raw));
+    eo_landmarks::ground_cover::set_corridor_grass_from_args(raw);
+    eo_props::vlog_street_props::set_from_args(raw);
+    eo_assets::street_props_4k::set_from_args(raw);
+    eo_render::front_yard::set_frontage_paths_from_args(raw);
+    eo_street::options::set_real_switchbacks_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
     eo_render::pbr_pipeline::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
@@ -2509,6 +2550,13 @@ pub fn switchback_streets() -> bool {
     last_switch("switchback-streets").unwrap_or(false)
 }
 
+/// `--real-switchbacks`: localized 1:1 curve-aligned 4K brick switchbacks, light-grey curved
+/// retaining walls, flanking brick stairs, and terraced gardens activated strictly on switchback
+/// tiles without enabling full citywide `--streetscape`. Off by default; on in `--play-look`.
+pub fn real_switchbacks() -> bool {
+    last_switch("real-switchbacks").unwrap_or(false)
+}
+
 pub fn street_tapers() -> bool {
     group_switch("street-tapers", "street-survey").unwrap_or(false)
 }
@@ -2619,6 +2667,8 @@ pub struct World {
     pub gas_station_objects: Option<(usize, usize)>,
     /// (`--subway-art`) the station art's objects in the scene's table (station.rs).
     pub station_objects: Option<(usize, usize)>,
+    /// (`--beaver-house`) the playable house's objects in the scene's table (house.rs).
+    pub house_objects: Option<(usize, usize)>,
     /// (`--subway-art`) base vertex index where `station` was appended to `scene.vertices`.
     pub station_vertex_base: usize,
     /// (`--subway-art`) verified station art handle (retained for faregate door leaf lookup).
@@ -3969,7 +4019,11 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eo_render::street::set_ground_from_scene(&scene, &elevation.meta);
     }
     let house_vertex_base = scene.vertices.len();
-    if let Some(house) = &house { house.append(&mut scene, &authored.materials, args.house_photo_lod); }
+    let house_objects = house.as_ref().map(|house| {
+        let first = scene.objects.len();
+        house.append(&mut scene, &authored.materials, args.house_photo_lod);
+        (first, scene.objects.len())
+    });
     let supermarket_handles = supermarket.as_ref().map(|sm| sm.append(&mut scene, &authored.materials)); // (`--supermarket`)
     let gas_station_objects = gas_station.as_ref().map(|gs| gs.append(&mut scene, &authored.materials)); // (`--gas-station`)
     if let Some((first, last)) = gas_station_objects {
@@ -4228,7 +4282,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     .collect();
                 let rail_lift = sw.o.junction_paint_lift + (sw.o.junction_paint_lift - sw.o.marking_lift).abs();
                 let rh_cache = cache_dir(args);
-                let switchback_active = sw.o.switchback_streets && sw.o.streetscape;
+                let switchback_active = sw.switchbacks_active();
                 if let Err(e) = set.add_russian_hill_detail(
                     &paths.repo_root,
                     rh_cache.as_deref(),
@@ -4467,7 +4521,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if args.shader_lab {
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
@@ -4770,6 +4824,7 @@ fn main() -> Result<()> {
     eo_street::options::set_real_paving(real_paving());
     eo_render::street_pbr::set_real_paving(real_paving());
     eo_street::options::set_switchback_streets(switchback_streets());
+    eo_street::options::set_real_switchbacks(real_switchbacks());
     eo_street::options::set_market_brick(market_brick());
     // `--subway` / `--subway-art` (off unless named, except in the play look) and companion switches:
     // initialized before `net::intercept`, `play::intercept`, `ui::run`, and `parse_args()` so every mode
@@ -5028,8 +5083,13 @@ mod tests {
     #[test]
     fn dynamic_lighting_is_independent_and_respects_overrides() {
         let parse = |args: &[&str]| super::parse_args_from(&args.iter().map(|&x| x.into()).collect::<Vec<_>>()).unwrap().look;
-        let off = parse(&["--play-look", "--dynamic-lighting", "--no-dynamic-lighting"]);
+        let off = parse(&["--play-look", "--no-realtime-gi", "--dynamic-lighting", "--no-dynamic-lighting"]);
         assert!(!off.dynamic_lighting && !off.radiance_cache);
+        let plain_off = parse(&["--dynamic-lighting", "--no-dynamic-lighting"]);
+        assert!(!plain_off.dynamic_lighting && !plain_off.radiance_cache);
+        let play_off = parse(&["--play-look", "--dynamic-lighting", "--no-dynamic-lighting"]);
+        assert!(!play_off.dynamic_lighting && play_off.radiance_cache);
+        assert!(!parse(&["--play-look", "--no-radiance-cache"]).radiance_cache);
         let on = parse(&["--play-look", "--dynamic-lighting"]);
         assert!(on.dynamic_lighting && on.radiance_cache && on.lighting.rt_reflect);
         assert!(on.hybrid_reflect && on.screen_gi && on.sky.ssr && on.rt_local_lights);
@@ -5043,8 +5103,10 @@ mod tests {
     #[test]
     fn contact_visibility_leaves_rt_contact_alone() {
         let parse = |args: &[&str]| super::parse_args_from(&args.iter().map(|&x| x.into()).collect::<Vec<_>>()).unwrap().look;
-        assert!(!parse(&["--play-look"]).rt_contact, "off in the play look");
-        assert!(!parse(&["--play-look", "--contact-visibility"]).rt_contact);
+        assert!(parse(&["--play-look"]).rt_contact, "on in the play look");
+        assert!(!parse(&["--play-look", "--no-rt-contact"]).rt_contact, "--no-rt-contact disables it");
+        assert!(!parse(&["--play-look", "--no-rt-contact", "--contact-visibility"]).rt_contact);
+        assert!(!parse(&["--contact-visibility"]).rt_contact, "off outside the play look");
         assert!(parse(&["--play-look", "--rt-contact", "--no-contact-visibility"]).rt_contact);
         let line = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(super::last_switch_in(&line(&["--contact-visibility"]), "contact-visibility"), Some(true));
@@ -5106,7 +5168,8 @@ mod tests {
         eprintln!("play look: ambient volume {}, ground bounce {}, occluder light {}, interior volumes {}, leaf pbr {}, lawn pattern {}, sward {}, GI {}, PT {}",
             sky.ambient_volume, sky.ground_bounce, normal.look.occluder_light, normal.look.interior_volumes,
             normal.props2.leaf_pbr, normal.look.nature & eo_render::look::NATURE_LAWN_PATTERN != 0, normal.look.turf_sward, sky.rt_gi, sky.path_trace);
-        assert!(!sky.rt_gi && !sky.path_trace);
+        assert!(sky.rt_gi && !sky.path_trace);
+        assert!(!super::parse_args_from(&["--play-look".into(), "--no-realtime-gi".into()]).unwrap().look.lighting.rt_gi);
         for form in ["--source-lighting", "--no-source-lighting", "--lamp-ownership", "--no-lamp-ownership", "--far-lamp-photometry", "--no-far-lamp-photometry", "--pool-return", "--no-pool-return", "--cluster-fit", "--no-cluster-fit", "--true-lamp-colour", "--no-true-lamp-colour","--visible-bounce", "--no-visible-bounce", "--sky-transport", "--no-sky-transport", "--shadow-grain", "--no-shadow-grain", "--gi-visibility", "--no-gi-visibility", "--contact-visibility", "--no-contact-visibility", "--night-sky", "--no-night-sky", "--cache-precision", "--no-cache-precision", "--cache-visibility", "--no-cache-visibility", "--stable-shadows", "--no-stable-shadows", "--daylight-highlights", "--no-daylight-highlights", "--shade-tone", "--no-shade-tone", "--continuous-surfaces", "--no-continuous-surfaces", "--coit-openings", "--no-coit-openings", "--civic-entrance", "--no-civic-entrance", "--dome-cladding", "--no-dome-cladding", "--tunnel-portal-exposure", "--no-tunnel-portal-exposure", "--physical-portal-sky", "--no-physical-portal-sky", "--no-tunnel-portal-sky", "--tunnel-portal-sky", "--tunnel-lamps", "--no-tunnel-lamps", "--light-samples", "--no-light-samples", "--enclosed-light", "--no-enclosed-light", "--surface-lighting", "--no-surface-lighting", "--water-reprojection", "--no-water-reprojection"] {
             assert!(super::parse_args_from(&[form.into()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.into(), "--play-look".into(), "--path-trace".into()]).is_ok(), "{form} with tracing");

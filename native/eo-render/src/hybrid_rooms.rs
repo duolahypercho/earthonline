@@ -229,7 +229,7 @@ fn hr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{\n\
 }
 
 pub fn draw_source() -> String {
-    format!("{}\n{}", crate::look::props_city_base_source(), crate::wgsl!("hybrid_rooms_draw.wgsl"))
+    format!("{}\n{}", crate::look::props_city_base_source(), crate::look::sf_select(crate::wgsl!("hybrid_rooms_draw.wgsl")))
 }
 
 // ---------------------------------------------------------------------------
@@ -1121,7 +1121,7 @@ impl HybridRoomsGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 4,
+            anisotropy_clamp: crate::facade::aniso_clamp(4),
             ..Default::default()
         });
 

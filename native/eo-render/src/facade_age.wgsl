@@ -616,6 +616,13 @@ fn fp_stucco_micro(s: ptr<function, Surface>, world: vec3<f32>, ng: vec3<f32>, b
             (*s).albedo = (*s).albedo * sm;
             (*s).rough = clamp((*s).rough + 0.06, 0.03, 1.0);
         }
+    } else if (SF_AAA_DETAIL && ng.y < -0.5) {
+        // Underside of kit bay windows, cornice soffits, and recessed storefront entry ceilings:
+        // sheltered dust darkening, tight cavity AO, and matte plaster/wood tooth.
+        let sm_k = 0.86 + 0.07 * fa_noise(uv / 0.85 + vec2<f32>(seed * 1.7, 6.1), 109.0);
+        (*s).albedo = (*s).albedo * sm_k;
+        (*s).ao = (*s).ao * 0.86;
+        (*s).rough = clamp((*s).rough + 0.08, 0.03, 1.0);
     }
 }
 
@@ -709,7 +716,13 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
                 let sy_f = fract((ly_b - 0.85) / sp);
                 let below_s = (1.0 - sy_f) * sp;
                 let drip = mix(0.30, smoothstep(0.36, 0.84, fa_noise(vec2<f32>(along_b / 0.48, floor(ly_b / sp) * 2.7 + w.patch_seed), 47.0)), keep_b);
-                dirt_b = dirt_b + drip * exp(-below_s / 0.88) * 0.21;
+                var sill_wash = exp(-below_s / 0.88);
+// sf:PROCEDURAL_AA+
+                let fy_b = abs(dpx.y) + abs(dpy.y);
+                let raw_wash_b = sill_wash * aa_smooth_step(0.0, below_s, fy_b);
+                sill_wash = mix(raw_wash_b, 0.2640, smoothstep(0.25, 1.0, fy_b / sp));
+// sf:end
+                dirt_b = dirt_b + drip * sill_wash * 0.21;
             }
             // Tight sidewalk-to-wall contact crevice AO & rising damp at building foot
             var h_walk_b = max(ly_b, 0.0);
@@ -764,7 +777,11 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
                 let pour = fa_noise(vec2<f32>(along_f / 2.4, world.y / 1.1), 17.0) * 0.65
                     + fa_noise(vec2<f32>(along_f / 0.55, world.y / 0.45), 19.0) * 0.35;
                 let lift_f = fract(below_floor / 0.55);
-                let seam = (1.0 - smoothstep(0.0, 0.045, min(lift_f, 1.0 - lift_f))) * keep_f;
+                var seam = (1.0 - smoothstep(0.0, 0.045, min(lift_f, 1.0 - lift_f))) * keep_f;
+// sf:PROCEDURAL_AA+
+                let fw_lift = (abs(dpx.y) + abs(dpy.y)) / 0.55;
+                seam = aa_filtered_line(below_floor / 0.55, 0.045, fw_lift);
+// sf:end
                 let grime_f = clamp(0.18 + 0.18 * d.wear + 0.24 * damp_f + 0.18 * under_wt + 0.18 * seam, 0.0, 0.78);
                 let concrete_tint = mix(vec3<f32>(0.76, 0.74, 0.70), vec3<f32>(0.50, 0.49, 0.46), damp_f) * (0.86 + 0.28 * pour);
                 (*s).albedo = (*s).albedo * concrete_tint * (1.0 - grime_f * 0.55);
@@ -1235,6 +1252,26 @@ fn fw_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
                 run = max(run, fall * side * 0.6);
             }
         }
+    } else if (SF_FACADE_PATINA && SF_AAA_DETAIL && (world.y - d.base_y) > 1.4 && (ob.max.y - world.y) > 0.7) {
+        // Unmarked kit wall faces (bay-window cheeks, recessed storefront jambs, pilasters, side
+        // walls): subtle storey-rhythm ledge run-off streaks so bay flanks and commercial piers
+        // carry matching vertical rainwater weathering across SF neighborhoods.
+        let along_u = dot(world.xz, t.xz) + d.seed * 5.71;
+        let ly_u = world.y - d.base_y;
+        let sp_u = 3.25;
+        let sy_u = fract((ly_u - 0.85) / sp_u);
+        let below_u = (1.0 - sy_u) * sp_u;
+        let keep_u = 1.0 - smoothstep(0.04, 0.24, fw);
+        let st_u = mix(0.32, smoothstep(0.34, 0.86, fa_noise(vec2<f32>(along_u / 0.44, floor(ly_u / sp_u) * 2.3 + d.seed), 47.0)), keep_u);
+        var sill_wash_u = exp(-below_u / 0.85);
+// sf:PROCEDURAL_AA+
+        let fy_u = abs(dpx.y) + abs(dpy.y);
+        let raw_wash_u = sill_wash_u * aa_smooth_step(0.0, below_u, fy_u);
+        sill_wash_u = mix(raw_wash_u, 0.2558, smoothstep(0.25, 1.0, fy_u / sp_u));
+// sf:end
+        let wash_u = st_u * sill_wash_u * 0.19 * mix(0.55, 1.05, wear);
+        dirt = dirt + wash_u;
+        run = max(run, wash_u * 1.4);
     }
     if (SF_FACADE_PATINA) {
         // (`--facade-patina`) the parapet's run-off: the rain off the coping carries the roof's soot
@@ -1277,9 +1314,18 @@ fn fw_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
         }
     }
     // the wall's foot: strong building-to-sidewalk contact AO, damp plinth transition, splash-back & rising damp
+    // (under `SF_AAA_DETAIL`, ground `ly` against the actual sloped sidewalk height `amb_plane` so
+    // hillside buildings across Alamo Square, Russian Hill, Nob Hill, Castro and Valencia never
+    // have floating or buried contact grime).
     var salt = 0.0;
     var damp_sheen = 0.0;
-    let ly = world.y - d.base_y;
+    var ly = world.y - d.base_y;
+    if (SF_AAA_DETAIL && amb_on()) {
+        let g_y = amb_plane(world.xz + ng.xz * 0.55).z;
+        if (abs(g_y - d.base_y) < 12.0) {
+            ly = world.y - g_y;
+        }
+    }
     if (ly < 3.0 && ly > -0.10) {
         let along = dot(world.xz, t.xz);
         let edge = max(0.025, fw);

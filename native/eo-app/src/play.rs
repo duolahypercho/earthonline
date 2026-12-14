@@ -155,8 +155,15 @@ pub struct PlayGlobals {
     lawn_kinds: Option<bool>,
     lawn_photoreal: Option<bool>,
     foliage_photoreal: Option<bool>,
+    corridor_grass: Option<bool>,
+    vlog_street_assets: Option<bool>,
+    street_props_4k: Option<bool>,
+    frontage_paths: Option<bool>,
+    real_switchbacks: Option<bool>,
     car_density: Option<bool>,
     car_panels: Option<bool>,
+    car_rt: Option<bool>,
+    car_rt_maps: Option<bool>,
     traffic_street_plan: Option<bool>,
     traffic_incidents: Option<bool>,
     traffic_emergencies: Option<bool>,
@@ -224,6 +231,21 @@ impl PlayGlobals {
     pub(crate) fn foliage_photoreal(&self) -> Option<bool> {
         self.foliage_photoreal
     }
+    pub(crate) fn corridor_grass(&self) -> Option<bool> {
+        self.corridor_grass
+    }
+    pub(crate) fn vlog_street_assets(&self) -> Option<bool> {
+        self.vlog_street_assets
+    }
+    pub(crate) fn street_props_4k(&self) -> Option<bool> {
+        self.street_props_4k
+    }
+    pub(crate) fn frontage_paths(&self) -> Option<bool> {
+        self.frontage_paths
+    }
+    pub(crate) fn real_switchbacks(&self) -> Option<bool> {
+        self.real_switchbacks
+    }
 }
 
 impl PlayGlobals {
@@ -273,6 +295,7 @@ impl PlayGlobals {
             eo_render::street_pbr::set_real_paving(v);
         }
         if let Some(v) = self.switchback_streets { eo_street::options::set_switchback_streets(v); }
+        if let Some(v) = self.real_switchbacks { eo_street::options::set_real_switchbacks(v); }
         if let Some(v) = self.market_brick { eo_street::options::set_market_brick(v); }
         if let Some(v) = self.rocketbox_motions { eo_agents::motion::set_enabled(v); }
         if let Some(v) = self.palm_detail { eo_landmarks::features::set_palm_detail(v); }
@@ -281,8 +304,14 @@ impl PlayGlobals {
         if let Some(v) = self.lawn_kinds { eo_render::lawn_blades::sward::set_lawn_kinds(v); }
         if let Some(v) = self.lawn_photoreal { eo_render::lawn_blades::sward::set_lawn_photoreal(v); }
         if let Some(v) = self.foliage_photoreal { eo_render::props_lib2::set_foliage_photoreal(v); }
+        if let Some(v) = self.corridor_grass { eo_landmarks::ground_cover::set_corridor_grass(v); }
+        if let Some(v) = self.vlog_street_assets { eo_props::vlog_street_props::set_enabled(v); }
+        if let Some(v) = self.street_props_4k { eo_assets::street_props_4k::set_enabled(v); }
+        if let Some(v) = self.frontage_paths { eo_render::front_yard::set_frontage_paths(v); }
         if let Some(v) = self.car_density { crate::agents::set_car_density(v); }
         if let Some(v) = self.car_panels { eo_render::agents::set_car_panels(v); }
+        if let Some(v) = self.car_rt { eo_render::agents::set_car_rt(v); }
+        if let Some(v) = self.car_rt_maps { eo_render::agents::set_car_rt_maps(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
         if let Some(v) = self.traffic_incidents { crate::agents::set_traffic_incidents(v); }
         if let Some(v) = self.traffic_emergencies { crate::agents::set_traffic_emergencies(v); }
@@ -339,6 +368,11 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::lawn_blades::sward::set_lawn_kinds_from_args(&raw);
         eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(&raw);
         eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(&raw));
+        eo_landmarks::ground_cover::set_corridor_grass_from_args(&raw);
+        eo_props::vlog_street_props::set_from_args(&raw);
+        eo_assets::street_props_4k::set_from_args(&raw);
+        eo_render::front_yard::set_frontage_paths_from_args(&raw);
+        eo_street::options::set_real_switchbacks_from_args(&raw);
         globals.apply();
         if settings_apply {
             if let Some(p) = eo_ui::settings::default_path() {
@@ -355,6 +389,9 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_kit::typology::set_detail(args.kit_detail);
         eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
         eo_render::rt_scene::set_wanted(args.look.lighting.rt_gi || args.look.lighting.rt_reflect || args.look.lighting.path_trace || args.look.glass_rt || args.look.rt_shadows || args.look.radiance_cache);
+        eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(&raw).unwrap_or(args.look.radiance_cache));
+        eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(&raw).unwrap_or(args.look.radiance_cache));
+        eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(&raw, args.look.radiance_cache || args.look.lighting.rt_gi));
         eo_render::shade_fix::set_enabled(crate::quality::photoreal_shade_fix(&raw, args.look.photoreal)); // (`--shade-fix` / `--photoreal`) before any pipeline or the traced library
         eo_render::hybrid_rooms::set_enabled(args.look.hybrid_rooms);
         eo_render::light_balance::set_enabled(crate::quality::photoreal_light_balance(&raw, args.look.photoreal)); // (`--light-balance` / `--photoreal`)
@@ -874,8 +911,14 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-ground-light" => a.look.sky.ground_light = false,
             "--cloud-fringe" => a.look.sky.cloud_fringe = true,
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
+            "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
+            "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--spectral-sky" => a.look.sky.spectral_sky = true,
+            "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
+            "--hyper-tonemap" => a.look.hyper_tonemap = true,
+            "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             "--weather" => {
                 let v = val()?;
                 a.look.sky.weather = match v.as_str() {
@@ -996,6 +1039,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-city-canopy-trees" => {} // read by props/vegetation.rs (park_tree_canopy_ok)
             "--no-lidar-trees" => {} // read by props/lidar_trees.rs
             s if eo_render::shade_fix::SWITCHES.contains(&s) => {} // read by its crate (`--shade-fix`)
+            s if eo_render::rt_scene::RT_CANOPY_SWITCHES.contains(&s) => {} // read by its crate (`--rt-canopy` / `--no-rt-canopy`)
+            s if eo_render::rt_scene::RT_UNDERGROUND_SWITCHES.contains(&s) => {} // read by its crate (`--rt-underground` / `--no-rt-underground`)
+            s if eo_render::rt_scene::RT_EMISSIVE_BOUNCE_SWITCHES.contains(&s) => {} // read by its crate (`--rt-emissive-bounce` / `--no-rt-emissive-bounce`)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards in the surveyed park)
@@ -1136,6 +1182,16 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-lawn-photoreal" => g.lawn_photoreal = Some(false),
             "--foliage-photoreal" => g.foliage_photoreal = Some(true),
             "--no-foliage-photoreal" => g.foliage_photoreal = Some(false),
+            "--corridor-grass" => g.corridor_grass = Some(true),
+            "--no-corridor-grass" => g.corridor_grass = Some(false),
+            "--vlog-street-assets" => g.vlog_street_assets = Some(true),
+            "--no-vlog-street-assets" => g.vlog_street_assets = Some(false),
+            "--street-props-4k" => g.street_props_4k = Some(true),
+            "--no-street-props-4k" => g.street_props_4k = Some(false),
+            "--frontage-paths" => g.frontage_paths = Some(true),
+            "--no-frontage-paths" => g.frontage_paths = Some(false),
+            "--real-switchbacks" => g.real_switchbacks = Some(true),
+            "--no-real-switchbacks" => g.real_switchbacks = Some(false),
             "--optics-pbr" => g.optics_pbr = Some(true),
             "--no-optics-pbr" => g.optics_pbr = Some(false),
             "--lawn-pattern" => a.look.nature |= eo_render::look::NATURE_LAWN_PATTERN,
@@ -1191,6 +1247,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 g.people_motion = Some(on);
                 g.people_idles = Some(on);
                 g.people_gait = Some(on);
+                g.npc_hero_gait = Some(on);
             }
             "--street-survey" | "--no-street-survey" => {
                 let on = s == "--street-survey";
@@ -1286,6 +1343,11 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--street-wear" | "--no-street-wear" | "--street-glare" | "--no-street-glare"
             | "--lot-surface" | "--no-lot-surface" | "--lot-oil" | "--no-lot-oil" | "--lot-cars" | "--no-lot-cars" | "--garage-structures" | "--no-garage-structures" | "--garage-excavation" | "--no-garage-excavation" | "--garage-lights" | "--no-garage-lights" | "--garage-deck-fill" | "--no-garage-deck-fill" | "--garage-enclosure" | "--no-garage-enclosure" | "--garage-cinematic" | "--no-garage-cinematic" | "--garage-grime" | "--no-garage-grime" | "--ref-lookdev" | "--no-ref-lookdev" | "--garage-deck-finish" | "--no-garage-deck-finish" | "--garage-floor" | "--no-garage-floor" | "--garage-floor-decals" | "--no-garage-floor-decals" | "--garage-patina" | "--no-garage-patina" | "--garage-arrows" | "--no-garage-arrows" | "--garage-pillars" | "--no-garage-pillars" | "--garage-bays" | "--no-garage-bays" | "--garage-recorded-levels" | "--no-garage-recorded-levels" | "--garage-cores" | "--no-garage-cores" | "--garage-ceiling" | "--no-garage-ceiling" | "--kerb-stalls" | "--no-kerb-stalls"
             | "--street-aggregate" | "--no-street-aggregate" | "--plaza-setts" | "--no-plaza-setts" | "--walk-relief" | "--no-walk-relief" | "--matte-wheel-paths" | "--no-matte-wheel-paths" | "--aged-aggregate" | "--no-aged-aggregate" | "--slab-pours" | "--no-slab-pours" | "--lane-wear" | "--no-lane-wear" | "--walk-chroma" | "--no-walk-chroma" | "--brick-tone" | "--no-brick-tone" => {}
+            "--market-corridor-look" | "--no-market-corridor-look" => {
+                let on = s == "--market-corridor-look";
+                eo_landmarks::features::set_market_corridor_look(on);
+                eo_render::street_pbr::set_market_corridor_look(on);
+            }
             // the map's marks over its cartography (map_pois.rs): on by default, `--no-map-pois` leaves the map as before,
             // `--no-map-places` leaves out only the places built by hand (the landmarks, a fuel station)
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
@@ -1453,13 +1515,14 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
 }
 
 /// `--play`'s tier before the switches are read: High, with the grade-separated
-/// roads and tunnels; any explicit `--quality`, `--no-structures` or
-/// `--no-tunnels` later on the line overrides it. Shared with main.rs for
-/// `--play-look`.
+/// roads, tunnels, and Real-Time GI (`--realtime-gi`); any explicit `--quality`,
+/// `--no-structures`, `--no-tunnels`, `--no-realtime-gi`, or individual GI kill
+/// switch later on the line overrides it. Shared with main.rs for `--play-look`.
 pub fn play_tier(tier: &mut crate::quality::Switches) -> Result<()> {
     tier.take("--quality", Some("high"))?;
     tier.take("--structures", None)?;
     tier.take("--tunnels", None)?;
+    tier.take("--realtime-gi", None)?;
     Ok(())
 }
 
@@ -1665,6 +1728,7 @@ fn play_look_defaults_with(
     a.look.sky.ground_light = query("--ground-light", "--no-ground-light", None);
     a.look.sky.cloud_fringe = query("--cloud-fringe", "--no-cloud-fringe", None);
     a.look.photo_tonemap = query("--photo-tonemap", "--no-photo-tonemap", None);
+    a.look.hyper_tonemap = query("--hyper-tonemap", "--no-hyper-tonemap", None);
     a.look.sky.god_rays = query("--god-rays", "--no-god-rays", None);
     a.look.sky.marine_fog = query("--marine-fog", "--no-marine-fog", None);
     // 4. Light track (`--soft-shadows`, `--screen-gi`)
@@ -1675,6 +1739,8 @@ fn play_look_defaults_with(
     a.look.sun_bounce = a.look.lighting.far_shadows > 0 && query("--sun-bounce", "--no-sun-bounce", Some(("--screen-gi", "--no-screen-gi")));
     a.look.screen_gi = query("--screen-gi", "--no-screen-gi", None);
     a.look.soft_shadows = query("--soft-shadows", "--no-soft-shadows", None);
+    a.look.rt_contact = query("--rt-contact", "--no-rt-contact", None);
+    a.look.radiance_cache = a.look.radiance_cache && query("--radiance-cache", "--no-radiance-cache", Some(("--realtime-gi", "--no-realtime-gi")));
     // 5. Reflect track (`--wet-surfaces`)
     a.look.sky.wet_surfaces = query("--wet-surfaces", "--no-wet-surfaces", None);
     a.look.sky.screen_reflect = query("--screen-reflect", "--no-screen-reflect", Some(("--wet-surfaces", "--no-wet-surfaces")));
@@ -1692,6 +1758,9 @@ fn play_look_defaults_with(
     a.studio_cars = query("--studio-cars", "--no-studio-cars", Some(("--fleet-v4", "--no-fleet-v4")));
     g.car_panels = Some(query("--car-panels", "--no-car-panels", Some(("--car-finish", "--no-car-finish"))));
     g.car_density = Some(query("--car-density", "--no-car-density", Some(("--car-finish", "--no-car-finish"))));
+    let car_rt = query("--car-rt", "--no-car-rt", None);
+    g.car_rt = Some(car_rt);
+    g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
     g.traffic_street_plan = Some(query("--traffic-street-plan", "--no-traffic-street-plan", None));
     if a.look.car_lamps > 0 || a.look.car_wet > 0 {
         a.look.car_materials = 1;
@@ -1714,6 +1783,8 @@ fn play_look_defaults_with(
     g.people_motion = Some(query("--people-motion", "--no-people-motion", Some(("--crowd", "--no-crowd"))));
     g.people_idles = Some(query("--people-idles", "--no-people-idles", Some(("--crowd", "--no-crowd"))));
     g.people_gait = Some(query("--people-gait", "--no-people-gait", Some(("--crowd", "--no-crowd"))));
+    g.hero_locomotion = Some(query("--hero-locomotion", "--no-hero-locomotion", None));
+    g.npc_hero_gait = Some(query("--npc-hero-gait", "--no-npc-hero-gait", Some(("--crowd", "--no-crowd"))));
     // 8. Night photometry, lit interiors, luminaires & signal spill (`--night-photometry`, `--signals`)
     a.look.sky.night_photometry = query("--night-photometry", "--no-night-photometry", None);
     a.look.sky.lamp_bounce = query("--lamp-bounce", "--no-lamp-bounce", Some(("--night-photometry", "--no-night-photometry")));
@@ -1766,6 +1837,16 @@ fn play_look_defaults_with(
     g.lawn_kinds = Some(query("--lawn-kinds", "--no-lawn-kinds", None));
     g.lawn_photoreal = Some(query("--lawn-photoreal", "--no-lawn-photoreal", None));
     g.foliage_photoreal = Some(query("--foliage-photoreal", "--no-foliage-photoreal", None));
+    // (`--corridor-grass`) photorealistic corridor hillside grass blades, Market St open-parcel ground cover & Filbert/Embarcadero understory
+    g.corridor_grass = Some(query("--corridor-grass", "--no-corridor-grass", None));
+    // (`--vlog-street-assets`) citywide SF street-vlog 4K hero props & maximized shipped street-prop reuse
+    g.vlog_street_assets = Some(query("--vlog-street-assets", "--no-vlog-street-assets", None));
+    // (`--street-props-4k`) Cycles-baked 4K PBR hero upgrades for recurring sidewalk street furniture
+    g.street_props_4k = Some(query("--street-props-4k", "--no-street-props-4k", None));
+    // (`--frontage-paths`) 4K CC0 residential/commercial entry paths, beveled path curbs, and narrow between-building side passages
+    g.frontage_paths = Some(query("--frontage-paths", "--no-frontage-paths", None));
+    // (`--real-switchbacks`) localized 1:1 curve-aligned 4K brick switchbacks, curved architectural concrete retaining walls, flanking brick stairs, and terraced gardens
+    g.real_switchbacks = Some(query("--real-switchbacks", "--no-real-switchbacks", None));
     // (`--optics-pbr`, `--aged-signs`) remain opt-in until reviewed under the visual gate (AGENTS.md).
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and
@@ -1818,13 +1899,18 @@ fn play_look_defaults_with(
     // 10a. Authentic 35mm film shadow tone, optical halation, subtle vignetting & film grain
     // (`--cinematic-shaders` / `--no-cinematic-shaders`; on in `--play` / `--play-look`, off on default `medium`).
     a.look.cinematic_shaders = a.look.look.is_cinematic() && query("--cinematic-shaders", "--no-cinematic-shaders", None);
-    // 10b. Pillar 5 camera & post-processing polish (on in --play / --play-look; every switch individually toggleable)
+    // 10b. Pillar 5 camera & post-processing polish (on in --play / --play-look; every switch individually toggleable; DRS stays OFF by default per R36)
+    let tsr_q = query("--tsr", "--no-tsr", None);
+    a.look.sky.tsr = if a.look.sky.cmaa2 { a.look.sky.tsr && tsr_q } else { tsr_q };
     a.look.sky.taa_polish = query("--taa-polish", "--no-taa-polish", None);
     a.look.sky.rcas = query("--rcas", "--no-rcas", None);
     a.look.sky.auto_exposure_v2 = query("--auto-exposure-v2", "--no-auto-exposure-v2", None);
     a.look.sky.dof = query("--dof", "--no-dof", None);
     a.look.sky.motion_blur = query("--motion-blur", "--no-motion-blur", None);
     a.look.sky.bloom_karis = query("--bloom-karis", "--no-bloom-karis", None);
+    a.look.sky.motion_vectors = query("--motion-vectors", "--no-motion-vectors", None);
+    a.look.aniso_16x = query("--aniso-16x", "--no-aniso-16x", None);
+    a.look.procedural_aa = query("--procedural-aa", "--no-procedural-aa", None);
     // 10c. Hardware RT glass reflections and Stage 2 Hybrid 3D rooms
     // (on in --play / --play-look; off in plain/tier runs; every switch individually toggleable).
     let glass_rt = query("--glass-rt", "--no-glass-rt", None);
@@ -3806,7 +3892,8 @@ mod window {
             crate::startup::phase("gpu: renderer", t_r);
             crate::perf_log::log_config("play", &ctx, &self.args, &renderer);
             crate::perf_log::log_window("init", config.width, config.height, window.scale_factor(), self.args.msaa, config.present_mode);
-            let perf = crate::perf_log::LivePerfTracker::new(&ctx);
+            let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
+            perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, self.args.msaa);
             let p = self.player.position(&self.cw);
             let models = ModelRuntime::start(&mut self.world, &self.args, base, Vec3::new(p.x as f32, p.y as f32, p.z as f32), self.process_start);
@@ -3883,7 +3970,12 @@ mod window {
                 }
                 .into();
             }
-            u.capture_startup();
+            let mut snap = eo_ui::settings::StartupSnapshot::from_settings(&u.settings, u.play_defaults);
+            let sf = eo_render::look::shader_features();
+            snap.tsr_compiled = sf.tsr;
+            snap.drs_compiled = sf.drs;
+            snap.ssaa_compiled = sf.ssaa;
+            u.set_startup_snapshot(snap);
             crate::devlog::apply_stored_setting(&mut u);
             self.last_time_pref = (u.settings.features.time_of_day, u.settings.features.live_sf_time);
             self.last_weather_pref = u.settings.features.weather.clone();
@@ -4612,6 +4704,9 @@ mod window {
             self.player_ms_sum += ms;
             let Some(g) = self.gfx.as_mut() else { return };
             let mut fg = g.perf.frame_begin(&g.ctx.device);
+            if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
+                g.renderer.observe_drs_gpu_ms(gpu_ms);
+            }
             if !photo_on && !fly_on && self.player.mode == Mode::OnFoot && self.player.lift.is_none() && !self.player.in_lift_cab(&self.cw) {
                 if bench_step.camera_drop_m > 1e-4 {
                     // Smooth 3rd-person seated framing (subtle torso-level drop) and 1st-person eye-level drop.
@@ -4899,6 +4994,7 @@ mod window {
                                 &mut self.last_time_pref,
                                 &mut self.last_weather_pref,
                             );
+                            g.perf.set_drs_active(g.renderer.look.drs_active());
                         }
                     }
                 }
@@ -5305,7 +5401,7 @@ mod window {
         ((secs / 3600.0) + eo_look::sun::UTC_OFFSET_HOURS).rem_euclid(24.0)
     }
 
-    pub(super) const WEATHER_CYCLE: [eo_render::sky::WeatherMode; 12] = [
+    pub(super) const WEATHER_CYCLE: [eo_render::sky::WeatherMode; 13] = [
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Clear),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Marine),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::SunRain),
@@ -5317,6 +5413,7 @@ mod window {
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::HeavyRain),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Storm),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Damp),
+        eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Snow),
         eo_render::sky::WeatherMode::Schedule,
     ];
 
@@ -5339,6 +5436,7 @@ mod window {
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::HeavyRain) => "heavy-rain",
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Storm) => "storm",
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Damp) => "damp",
+            eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Snow) => "snow",
         }
     }
 
@@ -5745,9 +5843,23 @@ mod house_tests {
     /// `--play` accepts the walk's opt-in surface switches, both ways (eo-app models.rs reads them).
     #[test]
     fn play_accepts_the_walk_surface_switches() {
-        for name in ["--slab-pours", "--no-slab-pours", "--lane-wear", "--no-lane-wear", "--walk-chroma", "--no-walk-chroma", "--brick-tone", "--no-brick-tone"] {
+        for name in [
+            "--slab-pours",
+            "--no-slab-pours",
+            "--lane-wear",
+            "--no-lane-wear",
+            "--walk-chroma",
+            "--no-walk-chroma",
+            "--brick-tone",
+            "--no-brick-tone",
+            "--market-corridor-look",
+            "--no-market-corridor-look",
+        ] {
             assert!(parse(&[name.to_string()]).is_ok(), "{name}");
         }
+        // Reset global toggle after test parsing.
+        eo_landmarks::features::set_market_corridor_look(false);
+        eo_render::street_pbr::set_market_corridor_look(false);
     }
 
     /// `--connect` accepts the underwater light-and-effects switches too (render-only).
@@ -7082,20 +7194,30 @@ mod play_defaults_tests {
         }
     }
 
-    /// `--car-rt-maps` (eo-render `agents::set_car_rt_maps`, a process-wide switch: this is
-    /// the one test that sets it) parses in main.rs, `--play` and `--connect`, the last form
-    /// winning, and is not part of the play look.
+    /// `--car-rt` / `--car-rt-maps` are promoted in `--play` and `--play-look` via `PlayGlobals`
+    /// (probe-only maps, zero fragment ray queries) with `--no-car-rt` / `--no-car-rt-maps` kill
+    /// switches, while staying opt-in in plain main.rs, quality tiers, and `--connect`.
     #[test]
     fn the_car_rt_maps_switch_parses_in_every_mode_and_stays_opt_in() {
         use eo_render::agents::{car_rt_maps, set_car_rt_maps};
         set_car_rt_maps(false);
-        crate::parse_args_from(&raw(&["--play-look"])).unwrap();
-        assert!(!car_rt_maps(), "not in the play look");
-        assert!(!play_look_switches().iter().any(|s| s.contains("car-rt-maps")), "opt-in, not part of the play look");
-        parse_full(&raw(&["--play", "--car-rt-maps"])).unwrap();
-        assert!(car_rt_maps(), "--play");
-        parse_full(&raw(&["--play", "--car-rt-maps", "--no-car-rt-maps"])).unwrap();
-        assert!(!car_rt_maps(), "--play: the last form wins");
+        let look = crate::parse_args_from(&raw(&["--play-look"])).unwrap();
+        let g = look.play_globals.as_ref().expect("--play-look populates play_globals");
+        assert_eq!((g.car_rt, g.car_rt_maps), (Some(true), Some(true)), "on in the play look");
+        assert!(play_look_switches().iter().any(|s| s == "--no-car-rt-maps"), "kill switch registered");
+        let look_off = crate::parse_args_from(&raw(&["--play-look", "--no-car-rt"])).unwrap();
+        let g_off = look_off.play_globals.as_ref().unwrap();
+        assert_eq!((g_off.car_rt, g_off.car_rt_maps), (Some(false), Some(false)), "--no-car-rt disables both");
+        let look_no_maps = crate::parse_args_from(&raw(&["--play-look", "--no-car-rt-maps"])).unwrap();
+        let g_nm = look_no_maps.play_globals.as_ref().unwrap();
+        assert_eq!((g_nm.car_rt, g_nm.car_rt_maps), (Some(true), Some(false)), "--no-car-rt-maps keeps --car-rt");
+        let (_, _, gp) = parse_full(&raw(&["--play", "--car-rt-maps"])).unwrap();
+        assert_eq!(gp.car_rt_maps, Some(true), "--play");
+        let (_, _, gp_off) = parse_full(&raw(&["--play", "--car-rt-maps", "--no-car-rt-maps"])).unwrap();
+        assert_eq!(gp_off.car_rt_maps, Some(false), "--play: the last form wins");
+        set_car_rt_maps(false);
+        crate::parse_args_from(&raw(&["--quality", "hyper"])).unwrap();
+        assert!(!car_rt_maps(), "tiers stay opt-in");
         crate::parse_args_from(&raw(&["--car-rt-maps"])).unwrap();
         assert!(car_rt_maps(), "main");
         crate::parse_args_from(&raw(&["--car-rt-maps", "--no-car-rt-maps"])).unwrap();
@@ -7246,7 +7368,14 @@ mod play_defaults_tests {
         assert_eq!(a.npc.mask(), NPC_HERO_MASK, "the hero does not bring the portrait focus");
         let a = parse_full(&raw(&["--play", "--npc-hero", "--portrait-dof"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
-        assert!(!play_look_switches().iter().any(|s| s.contains("npc-hero") || s.contains("player-dna") || s.contains("portrait-dof")), "not part of the play look");
+        assert!(
+            !play_look_switches().iter().any(|s| {
+                matches!(s.as_str(), "--npc-hero" | "--no-npc-hero")
+                    || s.contains("player-dna")
+                    || s.contains("portrait-dof")
+            }),
+            "not part of the play look"
+        );
         assert!(crate::parse_args_from(&raw(&["--npc-hero", "--player-dna"])).is_ok());
         let online = crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--npc-hero", "--player-dna", "7"]));
         assert!(online.is_ok(), "--connect accepts them");
@@ -7324,6 +7453,32 @@ mod play_defaults_tests {
         assert!(!play_look_switches().iter().any(|s| s.contains("audio-cues")), "--audio-cues is not part of the play look");
         assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--audio-cues"])).is_ok(), "--connect accepts it");
         assert!(crate::parse_args_from(&raw(&["--audio-cues"])).is_ok_and(|a| a.audio_cues));
+    }
+
+    #[test]
+    fn cloud_sculpt_is_off_in_play_and_every_tier_until_asked_for() {
+        for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--volumetric-clouds"]] {
+            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.cloud_sculpt, "{line:?}");
+        }
+        assert!(parse_full(&raw(&["--play", "--cloud-sculpt", "--quality", "hyper"])).unwrap().0.look.sky.cloud_sculpt, "a tier does not undo it");
+        assert!(!parse_full(&raw(&["--play", "--cloud-sculpt", "--no-cloud-sculpt"])).unwrap().0.look.sky.cloud_sculpt, "the last word wins");
+        assert!(parse_full(&raw(&["--play", "--no-cloud-sculpt", "--cloud-sculpt"])).unwrap().0.look.sky.cloud_sculpt, "the last word wins");
+        assert!(!play_look_switches().iter().any(|s| s.contains("cloud-sculpt")), "--cloud-sculpt is not part of the play look");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--cloud-sculpt"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--cloud-sculpt"])).is_ok_and(|a| a.look.sky.cloud_sculpt));
+    }
+
+    #[test]
+    fn spectral_sky_is_off_in_play_and_every_tier_until_asked_for() {
+        for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--phys-sky"]] {
+            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.spectral_sky, "{line:?}");
+        }
+        assert!(parse_full(&raw(&["--play", "--spectral-sky", "--quality", "hyper"])).unwrap().0.look.sky.spectral_sky, "a tier does not undo it");
+        assert!(!parse_full(&raw(&["--play", "--spectral-sky", "--no-spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
+        assert!(parse_full(&raw(&["--play", "--no-spectral-sky", "--spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
+        assert!(!play_look_switches().iter().any(|s| s.contains("spectral-sky")), "--spectral-sky is not part of the play look");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--spectral-sky"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--spectral-sky"])).is_ok_and(|a| a.look.sky.spectral_sky));
     }
 
     #[test]
@@ -7405,6 +7560,7 @@ mod play_defaults_tests {
         assert_eq!(g.aged_signs, None, "--aged-signs remains opt-in until visual-gate review");
         assert_eq!(g.optics_pbr, None, "--optics-pbr remains opt-in until visual-gate review");
         assert_eq!(a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0, "--anamorphic-lens remains opt-in until visual-gate review");
+        assert!(a.look.hyper_tonemap, "--hyper-tonemap is on by default in --play / --play-look");
         assert_eq!(g.auto_merge_gaps, None);
         assert_eq!(g.procedural_signs, None);
         assert_eq!(g.streetscape_traffic_laws, None);
@@ -7441,6 +7597,8 @@ mod play_defaults_tests {
         assert_eq!(parse_full(&raw(&["--play", "--optics-pbr", "--no-optics-pbr"])).unwrap().2.optics_pbr, Some(false));
         assert_ne!(parse_full(&raw(&["--play", "--anamorphic-lens"])).unwrap().0.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0);
         assert_eq!(parse_full(&raw(&["--play", "--anamorphic-lens", "--no-anamorphic-lens"])).unwrap().0.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0);
+        assert!(!parse_full(&raw(&["--play", "--no-hyper-tonemap"])).unwrap().0.look.hyper_tonemap);
+        assert!(parse_full(&raw(&["--play", "--no-hyper-tonemap", "--hyper-tonemap"])).unwrap().0.look.hyper_tonemap);
         assert_eq!(parse_full(&raw(&["--play", "--streetscape", "--no-aged-signs"])).unwrap().2.aged_signs, Some(false));
         assert_eq!(parse_full(&raw(&["--play", "--aged-signs"])).unwrap().2.aged_signs, Some(true));
         assert_eq!(g_off.auto_merge_gaps, Some(false));

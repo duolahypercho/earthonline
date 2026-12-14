@@ -46,7 +46,8 @@ pub const PLAYER_STORAGE_KEY: &str = "earth-online.player.v1";
 pub const GRAPHICS_LEVELS: &[&str] = &["high", "medium", "low"];
 pub const POST_EFFECT_LEVELS: &[&str] = &["high", "medium", "low", "off"];
 pub const TOGGLE_LEVELS: &[&str] = &["on", "off"];
-pub const ANTIALIAS_LEVELS: &[&str] = &["smaa", "fxaa", "off"];
+pub const ANTIALIAS_LEVELS: &[&str] = &["tsr", "taa", "cmaa2", "off"];
+pub const DYNAMIC_RES_LEVELS: &[&str] = &["off", "60", "90", "100", "120"];
 pub const INTERNAL_RESOLUTION_LEVELS: &[&str] = &["native", "1440p", "1080p"];
 /// The "Lighting and detail" row: eo-app's `--quality` tiers by their own
 /// names, in the order the row steps through them.
@@ -72,6 +73,7 @@ pub const GRAPHICS_OPTIONS: &[(&str, &str, &[&str])] = &[
     ("drawDistance", "View distance", GRAPHICS_LEVELS),
     ("antialiasing", "Anti-aliasing", ANTIALIAS_LEVELS),
     ("internalResolution", "Resolution cap", INTERNAL_RESOLUTION_LEVELS),
+    ("dynamicRes", "Dynamic resolution", DYNAMIC_RES_LEVELS),
 ];
 
 /// The world rows (native only): key, label, values. Not graphics: no preset
@@ -98,6 +100,10 @@ pub struct Preset {
     pub fields: PerformanceSettings,
 }
 
+fn default_dynamic_res() -> String {
+    "off".into()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PerformanceSettings {
@@ -110,6 +116,8 @@ pub struct PerformanceSettings {
     pub draw_distance: String,
     pub antialiasing: String,
     pub internal_resolution: String,
+    #[serde(default = "default_dynamic_res")]
+    pub dynamic_res: String,
     pub show_fps: bool,
     /// "Lighting and detail": the `--quality` tier (`LIGHTING_LEVELS`).
     pub lighting: String,
@@ -126,6 +134,7 @@ fn preset_fields(scale: f64, lighting: &str, v: [&str; 8]) -> PerformanceSetting
         draw_distance: v[5].into(),
         antialiasing: v[6].into(),
         internal_resolution: v[7].into(),
+        dynamic_res: "off".into(),
         show_fps: false,
         lighting: lighting.into(),
     }
@@ -139,25 +148,25 @@ pub fn presets() -> [Preset; 4] {
             key: "hyper",
             label: "Hyper real",
             description: "High with the most detailed lighting and city: far shadows to the horizon, 48 shadowed lamps, finer ambient light, reflections and lit fog, more weathering and street life. For the fastest machines.",
-            fields: preset_fields(1.0, "hyper", ["on", "on", "high", "high", "high", "high", "smaa", "native"]),
+            fields: preset_fields(1.0, "hyper", ["on", "on", "high", "high", "high", "high", "tsr", "native"]),
         },
         Preset {
             key: "high",
             label: "High",
             description: "Full city detail: sun shadows, unique nearby cars, a busy near-field street of people, long view.",
-            fields: preset_fields(1.0, "high", ["on", "on", "high", "high", "high", "high", "smaa", "native"]),
+            fields: preset_fields(1.0, "high", ["on", "on", "high", "high", "high", "high", "tsr", "native"]),
         },
         Preset {
             key: "medium",
             label: "Medium",
             description: "Fewer unique cars and people, shorter view. Shadows stay on.",
-            fields: preset_fields(0.85, "medium", ["on", "on", "medium", "medium", "medium", "medium", "smaa", "1440p"]),
+            fields: preset_fields(0.85, "medium", ["on", "on", "medium", "medium", "medium", "medium", "taa", "1440p"]),
         },
         Preset {
             key: "low",
             label: "Low",
             description: "Playable on weaker machines: no sun shadows, fewer cars and people, short view.",
-            fields: preset_fields(0.65, "low", ["off", "off", "low", "low", "low", "low", "smaa", "1080p"]),
+            fields: preset_fields(0.65, "low", ["off", "off", "low", "low", "low", "low", "taa", "1080p"]),
         },
     ]
 }
@@ -171,11 +180,14 @@ fn high_fields() -> PerformanceSettings {
 pub const CUSTOM_DESCRIPTION: &str = "Custom mix. Presets fill every row; changing one row leaves the others as you set them.";
 
 impl Default for PerformanceSettings {
-    /// `DEFAULT_PERFORMANCE_SETTINGS`: High with People at `medium`, and
-    /// (native) Lighting and detail at `DEFAULT_LIGHTING_LEVEL`.
+    /// `DEFAULT_PERFORMANCE_SETTINGS`: High with People at `medium`,
+    /// Anti-aliasing at `taa`, Dynamic resolution `off`, and (native)
+    /// Lighting and detail at `DEFAULT_LIGHTING_LEVEL`.
     fn default() -> Self {
         let mut s = high_fields();
         s.crowd = DEFAULT_PEOPLE_LEVEL.into();
+        s.antialiasing = "taa".into();
+        s.dynamic_res = "off".into();
         s.show_fps = false;
         s.lighting = DEFAULT_LIGHTING_LEVEL.into();
         s
@@ -194,6 +206,7 @@ impl PerformanceSettings {
             "drawDistance" => &self.draw_distance,
             "antialiasing" => &self.antialiasing,
             "internalResolution" => &self.internal_resolution,
+            "dynamicRes" => &self.dynamic_res,
             _ => "",
         }
     }
@@ -208,6 +221,7 @@ impl PerformanceSettings {
             "drawDistance" => &mut self.draw_distance,
             "antialiasing" => &mut self.antialiasing,
             "internalResolution" => &mut self.internal_resolution,
+            "dynamicRes" => &mut self.dynamic_res,
             _ => return None,
         })
     }
@@ -241,9 +255,14 @@ impl PerformanceSettings {
     /// (High, Medium, Low) its other rows match, so a preset stays that preset;
     /// any other record `DEFAULT_LIGHTING_LEVEL`, the frame it drew before.
     pub fn implied_lighting(&self) -> &'static str {
+        let legacy_aa = matches!(self.antialiasing.as_str(), "smaa" | "fxaa");
         for p in presets().into_iter().filter(|p| p.key != "hyper") {
             let f = &p.fields;
-            let same = f.resolution_scale == self.resolution_scale && GRAPHICS_OPTIONS.iter().filter(|(k, _, _)| *k != "lighting").all(|(k, _, _)| f.get(k) == self.get(k));
+            let same = f.resolution_scale == self.resolution_scale
+                && GRAPHICS_OPTIONS
+                    .iter()
+                    .filter(|(k, _, _)| *k != "lighting")
+                    .all(|(k, _, _)| (legacy_aa && *k == "antialiasing") || f.get(k) == self.get(k));
             if same {
                 if let Some(l) = LIGHTING_LEVELS.iter().find(|l| **l == f.lighting) {
                     return l;
@@ -253,7 +272,8 @@ impl PerformanceSettings {
         DEFAULT_LIGHTING_LEVEL
     }
     /// `normalizePerformanceSettings` for a saved record (fields only); an
-    /// unknown Lighting and detail tier takes `implied_lighting`.
+    /// unknown Lighting and detail tier takes `implied_lighting`, and legacy
+    /// `"smaa"` / `"fxaa"` anti-aliasing values migrate cleanly to `"tsr"` / `"taa"`.
     pub fn normalize(mut self) -> Self {
         let base = high_fields();
         let pick = |v: &mut String, allowed: &[&str], fallback: &str| {
@@ -267,16 +287,23 @@ impl PerformanceSettings {
         pick(&mut self.crowd, GRAPHICS_LEVELS, &base.crowd);
         pick(&mut self.vehicles, GRAPHICS_LEVELS, &base.vehicles);
         pick(&mut self.draw_distance, GRAPHICS_LEVELS, &base.draw_distance);
-        pick(&mut self.antialiasing, ANTIALIAS_LEVELS, &base.antialiasing);
         pick(&mut self.internal_resolution, INTERNAL_RESOLUTION_LEVELS, &base.internal_resolution);
+        pick(&mut self.dynamic_res, DYNAMIC_RES_LEVELS, "off");
         self.resolution_scale = if self.resolution_scale.is_finite() {
-            (self.resolution_scale.clamp(0.5, 1.0) * 100.0).round() / 100.0
+            (self.resolution_scale.clamp(0.5, 2.0) * 100.0).round() / 100.0
         } else {
             base.resolution_scale
         };
         if !LIGHTING_LEVELS.contains(&self.lighting.as_str()) {
             self.lighting = self.implied_lighting().into();
         }
+        let tier_default_aa = if matches!(self.lighting.as_str(), "high" | "hyper") { "tsr" } else { "taa" };
+        self.antialiasing = match self.antialiasing.as_str() {
+            "tsr" | "taa" | "cmaa2" | "off" => self.antialiasing,
+            "smaa" => tier_default_aa.into(),
+            "fxaa" => "taa".into(),
+            _ => tier_default_aa.into(),
+        };
         self
     }
 }
@@ -330,8 +357,13 @@ pub fn option_label(value: &str) -> &str {
         "high" => "High",
         "medium" => "Medium",
         "low" => "Low",
-        "smaa" => "SMAA",
-        "fxaa" => "FXAA",
+        "tsr" => "TSR",
+        "taa" => "TAA",
+        "cmaa2" => "CMAA2",
+        "60" => "60 fps",
+        "90" => "90 fps",
+        "100" => "100 fps",
+        "120" => "120 fps",
         "native" => "Native",
         "hyper" => "Hyper real",
         "maxCinematic" => "Max Cinematic",
@@ -1266,6 +1298,9 @@ pub struct StartupSnapshot {
     pub beaver_house: String,
     pub restart_flags: Vec<(&'static str, bool)>,
     pub compiled_flags: Vec<(&'static str, bool)>,
+    pub tsr_compiled: bool,
+    pub drs_compiled: bool,
+    pub ssaa_compiled: bool,
 }
 
 impl StartupSnapshot {
@@ -1289,6 +1324,12 @@ impl StartupSnapshot {
             beaver_house: s.features.effective_beaver_house(play_defaults).to_string(),
             restart_flags,
             compiled_flags,
+            tsr_compiled: s.effective_antialiasing(play_defaults) == "tsr",
+            drs_compiled: s.performance.dynamic_res != "off",
+            ssaa_compiled: s.performance.resolution_scale > 1.001
+                || play_defaults
+                || matches!(s.performance.lighting.as_str(), "high" | "hyper")
+                || s.effective_antialiasing(play_defaults) == "cmaa2",
         }
     }
 }
@@ -1522,12 +1563,35 @@ impl Settings {
         self.performance.preset_name()
     }
 
+    /// Active anti-aliasing mode (`"tsr"`, `"taa"`, `"cmaa2"`, or `"off"`). Returns `"tsr"` on a
+    /// fresh install under `--play` (`play_defaults`) or `high`/`hyper` tiers until an
+    /// explicit preset or custom override is stored.
+    pub fn effective_antialiasing(&self, play_defaults: bool) -> &str {
+        if self.features.preset.is_none()
+            && self.performance.antialiasing == "taa"
+            && (play_defaults || matches!(self.performance.lighting.as_str(), "high" | "hyper"))
+        {
+            "tsr"
+        } else {
+            &self.performance.antialiasing
+        }
+    }
+
     /// True when any restart-bound setting differs from `startup`.
     pub fn needs_restart(&self, startup: &StartupSnapshot, play_defaults: bool) -> bool {
         if self.performance.lighting != startup.lighting || self.world.structures != startup.structures {
             return true;
         }
         if self.features.effective_beaver_house(play_defaults) != startup.beaver_house {
+            return true;
+        }
+        if !startup.tsr_compiled && self.effective_antialiasing(play_defaults) == "tsr" {
+            return true;
+        }
+        if !startup.drs_compiled && self.performance.dynamic_res != "off" {
+            return true;
+        }
+        if !startup.ssaa_compiled && self.performance.resolution_scale > 1.001 {
             return true;
         }
         let tier = self.performance.lighting.as_str();
@@ -1891,12 +1955,11 @@ impl Settings {
                     m.insert(k.clone(), val.clone());
                 }
             }
-            if let Ok(perf) = serde_json::from_value::<PerformanceSettings>(merged) {
-                let mut perf = perf.normalize();
+            if let Ok(mut perf) = serde_json::from_value::<PerformanceSettings>(merged) {
                 if p.get("lighting").is_none() {
-                    perf.lighting = perf.implied_lighting().into();
+                    perf.lighting.clear();
                 }
-                s.performance = perf;
+                s.performance = perf.normalize();
             }
         }
         if let Some(w) = v.get(WORLD_STORAGE_KEY) {
@@ -2021,13 +2084,13 @@ mod tests {
             let r: Vec<String> = GRAPHICS_OPTIONS.iter().filter(|(k, _, _)| *k != "lighting").map(|(k, _, _)| f.get(k).to_string()).collect();
             (f.resolution_scale, r, f.lighting.clone(), f.show_fps)
         };
-        let s = |v: [&str; 8]| v.map(String::from).to_vec();
-        assert_eq!(rows("high"), (1.0, s(["on", "on", "high", "high", "high", "high", "smaa", "native"]), "high".into(), false));
-        assert_eq!(rows("medium"), (0.85, s(["on", "on", "medium", "medium", "medium", "medium", "smaa", "1440p"]), "medium".into(), false));
-        assert_eq!(rows("low"), (0.65, s(["off", "off", "low", "low", "low", "low", "smaa", "1080p"]), "low".into(), false));
-        // the row order of the JS after the native first row.
+        let s = |v: [&str; 9]| v.map(String::from).to_vec();
+        assert_eq!(rows("high"), (1.0, s(["on", "on", "high", "high", "high", "high", "tsr", "native", "off"]), "high".into(), false));
+        assert_eq!(rows("medium"), (0.85, s(["on", "on", "medium", "medium", "medium", "medium", "taa", "1440p", "off"]), "medium".into(), false));
+        assert_eq!(rows("low"), (0.65, s(["off", "off", "low", "low", "low", "low", "taa", "1080p", "off"]), "low".into(), false));
+        // the row order of the JS after the native first row, followed by native dynamicRes.
         let keys: Vec<&str> = GRAPHICS_OPTIONS.iter().map(|(k, _, _)| *k).collect();
-        assert_eq!(keys, ["lighting", "shadows", "reflections", "postEffects", "crowd", "vehicles", "drawDistance", "antialiasing", "internalResolution"]);
+        assert_eq!(keys, ["lighting", "shadows", "reflections", "postEffects", "crowd", "vehicles", "drawDistance", "antialiasing", "internalResolution", "dynamicRes"]);
     }
 
     #[test]
@@ -2069,8 +2132,11 @@ mod tests {
         assert_eq!(s.performance.lighting, DEFAULT_LIGHTING_LEVEL);
         assert_eq!(DEFAULT_LIGHTING_LEVEL, "medium");
         assert_eq!((s.performance.shadows.as_str(), s.world.structures.as_str()), ("on", "off"));
-        // High with People at medium, as before: a custom mix.
-        assert_eq!(s.performance, PerformanceSettings { crowd: "medium".into(), lighting: "medium".into(), ..preset("high") });
+        // High with People at medium, AA at taa and DRS off: a custom mix.
+        assert_eq!(
+            s.performance,
+            PerformanceSettings { crowd: "medium".into(), lighting: "medium".into(), antialiasing: "taa".into(), dynamic_res: "off".into(), ..preset("high") }
+        );
         assert_eq!(s.performance.preset_name(), "custom");
         let path = temp_file("missing");
         assert_eq!(Settings::load(&path), Settings::default());
@@ -2286,5 +2352,179 @@ mod tests {
         let reloaded = Settings::load(&path);
         assert!(reloaded.player.devlogs);
         done(&path);
+    }
+
+    #[test]
+    fn legacy_smaa_and_fxaa_settings_migrate_cleanly() {
+        let path = temp_file("aa-migration");
+        // Legacy JS presets (no `lighting`, no `dynamicRes`, `"antialiasing": "smaa"`) stay their tier and map cleanly.
+        for (key, want_aa) in [("high", "tsr"), ("medium", "taa"), ("low", "taa")] {
+            let mut rec = without_lighting(&preset(key));
+            rec["antialiasing"] = json!("smaa");
+            rec.as_object_mut().unwrap().remove("dynamicRes");
+            write(&path, &json!({ PERFORMANCE_STORAGE_KEY: rec }));
+            let loaded = Settings::load(&path);
+            assert_eq!(loaded.performance.lighting, key, "{key}");
+            assert_eq!(loaded.performance.antialiasing, want_aa, "{key}");
+            assert_eq!(loaded.performance.dynamic_res, "off", "{key}");
+            assert_eq!(loaded.performance.preset_name(), key, "{key}");
+        }
+        // Explicit `"lighting": "hyper"` + `"smaa"` migrates to `"tsr"`.
+        let mut hyper_smaa = serde_json::to_value(preset("hyper")).unwrap();
+        hyper_smaa["antialiasing"] = json!("smaa");
+        write(&path, &json!({ PERFORMANCE_STORAGE_KEY: hyper_smaa }));
+        assert_eq!(Settings::load(&path).performance.antialiasing, "tsr");
+
+        // Legacy `"fxaa"` always migrates to `"taa"` regardless of tier.
+        for tier in LIGHTING_LEVELS {
+            let mut fx = serde_json::to_value(preset("high")).unwrap();
+            fx["lighting"] = json!(tier);
+            fx["antialiasing"] = json!("fxaa");
+            write(&path, &json!({ PERFORMANCE_STORAGE_KEY: fx }));
+            let loaded = Settings::load(&path);
+            assert_eq!(loaded.performance.lighting, *tier);
+            assert_eq!(loaded.performance.antialiasing, "taa");
+        }
+
+        // Unknown AA and dynamicRes values normalize safely.
+        write(&path, &json!({ PERFORMANCE_STORAGE_KEY: { "lighting": "medium", "antialiasing": "msaa16x", "dynamicRes": "999" } }));
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.performance.antialiasing, "taa");
+        assert_eq!(loaded.performance.dynamic_res, "off");
+        done(&path);
+    }
+
+    #[test]
+    fn dynamic_res_defaults_off_everywhere_and_round_trips() {
+        let path = temp_file("drs-roundtrip");
+        assert_eq!(Settings::default().performance.dynamic_res, "off");
+        for p in presets() {
+            assert_eq!(p.fields.dynamic_res, "off", "preset {} must keep DRS off by default", p.key);
+        }
+        assert_eq!(option_label("tsr"), "TSR");
+        assert_eq!(option_label("taa"), "TAA");
+        assert_eq!(option_label("60"), "60 fps");
+        assert_eq!(option_label("90"), "90 fps");
+        assert_eq!(option_label("100"), "100 fps");
+        assert_eq!(option_label("120"), "120 fps");
+
+        let mut s = Settings::default();
+        for want in ["60", "90", "100", "120", "off"] {
+            s.performance.cycle("dynamicRes");
+            assert_eq!(s.performance.dynamic_res, want);
+            s.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).performance.dynamic_res, want);
+        }
+        done(&path);
+    }
+
+    #[test]
+    fn tsr_and_drs_restart_detection_respects_startup_compilation() {
+        // Fresh default under medium (`play_defaults = false`): neither TSR nor DRS compiled.
+        let mut s = Settings::default();
+        assert_eq!(s.effective_antialiasing(false), "taa");
+        assert_eq!(s.effective_antialiasing(true), "tsr");
+        let med_snap = StartupSnapshot::from_settings(&s, false);
+        assert!(!med_snap.tsr_compiled && !med_snap.drs_compiled);
+        assert!(!s.needs_restart(&med_snap, false));
+
+        // Toggling AA from TAA -> Off is live even on medium.
+        s.performance.antialiasing = "off".into();
+        assert!(!s.needs_restart(&med_snap, false));
+        // Enabling TSR when started without TSR compiled requires restart.
+        s.performance.antialiasing = "tsr".into();
+        assert!(s.needs_restart(&med_snap, false));
+        s.performance.antialiasing = "taa".into();
+        assert!(!s.needs_restart(&med_snap, false));
+
+        // Enabling Dynamic Resolution when started without DRS compiled requires restart.
+        s.performance.dynamic_res = "60".into();
+        assert!(s.needs_restart(&med_snap, false));
+        s.performance.dynamic_res = "off".into();
+        assert!(!s.needs_restart(&med_snap, false));
+
+        // Started under `--play` (`play_defaults = true`): TSR is compiled, so AA switches live.
+        let mut play_s = Settings::default();
+        let play_snap = StartupSnapshot::from_settings(&play_s, true);
+        assert!(play_snap.tsr_compiled && !play_snap.drs_compiled);
+        play_s.features.preset = Some("custom".into());
+        for mode in ANTIALIAS_LEVELS {
+            play_s.performance.antialiasing = (*mode).into();
+            assert!(!play_s.needs_restart(&play_snap, true), "mode {mode} should be live when TSR compiled");
+        }
+
+        // Started with DRS compiled: switching target FPS or turning DRS off is live.
+        let mut drs_s = Settings::default();
+        drs_s.performance.dynamic_res = "60".into();
+        let drs_snap = StartupSnapshot::from_settings(&drs_s, false);
+        assert!(drs_snap.drs_compiled);
+        for level in DYNAMIC_RES_LEVELS {
+            drs_s.performance.dynamic_res = (*level).into();
+            assert!(!drs_s.needs_restart(&drs_snap, false), "DRS {level} should be live when compiled");
+        }
+    }
+
+    #[test]
+    fn cmaa2_and_ssaa_render_scale_normalize_roundtrip_and_restart_rules() {
+        assert_eq!(ANTIALIAS_LEVELS, &["tsr", "taa", "cmaa2", "off"]);
+        assert_eq!(option_label("cmaa2"), "CMAA2");
+
+        // Presets stay unchanged: 100%, 100%, 85%, 65%.
+        let scales: Vec<(&str, f64)> = presets().iter().map(|p| (p.key, p.fields.resolution_scale)).collect();
+        assert_eq!(scales, vec![("hyper", 1.0), ("high", 1.0), ("medium", 0.85), ("low", 0.65)]);
+
+        // Round-trip CMAA2 and SSAA render scales up to 2.0, clamping out-of-range values to 0.5..=2.0.
+        let path = temp_file("cmaa2-ssaa");
+        let mut s = Settings::default();
+        s.performance.antialiasing = "cmaa2".into();
+        s.performance.resolution_scale = 1.5;
+        s.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.performance.antialiasing, "cmaa2");
+        assert!((loaded.performance.resolution_scale - 1.5).abs() < 1e-9);
+
+        write(&path, &json!({ PERFORMANCE_STORAGE_KEY: { "lighting": "medium", "antialiasing": "cmaa2", "resolutionScale": 2.75 } }));
+        let clamped_hi = Settings::load(&path);
+        assert_eq!(clamped_hi.performance.antialiasing, "cmaa2");
+        assert!((clamped_hi.performance.resolution_scale - 2.0).abs() < 1e-9);
+
+        write(&path, &json!({ PERFORMANCE_STORAGE_KEY: { "lighting": "medium", "antialiasing": "cmaa2", "resolutionScale": 0.25 } }));
+        let clamped_lo = Settings::load(&path);
+        assert!((clamped_lo.performance.resolution_scale - 0.5).abs() < 1e-9);
+        done(&path);
+
+        // Restart rules:
+        // - Switching to CMAA2 NEVER requires restart (even when started on medium).
+        // - Dragging Render Scale > 1.0 requires restart on medium, but is live on high/hyper/--play/cmaa2/ssaa startups.
+        let mut med = Settings::default();
+        let med_snap = StartupSnapshot::from_settings(&med, false);
+        assert!(!med_snap.ssaa_compiled);
+        med.performance.antialiasing = "cmaa2".into();
+        assert!(!med.needs_restart(&med_snap, false), "CMAA2 must never require restart");
+        med.performance.resolution_scale = 1.5;
+        assert!(med.needs_restart(&med_snap, false), "SSAA > 1.0 needs restart when started on medium");
+        med.performance.resolution_scale = 1.0;
+        assert!(!med.needs_restart(&med_snap, false));
+
+        // Started on play_defaults, high, hyper, cmaa2, or resolution_scale > 1.0 -> ssaa_compiled = true.
+        let mut play = Settings::default();
+        let play_snap = StartupSnapshot::from_settings(&play, true);
+        assert!(play_snap.ssaa_compiled);
+        play.performance.resolution_scale = 2.0;
+        assert!(!play.needs_restart(&play_snap, true));
+
+        let mut cmaa_start = Settings::default();
+        cmaa_start.performance.antialiasing = "cmaa2".into();
+        let cmaa_snap = StartupSnapshot::from_settings(&cmaa_start, false);
+        assert!(cmaa_snap.ssaa_compiled);
+        cmaa_start.performance.resolution_scale = 1.5;
+        assert!(!cmaa_start.needs_restart(&cmaa_snap, false));
+
+        let mut ssaa_start = Settings::default();
+        ssaa_start.performance.resolution_scale = 1.5;
+        let ssaa_snap = StartupSnapshot::from_settings(&ssaa_start, false);
+        assert!(ssaa_snap.ssaa_compiled);
+        ssaa_start.performance.resolution_scale = 2.0;
+        assert!(!ssaa_start.needs_restart(&ssaa_snap, false));
     }
 }

@@ -323,6 +323,40 @@ fn w_surf_inland() -> f32 {
     return select(-2.0, -40.0, wb.on > 0.0 && wg_gg3(512u));
 }
 
+fn at_spectral_sky_on(atmo_g_w: f32) -> bool {
+    return (u32(max(atmo_g_w, 0.0) + 0.5) & 32u) != 0u;
+}
+
+fn at_horizon_dip_eye(eye_y_m: f32, atmo_g_w: f32) -> f32 {
+    let r = AT_R + max(eye_y_m, 1.0) * 0.001;
+    return select(0.0, -acos(clamp(AT_R / max(r, AT_R), 0.0, 1.0)), at_spectral_sky_on(atmo_g_w));
+}
+
+fn at_view_uv_r(d: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec2<f32> {
+    let de = asin(clamp(d.y, -1.0, 1.0)) - el_h;
+    let span = select(0.5 * AT_PI + el_h, 0.5 * AT_PI - el_h, de >= 0.0);
+    let v = 0.5 + 0.5 * sign(de) * sqrt(min(abs(de) / max(span, 1e-4), 1.0));
+    let u = fract((atan2(d.z, d.x) - atan2(sun.z, sun.x)) / (2.0 * AT_PI) + 0.5);
+    return vec2<f32>(u, v);
+}
+
+fn at_view_color_r(table: texture_2d<f32>, samp: sampler, incident: vec3f, d: vec3f, sun: vec3f,
+                   gain: vec3f, veil: f32, cover: f32, photoreal: bool, el_h: f32, spec_sky: bool) -> vec3f {
+    var c = incident;
+    let el_rel = asin(clamp(d.y, -1.0, 1.0)) - el_h;
+    if (el_rel > -0.02 && el_rel < 0.0698) {
+        let el4 = el_h + 0.0698;
+        let hd4 = max(length(d.xz), 1e-6);
+        let d4 = vec3<f32>(d.x / hd4 * cos(el4), sin(el4), d.z / hd4 * cos(el4));
+        let l4 = dot(textureSampleLevel(table, samp, at_view_uv_r(d4, sun, el_h), 0.0).rgb * gain, vec3<f32>(0.2126, 0.7152, 0.0722));
+        c = at_horizon_limit(c, el_rel, l4);
+    }
+    if (spec_sky) {
+        return c;
+    }
+    return at_day_color(c, d.y, sun.y, veil, cover, photoreal);
+}
+
 // the sky as the sky slice now draws it where nothing covers it: the
 // look's graded dome blended toward the atmosphere tables (`at_sky`, its
 // zenith held to the geometric mean of the graded and the model zenith, as
@@ -332,18 +366,50 @@ fn w_atmo_dome(d: vec3<f32>) -> vec3<f32> {
     if (skyu.atmo2.x < 0.5 || skyu.atmo2.y <= 0.0) {
         return lk_sky_dome(d);
     }
+    let spec_sky = at_spectral_sky_on(skyu.atmo_g.w);
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
+    let d_up = normalize(vec3<f32>(d.x, max(d.y, 0.0), d.z));
 // sf:CINEMATIC_REFLECTIONS+
     // The same physical daylight, spectrum and fallback as the sky above the horizon.
     let ph = select(0.0, clamp(skyu.atmo4.w, 0.0, 1.0), SF_PHYS_SKY);
     let gain = mix(vec3f(w_atmo_g), skyu.atmo4.rgb, ph);
-    let raw = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv(normalize(vec3f(d.x, max(d.y, 0.0), d.z)), skyu.atmo.xyz), 0.0).rgb;
-    var at = at_spectral(raw * gain, ph);
-// sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS+
-    at = at_view_color(w_atmo_view, w_clamp, at, d, skyu.atmo.xyz, gain,
-                       skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), SF_PHOTOREAL);
+    let raw = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(d_up, skyu.atmo.xyz, el_h), 0.0).rgb;
+    var at = at_spectral(raw * gain, select(ph, 0.0, spec_sky));
 // sf:CINEMATIC_REFLECTIONS-
-    let at = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv(normalize(vec3<f32>(d.x, max(d.y, 0.0), d.z)), skyu.atmo.xyz), 0.0).rgb * w_atmo_g; // (the gain cached)
+    let ph = select(0.0, select(0.0, clamp(skyu.atmo4.w, 0.0, 1.0), SF_PHYS_SKY), spec_sky);
+    let gain = mix(vec3<f32>(w_atmo_g), skyu.atmo4.rgb, ph);
+    var at = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(d_up, skyu.atmo.xyz, el_h), 0.0).rgb * gain;
 // sf:end
+    if (spec_sky) {
+        // Match `sky_volume.wgsl::vol_atmo_sky` near-sun twilight aureole scaling + horizon limiter 1:1
+        // in both default (`--play-look`) and `--cinematic-reflections` water paths.
+        if (ph < 1.0) {
+            let ang = acos(clamp(dot(d_up, skyu.atmo.xyz), -1.0, 1.0)) * 57.29578;
+            let near_sun = smoothstep(0.5, 1.5, ang) * (1.0 - smoothstep(18.0, 30.0, ang))
+                * (1.0 - smoothstep(10.0, 15.0, asin(clamp(skyu.atmo.y, -1.0, 1.0)) * 57.29578));
+            if (near_sun > 0.0) {
+                let z_t = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz, el_h), 0.0).rgb;
+                let g_model = clamp(lk_luma(look.dome_zenith.xyz) / max(lk_luma(z_t), 1e-9), 0.2 * skyu.atmo.w, 400.0 * skyu.atmo.w);
+                let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));
+                let r2 = vec2<f32>(0.766 * sh.x - 0.643 * sh.y, 0.643 * sh.x + 0.766 * sh.y);
+                let hd = sqrt(max(1.0 - d_up.y * d_up.y, 0.0));
+                let dref = vec3<f32>(r2.x * hd, d_up.y, r2.y * hd);
+                let lref = lk_luma(textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(dref, skyu.atmo.xyz, el_h), 0.0).rgb * w_atmo_g);
+                let l_at = lk_luma(at);
+                if (l_at > lref) {
+                    let k = mix(1.0, min(g_model / max(w_atmo_g, 1e-9), 1.0), near_sun * (1.0 - ph));
+                    at = at * ((lref + (l_at - lref) * k) / l_at);
+                }
+            }
+        }
+        at = at_view_color_r(w_atmo_view, w_clamp, at, d_up, skyu.atmo.xyz, gain,
+                             skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), SF_PHOTOREAL, el_h, true);
+    } else {
+// sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS+
+        at = at_view_color_r(w_atmo_view, w_clamp, at, d, skyu.atmo.xyz, gain,
+                             skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), SF_PHOTOREAL, el_h, false);
+// sf:end
+    }
     // (the graded dome only where the slice still blends it in: under a deck, at dusk)
     if (skyu.atmo2.y >= 0.999) {
         return at;
@@ -389,14 +455,27 @@ var<private> w_atmo_g: f32 = 0.0;
 // this fragment's pixel (w_shade sets it; the reflection march's dither)
 var<private> w_frag_px: vec2<f32> = vec2<f32>(0.0);
 
+// (`--spectral-sky`) Matches `sky_volume.wgsl::at_sp_twi_lift` 1:1 so Bay reflections track twilight sky exposure.
+fn at_sp_twi_lift(sun_y: f32) -> f32 {
+    let civ = (1.0 - smoothstep(-0.008, 0.025, sun_y)) * smoothstep(-0.175, -0.095, sun_y);
+    let deep = (1.0 - smoothstep(-0.080, -0.048, sun_y)) * smoothstep(-0.155, -0.092, sun_y);
+    return 1.0 + 0.92 * civ + 0.62 * deep;
+}
+
 // the table's gain so its zenith matches the drawn one (sky_volume.wgsl `vol_atmo_gain`)
 fn w_atmo_gain() -> f32 {
     if (skyu.atmo2.x < 0.5 || skyu.atmo2.y <= 0.0) {
         return 0.0;
     }
-    let zl = sqrt(lk_luma(lk_sky_dome(vec3<f32>(0.0, 1.0, 0.0))) * lk_luma(look.dome_zenith.xyz));
-    let z = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz), 0.0).rgb;
-    return zl / max(lk_luma(z), 1e-9);
+    let spec_on = at_spectral_sky_on(skyu.atmo_g.w);
+    var zl = sqrt(lk_luma(lk_sky_dome(vec3<f32>(0.0, 1.0, 0.0))) * lk_luma(look.dome_zenith.xyz));
+    if (spec_on) {
+        zl = zl * at_sp_twi_lift(skyu.atmo.y);
+    }
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
+    let z = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz, el_h), 0.0).rgb;
+    let g = zl / max(lk_luma(z), 1e-9);
+    return select(g, clamp(g, 0.2 * skyu.atmo.w, 900.0 * skyu.atmo.w), spec_on);
 }
 
 // The shore field at a world point: x signed distance (m), y beach weight.
@@ -1088,6 +1167,30 @@ fn w_rain_impacts(p: vec2<f32>, t: f32, rain: f32, v: vec3<f32>, footprint: f32)
     return vec3<f32>(g.x, g.y, spark * rain);
 }
 
+// sf:DRS+
+fn w_active_dims() -> vec2<i32> {
+    let alloc = vec2<i32>(textureDimensions(w_depth));
+    if (skyu.drs.x > 0.5) {
+        return clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), alloc);
+    }
+    return alloc;
+}
+
+fn w_scene_uv(uv: vec2<f32>) -> vec2<f32> {
+    let alloc = vec2<f32>(textureDimensions(w_scene));
+    let act = vec2<f32>(w_active_dims());
+    return drs_clamp_uv(uv, act, alloc);
+}
+// sf:DRS-
+fn w_active_dims() -> vec2<i32> {
+    return vec2<i32>(textureDimensions(w_depth));
+}
+
+fn w_scene_uv(uv: vec2<f32>) -> vec2<f32> {
+    return uv;
+}
+// sf:end
+
 // w_depth belongs to wu.view_proj. Only the resolved colour in sky_prev
 // belongs to skyu.prev_vp. A direction behind either eye has no sample.
 fn w_clip_uv(c: vec4<f32>) -> vec2<f32> {
@@ -1150,7 +1253,7 @@ fn w_drawn_sky(d: vec3<f32>, dome: vec3<f32>) -> vec3<f32> {
         let ahead = select(c.w > 1e-4, dot(wu.fwd.xyz, d) > 1e-4, W_REPROJECT);
         return w_sky_ratio(d, dome, current_uv, ahead);
     }
-    let fs_far = textureLoad(w_depth, vec2<i32>(clamp(current_uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(textureDimensions(w_depth))), 0) < 1e-12; // the far land (depth 1e-9 / view depth past the far plane, DEPTH_K) mirrors as the sky does, at infinity
+    let fs_far = textureLoad(w_depth, vec2<i32>(clamp(current_uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(w_active_dims())), 0) < 1e-12; // the far land (depth 1e-9 / view depth past the far plane, DEPTH_K) mirrors as the sky does, at infinity
     let sky_here = select(0.0, 1.0, w_scene_depth(current_uv) > 1e8 || fs_far); // + the far land (1e-9 / view depth, DEPTH_K)
     var drawn = textureSampleLevel(sky_prev, sky_rep, uv, 0.0).rgb;
     drawn = drawn * min(1.0, (lk_luma(dome) * 3.0 + 1e-4) / max(lk_luma(drawn), 1e-6));
@@ -1175,7 +1278,7 @@ fn fs_far_mirror(r: vec3<f32>, dome: vec3<f32>) -> vec3<f32> {
     if (W_REPROJECT && !w_uv_valid(current_uv)) {
         return dome;
     }
-    let dz = textureLoad(w_depth, vec2<i32>(current_uv * vec2<f32>(textureDimensions(w_depth))), 0);
+    let dz = textureLoad(w_depth, vec2<i32>(current_uv * vec2<f32>(w_active_dims())), 0);
     if (dz <= 0.0 || dz >= 1e-12) {
         return dome;
     }
@@ -1831,7 +1934,7 @@ fn w_to_screen(p: vec3<f32>) -> vec3<f32> {
 // View depth (along the camera's forward axis) of what the frame holds at uv;
 // 1e9 for the sky.
 fn w_scene_depth(uv: vec2<f32>) -> f32 {
-    let px = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(textureDimensions(w_depth)));
+    let px = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(w_active_dims()));
     let d = textureLoad(w_depth, px, 0);
     if (d <= 0.0) {
         return 1e9;
@@ -2015,11 +2118,12 @@ fn w_far_tap(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 
 // the source pixel of the mirror image at pixel q, or x -1
 fn w_ppr_src(q: vec2<i32>) -> vec2<i32> {
-    let dims = vec2<i32>(textureDimensions(w_depth));
+    let dims = w_active_dims();
     if (any(q < vec2<i32>(0)) || any(q >= dims)) {
         return vec2<i32>(-1);
     }
-    let v = w_ppr[u32(q.y) * u32(dims.x) + u32(q.x)];
+    let stride = textureDimensions(w_depth).x;
+    let v = w_ppr[u32(q.y) * stride + u32(q.x)];
     if (v == 0u) {
         return vec2<i32>(-1);
     }
@@ -2040,7 +2144,7 @@ fn w_ppr_src3(q: vec2<i32>) -> vec2<i32> {
 
 // the world point the frame holds at a pixel (the far layer's depth form included)
 fn w_px_world(q: vec2<i32>) -> vec3<f32> {
-    let dims = vec2<f32>(textureDimensions(w_depth));
+    let dims = vec2<f32>(w_active_dims());
     let d = max(textureLoad(w_depth, q, 0), 1e-30);
     let uv = (vec2<f32>(q) + 0.5) / dims;
     return w_world_at_depth(uv, d);
@@ -2056,7 +2160,7 @@ fn w_px_world(q: vec2<i32>) -> vec3<f32> {
 // resolved last frame (its haze and fog) as the march's taps are. Returns
 // (rgb, coverage of the taps x the screen-edge fade).
 fn w_ppr_reflect(world: vec3<f32>, r: vec3<f32>, frag: vec2<f32>, smear: f32) -> vec4<f32> {
-    let dims = vec2<f32>(textureDimensions(w_depth));
+    let dims = vec2<f32>(w_active_dims());
     let s0 = w_ppr_src3(vec2<i32>(frag));
     let rm = vec3<f32>(r.x, -max(r.y, 0.002), r.z);
     var c = wu.view_proj * vec4<f32>(rm, 0.0);
@@ -2077,7 +2181,7 @@ fn w_ppr_reflect(world: vec3<f32>, r: vec3<f32>, frag: vec2<f32>, smear: f32) ->
         let sk = w_ppr_src3(vec2<i32>(floor(uk * dims)));
         if (sk.x >= 0) {
             let su = (vec2<f32>(sk) + 0.5) / dims;
-            var tap = textureSampleLevel(w_scene, w_clamp, su, 0.0).rgb;
+            var tap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(su), 0.0).rgb;
             if (prev_ok) {
                 let pu = w_prev_uv(su);
                 if (all(pu > vec2<f32>(0.0)) && all(pu < vec2<f32>(1.0))) {
@@ -2138,7 +2242,7 @@ fn w_ppr_tap(world: vec3<f32>, r: vec3<f32>, t0: f32) -> vec4<f32> {
     if (near <= 0.0) {
         return vec4<f32>(0.0);
     }
-    var tap = textureSampleLevel(w_scene, w_clamp, uvq, 0.0).rgb;
+    var tap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(uvq), 0.0).rgb;
     if (skyu.flags.x != 0u && skyu.taa.y > 0.5) {
         let pu = w_prev_uv(uvq);
         if (all(pu > vec2<f32>(0.0)) && all(pu < vec2<f32>(1.0))) {
@@ -2315,7 +2419,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     let p = world.xz;
     // The water column under this pixel: the frame's depth behind the surface
     // along the view ray, made vertical (water-surface.js `column`).
-    let uv_here = frag.xy / vec2<f32>(textureDimensions(w_depth));
+    let uv_here = frag.xy / vec2<f32>(w_active_dims());
     let ray_scale = dist / view_dist;
     let straight = max(w_scene_depth(uv_here) - view_dist, 0.0) * ray_scale;
     var column = min(straight, 400.0) * max(abs(v.y), 0.02);
@@ -2414,7 +2518,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     var contact_occ = 0.0;
     var wall_near = 0.0;
     if (shore_feat && view_dist < 400.0) {
-        let dimsi = vec2<i32>(textureDimensions(w_depth));
+        let dimsi = w_active_dims();
         let taps = array<f32, 3>(3.0, 9.0, 20.0);
         for (var k = 0; k < 3; k = k + 1) {
             let q = vec2<i32>(frag.xy + vec2<f32>(0.0, taps[k]));
@@ -3459,6 +3563,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let vh = normalize(v.xz + vec2<f32>(1e-5, 0.0));
         let dome_main = w_atmo_dome(rup);
         let carry = dome / max(dome_main, vec3<f32>(1e-5));
+        let spec_sky_g = at_spectral_sky_on(skyu.atmo_g.w);
+        let dm_l = max(lk_luma(dome_main), 1e-5);
+        let d_l = max(lk_luma(dome), 1e-5);
+        let w_ov = smoothstep(0.10, 0.45, length(dome / d_l - dome_main / dm_l));
+        let lum_ratio = d_l / dm_l;
         let nodes = array<f32, 6>(-2.0, -1.2, -0.4, 0.4, 1.2, 2.0);
         var acc = vec3<f32>(0.0);
         var acc_f = 0.0;
@@ -3501,7 +3610,17 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             let fk = wo_fresnel(cv, WO_IOR);
             let rk = reflect(-v, nk);
             let dk = normalize(vec3<f32>(rk.x, max(rk.y, 0.004), rk.z));
-            var lk = w_atmo_dome(dk) * carry * mix(0.35, 1.0, wg_smooth(-0.12, 0.08, rk.y));
+            let sky_k = w_atmo_dome(dk);
+            // (`--spectral-sky`) Avoid per-channel `dome / dome_main` channel explosion (which turns
+            // white cloud reflections pink and blue-hour reflections purple whenever saturated sky
+            // has tiny linear R): keep exact `sky_k` gradient on open sky and scalar-scaled `dome`
+            // on clouds / drawn-sky overrides.
+            let lk_base = select(
+                sky_k * carry,
+                mix(sky_k * lum_ratio, dome * clamp(lk_luma(sky_k) / dm_l, 0.25, 2.5), w_ov),
+                spec_sky_g,
+            );
+            var lk = lk_base * mix(0.35, 1.0, wg_smooth(-0.12, 0.08, rk.y));
             let ppr_rk_min = select(-0.02, -0.06, SF_LIQUID_PHYSICS);
             if (ppr_blur && t0 > 0.0 && rk.y > ppr_rk_min) {
                 // (ppr blur) the sideways turn: + and - the spread across the view on alternate tilts
@@ -3549,6 +3668,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // afterglow turned the bay magenta), pending a cited replacement.
         grey_k = 0.3 * dusk_d;
     }
+    if (at_spectral_sky_on(skyu.atmo_g.w)) {
+        // (`--spectral-sky`) 12-band Chappuis optics resolve true blue-hour sapphire & coral sunset
+        // without the 3-band magenta floor, so drop the legacy 58% grey desaturation wash on Bay water.
+        grey_k = 0.06;
+    }
     var sky = mix(sky0, vec3<f32>(lk_luma(sky0)), grey_k);
     // what the mirror cannot see in the frame but stands over the
     // water (the pier deck over its own shade): the reflected ray a few metres
@@ -3588,13 +3712,14 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                 }
             }
             let sq = w_to_screen(world + r * b);
-            hcol = textureSampleLevel(w_scene, w_clamp, sq.xy, 0.0).rgb * 0.9;
+            hcol = textureSampleLevel(w_scene, w_clamp, w_scene_uv(sq.xy), 0.0).rgb * 0.9;
         }
         sky = mix(sky, min(hcol, sky * 2.0), hid);
     }
     // at night the city's glow on the low sky stands in the water
     // between the lamp columns (never darker than half the horizon's glow)
-    if (skyu.night.z > 0.6) {
+    let night_floor_on = skyu.night.z > 0.6 && (!at_spectral_sky_on(skyu.atmo_g.w) || skyu.atmo.y < -0.105);
+    if (night_floor_on) {
         // (night only: at blue hour the pink horizon band floored the bay magenta)
         let hg = w_atmo_dome(normalize(vec3<f32>(r.x, 0.03, r.z)));
 // sf:AAA_BUILDINGS-
@@ -4405,7 +4530,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
 
 // where this frame's point at `uv` stood in the previous frame.
 fn w_prev_uv(uv: vec2<f32>) -> vec2<f32> {
-    let px = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(textureDimensions(w_depth)));
+    let px = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vec2<f32>(w_active_dims()));
     let d = textureLoad(w_depth, px, 0);
     if (W_REPROJECT) {
         return w_history_uv(uv, d);
@@ -4421,7 +4546,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
     wv_far_slope = i.wv_far;
     let fpx = max(length(dpdx(i.world.xz)), length(dpdy(i.world.xz)));
     let s = w_shade(i.world, i.base, i.clip, true);
-    let bottom = textureSampleLevel(w_scene, w_clamp, s.uv, 0.0).rgb;
+    let bottom = textureSampleLevel(w_scene, w_clamp, w_scene_uv(s.uv), 0.0).rgb;
     var refl = s.sky;
     if (wv_feat(256u) && s.refl_k > 0.002 && sf_inj.rough < 0.5 && s.ppr_in < 0.5 && (!SF_LIQUID_PHYSICS || s.r.y < 0.38)) {
         // (ppr) the frame's own geometry in the mirror
@@ -4438,7 +4563,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         if (pr.w < 0.2 && s.r.y < 0.24 && s.r.y > -0.02) {
             let far = w_far_tap(i.world, vec3<f32>(s.r.x, max(s.r.y, 0.003), s.r.z));
             if (far.z > 0.01) {
-                let ftap = textureSampleLevel(w_scene, w_clamp, far.xy, 0.0).rgb;
+                let ftap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(far.xy), 0.0).rgb;
                 let fscene = min(max(ftap, vec3<f32>(0.0)), max(s.sky * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR)));
                 refl = mix(refl, fscene, far.z * (1.0 - pr.w));
             }
@@ -4451,7 +4576,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         // without re-running the expensive 5-call `w_ppr_reflect` loop on open-Bay water.
         let far = w_far_tap(i.world, vec3<f32>(s.r.x, max(s.r.y, 0.003), s.r.z));
         if (far.z > 0.01) {
-            let ftap = textureSampleLevel(w_scene, w_clamp, far.xy, 0.0).rgb;
+            let ftap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(far.xy), 0.0).rgb;
             let fscene = min(max(ftap, vec3<f32>(0.0)), max(s.sky * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR)));
             refl = mix(refl, fscene, far.z);
         }
@@ -4461,11 +4586,11 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         // A short vertical smear up the frame (the chop the eye cannot resolve).
         let u = s.mirror_uv;
         let sm = s.smear;
-        var tap = textureSampleLevel(w_scene, w_clamp, u, 0.0).rgb * 0.4
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 0.5), 0.0).rgb * 0.25
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm), 0.0).rgb * 0.2
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 1.5), 0.0).rgb * 0.1
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 2.0), 0.0).rgb * 0.05;
+        var tap = textureSampleLevel(w_scene, w_clamp, w_scene_uv(u), 0.0).rgb * 0.4
+            + textureSampleLevel(w_scene, w_clamp, w_scene_uv(u - vec2<f32>(0.0, sm * 0.5)), 0.0).rgb * 0.25
+            + textureSampleLevel(w_scene, w_clamp, w_scene_uv(u - vec2<f32>(0.0, sm)), 0.0).rgb * 0.2
+            + textureSampleLevel(w_scene, w_clamp, w_scene_uv(u - vec2<f32>(0.0, sm * 1.5)), 0.0).rgb * 0.1
+            + textureSampleLevel(w_scene, w_clamp, w_scene_uv(u - vec2<f32>(0.0, sm * 2.0)), 0.0).rgb * 0.05;
         // what the mirror shows, as the frame finally drew it: the
         // same point in the sky slice's resolved previous frame, so the fog and
         // haze that hide a tower hide its reflection too.
@@ -4508,7 +4633,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
     // the exposure, weighted by how likely the chop tilts a facet that far
     // (Gaussian, 0.13 rad), on the facets that face the eye.
     if (skyu.night.z > 0.05 && s.dash > 0.0 && skyu.taa.y > 0.5) {
-        let dims_f = vec2<f32>(textureDimensions(w_depth));
+        let dims_f = vec2<f32>(w_active_dims());
         let px = i.clip.xy / dims_f;
         let hc = wu.view_proj * vec4<f32>(normalize(vec3<f32>(wu.fwd.x, 0.0, wu.fwd.z) + vec3<f32>(1e-5, 0.0, 0.0)), 0.0);
         let yh = 0.5 - hc.y / max(hc.w, 1e-4) * 0.5;
@@ -4523,7 +4648,12 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         let ex = look.key.w;
         // (only what stands out of the sky: a lamp is far brighter than the low
         // sky round it; at dusk the bright sky itself drew a phantom column)
-        let thr = max(0.8, 3.0 * lk_luma(look.horizon.xyz) * ex);
+        let hor_l = select(
+            lk_luma(look.horizon.xyz),
+            max(lk_luma(look.horizon.xyz), lk_luma(w_atmo_dome(normalize(vec3<f32>(-v_fs.x, 0.025, -v_fs.z))))),
+            at_spectral_sky_on(skyu.atmo_g.w),
+        );
+        let thr = max(0.8, 3.0 * hor_l * ex);
         // (each facet tilted sideways shifts the column across: wavy, not a ruled bar)
 // sf:AAA_BUILDINGS-
         let xw_base = px.x + s.side * 0.05;
@@ -4535,7 +4665,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         // point tower beacons while TAA integrates them into smooth shimmering columns.
         let col_jit = sky_ign(i.clip.xy + vec2<f32>(f32(skyu.flags.y & 63u) * 5.588238, f32(skyu.flags.y & 63u) * 3.171573));
 // sf:end
-        let twr_thr = mix(1.1, 2.35, ae_night_w) * lk_luma(look.horizon.xyz) * ex;
+        let twr_thr = mix(1.1, 2.35, ae_night_w) * hor_l * ex;
         for (var k = 0; k < 16; k = k + 1) {
 // sf:AAA_BUILDINGS-
             let fk = (f32(k) + 0.5) / 16.0;
