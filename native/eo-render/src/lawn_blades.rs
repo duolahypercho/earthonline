@@ -50,8 +50,8 @@ use crate::scene::{
 use crate::{DEPTH_FORMAT, IDS_FORMAT};
 use bytemuck::{Pod, Zeroable};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -98,6 +98,14 @@ fn tuft_indices(photoreal: bool) -> [u16; 60] {
 
 const MAX_VISIBLE: u32 = 114_688;
 const TUFT_BYTES: u64 = 80; // LbTuft in lawn_blades_shared.wgsl
+const MAX_BEND_IMPULSES: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LbBendU {
+    meta: [f32; 4],
+    impulses: [[f32; 4]; MAX_BEND_IMPULSES],
+}
 
 // Dual-ring world-snapped candidate grids around the camera.
 const RING0_PITCH_M: f32 = 0.105;
@@ -135,8 +143,9 @@ struct LbParams {
     ring0: [f32; 4],
     ring1: [f32; 4],
     radii: [f32; 4],
+    pbr_layers: [i32; 4],
 }
-const _: () = assert!(std::mem::size_of::<LbParams>() == 256);
+const _: () = assert!(std::mem::size_of::<LbParams>() == 272);
 
 /// Minimal `draw.wgsl` `Frame` uniform for `look_light`.
 #[repr(C)]
@@ -1392,13 +1401,16 @@ impl LawnBladesData {
             (ps * 4.0, ps, cm)
         };
 
-        // (the tufts beside the sward) the grass the sward leaves
+        // (the tufts beside the sward) the grass the sward leaves; with `--clump-sward`,
+        // Golden Gate Park's surveyed open lawn joins the unified 3D clump sward directly.
         let beside_sward = !tended && tufts_beside_sward();
         let corridor_grass = eo_landmarks::ground_cover::corridor_grass();
+        let clump_park_map = !tended && clump_sward_enabled() && eo_landmarks::park_verge_life::sward_park_map();
         let is_mapped_park_lawn = |wx: f32, wz: f32| -> bool {
             match &park_cover {
                 // (the sward) the tended lawns and the park's surveyed open lawn (`--no-sward-park-map`: the tended only)
                 Some(c) if tended => c.sward_lawn_at(wx as f64, wz as f64),
+                Some(c) if clump_park_map => c.tone_name_at(wx as f64, wz as f64) == Some("grass") || c.sward_lawn_at(wx as f64, wz as f64),
                 Some(c) => c.tone_name_at(wx as f64, wz as f64) == Some("grass") && !(beside_sward && c.sward_lawn_at(wx as f64, wz as f64)),
                 None => true,
             }
@@ -2168,9 +2180,21 @@ fn corridor_grass_blades() -> bool {
     eo_landmarks::ground_cover::corridor_grass() && (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0
 }
 
+pub fn clump_sward_enabled() -> bool {
+    let f = crate::look::shader_features();
+    f.clump_sward && (f.nature & crate::look::NATURE_TURF) != 0
+}
+
 // Culling computes root tint. Only the sward floor also samples this field while drawing.
-fn grass_compute_source() -> &'static str {
-    if crate::look::shader_features().natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
+fn grass_compute_source() -> String {
+    let mut s = String::new();
+    if crate::look::shader_features().natural_grass {
+        s.push_str(crate::wgsl!("grass_field.wgsl"));
+    }
+    if clump_sward_enabled() {
+        s.push_str(crate::wgsl!("clump_sward.wgsl"));
+    }
+    s
 }
 
 fn cull_feature_consts() -> String {
@@ -2218,11 +2242,13 @@ fn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
 pub fn draw_wgsl() -> String {
     // Park lawn blades sit outdoors and `lb-draw` stands near Apple's Metal compiler limit:
     // strip `GARAGE_LIGHTS` blocks completely before WGSL/MSL compilation and fold `SF_REF_LOOKDEV` off.
+    let clump = clump_sward_enabled();
     let mut sf = crate::look::shader_features();
     sf.garage_lights = false;
     // No terrain shading in this pass. Only the sward floor needs the
     // grass field, supplied separately from the lighting module.
     sf.natural_grass = false;
+    sf.clump_sward = false;
     let lighting = crate::look::with_shader_features(sf, || {
         crate::look::city_shader_source_variant_probes(
             crate::ambient::ShaderLevels::Plane,
@@ -2232,11 +2258,20 @@ pub fn draw_wgsl() -> String {
     })
     .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1);
     let corridor_grass = corridor_grass_blades();
-    format!(
-        "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}{}",
-        crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
-        crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl"))
-    )
+    if clump {
+        format!(
+            "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}\n{}{}",
+            crate::wgsl!("clump_sward.wgsl"),
+            crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
+            crate::look::sf_select(crate::wgsl!("lawn_blades_clump_draw.wgsl")),
+        )
+    } else {
+        format!(
+            "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}{}",
+            crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
+            crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl")),
+        )
+    }
 }
 
 /// Extract the Palace of Fine Arts lawn helper functions and edge distance table from
@@ -2323,16 +2358,24 @@ pub struct LawnBladesGpu {
     mask_side: usize,
     grid_cpu: Vec<u32>,
     state: Mutex<LawnMutableState>,
+    grid_buf: wgpu::Buffer,
     verts_buf: wgpu::Buffer,
     mask_buf: wgpu::Buffer,
     ov_slots_buf: wgpu::Buffer,
     ov_data_buf: wgpu::Buffer,
     wall_mask_buf: wgpu::Buffer,
+    trees_buf: wgpu::Buffer,
+    tufts_buf: wgpu::Buffer,
     params: wgpu::Buffer,
     frame: wgpu::Buffer,
+    bend_buf: wgpu::Buffer,
+    clump_sward: bool,
+    pbr_layers: [AtomicI32; 4],
     args: wgpu::Buffer,
     indices: wgpu::Buffer,
+    cull_bgl: wgpu::BindGroupLayout,
     cull_bg: wgpu::BindGroup,
+    cull_bg_cc0: OnceLock<wgpu::BindGroup>,
     cull_plain: wgpu::ComputePipeline,
     cull_hzb: wgpu::ComputePipeline,
     draw_bg: wgpu::BindGroup,
@@ -2408,6 +2451,9 @@ impl LawnBladesGpu {
         let args = init("lb-args", draw.as_bytes(), U::STORAGE | U::INDIRECT | U::COPY_DST);
         let params = empty("lb-params", std::mem::size_of::<LbParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("lb-frame", std::mem::size_of::<LbFrame>() as u64, U::UNIFORM | U::COPY_DST);
+        let clump_sward = clump_sward_enabled();
+        let bend_init = LbBendU { meta: [0.0, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
+        let bend_buf = init("lb-bend", bytemuck::bytes_of(&bend_init), U::UNIFORM | U::COPY_DST);
 
         // Stand-in objects[0] has kind = ObjectKind::Terrain so look_light never treats blades as a building roof.
         let stand_in_obj = GpuObject::new(ObjectKind::Terrain, [0.0; 3], [0.0; 3], 0, 0, 0);
@@ -2445,20 +2491,31 @@ impl LawnBladesGpu {
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
 
+        let mut cull_entries = vec![
+            entry(0, cs, ubuf),
+            entry(1, cs, sbuf(true)),
+            entry(2, cs, sbuf(true)),
+            entry(3, cs, sbuf(true)),
+            entry(4, cs, sbuf(false)),
+            entry(5, cs, sbuf(false)),
+            entry(6, cs, sbuf(true)),
+            entry(7, cs, sbuf(true)),
+            entry(8, cs, sbuf(true)),
+            entry(9, cs, sbuf(true)),
+        ];
+        if clump_sward {
+            let cs_tex = |binding| entry(binding, cs, wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            });
+            cull_entries.push(cs_tex(10));
+            cull_entries.push(cs_tex(11));
+            cull_entries.push(entry(12, cs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)));
+        }
         let cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lb-cull-bgl"),
-            entries: &[
-                entry(0, cs, ubuf),
-                entry(1, cs, sbuf(true)),
-                entry(2, cs, sbuf(true)),
-                entry(3, cs, sbuf(true)),
-                entry(4, cs, sbuf(false)),
-                entry(5, cs, sbuf(false)),
-                entry(6, cs, sbuf(true)),
-                entry(7, cs, sbuf(true)),
-                entry(8, cs, sbuf(true)),
-                entry(9, cs, sbuf(true)),
-            ],
+            entries: &cull_entries,
         });
         let hzb_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lb-hzb-bgl"),
@@ -2467,21 +2524,27 @@ impl LawnBladesGpu {
                 entry(1, cs, ubuf),
             ],
         });
+        let mut cull_bg_entries = vec![
+            bge(0, &params),
+            bge(1, &grid_buf),
+            bge(2, &verts_buf),
+            bge(3, &mask_buf),
+            bge(4, &args),
+            bge(5, &tufts_buf),
+            bge(6, &trees_buf),
+            bge(7, &ov_slots_buf),
+            bge(8, &ov_data_buf),
+            bge(9, &wall_mask_buf),
+        ];
+        if clump_sward {
+            cull_bg_entries.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&probe_view) });
+            cull_bg_entries.push(wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&probe_view) });
+            cull_bg_entries.push(wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(&probe_sampler) });
+        }
         let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("lb-cull-bg"),
             layout: &cull_bgl,
-            entries: &[
-                bge(0, &params),
-                bge(1, &grid_buf),
-                bge(2, &verts_buf),
-                bge(3, &mask_buf),
-                bge(4, &args),
-                bge(5, &tufts_buf),
-                bge(6, &trees_buf),
-                bge(7, &ov_slots_buf),
-                bge(8, &ov_data_buf),
-                bge(9, &wall_mask_buf),
-            ],
+            entries: &cull_bg_entries,
         });
         let plain_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lawn_blades_cull.wgsl"),
@@ -2548,14 +2611,21 @@ impl LawnBladesGpu {
                 bge(16, &probe_sh),
             ],
         });
+        let data_entries_clump = [
+            entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)),
+            entry(1, wgpu::ShaderStages::VERTEX, ubuf),
+        ];
+        let data_entries_legacy = [entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))];
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lb-data-bgl"),
-            entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))],
+            entries: if clump_sward { &data_entries_clump } else { &data_entries_legacy },
         });
+        let data_bg_entries_clump = [bge(0, &tufts_buf), bge(1, &bend_buf)];
+        let data_bg_entries_legacy = [bge(0, &tufts_buf)];
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("lb-data-bg"),
             layout: &data_bgl,
-            entries: &[bge(0, &tufts_buf)],
+            entries: if clump_sward { &data_bg_entries_clump } else { &data_bg_entries_legacy },
         });
 
         let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2600,7 +2670,7 @@ impl LawnBladesGpu {
             cache: None,
         });
 
-        let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &objects_buf, &materials_buf, &probe_sh]
+        let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &bend_buf, &objects_buf, &materials_buf, &probe_sh]
             .iter()
             .map(|b| b.size())
             .sum::<u64>();
@@ -2622,16 +2692,24 @@ impl LawnBladesGpu {
                 ov_slots: data.ov_slots,
                 ov_data: data.ov_data,
             }),
+            grid_buf,
             verts_buf,
             mask_buf,
             ov_slots_buf,
             ov_data_buf,
             wall_mask_buf,
+            trees_buf,
+            tufts_buf,
             params,
             frame,
+            bend_buf,
+            clump_sward,
+            pbr_layers: [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(0)],
             args,
             indices,
+            cull_bgl,
             cull_bg,
+            cull_bg_cc0: OnceLock::new(),
             cull_plain,
             cull_hzb,
             draw_bg,
@@ -2785,7 +2863,49 @@ impl LawnBladesGpu {
         false
     }
 
-    pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool) {
+    /// (`--clump-sward`) Bind the resident 4K CC0 albedo & RHM arrays into the lawn cull pass
+    /// once CC0 upload completes so 3D blade culling and coloring volumetize the 4K PBR 1:1.
+    pub fn bind_cc0(&self, d: &wgpu::Device, mat: &[wgpu::TextureView; 3], sampler: &wgpu::Sampler) {
+        if !self.clump_sward || self.cull_bg_cc0.get().is_some() {
+            return;
+        }
+        let lush = crate::cc0::uv4k_layer_of("clump-sward/lush").map_or(-1, |i| i as i32);
+        let worn = crate::cc0::uv4k_layer_of("clump-sward/worn").map_or(-1, |i| i as i32);
+        let mulch = crate::cc0::uv4k_layer_of("clump-sward/mulch").map_or(-1, |i| i as i32);
+        if lush < 0 || worn < 0 {
+            return;
+        }
+        fn bge(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }
+        }
+        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("lb-cull-bg-cc0"),
+            layout: &self.cull_bgl,
+            entries: &[
+                bge(0, &self.params),
+                bge(1, &self.grid_buf),
+                bge(2, &self.verts_buf),
+                bge(3, &self.mask_buf),
+                bge(4, &self.args),
+                bge(5, &self.tufts_buf),
+                bge(6, &self.trees_buf),
+                bge(7, &self.ov_slots_buf),
+                bge(8, &self.ov_data_buf),
+                bge(9, &self.wall_mask_buf),
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&mat[0]) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&mat[2]) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        });
+        if self.cull_bg_cc0.set(bg).is_ok() {
+            self.pbr_layers[0].store(lush, Ordering::Relaxed);
+            self.pbr_layers[1].store(worn, Ordering::Relaxed);
+            self.pbr_layers[2].store(mulch, Ordering::Relaxed);
+            self.pbr_layers[3].store(1, Ordering::Release);
+        }
+    }
+
+    pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool, impulses: &[crate::liquid::LiquidImpulse]) {
         if !self.has_lawn_near(cam.eye.x, cam.eye.z) {
             self.active.store(false, Ordering::Relaxed);
             return;
@@ -2793,12 +2913,45 @@ impl LawnBladesGpu {
         self.active.store(true, Ordering::Relaxed);
         self.camera_late.store(occlusion, Ordering::Relaxed);
 
+        if self.clump_sward {
+            let mut near: Vec<(f32, [f32; 4])> = impulses
+                .iter()
+                .filter(|imp| imp.vel_s[3] > 0.01 && imp.pos_r[3] > 0.02)
+                .filter_map(|imp| {
+                    let dx = imp.pos_r[0] - cam.eye.x;
+                    let dz = imp.pos_r[2] - cam.eye.z;
+                    let d2 = dx * dx + dz * dz;
+                    (d2 <= R1_MAX_M * R1_MAX_M).then_some((d2, [imp.pos_r[0], imp.pos_r[1], imp.pos_r[2], imp.pos_r[3].clamp(0.12, 2.5)]))
+                })
+                .collect();
+            if near.len() > MAX_BEND_IMPULSES {
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                near.truncate(MAX_BEND_IMPULSES);
+            }
+            let mut bend = LbBendU { meta: [near.len() as f32, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
+            for (slot, (_, v)) in bend.impulses.iter_mut().zip(near.into_iter()) {
+                *slot = v;
+            }
+            queue.write_buffer(&self.bend_buf, 0, bytemuck::bytes_of(&bend));
+        }
+
         let vp = cam.view_proj();
         let r0_cx = (cam.eye.x / RING0_PITCH_M).floor() as i32 - RING0_HALF_CELLS;
         let r0_cz = (cam.eye.z / RING0_PITCH_M).floor() as i32 - RING0_HALF_CELLS;
         let r1_cx = (cam.eye.x / RING1_PITCH_M).floor() as i32 - RING1_HALF_CELLS;
         let r1_cz = (cam.eye.z / RING1_PITCH_M).floor() as i32 - RING1_HALF_CELLS;
 
+        let pbr_ready = self.pbr_layers[3].load(Ordering::Acquire);
+        let pbr_layers = if pbr_ready != 0 {
+            [
+                self.pbr_layers[0].load(Ordering::Relaxed),
+                self.pbr_layers[1].load(Ordering::Relaxed),
+                self.pbr_layers[2].load(Ordering::Relaxed),
+                1,
+            ]
+        } else {
+            [-1, -1, -1, 0]
+        };
         let p = LbParams {
             planes: frustum_planes(vp).map(|v| v.to_array()),
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
@@ -2808,6 +2961,7 @@ impl LawnBladesGpu {
             ring0: [r0_cx as f32, r0_cz as f32, RING0_PITCH_M, RING0_SIDE as f32],
             ring1: [r1_cx as f32, r1_cz as f32, RING1_PITCH_M, RING1_SIDE as f32],
             radii: [R0_FADE_START_M, R0_MAX_M, R1_FADE_START_M, R1_MAX_M],
+            pbr_layers,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
 
@@ -2834,7 +2988,8 @@ impl LawnBladesGpu {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.cull_plain);
-            pass.set_bind_group(0, &self.cull_bg, &[]);
+            let bg = self.cull_bg_cc0.get().unwrap_or(&self.cull_bg);
+            pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(TOTAL_CANDIDATES.div_ceil(64), 1, 1);
         }
     }
@@ -2844,7 +2999,8 @@ impl LawnBladesGpu {
             return;
         }
         pass.set_pipeline(&self.cull_hzb);
-        pass.set_bind_group(0, &self.cull_bg, &[]);
+        let bg = self.cull_bg_cc0.get().unwrap_or(&self.cull_bg);
+        pass.set_bind_group(0, bg, &[]);
         pass.set_bind_group(1, hzb_bg, &[]);
         pass.dispatch_workgroups(TOTAL_CANDIDATES.div_ceil(64), 1, 1);
     }
@@ -3524,9 +3680,14 @@ fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
             ("NONE", crate::look::ShaderFeatures::NONE),
             ("NATURE_TURF", crate::look::ShaderFeatures { nature: crate::look::NATURE_TURF, ..crate::look::ShaderFeatures::NONE }),
             ("ALL + NATURE_ALL", crate::look::ShaderFeatures { nature: crate::look::NATURE_ALL, ..crate::look::ShaderFeatures::ALL }),
+            ("CLUMP_SWARD + NATURE_TURF", crate::look::ShaderFeatures { clump_sward: true, nature: crate::look::NATURE_TURF, ..crate::look::ShaderFeatures::NONE }),
+            ("CLUMP_SWARD + ALL + NATURE_ALL", crate::look::ShaderFeatures { clump_sward: true, nature: crate::look::NATURE_ALL, ..crate::look::ShaderFeatures::ALL }),
+            ("CLUMP_SWARD + NATURAL_GRASS", crate::look::ShaderFeatures { clump_sward: true, natural_grass: true, nature: crate::look::NATURE_ALL, ..crate::look::ShaderFeatures::ALL }),
         ] {
             crate::look::with_shader_features(features, || {
-                validate(&format!("lawn_blades_draw ({label})"), &draw_wgsl());
+                let d = draw_wgsl();
+                assert_eq!(d.contains("struct LbBendU"), features.clump_sward, "{label}: LbBendU presence");
+                validate(&format!("lawn_blades_draw ({label})"), &d);
                 for photoreal in [false, true] {
                     sward::with_lawn_photoreal(photoreal, || {
                         validate(&format!("lawn_blades_cull plain ({label}, photoreal={photoreal})"), &cull_plain_wgsl());

@@ -2873,9 +2873,10 @@ impl Renderer {
     }
 
     /// Provide per-frame dynamic fluid impulses (wading player feet/shoes, floating boat hulls,
-    /// moving vehicle tires) to the unified liquid solver.
+    /// moving vehicle tires) to the unified liquid solver and near-field grass parting.
     pub fn set_liquid_impulses(&self, impulses: &[liquid::LiquidImpulse]) {
         self.liquid.set_impulses(impulses);
+        self.groundcover.set_bend_impulses(impulses);
     }
 
     /// each LOD group's far cell (`hlod_bake::NO_CELL`: none), written once.
@@ -3531,6 +3532,7 @@ impl Renderer {
         if let Some(a) = self.agents.get() {
             a.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
         }
+        self.groundcover.bind_lawn_cc0(&self.look.device, &b.mat, &self.cc0.sampler);
     }
 
     /// the runtime switches (`facade::RUN_*`).
