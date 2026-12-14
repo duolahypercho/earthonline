@@ -52,15 +52,22 @@ fn hero_eye_vs(
     return out;
 }
 
-// Compute ultra-crisp dual-reflection wet-cornea catchlights (sun pinpoint + sky/cloud + streetlamps).
-fn heye_cornea_specular(world: vec3<f32>, n_c: vec3<f32>, v: vec3<f32>, lid_shadow: f32, rough_core: f32) -> vec3<f32> {
+// Compute sun + environment/probe portion of wet-cornea specular using hoisted `vis_key`, `sm_enc`, `iv`.
+fn heye_cornea_sun_env(
+    world: vec3<f32>,
+    n_c: vec3<f32>,
+    v: vec3<f32>,
+    lid_shadow: f32,
+    rough_core: f32,
+    vis_key: f32,
+    sm_enc: f32,
+    iv: IvEval,
+) -> vec3<f32> {
     let f0 = vec3<f32>(HEYE_CORNEA_F0);
     let f0_wet = vec3<f32>(0.042);
     let nv = max(dot(n_c, v), 1e-4);
     let fresnel = HEYE_CORNEA_F0 + (1.0 - HEYE_CORNEA_F0) * pow(1.0 - nv, 5.0);
-    let vis_key = hero_sun_vis(world, n_c);
 
-    // 1. Dual-lobe sun catchlight: ultra-crisp wet pinpoint (0.012) + subtle wet-film halo (0.048)
     var spec = vec3<f32>(0.0);
     let l_key = look.key_dir.xyz;
     let nl_key = max(dot(n_c, l_key), 0.0);
@@ -70,13 +77,9 @@ fn heye_cornea_specular(world: vec3<f32>, n_c: vec3<f32>, v: vec3<f32>, lid_shad
         spec = spec + min(look.key.xyz * vis_key * nl_key * (g_pin + g_halo), vec3<f32>(4.6)) * mix(0.10, 1.0, lid_shadow);
     }
 
-    // 2. Crystal-clear glass cornea reflection (pure Fresnel, ZERO uniform milky haze!)
-    //    blended with the local 64x64 SF street/interior reflection probe (`--hero-probe`) when active,
-    //    plus ONE razor-sharp sky-window pinpoint catchlight in daylight (sealed indoors by `sm_enc`)!
-    let sm_enc = hero_sm_enclosure(world);
     let r = reflect(-v, n_c);
-    var env_r0 = hero_env_radiance_at(world, r, rough_core);
-    var env_r1 = hero_env_radiance_at(world, r, 0.055);
+    var env_r0 = hero_env_radiance_at_iv(world, r, rough_core, iv);
+    var env_r1 = hero_env_radiance_at_iv(world, r, 0.055, iv);
     if (HF_HERO_PROBE) {
         let pr0 = hero_probe_sample(r, rough_core);
         if (pr0.w > 0.01) {
@@ -99,29 +102,21 @@ fn heye_cornea_specular(world: vec3<f32>, n_c: vec3<f32>, v: vec3<f32>, lid_shad
     );
     let env = min(env_sharp + env_soft + win_pin, vec3<f32>(2.40));
     spec = spec + env * mix(0.12, 1.0, lid_shadow);
-
-    // 3. Clustered local streetlamps, shop windows, & supermarket LEDs (sharp pinpoint catchlights!)
-    let cl = hero_light_cluster(world);
-    for (var k = 0u; k < cl.y; k = k + 1u) {
-        let li = sky_lights[sky_clusters[cl.x + k]];
-        let d = li.pos - world;
-        let dist = max(length(d), 1e-3);
-        let l = d / dist;
-        let nl = max(dot(n_c, l), 0.0);
-        if (nl <= 0.0) {
-            continue;
-        }
-        let e = hero_local_light_e(li, l, dist);
-        if (e <= 1e-4) {
-            continue;
-        }
-        let r_pin = select(0.015, 0.032, li.size > 0.25);
-        let g_pin = hero_ggx(n_c, v, l, f0_wet, r_pin);
-        let g_wet = hero_ggx(n_c, v, l, f0, 0.058) * 0.06;
-        spec = spec + min(li.color * e * nl * (g_pin + g_wet) * 1.35, vec3<f32>(4.6)) * mix(0.16, 1.0, lid_shadow);
-    }
-
     return spec;
+}
+
+// Single clustered local light catchlight on wet cornea (shared inside ONE light loop!).
+fn heye_cornea_local_one(li: HeroSkyLight, l: vec3<f32>, e: f32, n_c: vec3<f32>, v: vec3<f32>, lid_shadow: f32) -> vec3<f32> {
+    let nl = max(dot(n_c, l), 0.0);
+    if (nl <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let f0 = vec3<f32>(HEYE_CORNEA_F0);
+    let f0_wet = vec3<f32>(0.042);
+    let r_pin = select(0.015, 0.032, li.size > 0.25);
+    let g_pin = hero_ggx(n_c, v, l, f0_wet, r_pin);
+    let g_wet = hero_ggx(n_c, v, l, f0, 0.058) * 0.06;
+    return min(li.color * e * nl * (g_pin + g_wet) * 1.35, vec3<f32>(4.6)) * mix(0.16, 1.0, lid_shadow);
 }
 
 // Procedural radial iris stromal fibers + collarette ring + crypt relief.
@@ -238,14 +233,20 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let v_lid = clamp(in.uv.y, 0.0, 1.0);  // 0 = eyeball edge .. 1 = lower lid margin
         let across = sin(v_lid * HERO_PI);
         let melanin = hero_skin_melanin(inst.rig_info.w, vec3<f32>(0.5));
+        let iv_m = hero_eval_iv(world);
+        let sm_enc_m = hero_sm_enclosure_iv(world, iv_m);
 
         // 1. Subtle recessed moist rose-mauve inner lacrimal caruncle (feathered cleanly to 0 at t=0 and t=0.22!)
         let car_env = smoothstep(0.0, 0.05, t_in) * (1.0 - smoothstep(0.08, 0.22, t_in)) * pow(max(across, 0.0), 0.75);
         let car_alb = mix(vec3<f32>(0.36, 0.14, 0.13), vec3<f32>(0.20, 0.08, 0.08), melanin);
         let l_key_m = look.key_dir.xyz;
-        let vis_m = hero_sun_vis(world, ng);
+        let vis_m = hero_sun_vis_iv(world, ng, dist, iv_m);
         let wrap_m = clamp((dot(ng, l_key_m) + 0.30) / 1.30, 0.0, 1.0);
-        var car_irr = look.key.xyz * vis_m * wrap_m + hero_indirect_irradiance(world, ng);
+        var car_irr = look.key.xyz * vis_m * wrap_m + hero_indirect_irradiance_iv(world, ng, dist, iv_m);
+        let men_env = smoothstep(0.02, 0.12, t_in) * (1.0 - smoothstep(0.86, 1.0, t_in)) * across;
+        let n_men = normalize(ng + eye_up * (0.50 * (1.0 - v_lid * 0.45)));
+        var car_spec_l = vec3<f32>(0.0);
+        var men_spec_l = vec3<f32>(0.0);
         let cl_m = hero_light_cluster(world);
         for (var km = 0u; km < cl_m.y; km = km + 1u) {
             let li = sky_lights[sky_clusters[cl_m.x + km]];
@@ -255,18 +256,28 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             let em = hero_local_light_e(li, lm, dist_m);
             if (em > 1e-4) {
                 car_irr = car_irr + li.color * em * clamp((dot(ng, lm) + 0.25) / 1.25, 0.0, 1.0);
+                if (car_env > 0.005) {
+                    car_spec_l = car_spec_l + heye_cornea_local_one(li, lm, em, ng, v, 0.85);
+                }
+                if (men_env > 0.005) {
+                    men_spec_l = men_spec_l + heye_cornea_local_one(li, lm, em, n_men, v, 1.0);
+                }
             }
         }
         let car_diff = car_irr * (car_alb / HERO_PI) * 0.72;
-        let car_spec = heye_cornea_specular(world, ng, v, 0.85, 0.040) * (car_env * 0.55);
+        var car_spec = vec3<f32>(0.0);
+        if (car_env > 0.005) {
+            car_spec = (heye_cornea_sun_env(world, ng, v, 0.85, 0.040, vis_m, sm_enc_m, iv_m) + car_spec_l) * (car_env * 0.55);
+        }
         let car_a = clamp(car_env * 0.58, 0.0, 0.58);
 
         // 2. Hairline-thin concave wet lower-eyelid liquid tear meniscus ribbon catching crisp glints
-        let men_env = smoothstep(0.02, 0.12, t_in) * (1.0 - smoothstep(0.86, 1.0, t_in)) * across;
-        let n_men = normalize(ng + eye_up * (0.50 * (1.0 - v_lid * 0.45)));
         let nv_m = max(dot(n_men, v), 1e-4);
         let fres_m = 0.025 + 0.975 * pow(1.0 - nv_m, 3.8);
-        let men_spec = heye_cornea_specular(world, n_men, v, 1.0, 0.012) * (men_env * 0.95);
+        var men_spec = vec3<f32>(0.0);
+        if (men_env > 0.005) {
+            men_spec = (heye_cornea_sun_env(world, n_men, v, 1.0, 0.012, vis_m, sm_enc_m, iv_m) + men_spec_l) * (men_env * 0.95);
+        }
         let men_a = clamp(men_env * (0.04 + 0.30 * fres_m), 0.0, 0.34);
 
         let total_a = clamp(max(car_a, men_a), 0.0, 0.62);
@@ -274,19 +285,41 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         if (total_a < 0.005 && lk_luma(premul_rgb) < 0.004) {
             discard;
         }
-        return vec4<f32>(hero_apply_fog(world, max(premul_rgb, vec3<f32>(0.0))), total_a);
+        return vec4<f32>(hero_apply_fog_iv(world, max(premul_rgb, vec3<f32>(0.0)), iv_m), total_a);
     }
 
     // Separate transparent outer cornea shell mesh (Hero Cast GLBs):
     // premultiplied physical Fresnel transmission (`L_out = cornea_spec + (1 - F) * L_iris`).
     if (is_cornea_shell) {
+        let iv_c = hero_eval_iv(world);
+        let sm_enc_c = hero_sm_enclosure_iv(world, iv_c);
+        let vis_c = hero_sun_vis_iv(world, ng, dist, iv_c);
         let nv = max(dot(ng, v), 1e-4);
         let fresnel = clamp(HEYE_CORNEA_F0 + (1.0 - HEYE_CORNEA_F0) * pow(1.0 - nv, 5.0), 0.025, 0.42);
-        let cornea_spec = heye_cornea_specular(world, ng, v, cornea_lid, HEYE_CORNEA_ROUGH);
         let tear_band = smoothstep(-0.18, -0.36, ey_up) * (1.0 - smoothstep(-0.46, -0.70, ey_up));
+        let do_tb = tear_band > 0.01 && dist < 5.0;
         let n_men = normalize(ng + eye_up * 0.44);
-        let tear_boost = heye_cornea_specular(world, n_men, v, 1.0, 0.014) * (tear_band * 0.52);
-        let col = hero_apply_fog(world, cornea_spec + tear_boost);
+        var cornea_spec = heye_cornea_sun_env(world, ng, v, cornea_lid, HEYE_CORNEA_ROUGH, vis_c, sm_enc_c, iv_c);
+        var tear_boost = vec3<f32>(0.0);
+        if (do_tb) {
+            tear_boost = heye_cornea_sun_env(world, n_men, v, 1.0, 0.014, vis_c, sm_enc_c, iv_c);
+        }
+        let cl_c = hero_light_cluster(world);
+        for (var kc = 0u; kc < cl_c.y; kc = kc + 1u) {
+            let li = sky_lights[sky_clusters[cl_c.x + kc]];
+            let dc = li.pos - world;
+            let dist_c = max(length(dc), 1e-3);
+            let lc = dc / dist_c;
+            let ec = hero_local_light_e(li, lc, dist_c);
+            if (ec <= 1e-4) {
+                continue;
+            }
+            cornea_spec = cornea_spec + heye_cornea_local_one(li, lc, ec, ng, v, cornea_lid);
+            if (do_tb) {
+                tear_boost = tear_boost + heye_cornea_local_one(li, lc, ec, n_men, v, 1.0);
+            }
+        }
+        let col = hero_apply_fog_iv(world, cornea_spec + tear_boost * (tear_band * 0.52), iv_c);
         return vec4<f32>(col, fresnel);
     }
 
@@ -360,7 +393,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         // Direct crisp 512x512 photographic radial trabeculae, collarette lace, Fuchs' crypts & limbus!
         let atlas_col = heye_sample_iris(atlas_local, iris_idx, duvx * 1.25, duvy * 1.25);
 
-        let fib = heye_iris_fibers(ang, radial_t);
+        let fib = select(vec3<f32>(0.5, 0.0, 0.0), heye_iris_fibers(ang, radial_t), detail_fade > 0.005);
         let mel_eye = hero_skin_melanin(inst.rig_info.w, vec3<f32>(0.4));
         let avg_lum = max(lk_luma(tex_avg), 0.06);
         let hue_tint = clamp(tex_avg / avg_lum, vec3<f32>(0.80), vec3<f32>(1.25));
@@ -368,9 +401,11 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         // at night (`* 1.72`) so night eyes show living warm hazel/brown depth instead of black marbles!
         let iris_refl = mix(0.46, 0.28, smoothstep(0.45, 0.90, mel_eye)) * mix(1.0, 1.72, night_w);
         var iris_rich = select(mix(atlas_col, atlas_col * hue_tint, 0.22), atlas_col, is_human_dna) * iris_refl;
-        iris_rich = iris_rich * mix(1.0, mix(0.90, 1.12, fib.x), detail_fade * 0.35 * rad_valid);
-        // Subtle warm golden-amber collarette depth & crisp feathered dark collagen limbal ring
-        iris_rich = iris_rich + iris_rich * vec3<f32>(0.16, 0.10, 0.03) * (fib.y * 0.24 * detail_fade);
+        if (detail_fade > 0.005) {
+            iris_rich = iris_rich * mix(1.0, mix(0.90, 1.12, fib.x), detail_fade * 0.35 * rad_valid);
+            // Subtle warm golden-amber collarette depth
+            iris_rich = iris_rich + iris_rich * vec3<f32>(0.16, 0.10, 0.03) * (fib.y * 0.24 * detail_fade);
+        }
         let limbus = smoothstep(0.78, 0.98, r_norm);
         iris_rich = mix(iris_rich, iris_rich * vec3<f32>(0.18, 0.20, 0.26), limbus * 0.85);
         // Razor-sharp, perfectly circular velvet optical-cavity jet-black pupil!
@@ -379,8 +414,11 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
 
         // Warm natural living sclera (eliminates stark chalky white "wide-eyed" stare in daylight & night!)
         let corner_m = select(smoothstep(1.05, 1.85, r_raw_p), smoothstep(0.92, 1.55, r_raw_p), is_human_dna);
-        let v_wave = sin(ang * 38.0 + sin(min(r_norm, 1.8) * 18.0) * 1.8) * cos(min(r_norm, 1.8) * 32.0 - ang * 14.0);
-        let vessels = smoothstep(0.66, 0.93, v_wave) * corner_m * detail_fade * rad_valid * 0.34;
+        var vessels = 0.0;
+        if (detail_fade > 0.005) {
+            let v_wave = sin(ang * 38.0 + sin(min(r_norm, 1.8) * 18.0) * 1.8) * cos(min(r_norm, 1.8) * 32.0 - ang * 14.0);
+            vessels = smoothstep(0.66, 0.93, v_wave) * corner_m * detail_fade * rad_valid * 0.34;
+        }
         let anger_red = smoothstep(0.55, 1.0, inst.physiology.x);
         let night_damp = mix(0.66, 1.0, smoothstep(1.5, 6.5, ev100));
         let sclera_base = max(tex_rgb, vec3<f32>(0.52, 0.49, 0.46));
@@ -419,24 +457,31 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             let warped_r = mix(0.24, 0.96, radial_t) * 0.46;
             let iris_uv = vec2<f32>(0.5) + dir2 * warped_r;
             let atlas_col = heye_sample_iris(iris_uv, iris_idx, duvx, duvy);
-            let fib = heye_iris_fibers(atan2(p_refr.y, p_refr.x), radial_t);
-
-            var col_i = atlas_col * mix(0.76, 1.24, fib.x);
-            col_i = col_i + col_i * vec3<f32>(0.20, 0.13, 0.04) * fib.y * 0.36;
+            var col_i = atlas_col;
+            var fib_z = 0.0;
+            if (detail_fade > 0.005) {
+                let fib = heye_iris_fibers(atan2(p_refr.y, p_refr.x), radial_t);
+                col_i = atlas_col * mix(0.76, 1.24, fib.x);
+                col_i = col_i + col_i * vec3<f32>(0.20, 0.13, 0.04) * fib.y * 0.36;
+                fib_z = fib.z;
+            }
             let limbus = smoothstep(0.78, 0.98, r_iris);
             col_i = mix(col_i, col_i * vec3<f32>(0.18, 0.21, 0.26), limbus * 0.86);
             let pupil_edge = smoothstep(pupil_r * 0.88, pupil_r * 1.12, r_iris);
             iris_albedo = mix(vec3<f32>(0.007, 0.006, 0.006), col_i, pupil_edge);
 
             let inward = -dir2 * (0.48 * smoothstep(0.1, 0.85, radial_t));
-            let fib_tilt = vec2<f32>(-dir2.y, dir2.x) * (fib.z * 0.24 * detail_fade);
+            let fib_tilt = vec2<f32>(-dir2.y, dir2.x) * (fib_z * 0.24 * detail_fade);
             n_iris = normalize(t_vec * (inward.x + fib_tilt.x) + b_vec * (inward.y + fib_tilt.y) + ng * 0.88);
             iris_bowl_n = normalize(t_vec * (inward.x * 1.25) + b_vec * (inward.y * 1.25) + ng * 0.80);
         }
 
         let corner_t = smoothstep(0.48, 0.95, r_raw * 2.0);
-        let vessel_n = sin(p_uv.x * 95.0 + sin(p_uv.y * 42.0) * 2.2) * cos(p_uv.y * 80.0 - p_uv.x * 35.0);
-        let vessels = smoothstep(0.68, 0.95, vessel_n) * corner_t * 0.34 * detail_fade;
+        var vessels = 0.0;
+        if (detail_fade > 0.005) {
+            let vessel_n = sin(p_uv.x * 95.0 + sin(p_uv.y * 42.0) * 2.2) * cos(p_uv.y * 80.0 - p_uv.x * 35.0);
+            vessels = smoothstep(0.68, 0.95, vessel_n) * corner_t * 0.34 * detail_fade;
+        }
         var sclera_col = mix(vec3<f32>(0.76, 0.71, 0.67), vec3<f32>(0.74, 0.46, 0.40), corner_t * 0.48 + vessels);
         let anger_red = smoothstep(0.55, 1.0, inst.physiology.x);
         sclera_col = mix(sclera_col, sclera_col * vec3<f32>(1.04, 0.86, 0.82), anger_red * corner_t * 0.48);
@@ -447,9 +492,12 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         n_diff = normalize(mix(ng, n_iris, is_iris_px));
     }
 
-    // 3. Diffuse + Cornea-Focused Opposite-Side Iris Caustics + Warm Sclera SSS
+    // 3. Unified Diffuse + Iris Caustics + Wet Cornea Dual-Reflection + Conditional Tear Meniscus
+    //    (evaluates `iv`, `vis_key`, `sm_enc`, and clustered local-light loop ONCE instead of 3x!).
+    let iv = hero_eval_iv(world);
+    let sm_enc_e = hero_sm_enclosure_iv(world, iv);
     let l_key = look.key_dir.xyz;
-    let vis_key = hero_sun_vis(world, ng);
+    let vis_key = hero_sun_vis_iv(world, ng, dist, iv);
     let e_key = look.key.xyz * vis_key;
 
     let nl_sclera = clamp((dot(ng, l_key) + 0.24) / 1.24, 0.0, 1.0);
@@ -459,8 +507,20 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let sclera_sss = (1.0 - is_iris_px) * smoothstep(-0.35, 0.25, dot(ng, l_key)) * (1.0 - smoothstep(0.0, 0.55, dot(ng, l_key))) * vec3<f32>(0.26, 0.065, 0.032);
     var diffuse = e_key * (vec3<f32>(key_diff_factor) + sclera_sss) * (base_albedo / HERO_PI);
 
-    // Local clustered lights (streetlamps / shop windows / Bay Market overhead fixtures)
-    let sm_enc_e = hero_sm_enclosure(world);
+    let has_hero_cast_shell = ((vflags & HERO_VF_HERO_CAST) != 0u && HF_HERO_CAST) || is_human_dna;
+    let shell_sclera_w = select(0.45, 0.12, is_human_dna);
+    let cornea_weight = select(1.0, select(0.18, shell_sclera_w, is_iris_px < 0.5), has_hero_cast_shell);
+    let tear_y = smoothstep(-0.16, -0.38, ey_up) * (1.0 - smoothstep(-0.48, -0.74, ey_up));
+    let do_tear = !is_human_dna && tear_y > 0.01 && dist < 5.0;
+    let n_meniscus = normalize(ng + eye_up * 0.46);
+
+    var cornea_spec = heye_cornea_sun_env(world, ng, v, cornea_lid, HEYE_CORNEA_ROUGH, vis_key, sm_enc_e, iv);
+    var tear_spec = vec3<f32>(0.0);
+    if (do_tear) {
+        tear_spec = heye_cornea_sun_env(world, n_meniscus, v, 1.0, 0.010, vis_key, sm_enc_e, iv);
+    }
+
+    // Single clustered local light loop for sclera/iris diffuse + cornea catchlight + tear meniscus
     let cl = hero_light_cluster(world);
     for (var k = 0u; k < cl.y; k = k + 1u) {
         let li = sky_lights[sky_clusters[cl.x + k]];
@@ -477,37 +537,24 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let iris_local = heye_iris_caustic(ng, iris_bowl_n, n_diff, l) + max(dot(ng, l), 0.0) * (0.24 * night_w);
         let nl_l = mix(clamp((dot(ng, l) + 0.20) / 1.20, 0.0, 1.0), iris_local, is_iris_px);
         diffuse = diffuse + rad * nl_l * (base_albedo / HERO_PI);
+        cornea_spec = cornea_spec + heye_cornea_local_one(li, l, e, ng, v, cornea_lid);
+        if (do_tear) {
+            tear_spec = tear_spec + heye_cornea_local_one(li, l, e, n_meniscus, v, 1.0);
+        }
     }
 
     // Indirect environment irradiance + baked eye-socket cavity + upper-lid & corner orbital shadow!
     let sock_raw = select(in.head_local_ao.w, in.world_thick.w, use_photo_eye);
     let socket_ao = mix(0.72, 1.0, clamp(select(1.0, sock_raw, sock_raw > 0.01), 0.25, 1.0));
     let iris_ind_scale = mix(0.78, 1.24, night_w);
-    let ind_irr = hero_indirect_irradiance(world, n_diff) * mix(1.0, iris_ind_scale, is_iris_px);
+    let ind_irr = hero_indirect_irradiance_iv(world, n_diff, dist, iv) * mix(1.0, iris_ind_scale, is_iris_px);
     let eff_lid_ao = mix(lid_ao, max(lid_ao, mix(0.14, 0.28, night_w)), is_iris_px);
     diffuse = (diffuse + ind_irr * (base_albedo / HERO_PI)) * (eff_lid_ao * socket_ao * corner_ao);
 
-    // 4. Ultra-Crisp Wet Cornea Dual-Reflection + Glistening Lower-Eyelid Tear Meniscus
-    //    (On Unified DNA, outer `prim 4` `dna_cornea` draws the full Fresnel wet cornea shell and
-    //     lower tear glint over the inner eyeball, so cut inner sclera specular to 0.12 and zero
-    //     inner `tear_glint` to eliminate double-stacked porcelain sclera & cyan corner streaks!)
-    let has_hero_cast_shell = ((vflags & HERO_VF_HERO_CAST) != 0u && HF_HERO_CAST) || is_human_dna;
-    let shell_sclera_w = select(0.45, 0.12, is_human_dna);
-    let cornea_weight = select(1.0, select(0.18, shell_sclera_w, is_iris_px < 0.5), has_hero_cast_shell);
-    let cornea_spec = heye_cornea_specular(world, ng, v, cornea_lid, HEYE_CORNEA_ROUGH) * cornea_weight;
-
-    // Wet lower-eyelid tear meniscus ribbon catching crisp horizontal sky & key-light glint
-    let tear_y = smoothstep(-0.16, -0.38, ey_up) * (1.0 - smoothstep(-0.48, -0.74, ey_up));
-    let n_meniscus = normalize(ng + eye_up * 0.46);
-    let tear_glint = select(
-        heye_cornea_specular(world, n_meniscus, v, 1.0, 0.010) * (tear_y * 0.88),
-        vec3<f32>(0.0),
-        is_human_dna,
-    );
-
-    let lit_raw = diffuse + cornea_spec + tear_glint;
+    let tear_glint = select(vec3<f32>(0.0), tear_spec * (tear_y * 0.88), do_tear);
+    let lit_raw = diffuse + cornea_spec * cornea_weight + tear_glint;
     let lit = min(select(vec3<f32>(0.0), max(lit_raw, vec3<f32>(0.0)), all(lit_raw == lit_raw)), vec3<f32>(18.0));
-    let final_rgb = hero_apply_fog(world, lit);
+    let final_rgb = hero_apply_fog_iv(world, lit, iv);
     return vec4<f32>(final_rgb, 1.0);
 }
 

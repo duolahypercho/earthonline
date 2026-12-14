@@ -853,6 +853,83 @@ fn play_look_enables_realtime_gi_by_default_with_kill_switches() {
     let _ = main_parse(&[]);
 }
 
+/// Near-field hero people (`--npc-hero`) is ON by default in interactive `--play` and
+/// `--play-look`, while plain runs (`medium`), `--quality` tiers, `--bench`, `--play --bench`
+/// (without `--play-look`), `--ui`, and `--connect` stay 100% unchanged. Both `--no-npc-hero`
+/// and every granular `--no-people-*` / `--no-hero-probe` kill switch override cleanly.
+#[test]
+fn play_look_enables_npc_hero_by_default_with_kill_switches() {
+    use crate::quality::{
+        NPC_EYES, NPC_FUR, NPC_HAIR_HQ, NPC_HD_HEAD, NPC_HERO_CAST, NPC_HERO_MASK, NPC_HERO_PROBE,
+        NPC_LIVE_POSE, NPC_MORPHS, NPC_PORTRAIT_DOF, NPC_SSS, NPC_WRINKLES, NpcLifeOptions,
+    };
+    let (p, g) = play(&[]);
+    assert_eq!(p.npc.mask(), NPC_HERO_MASK, "--play enables full --npc-hero bundle");
+    assert!(p.player_dna.is_none() && !p.npc.portrait_dof && !p.npc.any_sim());
+    let m = main_parse(&["--play-look"]);
+    assert_eq!(m.npc.mask(), NPC_HERO_MASK, "--play-look enables full --npc-hero bundle");
+    assert_same_frame(&p, &g, &m, "--play vs --play-look with default --npc-hero");
+
+    // `--no-npc-hero` cleanly restores the previous `--play-look` without hero passes.
+    let (p_off, g_off) = play(&["--no-npc-hero"]);
+    let m_off = main_parse(&["--play-look", "--no-npc-hero"]);
+    assert_same_frame(&p_off, &g_off, &m_off, "--no-npc-hero restores pre-hero play-look");
+    assert_eq!(p_off.npc, NpcLifeOptions::OFF);
+    assert_eq!(m_off.npc, NpcLifeOptions::OFF);
+    assert!(p_off.look.lighting.rt_gi && p_off.look.glass_rt, "rest of play-look stays intact");
+
+    // Every granular kill switch disables only its own bit on both `--play` and `--play-look`,
+    // and the positive switch turns it back on.
+    for (on, off, bit) in [
+        ("--people-live-pose", "--no-people-live-pose", NPC_LIVE_POSE),
+        ("--people-hd-head", "--no-people-hd-head", NPC_HD_HEAD),
+        ("--people-morphs", "--no-people-morphs", NPC_MORPHS),
+        ("--people-sss", "--no-people-sss", NPC_SSS),
+        ("--people-eyes", "--no-people-eyes", NPC_EYES),
+        ("--people-hair-hq", "--no-people-hair-hq", NPC_HAIR_HQ),
+        ("--people-hero-cast", "--no-people-hero-cast", NPC_HERO_CAST),
+        ("--people-wrinkles", "--no-people-wrinkles", NPC_WRINKLES),
+        ("--people-fur", "--no-people-fur", NPC_FUR),
+        ("--hero-probe", "--no-hero-probe", NPC_HERO_PROBE),
+    ] {
+        let (po, go) = play(&[off]);
+        let mo = main_parse(&["--play-look", off]);
+        assert_eq!(po.npc.mask(), NPC_HERO_MASK & !bit, "--play {off}");
+        assert_eq!(mo.npc.mask(), NPC_HERO_MASK & !bit, "--play-look {off}");
+        assert_same_frame(&po, &go, &mo, off);
+        assert_eq!(play(&[off, on]).0.npc.mask(), NPC_HERO_MASK, "last word wins for {on}");
+        assert_eq!(main_parse(&["--play-look", off, on]).npc.mask(), NPC_HERO_MASK, "last word wins for --play-look {on}");
+    }
+
+    // `--portrait-dof` stays opt-in alongside `--play`'s hero.
+    assert_eq!(play(&["--portrait-dof"]).0.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
+    assert_eq!(main_parse(&["--play-look", "--portrait-dof"]).npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
+
+    // Stored play settings (including a saved lighting tier) do not wipe `--play`'s hero default.
+    let mut a_set = play(&[]).0;
+    let mut saved = eo_ui::settings::Settings::default();
+    saved.performance.lighting = "medium".to_string();
+    crate::ui::apply_play_settings(&saved, &raw(&["--play"]), &mut a_set);
+    assert_eq!(a_set.npc.mask(), NPC_HERO_MASK, "apply_play_settings preserves --npc-hero");
+
+    // Plain `eo-app` (`medium`), `--quality` tiers, `--bench`, `--play --bench`, and `--connect` stay 100% unchanged.
+    for line in [
+        &[][..],
+        &["--quality", "low"],
+        &["--quality", "medium"],
+        &["--quality", "high"],
+        &["--quality", "hyper"],
+        &["--bench"],
+    ] {
+        let a = main_parse(line);
+        assert_eq!(a.npc, NpcLifeOptions::OFF, "non-play-look line must stay unchanged: {line:?}");
+    }
+    let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert_eq!(pb.npc, NpcLifeOptions::OFF, "--play --bench without --play-look stays unchanged");
+    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local"])).is_ok());
+    let _ = main_parse(&[]);
+}
+
 /// (`--far-haze`, `--far-filter`) on in the play look (`--play`, and `--play-look` on any
 /// line), off in a plain run and every `--quality` tier; each `--no-` form takes its own out
 /// (compiled out: the far city as before), and the last of a switch and its `--no-` form wins.

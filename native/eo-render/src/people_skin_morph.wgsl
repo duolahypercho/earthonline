@@ -210,13 +210,20 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // Locate the job owning `out_idx` via linear scan over active heroes (<= 64).
+    // Locate the job owning `out_idx` via binary search over strictly ascending `dst_base` jobs (<= 64).
     let job_count = dispatch_info.counts.x;
     var found = false;
     var job: HeroJob;
-    for (var ji = 0u; ji < job_count; ji = ji + 1u) {
-        let cand = hero_jobs[ji];
-        if (out_idx >= cand.dst_base && out_idx < cand.dst_base + cand.vert_count) {
+    var lo = 0u;
+    var hi = job_count;
+    while (lo < hi) {
+        let mid = (lo + hi) >> 1u;
+        let cand = hero_jobs[mid];
+        if (out_idx < cand.dst_base) {
+            hi = mid;
+        } else if (out_idx >= cand.dst_base + cand.vert_count) {
+            lo = mid + 1u;
+        } else {
             job = cand;
             found = true;
             break;
