@@ -274,7 +274,16 @@ impl LivePerfTracker {
         if let Some(gt) = self.gpu_timer.as_mut() {
             for sample in gt.poll(device) {
                 if self.drs_active {
-                    self.last_drs_gpu_ms = Some(sample.total_ms);
+                    // Prefer the overlap-free serial pass sum (falling back to total_ms),
+                    // matching `bench_ab.py` on Apple TBDR and ignoring non-positive glitches.
+                    let gpu_ms = if sample.serial_sum_ms.is_finite() && sample.serial_sum_ms > 0.0 {
+                        sample.serial_sum_ms
+                    } else {
+                        sample.total_ms
+                    };
+                    if gpu_ms.is_finite() && gpu_ms > 0.0 {
+                        self.last_drs_gpu_ms = Some(gpu_ms);
+                    }
                 }
                 if let Some(t) = self.inner.as_mut() {
                     t.last_gpu = Some(sample.clone());

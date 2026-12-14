@@ -331,13 +331,16 @@ const LIGHT_BYTES: u64 = LIGHT_Q as u64 * 8;
 const LIGHT_RESOLVE_OFFSET: u64 = MAIN_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
 const SLOT_BUF_BYTES: u64 =
     LIGHT_RESOLVE_OFFSET + LIGHT_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
-const RING_SLOTS: usize = 6;
+const RING_SLOTS: usize = 8;
 
 const STATE_FREE: u8 = 0;
 const STATE_ENCODED: u8 = 1;
-const STATE_MAPPING: u8 = 2;
-const STATE_READY: u8 = 3;
-const STATE_FAILED: u8 = 4;
+const STATE_SUBMITTED: u8 = 2;
+const STATE_GPU_DONE: u8 = 3;
+const STATE_RESOLVING: u8 = 4;
+const STATE_MAPPING: u8 = 5;
+const STATE_READY: u8 = 6;
+const STATE_FAILED: u8 = 7;
 
 /// Core passes in frame execution order for Apple-GPU overlap-free serial attribution.
 pub const SERIAL_PASSES: [(&str, u32); 21] = [
@@ -436,19 +439,35 @@ impl GpuFrameSample {
 }
 
 struct TimerSlot {
-    main_qs: wgpu::QuerySet,
-    light_qs: wgpu::QuerySet,
     resolve_buf: wgpu::Buffer,
     read_buf: wgpu::Buffer,
     state: Arc<AtomicU8>,
     frame_id: u64,
+    prev_main: [u64; MAIN_Q as usize],
+    prev_lx: [u64; LIGHT_Q as usize],
 }
 
 /// Non-blocking ring of GPU timestamp query sets for live interactive windows.
+///
+/// Each frame writes into a disjoint sub-range of two shared query sets
+/// (`main_qs` and `light_qs`, keeping Metal's scarce `MTLCounterSampleBuffer`
+/// count at 2 instead of `2 * RING_SLOTS`). Resolving a slot's timestamps
+/// (`resolve_query_set` + `copy_buffer_to_buffer`) is deferred to a subsequent
+/// frame's command buffer *after* `queue.on_submitted_work_done` confirms that
+/// the frame's own command buffer finished executing on the GPU — on Apple
+/// Metal, encoding `resolveCounters` in the same (or immediately following
+/// in-flight) command buffer races ahead of the final `post` render pass and
+/// reads back 0 or stale counter samples from the slot's prior reuse.
 pub struct LiveGpuTimer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    main_qs: wgpu::QuerySet,
+    light_qs: wgpu::QuerySet,
     slots: Vec<TimerSlot>,
     period_ns: f64,
     active: Option<usize>,
+    pending_maps: Vec<usize>,
+    next_slot: usize,
     pub skipped_frames: u64,
 }
 
@@ -462,18 +481,18 @@ impl LiveGpuTimer {
         if !(period_ns.is_finite() && period_ns > 0.0) {
             return None;
         }
+        let main_qs = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("perf-live-ts-main"),
+            ty: wgpu::QueryType::Timestamp,
+            count: MAIN_Q * RING_SLOTS as u32,
+        });
+        let light_qs = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("perf-live-ts-lx"),
+            ty: wgpu::QueryType::Timestamp,
+            count: LIGHT_Q * RING_SLOTS as u32,
+        });
         let mut slots = Vec::with_capacity(RING_SLOTS);
         for i in 0..RING_SLOTS {
-            let main_qs = device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some(&format!("perf-live-ts-{i}")),
-                ty: wgpu::QueryType::Timestamp,
-                count: MAIN_Q,
-            });
-            let light_qs = device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some(&format!("perf-live-lx-ts-{i}")),
-                ty: wgpu::QueryType::Timestamp,
-                count: LIGHT_Q,
-            });
             let resolve_buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("perf-live-ts-resolve-{i}")),
                 size: SLOT_BUF_BYTES,
@@ -487,56 +506,115 @@ impl LiveGpuTimer {
                 mapped_at_creation: false,
             });
             slots.push(TimerSlot {
-                main_qs,
-                light_qs,
                 resolve_buf,
                 read_buf,
                 state: Arc::new(AtomicU8::new(STATE_FREE)),
                 frame_id: 0,
+                prev_main: [0u64; MAIN_Q as usize],
+                prev_lx: [0u64; LIGHT_Q as usize],
             });
         }
-        Some(Self { slots, period_ns, active: None, skipped_frames: 0 })
+        Some(Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            main_qs,
+            light_qs,
+            slots,
+            period_ns,
+            active: None,
+            pending_maps: Vec::with_capacity(RING_SLOTS),
+            next_slot: 0,
+            skipped_frames: 0,
+        })
     }
 
     /// Acquire a free query-set slot for this frame. Never blocks.
     pub fn begin_frame(&mut self, renderer: &Renderer, frame_id: u64) -> Option<(&wgpu::QuerySet, u32)> {
-        self.active = None;
-        let idx = self.slots.iter().position(|s| s.state.load(Ordering::Acquire) == STATE_FREE);
+        // Recover cleanly if a previous frame abandoned its command encoder before `after_submit`.
+        if let Some(prev) = self.active.take() {
+            let _ = self.slots[prev].state.compare_exchange(
+                STATE_ENCODED,
+                STATE_FREE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+        for prev in self.pending_maps.drain(..) {
+            let _ = self.slots[prev].state.compare_exchange(
+                STATE_RESOLVING,
+                STATE_GPU_DONE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+
+        let n = self.slots.len();
+        let idx = (0..n)
+            .map(|off| (self.next_slot + off) % n)
+            .find(|&i| self.slots[i].state.load(Ordering::Acquire) == STATE_FREE);
         let Some(i) = idx else {
             self.skipped_frames += 1;
             renderer.set_lighting_timestamps(None);
             return None;
         };
+        self.next_slot = (i + 1) % n;
         self.slots[i].frame_id = frame_id;
         self.slots[i].state.store(STATE_ENCODED, Ordering::Release);
-        renderer.set_lighting_timestamps(Some((self.slots[i].light_qs.clone(), 0)));
+        renderer.set_lighting_timestamps(Some((self.light_qs.clone(), i as u32 * LIGHT_Q)));
         self.active = Some(i);
-        Some((&self.slots[i].main_qs, 0))
+        Some((&self.main_qs, i as u32 * MAIN_Q))
     }
 
-    /// Resolve and copy the active slot's timestamps into its staging readback buffer.
+    /// Resolve and copy any previously completed (`STATE_GPU_DONE`) slots into
+    /// their staging readback buffers.
+    ///
+    /// Never resolves the currently encoding slot (`self.active`); that slot is
+    /// only resolved on a later frame after `queue.on_submitted_work_done`
+    /// confirms its command buffer has finished on the GPU.
     pub fn resolve_into(&mut self, enc: &mut wgpu::CommandEncoder, renderer: &Renderer) {
         renderer.set_lighting_timestamps(None);
-        let Some(i) = self.active else {
-            return;
-        };
-        let slot = &self.slots[i];
-        enc.resolve_query_set(&slot.main_qs, 0..MAIN_Q, &slot.resolve_buf, 0);
-        enc.resolve_query_set(&slot.light_qs, 0..LIGHT_Q, &slot.resolve_buf, LIGHT_RESOLVE_OFFSET);
-        enc.copy_buffer_to_buffer(&slot.resolve_buf, 0, &slot.read_buf, 0, SLOT_BUF_BYTES);
+        // Pump any `on_submitted_work_done` callbacks that fired while this frame
+        // was waiting on swapchain acquisition or encoding on the CPU.
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        for (i, slot) in self.slots.iter().enumerate() {
+            if slot.state.load(Ordering::Acquire) != STATE_GPU_DONE {
+                continue;
+            }
+            let main_base = i as u32 * MAIN_Q;
+            let light_base = i as u32 * LIGHT_Q;
+            enc.resolve_query_set(&self.main_qs, main_base..main_base + MAIN_Q, &slot.resolve_buf, 0);
+            enc.resolve_query_set(
+                &self.light_qs,
+                light_base..light_base + LIGHT_Q,
+                &slot.resolve_buf,
+                LIGHT_RESOLVE_OFFSET,
+            );
+            enc.copy_buffer_to_buffer(&slot.resolve_buf, 0, &slot.read_buf, 0, SLOT_BUF_BYTES);
+            slot.state.store(STATE_RESOLVING, Ordering::Release);
+            self.pending_maps.push(i);
+        }
     }
 
-    /// Arm asynchronous map after the frame's command buffer has been submitted.
+    /// Arm GPU-completion tracking for this frame's timestamp slot and async
+    /// readback mapping for any completed slots resolved into this frame's
+    /// command buffer. Call immediately after submitting the command buffer.
     pub fn after_submit(&mut self) {
-        let Some(i) = self.active.take() else {
-            return;
-        };
-        let slot = &self.slots[i];
-        slot.state.store(STATE_MAPPING, Ordering::Release);
-        let flag = slot.state.clone();
-        slot.read_buf.slice(..).map_async(wgpu::MapMode::Read, move |res| {
-            flag.store(if res.is_ok() { STATE_READY } else { STATE_FAILED }, Ordering::Release);
-        });
+        if let Some(i) = self.active.take() {
+            let slot = &self.slots[i];
+            slot.state.store(STATE_SUBMITTED, Ordering::Release);
+            let flag = slot.state.clone();
+            self.queue.on_submitted_work_done(move || {
+                flag.store(STATE_GPU_DONE, Ordering::Release);
+            });
+        }
+        for i in self.pending_maps.drain(..) {
+            let slot = &self.slots[i];
+            slot.state.store(STATE_MAPPING, Ordering::Release);
+            let flag = slot.state.clone();
+            slot.read_buf.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+                flag.store(if res.is_ok() { STATE_READY } else { STATE_FAILED }, Ordering::Release);
+            });
+        }
     }
 
     /// Poll non-blockingly and return any newly completed GPU frame samples.
@@ -548,10 +626,29 @@ impl LiveGpuTimer {
             match slot.state.load(Ordering::Acquire) {
                 STATE_READY => {
                     if let Ok(view) = slot.read_buf.slice(..).get_mapped_range() {
-                        let main_u64: &[u64] = bytemuck::cast_slice(&view[..(MAIN_Q as usize * 8)]);
+                        let raw_main: &[u64] = bytemuck::cast_slice(&view[..(MAIN_Q as usize * 8)]);
                         let lx_start = LIGHT_RESOLVE_OFFSET as usize;
-                        let lx_u64: &[u64] = bytemuck::cast_slice(&view[lx_start..lx_start + LIGHT_BYTES as usize]);
-                        if let Some(sample) = Self::decode(period_ns, slot.frame_id, main_u64, lx_u64) {
+                        let raw_lx: &[u64] = bytemuck::cast_slice(&view[lx_start..lx_start + LIGHT_BYTES as usize]);
+                        // Metal does not clear MTLCounterSampleBuffer entries between
+                        // reuses; any query whose value is unchanged from the slot's
+                        // prior frame was not written this frame.
+                        let mut clean_main = [0u64; MAIN_Q as usize];
+                        for j in 0..MAIN_Q as usize {
+                            let v = raw_main[j];
+                            if v != 0 && v != slot.prev_main[j] {
+                                clean_main[j] = v;
+                            }
+                        }
+                        let mut clean_lx = [0u64; LIGHT_Q as usize];
+                        for j in 0..LIGHT_Q as usize {
+                            let v = raw_lx[j];
+                            if v != 0 && v != slot.prev_lx[j] {
+                                clean_lx[j] = v;
+                            }
+                        }
+                        slot.prev_main.copy_from_slice(raw_main);
+                        slot.prev_lx.copy_from_slice(raw_lx);
+                        if let Some(sample) = Self::decode(period_ns, slot.frame_id, &clean_main, &clean_lx) {
                             out.push(sample);
                         }
                     }
@@ -569,35 +666,92 @@ impl LiveGpuTimer {
     }
 
     fn decode(period_ns: f64, frame_id: u64, ts: &[u64], lx: &[u64]) -> Option<GpuFrameSample> {
+        const MAX_FRAME_MS: f64 = 10_000.0;
+        // Allow small negative overlap (up to 1 ms) when an adjacent compute pass
+        // like shadow_cull dispatches slightly ahead of cull on Apple TBDR, while
+        // still rejecting stale timestamps left from an earlier frame.
+        const MIN_OVERLAP_MS: f64 = -1.0;
+
         let ms = |a: u64, b: u64| {
             let d = b.wrapping_sub(a) as i64;
             if d > 0 { d as f64 * period_ns / 1e6 } else { 0.0 }
         };
-        let post_end = ts[(look::Q_POST + 1) as usize];
-        let start = ts[0];
-        let total_ms = if post_end >= start { ms(start, post_end) } else { return None };
-        // Guard against garbled Metal timestamps (> 10 s single frame).
-        if !total_ms.is_finite() || total_ms > 10_000.0 {
-            return None;
+        let signed_ms = |a: u64, b: u64| b.wrapping_sub(a) as i64 as f64 * period_ns / 1e6;
+
+        // Anchor the frame on ts[0] (cull begin); if ts[0] was unwritten (0), fall
+        // back to the earliest non-zero pass timestamp in SERIAL_PASSES.
+        let (anchor, min_delta_ms) = if ts[0] != 0 {
+            (ts[0], MIN_OVERLAP_MS)
+        } else {
+            let first = SERIAL_PASSES
+                .iter()
+                .flat_map(|&(_, q)| [ts[q as usize], ts[q as usize + 1]])
+                .filter(|&t| t != 0)
+                .min()?;
+            (first, 0.0)
+        };
+        let in_frame = |t: u64| -> bool {
+            if t == 0 {
+                return false;
+            }
+            let d = signed_ms(anchor, t);
+            d.is_finite() && d >= min_delta_ms && d <= MAX_FRAME_MS
+        };
+
+        let mut start = anchor;
+        for &(_, q) in &SERIAL_PASSES {
+            for t in [ts[q as usize], ts[q as usize + 1]] {
+                if in_frame(t) && (t.wrapping_sub(start) as i64) < 0 {
+                    start = t;
+                }
+            }
         }
+
         let mut serial_ms = [0.0f64; SERIAL_PASSES.len()];
         let mut direct_ms = [0.0f64; SERIAL_PASSES.len()];
         let mut prev = start;
+        let mut max_end = start;
         let mut serial_sum = 0.0;
         for (k, &(_, q)) in SERIAL_PASSES.iter().enumerate() {
             let b = ts[q as usize];
             let e = ts[q as usize + 1];
-            direct_ms[k] = ms(b, e).min(10_000.0);
-            let s = ms(prev, e).min(10_000.0);
-            serial_ms[k] = s;
-            serial_sum += s;
-            prev = prev.max(e);
+            if in_frame(b) && in_frame(e) && (e.wrapping_sub(b) as i64) >= 0 {
+                direct_ms[k] = ms(b, e).min(MAX_FRAME_MS);
+            }
+            if in_frame(e) {
+                let s = ms(prev, e).min(MAX_FRAME_MS);
+                serial_ms[k] = s;
+                serial_sum += s;
+                if (e.wrapping_sub(prev) as i64) > 0 {
+                    prev = e;
+                }
+                if (e.wrapping_sub(max_end) as i64) > 0 {
+                    max_end = e;
+                }
+            }
         }
+
+        let post_end = ts[(look::Q_POST + 1) as usize];
+        let total_ms = if in_frame(post_end) && (post_end.wrapping_sub(start) as i64) > 0 {
+            ms(start, post_end)
+        } else if (max_end.wrapping_sub(start) as i64) > 0 {
+            // If post_end was unwritten (0) or stale on Metal, fall back to the
+            // measured span across all passes that produced valid timestamps.
+            ms(start, max_end)
+        } else {
+            return None;
+        };
+        if !total_ms.is_finite() || total_ms <= 0.0 || total_ms > MAX_FRAME_MS {
+            return None;
+        }
+
         let mut lighting_ms = [0.0f64; lighting::PASSES.len()];
         for (k, &(_, q)) in lighting::PASSES.iter().enumerate() {
             let b = lx[q as usize];
             let e = lx[q as usize + 1];
-            lighting_ms[k] = ms(b, e).min(10_000.0);
+            if in_frame(b) && in_frame(e) && (e.wrapping_sub(b) as i64) >= 0 {
+                lighting_ms[k] = ms(b, e).min(MAX_FRAME_MS);
+            }
         }
         Some(GpuFrameSample {
             frame_id,
@@ -662,6 +816,14 @@ fn shade() -> vec4<f32> {
         assert_eq!(SLOT_BUF_BYTES % QUERY_RESOLVE_ALIGN, 0);
         assert!(LIGHT_RESOLVE_OFFSET >= MAIN_BYTES);
         assert!(SLOT_BUF_BYTES >= LIGHT_RESOLVE_OFFSET + LIGHT_BYTES);
+        assert!((MAIN_Q as usize * RING_SLOTS) <= wgpu::QUERY_SET_MAX_QUERIES as usize);
+        assert!((LIGHT_Q as usize * RING_SLOTS) <= wgpu::QUERY_SET_MAX_QUERIES as usize);
+        for &(name, q) in &SERIAL_PASSES {
+            assert!(q + 1 < MAIN_Q, "SERIAL_PASSES entry {name} ({q}) out of MAIN_Q ({MAIN_Q})");
+        }
+        for &(name, q) in &lighting::PASSES {
+            assert!(q + 1 < LIGHT_Q, "lighting::PASSES entry {name} ({q}) out of LIGHT_Q ({LIGHT_Q})");
+        }
     }
 
     #[test]
@@ -718,5 +880,72 @@ fn shade() -> vec4<f32> {
             top.contains(lighting::PASSES.last().unwrap().0),
             "top missing heaviest lighting pass: {top}"
         );
+    }
+
+    #[test]
+    fn decode_handles_unwritten_stale_and_overlapping_metal_timestamps() {
+        let period_ns = 1_000.0; // 1 us per tick -> 1_000 ticks = 1.0 ms
+        let lx_zero = vec![0u64; LIGHT_Q as usize];
+
+        // 1. All-zero unwritten query set must return None (never a fake 0.0 ms sample).
+        let all_zero = vec![0u64; MAIN_Q as usize];
+        assert!(LiveGpuTimer::decode(period_ns, 1, &all_zero, &lx_zero).is_none());
+
+        // 2. Unwritten post_end (0) falls back to measured span across valid earlier passes.
+        let mut ts_no_post = vec![0u64; MAIN_Q as usize];
+        ts_no_post[0] = 100_000; // cull begin
+        ts_no_post[1] = 100_200; // cull end (+0.2 ms)
+        ts_no_post[2] = 100_500; // city begin
+        ts_no_post[3] = 102_500; // city end (+2.5 ms from start)
+        let s = LiveGpuTimer::decode(period_ns, 2, &ts_no_post, &lx_zero)
+            .expect("missing post_end should fall back to measured serial span");
+        assert!((s.total_ms - 2.5).abs() < 1e-6, "got {}", s.total_ms);
+        assert!((s.serial_sum_ms - 2.5).abs() < 1e-6, "got {}", s.serial_sum_ms);
+        assert_eq!(s.post_ms(), 0.0);
+
+        // 3. Stale post_end and stale optional pass from an earlier frame (< start - 1 ms)
+        //    are rejected rather than dropping the frame or reporting phantom pass durations.
+        let mut ts_stale = ts_no_post.clone();
+        ts_stale[look::Q_POST as usize] = 80_000; // 20 ms stale
+        ts_stale[(look::Q_POST + 1) as usize] = 80_300;
+        ts_stale[Q_PROBE as usize] = 81_000; // 19 ms stale optional probe pass
+        ts_stale[(Q_PROBE + 1) as usize] = 81_500;
+        let mut lx_stale = vec![0u64; LIGHT_Q as usize];
+        lx_stale[lighting::Q_RT_GI as usize] = 82_000; // 18 ms stale lighting pass
+        lx_stale[(lighting::Q_RT_GI + 1) as usize] = 82_800;
+        let s = LiveGpuTimer::decode(period_ns, 3, &ts_stale, &lx_stale)
+            .expect("stale post_end should fall back cleanly");
+        assert!((s.total_ms - 2.5).abs() < 1e-6, "got {}", s.total_ms);
+        assert_eq!(s.direct_ms[3], 0.0, "stale probe direct_ms must be zero");
+        assert_eq!(s.post_ms(), 0.0, "stale post_ms must be zero");
+        assert!(s.lighting_ms.iter().all(|&v| v == 0.0), "stale lighting pass must be zero");
+
+        // 4. Unwritten ts[0] (0) anchors on the earliest written pass timestamp.
+        let mut ts_no_cull = vec![0u64; MAIN_Q as usize];
+        ts_no_cull[2] = 200_000;
+        ts_no_cull[3] = 201_200;
+        ts_no_cull[look::Q_POST as usize] = 202_000;
+        ts_no_cull[(look::Q_POST + 1) as usize] = 202_500;
+        let s = LiveGpuTimer::decode(period_ns, 4, &ts_no_cull, &lx_zero)
+            .expect("missing cull begin should anchor on earliest non-zero pass");
+        assert!((s.total_ms - 2.5).abs() < 1e-6, "got {}", s.total_ms);
+        assert!((s.serial_sum_ms - 2.5).abs() < 1e-6, "got {}", s.serial_sum_ms);
+
+        // 5. Small negative TBDR compute overlap (shadow_cull begins 0.05 ms before cull)
+        //    and a garbled huge (+30 s) outlier pass are handled without poisoning totals.
+        let mut ts_overlap = vec![0u64; MAIN_Q as usize];
+        ts_overlap[0] = 300_000;
+        ts_overlap[1] = 300_100;
+        ts_overlap[look::Q_SHADOW_CULL as usize] = 299_950; // 0.05 ms ahead of cull
+        ts_overlap[(look::Q_SHADOW_CULL + 1) as usize] = 300_080;
+        ts_overlap[Q_WIRE_OVERLAY as usize] = 300_000 + 30_000_000; // +30 s garbled
+        ts_overlap[(Q_WIRE_OVERLAY + 1) as usize] = 300_000 + 30_000_500;
+        ts_overlap[look::Q_POST as usize] = 301_900;
+        ts_overlap[(look::Q_POST + 1) as usize] = 302_000;
+        let s = LiveGpuTimer::decode(period_ns, 5, &ts_overlap, &lx_zero)
+            .expect("small overlap + garbled optional pass should decode cleanly");
+        assert!((s.total_ms - 2.05).abs() < 1e-6, "got {}", s.total_ms);
+        assert!((s.serial_sum_ms - 2.05).abs() < 1e-6, "got {}", s.serial_sum_ms);
+        assert!((s.direct_ms[1] - 0.13).abs() < 1e-6, "shadow_cull direct_ms got {}", s.direct_ms[1]);
     }
 }

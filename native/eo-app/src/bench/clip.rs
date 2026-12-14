@@ -411,9 +411,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let (mut records, mut late_max) = (vec![], 0f64);
     let mut liquid_imps = Vec::with_capacity(eo_render::liquid::MAX_IMPULSES);
     let drs_on = io.renderer.look.drs_active();
-    let mut drs_perf = drs_on.then(|| {
+    let mut drs_perf = (drs_on || eo_render::perf_log::enabled()).then(|| {
         let mut p = crate::perf_log::LivePerfTracker::new(io.ctx);
-        p.set_drs_active(true);
+        p.set_drs_active(drs_on);
         p
     });
     for i in 0..=frames {
@@ -547,7 +547,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some(gpu_ms) = p.take_last_gpu_ms() {
                 io.renderer.observe_drs_gpu_ms(gpu_ms);
             }
-            let _ = eo_render::hitch::take();
+            if drs_on {
+                let _ = eo_render::hitch::take();
+            }
             Some(fg)
         } else {
             None

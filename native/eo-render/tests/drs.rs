@@ -7,6 +7,7 @@ use eo_render::camera::Camera;
 use eo_render::drs::{DrsConfig, DrsController};
 use eo_render::hitch;
 use eo_render::look::{self, LightingOptions, LookOptions, ShaderFeatures};
+use eo_render::perf_log::LiveGpuTimer;
 use eo_render::scene::{GpuObject, ObjectKind, Vertex};
 use eo_render::sky::SkyOptions;
 use eo_render::{GpuContext, GpuOptions, Renderer, Targets, wgpu};
@@ -313,5 +314,172 @@ fn gpu_drs_scale_steps_allocate_zero_bind_groups_and_render_cleanly() {
 
     if let Some(err) = pollster::block_on(scope.pop()) {
         panic!("wgpu validation error during DRS scale stepping: {err}");
+    }
+}
+
+#[test]
+fn gpu_live_timer_decodes_nonzero_samples_and_drives_zero_alloc_drs() {
+    let gpu_opts = GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&gpu_opts), None, gpu_opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP live GPU timer DRS regression: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    if !ctx.timestamps {
+        eprintln!("SKIP live GPU timer DRS regression: adapter lacks TIMESTAMP_QUERY");
+        return;
+    }
+
+    const W: u32 = 256;
+    const H: u32 = 144;
+    // Use an aggressive target (1000 fps -> 0.88 ms budget) so real GPU frame
+    // durations on Metal (~1.1–3.0 ms for this scene) drive live DRS scale drops.
+    let look_opts = LookOptions {
+        ao: true,
+        sky: SkyOptions {
+            taa: true,
+            tsr: true,
+            drs_target_fps: 1000.0,
+            drs_min_scale: 0.50,
+            ..SkyOptions::default()
+        },
+        lighting: LightingOptions::OFF,
+        ..LookOptions::default()
+    };
+    let features = ShaderFeatures::of(&look_opts, false, false, false);
+    assert!(features.drs && features.tsr);
+
+    let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    look::with_shader_features(features, || {
+        let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+        quad_box(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, 0.0, 60.0), ObjectKind::Terrain, &mut v, &mut i, &mut o);
+        quad_box(Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 12.0, 3.0), ObjectKind::Building, &mut v, &mut i, &mut o);
+        let mut r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+        r.look.set_options(&ctx.device, look_opts);
+        r.look.set_time_of_day(15.0);
+        r.set_drs_config(DrsConfig {
+            target_fps: 1000.0,
+            min_scale: 0.50,
+            max_scale: 1.0,
+            headroom_frac: 0.88,
+            telemetry: false,
+        });
+
+        let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("drs-live-timer-out"),
+            size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let ov = out.create_view(&Default::default());
+        let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+        let cam = Camera::new(Vec3::new(0.0, 30.0, 28.0), 0.0, -0.7, W as f32 / H as f32);
+
+        // Warmup frames so every lazy target & bind group is allocated once up front.
+        for _ in 0..4 {
+            r.update(&ctx.queue, &cam);
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            r.encode(&mut enc, &ov, None, &targets.depth, None);
+            ctx.queue.submit([enc.finish()]);
+        }
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let _ = hitch::take();
+
+        let mut timer = LiveGpuTimer::new(&ctx.device, &ctx.queue, ctx.timestamps)
+            .expect("LiveGpuTimer::new must succeed when TIMESTAMP_QUERY is supported");
+        let mut subs: Vec<wgpu::SubmissionIndex> = Vec::with_capacity(24);
+        let mut decoded = Vec::new();
+        let mut total_bg_created = 0u64;
+
+        // Run 24 frames (3 full wraparounds of the 8-slot ring) with 2 frames in flight,
+        // matching clip.rs / live window submission pacing.
+        for frame in 0u64..24 {
+            if frame >= 2 {
+                ctx.device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: Some(subs[(frame - 2) as usize].clone()),
+                        timeout: None,
+                    })
+                    .unwrap();
+            }
+            for sample in timer.poll(&ctx.device) {
+                assert!(
+                    sample.total_ms.is_finite() && sample.total_ms > 0.0 && sample.total_ms < 5_000.0,
+                    "invalid live total_ms on frame {}: {:?}",
+                    sample.frame_id,
+                    sample.total_ms
+                );
+                assert!(
+                    sample.serial_sum_ms.is_finite()
+                        && sample.serial_sum_ms > 0.0
+                        && sample.serial_sum_ms < 5_000.0,
+                    "invalid live serial_sum_ms on frame {}: {:?}",
+                    sample.frame_id,
+                    sample.serial_sum_ms
+                );
+                assert!(
+                    sample.post_ms() > 0.0,
+                    "post pass timestamp missing/stale on frame {}: {:?}",
+                    sample.frame_id,
+                    sample.direct_ms
+                );
+                r.observe_drs_gpu_ms(sample.serial_sum_ms);
+                decoded.push(sample);
+            }
+            let _ = hitch::take();
+
+            r.update(&ctx.queue, &cam);
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            {
+                let ts = timer.begin_frame(&r, frame + 1);
+                assert!(ts.is_some(), "ring slot unexpectedly exhausted at frame {frame}");
+                r.encode(&mut enc, &ov, None, &targets.depth, ts);
+            }
+            timer.resolve_into(&mut enc, &r);
+            subs.push(ctx.queue.submit([enc.finish()]));
+            timer.after_submit();
+
+            let trace = hitch::take();
+            total_bg_created += trace.marks[hitch::Mark::BindGroupCreated as usize];
+        }
+
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        for sample in timer.poll(&ctx.device) {
+            assert!(sample.total_ms > 0.0 && sample.serial_sum_ms > 0.0 && sample.post_ms() > 0.0);
+            r.observe_drs_gpu_ms(sample.serial_sum_ms);
+            decoded.push(sample);
+        }
+
+        assert_eq!(timer.skipped_frames, 0, "no frames should skip a timestamp slot");
+        assert!(
+            decoded.len() >= 18,
+            "expected at least 18 decoded frames out of 24 with deferred resolve, got {}",
+            decoded.len()
+        );
+        let st = r.drs_stats();
+        assert!(st.ema_gpu_ms > 0.0, "expected live GPU EMA > 0.0, got {}", st.ema_gpu_ms);
+        assert!(
+            st.changes > 0 && r.drs_scale() < 1.0,
+            "expected live GPU timings ({:.2} ms vs {:.2} ms budget) to drive DRS scale below 1.0 (got scale={}, changes={})",
+            st.ema_gpu_ms,
+            st.budget_ms,
+            r.drs_scale(),
+            st.changes
+        );
+        assert_eq!(
+            total_bg_created, 0,
+            "live DRS scale transitions allocated {total_bg_created} bind groups (must be 0)"
+        );
+    });
+
+    if let Some(err) = pollster::block_on(scope.pop()) {
+        panic!("wgpu validation error during live GPU timer + DRS run: {err}");
     }
 }
