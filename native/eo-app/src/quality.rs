@@ -2584,8 +2584,9 @@ mod tests {
         let _ = parse(&[]);
     }
 
-    /// (`--restir-di` / `--megalights`) strictly opt-in everywhere; auto-enables `rt_local_lights`
-    /// unless `--no-rt-local-lights` is given; last switch wins across both aliases.
+    /// (`--restir-di` / `--megalights`) on by default in `--play` / `--play-look`, opt-in in
+    /// plain tiers & `--bench`; auto-enables `rt_local_lights` unless `--no-rt-local-lights` is
+    /// given; last switch wins across both aliases.
     #[test]
     fn restir_di_and_megalights_are_opt_in() {
         for line in [
@@ -2594,13 +2595,16 @@ mod tests {
             &["--quality", "medium"],
             &["--quality", "high"],
             &["--quality", "hyper"],
-            &["--play-look"],
-            &["--play-look", "--quality", "hyper"],
             &["--bench"],
         ] {
             let a = parse(line);
-            assert!(!a.look.restir_di, "restir_di must default off: {line:?}");
+            assert!(!a.look.restir_di, "restir_di must default off outside play-look: {line:?}");
             assert_eq!(lighting_json(&a)["restir_di"], false, "{line:?}");
+        }
+        for line in [&["--play-look"][..], &["--play-look", "--quality", "hyper"]] {
+            let a = parse(line);
+            assert!(a.look.restir_di, "restir_di defaults on in play-look: {line:?}");
+            assert_eq!(lighting_json(&a)["restir_di"], true, "{line:?}");
         }
         for flag in ["--restir-di", "--megalights"] {
             let a = parse(&[flag]);
@@ -2623,7 +2627,8 @@ mod tests {
         assert!(parse(&["--no-megalights", "--restir-di"]).look.restir_di);
         assert_eq!(lighting_json(&parse(&["--restir-di", "--no-restir-di"]))["restir_di"], false);
         assert!(parse(&["--play-look", "--restir-di"]).look.restir_di);
-        assert!(!parse(&["--play-look", "--restir-di", "--no-restir-di"]).look.restir_di);
+        assert!(!parse(&["--play-look", "--no-restir-di"]).look.restir_di);
+        assert!(!parse(&["--play-look", "--no-megalights"]).look.restir_di);
         // Reset global rt_scene wanted state after test.
         let _ = parse(&[]);
     }
