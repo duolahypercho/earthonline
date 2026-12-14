@@ -200,6 +200,23 @@ fn rs_tm(c: vec3<f32>) -> vec3<f32> {
 fn rs_itm(c: vec3<f32>) -> vec3<f32> {
     return c / max(1.0 - lk_luma(c), 1e-4);
 }
+// sf:SSAA+
+
+/// (`--ssaa` / `--render-scale > 1.0`) Mitchell-Netravali cubic reconstruction kernel
+/// (`B = 1/3, C = 1/3`, support `[-2, 2]`): crisp supersample downsample with minimal ringing.
+fn rs_mitchell(x_in: f32) -> f32 {
+    let x = abs(x_in);
+    if (x >= 2.0) {
+        return 0.0;
+    }
+    let x2 = x * x;
+    let x3 = x2 * x;
+    if (x < 1.0) {
+        return (7.0 * x3 - 12.0 * x2 + (16.0 / 3.0)) / 6.0;
+    }
+    return ((-7.0 / 3.0) * x3 + 12.0 * x2 - 20.0 * x + (32.0 / 3.0)) / 6.0;
+}
+// sf:end
 
 /// Analytical marine-layer parameters matching `sky_volume.wgsl::vol_sf_marine_params`
 /// and `lit_fog.wgsl` 1:1 (zero texture fetches, used only for thin-geometry fallback).
@@ -895,13 +912,14 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
 // sf:TSR+
     tsr_on_flag = (u32(look.fog_color.w + 0.5) & 512u) != 0u;
 // sf:end
-// sf:TAA_POLISH|TAAU|TSR|DRS+
+// sf:TAA_POLISH|TAAU|TSR|DRS|SSAA+
     out_dims = vec2<i32>(textureDimensions(rs_hist));
-    let taau_on = (SF_TAAU || SF_TSR || SF_DRS) && any(dims != out_dims);
+    let ssaa_on = SF_SSAA && (dims.x > out_dims.x || dims.y > out_dims.y);
+    let taau_on = (SF_TAAU || SF_TSR || SF_DRS) && !ssaa_on && any(dims != out_dims);
     uv = pos.xy / vec2<f32>(out_dims);
     let scene_f = uv * vec2<f32>(dims);
     p = clamp(vec2<i32>(floor(scene_f)), vec2<i32>(0), dims - 1);
-    let uv_p = select(uv, (vec2<f32>(p) + 0.5) / vec2<f32>(dims), taau_on);
+    let uv_p = select(uv, (vec2<f32>(p) + 0.5) / vec2<f32>(dims), taau_on || ssaa_on);
     ndc = vec2<f32>(uv_p.x * 2.0 - 1.0, 1.0 - uv_p.y * 2.0);
     var taau_conf = 1.0;
 // sf:end
@@ -959,6 +977,90 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
     if (SF_PHOTO_TONEMAP && d <= 0.0 && sea_t >= 1e8) {
         c = rs_photo_sky(c, ray);
     }
+// sf:SSAA+
+    if (ssaa_on) {
+        // Gameplay SSAA (`render_scale > 1.0`, up to `2.0x`): separable Mitchell-Netravali
+        // (`B = 1/3, C = 1/3`) downsample in Karis `rs_tm` space covering the full
+        // `render_size / out_size` support, lazily caching opposite-side `alt_vol` at most
+        // once on sky/geometry boundaries and clamping to the inner-core bounding box
+        // (`|delta| <= 0.85`) for zero ringing halos. Runs before TSR/TAA/early-exit so
+        // TSR, TAA, CMAA2, and Off all receive the crisp supersampled image.
+        let scale = vec2<f32>(dims) / vec2<f32>(out_dims);
+        let rad = select(2, 3, max(scale.x, scale.y) > 1.65);
+        let ssaa_jit = select(vec2<f32>(0.0), vec2<f32>(skyu.jitter.x * 0.5, -skyu.jitter.y * 0.5) * vec2<f32>(dims), skyu.taa.x >= 0.5);
+        let base_p = vec2<i32>(floor(scene_f - vec2<f32>(0.5)));
+        var s_acc = vec3<f32>(0.0);
+        var s_w = 0.0;
+        var lo_c = vec3<f32>(1e6);
+        var hi_c = vec3<f32>(-1e6);
+        var has_core = false;
+        var alt_vol = vol;
+        var has_alt_vol = false;
+        for (var oy = -rad; oy <= rad + 1; oy = oy + 1) {
+            let dy = (f32(base_p.y + oy) + 0.5 - ssaa_jit.y - scene_f.y) / scale.y;
+            let wy = rs_mitchell(dy);
+            if (wy == 0.0) {
+                continue;
+            }
+            let qy = clamp(base_p.y + oy, 0, dims.y - 1);
+            for (var ox = -rad; ox <= rad + 1; ox = ox + 1) {
+                let dx = (f32(base_p.x + ox) + 0.5 - ssaa_jit.x - scene_f.x) / scale.x;
+                let wx = rs_mitchell(dx);
+                if (wx == 0.0) {
+                    continue;
+                }
+                let q = vec2<i32>(clamp(base_p.x + ox, 0, dims.x - 1), qy);
+                let dn = textureLoad(rs_depth, q, 0);
+                var vn = vol;
+                if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
+                    if (!has_alt_vol) {
+                        let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
+                        var d_n = select(-1.0, dist, dn > 0.0);
+                        if (dn > 0.0 && d_n < 0.0) {
+                            let qndc = vec2<f32>(uv_n.x * 2.0 - 1.0, 1.0 - uv_n.y * 2.0);
+                            let qw = look.inv_view_proj * vec4<f32>(qndc, dn, 1.0);
+                            let qrel = qw.xyz / qw.w;
+                            d_n = length(qrel);
+                            let qfwd = max(dot(normalize(qrel), look.cam_fwd.xyz), 1e-3);
+                            d_n = max(d_n, 1e-9 / dn / qfwd);
+                        }
+                        alt_vol = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
+                        alt_vol = rs_photo_golden_vol(alt_vol, d_n, ray, dn, sea_t);
+                        if (dn > 0.0 && gl_in > 0.0) {
+                            let gl_keep_n = mix(1.0, smoothstep(180.0, 420.0, d_n), gl_in);
+                            alt_vol = vec4<f32>(alt_vol.rgb * gl_keep_n, mix(1.0, alt_vol.a, gl_keep_n));
+                        }
+                        has_alt_vol = true;
+                    }
+                    vn = alt_vol;
+                }
+                var sc = rs_scene(q, dims, vn);
+                if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
+                    sc = rs_photo_sky(sc, ray);
+                }
+                let s_tm = rs_tm(sc);
+                let w = wx * wy;
+                s_acc = s_acc + s_tm * w;
+                s_w = s_w + w;
+                if (abs(dx) <= 0.85 && abs(dy) <= 0.85) {
+                    lo_c = min(lo_c, s_tm);
+                    hi_c = max(hi_c, s_tm);
+                    has_core = true;
+                }
+            }
+        }
+        if (s_w > 1e-4) {
+            var s_res = s_acc / s_w;
+            if (has_core) {
+                s_res = clamp(s_res, lo_c, hi_c);
+            }
+            let c_ss = max(rs_itm(s_res), vec3<f32>(0.0));
+            if (!any(c_ss != c_ss)) {
+                c = c_ss;
+            }
+        }
+    }
+// sf:end
 // sf:TSR+
     let c_before_chroma = c;
 // sf:end
@@ -1186,10 +1288,11 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
         var u_acc = vec3<f32>(0.0);
         var u_w = 0.0;
         var w_center = 0.0;
+        let nb_step = select(vec2<i32>(1), max(vec2<i32>(1), vec2<i32>(round(vec2<f32>(dims) / vec2<f32>(out_dims)))), ssaa_on);
         for (var k = 0; k < 9; k = k + 1) {
             let ox = k % 3 - 1;
             let oy = k / 3 - 1;
-            let q = clamp(p + vec2<i32>(ox, oy), vec2<i32>(0), dims - 1);
+            let q = clamp(p + vec2<i32>(ox, oy) * nb_step, vec2<i32>(0), dims - 1);
             let dn = textureLoad(rs_depth, q, 0);
             if (dn > best_d) {
                 best_d = dn;
@@ -1469,10 +1572,11 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
         var m2 = vec3<f32>(0.0);
         var c1 = vec3<f32>(0.0);
         var c2 = vec3<f32>(0.0);
+        let nb_step_p = select(vec2<i32>(1), max(vec2<i32>(1), vec2<i32>(round(vec2<f32>(dims) / vec2<f32>(out_dims)))), ssaa_on);
         for (var k = 0; k < 9; k = k + 1) {
             let ox = k % 3 - 1;
             let oy = k / 3 - 1;
-            let q = clamp(p + vec2<i32>(ox, oy), vec2<i32>(0), dims - 1);
+            let q = clamp(p + vec2<i32>(ox, oy) * nb_step_p, vec2<i32>(0), dims - 1);
             let dn = textureLoad(rs_depth, q, 0);
             if (dn > best_d) {
                 best_d = dn;
@@ -1639,11 +1743,12 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
     var vel_p = p;
     var vel_d = d;
     var re_rel_fb = rel;
-// sf:TAAU|DRS+
-    // Fix legacy `--taau` without `--taa-polish`: apply 3x3 closest-depth velocity dilation.
-    if (taau_on) {
+// sf:TAAU|DRS|SSAA+
+    // Fix legacy `--taau` / `--ssaa` without `--taa-polish`: apply 3x3 closest-depth velocity dilation.
+    if (taau_on || ssaa_on) {
+        let nb_step_v = select(vec2<i32>(1), max(vec2<i32>(1), vec2<i32>(round(vec2<f32>(dims) / vec2<f32>(out_dims)))), ssaa_on);
         for (var k = 0; k < 9; k = k + 1) {
-            let q = clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), dims - 1);
+            let q = clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1) * nb_step_v, vec2<i32>(0), dims - 1);
             let dn = textureLoad(rs_depth, q, 0);
             if (dn > vel_d) {
                 vel_d = dn;
@@ -1681,8 +1786,8 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
         let pc = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
         prev_uv = vec2<f32>(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
         var comp_jitter = SF_CAM_RESOLVE;
-// sf:TAAU|DRS+
-        comp_jitter = comp_jitter || taau_on;
+// sf:TAAU|DRS|SSAA+
+        comp_jitter = comp_jitter || taau_on || ssaa_on;
 // sf:end
         if (comp_jitter) {
             // (`--camera-resolve` / `--taau`) the camera's motion of the point alone, without this frame's
@@ -1715,7 +1820,12 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
     for (var k = 0; k < 9; k = k + 1) {
-        let o = vec2<i32>(k % 3 - 1, k / 3 - 1);
+        var o = vec2<i32>(k % 3 - 1, k / 3 - 1);
+// sf:SSAA+
+        if (ssaa_on) {
+            o = o * max(vec2<i32>(1), vec2<i32>(round(vec2<f32>(dims) / vec2<f32>(out_dims))));
+        }
+// sf:end
         // a neighbour on the other side of a sky / geometry edge takes its
         // own volume (with the atmosphere tables a sky pixel's colour is the
         // volume's, not the scene's dome): the clipping box made with the centre's
