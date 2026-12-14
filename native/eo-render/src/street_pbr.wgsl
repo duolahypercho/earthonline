@@ -63,7 +63,7 @@ fn sp_lean(s: ptr<function, Surface>, d: vec2<f32>) {
     (*s).n = normalize((*s).n + vec3<f32>(d.x, 0.0, d.y));
 }
 
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
 // (`--optics-pbr` / `--play-look`) Set by `sp_pave` when the fragment uses Market Street clay
 // herringbone brick (`CC0_L_HERRINGBONE_PAVEMENT`), avoiding color heuristics that could punch
 // through mortar joints.
@@ -147,52 +147,27 @@ fn sp_kerb_paint_wear_opt(
     let red_chroma = clamp((alb.r - max(alb.g, alb.b) * 1.32) / max(alb.r, 0.04), 0.0, 1.0);
     let yel_chroma = clamp((min(alb.r, alb.g * 1.12) - alb.b * 1.55) / max(alb.r, 0.04), 0.0, 1.0) * (1.0 - red_chroma);
     let blu_chroma = clamp((alb.b - max(alb.r, alb.g) * 1.28) / max(alb.b, 0.04), 0.0, 1.0) * (1.0 - red_chroma) * (1.0 - yel_chroma);
-    let paint_sig = max(max(red_chroma, yel_chroma), blu_chroma);
-    var paint_w = clamp(max(cc0_p_alb.w * smoothstep(0.05, 0.25, paint_sig), smoothstep(0.18, 0.52, paint_sig)), 0.0, 1.0);
-    // 0 = red (no stopping/bus), 1 = yellow (commercial loading), 2 = white (passenger loading), 3 = blue (disabled)
-    var zone_kind = 0u;
-    if (yel_chroma > red_chroma && yel_chroma >= blu_chroma) {
-        zone_kind = 1u;
-    } else if (blu_chroma > red_chroma && blu_chroma > yel_chroma) {
-        zone_kind = 3u;
-    }
-
-    // Citywide CVC 21458 mid-block SF curb paint zones (yellow commercial loading, white passenger
-    // loading, blue disabled, and occasional mid-block red clearance) anchored identically on curb
-    // face and top away from corner decals and storm-drain inlets (~18% of curb runs).
-    let top_cap_mask = select(1.0 - smoothstep(0.15, 0.19, max(kd, 0.0)), 1.0, face);
-    if (paint_w <= 0.01 && cc0_p_alb.w < 0.05 && cc0_p_grate_throat < 0.05 && top_cap_mask > 0.01) {
-        let fr_z = sp_frame();
-        let curb_xz = select(world.xz - fr_z.n * max(kd, 0.0), world.xz, face || !fr_z.ok);
-        let z_along = select(along, dot(curb_xz, fr_z.t), fr_z.ok);
-        let z_side = select(floor((world.x - world.z) / 8.0), floor(dot(curb_xz, fr_z.n) / 5.0), fr_z.ok);
-        let z_span = 18.0;
-        let z_cell = floor(z_along / z_span);
-        let z_loc = z_along - z_cell * z_span;
-        let zh0 = st_hash(vec2<f32>(z_cell, z_side) + vec2<f32>(29.3, 61.7));
-        if (zh0 < 0.19) {
-            let zh1 = st_hash(vec2<f32>(z_cell, z_side) + vec2<f32>(83.1, 14.9));
-            let zh2 = st_hash(vec2<f32>(z_cell, z_side) + vec2<f32>(41.7, 97.3));
-            let z_len = mix(4.2, 6.8, zh1);
-            let z_start = mix(2.4, z_span - z_len - 2.4, zh2);
-            let z_in = smoothstep(z_start - 0.08, z_start + 0.08, z_loc)
-                * (1.0 - smoothstep(z_start + z_len - 0.08, z_start + z_len + 0.08, z_loc));
-            if (z_in > 0.01) {
-                paint_w = z_in * top_cap_mask;
-                if (zh0 < 0.085) {
-                    zone_kind = 1u; // CVC 21458(b) yellow commercial loading
-                } else if (zh0 < 0.135) {
-                    zone_kind = 2u; // CVC 21458(c) white passenger loading
-                } else if (zh0 < 0.168) {
-                    zone_kind = 3u; // CVC 21458(e) blue disabled parking
-                } else {
-                    zone_kind = 0u; // CVC 21458(a) red no-stopping / hydrant clearance
-                }
-            }
-        }
-    }
+    // White CVC 21458(c) passenger-loading paint is detected ONLY when an explicit curb-paint
+    // decal/vertex paint signal (`cc0_p_alb.w > 0.05`) lifts high-luma low-chroma paint above bare stone.
+    let wht_luma = dot(alb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let wht_chroma = select(
+        0.0,
+        smoothstep(0.46, 0.70, wht_luma) * (1.0 - max(max(red_chroma, yel_chroma), blu_chroma)),
+        cc0_p_alb.w > 0.05,
+    );
+    let paint_sig = max(max(red_chroma, yel_chroma), max(blu_chroma, wht_chroma));
+    let paint_w = clamp(max(cc0_p_alb.w * smoothstep(0.05, 0.25, paint_sig), smoothstep(0.18, 0.52, max(max(red_chroma, yel_chroma), blu_chroma))), 0.0, 1.0);
     if (paint_w <= 0.01) {
         return;
+    }
+    // 0 = red (no stopping/bus), 1 = yellow (commercial loading), 2 = white (passenger loading), 3 = blue (disabled)
+    var zone_kind = 0u;
+    if (yel_chroma > red_chroma && yel_chroma >= blu_chroma && yel_chroma >= wht_chroma) {
+        zone_kind = 1u;
+    } else if (blu_chroma > red_chroma && blu_chroma > yel_chroma && blu_chroma >= wht_chroma) {
+        zone_kind = 3u;
+    } else if (wht_chroma > red_chroma && wht_chroma > yel_chroma && wht_chroma > blu_chroma) {
+        zone_kind = 2u;
     }
 
     let block_age = st_noise(world.xz / 7.5 + vec2<f32>(3.1, 8.7));
@@ -1136,7 +1111,7 @@ fn sp_gutter(s: ptr<function, Surface>, world: vec3<f32>, kd: f32, tint: vec3<f3
     let reach = 0.55 + 0.9 * st_noise(vec2<f32>(along / 3.7, 8.1));
     let dip = SP_GUTTER_DIP_M * (1.0 - clamp(max(kd, 0.0) / ST_GUTTER_WIDTH, 0.0, 1.0)) * reach;
     let lid = select(0.0, clamp(cc0_p_alb.w, 0.0, 1.0), SF_PHOTO_TONEMAP);
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
     // (`--optics-pbr` / `--play-look`) Grounded curb-to-gutter flow-line crevice AO, 24 mm gutter-toe micro-bevel,
     // capillary silt/leaf-grit strictly inside the gutter crease, dried mineral tide-line rim,
     // and oily drainage apron wear approaching storm-drain grates (`lid` / `cc0_p_grate_throat`).
@@ -1362,7 +1337,7 @@ fn sp_kerb(s: ptr<function, Surface>, world: vec3<f32>, cls: u32, kd: f32, n_geo
     }
     if (!SF_STREETSCAPE_LOOK) {
         let g_k = sp_kerb_granite(s, world, cls == SC_KERB_FACE, kd, fw);
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
         {
             let e_opt = select(max(kd, 0.0), max(CC0_CURB_H - kd, 0.0), cls == SC_KERB_FACE);
             let seg_l_opt = max(CC0_SCORING_M * WR_KERB_SQUARES, 1.2);
@@ -1419,7 +1394,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
     let g = wx_kerb_grad();
     let gl = length(g);
     if (pitch <= 0.0 || gl < 0.3) {
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
         if (cc0_p_plaza.w >= 0.5) {
             sp_market_brick_opt(s, world, fw);
         } else {
@@ -1428,7 +1403,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
 // sf:end
         return;
     }
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
     if (cc0_p_plaza.w >= 0.5) {
         sp_market_brick_opt(s, world, fw);
         return;
@@ -1495,7 +1470,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
     // where the fragment is in its slab (metres) and its distance to the nearest joint
     let pl = vec2<f32>(la, lc) * pitch;
     let dj = min(min(pl.x, pitch - pl.x), min(pl.y, pitch - pl.y));
-// sf:PHOTOREAL_CITY|OPTICS_PBR|PHOTO_TONEMAP+
+// sf:PHOTOREAL_CITY|OPTICS_PBR+
     // Clean pale architectural SF promenade concrete in dry daylight under `--photoreal` (emb_2761 Pin 7);
     // under `--photoreal`, `--optics-pbr`, and `--play-look`, drive per-slab foot-traffic roughness contrast (worn
     // walk center catching grazing golden-hour light vs matte expansion joints) + deeply water-soaked
@@ -1533,7 +1508,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         (*s).ao = (*s).ao * (1.0 - select(0.45, 0.38, SF_PHOTO_TONEMAP) * jk);
         (*s).rough = min(1.0, (*s).rough + select(0.1, 0.09, SF_PHOTO_TONEMAP) * jk);
     }
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
     // (`--optics-pbr` / `--play-look`) Photoreal SF concrete sidewalks: neutralize flat yellow-beige cast, add
     // lot-run & per-slab concrete pour hue/roughness contrast, directional transverse broom-scoring
     // striations with NDF specular AA, gutter-edge rain/oil stains, expansion-joint dirt & sparse
@@ -1657,7 +1632,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         }
     }
     crack = crack * keep;
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
     // (`--optics-pbr` / `--play-look`) Fine secondary shrinkage & settlement hairline cracks on older slabs
     // (~12% extra non-replaced slabs + subtle branching forks and grit-filled lips).
     var crack_lip = 0.0;
@@ -1717,7 +1692,7 @@ fn sp_street(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u
         if (SF_REAL_PAVING && !SF_STREETSCAPE_LOOK && cc0_p_plaza.w < 0.5) {
             rp_block_concrete_tint(s, world.xz, -1.0, fw);
         }
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
     } else if (cls == SC_FOOTWAY) {
         if (cc0_p_plaza.w >= 0.5) {
             sp_market_brick_opt(s, world, fw);
@@ -2094,7 +2069,7 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
         // (`--plaza-setts`) concrete/brick plaza pavers: per-stone tone & mineral breakup, recessed gritty joint AO, worn crowns
         ss_pavers(&o, &crown_g, p, max(length(gx), length(gy)), t.h, t.ao, lx.z, lx.y, low, traffic, m0, la == CC0_L_HERRINGBONE_PAVEMENT);
     }
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
     sp_is_herringbone_opt = (la == CC0_L_HERRINGBONE_PAVEMENT);
     if (!SF_PHOTOREAL && sp_is_herringbone_opt) {
         // (`--optics-pbr`) Real-world Market Street clay herringbone brick calibration:
@@ -2740,7 +2715,7 @@ fn sw_gum(q: vec2<f32>, fw: f32, kd: f32, act: f32, clean: f32) -> vec2<f32> {
     }
     // (an alley's kerb is no bus stop: at most a third of the cells hold a disc even where people wait)
     var dens = clamp(0.02 + 0.32 * max(patches, 0.7 * wait), 0.0, 1.0) * (1.0 - 0.75 * clean) * select(0.5, 1.0, kd >= 0.0) * select(1.0, 0.52, SF_PHOTO_TONEMAP);
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
     // (`--optics-pbr` / `--play-look`) Restore subtle clustered trodden gum specks near SF curb wait zones & busy walks.
     if (SF_PHOTO_TONEMAP) {
         dens = clamp(dens * 1.45, 0.0, 0.42);
@@ -3306,7 +3281,7 @@ fn wr_kerb(s: ptr<function, Surface>, world: vec3<f32>, cls: u32, kd: f32, n_geo
     (*s).n = n;
     if (!SF_STREETSCAPE_LOOK) {
         let g_k = sp_kerb_granite(s, world, face, kd, fw);
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
         sp_kerb_paint_wear_opt(s, world, face, kd, along, e, dj, spall, g_k, fw);
 // sf:end
         sp_kerb_wet(s, world, face, kd, g_k);
@@ -3507,7 +3482,7 @@ fn wr_joints(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, al:
     (*s).albedo = (*s).albedo * alb;
     (*s).ao = (*s).ao * occ;
     (*s).rough = min(1.0, (*s).rough + 0.12 * (1.0 - occ));
-// sf:OPTICS_PBR|PHOTO_TONEMAP+
+// sf:OPTICS_PBR+
     // (`--optics-pbr` / `--play-look`) Organic packed-grit depth variation along expansion joints (kills uniform CAD lines).
     if (occ < 0.98) {
         let j_occ_inv = 1.0 - occ;
@@ -4386,7 +4361,7 @@ fn ssl_kerb(
         let along = select(world.x + world.z, uv_wp.x, has_sem);
         let fade = clamp(0.28 + 0.54 * vseed + (st_noise(world.xz / 2.6 + vseed * 9.0) - 0.5) * 0.36, 0.0, 1.0);
         var col = mix(WX_PAINT_RED, WX_PAINT_RED_FADED, fade);
-        if (SF_OPTICS_PBR || SF_PHOTO_TONEMAP) {
+        if (SF_OPTICS_PBR) {
             col = mix(vec3<f32>(0.215, 0.036, 0.032), vec3<f32>(0.295, 0.102, 0.088), fade);
         }
         let e = select(max(kd, 0.0), max(CC0_CURB_H - kd, 0.0), face);
@@ -4422,8 +4397,8 @@ fn ssl_kerb(
         let paint_r = mix(0.74 + 0.08 * fade, 0.60, tire_rubber * 0.55);
         (*s).rough = mix((*s).rough, paint_r, cover);
     }
-// sf:STREETSCAPE_LOOK&OPTICS_PBR|STREETSCAPE_LOOK&PHOTO_TONEMAP+
-    if (red_mask <= 0.02) {
+// sf:STREETSCAPE_LOOK&OPTICS_PBR+
+    if (red_mask <= 0.02 && cc0_p_alb.w > 0.05) {
         let along_ssl = select(world.x + world.z, uv_wp.x, has_sem);
         let e_ssl = select(max(kd, 0.0), max(CC0_CURB_H - kd, 0.0), face);
         let seg_l_ssl = max(CC0_SCORING_M * WR_KERB_SQUARES, 1.2);
@@ -4884,9 +4859,9 @@ fn ssl_walk(
         let sand_m = st_noise(world.xz / 0.026 + vec2<f32>(8.1, 3.7));
         let sand_f = st_noise(world.xz / 0.011 + vec2<f32>(13.9, 6.2));
         let grain = ((broom_s - 0.5) * 0.42 + (sand_m - 0.5) * 0.34 + (sand_f - 0.5) * 0.24) * keep_b;
-        let concrete_tint = select(vec3<f32>(1.05, 1.035, 1.00), vec3<f32>(1.01, 1.005, 1.00), SF_STREET_PBR && (SF_OPTICS_PBR || SF_PHOTO_TONEMAP));
+        let concrete_tint = select(vec3<f32>(1.05, 1.035, 1.00), vec3<f32>(1.01, 1.005, 1.00), SF_STREET_PBR && SF_OPTICS_PBR);
         (*s).albedo = (*s).albedo * concrete_tint * (1.0 + 0.18 * grain);
-        (*s).rough = clamp((*s).rough + 0.09 * grain, select(0.64, 0.52, SF_STREET_PBR && (SF_OPTICS_PBR || SF_PHOTO_TONEMAP)), 0.98);
+        (*s).rough = clamp((*s).rough + 0.09 * grain, select(0.64, 0.52, SF_STREET_PBR && SF_OPTICS_PBR), 0.98);
         if (keep_b > 0.01) {
             let gxb = (st_noise(world.xz / 0.026 + vec2<f32>(8.35, 3.7)) - sand_m) * 0.55
                 + (st_noise(vec2<f32>(along * 46.0 + 0.28, across * 4.5) + vec2<f32>(4.3, 1.7)) - broom_s) * 0.45;
@@ -5035,7 +5010,7 @@ fn ssl_walk(
             sp_lean(s, -nrm * (0.20 * lip_bev));
         }
     }
-// sf:STREETSCAPE_LOOK&OPTICS_PBR|STREETSCAPE_LOOK&PHOTO_TONEMAP+
+// sf:STREETSCAPE_LOOK&OPTICS_PBR+
     if (!is_driveway && !is_stair_surf && (!SF_STREET_PBR || gl <= 0.3)) {
         let ssl_dist = length(frame.cam_pos.xyz - world);
         let ssl_wall = sp_wall_proximity_opt(world, ssl_dist);

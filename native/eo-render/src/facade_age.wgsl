@@ -1305,7 +1305,10 @@ fn fw_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
     var damp_sheen = 0.0;
     var ly = world.y - d.base_y;
     if (SF_AAA_DETAIL && amb_on()) {
-        ly = world.y - amb_plane(world.xz + ng.xz * 0.55).z;
+        let g_y = amb_plane(world.xz + ng.xz * 0.55).z;
+        if (abs(g_y - d.base_y) < 12.0) {
+            ly = world.y - g_y;
+        }
     }
     if (ly < 3.0 && ly > -0.10) {
         let along = dot(world.xz, t.xz);

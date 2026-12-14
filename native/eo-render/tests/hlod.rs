@@ -360,9 +360,9 @@ fn citywide_street_facade_and_hlod_shaders_validate_wgsl_and_msl24() {
         });
     });
 
-    // 2. `--play-look` feature set (`photo_tonemap`, `street_pbr`, `streetscape_look`, `AAA_ALL`,
-    //    `facade_patina`, `facade_weather`, `optics_pbr = false`): citywide sidewalks, curbs,
-    //    utility boxes, sloped facade grounding, and far-city HLOD roof/window detail all active.
+    // 2. `--play-look --no-optics-pbr` (`optics_pbr = false`): `--optics-pbr` street micro-detail
+    //    (utility hatches, curb-paint PBR wear) stays cleanly stripped for kill-switch isolation,
+    //    while sloped facade grounding and far-city HLOD roof/window readability are active.
     let play_look = ShaderFeatures {
         photo_tonemap: true,
         street_pbr: true,
@@ -375,9 +375,9 @@ fn citywide_street_facade_and_hlod_shaders_validate_wgsl_and_msl24() {
     eo_render::optics_pbr::with_enabled(false, || {
         with_shader_features(play_look, || {
             let street = city_shader_source_class(CITY_STREET);
-            assert!(street.contains("fn sp_concrete_utility_opt("), "citywide utility hatches active in play-look");
-            assert!(street.contains("let weathered_blu ="), "CVC 21458 blue/white/yellow/red curb paint active in play-look");
-            validate_msl("city-street-play-look", &street);
+            assert!(!street.contains("fn sp_concrete_utility_opt("), "OPTICS_PBR street utility hatches stripped when optics_pbr=false");
+            assert!(!street.contains("let weathered_blu ="), "OPTICS_PBR curb paint wear stripped when optics_pbr=false");
+            validate_msl("city-street-play-look-no-optics", &street);
 
             let general = city_shader_source_class(CITY_GENERAL);
             assert!(general.contains("amb_plane(world.xz + ng.xz * 0.55).z"), "sloped sidewalk grounding active in facade_age");
@@ -391,10 +391,13 @@ fn citywide_street_facade_and_hlod_shaders_validate_wgsl_and_msl24() {
         });
     });
 
-    // 3. `--optics-pbr` + `--play-look` combined permutation.
+    // 3. `--play-look --optics-pbr` (`optics_pbr = true`): citywide concrete utility hatches,
+    //    CVC 21458 painted-curb weathering, and `ssl_walk` wall-contact grime are active.
     eo_render::optics_pbr::with_enabled(true, || {
         with_shader_features(play_look, || {
             let street = city_shader_source_class(CITY_STREET);
+            assert!(street.contains("fn sp_concrete_utility_opt("), "citywide utility hatches active with optics_pbr=true");
+            assert!(street.contains("let weathered_blu ="), "CVC 21458 curb paint weathering active with optics_pbr=true");
             validate_msl("city-street-play-look-optics", &street);
             let hlod_const = eo_render::hlod::far_constants_wgsl(&eo_render::hlod::HlodOptions::from_env());
             let hlod = format!("{}\n{}{}", city_shader_source_far(), hlod_const, eo_render::hlod::draw_wgsl());
