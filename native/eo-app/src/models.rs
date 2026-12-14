@@ -797,7 +797,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.rt_gi = args.look.lighting.rt_gi && ctx.ray_query;
     features.rt_reflect = args.look.lighting.rt_reflect && ctx.ray_query;
     features.path_trace = args.look.lighting.path_trace && ctx.ray_query;
-    features.restir_di = args.look.lighting.restir_di && ctx.ray_query;
+    features.restir_di = args.look.lighting.restir_di && args.look.rt_local_lights && ctx.ray_query;
     features.sharc = args.look.lighting.sharc && ctx.ray_query;
     features.restir_gi = args.look.lighting.restir_gi && ctx.ray_query;
     features.pt_specular = args.look.lighting.pt_specular && ctx.ray_query;
@@ -818,7 +818,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // gracefully falls back to screen-space GI + ambient volume / probe grid when unavailable.
     features.radiance_cache = args.look.radiance_cache && ctx.ray_query;
     let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.restir_di;
-    features.cache_precision = compact_cache && crate::last_switch("cache-precision").unwrap_or(false);
+    features.cache_precision = (compact_cache && crate::last_switch("cache-precision").unwrap_or(false)) || features.path_trace;
     features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
     // (`--contact-visibility`) live only where its traced pass can be made (eo-render
     // rt_contact.rs): over a traced scene on a device with ray queries (the play look's traced

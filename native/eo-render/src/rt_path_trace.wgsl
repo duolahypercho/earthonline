@@ -124,23 +124,44 @@ fn pt_blue_rand2(p: vec2<u32>, frame: u32) -> vec2<f32> {
     return fract(vec2<f32>(ign0, ign1) + r2);
 }
 
-// Reproject full-res pixel `px` using dynamic motion vector (`pt_vel`) if present,
-// falling back to exact static-world camera reprojection `prev_vp * world`.
-fn pt_reproject_uv(px: vec2<i32>, world: vec3<f32>) -> vec3<f32> {
-    let vel_dims = textureDimensions(pt_vel, 0);
-    if (vel_dims.x > 1u && vel_dims.y > 1u) {
-        let vp = min(px, vec2<i32>(vel_dims) - 1);
-        let mv = textureLoad(pt_vel, vp, 0).xy;
-        if (abs(mv.x) < 100.0 && abs(mv.y) < 100.0 && (abs(mv.x) > 1e-6 || abs(mv.y) > 1e-6)) {
-            let cur_uv = (vec2<f32>(px) + 0.5) / vec2<f32>(pt.size.zw);
-            return vec3<f32>(cur_uv - mv, 1.0);
-        }
-    }
+// Exact static-city camera reprojection `prev_vp * world` (opaque G-buffer holds static
+// city surfaces; moving vehicles/pedestrians live in `CityPart::Rest` and `pt_vel`).
+fn pt_reproject_uv(world: vec3<f32>) -> vec3<f32> {
     let clip = pt.prev_vp * vec4<f32>(world, 1.0);
     if (clip.w > 1e-4) {
         return vec3<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5, 1.0);
     }
     return vec3<f32>(-1.0, -1.0, 0.0);
+}
+
+// 9-tap dilated dynamic agent motion detector (`pt_vel` populated by `sky.encode_pre_velocity`).
+// Returns reactive strength in [0, 1] when a moving vehicle or pedestrian (screen velocity
+// differing from static camera motion by > 0.25 px) overlaps or borders `px` (including wake).
+fn pt_dyn_reactive(px: vec2<i32>, cam_mv: vec2<f32>) -> f32 {
+    let vel_dims = textureDimensions(pt_vel, 0);
+    if (vel_dims.x <= 1u || vel_dims.y <= 1u) {
+        return 0.0;
+    }
+    let vmax = vec2<i32>(vel_dims) - 1;
+    let dims_f = vec2<f32>(pt.size.zw);
+    let offs = array<vec2<i32>, 9>(
+        vec2<i32>(0, 0),
+        vec2<i32>(-6, 0), vec2<i32>(6, 0), vec2<i32>(0, -6), vec2<i32>(0, 6),
+        vec2<i32>(-16, 0), vec2<i32>(16, 0), vec2<i32>(0, -16), vec2<i32>(0, 16),
+    );
+    var react = 0.0;
+    for (var k = 0; k < 9; k++) {
+        let vp = clamp(px + offs[k], vec2<i32>(0), vmax);
+        let mv = textureLoad(pt_vel, vp, 0).xy;
+        if (abs(mv.x) < 100.0 && abs(mv.y) < 100.0) {
+            let dyn_px = length((mv - cam_mv) * dims_f);
+            if (dyn_px > 0.25) {
+                let w = select(0.65, 1.0, k < 5);
+                react = max(react, w * smoothstep(0.25, 1.5, dyn_px));
+            }
+        }
+    }
+    return react;
 }
 
 // ---------------------------------------------------------------------------
@@ -466,11 +487,14 @@ fn pt_gi_res_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = min(hp * 2, vec2<i32>(pt.size.zw) - 1);
     let c = pt_pos(px);
     let world = c.xyz + pt.cam.xyz;
-    let reproj = pt_reproject_uv(px, world);
+    let reproj = pt_reproject_uv(world);
     if (reproj.z < 0.5 || any(reproj.xy < vec2<f32>(0.0)) || any(reproj.xy >= vec2<f32>(1.0))) {
         pt_gi_res_out[lin] = cur;
         return;
     }
+
+    let cur_uv = (vec2<f32>(px) + 0.5) / vec2<f32>(pt.size.zw);
+    let react = pt_dyn_reactive(px, cur_uv - reproj.xy);
 
     let prev_dims = vec2<i32>(pt.prev_size.xy);
     let q = clamp(vec2<i32>(floor(reproj.xy * vec2<f32>(prev_dims))), vec2<i32>(0), prev_dims - 1);
@@ -489,7 +513,10 @@ fn pt_gi_res_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let max_m = select(16.0, 48.0, pt.prev_fwd.w > 0.5);
+    var max_m = select(16.0, 48.0, pt.prev_fwd.w > 0.5);
+    if (react > 0.01) {
+        max_m = min(max_m, mix(8.0, 3.0, react));
+    }
     prev.n_m.w = min(prev.n_m.w, max_m);
 
     let p_cur = pt_gi_target_pdf(world, g.xyz, cur);
@@ -646,22 +673,27 @@ fn pt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let dims = vec2<i32>(pt.size.xy);
     let prev_dims = vec2<i32>(pt.prev_size.xy);
+    let px = min(hp * 2, vec2<i32>(pt.size.zw) - 1);
     let stationary = pt.prev_fwd.w > 0.5 && pt.prev_cam.w > 0.5 && all(dims == prev_dims);
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
+    var hist_valid = false;
+    var cam_mv = vec2<f32>(0.0);
 
     if (stationary) {
         let pg = textureLoad(pt_in_c, hp, 0);
         if (pg.w >= 0.0 && abs(pg.w - g.w) < 0.02 * g.w + 0.05 && dot(pg.xyz, g.xyz) > 0.95) {
             hist = textureLoad(pt_in_d, hp, 0);
             mom = textureLoad(pt_in_e, hp, 0);
+            hist_valid = true;
         }
     } else if (pt.prev_cam.w > 0.5) {
-        let px = min(hp * 2, vec2<i32>(pt.size.zw) - 1);
         let c = pt_pos(px);
         let world = c.xyz + pt.cam.xyz;
-        let reproj = pt_reproject_uv(px, world);
+        let reproj = pt_reproject_uv(world);
         if (reproj.z > 0.5) {
+            let cur_uv = (vec2<f32>(px) + 0.5) / vec2<f32>(pt.size.zw);
+            cam_mv = cur_uv - reproj.xy;
             let f = reproj.xy * vec2<f32>(prev_dims) - 0.25;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
@@ -686,31 +718,7 @@ fn pt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (wsum > 0.05) {
                 hist = hist / wsum;
                 mom = mom / wsum;
-                let p0 = pt_ray_rel(hp, g.w);
-                let plane_tol = 0.12 + 0.015 * g.w;
-                var m1 = vec4<f32>(0.0);
-                var m2 = vec4<f32>(0.0);
-                var cnt = 0.0;
-                for (var dy = -1; dy <= 1; dy++) {
-                    for (var dx = -1; dx <= 1; dx++) {
-                        let nq = clamp(hp + vec2<i32>(dx, dy), vec2<i32>(0), dims - 1);
-                        let ng = textureLoad(pt_in_b, nq, 0);
-                        if (ng.w >= 0.0 && dot(ng.xyz, g.xyz) > 0.75) {
-                            let pq = pt_ray_rel(nq, ng.w);
-                            if (abs(dot(pq - p0, g.xyz)) <= plane_tol) {
-                                let s = textureLoad(pt_in_a, nq, 0);
-                                m1 = m1 + s;
-                                m2 = m2 + s * s;
-                                cnt = cnt + 1.0;
-                            }
-                        }
-                    }
-                }
-                if (cnt >= 3.0) {
-                    let mean = m1 / cnt;
-                    let sigma = max(sqrt(max(m2 / cnt - mean * mean, vec4<f32>(0.0))), mean * 0.08);
-                    hist = clamp(hist, max(mean - sigma * 3.2, vec4<f32>(0.0)), mean + sigma * 3.2);
-                }
+                hist_valid = true;
             } else {
                 hist = vec4<f32>(0.0);
                 mom = vec4<f32>(0.0);
@@ -718,7 +726,44 @@ fn pt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    let max_n = select(pt.params.w, pt.limits.w, stationary);
+// sf:PT_REFERENCE+
+    let react = 0.0;
+// sf:PT_REFERENCE-
+    let react = pt_dyn_reactive(px, cam_mv);
+// sf:end
+    if (hist_valid && (!stationary || react > 0.01)) {
+        let p0 = pt_ray_rel(hp, g.w);
+        let plane_tol = 0.12 + 0.015 * g.w;
+        var m1 = vec4<f32>(0.0);
+        var m2 = vec4<f32>(0.0);
+        var cnt = 0.0;
+        for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let nq = clamp(hp + vec2<i32>(dx, dy), vec2<i32>(0), dims - 1);
+                let ng = textureLoad(pt_in_b, nq, 0);
+                if (ng.w >= 0.0 && dot(ng.xyz, g.xyz) > 0.75) {
+                    let pq = pt_ray_rel(nq, ng.w);
+                    if (abs(dot(pq - p0, g.xyz)) <= plane_tol) {
+                        let s = textureLoad(pt_in_a, nq, 0);
+                        m1 = m1 + s;
+                        m2 = m2 + s * s;
+                        cnt = cnt + 1.0;
+                    }
+                }
+            }
+        }
+        if (cnt >= 3.0) {
+            let mean = m1 / cnt;
+            let sigma = max(sqrt(max(m2 / cnt - mean * mean, vec4<f32>(0.0))), mean * 0.08);
+            let k_clip = mix(3.2, 1.35, react);
+            hist = clamp(hist, max(mean - sigma * k_clip, vec4<f32>(0.0)), mean + sigma * k_clip);
+        }
+    }
+
+    var max_n = select(pt.params.w, pt.limits.w, stationary);
+    if (react > 0.01) {
+        max_n = min(max_n, mix(8.0, 3.0, react));
+    }
     let n = min(mom.x + 1.0, max_n);
     let alpha = 1.0 / n;
     let gs = pt_guide(cur, g.xyz);
@@ -1013,6 +1058,9 @@ fn pt_spec_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
+    var hist_valid = false;
+    var cam_mv = vec2<f32>(0.0);
+    var react = 0.0;
 
     // Upward bumpy/wet roads have animated rain-ripple normal maps; tolerate ripple jitter so
     // drizzle never flushes temporal history to `n = 1` every frame.
@@ -1020,15 +1068,26 @@ fn pt_spec_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nd_move = select(0.86, 0.70, g.y > 0.75);
 
     if (stationary) {
+// sf:PT_SPECULAR&!PT_REFERENCE+
+        react = pt_dyn_reactive(px, vec2<f32>(0.0));
+// sf:PT_SPECULAR+
         let pg = textureLoad(pt_in_c, hp, 0);
         if (pg.w >= 0.0 && abs(pg.w - g.w) < 0.02 * g.w + 0.05 && dot(pg.xyz, g.xyz) > nd_stat) {
             hist = textureLoad(pt_in_d, hp, 0);
             mom = textureLoad(pt_in_e, hp, 0);
+            hist_valid = true;
         }
     } else if (pt.prev_cam.w > 0.5) {
         let c = pt_pos(px);
         let world = c.xyz + pt.cam.xyz;
-        let surf_reproj = pt_reproject_uv(px, world);
+        let surf_reproj = pt_reproject_uv(world);
+        if (surf_reproj.z > 0.5) {
+            let cur_uv = (vec2<f32>(px) + 0.5) / vec2<f32>(pt.size.zw);
+            cam_mv = cur_uv - surf_reproj.xy;
+        }
+// sf:PT_SPECULAR&!PT_REFERENCE+
+        react = pt_dyn_reactive(px, cam_mv);
+// sf:PT_SPECULAR+
         // Virtual reflected point parallax reprojection (NRD ReBLUR): mirrors the reflected
         // hit along the view ray so smooth planar reflections track without smearing.
         let view_dir = normalize(c.xyz);
@@ -1036,7 +1095,7 @@ fn pt_spec_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         let virt_clip = pt.prev_vp * vec4<f32>(virt_world, 1.0);
         var uv = surf_reproj.xy;
         var valid_uv = surf_reproj.z > 0.5;
-        if (virt_clip.w > 1e-4 && rough < 0.35) {
+        if (virt_clip.w > 1e-4 && rough < 0.35 && react <= 0.5) {
             let virt_uv = vec2<f32>(virt_clip.x / virt_clip.w * 0.5 + 0.5, 0.5 - virt_clip.y / virt_clip.w * 0.5);
             let virt_w = 1.0 - smoothstep(0.06, 0.32, rough);
             if (valid_uv && all(virt_uv >= vec2<f32>(0.0)) && all(virt_uv < vec2<f32>(1.0))) {
@@ -1073,33 +1132,7 @@ fn pt_spec_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (wsum > 0.05) {
                 hist /= wsum;
                 mom /= wsum;
-                // 3x3 neighborhood variance clamp scaled by roughness.
-                var m1 = vec3<f32>(0.0);
-                var m2 = vec3<f32>(0.0);
-                var cnt = 0.0;
-                let p0 = pt_ray_rel(hp, g.w);
-                let plane_tol = 0.12 + 0.015 * g.w;
-                for (var dy = -1; dy <= 1; dy++) {
-                    for (var dx = -1; dx <= 1; dx++) {
-                        let nq = clamp(hp + vec2<i32>(dx, dy), vec2<i32>(0), dims - 1);
-                        let ng = textureLoad(pt_in_b, nq, 0);
-                        if (ng.w >= 0.0 && dot(ng.xyz, g.xyz) > 0.80) {
-                            let pq = pt_ray_rel(nq, ng.w);
-                            if (abs(dot(pq - p0, g.xyz)) <= plane_tol) {
-                                let s = textureLoad(pt_in_a, nq, 0).rgb;
-                                m1 += s;
-                                m2 += s * s;
-                                cnt += 1.0;
-                            }
-                        }
-                    }
-                }
-                if (cnt >= 3.0) {
-                    let mean = m1 / cnt;
-                    let sigma = max(sqrt(max(m2 / cnt - mean * mean, vec3<f32>(0.0))), mean * 0.10);
-                    let k_clip = mix(1.5, 3.0, smoothstep(0.05, 0.45, rough));
-                    hist = vec4<f32>(clamp(hist.rgb, max(mean - sigma * k_clip, vec3<f32>(0.0)), mean + sigma * k_clip), hist.a);
-                }
+                hist_valid = true;
             } else {
                 hist = vec4<f32>(0.0);
                 mom = vec4<f32>(0.0);
@@ -1107,15 +1140,49 @@ fn pt_spec_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    if (hist_valid && (!stationary || react > 0.01)) {
+        // 3x3 neighborhood variance clamp scaled by roughness and dynamic agent reactivity.
+        var m1 = vec3<f32>(0.0);
+        var m2 = vec3<f32>(0.0);
+        var cnt = 0.0;
+        let p0 = pt_ray_rel(hp, g.w);
+        let plane_tol = 0.12 + 0.015 * g.w;
+        for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let nq = clamp(hp + vec2<i32>(dx, dy), vec2<i32>(0), dims - 1);
+                let ng = textureLoad(pt_in_b, nq, 0);
+                if (ng.w >= 0.0 && dot(ng.xyz, g.xyz) > 0.80) {
+                    let pq = pt_ray_rel(nq, ng.w);
+                    if (abs(dot(pq - p0, g.xyz)) <= plane_tol) {
+                        let s = textureLoad(pt_in_a, nq, 0).rgb;
+                        m1 += s;
+                        m2 += s * s;
+                        cnt += 1.0;
+                    }
+                }
+            }
+        }
+        if (cnt >= 3.0) {
+            let mean = m1 / cnt;
+            let sigma = max(sqrt(max(m2 / cnt - mean * mean, vec3<f32>(0.0))), mean * 0.10);
+            let k_base = mix(1.5, 3.0, smoothstep(0.05, 0.45, rough));
+            let k_clip = mix(k_base, 1.25, react);
+            hist = vec4<f32>(clamp(hist.rgb, max(mean - sigma * k_clip, vec3<f32>(0.0)), mean + sigma * k_clip), hist.a);
+        }
+    }
+
     let moving_cap = mix(4.0, 24.0, smoothstep(0.04, 0.45, rough));
     let stat_cap = select(mix(8.0, pt.limits.w, smoothstep(0.03, 0.25, rough)), pt.limits.w, rough > 0.04);
-    let max_n = select(moving_cap, stat_cap, stationary);
+    var max_n = select(moving_cap, stat_cap, stationary);
+    if (react > 0.01) {
+        max_n = min(max_n, mix(8.0, 3.0, react));
+    }
     let n = min(mom.x + 1.0, max_n);
     let alpha = 1.0 / n;
     var cur_rgb = cur.rgb;
 // sf:PT_SPECULAR&!PT_REFERENCE+
     // ReBLUR single-sample firefly soft-clamp once temporal baseline is established.
-    if (mom.x >= 4.0 && rough > 0.08) {
+    if (mom.x >= 4.0 && rough > 0.08 && react <= 0.01) {
         let l_c = lk_luma(cur_rgb);
         let spike_lim = max(mom.y * 5.0, 0.45);
         if (l_c > spike_lim) {

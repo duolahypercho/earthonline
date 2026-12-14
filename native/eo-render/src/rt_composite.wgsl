@@ -70,7 +70,6 @@ struct RtCompositeView {
 @group(0) @binding(14) var rc_shadow: texture_2d<f32>;
 @group(0) @binding(15) var rc_shadow_z: texture_2d<f32>;
 // sf:RESTIR_DI+
-@group(0) @binding(17) var rc_gb_l: texture_2d<f32>;
 @group(0) @binding(18) var rc_di: texture_2d<f32>;
 @group(0) @binding(19) var rc_di_z: texture_2d<f32>;
 // sf:end
@@ -435,16 +434,20 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // recesses), and preserve full-res 1080p contact AO for photorealistic grounding.
             let ga = textureLoad(rc_gb_a, p, 0);
             let gb = textureLoad(rc_gb_b, p, 0);
+            let pt_compact = rc_view.misc.x > 2.5;
+            let ga_rgb = select(ga.rgb, rc_decode_diffuse(ga, look.key.w), pt_compact);
+            let gb_rgb = gb.rgb * select(1.0, 1.0 / 3.0, pt_compact);
+            let env_i_pt = select(ga.a, textureLoad(rc_gb_d, p, 0).a * 4.0, pt_compact);
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
-            var e = s.v.rgb + rc_sh(n_pt) * ga.a * (sky_vis * 0.65);
+            var e = s.v.rgb + rc_sh(n_pt) * env_i_pt * (sky_vis * 0.65);
 // sf:PATH_TRACE&UNDERWATER_GI_ATTEN+
             e = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_pt, e, in_box);
 // sf:PATH_TRACE&SURFACE_LIGHTING+
             broad = vec4f(e / LK_PI, s.w);
 // sf:PATH_TRACE+
             let ao = rc_multi_bounce(mix(gb.a, 1.0, 0.15));
-            let traced = gb.rgb * e * ao;
-            add = fade * s.w * (traced - ga.rgb);
+            let traced = gb_rgb * e * ao;
+            add = fade * s.w * (traced - ga_rgb);
             dbg = traced;
             any_term = true;
             rt_gi_applied = true;
@@ -750,8 +753,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let p0_di = w4.xyz / w4.w;
             let s_di = rc_upsample_pt(rc_di, rc_di_z, p, vd, p0_di, n_up);
             if (s_di.w > 0.0) {
-                let gl = textureLoad(rc_gb_l, p, 0);
-                add = add + di_fade * s_di.w * (s_di.v.rgb - gl.rgb);
+                // Direct clustered local lights were skipped inside `look_light.wgsl` across
+                // ReSTIR DI's coverage (smoothly cross-faded 140..200 m), so composite is pure additive.
+                add = add + di_fade * s_di.v.rgb;
                 any_term = true;
             }
         }

@@ -33,6 +33,3 @@ var<private> rtg_n: vec4<f32>;
 var<private> rtg_c: vec4<f32>;
 var<private> rtg_d: vec4<f32>;
 var<private> rtg_k: vec4<f32>;
-// sf:RESTIR_DI+
-var<private> rtg_l: vec4<f32>;
-// sf:end

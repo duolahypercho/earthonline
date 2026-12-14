@@ -38,7 +38,7 @@ struct RtRestirDi {
     limits: vec4<f32>,
     // xy: half-res active size, zw: full-res active size
     size: vec4<u32>,
-    // xy: prev half-res active size, zw: (allocated full width, allocated full height)
+    // xy: prev half-res active size, z: compact_ab flag (1u = B scaled by 3.0 in Rgba8Unorm), w: spare
     prev_size: vec4<u32>,
 };
 
@@ -61,13 +61,13 @@ struct DiLightMeta {
     is_active: u32,
 };
 
-// Frame inputs (`@group(1)`): uniform, depth, G-buffer N, B, C, L, optional velocity.
+// Frame inputs (`@group(1)`): uniform, depth, G-buffer N, B, C, D, pre-composite agent velocity.
 @group(1) @binding(0) var<uniform> di: RtRestirDi;
 @group(1) @binding(1) var di_depth: texture_depth_2d;
 @group(1) @binding(2) var di_gb_n: texture_2d<f32>;
 @group(1) @binding(3) var di_gb_b: texture_2d<f32>;
 @group(1) @binding(4) var di_gb_c: texture_2d<f32>;
-@group(1) @binding(5) var di_gb_l: texture_2d<f32>;
+@group(1) @binding(5) var di_gb_d: texture_2d<f32>;
 @group(1) @binding(6) var di_vel: texture_2d<f32>;
 
 // Stage bindings (`@group(2)`).
@@ -173,6 +173,48 @@ fn di_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
     let w = look.inv_view_proj * ndc;
     let dir = w.xyz / w.w;
     return dir * (vd / max(dot(dir, di.fwd.xyz), 1e-6));
+}
+
+fn di_gb_b_decode(gb_rgb: vec3<f32>) -> vec3<f32> {
+    return gb_rgb * select(1.0, 1.0 / 3.0, di.prev_size.z != 0u);
+}
+
+// Recover base reflectance F0 from `GSlot::D.rgb` (`F(n, v) * spec_occ * rg_keep_s`) via
+// Schlick inversion, eliminating the need for a dedicated `GSlot::L` MRT attachment.
+fn di_recover_f0(gd_rgb: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let nv = clamp(dot(n, v), 0.05, 1.0);
+    let p = pow(1.0 - nv, 5.0);
+    return clamp((gd_rgb - vec3<f32>(p)) / max(1.0 - p, 0.20), vec3<f32>(0.04), vec3<f32>(1.0));
+}
+
+// 9-tap dilated dynamic agent motion detector (`di_vel` populated by `sky.encode_pre_velocity`).
+// Returns reactive strength in [0, 1] when a moving vehicle or pedestrian (screen velocity
+// differing from static camera motion by > 0.25 px) overlaps or borders `px` (including wake).
+fn di_dyn_reactive(px: vec2<i32>, cam_mv: vec2<f32>) -> f32 {
+    let vel_dims = textureDimensions(di_vel, 0);
+    if (vel_dims.x <= 1u || vel_dims.y <= 1u) {
+        return 0.0;
+    }
+    let vmax = vec2<i32>(vel_dims) - 1;
+    let dims_f = vec2<f32>(di.size.zw);
+    let offs = array<vec2<i32>, 9>(
+        vec2<i32>(0, 0),
+        vec2<i32>(-6, 0), vec2<i32>(6, 0), vec2<i32>(0, -6), vec2<i32>(0, 6),
+        vec2<i32>(-16, 0), vec2<i32>(16, 0), vec2<i32>(0, -16), vec2<i32>(0, 16),
+    );
+    var react = 0.0;
+    for (var k = 0; k < 9; k++) {
+        let vp = clamp(px + offs[k], vec2<i32>(0), vmax);
+        let mv = textureLoad(di_vel, vp, 0).xy;
+        if (abs(mv.x) < 100.0 && abs(mv.y) < 100.0) {
+            let dyn_px = length((mv - cam_mv) * dims_f);
+            if (dyn_px > 0.25) {
+                let w = select(0.65, 1.0, k < 5);
+                react = max(react, w * smoothstep(0.25, 1.5, dyn_px));
+            }
+        }
+    }
+    return react;
 }
 
 fn di_ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
@@ -507,14 +549,22 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (dot(n, v) < 0.0) {
         n = -n;
     }
-    textureStore(di_g_out, hp, vec4<f32>(n, vd));
 
     let gb = textureLoad(di_gb_b, px, 0);
+    let gb_rgb = di_gb_b_decode(gb.rgb);
     let gc = textureLoad(di_gb_c, px, 0);
-    let gl = textureLoad(di_gb_l, px, 0);
+    let gd = textureLoad(di_gb_d, px, 0);
+    // Skip `rg_gl_skip` enclosed garage / car-wash surfaces (which keep 100% raster local lights).
+    if (max(gb_rgb.r, max(gb_rgb.g, gb_rgb.b)) < 1e-4 && max(gd.r, max(gd.g, gd.b)) < 1e-4) {
+        di_res_out[lin] = di_empty_reservoir();
+        textureStore(di_g_out, hp, vec4<f32>(0.0, 1.0, 0.0, DI_NONE));
+        return;
+    }
+    textureStore(di_g_out, hp, vec4<f32>(n, vd));
+
     let rough = abs(gc.a);
-    let metallic = clamp(gl.a, 0.0, 1.0);
-    let f0 = mix(vec3<f32>(0.04), clamp(gb.rgb * LK_PI, vec3<f32>(0.04), vec3<f32>(1.0)), metallic);
+    let gd_f = select(gd.rgb, vec3<f32>(gd.r), gc.a < 0.0);
+    let f0 = di_recover_f0(gd_f, n, v);
     let world = c.xyz + di.cam.xyz;
     let frame = u32(di.cam.w);
     let count = di_meta_ro.count;
@@ -534,7 +584,7 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
         let idx = di_sample_cdf(u2.x, count);
         let p_src = max(di_pdf_ro[idx], 1e-7);
         let li = di_fetch_unified_light(idx, frame_count);
-        let ev = di_eval_light(li, world, n, v, gb.rgb, f0, rough);
+        let ev = di_eval_light(li, world, n, v, gb_rgb, f0, rough);
         if (ev.valid) {
             let wi = ev.target_pdf / p_src;
             w_sum += wi;
@@ -595,32 +645,21 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let prev_dims = vec2<i32>(di.prev_size.xy);
     let prev_dims_f = vec2<f32>(prev_dims);
 
-    // Check per-pixel motion vector (`di_vel`: NDC/UV delta for moving vehicles/people),
-    // falling back to exact camera reprojection `prev_vp * world`.
+    // Exact static-city camera reprojection `prev_vp * world` (G-buffer holds opaque static
+    // city; moving vehicles/pedestrians live in `CityPart::Rest` and `di_vel`).
     var prev_uv = vec2<f32>(-1.0);
-    let vel_dims = textureDimensions(di_vel, 0);
-    let has_vel = vel_dims.x > 1u && vel_dims.y > 1u;
-    var used_vel = false;
-    if (has_vel) {
-        let vel_px = min(px, vec2<i32>(vel_dims) - 1);
-        let mv = textureLoad(di_vel, vel_px, 0).xy;
-        if (abs(mv.x) < 100.0 && abs(mv.y) < 100.0 && (abs(mv.x) > 1e-6 || abs(mv.y) > 1e-6)) {
-            let cur_uv = (vec2<f32>(px) + 0.5) / vec2<f32>(di.size.zw);
-            prev_uv = cur_uv - mv;
-            used_vel = true;
-        }
-    }
-    if (!used_vel) {
-        let clip = di.prev_vp * vec4<f32>(world, 1.0);
-        if (clip.w > 1e-4) {
-            prev_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-        }
+    let clip = di.prev_vp * vec4<f32>(world, 1.0);
+    if (clip.w > 1e-4) {
+        prev_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     }
 
     if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv >= vec2<f32>(1.0))) {
         di_res_out[lin] = cur;
         return;
     }
+
+    let cur_uv = (vec2<f32>(px) + 0.5) / vec2<f32>(di.size.zw);
+    let react = di_dyn_reactive(px, cur_uv - prev_uv);
 
     let q = clamp(vec2<i32>(floor(prev_uv * prev_dims_f)), vec2<i32>(0), prev_dims - 1);
     let pg = textureLoad(di_g_prev, q, 0);
@@ -646,13 +685,14 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         let li = di_fetch_unified_light(p_idx, frame_count);
         if (di_pack_tag(p_idx, li.pos) == prev.light_tag) {
             let gb = textureLoad(di_gb_b, px, 0);
+            let gb_rgb = di_gb_b_decode(gb.rgb);
             let gc = textureLoad(di_gb_c, px, 0);
-            let gl = textureLoad(di_gb_l, px, 0);
+            let gd = textureLoad(di_gb_d, px, 0);
             let v = normalize(-c.xyz);
             let rough = abs(gc.a);
-            let metallic = clamp(gl.a, 0.0, 1.0);
-            let f0 = mix(vec3<f32>(0.04), clamp(gb.rgb * LK_PI, vec3<f32>(0.04), vec3<f32>(1.0)), metallic);
-            let ev = di_eval_light(li, world, g.xyz, v, gb.rgb, f0, rough);
+            let gd_f = select(gd.rgb, vec3<f32>(gd.r), gc.a < 0.0);
+            let f0 = di_recover_f0(gd_f, g.xyz, v);
+            let ev = di_eval_light(li, world, g.xyz, v, gb_rgb, f0, rough);
             if (ev.valid) {
                 p_hat_prev = ev.target_pdf;
                 prev_valid = true;
@@ -665,7 +705,10 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let max_m = max(di.params.z, 1.0);
+    var max_m = max(di.params.z, 1.0);
+    if (react > 0.01) {
+        max_m = min(max_m, mix(8.0, 3.0, react));
+    }
     prev.m = min(prev.m, max_m * f32(DI_INITIAL_CANDIDATES));
 
     // Unbiased 2-reservoir RIS combine.
@@ -716,11 +759,12 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let v0 = normalize(-c0.xyz);
     let n0 = g0.xyz;
     let gb0 = textureLoad(di_gb_b, px, 0);
+    let gb0_rgb = di_gb_b_decode(gb0.rgb);
     let gc0 = textureLoad(di_gb_c, px, 0);
-    let gl0 = textureLoad(di_gb_l, px, 0);
+    let gd0 = textureLoad(di_gb_d, px, 0);
     let rough0 = abs(gc0.a);
-    let metal0 = clamp(gl0.a, 0.0, 1.0);
-    let f0_0 = mix(vec3<f32>(0.04), clamp(gb0.rgb * LK_PI, vec3<f32>(0.04), vec3<f32>(1.0)), metal0);
+    let gd0_f = select(gd0.rgb, vec3<f32>(gd0.r), gc0.a < 0.0);
+    let f0_0 = di_recover_f0(gd0_f, n0, v0);
 
     let center = di_res_in_a[lin];
     let frame = u32(di.cam.w);
@@ -769,7 +813,8 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let qpx = min(q * 2, vec2<i32>(di.size.zw) - 1);
-            let q_rough = abs(textureLoad(di_gb_c, qpx, 0).a);
+            let q_gc_a = textureLoad(di_gb_c, qpx, 0).a;
+            let q_rough = abs(q_gc_a);
             if (abs(q_rough - rough0) > 0.25) {
                 continue;
             }
@@ -786,7 +831,7 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Pairwise MIS weight for neighbor `q`'s sample evaluated at center `p0`.
             if (q_idx < count && r_q.w > 0.0) {
                 let q_li = di_fetch_unified_light(q_idx, frame_count);
-                let ev_at_0 = di_eval_light(q_li, world0, n0, v0, gb0.rgb, f0_0, rough0);
+                let ev_at_0 = di_eval_light(q_li, world0, n0, v0, gb0_rgb, f0_0, rough0);
                 if (ev_at_0.valid) {
                     let m_i = max(center.m, 1.0);
                     let m_j = r_q.m;
@@ -809,9 +854,11 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let q_world = qc.xyz + di.cam.xyz;
                 let q_v = normalize(-qc.xyz);
                 let q_gb = textureLoad(di_gb_b, qpx, 0);
-                let q_gl = textureLoad(di_gb_l, qpx, 0);
-                let q_f0 = mix(vec3<f32>(0.04), clamp(q_gb.rgb * LK_PI, vec3<f32>(0.04), vec3<f32>(1.0)), clamp(q_gl.a, 0.0, 1.0));
-                let ev_c_at_q = di_eval_light(c_li, q_world, gq.xyz, q_v, q_gb.rgb, q_f0, q_rough);
+                let q_gb_rgb = di_gb_b_decode(q_gb.rgb);
+                let q_gd = textureLoad(di_gb_d, qpx, 0);
+                let q_gd_f = select(q_gd.rgb, vec3<f32>(q_gd.r), q_gc_a < 0.0);
+                let q_f0 = di_recover_f0(q_gd_f, gq.xyz, q_v);
+                let ev_c_at_q = di_eval_light(c_li, q_world, gq.xyz, q_v, q_gb_rgb, q_f0, q_rough);
                 let p_c_at_q = select(0.0, ev_c_at_q.target_pdf, ev_c_at_q.valid);
                 let m_i = max(center.m, 1.0);
                 let m_j = r_q.m;
@@ -841,7 +888,7 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let final_idx = chosen_tag & 0xFFFFu;
     if (final_idx < count && chosen_w > 0.0) {
         let li = di_fetch_unified_light(final_idx, frame_count);
-        let ev = di_eval_light(li, world0, n0, v0, gb0.rgb, f0_0, rough0);
+        let ev = di_eval_light(li, world0, n0, v0, gb0_rgb, f0_0, rough0);
         if (ev.valid) {
             let ray_o = world0 + n0 * (di.params.x + di.params.y * g0.w);
             let u_vis = rt_rand2(gid.xy, frame, 0x3c6ef372u);
@@ -889,42 +936,35 @@ fn di_rad_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let dims = vec2<i32>(di.size.xy);
     let prev_dims = vec2<i32>(di.prev_size.xy);
+    let px = min(hp * 2, vec2<i32>(di.size.zw) - 1);
+    let is_ref = di.limits.w > 0.5;
     let stationary = di.prev_fwd.w > 0.5 && di.prev_cam.w > 0.5 && all(dims == prev_dims);
     let nd_stat = select(0.92, 0.72, g.y > 0.75);
     let nd_move = select(0.84, 0.64, g.y > 0.75);
 
     var hist = vec3<f32>(0.0);
     var mom = vec4<f32>(0.0);
+    var hist_valid = false;
+    var cam_mv = vec2<f32>(0.0);
 
     if (stationary) {
         let pg = textureLoad(di_g_prev, hp, 0);
         if (pg.w >= 0.0 && abs(pg.w - g.w) < 0.02 * g.w + 0.05 && dot(pg.xyz, g.xyz) > nd_stat) {
             hist = textureLoad(di_hist_in, hp, 0).rgb;
             mom = textureLoad(di_mom_in, hp, 0);
+            hist_valid = true;
         }
     } else if (di.prev_cam.w > 0.5) {
-        let px = min(hp * 2, vec2<i32>(di.size.zw) - 1);
         let c = di_pos(px);
         let world = c.xyz + di.cam.xyz;
         var prev_uv = vec2<f32>(-1.0);
-        let vel_dims = textureDimensions(di_vel);
-        var used_vel = false;
-        if (vel_dims.x > 1u && vel_dims.y > 1u) {
-            let vel_px = min(px, vec2<i32>(vel_dims) - 1);
-            let mv = textureLoad(di_vel, vel_px, 0).xy;
-            if (abs(mv.x) < 100.0 && abs(mv.y) < 100.0 && (abs(mv.x) > 1e-6 || abs(mv.y) > 1e-6)) {
-                let cur_uv = (vec2<f32>(px) + 0.5) / vec2<f32>(di.size.zw);
-                prev_uv = cur_uv - mv;
-                used_vel = true;
-            }
-        }
-        if (!used_vel) {
-            let clip = di.prev_vp * vec4<f32>(world, 1.0);
-            if (clip.w > 1e-4) {
-                prev_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-            }
+        let clip = di.prev_vp * vec4<f32>(world, 1.0);
+        if (clip.w > 1e-4) {
+            prev_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
         }
         if (all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv < vec2<f32>(1.0))) {
+            let cur_uv = (vec2<f32>(px) + 0.5) / vec2<f32>(di.size.zw);
+            cam_mv = cur_uv - prev_uv;
             let f = prev_uv * vec2<f32>(prev_dims) - 0.25;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
@@ -949,32 +989,7 @@ fn di_rad_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (wsum > 0.05) {
                 hist /= wsum;
                 mom /= wsum;
-                // 3x3 neighborhood variance clamp so moving vehicle headlights never ghost.
-                var m1 = vec3<f32>(0.0);
-                var m2 = vec3<f32>(0.0);
-                var cnt = 0.0;
-                let p0 = di_ray_rel(hp, g.w);
-                let ptol = 0.14 + 0.015 * g.w;
-                for (var dy = -1; dy <= 1; dy++) {
-                    for (var dx = -1; dx <= 1; dx++) {
-                        let nq = clamp(hp + vec2<i32>(dx, dy), vec2<i32>(0), dims - 1);
-                        let ng = textureLoad(di_g_cur, nq, 0);
-                        if (ng.w >= 0.0 && dot(ng.xyz, g.xyz) > nd_move) {
-                            let pq = di_ray_rel(nq, ng.w);
-                            if (abs(dot(pq - p0, g.xyz)) <= ptol) {
-                                let s = textureLoad(di_tex_in, nq, 0).rgb;
-                                m1 += s;
-                                m2 += s * s;
-                                cnt += 1.0;
-                            }
-                        }
-                    }
-                }
-                if (cnt >= 3.0) {
-                    let mean = m1 / cnt;
-                    let sigma = max(sqrt(max(m2 / cnt - mean * mean, vec3<f32>(0.0))), mean * 0.15);
-                    hist = clamp(hist, max(mean - sigma * 2.2, vec3<f32>(0.0)), mean + sigma * 2.2);
-                }
+                hist_valid = true;
             } else {
                 hist = vec3<f32>(0.0);
                 mom = vec4<f32>(0.0);
@@ -982,15 +997,48 @@ fn di_rad_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    let is_ref = di.limits.w > 0.5;
+    let react = select(di_dyn_reactive(px, cam_mv), 0.0, is_ref);
+    if (hist_valid && (!stationary || react > 0.01)) {
+        // 3x3 neighborhood variance clamp so moving camera & moving vehicle headlights/shadows never ghost.
+        var m1 = vec3<f32>(0.0);
+        var m2 = vec3<f32>(0.0);
+        var cnt = 0.0;
+        let p0 = di_ray_rel(hp, g.w);
+        let ptol = 0.14 + 0.015 * g.w;
+        for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let nq = clamp(hp + vec2<i32>(dx, dy), vec2<i32>(0), dims - 1);
+                let ng = textureLoad(di_g_cur, nq, 0);
+                if (ng.w >= 0.0 && dot(ng.xyz, g.xyz) > nd_move) {
+                    let pq = di_ray_rel(nq, ng.w);
+                    if (abs(dot(pq - p0, g.xyz)) <= ptol) {
+                        let s = textureLoad(di_tex_in, nq, 0).rgb;
+                        m1 += s;
+                        m2 += s * s;
+                        cnt += 1.0;
+                    }
+                }
+            }
+        }
+        if (cnt >= 3.0) {
+            let mean = m1 / cnt;
+            let sigma = max(sqrt(max(m2 / cnt - mean * mean, vec3<f32>(0.0))), mean * 0.15);
+            let k_clip = mix(2.2, 1.25, react);
+            hist = clamp(hist, max(mean - sigma * k_clip, vec3<f32>(0.0)), mean + sigma * k_clip);
+        }
+    }
+
     let stat_cap = select(48.0, 1024.0, is_ref);
     let move_cap = select(10.0, 1.0, is_ref);
-    let max_n = select(move_cap, stat_cap, stationary);
+    var max_n = select(move_cap, stat_cap, stationary);
+    if (react > 0.01) {
+        max_n = min(max_n, mix(8.0, 3.0, react));
+    }
     let n = min(mom.x + 1.0, max_n);
     let alpha = 1.0 / n;
 
     var cur_rgb = cur.rgb;
-    if (!is_ref && mom.x >= 4.0) {
+    if (!is_ref && mom.x >= 4.0 && react <= 0.01) {
         let l_c = lk_luma(cur_rgb);
         let spike = max(mom.y * 5.0, 0.35);
         if (l_c > spike) {

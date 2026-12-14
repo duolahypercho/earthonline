@@ -1,10 +1,12 @@
 //! NVIDIA ReSTIR DI (Bitterli et al. 2020 / RTXDI) Spatiotemporal Reservoir
 //! Resampling for Direct Illumination (`--restir-di` / `--realtime-pt`).
 //!
-//! Replaces unshadowed clustered local lights (`GSlot::L`) with hardware
-//! ray-traced, physically shadowed direct lighting over all active scene
-//! lights (`rt_local_lights` + `rt_int_lights`: streetlamps, shop windows,
-//! neon signs, moving vehicle headlights/taillights, and interior fixtures).
+//! Skips unshadowed clustered direct local lights inside ReSTIR DI's coverage
+//! directly in `look_light.wgsl` (eliminating `GSlot::L` MRT overhead) and
+//! computes hardware ray-traced, physically shadowed direct lighting over all
+//! active scene lights (`rt_local_lights` + `rt_int_lights`: streetlamps, shop
+//! windows, neon signs, moving vehicle headlights/taillights, and interior
+//! fixtures), recovering `f0` from `GSlot::D`.
 //!
 //! Stages (all inside one compute pass timed under `lighting::Q_RT_RESTIR_DI`):
 //! 1. `di_build_cdf`:      power-weighted light CDF (1 workgroup, 256 threads)
@@ -494,8 +496,9 @@ impl RtRestirDi {
         gb_n: &wgpu::TextureView,
         gb_b: &wgpu::TextureView,
         gb_c: &wgpu::TextureView,
-        gb_l: &wgpu::TextureView,
+        gb_d: &wgpu::TextureView,
         velocity: Option<&wgpu::TextureView>,
+        compact_ab: bool,
         active_size: Option<(u32, u32)>,
         ts: lighting::Ts<'_>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
@@ -522,7 +525,7 @@ impl RtRestirDi {
         }
 
         let vel_view = velocity.unwrap_or(&self.dummy_vel);
-        let key = (dt.clone(), gb_l.texture().clone(), velocity.map(|v| v.texture().clone()));
+        let key = (dt.clone(), gb_d.texture().clone(), velocity.map(|v| v.texture().clone()));
         if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
             let tv = |v| wgpu::BindingResource::TextureView(v);
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -534,7 +537,7 @@ impl RtRestirDi {
                     wgpu::BindGroupEntry { binding: 2, resource: tv(gb_n) },
                     wgpu::BindGroupEntry { binding: 3, resource: tv(gb_b) },
                     wgpu::BindGroupEntry { binding: 4, resource: tv(gb_c) },
-                    wgpu::BindGroupEntry { binding: 5, resource: tv(gb_l) },
+                    wgpu::BindGroupEntry { binding: 5, resource: tv(gb_d) },
                     wgpu::BindGroupEntry { binding: 6, resource: tv(vel_view) },
                 ],
             });
@@ -552,7 +555,7 @@ impl RtRestirDi {
             params: [self.config.origin_m, self.config.origin_per_m, self.config.max_temporal_frames, self.config.spatial_radius_px],
             limits: [self.config.fade_start_m, self.config.fade_end_m, self.config.clamp, if self.config.reference { 1.0 } else { 0.0 }],
             size: [half.0, half.1, full.0, full.1],
-            prev_size: [prev.map_or(half.0, |c| c.half.0), prev.map_or(half.1, |c| c.half.1), alloc_full.0, alloc_full.1],
+            prev_size: [prev.map_or(half.0, |c| c.half.0), prev.map_or(half.1, |c| c.half.1), if compact_ab { 1 } else { 0 }, 0],
         };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
 

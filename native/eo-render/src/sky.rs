@@ -4246,6 +4246,59 @@ impl SkyGpu {
         self.targets.lock().unwrap().as_ref().map(|t| t.vel.clone())
     }
 
+    /// Pre-composite moving-agent velocity pass for `--restir-di` / `--path-trace` / `--realtime-pt`:
+    /// clears `t.vel` to `VEL_NONE` and rasterizes unoccluded moving vehicles and pedestrians against
+    /// read-only static-city `depth` so RT temporal stages detect dynamic shadows, GI, reflections,
+    /// and vehicle wakes before `CityPart::Rest` draws agents. Timed under `lighting::Q_RT_PRE_VEL`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_pre_velocity(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        look: &crate::look::LookGpu,
+        agents: Option<&crate::agents::AgentsGpu>,
+        depth: &wgpu::TextureView,
+        render_size: (u32, u32),
+        out_size: (u32, u32),
+        hdr_format: wgpu::TextureFormat,
+        active_render_size: (u32, u32),
+        drs_subrect: bool,
+        lts: crate::lighting::Ts<'_>,
+    ) -> Option<wgpu::TextureView> {
+        let dt = depth.texture();
+        let depth_ok = dt.sample_count() == 1 && dt.format() == crate::DEPTH_FORMAT;
+        let Some(a) = agents.filter(|a| depth_ok && a.has_live_velocity()) else {
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
+            return None;
+        };
+        self.ensure_targets_scaled(render_size, out_size, hdr_format);
+        let tg = self.targets.lock().unwrap();
+        let Some(t) = tg.as_ref() else {
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_PRE_VEL, "rt-pre-vel (no target)");
+            return None;
+        };
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rt-pre-velocity"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.vel,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: VEL_NONE, g: VEL_NONE, b: 0.0, a: 0.0 }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: None, stencil_ops: None }),
+                timestamp_writes: crate::lighting::render_writes(lts, crate::lighting::Q_RT_PRE_VEL),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if drs_subrect {
+                pass.set_viewport(0.0, 0.0, active_render_size.0 as f32, active_render_size.1 as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, active_render_size.0, active_render_size.1);
+            }
+            a.draw_velocity(&mut pass, look);
+        }
+        Some(t.vel.clone())
+    }
+
     /// The bloom's prefilter threshold, knee and ceiling and its share as the
     /// last `update` wrote them (the uniform's `bloom.x`, `bloom.y`,
     /// `bloom_w2.y`, `bloom.w`; zeros before the first): photo mode adds the

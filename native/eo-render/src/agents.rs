@@ -3322,6 +3322,11 @@ impl AgentsGpu {
         (&self.agents, &self.models_buf, n)
     }
 
+    /// True when the velocity pipeline is compiled and at least one moving agent is live.
+    pub fn has_live_velocity(&self) -> bool {
+        self.velocity.is_some() && self.active.load(Ordering::Relaxed) && self.count.load(Ordering::Relaxed) > 0
+    }
+
     /// the camera's visible agents again, into the velocity target (after the city pass).
     pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
         let Some(p) = &self.velocity else { return };

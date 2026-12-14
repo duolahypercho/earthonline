@@ -32,9 +32,6 @@ pub enum GSlot {
     C,
     D,
     K,
-    /// (`--restir-di`) rgb raster clustered `local_lit` as it reached the colour
-    /// (post-fog, post-coat), a surface metallic factor (`s.metal`).
-    L,
 }
 
 impl GSlot {
@@ -46,7 +43,6 @@ impl GSlot {
             GSlot::C => "c",
             GSlot::D => "d",
             GSlot::K => "k",
-            GSlot::L => "l",
         }
     }
 }
@@ -70,13 +66,23 @@ pub fn gbuffer_layout_for(gi: bool, refl: bool, shadows: bool, rc_only_compact: 
     gbuffer_layout_full(gi, refl, shadows, rc_only_compact, false)
 }
 
-/// Full G-buffer layout, optionally appending `GSlot::L` (`Rgba16Float`, 8 B/px)
-/// when `--restir-di` is active (total 8 attachments <= 8, 56 B/px physical <= 64 B/px).
-pub fn gbuffer_layout_full(gi: bool, refl: bool, shadows: bool, rc_only_compact: bool, restir_di: bool) -> Vec<(GSlot, wgpu::TextureFormat)> {
+/// Compact 4 B/px `GSlot::A` (`Rgb10a2Unorm`) + `GSlot::B` (`Rgba8Unorm`) diffuse G-buffer.
+/// Enabled for standalone `--radiance-cache` (`!gi`) AND for `--path-trace` / `--realtime-pt`
+/// when `GSlot::D` (which carries `env_i * 0.25`) is present, keeping `--realtime-pt` strictly
+/// at 40 B/px across 7 attachments (identical MRT bandwidth to `--play-look`).
+pub fn compact_diffuse_gbuf(gi: bool, refl: bool, sf: crate::look::ShaderFeatures) -> bool {
+    let rc_only = !gi && !sf.restir_di && sf.radiance_cache;
+    let pt_compact = sf.path_trace && refl;
+    rc_only || pt_compact
+}
+
+/// Full G-buffer layout; `--restir-di` skips clustered direct local lights inside its coverage
+/// directly in `look_light.wgsl` and reads `f0` from `GSlot::D`, needing zero extra MRT slots.
+pub fn gbuffer_layout_full(gi: bool, refl: bool, shadows: bool, compact_ab: bool, restir_di: bool) -> Vec<(GSlot, wgpu::TextureFormat)> {
     let f16 = wgpu::TextureFormat::Rgba16Float;
     let mut v = vec![];
     if gi {
-        if rc_only_compact {
+        if compact_ab {
             v.push((GSlot::A, wgpu::TextureFormat::Rgb10a2Unorm));
             v.push((GSlot::B, wgpu::TextureFormat::Rgba8Unorm));
         } else {
@@ -87,18 +93,15 @@ pub fn gbuffer_layout_full(gi: bool, refl: bool, shadows: bool, rc_only_compact:
     if gi || refl || shadows || restir_di {
         v.push((GSlot::N, wgpu::TextureFormat::Rgb10a2Unorm));
     }
-    if refl {
+    if refl || restir_di {
         v.push((GSlot::C, f16));
         // `D` carries Fresnel weight `[0..1]` in RGB and `env_i * 0.25` `[0..1]` in A;
-        // `Rgba8Unorm` (4 B/px) keeps `--play-look` (`color + N + C + D + K`) at 32 B/px,
-        // fitting inside Apple Silicon TBDR's 32 B/px fast tile color cache without spilling.
+        // `Rgba8Unorm` (4 B/px) keeps `--play-look` and `--realtime-pt` strictly at 40 B/px
+        // (and 32 B/px without GI) across 7 attachments.
         v.push((GSlot::D, wgpu::TextureFormat::Rgba8Unorm));
     }
     if shadows {
         v.push((GSlot::K, f16));
-    }
-    if restir_di {
-        v.push((GSlot::L, f16));
     }
     v
 }
@@ -178,9 +181,6 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
 // sf:RT_SHADOWS+
         rtg_k = lk_rt_k;
 // sf:end
-// sf:RESTIR_DI+
-        rtg_l = vec4<f32>(select(max(local_lit - sky_local_keep, vec3<f32>(0.0)) * rg_keep, vec3<f32>(0.0), rg_gl_skip), s.metal);
-// sf:end
         // The replacement subtracts exactly the share in the raster.
         // Scale both the old contribution and the incoming response.
         // Alpha carries visibility, roughness or an environment scale.
@@ -191,9 +191,6 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
             rtg_d = lk_portal_response(rtg_d, lk_portal_weight);
 // sf:RT_SHADOWS+
             rtg_k = lk_portal_response(rtg_k, lk_portal_weight);
-// sf:end
-// sf:RESTIR_DI+
-            rtg_l = lk_portal_response(rtg_l, lk_portal_weight);
 // sf:end
         }
     }"#;
@@ -213,13 +210,14 @@ pub fn use_wgsl(gi: bool, refl: bool, shadows: bool) -> String {
     use_wgsl_with_local(gi, refl, shadows, false)
 }
 
-/// Same as [`use_wgsl`], optionally exporting `GSlot::L` (`rtg_l`) for `--restir-di`.
+/// Same as [`use_wgsl`], activating `rtg_di_active` in `fs_rtg` when `--restir-di` is compiled in.
 pub fn use_wgsl_with_local(gi: bool, refl: bool, shadows: bool, restir_di: bool) -> String {
-    let rc_compact = !gi && !restir_di && crate::look::shader_features().radiance_cache;
-    let gi_eff = gi || crate::look::shader_features().radiance_cache;
-    let layout = gbuffer_layout_full(gi_eff, refl, shadows, rc_compact, restir_di);
+    let sf = crate::look::shader_features();
+    let compact_ab = compact_diffuse_gbuf(gi, refl || restir_di, sf);
+    let gi_eff = gi || sf.radiance_cache;
+    let layout = gbuffer_layout_full(gi_eff, refl, shadows, compact_ab, restir_di);
     let mut s = String::from(crate::wgsl!("rt_gi_use.wgsl"));
-    if rc_compact {
+    if compact_ab {
         s.push_str("\n");
         s.push_str(crate::wgsl!("cache_precision.wgsl"));
     }
@@ -229,16 +227,16 @@ pub fn use_wgsl_with_local(gi: bool, refl: bool, shadows: bool, restir_di: bool)
     }
     s += "};\n\n@fragment\nfn fs_rtg(in: VOut) -> RtgOut {\n    rtg_a = vec4<f32>(0.0);\n    rtg_b = vec4<f32>(0.0);\n    rtg_n = vec4<f32>(0.0);\n    rtg_c = vec4<f32>(0.0);\n    rtg_d = vec4<f32>(0.0);\n    rtg_k = vec4<f32>(0.0);\n";
     if restir_di {
-        s += "    rtg_l = vec4<f32>(0.0);\n";
+        s += "    rtg_di_active = true;\n";
     }
     s += "    var out: RtgOut;\n    out.color = shade(in);\n";
     for (slot, _) in &layout {
-        if *slot == GSlot::A && rc_compact {
+        if *slot == GSlot::A && compact_ab {
             s += "    out.a = rc_encode_diffuse(rtg_a.rgb, look.key.w);\n";
-            if crate::look::shader_features().cache_precision {
+            if sf.cache_precision {
                 s += "    out.color = rc_preserve_residual(out.color, rtg_a.rgb, out.a, look.key.w);\n";
             }
-        } else if *slot == GSlot::B && rc_compact {
+        } else if *slot == GSlot::B && compact_ab {
             s += "    out.b = vec4<f32>(rtg_b.rgb * 3.0, rtg_b.a);\n";
         } else {
             s += &format!("    out.{0} = rtg_{0};\n", slot.name());
@@ -381,8 +379,10 @@ pub struct RtComposite {
     pub restir_di: bool,
     pub interior_pbr_rows: bool,
     pub radiance_cache: bool,
-    /// True when standalone `--radiance-cache` uses compact 4 B/px `GSlot::A` (`Rgb10a2Unorm`) + `GSlot::B` (`Rgba8Unorm`).
+    /// True when standalone `--radiance-cache` runs the half-res DDGI pre-eval pass.
     pub rc_compact: bool,
+    /// True when `GSlot::A` (`Rgb10a2Unorm`) + `GSlot::B` (`Rgba8Unorm`) use compact 4 B/px encoding.
+    pub compact_ab: bool,
     layout: Vec<(GSlot, wgpu::TextureFormat)>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -417,10 +417,10 @@ pub fn shader_source() -> String {
         String::new()
     };
     let mut s = format!("{}\n{}{}", crate::look::look_common_source(), rc_src, crate::look::sf_select(crate::wgsl!("rt_composite.wgsl")));
-    if sf.radiance_cache {
+    if sf.radiance_cache || sf.path_trace {
         s.push('\n');
         s.push_str(&crate::look::sf_select(crate::wgsl!("cache_precision.wgsl")));
-        if sf.cache_visibility {
+        if sf.radiance_cache && sf.cache_visibility {
             s.push('\n');
             s.push_str(crate::wgsl!("cache_visibility.wgsl"));
         }
@@ -466,6 +466,7 @@ impl RtComposite {
         let interior_pbr_rows = sf.interior_pbr && sf.supermarket;
         let radiance_cache = sf.radiance_cache && rc_bgl.is_some();
         let rc_compact = radiance_cache && !gi && !restir_di;
+        let compact_ab = compact_diffuse_gbuf(gi, refl || restir_di, sf);
         let base_len = std::mem::offset_of!(RtCompositeView, int_origin_extent);
         let view_len = base_len + if interior_pbr_rows { 48 } else { 0 } + if restir_di { 16 } else { 0 };
         let view_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-composite-view"), size: view_len as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -497,7 +498,6 @@ impl RtComposite {
             interior_volumes_buf.cloned().unwrap_or_else(|| crate::interior_volumes::create_buffer(device))
         });
         if restir_di {
-            bgl_entries.push(f(17, tex));
             bgl_entries.push(f(18, tex));
             bgl_entries.push(f(19, tex));
         }
@@ -602,7 +602,8 @@ impl RtComposite {
             interior_pbr_rows,
             radiance_cache,
             rc_compact,
-            layout: gbuffer_layout_full(gi || radiance_cache, refl, shadows, rc_compact, restir_di),
+            compact_ab,
+            layout: gbuffer_layout_full(gi || radiance_cache, refl, shadows, compact_ab, restir_di),
             device: device.clone(),
             queue: queue.clone(),
             look_buf: look_buf.clone(),
@@ -974,7 +975,6 @@ impl RtComposite {
             }
             if self.restir_di {
                 let (di_r, di_z) = di_bound.as_ref().map(|r| (r.result, r.z)).unwrap_or((&self.stand_in.0, &self.stand_in.1));
-                bg_entries.push(wgpu::BindGroupEntry { binding: 17, resource: tv(at(GSlot::L)) });
                 bg_entries.push(wgpu::BindGroupEntry { binding: 18, resource: tv(di_r) });
                 bg_entries.push(wgpu::BindGroupEntry { binding: 19, resource: tv(di_z) });
             }
@@ -992,7 +992,15 @@ impl RtComposite {
             shadow_bound.as_ref().map(|r| r.debug).unwrap_or(0),
         );
         let glass_on = if glass_bound.is_some() { 1.0 } else { 0.0 };
-        let gi_mode = if gi.is_some() { if path_trace { 2.0 } else { 1.0 } } else { 0.0 };
+        let gi_mode = if gi.is_some() {
+            if path_trace {
+                if self.compact_ab { 3.0 } else { 2.0 }
+            } else {
+                1.0
+            }
+        } else {
+            0.0
+        };
         let uw_gi_atten = crate::look::shader_features().underwater_gi_atten;
         let sea_level_y = eo_data::SEA_LEVEL_Y as f32 + eo_water::tide::offset_m() as f32;
         let v = RtCompositeView {
@@ -1120,10 +1128,22 @@ mod tests {
     #[test]
     fn restir_di_gbuffer_and_composite_view_match() {
         use crate::look::{ShaderFeatures, with_shader_features};
-        let full = gbuffer_layout_full(true, true, true, false, true);
-        assert_eq!(1 + full.len(), 8, "HDR + 7 G-buffer targets fits Apple TBDR 8-attachment limit");
+        let sf_pt = ShaderFeatures {
+            path_trace: true,
+            restir_di: true,
+            sharc: true,
+            restir_gi: true,
+            pt_specular: true,
+            rt_shadows: true,
+            cache_precision: true,
+            ..ShaderFeatures::ALL
+        };
+        let compact = compact_diffuse_gbuf(true, true, sf_pt);
+        assert!(compact, "realtime-pt must use compact 4 B/px A+B G-buffer");
+        let full = gbuffer_layout_full(true, true, true, compact, true);
+        assert_eq!(1 + full.len(), 7, "HDR + 6 G-buffer targets (zero GSlot::L overhead)");
         let phys_bytes: u32 = 8 + full.iter().map(|(_, f)| if *f == wgpu::TextureFormat::Rgba16Float { 8 } else { 4 }).sum::<u32>();
-        assert_eq!(phys_bytes, 56, "expected 56 B/px physical MRT storage with restir_di");
+        assert_eq!(phys_bytes, 40, "expected 40 B/px physical MRT storage matching --play-look");
         assert!(phys_bytes <= 64);
         let wgpu_cost: u32 = 8 + full.iter().map(|(_, f)| f.target_pixel_byte_cost().unwrap()).sum::<u32>();
         assert!(wgpu_cost <= 64, "wgpu target_pixel_byte_cost {wgpu_cost} exceeds 64 B/px");
@@ -1136,11 +1156,13 @@ mod tests {
                     supermarket: interior_pbr,
                     restir_di,
                     path_trace: restir_di,
+                    cache_precision: restir_di,
                     ..ShaderFeatures::ALL
                 };
                 with_shader_features(f, || {
                     let src = shader_source();
-                    assert_eq!(src.contains("rc_gb_l"), restir_di);
+                    assert_eq!(src.contains("rc_di_z"), restir_di);
+                    assert!(!src.contains("rc_gb_l"), "GSlot::L must be eliminated");
                     let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
                     wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                         .validate(&m)

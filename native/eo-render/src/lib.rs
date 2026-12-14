@@ -1474,10 +1474,13 @@ impl Renderer {
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) the traced passes: a device with ray queries and a
         // single-sample target without the debug ids (the city's opaque pass writes their G-buffer).
         let rt_gi_or_rc = rt_features.rt_gi || rt_features.radiance_cache;
-        // (`--radiance-cache` without `--rt-gi`) the compact diffuse G-buffer; the path tracer & ReSTIR DI read the full one
-        let rc_only_compact = rt_features.radiance_cache && !rt_features.rt_gi && !rt_features.path_trace && !rt_features.restir_di;
         let rt_refl_on = (rt_features.rt_reflect || rt_features.glass_rt) && !rt_features.pt_specular;
         let rt_shad_on = rt_features.rt_shadows;
+        let rt_gi_flag = rt_features.rt_gi || rt_features.path_trace || rt_features.restir_di;
+        let rt_refl_flag = rt_refl_on || rt_features.path_trace || rt_features.restir_di;
+        // Compact 4 B/px `GSlot::A` + `GSlot::B` for standalone `--radiance-cache` AND `--path-trace` / `--realtime-pt`
+        // (keeps `--realtime-pt` strictly at 40 B/px across 7 attachments, identical to `--play-look`).
+        let compact_ab = rt_composite::compact_diffuse_gbuf(rt_gi_flag, rt_refl_flag, rt_features);
         let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.path_trace || rt_features.restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
         let blas_input = if rt_live { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertex_buf = buffer("vertices", vb_bytes, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
@@ -1850,7 +1853,7 @@ impl Renderer {
             let targets_ids = [Some(color.clone()), Some(ids)];
             // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--restir-di`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`) the traced passes' G-buffer beside the colour (rt_composite.rs `use_wgsl`).
             let targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
-                .chain(rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.restir_di, rt_refl_on || rt_features.path_trace || rt_features.restir_di, rt_shad_on, rc_only_compact, rt_features.restir_di).into_iter().map(|(_, format)| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
+                .chain(rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.restir_di).into_iter().map(|(_, format)| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
                 .collect();
             let targets = [Some(color)];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -4743,10 +4746,19 @@ impl Renderer {
                 _ => lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)"),
             }
             let sharc_bg = self.rt_sharc.as_ref().map(|sh| sh.sample_bind_group());
+            // (`--restir-di` / `--path-trace` / `--realtime-pt`) pre-composite moving-agent velocity
+            // pass into `t.vel` against read-only static-city depth so RT temporal stages detect
+            // moving vehicles/pedestrians (shadows, GI, reflections, and wakes) with zero extra targets.
+            let pre_vel = if self.rt_restir_di.is_some() || self.rt_path_trace.is_some() {
+                self.look.sky.encode_pre_velocity(enc, &self.look, self.agents.get(), active_depth, render_size, out_size, look::HDR_FORMAT, active_size, drs_subrect, lts)
+            } else {
+                lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
+                None
+            };
             // (`--restir-di` / `--realtime-pt`) spatiotemporal reservoir resampling for shadowed
             // direct illumination across all active local lights + interior fixtures.
-            let di = match (&self.rt_restir_di, gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::B), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::L)) {
-                (Some(rdi), Some(n), Some(b), Some(c), Some(l)) => rdi.encode(enc, scene, &self.look, active_depth, &n, &b, &c, &l, None, drs_active_size, lts),
+            let di = match (&self.rt_restir_di, gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::B), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::D)) {
+                (Some(rdi), Some(n), Some(b), Some(c), Some(d)) => rdi.encode(enc, scene, &self.look, active_depth, &n, &b, &c, &d, pre_vel.as_ref(), comp.compact_ab, drs_active_size, lts),
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_RESTIR_DI, "rt-restir-di (off)");
                     None
@@ -4755,7 +4767,7 @@ impl Renderer {
             // (`--path-trace` / `--realtime-pt`) the multi-bounce path tracer takes the one-bounce GI's
             // place (and when `--pt-specular` is active, also replaces half-res `rt_reflect` under `Q_RT_REFLECT`).
             let pt = self.rt_path_trace.as_ref().map(|p| match (gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::B), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::D)) {
-                (Some(n), Some(b), Some(c), Some(d)) => p.encode_full(enc, scene, &self.look, active_depth, &n, &b, &c, &d, None, sharc_bg, drs_active_size, lts),
+                (Some(n), Some(b), Some(c), Some(d)) => p.encode_full(enc, scene, &self.look, active_depth, &n, &b, &c, &d, pre_vel.as_ref(), sharc_bg, drs_active_size, lts),
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-pt (no gbuf)");
                     if p.has_pt_specular() {
@@ -4831,6 +4843,7 @@ impl Renderer {
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)));
         } else {
             lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)");
+            lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_RESTIR_DI, "rt-restir-di (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
