@@ -821,7 +821,7 @@ fn append_ferry_interior_life(
     let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
     let bay_u = eo_props::embarcadero_props::market_stall_bay_u;
 
-    // 1. 12 Working Shop Vendors behind open procedural 1F counters, 4K stall side passes & NE Info Kiosk
+    // 1. 12 Working Shop Vendors behind open procedural 1F counters, 4K stall side passes & carved open-back NE Info Kiosk
     //    (standing squarely inside the behind-counter/side-pass workspaces facing out into the nave).
     let vendors: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 12] = [
         // West procedural counters (facing East `-v` into Great Nave)
@@ -837,71 +837,77 @@ fn append_ferry_interior_life(
         ("vendor-e8-wine",     bay_u(8),  -29.65, bay_u(8),  -21.50, Family::Idle, None),
         ("vendor-e17-host",    bay_u(17) - 2.15, -26.45, bay_u(17), -21.50, Family::Talk, Some(HeldPropKind::GroceryBag)),
         ("vendor-e18-pantry",  bay_u(18), -28.45, bay_u(18), -21.50, Family::Talk, None),
-        // NE Central Crossing Info / Espresso Kiosk attendant beside open bay-side service flank
-        ("vendor-crossing-info", 93.45, -31.80, 96.50, -28.00, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        // NE Central Crossing Info / Espresso Kiosk attendant standing inside the carved U-shaped Carrara marble counter!
+        ("vendor-crossing-info", 91.15, -31.35, 93.80, -27.20, Family::Talk, Some(HeldPropKind::CoffeeCup)),
     ];
+    let vendor_slots: [usize; 12] = [0, 3, 4, 7, 10, 12, 13, 15, 17, 19, 21, 1];
     for (vi, &(key, u, v, lu, lv, fam, prop)) in vendors.iter().enumerate() {
-        let pool = if vi % 2 == 0 { &commuters } else { &casual };
+        let pool = if vi == 11 || vi % 2 == 0 { &commuters } else { &casual };
         emit_ferry_interior_person(
-            lib, ground, decks, focus, pool, 3 + vi, key, u, v, lu, lv, false, fam, time_s, prop, 0.55, placed, out,
+            lib, ground, decks, focus, pool, vendor_slots[vi], key, u, v, lu, lv, false, fam, time_s, prop, 0.55, placed, out,
         );
     }
 
     // 2. 4K Gourmet Counter & Wheeled Flower-Cart Hosts + Browsing Shoppers (hero foregrounds in
-    //    `hero4`, `interior-gourmet-bistro-vendors`, `interior1` & `interior3` — zero counter clipping!).
-    let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 8] = [
-        // West Bay 3 (`ferryGourmetCounter-v1.glb`): visible barista beside espresso bar + pastry shopper
-        ("gourmet-w3-host",   bay_u(3) + 1.48, -17.36, bay_u(3) + 0.55, -17.96, Family::Talk, Some(HeldPropKind::CoffeeCup)),
-        ("gourmet-w3-shop-a", bay_u(3) - 0.85, -17.88, bay_u(3) - 0.4, -16.45, Family::Point, Some(HeldPropKind::CoffeeCup)),
-        ("gourmet-w3-shop-b", bay_u(3) + 0.45, -17.96, bay_u(3) + 0.2, -16.45, Family::Talk, Some(HeldPropKind::GroceryBag)),
+    //    `hero4`, `interior-gourmet-bistro-vendors`, `interior1` & `interior3` — zero counter clipping,
+    //    distinct dark barista attire at Bay 3 and zero repeated pink-top blonde avatars!).
+    let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, bool, usize); 8] = [
+        // West Bay 3 (`ferryGourmetCounter-v1.glb`): crisp dark-attire barista beside open espresso pass + pastry shoppers
+        ("gourmet-w3-host",   bay_u(3) + 1.50, -17.32, bay_u(3) + 0.55, -17.96, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 1),
+        ("gourmet-w3-shop-a", bay_u(3) - 0.85, -17.88, bay_u(3) - 0.4, -16.45, Family::Point, Some(HeldPropKind::CoffeeCup), false, 2),
+        ("gourmet-w3-shop-b", bay_u(3) + 0.45, -17.96, bay_u(3) + 0.2, -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 5),
         // East Bay 2 (`ferryGourmetCounter-v1.glb`) & West Bay 7 (`ferryGourmetCounter-v1.glb`)
-        ("gourmet-e2-shop",   bay_u(2) - 0.30, -25.12, bay_u(2),       -26.55, Family::Idle, Some(HeldPropKind::CoffeeCup)),
-        ("gourmet-w7-shop",   bay_u(7) + 0.35, -17.88, bay_u(7),       -16.45, Family::Talk, Some(HeldPropKind::GroceryBag)),
-        ("gourmet-e6-shop",   bay_u(6) - 0.25, -25.12, bay_u(6),       -26.55, Family::Wait, Some(HeldPropKind::CoffeeCup)),
+        ("gourmet-e2-shop",   bay_u(2) - 0.30, -25.12, bay_u(2),       -26.55, Family::Idle, Some(HeldPropKind::CoffeeCup), false, 7),
+        ("gourmet-w7-shop",   bay_u(7) + 0.35, -17.88, bay_u(7),       -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 10),
+        ("gourmet-e6-shop",   bay_u(6) - 0.25, -25.12, bay_u(6),       -26.55, Family::Wait, Some(HeldPropKind::CoffeeCup), false, 11),
         // Bay 10 Wheeled Artisan Flower Carts (`West bay 10` & `East bay 10`)
-        ("flower-w10-browse", 81.95, -17.85, 81.95, -16.12, Family::Photo, Some(HeldPropKind::Phone)),
-        ("flower-e10-browse", 80.90, -25.15, 80.90, -26.88, Family::Idle, Some(HeldPropKind::GroceryBag)),
+        ("flower-w10-browse", 81.95, -17.85, 81.95, -16.12, Family::Photo, Some(HeldPropKind::Phone), false, 14),
+        ("flower-e10-browse", 80.90, -25.15, 80.90, -26.88, Family::Idle, Some(HeldPropKind::GroceryBag), false, 19),
     ];
-    for (gi, &(key, u, v, lu, lv, fam, prop)) in gourmet_life.iter().enumerate() {
+    for &(key, u, v, lu, lv, fam, prop, use_commuter, slot) in &gourmet_life {
+        let pool = if use_commuter { &commuters } else { &casual };
         emit_ferry_interior_person(
-            lib, ground, decks, focus, &casual, 12 + gi, key, u, v, lu, lv, false, fam, time_s, prop, 0.65, placed, out,
+            lib, ground, decks, focus, pool, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.65, placed, out,
         );
     }
 
-    // 3. Cozy Parisian Bistro Café Patrons beside `ferryBistroSet-v1.glb` clusters (strictly clear of
-    //    the ±0.86 m bistro set footprints and clear of the `v = -19.25..-23.75` walking lanes!).
-    let bistro_patrons: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 6] = [
+    // 3. Cozy Parisian Bistro Café Patrons beside `ferryBistroSet-v1.glb` clusters + 2 family stroller parents
+    //    (strictly clear of the ±0.86 m bistro footprints and clear of the `v = -19.25..-23.75` walking lanes!).
+    let bistro_patrons: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, usize); 8] = [
         // Beside West Bay 1 bistro set (`u = 15.65 ± 0.86`)
-        ("bistro-w1-a", bay_u(1) + 1.42, -17.95, bay_u(1) + 2.26, -17.95, Family::Talk, Some(HeldPropKind::CoffeeCup)),
-        ("bistro-w1-b", bay_u(1) + 2.26, -17.95, bay_u(1) + 1.42, -17.95, Family::Listen, None),
+        ("bistro-w1-a", bay_u(1) + 1.42, -17.95, bay_u(1) + 2.26, -17.95, Family::Talk, Some(HeldPropKind::CoffeeCup), 3),
+        ("bistro-w1-b", bay_u(1) + 2.26, -17.95, bay_u(1) + 1.42, -17.95, Family::Listen, None, 8),
         // Beside East Bay 4 bistro set (`u = 37.76 ± 0.86`)
-        ("bistro-e4-a", bay_u(4) + 1.42, -25.05, bay_u(4) + 2.26, -25.05, Family::Talk, Some(HeldPropKind::CoffeeCup)),
-        ("bistro-e4-b", bay_u(4) + 2.26, -25.05, bay_u(4) + 1.42, -25.05, Family::Listen, Some(HeldPropKind::CoffeeCup)),
+        ("bistro-e4-a", bay_u(4) + 1.42, -25.05, bay_u(4) + 2.26, -25.05, Family::Talk, Some(HeldPropKind::CoffeeCup), 9),
+        ("bistro-e4-b", bay_u(4) + 2.26, -25.05, bay_u(4) + 1.42, -25.05, Family::Listen, Some(HeldPropKind::CoffeeCup), 13),
         // Beside West Bay 5 & West Bay 18 bistro sets
-        ("bistro-w5-solo",  bay_u(5) + 1.45,  -17.95, bay_u(5),  -17.95, Family::PhoneBrowse, Some(HeldPropKind::CoffeeCup)),
-        ("bistro-w18-solo", bay_u(18) + 1.45, -17.95, bay_u(18), -17.95, Family::Idle, Some(HeldPropKind::CoffeeCup)),
+        ("bistro-w5-solo",  bay_u(5) + 1.45,  -17.95, bay_u(5),  -17.95, Family::PhoneBrowse, Some(HeldPropKind::CoffeeCup), 18),
+        ("bistro-w18-solo", bay_u(18) + 1.45, -17.95, bay_u(18), -17.95, Family::Idle, Some(HeldPropKind::CoffeeCup), 21),
+        // Parents standing cleanly behind the handles of the 2 sculpted 1F nave family strollers!
+        ("stroller-parent-south", 145.32, -17.18, 140.00, -17.18, Family::Idle, Some(HeldPropKind::CoffeeCup), 6),
+        ("stroller-parent-north",  33.35, -25.84,  38.00, -25.84, Family::Idle, Some(HeldPropKind::CoffeeCup), 15),
     ];
-    for (bi, &(key, u, v, lu, lv, fam, prop)) in bistro_patrons.iter().enumerate() {
+    for &(key, u, v, lu, lv, fam, prop, slot) in &bistro_patrons {
         emit_ferry_interior_person(
-            lib, ground, decks, focus, &casual, 22 + bi, key, u, v, lu, lv, false, fam, time_s, prop, 0.62, placed, out,
+            lib, ground, decks, focus, &casual, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.58, placed, out,
         );
     }
 
     // 4. 2F Historic Grand Nave Mezzanine Visitors (`y = base_y + 5.20 m`, `interior4` & `interior5`):
     //    admiring the 4K California Great Seal from its clean perimeter (`r > 3.6 m`), overlooking the
     //    sunlit 1F light well over the glass balustrade, and chatting beside the South communal oak table.
-    let mezz_visitors: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 6] = [
-        ("mezz-seal-photo-a", 103.85, -19.15, 100.40, -21.50, Family::Photo, Some(HeldPropKind::Phone)),
-        ("mezz-seal-photo-b", 104.25, -20.25, 100.40, -21.50, Family::Point, None),
-        ("mezz-south-rail",   113.75, -21.50, 125.00, -21.50, Family::Idle, Some(HeldPropKind::CoffeeCup)),
-        ("mezz-oak-chat-a",   108.35, -20.45, 108.35, -21.75, Family::Talk, Some(HeldPropKind::CoffeeCup)),
-        ("mezz-oak-chat-b",   108.35, -21.75, 108.35, -20.45, Family::Listen, None),
-        ("mezz-east-portico", 99.60,  -26.85, 100.40, -21.50, Family::Idle, None),
+    let mezz_visitors: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, usize); 6] = [
+        ("mezz-seal-photo-a", 103.85, -19.15, 100.40, -21.50, Family::Photo, Some(HeldPropKind::Phone), 0),
+        ("mezz-seal-photo-b", 104.25, -20.25, 100.40, -21.50, Family::Point, None, 5),
+        ("mezz-south-rail",   113.75, -21.50, 125.00, -21.50, Family::Idle, Some(HeldPropKind::CoffeeCup), 8),
+        ("mezz-oak-chat-a",   108.35, -20.45, 108.35, -21.75, Family::Talk, Some(HeldPropKind::CoffeeCup), 11),
+        ("mezz-oak-chat-b",   108.35, -21.75, 108.35, -20.45, Family::Listen, None, 14),
+        ("mezz-east-portico", 99.60,  -26.85, 100.40, -21.50, Family::Idle, None, 19),
     ];
-    for (mi, &(key, u, v, lu, lv, fam, prop)) in mezz_visitors.iter().enumerate() {
+    for (mi, &(key, u, v, lu, lv, fam, prop, slot)) in mezz_visitors.iter().enumerate() {
         let pool = if mi % 2 == 0 { &casual } else { &commuters };
         emit_ferry_interior_person(
-            lib, ground, decks, focus, pool, 6 + mi, key, u, v, lu, lv, true, fam, time_s, prop, 0.62, placed, out,
+            lib, ground, decks, focus, pool, slot, key, u, v, lu, lv, true, fam, time_s, prop, 0.62, placed, out,
         );
     }
 }
