@@ -4436,14 +4436,14 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
 // sf:end
             // Double-pane IGU Fresnel (`2R / (1 + R)`); real 3D rays already resolve geometric occlusion.
 // sf:OPTICS_PBR-
-            let b_r1 = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(n, v), 1e-3), 4.0);
+            let b_r1 = glass_schlick3(f0, max(dot(n, v), 1e-3), 4.0);
 // sf:OPTICS_PBR+
-            let b_r1 = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
+            let b_r1 = glass_schlick3(f0, max(dot(n, v), 1e-3), 5.0);
 // sf:end
-            var b_igu = (2.0 * b_r1) / (vec3<f32>(1.0) + b_r1);
+            var b_igu = glass_igu3(b_r1);
 // sf:WINDOW_GLASS&OPTICS_PBR+
-            let b_wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
-            let b_wg_sg = min((2.0 * b_wg_r1) / (1.0 + b_wg_r1), 0.72);
+            let b_wg_r1 = glass_schlick(0.04, max(dot(n, v), 1e-3), 5.0);
+            let b_wg_sg = min(glass_igu(b_wg_r1), 0.72);
             b_igu = mix(b_igu, min(b_igu, vec3<f32>(b_wg_sg)), wg_single);
 // sf:end
             if (RM_PANE_PHYS && lk_pane_clear) {
@@ -4451,7 +4451,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
                 b_igu = vec3<f32>(rm_pane_igu(max(dot(n, v), 1e-3)));
             }
             let b_fade = 1.0 - smoothstep(180.0, 220.0, b_vd);
-            indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * mix(0.86, 1.0, spec_occ), b_fade);
+            indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * glass_trace_occ(spec_occ), b_fade);
         }
     }"#;
 

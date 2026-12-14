@@ -864,8 +864,6 @@ fn hl_glass_sky(in: HlOut, n: vec3<f32>, v: vec3<f32>, cov: f32) -> vec3<f32> {
     if (cov <= 0.0 || abs(n.y) > 0.3) {
         return vec3<f32>(0.0);
     }
-    let nv = max(dot(n, v), 1e-3);
-    let fres = pow(1.0 - nv, 5.0);
     var f0 = vec3<f32>(0.04);
     if (FL_TOWER && (in.flags & HL_TOWER) != 0u) {
         let h = st_hash(vec2<f32>(f32(in.group) * 0.618, 7.31));
@@ -873,9 +871,8 @@ fn hl_glass_sky(in: HlOut, n: vec3<f32>, v: vec3<f32>, cov: f32) -> vec3<f32> {
         let tint = mix(vec3<f32>(0.80, 0.92, 1.0), mix(vec3<f32>(0.82, 1.0, 0.92), vec3<f32>(1.0, 0.9, 0.78), step(0.5, h2)), step(0.6, h));
         f0 = (0.08 + 0.14 * h) * tint;
     }
-    let f = f0 + (vec3<f32>(1.0) - f0) * fres;
     // The light rig already reflects the sky at its plain 0.04 (look_light, fss): add the rest.
-    let extra = max(f - vec3<f32>(0.04 + 0.96 * fres), vec3<f32>(0.0));
+    let extra = glass_far_extra(f0, max(dot(n, v), 1e-3));
     let r = reflect(-v, n);
     let sky = hl_reflect_env(r); // the city below the horizon
     let env_i = look.ambient.w * look.env_class.y;

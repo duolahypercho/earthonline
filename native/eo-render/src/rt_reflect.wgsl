@@ -416,8 +416,8 @@ fn wg_window_hit(h: RtHit, o: vec3<f32>, d: vec3<f32>, rad_rig: vec3<f32>, env_i
     // a shop's or a home's clear glass low down (F0 0.04 a face), an office tower's coated glass high
     // up (F0 ~0.14, as look_light.wgsl weighs the tower's own panes: reflective low-E, INFERRED)
     let f0 = mix(0.04, 0.14, smoothstep(9.0, 24.0, y_g));
-    let r1 = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
-    let fr = (2.0 * r1) / (1.0 + r1);
+    let r1 = glass_schlick(f0, nv, 5.0);
+    let fr = glass_igu(r1);
     // the pane's reflection: the street it faces, traced once more near by day, its sky (partly
     // hidden by the street's far side) past the reach and by night
     let gr = reflect(d, n);

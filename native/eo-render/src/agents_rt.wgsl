@@ -230,7 +230,7 @@ fn ag_rt_coat(orig: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
 // sharp, broken patches; the lacquer over it carries the sharp reflection.
 fn ag_rt_base(orig: vec3<f32>, sky: vec3<f32>, rad_e: vec3<f32>, fss: vec3<f32>, so: f32) -> vec3<f32> {
     if (ag_rt_mode == 2u || ag_rt_mode == 3u) {
-        let traced = select(sky, ag_rt_rad, ag_rt_hit) * fss * mix(0.86, 1.0, so);
+        let traced = select(sky, ag_rt_rad, ag_rt_hit) * fss * glass_trace_occ(so);
         return mix(orig, traced, ag_rt_w);
     }
     if (ag_rt_mode == 1u) {
