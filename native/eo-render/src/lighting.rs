@@ -445,7 +445,7 @@ mod tests {
                 assert_eq!(city.contains("fn nt_bare("), bare, "{name}: the bare ground's block follows its bit");
                 assert_eq!(city.contains("nt_bare(&s, nb_w"), bare, "{name}: the bare ground's hook follows its bit");
                 assert_eq!(city.contains("nb_w.x < 0.999"), bare, "{name}: the scans' skip follows its bit");
-                assert_eq!(city.matches("cc0_ground(&s, in.world, n, dpx, dpy);").count(), 1, "{name}: one ground-scan call either way");
+                assert_eq!(city.matches("cc0_ground(&s, in.world, n, g_dpx, g_dpy);").count(), 1, "{name}: one ground-scan call either way");
                 assert_eq!(city.contains("nt_w = nt_w * (1.0 - nb_w.x);"), bare && f.nature & look::NATURE_TURF != 0, "{name}: the turf's share joins both bits");
                 assert_eq!(city.contains("nc_w.x = nc_w.x * (1.0 - nb_w.x);"), bare && f.nature & look::NATURE_COVER != 0, "{name}: the cover's share joins both bits");
                 assert!(!city.contains("// sf:"), "{name}: no marker is left in the city shader");

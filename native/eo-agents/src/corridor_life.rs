@@ -137,10 +137,11 @@ pub fn calibrate_cloth_albedo(rgb: [f32; 3]) -> [f32; 3] {
     let max_c = r.max(g).max(b);
     let min_c = r.min(g).min(b);
 
-    // 1. Softly tame excessive synthetic chroma while preserving natural hues.
+    // 1. Softly tame excessive synthetic chroma while preserving natural SF hues
+    //    (75-85% muted matte neutrals + 15-25% realistic garment accents).
     let sat = if max_c > 1e-4 { (max_c - min_c) / max_c } else { 0.0 };
-    let desat = if sat > 0.45 {
-        ((sat - 0.45) / 0.55).clamp(0.0, 1.0) * 0.24
+    let desat = if sat > 0.38 {
+        ((sat - 0.38) / 0.62).clamp(0.0, 1.0) * 0.28
     } else {
         0.0
     };
@@ -215,17 +216,38 @@ pub fn cloth_micro_ao_and_roughness(rgb_lin: [f32; 3], normal: [f32; 3]) -> (f32
 
 // ------------------------------------------------------------------ Curated SF avatar pools
 
+/// Whether a Rocketbox avatar ID fits everyday San Francisco street attire
+/// (excludes formal/traditional robes, neon graphic hoodies, high-chroma party
+/// outfits, and reserved sports uniforms so SF corridors match real street-life
+/// wardrobe diversity: ~75-85% muted matte neutrals + 15-25% natural accents).
+pub fn is_everyday_sf_avatar(name: &str) -> bool {
+    !matches!(
+        name,
+        "female-adult-03"
+            | "female-adult-06"
+            | "female-adult-10"
+            | "female-adult-12"
+            | "male-adult-04"
+            | "male-adult-06"
+            | "male-adult-15"
+            | "male-adult-19"
+            | "male-adult-21"
+    ) && !name.starts_with("sports-")
+}
+
 /// Athletic joggers / runners along The Embarcadero waterfront: verified pool
 /// avatars wearing athletic hoodies, track jackets, tees, shorts, and sneakers
-/// (occasional authentic bright jogger accents; zero swimwear or sports uniforms).
+/// (muted matte SF neutrals with occasional realistic athletic accents; zero
+/// neon prints, swimwear, or sports uniforms).
 pub const SF_JOGGER_AVATARS: &[&str] = &[
     "male-adult-17",   // royal blue/white sporty zip hoodie + sneakers
-    "female-adult-12", // charcoal athletic hoodie + bright running shoes
+    "female-adult-08", // heather grey active tee + sneakers
+    "male-adult-09",   // charcoal athletic tee + jeans/pants + sneakers
+    "female-adult-17", // sage/teal athletic tee + light pants + sneakers
     "male-adult-10",   // crimson track jacket + dark athletic pants + sneakers
-    "female-adult-17", // teal athletic tee + light pants + sneakers
-    "male-adult-06",   // red athletic tee + black pants + sneakers
-    "female-adult-01", // coral active top + casual pants
+    "female-adult-09", // navy casual active top + white-sole sneakers
     "male-adult-01",   // striped tee + khaki shorts + sneakers
+    "female-adult-01", // muted coral active top + casual pants
 ];
 
 /// Market Street / Financial District weekday commuters: smart-casual jackets,
@@ -270,7 +292,7 @@ pub const SF_CASUAL_AVATARS: &[&str] = &[
     "male-adult-11",   // olive casual shirt + blue jeans
     "female-adult-07", // warm brown jacket + blue jeans
     "male-adult-13",   // grey sweater + blue jeans
-    "female-adult-12", // charcoal hoodie + jeans + sneakers
+    "male-adult-18",   // heather grey knit henley + charcoal pants + sneakers
     "male-adult-02",   // warm beige polo + dark pants
     "female-adult-13", // charcoal knit top + blue jeans
     "male-adult-16",   // slate-blue tee + blue jeans
@@ -287,8 +309,6 @@ pub const SF_CASUAL_AVATARS: &[&str] = &[
     "female-adult-14", // casual neutral cardigan + jeans
     "male-adult-12",   // denim casual + sneakers
     "female-adult-05", // soft muted top + blue jeans
-    "male-adult-18",   // dark sweater + casual pants
-    "female-adult-03", // muted plum top + dark pants
     "male-adult-03",   // casual jacket + pants
     "wood-male-01",    // everyday workwear plaid/denim
 ];
@@ -379,5 +399,28 @@ mod tests {
         assert!(!skin_like_broad(0.32, 0.34, 0.24), "olive jacket rejected");
         assert!(!skin_like_broad(0.12, 0.12, 0.13), "charcoal rejected");
         assert!(!skin_like_broad(0.78, 0.74, 0.56), "khaki pants rejected");
+    }
+
+    #[test]
+    fn curated_pools_and_everyday_filter_exclude_neon_and_robe_outliers() {
+        for &id in SF_JOGGER_AVATARS
+            .iter()
+            .chain(SF_COMMUTER_AVATARS.iter())
+            .chain(SF_CASUAL_AVATARS.iter())
+        {
+            assert!(is_everyday_sf_avatar(id), "curated SF pool contains excluded outlier {id}");
+        }
+        for outlier in [
+            "female-adult-03",
+            "female-adult-12",
+            "male-adult-04",
+            "male-adult-19",
+            "male-adult-21",
+            "male-adult-15",
+            "female-adult-10",
+            "sports-male-01",
+        ] {
+            assert!(!is_everyday_sf_avatar(outlier), "outlier {outlier} must be filtered");
+        }
     }
 }

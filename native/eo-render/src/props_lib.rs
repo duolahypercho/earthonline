@@ -766,6 +766,24 @@ impl PropLibrary {
     }
 
     fn key_for_surfaces(js: &JsProps, x: &crate::props_lib2::LibExtras, dome: [f32; 4], continuous: bool) -> String {
+        Self::key_for_inputs(
+            js,
+            x,
+            dome,
+            continuous,
+            eo_props::ground_plants::switches(),
+            eo_landmarks::ground_cover::corridor_grass(),
+        )
+    }
+
+    fn key_for_inputs(
+        js: &JsProps,
+        x: &crate::props_lib2::LibExtras,
+        dome: [f32; 4],
+        continuous: bool,
+        gp_switches: u32,
+        corridor_grass: bool,
+    ) -> String {
         use sha2::Digest;
         let mut h = sha2::Sha256::new();
         h.update(PROPS_LIB_VERSION.as_bytes());
@@ -847,9 +865,12 @@ impl PropLibrary {
         }
         // the ground plants only with one of their switches (off: the key as before): which,
         // and everything that grows them.
-        if eo_props::ground_plants::any() {
+        if gp_switches != 0 {
             h.update(b"ground-plants");
-            h.update(eo_props::ground_plants::switches().to_le_bytes());
+            h.update(gp_switches.to_le_bytes());
+            if corridor_grass {
+                h.update(b"corridor-grass-v1");
+            }
             h.update(include_bytes!("props_lib2/ground_plant_models.rs"));
             h.update(include_bytes!("../../eo-props/src/ground_plants/generator.rs"));
             h.update(include_bytes!("../../eo-props/src/ground_plants/mod.rs"));
@@ -3093,5 +3114,22 @@ mod atlas_tests {
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(reloaded.hero_pbr, lib.hero_pbr);
         assert_eq!(reloaded.materials.len(), lib.materials.len());
+    }
+
+    #[test]
+    fn prop_library_cache_key_isolates_corridor_grass_only_when_ground_plants_active() {
+        let js = eo_props::JsProps::load().expect("js props");
+        let extras = crate::props_lib2::LibExtras::default();
+        // When ground_plants is off (e.g. default medium), corridor_grass does not alter the key.
+        let k_none_off = PropLibrary::key_for_inputs(&js, &extras, [0.0; 4], false, 0, false);
+        let k_none_on = PropLibrary::key_for_inputs(&js, &extras, [0.0; 4], false, 0, true);
+        assert_eq!(k_none_off, k_none_on, "default medium cache key must stay unchanged when ground_plants == 0");
+
+        // Under partial or full ground_plants flags, corridor_grass isolates its cooked species cache.
+        for bits in [eo_props::ground_plants::BASIN, eo_props::ground_plants::CRACK, eo_props::ground_plants::ALL] {
+            let k_off = PropLibrary::key_for_inputs(&js, &extras, [0.0; 4], false, bits, false);
+            let k_on = PropLibrary::key_for_inputs(&js, &extras, [0.0; 4], false, bits, true);
+            assert_ne!(k_off, k_on, "corridor_grass must salt PropLibrary cache key when ground_plants={bits:#x}");
+        }
     }
 }

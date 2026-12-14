@@ -19,6 +19,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 fn build_real_sf_streetscape_world() -> StreetWorld {
+    build_real_sf_streetscape_world_opts(false)
+}
+
+fn build_real_sf_streetscape_world_opts(real_paving: bool) -> StreetWorld {
     let paths = DataPaths::discover().unwrap();
     let city = City::load(&paths).unwrap();
     let elev = ElevationGrid::load(&paths).unwrap();
@@ -31,6 +35,7 @@ fn build_real_sf_streetscape_world() -> StreetWorld {
         "streetscape_traffic_laws defaults true under --streetscape"
     );
     o.streetscape = true;
+    o.real_paving = real_paving;
     let lift = o.open_ground_lift;
     let rings: Vec<Vec<[f64; 2]>> = city
         .buildings
@@ -477,7 +482,7 @@ fn streetscape_round1_adapter_rincon_paving_and_class4_hardware() {
     use eo_streetscape::paving_material::{CurbMaterial, PavingMaterial, unpack_material_id};
     use eo_streetscape::SurfaceKind;
 
-    let w = build_real_sf_streetscape_world();
+    let w = build_real_sf_streetscape_world_opts(true);
 
     // 1. Deterministic RinconI80 (22, -9) / (22, -8) border symmetry at z = -1024.0.
     let ma = w.tile_mesh((22, -9));

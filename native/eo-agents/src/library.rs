@@ -35,7 +35,7 @@ pub const HERO_COOK_VERSION: u32 = 15; // -> 15 (the HD maps sampled by their ow
 /// (`--people-gait`) Bump when the realistic-gait cook changes (part of the key with the option on).
 pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
-pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 1;
+pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
 pub const COOK_VERSION: u32 = 8; // -> 8 (GpuModel carries both driver_door and pad)
 const MAGIC: &[u8; 4] = b"EOAL";

@@ -45,6 +45,7 @@ fn pair(name: &str) -> Option<(&'static str, &'static str)> {
         "sand" => ("#978b72", "#8c8169"),
         "dryGrass" => ("#7a7868", "#878473"),
         "wornDirt" => ("#8f8672", "#9b927d"),
+        "urbanLot" => ("#6b6250", "#7c735e"),
         "duneScrub" => ("#5d6649", "#958a70"),
         "bareEarth" => ("#7a7262", "#887f6d"),
         "bareRock" => ("#7b7a73", "#8b8981"),
@@ -316,6 +317,11 @@ struct Green {
     /// surfacing pads and retaining walls, keep the underlying 8 m terrain vertices green lawn
     /// instead of coarse `playSurface` blocks bleeding onto the surrounding turf.
     dolores_playground: bool,
+    /// (`--corridor-grass`) Market Street open parcel (`w436484314`): OSM tags it as a paved
+    /// park so `tone_of` returns `None`, letting `ground2::yard_tone` checkerboard it between
+    /// grey concrete and green yard vertices. Under `--corridor-grass` it takes cohesive
+    /// compacted earth/gravel (`wornDirt`) layered with coastal weeds and dry grass mats.
+    market_vacant_parcel: bool,
     /// Kept ground the sand round a beach does not cover (`beach_sand_fit`):
     /// a lawn, garden, pitch, playground or other tended green, a paved
     /// green, inland water. Wild cover (scrub, heath, grassland, wetland,
@@ -336,6 +342,132 @@ const DOLORES_PARK_ID: &str = "w23871270";
 /// OSM way id of Helen Diller Playground inside Mission Dolores Park (`sf-lots-parks.json.gz`;
 /// `plaza::load_areas` prefixes `"osm-green-"`).
 const DOLORES_PLAYGROUND_ID: &str = "w276125152";
+
+/// OSM way id of the Market & Fremont open parcel (`sf-lots-parks.json.gz`; `plaza::load_areas`
+/// prefixes `"osm-green-"`).
+const MARKET_VACANT_PARCEL_ID: &str = "w436484314";
+
+/// (`--corridor-grass`, `--no-corridor-grass`; off by default on `medium`, on in `--play` /
+/// `--play-look`) Photorealistic dense hillside grass blades, Market Street open-parcel
+/// compacted earth & coastal-weed ground cover, and enriched Filbert Steps / Embarcadero
+/// garden understory across the four focus corridors.
+pub const CORRIDOR_GRASS_SWITCH: &str = "--corridor-grass";
+pub const NO_CORRIDOR_GRASS_SWITCH: &str = "--no-corridor-grass";
+pub const CORRIDOR_GRASS_SWITCHES: [&str; 2] = [CORRIDOR_GRASS_SWITCH, NO_CORRIDOR_GRASS_SWITCH];
+
+static CORRIDOR_GRASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0 cli, 1 off, 2 on
+
+std::thread_local! {
+    static CORRIDOR_GRASS_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Set `--corridor-grass` for this process (off on `medium`, on in `--play-look`).
+pub fn set_corridor_grass(on: bool) {
+    CORRIDOR_GRASS.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The last `--corridor-grass` / `--no-corridor-grass` flag in `args`, or `None`.
+pub fn corridor_grass_last_given<S: AsRef<str>>(args: &[S]) -> Option<bool> {
+    args.iter().rev().find_map(|a| match a.as_ref() {
+        CORRIDOR_GRASS_SWITCH => Some(true),
+        NO_CORRIDOR_GRASS_SWITCH => Some(false),
+        _ => None,
+    })
+}
+
+/// Apply `--corridor-grass` / `--no-corridor-grass` from CLI args (defaults to `false`).
+pub fn set_corridor_grass_from_args<S: AsRef<str>>(args: &[S]) {
+    set_corridor_grass(corridor_grass_last_given(args).unwrap_or(false));
+}
+
+/// Whether `--corridor-grass` is active (off by default on `medium`, on in `--play-look`).
+pub fn corridor_grass() -> bool {
+    if let Some(v) = CORRIDOR_GRASS_TEST.with(std::cell::Cell::get) {
+        return v;
+    }
+    match CORRIDOR_GRASS.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            static LINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *LINE.get_or_init(|| {
+                let args: Vec<String> = std::env::args().collect();
+                corridor_grass_last_given(&args).unwrap_or(false)
+            })
+        }
+    }
+}
+
+/// Run `body` with a thread-local `--corridor-grass` override (restored on unwind).
+pub fn with_corridor_grass<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    struct Guard(Option<bool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CORRIDOR_GRASS_TEST.with(|c| c.set(self.0));
+        }
+    }
+    let prev = CORRIDOR_GRASS_TEST.with(|c| c.replace(Some(on)));
+    let _g = Guard(prev);
+    body()
+}
+
+/// Convert drawn world `(x, z)` metres back to surveyed 1:1 city metres (`sf-city.json.gz`).
+#[inline]
+fn surveyed_xz(x: f64, z: f64) -> (f64, f64) {
+    let inv = 1.0 / eo_data::groundscale::scale().max(1e-6);
+    (x * inv, z * inv)
+}
+
+/// Surveyed Russian Hill hillside corridor (Lombard, Hyde, Leavenworth, Vallejo, Filbert):
+/// unmapped residential lawn slopes carry 3D `lawn_blades` under `--corridor-grass`.
+#[inline]
+pub fn in_russian_hill_turf_zone(x: f64, z: f64) -> bool {
+    let (rx, rz) = surveyed_xz(x, z);
+    (-160.0..=260.0).contains(&rx) && (-2840.0..=-2420.0).contains(&rz)
+}
+
+/// Surveyed Telegraph Hill / Filbert Street Steps garden corridor.
+#[inline]
+pub fn in_filbert_turf_zone(x: f64, z: f64) -> bool {
+    let (rx, rz) = surveyed_xz(x, z);
+    (1150.0..=1460.0).contains(&rx) && (-2780.0..=-2580.0).contains(&rz)
+}
+
+/// Surveyed Lower Market Street & Embarcadero waterfront corridor (zero overlap with
+/// Folsom/Castro/Geary standard bench segments).
+#[inline]
+pub fn in_market_embarcadero_turf_zone(x: f64, z: f64) -> bool {
+    let (rx, rz) = surveyed_xz(x, z);
+    (1650.0..=2350.0).contains(&rx) && (-2200.0..=-1250.0).contains(&rz)
+}
+
+/// Surveyed hillside corridor turf zones (Russian Hill & Telegraph Hill / Filbert Steps):
+/// scopes unmapped hillside `lawn_blades` extraction strictly to residential/bluff slopes
+/// (excluding flat Downtown Market Street & Embarcadero where real parks are mapped in OSM
+/// and unmapped ground includes BART stairwell cutouts and office plaza colonnades).
+#[inline]
+pub fn in_corridor_turf_zone(x: f64, z: f64) -> bool {
+    in_russian_hill_turf_zone(x, z) || in_filbert_turf_zone(x, z)
+}
+
+/// Union of all four surveyed focus corridors for street tree-well basin enrichment.
+#[inline]
+pub fn in_corridor_basin_zone(x: f64, z: f64) -> bool {
+    in_corridor_turf_zone(x, z) || in_market_embarcadero_turf_zone(x, z)
+}
+
+/// Surveyed open/vacant parcels along Lower Market Street where unmapped terrain otherwise
+/// dithers between flat pale-grey `CONCRETE` and dark-green `YARD` 8 m vertices:
+/// - NW Market / Battery / Bush / 1st St open setback (`mkt_market_fremont_day` right side),
+/// - Market & Fremont paved-park open parcel (`w436484314`),
+/// - First & Mission bare construction parcel (`w475220207`).
+#[inline]
+pub fn in_market_vacant_parcel(x: f64, z: f64) -> bool {
+    let (rx, rz) = surveyed_xz(x, z);
+    ((1732.0..=1828.0).contains(&rx) && (-1530.0..=-1438.0).contains(&rz))
+        || ((1938.0..=2008.0).contains(&rx) && (-1540.0..=-1470.0).contains(&rz))
+        || ((1782.0..=1890.0).contains(&rx) && (-1384.0..=-1242.0).contains(&rz))
+}
 
 fn green_id_is(id: &str, raw: &str) -> bool {
     id == raw || id.strip_prefix("osm-green-") == Some(raw)
@@ -436,14 +568,14 @@ impl GroundCover {
         let Self { greens, cells: _, beaches, beach_cells: _, dolores_park } = self;
         greens.len().hash(&mut h);
         for g in greens {
-            let Green { ring, holes, min, max, order, tone, beds, tree_class, meadow, tended_lawn, dolores_playground, own_ground } = g;
+            let Green { ring, holes, min, max, order, tone, beds, tree_class, meadow, tended_lawn, dolores_playground, market_vacant_parcel, own_ground } = g;
             pts(&mut h, ring);
             holes.len().hash(&mut h);
             for r in holes {
                 pts(&mut h, r);
             }
             pts(&mut h, &[*min, *max]);
-            (order.0, order.1.to_bits(), tone, beds, tree_class, meadow, tended_lawn, dolores_playground, own_ground).hash(&mut h);
+            (order.0, order.1.to_bits(), tone, beds, tree_class, meadow, tended_lawn, dolores_playground, market_vacant_parcel, own_ground).hash(&mut h);
         }
         beaches.len().hash(&mut h);
         for (ring, a, b) in beaches {
@@ -480,6 +612,7 @@ impl GroundCover {
             let meadow = matches!(g.kind.as_str(), "meadow" | "grassland");
             let tended_lawn = matches!(g.kind.as_str(), "grass" | "garden");
             let dolores_playground = green_id_is(&g.id, DOLORES_PLAYGROUND_ID) && g.kind == "playground";
+            let market_vacant_parcel = green_id_is(&g.id, MARKET_VACANT_PARCEL_ID);
             if g.kind == "grass" && g.polygon.len() >= 3 {
                 let n = g.polygon.len() as f64;
                 let cx = g.polygon.iter().map(|p| p[0]).sum::<f64>() / n;
@@ -501,6 +634,7 @@ impl GroundCover {
                 meadow,
                 tended_lawn,
                 dolores_playground,
+                market_vacant_parcel,
                 own_ground: g.kind != "park" && (tone.is_none() || TENDED.contains(&g.kind.as_str())),
             });
         }
@@ -533,7 +667,7 @@ impl GroundCover {
                     mx[k] = mx[k].max(p[k]);
                 }
             }
-            list.push(Green { ring: w.polygon.clone(), holes: w.holes.clone(), min: mn, max: mx, order: (2, 0.0), tone: Some("water"), beds: false, tree_class: 0, meadow: false, tended_lawn: false, dolores_playground: false, own_ground: true });
+            list.push(Green { ring: w.polygon.clone(), holes: w.holes.clone(), min: mn, max: mx, order: (2, 0.0), tone: Some("water"), beds: false, tree_class: 0, meadow: false, tended_lawn: false, dolores_playground: false, market_vacant_parcel: false, own_ground: true });
         }
         let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
         for (i, g) in list.iter().enumerate() {
@@ -584,13 +718,24 @@ impl GroundCover {
     }
 
     fn tone_name_for(&self, x: f64, z: f64, dolores_park_on: bool) -> Option<&'static str> {
-        let g = self.top(x, z)?;
-        if dolores_park_on && g.dolores_playground {
-            Some("grass")
-        } else if g.beds && play_bed_field(x, z) < 0.5 {
-            Some("grass")
+        self.tone_name_for_with(x, z, dolores_park_on, corridor_grass())
+    }
+
+    fn tone_name_for_with(&self, x: f64, z: f64, dolores_park_on: bool, corridor_grass_on: bool) -> Option<&'static str> {
+        if let Some(g) = self.top(x, z) {
+            if dolores_park_on && g.dolores_playground {
+                Some("grass")
+            } else if corridor_grass_on && g.market_vacant_parcel {
+                Some("urbanLot")
+            } else if g.beds && play_bed_field(x, z) < 0.5 {
+                Some("grass")
+            } else {
+                g.tone
+            }
+        } else if corridor_grass_on && in_market_vacant_parcel(x, z) {
+            Some("urbanLot")
         } else {
-            g.tone
+            None
         }
     }
 
@@ -955,5 +1100,61 @@ mod mown_grass_tests {
         }
         assert!(!c.sward_lawn_at_with(None, 20.0, 50.0), "no map: the park's lawn is not the sward's");
         assert!(c.sward_lawn_at_with(None, 220.0, 20.0), "no map: the tended lawn still is");
+    }
+
+    #[test]
+    fn corridor_grass_switch_and_zones_respect_kill_switch_and_bench_clearance() {
+        assert!(!corridor_grass(), "corridor_grass defaults off on medium");
+        assert_eq!(corridor_grass_last_given::<&str>(&[]), None);
+        assert_eq!(corridor_grass_last_given(&["--corridor-grass", "--no-corridor-grass"]), Some(false));
+        assert_eq!(corridor_grass_last_given(&["--no-corridor-grass", "--corridor-grass"]), Some(true));
+        with_corridor_grass(true, || assert!(corridor_grass()));
+        assert!(!corridor_grass(), "thread-local override restores on drop");
+
+        let s = eo_data::groundscale::scale();
+        // Surveyed corridor points land inside their zones
+        assert!(in_russian_hill_turf_zone(92.0 * s, -2684.0 * s), "Russian Hill Lombard slope");
+        assert!(in_corridor_turf_zone(92.0 * s, -2684.0 * s));
+        assert!(in_filbert_turf_zone(1355.0 * s, -2662.0 * s), "Filbert Steps mid-climb");
+        assert!(in_corridor_turf_zone(1355.0 * s, -2662.0 * s));
+        // Downtown Market / Embarcadero stay in basin zone only, NOT unmapped hillside turf
+        // (protecting BART stairwell pits and slate colonnade arcades from unmapped turf bleed).
+        assert!(in_market_embarcadero_turf_zone(1775.0 * s, -1476.0 * s), "Market & 1st/Battery");
+        assert!(in_corridor_basin_zone(1775.0 * s, -1476.0 * s));
+        assert!(!in_corridor_turf_zone(2058.6 * s, -1737.8 * s), "Embarcadero BART stays clear of unmapped turf");
+        assert!(!in_corridor_turf_zone(2134.5 * s, -1852.1 * s), "Market arcade stays clear of unmapped turf");
+        assert!(in_market_embarcadero_turf_zone(2060.0 * s, -1980.0 * s), "Embarcadero Sue Bierman Park");
+        assert!(in_market_vacant_parcel(1775.0 * s, -1476.0 * s), "Market NW open parcel");
+        assert!(in_market_vacant_parcel(1970.0 * s, -1505.0 * s), "Market & Fremont w436484314");
+
+        // Standard bench paths (Folsom & 4th, Castro & 19th) stay outside corridor zones
+        assert!(!in_corridor_turf_zone(1539.0 * s, -366.0 * s), "Folsom spawn stays clear");
+        assert!(!in_corridor_basin_zone(1539.0 * s, -366.0 * s), "Folsom spawn stays clear of basin zone");
+        assert!(!in_corridor_turf_zone(-1348.0 * s, 2246.0 * s), "Castro kit_street stays clear");
+
+        // Market Street open parcels take cohesive darker urbanLot loam when ON, and None when OFF,
+        // while mapped grass polygons inside the box keep their mapped "grass" tone.
+        let grass_inside = Area {
+            id: "osm-green-r8592891-1".into(),
+            kind: "grass".into(),
+            ground: "vegetated".into(),
+            surface: String::new(),
+            polygon: vec![[1750.0 * s, -1452.0 * s], [1758.0 * s, -1452.0 * s], [1758.0 * s, -1442.0 * s], [1750.0 * s, -1442.0 * s]],
+            holes: vec![],
+        };
+        let paved_parcel = Area {
+            id: "osm-green-w436484314".into(),
+            kind: "park".into(),
+            ground: "paved".into(),
+            surface: String::new(),
+            polygon: vec![[1941.0 * s, -1537.0 * s], [2004.0 * s, -1537.0 * s], [2004.0 * s, -1474.0 * s], [1941.0 * s, -1474.0 * s]],
+            holes: vec![],
+        };
+        let c = GroundCover::new(&[grass_inside, paved_parcel], &[], &[]);
+        assert_eq!(c.tone_name_for_with(1775.0 * s, -1476.0 * s, false, false), None);
+        assert_eq!(c.tone_name_for_with(1775.0 * s, -1476.0 * s, false, true), Some("urbanLot"));
+        assert_eq!(c.tone_name_for_with(1754.0 * s, -1447.0 * s, false, true), Some("grass"), "mapped grass preserved");
+        assert_eq!(c.tone_name_for_with(1970.0 * s, -1505.0 * s, false, false), None);
+        assert_eq!(c.tone_name_for_with(1970.0 * s, -1505.0 * s, false, true), Some("urbanLot"));
     }
 }

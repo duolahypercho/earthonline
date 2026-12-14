@@ -457,6 +457,11 @@ fn play_look_draws_the_sky_tracks_features() {
     let (_, g_no_foliage_pr) = play(&["--no-foliage-photoreal"]);
     assert_eq!(g_no_foliage_pr.lawn_photoreal, Some(true));
     assert_eq!(g_no_foliage_pr.foliage_photoreal, Some(false));
+    assert_eq!(g_on.corridor_grass, Some(true));
+    let (_, g_no_cg) = play(&["--no-corridor-grass"]);
+    assert_eq!(g_no_cg.corridor_grass, Some(false));
+    let (_, g_re_cg) = play(&["--no-corridor-grass", "--corridor-grass"]);
+    assert_eq!(g_re_cg.corridor_grass, Some(true));
     assert!(plain.play_globals.is_none());
 }
 

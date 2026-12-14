@@ -29,6 +29,9 @@ fn source_response_gpu_passive_surfaces_respond_to_incident_light_only() {
             src += props.lines().find(|line| line.starts_with(&prefix)).unwrap();
             src += "\n";
         }
+        // the sign's fill reads the aged-signs switch (`--aged-signs`), a feature constant.
+        src += f.wgsl().lines().find(|line| line.starts_with("const SF_AGED_SIGNS:")).unwrap();
+        src += "\n";
         src += prop_types.lines().find(|line| line.starts_with("const PR_SIGN_PLATE:")).unwrap();
         src += "\nfn pr_rot(";
         src += prop_types.split_once("fn pr_rot(").unwrap().1.split_once("\n}").unwrap().0;
@@ -105,6 +108,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     if (i == 11u) { m.flags = 0u; inst.model = PR_SIGN_PLATE; }
     if (i == 12u) { li.kind = 5u; }
     let fa = 1.;
+    // props_draw.wgsl's plate wear (`wear_retro`): none on an unweathered sign.
+    var wear_retro = 0.;
     skyu.night = vec4f(1.);
     frame.cam_pos = vec4f(0.,0.,2.,1.);
     look.key = vec4f(1.);
@@ -330,7 +335,7 @@ fn night_fixture_source(source_lighting: bool) -> String {
         }
         for (text, names) in [
             (&city, &["LK_DEG", "LK_PI", "SF_SOURCE_LIGHTING", "SF_UNIFIED_REFLECT", "SF_PHYS_SKY",
-                "SF_AAA_CLOUD_REFL", "SF_GLASS_RT", "SF_AAA_SKYLINE_FIELD", "SF_CINEMATIC_SHADERS",
+                "SF_AAA_CLOUD_REFL", "SF_GLASS_RT", "SF_AAA_SKYLINE_FIELD", "SF_CINEMATIC_SHADERS", "SF_TRUE_DARK",
                 "SKY_CLOUDS", "SKY_CINEMATIC"][..]),
             (&rays, &["RT_F_GLASS", "RT_HF_FACADE", "WG_HIT_NEAR", "WG_HIT_FAR", "WG_STOREY_M",
                 "WG_ROOM_M", "WG_NIGHT_ROOM", "WG_NIGHT_SHOP"][..]),
