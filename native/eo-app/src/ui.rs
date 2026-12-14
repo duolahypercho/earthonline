@@ -686,6 +686,8 @@ pub(crate) fn apply_live_settings(
                 a.look.sky.weather = saved_sky.weather;
                 a.look.sky.volumetric_clouds = saved_sky.volumetric_clouds;
                 a.look.sky.weather_fx = saved_sky.weather_fx;
+                a.look.sky.cloud_sculpt = saved_sky.cloud_sculpt;
+                a.look.sky.spectral_sky = saved_sky.spectral_sky;
                 a.look.sky.cine_camera = saved_sky.cine_camera;
                 a.look.sky.cam_bits = saved_sky.cam_bits;
                 a.look.sky.render_scale = saved_sky.render_scale;

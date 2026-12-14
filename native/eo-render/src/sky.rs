@@ -683,12 +683,14 @@ pub struct SkyOptions {
     /// (`--cloud-sculpt` / `--no-cloud-sculpt`) Sculpted convective cloud macro-forms with
     /// entrained dry-air clefts, signed multi-octave cauliflower boundary relief, a world-snapped
     /// 96x40x96 4-mip 3D radiance/multi-bounce cache (`cl_light3d`), tightened surface-shell
-    /// stepping, and 3D clear-air crepuscular cloud-shadow shafts. Opt-in; off by default.
+    /// stepping, and 3D clear-air crepuscular cloud-shadow shafts. On by default across all modes
+    /// when `volumetric_clouds` and `clouds` are active (`--no-cloud-sculpt` / `--no-sky` disables).
     pub cloud_sculpt: bool,
     /// (`--spectral-sky` / `--no-spectral-sky`) 12-band broadband spectral physical sky atmosphere
     /// (380..710 nm -> CIE 1931 XYZ -> linear sRGB), continuous civil/nautical twilight Earth
     /// shadow and Belt of Venus with refracted solar-limb visibility, and Hillaire section 5.3
-    /// curved-horizon sky-view LUT parameterization. Opt-in; off by default.
+    /// curved-horizon sky-view LUT parameterization. On by default across all modes when
+    /// `atmosphere` is active (`--no-spectral-sky` / `--no-sky` disables).
     pub spectral_sky: bool,
     /// (`--tsr` / `--no-tsr`) Pure-WGSL temporal super resolution / reconstruction: single-loop
     /// jitter-aligned Blackman-Harris accumulation, per-pixel confidence & thin-detail lock, and
@@ -782,8 +784,8 @@ impl Default for SkyOptions {
             deck_sun: false,
             ground_light: false,
             cloud_fringe: false,
-            cloud_sculpt: false,
-            spectral_sky: false,
+            cloud_sculpt: true,
+            spectral_sky: true,
             tsr: false,
             drs_target_fps: 0.0,
             drs_min_scale: 0.50,
@@ -831,6 +833,8 @@ impl SkyOptions {
             weather_fx: false,
             god_rays: false,
             marine_fog: false,
+            cloud_sculpt: false,
+            spectral_sky: false,
             ..Self::default()
         }
     }
@@ -3683,7 +3687,7 @@ impl SkyGpu {
             atmo_g
         };
         // (`--spectral-sky`) w's bit 32: 12-band spectral LUTs + curved-horizon + twilight optics.
-        let atmo_g = if o.spectral_sky {
+        let atmo_g = if o.spectral_sky && o.atmosphere {
             [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + 32.0]
         } else {
             atmo_g
@@ -5519,7 +5523,8 @@ mod tests {
     #[test]
     fn pillar5_taa_polish_and_taau_validate_and_default_off() {
         let def = SkyOptions::default();
-        assert!(!def.taa_polish && (def.render_scale - 1.0).abs() < 1e-6 && !def.rcas && !def.auto_exposure_v2 && !def.dof && !def.motion_blur && !def.bloom_karis && !def.deck_sun && !def.ground_light && !def.cloud_fringe && !def.cloud_sculpt && !def.spectral_sky);
+        assert!(!def.taa_polish && (def.render_scale - 1.0).abs() < 1e-6 && !def.rcas && !def.auto_exposure_v2 && !def.dof && !def.motion_blur && !def.bloom_karis && !def.deck_sun && !def.ground_light && !def.cloud_fringe);
+        assert!(def.cloud_sculpt && def.spectral_sky, "cloud_sculpt and spectral_sky are active by default across modes");
         assert!(!def.needs_post_hdr(), "medium default must not allocate post_hdr");
         let off = SkyOptions::off();
         assert!(!off.taa_polish && (off.render_scale - 1.0).abs() < 1e-6 && !off.needs_post_hdr() && !off.deck_sun && !off.ground_light && !off.cloud_fringe && !off.cloud_sculpt && !off.spectral_sky);
