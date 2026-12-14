@@ -2225,7 +2225,10 @@ mod tests {
         for line in [&["--play-look"][..], &["--play-look", "--quality", "hyper"]] {
             let a = parse(line);
             assert!(!a.look.global_gi && a.look.hybrid_reflect && a.look.radiance_cache && !a.look.global_patina, "{line:?}");
+            let j = lighting_json(&a);
+            assert_eq!(j["radiance_cache"], true, "{line:?}");
         }
+        assert!(!parse(&["--play-look", "--no-radiance-cache"]).look.radiance_cache);
 
         // Individual opt-in, independence, tier survival, `--play-look` survival, and last-flag-wins kill switches.
         let gi = parse(&["--global-gi", "--quality", "hyper"]);

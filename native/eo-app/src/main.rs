@@ -1812,8 +1812,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --station-gi         Recursive temporal visibility-bitmask multi-bounce SSGI inside underground stations (auto with --station-patina; --no-station-gi: off)\n\
     --global-gi          Unified engine-wide multi-bounce SSGI across streets and interiors (opt-in; off in all presets; --no-global-gi: off)\n\
     --hybrid-reflect     Unified hybrid reflections: textured Hi-Z SSR first with hardware RT fallback (opt-in; off in all presets; --no-hybrid-reflect: off)\n\
-    --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (opt-in; requires ray queries; off in all presets; --no-radiance-cache: off)\n\
-    --realtime-gi        Lumen-style hybrid real-time GI: --unified-gi + half-res per-pixel 1st-bounce --rt-gi with DDGI multi-bounce (opt-in; --no-realtime-gi: off)\n\
+    --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (on in --play/--play-look; opt-in in quality tiers; --no-radiance-cache: off)\n\
+    --realtime-gi        Lumen-style hybrid real-time GI: --unified-gi + half-res per-pixel 1st-bounce --rt-gi with DDGI multi-bounce (on in --play/--play-look; opt-in in quality tiers; --no-realtime-gi: off)\n\
     --rt-dynamic-lights  Feed dynamic moving vehicle headlights/taillights into real-time GI local-light bounce (auto with --realtime-gi / --radiance-cache + --rt-local-lights unless --no-rt-dynamic-lights)\n\
     --rt-canopy          Add lightweight tree-crown canopy proxies for park specimens, forked grove trees & tea trees to RtScene (on with --radiance-cache unless --no-rt-canopy)\n\
     --rt-underground     Trace underground station art (--subway-art) & playable interiors (--gas-station, --beaver-house) in RtScene (on with --radiance-cache unless --no-rt-underground)\n\
@@ -1922,12 +1922,12 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --rt-refine          With --rt-gi/--rt-reflect: near-field offsets, emissive hits, normal-aware upsample, shade sky floor\n\
     --glass-rt           True 3D hardware RT reflections on building glass (opaque + blended; activates --rt-reflect + glass optics)\n\
     --rt-shadows         Primary hardware RT sun shadows (full-scene contact shadows & soft penumbrae; off in all presets)\n\
-    --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (with an RT switch and --car-finish; off in all presets)\n\
+    --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (on in --play/--play-look with --car-rt-maps; opt-in in quality tiers; --no-car-rt: off)\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
     --muni-livery        The city bus in the Muni livery measured on a real Muni bus: silver with red bands (opt-in; off: the bus's own paint, as before)\n\
-    --car-rt-maps        With --car-rt: the near cars' paint reflects each car's own traced environment map (off in all presets and the play look)\n\
-    --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (off in all presets)\n\
+    --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
+    --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\
     --rt-local-lights    Evaluate real per-frame lt_frame local lights inside RtScene at night (on when RT is active; --no-rt-local-lights restores legacy grid)\n\
     --hybrid-rooms       Hybrid 3D interiors: Tier A instanced 3D rooms (<56 m) + Tier B dual-BC7 parallax interiors (off in all presets)\n\
@@ -5052,6 +5052,9 @@ mod tests {
         assert!(!off.dynamic_lighting && !off.radiance_cache);
         let plain_off = parse(&["--dynamic-lighting", "--no-dynamic-lighting"]);
         assert!(!plain_off.dynamic_lighting && !plain_off.radiance_cache);
+        let play_off = parse(&["--play-look", "--dynamic-lighting", "--no-dynamic-lighting"]);
+        assert!(!play_off.dynamic_lighting && play_off.radiance_cache);
+        assert!(!parse(&["--play-look", "--no-radiance-cache"]).radiance_cache);
         let on = parse(&["--play-look", "--dynamic-lighting"]);
         assert!(on.dynamic_lighting && on.radiance_cache && on.lighting.rt_reflect);
         assert!(on.hybrid_reflect && on.screen_gi && on.sky.ssr && on.rt_local_lights);
@@ -5065,8 +5068,10 @@ mod tests {
     #[test]
     fn contact_visibility_leaves_rt_contact_alone() {
         let parse = |args: &[&str]| super::parse_args_from(&args.iter().map(|&x| x.into()).collect::<Vec<_>>()).unwrap().look;
-        assert!(!parse(&["--play-look"]).rt_contact, "off in the play look");
-        assert!(!parse(&["--play-look", "--contact-visibility"]).rt_contact);
+        assert!(parse(&["--play-look"]).rt_contact, "on in the play look");
+        assert!(!parse(&["--play-look", "--no-rt-contact"]).rt_contact, "--no-rt-contact disables it");
+        assert!(!parse(&["--play-look", "--no-rt-contact", "--contact-visibility"]).rt_contact);
+        assert!(!parse(&["--contact-visibility"]).rt_contact, "off outside the play look");
         assert!(parse(&["--play-look", "--rt-contact", "--no-contact-visibility"]).rt_contact);
         let line = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(super::last_switch_in(&line(&["--contact-visibility"]), "contact-visibility"), Some(true));
