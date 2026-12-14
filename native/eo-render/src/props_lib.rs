@@ -537,15 +537,20 @@ pub(crate) fn read_glb(repo: &Path, prop: &eo_props::data::StreetProp) -> Result
     let mut g = Glb { positions: vec![], normals: vec![], uvs: vec![], indices: vec![], maps: [None, None, None], glow: vec![], glazing: None, parts: vec![] };
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next()).ok_or_else(|| anyhow!("no scene"))?;
     let mut stack: Vec<(gltf::Node, glam::Mat4)> = scene.nodes().map(|n| (n, glam::Mat4::IDENTITY)).collect();
-    // A v2 file's blended primitives (the shelter's glazing) are left out: this loader draws
-    // one opaque material, and an opaque pane would stand as a grey wall.
+    // A v2 file's blended primitives (the shelter's glazing) — and the 4K transit shelter's
+    // clear-glass windbreak panes — are left out: this loader draws opaque materials, and an
+    // opaque pane would stand as a solid grey wall instead of a see-through glass shelter.
     let skip_blend = eo_props::props_v2::active().is_some_and(|v| v.is_v2(prop));
+    let skip_shelter_glass = prop.path.ends_with("transitShelter-4k-v1.glb");
     while let Some((node, parent)) = stack.pop() {
         let m = parent * glam::Mat4::from_cols_array_2d(&node.transform().matrix());
         if let Some(mesh) = node.mesh() {
             let nm = glam::Mat3::from_mat4(m).inverse().transpose();
             for prim in mesh.primitives() {
                 if skip_blend && prim.material().alpha_mode() == gltf::material::AlphaMode::Blend {
+                    continue;
+                }
+                if skip_shelter_glass && prim.material().name() == Some("shelter_glass:clear-glass") {
                     continue;
                 }
                 let r = prim.reader(|b| if b.index() == 0 { Some(blob) } else { None });
@@ -906,6 +911,16 @@ impl PropLibrary {
             h.update(b"vlog-street-assets-v2");
             if let Some(vlog) = eo_assets::vlog_props::cached() {
                 for entry in vlog.all_entries() {
+                    h.update(entry.sha256.as_bytes());
+                }
+            }
+        }
+        // (`--street-props-4k`) 10 Cycles-baked 4K PBR recurring sidewalk hero upgrades,
+        // hashed strictly when requested so default `medium` keeps its `.eopl` cache key intact.
+        if x.street_props_4k {
+            h.update(b"street-props-4k-v2");
+            if let Some(p4k) = eo_assets::street_props_4k::cached() {
+                for entry in p4k.all_entries() {
                     h.update(entry.sha256.as_bytes());
                 }
             }
@@ -3446,5 +3461,55 @@ mod atlas_tests {
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(reloaded.hero_pbr, lib.hero_pbr);
         assert_eq!(reloaded.materials.len(), lib.materials.len());
+    }
+
+    #[test]
+    fn street_props_4k_cook_ten_4k_hero_slots_only_when_enabled() {
+        use crate::props_lib2::LibExtras;
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let js = eo_props::JsProps::load().expect("js props");
+
+        let extras_off = LibExtras::default();
+        let extras_on = LibExtras { street_props_4k: true, ..Default::default() };
+        let k_off = PropLibrary::key_for_inputs(&js, &extras_off, [0.0; 4], false, 0, false);
+        let k_on = PropLibrary::key_for_inputs(&js, &extras_on, [0.0; 4], false, 0, false);
+        assert_ne!(k_off, k_on, "street_props_4k must isolate PropLibrary cache key");
+
+        let Some(p4k) = eo_assets::street_props_4k::try_load(&repo) else {
+            eprintln!("street_props_4k: provenance not present; skipping full 10-GLB cook assertion");
+            return;
+        };
+        let lib = PropLibrary::cook_full(&repo, &js, 0.30, &extras_on, [0.0; 4]).expect("cook 4k props library");
+        assert_eq!(lib.hero_pbr.len(), 13, "expected 3 Embarcadero + 10 4K street props, got {}", lib.hero_pbr.len());
+        let slots: &[(&str, eo_props::Model)] = &[
+            ("transitShelter", eo_props::Model::TransitShelter),
+            ("bench", eo_props::Model::Bench),
+            ("lampHistoric", eo_props::Model::LampHistoric),
+            ("parkingMeter", eo_props::Model::ParkingMeter),
+            ("payStation", eo_props::Model::PayStation),
+            ("mailbox", eo_props::Model::Mailbox),
+            ("newsBox", eo_props::Model::NewsBox),
+            ("bikeRack", eo_props::Model::BikeRack),
+            ("cafeSet", eo_props::Model::CafeSet),
+            ("sandwichBoard", eo_props::Model::SandwichBoard),
+        ];
+        for &(key, model_id) in slots {
+            let entry = p4k.get(key).unwrap_or_else(|| panic!("missing {key} entry"));
+            assert!(entry.bytes > 0, "{key} missing positive byte length");
+            let model = lib.models[model_id as usize];
+            assert_ne!(model.meshes[0], NONE, "{key} missing LOD0 mesh");
+            assert_eq!(model.meshes[1], model.meshes[0], "{key} LOD1 must retain full m0 geometry");
+            assert_ne!(model.meshes[2], NONE, "{key} missing LOD2 mesh");
+            let gm = lib.meshes[model.meshes[0] as usize];
+            let v0 = lib.vertices[(gm.base_vertex + lib.indices[gm.first as usize] as i32) as usize];
+            let mat = lib.materials[v0.material as usize];
+            assert!(mat.params[3] >= 1.0, "{key} missing 4K BC7 hero_pbr layer binding");
+            assert!(mat.layer > 0, "{key} must keep valid fallback kit layer");
+        }
+        let tmp = std::env::temp_dir().join(format!("eo-street-props-4k-roundtrip-{}.eopl", std::process::id()));
+        lib.write_cache(&tmp).expect("write eopl");
+        let reloaded = PropLibrary::read_cache(&tmp).expect("read eopl");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(reloaded.hero_pbr, lib.hero_pbr);
     }
 }

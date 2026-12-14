@@ -1556,18 +1556,37 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
             (*s).rough = mix((*s).rough, max((*s).rough - 0.12, 0.54), oil_st * 0.55 * dry_o);
             (*s).ao = (*s).ao * (1.0 - 0.16 * splash_g);
         }
-        // 4. Expansion-joint packed dirt/grit & sparse opportunistic micro-moss/crack-weeds strictly
-        //    inside unwalked edges/joints (never across open slab centers).
-        if (keep > 0.01 && dj < 0.045 + fw) {
-            let j_grit_n = st_noise(world.xz * 4.2 + vec2<f32>(5.9, 12.1)) * 0.6 + st_noise(world.xz * 14.5 + 2.3) * 0.4;
-            let j_dirt = (1.0 - smoothstep(0.0, 0.026 + 0.5 * fw, dj)) * (0.40 + 0.60 * j_grit_n) * keep;
-            let shelter = clamp(opt_wall * 1.15 + (1.0 - smoothstep(0.0, 0.48, kd)) * 0.72 + 0.12, 0.0, 1.0);
-            let moss_n = st_noise(world.xz * 8.5 + vec2<f32>(11.3, 4.7)) * 0.62 + st_noise(world.xz * 26.0 + 3.1) * 0.38;
-            let j_weed = (1.0 - smoothstep(0.0, 0.015 + 0.5 * fw, dj)) * smoothstep(0.62, 0.86, moss_n) * shelter * wx_keep(0.025, fw);
-            (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), vec3<f32>(0.74, 0.71, 0.64), j_dirt * 0.26);
-            (*s).albedo = mix((*s).albedo, vec3<f32>(0.085, 0.125, 0.052), j_weed * 0.62);
-            (*s).ao = (*s).ao * (1.0 - 0.18 * j_dirt - 0.28 * j_weed);
-            (*s).rough = min(0.98, (*s).rough + 0.08 * j_dirt + 0.10 * j_weed);
+        // 4. SF DPW steel-troweled concrete border framing + expansion-joint packed dirt/grit &
+        //    sparse opportunistic micro-moss strictly inside unwalked edges/joints.
+        if (keep > 0.01 && dj < 0.068 + fw) {
+            // Smooth 55 mm steel-troweled border frame along each 3 ft slab joint catches raking light
+            // slightly smoother than the transverse broom-scored slab field inside.
+            let troweled_frame = smoothstep(0.005, 0.012 + 0.5 * fw, dj) * (1.0 - smoothstep(0.044, 0.062 + fw, dj)) * keep;
+            (*s).rough = mix((*s).rough, max((*s).rough - 0.045, 0.50), troweled_frame * dry_o);
+            (*s).albedo = (*s).albedo * (1.0 + 0.028 * troweled_frame * dry_o);
+            // Subtle 9 mm rounded edger shoulder bevel right beside the recessed joint lip.
+            let lip_k = smoothstep(0.003, 0.009 + 0.5 * fw, dj) * (1.0 - smoothstep(0.012, 0.022 + fw, dj)) * wx_keep(0.022, fw);
+            if (lip_k > 0.01) {
+                let d_a = min(pl.x, pitch - pl.x);
+                let d_c = min(pl.y, pitch - pl.y);
+                let j_dir = select(
+                    nrm * select(1.0, -1.0, pl.y > pitch * 0.5),
+                    tan * select(1.0, -1.0, pl.x > pitch * 0.5),
+                    d_a < d_c,
+                );
+                sp_lean(s, j_dir * (0.095 * lip_k));
+            }
+            if (dj < 0.045 + fw) {
+                let j_grit_n = st_noise(world.xz * 4.2 + vec2<f32>(5.9, 12.1)) * 0.6 + st_noise(world.xz * 14.5 + 2.3) * 0.4;
+                let j_dirt = (1.0 - smoothstep(0.0, 0.026 + 0.5 * fw, dj)) * (0.40 + 0.60 * j_grit_n) * keep;
+                let shelter = clamp(opt_wall * 1.15 + (1.0 - smoothstep(0.0, 0.48, kd)) * 0.72 + 0.12, 0.0, 1.0);
+                let moss_n = st_noise(world.xz * 8.5 + vec2<f32>(11.3, 4.7)) * 0.62 + st_noise(world.xz * 26.0 + 3.1) * 0.38;
+                let j_weed = (1.0 - smoothstep(0.0, 0.015 + 0.5 * fw, dj)) * smoothstep(0.62, 0.86, moss_n) * shelter * wx_keep(0.025, fw);
+                (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), vec3<f32>(0.74, 0.71, 0.64), j_dirt * 0.26);
+                (*s).albedo = mix((*s).albedo, vec3<f32>(0.085, 0.125, 0.052), j_weed * 0.62);
+                (*s).ao = (*s).ao * (1.0 - 0.18 * j_dirt - 0.28 * j_weed);
+                (*s).rough = min(0.98, (*s).rough + 0.08 * j_dirt + 0.10 * j_weed);
+            }
         }
         // 5. Grounded ambient-occlusion base-of-wall contact grime & flush citywide utility boxes.
         sp_apply_wall_contact_opt(s, world, opt_wall, fw);
