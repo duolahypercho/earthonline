@@ -132,9 +132,32 @@ fn rs_vel_debug(outc: vec3<f32>, p: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
     }
     if (vc.x > 1000.0 && vc.x < 60000.0) {
         let reactive = clamp((vc.x - 2000.0) * 0.001, 0.0, 1.0);
-        return bg + vec3<f32>(0.0, 0.72, 0.95) * reactive * dbg_s;
+        let vis = select(0.0, mix(0.22, 1.0, sqrt(reactive)), reactive > 0.001);
+        return bg + vec3<f32>(0.0, 0.72, 0.95) * vis * dbg_s;
     }
     return bg;
+}
+
+/// (`--motion-vectors`) Gentle variance-box tightening for reactive water/rain pixels:
+/// quadratic in `reactive` so low-reactive grazing water keeps a wide static box (no
+/// variance-clipping shimmer) while high-reactive rain streaks tighten cleanly.
+fn rs_reactive_gamma(gamma: f32, reactive: f32) -> f32 {
+    return mix(gamma, 0.85, reactive * reactive);
+}
+
+/// (`--motion-vectors`) Reactive TAA blend weight with isolated specular-firefly guard:
+/// a 1-2 px bright outlier above its 3x3 box (`m1_y`, `sig9_y`) has z-score `sqrt((9-k)/k)`
+/// (`~2.83` for 1 px, `~1.87` for 2 px), whereas coherent 3+ px rain streaks (at any wind
+/// angle) and multi-pixel moving foam bands stay `<= sqrt(2) ~= 1.41`. Damping `reactive`
+/// on isolated spikes and applying `anti_flicker` afterward prevents single-pixel white
+/// specular fireflies on choppy grazing water without smearing rain streaks or foam.
+fn rs_reactive_alpha(base_a: f32, min_a: f32, max_a: f32, reactive: f32, cur_y: f32, m1_y: f32, sig9_y: f32) -> f32 {
+    let spike_ex = max(cur_y - m1_y, 0.0);
+    let spike_z = spike_ex / max(sig9_y, 0.015);
+    let spike_w = smoothstep(1.50, 2.05, spike_z) * smoothstep(0.025, 0.08, spike_ex);
+    let react_eff = reactive * (1.0 - spike_w);
+    let r_a = react_eff * (0.50 + 0.50 * react_eff);
+    return max(base_a, mix(min_a, max_a, r_a));
 }
 // sf:end
 
@@ -1249,7 +1272,7 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         gamma = mix(gamma, 0.72, max(moving, disocc));
 // sf:TAA_POLISH&MOTION_VECTORS+
         if (reactive > 0.0) {
-            gamma = mix(gamma, 0.80, reactive);
+            gamma = rs_reactive_gamma(gamma, reactive);
         }
 // sf:TAA_POLISH+
         let lo = mu - gamma * sigma;
@@ -1274,19 +1297,15 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let cur = rs_ycocg(rs_tm(c));
         // Anti-flicker luminance stability on near-static sub-pixel highlights without blurring motion.
         let luma_diff = abs(cur.x - h.x) / max(max(cur.x, h.x), 0.05);
-// sf:TAA_POLISH&!MOTION_VECTORS+
         let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, disocc));
-// sf:TAA_POLISH&MOTION_VECTORS+
-        let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, disocc)) * (1.0 - reactive);
-// sf:TAA_POLISH+
         let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
         var a = mix(0.06, 0.35, clamp(speed / 35.0, 0.0, 1.0) * 0.55 + moving * 0.20);
-        a = a * anti_flicker;
 // sf:TAA_POLISH&MOTION_VECTORS+
         if (reactive > 0.0) {
-            a = max(a, mix(0.06, 0.45, reactive));
+            a = rs_reactive_alpha(a, 0.06, 0.45, reactive, cur.x, m1.x, sig9.x);
         }
 // sf:TAA_POLISH+
+        a = a * anti_flicker;
         a = mix(a, 0.85, disocc);
         a = max(a, 1.0 / (skyu.taa.y + 1.0));
         if (taau_on) {
@@ -1388,7 +1407,7 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
 // sf:MOTION_VECTORS+
     if (reactive > 0.0) {
-        gamma = mix(gamma, 0.80, reactive);
+        gamma = rs_reactive_gamma(gamma, reactive);
     }
 // sf:end
     let lo = m1 - gamma * sigma;
@@ -1413,7 +1432,10 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var a = mix(skyu.taa.z, 0.35, clamp(speed / 40.0, 0.0, 1.0) * 0.5 + moving * 0.15);
 // sf:MOTION_VECTORS+
     if (reactive > 0.0) {
-        a = max(a, mix(skyu.taa.z, 0.42, reactive));
+        let luma_diff = abs(cur.x - h.x) / max(max(cur.x, h.x), 0.05);
+        let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - moving);
+        let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
+        a = rs_reactive_alpha(a, skyu.taa.z, 0.42, reactive, cur.x, m1.x, sigma.x) * anti_flicker;
     }
 // sf:end
     if (SF_CAM_RESOLVE) {

@@ -3,9 +3,9 @@
 // `look_common_source()`, `sky_light_core.wgsl`, and `LOOK_EXT_WGSL`.
 //
 // Writes `vec4<f32>(2000.0 + reactive * 1000.0, 0.0, 0.0, 1.0)` into `sky-velocity` (`Rg16Float`)
-// using read-only reversed-Z depth (`Greater`) so moving waves, whitecaps, and glints tighten
-// TAA history rejection without smearing, while `motion_blur.wgsl` (`abs(v.x) < 1000.0`) ignores
-// the reactive band and keeps camera-only motion blur clean.
+// using read-only reversed-Z depth (`Greater`) so steeper foreground ripples and breaking surf
+// tighten TAA history rejection gently without triggering grazing specular fireflies, while
+// `motion_blur.wgsl` (`abs(v.x) < 1000.0`) ignores the reactive band for camera-only motion blur.
 
 @group(0) @binding(0) var<uniform> wu: WaterU;
 @group(0) @binding(1) var w_field: texture_2d<f32>;
@@ -155,6 +155,21 @@ fn vs_vel(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     return o;
 }
 
+/// Reactive TAA weight for an ocean/bay fragment at view offset `to_cam`, shore signed
+/// distance `signed` (m), and beach weight `beach` (0..1).
+/// Grazing and mid/far wave facets suffer sub-pixel specular fireflies if TAA history is
+/// rejected aggressively, so grazing/distant open water stays gently reactive (`~0.05`)
+/// while steeper foreground ripples (`dist < 65 m`, `elev > 0.09`) and breaking beach
+/// surf foam carry mild reactivity (`~0.16..0.32`).
+fn w_vel_reactive(to_cam: vec3<f32>, signed: f32, beach: f32) -> f32 {
+    let dist = length(to_cam);
+    let elev = abs(to_cam.y) / max(dist, 1e-3);
+    let near_w = 1.0 - smoothstep(10.0, 65.0, dist);
+    let angle_w = smoothstep(0.09, 0.24, elev);
+    let surf_w = beach * smoothstep(35.0, 0.0, signed) * (1.0 - smoothstep(20.0, 90.0, dist));
+    return clamp(0.05 + 0.21 * near_w * angle_w + 0.08 * surf_w, 0.05, 0.32);
+}
+
 @fragment
 fn fs_vel(in: VelOut) -> @location(0) vec4<f32> {
     if (skyu.taa.w <= 0.0005 && (u32(look.fog_color.w + 0.5) & 256u) == 0u) {
@@ -180,7 +195,6 @@ fn fs_vel(in: VelOut) -> @location(0) vec4<f32> {
     if (wv_feat(4096u) && w_in_hull(in.world)) {
         discard;
     }
-    let dist = length(wu.cam.xyz - in.world);
-    let reactive = clamp(mix(0.80, 0.35, smoothstep(80.0, 900.0, dist)) + 0.15 * smoothstep(120.0, 0.0, signed), 0.20, 0.95);
+    let reactive = w_vel_reactive(wu.cam.xyz - in.world, signed, beach);
     return vec4<f32>(2000.0 + reactive * 1000.0, 0.0, 0.0, 1.0);
 }

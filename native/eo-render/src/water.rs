@@ -3085,6 +3085,94 @@ fn check_mirror() {
         assert!(moored.vel_s[0].abs() < 1e-4 && moored.vel_s[2].abs() < 1e-4, "moored boat stays horizontally stationary");
         assert!(moored.vel_s[1] < -0.05, "moored boat carries downward heave ({})", moored.vel_s[1]);
     }
+
+    #[test]
+    fn water_velocity_reactive_tapers_grazing_waves_and_validates() {
+        use wgpu::naga;
+        let bits = ShaderBits { features: FEAT_ALL, parts: eo_water::switches::ALL, debug: 0.0, optics: false };
+        for (label, features) in [
+            ("mv_min", ShaderFeatures { motion_vectors: true, ..ShaderFeatures::NONE }),
+            ("mv_all", ShaderFeatures { motion_vectors: true, ..ShaderFeatures::ALL }),
+        ] {
+            let src = look::with_shader_features(features, || {
+                let common = common_source(false, bits);
+                velocity_source(&common)
+            });
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("water_velocity {label}: {}", e.emit_to_string(&src)));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("water_velocity {label}: {}", e.emit_to_string(&src)));
+            assert!(module.entry_points.iter().any(|e| e.name == "vs_vel"), "{label}: missing vs_vel");
+            assert!(module.entry_points.iter().any(|e| e.name == "fs_vel"), "{label}: missing fs_vel");
+            #[cfg(target_os = "macos")]
+            {
+                let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                    .unwrap_or_else(|e| panic!("water_velocity {label} MSL: {e:?}"));
+            }
+            let _ = info;
+        }
+
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP water velocity GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let wvel = crate::wgsl!("water_velocity.wgsl");
+        let helper = &wvel[wvel.find("fn w_vel_reactive(").unwrap()..wvel.find("@fragment").unwrap()];
+        let src = format!(
+            "@group(0) @binding(0) var<storage, read_write> out: array<f32, 5>;\n{helper}\n\
+            @compute @workgroup_size(1)\n\
+            fn check_reactive() {{\n\
+                out[0] = w_vel_reactive(vec3<f32>(45.0, 2.68, 0.0), 35.0, 0.0);\n\
+                out[1] = w_vel_reactive(vec3<f32>(200.0, 80.0, 0.0), 150.0, 0.0);\n\
+                out[2] = w_vel_reactive(vec3<f32>(11.5, 2.68, 0.0), 6.0, 0.0);\n\
+                out[3] = w_vel_reactive(vec3<f32>(12.0, 3.0, 0.0), 5.0, 1.0);\n\
+                out[4] = w_vel_reactive(vec3<f32>(0.0, 0.0, 0.0), 0.0, 0.0);\n\
+            }}\n"
+        );
+        let d = &ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water_velocity_reactive_test"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("check_reactive"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let size = 5 * 4;
+        let out = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        let got: Vec<f32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        let [grazing_mid, aerial_far, fg_bay, close_surf, zero_dist] = [got[0], got[1], got[2], got[3], got[4]];
+        assert!((0.04..=0.08).contains(&grazing_mid), "grazing mid-Bay must stay gently reactive ({grazing_mid})");
+        assert!((0.04..=0.08).contains(&aerial_far), "distant aerial Bay must stay gently reactive ({aerial_far})");
+        assert!((0.16..=0.30).contains(&fg_bay) && fg_bay > grazing_mid + 0.10, "foreground Bay ripples stay mildly reactive ({fg_bay} vs {grazing_mid})");
+        assert!(close_surf > fg_bay && close_surf <= 0.35, "close beach surf carries slightly stronger reactivity ({close_surf} vs {fg_bay})");
+        assert!(zero_dist.is_finite() && (0.04..=0.35).contains(&zero_dist), "zero-distance guard stays finite ({zero_dist})");
+    }
 }
 
 /// Match hulls across frames by waterline dimensions & nearest position so distance-sorted

@@ -5147,6 +5147,103 @@ mod tests {
         }
     }
 
+    #[test]
+    fn motion_vectors_reactive_taa_suppresses_specular_fireflies_and_validates() {
+        use crate::look::ShaderFeatures as F;
+        // Medium & --no-motion-vectors must strip every reactive/debug helper completely.
+        for (label, f) in [
+            ("medium/none", F::NONE),
+            ("medium/all", F::ALL),
+            ("taa_polish_no_mv", F { taa_polish: true, taau: true, camera: true, camera_bits: crate::cine_post::CAM_BIT_RESOLVE, ..F::ALL }),
+        ] {
+            let selected = crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")));
+            assert!(
+                !selected.contains("rs_vel_debug") && !selected.contains("rs_reactive_alpha") && !selected.contains("rs_reactive_gamma"),
+                "{label}: motion-vector reactive code must be absent when off"
+            );
+        }
+        // Validate WGSL + macOS MSL across legacy, taa_polish, and taa_polish+taau+camera permutations.
+        for (label, f) in [
+            ("legacy+mv", F { motion_vectors: true, ..F::ALL }),
+            ("polish+mv", F { taa_polish: true, motion_vectors: true, ..F::ALL }),
+            ("polish+taau+cam+mv", F { taa_polish: true, taau: true, camera: true, camera_bits: crate::cine_post::CAM_BIT_RESOLVE, motion_vectors: true, ..F::ALL }),
+        ] {
+            crate::look::with_shader_features(f, || {
+                let common = crate::look::look_common_source();
+                let src = resolve_source(&common);
+                assert!(src.contains("fn rs_reactive_alpha(") && src.contains("fn rs_reactive_gamma("), "{label}");
+                let (m, _) = validate_wgsl(&format!("sky_resolve {label}"), &src);
+                assert!(m.entry_points.iter().any(|e| e.name == "resolve_fs"), "{label}");
+            });
+        }
+
+        // Execute the production WGSL helpers on the GPU to verify specular fireflies vs coherent motion.
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP reactive TAA GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let resolve = crate::wgsl!("sky_resolve.wgsl");
+        let helpers = &resolve[resolve.find("fn rs_reactive_gamma(").unwrap()..resolve.find("// sf:end\n\n@vertex").unwrap()];
+        let src = format!(
+            "@group(0) @binding(0) var<storage, read_write> out: array<f32, 6>;\n{helpers}\n\
+            @compute @workgroup_size(1)\n\
+            fn check_reactive_taa() {{\n\
+                out[0] = rs_reactive_gamma(2.0, 0.05);\n\
+                out[1] = rs_reactive_gamma(2.0, 0.85);\n\
+                // 1-px white specular firefly (cur=0.67, 8 neighbors=0.20 -> m1=0.2522, sig9=0.1477)\n\
+                out[2] = rs_reactive_alpha(0.06, 0.06, 0.45, 0.32, 0.67, 0.252222, 0.147692);\n\
+                // 2-px grazing specular glint pair (2 px=0.67, 7 px=0.20 -> m1=0.3044, sig9=0.1955)\n\
+                out[3] = rs_reactive_alpha(0.06, 0.06, 0.45, 0.25, 0.67, 0.304444, 0.195506);\n\
+                // 3-px coherent rain streak at any angle (3 px=0.55, 6 px=0.20 -> m1=0.3167, sig9=0.1650)\n\
+                out[4] = rs_reactive_alpha(0.06, 0.06, 0.45, 0.85, 0.55, 0.316667, 0.164992);\n\
+                // 4-px coherent foreground foam patch (4 px=0.55, 5 px=0.20 -> m1=0.3556, sig9=0.1739)\n\
+                out[5] = rs_reactive_alpha(0.06, 0.06, 0.45, 0.24, 0.55, 0.355556, 0.173916);\n\
+            }}\n"
+        );
+        let d = &ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky_resolve_reactive_taa_test"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("check_reactive_taa"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let size = 6 * 4;
+        let out = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        let got: Vec<f32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        let [gamma_water, gamma_rain, a_firefly1, a_glint2, a_rain3, a_foam4] = [got[0], got[1], got[2], got[3], got[4], got[5]];
+        assert!(gamma_water > 1.98, "low-reactive grazing water must keep wide variance box ({gamma_water})");
+        assert!(gamma_rain < 1.30, "high-reactive rain streak must tighten variance box ({gamma_rain})");
+        assert!(a_firefly1 <= 0.061, "1-px specular firefly must stay damped to baseline alpha ({a_firefly1})");
+        assert!(a_glint2 < 0.085, "2-px specular glint pair must be strongly damped ({a_glint2})");
+        assert!(a_rain3 > 0.34, "3-px coherent rain streak must stay responsive ({a_rain3})");
+        assert!(a_foam4 > 0.11 && a_foam4 < 0.18, "4-px coherent foreground foam stays mildly crisper ({a_foam4})");
+    }
+
     /// (`--far-haze`) the skyline aerial's day pull-back toward the sun only: the resolve
     /// validates with the switch's code in (and with the air and the lens beside it); off, the
     /// resolve's text is that of a feature set that never heard of the switch.
