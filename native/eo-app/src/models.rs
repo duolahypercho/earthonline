@@ -549,6 +549,9 @@ fn collect_interior_shop_lights(
     if let Some(sm) = &world.supermarket {
         out.extend(supermarket_shop_lights(sm));
     }
+    if let Some(lm) = &world.landmarks {
+        out.extend(crate::fillmore_geary::architectural_shop_lights(&lm.lights));
+    }
     if interior_volumes {
         if let Some(st) = &world.station
             && let Some(ls) = st.lights_spec()
@@ -1419,7 +1422,13 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         // the landmarks' lights in the same gather, first so the cap
         // keeps them (none: the JS bridges and pier carry no lights).
         if let Some(l) = &world.landmarks {
-            lamps.splice(0..0, eo_render::landmarks::sky_lamps(&l.lights));
+            let sky_eligible: Vec<eo_landmarks::LandmarkLight> = l
+                .lights
+                .iter()
+                .copied()
+                .filter(|ll| !crate::fillmore_geary::is_recessed_bridge_downlight(ll))
+                .collect();
+            lamps.splice(0..0, eo_render::landmarks::sky_lamps(&sky_eligible));
             if args.look.interior_volumes {
                 let dusk_interior: Vec<eo_landmarks::LandmarkLight> = eo_landmarks::lights::all_landmark_interior_lights()
                     .into_iter()

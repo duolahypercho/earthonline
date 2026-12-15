@@ -635,7 +635,8 @@ pub(crate) fn is_muni_transit_corridor_lane(lane: &Lane) -> bool {
 /// arterial corridors use `GEARY_FRONTAGE_BUS_KIND_MIX` / `FILLMORE_BUS_CORRIDOR_KIND_MIX`
 /// (10% Muni bus); all other SF streets use exact default `pick_kind(roll)`.
 pub(crate) fn pick_kind_for_lane(lane: &Lane, roll: f64) -> u8 {
-    if lane.role == geom::LaneRole::BusOnly
+    if (lane.role == geom::LaneRole::BusOnly
+        || crate::stalls::is_fillmore_geary_north_red_bus_lane(&lane.pts))
         && lane.allows_vehicle(
             crate::output::KIND_BUS,
             PRESENTED_LENGTH[3] as f64,
@@ -6298,6 +6299,71 @@ mod transit_corridor_tests {
                 );
             }
         }
+
+        // NE & NW Geary North-curb red `38/38R` transit-only lanes (`lx ∈ [-136, +135], lz ∈ [-20.5, -17.0]`)
+        // strictly reject private cars/taxis/vans/trucks and admit/spawn ONLY `KIND_BUS`, even if
+        // constructed as `Through` by upstream OSM road ingest.
+        let world_fg = |lx: f64, lz: f64| -> [f64; 2] {
+            const S_END: [f64; 2] = [-1188.4, -687.5];
+            const N_END: [f64; 2] = [-1193.7, -721.3];
+            let ox = 0.5 * (S_END[0] + N_END[0]);
+            let oz = 0.5 * (S_END[1] + N_END[1]);
+            let sx = S_END[0] - N_END[0];
+            let sz = S_END[1] - N_END[1];
+            let span = sx.hypot(sz);
+            let (vx, vz) = (sx / span, sz / span);
+            let (ux, uz) = (vz, -vx);
+            eo_data::groundscale::plan([ox + ux * lx + vx * lz, oz + uz * lx + vz * lz])
+        };
+        let ne_red_bus = make_lane(
+            "n84733312:0-forward-curb",
+            "tertiary",
+            geom::LaneRole::Through,
+            [world_fg(130.0, -18.7), world_fg(18.0, -18.7)],
+            0,
+        );
+        let nw_red_bus = make_lane(
+            "n254466692:0-forward-curb",
+            "tertiary",
+            geom::LaneRole::Through,
+            [world_fg(-18.0, -18.6), world_fg(-130.0, -18.3)],
+            0,
+        );
+        let ne_mixed_south = make_lane(
+            "n84733312:0-forward-inner",
+            "tertiary",
+            geom::LaneRole::Through,
+            [world_fg(130.0, -15.6), world_fg(18.0, -15.6)],
+            0,
+        );
+        for (label, net) in [("ne_red_bus", &ne_red_bus), ("nw_red_bus", &nw_red_bus)] {
+            let lane = &net.lanes[0];
+            assert_eq!(lane.role, geom::LaneRole::BusOnly, "{label} must promote to BusOnly");
+            assert!(lane.allows_vehicle(crate::output::KIND_BUS, 11.5, 2.55), "{label} must allow KIND_BUS");
+            for private_kind in [
+                crate::output::KIND_SEDAN,
+                crate::output::KIND_TAXI,
+                crate::output::KIND_TRUCK,
+                crate::output::KIND_MOTORCYCLE,
+            ] {
+                assert!(
+                    !lane.allows_vehicle(private_kind, 4.6, 1.9),
+                    "{label} must exclude private/non-bus vehicle kind {private_kind}"
+                );
+            }
+            for k in 0..20 {
+                let roll = (k as f64 + 0.5) / 20.0;
+                assert_eq!(
+                    u16::from(pick_kind_for_lane(lane, roll)),
+                    crate::output::KIND_BUS,
+                    "{label}: North Geary red bus lane must spawn strictly KIND_BUS"
+                );
+            }
+        }
+        assert!(
+            ne_mixed_south.lanes[0].allows_vehicle(crate::output::KIND_SEDAN, 4.6, 1.9),
+            "adjacent southern mixed WB frontage lane (lz=-15.6) must still allow private cars"
+        );
     }
 
     #[test]

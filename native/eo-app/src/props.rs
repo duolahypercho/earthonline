@@ -1235,8 +1235,8 @@ impl PropsRuntime {
             let (vx, vz) = (sx / span, sz / span);
             let inv_gs = 1.0 / eo_data::groundscale::scale().max(1e-6);
             for l in &lm.lights {
-                if l.covered_road {
-                    continue; // underpass bore already lit by `eo-structures` tunnel lights
+                if l.covered_road || crate::fillmore_geary::is_recessed_bridge_downlight(l) {
+                    continue; // underpass bore & recessed L3 canopy LEDs ride `GpuShopLight` (zero floating glare orbs!)
                 }
                 let dx = l.pos[0] - fg_center[0];
                 let dz = l.pos[2] - fg_center[1];
@@ -3201,8 +3201,9 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
             !(lx.abs() <= 130.0 && lz.abs() > 2.2 && lz > -9.85 && lz < 10.85)
         });
         // Keep sunken Geary trench, Fillmore Bridge, North Geary Rapid terracotta-red bus lane
-        // (`NO PARKING — TOW AWAY`), and SE `38/38R` bus stop clear of static parked cars while
-        // preserving legal SW (The Fillmore) and SE (Webster Tower, `lx >= +62 m`) metered stalls.
+        // (`NO PARKING — TOW AWAY`), SE `38/38R` bus stop, Steiner St green Class II bike lane,
+        // and SW Fillmore×Geary crosswalk + 6 m daylighting buffer clear of static parked cars
+        // while preserving legal SW (The Fillmore) and SE (Webster Tower, `lx >= +62 m`) stalls.
         // Shares exact geometry contract with `eo_sim::stalls::is_fillmore_geary_no_parking`.
         parked.retain(|c| !eo_sim::stalls::is_fillmore_geary_no_parking([c.pos[0] as f64, c.pos[2] as f64]));
         // Note: All Fillmore–Geary DataSF street trees (`Platanus`, `Eucalyptus nicholii`, `Podocarpus`,
