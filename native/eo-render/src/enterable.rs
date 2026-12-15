@@ -843,6 +843,39 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     let (storeys, _) = storey_floors(&planned.plan, &door, floor);
     let recess_top = storeys.iter().copied().find(|y| *y > sill + 1.0).unwrap_or(top).min(top);
     let inner = interior_of(&planned, &door, floor, &ring, b);
+    // (`--doelger-blueprint`) Detect a Tunnel Entry house where the upper living room spans over
+    // the front tunnel vestibule (`y >= sill`, `w > tunnel_void_front_w`) ahead of the open-sky
+    // stair lightwell. In that case the front mouth & cheek walls over the vestibule stop at
+    // `sill`, while the upper front wall above `sill` closes the living room to the street.
+    let tunnel_void_front_w: Option<f64> = inner
+        .rooms
+        .iter()
+        .filter(|r| r.storey >= 1 && r.floor_y >= sill - 0.15 && r.kind != "stair" && r.kind != "landing")
+        .filter(|r| r.rect[1] > rs0 + 0.25 && r.rect[0] < rs1 - 0.25 && r.rect[3] > w_leaf + 0.5)
+        .map(|r| r.rect[2])
+        .reduce(f64::min);
+    let mouth_recess_top = if tunnel_void_front_w.is_some() { sill.min(recess_top) } else { recess_top };
+    // Detect a front projecting walk-in bay window on the entry storey (`y >= sill`) so the front
+    // exterior collision wall opens across the bay mouth and closes along the bay glass facets.
+    let front_bay_cut: Option<(f64, f64, f64)> = if house_interior_detail() && !inner.bay_glass_facets.is_empty() {
+        let mut bs0 = f64::INFINITY;
+        let mut bs1 = f64::NEG_INFINITY;
+        for f in &inner.bay_glass_facets {
+            let (s_a, w_a) = (s_of(f.p0), w_of(f.p0));
+            let (s_b, w_b) = (s_of(f.p1), w_of(f.p1));
+            if w_a.max(w_b) > 0.10 && f.y1 > sill + 0.5 {
+                bs0 = bs0.min(s_a.min(s_b));
+                bs1 = bs1.max(s_a.max(s_b));
+            }
+        }
+        if bs1.is_finite() && bs1 - bs0 > 1.0 {
+            Some((bs0 + 0.06, bs1 - 0.06, sill))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let (mut walk, mut barrier) = (vec![], vec![]);
     // the outline's walls, open across the recess's mouth; the mouth's wall line
     let mut mouth_w: Option<f64> = None;
@@ -865,6 +898,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         }
         mouth_w = Some(mouth_w.map_or((wa + wc) / 2.0, |m: f64| m.max((wa + wc) / 2.0)));
         // the pieces of the edge outside [rs0, rs1] and (when open) the ground-floor garage opening
+        // and (when walk-in bay projects ahead of the wall) the upper-storey bay window portal
         let point = |s: f64| {
             let t = ((s - sa) / (sc - sa)).clamp(0.0, 1.0);
             [a[0] + dx * t, a[1] + dz * t]
@@ -876,6 +910,29 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
             .filter(|_| house_interior_detail())
             .map(|g| (g.s0.max(lo), g.s1.min(hi), g.y1.min(top)))
             .filter(|(g0, g1, _)| g1 - g0 > 1.5);
+        let bay_cut = front_bay_cut
+            .map(|(b0, b1, by0)| (b0.max(lo), b1.min(hi), by0))
+            .filter(|(b0, b1, _)| b1 - b0 > 1.0);
+        let mut emit_upper = |u0: f64, u1: f64, y_lo: f64| {
+            if u1 <= u0 + 0.01 || y_lo >= top {
+                return;
+            }
+            if let Some((b0, b1, by0)) = bay_cut {
+                if b0 < u1 && b1 > u0 && by0 < top {
+                    if u0 < b0 {
+                        quad(&mut barrier, point(u0), point(b0), y_lo, top);
+                    }
+                    if b1 < u1 {
+                        quad(&mut barrier, point(b1), point(u1), y_lo, top);
+                    }
+                    if by0 > y_lo + 0.01 {
+                        quad(&mut barrier, point(u0.max(b0)), point(u1.min(b1)), y_lo, by0);
+                    }
+                    return;
+                }
+            }
+            quad(&mut barrier, point(u0), point(u1), y_lo, top);
+        };
         let mut wall_span = |a_s: f64, b_s: f64| {
             if b_s <= a_s + 0.01 {
                 return;
@@ -883,27 +940,36 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
             if let Some((g0, g1, gy1)) = garage_cut {
                 if g0 < b_s && g1 > a_s {
                     if a_s < g0 {
-                        quad(&mut barrier, point(a_s), point(g0), foot, top);
+                        emit_upper(a_s, g0, foot);
                     }
                     if g1 < b_s {
-                        quad(&mut barrier, point(g1), point(b_s), foot, top);
+                        emit_upper(g1, b_s, foot);
                     }
                     if gy1 < top {
-                        quad(&mut barrier, point(a_s.max(g0)), point(b_s.min(g1)), gy1, top);
+                        emit_upper(a_s.max(g0), b_s.min(g1), gy1);
                     }
                     return;
                 }
             }
-            quad(&mut barrier, point(a_s), point(b_s), foot, top);
+            emit_upper(a_s, b_s, foot);
         };
         wall_span(lo, rs0.min(hi));
         wall_span(rs1.max(lo), hi);
-        // the front wall over the recess's mouth, from its top up
-        if recess_top < top {
-            quad(&mut barrier, point(lo.max(rs0)), point(hi.min(rs1)), recess_top, top);
+        // the front wall over the recess's mouth, from its top up (for tunnel entries, from `sill` up!)
+        if mouth_recess_top < top {
+            quad(&mut barrier, point(lo.max(rs0)), point(hi.min(rs1)), mouth_recess_top, top);
         }
     }
     let mouth_w = mouth_w.unwrap_or(0.0);
+    // Close the perimeter of any projecting front walk-in bay window along its glass facets so
+    // players can step inside the curved/canted bay without walking out into thin air.
+    if front_bay_cut.is_some() {
+        for f in &inner.bay_glass_facets {
+            if w_of(f.p0).max(w_of(f.p1)) > 0.05 && f.y1 > sill + 0.5 {
+                quad(&mut barrier, f.p0, f.p1, sill, top);
+            }
+        }
+    }
     // Flat walkable/driveable apron across the open garage door mouth so cars & walkers enter smoothly.
     if house_interior_detail()
         && let Some(g) = &inner.garage_opening
@@ -916,8 +982,55 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     }
     // the recess: cheeks, the leaf's wall open across the doorway, its floor
     if mouth_w - w_leaf > 0.05 {
-        quad(&mut barrier, at(rs0, mouth_w), at(rs0, w_leaf), foot, recess_top);
-        quad(&mut barrier, at(rs1, mouth_w), at(rs1, w_leaf), foot, recess_top);
+        let emit_cheek = |barrier: &mut Vec<Tri>, s_cheek: f64, w_hi: f64, w_lo: f64, y_top: f64, allow_l0_doors: bool| {
+            if w_hi <= w_lo + 0.02 || y_top <= foot + 0.02 {
+                return;
+            }
+            if !allow_l0_doors {
+                quad(barrier, at(s_cheek, w_hi), at(s_cheek, w_lo), foot, y_top);
+                return;
+            }
+            // Cut ground-floor interior doors (e.g., tunnel vestibule -> tandem garage side door)
+            // cleanly through the lower cheek wall while keeping the header above the doorway closed.
+            let mut cuts: Vec<(f64, f64)> = inner
+                .doors
+                .iter()
+                .filter(|d| d.storey == 0 && d.along_s && (d.at[0] - s_cheek).abs() < 0.32 && d.at[1] > w_lo && d.at[1] < w_hi)
+                .map(|d| ((d.at[1] - d.width * 0.5).max(w_lo), (d.at[1] + d.width * 0.5).min(w_hi)))
+                .filter(|(a, b)| b - a > 0.25)
+                .collect();
+            if cuts.is_empty() {
+                quad(barrier, at(s_cheek, w_hi), at(s_cheek, w_lo), foot, y_top);
+                return;
+            }
+            cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let door_head = (floor + 2.05).min(y_top);
+            let mut cur = w_lo;
+            for (c0, c1) in cuts {
+                if c0 > cur + 0.02 {
+                    quad(barrier, at(s_cheek, c0), at(s_cheek, cur), foot, y_top);
+                }
+                if door_head < y_top - 0.02 {
+                    quad(barrier, at(s_cheek, c1), at(s_cheek, c0), door_head, y_top);
+                }
+                cur = cur.max(c1);
+            }
+            if w_hi > cur + 0.02 {
+                quad(barrier, at(s_cheek, w_hi), at(s_cheek, cur), foot, y_top);
+            }
+        };
+        if let Some(wf) = tunnel_void_front_w {
+            let wf_clamped = wf.clamp(w_leaf + 0.05, mouth_w - 0.05);
+            // Front covered tunnel vestibule: cheek stops at `sill` so L1 living room spans freely over it!
+            emit_cheek(&mut barrier, rs0, mouth_w, wf_clamped, sill.min(recess_top), true);
+            emit_cheek(&mut barrier, rs1, mouth_w, wf_clamped, sill.min(recess_top), true);
+            // Open-sky stair lightwell behind the tunnel overhang: cheek rises to `recess_top`.
+            emit_cheek(&mut barrier, rs0, wf_clamped, w_leaf, recess_top, false);
+            emit_cheek(&mut barrier, rs1, wf_clamped, w_leaf, recess_top, false);
+        } else {
+            emit_cheek(&mut barrier, rs0, mouth_w, w_leaf, recess_top, true);
+            emit_cheek(&mut barrier, rs1, mouth_w, w_leaf, recess_top, true);
+        }
         flat(&mut walk, &[at(rs0, w_leaf), at(rs1, w_leaf), at(rs1, mouth_w + MOUTH_APRON_M), at(rs0, mouth_w + MOUTH_APRON_M)], floor);
     }
     quad(&mut barrier, at(rs0, w_leaf), at(door.s0, w_leaf), foot, recess_top);

@@ -95,6 +95,8 @@ pub struct PlanWindow {
     pub style: Option<String>,
     #[serde(default)]
     pub faces: Option<String>,
+    #[serde(default)]
+    pub wall_faces_m: [f64; 2],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -264,28 +266,92 @@ pub fn all() -> &'static [HousePlan] {
     })
 }
 
+/// Whether `id` is one of the 1940s Doelger / Outer Sunset blueprint templates
+/// (`sunset-doelger-master` Option A or `sunset-terrazzo-open` Option B).
+pub fn is_doelger_plan(id: &str) -> bool {
+    id.starts_with("sunset-doelger") || id.starts_with("sunset-terrazzo")
+}
+
 /// The templates a house may take, in the order to try them: its archetype's with its
 /// storey count, first those whose size range holds the frame (with 10 % grace), then the
 /// rest nearest in size first; within each, a weighted shuffle by each template's share,
 /// from `seed` (the fitter takes the first that fits the house).
+///
+/// When `doelger_active()`, prioritizes `sunset-doelger-master` (tunnel entry) and
+/// `sunset-terrazzo-open` (open terrazzo stair) for 2-storey `stucco-row` houses;
+/// when `!doelger_blueprint()`, filters both out so `--no-doelger-blueprint` restores
+/// `sunset-classic` 1:1.
 pub fn candidates<'a>(plans: &'a [HousePlan], archetype: &str, storeys: usize, width: f64, depth: f64, seed: u32) -> Vec<&'a HousePlan> {
+    candidates_for(plans, archetype, storeys, width, depth, seed, None)
+}
+
+/// Like `candidates`, with an optional exterior-entry hint (`Some(true)` for a tunnel-entry
+/// facade such as `sf-building-ds91422`, `Some(false)` for an open-terrazzo-stair facade).
+pub fn candidates_for<'a>(
+    plans: &'a [HousePlan],
+    archetype: &str,
+    storeys: usize,
+    width: f64,
+    depth: f64,
+    seed: u32,
+    prefer_tunnel: Option<bool>,
+) -> Vec<&'a HousePlan> {
     let within = |r: Option<[f64; 2]>, v: f64| r.is_none_or(|[lo, hi]| v >= lo * 0.9 && v <= hi * 1.1);
     let off = |r: Option<[f64; 2]>, v: f64| r.map_or(0.0, |[lo, hi]| (lo * 0.9 - v).max(v - hi * 1.1).max(0.0) / v.max(1.0));
+    let allow_doelger = doelger_blueprint();
+    let boost_doelger = doelger_active() && archetype == "stucco-row" && storeys == 2;
+    let tier = |p: &HousePlan| -> u8 {
+        if !boost_doelger {
+            return 0;
+        }
+        match prefer_tunnel {
+            Some(true) => {
+                if p.id == "sunset-doelger-master" {
+                    0
+                } else if p.id == "sunset-terrazzo-open" {
+                    1
+                } else {
+                    2
+                }
+            }
+            Some(false) => {
+                if p.id == "sunset-terrazzo-open" {
+                    0
+                } else if p.id == "sunset-doelger-master" {
+                    1
+                } else {
+                    2
+                }
+            }
+            None => {
+                if is_doelger_plan(&p.id) {
+                    0
+                } else {
+                    1
+                }
+            }
+        }
+    };
     // Efraimidis-Spirakis: u^(1/w) per template, u from the seed and the template's id
     let key = |p: &HousePlan| {
         let h = crate::rng::hash_seed(&format!("{seed}:{}", p.id));
         let u = (f64::from(h) + 1.0) / (f64::from(u32::MAX) + 2.0);
         u.powf(1.0 / p.selection_weight.max(1e-3))
     };
-    let mut all: Vec<(&HousePlan, bool, f64, f64)> = plans
+    let mut all: Vec<(&HousePlan, bool, u8, f64, f64)> = plans
         .iter()
         .filter(|p| p.archetype == archetype && p.storeys == storeys && p.levels.len() == storeys)
+        .filter(|p| allow_doelger || !is_doelger_plan(&p.id))
         .map(|p| {
             let fits = within(p.fits.width_m, width) && within(p.fits.depth_m, depth);
-            (p, fits, off(p.fits.width_m, width) + off(p.fits.depth_m, depth), key(p))
+            (p, fits, tier(p), off(p.fits.width_m, width) + off(p.fits.depth_m, depth), key(p))
         })
         .collect();
-    all.sort_by(|a, b| b.1.cmp(&a.1).then(if a.1 { std::cmp::Ordering::Equal } else { a.2.total_cmp(&b.2) }).then(b.3.total_cmp(&a.3)));
+    all.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then(if a.1 { a.2.cmp(&b.2) } else { a.3.total_cmp(&b.3).then(a.2.cmp(&b.2)) })
+            .then(b.4.total_cmp(&a.4))
+    });
     all.into_iter().map(|e| e.0).collect()
 }
 
@@ -297,11 +363,15 @@ pub fn choose<'a>(plans: &'a [HousePlan], archetype: &str, storeys: usize, width
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static FLAG_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn the_templates_load_and_every_stucco_row_size_has_one() {
+        let _guard = FLAG_LOCK.lock().unwrap();
         let plans = all();
-        assert!(plans.len() >= 4, "{} templates", plans.len());
+        assert!(plans.len() >= 15, "{} templates", plans.len());
         for p in plans {
             assert_eq!(p.levels.len(), p.storeys, "{}", p.id);
             for lv in &p.levels {
@@ -322,5 +392,45 @@ mod tests {
         }
         assert!(seen.len() >= 2, "{seen:?}");
         assert!(choose(plans, "stucco-row", 7, 8.0, 16.0, 1).is_none());
+    }
+
+    #[test]
+    fn doelger_master_and_terrazzo_open_load_and_respect_kill_switch() {
+        let _guard = FLAG_LOCK.lock().unwrap();
+        let prev_bp = doelger_blueprint();
+        let prev_bay = crate::archetypes::stucco_row::open_bay_windows();
+        let plans = all();
+
+        let master = plans.iter().find(|p| p.id == "sunset-doelger-master").expect("sunset-doelger-master");
+        assert_eq!(master.storeys, 2);
+        assert!((master.levels[0].height_m - 2.78).abs() < 1e-6);
+        assert!((master.levels[1].height_m - 3.02).abs() < 1e-6);
+        assert!(master.levels[1].rooms.iter().any(|r| r.id == "center_patio" && r.is_open_sky() && !r.is_void()));
+        assert!(master.levels[1].rooms.iter().any(|r| r.id == "entry_void" && r.is_open_sky() && r.is_void()));
+        assert!(master.levels[1].rooms.iter().any(|r| r.id == "living" && !r.extra_rects.is_empty() && r.ceiling_cove_m == Some(0.14)));
+        assert!(master.levels[1].doors.iter().any(|d| d.from == "living" && d.to == "dining" && d.style.as_deref() == Some("arched")));
+        assert!(master.levels[1].skylights.len() >= 2);
+        assert!(master.levels[1].bays.iter().any(|b| b.kind == "curved-5" && (b.depth_m - 0.75).abs() < 1e-6));
+
+        let open = plans.iter().find(|p| p.id == "sunset-terrazzo-open").expect("sunset-terrazzo-open");
+        assert!(open.levels[1].bays.iter().any(|b| b.kind == "canted-3"));
+        assert!(open.levels[1].rooms.iter().any(|r| r.id == "center_patio" && r.is_open_sky()));
+
+        // When doelger_active(), tunnel hint picks sunset-doelger-master first, open-stair hint picks sunset-terrazzo-open first.
+        set_doelger_blueprint(true);
+        crate::archetypes::stucco_row::set_open_bay_windows(true);
+        let c_tunnel = candidates_for(plans, "stucco-row", 2, 8.0, 16.0, 42, Some(true));
+        assert_eq!(c_tunnel.first().map(|p| p.id.as_str()), Some("sunset-doelger-master"));
+        let c_open = candidates_for(plans, "stucco-row", 2, 8.0, 16.0, 42, Some(false));
+        assert_eq!(c_open.first().map(|p| p.id.as_str()), Some("sunset-terrazzo-open"));
+
+        // When --no-doelger-blueprint, both new templates are excluded so sunset-classic restores 1:1.
+        set_doelger_blueprint(false);
+        let c_off = candidates(plans, "stucco-row", 2, 8.0, 16.0, 42);
+        assert!(c_off.iter().all(|p| !is_doelger_plan(&p.id)), "kill switch must exclude Doelger plans");
+        assert!(c_off.iter().any(|p| p.id == "sunset-classic"));
+
+        set_doelger_blueprint(prev_bp);
+        crate::archetypes::stucco_row::set_open_bay_windows(prev_bay);
     }
 }

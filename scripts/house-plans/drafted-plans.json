@@ -16847,5 +16847,1911 @@
         }
       }
     ]
+  },
+  {
+    "id": "sunset-doelger-master",
+    "name": "1940s Henry Doelger tunnel-entry center-patio house",
+    "archetype": "stucco-row",
+    "era": "1940s",
+    "era_reference_year": 1940,
+    "units": 1,
+    "storeys": 2,
+    "front_width_m": 8.0,
+    "depth_m": 16.0,
+    "height_m": 6.75,
+    "selection_weight": 0.55,
+    "exterior_wall_m": 0.28,
+    "partition_m": 0.12,
+    "between_units_m": 0.15,
+    "side_windows": false,
+    "side_window_policy": "front, back, and interior open-sky courts only",
+    "fits": {
+      "width_m": [7.4, 12.5],
+      "depth_m": [14.6, 21.0]
+    },
+    "levels": [
+      {
+        "name": "Street level (tunnel vestibule, tandem garage & garden suite)",
+        "height_m": 2.78,
+        "rooms": [
+          {
+            "id": "tunnel_vestibule",
+            "name": "Arched tunnel vestibule",
+            "kind": "entry",
+            "rect": [6.0, 0.28, 7.72, 2.15]
+          },
+          {
+            "id": "entry_stair",
+            "name": "Front entry stair",
+            "kind": "stair",
+            "rect": [6.0, 2.15, 7.72, 5.75]
+          },
+          {
+            "id": "entry_storage",
+            "name": "Under-stair storage",
+            "kind": "storage",
+            "rect": [6.0, 5.87, 7.72, 7.4]
+          },
+          {
+            "id": "tandem_garage",
+            "name": "2-Car tandem garage",
+            "kind": "garage",
+            "rect": [0.28, 0.28, 5.88, 7.4],
+            "extra_rects": [
+              [0.28, 7.4, 4.28, 9.52]
+            ]
+          },
+          {
+            "id": "laundry_mech",
+            "name": "Laundry and mechanical",
+            "kind": "utility",
+            "rect": [4.4, 7.52, 7.72, 9.52]
+          },
+          {
+            "id": "service_hall",
+            "name": "Lower stair hall",
+            "kind": "hall",
+            "rect": [0.28, 9.64, 5.88, 10.68],
+            "extra_rects": [
+              [4.88, 10.68, 5.88, 12.64]
+            ]
+          },
+          {
+            "id": "service_bottom",
+            "name": "Interior stair bottom landing",
+            "kind": "landing",
+            "rect": [0.28, 10.68, 1.2, 11.6]
+          },
+          {
+            "id": "service_stair",
+            "name": "Enclosed interior stair",
+            "kind": "stair",
+            "rect": [1.2, 10.68, 4.76, 11.6]
+          },
+          {
+            "id": "lower_bath",
+            "name": "Three-quarter garden bath",
+            "kind": "bath",
+            "rect": [6.0, 9.64, 7.72, 11.6]
+          },
+          {
+            "id": "garden_family",
+            "name": "Rear garden family room",
+            "kind": "living",
+            "rect": [0.28, 11.72, 4.76, 15.72]
+          },
+          {
+            "id": "mud_closet",
+            "name": "Garden storage closet",
+            "kind": "storage",
+            "rect": [6.0, 11.72, 7.72, 12.64]
+          },
+          {
+            "id": "garden_mudroom",
+            "name": "Garden mudroom",
+            "kind": "entry",
+            "rect": [4.88, 12.76, 7.72, 15.72]
+          }
+        ],
+        "doors": [
+          {
+            "id": "d01",
+            "from": "outside",
+            "to": "tunnel_vestibule",
+            "at": [6.86, 0.14],
+            "width_m": 1.65,
+            "type": "open_passage",
+            "style": "arched",
+            "axis": "y",
+            "wall_faces_m": [0.0, 0.28]
+          },
+          {
+            "id": "d02",
+            "from": "tunnel_vestibule",
+            "to": "entry_stair",
+            "at": [6.86, 2.15],
+            "width_m": 1.52,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [2.15, 2.15]
+          },
+          {
+            "id": "d03",
+            "from": "tunnel_vestibule",
+            "to": "tandem_garage",
+            "at": [5.94, 1.25],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "tandem_garage"
+          },
+          {
+            "id": "d04",
+            "from": "outside",
+            "to": "tandem_garage",
+            "at": [3.08, 0.14],
+            "width_m": 2.7,
+            "type": "vehicle",
+            "axis": "y",
+            "wall_faces_m": [0.0, 0.28],
+            "height_m": 2.18
+          },
+          {
+            "id": "d05",
+            "from": "tandem_garage",
+            "to": "entry_storage",
+            "at": [5.94, 6.64],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "tandem_garage"
+          },
+          {
+            "id": "d06",
+            "from": "tandem_garage",
+            "to": "laundry_mech",
+            "at": [4.34, 8.52],
+            "width_m": 1.3,
+            "type": "open_passage",
+            "axis": "x",
+            "wall_faces_m": [4.28, 4.4]
+          },
+          {
+            "id": "d07",
+            "from": "tandem_garage",
+            "to": "service_hall",
+            "at": [2.5, 9.58],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [9.52, 9.64],
+            "height_m": 2.03,
+            "swing_into": "tandem_garage"
+          },
+          {
+            "id": "d08",
+            "from": "service_hall",
+            "to": "service_bottom",
+            "at": [0.74, 10.68],
+            "width_m": 0.92,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [10.68, 10.68]
+          },
+          {
+            "id": "d09",
+            "from": "service_bottom",
+            "to": "service_stair",
+            "at": [1.2, 11.14],
+            "width_m": 0.92,
+            "type": "open_passage",
+            "axis": "x",
+            "wall_faces_m": [1.2, 1.2]
+          },
+          {
+            "id": "d10",
+            "from": "service_hall",
+            "to": "lower_bath",
+            "at": [5.94, 10.2],
+            "width_m": 0.86,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "lower_bath"
+          },
+          {
+            "id": "d11",
+            "from": "service_hall",
+            "to": "garden_family",
+            "at": [4.82, 12.18],
+            "width_m": 0.82,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [4.76, 4.88],
+            "height_m": 2.03,
+            "swing_into": "garden_family"
+          },
+          {
+            "id": "d12",
+            "from": "service_hall",
+            "to": "garden_mudroom",
+            "at": [5.38, 12.7],
+            "width_m": 0.9,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "garden_mudroom"
+          },
+          {
+            "id": "d13",
+            "from": "garden_mudroom",
+            "to": "mud_closet",
+            "at": [6.86, 12.7],
+            "width_m": 0.81,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "garden_mudroom"
+          },
+          {
+            "id": "d14",
+            "from": "garden_family",
+            "to": "outside",
+            "at": [2.52, 15.86],
+            "width_m": 2.4,
+            "type": "exterior",
+            "axis": "y",
+            "wall_faces_m": [15.72, 16.0],
+            "height_m": 2.15
+          },
+          {
+            "id": "d15",
+            "from": "garden_mudroom",
+            "to": "outside",
+            "at": [6.8, 15.86],
+            "width_m": 0.91,
+            "type": "entry",
+            "axis": "y",
+            "wall_faces_m": [15.72, 16.0],
+            "height_m": 2.03,
+            "swing_into": "garden_mudroom"
+          }
+        ],
+        "windows": [
+          {
+            "id": "w01",
+            "room": "garden_family",
+            "wall": "back",
+            "at": [2.52],
+            "width_m": 2.4,
+            "sill_m": 0.05,
+            "head_m": 2.15,
+            "style": "french-doors",
+            "faces": "outside",
+            "wall_faces_m": [15.72, 16.0]
+          },
+          {
+            "id": "w02",
+            "room": "garden_mudroom",
+            "wall": "back",
+            "at": [5.6],
+            "width_m": 1.1,
+            "sill_m": 1.0,
+            "head_m": 2.1,
+            "faces": "outside",
+            "wall_faces_m": [15.72, 16.0]
+          }
+        ],
+        "stairs": [
+          {
+            "id": "s01",
+            "rect": [6.0, 2.15, 7.72, 5.75],
+            "rises_from_level": 0,
+            "run": "+y",
+            "risers": 15,
+            "riser_m": 0.18533333333333332,
+            "tread_m": 0.257,
+            "width_m": 1.72,
+            "headroom_m": 2.5,
+            "handrail": "right",
+            "guards": "open-sky lightwell cheeks",
+            "from_room": "entry_stair",
+            "bottom_landing": "tunnel_vestibule",
+            "to_level": 1,
+            "top_landing": "entry_porch_top",
+            "upper_void": "entry_void"
+          },
+          {
+            "id": "s02",
+            "rect": [1.2, 10.68, 4.76, 11.6],
+            "rises_from_level": 0,
+            "run": "+x",
+            "risers": 15,
+            "riser_m": 0.18533333333333332,
+            "tread_m": 0.254,
+            "width_m": 0.92,
+            "headroom_m": 2.5,
+            "handrail": "right",
+            "guards": "enclosed stairwell walls and top door",
+            "from_room": "service_stair",
+            "bottom_landing": "service_bottom",
+            "to_level": 1,
+            "top_landing": "center_hall",
+            "upper_void": "service_void"
+          }
+        ]
+      },
+      {
+        "name": "Main living level (walk-in bay, center patio & split bath)",
+        "height_m": 3.02,
+        "rooms": [
+          {
+            "id": "living",
+            "name": "Grand front living room",
+            "kind": "living",
+            "rect": [0.28, 0.28, 5.88, 4.48],
+            "extra_rects": [
+              [5.88, 0.28, 7.72, 2.15]
+            ],
+            "ceiling_cove_m": 0.14
+          },
+          {
+            "id": "entry_void",
+            "name": "Entry stair lightwell",
+            "kind": "lightwell",
+            "rect": [6.0, 2.15, 7.72, 5.75],
+            "floor": false,
+            "open_to_sky": true
+          },
+          {
+            "id": "entry_porch_top",
+            "name": "Top terrazzo porch",
+            "kind": "landing",
+            "rect": [6.0, 5.75, 7.72, 7.2]
+          },
+          {
+            "id": "coat",
+            "name": "Coat closet",
+            "kind": "storage",
+            "rect": [4.4, 4.6, 5.88, 5.63]
+          },
+          {
+            "id": "foyer",
+            "name": "Formal entry foyer",
+            "kind": "entry",
+            "rect": [4.4, 5.75, 5.88, 7.2],
+            "ceiling_cove_m": 0.1
+          },
+          {
+            "id": "dining",
+            "name": "Formal dining room",
+            "kind": "dining",
+            "rect": [0.28, 4.6, 4.28, 7.2],
+            "ceiling_cove_m": 0.14
+          },
+          {
+            "id": "center_patio",
+            "name": "Open-air center patio",
+            "kind": "patio",
+            "rect": [0.28, 7.32, 2.2, 8.82],
+            "open_to_sky": true
+          },
+          {
+            "id": "nook",
+            "name": "Pullman breakfast nook",
+            "kind": "kitchen",
+            "rect": [2.32, 7.32, 4.76, 8.94]
+          },
+          {
+            "id": "kitchen",
+            "name": "Daylight U-kitchen",
+            "kind": "kitchen",
+            "rect": [0.28, 8.94, 4.76, 10.56]
+          },
+          {
+            "id": "center_hall",
+            "name": "Skylit central hall",
+            "kind": "hall",
+            "rect": [4.88, 7.2, 5.88, 11.72]
+          },
+          {
+            "id": "bath_main",
+            "name": "SF split bath main",
+            "kind": "bath",
+            "rect": [6.0, 7.32, 7.72, 9.45]
+          },
+          {
+            "id": "bath_wc",
+            "name": "SF split bath W.C.",
+            "kind": "bath",
+            "rect": [6.0, 9.57, 7.72, 10.5]
+          },
+          {
+            "id": "pantry",
+            "name": "Kitchen pantry",
+            "kind": "storage",
+            "rect": [0.28, 10.68, 1.08, 11.6]
+          },
+          {
+            "id": "service_void",
+            "name": "Enclosed stairwell",
+            "kind": "stair",
+            "rect": [1.2, 10.68, 4.76, 11.6],
+            "floor": false
+          },
+          {
+            "id": "linen",
+            "name": "Hall linen closet",
+            "kind": "storage",
+            "rect": [6.0, 10.62, 7.72, 11.6]
+          },
+          {
+            "id": "bed_left_closet",
+            "name": "Bedroom 2 closet",
+            "kind": "storage",
+            "rect": [0.28, 11.72, 2.68, 12.64]
+          },
+          {
+            "id": "rear_hall",
+            "name": "Rear bedroom hall",
+            "kind": "hall",
+            "rect": [2.8, 11.72, 5.88, 12.64]
+          },
+          {
+            "id": "bed_right_closet",
+            "name": "Primary bedroom wardrobe",
+            "kind": "storage",
+            "rect": [6.0, 11.72, 7.72, 12.64]
+          },
+          {
+            "id": "bed_left",
+            "name": "Rear garden bedroom 2",
+            "kind": "bedroom",
+            "rect": [0.28, 12.76, 3.94, 15.72]
+          },
+          {
+            "id": "bed_right",
+            "name": "Primary rear bedroom",
+            "kind": "bedroom",
+            "rect": [4.06, 12.76, 7.72, 15.72]
+          }
+        ],
+        "doors": [
+          {
+            "id": "d01",
+            "from": "entry_void",
+            "to": "entry_porch_top",
+            "at": [6.86, 5.75],
+            "width_m": 1.52,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [5.75, 5.75]
+          },
+          {
+            "id": "d02",
+            "from": "entry_porch_top",
+            "to": "foyer",
+            "at": [5.94, 6.45],
+            "width_m": 0.91,
+            "type": "entry",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "foyer"
+          },
+          {
+            "id": "d03",
+            "from": "foyer",
+            "to": "coat",
+            "at": [5.14, 5.69],
+            "width_m": 0.81,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [5.63, 5.75],
+            "height_m": 2.03,
+            "swing_into": "foyer"
+          },
+          {
+            "id": "d04",
+            "from": "foyer",
+            "to": "dining",
+            "at": [4.34, 6.45],
+            "width_m": 1.15,
+            "type": "open_passage",
+            "style": "arched",
+            "axis": "x",
+            "wall_faces_m": [4.28, 4.4]
+          },
+          {
+            "id": "d05",
+            "from": "living",
+            "to": "dining",
+            "at": [2.28, 4.54],
+            "width_m": 2.7,
+            "type": "open_passage",
+            "style": "arched",
+            "axis": "y",
+            "wall_faces_m": [4.48, 4.6]
+          },
+          {
+            "id": "d06",
+            "from": "foyer",
+            "to": "center_hall",
+            "at": [5.38, 7.2],
+            "width_m": 1.0,
+            "type": "open_passage",
+            "style": "arched",
+            "axis": "y",
+            "wall_faces_m": [7.2, 7.2]
+          },
+          {
+            "id": "d07",
+            "from": "dining",
+            "to": "center_patio",
+            "at": [0.78, 7.26],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [7.2, 7.32],
+            "height_m": 2.1,
+            "swing_into": "dining"
+          },
+          {
+            "id": "d08",
+            "from": "dining",
+            "to": "nook",
+            "at": [3.3, 7.26],
+            "width_m": 1.45,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [7.2, 7.32]
+          },
+          {
+            "id": "d09",
+            "from": "nook",
+            "to": "kitchen",
+            "at": [3.54, 8.94],
+            "width_m": 2.1,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [8.94, 8.94]
+          },
+          {
+            "id": "d10",
+            "from": "kitchen",
+            "to": "center_hall",
+            "at": [4.82, 9.75],
+            "width_m": 1.05,
+            "type": "open_passage",
+            "axis": "x",
+            "wall_faces_m": [4.76, 4.88]
+          },
+          {
+            "id": "d11",
+            "from": "kitchen",
+            "to": "pantry",
+            "at": [0.68, 10.62],
+            "width_m": 0.7,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [10.56, 10.68],
+            "height_m": 2.03,
+            "swing_into": "kitchen"
+          },
+          {
+            "id": "d12",
+            "from": "center_hall",
+            "to": "bath_main",
+            "at": [5.94, 8.38],
+            "width_m": 0.86,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "bath_main"
+          },
+          {
+            "id": "d13",
+            "from": "center_hall",
+            "to": "bath_wc",
+            "at": [5.94, 10.03],
+            "width_m": 0.81,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "bath_wc"
+          },
+          {
+            "id": "d14",
+            "from": "center_hall",
+            "to": "linen",
+            "at": [5.94, 11.11],
+            "width_m": 0.76,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "center_hall"
+          },
+          {
+            "id": "d15",
+            "from": "center_hall",
+            "to": "service_void",
+            "at": [4.82, 11.14],
+            "width_m": 0.81,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [4.76, 4.88],
+            "height_m": 2.03,
+            "swing_into": "center_hall"
+          },
+          {
+            "id": "d16",
+            "from": "center_hall",
+            "to": "rear_hall",
+            "at": [5.38, 11.72],
+            "width_m": 1.0,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [11.72, 11.72]
+          },
+          {
+            "id": "d17",
+            "from": "rear_hall",
+            "to": "bed_left",
+            "at": [3.37, 12.7],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "bed_left"
+          },
+          {
+            "id": "d18",
+            "from": "rear_hall",
+            "to": "bed_right",
+            "at": [4.65, 12.7],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "bed_right"
+          },
+          {
+            "id": "d19",
+            "from": "bed_left",
+            "to": "bed_left_closet",
+            "at": [1.48, 12.7],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "bed_left"
+          },
+          {
+            "id": "d20",
+            "from": "bed_right",
+            "to": "bed_right_closet",
+            "at": [6.86, 12.7],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "bed_right"
+          }
+        ],
+        "windows": [
+          {
+            "id": "w01",
+            "room": "living",
+            "wall": "front",
+            "at": [3.25],
+            "width_m": 4.8,
+            "sill_m": 0.55,
+            "head_m": 2.35,
+            "style": "curved-5",
+            "faces": "outside",
+            "wall_faces_m": [0.0, 0.28]
+          },
+          {
+            "id": "w02",
+            "room": "living",
+            "wall": "front",
+            "at": [6.8],
+            "width_m": 1.3,
+            "sill_m": 0.55,
+            "head_m": 2.35,
+            "style": "juliette",
+            "faces": "outside",
+            "wall_faces_m": [0.0, 0.28]
+          },
+          {
+            "id": "w03",
+            "room": "living",
+            "wall": "right",
+            "at": [3.35],
+            "width_m": 1.2,
+            "sill_m": 0.85,
+            "head_m": 2.25,
+            "style": "courtyard",
+            "faces": "entry_void",
+            "wall_faces_m": [5.88, 6.0]
+          },
+          {
+            "id": "w04",
+            "room": "dining",
+            "wall": "back",
+            "at": [1.72],
+            "width_m": 0.8,
+            "sill_m": 0.55,
+            "head_m": 2.2,
+            "style": "courtyard",
+            "faces": "center_patio",
+            "wall_faces_m": [7.2, 7.32]
+          },
+          {
+            "id": "w05",
+            "room": "nook",
+            "wall": "left",
+            "at": [8.07],
+            "width_m": 1.15,
+            "sill_m": 0.8,
+            "head_m": 2.2,
+            "style": "courtyard",
+            "faces": "center_patio",
+            "wall_faces_m": [2.2, 2.32]
+          },
+          {
+            "id": "w06",
+            "room": "kitchen",
+            "wall": "front",
+            "at": [1.24],
+            "width_m": 1.45,
+            "sill_m": 1.05,
+            "head_m": 2.2,
+            "style": "courtyard",
+            "faces": "center_patio",
+            "wall_faces_m": [8.82, 8.94]
+          },
+          {
+            "id": "w07",
+            "room": "bed_left",
+            "wall": "back",
+            "at": [2.1],
+            "width_m": 2.4,
+            "sill_m": 0.65,
+            "head_m": 2.25,
+            "style": "canted-3",
+            "faces": "outside",
+            "wall_faces_m": [15.72, 16.0]
+          },
+          {
+            "id": "w08",
+            "room": "bed_right",
+            "wall": "back",
+            "at": [5.9],
+            "width_m": 2.4,
+            "sill_m": 0.65,
+            "head_m": 2.25,
+            "style": "canted-3",
+            "faces": "outside",
+            "wall_faces_m": [15.72, 16.0]
+          }
+        ],
+        "skylights": [
+          {
+            "id": "sk01",
+            "room": "center_hall",
+            "rect": [5.03, 7.55, 5.73, 9.65],
+            "frosted": true
+          },
+          {
+            "id": "sk02",
+            "room": "bath_main",
+            "rect": [6.4, 7.9, 7.3, 8.8],
+            "frosted": true
+          },
+          {
+            "id": "sk03",
+            "room": "bath_wc",
+            "rect": [6.55, 9.75, 7.15, 10.3],
+            "frosted": true
+          }
+        ],
+        "bays": [
+          {
+            "id": "bay_front",
+            "room": "living",
+            "wall": "front",
+            "span_m": [0.7, 5.8],
+            "depth_m": 0.75,
+            "kind": "curved-5",
+            "sill_m": 0.55,
+            "head_m": 2.35
+          },
+          {
+            "id": "bay_rear_left",
+            "room": "bed_left",
+            "wall": "back",
+            "span_m": [0.75, 3.45],
+            "depth_m": 0.42,
+            "kind": "canted-3",
+            "sill_m": 0.65,
+            "head_m": 2.25
+          },
+          {
+            "id": "bay_rear_right",
+            "room": "bed_right",
+            "wall": "back",
+            "span_m": [4.55, 7.25],
+            "depth_m": 0.42,
+            "kind": "canted-3",
+            "sill_m": 0.65,
+            "head_m": 2.25
+          }
+        ],
+        "stairs": []
+      }
+    ],
+    "finishes": [
+      {
+        "name": "1940s Henry Doelger finishes",
+        "era": "1940s",
+        "by_kind": {
+          "bath": {
+            "floor": "unglazed hexagonal tile, 25 mm",
+            "wall_color_srgb": "#D8E2DC",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.1
+          },
+          "bedroom": {
+            "floor": "oak strip, 57 mm",
+            "wall_color_srgb": "#EDE4CE",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "dining": {
+            "floor": "oak strip, 57 mm",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "entry": {
+            "floor": "terracotta quarry tile",
+            "wall_color_srgb": "#E8DFC8",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "garage": {
+            "floor": "sealed concrete",
+            "wall_color_srgb": "#F0EDE6",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#F5F2EB",
+            "base_trim_color_srgb": "#F0EDE6",
+            "base_trim_height_m": 0.0
+          },
+          "hall": {
+            "floor": "oak strip, 57 mm",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "kitchen": {
+            "floor": "sheet linoleum",
+            "wall_color_srgb": "#DCE4DC",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "landing": {
+            "floor": "speckled terrazzo",
+            "wall_color_srgb": "#E8DFC8",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "living": {
+            "floor": "oak strip, 57 mm",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "patio": {
+            "floor": "terracotta quarry tile",
+            "wall_color_srgb": "#E8DFC8",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#E8DFC8",
+            "base_trim_height_m": 0.0
+          },
+          "stair": {
+            "floor": "oak treads",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "storage": {
+            "floor": "fir plank, 76 mm",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "utility": {
+            "floor": "sealed concrete",
+            "wall_color_srgb": "#ECEAE2",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#F5F2EB",
+            "base_trim_color_srgb": "#ECEAE2",
+            "base_trim_height_m": 0.0
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "sunset-terrazzo-open",
+    "name": "Outer Sunset open-terrazzo-stair center-patio house",
+    "archetype": "stucco-row",
+    "era": "1940s",
+    "era_reference_year": 1940,
+    "units": 1,
+    "storeys": 2,
+    "front_width_m": 8.0,
+    "depth_m": 16.0,
+    "height_m": 6.75,
+    "selection_weight": 0.45,
+    "exterior_wall_m": 0.28,
+    "partition_m": 0.12,
+    "between_units_m": 0.15,
+    "side_windows": false,
+    "side_window_policy": "front, back, and interior open-sky courts only",
+    "fits": {
+      "width_m": [7.4, 12.5],
+      "depth_m": [14.6, 21.0]
+    },
+    "levels": [
+      {
+        "name": "Street level (open terrazzo stair, tandem garage & garden suite)",
+        "height_m": 2.78,
+        "rooms": [
+          {
+            "id": "entry_stair",
+            "name": "Open terrazzo entry stair",
+            "kind": "stair",
+            "rect": [6.0, 0.28, 7.72, 3.88]
+          },
+          {
+            "id": "entry_storage",
+            "name": "Under-porch surf storage",
+            "kind": "storage",
+            "rect": [6.0, 4.0, 7.72, 7.4]
+          },
+          {
+            "id": "tandem_garage",
+            "name": "2-Car tandem garage",
+            "kind": "garage",
+            "rect": [0.28, 0.28, 5.88, 7.4],
+            "extra_rects": [
+              [0.28, 7.4, 4.28, 9.52]
+            ]
+          },
+          {
+            "id": "laundry_mech",
+            "name": "Laundry and mechanical",
+            "kind": "utility",
+            "rect": [4.4, 7.52, 7.72, 9.52]
+          },
+          {
+            "id": "service_hall",
+            "name": "Lower stair hall",
+            "kind": "hall",
+            "rect": [0.28, 9.64, 5.88, 10.68],
+            "extra_rects": [
+              [4.88, 10.68, 5.88, 12.64]
+            ]
+          },
+          {
+            "id": "service_bottom",
+            "name": "Interior stair bottom landing",
+            "kind": "landing",
+            "rect": [0.28, 10.68, 1.2, 11.6]
+          },
+          {
+            "id": "service_stair",
+            "name": "Enclosed interior stair",
+            "kind": "stair",
+            "rect": [1.2, 10.68, 4.76, 11.6]
+          },
+          {
+            "id": "lower_bath",
+            "name": "Three-quarter garden bath",
+            "kind": "bath",
+            "rect": [6.0, 9.64, 7.72, 11.6]
+          },
+          {
+            "id": "garden_family",
+            "name": "Rear garden family room",
+            "kind": "living",
+            "rect": [0.28, 11.72, 4.76, 15.72]
+          },
+          {
+            "id": "mud_closet",
+            "name": "Garden storage closet",
+            "kind": "storage",
+            "rect": [6.0, 11.72, 7.72, 12.64]
+          },
+          {
+            "id": "garden_mudroom",
+            "name": "Garden mudroom",
+            "kind": "entry",
+            "rect": [4.88, 12.76, 7.72, 15.72]
+          }
+        ],
+        "doors": [
+          {
+            "id": "d01",
+            "from": "outside",
+            "to": "entry_stair",
+            "at": [6.86, 0.14],
+            "width_m": 1.52,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [0.0, 0.28]
+          },
+          {
+            "id": "d04",
+            "from": "outside",
+            "to": "tandem_garage",
+            "at": [3.08, 0.14],
+            "width_m": 2.7,
+            "type": "vehicle",
+            "axis": "y",
+            "wall_faces_m": [0.0, 0.28],
+            "height_m": 2.18
+          },
+          {
+            "id": "d05",
+            "from": "tandem_garage",
+            "to": "entry_storage",
+            "at": [5.94, 6.64],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "tandem_garage"
+          },
+          {
+            "id": "d06",
+            "from": "tandem_garage",
+            "to": "laundry_mech",
+            "at": [4.34, 8.52],
+            "width_m": 1.3,
+            "type": "open_passage",
+            "axis": "x",
+            "wall_faces_m": [4.28, 4.4]
+          },
+          {
+            "id": "d07",
+            "from": "tandem_garage",
+            "to": "service_hall",
+            "at": [2.5, 9.58],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [9.52, 9.64],
+            "height_m": 2.03,
+            "swing_into": "tandem_garage"
+          },
+          {
+            "id": "d08",
+            "from": "service_hall",
+            "to": "service_bottom",
+            "at": [0.74, 10.68],
+            "width_m": 0.92,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [10.68, 10.68]
+          },
+          {
+            "id": "d09",
+            "from": "service_bottom",
+            "to": "service_stair",
+            "at": [1.2, 11.14],
+            "width_m": 0.92,
+            "type": "open_passage",
+            "axis": "x",
+            "wall_faces_m": [1.2, 1.2]
+          },
+          {
+            "id": "d10",
+            "from": "service_hall",
+            "to": "lower_bath",
+            "at": [5.94, 10.2],
+            "width_m": 0.86,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "lower_bath"
+          },
+          {
+            "id": "d11",
+            "from": "service_hall",
+            "to": "garden_family",
+            "at": [4.82, 12.18],
+            "width_m": 0.82,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [4.76, 4.88],
+            "height_m": 2.03,
+            "swing_into": "garden_family"
+          },
+          {
+            "id": "d12",
+            "from": "service_hall",
+            "to": "garden_mudroom",
+            "at": [5.38, 12.7],
+            "width_m": 0.9,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "garden_mudroom"
+          },
+          {
+            "id": "d13",
+            "from": "garden_mudroom",
+            "to": "mud_closet",
+            "at": [6.86, 12.7],
+            "width_m": 0.81,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "garden_mudroom"
+          },
+          {
+            "id": "d14",
+            "from": "garden_family",
+            "to": "outside",
+            "at": [2.52, 15.86],
+            "width_m": 2.4,
+            "type": "exterior",
+            "axis": "y",
+            "wall_faces_m": [15.72, 16.0],
+            "height_m": 2.15
+          },
+          {
+            "id": "d15",
+            "from": "garden_mudroom",
+            "to": "outside",
+            "at": [6.8, 15.86],
+            "width_m": 0.91,
+            "type": "entry",
+            "axis": "y",
+            "wall_faces_m": [15.72, 16.0],
+            "height_m": 2.03,
+            "swing_into": "garden_mudroom"
+          }
+        ],
+        "windows": [
+          {
+            "id": "w01",
+            "room": "garden_family",
+            "wall": "back",
+            "at": [2.52],
+            "width_m": 2.4,
+            "sill_m": 0.05,
+            "head_m": 2.15,
+            "style": "french-doors",
+            "faces": "outside",
+            "wall_faces_m": [15.72, 16.0]
+          },
+          {
+            "id": "w02",
+            "room": "garden_mudroom",
+            "wall": "back",
+            "at": [5.6],
+            "width_m": 1.1,
+            "sill_m": 1.0,
+            "head_m": 2.1,
+            "faces": "outside",
+            "wall_faces_m": [15.72, 16.0]
+          }
+        ],
+        "stairs": [
+          {
+            "id": "s01",
+            "rect": [6.0, 0.28, 7.72, 3.88],
+            "rises_from_level": 0,
+            "run": "+y",
+            "risers": 15,
+            "riser_m": 0.18533333333333332,
+            "tread_m": 0.257,
+            "width_m": 1.72,
+            "headroom_m": 2.5,
+            "handrail": "right",
+            "guards": "stepped stucco cheek walls",
+            "from_room": "entry_stair",
+            "to_level": 1,
+            "top_landing": "entry_porch_top",
+            "upper_void": "entry_void"
+          },
+          {
+            "id": "s02",
+            "rect": [1.2, 10.68, 4.76, 11.6],
+            "rises_from_level": 0,
+            "run": "+x",
+            "risers": 15,
+            "riser_m": 0.18533333333333332,
+            "tread_m": 0.254,
+            "width_m": 0.92,
+            "headroom_m": 2.5,
+            "handrail": "right",
+            "guards": "enclosed stairwell walls and top door",
+            "from_room": "service_stair",
+            "bottom_landing": "service_bottom",
+            "to_level": 1,
+            "top_landing": "center_hall",
+            "upper_void": "service_void"
+          }
+        ]
+      },
+      {
+        "name": "Main living level (3-part canted bay, center patio & split bath)",
+        "height_m": 3.02,
+        "rooms": [
+          {
+            "id": "living",
+            "name": "Grand front living room",
+            "kind": "living",
+            "rect": [0.28, 0.28, 5.88, 4.48],
+            "ceiling_cove_m": 0.14
+          },
+          {
+            "id": "entry_void",
+            "name": "Open front terrazzo stair below",
+            "kind": "lightwell",
+            "rect": [6.0, 0.28, 7.72, 3.88],
+            "floor": false,
+            "open_to_sky": true
+          },
+          {
+            "id": "entry_porch_top",
+            "name": "Arched terrazzo alcove",
+            "kind": "landing",
+            "rect": [6.0, 3.88, 7.72, 5.63]
+          },
+          {
+            "id": "foyer",
+            "name": "Formal entry foyer",
+            "kind": "entry",
+            "rect": [4.4, 4.6, 5.88, 7.2],
+            "ceiling_cove_m": 0.1
+          },
+          {
+            "id": "coat",
+            "name": "Walk-in coat closet",
+            "kind": "storage",
+            "rect": [6.0, 5.75, 7.72, 7.2]
+          },
+          {
+            "id": "dining",
+            "name": "Formal dining room",
+            "kind": "dining",
+            "rect": [0.28, 4.6, 4.28, 7.2],
+            "ceiling_cove_m": 0.14
+          },
+          {
+            "id": "center_patio",
+            "name": "Open-air center patio",
+            "kind": "patio",
+            "rect": [0.28, 7.32, 2.2, 8.82],
+            "open_to_sky": true
+          },
+          {
+            "id": "nook",
+            "name": "Pullman breakfast nook",
+            "kind": "kitchen",
+            "rect": [2.32, 7.32, 4.76, 8.94]
+          },
+          {
+            "id": "kitchen",
+            "name": "Daylight U-kitchen",
+            "kind": "kitchen",
+            "rect": [0.28, 8.94, 4.76, 10.56]
+          },
+          {
+            "id": "center_hall",
+            "name": "Skylit central hall",
+            "kind": "hall",
+            "rect": [4.88, 7.2, 5.88, 11.72]
+          },
+          {
+            "id": "bath_main",
+            "name": "SF split bath main",
+            "kind": "bath",
+            "rect": [6.0, 7.32, 7.72, 9.45]
+          },
+          {
+            "id": "bath_wc",
+            "name": "SF split bath W.C.",
+            "kind": "bath",
+            "rect": [6.0, 9.57, 7.72, 10.5]
+          },
+          {
+            "id": "pantry",
+            "name": "Kitchen pantry",
+            "kind": "storage",
+            "rect": [0.28, 10.68, 1.08, 11.6]
+          },
+          {
+            "id": "service_void",
+            "name": "Enclosed stairwell",
+            "kind": "stair",
+            "rect": [1.2, 10.68, 4.76, 11.6],
+            "floor": false
+          },
+          {
+            "id": "linen",
+            "name": "Hall linen closet",
+            "kind": "storage",
+            "rect": [6.0, 10.62, 7.72, 11.6]
+          },
+          {
+            "id": "bed_left_closet",
+            "name": "Bedroom 2 closet",
+            "kind": "storage",
+            "rect": [0.28, 11.72, 2.68, 12.64]
+          },
+          {
+            "id": "rear_hall",
+            "name": "Rear bedroom hall",
+            "kind": "hall",
+            "rect": [2.8, 11.72, 5.88, 12.64]
+          },
+          {
+            "id": "bed_right_closet",
+            "name": "Primary bedroom wardrobe",
+            "kind": "storage",
+            "rect": [6.0, 11.72, 7.72, 12.64]
+          },
+          {
+            "id": "bed_left",
+            "name": "Rear garden bedroom 2",
+            "kind": "bedroom",
+            "rect": [0.28, 12.76, 3.94, 15.72]
+          },
+          {
+            "id": "bed_right",
+            "name": "Primary rear bedroom",
+            "kind": "bedroom",
+            "rect": [4.06, 12.76, 7.72, 15.72]
+          }
+        ],
+        "doors": [
+          {
+            "id": "d01",
+            "from": "entry_void",
+            "to": "entry_porch_top",
+            "at": [6.86, 3.88],
+            "width_m": 1.52,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [3.88, 3.88]
+          },
+          {
+            "id": "d02",
+            "from": "entry_porch_top",
+            "to": "foyer",
+            "at": [5.94, 5.05],
+            "width_m": 0.91,
+            "type": "entry",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "foyer"
+          },
+          {
+            "id": "d03",
+            "from": "foyer",
+            "to": "coat",
+            "at": [5.94, 6.48],
+            "width_m": 0.81,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "foyer"
+          },
+          {
+            "id": "d04",
+            "from": "foyer",
+            "to": "dining",
+            "at": [4.34, 5.9],
+            "width_m": 1.25,
+            "type": "open_passage",
+            "style": "arched",
+            "axis": "x",
+            "wall_faces_m": [4.28, 4.4]
+          },
+          {
+            "id": "d04b",
+            "from": "foyer",
+            "to": "living",
+            "at": [5.14, 4.54],
+            "width_m": 1.15,
+            "type": "open_passage",
+            "style": "arched",
+            "axis": "y",
+            "wall_faces_m": [4.48, 4.6]
+          },
+          {
+            "id": "d05",
+            "from": "living",
+            "to": "dining",
+            "at": [2.28, 4.54],
+            "width_m": 2.7,
+            "type": "open_passage",
+            "style": "arched",
+            "axis": "y",
+            "wall_faces_m": [4.48, 4.6]
+          },
+          {
+            "id": "d06",
+            "from": "foyer",
+            "to": "center_hall",
+            "at": [5.38, 7.2],
+            "width_m": 1.0,
+            "type": "open_passage",
+            "style": "arched",
+            "axis": "y",
+            "wall_faces_m": [7.2, 7.2]
+          },
+          {
+            "id": "d07",
+            "from": "dining",
+            "to": "center_patio",
+            "at": [0.78, 7.26],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [7.2, 7.32],
+            "height_m": 2.1,
+            "swing_into": "dining"
+          },
+          {
+            "id": "d08",
+            "from": "dining",
+            "to": "nook",
+            "at": [3.3, 7.26],
+            "width_m": 1.45,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [7.2, 7.32]
+          },
+          {
+            "id": "d09",
+            "from": "nook",
+            "to": "kitchen",
+            "at": [3.54, 8.94],
+            "width_m": 2.1,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [8.94, 8.94]
+          },
+          {
+            "id": "d10",
+            "from": "kitchen",
+            "to": "center_hall",
+            "at": [4.82, 9.75],
+            "width_m": 1.05,
+            "type": "open_passage",
+            "axis": "x",
+            "wall_faces_m": [4.76, 4.88]
+          },
+          {
+            "id": "d11",
+            "from": "kitchen",
+            "to": "pantry",
+            "at": [0.68, 10.62],
+            "width_m": 0.7,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [10.56, 10.68],
+            "height_m": 2.03,
+            "swing_into": "kitchen"
+          },
+          {
+            "id": "d12",
+            "from": "center_hall",
+            "to": "bath_main",
+            "at": [5.94, 8.38],
+            "width_m": 0.86,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "bath_main"
+          },
+          {
+            "id": "d13",
+            "from": "center_hall",
+            "to": "bath_wc",
+            "at": [5.94, 10.03],
+            "width_m": 0.81,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "bath_wc"
+          },
+          {
+            "id": "d14",
+            "from": "center_hall",
+            "to": "linen",
+            "at": [5.94, 11.11],
+            "width_m": 0.76,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [5.88, 6.0],
+            "height_m": 2.03,
+            "swing_into": "center_hall"
+          },
+          {
+            "id": "d15",
+            "from": "center_hall",
+            "to": "service_void",
+            "at": [4.82, 11.14],
+            "width_m": 0.81,
+            "type": "interior",
+            "axis": "x",
+            "wall_faces_m": [4.76, 4.88],
+            "height_m": 2.03,
+            "swing_into": "center_hall"
+          },
+          {
+            "id": "d16",
+            "from": "center_hall",
+            "to": "rear_hall",
+            "at": [5.38, 11.72],
+            "width_m": 1.0,
+            "type": "open_passage",
+            "axis": "y",
+            "wall_faces_m": [11.72, 11.72]
+          },
+          {
+            "id": "d17",
+            "from": "rear_hall",
+            "to": "bed_left",
+            "at": [3.37, 12.7],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "bed_left"
+          },
+          {
+            "id": "d18",
+            "from": "rear_hall",
+            "to": "bed_right",
+            "at": [4.65, 12.7],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "bed_right"
+          },
+          {
+            "id": "d19",
+            "from": "bed_left",
+            "to": "bed_left_closet",
+            "at": [1.48, 12.7],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "bed_left"
+          },
+          {
+            "id": "d20",
+            "from": "bed_right",
+            "to": "bed_right_closet",
+            "at": [6.86, 12.7],
+            "width_m": 0.91,
+            "type": "interior",
+            "axis": "y",
+            "wall_faces_m": [12.64, 12.76],
+            "height_m": 2.03,
+            "swing_into": "bed_right"
+          }
+        ],
+        "windows": [
+          {
+            "id": "w01",
+            "room": "living",
+            "wall": "front",
+            "at": [3.1],
+            "width_m": 4.8,
+            "sill_m": 0.55,
+            "head_m": 2.35,
+            "style": "canted-3",
+            "faces": "outside",
+            "wall_faces_m": [0.0, 0.28]
+          },
+          {
+            "id": "w03",
+            "room": "living",
+            "wall": "right",
+            "at": [2.2],
+            "width_m": 1.2,
+            "sill_m": 0.85,
+            "head_m": 2.25,
+            "style": "courtyard",
+            "faces": "entry_void",
+            "wall_faces_m": [5.88, 6.0]
+          },
+          {
+            "id": "w04",
+            "room": "dining",
+            "wall": "back",
+            "at": [1.72],
+            "width_m": 0.8,
+            "sill_m": 0.55,
+            "head_m": 2.2,
+            "style": "courtyard",
+            "faces": "center_patio",
+            "wall_faces_m": [7.2, 7.32]
+          },
+          {
+            "id": "w05",
+            "room": "nook",
+            "wall": "left",
+            "at": [8.07],
+            "width_m": 1.15,
+            "sill_m": 0.8,
+            "head_m": 2.2,
+            "style": "courtyard",
+            "faces": "center_patio",
+            "wall_faces_m": [2.2, 2.32]
+          },
+          {
+            "id": "w06",
+            "room": "kitchen",
+            "wall": "front",
+            "at": [1.24],
+            "width_m": 1.45,
+            "sill_m": 1.05,
+            "head_m": 2.2,
+            "style": "courtyard",
+            "faces": "center_patio",
+            "wall_faces_m": [8.82, 8.94]
+          },
+          {
+            "id": "w07",
+            "room": "bed_left",
+            "wall": "back",
+            "at": [2.1],
+            "width_m": 2.4,
+            "sill_m": 0.65,
+            "head_m": 2.25,
+            "style": "canted-3",
+            "faces": "outside",
+            "wall_faces_m": [15.72, 16.0]
+          },
+          {
+            "id": "w08",
+            "room": "bed_right",
+            "wall": "back",
+            "at": [5.9],
+            "width_m": 2.4,
+            "sill_m": 0.65,
+            "head_m": 2.25,
+            "style": "canted-3",
+            "faces": "outside",
+            "wall_faces_m": [15.72, 16.0]
+          }
+        ],
+        "skylights": [
+          {
+            "id": "sk01",
+            "room": "center_hall",
+            "rect": [5.03, 7.55, 5.73, 9.65],
+            "frosted": true
+          },
+          {
+            "id": "sk02",
+            "room": "bath_main",
+            "rect": [6.4, 7.9, 7.3, 8.8],
+            "frosted": true
+          },
+          {
+            "id": "sk03",
+            "room": "bath_wc",
+            "rect": [6.55, 9.75, 7.15, 10.3],
+            "frosted": true
+          }
+        ],
+        "bays": [
+          {
+            "id": "bay_front",
+            "room": "living",
+            "wall": "front",
+            "span_m": [0.7, 5.5],
+            "depth_m": 0.72,
+            "kind": "canted-3",
+            "sill_m": 0.55,
+            "head_m": 2.35
+          },
+          {
+            "id": "bay_rear_left",
+            "room": "bed_left",
+            "wall": "back",
+            "span_m": [0.75, 3.45],
+            "depth_m": 0.42,
+            "kind": "canted-3",
+            "sill_m": 0.65,
+            "head_m": 2.25
+          },
+          {
+            "id": "bay_rear_right",
+            "room": "bed_right",
+            "wall": "back",
+            "span_m": [4.55, 7.25],
+            "depth_m": 0.42,
+            "kind": "canted-3",
+            "sill_m": 0.65,
+            "head_m": 2.25
+          }
+        ],
+        "stairs": []
+      }
+    ],
+    "finishes": [
+      {
+        "name": "1940s Henry Doelger finishes",
+        "era": "1940s",
+        "by_kind": {
+          "bath": {
+            "floor": "unglazed hexagonal tile, 25 mm",
+            "wall_color_srgb": "#D8E2DC",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.1
+          },
+          "bedroom": {
+            "floor": "oak strip, 57 mm",
+            "wall_color_srgb": "#EDE4CE",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "dining": {
+            "floor": "oak strip, 57 mm",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "entry": {
+            "floor": "terracotta quarry tile",
+            "wall_color_srgb": "#E8DFC8",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "garage": {
+            "floor": "sealed concrete",
+            "wall_color_srgb": "#F0EDE6",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#F5F2EB",
+            "base_trim_color_srgb": "#F0EDE6",
+            "base_trim_height_m": 0.0
+          },
+          "hall": {
+            "floor": "oak strip, 57 mm",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "kitchen": {
+            "floor": "sheet linoleum",
+            "wall_color_srgb": "#DCE4DC",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "landing": {
+            "floor": "speckled terrazzo",
+            "wall_color_srgb": "#E8DFC8",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "living": {
+            "floor": "oak strip, 57 mm",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "patio": {
+            "floor": "terracotta quarry tile",
+            "wall_color_srgb": "#E8DFC8",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#E8DFC8",
+            "base_trim_height_m": 0.0
+          },
+          "stair": {
+            "floor": "oak treads",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "storage": {
+            "floor": "fir plank, 76 mm",
+            "wall_color_srgb": "#F1E8D5",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#FAF4E8",
+            "base_trim_color_srgb": "#F5ECDD",
+            "base_trim_height_m": 0.095
+          },
+          "utility": {
+            "floor": "sealed concrete",
+            "wall_color_srgb": "#ECEAE2",
+            "wall_sheen": "matte",
+            "ceiling_color_srgb": "#F5F2EB",
+            "base_trim_color_srgb": "#ECEAE2",
+            "base_trim_height_m": 0.0
+          }
+        }
+      }
+    ]
   }
 ]

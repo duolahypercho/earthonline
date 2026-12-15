@@ -2121,6 +2121,208 @@ pub fn basis_rotation(basis: &Basis) -> f64 {
     rotation_y_for_direction(P2::new(basis.u[0], basis.u[1]))
 }
 
+fn clip_poly_p2(poly: &[P2], f: &dyn Fn(P2) -> f64) -> Vec<P2> {
+    let mut raw = Vec::with_capacity(poly.len() + 2);
+    let n = poly.len();
+    for k in 0..n {
+        let (a, b) = (poly[k], poly[(k + 1) % n]);
+        let (da, db) = (f(a), f(b));
+        if da >= 0.0 {
+            raw.push(a);
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            let denom = da - db;
+            if denom.abs() > 1e-12 {
+                let t = (da / denom).clamp(0.0, 1.0);
+                raw.push(P2::new(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t));
+            }
+        }
+    }
+    let mut clean: Vec<P2> = Vec::with_capacity(raw.len());
+    for p in raw {
+        if clean.last().is_none_or(|q| (p.x - q.x).hypot(p.z - q.z) > 1e-6) {
+            clean.push(p);
+        }
+    }
+    if clean.len() >= 2 && (clean[0].x - clean.last().unwrap().x).hypot(clean[0].z - clean.last().unwrap().z) < 1e-6 {
+        clean.pop();
+    }
+    clean
+}
+
+fn poly_area_p2(poly: &[P2]) -> f64 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let n = poly.len();
+    let mut sum = 0.0;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        sum += a.x * b.z - b.x * a.z;
+    }
+    (sum * 0.5).abs()
+}
+
+fn subtract_rect_p2(poly: &[P2], basis: &Basis, r: [f64; 4]) -> Vec<Vec<P2>> {
+    let [s0, s1, w0, w1] = r;
+    let s_of = |p: P2| (p.x - basis.origin[0]) * basis.u[0] + (p.z - basis.origin[1]) * basis.u[1];
+    let w_of = |p: P2| (p.x - basis.origin[0]) * basis.n[0] + (p.z - basis.origin[1]) * basis.n[1];
+    let (mut p_s0, mut p_s1, mut p_w0, mut p_w1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for &p in poly {
+        let (s, w) = (s_of(p), w_of(p));
+        p_s0 = p_s0.min(s);
+        p_s1 = p_s1.max(s);
+        p_w0 = p_w0.min(w);
+        p_w1 = p_w1.max(w);
+    }
+    if p_s1 <= s0 + 1e-4 || p_s0 >= s1 - 1e-4 || p_w1 <= w0 + 1e-4 || p_w0 >= w1 - 1e-4 {
+        return vec![poly.to_vec()];
+    }
+    let mid = clip_poly_p2(&clip_poly_p2(poly, &|p| s_of(p) - s0), &|p| s1 - s_of(p));
+    let pieces = [
+        clip_poly_p2(poly, &|p| s0 - s_of(p)),
+        clip_poly_p2(poly, &|p| s_of(p) - s1),
+        clip_poly_p2(&mid, &|p| w0 - w_of(p)),
+        clip_poly_p2(&mid, &|p| w_of(p) - w1),
+    ];
+    pieces.into_iter().filter(|p| p.len() >= 3 && poly_area_p2(p) > 0.02).collect()
+}
+
+fn part_overlaps_cutout(part: &Part, basis: &Basis, cutouts: &[[f64; 4]]) -> bool {
+    let s_of = |x: f64, z: f64| (x - basis.origin[0]) * basis.u[0] + (z - basis.origin[1]) * basis.u[1];
+    let w_of = |x: f64, z: f64| (x - basis.origin[0]) * basis.n[0] + (z - basis.origin[1]) * basis.n[1];
+    let (mut s0, mut s1, mut w0, mut w1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    match &part.shape {
+        Shape::Box => {
+            for &(ps, pw) in &[(part.s0, part.w0), (part.s1, part.w0), (part.s1, part.w1), (part.s0, part.w1)] {
+                let (x, z) = part.basis.at(ps, pw);
+                s0 = s0.min(s_of(x, z));
+                s1 = s1.max(s_of(x, z));
+                w0 = w0.min(w_of(x, z));
+                w1 = w1.max(w_of(x, z));
+            }
+        }
+        Shape::Prism(pts) => {
+            for p in pts {
+                s0 = s0.min(s_of(p.x, p.z));
+                s1 = s1.max(s_of(p.x, p.z));
+                w0 = w0.min(w_of(p.x, p.z));
+                w1 = w1.max(w_of(p.x, p.z));
+            }
+        }
+        _ => return false,
+    }
+    if !s0.is_finite() || !w0.is_finite() {
+        return false;
+    }
+    let pad = 0.05;
+    cutouts.iter().any(|c| s1 > c[0] - pad && s0 < c[1] + pad && w1 > c[2] - pad && w0 < c[3] + pad)
+}
+
 /// Subdivide `roof-slab` prism part(s) by subtracting basis-space `[s0, s1, w0, w1]` cutout rects
-/// (open-sky center patio, open-sky entry stair lightwell, hall/bath skylights).
-pub fn cut_roof_slab_openings(_plan: &mut Plan, _basis: &Basis, _basis_rects: &[[f64; 4]]) {}
+/// (open-sky center patio, open-sky entry stair lightwell, hall/bath skylights) so real sunlight
+/// and spectral sky pour cleanly through the roof with zero Z-fighting or floating roof clutter.
+pub fn cut_roof_slab_openings(plan: &mut Plan, basis: &Basis, basis_rects: &[[f64; 4]]) {
+    let cutouts: Vec<[f64; 4]> = basis_rects
+        .iter()
+        .map(|r| [r[0].min(r[1]), r[0].max(r[1]), r[2].min(r[3]), r[2].max(r[3])])
+        .filter(|r| (r[1] - r[0]) > 1e-3 && (r[3] - r[2]) > 1e-3)
+        .collect();
+    if cutouts.is_empty() {
+        return;
+    }
+    let old_parts = std::mem::take(&mut plan.parts);
+    let mut new_parts = Vec::with_capacity(old_parts.len() + cutouts.len() * 4);
+    for part in old_parts {
+        if part.kind == "roof-slab" {
+            if let Shape::Prism(pts) = &part.shape {
+                let mut open = pts.clone();
+                if open.len() >= 2 && (open[0].x - open.last().unwrap().x).hypot(open[0].z - open.last().unwrap().z) < 1e-6 {
+                    open.pop();
+                }
+                let mut pieces = vec![open];
+                for &r in &cutouts {
+                    pieces = pieces.into_iter().flat_map(|p| subtract_rect_p2(&p, basis, r)).collect();
+                }
+                for (idx, piece) in pieces.into_iter().enumerate() {
+                    let mut sub = part.clone();
+                    if idx > 0 {
+                        sub.id = format!("{}:cut:{idx}", part.id);
+                    }
+                    sub.shape = Shape::Prism(piece);
+                    new_parts.push(sub);
+                }
+                continue;
+            }
+        }
+        // Drop rooftop clutter (mechanical units, generic skylights, vents) that would otherwise
+        // float directly across an open-sky courtyard, entry lightwell, or real interior skylight.
+        if part.meta_flag("roof")
+            && matches!(
+                part.kind.as_str(),
+                "roof-unit" | "roof-hatch" | "roof-duct" | "roof-skylight" | "roof-solar" | "roof-deck" | "roof-deck-rail"
+            )
+            && part_overlaps_cutout(&part, basis, &cutouts)
+        {
+            continue;
+        }
+        new_parts.push(part);
+    }
+    plan.parts = new_parts;
+}
+
+#[cfg(test)]
+mod roof_cutout_tests {
+    use super::*;
+    use crate::frame::point_in_polygon;
+
+    #[test]
+    fn cut_roof_slab_openings_subdivides_cleanly_with_exact_area_and_open_shafts() {
+        let basis = Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let mut plan = Plan::empty();
+        // 8 m x 16 m building roof slab from s in [0, 8], w in [-16, 0]
+        let rect_pts = vec![P2::new(0.0, 0.0), P2::new(8.0, 0.0), P2::new(8.0, -16.0), P2::new(0.0, -16.0)];
+        plan.add_prism(PartArgs {
+            kind: "roof-slab".into(),
+            slot: "roof".into(),
+            points: rect_pts,
+            y0: 5.5,
+            y1: 5.8,
+            side_faces: Some(false),
+            ..Default::default()
+        });
+        // Add rooftop clutter over the patio cutout (must be removed) and a parapet outside (must stay)
+        plan.add_box(&basis, PartArgs::new("roof-unit", "plant", 0.6, 1.8, 5.8, 6.6, -8.5, -7.5).meta(json!({ "roof": true })));
+        plan.add_box(&basis, PartArgs::new("parapet", "wall", 0.0, 8.0, 5.8, 6.7, -0.3, 0.0));
+
+        // Cutouts: center patio, entry stair lightwell, and hall skylight
+        let cutouts = [
+            [0.28, 2.20, -8.82, -7.32], // 1.92 x 1.50 = 2.88 m2
+            [6.00, 7.72, -5.75, -2.15], // 1.72 x 3.60 = 6.192 m2
+            [5.03, 5.73, -9.65, -7.55], // 0.70 x 2.10 = 1.47 m2
+        ];
+        cut_roof_slab_openings(&mut plan, &basis, &cutouts);
+
+        let slabs: Vec<&Part> = plan.parts.iter().filter(|p| p.kind == "roof-slab").collect();
+        assert!(slabs.len() >= 4, "expected subdivided slabs, got {}", slabs.len());
+        let cut_area: f64 = cutouts.iter().map(|c| (c[1] - c[0]) * (c[3] - c[2])).sum();
+        let slab_area: f64 = slabs
+            .iter()
+            .map(|p| match &p.shape {
+                Shape::Prism(pts) => poly_area_p2(pts),
+                _ => 0.0,
+            })
+            .sum();
+        assert!((slab_area - (128.0 - cut_area)).abs() < 1e-4, "slab area {slab_area} != {}", 128.0 - cut_area);
+        for c in &cutouts {
+            let (mx, mz) = ((c[0] + c[1]) * 0.5, (c[2] + c[3]) * 0.5);
+            for s in &slabs {
+                if let Shape::Prism(pts) = &s.shape {
+                    assert!(!point_in_polygon(mx, mz, pts), "cutout center ({mx}, {mz}) still covered by slab");
+                }
+            }
+        }
+        assert!(plan.parts.iter().all(|p| p.kind != "roof-unit"), "clutter over cutout must be dropped");
+        assert!(plan.parts.iter().any(|p| p.kind == "parapet"), "parapet must be preserved");
+    }
+}
