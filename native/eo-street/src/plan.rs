@@ -678,7 +678,11 @@ fn prepare(city: &StreetCity, o: &StreetOptions) -> Vec<Entry> {
         if !o.pave_grade_separated && seg.separated && !measured_span {
             continue;
         }
-        let Some((points, half, walks, lanes)) = contract(seg) else { continue };
+        let Some((points, mut half, walks, mut lanes)) = contract(seg) else { continue };
+        if crate::fillmore_geary::active(o) && crate::fillmore_geary::is_ne_geary_frontage_seg(seg) {
+            half = crate::fillmore_geary::ne_geary_half_width(o);
+            lanes = lanes.max(2);
+        }
         let cum = arc_table(&points);
         let length = *cum.last().unwrap();
         if !(length > 0.2) {
@@ -1471,6 +1475,13 @@ fn plan_junction(node: &mut Node, entries: &mut [Entry], o: &StreetOptions) {
         let no_kerb_return = !(e.walks[0] > 0.0) && !(e.walks[1] > 0.0);
         let cap = (if far_is_junction && !no_kerb_return { 0.45 } else { 0.85 }) * app.mouth_length;
         app.trim = clamp(want[i], 0.05, cap.max(0.05));
+        if crate::fillmore_geary::active(o)
+            && e.structure_leg.is_some()
+            && crate::fillmore_geary::is_fillmore_bridge_leg(node.position, app.u)
+        {
+            app.trim = crate::fillmore_geary::fillmore_bridge_leg_trim(e.length)
+                .clamp(0.5, cap.max(0.5));
+        }
         if app.at_start {
             e.trim_start = e.trim_start.max(app.trim);
         } else {

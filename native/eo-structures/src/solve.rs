@@ -550,9 +550,11 @@ pub(crate) fn build(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, st
         let f = c.frame(s_end);
         let out_dir = if e == 0 { [-f.tx, -f.tz] } else { [f.tx, f.tz] };
         let half = c.half_at(if e == 0 { 0.0 } else { c.length() });
+        let u_off = crate::fillmore_bridge::chain_u_offset(c, eo_data::groundscale::scale());
         crate::sweep::deck_offsets(half, o.gutter_width)
             .map(|u| {
-                let q = [f.x + f.nx * u + out_dir[0] * END_SAMPLE_M, f.z + f.nz * u + out_dir[1] * END_SAMPLE_M];
+                let u_world = u + u_off;
+                let q = [f.x + f.nx * u_world + out_dir[0] * END_SAMPLE_M, f.z + f.nz * u_world + out_dir[1] * END_SAMPLE_M];
                 let crown = o.cross_section_y(0.0, u, half);
                 let drawn = if c.kind == ChainKind::Tunnel && options.tunnels && o.structures.is_some() {
                     streets.carriageway_near(q[0], q[1], fixed + crown)

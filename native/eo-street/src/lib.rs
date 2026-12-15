@@ -25,6 +25,7 @@ pub mod grounding;
 pub mod joins;
 pub mod lots; // (`--lot-surface`) the open-air car parks' paving and stalls
 pub mod kerb_stalls; // (`--kerb-stalls`, parking plan P10) the marked stalls of the metered kerbs
+mod fillmore_geary;
 pub mod material;
 pub mod mesh;
 pub mod options;
@@ -727,6 +728,9 @@ pub struct StreetWorld {
     ground_openings: std::sync::OnceLock<road_openings::RoadOpenings>,
     /// Full-site openings for hand-built lots (`set_site_openings`), refreshed on demand.
     site_openings: std::sync::RwLock<Option<Arc<road_openings::RoadOpenings>>>,
+    /// Solved Fillmore St Bridge (`254466689`) concrete deck edge elevations handed in by
+    /// `eo-structures` for 0 mm vertical gap docking of dark-brick bridge sidewalks & mouths.
+    pub(crate) fillmore_bridge_deck: Option<Arc<joins::BridgeDeckProfile>>,
     driveway_openings: HashMap<usize, road_openings::RoadOpenings>,
     divided_carriageways: HashMap<String, road_openings::RoadOpenings>,
     pavement_overlap: pavement_overlap::PavementOverlap,
@@ -1054,6 +1058,7 @@ impl StreetWorld {
             road_openings: Arc::default(),
             ground_openings: std::sync::OnceLock::new(),
             site_openings: std::sync::RwLock::new(None),
+            fillmore_bridge_deck: None,
             driveway_openings: HashMap::new(),
             divided_carriageways: HashMap::new(),
             pavement_overlap: Default::default(),
@@ -1116,7 +1121,9 @@ impl StreetWorld {
             w.load_lots();
         }
         if w.o.kerb_stalls {
-            w.plan_kerb_stalls();
+            w.plan_kerb_stalls(false);
+        } else if fillmore_geary::active(&w.o) {
+            w.plan_kerb_stalls(true);
         }
         w.rises_ok = w.check_rises();
         w.geoms = (0..w.plan.entries.len()).map(|ei| w.entry_geom(ei)).collect();
@@ -1434,7 +1441,7 @@ impl StreetWorld {
     /// `kerb_stalls::METER_LAT_MIN` of the half width out), on the side it stands; each side's
     /// stalls laid from its meters (`kerb_stalls::lay`) between the run's marking trims, clear of
     /// its mid-block crossings.
-    fn plan_kerb_stalls(&mut self) {
+    fn plan_kerb_stalls(&mut self, corridor_only: bool) {
         let Some(census) = eo_data::DataPaths::discover().ok().and_then(|p| eo_data::parking_census::ParkingCensus::load(&p).ok()) else {
             eprintln!("kerb stalls: sf-parking.json.gz did not load; none marked");
             return;
@@ -1447,16 +1454,27 @@ impl StreetWorld {
                 return;
             }
         };
+        let fg_active = fillmore_geary::active(&self.o);
         let mut at: Vec<[Vec<(f64, eo_data::parking_census::MeterUse)>; 2]> = vec![[vec![], vec![]]; self.plan.entries.len()];
         let (mut meters, mut placed) = (0, 0);
         for m in census.meters.iter().filter(|m| m.marks_a_stall()) {
-            meters += 1;
             let p = [m.at[0] * s, m.at[1] * s];
+            if corridor_only && !fillmore_geary::in_corridor_world(p[0], p[1]) {
+                continue;
+            }
+            meters += 1;
             let key = ((p[0] / 32.0).floor() as i32, (p[1] / 32.0).floor() as i32);
             let mut best: Option<(usize, f64, f64)> = None; // (entry, station, signed lateral)
             for &id in self.road_cells.get(&key).map(|v| v.as_slice()).unwrap_or(&[]) {
                 let (ei, a, b, half) = self.road_pieces[id as usize];
                 let e = &self.plan.entries[ei as usize];
+                let seg = &self.city.segments[e.road];
+                if fg_active && fillmore_geary::is_forbidden_parking_seg(seg) {
+                    continue;
+                }
+                if corridor_only && !fillmore_geary::is_corridor_segment(seg) {
+                    continue;
+                }
                 let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
                 let l2 = dx * dx + dz * dz;
                 if l2 < 1e-9 {
@@ -2793,6 +2811,19 @@ impl StreetWorld {
         self.switchback_tile_candidates.lock().unwrap().clear();
     }
 
+    /// Install the solved Fillmore St Bridge (`254466689`) concrete deck edge profile from
+    /// `eo-structures` so dark-brick bridge sidewalks & North/South mouths dock with 0 mm gap.
+    pub fn set_fillmore_bridge_deck(&mut self, profile: Option<Arc<joins::BridgeDeckProfile>>) {
+        self.fillmore_bridge_deck = profile;
+        self.paving_cache.clear();
+        self.surface_cache.clear();
+        self.mesh_cache.clear();
+        self.drawn_cache.clear();
+        self.overlay_cache.clear();
+        self.streetscape_cache.clear();
+        self.switchback_tile_candidates.lock().unwrap().clear();
+    }
+
     /// Toggle opt-in `--streetscape` mode on a built `StreetWorld` and invalidate tile caches.
     pub fn set_streetscape(&mut self, on: bool) {
         if self.o.streetscape == on {
@@ -2819,6 +2850,7 @@ impl StreetWorld {
         // the car parks after the street surfaces are resolved: they lie on the
         // drawn ground, apart from the streets, and change none of them
         self.draw_lots(key, &mut m);
+        fillmore_geary::apply_tile_detail(self, key, &mut m);
         m
     }
 
@@ -2845,6 +2877,7 @@ impl StreetWorld {
                     // the lots drawn here, after the overlays: a hand-built site's lot opening cut from them too
                     m.open_site(&self.site_openings_vol());
                 }
+                fillmore_geary::apply_tile_detail(self, key, &mut m);
                 // The mesh is cached (`mesh_cache`, by its buffers' capacity) and the load's
                 // city-wide sweeps read every tile's: give back what its pushes over-allocated.
                 m.shrink_to_fit();
@@ -3162,6 +3195,7 @@ impl StreetWorld {
             road_openings: Arc::default(),
             ground_openings: std::sync::OnceLock::new(),
             site_openings: std::sync::RwLock::new(None),
+            fillmore_bridge_deck: root.fillmore_bridge_deck.clone(),
             driveway_openings: HashMap::new(),
             divided_carriageways: HashMap::new(),
             pavement_overlap: Default::default(),

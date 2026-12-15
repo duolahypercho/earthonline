@@ -15,6 +15,7 @@ pub enum Paint {
     White,
     Yellow,
     Green,
+    Red,
     None,
 }
 

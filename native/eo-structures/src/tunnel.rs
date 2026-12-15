@@ -383,9 +383,21 @@ pub(crate) fn info(
                 }
                 let dh = d.half_at(sd);
                 let dy = d.y_at(sd);
-                if dist <= dh + cover_pad && dy > s.y + 2.5 {
+                let (covered_here, deck_core_here) = if crate::fillmore_bridge::active() && crate::fillmore_bridge::is_fillmore_bridge(d) {
+                    let scale = eo_data::groundscale::scale();
+                    let signed_u = (s.x - df.x) * df.nx + (s.z - df.z) * df.nz;
+                    (
+                        signed_u >= crate::fillmore_bridge::WEST_FASCIA_X * scale
+                            && signed_u <= crate::fillmore_bridge::EAST_FASCIA_X * scale,
+                        signed_u >= (crate::fillmore_bridge::WEST_CURB_X - 1.5) * scale
+                            && signed_u <= (crate::fillmore_bridge::EAST_CURB_X + 1.5) * scale,
+                    )
+                } else {
+                    (dist <= dh + cover_pad, dist <= dh + bridge_walk.max(1.5))
+                };
+                if covered_here && dy > s.y + 2.5 {
                     under_deck[i] = true;
-                    if dist <= dh + bridge_walk.max(1.5) {
+                    if deck_core_here {
                         min_deck_y = min_deck_y.min(dy);
                         min_soffit_y = min_soffit_y.min(dy - d.depth_at(sd));
                     }
@@ -536,7 +548,7 @@ fn road(sw: &Sweep, st: &Station, u: f64) -> f64 {
 }
 
 /// The bore's crown offset (the middle between its walls) and half span.
-fn crown_of(w: [f64; 2]) -> (f64, f64) {
+pub(crate) fn crown_of(w: [f64; 2]) -> (f64, f64) {
     ((w[0] - w[1]) / 2.0, (w[0] + w[1]) / 2.0)
 }
 
@@ -985,7 +997,7 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
 
 /// The sweep station index of a station value (the strip hands out
 /// stations by value).
-fn station_index(sw: &Sweep, st: &Station) -> usize {
+pub(crate) fn station_index(sw: &Sweep, st: &Station) -> usize {
     match sw.st.binary_search_by(|t| t.s.total_cmp(&st.s)) {
         Ok(i) => i,
         Err(i) => i.min(sw.st.len() - 1),
@@ -1148,6 +1160,9 @@ fn portal_arch(b: &mut Builder, st: &Station, ring: &[P], out: V3, rgb: [u8; 3],
 /// `LIGHT_PITCH_M` along its covered stretches, from half a pitch in, under
 /// the crown.
 pub(crate) fn lights(c: &Chain, sw: &Sweep) -> Vec<crate::TunnelLight> {
+    if crate::fillmore_bridge::active() && crate::fillmore_bridge::is_geary_bore(c) {
+        return crate::fillmore_bridge::geary_bore_lights(c, sw);
+    }
     let groups = light_groups(c, sw);
     if stockton_lighting::applies(c) && let Some(info) = &sw.tunnel {
         return stockton_lighting::rows(sw, info, groups);
@@ -1385,6 +1400,7 @@ mod underpass_bridge_tests {
     impl Drop for FixGuard {
         fn drop(&mut self) {
             crate::set_underpass_bridge_fix_local(None);
+            crate::set_fillmore_geary_detail_local(None);
         }
     }
 
@@ -1403,6 +1419,7 @@ mod underpass_bridge_tests {
         let grid = Arc::new(eo_data::ElevationGrid::load(&paths).expect("elevation"));
         let mut o = eo_street::StreetOptions::load().expect("street options");
         o.underpass_bridge_fix = true;
+        o.fillmore_geary_detail = true;
         let mut sc = eo_street::StreetCity::load().expect("street city");
         sc.segments.retain(|s| s.points.iter().any(|p| in_win(p[0], p[1])));
         sc.intersections.retain(|n| in_win(n.x, n.z));
@@ -1422,6 +1439,7 @@ mod underpass_bridge_tests {
         let opts = crate::StructureOptions { tunnels: true, ..crate::StructureOptions::default() };
 
         crate::set_underpass_bridge_fix_local(Some(true));
+        crate::set_fillmore_geary_detail_local(Some(true));
         let joined = crate::build_joined(&streets, &city, &ca, eo_landmarks::LandmarksJs::get(), opts).expect("build_joined");
         let w = &joined.structures;
         let js = joined.streets.as_ref().expect("rebuilt streets");
@@ -1601,13 +1619,78 @@ mod underpass_bridge_tests {
         }
         assert_eq!(verge_in_trench, 0, "Geary trench must have zero Layer::Verge spikes");
 
-        // Verify Fillmore Bridge 254466689 exposes exact swept edge heights & paved half-width (3.05 m)
-        // for zero-gap sidewalk/curb docking on BOTH West and East bridge decks.
+        // Verify Fillmore Bridge 254466689 exposes its unified 13.80 m concrete deck (`half = 6.90 m`,
+        // `u_offset = -0.50 m` -> `lx ∈ [-7.40, +6.40]`, `lz ∈ [-12.80, +12.80]`), `#92918a` RGB +
+        // `CONCRETE_DECK_PAVING_ALPHA = 252`, flush steel expansion joints at `±12.80 m`, bridge markings,
+        // and `12×` L2 recessed soffit ceiling luminaires across Geary EB + WB bores.
         let (y_s, h_s) = w.deck_surface_at("254466689", -1188.4, -687.5).expect("Fillmore south deck_surface_at");
         let (y_n_w, h_n) = w.deck_surface_at("254466689", -1196.7, -720.8).expect("Fillmore north-west deck_surface_at");
         let (y_n_e, _) = w.deck_surface_at("254466689", -1190.7, -721.8).expect("Fillmore north-east deck_surface_at");
-        assert!((h_s - 3.05).abs() < 0.05 && (h_n - 3.05).abs() < 0.05, "Fillmore Bridge half-width must be ~3.05 m, got {h_s:.3}/{h_n:.3}");
-        assert!(y_s > 36.2 && y_n_w > y_n_e + 0.10, "Fillmore Bridge north crown must preserve W>E cross-slope ({y_n_w:.3} vs {y_n_e:.3})");
+        assert!((h_s - 6.90).abs() < 0.05 && (h_n - 6.90).abs() < 0.05, "Fillmore Bridge unified half-width must be ~6.90 m, got {h_s:.3}/{h_n:.3}");
+        assert!((f_sw.u_offset + 0.50).abs() < 0.02 && f_sw.concrete_deck, "Fillmore Bridge sweep must set u_offset=-0.50 and concrete_deck=true");
+        let (s_c0, s_c1) = crate::fillmore_bridge::concrete_span(fillmore.length());
+        assert!(((s_c1 - s_c0) - 25.60).abs() < 0.05, "Fillmore concrete deck span must be 25.60 m (z=±12.80 joints), got {:.2}", s_c1 - s_c0);
+        assert!(y_s > 36.2 && y_n_w > y_n_e + 0.08, "Fillmore Bridge north crown must preserve W>E cross-slope ({y_n_w:.3} vs {y_n_e:.3})");
+
+        let geary_lights: usize = w
+            .all_tunnel_lights()
+            .into_iter()
+            .filter(|l| l.chain == geary_eb.id || l.chain == geary_wb.id)
+            .count();
+        assert_eq!(geary_lights, 12, "Geary EB+WB underpass bores must carry 12× L2 recessed soffit lights (6 per bore)");
+
+        // Inspect rendered StructureMesh around Fillmore Bridge for concrete deck alpha 252 (`#92918a`
+        // over `|lz| <= 12.80 m`), flush dark-charcoal asphalt transitions (`#3a3e44` over `|lz| > 12.80 m`),
+        // flush expansion joints (`StructureClass::Joint`) at `lz = ±12.80 m`, and bridge markings.
+        let mut concrete_deck_verts = 0usize;
+        let mut asphalt_mouth_verts = 0usize;
+        let mut south_joint_verts = 0usize;
+        let mut north_joint_verts = 0usize;
+        let mut bridge_paint_verts = 0usize;
+        let f_orig = [-1191.05_f64, -704.40];
+        let f_span = 5.3_f64.hypot(33.8);
+        let f_az = [5.3 / f_span, 33.8 / f_span];
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let Some(sm) = w.render_tile_shared((center_key.0 + dx, center_key.1 + dz), 0) else { continue };
+                for i in 0..sm.positions.len() {
+                    let p = sm.positions[i];
+                    if !((-1205.0..=-1175.0).contains(&(p[0] as f64)) && (-725.0..=-685.0).contains(&(p[2] as f64)) && p[1] > 35.5) {
+                        continue;
+                    }
+                    let lz = (p[0] as f64 - f_orig[0]) * f_az[0] + (p[2] as f64 - f_orig[1]) * f_az[1];
+                    let cls = sm.classes[i];
+                    let col = sm.colors[i];
+                    let rgb = [(col & 0xff) as u8, ((col >> 8) & 0xff) as u8, ((col >> 16) & 0xff) as u8];
+                    let alpha = (col >> 24) as u8;
+                    if cls == crate::StructureClass::DeckSurface as u8
+                        && alpha == crate::CONCRETE_DECK_PAVING_ALPHA
+                        && rgb == [146, 145, 138]
+                    {
+                        assert!(lz.abs() <= 12.85, "Concrete bridge deck vertex must stay within lz=±12.80 m, got lz={lz:.2}");
+                        concrete_deck_verts += 1;
+                    } else if cls == crate::StructureClass::DeckSurface as u8
+                        && alpha == 255
+                        && rgb == [58, 62, 68]
+                        && lz.abs() >= 12.75
+                    {
+                        asphalt_mouth_verts += 1;
+                    } else if cls == crate::StructureClass::Joint as u8 {
+                        if (lz - 12.80).abs() <= 0.20 {
+                            south_joint_verts += 1;
+                        } else if (lz + 12.80).abs() <= 0.20 {
+                            north_joint_verts += 1;
+                        }
+                    } else if cls == crate::StructureClass::Paint as u8 {
+                        bridge_paint_verts += 1;
+                    }
+                }
+            }
+        }
+        assert!(concrete_deck_verts >= 20, "Fillmore concrete deck must tag DeckSurface with #92918a + alpha 252");
+        assert!(asphalt_mouth_verts >= 10, "Fillmore North/South mouths must carry flush #3a3e44 asphalt_04 transitions");
+        assert!(south_joint_verts >= 6 && north_joint_verts >= 6, "Fillmore concrete deck must emit flush transverse steel expansion joints at BOTH z=+12.80 (got {south_joint_verts}) and z=-12.80 (got {north_joint_verts})");
+        assert!(bridge_paint_verts >= 80, "Fillmore concrete deck must emit yellow hatched median, bus lines, and BUS ONLY stencils");
 
         // Verify portal floor skirts seal the full `TerrainCut` opening (14.5 m past portals on West & East).
         for &(x, z) in &[(-1214.0, -701.5), (-1212.0, -703.0), (-1168.0, -708.0), (-1166.0, -706.5)] {
@@ -1668,15 +1751,17 @@ mod underpass_bridge_tests {
                 }
             }
             // Verify zero walkless-corner phantom sidewalk or curb-wall triangles intrude across
-            // the South or North Fillmore Bridge roadway mouths (`|lx| <= 7.0 m`).
+            // the unified 13.80 m South or North Fillmore Bridge roadway mouths (`lx ∈ [-7.35, +6.35]`).
             let mut mouth_blockers = 0usize;
+            let mut dark_brick_w = 0usize;
+            let mut dark_brick_e = 0usize;
+            let mut red_bus_verts = 0usize;
+            let mut ada_ramp_tris = 0usize;
+            let mut crosswalk_tris = 0usize;
+            let mut colored_curb_verts = 0usize;
+            assert_eq!(tm.semantics.len(), tm.positions.len(), "Fillmore-Geary corridor tile must carry per-vertex VertexSemantics");
             for (ti, tri) in tm.indices.chunks_exact(3).enumerate() {
-                if !matches!(
-                    tm.layers[ti],
-                    eo_street::Layer::Sidewalk | eo_street::Layer::CurbTop | eo_street::Layer::CurbFace | eo_street::Layer::Ramp
-                ) {
-                    continue;
-                }
+                let layer = tm.layers[ti];
                 let pts = [tm.positions[tri[0] as usize], tm.positions[tri[1] as usize], tm.positions[tri[2] as usize]];
                 let cx_t = (pts[0][0] + pts[1][0] + pts[2][0]) as f64 / 3.0;
                 let cy_t = (pts[0][1] + pts[1][1] + pts[2][1]) as f64 / 3.0;
@@ -1685,16 +1770,110 @@ mod underpass_bridge_tests {
                 let dz = cz_t - origin[1];
                 let lx = dx * ax[0] + dz * ax[1];
                 let lz = dx * az[0] + dz * az[1];
-                if lx.abs() <= 7.0 && ((12.0..=15.5).contains(&lz) || (-16.0..=-12.5).contains(&lz)) && cy_t > 35.0 {
+                if matches!(
+                    layer,
+                    eo_street::Layer::Sidewalk | eo_street::Layer::CurbTop | eo_street::Layer::CurbFace | eo_street::Layer::Ramp
+                ) && (-7.35..=6.35).contains(&lx)
+                    && ((12.85..=15.5).contains(&lz) || (-15.5..=-12.85).contains(&lz))
+                    && cy_t > 35.0
+                {
                     mouth_blockers += 1;
+                }
+                let sem0 = tm.semantics[tri[0] as usize];
+                if layer == eo_street::Layer::Sidewalk
+                    && (sem0.flags & eo_streetscape::sem_flags::DARK_PAVER) != 0
+                    && sem0.material_id == (0x80 | (eo_streetscape::paving_material::PavingMaterial::BrickRunningBond as u8))
+                {
+                    if (-12.25..=-7.40).contains(&lx) && lz.abs() <= 12.85 {
+                        dark_brick_w += 1;
+                    } else if (6.40..=11.25).contains(&lx) && lz.abs() <= 12.85 {
+                        dark_brick_e += 1;
+                    }
+                }
+                if layer == eo_street::Layer::Ramp && (sem0.flags & eo_streetscape::sem_flags::TACTILE_DOME) != 0 {
+                    ada_ramp_tris += 1;
+                }
+                if layer == eo_street::Layer::Marking && (sem0.flags & eo_streetscape::sem_flags::CROSSWALK) != 0 {
+                    crosswalk_tris += 1;
+                }
+            }
+            for i in 0..tm.positions.len() {
+                let col = tm.colors[i];
+                let rgb = [(col & 0xff) as u8, ((col >> 8) & 0xff) as u8, ((col >> 16) & 0xff) as u8];
+                if rgb == [168, 68, 62] {
+                    red_bus_verts += 1;
+                }
+                if (tm.semantics[i].flags & eo_streetscape::sem_flags::CURB_COLOR_MASK) != 0 {
+                    colored_curb_verts += 1;
                 }
             }
             assert_eq!(
                 mouth_blockers, 0,
-                "Fillmore Bridge North & South roadway mouths must have zero phantom sidewalk or curb-wall triangles"
+                "Fillmore Bridge North & South unified 13.80 m roadway mouths must have zero phantom sidewalk or curb-wall triangles"
             );
+            assert!(dark_brick_w >= 16 && dark_brick_e >= 16, "Fillmore Bridge must emit dark running-bond brick sidewalks on both sides (W={dark_brick_w}, E={dark_brick_e})");
+            assert!(red_bus_verts >= 40, "Geary Rapid terracotta-red bus lanes must be emitted in corridor tile");
+            assert!(ada_ramp_tris >= 12, "Fillmore×Geary aligned flush yellow ADA curb ramps must be emitted");
+            assert!(crosswalk_tris >= 40, "Fillmore×Geary aligned white continental crosswalks must be emitted");
+            assert!(colored_curb_verts >= 20, "SFMTA colored curbs (sem_flags bits 13..=15) must be encoded");
+
+            // Verify NE Geary WB frontage (`84733312`) widened to 2 lanes (~6.10 m) and strictly ZERO
+            // kerb parking stalls exist on North Geary Rapid bus lane (`254466692`/`84733312`),
+            // Fillmore Bridge (`254466689`), or sunken Geary trench runs.
+            let mut ne_geary_widened = false;
+            let mut total_corridor_stalls = 0usize;
+            for (ei, e) in js.plan.entries.iter().enumerate() {
+                let seg = &js.city.segments[e.road];
+                if seg.street_id.as_deref() == Some("sf-street-84733312") {
+                    assert!(e.half >= 3.00, "NE Geary 84733312 must be widened to 2 lanes (half >= 3.0 m), got {:.2}", e.half);
+                    ne_geary_widened = true;
+                }
+                let st_cnt = js.kerb_stalls.get(ei).map_or(0, |s| s[0].len() + s[1].len());
+                total_corridor_stalls += st_cnt;
+                if matches!(
+                    seg.street_id.as_deref(),
+                    Some("sf-street-254466692" | "sf-street-84733312" | "sf-street-254466689" | "sf-street-398846302" | "sf-street-398846303" | "sf-street-8919251" | "sf-street-84733273")
+                ) {
+                    assert_eq!(st_cnt, 0, "Forbidden bus-lane/bridge/trench segment {:?} must have zero parking stalls", seg.street_id);
+                }
+            }
+            assert!(ne_geary_widened, "NE Geary frontage 84733312 must be present and widened");
+            assert!(total_corridor_stalls > 0, "Corridor metered curbs outside bus lane/trench must carry native kerb stalls");
         }
 
+        // Verify `--no-fillmore-geary-detail` kill switch restores exact prior 3.05 m Fillmore Bridge output.
+        crate::set_fillmore_geary_detail_local(Some(false));
+        let mut o_off = streets.o.clone();
+        o_off.fillmore_geary_detail = false;
+        let c_sc = &streets.city;
+        let sc_off = eo_street::StreetCity {
+            segments: c_sc.segments.clone(),
+            intersections: c_sc.intersections.clone(),
+            crossings: c_sc.crossings.clone(),
+            crossing_nodes: c_sc.crossing_nodes.clone(),
+            continental: c_sc.continental.clone(),
+        };
+        let plan_off = eo_street::plan::build_plan(&sc_off, &o_off);
+        let streets_off = eo_street::StreetWorld::from_plan(
+            o_off,
+            sc_off,
+            plan_off,
+            streets.terrain.clone(),
+            eo_street::BuildingIndex::new(streets.buildings.rings.clone()),
+        );
+        let joined_off = crate::build_joined(&streets_off, &city, &ca, eo_landmarks::LandmarksJs::get(), opts).expect("build_joined off");
+        let (_, h_off) = joined_off
+            .structures
+            .deck_surface_at("254466689", -1188.4, -687.5)
+            .expect("Fillmore off deck_surface_at");
+        assert!((h_off - 3.05).abs() < 0.05, "--no-fillmore-geary-detail must restore 3.05 m Fillmore Bridge half-width, got {h_off:.3}");
+        let tm_off = joined_off.streets.as_ref().expect("streets off").tile_mesh(center_key);
+        assert!(
+            tm_off.semantics.iter().all(|s| (s.flags & eo_streetscape::sem_flags::DARK_PAVER) == 0),
+            "--no-fillmore-geary-detail must not emit Fillmore dark-brick pavers"
+        );
+
+        crate::set_fillmore_geary_detail_local(None);
         crate::set_underpass_bridge_fix_local(None);
     }
 

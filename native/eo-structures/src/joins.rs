@@ -215,6 +215,7 @@ impl StructureWorld {
                 }
                 let piece = if e == 0 { &c.pieces[0] } else { c.pieces.last().unwrap() };
                 let closed = match c.kind {
+                    ChainKind::Deck if crate::fillmore_bridge::active() && crate::fillmore_bridge::is_fillmore_bridge(c) => piece.half,
                     ChainKind::Deck => piece.half + barrier,
                     ChainKind::Tunnel => piece.half + crate::tunnel::WALKWAY_M + crate::tunnel::WALL_M,
                     _ => piece.half,
@@ -717,6 +718,9 @@ pub fn build_joined_with_sections(
     clock.lap("attach");
     if !w.tiles.openings.is_empty() {
         final_streets.set_road_openings(w.tiles.openings.clone());
+    }
+    if let Some(profile) = w.fillmore_bridge_deck_profile() {
+        final_streets.set_fillmore_bridge_deck(Some(std::sync::Arc::new(profile)));
     }
     if want_streetscape {
         // Carry over the prebuilt Phase I `CityStreetTopology` + `SourceNetwork` so

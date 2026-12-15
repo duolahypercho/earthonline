@@ -248,6 +248,12 @@ pub struct StreetOptions {
     /// retaining skirts under floating kerbless frontage edges. On by default;
     /// `--no-underpass-bridge-fix` restores exact legacy behavior for A/B checks.
     pub underpass_bridge_fix: bool,
+    /// (`--fillmore-geary-detail` / `--no-fillmore-geary-detail`, env `EO_FILLMORE_GEARY_DETAIL`)
+    /// Fillmore St Bridge & Geary Blvd corridor native markings, Geary Rapid `38/38R` red bus
+    /// lanes, concrete bus pads, Webster/Steiner green bike lanes & bike boxes, SFMTA colored
+    /// curbs, dark running-bond brick bridge sidewalks, 4-corner pale concrete aprons, ADA ramps,
+    /// and aligned continental crosswalks. On by default when `underpass_bridge_fix` is on.
+    pub fillmore_geary_detail: bool,
 }
 
 /// `--urban-curb-edges` for every street world this process builds (as `set_tapers`).
@@ -748,6 +754,13 @@ impl StreetOptions {
                 _ => {}
             }
         }
+        if let Ok(v) = std::env::var("EO_FILLMORE_GEARY_DETAIL") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => options.fillmore_geary_detail = true,
+                "0" | "false" | "off" | "no" => options.fillmore_geary_detail = false,
+                _ => {}
+            }
+        }
         // Honor explicit CLI kill switches `--streetscape`, `--sidewalk-blend`,
         // `--driveway-cuts`, `--real-paving`, `--switchback-streets`,
         // `--real-switchbacks`, and `--underpass-bridge-fix` (last flag wins).
@@ -788,6 +801,10 @@ impl StreetOptions {
                 options.underpass_bridge_fix = true;
             } else if arg == "--no-underpass-bridge-fix" {
                 options.underpass_bridge_fix = false;
+            } else if arg == "--fillmore-geary-detail" {
+                options.fillmore_geary_detail = true;
+            } else if arg == "--no-fillmore-geary-detail" {
+                options.fillmore_geary_detail = false;
             }
         }
         Ok(options)
@@ -942,6 +959,7 @@ impl StreetOptions {
             real_switchbacks: real_switchbacks(),
             urban_curb_edges: urban_curb_edges(),
             underpass_bridge_fix: true,
+            fillmore_geary_detail: true,
         };
         if gutter_pan() { built.with_gutter_pan() } else { Ok(built) }
     }
@@ -1004,6 +1022,7 @@ impl StreetOptions {
             (self.switchback_streets, "switchback-streets-v1"),
             (self.real_switchbacks && !self.streetscape, "real-switchbacks-v1"),
             (self.urban_curb_edges, "urban-curb-edges-v1"),
+            (!self.fillmore_geary_detail, "no-fillmore-geary-detail-v1"),
         ] {
             if on {
                 tag.push_str(if tag.is_empty() { "street:" } else { ":" });

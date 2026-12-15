@@ -296,6 +296,9 @@ pub fn read(dir: &Path, key: &str, first: &StreetWorld) -> Result<(Joined, u64),
             if !w.tiles.openings.is_empty() {
                 s.set_road_openings(w.tiles.openings.clone());
             }
+            if let Some(profile) = w.fillmore_bridge_deck_profile() {
+                s.set_fillmore_bridge_deck(Some(Arc::new(profile)));
+            }
             if want_streetscape {
                 // the Phase I topology the first street world holds, carried over, not built again
                 s.copy_streetscape_topology_from(first);

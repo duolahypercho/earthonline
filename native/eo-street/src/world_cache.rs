@@ -383,7 +383,7 @@ codec_struct!(crate::joins::Rise { to, grade });
 codec_struct!(crate::mesh::EntryGeom {
     shared_ends, driveways, stations, datums, keep, dep, lo, hi, seam_gore_lo, seam_gore_hi, seamed, face_lo, face_hi, walk_w, walk_y,
 });
-codec_unit_enum!(crate::paint::Paint { White, Yellow, Green, None });
+codec_unit_enum!(crate::paint::Paint { White, Yellow, Green, Red, None });
 codec_struct!(crate::paint::Line { role, u, width, dashed, paint, direction, side });
 codec_struct!(TileRefs { spans, nodes });
 // the optional parts
@@ -474,6 +474,7 @@ world_fields! {
         streetscape_paving_overlay: std::sync::OnceLock::new(),
         switchback_tile_candidates: Mutex::new(HashMap::new()),
         site_openings: std::sync::RwLock::new(None),
+        fillmore_bridge_deck: None,
     }
 }
 

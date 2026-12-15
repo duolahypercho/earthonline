@@ -99,6 +99,10 @@ pub use east_span::{shoulders_enabled as east_span_shoulders, pavement_enabled a
 pub const EAST_SPAN_PAVING_ALPHA: u8 = 254;
 /// Deck colour alpha for vertices along the interior of a merged/shared deck seam.
 pub const SHARED_PAVEMENT_ALPHA: u8 = 253;
+/// Deck colour alpha for architectural weathered concrete urban bridge decks
+/// (e.g. Fillmore St Bridge `254466689`, RGB `#92918a`), routed to concrete PBR in `eo-render`.
+pub const CONCRETE_DECK_PAVING_ALPHA: u8 = 252;
+mod fillmore_bridge;
 pub mod skyway_lights;
 pub mod streetscape_input;
 mod census;
@@ -205,6 +209,69 @@ pub fn underpass_bridge_fix_enabled() -> bool {
             if arg == "--underpass-bridge-fix" {
                 on = true;
             } else if arg == "--no-underpass-bridge-fix" {
+                on = false;
+            }
+        }
+        on
+    })
+}
+
+/// CLI switches for Fillmore St Bridge & Geary Blvd corridor detail
+/// (`--fillmore-geary-detail` / `--no-fillmore-geary-detail`, env `EO_FILLMORE_GEARY_DETAIL`).
+/// Default ON; disabling either this or `--no-underpass-bridge-fix` restores prior bridge geometry.
+pub const FILLMORE_GEARY_DETAIL_SWITCH: &str = "--fillmore-geary-detail";
+pub const NO_FILLMORE_GEARY_DETAIL_SWITCH: &str = "--no-fillmore-geary-detail";
+
+static FILLMORE_GEARY_DETAIL_OVERRIDE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+thread_local! {
+    static FILLMORE_GEARY_DETAIL_LOCAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Explicitly override `--fillmore-geary-detail` process-wide (`None` = read CLI/env).
+pub fn set_fillmore_geary_detail(on: Option<bool>) {
+    let v = match on {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    FILLMORE_GEARY_DETAIL_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Override `--fillmore-geary-detail` on the current thread only (safe for parallel tests).
+pub fn set_fillmore_geary_detail_local(on: Option<bool>) {
+    FILLMORE_GEARY_DETAIL_LOCAL.with(|c| c.set(on));
+}
+
+/// True when Fillmore Bridge & Geary corridor detail is active (default ON; disabled by
+/// `--no-fillmore-geary-detail`, `EO_FILLMORE_GEARY_DETAIL=0`, or `--no-underpass-bridge-fix`).
+pub fn fillmore_geary_detail_enabled() -> bool {
+    if !underpass_bridge_fix_enabled() {
+        return false;
+    }
+    if let Some(local) = FILLMORE_GEARY_DETAIL_LOCAL.with(|c| c.get()) {
+        return local;
+    }
+    match FILLMORE_GEARY_DETAIL_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let mut on = true;
+        if let Ok(v) = std::env::var("EO_FILLMORE_GEARY_DETAIL") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => on = true,
+                "0" | "false" | "off" | "no" => on = false,
+                _ => {}
+            }
+        }
+        for arg in std::env::args() {
+            if arg == "--fillmore-geary-detail" {
+                on = true;
+            } else if arg == "--no-fillmore-geary-detail" {
                 on = false;
             }
         }
@@ -1694,15 +1761,22 @@ impl StructureWorld {
     }
 
     /// Sample the built swept deck surface `(y_at_point, paved_half_width)` on
-    /// bridge/deck `way` at plan coordinate `(x, z)`, including end-crown and
-    /// cross-slope at the clamped edge offset `u ∈ [-half, +half]`.
+    /// bridge/deck `way` at plan coordinate `(x, z)`, including end-crown,
+    /// lateral offset (`u_offset`), and cross-slope at `u ∈ [u_offset - half, u_offset + half]`.
     pub fn deck_surface_at(&self, way: &str, x: f64, z: f64) -> Option<(f64, f64)> {
         let c = self.chains.iter().find(|c| c.is_built() && c.pieces.iter().any(|p| p.way == way))?;
         let sw = self.tiles.sweeps.get(c.id as usize)?.as_ref()?;
         let (s, _) = c.project(x, z);
         let st = sw.lerp(s.clamp(0.0, c.length()));
-        let u = ((x - st.x) * st.nx + (z - st.z) * st.nz).clamp(-st.half, st.half);
+        let u = ((x - st.x) * st.nx + (z - st.z) * st.nz)
+            .clamp(sw.u_offset - st.half, sw.u_offset + st.half);
         Some((sw.top(&st, u), st.half))
+    }
+
+    /// Sampled concrete deck edge elevation profile of Fillmore St Bridge (`254466689`)
+    /// for exact zero-gap sidewalk & intersection docking in `eo-street`.
+    pub fn fillmore_bridge_deck_profile(&self) -> Option<eo_street::joins::BridgeDeckProfile> {
+        fillmore_bridge::deck_profile(self)
     }
 
     /// The top of built chain `chain`'s deck as drawn over (x, z): its
@@ -1721,7 +1795,7 @@ impl StructureWorld {
         }
         let sw = self.tiles.sweeps.get(chain as usize)?.as_ref()?;
         let (s, dist) = c.project(x, z);
-        if dist > c.paved_half_at(s) + DECK_QUERY_MARGIN_M || s <= 0.0 || s >= c.length() {
+        if dist > c.paved_half_at(s) + sw.u_offset.abs() + DECK_QUERY_MARGIN_M || s <= 0.0 || s >= c.length() {
             return None;
         }
         if let Some(y) = mesh::near_deck_height(sw, s, x, z) {
@@ -1745,7 +1819,7 @@ impl StructureWorld {
         }
         let st = sw.lerp(s);
         let u = (x - st.x) * st.nx + (z - st.z) * st.nz;
-        Some(sw.top(&st, u.clamp(-st.half, st.half)))
+        Some(sw.top(&st, u.clamp(sw.u_offset - st.half, sw.u_offset + st.half)))
     }
 
     /// Every built deck over (x, z), one per level, lowest first.

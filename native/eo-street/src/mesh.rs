@@ -2875,6 +2875,7 @@ impl StreetWorld {
                 crate::paint::Paint::White => WHITE(),
                 crate::paint::Paint::Yellow => YELLOW(),
                 crate::paint::Paint::Green => self.bike_green(),
+                crate::paint::Paint::Red => crate::fillmore_geary::BUS_LANE_RED_RGB,
                 crate::paint::Paint::None => continue,
             };
             if !(l.width > 0.0) {
@@ -3886,6 +3887,19 @@ impl StreetWorld {
         };
         let station = |d: f64| if app.at_start { d } else { e.length - d };
         if let Some([band0, band1]) = self.painted_crossing_band(node, app) {
+            let seg = &self.city.segments[e.road];
+            if crate::fillmore_geary::active(o)
+                && crate::fillmore_geary::suppress_auto_crosswalk_at_node(seg, node.position)
+            {
+                // Replaced by sidewalk-aligned continental zebra crosswalks in `fillmore_geary`.
+            } else {
+            let cw_color = if crate::fillmore_geary::active(o)
+                && crate::fillmore_geary::is_school_crosswalk_at_node(node.position)
+            {
+                YELLOW()
+            } else {
+                CROSSWALK()
+            };
             let s_mid = station(0.5 * (band0 + band1));
             let h_cw = self.half_at(app.entry, s_mid).min(app.half);
             let stripes = crate::paint::crossing_stripes(h_cw, o);
@@ -3906,15 +3920,16 @@ impl StreetWorld {
                             (hi - lo > 0.02).then_some(if a0 <= a1 { [lo, hi] } else { [hi, lo] })
                         },
                         marking::StripeWidth::AcrossRoad,
-                        CROSSWALK(),
+                        cw_color,
                         lift,
                     );
                     continue;
                 }
                 let dm = (band0 + band1) / 2.0;
                 for [d0, d1] in [[band0, dm], [dm, band1]] {
-                    m.quad_kerb(Layer::Marking, [at(d0, v[0]), at(d1, v[0]), at(d1, v[1]), at(d0, v[1])], [CROSSWALK(); 4], [0.0, 0.0, 1.0, 1.0]);
+                    m.quad_kerb(Layer::Marking, [at(d0, v[0]), at(d1, v[0]), at(d1, v[1]), at(d0, v[1])], [cw_color; 4], [0.0, 0.0, 1.0, 1.0]);
                 }
+            }
             }
         }
         // Limit line on the approach traffic arrives by.
