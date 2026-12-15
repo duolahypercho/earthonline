@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 115,
+  "sites": 116,
   "timed": 16,
-  "conditional": 67,
+  "conditional": 68,
   "untimed": 31,
   "unknown": 1
  },
@@ -282,7 +282,7 @@
   },
   "native/eo-render/src/rt_reflect.rs": {
    "timed": 0,
-   "conditional": 1,
+   "conditional": 2,
    "untimed": 0,
    "unknown": 0
   },
@@ -926,6 +926,13 @@
    "n": 1,
    "kind": "compute",
    "label": "rt-reflect",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_reflect.rs",
+   "n": 2,
+   "kind": "compute",
+   "label": "rt-glass",
    "timer": "conditional"
   },
   {

@@ -2537,6 +2537,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["lighting"] = crate::quality::lighting_json(args);
     out["rt"] = crate::quality::rt_json(args, &renderer); // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) whether the passes ran, their settings and what they traced
     out["glass_rt"] = serde_json::json!(args.look.glass_rt); // true 3D hardware ray-traced glass reflections (`--glass-rt`)
+    out["adaptive_glass"] = serde_json::json!(args.look.glass_rt && eo_render::rt_reflect::adaptive_glass_from_args());
+    out["glass_reproject"] = serde_json::json!(args.look.glass_rt && eo_render::rt_reflect::glass_reproject_from_args());
     out["traced_windows"] = serde_json::json!(eo_render::rt_reflect::traced_windows_from_args()); // the windows the traced glass meets (`--traced-windows`)
     out["car_rt"] = serde_json::json!(eo_render::agents::car_rt()); // the near cars' traced reflections (`--car-rt`)
     out["car_rt_maps"] = serde_json::json!(eo_render::agents::car_rt_maps()); // their paint from per-car traced maps (`--car-rt-maps`)

@@ -211,6 +211,7 @@ struct State {
 pub struct RtReflect {
     pub config: RtReflectConfig,
     glass_rt: AtomicBool,
+    adaptive_glass: bool,
     bounce_cache: Option<wgpu::BindGroup>,
     hybrid_reflect: bool,
     device: wgpu::Device,
@@ -252,6 +253,20 @@ pub fn traced_windows_from_args() -> bool {
 /// Whether `--traced-windows` is the last of it and `--no-traced-windows` in `args` (neither: off).
 pub fn traced_windows_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--traced-windows" || *a == "--no-traced-windows").is_some_and(|a| a == "--traced-windows")
+}
+
+/// One invocation can shade a 2 x 2 region of a distant flat pane. No tier implies it.
+pub fn adaptive_glass_from_args() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| adaptive_glass_in(std::env::args()))
+}
+
+fn adaptive_glass_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    args.into_iter().fold(false, |on, arg| match arg.as_ref() {
+        "--adaptive-glass" => true,
+        "--no-adaptive-glass" => false,
+        _ => on,
+    })
 }
 
 /// `--glass-reproject` (opt-in, acts only with `--glass-rt`; `--no-glass-reproject` restores the play
@@ -388,6 +403,7 @@ impl RtReflect {
         Self {
             config,
             glass_rt: AtomicBool::new(false),
+            adaptive_glass: f.adaptive_glass,
             bounce_cache: cache.map(|c| c.sample_bind_group().clone()),
             hybrid_reflect,
             device: device.clone(),
@@ -537,6 +553,7 @@ impl RtReflect {
             st.made = None;
             st.glass_ready = false;
             lighting::empty_span(enc, ts, lighting::Q_RT_REFLECT, "rt-reflect (idle)");
+            lighting::empty_span(enc, ts, lighting::Q_RT_GLASS, "rt-glass (idle)");
             return None;
         };
         let cfg = self.config;
@@ -673,11 +690,22 @@ impl RtReflect {
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
             }
             if let Some(gbg) = &t.glass_bg {
-                let full_groups = (size_full.0.div_ceil(8), size_full.1.div_ceil(8));
+                // Split only timed encodes. Normal play keeps both dispatches in one pass.
+                if ts.is_some() {
+                    drop(pass);
+                    pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-glass"), timestamp_writes: lighting::compute_writes(ts, lighting::Q_RT_GLASS) });
+                    pass.set_bind_group(0, scene.bind_group(), &[]);
+                    pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
+                }
+                let span = if self.adaptive_glass { 16 } else { 8 };
+                let full_groups = (size_full.0.div_ceil(span), size_full.1.div_ceil(span));
                 pass.set_pipeline(&self.trace_glass);
                 pass.set_bind_group(2, gbg, &[]);
                 if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
                 pass.dispatch_workgroups(full_groups.0, full_groups.1, 1);
+            } else {
+                drop(pass);
+                lighting::empty_span(enc, ts, lighting::Q_RT_GLASS, "rt-glass (off)");
             }
         }
         let out = (t.out_view.clone(), t.z_view.clone());
@@ -745,6 +773,126 @@ mod tests {
         let s = crate::rt_scene::RtSceneConfig::default();
         assert!(c.fade_start_m < c.fade_end_m && c.fade_end_m <= s.scene_radius_m);
         assert!(c.max_rough > 0.0 && c.max_rough <= 1.0 && c.clamp > 0.0);
+    }
+
+    #[test]
+    fn adaptive_glass_switch_is_explicit_and_last_wins() {
+        assert!(!adaptive_glass_in(["--play", "--glass-rt"]));
+        assert!(adaptive_glass_in(["--no-adaptive-glass", "--adaptive-glass"]));
+        assert!(!adaptive_glass_in(["--adaptive-glass", "--no-adaptive-glass", "--adaptive-glasses"]));
+    }
+
+    #[test]
+    fn adaptive_glass_validates_with_and_without_reflected_windows() {
+        for traced_windows in [false, true] {
+            let f = crate::look::ShaderFeatures {
+                rt_reflect: true,
+                glass_rt: true,
+                adaptive_glass: true,
+                traced_windows,
+                glass_reproject: true,
+                ..crate::look::ShaderFeatures::ALL
+            };
+            let src = crate::look::with_shader_features(f, shader_source);
+            crate::cache_visibility_test::validate(&src);
+        }
+    }
+
+    // Run the real dispatch on synthetic panes. Substitute the G-buffer and
+    // mirror query so that the GPU can report both ray counts and coverage.
+    #[test]
+    fn adaptive_glass_gpu_preserves_edges_near_panes_and_odd_extents() {
+        let f = crate::look::ShaderFeatures { adaptive_glass: true, glass_rt: true, ..crate::look::ShaderFeatures::NONE };
+        let shader = crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("rt_reflect.wgsl")));
+        let start = shader.find("fn rr_share_glass(").unwrap();
+        let end = shader.find("fn rr_glass_mirror(").unwrap();
+        let body = shader[start..end]
+            .replace("@compute @workgroup_size(8, 8)", "")
+            .replace("@builtin(global_invocation_id) ", "")
+            .replace("textureLoad(rr_gb_n, ", "normal(")
+            .replace("textureLoad(rr_gb_c, ", "response(")
+            .replace("textureLoad(rr_gb_d, ", "response(")
+            .replace("textureStore(rr_out_a, ", "record(");
+        let mut src = String::from(r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+struct Params { size: vec4u, fwd: vec4f, limits: vec4f }
+struct Camera { inv_view_proj: mat4x4f }
+var<private> rr: Params;
+var<private> look: Camera;
+var<private> which: u32;
+var<private> rays: f32;
+var<private> writes: vec4f;
+const RR_GLASS_ALPHA = 0.85;
+const RR_NONE = -1.0;
+fn rr_pos(p: vec2i) -> vec4f {
+    let far = select(100., 100.5, which == 3u && all(p == vec2i(1)));
+    return vec4f(vec2f(p) * 0.1, select(far, 10., which == 1u), 1.);
+}
+fn normal(p: vec2i, mip: i32) -> vec4f {
+    if (which == 2u && all(p == vec2i(1))) { return vec4f(0.); }
+    if (which == 4u && all(p == vec2i(1))) { return vec4f(0.4,0.5,1.,1.); }
+    return vec4f(0.5,0.5,1.,1.);
+}
+fn response(p: vec2i, mip: i32) -> vec4f {
+    return vec4f(select(1., 0., which == 6u && all(p == vec2i(1))));
+}
+fn rr_glass_mirror(n: vec4f, c: vec4f, g: vec4f, d: vec4f, z: f32) -> vec4f {
+    rays += 1.;
+    return vec4f(c.xyz, 10.);
+}
+fn record(p: vec2i, v: vec4f) {
+    writes[p.x + 2*p.y] += select(-1., 1., v.a > 0.);
+}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) gid: vec3u) {
+    which = gid.x;
+    rr.size = vec4u(0u,0u,select(2u,1u,which==5u),1080u);
+    rr.fwd.z = 1.;
+    rr.limits.y = 400.;
+    look.inv_view_proj[1].y = select(0.54, 0.12, which == 7u);
+    rr_trace_glass(vec3u(0u));
+    results[2u*gid.x] = vec4f(rays);
+    results[2u*gid.x+1u] = writes;
+}
+"#);
+        src.push_str(&body);
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 8, 1) else { return };
+        for (i, expected) in [1., 4., 3., 4., 4., 2., 3., 4.].into_iter().enumerate() {
+            assert_eq!(rows[i][0], expected, "scenario {i} ray count");
+            let writes = match i {
+                2 => [1.,1.,1.,0.], // no writes to a mullion
+                5 => [1.,0.,1.,0.], // active width one
+                6 => [1.,1.,1.,-1.], // zero response keeps the invalid-hit sentinel
+                _ => [1.;4],
+            };
+            assert_eq!(&rows[i][4..], &writes, "scenario {i} each pixel has one owner");
+        }
+    }
+
+    #[test]
+    fn glass_history_gpu_follows_the_matching_image_and_releases_stale_colour() {
+        let shader = crate::wgsl!("sky_resolve.wgsl");
+        let start = shader.find("fn rs_glass_match(").unwrap();
+        let end = shader.find("fn rs_glass_history(").unwrap();
+        let body = &shader[start..end];
+        let mut src = String::from(r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace() {
+    let dark = vec3f(0.1);
+    let light = vec3f(0.9);
+    let now = vec3f(0.5);
+    results[0] = vec4f(rs_glass_match(dark, light, light), 0.);
+    results[1] = vec4f(rs_glass_match(dark, light, dark).x, rs_glass_match(dark, light, now));
+}
+"#);
+        src.push_str(body);
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else { return };
+        for (actual, expected) in rows[0].into_iter().zip([0.9,0.9,0.9,0.,0.1,0.5,0.5,0.5]) {
+            assert!((actual - expected).abs() < 1e-4, "reflection, room, disocclusion: {:?}", rows[0]);
+        }
     }
 
     #[test]

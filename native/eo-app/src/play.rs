@@ -1424,7 +1424,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--window-daylight" | "--no-window-daylight" => {}
             // (`--traced-windows`; off by default, not in the play look) read by eo_render::rt_reflect::traced_windows_from_args
             "--traced-windows" | "--no-traced-windows" => {}
-            // (opt-in; acts only with `--glass-rt`) read by eo_render::rt_reflect::glass_reproject_from_args
+            // Opt-in glass tracing and history controls read by eo_render::rt_reflect.
+            "--adaptive-glass" | "--no-adaptive-glass" => {}
             "--glass-reproject" | "--no-glass-reproject" => {}
             // Underground stations (opt-in; initialized once at startup by main.rs `subway_flags()`).
             s if crate::SUBWAY_SWITCHES.contains(&s) => {}
@@ -7252,6 +7253,9 @@ mod play_defaults_tests {
     fn play_takes_the_glass_reproject_switch() {
         for line in [&["--play", "--no-glass-reproject"][..], &["--play", "--no-glass-reproject", "--glass-reproject"], &["--play", "--bench", "--no-glass-reproject"]] {
             assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
+        }
+        for flag in ["--adaptive-glass", "--no-adaptive-glass"] {
+            assert!(parse_full(&raw(&["--play", "--glass-reproject", flag])).is_ok(), "{flag}");
         }
     }
 

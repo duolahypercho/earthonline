@@ -1389,6 +1389,8 @@ pub fn switches_json(args: &Args) -> Value {
         "landmarks": args.landmarks, "landmarks2": args.landmarks2, "msaa": args.msaa, "far_m": args.far,
         "play_look": args.play_globals.is_some(),
         "look_digest": look_digest(args),
+        "adaptive_glass": args.look.glass_rt && eo_render::rt_reflect::adaptive_glass_from_args(),
+        "glass_reproject": args.look.glass_rt && eo_render::rt_reflect::glass_reproject_from_args(),
         "look": format!("{:?}", args.look),
         "props2": format!("{:?}", args.props2),
         "perf": format!("{:?}", args.perf),
@@ -1426,7 +1428,16 @@ pub fn look_digest(args: &Args) -> String {
     a.stream_threads = 0;
     a.kit_threads = 0;
     a.split_finish = false; // (`--split-finish`) the frame's CPU finish, not its look
-    eo_assets::glb::sha256_hex(format!("{a:?}").as_bytes())
+    // These shader switches are read by eo-render, outside Args. Keep the
+    // original digest when both are off, even on a build with no glass RT.
+    let mut input = format!("{a:?}");
+    if a.look.glass_rt && eo_render::rt_reflect::adaptive_glass_from_args() {
+        input.push_str(" --adaptive-glass");
+    }
+    if a.look.glass_rt && eo_render::rt_reflect::glass_reproject_from_args() {
+        input.push_str(" --glass-reproject");
+    }
+    eo_assets::glb::sha256_hex(input.as_bytes())
 }
 
 /// What every manifest of a run shares.

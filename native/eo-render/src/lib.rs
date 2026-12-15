@@ -4882,10 +4882,14 @@ impl Renderer {
                 }
             };
             let refl = match (&self.rt_reflect, gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::D)) {
-                _ if pt_spec_ran => None,
+                _ if pt_spec_ran => {
+                    lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (pt-spec)");
+                    None
+                }
                 (Some(r), Some(n), Some(c), Some(d)) => r.encode(enc, scene, &self.look, active_depth, &n, &c, &d, lts),
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
+                    lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (off)");
                     None
                 }
             };
@@ -4971,6 +4975,7 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_RT_RESTIR_DI, "rt-restir-di (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
+            lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_SHADOW, "rt-shadow (off)");
             lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_COMPOSITE, "rt-composite (off)");
