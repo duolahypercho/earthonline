@@ -1391,11 +1391,76 @@ pub fn build_street_contract_with_options(
         let is_protected_bike_j = !j.corner_refuge_islands.is_empty();
         for (mi, mouth) in j.leg_mouths.iter().enumerate() {
             let corr = &net.corridors[mouth.corridor_idx];
-            if corr.highway == "service" || corr.is_switchback {
+            if corr.highway == "service" {
                 continue;
             }
             let sec = &sections[mouth.corridor_idx];
             if !sec.has_kerb {
+                continue;
+            }
+            if corr.is_switchback {
+                // Emit a crisp continental crosswalk strictly on the cross-street asphalt along
+                // the wide flared bell-mouth throat (never painting onto the brick switchback apron
+                // and never adding mid-switchback stop bars or ADA ramps).
+                let Some(flare) = crate::junction::compute_switchback_mouth_flare(j, mi, cw_min_w) else {
+                    continue;
+                };
+                let [p_l, p_r] = flare.crosswalk_line;
+                let cw_len = dist(p_l, p_r);
+                let cw_w = flare.crosswalk_width_m;
+                if cw_len < 2.2 {
+                    continue;
+                }
+                let cw_poly = rect_along(p_l, p_r, cw_w * 0.5);
+                let cw_area = crate::geom2d::polygon_area(&cw_poly).max(0.1);
+                let overlaps_existing_cw = crosswalks.iter().any(|prev| {
+                    prev.level_id == j.level_id
+                        && crate::geom2d::poly_overlap_area(&cw_poly, &prev.polygon_2d) > cw_area * 0.12
+                });
+                if overlaps_existing_cw {
+                    continue;
+                }
+                let cw_id = stable_id("crosswalk", &format!("{}:{}:{}", j.cluster_id, mouth.corridor_idx, mi));
+                let cw_idx = crosswalks.len();
+                crosswalks.push(PedCrosswalkBand {
+                    id: cw_id,
+                    cluster_id: j.cluster_id,
+                    corridor_idx: mouth.corridor_idx,
+                    level_id: j.level_id,
+                    center_line: [p_l, p_r],
+                    width_m: cw_w,
+                    length_m: cw_len,
+                    polygon_2d: cw_poly.clone(),
+                    ramp_ids: [None, None],
+                    signalized: cl.signalized,
+                });
+                crosswalks_by_cluster.entry(j.cluster_id).or_default().push(cw_idx);
+                no_park_masks.push(NoParkMask {
+                    id: stable_id("nopark-cw", &cw_id.to_string()),
+                    reason: NoParkReason::CrosswalkBuffer,
+                    polygon_2d: cw_poly,
+                    level_id: j.level_id,
+                });
+                let across = normalize(sub(p_r, p_l));
+                let step = (cw_bar_w + cw_bar_sp).max(0.5);
+                let n_bars = ((cw_len - 0.6) / step).floor().max(2.0) as usize;
+                let bar_half = cw_w * 0.45;
+                for bi in 0..n_bars {
+                    let d_along = 0.4 + (bi as f64 + 0.5) * ((cw_len - 0.8) / n_bars as f64);
+                    let bc = add(p_l, scale(across, d_along));
+                    markings.push(MarkingSpec {
+                        id: stable_id("mark-cwbar", &format!("{cw_id}:{bi}")),
+                        kind: MarkingKind::CrosswalkBar,
+                        color_rgb: white_rgb,
+                        width_m: cw_bar_w,
+                        dashed: false,
+                        points: vec![
+                            sub(bc, scale(flare.into_sb_dir, bar_half)),
+                            add(bc, scale(flare.into_sb_dir, bar_half)),
+                        ],
+                        level_id: j.level_id,
+                    });
+                }
                 continue;
             }
             let cw_len = dist(mouth.left_pt, mouth.right_pt);

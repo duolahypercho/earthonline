@@ -1838,7 +1838,14 @@ fn rp_brick_roadway_apply(
 ) {
     let dist = length(frame.cam_pos.xyz - world);
     let near_k = 1.0 - smoothstep(CC0_EXTRA_FAR * 0.75, CC0_EXTRA_FAR * 1.15, dist);
-    let keep = 1.0 - smoothstep(0.014, 0.15, fw);
+    // Anisotropic procedural footprint along course (`s`, 0.105 m) and transverse (`u`, 0.215 m)
+    // brick axes so flat brick exit aprons viewed at shallow grazing angles (~5 deg from 15-25 m)
+    // keep crisp individual running-bond blocks and mortar joints instead of blurring to flat mean.
+    let fw_s = max(abs(road_gx.x), abs(road_gy.x));
+    let fw_u = max(abs(road_gx.y), abs(road_gy.y));
+    let keep_s = 1.0 - smoothstep(0.014, 0.105, fw_s);
+    let keep_u = 1.0 - smoothstep(0.020, 0.200, fw_u);
+    let keep = max(keep_s, keep_u);
 
     // Recover curve-aligned world-XZ tangent `(s_dir)` and across `(u_dir)` basis from screen derivatives.
     let det_r = dpx.x * dpy.z - dpx.z * dpy.x;
@@ -1888,9 +1895,12 @@ fn rp_brick_roadway_apply(
     }
 
     let wob = (st_noise(road_uv * 24.0 + vec2<f32>(3.1, 7.7)) - 0.5) * 0.0022 * keep;
-    let de = min(du, dv) + wob;
-    let joint = (1.0 - smoothstep(0.0040, 0.0082 + 0.65 * fw, de)) * keep;
-    let bevel = (1.0 - smoothstep(0.0072, 0.0185 + 0.60 * fw, de)) * (1.0 - joint) * keep;
+    let joint_s = (1.0 - smoothstep(0.0040, 0.0082 + 0.55 * fw_s, dv + wob)) * keep_s;
+    let joint_u = (1.0 - smoothstep(0.0040, 0.0082 + 0.55 * fw_u, du + wob)) * keep_u;
+    let joint = max(joint_s, joint_u);
+    let bevel_s = (1.0 - smoothstep(0.0072, 0.0185 + 0.50 * fw_s, dv + wob)) * (1.0 - joint) * keep_s;
+    let bevel_u = (1.0 - smoothstep(0.0072, 0.0185 + 0.50 * fw_u, du + wob)) * (1.0 - joint) * keep_u;
+    let bevel = max(bevel_s, bevel_u);
 
     let h0 = st_hash(bid + vec2<f32>(17.3, 41.9));
     let h1 = st_hash(bid + vec2<f32>(63.1, 13.7));
@@ -1924,9 +1934,7 @@ fn rp_brick_roadway_apply(
     var ao = mix(0.95, mix(0.98, 0.54, joint) * (1.0 - 0.10 * bevel), keep);
 
     // World-space brick-edge bevel + per-brick seating micro-tilt + clay pore grain normal.
-    let edge_s = select(0.0, gs, dv <= du);
-    let edge_u = select(0.0, gu, du < dv);
-    let bevel_xz = (s_dir * edge_s + u_dir * edge_u) * (0.46 * bevel);
+    let bevel_xz = (s_dir * (gs * bevel_s) + u_dir * (gu * bevel_u)) * 0.46;
     let tilt_xz = (s_dir * (h0 - 0.5) + u_dir * (h1 - 0.5)) * (0.065 * keep * (1.0 - joint));
     var n_pert = bevel_xz + tilt_xz + (s_dir * clay_m + u_dir * clay_f) * (0.10 * keep * (1.0 - joint));
 

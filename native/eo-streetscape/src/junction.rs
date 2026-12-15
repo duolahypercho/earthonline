@@ -288,9 +288,19 @@ pub fn build_junctions_and_shed(
                 let acute_max_trim = (max_j_half * 5.0 + corner_r_max * 2.0).min(lane_w * 18.0);
                 for k in 0..n {
                     let leg = cl.legs[k];
+                    let corr = &net.corridors[leg.corridor_idx];
                     let leg_cap = if leg_is_acute[k] { acute_max_trim } else { normal_max_trim };
                     let frac_cap = if leg_is_acute[k] { 0.45 } else { 0.42 };
-                    let max_t = (net.corridors[leg.corridor_idx].length() * frac_cap).min(leg_cap);
+                    if cl.level_id == 0 && corr.is_switchback && n >= 3 {
+                        // Give serpentine switchback entrances/exits a generous bell-mouth flare
+                        // throat into multi-leg cross streets without widening the cross-street
+                        // legs, capped conservatively at <= 15% of corridor length so interior
+                        // hairpins stay untouched.
+                        let sb_extra = (corner_r_min * 0.55).clamp(1.8, 2.6);
+                        let sb_cap = (corr.length() * 0.15).min(leg_cap);
+                        trims[k] = (trims[k] + sb_extra).min(sb_cap);
+                    }
+                    let max_t = (corr.length() * frac_cap).min(leg_cap);
                     trims[k] = trims[k].min(max_t);
                     if leg.at_start {
                         trim_start[leg.corridor_idx] = trim_start[leg.corridor_idx].max(trims[k]);
@@ -2301,6 +2311,181 @@ fn build_corner_kerb_arc(p_a: P2, out_a: P2, p_b: P2, out_b: P2, corner_r: f64) 
         }
     }
     vec![p_a, p_b]
+}
+
+/// Purely geometric flared bell-mouth apron & cross-street crosswalk geometry for a
+/// `is_switchback` leg meeting a `>= 3`-leg ground cross-street junction.
+///
+/// Zero street names, zero hardcoded coordinates: derived strictly from the adjacent
+/// cross-street legs' curb projection chord and exact `i_overlay` clipping against `j.polygon`.
+#[derive(Clone, Debug)]
+pub struct SwitchbackMouthFlare {
+    /// Flared bell-mouth apron polygon strictly inside `j.polygon`, paved seamlessly in the
+    /// switchback's own paving material (`BrickRunningBond`, etc.) up to the crosswalk seam.
+    pub apron_polygon: Vec<P2>,
+    /// Straight crosswalk centerline `[left_pt, right_pt]` seated on the cross-street asphalt
+    /// flush along the outer edge of `apron_polygon`, clear of cross-street travel lanes.
+    pub crosswalk_line: [P2; 2],
+    /// Unit vector pointing from the cross-street curb line into the switchback throat.
+    pub into_sb_dir: P2,
+    /// Crosswalk band width (m) along `into_sb_dir`.
+    pub crosswalk_width_m: f64,
+    /// Width (m) of the flared apron along its straight cross-street boundary seam.
+    pub apron_front_width_m: f64,
+}
+
+fn intersect_poly_with_offset_line(
+    ring: &[P2],
+    origin: P2,
+    chord_t: P2,
+    into_sb: P2,
+    d_val: f64,
+    target_t: f64,
+) -> Option<(f64, f64)> {
+    let n = ring.len();
+    if n < 3 {
+        return None;
+    }
+    let mut ts: Vec<f64> = Vec::new();
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        let fa = dot(sub(a, origin), into_sb) - d_val;
+        let fb = dot(sub(b, origin), into_sb) - d_val;
+        if (fa <= 0.0 && fb > 0.0) || (fb <= 0.0 && fa > 0.0) {
+            let u = -fa / (fb - fa);
+            let q = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+            ts.push(dot(sub(q, origin), chord_t));
+        }
+    }
+    if ts.len() < 2 {
+        return None;
+    }
+    ts.sort_by(|a, b| a.total_cmp(b));
+    let mut best: Option<(f64, f64, f64)> = None;
+    let pairs = ts.len() / 2;
+    for k in 0..pairs {
+        let lo = ts[2 * k];
+        let hi = ts[2 * k + 1];
+        if hi - lo < 0.5 {
+            continue;
+        }
+        let dist_to_target = if target_t < lo {
+            lo - target_t
+        } else if target_t > hi {
+            target_t - hi
+        } else {
+            0.0
+        };
+        if dist_to_target <= 3.0 && best.is_none_or(|b| dist_to_target < b.0) {
+            best = Some((dist_to_target, lo, hi));
+        }
+    }
+    best.map(|(_, lo, hi)| (lo, hi))
+}
+
+/// Compute the flared bell-mouth apron & crosswalk band for switchback leg `leg_idx` of `j`.
+pub fn compute_switchback_mouth_flare(
+    j: &JunctionArea,
+    leg_idx: usize,
+    cw_width_min_m: f64,
+) -> Option<SwitchbackMouthFlare> {
+    let n = j.leg_mouths.len();
+    if j.level_id != 0 || n < 3 || j.polygon.len() < 3 || leg_idx >= n {
+        return None;
+    }
+    let m = &j.leg_mouths[leg_idx];
+    let prev_m = &j.leg_mouths[(leg_idx + n - 1) % n];
+    let next_m = &j.leg_mouths[(leg_idx + 1) % n];
+    let p_prev = prev_m.right_pt;
+    let p_next = next_m.left_pt;
+    if dist(p_prev, p_next) < 4.0 || dot(prev_m.out_dir, next_m.out_dir) > -0.4 {
+        return None;
+    }
+    let chord_t = normalize(sub(p_next, p_prev));
+    let mut into_sb = left_normal(chord_t);
+    if dot(into_sb, m.out_dir) < 0.0 {
+        into_sb = [-into_sb[0], -into_sb[1]];
+    }
+    if dot(into_sb, m.out_dir) < 0.45 {
+        return None;
+    }
+
+    let d_l = dot(sub(m.left_pt, p_prev), into_sb);
+    let d_r = dot(sub(m.right_pt, p_prev), into_sb);
+    let d_mouth_min = d_l.min(d_r);
+    if d_mouth_min < 2.2 {
+        return None;
+    }
+
+    // Seat the continental crosswalk band on the cross-street asphalt right along the curb
+    // projection chord (projecting at most 32% of the cross-street half-width so it stays well
+    // clear of the cross-street centerline), with the flared switchback apron occupying 100% of
+    // `j.polygon` behind the straight inner crosswalk edge (`d >= apron_d`).
+    let cross_half_w = 0.5
+        * dist(prev_m.left_pt, prev_m.right_pt).min(dist(next_m.left_pt, next_m.right_pt));
+    let outer_proj = (cross_half_w * 0.32).clamp(0.0, 1.05);
+    let cw_w = cw_width_min_m
+        .clamp(2.0, 2.30)
+        .min((d_mouth_min + outer_proj) * 0.45);
+    if cw_w < 1.5 {
+        return None;
+    }
+    let cw_offset = -outer_proj;
+    let apron_d = (cw_offset + cw_w).max(1.0);
+    let cw_mid_d = apron_d - cw_w * 0.5;
+    if d_mouth_min <= apron_d + 1.2 {
+        return None;
+    }
+
+    let m_mid = [
+        0.5 * (m.left_pt[0] + m.right_pt[0]),
+        0.5 * (m.left_pt[1] + m.right_pt[1]),
+    ];
+    let t_m = dot(sub(m_mid, p_prev), chord_t);
+
+    let (lo_front, hi_front) =
+        intersect_poly_with_offset_line(&j.polygon, p_prev, chord_t, into_sb, (apron_d - cw_w) + 0.08, t_m)?;
+    let (lo_back, hi_back) =
+        intersect_poly_with_offset_line(&j.polygon, p_prev, chord_t, into_sb, apron_d - 0.08, t_m)?;
+    let t_lo = lo_front.max(lo_back);
+    let t_hi = hi_front.min(hi_back);
+    if t_hi - t_lo < 2.2 {
+        return None;
+    }
+    let apron_front_width_m = (hi_back - lo_back).max(0.0);
+
+    let cw_left = add(add(p_prev, scale(chord_t, t_lo)), scale(into_sb, cw_mid_d));
+    let cw_right = add(add(p_prev, scale(chord_t, t_hi)), scale(into_sb, cw_mid_d));
+
+    let c0 = add(add(p_prev, scale(into_sb, apron_d)), scale(chord_t, -30.0));
+    let c1 = add(add(p_next, scale(into_sb, apron_d)), scale(chord_t, 30.0));
+    let c2 = add(c1, scale(into_sb, 45.0));
+    let c3 = add(c0, scale(into_sb, 45.0));
+    let mut half_plane = vec![c0, c1, c2, c3];
+    ensure_positive_winding(&mut half_plane);
+
+    let pieces = crate::geom2d::poly_intersection(&j.polygon, &half_plane);
+    let apron_polygon = pieces
+        .into_iter()
+        .filter(|s| {
+            s.outer.len() >= 3
+                && crate::geom2d::polygon_area(&s.outer) >= 1.0
+                && (crate::geom2d::point_in_polygon(m_mid, &s.outer)
+                    || crate::geom2d::distance_to_ring_boundary(m_mid, &s.outer) <= 0.35)
+        })
+        .max_by(|a, b| {
+            crate::geom2d::polygon_area(&a.outer).total_cmp(&crate::geom2d::polygon_area(&b.outer))
+        })
+        .map(|s| s.outer)?;
+
+    Some(SwitchbackMouthFlare {
+        apron_polygon,
+        crosswalk_line: [cw_left, cw_right],
+        into_sb_dir: into_sb,
+        crosswalk_width_m: cw_w,
+        apron_front_width_m,
+    })
 }
 
 #[cfg(test)]

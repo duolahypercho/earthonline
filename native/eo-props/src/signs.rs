@@ -467,10 +467,30 @@ pub struct PlacedPost {
     pub props: Vec<Prop>,
 }
 
+fn is_one_way_face(face: &str) -> bool {
+    matches!(face, "oneWayRight" | "oneWayLeft")
+}
+
+fn is_do_not_enter_face(face: &str) -> bool {
+    face == "doNotEnter"
+}
+
 /// Hang the plates of a post seated on `host`'s spot (`merge_posts`) on `host`.
-fn mount_on(host: &mut PlacedPost, stack: &[(u16, f64, f64, i32)], top: f64, post_yaw: Option<f64>, post_r: f64, secondary_min: f64) {
+fn mount_on(
+    host: &mut PlacedPost,
+    stack: &[(u16, f64, f64, i32)],
+    top: f64,
+    post_yaw: Option<f64>,
+    post_r: f64,
+    secondary_min: f64,
+    faces: &[String],
+) {
     let max_yaw = MERGE_YAW_DEG.to_radians();
     let back = BACK_TO_BACK_DEG.to_radians();
+    let host_has_dne = host
+        .plates
+        .iter()
+        .any(|q| faces.get(q.0 as usize).is_some_and(|f| is_do_not_enter_face(f)));
     // Follow the host post's actual packed lean so merged plates stay 100% flush with the pole shaft
     // (plumb if the host carries a critical regulatory sign, leaning only if the host post leans).
     let lean = host
@@ -492,8 +512,14 @@ fn mount_on(host: &mut PlacedPost, stack: &[(u16, f64, f64, i32)], top: f64, pos
         if host.plates.iter().any(|q| q.0 == pl.0 && yaw_gap(q.1, yaw) <= max_yaw) {
             continue;
         }
+        // CA MUTCD Fig. 2B-12: when `ONE WAY` (R6-1) shares a corner pole with `DO NOT ENTER`
+        // (R5-1), mount `ONE WAY` cleanly above `DO NOT ENTER` rather than tucking it underneath.
+        let mount_above_dne =
+            host_has_dne && faces.get(pl.0 as usize).is_some_and(|f| is_one_way_face(f));
         let crosses = |b: f64, spans: &[(f64, f64, f64)]| spans.iter().any(|s| yaw_gap(s.0, yaw) < back && b < s.2 - 0.01 && b + h > s.1 + 0.01);
-        if crosses(bottom, &host.spans) {
+        if mount_above_dne {
+            bottom = host.spans.iter().map(|s| s.2).fold(host.top, f64::max) + 0.02;
+        } else if crosses(bottom, &host.spans) {
             let low = host.spans.iter().filter(|s| yaw_gap(s.0, yaw) < back).map(|s| s.1).fold(f64::INFINITY, f64::min);
             bottom = low - h;
             if bottom < secondary_min || crosses(bottom, &host.spans) {
@@ -619,8 +645,60 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
                     }
                 }
             }
+            // CA MUTCD 2B.40 / Fig. 2B-12 wrong-way corner assembly pairing: when streetscape /
+            // switchback geometry causes curb-snap to push a co-located `ONE WAY` (R6-1) or
+            // `DO NOT ENTER` (R5-1) record onto a separate nearby kerb spot (while their listed
+            // inventory points sit within 3.0 m on the same corner), stack both on one pole.
+            if host.is_none() && (w.street.o.streetscape || w.street.o.real_switchbacks) {
+                let all_ww = stack.iter().all(|pl| {
+                    inv.faces
+                        .get(pl.0 as usize)
+                        .is_some_and(|f| is_one_way_face(f) || is_do_not_enter_face(f))
+                });
+                let has_ow = stack
+                    .iter()
+                    .any(|pl| inv.faces.get(pl.0 as usize).is_some_and(|f| is_one_way_face(f)));
+                let has_dne = stack
+                    .iter()
+                    .any(|pl| inv.faces.get(pl.0 as usize).is_some_and(|f| is_do_not_enter_face(f)));
+                if all_ww && (has_ow ^ has_dne) {
+                    for (p, other) in placed.iter().enumerate() {
+                        if moved <= 0.5 && other.moved_m <= 0.5 {
+                            continue;
+                        }
+                        let d_listed = (other.listed[0] - lx).hypot(other.listed[1] - lz);
+                        if d_listed > 3.0 {
+                            continue;
+                        }
+                        let d_seat = (other.seat[0] - x).hypot(other.seat[1] - z);
+                        if d_seat > 6.0 {
+                            continue;
+                        }
+                        let other_complements = if has_ow {
+                            other.plates.iter().any(|q| {
+                                inv.faces.get(q.0 as usize).is_some_and(|f| is_do_not_enter_face(f))
+                            })
+                        } else {
+                            other.plates.iter().any(|q| {
+                                inv.faces.get(q.0 as usize).is_some_and(|f| is_one_way_face(f))
+                            })
+                        };
+                        if other_complements && host.is_none_or(|h| d_listed < h.0) {
+                            host = Some((d_listed, p));
+                        }
+                    }
+                }
+            }
             if let Some((_, p)) = host {
-                mount_on(&mut placed[p], &stack, top, post_yaw, post_r, w.std.sign_mount_secondary_min);
+                mount_on(
+                    &mut placed[p],
+                    &stack,
+                    top,
+                    post_yaw,
+                    post_r,
+                    w.std.sign_mount_secondary_min,
+                    &inv.faces,
+                );
                 continue;
             }
         }
