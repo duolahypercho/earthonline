@@ -1025,21 +1025,7 @@ impl StuccoHouseInterior {
             {
                 continue;
             }
-            let mut r = room.rect;
-            // On L-shaped Doelger living rooms (`living` over tunnel + `living_wing_1` main hearth
-            // zone behind it), furnish across the unified main rectangular zone spanning from the
-            // front bay back to the dining arch while staying strictly clear of `entry_void`.
-            if is_doelger
-                && room.id == "living"
-                && let Some(wing) = rooms.iter().find(|w| w.storey == room.storey && w.id == "living_wing_1")
-            {
-                r = [
-                    r[0].max(wing.rect[0]),
-                    r[1].min(wing.rect[1]),
-                    r[2].min(wing.rect[2]),
-                    r[3].max(wing.rect[3]),
-                ];
-            }
+            let r = room.rect;
             let span_s = r[1] - r[0];
             let span_w = r[3] - r[2];
             if is_doelger && ((room.kind == "living" && placed_kinds.contains("living")) || (room.kind == "garage" && placed_kinds.contains("garage"))) {
