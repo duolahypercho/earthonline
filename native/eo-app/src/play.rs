@@ -7956,6 +7956,40 @@ mod play_defaults_tests {
     }
 
     #[test]
+    fn traced_play_keeps_the_city_and_tier_when_scaling_under_load() {
+        use crate::quality::Quality;
+        use eo_render::drs::{DrsConfig, DrsController};
+        for (tier, floor) in [(Quality::High, "0.75"), (Quality::Hyper, "0.85")] {
+            let mut line = raw(&[
+                "--play", "--quality", tier.name(), "--rt-shadows", "--path-trace",
+                "--rt-reflect", "--adaptive-glass", "--glass-reproject", "--msaa", "1", "--tsr",
+                "--render-scale", "1", "--dynamic-res", "60", "--drs-min", floor,
+            ]);
+            let (mut a, _, _) = parse_full(&line).unwrap();
+            crate::ui::apply_play_settings(&eo_ui::settings::Settings::default(), &line, &mut a);
+            assert_eq!(a.quality, tier);
+            assert!(a.structures.is_some() && a.look.hybrid_rooms && a.look.glass_rt);
+            assert!(a.look.rt_shadows && a.look.lighting.path_trace && a.look.lighting.rt_reflect);
+            let sky = a.look.sky;
+            assert!(sky.tsr && sky.taa && sky.drs_target_fps == 60.);
+            let mut drs = DrsController::new(DrsConfig {
+                target_fps: sky.drs_target_fps,
+                min_scale: sky.drs_min_scale,
+                ..Default::default()
+            });
+            assert_eq!(drs.active_dims((1920, 1080)), (1920, 1080));
+            for _ in 0..120 {
+                drs.observe_gpu_ms(35.);
+            }
+            assert_eq!(drs.current_scale(), floor.parse::<f32>().unwrap());
+            line.push("--no-dynamic-res".into());
+            let (fixed, _, _) = parse_full(&line).unwrap();
+            assert_eq!(fixed.look.sky.drs_target_fps, 0.);
+            assert!(fixed.look.lighting.path_trace && fixed.look.glass_rt);
+        }
+    }
+
+    #[test]
     fn play_bench_keeps_default_medium_tier() {
         let (a, o, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
         assert!(o.bench);

@@ -194,6 +194,13 @@ For local animated boarding and visible drivers, launch with
 the bicycle, add `--ride-bicycle --bicycle-color blue`. **F** mounts or
 dismounts a stopped bicycle, **W** pedals, **S** brakes and **A/D** steer.
 
+After a release build, run `tools/play-traced.sh` from `native/` for High or
+`tools/play-traced.sh --quality ultra` for Hyper. Both use path tracing,
+ray-traced shadows and reflections, adaptive glass and glass history
+reprojection. The launcher enables advanced PBR on builds that offer it.
+Dynamic resolution targets 60 FPS with a minimum scale of 75% per dimension
+on High and 85% on Hyper. Use `--no-dynamic-res` for fixed resolution.
+
 Interactive `--play` enables the full Metal-safe game feature set by default:
 `--quality high` (with smooth real-time solar progression), grade-separated
 roads and tunnels (`--structures --tunnels`), diveable coastal habitats and
