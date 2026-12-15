@@ -1946,9 +1946,19 @@ fn rt_escape(p: vec3f) -> vec4f {
     var fill = vec3f(0.);
 // sf:ENCLOSED_LIGHT&INTERIOR_PBR+
     seal = rt_in_interior_enclosure(p);
-// sf:ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL+
+// sf:ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL&!HOUSE_CYCLES_PBR_ALL+
     let iv = rt_iv_eval(p);
     if (iv.controls_sky) {
+        seal = clamp(iv.seal_sky, 0., 1.);
+        fill = iv.ambient / LK_PI;
+    }
+// sf:ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
+    // (`--house-cycles-pbr`) Above-grade house rooms (`p.y >= 0.0`) have open bay windows and
+    // center patios: an escaping ray (`!h.hit`) genuinely sees the outdoor SF sky dome, so do
+    // not let `IV_SEAL_SKY` kill skylight on outside-escaping bounce rays (keep underground
+    // stations at `p.y < 0.0` sealed).
+    let iv = rt_iv_eval(p);
+    if (iv.controls_sky && p.y < 0.0) {
         seal = clamp(iv.seal_sky, 0., 1.);
         fill = iv.ambient / LK_PI;
     }

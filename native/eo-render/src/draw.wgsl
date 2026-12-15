@@ -4345,6 +4345,59 @@ fn shade(in: VOut) -> vec4<f32> {
         }
 // sf:UV0_MAPS&CONTINUOUS_SURFACES+
         s.n = uv_relief(n, cc0_drx, cc0_dry, scan_dx, scan_dy, bump, m.params.z);
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
+        // (`--house-cycles-pbr`) Close-up world-space triplanar micro-detail normals & roughness
+        // on 4K UV0-mapped interior furniture (smoothly faded out by 9 m so distant surfaces never
+        // shimmer): boucle/linen weave, walnut/oak wood pores, and handmade glazed ceramic/zellige.
+        if (hc_uv4k && (m.flags & F_GLASS) == 0u) {
+            let hc_dist = length(in.world - look.cam_pos.xyz);
+            if (hc_dist < 9.0) {
+                let hc_fade = 1.0 - smoothstep(3.5, 9.0, hc_dist);
+                let hc_an = abs(s.n);
+                var hc_uv: vec2<f32>;
+                var hc_t: vec3<f32>;
+                if (hc_an.y >= hc_an.x && hc_an.y >= hc_an.z) {
+                    hc_uv = in.world.xz;
+                    hc_t = vec3<f32>(1.0, 0.0, 0.0);
+                } else if (hc_an.x >= hc_an.z) {
+                    hc_uv = in.world.zy;
+                    hc_t = vec3<f32>(0.0, 0.0, 1.0);
+                } else {
+                    hc_uv = in.world.xy;
+                    hc_t = vec3<f32>(1.0, 0.0, 0.0);
+                }
+                hc_t = normalize(hc_t - s.n * dot(hc_t, s.n));
+                let hc_b = cross(s.n, hc_t);
+                if (s.rough >= 0.72 && s.metal < 0.05) {
+                    // Boucle / linen upholstery & drapery weave (~260 cycles/m) + yarn slub
+                    let w_k = 260.0 * 6.2831853;
+                    let w_u = sin(hc_uv.x * w_k);
+                    let w_v = sin(hc_uv.y * w_k);
+                    let slub_u = st_noise(hc_uv * 95.0) - 0.5;
+                    let slub_v = st_noise(hc_uv * 95.0 + vec2<f32>(13.7, 5.3)) - 0.5;
+                    let du = (cos(hc_uv.x * w_k) * (0.65 + 0.35 * w_v) + slub_u * 0.70) * (0.16 * hc_fade);
+                    let dv = (cos(hc_uv.y * w_k) * (0.65 + 0.35 * w_u) + slub_v * 0.70) * (0.16 * hc_fade);
+                    s.n = normalize(s.n + hc_t * du + hc_b * dv);
+                    s.rough = clamp(s.rough + (w_u * w_v * 0.04 + slub_u * 0.04) * hc_fade, 0.55, 0.98);
+                } else if (s.rough < 0.28 && s.metal < 0.10) {
+                    // Handmade glazed ceramic / zellige kiln-glaze undulation (~18 cycles/m)
+                    let z_uv = hc_uv * 18.0;
+                    let z0 = st_noise(z_uv);
+                    let zx = st_noise(z_uv + vec2<f32>(0.30, 0.0)) - z0;
+                    let zy = st_noise(z_uv + vec2<f32>(0.0, 0.30)) - z0;
+                    s.n = normalize(s.n + (hc_t * zx + hc_b * zy) * (0.035 * hc_fade));
+                } else if (s.rough >= 0.28 && s.rough < 0.72 && s.metal < 0.10) {
+                    // Walnut / oak millwork stretched wood-pore fiber relief (~140 cycles/m)
+                    let g_uv = vec2<f32>(hc_uv.x * 22.0, hc_uv.y * 140.0);
+                    let g0 = st_noise(g_uv);
+                    let gx = st_noise(g_uv + vec2<f32>(0.25, 0.0)) - g0;
+                    let gy = st_noise(g_uv + vec2<f32>(0.0, 0.25)) - g0;
+                    let pore = smoothstep(0.58, 0.88, g0);
+                    s.n = normalize(s.n + (hc_t * gx * 0.08 + hc_b * gy * 0.14) * hc_fade);
+                    s.rough = clamp(s.rough + (pore * 0.07 - 0.025) * hc_fade, 0.14, 0.82);
+                }
+            }
+        }
 // sf:UV0_MAPS+
         // Tokuyoshi & Kaplanyan projected-space NDF specular AA: fold fine normal variance
         // into GGX roughness so brushed metal keypads, chrome bezels, and beveled decals stay shimmer-free.

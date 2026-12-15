@@ -549,7 +549,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
             // Inside a sealed interior cut outdoor sky ambient so shelves, benches & niches stay rich.
             let inside = smoothstep(0.05, 0.35, in_box);
-            let amb_scale = mix(1.0, mix(0.18, 0.85, sky_vis), inside);
+            var amb_scale = mix(1.0, mix(0.18, 0.85, sky_vis), inside);
+// sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+            // (`--house-cycles-pbr`) Tighten residual fake ambient floor in deep interior recesses
+            // (down to 0.06) so room shading is sculpted by real traced GI bounce + contact AO.
+            amb_scale = mix(1.0, mix(0.06, 0.55, sky_vis), inside);
 // sf:end
 // sf:DYNAMIC_LIGHTING|ENCLOSED_LIGHT|SOURCE_LIGHTING+
             // An opaque miss through the portal can see sky. A confirmed hit
@@ -644,7 +648,10 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         let blend_w = ddgi.a * dist_fade;
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let inside_rc = smoothstep(0.05, 0.35, in_box);
-                        let amb_scale = mix(1.0, 0.22, inside_rc);
+                        var amb_scale = mix(1.0, 0.22, inside_rc);
+// sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING&HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+                        amb_scale = mix(1.0, 0.06, inside_rc);
+// sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let ddgi_e = ddgi.rgb + look.ambient.xyz * amb_scale;
                         let blend_w = mix(0.65, 0.45, inside_rc) * ddgi.a * dist_fade;
 // sf:RADIANCE_CACHE+

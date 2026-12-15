@@ -6384,6 +6384,11 @@ impl LookGpu {
         self.interior_volumes.lock().unwrap().len() as u32
     }
 
+    /// True when `world` lies inside any explicitly uploaded `InteriorVolume`.
+    pub fn in_interior_volume(&self, world: [f32; 3]) -> bool {
+        self.interior_volumes.lock().unwrap().iter().any(|v| v.contains(world))
+    }
+
     /// The optical survey measured the entry leaf at its closed position.
     pub fn set_front_door_angle(&mut self, radians: f32) {
         self.front_door_open = radians != 0.;
@@ -11507,6 +11512,8 @@ mod ssaa_tests {
                 assert_eq!(general.contains("hc_uv4k"), f.house_cycles_pbr && (f.uv0_maps || f.supermarket || f.park_aaa), "{label}: CITY_GENERAL hc_uv4k");
                 assert!(!props.contains("LK_HOUSE_CYCLES_PBR"), "{label}: props must strip HOUSE_CYCLES_PBR");
 
+                let rt_gi_src = crate::rt_gi::shader_source();
+                let dof_src = crate::dof::shader_source();
                 if f.house_cycles_pbr {
                     for (cls_name, cls_src) in [
                         ("street", &street),
@@ -11521,6 +11528,11 @@ mod ssaa_tests {
                     }
                     assert!(rt_comp.contains("hc_glaze_f"), "{label}: rt_composite glaze hook");
                     assert!(rt_refl.contains("hc_r_lim"), "{label}: rt_reflect vertical glazed gate");
+                    assert!(rt_gi_src.contains("hc_in_iv"), "{label}: rt_gi indoor bounce boost");
+                    assert!(dof_src.contains("dof.cfg.w > 1.5"), "{label}: dof indoor foreground gate");
+                } else {
+                    assert!(!rt_gi_src.contains("hc_in_iv"), "{label}: rt_gi leaked hc_in_iv when off");
+                    assert!(!dof_src.contains("dof.cfg.w > 1.5"), "{label}: dof leaked indoor gate when off");
                 }
 
                 for (name, src) in [
@@ -11533,25 +11545,28 @@ mod ssaa_tests {
                     ("city-probe", probe),
                     ("city-wire", wire),
                     ("rt-composite", rt_comp),
+                    ("dof", dof_src),
                     ("props", props),
                 ] {
                     validate_msl(&format!("house_cycles_pbr/{label}/{name}"), &src);
                 }
-                // `rt-reflect` uses hardware `ray_query`, which requires MSL >= 2.4.
-                let rt_m = naga::front::wgsl::parse_str(&rt_refl)
-                    .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/rt-reflect: {}", e.emit_to_string(&rt_refl)));
-                let rt_info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-                    .validate(&rt_m)
-                    .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/rt-reflect: {}", e.emit_to_string(&rt_refl)));
-                #[cfg(target_os = "macos")]
-                {
-                    let mut opts = naga::back::msl::Options::default();
-                    opts.lang_version = (2, 4);
-                    let _ = naga::back::msl::write_string(&rt_m, &rt_info, &opts, &naga::back::msl::PipelineOptions::default())
-                        .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/rt-reflect MSL 2.4 translation failed: {e:?}"));
+                // `rt-reflect` and `rt-gi` use hardware `ray_query`, which requires MSL >= 2.4.
+                for (rt_name, rt_src) in [("rt-reflect", &rt_refl), ("rt-gi", &rt_gi_src)] {
+                    let rt_m = naga::front::wgsl::parse_str(rt_src)
+                        .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/{rt_name}: {}", e.emit_to_string(rt_src)));
+                    let rt_info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&rt_m)
+                        .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/{rt_name}: {}", e.emit_to_string(rt_src)));
+                    #[cfg(target_os = "macos")]
+                    {
+                        let mut opts = naga::back::msl::Options::default();
+                        opts.lang_version = (2, 4);
+                        let _ = naga::back::msl::write_string(&rt_m, &rt_info, &opts, &naga::back::msl::PipelineOptions::default())
+                            .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/{rt_name} MSL 2.4 translation failed: {e:?}"));
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = rt_info;
                 }
-                #[cfg(not(target_os = "macos"))]
-                let _ = rt_info;
             });
         }
     }

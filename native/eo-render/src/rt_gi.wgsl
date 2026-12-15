@@ -381,6 +381,18 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
         }
     }
+// sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+    // (`--house-cycles-pbr`) Boost indoor diffuse 1st-bounce & local-light/emissive indirect
+    // return (1.45x on surface hits inside active InteriorVolumes; firefly-clamped by `gi_cap`
+    // below) so sunlit oak floors and warm fireplace/under-cabinet practicals visibly bounce
+    // warm indirect light onto white plaster walls and ceilings.
+    if (open < 0.5) {
+        let hc_in_iv = smoothstep(0.05, 0.35, rt_iv_eval(world).weight);
+        if (hc_in_iv > 0.001) {
+            l = l * mix(1.0, 1.45, hc_in_iv);
+        }
+    }
+// sf:end
     // Importance-sampled irradiance estimate: (dot(n, d) / p_mix(d)) * radiance
     // (reduces to pi * radiance for pure cosine sampling), soft-clamped relative
     // to exposure to eliminate single-ray bounce fireflies.

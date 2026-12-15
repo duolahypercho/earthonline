@@ -77,8 +77,17 @@ fn dof_depth_at(p: vec2<i32>) -> f32 {
 
 // Signed CoC radius in half-resolution pixels (+ far behind focus, - near in front).
 fn dof_coc_half(d: f32) -> f32 {
-    let dioptre = select(1.0 / clamp(dof_view_depth(d), 0.35, 1e5), 0.0, d <= 1e-7);
-    let raw = (dof_state.focus_d - dioptre) * dof_state.half_px_per_d;
+    let view_z = clamp(dof_view_depth(d), 0.35, 1e5);
+    let dioptre = select(1.0 / view_z, 0.0, d <= 1e-7);
+    var raw = (dof_state.focus_d - dioptre) * dof_state.half_px_per_d;
+// sf:HOUSE_CYCLES_PBR_ALL+
+    // (`--house-cycles-pbr`) Inside an InteriorVolume keep near-field foreground (< 4.5 m)
+    // razor-sharp at 4K (f/11 architectural focus) so lamps, vases, and sofa cushions never
+    // smear out of focus.
+    if (dof.cfg.w > 1.5 && raw < 0.0 && view_z < 4.5) {
+        raw = 0.0;
+    }
+// sf:end
     let mag = min(max(abs(raw) - dof.cfg.y, 0.0), dof.cfg.x);
     return select(-mag, mag, raw >= 0.0);
 }

@@ -473,6 +473,10 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
+        // (`--house-cycles-pbr`) Silky matte Venetian/painted architectural interior plaster:
+        // ultra-low micro-normal, negligible grime & contrast so room walls, ceilings, coves,
+        // and arches have zero exterior stucco grain or vertical panel seams.
+        "interior-smooth-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.035, 0.0, 0.015, 0.035),
         "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
         // (`--kit-scan-gaps`) the same paint over the same scan as `painted-white`
         "signal-red" if kit_scan_gaps_on() => return kit_class("painted-white"),
@@ -1798,6 +1802,10 @@ mod tests {
         assert_eq!(kit_class("painted-steel-mid").unwrap().a, "blue_metal_plate");
         assert_eq!(kit_class("anodized-aluminium").unwrap().a, "blue_metal_plate");
         assert_eq!(kit_class("painted-white").unwrap().a, "white_stucco");
+        let isp = kit_class("interior-smooth-plaster").expect("interior-smooth-plaster class");
+        assert_eq!(isp.a, "white_stucco");
+        assert_eq!(isp.mode, MODE_PAINTED);
+        assert!(isp.normal <= 0.04 && isp.grime <= 0.02 && isp.contrast <= 0.04 && isp.pom_m == 0.0);
         assert_eq!(kit_class("perforated-metal").unwrap().a, "box_profile_metal_sheet");
         assert!(wgsl_constants(0.914).contains("CC0_L_WOODSIDING009"));
         assert!(wgsl_constants(0.914).contains("CC0_L_BLUE_METAL_PLATE"));

@@ -1565,7 +1565,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     && planned.spec["archetype"].get("doelgerVariant").is_some();
                 let clean_white_trim = (is_furnished_near || is_doelger_near) && base == "painted-white";
                 let base_resolved = if clean_white_trim {
-                    "scanned-painted-plaster"
+                    if crate::enterable::house_cycles_pbr() && set.palette_index.contains_key("interior-smooth-plaster") {
+                        "interior-smooth-plaster"
+                    } else {
+                        "scanned-painted-plaster"
+                    }
                 } else {
                     base
                 };
@@ -1699,8 +1703,15 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     let detail = crate::enterable::house_interior_detail();
                     let pack_col = |rgb: u32, pal: u8| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
                     let pal_oak = *set.palette_index.get("wood-siding").unwrap_or(&skirt_pal);
-                    // Use `scanned-painted-plaster` (never `painted-white`, which triggers exterior sash paint peeling in facade_age.wgsl).
-                    let pal_plaster = ["scanned-painted-plaster", "painted-stucco"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
+                    // Use `interior-smooth-plaster` under `--house-cycles-pbr` (silky matte Venetian
+                    // plaster with zero exterior stucco grain or vertical seams), falling back to
+                    // `scanned-painted-plaster` (never `painted-white`, which triggers exterior sash peeling).
+                    let plaster_candidates: &[&str] = if crate::enterable::house_cycles_pbr() {
+                        &["interior-smooth-plaster", "scanned-painted-plaster", "painted-stucco"]
+                    } else {
+                        &["scanned-painted-plaster", "painted-stucco"]
+                    };
+                    let pal_plaster = plaster_candidates.iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
                     let pal_tile = ["cast-stone-trim", "cast-stone", "scanned-painted-plaster"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(pal_plaster);
                     let pal_concrete = ["cast-stone", "deck-concrete", "concrete-precast"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
                     let pal_brass = ["anodized-aluminium", "painted-steel"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
@@ -2007,7 +2018,10 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
         }
     }
     if eo_kit::house_plans::doelger_active() {
-        h.update(b"doelger-blueprint-v4");
+        h.update(b"doelger-blueprint-v5");
+    }
+    if crate::enterable::house_cycles_pbr() && (enterable_houses() || eo_kit::house_plans::doelger_active()) {
+        h.update(b"house-cycles-pbr-plaster-v1");
     }
     if streets {
         // Slice 4: floors and skirts stand on the street surface.
