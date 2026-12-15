@@ -776,6 +776,9 @@ struct LeafModelEntry {
 /// (`--rt-shadows`) The leaf region's state (None without `--rt-shadows`: no region, no twins).
 #[derive(Default)]
 struct LeafState {
+    picks: HashMap<u32, crate::rt_leaf::RtLeafPick>,
+    /// Mesh per prop at the last acceleration structure build.
+    selected: Vec<Option<u32>>,
     models: HashMap<u32, LeafModelEntry>,
     geo_next: u32,
     vert_next: u32,
@@ -784,6 +787,17 @@ struct LeafState {
     mask_next: u32,
     /// Card twins in the last TLAS build (after the dynamic instances).
     placed: usize,
+}
+
+impl LeafState {
+    fn select_mesh(&self, p: &RtPropInstance, eye: Vec3) -> Option<u32> {
+        let pick = self.picks.get(&p.model)?;
+        let [x, y, z] = pick.center;
+        let m = prop_transform_3x4(p.pos, p.yaw, p.scale);
+        let center = Vec3::from_array([0, 4, 8].map(|i| m[i] * x + m[i + 1] * y + m[i + 2] * z + m[i + 3]));
+        let radius = pick.radius * Vec3::from_array(p.scale).abs().max_element();
+        Some(pick.mesh_at((eye.distance(center) - radius).max(0.0)))
+    }
 }
 
 /// The scene's tunables.
@@ -2094,6 +2108,7 @@ impl RtScene {
         let st: &mut SceneState = &mut guard;
         let Some(leaf) = st.leaf.as_mut() else { return };
         let started = std::time::Instant::now();
+        leaf.picks.extend(lib.picks.iter().map(|p| (p.model_id, *p)));
         let mask_byte = |w: u32| (LEAF_MASK_BASE_W as u64 + w as u64) * 4;
         self.queue.write_buffer(&self.dyn_buf, mask_byte(0), bytemuck::cast_slice(&[lib.alpha_test.to_bits(), 0, 0, 0]));
         // the masks: 4 texels a word, little-endian bytes in row order
@@ -2114,10 +2129,16 @@ impl RtScene {
         }
         let mut dropped = 0u64;
         for m in &lib.models {
-            if leaf.models.contains_key(&m.model_id) || m.vertices.is_empty() {
+            if leaf.models.contains_key(&m.mesh) || m.vertices.is_empty() {
                 continue;
             }
             let parts: Vec<&crate::rt_leaf::RtLeafPart> = m.parts.iter().filter(|p| p.indices.len() >= 3).collect();
+            // An unavailable cutout must leave the existing proxy in place.
+            if parts.iter().any(|p| p.mask != crate::rt_leaf::MASK_OPAQUE
+                && mask_desc.get(p.mask as usize).is_none_or(|&d| d == crate::rt_leaf::MASK_OPAQUE)) {
+                dropped += 1;
+                continue;
+            }
             let nv = m.vertices.len() as u32;
             let ni: u32 = parts.iter().map(|p| (p.indices.len() / 3 * 3) as u32).sum();
             let ng = parts.len() as u32;
@@ -2150,7 +2171,7 @@ impl RtScene {
             leaf.vert_next += nv;
             leaf.idx_next = cursor;
             leaf.geo_next += ng;
-            leaf.models.insert(m.model_id, LeafModelEntry { geo_base: g_base, parts: metas, triangles: tris, blas: None });
+            leaf.models.insert(m.mesh, LeafModelEntry { geo_base: g_base, parts: metas, triangles: tris, blas: None });
         }
         st.stats.leaf_dropped_models += dropped;
         st.stats.leaf_models = leaf.models.len();
@@ -2822,32 +2843,43 @@ impl RtScene {
         //    1472 sin/cos + quaternion matrix builds on throttled non-rebuild frames).
         let static_changed = inst != st.instances || n_builds > 0 || !st.tlas_live;
         let dyn_due = force_dyn || st.frame_seq.saturating_sub(st.last_tlas_frame) >= st.dyn_tlas_min_gap;
-        let rebuild = static_changed || (st.dyn_dirty && dyn_due);
+        // An eye can cross a shadow LOD boundary while the prop list stays identical.
+        let leaf_changed = !static_changed && !st.dyn_dirty && dyn_due && st.leaf.as_ref().is_some_and(|leaf| {
+            leaf.selected.len() != st.props.len() || st.props.iter().zip(&leaf.selected).any(|(p, &id)| leaf.select_mesh(p, eye) != id)
+        });
+        let rebuild = static_changed || (st.dyn_dirty && dyn_due) || leaf_changed;
         let mut placed: Vec<DynPlaced> = Vec::new();
         // (`--rt-shadows`) leaf card twins: (model, transform, the placed prop it rides with)
         let mut twins: Vec<(u32, [f32; 12], Option<usize>)> = Vec::new();
         if rebuild {
+            if let Some(leaf) = st.leaf.as_mut() {
+                leaf.selected.clear();
+                for p in &st.props {
+                    let mesh = leaf.select_mesh(p, eye);
+                    leaf.selected.push(mesh);
+                }
+            }
             let new_dyn_set: HashSet<(u32, u32)> = new_dyn_blas.iter().map(|(mk, _, _)| *mk).collect();
             let dyn_ready = |mk: (u32, u32)| st.dyn_models.get(&mk).is_some_and(|m| m.blas.is_some()) || new_dyn_set.contains(&mk);
             let new_leaf_set: HashSet<u32> = new_leaf_blas.iter().map(|(id, _, _)| *id).collect();
             let leaf_ready = |id: u32| st.leaf.as_ref().is_some_and(|l| l.models.get(&id).is_some_and(|m| m.blas.is_some()) || new_leaf_set.contains(&id));
             let dyn_cap = DYN_INST_CAP.min((MAX_INSTANCES as usize).saturating_sub(inst.len()));
             placed.reserve(dyn_cap.min(st.props.len() + st.agents.len() + st.people.len()));
-            for p in &st.props {
+            for (i, p) in st.props.iter().enumerate() {
                 if placed.len() >= dyn_cap {
                     break;
                 }
                 let mk = (RT_DYN_KIND_PROP, p.model);
-                let twin = leaf_ready(p.model);
+                let twin = st.leaf.as_ref().and_then(|l| l.selected[i]).filter(|&mesh| leaf_ready(mesh));
                 if !dyn_ready(mk) {
                     // a crown traced whole for the shadow (rt_leaf.rs `Twin::Whole`)
-                    if twin {
-                        twins.push((p.model, prop_transform_3x4(p.pos, p.yaw, p.scale), None));
+                    if let Some(mesh) = twin {
+                        twins.push((mesh, prop_transform_3x4(p.pos, p.yaw, p.scale), None));
                     }
                     continue;
                 }
-                if twin {
-                    twins.push((p.model, prop_transform_3x4(p.pos, p.yaw, p.scale), Some(placed.len())));
+                if let Some(mesh) = twin {
+                    twins.push((mesh, prop_transform_3x4(p.pos, p.yaw, p.scale), Some(placed.len())));
                 }
                 let smax = p.scale[0].abs().max(p.scale[1].abs()).max(p.scale[2].abs());
                 placed.push(DynPlaced {
@@ -2910,7 +2942,7 @@ impl RtScene {
             // the twins go last, nearest first, in what the TLAS has left
             twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len()));
         }
-        let mut has_cards = vec![false; placed.len()];
+        let mut has_cards = if twins.is_empty() { Vec::new() } else { vec![false; placed.len()] };
         for &(_, _, at) in &twins {
             if let Some(i) = at {
                 has_cards[i] = true;
@@ -2952,7 +2984,7 @@ impl RtScene {
                     let dm = &st.dyn_models[&p.model_key];
                     gpu_insts.push(RtDynInstGpu {
                         color_flags: p.color_flags,
-                        meta: [dm.geo_base, p.model_key.0, p.extra_flags, if has_cards[di] { RT_DYN_INST_HAS_CARDS } else { 0 }],
+                        meta: [dm.geo_base, p.model_key.0, p.extra_flags, if has_cards.get(di).copied().unwrap_or(false) { RT_DYN_INST_HAS_CARDS } else { 0 }],
                         pos_radius: [p.pos[0], p.pos[1], p.pos[2], dm.radius * p.scale_max],
                     });
                     let b = dyn_blas_of(p.model_key);
@@ -3312,6 +3344,21 @@ mod tests {
     }
 
     #[test]
+    fn leaf_mesh_tracks_distance_to_the_transformed_crown() {
+        let mut leaves = LeafState::default();
+        leaves.picks.insert(9, crate::rt_leaf::RtLeafPick {
+            model_id: 9, near: 42, far: 17, close: 3, close_m: 1.0, level1_m: 50.0,
+            center: [0.0, 4.0, 0.0], radius: 2.0,
+        });
+        let prop = RtPropInstance { pos: [3.0, 0.0, 0.0], yaw: 0.0, scale: [2.0; 3], model: 9, variant: 0, color: [1.0; 3] };
+        let choose = |z| leaves.select_mesh(&prop, Vec3::new(3.0, 8.0, z));
+        assert_eq!(choose(4.5), Some(3));
+        assert_eq!(choose(5.0), Some(42));
+        assert_eq!(choose(14.0), Some(42));
+        assert_eq!(choose(14.1), Some(17));
+    }
+
+    #[test]
     fn rt_scene_wgsl_constants_and_naga_validate_across_permutations() {
         assert!(SCENE_WGSL.contains("r.flags = m_hit.flags & 0x00ffffffu;"), "static material high bits (landmarks F_WET_GROUND/F_LANDMARK/F_LM_FLOOD) must be masked off before ORing RT_HF_*");
         assert!(SCENE_WGSL.contains(&format!("const RT_DYN_BIT: u32 = {RT_DYN_BIT}u;")));
@@ -3372,6 +3419,8 @@ mod tests {
         let perms = [
             crate::look::ShaderFeatures::NONE,
             crate::look::ShaderFeatures::ALL,
+            crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, source_lighting: true, ..crate::look::ShaderFeatures::ALL },
             crate::look::ShaderFeatures { rt_reflect: true, rt_refine: true, ..crate::look::ShaderFeatures::NONE },
             crate::look::ShaderFeatures { rt_reflect: true, surface_lighting: true, ..crate::look::ShaderFeatures::NONE },
             crate::look::ShaderFeatures { rt_reflect: true, photoreal: true, ..crate::look::ShaderFeatures::NONE },

@@ -342,7 +342,7 @@ fn cut_model(
                                     let res = crate::props_lib::ALBEDO_RES as usize;
                                     alpha_mip(&lib.layers[layer as usize][0], res, mip, cov.contains(&(layer as usize)), lib.alpha_test)
                                 }
-                                MaskKey::Big { layer } => alpha_mip(&lib.big_layers[layer as usize], crate::props_lib::BIG_RES as usize, 1, layer == 0, lib.alpha_test),
+                                MaskKey::Big { layer } => alpha_mip(&lib.big_layers[layer as usize], crate::props_lib::BIG_RES as usize, 1, layer == 0 || (layer as usize == crate::props_lib2::survey_models::SPRAY_LAYER && crate::props_lib2::survey_models::has_sprays(&lib.big_layers, &lib.materials)), lib.alpha_test),
                                 MaskKey::Opaque => unreachable!(),
                             };
                             let res = (alpha.len() as f64).sqrt() as u32;
@@ -454,7 +454,7 @@ mod tests {
             let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage });
             let mbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
             let lbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4096, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
-            let scene = RtScene::new(d, &ctx.queue, RtSceneInit { vertex_buf: &vbuf, index_buf: &ibuf, material_buf: &mbuf, look_buf: &lbuf, kit_albedo_view: None, kit_layers: 1 });
+            let scene = RtScene::new(d, &ctx.queue, RtSceneInit { vertex_buf: &vbuf, index_buf: &ibuf, material_buf: &mbuf, look_buf: &lbuf, kit_albedo_view: None, kit_normal_view: None, kit_orm_view: None, kit_layers: 1 });
             // the stand-in: a foliage quad at 5 m
             let foliage = u32::from_le_bytes([60, 90, 40, RT_DYN_VTAG_FOLIAGE]);
             let quad = |h: f32, r: f32| [[-r, h, -r], [r, h, -r], [r, h, r], [-r, h, r]];
