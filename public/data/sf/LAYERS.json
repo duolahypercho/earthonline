@@ -10,7 +10,7 @@
   "no_reader": 1,
   "no_retrieval_date": 32,
   "builder_missing_from_repo": 6,
-  "digest_differs_from_notice": 2
+  "digest_differs_from_notice": 1
  },
  "gaps": {
   "no_notice": [],
@@ -83,7 +83,6 @@
    "sf-storm-drains.json.gz"
   ],
   "digest_differs_from_notice": [
-   "house-plans.json",
    "sf-footprint-supplement.json"
   ]
  },
@@ -492,14 +491,14 @@
    {
     "layer": "house-plans.json",
     "files": 1,
-    "bytes": 210794,
-    "sha256": "0c5ef9387239925676037fa8b38693b7e4bed57f384389412713bf84fee27d0a",
+    "bytes": 210747,
+    "sha256": "8f311943d7b26bdd64ccfa3e0273d61448f107cd860ae0f649e63a34b6689792",
     "notice": "public/data/sf/house-plans.NOTICE.txt",
     "licences": [
      "Apache-2.0"
     ],
-    "recorded_output_sha256": "fc9cd8eb7a52e8ed57be87111c8e0f19362c041e6f2e8e1c19566c4716a4fd01",
-    "digest_matches_notice": false,
+    "recorded_output_sha256": "8f311943d7b26bdd64ccfa3e0273d61448f107cd860ae0f649e63a34b6689792",
+    "digest_matches_notice": true,
     "retrieved": null,
     "builder": "scripts/house-plans/build-house-plans.py",
     "builder_in_repo": true,
@@ -1043,7 +1042,7 @@
  },
  "crate_table_counts": {
   "tables": 101,
-  "no_notice": 38,
+  "no_notice": 37,
   "no_licence": 3,
   "no_reader": 6,
   "digest_differs_from_notice": 0
@@ -1057,7 +1056,6 @@
    "native/assets/roof-colours-v1.bin.gz",
    "native/assets/sf-decks-v1.json",
    "native/assets/test-characters-manifest.json",
-   "native/assets/tree-nursery-manifest.json",
    "native/eo-agents/data/agents-js.json",
    "native/eo-agents/data/fleet-v4.json",
    "native/eo-assets/data/authored-placement.json",
@@ -1699,13 +1697,15 @@
    "files": 1,
    "bytes": 1539,
    "sha256": "4baddaeef92aae2e39effac3234cb29cc5f3f078383a07b4f48e06391af7edae",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
+   "notice": "native/assets/tree-nursery-manifest.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "4baddaeef92aae2e39effac3234cb29cc5f3f078383a07b4f48e06391af7edae",
+   "digest_matches_notice": true,
    "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
+   "builder": "scripts/vegetation/bake-tree-nursery.py",
+   "builder_in_repo": true,
    "readers": [
     "eo-render"
    ],
