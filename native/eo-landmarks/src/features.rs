@@ -410,8 +410,10 @@ static FERRY_ARCHITECTURE: AtomicBool = AtomicBool::new(false);
 /// 3-bay pavilion portals + giant diamond-lattice arches + flanking triple upper
 /// windows + solid stepped parapet & flagpoles, diamond-lattice fanlight tracery
 /// and pale-cream 3-bay casements across all nave arches, iconic rooftop
-/// `PORT OF SAN FRANCISCO` open-lattice steel sign, and bayward cantilevered
-/// steel-and-glass mezzanine promenade (`--ferry-architecture` / `--no-ferry-architecture`).
+/// `PORT OF SAN FRANCISCO` open-lattice steel sign, live 4-face moving clock hands,
+/// and bayward cantilevered steel-and-glass mezzanine promenade
+/// (`--ferry-architecture` / `--no-ferry-architecture`; enabled natively by default at
+/// `eo-app` startup across all launch modes, off in bare library tests unless set).
 pub fn ferry_architecture() -> bool {
     FERRY_ARCHITECTURE.load(Ordering::Relaxed)
 }
@@ -441,7 +443,8 @@ static CORRIDOR_PLAZA_ARCH: AtomicBool = AtomicBool::new(false);
 /// reusable architectural light-beacon towers, spherical granite bollards,
 /// tubular crosswalk guide rails, curved wayfinding pylons, slatted promenade
 /// benches, and flush steel sidewalk utility hatches
-/// (`--corridor-plaza-arch` / `--no-corridor-plaza-arch`).
+/// (`--corridor-plaza-arch` / `--no-corridor-plaza-arch`; enabled natively by default at
+/// `eo-app` startup across all launch modes, off in bare library tests unless set).
 pub fn corridor_plaza_arch() -> bool {
     CORRIDOR_PLAZA_ARCH.load(Ordering::Relaxed)
 }
@@ -459,8 +462,9 @@ static FERRY_INTERIOR: AtomicBool = AtomicBool::new(false);
 /// California Great Seal medallion and glass/oak mezzanine bridges, grand central
 /// stone staircases, 32 distinct artisan marketplace stalls, real interior
 /// lighting volumes, reflection probes, and ~2700K milk-glass pendant practicals
-/// (`--ferry-interior` / `--no-ferry-interior`; off by default, restoring exact
-/// exterior behavior).
+/// (`--ferry-interior` / `--no-ferry-interior`; enabled natively by default at
+/// `eo-app` startup across all launch modes; `--no-ferry-interior` restores exact
+/// exterior-only baseline).
 pub fn ferry_interior() -> bool {
     FERRY_INTERIOR.load(Ordering::Relaxed)
 }

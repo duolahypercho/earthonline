@@ -552,13 +552,11 @@ fn smooth_milk_dome(
     }
 }
 
-/// Double-sided transparent tempered glass quad (`thickness` m apart) facing both `want` and `-want`.
-fn double_glass_quad(m: &mut MeshArrays, a: V3, b: V3, c: V3, d: V3, want: V3, thick: f64, col: Rgb) {
+/// Single-sided transparent tempered glass quad (`water_and_glass` renders with `cull_mode: None`,
+/// so emitting one quad avoids 2x transparent fragment overdraw and 2x RT glass rays on Ultra/Hyper).
+fn double_glass_quad(m: &mut MeshArrays, a: V3, b: V3, c: V3, d: V3, want: V3, _thick: f64, col: Rgb) {
     let n = norm(want);
-    let h = thick * 0.5;
-    let off = |p: V3, sgn: f64| [p[0] + n[0] * h * sgn, p[1] + n[1] * h * sgn, p[2] + n[2] * h * sgn];
-    quad_f(m, off(a, 1.0), off(b, 1.0), off(c, 1.0), off(d, 1.0), col, n);
-    quad_f(m, off(d, -1.0), off(c, -1.0), off(b, -1.0), off(a, -1.0), col, [-n[0], -n[1], -n[2]]);
+    quad_f(m, a, b, c, d, col, n);
 }
 
 /// Clean architectural stroke glyph lookup for 3D wayfinding, blade signs, bay plaques & frieze lettering.
@@ -1813,7 +1811,7 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         fbox(&mut b.brick, f, [pu0 - 0.04, pu1 + 0.04], [-27.45, -26.15], [3.55, 3.74], scale_rgb(p.brick_1f, 1.04), true, true);
         // Dark-bronze architectural crossing wall sconce on West face of each monumental portal pier
         fbox(&mut b.steel, f, [0.5 * (pu0 + pu1) - 0.09, 0.5 * (pu0 + pu1) + 0.09], [-26.20, -26.14], [3.10, 3.46], p.sign_bronze, true, true);
-        smooth_milk_dome(&mut b.pendant, f.at(0.5 * (pu0 + pu1), -25.98, 3.36), 0.13, 0.13, 12, 6, p.milk_glass_core, p.milk_glass_surround);
+        smooth_milk_dome(&mut b.pendant, f.at(0.5 * (pu0 + pu1), -25.98, 3.36), 0.13, 0.13, 8, 4, p.milk_glass_core, p.milk_glass_surround);
     }
     // Warm buff-brick crossing portal architrave lintel tying the flanking brick piers cleanly behind the board
     fbox(&mut b.brick, f, [85.30, 113.90], [-26.72, -26.20], [4.54, Y_CEIL_1F], p.brick_1f, false, true);
@@ -1929,7 +1927,7 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         quad_f(&mut b.brass, f.at(ku0 + 0.12, kv1 + 0.025, 2.805), f.at(ku1 - 0.12, kv1 + 0.025, 2.805), f.at(ku1 - 0.12, kv1 + 0.025, 2.830), f.at(ku0 + 0.12, kv1 + 0.025, 2.830), p.brass, f.dir(0.0, 1.0, 0.0));
         emit_frieze_text_u(&mut b.plaster, f, "INFO", 0.5 * (ku0 + ku1), 1.35, kv1 + 0.02, 1.0, 2.61, 0.16, p.fanlight_cream);
         smooth_tube(&mut b.brass, f.at(91.2, -31.8, 2.84), f.at(91.2, -31.8, 2.38), 0.014, 8, p.brass, false);
-        smooth_milk_dome(&mut b.pendant, f.at(91.2, -31.8, 2.24), 0.20, 0.17, 12, 6, p.milk_glass_core, p.milk_glass_surround);
+        smooth_milk_dome(&mut b.pendant, f.at(91.2, -31.8, 2.24), 0.20, 0.17, 8, 4, p.milk_glass_core, p.milk_glass_surround);
     }
 
     // 1898 Twin Grand Stone Staircases (`sheet_11` `45`–`48`) flanking the west entrance lobby:
@@ -2129,7 +2127,7 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
                 fbox(&mut b.steel, f, [u_bp0, u_bp1], [sv - 0.09, sv + 0.09], [sy - 0.14, sy + 0.14], p.sign_bronze, true, true);
                 let u_arm = wu + in_u * 0.23;
                 smooth_tube(&mut b.brass, f.at(wu + in_u * 0.05, sv, sy), f.at(u_arm, sv, sy + 0.04), 0.016, 8, p.brass, false);
-                smooth_milk_dome(&mut b.pendant, f.at(u_arm, sv, sy + 0.17), 0.145, 0.135, 16, 8, p.milk_glass_core, p.milk_glass_surround);
+                smooth_milk_dome(&mut b.pendant, f.at(u_arm, sv, sy + 0.17), 0.145, 0.135, 10, 5, p.milk_glass_core, p.milk_glass_surround);
             }
         }
     }
@@ -3242,7 +3240,7 @@ fn emit_gourmet_alcove_framing(
     let sv = vspan(0.55, 4.68);
     quad_f(&mut b.plaster, f.at(u0 + 0.08, sv[0], 4.64), f.at(u1 - 0.08, sv[0], 4.64), f.at(u1 - 0.08, sv[1], 4.64), f.at(u0 + 0.08, sv[1], 4.64), p.bridge_soffit, down);
     smooth_tube(&mut b.steel, f.at(uc, vd(2.90), 4.02), f.at(uc, vd(2.90), 4.64), 0.015, 5, p.gate_gunmetal, false);
-    smooth_milk_dome(&mut b.pendant, f.at(uc, vd(2.90), 3.82), 0.20, 0.18, 8, 5, p.milk_glass_core, p.milk_glass_surround);
+    smooth_milk_dome(&mut b.pendant, f.at(uc, vd(2.90), 3.82), 0.20, 0.18, 8, 4, p.milk_glass_core, p.milk_glass_surround);
     // Glossy ceramic tile side wing walls strictly behind `d >= 2.05 m` (ZERO overlap with front GLB!)
     for &(su0, su1) in &[(u0, u0 + 0.15), (u1 - 0.15, u1)] {
         fbox(&mut b.tile, f, [su0, su1], vspan(2.05, 4.80), [Y_FLOOR_1F, 2.35], accent_col, true, false);
@@ -3569,7 +3567,7 @@ fn build_milk_glass_pendants(b: &mut Buckets, f: &Frame, p: &Palette) {
         let fitter = [[0.105, col_top[1]], [0.066, col_top[1] + 0.08], [0.024, col_top[1] + 0.14]];
         smooth_lathe(&mut b.brass, col_top[0], col_top[2], &fitter, 10, p.brass);
         // High-poly smooth-shaded luminous frosted milk-glass opal globe
-        smooth_milk_dome(&mut b.pendant, f.at(u, v, y_globe), rad, hh, 14, 7, p.milk_glass_core, p.milk_glass_surround);
+        smooth_milk_dome(&mut b.pendant, f.at(u, v, y_globe), rad, hh, 10, 5, p.milk_glass_core, p.milk_glass_surround);
     }
 
     // 2 sculpted modern rolling family strollers parked cleanly outside `NAVE_WALK_V` (`-17.14` & `-25.86`,
@@ -3635,13 +3633,15 @@ pub fn build_structures(base_y: f64) -> Vec<Structure> {
     let defs: [(MeshArrays, bool, bool, Material); 11] = [
         (b.walk_deck, false, true, plain_material(0.90, 0.0, "sidewalk")),
         (b.floor_conc, false, false, plain_material(0.14, 0.0, "sidewalk")),
-        (b.floor_marble, true, false, plain_material(0.22, 0.0, "facade-masonry")),
+        // Floors, thin brass rails/hardware, and recessed 1F wood/tile stall interiors sit beneath
+        // the solid roof/ceiling; disabling sun shadow casting trims ~33k triangles per 4K cascade on Hyper.
+        (b.floor_marble, false, false, plain_material(0.22, 0.0, "facade-masonry")),
         (b.brick, true, false, plain_material(0.34, 0.0, "facade-masonry")),
         (b.plaster, true, false, plain_material(0.76, 0.0, "facade-masonry")),
         (b.steel, true, false, plain_material(0.44, 0.80, "painted-metal")),
-        (b.brass, true, false, plain_material(0.24, 0.90, "facade-metal")),
-        (b.wood, true, false, plain_material(0.40, 0.0, "facade-masonry")),
-        (b.tile, true, false, plain_material(0.16, 0.0, "facade-masonry")),
+        (b.brass, false, false, plain_material(0.24, 0.90, "facade-metal")),
+        (b.wood, false, false, plain_material(0.40, 0.0, "facade-masonry")),
+        (b.tile, false, false, plain_material(0.16, 0.0, "facade-masonry")),
         (b.pendant, false, false, pendant_mat),
         (b.glass, false, false, glass_mat),
     ];
@@ -3796,44 +3796,44 @@ pub fn interior_day_lights(base_y: f64) -> Vec<LandmarkLight> {
         // 6 Central crossing & cross-passage pendant practicals — shifted strictly OFF `u = 100.4` mirror-glare
         // corridor in front of `ferryDeparturesSign-v1.glb` (`u = 100.4, v = -27.0`) and balanced at `1680-1740 cd`
         // so buff Roman brick reads warm & architectural without chalk-white blowout!
-        (94.5, -10.0, 4.35, 1680.0, 19.5),
-        (105.5, -10.0, 4.35, 1680.0, 19.5),
-        (91.8, -21.5, 4.35, 1740.0, 20.0),
-        (109.0, -21.5, 4.35, 1740.0, 20.0),
-        (93.2, -33.5, 4.35, 1700.0, 19.6),
-        (107.6, -33.5, 4.35, 1700.0, 19.6),
+        (94.5, -10.0, 4.35, 1680.0, 18.0),
+        (105.5, -10.0, 4.35, 1680.0, 18.0),
+        (91.8, -21.5, 4.35, 1740.0, 18.2),
+        (109.0, -21.5, 4.35, 1740.0, 18.2),
+        (93.2, -33.5, 4.35, 1700.0, 18.0),
+        (107.6, -33.5, 4.35, 1700.0, 18.0),
         // 2 North & South 2F mezzanine bridge soffit pendants (`y = 4.30 m`)
-        (45.1, -21.5, 4.30, 1920.0, 20.2),
-        (155.7, -21.5, 4.30, 1920.0, 20.2),
+        (45.1, -21.5, 4.30, 1920.0, 18.2),
+        (155.7, -21.5, 4.30, 1920.0, 18.2),
         // 12 West 1F artisan stall & gourmet counter warm arcade lights elevated to `y = 4.15 m` (Bay 3 gourmet
         // `3.45 m` keeping shelves blow-out free!) so wide `124 deg` warm `2700K` wash bathes every brick arch & floor!
-        (23.0, -17.35, 4.15, 1920.0, 20.0), // Bay 2 West Artisan Stall
-        (30.4, -17.35, 3.45, 1640.0, 19.8), // Bay 3 West Gourmet Counter (`hero4` foreground — balanced zero blowout!)
-        (37.8, -17.35, 4.15, 1980.0, 20.2), // Bay 4 West Artisan Stall (`interior3` right midground!)
-        (45.1, -17.35, 4.15, 1980.0, 20.2), // Bay 5 West Wine & Bistro
-        (52.5, -17.35, 4.15, 1980.0, 20.2), // Bay 6 West Artisan Stall
-        (59.9, -17.35, 4.05, 1880.0, 20.2), // Bay 7 West Gourmet Counter
-        (67.2, -17.35, 4.15, 1980.0, 20.2), // Bay 8 West Artisan Stall
-        (74.6, -17.35, 4.15, 1980.0, 20.2), // Bay 9 West Gott's Crimson Grill
-        (118.8, -17.35, 4.15, 1960.0, 20.2), // Bay 15 West
-        (133.6, -17.35, 4.15, 1960.0, 20.2), // Bay 17 West
-        (148.3, -17.35, 4.15, 1960.0, 20.2), // Bay 19 West (`interior1` left!)
-        (155.7, -17.35, 4.05, 1860.0, 20.0), // Bay 20 West Gourmet Counter
+        (23.0, -17.35, 4.15, 1920.0, 18.0), // Bay 2 West Artisan Stall
+        (30.4, -17.35, 3.45, 1640.0, 18.0), // Bay 3 West Gourmet Counter (`hero4` foreground — balanced zero blowout!)
+        (37.8, -17.35, 4.15, 1980.0, 18.2), // Bay 4 West Artisan Stall (`interior3` right midground!)
+        (45.1, -17.35, 4.15, 1980.0, 18.2), // Bay 5 West Wine & Bistro
+        (52.5, -17.35, 4.15, 1980.0, 18.2), // Bay 6 West Artisan Stall
+        (59.9, -17.35, 4.05, 1880.0, 18.2), // Bay 7 West Gourmet Counter
+        (67.2, -17.35, 4.15, 1980.0, 18.2), // Bay 8 West Artisan Stall
+        (74.6, -17.35, 4.15, 1980.0, 18.2), // Bay 9 West Gott's Crimson Grill
+        (118.8, -17.35, 4.15, 1960.0, 18.2), // Bay 15 West
+        (133.6, -17.35, 4.15, 1960.0, 18.2), // Bay 17 West
+        (148.3, -17.35, 4.15, 1960.0, 18.2), // Bay 19 West (`interior1` left!)
+        (155.7, -17.35, 4.05, 1860.0, 18.0), // Bay 20 West Gourmet Counter
         // 12 East 1F artisan stall & gourmet counter warm arcade lights elevated to `y = 4.15 m`!
-        (23.0, -25.65, 4.05, 1900.0, 20.0), // Bay 2 East Gourmet Counter
-        (30.4, -25.65, 4.15, 2060.0, 20.4), // Bay 3 East Artisan Stall (`interior3` LEFT foreground — richly lit!)
-        (37.8, -25.65, 4.15, 2040.0, 20.4), // Bay 4 East Gott's Crimson Grill (`interior3` left!)
-        (45.1, -25.65, 4.15, 2000.0, 20.4), // Bay 5 East Artisan Stall
-        (52.5, -25.65, 4.05, 1920.0, 20.2), // Bay 6 East Gourmet Counter
-        (59.9, -25.65, 4.15, 1980.0, 20.2), // Bay 7 East Artisan Stall
-        (67.2, -25.65, 4.15, 1980.0, 20.2), // Bay 8 East Wine Bistro
-        (78.0, -25.65, 4.15, 1980.0, 20.2), // Bay 10 East Bakery
-        (126.2, -25.65, 4.05, 1920.0, 20.2), // Bay 16 East Gourmet Counter
-        (133.6, -25.65, 4.15, 1980.0, 20.2), // Bay 17 East Artisan Stall
-        (140.9, -25.65, 4.15, 2000.0, 20.2), // Bay 18 East Pantry (`interior1` right foreground!)
-        (155.7, -25.65, 4.05, 1920.0, 20.0), // Bay 20 East Gourmet Counter
+        (23.0, -25.65, 4.05, 1900.0, 18.0), // Bay 2 East Gourmet Counter
+        (30.4, -25.65, 4.15, 2060.0, 18.4), // Bay 3 East Artisan Stall (`interior3` LEFT foreground — richly lit!)
+        (37.8, -25.65, 4.15, 2040.0, 18.4), // Bay 4 East Gott's Crimson Grill (`interior3` left!)
+        (45.1, -25.65, 4.15, 2000.0, 18.4), // Bay 5 East Artisan Stall
+        (52.5, -25.65, 4.05, 1920.0, 18.2), // Bay 6 East Gourmet Counter
+        (59.9, -25.65, 4.15, 1980.0, 18.2), // Bay 7 East Artisan Stall
+        (67.2, -25.65, 4.15, 1980.0, 18.2), // Bay 8 East Wine Bistro
+        (78.0, -25.65, 4.15, 1980.0, 18.2), // Bay 10 East Bakery
+        (126.2, -25.65, 4.05, 1920.0, 18.2), // Bay 16 East Gourmet Counter
+        (133.6, -25.65, 4.15, 1980.0, 18.2), // Bay 17 East Artisan Stall
+        (140.9, -25.65, 4.15, 2000.0, 18.2), // Bay 18 East Pantry (`interior1` right foreground!)
+        (155.7, -25.65, 4.05, 1920.0, 18.0), // Bay 20 East Gourmet Counter
         // 1 2F Historic Grand Nave & California Great Seal medallion practical
-        (100.4, -21.5, 10.2, 1850.0, 21.0),
+        (100.4, -21.5, 10.2, 1850.0, 18.8),
     ];
 
     // 8 warm `2750K` upward vault-bounce lights centered cleanly inside the open triple-height light wells
@@ -3865,7 +3865,7 @@ pub fn interior_day_lights(base_y: f64) -> Vec<LandmarkLight> {
     }
     let vault_angle = 138.0_f64.to_radians();
     for (u, v) in vault_uplights {
-        let mut l = light(f.at(u, v, 10.6), f.at(u, v, 18.0), warm_2750k, 2200.0, 21.4, vault_angle, 0.65);
+        let mut l = light(f.at(u, v, 10.6), f.at(u, v, 18.0), warm_2750k, 2200.0, 18.6, vault_angle, 0.65);
         l.covered_road = true;
         out.push(l);
     }
