@@ -1947,6 +1947,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --night-sky        The clear night sky from its sources: natural sky, moonlight, the street lamps' glow, stars at their flux; no night tint or floor (--no-night-sky restores default)\n\
     --sky-transport    Separate sky visibility and ground return in daylight (--no-sky-transport restores default)\n\
     --shadow-grain     Camera grain from the camera's gain: at most one 8-bit code by day, a real sensor's noise at the night's ISO (--no-shadow-grain restores default)\n\
+    --ground-transport  Combine measured bounce, sky transport and wall coverage (--no-ground-transport restores defaults)\n\
     --visible-bounce   Avoid adding street light twice in covered areas (--no-visible-bounce restores default)\n\
     --source-lighting   Use source-driven lighting and visible sky fill (--no-source-lighting restores default)\n\
     --lamp-ownership    With --source-lighting, show each street lamp's lens once, by the brighter of the near and far lamp draws (--no-lamp-ownership restores default)\n\

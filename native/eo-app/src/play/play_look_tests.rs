@@ -13,6 +13,26 @@ fn play(flags: &[&str]) -> (Args, PlayGlobals) {
 }
 
 #[test]
+fn ground_transport_matches_play_and_capture_and_respects_overrides() {
+    use eo_ui::light_switches::SKY_TRANSPORT;
+    let on = "--ground-transport";
+    let off = "--no-ground-transport";
+    let state = |a: Args| (a.look.lighting, a.light.effective().has(SKY_TRANSPORT));
+    for flags in [&[on][..], &[on, "--no-ground-bounce"], &["--no-ambient-volume", on], &[on, off]] {
+        assert_eq!(state(play(flags).0), state(main_parse(&[&["--play-look"][..], flags].concat())));
+    }
+    for (tier, level) in [("medium", 1), ("high", 1), ("hyper", 2)] {
+        let (l, sky) = state(main_parse(&[on, "--quality", tier]));
+        assert!(l.ground_bounce_on() && sky);
+        assert_eq!(l.ambient_volume, level);
+        assert_eq!(state(main_parse(&[on, off, "--quality", tier])), state(main_parse(&["--quality", tier])));
+    }
+    assert!(!state(play(&["--no-sky-transport", on]).0).1);
+    assert!(!state(play(&[on, "--no-ground-bounce"]).0).0.ground_bounce_on());
+    assert_eq!(state(main_parse(&["--no-ambient-volume", on])).0.ambient_volume, 0);
+}
+
+#[test]
 fn shade_exposure_matches_play_and_capture_and_is_reversible() {
     let opt = eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
     let (on, off) = ("--shade-exposure", "--no-shade-exposure");
