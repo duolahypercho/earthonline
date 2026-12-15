@@ -2885,6 +2885,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
 // sf:INTERIOR_VOLUMES&!HOUSE_CYCLES_PBR+
     if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= 0.10 && (ng.y < 0.70 || (!(SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) && SF_STATION_PATINA && world.y < 0.0))) {
+// sf:INTERIOR_VOLUMES&HOUSE_CYCLES_PBR+
+    let hc_rt_r_lim = select(0.10, 0.18, LK_HOUSE_CYCLES_PBR && world.y >= 0.0);
+    if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= hc_rt_r_lim && (ng.y < 0.70 || (!(SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) && SF_STATION_PATINA && world.y < 0.0))) {
 // sf:INTERIOR_VOLUMES&PHYSICAL_MATERIALS+
         // Inside, transition smoothly from dielectric probe lighting to a
         // conductor's traced lobe. Use the same roughness limit as outdoors.
@@ -2893,11 +2896,6 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:INTERIOR_VOLUMES&!PHYSICAL_MATERIALS+
         lk_iv_skip_rt = true;
 // sf:INTERIOR_VOLUMES+
-    }
-// sf:INTERIOR_VOLUMES&HOUSE_CYCLES_PBR+
-    let hc_rt_r_lim = select(0.10, 0.18, LK_HOUSE_CYCLES_PBR && world.y >= 0.0);
-    if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= hc_rt_r_lim && (ng.y < 0.70 || (!(SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) && SF_STATION_PATINA && world.y < 0.0))) {
-        lk_iv_skip_rt = true;
     }
 // sf:end
 // sf:LIGHT_BALANCE&GLASS_RT-
