@@ -210,10 +210,12 @@ fn traced_rgb(ctx: &GpuContext, (rgb, z): (wgpu::TextureView, wgpu::TextureView)
     ctx.queue.submit([enc.finish()]);
     let raw = read_mapped(ctx, &buf).unwrap();
     let (colour, depth) = raw.split_at(patch_bytes as usize);
+    // Directional GI stores an angular ratio alongside the receiver depth.
+    let depth_stride = z.texture().format().block_copy_size(None).expect("copyable traced depth") as usize;
     let mut sum = Vec3::ZERO;
     for y in 0..8 {
         for x in 0..8 {
-            let j = y * row as usize + x * 4;
+            let j = y * row as usize + x * depth_stride;
             let z = f32::from_le_bytes(depth[j..j + 4].try_into().unwrap());
             assert!((z - 12.0).abs() < 0.05, "invalid traced receiver depth at ({x}, {y}): {z}");
             let i = y * row as usize + x * 8;
