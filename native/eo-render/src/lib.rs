@@ -4332,7 +4332,8 @@ impl Renderer {
         ids: Option<&wgpu::TextureView>,
         ts: Option<(&wgpu::QuerySet, u32)>,
     ) {
-        let ug = self.look.sky.underground_frame();
+        let (ug, far_lamps_live) = self.look.sky.city_visibility();
+        let far_lights = self.hlod_lights.get().filter(|_| far_lamps_live);
         if let Some(c) = &self.counts {
             if self.last_view.lock().unwrap().is_some_and(|(_, seen_w, seen_a)| seen_w != self.vis_writes() + self.occlusion.resets() || seen_a != self.vis_added()) {
                 c.relax(); // written since the update: no motion-aware bound this frame
@@ -4717,7 +4718,7 @@ impl Renderer {
                         continue; // the glass after the water pass
                     }
                     if !ug.no_sky_portal
-                        && let Some(l) = self.hlod_lights.get()
+                        && let Some(l) = far_lights
                     {
                         // stage 3, the far lamps over the sky and the city (with water: after the water pass).
                         self.look.bind_main(&mut pass);
@@ -5064,7 +5065,7 @@ impl Renderer {
                     self.look.bind_main(pass);
                     l.draw_wires(pass);
                 }
-                if let Some(l) = self.hlod_lights.get() {
+                if let Some(l) = far_lights {
                     // stage 3, the far lamps after the water.
                     pass.set_bind_group(0, &draw_bg, &[]);
                     self.look.bind_main(pass);

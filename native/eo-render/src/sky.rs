@@ -163,6 +163,8 @@ pub const CLUSTER_CAP: u32 = 32;
 pub const STREAK_CAP: u32 = 48;
 /// (`--neon-lights`) Frame light kind for glowing storefront neon/sign lights (`shop_lights::NEON_LIGHT_KIND`).
 pub const NEON_LIGHT_KIND: u32 = crate::shop_lights::NEON_LIGHT_KIND;
+/// sky_common.wgsl `SKY_SPRITES`.
+const SKY_SPRITES_BIT: u32 = 1 << 12;
 /// (`--weather damp`, stage L3) sky_common.wgsl `SKY_DAMP`.
 pub const SKY_DAMP_BIT: u32 = 1 << 18;
 /// (`--wet-surfaces`) the wet surfaces' runtime bit (sky_light.wgsl `SKY_WET_SURFACES`).
@@ -885,7 +887,7 @@ impl SkyOptions {
             (self.ssr, 256),
             (self.taa, 512),
             (self.bloom, 1024),
-            (self.sprites, 4096),
+            (self.sprites, SKY_SPRITES_BIT),
             (self.contact, 8192),
             (self.cumulus || self.cove_cumulus, 16384), // SKY_CUMULUS
             (self.cloud_depth_haze, 2048), // SKY_CLOUD_DEPTH_HAZE
@@ -998,6 +1000,12 @@ const _: () = assert!(std::mem::offset_of!(SkyUniform, drs) == std::mem::offset_
 const _: () = assert!(std::mem::size_of::<SkyUniform>() == std::mem::offset_of!(SkyUniform, drs) + 16);
 
 impl SkyUniform {
+    // The frame-wide tests in hlod_lights.wgsl's far_lamp_vs. Tunnel
+    // lamps can keep the near sprites live even with no street lamps.
+    fn far_lamps_live(&self) -> bool {
+        !(self.night[0] <= 0.0 || self.flags[0] & SKY_SPRITES_BIT == 0)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_camera_history(&mut self, dt: f32) {
         self.taa[1] = 1.0;
@@ -1460,6 +1468,8 @@ struct State {
     lights_live: bool,
     /// Whether any luminaire sprite emitter is active (street lamps or bore lamps).
     sprites_live: bool,
+    /// Street lamps only, using the values uploaded for this frame.
+    far_lamps_live: bool,
     /// Whether any shop window lights are active this frame.
     shops_live: bool,
     /// Whether rain streaks are active this frame (`rate > 0`).
@@ -2505,6 +2515,7 @@ impl SkyGpu {
                 dive: false,
                 lights_live: false,
                 sprites_live: false,
+                far_lamps_live: false,
                 shops_live: false,
                 rain_live: false,
                 sun_shafts_live: false,
@@ -2786,6 +2797,12 @@ impl SkyGpu {
         }
         s.ug_frame = cur;
         (prev, cur)
+    }
+
+    /// Visibility shared by the city and water passes after the sky update.
+    pub(crate) fn city_visibility(&self) -> (UndergroundFrame, bool) {
+        let s = self.state.lock().unwrap();
+        (s.ug_frame, s.far_lamps_live)
     }
 
     /// This frame's underground visibility classification (from the last `eval_underground`).
@@ -4023,6 +4040,7 @@ impl SkyGpu {
         });
         s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        s.far_lamps_live = u.far_lamps_live();
         s.bloom_terms = [u.bloom[0], u.bloom[1], u.bloom_w2[1], u.bloom[3]];
         s.cluster_di = (
             [right.x, right.y, right.z, terms.nightness as f32],
@@ -5357,6 +5375,24 @@ mod market_lights_tests {
 mod night_lights_core_tests {
     use super::*;
     use wgpu::naga;
+
+    #[test]
+    fn far_lamps_follow_the_uploaded_sprite_and_street_light_levels() {
+        let mut u = SkyUniform::zeroed();
+        let mut options = SkyOptions::off();
+        options.lights = true;
+        options.sprites = true;
+        u.flags[0] = options.bits();
+        u.twi[3] = 1.0;
+        assert!(!u.far_lamps_live(), "tunnel lights alone do not light the streets");
+        u.night[0] = f32::EPSILON;
+        assert!(u.far_lamps_live(), "keep even the first hint of dusk");
+        u.night[0] = 1.0;
+        assert!(u.far_lamps_live());
+        options.sprites = false;
+        u.flags[0] = options.bits();
+        assert!(!u.far_lamps_live(), "lamp pools can remain on without sprites");
+    }
 
     fn validate_gather(f: crate::look::ShaderFeatures) -> naga::Module {
         let src = crate::look::with_shader_features(f, || {
