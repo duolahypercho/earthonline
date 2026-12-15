@@ -1552,14 +1552,19 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 {
                     continue;
                 }
-                // (`--enterable-houses` + `--house-interior-detail`) On the furnished house, route
-                // exterior window frames (`painted-white`) to crisp `scanned-painted-plaster` so
-                // `facade_age.wgsl`'s heavy sash paint peeling does not put brown blotches onto
-                // clean maintained Sunset white window frames (matching real 37th–43rd Ave POV).
+                // (`--enterable-houses` + `--house-interior-detail` / `--doelger-blueprint`) Route
+                // maintained Sunset exterior window frames (`painted-white`) to crisp
+                // `scanned-painted-plaster` (`0xf7f5ef`) so `facade_age.wgsl`'s heavy sash paint
+                // peeling does not put brown blotches onto white barrel/canted bay frames or
+                // garage top-lite muntins across the 37th Ave Sunset block.
                 let is_furnished_near = k == 0
                     && crate::enterable::furnished_building() == Some(b)
                     && crate::enterable::house_interior_detail();
-                let base_resolved = if is_furnished_near && base == "painted-white" {
+                let is_doelger_near = k == 0
+                    && eo_kit::house_plans::doelger_active()
+                    && planned.spec["archetype"].get("doelgerVariant").is_some();
+                let clean_white_trim = (is_furnished_near || is_doelger_near) && base == "painted-white";
+                let base_resolved = if clean_white_trim {
                     "scanned-painted-plaster"
                 } else {
                     base
@@ -1572,7 +1577,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     }
                 };
                 // (a material painted after its `@`: the garages' marks, columns and bays)
-                let rgb = if is_furnished_near && base == "painted-white" {
+                let rgb = if clean_white_trim {
                     0xf7f5ef
                 } else {
                     tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff)
@@ -2002,7 +2007,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
         }
     }
     if eo_kit::house_plans::doelger_active() {
-        h.update(b"doelger-blueprint-v1");
+        h.update(b"doelger-blueprint-v2");
     }
     if streets {
         // Slice 4: floors and skirts stand on the street surface.

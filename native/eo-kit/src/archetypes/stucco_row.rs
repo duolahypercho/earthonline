@@ -161,7 +161,7 @@ pub fn cache_tag() -> String {
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
         (open_bay_windows(), "open-bay-windows-v4"),
-        (crate::house_plans::doelger_active(), "doelger-blueprint-v1"),
+        (crate::house_plans::doelger_active(), "doelger-blueprint-v2"),
     ]
     .into_iter()
     .filter(|t| t.0)
@@ -755,11 +755,14 @@ fn fit_doelger_stair(frame: &Frame, edge: Option<&Edge>, bay_s: [f64; 2], rise: 
     let riser = rise / risers;
     let candidates: &[(f64, f64, f64, f64)] = if is_tunnel {
         // (vestibule, tread, landing, rear_margin)
+        // Target depth = 5.75 m (`w_leaf = -5.75 m`) matching `sunset-doelger-master`'s
+        // `entry_column()` (`y_leaf = 5.75 m`) so `sf-building-ds91422` (`wrear ≈ -13.9 m`)
+        // achieves rear ratio `0.795 >= MIN_SQUEEZE (0.72)` and fits cleanly without fallback.
         &[
-            (2.15, 0.257, 0.90, 2.50),
-            (1.75, 0.250, 0.85, 1.80),
-            (1.30, 0.240, 0.70, 0.80),
-            (0.0, 0.240, 0.65, 0.20),
+            (1.85, 0.250, 0.40, 2.50),
+            (1.55, 0.245, 0.40, 1.80),
+            (1.20, 0.240, 0.40, 0.80),
+            (0.0, 0.240, 0.50, 0.20),
         ]
     } else {
         &[(0.0, 0.255, 0.85, 1.50), (0.0, 0.240, 0.65, 0.20)]
@@ -1259,6 +1262,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "metal": "painted-steel", "canopy": "concrete-precast", "tile": "clay-barrel-tile", "glassBlock": "glass-sky",
             "iron": if doelger_row { "painted-steel@2a2e34" } else { "painted-steel" },
             "brass": "anodized-aluminium@c8a558",
+            "lanternLens": "lamp-lens",
             "vestibuleTile": "terracotta@9b5a42",
             "terrazzo": "cast-stone-trim@e2dacb",
             "veneer": "brick-buff", "roof": "asphalt-roof",
@@ -1889,25 +1893,32 @@ fn facet_basis(a: P2, b: P2, ref_n: [f64; 2]) -> Option<(Basis, f64)> {
 }
 
 /// Sample `segs + 1` points along a smooth circular-arc barrel bow passing through
-/// `(s_mid - half, 0)`, `(s_mid, depth)`, `(s_mid + half, 0)`, expanded radially by `grow_w`.
+/// `(s_mid - half_eff, 0)`, `(s_mid, depth_eff)`, `(s_mid + half_eff, 0)` so every
+/// apron, corbel, sill, cornice, and parapet terminates strictly flush at `w = 0.0`
+/// on both wall returns with zero protruding wedge or clamping kink.
 fn barrel_arc_stations(basis: &Basis, s_mid: f64, half: f64, depth: f64, grow_w: f64, segs: usize) -> Vec<(f64, f64, P2)> {
-    let r = (half * half + depth * depth) / (2.0 * depth);
-    let w_center = depth - r;
-    let alpha = (half / r).min(0.999).asin();
-    let r_eff = r + grow_w;
+    let half_eff = (half + grow_w * 0.45).max(0.40);
+    let depth_eff = (depth + grow_w).max(0.12);
+    let r = (half_eff * half_eff + depth_eff * depth_eff) / (2.0 * depth_eff);
+    let w_center = depth_eff - r;
+    let alpha = (half_eff / r).min(0.999).asin();
     (0..=segs)
         .map(|i| {
             let t = -1.0 + 2.0 * (i as f64 / segs as f64);
             let theta = t * alpha;
-            let s = s_mid + r_eff * theta.sin();
-            let w = (w_center + r_eff * theta.cos()).max(0.0);
+            let s = s_mid + r * theta.sin();
+            let w = if i == 0 || i == segs {
+                0.0
+            } else {
+                (w_center + r * theta.cos()).max(0.0)
+            };
             (s, w, on_edge(basis, s, w))
         })
         .collect()
 }
 
 /// Closed world polygon for a smooth curved barrel-bay prism anchored `-0.06 m`
-/// inside the front stucco face.
+/// inside the front stucco face and closed flush at `w = 0.0` along both returns.
 fn barrel_arc_polygon(basis: &Basis, s_mid: f64, half: f64, depth: f64, grow_w: f64, segs: usize) -> Vec<P2> {
     let stations = barrel_arc_stations(basis, s_mid, half, depth, grow_w, segs);
     let mut pts = Vec::with_capacity(stations.len() + 2);
@@ -2121,7 +2132,7 @@ fn add_doelger_tunnel_stair(
         plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.065, sc + 0.065, yc - 0.028, yc, wc - 0.065, wc + 0.065).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
         plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.014, sc + 0.014, yc - 0.135, yc - 0.028, wc - 0.014, wc + 0.014).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
         plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.095, sc + 0.095, yc - 0.17, yc - 0.135, wc - 0.095, wc + 0.095).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
-        plan.add_box(&basis, PartArgs::new("vestibule-lantern", "glass", sc - 0.075, sc + 0.075, yc - 0.335, yc - 0.17, wc - 0.075, wc + 0.075).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
+        plan.add_box(&basis, PartArgs::new("vestibule-lantern", "lanternLens", sc - 0.075, sc + 0.075, yc - 0.335, yc - 0.17, wc - 0.075, wc + 0.075).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
         plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.085, sc + 0.085, yc - 0.36, yc - 0.335, wc - 0.085, wc + 0.085).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm));
     }
 
@@ -2805,7 +2816,7 @@ fn add_sunset_open_stair_alcove(
     let lm = tag("alcove-lantern");
     plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.06, sc + 0.06, alcove_top - 0.028, alcove_top, wc - 0.06, wc + 0.06).edge(ei).shadow(false).meta(lm.clone()));
     plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.014, sc + 0.014, alcove_top - 0.14, alcove_top - 0.028, wc - 0.014, wc + 0.014).edge(ei).shadow(false).meta(lm.clone()));
-    plan.add_box(&basis, PartArgs::new("vestibule-lantern", "glass", sc - 0.075, sc + 0.075, alcove_top - 0.32, alcove_top - 0.14, wc - 0.075, wc + 0.075).edge(ei).shadow(false).meta(lm.clone()));
+    plan.add_box(&basis, PartArgs::new("vestibule-lantern", "lanternLens", sc - 0.075, sc + 0.075, alcove_top - 0.32, alcove_top - 0.14, wc - 0.075, wc + 0.075).edge(ei).shadow(false).meta(lm.clone()));
     plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.085, sc + 0.085, alcove_top - 0.345, alcove_top - 0.32, wc - 0.085, wc + 0.085).edge(ei).shadow(false).meta(lm));
 
     // Recessed heritage-red speakeasy front door (`wood-siding@842b24`) with satin-white framing
@@ -2906,9 +2917,11 @@ fn add_doelger_canted_bay(
             continue;
         }
         let fw = 0.060;
+        // Seat canted-bay glass cleanly `+0.020 m` proud of the bay face so zero backing
+        // geometry can z-fight through neighboring non-furnished canted bay panes.
         plan.add_box(
             &basis,
-            PartArgs::new("glass", "glass", p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5, -0.015, -0.004)
+            PartArgs::new("glass", "glass", p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5, 0.008, 0.020)
                 .edge(front.index)
                 .storey(1)
                 .bay(garage_bay)
@@ -2921,12 +2934,12 @@ fn add_doelger_canted_bay(
             (p0, p1, y_head - fw, y_head),
             (p0, p1, y_sill, y_sill + fw),
         ] {
-            plan.add_box(&basis, PartArgs::new("frame", "frame", a0, a1, q0, q1, -0.028, 0.032).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
+            plan.add_box(&basis, PartArgs::new("frame", "frame", a0, a1, q0, q1, -0.018, 0.046).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
         }
         let y_mid = y_sill + (y_head - y_sill) * 0.54;
         plan.add_box(
             &basis,
-            PartArgs::new("mullion", "frame", p0 + fw * 0.5, p1 - fw * 0.5, y_mid - 0.018, y_mid + 0.018, -0.020, 0.020)
+            PartArgs::new("mullion", "frame", p0 + fw * 0.5, p1 - fw * 0.5, y_mid - 0.018, y_mid + 0.018, -0.010, 0.036)
                 .edge(front.index)
                 .storey(1)
                 .bay(garage_bay)
@@ -2935,10 +2948,10 @@ fn add_doelger_canted_bay(
         if f == 1 {
             for t in [0.28, 0.72] {
                 let mm = p0 + (p1 - p0) * t;
-                plan.add_box(&basis, PartArgs::new("mullion", "frame", mm - 0.034, mm + 0.034, y_sill, y_head, -0.025, 0.038).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
+                plan.add_box(&basis, PartArgs::new("mullion", "frame", mm - 0.034, mm + 0.034, y_sill, y_head, -0.014, 0.050).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
             }
         }
-        plan.add_box(&basis, PartArgs::new("window-head", "frame", p0 - 0.04, p1 + 0.04, y_head, y_head + 0.055, -0.015, 0.055).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
+        plan.add_box(&basis, PartArgs::new("window-head", "frame", p0 - 0.04, p1 + 0.04, y_head, y_head + 0.055, -0.008, 0.064).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
     }
 
     // Flat-roof Option B without clay-tile false mansard gets a stepped parapet crest over the canted bay
@@ -4447,7 +4460,7 @@ fn add_stucco_row_close_detail(
         let num_s = if lamp_left { entry.s1 + 0.2f64.min(right / 2.0) } else { entry.s0 - 0.2f64.min(left / 2.0) };
         let lamp_y = (entry.y1 - 0.45).max(lift + PEDESTRIAN_HEADROOM_M + 0.18);
         let ee = entry_edge;
-        if (if lamp_left { left } else { right }) >= 0.16 {
+        if !is_doelger_tunnel && (if lamp_left { left } else { right }) >= 0.16 {
             cx.bx(plan, ee, CK::FIXTURE, ms, "lamp-plate", [lamp_s - 0.06, lamp_s + 0.06, lamp_y - 0.1, lamp_y + 0.12, -0.005, 0.02], None);
             cx.bx(plan, ee, CK::FIXTURE, ms, "lamp-arm", [lamp_s - 0.012, lamp_s + 0.012, lamp_y - 0.01, lamp_y + 0.015, 0.02, fit(0.1, ee)], None);
             cx.bx(plan, ee, CK::FIXTURE, fs, "lamp", [lamp_s - 0.065, lamp_s + 0.065, lamp_y - 0.17, lamp_y + 0.07, fit(0.06, ee), fit(0.19, ee)], None);
@@ -4821,18 +4834,18 @@ mod tests {
             .filter(|&i| kc.records[i].polygon.iter().all(|p| (p.x - cx).abs() < 120.0 && (p.z - cz).abs() < 120.0))
             .collect();
 
-        // 1. Kill switch OFF: `doelger-blueprint-v1` absent from cache_tag and legacy plans match 1:1.
+        // 1. Kill switch OFF: `doelger-blueprint-v2` absent from cache_tag and legacy plans match 1:1.
         set_open_bay_windows(true);
         crate::house_plans::set_doelger_blueprint(false);
-        assert!(!cache_tag().contains("doelger-blueprint-v1"), "off: cache_tag must omit doelger tag");
+        assert!(!cache_tag().contains("doelger-blueprint-v2"), "off: cache_tag must omit doelger tag");
         let hero_idx = kc.records.iter().position(|r| r.id == "sf-building-ds91422").expect("hero house sf-building-ds91422");
         let legacy_hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("legacy hero plan");
         assert!(legacy_hero.spec["archetype"].get("doelgerVariant").is_none());
         assert!(crate::doors::entry_gate(&legacy_hero.plan).is_none());
 
-        // 2. Kill switch ON: `doelger-blueprint-v1` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
+        // 2. Kill switch ON: `doelger-blueprint-v2` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
         crate::house_plans::set_doelger_blueprint(true);
-        assert!(cache_tag().contains("doelger-blueprint-v1"), "on: cache_tag must include doelger-blueprint-v1");
+        assert!(cache_tag().contains("doelger-blueprint-v2"), "on: cache_tag must include doelger-blueprint-v2");
         let hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("doelger hero plan");
         assert_eq!(hero.spec["archetype"]["doelgerVariant"].as_str(), Some("doelger-tunnel"));
         let storeys: Vec<f64> = hero.spec["storeys"].as_array().unwrap().iter().filter_map(|s| s["height"].as_f64()).collect();
@@ -4853,12 +4866,19 @@ mod tests {
         let roller = hero.plan.parts.iter().find(|p| p.kind == "roller-door").expect("garage roller door");
         assert!(((roller.w0 + roller.w1) * 0.5 + DOELGER_GARAGE_RECESS_M).abs() < 0.04, "garage door recessed 0.40 m, got w=[{:.2},{:.2}]", roller.w0, roller.w1);
 
-        // Front door & sunlit stairs behind flat 2.15 m vestibule
+        // Front door & sunlit stairs behind flat 1.85 m vestibule (`w_leaf ≈ -5.75 m` for `sunset-doelger-master` fit)
         let fd = crate::doors::front_door(&hero.plan).expect("hero front door");
         assert!(fd.s1 - fd.s0 >= 0.75 && fd.y1 - fd.y0 >= 1.9);
         assert!(fd.steps.len() >= 15, "15 sunlit steps behind vestibule, got {}", fd.steps.len());
         let first_step_w1 = fd.steps.iter().map(|s| s.w1).fold(f64::NEG_INFINITY, f64::max);
         assert!(first_step_w1 <= -1.25, "vestibule keeps first step behind mouth; first_step_w1={first_step_w1:.2}");
+        let w_leaf = (fd.w0 + fd.w1) * 0.5;
+        assert!((w_leaf + 5.75).abs() <= 0.15, "hero Option A w_leaf should match blueprint -5.75 m, got {w_leaf:.2}");
+        // Emissive brass ceiling lantern lens (`lamp-lens`) preserved inside tunnel vestibule
+        assert!(
+            hero.plan.parts.iter().any(|p| p.kind == "vestibule-lantern" && p.slot == "lanternLens"),
+            "Option A tunnel vestibule should emit emissive lamp-lens lantern globe"
+        );
 
         // 3. Block variety across 37th Ave: mix of Option A ("doelger-tunnel") & Option B ("sunset-open-stair"), every row has valid front_door.
         let (mut opt_a, mut opt_b) = (0usize, 0usize);
