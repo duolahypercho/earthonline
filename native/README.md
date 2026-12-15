@@ -1260,9 +1260,46 @@ Other starts are `black-point`, `pacific` (Ocean Beach), `channel` (Golden Gate)
 Space to rise, C or Ctrl to descend, and Shift for a faster stroke. Shallow
 water returns to walking. The dive uses the single-player fixed physics step.
 
-Five switches change how the swimmer moves in the water (eo-player `swim.rs`;
-each off by default in every run, `--play` and the play look, its `--no-` form
-wins when given last; with none of them the swim is as before, step for step):
+Single-player `--play` and its scripted routes enable water physics by default.
+Use `--no-water-physics` for the previous behavior. Individual switches can
+override that choice. The last switch wins.
+
+The marine simulation uses the existing 60 Hz player step. A 16 × 16 window
+with 2 m cells follows the player in the water. Its overlap retains wake
+momentum and suspended sediment as it moves. The ocean spectrum and tides
+continue outside the window. These effects are on by default. Use
+`--no-water-transport` to compare with the previous local physics.
+
+- `--no-wave-depth` restores the single decay length for orbital motion.
+  Normally the short chop dies out first and vertical motion stops at the bed.
+- `--no-wave-action` removes the tidal change in displacement and body forces,
+  retaining the earlier shading of the tidal jet.
+- `--no-wind-history` makes weather changes select the target spectrum
+  immediately. Fixed sea presets always use their requested state.
+- `--no-coastal-waves` removes local travel time, shoaling and the breaking
+  height limit over the seabed.
+- `--no-coastal-flow` removes wave drift, the alongshore current and undertow.
+- `--no-wake-feedback` stops strokes, hulls and cars sending waves to other
+  bodies. The separate rendering effects keep their own settings.
+- `--no-sediment` disables transport and settling of suspended material and
+  the effect of local turbulence on underwater visibility.
+
+Wind adjustment times are compressed for play. Coastal propagation uses
+the dominant wave band and a short ray through the local bed. Sediment
+values describe relative cloudiness. These approximations apply to the
+ocean and Bay in local play. Inland water retains its own model.
+
+- `--real-tide` makes the sea level follow the game's day and hour.
+  Inland lakes retain their own levels. Use `--no-real-tide` to hold mean sea level.
+- `--water-forces` gives boats and cars the same marine waves, surf and current
+  as the swimmer. Boats sample six points and steer relative to the flow.
+  Cars sample four corners, lose throttle when the intake is submerged and
+  lose buoyancy as they flood. Use `--no-water-forces` for the previous rigid-body response.
+- `--swim-motion` slows wading as the legs submerge. In deeper water each arm
+  pull accelerates the body, which glides and slows when input stops. The
+  avatar treads water at rest, turns to breathe in a surface crawl and keeps
+  the recovering arm closer underwater. F5 switches to the swimmer's eye.
+  The stroke cadence, water resistance and pose are approximations.
 
 - `--swim-entry`: whether the body swims is kept from step to step with
   hysteresis (it starts swimming in still water deeper than 1.22 m, as before,
@@ -1302,10 +1339,8 @@ wins when given last; with none of them the swim is as before, step for step):
   crest, INFERRED). Its timing is the drawn surf's; a wave's height may differ
   from the drawn one by up to a tenth (the shader's per-wave hash in f32 on
   the GPU). Where the measured bed's surf is drawn (with `EO_SURVEY_ROOT`) the
-  twin gives none. At the `swim_surf` route's stretch of Ocean Beach the drawn
-  surf breaks within about 130 m of the waterline, where the bed (collision and
-  drawn terrain) holds 0.17 m of water for about 180 m out: a player walks
-  there, so a swimmer rides the surf's height and is not pushed.
+  twin gives none. The force uses the depth over the collision bed to
+  decide whether a crest breaks. Waders feel a fraction of the push.
 - `--swim-rocks`: the habitat's drawn stones (the seabed stones, reef blocks
   and outcrops, ledges and boulders that `ocean_life` places round the camera)
   are solid for a body in the water: those of the 6 m tiles within 14 m of it
@@ -1328,6 +1363,12 @@ camera; `--capture --capture-every N` writes every N-th frame
 (`<out>/<route>.swim.json`: the mode, the feet, the eye, the water read, the
 eye's and the body's clearance from the drawn stones, the step's time); with
 `--no-render` the routes float on the sea the water would draw, on the CPU.
+The route report in `play.json` records the seven transport switches, the
+number of steps with a local water grid and the setup time. For rendered
+swims, `--check-max` requires a complete set of GPU timestamps and checks
+the CPU and GPU sum for every frame after warmup. The budget section
+includes the full run as well as the measured frames. A CPU-only route
+reports no GPU budget verdict.
 
 The terrain uses the city's NOAA CUDEM soundings and NOAA ETOPO 2022 regional
 relief. Small-scale ridges, rock shapes, patches of eelgrass, macroalgae, fish
@@ -1561,6 +1602,7 @@ online, and crate-level kill switches.
 | Inland wind waves (opt-in) | `--water-waves` adds wind-driven lake ripples with shelter, refraction and sediment. `--no-water-waves` restores the surface selected by the other water switches. |
 | Water reflections and camera grain (opt-in) | `--clear-water` resolves calm lake reflections and removes film grain across the frame. `--no-clear-water` restores grain. Both this and `--water-waves` must be off to restore the previous lake reflection filter. |
 | Water clarity and colour (opt-in) | `--water-profiles` shares absorption, scattering and backscatter between the sea, submerged camera and mapped inland water. `--no-water-profiles` restores the previous optics and wind response. |
+| Close-up whitecap bubbles | `--water-bubbles` adds curved bubble caps and gaps to surface foam in play and captures. Requires foam lace (on by default). `--no-water-bubbles` restores the original foam (default). |
 | The sea and the moored boats | `--no-basin-chop` (no waves within 50 m of any shore, as before: the chop under 7 m no longer runs up to walls), `--no-dry-hulls` (the sea drawn inside the floating hulls, as before), `--no-water-foam-lit` (use the earlier whitecap edge model, leaving the surf atlas and foam simulation in place), `--no-water-foam-lace` (previous ocean foam & surf lace, subsurface scatter and foam relief lighting), `--no-aerial-ocean` (previous aerial & multi-weather ocean whitecap cascades, surf crests, foreshore wet-sand contours, surf-zone silt, glint sampling, and horizon-only night columns), `--no-sea-exact-height` (the boats' physics reads the sea's height over a point to first order, as before) |
 | Sidewalk scoring (opt-in) | `--walk-scoring` draws joints along the recorded kerb at the SF standard pitch and carries damp stains across slabs. Concrete with no kerb frame keeps its scanned finish. `--no-walk-scoring` restores the previous paving. |
 | Corridor palm leaflets (on in `--play` / `--play-look`) | (since the blind review of 2026-12-05) `--palm-leaflets` opens the gaps between tapered leaflets on the surveyed waterfront date palms. `--no-palm-leaflets` restores the existing fronds. |
@@ -1569,7 +1611,8 @@ online, and crate-level kill switches.
 | Vehicle occupants (opt-in) | `--vehicle-occupants` draws the local driver or helmsman and up to eight NPC drivers within 32 m of the camera. The nearby driver's body uses a cached seated pose. `--npc-life` supplies resident identities. `--no-vehicle-occupants` removes the new occupant draws and cabin glazing. The main people pack supplies the driver meshes. |
 | Commuter bicycle (opt-in, local play) | `--ride-bicycle` starts beside the bicycle. `--bicycle-color` accepts teal, red, blue, ivory, gold, or quoted `'#rrggbb'`. `--no-bicycle` or `--no-ride-bicycle` disables it. |
 | Jump assist (opt-in; the game lane, `eo-app/src/game_lane.rs`, GA2 F4) | `--jump-assist` / `--no-jump-assist` (eo-player `Character::jump_assist`, windows in `tuning::jump_assist`, counted in fixed steps): coyote time, a Jump still starting on the first 6 steps (100 ms) in the air after walking off a kerb, a stair edge or a ledge without jumping, and a jump buffer, a Jump pressed in the air up to 7 steps (117 ms) before landing starting on the landing step; a jump closes both windows, so no second jump starts in the air. Off by default in every mode and tier; off, a Jump starts only from the ground on the step it is pressed, as before, step for step. `--connect` takes it and leaves it off (the server steps every player without it); play's `play-counters.json` counts `player.jumps_from_coyote` and `player.jumps_from_buffer`. Tests: eo-player `tests/jump_assist.rs` |
-| Swimming (opt-in) | `--swim-entry` / `--no-swim-entry`, `--swim-waves` / `--no-swim-waves`, `--swim-current` / `--no-swim-current`, `--swim-surge` / `--no-swim-surge`, `--swim-rocks` / `--no-swim-rocks` (see [Swim the Pacific and San Francisco Bay](#swim-the-pacific-and-san-francisco-bay); off: the swim as before) |
+| Ocean transport (on in local play) | `--no-water-transport`, `--no-wave-depth`, `--no-wave-action`, `--no-wind-history`, `--no-coastal-waves`, `--no-coastal-flow`, `--no-wake-feedback`, `--no-sediment` (see [Swim the Pacific and San Francisco Bay](#swim-the-pacific-and-san-francisco-bay)) |
+| Swimming and water physics (on in local play) | `--water-physics` / `--no-water-physics`, `--real-tide` / `--no-real-tide`, `--water-forces` / `--no-water-forces`, `--swim-motion` / `--no-swim-motion`, `--swim-entry` / `--no-swim-entry`, `--swim-waves` / `--no-swim-waves`, `--swim-current` / `--no-swim-current`, `--swim-surge` / `--no-swim-surge`, `--swim-rocks` / `--no-swim-rocks` (see [Swim the Pacific and San Francisco Bay](#swim-the-pacific-and-san-francisco-bay)) |
 | Under water | `--no-dive-shade` (sun shadow and sky cover taken above the eye only), `--no-dive-cloud-shadow` (the cloud shadow likewise; the beds keep the open sun under an overcast deck), `--no-caustic-detile` (caustics from the ripple cascade alone, repeating every 9.7 m), `--no-waterline-meniscus` (a hard waterline across the lens); opt-in `--silt-patches` (grains and near haze in drifting patches) |
 | Under water: the water's look (opt-in, under review) | `--dive-radiance` / `--no-dive-radiance` (the bay's measured murk and the light by view direction), `--dive-meter` / `--no-dive-meter` (the dive's exposure from the modelled light, not the scene meter's reading of the frame before the water), `--dive-motes` / `--no-dive-motes` (flocs and marine snow near the eye, in place of the grains), `--dive-shafts` / `--no-dive-shafts` (the sun's shafts from the wave focus and the canopy's gaps), `--sea-clarity` / `--no-sea-clarity` (the open Pacific's water by the season and the sea state); eo-water `dive`, eo-render underwater.wgsl `UW_RADIANCE`, `UW_METER`, `UW_MOTES`, `UW_SHAFTS`; each off unless given, its `--no-` form wins. See [What is drawn](#what-is-drawn), "The water's look under the surface" |
 | Lighting & Sky groups | `--no-soft-shadows`, `--no-screen-gi`, `--no-sun-bounce-reach`, `--no-volumetric-clouds`, `--cloud-sculpt` / `--no-cloud-sculpt` (on by default across all modes with `--volumetric-clouds` unless `--no-sky` or `--no-cloud-sculpt` is set; enables physical coastal Rayleigh/Mie/Chappuis-ozone sky atmosphere LUTs, closed-form analytical exponential height fog and froxel basin coupling, shadow-carved clear-air volumetric light shafts and sunlit canyon dust/sea-spray haze, signed macro-to-micro boundary-cascaded cumulus and storm-deck sculpting with a camera-centered 96×40×96 4-mip 3D radiance and multi-lobe indirect-bounce cache in `eo-render` `clouds.rs` / `sky_clouds.wgsl`, gossamer jet-stream cirrus and twilight altocumulus, Planckian starfield/Milky Way and lunar maria/22° halo photometry, wind-driven rain/snow particle shading, telephoto convective heat shimmer, and seamless far-horizon volume reconstruction; `--no-cloud-sculpt` restores the previous volumetric cloud output), `--spectral-sky` / `--no-spectral-sky` (on by default across all modes unless `--no-sky` or `--no-spectral-sky` is set; upgrades `--phys-sky` to 12-band broadband spectral LUT integration across 380–710 nm converted via CIE 1931 XYZ to linear sRGB in `eo-render` `sky_atmo_luts.wgsl` / `eo-look` `atmosphere.rs`, with refracted solar-limb visibility for continuous civil/nautical twilight Earth shadow and Belt of Venus, plus curved-horizon sky-view LUT parameterization for high-altitude limb rendering; `--no-spectral-sky` restores the 3-band atmosphere LUTs), `--god-rays` / `--no-god-rays`, `--marine-fog` / `--no-marine-fog`, `--fog` / `--no-fog`, `--shafts` / `--no-shafts`, `--no-weather-fx`, `--no-wet-surfaces`, `--wet [0..1]` / `--no-wet`, `--no-wet-relief`, `--no-screen-reflect`, `--no-lamp-streaks`, `--no-probe-sky`, `--no-night-photometry`, `--neon-lights` / `--no-neon-lights`, `--no-lit-rooms`, `--no-room-depth`, `--no-office-floors`, `--no-lamp-bounce`, `--no-lamp-units`, `--no-luminaires`, `--no-urban-sky`, `--no-wire-light`, `--no-rear-lamps`, `--no-signal-spill`, `--vehicle-signal-lights` / `--no-vehicle-signal-lights`, `--no-phys-sky`, `--no-shadows`, `--no-ao`, `--no-ssr`, `--no-contact-shadows`, `--no-bloom`, `--no-lamp-spread`, `--no-far-street-light`, `--no-fair-cumulus`, `--no-haze-medium`, `--no-far-haze`, `--no-far-filter`, `--no-sky-ground-light` |
