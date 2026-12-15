@@ -33,6 +33,7 @@ pub mod camera_look;
 pub use camera_look::CameraSwitches;
 /// the scene meter (`--no-scene-meter`).
 pub mod scene_meter;
+#[cfg(test)] mod display_output_tests;
 /// Pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2` / `--no-cmaa2`).
 #[path = "cmaa2.rs"]
 pub mod cmaa2;
@@ -1884,6 +1885,7 @@ pub struct LookGpu {
     front_door_open: bool,
     pub options: LookOptions,
     pub(crate) output_format: wgpu::TextureFormat,
+    display_headroom: f32,
     /// the shadow lists' ring guard margin, metres (f32 bits; `set_guard_move`).
     guard_move: std::sync::atomic::AtomicU32,
     object_count: u32,
@@ -2004,7 +2006,7 @@ pub struct LookGpu {
 
 pub(crate) const DISPLAY_SHADER: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    S.get_or_init(|| format!("{}\n{}", crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("look_finish.wgsl"))).as_str()
+    S.get_or_init(|| format!("{}\n{}\n{}", crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("display_output.wgsl"), crate::wgsl!("look_finish.wgsl"))).as_str()
 });
 
 /// WGSL of the city shader: draw.wgsl + the look's shared code and lighting.
@@ -5878,6 +5880,14 @@ fn source_light_frame(f: &mut LookFrame, rim_disabled: bool) {
 }
 
 impl LookGpu {
+    /// Peak linear output relative to SDR white. Only a negotiated floating-point
+    /// display or an explicit HDR capture can enable the extended shoulder.
+    pub fn set_display_headroom(&mut self, peak: f32) {
+        if self.output_format == wgpu::TextureFormat::Rgba16Float {
+            self.display_headroom = if peak.is_finite() { peak.clamp(1.0, 65504.0) } else { 1.0 };
+        }
+    }
+
     pub fn new(device: &wgpu::Device, init: LookInit) -> Self {
         // a bare renderer (tests) starts with the sky slice's stages off;
         // the app turns them on through `set_options` (LookOptions::default()).
@@ -6263,6 +6273,7 @@ impl LookGpu {
             trace_window_glass: false,
             front_door_open: false,
             output_format: init.output_format,
+            display_headroom: 0.0,
             object_count: init.object_count,
             compact: init.compact,
             bounded: init.bounded,
@@ -7870,8 +7881,13 @@ impl LookGpu {
             disc: v4(f.disc, f.disc_radius.cos()),
             post0: [tone::aces_neutral_inverse(tone::HIGHLIGHT_START_DISPLAY) as f32, tone::HIGHLIGHT_SCALE as f32, look.grade_saturation as f32, look.grade_contrast as f32],
             post1: [look.grade_brightness as f32, look.finish_balance as f32, look.finish_vibrance as f32, look.finish_vignette as f32],
-            post2: [look.finish_density as f32, 1.0 / 255.0, if self.output_format.is_srgb() { 1.0 } else { 0.0 }, (frame_index % 64) as f32],
-            shadow_tint: v4(look.finish_shadow_tint, 0.0),
+            post2: [
+                look.finish_density as f32,
+                if self.display_headroom > 0.0 { 0.0 } else { 1.0 / 255.0 },
+                f32::from(self.output_format.is_srgb() || self.display_headroom > 0.0),
+                (frame_index % 64) as f32,
+            ],
+            shadow_tint: v4(look.finish_shadow_tint, self.display_headroom as f64),
             highlight_tint: v4(look.finish_highlight_tint, f64::from(self.options.blender_camera)),
             ao_vp: ao_made.map(|m| m.0.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
             ao_cam: ao_made.map(|m| m.1.extend(1.0).to_array()).unwrap_or([0.0; 4]),

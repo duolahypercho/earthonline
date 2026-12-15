@@ -137,15 +137,21 @@ fn city_display(c: vec3<f32>, exposure: f32, pos: vec4<f32>, dims: vec2<f32>) ->
     return clamp(vivid * vig, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Keep the existing camera grade through diffuse white. Sample the exposed
+// energy before its SDR curve so two clipped highlights can still differ.
+fn finish_output(encoded: vec3<f32>, exposed: vec3<f32>) -> vec4<f32> {
+    if (look.post2.z < 0.5) {
+        return vec4<f32>(encoded, 1.0);
+    }
+    return vec4<f32>(display_linear(from_srgb(encoded), exposed, look.display_headroom), 1.0);
+}
+
 // Display dither: triangular, +-1 step of 8-bit; the target's sRGB encode undone.
-fn finish_dither(display: vec3<f32>, pos: vec4<f32>) -> vec4<f32> {
+fn finish_dither(display: vec3<f32>, pos: vec4<f32>, exposed: vec3<f32>) -> vec4<f32> {
     let amp = look.post2.y;
     let n = hash(pos.xy, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
     var d = clamp(display + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
-    if (look.post2.z > 0.5) {
-        d = from_srgb(d);
-    }
-    return vec4<f32>(d, 1.0);
+    return finish_output(d, exposed);
 }
 
 // (`--blender-camera`, the playable house) the calibrated source camera's display in
@@ -177,7 +183,7 @@ fn finish_color(radiance: vec3<f32>, pos: vec4<f32>, dims: vec2<f32>) -> vec4<f3
         }
     }
     if (finish_blender_camera()) {
-        return finish_dither(photo_display(c, exposure), pos);
+        return finish_dither(photo_display(c, exposure), pos, c * exposure);
     }
     if (look.tone2.x > 0.5) {
         // the filmic display transform (eo-look `tone::display_filmic`): the toe and
@@ -190,10 +196,7 @@ fn finish_color(radiance: vec3<f32>, pos: vec4<f32>, dims: vec2<f32>) -> vec4<f3
         let amp2 = look.post2.y;
         let n2 = hash(pos.xy, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
         e = clamp(e + vec3<f32>(n2 * amp2), vec3<f32>(0.0), vec3<f32>(1.0));
-        if (look.post2.z > 0.5) {
-            e = from_srgb(e);
-        }
-        return vec4<f32>(e, 1.0);
+        return finish_output(e, x);
     }
-    return finish_dither(city_display(c, exposure, pos, dims), pos);
+    return finish_dither(city_display(c, exposure, pos, dims), pos, c * exposure);
 }

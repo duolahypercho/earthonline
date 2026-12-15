@@ -55,9 +55,10 @@ struct Look {
     post0: vec4<f32>,
     // brightness, finish balance, vibrance, vignette
     post1: vec4<f32>,
-    // density, dither amplitude (display), output is sRGB-encoded by the target (1/0), frame index
+    // density, dither amplitude (display), write linear RGB (1/0), frame index
     post2: vec4<f32>,
-    shadow_tint: vec4<f32>,
+    shadow_tint: vec3<f32>,
+    display_headroom: f32, // peak in SDR whites, zero for the legacy output
     highlight_tint: vec3<f32>,
     blender_camera: f32,
     // the camera the occlusion/bounce result was made with

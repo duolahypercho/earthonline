@@ -40,8 +40,5 @@ fn finish_camera(radiance: vec3<f32>, pos: vec4<f32>) -> vec4<f32> {
     let amp = look.post2.y;
     let n = hash(pos.xy, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
     e = clamp(e + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
-    if (look.post2.z > 0.5) {
-        e = from_srgb(e);
-    }
-    return vec4<f32>(e, 1.0);
+    return finish_output(e, x);
 }
