@@ -884,9 +884,6 @@ pub fn structure_optic_tag(name: &str) -> f32 {
         }
     }
     if name.contains("fillmore-geary:") {
-        if name.contains(":geary-shoulder:") {
-            return -13.0;
-        }
         if name.contains(":median-concrete:") || name.contains(":tactile-yellow:") {
             return -14.0;
         }
@@ -1854,7 +1851,9 @@ mod tests {
         check("structure:fillmore-geary:bridge-pavers:plaza", 0, "patterned_concrete_pavers", MODE_DETAIL);
         check("structure:fillmore-geary:geary-shoulder:asphalt", 0, "clean_asphalt", MODE_DETAIL);
         check("structure:fillmore-geary:median-concrete:concrete", 0, "wood_textured_concrete", MODE_DETAIL);
-        assert_eq!(structure_optic_tag("structure:fillmore-geary:geary-shoulder:asphalt"), -13.0);
+        check("structure:fillmore-geary:webster-courtyard:grass", 0, "Grass004", MODE_DETAIL);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:geary-shoulder:asphalt"), -1.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:webster-courtyard:grass"), -1.0);
         assert_eq!(structure_optic_tag("structure:fillmore-geary:median-concrete:concrete"), -14.0);
         assert_eq!(structure_optic_tag("structure:fillmore-geary:tactile-yellow:precast"), -14.0);
         check("structure:wall:brick", 0, "red_bricks_04", MODE_DETAIL);

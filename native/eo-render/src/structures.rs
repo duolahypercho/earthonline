@@ -583,6 +583,23 @@ pub fn decode_concrete(v: &Vertex) -> (f64, f64, u8) {
     (u, vv, (c >> 24) as u8)
 }
 
+/// Alpha sentinel on `StructureClass::DeckSurface` marking a concrete-paved road bridge deck
+/// (e.g. Fillmore Bridge `254466689`, `#92918a` unified light-warm concrete deck), mirroring
+/// `eo_structures::EAST_SPAN_PAVING_ALPHA = 254` and clearing `SHARED_PAVEMENT_ALPHA = 253`.
+pub const CONCRETE_DECK_PAVING_ALPHA: u8 = 252;
+
+/// True when a `DeckSurface` vertex carries a light-warm weathered concrete deck RGB
+/// (such as `#92918a` `[146, 145, 138]`) rather than dark roadway asphalt (`[56..98]`).
+#[inline]
+fn is_light_concrete_deck_rgb(color: u32) -> bool {
+    let r = (color & 0xff) as u8;
+    let g = ((color >> 8) & 0xff) as u8;
+    let b = ((color >> 16) & 0xff) as u8;
+    let hi = r.max(g).max(b);
+    let lo = r.min(g).min(b);
+    r >= 125 && g >= 125 && b >= 118 && (hi - lo) <= 22
+}
+
 /// A street-encoded vertex (street.rs `to_gpu`): the sRGB tint and the street
 /// class in the colour, the distance to the kerb line in the normal's w
 /// (/ 6.35 m, -127 none).
@@ -748,8 +765,12 @@ pub fn to_gpu_reach(m: &StructureMesh, tints: &Tints, lod: u8, bore: &dyn Fn([f6
             let i = i as usize;
             if remap[i] == u32::MAX {
                 remap[i] = verts.len() as u32;
+                let alpha = (m.colors[i] >> 24) as u8;
+                let is_concrete_deck = alpha == CONCRETE_DECK_PAVING_ALPHA
+                    || (band.is_none() && is_light_concrete_deck_rgb(m.colors[i]));
                 let (class, k) = match StructureClass::of(m.classes[i]) {
-                    Some(StructureClass::DeckSurface) if (m.colors[i] >> 24) as u8 == eo_structures::EAST_SPAN_PAVING_ALPHA => (sc::EAST_SPAN_ROAD, kerb[i]),
+                    Some(StructureClass::DeckSurface) if alpha == eo_structures::EAST_SPAN_PAVING_ALPHA => (sc::EAST_SPAN_ROAD, kerb[i]),
+                    Some(StructureClass::DeckSurface) if is_concrete_deck => (sc::CONCRETE_DECK, kerb[i]),
                     Some(StructureClass::DeckSurface) => (sc::ASPHALT, kerb[i]),
                     Some(StructureClass::Paint) => (sc::PAINT, -1.0),
                     // joints (steel armour) and downspouts: the paint object's
@@ -2284,5 +2305,37 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn concrete_bridge_deck_routes_to_concrete_deck_class_without_affecting_asphalt() {
+        let tints = Tints { rgb: vec![[176, 170, 159]] };
+        let quad_for = |color: u32| {
+            let mut m = StructureMesh::default();
+            for (s, u) in [(0.0f32, -6.9f32), (0.0, 6.9), (12.8, 6.9), (12.8, -6.9)] {
+                m.positions.push([s, 8.0, u]);
+                m.normals.push([0.0, 1.0, 0.0]);
+                m.colors.push(color);
+                m.classes.push(StructureClass::DeckSurface as u8);
+                m.uv.push([s, u]);
+            }
+            m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            to_gpu(&m, &tints, 0)
+        };
+        // Fillmore Bridge unified light-warm concrete deck (`#92918a` + `CONCRETE_DECK_PAVING_ALPHA = 252`).
+        let alpha_concrete = u32::from_le_bytes([146, 145, 138, CONCRETE_DECK_PAVING_ALPHA]);
+        let g_alpha = quad_for(alpha_concrete);
+        assert!(g_alpha.vertices.iter().all(|v| (v.color >> 24) as u8 == sc::CONCRETE_DECK));
+        // Even with alpha 255, outdoor `#92918a` neutral light concrete routes to `CONCRETE_DECK`.
+        let rgb_concrete = u32::from_le_bytes([146, 145, 138, 255]);
+        let g_rgb = quad_for(rgb_concrete);
+        assert!(g_rgb.vertices.iter().all(|v| (v.color >> 24) as u8 == sc::CONCRETE_DECK));
+        // Shared-pavement asphalt (`SHARED_PAVEMENT_ALPHA = 253`) and standard dark roadway asphalt (`#3a3e44`) stay `ASPHALT`.
+        let shared_asphalt = u32::from_le_bytes([58, 62, 68, 253]);
+        let g_shared = quad_for(shared_asphalt);
+        assert!(g_shared.vertices.iter().all(|v| (v.color >> 24) as u8 == sc::ASPHALT));
+        let dark_asphalt = u32::from_le_bytes([58, 62, 68, 255]);
+        let g_asph = quad_for(dark_asphalt);
+        assert!(g_asph.vertices.iter().all(|v| (v.color >> 24) as u8 == sc::ASPHALT));
     }
 }

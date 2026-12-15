@@ -495,6 +495,7 @@ fn aged_signs_and_streetscape_props_shaders_validate_on_and_off() {
         let op = prop_opaque_source_with(&types);
         assert!(op.contains("const SF_AGED_SIGNS: bool = true;"));
         assert!(op.contains("fn pr_aged_sign_front"));
+        assert!(op.contains("inst.model == PR_PARKING_METER"), "opaque props shader must include SFMTA parking meter cap tinting");
         assert!(op.contains("fn prop_fs("));
         assert!(!op.contains("fn pr_cut("), "opaque module strips cutout-only pr_cut");
         assert!(!op.contains("fn prop_fs_cut("), "opaque module strips prop_fs_cut");
@@ -503,6 +504,7 @@ fn aged_signs_and_streetscape_props_shaders_validate_on_and_off() {
         assert!(cu.contains("const SF_AGED_SIGNS: bool = false;"), "cutout folds SF_AGED_SIGNS = false");
         assert!(cu.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "cutout folds SF_STREETSCAPE_LOOK = false");
         assert!(!cu.contains("fn pr_aged_sign_front"), "cutout strips aged-sign helpers");
+        assert!(!cu.contains("inst.model == PR_PARKING_METER"), "cutout strips opaque parking meter cap tinting");
         assert!(!cu.contains("fn pr_sl_vertex"), "cutout strips opaque signal-light vertex");
         assert!(!cu.contains("fn pr_lamp_glass"), "cutout strips opaque lamp glass");
         assert!(!cu.contains("fn prop_fs("), "cutout strips opaque entry point");

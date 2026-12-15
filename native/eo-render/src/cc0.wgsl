@@ -5085,8 +5085,8 @@ fn cc0_global_patina(
         mode = u32(cc0_mats[mi * 4u + 1u].w + 0.5) & 15u;
     }
     // Skip bespoke Dolores optical finishes (glass, ceramic mosaic, park walkways, frosted globes)
-    // and Fillmore-Geary seamless weathered carriageway asphalt / poured concrete median (-13, -14).
-    if (opt_tag == -2 || opt_tag == -3 || opt_tag == -8 || opt_tag == -9 || opt_tag == -13 || opt_tag == -14) {
+    // and Fillmore-Geary poured concrete median / tactile warnings (-14).
+    if (opt_tag == -2 || opt_tag == -3 || opt_tag == -8 || opt_tag == -9 || opt_tag == -14) {
         return;
     }
     // Exclude organic ground, timber siding/planks, roofing membranes, sand, and asphalt layers.

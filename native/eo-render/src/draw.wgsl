@@ -368,6 +368,7 @@ const SC_RAMP: u32 = 6u;
 const SC_PAINT: u32 = 7u;
 const SC_VERGE: u32 = 8u;
 const SC_EAST_SPAN_ROAD: u32 = 9u;
+const SC_CONCRETE_DECK: u32 = 10u;
 
 const ST_HASH_SCALE = vec2<f32>(0.1031, 0.1030);
 
@@ -1316,7 +1317,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
             }
         }
     } else {
-        base = base * ST_CONCRETE_BASE;
+        base = select(base * ST_CONCRETE_BASE, base, cls == SC_CONCRETE_DECK);
     }
     s.albedo = base * albedo_term;
     s.rough = base_rough * rough_term;
@@ -1435,7 +1436,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
 // sf:end
 // sf:STRUCTURE_WEATHER+
     if (SF_STRUCTURE_WEATHER && (objects[in.object].kind & 255u) == 11u) {
-        sx_deck_weather(&s, in.world, in.aux.y * 6.35, n_geom, dpx, dpy, (objects[in.object].kind & SX_BORE_BIT) != 0u); // (`--structure-weather`, structures.wgsl)
+        sx_deck_weather(&s, in.world, in.aux.y * 6.35, n_geom, dpx, dpy, (objects[in.object].kind & SX_BORE_BIT) != 0u, cls == SC_CONCRETE_DECK); // (`--structure-weather`, structures.wgsl)
     }
 // sf:end
 // sf:GLOBAL_PATINA+
@@ -1564,7 +1565,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         let wet_ramp = smoothstep(0.08, 0.45, skyu.wet.x);
         let fw_w = max(length(dpx), length(dpy));
         let keep_grain = 1.0 - smoothstep(0.015, 0.14, fw_w);
-        if (concrete && cc0_p_plaza.w < 0.05) {
+        if (concrete && cls != SC_CONCRETE_DECK && cc0_p_plaza.w < 0.05) {
             let slab_id = floor(in.world.xz / 1.60);
             let slab_h = st_hash(slab_id + vec2<f32>(11.7, 3.1));
             let micro_c = st_noise(in.world.xz * 14.5 + vec2<f32>(3.7, 9.1));
@@ -1754,11 +1755,15 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx_raw: vec3<f32>,
                 sp_paint_wear(&s, in.world, in.aux.y * 6.35, dpx, dpy);
             }
             // (`--matte-lane-paint`, weathering.rs `matte_lane_paint`; auto-on under `--streetscape-look`)
-            // a wide coloured surfacing (green bike lane / crossbike) is an anti-skid mineral grit
-            // resin: ALWAYS on `ENV_ASPHALT` with matte roughness (`>= 0.60` dry), NEVER `ENV_PAINTED_METAL`.
-            let is_green_lane = SF_STREETSCAPE_LOOK && s.albedo.g > s.albedo.r * 1.16 && s.albedo.g > s.albedo.b * 1.04;
-            if ((WX_MATTE_LANE_PAINT && area) || is_green_lane) {
-                s.rough = max(s.rough, select(ST_ASPHALT_ROUGHNESS, max(ST_ASPHALT_ROUGHNESS, 0.62), is_green_lane));
+            // wide coloured surfacing (green bike lane/bike box or SFMTA terracotta-red transit lane)
+            // is an anti-skid mineral grit epoxy: ALWAYS on `ENV_ASPHALT` with matte roughness
+            // (`>= 0.58..0.62` dry), NEVER `ENV_PAINTED_METAL`.
+            let is_green_lane = s.albedo.g > s.albedo.r * 1.16 && s.albedo.g > s.albedo.b * 1.04;
+            let is_red_transit = s.albedo.r > s.albedo.g * 2.10 && s.albedo.r > s.albedo.b * 2.10 && s.albedo.r > 0.08;
+            let is_colored_lane = (SF_STREETSCAPE_LOOK && (is_green_lane || is_red_transit))
+                || (SF_REAL_SWITCHBACKS && is_red_transit);
+            if ((WX_MATTE_LANE_PAINT && area) || is_colored_lane) {
+                s.rough = max(s.rough, select(ST_ASPHALT_ROUGHNESS, max(ST_ASPHALT_ROUGHNESS, select(0.58, 0.62, is_green_lane)), is_colored_lane));
                 s.env = ENV_ASPHALT;
             }
             if (SF_STREET_PBR && paint_kind == 7u) {
@@ -4189,94 +4194,6 @@ fn shade(in: VOut) -> vec4<f32> {
     if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking
         && cc0_on(CC0_RUN_ON) && (in.material * 4u) < arrayLength(&cc0_mats)) {
         fg_opt = i32(round(cc0_mats[in.material * 4u].y));
-    }
-    if (fg_opt == -13 && n.y > 0.70) {
-        // Fillmore-Geary inner expressway asphalt (`fillmore-geary:geary-shoulder:asphalt`):
-        // shade with the EXACT city carriageway 4K `asphalt_04` + crack + imperfection + wet-street
-        // pipeline so the inner buffer lanes match adjacent `eo-street` Geary Blvd asphalt seamlessly
-        // in both dry sun and rain-slick night scenes (zero flat light-grey plastic band!).
-        lm_road_or_marking = true;
-        let p = in.world.xz;
-        let gx = dpx.xz;
-        let gy = dpy.xz;
-        let dist_fg = length(frame.cam_pos.xyz - in.world);
-        let near_fg = dist_fg < ST_SCAN_CUTOFF_M;
-        let mean_fg = ST_ASPHALT_MEAN;
-        let mean_r_fg = ST_ASPHALT_MEAN_ROUGH;
-        let mean_ao_fg = ST_ASPHALT_MEAN_AO;
-        let k_fg = 1.0 / ST_ASPHALT_TILE;
-// sf:TAAU-
-        let sg_fg = 1.0;
-// sf:end
-// sf:TAAU+
-        let sg_fg = taau_grad_scale();
-// sf:end
-        var f_fg: StTap;
-// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
-        if (near_fg && cc0_on(CC0_RUN_STREET)) {
-            cc0_street_asphalt_base(&f_fg, p, gx * sg_fg, gy * sg_fg, in.world, mean_fg, mean_r_fg, mean_ao_fg);
-// sf:end
-// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS+
-            st_scan_cracks(&f_fg, p * k_fg, gx * k_fg, gy * k_fg, in.world, mean_fg, mean_r_fg, mean_ao_fg);
-// sf:end
-// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
-        } else if (near_fg) {
-            f_fg = st_tap(p * k_fg, gx * k_fg, gy * k_fg, 0);
-        } else {
-            f_fg.albedo = mean_fg;
-            f_fg.rough = mean_r_fg;
-            f_fg.ao = mean_ao_fg;
-            f_fg.tn = vec2<f32>(0.0);
-        }
-// sf:end
-// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS-
-        if (near_fg) {
-            f_fg = st_tap(p * k_fg, gx * k_fg, gy * k_fg, 0);
-        } else {
-            f_fg.albedo = mean_fg;
-            f_fg.rough = mean_r_fg;
-            f_fg.ao = mean_ao_fg;
-            f_fg.tn = vec2<f32>(0.0);
-        }
-// sf:end
-        if (near_fg && cc0_on(CC0_RUN_STREET)) {
-            cc0_street_asphalt(&f_fg, p, gx * sg_fg, gy * sg_fg, in.world, -1.0, mean_fg, mean_r_fg, mean_ao_fg);
-        }
-        var amp_fg = ST_ASPHALT_CONTRAST * mix(ST_ASPHALT_FAR_CONTRAST, 1.0, st_fade(ST_ASPHALT_NEAR, ST_ASPHALT_FAR, dist_fg));
-        if (cc0_on(CC0_RUN_STREET)) {
-            amp_fg = min(amp_fg * CC0_ASPHALT_DETAIL_GAIN, 1.0);
-        }
-        var alb_t_fg = mix(vec3<f32>(1.0), clamp(f_fg.albedo / mean_fg, vec3<f32>(ST_ASPHALT_ALBEDO_CLAMP.x), vec3<f32>(ST_ASPHALT_ALBEDO_CLAMP.y)), amp_fg);
-        var r_t_fg = clamp(mix(1.0, f_fg.rough / mean_r_fg, ST_ASPHALT_ROUGH_GAIN), ST_ASPHALT_ROUGH_CLAMP.x, ST_ASPHALT_ROUGH_CLAMP.y);
-        let ao_t_fg = mix(1.0, min(1.0, f_fg.ao / mean_ao_fg), ST_ASPHALT_AO_STRENGTH);
-        var tn_fg = f_fg.tn * ST_ASPHALT_NORMAL;
-        if (near_fg) {
-            let ka_fg = 1.0 / ST_AGG_TILE;
-// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS-
-            let g_fg = st_tap(p * ka_fg, gx * ka_fg, gy * ka_fg, 0);
-// sf:end
-// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
-            var g_fg: StTap;
-            if (cc0_on(CC0_RUN_STREET)) {
-                g_fg = cc0_street_asphalt_agg(p, gx * sg_fg, gy * sg_fg, mean_fg, mean_r_fg, mean_ao_fg);
-            } else {
-                g_fg = st_tap(p * ka_fg, gx * ka_fg, gy * ka_fg, 0);
-            }
-// sf:end
-            let gamp_fg = ST_AGG_CONTRAST * mix(ST_AGG_FAR_CONTRAST, 1.0, st_fade(ST_AGG_NEAR, ST_AGG_FAR, dist_fg));
-            alb_t_fg = alb_t_fg * mix(vec3<f32>(1.0), clamp(g_fg.albedo / mean_fg, vec3<f32>(ST_AGG_ALBEDO_CLAMP.x), vec3<f32>(ST_AGG_ALBEDO_CLAMP.y)), gamp_fg);
-            r_t_fg = r_t_fg * clamp(mix(1.0, g_fg.rough / mean_r_fg, ST_AGG_ROUGH_GAIN), ST_AGG_ROUGH_CLAMP.x, ST_AGG_ROUGH_CLAMP.y);
-            tn_fg = tn_fg + g_fg.tn * ST_AGG_NORMAL * st_fade(ST_AGG_RELIEF_NEAR, ST_AGG_RELIEF_FAR, dist_fg);
-        }
-        s.albedo = CC0_ASPHALT_TINT * CC0_ASPHALT_ALBEDO * alb_t_fg;
-        s.rough = clamp(ST_ASPHALT_ROUGHNESS * r_t_fg, 0.04, 1.0);
-        s.ao = ao_t_fg;
-        s.n = normalize(n + vec3<f32>(tn_fg.x, 0.0, tn_fg.y));
-        s.metal = 0.0;
-        s.env = ENV_ASPHALT;
-        if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02) {
-            sky_wet_street(&s, in.world, n, -1.0, true);
-        }
     }
     if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking) {
 // sf:PALACE_LAGOON+

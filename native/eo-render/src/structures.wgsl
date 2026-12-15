@@ -1053,6 +1053,7 @@ fn sx_deck_weather(
     dpx: vec3<f32>,
     dpy: vec3<f32>,
     in_bore: bool,
+    is_concrete_deck: bool,
 ) {
     let fw = wx_fw(dpx, dpy);
     let dist = length(frame.cam_pos.xyz - world);
@@ -1072,11 +1073,50 @@ fn sx_deck_weather(
     var lean = vec2<f32>(0.0);
     var dip = 0.0;
 
-    // 0. 4K Geary expressway asphalt scan & sealed rubberized tar-crack network + aggregate breakup
-    //    (runs on both elevated bridge decks AND inside underpass bores so asphalt never reads plastic).
+    // 0. Unified 4K bridge deck PBR:
+    //    - Concrete-paved bridge decks (`is_concrete_deck`, e.g. Fillmore Bridge `#92918a`):
+    //      dual-scale 4K weathered concrete (`CC0_L_GEARY_CONCRETE` / `CC0_L_CONCRETE_FLOOR_WORN_001`)
+    //      + subtle transverse tined concrete deck texture & mineral aggregate breakup (zero 2-tone
+    //      asphalt seam, matte concrete dry roughness 0.74..0.90).
+    //    - Asphalt bridge decks & underpass bores (`!is_concrete_deck`):
+    //      4K Geary expressway asphalt scan & sealed rubberized tar-crack network + aggregate breakup.
     let deck_fade = 1.0 - smoothstep(65.0, 125.0, dist);
     if (deck_fade > 0.005) {
-        if (CC0_L_GEARY_ASPHALT != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
+        if (is_concrete_deck) {
+            if (cc0_on(CC0_RUN_ON)) {
+                let has_gc = CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu;
+                let la = select(CC0_L_CONCRETE_FLOOR_WORN_001, i32(CC0_L_GEARY_CONCRETE), has_gc);
+                if (la >= 0) {
+                    let inv1 = select(cc0_linv(la).x, 1.0 / 3.8, has_gc);
+                    let t1 = cc0_tap(world.xz * inv1, dpx.xz * inv1, dpy.xz * inv1, la);
+                    let inv2 = inv1 * 0.34;
+                    let r2 = vec2<f32>(world.x * 0.866 - world.z * 0.5, world.x * 0.5 + world.z * 0.866);
+                    let gx2 = vec2<f32>(dpx.x * 0.866 - dpx.z * 0.5, dpx.x * 0.5 + dpx.z * 0.866) * inv2;
+                    let gy2 = vec2<f32>(dpy.x * 0.866 - dpy.z * 0.5, dpy.x * 0.5 + dpy.z * 0.866) * inv2;
+                    let t2 = cc0_tap(r2 * inv2 + vec2<f32>(0.37, 0.61), gx2, gy2, la);
+                    let w2 = 0.28 + 0.16 * st_noise(world.xz * 0.09 + vec2<f32>(3.1, 6.7));
+                    let alb_s = mix(t1.alb.rgb, t2.alb.rgb, w2);
+                    let mean = cc0_lmean(la).rgb;
+                    let rel = dot(alb_s, CC0_LUMA) / max(dot(mean, CC0_LUMA), 1e-3);
+                    let k_c = 0.72 * deck_fade;
+                    a = a * mix(1.0, clamp(rel, 0.72, 1.24), k_c);
+                    let r_s = mix(t1.rough, t2.rough, w2 * 0.5);
+                    rough = mix(rough, clamp(r_s, 0.70, 0.92), k_c * 0.80);
+                    ao = ao * mix(1.0, clamp(t1.ao, 0.58, 1.0), k_c * 0.72);
+                    lean = lean + vec2<f32>(t1.n.x, -t1.n.y) * (0.36 * k_c) + vec2<f32>(t2.n.x, -t2.n.y) * (0.10 * k_c);
+                }
+            }
+            // Subtle transverse bridge-deck tining grooves & brushed concrete micro-grain.
+            let tine_k = (1.0 - smoothstep(0.008, 0.055, fw)) * deck_fade;
+            if (tine_k > 0.005) {
+                let tine = sin(along * 6.2831853 / 0.022) * 0.5 + 0.5;
+                let sand_c = st_noise(world.xz * 24.0 + vec2<f32>(3.7, 8.1));
+                let macro_c = st_noise(world.xz * 0.42 + vec2<f32>(1.9, 5.4));
+                a = a * (0.94 + 0.12 * macro_c) * mix(1.0, 0.96 + 0.06 * sand_c + 0.025 * (tine - 0.5), tine_k);
+                rough = clamp(rough + (0.5 - sand_c) * 0.10 * tine_k, 0.68, 0.94);
+                lean = lean + tan * ((tine - 0.5) * 0.09 * tine_k);
+            }
+        } else if (CC0_L_GEARY_ASPHALT != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
             let la = i32(CC0_L_GEARY_ASPHALT);
             let inv1 = 1.0 / 3.8;
             let q1 = world.xz * inv1;
@@ -1098,6 +1138,7 @@ fn sx_deck_weather(
             ao = ao * mix(1.0, clamp(t1.ao, 0.40, 1.0), k_a);
             lean = lean + vec2<f32>(t1.n.x, -t1.n.y) * (0.48 * k_a) + vec2<f32>(t2.n.x, -t2.n.y) * (0.12 * k_a);
         } else {
+// sf:STRUCTURE_WEATHER&ASPHALT_CRACKS+
             // Optional 4K CC0 asphalt_04 scan blend when present, plus crisp procedural sealed tar cracks
             if (CC0_L_ASPHALT_04 >= 0 && cc0_on(CC0_RUN_STREET)) {
                 let la = CC0_L_ASPHALT_04;
@@ -1110,6 +1151,7 @@ fn sx_deck_weather(
                 ao = ao * mix(1.0, clamp(t.ao, 0.55, 1.0), k_s);
                 lean = lean + vec2<f32>(t.n.x, -t.n.y) * (0.34 * k_s);
             }
+// sf:STRUCTURE_WEATHER+
             // Longitudinal & branching rubberized sealed tar cracks (matching Geary Blvd expressway asphalt)
             let cr_keep = wx_keep(0.035, fw) * deck_fade;
             if (cr_keep > 0.005) {
@@ -1162,10 +1204,16 @@ fn sx_deck_weather(
                 let dt = abs(abs(lx) - 0.5 * SP_TRACK_M);
                 let wp = exp(-0.5 * (dt / 0.32) * (dt / 0.32)) * smoothstep(0.0, 0.45, x);
                 let p_k = select(1.0, 0.45, SF_STREET_PBR);
-                a = a * mix(vec3<f32>(1.0), vec3<f32>(1.07, 1.07, 1.08), wp * p_k);
-                // Inside bores the tyre polish picks up overhead crown luminaires crisply.
-                let target_r = select(sp_wheel_polish(), 0.32, in_bore);
-                rough = mix(rough, target_r, 0.62 * wp * p_k * (1.0 - wet));
+                if (is_concrete_deck) {
+                    // Traffic rubber deposits darken light concrete decks softly in dual wheel tracks.
+                    a = a * mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.875, 0.86), wp * 0.65);
+                    rough = mix(rough, 0.64, 0.45 * wp * (1.0 - wet));
+                } else {
+                    a = a * mix(vec3<f32>(1.0), vec3<f32>(1.07, 1.07, 1.08), wp * p_k);
+                    // Inside bores the tyre polish picks up overhead crown luminaires crisply.
+                    let target_r = select(sp_wheel_polish(), 0.32, in_bore);
+                    rough = mix(rough, target_r, 0.62 * wp * p_k * (1.0 - wet));
+                }
                 dip = max(dip, SP_RUT_M * 0.65 * wp * (0.5 + 0.5 * st_noise(vec2<f32>(along / 4.2, kd * 0.4))));
             }
         }
@@ -1260,8 +1308,8 @@ fn sx_deck_weather(
     if (!in_bore && wet > 0.01) {
         let drain_dip = SP_GUTTER_DIP_M * 0.75 * (1.0 - smoothstep(0.0, 0.85, max(kd, 0.0)));
         dip = max(dip, drain_dip);
-        sp_wet_relief(&a, &rough, world.xz, dip, fw, select(SP_WET_DARKEN, 1.0, SF_STREET_PBR));
-        rough = mix(rough, min(rough, 0.30), wet * 0.75);
+        sp_wet_relief(&a, &rough, world.xz, dip, fw, select(select(SP_WET_DARKEN, 1.0, SF_STREET_PBR), SP_CONCRETE_WET_DARKEN, is_concrete_deck));
+        rough = mix(rough, min(rough, select(0.30, 0.40, is_concrete_deck)), wet * 0.75);
     }
 
     (*s).albedo = a;

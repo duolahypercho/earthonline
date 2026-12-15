@@ -1359,9 +1359,10 @@ pub fn wgsl() -> String {
 /// Zero-IR-overhead WGSL stubs emitted when `--real-paving` is off.
 const RP_WGSL_STUBS: &str = r#"
 fn rp_is_scored_concrete(pave_id: u32) -> bool { return true; }
+fn rp_is_dark_charcoal_paver(tint: vec3<f32>, flags: u32) -> bool { return false; }
 fn rp_block_concrete_tint(s: ptr<function, Surface>, world_xz: vec2<f32>, vseed: f32, fw: f32) {}
 fn rp_paving_apply(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, fw: f32, pave_id: u32, vseed: f32, is_road: bool) {}
-fn rp_brick_roadway_apply(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, fw: f32, road_uv: vec2<f32>, road_gx: vec2<f32>, road_gy: vec2<f32>, wheel_u: f32, gutter_d: f32, vseed: f32) {}
+fn rp_brick_roadway_apply(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, fw: f32, road_uv: vec2<f32>, road_gx: vec2<f32>, road_gy: vec2<f32>, wheel_u: f32, gutter_d: f32, vseed: f32, dark_charcoal: bool) {}
 fn rp_curb_apply(s: ptr<function, Surface>, world: vec3<f32>, face: bool, kd: f32, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, fw: f32, curb_id: u32) -> f32 { return 0.0; }
 "#;
 
@@ -1369,6 +1370,20 @@ fn rp_curb_apply(s: ptr<function, Surface>, world: vec3<f32>, face: bool, kd: f3
 const RP_WGSL_ACTIVE: &str = r#"
 fn rp_is_scored_concrete(pave_id: u32) -> bool {
     return pave_id == RP_MAT_CONCRETE_BROOM || pave_id == RP_MAT_CONCRETE_COMMERCIAL;
+}
+
+// Detect dark-charcoal weathered running-bond brick pavers (`#5c5d5a`, Fillmore Bridge sidewalks)
+// via explicit `SSL_FLAG_DARK_PAVER` bit (`1 << 16`) or calibrated neutral dark-charcoal vertex
+// tint (`sat < 0.18 && luma in 0.03..0.22`), leaving Lombard rose-burgundy clay brick untouched.
+fn rp_is_dark_charcoal_paver(tint: vec3<f32>, flags: u32) -> bool {
+    if ((flags & 65536u) != 0u) {
+        return true;
+    }
+    let cmax = max(tint.r, max(tint.g, tint.b));
+    let cmin = min(tint.r, min(tint.g, tint.b));
+    let sat = (cmax - cmin) / max(cmax, 1e-4);
+    let luma = dot(tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return sat < 0.18 && luma > 0.03 && luma < 0.22;
 }
 
 // Deterministic per-block concrete pour tone, cement warmth, and roughness aging (~96 m noise cell,
@@ -1817,11 +1832,12 @@ fn rp_paving_apply(
     }
 }
 
-// Curve-following 4K PBR clay paving brick roadway blocks for brick carriageways (e.g. Lombard St
-// 1000 block): transverse running-bond courses (~21.5 x 10.5 cm) curving continuously with `road_uv`
-// `(s_along, u_across)`, 1-brick longitudinal header border along both concrete curbs, pale dusty
-// warm-grey mortar joints, deep weathered rose-red/terracotta/plum-clinker kiln brick variation,
-// 4K `CC0_L_RED_BRICKS_04` clay micro-grain & normal detail, and subtle downhill tire-track wear.
+// Curve-following 4K PBR running-bond paving brick blocks for brick carriageways (Lombard St
+// 1000 block rose-burgundy clay when `dark_charcoal == false`) and dark-charcoal architectural
+// bridge sidewalk pavers (`#5c5d5a` calibrated linear charcoal when `dark_charcoal == true`, e.g.
+// Fillmore Bridge sidewalks): transverse running-bond courses (~21.5 x 10.5 cm) with PR #154
+// anisotropic per-axis brick AA, crisp mortar joints, 4K `CC0_L_CONCRETE_FLOOR_WORN_001` mineral
+// pore micro-grain & normal detail, and realistic roughness variation.
 fn rp_brick_roadway_apply(
     s: ptr<function, Surface>,
     world: vec3<f32>,
@@ -1835,14 +1851,20 @@ fn rp_brick_roadway_apply(
     wheel_u: f32,
     gutter_d: f32,
     vseed: f32,
+    dark_charcoal: bool,
 ) {
     let dist = length(frame.cam_pos.xyz - world);
     let near_k = 1.0 - smoothstep(CC0_EXTRA_FAR * 0.75, CC0_EXTRA_FAR * 1.15, dist);
+    // Fall back cleanly to world-XZ derivatives if a plaza/sidewalk mesh omits strip UVs.
+    let uv_valid = (abs(road_gx.x) + abs(road_gx.y) + abs(road_gy.x) + abs(road_gy.y)) > 1e-5;
+    let eff_uv = select(world.xz, road_uv, uv_valid);
+    let eff_gx = select(dpx.xz, road_gx, uv_valid);
+    let eff_gy = select(dpy.xz, road_gy, uv_valid);
     // Anisotropic procedural footprint along course (`s`, 0.105 m) and transverse (`u`, 0.215 m)
-    // brick axes so flat brick exit aprons viewed at shallow grazing angles (~5 deg from 15-25 m)
+    // brick axes so flat brick aprons/sidewalks viewed at shallow grazing angles (~5 deg from 15-25 m)
     // keep crisp individual running-bond blocks and mortar joints instead of blurring to flat mean.
-    let fw_s = max(abs(road_gx.x), abs(road_gy.x));
-    let fw_u = max(abs(road_gx.y), abs(road_gy.y));
+    let fw_s = max(abs(eff_gx.x), abs(eff_gy.x));
+    let fw_u = max(abs(eff_gx.y), abs(eff_gy.y));
     let keep_s = 1.0 - smoothstep(0.014, 0.105, fw_s);
     let keep_u = 1.0 - smoothstep(0.020, 0.200, fw_u);
     let keep = max(keep_s, keep_u);
@@ -1852,8 +1874,8 @@ fn rp_brick_roadway_apply(
     var s_dir = vec2<f32>(1.0, 0.0);
     var u_dir = vec2<f32>(0.0, 1.0);
     if (abs(det_r) > 1e-10) {
-        let g_s = vec2<f32>(road_gx.x * dpy.z - road_gy.x * dpx.z, dpx.x * road_gy.x - dpy.x * road_gx.x) / det_r;
-        let g_u = vec2<f32>(road_gx.y * dpy.z - road_gy.y * dpx.z, dpx.x * road_gy.y - dpy.x * road_gx.y) / det_r;
+        let g_s = vec2<f32>(eff_gx.x * dpy.z - eff_gy.x * dpx.z, dpx.x * eff_gy.x - dpy.x * eff_gx.x) / det_r;
+        let g_u = vec2<f32>(eff_gx.y * dpy.z - eff_gy.y * dpx.z, dpx.x * eff_gy.y - dpy.x * eff_gx.y) / det_r;
         let ls = length(g_s);
         let lu = length(g_u);
         if (ls > 1e-4) { s_dir = g_s / ls; }
@@ -1870,21 +1892,21 @@ fn rp_brick_roadway_apply(
     var gs = 0.0;
     var gu = 0.0;
     if (is_border) {
-        let side_id = select(-1000.0, 1000.0, road_uv.y >= 0.0);
-        let row_b = floor(road_uv.x / 0.105);
-        let fs_b = fract(road_uv.x / 0.105);
+        let side_id = select(-1000.0, 1000.0, eff_uv.y >= 0.0);
+        let row_b = floor(eff_uv.x / 0.105);
+        let fs_b = fract(eff_uv.x / 0.105);
         let fu_b = clamp(gutter_d / 0.22, 0.0, 1.0);
         bid = vec2<f32>(row_b, side_id);
         dv = min(fs_b, 1.0 - fs_b) * 0.105;
         du = min(fu_b, 1.0 - fu_b) * 0.22;
         gs = select(1.0, -1.0, fs_b < 0.5);
-        let curb_out = select(-1.0, 1.0, road_uv.y >= 0.0);
+        let curb_out = select(-1.0, 1.0, eff_uv.y >= 0.0);
         gu = select(-curb_out, curb_out, fu_b < 0.5);
     } else {
-        let row = floor(road_uv.x / 0.105);
-        let fs = fract(road_uv.x / 0.105);
+        let row = floor(eff_uv.x / 0.105);
+        let fs = fract(eff_uv.x / 0.105);
         let stag = 0.5 * (row - 2.0 * floor(row * 0.5));
-        let col_f = road_uv.y / 0.215 + stag;
+        let col_f = eff_uv.y / 0.215 + stag;
         let col = floor(col_f);
         let fu = col_f - col;
         bid = vec2<f32>(row, col);
@@ -1894,7 +1916,7 @@ fn rp_brick_roadway_apply(
         gu = select(1.0, -1.0, fu < 0.5);
     }
 
-    let wob = (st_noise(road_uv * 24.0 + vec2<f32>(3.1, 7.7)) - 0.5) * 0.0022 * keep;
+    let wob = (st_noise(eff_uv * 24.0 + vec2<f32>(3.1, 7.7)) - 0.5) * 0.0022 * keep;
     let joint_s = (1.0 - smoothstep(0.0040, 0.0082 + 0.55 * fw_s, dv + wob)) * keep_s;
     let joint_u = (1.0 - smoothstep(0.0040, 0.0082 + 0.55 * fw_u, du + wob)) * keep_u;
     let joint = max(joint_s, joint_u);
@@ -1907,43 +1929,60 @@ fn rp_brick_roadway_apply(
     let h2 = st_hash(bid + vec2<f32>(91.7, 29.3));
     let h3 = st_hash(bid + vec2<f32>(31.1, 79.1));
 
-    // Authentic weathered Lombard Street clay brick palette (measured against real eye-level photos):
-    // deeper rose-burgundy, muted rust-brown, warm terracotta accents, kiln-burned plum clinkers, and dusty-rose.
-    let c_rose = vec3<f32>(0.158, 0.068, 0.066);
-    let c_rust = vec3<f32>(0.122, 0.056, 0.056);
-    let c_terra = vec3<f32>(0.188, 0.076, 0.066);
-    let c_plum = vec3<f32>(0.082, 0.046, 0.052);
-    let c_dust = vec3<f32>(0.194, 0.106, 0.102);
-    var brick_c = mix(mix(c_rust, c_rose, h0), c_terra, h1 * 0.45);
-    if (h2 > 0.76) {
-        brick_c = mix(brick_c, c_plum, 0.70);
-    } else if (h2 < 0.15) {
-        brick_c = mix(brick_c, c_dust, 0.55);
+    var brick_c: vec3<f32>;
+    if (dark_charcoal) {
+        // Fillmore Bridge weathered dark-charcoal interlocking concrete/clay pavers (`#5c5d5a`,
+        // linear ~0.107, 0.110, 0.102): graphite, basalt, warm weathered ash, and foot-burnished slate.
+        let c_base = vec3<f32>(0.106, 0.109, 0.103);
+        let c_dark = vec3<f32>(0.078, 0.080, 0.078);
+        let c_warm = vec3<f32>(0.124, 0.122, 0.112);
+        let c_cool = vec3<f32>(0.092, 0.097, 0.100);
+        let c_worn = vec3<f32>(0.136, 0.138, 0.132);
+        brick_c = mix(mix(c_dark, c_base, h0), c_warm, h1 * 0.42);
+        if (h2 > 0.76) {
+            brick_c = mix(brick_c, c_cool, 0.62);
+        } else if (h2 < 0.16) {
+            brick_c = mix(brick_c, c_worn, 0.52);
+        }
+    } else {
+        // Authentic weathered Lombard Street clay brick palette (measured against real eye-level photos):
+        // deeper rose-burgundy, muted rust-brown, warm terracotta accents, kiln-burned plum clinkers, and dusty-rose.
+        let c_rose = vec3<f32>(0.158, 0.068, 0.066);
+        let c_rust = vec3<f32>(0.122, 0.056, 0.056);
+        let c_terra = vec3<f32>(0.188, 0.076, 0.066);
+        let c_plum = vec3<f32>(0.082, 0.046, 0.052);
+        let c_dust = vec3<f32>(0.194, 0.106, 0.102);
+        brick_c = mix(mix(c_rust, c_rose, h0), c_terra, h1 * 0.45);
+        if (h2 > 0.76) {
+            brick_c = mix(brick_c, c_plum, 0.70);
+        } else if (h2 < 0.15) {
+            brick_c = mix(brick_c, c_dust, 0.55);
+        }
     }
 
-    let macro_wear = 0.91 + 0.18 * st_noise(road_uv / 5.4 + vec2<f32>(vseed * 7.0 + 2.3, 4.9));
-    let clay_m = (st_noise(road_uv / 0.028 + vec2<f32>(4.1, 9.7)) - 0.5) * keep;
-    let clay_f = (st_noise(road_uv / 0.011 + vec2<f32>(13.3, 2.9)) - 0.5) * keep;
+    let macro_wear = 0.91 + 0.18 * st_noise(eff_uv / 5.4 + vec2<f32>(vseed * 7.0 + 2.3, 4.9));
+    let clay_m = (st_noise(eff_uv / 0.028 + vec2<f32>(4.1, 9.7)) - 0.5) * keep;
+    let clay_f = (st_noise(eff_uv / 0.011 + vec2<f32>(13.3, 2.9)) - 0.5) * keep;
     brick_c = brick_c * (0.91 + 0.18 * h3) * (1.0 + 0.16 * (clay_m * 0.6 + clay_f * 0.4)) * macro_wear;
 
-    // Pale dusty warm-grey sand/mortar joints between red clay brick blocks (signature of real Lombard).
-    let mortar_n = 0.88 + 0.24 * st_noise(road_uv * 36.0 + vec2<f32>(5.1, 2.3));
-    let mortar_c = vec3<f32>(0.228, 0.222, 0.214) * mortar_n;
+    // Mortar joints: pale dusty warm-grey sand on Lombard; crisp recessed dark polymeric-sand mortar on Fillmore.
+    let mortar_n = 0.88 + 0.24 * st_noise(eff_uv * 36.0 + vec2<f32>(5.1, 2.3));
+    let mortar_c = select(vec3<f32>(0.228, 0.222, 0.214), vec3<f32>(0.048, 0.048, 0.046), dark_charcoal) * mortar_n;
 
-    var rough = mix(clamp(0.72 + 0.14 * h1 + 0.06 * clay_m, 0.68, 0.88), 0.95, joint);
-    var ao = mix(0.95, mix(0.98, 0.54, joint) * (1.0 - 0.10 * bevel), keep);
+    var rough = mix(clamp(select(0.72, 0.70, dark_charcoal) + 0.15 * h1 + 0.06 * clay_m, 0.66, 0.88), 0.95, joint);
+    var ao = mix(0.95, mix(0.98, select(0.54, 0.40, dark_charcoal), joint) * (1.0 - 0.10 * bevel), keep);
 
-    // World-space brick-edge bevel + per-brick seating micro-tilt + clay pore grain normal.
+    // World-space brick-edge bevel + per-brick seating micro-tilt + mineral pore grain normal.
     let bevel_xz = (s_dir * (gs * bevel_s) + u_dir * (gu * bevel_u)) * 0.46;
     let tilt_xz = (s_dir * (h0 - 0.5) + u_dir * (h1 - 0.5)) * (0.065 * keep * (1.0 - joint));
     var n_pert = bevel_xz + tilt_xz + (s_dir * clay_m + u_dir * clay_f) * (0.10 * keep * (1.0 - joint));
 
     // Blend monolithic 4K scanned mineral pore relief (`CC0_L_CONCRETE_FLOOR_WORN_001` — no wall-brick
-    // sub-seams!) onto each individual clay paving brick face for authentic fired-clay micro-grain.
+    // sub-seams!) onto each individual paving brick face for authentic fired-clay/paver micro-grain.
     if (near_k > 0.01 && cc0_on(CC0_RUN_STREET)) {
         let la = CC0_L_CONCRETE_FLOOR_WORN_001;
         let inv = cc0_linv(la) * 1.90;
-        let t = cc0_tap(road_uv * inv + vec2<f32>(0.17, 0.43), road_gx * inv, road_gy * inv, la);
+        let t = cc0_tap(eff_uv * inv + vec2<f32>(0.17, 0.43), eff_gx * inv, eff_gy * inv, la);
         let lm = cc0_lmean(la);
         let lx = cc0_lmisc(la);
         let rel = clamp(t.alb.rgb / max(lm.rgb, vec3<f32>(1e-3)), vec3<f32>(0.68), vec3<f32>(1.32));
@@ -1959,7 +1998,7 @@ fn rp_brick_roadway_apply(
     let curb_dust = select(0.0, (1.0 - smoothstep(0.0, 0.28, gutter_d)) * 0.24, gutter_d >= 0.0);
 
     let near_alb = mix(brick_c, mortar_c, joint);
-    let far_mean = vec3<f32>(0.146, 0.074, 0.074) * macro_wear;
+    let far_mean = select(vec3<f32>(0.146, 0.074, 0.074), vec3<f32>(0.102, 0.104, 0.099), dark_charcoal) * macro_wear;
     var alb = mix(far_mean, near_alb, 0.22 + 0.78 * keep);
     alb = alb * (1.0 - 0.09 * wheel_k) * mix(vec3<f32>(1.0), vec3<f32>(0.86, 0.85, 0.82), curb_dust);
     rough = clamp(rough * (1.0 - 0.10 * wheel_k) + 0.06 * curb_dust, 0.54, 0.97);
@@ -2525,5 +2564,78 @@ mod tests {
             let alb = asset.file("albedo").expect("albedo file");
             assert!(eo_assets::cc0::is_4k_resolution(&alb.resolution), "{id} albedo must be >= 4K, got {}", alb.resolution);
         }
+    }
+
+    #[test]
+    fn fillmore_geary_dark_brick_transit_and_curb_shaders_validate() {
+        use crate::look::{
+            CITY_GENERAL, CITY_GLASS, CITY_STREET, NATURE_TURF, PAVEMENT_AGE, REAL_PAVING,
+            REAL_SWITCHBACKS, ROAD_WEAR, STREETSCAPE_LOOK, ShaderFeatures, WALK_RELIEF,
+            city_shader_source_class, with_shader_features,
+        };
+        let validate = |label: &str, src: &str| {
+            let module = wgpu::naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let mut msl_opts = wgpu::naga::back::msl::Options::default();
+            msl_opts.lang_version = (2, 4);
+            let pipe_opts = wgpu::naga::back::msl::PipelineOptions::default();
+            wgpu::naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
+                .unwrap_or_else(|e| panic!("{label} MSL 2.4: {e:?}"));
+        };
+        crate::optics_pbr::with_enabled(true, || {
+            for (lbl, f) in [
+                (
+                    "play-look-switchbacks",
+                    ShaderFeatures {
+                        street_pbr: true,
+                        grime: true,
+                        structures: true,
+                        structure_weather: true,
+                        clump_sward: true,
+                        nature: NATURE_TURF,
+                        street: REAL_SWITCHBACKS | WALK_RELIEF | ROAD_WEAR | PAVEMENT_AGE,
+                        ..ShaderFeatures::NONE
+                    },
+                ),
+                (
+                    "streetscape-real-paving",
+                    ShaderFeatures {
+                        street_pbr: true,
+                        grime: true,
+                        structures: true,
+                        structure_weather: true,
+                        clump_sward: true,
+                        nature: NATURE_TURF,
+                        street: STREETSCAPE_LOOK | REAL_PAVING | REAL_SWITCHBACKS | WALK_RELIEF | ROAD_WEAR | PAVEMENT_AGE,
+                        ..ShaderFeatures::NONE
+                    },
+                ),
+            ] {
+                with_shader_features(f, || {
+                    let st = city_shader_source_class(CITY_STREET);
+                    assert!(st.contains("fn rp_is_dark_charcoal_paver("), "{lbl}: missing dark charcoal paver detector");
+                    assert!(st.contains("dark_charcoal: bool"), "{lbl}: missing anisotropic brick dark_charcoal variant");
+                    assert!(st.contains("is_red_transit"), "{lbl}: missing SFMTA terracotta-red transit lane PBR");
+                    assert!(st.contains("SSL_CURB_COLOR_SHIFT"), "{lbl}: missing SFMTA 6-color curb bitfield");
+                    assert!(st.contains("weathered_grn"), "{lbl}: missing SFMTA green curb calibration");
+                    assert!(st.contains("SC_CONCRETE_DECK"), "{lbl}: missing unified concrete bridge deck class");
+                    assert!(!st.contains("fg_opt == -13"), "{lbl}: obsolete -13 geary-shoulder hack must be removed");
+                    validate(&format!("{lbl}-street"), &st);
+                    let general = city_shader_source_class(CITY_GENERAL);
+                    assert!(!general.contains("fg_opt == -13"), "{lbl}: obsolete -13 hack must be removed from general");
+                    assert!(general.contains("cc0_clump_sward_apply("), "{lbl}: clump_sward must remain active for :grass");
+                    validate(&format!("{lbl}-general"), &general);
+                    let glass = city_shader_source_class(CITY_GLASS);
+                    assert!(glass.contains("CC0_L_FILLMORE_GLASS"), "{lbl}: Fillmore Bridge laminated blue glass must stay preserved");
+                    validate(&format!("{lbl}-glass"), &glass);
+                });
+            }
+        });
     }
 }

@@ -4030,6 +4030,49 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
     }
 // sf:end
+// po:on+
+    if (inst.model == PR_PARKING_METER && inst.variant >= 1u && inst.variant <= 5u && (m.flags & F_GLASS) == 0u) {
+        // SFMTA parking-meter cap/head color encoding (`variant`: 0=Grey untinted default,
+        // 1=Yellow commercial loading, 2=Green 15-30 min retail, 3=Red 6-wheel truck loading,
+        // 4=Blue ADA, 5=White passenger loading). Targets `meter_head_enamel:painted-metal`
+        // (`PR_TAG_PAINTED_METAL`) on `parkingMeter-4k-v1.glb`, leaving steel post, stainless
+        // faceplate & solar glass untouched, with an `in.local.y >= 0.94` fallback on non-4K models.
+        let pm_tag = pr_surface_tag(m.flags);
+        let is_meter_cap = (pm_tag == PR_TAG_PAINTED_METAL)
+            || (pm_tag == PR_TAG_GENERIC && in.local.y >= 0.94);
+        if (is_meter_cap) {
+            // Physically calibrated SFMTA powder-coated enamel cap albedos (linear dielectric, zero neon).
+            var cap_col = vec3<f32>(0.56, 0.37, 0.032); // 1 = Yellow (commercial loading)
+            if (inst.variant == 2u) {
+                cap_col = vec3<f32>(0.038, 0.245, 0.072); // 2 = Green (15-30 min retail)
+            } else if (inst.variant == 3u) {
+                cap_col = vec3<f32>(0.34, 0.038, 0.032); // 3 = Red (6-wheel truck loading)
+            } else if (inst.variant == 4u) {
+                cap_col = vec3<f32>(0.034, 0.138, 0.365); // 4 = Blue (ADA)
+            } else if (inst.variant == 5u) {
+                cap_col = vec3<f32>(0.58, 0.575, 0.555); // 5 = White (passenger loading)
+            }
+            // Preserve baked 4K enamel micro-detail, scratches & edge patina from `s.albedo`
+            // (mean baked grey head luma ~0.11 linear), plus subtle per-meter sun/weather aging.
+            let pm_luma = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let pm_detail = clamp(pm_luma / 0.11, 0.52, 1.42);
+            let pm_age = st_hash(inst.pos.xz * 0.43 + vec2<f32>(f32(inst.variant) * 3.1, 7.7));
+            let pm_weather = st_noise(in.world.xz * 9.5 + vec2<f32>(in.world.y * 11.0, pm_age * 5.0));
+            let cap_fade = mix(0.92, 1.06, pm_age) * (0.93 + 0.14 * pm_weather);
+            let cap_w = select(
+                smoothstep(0.935, 0.965, in.local.y),
+                smoothstep(1.010, 1.042, in.local.y),
+                pm_tag == PR_TAG_PAINTED_METAL,
+            );
+            let aged_cap = clamp(cap_col * pm_detail * cap_fade, vec3<f32>(0.015), vec3<f32>(0.78));
+            s.albedo = mix(s.albedo, aged_cap, cap_w * 0.94);
+            s.metal = mix(s.metal, min(s.metal, 0.08), cap_w);
+            let wet_pm = select(0.0, smoothstep(0.05, 0.45, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
+            let enamel_r = clamp(max(s.rough, 0.36) + (pm_weather - 0.5) * 0.08 + 0.06 * pm_age, 0.34, 0.56);
+            s.rough = mix(s.rough, mix(enamel_r, min(enamel_r, 0.24), wet_pm * 0.65), cap_w);
+        }
+    }
+// po:end
 // cr:on+
     if ((m.flags & PR_CROWN) != 0u) {
         pr_crown_leaves(&s, in.local * inst.scale, dlx * inst.scale, dly * inst.scale, dpx, dpy);
