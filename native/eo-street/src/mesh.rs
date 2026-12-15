@@ -750,6 +750,104 @@ impl StreetWorld {
     /// (`--sidewalk-blend` on: `bank_blended` closes the edge instead.)
     #[allow(clippy::too_many_arguments)]
     fn bank(&self, m: &mut TileMesh, own: Option<usize>, a: [f64; 2], ay: f64, a_out: [f64; 2], b: [f64; 2], by: f64, b_out: [f64; 2], paved_walk: bool) {
+        if self.o.underpass_bridge_fix {
+            let (tx, tz) = (b[0] - a[0], b[1] - a[1]);
+            let ua = self.higher_parallel_carriageway(a[0], a[1], ay, tx, tz, a_out[0], a_out[1], 14.5, 0.85, own);
+            let ub = self.higher_parallel_carriageway(b[0], b[1], by, tx, tz, b_out[0], b_out[1], 14.5, 0.85, own);
+            if ua.is_some() || ub.is_some() {
+                // Suppress uphill `Layer::Verge` spikes & protruding coping underneath a
+                // parallel higher frontage carriageway (`Δy > 1.0 m`). When `eo-structures`
+                // owns the trench retaining wall on this approach (`stub_walls`), keep only a
+                // clean buried curb-back seal so there is zero double-walling; otherwise close
+                // vertically with `CurbFace` strictly below the upper carriageway edge.
+                let is_struct_stub = self.o.structures.is_some()
+                    && own.is_some_and(|ei| {
+                        let e = &self.plan.entries[ei];
+                        e.structure_ends.iter().any(Option::is_some) || !e.structure_ramps.is_empty()
+                    });
+                let inward = [-(a_out[0] + b_out[0]), -(a_out[1] + b_out[1])];
+                if is_struct_stub {
+                    let out = [a_out[0] + b_out[0], a_out[1] + b_out[1]];
+                    m.quad(
+                        Layer::CurbFace,
+                        [p3(a, ay), p3(b, by), p3(b, by - RETAINING_TUCK_M), p3(a, ay - RETAINING_TUCK_M)],
+                        [CURB_FACE(); 4],
+                        Some(out),
+                    );
+                    return;
+                }
+                let cap_y = |u: Option<(f64, f64)>, p: [f64; 2], y: f64, out: [f64; 2]| {
+                    let g = self.edge_ground(p[0] + out[0] * 0.3, p[1] + out[1] * 0.3);
+                    match u {
+                        Some((_, uy)) => g.min(uy - 0.05).max(y),
+                        None => g.max(y),
+                    }
+                };
+                let (ta, tb) = (cap_y(ua, a, ay, a_out), cap_y(ub, b, by, b_out));
+                if ta > ay + 0.02 || tb > by + 0.02 {
+                    m.quad(
+                        Layer::CurbFace,
+                        [p3(a, ay - RETAINING_TUCK_M), p3(b, by - RETAINING_TUCK_M), p3(b, tb), p3(a, ta)],
+                        [CURB_FACE(); 4],
+                        Some(inward),
+                    );
+                }
+                return;
+            }
+            // Downhill edge overlooking a sunken trench or lower parallel road (`Δy > 1.0 m`,
+            // e.g. upper frontage road or bridge-junction corner return overlooking an underpass
+            // approach): close with a crisp vertical concrete `CurbFace` retaining wall instead
+            // of projecting sloped `Layer::Verge` triangles down into the trench.
+            let is_raised_stub = self.o.structures.is_some()
+                && own.is_some_and(|ei| {
+                    let e = &self.plan.entries[ei];
+                    (e.structure_ends.iter().any(Option::is_some) || !e.structure_ramps.is_empty())
+                        && (ay > self.ground(a[0], a[1]) + self.o.road_lift + 0.25
+                            || by > self.ground(b[0], b[1]) + self.o.road_lift + 0.25)
+                });
+            let trench_drop = |p: [f64; 2], y: f64, out: [f64; 2]| -> Option<f64> {
+                let mut best: Option<f64> = None;
+                let raw_g0 = self.ground(p[0], p[1]);
+                for step_i in 1..=12 {
+                    let s = step_i as f64 * 0.5;
+                    let q = [p[0] + out[0] * s, p[1] + out[1] * s];
+                    if let Some(cf) = self.cut_floor(q[0], q[1]) {
+                        if cf < y - 0.8 {
+                            best = Some(best.map_or(cf, |prev| prev.min(cf)));
+                        }
+                    }
+                    if let Some(lv) = self.paving_level_beside(q[0], q[1], own) {
+                        if lv < y - 1.0 {
+                            best = Some(best.map_or(lv, |prev| prev.min(lv)));
+                        }
+                    }
+                    // Retain sheer trench drops (> verge_max_drop + 0.8 m within 4 m),
+                    // while leaving raised structure approach embankments over flat ground
+                    // free to emit their normal embankment verge banks.
+                    if s <= 4.0 && (!is_raised_stub || raw_g0 - self.ground(q[0], q[1]) > 1.0) {
+                        let g = self.edge_ground(q[0], q[1]);
+                        if y - g > self.o.verge_max_drop + 0.8 {
+                            best = Some(best.map_or(g, |prev| prev.min(g)));
+                        }
+                    }
+                }
+                if let Some((_, lv)) = self.lower_parallel_carriageway(p[0], p[1], y, tx, tz, out[0], out[1], 14.5, 0.85, own) {
+                    best = Some(best.map_or(lv, |prev| prev.min(lv)));
+                }
+                best
+            };
+            let (da, db) = (trench_drop(a, ay, a_out), trench_drop(b, by, b_out));
+            if da.is_some() || db.is_some() {
+                let down = |d: Option<f64>, p: [f64; 2], y: f64| {
+                    let g = self.edge_ground(p[0], p[1]);
+                    d.unwrap_or(g).min(g).min(y) - RETAINING_TUCK_M
+                };
+                let (ba, bb) = (down(da, a, ay), down(db, b, by));
+                let face = [a_out[0] + b_out[0], a_out[1] + b_out[1]];
+                m.quad(Layer::CurbFace, [p3(a, ay), p3(b, by), p3(b, bb), p3(a, ba)], [CURB_FACE(); 4], Some(face));
+                return;
+            }
+        }
         if self.o.sidewalk_blend {
             self.bank_blended(m, own, a, ay, a_out, b, by, b_out);
             return;
@@ -1448,16 +1546,20 @@ impl StreetWorld {
                 continue;
             }
             if !(walk >= o.min_sidewalk_width) {
-                if raised && with_edges {
+                if with_edges {
                     let (out_a, out_b) = ([side * a.nx, side * a.nz], [side * b.nx, side * b.nz]);
                     // Retain the narrow approach at its road edge. A sloping
                     // earth bank here can project across the adjacent ramp.
                     let (left, right) = (a.at(side * ha), b.at(side * hb));
                     let (ya, yb) = (da - o.gutter_depth, db - o.gutter_depth);
-                    if retained {
-                        self.ring_edge(m, left, ya, out_a, right, yb, out_b, true, false);
-                    } else {
-                        self.bank(m, Some(ei), left, ya, out_a, right, yb, out_b, false);
+                    if raised {
+                        if retained {
+                            self.ring_edge(m, left, ya, out_a, right, yb, out_b, true, false);
+                        } else {
+                            self.bank(m, Some(ei), left, ya, out_a, right, yb, out_b, false);
+                        }
+                    } else if o.underpass_bridge_fix {
+                        self.emit_kerbless_retaining_skirt(m, ei, left, ya, out_a, right, yb, out_b, [a.tx, a.tz]);
                     }
                 }
                 continue;
@@ -2175,8 +2277,15 @@ impl StreetWorld {
         let half = e.half;
         let raised = self.datum_raise(ei, i) > RAISED_M;
         for (k, side) in [(0usize, 1.0f64), (1, -1.0)] {
-            let walk = e.walks[k];
-            let drawn = walk >= o.min_sidewalk_width && !e.walk_yield_spans[k].iter().any(|sp| f.s >= sp[0] && f.s <= sp[1]);
+            let raw_walk = e.walks[k];
+            let walk = if o.underpass_bridge_fix && raw_walk >= o.min_sidewalk_width {
+                g.walk_at(k, i, raw_walk)
+            } else {
+                raw_walk
+            };
+            let drawn = raw_walk >= o.min_sidewalk_width
+                && walk > 1e-3
+                && !e.walk_yield_spans[k].iter().any(|sp| f.s >= sp[0] && f.s <= sp[1]);
             if !drawn && !raised {
                 continue;
             }
@@ -2185,13 +2294,14 @@ impl StreetWorld {
             let mut outer = (half, d - o.gutter_depth);
             if drawn {
                 let dep = mesh_dep(g, k, i);
-                let ra = self.ramp_reach(dep);
+                let ra = self.ramp_reach(dep).min(walk);
                 prof.push((half, self.kerb_y(d, dep)));
                 prof.push((half + ra, o.sidewalk_surface_y(d, half + ra, half)));
                 let ey = o.sidewalk_surface_y(d, half + walk, half);
                 prof.push((half + walk, ey));
                 outer = (half + walk, ey);
-                let fd = self.frontage_depth(ei, &f, side, walk);
+                let met = o.underpass_bridge_fix && g.walk_met(k, i, raw_walk);
+                let fd = if met { 0.0 } else { self.frontage_depth(ei, &f, side, walk) };
                 if fd > o.frontage_step {
                     prof.push((half + walk, ey + o.frontage_lift));
                     prof.push((half + walk + fd, ey + o.frontage_lift));
@@ -3016,12 +3126,15 @@ impl StreetWorld {
                 .filter_map(|&k| node.approaches.get(k).map(|ap| ap.entry))
                 .find(|&ei| self.brick_walk(ei))
                 .map_or_else(WALK, |ei| self.run_tints(ei).1);
+            let walkless_corner = o.underpass_bridge_fix
+                && st.first().is_none_or(|s| s.walk < o.min_sidewalk_width)
+                && st.last().is_none_or(|s| s.walk < o.min_sidewalk_width);
             for k in 0..st.len().saturating_sub(1) {
                 let (sa, sb) = (&st[k], &st[k + 1]);
                 if (sa.x - sb.x).abs() < 1e-7 && (sa.z - sb.z).abs() < 1e-7 {
                     continue;
                 }
-                self.ring_span(m, ni, sa, sb, datums[k], datums[k + 1], deps[k], deps[k + 1], retained, with_edges, walk_c);
+                self.ring_span(m, ni, sa, sb, datums[k], datums[k + 1], deps[k], deps[k + 1], retained, with_edges, walk_c, walkless_corner);
             }
         }
         self.trim_arterial_corner(m, node, first_corner_face, first_corner_vertex);
@@ -3294,7 +3407,7 @@ impl StreetWorld {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ring_span(&self, m: &mut TileMesh, ni: usize, sa: &CurbStation, sb: &CurbStation, da: f64, db: f64, pa: f64, pb: f64, leg: bool, with_edges: bool, walk_c: [u8; 3]) {
+    fn ring_span(&self, m: &mut TileMesh, ni: usize, sa: &CurbStation, sb: &CurbStation, da: f64, db: f64, pa: f64, pb: f64, leg: bool, with_edges: bool, walk_c: [u8; 3], walkless_corner: bool) {
         let o = &self.o;
         let off = |s: &CurbStation, d: f64| [s.x + s.out[0] * d * s.scale, s.z + s.out[1] * d * s.scale];
         // a corner return lying on a neighbouring junction's pad (a cluster of
@@ -3304,8 +3417,9 @@ impl StreetWorld {
         if self.pads.on_other_pad(mid[0], mid[1], ni) {
             return;
         }
+        let (sa_walk, sb_walk) = if walkless_corner { (0.0, 0.0) } else { (sa.walk, sb.walk) };
         let walk_on_pad = {
-            let (wm, om) = ((sa.walk + sb.walk) / 2.0, [(sa.out[0] + sb.out[0]) / 2.0, (sa.out[1] + sb.out[1]) / 2.0]);
+            let (wm, om) = ((sa_walk + sb_walk) / 2.0, [(sa.out[0] + sb.out[0]) / 2.0, (sa.out[1] + sb.out[1]) / 2.0]);
             let wp = [mid[0] + om[0] * wm * 0.6, mid[1] + om[1] * wm * 0.6];
             wm > 0.0 && (self.pads.on_other_pad(wp[0], wp[1], ni) || self.pads.deep_in_own_pad(wp[0], wp[1], ni, CORNER_IN_PAD_M))
         };
@@ -3315,8 +3429,11 @@ impl StreetWorld {
             // freestanding curb wall standing in the middle of the roadway.
             return;
         }
-        let (wa, wb) = if walk_on_pad { (0.0, 0.0) } else { (sa.walk, sb.walk) };
+        let (wa, wb) = if walk_on_pad { (0.0, 0.0) } else { (sa_walk, sb_walk) };
         if !(wa > 0.0 || wb > 0.0) {
+            if o.underpass_bridge_fix && self.crosses_separated_bridge_mouth(self.plan.nodes[ni].position, sa, sb) {
+                return;
+            }
             let (ia, ib) = (da - o.gutter_depth, db - o.gutter_depth);
             let (ka, kb) = (self.kerb_y(da, pa), self.kerb_y(db, pb));
             let face = [-(sa.out[0] + sb.out[0]), -(sa.out[1] + sb.out[1])];
@@ -3540,6 +3657,125 @@ impl StreetWorld {
         let foot = |p: [f64; 2], y: f64| (self.edge_ground(p[0], p[1]) - self.o.verge_undercut).min(y) - RETAINING_TUCK_M;
         let face = [a_out[0] + b_out[0], a_out[1] + b_out[1]];
         m.quad(Layer::CurbFace, [p3(a, ay), p3(b, by), p3(b, foot(b, by)), p3(a, foot(a, ay))], [CURB_FACE(); 4], Some(face));
+    }
+
+    /// Close a kerbless carriageway edge (`walk == 0`) with a solid vertical cast-concrete
+    /// retaining wall skirt and coping/curb lip whenever it overlooks lower ground or an
+    /// adjacent lower trench (`y - ground > curb_face_height`), so upper frontage ramp slabs
+    /// never float paper-thin above an underpass cut.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_kerbless_retaining_skirt(
+        &self,
+        m: &mut TileMesh,
+        ei: usize,
+        left: [f64; 2],
+        ya: f64,
+        out_a: [f64; 2],
+        right: [f64; 2],
+        yb: f64,
+        out_b: [f64; 2],
+        tan: [f64; 2],
+    ) {
+        let o = &self.o;
+        let mid = [0.5 * (left[0] + right[0]), 0.5 * (left[1] + right[1])];
+        let mid_out = [0.5 * (out_a[0] + out_b[0]), 0.5 * (out_a[1] + out_b[1])];
+        let ol = mid_out[0].hypot(mid_out[1]).max(1e-9);
+        let (ox, oz) = (mid_out[0] / ol, mid_out[1] / ol);
+        let mid_y = 0.5 * (ya + yb);
+        // Do not place a curb/retaining skirt across same-level adjoining paving.
+        if let Some(adj_y) = self.paving_level_beside(mid[0] + ox * 0.35, mid[1] + oz * 0.35, Some(ei)) {
+            if (adj_y - mid_y).abs() <= 0.45 {
+                return;
+            }
+        }
+        let trench_low = |p: [f64; 2], y: f64, out: [f64; 2]| -> f64 {
+            let mut lo = self.edge_ground(p[0], p[1]);
+            for d in [0.4, 1.0, 2.0] {
+                let q = [p[0] + out[0] * d, p[1] + out[1] * d];
+                lo = lo.min(self.edge_ground(q[0], q[1]));
+                if let Some(cf) = self.cut_floor(q[0], q[1]) {
+                    lo = lo.min(cf);
+                }
+            }
+            if let Some((_, lower_y)) = self.lower_parallel_carriageway(
+                p[0],
+                p[1],
+                y,
+                tan[0],
+                tan[1],
+                out[0],
+                out[1],
+                14.5,
+                o.curb_face_height,
+                Some(ei),
+            ) {
+                lo = lo.min(lower_y);
+            }
+            lo
+        };
+        let (ga, gb) = (trench_low(left, ya, out_a), trench_low(right, yb, out_b));
+        let (drop_a, drop_b) = (ya - ga, yb - gb);
+        if drop_a <= o.curb_face_height && drop_b <= o.curb_face_height {
+            return;
+        }
+        // Only raise an above-asphalt protective curb lip (`lip_h`) on genuine upper frontage
+        // roads overlooking a lower depressed carriageway (`has_lower_parallel`), never along an
+        // interior median edge beside a same-grade twin carriageway or tunnel cut.
+        let has_lower_parallel = self
+            .lower_parallel_carriageway(
+                mid[0],
+                mid[1],
+                mid_y,
+                tan[0],
+                tan[1],
+                ox,
+                oz,
+                14.5,
+                0.85,
+                Some(ei),
+            )
+            .is_some();
+        let deep = has_lower_parallel && drop_a.max(drop_b) > 0.60;
+        let lip_h = if deep { o.curb_face_height } else { 0.0 };
+        let lip_w = if deep { (o.curb_top_width.max(0.15) + 0.10).min(0.28) } else { 0.14 };
+        let left2 = [left[0] + out_a[0] * lip_w, left[1] + out_a[1] * lip_w];
+        let right2 = [right[0] + out_b[0] * lip_w, right[1] + out_b[1] * lip_w];
+        let (top_a, top_b) = if deep {
+            (ya + lip_h, yb + lip_h)
+        } else {
+            (ya - 0.03, yb - 0.03)
+        };
+        let foot_a = ga.min(ya) - RETAINING_TUCK_M - 0.5;
+        let foot_b = gb.min(yb) - RETAINING_TUCK_M - 0.5;
+        let face_out = [out_a[0] + out_b[0], out_a[1] + out_b[1]];
+        let face_in = [-face_out[0], -face_out[1]];
+        // 1. Inner curb lip facing the carriageway on deep retaining edges.
+        if lip_h > 0.0 {
+            m.quad_kerb_face(
+                Layer::CurbFace,
+                [p3(left, ya), p3(right, yb), p3(right, top_b), p3(left, top_a)],
+                [CURB_FACE(); 4],
+                Some(face_in),
+                [0.0, 0.0, lip_h as f32, lip_h as f32],
+            );
+        }
+        // 2. Concrete coping / curb-lip top cap (`mark_edge_paving` preserves PavingTile parity).
+        let first_coping = m.layers.len();
+        m.quad(
+            Layer::CurbTop,
+            [p3(left, top_a), p3(right, top_b), p3(right2, top_b), p3(left2, top_a)],
+            [CURB_TOP(); 4],
+            None,
+        );
+        m.mark_edge_paving(first_coping);
+        // 3. Outer vertical cast-concrete retaining wall skirt down to buried foot.
+        m.quad_kerb_face(
+            Layer::CurbFace,
+            [p3(left2, foot_a), p3(right2, foot_b), p3(right2, top_b), p3(left2, top_a)],
+            [CURB_FACE(); 4],
+            Some(face_out),
+            [0.0, 0.0, (top_b - foot_b).max(0.0) as f32, (top_a - foot_a).max(0.0) as f32],
+        );
     }
 
     /// Distances from the junction along this approach to the edges of its
@@ -3776,10 +4012,11 @@ impl StreetWorld {
             if !(w >= o.min_sidewalk_width) || g.side_clipped(i, k, h) || g.side_clipped(j.saturating_sub(1), k, h) {
                 continue;
             }
-            // (`--far-walk-yield`) a walk the near level yields (to another roadway or pad) or
-            // narrows (to a busier walk alongside) somewhere in these spans: drawn station by
-            // station as the near level draws it, so it does not lie over the other paving
-            if crate::options::far_walk_yield() && (i..j).any(|st| far_walk_cut(e, g, k, st, w)) {
+            // (`--far-walk-yield` or clipped trench walk) a walk the near level yields (to another
+            // roadway or pad) or narrows (to a busier walk or trench wall alongside) somewhere in
+            // these spans: drawn station by station as the near level draws it, so it does not lie
+            // over the other paving
+            if (crate::options::far_walk_yield() || o.underpass_bridge_fix) && (i..j).any(|st| far_walk_cut(e, g, k, st, w)) {
                 for st in i..j {
                     let (fa, fb) = (g.paving_frame(st), g.paving_frame(st + 1));
                     let mid_s = (fa.s + fb.s) / 2.0;
@@ -3824,9 +4061,9 @@ impl StreetWorld {
         }
         let (a, b) = (g.paving_frame(i), g.paving_frame(j));
         let (da, db) = (g.datums[i], g.datums[j]);
-        // (`--far-walk-yield`) a side whose walk the near level yields or narrows anywhere in
-        // these spans ends at its kerb line, not over the other paving
-        let cut = |k: usize| crate::options::far_walk_yield() && (i..j).any(|st| far_walk_cut(e, g, k, st, e.walks[k]));
+        // (`--far-walk-yield` or clipped trench walk) a side whose walk the near level yields or
+        // narrows anywhere in these spans ends at its kerb line, not over the other paving
+        let cut = |k: usize| (crate::options::far_walk_yield() || self.o.underpass_bridge_fix) && (i..j).any(|st| far_walk_cut(e, g, k, st, e.walks[k]));
         let wl = if e.walks[0] >= self.o.min_sidewalk_width && !cut(0) { e.walks[0] } else { 0.0 };
         let wr = if e.walks[1] >= self.o.min_sidewalk_width && !cut(1) { e.walks[1] } else { 0.0 };
         let (l, r) = (e.half + wl, -(e.half + wr));
@@ -3956,13 +4193,17 @@ impl StreetWorld {
                     }
                     // Dead-end transverse caps where a run terminates with no junction and no joint.
                     if i == 0 && e.approach_start.is_none() && self.joints.get(ei).is_none_or(|j| j[0].is_none()) {
-                        let lo = -(ha + if e.walks[1] >= o.min_sidewalk_width { e.walks[1] } else { 0.0 });
-                        let hi = ha + if e.walks[0] >= o.min_sidewalk_width { e.walks[0] } else { 0.0 };
+                        let w1 = if e.walks[1] >= o.min_sidewalk_width { if o.underpass_bridge_fix { g.walk_at(1, i, e.walks[1]) } else { e.walks[1] } } else { 0.0 };
+                        let w0 = if e.walks[0] >= o.min_sidewalk_width { if o.underpass_bridge_fix { g.walk_at(0, i, e.walks[0]) } else { e.walks[0] } } else { 0.0 };
+                        let lo = -(ha + w1);
+                        let hi = ha + w0;
                         push_seg(a.at(lo), a.at(hi));
                     }
                     if i + 2 == g.stations.len() && e.approach_end.is_none() && self.joints.get(ei).is_none_or(|j| j[1].is_none()) {
-                        let lo = -(hb + if e.walks[1] >= o.min_sidewalk_width { e.walks[1] } else { 0.0 });
-                        let hi = hb + if e.walks[0] >= o.min_sidewalk_width { e.walks[0] } else { 0.0 };
+                        let w1 = if e.walks[1] >= o.min_sidewalk_width { if o.underpass_bridge_fix { g.walk_at(1, i + 1, e.walks[1]) } else { e.walks[1] } } else { 0.0 };
+                        let w0 = if e.walks[0] >= o.min_sidewalk_width { if o.underpass_bridge_fix { g.walk_at(0, i + 1, e.walks[0]) } else { e.walks[0] } } else { 0.0 };
+                        let lo = -(hb + w1);
+                        let hi = hb + w0;
                         push_seg(b.at(lo), b.at(hi));
                     }
                 }
@@ -3982,6 +4223,9 @@ impl StreetWorld {
                                 _ => 0.0,
                             })
                             .collect();
+                        let walkless_corner = o.underpass_bridge_fix
+                            && st.first().is_none_or(|s| s.walk < o.min_sidewalk_width)
+                            && st.last().is_none_or(|s| s.walk < o.min_sidewalk_width);
                         for k in 0..st.len().saturating_sub(1) {
                             let (sa, sb) = (&st[k], &st[k + 1]);
                             if (sa.x - sb.x).abs() < 1e-7 && (sa.z - sb.z).abs() < 1e-7 {
@@ -3991,12 +4235,13 @@ impl StreetWorld {
                             if self.pads.on_other_pad(mid[0], mid[1], ni) {
                                 continue;
                             }
+                            let (sa_walk, sb_walk) = if walkless_corner { (0.0, 0.0) } else { (sa.walk, sb.walk) };
                             let walk_on_pad = {
-                                let (wm, om) = ((sa.walk + sb.walk) / 2.0, [(sa.out[0] + sb.out[0]) / 2.0, (sa.out[1] + sb.out[1]) / 2.0]);
+                                let (wm, om) = ((sa_walk + sb_walk) / 2.0, [(sa.out[0] + sb.out[0]) / 2.0, (sa.out[1] + sb.out[1]) / 2.0]);
                                 let wp = [mid[0] + om[0] * wm * 0.6, mid[1] + om[1] * wm * 0.6];
                                 wm > 0.0 && (self.pads.on_other_pad(wp[0], wp[1], ni) || self.pads.deep_in_own_pad(wp[0], wp[1], ni, CORNER_IN_PAD_M))
                             };
-                            let (wa, wb) = if walk_on_pad { (0.0, 0.0) } else { (sa.walk, sb.walk) };
+                            let (wa, wb) = if walk_on_pad { (0.0, 0.0) } else { (sa_walk, sb_walk) };
                             if !(wa > 0.0 || wb > 0.0) {
                                 push_seg([sa.x, sa.z], [sb.x, sb.z]);
                             } else {
@@ -4480,6 +4725,122 @@ mod tests {
 
         // Distant bbox with no streets returns empty.
         assert!(w.sidewalk_clip_segments_in_bbox(500.0, 500.0, 520.0, 520.0).is_empty());
+    }
+
+    #[test]
+    fn underpass_trench_walk_clip_and_frontage_retaining_skirt_with_kill_switch() {
+        // Synthetic Geary-like cross-section:
+        // - Sunken road along z = 0 (y = 32 m), half = 3.05 m, raw south walk = 4.88 m (k = 0, +Z).
+        // - Parallel upper frontage road along z = +10.0 m (y = 37 m), half = 3.05 m,
+        //   kerbless on north side facing trench (k = 1, -Z, walk = 0.0) and building walk on south (k = 0).
+        // Terrain steps sharply from 32 m (z <= 5 m) up to 37 m (z >= 6.5 m).
+        let build_case = |fix_on: bool| -> StreetWorld {
+            let mut o = StreetOptions::load().unwrap();
+            o.underpass_bridge_fix = fix_on;
+            o.sidewalk_blend = false;
+            o.urban_curb_edges = false;
+            let lift = o.open_ground_lift;
+            let (cols, rows, cell) = (40usize, 40usize, 4.0f64);
+            let (ox, oz) = (-80.0f64, -80.0f64);
+            let mut lidar = vec![32.0f32; cols * rows];
+            for r in 0..rows {
+                let z = oz + (r as f64 + 0.5) * cell;
+                let y = if z >= 6.0 { 37.0f32 } else { 32.0f32 };
+                for c in 0..cols {
+                    lidar[r * cols + c] = y;
+                }
+            }
+            let nodata = -32768i32;
+            let elev = Arc::new(eo_data::ElevationGrid {
+                meta: eo_data::ElevationMeta {
+                    version: "synthetic".into(),
+                    origin_x: ox,
+                    origin_z: oz,
+                    cell_size: cell,
+                    width: cols,
+                    height: rows,
+                    nodata,
+                },
+                lidar,
+                topobathy: vec![nodata as i16; cols * rows],
+                height_scale: 1.0,
+            });
+            let mut sunken = seg("sunken-eb", "Geary Blvd", vec![[-40.0, 0.0], [40.0, 0.0]], 3.05);
+            sunken.highway = "primary".into();
+            sunken.oneway = "forward".into();
+            sunken.sidewalk_w = None;
+            sunken.sidewalk_left = Some(4.88);
+            sunken.sidewalk_right = Some(0.0);
+            let mut frontage = seg("upper-frontage", "Geary Blvd", vec![[-40.0, 10.0], [40.0, 10.0]], 3.05);
+            frontage.highway = "secondary".into();
+            frontage.oneway = "forward".into();
+            frontage.sidewalk_w = None;
+            frontage.sidewalk_left = Some(3.0);
+            frontage.sidewalk_right = Some(0.0);
+            let city = StreetCity {
+                segments: vec![sunken, frontage],
+                intersections: vec![],
+                crossings: vec![],
+                crossing_nodes: vec![],
+                continental: vec![],
+            };
+            StreetWorld::build(o, city, Terrain { grid: elev, carpet_lift: lift }, BuildingIndex::new(vec![]))
+        };
+
+        let off = build_case(false);
+        let on = build_case(true);
+
+        // 1. Sunken road's trench-side sidewalk (k=0, +Z) is clipped to ~0.45 m with fix ON,
+        //    and stays at full 4.88 m with fix OFF.
+        let sunken_on = on.plan.entries.iter().position(|e| on.city.segments[e.road].id.contains("sunken-eb")).unwrap();
+        let sunken_off = off.plan.entries.iter().position(|e| off.city.segments[e.road].id.contains("sunken-eb")).unwrap();
+        let g_on = &on.geoms[sunken_on];
+        let g_off = &off.geoms[sunken_off];
+        let mid_on = g_on.stations.len() / 2;
+        let mid_off = g_off.stations.len() / 2;
+        let w_on = g_on.walk_at(0, mid_on, on.plan.entries[sunken_on].walks[0]);
+        let w_off = g_off.walk_at(0, mid_off, off.plan.entries[sunken_off].walks[0]);
+        assert!(w_on <= 0.50, "trench-side walk should clip to ~0.45 m, got {w_on:.3}");
+        assert!((w_off - 4.88).abs() < 0.05, "legacy fix=false must keep 4.88 m walk, got {w_off:.3}");
+
+        // 2. Kerbless upper frontage edge (z ~ 6.95 m) gets a vertical CurbFace retaining skirt
+        //    with fix ON, and ZERO Verge triangles exist in the trench band (z in 3.0..7.2 m).
+        let inspect = |w: &StreetWorld| -> (usize, usize) {
+            let (mut trench_verge, mut frontage_skirt) = (0usize, 0usize);
+            for k in w.tile_keys() {
+                let m = w.cached_mesh(k);
+                for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
+                    let p0 = m.positions[tri[0] as usize];
+                    let p1 = m.positions[tri[1] as usize];
+                    let p2 = m.positions[tri[2] as usize];
+                    let cx = (p0[0] + p1[0] + p2[0]) as f64 / 3.0;
+                    let cz = (p0[2] + p1[2] + p2[2]) as f64 / 3.0;
+                    let y_lo = p0[1].min(p1[1]).min(p2[1]) as f64;
+                    let y_hi = p0[1].max(p1[1]).max(p2[1]) as f64;
+                    if (-25.0..=25.0).contains(&cx) {
+                        if (3.0..=7.3).contains(&cz) && m.layers[ti] == crate::Layer::Verge {
+                            trench_verge += 1;
+                        }
+                        if (6.5..=7.4).contains(&cz) && m.layers[ti] == crate::Layer::CurbFace && y_hi > 36.5 && y_lo < 33.0 {
+                            frontage_skirt += 1;
+                        }
+                    }
+                }
+            }
+            (trench_verge, frontage_skirt)
+        };
+        let (verge_off, skirt_off) = inspect(&off);
+        let (verge_on, skirt_on) = inspect(&on);
+        assert_eq!(skirt_off, 0, "legacy fix=false had no kerbless frontage skirt");
+        assert!(skirt_on > 0, "fix=true must emit vertical CurbFace retaining skirt on kerbless upper frontage");
+        assert_eq!(verge_on, 0, "fix=true must emit zero Verge spikes inside trench (off had {verge_off})");
+
+        // 3. Lower sunken road's TERRAIN_CAP_MARGIN_M must not pull carpet down >1 m under upper frontage,
+        //    and upper frontage's far-side sidewalk must not project direct_cap back over the sunken trench curb.
+        let cap_on = on.terrain_cap(0.0, 10.0).unwrap();
+        assert!(cap_on > 36.0, "terrain_cap under upper frontage must stay near upper frontage (~37 m), got {cap_on:.3}");
+        let trench_cap = on.terrain_cap(0.0, 4.5).unwrap();
+        assert!(trench_cap < 33.0, "terrain_cap inside trench must not be lifted by upper frontage's far walk, got {trench_cap:.3}");
     }
 }
 

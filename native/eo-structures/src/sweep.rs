@@ -657,6 +657,23 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
             } else {
                 [false; 2]
             };
+            // Urban street bridges (non-motorway/non-trunk decks whose street segment carries
+            // surveyed sidewalks, e.g. Fillmore Street Bridge 254466689) meet raised urban
+            // sidewalk curbs flush at the roadway edge instead of carrying 0.81 m Caltrans
+            // Type 60 freeway jersey barriers. Keep `merge_inside` strictly for gore/merged
+            // roadways so edge paint and flush deck soffit/fascia stay intact.
+            if draw == Draw::Deck
+                && crate::underpass_bridge_fix_enabled()
+                && c.class == crate::RoadClass::Other
+            {
+                let piece = &c.pieces[crate::mesh::piece_index(c, s)];
+                let seg = &ctx.streets.city.segments[piece.segment];
+                let wl = seg.sidewalk_left.or(seg.sidewalk_w).unwrap_or(0.0);
+                let wr = seg.sidewalk_right.or(seg.sidewalk_w).unwrap_or(0.0);
+                if wl > 0.0 || wr > 0.0 {
+                    barrier = [false, false];
+                }
+            }
             // the part of the deck top a major covers (to its fascia), and its surface at the cut.
             let (mut clip, mut meet) = ([-half, half], [f64::NAN; 2]);
             for d in &majors {
@@ -753,6 +770,60 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
             }
         }
     }
+    if draw == Draw::Deck && crate::underpass_bridge_fix_enabled() {
+        // Keep bridge decks spanning over lower tunnel bores open (full fascia/soffit,
+        // no solid fill walls dropping into the underpass or its center median).
+        let tunnels: Vec<&Chain> = ctx
+            .chains
+            .iter()
+            .filter(|d| {
+                d.id != c.id
+                    && d.kind == ChainKind::Tunnel
+                    && d.level < c.level
+                    && d.is_built()
+                    && d.heights.len() == d.stations.len()
+            })
+            .collect();
+        if !tunnels.is_empty() {
+            let mut over_tunnel: Vec<bool> = st
+                .iter()
+                .map(|row| {
+                    let edge = row.half + b;
+                    let soffit = row.y - row.depth;
+                    [-edge, -row.half * 0.5, 0.0, row.half * 0.5, edge].into_iter().any(|u| {
+                        let (qx, qz) = (row.x + row.ox * u, row.z + row.oz * u);
+                        tunnels.iter().any(|t| {
+                            let (sd, dist) = t.project(qx, qz);
+                            let pad = t.half_at(sd) + crate::tunnel::WALKWAY_M + crate::tunnel::WALL_M;
+                            sd >= -1.0 && sd <= t.length() + 1.0 && dist <= pad && t.y_at(sd) < soffit - 0.5
+                        })
+                    })
+                })
+                .collect();
+            let mut i = 0;
+            while i < over_tunnel.len() {
+                if !over_tunnel[i] {
+                    i += 1;
+                    continue;
+                }
+                let mut j = i + 1;
+                while j < over_tunnel.len() && !over_tunnel[j] {
+                    j += 1;
+                }
+                if j < over_tunnel.len() && j > i + 1 && st[j].s - st[i].s <= 18.0 {
+                    for flag in &mut over_tunnel[i + 1..j] {
+                        *flag = true;
+                    }
+                }
+                i = j;
+            }
+            for (i, row) in st.iter_mut().enumerate() {
+                if over_tunnel[i.saturating_sub(1)..=(i + 1).min(over_tunnel.len() - 1)].contains(&true) {
+                    row.fill = false;
+                }
+            }
+        }
+    }
     // (a drain inlet is at the +n barrier, the side of the column its
     // downspout runs down; the streak runs down that fascia.)
     // the abutment: where the superstructure leaves its fill, the station is
@@ -786,10 +857,11 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
     // a tunnel's covered and open stations, on the ground as drawn.
     let paved = [c.ends[0].kind == EndKind::Paved, c.ends[1].kind == EndKind::Paved];
     let twins: Vec<&Chain> = ctx.chains.iter().filter(|d| d.id != c.id && d.kind == ChainKind::Tunnel && d.is_built() && d.heights.len() == d.stations.len()).collect();
+    let decks: Vec<&Chain> = ctx.chains.iter().filter(|d| d.id != c.id && d.kind == ChainKind::Deck && d.level > c.level && d.is_built() && d.heights.len() == d.stations.len()).collect();
     let island = ctx.dims.island.and_then(|dims| dims.section(c).map(|shape| (dims, shape)));
     let plaza_soffit = ctx.dims.plaza_soffit.filter(|_| c.pieces.iter().any(|p| p.way == "1525327158"));
     let tunnel = (draw == Draw::Tunnel).then(|| {
-        crate::tunnel::info(&st, ctx.streets, o.curb_face_height, paved, bridge_tunnel_handoff, &twins, island, plaza_soffit)
+        crate::tunnel::info(&st, ctx.streets, o.curb_face_height, paved, bridge_tunnel_handoff, &twins, &decks, island, plaza_soffit)
     });
     // ---- levels -------------------------------------------------------------------
     let n = st.len();

@@ -46,6 +46,10 @@ pub(crate) const SPRING_M: f64 = 4.0;
 /// Thickness of the lining and roof over the crown (what the cover test adds
 /// to the clear height). INFERRED, structure-only.
 pub(crate) const ROOF_M: f64 = 0.6;
+/// Concrete roof-slab thickness above the flat ceiling soffit of a shallow
+/// bridge-underpass box (keeps headwall and canopy top flush beneath the
+/// overhead bridge deck slab without intruding through its asphalt). INFERRED.
+pub(crate) const BRIDGE_ROOF_M: f64 = 0.20;
 /// Portal and retaining wall thickness. INFERRED, structure-only (the plan's
 /// listed "portal wall thickness").
 pub(crate) const WALL_M: f64 = 0.6;
@@ -203,6 +207,47 @@ const TWIN_ALONG_DEG: f64 = 30.0;
 /// open; each side's walls, stopping halfway to a twin bore (`twins`: the
 /// other drawn tunnel chains) running alongside closer than the two bores'
 /// widths.
+/// Roof slab thickness above `crown_y`: `BRIDGE_ROOF_M` for shallow bridge-underpass
+/// box sections so the headwall/canopy stays flush beneath the overhead bridge deck,
+/// `ROOF_M` elsewhere (including the authored Golden Gate Toll Plaza lid).
+fn roof_thick(c: &Chain, info: &TunnelInfo) -> f64 {
+    if crate::underpass_bridge_fix_enabled()
+        && info.plaza_soffit.is_some()
+        && !c.pieces.iter().any(|p| p.way == "1525327158")
+    {
+        BRIDGE_ROOF_M
+    } else {
+        ROOF_M
+    }
+}
+
+/// Covered stretch arc length and whether both ends of the covered stretch
+/// open to portals (used to clamp portal canopy extrusion so it never shoots
+/// past the far portal or overlaps the opposing portal's canopy).
+fn covered_stretch_bounds(sw: &Sweep, info: &TunnelInfo, k: usize) -> (f64, bool) {
+    let n = sw.st.len();
+    let mut lo = k;
+    while lo > 0 && info.covered[lo - 1] {
+        lo -= 1;
+    }
+    let mut hi = k;
+    while hi + 1 < n && info.covered[hi + 1] {
+        hi += 1;
+    }
+    let len = (sw.st[hi].s - sw.st[lo].s).max(0.0);
+    let left_portal = lo > 0 || info.bridge_handoff[0];
+    let right_portal = hi + 1 < n || info.bridge_handoff[1];
+    (len, left_portal && right_portal)
+}
+
+/// True when side `k` at station `i` faces a parallel twin bore at the same level
+/// (a center median divider), as opposed to a higher parallel surface frontage road
+/// whose `twin[i][k]` flag only suppresses overhanging portal wings.
+fn is_median_twin(info: &TunnelInfo, st: &Station, i: usize, k: usize) -> bool {
+    info.twin[i][k]
+        && (info.back[i][k] - info.wall[i][k] > WALL_M + 0.05 || info.beside[i][k] <= st.y + 0.6)
+}
+
 pub(crate) fn info(
     st: &[Station],
     streets: &eo_street::StreetWorld,
@@ -210,9 +255,12 @@ pub(crate) fn info(
     paved: [bool; 2],
     bridge_handoff: [bool; 2],
     twins: &[&Chain],
+    decks: &[&Chain],
     island: Option<(crate::island_section::Dimensions, crate::IslandTunnelSection)>,
-    plaza_soffit: Option<f64>,
+    mut plaza_soffit: Option<f64>,
 ) -> TunnelInfo {
+    let fix_on = crate::underpass_bridge_fix_enabled();
+    let explicit_plaza = plaza_soffit.is_some();
     let island_section = island.map(|(_, shape)| shape);
     let upper_soffits = island.and_then(|(dims, shape)| dims.upper_soffits(shape, st, twins));
     let crown = island_section.map_or(BORE_CLEAR_M, |section| section.crown());
@@ -221,27 +269,75 @@ pub(crate) fn info(
     let mut wall = vec![];
     let mut back = vec![];
     let mut twin = vec![];
+    let mut upper_frontage: Vec<[Option<(f64, f64)>; 2]> = Vec::with_capacity(st.len());
     for s in st {
         let nominal = inner(s);
         let (mut w, mut bk, mut tw) = ([nominal; 2], [nominal + WALL_M; 2], [false; 2]);
         for d in twins {
             let (sd, dist) = d.project(s.x, s.z);
-            if sd <= 0.0 || sd >= d.length() {
+            let f = d.frame(sd);
+            if fix_on {
+                let along = (s.x - f.x) * f.tx + (s.z - f.z) * f.tz;
+                if (sd <= 1e-6 && along < -1.0) || (sd >= d.length() - 1e-6 && along > 1.0) {
+                    continue;
+                }
+            } else if sd <= 0.0 || sd >= d.length() {
                 continue;
             }
-            let reach = d.half_at(sd) + WALKWAY_M + WALL_M + nominal + WALL_M;
-            let f = d.frame(sd);
-            if dist >= reach || (d.y_at(sd) - s.y).abs() >= SPRING_M || (f.tx * s.tx + f.tz * s.tz).abs() < cos {
+            let d_nom = d.half_at(sd) + WALKWAY_M;
+            let reach = d_nom + WALL_M + nominal + WALL_M;
+            let wing_reach = d_nom + WING_M + nominal + WING_M;
+            if (d.y_at(sd) - s.y).abs() >= SPRING_M || (f.tx * s.tx + f.tz * s.tz).abs() < cos {
                 continue;
             }
             let k = if (f.x - s.x) * s.nx + (f.z - s.z) * s.nz >= 0.0 { 0 } else { 1 };
             let mid = dist / 2.0;
-            if mid < bk[k] {
-                bk[k] = mid.max(s.half + 0.05);
-                w[k] = (mid - WALL_M / 2.0).clamp(s.half, nominal);
-                tw[k] = true;
+            if dist < reach {
+                if mid < bk[k] {
+                    bk[k] = mid.max(s.half + 0.05);
+                    w[k] = (mid - WALL_M / 2.0).clamp(s.half, nominal);
+                    tw[k] = true;
+                }
+            } else if fix_on && dist <= 16.0 && dist < wing_reach {
+                // Parallel twin bores within <= 16 m spacing (e.g. a divided underpass
+                // separated by a center median): keep each bore's own inner walkway and
+                // wall face, extend `back` cleanly to the median centerline, and suppress
+                // colliding `+WING_M` wings so both bores unite cleanly across the median.
+                let target_bk = mid.max(nominal + WALL_M);
+                if !tw[k] || target_bk < bk[k] {
+                    bk[k] = target_bk;
+                    tw[k] = true;
+                }
             }
         }
+        let mut uf = [None; 2];
+        if fix_on {
+            for (k, sgn) in [(0usize, 1.0f64), (1, -1.0)] {
+                if tw[k] {
+                    continue;
+                }
+                if let Some((edge_dist, upper_y)) = streets.higher_parallel_carriageway(
+                    s.x,
+                    s.z,
+                    s.y,
+                    s.tx,
+                    s.tz,
+                    s.ox * sgn,
+                    s.oz * sgn,
+                    (nominal + WING_M + 5.0).max(14.5),
+                    0.85,
+                    None,
+                ) {
+                    uf[k] = Some((edge_dist, upper_y));
+                    if edge_dist < nominal + WING_M {
+                        bk[k] = bk[k].min(edge_dist).max(s.half + 0.45);
+                        w[k] = w[k].min((bk[k] - WALL_M).max(s.half + 0.15));
+                        tw[k] = true;
+                    }
+                }
+            }
+        }
+        upper_frontage.push(uf);
         wall.push(w);
         back.push(bk);
         twin.push(tw);
@@ -254,34 +350,98 @@ pub(crate) fn info(
             g >= s.y + crown + ROOF_M
         })
         .collect();
-    // runs shorter than STRETCH_MIN_M flip (covered gaps first, then open ones).
-    for want in [false, true] {
-        let n = covered.len();
-        let mut i = 0;
-        while i < n {
-            let mut j = i;
-            while j + 1 < n && covered[j + 1] == covered[i] {
-                j += 1;
-            }
-            let len = st[j].s - st[i].s;
-            let inside = i > 0 && j + 1 < n;
-            if covered[i] == want && inside && len < STRETCH_MIN_M {
-                for c in covered.iter_mut().take(j + 1).skip(i) {
-                    *c = !want;
+    let bare_earth_covered = covered.iter().any(|&c| c);
+    // General bridge-underpass box regime: when a tunnel has shallow bare-earth cover
+    // and is spanned overhead by a built `ChainKind::Deck`, cover the actual bridge +
+    // flanking sidewalk footprint as a flat architectural-concrete box whose ceiling
+    // stays strictly beneath the overhead bridge deck while preserving bus/truck headroom.
+    let mut bridge_underpass = false;
+    if fix_on && !bare_earth_covered && !explicit_plaza && island_section.is_none() && st.len() >= 3 {
+        let mut under_deck = vec![false; st.len()];
+        let mut min_deck_y = f64::INFINITY;
+        let mut min_soffit_y = f64::INFINITY;
+        for d in decks {
+            let bridge_walk = d
+                .pieces
+                .first()
+                .and_then(|p| streets.city.segments.get(p.segment))
+                .map(|seg| {
+                    let wl = seg.sidewalk_left.or(seg.sidewalk_w).unwrap_or(0.0).max(0.0);
+                    let wr = seg.sidewalk_right.or(seg.sidewalk_w).unwrap_or(0.0).max(0.0);
+                    wl.max(wr)
+                })
+                .unwrap_or(0.0);
+            let cover_pad = bridge_walk.max(2.0) + 1.5;
+            let deck_len = d.length();
+            for i in 1..st.len() - 1 {
+                let s = &st[i];
+                let (sd, dist) = d.project(s.x, s.z);
+                let df = d.frame(sd);
+                let along = (s.x - df.x) * df.tx + (s.z - df.z) * df.tz;
+                if (sd <= 1e-6 && along < -3.0) || (sd >= deck_len - 1e-6 && along > 3.0) {
+                    continue;
+                }
+                let dh = d.half_at(sd);
+                let dy = d.y_at(sd);
+                if dist <= dh + cover_pad && dy > s.y + 2.5 {
+                    under_deck[i] = true;
+                    if dist <= dh + bridge_walk.max(1.5) {
+                        min_deck_y = min_deck_y.min(dy);
+                        min_soffit_y = min_soffit_y.min(dy - d.depth_at(sd));
+                    }
                 }
             }
-            i = j + 1;
         }
-    }
-    // the mouths at the street open at least PORTAL_OPEN_M.
-    if let (Some(first), Some(last)) = (st.first().map(|s| s.s), st.last().map(|s| s.s)) {
-        for (c, s) in covered.iter_mut().zip(st) {
-            if (paved[0] && s.s - first < PORTAL_OPEN_M) || (paved[1] && last - s.s < PORTAL_OPEN_M) {
-                *c = false;
+        if under_deck.windows(2).any(|w| w[0] && w[1]) && min_deck_y.is_finite() {
+            covered = under_deck;
+            let max_road_y = st
+                .iter()
+                .zip(&covered)
+                .filter(|&(_, &cov)| cov)
+                .map(|(s, _)| s.y + streets.o.cross_slope * s.half)
+                .fold(f64::NEG_INFINITY, f64::max);
+            // Leave 0.28 m clearance below the bridge deck centerline so cross-sloped urban
+            // bridges (e.g. Fillmore Bridge W>E slope + 15 cm bus-lane gutter drop) never have
+            // the flat underpass box roof poke up through their lower-side curb or gutter.
+            let max_allowed = min_deck_y - BRIDGE_ROOF_M - 0.28;
+            let min_vehicle_ceiling = max_road_y + 3.66 + LIGHT_DROP_M + 0.04;
+            let box_ceiling = min_soffit_y.max(min_vehicle_ceiling).min(max_allowed);
+            if box_ceiling > max_road_y + 2.5 {
+                plaza_soffit = Some(box_ceiling);
+                bridge_underpass = true;
             }
         }
     }
-    let beside: Vec<[f64; 2]> = st
+    if !bridge_underpass {
+        // runs shorter than STRETCH_MIN_M flip (covered gaps first, then open ones).
+        for want in [false, true] {
+            let n = covered.len();
+            let mut i = 0;
+            while i < n {
+                let mut j = i;
+                while j + 1 < n && covered[j + 1] == covered[i] {
+                    j += 1;
+                }
+                let len = st[j].s - st[i].s;
+                let inside = i > 0 && j + 1 < n;
+                if covered[i] == want && inside && len < STRETCH_MIN_M {
+                    for c in covered.iter_mut().take(j + 1).skip(i) {
+                        *c = !want;
+                    }
+                }
+                i = j + 1;
+            }
+        }
+        // the mouths at the street open at least PORTAL_OPEN_M.
+        if let (Some(first), Some(last)) = (st.first().map(|s| s.s), st.last().map(|s| s.s)) {
+            for (c, s) in covered.iter_mut().zip(st) {
+                if (paved[0] && s.s - first < PORTAL_OPEN_M) || (paved[1] && last - s.s < PORTAL_OPEN_M) {
+                    *c = false;
+                }
+            }
+        }
+    }
+    let mut beside: Vec<[f64; 2]> = st
         .iter()
         .zip(&back)
         .map(|(s, bk)| {
@@ -289,7 +449,24 @@ pub(crate) fn info(
             [ground(s.x + s.ox * p, s.z + s.oz * p), ground(s.x - s.ox * n, s.z - s.oz * n)]
         })
         .collect();
-    if !covered.iter().any(|&c| c) {
+    if fix_on {
+        // Clamp open-cut retaining walls beside a higher surface frontage road so their
+        // top and coping tuck cleanly flush beneath the frontage edge instead of poking
+        // `PARAPET_M + COPING_H_M` up through the frontage asphalt.
+        for i in 0..st.len() {
+            for k in 0..2 {
+                if let Some((edge_dist, upper_y)) = upper_frontage[i][k] {
+                    let flush_beside = upper_y - PARAPET_M - crate::walls::COPING_H_M - 0.02;
+                    if edge_dist <= back[i][k] + 6.0 {
+                        beside[i][k] = flush_beside;
+                    } else {
+                        beside[i][k] = beside[i][k].min(flush_beside);
+                    }
+                }
+            }
+        }
+    }
+    if !bridge_underpass && !covered.iter().any(|&c| c) {
         // Bare-earth elevation excludes buildings and elevated plazas. Reconstruct
         // cover over deep stations, leaving the street mouths open.
         for (i, s) in st.iter().enumerate() {
@@ -301,7 +478,7 @@ pub(crate) fn info(
     // Bare earth can be open sky while an elevated surface road spans
     // the bore. A short underpass has room for a roof between its ends
     // even when both normal approach-cut setbacks overlap.
-    if !covered.windows(2).any(|pair| pair[0] && pair[1]) {
+    if !bridge_underpass && !covered.windows(2).any(|pair| pair[0] && pair[1]) {
         for i in 1..st.len().saturating_sub(1) {
             let s = &st[i];
             let roof = s.y + crown + ROOF_M;
@@ -312,7 +489,7 @@ pub(crate) fn info(
             covered[i] |= overhead;
         }
     }
-    if plaza_soffit.is_some() && covered.len() >= 3 {
+    if explicit_plaza && covered.len() >= 3 {
         let last = covered.len() - 1;
         for (i, k) in covered.iter_mut().enumerate() {
             *k = i > 0 && i < last;
@@ -441,10 +618,11 @@ fn coping(sw: &Sweep, st: &Station, info: &TunnelInfo, i: usize, side: f64) -> V
     let wy = road(sw, st, side * st.half) + info.kerb;
     let top = info.beside[i][k].max(wy) + PARAPET_M;
     let (c, h) = (crate::walls::COPING_OUT_M, crate::walls::COPING_H_M);
+    let out_c = if crate::underpass_bridge_fix_enabled() && info.twin[i][k] { 0.0 } else { c };
     if side > 0.0 {
-        vec![p(w - c, top - 0.02, 0.4), p(w - c, top + h, 0.35), p(bk + c, top + h, 0.35), p(bk + c, top - 0.02, 0.4)]
+        vec![p(w - c, top - 0.02, 0.4), p(w - c, top + h, 0.35), p(bk + out_c, top + h, 0.35), p(bk + out_c, top - 0.02, 0.4)]
     } else {
-        vec![p(-bk - c, top - 0.02, 0.4), p(-bk - c, top + h, 0.35), p(-w + c, top + h, 0.35), p(-w + c, top - 0.02, 0.4)]
+        vec![p(-bk - out_c, top - 0.02, 0.4), p(-bk - out_c, top + h, 0.35), p(-w + c, top + h, 0.35), p(-w + c, top - 0.02, 0.4)]
     }
 }
 
@@ -531,8 +709,54 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
     }
     let lining_start = b.m.indices.len();
     let at = |st: &Station| station_index(sw, st);
-    for side in [1.0, -1.0] {
-        mesh::strip(b, sw, idx, StructureClass::Concrete, sw.tint, &|st| walkway(sw, st, info, at(st), side));
+    let fix_on = crate::underpass_bridge_fix_enabled();
+    let bridge_underpass = fix_on
+        && info.plaza_soffit.is_some()
+        && !c.pieces.iter().any(|p| p.way == "1525327158");
+    for (k, side) in [(0usize, 1.0f64), (1, -1.0)] {
+        if bridge_underpass && idx.iter().any(|&si| is_median_twin(info, &sw.st[si], si, k)) {
+            // Keep the raised median-side tunnel walkway strictly inside the covered bore
+            // (capped cleanly at portal faces) so no floating concrete shelf protrudes in
+            // front of the center pier along open approaches.
+            for (a, z) in stretches(info, idx, true) {
+                let part = &idx[a..=z];
+                mesh::strip(b, sw, part, StructureClass::Concrete, sw.tint, &|st| walkway(sw, st, info, at(st), side));
+                let last_st = sw.st.len() - 1;
+                for &(si, open_neighbor, sgn_t) in &[
+                    (part[0], part[0] > 0 && !info.covered[part[0] - 1], -1.0f64),
+                    (
+                        *part.last().unwrap(),
+                        *part.last().unwrap() < last_st && !info.covered[*part.last().unwrap() + 1],
+                        1.0f64,
+                    ),
+                ] {
+                    if !open_neighbor {
+                        continue;
+                    }
+                    let st = &sw.st[si];
+                    let y_road = road(sw, st, side * st.half);
+                    let y0 = y_road - 0.05;
+                    let y1 = y_road + info.kerb;
+                    let (u0, u1) = if side > 0.0 {
+                        (st.half, info.wall[si][k])
+                    } else {
+                        (-info.wall[si][k], -st.half)
+                    };
+                    if (u1 - u0).abs() > 1e-3 {
+                        let n = mesh::norm([st.tx * sgn_t, 0.0, st.tz * sgn_t]);
+                        let q = [
+                            b.v(st.at(u0, y0), n, sw.tint, 0.4, [u0, y0 - st.y], StructureClass::Concrete),
+                            b.v(st.at(u0, y1), n, sw.tint, 0.3, [u0, y1 - st.y], StructureClass::Concrete),
+                            b.v(st.at(u1, y1), n, sw.tint, 0.3, [u1, y1 - st.y], StructureClass::Concrete),
+                            b.v(st.at(u1, y0), n, sw.tint, 0.4, [u1, y0 - st.y], StructureClass::Concrete),
+                        ];
+                        b.quad(q, n);
+                    }
+                }
+            }
+        } else {
+            mesh::strip(b, sw, idx, StructureClass::Concrete, sw.tint, &|st| walkway(sw, st, info, at(st), side));
+        }
     }
     // The upper deck continues over the lower road through both mouths.
     // Each traffic level reaches daylight at a different survey station.
@@ -594,17 +818,149 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
             ceiling_fixture(b, &st, centre, 0., LIGHT_DROP_M);
         }
     }
+    let r_thick = roof_thick(c, info);
+    // Flush sub-road asphalt median floor apron & portal floor skirts sealing the full
+    // underpass width (+0.8 m lateral margin) and extending longitudinally +14.5 m past
+    // both paved ends (well past the TerrainCut canopy opening), drawn in matching roadway
+    // asphalt (`StructureClass::DeckSurface`, `sw.asphalt`) and tucked cleanly below
+    // adjacent approach asphalt so zero bright concrete slab pokes above curved roads and
+    // zero black sky void can peek through `TerrainCut`.
+    if bridge_underpass {
+        let drop = 0.055 + 0.025 * (c.id % 2) as f64;
+        let pad_lat = 0.8;
+        let mid_asphalt = sw.asphalt.first().copied().unwrap_or([88, 90, 94]);
+        mesh::strip(b, sw, idx, StructureClass::DeckSurface, mid_asphalt, &|st| {
+            let i = at(st);
+            let y = road(sw, st, st.half).min(road(sw, st, -st.half)) - drop;
+            vec![
+                p(-(info.back[i][1] + pad_lat), y, 0.0),
+                p(info.back[i][0] + pad_lat, y, 0.0),
+            ]
+        });
+        let last_st = sw.st.len() - 1;
+        for &(end_idx, end_st, out_t) in &[(0usize, 0usize, -1.0f64), (1usize, last_st, 1.0f64)] {
+            let at_end = if end_idx == 0 {
+                !idx.is_empty() && idx[0] == 0
+            } else {
+                idx.last().copied() == Some(last_st)
+            };
+            if !at_end || sw.ends[end_idx] != crate::EndKind::Paved {
+                continue;
+            }
+            let st = &sw.st[end_st];
+            let end_asphalt = if end_idx == 0 {
+                sw.asphalt.first().copied().unwrap_or(mid_asphalt)
+            } else {
+                sw.asphalt.last().copied().unwrap_or(mid_asphalt)
+            };
+            let y0 = road(sw, st, st.half).min(road(sw, st, -st.half)) - (drop + 0.06);
+            let u_lo = -(info.back[end_st][1] + pad_lat);
+            let u_hi = info.back[end_st][0] + pad_lat;
+            // Stay safely below curved approach street asphalt (never project steep portal
+            // tangent slopes upward through sag curves) while sealing the full `TerrainCut`
+            // opening (`PORTAL_OPEN_M + 4.5 m`) with matching dark roadway asphalt.
+            let up: V3 = [0.0, 1.0, 0.0];
+            let rings: [(f64, f64); 3] = [(0.0, 0.0), (PORTAL_OPEN_M + 1.5, 0.08), (PORTAL_OPEN_M + 4.5, 0.22)];
+            let pt = |d: f64, dip: f64, u: f64| -> V3 {
+                [
+                    st.x + st.ox * u + st.tx * out_t * d,
+                    y0 - dip,
+                    st.z + st.oz * u + st.tz * out_t * d,
+                ]
+            };
+            for pair in rings.windows(2) {
+                let (d0, dip0) = pair[0];
+                let (d1, dip1) = pair[1];
+                let s0 = st.s + out_t * d0;
+                let s1 = st.s + out_t * d1;
+                let q = [
+                    b.v(pt(d0, dip0, u_lo), up, end_asphalt, 0.0, [s0, u_lo], StructureClass::DeckSurface),
+                    b.v(pt(d0, dip0, u_hi), up, end_asphalt, 0.0, [s0, u_hi], StructureClass::DeckSurface),
+                    b.v(pt(d1, dip1, u_hi), up, end_asphalt, 0.0, [s1, u_hi], StructureClass::DeckSurface),
+                    b.v(pt(d1, dip1, u_lo), up, end_asphalt, 0.0, [s1, u_lo], StructureClass::DeckSurface),
+                ];
+                b.quad(q, up);
+            }
+        }
+    } else if fix_on {
+        // Solid concrete median divider floor apron bridging non-bridge twin parallel bores
+        // inside covered stretches so terrain canopy cuts never expose open sky in the median.
+        for (a, z) in stretches(info, idx, true) {
+            let part = &idx[a..=z];
+            for (k, side) in [(0usize, 1.0f64), (1, -1.0)] {
+                let wide_median = part.iter().any(|&si| info.twin[si][k] && info.back[si][k] - info.wall[si][k] > WALL_M + 0.05);
+                if !wide_median {
+                    continue;
+                }
+                mesh::strip(b, sw, part, StructureClass::Concrete, sw.tint, &|st| {
+                    let i = at(st);
+                    let y = road(sw, st, side * st.half) + info.kerb;
+                    let w = info.wall[i][k];
+                    let bk = info.back[i][k] + 0.05;
+                    if side > 0.0 {
+                        vec![p(w, y, 0.45), p(bk, y, 0.45)]
+                    } else {
+                        vec![p(-bk, y, 0.45), p(-w, y, 0.45)]
+                    }
+                });
+            }
+        }
+    }
     // the open cut's walls (stage A9: with a coping).
     for (a, z) in stretches(info, idx, false) {
         let part = &idx[a..=z];
-        for side in [1.0, -1.0] {
+        for (k, side) in [(0usize, 1.0f64), (1, -1.0)] {
+            // For shallow bridge underpasses between parallel twin bores, keep the open
+            // approach center median flush at road grade instead of extruding a bulky
+            // half-height concrete stump + overhanging coping in front of the center pier.
+            if bridge_underpass && part.iter().all(|&si| is_median_twin(info, &sw.st[si], si, k)) {
+                continue;
+            }
             mesh::strip(b, sw, part, StructureClass::Concrete, sw.tint, &|st| cut_wall(sw, st, info, at(st), side));
             if lod < 2 && !matches!(info.island_section, Some(crate::IslandTunnelSection::Flat { .. })) {
                 mesh::strip(b, sw, part, StructureClass::Concrete, sw.tint, &|st| coping(sw, st, info, at(st), side));
             }
+            // Close the exposed bullnose end of a wide twin-bore median divider island
+            // where an open approach cut meets the adjoining surface street approach.
+            if fix_on && !bridge_underpass {
+                let last_st = sw.st.len() - 1;
+                for &(end_pos, end_st, sgn_t) in &[(part[0], 0usize, -1.0f64), (*part.last().unwrap(), last_st, 1.0f64)] {
+                    if end_pos != end_st || info.covered[end_pos] {
+                        continue;
+                    }
+                    if !info.twin[end_pos][k] || info.back[end_pos][k] - info.wall[end_pos][k] <= WALL_M + 0.05 {
+                        continue;
+                    }
+                    let st = &sw.st[end_pos];
+                    let wy = road(sw, st, side * st.half) + info.kerb;
+                    let top = info.beside[end_pos][k].max(wy) + PARAPET_M;
+                    let base = info.beside[end_pos][k].min(wy).min(st.y - CUT_BELOW_M) - EMBED_M;
+                    let (u0, u1) = if side > 0.0 {
+                        (info.wall[end_pos][k], info.back[end_pos][k])
+                    } else {
+                        (-info.back[end_pos][k], -info.wall[end_pos][k])
+                    };
+                    let n = mesh::norm([st.tx * sgn_t, 0.0, st.tz * sgn_t]);
+                    let q = [
+                        b.v(st.at(u0, base), n, sw.tint, 0.5, [u0, base - st.y], StructureClass::Concrete),
+                        b.v(st.at(u0, top), n, sw.tint, 0.35, [u0, top - st.y], StructureClass::Concrete),
+                        b.v(st.at(u1, top), n, sw.tint, 0.35, [u1, top - st.y], StructureClass::Concrete),
+                        b.v(st.at(u1, base), n, sw.tint, 0.5, [u1, base - st.y], StructureClass::Concrete),
+                    ];
+                    b.quad(q, n);
+                }
+            }
         }
     }
     let lining = lining_start..b.m.indices.len();
+    let canopy_for = |k: usize| -> f64 {
+        if !fix_on {
+            return PORTAL_OPEN_M;
+        }
+        let (cov_len, two_portals) = covered_stretch_bounds(sw, info, k);
+        let limit = if two_portals { cov_len * 0.5 } else { cov_len };
+        PORTAL_OPEN_M.min(limit).max(0.2)
+    };
     // portals: a step from an open station to a covered one (or back), plus
     // direct Bridge <-> Tunnel portal handoffs at covered chain ends.
     for q in 0..idx.len().saturating_sub(1) {
@@ -613,15 +969,15 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
             continue;
         }
         let (k, open_dir) = if info.covered[j] { (j, -1.0) } else { (i, 1.0) };
-        portal(b, sw, &sw.st[k], info, k, open_dir, lod, box_section);
+        portal(b, sw, &sw.st[k], info, k, open_dir, lod, box_section, canopy_for(k), r_thick);
     }
     if info.bridge_handoff[0] && !idx.is_empty() && idx[0] == 0 && info.covered[0] {
-        portal(b, sw, &sw.st[0], info, 0, -1.0, lod, box_section);
+        portal(b, sw, &sw.st[0], info, 0, -1.0, lod, box_section, canopy_for(0), r_thick);
     }
     if info.bridge_handoff[1] {
         let last_st = sw.st.len() - 1;
         if idx.last().copied() == Some(last_st) && info.covered[last_st] {
-            portal(b, sw, &sw.st[last_st], info, last_st, 1.0, lod, box_section);
+            portal(b, sw, &sw.st[last_st], info, last_st, 1.0, lod, box_section, canopy_for(last_st), r_thick);
         }
     }
     lining
@@ -641,17 +997,19 @@ fn station_index(sw: &Sweep, st: &Station) -> usize {
 /// station): the face over and beside the bore's mouth up to a parapet over
 /// the hillside, out to its wings (to the middle where a twin bore is
 /// beside it), its top, and its two ends; its back is in the hill.
-fn portal(b: &mut Builder, sw: &Sweep, st: &Station, info: &TunnelInfo, i: usize, open_dir: f64, lod: u8, box_section: bool) {
+#[allow(clippy::too_many_arguments)]
+fn portal(b: &mut Builder, sw: &Sweep, st: &Station, info: &TunnelInfo, i: usize, open_dir: f64, lod: u8, box_section: bool, canopy_len: f64, roof_thick: f64) {
     let t = mesh::norm([st.tx, 0.0, st.tz]);
     let out: V3 = mesh::scale(t, open_dir);
     // (its top and ends reach back over the bore as a canopy, over the
-    // ground the terrain leaves out there: `TerrainCut::canopy`.)
-    let back: V3 = mesh::scale(t, -open_dir * PORTAL_OPEN_M);
+    // ground the terrain leaves out there: `TerrainCut::canopy`, clamped
+    // to the covered stretch so it never shoots past the far portal.)
+    let back: V3 = mesh::scale(t, -open_dir * canopy_len);
     let wing = |k: usize| if info.twin[i][k] { info.back[i][k] } else { info.wall[i][k] + WING_M };
     let (wp, wn) = (wing(0), wing(1));
     let ring = bore_outline(sw, st, info, i, lod, box_section);
     // the hillside over the face: the highest ground beside and over it.
-    let roof = info.crown_y(st.y) + ROOF_M;
+    let roof = info.crown_y(st.y) + roof_thick;
     // The lower portal ends at the intermediate slab. The upper headwall
     // carries the hillside above the westbound road in this shared opening.
     let top = if info.plaza_soffit.is_some() || matches!(info.island_section, Some(crate::IslandTunnelSection::Flat { .. })) {
@@ -949,14 +1307,24 @@ pub(crate) fn cuts(c: &Chain, sw: &Sweep) -> Vec<crate::TerrainCut> {
                 mx = [mx[0].max(q[0]), mx[1].max(q[1])];
             }
             out.push(crate::TerrainCut { chain: c.id, s0: span[0].s, s1: span[span.len() - 1].s, ring, floor, min: mn, max: mx, canopy: false, buried_roof: None });
-            // each portal's canopy: PORTAL_OPEN_M back over the bore, out to
-            // the headwall's wings.
+            // each portal's canopy: up to PORTAL_OPEN_M back over the bore (clamped
+            // to the covered stretch length when underpass-bridge-fix is enabled), out
+            // to the headwall's wings.
+            let fix_on = crate::underpass_bridge_fix_enabled();
+            let r_thick = roof_thick(c, info);
             for (face, into) in [(lo, -1.0), (hi, 1.0)] {
                 if !info.covered[face] {
                     continue;
                 }
                 let s0 = sw.st[face].s;
-                let s1 = (s0 + into * PORTAL_OPEN_M).clamp(sw.st[0].s, sw.st[n - 1].s);
+                let reach = if fix_on {
+                    let (cov_len, two_portals) = covered_stretch_bounds(sw, info, face);
+                    let limit = if two_portals { cov_len * 0.5 } else { cov_len };
+                    PORTAL_OPEN_M.min(limit).max(0.2)
+                } else {
+                    PORTAL_OPEN_M
+                };
+                let s1 = (s0 + into * reach).clamp(sw.st[0].s, sw.st[n - 1].s);
                 let k = 6;
                 let wing = |q: usize| [0, 1].map(|j| if info.twin[q][j] { info.back[q][j] } else { info.wall[q][j] + WING_M });
                 let w = wing(face);
@@ -969,7 +1337,7 @@ pub(crate) fn cuts(c: &Chain, sw: &Sweep) -> Vec<crate::TerrainCut> {
                     mx = [mx[0].max(q[0]), mx[1].max(q[1])];
                 }
                 let floor = sw.st[face].y - CUT_BELOW_M;
-                let buried_roof = info.plaza_soffit.map(|top| top + ROOF_M).or_else(|| match info.island_section {
+                let buried_roof = info.plaza_soffit.map(|top| top + r_thick).or_else(|| match info.island_section {
                     Some(shape @ crate::IslandTunnelSection::Flat { .. }) if crate::stacked_portal_cover() => {
                         Some(pts.iter().map(|p| p.y + shape.crown() + ROOF_M).fold(f64::NEG_INFINITY, f64::max))
                     }
@@ -1004,4 +1372,399 @@ pub(crate) fn cuts(c: &Chain, sw: &Sweep) -> Vec<crate::TerrainCut> {
         out.push(crate::TerrainCut { chain: c.id, s0: s0.min(s1), s1: s0.max(s1), ring, floor, min: mn, max: mx, canopy: true, buried_roof });
     }
     out
+}
+
+#[cfg(test)]
+mod underpass_bridge_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    static SWITCH_LOCK: Mutex<()> = Mutex::new(());
+
+    struct FixGuard;
+    impl Drop for FixGuard {
+        fn drop(&mut self) {
+            crate::set_underpass_bridge_fix(None);
+        }
+    }
+
+    #[test]
+    fn real_sf_fillmore_bridge_and_geary_underpass_geometry_contract() {
+        let _lock = SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = FixGuard;
+        // Crop the shipped SF city data to a 500 m window centered on Fillmore & Geary
+        // (-1191, -704) so real-data verification runs in < 2 s on every PR without building
+        // the entire city.
+        let paths = eo_data::DataPaths::discover().expect("repository data");
+        let mut city = eo_data::City::load(&paths).expect("city");
+        let in_win = |x: f64, z: f64| (-1450.0..=-950.0).contains(&x) && (-950.0..=-450.0).contains(&z);
+        city.buildings.retain(|b| b.ring.iter().any(|p| in_win(p[0] as f64, p[1] as f64)));
+        city.roads.retain(|r| r.points.iter().any(|p| in_win(p[0] as f64, p[1] as f64)));
+        let grid = Arc::new(eo_data::ElevationGrid::load(&paths).expect("elevation"));
+        let mut o = eo_street::StreetOptions::load().expect("street options");
+        o.underpass_bridge_fix = true;
+        let mut sc = eo_street::StreetCity::load().expect("street city");
+        sc.segments.retain(|s| s.points.iter().any(|p| in_win(p[0], p[1])));
+        sc.intersections.retain(|n| in_win(n.x, n.z));
+        sc.crossings.retain(|c| c.0.iter().any(|p| in_win(p[0], p[1])));
+        sc.crossing_nodes.retain(|n| in_win(n.0[0], n.0[1]));
+        let plan = eo_street::plan::build_plan(&sc, &o);
+        let rings = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
+        let lift = o.open_ground_lift;
+        let streets = eo_street::StreetWorld::from_plan(
+            o,
+            sc,
+            plan,
+            eo_street::Terrain { grid, carpet_lift: lift },
+            eo_street::BuildingIndex::new(rings),
+        );
+        let ca = eo_data::CaStandards::load(&paths).expect("standards");
+        let opts = crate::StructureOptions { tunnels: true, ..crate::StructureOptions::default() };
+
+        crate::set_underpass_bridge_fix(Some(true));
+        let joined = crate::build_joined(&streets, &city, &ca, eo_landmarks::LandmarksJs::get(), opts).expect("build_joined");
+        let w = &joined.structures;
+        let js = joined.streets.as_ref().expect("rebuilt streets");
+        let census = w.census();
+        assert_eq!(census.clearance_short, 0, "clearance_short must stay 0");
+        assert_eq!(census.grade_over, 0, "grade_over must stay 0");
+
+        let find_chain = |way: &str| -> &crate::Chain {
+            w.chains()
+                .iter()
+                .find(|c| c.pieces.iter().any(|p| p.way == way))
+                .unwrap_or_else(|| panic!("chain for way {way} not found"))
+        };
+        let fillmore = find_chain("254466689");
+        let geary_eb = find_chain("398846303");
+        let geary_wb = find_chain("398846302");
+
+        assert!(fillmore.is_built(), "Fillmore Bridge must be built");
+        let f_sw = w.tiles.sweeps[fillmore.id as usize].as_ref().expect("Fillmore sweep");
+        // 1. Urban street bridge with surveyed sidewalks suppresses Type 60 freeway jersey barriers.
+        assert!(
+            f_sw.st.iter().all(|st| st.barrier == [false, false] && st.merge_inside == [false, false]),
+            "Fillmore Bridge 254466689 must suppress Type 60 jersey barriers while keeping clean flush edges"
+        );
+        assert!(
+            w.barrier_at(fillmore.id, fillmore.length() * 0.5).is_empty(),
+            "Fillmore Bridge must not report highway Type 60 barrier seats"
+        );
+        let mut fill_over_geary = 0usize;
+        for st in &f_sw.st {
+            let over_eb = geary_eb.project(st.x, st.z).1 < 6.0;
+            let over_wb = geary_wb.project(st.x, st.z).1 < 6.0;
+            if (over_eb || over_wb) && st.fill {
+                fill_over_geary += 1;
+            }
+        }
+        assert_eq!(fill_over_geary, 0, "Fillmore bridge must have fill=false over Geary EB/WB");
+
+        for (label, ch) in [("Geary EB 398846303", geary_eb), ("Geary WB 398846302", geary_wb)] {
+            assert!(ch.is_built(), "{label} must be built");
+            let sw = w.tiles.sweeps[ch.id as usize].as_ref().expect("tunnel sweep");
+            let ti = sw.tunnel.as_ref().expect("tunnel info");
+            let cov_idx: Vec<usize> = ti.covered.iter().enumerate().filter(|&(_, &c)| c).map(|(i, _)| i).collect();
+            let cov_s0 = cov_idx.first().map(|&i| sw.st[i].s).unwrap_or(-1.0);
+            let cov_s1 = cov_idx.last().map(|&i| sw.st[i].s).unwrap_or(-1.0);
+            assert!(ti.plaza_soffit.is_some(), "{label} should use bridge-underpass flat box ceiling");
+            let soffit = ti.plaza_soffit.unwrap();
+            let roof_top = soffit + roof_thick(ch, ti);
+            let mut bore_min_deck = f64::INFINITY;
+            let mut bore_center_soffit = f64::INFINITY;
+            for fst in &f_sw.st {
+                let d_bore = ch.project(fst.x, fst.z).1;
+                if d_bore <= sw.st[sw.st.len() / 2].half + crate::tunnel::WALKWAY_M + crate::tunnel::WALL_M + 0.5 {
+                    bore_min_deck = bore_min_deck.min(fst.y);
+                }
+                if d_bore <= sw.st[sw.st.len() / 2].half {
+                    bore_center_soffit = bore_center_soffit.min(fst.y - fst.depth);
+                }
+            }
+            assert!(cov_s1 - cov_s0 >= 14.0, "{label} covered stretch too short: {:.2}m", cov_s1 - cov_s0);
+            assert!(
+                roof_top <= bore_min_deck - 0.05,
+                "{label} roof_top {:.3} protrudes near/above Fillmore deck over bore {:.3}",
+                roof_top,
+                bore_min_deck
+            );
+            assert!(
+                bore_center_soffit >= soffit - 0.15,
+                "{label} Fillmore soffit {:.3} hangs significantly below box ceiling {:.3}",
+                bore_center_soffit,
+                soffit
+            );
+        }
+
+        // Verify all built tunnels in the window pass city-bus (3.35x2.59) and box-truck (3.66x2.44) headroom.
+        for (label, vh, vw) in [("city_bus", 3.35, 2.59), ("box_truck", 3.66, 2.44)] {
+            let audits = w.audit_tunnel_headroom(vh, vw);
+            assert!(audits.iter().all(|a| a.clears_vehicle), "all built tunnels must pass {label} headroom");
+        }
+
+        // Probe center median under Fillmore Bridge AND across both open portal thresholds
+        // (-1208..-1172), verifying: (a) solid flush road-grade floor everywhere (zero sky void),
+        // and (b) zero bulky half-height concrete stump or protruding shelf in front of the center pier.
+        let center_key = ((-1191.0_f64 / 128.0).floor() as i32, (-704.0_f64 / 128.0).floor() as i32);
+        let probe_struct_ys = |x: f64, z: f64| -> Vec<f64> {
+            let mut ys = vec![];
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let Some(m) = w.render_tile_shared((center_key.0 + dx, center_key.1 + dz), 0) else { continue };
+                    for t in m.indices.chunks_exact(3) {
+                        let a = m.positions[t[0] as usize].map(f64::from);
+                        let b = m.positions[t[1] as usize].map(f64::from);
+                        let c = m.positions[t[2] as usize].map(f64::from);
+                        if let Some(y) = crate::mesh::plan_height(&[a, b, c], x, z) {
+                            if y < 35.0 {
+                                ys.push(y);
+                            }
+                        }
+                    }
+                }
+            }
+            ys
+        };
+        for xi in -17..=19 {
+            let x = -1191.0 + xi as f64;
+            let z = -704.5 + (xi as f64) * (-0.158);
+            let ys = probe_struct_ys(x, z);
+            assert!(!ys.is_empty(), "center median/portal at ({x:.1},{z:.1}) must have solid floor (zero sky void)");
+        }
+        // Specifically verify zero bulky half-height stump/shelf in front of West & East center piers.
+        for &(x, z) in &[(-1204.0, -704.0), (-1202.0, -702.0), (-1202.0, -700.5), (-1178.0, -706.5), (-1178.0, -704.5)] {
+            let ys = probe_struct_ys(x, z);
+            assert!(!ys.is_empty(), "portal threshold ({x:.1},{z:.1}) must have solid floor");
+            let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                max_y <= 32.55,
+                "open portal median ({x:.1},{z:.1}) must stay flush at road grade (<=32.55 m), got stump/shelf at {max_y:.2}"
+            );
+        }
+        // Verify EB South portal threshold (where 84733273 widens into 398846303) has solid sub-road skirt.
+        for &(x, z) in &[(-1204.0, -691.5), (-1202.5, -691.5), (-1176.0, -695.5)] {
+            assert!(!probe_struct_ys(x, z).is_empty(), "EB outer portal shoulder ({x:.1},{z:.1}) must be sealed");
+        }
+
+        // Verify all 4 sunken Geary approaches clip their trench-side walk to <= 0.50 m and get full-height Cut walls.
+        let mut clipped_approaches = 0usize;
+        for (ei, e) in js.plan.entries.iter().enumerate() {
+            let g = &js.geoms[ei];
+            if g.stations.is_empty() { continue; }
+            let seg = &js.city.segments[e.road];
+            if seg.street_name != "Geary Boulevard" || e.walks[0] < 4.8 { continue; }
+            let y_min = g.datums.iter().copied().fold(f64::INFINITY, f64::min);
+            if y_min > 34.0 { continue; }
+            let w0_min = (0..g.stations.len()).map(|i| g.walk_at(0, i, e.walks[0])).fold(f64::INFINITY, f64::min);
+            assert!(w0_min <= 0.50, "sunken Geary approach {} must clip trench walk, got {w0_min:.2}", seg.id);
+            clipped_approaches += 1;
+        }
+        assert!(clipped_approaches >= 4, "expected all 4 sunken Geary approaches clipped, got {clipped_approaches}");
+
+        // Verify terrain carpet never bulges above east WB Geary approach 8919251's clipped trench curb.
+        assert!(
+            js.carpet_y(-1160.0, -718.9) < 32.95 && js.carpet_y(-1145.0, -721.3) < 34.40,
+            "8 m terrain carpet must stay below 8919251's trench curb (no sloped dirt mound)"
+        );
+
+        let geary_cut_walls: Vec<&crate::walls::Wall> = w
+            .tiles
+            .walls
+            .iter()
+            .filter(|wall| {
+                wall.kind == crate::walls::Kind::Cut
+                    && wall.secs.first().is_some_and(|s0| (-1320.0..=-1060.0).contains(&s0.p[0]) && (-760.0..=-650.0).contains(&s0.p[1]))
+            })
+            .collect();
+        assert!(geary_cut_walls.len() >= 4, "expected Cut retaining walls on all 4 sunken Geary approaches, got {}", geary_cut_walls.len());
+        for wall in &geary_cut_walls {
+            let min_top = wall.secs.iter().map(|s| s.top).fold(f64::INFINITY, f64::min);
+            assert!(min_top >= 36.5, "all 4 Geary Cut retaining walls must rise full-height to upper frontage (>=36.5 m), got {min_top:.2}");
+        }
+
+        // Verify zero Layer::Verge spikes remain inside the Geary trench corridor.
+        let tm = js.tile_mesh(center_key);
+        let mut verge_in_trench = 0usize;
+        for (ti, tri) in tm.indices.chunks_exact(3).enumerate() {
+            if tm.layers[ti] != eo_street::Layer::Verge { continue; }
+            let p0 = tm.positions[tri[0] as usize];
+            let p1 = tm.positions[tri[1] as usize];
+            let p2 = tm.positions[tri[2] as usize];
+            let cx = (p0[0] + p1[0] + p2[0]) as f64 / 3.0;
+            let cz = (p0[2] + p1[2] + p2[2]) as f64 / 3.0;
+            if (-1280.0..=-1100.0).contains(&cx) && (-735.0..=-675.0).contains(&cz) {
+                let z_center = -704.5 + (cx + 1191.0) * (-0.158);
+                if (cz - z_center).abs() < 16.0 {
+                    verge_in_trench += 1;
+                }
+            }
+        }
+        assert_eq!(verge_in_trench, 0, "Geary trench must have zero Layer::Verge spikes");
+
+        // Verify Fillmore Bridge 254466689 exposes exact swept edge heights & paved half-width (3.05 m)
+        // for zero-gap sidewalk/curb docking on BOTH West and East bridge decks.
+        let (y_s, h_s) = w.deck_surface_at("254466689", -1188.4, -687.5).expect("Fillmore south deck_surface_at");
+        let (y_n_w, h_n) = w.deck_surface_at("254466689", -1196.7, -720.8).expect("Fillmore north-west deck_surface_at");
+        let (y_n_e, _) = w.deck_surface_at("254466689", -1190.7, -721.8).expect("Fillmore north-east deck_surface_at");
+        assert!((h_s - 3.05).abs() < 0.05 && (h_n - 3.05).abs() < 0.05, "Fillmore Bridge half-width must be ~3.05 m, got {h_s:.3}/{h_n:.3}");
+        assert!(y_s > 36.2 && y_n_w > y_n_e + 0.10, "Fillmore Bridge north crown must preserve W>E cross-slope ({y_n_w:.3} vs {y_n_e:.3})");
+
+        // Verify portal floor skirts seal the full `TerrainCut` opening (14.5 m past portals on West & East).
+        for &(x, z) in &[(-1214.0, -701.5), (-1212.0, -703.0), (-1168.0, -708.0), (-1166.0, -706.5)] {
+            assert!(!probe_struct_ys(x, z).is_empty(), "extended portal cut ({x:.1},{z:.1}) must be sealed (zero black pit)");
+        }
+
+        // Verify kerbless median `Skirt` walls stay tucked below asphalt grade (never protrude a flush concrete rim).
+        for wall in &w.tiles.walls {
+            if wall.kind == crate::walls::Kind::Skirt
+                && wall.secs.first().is_some_and(|s0| (-1260.0..=-1120.0).contains(&s0.p[0]) && (-730.0..=-685.0).contains(&s0.p[1]))
+            {
+                assert!(
+                    wall.secs.iter().all(|s| s.top <= s.edge - 0.03),
+                    "kerbless median Skirt walls must sit tucked below asphalt grade (no protruding concrete rim)"
+                );
+            }
+        }
+
+        // Verify portal floor skirts stay strictly below curved approach carriageway asphalt
+        // on all 4 portal mouths (never poking upward through sag curves) while sealing the
+        // extended `TerrainCut` opening, and verify zero 8 m terrain carpet bulge pokes through
+        // the West WB North retaining wall (lx = -74..-68, lz = -9.0..-8.2).
+        for (name, ch) in [("EB 398846303", geary_eb), ("WB 398846302", geary_wb)] {
+            let sw = w.tiles.sweeps[ch.id as usize].as_ref().unwrap();
+            for (lbl, st, out_t) in [("start", sw.st.first().unwrap(), -1.0_f64), ("end", sw.st.last().unwrap(), 1.0_f64)] {
+                for d in [3.0_f64, 7.0, 11.0] {
+                    let px = st.x + st.tx * out_t * d;
+                    let pz = st.z + st.tz * out_t * d;
+                    let ys = probe_struct_ys(px, pz);
+                    assert!(!ys.is_empty(), "{name} {lbl} d={d:.0} ({px:.1},{pz:.1}) must be sealed");
+                    let sy = js.surface_at(px, pz, None);
+                    let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    assert!(
+                        max_y <= sy - 0.04,
+                        "{name} {lbl} d={d:.0} portal floor apron must stay strictly under road ({sy:.2}), got {max_y:.2}"
+                    );
+                }
+            }
+        }
+        {
+            let s_end = [-1188.4_f64, -687.5];
+            let n_end = [-1193.7_f64, -721.3];
+            let origin = [0.5 * (s_end[0] + n_end[0]), 0.5 * (s_end[1] + n_end[1])];
+            let dz_v = [s_end[0] - n_end[0], s_end[1] - n_end[1]];
+            let span = dz_v[0].hypot(dz_v[1]);
+            let az = [dz_v[0] / span, dz_v[1] / span];
+            let ax = [az[1], -az[0]];
+            for lx in [-74.0_f64, -71.0, -68.0] {
+                for lz in [-9.0_f64, -8.2] {
+                    let wx = origin[0] + ax[0] * lx + az[0] * lz;
+                    let wz = origin[1] + ax[1] * lx + az[1] * lz;
+                    let cy = js.carpet_y(wx, wz);
+                    let sy = js.surface_at(wx, wz, None);
+                    assert!(
+                        cy <= sy + 0.02,
+                        "8 m terrain carpet must not bulge above West WB Geary trench at lx={lx:.0}, lz={lz:.1} (carpet={cy:.2}, surf={sy:.2})"
+                    );
+                }
+            }
+            // Verify zero walkless-corner phantom sidewalk or curb-wall triangles intrude across
+            // the South or North Fillmore Bridge roadway mouths (`|lx| <= 7.0 m`).
+            let mut mouth_blockers = 0usize;
+            for (ti, tri) in tm.indices.chunks_exact(3).enumerate() {
+                if !matches!(
+                    tm.layers[ti],
+                    eo_street::Layer::Sidewalk | eo_street::Layer::CurbTop | eo_street::Layer::CurbFace | eo_street::Layer::Ramp
+                ) {
+                    continue;
+                }
+                let pts = [tm.positions[tri[0] as usize], tm.positions[tri[1] as usize], tm.positions[tri[2] as usize]];
+                let cx_t = (pts[0][0] + pts[1][0] + pts[2][0]) as f64 / 3.0;
+                let cy_t = (pts[0][1] + pts[1][1] + pts[2][1]) as f64 / 3.0;
+                let cz_t = (pts[0][2] + pts[1][2] + pts[2][2]) as f64 / 3.0;
+                let dx = cx_t - origin[0];
+                let dz = cz_t - origin[1];
+                let lx = dx * ax[0] + dz * ax[1];
+                let lz = dx * az[0] + dz * az[1];
+                if lx.abs() <= 7.0 && ((12.0..=15.5).contains(&lz) || (-16.0..=-12.5).contains(&lz)) && cy_t > 35.0 {
+                    mouth_blockers += 1;
+                }
+            }
+            assert_eq!(
+                mouth_blockers, 0,
+                "Fillmore Bridge North & South roadway mouths must have zero phantom sidewalk or curb-wall triangles"
+            );
+        }
+
+        crate::set_underpass_bridge_fix(None);
+    }
+
+    #[test]
+    fn synthetic_bridge_over_twin_underpass_and_kill_switch() {
+        let _lock = SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = FixGuard;
+        use crate::synthetic::{case, seg, solve, standards};
+        let mut segs = vec![];
+        // Fillmore-like N-S bridge (40 m) spanning twin E-W underpass bores (26 m) separated by 13 m.
+        segs.push(seg("br", 0, "tertiary", 6.1, 5.0, &[[0.0, 20.0], [0.0, -20.0]], true));
+        segs.push(seg("br-s", 0, "tertiary", 6.1, 5.0, &[[0.0, 60.0], [0.0, 20.0]], false));
+        segs.push(seg("br-n", 0, "tertiary", 6.1, 5.0, &[[0.0, -20.0], [0.0, -60.0]], false));
+        // Twin E-W underpass bores at z = +6.5 (EB) and z = -6.5 (WB), 26 m long, with street approaches.
+        segs.push(seg("eb", 0, "primary", 9.15, 0.0, &[[-13.0, 6.5], [13.0, 6.5]], true));
+        segs.push(seg("eb-w", 0, "primary", 6.1, 0.0, &[[-60.0, 6.5], [-13.0, 6.5]], false));
+        segs.push(seg("eb-e", 0, "primary", 6.1, 0.0, &[[13.0, 6.5], [60.0, 6.5]], false));
+        segs.push(seg("wb", 0, "primary", 6.1, 0.0, &[[13.0, -6.5], [-13.0, -6.5]], true));
+        segs.push(seg("wb-e", 0, "primary", 6.1, 0.0, &[[60.0, -6.5], [13.0, -6.5]], false));
+        segs.push(seg("wb-w", 0, "primary", 6.1, 0.0, &[[-13.0, -6.5], [-60.0, -6.5]], false));
+        let ground = |_x: f64, z: f64| -> f64 {
+            if z.abs() <= 12.5 {
+                32.0
+            } else {
+                38.0
+            }
+        };
+        let roads = [("br", 1, true, false), ("eb", 0, false, true), ("wb", 0, false, true)];
+        let opts = crate::StructureOptions { tunnels: true, ..crate::StructureOptions::default() };
+
+        // Run with fix ON.
+        crate::set_underpass_bridge_fix(Some(true));
+        let c_on = case(segs.clone(), &roads, &ground);
+        let mut w_on = solve(&c_on, vec![], opts);
+        let ca = standards();
+        let lane = ca.metric("travel-lane-width-state-highway-min").unwrap();
+        w_on.attach_meshes(&c_on.streets, &ca, &|_| lane).unwrap();
+
+        let br_on = w_on.chains().iter().find(|c| c.pieces.iter().any(|p| p.way == "br")).unwrap();
+        let eb_on = w_on.chains().iter().find(|c| c.pieces.iter().any(|p| p.way == "eb")).unwrap();
+        let wb_on = w_on.chains().iter().find(|c| c.pieces.iter().any(|p| p.way == "wb")).unwrap();
+        assert!(br_on.is_built() && eb_on.is_built() && wb_on.is_built());
+        let br_sw = w_on.tiles.sweeps[br_on.id as usize].as_ref().unwrap();
+        assert!(br_sw.st.iter().any(|s| !s.fill), "bridge over underpass must keep open soffit (fill=false)");
+        assert!(br_sw.st.iter().all(|s| s.barrier == [false, false]), "urban sidewalk bridge must suppress Type 60 highway barriers");
+        assert!(br_sw.st[br_sw.st.len() / 2].depth <= 0.60, "bridge slab depth over underpass should be shallow rigid-frame");
+        let eb_sw = w_on.tiles.sweeps[eb_on.id as usize].as_ref().unwrap();
+        let eb_ti = eb_sw.tunnel.as_ref().unwrap();
+        assert!(eb_ti.plaza_soffit.is_some(), "shallow underpass under bridge must enter flat concrete box regime");
+        let cov_len = eb_sw.st.iter().zip(&eb_ti.covered).filter(|&(_, &c)| c).map(|(s, _)| s.s);
+        let cov_span = cov_len.clone().fold(f64::NEG_INFINITY, f64::max) - cov_len.fold(f64::INFINITY, f64::min);
+        assert!(cov_span >= 14.0, "covered stretch must span bridge footprint, not shrink to 1.7m: {cov_span:.2}");
+        assert!(eb_ti.twin[eb_sw.st.len() / 2][1], "twin bores 13m apart must unite across center median");
+        let roof_top = eb_ti.plaza_soffit.unwrap() + roof_thick(eb_on, eb_ti);
+        let br_mid_y = br_on.y_at(br_on.length() * 0.5);
+        assert!(roof_top <= br_mid_y - 0.05, "underpass roof {roof_top:.3} must stay below bridge deck {br_mid_y:.3}");
+        assert!(w_on.audit_tunnel_headroom(3.66, 2.44).iter().all(|a| a.clears_vehicle));
+
+        // Run with kill switch OFF (`--no-underpass-bridge-fix`): restores legacy behavior.
+        crate::set_underpass_bridge_fix(Some(false));
+        let c_off = case(segs, &roads, &ground);
+        let mut w_off = solve(&c_off, vec![], opts);
+        w_off.attach_meshes(&c_off.streets, &ca, &|_| lane).unwrap();
+        let br_off = w_off.chains().iter().find(|c| c.pieces.iter().any(|p| p.way == "br")).unwrap();
+        let br_off_sw = w_off.tiles.sweeps[br_off.id as usize].as_ref().unwrap();
+        assert!(br_off_sw.st.iter().all(|s| s.barrier == [true, true]), "kill-switch OFF must restore legacy deck barriers");
+        let eb_off = w_off.chains().iter().find(|c| c.pieces.iter().any(|p| p.way == "eb")).unwrap();
+        let eb_off_ti = w_off.tiles.sweeps[eb_off.id as usize].as_ref().unwrap().tunnel.as_ref().unwrap();
+        assert!(eb_off_ti.plaza_soffit.is_none(), "kill-switch OFF must restore legacy non-box tunnel info");
+
+        crate::set_underpass_bridge_fix(None);
+    }
 }

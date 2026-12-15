@@ -242,6 +242,12 @@ pub struct StreetOptions {
     /// embankments keep `Layer::Verge`. Off by default so the `medium` default
     /// and existing verge-bank tests stay unchanged.
     pub urban_curb_edges: bool,
+    /// (`--underpass-bridge-fix` / `--no-underpass-bridge-fix`, env `EO_UNDERPASS_BRIDGE_FIX`)
+    /// General parallel grade-separated trench-side walk clipping, terrain-cap &
+    /// overlay protection against sawtooth spikes, and vertical cast-concrete
+    /// retaining skirts under floating kerbless frontage edges. On by default;
+    /// `--no-underpass-bridge-fix` restores exact legacy behavior for A/B checks.
+    pub underpass_bridge_fix: bool,
 }
 
 /// `--urban-curb-edges` for every street world this process builds (as `set_tapers`).
@@ -735,8 +741,16 @@ impl StreetOptions {
                 _ => {}
             }
         }
+        if let Ok(v) = std::env::var("EO_UNDERPASS_BRIDGE_FIX") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => options.underpass_bridge_fix = true,
+                "0" | "false" | "off" | "no" => options.underpass_bridge_fix = false,
+                _ => {}
+            }
+        }
         // Honor explicit CLI kill switches `--streetscape`, `--sidewalk-blend`,
-        // `--driveway-cuts`, `--real-paving`, `--switchback-streets`, and `--real-switchbacks` (last flag wins).
+        // `--driveway-cuts`, `--real-paving`, `--switchback-streets`,
+        // `--real-switchbacks`, and `--underpass-bridge-fix` (last flag wins).
         for arg in std::env::args_os() {
             if arg == "--streetscape" {
                 options.streetscape = true;
@@ -770,6 +784,10 @@ impl StreetOptions {
                 options.real_switchbacks = true;
             } else if arg == "--no-real-switchbacks" {
                 options.real_switchbacks = false;
+            } else if arg == "--underpass-bridge-fix" {
+                options.underpass_bridge_fix = true;
+            } else if arg == "--no-underpass-bridge-fix" {
+                options.underpass_bridge_fix = false;
             }
         }
         Ok(options)
@@ -923,6 +941,7 @@ impl StreetOptions {
             switchback_streets: switchback_streets(),
             real_switchbacks: real_switchbacks(),
             urban_curb_edges: urban_curb_edges(),
+            underpass_bridge_fix: true,
         };
         if gutter_pan() { built.with_gutter_pan() } else { Ok(built) }
     }

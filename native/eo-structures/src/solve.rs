@@ -664,6 +664,25 @@ pub(crate) fn build(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, st
     // edge, of any other deck of its level), by the column footprint.
     let kerb = KerbRule { curb_top: o.curb_top_width, frontage: limits.frontage, through: limits.through };
     let sites = Sites::new(streets, &paved, kerb);
+    let underpass_fix = crate::underpass_bridge_fix_enabled();
+    // A shallow underpass tunnel (bare earth over it never reaches full bore cover)
+    // opens directly beneath an overhead bridge deck, so deck columns must keep off
+    // its roadway just as they keep off lower surface streets and lower decks.
+    let shallow_tunnel: Vec<bool> = out
+        .iter()
+        .map(|d| {
+            if !underpass_fix || !options.tunnels || d.kind != ChainKind::Tunnel {
+                return false;
+            }
+            let g = &ground[d.id as usize];
+            if g.len() < 2 {
+                return false;
+            }
+            let g_end_min = g[0].min(*g.last().unwrap());
+            let g_max = g.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            g_max - g_end_min < BORE_CLEAR_M + crate::tunnel::ROOF_M
+        })
+        .collect();
     let rooms: Vec<Vec<(f64, Room)>> = out
         .iter()
         .map(|c| {
@@ -674,7 +693,11 @@ pub(crate) fn build(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, st
             // footprint keeps a gap from it.)
             let reach = BENT_FOOTPRINT_MARGIN_M + limits.barrier_base + COLUMN_DECK_GAP_M;
             let free = |p: P2, outside: bool| -> bool {
-                let under = |d: &Chain| d.id != c.id && d.kind != ChainKind::Tunnel && (d.level < c.level || (outside && d.level <= c.level));
+                let under = |d: &Chain| {
+                    d.id != c.id
+                        && (d.kind != ChainKind::Tunnel || shallow_tunnel[d.id as usize])
+                        && (d.level < c.level || (outside && d.level <= c.level))
+                };
                 near(&out, &index, p, reach, &under).is_empty()
             };
             // The closed leaf is carried at its fixed ends. A pier cannot
@@ -687,7 +710,7 @@ pub(crate) fn build(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, st
             bents::place(&sites, c, &free)
         })
         .collect();
-    let (rooms, relaxed_bent_chains) = second_tier(&out, rooms, &index, &sites, &limits);
+    let (rooms, relaxed_bent_chains) = second_tier(&out, rooms, &index, &sites, &limits, &shallow_tunnel);
     let mut rooms_of: Vec<Vec<Room>> = vec![];
     for (c, list) in out.iter_mut().zip(rooms) {
         if c.kind != ChainKind::Deck {
@@ -709,6 +732,48 @@ pub(crate) fn build(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, st
         c.bents = b;
         c.bent_columns = list.iter().map(|(_, rm)| rm.zones.iter().map(|z| [z.lo, z.hi]).collect()).collect();
         rooms_of.push(list.into_iter().map(|x| x.1).collect());
+    }
+    if underpass_fix && options.tunnels {
+        // When a bridge deck spans over one or more shallow underpass bores, the
+        // underpass box abutment and median pier walls support the superstructure as a
+        // rigid-frame slab over each bore (clear span = bore width + walkways + walls),
+        // preventing an oversized single-span girder soffit from hanging down inside the
+        // tunnel bore.
+        let mut depth_caps: Vec<(usize, usize, f64)> = vec![];
+        for (ci, c) in out.iter().enumerate() {
+            if c.kind != ChainKind::Deck || c.depths.is_empty() {
+                continue;
+            }
+            let mut edges = vec![0.0];
+            edges.extend(&c.bents);
+            edges.push(c.length());
+            for (k, span) in edges.windows(2).enumerate() {
+                let mut max_bore_w = 0.0_f64;
+                for &s in &c.stations {
+                    if s < span[0] || s > span[1] {
+                        continue;
+                    }
+                    let f = c.frame(s);
+                    let reach = c.half_at(s) + 3.0;
+                    for (d_id, sd, _) in near(&out, &index, [f.x, f.z], reach, &|d| {
+                        d.id != c.id && d.kind == ChainKind::Tunnel && shallow_tunnel[d.id as usize] && d.level < c.level
+                    }) {
+                        let d = &out[d_id as usize];
+                        let w = 2.0 * (d.half_at(sd) + crate::tunnel::WALKWAY_M + crate::tunnel::WALL_M);
+                        max_bore_w = max_bore_w.max(w);
+                    }
+                }
+                if max_bore_w > 0.0 {
+                    let cap = max_bore_w.max(12.0) * limits.depth_ratio;
+                    if cap < c.depths[k] {
+                        depth_caps.push((ci, k, cap));
+                    }
+                }
+            }
+        }
+        for (ci, k, cap) in depth_caps {
+            out[ci].depths[k] = cap;
+        }
     }
 
     // ---- crossings ------------------------------------------------------------------
@@ -895,7 +960,11 @@ pub(crate) fn build(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, st
         let mut streets_at: BTreeMap<u32, Vec<(usize, f64, f64, f64)>> = BTreeMap::new();
         let mut chains_at: BTreeMap<u32, Vec<(usize, f64, f64, f64)>> = BTreeMap::new();
         let mut chain_span: HashMap<(u32, usize), (f64, f64)> = HashMap::new();
-        let lower = |d: &Chain| d.id != c.id && d.level < c.level && d.kind != ChainKind::Tunnel;
+        let lower = |d: &Chain| {
+            d.id != c.id
+                && d.level < c.level
+                && (d.kind != ChainKind::Tunnel || (underpass_fix && options.tunnels))
+        };
         for (i, &p) in pts.iter().enumerate() {
             // the deck's cross-section at this station: over whatever's
             // roadway it reaches (the crossed way's width plus this deck's
@@ -1196,7 +1265,7 @@ pub(crate) fn build(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, st
         let list = w
             .cross
             .iter()
-            .map(|sp| {
+            .filter_map(|sp| {
                 let clearance = limits.clearance(sp.freeway).unwrap_or(f64::NAN);
                 let mut achieved = f64::INFINITY;
                 if c.heights.len() == c.stations.len() {
@@ -1214,7 +1283,15 @@ pub(crate) fn build(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, st
                         achieved = achieved.min(c.heights[i] - c.depth_at(c.stations[i]) - y_under);
                     }
                 }
-                Crossing { over: sp.over.clone(), chain: sp.chain, freeway: sp.freeway, s0: c.stations[sp.first], s1: c.stations[sp.last], clearance, achieved }
+                // Tunnels solve below the crossing without forcing overhead bridges up;
+                // only publish a tunnel crossing to `Chain::crossings` (and clearance census)
+                // when the solved deck already clears the standard table headroom, while
+                // sweep/clearance helpers also detect shallow underpasses directly.
+                let is_tunnel = sp.chain.is_some_and(|d| out[d as usize].kind == ChainKind::Tunnel);
+                if is_tunnel && (!achieved.is_finite() || achieved < clearance - 1e-6) {
+                    return None;
+                }
+                Some(Crossing { over: sp.over.clone(), chain: sp.chain, freeway: sp.freeway, s0: c.stations[sp.first], s1: c.stations[sp.last], clearance, achieved })
             })
             .collect();
         crossings.push(list);
@@ -1421,7 +1498,7 @@ fn twin_line(c: &Chain, s: f64, d: &Chain, barrier: f64) -> Option<TwinLine> {
 /// the pair then meets `LONGEST_SPAN_M`, else each is placed alone. A
 /// chain keeps its A1b bents unless the new ones leave a shorter longest
 /// span. Every other chain's bents are as A1b placed them.
-fn second_tier(out: &[Chain], rooms: Vec<Vec<(f64, Room)>>, index: &Grid<(u32, u32)>, sites: &Sites, limits: &Limits) -> (Vec<Vec<(f64, Room)>>, usize) {
+fn second_tier(out: &[Chain], rooms: Vec<Vec<(f64, Room)>>, index: &Grid<(u32, u32)>, sites: &Sites, limits: &Limits, shallow_tunnel: &[bool]) -> (Vec<Vec<(f64, Room)>>, usize) {
     let stations = |l: &[(f64, Room)]| -> Vec<f64> { l.iter().map(|x| x.0).collect() };
     let wanting: Vec<bool> = out.iter().zip(&rooms).map(|(c, r)| c.kind == ChainKind::Deck && !eo_data::movable_spans::is_leaf(&c.pieces[0].way) && crate::east_span::readings(c).is_none() && longest_span(c, &stations(r)) > LONGEST_SPAN_M).collect();
     let mut rooms = rooms;
@@ -1433,7 +1510,11 @@ fn second_tier(out: &[Chain], rooms: Vec<Vec<(f64, Room)>>, index: &Grid<(u32, u
     let alone = |c: &Chain, fixed: &[(f64, Room)]| -> Vec<(f64, Room)> {
         let r_least = column_diameter(c.class, 0.0) / 2.0;
         let free = |p: P2, outside: bool| -> bool {
-            let under = |d: &Chain| d.id != c.id && d.kind != ChainKind::Tunnel && (d.level < c.level || (outside && d.level <= c.level));
+            let under = |d: &Chain| {
+                d.id != c.id
+                    && (d.kind != ChainKind::Tunnel || shallow_tunnel[d.id as usize])
+                    && (d.level < c.level || (outside && d.level <= c.level))
+            };
             near(out, index, p, reach, &under).is_empty()
         };
         bents::place_by(c, &mut |s| bents::room_relaxed(sites, c, s, r_least, &free), fixed)
@@ -1448,13 +1529,22 @@ fn second_tier(out: &[Chain], rooms: Vec<Vec<(f64, Room)>>, index: &Grid<(u32, u
                 let free = |p: P2, u: f64| -> bool {
                     let under_m = u.abs() <= hm + bw;
                     let under_d = (u - tl.u).abs() <= tl.half;
-                    let under = |e: &Chain| e.id != m.id && e.id != d.id && e.kind != ChainKind::Tunnel && (e.level < m.level || (!under_m && !under_d && e.level <= m.level));
+                    let under = |e: &Chain| {
+                        e.id != m.id
+                            && e.id != d.id
+                            && (e.kind != ChainKind::Tunnel || shallow_tunnel[e.id as usize])
+                            && (e.level < m.level || (!under_m && !under_d && e.level <= m.level))
+                    };
                     near(out, index, p, reach, &under).is_empty()
                 };
                 return bents::room_shared(sites, m, s, tl, r_least, &free);
             }
             let free = |p: P2, outside: bool| -> bool {
-                let under = |d: &Chain| d.id != m.id && d.kind != ChainKind::Tunnel && (d.level < m.level || (outside && d.level <= m.level));
+                let under = |d: &Chain| {
+                    d.id != m.id
+                        && (d.kind != ChainKind::Tunnel || shallow_tunnel[d.id as usize])
+                        && (d.level < m.level || (outside && d.level <= m.level))
+                };
                 near(out, index, p, reach, &under).is_empty()
             };
             bents::room_relaxed(sites, m, s, r_least, &free)
@@ -1866,16 +1956,45 @@ fn solve_pass(chains: &[Chain], work: &[Work], order: &[u32], held: &BTreeMap<u3
                     for &(i, under) in &sp.at {
                         let y_under = match under {
                             Under::Street(y) => y,
-                            Under::Chain(lo, hi) => {
+                            Under::Chain(s_lo, s_hi) => {
                                 let d = sp.chain.unwrap();
                                 let dc = &chains[d as usize];
+                                if dc.kind == ChainKind::Tunnel {
+                                    // A tunnel solves underneath the crossing; never push an
+                                    // overhead bridge into Hold::EndTooLow, but prevent the deck
+                                    // from sagging below a smooth chord or box-underpass vehicle
+                                    // clearance envelope reachable within both ends' grade cones.
+                                    if crate::underpass_bridge_fix_enabled() && !held.contains_key(&d) {
+                                        if let Some(h) = heights.get(&d) {
+                                            let y_tun = interp_max(&dc.stations, h, s_lo, s_hi) + crown_over(dc, s_lo, s_hi);
+                                            let need = y_tun + 3.66 + crate::tunnel::LIGHT_DROP_M + 0.05 + c.depth_at(c.stations[i]);
+                                            let (y0_opt, y1_opt) = (fixed(0, &node_h), fixed(1, &node_h));
+                                            let chord = match (y0_opt, y1_opt) {
+                                                (Some(y0), Some(y1)) => y0 + (y1 - y0) * (c.stations[i] / c.length().max(1e-6)),
+                                                _ => f64::NEG_INFINITY,
+                                            };
+                                            let mut max_ok = f64::INFINITY;
+                                            if let Some(y0) = y0_opt {
+                                                max_ok = max_ok.min(y0 + w.tau[i]);
+                                            }
+                                            if let Some(y1) = y1_opt {
+                                                max_ok = max_ok.min(y1 + (w.tau[n - 1] - w.tau[i]));
+                                            }
+                                            let target = need.max(chord).min(max_ok - 0.02);
+                                            if target > lo[i] {
+                                                lo[i] = target;
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
                                 if dc.kind == ChainKind::Landmark {
-                                    interp_max(&dc.stations, &dc.heights, lo, hi)
+                                    interp_max(&dc.stations, &dc.heights, s_lo, s_hi)
                                 } else if held.contains_key(&d) {
                                     continue;
                                 } else {
                                     match heights.get(&d) {
-                                        Some(h) => interp_max(&dc.stations, h, lo, hi) + crown_over(dc, lo, hi),
+                                        Some(h) => interp_max(&dc.stations, h, s_lo, s_hi) + crown_over(dc, s_lo, s_hi),
                                         None => continue,
                                     }
                                 }

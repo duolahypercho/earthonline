@@ -152,6 +152,54 @@ pub use joins::{JoinStats, Joined, LEG_LINE_M, RISE_MARGIN_M, build_joined, buil
 pub use clear::{BarrierPoint, ENVELOPE_PAD_M, ENVELOPE_PAD_Y_M, Obstruction, Part};
 pub use streetscape_input::{StaticSectionSource, StreetscapeHandoffSummary, StructureSectionSource};
 
+/// CLI switches for the general bridge-underpass & trench retaining-wall fix
+/// (`--underpass-bridge-fix` / `--no-underpass-bridge-fix`, env `EO_UNDERPASS_BRIDGE_FIX`).
+/// Default ON; `--no-underpass-bridge-fix` cleanly restores exact legacy behavior for A/B comparisons.
+pub const UNDERPASS_BRIDGE_FIX_SWITCH: &str = "--underpass-bridge-fix";
+pub const NO_UNDERPASS_BRIDGE_FIX_SWITCH: &str = "--no-underpass-bridge-fix";
+
+static UNDERPASS_BRIDGE_FIX_OVERRIDE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+/// Explicitly override `--underpass-bridge-fix` for tests or hosts (`None` = read CLI/env).
+pub fn set_underpass_bridge_fix(on: Option<bool>) {
+    let v = match on {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    UNDERPASS_BRIDGE_FIX_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True when the general bridge-underpass & trench retaining-wall geometry fix is active
+/// (default ON; disabled by `--no-underpass-bridge-fix` or `EO_UNDERPASS_BRIDGE_FIX=0`).
+pub fn underpass_bridge_fix_enabled() -> bool {
+    match UNDERPASS_BRIDGE_FIX_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let mut on = true;
+        if let Ok(v) = std::env::var("EO_UNDERPASS_BRIDGE_FIX") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => on = true,
+                "0" | "false" | "off" | "no" => on = false,
+                _ => {}
+            }
+        }
+        for arg in std::env::args() {
+            if arg == "--underpass-bridge-fix" {
+                on = true;
+            } else if arg == "--no-underpass-bridge-fix" {
+                on = false;
+            }
+        }
+        on
+    })
+}
+
 /// Target span between bents (plan metres). INFERRED, structure-only: the
 /// median of the mean spans the FHWA National Bridge Inventory records for
 /// San Francisco freeway viaducts (tmp reference sheet section 1.1: 34 0026
@@ -925,7 +973,7 @@ impl Bore {
             let above = y - floor;
             let ceiling = self
                 .plaza_soffit
-                .map(|top| top - floor + (BORE_ABOVE_M - BORE_CLEAR_M))
+                .map(|top| top - floor + 0.22)
                 .unwrap_or_else(|| {
                     self.island_section.map_or(BORE_ABOVE_M, |section| {
                         section.height(u / reach) + (BORE_ABOVE_M - BORE_CLEAR_M)
@@ -1631,6 +1679,18 @@ impl StructureWorld {
         }
         let (_, ci, s) = best?;
         Some(self.chains[ci as usize].deck_point(s))
+    }
+
+    /// Sample the built swept deck surface `(y_at_point, paved_half_width)` on
+    /// bridge/deck `way` at plan coordinate `(x, z)`, including end-crown and
+    /// cross-slope at the clamped edge offset `u ∈ [-half, +half]`.
+    pub fn deck_surface_at(&self, way: &str, x: f64, z: f64) -> Option<(f64, f64)> {
+        let c = self.chains.iter().find(|c| c.is_built() && c.pieces.iter().any(|p| p.way == way))?;
+        let sw = self.tiles.sweeps.get(c.id as usize)?.as_ref()?;
+        let (s, _) = c.project(x, z);
+        let st = sw.lerp(s.clamp(0.0, c.length()));
+        let u = ((x - st.x) * st.nx + (z - st.z) * st.nz).clamp(-st.half, st.half);
+        Some((sw.top(&st, u), st.half))
     }
 
     /// The top of built chain `chain`'s deck as drawn over (x, z): its

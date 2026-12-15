@@ -462,6 +462,7 @@ world_fields! {
         ground_cut: std::sync::OnceLock::new(),
         ground_water: std::sync::OnceLock::new(),
         node_hulls: std::sync::OnceLock::new(),
+        separated_mouths: std::sync::OnceLock::new(),
         default_surface_parent: None,
         streetscape_topology: Mutex::new(None),
         streetscape_topology_build_lock: Mutex::new(()),
