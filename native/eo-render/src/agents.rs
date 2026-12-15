@@ -1310,11 +1310,19 @@ struct CarRtPipes {
     maps: Option<wgpu::ComputePipeline>,
 }
 
+// The glass list keeps the opaque list's mesh indices. The cull writes zero
+// instances for every mesh without glass, so its empty suffix never needs a
+// draw, even on frames where every agent is visible.
+fn glass_draw_end(meshes: &[eo_agents::GpuMesh]) -> u32 {
+    meshes.iter().rposition(|m| m.glass_count != 0).map_or(0, |i| (i + 1) as u32)
+}
+
 pub struct AgentsGpu {
     enabled: AtomicBool,
     active: AtomicBool,
     count: AtomicU32,
     pub mesh_count: u32,
+    glass_end: u32,
     pub model_count: u32,
     /// (`--muni-livery`) the city bus's model index + 1 (`AgParams::cam.w`); 0 without the switch.
     pub muni_model: u32,
@@ -2569,6 +2577,7 @@ impl AgentsGpu {
             active: AtomicBool::new(false),
             count: AtomicU32::new(0),
             mesh_count,
+            glass_end: glass_draw_end(&lib.meshes),
             model_count: lib.models.len() as u32,
             muni_model: if muni_livery() { lib.model(MUNI_LIVERY_BODY).map_or(0, |m| m + 1) } else { 0 },
             bus_sign: match (bus_sign(), lib.model(BUS_SIGN_BODY)) {
@@ -3357,9 +3366,9 @@ impl AgentsGpu {
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
-        if let Some(pg) = &self.velocity_glass {
+        if let Some(pg) = &self.velocity_glass && self.glass_end != 0 {
             pass.set_pipeline(pg);
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.mesh_count);
+            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
         }
     }
 
@@ -3370,7 +3379,7 @@ impl AgentsGpu {
 
     /// `draw_glass`, and (`--car-rt`) the cars' glass in their traced pipeline (as `draw_opaque_rt`).
     pub fn draw_glass_rt(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
-        if !self.active.load(Ordering::Relaxed) {
+        if self.glass_end == 0 || !self.active.load(Ordering::Relaxed) {
             return;
         }
         let rt = self.car_rt_pipes(rt_bg);
@@ -3385,23 +3394,23 @@ impl AgentsGpu {
         let rebind = rt.is_some_and(|(_, data, _)| !std::ptr::eq(data, &self.data_bg));
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        if let Some((k, _, people)) = &self.people_pipes {
+        if let Some((k, _, people)) = self.people_pipes.as_ref().filter(|(k, ..)| *k < self.glass_end) {
             // (`--car-finish`) the cars' glass and lenses, then the people's in their own pipeline
             pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, *k);
             pass.set_pipeline(people);
             if rebind {
                 pass.set_bind_group(2, &self.data_bg, &[]);
             }
-            pass.multi_draw_indexed_indirect(&self.cmds, (self.mesh_count + k) as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
+            pass.multi_draw_indexed_indirect(&self.cmds, (self.mesh_count + k) as u64 * DRAW_ARGS_BYTES, self.glass_end - k);
         } else {
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.mesh_count);
+            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
             if rebind {
                 pass.set_bind_group(2, &self.data_bg, &[]);
             }
         }
         if let Some(b) = self.bore.get().filter(|_| self.bore_live.load(Ordering::Relaxed)) {
             pass.set_pipeline(&b[1]);
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.mesh_count);
+            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
         }
     }
 
@@ -3437,6 +3446,17 @@ mod enclosed_agent_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn glass_draws_reach_the_last_transparent_mesh_even_after_a_gap() {
+        use super::glass_draw_end;
+        let mut meshes = [eo_agents::GpuMesh::default(); 12];
+        assert_eq!(glass_draw_end(&meshes), 0);
+        for i in [0, 2, 9, 11] {
+            meshes[i].glass_count = 3;
+            assert_eq!(glass_draw_end(&meshes), i as u32 + 1);
+        }
+    }
+
     /// The people's switches (`set_people_contact`, `set_people_capsules`, ...) are process-wide:
     /// the tests that flip them hold this so they do not flip them under one another.
     static PEOPLE_SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
