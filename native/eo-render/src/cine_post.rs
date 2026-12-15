@@ -3606,7 +3606,10 @@ mod tests {
                 assert_eq!(camera.contains("cine.cam2.x"), !clear_water);
                 assert_eq!(camera.contains("cam_grain_photoreal("), photoreal && !clear_water);
                 assert_eq!(camera.contains("cam_grain_filmic("), !photoreal && !clear_water);
-                assert!(camera.contains("hash(pos, look.post2.w)"));
+                assert!(camera.contains("d = display_dither(d, pos);"));
+                let dither = src.split_once("fn display_dither(").unwrap().1.split_once("\n}").unwrap().0;
+                assert!(dither.contains("hash(pos, look.post2.w)"));
+                assert!(dither.contains("hash(pos.yx * 1.31, look.post2.w + 3.7)"));
                 let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("camera validates");
             }
