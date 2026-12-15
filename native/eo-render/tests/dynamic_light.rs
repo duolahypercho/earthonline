@@ -409,10 +409,7 @@ fn traced_gi_shadows_the_lamp_not_the_receiver() {
         ..ShaderFeatures::NONE
     };
     with_shader_features(features, || {
-        let (r, shutter, _) = chamber(&ctx, true);
-        let scene = r.rt_scene().unwrap();
-        let gi = r.rt_gi().unwrap();
-        let rc = r.radiance_cache().unwrap();
+        let (mut r, shutter, _) = chamber(&ctx, true);
         assert!(r.rt_reflect().is_none());
         let cam = Camera::new(Vec3::new(0.0, 2.5, 0.0), 0.0, 0.0, W as f32 / H as f32);
         let (targets, out) = frame_targets(&ctx);
@@ -428,6 +425,17 @@ fn traced_gi_shadows_the_lamp_not_the_receiver() {
         ctx.queue.submit([enc.finish()]);
         let (lights, _) = r.look.sky.lights_readback(&ctx).unwrap();
         assert!(lights.iter().any(|l| l.kind == 11 && l.intensity > 0.0), "missing practical");
+        // The unlit frame skips the RT light-list merge. Populate it once
+        // from the frozen sky lights before toggling the hit-light gate.
+        // Running another complete frame would update the unlit probes.
+        r.look.options.rt_local_lights = true;
+        let scene = r.rt_scene().unwrap();
+        let gi = r.rt_gi().unwrap();
+        let rc = r.radiance_cache().unwrap();
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        scene.sync_dynamic_lights(&mut enc, None, cam.eye, &r.look);
+        ctx.queue.submit([enc.finish()]);
+
         let depth = r.scene_depth(&targets.depth);
         let normal = r.rt_composite().unwrap().view(eo_render::rt_composite::GSlot::N).unwrap();
         let probes = rc.stats().probes_updated;
