@@ -1471,6 +1471,56 @@ mod tests {
     }
 
     #[test]
+    fn train_cell_crossings_match_a_fresh_view_with_riders_and_live_signs() {
+        let mut lib = library();
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let models = eo_agents::rail::install(&mut lib, &root, None, true).unwrap();
+        let deck = eo_landmarks::subway_deck::build_on_terrain(
+            eo_landmarks::subway::station("Embarcadero").unwrap(),
+            eo_landmarks::subway::dimensions().unwrap(),
+            &|_, _| 0.,
+        )
+        .unwrap();
+        let mut network = super::super::Network::from_routes(
+            &mut lib,
+            eo_agents::feed::Ground::Flat,
+            models,
+            eo_landmarks::trains::routes().unwrap(),
+            &eo_landmarks::trains::Datum::from_deck(&deck),
+            None,
+            true,
+        )
+        .unwrap();
+        let mut roster = Roster::cast(&lib).unwrap();
+        roster.assign_with(&mut network.lines, |_, _| true);
+        network.riders = Some(roster);
+
+        for name in ["16th Street Mission", "San Francisco 4th & King Street"] {
+            let [x, z] = network
+                .lines
+                .iter()
+                .find_map(|line| {
+                    let stop = line.r.stops.iter().find(|s| s.name == name)?;
+                    Some(line.path.xz[stop.index])
+                })
+                .unwrap();
+            let mut draw = |focus, time| {
+                let mut agents = vec![];
+                network.append(focus, time, &mut agents, Some(&lib));
+                (agents, network.riders.as_ref().unwrap().nearby.len())
+            };
+            for dx in [-super::super::TILE, super::super::TILE] {
+                draw([x + dx, z, 0.], 5.);
+                let crossing = draw([x, z, 0.], 137.);
+                assert!(crossing.1 > 0, "no waiting places at {name}");
+                // A cut away from all lines leaves no local geometry to reuse.
+                assert!(draw([50000., 50000., 0.], 137.).0.is_empty());
+                assert_eq!(crossing, draw([x, z, 0.], 137.), "{name} from {dx}");
+            }
+        }
+    }
+
+    #[test]
     fn train_riders_follow_each_car_and_leave_its_doorways_clear() {
         let lib = library();
         let roster = Roster::cast(&lib).unwrap();
