@@ -1973,10 +1973,18 @@ mod far_city_tests {
         assert!(city.contains("const LM_PANE_TILT_HI: f32 = GLASS_PANE_TILT;") && !city.contains("const LM_PANE_TILT_HI: f32 = 0.022;"));
         let far = look::with_shader_features(ShaderFeatures { pane_grid: true, ..play }, far_draw);
         assert!(far.contains("const HL_PANEL_TILT: f32 = 2.0 * GLASS_PANE_TILT;") && !far.contains("const HL_PANEL_TILT: f32 = 0.025;"));
-        // the shared model's largest slope (tilt + pillow at a corner + wave), radians: under a
-        // quarter of a degree, where the old far tilts reached 0.7-1.3 degrees
-        let (tilt, bow, wave) = (0.0022_f64, 0.0040_f64, 0.0011_f64);
-        let worst = tilt + bow * (1.0 - 0.45) + wave;
+        // Aligned tilt, bow and wave can exceed the budget even along one axis.
+        // Check the shader's bound on the complete two-axis normal perturbation.
+        let constant = |key: &str| -> f64 {
+            let prefix = format!("const {key}: f32 = ");
+            city.lines().find_map(|s| s.strip_prefix(&prefix)).unwrap().trim_end_matches(';').parse().unwrap()
+        };
+        let (tilt, bow, wave) = (constant("GLASS_PANE_TILT"), constant("GLASS_PANE_BOW"), constant("GLASS_WAVE_SLOPE"));
+        let corner = tilt + bow * (1.0 - 0.45) + wave;
+        let edge = tilt + bow + wave;
+        let worst = constant("GLASS_MAX_SLOPE");
+        assert!(worst > tilt && worst < corner && worst < edge);
+        assert!(city.contains("GLASS_MAX_SLOPE / max(GLASS_MAX_SLOPE, length(slope))"));
         assert!(worst.to_degrees() < 0.25 && 0.022_f64.to_degrees() > 1.2, "{}", worst.to_degrees());
     }
 

@@ -782,6 +782,10 @@ const GLASS_PANE_TILT: f32 = 0.0022;
 const GLASS_PANE_BOW: f32 = 0.0040;
 const GLASS_WAVE_SLOPE: f32 = 0.0011;
 const GLASS_WAVE_M: f32 = 0.30;
+// sf:PANE_GRID+
+// Bound the combined two-axis slope below a quarter degree, including at the edge midpoint.
+const GLASS_MAX_SLOPE: f32 = 0.0043;
+// sf:end
 
 // four uniform 0..1 numbers for the pane keyed by `key` (its cell, and its building or wall)
 fn glass_pane_hash(key: vec3<f32>) -> vec4<f32> {
@@ -800,5 +804,10 @@ fn glass_pane_slope(h: vec4<f32>, q: vec2<f32>, ly: f32, keep: f32, wave_keep: f
     let bow = (h.z * 1.3 - 0.3) * GLASS_PANE_BOW;
     let pillow = vec2<f32>(q.x * (1.0 - 0.45 * q.y * q.y), q.y * (1.0 - 0.45 * q.x * q.x)) * bow;
     let wave = GLASS_WAVE_SLOPE * sin(6.2831853 * (ly / GLASS_WAVE_M + h.w)) * wave_keep;
+// sf:PANE_GRID+
+    let slope = tilt + pillow + vec2<f32>(0.0, wave);
+    return slope * (keep * GLASS_MAX_SLOPE / max(GLASS_MAX_SLOPE, length(slope)));
+// sf:PANE_GRID-
     return (tilt + pillow + vec2<f32>(0.0, wave)) * keep;
+// sf:end
 }
