@@ -4,12 +4,12 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1212,
-  "names": 1977,
+  "features": 1213,
+  "names": 1979,
   "kill_only": 305,
   "opt_in_only": 142,
-  "both_forms": 765,
-  "play_look_on": 243,
+  "both_forms": 766,
+  "play_look_on": 244,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 29,
@@ -22,7 +22,7 @@
   "CA": 59,
   "CH": 45,
   "DA": 2,
-  "GA": 322,
+  "GA": 323,
   "LF": 19,
   "LI": 138,
   "ON": 8,
@@ -42619,6 +42619,43 @@
      "ui": "accepted"
     },
     "--no-young-trees": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "z-stabilize",
+   "on": "--z-stabilize",
+   "off": "--no-z-stabilize",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-15",
+   "added_commit": "e0e1b968",
+   "parser": {
+    "--z-stabilize": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-z-stabilize": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
