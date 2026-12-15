@@ -9,8 +9,14 @@
 //! - `sutter_stockton_ivy_hero`: Lush draping English ivy (*Hedera helix*)
 //!   cascade over Sutter-Stockton Garage (`444 Stockton St`) NW Bush St spandrel.
 
-use eo_landmarks::stockton_tunnel_detail::PortalInputs;
+use eo_landmarks::stockton_tunnel_detail::{
+    BUS_BULB_S_END, BUS_BULB_S_START, PORTAL_MOUTH_SURVEYED, PortalInputs, SUTTER_STOCKTON_SURVEYED,
+};
 use eo_render::authored::{MaterialTable, Uv0HeroLibrary, Uv0HeroPlacement};
+use eo_render::cc0_decals::{
+    DK_BRIDGE_DECK_WEAR, DK_BRIDGE_JOINT_GRIME, DK_BRIDGE_RUST_STREAK, DK_PLAZA_PATINA,
+    DK_STATION_VAULT_STREAK, Decal, WORLD_DECAL_BAND_FLOOR, WORLD_DECAL_BAND_WALL, WorldDecal,
+};
 use eo_render::scene::ObjectKind;
 use eo_structures::{StocktonPortalAnchor, StocktonRampAnchor, StructureWorld};
 use std::path::Path;
@@ -164,6 +170,129 @@ pub fn hero_placements(
         .with_scale([1.15, 1.0, 1.0])
         .with_kind(ObjectKind::Landmark),
     ));
+
+    out
+}
+
+/// Build Y-banded 4K PBR world weathering decals (`cc0_decals`) across the
+/// Stockton Tunnel South Portal, 22 m poured-concrete bus pad, terracotta-red
+/// Muni transit lane, curved 429 Stockton bus bulb, and cantilevered exit ramp:
+/// - `DK_BRIDGE_DECK_WEAR`: dual-wheel tire polish along the red bus lane & concrete bus pad;
+/// - `DK_BRIDGE_JOINT_GRIME`: rear-axle Muni diesel/oil dwell stains & slab saw-cut grime;
+/// - `DK_PLAZA_PATINA`: commuter foot wear on the 429 Stockton bus bulb & cornice rain drips;
+/// - `DK_STATION_VAULT_STREAK`: lower portal pier splash grime & soffit seepage;
+/// - `DK_BRIDGE_RUST_STREAK`: cantilevered concrete ramp parapet runoff streaks.
+pub fn world_decals(
+    surface_at: &dyn Fn(f64, f64) -> f64,
+    ground_at: &dyn Fn(f64, f64) -> f64,
+) -> Vec<Decal> {
+    let mut out = Vec::new();
+    let sutter = eo_data::groundscale::plan(SUTTER_STOCKTON_SURVEYED);
+    let portal_m = eo_data::groundscale::plan(PORTAL_MOUTH_SURVEYED);
+    let dx = portal_m[0] - sutter[0];
+    let dz = portal_m[1] - sutter[1];
+    let len = dx.hypot(dz).max(1.0);
+    let north = [dx / len, dz / len];
+    let east = [-north[1], north[0]];
+    let ax_n = [north[0] as f32, north[1] as f32];
+    let ax_e = [east[0] as f32, east[1] as f32];
+    let st_pt = |s: f64, u: f64| -> [f64; 2] {
+        [sutter[0] + north[0] * s + east[0] * u, sutter[1] + north[1] * s + east[1] * u]
+    };
+
+    // 1. Muni 30/45 dual-wheel tire polish & center grime along the terracotta-red transit lane
+    for (idx, &s) in [14.0_f64, 24.0, 32.0].iter().enumerate() {
+        let p = st_pt(s, -3.20);
+        let y = surface_at(p[0], p[1]) as f32;
+        out.push(
+            WorldDecal::new([p[0] as f32, y, p[1] as f32], ax_n, [5.6, 1.45], DK_BRIDGE_DECK_WEAR, 0.17 + idx as f32 * 0.23)
+                .with_band(WORLD_DECAL_BAND_FLOOR)
+                .with_intensity(1.15)
+                .to_decal(),
+        );
+    }
+
+    // 2. Concrete bus pad (`429 Stockton`) heavy braking skids, diesel/oil rear-axle dwell spots & joint grime
+    let pad_mid_s = 0.5 * (BUS_BULB_S_START + BUS_BULB_S_END);
+    for (idx, &s) in [BUS_BULB_S_START + 3.5, pad_mid_s, BUS_BULB_S_END - 2.5].iter().enumerate() {
+        let p = st_pt(s, -3.20);
+        let y = surface_at(p[0], p[1]) as f32;
+        out.push(
+            WorldDecal::new([p[0] as f32, y, p[1] as f32], ax_n, [4.2, 1.40], DK_BRIDGE_JOINT_GRIME, 0.31 + idx as f32 * 0.19)
+                .with_band(WORLD_DECAL_BAND_FLOOR)
+                .with_alt(true)
+                .with_intensity(1.30)
+                .to_decal(),
+        );
+        // Transverse saw-cut expansion joint grime seam across the concrete bus pad
+        out.push(
+            WorldDecal::new([p[0] as f32, y, p[1] as f32], ax_e, [1.45, 0.55], DK_BRIDGE_JOINT_GRIME, 0.53 + idx as f32 * 0.13)
+                .with_band(WORLD_DECAL_BAND_FLOOR)
+                .with_alt(false)
+                .with_intensity(1.10)
+                .to_decal(),
+        );
+    }
+
+    // 3. Curved 429 Stockton bus bulb & west/east commuter sidewalk foot-traffic patina
+    for (idx, &(s, u, hl, hw)) in [
+        (pad_mid_s, -5.05_f64, 9.5_f64, 1.55_f64),
+        (24.0, -5.85, 11.0, 1.45),
+        (46.0, 5.85, 16.0, 1.65),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let p = st_pt(s, u);
+        let y = surface_at(p[0], p[1]) as f32;
+        out.push(
+            WorldDecal::new([p[0] as f32, y, p[1] as f32], ax_n, [hl as f32, hw as f32], DK_PLAZA_PATINA, 0.11 + idx as f32 * 0.29)
+                .with_band(WORLD_DECAL_BAND_FLOOR)
+                .with_alt(false)
+                .with_intensity(1.10)
+                .to_decal(),
+        );
+    }
+
+    // 4. 1914 Stockton Tunnel South Portal lower pier splash grime & cornice rainwater drips (vertical wall band)
+    let py = surface_at(portal_m[0], portal_m[1]) as f32;
+    for (idx, &u_pier) in [-9.2_f64, -7.1, 7.1, 9.2].iter().enumerate() {
+        let p = [portal_m[0] + east[0] * u_pier, portal_m[1] + east[1] * u_pier];
+        out.push(
+            WorldDecal::new([p[0] as f32, py + 2.2, p[1] as f32], ax_e, [2.2, 1.5], DK_STATION_VAULT_STREAK, 0.21 + idx as f32 * 0.17)
+                .with_band(WORLD_DECAL_BAND_WALL)
+                .with_intensity(1.05)
+                .to_decal(),
+        );
+    }
+    // Upper portal balustrade & cornice rainwater patina streaks
+    out.push(
+        WorldDecal::new([portal_m[0] as f32, py + 6.4, portal_m[1] as f32], ax_e, [11.8, 1.8], DK_PLAZA_PATINA, 0.67)
+            .with_band(WORLD_DECAL_BAND_WALL)
+            .with_alt(true)
+            .with_intensity(1.15)
+            .to_decal(),
+    );
+
+    // 5. Cantilevered Sutter-Stockton Garage exit ramp concrete parapet runoff & exhaust soot streaks
+    let r0 = eo_data::groundscale::plan([1096.4, -1307.3]);
+    let r1 = eo_data::groundscale::plan([1084.4, -1358.9]);
+    let bush = eo_data::groundscale::plan(eo_landmarks::stockton_tunnel_detail::BUSH_STOCKTON_SURVEYED);
+    let y_r0 = surface_at(r0[0], r0[1]) + 3.4;
+    let y_r1 = ground_at(bush[0], bush[1]).max(f64::from(py) + 6.8);
+    for k in 0..4 {
+        let t = (k as f64 + 0.5) / 4.0;
+        let rx = r0[0] + (r1[0] - r0[0]) * t;
+        let rz = r0[1] + (r1[1] - r0[1]) * t;
+        let ry = (y_r0 + (y_r1 - y_r0) * t) as f32;
+        out.push(
+            WorldDecal::new([rx as f32, ry, rz as f32], ax_n, [6.5, 2.4], DK_BRIDGE_RUST_STREAK, 0.41 + k as f32 * 0.17)
+                .with_band(WORLD_DECAL_BAND_WALL)
+                .with_alt(true)
+                .with_intensity(1.05)
+                .to_decal(),
+        );
+    }
 
     out
 }

@@ -825,6 +825,58 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         }
         return None;
     }
+    // Stockton Tunnel South Portal & Sutter-to-Bush corridor civil streetscape:
+    // route every surface to its substrate-matched 4K CC0 PBR scan with strong tangent
+    // normals, calibrated POM relief, and rich urban roughness breakup (never flat untagged vertex color!).
+    if key.starts_with("structure:stockton-tunnel:") {
+        if key.ends_with(":bus-pad") {
+            // Weathered broomed poured-concrete Muni 30/45 bus pad & downtown hardscape courtyards.
+            let set = if layer_of("dirty_concrete").is_some() {
+                "dirty_concrete"
+            } else if layer_of("concrete_floor_worn_001").is_some() {
+                "concrete_floor_worn_001"
+            } else {
+                "concrete_wall_008"
+            };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 1.28, 0.0025, 0.42, 0.96));
+        }
+        if key.ends_with(":red-lane") {
+            // Gritty anti-skid SFMTA terracotta-red Muni transit-only asphalt coating.
+            let set = if layer_of("worn_asphalt").is_some() { "worn_asphalt" } else { "clean_asphalt" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 1.38, 0.003, 0.34, 0.95));
+        }
+        if key.ends_with(":crosswalk") {
+            // Weathered thermoplastic MUTCD yellow school crosswalk bars & white 'BUS ONLY' stencils.
+            let set = if layer_of("worn_asphalt").is_some() { "worn_asphalt" } else { "clean_asphalt" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 1.18, 0.0, 0.26, 0.88));
+        }
+        if key.ends_with(":curb-granite") {
+            // Dressed SF granite curbs, curved 429 Stockton bus bulb & scuffed red towaway curb paint.
+            return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 1.18, 0.0025, 0.38, 0.92));
+        }
+        if key.ends_with(":coping") {
+            // Painted teal-green architectural cast-concrete Bush St stairwell coping.
+            let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 1.10, 0.0, 0.36, 0.88));
+        }
+        if key.ends_with(":tactile") {
+            // Federal Yellow ADA truncated-dome detectable warning mats at Sutter/Stockton curb ramps.
+            let set = if layer_of("TactilePaving003").is_some() { "TactilePaving003" } else { "gravel_floor_03" };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 1.15, 0.0, 0.24, 0.78));
+        }
+        if key.ends_with(":steel") {
+            // Galvanized stairwell guardrails, cast-iron SF storm drain grates & stainless ramp bulkheads.
+            let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.78, 0.0, 0.28, 0.84));
+        }
+        if key.ends_with(":court") {
+            // Textured acrylic athletic rooftop play court (Notre Dame 566 Bush).
+            return Some(cu("gravel_floor_03", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.22, 0.80));
+        }
+        if key.ends_with(":emissive") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.10, 0.0, 0.0, 0.12));
+        }
+    }
     // Harry Bridges Plaza civic furniture & Embarcadero transit boarding island architectural materials:
     // route each specialized surface to its authentic 4K CC0 PBR scan rather than coarse generic fallbacks.
     if key.contains("corridor-plaza:") {

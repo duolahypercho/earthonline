@@ -262,9 +262,16 @@ pub fn build(
         };
     }
 
-    let mut asphalt = MeshBuilder::new("stockton-tunnel:asphalt");
-    let mut sidewalk = MeshBuilder::new("stockton-tunnel:sidewalk");
+    // 9 substrate-calibrated 4K CC0 PBR structure batches (`eo_render::cc0::structure_class_for`):
+    // every single surface gets authentic 4K normal, POM relief & urban roughness breakup!
+    let mut red_lane = MeshBuilder::new("stockton-tunnel:red-lane");
+    let mut bus_pad = MeshBuilder::new("stockton-tunnel:bus-pad");
+    let mut crosswalk = MeshBuilder::new("stockton-tunnel:crosswalk");
+    let mut curb_granite = MeshBuilder::new("stockton-tunnel:curb-granite");
+    let mut coping = MeshBuilder::new("stockton-tunnel:coping");
+    let mut tactile = MeshBuilder::new("stockton-tunnel:tactile");
     let mut steel = MeshBuilder::new("stockton-tunnel:steel");
+    let mut court = MeshBuilder::new("stockton-tunnel:court");
     let mut emissive = MeshBuilder::new("stockton-tunnel:emissive");
     let mut lights: Vec<LandmarkLight> = Vec::new();
     let mut walk_faces: Vec<[[f32; 3]; 3]> = Vec::new();
@@ -315,7 +322,7 @@ pub fn build(
             let p2 = st_pt(s_next, u1);
             let p3 = st_pt(s_next, u0);
             let lift = 0.015;
-            asphalt.add_quad(
+            red_lane.add_quad(
                 [
                     [p0[0], surface_at(p0[0], p0[1]) + lift, p0[1]],
                     [p3[0], surface_at(p3[0], p3[1]) + lift, p3[1]],
@@ -332,7 +339,7 @@ pub fn build(
         let b1 = st_pt(s, lane_u1 + 0.08);
         let b2 = st_pt(s_next, lane_u1 + 0.08);
         let b3 = st_pt(s_next, lane_u1 - 0.06);
-        asphalt.add_quad(
+        crosswalk.add_quad(
             [
                 [b0[0], surface_at(b0[0], b0[1]) + 0.019, b0[1]],
                 [b3[0], surface_at(b3[0], b3[1]) + 0.019, b3[1]],
@@ -344,6 +351,98 @@ pub fn build(
             false,
         );
         s = s_next;
+    }
+
+    // 1B. Weathered White Thermoplastic 'BUS ONLY' Pavement Stencils on the Red Transit Lane
+    //     (MUTCD elongated highway block letters conforming to surface_at + 0.021 m)
+    let stencil_col = rgb(210, 208, 198);
+    let mut stamp_rect = |s0: f64, s1: f64, u0: f64, u1: f64| {
+        let p0 = st_pt(s0, u0);
+        let p1 = st_pt(s0, u1);
+        let p2 = st_pt(s1, u1);
+        let p3 = st_pt(s1, u0);
+        let lift = 0.021;
+        crosswalk.add_quad(
+            [
+                [p0[0], surface_at(p0[0], p0[1]) + lift, p0[1]],
+                [p3[0], surface_at(p3[0], p3[1]) + lift, p3[1]],
+                [p2[0], surface_at(p2[0], p2[1]) + lift, p2[1]],
+                [p1[0], surface_at(p1[0], p1[1]) + lift, p1[1]],
+            ],
+            stencil_col,
+            true,
+            false,
+        );
+    };
+    // Helper draws a 5x7 normalized block glyph inside `[s_lo, s_hi] x [u_lo, u_hi]`
+    let mut draw_glyph = |ch: char, s_lo: f64, s_hi: f64, u_lo: f64, u_hi: f64| {
+        let sw = (s_hi - s_lo) * 0.16;
+        let uw = (u_hi - u_lo) * 0.24;
+        let sm = 0.5 * (s_lo + s_hi);
+        let um = 0.5 * (u_lo + u_hi);
+        match ch {
+            'B' => {
+                stamp_rect(s_lo, s_hi, u_lo, u_lo + uw);
+                stamp_rect(s_hi - sw, s_hi, u_lo, u_hi - uw * 0.3);
+                stamp_rect(sm - sw * 0.5, sm + sw * 0.5, u_lo, u_hi - uw * 0.3);
+                stamp_rect(s_lo, s_lo + sw, u_lo, u_hi - uw * 0.3);
+                stamp_rect(sm, s_hi, u_hi - uw, u_hi);
+                stamp_rect(s_lo, sm, u_hi - uw, u_hi);
+            }
+            'U' => {
+                stamp_rect(s_lo, s_hi, u_lo, u_lo + uw);
+                stamp_rect(s_lo, s_hi, u_hi - uw, u_hi);
+                stamp_rect(s_lo, s_lo + sw, u_lo, u_hi);
+            }
+            'S' => {
+                stamp_rect(s_hi - sw, s_hi, u_lo, u_hi);
+                stamp_rect(sm, s_hi, u_lo, u_lo + uw);
+                stamp_rect(sm - sw * 0.5, sm + sw * 0.5, u_lo, u_hi);
+                stamp_rect(s_lo, sm, u_hi - uw, u_hi);
+                stamp_rect(s_lo, s_lo + sw, u_lo, u_hi);
+            }
+            'O' => {
+                stamp_rect(s_lo, s_hi, u_lo, u_lo + uw);
+                stamp_rect(s_lo, s_hi, u_hi - uw, u_hi);
+                stamp_rect(s_hi - sw, s_hi, u_lo, u_hi);
+                stamp_rect(s_lo, s_lo + sw, u_lo, u_hi);
+            }
+            'N' => {
+                stamp_rect(s_lo, s_hi, u_lo, u_lo + uw);
+                stamp_rect(s_lo, s_hi, u_hi - uw, u_hi);
+                stamp_rect(sm - sw * 0.5, s_hi - sw * 0.5, u_lo + uw, um);
+                stamp_rect(s_lo + sw * 0.5, sm + sw * 0.5, um, u_hi - uw);
+            }
+            'L' => {
+                stamp_rect(s_lo, s_hi, u_lo, u_lo + uw);
+                stamp_rect(s_lo, s_lo + sw, u_lo, u_hi);
+            }
+            'Y' => {
+                stamp_rect(sm, s_hi, u_lo, u_lo + uw);
+                stamp_rect(sm, s_hi, u_hi - uw, u_hi);
+                stamp_rect(sm - sw * 0.5, sm + sw * 0.5, u_lo, u_hi);
+                stamp_rect(s_lo, sm, um - uw * 0.5, um + uw * 0.5);
+            }
+            _ => {}
+        }
+    };
+    // Two 'BUS' / 'ONLY' stencil pairs along the red lane (readable looking north from Sutter!)
+    for &(s_base, word) in &[
+        (13.5_f64, "ONLY"),
+        (17.4_f64, "BUS"),
+        (25.0_f64, "ONLY"),
+        (28.9_f64, "BUS"),
+    ] {
+        let chars: Vec<char> = word.chars().collect();
+        let n = chars.len() as f64;
+        let u_span = if chars.len() == 3 { 1.80 } else { 2.20 };
+        let u_start = -3.21 - 0.5 * u_span;
+        let cell = u_span / n;
+        for (i, &c) in chars.iter().enumerate() {
+            let ua = u_start + (i as f64) * cell + 0.05;
+            let ub = u_start + ((i + 1) as f64) * cell - 0.05;
+            draw_glyph(c, s_base, s_base + 2.25, ua, ub);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -371,7 +470,7 @@ pub fn build(
             let p1 = st_pt(sa, u1);
             let p2 = st_pt(sb, u1);
             let p3 = st_pt(sb, u0);
-            sidewalk.add_quad(
+            bus_pad.add_quad(
                 [
                     [p0[0], surface_at(p0[0], p0[1]) + 0.016, p0[1]],
                     [p3[0], surface_at(p3[0], p3[1]) + 0.016, p3[1]],
@@ -388,7 +487,7 @@ pub fn build(
         let j1 = st_pt(sb, pad_u1);
         let j2 = st_pt(sb + 0.06, pad_u1);
         let j3 = st_pt(sb + 0.06, pad_u0);
-        sidewalk.add_quad(
+        bus_pad.add_quad(
             [
                 [j0[0], surface_at(j0[0], j0[1]) + 0.017, j0[1]],
                 [j3[0], surface_at(j3[0], j3[1]) + 0.017, j3[1]],
@@ -451,19 +550,19 @@ pub fn build(
         let q1 = [b_back[0], y_b_top, b_back[1]];
         let q2 = [b_edge[0], y_b_top, b_edge[1]];
         let q3 = [a_edge[0], y_a_top, a_edge[1]];
-        sidewalk.add_quad([q0, q1, q2, q3], bulb_top_col, false, false);
+        curb_granite.add_quad([q0, q1, q2, q3], bulb_top_col, false, false);
         let f3 = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
         walk_faces.push([f3(q0), f3(q1), f3(q2)]);
         walk_faces.push([f3(q0), f3(q2), f3(q3)]);
 
-        // Red-painted scuffed bullnose curb face facing Stockton St roadway (+East)
+        // Red-painted scuffed granite bullnose curb face facing Stockton St roadway (+East)
         let f0 = [a_edge[0], y_a_bot, a_edge[1]];
         let f1 = [b_edge[0], y_b_bot, b_edge[1]];
-        sidewalk.add_quad([q3, q2, f1, f0], red_curb_col, false, false);
-        // Red-painted top curb lip (0.16 m wide)
+        curb_granite.add_quad([q3, q2, f1, f0], red_curb_col, false, false);
+        // Red-painted top granite curb lip (0.16 m wide) + subtle 1.5 m dressed stone joint reveal
         let a_lip = st_pt(sa, ua - 0.16);
         let b_lip = st_pt(sb, ub - 0.16);
-        sidewalk.add_quad(
+        curb_granite.add_quad(
             [
                 [a_lip[0], y_a_top + 0.004, a_lip[1]],
                 [b_lip[0], y_b_top + 0.004, b_lip[1]],
@@ -474,6 +573,69 @@ pub fn build(
             false,
             false,
         );
+        // Dark mortar joint line separating adjacent 1.5 m SF granite curb blocks
+        let j_a = st_pt(sa, ua - 0.16);
+        let j_b = st_pt(sa + 0.025, ua - 0.16);
+        let j_c = st_pt(sa + 0.025, ua + 0.004);
+        let j_d = st_pt(sa, ua + 0.004);
+        curb_granite.add_quad(
+            [
+                [j_a[0], y_a_top + 0.006, j_a[1]],
+                [j_b[0], y_a_top + 0.006, j_b[1]],
+                [j_c[0], y_a_top + 0.006, j_c[1]],
+                [j_d[0], y_a_top + 0.006, j_d[1]],
+            ],
+            joint_col,
+            false,
+            false,
+        );
+    }
+
+    // 3B. Federal Yellow ADA Truncated-Dome Detectable Warning Mats (`TactilePaving003`)
+    //     at the Sutter & Stockton NW/NE curb ramps + 429 Stockton bus bulb boarding edge!
+    let ada_yellow = rgb(216, 174, 34);
+    for &(s_c, u_c, ds, du) in &[
+        (8.6_f64, -5.25_f64, 0.72_f64, 0.42_f64),
+        (8.6_f64, 5.25_f64, 0.72_f64, 0.42_f64),
+        (46.0_f64, bulb_base_u + bulb_out - 0.40, 1.35_f64, 0.32_f64),
+    ] {
+        let p0 = st_pt(s_c - ds, u_c - du);
+        let p1 = st_pt(s_c - ds, u_c + du);
+        let p2 = st_pt(s_c + ds, u_c + du);
+        let p3 = st_pt(s_c + ds, u_c - du);
+        let w = st_pt(s_c, u_c.signum() * (u_c.abs().max(5.05)));
+        let y_t = surface_at(w[0], w[1]) + 0.015;
+        tactile.add_quad(
+            [[p0[0], y_t, p0[1]], [p3[0], y_t, p3[1]], [p2[0], y_t, p2[1]], [p1[0], y_t, p1[1]]],
+            ada_yellow,
+            false,
+            false,
+        );
+    }
+
+    // 3C. 3D Cast-Iron SF Gutter Storm-Drain Grates (flanking the 429 Stockton bus bulb)
+    //     & Cast-Iron Street Sewer Manhole Frames along Stockton St!
+    let cast_iron_col = rgb(58, 60, 64);
+    let cast_slot_col = rgb(22, 24, 26);
+    for &s_grate in &[BUS_BULB_S_START - 0.5, BUS_BULB_S_END + 1.2] {
+        let gc = st_pt(s_grate, -4.42);
+        let gy = surface_at(gc[0], gc[1]);
+        // Outer recessed cast-iron inlet frame (0.95 m x 0.44 m)
+        steel.add_oriented_box([gc[0], gy, gc[1]], north, east, -0.48, 0.48, -0.02, 0.018, -0.22, 0.22, cast_iron_col, false);
+        // Dark catch-basin throat beneath bars
+        steel.add_oriented_box([gc[0], gy, gc[1]], north, east, -0.42, 0.42, 0.015, 0.019, -0.17, 0.17, cast_slot_col, false);
+        // 7 raised cast-iron drainage ribs across the storm-drain grate
+        for b in 0..7 {
+            let su = -0.36 + (b as f64) * 0.12;
+            steel.add_oriented_box([gc[0], gy, gc[1]], north, east, su - 0.022, su + 0.022, 0.018, 0.026, -0.18, 0.18, cast_iron_col, false);
+        }
+    }
+    // Twin cast-iron SFPUC sewer manhole frames in the roadway carriageway
+    for &(s_mh, u_mh) in &[(22.0_f64, 2.35_f64), (63.5_f64, -2.40_f64)] {
+        let mc = st_pt(s_mh, u_mh);
+        let my = surface_at(mc[0], mc[1]);
+        steel.add_oriented_box([mc[0], my, mc[1]], north, east, -0.38, 0.38, -0.01, 0.020, -0.38, 0.38, cast_iron_col, false);
+        steel.add_oriented_box([mc[0], my, mc[1]], north, east, -0.31, 0.31, 0.018, 0.025, -0.31, 0.31, rgb(74, 76, 80), false);
     }
 
     // Continuous scuffed red towaway curb paint strictly along the ACTUAL west & east curb stones (`u = +-4.74 m`)
@@ -483,7 +645,7 @@ pub fn build(
     ] {
         let mut sc = s_lo;
         while sc < s_hi {
-            let sn = (sc + 4.0).min(s_hi);
+            let sn = (sc + 3.0).min(s_hi);
             let p0 = st_pt(sc, u_curb - 0.09);
             let p1 = st_pt(sc, u_curb + 0.09);
             let p2 = st_pt(sn, u_curb + 0.09);
@@ -492,9 +654,20 @@ pub fn build(
             let w3 = st_pt(sn, u_curb + u_curb.signum() * 0.25);
             let y0 = surface_at(w0[0], w0[1]) + 0.012;
             let y3 = surface_at(w3[0], w3[1]) + 0.012;
-            sidewalk.add_quad(
+            curb_granite.add_quad(
                 [[p0[0], y0, p0[1]], [p3[0], y3, p3[1]], [p2[0], y3, p2[1]], [p1[0], y0, p1[1]]],
                 red_curb_col,
+                false,
+                false,
+            );
+            // Granite curb stone joint line every 3.0 m
+            let j0 = st_pt(sc, u_curb - 0.09);
+            let j1 = st_pt(sc, u_curb + 0.09);
+            let j2 = st_pt(sc + 0.028, u_curb + 0.09);
+            let j3 = st_pt(sc + 0.028, u_curb - 0.09);
+            curb_granite.add_quad(
+                [[j0[0], y0 + 0.003, j0[1]], [j3[0], y0 + 0.003, j3[1]], [j2[0], y0 + 0.003, j2[1]], [j1[0], y0 + 0.003, j1[1]]],
+                joint_col,
                 false,
                 false,
             );
@@ -526,7 +699,7 @@ pub fn build(
             let a2 = bush_pt(leg_e + 1.72, across_c + 0.34);
             let a3 = bush_pt(leg_e - 1.72, across_c + 0.34);
             let lift = 0.022;
-            asphalt.add_quad(
+            crosswalk.add_quad(
                 [
                     [a0[0], surface_at(a0[0], a0[1]) + lift, a0[1]],
                     [a1[0], surface_at(a1[0], a1[1]) + lift, a1[1]],
@@ -547,7 +720,7 @@ pub fn build(
         let a2 = bush_pt(along_c + 0.30, -6.0);
         let a3 = bush_pt(along_c - 0.30, -6.0);
         let lift = 0.020;
-        asphalt.add_quad(
+        crosswalk.add_quad(
             [
                 [a0[0], surface_at(a0[0], a0[1]) + lift, a0[1]],
                 [a1[0], surface_at(a1[0], a1[1]) + lift, a1[1]],
@@ -570,7 +743,7 @@ pub fn build(
         let p_mid = bush_pt(side_e, 5.4);
         let y_bush = surface_at(p_mid[0], p_mid[1]);
         // Low chamfered teal-green concrete coping curb along the stairwell rim (4.6 m long)
-        sidewalk.add_oriented_box(
+        coping.add_oriented_box(
             [p_mid[0], y_bush, p_mid[1]],
             bush_east,
             bush_south,
@@ -641,12 +814,15 @@ pub fn build(
             let cz = a[2] + (b[2] - a[2]) * t;
             let half_w = a[3] + (b[3] - a[3]) * t;
 
-            // Inner west parapet circular stainless bulkhead housing + glowing lens
+            // Inner west parapet circular stainless bulkhead housing + protective cross-guard bars + lens
             let bx = cx + west_n[0] * (half_w + 0.02);
             let bz = cz + west_n[1] * (half_w + 0.02);
             let by = cy + 0.44;
-            steel.add_oriented_box([bx, by, bz], dir, west_n, -0.14, 0.14, -0.14, 0.14, -0.08, 0.02, stainless_col, false);
+            steel.add_oriented_box([bx, by, bz], dir, west_n, -0.15, 0.15, -0.15, 0.15, -0.08, 0.02, stainless_col, false);
             emissive.add_oriented_box([bx, by, bz], dir, west_n, -0.10, 0.10, -0.10, 0.10, -0.095, -0.075, bulkhead_lens_col, true);
+            // Protective horizontal & vertical stainless marine-bulkhead cage bars over frosted lens
+            steel.add_oriented_box([bx, by, bz], dir, west_n, -0.12, 0.12, -0.012, 0.012, -0.108, -0.094, stainless_col, false);
+            steel.add_oriented_box([bx, by, bz], dir, west_n, -0.012, 0.012, -0.12, 0.12, -0.108, -0.094, stainless_col, false);
 
             // Under-ramp soffit 4000K wash luminaire illuminating the column-free 3.8 m east sidewalk!
             let sy = cy - 0.56;
@@ -741,11 +917,11 @@ pub fn build(
     let c_pt = |u: f64, v: f64, dy: f64| -> [f64; 3] {
         [ndv_c[0] + u_court[0] * u + v_court[0] * v, ndv_y + dy, ndv_c[1] + u_court[1] * u + v_court[1] * v]
     };
-    asphalt.add_quad([c_pt(-9.5, -14.5, 0.0), c_pt(9.5, -14.5, 0.0), c_pt(9.5, 14.5, 0.0), c_pt(-9.5, 14.5, 0.0)], court_blue, false, false);
+    court.add_quad([c_pt(-9.5, -14.5, 0.0), c_pt(9.5, -14.5, 0.0), c_pt(9.5, 14.5, 0.0), c_pt(-9.5, 14.5, 0.0)], court_blue, false, false);
     for &ky in &[-10.5_f64, 10.5] {
-        asphalt.add_quad([c_pt(-2.8, ky - 2.6, 0.02), c_pt(2.8, ky - 2.6, 0.02), c_pt(2.8, ky + 2.6, 0.02), c_pt(-2.8, ky + 2.6, 0.02)], court_red, true, false);
+        court.add_quad([c_pt(-2.8, ky - 2.6, 0.02), c_pt(2.8, ky - 2.6, 0.02), c_pt(2.8, ky + 2.6, 0.02), c_pt(-2.8, ky + 2.6, 0.02)], court_red, true, false);
     }
-    asphalt.add_quad([c_pt(-9.0, -0.10, 0.03), c_pt(9.0, -0.10, 0.03), c_pt(9.0, 0.10, 0.03), c_pt(-9.0, 0.10, 0.03)], white_mark, true, false);
+    court.add_quad([c_pt(-9.0, -0.10, 0.03), c_pt(9.0, -0.10, 0.03), c_pt(9.0, 0.10, 0.03), c_pt(-9.0, 0.10, 0.03)], white_mark, true, false);
 
     // Downtown concrete courtyard hardscape pads north of Bush St where baseline shows dark grass voids
     let courtyard_conc = rgb(146, 144, 138);
@@ -756,7 +932,7 @@ pub fn build(
     ] {
         let c = eo_data::groundscale::plan([cx, cz]);
         let y0 = ground_at(c[0], c[1]) + 0.06;
-        sidewalk.add_quad(
+        bus_pad.add_quad(
             [
                 [c[0] - hw, y0, c[1] - hd],
                 [c[0] + hw, y0, c[1] - hd],
@@ -769,7 +945,7 @@ pub fn build(
         );
     }
 
-    // Finalize all 4K CC0 PBR tagged Structures (`kit: None` routes through shared 4K CC0 maps!)
+    // Finalize all 9 calibrated 4K CC0 PBR tagged Structures (`kit: None` routes through shared 4K CC0 maps!)
     let mut structures = Vec::new();
     let mut push = |mb: MeshBuilder, cast: bool, mat: crate::data::Material| {
         if !mb.is_empty() {
@@ -784,10 +960,15 @@ pub fn build(
             });
         }
     };
-    push(asphalt, false, plain_material(0.76, 0.0, "asphalt"));
-    push(sidewalk, true, plain_material(0.78, 0.0, "sidewalk"));
-    push(steel, true, plain_material(0.32, 0.85, "facade-metal"));
-    push(emissive, false, plain_material(0.18, 0.0, "painted-metal"));
+    push(red_lane, false, plain_material(0.68, 0.0, "asphalt"));
+    push(bus_pad, false, plain_material(0.84, 0.0, "concrete"));
+    push(crosswalk, false, plain_material(0.72, 0.0, "asphalt"));
+    push(curb_granite, true, plain_material(0.80, 0.0, "granite"));
+    push(coping, true, plain_material(0.76, 0.0, "concrete"));
+    push(tactile, false, plain_material(0.72, 0.0, "asphalt"));
+    push(steel, true, plain_material(0.34, 0.86, "facade-metal"));
+    push(court, false, plain_material(0.74, 0.0, "asphalt"));
+    push(emissive, false, plain_material(0.16, 0.0, "painted-metal"));
 
     let triangles = structures.iter().map(|s| s.mesh.indices.len() / 3).sum();
     let report = Report {
@@ -835,8 +1016,8 @@ mod tests {
         let on = build(&inputs, &|_, _| 26.5, &|_, _| 26.5);
         set_enabled(None);
 
-        assert_eq!(on.report.structures, 4, "asphalt, sidewalk, steel, emissive batches");
-        assert!(on.report.triangles > 300, "rich corridor civil geometry");
+        assert_eq!(on.report.structures, 9, "9 substrate-calibrated 4K CC0 PBR batches");
+        assert!(on.report.triangles > 600, "rich corridor civil geometry + BUS ONLY stencils + storm grates + ADA mats");
         assert!(on.report.lights >= 6, "portal L5 + ramp L3 + shelter L4 lights");
         assert!(on.report.walk_faces >= 24, "walkable curved bus bulb deck");
     }

@@ -4225,6 +4225,18 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 decals.extend(city_heroes::dolores_park_world_decals(&dolores_ground));
             }
             streets::register_world_decals("city-heroes", decals);
+            if eo_landmarks::stockton_tunnel_detail::enabled() {
+                let st_surface = |x: f64, z: f64| -> f64 {
+                    street_world
+                        .as_deref()
+                        .map(|sw| sw.surface_at(x, z, None))
+                        .unwrap_or_else(|| elevation.ground(x, z))
+                };
+                streets::register_world_decals(
+                    "stockton-tunnel",
+                    stockton_tunnel::world_decals(&st_surface, &elev_ground),
+                );
+            }
         }
     }
     let mut dive_sites = vec![];
