@@ -802,10 +802,11 @@ impl Player {
             speed::WALK_MPS
         };
         let before = self.character.feet();
-        // On steep residential staircases (> 32 deg, e.g. 35-38 deg house flights — zero effect on
-        // SF streets <= 18 deg or 30 deg subway ramps), naturally pace walking speed down from flat
-        // WALK_MPS (1.6 m/s) to realistic human stair cadence (~0.70 m/s -> 1 footstep per tread).
-        let stair_pace = if self.character.grounded && !input.sprint && !crouched && !input.aim {
+        // Slow the walk on an open house's stair ramp. A hillside can have
+        // the same pitch, but its continuous ground has no tread cadence.
+        let stair_pace = if self.character.grounded && !input.sprint && !crouched && !input.aim
+            && world.open_at(before.x, before.z).is_some()
+        {
             world
                 .raycast(before + DVec3::Y * 0.18, DVec3::NEG_Y, 0.42, crate::world::layer::WORLD | crate::world::layer::STREET, None)
                 .filter(|h| h.normal.y < 0.848 && h.normal.y >= 0.70)
