@@ -5770,7 +5770,7 @@ mod tests {
                 let allowed_shadow: &[u32] = &[0, 1, 3, 5, 12, 14, 15, 17, 21, 23, 24];
                 let allowed_refl: &[u32] = &[0, 1, 5, 12, 13, 14, 15, 17, 18, 23, 24, 25, 28];
                 let allowed_rad: &[u32] = &[0, 1, 5, 15, 17, 23, 24, 29];
-                let allowed_rad_down: &[u32] = &[28, 29];
+                let allowed_rad_down: &[u32] = &[1, 28, 29];
                 for (ep_name, allowed) in [
                     ("cl_shadow_main", allowed_shadow),
                     ("cl_shadow_full_main", allowed_shadow),

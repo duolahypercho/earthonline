@@ -2,14 +2,13 @@
 """A local bench bot: benches each open pull request against main and posts the result.
 
 No model is in the loop. launchd starts `bench_bot.py tick` every few minutes; a tick
-lists the open pull requests, and for each new head SHA that changes what `eo-app` is
-built from, it
+lists the open pull requests, and for each new head that needs GPU measurement, it
 
   1. merges the head onto main in its own worktree (the build a merge would ship),
   2. builds `eo-app` release there (one shared CARGO_TARGET_DIR, so builds are incremental),
   3. runs the bench through run-eo.sh (the perf queue: one bench at a time on this Mac)
      with a low ticket, so it takes the GPU only when no session's bench is waiting, on
-     the standard paths only, ROUNDS times, sampling `ps` for other GPU programs while
+     the selected paths and resolutions, ROUNDS times, sampling `ps` for other GPU programs while
      each path runs,
   4. re-runs, alone, any path another GPU program shared, when none is drawing as the run
      ends (it does not wait for one to end: the comment marks a path that stays shared),
@@ -39,6 +38,7 @@ every run's results. Standard library only; Python 3.9.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import glob
@@ -62,9 +62,9 @@ LABEL = "local.earth-online.bench-bot"
 MARKER = "<!-- earth-online-bench-bot -->"
 SKIP_LABEL = "no-bench"
 BENCH_ARGS = ["--bench", "--play-look"]
-# The paths each run draws: eo-app's STANDARD_SEGMENTS (native/eo-app/src/bench.rs), the
+# Full coverage uses eo-app's STANDARD_SEGMENTS (native/eo-app/src/bench.rs), the
 # ones its frame budget is enforced on. Every path would hold the GPU about twice as long
-# (the play-look startup is about 280 s of a run either way); config "segments": "all".
+# (the play-look startup is about 280 s of a run either way).
 STANDARD_PATHS = ["street_walk", "elevated_sweep", "authored_street", "kit_street", "sidewalk_walk"]
 ROUNDS = 2
 MAX_ATTEMPTS = 3
@@ -89,7 +89,7 @@ SWITCH = re.compile(r"^--[a-z0-9][a-z0-9-]*$")
 # taken from a pull request's body.
 RUN_CONTROL = {"--bench", "--out", "--label", "--segments", "--frames", "--warmup", "--drive-frames", "--pace",
                "--worst-frames", "--capture", "--check-max", "--check-budget", "--shots", "--clip", "--play",
-               "--connect", "--server"}
+               "--connect", "--server", "--width", "--height", "--budget-ms"}
 MAX_PR_SWITCHES = 12
 # The line each bench path prints when it ends: "[street_walk] BUDGET 10 ms ...".
 PATH_LINE = re.compile(r"^\[([A-Za-z0-9_.:-]+)\] ")
@@ -141,13 +141,85 @@ def touches_build(files: list[str]) -> bool:
     return False
 
 
-def sha_needs_work(pr_state: dict | None, sha: str, switches: list[str] | tuple = ()) -> bool:
-    """A head is benched once, and again only when its body's `bench-args:` switches change."""
+STREET = {"street_walk", "sidewalk_walk"}
+TARGETS = {
+    "eo-street": STREET, "eo-streetscape": STREET, "eo-props": STREET, "eo-agents": STREET,
+    "eo-frontage": {"kit_street", "sidewalk_walk"},
+    "eo-kit": {"kit_street", "elevated_sweep"},
+    "eo-assets": {"authored_street", "kit_street"},
+    "eo-hills": {"elevated_sweep", "sidewalk_walk"},
+    "eo-landmarks": {"street_walk", "elevated_sweep"},
+    "eo-structures": {"street_walk", "elevated_sweep"},
+    "eo-farshore": {"elevated_sweep"},
+}
+CPU_ONLY = {"eo-net", "eo-server", "eo-player", "eo-sim", "eo-audio", "eo-ui"}
+CORE = {"native/eo-render/src/" + name for name in
+        ("draw.wgsl", "look_light.wgsl", "scene.rs")}
+SIZES = {"1080p": (1920, 1080), "4K": (3840, 2160)}
+
+
+def scope_request(body: str | None) -> str:
+    m = re.search(r"(?im)^\s*bench-scope:[ \t]*(full|major)\s*$", body or "")
+    return m[1].lower() if m else ""
+
+
+def benchmark_plan(files: list[str], body: str = "") -> dict[str, list[str]]:
+    """Union of affected paths. Unknown runtime files keep full 1080p coverage."""
+    scope = scope_request(body)
+    major = scope == "major"
+    paths = set()
+    placements = 0
+    for f in files:
+        if f.startswith(("public/assets/", "public/data/sf/")):
+            if not f.endswith((".NOTICE.txt", ".provenance.json", ".md")):
+                paths.update({"lawn_walk", "park_trail"} if "/ground/" in f else STANDARD_PATHS)
+            continue
+        if not touches_build([f]) or f.endswith(("_tests.rs", "_test.rs")):
+            continue
+        crate = f.split("/")[1]
+        if f.endswith((".wgsl", "Cargo.toml", "Cargo.lock")) or f in CORE:
+            major |= f in CORE
+            paths.update(STANDARD_PATHS)
+        elif crate in CPU_ONLY or f in {"native/eo-app/src/net.rs", "native/eo-app/src/audio.rs",
+                                       "native/eo-app/src/game_lane.rs", "native/eo-app/src/play/counters.rs"}:
+            continue
+        elif re.fullmatch(r"native/assets/blender-buildings/b[0-9]+\.js", f):
+            placements += 1
+        elif f.startswith(("native/assets/audio", "native/assets/radio", "native/assets/animal-sounds")):
+            continue
+        elif f.startswith(("native/eo-app/src/props/vegetation/", "native/eo-props/src/ground_plants/")):
+            paths.update({"park_trail", "hill_scrub", "lawn_walk"})
+        elif f.startswith(("native/eo-app/src/props/", "native/eo-app/src/props.rs")):
+            paths.update(STREET)
+        elif f.startswith("native/assets/") and "manifest" in f:
+            paths.update(STREET | {"kit_street", "authored_street"})
+        elif crate in {"eo-render", "eo-props", "eo-app"} and any(
+                word in f for word in ("vegetation/", "trees", "arbor/", "canopy", "veg_", "ground_plants", "lawn", "sward")):
+            paths.update({"tree_street", "under_crown", "lawn_walk", "park_trail"})
+        elif crate == "eo-render" and Path(f).stem in {"front_yard", "cc0", "cc0_decals"}:
+            paths.update(STREET | {"kit_street", "authored_street"})
+        else:
+            paths.update(TARGETS.get(crate, STANDARD_PATHS))
+    if placements > 1:
+        paths.add("authored_street")
+    if scope:
+        paths.update(STANDARD_PATHS)
+    if not paths:
+        return {}
+    ordered = [p for p in STANDARD_PATHS if p in paths] + sorted(paths.difference(STANDARD_PATHS))
+    return {name: ordered for name in SIZES if major or name == "1080p"}
+
+
+def sha_needs_work(pr_state: dict | None, sha: str, switches: list[str] | tuple = (), scope: str = "") -> bool:
+    """Reconsider a completed head when the requested coverage changes."""
     entry = ((pr_state or {}).get("shas") or {}).get(sha)
     if entry is None:
         return True
+    if entry.get("status") == "skipped":
+        return bool(scope and scope != entry.get("scope"))
     if entry.get("status") in TERMINAL:
-        return entry.get("status") in ("done", "carried") and entry.get("switches", []) != list(switches)
+        return entry.get("status") in ("done", "carried") and (
+            entry.get("switches", []) != list(switches) or entry.get("scope", "") != scope)
     return entry.get("attempts", 0) < MAX_ATTEMPTS
 
 
@@ -173,7 +245,7 @@ def select(prs: list[dict], state: dict, repo: str, authors: list[str]) -> list[
     for pr in prs:
         if not eligible(pr, repo, authors)[0]:
             continue
-        if sha_needs_work(state.get("prs", {}).get(str(pr["number"])), pr["headRefOid"], pr_switches(pr.get("body"))[0]):
+        if sha_needs_work(state.get("prs", {}).get(str(pr["number"])), pr["headRefOid"], pr_switches(pr.get("body"))[0], scope_request(pr.get("body"))):
             out.append(pr)
     def first_seen(pr):
         entry = state.get("prs", {}).get(str(pr["number"]), {}).get("shas", {}).get(pr["headRefOid"], {})
@@ -324,6 +396,8 @@ def comment_body(r: dict, history: list[dict], home: str) -> str:
     head, main = r["head"][:10], r.get("main", "")[:10]
     lines = [MARKER, f"### Frame cost: `{head}` merged onto main `{main}`", ""]
     status = r["status"]
+    if r.get("coverage"):
+        lines += [r["coverage"], ""]
     if status == "queued":
         lines.append(f"Queued for the local bench bot (position {r.get('position', '?')}). "
                      "This comment is edited when the bench starts and when it ends; no session needs to bench this head.")
@@ -383,6 +457,17 @@ def comment_body(r: dict, history: list[dict], home: str) -> str:
               "to bench both sides with switches the standard runs leave off.</sub>"]
     body = sanitize("\n".join(lines), home)
     return body if len(body) < 60000 else body[:60000] + "\n\n(truncated)"
+
+
+def budget_failures(runs):
+    """Check the final path samples, including any spliced reruns."""
+    failed = set()
+    for folder in runs:
+        report = load_json(next(Path(folder).glob("bench-*.json")), {})
+        for segment in report["segments"]:
+            if any(segment["budget"].get(key) != "PASS" for key in ("median_verdict", "p95_verdict", "max_verdict")):
+                failed.add(segment["name"])
+    return sorted(failed)
 
 
 def verdict_line(table: str) -> str:
@@ -561,8 +646,10 @@ class Bot:
     def builds_same(self, old: str, new: str) -> bool:
         """True when `new` changes no file eo-app is built from since `old` (both fetched);
         False when git cannot tell (an object gone), so the head is benched."""
-        r = sh(["git", "-C", self.repo_dir, "diff", "--name-only", old, new], check=False, timeout=120)
-        return r.returncode == 0 and not touches_build(r.stdout.split())
+        r = sh(["git", "-C", self.repo_dir, "diff", "--name-only", "--no-renames", "-z", old, new], check=False, timeout=120)
+        return r.returncode == 0 and not any(
+            touches_build([f]) or f.startswith(("public/assets/", "public/data/sf/"))
+            for f in r.stdout.split("\0"))
 
     # -- worktrees and builds
 
@@ -676,10 +763,16 @@ class Bot:
                     kill_tree(child.pid)
                 self.child = None
         found = sorted(glob.glob(str(dest / "bench-*.json")))
-        if not found:
+        if rc != 0 or len(found) != 1:
             raise RunFailed(label, rc, out / f"{label}.log")
         result = load_json(Path(found[0]), {})
         names = [s["name"] for s in result.get("segments", [])]
+        expected = args + (extra or [])
+        for flag in ("--width", "--height"):
+            if flag in expected and result.get("settings", {}).get(flag[2:]) != int(expected[expected.index(flag) + 1]):
+                raise BotError(f"{label}: unexpected {flag} in benchmark output")
+        if "--segments" in expected and set(names) != set(expected[expected.index("--segments") + 1].split(",")):
+            raise BotError(f"{label}: incomplete benchmark paths: {names}")
         windows = path_windows(lines, names, t0)
         busy = [s for s in samples if s[1]]
         disturbed = disturbed_paths(windows, busy, names, pad=poll)
@@ -749,8 +842,9 @@ class Bot:
         script, desc = self.bench_ab()
         cmd = [sys.executable, "-I", str(script), "compare", "--base", *base, "--new", *new, "--md", "--json", str(out / "compare.json")]
         r = sh(cmd, timeout=300)
-        (out / "compare.md").write_text(r.stdout)
-        return r.stdout, desc
+        table = r.stdout.replace(" (over budget unloaded)", "") if out.name == "4K" else r.stdout
+        (out / "compare.md").write_text(table)
+        return table, desc
 
     # -- main's runs, once per key
 
@@ -768,7 +862,7 @@ class Bot:
         if entry:
             return entry
         external = bool(self.cfg.get("external"))
-        out = self.home / "results" / "main" / f"{main_sha[:12]}-{key}"
+        out = self.home / "results" / "main" / f"{main_sha[:12]}-{key}-{int(now())}"
         log.info("main %s: no cached runs (key %s); building and benching main", main_sha[:10], key)
         wt = self.worktree("main-wt", main_sha)
         try:
@@ -794,6 +888,17 @@ class Bot:
             log.error("posting on #%d failed: %s", pr["number"], e)
         self.save()
 
+    @contextmanager
+    def profile(self, name, paths):
+        original = self.cfg
+        width, height = SIZES[name]
+        args = [*original["bench_args"], "--width", str(width), "--height", str(height)]
+        self.cfg = dict(original, bench_args=args, segments=paths)
+        try:
+            yield
+        finally:
+            self.cfg = original
+
     def bench_pr(self, pr: dict, main_sha: str) -> None:
         n, head = pr["number"], pr["headRefOid"]
         switches, ignored = pr_switches(pr.get("body"))
@@ -805,13 +910,13 @@ class Bot:
         out = self.home / "results" / f"pr-{n}" / f"{head[:12]}-{main_sha[:12]}"
         out.mkdir(parents=True, exist_ok=True)
         rounds = int(self.cfg.get("rounds", ROUNDS))
-        args = " ".join(run_args(self.cfg, switches))
+        profiles = pr["profiles"]
+        coverage = " / ".join(f"{name} · {', '.join(paths)}" for name, paths in profiles.items())
         base = {"head": head, "main": main_sha, "machine": self.machine, "started": stamp(),
-                "switches": switches, "ignored_switches": ignored,
+                "switches": switches, "ignored_switches": ignored, "profiles": profiles, "coverage": coverage,
                 "assets": ("`external/` linked (the live checkout's optional assets)" if self.cfg.get("external")
                            else "no `external/` (no people, CC0 scans or sign art)"),
-                "plan": ("" if self.cached_baseline(main_sha, switches)[1] else f"main's {rounds} runs first (none cached for this main), then ")
-                        + f"merge, build, {rounds} x `eo-app {args}`"}
+                "plan": f"{rounds} runs per resolution against matching main runs"}
 
         follow = {"head": head}
 
@@ -831,7 +936,11 @@ class Bot:
 
         self.post(pr, dict(base, status="running"))
         try:
-            mainrun = self.baseline(main_sha, switches)
+            baselines = {}
+            for name, paths in profiles.items():
+                head_check()
+                with self.profile(name, paths):
+                    baselines[name] = self.baseline(main_sha, switches)
             head_check()
             wt = self.worktree("pr-wt", main_sha)
             if not self.merge(wt, head):
@@ -839,21 +948,30 @@ class Bot:
                                    reason=f"The head does not merge cleanly onto main `{main_sha[:10]}`; merge main into the branch and push."))
             merged = self.git("rev-parse", "HEAD", cwd=wt)
             binary = self.build(wt, "pr", out)
-            dirs, disturbed, reruns = self.bench_side(binary, wt, out, "new", head_check, switches)
-            table, ab = self.compare(mainrun["runs"], dirs, out)
-            all_disturbed = {**{f"main {k}": v for k, v in (mainrun.get("disturbed") or {}).items()}, **disturbed}
-            all_reruns = {**{f"main {k}": v for k, v in (mainrun.get("reruns") or {}).items()}, **reruns}
-            run_eo = self.cfg["run_eo"]
-            cmds = [
-                f"git merge --no-ff {head[:10]}   # onto main {main_sha[:10]} -> {merged[:10]}",
-                "CARGO_BUILD_JOBS=6 cargo build --release -p eo-app   # shared CARGO_TARGET_DIR",
-                f"EO_RUN_PRIORITY=low {run_eo} eo-app {args} --out new-N --label new-N   # N = 1..{rounds}; main-N the same, cached",
-                f"python3 native/tools/bench_ab.py compare --base main-1..{rounds} --new new-1..{rounds} --md",
-            ]
-            if all_reruns:
-                cmds.append(f"EO_RUN_PRIORITY=low {run_eo} eo-app {' '.join([*self.cfg['bench_args'], *switches])} --segments <shared paths>"
-                            " --label <run>-rerun   # spliced into <run>")
-            verdict = verdict_line(table)
+            tables, verdicts = [], []
+            cmds = [f"git merge --no-ff {head[:10]}   # onto main {main_sha[:10]} -> {merged[:10]}",
+                    "cargo build --release -p eo-app"]
+            all_disturbed, all_reruns = {}, {}
+            for name, paths in profiles.items():
+                mainrun = baselines[name]
+                folder = out / name
+                folder.mkdir(exist_ok=True)
+                with self.profile(name, paths):
+                    args = shlex.join(run_args(self.cfg, switches))
+                    cmds.append(f"EO_RUN_PRIORITY=low {self.cfg['run_eo']} eo-app {args}  # {rounds} runs per side")
+                    dirs, disturbed, reruns = self.bench_side(binary, wt, folder, "new", head_check, switches)
+                table, ab = self.compare(mainrun["runs"], dirs, folder)
+                if name == "1080p":
+                    failures = budget_failures(dirs)
+                    table += "\n\n1080p median, p95 or max over budget (load-sensitive): " + (", ".join(failures) or "none")
+                title = name if name == "1080p" else "4K (diagnostic only)"
+                tables.append(f"#### {title}\n\n{table}")
+                verdicts.append(f"{name} {verdict_line(table)}")
+                for result, field, current in [(all_disturbed, "disturbed", disturbed), (all_reruns, "reruns", reruns)]:
+                    result.update({f"{name} main {k}": v for k, v in mainrun[field].items()})
+                    result.update({f"{name} {k}": v for k, v in current.items()})
+            table = "\n\n".join(tables)
+            verdict = " / ".join(verdicts)
             try:
                 head_check()  # a last look: a docs push in the final minutes is carried too
             except Superseded:
@@ -861,19 +979,19 @@ class Bot:
             if follow["head"] != head:
                 base["carried_to"] = follow["head"]
                 ps["shas"][follow["head"]] = {"first_seen": now(), "status": "carried", "from": head,
-                                               "switches": switches, "ended": now()}
+                                               "switches": switches, "scope": entry.get("scope", ""), "ended": now()}
             self.finish(pr, entry, dict(
                 base, status="done", table=table, verdict=f"**{verdict}**" if verdict else "",
                 disturbed=all_disturbed, reruns=all_reruns, bench_ab=ab, commands=cmds,
-                baseline=f"{len(mainrun['runs'])} runs, {stamp(mainrun['when'])} (cached per main SHA, bench arguments and machine)",
-                new_runs=f"{len(dirs)} runs, ended {stamp()}"), summary=verdict or "done")
+                baseline=", ".join(f"{key} {stamp(val['when'])}" for key, val in baselines.items()),
+                new_runs=f"{rounds} runs per resolution, ended {stamp()}"), summary=verdict or "done")
         except BuildFailed as e:
             self.finish(pr, entry, dict(base, status="build_failed", reason="`cargo build --release -p eo-app` failed on the merge.",
                                         log_tail=tail(e.log)))
         except RunFailed as e:
             entry["status"] = "error"
             log.error("#%d: %s", n, e)
-            self.post(pr, dict(base, status="error", reason=f"The bench run {e.label} wrote no result (exit {e.rc}); "
+            self.post(pr, dict(base, status="error", reason=f"The bench run {e.label} failed or wrote no unique result (exit {e.rc}); "
                                f"it is retried, {MAX_ATTEMPTS} attempts at most.", log_tail=tail(e.log)))
         except Superseded:
             entry["status"] = "superseded"
@@ -901,8 +1019,7 @@ class Bot:
     # -- a tick
 
     def plan(self) -> tuple[str, list[dict]]:
-        """Fetches main and the selected heads; marks heads that touch no built file as
-        skipped. Returns (main SHA, pull requests to bench)."""
+        """Fetch main and eligible heads and select comparisons from the full PR diff."""
         prs = self.gh.open_prs()
         main_sha = self.fetch("refs/heads/main", "refs/bench-bot/main")
         open_numbers = {str(p["number"]) for p in prs}
@@ -923,21 +1040,63 @@ class Bot:
                 continue
             entry = self.pr_state(n)["shas"].setdefault(head, {"first_seen": now()})
             mb = self.git("merge-base", "refs/bench-bot/main", head)
-            files = self.git("diff", "--name-only", mb, head).split()
-            if not touches_build(files):
-                entry.update(status="skipped", reason="changes nothing eo-app is built from", ended=now())
-                log.info("#%d %s: skipped (no built file among %d changed)", n, head[:10], len(files))
+            files = self.git("diff", "--name-only", "--no-renames", "-z", mb, head).strip("\0").split("\0")
+            plan = benchmark_plan(files, pr.get("body"))
+            scope = scope_request(pr.get("body"))
+            switches = pr_switches(pr.get("body"))[0]
+            if entry.get("scope", "") != scope or entry.get("switches", []) != switches:
+                entry.update(status="queued", attempts=0)
+            entry.update(scope=scope, switches=switches)
+            pr["profiles"] = plan
+            if not plan:
+                entry.update(status="skipped", reason="no scene benchmark needed", ended=now())
+                log.info("#%d %s: skipped (no scene benchmark needed)", n, head[:10])
+                if self.dry:
+                    print(f"#{n} {head[:10]} skip scene benchmark")
                 continue
             last = self.pr_state(n).get("last") or {}
-            switches = pr_switches(pr.get("body"))[0]
-            if last.get("head") not in (None, head) and last.get("switches", []) == switches and self.builds_same(last["head"], head):
-                entry.update(status="carried", ended=now(), switches=switches, **{"from": last["head"]})
+            if (last.get("head") not in (None, head) and last.get("switches", []) == switches
+                    and last.get("profiles") == plan and self.builds_same(last["head"], head)):
+                entry.update(status="carried", ended=now(), **{"from": last["head"]})
                 log.info("#%d %s: carried from %s (no built file changed)", n, head[:10], last["head"][:10])
                 self.post(pr, dict(last, carried_to=head))
                 continue
             todo.append(pr)
         self.save()
         return main_sha, todo
+
+    def nightly(self, main_sha, clock):
+        """Refresh full baselines once in the local overnight window, after PRs."""
+        if not 2 <= clock.hour < 6:
+            return
+        day = clock.date().isoformat()
+        for name in SIZES:
+            history = self.state.setdefault("nightly", {})
+            previous = history.get(name, {})
+            if previous.get("day") == day:
+                continue
+            if self.dry:
+                print(f"nightly main {day} {name}")
+                continue
+            self.check_pause()
+            with self.profile(name, STANDARD_PATHS):
+                # Reuse today's PR baseline if one was already measured.
+                self.cfg["main_max_age_h"] = clock.hour + clock.minute / 60
+                current = self.baseline(main_sha)
+            out = self.home / "results" / "nightly" / day / name
+            out.mkdir(parents=True, exist_ok=True)
+            result = dict(current, day=day)
+            if name == "1080p":
+                result["budget_failures"] = budget_failures(current["runs"])
+            if (previous.get("runs") and previous.get("machine") == current.get("machine")
+                    and previous.get("args") == current.get("args") and previous.get("external") == current.get("external")
+                    and all(Path(d).exists() for d in previous["runs"])):
+                table, _ = self.compare(previous["runs"], current["runs"], out)
+                result["comparison"] = verdict_line(table)
+            save_json(out / "summary.json", result)
+            history[name] = result
+            self.save()
+            log.info("nightly %s %s: %s", day, name, out)
 
     def tick(self) -> int:
         fixed = recover(self.state)
@@ -955,8 +1114,9 @@ class Bot:
                 self.post(pr, {"status": "queued", "head": pr["headRefOid"], "main": main_sha, "position": pos})
                 entry["announced"] = main_sha
         if self.dry:
+            self.nightly(main_sha, dt.datetime.now())
             for pr in todo:
-                print(f"#{pr['number']} {pr['headRefOid'][:10]} {pr['title']}")
+                print(f"#{pr['number']} {pr['headRefOid'][:10]} {pr['title']} {pr['profiles']}")
             return 0
         for pr in todo:
             self.check_pause()
@@ -965,6 +1125,7 @@ class Bot:
                 continue
             log.info("#%d %s: bench against main %s", pr["number"], pr["headRefOid"][:10], main_sha[:10])
             self.bench_pr(pr, main_sha)
+        self.nightly(main_sha, dt.datetime.now())
         return 0
 
 
@@ -992,7 +1153,6 @@ def default_config(home: Path, repo_dir: Path | None) -> dict:
         "run_eo": str(Path.home() / "Code/earth/eo-critic/tools/run-eo.sh"),
         "external": str(ext) if ext and ext.is_dir() else "",
         "bench_args": BENCH_ARGS,
-        "segments": STANDARD_PATHS,
         "rounds": ROUNDS,
         "authors": [REPO.split("/")[0]],
         "jobs": 6,
@@ -1094,6 +1254,9 @@ def status(cfg: dict) -> int:
         for sha, e in pr.get("shas", {}).items():
             when = stamp(e.get("ended") or e.get("started") or e.get("first_seen"))
             print(f"  #{n} {sha[:10]} {e.get('status', '?'):12} attempts {e.get('attempts', 0)}  {when}")
+    for name, e in state.get("nightly", {}).items():
+        print(f"nightly {e['day']} {name} {e['main'][:10]} {e.get('comparison', '')} "
+              f"budget failures: {e.get('budget_failures', 'diagnostic only')}")
     for key, e in state.get("main_cache", {}).items():
         print(f"  main {e['main'][:10]} {key} {len(e['runs'])} runs {stamp(e['when'])}")
     return 0

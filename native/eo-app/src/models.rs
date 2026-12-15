@@ -822,7 +822,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.stable_shadows = crate::last_switch("stable-shadows").unwrap_or(false);
     features.daylight_highlights = crate::last_switch("daylight-highlights").unwrap_or(false);
     features.shade_tone = light.has(light_sw::SHADE_TONE);
-    features.surface_lighting = crate::last_switch("surface-lighting").unwrap_or(false);
+    features.tree_tone = args.props && args.props2.tree_tone;
+    let profiled;
+    if features.physical_materials {
+        profiled = eo_render::finish::with_profiles(materials, &set.materials.names);
+        materials = &profiled;
+    }
     features.cladding_finish = crate::last_switch("cladding-finish").unwrap_or(false);
     features.skip_cladding_flood = !crate::last_switch("cladding-flood").unwrap_or(true);
     features.continuous_surfaces = crate::last_switch("continuous-surfaces").unwrap_or(false);
@@ -1059,15 +1064,16 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         features.drs = true;
     }
     eo_render::look::set_shader_features(features);
-    let cluster_set = crate::cluster_scene::prepare(world, args)?;
-    let mut r = Renderer::from_init_with_clusters(
+    let extra_indices = model_i + kit.index_capacity + street.index_capacity + structures.index_capacity;
+    let cluster_set = crate::cluster_scene::prepare(world, args, ctx, extra_indices)?;
+    let mut r = Renderer::from_init_with_maps(
         ctx,
         &RendererInit {
             vertices: &world.scene.vertices,
             indices: &world.scene.indices,
             objects: &objects,
             extra_vertices: model_v + kit.vertex_capacity + street.vertex_capacity + structures.vertex_capacity, // model_v / model_i
-            extra_indices: model_i + kit.index_capacity + street.index_capacity + structures.index_capacity,
+            extra_indices,
             materials,
             groups: &groups,
             hlod_enter_m: set.hlod_enter_m,
@@ -1095,6 +1101,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.park.as_ref().and_then(|p| p.margins.as_ref()),
         park_surface.as_ref(),
         cluster_set,
+        Some(&set.materials.gltf_maps),
     )?;
     if crate::last_switch("light-samples") == Some(true) {
         let points: Vec<[f32; 2]> = match std::env::var_os("EO_LIGHT_SAMPLES") {

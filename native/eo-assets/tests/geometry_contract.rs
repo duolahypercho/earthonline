@@ -34,7 +34,7 @@ fn finite<const N: usize>(rows: &[[f32; N]], count: usize, semantic: &str) -> Re
     Ok(())
 }
 
-// Existing vehicle exports contain twelve collapsed mirror parts. They are
+// Existing vehicle exports contain ten collapsed mirror parts. They are
 // tracked by the file, mesh, primitive, material and exact stream dimensions.
 // A correction needs no exception, and another collapsed part must fail.
 fn known_empty_part(path: &Path, mesh: &gltf::Mesh<'_>, p: &gltf::Primitive<'_>) -> bool {
@@ -53,7 +53,7 @@ fn known_empty_part(path: &Path, mesh: &gltf::Mesh<'_>, p: &gltf::Primitive<'_>)
         (127, Some("Mirror_R_Stalk.002"), 0, Some("VehicleTrimBlack"), Some(30), Some(168)) => file("fleet-v3/wagon-lod1.glb"),
         (1, Some("Door_FL"), 4, Some("VehicleMirror"), Some(82), Some(240)) |
         (2, Some("Door_FR"), 4, Some("VehicleMirror"), Some(82), Some(240)) =>
-            file("studio-cars/compactHatchSport-lod0.glb") || file("studio-cars/sedanLuxe-lod0.glb"),
+            file("studio-cars/sedanLuxe-lod0.glb"),
         _ => false,
     }
 }

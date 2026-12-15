@@ -105,6 +105,28 @@ fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
     return res;
 }
 
+// --gi-color-bleed. The gathered HDR already carries visible bounces
+// from previous frames. For unresolved directions, replace the albedo-only
+// AO return with a diffuse cavity estimate seeded by that measured light B.
+// With local reflectance rho and hidden solid angle h, orders 2 and up are
+// B*(h*rho) + B*(h*rho)^2 + ... . Use a shared scale to preserve hue.
+// The energy removed from the analytic approximation (w) pays for the
+// new return (rgb) after the receiver multiplies both by diffuse.
+// Zero measured flux keeps the fallback. Neither term adds a second sky.
+fn gi_cavity_return(gather: vec4f, diffuse: vec3f, analytic: vec3f) -> vec4f {
+    // An open hemisphere or zero incident flux makes every order vanish.
+    if (transport_fast() && (gather.a >= 1.0 || all(gather.rgb <= vec3f(0.0)))) {
+        return vec4f(0.0);
+    }
+    let rho = clamp(diffuse, vec3f(0.0), vec3f(0.8));
+    let q = rho * saturate(1.0 - gather.a);
+    let orders = max(gather.rgb, vec3f(0.0)) * q / (vec3f(1.0) - q);
+    let capacity = dot(diffuse, max(analytic, vec3f(0.0)));
+    let measured = dot(diffuse, orders);
+    let total = max(measured + capacity, 1e-8);
+    return vec4f(orders * (capacity / total), measured / total);
+}
+
 /// (`--ao-albedo`, SF_AO_ALBEDO) the same fit at the surface's own diffuse
 /// albedo, per channel (Jimenez, Wu, Pesce and Jarabo, "Practical Real-Time
 /// Strategies for Accurate Indirect Occlusion", 2016, eq. 10: the light the

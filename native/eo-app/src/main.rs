@@ -216,6 +216,7 @@ pub struct Args {
     pub cache_dir: Option<std::path::PathBuf>,
     /// Do not read or write any cache: every model cooked from its GLB.
     pub no_cache: bool,
+    pub no_pbr_maps_cache: bool,
     /// (`--no-street-world-cache`) Build the street world even when the cache
     /// holds it for these inputs, and write it again (`streets::WorldCache`).
     pub no_street_world_cache: bool,
@@ -321,6 +322,7 @@ pub struct Args {
     /// `play_look_defaults`), applied before the world loads; None without
     /// them, the frame as before.
     pub play_globals: Option<play::PlayGlobals>,
+    pub(crate) geometry: cluster_scene::Geometry,
     /// (`--npc-life`; off by default: no tier, `--play` or `--play-look` turns it on)
     /// persistent residents with routines, cars, stalls, social encounters and
     /// handheld props (eo-sim `life`; quality.rs `NpcLifeOptions`).
@@ -348,7 +350,7 @@ pub struct Args {
     /// with UV0-mapped maps, its practicals, sliding doors and collision, the street props
     /// off its floor and doorway; with `--npc-life` the residents shop in it.
     pub supermarket: bool,
-    /// (`--gas-station`; off by default: no tier, not in the play look) the hand-built
+    /// (`--gas-station`; on in the play look) the hand-built
     /// fuel station on 19th Avenue (gas_station.rs): its canopy, pump islands, dispensers,
     /// shop, interior and price pylon in place of the two records' kit boxes, with its
     /// own collision.
@@ -557,6 +559,9 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     let far = surveyed && a.props2.tree_impostors && a.props2.photoreal_impostors;
     eo_props::survey_models::set_natural_leaves(a.props && a.props2.natural_leaves);
     eo_props::survey_models::configure(surveyed && a.props2.photoreal_trees, far);
+    eo_props::survey_models::collection::set_street_pack(
+        surveyed && a.props2.photoreal_trees && a.props2.natural_leaves && a.props2.street_tree_pack,
+    )?;
     eo_props::survey_models::set_leaf_geometry(a.props && a.props2.leaf_geometry_enabled());
     eo_props::survey_models::set_botanical_box(a.props && a.props2.botanical_box);
     eo_props::survey_models::set_box_growth(a.props && a.props2.box_growth);
@@ -590,6 +595,7 @@ const ROAD_REVIEW_SWITCHES: &[&str] = &[
     "--east-span-pavement", "--no-east-span-pavement",
     "--yerba-buena-vault-finish", "--no-yerba-buena-vault-finish",
     "--tunnel-mouth-lighting", "--no-tunnel-mouth-lighting",
+    "--no-tunnel-curb-alignment",
     "--stockton-side-lighting", "--no-stockton-side-lighting",
     "--golden-gate-pylon-silhouette", "--no-golden-gate-pylon-silhouette",
     "--golden-gate-pavement", "--no-golden-gate-pavement",
@@ -715,6 +721,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         terrain_lod: true,
         cache_dir: None,
         no_cache: false,
+        no_pbr_maps_cache: false,
         no_street_world_cache: false,
         shop_light_cache: true,
         no_structures_cache: false,
@@ -761,6 +768,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         landmark_access: true,
         car_detail: 0, // `--car-detail` (quality::Switches)
         play_globals: None, // `--play-look`, below
+        geometry: cluster_scene::Geometry::from_args(raw, false),
         npc: quality::NpcLifeOptions::OFF, // `--npc-life`, `--npc-hero`, `--player-dna`
         pigeons: false, // `--pigeons`
         crows: false, // `--crows`
@@ -1051,6 +1059,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-streets" => a.streets = false,
             "--cache" => a.cache_dir = Some(val()?.into()),
             "--no-cache" => a.no_cache = true,
+            "--no-pbr-maps-cache" => a.no_pbr_maps_cache = true,
+            "--pbr-maps-cache" => a.no_pbr_maps_cache = false,
             "--no-street-world-cache" => a.no_street_world_cache = true,
             "--no-shop-light-cache" => a.shop_light_cache = false,
             "--no-structures-cache" => a.no_structures_cache = true,
@@ -1663,6 +1673,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_water::switches::GG3_SWITCHES.contains(&s) => {} // read by its crate (the surf and bathymetry)
             s if s == eo_render::water::SEA_EASE_SWITCH => {} // read by its crate (a new sea plan eased in)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
+            "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}
             "--sync-capture" | "--no-sync-capture" => {}
@@ -1682,7 +1693,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--shade-tone" | "--no-shade-tone" => {}
             "--continuous-surfaces" | "--no-continuous-surfaces" => {}
             "--cladding-finish" | "--no-cladding-finish" | "--cladding-flood" | "--no-cladding-flood" => {}
-            "--surface-lighting" | "--no-surface-lighting" => {}
             s if eo_render::water::WATER_REPROJECTION_SWITCHES.contains(&s) => {}
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {} // read by its crate (the underwater light and effects)
             s if eo_landmarks::suspension::GG3_SWITCHES.contains(&s) => {} // read by its crate (the bridge finish)
@@ -1887,6 +1897,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --rt-emissive-bounce Inject emissive mesh bounce (neon signs, lit windows, streetlamps) into RtScene & DDGI (on with --radiance-cache or --rt-gi unless --no-rt-emissive-bounce)\n\
     --rt-screen-trace    Lumen-style screen-space Hi-Z trace before hardware ray fallback in --rt-gi (on with --rt-gi unless --no-rt-screen-trace)\n\
     --global-patina      Global material-class surface patina, stair wear & grounding citywide (opt-in; off in all presets; --no-global-patina: off)\n\
+    --advanced-pbr       glTF material factors, rough diffuse and multiple-scattering GGX (opt-in, --no-advanced-pbr resets)\n\
+    --gltf-materials     Import and shade glTF material extensions (opt-in, --no-gltf-materials resets)\n\
+    --rough-diffuse      Oren-Nayar diffuse response under sunlight (opt-in, --no-rough-diffuse resets)\n\
     --ms-ggx             The GGX lobe's multiple-scattering term (Turquin 2019; SU1; opt-in; --no-ms-ggx: off)\n\
     --slab-pours         Walk slabs poured in lot-long runs, their tones from photographs of SF walks (SU3; opt-in; --no-slab-pours: off)\n\
     --lane-wear          Green lanes' tyre marks and road relief measured from a photograph of Valencia St (SU4; opt-in; --no-lane-wear: off)\n\
@@ -1901,6 +1914,10 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --street-trees       Surveyed street trees & basins (--tree-keep, --tree-sizes, --tree-species, --tree-basins; opt-in --inventory-trees, --tree-walk-room)\n\
     --arbor              Generated hero street-tree species, their own branching and leaf cards (--leaf-pbr two-faced leaves)\n\
     --tree-impostors     Distant trees as octahedral impostors of the near forms (--no-tree-impostor-shadow)\n\
+    --tree-tone | --no-tree-tone  Recover tree shade and soften leaf highlights in daylight\n\
+    --street-tree-pack | --no-street-tree-pack  Use the local source pack on identified cypress and gum trees in play\n\
+    --tree-collection | --no-tree-collection  Inspect all profiles at the Polo Fields with the play look\n\
+    --tree-nursery | --no-tree-nursery  Show four temporary tree specimens in the Polo Fields (requires the local source pack)\n\
     --photoreal-trees | --no-photoreal-trees  Generated forms only on unambiguous, placed SF street trees (off by default)\n\
     --photoreal-impostors | --no-photoreal-impostors  With --tree-impostors, use confirmed Monterey cypress and lemon-scented gum views\n\
     --geometry-impostors | --no-geometry-impostors  Bake close models for placed trees with --leaf-geometry --photoreal-impostors --tree-impostors\n\
@@ -1962,8 +1979,15 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --natural-grade      Gentler color with no extra blue boost under --hyper-tonemap (off by default)\n\
     --no-natural-grade   Restore the usual color strength\n\
     --adapt-glare        Transient dark-to-light eye-adaptation glare burst & decaying streak on bright lights (on in --play / --play-look; --no-adapt-glare: off)\n\
+    --light-transport    Enable all twelve experimental lighting options (see Kill switches in native/README.md)\n\
+    --transport-fast     Specialize enabled lighting and share repeated work (--no-transport-fast to compare)\n\
+    --no-light-transport Reset those options. Individual switches apply in command order.\n\
     --cinematic-reflections    Match reflected light to the sky's radiance\n\
     --no-cinematic-reflections Restore the standard reflection lighting (default)\n\
+    --virtual-geometry   Stream detail for opaque objects (on in play, --play-look and multiplayer windows)\n\
+    --shared-geometry    Reuse city vertices and faces for virtual draws (default with virtual geometry)\n\
+    --no-shared-geometry Store independent virtual vertex and index packets for comparison\n\
+    --no-virtual-geometry Restore ordinary geometry unless --cluster-geometry is selected\n\
   Experimental (Metal caution — off in all presets):\n\
     --dynamic-lighting   Feed cached indirect light to traced reflections, with a screen fallback (--no-dynamic-lighting by default)\n\
     --cluster-geometry   Stream fine index pages over pinned coarse geometry (--no-cluster-geometry by default)\n\
@@ -1991,7 +2015,10 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --lit-windows       Light homes by the room at night, near and far: fewer lit windows, each at its own level and lamp colour (--no-lit-windows restores default)\n\
     --enclosed-light    Respect blocked daylight indoors (--no-enclosed-light restores default)\n\
     --continuous-surfaces   Keep smooth finishes continuous around curved surfaces (--no-continuous-surfaces restores default)\n\
-    --surface-lighting   Conserve metal energy and trace surface normals and bounced sunlight (--no-surface-lighting restores default)\n\
+    --no-physical-materials   Restore legacy materials (--physical-materials is the default)\n\
+    --no-stable-reflections   Disable reflection stabilization (--stable-reflections with physical materials)\n\
+    --no-brushed-metal        Disable directional grain and highlights (--brushed-metal with physical materials)\n\
+    --surface-lighting | --no-surface-lighting   Override metal energy and traced lighting (follows physical materials by default)\n\
     --water-reprojection Match Bay reflection samples to the previous camera (--no-water-reprojection restores default)\n\
     --rt-gi              Ray-traced one-bounce diffuse GI (requires hardware ray queries)\n\
     --rt-reflect         Ray-traced reflections on streets & glazing (requires hardware ray queries)\n\
@@ -2070,6 +2097,7 @@ Display, world, capture, streaming & hardware:\n\
             flag if play_look && play::play_look_switches().iter().any(|n| n == flag) => {}
             // (`--light-balance`, eo-render light_balance.rs) read from `raw` below
             flag if eo_render::light_balance::is_switch(flag) => {}
+            flag if eo_render::transport::is_switch(flag) => {}
             flag if test_character.parse(flag, &mut val)? => {}
             other => anyhow::bail!("unknown argument {other} (try --help)"),
         }
@@ -2973,6 +3001,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // one world at a time in unit tests (`WORLD_BUILD`).
     #[cfg(test)]
     let _build_guard = WORLD_BUILD.lock().unwrap_or_else(|error| error.into_inner());
+    eo_render::configure_gltf_map_cache(if args.no_pbr_maps_cache { None } else { cache_dir(args) });
     // street props v2 (`--no-street-props-v2`): before anything reads the props manifest.
     eo_props::props_v2::set_street_props_v2(args.props && args.props2.street_v2);
     // wall-mounted electric utility meters (`--no-wall-meter-model`): before prop library & furniture build.
@@ -3036,7 +3065,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     }
     // the bridges and the citywide shore edge, built beside the load on the drawn ground.
     // (`--grove-trees`) the groves' trees left to the coastal tree models (props/grove_trees.rs).
-    eo_landmarks::grove::set_grove_trees(crate::props::grove_trees::enabled());
+    eo_landmarks::grove::set_grove_trees(args.play_globals.as_ref()
+        .and_then(|g| g.grove_trees).unwrap_or_else(crate::props::grove_trees::enabled));
     let landmark_job = args.landmarks.then(|| {
         let (g, p) = (elevation.clone(), paths.clone());
         // `--no-landmarks2` builds the set as the first landmarks slice did.
@@ -3083,10 +3113,13 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     }
     let mut authored = if args.models {
         let constants = PlacementConstants::load()?;
-        AuthoredSet::prepare(&paths.repo_root, &city, &elevation, kit_lib.as_ref().unwrap(), &constants)?
+        AuthoredSet::prepare_cached(&paths.repo_root, &city, &elevation, kit_lib.as_ref().unwrap(), &constants, args.look.pbr, cache_dir(args).as_deref())?
     } else {
         AuthoredSet::empty()
     };
+    authored.materials.gltf_materials = args.look.pbr.materials();
+    authored.materials.gltf_factors_only = !args.look.pbr.maps();
+    authored.materials.gltf_transmission = args.look.pbr.has(eo_render::brdf::PbrFeatures::TRANSMISSION);
     laps.lap("load: city data, standards, authored prepare");
     let street_world = match street_job {
         Some(j) => Some(j.join().map_err(|_| anyhow::anyhow!("street world thread panicked"))??),
@@ -3608,6 +3641,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         let cache = cache_dir(args);
         let (tx, rx) = std::sync::mpsc::channel();
         let repo_root = paths.repo_root.clone();
+        let physical_materials = args.look.physical_materials;
         std::thread::spawn(move || {
             let t = Instant::now();
             let r = kit::bake_all(&kit, &layers, kit::HIGH_RES, cache.as_deref())
@@ -3635,7 +3669,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     maps.extend(hero_uv0_maps);
                     maps.extend(gas_station_maps);
                     maps.extend(finish_maps);
-                    (KitUpload::build(&maps), t.elapsed().as_secs_f64() * 1e3)
+                    (KitUpload::build_with_materials(&maps, physical_materials), t.elapsed().as_secs_f64() * 1e3)
                 })
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
@@ -5100,15 +5134,15 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// (`--inventory-trees`, opt-in) the switch as parsed reaches the list loader (eo-props
+    /// (`--inventory-trees`, on in play) the switch as parsed reaches the list loader (eo-props
     /// `inventory_trees`) through `load_world`'s `set_tree_list_switches`; without it, and with
-    /// `--no-inventory-trees` or `--play-look`, the list as exported. Under `WORLD_BUILD`, as a
+    /// `--no-inventory-trees` even in `--play-look`, the list as exported. Under `WORLD_BUILD`, as a
     /// world build sets it.
     #[test]
     fn the_inventory_trees_switch_reaches_the_list_loader() {
         let _build = super::WORLD_BUILD.lock().unwrap_or_else(|e| e.into_inner());
         let parse = |line: &[&str]| super::parse_args_from(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
-        for (line, on) in [(&["--inventory-trees"][..], true), (&[], false), (&["--inventory-trees", "--no-inventory-trees"], false), (&["--play-look"], false), (&["--play-look", "--inventory-trees"], true)] {
+        for (line, on) in [(&["--inventory-trees"][..], true), (&[], false), (&["--inventory-trees", "--no-inventory-trees"], false), (&["--play-look"], true), (&["--play-look", "--no-inventory-trees"], false), (&["--play-look", "--inventory-trees"], true)] {
             let a = parse(line);
             assert_eq!(a.props2.inventory_trees, on, "{line:?}");
             super::set_tree_list_switches(&a);
@@ -5205,6 +5239,20 @@ mod tests {
         for form in [eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF] {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into(), "--scene-cards".into()]).is_ok(), "{form} with --play-look");
+        }
+    }
+
+    #[test]
+    fn tree_tone_is_independent_of_the_camera() {
+        let parse = |args: &[&str]| super::parse_args_from(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        let base = parse(&["--play-look", "--scene-cards"]);
+        let on = parse(&["--play-look", "--scene-cards", "--tree-tone"]);
+        let off = parse(&["--play-look", "--scene-cards", "--tree-tone", "--no-tree-tone"]);
+        assert!(!base.props2.tree_tone && on.props2.tree_tone && !off.props2.tree_tone);
+        for a in [on, off] {
+            assert_eq!(a.look.hyper_tonemap, base.look.hyper_tonemap);
+            assert_eq!(a.look.photo_tonemap, base.look.photo_tonemap);
+            assert_eq!(a.look.sky.cam_bits, base.look.sky.cam_bits);
         }
     }
 
@@ -5362,7 +5410,7 @@ mod tests {
 
     #[test]
     fn stockton_side_lighting_switches_parse() {
-        for form in ["--stockton-side-lighting", "--no-stockton-side-lighting"] {
+        for form in ["--stockton-side-lighting", "--no-stockton-side-lighting", "--no-tunnel-curb-alignment"] {
             assert!(super::parse_args_from(&[form.into(), "--play-look".into()]).is_ok(), "{form}");
             assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.into()]).is_ok(), "{form}");
         }
@@ -5392,6 +5440,35 @@ mod tests {
     }
 
     #[test]
+    fn physical_materials_defaults_and_overrides_reach_every_viewer() {
+        use eo_render::look::ShaderFeatures;
+        let modes: &[&[&str]] = &[&[], &["--play-look"], &["--play"], &["--connect", "local"]];
+        let cases: &[(&[&str], (bool, bool, bool, bool))] = &[
+            (&[], (true, true, true, true)),
+            (&["--no-physical-materials"], (false, false, false, false)),
+            (&["--no-physical-materials", "--stable-reflections", "--surface-lighting"], (false, true, false, false)),
+            (&["--no-physical-materials", "--physical-materials", "--no-surface-lighting"], (true, false, true, true)),
+            (&["--stable-reflections", "--no-stable-reflections"], (true, true, false, true)),
+            (&["--no-stable-reflections", "--stable-reflections"], (true, true, true, true)),
+            (&["--brushed-metal", "--no-brushed-metal"], (true, true, true, false)),
+            (&["--no-brushed-metal", "--brushed-metal"], (true, true, true, true)),
+            (&["--no-physical-materials", "--brushed-metal"], (false, false, false, false)),
+        ];
+        for &mode in modes {
+            for &(flags, expected) in cases {
+                let raw: Vec<String> = mode.iter().chain(flags).map(|s| s.to_string()).collect();
+                let args = match mode.first() {
+                    Some(&"--play") => crate::play::parse_play_for_test(&raw),
+                    Some(&"--connect") => crate::net::parse_args_for_test(&raw),
+                    _ => super::parse_args_from(&raw),
+                }.unwrap_or_else(|e| panic!("{raw:?}: {e:#}"));
+                let f = ShaderFeatures::of(&args.look, false, false, false);
+                assert_eq!((f.physical_materials, f.surface_lighting, f.stable_reflections, f.brushed_metal), expected, "{raw:?}");
+            }
+        }
+    }
+
+    #[test]
     fn surface_lighting_and_water_reprojection_switches_parse() {
         let normal = super::parse_args_from(&["--play-look".into()]).unwrap();
         let sky = normal.look.lighting;
@@ -5400,7 +5477,7 @@ mod tests {
             normal.props2.leaf_pbr, normal.look.nature & eo_render::look::NATURE_LAWN_PATTERN != 0, normal.look.turf_sward, sky.rt_gi, sky.path_trace);
         assert!(sky.rt_gi && !sky.path_trace);
         assert!(!super::parse_args_from(&["--play-look".into(), "--no-realtime-gi".into()]).unwrap().look.lighting.rt_gi);
-        for form in ["--source-lighting", "--no-source-lighting", "--lamp-ownership", "--no-lamp-ownership", "--far-lamp-photometry", "--no-far-lamp-photometry", "--pool-return", "--no-pool-return", "--cluster-fit", "--no-cluster-fit", "--true-lamp-colour", "--no-true-lamp-colour","--visible-bounce", "--no-visible-bounce", "--sky-transport", "--no-sky-transport", "--shadow-grain", "--no-shadow-grain", "--gi-visibility", "--no-gi-visibility", "--contact-visibility", "--no-contact-visibility", "--night-sky", "--no-night-sky", "--cache-precision", "--no-cache-precision", "--cache-visibility", "--no-cache-visibility", "--stable-shadows", "--no-stable-shadows", "--daylight-highlights", "--no-daylight-highlights", "--shade-tone", "--no-shade-tone", "--continuous-surfaces", "--no-continuous-surfaces", "--coit-openings", "--no-coit-openings", "--civic-entrance", "--no-civic-entrance", "--dome-cladding", "--no-dome-cladding", "--tunnel-portal-exposure", "--no-tunnel-portal-exposure", "--physical-portal-sky", "--no-physical-portal-sky", "--no-tunnel-portal-sky", "--tunnel-portal-sky", "--tunnel-lamps", "--no-tunnel-lamps", "--light-samples", "--no-light-samples", "--enclosed-light", "--no-enclosed-light", "--surface-lighting", "--no-surface-lighting", "--water-reprojection", "--no-water-reprojection"] {
+        for form in ["--source-lighting", "--no-source-lighting", "--lamp-ownership", "--no-lamp-ownership", "--far-lamp-photometry", "--no-far-lamp-photometry", "--pool-return", "--no-pool-return", "--cluster-fit", "--no-cluster-fit", "--true-lamp-colour", "--no-true-lamp-colour","--visible-bounce", "--no-visible-bounce", "--sky-transport", "--no-sky-transport", "--shadow-grain", "--no-shadow-grain", "--gi-visibility", "--no-gi-visibility", "--contact-visibility", "--no-contact-visibility", "--night-sky", "--no-night-sky", "--cache-precision", "--no-cache-precision", "--cache-visibility", "--no-cache-visibility", "--stable-shadows", "--no-stable-shadows", "--daylight-highlights", "--no-daylight-highlights", "--shade-tone", "--no-shade-tone", "--continuous-surfaces", "--no-continuous-surfaces", "--coit-openings", "--no-coit-openings", "--civic-entrance", "--no-civic-entrance", "--dome-cladding", "--no-dome-cladding", "--tunnel-portal-exposure", "--no-tunnel-portal-exposure", "--physical-portal-sky", "--no-physical-portal-sky", "--no-tunnel-portal-sky", "--tunnel-portal-sky", "--tunnel-lamps", "--no-tunnel-lamps", "--light-samples", "--no-light-samples", "--enclosed-light", "--no-enclosed-light", "--physical-materials", "--no-physical-materials", "--surface-lighting", "--no-surface-lighting", "--water-reprojection", "--no-water-reprojection"] {
             assert!(super::parse_args_from(&[form.into()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.into(), "--play-look".into(), "--path-trace".into()]).is_ok(), "{form} with tracing");
             assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.into()]).is_ok(), "{form} with --connect");
@@ -5420,6 +5497,17 @@ mod tests {
         assert!(!eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--play-look"])), "off in the play look");
         assert!(eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--glass-reproject"])));
         assert!(!eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--no-glass-reproject"])));
+    }
+
+    #[test]
+    fn light_transport_switches_parse_in_each_viewer() {
+        for name in eo_render::transport::FEATURES.into_iter().chain(["light-transport", "transport-fast"]) {
+            for flag in [format!("--{name}"), format!("--no-{name}")] {
+                super::parse_args_from(&["--play-look".into(), flag.clone()]).unwrap();
+                crate::play::parse_full_for_test(&["--play".into(), flag.clone()]).unwrap();
+                crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), flag]).unwrap();
+            }
+        }
     }
 
     #[test]

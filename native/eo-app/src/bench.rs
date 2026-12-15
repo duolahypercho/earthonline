@@ -680,7 +680,10 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
         "rt_reflect": { "asked": look.lighting.rt_reflect, "live": rt_live },
         "shader_features": {
             "glass_rt": f.glass_rt,
+            "physical_materials": f.physical_materials,
             "surface_lighting": f.surface_lighting,
+            "stable_reflections": f.physical_materials && f.stable_reflections,
+            "brushed_metal": f.brushed_metal_active(),
             "continuous_surfaces": f.continuous_surfaces,
             "cladding_finish": f.cladding_finish,
             "cladding_flood": !f.skip_cladding_flood,
@@ -705,6 +708,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
             "stable_shadows": f.stable_shadows,
             "daylight_highlights": f.daylight_highlights,
             "shade_tone": f.shade_tone,
+            "tree_tone": f.tree_tone,
             "hyper_tonemap": f.hyper_tonemap,
             "natural_grade": f.natural_grade,
             "scene_tonemap": f.scene_tonemap,
@@ -2686,7 +2690,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["daylight_highlights"] = serde_json::json!(crate::last_switch("daylight-highlights").unwrap_or(false));
     out["shade_tone"] = serde_json::json!(eo_render::look::shader_features().shade_tone);
     out["continuous_surfaces"] = serde_json::json!(crate::last_switch("continuous-surfaces").unwrap_or(false));
-    out["surface_lighting"] = serde_json::json!(crate::last_switch("surface-lighting").unwrap_or(false));
+    let features = eo_render::look::shader_features();
+    out["physical_materials"] = serde_json::json!(features.physical_materials);
+    out["surface_lighting"] = serde_json::json!(features.surface_lighting);
+    out["stable_reflections"] = serde_json::json!(features.physical_materials && features.stable_reflections);
+    out["brushed_metal"] = serde_json::json!(features.brushed_metal_active());
     out["water_reprojection"] = serde_json::json!(eo_render::water::water_reprojection_from_args());
     out["surveyed_frontages"] = serde_json::json!(eo_street::options::surveyed_frontages());
     out["bike_separators"] = serde_json::json!(eo_street::options::bike_separators());

@@ -21,6 +21,8 @@ sky occlusion `pt_ao` over the add-on's floor (0.22 leaves, 0.3 bark); a twig
 is its species' flat `twig_color`.
 """
 import argparse
+import hashlib
+from pathlib import Path
 import os
 import shutil
 import struct
@@ -33,6 +35,7 @@ import numpy as np
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 ap = argparse.ArgumentParser()
 ap.add_argument("--addon", required=True)
+ap.add_argument("--source-pack", action="store_true", help="Use the nested, hash-pinned 1.2.0 tree generator only")
 ap.add_argument("--out", required=True)
 ap.add_argument("--seed", type=float, default=7)
 args = ap.parse_args(argv)
@@ -40,12 +43,30 @@ args = ap.parse_args(argv)
 out = os.path.abspath(args.out)
 pkg = os.path.join(out, "addon")
 os.makedirs(pkg, exist_ok=True)
-with zipfile.ZipFile(args.addon) as z:
-    z.extractall(os.path.join(pkg, "photoreal_trees"))
+if args.source_pack:
+    if hashlib.sha256(Path(args.addon).read_bytes()).hexdigest() != "3f51267c9dd968ee6839d21d375ee2351a73ac45ab0c07f5bc924f48f8b3728c":
+        raise ValueError("Unknown source pack")
+    # Import only the tree generator and its material inputs. No UI registration,
+    # landscape tools, external instructions or reference pictures are needed.
+    names = ["__init__", "build", "generate", "species", "skeleton", "jsmath",
+             "foliage", "meshing", "materials", "palm"]
+    files = [name + ".py" for name in names]
+    files += ["textures/" + key + "_" + image
+              for key in ("heartleaf", "cypress", "gum", "coconut")
+              for image in ("bark.jpg", "bark_normal.jpg", "leaf.png", "leaf_normal.png")]
+    with zipfile.ZipFile(args.addon) as z:
+        for name in files:
+            dest = Path(pkg) / "photoreal_trees" / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(z.read("photoreal-trees-codex/blender/photoreal_trees/" + name))
+else:
+    with zipfile.ZipFile(args.addon) as z:
+        z.extractall(os.path.join(pkg, "photoreal_trees"))
 sys.path.insert(0, pkg)
 import photoreal_trees  # noqa: E402
 
-photoreal_trees.register()
+if not args.source_pack:
+    photoreal_trees.register()
 from photoreal_trees import build, generate  # noqa: E402
 from photoreal_trees.species import SPECIES  # noqa: E402
 

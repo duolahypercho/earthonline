@@ -932,6 +932,20 @@ fn compact_agent_source(generated: bool, cars_only: bool) -> String {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn physical_materials_test_source() -> String {
+    format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        agents_city_source(),
+        people_shading_wgsl(),
+        car_wgsl(),
+        crate::wgsl!("agents_types.wgsl"),
+        crate::wgsl!("agents_common.wgsl"),
+        rail_variant(draw_source(false), true),
+        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+    )
+}
+
 fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool) -> String {
     let f = crate::look::shader_features();
     // Building-only `// sf:AAA_BUILDINGS+` blocks in `look_light.wgsl` (roof roughness,
@@ -990,10 +1004,9 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     ag_f.window_glass = false;
     ag_f.hybrid_rooms = false;
     ag_f.glass_rt = false;
-    // Agents render directly to HDR color without RT G-buffer MRT attachments (`agent_fs` returns
-    // `@location(0) vec4<f32>`), so stripping city-only RT G-buffer/shadow paths keeps `agent-opaque`
-    // well below Apple Metal AGX's IR limit when combined with `--garage-lights` + Wave 3 switches
-    // (`agents_rt.wgsl` splices into `agent-opaque-car-rt` via outer `shader_features()`).
+    // Keep the base module free of city-only outputs. The vehicle receiver
+    // specializes this same source after the city branches have been folded,
+    // keeping the people, glass and fallback pipelines within Metal's IR limit.
     ag_f.rt_gi = false;
     ag_f.rt_reflect = false;
     ag_f.path_trace = false;
@@ -1465,6 +1478,8 @@ pub struct AgentsGpu {
     data_bg: wgpu::BindGroup,
     view_bg: wgpu::BindGroup,
     opaque: wgpu::RenderPipeline,
+    /// Only the vehicle range of the opaque command list contributes to the G-buffer.
+    receiver: Option<wgpu::RenderPipeline>,
     glass: wgpu::RenderPipeline,
     /// (`--car-finish`) the people's own opaque and glass pipelines and the
     /// first of their meshes (`person_mesh_split`): the cars' (`opaque`,
@@ -1556,12 +1571,16 @@ impl AgentPipes {
 
     /// `make_with_module` over another layout (`--car-rt`: the traced scene at group 3).
     fn make_with_layout(&self, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, fs: &str, blend: bool) -> wgpu::RenderPipeline {
-        let d = &self.device;
-        let stride = std::mem::size_of::<AgentVertex>() as u64;
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: if blend { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL } };
         let targets_ids = [Some(color.clone()), Some(ids)];
         let targets = [Some(color)];
+        self.make_for_targets(layout, module, label, fs, blend, if self.debug_ids { &targets_ids } else { &targets })
+    }
+
+    fn make_for_targets(&self, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, fs: &str, blend: bool, targets: &[Option<wgpu::ColorTargetState>]) -> wgpu::RenderPipeline {
+        let d = &self.device;
+        let stride = std::mem::size_of::<AgentVertex>() as u64;
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -1580,7 +1599,7 @@ impl AgentPipes {
                 bias: Default::default(),
             }),
             multisample: wgpu::MultisampleState { count: self.sample_count, ..Default::default() },
-            fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets: if self.debug_ids { &targets_ids } else { &targets } }),
+            fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets }),
             multiview_mask: None,
             cache: None,
         })
@@ -2068,6 +2087,17 @@ fn build_person_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibra
     if models.is_empty() { (None, is_person) } else { (Some(RtDynLibrary { models }), is_person) }
 }
 
+// The model and material tables are immutable. Rail cars can be appended
+// after the people, so specialize by the actual indirect draw range. Keep
+// tagged materials in every range because instances can share a palette.
+fn agent_material_features(lib: &Library, range: std::ops::Range<u32>, mut f: crate::look::ShaderFeatures) -> (crate::look::ShaderFeatures, bool) {
+    let rail = lib.models.iter().any(|m| {
+        m.skeleton == eo_agents::rail::RAIL && m.meshes.iter().any(|mesh| range.contains(mesh))
+    });
+    f.brushed_metal &= rail || lib.materials.iter().any(|m| m.thin_absorption <= eo_assets::glb::BRUSHED_FINISH);
+    (f, rail)
+}
+
 /// Whether the library holds a model the people's pipelines must draw (a
 /// person or a creature: they sample the atlases).
 fn has_atlas_side(lib: &Library) -> bool {
@@ -2180,12 +2210,13 @@ impl AgentsGpu {
                     return t;
                 }
                 for (layer, a) in lib.atlases.iter().enumerate() {
-                    let chain = if k == 0 {
-                        crate::authored::mip_chain(&a.maps[0], res as usize, true)
-                    } else if k == 1 {
-                        crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize).0
+                    let chain = if k != 0 && eo_assets::cc0::rough_mips() {
+                        let (normal, orm) = crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize);
+                        if k == 1 { normal } else { orm }
+                    } else if k == 2 && crate::look::shader_features().physical_materials {
+                        crate::authored::filtered_mips(&a.maps[k], res as usize, crate::authored::MipFilter::Orm)
                     } else {
-                        crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize).1
+                        crate::authored::mip_chain(&a.maps[k], res as usize, k == 0)
                     };
                     for (mip, level) in chain.iter().enumerate().take(mips as usize) {
                         let r = (res >> mip).max(1);
@@ -2286,45 +2317,91 @@ impl AgentsGpu {
         };
         let cull_c = [compute_c("assign"), compute_c("offsets"), compute_c("scatter")];
 
+        // The private vehicle uses one full-resolution atlas, independently
+        // of the people atlas tier. With no coupe, reuse a resident view.
+        let coupe_view = if let Some(maps) = &lib.coupe_maps {
+            use crate::authored::{MipFilter, filtered_mips};
+            let tex = d.create_texture(&wgpu::TextureDescriptor {
+                label: Some("coupe-base-normal-orm"),
+                size: wgpu::Extent3d { width: 4096, height: 4096, depth_or_array_layers: 3 },
+                mip_level_count: 13,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let filters = [MipFilter::Color, MipFilter::Linear, MipFilter::Orm];
+            for (layer, png) in maps.iter().enumerate() {
+                let (w, h, rgba) = eo_agents::packed_glb::decode_png_rgba(png)?;
+                anyhow::ensure!((w, h) == (4096, 4096), "expected a 4K coupe atlas");
+                let chain = filtered_mips(&rgba, w as usize, filters[layer]);
+                for (mip, bytes) in chain.iter().enumerate() {
+                    let side = w >> mip;
+                    let origin = wgpu::Origin3d { x: 0, y: 0, z: layer as u32 };
+                    q.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: mip as u32, origin, aspect: wgpu::TextureAspect::All },
+                        bytes,
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * side), rows_per_image: Some(side) },
+                        wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                    );
+                    tex_bytes += bytes.len() as u64;
+                }
+            }
+            view(&tex)
+        } else {
+            view(&textures[0])
+        };
+        let coupe_slot = entry(9, fs, wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false,
+        });
+        let coupe_binding = wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&coupe_view) };
         // Agent data (group 2 of the colour and shadow pipelines).
         let vs = wgpu::ShaderStages::VERTEX;
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-data-bgl"),
             // Bindings 3..=5 (`ag_meshes`, `ag_bones`, `ag_visible`) are vertex-only; keeping them
             // out of FRAGMENT preserves headroom for `agent-car-rt-layout` under Metal's 29-buffer cap.
-            entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true))],
+            entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot],
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agent-data-bg"),
             layout: &data_bgl,
-            entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible)],
+            entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()],
         });
         // Group 0 in draw.wgsl's layout, with the agents' own resources.
         let tex = |binding| {
             entry(binding, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false })
         };
+        let (draw_features, gltf_maps) = crate::prepare_gltf_materials(ctx, bytemuck::cast_slice(&lib.materials), Some(&lib.gltf_maps))?;
+        let mut draw_entries = vec![
+            entry(0, vf, ubuf),
+            entry(1, vf, sbuf(true)),
+            entry(2, if lib.generator.is_some() { vf } else { fs }, sbuf(true)),
+            tex(3),
+            tex(4),
+            tex(5),
+            entry(6, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            // look_light names the scene probe; agents keep the analytic sky
+            // (their frame says no probe), so a 1 x 1 stand-in is bound.
+            tex(14),
+            entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(16, fs, sbuf(true)),
+            // Scanned surfaces on rail sections. The same slots as the street props.
+            tex(17),
+            tex(18),
+            tex(19),
+            entry(20, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(22, fs, sbuf(true)),
+        ];
+        if let Some(view) = &gltf_maps {
+            draw_entries.push(tex(42));
+            tex_bytes += crate::gltf_map_bytes(view);
+        }
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-draw-bgl"),
-            entries: &[
-                entry(0, vf, ubuf),
-                entry(1, vf, sbuf(true)),
-                entry(2, if lib.generator.is_some() { vf } else { fs }, sbuf(true)),
-                tex(3),
-                tex(4),
-                tex(5),
-                entry(6, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                // look_light names the scene probe; agents keep the analytic sky
-                // (their frame says no probe), so a 1 x 1 stand-in is bound.
-                tex(14),
-                entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(16, fs, sbuf(true)),
-                // Scanned surfaces on rail sections. The same slots as the street props.
-                tex(17),
-                tex(18),
-                tex(19),
-                entry(20, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(22, fs, sbuf(true)),
-            ],
+            entries: &draw_entries,
         });
         let probe_stand_in = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("agent-probe-stand-in"),
@@ -2339,6 +2416,7 @@ impl AgentsGpu {
         let probe_view = view(&probe_stand_in); // facade
         let probe_sh = d.create_buffer(&wgpu::BufferDescriptor { label: Some("agent-probe-sh-stand-in"), size: 160, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false }); // facade
         let draw_parts = crate::props::DrawParts {
+            gltf_maps,
             layout: draw_bgl.clone(),
             frame: frame.clone(),
             objects: objects.clone(),
@@ -2359,7 +2437,8 @@ impl AgentsGpu {
         let people_depth_on = people_depth_contact();
         let contact_on = cars_contact_on || people_depth_on;
         let has_rail = lib.models.iter().any(|m| m.skeleton == eo_agents::rail::RAIL);
-        let mut draw_src = format!(
+        let (draw_features, _) = agent_material_features(lib, 0..mesh_count, draw_features);
+        let mut draw_src = crate::look::with_shader_features(draw_features, || format!(
             "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
             // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
             agents_city_source(),
@@ -2372,7 +2451,7 @@ impl AgentsGpu {
             if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
             people_contact_wgsl(), // (`--people-contact`) only with it
             people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
-        );
+        ));
         if npc_fade() {
             draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
         }
@@ -2390,7 +2469,8 @@ impl AgentsGpu {
         // WGSL `const` modules (`AG_PIPE` 1 vs 2) so naga/Metal fold dead branches before
         // AIR lowering and stay well within Apple Metal's compiler IR limits.
         let sf = crate::look::shader_features();
-        let split_pipes = sf.car_finish || sf.car_signals;
+        let receive = ctx.ray_query && !debug_ids && sample_count == 1 && crate::rt_composite::receivers_enabled();
+        let split_pipes = sf.car_finish || sf.car_signals || receive;
         let split = if split_pipes { person_mesh_split(lib) } else { None };
         let fs = if debug_ids { "agent_fs_ids" } else { "agent_fs" };
         let cars = if split_pipes && (split.is_some() || !has_atlas_side(lib)) { 1u32 } else { 0u32 };
@@ -2400,7 +2480,9 @@ impl AgentsGpu {
         // or ground-contact entry points so `agent-opaque` and `agent-opaque-car-rt` stay well
         // under Apple AGX's MTLCompilerService IR limit.
         let cars_draw_src = (cars == 1).then(|| {
-            let mut car_sf = sf;
+            // Keep the original rail branch layout in the forward pipeline.
+            // Removing it from mixed libraries can abort Metal compilation.
+            let mut car_sf = draw_features;
             car_sf.interior_volumes = false;
             car_sf.station = false;
             car_sf.supermarket = false;
@@ -2408,7 +2490,7 @@ impl AgentsGpu {
             car_sf.house_cycles_pbr = false;
             let mut src = format!(
                 "{}\nconst SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\n{}\n{}\n{}\n{}\n{}",
-                agents_city_source_for(false, false),
+                crate::look::with_shader_features(draw_features, || agents_city_source_for(false, false)),
                 car_wgsl(),
                 crate::wgsl!("agents_types.wgsl"),
                 crate::wgsl!("agents_common.wgsl"),
@@ -2423,8 +2505,11 @@ impl AgentsGpu {
         // People (`AG_PIPE = 2u`) never draw vehicle paint/signals/lamps/panels; strip dead car
         // code and ground-contact entry points from `agent-opaque-people` while keeping 100%
         // `InteriorVolume` + `people_shading` + `people_bounce` + `people_lamps` active.
-        let make_people_module = || -> wgpu::ShaderModule {
-            let mut ppl_sf = sf;
+        let make_people_module = |start| -> wgpu::ShaderModule {
+            // AG_HAS_RAIL also controls subway rider lighting, even if the
+            // train meshes themselves are all in the vehicle range.
+            let (people_features, _) = agent_material_features(lib, start..mesh_count, sf);
+            let mut ppl_sf = people_features;
             ppl_sf.car_materials = false;
             ppl_sf.car_reflections = false;
             ppl_sf.car_lamps = false;
@@ -2434,7 +2519,7 @@ impl AgentsGpu {
             let drl = DRL_CD / DRL_LENS_M2 / eo_sky::photometry::lux_per_unit();
             let mut src = format!(
                 "{}\n{}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
-                agents_city_source_for(sf.interior_volumes, true),
+                crate::look::with_shader_features(people_features, || agents_city_source_for(sf.interior_volumes, true)),
                 people_shading_wgsl(),
                 crate::wgsl!("agents_types.wgsl"),
                 crate::wgsl!("agents_common.wgsl"),
@@ -2474,8 +2559,22 @@ impl AgentsGpu {
             }
             result => result?,
         };
+        // The opaque receiver uses the untraced car module. Tracing here
+        // as well as in the composite would count a reflection twice.
+        let receiver = cars_draw_src.as_ref().filter(|_| receive).map(|cars| {
+            // The additional G-buffer outputs increase register pressure.
+            // Keep station shading out of this pipeline if every train is
+            // drawn in the separate range after the first person mesh.
+            let (_, car_rail) = agent_material_features(lib, 0..split.unwrap_or(mesh_count), draw_features);
+            let src = rail_variant(crate::rt_composite::receiver_source(cars, "AgOut", "ag_shade(in)"), car_rail);
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(draw_module_label()),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            });
+            pipes.make_for_targets(&draw_layout, &module, "agent-car-receiver", "fs_rtg", false, &crate::rt_composite::receiver_targets())
+        });
         let people_pipes = split.map(|k| {
-            let m = make_people_module();
+            let m = make_people_module(k);
             (k, pipes.make_with_module(&m, "agent-opaque-people", fs, false), pipes.make_with_module(&m, "agent-glass-people", fs, true))
         });
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
@@ -2492,13 +2591,13 @@ impl AgentsGpu {
             let maps_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("agent-data-car-rt-maps-bgl"),
                 // 3..=5 vertex-only as in `agent-data-bgl` (Metal's 29-buffer fragment cap)
-                entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered)],
+                entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot],
             });
             let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
             let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agent-data-car-rt-maps-bg"),
                 layout: &maps_bgl,
-                entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view)],
+                entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding],
             });
             CarRtInit { cars: cars_src, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
@@ -2784,6 +2883,7 @@ impl AgentsGpu {
             data_bg,
             view_bg,
             opaque,
+            receiver,
             glass,
             people_pipes,
             bore: std::sync::OnceLock::new(),
@@ -3297,6 +3397,7 @@ impl AgentsGpu {
             // without an occlusion pass this frame.
             // y: (`--car-materials`) the cars' materials' level (agents_draw.wgsl `ag_car_on`; 0 as before).
             // z: bit 0 `--car-lamps`, bit 1 `--car-wet`, bit 2 `--car-finish`, bit 3 `--car-signals`, bit 4 `injury_fx` (`!no_injury_fx`), bit 5 `--stable-car-shadows`.
+            // z continued: bit 6 hero, bits 7/8 rail lighting/finish, bit 9 local coupe reflections.
             // w: corridor boxes to the far plane (agents_cull.wgsl).
             misc: [
                 ((look.encoded_shadow_mask() & 0b111) << 1) | if self.camera_late.load(Ordering::Relaxed) { 0 } else { 1 },
@@ -3309,7 +3410,8 @@ impl AgentsGpu {
                     | (look.options.stable_car_shadows as u32) << 5
                     | (self.hero.as_ref().is_some_and(|h| h.active_count() > 0) as u32) << 6
                     | (look.options.rail_lighting as u32) << 7
-                    | ((look.options.rail_lighting && look.options.rail_finish) as u32) << 8,
+                    | ((look.options.rail_lighting && look.options.rail_finish) as u32) << 8
+                    | (look.options.coupe_reflections as u32) << 9,
                 1,
             ],
             view_proj: vp.to_cols_array_2d(),
@@ -3463,8 +3565,31 @@ impl AgentsGpu {
     /// `draw_opaque`, and (`--car-rt`) with the traced scene's group `rt_bg` (rt_scene.rs
     /// `bind_group`; None when it was not built for this view) the cars in their traced pipeline.
     pub fn draw_opaque_rt(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
+        self.draw_color(pass, look, rt_bg, true);
+    }
+
+    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let Some(pipe) = &self.receiver else { return };
+        if !self.active.load(Ordering::Relaxed) { return; }
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
+        look.bind_main(pass);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.set_vertex_buffer(0, self.vbuf.slice(..));
+        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        let vehicles = self.people_pipes.as_ref().map_or(self.mesh_count, |(k, _, _)| *k);
+        pass.multi_draw_indexed_indirect(&self.cmds, 0, vehicles);
+    }
+
+    /// A library with interleaved people and vehicles keeps the ordinary draw.
+    /// Bores, contact patches and heroes always draw after the composite.
+    pub(crate) fn draw_rest(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
+        self.draw_color(pass, look, rt_bg, self.receiver.is_none());
+    }
+
+    fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>, vehicles: bool) {
         if self.active.load(Ordering::Relaxed) {
-            let rt = self.car_rt_pipes(rt_bg);
+            let rt = if vehicles { self.car_rt_pipes(rt_bg) } else { None };
             pass.set_pipeline(rt.map_or(&self.opaque, |(p, _, _)| &p[0]));
             pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
             look.bind_main(pass);
@@ -3478,13 +3603,15 @@ impl AgentsGpu {
             pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             if let Some((k, people, _)) = &self.people_pipes {
                 // (`--car-finish`) the cars' meshes, then the people's in their own pipeline
-                pass.multi_draw_indexed_indirect(&self.cmds, 0, *k);
+                if vehicles {
+                    pass.multi_draw_indexed_indirect(&self.cmds, 0, *k);
+                }
                 pass.set_pipeline(people);
                 if rebind {
                     pass.set_bind_group(2, &self.data_bg, &[]);
                 }
                 pass.multi_draw_indexed_indirect(&self.cmds, *k as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
-            } else {
+            } else if vehicles {
                 pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
                 if rebind {
                     pass.set_bind_group(2, &self.data_bg, &[]);
@@ -4047,6 +4174,8 @@ mod tests {
                 )
                 .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
                 assert!(!cars.contains("ag_rt_") && !cars.contains("wgpu_ray_query"), "the agents' own module carries none of it");
+                let receivers = crate::rt_composite::receiver_source(&cars, "AgOut", "ag_shade(in)");
+                crate::cache_visibility_test::validate(&receivers);
                 let src = super::car_rt_source(&cars).expect("every splice point found");
                 for call in ["ag_rt_prepare(in, g, car,", "indirect_s = ag_rt_base(", "rad_c = ag_rt_coat(", "rad = ag_rt_base_env("] {
                     assert_eq!(src.matches(call).count(), 1, "{call}");
@@ -4420,6 +4549,29 @@ mod tests {
                 validate(&format!("sky-lights-{label}"), &gather_src);
             });
         }
+    }
+
+    #[test]
+    fn brushed_agent_ranges_keep_rail_and_tagged_materials() {
+        use crate::look::ShaderFeatures;
+        use eo_agents::{AgentMaterial, GpuModel, NO_MESH};
+        let mut lib = eo_agents::library::Library::default();
+        lib.models.push(GpuModel {
+            skeleton: eo_agents::rail::RAIL,
+            meshes: [2, NO_MESH, NO_MESH, NO_MESH],
+            ..Default::default()
+        });
+        let on = ShaderFeatures { physical_materials: true, brushed_metal: true, ..ShaderFeatures::NONE };
+        let check = |lib: &eo_agents::library::Library, range, features| {
+            let (f, rail) = super::agent_material_features(lib, range, features);
+            (f.brushed_metal_active(), rail)
+        };
+        assert_eq!(check(&lib, 0..1, on), (false, false));
+        assert_eq!(check(&lib, 1..3, on), (true, true));
+        assert_eq!(check(&lib, 0..3, on), (true, true));
+        assert_eq!(check(&lib, 0..3, ShaderFeatures { brushed_metal: false, ..on }), (false, true));
+        lib.materials.push(AgentMaterial { thin_absorption: eo_assets::glb::BRUSHED_FINISH, ..Default::default() });
+        assert_eq!(check(&lib, 0..1, on), (true, false));
     }
 
     /// The handheld props and the companion dog, appended after the people as
@@ -5122,3 +5274,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "advanced_pbr_tests.rs"]
+mod advanced_pbr_tests;

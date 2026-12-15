@@ -153,7 +153,12 @@ fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n
     let z_tol = 0.04 * vd + min(0.15, 0.025 * vd + 0.010);
 // sf:end
     let hd = vec2<i32>(rc_view.size.xy);
+// sf:STABLE_REFLECTIONS+
+    // Only the reflection trace uses the first pixel in each 2x2 block.
+    let f = vec2f(p) * 0.5 - select(0., 0.25, project_lobe);
+// sf:STABLE_REFLECTIONS-
     let f = (vec2<f32>(p) + 0.5) * 0.5 - 0.5;
+// sf:end
     let base = vec2<i32>(floor(f));
     let fr = f - floor(f);
     var s = vec4<f32>(0.0);
@@ -722,7 +727,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         let fade = (1.0 - lk_smooth(rc_view.refl.z, rc_view.refl.w, vd)) * rc_view.refl.y;
         let is_glass = rc_view.refl.x > 0.5 && gn.a >= RC_GLASS_ALPHA;
         var rc_skip_refl = false;
-// sf:INTERIOR_VOLUMES_ALL&!HOUSE_CYCLES_PBR_ALL+
+// sf:PHYSICAL_MATERIALS+
+        rc_skip_refl = !is_glass && all(textureLoad(rc_gb_d, p, 0).rgb == vec3f(0.));
+// sf:INTERIOR_VOLUMES_ALL&!HOUSE_CYCLES_PBR_ALL&!PHYSICAL_MATERIALS+
         // Prevent half-res floor reflections from bleeding across perpendicular seams onto
         // vertical/sloped brushed stainless doors, portals & walls inside sky-sealed interiors.
         if (!is_glass && in_box > 0.5 && n_up.y < 0.70) {

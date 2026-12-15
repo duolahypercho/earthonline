@@ -133,8 +133,12 @@ struct Look {
     //          lx[20].w = active InteriorVolume count (0..32), lx[21].w = interior_volumes runtime enable (1/0)
     //   24     liquid simulation window: origin_x, origin_z, inv_size_m, sea_level_y (`LX_LIQUID_0`)
     //   25     liquid simulation params: grid_cells, cell_m, coastal_mode, active (`LX_LIQUID_1`)
-    //   26-31  active interior bounds, four boxes in parallel (min/max x, y, z)
-    lx: array<vec4<f32>, 32>,
+    //   26     material exposure field origin and span (metres)
+    //   27     finish weather (x = effective surface wetness)
+    //   28     nearby emitter and filter counts
+    //   29-44  projected sun filters, 45-52 local emissive samples
+    // 53-58 active interior bounds, four boxes in parallel (min/max x, y, z)
+    lx: array<vec4<f32>, 59>,
 };
 
 // Multi-volume interior lighting descriptor (interior_volumes.rs `InteriorVolume`, 128 B = 8 x vec4<f32>).
@@ -365,6 +369,16 @@ fn lk_lobe_support(a: f32, b: f32) -> f32 {
 // adaptation. The spare SH component is zero in the legacy path.
 fn lk_bounce_scale() -> f32 {
     return select(look.key.w, look.sh[3].w, look.sh[3].w > 0.);
+}
+
+const TRANSPORT_FAST: bool = false;
+fn transport_fast() -> bool {
+    return TRANSPORT_FAST;
+}
+
+// lx[27].y holds the exact 12-bit integer from transport::FEATURES.
+fn transport_enabled(bit: u32) -> bool {
+    return (u32(look.lx[27].y) & bit) != 0u;
 }
 
 fn lk_luma(c: vec3<f32>) -> f32 {

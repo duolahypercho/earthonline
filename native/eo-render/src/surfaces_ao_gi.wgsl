@@ -86,6 +86,91 @@ fn gi_radiance(sp: vec2<i32>, dims: vec2<i32>, iv_in: bool, enclosure: f32) -> v
     return rad;
 }
 
+// --gi-leak-guard. Sector coverage tells us which sample won a direction,
+// but a thin partition can lie between the receiver and that donor. Test
+// the open segment. View depth is harmonic along the projected line.
+// Allow a pixel footprint for rounding on grazing surfaces.
+fn gi_path_visibility(start_z: f32, end_z: f32, t: vec2f, depths: vec2f, footprint: f32) -> f32 {
+    let ray_z = (start_z * end_z) / mix(vec2f(end_z), vec2f(start_z), t);
+    let bias = max(vec2f(0.005), ray_z * footprint);
+    let blocked = smoothstep(bias, 2.0 * bias, ray_z - depths);
+    let valid = select(vec2f(0.0), blocked, depths > vec2f(0.0));
+    return 1.0 - max(valid.x, valid.y);
+}
+
+fn gi_segment(px: vec2i, sp: vec2i, dims: vec2i, start_z: f32, end_z: f32) -> f32 {
+    // Clamping would repeat a bright border over unknown solid angles.
+    if (any(sp < vec2i(0)) || any(sp >= dims)) { return 0.0; }
+    let span = vec2f(sp - px);
+    let len2 = dot(span, span);
+    if (len2 < 4.0) { return 1.0; }
+    let step_px = vec2i(round(span / 3.0));
+    let t = dot(vec2f(step_px), span) / len2;
+    let a = ao_pos(px + step_px, dims);
+    let b = ao_pos(sp - step_px, dims);
+    let z = vec2f(dot(a.xyz, look.cam_fwd.xyz), dot(b.xyz, look.cam_fwd.xyz));
+    return gi_path_visibility(start_z, end_z, vec2f(t, 1.0 - t),
+        select(vec2f(0.0), z, vec2f(a.w, b.w) > vec2f(0.0)), look.ao_params.y);
+}
+
+// The donor still occupies its sectors even when a partition blocks
+// all of its light. Only the HDR fetch and radiance calculation can go.
+fn gi_donor(px: vec2i, sp: vec2i, dims: vec2i, start_z: f32, point: vec3f, iv_in: bool, enclosure: f32) -> vec3f {
+    var visibility = 1.0;
+    if (transport_enabled(32u)) {
+        visibility = gi_segment(px, sp, dims, start_z, dot(point, look.cam_fwd.xyz));
+        if (transport_fast() && visibility == 0.0) { return vec3f(0.0); }
+    }
+    return gi_radiance(sp, dims, iv_in, enclosure) * visibility;
+}
+
+// --gi-stability. Half-res texel i records full pixel 2*i. Its centre lies
+// a quarter of a half-res texel before the usual bilinear convention.
+// Without correction the feedback drifts even with a static camera.
+fn gi_history_position(uv: vec2f, full_dims: vec2f) -> vec2f {
+    return (uv * full_dims - 0.5) * 0.5;
+}
+
+fn gi_history_weights(f: vec2f, z: vec4f, expect: f32) -> vec4f {
+    let w = vec4f(1.0 - f.x, f.x, 1.0 - f.x, f.x) *
+            vec4f(1.0 - f.y, 1.0 - f.y, f.y, f.y);
+    let tol = GI_FILTER_PLANE_M + GI_FILTER_PLANE_REL * expect;
+    let error = abs(z - expect);
+    // On the same plane every support factor is exactly one. Keep the
+    // full-precision blend below even here to avoid a subtexel drift.
+    if (transport_fast() && all((z > vec4f(0.0)) & (error <= vec4f(tol)))) { return w; }
+    let support = vec4f(1.0) - smoothstep(vec4f(tol), vec4f(2.0 * tol), error);
+    return select(vec4f(0.0), w * support, z > vec4f(0.0));
+}
+
+fn gi_history_size() -> vec2f {
+// sf:DRS-
+    return vec2f(textureDimensions(ao_depth_in));
+// sf:DRS+
+    return 2.0 * vec2f(drs_ao_dims(textureDimensions(gi_hist_z)));
+// sf:end
+}
+
+fn gi_stable_history(uv: vec2f, expect: f32) -> vec4f {
+    let full_dims = gi_history_size();
+    let dims = max(vec2i(full_dims * 0.5), vec2i(1));
+    let p = gi_history_position(uv, full_dims);
+    let i = vec2i(floor(p));
+    let lo = clamp(i, vec2i(0), dims - 1);
+    let hi = clamp(i + 1, vec2i(0), dims - 1);
+    let b = vec2i(hi.x, lo.y);
+    let c = vec2i(lo.x, hi.y);
+    let z = vec4f(textureLoad(gi_hist_z, lo, 0).r, textureLoad(gi_hist_z, b, 0).r,
+                  textureLoad(gi_hist_z, c, 0).r, textureLoad(gi_hist_z, hi, 0).r);
+    let w = gi_history_weights(fract(p), z, expect);
+    let total = dot(w, vec4f(1.0));
+    // A weak match across a silhouette must not seed ten frames of history
+    // on newly visible geometry.
+    if (total < 0.25) { return vec4f(0.0, 0.0, 0.0, -1.0); }
+    return (w.x * textureLoad(gi_hist, lo, 0) + w.y * textureLoad(gi_hist, b, 0)
+          + w.z * textureLoad(gi_hist, c, 0) + w.w * textureLoad(gi_hist, hi, 0)) / total;
+}
+
 // The history at a camera-relative point: the previous result reprojected
 // with the camera it was made with (look.ao_vp), refused where the depth it
 // recorded is not this surface's (as `ao_fetch`). w < 0: none.
@@ -101,6 +186,9 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
     let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return none;
+    }
+    if (transport_enabled(1024u)) {
+        return gi_stable_history(uv, dot(world - look.ao_cam.xyz, look.ao_fwd.xyz));
     }
 // sf:GI_VISIBILITY&!DRS+
     let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
@@ -286,6 +374,7 @@ fn ao_gi_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fade_base = select(fract(noise_out * 3.61 + 0.73), fract(gi_ign(vec2<f32>(hp_f.x + hp_f.y, hp_f.x - hp_f.y) + vec2<f32>(29.0, 11.0)) + fi * 0.56984029), gi_decorr);
     let gi_slices = select(i32(GI_SLICES), 2, gi_hi_budget);
     let gi_steps = select(i32(GI_STEPS), 14, gi_hi_budget);
+    let skip_repeats = transport_fast() && transport_enabled(32u);
     // (`--game-cinematic`) Scale near-field horizon tangent bias smoothly down to 5 mm up close
     // so stair tread-riser coves, curb toes, and cheek-wall joints resolve crisp contact AO.
     // (`--photoreal`) 4 mm..30 mm over 1.5..16 m instead: tyre, shoe, kerb and arch-base contact crevices.
@@ -326,11 +415,17 @@ fn ao_gi_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ss_id = f32(s * 2 + side);
             let jitter = select(jitter_base, fract(jitter_base + 0.56984029 * ss_id), gi_decorr);
             let fade_rnd = select(fade_base, fract(fade_base + 0.73205081 * ss_id), gi_decorr);
+            var previous = px;
             for (var j = 0; j < gi_steps; j = j + 1) {
                 let t = (f32(j) + jitter) / f32(gi_steps);
                 let t_rad = select(t * t, t * (0.12 + 0.88 * t), gi_decorr);
                 let off = dir * sg * (t_rad * reach + 1.0);
                 let sp = px + vec2<i32>(round(off));
+                // At short reach several steps round to one texel. The
+                // fade draw is per side, so a repeat always fails the
+                // same test or covers sectors already in the mask.
+                if (skip_repeats && all(sp == previous)) { continue; }
+                previous = sp;
                 let S = ao_pos(sp, dims);
                 if (S.w <= 0.0) {
                     continue;
@@ -359,7 +454,7 @@ fn ao_gi_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let bits = gi_bits(gi_cum(clamp(hf, lim0, lim1), n, lo, inv_total), gi_cum(clamp(hb, lim0, lim1), n, lo, inv_total));
                 let fresh = bits & ~mask;
                 if (fresh != 0u) {
-                    var s_rad = gi_radiance(sp, dims, gi_iv_in, gi_enclosure);
+                    var s_rad = gi_donor(px, sp, dims, vd, S.xyz, gi_iv_in, gi_enclosure);
                     if (SF_LANDMARK_ACCESS && deck_in_player(S.xyz + look.cam_pos.xyz)) {
                         s_rad = vec3<f32>(0.0);
                     }

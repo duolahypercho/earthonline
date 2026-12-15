@@ -719,12 +719,16 @@ fn lk_phys() -> f32 { return 1.; }
 fn lk_smooth(a: f32, b: f32, x: f32) -> f32 { return smoothstep(a,b,x); }
 fn lk_sh(d: vec3f) -> vec3f { return vec3f(LK_PI,0.,0.); }
 fn lk_sky_sample(d: vec3f) -> vec3f { return vec3f(1.,0.,0.); }
-fn lk_sky_spec(d: vec3f, a: vec3f) -> vec3f { return a; }
+fn transport_fast() -> bool { return true; }
 fn fa_probe_lod(x: f32) -> f32 { return x; }
 fn fa_probe_sample(d: vec3f, l: f32) -> vec3f { return vec3f(0.,0.,1.); }
 fn fa_glazing(d: vec3f, p: vec3f, l: f32) -> vec3f { return vec3f(0.); }
 fn pg_reflect(g: Grid, d: vec3f, p: vec3f, l: f32, b: bool) -> vec3f { return vec3f(0.,0.,1.); }
 "#);
+    for name in ["lk_sky_spec", "lk_surface_sky"] {
+        src.push_str(light_function(&city, name));
+        src.push('\n');
+    }
     src += &format!("const SF_UNIFIED_REFLECT = {unified};\n");
     if unified {
         src += light_function(&city, "lk_unified_env");

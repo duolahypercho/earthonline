@@ -1597,6 +1597,19 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// In play the map comes from the world loader. Old graphics presets
+    /// stored explicit off values even for places the player never disabled.
+    pub fn keep_play_map(&mut self) {
+        self.world.structures = "tunnels".into();
+        for key in ["bridgeDetail", "streetSurvey", "signalsFurniture", "streetTrees",
+                    "treeCrowns", "yardDetail", "underwaterHabitats", "landmarkAccess"] {
+            self.features.set_bool(key, None);
+        }
+        if self.features.beaver_house.as_deref() != Some("fitted") {
+            self.features.beaver_house = None;
+        }
+    }
+
     /// Apply one of the 5 upgraded presets (`low`, `medium`, `high`, `hyper`, `maxCinematic`).
     /// Preserves `show_fps`, live `time_of_day`, `live_sf_time`, and `weather`.
     pub fn apply_feature_preset(&mut self, key: &str) {
@@ -2144,6 +2157,23 @@ mod tests {
         let mut v = serde_json::to_value(p).unwrap();
         v.as_object_mut().unwrap().remove("lighting");
         v
+    }
+
+    #[test]
+    fn play_map_preserves_graphics_and_restores_places() {
+        for preset in FEATURE_PRESETS {
+            let mut s = Settings::default();
+            s.apply_feature_preset(preset.key);
+            let before = s.performance.lighting.clone();
+            s.keep_play_map();
+            assert_eq!(s.performance.lighting, before);
+            assert_eq!(s.world.structures, "tunnels");
+            assert_ne!(s.features.effective_beaver_house(true), "off");
+            for key in ["streetTrees", "treeCrowns", "bridgeDetail", "streetSurvey",
+                        "landmarkAccess", "signalsFurniture", "yardDetail", "underwaterHabitats"] {
+                assert!(s.features.effective_bool(key, &before, true), "{key} on {before}");
+            }
+        }
     }
 
     #[test]

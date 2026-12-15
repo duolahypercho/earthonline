@@ -958,6 +958,125 @@ fn furnace() {
     }
 
     #[test]
+    fn adaptive_glass_switch_is_explicit_and_last_wins() {
+        assert!(!adaptive_glass_in(["--play", "--glass-rt"]));
+        assert!(adaptive_glass_in(["--no-adaptive-glass", "--adaptive-glass"]));
+        assert!(!adaptive_glass_in(["--adaptive-glass", "--no-adaptive-glass", "--adaptive-glasses"]));
+    }
+
+    #[test]
+    fn adaptive_glass_validates_with_and_without_reflected_windows() {
+        for traced_windows in [false, true] {
+            let f = crate::look::ShaderFeatures {
+                rt_reflect: true,
+                glass_rt: true,
+                adaptive_glass: true,
+                traced_windows,
+                glass_reproject: true,
+                ..crate::look::ShaderFeatures::ALL
+            };
+            let src = crate::look::with_shader_features(f, shader_source);
+            crate::cache_visibility_test::validate(&src);
+        }
+    }
+
+    // Run the real dispatch on synthetic panes. Substitute the G-buffer and
+    // mirror query so that the GPU can report both ray counts and coverage.
+    #[test]
+    fn adaptive_glass_gpu_preserves_edges_near_panes_and_odd_extents() {
+        let f = crate::look::ShaderFeatures { adaptive_glass: true, glass_rt: true, ..crate::look::ShaderFeatures::NONE };
+        let shader = crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("rt_reflect.wgsl")));
+        let start = shader.find("fn rr_share_glass(").unwrap();
+        let end = shader.find("fn rr_glass_mirror(").unwrap();
+        let body = shader[start..end]
+            .replace("@compute @workgroup_size(8, 8)", "")
+            .replace("@builtin(global_invocation_id) ", "")
+            .replace("textureLoad(rr_gb_n, ", "normal(")
+            .replace("textureLoad(rr_gb_c, ", "response(")
+            .replace("textureLoad(rr_gb_d, ", "response(")
+            .replace("textureStore(rr_out_a, ", "record(");
+        let mut src = String::from(r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+struct Params { size: vec4u, fwd: vec4f, limits: vec4f }
+struct Camera { inv_view_proj: mat4x4f }
+var<private> rr: Params;
+var<private> look: Camera;
+var<private> which: u32;
+var<private> rays: f32;
+var<private> writes: vec4f;
+const RR_GLASS_ALPHA = 0.85;
+const RR_NONE = -1.0;
+fn rr_pos(p: vec2i) -> vec4f {
+    let far = select(100., 100.5, which == 3u && all(p == vec2i(1)));
+    return vec4f(vec2f(p) * 0.1, select(far, 10., which == 1u), 1.);
+}
+fn normal(p: vec2i, mip: i32) -> vec4f {
+    if (which == 2u && all(p == vec2i(1))) { return vec4f(0.); }
+    if (which == 4u && all(p == vec2i(1))) { return vec4f(0.4,0.5,1.,1.); }
+    return vec4f(0.5,0.5,1.,1.);
+}
+fn response(p: vec2i, mip: i32) -> vec4f {
+    return vec4f(select(1., 0., which == 6u && all(p == vec2i(1))));
+}
+fn rr_glass_mirror(n: vec4f, c: vec4f, g: vec4f, d: vec4f, z: f32) -> vec4f {
+    rays += 1.;
+    return vec4f(c.xyz, 10.);
+}
+fn record(p: vec2i, v: vec4f) {
+    writes[p.x + 2*p.y] += select(-1., 1., v.a > 0.);
+}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) gid: vec3u) {
+    which = gid.x;
+    rr.size = vec4u(0u,0u,select(2u,1u,which==5u),1080u);
+    rr.fwd.z = 1.;
+    rr.limits.y = 400.;
+    look.inv_view_proj[1].y = select(0.54, 0.12, which == 7u);
+    rr_trace_glass(vec3u(0u));
+    results[2u*gid.x] = vec4f(rays);
+    results[2u*gid.x+1u] = writes;
+}
+"#);
+        src.push_str(&body);
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 8, 1) else { return };
+        for (i, expected) in [1., 4., 3., 4., 4., 2., 3., 4.].into_iter().enumerate() {
+            assert_eq!(rows[i][0], expected, "scenario {i} ray count");
+            let writes = match i {
+                2 => [1.,1.,1.,0.], // no writes to a mullion
+                5 => [1.,0.,1.,0.], // active width one
+                6 => [1.,1.,1.,-1.], // zero response keeps the invalid-hit sentinel
+                _ => [1.;4],
+            };
+            assert_eq!(&rows[i][4..], &writes, "scenario {i} each pixel has one owner");
+        }
+    }
+
+    #[test]
+    fn glass_history_gpu_follows_the_matching_image_and_releases_stale_colour() {
+        let shader = crate::wgsl!("sky_resolve.wgsl");
+        let start = shader.find("fn rs_glass_match(").unwrap();
+        let body = &shader[start..shader[start..].find("\n}").unwrap() + start + 2];
+        let mut src = String::from(r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace() {
+    let dark = vec3f(0.1);
+    let light = vec3f(0.9);
+    let now = vec3f(0.5);
+    results[0] = vec4f(rs_glass_match(dark, light, light), 0.);
+    results[1] = vec4f(rs_glass_match(dark, light, dark).x, rs_glass_match(dark, light, now));
+}
+"#);
+        src.push_str(body);
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else { return };
+        for (actual, expected) in rows[0].into_iter().zip([0.9,0.9,0.9,0.,0.1,0.5,0.5,0.5]) {
+            assert!((actual - expected).abs() < 1e-4, "reflection, room, disocclusion: {:?}", rows[0]);
+        }
+    }
+
+    #[test]
     fn glass_trace_and_skyline_handoff_validate_across_feature_variants() {
         for (rt_refine, cinematic_reflections, wave_optics, photoreal) in [
             (false, false, false, false),
@@ -1212,7 +1331,7 @@ fn furnace() {
             let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT });
             let mbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
             let lbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4096, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
-            let scene = crate::rt_scene::RtScene::new(d, &ctx.queue, crate::rt_scene::RtSceneInit { vertex_buf: &vbuf, index_buf: &ibuf, material_buf: &mbuf, look_buf: &lbuf, kit_albedo_view: None, kit_layers: 1 });
+            let scene = crate::rt_scene::RtScene::new(d, &ctx.queue, crate::rt_scene::RtSceneInit { vertex_buf: &vbuf, index_buf: &ibuf, material_buf: &mbuf, look_buf: &lbuf, kit_albedo_view: None, kit_orm_view: None, kit_normal_view: None, kit_layers: 1 });
             let rr = RtReflect::new(d, &ctx.queue, &scene);
             assert!(rr.hybrid_reflect());
             let prev_hdr = dummy_tex(d, "test-prev-hdr", RESULT_FORMAT);

@@ -12,9 +12,10 @@ use crate::catalog::{AgentsJs, read_verified};
 use crate::motion::MotionRoots;
 use crate::people::{Atlas, CookedTier, HdHeadLayer, HeroModelMeta};
 use crate::rocketbox;
-use crate::vehicles::{CookedBody, FAR_BODY_ERROR_M, FAR_BODY_TRIANGLES, FAR_BODY_VERSION, LampColours, VehicleCabinMeta, box_body, cabin_meta_from_body, contact_shape, contact_words, cook_body_opts, far_body};
+use crate::vehicles::{CookedBody, FAR_BODY_ERROR_M, FAR_BODY_TRIANGLES, FAR_BODY_VERSION, LampColours, VehicleCabinMeta, box_body, cabin_meta_from_body, contact_shape, contact_words, far_body};
 use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, M_HERO_HEAD, NO_MESH};
 use anyhow::{Context, Result, anyhow, bail};
+use eo_assets::material_extensions::ExternalImage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -61,6 +62,11 @@ pub const PHONE_SLAB_NAME: &str = "phone";
 pub struct Meta {
     pub model_names: Vec<String>,
     pub vehicle_models: BTreeMap<String, u32>,
+    /// Body ID, LOD and image pin. Resolve directories from the active catalogue only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vehicle_images: Vec<(String, usize, ExternalImage)>,
+    #[serde(skip)]
+    pub retry_vehicle_maps: bool,
     /// The people of the street pool (model indices).
     pub people_models: Vec<u32>,
     pub player_model: u32,
@@ -145,6 +151,17 @@ pub struct Meta {
 }
 
 impl Meta {
+    fn verify_vehicle_images(&self, root: &Path, js: &AgentsJs) -> Result<()> {
+        for (id, lod, pin) in &self.vehicle_images {
+            let source = js.vehicles.get(id).and_then(|b| b.lods.get(*lod))
+                .with_context(|| format!("unknown vehicle image source {id} LOD {lod}"))?;
+            let path = source.asset().path(root);
+            pin.read(path.parent().context("missing vehicle image directory")?)
+                .with_context(|| format!("{id} LOD {lod}"))?;
+        }
+        Ok(())
+    }
+
     /// Whether person `i` (an index into `family_heights`) is a woman: a pool
     /// person's by its avatar id (`female-adult-01`, `business-male-02`), else
     /// its proportion group's; None when neither is known.
@@ -211,6 +228,11 @@ impl PeopleSource {
 /// What the cook makes beyond the sources themselves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CookOptions {
+    /// Keep the authored material extension rows in the GPU library.
+    pub gltf_materials: bool,
+    /// Keep the material factors while skipping all map decoding and UV packing.
+    pub gltf_factors_only: bool,
+    pub gltf_transmission: bool,
     /// `--car-detail`: each body's far slot (LOD 3) is `far_body`, its coarsest
     /// cooked LOD past LOD 0 (LOD 2, else LOD 1) simplified to `FAR_BODY_ERROR_M`, instead of the
     /// three-box stand-in. Off: the box, and the library and its cache key
@@ -333,9 +355,12 @@ pub struct Library {
     pub indices: Vec<u32>,
     pub meshes: Vec<GpuMesh>,
     pub materials: Vec<AgentMaterial>,
+    pub gltf_maps: eo_assets::extension_atlas::Atlas,
     pub models: Vec<GpuModel>,
     pub bones: Vec<[f32; 4]>,
     pub atlases: Vec<Atlas>,
+    /// Private GLB base colour, normal and ORM. Installed after cache load.
+    pub coupe_maps: Option<[Vec<u8>; 3]>,
     /// (`--npc-hero`, `--player-dna`) Per-vertex hero extension, 1:1 with `vertices` when a hero
     /// cook option is on; empty without them.
     pub hero_extra: Vec<HeroVertexExtra>,
@@ -368,7 +393,70 @@ struct Builder {
     mat_ids: HashMap<Vec<u8>, u32>,
 }
 
+pub mod local_coupe;
+
 impl Builder {
+    fn vehicle(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool) {
+        // Bounds from the finest LOD present, else from the manifest length.
+        let (min, max) = lods
+            .iter()
+            .flatten()
+            .next()
+            .map(|c| (c.min, c.max))
+            .unwrap_or_else(|| {
+                let l = length;
+                ([-0.9, 0.0, -l / 2.0], [0.9, 1.5, l / 2.0])
+            });
+        let boxed = box_body(min, max);
+        let mut meshes = [NO_MESH; LODS];
+        for k in 0..3 {
+            meshes[k] = match &lods[k] {
+                Some(c) if compact => self.compact_body(c),
+                Some(c) => self.body(c),
+                None => self.body(&boxed),
+            };
+        }
+        // The far slot: the three boxes, or (`--car-detail`) the coarsest cooked
+        // LOD past LOD 0 simplified (LOD 2, else LOD 1; a body with LOD 0 alone keeps the box).
+        meshes[3] = match (opts.far_body, lods[2].as_ref().or(lods[1].as_ref())) {
+            (true, Some(src)) => self.body(&far_body(src, FAR_BODY_TRIANGLES, FAR_BODY_ERROR_M)),
+            _ => self.body(&boxed),
+        };
+        let pivots = lods.iter().flatten().next().map(|c| c.pivots).unwrap_or_default();
+        let mut wheel = [[0f32; 4]; 4];
+        for (w, p) in pivots.iter().enumerate() {
+            let p = p.unwrap_or([0.0; 3]);
+            wheel[w] = [p[0], p[1], p[2], 0.0];
+        }
+        // (`--car-materials`) the body's occluder boxes for the ground round it (`--car-contact`), in the spare words.
+        let mut pad = [0u32; 4];
+        if opts.car_materials {
+            if let Some(src) = lods.iter().flatten().next() {
+                let (words, extra) = contact_words(&contact_shape(src));
+                pad = words;
+                wheel[0][3] = extra[0];
+                wheel[1][3] = extra[1];
+            }
+        }
+        let c = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, (min[2] + max[2]) / 2.0];
+        let r = ((max[0] - min[0]).powi(2) + (max[1] - min[1]).powi(2) + (max[2] - min[2]).powi(2)).sqrt() / 2.0;
+        let m = self.lib.models.len() as u32;
+        if opts.vehicle_poses && let Some(seat) = lods.iter().flatten().find_map(|lod| lod.driver_seat) {
+            let handle = lods.iter().flatten().find_map(|lod| lod.driver_handle);
+            self.lib.meta.driver_cabins.insert(self.lib.models.len() as u32, DriverCabin { seat, handle, min, max });
+        }
+        let driver_door = lods.iter().flatten().find_map(|lod| lod.driver_door).map_or([0.0; 4], |door| door.pivot_and_angle);
+        // (`--npc-hero`) the cabin the live poses get in and out of and the seated drivers sit in.
+        if opts.any_hero() {
+            if let Some(finest) = lods.iter().flatten().next() {
+                self.lib.meta.vehicle_cabins.insert(id.to_owned(), cabin_meta_from_body(finest));
+            }
+        }
+        self.lib.models.push(GpuModel { meshes, wheel, center: c, radius: r, class: CLASS_VEHICLE, skeleton: 0, joints: 0, wheel_radius: wheel_radius, driver_door, pad });
+        self.lib.meta.model_names.push(id.to_owned());
+        self.lib.meta.vehicle_models.insert(id.to_owned(), m);
+    }
+
     fn material(&mut self, m: &AgentMaterial) -> u32 {
         let key = bytemuck::bytes_of(m).to_vec();
         if let Some(&i) = self.mat_ids.get(&key) {
@@ -382,7 +470,28 @@ impl Builder {
 
     /// Append a cooked body as one mesh; returns the mesh index.
     fn body(&mut self, b: &CookedBody) -> u32 {
-        let remap: Vec<u32> = b.materials.iter().map(|m| self.material(m)).collect();
+        let remap: Vec<u32> = b.materials.iter().enumerate().map(|(i, &m)| {
+            let maps = b.extension_maps.get(i).map(Vec::as_slice).unwrap_or_default();
+            let Some(p) = b.extensions.get(i).filter(|p| **p != Default::default() || !maps.is_empty()) else {
+                return self.material(&m);
+            };
+            // Include the factors in the key. Rebase the pair only after deduplication.
+            let mut key = bytemuck::bytes_of(&m).to_vec();
+            key.extend_from_slice(bytemuck::bytes_of(p));
+            let mut descriptors = self.lib.gltf_maps.descriptors(maps);
+            descriptors.extend(p.scatter_row());
+            key.extend_from_slice(bytemuck::cast_slice(&descriptors));
+            if let Some(&id) = self.mat_ids.get(&key) { return id; }
+            let mut parent = m;
+            parent.emissive[3] = -(self.lib.materials.len() as f32 + 1.);
+            let mut rows = p.rows();
+            rows[1].layer = -1 - descriptors.len() as i32;
+            self.lib.materials.extend(rows.into_iter().chain(descriptors).map(bytemuck::cast::<_, AgentMaterial>));
+            let id = self.lib.materials.len() as u32;
+            self.lib.materials.push(parent);
+            self.mat_ids.insert(key, id);
+            id
+        }).collect();
         let base = self.lib.vertices.len() as i32;
         for v in &b.vertices {
             let local = v.tag & 0xffff;
@@ -404,6 +513,25 @@ impl Builder {
         });
         self.lib.meta.mesh_triangles.push(b.triangles);
         self.lib.meshes.len() as u32 - 1
+    }
+
+    /// UV islands can leave identical GPU vertices once the material is packed.
+    /// Compare all vertex bytes, keeping both draw ranges and their triangle order.
+    /// The original cook remains available for the far mesh and collision bounds.
+    fn compact_body(&mut self, body: &CookedBody) -> u32 {
+        let mesh = self.body(body);
+        let m = &self.lib.meshes[mesh as usize];
+        let base = m.base_vertex as usize;
+        let vertices = &self.lib.vertices[base..];
+        let indices = &mut self.lib.indices[m.first_index as usize..];
+        let (count, remap) = meshopt::generate_vertex_remap(vertices, Some(indices));
+        let packed = meshopt::remap_vertex_buffer(vertices, count, &remap);
+        for index in indices {
+            *index = remap[*index as usize];
+        }
+        self.lib.vertices.truncate(base);
+        self.lib.vertices.extend_from_slice(&packed);
+        mesh
     }
 
     fn tier(&mut self, t: &CookedTier, material: u32, skeleton: u32, joints: u32) -> u32 {
@@ -512,6 +640,12 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update((FAR_BODY_TRIANGLES as u64).to_le_bytes());
     }
     // (`--car-materials`) the roles and the plates' coordinates; nothing added without them.
+    if opts.gltf_materials {
+        h.update(b"glTF-material-extensions-v2");
+        h.update([opts.gltf_transmission as u8, opts.gltf_factors_only as u8]);
+        h.update(eo_assets::material_extensions::COOK_SOURCE);
+        h.update(eo_assets::extension_atlas::COOK_SOURCE);
+    }
     if opts.car_materials {
         h.update(b"car-materials");
         h.update(crate::vehicles::CAR_MATERIALS_VERSION.to_le_bytes());
@@ -528,6 +662,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     }
     if opts.studio_cars {
         h.update(crate::catalog::STUDIO_CARS.as_bytes());
+        h.update(b"metro-vertices-v1");
     }
     // Which vehicle files this checkout holds (a body left out of it is not drawn).
     for b in js.vehicles.values() {
@@ -985,10 +1120,14 @@ impl Library {
             let raw = std::fs::read(gr.join("manifest.json")).ok()?;
             Some(hum1_cache_key(&key, &eo_assets::glb::sha256_hex(&raw), opts))
         });
+        let verify_maps = |lib: Self| -> Result<Self> {
+            lib.meta.verify_vehicle_images(repo_root, &js)?;
+            Ok(lib)
+        };
         if let (Some(dir), Some(dk)) = (cache_dir, dna_key.as_deref()) {
             let p = hum1_cache_path(dir, dk);
             if p.exists() {
-                match read_hum1_cache(&p) {
+                match read_hum1_cache(&p).and_then(verify_maps) {
                     Ok(mut lib) => {
                         if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
                         lib.from_cache = true;
@@ -1010,7 +1149,7 @@ impl Library {
         } else if let Some(dir) = cache_dir {
             let p = cache_path(dir, &key);
             if p.exists() {
-                match read_cache(&p) {
+                match read_cache(&p).and_then(verify_maps) {
                     Ok(mut lib) => {
                         if opts.generate_outfits { crate::humans::skin::verified(repo_root)?; }
                         if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
@@ -1035,7 +1174,7 @@ impl Library {
         }
         let mut lib = cook_opts(repo_root, &js, people, &motions, opts)?;
         // a library without its people is not cached (the next start tries them again).
-        if let Some(dir) = cache_dir.filter(|_| lib.meta.people_fallback.is_none() && lib.meta.motion.fallback.is_empty()) {
+        if let Some(dir) = cache_dir.filter(|_| !lib.meta.retry_vehicle_maps && lib.meta.people_fallback.is_none() && lib.meta.motion.fallback.is_empty()) {
             if lib.meta.people_source == "human-dna" {
                 // (`--player-dna`) its own cache, never the `.eoal` one.
                 if let Some(dk) = dna_key.as_deref() {
@@ -1506,7 +1645,7 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
         js.vehicles.iter().flat_map(|(id, b)| b.lods.iter().enumerate().map(move |(k, l)| (id.clone(), k, l.clone()))).collect();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 12);
     let chunk = jobs.len().div_ceil(threads).max(1);
-    let cooked: Vec<(String, usize, Result<CookedBody>)> = std::thread::scope(|s| {
+    let cooked: Vec<(String, usize, Result<(CookedBody, Vec<ExternalImage>)>)> = std::thread::scope(|s| {
         let hs: Vec<_> = jobs
             .chunks(chunk)
             .map(|c| {
@@ -1514,9 +1653,10 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
                 s.spawn(move || {
                     c.iter()
                         .map(|(id, k, l)| (id.clone(), *k, read_verified(repo_root, &l.asset()).and_then(|bytes| {
-                            let mut body = cook_body_opts(&bytes, lamps, opts.car_materials, opts.car_panels)?;
-                            if opts.cabin_windows { crate::vehicles::cabin_windows(&mut body); }
-                            Ok(body)
+                            let path = l.asset().path(repo_root);
+                            let mut pins = Vec::new();
+                            let body = crate::vehicles::cook_fleet(&bytes, lamps, opts, path.parent().context("missing vehicle directory")?, &mut pins)?;
+                            Ok((body, pins))
                         }).with_context(|| l.url.clone())))
                         .collect::<Vec<_>>()
                 })
@@ -1528,8 +1668,16 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
     let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
     for (id, k, r) in cooked {
         match r {
-            Ok(c) => by_body.entry(id).or_default()[k.min(2)] = Some(c),
+            Ok((c, pins)) => {
+                b.lib.meta.vehicle_images.extend(pins.into_iter().map(|pin| (id.clone(), k, pin)));
+                by_body.entry(id).or_default()[k.min(2)] = Some(c);
+            }
             Err(e) => {
+                // Missing GLBs already affect the cache key. A missing image beside
+                // a present GLB can be repaired without changing that key.
+                if opts.gltf_materials && !opts.gltf_factors_only && js.vehicles[&id].lods[k].asset().path(repo_root).is_file() {
+                    b.lib.meta.retry_vehicle_maps = true;
+                }
                 b.lib.meta.missing.push(format!("{e:#}"));
                 by_body.entry(id).or_default();
             }
@@ -1545,63 +1693,7 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
     });
     for (id, lods) in &by_body {
         let body = &js.vehicles[id];
-        // Bounds from the finest LOD present, else from the manifest length.
-        let (min, max) = lods
-            .iter()
-            .flatten()
-            .next()
-            .map(|c| (c.min, c.max))
-            .unwrap_or_else(|| {
-                let l = body.length_m as f32;
-                ([-0.9, 0.0, -l / 2.0], [0.9, 1.5, l / 2.0])
-            });
-        let boxed = box_body(min, max);
-        let mut meshes = [NO_MESH; LODS];
-        for k in 0..3 {
-            meshes[k] = match &lods[k] {
-                Some(c) => b.body(c),
-                None => b.body(&boxed),
-            };
-        }
-        // The far slot: the three boxes, or (`--car-detail`) the coarsest cooked
-        // LOD past LOD 0 simplified (LOD 2, else LOD 1; a body with LOD 0 alone keeps the box).
-        meshes[3] = match (opts.far_body, lods[2].as_ref().or(lods[1].as_ref())) {
-            (true, Some(src)) => b.body(&far_body(src, FAR_BODY_TRIANGLES, FAR_BODY_ERROR_M)),
-            _ => b.body(&boxed),
-        };
-        let pivots = lods.iter().flatten().next().map(|c| c.pivots).unwrap_or_default();
-        let mut wheel = [[0f32; 4]; 4];
-        for (w, p) in pivots.iter().enumerate() {
-            let p = p.unwrap_or([0.0; 3]);
-            wheel[w] = [p[0], p[1], p[2], 0.0];
-        }
-        // (`--car-materials`) the body's occluder boxes for the ground round it (`--car-contact`), in the spare words.
-        let mut pad = [0u32; 4];
-        if opts.car_materials {
-            if let Some(src) = lods.iter().flatten().next() {
-                let (words, extra) = contact_words(&contact_shape(src));
-                pad = words;
-                wheel[0][3] = extra[0];
-                wheel[1][3] = extra[1];
-            }
-        }
-        let c = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, (min[2] + max[2]) / 2.0];
-        let r = ((max[0] - min[0]).powi(2) + (max[1] - min[1]).powi(2) + (max[2] - min[2]).powi(2)).sqrt() / 2.0;
-        let m = b.lib.models.len() as u32;
-        if opts.vehicle_poses && let Some(seat) = lods.iter().flatten().find_map(|lod| lod.driver_seat) {
-            let handle = lods.iter().flatten().find_map(|lod| lod.driver_handle);
-            b.lib.meta.driver_cabins.insert(b.lib.models.len() as u32, DriverCabin { seat, handle, min, max });
-        }
-        let driver_door = lods.iter().flatten().find_map(|lod| lod.driver_door).map_or([0.0; 4], |door| door.pivot_and_angle);
-        // (`--npc-hero`) the cabin the live poses get in and out of and the seated drivers sit in.
-        if opts.any_hero() {
-            if let Some(finest) = lods.iter().flatten().next() {
-                b.lib.meta.vehicle_cabins.insert(id.clone(), cabin_meta_from_body(finest));
-            }
-        }
-        b.lib.models.push(GpuModel { meshes, wheel, center: c, radius: r, class: CLASS_VEHICLE, skeleton: 0, joints: 0, wheel_radius: body.wheel_radius_m as f32, driver_door, pad });
-        b.lib.meta.model_names.push(id.clone());
-        b.lib.meta.vehicle_models.insert(id.clone(), m);
+        b.vehicle(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport");
     }
 
     if opts.bicycle {
@@ -2756,6 +2848,38 @@ fn take<'a>(b: &'a [u8], at: &mut usize) -> Result<&'a [u8]> {
     Ok(s)
 }
 
+// A tagged block ahead of the model array keeps map-free caches byte compatible.
+// A GpuModel array is never four bytes long.
+fn put_maps(payload: &mut Vec<u8>, atlas: &eo_assets::extension_atlas::Atlas) {
+    if atlas.is_empty() { return; }
+    put(payload, b"MAPS");
+    put(payload, &(atlas.images.len() as u32).to_le_bytes());
+    for image in &atlas.images {
+        put(payload, bytemuck::bytes_of(&[image.width, image.height, image.srgb as u32]));
+        put(payload, &image.rgba);
+    }
+}
+
+fn take_maps(payload: &[u8], at: &mut usize) -> Result<eo_assets::extension_atlas::Atlas> {
+    let mut atlas = eo_assets::extension_atlas::Atlas::default();
+    let start = *at;
+    if take(payload, at)? != b"MAPS" {
+        *at = start;
+        return Ok(atlas);
+    }
+    let n = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("map count"))?);
+    for _ in 0..n {
+        let [width, height, colour] = bytemuck::try_pod_read_unaligned::<[u32; 3]>(take(payload, at)?)
+            .map_err(|_| anyhow!("map header"))?;
+        let bytes = take(payload, at)?;
+        if width == 0 || height == 0 || (width as usize * height as usize).checked_mul(4) != Some(bytes.len()) {
+            bail!("invalid cached agent material map");
+        }
+        atlas.images.push(eo_assets::extension_atlas::Image { width, height, srgb: colour != 0, rgba: bytes.into() });
+    }
+    Ok(atlas)
+}
+
 pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
     let mut payload = vec![];
     put(&mut payload, &serde_json::to_vec(&lib.meta)?);
@@ -2763,6 +2887,7 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
     put(&mut payload, bytemuck::cast_slice(&lib.indices));
     put(&mut payload, bytemuck::cast_slice(&lib.meshes));
     put(&mut payload, bytemuck::cast_slice(&lib.materials));
+    put_maps(&mut payload, &lib.gltf_maps);
     put(&mut payload, bytemuck::cast_slice(&lib.models));
     put(&mut payload, bytemuck::cast_slice(&lib.bones));
     put(&mut payload, &(lib.atlases.len() as u32).to_le_bytes());
@@ -2828,6 +2953,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
     let indices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
     let meshes = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
     let materials = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
+    let gltf_maps = take_maps(payload, &mut at)?;
     let models = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
     let bones = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
     let n = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas count"))?);
@@ -2866,9 +2992,11 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         indices,
         meshes,
         materials,
+        gltf_maps,
         models,
         bones,
         atlases,
+        coupe_maps: None,
         hero_extra,
         morph_headers,
         morph_deltas,
@@ -2896,6 +3024,7 @@ pub fn write_hum1_cache(path: &Path, lib: &Library) -> Result<()> {
     put(&mut payload, bytemuck::cast_slice(&lib.indices));
     put(&mut payload, bytemuck::cast_slice(&lib.meshes));
     put(&mut payload, bytemuck::cast_slice(&lib.materials));
+    put_maps(&mut payload, &lib.gltf_maps);
     put(&mut payload, bytemuck::cast_slice(&lib.models));
     put(&mut payload, bytemuck::cast_slice(&lib.bones));
     put(&mut payload, &(lib.atlases.len() as u32).to_le_bytes());
@@ -2966,6 +3095,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
     let indices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
     let meshes = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
     let materials = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
+    let gltf_maps = take_maps(payload, &mut at)?;
     let models = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
     let bones = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
     let n = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas count"))?);
@@ -3020,9 +3150,11 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         indices,
         meshes,
         materials,
+        gltf_maps,
         models,
         bones,
         atlases,
+        coupe_maps: None,
         hero_extra,
         morph_headers,
         morph_deltas,
@@ -3094,6 +3226,184 @@ mod tests {
             let geom = lib.vehicle_chassis_geometry(model, 1.0).expect("chassis geometry");
             assert!(geom.valid(), "{name}: chassis geometry invalid");
         }
+    }
+
+    #[test]
+    fn advanced_pbr_vehicle_map_uv_and_texture_identity_survive_both_caches() {
+        use eo_assets::material_extensions::{ExtensionRow, MapKind};
+        use serde_json::json;
+
+        // A plate has its own projected UVs. Its specular tint uses a separate
+        // signed, tiled UV0, with all scalar glTF factors left at defaults.
+        let mut bin = Vec::new();
+        for f in [0.0_f32, 0., 0., 1., 0., 0., 0., 1., 0., -1.25, 2.5, 0., 2.5, -1.25, 3.] {
+            bin.extend(f.to_le_bytes());
+        }
+        let start = bin.len();
+        let tint = [17, 34, 51, 68];
+        {
+            let mut png = png::Encoder::new(&mut bin, 1, 1);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.write_header().unwrap().write_image_data(&tint).unwrap();
+        }
+        let doc = json!({
+            "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0}],
+            "buffers":[{"byteLength":bin.len()}],
+            "bufferViews":[{"buffer":0,"byteLength":start},{"buffer":0,"byteOffset":start,"byteLength":bin.len()-start}],
+            "accessors":[
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                {"bufferView":0,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC2"}
+            ],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0}]}],
+            "images":[{"bufferView":1,"mimeType":"image/png"}], "textures":[{"source":0}],
+            "extensionsUsed":["KHR_materials_specular","KHR_texture_transform"],
+            "materials":[{"name":"VehiclePlate","extensions":{"KHR_materials_specular":{
+                "specularColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0.5,0.25]}}}
+            }}}]
+        });
+        let bytes = gltf::binary::Glb {
+            header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+            json: serde_json::to_vec(&doc).unwrap().into(),
+            bin: Some(bin.clone().into()),
+        }.to_vec().unwrap();
+        let lamps = LampColours { head: [1.; 3], tail: [1.; 3], brake: [1.; 3], reverse: [1.; 3], indicator: [1.; 3] };
+        let mut body = crate::vehicles::cook_body_with(&bytes, &lamps, true).unwrap();
+        let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+        b.body(&body);
+        b.body(&body);
+        body.extension_maps[0][0].offset[0] = 0.75;
+        b.body(&body);
+        let other = [200, 120, 80, 255];
+        body.extension_maps[0][0].rgba = other.into();
+        b.body(&body);
+
+        let file = std::env::temp_dir().join(format!("eo-mapped-agent-{}.eoal", std::process::id()));
+        for human_dna in [false, true] {
+            let lib = if human_dna {
+                write_hum1_cache(&file, &b.lib).unwrap();
+                read_hum1_cache(&file).unwrap()
+            } else {
+                write_cache(&file, &b.lib).unwrap();
+                read_cache(&file).unwrap()
+            };
+            std::fs::remove_file(&file).unwrap();
+            assert_eq!(lib.gltf_maps.images.len(), 2);
+            let ids = lib.vertices.chunks_exact(3).map(|triangle| {
+                let v = triangle[0];
+                assert_eq!([f32::from_le_bytes(v.joints), f32::from_le_bytes(v.weights)], [-1.25, 2.5]);
+                assert_eq!(triangle[1].uv, [65535, 0]);
+                (v.tag & 65535) as usize
+            }).collect::<Vec<_>>();
+            assert_eq!(ids.len(), 4);
+            assert_eq!(ids[0], ids[1]);
+            assert_ne!(ids[1], ids[2]);
+            assert_ne!(ids[2], ids[3]);
+            for (id, u, rgba) in [(ids[0], 0.5, tint), (ids[2], 0.75, tint), (ids[3], 0.75, other)] {
+                let first = (-lib.materials[id].emissive[3]) as usize - 1;
+                assert_eq!(-1 - lib.materials[first + 1].layer, 1);
+                let slot: ExtensionRow = bytemuck::cast(lib.materials[first + 2]);
+                assert_eq!(slot.b, [u, 0.25, 1., MapKind::SpecularColor as u32 as f32]);
+                let image = &lib.gltf_maps.images[slot.c[0] as usize];
+                assert!(image.srgb);
+                assert_eq!(&*image.rgba, &rgba);
+            }
+        }
+
+        // The same tint beside a catalogue GLB, with specular strength on
+        // signed UV1. A changed file must invalidate both types of cache.
+        let root = std::env::temp_dir().join(format!("eo-fleet-map-{}", std::process::id()));
+        let directory = root.join("public/fleet");
+        std::fs::create_dir_all(&directory).unwrap();
+        let png = bin.split_off(start);
+        let image = directory.join("tint.png");
+        std::fs::write(&image, &png).unwrap();
+        for f in [3.5_f32, -2., 4., -2., 3.5, -1.] { bin.extend(f.to_le_bytes()); }
+        let mut doc = doc;
+        doc["buffers"][0]["byteLength"] = json!(bin.len());
+        doc["bufferViews"] = json!([{"buffer":0,"byteLength":bin.len()}]);
+        doc["accessors"].as_array_mut().unwrap().push(json!({
+            "bufferView":0,"byteOffset":start,"componentType":5126,"count":3,"type":"VEC2"
+        }));
+        doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = json!(2);
+        doc["images"][0] = json!({"uri":"tint.png","mimeType":"image/png","extras":{"sha256":eo_assets::glb::sha256_hex(&png)}});
+        let specular = &mut doc["materials"][0]["extensions"]["KHR_materials_specular"];
+        specular["specularTexture"] = json!({"index":0,"texCoord":1});
+        specular["specularFactor"] = json!(0.5);
+        let external = gltf::binary::Glb {
+            header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+            json: serde_json::to_vec(&doc).unwrap().into(),
+            bin: Some(bin.into()),
+        }.to_vec().unwrap();
+        assert!(crate::vehicles::cook_body_with(&external, &lamps, true).is_err());
+        std::fs::write(directory.join("plate.glb"), &external).unwrap();
+        let mut js = AgentsJs::load().unwrap();
+        let (_, mut plate) = js.vehicles.pop_first().unwrap();
+        plate.lods = vec![crate::catalog::Lod {
+            url: "/fleet/plate.glb".into(), sha256: eo_assets::glb::sha256_hex(&external), bytes: external.len() as u64,
+        }];
+        js.vehicles = BTreeMap::from([("plate".into(), plate)]);
+        let opts = CookOptions { gltf_materials: true, car_materials: true, ..Default::default() };
+        let fleet = |options| cook_opts(&root, &js, &PeopleSource::Off, &MotionRoots::default(), options).unwrap();
+        let mapped = fleet(opts);
+        assert!(mapped.meta.missing.is_empty(), "{:?}", mapped.meta.missing);
+        assert_eq!(mapped.meta.vehicle_images.len(), 1);
+        for human_dna in [false, true] {
+            let lib = if human_dna {
+                write_hum1_cache(&file, &mapped).unwrap();
+                read_hum1_cache(&file).unwrap()
+            } else {
+                write_cache(&file, &mapped).unwrap();
+                read_cache(&file).unwrap()
+            };
+            std::fs::remove_file(&file).unwrap();
+            let v = lib.vertices[0];
+            let uv = |packed| bytemuck::cast::<[u8; 4], [u16; 2]>(packed).map(crate::morphs::f16_to_f32);
+            assert_ne!(v.tag & (1 << 31), 0);
+            assert_eq!(uv(v.joints), [-1.25, 2.5]);
+            assert_eq!(uv(v.weights), [3.5, -2.]);
+            assert_eq!(lib.vertices[1].uv, [65535, 0]);
+            lib.meta.verify_vehicle_images(&root, &js).unwrap();
+            std::fs::write(&image, b"changed").unwrap();
+            assert!(lib.meta.verify_vehicle_images(&root, &js).is_err());
+            std::fs::write(&image, &png).unwrap();
+        }
+        std::fs::remove_file(&image).unwrap();
+        assert!(fleet(opts).meta.retry_vehicle_maps);
+        for gltf_materials in [false, true] {
+            let lib = fleet(CookOptions { gltf_materials, gltf_factors_only: gltf_materials, ..opts });
+            assert!(lib.meta.missing.is_empty() && lib.gltf_maps.images.is_empty());
+            let v = lib.vertices[0];
+            assert_eq!((v.tag >> 31, v.joints, v.weights), (0, [0; 4], [0; 4]));
+            assert_eq!(lib.materials[(v.tag & 65535) as usize].emissive[3] < 0., gltf_materials);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn advanced_pbr_fleet_glass_and_anisotropy_reach_the_library() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../public/assets/vehicles/fleet-v4/compactHatch-lod0.glb");
+        let lamps = LampColours { head: [1.; 3], tail: [1.; 3], brake: [1.; 3], reverse: [1.; 3], indicator: [1.; 3] };
+        let body = crate::vehicles::cook_body_opts(&std::fs::read(path).unwrap(), &lamps, true, true).unwrap();
+        let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+        b.body(&body);
+        let n = b.lib.materials.len();
+        b.body(&body);
+        assert_eq!(n, b.lib.materials.len());
+        let mut glass = false;
+        let mut brushed = false;
+        for v in &b.lib.vertices {
+            let parent = b.lib.materials[(v.tag & 65535) as usize];
+            if parent.emissive[3] >= 0. { continue; }
+            let i = (-parent.emissive[3]) as usize - 1;
+            let finish = b.lib.materials[i];
+            let optics = b.lib.materials[i + 1];
+            glass |= parent.flags & crate::F_GLASS != 0 && (optics.emissive[0] - 1.52).abs() < 1e-5
+                && (finish.emissive[1] - 0.01).abs() < 1e-5;
+            brushed |= finish.emissive[2] > 0.;
+        }
+        assert!(glass && brushed);
     }
 
     #[test]

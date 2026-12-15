@@ -167,6 +167,74 @@ fn tsr_and_drs_default_off_and_medium_shader_text_unchanged() {
     }
 }
 
+// A clear sunrise seen through a narrow lens. The centre of the disc and the
+// adjacent sky share the same elevation, exposure and atmospheric scattering.
+#[test]
+fn tsr_keeps_the_sun_above_its_surrounding_sky_after_history_settles() {
+    let ctx = ctx();
+    let d = &ctx.device;
+    let opts = LookOptions {
+        ao: false,
+        lighting: LightingOptions::OFF,
+        sky: SkyOptions {
+            tsr: true,
+            motion_vectors: true,
+            cinematic: true,
+            cine_camera: true,
+            clouds: false,
+            bloom: false,
+            adaptation: false,
+            meter: false,
+            ..SkyOptions::default()
+        },
+        photo_tonemap: true,
+        ..LookOptions::default()
+    };
+    let features = ShaderFeatures::of(&opts, false, false, false);
+    assert!(features.tsr);
+    let renderer = build_scene(&ctx, features, opts);
+    let hour = 7.1; // The 13-waterfront shot at 07:06.
+    renderer.look.set_time_of_day(hour);
+    let sun = eo_look::sun::sun_direction(hour);
+    let pitch = eo_render::sky::sun_glint(hour, 1.0)[3].asin();
+    let mut camera = Camera::new(Vec3::new(0.0, 3.0, 22.0), sun.azimuth_deg.to_radians() as f32, pitch, W as f32 / H as f32);
+    camera.fov_y_deg = 6.0;
+    look::with_shader_features(features, || {
+        let (out, view) = make_out_target(d);
+        let targets = Targets::new(d, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+        let draw = |frames| {
+            for _ in 0..frames {
+                renderer.update(&ctx.queue, &camera);
+                let mut enc = d.create_command_encoder(&Default::default());
+                renderer.encode(&mut enc, &view, None, &targets.depth, None);
+                ctx.queue.submit([enc.finish()]);
+            }
+            let pixels = read_texture_bytes(&ctx, &out, 4);
+            let rgb_sum = |x| {
+                let i = ((H / 2 * W + x) * 4) as usize;
+                pixels[i..i + 3].iter().map(|&c| f32::from(c)).sum::<f32>()
+            };
+            let disc = rgb_sum(W / 2);
+            let sky = (rgb_sum(W / 2 - 14) + rgb_sum(W / 2 + 14)) * 0.5;
+            // Check the HDR signal too. Pure white on output can hide a loss
+            // of light in the history used for reflections and lens effects.
+            let resolved = renderer.look.resolved_view().unwrap();
+            let hdr = read_texture_bytes(&ctx, resolved.texture(), 8);
+            let red = |x| {
+                let i = ((H / 2 * W + x) * 8) as usize;
+                eo_render::scene_light::f16_to_f32(u16::from_le_bytes([hdr[i], hdr[i + 1]]))
+            };
+            let peak = red(W / 2);
+            let surround = (red(W / 2 - 14) + red(W / 2 + 14)) * 0.5;
+            (disc - sky, peak - surround)
+        };
+        let (first, initial_hdr) = draw(1);
+        let (settled, final_hdr) = draw(12);
+        assert!(initial_hdr > 0.0 && final_hdr > 0.75 * initial_hdr, "HDR sun contrast on cut {initial_hdr}, after settling {final_hdr}");
+        assert!(first > 20.0 && settled > 0.75 * first, "sun contrast on cut {first}, after settling {settled}");
+    });
+}
+
 #[test]
 fn tsr_gpu_renders_cleanly_converges_confidence_resets_on_cut_and_keeps_medium_parity() {
     let ctx = ctx();

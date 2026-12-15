@@ -83,7 +83,7 @@ fn iv_empty() -> IvEval {
 // Zero storage reads when `iv_count() == 0u` (bit-identical outdoor `medium`).
 fn iv_eval(world: vec3<f32>) -> IvEval {
     let n = iv_count();
-    if (n == 0u || !iv_possible(world, look.lx[26], look.lx[27], look.lx[28], look.lx[29], look.lx[30], look.lx[31])) {
+    if (n == 0u || !iv_possible(world, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
         return iv_empty();
     }
     let nu = iv_nu(world.y);

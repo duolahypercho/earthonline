@@ -52,7 +52,7 @@ fn cam_hyper_color_render(rgb: vec3<f32>, day: f32) -> vec3<f32> {
 /// Unified Rec. 709 inset -> sensitometric C1 curve -> outset -> soft gamut ->
 /// neutral-safe bimodal Oklab color rendering. Returns display-linear Rec. 709 in `[0, 1]`.
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
-    if (SF_SCENE_TONEMAP) {
+    if (SF_SCENE_TONEMAP || transport_enabled(16u)) {
         return cam_luminance_curve(x0, day);
     }
     // Column-major Rec. 709 -> inset working space (rows sum to 1.0 exactly).
@@ -87,6 +87,11 @@ fn cam_hyper_sensor_noise(x: vec3<f32>, pos: vec2<f32>, seed: u32, e: f32) -> ve
     if (!(y > 1e-9)) {
         return xc;
     }
+    // The noise envelope is exactly zero outside its two ramps.
+    let env = smoothstep(0.001, 0.012, y) * (1.0 - smoothstep(1.2, 3.2, y));
+    if (transport_fast() && env == 0.0) {
+        return xc;
+    }
     let ev = log2(max(0.18 * SN_CD_PER_UNIT / max(e, 1e-30), 1e-30) * 100.0 / SN_METER_K);
     let iso = clamp(100.0 * exp2(SN_ISO_LIMIT_EV - ev), SN_ISO_BASE, SN_ISO_MAX);
     let g = clamp(iso / SN_ISO_BASE, 1.0, 16.0);
@@ -95,8 +100,6 @@ fn cam_hyper_sensor_noise(x: vec3<f32>, pos: vec2<f32>, seed: u32, e: f32) -> ve
     let u1 = max(0.5 * (ph_rand(p, seed, 31u) + 1.0), 1e-7);
     let u2 = 0.5 * (ph_rand(p, seed, 32u) + 1.0);
     let n = sqrt(-2.0 * log(u1)) * cos(6.2831853 * u2);
-    // Keep pure black strictly anchored and fade gently out in clipped highlights.
-    let env = smoothstep(0.001, 0.012, y) * (1.0 - smoothstep(1.2, 3.2, y));
     return max(xc * (1.0 + n * (sig * env) / y), vec3<f32>(0.0));
 }
 
@@ -175,7 +178,10 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 
     // 1. Razor-sharp edge-guarded RCAS + micro-clarity (skipped inside DoF blur).
     let sharp_s = select(CAM_SHARPEN, cine.cam5.w, SF_CAM_SHARPEN);
-    c = mix(cam_hyper_sharpen(vec2<i32>(pos), c, e_exp, sharp_s), c, smoothstep(0.6, 1.5, coc0));
+    let blur = smoothstep(0.6, 1.5, coc0);
+    if (!transport_fast() || blur < 1.0) {
+        c = mix(cam_hyper_sharpen(vec2<i32>(pos), c, e_exp, sharp_s), c, blur);
+    }
 
     // 2. Energy-conserving optical bloom (no muddy red 35mm halation wash).
     if (skyu.bloom.w > 0.5 && !(SF_PHOTO_MODE && cine.bloom.y > 0.5)) {

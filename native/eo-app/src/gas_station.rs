@@ -1,4 +1,4 @@
-//! (`--gas-station`; off by default, in no tier, not in the play look) The hand-built
+//! (`--gas-station`; on in the play look) The hand-built
 //! fuel station on 19th Avenue: its canopy, pump islands, dispensers, shop, interior
 //! and price pylon, in place of the two building records the city data carries there.
 //!
@@ -24,7 +24,7 @@ use eo_assets::kit::{BakedMaps, HIGH_RES};
 use eo_assets::{AssetRef, KitLibrary};
 use eo_player::world::DeckPart;
 use eo_render::authored::{
-    F_ALPHA_MASK, F_BLEND, F_GLASS, F_NO_ROOF_CLAMP, F_UV0_EMISSIVE, F_UV0_MAPS, F_WET_SURFACE,
+    F_ALPHA_MASK, F_BLEND, F_GLASS, F_NO_ROOF_CLAMP, F_UV0_EMISSIVE, F_UV0_MAPS, F_UV0_SIGN, F_WET_SURFACE,
     GpuMaterial, MaterialTable,
 };
 use eo_render::scene::{BLEND_BIT, GpuObject, ObjectKind, Scene, Vertex};
@@ -160,6 +160,17 @@ struct GasTextureSpec {
     backlit: bool,
     #[serde(default)]
     glass: bool,
+}
+
+impl GasTextureSpec {
+    fn is_outdoor_sign(&self) -> bool {
+        matches!(
+            self.material.as_str(),
+            "gas-uv-pump-decals" | "gas-uv-pump-valance" | "gas-uv-pylon" |
+            "gas-uv-shop-posters" | "gas-uv-shop-posters-lit" |
+            "gas-uv-wash-fascia" | "gas-uv-wash-menu" | "gas-uv-wash-signs"
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -807,15 +818,16 @@ impl GasStation {
             Vec3::Y,
             Vec3::new(self.frame.into.x as f32, 0.0, self.frame.into.y as f32),
         );
-        // Pack f16x2 UV0 into Vertex.color ONLY for vertices owned by F_UV0_MAPS parts;
+        let uv = self.model_uv.as_deref().or_else(|| (!self.model.uv0.is_empty()).then_some(self.model.uv0.as_slice()).or_else(|| (!self.model.uv1.is_empty()).then_some(self.model.uv1.as_slice())));
+        // Pack f16x2 UV0 into Vertex.color only for mapped parts;
         // 4K CC0 kit finishes and untextured glass/emissive parts keep 0xffff_ffff so vertex tinting stays untouched.
         let mut uv_vertex_mask = Vec::new();
-        if let Some(uvs) = self.model_uv.as_deref() {
+        if let Some(uvs) = uv {
             debug_assert_eq!(uvs.len(), self.model.positions.len());
             uv_vertex_mask.resize(self.model.positions.len(), false);
             for part in &self.model.parts {
                 let mat_idx = self.materials[part.material as usize] as usize;
-                if materials.gpu[mat_idx].flags & F_UV0_MAPS != 0 {
+                if materials.gpu[mat_idx].flags & F_UV0_MAPS != 0 || materials.uses_gltf_uv0(mat_idx) {
                     let start = part.first_index as usize;
                     let end = start + part.index_count as usize;
                     for &vi in &self.model.indices[start..end] {
@@ -831,7 +843,8 @@ impl GasStation {
             let m = eo_assets::glb::unpack_normal(n);
             let sheared = Vec3::new(m.x - self.slope.x as f32 * m.y, m.y, m.z - self.slope.y as f32 * m.y).normalize_or_zero();
             let normal = eo_assets::glb::pack_normal(rot * sheared);
-            let color = match self.model_uv.as_deref() {
+            let color = match uv {
+                Some(_) if uv_vertex_mask[vi] && !self.model.uv1.is_empty() => materials.packed_gltf_uv(&self.model, vi),
                 Some(uvs) if uv_vertex_mask[vi] => pack_uv0_f16(uvs[vi]),
                 _ => 0xffff_ffff,
             };
@@ -1051,6 +1064,7 @@ fn resolve_materials(
     texture_maps: &mut Vec<BakedMaps>,
     uv4k_specs: &mut Vec<GasUv4kSpec>,
 ) -> Result<(Vec<u32>, bool)> {
+    table.register_gltf_uvs(model)?;
     let mut spec_by_mat: HashMap<&str, &GasTextureSpec> = HashMap::with_capacity(tex_specs.len());
     let model_mat_names: HashSet<&str> = model.materials.iter().map(|m| m.name.as_str()).collect();
     for spec in tex_specs {
@@ -1138,6 +1152,9 @@ fn resolve_materials(
             };
 
             let mut flags = F_UV0_MAPS;
+            if spec.is_outdoor_sign() {
+                flags |= F_UV0_SIGN;
+            }
             let alpha = match mat.alpha_mode {
                 AlphaMode::Mask => {
                     flags |= F_ALPHA_MASK;
@@ -1178,7 +1195,7 @@ fn resolve_materials(
                 rough_flatten: 0.0,
                 thin_absorption: 0.0,
             };
-            resolved.push(table.named(&key, gpu));
+            resolved.push(table.gltf(&key, gpu, mat));
         } else if kit.kit_name(&mat.name).is_none() && mat.alpha_mode == AlphaMode::Blend {
             let s = mat.emissive_strength;
             let is_frosted = mat.name.contains("frosted");
@@ -1223,7 +1240,7 @@ fn resolve_materials(
                 "gas-station-glass/{}|{:?}|{}|{}|{:?}|{}",
                 mat.name, mat.base_color, mat.metallic, mat.roughness, mat.emissive, mat.emissive_strength
             );
-            resolved.push(table.named(&key, gpu));
+            resolved.push(table.gltf(&key, gpu, mat));
         } else {
             let idx = table.resolve(kit, mat);
             if let Some(base_kit) = kit.kit_name(&mat.name) {
@@ -1330,6 +1347,13 @@ pub(crate) mod tests {
         assert!(kit_named >= 10, "the station's surfaces should be kit finishes, got {kit_named}");
         for (mat, &i) in model.materials.iter().zip(&resolved) {
             let gpu = &table.gpu[i as usize];
+            match mat.name.as_str() {
+                "gas-uv-wash-signs" | "gas-uv-pylon" => assert_ne!(gpu.flags & F_UV0_SIGN, 0, "{}", mat.name),
+                "gas-uv-pump-lcd" | "gas-uv-forecourt-wear" | "gas-uv-props-service" => {
+                    assert_eq!(gpu.flags & F_UV0_SIGN, 0, "{}", mat.name);
+                }
+                _ => {}
+            }
             if mat.alpha_mode == AlphaMode::Blend {
                 assert!(gpu.is_blend(), "{} should be blended", mat.name);
             }

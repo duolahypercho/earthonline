@@ -555,6 +555,16 @@ fn rs_soft_twi_cloud(
     return vec4<f32>(soft_rgb, soft_t);
 }
 
+/// Mean of exp(-h / H) along a ray. Use the same units for both heights and the scale.
+fn rs_air_mean_exp(h0: f32, h1: f32, hs: f32) -> f32 {
+    let a = h0 / hs;
+    let b = h1 / hs;
+    if (abs(b - a) < 1e-3) {
+        return exp(-0.5 * (a + b));
+    }
+    return (exp(-a) - exp(-b)) / (b - a);
+}
+
 // sf:FAR_HAZE+
 /// (`--far-haze`) the skyline aerial's day pull-back (`rs_aaa_vol`) at weight `w`, which the
 /// caller gives toward the sun only. Away from the sun the pull-back left the city the haze of
@@ -581,7 +591,8 @@ fn rs_far_pull_back(vol_in: vec4<f32>, w: f32, sunward: f32) -> vec4<f32> {
 }
 // sf:end
 
-fn rs_aaa_vol(vol_in: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
+fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
+    var vol_in = volume;
     if (!SF_AAA_AERIAL) {
         return vol_in;
     }
@@ -698,10 +709,32 @@ fn rs_aaa_vol(vol_in: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
     }
     // Preserve crisp atmospheric depth layering across 0.4-5 km skyline (Embarcadero -> FiDi -> hills)
     // by pulling back excessive near-range milky warm/grey veil while converging smoothly to full
-    // volume haze on far hills (8.2+ km) and horizon sky.
+    // volume haze on the horizon. Far hills use the layer depth below.
     let near_skyline = 1.0 - smoothstep(2200.0, 8200.0, dist);
     let day_a = select(smoothstep(-0.02, 0.10, skyu.atmo.y), smoothstep(-0.05, 0.012, skyu.atmo.y), skyu.cirrus.z > 2.5);
-    if (near_skyline <= 0.001 || day_a <= 0.001) {
+    if (day_a <= 0.001) {
+        return vol_in;
+    }
+// sf:FAR_HAZE+
+    // Beyond the skyline, a ray to a ridge leaves the shallow coastal
+    // layer sooner than one to its foot. Redistribute part of the clear
+    // air column into that layer. Preserve the sea-level optical depth
+    // and the source radiance as the path thins (Beer-Lambert).
+    if (dist > 2200.0 && skyu.cloud3.x <= 0.0 && vol_in.a > 0.0 && vol_in.a < 0.9999) {
+        let h0 = max(skyu.eye.y - SKY_SEA_Y, 0.0);
+        let h1 = max(skyu.eye.y + ray.y * dist - SKY_SEA_Y, 0.0);
+        // The marine scale used by vol_exp_height_fog. The fraction of
+        // the column in the low layer is an estimate for clear days.
+        let low = rs_air_mean_exp(h0, h1, 115.0);
+        let mixed = rs_air_mean_exp(h0, h1, max(RS_AIR_HAZE_H_M, skyu.atmo_o.w));
+        let fraction = 0.68 * day_a * (1.0 - near_skyline) * smoothstep(0.0, 40.0, h1);
+        let depth_ratio = 1.0 - fraction * max(mixed - low, 0.0);
+        let tr = pow(vol_in.a, depth_ratio);
+        let scatter = vol_in.rgb * ((1.0 - tr) / (1.0 - vol_in.a));
+        vol_in = vec4<f32>(scatter, tr);
+    }
+// sf:end
+    if (near_skyline <= 0.001) {
         return vol_in;
     }
     let clear_air = smoothstep(0.30, 0.55, vol_in.a);
@@ -881,16 +914,6 @@ fn rs_scene(p: vec2<i32>, dims: vec2<i32>, vol: vec4<f32>) -> vec3<f32> {
 /// (`--air-lens`) the city's aerosol layer (sky_volume.wgsl `VOL_AIR_URBAN_EXT_KM`, `_H_KM`).
 const RS_AIR_URBAN_EXT_KM: f32 = 0.08;
 const RS_AIR_URBAN_H_KM: f32 = 0.5;
-
-/// (`--air-lens`) the mean of exp(-h / H) between two heights (km).
-fn rs_air_mean_exp(h0: f32, h1: f32, hs: f32) -> f32 {
-    let a = h0 / hs;
-    let b = h1 / hs;
-    if (abs(b - a) < 1e-3) {
-        return exp(-0.5 * (a + b));
-    }
-    return (exp(-a) - exp(-b)) / (b - a);
-}
 
 /// (`--air-lens`) the clear air's transmittance colour over a view distance `dist` (m) along
 /// `ray`, against its luminance: the tables' Rayleigh and aerosol (`atmo_r`, `atmo_m`, `atmo_s`,
@@ -1360,6 +1383,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
     if (SF_PHOTO_TONEMAP && d <= 0.0 && sea_t >= 1e8) {
         c = rs_photo_sky(c, ray);
     }
+    // Tap 4 in each temporal 3x3 uses this exact scene colour and depth. Keep it
+    // before spatial filtering or lens effects so history retains all nine weights.
+    let center_scene = c;
 // sf:SSAA+
     if (ssaa_on) {
         // Gameplay SSAA (`render_scale > 1.0`, up to `2.0x`): separable Mitchell-Netravali
@@ -1658,7 +1684,11 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                     // light wrap whenever the disc is unobstructed (auto-zero behind buildings).
                     let inv_exp_s = 1.0 / max(look.key.w, 0.02);
                     let atten_s = clamp(lk_luma(tr) / 110.0, 0.22, 1.0);
-                    let target_pk = mix(34.0, 115.0, smoothstep(0.03, 0.25, su.y)) * atten_s * inv_exp_s;
+                    // Apply the low-sun limit after air attenuation. Multiplying
+                    // the limit by transmittance again made the clear disc as
+                    // dim as its halo. Clouds still attenuate it through td.
+                    let clear_peak = mix(34.0, 115.0, smoothstep(0.03, 0.25, su.y));
+                    let target_pk = max(34.0, clear_peak * atten_s) * inv_exp_s;
                     dc2 = dc2 * (target_pk / max(pk, 1e-6));
                 } else if (skyu.cirrus.z > 2.5 && su.y > 0.04) {
                     // (`--cloud-sculpt`) Soft-cap unoccluded golden-hour sun disc peak HDR radiance
@@ -1835,26 +1865,30 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             let ox = k % 3 - 1;
             let oy = k / 3 - 1;
             let q = clamp(p + vec2<i32>(ox, oy) * nb_step, vec2<i32>(0), dims - 1);
-            let dn = textureLoad(rs_depth, q, 0);
-            if (dn > best_d) {
-                best_d = dn;
-                best_p = q;
-            }
-            d_min = min(d_min, dn);
-            var vn = vol;
-            if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
-                let d_n = select(-1.0, dist, dn > 0.0);
-                let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
-                vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
-                vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
-                if (dn > 0.0 && gl_in > 0.0) {
-                    let gl_keep_n = mix(1.0, smoothstep(180.0, 420.0, d_n), gl_in);
-                    vn = vec4<f32>(vn.rgb * gl_keep_n, mix(1.0, vn.a, gl_keep_n));
+            var dn = d;
+            var sn_rgb = center_scene;
+            if (k != 4) {
+                dn = textureLoad(rs_depth, q, 0);
+                if (dn > best_d) {
+                    best_d = dn;
+                    best_p = q;
                 }
-            }
-            var sn_rgb = rs_scene(q, dims, vn);
-            if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
-                sn_rgb = rs_photo_sky(sn_rgb, ray);
+                d_min = min(d_min, dn);
+                var vn = vol;
+                if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
+                    let d_n = select(-1.0, dist, dn > 0.0);
+                    let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
+                    vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
+                    vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
+                    if (dn > 0.0 && gl_in > 0.0) {
+                        let gl_keep_n = mix(1.0, smoothstep(180.0, 420.0, d_n), gl_in);
+                        vn = vec4<f32>(vn.rgb * gl_keep_n, mix(1.0, vn.a, gl_keep_n));
+                    }
+                }
+                sn_rgb = rs_scene(q, dims, vn);
+                if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
+                    sn_rgb = rs_photo_sky(sn_rgb, ray);
+                }
             }
             // Jitter-aligned Blackman-Harris kernel weight in render-pixel coordinates.
             // Native TSR needs the neighborhood moments below, but only
@@ -1875,7 +1909,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 u_w = u_w + w_k;
                 w_center = max(w_center, w_bh * select(0.25, 1.0, dw > 0.5));
             }
-            let s = rs_ycocg(rs_tm(sn_rgb + lit));
+            // The disc is added after reconstruction. Include it in the sky
+            // samples used to clip history, just as in the TAA paths below.
+            let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, dn <= 0.0)));
             m1 = m1 + s;
             m2 = m2 + s * s;
             c_min = min(c_min, s);
@@ -2119,22 +2155,26 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             let ox = k % 3 - 1;
             let oy = k / 3 - 1;
             let q = clamp(p + vec2<i32>(ox, oy) * nb_step_p, vec2<i32>(0), dims - 1);
-            let dn = textureLoad(rs_depth, q, 0);
-            if (dn > best_d) {
-                best_d = dn;
-                best_p = q;
-            }
-            d_min = min(d_min, dn);
-            var vn = vol;
-            if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
-                let d_n = select(-1.0, dist, dn > 0.0);
-                let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
-                vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
-                vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
-            }
-            var sn_rgb = rs_scene(q, dims, vn);
-            if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
-                sn_rgb = rs_photo_sky(sn_rgb, ray);
+            var dn = d;
+            var sn_rgb = center_scene;
+            if (k != 4) {
+                dn = textureLoad(rs_depth, q, 0);
+                if (dn > best_d) {
+                    best_d = dn;
+                    best_p = q;
+                }
+                d_min = min(d_min, dn);
+                var vn = vol;
+                if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
+                    let d_n = select(-1.0, dist, dn > 0.0);
+                    let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
+                    vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
+                    vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
+                }
+                sn_rgb = rs_scene(q, dims, vn);
+                if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
+                    sn_rgb = rs_photo_sky(sn_rgb, ray);
+                }
             }
             let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, dn <= 0.0)));
             m1 = m1 + s;
@@ -2290,6 +2330,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
     if (taau_on || ssaa_on) {
         let nb_step_v = select(vec2<i32>(1), max(vec2<i32>(1), vec2<i32>(round(vec2<f32>(dims) / vec2<f32>(out_dims)))), ssaa_on);
         for (var k = 0; k < 9; k = k + 1) {
+            if (k == 4) { continue; } // vel_d starts at the centre depth.
             let q = clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1) * nb_step_v, vec2<i32>(0), dims - 1);
             let dn = textureLoad(rs_depth, q, 0);
             if (dn > vel_d) {
@@ -2372,21 +2413,24 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         // own volume (with the atmosphere tables a sky pixel's colour is the
         // volume's, not the scene's dome): the clipping box made with the centre's
         // volume let the old dome's blue into the history round every tree and roof.
-        var vn = vol;
         var dn_sky = d <= 0.0;
-        if (skyu.flags.w == 1u) {
-            let dn = textureLoad(rs_depth, clamp(p + o, vec2<i32>(0), dims - 1), 0);
-            dn_sky = dn <= 0.0;
-            if ((dn > 0.0) != (d > 0.0)) {
-                let d_n = select(-1.0, dist, dn > 0.0);
-                let uv_n = (vec2<f32>(p + o) + 0.5) / vec2<f32>(dims);
-                vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
-                vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
+        var sn_rgb = center_scene;
+        if (k != 4) {
+            var vn = vol;
+            if (skyu.flags.w == 1u) {
+                let dn = textureLoad(rs_depth, clamp(p + o, vec2<i32>(0), dims - 1), 0);
+                dn_sky = dn <= 0.0;
+                if ((dn > 0.0) != (d > 0.0)) {
+                    let d_n = select(-1.0, dist, dn > 0.0);
+                    let uv_n = (vec2<f32>(p + o) + 0.5) / vec2<f32>(dims);
+                    vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
+                    vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
+                }
             }
-        }
-        var sn_rgb = rs_scene(p + o, dims, vn);
-        if (SF_PHOTO_TONEMAP && dn_sky && sea_t >= 1e8) {
-            sn_rgb = rs_photo_sky(sn_rgb, ray);
+            sn_rgb = rs_scene(p + o, dims, vn);
+            if (SF_PHOTO_TONEMAP && dn_sky && sea_t >= 1e8) {
+                sn_rgb = rs_photo_sky(sn_rgb, ray);
+            }
         }
         let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, dn_sky)));
         m1 = m1 + s;

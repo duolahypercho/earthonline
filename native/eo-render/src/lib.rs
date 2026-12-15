@@ -24,6 +24,10 @@ pub mod gpu_turn; // EO_GPU_GATE: processes take turns on the GPU (benches side 
 pub mod ambient; // the ambient volume (lighting)
 pub mod ambient_bake; // the ambient volume's sky-visibility bake (lighting)
 pub mod authored;
+mod gltf_maps;
+mod pbr_lighting;
+pub use gltf_maps::configure_gltf_map_cache;
+pub mod finish;
 pub mod bounds; // compacted lists drawn with a bounded fixed count (no indirect count)
 pub mod camera;
 pub mod interior_meter;
@@ -165,6 +169,11 @@ pub mod street_render; // the street render fixes' kill switches (`--no-rt-near-
 pub mod structures; // grade-separated roads (`--structures`)
 pub mod scene;
 pub mod surfaces;
+pub mod transport;
+#[cfg(test)]
+mod transport_surface_tests;
+#[cfg(test)]
+mod transport_atmo_tests;
 pub mod upload;
 pub mod view_detail;
 pub mod weathering; // surface weathering that reads (`--grime`, stage W1)
@@ -771,11 +780,16 @@ pub struct KitUpload {
 
 impl KitUpload {
     pub fn build(maps: &[eo_assets::kit::BakedMaps]) -> Self {
+        Self::build_with_materials(maps, look::shader_features().physical_materials)
+    }
+
+    pub fn build_with_materials(maps: &[eo_assets::kit::BakedMaps], physical: bool) -> Self {
+        let orm = if physical { authored::MipFilter::Orm } else { authored::MipFilter::Linear };
         let res = maps.first().map(|m| m.res as u32).unwrap_or(1);
         let layers = maps
             .iter()
             .map(|m| {
-                let (normal, orm) = authored::mip_chain_normal_orm(&m.normal, &m.orm, m.res);
+                let (normal, orm) = authored::mip_chain_normal_orm_with_filter(&m.normal, &m.orm, m.res, orm);
                 [
                     authored::mip_chain(&m.albedo, m.res, true),
                     normal,
@@ -811,6 +825,48 @@ pub struct RendererInit<'a> {
     pub debug_ids: bool,
     /// First object that may be transparent (the fallback sizes its transparent list from here).
     pub blend_first_object: u32,
+}
+
+/// The city and vehicles have independent atlases. Specialize only the
+/// shaders drawing this table, so other users of the shared lighting need
+/// neither an extra texture binding nor a placeholder array.
+fn prepare_gltf_materials(
+    ctx: &GpuContext,
+    table: &[GpuMaterial],
+    atlas: Option<&eo_assets::extension_atlas::Atlas>,
+) -> Result<(look::ShaderFeatures, Option<wgpu::TextureView>)> {
+    let mut features = look::shader_features();
+    features.pbr = features.pbr.for_table(table);
+    features.pbr.0 &= !brdf::PbrFeatures::MAPS;
+    let Some(atlas) = atlas.filter(|a| features.pbr.maps() && !a.is_empty()) else {
+        return Ok((features, None));
+    };
+    let view = gltf_maps::upload(&ctx.device, &ctx.queue, atlas, !features.pbr.has(brdf::PbrFeatures::SKIP_COMPRESSION))?;
+    features.pbr.0 |= brdf::PbrFeatures::MAPS;
+    Ok((features, Some(view)))
+}
+
+/// Four UV pairs fit one material row. Address the appended rows from the
+/// end so ordinary material IDs and stream updates retain their offsets.
+fn material_bytes<'a>(materials: &'a [GpuMaterial], pairs: &[[f32; 4]]) -> std::borrow::Cow<'a, [u8]> {
+    let raw = bytemuck::cast_slice(materials);
+    if pairs.is_empty() { return std::borrow::Cow::Borrowed(raw); }
+    let mut data = Vec::with_capacity(raw.len() + pairs.len().div_ceil(4) * 64);
+    data.extend_from_slice(raw);
+    for group in pairs.chunks(4).rev() {
+        data.extend_from_slice(bytemuck::cast_slice(group));
+        data.resize(data.len() + (4 - group.len()) * 16, 0);
+    }
+    std::borrow::Cow::Owned(data)
+}
+
+fn gltf_map_bytes(view: &wgpu::TextureView) -> u64 {
+    let tex = view.texture();
+    let (bw, bh) = tex.format().block_dimensions();
+    let block = u64::from(tex.format().block_copy_size(None).expect("glTF map block"));
+    (0..tex.mip_level_count())
+        .map(|m| u64::from((tex.width() >> m).max(1).div_ceil(bw)) * u64::from((tex.height() >> m).max(1).div_ceil(bh)))
+        .sum::<u64>() * u64::from(tex.depth_or_array_layers()) * block
 }
 
 /// GPU memory this renderer allocated, by kind.
@@ -975,6 +1031,7 @@ pub struct Renderer {
     /// (`--subway-art`) High-res UV0 station signs & backlit ad posters (group 0 binding 41, station.rs;
     /// 38-40 are the park's 4K arrays).
     station_signs: Option<(wgpu::Texture, wgpu::TextureView)>,
+    gltf_maps: Option<wgpu::TextureView>,
     /// runtime switches (facade::RUN_*), read by draw.wgsl from the frame uniform.
     pub facade_flags: std::sync::atomic::AtomicU32,
     pub bytes: GpuBytes,
@@ -1053,6 +1110,7 @@ pub struct Renderer {
     rc_frame: std::sync::atomic::AtomicU32,
     restir_di: Option<std::sync::Mutex<RestirState>>,
     rt_composite: Option<rt_composite::RtComposite>,
+    rt_receivers: bool,
     rt_gi: Option<rt_gi::RtGi>,
     rt_reflect: Option<rt_reflect::RtReflect>,
     rt_shadow: Option<rt_shadow::RtShadow>,
@@ -1178,6 +1236,7 @@ fn make_draw_bg(
     park_aerial: Option<&(wgpu::TextureView, wgpu::Buffer)>,
     park_pbr4k: Option<&park_pbr4k::ParkPbr4kGpu>, // the true-4K park PBR arrays (`--park-aaa-assets`, bindings 38-40)
     station_signs: Option<&wgpu::TextureView>, // the station's signs and posters (`--subway-art`, binding 41)
+    gltf_maps: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
     let (av, nv, mv) = (array_view(kit[0]), array_view(kit[1]), array_view(kit[2]));
     let cb = cc0.bind(); // cc0
@@ -1253,6 +1312,9 @@ fn make_draw_bg(
     // and the two can be on together.
     if let Some(view) = station_signs {
         entries.push(wgpu::BindGroupEntry { binding: 41, resource: wgpu::BindingResource::TextureView(view) });
+    }
+    if let Some(view) = gltf_maps {
+        entries.push(wgpu::BindGroupEntry { binding: 42, resource: wgpu::BindingResource::TextureView(view) });
     }
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("draw-bg"), layout, entries: &entries })
 }
@@ -1332,7 +1394,7 @@ fn route_alpha_mask_to_special(objects: &mut [GpuObject], materials: &[GpuMateri
         if (o.kind & scene::BLEND_BIT) == 0
             && materials
                 .get(o.material as usize)
-                .is_some_and(|m| (m.flags & authored::F_ALPHA_MASK) != 0)
+                .is_some_and(GpuMaterial::uses_uv0_cutout)
         {
             o.kind |= scene::FITTED_FLOOR_BIT;
         }
@@ -1443,6 +1505,19 @@ impl Renderer {
         survey: Option<&eo_landmarks::park_surface::SurfaceMap>,
         clusters: Option<cluster_geometry::Cooked>,
     ) -> Result<Self> {
+        Self::from_init_with_maps(ctx, init, field, survey, clusters, None)
+    }
+
+    /// Like `from_init_with_clusters`, with the optional glTF extension atlas
+    /// referenced by this draw's material table.
+    pub fn from_init_with_maps(
+        ctx: &GpuContext,
+        init: &RendererInit<'_>,
+        field: Option<&eo_landmarks::park_margins::Margins>,
+        survey: Option<&eo_landmarks::park_surface::SurfaceMap>,
+        clusters: Option<cluster_geometry::Cooked>,
+        gltf_maps: Option<&eo_assets::extension_atlas::Atlas>,
+    ) -> Result<Self> {
         // Serialize Renderer construction across threads in the same process so
         // parallel GPU tests do not thrash Apple's MTLCompiler on identical
         // shaders simultaneously. The first thread warms the driver shader cache
@@ -1453,6 +1528,12 @@ impl Renderer {
         let limits = d.limits();
         let n = init.multiplier.max(1);
         let rt_features = look::shader_features();
+        let uv_pairs = gltf_maps.map_or(&[][..], |atlas| atlas.uv_pairs.as_slice());
+        let (mut city_features, gltf_maps) = prepare_gltf_materials(ctx, init.materials, gltf_maps)?;
+        // Prop and agent libraries have independent materials and shader features.
+        city_features.brushed_metal = city_features.brushed_metal_active()
+            && finish::city_uses_brushing(init.materials, 0);
+        let blend_features = look::ShaderFeatures { brushed_metal: false, ..city_features };
         // the city's opaque classes split (`CityClasses`): with the compacted
         // lists only, not with the bounded draws' guards (they bound three
         // lists). Kept active when `rt_live` is true via `class_rt_pipelines`.
@@ -1478,6 +1559,11 @@ impl Renderer {
         let index_capacity = init.indices.len() as u32 + init.extra_indices;
         let vb_bytes = vertex_capacity as u64 * std::mem::size_of::<Vertex>() as u64;
         let ib_bytes = index_capacity as u64 * 4;
+        let clusters = clusters.filter(|c| n == 1 && (!c.clusters.is_empty() || c.stream_kit.is_some()));
+        let virtual_plan = clusters.as_ref()
+            .map(|c| cluster_draw::arena::Plan::reserve(c, vb_bytes, ib_bytes, &limits))
+            .transpose()?.flatten();
+        let (vb_bytes, ib_bytes) = virtual_plan.map_or((vb_bytes, ib_bytes), |p| (p.vb_bytes, p.ib_bytes));
         let ob_bytes = (objects.len().max(1) * std::mem::size_of::<GpuObject>()) as u64;
         for (what, b) in [("vertex", vb_bytes), ("index", ib_bytes), ("object", ob_bytes)] {
             if b > limits.max_buffer_size {
@@ -1525,9 +1611,12 @@ impl Renderer {
             contents: bytemuck::cast_slice(&groups),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         });
+        let bytes = material_bytes(init.materials, if gltf_maps.is_some() { uv_pairs } else { &[] });
+        anyhow::ensure!(bytes.len() <= limits.max_storage_buffer_binding_size as usize,
+            "materials and UV pairs exceed the GPU storage binding limit");
         let material_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("materials"),
-            contents: bytemuck::cast_slice(init.materials),
+            contents: &bytes,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         // no group has a far cell until `write_hlod_map`; the state starts empty.
@@ -1581,8 +1670,11 @@ impl Renderer {
             c.register("city", &counter_buf, l)
         });
         let cull_params_buf = buffer("cull-params", std::mem::size_of::<CullParams>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        let cluster_draw = clusters.filter(|c| n == 1 && (!c.clusters.is_empty() || c.stream_kit.is_some()))
-            .map(|c| cluster_draw::ClusterDraw::new(ctx, c, &object_buf, &cull_params_buf, &counter_buf, 32, 4, 1.0, counts.as_ref()))
+        let cluster_draw = clusters.map(|c| {
+                let arena = virtual_plan.map(|p| p.bind(&vertex_buf, &index_buf, &draw_buf));
+                let slots = if arena.is_some() { cluster_draw::arena::SLOTS } else { 32 };
+                cluster_draw::ClusterDraw::new(ctx, c, &object_buf, &cull_params_buf, &counter_buf, slots, 4, 1.0, counts.as_ref(), arena)
+            })
             .transpose()?;
         let frame_buf = buffer("frame", std::mem::size_of::<FrameUniform>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
 
@@ -1606,14 +1698,14 @@ impl Renderer {
         let cull_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cull.wgsl"),
             // + the pyramid test
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), cluster_draw.is_some()), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl()).into()), // + the set's near rule // hlod: + the far layer's switch and band // + the city's classes
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), cluster_draw.is_some(), virtual_plan.is_some()), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl()).into()), // + the set's near rule // hlod: + the far layer's switch and band // + the city's classes
         });
         let occlusion_gpu = occlusion::OcclusionGpu::new(d, object_count, init.sample_count); // occlusion
         // Only compile the monolithic `draw.wgsl` uber-module when needed (no city-class split
         // or `debug_ids`), skipping ~12-28 s of unused Metal compilation even when RT is active.
         let need_uber = !classes || init.debug_ids;
         let uber_module = need_uber.then(|| {
-            let raw_src = look::city_shader_source();
+            let raw_src = look::with_shader_features(city_features, || look::city_material_source(init.materials, 0, false));
             let src = if rt_live {
                 rt_composite::ensure_rt_gbuf_wgsl(raw_src, rt_features.rt_gi, rt_refl_on, rt_shad_on)
             } else {
@@ -1696,11 +1788,12 @@ impl Renderer {
             },
             count: None,
         };
-        // (`--uv0-maps`, `--supermarket`, `--park-aaa-assets`) the vertex stage reads a model's/hero's material for its UV0 maps
-        // (draw.wgsl `vs`, the `// sf:UV0_MAPS` block, compiled in with any of the three).
+        // The vertex stage reads UV0 material tags for city surfaces and
+        // mapped glTF finishes. Palace leaf drift also reads its own tag.
         let sf = look::shader_features();
-        // The Palace leaf drift uses its own material tag, including when UV0 is off.
-        let materials_vis = if sf.supermarket || sf.park_aaa || sf.uv0_maps || eo_landmarks::palace::cinematic() { vf } else { fs };
+        let vertex_material = sf.supermarket || sf.park_aaa || sf.uv0_maps || gltf_maps.is_some()
+            || eo_landmarks::palace::cinematic();
+        let materials_vis = if vertex_material { vf } else { fs };
         let mut draw_entries = vec![
                 buf_entry(0, vf, wgpu::BufferBindingType::Uniform),
                 buf_entry(1, vf, storage(true)),
@@ -1806,6 +1899,9 @@ impl Renderer {
             (None, 0)
         };
         let station_signs_view = station_signs.as_ref().map(|(_, v)| v);
+        if gltf_maps.is_some() {
+            draw_entries.push(tex_entry(42));
+        }
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("draw-bgl"), entries: &draw_entries });
         // the JS street scans' sampler (`configureSurfaceTexture`: repeat, trilinear, anisotropy 8).
         let street_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
@@ -1841,6 +1937,11 @@ impl Renderer {
                 vertex_stride: std::mem::size_of::<Vertex>() as u64,
             },
         );
+        if city_features.pbr.has(brdf::PbrFeatures::LIGHTING) {
+            let mut sources = look_gpu.pbr_sources.lock().unwrap();
+            sources.register(init.materials);
+            sources.ingest(init.objects, init.vertices, init.indices, 0, 0);
+        }
         let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cull-bg"),
             layout: &cull_bgl,
@@ -1939,6 +2040,8 @@ impl Renderer {
                     material_buf: &material_buf,
                     look_buf: look_gpu.look_buffer(),
                     kit_albedo_view: Some(&rt_albedo_view),
+                    kit_orm_view: Some(&array_view(&orm_tex)),
+                    kit_normal_view: Some(&array_view(&normal_tex)),
                     kit_layers: init.kit_layers,
                 },
                 Some(look_gpu.sky.cloud_refl_view()),
@@ -2002,7 +2105,7 @@ impl Renderer {
                 bind_group_layouts: &[Some(group0_bgl), Some(look_gpu.main_bind_group_layout()), Some(scene.city_blend_bind_group_layout()), glass_hit_bgl.as_ref()],
                 immediate_size: 0,
             });
-            let raw_blend_rt_src = look::city_shader_source_blend_rt(&rt_scene::city_blend_trace_wgsl(2));
+            let raw_blend_rt_src = look::with_shader_features(blend_features, || look::city_shader_source_blend_rt(&rt_scene::city_blend_trace_wgsl(2)));
             let blend_rt_src = if blend_rt_draw_bgl.is_some() {
                 strip_park_bindings_for_blend_rt(raw_blend_rt_src)
             } else {
@@ -2017,7 +2120,7 @@ impl Renderer {
             pipe
         });
         let blend_t0 = std::time::Instant::now();
-        let blend_src = look::city_shader_source_blend();
+        let blend_src = look::with_shader_features(blend_features, look::city_shader_source_blend);
         let blend_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("draw-blend"),
             source: wgpu::ShaderSource::Wgsl(blend_src.as_str().into()),
@@ -2026,7 +2129,7 @@ impl Renderer {
         perf_log::log_shader("draw-blend", &blend_src, blend_t0.elapsed().as_secs_f64() * 1e3);
         // the scene probe (its face pass draws with a lean probe-specialized city shader).
         let probe_t0 = std::time::Instant::now();
-        let probe_draw_src = look::city_shader_source_probe();
+        let probe_draw_src = look::with_shader_features(city_features, look::city_shader_source_probe);
         let probe_draw_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("draw-probe.wgsl"),
             source: wgpu::ShaderSource::Wgsl(probe_draw_src.as_str().into()),
@@ -2067,7 +2170,12 @@ impl Renderer {
             let strip_frag_ssr_rt = rt_live && rt_refl_on && !crate::light_balance::enabled();
             let build_class = |class: u32, label: &str, rt_label: &str, free: bool| {
                 let ct0 = std::time::Instant::now();
-                let raw_csrc = look::city_shader_source_class_split(class, glass_active);
+                let mut class_features = city_features;
+                class_features.brushed_metal = city_features.brushed_metal
+                    && finish::city_uses_brushing(init.materials, class);
+                let raw_csrc = look::with_shader_features(class_features, || {
+                    look::city_material_source(init.materials, class, glass_active)
+                });
                 if class == look::CITY_LANDMARK && look::landmark_trim_on() {
                     let on = raw_csrc.contains("const SF_LANDMARK_TRIM: bool = true;");
                     eprintln!("landmark trim: {label} compiled with SF_LANDMARK_TRIM {} (--landmark-trim)", if on { "on" } else { "off (the look has no AAA detail)" });
@@ -2187,8 +2295,8 @@ impl Renderer {
         });
         let yard_gpu = yards::YardGroundGpu::new(d); // the rear yards' ground (`--yard-detail`)
         let street_sem_gpu = street::StreetSemGpu::new(d); // per-vertex streetscape semantics (`--streetscape-look`)
-        let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view));
-        let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view));
+        let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
         // (`--npc-hero`) the hero probe, made only with it.
         let (hero_probe, hero_probe_draw_bgs) = if people_hero::hero_features().hero_probe {
             let hp = people_hero_probe::HeroProbeGpu::new(
@@ -2207,7 +2315,7 @@ impl Renderer {
             );
             let bgs = [0, 1].map(|f| {
                 std::array::from_fn(|face| {
-                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view)
+                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
                 })
             });
             (Some(hp), Some(std::sync::Mutex::new(bgs)))
@@ -2221,15 +2329,16 @@ impl Renderer {
             index: ib_bytes,
             objects: ob_bytes,
             draws: draw_bytes + (COUNTER_WORDS * 4) as u64 + occlusion_gpu.vis_buf.size(), // + per-object flags
-            materials: std::mem::size_of_val(init.materials) as u64,
+            materials: material_buf.size(),
             groups: std::mem::size_of_val(groups.as_slice()) as u64 + hlod_map_buf.size() + hlod_state_buf.size() + hlod_flags_buf.size(), // + the far layer's per-group words
-            textures: ab + nb + mb + look_gpu.bytes + facade_gpu.bytes + probe_gpu.bytes + hero_probe_bytes + sign_gpu.bytes + aerial_gpu.bytes + rooms_gpu.bytes + field.map_or(0, |f| f.rgba.len() as u64) + hybrid_rooms.as_ref().map_or(0, |h| h.bytes) + station_signs_bytes, // shadow map, shadow lists, uniforms; ages, weather; hero probe, signs, aerial ground, room atlas, park margins, Tier A rooms & station signs
+            textures: ab + nb + mb + look_gpu.bytes + facade_gpu.bytes + probe_gpu.bytes + hero_probe_bytes + sign_gpu.bytes + aerial_gpu.bytes + rooms_gpu.bytes + field.map_or(0, |f| f.rgba.len() as u64) + hybrid_rooms.as_ref().map_or(0, |h| h.bytes) + station_signs_bytes + gltf_maps.as_ref().map_or(0, gltf_map_bytes), // shadow map, shadow lists, uniforms; ages, weather; hero probe, signs, aerial ground, room atlas, park margins, Tier A rooms & station signs
         };
         if let Some(c) = &cluster_draw {
             let s = c.stats();
             let index_bytes = s.pinned_index_bytes + u64::from(s.slots) * cluster_geometry::PAGE_INDICES as u64 * 4;
             bytes.index += index_bytes;
-            bytes.draws += s.buffer_bytes - index_bytes;
+            // The two shared arena extensions are already in vb_bytes/ib_bytes.
+            bytes.draws += s.buffer_bytes - index_bytes - s.vertex_capacity_bytes - s.assembled_index_bytes;
         }
         // Populate the traced scene's static cells and far boxes while pipeline workers compile.
         if let Some(s) = &rt_scene {
@@ -2270,6 +2379,7 @@ impl Renderer {
                     None,
                     None,
                     station_signs_view,
+                    gltf_maps.as_ref(),
                 )
             }))
         });
@@ -2454,6 +2564,7 @@ impl Renderer {
             park_aerial,
             park_pbr4k,
             station_signs,
+            gltf_maps,
             facade_flags: std::sync::atomic::AtomicU32::new(facade::RUN_AGE | facade::RUN_DETAIL | facade::RUN_ATLAS2 | facade::RUN_PROBE | facade::RUN_ROOMS | facade::RUN_AGENT_HZB | facade::RUN_PROBE_DEFER), // + rooms, agent pyramid test, probe deferral
             bytes,
             multiplier: n,
@@ -2499,6 +2610,7 @@ impl Renderer {
             radiance_cache,
             rc_frame: std::sync::atomic::AtomicU32::new(0),
             restir_di,
+            rt_receivers: rt_live && rt_composite::receivers_enabled(),
             rt_composite,
             rt_gi,
             rt_reflect,
@@ -3249,6 +3361,9 @@ impl Renderer {
         objects: &[GpuObject],
         group: u32,
     ) {
+        if self.look.options.pbr.has(brdf::PbrFeatures::LIGHTING) {
+            self.look.pbr_sources.lock().unwrap().ingest(objects, vertices, indices, vertex_at, index_at);
+        }
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         queue.write_buffer(&self.index_buf, index_at as u64 * 4, bytemuck::cast_slice(indices));
         for k in 0..self.multiplier {
@@ -3376,6 +3491,7 @@ impl Renderer {
     /// what building the props renderer off this thread needs.
     pub fn props_init(&self, ctx: &GpuContext) -> props::PropsInit {
         props::PropsInit {
+            rt_receivers: self.rt_receivers,
             device: ctx.device.clone(),
             queue: ctx.queue.clone(),
             main_bgl: self.look.main_bind_group_layout().clone(),
@@ -3407,6 +3523,7 @@ impl Renderer {
             if let Some(s) = &self.rt_scene {
                 s.set_water_shore(&init.data.field, w.sea_level_y());
             }
+            self.look.set_finish_shore(w.shore_field_view(), w.field_frame());
             let _ = self.water.set(w);
         }
     }
@@ -3543,8 +3660,9 @@ impl Renderer {
         let st = self.street_textures.lock().unwrap();
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
-        let bg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view));
-        let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view));
+        let gltf_maps = &self.gltf_maps;
+        let bg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
         *self.draw_bg.lock().unwrap() = bg;
         if let (Some(bgl), Some(slot)) = (&self.blend_rt_draw_bgl, &self.blend_rt_draw_bg) {
             let brt = [0, 1].map(|f| {
@@ -3573,6 +3691,7 @@ impl Renderer {
                     None,
                     None,
                     station_signs_view,
+                    gltf_maps.as_ref(),
                 )
             });
             *slot.lock().unwrap() = brt;
@@ -3582,7 +3701,7 @@ impl Renderer {
         if let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
             let bgs = [0, 1].map(|f| {
                 std::array::from_fn(|face| {
-                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view)
+                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
                 })
             });
             *hp_bgs.lock().unwrap() = bgs;
@@ -4677,7 +4796,11 @@ impl Renderer {
                     }
                     if let Some(p) = self.props.get() {
                         // the street props after the opaque city (late pass with occlusion).
-                        p.draw(&mut pass, &self.look);
+                        if part == CityPart::Rest && self.rt_receivers {
+                            p.draw_rest(&mut pass, &self.look);
+                        } else {
+                            p.draw(&mut pass, &self.look);
+                        }
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
@@ -4696,7 +4819,11 @@ impl Renderer {
                     }
                     if let Some(a) = self.agents.get() {
                         // moving things after the opaque city, then the city buffers again.
-                        a.draw_opaque_rt(&mut pass, &self.look, car_rt_bg);
+                        if part == CityPart::Rest && self.rt_receivers {
+                            a.draw_rest(&mut pass, &self.look, car_rt_bg);
+                        } else {
+                            a.draw_opaque_rt(&mut pass, &self.look, car_rt_bg);
+                        }
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
@@ -4765,6 +4892,16 @@ impl Renderer {
                     }
                 }
                 if let Some(c) = &self.cluster_draw { c.draw(&mut pass, offset, &self.index_buf); }
+            }
+            // HZB culling builds these lists between the early and late passes.
+            // Submit each opaque receiver once, before tracing against this depth.
+            if part == CityPart::Opaque && self.rt_receivers && (!occlusion || late) {
+                if let Some(p) = self.props.get() {
+                    p.draw_receivers(&mut pass, &self.look);
+                }
+                if let Some(a) = self.agents.get() {
+                    a.draw_receivers(&mut pass, &self.look);
+                }
             }
             if last && !water_on {
                 if let Some(a) = self.agents.get() {
@@ -5825,6 +5962,23 @@ mod rt_park_compat_tests {
         assert!(NEAR_WORD as usize + 3 < COUNTER_WORDS, "the street's late near word is a counter word");
         assert!(CityClasses::cull_wgsl().contains(&format!("const CC_COUNTER_WORDS: u32 = {COUNTER_WORDS}u;")));
         assert!(crate::wgsl!("cull.wgsl").contains("var<storage, read_write> counters: array<atomic<u32>, CC_COUNTER_WORDS>;"));
+    }
+
+    #[test]
+    fn pane_transmittance_does_not_enable_alpha_mask_draws() {
+        let mut table = authored::MaterialTable::new();
+        for code in 1..=15 {
+            let mut pane = GpuMaterial::vertex_colour();
+            pane.flags = authored::F_TEXTURED | authored::F_GLASS | (code << rooms::PANE_TV_SHIFT);
+            table.named(&format!("pane-{code}"), pane);
+        }
+        let mut hero = GpuMaterial::vertex_colour();
+        hero.flags = authored::F_UV0_MAPS;
+        table.named("opaque", hero);
+        assert!(!table.has_alpha_mask());
+        hero.flags |= authored::F_ALPHA_MASK;
+        table.named("foliage", hero);
+        assert!(table.has_alpha_mask());
     }
 
     #[test]

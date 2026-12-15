@@ -441,6 +441,29 @@ fn check(@builtin(global_invocation_id) id: vec3u) {
 
 
 #[test]
+fn grazing_water_keeps_its_narrow_footprint_off_axis() {
+    let code = include_str!("../src/water_capillary.wgsl").to_owned() + r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn check(@builtin(global_invocation_id) id: vec3u) {
+    let angle = radians(f32(id.x) - 45.0);
+    let ray = vec2f(sin(angle), cos(angle));
+    let side = vec2f(cos(angle), -sin(angle));
+    // Rotate a 5 cm by 2 m patch across the image. Only the final
+    // sample is straight down, where the horizontal ray has no direction.
+    let offset = select(ray * 120.0, vec2f(0.0), id.x == 91u);
+    results[id.x] = wc_footprint(offset, side * 0.05, ray * 2.0);
+}
+"#;
+    let rows = run_kernel(code, 92, 92 * 16);
+    for [x, z, width, depth] in rows[..91].iter().copied() {
+        assert!((x * x + z * z - 1.0).abs() < 1e-5);
+        assert!((width - 0.05).abs() < 1e-5 && (depth - 2.0).abs() < 1e-5, "footprint {width} by {depth}");
+    }
+    assert!(rows[91].iter().all(|v| v.is_finite()));
+}
+
+#[test]
 fn wave_optics_capillary_bands_preserve_slope_power() {
     let cut = eo_water::waves::CUT_M[eo_water::waves::CASCADES];
     let code = include_str!("../src/water_capillary.wgsl").to_owned()

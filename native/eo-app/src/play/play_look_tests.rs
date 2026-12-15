@@ -13,6 +13,70 @@ fn play(flags: &[&str]) -> (Args, PlayGlobals) {
 }
 
 #[test]
+fn tree_collection_and_street_pack_are_independent() {
+    for (flags, expected) in [
+        (&[][..], (false, false)),
+        (&["--street-tree-pack"][..], (true, false)),
+        (&["--tree-collection"][..], (false, true)),
+        (&["--street-tree-pack","--tree-collection","--no-street-tree-pack"][..], (false,true)),
+        (&["--street-tree-pack","--tree-collection","--no-tree-collection"][..], (true,false)),
+    ] {
+        let capture = crate::parse_args_from(&raw(&[&["--play-look"][..], flags].concat())).unwrap();
+        for a in [play(flags).0, capture] {
+            assert_eq!((a.props2.street_tree_pack, a.props2.tree_collection), expected);
+            assert!(!a.props2.tree_nursery);
+            assert!(a.props2.photoreal_trees && a.props2.natural_leaves);
+        }
+    }
+}
+
+#[test]
+fn tree_nursery_is_explicit_and_reversible() {
+    for (flags, expected) in [
+        (&[][..], false),
+        (&["--tree-nursery"][..], true),
+        (&["--tree-nursery", "--no-tree-nursery"][..], false),
+    ] {
+        assert_eq!(play(flags).0.props2.tree_nursery, expected);
+        let capture = crate::parse_args_from(&raw(&[&["--play-look"][..], flags].concat())).unwrap();
+        assert_eq!(capture.props2.tree_nursery, expected);
+    }
+}
+
+#[test]
+fn play_map_survives_saved_tiers_and_explicit_overrides() {
+    for tier in ["low", "medium", "high", "hyper"] {
+        let mut saved = eo_ui::settings::Settings::default();
+        saved.apply_feature_preset(tier);
+        saved.features.street_trees = Some(false);
+        saved.features.beaver_house = Some("off".into());
+        saved.features.landmark_access = Some(false);
+        saved.world.structures = "off".into();
+        for line in [raw(&["--play"]), raw(&["--play", "--quality", tier])] {
+            let (mut a, _, g) = parse_full(&line).unwrap();
+            crate::ui::apply_play_settings(&saved, &line, &mut a);
+            assert!(a.park_layer_flags().iter().all(|(_, on)| *on), "{tier}");
+            assert!(a.look.clump_sward && a.props2.inventory_trees && a.props2.tree_keep);
+            assert!(a.boat_interiors && a.gas_station && a.supermarket && a.house_furniture && a.landmark_access);
+            assert!(a.structures.is_some_and(|s| s.tunnels));
+            assert!(a.look.interior_volumes && a.look.station_patina && a.look.station_gi);
+            for flag in [g.ferry_architecture, g.ferry_interior, g.corridor_plaza_arch,
+                         g.landmark_trim, g.grove_trees, g.garage_structures, g.garage_lights,
+                         g.subway, g.tree_crowns, g.bridge_detail, g.enterable_houses, g.lot_surface, g.lot_cars] {
+                assert_eq!(flag, Some(true), "{tier}");
+            }
+        }
+    }
+    let (a, g) = play(&["--no-gas-station", "--no-landmark-trim", "--no-grove-trees",
+        "--no-garage-structures", "--no-garage-lights", "--no-ferry-interior", "--no-bridge-detail"]);
+    assert!(!a.gas_station);
+    for flag in [g.landmark_trim, g.grove_trees, g.garage_structures, g.garage_lights,
+                 g.ferry_interior, g.bridge_detail] {
+        assert_eq!(flag, Some(false));
+    }
+}
+
+#[test]
 fn ground_transport_matches_play_and_capture_and_respects_overrides() {
     use eo_ui::light_switches::SKY_TRANSPORT;
     let on = "--ground-transport";
@@ -588,6 +652,10 @@ fn play_look_draws_the_sky_tracks_features() {
 #[test]
 fn the_play_look_plants_the_ground_and_keeps_each_kill_switch() {
     use eo_props::ground_plants::{ALL, BASIN, CRACK, IVY, KERB};
+    assert!(play(&[]).0.props2.native_street_grass);
+    assert!(main_parse(&["--play-look"]).props2.native_street_grass);
+    assert!(!main_parse(&["--play-look", "--no-native-street-grass"]).props2.native_street_grass);
+    assert!(play(&["--no-native-street-grass", "--native-street-grass"]).0.props2.native_street_grass);
     let all = ALL;
     for (line, want) in [
         (&[][..], all),
@@ -624,6 +692,18 @@ fn emerald_luxe_selects_the_studio_body_without_replacing_the_default_sedan() {
     assert!(!old.studio_cars);
     assert_eq!(opts.vehicle.model.body(), "sedanLuxe");
     assert_eq!(parse_full(&raw(&["--play"])).unwrap().1.vehicle.model.body(), "sedan");
+}
+
+#[test]
+fn metro_sport_selects_the_studio_body_and_leaves_the_standard_hatchback_available() {
+    let (args, opts, _) = parse_full(&raw(&["--play", "--vehicle", "metro-sport"])).unwrap();
+    assert!(args.studio_cars);
+    assert_eq!(opts.vehicle.spec().config.model.body(), "compactHatchSport");
+    let (old, opts, _) = parse_full(&raw(&["--play", "--vehicle", "compactHatchSport", "--no-studio-cars"])).unwrap();
+    assert!(!old.studio_cars);
+    assert_eq!(opts.vehicle.model.body(), "compactHatchSport");
+    let (_, hatch, _) = parse_full(&raw(&["--play", "--vehicle", "hatchback"])).unwrap();
+    assert_eq!(hatch.vehicle.model.body(), "compactHatch");
 }
 
 #[test]
@@ -1362,4 +1442,22 @@ fn play_look_enables_pbr_geometry_and_tag_materials_by_default_with_kill_switche
 
     // Plain default `medium` stays completely untouched (`play_globals == None`).
     assert!(main_parse(&[]).play_globals.is_none());
+}
+
+#[test]
+fn local_coupe_is_offline_only_and_can_be_disabled() {
+    let (_, selected, _) = parse_full(&raw(&["--play", "--vehicle", "local-coupe"])).unwrap();
+    assert_eq!(selected.vehicle.model.body(), "localCoupe");
+    assert!(!selected.coupe_optics);
+    let (_, lit, _) = parse_full(&raw(&["--play", "--vehicle", "local-coupe", "--coupe-optics"])).unwrap();
+    assert!(lit.coupe_optics && lit.coupe_textures);
+    let (_, original, _) = parse_full(&raw(&["--play", "--vehicle", "local-coupe", "--coupe-optics", "--no-coupe-optics"])).unwrap();
+    assert!(!original.coupe_optics && original.coupe_textures);
+    assert!(VehicleModel::parse("local-coupe").is_err());
+    assert!(VehicleModel::from_code(selected.vehicle.model as u8).is_none());
+    let (_, off, _) = parse_full(&raw(&["--play", "--vehicle", "local-coupe", "--no-local-coupe"])).unwrap();
+    let (_, default, _) = parse_full(&raw(&["--play"])).unwrap();
+    assert_eq!(off.vehicle, default.vehicle);
+    let (_, other, _) = parse_full(&raw(&["--play", "--vehicle", "van", "--no-local-coupe"])).unwrap();
+    assert_eq!(other.vehicle.model, VehicleModel::DeliveryVan);
 }

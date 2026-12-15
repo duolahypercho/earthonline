@@ -260,6 +260,7 @@ fn base_args() -> Args {
         terrain_lod: true,
         cache_dir: None,
         no_cache: false,
+        no_pbr_maps_cache: false,
         no_street_world_cache: false,
         shop_light_cache: true,
         no_structures_cache: false,
@@ -305,6 +306,7 @@ fn base_args() -> Args {
         landmark_access: true,
         car_detail: 0, // `--car-detail` (quality::Switches)
         play_globals: None,
+        geometry: Default::default(),
         npc: crate::quality::NpcLifeOptions::OFF, // the server runs the simulation: no residents online
         pigeons: false,
         crows: false,
@@ -613,7 +615,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
                 val()?;
             }
             // the ground plants' parts (eo-props `ground_plants`), as the line gives them.
-            s if eo_props::ground_plants::FLAGS.contains(&s) => {
+            s if matches!(s, "--native-street-grass" | "--no-native-street-grass") || eo_props::ground_plants::FLAGS.contains(&s) => {
                 a.props2.parse_flag(s);
             }
             "--traffic-street-plan" | "--no-traffic-street-plan" | "--no-traffic-passing" | "--no-traffic-model-footprints" | "--no-traffic-recycle-spread"
@@ -639,6 +641,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
+            "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--civic-entrance" | "--no-civic-entrance"
             | "--coit-openings" | "--no-coit-openings"
@@ -648,6 +651,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             | "--physical-portal-sky" | "--no-physical-portal-sky"
             | "--tunnel-portal-exposure" | "--no-tunnel-portal-exposure"
             | "--tunnel-mouth-lighting" | "--no-tunnel-mouth-lighting"
+            | "--no-tunnel-curb-alignment"
             | "--stockton-side-lighting" | "--no-stockton-side-lighting"
             | "--light-samples" | "--no-light-samples" => {}
             "--enclosed-light" | "--no-enclosed-light" => {}
@@ -665,7 +669,6 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--shade-tone" | "--no-shade-tone" => {}
             "--continuous-surfaces" | "--no-continuous-surfaces" => {}
             "--cladding-finish" | "--no-cladding-finish" | "--cladding-flood" | "--no-cladding-flood" => {}
-            "--surface-lighting" | "--no-surface-lighting" => {}
             s if eo_render::water::WATER_REPROJECTION_SWITCHES.contains(&s) => {}
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {}
             "--no-real-stature" => {} // read by eo-data (stature.rs): drawn people only
@@ -681,6 +684,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--one-ground" | "--no-one-ground" => { crate::street_geometry_switch(&s); }
             // the map's marks over its cartography (map_pois.rs): on by default, `--no-map-pois` leaves the map as before
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
+            flag if eo_render::transport::is_switch(flag) => {}
             other => anyhow::bail!("--connect: unknown argument {other} (see native/eo-app/src/net.rs)"),
         }
     }
@@ -705,9 +709,12 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         anyhow::bail!("--connect ADDR|local");
     }
     a.bench = o.mode != Mode2::Window;
+    a.geometry = crate::cluster_scene::Geometry::from_args(raw, o.mode == Mode2::Window);
     o.vehicle.validated()?;
-    if o.vehicle.model == eo_player::vehicle::VehicleModel::EmeraldLuxe
-        && !raw.iter().any(|arg| matches!(arg.as_str(), "--no-fleet-v4" | "--no-studio-cars"))
+    if matches!(
+        o.vehicle.model,
+        eo_player::vehicle::VehicleModel::EmeraldLuxe | eo_player::vehicle::VehicleModel::MetroSport
+    ) && !raw.iter().any(|arg| matches!(arg.as_str(), "--no-fleet-v4" | "--no-studio-cars"))
     {
         a.studio_cars = true;
     }
@@ -3187,13 +3194,22 @@ mod tests {
 
     #[test]
     fn emerald_luxe_keeps_its_model_and_paint_in_vehicle_snapshots() {
-        let mut raw = ["--connect", "local", "--vehicle", "emerald-luxe"].map(String::from).to_vec();
+        check_studio_snapshot("emerald-luxe", "sedanLuxe", "#105540");
+    }
+
+    #[test]
+    fn metro_sport_keeps_its_model_and_paint_in_vehicle_snapshots() {
+        check_studio_snapshot("metro-sport", "compactHatchSport", "#ef580b");
+    }
+
+    fn check_studio_snapshot(selector: &str, body: &str, paint: &str) {
+        let mut raw = ["--connect", "local", "--vehicle", selector].map(String::from).to_vec();
         let (args, opts) = parse(&raw).unwrap();
         assert!(args.studio_cars);
         for bits in 0..4 {
             let model = super::remote_vehicle_model((opts.vehicle.model as u16) << 2 | bits);
-            assert_eq!(model.body(), "sedanLuxe");
-            assert_eq!(crate::agents::player_car_paint(model, "#abcdff"), "#105540");
+            assert_eq!(model.body(), body);
+            assert_eq!(crate::agents::player_car_paint(model, "#abcdff"), paint);
         }
         raw.push("--no-studio-cars".into());
         assert!(!parse(&raw).unwrap().0.studio_cars);

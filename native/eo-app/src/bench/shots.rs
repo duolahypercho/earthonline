@@ -273,11 +273,12 @@ pub struct Spec {
     pub person: Option<(DVec3, f64)>,
     /// Vehicles standing in the shot (`"vehicles"`), for a close look at a body.
     pub vehicles: Vec<VehicleSpec>,
+    pub transport: eo_render::transport::Selection,
     /// The entry as written.
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose", "transport_only"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -664,7 +665,12 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
             Some(_) => bail!("shot \"{name}\": \"person\" is not an object"),
         };
         let vehicles = o.get("vehicles").map(|v| parse_vehicles(&name, v)).transpose()?.unwrap_or_default();
-        out.push(Spec { name, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, input: e.clone() });
+        let transport = match o.get("transport_only") {
+            None => Default::default(),
+            Some(value) => value.as_str().and_then(eo_render::transport::Selection::only)
+                .ok_or_else(|| anyhow!("shot {name}: unknown transport_only option {value}"))?,
+        };
+        out.push(Spec { name, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, transport, input: e.clone() });
     }
     if out.is_empty() {
         bail!("no shots");
@@ -2151,7 +2157,12 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                     io.agents.hide_near.push((feet.as_vec3().to_array(), 0.8));
                 }
                 place_vehicles(io, &gf, spec, &mut shot);
-                shoot(io, &common, &shot, dir, timeout)?;
+                io.renderer.look.set_transport_selection(spec.transport);
+                shot.info.insert("light_transport".into(), json!(spec.transport.names().collect::<Vec<_>>()));
+                shot.info.insert("transport_fast".into(), json!(eo_render::transport::fast()));
+                let result = shoot(io, &common, &shot, dir, timeout);
+                io.renderer.look.set_transport_selection(Default::default());
+                result?;
                 eo_render::deck_rooms::set_player(None);
                 io.agents.hide_near.clear();
                 n += 1;
@@ -2285,6 +2296,17 @@ mod tests {
         for bad in [json!(0), json!(13), json!(-1), json!(2.5), json!("6"), Value::Null] {
             assert!(parse_subject("row", &json!({"at": [2, 3], "lineup": bad})).is_err());
         }
+    }
+
+    #[test]
+    fn light_transport_shot_selection_is_local_and_checked() {
+        let mut input = json!([{"name":"a","eye":[0,2,0],"yaw":0,"pitch":0,"transport_only":"gi-stability"},
+                               {"name":"b","eye":[0,2,0],"yaw":0,"pitch":0}]);
+        let shots = parse_specs(&input).unwrap();
+        assert_eq!(shots[0].transport, eo_render::transport::Selection::only("gi-stability").unwrap());
+        assert_eq!(shots[1].transport, Default::default());
+        input[0]["transport_only"] = json!("unknown");
+        assert!(parse_specs(&input).is_err());
     }
 
     #[test]

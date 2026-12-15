@@ -147,6 +147,23 @@ fn the_short_chop_runs_up_to_a_wall() {
 }
 
 #[test]
+fn preparing_wave_columns_preserves_samples_after_a_camera_move() {
+    let plan = Plan::new(&waves::sea_state(16.0, [0.0, 0.0], 0.0));
+    let field = SeaField::new(&plan);
+    let previous = field.grid(7.2);
+    let prepared = field.grid(7.8);
+    let direct = field.grid(7.8);
+    for x in [-900.5, -809., 0.25] { previous.sample(x, 0., OPEN); }
+    prepared.warm_from(&previous);
+    for x in [-900.5, -809., 0.25, 49., 1405.] {
+        for inverse in [sea::Inverse::FirstOrder, sea::Inverse::Steps(3)] {
+            let read = |grid: &sea::SeaGrid| grid.sample_with(x, -7., OPEN, inverse);
+            assert_eq!(read(&prepared), read(&direct));
+        }
+    }
+}
+
+#[test]
 fn the_same_sea_on_every_run() {
     let plan = Plan::new(&waves::sea_state(16.0, [0.0, 0.0], 0.0));
     let (a, b) = (SeaField::new(&plan).grid(77.7), SeaField::new(&plan).grid(77.7));

@@ -158,7 +158,15 @@ fn check(samples: u32) {
     if !ctx.compaction() {
         panic!("the occlusion test needs the compacted lists (MULTI_DRAW_INDIRECT_COUNT or its emulation; occlusion is off without them)");
     }
-    let s = scene();
+    let mut s = scene();
+    // The last box is always over 120 m away. Give it only a far range.
+    // Both the cold late pass and the first frame above the wall must use it.
+    let distant = &mut s.objects[s.hidden[2] as usize];
+    distant.lod_role = eo_render::scene::LOD_AUTHORED_DETAIL;
+    distant.far_first_index = distant.first_index;
+    distant.far_index_count = distant.index_count;
+    distant.first_index = 0;
+    distant.index_count = 0;
     let ids = samples == 1;
     let r = renderer(&ctx, &s, samples, ids);
     assert!(r.occlusion_on(), "occlusion is on by default with the compacted lists");
@@ -198,6 +206,15 @@ fn check(samples: u32) {
             assert!(f4.pixels.contains(&o), "object {o} should be visible from above: the scene is wrong");
         }
     }
+    // Losing the entire frustum must clear even the previous early set.
+    let away = Camera::new(cam.eye, std::f32::consts::PI, 0.0, W as f32 / H as f32);
+    let empty = frame(&ctx, &r, &away, samples);
+    assert!(empty.drawn.is_empty());
+    assert_eq!(empty.counters[11], 0);
+    let back = frame(&ctx, &r, &cam, samples);
+    assert_eq!(back.counters[13], 0, "no stale early draws after turning back");
+    assert_eq!(back.drawn.len(), s.objects.len(), "all draws restored immediately");
+
     // Off: the frustum alone.
     r.set_occlusion(false);
     let f5 = frame(&ctx, &r, &cam, samples);

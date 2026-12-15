@@ -546,8 +546,8 @@ pub struct Switches {
     headlight_shadows: Option<u8>,
     lit_fog: Option<u8>,
     smooth_time: Option<bool>,
-    ground_transport: bool,
     ground_bounce: Option<bool>,
+    ground_transport: bool,
     // the ray-traced diffuse light (`--rt-gi`, `--no-rt-gi`; no tier sets it).
     rt_gi: Option<bool>,
     // the ray-traced reflections (`--rt-reflect`, `--no-rt-reflect`; no tier sets it).
@@ -570,6 +570,10 @@ pub struct Switches {
     rt_refine: Option<bool>,
     // true 3D hardware ray-traced glass reflections (`--glass-rt`, `--no-glass-rt`; no tier sets it).
     glass_rt: Option<bool>,
+    physical_materials: Option<bool>,
+    surface_lighting: Option<bool>,
+    stable_reflections: Option<bool>,
+    brushed_metal: Option<bool>,
     // primary hardware ray-traced sun shadows (`--rt-shadows`, `--no-rt-shadows`; no tier sets it).
     rt_shadows: Option<bool>,
     // real per-frame `lt_frame` local lights inside `RtScene` (`--rt-local-lights`, `--no-rt-local-lights`; default true when RT is active).
@@ -606,6 +610,11 @@ pub struct Switches {
     global_patina: Option<bool>,
     // (`--ms-ggx` / `--no-ms-ggx`, SU1) the GGX lobe's multiple-scattering term (eo-render brdf.rs; opt-in, off in all tiers).
     ms_ggx: Option<bool>,
+    pbr: eo_render::brdf::PbrFeatures,
+    pbr_lighting: bool,
+    pbr_soft_given: bool,
+    pbr_ao_off: bool,
+    pbr_foliage_off: bool,
     // (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2) kit finishes with no scan take their kind's scan class (eo-render cc0.rs; opt-in).
     kit_scan_gaps: Option<bool>,
     subway_seen: bool,
@@ -812,6 +821,49 @@ impl Switches {
     /// `--no-contact-shadows`, `--sky-quality` and `--no-sky` are noted (the
     /// tier then leaves what they set) and left to the caller.
     pub fn take(&mut self, flag: &str, next: Option<&str>) -> Result<Option<usize>> {
+        use eo_render::brdf::PbrFeatures as Pbr;
+        let (on, name) = match flag.strip_prefix("--no-") {
+            Some(s) => (false, s),
+            None => (true, flag.strip_prefix("--").unwrap_or("")),
+        };
+        if name == "pbr-lighting" {
+            self.pbr_lighting = on;
+            return Ok(Some(0));
+        }
+        if name == "soft-shadows" { self.pbr_soft_given = true; }
+        if flag == "--no-ao" { self.pbr_ao_off = true; }
+        if name == "foliage-light" { self.pbr_foliage_off = !on; }
+        if name == "pbr-compression" {
+            if on { self.pbr.0 &= !Pbr::SKIP_COMPRESSION; } else { self.pbr.0 |= Pbr::SKIP_COMPRESSION; }
+            return Ok(Some(0));
+        }
+        if name == "pbr-maps" {
+            if on { self.pbr.0 &= !Pbr::SKIP_MAPS; } else { self.pbr.0 |= Pbr::SKIP_MAPS; }
+            return Ok(Some(0));
+        }
+        if matches!(name, "advanced-pbr" | "gltf-materials") {
+            self.pbr.0 &= !(Pbr::SKIP_MAPS | Pbr::SKIP_COMPRESSION);
+        }
+        let bits = match name {
+            "advanced-pbr" => { self.ms_ggx = Some(on); Pbr::ALL }
+            "gltf-materials" => Pbr::GLTF,
+            "pbr-specular" => Pbr::SPECULAR,
+            "pbr-anisotropy" => Pbr::ANISOTROPY,
+            "pbr-coat" => Pbr::COAT,
+            "pbr-sheen" => Pbr::SHEEN,
+            "pbr-transmission" => Pbr::TRANSMISSION,
+            "pbr-dispersion" => Pbr::DISPERSION,
+            "pbr-iridescence" => Pbr::IRIDESCENCE,
+            "pbr-diffuse-transmission" => Pbr::DIFFUSE_TRANSMISSION,
+            "pbr-specular-aa" => Pbr::SPECULAR_AA,
+            "pbr-subsurface" => Pbr::SUBSURFACE,
+            "rough-diffuse" => Pbr::ROUGH_DIFFUSE,
+            _ => 0,
+        };
+        if bits != 0 {
+            if on { self.pbr.0 |= bits; } else { self.pbr.0 &= !bits; }
+            return Ok(Some(0));
+        }
         // (eo-ui light_switches) a critic-gated lighting switch: noted, the last of its pair winning
         // over the table's tier wherever it stands (`apply`); every parser's own arm for it is passed by.
         if let Some((i, on)) = eo_ui::light_switches::parse_flag(flag) {
@@ -926,6 +978,22 @@ impl Switches {
             // (`--glass-rt`; off by default, in no tier) true 3D hardware RT reflections on building glass.
             "--glass-rt" | "--no-glass-rt" => {
                 self.glass_rt = Some(flag == "--glass-rt");
+                0
+            }
+            "--physical-materials" | "--no-physical-materials" => {
+                self.physical_materials = Some(flag == "--physical-materials");
+                0
+            }
+            "--surface-lighting" | "--no-surface-lighting" => {
+                self.surface_lighting = Some(flag == "--surface-lighting");
+                0
+            }
+            "--stable-reflections" | "--no-stable-reflections" => {
+                self.stable_reflections = Some(flag == "--stable-reflections");
+                0
+            }
+            "--brushed-metal" | "--no-brushed-metal" => {
+                self.brushed_metal = Some(flag == "--brushed-metal");
                 0
             }
             // (`--rt-shadows`; off by default, in no tier) primary hardware RT sun shadows.
@@ -1624,6 +1692,18 @@ impl Switches {
         let q = self.quality.unwrap_or_default();
         let t = q.tier();
         a.quality = q;
+        if let Some(v) = self.physical_materials {
+            a.look.physical_materials = v;
+        }
+        if let Some(v) = self.surface_lighting {
+            a.look.surface_lighting = Some(v);
+        }
+        if let Some(v) = self.stable_reflections {
+            a.look.stable_reflections = v;
+        }
+        if let Some(v) = self.brushed_metal {
+            a.look.brushed_metal = v;
+        }
         if let Some(v) = t.shadow_map.filter(|_| !self.shadow_map_given) {
             a.look.shadow_map = v;
         }
@@ -1696,6 +1776,10 @@ impl Switches {
         a.look.aaa_buildings = aaa;
         a.look.sky.aaa_aerial = (aaa & eo_render::look::AAA_AERIAL) != 0;
         let mut l = t.lighting;
+        if self.pbr_lighting {
+            l.ambient_volume = l.ambient_volume.max(1);
+            if !self.no_sky_given { l.lit_fog = l.lit_fog.max(1); }
+        }
         let given = |v: &mut u8, s: Option<u8>| *v = s.unwrap_or(*v);
         let given_b = |v: &mut bool, s: Option<bool>| *v = s.unwrap_or(*v);
         given_b(&mut l.cascade_blend, self.cascade_blend);
@@ -1925,6 +2009,19 @@ impl Switches {
         }
         a.look.rail_lighting = self.rail_lighting.unwrap_or(unified_gi || a.look.rail_lighting);
         a.look.global_patina = self.global_patina.unwrap_or(false);
+        a.look.pbr = self.pbr;
+        if self.pbr_lighting {
+            a.look.pbr.0 |= eo_render::brdf::PbrFeatures::LIGHTING;
+            if !self.pbr_ao_off { a.look.ao = true; }
+            if !self.pbr_foliage_off { a.look.nature |= eo_render::look::NATURE_FOLIAGE; }
+            a.look.ao_albedo = a.look.ao;
+            if !self.pbr_soft_given { a.look.soft_shadows = true; }
+            if !self.contact_given { a.look.sky.contact = true; }
+            if !self.no_sky_given {
+                a.look.sky.god_rays = self.god_rays.unwrap_or(true);
+                a.look.sky.lamp_bounce = self.lamp_bounce.unwrap_or(true);
+            }
+        }
         a.look.ms_ggx = self.ms_ggx.unwrap_or(false); // (`--ms-ggx`) opt-in on every tier and the play look
         a.look.kit_scan_gaps = self.kit_scan_gaps.unwrap_or(false); // (`--kit-scan-gaps`) opt-in on every tier and the play look
         a.structures = self.structures.unwrap_or(false).then(|| eo_structures::StructureOptions { tunnels: self.tunnels.unwrap_or(false) });
@@ -2034,6 +2131,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("underwater_gi_atten".into(), args.look.underwater_gi_atten.into());
         m.insert("global_patina".into(), args.look.global_patina.into());
         m.insert("ms_ggx".into(), args.look.ms_ggx.into());
+        m.insert("pbr_features".into(), args.look.pbr.0.into());
         m.insert("kit_scan_gaps".into(), args.look.kit_scan_gaps.into());
         m.insert("taa".into(), args.look.sky.taa.into());
         m.insert("tsr".into(), args.look.sky.tsr.into());
@@ -2810,6 +2908,48 @@ mod tests {
         assert!(!parse(&["--play-look", "--no-megalights"]).look.restir_di);
         // Reset global rt_scene wanted state after test.
         let _ = parse(&[]);
+    }
+
+    #[test]
+    fn pbr_lighting_preserves_explicit_limits() {
+        use eo_render::brdf::PbrFeatures;
+        let on = parse(&["--advanced-pbr", "--pbr-lighting", "--rt-shadows"]);
+        assert!(on.look.pbr.has(PbrFeatures::LIGHTING) && on.look.pbr.maps());
+        assert!(on.look.soft_shadows && on.look.ao && on.look.ao_albedo && on.look.sky.contact);
+        assert!(on.look.sky.lamp_bounce && on.look.sky.god_rays && on.look.rt_shadows);
+        assert_ne!(on.look.nature & eo_render::look::NATURE_FOLIAGE, 0);
+        assert!(on.look.lighting.ground_bounce && on.look.lighting.lit_fog > 0);
+        let limited = parse(&["--pbr-lighting", "--no-soft-shadows", "--no-ao", "--no-contact-shadows", "--no-god-rays"]);
+        assert!(!limited.look.ao && !limited.look.soft_shadows && !limited.look.sky.contact && !limited.look.sky.god_rays);
+        assert!(same(&parse(&[]), &parse(&["--pbr-lighting", "--no-pbr-lighting"])));
+    }
+
+    #[test]
+    fn advanced_pbr_is_opt_in_and_reversible() {
+        use eo_render::brdf::PbrFeatures as Pbr;
+        for args in [&[][..], &["--play-look"], &["--quality","hyper"], &["--advanced-pbr","--no-advanced-pbr"]] {
+            let a = parse(args);
+            assert_eq!(a.look.pbr, Pbr(0));
+            assert!(!a.look.ms_ggx);
+        }
+        let a = parse(&["--advanced-pbr","--no-pbr-coat","--no-ms-ggx"]);
+        assert_eq!(a.look.pbr, Pbr(Pbr::ALL & !Pbr::COAT));
+        assert!(!a.look.ms_ggx);
+        let a = parse(&["--advanced-pbr","--no-gltf-materials"]);
+        assert_eq!(a.look.pbr, Pbr(Pbr::ROUGH_DIFFUSE | Pbr::SPECULAR_AA));
+        let disabled = parse(&["--advanced-pbr","--no-pbr-specular-aa","--no-pbr-subsurface","--no-pbr-compression"]);
+        assert!(!disabled.look.pbr.has(Pbr::SPECULAR_AA | Pbr::SUBSURFACE));
+        assert!(disabled.look.pbr.has(Pbr::SKIP_COMPRESSION));
+        assert!(a.look.ms_ggx);
+        assert_eq!(parse(&["--gltf-materials"]).look.pbr, Pbr(Pbr::GLTF));
+        let play = crate::play::parse_play_for_test(&[
+            "--play".into(), "--advanced-pbr".into(), "--no-pbr-maps-cache".into(),
+        ]).unwrap();
+        assert!(play.no_pbr_maps_cache && play.look.ms_ggx);
+        assert_eq!(play.look.pbr, Pbr(Pbr::ALL));
+        let factors = parse(&["--advanced-pbr", "--no-pbr-maps"]).look.pbr;
+        assert!(factors.materials() && !factors.maps());
+        assert!(parse(&["--gltf-materials", "--no-pbr-maps", "--pbr-maps"]).look.pbr.maps());
     }
 
     /// (`--ms-ggx`, SU1) off on every tier and the play look; the switch and its `--no-` form parse, the last wins.

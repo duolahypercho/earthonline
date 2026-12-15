@@ -1649,6 +1649,9 @@ impl Ui {
             "speedMph" => self.settings.player.speed_mph = !self.settings.player.speed_mph,
             _ => {}
         }
+        if self.play_defaults && key == "preset" {
+            self.settings.keep_play_map();
+        }
     }
 
     fn toggle_player_setting(&mut self, key: &str) {

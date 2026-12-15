@@ -2171,9 +2171,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         }
 // sf:end
         var out_rough = clamp(m.params.x * mix(1.0, micro_rough, 0.85), 0.04, 1.0);
-        // Guard dry building flat roofs against mirror-like specular/SSR pool artifacts
-        // (both non-metal roofs and weathered metal roof decks stay above `SKY_CINE_SSR_ROUGH.y = 0.50`,
-        // excluding playable-house interior floors/counters; worn garage deck tracks & oil stay >= 0.56).
+        // Keep dry mineral roofs above the wet-surface reflection range.
 // sf:SUPERMARKET-
         if ((kind == 5u || (kind == 4u && (*s).env <= 0 && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u))) && n.y > 0.65) {
 // sf:SUPERMARKET+
@@ -2181,7 +2179,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:end
             let garage_rough_min = select(select(0.42, 0.18, SF_GARAGE_CINEMATIC), 0.10, SF_GARAGE_GRIME);
             let rough_floor = select(0.78, garage_rough_min, layer == CC0_L_DIRTY_CONCRETE && CC0_GARAGE_FLOOR_DECALS);
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING+
+            out_rough = finish_roof_roughness(out_rough, m.params.y, rough_floor);
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING-
             out_rough = max(out_rough, select(rough_floor, 0.62, m.params.y >= 0.25));
+// sf:end
         }
 // sf:SUPERMARKET+
         if (wet_surf) {

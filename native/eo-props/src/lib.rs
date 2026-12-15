@@ -1667,11 +1667,12 @@ impl PropsWorld {
         entries.sort_unstable();
         entries.dedup();
         let table = ground_plants::table();
+        let halo = if ground_plants::native_grass() { ground_plants::spacing::diameter() } else { 0.0 };
         let mut taken = std::collections::HashSet::new();
         let mut out = vec![];
         for ei in entries {
             for p in self.entry_ground_plants(ei).iter() {
-                if p.pos[0] < x0 || p.pos[0] >= x1 || p.pos[2] < z0 || p.pos[2] >= z1 {
+                if p.pos[0] < x0 - halo || p.pos[0] >= x1 + halo || p.pos[2] < z0 - halo || p.pos[2] >= z1 + halo {
                     continue;
                 }
                 let c = ground_plants::cell_of(&table[p.species as usize], p.pos[0], p.pos[2]);
@@ -1679,6 +1680,10 @@ impl PropsWorld {
                     out.push(*p);
                 }
             }
+        }
+        if halo > 0.0 {
+            ground_plants::spacing::separate(&mut out, halo);
+            out.retain(|p| p.pos[0] >= x0 && p.pos[0] < x1 && p.pos[2] >= z0 && p.pos[2] < z1);
         }
         out
     }

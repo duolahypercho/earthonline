@@ -28,9 +28,17 @@ const SF_AAA_BOUNCE = true;
 const SF_PHOTOREAL = false;
 const SF_GAME_CINEMATIC = false;
 const amb_vg = 1.;
+struct Probe { cover: f32 }
+var<private> pgs: Probe;
+const pg = false;
+fn fa_run() -> u32 { return 0u; }
+fn fa_probe_on() -> bool { return false; }
+fn lk_phys() -> f32 { return 1.; }
+fn transport_fast() -> bool { return true; }
 struct TestRig {
+    shadow_tint: vec4f, tw2: vec4f, sh: array<vec4f,4>,
     sun: vec4f, key: vec4f, beam: vec4f,
-    hemi_ground: vec4f, hemi_sky: vec4f, ambient: vec4f, lx: array<vec4f,1>,
+    hemi_ground: vec4f, hemi_sky: vec4f, ambient: vec4f, lx: array<vec4f,28>,
 }
 struct AmbGround { g: vec4f, w: f32 }
 var<private> look: TestRig;
@@ -45,6 +53,14 @@ fn amb_lobe_sky() -> vec3f { return vec3f(0.); }
 fn amb_ground(p: vec3f, ng: vec3f) -> AmbGround { return cell; }
 fn amb_sample_ground(p: vec3f, ng: vec3f, n: vec3f) -> vec4f { return skylight; }
 "#;
+        // No cloud cover or directional sky in this rig. Neither sky
+        // correction should change the measured ground return.
+        src += section(crate::wgsl!("look_common.wgsl"), "fn transport_enabled(", "\n}");
+        src += "\n}\n";
+        for name in ["fn lk_overcast_sky(", "fn lk_sky_covariance("] {
+            src += section(&light, name, "\n}");
+            src += "\n}\n";
+        }
         for name in ["fn amb_vis(", "fn amb_bounce("] {
             src += section(&ambient, name, "\n}");
             src += "\n}\n";
@@ -59,6 +75,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x;
     look.sun = vec4f(0.6,0.8,0.,0.);
     look.key = vec4f(1.);
+    look.lx[27].y = 6.;
     skyu.beam = vec4f(1.);
     if (i != 12u) { look.lx[0] = vec4f(0.,0.8,0.4,0.2); }
     let world = vec3f(-3000.,2.,0.);

@@ -343,6 +343,106 @@ fn prop_cutout_source_with(prop_types: &str) -> String {
     })
 }
 
+fn prop_receiver_source(opaque: &str) -> String {
+    let mut src = crate::rt_composite::receiver_source(
+        opaque,
+        "PrOut, @builtin(front_facing) front: bool",
+        "pr_shade(in, front, false)",
+    );
+    src.push_str(r#"
+@fragment
+fn prop_fade_rtg(in: PrOut, @builtin(front_facing) front: bool) -> RtgOut {
+    pr_fade_test(in);
+    rtg_init();
+    let shaded = pr_shade(in, front, false);
+    return rtg_pack(shaded);
+}
+"#);
+    src
+}
+
+#[test]
+fn tree_tone_validates_near_far_and_impostor_draws() {
+    use crate::cache_visibility_test::validate;
+    use crate::look::{ShaderFeatures, with_shader_features};
+    for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        with_shader_features(ShaderFeatures { tree_tone: true, ..base }, || {
+            let types = pr_types_src();
+            validate(&prop_opaque_source_with(&types));
+            validate(&prop_cutout_source_with(&types));
+            for fallback in [true, false] {
+                validate(&crate::hlod_trees::draw_shader_source_with(fallback, fallback, true));
+                validate(&crate::tree_impostors::shader_source(fallback, fallback));
+            }
+        });
+    }
+}
+
+#[test]
+fn tree_tone_gpu_model_boundaries_and_dynamic_range() {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    use crate::props_lib2::{OH_BASE, SURVEY_BASE, TEA_TREE_BASE, TREE_BASE, WORN_TURF_BASE, vegetation_models::*};
+    let mut source = with_shader_features(ShaderFeatures { tree_tone: true, ..ShaderFeatures::NONE }, || {
+        let types = pr_types_src();
+        let draw = crate::look::sf_select(&crate::props_yards::draw_wgsl());
+        let predicate = &draw[draw.find("fn pr_tone_tree(").unwrap()..];
+        let predicate = &predicate[..predicate.find('}').unwrap() + 1];
+        let constants = types.lines().filter(|l| {
+            let mut words = l.split_whitespace();
+            words.next() == Some("const") && words.next().is_some_and(|name| predicate.contains(name.trim_end_matches(':')))
+        }).collect::<Vec<_>>().join("\n");
+        format!("{constants}\n{predicate}\n{}", crate::wgsl!("tree_tone.wgsl"))
+    });
+    // Two output vectors for every input. The low end is sampled more densely.
+    source += r#"
+@group(0) @binding(0) var<storage,read_write> meter: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let f = f32(id.x) / 100.0;
+    let y = f * f * 0.18;
+    let c = vec4f(y,y,y,0.4375);
+    let rgb = tree_tone(vec4f(y,2.0*y,0.5*y,0.0),1.0,1.0,0.0);
+    meter[2u*id.x] = tree_tone(c,1.0,1.0,0.0);
+    meter[2u*id.x+1u] = vec4f(tree_tone(c,1.0,-0.1,0.0).x, tree_tone(c,1.0,1.0,1.0).x,
+        rgb.g - 2.0*rgb.r, select(0.0,1.0,pr_tone_tree(id.x)));
+}"#;
+    let Some(rows) = crate::metal_energy_tests::read_grid(source, SURVEY_BASE + 2, 1) else { return };
+    let mut prev = -1.0;
+    for (i, r) in rows.iter().enumerate() {
+        let y = (i as f32 / 100.).powi(2) * 0.18;
+        assert!(r[0].is_finite() && r[0] > prev, "lost contrast at {y}");
+        assert_eq!(&r[1..4], &[r[0], r[0], 0.4375]);
+        assert!((r[4] - y).abs() + (r[5] - y).abs() < 1e-5 * (1. + y));
+        assert!(r[6].abs() < 1e-5 * (1. + y));
+        prev = r[0];
+    }
+    assert_eq!(rows[0][0], 0.);
+    assert!(rows[25][0] > 0.018);
+    assert!((rows[100][0] - 0.18).abs() < 1e-5);
+    assert!(rows[200][0] < 0.72);
+    for id in [TREE_BASE, OH_BASE - 1, V_TREE, V_GARDEN_TREE, V_SPECIMEN, V_SPECIMEN + 8, V_FORK, TEA_TREE_BASE, SURVEY_BASE + 1] {
+        assert_eq!(rows[id as usize][7], 1., "missed tree {id}");
+    }
+    for id in [TREE_BASE - 1, OH_BASE, V_SHRUB, V_GRASS, V_LAWN, V_SPECIMEN + 4, V_SPECIMEN + 5, WORN_TURF_BASE] {
+        assert_eq!(rows[id as usize][7], 0., "graded unrelated model {id}");
+    }
+}
+
+#[test]
+fn physical_materials_prop_receivers_validate() {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    for features in [
+        ShaderFeatures { physical_materials: true, rt_reflect: true, ..ShaderFeatures::NONE },
+        ShaderFeatures { rt_reflect: true, rt_gi: true, rt_shadows: true, glass_rt: true, ..ShaderFeatures::ALL },
+        ShaderFeatures { glass_rt: true, radiance_cache: true, cache_precision: true, ..ShaderFeatures::ALL },
+    ] {
+        with_shader_features(features, || {
+            let opaque = prop_opaque_source_with(&pr_types_src());
+            crate::cache_visibility_test::validate(&prop_receiver_source(&opaque));
+        });
+    }
+}
+
 #[test]
 fn prop_shader_validates_each_combination_using_tree_wind_weight() {
     use crate::look::{ShaderFeatures, AAA_DETAIL, NATURE_CROWN, NATURE_LEAF_SHADE};
@@ -731,9 +831,13 @@ fn play_look_prop_pipelines_build_on_the_gpu() {
         hybrid_reflect: true,
         ..play_look
     };
-    // Build Renderer once with minimal features (+ NATURE_PROP_FAR so group 1 binding 2 has VERTEX
-    // visibility in `main_bgl`), then switch `ShaderFeatures` for each `PropsGpu::new` build under test.
-    crate::look::set_shader_features(ShaderFeatures { nature: crate::look::NATURE_PROP_FAR, ..ShaderFeatures::NONE });
+    // Both prop variants need vertex access to binding 2 and the same shore
+    // texture layout as the material shader at binding 30.
+    crate::look::set_shader_features(ShaderFeatures {
+        nature: crate::look::NATURE_PROP_FAR,
+        physical_materials: play_look.physical_materials,
+        ..ShaderFeatures::NONE
+    });
     let r = crate::Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
     let init = r.props_init(&ctx);
     for (label, features) in [("play-look", play_look), ("play-look+radiance-cache", play_look_rc)] {
@@ -1093,6 +1197,16 @@ pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: boo
     let growth = eo_props::survey_models::box_growth();
     let chain = chain + &format!("const PR_BOX_MODEL: u32 = {box_model}u;\nconst PR_BOX_ZOOM: bool = {zoom};\nconst PR_BOX_GROWTH: bool = {growth};\n")
         + crate::wgsl!("box_detail.wgsl");
+    let chain = if crate::look::shader_features().tree_tone {
+        use crate::props_lib2::{TEA_TREE_BASE, WORN_TURF_BASE, arbor_models::ARBOR_BASE, vegetation_models::*};
+        chain + &format!(
+            "const PR_TONE_ARBOR: u32 = {ARBOR_BASE}u;\nconst PR_TONE_GARDEN: u32 = {V_GARDEN_TREE}u;\n\
+             const PR_TONE_LAWN: u32 = {V_LAWN}u;\nconst PR_TONE_SPECIMEN: u32 = {V_SPECIMEN}u;\n\
+             const PR_TONE_TEA: u32 = {TEA_TREE_BASE}u;\nconst PR_TONE_TURF: u32 = {WORN_TURF_BASE}u;\n"
+        )
+    } else {
+        chain
+    };
     let boats = crate::props_lib2::BOAT_BASE..crate::props_lib2::SIGN_MODEL_BASE;
     let verge_base = crate::props_lib2::VERGE_LIFE_BASE;
     let blackbird_base = verge_base + eo_landmarks::park_verge_life::Form::Cock as u32;
@@ -1587,6 +1701,7 @@ pub struct PropsInit {
     pub main_bgl: wgpu::BindGroupLayout,
     pub shadow_views: wgpu::Buffer,
     pub late_bgl: wgpu::BindGroupLayout,
+    pub rt_receivers: bool,
     pub sample_count: u32,
     pub debug_ids: bool,
 }
@@ -1765,6 +1880,8 @@ pub struct PropsGpu {
     opaque: wgpu::RenderPipeline,
     cutout: wgpu::RenderPipeline,
     opaque_fade: wgpu::RenderPipeline,
+    /// Opaque list and its cross-fade pair, using the city's attached G-buffer.
+    receivers: Option<[wgpu::RenderPipeline; 2]>,
     boat_glass: Option<(wgpu::RenderPipeline, u32)>,
     cutout_fade: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
@@ -1928,8 +2045,9 @@ fn texture_array_normal_orm(
     };
     let t_nor = make_tex("prop-normal");
     let t_orm = make_tex("prop-orm");
+    let filter = if crate::look::shader_features().physical_materials { MipFilter::Orm } else { MipFilter::Linear };
     for (layer, (n_data, o_data)) in normals.iter().zip(orms.iter()).enumerate() {
-        let (n_chain, o_chain) = crate::authored::mip_chain_normal_orm(n_data, o_data, res as usize);
+        let (n_chain, o_chain) = crate::authored::mip_chain_normal_orm_with_filter(n_data, o_data, res as usize, filter);
         for mip in 0..(mips as usize).min(n_chain.len()).min(o_chain.len()) {
             let r = (res >> mip).max(1);
             let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r * 4), rows_per_image: Some(r) };
@@ -1952,7 +2070,10 @@ fn texture_array_normal_orm(
     (t_nor, bytes, t_orm, bytes)
 }
 
-fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, format: wgpu::TextureFormat, res: u32, layers: &[&[u8]], keep_alpha_coverage: Option<(&[usize], f32)>) -> (wgpu::Texture, u64) {
+use crate::authored::MipFilter;
+
+fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, filter: MipFilter, res: u32, layers: &[&[u8]], keep_alpha_coverage: Option<(&[usize], f32)>) -> (wgpu::Texture, u64) {
+    let format = if filter == MipFilter::Color { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
     let mips = res.ilog2() + 1;
     let n = layers.len().max(1) as u32;
     let t = d.create_texture(&wgpu::TextureDescriptor {
@@ -1965,9 +2086,8 @@ fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, format: wgpu::T
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let srgb = format == wgpu::TextureFormat::Rgba8UnormSrgb;
     for (layer, data) in layers.iter().enumerate() {
-        let mut chain = crate::authored::mip_chain(data, res as usize, srgb);
+        let mut chain = crate::authored::filtered_mips(data, res as usize, filter);
         // alpha-tested foliage keeps its mip 0 coverage at every mip
         // (else the crowns thin out with distance as the alpha averages down).
         if let Some((ls, test)) = keep_alpha_coverage {
@@ -2016,6 +2136,8 @@ fn preserve_coverage(chain: &mut [Vec<u8>], res: usize, test: f32) {
 
 /// What the props' and agents' group 0 binds, kept so it can be bound again with the CC0 sets.
 pub(super) struct DrawParts {
+    /// Only vehicle materials reference the optional extension atlas.
+    pub(super) gltf_maps: Option<wgpu::TextureView>,
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) frame: wgpu::Buffer,
     pub(super) objects: wgpu::Buffer,
@@ -2038,26 +2160,30 @@ impl DrawParts {
             Some((m, s, l)) => ([&m[0], &m[1], &m[2]], s, l),
             None => ([&self.cc0_tex, &self.cc0_tex, &self.cc0_tex], &self.sampler, &self.cc0_layers),
         };
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: self.objects.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: self.materials.as_entire_binding() },
+            tv(3, &self.kit[0]),
+            tv(4, &self.kit[1]),
+            tv(5, &self.kit[2]),
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            tv(14, &self.probe),
+            wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            wgpu::BindGroupEntry { binding: 16, resource: self.probe_sh.as_entire_binding() },
+            tv(17, mat[0]),
+            tv(18, mat[1]),
+            tv(19, mat[2]),
+            wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(samp) },
+            wgpu::BindGroupEntry { binding: 22, resource: layers.as_entire_binding() },
+        ];
+        if let Some(view) = &self.gltf_maps {
+            entries.push(tv(42, view));
+        }
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: self.objects.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: self.materials.as_entire_binding() },
-                tv(3, &self.kit[0]),
-                tv(4, &self.kit[1]),
-                tv(5, &self.kit[2]),
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                tv(14, &self.probe),
-                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 16, resource: self.probe_sh.as_entire_binding() },
-                tv(17, mat[0]),
-                tv(18, mat[1]),
-                tv(19, mat[2]),
-                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(samp) },
-                wgpu::BindGroupEntry { binding: 22, resource: layers.as_entire_binding() },
-            ],
+            entries: &entries,
         })
     }
 
@@ -2260,7 +2386,7 @@ impl PropsGpu {
                 }
             }
         }
-        let (t_alb, b0) = texture_array(d, q, "prop-albedo", wgpu::TextureFormat::Rgba8UnormSrgb, crate::props_lib::ALBEDO_RES, &alb, (!cov_layers.is_empty()).then_some((cov_layers.as_slice(), lib.alpha_test)));
+        let (t_alb, b0) = texture_array(d, q, "prop-albedo", MipFilter::Color, crate::props_lib::ALBEDO_RES, &alb, (!cov_layers.is_empty()).then_some((cov_layers.as_slice(), lib.alpha_test)));
         let (t_nor, b1, t_orm, b2) = texture_array_normal_orm(d, q, crate::props_lib::AUX_RES, &nor, &orm);
         // Restore coverage only for the vegetation atlases, including on a warm library load.
         let big: Vec<&[u8]> = lib.big_layers.iter().map(|l| l.as_slice()).collect();
@@ -2269,9 +2395,9 @@ impl PropsGpu {
         let (t_big, b3) = if big_ok {
             use crate::props_lib2::survey_models;
             let coverage: &[usize] = if survey_models::has_sprays(&lib.big_layers, &lib.materials) { &[0, survey_models::SPRAY_LAYER] } else { &[0] };
-            texture_array(d, q, "prop-big", wgpu::TextureFormat::Rgba8UnormSrgb, crate::props_lib::BIG_RES, &big, Some((coverage, lib.alpha_test)))
+            texture_array(d, q, "prop-big", MipFilter::Color, crate::props_lib::BIG_RES, &big, Some((coverage, lib.alpha_test)))
         } else {
-            texture_array(d, q, "prop-big", wgpu::TextureFormat::Rgba8UnormSrgb, 4, &[&fallback, &fallback, &fallback], None)
+            texture_array(d, q, "prop-big", MipFilter::Color, 4, &[&fallback, &fallback, &fallback], None)
         };
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
@@ -2458,6 +2584,7 @@ impl PropsGpu {
             view_formats: &[],
         });
         let draw_parts = DrawParts {
+            gltf_maps: None,
             layout: draw_bgl.clone(),
             frame: frame.clone(),
             objects: objects.clone(),
@@ -2474,9 +2601,18 @@ impl PropsGpu {
         // signal optics, `--aged-signs`, yards, chain-link, and street furniture while stripping
         // cutout-only foliage/crown/leaf-shape paths; cutout strips all opaque-only branches and
         // folds `SF_AGED_SIGNS = false` so Apple Metal's AGX compiler stays well within IR limits.
-        let opaque_src = prop_opaque_source_with(&prop_types);
+        // Only the immutable material tags and procedural sign backs can
+        // request brushing. Sign plates can occur in either draw range.
+        let mut features = crate::look::shader_features();
+        features.brushed_metal &= features.street & (crate::look::AGED_SIGNS | crate::look::STREETSCAPE_LOOK) != 0
+            || features.aaa_buildings & crate::look::AAA_DETAIL != 0
+            || lib.materials.iter().any(|m| {
+                crate::props_lib::surface_tag_of(m.flags) == crate::props_lib::SURFACE_TAG_BRUSHED_METAL
+            });
+        let (opaque_src, cutout_src) = crate::look::with_shader_features(features, || {
+            (prop_opaque_source_with(&prop_types), prop_cutout_source_with(&prop_types))
+        });
         let opaque_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_opaque.wgsl"), source: wgpu::ShaderSource::Wgsl(opaque_src.as_str().into()) });
-        let cutout_src = prop_cutout_source_with(&prop_types);
         let cutout_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_cutout.wgsl"), source: wgpu::ShaderSource::Wgsl(cutout_src.as_str().into()) });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("prop-draw-layout"),
@@ -2492,7 +2628,7 @@ impl PropsGpu {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 28, shader_location: 5 }, // wind weight
         ];
         let stride = std::mem::size_of::<crate::props_lib::PropVertex>() as u64;
-        let make_in = |module: &wgpu::ShaderModule, label: &str, fs_entry: &str, glass: bool| {
+        let make = |module: &wgpu::ShaderModule, label: &str, fs_entry: &str, glass: bool, mrt: Option<&[Option<wgpu::ColorTargetState>]>| {
             let color = wgpu::ColorTargetState {
                 format: crate::look::HDR_FORMAT,
                 blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -2524,12 +2660,25 @@ impl PropsGpu {
                     module,
                     entry_point: Some(&entry_name),
                     compilation_options: Default::default(),
-                    targets: if debug_ids { &targets_ids } else { &targets },
+                    targets: mrt.unwrap_or(if debug_ids { &targets_ids } else { &targets }),
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let receivers = pi.rt_receivers.then(|| {
+            let src = prop_receiver_source(&opaque_src);
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("props-receivers.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            });
+            let targets = crate::rt_composite::receiver_targets();
+            [
+                make(&module, "prop-receiver", "fs_rtg", false, Some(&targets)),
+                make(&module, "prop-receiver-fade", "prop_fade_rtg", false, Some(&targets)),
+            ]
+        });
+        let make_in = |module: &wgpu::ShaderModule, label: &str, fs: &str, glass: bool| make(module, label, fs, glass, None);
         let boat_glass = (glass_commands > 0).then(|| (make_in(&opaque_mod, "marine-glass", "prop_fs_marine_glass", true), glass_commands));
         let prop_t0 = std::time::Instant::now();
         let opaque = make_in(&opaque_mod, "prop-opaque", "prop_fs", false);
@@ -2818,6 +2967,7 @@ impl PropsGpu {
             opaque,
             cutout,
             opaque_fade,
+            receivers,
             boat_glass,
             cutout_fade,
             shadow,
@@ -3354,25 +3504,50 @@ impl PropsGpu {
         }
     }
 
-    /// Inside the (late) city pass, after the opaque city list. Leaves the
-    /// props vertex and index buffers bound: the caller binds its own again.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        if !self.active.load(Ordering::Relaxed) {
-            return;
-        }
+    fn bind_draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &self.data_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_pipeline(&self.opaque);
+    }
+
+    /// Draw the opaque lists once, alongside the city's reflection receivers.
+    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let Some([opaque, fade]) = &self.receivers else { return };
+        if !self.active.load(Ordering::Relaxed) { return; }
+        self.bind_draw(pass, look);
+        pass.set_pipeline(opaque);
         self.draw_list(pass, 0);
+        pass.set_pipeline(fade);
+        self.draw_list(pass, 8);
+        self.draw_list(pass, 10);
+    }
+
+    /// Without the G-buffer the camera pass still draws the full list.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        self.draw_color(pass, look, true);
+    }
+
+    pub(crate) fn draw_rest(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        self.draw_color(pass, look, self.receivers.is_none());
+    }
+
+    fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool) {
+        if !self.active.load(Ordering::Relaxed) { return; }
+        self.bind_draw(pass, look);
+        if opaque {
+            pass.set_pipeline(&self.opaque);
+            self.draw_list(pass, 0);
+        }
         pass.set_pipeline(&self.cutout);
         self.draw_list(pass, 1);
         // the cross-fade pair (leaving level 8/9, arriving level 10/11).
-        pass.set_pipeline(&self.opaque_fade);
-        self.draw_list(pass, 8);
-        self.draw_list(pass, 10);
+        if opaque {
+            pass.set_pipeline(&self.opaque_fade);
+            self.draw_list(pass, 8);
+            self.draw_list(pass, 10);
+        }
         pass.set_pipeline(&self.cutout_fade);
         self.draw_list(pass, 9);
         self.draw_list(pass, 11);

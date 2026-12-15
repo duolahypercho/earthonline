@@ -2784,6 +2784,7 @@ pub struct AgentRuntime {
     pub sim: Option<AsyncSim>,
     feed: Option<FeedThread>,
     feed_failed: bool,
+    footing: Option<crate::corridor_life::FootingPrefetch>,
     ground: Ground,
     /// the grade-separated roads beside the ground (`--structures`), handed to the feed.
     structures: Option<Arc<eo_structures::StructureWorld>>,
@@ -3132,15 +3133,22 @@ fn map_traffic_observations(
 impl AgentRuntime {
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
-        Self::start_mode(world, args, focus, false)
+        Self::start_mode(world, args, focus, false, None)
+    }
+
+    pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {
+        let coupe = (model == eo_player::vehicle::VehicleModel::LocalCoupe)
+            .then(eo_agents::library::local_coupe::LocalCoupe::load).transpose()?
+            .map(|c| c.with_textures(coupe_textures).with_optics(coupe_optics));
+        Ok(Self::start_mode(world, args, focus, false, coupe))
     }
 
     /// the library and the feed only; the frames come from the server (`remote`).
     pub fn start_remote(world: &World, args: &Args) -> Self {
-        Self::start_mode(world, args, [0.0; 3], true)
+        Self::start_mode(world, args, [0.0; 3], true, None)
     }
 
-    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool) -> Self {
+    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>) -> Self {
         let opts = AgentOpts { on: args.agents, occupants: args.vehicle_occupants, density: args.agent_density, car_detail: args.car_detail, crowd: crowd_on(), npc: args.npc, pigeons: args.pigeons, crows: args.crows, hero_hyper: args.quality == crate::quality::Quality::Hyper };
         let ground = match &world.street {
             Some(s) => Ground::Street(s.world.clone()),
@@ -3172,6 +3180,7 @@ impl AgentRuntime {
             sim: None,
             feed: None,
             feed_failed: false,
+            footing: if opts.on && !remote_mode { crate::corridor_life::FootingPrefetch::start(&ground) } else { None },
             ground,
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
@@ -3279,6 +3288,9 @@ impl AgentRuntime {
         let car_materials = args.look.car_materials > 0 || args.look.car_contact > 0;
         // (`--npc-life`) the residents' clips and walk, the child avatars, the handheld props and the dog.
         let cook = eo_agents::library::CookOptions {
+            gltf_materials: args.look.pbr.materials(),
+            gltf_factors_only: !args.look.pbr.maps(),
+            gltf_transmission: args.look.pbr.has(eo_render::brdf::PbrFeatures::TRANSMISSION),
             far_body: opts.car_detail > 0,
             car_materials,
             car_panels: car_materials && eo_render::agents::car_panels(),
@@ -3337,6 +3349,10 @@ impl AgentRuntime {
                         }
                     };
                     footprints_slot.set(report);
+                    // Keep the private model out of traffic selection, scale reports and disk caches.
+                    if let Some(coupe) = coupe {
+                        coupe.install(&mut lib, cook)?;
+                    }
                     // Attach ground shadow anchors unconditionally at library load so EVERY
                     // NPC (Embarcadero SubwayLife extra_people, Golden Gate Bridge corridor
                     // walkers, Bay Market shoppers, and city pedestrians) carries grounded
@@ -4371,6 +4387,11 @@ impl AgentRuntime {
                     base
                 };
                 let dolores_on = !self.hide_people && crate::dolores_visitors::active_near(focus);
+                if !self.hide_people && self.lib.as_ref().is_some_and(|l| !l.meta.people_models.is_empty()) {
+                    if let Some(footing) = &mut self.footing {
+                        footing.update(focus, dt);
+                    }
+                }
                 let corridor_on = !self.hide_people && !self.remote_mode && crate::corridor_life::active_near(focus);
                 let water_visitors = self.water_life.as_mut().is_some_and(|life| {
                     life.prepare(self.lib.as_deref().filter(|_| !self.hide_people), &self.ground, self.decks.as_deref(), focus, renderer.look.time_of_day())
@@ -5198,6 +5219,7 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
 pub struct PlayerVisual {
     pub phase: f64,
     pub spins: Vec<f64>,
+    coupe_panels: Vec<CoupePanels>,
     /// (`--no-steer-slew`) each car's drawn front-wheel angle, following the physics steering
     /// at a road wheel's rate (`steer_follow`); None until the car is first drawn.
     pub steers: Vec<Option<f64>>,
@@ -5239,6 +5261,57 @@ pub struct PlayerVisual {
     test: crate::test_characters::Playback,
 }
 
+#[derive(Default)]
+struct CoupePanels {
+    target: [bool; 3],
+    phase: [f32; 3],
+}
+
+impl CoupePanels {
+    fn step(&mut self, moving: bool, dt: f64) -> u32 {
+        if moving {
+            self.target.fill(false);
+        }
+        // The Blender clips already contain the easing. Keep the phase intact
+        // on reversal and pack one byte per panel in the car's unused clip ID.
+        let mut bytes = [0; 4];
+        for (i, phase) in self.phase.iter_mut().enumerate() {
+            let seconds = if moving { 0.45 } else { [1.2, 1.1, 0.85][i] };
+            let step = dt.max(0.) as f32 / seconds;
+            *phase = (*phase + if self.target[i] { step } else { -step }).clamp(0., 1.);
+            bytes[i] = (*phase * 255.).round() as u8;
+        }
+        u32::from_le_bytes(bytes)
+    }
+}
+
+fn coupe_moving(car: &eo_player::vehicle::Vehicle, cw: &eo_player::CollisionWorld) -> bool {
+    let v = cw.physics.bodies[car.body].linvel();
+    v.x.hypot(v.z) > 0.5
+}
+
+impl PlayerVisual {
+    pub(crate) fn toggle_coupe_panel(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld, panel: usize) -> Option<String> {
+        use eo_player::Mode;
+        let pos = player.position(cw);
+        let (index, car) = player.vehicles.iter().enumerate()
+            .filter(|(i, car)| self.vehicle_body(*i, car) == "localCoupe" && match player.mode {
+                Mode::Driving(k) => k == *i,
+                Mode::OnFoot => pos.distance(car.datum(cw)) <= 4.0,
+                _ => false,
+            })
+            .min_by(|(_, a), (_, b)| pos.distance_squared(a.datum(cw)).total_cmp(&pos.distance_squared(b.datum(cw))))?;
+        if coupe_moving(car, cw) {
+            return Some("Stop the coupe first - ".into());
+        }
+        self.coupe_panels.resize_with(player.vehicles.len(), Default::default);
+        let open = &mut self.coupe_panels[index].target[panel];
+        *open = !*open;
+        let name = ["Hood", "Trunk", "Passenger door"][panel];
+        Some(format!("{name} {} - ", if *open { "opening" } else { "closing" }))
+    }
+}
+
 /// The player's car body (src/vehicles/hero-sedan-glb.js `HERO_SEDAN_ASSET`: the sedan LOD0).
 pub const PLAYER_CAR_BODY: &str = "sedan";
 /// The player's car paint (the civilian set's `red`; the JS hero sedan takes its paint from the presentation draw).
@@ -5247,6 +5320,8 @@ pub const PLAYER_CAR_PAINT: &str = "#a8332b";
 pub(crate) fn player_car_paint(model: eo_player::vehicle::VehicleModel, fallback: &str) -> &str {
     match model {
         eo_player::vehicle::VehicleModel::EmeraldLuxe => "#105540",
+        eo_player::vehicle::VehicleModel::MetroSport => "#ef580b",
+        eo_player::vehicle::VehicleModel::LocalCoupe => "#9e121e",
         _ => fallback,
     }
 }
@@ -5735,6 +5810,9 @@ impl PlayerVisual {
             let (body, paint) = self.vehicle_overrides.get(k).and_then(|o| o.as_ref())
                 .map_or((model.body(), player_car_paint(model, PLAYER_CAR_PAINT)), |(b, p)| (b.as_str(), p.as_str()));
             if let Some(mut c) = eo_agents::feed::player_car(lib, body, [datum.x, datum.y, datum.z], [rot.x, rot.y, rot.z, rot.w], self.spins[k], steer, speed, braking, paint) {
+                if body == "localCoupe" && let Some(panels) = self.coupe_panels.get_mut(k) {
+                    c.clip = panels.step(coupe_moving(v, cw), dt);
+                }
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
@@ -6172,6 +6250,7 @@ mod tests {
             sim: None,
             feed: None,
             feed_failed: false,
+            footing: None,
             ground: Ground::Flat,
             structures: None,
             physical_traffic: Default::default(),
@@ -6338,7 +6417,97 @@ mod tests {
     }
 
     #[test]
+    fn local_coupe_panels_reverse_independently_and_close_at_speed() {
+        let mut panels = CoupePanels::default();
+        panels.target[0] = true;
+        let half = panels.step(false, 0.60).to_le_bytes();
+        assert_eq!(half, [128, 0, 0, 0]);
+        panels.target = [false, true, true];
+        let reversing = panels.step(false, 0.15).to_le_bytes();
+        assert!(reversing[0] < half[0] && reversing[0] > 0 && reversing[1] > 0 && reversing[2] > 0);
+        assert_eq!(panels.step(false, 1.2).to_le_bytes(), [0, 255, 255, 0]);
+        assert_eq!(panels.step(true, 0.5), 0);
+        assert_eq!(panels.step(false, 1.), 0);
+    }
+
+    #[test]
+    fn local_coupe_entry_and_exit_follow_the_drawn_wheels_and_driver_door() {
+        use eo_agents::library::{CookOptions, local_coupe::{LocalCoupe, SET}};
+        use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Mode, Player};
+        use eo_player::vehicle::VehicleModel;
+        use glam::DVec3;
+
+        if !SET.root().is_some_and(|dir| dir.exists()) {
+            eprintln!("private coupe absent, skipping entry check");
+            return;
+        }
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+        }
+        let mut lib = Library::default();
+        LocalCoupe::load().unwrap().install(&mut lib, CookOptions {
+            vehicle_poses: true, car_materials: true, ..Default::default()
+        }).unwrap();
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 60.0);
+        let mut player = Player::new(DVec3::new(1.55, 0.0, 0.14), 0.0);
+        player.spawn_config.model = VehicleModel::LocalCoupe;
+        let i = player.spawn_vehicle(&mut world, 0., 0., 0.);
+        let mut visual = PlayerVisual::default();
+        assert_eq!(fit_player_vehicles_with_lib(&lib, &mut visual, &mut player, &mut world), 1);
+        let model = &lib.models[lib.model("localCoupe").unwrap() as usize];
+        let spec = &player.vehicles[i].spec;
+        assert!((spec.wheel_radius - f64::from(model.wheel_radius)).abs() < 0.0001);
+        for (pivot, (x, z)) in model.wheel.iter().zip([
+            (spec.track_front / 2., spec.front_axle_z), (-spec.track_front / 2., spec.front_axle_z),
+            (spec.track_rear / 2., spec.rear_axle_z), (-spec.track_rear / 2., spec.rear_axle_z),
+        ]) {
+            assert!((f64::from(pivot[0]) - x).abs() < 0.0001 && (f64::from(pivot[2]) - z).abs() < 0.0001);
+        }
+        for _ in 0..75 { player.fixed_step(&mut world, &Default::default()); }
+        let mut out = Vec::new();
+        for panel in [0, 2] {
+            assert!(visual.toggle_coupe_panel(&player, &world, panel).is_some());
+        }
+        for goal in [Mode::Driving(i), Mode::OnFoot] {
+            let transfer = crate::boarding::Transfer::start(&player, &world, &lib, None).unwrap();
+            let mut open = 0.0_f32;
+            while !transfer.expired(&player) {
+                if let Some((index, angle)) = transfer.frame(&player, &world).unwrap().door {
+                    assert_eq!(index, i);
+                    open = open.max(angle);
+                }
+                player.fixed_step(&mut world, &crate::boarding::hold());
+            }
+            assert!(open > 0.9);
+            transfer.finish(&mut player, &mut world);
+            assert_eq!(player.mode, goal);
+            out.clear();
+            visual.instances_with_door(&lib, &player, &world, false, 1.5, &mut out, Some((i, 0.75)));
+            let c = out.iter().find(|c| c.model == lib.model("localCoupe").unwrap()).unwrap();
+            assert_eq!(c.clip_phase, 0.75);
+            assert_eq!(c.clip.to_le_bytes(), [255, if goal == Mode::OnFoot {255} else {0}, 255, 0]);
+            assert!(visual.toggle_coupe_panel(&player, &world, 1).is_some());
+        }
+        world.physics.bodies[player.vehicles[i].body].set_linvel([0., 0., 2.].into(), true);
+        assert!(visual.toggle_coupe_panel(&player, &world, 0).unwrap().contains("Stop"));
+        out.clear();
+        visual.instances(&lib, &player, &world, false, 0.6, &mut out);
+        assert_eq!(out.last().unwrap().clip, 0);
+    }
+
+    #[test]
     fn emerald_luxe_spawn_fits_and_draws_the_studio_car() {
+        check_studio_spawn("emerald-luxe", "sedanLuxe", "#105540");
+    }
+
+    #[test]
+    fn metro_sport_spawn_fits_and_draws_the_studio_car() {
+        check_studio_spawn("metro-sport", "compactHatchSport", "#ef580b");
+    }
+
+    fn check_studio_spawn(selector: &str, body: &str, paint: &str) {
         use eo_agents::library::{CookOptions, PeopleSource};
         use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player};
         use eo_player::vehicle::VehicleModel;
@@ -6352,12 +6521,12 @@ mod tests {
         let paths = eo_data::DataPaths::discover().unwrap();
         let opts = CookOptions { fleet_v4: true, studio_cars: true, ..Default::default() };
         let lib = Library::load_opts(&paths.repo_root, None, &PeopleSource::Off, opts).unwrap();
-        let id = lib.model("sedanLuxe").unwrap();
+        let id = lib.model(body).unwrap();
         let geom = lib.vehicle_chassis_geometry(id, eo_data::groundscale::vehicles() as f32).unwrap();
         let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
         world.load_blocking(DVec3::ZERO, eo_player::world::STEP_RADIUS_M);
         let mut player = Player::new(DVec3::ZERO, 0.0);
-        player.spawn_config.model = VehicleModel::parse("emerald-luxe").unwrap();
+        player.spawn_config.model = VehicleModel::parse(selector).unwrap();
         let i = player.spawn_vehicle(&mut world, 0.0, 6.0, 0.0);
         let mut visual = PlayerVisual::default();
         assert_eq!(fit_player_vehicles_with_lib(&lib, &mut visual, &mut player, &mut world), 1);
@@ -6367,7 +6536,7 @@ mod tests {
         let mut out = Vec::new();
         visual.instances_with_door(&lib, &player, &world, false, 0.0, &mut out, Some((i, 0.75)));
         let car = out.iter().find(|instance| instance.model == id).unwrap();
-        assert_eq!(car.color, eo_agents::hex_packed("#105540"));
+        assert_eq!(car.color, eo_agents::hex_packed(paint));
         assert_eq!(car.clip_phase, 0.75);
     }
 

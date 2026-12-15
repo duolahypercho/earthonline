@@ -1,6 +1,28 @@
 //! GPU selection of cooked submeshes in the existing city's opaque draws.
 //! Shadow and probe passes retain the complete original mesh. Only camera
-//! draws for participating, visible parents use the separate index slab.
+//! draws for participating, visible parents consume resident packets.
+//! Shared packets hold source face offsets and simplified index triples.
+pub(crate) mod arena;
+
+/// The shared shader addresses the source index stream and the camera
+/// output through one binding. Smaller devices can still bind just the
+/// output range and use independent packets.
+pub fn can_share_indices(limits: &wgpu::Limits, city_indices: u64, selected_indices: u64) -> bool {
+    let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
+    let start = (city_indices * 4).next_multiple_of(alignment);
+    let output = (selected_indices + (kit::BANKS * kit::WORDS) as u64) * 4;
+    start + output <= limits.max_storage_buffer_binding_size
+}
+
+#[test]
+fn shared_binding_accounts_for_alignment_and_kit_output() {
+    let mut limits = wgpu::Limits::default();
+    limits.min_storage_buffer_offset_alignment = 256;
+    limits.max_storage_buffer_binding_size = 256 + (12 + kit::BANKS * kit::WORDS) as u64 * 4;
+    assert!(can_share_indices(&limits, 63, 12));
+    assert!(!can_share_indices(&limits, 65, 12));
+    assert!(!can_share_indices(&limits, 63, 15));
+}
 use crate::cluster_geometry::{Cooked, PAGE_INDICES, Residency};
 use crate::{Camera, DRAW_ARGS_BYTES, GpuContext, counted};
 use anyhow::{Result, ensure};
@@ -10,9 +32,10 @@ use std::sync::{
 };
 use wgpu::{Buffer, BufferUsages as Usage, util::DeviceExt};
 
+const _: () = assert!(PAGE_INDICES <= u16::MAX as usize);
 const MAX_SAMPLES: usize = 4096;
 const REGIONS: usize = 15;
-const HEADER_WORDS: usize = REGIONS + 10;
+const HEADER_WORDS: usize = REGIONS + 13;
 
 #[path = "cluster_kit.rs"]
 pub(crate) mod kit;
@@ -23,11 +46,53 @@ const MASK_BINDING: u32 = 12;
 // Keep the parent cull authoritative. Membership is immutable: 0 is a normal
 // object and 1 is a clustered parent which has not passed this cull. The
 // selected list (2 + region) is consumed only by the immediately next dispatch.
-pub(crate) fn cull_source(src: &str, active: bool) -> std::borrow::Cow<'_, str> {
+pub(crate) fn cull_source(src: &str, active: bool, paged: bool) -> std::borrow::Cow<'_, str> {
     if !active {
         return src.into();
     }
     let mut src = src.to_owned();
+    if paged {
+        assert_eq!(src.matches("// VIRTUAL_DRAW").count(), 2);
+        assert_eq!(src.matches("// CLUSTER_FIXED").count(), 1);
+        assert_eq!(src.matches("// CLUSTER_RESET").count(), 2);
+        src = src
+            .replace(
+                "// CLUSTER_RESET",
+                "if (cluster_route[i] > 1u) { cluster_route[i] = 1u; }",
+            )
+            .replace(
+                "// VIRTUAL_DRAW",
+                "if (virtual_draw(i, o, slot, first, count)) { return; }",
+            )
+            .replace(
+                "// CLUSTER_FIXED",
+                r#"
+        if (visible && virtual_draw(i, o, i, first, count)) {
+            if (i >= params.blend_first) {
+                write_cmd(params.blend_base + i - params.blend_first, 0u, 0u, 0u, 0, i);
+            }
+            atomicAdd(&counters[0], 1u);
+            atomicAdd(&counters[11], 1u);
+            atomicAdd(&counters[12], count / 3u);
+            return;
+        }"#,
+            );
+        src.push_str(r#"
+@group(0) @binding(12) var<storage, read_write> cluster_route: array<u32>;
+fn virtual_draw(i: u32, o: Object, slot: u32, first: u32, count: u32) -> bool {
+    if (cluster_route[i] == 0u || first != o.first_index || count != o.index_count || (o.kind & BLEND_BIT) != 0u) {
+        return false;
+    }
+    // Keep the city's exact list, material and instance. The next dispatch
+    // fills only index_count and the reserved range for this object.
+    write_cmd(slot, 0u, 1u, cluster_route[params.object_count + i], 0, i);
+    cluster_route[i] = 2u + slot;
+    count_drawn(o, 0u);
+    return true;
+}
+"#);
+        return src.into();
+    }
     for (at, count, replacement) in [
         (
             "// CLUSTER_RESET",
@@ -139,6 +204,11 @@ pub struct ClusterStats {
     /// High-water mark of occupied detail slots, excluding pinned indices.
     pub peak_resident_pages: u32,
     pub pinned_index_bytes: u64,
+    pub shared_geometry: bool,
+    pub vertex_capacity_bytes: u64,
+    pub pinned_vertex_bytes: u64,
+    pub vertex_bytes_streamed: u64,
+    pub assembled_index_bytes: u64,
     /// Dedicated GPU buffers, including the readback ring and empty page slots.
     pub buffer_bytes: u64,
     pub requested_pages: u32,
@@ -148,6 +218,9 @@ pub struct ClusterStats {
     pub fine: u32,
     pub coarse: u32,
     pub fallback: u32,
+    pub groups_drawn: u32,
+    pub groups_refined: u32,
+    pub source_triangles: u32,
     pub triangles: u32,
     pub max_error_millipx: u32,
     pub uploaded_bytes: u64,
@@ -173,7 +246,9 @@ struct Projection {
     near_m: f32,
     tolerance_px: f32,
     pool_first: u32,
-    page_indices: u32,
+    // Low 16 bits hold the page stride. The two high flags stay separate
+    // from sample_info.w, the full-width output arena offset.
+    page_and_cull: u32,
     sample_info: [u32; 4],
 }
 
@@ -193,10 +268,12 @@ struct Stream {
     snapshot: Vec<ClusterSample>,
     samples: Vec<ClusterSample>,
     pages: Vec<Vec<u32>>,
+    vertices: Vec<Vec<crate::scene::Vertex>>,
     kit: kit::Roster,
 }
 
 pub struct ClusterDraw {
+    arena: Option<arena::Arena>,
     routes: Buffer,
     projection: Buffer,
     commands: Buffer,
@@ -208,6 +285,8 @@ pub struct ClusterDraw {
     lists: Option<counted::CountedLists>,
     pub(crate) kit_config: Option<KitConfig>,
     metadata: Buffer,
+    bank_clusters: usize,
+    bank_pages: usize,
     static_clusters: usize,
     static_objects: usize,
     static_cache: Option<String>,
@@ -237,7 +316,14 @@ impl ClusterDraw {
         max_uploads: usize,
         tolerance_px: f32,
         counts: Option<&Arc<counted::Counts>>,
+        arena: Option<arena::Arena>,
     ) -> Result<Self> {
+        let paged = arena.is_some();
+        ensure!(
+            paged == (cooked.shared || !cooked.packets.is_empty())
+                && cooked.shared == arena.as_ref().is_some_and(arena::Arena::shared),
+            "incompatible virtual geometry buffers"
+        );
         let d = &ctx.device;
         let object_count = objects.size() / size_of::<crate::scene::GpuObject>() as u64;
         let static_clusters = cooked.clusters.len();
@@ -248,8 +334,14 @@ impl ClusterDraw {
         } else {
             0
         };
-        let cluster_count = u32::try_from(static_clusters + banks * kit::CLUSTERS)?;
-        let page_count = static_pages + banks * kit::PAGES;
+        let (bank_clusters, bank_pages) = kit::capacity(
+            cooked
+                .stream_kit
+                .as_ref()
+                .is_some_and(|k| k.storage != crate::cluster_geometry::Storage::Indices),
+        );
+        let cluster_count = u32::try_from(static_clusters + banks * bank_clusters)?;
+        let page_count = static_pages + banks * bank_pages;
         let slot_count = slot_budget.min(page_count);
         ensure!(
             cluster_count > 0 && (static_indices != 0 || banks != 0),
@@ -260,12 +352,20 @@ impl ClusterDraw {
             "invalid pixel tolerance"
         );
         ensure!(
-            cluster_count.div_ceil(64) <= d.limits().max_compute_workgroups_per_dimension,
+            (if paged {
+                cluster_count
+            } else {
+                cluster_count.div_ceil(64)
+            }) <= d.limits().max_compute_workgroups_per_dimension,
             "too many clusters"
         );
         let pool_first = u32::try_from(static_indices + banks * kit::WORDS)?;
         let index_count = u32::try_from(pool_first as usize + slot_count * PAGE_INDICES)?;
-        let command_bytes = u64::from(cluster_count) * DRAW_ARGS_BYTES * REGIONS as u64;
+        let command_bytes = if paged {
+            0
+        } else {
+            u64::from(cluster_count) * DRAW_ARGS_BYTES * REGIONS as u64
+        };
         cooked
             .clusters
             .resize(cluster_count as usize, Cluster::zeroed());
@@ -300,28 +400,38 @@ impl ClusterDraw {
             cooked.pages.iter().all(|p| p.len() <= PAGE_INDICES),
             "invalid index page size"
         );
+        ensure!(
+            crate::cluster_geometry::hierarchy::valid(
+                &cooked.clusters[..static_clusters],
+                static_indices,
+                &cooked.pages,
+                cooked.shared
+            ),
+            "invalid cluster ranges"
+        );
         for c in &cooked.clusters[..static_clusters] {
             ensure!(
-                mask.get(c.object_id as usize).is_some_and(|&v| v != 0)
-                    && c.coarse_count > 0
-                    && c.coarse_first
-                        .checked_add(c.coarse_count)
-                        .is_some_and(|end| end as usize <= static_indices),
+                mask.get(c.object_id as usize).is_some_and(|&v| v != 0),
                 "invalid cluster fallback"
             );
-            if c.page != u32::MAX {
-                ensure!(
-                    c.fine_count > 0
-                        && cooked.pages.get(c.page as usize).is_some_and(|p| c
-                            .fine_first
-                            .checked_add(c.fine_count)
-                            .is_some_and(|end| end as usize <= p.len())),
-                    "invalid detail range"
-                );
-            }
             mask[c.object_id as usize] = 1;
         }
         ensure!(!mask.contains(&2), "cluster parent without fallback");
+        if let Some(a) = &arena {
+            let mut sizes = std::collections::BTreeMap::<u32, u32>::new();
+            for c in &cooked.clusters[..static_clusters] {
+                if c.parent == 0 {
+                    *sizes.entry(c.object_id).or_default() += c.original_count();
+                }
+            }
+            let mut first = a.output();
+            mask.resize(object_count as usize * 2, 0);
+            for (id, size) in sizes {
+                mask[object_count as usize + id as usize] = first;
+                first += size;
+            }
+            ensure!(first == a.kit_output(0), "invalid static output size");
+        }
         let buffer = |label: &str, size: u64, usage| {
             d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -356,14 +466,39 @@ impl ClusterDraw {
         let indices = buffer(
             "cluster indices",
             u64::from(index_count) * 4,
-            Usage::INDEX | Usage::COPY_DST | readback,
+            (if paged { Usage::STORAGE } else { Usage::INDEX }) | Usage::COPY_DST | readback,
         );
-        if static_indices > 0 {
+        let mut vertices = Vec::new();
+        let mut pinned_vertex_bytes = 0;
+        if let Some(a) = &arena
+            && !a.shared()
+        {
+            let mut packets = cooked.packets.into_iter();
+            let root = packets.next().unwrap();
+            if static_indices > 0 {
+                pinned_vertex_bytes = a.upload(
+                    &ctx.queue,
+                    &indices,
+                    0,
+                    a.root(),
+                    &root.vertices,
+                    &root.indices,
+                );
+            }
+            for (page, packet) in cooked.pages.iter_mut().zip(packets) {
+                *page = packet.indices;
+                vertices.push(packet.vertices);
+            }
+            vertices.resize_with(page_count, Vec::new);
+        } else if static_indices > 0 {
             ctx.queue
                 .write_buffer(&indices, 0, bytemuck::cast_slice(&cooked.coarse_indices));
         }
         let indirect = Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST | Usage::COPY_SRC;
-        let commands = buffer("cluster draw commands", command_bytes, indirect);
+        let commands = arena.as_ref().map_or_else(
+            || buffer("cluster draw commands", command_bytes, indirect),
+            |a| a.commands.clone(),
+        );
         let feedback = buffer("cluster counts and demand", feedback_bytes, indirect);
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cluster selection"),
@@ -373,7 +508,13 @@ impl ClusterDraw {
             label: Some("select clusters"),
             layout: None,
             module: &module,
-            entry_point: Some("select_clusters"),
+            entry_point: Some(if cooked.shared {
+                "assemble_shared"
+            } else if paged {
+                "assemble"
+            } else {
+                "select_clusters"
+            }),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -388,7 +529,7 @@ impl ClusterDraw {
             &feedback,
             city_counts,
         ];
-        let entries: Vec<_> = buffers
+        let mut entries: Vec<_> = buffers
             .iter()
             .enumerate()
             .map(|(i, b)| wgpu::BindGroupEntry {
@@ -396,12 +537,22 @@ impl ClusterDraw {
                 resource: b.as_entire_binding(),
             })
             .collect();
+        if let Some(a) = &arena {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 9,
+                resource: indices.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 10,
+                resource: a.binding(),
+            });
+        }
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cluster selection"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
-        let lists = counts.map(|counts| {
+        let lists = counts.filter(|_| !paged).map(|counts| {
             let regions = (0..REGIONS)
                 .map(|i| counted::List {
                     word: i as u32,
@@ -428,14 +579,22 @@ impl ClusterDraw {
             serial: 0,
             bytes: 0,
         });
+        let vertex_capacity_bytes = arena.as_ref().map_or(0, arena::Arena::vertex_bytes);
+        let assembled_index_bytes = arena.as_ref().map_or(0, arena::Arena::output_bytes);
         let stats = ClusterStats {
+            shared_geometry: cooked.shared,
+            vertex_capacity_bytes,
+            pinned_vertex_bytes,
+            assembled_index_bytes,
             objects: cooked.object_ids.len() as u32,
             clusters: static_clusters as u32,
             pages: static_pages as u32,
             slots: slot_count as u32,
             pinned_index_bytes: u64::from(pool_first) * 4,
             buffer_bytes: indices.size()
-                + commands.size()
+                + command_bytes
+                + vertex_capacity_bytes
+                + assembled_index_bytes
                 + clusters.size()
                 + routes.size()
                 + projection.size()
@@ -454,8 +613,10 @@ impl ClusterDraw {
             kit: kit::Roster::default(),
             samples,
             pages: cooked.pages,
+            vertices,
         });
         Ok(Self {
+            arena,
             routes,
             projection,
             commands,
@@ -467,6 +628,8 @@ impl ClusterDraw {
             lists,
             kit_config: cooked.stream_kit,
             metadata: clusters,
+            bank_clusters,
+            bank_pages,
             static_clusters,
             static_objects: cooked.object_ids.len(),
             static_cache: cooked.cache_id,
@@ -559,7 +722,7 @@ impl ClusterDraw {
         for (index, entry) in samples.chunks_exact(2).enumerate() {
             let sample = stream.samples[index];
             if let Some(offset) = (sample.cluster_id as usize).checked_sub(self.static_clusters) {
-                if !stream.kit.current(offset / kit::CLUSTERS, serial) {
+                if !stream.kit.current(offset / self.bank_clusters, serial) {
                     continue;
                 }
             }
@@ -568,6 +731,7 @@ impl ClusterDraw {
                 2 => "fine",
                 3 => "fallback",
                 4 => "pinned",
+                5 => "split",
                 _ => continue,
             };
             stream.snapshot.push(ClusterSample {
@@ -583,7 +747,7 @@ impl ClusterDraw {
                 **p > 0
                     && id
                         .checked_sub(self.static_pages)
-                        .is_none_or(|offset| stream.kit.current(offset / kit::PAGES, serial))
+                        .is_none_or(|offset| stream.kit.current(offset / self.bank_pages, serial))
             })
             .map(|(i, _)| i as u32)
             .collect();
@@ -596,9 +760,27 @@ impl ClusterDraw {
         for upload in &uploads {
             let offset =
                 (self.pool_first as u64 + u64::from(upload.slot) * PAGE_INDICES as u64) * 4;
-            let data = bytemuck::cast_slice(&stream.pages[upload.page as usize]);
-            queue.write_buffer(&self.indices, offset, data);
-            stream.stats.uploaded_bytes += data.len() as u64;
+            let id = upload.page as usize;
+            if let Some(a) = &self.arena
+                && !a.shared()
+            {
+                let bytes = a.upload(
+                    queue,
+                    &self.indices,
+                    offset,
+                    a.slot(upload.slot),
+                    &stream.vertices[id],
+                    &stream.pages[id],
+                );
+                stream.stats.vertex_bytes_streamed += bytes;
+            } else {
+                queue.write_buffer(
+                    &self.indices,
+                    offset,
+                    bytemuck::cast_slice(&stream.pages[id]),
+                );
+            }
+            stream.stats.uploaded_bytes += (stream.pages[id].len() * 4) as u64;
         }
         if !uploads.is_empty() {
             queue.write_buffer(
@@ -622,6 +804,9 @@ impl ClusterDraw {
         stats.kit_triangles = words[22];
         stats.kit_source_triangles = words[23];
         stats.kit_parent_triangles = words[24];
+        stats.groups_drawn = words[25];
+        stats.groups_refined = words[26];
+        stats.source_triangles = words[27];
         stats.peak_resident_pages = stats.peak_resident_pages.max(stats.resident_pages);
         stats.requested_pages = requests.len() as u32;
         stats.missing_pages = missing as u32;
@@ -645,7 +830,9 @@ impl ClusterDraw {
             near_m: cam.near.max(f32::EPSILON),
             tolerance_px: self.tolerance_px,
             pool_first: self.pool_first,
-            page_indices: PAGE_INDICES as u32,
+            page_and_cull: PAGE_INDICES as u32
+                | (u32::from(crate::pbr_pipeline::cluster_hzb()) << 16)
+                | (u32::from(crate::pbr_pipeline::screen_cull()) << 17),
             sample_info: [
                 if self.diagnostics.load(Ordering::Relaxed) {
                     self.sample_stride
@@ -654,8 +841,7 @@ impl ClusterDraw {
                 },
                 (HEADER_WORDS + self.page_count) as u32,
                 self.static_clusters as u32,
-                u32::from(crate::pbr_pipeline::cluster_hzb())
-                    | (u32::from(crate::pbr_pipeline::screen_cull()) << 1),
+                self.arena.as_ref().map_or(0, arena::Arena::output),
             ],
         };
         queue.write_buffer(&self.projection, 0, bytemuck::bytes_of(&p));
@@ -678,16 +864,27 @@ impl ClusterDraw {
         enc.clear_buffer(&self.feedback, 0, None);
         // Count emulation clears each registered list to its draw bound.
         // Only fixed-count draws require clearing the entire command slab.
-        if !self.indirect_count && self.lists.is_none() {
+        if self.arena.is_none() && !self.indirect_count && self.lists.is_none() {
             enc.clear_buffer(&self.commands, 0, None);
         }
     }
     pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
-        pass.dispatch_workgroups(self.cluster_count.div_ceil(64), 1, 1);
+        pass.dispatch_workgroups(
+            if self.arena.is_some() {
+                self.cluster_count
+            } else {
+                self.cluster_count.div_ceil(64)
+            },
+            1,
+            1,
+        );
     }
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, city_offset: u64, original: &Buffer) {
+        if self.arena.is_some() {
+            return;
+        }
         let region = city_offset / (self.object_count * DRAW_ARGS_BYTES);
         if region == 1 {
             return;
@@ -750,16 +947,22 @@ mod tests {
     #[test]
     fn city_cull_and_cluster_shaders_validate() {
         let source = crate::wgsl!("cull.wgsl");
-        assert_eq!(cull_source(source, false).as_ref(), source);
-        let city = format!(
-            "{}\n{}{}{}{}",
-            cull_source(source, true),
-            crate::occlusion::OCCLUSION_WGSL,
-            crate::landmarks::cull_constants_wgsl(),
-            crate::hlod::cull_constants_wgsl(),
-            crate::CityClasses::cull_wgsl()
-        );
-        for src in [city.as_str(), crate::wgsl!("cluster_draw.wgsl")] {
+        assert_eq!(cull_source(source, false, false).as_ref(), source);
+        let city = |paged| {
+            format!(
+                "{}\n{}{}{}{}",
+                cull_source(source, true, paged),
+                crate::occlusion::OCCLUSION_WGSL,
+                crate::landmarks::cull_constants_wgsl(),
+                crate::hlod::cull_constants_wgsl(),
+                crate::CityClasses::cull_wgsl()
+            )
+        };
+        for src in [
+            city(false).as_str(),
+            city(true).as_str(),
+            crate::wgsl!("cluster_draw.wgsl"),
+        ] {
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
@@ -787,7 +990,9 @@ mod tests {
             coarse_count: 3,
             fine_first: if page == 1 { 3 } else { 0 },
             fine_count: if page == u32::MAX { 0 } else { 6 },
-            _pad: [0; 3],
+            parent: 0,
+            children: 0,
+            source_or_cone: 0,
         };
         Cooked {
             object_ids: vec![1],
@@ -843,7 +1048,19 @@ mod tests {
             mapped_at_creation: false,
         });
         let make = |slots| {
-            ClusterDraw::new(&ctx, fixture(), &ob, &params, &counts, slots, 1, 1., None).unwrap()
+            ClusterDraw::new(
+                &ctx,
+                fixture(),
+                &ob,
+                &params,
+                &counts,
+                slots,
+                1,
+                1.,
+                None,
+                None,
+            )
+            .unwrap()
         };
         let draw = |pass: &ClusterDraw, route: u32, height: u32, expected: u32| {
             pass.update(&ctx.queue, &cam, height);
@@ -881,6 +1098,105 @@ mod tests {
         let frame = |pass: &ClusterDraw, route, height| {
             draw(pass, route, height, if route == 1 { 0 } else { 4 })
         };
+        // Two leaves under group 3 and one leaf beside it, all under
+        // root 4. Each depth is on a different page. Distinct offsets
+        // make a stale lookup or drawing both sides of a cut observable.
+        let tree = || {
+            let node =
+                |parent, children, error_m, coarse_first, page, fine_first, source_count| Cluster {
+                    min: [-0.25, -0.25, -11.],
+                    max: [0.25, 0.25, -10.],
+                    object_id: 1,
+                    parent,
+                    children,
+                    error_m,
+                    coarse_first,
+                    coarse_count: 3,
+                    page,
+                    fine_first,
+                    fine_count: 6,
+                    source_or_cone: source_count,
+                };
+            Cooked {
+                object_ids: vec![1],
+                clusters: vec![
+                    node(4, 0, 0.1, 0, 0, 0, 0),
+                    node(4, 0, 0.1, 3, 0, 6, 0),
+                    node(5, 0, 0.1, 0, 0, 12, 0),
+                    node(5, 2, 0.4, 3, 1, 0, 12),
+                    node(0, 2, 1., 0, 2, 0, 18),
+                ],
+                coarse_indices: vec![2, 3, 4],
+                pages: vec![
+                    [2, 3, 4].repeat(6),
+                    [2, 3, 4].repeat(2),
+                    [2, 3, 4].repeat(2),
+                ],
+                ..Default::default()
+            }
+        };
+        let vg =
+            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 3, 1, 1., None, None).unwrap();
+        vg.set_diagnostics(true);
+        let (cold, commands) = draw(&vg, 2, 400, 1);
+        assert_eq!(
+            (cold.fallback, cold.requested_pages, cold.groups_drawn),
+            (1, 1, 1)
+        );
+        assert_eq!(commands, [(3, 0)]);
+        let (middle, commands) = draw(&vg, 2, 400, 2);
+        assert_eq!(
+            (
+                middle.groups_refined,
+                middle.fallback,
+                middle.source_triangles
+            ),
+            (1, 2, 6)
+        );
+        assert_eq!(commands, [(3, 3), (3, 6)]);
+        let (leaves, commands) = draw(&vg, 2, 400, 3);
+        assert_eq!(
+            (leaves.groups_refined, leaves.fallback, leaves.groups_drawn),
+            (2, 3, 0)
+        );
+        let page = PAGE_INDICES as u32;
+        assert_eq!(commands, [(3, 3), (3, 3 + page), (3, 6 + page)]);
+        let (full, commands) = draw(&vg, 2, 400, 3);
+        assert_eq!((full.groups_refined, full.fine, full.triangles), (2, 3, 6));
+        assert_eq!(
+            commands,
+            [(6, 3 + 2 * page), (6, 9 + 2 * page), (6, 15 + 2 * page)]
+        );
+        assert_eq!(
+            vg.snapshot()
+                .iter()
+                .filter(|s| s.selected == "split")
+                .count(),
+            2
+        );
+        let (medium, _) = draw(&vg, 2, 36, 2);
+        assert_eq!(
+            (
+                medium.groups_refined,
+                medium.groups_drawn,
+                medium.requested_pages
+            ),
+            (1, 1, 1)
+        );
+        let (distant, commands) = draw(&vg, 2, 10, 1);
+        assert_eq!((distant.groups_drawn, distant.requested_pages), (1, 0));
+        assert_eq!(commands, [(3, 0)]);
+        // A pool too small for every level must converge on a complete
+        // intermediate cut instead of evicting its ancestors.
+        let tiny =
+            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 1, 1, 1., None, None).unwrap();
+        draw(&tiny, 2, 400, 1);
+        for _ in 0..3 {
+            let (s, commands) = draw(&tiny, 2, 400, 2);
+            assert_eq!((s.groups_refined, s.uploaded_pages, s.fallback), (1, 0, 2));
+            assert_eq!(commands, [(3, 3), (3, 6)]);
+        }
+
         // Encode four requests in one submission so all three staging
         // buffers are occupied. A dropped copy must be distinguishable
         // from a fresh selection even if the camera is stationary.
@@ -953,7 +1269,10 @@ mod tests {
         let kit = ClusterDraw::new(
             &ctx,
             Cooked {
-                stream_kit: Some(KitConfig { cache_dir: None }),
+                stream_kit: Some(KitConfig {
+                    cache_dir: None,
+                    storage: crate::cluster_geometry::Storage::Indices,
+                }),
                 ..Default::default()
             },
             &ob,
@@ -962,6 +1281,7 @@ mod tests {
             2,
             1,
             1.,
+            None,
             None,
         )
         .unwrap();

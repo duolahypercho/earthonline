@@ -205,7 +205,7 @@ pub const SWITCHES: &[Switch] = &[
     row("--tree-basins", "--no-tree-basins", C::Tier, L::Tier, true, true, "eo-props basins::set_tree_basins (eo-app props.rs)", "the street trees' basins (on in every tier)")
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.tree_basins)),
-    row("--inventory-trees", "--no-inventory-trees", C::Args, L::Leaves, false, false, "eo-props inventory_trees::set_enabled (main.rs)", "(opt-in until its play-look captures and bench) the DataSF inventory's trees the 2026-10-20 list export lacks, appended to the list")
+    row("--inventory-trees", "--no-inventory-trees", C::Args, L::Query, false, true, "eo-props inventory_trees::set_enabled (main.rs)", "the DataSF inventory's trees the 2026-10-20 list export lacks, appended to the list")
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.inventory_trees))
         .calls(&["inventory_trees::set_enabled("]),
@@ -231,6 +231,14 @@ pub const SWITCHES: &[Switch] = &[
     row("", "--no-tree-impostor-shadow", C::Args, L::Leaves, true, true, "eo-render tree_impostors::set_shadows (main.rs)", "(with --tree-impostors) the impostors cast into the far sun map")
         .probe(|a, _| Some(a.props2.tree_impostor_shadow))
         .calls(&["tree_impostors::set_shadows("]),
+    row("--tree-tone", "--no-tree-tone", C::Args, L::Leaves, false, false, "eo-render tree_tone.wgsl", "daylight tone curve for tree models and distant crowns")
+        .probe(|a, _| Some(a.props2.tree_tone)),
+    row("--street-tree-pack", "--no-street-tree-pack", C::Args, L::Leaves, false, false, "eo-props survey_models::collection", "source pack on accepted survey sites")
+        .probe(|a, _| Some(a.props2.street_tree_pack)),
+    row("--tree-collection", "--no-tree-collection", C::Args, L::Leaves, false, false, "eo-app props.rs", "temporary display of the complete tree catalogue")
+        .probe(|a, _| Some(a.props2.tree_collection)),
+    row("--tree-nursery", "--no-tree-nursery", C::Args, L::Leaves, false, false, "eo-app props.rs", "temporary display of the four local tree specimens")
+        .probe(|a, _| Some(a.props2.tree_nursery)),
     row("--photoreal-trees", "--no-photoreal-trees", C::Args, L::Query, false, true, "eo-props survey_models::configure (main.rs configure_survey_foliage)", "generated forms for positively identified, placed street trees (its --no- form also turns off --photoreal-impostors)")
         .probe(|a, _| Some(a.props2.photoreal_trees))
         .calls(&["survey_models::configure(", "survey_models::enabled("]),
@@ -603,7 +611,7 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["lidar_trees::placed_in("]),
     row("", "--no-tree-variety", C::CommandLine, L::Leaves, true, true, "eo-app props/lidar_trees.rs variety_on", "the lidar parks' own species mixes, lean, hue and card shade. The same name is the inert wave-1 switch (--tree-variety above)")
         .calls(&["variety_on("]),
-    row("--grove-trees", "--no-grove-trees", C::CommandLine, L::Leaves, false, false, "eo-app props/grove_trees.rs; eo-landmarks grove.rs grove_trees_on", "the Mount Sutro and Pioneer Park groves' cypress, pine and blue gum as the hill parks' coastal tree models in both tiers (near models, far cards), not the grove landmark's plain icosphere lumps (opt-in)")
+    row("--grove-trees", "--no-grove-trees", C::CommandLine, L::Query, false, true, "eo-app props/grove_trees.rs; eo-landmarks grove.rs grove_trees_on", "the Mount Sutro and Pioneer Park groves' cypress, pine and blue gum as the hill parks' coastal tree models in both tiers (near models, far cards), not the grove landmark's plain icosphere lumps")
         .calls(&["grove_trees::placed_in(", "set_grove_trees(", "grove_trees_on("]),
     row("", "--no-city-canopy-trees", C::CommandLine, L::Leaves, true, true, "eo-app props/vegetation.rs park_tree_canopy_ok", "the greens' park trees only under the aerial image's canopy")
         .calls(&["park_tree_canopy_ok("]),

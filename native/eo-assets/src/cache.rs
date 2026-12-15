@@ -10,16 +10,18 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::glb::{AlphaMode, CookedMaterial, CookedModel, CookedPart, cook_glb, read_verified};
+use crate::glb::{AlphaMode, CookedMaterial, CookedModel, CookedPart, cook_file, read_verified};
 use crate::manifest::AssetRef;
+use crate::material_extensions::{ExtensionMap, ExternalImage, MapKind, MaterialExtensions};
 
 pub const MAGIC: &[u8; 4] = b"EOMC";
 /// Bump when the cooked layout or the cook itself changes.
-// Re-cook old records once. After combining primitives, a local index
-// crossing into a neighbour can no longer be identified reliably.
-pub const VERSION: u32 = 6;
+// Version 9 adds both UV sets, scattering factors and external image dependencies.
+pub const VERSION: u32 = 9;
 const HEADER: usize = 4 + 4 + 32 + 8 + 32;
 
 pub fn model_path(cache_dir: &Path, sha256: &str) -> PathBuf {
@@ -71,7 +73,7 @@ struct R<'a> {
 }
 impl R<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8]> {
-        if self.at + n > self.b.len() {
+        if n > self.b.len() - self.at {
             bail!("cache payload truncated");
         }
         let s = &self.b[self.at..self.at + n];
@@ -114,6 +116,11 @@ pub fn encode(model: &CookedModel) -> Vec<u8> {
         w.f32s(&p.min);
         w.f32s(&p.max);
     }
+    for uv in [&model.uv0, &model.uv1] {
+        w.u32(uv.len() as u32);
+        w.0.extend_from_slice(bytemuck::cast_slice(uv));
+    }
+    let mut image_ids = HashMap::new();
     for m in &model.materials {
         w.u32(m.name.len() as u32);
         w.0.extend_from_slice(m.name.as_bytes());
@@ -125,6 +132,29 @@ pub fn encode(model: &CookedModel) -> Vec<u8> {
         w.u32(m.alpha_mode as u32);
         w.f32(m.alpha_cutoff);
         w.u32(m.double_sided as u32);
+        w.f32s(bytemuck::cast_slice(std::slice::from_ref(&m.extensions)));
+        w.u32(m.extension_maps.len() as u32);
+        for map in &m.extension_maps {
+            w.u32(map.kind as u32);
+            w.u32(map.uv_set);
+            w.f32(map.alpha_cutoff);
+            w.f32s(&map.offset);
+            w.f32s(&map.scale);
+            w.f32(map.rotation);
+            w.f32(map.normal_scale);
+            w.u32(map.wrap[0]);
+            w.u32(map.wrap[1]);
+            // References to one decoded image share the same bytes across all
+            // slots and materials. Only its first use carries the image data.
+            let next = image_ids.len() as u32;
+            let id = *image_ids.entry(map.rgba.as_ptr()).or_insert(next);
+            w.u32(id);
+            if id == next {
+                w.u32(map.width);
+                w.u32(map.height);
+                w.0.extend_from_slice(&map.rgba);
+            }
+        }
     }
     w.0
 }
@@ -155,6 +185,12 @@ pub fn decode(b: &[u8]) -> Result<CookedModel> {
             max: r.f32x::<3>()?,
         });
     }
+    for uv in [&mut m.uv0, &mut m.uv1] {
+        let n_uv = r.u32()? as usize;
+        anyhow::ensure!(n_uv == 0 || n_uv == nv, "cache: invalid material UV count");
+        *uv = bytemuck::pod_collect_to_vec(r.take(n_uv * 8)?);
+    }
+    let mut images: Vec<(u32, u32, Arc<[u8]>)> = Vec::new();
     for _ in 0..nm {
         let len = r.u32()? as usize;
         let name = String::from_utf8(r.take(len)?.to_vec()).map_err(|_| anyhow!("cache: material name not utf-8"))?;
@@ -173,7 +209,39 @@ pub fn decode(b: &[u8]) -> Result<CookedModel> {
             },
             alpha_cutoff: r.f32()?,
             double_sided: r.u32()? != 0,
+            extensions: {
+                let mut p = MaterialExtensions::default();
+                for v in bytemuck::cast_slice_mut::<_, f32>(std::slice::from_mut(&mut p)) {
+                    *v = r.f32()?;
+                }
+                p
+            },
+            extension_maps: Vec::new(),
         });
+        let material = m.materials.last_mut().unwrap();
+        for _ in 0..r.u32()? {
+            let kind = MapKind::from_index(r.u32()?).context("cache: invalid material map slot")?;
+            let uv_set = r.u32()?;
+            let alpha_cutoff = r.f32()?;
+            anyhow::ensure!(uv_set <= 1, "cache: invalid UV set");
+            let offset = r.f32x()?;
+            let scale = r.f32x()?;
+            let rotation = r.f32()?;
+            let normal_scale = r.f32()?;
+            let wrap = [r.u32()?, r.u32()?];
+            let id = r.u32()? as usize;
+            if id == images.len() {
+                let width = r.u32()?;
+                let height = r.u32()?;
+                let n = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4))
+                    .filter(|&n| n != 0).context("cache: invalid material image size")?;
+                images.push((width, height, Arc::from(r.take(n)?)));
+            }
+            let &(width, height, ref rgba) = images.get(id).context("cache: invalid material image index")?;
+            material.extension_maps.push(ExtensionMap {
+                kind, uv_set, alpha_cutoff, width, height, rgba: Arc::clone(rgba), offset, scale, rotation, normal_scale, wrap,
+            });
+        }
     }
     if r.at != b.len() {
         bail!("cache payload has {} trailing bytes", b.len() - r.at);
@@ -183,7 +251,14 @@ pub fn decode(b: &[u8]) -> Result<CookedModel> {
 
 /// Write a cooked model (atomically: temp file, then rename).
 pub fn write(path: &Path, model: &CookedModel, source_sha256: &str) -> Result<()> {
-    let payload = encode(model);
+    write_with_images(path, model, source_sha256, &[])
+}
+
+fn write_with_images(path: &Path, model: &CookedModel, source_sha256: &str, images: &[ExternalImage]) -> Result<()> {
+    let mut payload = encode(model);
+    let start = payload.len();
+    if !images.is_empty() { serde_json::to_writer(&mut payload, images)?; }
+    payload.extend_from_slice(&u32::try_from(payload.len() - start)?.to_le_bytes());
     let mut out = Vec::with_capacity(HEADER + payload.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -207,6 +282,10 @@ pub fn write(path: &Path, model: &CookedModel, source_sha256: &str) -> Result<()
 /// Read a cooked model; refuse it unless the magic, version, source digest
 /// and payload digest all check.
 pub fn read(path: &Path, source_sha256: &str) -> Result<CookedModel> {
+    read_with_images(path, source_sha256, None)
+}
+
+fn read_with_images(path: &Path, source_sha256: &str, directory: Option<&Path>) -> Result<CookedModel> {
     let b = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     if b.len() < HEADER || &b[0..4] != MAGIC {
         bail!("{}: not a model cache file", path.display());
@@ -219,14 +298,23 @@ pub fn read(path: &Path, source_sha256: &str) -> Result<CookedModel> {
         bail!("{}: cooked from a different source digest", path.display());
     }
     let len = u64::from_le_bytes(b[40..48].try_into().unwrap()) as usize;
-    if b.len() != HEADER + len {
+    if b.len() - HEADER != len {
         bail!("{}: payload length {} != {}", path.display(), b.len() - HEADER, len);
     }
     let payload = &b[HEADER..];
     if Sha256::digest(payload).as_slice() != &b[48..80] {
         bail!("{}: payload digest mismatch", path.display());
     }
-    decode(payload)
+    let (body, suffix) = payload.split_last_chunk::<4>().context("cache: missing dependency length")?;
+    let size = u32::from_le_bytes(*suffix) as usize;
+    let end = body.len().checked_sub(size).context("cache: invalid dependency length")?;
+    if size != 0 {
+        let directory = directory.context("material cache requires the source image directory")?;
+        for image in serde_json::from_slice::<Vec<ExternalImage>>(&body[end..])? {
+            image.read(directory)?;
+        }
+    }
+    decode(&body[..end])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,19 +329,22 @@ pub enum LoadSource {
 /// verified + cooked from the GLB under `repo_root/public` and cached.
 /// A digest or length mismatch of the GLB is an error; nothing is drawn from it.
 pub fn load_model(repo_root: &Path, cache_dir: Option<&Path>, asset: &AssetRef) -> Result<(CookedModel, LoadSource)> {
+    let source = asset.path(repo_root);
+    let directory = source.parent().context("missing GLB directory")?;
     if let Some(dir) = cache_dir {
         let p = model_path(dir, &asset.sha256);
         if p.exists() {
-            match read(&p, &asset.sha256) {
+            match read_with_images(&p, &asset.sha256, Some(directory)) {
                 Ok(m) => return Ok((m, LoadSource::Cache)),
                 Err(e) => eprintln!("model cache: {e:#}; re-cooking"),
             }
         }
     }
-    let bytes = read_verified(&asset.path(repo_root), asset)?;
-    let model = cook_glb(&bytes).with_context(|| format!("cooking {}", asset.url))?;
+    let bytes = read_verified(&source, asset)?;
+    let mut images = Vec::new();
+    let model = cook_file(&bytes, directory, &mut images).with_context(|| format!("cooking {}", asset.url))?;
     if let Some(dir) = cache_dir {
-        write(&model_path(dir, &asset.sha256), &model, &asset.sha256)?;
+        write_with_images(&model_path(dir, &asset.sha256), &model, &asset.sha256, &images)?;
     }
     Ok((model, LoadSource::Cooked))
 }

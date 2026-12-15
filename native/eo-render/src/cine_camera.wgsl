@@ -100,12 +100,27 @@ fn cam_columns(dims: vec2<u32>) -> vec2<u32> {
     return (dims + vec2<u32>(CAM_CELL_PX - 1u)) / CAM_CELL_PX;
 }
 
+// Only cam_local in the legacy camera reads the bilateral grid. The two
+// global curves still need both histograms, white balance and point sources.
+fn cam_needs_local_grid() -> bool {
+    if (transport_fast() && SF_ONE_CAMERA) {
+        return false;
+    }
+// sf:HYPER_TONEMAP+
+    if (transport_fast() && cine.cam2.z < 1.5) {
+        return false;
+    }
+// sf:end
+    return true;
+}
+
 @compute @workgroup_size(8, 8)
 fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let local_grid = cam_needs_local_grid();
     for (var i = li; i < 2u * CAM_HIST_BINS; i = i + 64u) {
         atomicStore(&wg_hist[i], 0u);
     }
-    if (li < CAM_GRID_Z) {
+    if (local_grid && li < CAM_GRID_Z) {
         atomicStore(&wg_sum[li], 0u);
         atomicStore(&wg_cnt[li], 0u);
     }
@@ -248,10 +263,12 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                 }
             }
             atomicAdd(&wg_hist[CAM_HIST_BINS + hb], 64u);
-            let gz = clamp((l - CAM_GRID_LO) / (CAM_GRID_HI - CAM_GRID_LO), 0.0, 1.0);
-            let zb = min(u32(gz * f32(CAM_GRID_Z)), CAM_GRID_Z - 1u);
-            atomicAdd(&wg_sum[zb], u32(gz * CAM_POS_SCALE + 0.5));
-            atomicAdd(&wg_cnt[zb], 1u);
+            if (local_grid) {
+                let gz = clamp((l - CAM_GRID_LO) / (CAM_GRID_HI - CAM_GRID_LO), 0.0, 1.0);
+                let zb = min(u32(gz * f32(CAM_GRID_Z)), CAM_GRID_Z - 1u);
+                atomicAdd(&wg_sum[zb], u32(gz * CAM_POS_SCALE + 0.5));
+                atomicAdd(&wg_cnt[zb], 1u);
+            }
         }
     }
     workgroupBarrier();
@@ -281,10 +298,10 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     }
     let gd = cam_columns(dims);
     let col = wid.y * gd.x + wid.x;
-    if (li < CAM_GRID_Z) {
+    if (local_grid && li < CAM_GRID_Z) {
         cam_cells[col * CAM_GRID_Z + li] = vec2<u32>(atomicLoad(&wg_sum[li]), atomicLoad(&wg_cnt[li]));
     }
-    if (li == 0u) {
+    if (local_grid && li == 0u) {
         var t = vec2<u32>(0u);
         for (var z = 0u; z < CAM_GRID_Z; z = z + 1u) {
             t = t + vec2<u32>(atomicLoad(&wg_sum[z]), atomicLoad(&wg_cnt[z]));
@@ -495,6 +512,17 @@ var<workgroup> wa_af: array<vec2<f32>, 64>;
 // of the whole frame), its brightest sources (`CAM_TOP_SHARE`), and its 99.98% peak (`GLARE_PEAK_SHARE`).
 var<workgroup> wa_range: array<f32, 4>;
 
+// sf:HYPER_TONEMAP+
+// --exposure-rolloff. Protect broad highlights measured by the unweighted
+// 99th percentile, leaving isolated glints out of the exposure decision.
+// Unit scene white is 2.47 stops above an 18% card. Spend at most one
+// additional stop on it, with zero slope at the knee and no gain in shade.
+fn cam_white_cut(log_white: f32, correction: f32) -> f32 {
+    let excess = max(log_white + correction, 0.0);
+    return excess * excess / (1.0 + excess * excess);
+}
+// sf:end
+
 @compute @workgroup_size(128)
 fn cam_adapt(@builtin(local_invocation_index) li: u32) {
     let i = li;
@@ -680,14 +708,16 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 }
             }
             corr = clamp(raw, -meter_limit, lift_limit);
-// sf:SCENE_TONEMAP+
-            // The unweighted 99th percentile excludes isolated glints.
-            // Limit the cut at night so bright windows leave the street legible.
-            if (!SF_ONE_CAMERA && total2 > 0.0) {
-                let excess = max(wa_range[1] + corr, 0.0);
-                let cut_ev = excess * excess / (1.0 + excess * excess);
-                let limit = mix(0.125, 0.85, smoothstep(-0.15, 0.04, look.sun.y));
-                corr = max(-meter_limit, corr - cut_ev * limit);
+// sf:HYPER_TONEMAP+
+            if ((SF_SCENE_TONEMAP || transport_enabled(16u)) && !SF_ONE_CAMERA && total2 > 0.0) {
+                // Share one exposure decision across the world and the sky.
+                // At night let bright windows roll off without burying the street.
+                var cut_ev = cam_white_cut(wa_range[1], corr);
+                if (SF_SCENE_TONEMAP) {
+                    // Keep the extra daylight cut below a stop in backlit streets.
+                    cut_ev *= mix(0.125, 0.85, smoothstep(-0.15, 0.04, look.sun.y));
+                }
+                corr = max(-meter_limit, corr - cut_ev);
             }
 // sf:end
             held_t = max(clamp(raw0, -cut_limit, lift_limit) - corr, 0.0);
@@ -989,6 +1019,9 @@ fn cam_col(c: vec2<i32>, gd: vec2<i32>) -> vec2<f32> {
 
 @compute @workgroup_size(4, 4, 4)
 fn cam_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (!cam_needs_local_grid()) {
+        return;
+    }
     let gd = vec3<i32>(textureDimensions(cam_grid_out));
     let p = vec3<i32>(gid);
     if (any(p >= gd)) {

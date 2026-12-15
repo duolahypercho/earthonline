@@ -14,6 +14,9 @@ pub enum VehicleModel {
     DeliveryVan,
     // Wire code 4 is reserved as invalid in the checkpoint reader.
     EmeraldLuxe = 5,
+    MetroSport = 6,
+    // Offline only. Deliberately absent from from_code and the network CLI.
+    LocalCoupe = 255,
 }
 
 impl VehicleModel {
@@ -24,6 +27,7 @@ impl VehicleModel {
             2 => Some(Self::Hatchback),
             3 => Some(Self::DeliveryVan),
             5 => Some(Self::EmeraldLuxe),
+            6 => Some(Self::MetroSport),
             _ => None,
         }
     }
@@ -34,6 +38,8 @@ impl VehicleModel {
             Self::Hatchback => "compactHatch",
             Self::DeliveryVan => "deliveryVan",
             Self::EmeraldLuxe => "sedanLuxe",
+            Self::MetroSport => "compactHatchSport",
+            Self::LocalCoupe => "localCoupe",
         }
     }
 
@@ -44,7 +50,8 @@ impl VehicleModel {
             "van" => Ok(Self::DeliveryVan),
             "catalogue-sedan" => Ok(Self::CatalogueSedan),
             "emerald-luxe" | "sedanLuxe" => Ok(Self::EmeraldLuxe),
-            _ => anyhow::bail!("vehicle must be sedan, emerald-luxe, hatchback, van, or catalogue-sedan"),
+            "metro-sport" | "compactHatchSport" => Ok(Self::MetroSport),
+            _ => anyhow::bail!("vehicle must be sedan, emerald-luxe, hatchback, metro-sport, van, or catalogue-sedan"),
         }
     }
 }
@@ -60,8 +67,9 @@ impl VehicleConfig {
     pub fn validated(self) -> Result<Self> {
         let limit = match self.model {
             VehicleModel::CatalogueSedan => 0,
-            VehicleModel::Hatchback => 400,
+            VehicleModel::Hatchback | VehicleModel::MetroSport => 400,
             VehicleModel::Sedan | VehicleModel::EmeraldLuxe => 450,
+            VehicleModel::LocalCoupe => 400,
             VehicleModel::DeliveryVan => 1500,
         };
         ensure!(
@@ -77,8 +85,9 @@ impl VehicleConfig {
             VehicleModel::CatalogueSedan => return s,
             // The Luxe rig shares the sedan's axle centres, tracks and tyre radius.
             VehicleModel::Sedan | VehicleModel::EmeraldLuxe => &SEDAN,
-            VehicleModel::Hatchback => &HATCH,
+            VehicleModel::Hatchback | VehicleModel::MetroSport => &HATCH,
             VehicleModel::DeliveryVan => &VAN,
+            VehicleModel::LocalCoupe => &LOCAL_COUPE,
         };
         let r = reference;
         s.config = self;
@@ -140,6 +149,13 @@ impl VehicleConfig {
         s.braking_scale = 1.0;
         s.tyre_friction = r.dry_tire_grip;
         s.engine_power_w = r.power_hp * 745.699872;
+        if self.model == VehicleModel::LocalCoupe {
+            s.suspension_stiffness = 32.0;
+            s.suspension_compression = 3.3;
+            s.suspension_relaxation = 4.9;
+            s.max_suspension_travel = 0.22;
+            s.service_brake_decel_mps2 = 11.4;
+        }
         s.max_suspension_force = 4.5 * curb_mass * crate::tuning::GRAVITY_MPS2 / 4.0;
         s
     }
@@ -307,6 +323,31 @@ const SEDAN: Powertrain = Powertrain {
     final_drive: 3.07,
     reverse: 2.94,
     shift_duration_ticks: 12,
+    automatic: true,
+};
+// Axles and tyres measured on the 4.5 m Blender export. Fictional dry-road
+// tune for a front-engine, rear-drive coupe with a close-ratio automatic.
+const LOCAL_COUPE: Powertrain = Powertrain {
+    body_m: [4.5, 1.86, 1.435],
+    wheels_m: [0.3650, 1.2573, -1.30005, 1.593, 1.6155],
+    front_tire_width_m: 0.238,
+    clearance_m: 0.17,
+    turning_circle_ft: 35.2,
+    curb_lb: 3280.0,
+    cg_height_m: 0.47,
+    cargo_height_m: 0.62,
+    front_share: 0.51,
+    drag_area_m2: 0.62,
+    dry_tire_grip: 1.15,
+    front_drive: false,
+    power_hp: 405.0,
+    torque_lb_ft: 370.0,
+    torque_rpm: 3100.0,
+    rated_rpm: 6500.0,
+    gears: &[4.71, 3.14, 2.10, 1.67, 1.29, 1.0, 0.84, 0.67],
+    final_drive: 3.46,
+    reverse: 3.30,
+    shift_duration_ticks: 7,
     automatic: true,
 };
 const VAN: Powertrain = Powertrain {

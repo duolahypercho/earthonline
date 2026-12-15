@@ -48,6 +48,9 @@ pub const F_STOOP_LIGHT: u32 = 1 << 18;
 /// compiled in with `ShaderFeatures::uv0_maps`, `supermarket`, or `park_aaa`; auto-enabled at
 /// runtime whenever any `F_UV0_MAPS` material is registered unless `--no-uv0-maps` is passed).
 pub const F_UV0_MAPS: u32 = 1 << 19;
+/// Outdoor printed faces. Bit 17 identifies the facade atlas only under F_TEXTURED,
+/// which uses a separate material path from authored UV0 maps.
+pub const F_UV0_SIGN: u32 = 1 << 17;
 /// (`--park-aaa-assets`, `--uv0-maps`, `--gas-station`) Alpha-cutout discard for UV0-mapped glTF `AlphaMode::Mask`
 /// foliage/perforated props (`base.a` carries `alpha_cutoff`).
 pub const F_ALPHA_MASK: u32 = 1 << 20;
@@ -76,6 +79,14 @@ pub fn semantic_material_tag(name: &str) -> Option<&str> {
     eo_assets::material_tags::trailing_tag(name)
 }
 
+fn uv0_sign_flags(flags: u32, name: &str) -> u32 {
+    if flags & F_UV0_MAPS != 0 && semantic_material_tag(name) == Some("outdoor-sign") {
+        flags | F_UV0_SIGN
+    } else {
+        flags
+    }
+}
+
 /// True when a glTF material should bind the global glass shader (`F_GLASS`):
 /// either via an explicit glass semantic tag (`:glass`, `:clear-glass`,
 /// `:frosted-glass`, `:emissive-glass`, `:lamp-glass`, `:glass-block`), or
@@ -90,7 +101,7 @@ pub fn is_glass_material_name(name: &str, alpha_mode: AlphaMode) -> bool {
 /// `:copper`, `:bronze`, `:zinc`, `:aluminum`, `:aluminium`).
 /// Excludes `:painted-metal` and `:rusted-metal`, whose outer layer is dielectric.
 pub fn is_bare_metallic_tag(name: &str) -> bool {
-    eo_assets::material_tags::is_bare_metallic_tag(name)
+    crate::finish::is_brushed(name) || eo_assets::material_tags::is_bare_metallic_tag(name)
 }
 
 /// One material (64 bytes, std430).
@@ -99,7 +110,7 @@ pub fn is_bare_metallic_tag(name: &str) -> bool {
 pub struct GpuMaterial {
     /// Linear RGB multiplier (kit tint, or the glTF base colour) and opacity.
     pub base: [f32; 4],
-    /// Linear emissive RGB (factor x strength); w unused.
+    /// Linear emissive RGB (factor x strength). W holds coat weight or the glTF extension index.
     pub emissive: [f32; 4],
     /// roughness, metalness, normal strength, 1 / metres per texture repeat.
     pub params: [f32; 4],
@@ -108,7 +119,7 @@ pub struct GpuMaterial {
     pub flags: u32,
     /// Mix of sampled roughness toward `params.x` (kit `roughFlatten`).
     pub rough_flatten: f32,
-    /// Thin glazing absorption (kit `thinAbsorption`).
+    /// Thin glazing absorption (kit `thinAbsorption`), or an opaque `finish::Finish` code.
     pub thin_absorption: f32,
 }
 
@@ -127,6 +138,13 @@ impl GpuMaterial {
     pub fn is_blend(&self) -> bool {
         self.flags & F_BLEND != 0
     }
+
+    /// Only the UV0 branch of the draw shader interprets bit 20 as a
+    /// cutout. Kit glass stores a four-bit transmittance starting there.
+    pub(crate) fn uses_uv0_cutout(&self) -> bool {
+        let mask = F_UV0_MAPS | F_ALPHA_MASK;
+        self.flags & mask == mask
+    }
 }
 
 /// Every material the static world and the models draw, and the kit map
@@ -140,6 +158,12 @@ pub struct MaterialTable {
     layer_of: HashMap<String, i32>,
     pub kit_materials: usize,
     pub factor_materials: usize,
+    pub gltf_maps: eo_assets::extension_atlas::Atlas,
+    // Only models with two UV sets need an indirection in the 20-byte vertex.
+    uv_pair_ids: HashMap<[u32; 4], u32>,
+    pub gltf_factors_only: bool,
+    pub gltf_materials: bool,
+    pub gltf_transmission: bool,
     /// Kit materials the JS draws from a map set this port bakes differently
     /// (a borrowed interior bake, or the scanned facade atlas): name -> why.
     pub deviations: Vec<(String, String)>,
@@ -155,6 +179,11 @@ impl MaterialTable {
             layer_of: HashMap::new(),
             kit_materials: 0,
             factor_materials: 0,
+            gltf_maps: Default::default(),
+            uv_pair_ids: HashMap::new(),
+            gltf_factors_only: false,
+            gltf_materials: false,
+            gltf_transmission: false,
             deviations: vec![],
         }
     }
@@ -179,6 +208,76 @@ impl MaterialTable {
         self.push(key.to_string(), g)
     }
 
+    /// Keep the common 64-byte material stride and the texture layer intact.
+    /// The two extra rows are addressed from the parent, never by geometry.
+    pub fn gltf(&mut self, key: &str, mut g: GpuMaterial, m: &CookedMaterial) -> u32 {
+        g.flags = uv0_sign_flags(g.flags, &m.name);
+        if !self.gltf_materials || (m.extensions == Default::default() && (self.gltf_factors_only || m.extension_maps.is_empty())) {
+            return self.named(key, g);
+        }
+        let mut descriptors = if self.gltf_factors_only { Vec::new() } else { self.gltf_maps.descriptors(&m.extension_maps) };
+        descriptors.extend(m.extensions.scatter_row());
+        let key = format!("{key}|{:?}|{descriptors:?}|{:?}", m.extensions, bytemuck::bytes_of(&g));
+        if let Some(&id) = self.by_key.get(&key) { return id; }
+        let first = self.gpu.len();
+        // A packed ORM map commonly uses metallicFactor = 1 even when
+        // individual texels are fully dielectric.
+        let metallic_map = !self.gltf_factors_only && m.extension_maps.iter().any(|map| {
+            map.kind == eo_assets::material_extensions::MapKind::MetallicRoughness
+        });
+        if self.gltf_transmission && m.extensions.optics[1] > 0. && (m.metallic < 1. || metallic_map) {
+            g.flags |= F_BLEND | F_GLASS;
+        }
+        if m.alpha_mode == AlphaMode::Mask && descriptors.iter().any(|d| d.b[3] == 14.) {
+            g.base[3] = m.base_color[3];
+        }
+        let mut rows = m.extensions.rows();
+        // Preserve the fallback clearcoat for glass authored by the building kit.
+        rows[0].layer = -1 - (g.emissive[3].clamp(0., 1.) * 65535.).round() as i32;
+        rows[1].layer = -1 - descriptors.len() as i32;
+        for row in rows.into_iter().chain(descriptors) {
+            self.gpu.push(bytemuck::cast(row));
+            self.names.push(String::new());
+        }
+        g.emissive[3] = -(first as f32 + 1.);
+        self.push(key, g)
+    }
+
+    /// Includes materials with projected kit layers and a separate UV0 extension.
+    pub fn uses_gltf_uv0(&self, index: usize) -> bool {
+        let link = self.gpu[index].emissive[3];
+        link < 0. && self.gpu[-link as usize].layer < -1 && self.gpu[-link as usize + 1].emissive[3] != 21.
+    }
+
+    /// Intern pairs before the immutable material buffer is created. The common
+    /// single-set path still packs the UV directly into the vertex colour.
+    pub fn register_gltf_uvs(&mut self, model: &eo_assets::CookedModel) -> Result<()> {
+        if !self.gltf_materials || self.gltf_factors_only || model.uv1.is_empty() { return Ok(()); }
+        anyhow::ensure!(model.uv1.len() == model.positions.len() &&
+            (model.uv0.is_empty() || model.uv0.len() == model.positions.len()), "incomplete glTF UV sets");
+        for (i, &[u, v]) in model.uv1.iter().enumerate() {
+            let [s, t] = model.uv0.get(i).copied().unwrap_or([0.; 2]);
+            let pair = [s, t, u, v];
+            let next = self.gltf_maps.uv_pairs.len();
+            anyhow::ensure!(next < 1 << 26, "glTF UV pair index exceeds 26 bits");
+            self.uv_pair_ids.entry(pair.map(f32::to_bits)).or_insert_with(|| {
+                self.gltf_maps.uv_pairs.push(pair);
+                next as u32
+            });
+        }
+        Ok(())
+    }
+
+    pub fn packed_gltf_uv(&self, model: &eo_assets::CookedModel, i: usize) -> u32 {
+        let [s, t] = model.uv0.get(i).copied().unwrap_or([0.; 2]);
+        if let Some(&[u, v]) = model.uv1.get(i) {
+            // Reserve the high half's positive infinity / NaN range for pair IDs.
+            0x7c00_0000 | self.uv_pair_ids[&[s, t, u, v].map(f32::to_bits)]
+        } else {
+            pack_uv0_f16([s, t].map(|x| x.clamp(-65504., 65504.)))
+        }
+    }
+
     fn layer(&mut self, source: &str) -> i32 {
         if let Some(&l) = self.layer_of.get(source) {
             return l;
@@ -194,7 +293,7 @@ impl MaterialTable {
     /// keeps its glTF factors, as `dressScene` in blender/runtime.js does.
     pub fn resolve(&mut self, kit: &KitLibrary, m: &CookedMaterial) -> u32 {
         if let Some(name) = kit.kit_name(&m.name) {
-            if let Some(&i) = self.by_key.get(&m.name) {
+            if let Some(&i) = self.by_key.get(&m.name).filter(|_| !self.gltf_materials || (m.extensions == Default::default() && (self.gltf_factors_only || m.extension_maps.is_empty()))) {
                 return i;
             }
             let spec = &kit.specs[name];
@@ -257,13 +356,13 @@ impl MaterialTable {
                 thin_absorption: thin.unwrap_or(0.0) as f32,
             };
             self.kit_materials += 1;
-            return self.push(m.name.clone(), g);
+            return self.gltf(&m.name, g, m);
         }
         let key = format!(
             "{}|{:?}|{}|{}|{:?}|{}|{:?}",
             m.name, m.base_color, m.metallic, m.roughness, m.emissive, m.emissive_strength, m.alpha_mode
         );
-        if let Some(&i) = self.by_key.get(&key) {
+        if let Some(&i) = self.by_key.get(&key).filter(|_| !self.gltf_materials || (m.extensions == Default::default() && (self.gltf_factors_only || m.extension_maps.is_empty()))) {
             return i;
         }
         // Non-kit glass is made transparent by dressScene (`glass*` prefix) or tagged via `:glass`;
@@ -309,7 +408,7 @@ impl MaterialTable {
             thin_absorption: if is_glass && blend { 0.06 } else { 0.0 },
         };
         self.factor_materials += 1;
-        self.push(key, g)
+        self.gltf(&key, g, m)
     }
 
     /// Register every kit material (sorted by name) as one contiguous palette
@@ -325,6 +424,8 @@ impl MaterialTable {
             // A fresh entry per palette slot (even when a Blender model already
             // uses the name) so the palette is contiguous.
             let m = CookedMaterial {
+                extension_maps: Vec::new(),
+                extensions: Default::default(),
                 name: name.clone(),
                 base_color: [1.0; 4],
                 metallic: 0.0,
@@ -403,9 +504,9 @@ impl MaterialTable {
         self.gpu.iter().any(|g| g.flags & F_UV0_MAPS != 0)
     }
 
-    /// True when any registered material carries `F_ALPHA_MASK` (alpha-cutout discard).
+    /// Does the city need the alpha-cutout shader and its separate draw lists?
     pub fn has_alpha_mask(&self) -> bool {
-        self.gpu.iter().any(|g| g.flags & F_ALPHA_MASK != 0)
+        self.gpu.iter().any(GpuMaterial::uses_uv0_cutout)
     }
 
     fn push(&mut self, key: String, g: GpuMaterial) -> u32 {
@@ -479,6 +580,9 @@ pub struct AuthoredBuilding {
     pub counts: GlbCounts,
     /// GLB material index -> material table index.
     pub material_map: Vec<u32>,
+    // A map-bearing model was already verified and cooked for the atlas.
+    // Give that geometry to the first streaming worker instead of decoding twice.
+    prepared: Mutex<Option<Box<(eo_assets::CookedModel, LoadSource)>>>,
     /// the weathering record its kit materials read (blender/runtime.js).
     pub weather: crate::facade::WeatherRecord,
 }
@@ -532,11 +636,37 @@ impl AuthoredSet {
         kit: &KitLibrary,
         constants: &PlacementConstants,
     ) -> Result<Self> {
+        Self::prepare_with_materials(repo_root, city, elevation, kit, constants, Default::default())
+    }
+
+    pub fn prepare_with_materials(
+        repo_root: &Path,
+        city: &eo_data::City,
+        elevation: &eo_data::ElevationGrid,
+        kit: &KitLibrary,
+        constants: &PlacementConstants,
+        pbr: crate::brdf::PbrFeatures,
+    ) -> Result<Self> {
+        Self::prepare_cached(repo_root, city, elevation, kit, constants, pbr, None)
+    }
+
+    pub fn prepare_cached(
+        repo_root: &Path,
+        city: &eo_data::City,
+        elevation: &eo_data::ElevationGrid,
+        kit: &KitLibrary,
+        constants: &PlacementConstants,
+        pbr: crate::brdf::PbrFeatures,
+        cache: Option<&Path>,
+    ) -> Result<Self> {
         let t0 = Instant::now();
         let manifest: Vec<BlenderBuilding> = eo_assets::load_blender_buildings(repo_root)?;
         let records: HashMap<&str, &eo_data::Building> = city.buildings.iter().map(|b| (b.id.as_str(), b)).collect();
         let height_at = |x: f64, z: f64| elevation.sample(x, z);
         let mut set = Self::empty();
+        set.materials.gltf_materials = pbr.materials();
+        set.materials.gltf_factors_only = !pbr.maps();
+        set.materials.gltf_transmission = pbr.has(crate::brdf::PbrFeatures::TRANSMISSION);
         set.manifest_entries = manifest.len();
         set.hlod_enter_m = constants.hlod.enter_radius_m as f32;
         set.hlod_exit_m = constants.hlod.exit_radius_m as f32;
@@ -566,7 +696,17 @@ impl AuthoredSet {
                 set.skipped.push((b.id.clone(), "exterior GLB draws nothing (empty build)".into()));
                 continue;
             }
-            let material_map: Vec<u32> = header.materials.iter().map(|m| set.materials.resolve(kit, m)).collect();
+            // Headers never decode images. Only models referring to extension maps need
+            // the verified binary here, so we can assign global layers before streaming.
+            let prepared = if pbr.maps() && header.has_extension_maps {
+                let loaded = eo_assets::load_model(repo_root, cache, &asset)?;
+                set.materials.register_gltf_uvs(&loaded.0)?;
+                Some(loaded)
+            } else {
+                None
+            };
+            let materials = prepared.as_ref().map_or(&header.materials, |(model, _)| &model.materials);
+            let material_map: Vec<u32> = materials.iter().map(|m| set.materials.resolve(kit, m)).collect();
             let group = set.groups.len() as u32;
             set.groups.push(GpuLodGroup {
                 center: placement.lod_center.as_vec3().to_array(),
@@ -604,6 +744,7 @@ impl AuthoredSet {
                 slot,
                 counts: c,
                 material_map,
+                prepared: Mutex::new(prepared.map(Box::new)),
                 // the runtime's weathering object at this floor and frame (authoring frame, z north).
                 weather: crate::facade::weather_record(
                     crate::facade::authored_weathering(&b.levels, &b.weathering, placement.base_y, [placement.frame.center.x, placement.frame.center.y]).as_ref(),
@@ -757,6 +898,12 @@ pub fn model_upload(
             }
         }
         let material = b.material_map.get(part.material as usize).copied().unwrap_or(0);
+        if (!model.uv0.is_empty() || !model.uv1.is_empty()) && set.materials.uses_gltf_uv0(material as usize) {
+            let first = part.first_index as usize;
+            for &idx in &model.indices[first..first + part.index_count as usize] {
+                vertices[idx as usize].color = set.materials.packed_gltf_uv(model, idx as usize);
+            }
+        }
         let mut o = GpuObject::new(
             ObjectKind::Model,
             mn,
@@ -894,7 +1041,9 @@ impl Streamer {
                         continue;
                     };
                     let t = Instant::now();
-                    let r = eo_assets::load_model(&repo, cache.as_deref(), &set.buildings[i].asset)
+                    let building = &set.buildings[i];
+                    let prepared = building.prepared.lock().unwrap().take().map(|loaded| *loaded);
+                    let r = prepared.map_or_else(|| eo_assets::load_model(&repo, cache.as_deref(), &building.asset), Ok)
                         .and_then(|(model, src)| {
                             let mut up = model_upload(&set, i, &model, base, &materials)?;
                             up.source = src;
@@ -1018,6 +1167,17 @@ impl Drop for Streamer {
 
 /// Box-filtered mip chain of a square RGBA8 image. `srgb` filters in linear.
 pub fn mip_chain(rgba: &[u8], res: usize, srgb: bool) -> Vec<Vec<u8>> {
+    filtered_mips(rgba, res, if srgb { MipFilter::Color } else { MipFilter::Linear })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum MipFilter {
+    Color,
+    Linear,
+    Orm,
+}
+
+pub(crate) fn filtered_mips(rgba: &[u8], res: usize, filter: MipFilter) -> Vec<Vec<u8>> {
     let to_lin = |c: u8| {
         let c = c as f32 / 255.0;
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -1038,8 +1198,13 @@ pub fn mip_chain(rgba: &[u8], res: usize, srgb: bool) -> Vec<Vec<u8>> {
                 for c in 0..4 {
                     let at = |xx: usize, yy: usize| prev[((yy * r) + xx) * 4 + c];
                     let px = [at(2 * x, 2 * y), at(2 * x + 1, 2 * y), at(2 * x, 2 * y + 1), at(2 * x + 1, 2 * y + 1)];
-                    next[(y * n + x) * 4 + c] = if srgb && c < 3 {
+                    next[(y * n + x) * 4 + c] = if filter == MipFilter::Color && c < 3 {
                         to_srgb(px.iter().map(|&p| to_lin(p)).sum::<f32>() / 4.0)
+                    } else if c == 1 && filter == MipFilter::Orm {
+                        // Average GGX alpha (perceptual roughness squared). Metal coverage,
+                        // AO and the resident/opacity lane still filter linearly.
+                        let sum = px.iter().map(|&p| u32::from(p).pow(2)).sum::<u32>();
+                        (sum as f32 * 0.25).sqrt().round() as u8
                     } else {
                         ((px.iter().map(|&p| p as u32).sum::<u32>() + 2) / 4) as u8
                     };
@@ -1057,8 +1222,19 @@ pub fn mip_chain(rgba: &[u8], res: usize, srgb: bool) -> Vec<Vec<u8>> {
 /// variance (`2 * (1 - |N_avg|) / |N_avg|`) into `ORM.g` (Toksvig 2005) while renormalizing
 /// tangent normals; when off, preserves exact baseline `mip_chain` output.
 pub fn mip_chain_normal_orm(normal_rgba: &[u8], orm_rgba: &[u8], res: usize) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    mip_chain_normal_orm_with_filter(normal_rgba, orm_rgba, res, MipFilter::Linear)
+}
+
+/// With rough mips active the paired filter already handles roughness variance.
+/// Otherwise use the selected ORM filter, including GGX for physical materials.
+pub(crate) fn mip_chain_normal_orm_with_filter(
+    normal_rgba: &[u8],
+    orm_rgba: &[u8],
+    res: usize,
+    filter: MipFilter,
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     if !eo_assets::cc0::rough_mips() || normal_rgba.len() != res * res * 4 || orm_rgba.len() != res * res * 4 {
-        return (mip_chain(normal_rgba, res, false), mip_chain(orm_rgba, res, false));
+        return (mip_chain(normal_rgba, res, false), filtered_mips(orm_rgba, res, filter));
     }
     let mut avg_n: Vec<[f32; 3]> = normal_rgba
         .chunks_exact(4)
@@ -1160,6 +1336,34 @@ pub struct Uv0HeroAsset {
     pub mesh: eo_assets::park_models::ParkAssetMesh,
     pub materials: Vec<u32>,
     pub double_sided: Vec<bool>,
+}
+
+impl Uv0HeroAsset {
+    /// A mixed atlas can name its brushed base separately from its GLB
+    /// primitive name. Measure metres per UV once, before animation or
+    /// perspective can disturb the phase. UV0 maps do not use kit tiling.
+    pub fn mark_brushed_atlas(&self, table: &mut MaterialTable, name: &str) {
+        for (i, mat) in self.mesh.materials.iter().enumerate() {
+            if mat.name != name { continue; }
+            let gpu = &mut table.gpu[self.materials[i] as usize];
+            if gpu.flags & F_UV0_MAPS == 0 || gpu.flags & (F_BLEND | F_GLASS) != 0 { continue; }
+            let mut area = 0.;
+            let mut uv_area = 0.;
+            for part in self.mesh.parts.iter().filter(|p| p.material as usize == i) {
+                let start = part.first_index as usize;
+                for tri in self.mesh.indices[start..start + part.index_count as usize].chunks_exact(3) {
+                    let [a, b, c] = [tri[0], tri[1], tri[2]].map(|v| Vec3::from(self.mesh.positions[v as usize]));
+                    let [u, v, w] = [tri[0], tri[1], tri[2]].map(|v| glam::Vec2::from(self.mesh.uvs[v as usize]));
+                    area += (b - a).cross(c - a).length();
+                    uv_area += (v - u).perp_dot(w - u).abs();
+                }
+            }
+            if area > 0. && uv_area > 0. {
+                crate::finish::mark_brushed(gpu);
+                gpu.params[3] = (area / uv_area).sqrt();
+            }
+        }
+    }
 }
 
 /// World-space placement for one [`Uv0HeroAsset`] instance.
@@ -1419,7 +1623,7 @@ impl Uv0HeroLibrary {
                 1.0,
             ],
             layer: rel_layer as i32,
-            flags,
+            flags: uv0_sign_flags(flags, &mat.name),
             rough_flatten: 0.0,
             thin_absorption: if glass_like && mat.alpha_mode == AlphaMode::Blend { 0.06 } else { 0.0 },
         };
@@ -1624,6 +1828,15 @@ mod kit_repeat_tests {
     use super::*;
 
     #[test]
+    fn physical_materials_weather_only_tagged_signs() {
+        let uv = F_UV0_MAPS;
+        assert_eq!(uv0_sign_flags(uv, "panel:outdoor-sign@ffffff"), uv | F_UV0_SIGN);
+        assert_eq!(uv0_sign_flags(uv, "door:stainless"), uv);
+        assert_eq!(uv0_sign_flags(uv, "interior-sign"), uv);
+        assert_eq!(uv0_sign_flags(0, "panel:outdoor-sign"), 0);
+    }
+
+    #[test]
     fn continuous_pavilion_preserves_flat_faces_and_panel_joints() {
         // sf-building-112072207. The source endpoints are rounded to the
         // same snorm8 values as the model upload, before interpolation.
@@ -1756,6 +1969,8 @@ mod kit_repeat_tests {
         let mut table = MaterialTable::new();
 
         let mat_with = |name: &str, alpha_mode: AlphaMode, base_a: f32, metallic: f32, roughness: f32| CookedMaterial {
+            extension_maps: Vec::new(),
+            extensions: Default::default(),
             name: name.into(),
             base_color: [0.4, 0.5, 0.55, base_a],
             metallic,

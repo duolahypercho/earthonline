@@ -445,6 +445,14 @@ fn lerp_daylight(a: &eo_look::phys::Daylight, b: &eo_look::phys::Daylight, t: f6
 /// Quality settings (`--shadow-map`, `--no-shadows`).
 #[derive(Clone, Copy, Debug)]
 pub struct LookOptions {
+    /// Use shared material maps and exposure profiles in the camera and ray passes.
+    pub physical_materials: bool,
+    /// An explicit lighting override is independent of the material workflow.
+    pub surface_lighting: Option<bool>,
+    /// Stabilize traced reflections on physical materials.
+    pub stable_reflections: bool,
+    /// Preserve directional grain and highlights on brushed metal.
+    pub brushed_metal: bool,
     /// Apply the calibrated Blender sRGB camera to the complete displayed frame.
     pub blender_camera: bool,
     pub shadow_map: u32,
@@ -519,6 +527,8 @@ pub struct LookOptions {
     /// normals for vehicle shadow bias, casts player car at LOD 0 in C0, and
     /// suppresses stale previous-frame half-res contact shadows on vehicles.
     pub stable_car_shadows: bool,
+    /// Smooth clearcoat and shadow normals on the private coupe atlas only.
+    pub coupe_reflections: bool,
     /// Platform fixtures, rail finishes and interior reflections (`--rail-lighting`).
     pub rail_lighting: bool,
     /// Layered glazing, exposed metal and scene reflections within rail lighting.
@@ -883,6 +893,7 @@ pub struct LookOptions {
     /// (`--ms-ggx` / `--no-ms-ggx`, SU1; `SF_MS_GGX`) the GGX lobe's multiple-scattering term
     /// (Turquin 2019, `brdf.rs`): rough surfaces keep the energy single scattering drops. Opt-in.
     pub ms_ggx: bool,
+    pub pbr: crate::brdf::PbrFeatures,
     /// (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2; cc0.rs `set_kit_scan_gaps`) kit finishes with
     /// no scan take the scan class of their kind. Opt-in.
     pub kit_scan_gaps: bool,
@@ -1143,6 +1154,10 @@ pub const NATURE_ALL: u32 = NATURE_FOLIAGE | NATURE_LOD_FADE | NATURE_TURF | NAT
 impl Default for LookOptions {
     fn default() -> Self {
         Self {
+            physical_materials: true,
+            surface_lighting: None,
+            stable_reflections: true,
+            brushed_metal: true,
             blender_camera: false,
             cove_daylight: false,
             shadow_map: shadow::MAP_SIZE,
@@ -1179,6 +1194,7 @@ impl Default for LookOptions {
             lighting: LightingOptions::OFF,
             shadow_slope_bias: false,
             stable_car_shadows: true,
+            coupe_reflections: false,
             rail_lighting: false,
             rail_finish: true,
             grime: 0,
@@ -1247,6 +1263,7 @@ impl Default for LookOptions {
             dynamic_lighting: false,
             global_patina: false,
             ms_ggx: false,
+            pbr: crate::brdf::PbrFeatures(0),
             kit_scan_gaps: false,
             aniso_16x: false,
             procedural_aa: false,
@@ -1330,8 +1347,12 @@ pub const LX_BIT_SMOOTH_TIME: u32 = 1 << 7;
 /// Rows 16..24 carry frame-constant ambient occluder/soffit/lobe terms precomputed
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
 /// Rows 24..26 carry the unified camera-local liquid simulation window and parameters.
-/// Rows 26..32 carry conservative world bounds for the active interior volumes.
-pub const LX_LEN: usize = 32;
+pub const LX_LEN: usize = 59;
+/// Six rows of conservative bounds for active interior volumes.
+const LX_INTERIOR_BOUNDS: usize = 53;
+/// The existing sea field's origin and span in metres. Zero when the field is absent.
+pub const LX_FINISH_SHORE: usize = 26;
+const LX_FINISH_WEATHER: usize = 27;
 /// row 24: unified liquid simulation window `(origin_x, origin_z, inv_size_m, sea_level_y)`.
 pub const LX_LIQUID_0: usize = 24;
 /// row 25: unified liquid simulation params `(grid_cells, cell_m, coastal_mode, active)`.
@@ -1449,6 +1470,7 @@ struct State {
     pending: Option<([shadow::Cascade; CASCADES], glam::Vec3)>,
     /// the camera of the last update (view-projection, eye, forward, vertical fov radians).
     cur_cam: Option<(glam::Mat4, glam::Vec3, glam::Vec3, f32)>,
+    transport: crate::transport::Selection,
     /// the camera the occlusion result now in the texture was made with.
     ao_made: Option<(glam::Mat4, glam::Vec3, glam::Vec3)>,
     /// the weather and night terms of `frame`, and the weather they were built for.
@@ -1768,6 +1790,7 @@ pub const B_GROUND_LIGHT: u32 = 28;
 /// Group 1 binding of the nested Cascade 1 micro-ripple texture
 /// (256^2 RGBA16F: R=h_micro, GB=precomputed (dh/dx, dh/dz), A=v_micro; liquid.rs `lx_liquid_micro`).
 pub const B_LIQUID_MICRO: u32 = 29;
+const B_FINISH_SHORE: u32 = 30;
 
 /// What group 1 bindings 12-19 hold: a feature's real resources, or the
 /// 1 x 1 stand-ins made once with the look (`LookGpu::lighting_stand_ins`).
@@ -1786,6 +1809,7 @@ pub struct LightingBindings {
     pub light_shadow_table: wgpu::Buffer,
     pub shop_fronts: wgpu::Buffer,
     pub skyline_field: wgpu::TextureView,
+    finish_shore: Option<wgpu::TextureView>,
     pub liquid_state: wgpu::TextureView,
     pub liquid_phase: wgpu::TextureView,
     pub liquid_micro: wgpu::TextureView,
@@ -1822,6 +1846,7 @@ impl LightingBindings {
             probe_table,
             light_shadow_atlas: tex("light-shadow-stand-in", d2, 1, SHADOW_FORMAT, wgpu::TextureViewDimension::D2Array),
             light_shadow_table: table("light-shadow-table-stand-in"),
+            finish_shore: None,
             skyline_field: tex("skyline-field-stand-in", d2, 1, f16, wgpu::TextureViewDimension::D2),
             liquid_state: tex("liquid-state-stand-in", d2, 1, f16, wgpu::TextureViewDimension::D2),
             liquid_phase: tex("liquid-phase-stand-in", d2, 1, f16, wgpu::TextureViewDimension::D2),
@@ -2016,6 +2041,7 @@ pub struct LookGpu {
     lighting_bound: Mutex<LightingBindings>,
     /// `Look.lx` rows as the lighting features set them (row 0 x is the feature mask, written by `update`).
     lx: Mutex<[[f32; 4]; LX_LEN]>,
+    pub(crate) pbr_sources: Mutex<crate::pbr_lighting::Sources>,
     /// Bytes this module allocated on the GPU (shadow map, lists, uniforms; the
     /// HDR target is counted when it exists).
     pub bytes: u64,
@@ -2029,6 +2055,43 @@ pub(crate) const DISPLAY_SHADER: crate::shader_src::WgslSrc = crate::shader_src:
 /// WGSL of the city shader: draw.wgsl + the look's shared code and lighting.
 pub fn city_shader_source() -> String {
     city_shader_source_with(crate::ambient::ShaderLevels::Full)
+}
+
+/// Use the combined model shader when cutouts are the only special
+/// surfaces. This keeps the same lighting as the regular model and lets
+/// Metal reuse the pipeline. The culler and indirect lists stay split.
+pub(crate) fn city_material_source(materials: &[crate::authored::GpuMaterial], class: u32, glass_split: bool) -> String {
+    let f = shader_features();
+    let masks_only = class == CITY_SPECIAL && f.park_aaa
+        && !(f.house || f.structures || f.tunnels || f.seabed || f.station);
+    if class != 0 && !masks_only {
+        return city_shader_source_class_split(class, glass_split);
+    }
+    let mut src = city_shader_source();
+    if !f.park_aaa || materials.is_empty() {
+        return src;
+    }
+    // Inlining all the unrelated surfaces alongside discard can exhaust
+    // Metal before it eliminates dead code. The table is immutable even
+    // when objects stream in. Only masks enter a cutout-only special list.
+    let flags = materials.iter()
+        .filter(|m| !masks_only || m.uses_uv0_cutout())
+        .fold(0, |bits, m| bits | m.flags);
+    for (name, mask, replacement) in [
+        ("street", crate::authored::F_STREET, ""),
+        ("landmark", crate::landmarks::surface_flags(15), ""),
+        ("kit", crate::authored::F_TEXTURED, "if (false) {"),
+    ] {
+        if flags & mask == 0 {
+            let start = src.find(&format!("// material:{name} begin")).unwrap();
+            let end = src.find(&format!("// material:{name} end")).unwrap();
+            src.replace_range(start..end, replacement);
+        }
+    }
+    if flags & crate::authored::F_GLASS == 0 {
+        src = fold_const_false(src, &["LK_GLASS"]);
+    }
+    src
 }
 
 /// The city shader for the far layer's pipelines (hlod cells, far trees,
@@ -2782,8 +2845,16 @@ pub struct ShaderFeatures {
     pub daylight_highlights: bool,
     /// (`--shade-tone`) open shade at street-photo contrast in the photographic camera's display.
     pub shade_tone: bool,
+    /// Opt-in tree-local curve on lit foliage and wood, including distant draws.
+    pub tree_tone: bool,
     /// Preserve metal roughness and energy and transform traced normals correctly.
     pub surface_lighting: bool,
+    /// Common material evaluation for raster and secondary hits, including mapped finishes.
+    pub physical_materials: bool,
+    /// Stabilize reflections when using the physical material workflow.
+    pub stable_reflections: bool,
+    /// Preserve directional grain and highlights on brushed metal.
+    pub brushed_metal: bool,
     /// Stable projections on continuous finishes and tangent frames on imported meshes.
     pub continuous_surfaces: bool,
     /// Weathered grey sheet, separate from the gilt.
@@ -2828,6 +2899,7 @@ pub struct ShaderFeatures {
     pub global_patina: bool,
     /// (`--ms-ggx`) the GGX multiple-scattering term (`SF_MS_GGX`, brdf.rs). Opt-in (`ALL` and `NONE` leave it false).
     pub ms_ggx: bool,
+    pub pbr: crate::brdf::PbrFeatures,
     /// (`--aniso-16x`) Upgrade remaining 4x/8x samplers to 16x anisotropic filtering. Opt-in (`ALL` and `NONE` leave it false).
     pub aniso_16x: bool,
     /// (`--ssaa` / `--render-scale > 1.0`) Gameplay SSAA Mitchell-Netravali downsample in
@@ -2952,7 +3024,11 @@ impl ShaderFeatures {
         stable_shadows: false,
         daylight_highlights: false,
         shade_tone: false,
-        surface_lighting: false,
+        tree_tone: false,
+        surface_lighting: true,
+        physical_materials: true,
+        stable_reflections: true,
+        brushed_metal: true,
         continuous_surfaces: false,
         cladding_finish: false,
         skip_cladding_flood: false,
@@ -2970,6 +3046,7 @@ impl ShaderFeatures {
         dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
+        pbr: crate::brdf::PbrFeatures(0),
         aniso_16x: false,
         ssaa: false,
         procedural_aa: false,
@@ -3081,7 +3158,11 @@ impl ShaderFeatures {
         stable_shadows: false,
         daylight_highlights: false,
         shade_tone: false,
+        tree_tone: false,
         surface_lighting: false,
+        physical_materials: false,
+        stable_reflections: false,
+        brushed_metal: false,
         continuous_surfaces: false,
         cladding_finish: false,
         skip_cladding_flood: false,
@@ -3099,6 +3180,7 @@ impl ShaderFeatures {
         dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
+        pbr: crate::brdf::PbrFeatures(0),
         aniso_16x: false,
         ssaa: false,
         procedural_aa: false,
@@ -3270,7 +3352,11 @@ impl ShaderFeatures {
             stable_shadows: false,
             daylight_highlights: false,
             shade_tone: false,
-            surface_lighting: false,
+            tree_tone: false,
+            surface_lighting: o.surface_lighting.unwrap_or(o.physical_materials),
+            physical_materials: o.physical_materials,
+            stable_reflections: o.physical_materials && o.stable_reflections,
+            brushed_metal: o.physical_materials && o.brushed_metal,
             continuous_surfaces: false,
             cladding_finish: false,
             skip_cladding_flood: false,
@@ -3288,12 +3374,18 @@ impl ShaderFeatures {
             dynamic_lighting: o.dynamic_lighting,
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
+            pbr: o.pbr,
             aniso_16x: o.aniso_16x,
             ssaa: o.sky.render_scale > 1.001 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || o.sky.cmaa2 || o.sky.metalfx,
             procedural_aa: o.procedural_aa,
             metalfx: o.sky.metalfx,
             z_stabilize: o.z_stabilize,
         }
+    }
+
+    /// Brushed finishes use the physical material model in every draw path.
+    pub fn brushed_metal_active(&self) -> bool {
+        self.physical_materials && self.brushed_metal
     }
 
     /// Whether multi-volume interior lighting (`// sf:INTERIOR_VOLUMES`,
@@ -3515,7 +3607,14 @@ impl ShaderFeatures {
         l.restir_di &= self.restir_di;
         l.underwater_gi_atten &= self.underwater_gi_atten;
         l.global_patina &= self.global_patina;
+        l.physical_materials &= self.physical_materials;
+        l.stable_reflections &= l.physical_materials && self.stable_reflections;
+        l.brushed_metal &= l.physical_materials && self.brushed_metal;
+        if !self.surface_lighting {
+            l.surface_lighting = Some(false);
+        }
         l.ms_ggx &= self.ms_ggx;
+        l.pbr.0 &= self.pbr.0;
         l.aniso_16x &= self.aniso_16x;
         l.procedural_aa &= self.procedural_aa;
         l.z_stabilize &= self.z_stabilize;
@@ -3675,6 +3774,16 @@ impl ShaderFeatures {
                 ("SF_RESTIR_DI", self.restir_di),
                 ("SF_GLOBAL_PATINA", self.global_patina),
                 ("SF_MS_GGX", self.ms_ggx),
+                ("SF_BRUSHED_METAL", self.brushed_metal_active()),
+                ("PBR_SPECULAR", self.pbr.has(crate::brdf::PbrFeatures::SPECULAR)),
+                ("PBR_ANISOTROPY", self.pbr.has(crate::brdf::PbrFeatures::ANISOTROPY)),
+                ("PBR_COAT", self.pbr.has(crate::brdf::PbrFeatures::COAT)),
+                ("PBR_SHEEN", self.pbr.has(crate::brdf::PbrFeatures::SHEEN)),
+                ("PBR_VOLUME", !self.pbr.has(crate::brdf::PbrFeatures::THIN_ONLY)),
+                ("PBR_TRANSMISSION", self.pbr.has(crate::brdf::PbrFeatures::TRANSMISSION)),
+                ("PBR_DISPERSION", self.pbr.has(crate::brdf::PbrFeatures::DISPERSION)),
+                ("PBR_IRIDESCENCE", self.pbr.has(crate::brdf::PbrFeatures::IRIDESCENCE)),
+                ("PBR_DIFFUSE_TRANSMISSION", self.pbr.has(crate::brdf::PbrFeatures::DIFFUSE_TRANSMISSION)),
                 ("SF_SSAA", self.ssaa),
                 ("SF_PROCEDURAL_AA", self.procedural_aa),
                 ("SF_METALFX", self.metalfx),
@@ -3836,6 +3945,7 @@ fn sf_select_full(
         "REF_LOOKDEV_CITY" => crate::garage_lights::ref_lookdev() && weather_fx_floor,
         // (`--rt-refine`) the traced light's refinements (rt_*.wgsl)
         "RT_REFINE" => f.rt_refine,
+        "TRANSPORT_FAST" => crate::transport::fast(),
         // (`--unified-reflect`) unified reflector tag + shared reflection resolver
         // `UNIFIED_REFLECT`: city near/blend pipelines; `UNIFIED_REFLECT_ALL`: water, hlod, agents, RT
         "UNIFIED_REFLECT" => (f.unified_reflect || f.glass_rt) && weather_fx_floor,
@@ -3977,7 +4087,18 @@ fn sf_select_full(
         "STABLE_SHADOWS" => f.stable_shadows,
         "DAYLIGHT_HIGHLIGHTS" => f.daylight_highlights,
         "SHADE_TONE" => f.shade_tone,
+        "TREE_TONE" => f.tree_tone,
         "SURFACE_LIGHTING" => f.surface_lighting,
+        "PBR_SPECULAR_AA" => f.pbr.has(crate::brdf::PbrFeatures::SPECULAR_AA),
+        "PBR_SUBSURFACE" => f.pbr.has(crate::brdf::PbrFeatures::SUBSURFACE),
+        "PBR_LIGHTING" => f.pbr.has(crate::brdf::PbrFeatures::LIGHTING),
+        "PBR_MAPS" => f.pbr.has(crate::brdf::PbrFeatures::MAPS),
+        "PBR_MATERIALS" => f.pbr.materials(),
+        "ROUGH_DIFFUSE" => f.pbr.has(crate::brdf::PbrFeatures::ROUGH_DIFFUSE),
+        "PHYSICAL_MATERIALS" => f.physical_materials,
+        "BRUSHED_METAL" => f.brushed_metal_active(),
+        "ANISOTROPIC_LIGHT" => f.brushed_metal_active() || f.pbr.materials(),
+        "STABLE_REFLECTIONS" => f.physical_materials && f.stable_reflections,
         "CONTINUOUS_SURFACES" => f.continuous_surfaces,
         "CLADDING_FINISH" => f.cladding_finish,
         "SKIP_CLADDING_FLOOD" => f.skip_cladding_flood,
@@ -5473,6 +5594,20 @@ fn ao_use_source() -> std::borrow::Cow<'static, str> {
     }
 }
 
+// The brushed finish needs the draw shader's Surface, absent from standalone passes.
+fn look_light_source(rt_gbuf: bool) -> String {
+    let mut src = crate::rt_composite::splice_look_light(crate::wgsl!("look_light.wgsl"), rt_gbuf);
+    if shader_features().tree_tone {
+        src.push('\n');
+        src.push_str(crate::wgsl!("tree_tone.wgsl"));
+    }
+    if shader_features().brushed_metal_active() {
+        src.push('\n');
+        src.push_str(crate::wgsl!("brushed.wgsl"));
+    }
+    src
+}
+
 /// Lean base city shader for the street-props module (`props.rs::prop_draw_source`):
 /// identical shading to `props_city_source(city_shader_source_variant_probes(Plane, Near, false))`,
 /// without the ~16,500 lines of unreachable city/facade/room/landmark/street/house WGSL.
@@ -5482,7 +5617,7 @@ pub fn props_city_base_source() -> String {
         PROPS_CITY_HEADER_WGSL,
         street_constants_wgsl(),
         look_common_source(),
-        crate::rt_composite::splice_look_light(crate::wgsl!("look_light.wgsl"), false),
+        look_light_source(false),
         ao_use_source(),
         crate::wgsl!("sky_light_core.wgsl"),
         crate::sky_reflect::sky_light_source(false),
@@ -5497,7 +5632,9 @@ pub fn props_city_base_source() -> String {
         crate::probe_grid::wgsl(false),
         crate::light_shadow::use_wgsl(shader_features().light_shadows()),
         crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()),
-    ) + &crate::garage_lights::consts_wgsl(); // (`--garage-lights`) the constants sky_light.wgsl's garage blocks read (the city's come with the rooms')
+    ) + if shader_features().pbr.materials() { crate::wgsl!("pbr_glass.wgsl") } else { "" }
+        + if shader_features().pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
+        + &crate::garage_lights::consts_wgsl(); // (`--garage-lights`) the constants sky_light.wgsl's garage blocks read (the city's come with the rooms')
     // Street props (trees, signs, lamps) sit outdoors and `prop-cutout` stands at Apple's Metal
     // compiler limit: fold `GL_ENCLOSURE` out so `gl_enclosure_info` is dead-code-eliminated.
     let props = props_city_source(sf_select_with(&raw, false, false));
@@ -5726,11 +5863,13 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         draw_wgsl_with(house_varyings, streetscape_on), // the playable house's and streetscape's varyings only when active
         street_constants_wgsl(),
         look_common_source(),
-        crate::rt_composite::splice_look_light(crate::wgsl!("look_light.wgsl"), rt_gbuf), // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`) the hook, with an option only
+        look_light_source(rt_gbuf), // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`) the hook, with an option only
         ao_use_source(),
         crate::wgsl!("facade_age.wgsl"),             // facade
         crate::facade::facade_constants_wgsl()        // facade
-    ) + "\n" + &crate::rooms::wgsl_constants() + crate::wgsl!("rooms.wgsl")
+    ) + if f.pbr.materials() { crate::wgsl!("pbr_glass.wgsl") } else { "" }
+        + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
+        + "\n" + &crate::rooms::wgsl_constants() + crate::wgsl!("rooms.wgsl")
         + "\n" + crate::wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
@@ -5903,7 +6042,7 @@ pub fn look_common_source() -> String {
         ("GF_POOL_COLOR", "vec3<f32>", v3(g.pool_color)),
         ("GF_SPILL_COLOR", "vec3<f32>", v3(g.spill_color)),
     ];
-    let mut s = sf_select(crate::wgsl!("look_common.wgsl"));
+    let mut s = crate::transport::plan().specialize(sf_select(crate::wgsl!("look_common.wgsl")));
     s.push_str("\n// generated by look.rs look_common_source (eo-look GroundField)\n");
     for (n, t, v) in consts {
         s.push_str(&format!("const {n}: {t} = {v};\n"));
@@ -5928,7 +6067,10 @@ pub fn look_common_source() -> String {
     s.push_str(&crate::sky::sea_wgsl()); // sky
     let sf = shader_features();
     s.push_str(&sf.wgsl()); // the features compiled in (stage P1)
-    if sf.continuous_surfaces {
+    if sf.physical_materials {
+        s.push_str(crate::wgsl!("finish.wgsl"));
+    }
+    if sf.continuous_surfaces || sf.physical_materials {
         s.push_str(crate::wgsl!("surface_frame.wgsl"));
     }
     if sf.cladding_finish {
@@ -6187,9 +6329,7 @@ impl LookGpu {
 
         // Group 1 of the city pipelines.
         let [l12, l13, l14, l15, l16, l17, l18, l19] = LightingBindings::layout_entries();
-        let main_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("look-bgl"),
-            entries: &[
+        let mut main_entries = vec![
                 entry(0, vf | cs, ubuf),
                 entry(1, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
                 entry(2, far_map_stages(), wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
@@ -6237,9 +6377,20 @@ impl LookGpu {
                 entry(B_GROUND_LIGHT, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // nested Cascade 1 micro-ripple state & precomputed gradient (look_light.wgsl `lx_liquid_micro`)
                 entry(B_LIQUID_MICRO, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-            ],
+        ];
+        let (mut lighting_stand_ins, stand_in_bytes) = LightingBindings::stand_ins(device);
+        if shader_features().physical_materials {
+            main_entries.push(entry(B_FINISH_SHORE, fs, wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            }));
+            lighting_stand_ins.finish_shore = Some(lighting_stand_ins.skyline_field.clone());
+        }
+        let main_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("look-bgl"),
+            entries: &main_entries,
         });
-        let (lighting_stand_ins, stand_in_bytes) = LightingBindings::stand_ins(device);
         let ao_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ao-linear"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -6509,6 +6660,7 @@ impl LookGpu {
             lighting_bound: Mutex::new(lighting_stand_ins.clone()),
             lighting_stand_ins,
             lx: Mutex::new([[0.0; 4]; LX_LEN]),
+            pbr_sources: Mutex::default(),
             options,
             enclosure_frame: glam::Mat4::ZERO,
             interior_enclosure: None,
@@ -6590,6 +6742,7 @@ impl LookGpu {
                 force_all: true,
                 pending: None,
                 cur_cam: None,
+                transport: crate::transport::Selection::default(),
                 ao_made: None,
                 terms: None,                // sky
                 weather_key: ((i64::MIN, 0, 0), [0; 5]), // sky
@@ -6623,10 +6776,7 @@ impl LookGpu {
         interior_volumes: &wgpu::Buffer, // multi-volume interior descriptors (B_INTERIOR_VOLUMES)
     ) -> wgpu::BindGroup {
         let [l12, l13, l14, l15, l16, l17, l18, l19] = lighting.entries();
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("look-bg"),
-            layout: bgl,
-            entries: &[
+        let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shadow) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
@@ -6659,8 +6809,18 @@ impl LookGpu {
                 wgpu::BindGroupEntry { binding: B_LIQUID_PHASE, resource: wgpu::BindingResource::TextureView(&lighting.liquid_phase) },
                 wgpu::BindGroupEntry { binding: B_GROUND_LIGHT, resource: wgpu::BindingResource::TextureView(sky.cloud_ground_light_view()) },
                 wgpu::BindGroupEntry { binding: B_LIQUID_MICRO, resource: wgpu::BindingResource::TextureView(&lighting.liquid_micro) },
-            ],
-        })
+        ];
+        if let Some(view) = &lighting.finish_shore {
+            entries.push(wgpu::BindGroupEntry { binding: B_FINISH_SHORE, resource: wgpu::BindingResource::TextureView(view) });
+        }
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("look-bg"), layout: bgl, entries: &entries })
+    }
+
+    pub(crate) fn set_finish_shore(&self, view: &wgpu::TextureView, frame: [f32; 4]) {
+        if self.lighting_stand_ins.finish_shore.is_some() {
+            self.edit_lighting(|b, _| b.finish_shore = Some(view.clone()));
+            self.set_lighting_params(LX_FINISH_SHORE, &[frame]);
+        }
     }
 
     /// Upload up to `MAX_INTERIOR_VOLUMES` (32) active `InteriorVolume` descriptors into
@@ -7611,6 +7771,11 @@ impl LookGpu {
         self.state.lock().unwrap().frame = None;
     }
 
+    /// Restrict this capture to a subset of the lighting options in force.
+    pub fn set_transport_selection(&self, selection: crate::transport::Selection) {
+        self.state.lock().unwrap().transport = selection;
+    }
+
     /// The look frame in force (built on demand). sky: with any sky stage on,
     /// the frame of the weather in force (its sky model, the weather's fill,
     /// the moon key, the night exposure; eo-sky `frame::look_frame`), rebuilt
@@ -7951,6 +8116,7 @@ impl LookGpu {
         st.cur_cam = Some((cam.view_proj(), cam.eye, fwd, cam.fov_y_deg.to_radians()));
         let terms = st.terms; // sky
         let daylight = st.daylight.as_ref().map(|d| d.1.clone());
+        let transport = st.transport.active();
         drop(st);
         // the sky passes' uniform (unjittered camera) and the exposure, adapted.
         let out_size = self.post.lock().unwrap().as_ref().map(|t| t.size).unwrap_or((1920, 1080));
@@ -8063,6 +8229,12 @@ impl LookGpu {
         let mut sh = [[0f32; 4]; 9];
         for (k, c) in f.env_sh.iter().enumerate() {
             sh[k] = v4(*c, 0.0);
+        }
+        if transport & 2 != 0
+            && let (Some(d), Some(t)) = (daylight.as_deref(), terms)
+        {
+            let p = t.weather.profile;
+            crate::transport::anchor_skylight(&mut sh, d, p.tint.map(|x| x * p.brightness));
         }
         if self.compiled.source_lighting {
             // Like the two wind components below, use only the spare W.
@@ -8275,6 +8447,18 @@ impl LookGpu {
             u.key_dir[3] > 0.0 && u.sun[1] > -0.02 && l_len2 >= 1e-6,
             std::sync::atomic::Ordering::Relaxed,
         );
+        if self.options.pbr.has(crate::brdf::PbrFeatures::LIGHTING) {
+            self.pbr_sources.lock().unwrap().write(cam.eye, glam::Vec3::from_slice(&u.key_dir), &mut u.lx);
+            if self.options.lighting.rt_gi && crate::rt_scene::rt_emissive_bounce() {
+                u.lx[28][0] = 0.;
+            }
+        }
+        // Compute ray passes share Look but do not bind the raster sky uniform.
+        let sky = self.sky.options();
+        if sky.wet && let Some(t) = terms {
+            u.lx[LX_FINISH_WEATHER][0] = sky.wet_override.unwrap_or(t.weather.wetness as f32).clamp(0.0, 1.0);
+        }
+        u.lx[LX_FINISH_WEATHER][1] = transport as f32;
         let garage_indoor = *self.garage_indoor.lock().unwrap();
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
         if self.compiled.sky_transport && u.hemi_sky[3] > 0.0
@@ -8348,7 +8532,7 @@ impl LookGpu {
                     }
                     *prev = Some((mask, crate::interior_volumes::interior_bounds(&active)));
                 }
-                u.lx[26..32].copy_from_slice(&prev.as_ref().unwrap().1);
+                u.lx[LX_INTERIOR_BOUNDS..LX_INTERIOR_BOUNDS + 6].copy_from_slice(&prev.as_ref().unwrap().1);
                 mask.count_ones() as usize
             } else if let Some(enc) = self.interior_enclosure {
                 let mut synced = self.interior_enclosure_synced.lock().unwrap();
@@ -10322,8 +10506,15 @@ mod rt_shadows_tests {
     }
 
     #[test]
-    fn surface_lighting_is_opt_in_and_survives_traced_gi() {
-        assert!(!ShaderFeatures::of(&LookOptions::default(), false, false, false).surface_lighting);
+    fn surface_lighting_follows_physical_materials_and_survives_traced_gi() {
+        let defaults = LookOptions::default();
+        let on = ShaderFeatures::of(&defaults, false, false, false);
+        assert!(on.physical_materials && on.surface_lighting && on.stable_reflections && on.brushed_metal);
+        let legacy = LookOptions { physical_materials: false, ..defaults };
+        let off = ShaderFeatures::of(&legacy, false, false, false);
+        assert!(!off.physical_materials && !off.surface_lighting && !off.stable_reflections && !off.brushed_metal);
+        let limited = ShaderFeatures::of(&off.limit(&defaults), false, false, false);
+        assert!(!limited.physical_materials && !limited.surface_lighting && !limited.stable_reflections && !limited.brushed_metal);
         for surface_lighting in [false, true] {
             for rt in [false, true] {
                 let f = ShaderFeatures {

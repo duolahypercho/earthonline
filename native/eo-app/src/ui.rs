@@ -243,7 +243,14 @@ pub(crate) fn apply_feature_overrides_with(
             args.look.sky.drs_target_fps = fps;
         }
     }
-    let f = &s.features;
+    let mut play_settings;
+    let f = if play_defaults {
+        play_settings = s.clone();
+        play_settings.keep_play_map();
+        &play_settings.features
+    } else {
+        &s.features
+    };
     if f.is_empty() {
         return;
     }
@@ -612,9 +619,14 @@ pub(crate) fn apply_feature_overrides_with(
     }
 }
 
-/// Apply stored player settings to interactive `--play` startup args, preserving
-/// `--play`'s full Metal-safe AAA defaults on a fresh install (when no preset or
-/// explicit overrides have been saved) and letting any explicit CLI switch win.
+fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
+    // A saved tier knows nothing about the stations selected at startup.
+    let interiors = (a.look.interior_volumes, a.look.station_patina, a.look.station_gi);
+    sw.apply(a);
+    (a.look.interior_volumes, a.look.station_patina, a.look.station_gi) = interiors;
+}
+
+/// Apply saved graphics options without replacing the map selected at startup.
 pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String], args: &mut Args) {
     crate::display::apply_settings(args, raw, &s.player);
     let has_saved_preset = s.features.preset.is_some();
@@ -635,7 +647,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
                 args.look.unified_reflect,
                 args.look.window_sunlight,
             );
-            sw.apply(args);
+            apply_play_tier(&sw, args);
             args.structures = saved_structures;
             (args.npc, args.player_dna) = saved_npc;
             args.look.sky.cam_bits = saved_cam_bits;
@@ -649,15 +661,6 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
                 args.look.window_sunlight,
             ) = saved_rt;
         }
-    }
-    if (has_saved_preset || s.world.structures != "off")
-        && !cli_has_any(raw, &["--structures", "--no-structures", "--tunnels", "--no-tunnels"])
-    {
-        args.structures = match s.world.structures.as_str() {
-            "on" => Some(eo_structures::StructureOptions { tunnels: false }),
-            "tunnels" => Some(eo_structures::StructureOptions { tunnels: true }),
-            _ => None,
-        };
     }
     if s.performance.shadows == "off" && !cli_has_any(raw, &["--no-shadows"]) {
         args.look.shadows = false;
@@ -701,7 +704,7 @@ pub(crate) fn apply_live_settings(
                     a.look.unified_reflect,
                     a.look.window_sunlight,
                 );
-                sw.apply(&mut a);
+                apply_play_tier(&sw, &mut a);
                 a.structures = saved_structures;
                 (a.npc, a.player_dna) = saved_npc;
                 // Keep live-runtime sky weather and play-mode extras intact when stepping tier.
@@ -1313,6 +1316,7 @@ fn default_args() -> Args {
         terrain_lod: true,
         cache_dir: None,
         no_cache: false,
+        no_pbr_maps_cache: false,
         no_street_world_cache: false,
         shop_light_cache: true,
         no_structures_cache: false,
@@ -1359,6 +1363,7 @@ fn default_args() -> Args {
         landmark_access: true,
         car_detail: 0, // `--car-detail` (quality::Switches)
         play_globals: None,
+        geometry: Default::default(),
         npc: crate::quality::NpcLifeOptions::OFF,
         pigeons: false,
         crows: false,

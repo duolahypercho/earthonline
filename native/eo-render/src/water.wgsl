@@ -560,7 +560,7 @@ fn w_hash(c: vec2<f32>, k: f32) -> f32 {
 // (iteration 3) this fragment's world step per pixel in x and y (dpdx, dpdy of world.xz), set by w_shade
 var<private> w_wdx: vec2<f32> = vec2<f32>(0.0);
 var<private> w_wdy: vec2<f32> = vec2<f32>(0.0);
-// this fragment's footprint across and along the camera's forward axis (m), set by w_shade
+// This fragment's footprint across and along its own view ray (m), set by w_shade.
 var<private> w_fp_lat: f32 = 0.0;
 var<private> w_fp_along: f32 = 0.0;
 // (diagnostics) the body's downwelling light: sun part, sky part, shadow (EO_WATER_DEBUG=10)
@@ -640,8 +640,8 @@ fn w_poisson(lam: f32, u: f32, u2: f32) -> f32 {
 // glint (rare, brilliant sparkles); a kilometre off it holds hundreds (a
 // sheen with a little grain); the path's sides, where the slope distribution
 // thins, thin into scattered sparkles by themselves. Mean 1 everywhere.
-fn w_glints(p: vec2<f32>, lat: f32, along: f32, dens: f32, t: f32) -> f32 {
-    let ea = normalize(wu.fwd.xz + vec2<f32>(1e-5, 0.0));
+fn w_glints(p: vec2<f32>, ea: vec2<f32>, lat: f32, along: f32, dens: f32, t: f32) -> f32 {
+    // Orient the cells along the sun path so panning does not reseed them.
     let ec = vec2<f32>(-ea.y, ea.x);
     let q = vec2<f32>(dot(p, ec), dot(p, ea));
     let lv = log2(max(lat * 1.5, 2e-3) / 2e-3);
@@ -2448,13 +2448,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     w_wdx = wdx;
     w_wdy = wdy;
     let footprint = clamp(max(length(wdx), length(wdy)), 0.0, 64.0);
-    {
-        // (water r2) the footprint across and along the camera's forward axis
-        let ea = normalize(wu.fwd.xz + vec2<f32>(1e-5, 0.0));
-        let ec = vec2<f32>(-ea.y, ea.x);
-        w_fp_lat = clamp(max(abs(dot(wdx, ec)), abs(dot(wdy, ec))), 1e-5, 64.0);
-        w_fp_along = clamp(max(abs(dot(wdx, ea)), abs(dot(wdy, ea))), 1e-5, 4096.0);
-    }
+    let wave_pixel = wc_footprint(world.xz - wu.cam.xz, wdx, wdy);
+    let fwd_h = wave_pixel.xy;
+    let crs_h = vec2f(-fwd_h.y, fwd_h.x);
+    w_fp_lat = wave_pixel.z;
+    w_fp_along = wave_pixel.w;
     w_expo_set(base); // (exposure)
     let fs = w_field_at(base);
     let signed = fs.x;
@@ -2907,14 +2905,9 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // slopes it shows there (the dense horizontal dashes of wind chop seen
         // from the shore), its slopes along the view fading on the long footprint;
         // the variance neither keeps goes to the BRDF below (`wv_var_res`).
-        // (each pixel's own: the eye's line to this point across the ground, not
-        // the camera's axis, which off the middle of the frame turns the long
-        // footprint sideways)
         let lean = wg_gg2(4u);
-        let fwd_h = normalize(-v.xz + vec2<f32>(1e-5, 0.0));
-        let crs_h = vec2<f32>(-fwd_h.y, fwd_h.x);
-        let fb_lat = wg_band(clamp(max(abs(dot(wdx, crs_h)), abs(dot(wdy, crs_h))), 1e-5, 64.0));
-        let fp_alg = clamp(max(abs(dot(wdx, fwd_h)), abs(dot(wdy, fwd_h))), 1e-5, 4096.0);
+        let fb_lat = wg_band(w_fp_lat);
+        let fp_alg = w_fp_along;
         // (lean) along the view a pixel spans N = footprint / wavelength crests of
         // a band: their mean slope is not zero but varies from pixel to pixel by
         // the band's spread over the square root of N (independent crests), the
@@ -3918,8 +3911,12 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     let sg_warm = select(skyu.sun_glint.xyz, look.key.xyz * (sg_l / max(k_l, 1e-6)), k_l > 1e-6);
     let sg_rgb = mix(skyu.sun_glint.xyz, sg_warm, wg_smooth(0.035, 0.087, skyu.sun_glint.w));
     let key_g = select(look.key.xyz, sg_rgb, skyu.flags.x != 0u);
-    // (and toward the sun itself, not the rig's key, which is held up off the horizon)
-    let lg = select(l, normalize(look.sun.xyz), skyu.flags.x != 0u && lk_luma(skyu.sun_glint.xyz) > 0.0);
+    // Reflect the apparent disc drawn by the sky. Its refracted elevation
+    // also governs which piece of the skyline can block it.
+    let sun_axis = normalize(look.sun.xz + vec2f(1e-7, 0.0));
+    let sun_y = skyu.sun_glint.w;
+    let apparent = sun_axis * sqrt(max(1.0 - sun_y * sun_y, 0.0));
+    let lg = select(l, vec3f(apparent.x, sun_y, apparent.y), skyu.flags.x != 0u && sg_l > 0.0);
     let ndl_g = max(dot(n, lg), 0.0);
     if (ndl_g > 0.0 && lg.y > -0.05) {
         let h = normalize(lg + v);
@@ -3962,7 +3959,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             let ch2 = ch * ch;
             let d_b = exp(-(1.0 - ch2) / (ch2 * mg)) / (WG_PI * mg * ch2 * ch2);
             let dens = WS_GLINT_FACETS * d_b * ch * WO_SUN_SR / (4.0 * max(vdh, 0.05));
-            var g_mul = w_glints(world.xz, w_fp_lat, w_fp_along, dens, t);
+            var g_mul = w_glints(world.xz, sun_axis, w_fp_lat, w_fp_along, dens, t);
             if (wv_feat(16384u)) {
                 // (`FEAT_AERIAL_OCEAN`) Converge stochastic Poisson draws smoothly to their
                 // analytical Cox-Munk mean (1.0) at aerial pixel footprints and steep downward

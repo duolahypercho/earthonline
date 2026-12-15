@@ -703,6 +703,32 @@ pub(crate) struct StreetPackDirty {
     ov_data_slots: Vec<u32>,
 }
 
+/// A temporary tile for chunks with curb skirts. The mask pass samples
+/// the maximum lip height within one overlay cell at every candidate
+/// pixel. Scatter that maximum from the much sparser skirt samples.
+struct SkirtHeights(Vec<f32>);
+
+impl Default for SkirtHeights {
+    fn default() -> Self {
+        Self(vec![f32::NEG_INFINITY; LB_OV_CELLS])
+    }
+}
+
+impl SkirtHeights {
+    fn record(&mut self, x: usize, z: usize, y: f32) {
+        for oz in z.saturating_sub(1)..=(z + 1).min(LB_OV_SIDE - 1) {
+            for ox in x.saturating_sub(1)..=(x + 1).min(LB_OV_SIDE - 1) {
+                let top = &mut self.0[oz * LB_OV_SIDE + ox];
+                *top = top.max(y);
+            }
+        }
+    }
+
+    fn near(&self, x: usize, z: usize) -> f32 {
+        self.0[z * LB_OV_SIDE + x]
+    }
+}
+
 /// Update `verts` heights/normals from streamed `ground_overlay` triangles (plus fine 0.25 m
 /// overlay height/grass slots under `--lawn-photoreal`) and set `mask` / `wall_mask` bits from
 /// streamed `Street` paving triangles.
@@ -995,9 +1021,7 @@ fn apply_street_pack_into(
     // falsely classified as vertical retaining walls in `wall_mask`, and smoothly ramp the outer
     // 0.44 m earth-bank strip into `ov_data` right up to the paving lip so 3D grass carpets the
     // full curb slope and arches cleanly over flush concrete edges without burying or floating.
-    // Dilation by one overlay cell is symmetric. Stamp the 3x3 maximum here
-    // so each paving sample below needs one indexed load instead of nine hashes.
-    let mut skirt_top: HashMap<u32, Vec<f32>> = HashMap::new();
+    let mut skirt_top: HashMap<u32, SkirtHeights> = HashMap::new();
     if ov_enabled && !steep_skirts.is_empty() {
         let ramp_r = 0.46f32;
         let pave_reach = 1.05f32;
@@ -1165,7 +1189,7 @@ fn apply_street_pack_into(
                     } else {
                         0.0
                     };
-                    let tops = skirt_top.entry(ci).or_insert_with(|| vec![f32::NEG_INFINITY; LB_OV_CELLS]);
+                    let tops = skirt_top.entry(ci).or_default();
                     let mut changed = false;
                     for oz in oz0..=oz1 {
                         let pz = cz_world + (oz as f32 + 0.5) * ov_step;
@@ -1186,12 +1210,7 @@ fn apply_street_pack_into(
                             // Record `skirt_top` up to `1.05 m` into the adjacent paving (and `0.35 m` into lawn)
                             // so flush/banked street edges bordering a `Ground` skirt never pollute `wall_mask`.
                             if signed_in >= -pave_reach && signed_in <= 0.35 && along_off <= end_reach {
-                                for z in oz.saturating_sub(1)..=(oz + 1).min(LB_OV_SIDE - 1) {
-                                    let row = &mut tops[z * LB_OV_SIDE..][..LB_OV_SIDE];
-                                    for x in ox.saturating_sub(1)..=(ox + 1).min(LB_OV_SIDE - 1) {
-                                        row[x] = row[x].max(y_top);
-                                    }
-                                }
+                                tops.record(ox, oz, y_top);
                             }
 
                             if !skirt_is_grass || slot == u32::MAX {
@@ -1351,10 +1370,10 @@ fn apply_street_pack_into(
                         // When a steep `Ground` curb-skirt (`skirt_top`) climbs right up to this paving
                         // lip (e.g. Dolores St median curbs or park-to-sidewalk banks), reference `skirt_top`
                         // so flush/banked edges stay out of `wall_mask` while true retaining walls stay in it.
-                        let wall_ref_y = tops.map_or(eff_y, |heights| {
-                            let ox = ((mx * LB_OV_SIDE) / mask_side).min(LB_OV_SIDE - 1);
-                            let oz = ((mz * LB_OV_SIDE) / mask_side).min(LB_OV_SIDE - 1);
-                            eff_y.max(heights[oz * LB_OV_SIDE + ox])
+                        let wall_ref_y = tops.map_or(eff_y, |tops| {
+                            let ox = mx * LB_OV_SIDE / mask_side;
+                            let oz = mz * LB_OV_SIDE / mask_side;
+                            eff_y.max(tops.near(ox, oz))
                         });
                         let is_wall = photoreal && tri_y > wall_ref_y + 0.22;
                         if already_masked && !is_wall {
@@ -3490,6 +3509,26 @@ mod tests {
                 }
                 assert!(mask == expect, "footprint differs at {side} for {face:?}");
                 assert!(walls == expect_walls, "wall bits differ at {side} for {face:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn skirt_neighbourhood_uses_highest_lip_and_stops_at_chunk_edges() {
+        let mut heights = SkirtHeights::default();
+        let hi = LB_OV_SIDE - 1;
+        let lips = [(0, 0, -1.5), (hi, hi, 0.5), (hi, 0, 7.0), (0, hi, 13.0),
+                    (30, 22, 1.5), (32, 24, 4.0), (31, 23, 2.0), (32, 24, 3.5)];
+        for (x, z, y) in lips {
+            heights.record(x, z, y);
+        }
+        for z in 0..LB_OV_SIDE {
+            for x in 0..LB_OV_SIDE {
+                let expected = lips.iter()
+                    .filter(|(ox, oz, _)| x.abs_diff(*ox) <= 1 && z.abs_diff(*oz) <= 1)
+                    .map(|&(_, _, y)| y)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                assert_eq!(heights.near(x, z), expected, "overlay cell {x}, {z}");
             }
         }
     }

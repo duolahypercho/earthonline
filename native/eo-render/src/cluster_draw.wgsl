@@ -1,17 +1,17 @@
 // The ordinary city cull owns object LOD, HZB history and material class.
 // A route is 0 for the ordinary draw, 1 for an inactive cluster parent,
-// or 2 + the exact opaque list region for this dispatch.
+// or 2 + the opaque region (index only) or city command slot (paged vertices).
 struct Cluster {
     lo: vec3f, object_id: u32,
     hi: vec3f, error_m: f32,
     coarse_first: u32, coarse_count: u32, fine_first: u32, fine_count: u32,
-    page: u32, pad0: u32, pad1: u32, pad2: u32,
+    page: u32, parent: u32, children: u32, source_or_cone: u32,
 }
 struct Clip { planes: array<vec4f, 6>, eye: vec4f }
 struct Projection {
     forward: vec3f, focal_px: f32,
-    near_m: f32, tolerance_px: f32, pool_first: u32, page_indices: u32,
-    sample_info: vec4u, // stride (0 disables diagnostics), first sample word, reserved
+    near_m: f32, tolerance_px: f32, pool_first: u32, page_and_cull: u32,
+    sample_info: vec4u, // stride (0 disables diagnostics), first sample word, static clusters, output base
 }
 struct Object {
     lo: vec3f, index_count: u32,
@@ -20,7 +20,7 @@ struct Object {
     lod: vec4u,
 }
 struct Draw {
-    index_count: u32, instance_count: u32, first_index: u32, base_vertex: i32, first_instance: u32,
+    index_count: atomic<u32>, instance_count: u32, first_index: u32, base_vertex: i32, first_instance: u32,
 }
 @group(0) @binding(0) var<uniform> clip: Clip;
 @group(0) @binding(1) var<uniform> projection: Projection;
@@ -32,78 +32,84 @@ struct Draw {
 @group(0) @binding(7) var<storage, read_write> feedback: array<atomic<u32>>;
 @group(0) @binding(8) var<storage, read_write> city_counts: array<atomic<u32>>;
 
-// First 15 words hold per-list counts in the city draw order. Next come
-// visible, fine, fallback, triangles and peak projected source error.
-// The rest are positive f32 error bits, one priority per page.
-@compute @workgroup_size(64)
-fn select_clusters(@builtin(global_invocation_id) gid: vec3u) {
-    let id = gid.x;
-    if (id >= arrayLength(&clusters)) { return; }
+// Both sides of each cut use this exact predicate and the same immutable
+// page table. At a missing page only the parent emits a command.
+fn error_pixels(c: Cluster) -> f32 {
+    let nearest = select(c.hi, c.lo, projection.forward >= vec3f(0.0));
+    let depth = max(dot(nearest - clip.eye.xyz, projection.forward), projection.near_m);
+    return c.error_m * projection.focal_px / depth;
+}
+
+// The first 15 words hold per-list counts, then 5 selection, 5 kit and
+// 3 hierarchy counters. Demand starts at word 28, one priority per page.
+fn select_one(id: u32, share_source: bool) -> vec4u {
+    if (id >= arrayLength(&clusters)) { return vec4u(0u); }
     let c = clusters[id];
-    if (c.coarse_count == 0u) { return; } // unused streaming bank
+    if (c.coarse_count == 0u) { return vec4u(0u); } // unused streaming bank
     let route = routes[c.object_id];
-    if (route < 2u) { return; }
-    if (id >= projection.sample_info.z) {
+    if (route < 2u) { return vec4u(0u); }
+    let source_count = select(max(c.fine_count, c.coarse_count), c.source_or_cone, c.children != 0u);
+    if (id >= projection.sample_info.z && c.parent == 0u) {
         // Full camera draw cost of this visible parent, before submesh culling.
-        atomicAdd(&feedback[24], max(c.fine_count, c.coarse_count) / 3u);
+        atomicAdd(&feedback[24], source_count / 3u);
     }
     for (var i = 0u; i < 6u; i++) {
         let p = clip.planes[i];
         let v = select(c.lo, c.hi, p.xyz >= vec3f(0.0));
-        if (dot(p.xyz, v) + p.w < 0.0) { return; }
+        if (dot(p.xyz, v) + p.w < 0.0) { return vec4u(0u); }
     }
     let obj = objects[c.object_id];
-    let cull_flags = projection.sample_info.w;
-    // Priority 7 (`--cluster-hzb`): conservative per-cluster normal-cone backface culling
-    // for exterior building/landmark shells when the camera is outside the object AABB.
-    if ((cull_flags & 1u) != 0u && (c.pad2 & 1u) != 0u) {
-        let outside_obj = any(clip.eye.xyz < obj.lo - vec3f(0.5)) || any(clip.eye.xyz > obj.hi + vec3f(0.5));
-        if (outside_obj) {
-            let center = (c.lo + c.hi) * 0.5;
-            let radius = bitcast<f32>(c.pad1);
-            let to_c = center - clip.eye.xyz;
-            let dist = length(to_c);
-            if (dist > radius) {
-                let ax = f32(i32(c.pad0 << 24u) >> 24) / 127.0;
-                let ay = f32(i32((c.pad0 >> 8u) << 24u) >> 24) / 127.0;
-                let az = f32(i32((c.pad0 >> 16u) << 24u) >> 24) / 127.0;
-                let cutoff = f32(i32(c.pad0) >> 24) / 127.0;
-                if (dot(to_c, vec3f(ax, ay, az)) >= cutoff * dist + radius) {
-                    return;
+    let cull_flags = projection.page_and_cull >> 16u;
+    let page_indices = projection.page_and_cull & 0xffffu;
+    let cone = c.source_or_cone;
+    let has_cone = (cull_flags & 1u) != 0u && c.children == 0u && cone != 0u;
+    let screen_cull = (cull_flags & 2u) != 0u;
+    if (has_cone || screen_cull) {
+        let radius = 0.5 * length(c.hi - c.lo);
+        if (has_cone) {
+            let outside = any(clip.eye.xyz < obj.lo - vec3f(0.5)) || any(clip.eye.xyz > obj.hi + vec3f(0.5));
+            if (outside) {
+                let to_c = (c.lo + c.hi) * 0.5 - clip.eye.xyz;
+                let dist = length(to_c);
+                let axis_cutoff = unpack4x8snorm(cone);
+                if (dist > radius && dot(to_c, axis_cutoff.xyz) >= axis_cutoff.w * dist + radius) {
+                    return vec4u(0u);
                 }
             }
         }
-    }
-    // Priority 7 (`--screen-cull`): reject sub-pixel distant clusters (< 1.25 px diameter).
-    if ((cull_flags & 2u) != 0u) {
-        let radius = bitcast<f32>(c.pad1);
-        if (radius > 0.0) {
-            let nearest_px = select(c.hi, c.lo, projection.forward >= vec3f(0.0));
-            let depth_px = max(dot(nearest_px - clip.eye.xyz, projection.forward), projection.near_m);
-            if (radius * 2.0 * projection.focal_px / depth_px < 1.25) {
-                return;
-            }
+        if (screen_cull && radius > 0.0) {
+            let nearest = select(c.hi, c.lo, projection.forward >= vec3f(0.0));
+            let depth = max(dot(nearest - clip.eye.xyz, projection.forward), projection.near_m);
+            if (radius * 2.0 * projection.focal_px / depth < 1.25) { return vec4u(0u); }
         }
     }
-    var selection = 4u; // already full detail in the pinned range
-    var projected = 0.0;
     var first = c.coarse_first;
+    var parent = c.parent;
+    // Each node tests at most two ancestors. A resident grandchild page
+    // cannot bypass an evicted parent, even during a change of view.
+    for (var level = 0u; level < 2u && parent != 0u; level++) {
+        let group = clusters[parent - 1u];
+        let slot = resident[group.page];
+        if (slot == 0xffffffffu || error_pixels(group) <= projection.tolerance_px) { return vec4u(0u); }
+        if (level == 0u) { first += projection.pool_first + slot * page_indices; }
+        parent = group.parent;
+    }
+    var selection = 4u; // exact at this level
+    var projected = 0.0;
     var count = c.coarse_count;
     if (c.page != 0xffffffffu && c.error_m > 0.0) {
-        // Project against the nearest point along the optical axis, not
-        // center distance. A large box touching the near plane stays sharp.
-        let nearest = select(c.hi, c.lo, projection.forward >= vec3f(0.0));
-        let depth = max(dot(nearest - clip.eye.xyz, projection.forward), projection.near_m);
-        let error_px = c.error_m * projection.focal_px / depth;
+        let error_px = error_pixels(c);
         projected = error_px;
         selection = 1u;
         atomicMax(&feedback[19], bitcast<u32>(error_px));
         if (error_px > projection.tolerance_px) {
             // Keep resident demand visible to the eviction policy too.
-            atomicMax(&feedback[25u + c.page], bitcast<u32>(error_px));
+            atomicMax(&feedback[28u + c.page], bitcast<u32>(error_px));
             let slot = resident[c.page];
-            if (slot != 0xffffffffu) {
-                first = projection.pool_first + slot * projection.page_indices + c.fine_first;
+            if (slot != 0xffffffffu && c.children != 0u) {
+                selection = 5u;
+            } else if (slot != 0xffffffffu) {
+                first = projection.pool_first + slot * page_indices + c.fine_first;
                 count = c.fine_count;
                 selection = 2u;
                 atomicAdd(&feedback[16], 1u);
@@ -113,21 +119,24 @@ fn select_clusters(@builtin(global_invocation_id) gid: vec3u) {
             }
         }
     }
-    if (id >= projection.sample_info.z) {
-        atomicAdd(&feedback[20], 1u);
-        if (selection == 2u) { atomicAdd(&feedback[21], 1u); }
-        atomicAdd(&feedback[22], count / 3u);
-        atomicAdd(&feedback[23], max(c.fine_count, c.coarse_count) / 3u);
-    }
     // Index by stable cluster id, independent of parallel append order.
     if (projection.sample_info.x != 0u && id % projection.sample_info.x == 0u) {
         let sample_at = projection.sample_info.y + 2u * (id / projection.sample_info.x);
         atomicStore(&feedback[sample_at], selection);
         atomicStore(&feedback[sample_at + 1u], bitcast<u32>(projected));
     }
-    let region = route - 2u;
-    let dst = region * arrayLength(&clusters) + atomicAdd(&feedback[region], 1u);
-    commands[dst] = Draw(count, 1u, first, obj.base_vertex, c.object_id);
+    if (selection == 5u) {
+        atomicAdd(&feedback[26], 1u);
+        return vec4u(0u);
+    }
+    if (c.children != 0u) { atomicAdd(&feedback[25], 1u); }
+    atomicAdd(&feedback[27], source_count / 3u);
+    if (id >= projection.sample_info.z) {
+        atomicAdd(&feedback[20], 1u);
+        if (selection == 2u) { atomicAdd(&feedback[21], 1u); }
+        atomicAdd(&feedback[22], count / 3u);
+        atomicAdd(&feedback[23], source_count / 3u);
+    }
     let triangles = count / 3u;
     atomicAdd(&feedback[15], 1u);
     atomicAdd(&feedback[18], triangles);
@@ -138,4 +147,79 @@ fn select_clusters(@builtin(global_invocation_id) gid: vec3u) {
     if (kind == 5u) { atomicAdd(&city_counts[7], triangles); }
     if (kind == 6u || kind == 7u) { atomicAdd(&city_counts[9], triangles); }
     if (kind == 11u || kind == 12u) { atomicAdd(&city_counts[15], triangles); }
+    if (share_source) {
+        // Exact triangles are represented by one offset into the original
+        // object. Simplifications have their own local index triples.
+        let source = select(0xffffffffu, obj.first_index, selection == 2u || selection == 4u);
+        return vec4u(count, first, route - 2u, source);
+    }
+    return vec4u(count, first, route - 2u, c.object_id);
+}
+
+@compute @workgroup_size(64)
+fn select_clusters(@builtin(global_invocation_id) gid: vec3u) {
+    let selected = select_one(gid.x, false);
+    if (selected.x == 0u) { return; }
+    let region = selected.z;
+    let dst = region * arrayLength(&clusters) + atomicAdd(&feedback[region], 1u);
+    atomicStore(&commands[dst].index_count, selected.x);
+    commands[dst].instance_count = 1u;
+    commands[dst].first_index = selected.y;
+    commands[dst].base_vertex = objects[selected.w].base_vertex;
+    commands[dst].first_instance = selected.w;
+}
+
+@group(0) @binding(9) var<storage, read> packets: array<u32>;
+@group(0) @binding(10) var<storage, read_write> output_indices: array<u32>;
+var<workgroup> copy_range: vec3u;
+var<workgroup> shared_range: vec4u;
+
+// The prefix is the same index stream consumed by shadows and reflection
+// rays. The only writes go to disjoint, application-reserved camera ranges.
+@compute @workgroup_size(32)
+fn assemble_shared(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+    if (lane == 0u) {
+        let selected = select_one(group.x, true);
+        if (selected.x != 0u) {
+            let offset = atomicAdd(&commands[selected.z].index_count, selected.x);
+            if (offset == 0u) {
+                commands[selected.z].base_vertex = objects[clusters[group.x].object_id].base_vertex;
+            }
+            let dest = commands[selected.z].first_index + offset;
+            shared_range = vec4u(selected.xy, dest, selected.w);
+        }
+    }
+    workgroupBarrier();
+    let range = shared_range;
+    if (range.w == 0xffffffffu) {
+        for (var i = lane; i < range.x; i += 32u) {
+            output_indices[range.z + i] = packets[range.y + i];
+        }
+    } else {
+        for (var tri = lane; tri < range.x / 3u; tri += 32u) {
+            let src = range.w + packets[range.y + tri];
+            let dst = range.z + 3u * tri;
+            output_indices[dst] = output_indices[src];
+            output_indices[dst + 1u] = output_indices[src + 1u];
+            output_indices[dst + 2u] = output_indices[src + 2u];
+        }
+    }
+}
+
+// Reuse the parent's indirect draw. Distinct objects have disjoint ranges
+// sized to their original triangle counts. No selected cut can exceed that.
+@compute @workgroup_size(32)
+fn assemble(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+    if (lane == 0u) {
+        let selected = select_one(group.x, false);
+        if (selected.x != 0u) {
+            let offset = atomicAdd(&commands[selected.z].index_count, selected.x);
+            let dest = commands[selected.z].first_index - projection.sample_info.w + offset;
+            copy_range = vec3u(selected.xy, dest);
+        }
+    }
+    workgroupBarrier();
+    for (var i = lane; i < copy_range.x; i += 32u) {
+        output_indices[copy_range.z + i] = packets[copy_range.y + i];
+    }
 }

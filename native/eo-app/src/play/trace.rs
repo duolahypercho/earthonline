@@ -303,6 +303,9 @@ pub(super) struct Location {
     nearest_named_street: Option<String>,
     position_m: [f64; 3],
     cars: Vec<[f32; 3]>,
+    // Private car slots live only in this local file, outside the network protocol.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    local_coupes: Vec<usize>,
     state: Vec<u8>,
     contact: Contact,
     weather: WeatherPhysics,
@@ -350,7 +353,15 @@ impl Location {
             })
             .collect();
         let mut state = Vec::new();
-        eo_net::wire::write_player_state(&player.state(world), &mut state);
+        let mut snapshot = player.state(world);
+        let mut local_coupes = Vec::new();
+        for (i, car) in snapshot.vehicles.iter_mut().enumerate() {
+            if car.config.model == eo_player::vehicle::VehicleModel::LocalCoupe {
+                local_coupes.push(i);
+                car.config.model = eo_player::vehicle::VehicleModel::Sedan;
+            }
+        }
+        eo_net::wire::write_player_state(&snapshot, &mut state);
         let velocity = &player.momentum;
         let prior = at
             - DVec3::new(velocity.vx, player.character.vertical_velocity, velocity.vz)
@@ -363,6 +374,7 @@ impl Location {
             nearest_named_street: nearest.map(str::to_owned),
             position_m: at.to_array(),
             cars,
+            local_coupes,
             state,
             contact: Contact::sample(player, world, prior),
             weather: player.weather,
@@ -421,7 +433,7 @@ impl Location {
 
     pub fn restore(&self, world: &mut CollisionWorld) -> Result<Player> {
         let loc = self;
-        let state = eo_net::wire::read_player_state(&loc.state)
+        let mut state = eo_net::wire::read_player_state(&loc.state)
             .map_err(|_| anyhow::anyhow!("invalid player checkpoint"))?;
         ensure!(
             loc.cars.len() == state.vehicles.len()
@@ -429,6 +441,11 @@ impl Location {
                 && state.character.position.iter().all(|v| v.is_finite()),
             "invalid location coordinates"
         );
+        for &i in &loc.local_coupes {
+            let car = state.vehicles.get_mut(i).ok_or_else(|| anyhow::anyhow!("invalid local car slot"))?;
+            car.config.model = eo_player::vehicle::VehicleModel::LocalCoupe;
+            car.config.validated()?;
+        }
         let mut player = eo_net::game::rebuild_player(world, &state, &loc.cars);
         player.set_weather(loc.weather);
         Ok(player)
@@ -466,7 +483,16 @@ mod tests {
 
     #[test]
     fn a_location_reopens_on_the_same_street_with_the_same_car_and_load() {
-        use eo_player::vehicle::{VehicleConfig, VehicleModel};
+        check_location(eo_player::vehicle::VehicleModel::DeliveryVan, 600);
+    }
+
+    #[test]
+    fn local_coupe_reopens_with_its_own_rig_and_load() {
+        check_location(eo_player::vehicle::VehicleModel::LocalCoupe, 20);
+    }
+
+    fn check_location(model: eo_player::vehicle::VehicleModel, cargo_kg: u16) {
+        use eo_player::vehicle::VehicleConfig;
         use eo_player::{BuildingSet, GroundProvider};
         use std::sync::Arc;
         struct Flat;
@@ -488,9 +514,9 @@ mod tests {
         first.load_blocking(at, 100.0);
         let mut driver = Player::new(at, 0.0);
         driver.spawn_config = VehicleConfig {
-            model: VehicleModel::DeliveryVan,
+            model,
             occupants_kg: 80,
-            cargo_kg: 600,
+            cargo_kg,
         };
         let i = driver.spawn_vehicle(&mut first, at.x, at.z, 0.0);
         driver.enter_vehicle(i);

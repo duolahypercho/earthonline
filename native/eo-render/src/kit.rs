@@ -2729,7 +2729,10 @@ impl KitRuntime {
                             crate::cluster_draw::kit::prepare(&arrival, config, cluster_view.as_ref()),
                         _ => Vec::new(),
                     };
-                    crate::cluster_draw::kit::pack_corners(&mut arrival, &mut clusters);
+                    // Only independent vertex packets already contain the new hard-edge corners.
+                    if !cluster_config.get().is_some_and(|c| c.storage == crate::cluster_geometry::Storage::Packets) {
+                        crate::cluster_draw::kit::pack_corners(&mut arrival, &mut clusters);
+                    }
                     let sent = tx.send((arrival, clusters));
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     if sent.is_err() {

@@ -42,6 +42,9 @@ struct AgOut {
     @location(3) local: vec3<f32>,
     @location(4) @interpolate(flat) material: u32,
     @location(5) @interpolate(flat) agent: u32,
+// sf:PBR_MAPS+
+    @location(6) material_uv: vec4f,
+// sf:end
 };
 
 @vertex
@@ -67,12 +70,23 @@ fn agent_vs(
     out.world = pose.world;
     out.normal = pose.normal;
     out.uv = uv;
+// sf:PBR_MAPS+
+    // Rigid meshes carry a full float pair or two half pairs in the skinning lanes.
+    let u = joints.x | (joints.y << 8u) | (joints.z << 16u) | (joints.w << 24u);
+    let w = pack4x8unorm(weights);
+    out.material_uv = vec4f(bitcast<vec2f>(vec2u(u,w)), 0., 0.);
+    if ((tag & 0x80000000u) != 0u) {
+        out.material_uv = vec4f(unpack2x16float(u), unpack2x16float(w));
+    }
+// sf:end
     out.local = pose.local;
     // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
     out.agent = pose.agent;
     return out;
 }
+
+@group(2) @binding(9) var ag_coupe: texture_2d_array<f32>;
 
 fn ag_unpack_srgb(c: u32) -> vec3<f32> {
     let s = vec3<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u)) / 255.0;
@@ -575,11 +589,26 @@ struct AgSurf {
 fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     var m = materials[in.material];
     let a = ag_agents[in.agent];
+// sf:PBR_MATERIALS+
+    if (m.emissive.w < 0.) {
+        pbr_record = u32(-m.emissive.w);
+        pbr_grain = ag_rotate(a.rot, vec3f(0,0,1));
+        m.emissive.w = 0.;
+    }
+// sf:end
     let dpx = dpdx(in.world);
     let dpy = dpdy(in.world);
     // Derivatives first, in uniform control flow.
     let duvx = dpdx(in.uv);
     let duvy = dpdy(in.uv);
+// sf:PBR_MAPS+
+    let mdx = dpdx(in.material_uv);
+    let mdy = dpdy(in.material_uv);
+    pbr_coordinates(in.material_uv.xy, mdx.xy, mdy.xy, dpx, dpy);
+    pbr_second_uv(in.material_uv.zw, mdx.zw, mdy.zw);
+// sf:PBR_SPECULAR_AA+
+    pbr_normal_variance = pbr_variance(dpdx(in.normal), dpdy(in.normal));
+// sf:end
     let rail_dx = dpdx(in.local);
     let rail_dy = dpdy(in.local);
     // (SF_TUNNELS false: no bore, no agent in one, and the test compiled out; look.rs `ShaderFeatures`)
@@ -624,11 +653,18 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     if ((m.flags & AG_M_PAINT) != 0u) {
         s.albedo = ag_unpack_srgb(a.color);
     }
-    if (ag_pipe_people() && (m.flags & AG_M_ATLAS) != 0u) {
+    let coupe = ag_pipe_cars() && m.layer == -2;
+    if (coupe || (ag_pipe_people() && (m.flags & AG_M_ATLAS) != 0u)) {
         var alb: vec4f;
         var orm: vec4f;
         var nxy: vec2f;
         var normal_gain = m.params.z;
+        if (coupe) {
+            let c = textureSampleGrad(ag_coupe, kit_sampler, in.uv, 0, duvx, duvy).rgb;
+            alb = vec4f(select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)), 1.);
+            nxy = textureSampleGrad(ag_coupe, kit_sampler, in.uv, 1, duvx, duvy).xy * 2. - 1.;
+            orm = textureSampleGrad(ag_coupe, kit_sampler, in.uv, 2, duvx, duvy);
+        } else {
         // GENERATED_ATLAS_BEGIN
         let layer = m.layer;
 // sf:MIP_BIAS-
@@ -647,13 +683,20 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             discard;
         }
         // GENERATED_ATLAS_END
+        }
         // z rebuilt from xy (the BC5 normal maps carry only xy; for the
         // RGBA8 maps it is the stored z of a unit normal).
         let nt = vec3<f32>(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
         s.albedo = alb.rgb;
         s.ao = orm.r;
+// sf:PHYSICAL_MATERIALS+
+        let surface_rm = finish_orm(orm, m.params.xy, 0.);
+        s.rough = surface_rm.x;
+        s.metal = surface_rm.y;
+// sf:PHYSICAL_MATERIALS-
         s.rough = orm.g;
         s.metal = orm.b;
+// sf:end
         s.alpha = 1.0;
         // Tangent frame from screen derivatives (the GLBs carry no tangents).
 // sf:CONTINUOUS_SURFACES+
@@ -691,6 +734,9 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         s.rough = clamp(s.rough,0.035,1.0);
         return AgSurf(s,m,v,s.n,ng);
     }
+// sf:PBR_MAPS+
+    if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { discard; }
+// sf:end
     let lamp = m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
     if (SF_CAR_LAMPS) {
         ag_lamps_off = ag_car_lamps_on() && ag_car_parked(a); // (`--car-lamps`) a parked car's lamps are dark
@@ -731,8 +777,18 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
                 }
             }
         }
+        if (m.layer == -3 || m.layer == -4) {
+            em = ag_coupe_optic(&s, lamp, m.layer == -4, in.uv, abs(duvx)+abs(duvy), em);
+        }
         m.emissive = vec4<f32>(em, 0.0);
     }
+// sf:BRUSHED_METAL+
+    if (brushed_tag(m.thin_absorption) && (m.flags & (F_GLASS | F_BLEND | AG_M_PAINT)) == 0u) {
+        let scale = select(1., a.scale, ag_models[a.model].model_class == AG_VEHICLE);
+        brushed_local(&s, in.local * scale, max(length(dpx), length(dpy)), ng,
+                      ag_rotate(a.rot, vec3f(0,1,0)), ag_rotate(a.rot, vec3f(1,0,0)));
+    }
+// sf:end
     s.rough = clamp(s.rough, 0.03, 1.0);
     return AgSurf(s, m, v, n, ng);
 }
@@ -1301,6 +1357,8 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     }
     let ag_role = (g.m.flags >> AG_ROLE_SHIFT) & 15u;
     let ag_is_car = !rail && ag_pipe_cars() && ag_models[rail_agent.model].model_class == AG_VEHICLE;
+    // Layer -2 is the private coupe atlas. Other cars keep their normal finish.
+    lk_coupe_finish = ag_is_car && g.m.layer == -2 && (ag.misc.z & 512u) != 0u;
     // Note: `M_ROLE_SHIFT` is only populated when `--car-materials` is enabled, whereas
     // `vehicles.rs` sets `F_GLASS` unconditionally on `VehicleGlass` and `VehicleGlassTint` alone.
     let ag_is_window = ag_is_car && (g.m.flags & F_GLASS) != 0u && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
@@ -1376,7 +1434,7 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     let coat_atten_aaa = select(1.0, 1.0 - sky_coat * (0.04 + 0.96 * pow(1.0 - max(dot(g.n, g.v), 1e-4), 5.0)), SKY_CINE_FULL && sky_coat > 0.0);
     // AG_CAR_RT_TRACE (`--car-rt`: agents.rs `car_rt_source` splices the cars' traced reflections in here, in their own pipelines only)
     let stable_sh = (ag.misc.z & 32u) != 0u;
-    let sh_ng = select(g.n, g.ng, stable_sh);
+    let sh_ng = select(g.n, g.ng, stable_sh && !lk_coupe_finish);
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     if (!(person && person_class == PP_SKIN)) {
         let gp_dist = length(look.cam_pos.xyz - in.world);
@@ -1906,6 +1964,45 @@ fn ag_car_led(p: vec2<f32>, px: f32) -> f32 {
     return mix(1.0, 0.25 + 2.4 * led, keep);
 }
 
+// The local coupe has continuous diffusers and recessed projector faces.
+// UV0 spans the dark margin too, so a pixel crossing an edge sees partial
+// coverage even on a long shallow diagonal. Keep the fleet's lamp switching.
+fn ag_coupe_optic(s: ptr<function, Surface>, lamp: u32, cell: bool, uv: vec2f, fw: vec2f, light: vec3f) -> vec3f {
+    let p = uv * 2. - 1.;
+    let intensity = max(light.r, max(light.g, light.b));
+    if ((lamp & AG_M_HEAD) != 0u) {
+        let r = length(p);
+        let aa = max(0.012, max(fw.x, fw.y));
+        let glass = 1. - smoothstep(0.70-aa, 0.70+aa, r);
+        let core = 1. - smoothstep(0.27-aa, 0.32+aa, r);
+        let ring = 1. - smoothstep(0.008, 0.022+aa, abs(r-0.58));
+        let lip = 1. - smoothstep(0.035, 0.061+aa, abs(r-0.88));
+        (*s).albedo = mix(vec3f(0.043,0.069,0.11),vec3f(0.46,0.48,0.52),lip);
+        (*s).metal = 0.95 * lip;
+        (*s).rough = mix(0.20, 0.09, glass);
+        let flute = 0.5 + 0.5*cos(atan2(p.y,p.x+1e-6)*18.);
+        let facets = mix(0.5,flute,1.-smoothstep(0.015,0.10,aa));
+        let glint = smoothstep(0.1,0.7,abs(p.y+0.28*p.x));
+        let optic = core + (0.011 + 0.026*facets + 0.080*ring)*glass + (0.001+0.014*glint)*lip;
+        return vec3f(0.68,0.83,1.0) * (intensity * optic);
+    }
+    let red = (lamp & (AG_M_TAIL | AG_M_BRAKE)) != 0u;
+    let dist = select(abs(p.y), max(abs(p.x),abs(p.y)*0.62), cell);
+    let aa = clamp(select(fw.y,max(fw.x,fw.y),cell),0.014,0.52);
+    let face = 1. - smoothstep(0.48-aa,0.48+aa,dist);
+    let edge = 1. - smoothstep(0.34,1.0,dist);
+    let tint = select(vec3f(0.74,0.87,1.),vec3f(1.,0.003,0.013),red);
+    (*s).albedo = mix(vec3f(0.04,0.043,0.053),tint*0.55,face);
+    if (red) {
+        // The brake state lights the extra bank. Keep the ruby running
+        // strip below the shoulder of the tone curve in both states.
+        let hold = min(1., 0.96 / max(ag.lamp_tail.w * look.key.w, 0.0001));
+        let spine = 1. - smoothstep(0.05,0.40+aa,dist);
+        return tint * (intensity * hold * (0.39*face + 0.55*spine + 0.06*edge));
+    }
+    return tint * (intensity * (0.28*face + 0.024*edge));
+}
+
 // (`--car-lamps`) The pillow optics' glints at a point of the cover (`p` in
 // the body's frame across the cover, m): mean 1, a spot of up to five times
 // the mean at each facet's centre over a third of it between, where a pixel
@@ -2119,6 +2216,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     }
     (*g).s.ao = (*g).s.ao * clamp(occ, 0.0, 1.0);
     if (lamp != 0u) {
+        if (base.layer == -3 || base.layer == -4) {
+            return k; // smooth diffusers already filtered in ag_surface
+        }
         // Lamps (lit as ag_lamp lights them): LED colours, the LEDs' structure.
         let i = max(max((*g).m.emissive.r, (*g).m.emissive.g), (*g).m.emissive.b);
         var col = base.emissive.rgb / max(max(max(base.emissive.r, base.emissive.g), base.emissive.b), 1e-4);
@@ -3006,7 +3106,8 @@ fn ag_cf_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, local: vec3<f3
         (*k).fx.w = unres * rain;
         (*g).n = normalize((*g).n + drop - (*g).n * dot((*g).n, drop));
     }
-    (*k).fx.x = flake;
+    // Unresolved flakes are represented by the metallic base coat.
+    (*k).fx.x = select(flake, 0., lk_coupe_finish);
 }
 
 // The glass's finish: its dust film (`k.fx.z`, the haze `ag_car_finish` lights)
@@ -3665,12 +3766,19 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         // the projected pitch falls below a pixel. Preserve the painted
         // colours under the dielectric coat and expose metal in scuffs.
         let close = 1.-smoothstep(0.0015,0.0055,footprint);
-        let brush = (st_noise(p*vec2f(6.5,183.))-0.5)*close;
         let steel = !paint && (*g).metal > 0.29;
         if (steel) {
+// sf:BRUSHED_METAL+
+            // The local projection already removes the door slide. Horizontal
+            // tool marks spread the highlight along the panel's vertical axis.
+            (*g).rough = clamp((*g).rough*0.81,0.11,0.64);
+            brushed_finish(g,p.yx,footprint,ag_rotate(a.rot,ty));
+// sf:BRUSHED_METAL-
+            let brush = (st_noise(p*vec2f(6.5,183.))-0.5)*close;
             (*g).albedo *= 1.+0.095*brush;
             (*g).rough = clamp((*g).rough*0.81 + 0.044*brush,0.11,0.64);
             (*g).n = normalize((*g).n+ag_rotate(a.rot,ty*(brush*0.012)));
+// sf:end
         }
         if (paint) {
             (*g).rough = clamp((*g).rough*0.87,0.15,0.45);
@@ -3775,8 +3883,8 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
     let inv = vec4f(-a.rot.xyz,a.rot.w);
     let n = ag_rotate(inv,g.s.n);
     let v = ag_rotate(inv,g.v);
-    let r = reflect(-v,n);
     let rough = clamp(sqrt(g.s.rough*g.s.rough+min(0.14*variance,0.18)),0.055,1.);
+    let r = reflect(-v,n);
     let glass = (g.m.flags & F_GLASS) != 0u;
     let paint = g.m.params.w == 7.;
     let nv = saturate(dot(n,v));
@@ -3831,7 +3939,15 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
     let kick = vec3f(0.084,0.069,0.045)*(1.-n.y);
     let base = g.s.albedo*(1.-g.s.metal);
     let shade = select(mix(0.22,1.,smoothstep(-0.1,1.36,local.y)),1.,fitted);
-    let spec = lk_ggx(n,v,l,f0,max(rough,0.22))*nl*0.19;
+    var spec: vec3f;
+// sf:BRUSHED_METAL+
+    if (brushed_lobe.w > 0.) {
+        spec = pbr_aniso(n,v,l,max(rough,0.22),f0,ag_rotate(inv,brushed_lobe.xyz),brushed_lobe.w)*nl*0.19;
+    } else
+// sf:end
+    {
+        spec = lk_ggx(n,v,l,f0,max(rough,0.22))*nl*0.19;
+    }
     var diffuse = base*(fill+key+kick);
     if (fitted) {
         // The second row fills the side of the seat facing the aisle.

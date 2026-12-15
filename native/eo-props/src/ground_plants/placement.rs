@@ -176,18 +176,35 @@ impl Out<'_> {
         stretch: f32,
         tint_mul: [f32; 3],
     ) {
+        // Reuse the existing soil candidates. Fescue tolerates partial
+        // shade under street trees. Oatgrass occupies patches on open verges.
+        let native = super::native_grass() && table()[id].id == "poa";
+        let id = if native {
+            let open = site == Site::Crack && verge_clump(x, z, 4.0) > 0.50;
+            index(if open { "california-oatgrass" } else { "red-fescue" }).unwrap()
+        } else {
+            id
+        };
         let sp = &table()[id];
         let c = cell_of(sp, x, z);
         if !self.taken.insert((id as u16, c.0, c.1)) {
             return;
         }
         let (seed, jyaw, s, lean, tint) = jitter(sp, x, z);
+        // The bluegrass scale includes compensation for its tiny shoots.
+        // Keep native blades within the spread used for soil clearance.
+        let scale = if native {
+            let size = if site == Site::Crack { 1.0 } else { 0.65 };
+            s.map(|v| (v * scale_xz.min(1.0)).min(1.0) * size)
+        } else {
+            [s[0] * scale_xz, s[1] * scale_y, s[2] * scale_xz * stretch]
+        };
         self.push(GroundPlant {
             species: id as u16,
             site,
             pos: [x, y, z],
             yaw: yaw.unwrap_or(jyaw),
-            scale: [s[0] * scale_xz, s[1] * scale_y, s[2] * scale_xz * stretch],
+            scale,
             lean,
             tint: [tint[0] * tint_mul[0], tint[1] * tint_mul[1], tint[2] * tint_mul[2]],
             grad,
@@ -216,6 +233,12 @@ pub fn species_used(bits: u32) -> Vec<usize> {
     }
     if bits & IVY != 0 {
         names.push("ivy");
+    }
+    if super::native_grass() && bits & (BASIN | KERB | CRACK) != 0 {
+        names.push("red-fescue");
+        if bits & CRACK != 0 {
+            names.push("california-oatgrass");
+        }
     }
     let mut ids: Vec<usize> = names.iter().filter_map(|n| index(n)).collect();
     ids.sort_unstable();
@@ -385,6 +408,12 @@ fn basin(b: &Prop, o: &mut Out) {
                 continue;
             }
             let id = pick(&mix, unit(r.rotate_left(19)) as f64);
+            if super::native_grass() && table()[id].id == "poa" {
+                let room = (0.5 * across - u.abs()).min(0.5 * along - v.abs()).min((u - trunk).hypot(v) - TRUNK_CLEAR_M);
+                if room < bed_grass_radius() {
+                    continue;
+                }
+            }
             let (x, z) = (c[0] + ax[0] * u + az[0] * v, c[1] + ax[1] * u + az[1] * v);
             o.put(id, Site::Basin, x, b.pos[1] + v * slope + 0.014, z, grad, None, 1.0, 1.0);
         }
@@ -722,6 +751,11 @@ fn kerb_strip(w: &PropsWorld, e: &Entry, tree: &Prop, kind: Strip, basins: &[&Pr
         }
         let id = if q == 0 { index("litter") } else { index(if unit(r.rotate_left(9)) < 0.5 { "poa" } else { "dandelion" }) };
         if let Some(id) = id {
+            if super::native_grass() && table()[id].id == "poa"
+                && (u - u0).min(u1 - u).min(s - va).min(vb - s) < bed_grass_radius()
+            {
+                continue;
+            }
             o.put(id, Site::Kerb, x, w.ground(x, z) + 0.020, z, full_grad, None, 1.0, 1.0);
         }
     }
@@ -742,6 +776,10 @@ pub fn facade(w: &PropsWorld, e: &Entry, k: usize, s: f64) -> Option<f64> {
         u += 0.05;
     }
     None
+}
+
+fn bed_grass_radius() -> f64 {
+    f64::from(0.5 * table()[index("red-fescue").unwrap()].spread_m[1] * 0.65)
 }
 
 /// The weeds of the pavement's joints along both footways: the gutter's joint
@@ -766,6 +804,11 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
         }
         let side = if k == 0 { 1.0 } else { -1.0 };
         for (line, mean, mix) in [(0u32, GAP_GUTTER_M, &gutter), (1, GAP_KERB_M, &kerb), (2, GAP_WALL_M, &wall)] {
+            // A curb seam is not evidence of an opening in the concrete.
+            // Keep wall-foot colonizers, but reserve grasses for soil.
+            if super::native_grass() && line != 2 {
+                continue;
+            }
             let (a, b) = (e.trim_start + 0.3, e.length - e.trim_end - 0.3);
             let mut s = a;
             let mut n = 0u32;
@@ -796,6 +839,9 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                     }
                     let id = if unit(rq.rotate_left(2)) < 0.6 { id0 } else { pick(mix, unit(rq.rotate_left(4)) as f64) };
                     let sp: &Species = &table()[id];
+                    if super::native_grass() && (q > 0 || sp.id == "poa") {
+                        continue;
+                    }
                     // the plant's foot in the joint, its body leaning out of it.
                     let off = 0.15 * sp.spread_m[0] as f64;
                     let u = match line {
@@ -874,6 +920,14 @@ fn is_verge_soil(w: &PropsWorld, x: f64, z: f64) -> bool {
     {
         return false;
     }
+    // Street triangles end at many paved forecourts. Their absence is
+    // insufficient evidence of soil. Use the same cover as terrain shading.
+    if super::native_grass() {
+        let tone = eo_landmarks::ground_cover::installed().and_then(|c| c.tone_name_at(x, z));
+        if !matches!(tone, Some("grass" | "dryGrass" | "understory" | "bareEarth" | "urbanLot" | "wildGrass" | "wildScrub")) {
+            return false;
+        }
+    }
     match w.street.paved_layer_at(x, z) {
         // An opening cuts away the walk. Its lip must not seed a new
         // sidewalk-to-soil transition or a field of verge plants.
@@ -950,6 +1004,17 @@ fn verge_tufts(w: &PropsWorld, e: &Entry, props: &[Prop], basins: &[&Prop], o: &
     let clear_point = |walk_y: f64, x: f64, z: f64, f: &eo_street::plan::Frame, pad: f64, r_trunk: f64| -> bool {
         if !is_verge_soil(w, x, z) {
             return false;
+        }
+        let pad = if super::native_grass() { pad.max(super::spacing::diameter() * 0.5) } else { pad };
+        if super::native_grass() {
+            let d = pad * std::f64::consts::FRAC_1_SQRT_2;
+            for a in [-d, d] {
+                for b in [-d, d] {
+                    if !is_verge_soil(w, x + a * f.nx + b * f.tx, z + a * f.nz + b * f.tz) {
+                        return false;
+                    }
+                }
+            }
         }
         // Keep clean margin (`pad` m) from brick/concrete paving edges, edging curbs, and walls
         // so overarching grass or strap blades never clip into hardscape or storefront plinths.

@@ -476,22 +476,21 @@ impl Cascade {
     }
 
     fn column(&self, i: usize) -> &Column {
-        self.columns[i].sampled.get_or_init(|| ());
-        self.prepare_column(i)
+        let column = &self.columns[i];
+        column.sampled.get_or_init(|| ());
+        column.values.get_or_init(|| self.build_column(i))
     }
 
-    fn prepare_column(&self, i: usize) -> &Column {
-        self.columns[i].values.get_or_init(|| {
-            let mut lines = [[[0.; 2]; N]; 3];
-            for (j, row) in &self.rows {
-                for q in 0..3 { lines[q][*j] = row[q][i]; }
-            }
-            for line in &mut lines { inverse_1d(line); }
-            Box::new(std::array::from_fn(|j| {
-                let s = if (i + j) % 2 == 0 { 1. } else { -1. };
-                [lines[0][j][0] * s, lines[0][j][1] * s, lines[1][j][0] * s, lines[1][j][1] * s, lines[2][j][0] * s]
-            }))
-        })
+    fn build_column(&self, i: usize) -> Box<Column> {
+        let mut lines = [[[0.; 2]; N]; 3];
+        for (j, row) in &self.rows {
+            for q in 0..3 { lines[q][*j] = row[q][i]; }
+        }
+        for line in &mut lines { inverse_1d(line); }
+        Box::new(std::array::from_fn(|j| {
+            let s = if (i + j) % 2 == 0 { 1. } else { -1. };
+            [lines[0][j][0] * s, lines[0][j][1] * s, lines[1][j][0] * s, lines[1][j][1] * s, lines[2][j][0] * s]
+        }))
     }
 }
 
@@ -535,8 +534,10 @@ impl SeaGrid {
     pub fn warm_from(&self, recent: &Self) {
         for (next, old) in self.cells.iter().zip(&recent.cells) {
             for (i, slot) in old.columns.iter().enumerate() {
-                if slot.sampled.get().is_some() {
-                    next.prepare_column(i);
+                if slot.sampled.get().is_some() && next.columns[i].values.get().is_none() {
+                    // Publish only the finished transform. If a hull reaches
+                    // this column first, keep the value computed by its reader.
+                    let _ = next.columns[i].values.set(next.build_column(i));
                 }
             }
         }

@@ -12,8 +12,12 @@ fn cam_hyper_curve_1d(x: f32, day: f32) -> f32 {
     }
     let night = 1.0 - day;
     let u0 = log2(max(x, 1e-10) / 0.18);
-    let sp_nu = cam_hyper_softplus((u0 - HYPER_NIGHT_SPEC_KNEE) / HYPER_NIGHT_SPEC_WIDTH);
-    let u = u0 + HYPER_NIGHT_SPEC_BOOST * night * HYPER_NIGHT_SPEC_WIDTH * (sp_nu - HYPER_NIGHT_SPEC_SP0);
+    // Daylight has exactly zero specular lift across the entire frame.
+    var u = u0;
+    if (!transport_fast() || night != 0.0) {
+        let sp_nu = cam_hyper_softplus((u0 - HYPER_NIGHT_SPEC_KNEE) / HYPER_NIGHT_SPEC_WIDTH);
+        u += HYPER_NIGHT_SPEC_BOOST * night * HYPER_NIGHT_SPEC_WIDTH * (sp_nu - HYPER_NIGHT_SPEC_SP0);
+    }
 
     let mid = mix(HYPER_MID_SLOPE.x, HYPER_MID_SLOPE.y, day);
     let deep = mix(HYPER_DEEP_SLOPE.x, HYPER_DEEP_SLOPE.y, day);
@@ -44,18 +48,23 @@ fn cam_luminance_curve(rgb: vec3f, day: f32) -> vec3f {
     let c = max(rgb, vec3f(0.0));
     let y = dot(c, CAM_LW);
     let l = cam_hyper_curve_1d(y, day);
-    // Reserve room for bright colors. The reserve fades in shade and at white.
-    let excess = max(max(c.r, max(c.g, c.b)) - y, 0.0) / max(y, 1e-10);
-    let out_y = l / (1.0 + SCENE_COLOR_RESERVE * excess * l * l * (1.0 - l));
+    var out_y = l;
+    if (SF_SCENE_TONEMAP) {
+        // Reserve room for saturated highlights before fitting the RGB ray.
+        // Excess is constant along an exposure sweep and zero for neutrals.
+        // The reserve fades both in shade and at the white point.
+        let excess = max(max(c.r, max(c.g, c.b)) - y, 0.0) / max(y, 1e-10);
+        out_y = l / (1.0 + SCENE_COLOR_RESERVE * excess * l * l * (1.0 - l));
+    }
     let chroma = (c - vec3f(y)) * (out_y / max(y, 1e-10));
     let peak = max(chroma.x, max(chroma.y, chroma.z));
     let room = 1.0 - out_y;
-    let knee = SCENE_GAMUT_KNEE * room;
+    let knee = select(0.8, SCENE_GAMUT_KNEE, SF_SCENE_TONEMAP) * room;
     var scale = 1.0;
     if (peak > knee) {
         let width = room - knee;
-        let over = peak - knee;
-        scale = (knee + width * over / max(width + over, 1e-10)) / peak;
+        let excess = peak - knee;
+        scale = (knee + width * excess / max(width + excess, 1e-10)) / peak;
     }
     return clamp(vec3f(out_y) + chroma * scale, vec3f(0.0), vec3f(1.0));
 }

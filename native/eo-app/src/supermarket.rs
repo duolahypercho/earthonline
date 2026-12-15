@@ -339,6 +339,7 @@ fn resolve_model_materials(
     texture_maps: &mut Vec<BakedMaps>,
     texture_cache: &mut HashMap<TextureTripletKey, usize>,
 ) -> Result<Vec<u32>> {
+    table.register_gltf_uvs(model)?;
     let mut spec_by_mat: HashMap<&str, &PartTextureSpec> = HashMap::with_capacity(tex_specs.len());
     let model_mat_names: HashSet<&str> = model.materials.iter().map(|m| m.name.as_str()).collect();
     for spec in tex_specs {
@@ -425,7 +426,7 @@ fn resolve_model_materials(
                 thin_absorption: 0.0,
             };
             let key = format!("bay-market-uv/{part_name}/{}", mat.name);
-            resolved.push(table.named(&key, gpu));
+            resolved.push(table.gltf(&key, gpu, mat));
         } else if kit.kit_name(&mat.name).is_none() && mat.alpha_mode == AlphaMode::Blend {
             // Non-kit transparent PET plastic or glass (bottles, jars, cooler/deli glass):
             // mark F_BLEND | F_GLASS so look_light applies Fresnel rim reflection and glass IBL.
@@ -453,7 +454,7 @@ fn resolve_model_materials(
                 mat.emissive,
                 mat.emissive_strength
             );
-            resolved.push(table.named(&key, gpu));
+            resolved.push(table.gltf(&key, gpu, mat));
         } else {
             resolved.push(table.resolve(kit, mat));
         }
@@ -1031,7 +1032,8 @@ impl Supermarket {
         let normals_ground = (bldg_ground * part_lin).inverse().transpose();
         let normals_upper = (bldg_upper * part_lin).inverse().transpose();
 
-        // Only pack f16x2 UV0 into Vertex.color for vertices owned by F_UV0_MAPS parts;
+        let uv = uv.or_else(|| (!cooked.uv0.is_empty()).then_some(cooked.uv0.as_slice()).or_else(|| (!cooked.uv1.is_empty()).then_some(cooked.uv1.as_slice())));
+        // Only pack f16x2 UV0 into Vertex.color for mapped parts;
         // non-UV0 parts (e.g. exterior F_TEXTURED brick/stone or untextured glass on the
         // same GLB) keep white 0xffff_ffff so vertex-colour tinting stays untouched.
         let mut uv_vertex_mask = Vec::new();
@@ -1040,7 +1042,7 @@ impl Supermarket {
             uv_vertex_mask.resize(cooked.positions.len(), false);
             for part in &cooked.parts {
                 let mat_idx = resolved[part.material as usize] as usize;
-                if materials.gpu[mat_idx].flags & F_UV0_MAPS != 0 {
+                if materials.gpu[mat_idx].flags & F_UV0_MAPS != 0 || materials.uses_gltf_uv0(mat_idx) {
                     let start = part.first_index as usize;
                     let end = start + part.index_count as usize;
                     for &vi in &cooked.indices[start..end] {
@@ -1061,6 +1063,7 @@ impl Supermarket {
             };
             let normal = eo_assets::glb::pack_normal(nmat * eo_assets::glb::unpack_normal(n));
             let color = match uv {
+                Some(_) if uv_vertex_mask[vi] && !cooked.uv1.is_empty() => materials.packed_gltf_uv(&cooked, vi),
                 Some(uvs) if uv_vertex_mask[vi] => pack_uv0_f16(uvs[vi]),
                 _ => 0xffff_ffff,
             };
@@ -1385,6 +1388,8 @@ mod tests {
         let n_glass_packed = eo_assets::glb::pack_normal(n_glass);
 
         CookedModel {
+            uv0: Vec::new(),
+            uv1: Vec::new(),
             positions: vec![
                 p0.to_array(),
                 p1.to_array(),
@@ -1433,6 +1438,8 @@ mod tests {
         kit: &KitLibrary,
     ) -> Supermarket {
         let shell_mat = CookedMaterial {
+            extension_maps: Vec::new(),
+            extensions: Default::default(),
             name: "bay-shell-test".into(),
             base_color: [0.85, 0.85, 0.82, 1.0],
             metallic: 0.0,
@@ -1445,6 +1452,8 @@ mod tests {
         };
         let n_up = eo_assets::glb::pack_normal(Vec3::Y);
         let shell = CookedModel {
+            uv0: Vec::new(),
+            uv1: Vec::new(),
             positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 2.0]],
             normals: vec![n_up; 3],
             indices: vec![0, 1, 2],
@@ -1594,6 +1603,8 @@ mod tests {
         let mut materials = MaterialTable::new();
 
         let opaque_mat = CookedMaterial {
+            extension_maps: Vec::new(),
+            extensions: Default::default(),
             name: "bay-fixture-oak".into(),
             base_color: [0.55, 0.36, 0.20, 1.0],
             metallic: 0.0,
@@ -1605,6 +1616,8 @@ mod tests {
             double_sided: false,
         };
         let glass_mat = CookedMaterial {
+            extension_maps: Vec::new(),
+            extensions: Default::default(),
             name: "bay-glass-cooler".into(),
             base_color: [0.86, 0.94, 0.98, 0.24],
             metallic: 0.0,
@@ -1873,6 +1886,8 @@ mod tests {
 
         let n_up = eo_assets::glb::pack_normal(Vec3::Y);
         let mat_uv = CookedMaterial {
+            extension_maps: Vec::new(),
+            extensions: Default::default(),
             name: "label-uv".into(),
             base_color: [1.0, 1.0, 1.0, 1.0],
             metallic: 0.0,
@@ -1884,6 +1899,8 @@ mod tests {
             double_sided: false,
         };
         let mat_pet = CookedMaterial {
+            extension_maps: Vec::new(),
+            extensions: Default::default(),
             name: "pet-clear".into(),
             base_color: [0.92, 0.97, 1.0, 0.26],
             metallic: 0.0,
@@ -1895,6 +1912,8 @@ mod tests {
             double_sided: true,
         };
         let mat_kit = CookedMaterial {
+            extension_maps: Vec::new(),
+            extensions: Default::default(),
             name: "brick-running-bond@8d5342".into(),
             base_color: [1.0; 4],
             metallic: 0.0,
@@ -1906,6 +1925,8 @@ mod tests {
             double_sided: false,
         };
         let model = CookedModel {
+            uv0: Vec::new(),
+            uv1: Vec::new(),
             positions: vec![
                 // part 0: label-uv (verts 0..3)
                 [0.0, 0.0, 0.0],
@@ -2173,8 +2194,12 @@ mod tests {
         let bad_ref = write_test_png(&public_dir.join("bad.png"), 64, 64, [255, 255, 255, 255]);
 
         let model = CookedModel {
+            uv0: Vec::new(),
+            uv1: Vec::new(),
             materials: vec![
                 CookedMaterial {
+                    extension_maps: Vec::new(),
+                    extensions: Default::default(),
                     name: "label-uv".into(),
                     base_color: [1.0, 1.0, 1.0, 1.0],
                     metallic: 0.0,
@@ -2186,6 +2211,8 @@ mod tests {
                     double_sided: false,
                 },
                 CookedMaterial {
+                    extension_maps: Vec::new(),
+                    extensions: Default::default(),
                     name: "cap-uv".into(),
                     base_color: [1.0, 1.0, 1.0, 1.0],
                     metallic: 0.0,
@@ -2197,6 +2224,8 @@ mod tests {
                     double_sided: false,
                 },
                 CookedMaterial {
+                    extension_maps: Vec::new(),
+                    extensions: Default::default(),
                     name: "pet-clear".into(),
                     base_color: [0.92, 0.97, 1.0, 0.26],
                     metallic: 0.0,

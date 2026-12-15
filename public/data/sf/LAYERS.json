@@ -10,7 +10,7 @@
   "no_reader": 1,
   "no_retrieval_date": 32,
   "builder_missing_from_repo": 6,
-  "digest_differs_from_notice": 1
+  "digest_differs_from_notice": 2
  },
  "gaps": {
   "no_notice": [],
@@ -83,6 +83,7 @@
    "sf-storm-drains.json.gz"
   ],
   "digest_differs_from_notice": [
+   "house-plans.json",
    "sf-footprint-supplement.json"
   ]
  },
@@ -208,6 +209,7 @@
     "builder": "native/tools/build-polo-cycle-alignment.py",
     "builder_in_repo": true,
     "readers": [
+     "eo-app",
      "eo-landmarks"
     ],
     "tier": null,
@@ -490,18 +492,19 @@
    {
     "layer": "house-plans.json",
     "files": 1,
-    "bytes": 181212,
-    "sha256": "98b42671fd84554f98b6842f5d5faca512b8e0d7e2fc43ce0a1792d2c4bc677f",
+    "bytes": 210794,
+    "sha256": "0c5ef9387239925676037fa8b38693b7e4bed57f384389412713bf84fee27d0a",
     "notice": "public/data/sf/house-plans.NOTICE.txt",
     "licences": [
      "Apache-2.0"
     ],
-    "recorded_output_sha256": "98b42671fd84554f98b6842f5d5faca512b8e0d7e2fc43ce0a1792d2c4bc677f",
-    "digest_matches_notice": true,
+    "recorded_output_sha256": "fc9cd8eb7a52e8ed57be87111c8e0f19362c041e6f2e8e1c19566c4716a4fd01",
+    "digest_matches_notice": false,
     "retrieved": null,
     "builder": "scripts/house-plans/build-house-plans.py",
     "builder_in_repo": true,
     "readers": [
+     "eo-app",
      "eo-kit",
      "eo-render"
     ],
@@ -549,6 +552,7 @@
     "builder_in_repo": true,
     "readers": [
      "eo-data",
+     "eo-kit",
      "eo-landmarks"
     ],
     "tier": null,
@@ -652,6 +656,7 @@
     "readers": [
      "eo-app",
      "eo-data",
+     "eo-kit",
      "eo-landmarks",
      "eo-render"
     ],
@@ -888,6 +893,7 @@
     "builder_in_repo": true,
     "readers": [
      "eo-data",
+     "eo-props",
      "eo-street",
      "eo-streetscape"
     ],
@@ -1036,8 +1042,8 @@
   ]
  },
  "crate_table_counts": {
-  "tables": 100,
-  "no_notice": 37,
+  "tables": 101,
+  "no_notice": 38,
   "no_licence": 3,
   "no_reader": 6,
   "digest_differs_from_notice": 0
@@ -1051,6 +1057,7 @@
    "native/assets/roof-colours-v1.bin.gz",
    "native/assets/sf-decks-v1.json",
    "native/assets/test-characters-manifest.json",
+   "native/assets/tree-nursery-manifest.json",
    "native/eo-agents/data/agents-js.json",
    "native/eo-agents/data/fleet-v4.json",
    "native/eo-assets/data/authored-placement.json",
@@ -1688,6 +1695,25 @@
    "known_errors": null
   },
   {
+   "layer": "native/assets/tree-nursery-manifest.json",
+   "files": 1,
+   "bytes": 1539,
+   "sha256": "4baddaeef92aae2e39effac3234cb29cc5f3f078383a07b4f48e06391af7edae",
+   "notice": null,
+   "licences": null,
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-agents/data/agents-js.json",
    "files": 1,
    "bytes": 22557,
@@ -1728,13 +1754,13 @@
   {
    "layer": "native/eo-agents/data/studio-cars.json",
    "files": 1,
-   "bytes": 3351,
-   "sha256": "db75eaf668e80ac699674f6feb9b643bb07317574ffe5f11712bad16194be336",
+   "bytes": 3352,
+   "sha256": "c33f9e19f5eb7f3e92846a1955140d9c027b426a10707f2f045fa7e620e95f85",
    "notice": "native/eo-agents/data/studio-cars.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "db75eaf668e80ac699674f6feb9b643bb07317574ffe5f11712bad16194be336",
+   "recorded_output_sha256": "c33f9e19f5eb7f3e92846a1955140d9c027b426a10707f2f045fa7e620e95f85",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": "scripts/assets/studio-cars/build.py",
@@ -2534,8 +2560,8 @@
   {
    "layer": "native/eo-props/data/sf-ground-plants-v1.json",
    "files": 1,
-   "bytes": 30699,
-   "sha256": "acded2d227b1180c48091a6f437ea3f3aa73abf5806fd013d5ad27aba08e8a3f",
+   "bytes": 33457,
+   "sha256": "bdeb1afd70e8b2cbe5527a4f2d3645ecad55fa16ae8671a02b0e36ac9226d000",
    "notice": "native/eo-props/data/sf-ground-plants-v1.NOTICE.txt",
    "licences": [
     "PDDL-1.0",

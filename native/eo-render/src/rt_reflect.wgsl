@@ -97,8 +97,15 @@ fn rr_pos(px: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(w.xyz / w.w, d);
 }
 
-// The GGX lobe's sampling (alpha = roughness^2, as look_light.wgsl `lk_ggx`):
-// a microfacet normal from the distribution of visible normals (Heitz 2018)
+// sf:SURFACE_LIGHTING&STABLE_REFLECTIONS+
+// The narrow end of the satin range still needs distinct glossy detail.
+// By 0.25 the half-resolution ray is broad enough to use all valid taps.
+fn rr_pool_weight(rough: f32) -> f32 {
+    return smoothstep(0.16, 0.25, rough);
+}
+// sf:end
+
+// Sample a microfacet normal from the GGX distribution of visible normals (Heitz 2018)
 // round n seen from v, for u in [0, 1)^2.
 fn rr_vndf(v: vec3<f32>, n: vec3<f32>, a: f32, u: vec2<f32>) -> vec3<f32> {
     let tb = rt_basis(n);
@@ -996,6 +1003,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
 // sf:INTERIOR_VOLUMES_ALL+
     let iv_tr = rt_iv_eval(c.xyz + rr.cam.xyz);
+// sf:INTERIOR_VOLUMES_ALL&!PHYSICAL_MATERIALS+
     // Vertical/sloped brushed or rough surfaces inside sky-sealed interiors (e.g. underground
     // brushed stainless elevator doors, portals & walls) keep smooth interior parallax cubemap
     // IBL instead of noisy 1-spp half-res BVH traces; horizontal honed floors (`n.y >= 0.70`)
@@ -1014,7 +1022,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 // sf:INTERIOR_VOLUMES_ALL+
-// sf:INTERIOR_VOLUMES_ALL&!HYBRID_REFLECT+
+// sf:INTERIOR_VOLUMES_ALL&!HYBRID_REFLECT&!PHYSICAL_MATERIALS+
     // Underground honed station floors (`SF_STATION_PATINA`, `world.y < 0.0`) use full-res
     // textured SSR + local parallax corridor cubemap probes instead of untextured half-res BVH
     // traces so vivid UV0 gallery posters, procedural 3.55 m louvers, and bright halls reflect cleanly.
@@ -1116,6 +1124,23 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             t = min(hit.t, rr.fwd.w);
             em_hit = (hit.flags & (RT_HF_NEON_SIGN | RT_HF_HEADLIGHT | RT_HF_TAILLIGHT | RT_HF_LAMP_GLOW)) != 0u || lk_luma(hit.emissive) > 0.5;
         } else {
+// sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL+
+            // A ray escaping the simplified interior BVH cannot establish outdoor visibility.
+            if (iv_tr.seal_sky > 0.5 && n.y < 0.70) {
+// sf:INTERIOR_VOLUMES_ALL&STABLE_REFLECTIONS+
+                // A missed glossy sample is still on the same receiver. Recover
+                // the local environment in radiance units so D * L - C cancels
+                // on a pure miss. Keep depth and normal for history rejection.
+                let fallback = max(gc.rgb, vec3f(0.)) / max(gd.rgb, vec3f(1e-3));
+                textureStore(rr_out_a, hp, vec4f(min(fallback, vec3f(rr.limits.w)), rr.fwd.w));
+                textureStore(rr_out_b, hp, vec4f(n, vd));
+// sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL&!STABLE_REFLECTIONS+
+                textureStore(rr_out_a, hp, vec4f(0.));
+                textureStore(rr_out_b, hp, vec4f(0., 1., 0., RR_NONE));
+// sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL+
+                return;
+            }
+// sf:end
             let miss = rr_eval_miss(world, n, o, l, rough, gd.a * 4.0);
             rad = miss.rgb;
             t = miss.a;
@@ -1455,23 +1480,34 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (rr.prev_cam.w > 0.5 && most > 1.5) {
         let c = rr_pos(px);
         let world = c.xyz + rr.cam.xyz;
+// sf:STABLE_REFLECTIONS+
+        // Keep subpixel receiver offsets when a near surface is kilometres
+        // from the world origin. Perspective XY/W needs only the linear part.
+        let prev_relative = c.xyz + (rr.cam.xyz - rr.prev_cam.xyz);
+        let clip = rr.prev_vp * vec4f(prev_relative, 0.);
+// sf:STABLE_REFLECTIONS-
+        let prev_relative = world - rr.prev_cam.xyz;
         let clip = rr.prev_vp * vec4<f32>(world, 1.0);
+// sf:end
         if (clip.w > 1e-4) {
             let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
             let dims = vec2<i32>(rr.size.xy);
 // sf:DRS-
-            let f = uv * vec2<f32>(dims) - 0.5;
-            let base = vec2<i32>(floor(f));
-            let fr = f - floor(f);
-            let expect = dot(world - rr.prev_cam.xyz, rr.prev_fwd.xyz);
+            let pdims = dims;
 // sf:DRS+
             let packed_p = u32(max(rr.prev_fwd.w, 0.0) + 0.5);
             let pdims = select(dims, max(vec2<i32>(i32(packed_p & 4095u), i32(packed_p >> 12u)), vec2<i32>(1)), packed_p != 0u);
+// sf:STABLE_REFLECTIONS+
+            // rr_trace samples full pixel 2 * hp, whose centre is 2 * hp + 0.5.
+            // The centre of the half-size texel would drift by a quarter cell.
+            let prev_size = select(pdims * 2, vec2i(rr.size.zw), all(pdims == dims));
+            let f = (uv * vec2f(prev_size) - 0.5) * 0.5;
+// sf:STABLE_REFLECTIONS-
             let f = uv * vec2<f32>(pdims) - 0.5;
+// sf:end
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
-            let expect = dot(world - rr.prev_cam.xyz, rr.prev_fwd.xyz);
-// sf:end
+            let expect = dot(prev_relative, rr.prev_fwd.xyz);
 // sf:RT_REFINE+
             let z_tol = 0.03 * expect + min(0.10, 0.02 * expect + 0.008); // (`--rt-refine`) tighter up close
 // sf:end
@@ -1544,6 +1580,15 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     // (sum of radiance)^2 / sum of squared radiance. A single
                     // hit can be a long-tail sample. Give it the full history
                     // budget, but let corroborating rays move the edge now.
+// sf:SURFACE_LIGHTING&STABLE_REFLECTIONS+
+                    // Adjacent satin texels can cross 0.25 within a single
+                    // pixel. Ease into the same pooled estimate used above
+                    // that threshold. Reuse the clamp taps, never pool a
+                    // mirror, and preserve the faster response to edits.
+                    if (!edited && rough <= 0.25 && cnt >= 6.) {
+                        cur = vec4f(mix(cur.rgb, mean, rr_pool_weight(eff_rough)), cur.a);
+                    }
+// sf:SURFACE_LIGHTING+
                     if (edited && rough <= 0.25 && cnt >= 6.) {
                         let support = lk_luma(m1 * m1) / max(lk_luma(m2), 1e-8);
                         let confidence = smoothstep(1., 3., support);
@@ -1567,7 +1612,18 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                         // of the previous illumination even after 24 frames.
                         // The light can move during an edit. Shorten the history
                         // there and start a new estimate when the source appears.
+// sf:SURFACE_LIGHTING&STABLE_REFLECTIONS+
+                        // Up to one pixel of movement includes the jitter cycle.
+                        // Only average longer when past and current light agree
+                        // within the measured noise. Moving lights still respond.
+                        let still = all(abs(f - vec2f(hp)) <= vec2f(0.5));
+                        let delta = lk_luma(mean) - mom.y;
+                        let consistent = delta * delta <= 4. * spread + 0.01 * mom.y * mom.y;
+                        let keep = select(7., rr.params.w - 1., still && consistent);
+                        let limit = select(keep, select(3., 0., mom.y <= 1e-6), edited);
+// sf:SURFACE_LIGHTING&!STABLE_REFLECTIONS+
                         let limit = select(7., select(3., 0., mom.y <= 1e-6), edited);
+// sf:SURFACE_LIGHTING+
                         mom.x = min(mom.x, limit);
                         cur = vec4f(mean.rgb, cur.a);
                     }
@@ -1718,11 +1774,11 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     // sharp), the whole kernel from 0.36.
     let reach = smoothstep(0.11, 0.36, r0);
 // sf:end
-// sf:SURFACE_LIGHTING+
-    // A rough reflection covers a wider footprint. The second pass
-    // can reach farther without increasing the number of filter taps.
+// sf:SURFACE_LIGHTING&!STABLE_REFLECTIONS+
     let step = select(i32(rr_step.x), 3, rr_step.x == 2u && r0 > 0.25);
-// sf:SURFACE_LIGHTING-
+// sf:!SURFACE_LIGHTING|STABLE_REFLECTIONS+
+    // Vary reach rather than jumping to a different set of neighbours
+    // as projected roughness changes with viewing angle and distance.
     let step = i32(rr_step.x);
 // sf:end
     if (step == 0 || reach <= 0.0) {
@@ -1741,6 +1797,14 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sd = sqrt(max(m0.z - m0.y * m0.y, 0.0)) / (1.0 + f32(rr_step.z));
     let y0 = lk_luma(c0.rgb);
     let lstop = RR_LUMA_SIGMA * sd + 0.2 * max(y0, 1e-3);
+// sf:SURFACE_LIGHTING&STABLE_REFLECTIONS+
+    // A footprint with no lit rays has no estimate of relative variance.
+    // Let matching rough surfaces share evidence across the edge of the
+    // highlight. Depth, normal and finish still reject other surfaces.
+    let short = 1. - smoothstep(1., 6., m0.x);
+    let noisy = smoothstep(0.25, 0.75, (sd + 1e-6) / (m0.y + 1e-6));
+    let pool = max(short, noisy) * rr_pool_weight(r0);
+// sf:end
     var sum = vec4<f32>(0.0);
     var wsum = 0.0;
     for (var dy = -2; dy <= 2; dy++) {
@@ -1767,9 +1831,13 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let wl = exp(-abs(lk_luma(cq.rgb) - y0) / lstop);
 // sf:SURFACE_LIGHTING+
             let yq = lk_luma(cq.rgb);
+// sf:SURFACE_LIGHTING&!STABLE_REFLECTIONS+
             let short = 1. - smoothstep(1., 6., m0.x);
             let noisy = smoothstep(0.25, 0.75, sd/max(m0.y, 1e-6));
             let uncertain = select(0., max(short, noisy), r0 > 0.25 && abs(rq - r0) < 0.08);
+// sf:SURFACE_LIGHTING&STABLE_REFLECTIONS+
+            let uncertain = select(0., pool, abs(rq - r0) < 0.08);
+// sf:SURFACE_LIGHTING+
             let wl = exp(-abs(yq - y0) / max(lstop, uncertain * 4. * max(y0, yq)));
 // sf:end
             let centre = dx == 0 && dy == 0;

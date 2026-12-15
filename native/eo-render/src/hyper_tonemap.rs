@@ -474,7 +474,7 @@ mod tests {
         let f = ShaderFeatures { hyper_tonemap: true, scene_tonemap: true, ..ShaderFeatures::NONE };
         with_shader_features(f, || {
             let mut src = wgsl(true);
-            src += "const CAM_LW = vec3f(0.2126, 0.7152, 0.0722);\n";
+            src += "const CAM_LW = vec3f(0.2126, 0.7152, 0.0722);\nfn transport_fast() -> bool { return false; }\n";
             src += crate::wgsl!("scene_response.wgsl");
             src += r#"
 @group(0) @binding(0) var<storage, read_write> out: array<vec4f>;

@@ -946,54 +946,10 @@ fn read_solar() {
     result[7] = vec4f(rt_rig_irradiance(h.n), select(0., 1., h.hit));
 }
 "#;
-        let d = &ctx.device;
-        let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0, visibility: wgpu::ShaderStages::COMPUTE, count: None,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false, min_binding_size: None,
-                },
-            }],
+        let fixed = hit_probe(&ctx, scene, PROBE, "read_solar");
+        let legacy = with_shader_features(ShaderFeatures { source_lighting: false, ..features }, || {
+            hit_probe(&ctx, scene, PROBE, "read_solar")
         });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None, bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl)], immediate_size: 0,
-        });
-        let compile = |source_lighting| {
-            let src = with_shader_features(ShaderFeatures { source_lighting, ..features }, || rt_scene::module_source(PROBE));
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("solar-deck"), source: wgpu::ShaderSource::Wgsl(src.into()),
-            });
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("read-solar"), layout: Some(&layout), module: &module, entry_point: Some("read_solar"),
-                compilation_options: Default::default(), cache: None,
-            })
-        };
-        let fixed = compile(true);
-        let legacy = compile(false);
-        let buf = |usage| d.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 8 * 16, usage, mapped_at_creation: false,
-        });
-        let result = buf(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let staging = buf(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
-        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None, layout: &bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: result.as_entire_binding() }],
-        });
-        let read = |pipe: &wgpu::ComputePipeline| {
-            let mut enc = d.create_command_encoder(&Default::default());
-            {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_pipeline(pipe);
-                pass.set_bind_group(0, scene.bind_group(), &[]);
-                pass.set_bind_group(1, &bg, &[]);
-                pass.dispatch_workgroups(1, 1, 1);
-            }
-            enc.copy_buffer_to_buffer(&result, 0, &staging, 0, result.size());
-            ctx.queue.submit([enc.finish()]);
-            bytemuck::pod_read_unaligned::<[[f32; 4]; 8]>(&read_mapped(&ctx, &staging).unwrap())
-        };
         let sky = r.look.sky.options();
         for (kind, clouds, blocked) in [
             (Kind::Clear, true, false),
@@ -1016,8 +972,8 @@ fn read_solar() {
             let terms = r.look.sky.terms().expect("current weather");
             assert_eq!(terms.weather.kind, kind);
             let t = if clouds { solar_expected(&terms, f.model.sun.altitude_deg) } else { 1. };
-            let a = read(&fixed);
-            let b = read(&legacy);
+            let a = fixed();
+            let b = legacy();
             eprintln!("sun {kind:?} clouds={clouds} shutter={blocked}, T={t:.8} GPU T={:.8} raw key={:?} direct={:?} legacy={:?} copper={:?}",
                 a[4][3], &a[2][..3], &a[4][..3], &b[4][..3], &a[5][..3]);
             assert!(a.iter().chain(&b).flatten().all(|v| v.is_finite()));
@@ -1072,4 +1028,177 @@ fn read_solar() {
     });
     let err = pollster::block_on(scope.pop());
     assert!(err.is_none(), "validation error: {err:?}");
+}
+
+fn hit_probe<'a>(
+    ctx: &'a GpuContext, scene: &'a rt_scene::RtScene, probe: &str, entry: &str,
+) -> impl Fn() -> [[f32; 4]; 8] + 'a {
+    let d = &ctx.device;
+    let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0, visibility: wgpu::ShaderStages::COMPUTE, count: None,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false, min_binding_size: None,
+            },
+        }],
+    });
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None, bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl)], immediate_size: 0,
+    });
+    let src = rt_scene::module_source(probe);
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(entry), source: wgpu::ShaderSource::Wgsl(src.into()),
+    });
+    let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry), layout: Some(&layout), module: &module, entry_point: Some(entry),
+        compilation_options: Default::default(), cache: None,
+    });
+    let buf = |usage| d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 8 * 16, usage, mapped_at_creation: false,
+    });
+    let result = buf(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let staging = buf(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &bgl,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: result.as_entire_binding() }],
+    });
+    move || {
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, scene.bind_group(), &[]);
+            pass.set_bind_group(1, &bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&result, 0, &staging, 0, result.size());
+        ctx.queue.submit([enc.finish()]);
+        bytemuck::pod_read_unaligned::<[[f32; 4]; 8]>(&read_mapped(ctx, &staging).unwrap())
+    }
+}
+
+// A single material slot spans both halves of a wall. Its glTF multipliers
+// are neutral. The two UVs must keep different finishes in the ray scene,
+// including when a texture layer lands after the acceleration structure.
+#[test]
+fn physical_materials_gpu() {
+    use eo_render::authored::{F_UV0_MAPS, pack_uv0_f16};
+
+    let Some(ctx) = ray_context() else { return };
+    let features = ShaderFeatures {
+        rt_reflect: true, uv0_maps: true, surface_lighting: true, physical_materials: true,
+        ..ShaderFeatures::NONE
+    };
+    with_shader_features(features, || {
+        const RES: usize = 32;
+        let vertices = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|[u, v]| Vertex {
+            pos: [2. * u - 1., 2. * v - 1., -2.],
+            normal: 0x007f_0000,
+            color: pack_uv0_f16([u, v]),
+        });
+        let wall = GpuObject::new(ObjectKind::Landmark, vertices[0].pos, vertices[2].pos, 0, 6, 0);
+        let material = GpuMaterial {
+            flags: F_UV0_MAPS, layer: 0, params: [1., 1., 1., 1.],
+            ..GpuMaterial::vertex_colour()
+        };
+        let r = Renderer::from_init(&ctx, &RendererInit {
+            vertices: &vertices, indices: &[0, 1, 2, 0, 2, 3], objects: &[wall],
+            extra_vertices: 0, extra_indices: 0, materials: &[material], groups: &[],
+            hlod_enter_m: 0., hlod_exit_m: 0., kit_layers: 1, kit_res: RES as u32,
+            color_format: FORMAT, sample_count: 1, multiplier: 1, debug_ids: false,
+            blend_first_object: 0,
+        }).unwrap();
+        let scene = r.rt_scene().expect("inline ray scene");
+        r.update(&ctx.queue, &Camera::new(Vec3::ZERO, 0., 0., W as f32 / H as f32));
+        assert!(scene.prepare(&r.look) && scene.live(), "wall TLAS: {:?}", scene.stats());
+
+        const PROBE: &str = r#"
+@group(1) @binding(0) var<storage, read_write> result: array<vec4f, 8>;
+
+fn wall_hit(x: f32) -> vec4f {
+    let h = rt_hit(vec3f(x, -0.25, 0.), vec3f(0., 0., -1.), 0.005, 10.);
+    if (!h.hit || abs(h.t - 2.) > 1e-4) { return vec4f(-1.); }
+    return vec4f(h.n.x, h.rough, h.metal, h.albedo.r);
+}
+
+// Average across a patch so the test does not depend on a particular noise seed.
+fn panel(code: f32, shore: f32, shelter: f32, rain: f32, metal: f32) -> vec4f {
+    var total = vec4f(0.);
+    for (var i = 0; i < 64; i++) {
+        let p = vec3f(f32(i % 8) * 0.35, SKY_SEA_Y, f32(i / 8) * 0.35);
+        let exposure = finish_exposure(p, 1., shore, shelter);
+        let layer = finish_layer(vec3f(0.5), vec2f(0.36, metal), code, p, 1., exposure, rain);
+        total += vec4f(layer.rm, layer.color.rb);
+    }
+    return total / 64.;
+}
+
+@compute @workgroup_size(1)
+fn read_materials() {
+    result[0] = wall_hit(-0.5);
+    result[1] = wall_hit(0.5);
+    result[2] = panel(FINISH_IRON, 0., 0., 0., 1.);
+    result[3] = panel(FINISH_IRON, 0., 0., 1., 1.);
+    result[4] = panel(FINISH_IRON, -400., 0., 0., 1.);
+    result[5] = panel(FINISH_IRON, 0., 1., 0., 1.);
+    result[6] = panel(FINISH_STAINLESS, 0., 0., 0., 1.);
+    result[7] = panel(FINISH_PAINTED_STEEL, 0., 1., 1., 0.);
+}
+"#;
+        const KIT_PROBE: &str = r#"
+@group(1) @binding(0) var<storage, read_write> result: array<vec4f, 8>;
+
+@compute @workgroup_size(1)
+fn read_kit() {
+    let seam = vec2f(0.42, 1.);
+    let pending = finish_streamed(vec4f(0.), seam, 0., false);
+    let loaded = finish_streamed(vec4f(1., 0.84, 0., 1.), seam, 0., false);
+    result[0] = vec4f(pending, loaded);
+    result[1] = vec4f(finish_roof_roughness(seam.x, seam.y, 0.78),
+                      finish_roof_roughness(0.34, 0., 0.78), 0., 0.);
+}
+"#;
+        let [finish, roof, ..] = hit_probe(&ctx, scene, KIT_PROBE, "read_kit")();
+        for (actual, expected) in finish.into_iter().zip([0.42, 1., 0.84, 0.]) {
+            assert!((actual - expected).abs() < 1e-4, "wrong pending or mapped kit finish {finish:?}");
+        }
+        assert!((roof[0] - 0.42).abs() < 1e-4, "metal top lost its roughness {roof:?}");
+        assert!((roof[1] - 0.78).abs() < 1e-4, "dry mineral roof lost its roughness floor {roof:?}");
+
+        let read = hit_probe(&ctx, scene, PROBE, "read_materials");
+        let cold = read();
+        for hit in &cold[..2] {
+            assert!(hit[0].abs() < 1e-4 && hit[2] < 0.1, "unexpected unloaded surface {hit:?}");
+        }
+        let layer = eo_assets::kit::BakedMaps {
+            res: RES, metres_per_tile: 1.,
+            albedo: [180, 180, 180, 255].repeat(RES * RES),
+            normal: (0..RES * RES).flat_map(|i| {
+                if i % RES < RES / 2 { [204, 128, 230, 255] } else { [51, 128, 230, 255] }
+            }).collect(),
+            orm: (0..RES * RES).flat_map(|i| {
+                if i % RES < RES / 2 { [255, 51, 255, 255] } else { [255, 204, 0, 255] }
+            }).collect(),
+        };
+        r.upload_kit(&ctx.queue, &eo_render::KitUpload::build(&[layer])).unwrap();
+        let samples = read();
+        eprintln!("{} physical material hits and exposure {samples:?}", ctx.info.name);
+        assert!(samples.iter().flatten().all(|x| x.is_finite()));
+        let [bare, matte, coast, wet, inland, sheltered, stainless, paint] = samples;
+        for (hit, nx, rough, metal) in [(bare, 0.6, 0.2, 1.), (matte, -0.6, 0.8, 0.)] {
+            assert!((hit[0] - nx).abs() < 0.01, "wrong UV relief {hit:?}, expected normal.x {nx}");
+            assert!((hit[1] - rough).abs() < 0.01 && (hit[2] - metal).abs() < 0.01,
+                "wrong UV finish {hit:?}, expected roughness {rough}, metalness {metal}");
+        }
+        assert!(bare[3] < 0.01 && matte[3] > 0.4, "only the dielectric should return diffuse light");
+        assert!(coast[0] > inland[0] && coast[1] < inland[1] && coast[2] > coast[3], "missing coastal oxidation");
+        assert!(wet[0] < coast[0], "rain should narrow the reflection");
+        assert!((wet[1] - coast[1]).abs() < 1e-4, "rain must leave the oxide coverage intact");
+        for protected in [sheltered, stainless] {
+            assert!(protected[1] > 0.99 && (protected[2] - protected[3]).abs() < 0.01, "unexpected rust {protected:?}");
+        }
+        assert!(paint[1] < 0.01, "wet intact paint must remain dielectric");
+    });
 }

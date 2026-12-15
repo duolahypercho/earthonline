@@ -12,6 +12,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub mod nursery;
+
 pub const DIR: &str = "public/assets/vegetation/photoreal";
 pub const PROVENANCE: &str = "photoreal-trees-v1.provenance.json";
 
@@ -96,6 +98,10 @@ pub const STREET_FORMS: [(&str, &str); 4] = [("street-round", "heartleaf"), ("st
 /// One exported tree (`photoreal-export.py`'s `.eotree`) as the bake's mesh.
 pub fn read_tree(path: &Path) -> Result<eo_props::eztree::EzMesh> {
     let b = std::fs::read(path).with_context(|| path.display().to_string())?;
+    decode_tree(path, &b)
+}
+
+fn decode_tree(path: &Path, b: &[u8]) -> Result<eo_props::eztree::EzMesh> {
     if b.len() < 16 || &b[..8] != b"EOPTREE1" {
         bail!("{}: not an EOPTREE1 file", path.display());
     }
