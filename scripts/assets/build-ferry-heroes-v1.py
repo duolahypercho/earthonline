@@ -707,18 +707,41 @@ def build_atlas_departures_sign(masters):
     led_h = y_hdr - y_bot               # 2376 px (6 rows x 396 px each!)
     hdr_h = H - y_hdr                   # 1147 px
 
-    # 1. Upper dark-bronze header & raised brass lettering (`FERRY DEPARTURES - GATES B C E F G`)
+    # 1. Upper crisp high-contrast `FERRY DEPARTURES` + crimson digital clock `1:29` header (`emissive-glass`,
+    #    matte rough `0.62`, metallic `0.0` so ceiling beam shadows NEVER darken or hide the title!).
     hdr_src = bl_src[336:512, :, :]
-    hdr_up = unsharp_srgb(lanczos3_resize(hdr_src, hdr_h, W), amount=0.55, passes=2)
-    hdr_lin = srgb_decode(hdr_up)
+    hdr_up = unsharp_srgb(lanczos3_resize(hdr_src, hdr_h, W), amount=0.65, passes=2)
     hdr_lum = luma_rgb(hdr_up)
-    hdr_brass = ss_np(0.32, 0.62, hdr_lum)
-    fine_h = hash_noise_2d(hdr_h, W, 512, 512, 2201)
-    alb[y_hdr:] = np.clip(hdr_lin * (np.float32(0.95) + np.float32(0.10) * fine_h[:, :, None]), 0.03, 0.85)
-    rough[y_hdr:] = np.clip(np.float32(0.38) - hdr_brass * np.float32(0.14) + (fine_h - np.float32(0.5)) * np.float32(0.06), 0.20, 0.48)
-    metal[y_hdr:] = np.clip(np.float32(0.78) + hdr_brass * np.float32(0.12), 0.72, 0.92)
-    ao[y_hdr:] = np.clip(np.float32(0.88) + hdr_brass * np.float32(0.12), 0.75, 1.0)
-    height[y_hdr:] = hdr_brass * np.float32(0.42) + (fine_h - np.float32(0.5)) * np.float32(0.05)
+    hdr_txt = ss_np(0.24, 0.56, hdr_lum)
+    # Deep matte dark-slate header backing + crisp bright warm-amber/gold `FERRY DEPARTURES` lettering
+    dark_hdr = np.array([0.028, 0.026, 0.025], dtype=np.float32)
+    gold_hdr = np.array([0.96, 0.78, 0.38], dtype=np.float32)
+    hdr_lin = dark_hdr * (np.float32(1.0) - hdr_txt[:, :, None]) + gold_hdr * hdr_txt[:, :, None]
+    # Crisp pure-numpy red LED clock `1:29` in the right corner (matching Real Vlog #11's red header clock!)
+    _DIG57 = {
+        '1': ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+        '2': ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
+        '9': ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+        ':': ["00000", "00100", "00100", "00000", "00100", "00100", "00000"],
+    }
+    clk_x0 = W - 820
+    clk_y0 = (hdr_h - 7 * 52) // 2
+    hdr_lin[clk_y0 - 40:clk_y0 + 7 * 52 + 40, clk_x0 - 45:W - 110] = dark_hdr
+    red_led = np.array([0.98, 0.09, 0.06], dtype=np.float32)
+    for ci, ch in enumerate("1:29"):
+        bmp = _DIG57[ch]
+        for row_i, row_s in enumerate(bmp):
+            for col_i, bit in enumerate(row_s):
+                if bit == '1':
+                    # Flip row_i because Blender UV v=0 is bottom, v=1 is top
+                    yy0 = clk_y0 + (6 - row_i) * 52
+                    xx0 = clk_x0 + ci * 168 + col_i * 28
+                    hdr_lin[yy0 + 4:yy0 + 46, xx0 + 3:xx0 + 25] = red_led
+    alb[y_hdr:] = np.clip(hdr_lin, 0.025, 0.98)
+    rough[y_hdr:] = np.float32(0.62)
+    metal[y_hdr:] = np.float32(0.0)
+    ao[y_hdr:] = np.float32(1.0)
+    height[y_hdr:] = hdr_txt * np.float32(0.08)
 
     # 2. Middle 6-row recessed dark-glass amber LED display (6 unique SF Bay Ferry routes!)
     led_6row = _compose_departures_6row_led(bl_src)
@@ -1871,65 +1894,52 @@ def build_ferry_departures_sign(m):
     uv_bronze = (0.02, 0.02, 0.48, 0.12)
     uv_steel = (0.52, 0.02, 0.98, 0.12)
 
-    # 1. Main beveled dark-bronze signboard cabinet (x in [-2.40, +2.40], y in [0.00, 1.05], z in [-0.12, +0.12])
-    # Main recessed body core
-    box_uv(m, (-2.34, 0.04, -0.095), (2.34, 1.01, 0.095), uv_bronze, 'departures_bronze_frame:bronze')
+    # 1. Tall prominent beveled dark-bronze signboard cabinet (x in [-2.40, +2.40], y in [-0.34, +1.02],
+    #    extending downward so the board reads bold and tall like Real Vlog #11 while hanger rods STILL stop
+    #    strictly at `y = 1.25 m` -> world `4.92 m = Y_CEIL_1F`, 28 cm BELOW the 2F mosaic floor — ZERO poke-through!).
+    box_uv(m, (-2.34, -0.30, -0.095), (2.34, 0.98, 0.095), uv_bronze, 'departures_bronze_frame:bronze')
     # Molded top cornice & bottom sill rails extending full 4.80 m W x 0.24 m D
-    box_uv(m, (-2.40, 0.99, -0.120), (2.40, 1.05, 0.120), uv_bronze, 'departures_bronze_frame:bronze')
-    box_uv(m, (-2.37, 0.95, -0.108), (2.37, 0.99, 0.108), uv_bronze, 'departures_bronze_frame:bronze')
-    box_uv(m, (-2.40, 0.00, -0.120), (2.40, 0.05, 0.120), uv_bronze, 'departures_bronze_frame:bronze')
-    # Mid divider horizontal transom bar separating header from LED screens (`y = 0.65..0.70`)
-    box_uv(m, (-2.38, 0.655, -0.114), (2.38, 0.700, 0.114), uv_bronze, 'departures_bronze_frame:bronze')
-    # 4 vertical architectural pilasters framing left/right end caps (full height) + center divider
-    # stopping cleanly at `y = 0.665` BELOW the horizontal transom bar so `FERRY DEPARTURES` reads 100% unobstructed!
-    for (x0, x1) in [(-2.40, -2.26), (-2.12, -2.02), (2.02, 2.12), (2.26, 2.40)]:
-        box_uv(m, (x0, 0.04, -0.112), (x1, 1.00, 0.112), uv_bronze, 'departures_bronze_frame:bronze')
-    box_uv(m, (-0.08, 0.04, -0.112), (0.08, 0.665, 0.112), uv_bronze, 'departures_bronze_frame:bronze')
+    box_uv(m, (-2.40, 0.96, -0.120), (2.40, 1.02, 0.120), uv_bronze, 'departures_bronze_frame:bronze')
+    box_uv(m, (-2.37, 0.92, -0.108), (2.37, 0.96, 0.108), uv_bronze, 'departures_bronze_frame:bronze')
+    box_uv(m, (-2.40, -0.34, -0.120), (2.40, -0.29, 0.120), uv_bronze, 'departures_bronze_frame:bronze')
+    # Mid divider horizontal transom bar separating header from LED screens (`y = 0.56..0.60`)
+    box_uv(m, (-2.38, 0.560, -0.114), (2.38, 0.600, 0.114), uv_bronze, 'departures_bronze_frame:bronze')
+    # Outer vertical architectural pilasters framing left/right end caps + center divider strictly below header!
+    for (x0, x1) in [(-2.40, -2.26), (2.26, 2.40)]:
+        box_uv(m, (x0, -0.30, -0.112), (x1, 0.97, 0.112), uv_bronze, 'departures_bronze_frame:bronze')
+    box_uv(m, (-0.07, -0.30, -0.112), (0.07, 0.565, 0.112), uv_bronze, 'departures_bronze_frame:bronze')
 
     # Decorative cast-bronze corner rivet bosses on both faces (never blocking header!)
     for sz in (-1.0, 1.0):
-        for rx in (-2.33, -2.07, 2.07, 2.33):
-            for ry in (0.10, 0.678, 0.94):
+        for rx in (-2.33, 2.33):
+            for ry in (-0.22, 0.580, 0.90):
                 lathe_uv(
                     m, [(0.016, 0.0), (0.016, 0.007), (0.009, 0.012)], 6, uv_bronze,
                     'departures_bronze_frame:bronze', at=(rx, ry, sz * 0.112), axis=(0, 0, sz), caps=(False, True),
                 )
-        for ry in (0.10, 0.678):
-            lathe_uv(
-                m, [(0.016, 0.0), (0.016, 0.007), (0.009, 0.012)], 6, uv_bronze,
-                'departures_bronze_frame:bronze', at=(0.0, ry, sz * 0.112), axis=(0, 0, sz), caps=(False, True),
-            )
 
-    # 2. Double-sided readable FERRY DEPARTURES header & twin amber-LED schedule displays!
+    # 2. Double-sided BOLD luminous `FERRY DEPARTURES   1:29` header & tall twin amber-LED schedule displays!
     for face_neg_z in (True, False):
-        zf_hdr = -0.106 if face_neg_z else 0.106
+        zf_hdr = -0.104 if face_neg_z else 0.104
         zf_led = -0.100 if face_neg_z else 0.100
-        # Centered raised-brass `FERRY DEPARTURES - GATES B C E F G` header plaque (`1.26 m W x 0.255 m H`, 100% unobstructed!)
-        front_sign_quad(m, -0.63, 0.63, 0.700, 0.955, zf_hdr, uv_hdr, 'departures_bronze_frame:bronze', face_front_neg_z=face_neg_z)
-        # Flanking horizontal brass architectural molding strips beside the header
-        for sx in (-1.0, 1.0):
-            x0, x1 = (0.72, 1.96) if sx > 0 else (-1.96, -0.72)
-            z_b0, z_b1 = (-0.112, -0.095) if face_neg_z else (0.095, 0.112)
-            box_uv(m, (x0, 0.812, z_b0), (x1, 0.842, z_b1), uv_bronze, 'departures_bronze_frame:bronze')
-
-        # Twin amber-LED schedule displays (`y = 0.06..0.65`, height = 0.59 m):
-        # Exact BL 3-row aspect: 472 px wide / 181 px tall = 2.61:1!
-        # At height 0.59 m -> exact natural width = 0.59 * 2.61 = 1.54 m!
-        # Left bay (from viewer's perspective): x in [+0.14, +1.96] (1.82 m) -> let's use [+0.16, +1.86] (1.70 m W x 0.59 m H = 2.88:1 -> <10% aspect delta, ZERO noticeable stretch!)
+        # Full-width luminous matte `FERRY DEPARTURES  1:29` header (`4.44 m W x 0.34 m H`, 100% readable!)
+        front_sign_quad(m, -2.22, 2.22, 0.605, 0.945, zf_hdr, uv_hdr, 'departures_led_glass:emissive-glass', face_front_neg_z=face_neg_z)
+        # Tall twin amber-LED schedule displays (`y = -0.28..+0.55`, height = 0.83 m!)
         if face_neg_z:
             # Facing -Z: viewer's left is +X, viewer's right is -X
-            front_sign_quad(m, 0.16, 1.94, 0.065, 0.645, zf_led, uv_led_left, 'departures_led_glass:emissive-glass', face_front_neg_z=True)
-            front_sign_quad(m, -1.94, -0.16, 0.065, 0.645, zf_led, uv_led_right, 'departures_led_glass:emissive-glass', face_front_neg_z=True)
+            front_sign_quad(m, 0.10, 2.22, -0.280, 0.550, zf_led, uv_led_left, 'departures_led_glass:emissive-glass', face_front_neg_z=True)
+            front_sign_quad(m, -2.22, -0.10, -0.280, 0.550, zf_led, uv_led_right, 'departures_led_glass:emissive-glass', face_front_neg_z=True)
         else:
             # Facing +Z: viewer's left is -X, viewer's right is +X
-            front_sign_quad(m, -1.94, -0.16, 0.065, 0.645, zf_led, uv_led_left, 'departures_led_glass:emissive-glass', face_front_neg_z=False)
-            front_sign_quad(m, 0.16, 1.94, 0.065, 0.645, zf_led, uv_led_right, 'departures_led_glass:emissive-glass', face_front_neg_z=False)
+            front_sign_quad(m, -2.22, -0.10, -0.280, 0.550, zf_led, uv_led_left, 'departures_led_glass:emissive-glass', face_front_neg_z=False)
+            front_sign_quad(m, 0.10, 2.22, -0.280, 0.550, zf_led, uv_led_right, 'departures_led_glass:emissive-glass', face_front_neg_z=False)
 
-    # 3. Twin gunmetal-steel vertical suspension rods, clevis collars & ceiling escutcheon plates (`y = 1.05..1.25 m`)
+    # 3. Twin gunmetal-steel vertical suspension rods, clevis collars & ceiling escutcheon plates (`y = 1.02..1.25 m`,
+    #    seating flush at exact `Y_CEIL_1F = 4.92 m`, strictly 28 cm below the 2F mosaic floor!)
     for sx in (-1.65, 1.65):
         rod_prof = [
-            (0.055, 1.045), (0.055, 1.068), (0.026, 1.078),
-            (0.022, 1.085), (0.022, 1.222),
+            (0.055, 1.015), (0.055, 1.045), (0.026, 1.060),
+            (0.022, 1.070), (0.022, 1.222),
             (0.068, 1.228), (0.068, 1.250),
         ]
         lathe_uv(m, rod_prof, 10, uv_steel, 'departures_hanger_steel:iron', at=(sx, 0.0, 0.0), caps=(True, True))
@@ -1939,7 +1949,7 @@ def build_ferry_departures_sign(m):
         'doubleSided': True,
         'widthM': 4.80,
         'depthM': 0.24,
-        'heightM': 1.25,
+        'heightM': 1.59,
     }
 
 

@@ -508,19 +508,19 @@
     "ferryDeparturesSign": {
       "path": "public/assets/street-props/ferryDeparturesSign-v1.glb",
       "url": "/assets/street-props/ferryDeparturesSign-v1.glb",
-      "sha256": "e7946aa3f5c4d93ff9f49b97c0550b9a641feed79a34fb5032f3ca74294a70c9",
-      "bytes": 3493992,
-      "triangles": 1236,
+      "sha256": "af9739e1be8c73aa9e836cea950c944b0219a114daad37c04e8c3194c3b1413d",
+      "bytes": 2628748,
+      "triangles": 716,
       "triangleBudget": 1800,
       "dimensionsM": [
         4.8,
-        1.25,
+        1.59,
         0.248
       ],
       "boundsM": {
         "min": [
           -2.4,
-          0,
+          -0.34,
           -0.124
         ],
         "max": [
@@ -561,7 +561,7 @@
             4096,
             4096
           ],
-          "bytes": 1386166
+          "bytes": 923005
         },
         {
           "mime": "image/jpeg",
@@ -570,7 +570,7 @@
             4096,
             4096
           ],
-          "bytes": 1181955
+          "bytes": 1129934
         },
         {
           "mime": "image/jpeg",
@@ -579,13 +579,13 @@
             4096,
             4096
           ],
-          "bytes": 854291
+          "bytes": 534470
         }
       ],
       "source": {
         "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
         "script": "scripts/assets/build-ferry-heroes-v1.py",
-        "scriptSha256": "04b76af8501415596c80d0c9ef40fb619fc818d69cf8f97eb8f985f38b0d561b",
+        "scriptSha256": "2f397ed1491b946d89b77526f833fd1ddc398981f9878be79e9192e11b5a3452",
         "blender": "5.3.0",
         "license": "CC0-1.0"
       },
@@ -593,7 +593,7 @@
       "doubleSided": true,
       "widthM": 4.8,
       "depthM": 0.24,
-      "heightM": 1.25
+      "heightM": 1.59
     },
     "ferryGourmetCounter": {
       "path": "public/assets/street-props/ferryGourmetCounter-v1.glb",
