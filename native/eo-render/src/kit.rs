@@ -1423,10 +1423,30 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         let mut planned = planned;
         // (`--enterable-houses`) the front door the near pack draws apart
         let door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
+        let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
         for (k, rung) in [if ft != 0 { 3u32 } else { 0 }, 2].into_iter().enumerate() {
             // (`--window-depth`) the near rung's ribbons behind piers and floor bands drawn as the openings they leave
             let split = if wd && rung == 0 { split_ribbons(&planned.plan) } else { None };
             let whole = split.map(|p| std::mem::replace(&mut planned.plan, p));
+            // (`--doelger-blueprint`, RUNG_NEAR) Cut open-sky roof openings (Center Patio,
+            // Entry Stair Lightwell, Hall/Bath Skylights) before `build_rung_split` so the
+            // roof mesh genuinely opens to the sky; reuse `inner` below for non-furnished houses.
+            let mut precomputed_inner: Option<crate::enterable::Interior> = None;
+            let mut saved_roof_parts: Option<Vec<eo_kit::elevation::Part>> = None;
+            if k == 0 && eo_kit::house_plans::doelger_active() {
+                if let (Some(d), Some(_)) = (&door, &set.streets) {
+                    let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+                    let inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
+                    if !inner.sky_cutouts.is_empty() {
+                        if whole.is_none() {
+                            saved_roof_parts = Some(planned.plan.parts.clone());
+                        }
+                        let sky_rects: Vec<[f64; 4]> = inner.sky_cutouts.iter().map(|c| c.rect).collect();
+                        eo_kit::elevation::cut_roof_slab_openings(&mut planned.plan, &d.basis, &sky_rects);
+                    }
+                    precomputed_inner = Some(inner);
+                }
+            }
             let mut mesh = match (&door, k == 0) {
                 (Some(d), true) => {
                     let open_garage = crate::enterable::furnished_building() == Some(b) && crate::enterable::house_interior_detail();
@@ -1442,19 +1462,31 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                                 && matches!(p.kind.as_str(), "frame" | "glass")
                                 && garage_bounds.iter().any(|&(s0, s1, y0, y1)| p.s0 >= s0 && p.s1 <= s1 && p.y0 >= y0 && p.y1 <= y1)
                         };
+                        let is_hero_gate = |p: &eo_kit::elevation::Part| entry_gate.as_ref().is_some_and(|g| g.is_gate_part(p));
                         // Remove closed ground-floor garage roller curtain, close-detail slats/panels/lites/handle,
+                        // static entry gate parts (driven interactively via `house_furnishings.rs` + `house_interact.rs`),
                         // and low-hanging `--kit-detail` porch-mouth lanterns that obstruct stair headroom.
                         planned.plan.parts = saved_parts
                             .iter()
                             .filter(|p| {
                                 d.is_door_part(p)
-                                    || (!matches!(
-                                        p.kind.as_str(),
-                                        "roller-door" | "roller-slat" | "roller-bar" | "door-rib" | "door-panel" | "roller-hardware" | "porch-lantern"
-                                    ) && !matches!(
-                                        p.meta.get("part").and_then(|v| v.as_str()),
-                                        Some("door-panel" | "door-rib" | "door-lite" | "garage-handle")
-                                    ) && p.meta.get("porchLantern").is_none()
+                                    || (!is_hero_gate(p)
+                                        && !matches!(
+                                            p.kind.as_str(),
+                                            "roller-door"
+                                                | "roller-slat"
+                                                | "roller-bar"
+                                                | "door-rib"
+                                                | "door-panel"
+                                                | "roller-hardware"
+                                                | "porch-lantern"
+                                                | "vestibule-door"
+                                                | "vestibule-door-frame"
+                                                | "vestibule-door-knob"
+                                        ) && !matches!(
+                                            p.meta.get("part").and_then(|v| v.as_str()),
+                                            Some("door-panel" | "door-rib" | "door-lite" | "garage-handle")
+                                        ) && p.meta.get("porchLantern").is_none()
                                         && !(p.kind == "door-lite" && p.storey == Some(0))
                                         && !in_garage_opening(p))
                             })
@@ -1486,6 +1518,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let occluders = if wd { reveal_occluders(&planned.plan) } else { vec![] };
             if let Some(p) = whole {
                 planned.plan = p;
+            } else if let Some(parts) = saved_roof_parts {
+                planned.plan.parts = parts;
             }
             let pack = &mut packs[k];
             let mut ft_top: Option<f32> = None; // the envelope walls' top
@@ -1653,8 +1687,10 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             // (skipped for a building whose full interior finish shell is rendered via `house_furnishings.rs`).
             if k == 0 && crate::enterable::furnished_building() != Some(b) {
                 if let (Some(d), Some(_)) = (&door, &set.streets) {
-                    let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
-                    let inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
+                    let inner = precomputed_inner.take().unwrap_or_else(|| {
+                        let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+                        crate::enterable::interior_of(&planned, d, base_y, &ring, b)
+                    });
                     let detail = crate::enterable::house_interior_detail();
                     let pack_col = |rgb: u32, pal: u8| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
                     let pal_oak = *set.palette_index.get("wood-siding").unwrap_or(&skirt_pal);
@@ -1964,6 +2000,9 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
                 h.update(&std::fs::read(root.join("public/data/sf/house-plans.json")).unwrap_or_default());
             }
         }
+    }
+    if eo_kit::house_plans::doelger_active() {
+        h.update(b"doelger-blueprint-v1");
     }
     if streets {
         // Slice 4: floors and skirts stand on the street surface.

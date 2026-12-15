@@ -21,12 +21,15 @@ use crate::house_furnishings::{DynamicGarageDoor, DynamicVertSpan, StuccoHouseDy
 use crate::kit_doors::KitDoors;
 
 const INTERIOR_DOOR_SWING_S: f64 = 0.48;
+const ENTRY_GATE_SWING_S: f64 = 0.58;
+const ENTRY_GATE_APPROACH_M: f64 = 1.85;
 const GARAGE_DOOR_TRAVEL_S: f64 = 3.10;
 const RAY_REACH_M: f64 = 3.60;
 const PROXIMITY_REACH_M: f64 = 1.95;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InteractTarget {
+    EntryGate,
     FrontDoor,
     InteriorDoor(usize),
     GarageWallButton,
@@ -62,6 +65,11 @@ struct ActiveReach {
 /// inside the featured furnished stucco-row house.
 pub struct HouseInteraction {
     dyn_data: StuccoHouseDynamic,
+    entry_gate_open: bool,
+    entry_gate_frac: f64,
+    entry_gate_dirty: bool,
+    entry_gate_collider: Option<MovableBox>,
+    entry_gate_manual_closed: bool,
     front_door_angle: f64,
     front_door_open: bool,
     front_door_dirty: bool,
@@ -252,6 +260,11 @@ impl HouseInteraction {
         let live_lights = dyn_data.base_lights.clone();
         Self {
             dyn_data,
+            entry_gate_open: false,
+            entry_gate_frac: 0.0,
+            entry_gate_dirty: false,
+            entry_gate_collider: None,
+            entry_gate_manual_closed: false,
             front_door_angle: 0.0,
             front_door_open: false,
             front_door_dirty: false,
@@ -305,6 +318,25 @@ impl HouseInteraction {
         self.garage_open
     }
 
+    #[allow(dead_code)]
+    pub fn entry_gate_is_open(&self) -> bool {
+        self.entry_gate_open
+    }
+
+    #[allow(dead_code)]
+    pub fn entry_gate_open_fraction(&self) -> f64 {
+        self.entry_gate_frac
+    }
+
+    #[allow(dead_code)]
+    pub fn set_entry_gate_open(&mut self, open: bool) {
+        if self.entry_gate_open != open {
+            self.entry_gate_open = open;
+            self.entry_gate_dirty = true;
+            self.entry_gate_manual_closed = !open;
+        }
+    }
+
     pub fn wall_button_stand_pose(&self) -> Option<(DVec3, f64)> {
         self.dyn_data
             .wall_button
@@ -316,10 +348,16 @@ impl HouseInteraction {
         self.dyn_data.fireplace.as_ref().map(|f| DVec3::from_array(f.world_pos))
     }
 
-    /// Spawn or remove dynamic Rapier `MovableBox` colliders for all closed interior doors and
-    /// the closed sectional garage door as the enterable house shell opens/closes.
+    /// Spawn or remove dynamic Rapier `MovableBox` colliders for the entry gate, all closed
+    /// interior doors, and the closed sectional garage door as the enterable house shell opens/closes.
     pub fn ensure_colliders(&mut self, cw: &mut CollisionWorld, house_open: bool) {
         if house_open && !self.colliders_spawned {
+            if let Some(eg) = &self.dyn_data.entry_gate {
+                let a = smoothstep(self.entry_gate_frac) * eg.swing_rad;
+                let hinge = DVec3::from_array(eg.hinge);
+                let centre = hinge + DQuat::from_rotation_y(a) * (DVec3::from_array(eg.closed_centre) - hinge);
+                self.entry_gate_collider = Some(MovableBox::new(cw, DVec3::from_array(eg.half), centre, eg.closed_yaw + a));
+            }
             for (def, st) in self.dyn_data.interior_doors.iter().zip(self.interior_doors.iter_mut()) {
                 let a = smoothstep(st.frac) * def.swing_rad;
                 let hinge = DVec3::from_array(def.hinge);
@@ -337,6 +375,9 @@ impl HouseInteraction {
             }
             self.colliders_spawned = true;
         } else if !house_open && self.colliders_spawned {
+            if let Some(c) = self.entry_gate_collider.take() {
+                c.remove(cw);
+            }
             for st in &mut self.interior_doors {
                 if let Some(c) = st.collider.take() {
                     c.remove(cw);
@@ -348,6 +389,35 @@ impl HouseInteraction {
             self.garage_barrier_active = false;
             self.colliders_spawned = false;
         }
+    }
+
+    fn entry_gate_aabb(&self) -> Option<([f64; 3], [f64; 3])> {
+        let eg = self.dyn_data.entry_gate.as_ref()?;
+        let a = smoothstep(self.entry_gate_frac) * eg.swing_rad;
+        let hinge = DVec3::from_array(eg.hinge);
+        let rot = DQuat::from_rotation_y(a);
+        let centre = hinge + rot * (DVec3::from_array(eg.closed_centre) - hinge);
+        let leaf_rot = DQuat::from_rotation_y(eg.closed_yaw + a);
+        let h = DVec3::from_array(eg.half) + DVec3::new(0.08, 0.04, 0.08);
+        let mut lo = DVec3::splat(f64::INFINITY);
+        let mut hi = DVec3::splat(f64::NEG_INFINITY);
+        for sx in [-1.0, 1.0] {
+            for sy in [-1.0, 1.0] {
+                for sz in [-1.0, 1.0] {
+                    let p = centre + leaf_rot * DVec3::new(h.x * sx, h.y * sy, h.z * sz);
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        Some((lo.to_array(), hi.to_array()))
+    }
+
+    fn entry_gate_handle_world(&self) -> Option<Vec3> {
+        let eg = self.dyn_data.entry_gate.as_ref()?;
+        let a = (smoothstep(self.entry_gate_frac) * eg.swing_rad) as f32;
+        let pivot = DVec3::from_array(eg.hinge).as_vec3();
+        Some(pivot + Quat::from_rotation_y(a) * (DVec3::from_array(eg.handle_world).as_vec3() - pivot))
     }
 
     /// Current live AABB of interior door `idx` (handles both closed and open orientations for picking).
@@ -400,6 +470,13 @@ impl HouseInteraction {
 
     fn label_for(&self, target: InteractTarget) -> String {
         match target {
+            InteractTarget::EntryGate => {
+                if self.entry_gate_open {
+                    "Close Entry Gate".into()
+                } else {
+                    "Open Entry Gate".into()
+                }
+            }
             InteractTarget::FrontDoor => {
                 if self.front_door_open {
                     "Close Front Door".into()
@@ -480,6 +557,9 @@ impl HouseInteraction {
         if let Some(wb) = &self.dyn_data.wall_button {
             consider_ray(InteractTarget::GarageWallButton, wb.pick_min, wb.pick_max, 0.35);
         }
+        if let Some((lo, hi)) = self.entry_gate_aabb() {
+            consider_ray(InteractTarget::EntryGate, lo, hi, 0.12);
+        }
         if let Some((lo, hi)) = self.front_door_aabb() {
             consider_ray(InteractTarget::FrontDoor, lo, hi, 0.08);
         }
@@ -542,6 +622,9 @@ impl HouseInteraction {
         if let Some(wb) = &self.dyn_data.wall_button {
             consider_prox(InteractTarget::GarageWallButton, wb.world_pos, 1.95, 0.45);
         }
+        if let Some(hp) = self.entry_gate_handle_world() {
+            consider_prox(InteractTarget::EntryGate, [hp.x as f64, hp.y as f64, hp.z as f64], PROXIMITY_REACH_M + 0.30, 0.28);
+        }
         if let Some(fd) = &self.dyn_data.front_door {
             consider_prox(InteractTarget::FrontDoor, fd.handle_world, PROXIMITY_REACH_M, 0.25);
         }
@@ -589,6 +672,18 @@ impl HouseInteraction {
         _cw: &mut CollisionWorld,
     ) -> bool {
         match target {
+            InteractTarget::EntryGate => {
+                if self.dyn_data.entry_gate.is_none() {
+                    return false;
+                }
+                self.entry_gate_open = !self.entry_gate_open;
+                self.entry_gate_dirty = true;
+                self.entry_gate_manual_closed = !self.entry_gate_open;
+                if let Some(h) = self.entry_gate_handle_world() {
+                    self.start_reach(h, ReachKind::DoorHandle, 0.56);
+                }
+                true
+            }
             InteractTarget::FrontDoor => {
                 if let Some(kd) = kit_doors
                     && let Some(opened) = kd.toggle_front_door(self.dyn_data.building)
@@ -714,6 +809,24 @@ impl HouseInteraction {
     /// Returns `true` while she should pause for the swinging door right in front of her.
     pub fn script_open_nearby_doors(&mut self, feet: DVec3, kit_doors: &mut KitDoors) -> bool {
         let mut wait_for_swing = false;
+        // Street-facing wrought-iron tunnel security gate
+        if let Some(eg) = &self.dyn_data.entry_gate {
+            let d = (eg.closed_centre[0] - feet.x).hypot(eg.closed_centre[2] - feet.z);
+            let dy = (eg.hinge[1] - feet.y).abs();
+            if d < 1.55 && dy < 1.05 {
+                if !self.entry_gate_open {
+                    self.entry_gate_open = true;
+                    self.entry_gate_dirty = true;
+                    self.entry_gate_manual_closed = false;
+                    if let Some(h) = self.entry_gate_handle_world() {
+                        self.start_reach(h, ReachKind::DoorHandle, 0.56);
+                    }
+                }
+                if self.entry_gate_frac < 0.78 {
+                    wait_for_swing = true;
+                }
+            }
+        }
         // Front house door
         if let Some(fd) = &self.dyn_data.front_door {
             let d = (fd.handle_world[0] - feet.x).hypot(fd.handle_world[2] - feet.z);
@@ -780,6 +893,41 @@ impl HouseInteraction {
                 if (angle_rad - self.front_door_angle).abs() > 1e-5 {
                     self.front_door_angle = angle_rad;
                     self.front_door_dirty = true;
+                }
+            }
+        }
+
+        // Advance street-facing wrought-iron tunnel entry gate (automatic gentle swing-open on
+        // player approach when unlocked + smooth click/E toggle) and update its Rapier collider
+        if let Some(eg) = self.dyn_data.entry_gate.clone() {
+            let feet = player.position(cw);
+            let dist = (eg.closed_centre[0] - feet.x).hypot(eg.closed_centre[2] - feet.z);
+            let dy = (eg.hinge[1] - feet.y).abs();
+            if dist > 2.40 {
+                self.entry_gate_manual_closed = false;
+            }
+            if !self.entry_gate_open && !self.entry_gate_manual_closed && dist < ENTRY_GATE_APPROACH_M && dy < 1.05 {
+                self.entry_gate_open = true;
+                self.entry_gate_dirty = true;
+                if self.active_reach.is_none()
+                    && let Some(h) = self.entry_gate_handle_world()
+                {
+                    self.start_reach(h, ReachKind::DoorHandle, 0.54);
+                }
+            }
+            let prev = self.entry_gate_frac;
+            if self.entry_gate_open && self.entry_gate_frac < 1.0 {
+                self.entry_gate_frac = (self.entry_gate_frac + dt / ENTRY_GATE_SWING_S).min(1.0);
+            } else if !self.entry_gate_open && self.entry_gate_frac > 0.0 {
+                self.entry_gate_frac = (self.entry_gate_frac - dt / ENTRY_GATE_SWING_S).max(0.0);
+            }
+            if (self.entry_gate_frac - prev).abs() > 1e-6 {
+                self.entry_gate_dirty = true;
+                let a = smoothstep(self.entry_gate_frac) * eg.swing_rad;
+                let hinge = DVec3::from_array(eg.hinge);
+                let centre = hinge + DQuat::from_rotation_y(a) * (DVec3::from_array(eg.closed_centre) - hinge);
+                if let Some(c) = &self.entry_gate_collider {
+                    c.move_to(cw, centre, eg.closed_yaw + a);
                 }
             }
         }
@@ -975,6 +1123,19 @@ impl HouseInteraction {
                 }
             }
             self.front_door_dirty = false;
+        }
+
+        // 1b. Swinging wrought-iron tunnel entry gate
+        if self.entry_gate_dirty {
+            if let Some(eg) = &self.dyn_data.entry_gate {
+                let pivot = DVec3::from_array(eg.hinge).as_vec3();
+                let a = (smoothstep(self.entry_gate_frac) * eg.swing_rad) as f32;
+                for span in &eg.spans {
+                    let moved = rotate_span_y(span, pivot, a);
+                    renderer.write_vertices(queue, span.vertex_at, &moved);
+                }
+            }
+            self.entry_gate_dirty = false;
         }
 
         // 2. Interior room doors
@@ -1250,6 +1411,38 @@ mod tests {
         hi.press_garage_wall_button();
         assert!(hi.garage_is_open());
         assert!(matches!(hi.player_action_pose(), PlayerActionPose::Reach { kind: ReachKind::WallButton, .. }));
+    }
+
+    #[test]
+    fn entry_gate_starts_closed_and_swings_open_on_click_and_approach() {
+        let eg = crate::house_furnishings::DynamicEntryGate {
+            hinge: [6.04, 0.0, -0.12],
+            closed_centre: [6.82, 1.20, -0.12],
+            half: [0.78, 1.18, 0.04],
+            closed_yaw: 0.0,
+            swing_rad: std::f64::consts::FRAC_PI_2,
+            handle_world: [7.48, 1.05, -0.12],
+            spans: vec![],
+        };
+        let dyn_data = StuccoHouseDynamic {
+            building: 7,
+            entry_gate: Some(eg),
+            ..Default::default()
+        };
+        let mut hi = HouseInteraction::new(dyn_data);
+        assert!(!hi.entry_gate_is_open(), "entry gate must start closed by default");
+        assert_eq!(hi.entry_gate_open_fraction(), 0.0);
+
+        let eye = DVec3::new(6.82, 1.35, 1.30);
+        let fwd = DVec3::new(0.0, -0.05, -1.0).normalize();
+        let feet = DVec3::new(6.82, 0.0, 1.30);
+        let hit = hi.hovered_target(eye, fwd, feet, true);
+        assert_eq!(hit.as_ref().map(|h| h.0), Some(InteractTarget::EntryGate));
+        assert_eq!(hit.as_ref().map(|h| h.1.as_str()), Some("Open Entry Gate"));
+
+        hi.set_entry_gate_open(true);
+        assert!(hi.entry_gate_is_open());
+        assert_eq!(hi.label_for(InteractTarget::EntryGate), "Close Entry Gate");
     }
 
     #[test]

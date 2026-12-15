@@ -2185,6 +2185,10 @@ pub fn street_pbr() -> bool {
 /// slabs), `--row-front-floor` (each planned frame's own front: a stucco row's floor, clutter,
 /// shop lights and back yards) and `--front-yards` (the front yard paved to the facade and
 /// dressed). Each has its `--no-` form. Sets the switch when `flag` is one of them and says so.
+/// `--house-interior-detail` (with `--enterable-houses`, on: realistic room finishes & hero props),
+/// `--doelger-blueprint` (with `--enterable-houses` + `--house-interior-detail`, on: 1940s Outer Sunset
+/// Henry Doelger barrel-bay/open-stair facade, swinging iron tunnel gate & open-sky roof cutouts;
+/// `--no-doelger-blueprint` restores legacy `sunset-classic` + `stucco_row` 1:1).
 /// Every argument parser (this one, `--play`, `--ui`, `--connect`) passes its flags here before
 /// any kit tile is cooked; their tags join the tile cache key, so with a switch off its tiles
 /// are as before.
@@ -4072,10 +4076,11 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         let hero_lib = stucco_house_heroes_idx.and_then(|i| hero_uv0.get(i));
         let (count, dyn_handles) = sh.append(&mut scene, &authored.materials, hero_lib);
         eprintln!(
-            "stucco house interior: {count} draw objects appended ({} interior doors, {} switches, {} seats)",
+            "stucco house interior: {count} draw objects appended ({} interior doors, {} switches, {} seats, entry_gate={})",
             dyn_handles.interior_doors.len(),
             dyn_handles.light_switches.len(),
             dyn_handles.seats.len(),
+            dyn_handles.entry_gate.is_some(),
         );
         stucco_house_dynamic = Some(dyn_handles);
     }

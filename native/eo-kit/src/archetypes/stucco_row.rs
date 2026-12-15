@@ -74,6 +74,28 @@ const STAIR_DOOR: f64 = 2.05;
 pub const STUCCO_ROW_TRIANGLE_BUDGET: f64 = 2200.0;
 const ROOF_PLANT_RESERVE_TRI: f64 = 100.0;
 
+// (`--doelger-blueprint`) Authentic 1940s San Francisco Outer Sunset / Henry Doelger
+// 25-ft residential row-house proportions (calibrated to `sf-building-ds91422` & 37th–43rd Ave).
+const DOELGER_GROUND_STOREY_M: f64 = 2.78;
+const DOELGER_UPPER_STOREY_M: f64 = 3.02; // 2.74 m (9'0") clear under 0.25 m roof slab
+const DOELGER_PARAPET_SHOULDER_M: f64 = 0.66;
+const DOELGER_PARAPET_PEAK_M: f64 = 6.75; // matches sf-building-ds91422 LiDAR 6.77 m
+const DOELGER_END_PIER_M: f64 = 0.14;
+const DOELGER_GARAGE_WIDTH_M: f64 = 2.70;
+const DOELGER_GARAGE_HEIGHT_M: f64 = 2.18;
+const DOELGER_GARAGE_RECESS_M: f64 = 0.40;
+const DOELGER_TUNNEL_PORTAL_W_M: f64 = 1.65;
+const DOELGER_TUNNEL_PORTAL_H_M: f64 = 2.68;
+const DOELGER_TUNNEL_ARCH_RISE_M: f64 = 0.26;
+const DOELGER_OPEN_STAIR_W_M: f64 = 1.52;
+const DOELGER_BAY_SILL_M: f64 = 0.55;
+const DOELGER_BAY_HEAD_M: f64 = 2.35;
+const DOELGER_BARREL_BAY_W_M: f64 = 4.80;
+const DOELGER_BARREL_BAY_DEPTH_M: f64 = 0.75;
+const DOELGER_CANTED_BAY_W_M: f64 = 5.00;
+const DOELGER_CANTED_BAY_DEPTH_M: f64 = 0.65;
+const DOELGER_TRIANGLE_BUDGET: f64 = 3600.0;
+
 /// The stair porch's door opening over its top tread: `STAIR_DOOR`, or with `--real-doors`
 /// tall enough for a standard leaf (`DOOR_LEAF_M`) under the frame's head (2.13 m).
 fn stair_door() -> f64 {
@@ -139,6 +161,7 @@ pub fn cache_tag() -> String {
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
         (open_bay_windows(), "open-bay-windows-v4"),
+        (crate::house_plans::doelger_active(), "doelger-blueprint-v1"),
     ]
     .into_iter()
     .filter(|t| t.0)
@@ -693,6 +716,81 @@ fn fit_stair_porch(frame: &Frame, edge: Option<&Edge>, bay_s: [f64; 2], rise: f6
     None
 }
 
+/// (`--doelger-blueprint`) Choose authentic 1940s Outer Sunset row variant for 25-ft
+/// 2-storey residential lots:
+/// - `"doelger-tunnel"` (Option A): ALWAYS on `sf-building-ds91422` (1849 37th Ave), plus ~55%
+///   of 1939+ Sunset row lots (lot-parity biased for natural block alternation).
+/// - `"sunset-open-stair"` (Option B): ~45% of neighboring Sunset lots (1427 39th / 1850 23rd style).
+fn doelger_facade_variant(c: &Classified, frame: &Frame, ev: &Evidence, style: &str) -> &'static str {
+    if c.record_id == "sf-building-ds91422" {
+        return "doelger-tunnel";
+    }
+    let mut r = Rng::new(&format!("{}|doelger-variant", c.seed));
+    let roll = r.next();
+    let parity = lot_parity(frame);
+    let share = if ev.year.is_some_and(|y| y >= 1939.0) || style == "tract-moderne" {
+        if parity == 0 { 0.68 } else { 0.42 }
+    } else if parity == 0 {
+        0.55
+    } else {
+        0.35
+    };
+    if roll < share { "doelger-tunnel" } else { "sunset-open-stair" }
+}
+
+/// (`--doelger-blueprint`) Fit the 15-riser Sunset entry stair:
+/// - Option A (`"doelger-tunnel"`): flat `2.15 m` sheltered tile vestibule ahead of 15 sunlit
+///   risers under the open-air lightwell rising to the top terrazzo landing (`w_leaf ≈ -6.65 m`).
+/// - Option B (`"sunset-open-stair"`): wide `1.52 m` two-tone speckled terrazzo exterior steps
+///   climbing straight from the sidewalk (`vestibule = 0.0`) into the segmental arched top alcove.
+fn fit_doelger_stair(frame: &Frame, edge: Option<&Edge>, bay_s: [f64; 2], rise: f64, is_tunnel: bool) -> Option<J> {
+    let edge = edge?;
+    let bay_width = bay_s[1] - bay_s[0];
+    let target_w = if is_tunnel { DOELGER_TUNNEL_PORTAL_W_M } else { DOELGER_OPEN_STAIR_W_M };
+    let width = target_w.min(bay_width - 0.40);
+    if !(width >= 0.95) {
+        return None;
+    }
+    let risers = 15.0f64.max((rise / STAIR_MAX_RISER).ceil());
+    let riser = rise / risers;
+    let candidates: &[(f64, f64, f64, f64)] = if is_tunnel {
+        // (vestibule, tread, landing, rear_margin)
+        &[
+            (2.15, 0.257, 0.90, 2.50),
+            (1.75, 0.250, 0.85, 1.80),
+            (1.30, 0.240, 0.70, 0.80),
+            (0.0, 0.240, 0.65, 0.20),
+        ]
+    } else {
+        &[(0.0, 0.255, 0.85, 1.50), (0.0, 0.240, 0.65, 0.20)]
+    };
+    for &(vestibule, tread, landing, rear_margin) in candidates {
+        let depth = vestibule + (risers - 1.0) * tread + landing;
+        let mut ok = true;
+        for s in [bay_s[0] + 0.08, (bay_s[0] + bay_s[1]) / 2.0, bay_s[1] - 0.08] {
+            for w in [-depth - rear_margin, -depth - 0.2, -depth / 2.0] {
+                let p = on_edge(&edge.basis, s, w);
+                if !point_in_polygon(p.x, p.z, &frame.polygon) {
+                    ok = false;
+                }
+            }
+        }
+        if ok {
+            return Some(json!({
+                "risers": risers,
+                "riser": riser,
+                "tread": tread,
+                "depth": depth,
+                "rise": rise,
+                "width": width,
+                "vestibule": vestibule,
+                "doelgerVariant": if is_tunnel { "doelger-tunnel" } else { "sunset-open-stair" },
+            }));
+        }
+    }
+    None
+}
+
 fn curved_bay_share(style: &str) -> Option<f64> {
     match style {
         "tract-moderne" => Some(1.0),
@@ -760,16 +858,14 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
     }
     // (`--ground-level`) the height laid out in storeys of a real band
     let banded = ground_level_storeys() && !retail;
-    let (storeys, reserve, parapet_h, height) = if banded {
+    let (mut storeys, mut reserve, mut parapet_h, mut height) = if banded {
         let (s, r, h) = storey_stack_banded(height, reserve, garage_storey, !pitched);
         (s, r, if pitched { parapet_h } else { r - ROOF_DECK_M }, h)
     } else {
         (storey_stack(height, reserve, garage_storey), reserve, parapet_h, height)
     };
-    let excess = evidence.peak.map(|p| p - height);
     let living = storeys.len() as i64 - 1;
 
-    let wall = if style == "tract-storybook" && r_wall_alt < 0.3 { "painted-stucco".to_string() } else { st.s("wall").unwrap_or("").to_string() };
     let front = frame.edge_for_role("front");
     let max_len = frame.edges.iter().fold(0.0f64, |m, e| m.max(e.length));
     let front_length = match front.map(|e| e.length) {
@@ -782,12 +878,85 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             }
         }
     };
-    let available = 0.5f64.max(front_length - 2.0 * FRONT_END_PIER_M);
-    let want_garage = !retail && living >= 1;
     let stepped = if retail { None } else { find_stepped_entry(frame, front) };
+    // (`--doelger-blueprint`) Authentic 1940s Outer Sunset / Henry Doelger 25-ft 2-storey
+    // residential facade: replaces the legacy 3-column commercial grid with a 2-zone facade
+    // (wide garage/living bay + entry bay), 2.78 m ground / 3.02 m upper storeys, stepped
+    // parapet (6.75 m peak), and Option A (tunnel + 5-part barrel bay) / Option B (open
+    // terrazzo stair + 3-part canted bay) neighborhood variety.
+    let doelger_variant: Option<&'static str> = if crate::house_plans::doelger_active()
+        && !retail
+        && living == 1
+        && stepped.is_none()
+        && (5.2..=9.5).contains(&front_length)
+    {
+        Some(doelger_facade_variant(c, frame, &evidence, style))
+    } else {
+        None
+    };
+    let doelger_row = doelger_variant.is_some();
+    let is_doelger_tunnel = doelger_variant == Some("doelger-tunnel");
+    let is_doelger_open_stair = doelger_variant == Some("sunset-open-stair");
+
+    let mut pitched = pitched;
+    if doelger_row {
+        storeys = vec![DOELGER_GROUND_STOREY_M, DOELGER_UPPER_STOREY_M];
+        if is_doelger_tunnel {
+            pitched = false;
+            parapet_h = DOELGER_PARAPET_SHOULDER_M;
+            reserve = parapet_h + ROOF_DECK_M;
+            height = DOELGER_GROUND_STOREY_M + DOELGER_UPPER_STOREY_M + reserve;
+        } else {
+            // Option B: flat roof w/ clay-tile false mansard or stepped parapet (keep pitched if surveyed)
+            if !pitched {
+                parapet_h = 0.62;
+                reserve = parapet_h + ROOF_DECK_M;
+                height = DOELGER_GROUND_STOREY_M + DOELGER_UPPER_STOREY_M + reserve;
+            } else {
+                reserve = 0.45;
+                height = DOELGER_GROUND_STOREY_M + DOELGER_UPPER_STOREY_M + reserve;
+            }
+        }
+        if !treatment.is_object() {
+            treatment = json!({});
+        }
+        // Clear legacy commercial/box balcony/grid ornaments on Doelger Sunset rows
+        for k in [
+            "moderneBay", "eyebrow", "eyebrows", "bands", "band", "glassBlock", "veneer",
+            "entryHood", "pictureHood", "balconette", "archedGarage", "archedPicture",
+            "archedTop", "gable",
+        ] {
+            set(&mut treatment, k, json!(false));
+        }
+        // Option A enables `archedPorch` even on `tract-moderne`; Option B carves its segmental arch at L1 alcove
+        set(&mut treatment, "archedPorch", json!(is_doelger_tunnel));
+        let opt_b_pent = is_doelger_open_stair && !pitched && Rng::new(&format!("{}|doelger-crest", c.seed)).next() < 0.55;
+        set(&mut treatment, "pent", json!(opt_b_pent));
+        set(&mut treatment, "frame", json!("painted-white"));
+        set(&mut treatment, "wall", json!("scanned-painted-plaster"));
+        set(&mut treatment, "coping", json!("cast-stone-trim"));
+    }
+    let st = if doelger_row { spread(Some(&style_base(style)), Some(&treatment)) } else { st };
+    let excess = evidence.peak.map(|p| p - height);
+
+    let wall = if doelger_row {
+        "scanned-painted-plaster".to_string()
+    } else if style == "tract-storybook" && r_wall_alt < 0.3 {
+        "painted-stucco".to_string()
+    } else {
+        st.s("wall").unwrap_or("").to_string()
+    };
+    let end_pier = if doelger_row { DOELGER_END_PIER_M } else { FRONT_END_PIER_M };
+    let available = 0.5f64.max(front_length - 2.0 * end_pier);
+    let want_garage = !retail && living >= 1;
     let centre_entry =
-        stepped.is_none() && (if style == "marina-mediterranean" { r_centre < 0.45 } else { r_centre < 0.2 }) && available >= 8.2;
-    let (lk, lw) = front_bays(available, want_garage, centre_entry, stepped.is_some());
+        !doelger_row && stepped.is_none() && (if style == "marina-mediterranean" { r_centre < 0.45 } else { r_centre < 0.2 }) && available >= 8.2;
+    let (lk, lw) = if doelger_row {
+        let entry_w = if is_doelger_tunnel { 2.06f64.min(available * 0.36) } else { 1.94f64.min(available * 0.34) };
+        (vec!["entry", "garage"], vec![entry_w, available - entry_w])
+    } else {
+        front_bays(available, want_garage, centre_entry, stepped.is_some())
+    };
     let notch = frame.row_house.as_ref().map(|r| r.notch.clone()).filter(|n| truthy(Some(n)));
     let notch_mid = notch.as_ref().map(|n| (n.num("s0") + n.num("s1")) / 2.0);
     let flip = !centre_entry
@@ -810,7 +979,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         picture_bay = best;
     }
 
-    let measured: Vec<J> = if !retail && living >= 1 {
+    let measured: Vec<J> = if !retail && living >= 1 && !doelger_row {
         frame.row_house.as_ref().and_then(|r| r.bays.as_array().cloned()).unwrap_or_default()
     } else {
         vec![]
@@ -828,7 +997,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             o
         })
         .collect();
-    let bay_starts: Vec<f64> = (0..widths.len()).map(|i| FRONT_END_PIER_M + widths[..i].iter().fold(0.0, |a, b| a + b)).collect();
+    let bay_starts: Vec<f64> = (0..widths.len()).map(|i| end_pier + widths[..i].iter().fold(0.0, |a, b| a + b)).collect();
     let under_bay = |i: usize| {
         canted_bays
             .iter()
@@ -852,6 +1021,41 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         };
         per.insert("0".into(), g);
         for s in 1..storeys.len() {
+            if doelger_row && s == 1 {
+                let v = if is_picture {
+                    // Wide walk-in bay portal behind the projecting 5-part curved barrel bay
+                    // (Option A) or 3-part canted bay (Option B): knee-high 0.55 m sill -> 2.35 m head.
+                    let max_open = if is_doelger_tunnel { DOELGER_BARREL_BAY_W_M - 0.10 } else { DOELGER_CANTED_BAY_W_M - 0.10 };
+                    json!({
+                        "window": "punched",
+                        "openingWidth": max_open.min(width - 0.50).max(1.80),
+                        "sillHeight": DOELGER_BAY_SILL_M,
+                        "head": DOELGER_BAY_HEAD_M,
+                        "mullions": 0,
+                        "transoms": 0,
+                    })
+                } else if kind == "entry" {
+                    if is_doelger_tunnel {
+                        // Secondary Living Room street window over the arched tunnel vestibule
+                        // (x = 6.15..7.45 -> 1.30 m wide, matching 0.55..2.35 m bay datum + Juliette grille).
+                        json!({
+                            "window": "punched",
+                            "openingWidth": 1.30f64.min((width - 0.62).max(0.85)),
+                            "sillHeight": DOELGER_BAY_SILL_M,
+                            "head": DOELGER_BAY_HEAD_M,
+                            "mullions": 0,
+                            "transoms": 0,
+                        })
+                    } else {
+                        // Option B: open-front stairs & segmental arched top alcove carved in detail().
+                        json!("blind")
+                    }
+                } else {
+                    json!("blind")
+                };
+                per.insert(s.to_string(), v);
+                continue;
+            }
             // (`--ground-level`) the head under the storey's top by a header, uncapped;
             // (`open_bay_windows`, enterable Sunset houses) real 1940s SF Sunset 9'0" living-floor
             // windows run from knee-height sill (~0.52 m) up to ~2.44 m head (well above a 1.75 m person).
@@ -903,7 +1107,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             per.insert(s.to_string(), v);
         }
         let mut bay = json!({ "width": width, "storeys": J::Object(per) });
-        if kind == "entry" && glass_block {
+        if kind == "entry" && glass_block && !doelger_row {
             set(&mut bay, "glassSlot", json!("glassBlock"));
         }
         bay
@@ -914,17 +1118,34 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
     let mut stair: Option<J> = None;
     if stepped.is_none() && !retail && entry_bay >= 0 && garage_bay >= 0 && living >= 1 && storeys[0] >= GARAGE_STOREY_LOW_M {
         let eb = entry_bay as usize;
-        let start = FRONT_END_PIER_M + widths[..eb].iter().fold(0.0, |a, b| a + b);
-        stair = fit_stair_porch(frame, front, [start, start + widths[eb]], storeys[0]);
+        let start = end_pier + widths[..eb].iter().fold(0.0, |a, b| a + b);
+        stair = if doelger_row {
+            fit_doelger_stair(frame, front, [start, start + widths[eb]], storeys[0], is_doelger_tunnel)
+                .or_else(|| fit_stair_porch(frame, front, [start, start + widths[eb]], storeys[0]))
+        } else {
+            fit_stair_porch(frame, front, [start, start + widths[eb]], storeys[0])
+        };
     }
-    let head_inset = if open_bay_windows() { 0.05 } else { 0.12 };
+    let head_inset = if is_doelger_tunnel {
+        (storeys[0] - DOELGER_TUNNEL_PORTAL_H_M).max(0.05)
+    } else if open_bay_windows() {
+        0.05
+    } else {
+        0.12
+    };
     let porch_head = if stair.is_some() { storeys[0] - head_inset } else { (storeys[0] - 0.12).min(risers as f64 * RISER_M + stoop_door_clear()) };
+    let roller_spec = if doelger_row {
+        let gw = DOELGER_GARAGE_WIDTH_M.min((widths[garage_bay as usize] - 0.50).max(2.0));
+        json!({ "width": gw, "height": DOELGER_GARAGE_HEIGHT_M, "inset": DOELGER_GARAGE_RECESS_M, "hood": 0, "slat": 0.54 })
+    } else {
+        json!({ "width": GARAGE_DOOR_WIDTH, "height": GARAGE_DOOR_HEIGHT, "inset": 0.1, "hood": 0, "slat": 0.52 })
+    };
     let front_elevation = json!({
         "bays": bays,
-        "endPier": FRONT_END_PIER_M,
+        "endPier": end_pier,
         "window": "punched",
         "reveal": st.at("reveal").cloned().unwrap_or(J::Null),
-        "pierMin": 0.6,
+        "pierMin": if doelger_row { 0.45 } else { 0.6 },
         "sill": st.at("sill").cloned().unwrap_or(J::Null),
         "windowSpec": { "frameWidth": 0.065, "frameDepth": 0.08, "sillHeight": 0.9, "headClear": 0.35 },
         "entranceSpec": {
@@ -932,10 +1153,10 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "height": porch_head,
             "recess": stair.as_ref().map(|s| s.num("depth")).unwrap_or(PORCH_RECESS_M),
             "transom": 0,
-            "leaf": if style == "tract-postwar" || retail { "single-glass" } else { "single-solid" },
+            "leaf": if doelger_row { "single-solid" } else if style == "tract-postwar" || retail { "single-glass" } else { "single-solid" },
             "frameWidth": ENTRY_FRAME_M,
         },
-        "rollerSpec": { "width": GARAGE_DOOR_WIDTH, "height": GARAGE_DOOR_HEIGHT, "inset": 0.1, "hood": 0, "slat": 0.52 },
+        "rollerSpec": roller_spec,
         "storefrontSpec": {
             "stallRiser": 0.45, "headClear": 0.1f64.max(storeys[0] - porch_head), "pier": 0.15,
             "mullionSpacing": 1.8, "transom": 0, "frameWidth": 0.08, "frameDepth": 0.1,
@@ -1033,10 +1254,14 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "glass": "glass-clear", "doorGlass": "glass-door",
             "frame": st.at("frame").cloned().unwrap_or(J::Null),
             "storefront": "anodized-aluminium",
-            "door": if r_door < 0.6 { "wood-siding" } else { "painted-steel" },
-            "roller": if r_garage_door < 0.55 { "sectional-garage-door" } else { "wood-siding" },
+            "door": if is_doelger_open_stair { "wood-siding@842b24" } else if is_doelger_tunnel { "wood-siding@5c3c28" } else if r_door < 0.6 { "wood-siding" } else { "painted-steel" },
+            "roller": if doelger_row { "sectional-garage-door" } else if r_garage_door < 0.55 { "sectional-garage-door" } else { "wood-siding" },
             "metal": "painted-steel", "canopy": "concrete-precast", "tile": "clay-barrel-tile", "glassBlock": "glass-sky",
-            "iron": "painted-steel", "veneer": "brick-buff", "roof": "asphalt-roof",
+            "iron": if doelger_row { "painted-steel@2a2e34" } else { "painted-steel" },
+            "brass": "anodized-aluminium@c8a558",
+            "vestibuleTile": "terracotta@9b5a42",
+            "terrazzo": "cast-stone-trim@e2dacb",
+            "veneer": "brick-buff", "roof": "asphalt-roof",
             "pitchedRoof": pitched_roof_finish(style, c.seed),
             "plant": "painted-steel",
         },
@@ -1050,7 +1275,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "version": STUCCO_ROW_VERSION,
             "lotLineBay": LOT_LINE_BAY_M,
             "curvedBays": curved,
-            "gate": st.truthy("archedPorch") && !retail && m_gate < GATE_SHARE,
+            "gate": if doelger_row { is_doelger_tunnel } else { st.truthy("archedPorch") && !retail && m_gate < GATE_SHARE },
             "style": style,
             "treatment": treatment_out,
             "stair": stair,
@@ -1074,6 +1299,9 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "gableExtra": gable_extra,
         },
     });
+    if let Some(dv) = doelger_variant {
+        set(obj_mut(&mut out, "archetype"), "doelgerVariant", json!(dv));
+    }
     // (frontage design v2, 3.6) with a frontage fit, the detail pass reads the
     // fit by the record's key: the entry's sill and whether the frontage draws
     // the stoop. Without one the spec is as before.
@@ -1253,7 +1481,7 @@ fn fit_budget(plan: &mut Plan, front_index: usize, budget: f64) -> Vec<String> {
             break;
         }
         let before = plan.parts.len();
-        plan.parts.retain(|p| p.meta.truthy("shopJoinery") || !drop(p));
+        plan.parts.retain(|p| p.meta.truthy("shopJoinery") || p.meta.s("gate_aperture").is_some() || !drop(p));
         if plan.parts.len() != before {
             taken.push(name.to_string());
             current = total_triangles(plan, stucco_row_part_triangles);
@@ -1620,11 +1848,1194 @@ fn add_entry_gate(plan: &mut Plan, edge: &Edge, entry: &OpeningRecord, lift: f64
     }
 }
 
+// ---------------------------------------------------------------------------
+// (`--doelger-blueprint`) Authentic 1940s Outer Sunset / Henry Doelger facade
+// architecture: Option A (arched tunnel vestibule + open-air stair lightwell +
+// swinging ornate wrought-iron security gate + 5-part curved barrel bay +
+// Juliette grille + stepped parapet) and Option B (wide open two-tone terrazzo
+// exterior stair + stepped cheek walls + segmental arched alcove + 3-part
+// canted bay + heritage-red speakeasy door).
+// ---------------------------------------------------------------------------
+
+/// Remove the flat backing window fill inside a punched bay portal so the
+/// projecting barrel or canted bay opens cleanly to the interior room.
+fn strip_opening_fill(plan: &mut Plan, edge_index: usize, storey: i64, bay: i64) {
+    plan.parts.retain(|p| {
+        !(p.edge == Some(edge_index)
+            && p.storey == Some(storey)
+            && p.bay == Some(bay)
+            && matches!(
+                p.kind.as_str(),
+                "glass" | "frame" | "mullion" | "transom" | "sill" | "window-blind" | "window-head" | "sill-drip"
+            ))
+    });
+}
+
+/// Outward-facing local `Basis` along segment `a -> b`, oriented so `n` agrees
+/// with `ref_n` (streetward outward).
+fn facet_basis(a: P2, b: P2, ref_n: [f64; 2]) -> Option<(Basis, f64)> {
+    let len = (b.x - a.x).hypot(b.z - a.z);
+    if !(len > 1e-4) {
+        return None;
+    }
+    let u = [(b.x - a.x) / len, (b.z - a.z) / len];
+    let n_cand = [-u[1], u[0]];
+    let n = if n_cand[0] * ref_n[0] + n_cand[1] * ref_n[1] >= 0.0 {
+        n_cand
+    } else {
+        [u[1], -u[0]]
+    };
+    Some((Basis { origin: [a.x, a.z], u, n }, len))
+}
+
+/// Sample `segs + 1` points along a smooth circular-arc barrel bow passing through
+/// `(s_mid - half, 0)`, `(s_mid, depth)`, `(s_mid + half, 0)`, expanded radially by `grow_w`.
+fn barrel_arc_stations(basis: &Basis, s_mid: f64, half: f64, depth: f64, grow_w: f64, segs: usize) -> Vec<(f64, f64, P2)> {
+    let r = (half * half + depth * depth) / (2.0 * depth);
+    let w_center = depth - r;
+    let alpha = (half / r).min(0.999).asin();
+    let r_eff = r + grow_w;
+    (0..=segs)
+        .map(|i| {
+            let t = -1.0 + 2.0 * (i as f64 / segs as f64);
+            let theta = t * alpha;
+            let s = s_mid + r_eff * theta.sin();
+            let w = (w_center + r_eff * theta.cos()).max(0.0);
+            (s, w, on_edge(basis, s, w))
+        })
+        .collect()
+}
+
+/// Closed world polygon for a smooth curved barrel-bay prism anchored `-0.06 m`
+/// inside the front stucco face.
+fn barrel_arc_polygon(basis: &Basis, s_mid: f64, half: f64, depth: f64, grow_w: f64, segs: usize) -> Vec<P2> {
+    let stations = barrel_arc_stations(basis, s_mid, half, depth, grow_w, segs);
+    let mut pts = Vec::with_capacity(stations.len() + 2);
+    if let Some(&(s_first, _, _)) = stations.first() {
+        pts.push(on_edge(basis, s_first, -0.06));
+    }
+    for &(_, _, p) in &stations {
+        pts.push(p);
+    }
+    if let Some(&(s_last, _, _)) = stations.last() {
+        pts.push(on_edge(basis, s_last, -0.06));
+    }
+    pts
+}
+
+/// Option A (`"doelger-tunnel"`): flat sheltered terracotta-tile vestibule (`~2.15 m`),
+/// ceiling brass lantern, recessed interior garage-side vestibule door, 15 wide sunlit
+/// terrazzo steps rising under an open-air sky lightwell to the top terrazzo landing
+/// and `1.04 m` dark walnut front door.
+#[allow(clippy::too_many_arguments)]
+fn add_doelger_tunnel_stair(
+    plan: &mut Plan,
+    entry_edge: &Edge,
+    entry: &OpeningRecord,
+    entry_bay: i64,
+    garage_bay: i64,
+    stair: &J,
+    wall_top: f64,
+    draw_steps: bool,
+    tag: &dyn Fn(&str) -> J,
+) {
+    let risers = stair.num("risers");
+    let riser = stair.num("riser");
+    let tread = stair.num("tread");
+    let depth = stair.num("depth");
+    let rise = stair.num("rise");
+    let vestibule = stair.f("vestibule").unwrap_or(0.0).max(0.0);
+    let basis = entry_edge.basis;
+    let ei = entry_edge.index;
+    let wt = plan.envelope.wall_thickness;
+    let mine = |p: &Part| p.edge == Some(ei) && p.storey == Some(0) && p.bay == Some(entry_bay);
+    plan.parts.retain(|p| !(mine(p) && ["door-leaf", "door-frame", "transom-glass", "threshold"].contains(&p.kind.as_str())));
+
+    let base = entry.y0;
+    let top = base + rise;
+    let door = stair_door();
+    let cheek = 0.12;
+
+    // Truncate elevation.rs's horizontal ceiling recess so it shelters ONLY the flat
+    // front vestibule (`-vestibule .. -0.02`), leaving the entire stair run open to the sky!
+    let ceil_back = if vestibule > wt { -vestibule } else { -(0.28f64.min(depth / 6.0)) };
+    for p in plan.parts.iter_mut() {
+        if mine(p) && p.kind == "recess" && p.y0 >= entry.y1 - 1e-3 {
+            p.w0 = ceil_back;
+            p.w1 = -0.02;
+        }
+    }
+
+    // Recessed interior garage-side vestibule door opening on the cheek wall facing the garage.
+    if vestibule >= 1.45 && garage_bay >= 0 {
+        let garage_on_right = garage_bay > entry_bay;
+        let w_mid = -vestibule * 0.56;
+        let w_d0 = (w_mid - 0.42).max(-vestibule + 0.16);
+        let w_d1 = (w_mid + 0.42).min(-0.32);
+        let d_y1 = (base + 2.08).min(entry.y1 - 0.24);
+        if w_d1 - w_d0 >= 0.70 && d_y1 - base >= 1.90 {
+            let mut split_parts: Vec<Part> = vec![];
+            plan.parts.retain(|p| {
+                let is_garage_cheek = mine(p)
+                    && p.kind == "recess"
+                    && p.is_box()
+                    && p.y1 <= entry.y1 + 0.16
+                    && p.y0 < base + 0.2
+                    && ((garage_on_right && p.s0 >= entry.s1 - 0.02) || (!garage_on_right && p.s1 <= entry.s0 + 0.02));
+                if !is_garage_cheek {
+                    return true;
+                }
+                // Split cheek wall around `[w_d0, w_d1] x [base, d_y1]` so the vestibule door sits recessed.
+                let (cs0, cs1, cy0, cy1, cw0, cw1) = (p.s0, p.s1, p.y0, p.y1, p.w0, p.w1);
+                if cw0 < w_d0 - 0.01 {
+                    let mut a = p.clone();
+                    a.w1 = w_d0;
+                    split_parts.push(a);
+                }
+                if cw1 > w_d1 + 0.01 {
+                    let mut a = p.clone();
+                    a.w0 = w_d1;
+                    split_parts.push(a);
+                }
+                if cy1 > d_y1 + 0.01 {
+                    let mut a = p.clone();
+                    a.w0 = w_d0.max(cw0);
+                    a.w1 = w_d1.min(cw1);
+                    a.y0 = d_y1;
+                    split_parts.push(a);
+                }
+                let _ = (cs0, cs1, cy0);
+                false
+            });
+            plan.parts.extend(split_parts);
+
+            let (s_face, s_deep) = if garage_on_right {
+                (entry.s1, entry.s1 + 0.08)
+            } else {
+                (entry.s0 - 0.08, entry.s0)
+            };
+            let (s_leaf0, s_leaf1) = if garage_on_right {
+                (entry.s1 + 0.035, entry.s1 + 0.075)
+            } else {
+                (entry.s0 - 0.075, entry.s0 - 0.035)
+            };
+            let (s_trim0, s_trim1) = if garage_on_right {
+                (entry.s1 - 0.012, entry.s1 + 0.025)
+            } else {
+                (entry.s0 - 0.025, entry.s0 + 0.012)
+            };
+            let fw = 0.065;
+            // White casing & recessed jambs (no `aperture` key so `doors::front_door` stays on top front door)
+            for (w0, w1, y0, y1) in [
+                (w_d0 - fw, w_d0, base + 0.03, d_y1 + fw),
+                (w_d1, w_d1 + fw, base + 0.03, d_y1 + fw),
+                (w_d0 - fw, w_d1 + fw, d_y1, d_y1 + fw),
+            ] {
+                plan.add_box(
+                    &basis,
+                    PartArgs::new("vestibule-door-frame", "frame", s_trim0, s_trim1, y0, y1, w0, w1)
+                        .edge(ei)
+                        .storey(0)
+                        .bay(entry_bay)
+                        .meta(tag("vestibule-garage-door")),
+                );
+            }
+            // Jamb liners
+            for (w0, w1, y0, y1) in [
+                (w_d0, w_d0 + 0.03, base + 0.03, d_y1),
+                (w_d1 - 0.03, w_d1, base + 0.03, d_y1),
+                (w_d0, w_d1, d_y1 - 0.03, d_y1),
+            ] {
+                plan.add_box(
+                    &basis,
+                    PartArgs::new("vestibule-door-frame", "frame", s_face, s_deep, y0, y1, w0, w1)
+                        .edge(ei)
+                        .storey(0)
+                        .bay(entry_bay)
+                        .meta(tag("vestibule-garage-door")),
+                );
+            }
+            // Solid wood garage-side vestibule door leaf + brass knob
+            plan.add_box(
+                &basis,
+                PartArgs::new("vestibule-door", "door", s_leaf0, s_leaf1, base + 0.035, d_y1 - 0.03, w_d0 + 0.03, w_d1 - 0.03)
+                    .edge(ei)
+                    .storey(0)
+                    .bay(entry_bay)
+                    .meta(tag("vestibule-garage-door")),
+            );
+            let (ks0, ks1) = if garage_on_right { (s_leaf0 - 0.035, s_leaf0) } else { (s_leaf1, s_leaf1 + 0.035) };
+            let kw = w_d1 - 0.12;
+            plan.add_box(
+                &basis,
+                PartArgs::new("vestibule-door-knob", "brass", ks0, ks1, base + 0.96, base + 1.03, kw - 0.025, kw + 0.025)
+                    .edge(ei)
+                    .storey(0)
+                    .bay(entry_bay)
+                    .shadow(false)
+                    .meta(tag("vestibule-garage-door")),
+            );
+        }
+    }
+
+    // Flat sheltered terracotta tile vestibule floor + terrazzo front sill under the iron gate.
+    // Emitted as `kind = "threshold"` (not `"stoop-step"`) so stair ramps, camera tracking and
+    // handrails treat `steps` as the exact 15 sunlit risers starting at `w = -vestibule`.
+    let feet = crate::typology::wall_feet();
+    let base_y0 = if feet {
+        base - crate::typology::WALL_FOOT_BELOW_FLOOR_M
+    } else {
+        base - 0.08
+    };
+    if vestibule > 0.05 {
+        let mut vm = tag("vestibule-floor");
+        if feet {
+            set(&mut vm, "belowFloor", json!(true));
+        }
+        plan.add_box(
+            &basis,
+            PartArgs::new("threshold", "vestibuleTile", entry.s0, entry.s1, base_y0, base + 0.035, -vestibule - 0.04, -0.06)
+                .edge(ei)
+                .storey(0)
+                .bay(entry_bay)
+                .receive(true)
+                .meta(vm.clone()),
+        );
+        plan.add_box(
+            &basis,
+            PartArgs::new("threshold", "terrazzo", entry.s0 - 0.02, entry.s1 + 0.02, base_y0, base + 0.042, -0.08, 0.04)
+                .edge(ei)
+                .storey(0)
+                .bay(entry_bay)
+                .receive(true)
+                .meta(vm),
+        );
+    }
+
+    // Ceiling brass lantern hanging centered in the sheltered vestibule (`y >= 2.31 m` > 2.29 m headroom).
+    if vestibule >= 0.95 {
+        let sc = (entry.s0 + entry.s1) * 0.5;
+        let wc = -(vestibule * 0.48).max(0.55);
+        let yc = entry.y1;
+        let lm = tag("vestibule-lantern");
+        plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.065, sc + 0.065, yc - 0.028, yc, wc - 0.065, wc + 0.065).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
+        plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.014, sc + 0.014, yc - 0.135, yc - 0.028, wc - 0.014, wc + 0.014).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
+        plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.095, sc + 0.095, yc - 0.17, yc - 0.135, wc - 0.095, wc + 0.095).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
+        plan.add_box(&basis, PartArgs::new("vestibule-lantern", "glass", sc - 0.075, sc + 0.075, yc - 0.335, yc - 0.17, wc - 0.075, wc + 0.075).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm.clone()));
+        plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.085, sc + 0.085, yc - 0.36, yc - 0.335, wc - 0.085, wc + 0.085).edge(ei).storey(0).bay(entry_bay).shadow(false).meta(lm));
+    }
+
+    // 15 sunlit speckled-terrazzo steps rising from `w = -vestibule` to the top landing (`w = -depth`).
+    let step_inset = 0.004;
+    let mut k = 1.0;
+    while draw_steps && k <= risers {
+        let step_feet = k == 1.0 && feet;
+        let step_y0 = if step_feet {
+            base - crate::typology::WALL_FOOT_BELOW_FLOOR_M
+        } else {
+            base + (k - 1.0) * riser - if k == 1.0 { 0.02 } else { 0.0 }
+        };
+        let mut sm = tag("doelger-stair");
+        if step_feet {
+            set(&mut sm, "belowFloor", json!(true));
+        }
+        plan.add_box(
+            &basis,
+            PartArgs::new(
+                "stoop-step",
+                "terrazzo",
+                entry.s0 + step_inset,
+                entry.s1 - step_inset,
+                step_y0,
+                base + k * riser,
+                -depth,
+                -vestibule - (k - 1.0) * tread,
+            )
+            .edge(ei)
+            .storey(0)
+            .bay(entry_bay)
+            .meta(sm),
+        );
+        k += 1.0;
+    }
+
+    // Open-air entry stair lightwell enclosure walls (`y = entry.y1 .. wall_top`) leaving the
+    // stair shaft behind `ceil_back` completely open to the sky!
+    let lw_top = wall_top.max(top + door + 0.20);
+    plan.add_box(&basis, PartArgs::new("recess", "recess", entry.s0 - cheek, entry.s0, entry.y1, lw_top, -depth - 0.10, ceil_back).edge(ei).meta(tag("stair-lightwell-wall")));
+    plan.add_box(&basis, PartArgs::new("recess", "recess", entry.s1, entry.s1 + cheek, entry.y1, lw_top, -depth - 0.10, ceil_back).edge(ei).meta(tag("stair-lightwell-wall")));
+    // Front header wall separating the Level 1 front living room above the vestibule from the open-air stair lightwell
+    plan.add_box(&basis, PartArgs::new("recess", "recess", entry.s0 - cheek, entry.s1 + cheek, entry.y1, lw_top, ceil_back - 0.12, ceil_back).edge(ei).meta(tag("stair-lightwell-front")));
+    // Back wall above the top front door
+    plan.add_box(
+        &basis,
+        PartArgs::new("recess", "recess", entry.s0, entry.s1, top + door, lw_top, -depth - 0.10, -depth + 0.02)
+            .edge(ei)
+            .storey(0)
+            .bay(entry_bay)
+            .meta(tag("stair-head")),
+    );
+
+    // Top landing white door frame spanning `[entry.s0, entry.s1]` (so `FrontDoor.recess_s0..s1`
+    // stays full tunnel width) around a realistically proportioned `1.04 m` residential wood leaf!
+    let fw = ENTRY_FRAME_M;
+    let w_leaf = -depth;
+    let span = entry.s1 - entry.s0;
+    let leaf_w = 0.96f64.min((span - 2.0 * fw - 0.02).max(0.78));
+    let mid_s = (entry.s0 + entry.s1) * 0.5;
+    let leaf_s0 = mid_s - leaf_w * 0.5;
+    let leaf_s1 = mid_s + leaf_w * 0.5;
+    for (s0, s1, y0, y1) in [
+        (entry.s0, leaf_s0, top, top + door),
+        (leaf_s1, entry.s1, top, top + door),
+        (entry.s0, entry.s1, top + door - fw, top + door),
+    ] {
+        plan.add_box(&basis, PartArgs::new("door-frame", "frame", s0, s1, y0, y1, w_leaf - 0.05, w_leaf + 0.05).edge(ei).storey(0).bay(entry_bay));
+    }
+    plan.add_box(
+        &basis,
+        PartArgs::new("door-leaf", "door", leaf_s0 + 0.01, leaf_s1 - 0.01, top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
+            .edge(ei)
+            .storey(0)
+            .bay(entry_bay)
+            .meta(json!({ "aperture": entry.id, "leaf": 0, "hinge": { "s": leaf_s0, "w": w_leaf }, "glazed": false })),
+    );
+    if let Some(ap) = plan.apertures.iter_mut().find(|a| a.s("id") == Some(entry.id.as_str())) {
+        set(ap, "stoop", json!({ "risers": risers, "riser": riser }));
+    }
+}
+
+/// Option A (`"doelger-tunnel"`): ornate swinging 1940s wrought-iron tunnel security gate,
+/// recessed inside the arched portal and tagged with `"gate_aperture"` + `"hinge"` so
+/// `doors::entry_gate` extracts every member cleanly (never welded shut!).
+#[allow(clippy::too_many_arguments)]
+fn add_doelger_entry_gate(plan: &mut Plan, edge: &Edge, entry: &OpeningRecord, lift: f64, garage_bay: i64, entry_bay: i64, tag: &dyn Fn(&str) -> J) {
+    let s0 = entry.s0 + 0.03;
+    let s1 = entry.s1 - 0.03;
+    let y0 = entry.y0.min(lift) + 0.055;
+    let arch_h = DOELGER_TUNNEL_ARCH_RISE_M;
+    let y_apex = entry.y1 - 0.045;
+    let y_spring = y_apex - arch_h;
+    if !(s1 - s0 > 0.65) || !(y_spring - y0 > 1.55) {
+        return;
+    }
+    let (w0, w1) = (-0.140, -0.102);
+    let hinge_w = (w0 + w1) * 0.5;
+    // Hinge on the outer/party-wall jamb so swinging inward folds flat against the blank wall
+    // and never blocks the garage-side vestibule access door.
+    let hinge_left = garage_bay >= entry_bay;
+    let hinge_s = if hinge_left { s0 } else { s1 };
+    let gate_meta = |part_name: &str| {
+        let mut m = tag(part_name);
+        set(&mut m, "gate_aperture", json!(entry.id));
+        set(&mut m, "hinge", json!({ "s": hinge_s, "w": hinge_w }));
+        set(&mut m, "pbr", json!("metallic"));
+        m
+    };
+
+    let s_mid = (s0 + s1) * 0.5;
+    let half = (s1 - s0) * 0.5;
+    let r = (half * half + arch_h * arch_h) / (2.0 * arch_h);
+    let cy = y_apex - r;
+    let arch_y_at = |sx: f64| -> f64 {
+        let dx = (sx - s_mid).abs().min(half);
+        (cy + (r * r - dx * dx).max(0.0).sqrt()).min(y_apex)
+    };
+
+    // Outer vertical frame stiles
+    let stile = 0.042;
+    plan.add_box(&edge.basis, PartArgs::new("gate-post", "iron", s0, s0 + stile, y0, y_spring, w0, w1).edge(edge.index).meta(gate_meta("entry-gate")));
+    plan.add_box(&edge.basis, PartArgs::new("gate-post", "iron", s1 - stile, s1, y0, y_spring, w0, w1).edge(edge.index).meta(gate_meta("entry-gate")));
+
+    // Horizontal rails: bottom kick rail, twin 1940s decorative waist rails, and arch spring transom rail
+    let y_waist0 = y0 + 0.94;
+    let y_waist1 = y_waist0 + 0.14;
+    for (ya, yb) in [
+        (y0, y0 + 0.052),
+        (y_waist0, y_waist0 + 0.032),
+        (y_waist1, y_waist1 + 0.032),
+        (y_spring - 0.036, y_spring),
+    ] {
+        plan.add_box(&edge.basis, PartArgs::new("gate-rail", "iron", s0, s1, ya, yb, w0, w1).edge(edge.index).meta(gate_meta("entry-gate")));
+    }
+
+    // Arched top crest bar following the segmental tunnel arch (`Shape::Plate`)
+    let segs = 10usize;
+    let mut crest_pts: Vec<[f64; 2]> = Vec::with_capacity((segs + 1) * 2);
+    for i in 0..=segs {
+        let sx = s0 + (s1 - s0) * (i as f64 / segs as f64);
+        crest_pts.push([sx, arch_y_at(sx)]);
+    }
+    for i in (0..=segs).rev() {
+        let sx = s0 + (s1 - s0) * (i as f64 / segs as f64);
+        crest_pts.push([sx, arch_y_at(sx) - 0.038]);
+    }
+    plan.add_plate(&edge.basis, plate_args("gate-crest", "iron", Some(edge.index), crest_pts, w0, w1, Some(gate_meta("entry-gate-crest"))));
+
+    // Vertical wrought-iron pickets rising up to the segmental arch crest
+    let count = 6f64.max(js_round((s1 - s0 - 2.0 * stile) / 0.125)) as i64;
+    let bar = 0.020;
+    for i in 1..count {
+        let sx = s0 + stile + ((s1 - s0 - 2.0 * stile) * i as f64) / count as f64;
+        let py1 = arch_y_at(sx) - 0.02;
+        plan.add_box(
+            &edge.basis,
+            PartArgs::new("gate-picket", "iron", sx - bar * 0.5, sx + bar * 0.5, y0 + 0.05, py1, w0 + 0.008, w1 - 0.008)
+                .edge(edge.index)
+                .meta(gate_meta("entry-gate")),
+        );
+    }
+
+    // Decorative 1940s geometric diamond/scroll inlays inside the twin waist-rail band
+    let band_y = (y_waist0 + 0.032 + y_waist1) * 0.5;
+    let cell_n = (count / 2).max(3);
+    for i in 0..cell_n {
+        let sc = s0 + stile + ((s1 - s0 - 2.0 * stile) * (i as f64 + 0.5)) / cell_n as f64;
+        let r_d = 0.042;
+        let diamond = vec![[sc, band_y + r_d], [sc + r_d, band_y], [sc, band_y - r_d], [sc - r_d, band_y]];
+        plan.add_plate(&edge.basis, plate_args("gate-scroll", "iron", Some(edge.index), diamond, w0 + 0.006, w1 - 0.006, Some(gate_meta("entry-gate-scroll"))));
+    }
+
+    // Central arch-lunette ring medallion
+    let lun_y = (y_spring + y_apex - 0.038) * 0.5;
+    let lun_r = ((y_apex - y_spring) * 0.32).clamp(0.055, 0.095);
+    let oct: Vec<[f64; 2]> = (0..8)
+        .map(|i| {
+            let a = (i as f64) * (2.0 * PI / 8.0);
+            [s_mid + lun_r * a.cos(), lun_y + lun_r * a.sin()]
+        })
+        .collect();
+    plan.add_plate(&edge.basis, plate_args("gate-scroll", "iron", Some(edge.index), oct, w0 + 0.006, w1 - 0.006, Some(gate_meta("entry-gate-scroll"))));
+
+    // Brass lockbox & latch handle on the latch stile (opposite the hinge)
+    let (ls0, ls1) = if hinge_left {
+        (s1 - stile - 0.085, s1 - stile + 0.006)
+    } else {
+        (s0 + stile - 0.006, s0 + stile + 0.085)
+    };
+    plan.add_box(
+        &edge.basis,
+        PartArgs::new("gate-lock", "brass", ls0, ls1, y_waist0 - 0.02, y_waist1 + 0.04, w0 - 0.010, w1 + 0.012)
+            .edge(edge.index)
+            .meta(gate_meta("entry-gate-lock")),
+    );
+}
+
+/// Option A (`"doelger-tunnel"`): full-front projecting 5-part curved barrel bay window
+/// (`4.80 m` wide, `+0.75 m` projection, `0.55..2.35 m` sill/head), smooth-shaded curved
+/// stucco apron/head & lower corbel soffit, crisp satin-white mullions & double-hung sashes,
+/// 2-tier curved stepped cornice molding + flat return, stepped Doelger parapet rising to
+/// `6.75 m` peak (`"roof": true`), and flanking deco plaster sconces.
+#[allow(clippy::too_many_arguments)]
+fn add_doelger_barrel_bay(
+    plan: &mut Plan,
+    frame: &Frame,
+    front: &Edge,
+    gb: &BayRecord,
+    garage_bay: i64,
+    lift: f64,
+    storeys: &[crate::elevation::Storey],
+    wall_top: f64,
+    roof_top: f64,
+    tag: &dyn Fn(&str) -> J,
+) {
+    if storeys.len() < 2 {
+        return;
+    }
+    strip_opening_fill(plan, front.index, 1, garage_bay);
+
+    let max_allow = frame_allowance(frame).min(allowance_of(front));
+    let depth = DOELGER_BARREL_BAY_DEPTH_M.min(max_allow - 0.12).max(0.38);
+    let w_bay = DOELGER_BARREL_BAY_W_M.min(gb.width - 0.14).max(2.40);
+    let s_mid = (gb.s0 + gb.s1) * 0.5;
+    let s0 = (s_mid - w_bay * 0.5).max(0.12);
+    let s1 = (s_mid + w_bay * 0.5).min(front.length - 0.12);
+    let half = (s1 - s0) * 0.5;
+    if !(half >= 1.10) {
+        return;
+    }
+    let s_mid = (s0 + s1) * 0.5;
+    let fb = front.basis;
+    let st1 = &storeys[1];
+    let y_base = lift + st1.y0 - 0.14;
+    let y_sill = lift + st1.y0 + DOELGER_BAY_SILL_M;
+    let y_head = lift + st1.y0 + DOELGER_BAY_HEAD_M;
+    let y_cornice_bot = wall_top - 0.18;
+    let y_cornice_top = wall_top + 0.08;
+    let smooth_segs = 15usize;
+    let smooth_tag = |name: &str, is_roof: bool| {
+        let mut m = tag(name);
+        set(&mut m, "shade", json!("smooth"));
+        if is_roof {
+            set(&mut m, "roof", json!(true));
+        }
+        m
+    };
+
+    // 1. Two-step curved lower corbel soffit ledge under the floating barrel bay
+    plan.add_prism(prism_args(
+        "bay-sill",
+        "trim",
+        barrel_arc_polygon(&fb, s_mid, half, depth, -0.07, smooth_segs),
+        y_base - 0.10,
+        y_base - 0.04,
+        smooth_tag("barrel-bay-corbel-low", false),
+        None,
+    ));
+    plan.add_prism(prism_args(
+        "bay-sill",
+        "trim",
+        barrel_arc_polygon(&fb, s_mid, half, depth, 0.03, smooth_segs),
+        y_base - 0.04,
+        y_base + 0.02,
+        smooth_tag("barrel-bay-corbel", false),
+        None,
+    ));
+
+    // 2. Smooth-shaded curved stucco apron & projecting curved white sill ledge
+    plan.add_prism(prism_args(
+        "bay",
+        "wall",
+        barrel_arc_polygon(&fb, s_mid, half, depth, 0.0, smooth_segs),
+        y_base + 0.02,
+        y_sill - 0.06,
+        smooth_tag("barrel-bay-apron", false),
+        None,
+    ));
+    plan.add_prism(prism_args(
+        "bay-sill",
+        "frame",
+        barrel_arc_polygon(&fb, s_mid, half, depth, 0.045, smooth_segs),
+        y_sill - 0.06,
+        y_sill,
+        smooth_tag("barrel-bay-window-sill", false),
+        None,
+    ));
+
+    // 3. 5-part curved barrel bay windows: 5 crisp angled `Shape::Box` panes (`glass-clear`,
+    //    `meta.part = "barrel-bay-glass"` for `enterable_plans.rs` harvesting) + 6 satin-white
+    //    structural mullions, double-hung sash frames & meeting rails.
+    let stations = barrel_arc_stations(&fb, s_mid, half, depth, 0.0, 5);
+    let m_glass = tag("barrel-bay-glass");
+    let m_trim = tag("barrel-bay-frame");
+
+    // 6 vertical structural mullions at each station along the bow
+    for &(ms, mw, mp) in &stations {
+        let mut rdx = mp.x - on_edge(&fb, s_mid, depth - (half * half + depth * depth) / (2.0 * depth)).x;
+        let mut rdz = mp.z - on_edge(&fb, s_mid, depth - (half * half + depth * depth) / (2.0 * depth)).z;
+        let rlen = rdx.hypot(rdz).max(1e-6);
+        rdx /= rlen;
+        rdz /= rlen;
+        let tangent = [-rdz, rdx];
+        let mb = Basis { origin: [mp.x, mp.z], u: tangent, n: [rdx, rdz] };
+        let _ = (ms, mw);
+        plan.add_box(
+            &mb,
+            PartArgs::new("mullion", "frame", -0.038, 0.038, y_sill, y_head + 0.045, -0.045, 0.042)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .meta(m_trim.clone()),
+        );
+    }
+
+    for f in 0..5 {
+        let a = stations[f].2;
+        let b = stations[f + 1].2;
+        let Some((basis, len)) = facet_basis(a, b, fb.n) else { continue };
+        let margin = 0.034;
+        let p0 = margin;
+        let p1 = len - margin;
+        if !(p1 - p0 > 0.25) {
+            continue;
+        }
+        let fw = 0.052;
+        // Clear planar glass pane (harvested by `enterable_plans.rs` `bay_glass_facets`)
+        plan.add_box(
+            &basis,
+            PartArgs::new("glass", "glass", p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5, -0.022, -0.010)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .shadow(false)
+                .meta(m_glass.clone()),
+        );
+        // Satin-white sash perimeter frame
+        for (a0, a1, q0, q1) in [
+            (p0, p0 + fw, y_sill, y_head),
+            (p1 - fw, p1, y_sill, y_head),
+            (p0, p1, y_head - fw, y_head),
+            (p0, p1, y_sill, y_sill + fw),
+        ] {
+            plan.add_box(
+                &basis,
+                PartArgs::new("frame", "frame", a0, a1, q0, q1, -0.036, 0.026)
+                    .edge(front.index)
+                    .storey(1)
+                    .bay(garage_bay)
+                    .meta(m_trim.clone()),
+            );
+        }
+        // Horizontal double-hung meeting rail
+        let y_mid = y_sill + (y_head - y_sill) * 0.54;
+        plan.add_box(
+            &basis,
+            PartArgs::new("mullion", "frame", p0 + fw * 0.5, p1 - fw * 0.5, y_mid - 0.018, y_mid + 0.018, -0.026, 0.016)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .meta(m_trim.clone()),
+        );
+        // Classic 2-pane upper muntin on the flanking outer sashes (`f == 0` and `f == 4`)
+        if f == 0 || f == 4 {
+            let pm = (p0 + p1) * 0.5;
+            plan.add_box(
+                &basis,
+                PartArgs::new("mullion", "frame", pm - 0.012, pm + 0.012, y_mid, y_head - fw, -0.020, 0.008)
+                    .edge(front.index)
+                    .storey(1)
+                    .bay(garage_bay)
+                    .meta(m_trim.clone()),
+            );
+        }
+    }
+
+    // 4. Curved stucco head spandrel (`y_head .. y_cornice_bot`) + head drip trim
+    plan.add_prism(prism_args(
+        "bay-head",
+        "frame",
+        barrel_arc_polygon(&fb, s_mid, half, depth, 0.035, smooth_segs),
+        y_head,
+        y_head + 0.048,
+        smooth_tag("barrel-bay-head-trim", false),
+        None,
+    ));
+    plan.add_prism(prism_args(
+        "bay",
+        "wall",
+        barrel_arc_polygon(&fb, s_mid, half, depth, 0.0, smooth_segs),
+        y_head + 0.048,
+        y_cornice_bot,
+        smooth_tag("barrel-bay-head", false),
+        None,
+    ));
+
+    // 5. 2-tier curved stepped white cornice molding + flat return across the entry bay
+    let crown_grow = 0.105f64.min((max_allow - 0.02 - depth).max(0.05));
+    plan.add_prism(prism_args(
+        "cornice",
+        "frame",
+        barrel_arc_polygon(&fb, s_mid, half, depth, crown_grow * 0.45, smooth_segs),
+        y_cornice_bot,
+        y_cornice_bot + 0.11,
+        smooth_tag("barrel-bay-cornice-low", false),
+        None,
+    ));
+    plan.add_prism(prism_args(
+        "cornice",
+        "frame",
+        barrel_arc_polygon(&fb, s_mid, half, depth, crown_grow, smooth_segs),
+        y_cornice_bot + 0.11,
+        y_cornice_top,
+        smooth_tag("barrel-bay-cornice", false),
+        None,
+    ));
+    let flat_proj = crown_grow.min(allowance_of(front) - 0.04).max(0.05);
+    for (a, b) in [(0.0, s0 + 0.04), (s1 - 0.04, front.length)] {
+        if b - a > 0.18 {
+            let prof = trim_profile_d("stepped", flat_proj, y_cornice_top - y_cornice_bot, y_cornice_bot);
+            plan.add_profile(&fb, PartArgs::profile("cornice", "frame", a, b, prof).edge(front.index).meta(tag("doelger-cornice-return")));
+        }
+    }
+
+    // 6. Curved barrel parapet rising to shoulder `roof_top`, plus stepped Doelger parapet
+    //    crown peaking at `lift + 6.75 m` (matching `sf-building-ds91422` LiDAR 6.77 m)
+    //    with curved cast-stone coping cap (`"roof": true` so Clamp allows above `roof_top`).
+    if roof_top > y_cornice_top + 0.02 {
+        plan.add_prism(prism_args(
+            "bay-parapet",
+            "wall",
+            barrel_arc_polygon(&fb, s_mid, half, depth, 0.0, smooth_segs),
+            y_cornice_top,
+            roof_top,
+            smooth_tag("barrel-bay-parapet", false),
+            None,
+        ));
+    }
+    let y_peak = (lift + DOELGER_PARAPET_PEAK_M).max(roof_top + 0.18);
+    let crest_half = (half * 0.80).max(0.90);
+    let crest_depth = depth * (crest_half / half).min(0.95);
+    plan.add_prism(prism_args(
+        "bay-parapet",
+        "wall",
+        barrel_arc_polygon(&fb, s_mid, crest_half, crest_depth, 0.0, smooth_segs),
+        roof_top - 0.02,
+        y_peak,
+        smooth_tag("doelger-stepped-parapet", true),
+        None,
+    ));
+    plan.add_prism(prism_args(
+        "coping",
+        "coping",
+        barrel_arc_polygon(&fb, s_mid, crest_half, crest_depth, 0.035, smooth_segs),
+        y_peak,
+        y_peak + 0.055,
+        smooth_tag("doelger-parapet-coping", true),
+        None,
+    ));
+    // Lower shoulder curved coping along the outer barrel parapet flanks
+    plan.add_prism(prism_args(
+        "coping",
+        "coping",
+        barrel_arc_polygon(&fb, s_mid, half, depth, 0.035, smooth_segs),
+        roof_top - 0.01,
+        roof_top + 0.055,
+        smooth_tag("barrel-bay-coping", true),
+        None,
+    ));
+
+    // 7. Flanking sculpted deco plaster sconces / wall medallions on piers beside the barrel bay
+    let sc_y = y_sill + (y_head - y_sill) * 0.54;
+    let pier_centers: Vec<f64> = [
+        (s0 >= 0.30).then_some((s0 * 0.5).max(0.15)),
+        (front.length - s1 >= 0.30).then_some((s1 + 0.24).min(front.length - 0.15)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for sc in pier_centers {
+        let mut sm = tag("doelger-plaster-sconce");
+        set(&mut sm, "lod", json!(0));
+        plan.add_box(&fb, PartArgs::new("ornament", "trim", sc - 0.085, sc + 0.085, sc_y - 0.18, sc_y + 0.18, -0.005, 0.032).edge(front.index).storey(1).meta(sm.clone()));
+        plan.add_box(&fb, PartArgs::new("ornament", "trim", sc - 0.055, sc + 0.055, sc_y - 0.23, sc_y + 0.23, 0.010, 0.044).edge(front.index).storey(1).meta(sm));
+    }
+}
+
+/// Option A (`"doelger-tunnel"`): delicate wrought-iron Juliette balcony grille on the
+/// secondary Storey 1 living-room street window above the arched tunnel portal.
+fn add_doelger_juliette_grille(plan: &mut Plan, front: &Edge, op: &OpeningRecord, entry_bay: i64, fit: &dyn Fn(f64) -> f64, tag: &dyn Fn(&str) -> J) {
+    let sa = op.s0 - 0.06;
+    let sb = op.s1 + 0.06;
+    let d = fit(0.16);
+    let yb = op.y0 + 0.02;
+    let yt = (op.y0 + 0.62).min(op.y1 - 0.45);
+    if !(sb - sa > 0.55 && yt - yb > 0.35) {
+        return;
+    }
+    let fb = front.basis;
+    let mut jm = tag("doelger-juliette");
+    set(&mut jm, "pbr", json!("metallic"));
+    // Matching white window head molding & projecting sill
+    plan.add_box(&fb, PartArgs::new("sill", "frame", sa - 0.03, sb + 0.03, op.y0 - 0.06, op.y0, -0.02, fit(0.11)).edge(front.index).storey(1).bay(entry_bay).meta(tag("juliette-sill")));
+    plan.add_box(&fb, PartArgs::new("window-head", "frame", sa - 0.03, sb + 0.03, op.y1, op.y1 + 0.065, -0.02, fit(0.08)).edge(front.index).storey(1).bay(entry_bay).meta(tag("juliette-head")));
+    // Top & bottom iron rails + wall return brackets
+    plan.add_box(&fb, PartArgs::new("balconette", "iron", sa, sb, yb, yb + 0.032, d - 0.032, d).edge(front.index).storey(1).bay(entry_bay).meta(jm.clone()));
+    plan.add_box(&fb, PartArgs::new("balconette", "iron", sa, sb, yt - 0.032, yt, d - 0.032, d).edge(front.index).storey(1).bay(entry_bay).meta(jm.clone()));
+    for sx in [sa, sb - 0.028] {
+        plan.add_box(&fb, PartArgs::new("balconette", "iron", sx, sx + 0.028, yb, yt, d - 0.028, d).edge(front.index).storey(1).bay(entry_bay).meta(jm.clone()));
+        plan.add_box(&fb, PartArgs::new("balconette", "iron", sx, sx + 0.028, yb, yb + 0.032, -0.01, d).edge(front.index).storey(1).bay(entry_bay).meta(jm.clone()));
+        plan.add_box(&fb, PartArgs::new("balconette", "iron", sx, sx + 0.028, yt - 0.032, yt, -0.01, d).edge(front.index).storey(1).bay(entry_bay).meta(jm.clone()));
+    }
+    let bars = 4f64.max(10f64.min(js_round((sb - sa) / 0.115) - 1.0)) as i64;
+    for k in 1..=bars {
+        let sx = sa + ((sb - sa) * k as f64) / (bars + 1) as f64;
+        plan.add_box(
+            &fb,
+            PartArgs::new("slat", "iron", sx - 0.010, sx + 0.010, yb + 0.028, yt - 0.028, d - 0.024, d - 0.004)
+                .edge(front.index)
+                .storey(1)
+                .bay(entry_bay)
+                .shadow(false)
+                .meta(jm.clone()),
+        );
+    }
+    // Delicate central diamond motif in the grille
+    let sm = (sa + sb) * 0.5;
+    let ym = (yb + yt) * 0.5;
+    let dr = 0.085;
+    plan.add_plate(
+        &fb,
+        plate_args("balconette", "iron", Some(front.index), vec![[sm, ym + dr], [sm + dr, ym], [sm, ym - dr], [sm - dr, ym]], d - 0.024, d - 0.004, Some(jm)),
+    );
+}
+
+/// Option B (`"sunset-open-stair"`): wide `1.52 m` two-tone speckled terrazzo exterior steps
+/// climbing straight from the sidewalk between stepped stucco cheek walls into a segmental
+/// arched top alcove with ceiling brass lantern and recessed heritage-red speakeasy door.
+#[allow(clippy::too_many_arguments)]
+fn add_sunset_open_stair_alcove(
+    plan: &mut Plan,
+    front: &Edge,
+    entry: &OpeningRecord,
+    entry_bay: i64,
+    stair: &J,
+    wall_top: f64,
+    draw_steps: bool,
+    allowance: f64,
+    tag: &dyn Fn(&str) -> J,
+) {
+    let risers = stair.num("risers");
+    let riser = stair.num("riser");
+    let tread = stair.num("tread");
+    let depth = stair.num("depth");
+    let rise = stair.num("rise");
+    let basis = front.basis;
+    let ei = front.index;
+    let wt = plan.envelope.wall_thickness;
+    let base = entry.y0;
+    let top = base + rise;
+    let door = stair_door();
+    let alcove_top = (top + door + 0.42).min(wall_top - 0.30);
+
+    // Strip elevation.rs's ground-floor door & low porch ceiling (Option B climbs open into the tall alcove!)
+    let mine = |p: &Part| p.edge == Some(ei) && p.storey == Some(0) && p.bay == Some(entry_bay);
+    plan.parts.retain(|p| {
+        !(mine(p)
+            && (["door-leaf", "door-frame", "transom-glass", "threshold"].contains(&p.kind.as_str())
+                || (p.kind == "recess" && p.y0 >= entry.y1 - 1e-3)))
+    });
+
+    // Carve the front facade wall above the ground entrance (`[entry.s0, entry.s1] x [entry.y1 - 0.05, alcove_top]`)
+    // so the open terrazzo stair climbs straight into a full-height segmental arched alcove.
+    let mut carved: Vec<Part> = vec![];
+    let carve_y0 = entry.y1 - 0.05;
+    plan.parts.retain(|p| {
+        let hits = p.edge == Some(ei)
+            && p.kind == "wall"
+            && p.is_box()
+            && p.s0 < entry.s1 - 0.01
+            && p.s1 > entry.s0 + 0.01
+            && p.y0 < alcove_top - 0.01
+            && p.y1 > carve_y0 + 0.01;
+        if !hits {
+            return true;
+        }
+        let ov_s0 = p.s0.max(entry.s0);
+        let ov_s1 = p.s1.min(entry.s1);
+        if p.s0 < entry.s0 - 0.01 {
+            let mut a = p.clone();
+            a.s1 = entry.s0;
+            carved.push(a);
+        }
+        if p.s1 > entry.s1 + 0.01 {
+            let mut a = p.clone();
+            a.s0 = entry.s1;
+            carved.push(a);
+        }
+        if p.y0 < carve_y0 - 0.01 {
+            let mut a = p.clone();
+            a.s0 = ov_s0;
+            a.s1 = ov_s1;
+            a.y1 = carve_y0;
+            carved.push(a);
+        }
+        if p.y1 > alcove_top + 0.01 {
+            let mut a = p.clone();
+            a.s0 = ov_s0;
+            a.s1 = ov_s1;
+            a.y0 = alcove_top;
+            carved.push(a);
+        }
+        false
+    });
+    plan.parts.extend(carved);
+
+    // Segmental arched top alcove head (`rise = 0.24 m`)
+    arch_infill(plan, front, entry.s0, entry.s1, alcove_top, 0.24, -wt, 0.005, tag("alcove-arch"), 10);
+
+    // Full-height side enclosing walls, high alcove ceiling soffit, and back head wall
+    let cheek = 0.12;
+    plan.add_box(&basis, PartArgs::new("recess", "recess", entry.s0 - cheek, entry.s0, entry.y1, alcove_top + 0.14, -depth - 0.10, -wt).edge(ei).meta(tag("alcove-wall")));
+    plan.add_box(&basis, PartArgs::new("recess", "recess", entry.s1, entry.s1 + cheek, entry.y1, alcove_top + 0.14, -depth - 0.10, -wt).edge(ei).meta(tag("alcove-wall")));
+    plan.add_box(&basis, PartArgs::new("recess", "recess", entry.s0 - cheek, entry.s1 + cheek, alcove_top, alcove_top + 0.14, -depth - 0.10, -0.02).edge(ei).meta(tag("alcove-soffit")));
+    plan.add_box(&basis, PartArgs::new("recess", "recess", entry.s0, entry.s1, top + door, alcove_top + 0.14, -depth - 0.10, -depth + 0.02).edge(ei).storey(0).bay(entry_bay).meta(tag("alcove-head")));
+
+    // Wide 1.52 m two-tone speckled terrazzo exterior steps climbing straight from the sidewalk
+    let feet = crate::typology::wall_feet();
+    let step_inset = 0.004;
+    let first_reach = 0.06f64.min((allowance - 0.06).max(0.0));
+    let mut k = 1.0;
+    while draw_steps && k <= risers {
+        let first = k == 1.0;
+        let step_feet = first && feet;
+        let step_y0 = if step_feet {
+            base - crate::typology::WALL_FOOT_BELOW_FLOOR_M
+        } else {
+            base + (k - 1.0) * riser - if first { 0.02 } else { 0.0 }
+        };
+        let mut sm = tag("sunset-open-stair");
+        if step_feet {
+            set(&mut sm, "belowFloor", json!(true));
+        }
+        let w1 = if first { first_reach } else { -(k - 1.0) * tread };
+        plan.add_box(
+            &basis,
+            PartArgs::new("stoop-step", "terrazzo", entry.s0 + step_inset, entry.s1 - step_inset, step_y0, base + k * riser, -depth, w1)
+                .edge(ei)
+                .storey(0)
+                .bay(entry_bay)
+                .meta(sm),
+        );
+        k += 1.0;
+    }
+
+    // Stepped stucco cheek walls projecting toward the sidewalk with cast-stone coping caps
+    // (preserves `wall_feet()` / `belowFloor` grounding on hillside slopes!)
+    let cheek_out = 0.26f64.min((allowance - 0.06).max(0.10));
+    let cheek_y0 = if feet { base - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { base - 0.08 };
+    let mut cm = tag("sunset-cheek-wall");
+    if feet {
+        set(&mut cm, "belowFloor", json!(true));
+    }
+    for (cs0, cs1) in [(entry.s0 - 0.16, entry.s0), (entry.s1, entry.s1 + 0.16)] {
+        if cs0 < -0.02 || cs1 > front.length + 0.02 {
+            continue;
+        }
+        // Lower sidewalk pier step
+        plan.add_box(&basis, PartArgs::new("stoop-cheek", "wall", cs0, cs1, cheek_y0, base + 0.62, cheek_out * 0.45, cheek_out).edge(ei).meta(cm.clone()));
+        plan.add_box(&basis, PartArgs::new("stoop-cheek", "trim", cs0 - 0.015, cs1 + 0.015, base + 0.62, base + 0.665, cheek_out * 0.45 - 0.015, cheek_out + 0.02).edge(ei).meta(tag("sunset-cheek-cap")));
+        // Upper stepped cheek pier meeting the stucco facade
+        plan.add_box(&basis, PartArgs::new("stoop-cheek", "wall", cs0, cs1, cheek_y0, base + 1.06, -0.04, cheek_out * 0.48).edge(ei).meta(cm.clone()));
+        plan.add_box(&basis, PartArgs::new("stoop-cheek", "trim", cs0 - 0.015, cs1 + 0.015, base + 1.06, base + 1.105, -0.04, cheek_out * 0.48 + 0.02).edge(ei).meta(tag("sunset-cheek-cap")));
+    }
+
+    // Alcove ceiling brass lantern centered over the top terrazzo landing
+    let sc = (entry.s0 + entry.s1) * 0.5;
+    let wc = (-depth + 0.48).min(-0.45);
+    let lm = tag("alcove-lantern");
+    plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.06, sc + 0.06, alcove_top - 0.028, alcove_top, wc - 0.06, wc + 0.06).edge(ei).shadow(false).meta(lm.clone()));
+    plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.014, sc + 0.014, alcove_top - 0.14, alcove_top - 0.028, wc - 0.014, wc + 0.014).edge(ei).shadow(false).meta(lm.clone()));
+    plan.add_box(&basis, PartArgs::new("vestibule-lantern", "glass", sc - 0.075, sc + 0.075, alcove_top - 0.32, alcove_top - 0.14, wc - 0.075, wc + 0.075).edge(ei).shadow(false).meta(lm.clone()));
+    plan.add_box(&basis, PartArgs::new("vestibule-lantern", "brass", sc - 0.085, sc + 0.085, alcove_top - 0.345, alcove_top - 0.32, wc - 0.085, wc + 0.085).edge(ei).shadow(false).meta(lm));
+
+    // Recessed heritage-red speakeasy front door (`wood-siding@842b24`) with satin-white framing
+    let fw = ENTRY_FRAME_M;
+    let w_leaf = -depth;
+    let span = entry.s1 - entry.s0;
+    let leaf_w = 0.96f64.min((span - 2.0 * fw - 0.02).max(0.78));
+    let mid_s = (entry.s0 + entry.s1) * 0.5;
+    let leaf_s0 = mid_s - leaf_w * 0.5;
+    let leaf_s1 = mid_s + leaf_w * 0.5;
+    for (s0, s1, y0, y1) in [
+        (entry.s0, leaf_s0, top, top + door),
+        (leaf_s1, entry.s1, top, top + door),
+        (entry.s0, entry.s1, top + door - fw, top + door),
+    ] {
+        plan.add_box(&basis, PartArgs::new("door-frame", "frame", s0, s1, y0, y1, w_leaf - 0.05, w_leaf + 0.05).edge(ei).storey(0).bay(entry_bay));
+    }
+    plan.add_box(
+        &basis,
+        PartArgs::new("door-leaf", "door", leaf_s0 + 0.01, leaf_s1 - 0.01, top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
+            .edge(ei)
+            .storey(0)
+            .bay(entry_bay)
+            .meta(json!({ "aperture": entry.id, "leaf": 0, "hinge": { "s": leaf_s0, "w": w_leaf }, "glazed": false })),
+    );
+    if let Some(ap) = plan.apertures.iter_mut().find(|a| a.s("id") == Some(entry.id.as_str())) {
+        set(ap, "stoop", json!({ "risers": risers, "riser": riser }));
+    }
+}
+
+/// Option B (`"sunset-open-stair"`): 3-part canted projecting bay window (`5.00 m` wide,
+/// `+0.65 m` projection, `0.55..2.35 m` sill/head), open walk-in glazing (`meta.part =
+/// "canted-bay-window"`), satin-white sash frames, cornice molding, and stepped parapet
+/// crest (when not topped by a clay-tile false mansard or pitched roof).
+#[allow(clippy::too_many_arguments)]
+fn add_doelger_canted_bay(
+    plan: &mut Plan,
+    frame: &Frame,
+    front: &Edge,
+    gb: &BayRecord,
+    garage_bay: i64,
+    lift: f64,
+    storeys: &[crate::elevation::Storey],
+    wall_top: f64,
+    roof_top: f64,
+    has_pent: bool,
+    pitched: bool,
+    tag: &dyn Fn(&str) -> J,
+) {
+    if storeys.len() < 2 {
+        return;
+    }
+    strip_opening_fill(plan, front.index, 1, garage_bay);
+
+    let max_allow = frame_allowance(frame).min(allowance_of(front));
+    let depth = DOELGER_CANTED_BAY_DEPTH_M.min(max_allow - 0.10).max(0.36);
+    let w_bay = DOELGER_CANTED_BAY_W_M.min(gb.width - 0.12).max(2.40);
+    let s_mid = (gb.s0 + gb.s1) * 0.5;
+    let b0 = (s_mid - w_bay * 0.5).max(0.10);
+    let b1 = (s_mid + w_bay * 0.5).min(front.length - 0.10);
+    let splay = (depth * 0.80).min((b1 - b0) * 0.24);
+    let f0 = b0 + splay;
+    let f1 = b1 - splay;
+    if !(f1 - f0 > 0.90) {
+        return;
+    }
+
+    let fb = front.basis;
+    let st1 = &storeys[1];
+    let y_base = lift + st1.y0 - 0.14;
+    let y_sill = lift + st1.y0 + DOELGER_BAY_SILL_M;
+    let y_head = lift + st1.y0 + DOELGER_BAY_HEAD_M;
+    let outline = |grow: f64| {
+        vec![
+            on_edge(&fb, b0 - grow, -0.06),
+            on_edge(&fb, f0 - grow * 0.4, depth + grow),
+            on_edge(&fb, f1 + grow * 0.4, depth + grow),
+            on_edge(&fb, b1 + grow, -0.06),
+        ]
+    };
+
+    plan.add_prism(prism_args("bay-sill", "trim", outline(0.035), y_base - 0.08, y_base + 0.02, tag("canted-bay-sill"), None));
+    plan.add_prism(prism_args("bay", "wall", outline(0.0), y_base + 0.02, y_sill - 0.055, tag("canted-bay-apron"), None));
+    plan.add_prism(prism_args("bay-sill", "frame", outline(0.045), y_sill - 0.055, y_sill, tag("canted-bay-window-sill"), None));
+    plan.add_prism(prism_args("bay", "wall", outline(0.0), y_head + 0.045, wall_top, tag("canted-bay-head"), None));
+    let crown_grow = 0.085f64.min((max_allow - 0.02 - depth).max(0.04));
+    plan.add_prism(prism_args("cornice", "frame", outline(crown_grow), wall_top - 0.14, wall_top + 0.04, tag("canted-bay-cornice"), None));
+
+    // 3 angled window facets (`0 = left splay`, `1 = center picture`, `2 = right splay`)
+    let corners = [on_edge(&fb, b0, 0.0), on_edge(&fb, f0, depth), on_edge(&fb, f1, depth), on_edge(&fb, b1, 0.0)];
+    let m_win = tag("canted-bay-window");
+    for f in 0..3 {
+        let Some((basis, len)) = facet_basis(corners[f], corners[f + 1], fb.n) else { continue };
+        let margin = if f == 1 { 0.10 } else { 0.08 };
+        let p0 = margin;
+        let p1 = len - margin;
+        if !(p1 - p0 > 0.35) {
+            continue;
+        }
+        let fw = 0.060;
+        plan.add_box(
+            &basis,
+            PartArgs::new("glass", "glass", p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5, -0.015, -0.004)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .shadow(false)
+                .meta(m_win.clone()),
+        );
+        for (a0, a1, q0, q1) in [
+            (p0, p0 + fw, y_sill, y_head),
+            (p1 - fw, p1, y_sill, y_head),
+            (p0, p1, y_head - fw, y_head),
+            (p0, p1, y_sill, y_sill + fw),
+        ] {
+            plan.add_box(&basis, PartArgs::new("frame", "frame", a0, a1, q0, q1, -0.028, 0.032).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
+        }
+        let y_mid = y_sill + (y_head - y_sill) * 0.54;
+        plan.add_box(
+            &basis,
+            PartArgs::new("mullion", "frame", p0 + fw * 0.5, p1 - fw * 0.5, y_mid - 0.018, y_mid + 0.018, -0.020, 0.020)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .meta(m_win.clone()),
+        );
+        if f == 1 {
+            for t in [0.28, 0.72] {
+                let mm = p0 + (p1 - p0) * t;
+                plan.add_box(&basis, PartArgs::new("mullion", "frame", mm - 0.034, mm + 0.034, y_sill, y_head, -0.025, 0.038).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
+            }
+        }
+        plan.add_box(&basis, PartArgs::new("window-head", "frame", p0 - 0.04, p1 + 0.04, y_head, y_head + 0.055, -0.015, 0.055).edge(front.index).storey(1).bay(garage_bay).meta(m_win.clone()));
+    }
+
+    // Flat-roof Option B without clay-tile false mansard gets a stepped parapet crest over the canted bay
+    if !has_pent && !pitched {
+        let mut rm = tag("sunset-stepped-parapet");
+        set(&mut rm, "roof", json!(true));
+        let y_peak = roof_top + 0.20;
+        plan.add_prism(prism_args("bay-parapet", "wall", outline(0.0), wall_top, roof_top, tag("canted-bay-parapet"), None));
+        plan.add_box(&fb, PartArgs::new("parapet", "wall", b0 + 0.25, b1 - 0.25, roof_top - 0.02, y_peak, -0.24, 0.02).edge(front.index).meta(rm.clone()));
+        plan.add_box(&fb, PartArgs::new("coping", "coping", b0 + 0.21, b1 - 0.21, y_peak, y_peak + 0.055, -0.27, 0.055).edge(front.index).meta(rm));
+    }
+}
+
+/// Both Option A & Option B: recess the paneled `2.70 x 2.18 m` garage door `0.40 m` deep
+/// inside the stucco reveal and equip the top section with sunburst / divided glass lites
+/// (`glass-clear`, `storey = Some(0)` so `eo-render/src/kit.rs` strips them cleanly when
+/// `furnished_building` animates the hero garage door).
+fn recess_doelger_garage(plan: &mut Plan, front: &Edge, g: &OpeningRecord, garage_bay: i64, tag: &dyn Fn(&str) -> J) {
+    let target_w = -DOELGER_GARAGE_RECESS_M;
+    let cur_w = plan
+        .parts
+        .iter()
+        .find(|p| p.kind == "roller-door" && p.meta.s("opening") == Some(g.id.as_str()))
+        .map(|p| (p.w0 + p.w1) * 0.5)
+        .unwrap_or(-0.24);
+    let dw = target_w - cur_w;
+    let mut has_recess = false;
+    let mut has_lites = false;
+    for p in plan.parts.iter_mut() {
+        if p.edge != Some(front.index) || p.storey != Some(0) || p.bay != Some(garage_bay) {
+            continue;
+        }
+        match p.kind.as_str() {
+            "roller-door" | "roller-slat" | "roller-guide" | "door-handle" => {
+                p.w0 += dw;
+                p.w1 += dw;
+            }
+            "glass" | "frame" => {
+                if p.s0 >= g.s0 - 0.05 && p.s1 <= g.s1 + 0.05 && p.y0 >= g.y0 - 0.05 && p.y1 <= g.y1 + 0.05 {
+                    p.w0 += dw;
+                    p.w1 += dw;
+                    if p.kind == "glass" {
+                        has_lites = true;
+                    }
+                }
+            }
+            "recess" => {
+                has_recess = true;
+                p.w0 = target_w - 0.04;
+                p.w1 = -0.005;
+            }
+            _ => {}
+        }
+    }
+    let fb = front.basis;
+    if !has_recess {
+        let rev = 0.06;
+        plan.add_box(&fb, PartArgs::new("recess", "recess", g.s0, g.s0 + rev, g.y0, g.y1, target_w - 0.04, -0.005).edge(front.index).storey(0).bay(garage_bay).meta(tag("garage-reveal")));
+        plan.add_box(&fb, PartArgs::new("recess", "recess", g.s1 - rev, g.s1, g.y0, g.y1, target_w - 0.04, -0.005).edge(front.index).storey(0).bay(garage_bay).meta(tag("garage-reveal")));
+        plan.add_box(&fb, PartArgs::new("recess", "recess", g.s0, g.s1, g.y1 - rev, g.y1, target_w - 0.04, -0.005).edge(front.index).storey(0).bay(garage_bay).meta(tag("garage-reveal")));
+    }
+
+    // Ensure top transom divided / sunburst glass lites (`glass-clear`) on the recessed garage door
+    let rail = 0.08;
+    let ds0 = g.s0 + rail + 0.05;
+    let ds1 = g.s1 - rail - 0.05;
+    let dw_span = ds1 - ds0;
+    let lite_y1 = g.y1 - 0.14;
+    let lite_y0 = (lite_y1 - 0.30).max(g.y0 + 1.45);
+    if dw_span >= 1.4 && lite_y1 - lite_y0 >= 0.20 {
+        let cols = if dw_span >= 2.2 { 4usize } else { 3usize };
+        let cw = dw_span / cols as f64;
+        for ci in 0..cols {
+            let ls0 = ds0 + ci as f64 * cw + 0.06;
+            let ls1 = ds0 + (ci + 1) as f64 * cw - 0.06;
+            if ls1 - ls0 < 0.18 {
+                continue;
+            }
+            if !has_lites {
+                plan.add_box(&fb, PartArgs::new("frame", "frame", ls0 - 0.025, ls1 + 0.025, lite_y0 - 0.025, lite_y1 + 0.025, target_w + 0.015, target_w + 0.048).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(tag("garage-lites")));
+                plan.add_box(&fb, PartArgs::new("glass", "glass", ls0, ls1, lite_y0, lite_y1, target_w + 0.022, target_w + 0.036).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(tag("garage-lites")));
+            }
+            // Crisp vertical muntin dividing each top lite into classic 1940s sunburst / divided panes
+            let lm = (ls0 + ls1) * 0.5;
+            plan.add_box(&fb, PartArgs::new("frame", "frame", lm - 0.012, lm + 0.012, lite_y0, lite_y1, target_w + 0.026, target_w + 0.048).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(tag("garage-lites")));
+        }
+    }
+}
+
 /// `addStuccoRowDetail(plan, frame, spec)`.
 pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
     let Some(meta) = spec.get_nn("archetype").filter(|m| truthy(Some(m))).cloned() else { return };
     let Some(front) = frame.edge_for_role("front") else { return };
     let st = style_of(&meta);
+    let doelger_variant = meta.s("doelgerVariant");
+    let is_doelger_tunnel = doelger_variant == Some("doelger-tunnel");
+    let is_doelger_open_stair = doelger_variant == Some("sunset-open-stair");
     let (bays, openings) = record_for(plan, front.index);
     let lift = if plan.base_y.is_finite() { plan.base_y } else { 0.0 };
     let storeys = plan.storeys.clone();
@@ -1677,20 +3088,30 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
         Some(_) => (0.0, RISER_M, 0.0),
         None => (risers, RISER_M, RISER_M * risers),
     };
+    let garage_bay = meta.f("garageBay").unwrap_or(-1.0);
     let recess = meta.f("porchRecess").unwrap_or(PORCH_RECESS_M);
     let outside = meta.f("stoopOutside").unwrap_or(0.0);
     let entry_allowance = allowance_of(entry_edge);
     if let Some(entry) = &entry {
         let eb = entry_bay as i64;
+        let gb_idx = garage_bay as i64;
         match meta.get_nn("stair").filter(|s| truthy(Some(s))) {
+            Some(stair) if is_doelger_tunnel => add_doelger_tunnel_stair(plan, entry_edge, entry, eb, gb_idx, stair, wall_top, draw_steps, tag),
+            Some(stair) if is_doelger_open_stair => add_sunset_open_stair_alcove(plan, entry_edge, entry, eb, stair, wall_top, draw_steps, entry_allowance, tag),
             Some(stair) => add_stair_porch(plan, entry_edge, entry, eb, stair, draw_steps, tag),
             None => add_stoop(plan, entry_edge, entry, eb, risers, riser, stoop_rise, recess, outside, entry_allowance, draw_steps, tag),
         }
         if st.truthy("archedPorch") {
-            arch_infill(plan, entry_edge, entry.s0, entry.s1, entry.y1, PORCH_ARCH_RISE_M, -wt, 0.005, tag("porch-arch"), 8);
+            let rise_m = if is_doelger_tunnel { DOELGER_TUNNEL_ARCH_RISE_M } else { PORCH_ARCH_RISE_M };
+            let segs = if is_doelger_tunnel { 10 } else { 8 };
+            arch_infill(plan, entry_edge, entry.s0, entry.s1, entry.y1, rise_m, -wt, 0.005, tag("porch-arch"), segs);
         }
         if st.truthy("archedPorch") && meta.truthy("gate") {
-            add_entry_gate(plan, entry_edge, entry, lift, tag);
+            if is_doelger_tunnel {
+                add_doelger_entry_gate(plan, entry_edge, entry, lift, gb_idx, eb, tag);
+            } else {
+                add_entry_gate(plan, entry_edge, entry, lift, tag);
+            }
         }
         if st.truthy("entryHood") {
             let profile = trim_profile_d("sloped", 0.05f64.max(0.32f64.min(entry_allowance - 0.04)), 0.24, entry.y1 + 0.12);
@@ -1708,10 +3129,13 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
     }
 
     // 2. Garage head.
-    let garage_bay = meta.f("garageBay").unwrap_or(-1.0);
     let garage = if garage_bay >= 0.0 { opening_at(0, garage_bay as usize, "roller") } else { None };
     if let Some(g) = &garage {
-        if st.truthy("archedGarage") {
+        if doelger_variant.is_some() {
+            recess_doelger_garage(plan, front, g, garage_bay as i64, tag);
+            let profile = trim_profile_d("flat", fit(0.04), 0.08, g.y1 + 0.01);
+            plan.add_profile(&front.basis, PartArgs::profile("string-course", "trim", g.s0 - 0.06, g.s1 + 0.06, profile).edge(front.index).meta(tag("garage-head")));
+        } else if st.truthy("archedGarage") {
             arch_infill(plan, front, g.s0, g.s1, g.y1, 0.32, -wt, 0.005, tag("garage-arch"), 8);
         } else {
             let profile = trim_profile_d("flat", fit(0.05), 0.12, g.y1 + 0.02);
@@ -1825,6 +3249,23 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                 add_curved_bay(plan, frame, front, bay, lift, &storeys, wall_top, tag);
             } else {
                 add_canted_bay(plan, frame, front, bay, lift, &storeys, wall_top, tag);
+            }
+        }
+    }
+
+    // 5c. (`--doelger-blueprint`) Authentic 1940s Sunset curved barrel bay + Juliette grille
+    // (Option A) or 3-part canted bay (Option B).
+    if storeys.len() > 1 && garage_bay >= 0.0 {
+        if let Some(gb) = bays.get(garage_bay as usize) {
+            if is_doelger_tunnel {
+                add_doelger_barrel_bay(plan, frame, front, gb, garage_bay as i64, lift, &storeys, wall_top, roof_top, tag);
+                if entry_bay >= 0.0 {
+                    if let Some(op) = opening_at(1, entry_bay as usize, "punched") {
+                        add_doelger_juliette_grille(plan, front, &op, entry_bay as i64, &fit, tag);
+                    }
+                }
+            } else if is_doelger_open_stair {
+                add_doelger_canted_bay(plan, frame, front, gb, garage_bay as i64, lift, &storeys, wall_top, roof_top, st.truthy("pent"), pitched, tag);
             }
         }
     }
@@ -1943,7 +3384,8 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
         });
     }
     merge_wall_bands(plan);
-    let budget_drops = fit_budget(plan, front.index, STUCCO_ROW_TRIANGLE_BUDGET - ROOF_PLANT_RESERVE_TRI);
+    let tri_budget = if doelger_variant.is_some() { DOELGER_TRIANGLE_BUDGET } else { STUCCO_ROW_TRIANGLE_BUDGET };
+    let budget_drops = fit_budget(plan, front.index, tri_budget - ROOF_PLANT_RESERVE_TRI);
     let close = add_stucco_row_close_detail(plan, frame, &meta, front, entry_edge, entry.as_ref(), garage.as_ref(), wall_top, roof_top, lift);
 
     let mut tints = Map::new();
@@ -1952,31 +3394,33 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
     let (ox, oz) = (front.basis.origin[0], front.basis.origin[1]);
     let (ux, uz) = (front.basis.u[0], front.basis.u[1]);
     let (nx, nz) = (front.basis.n[0], front.basis.n[1]);
-    let roof_plant_triangles = ROOF_PLANT_RESERVE_TRI.max(STUCCO_ROW_CLOSE_TRIANGLE_BUDGET - total_triangles(plan, close_part_triangles));
+    let close_budget = if doelger_variant.is_some() { 11200.0 } else { STUCCO_ROW_CLOSE_TRIANGLE_BUDGET };
+    let roof_plant_triangles = ROOF_PLANT_RESERVE_TRI.max(close_budget - total_triangles(plan, close_part_triangles));
     let stair = meta.get_nn("stair").filter(|s| truthy(Some(s))).map(|s| json!({ "risers": s.at("risers"), "depth": s.at("depth") }));
     let garage_j = garage.as_ref().map(|g| {
         let centre = (g.s0 + g.s1) / 2.0;
         json!({ "edge": front.index, "width": g.s1 - g.s0, "world": { "x": ox + ux * centre, "z": oz + uz * centre }, "outward": [nx, nz] })
     });
-    plan.extra.insert(
-        "archetype".into(),
-        json!({
-            "kind": meta.at("kind"),
-            "version": meta.at("version"),
-            "style": meta.at("style"),
-            "treatment": meta.at("treatment"),
-            "stair": stair,
-            "variant": meta.at("variant"),
-            "retail": meta.at("retail"),
-            "pitched": meta.at("pitched"),
-            "bayCount": bays.len(),
-            "paint": meta.at("paint"),
-            "budgetDrops": budget_drops,
-            "close": close,
-            "roofPlantTriangles": roof_plant_triangles,
-            "garage": garage_j,
-        }),
-    );
+    let mut arch_extra = json!({
+        "kind": meta.at("kind"),
+        "version": meta.at("version"),
+        "style": meta.at("style"),
+        "treatment": meta.at("treatment"),
+        "stair": stair,
+        "variant": meta.at("variant"),
+        "retail": meta.at("retail"),
+        "pitched": meta.at("pitched"),
+        "bayCount": bays.len(),
+        "paint": meta.at("paint"),
+        "budgetDrops": budget_drops,
+        "close": close,
+        "roofPlantTriangles": roof_plant_triangles,
+        "garage": garage_j,
+    });
+    if let Some(dv) = doelger_variant {
+        set(&mut arch_extra, "doelgerVariant", json!(dv));
+    }
+    plan.extra.insert("archetype".into(), arch_extra);
 }
 
 // ---------------------------------------------------------------------------
@@ -2683,6 +4127,10 @@ fn add_stucco_row_close_detail(
 ) -> J {
     let st = style_of(meta);
     let style = meta.s("style").unwrap_or("").to_string();
+    let doelger_variant = meta.s("doelgerVariant");
+    let is_doelger = doelger_variant.is_some();
+    let is_doelger_tunnel = doelger_variant == Some("doelger-tunnel");
+    let is_doelger_open_stair = doelger_variant == Some("sunset-open-stair");
     let mut random = Rng::new(&format!("{}|stucco-row|close", plan.seed));
     let r_glazing = random.next();
     let r_upper = random.next();
@@ -2702,7 +4150,7 @@ fn add_stucco_row_close_detail(
     let allowance = allowance_of(front);
     let fit = |want: f64, edge: &Edge| 0.03f64.max(want.min(allowance_of(edge) - 0.04));
     let fitf = |want: f64| fit(want, front);
-    let glazing = pick(stucco_glazing(&style), r_glazing);
+    let glazing = if is_doelger { "double-hung" } else { pick(stucco_glazing(&style), r_glazing) };
     let frame_slot = cx.slot(plan, &["frame"]);
     let metal_slot = cx.slot(plan, &["metal", "iron", "frame"]);
     let trim_slot = cx.slot(plan, &["trim", "coping", "frame"]);
@@ -2862,11 +4310,11 @@ fn add_stucco_row_close_detail(
                 cx.bx(plan, edge, CK::TRIM, fs, "casing", [op.s0 - cw, op.s0, op.y0 - 0.04, op.y1 + cw, -0.01, 0.022], None);
                 cx.bx(plan, edge, CK::TRIM, fs, "casing", [op.s1, op.s1 + cw, op.y0 - 0.04, op.y1 + cw, -0.01, 0.022], None);
                 cx.profile(plan, edge, CK::TRIM, fs, "head-casing", op.s0 - cw - 0.03, op.s1 + cw + 0.03, trim_profile("stepped", fit(0.06, edge), 0.14, op.y1 + cw, -0.01), None);
-            } else if style == "tract-postwar" {
+            } else if style == "tract-postwar" && !is_doelger {
                 cx.bx(plan, edge, CK::TRIM, fs, "head-flashing", [op.s0 - 0.03, op.s1 + 0.03, op.y1, op.y1 + 0.03, -0.01, fit(0.03, edge)], None);
-            } else if style == "tract-moderne" && r_eyebrow_fin < 0.6 {
+            } else if style == "tract-moderne" && !is_doelger && r_eyebrow_fin < 0.6 {
                 cx.bx(plan, edge, CK::TRIM, "wall", "head-fin", [op.s0 - 0.12, op.s1 + 0.12, op.y1 + 0.06, op.y1 + 0.11, -0.01, fit(0.18, edge)], None);
-            } else if !plan.parts.iter().any(|p| p.kind == "eyebrow" && p.edge == Some(edge.index) && p.s0 <= op.s0 && p.s1 >= op.s1 && (p.y0 - op.y1).abs() < 0.2) {
+            } else if !is_doelger && !plan.parts.iter().any(|p| p.kind == "eyebrow" && p.edge == Some(edge.index) && p.s0 <= op.s0 && p.s1 >= op.s1 && (p.y0 - op.y1).abs() < 0.2) {
                 cx.profile(plan, edge, CK::TRIM, "wall", "drip-cap", op.s0 - 0.06, op.s1 + 0.06, trim_profile_d("sloped", fit(0.045, edge), 0.09, op.y1 + 0.02), None);
             }
         }
@@ -2911,7 +4359,7 @@ fn add_stucco_row_close_detail(
             let face = leaf_parts.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p.w1));
             let glazed = leaf_parts.iter().any(|p| p.meta.truthy("glazed"));
             let glass_slot = cx.slot(plan, &["glass", "doorGlass"]);
-            let dstyle = if glazed { "flush" } else { pick(door_styles(&style), r_door) };
+            let dstyle = if glazed { "flush" } else if is_doelger { "arched-panel" } else { pick(door_styles(&style), r_door) };
             door_leaf_detail(
                 &cx,
                 plan,
@@ -2921,19 +4369,26 @@ fn add_stucco_row_close_detail(
             );
             let fw = 0.07;
             let cw = [face + 0.03, face + 0.05];
-            cx.bx(plan, entry_edge, CK::TRIM, &door_slot, "door-casing", [entry.s0, entry.s0 + fw + 0.03, y0 - 0.02, y1 + 0.1, cw[0], cw[1]], None);
-            cx.bx(plan, entry_edge, CK::TRIM, &door_slot, "door-casing", [entry.s1 - fw - 0.03, entry.s1, y0 - 0.02, y1 + 0.1, cw[0], cw[1]], None);
-            cx.bx(plan, entry_edge, CK::TRIM, &door_slot, "door-casing", [entry.s0, entry.s1, y1, y1 + 0.12, cw[0], cw[1]], None);
+            let casing_slot = if is_doelger { fs } else { door_slot.as_str() };
+            let (cs0, cs1) = if is_doelger {
+                ((s0 - fw - 0.03).max(entry.s0), (s1 + fw + 0.03).min(entry.s1))
+            } else {
+                (entry.s0, entry.s1)
+            };
+            cx.bx(plan, entry_edge, CK::TRIM, casing_slot, "door-casing", [cs0, cs0 + fw + 0.03, y0 - 0.02, y1 + 0.1, cw[0], cw[1]], None);
+            cx.bx(plan, entry_edge, CK::TRIM, casing_slot, "door-casing", [cs1 - fw - 0.03, cs1, y0 - 0.02, y1 + 0.1, cw[0], cw[1]], None);
+            cx.bx(plan, entry_edge, CK::TRIM, casing_slot, "door-casing", [cs0, cs1, y1, y1 + 0.12, cw[0], cw[1]], None);
         }
         let steps: Vec<Part> = plan.parts.iter().filter(|p| p.kind == "stoop-step" && p.edge == Some(entry_edge.index)).cloned().collect();
         let stoop = json!({ "stoop": true });
         let nosing_lift = if open_bay_windows() { 0.002 } else { 0.0 };
+        let nosing_slot = if is_doelger { "terrazzo" } else { "base" };
         for step in &steps {
             cx.bx(
                 plan,
                 entry_edge,
                 CK::TRIM,
-                "base",
+                nosing_slot,
                 "nosing",
                 [step.s0, step.s1, step.y1 - 0.035, step.y1 + nosing_lift, step.w1 - 0.01, (step.w1 + 0.02).min(fit(step.w1 + 0.02, entry_edge))],
                 Some(&stoop),
@@ -2942,20 +4397,27 @@ fn add_stucco_row_close_detail(
         let stoop_outside = meta.f("stoopOutside").unwrap_or(0.0);
         if steps.len() >= 2 || (!steps.is_empty() && stoop_outside > 0.0) {
             let top = steps.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p.y1));
-            let bottom = steps.iter().fold(f64::INFINITY, |m, p| m.min(p.y0));
+            let raw_bottom = steps.iter().fold(f64::INFINITY, |m, p| m.min(p.y0));
+            let bottom = if is_doelger { raw_bottom.max(entry.y0) } else { raw_bottom };
             let reach = steps.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p.w1));
             let back = -meta.f("porchRecess").unwrap_or(PORCH_RECESS_M) + 0.1;
             let side = if r_rail < 0.5 { entry.s0 + 0.05 } else { entry.s1 - 0.09 };
             let rail_top = 0.9;
+            let rail_slot = if is_doelger_open_stair { fs } else { ms };
             let lo = [(back + 0.2).max(reach - 0.06), bottom + 0.02 + RISER_M];
-            let hi = [back + 0.05, top];
-            cx.bx(plan, entry_edge, CK::BAR, ms, "rail-post", [side, side + 0.04, lo[1] - RISER_M, lo[1] + rail_top, lo[0] - 0.04, lo[0]], Some(&stoop));
-            cx.bx(plan, entry_edge, CK::BAR, ms, "rail-post", [side, side + 0.04, hi[1], hi[1] + rail_top, hi[0], hi[0] + 0.04], Some(&stoop));
+            let hi_w = if is_doelger {
+                steps.iter().fold(f64::INFINITY, |m, p| m.min(p.w1)).max(back + 0.05)
+            } else {
+                back + 0.05
+            };
+            let hi = [hi_w, top];
+            cx.bx(plan, entry_edge, CK::BAR, rail_slot, "rail-post", [side, side + 0.04, lo[1] - RISER_M, lo[1] + rail_top, lo[0] - 0.04, lo[0]], Some(&stoop));
+            cx.bx(plan, entry_edge, CK::BAR, rail_slot, "rail-post", [side, side + 0.04, hi[1], hi[1] + rail_top, hi[0], hi[0] + 0.04], Some(&stoop));
             cx.section(
                 plan,
                 entry_edge,
                 CK::RAIL,
-                ms,
+                rail_slot,
                 "handrail",
                 vec![[lo[0], lo[1] + rail_top - 0.045], [hi[0], hi[1] + rail_top - 0.045], [hi[0], hi[1] + rail_top], [lo[0], lo[1] + rail_top]],
                 side - 0.005,
@@ -2966,7 +4428,7 @@ fn add_stucco_row_close_detail(
                 plan,
                 entry_edge,
                 CK::RAIL,
-                ms,
+                rail_slot,
                 "handrail",
                 vec![[lo[0], lo[1] + 0.12], [hi[0], hi[1] + 0.12], [hi[0], hi[1] + 0.15], [lo[0], lo[1] + 0.15]],
                 side + 0.005,
@@ -3015,7 +4477,7 @@ fn add_stucco_row_close_detail(
     cx.group = "garage".into();
     if let Some(garage) = garage {
         if let Some(door) = plan.parts.iter().find(|p| p.kind == "roller-door" && p.meta.s("opening") == Some(garage.id.as_str())).cloned() {
-            let gstyle = pick(&GARAGE_STYLES, r_garage);
+            let gstyle = if is_doelger { "short-panel" } else { pick(&GARAGE_STYLES, r_garage) };
             let face = door.w1 + 0.03;
             let mut joints: Vec<f64> = plan
                 .parts
@@ -3028,7 +4490,7 @@ fn add_stucco_row_close_detail(
             cuts.extend(joints);
             cuts.push(door.y1);
             let glass_slot = cx.slot(plan, &["glass", "doorGlass"]);
-            garage_door_detail(&cx, plan, front, gstyle, &Curtain { s0: door.s0, s1: door.s1 }, &cuts, face, &roller_slot, ms, &glass_slot, r_lites < 0.3);
+            garage_door_detail(&cx, plan, front, gstyle, &Curtain { s0: door.s0, s1: door.s1 }, &cuts, face, &roller_slot, ms, &glass_slot, is_doelger || r_lites < 0.3);
             let arch = arch_over(front, garage.s0, garage.s1, garage.y1);
             let top = arch.as_ref().map(|a| plate_points(a)[0][1]).unwrap_or(garage.y1);
             cx.bx(plan, front, CK::TRIM, ms, "weatherstrip", [door.s0, door.s0 + 0.03, door.y0, door.y1, door.w1, door.w1 + 0.045], None);
@@ -3078,7 +4540,7 @@ fn add_stucco_row_close_detail(
             ],
             None,
         );
-        if edge.index == front.index && st.s("coping") == Some("cast-stone-trim") {
+        if edge.index == front.index && !is_doelger_tunnel && st.s("coping") == Some("cast-stone-trim") {
             cx.profile(plan, edge, CK::TRIM, "wall", "bed-moulding", 0.0, edge.length, trim_profile_d("cove", fitf(0.05), 0.09, y0 - 0.16), None);
         }
     }
@@ -3149,7 +4611,13 @@ fn add_stucco_row_close_detail(
         );
     }
     let eave = slopes.iter().find(|p| p.kind == "roof-slope" && p.edge == Some(front.index));
-    let spout_s = if r_spout < 0.5 { 0.12 } else { l - 0.12 };
+    let spout_s = if is_doelger {
+        if meta.f("entryBay").unwrap_or(0.0) == 0.0 { 0.10 } else { l - 0.10 }
+    } else if r_spout < 0.5 {
+        0.12
+    } else {
+        l - 0.12
+    };
     let pent_or_pitched = meta.truthy("pitched") || st.truthy("pent");
     if let Some(eave) = eave {
         let (lo, _) = slope_of(eave);
@@ -3327,6 +4795,109 @@ fn add_stucco_row_close_detail(
         cx.column(plan, front, CK::TRIM, "wall", "corner-bead", bead_section(l, -1.0), bead_from, bead_top, None);
     }
 
-    let drops = fit_close_budget(plan, STUCCO_ROW_CLOSE_TRIANGLE_BUDGET - ROOF_PLANT_RESERVE_TRI, &STUCCO_CLOSE_DROP_ORDER);
+    let close_budget = if is_doelger { 11200.0 } else { STUCCO_ROW_CLOSE_TRIANGLE_BUDGET };
+    let drops = fit_close_budget(plan, close_budget - ROOF_PLANT_RESERVE_TRI, &STUCCO_CLOSE_DROP_ORDER);
     json!({ "glazing": glazing, "tileSegments": segments, "drops": drops })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::city::KitCity;
+    use crate::pipeline::plan_building;
+
+    #[test]
+    fn doelger_blueprint_hero_house_block_variety_and_kill_switch() {
+        let prev_open = open_bay_windows();
+        let prev_doelger = crate::house_plans::doelger_blueprint();
+
+        let root = crate::repo_root().expect("repo root");
+        let (city, kc) = KitCity::load(&root).expect("city");
+        let pf = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);
+        let (cx, cz) = pf.to_plan(-122.495712, 37.752461);
+        let [cx, cz] = eo_data::groundscale::plan([cx, cz]);
+        let picks: Vec<usize> = (0..kc.records.len())
+            .filter(|i| !kc.excluded.contains(i))
+            .filter(|&i| kc.records[i].polygon.iter().all(|p| (p.x - cx).abs() < 120.0 && (p.z - cz).abs() < 120.0))
+            .collect();
+
+        // 1. Kill switch OFF: `doelger-blueprint-v1` absent from cache_tag and legacy plans match 1:1.
+        set_open_bay_windows(true);
+        crate::house_plans::set_doelger_blueprint(false);
+        assert!(!cache_tag().contains("doelger-blueprint-v1"), "off: cache_tag must omit doelger tag");
+        let hero_idx = kc.records.iter().position(|r| r.id == "sf-building-ds91422").expect("hero house sf-building-ds91422");
+        let legacy_hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("legacy hero plan");
+        assert!(legacy_hero.spec["archetype"].get("doelgerVariant").is_none());
+        assert!(crate::doors::entry_gate(&legacy_hero.plan).is_none());
+
+        // 2. Kill switch ON: `doelger-blueprint-v1` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
+        crate::house_plans::set_doelger_blueprint(true);
+        assert!(cache_tag().contains("doelger-blueprint-v1"), "on: cache_tag must include doelger-blueprint-v1");
+        let hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("doelger hero plan");
+        assert_eq!(hero.spec["archetype"]["doelgerVariant"].as_str(), Some("doelger-tunnel"));
+        let storeys: Vec<f64> = hero.spec["storeys"].as_array().unwrap().iter().filter_map(|s| s["height"].as_f64()).collect();
+        assert_eq!(storeys, vec![DOELGER_GROUND_STOREY_M, DOELGER_UPPER_STOREY_M]);
+        assert_eq!(hero.plan.extra["archetype"]["bayCount"].as_u64(), Some(2), "2-zone Outer Sunset facade");
+
+        // Swinging wrought-iron tunnel gate extracted cleanly
+        let gate = crate::doors::entry_gate(&hero.plan).expect("hero Option A must emit extractable EntryGate");
+        let gate_parts = hero.plan.parts.iter().filter(|p| gate.is_gate_part(p)).count();
+        assert!(gate_parts >= 12, "gate should have stiles, rails, crest, pickets, lockbox; got {gate_parts}");
+        assert!(gate.s1 - gate.s0 >= 1.45, "wide tunnel gate span {:.2}", gate.s1 - gate.s0);
+
+        // 5-part curved barrel bay glass facets + stepped parapet peak >= 6.75 m + recessed 0.40 m garage
+        let barrel_panes = hero.plan.parts.iter().filter(|p| p.kind == "glass" && p.meta.s("part") == Some("barrel-bay-glass")).count();
+        assert_eq!(barrel_panes, 5, "5-part curved barrel bay should emit 5 angled glass panes");
+        let max_y = hero.plan.parts.iter().map(|p| p.y1).fold(0.0f64, f64::max);
+        assert!(max_y >= DOELGER_PARAPET_PEAK_M - 0.02, "stepped Doelger parapet should peak near 6.75 m, got {max_y:.2}");
+        let roller = hero.plan.parts.iter().find(|p| p.kind == "roller-door").expect("garage roller door");
+        assert!(((roller.w0 + roller.w1) * 0.5 + DOELGER_GARAGE_RECESS_M).abs() < 0.04, "garage door recessed 0.40 m, got w=[{:.2},{:.2}]", roller.w0, roller.w1);
+
+        // Front door & sunlit stairs behind flat 2.15 m vestibule
+        let fd = crate::doors::front_door(&hero.plan).expect("hero front door");
+        assert!(fd.s1 - fd.s0 >= 0.75 && fd.y1 - fd.y0 >= 1.9);
+        assert!(fd.steps.len() >= 15, "15 sunlit steps behind vestibule, got {}", fd.steps.len());
+        let first_step_w1 = fd.steps.iter().map(|s| s.w1).fold(f64::NEG_INFINITY, f64::max);
+        assert!(first_step_w1 <= -1.25, "vestibule keeps first step behind mouth; first_step_w1={first_step_w1:.2}");
+
+        // 3. Block variety across 37th Ave: mix of Option A ("doelger-tunnel") & Option B ("sunset-open-stair"), every row has valid front_door.
+        let (mut opt_a, mut opt_b) = (0usize, 0usize);
+        for &i in &picks {
+            let Some(p) = plan_building(&kc.records[i], &kc.world, i as u32, 0.0) else { continue };
+            if p.classified.archetype != crate::classify::STUCCO_ROW {
+                continue;
+            }
+            match p.spec["archetype"]["doelgerVariant"].as_str() {
+                Some("doelger-tunnel") => {
+                    opt_a += 1;
+                    assert!(crate::doors::entry_gate(&p.plan).is_some(), "{} Option A missing EntryGate", kc.records[i].id);
+                }
+                Some("sunset-open-stair") => {
+                    opt_b += 1;
+                    assert!(crate::doors::entry_gate(&p.plan).is_none(), "{} Option B should not have tunnel gate", kc.records[i].id);
+                    let canted_panes = p.plan.parts.iter().filter(|pt| pt.kind == "glass" && pt.meta.s("part") == Some("canted-bay-window")).count();
+                    assert_eq!(canted_panes, 3, "{} Option B should emit 3-part canted bay", kc.records[i].id);
+                }
+                _ => {}
+            }
+            let d = crate::doors::front_door(&p.plan).expect("every Sunset stucco row keeps valid front_door");
+            assert!(d.s1 - d.s0 >= 0.75 && d.y1 - d.y0 >= 1.9);
+            assert!(d.hinge_s >= d.s0 - 0.1 && d.hinge_s <= d.s1 + 0.1);
+            assert!(d.recess_s0 <= d.s0 && d.recess_s1 >= d.s1);
+            if let Some(top) = d.steps.iter().map(|s| s.y1).reduce(f64::max) {
+                assert!((top - d.y0).abs() < 0.1, "{}: steps rise to {top:.2} vs sill {:.2}", kc.records[i].id, d.y0);
+            }
+        }
+        assert!(opt_a >= 5 && opt_b >= 5, "expected authentic Option A/B mix on 37th Ave, got A={opt_a}, B={opt_b}");
+
+        // 4. Kill switch OFF again: exact 1:1 parity restored.
+        crate::house_plans::set_doelger_blueprint(false);
+        let restored = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("restored legacy hero");
+        assert_eq!(restored.spec, legacy_hero.spec, "--no-doelger-blueprint restores legacy spec 1:1");
+        assert_eq!(restored.plan.parts.len(), legacy_hero.plan.parts.len(), "--no-doelger-blueprint restores legacy part count 1:1");
+
+        // Restore process-wide flags for any subsequent tests in the same binary.
+        set_open_bay_windows(prev_open);
+        crate::house_plans::set_doelger_blueprint(prev_doelger);
+    }
 }

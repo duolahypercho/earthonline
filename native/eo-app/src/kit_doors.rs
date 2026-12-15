@@ -878,46 +878,58 @@ pub fn showcase_camera(
             .as_ref()
             .map_or(sm - 2.4, |g| (g.s0 + g.s1) * 0.5);
 
-        // One C1-smooth architectural camera track (zero jump discontinuities, zero header cut-offs!):
-        // 1. Opens wide on sunlit 37th Avenue framing the full stucco-row facade, garage, bay window & entry.
-        // 2. Glides to an inviting wider exterior 3/4 vantage showing the spacious ~1.46 m Outer Sunset
-        //    entry portal and lower steps with full head-to-toe foot placement.
-        // 3. Smoothly ducks UNDER the portal header (y <= floor + 2.15 m across w = mouth_w) into the
-        //    stair shaft for the upper steps & front door so the stucco lintel NEVER clips her head!
+        // One C1-smooth Steadicam architectural camera track (zero snaps, zero lintel or cheek-wall clipping):
+        // 1. Opens wide on sunlit 37th Avenue framing the full 25-ft Doelger barrel-bay facade,
+        //    recessed garage, and tall 2.68 m arched tunnel portal + swinging wrought-iron gate.
+        // 2. Smoothly centers into the 1.65 m arched portal before crossing the mouth, staying cleanly
+        //    below the 2.68 m vestibule ceiling across the flat 2.15 m sheltered tile vestibule.
+        // 3. Once inside the open-air stair lightwell (`cam_w < stair_start_w`), glides smoothly up
+        //    behind her along the sunlit steps to the top terrazzo landing & front door.
+        let (stair_start_w, stair_end_w) = if d.steps.len() >= 2 {
+            let hi = d.steps.iter().map(|s| s.w1).fold(f64::NEG_INFINITY, f64::max);
+            let lo = d.steps.iter().map(|s| s.w1).fold(f64::INFINITY, f64::min);
+            (hi.min(mouth_w), lo.max(w_leaf))
+        } else {
+            (mouth_w, w_leaf)
+        };
         let street_t = ((mouth_w + 4.4 - fw) / 4.4).clamp(0.0, 1.0);
         let st = street_t * street_t * (3.0 - 2.0 * street_t);
         let climb_t = ((mouth_w - 0.10 - fw) / (mouth_w - w_leaf - 0.10).max(1.0)).clamp(0.0, 1.0);
         let cs = climb_t * climb_t * (3.0 - 2.0 * climb_t);
 
-        let street_w = mouth_w + 7.6 - 4.4 * st;
-        let inside_w = (fw + 2.05).min(mouth_w + 2.8);
+        let street_w = mouth_w + 7.8 - 4.6 * st;
+        let inside_w = (fw + 2.10).min(mouth_w + 2.8);
         let cam_w = street_w * (1.0 - cs) + inside_w * cs;
 
-        // Subtle exterior 3/4 lateral angle on the street/lower steps, gently centering inside the
-        // stair shaft so cheek walls never block the frame while keeping leg & arm profiles clear!
-        let half_clear = ((d.recess_s1 - d.recess_s0) * 0.5 - 0.34).clamp(0.0, 0.38);
-        let portal_side_off = (garage_side - sm).signum() * half_clear.min(0.24);
+        // Center cleanly inside the 1.65 m portal before `cam_w` crosses `mouth_w + 0.55` so neither
+        // the arched cheek walls nor the swung-open wrought-iron gate ever clip the camera.
+        let portal_t = ((mouth_w + 2.8 - cam_w) / 2.2).clamp(0.0, 1.0);
+        let ps = portal_t * portal_t * (3.0 - 2.0 * portal_t);
+        let half_clear = ((d.recess_s1 - d.recess_s0) * 0.5 - 0.42).clamp(0.0, 0.22);
+        let portal_side_off = (garage_side - sm).signum() * half_clear;
         let street_s = sm + (garage_side - sm).clamp(-2.8, 2.8) * (1.0 - st) + portal_side_off * st;
-        let cam_s = street_s * (1.0 - cs) + (sm + portal_side_off * 0.35) * cs;
+        let cam_s = street_s * (1.0 - ps) + (sm + portal_side_off * 0.25) * ps;
 
-        // Keep cam_y smoothly below the front portal lintel (~2.68 m) until cam_w has passed cleanly
-        // inside the mouth (`mouth_w - 0.35`), then glide smoothly up along the raked stair soffit!
-        let smooth_stair_frac = ((mouth_w - fw) / (mouth_w - w_leaf).max(0.5)).clamp(0.0, 1.0);
+        // Track actual stair elevation (flat across any tunnel vestibule, rising smoothly on the steps).
+        let smooth_stair_frac = ((stair_start_w - fw) / (stair_start_w - stair_end_w).max(0.5)).clamp(0.0, 1.0);
         let smooth_feet_y = e.floor + (e.sill - e.floor) * smooth_stair_frac;
-        let cam_in_frac = ((mouth_w - 0.32 - cam_w) / (mouth_w - w_leaf - 0.32).max(0.8)).clamp(0.0, 1.0);
+        // Keep `cam_y` cleanly under the 2.68 m arched tunnel portal & vestibule ceiling until `cam_w`
+        // passes into the open-air stair lightwell (`stair_start_w - 0.18`), then glide smoothly up.
+        let stair_rise_start = (stair_start_w - 0.18).min(mouth_w - 0.32);
+        let cam_in_frac = ((stair_rise_start - cam_w) / (stair_rise_start - w_leaf).max(0.8)).clamp(0.0, 1.0);
         let cam_in_s = cam_in_frac * cam_in_frac * (3.0 - 2.0 * cam_in_frac);
-        let street_cam_y = e.floor + 1.56 + (1.0 - st) * 0.62;
-        let stair_cam_y = e.floor + 1.56 + cam_in_s * (e.sill - e.floor) * 0.85;
+        let street_cam_y = e.floor + 1.56 + (1.0 - st) * 0.64 * (1.0 - ps * 0.65);
+        let stair_cam_y = e.floor + 1.56 + cam_in_s * (e.sill - e.floor) * 0.86;
         let cam_y = street_cam_y * (1.0 - cam_in_s) + stair_cam_y * cam_in_s;
         let (ex, ez) = bs.at(cam_s, cam_w);
 
         let (hx, hz) = bs.at((sm + garage_side) * 0.5, mouth_w);
-        let house_mid = DVec3::new(hx, e.floor + 2.40, hz);
+        let house_mid = DVec3::new(hx, e.floor + 2.48, hz);
         let look_blend = ((street_t / 0.80).clamp(0.0, 1.0)).powf(1.2);
         let look_s = look_blend * look_blend * (3.0 - 2.0 * look_blend);
         let body_aim = DVec3::new(feet.x, smooth_feet_y + 1.04, feet.z);
         let look_at = house_mid.lerp(body_aim, look_s);
-        let fov = (50.0 + 4.5 * st) as f32;
+        let fov = (50.0 + 4.5 * st + 1.5 * ps * (1.0 - cam_in_s)) as f32;
         (DVec3::new(ex, cam_y, ez), look_at, fov, -1)
     } else {
         let nearest_floor_dy = e
