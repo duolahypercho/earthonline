@@ -86,6 +86,17 @@ impl FinishPool {
         }
     }
 
+    /// Append already-finished command buffers in submission order when armed
+    /// (used by passes such as MetalFX that must finish/split the encoder mid-frame).
+    pub fn push_ready(&self, cbs: impl IntoIterator<Item = wgpu::CommandBuffer>) {
+        let mut pending = self.pending.lock().unwrap();
+        for cb in cbs {
+            let (back, rx) = mpsc::sync_channel(1);
+            let _ = back.send(cb);
+            pending.push(rx);
+        }
+    }
+
     /// Disarm, finish `last` here while the workers finish theirs, and return
     /// every part in its order, `last` at the end.
     pub fn take(&self, last: wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {

@@ -46,7 +46,9 @@ pub const PLAYER_STORAGE_KEY: &str = "earth-online.player.v1";
 pub const GRAPHICS_LEVELS: &[&str] = &["high", "medium", "low"];
 pub const POST_EFFECT_LEVELS: &[&str] = &["high", "medium", "low", "off"];
 pub const TOGGLE_LEVELS: &[&str] = &["on", "off"];
-pub const ANTIALIAS_LEVELS: &[&str] = &["tsr", "taa", "cmaa2", "off"];
+pub const ANTIALIAS_LEVELS: &[&str] = &["metalfx", "tsr", "taa", "cmaa2", "off"];
+/// Anti-aliasing options shown on platforms / GPUs without native Apple MetalFX support.
+pub const ANTIALIAS_LEVELS_NO_METALFX: &[&str] = &["tsr", "taa", "cmaa2", "off"];
 pub const DYNAMIC_RES_LEVELS: &[&str] = &["off", "60", "90", "100", "120"];
 pub const INTERNAL_RESOLUTION_LEVELS: &[&str] = &["native", "1440p", "1080p"];
 /// The "Lighting and detail" row: eo-app's `--quality` tiers by their own
@@ -299,7 +301,7 @@ impl PerformanceSettings {
         }
         let tier_default_aa = "tsr";
         self.antialiasing = match self.antialiasing.as_str() {
-            "tsr" | "taa" | "cmaa2" | "off" => self.antialiasing,
+            "metalfx" | "tsr" | "taa" | "cmaa2" | "off" => self.antialiasing,
             "smaa" => tier_default_aa.into(),
             "fxaa" => "taa".into(),
             _ => tier_default_aa.into(),
@@ -357,6 +359,7 @@ pub fn option_label(value: &str) -> &str {
         "high" => "High",
         "medium" => "Medium",
         "low" => "Low",
+        "metalfx" => "MetalFX",
         "tsr" => "TSR",
         "taa" => "TAA",
         "cmaa2" => "CMAA2",
@@ -1301,6 +1304,8 @@ pub struct StartupSnapshot {
     pub tsr_compiled: bool,
     pub drs_compiled: bool,
     pub ssaa_compiled: bool,
+    pub metalfx_compiled: bool,
+    pub metalfx_supported: bool,
 }
 
 impl StartupSnapshot {
@@ -1318,19 +1323,23 @@ impl StartupSnapshot {
             .filter(|sp| sp.apply == ApplyMode::LiveIfCompiled)
             .map(|sp| (sp.key, s.features.effective_bool(sp.key, tier, play_defaults)))
             .collect();
+        let aa = s.effective_antialiasing(play_defaults);
         Self {
             lighting: s.performance.lighting.clone(),
             structures: s.world.structures.clone(),
             beaver_house: s.features.effective_beaver_house(play_defaults).to_string(),
             restart_flags,
             compiled_flags,
-            tsr_compiled: s.effective_antialiasing(play_defaults) == "tsr",
-            drs_compiled: s.performance.dynamic_res != "off"
-                || s.effective_antialiasing(play_defaults) == "tsr",
+            tsr_compiled: aa == "tsr",
+            drs_compiled: s.performance.dynamic_res != "off" || matches!(aa, "tsr" | "metalfx"),
             ssaa_compiled: s.performance.resolution_scale > 1.001
                 || play_defaults
                 || matches!(s.performance.lighting.as_str(), "high" | "hyper")
-                || matches!(s.effective_antialiasing(play_defaults), "tsr" | "cmaa2"),
+                || matches!(aa, "tsr" | "cmaa2" | "metalfx"),
+            metalfx_compiled: matches!(aa, "metalfx" | "tsr")
+                || play_defaults
+                || matches!(s.performance.lighting.as_str(), "high" | "hyper"),
+            metalfx_supported: cfg!(target_vendor = "apple"),
         }
     }
 }
@@ -1564,8 +1573,8 @@ impl Settings {
         self.performance.preset_name()
     }
 
-    /// Active anti-aliasing mode (`"tsr"`, `"taa"`, `"cmaa2"`, or `"off"`). Returns `"tsr"` on a
-    /// fresh install under `--play` (`play_defaults`) or `high`/`hyper` tiers until an
+    /// Active anti-aliasing mode (`"metalfx"`, `"tsr"`, `"taa"`, `"cmaa2"`, or `"off"`). Returns
+    /// `"tsr"` on a fresh install under `--play` (`play_defaults`) or `high`/`hyper` tiers until an
     /// explicit preset or custom override is stored.
     pub fn effective_antialiasing(&self, play_defaults: bool) -> &str {
         if self.features.preset.is_none()
@@ -1578,6 +1587,13 @@ impl Settings {
         }
     }
 
+    /// Hardware-aware effective anti-aliasing mode: maps `"metalfx"` cleanly to `"tsr"` on
+    /// non-Apple / unsupported GPUs where MetalFX is omitted from the Display selector.
+    pub fn effective_antialiasing_for(&self, play_defaults: bool, metalfx_supported: bool) -> &str {
+        let mode = self.effective_antialiasing(play_defaults);
+        if mode == "metalfx" && !metalfx_supported { "tsr" } else { mode }
+    }
+
     /// True when any restart-bound setting differs from `startup`.
     pub fn needs_restart(&self, startup: &StartupSnapshot, play_defaults: bool) -> bool {
         if self.performance.lighting != startup.lighting || self.world.structures != startup.structures {
@@ -1586,7 +1602,11 @@ impl Settings {
         if self.features.effective_beaver_house(play_defaults) != startup.beaver_house {
             return true;
         }
-        if !startup.tsr_compiled && self.effective_antialiasing(play_defaults) == "tsr" {
+        let eff_aa = self.effective_antialiasing_for(play_defaults, startup.metalfx_supported);
+        if !startup.tsr_compiled && eff_aa == "tsr" {
+            return true;
+        }
+        if !startup.metalfx_compiled && eff_aa == "metalfx" {
             return true;
         }
         if !startup.drs_compiled && self.performance.dynamic_res != "off" {
@@ -2472,7 +2492,9 @@ mod tests {
 
     #[test]
     fn cmaa2_and_ssaa_render_scale_normalize_roundtrip_and_restart_rules() {
-        assert_eq!(ANTIALIAS_LEVELS, &["tsr", "taa", "cmaa2", "off"]);
+        assert_eq!(ANTIALIAS_LEVELS, &["metalfx", "tsr", "taa", "cmaa2", "off"]);
+        assert_eq!(ANTIALIAS_LEVELS_NO_METALFX, &["tsr", "taa", "cmaa2", "off"]);
+        assert_eq!(option_label("metalfx"), "MetalFX");
         assert_eq!(option_label("cmaa2"), "CMAA2");
 
         // Presets stay unchanged: 100%, 100%, 85%, 65%.
@@ -2532,5 +2554,49 @@ mod tests {
         assert!(ssaa_snap.ssaa_compiled);
         ssaa_start.performance.resolution_scale = 2.0;
         assert!(!ssaa_start.needs_restart(&ssaa_snap, false));
+    }
+
+    #[test]
+    fn metalfx_antialiasing_roundtrip_fallback_and_restart_rules() {
+        let path = temp_file("metalfx");
+        let mut s = Settings::default();
+        s.performance.antialiasing = "metalfx".into();
+        s.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.performance.antialiasing, "metalfx");
+        done(&path);
+
+        // On unsupported hardware, `effective_antialiasing_for` maps `"metalfx"` cleanly to `"tsr"`.
+        assert_eq!(loaded.effective_antialiasing_for(false, true), "metalfx");
+        assert_eq!(loaded.effective_antialiasing_for(false, false), "tsr");
+
+        // Started on `medium` without MetalFX/TSR compiled -> switching to MetalFX requires restart.
+        let mut med = Settings::default();
+        let mut med_snap = StartupSnapshot::from_settings(&med, false);
+        med_snap.metalfx_supported = true;
+        assert!(!med_snap.metalfx_compiled && !med_snap.tsr_compiled);
+        med.performance.antialiasing = "metalfx".into();
+        assert!(med.needs_restart(&med_snap, false));
+
+        // Started on `--play` (`play_defaults = true`): MetalFX/TSR/TAA/CMAA2/Off all switch live!
+        let mut play = Settings::default();
+        let mut play_snap = StartupSnapshot::from_settings(&play, true);
+        play_snap.metalfx_supported = true;
+        assert!(play_snap.metalfx_compiled && play_snap.tsr_compiled);
+        play.features.preset = Some("custom".into());
+        for mode in ANTIALIAS_LEVELS {
+            play.performance.antialiasing = (*mode).into();
+            assert!(!play.needs_restart(&play_snap, true), "mode {mode} must be live");
+        }
+
+        // Started with `--metalfx` on `medium`: MetalFX/TAA/CMAA2/Off live, TSR needs restart.
+        let mut mfx = Settings::default();
+        mfx.performance.antialiasing = "metalfx".into();
+        let mut mfx_snap = StartupSnapshot::from_settings(&mfx, false);
+        mfx_snap.metalfx_supported = true;
+        assert!(mfx_snap.metalfx_compiled && !mfx_snap.tsr_compiled && mfx_snap.drs_compiled && mfx_snap.ssaa_compiled);
+        assert!(!mfx.needs_restart(&mfx_snap, false));
+        mfx.performance.antialiasing = "tsr".into();
+        assert!(mfx.needs_restart(&mfx_snap, false));
     }
 }

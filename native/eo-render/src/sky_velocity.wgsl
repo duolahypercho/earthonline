@@ -8,7 +8,7 @@
 // doors, and walking pedestrian limbs). Elsewhere the target keeps its clear
 // value and the resolve reprojects by the camera's motion and the depth.
 
-// sf:TAA_POLISH|MOTION_BLUR+
+// sf:TAA_POLISH|MOTION_BLUR|METALFX+
 struct AgPrevAgent {
     pos: vec3<f32>,
     valid: u32,
@@ -136,7 +136,7 @@ struct AgVelOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) cur: vec4<f32>,
     @location(1) prev: vec4<f32>,
-// sf:TAA_POLISH|MOTION_BLUR+
+// sf:TAA_POLISH|MOTION_BLUR|METALFX+
     @location(2) @interpolate(flat) material: u32,
 // sf:end
 };
@@ -157,14 +157,14 @@ fn agent_vel_vs(
     let fwd = ag_rotate(a.rot, vec3<f32>(0.0, 0.0, 1.0));
     let fixed_rail = ag_models[a.model].skeleton == AG_RAIL && (a.clip & 255u) != 1u;
     var prev_world = pose.world - fwd * select(a.speed, 0., fixed_rail) * skyu.taa.w;
-// sf:TAA_POLISH|MOTION_BLUR+
+// sf:TAA_POLISH|MOTION_BLUR|METALFX+
     prev_world = ag_prev_world(entry, pos, joints, weights, tag, pose.world, prev_world);
 // sf:end
     var out: AgVelOut;
     out.clip = frame.view_proj * vec4<f32>(pose.world, 1.0);
     out.cur = skyu.vp * vec4<f32>(pose.world, 1.0);
     out.prev = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
-// sf:TAA_POLISH|MOTION_BLUR+
+// sf:TAA_POLISH|MOTION_BLUR|METALFX+
     out.material = tag & 0xffffu;
 // sf:end
     return out;
@@ -177,7 +177,7 @@ fn agent_vel_fs(in: AgVelOut) -> @location(0) vec4<f32> {
     return vec4<f32>((c - p) * vec2<f32>(0.5, -0.5), 0.0, 1.0);
 }
 
-// sf:TAA_POLISH|MOTION_BLUR+
+// sf:TAA_POLISH|MOTION_BLUR|METALFX+
 @fragment
 fn agent_vel_glass_fs(in: AgVelOut) -> @location(0) vec4<f32> {
     if ((materials[in.material].flags & AG_M_CONTACT) != 0u) {

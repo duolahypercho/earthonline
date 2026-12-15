@@ -2448,7 +2448,7 @@ impl AgentsGpu {
         let hero_player_joints = lib.hero_locomotion.as_ref().map_or(0u32, |hl| hl.joints);
 
         // the agents' screen motion for the temporal resolve (single-sample, no ids).
-        let prev_vel_on = sf.taa_polish || sf.motion_blur;
+        let prev_vel_on = sf.taa_polish || sf.motion_blur || sf.metalfx;
         let (velocity, velocity_glass, vel_prev_buf, vel_prev_live_bones_buf, vel_prev_bg) = if sample_count == 1 && !debug_ids {
             if prev_vel_on {
                 let prev_buf = d.create_buffer(&wgpu::BufferDescriptor {

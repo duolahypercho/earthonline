@@ -706,6 +706,9 @@ pub struct SkyOptions {
     /// (`--cmaa2` / `--no-cmaa2`) Pure-WGSL compute CMAA2 non-temporal spatial anti-aliasing
     /// (`cmaa2.rs` / `cmaa2.wgsl`). Strictly off by default everywhere (`0` bytes / `0` ms).
     pub cmaa2: bool,
+    /// (`--metalfx` / `--no-metalfx`) Native Apple MetalFX Temporal Scaler (`metalfx.rs`).
+    /// Strictly off by default everywhere (`0` bytes / `0` ms on `medium` and when off).
+    pub metalfx: bool,
 }
 
 impl Default for SkyOptions {
@@ -790,6 +793,7 @@ impl Default for SkyOptions {
             drs_target_fps: 0.0,
             drs_min_scale: 0.50,
             cmaa2: false,
+            metalfx: false,
         }
     }
 }
@@ -849,15 +853,16 @@ impl SkyOptions {
             || self.sprites
             || (self.render_scale - 1.0).abs() > 0.001
             || self.cmaa2
+            || self.metalfx
             || self.tsr
             || self.drs_target_fps > 0.0
             || self.dof
             || self.motion_blur
     }
     /// Whether a separate non-history post-resolve HDR target (`post_hdr`) is needed so wire overlays,
-    /// CMAA2, DoF, or Motion Blur operate cleanly before bloom without contaminating next frame's TAA history.
+    /// MetalFX, CMAA2, DoF, or Motion Blur operate cleanly before bloom without contaminating next frame's TAA history.
     pub(crate) fn needs_post_hdr(&self) -> bool {
-        self.taa_polish || self.tsr || self.drs_target_fps > 0.0 || self.dof || self.motion_blur || (self.render_scale - 1.0).abs() > 0.001 || self.cmaa2
+        self.taa_polish || self.tsr || self.drs_target_fps > 0.0 || self.dof || self.motion_blur || (self.render_scale - 1.0).abs() > 0.001 || self.cmaa2 || self.metalfx
     }
     pub fn needs_volume(&self) -> bool {
         self.clouds || self.fog || self.shafts
@@ -1247,9 +1252,12 @@ struct Targets {
     /// (`--tsr`) Per-pixel temporal confidence (R) and thin-detail lock (G) ping-pong targets
     /// (`Rg8Unorm`, native `out_size`). `None` when `!tsr_compiled` (zero VRAM on `medium`).
     tsr_conf: Option<[wgpu::TextureView; 2]>,
-    /// Non-history native-res resolved HDR output (copied from `hist[parity]` after `sky-resolve`
-    /// when `taa_polish`/`tsr`/`drs`/`dof`/`motion_blur`/TAAU is active; `None` on `medium` for zero VRAM cost).
+    /// Non-history native-res resolved HDR output (copied from `hist[parity]` after `sky-resolve`,
+    /// or written directly by MetalFX when `--metalfx` is active; `None` on `medium` for zero VRAM cost).
     post_hdr: Option<wgpu::TextureView>,
+    /// (`--metalfx`) Lazily allocated pre-AA linear HDR target (`alloc_render_size`, `Rgba16Float`)
+    /// written by `resolve_fs_pre_aa` and consumed by `MTLFXTemporalScaler`. `None` (`0 B`) until MetalFX runs.
+    mfx_color: Option<wgpu::TextureView>,
     vel: wgpu::TextureView,
     _mips: Vec<wgpu::TextureView>,
     ups: Vec<wgpu::TextureView>,
@@ -1609,6 +1617,9 @@ pub struct SkyGpu {
     recon_pipe: wgpu::ComputePipeline,
     resolve_bgl: wgpu::BindGroupLayout,
     resolve_pipe: wgpu::RenderPipeline,
+    /// (`--metalfx`, or compiled alongside `--tsr`/`--taa-polish` for live switching) 1-target
+    /// pre-AA HDR atmosphere/lighting resolve (`resolve_fs_pre_aa`). `None` on `medium`.
+    resolve_pre_aa_pipe: Option<wgpu::RenderPipeline>,
     bloom_bgl: wgpu::BindGroupLayout,
     bloom_pipes: [wgpu::ComputePipeline; 3],
     bloom_levels: Vec<wgpu::Buffer>,
@@ -1654,6 +1665,23 @@ pub struct SkyGpu {
     tsr_compiled: bool,
     /// Whether `SF_DRS` was compiled into this `SkyGpu`'s shaders at construction.
     drs_compiled: bool,
+    /// Whether the active GPU adapter supports native Apple `MTLFXTemporalScaler`.
+    metalfx_supported: bool,
+}
+
+/// Inputs prepared by `SkyGpu::encode_after_no_bloom` when native Apple MetalFX temporal scaling
+/// is active for this frame, consumed by `Renderer`'s lazy `MetalFxPass`.
+pub(crate) struct MetalFxJob {
+    pub color: wgpu::TextureView,
+    pub vel: wgpu::TextureView,
+    pub out: wgpu::TextureView,
+    pub active_size: (u32, u32),
+    pub out_size: (u32, u32),
+    pub jitter_ndc: [f32; 2],
+    pub reset: bool,
+    pub drs_enabled: bool,
+    pub drs_min_scale: f32,
+    pub parity: usize,
 }
 
 fn tex(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureView {
@@ -2222,9 +2250,10 @@ impl SkyGpu {
         let resolve_targets_std = [
             Some(wgpu::ColorTargetState { format: init.hdr_format, blend: None, write_mask: wgpu::ColorWrites::ALL }),
         ];
+        let resolve_layout = layout("sky-resolve-layout", &resolve_bgl);
         let resolve_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky-resolve"),
-            layout: Some(&layout("sky-resolve-layout", &resolve_bgl)),
+            layout: Some(&resolve_layout),
             vertex: wgpu::VertexState { module: &rm, entry_point: Some("resolve_vs"), compilation_options: Default::default(), buffers: &[] },
             primitive: Default::default(),
             depth_stencil: None,
@@ -2238,6 +2267,25 @@ impl SkyGpu {
             multiview_mask: None,
             cache: None,
         });
+        let resolve_pre_aa_pipe = (sf_init.metalfx || sf_init.tsr || sf_init.taa_polish).then(|| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sky-resolve-pre-aa"),
+                layout: Some(&resolve_layout),
+                vertex: wgpu::VertexState { module: &rm, entry_point: Some("resolve_vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &rm,
+                    entry_point: Some("resolve_fs_pre_aa"),
+                    compilation_options: Default::default(),
+                    targets: &resolve_targets_std,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let metalfx_supported = crate::metalfx::supports_device(d);
 
         // Bloom.
         let bloom_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2425,6 +2473,7 @@ impl SkyGpu {
             ap_bg,
             resolve_bgl,
             resolve_pipe,
+            resolve_pre_aa_pipe,
             bloom_bgl,
             bloom_pipes,
             bloom_levels,
@@ -2522,6 +2571,7 @@ impl SkyGpu {
             reflect: crate::look::shader_features().screen_reflect.then(|| crate::sky_reflect::ReflectPyramid::new(d)),
             tsr_compiled,
             drs_compiled,
+            metalfx_supported,
         }
     }
 
@@ -2721,10 +2771,26 @@ impl SkyGpu {
         if s.opts.world_time_s != o.world_time_s {
             s.world_s = o.world_time_s;
         }
-        if !o.taa {
+        if (!o.taa && !o.metalfx) || s.opts.metalfx != o.metalfx {
             s.history_valid = false;
         }
         s.opts = o;
+    }
+
+    /// Whether the active GPU adapter supports native Apple `MTLFXTemporalScaler`.
+    pub fn metalfx_supported(&self) -> bool {
+        self.metalfx_supported
+    }
+
+    /// Whether `resolve_fs_pre_aa` was compiled into `SkyGpu` (enabling live MetalFX toggles).
+    pub fn metalfx_compiled(&self) -> bool {
+        self.resolve_pre_aa_pipe.is_some()
+    }
+
+    /// Whether the next temporal resolve / MetalFX frame must reset its history (frame 0 or cut).
+    pub fn is_reset_frame(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        s.cut_hold || !s.history_valid
     }
 
     /// Register the daylight camera around the photographed site.
@@ -3186,10 +3252,10 @@ impl SkyGpu {
         Ok((lights[..n].to_vec(), clusters))
     }
 
-    /// This frame's sub-pixel jitter (NDC), zero without TAA.
+    /// This frame's sub-pixel jitter (NDC), zero without TAA or MetalFX.
     pub fn jitter(&self) -> [f32; 2] {
         let s = self.state.lock().unwrap();
-        if s.opts.taa && s.depth_ok { s.jitter } else { [0.0; 2] }
+        if (s.opts.taa || s.opts.metalfx) && s.depth_ok { s.jitter } else { [0.0; 2] }
     }
 
     /// (`--dynamic-res`) Record the active scene sub-rect `(rw, rh)` for the current frame.
@@ -3222,6 +3288,8 @@ impl SkyGpu {
         };
         let phases = if self.drs_compiled && s.opts.drs_target_fps > 0.0 {
             taau_halton_phases(s.opts.drs_min_scale.clamp(0.5, 1.0)).max(16)
+        } else if self.resolve_pre_aa_pipe.is_some() && s.opts.metalfx {
+            taau_halton_phases(s.opts.render_scale).max(16)
         } else if self.tsr_compiled && s.opts.tsr && s.opts.render_scale >= 0.999 {
             16
         } else {
@@ -4271,7 +4339,7 @@ impl SkyGpu {
         // when DRS is off, match `hdr_target_scaled`'s exact `render_size` (fixed `< 1.0` or SSAA `> 1.0`).
         let drs_on = {
             let o = &self.state.lock().unwrap().opts;
-            self.drs_compiled && o.drs_target_fps > 0.0 && o.taa
+            self.drs_compiled && o.drs_target_fps > 0.0 && (o.taa || o.metalfx)
         };
         let alloc_render_size = if drs_on && render_size.0 <= out_size.0 && render_size.1 <= out_size.1 {
             out_size
@@ -4292,7 +4360,10 @@ impl SkyGpu {
         let half = ((alloc_render_size.0 / VOL_DIV).max(1), (alloc_render_size.1 / VOL_DIV).max(1));
         let su = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
         let ru = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let ru_hist = ru | wgpu::TextureUsages::COPY_SRC;
+        let mut ru_hist = ru | wgpu::TextureUsages::COPY_SRC;
+        if self.resolve_pre_aa_pipe.is_some() {
+            ru_hist |= wgpu::TextureUsages::COPY_DST;
+        }
         let vol = [0, 1].map(|_| tex(d, "sky-volume", half, wgpu::TextureFormat::Rgba16Float, su));
         let volz = [0, 1].map(|_| tex(d, "sky-volume-z", half, wgpu::TextureFormat::R32Float, su));
         let full = [0, 1].map(|_| tex(d, "sky-volume-full", alloc_render_size, wgpu::TextureFormat::Rgba16Float, su));
@@ -4369,6 +4440,7 @@ impl SkyGpu {
             hist,
             tsr_conf,
             post_hdr,
+            mfx_color: None,
             vel,
             _mips: mips,
             ups,
@@ -4446,7 +4518,7 @@ impl SkyGpu {
         depth_now: bool,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
     ) -> Option<usize> {
-        let parity = self.encode_after_no_bloom(enc, look_buf, shadow_array, cmp, depth, hdr, agents, look, ts, depth_now, mid, &mut |_| {});
+        let (parity, _mfx) = self.encode_after_no_bloom(enc, look_buf, shadow_array, cmp, depth, hdr, agents, look, ts, depth_now, mid, &mut |_| {});
         self.encode_bloom(enc, parity, None, None, ts);
         parity
     }
@@ -4454,8 +4526,11 @@ impl SkyGpu {
     /// After the city and occlusion passes through `sky-resolve` (and `sky_reflect` pyramid +
     /// non-history `post_hdr` copy when active), stopping BEFORE `sky-bloom` so wire overlays,
     /// DoF, Motion Blur, and `cine_camera` can operate on the non-history HDR target before
-    /// `encode_bloom` runs. Writes timestamps `Q_SKY_FX`, `Q_SKY_VOLUME`, `Q_SKY_RESOLVE`
-    /// (leaving `Q_SKY_BLOOM` to `encode_bloom`).
+    /// `encode_bloom` runs. When `--metalfx` is active (on supported Apple hardware and
+    /// `render_size <= out_size`), writes pre-AA linear HDR into `t.mfx_color` and returns
+    /// `Some(MetalFxJob)` so `Renderer` runs `MTLFXTemporalScaler` straight into `t.post_hdr`
+    /// and then calls `encode_post_metalfx_history`. Writes timestamps `Q_SKY_FX`, `Q_SKY_VOLUME`,
+    /// `Q_SKY_RESOLVE` (leaving `Q_SKY_BLOOM` to `encode_bloom`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_after_no_bloom(
         &self,
@@ -4471,7 +4546,7 @@ impl SkyGpu {
         depth_now: bool,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
         vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>),
-    ) -> Option<usize> {
+    ) -> (Option<usize>, Option<MetalFxJob>) {
         let tw = |slot: u32| ts.map(|(q, b)| (q, b + slot));
         let empty = |enc: &mut wgpu::CommandEncoder, slot: u32| {
             if let Some((q, b)) = tw(slot) {
@@ -4481,12 +4556,13 @@ impl SkyGpu {
                 });
             }
         };
-        let (o, parity, history_valid, frame_bloom, sprites_live, rain_live, refl_refresh, rad_refresh, no_sky_portal, cur_render_size) = {
+        let (o, parity, history_valid, reset_frame, jitter_ndc, frame_bloom, sprites_live, rain_live, refl_refresh, rad_refresh, no_sky_portal, cur_render_size) = {
             let mut s = self.state.lock().unwrap();
             let no_sky = s.ug_frame.no_sky_portal;
             let refl = if no_sky { false } else { std::mem::take(&mut s.refl_full_refresh) };
             let rad = if no_sky { false } else { std::mem::take(&mut s.rad_full_refresh) };
-            (s.opts, s.parity, s.history_valid, s.frame_bloom, s.sprites_live, s.rain_live, refl, rad, no_sky, s.cur_render_size)
+            let reset = s.cut_hold || !s.history_valid;
+            (s.opts, s.parity, s.history_valid, reset, s.jitter, s.frame_bloom, s.sprites_live, s.rain_live, refl, rad, no_sky, s.cur_render_size)
         };
         let depth_ok = depth_now;
         if !o.any_post() || !depth_ok {
@@ -4495,7 +4571,7 @@ impl SkyGpu {
             }
             mid(enc, false); // the lit fog hook (its timestamps), with nothing to composite into
             self.state.lock().unwrap().history_valid = false;
-            return None;
+            return (None, None);
         }
         let mut tg = self.targets.lock().unwrap();
         let t = tg.as_mut().expect("ensure_targets before encode_after");
@@ -4570,7 +4646,7 @@ impl SkyGpu {
                 pass.set_viewport(0.0, 0.0, active_render_size.0 as f32, active_render_size.1 as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, active_render_size.0, active_render_size.1);
             }
-            if o.taa || o.motion_blur {
+            if o.taa || o.metalfx || o.motion_blur {
                 if let Some(a) = agents {
                     a.draw_velocity(&mut pass, look);
                 }
@@ -4804,49 +4880,120 @@ impl SkyGpu {
         }
         // the lit fog hook, between the volume and the resolve.
         mid(enc, true);
-        // Resolve into history[parity] (plus MRT confidence/lock when TSR is compiled in).
-        {
-            let color_tsr = t.tsr_conf.as_ref().map(|c| [
-                Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }),
-                Some(wgpu::RenderPassColorAttachment { view: &c[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
-            ]);
-            let color_std = [
-                Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }),
-            ];
-            let color_attachments: &[Option<wgpu::RenderPassColorAttachment>] = match &color_tsr {
-                Some(a) => a,
-                None => &color_std,
-            };
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("sky-resolve"),
-                color_attachments,
-                depth_stencil_attachment: None,
-                timestamp_writes: tw(Q_SKY_RESOLVE).map(|(q, b)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) }),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.resolve_pipe);
-            pass.set_bind_group(0, &sb.resolve[parity], &[]);
-            pass.draw(0..3, 0..1);
-        }
-        // Copy resolved history into the non-history `post_hdr` target when wire overlays, DoF,
-        // Motion Blur, or TAAU are active so downstream passes never contaminate next frame's TAA history.
-        if o.needs_post_hdr() {
-            let post_view = t.post_hdr.get_or_insert_with(|| {
-                let v = make_post_hdr(&self.device, t.size, t.hdr_format);
-                t.bytes += t.size.0 as u64 * t.size.1 as u64 * 8;
-                v
-            });
-            enc.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo { texture: t.hist[parity].texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::TexelCopyTextureInfo { texture: post_view.texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::Extent3d { width: t.size.0.max(1), height: t.size.1.max(1), depth_or_array_layers: 1 },
-            );
-        }
-        // (`--screen-reflect`) the history's mip chain, read next frame (sky_reflect.rs)
-        if let (Some(r), Some(p), true) = (&self.reflect, &t.pyr, o.screen_reflect) {
-            r.encode(&self.device, &self.uniform, enc, p, parity, look.ao_z_view().as_ref()); // + the trace's Hi-Z from this frame's occlusion depth
-        }
+        // Resolve: either pre-AA HDR -> `mfx_color` when MetalFX runs, or temporal resolve -> `hist[parity]`.
+        let metalfx_will_run = o.metalfx
+            && self.metalfx_supported
+            && self.resolve_pre_aa_pipe.is_some()
+            && t.hdr_format == wgpu::TextureFormat::Rgba16Float
+            && t.render_size.0 <= t.size.0
+            && t.render_size.1 <= t.size.1;
+        let mfx_job = if metalfx_will_run {
+            let mfx_color = t
+                .mfx_color
+                .get_or_insert_with(|| {
+                    let v = tex(
+                        &self.device,
+                        "sky-metalfx-color",
+                        t.render_size,
+                        t.hdr_format,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    );
+                    t.bytes += t.render_size.0 as u64 * t.render_size.1 as u64 * 8;
+                    v
+                })
+                .clone();
+            let post_view = t
+                .post_hdr
+                .get_or_insert_with(|| {
+                    let v = make_post_hdr(&self.device, t.size, t.hdr_format);
+                    t.bytes += t.size.0 as u64 * t.size.1 as u64 * 8;
+                    v
+                })
+                .clone();
+            let color_mfx = [Some(wgpu::RenderPassColorAttachment {
+                view: &mfx_color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })];
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sky-resolve"),
+                    color_attachments: &color_mfx,
+                    depth_stencil_attachment: None,
+                    timestamp_writes: tw(Q_SKY_RESOLVE).map(|(q, b)| wgpu::RenderPassTimestampWrites {
+                        query_set: q,
+                        beginning_of_pass_write_index: Some(b),
+                        end_of_pass_write_index: Some(b + 1),
+                    }),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if drs_subrect {
+                    pass.set_viewport(0.0, 0.0, active_render_size.0 as f32, active_render_size.1 as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(0, 0, active_render_size.0, active_render_size.1);
+                }
+                pass.set_pipeline(self.resolve_pre_aa_pipe.as_ref().expect("checked above"));
+                pass.set_bind_group(0, &sb.resolve[parity], &[]);
+                pass.draw(0..3, 0..1);
+            }
+            Some(MetalFxJob {
+                color: mfx_color,
+                vel: t.vel.clone(),
+                out: post_view,
+                active_size: active_render_size,
+                out_size: t.size,
+                jitter_ndc,
+                reset: reset_frame,
+                drs_enabled: self.drs_compiled && o.drs_target_fps > 0.0,
+                drs_min_scale: o.drs_min_scale,
+                parity,
+            })
+        } else {
+            {
+                let color_tsr = t.tsr_conf.as_ref().map(|c| [
+                    Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }),
+                    Some(wgpu::RenderPassColorAttachment { view: &c[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
+                ]);
+                let color_std = [
+                    Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }),
+                ];
+                let color_attachments: &[Option<wgpu::RenderPassColorAttachment>] = match &color_tsr {
+                    Some(a) => a,
+                    None => &color_std,
+                };
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sky-resolve"),
+                    color_attachments,
+                    depth_stencil_attachment: None,
+                    timestamp_writes: tw(Q_SKY_RESOLVE).map(|(q, b)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) }),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.resolve_pipe);
+                pass.set_bind_group(0, &sb.resolve[parity], &[]);
+                pass.draw(0..3, 0..1);
+            }
+            // Copy resolved history into the non-history `post_hdr` target when wire overlays, DoF,
+            // Motion Blur, or TAAU are active so downstream passes never contaminate next frame's TAA history.
+            if o.needs_post_hdr() {
+                let post_view = t.post_hdr.get_or_insert_with(|| {
+                    let v = make_post_hdr(&self.device, t.size, t.hdr_format);
+                    t.bytes += t.size.0 as u64 * t.size.1 as u64 * 8;
+                    v
+                });
+                enc.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo { texture: t.hist[parity].texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::TexelCopyTextureInfo { texture: post_view.texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::Extent3d { width: t.size.0.max(1), height: t.size.1.max(1), depth_or_array_layers: 1 },
+                );
+            }
+            // (`--screen-reflect`) the history's mip chain, read next frame (sky_reflect.rs)
+            if let (Some(r), Some(p), true) = (&self.reflect, &t.pyr, o.screen_reflect) {
+                r.encode(&self.device, &self.uniform, enc, p, parity, look.ao_z_view().as_ref()); // + the trace's Hi-Z from this frame's occlusion depth
+            }
+            None
+        };
         drop(tg);
         let mut s = self.state.lock().unwrap();
         let _ = history_valid;
@@ -4855,7 +5002,25 @@ impl SkyGpu {
         s.cut_hold = false;
         s.recut = s.recut.saturating_sub(1);
         s.parity = 1 - parity;
-        Some(parity)
+        (Some(parity), mfx_job)
+    }
+
+    /// Copy MetalFX's resolved native-res `t.post_hdr` into `t.hist[parity]` and refresh the
+    /// `--screen-reflect` mip chain so next frame's SSR/wet streets sample the crisp MetalFX output.
+    pub(crate) fn encode_post_metalfx_history(&self, enc: &mut wgpu::CommandEncoder, parity: usize, look: &crate::look::LookGpu) {
+        let o = self.state.lock().unwrap().opts;
+        let tg = self.targets.lock().unwrap();
+        let Some(t) = tg.as_ref() else { return };
+        if let Some(post_view) = &t.post_hdr {
+            enc.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { texture: post_view.texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyTextureInfo { texture: t.hist[parity].texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::Extent3d { width: t.size.0.max(1), height: t.size.1.max(1), depth_or_array_layers: 1 },
+            );
+        }
+        if let (Some(r), Some(p), true) = (&self.reflect, &t.pyr, o.screen_reflect) {
+            r.encode(&self.device, &self.uniform, enc, p, parity, look.ao_z_view().as_ref());
+        }
     }
 
     /// Bloom prefilter + downsample/upsample pyramid (`Q_SKY_BLOOM`).

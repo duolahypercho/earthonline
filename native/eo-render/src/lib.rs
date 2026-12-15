@@ -96,6 +96,7 @@ pub mod optics_pbr; // (`--optics-pbr`) roughness-first PBR, reflection purity, 
 pub mod dof; // subtle real-time gameplay depth of field (`--dof`, Pillar 5)
 pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, Pillar 5)
 pub use look::cmaa2; // pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`)
+pub mod metalfx; // native Apple MetalFX Temporal Scaler (`--metalfx`)
 pub mod props; // props
 pub mod props_lib; // props
 pub mod props_lib2;
@@ -1064,6 +1065,8 @@ pub struct Renderer {
     pub motion_blur: Option<motion_blur::MotionBlurPass>,
     /// Pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`; lazy-initialized on first live use for 0 VRAM when off).
     pub cmaa2: std::sync::OnceLock<cmaa2::Cmaa2Pass>,
+    /// Native Apple MetalFX Temporal Scaler (`--metalfx`; lazy-initialized on first live use for 0 VRAM when off).
+    pub metalfx: std::sync::OnceLock<metalfx::MetalFxPass>,
     /// (`--dynamic-res`) Closed-loop dynamic resolution controller (zero allocations on scale changes).
     drs: std::sync::Mutex<drs::DrsController>,
 }
@@ -2472,6 +2475,7 @@ impl Renderer {
             dof: look::shader_features().dof.then(|| dof::DofPass::new(&ctx.device)),
             motion_blur: look::shader_features().motion_blur.then(|| motion_blur::MotionBlurPass::new(&ctx.device)),
             cmaa2: std::sync::OnceLock::new(),
+            metalfx: std::sync::OnceLock::new(),
             drs: std::sync::Mutex::new(drs::DrsController::new(drs::DrsConfig::default())),
         })
     }
@@ -2501,6 +2505,11 @@ impl Renderer {
     /// Bytes allocated by CMAA2 spatial anti-aliasing (`0` until enabled).
     pub fn cmaa2_bytes(&self) -> u64 {
         self.cmaa2.get().map_or(0, |c| c.bytes())
+    }
+
+    /// Bytes allocated by MetalFX temporal scaling prep targets (`0` until enabled).
+    pub fn metalfx_bytes(&self) -> u64 {
+        self.metalfx.get().map_or(0, |m| m.bytes())
     }
 
     /// Configure the closed-loop Dynamic Resolution Scaling (`--dynamic-res`) controller.
@@ -4966,7 +4975,7 @@ impl Renderer {
         if crate::look::shader_features().glass_reproject {
             self.look.sky.set_glass_reproject(glass_reproject.as_ref().map(|(n, g)| (n, g)), glass_hit.as_ref().map(|g| &g.view));
         }
-        let parity = self.look.encode_sky_resolve_with(
+        let (parity, mfx_job) = self.look.encode_sky_resolve_with(
             enc,
             active_depth,
             &hdr,
@@ -4985,6 +4994,54 @@ impl Renderer {
                 }
             },
         );
+        if let Some(job) = mfx_job {
+            let pass = self.metalfx.get_or_init(|| metalfx::MetalFxPass::new(&self.look.device));
+            let params = metalfx::MetalFxParams {
+                active_size: job.active_size,
+                out_size: job.out_size,
+                jitter_ndc: job.jitter_ndc,
+                reset: job.reset,
+                drs_enabled: job.drs_enabled,
+                drs_min_scale: job.drs_min_scale,
+            };
+            let mfx_ts = lts.map(|(q, b)| (q, b + lighting::Q_METALFX));
+            let ok = if let Some(pool) = self.split_finish.get().filter(|p| p.armed()) {
+                let mut cbs = Vec::with_capacity(2);
+                let ok = pass.encode_buffered(
+                    enc,
+                    &self.queue,
+                    &job.color,
+                    active_depth,
+                    &job.vel,
+                    &job.out,
+                    self.look.look_buffer(),
+                    &self.look.sky.uniform,
+                    params,
+                    mfx_ts,
+                    &mut cbs,
+                );
+                pool.push_ready(cbs);
+                ok
+            } else {
+                pass.encode(
+                    enc,
+                    &self.queue,
+                    &job.color,
+                    active_depth,
+                    &job.vel,
+                    &job.out,
+                    self.look.look_buffer(),
+                    &self.look.sky.uniform,
+                    params,
+                    mfx_ts,
+                )
+            };
+            if ok {
+                self.look.sky.encode_post_metalfx_history(enc, job.parity, &self.look);
+            }
+        } else {
+            lighting::empty_span(enc, lts, lighting::Q_METALFX, "metalfx (off)");
+        }
         if let Some(sd) = &scaled_depth {
             self.look.encode_taau_depth_upsample(enc, sd, depth);
         }

@@ -985,6 +985,21 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.street.as_ref().and_then(|s| crate::palace_walk_width(&s.world))
     });
     eo_render::facade::set_aniso_16x(args.look.aniso_16x);
+    let metalfx_supported = eo_render::metalfx::supports_device(&ctx.device);
+    let mut look_opts = args.look;
+    if look_opts.sky.metalfx && !metalfx_supported {
+        eprintln!(
+            "metalfx: off: {} ({:?}) does not support MetalFX Temporal Scaler; falling back to TSR",
+            ctx.info.name, ctx.info.backend
+        );
+        look_opts.sky.metalfx = false;
+        look_opts.sky.tsr = true;
+        look_opts.sky.taa = true;
+        features.metalfx = false;
+        features.tsr = true;
+        features.taau = true;
+        features.drs = true;
+    }
     eo_render::look::set_shader_features(features);
     let cluster_set = crate::cluster_scene::prepare(world, args)?;
     let mut r = Renderer::from_init_with_clusters(
@@ -1171,7 +1186,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if !initial_interior_lights.is_empty() {
         r.look.sky.set_shop_lights(&ctx.queue, &initial_interior_lights);
     }
-    r.look.set_options(&ctx.device, args.look);
+    r.look.set_options(&ctx.device, look_opts);
     r.set_drs_config(eo_render::drs::DrsConfig {
         target_fps: args.look.sky.drs_target_fps,
         min_scale: args.look.sky.drs_min_scale,

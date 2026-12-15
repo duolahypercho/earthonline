@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 32;
+pub const QUERIES_PER_FRAME: u32 = 34;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -50,8 +50,10 @@ pub const Q_MOTION_BLUR: u32 = 26;
 pub const Q_CMAA2: u32 = 28;
 /// Half-resolution ReSTIR DI / MegaLights stochastic many-light shadowing (`restir_di`, `--restir-di`).
 pub const Q_RESTIR_DI: u32 = 30;
+/// Native Apple MetalFX Temporal Scaler (`metalfx`, `--metalfx`).
+pub const Q_METALFX: u32 = 32;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 16] = [
+pub const PASSES: [(&str, u32); 17] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -68,6 +70,7 @@ pub const PASSES: [(&str, u32); 16] = [
     ("motion_blur", Q_MOTION_BLUR),
     ("cmaa2", Q_CMAA2),
     ("restir_di", Q_RESTIR_DI),
+    ("metalfx", Q_METALFX),
 ];
 
 /// This frame's lighting timestamps: the set and its first slot for this frame.

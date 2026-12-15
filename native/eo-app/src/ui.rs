@@ -194,23 +194,32 @@ pub(crate) fn apply_feature_overrides_with(
     {
         args.look.sky.render_scale = effective_render_scale(s, args.height);
     }
-    if !cli_has_any(raw, &["--tsr", "--no-tsr", "--taa", "--no-taa", "--cmaa2", "--no-cmaa2", "--no-sky"]) {
+    if !cli_has_any(raw, &["--metalfx", "--no-metalfx", "--tsr", "--no-tsr", "--taa", "--no-taa", "--cmaa2", "--no-cmaa2", "--no-sky"]) {
         match s.performance.antialiasing.as_str() {
             "off" => {
                 args.look.sky.taa = false;
                 args.look.sky.tsr = false;
                 args.look.sky.cmaa2 = false;
+                args.look.sky.metalfx = false;
             }
             "cmaa2" => {
                 args.look.sky.taa = false;
                 args.look.sky.tsr = false;
                 args.look.sky.cmaa2 = true;
+                args.look.sky.metalfx = false;
+            }
+            "metalfx" => {
+                args.look.sky.taa = true;
+                args.look.sky.tsr = false;
+                args.look.sky.cmaa2 = false;
+                args.look.sky.metalfx = true;
             }
             "tsr" => {
                 if s.features.preset.is_some() || !cli_has_any(raw, &["--quality"]) {
                     args.look.sky.taa = true;
                     args.look.sky.tsr = true;
                     args.look.sky.cmaa2 = false;
+                    args.look.sky.metalfx = false;
                 }
             }
             "taa" => {
@@ -222,6 +231,7 @@ pub(crate) fn apply_feature_overrides_with(
                     args.look.sky.taa = true;
                     args.look.sky.tsr = false;
                     args.look.sky.cmaa2 = false;
+                    args.look.sky.metalfx = false;
                 }
             }
             _ => {}
@@ -701,6 +711,7 @@ pub(crate) fn apply_live_settings(
                 a.look.sky.drs_target_fps = saved_sky.drs_target_fps;
                 a.look.sky.drs_min_scale = saved_sky.drs_min_scale;
                 a.look.sky.cmaa2 = saved_sky.cmaa2;
+                a.look.sky.metalfx = saved_sky.metalfx;
                 a.look.nature = saved_nature;
                 (a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish, a.look.car_lamps, a.look.car_wet) = saved_cars;
                 (
@@ -739,6 +750,12 @@ pub(crate) fn apply_live_settings(
         wanted.look.sky.weather = renderer.look.sky.options().weather;
     } else {
         *last_weather_pref = cur_weather_pref;
+    }
+
+    if wanted.look.sky.metalfx && !eo_render::metalfx::supports_device(device) {
+        wanted.look.sky.metalfx = false;
+        wanted.look.sky.tsr = true;
+        wanted.look.sky.taa = true;
     }
 
     let look = live_look(&start.look, &wanted.look);
@@ -1110,22 +1127,24 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let street_pbr = start.street_pbr && wanted.street_pbr;
     let tsr = start.sky.tsr && wanted.sky.tsr;
     let cmaa2 = wanted.sky.cmaa2;
+    let metalfx_compiled = start.sky.metalfx || (start.sky.tsr && start.sky.taa) || start.sky.taa_polish;
+    let metalfx = metalfx_compiled && wanted.sky.metalfx;
     let aniso_16x = start.aniso_16x;
     let procedural_aa = start.procedural_aa && wanted.procedural_aa;
-    let taa_polish = start.sky.taa_polish && wanted.sky.taa_polish;
+    let taa_polish = (start.sky.taa_polish || start.sky.metalfx) && wanted.sky.taa_polish;
     let rcas = start.sky.rcas && wanted.sky.rcas;
     let auto_exposure_v2 = start.sky.auto_exposure_v2 && wanted.sky.auto_exposure_v2;
     let dof = start.sky.dof && wanted.sky.dof;
     let motion_blur = start.sky.motion_blur && wanted.sky.motion_blur;
     let bloom_karis = start.sky.bloom_karis && wanted.sky.bloom_karis;
-    let motion_vectors = start.sky.motion_vectors && wanted.sky.motion_vectors;
+    let motion_vectors = (start.sky.motion_vectors || start.sky.metalfx) && wanted.sky.motion_vectors;
     let photo_tonemap = start.photo_tonemap && wanted.photo_tonemap;
     let hyper_tonemap = start.hyper_tonemap && wanted.hyper_tonemap;
-    let drs_compiled = (start.sky.drs_target_fps > 0.0 || (start.sky.tsr && start.sky.taa)) && start.sky.taa;
+    let drs_compiled = (start.sky.drs_target_fps > 0.0 || (start.sky.tsr && start.sky.taa) || start.sky.metalfx) && (start.sky.taa || start.sky.metalfx);
     let drs_target_fps = if drs_compiled { wanted.sky.drs_target_fps } else { 0.0 };
     let drs_min_scale = wanted.sky.drs_min_scale.clamp(0.5, 1.0);
-    let ssaa_compiled = start.sky.render_scale > 1.001 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.cmaa2;
-    let taau_compiled = start.sky.render_scale < 0.999 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.drs_target_fps > 0.0 || start.sky.cmaa2;
+    let ssaa_compiled = start.sky.render_scale > 1.001 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.cmaa2 || start.sky.metalfx;
+    let taau_compiled = start.sky.render_scale < 0.999 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.drs_target_fps > 0.0 || start.sky.cmaa2 || start.sky.metalfx;
     let render_scale = if wanted.sky.render_scale > 1.001 {
         if ssaa_compiled { wanted.sky.render_scale.clamp(1.0, 2.0) } else { 1.0 }
     } else if wanted.sky.render_scale < 0.999 {
@@ -1144,6 +1163,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.street_pbr = street_pbr;
     out.sky.tsr = tsr;
     out.sky.cmaa2 = cmaa2;
+    out.sky.metalfx = metalfx;
     out.aniso_16x = aniso_16x;
     out.procedural_aa = procedural_aa;
     out.sky.taa_polish = taa_polish;
@@ -1758,7 +1778,13 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     _ => "high",
                 };
                 ui.settings.apply_feature_preset(preset);
+                if args.look.sky.metalfx && eo_render::metalfx::supports_device(&ctx.device) {
+                    ui.settings.performance.antialiasing = "metalfx".into();
+                }
                 ui.capture_startup();
+                if let Some(snap) = ui.startup.as_mut() {
+                    snap.metalfx_supported = eo_render::metalfx::supports_device(&ctx.device);
+                }
                 let tab = match name.as_str() {
                     "settings-display" => eo_ui::PlayerSettingsTab::Display,
                     "settings-audio" => eo_ui::PlayerSettingsTab::Audio,
@@ -1788,7 +1814,13 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             | "pause-settings-life"
             | "pause-settings-experimental" => {
                 ui.settings.apply_feature_preset("high");
+                if args.look.sky.metalfx && eo_render::metalfx::supports_device(&ctx.device) {
+                    ui.settings.performance.antialiasing = "metalfx".into();
+                }
                 ui.capture_startup();
+                if let Some(snap) = ui.startup.as_mut() {
+                    snap.metalfx_supported = eo_render::metalfx::supports_device(&ctx.device);
+                }
                 let tab = match name.as_str() {
                     "pause-settings-display" => eo_ui::PlayerSettingsTab::Display,
                     "pause-settings-audio" => eo_ui::PlayerSettingsTab::Audio,
@@ -2506,6 +2538,8 @@ mod window {
             snap.tsr_compiled = sf.tsr;
             snap.drs_compiled = sf.drs;
             snap.ssaa_compiled = sf.ssaa;
+            snap.metalfx_compiled = sf.metalfx || sf.tsr || sf.taa_polish;
+            snap.metalfx_supported = eo_render::metalfx::supports_device(&ctx.device);
             ui.set_startup_snapshot(snap);
             crate::devlog::apply_stored_setting(&mut ui);
             self.last_time_pref = (ui.settings.features.time_of_day, ui.settings.features.live_sf_time);
@@ -3189,6 +3223,20 @@ mod tests {
         assert!((live_med_cmaa.sky.render_scale - 1.0).abs() < 1e-6, "SSAA stays 1.0 when started on medium");
         let live_hi_cmaa = live_look(&hi, &cmaa_args.look);
         assert!(live_hi_cmaa.sky.cmaa2 && (live_hi_cmaa.sky.render_scale - 1.5).abs() < 1e-6);
+
+        // Settings Anti-Aliasing `metalfx` wires cleanly with CLI precedence & `live_look` rules.
+        let mut mfx_s = Settings::default();
+        mfx_s.performance.lighting = "high".into();
+        mfx_s.features.preset = Some("custom".into());
+        mfx_s.performance.antialiasing = "metalfx".into();
+        let mfx_args = args(&["--ui"], Some(&mfx_s));
+        assert!(mfx_args.look.sky.metalfx && mfx_args.look.sky.taa && !mfx_args.look.sky.tsr && !mfx_args.look.sky.cmaa2);
+        let cli_no_mfx = args(&["--ui", "--no-metalfx"], Some(&mfx_s));
+        assert!(!cli_no_mfx.look.sky.metalfx);
+        // `live_look`: live when started on `high` (TSR/taa_polish compiled) or `--metalfx`, off when started on `medium`.
+        assert!(live_look(&hi, &mfx_args.look).sky.metalfx);
+        assert!(!live_look(&med, &mfx_args.look).sky.metalfx);
+        assert!(live_look(&mfx_args.look, &mfx_args.look).sky.metalfx);
     }
 
     /// (`--stable-car-shadows`) on by default in `--ui`; `--no-stable-car-shadows` restores off.
