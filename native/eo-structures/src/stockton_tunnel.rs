@@ -244,6 +244,93 @@ pub(crate) fn cantilever_top_rail(b: &mut Builder, sw: &Sweep, idx: &[usize], lo
         let c = st.at(u, y0);
         emit_post(b, [c[0], c[2]], y0, y1, 0.024, RAIL_STEEL_RGB);
     }
+
+    // North Bush St tie-in deck, parapet, top handrail & concrete corner abutment wall:
+    // bridges the exact north termination of OSM 28843606 cleanly into the Bush St overpass
+    // deck & Sutter-Stockton Garage NW retaining abutment (eliminates mid-air floating ramp nose!).
+    let st_a = &sw.st[idx[0]];
+    let st_b = &sw.st[*idx.last().unwrap()];
+    let st_n = if st_a.z < st_b.z { st_a } else { st_b };
+    let is_end = st_n.z == st_b.z && st_n.x == st_b.x;
+    let dir_sgn = if (is_end && st_n.tz < 0.0) || (!is_end && st_n.tz > 0.0) { 1.0 } else { -1.0 };
+    let mut dir_n = [st_n.tx * dir_sgn, st_n.tz * dir_sgn];
+    if dir_n[1] > 0.0 {
+        dir_n = [-dir_n[0], -dir_n[1]];
+    }
+    let dl = dir_n[0].hypot(dir_n[1]).max(1e-6);
+    dir_n = [dir_n[0] / dl, dir_n[1] / dl];
+    let west_n = [st_n.nx * west_sgn, st_n.nz * west_sgn];
+    let wl = west_n[0].hypot(west_n[1]).max(1e-6);
+    let west_n = [west_n[0] / wl, west_n[1] / wl];
+    let y_deck = sw.top(st_n, sw.clamp_u(st_n, west_sgn * st_n.half));
+    let h = st_n.half;
+    let origin = [st_n.x, y_deck, st_n.z];
+
+    // Concrete deck slab continuing 9.0 m north into Bush St abutment (matches 0.44 m slab edge!)
+    emit_oriented_box(
+        b, origin, dir_n, west_n,
+        -0.35, 9.0, -0.44, 0.01, -h - 0.34, h + 0.24,
+        RAMP_CONCRETE_RGB, 0.24, StructureClass::Concrete,
+    );
+    // Matching west concrete parapet wall (`H = 0.72 m`, `W = 0.24 m`)
+    emit_oriented_box(
+        b, origin, dir_n, west_n,
+        -0.35, 9.0, 0.0, 0.72, h, h + 0.24,
+        RAMP_CONCRETE_RGB, 0.20, StructureClass::Concrete,
+    );
+    // Matching 2-bar charcoal tubular steel top rail & posts continuing smoothly into Bush St!
+    for bar_h in [0.22_f64, 0.44_f64] {
+        emit_oriented_box(
+            b, origin, dir_n, west_n,
+            -0.35, 8.8, 0.72 + bar_h - 0.026, 0.72 + bar_h + 0.026, h + 0.094, h + 0.146,
+            RAIL_STEEL_RGB, 0.20, StructureClass::Metal,
+        );
+    }
+    for k in 0..4 {
+        let s_p = 1.0 + (k as f64) * 2.4;
+        let px = st_n.x + dir_n[0] * s_p + west_n[0] * (h + 0.12);
+        let pz = st_n.z + dir_n[1] * s_p + west_n[1] * (h + 0.12);
+        emit_post(b, [px, pz], y_deck + 0.70, y_deck + 1.18, 0.024, RAIL_STEEL_RGB);
+    }
+    // Solid north retaining abutment wall anchoring the ramp end cleanly into the Bush St headwall
+    // & Sutter-Stockton Garage NW corner (starts 2.0 m north of `st_n`, clear of Stockton sidewalk!)
+    let g_min = st_n.ground[0].min(st_n.ground[1]).min(st_n.ground[2]);
+    let ab_bot = (g_min - y_deck - 1.2).min(-4.8);
+    emit_oriented_box(
+        b, origin, dir_n, west_n,
+        2.0, 9.0, ab_bot, -0.42, -h - 0.42, h + 0.24,
+        RAMP_CONCRETE_RGB, 0.34, StructureClass::Concrete,
+    );
+
+    // Structural cantilevered concrete corbel ribs every 7.5 m along the east soffit root,
+    // tying the cantilevered ramp cleanly into Sutter-Stockton Garage's structural piers while
+    // leaving the 3.8 m east sidewalk below 100% column-free!
+    let mut s_corb = s_lo + 4.5;
+    while s_corb < s_hi - 3.0 {
+        let st = sw.lerp(s_corb);
+        let cy = sw.top(&st, sw.clamp_u(&st, west_sgn * st.half));
+        let co = [st.x, cy, st.z];
+        let mut cd = [st.tx, st.tz];
+        let cdl = cd[0].hypot(cd[1]).max(1e-6);
+        cd = [cd[0] / cdl, cd[1] / cdl];
+        let mut cw = [st.nx * west_sgn, st.nz * west_sgn];
+        let cwl = cw[0].hypot(cw[1]).max(1e-6);
+        cw = [cw[0] / cwl, cw[1] / cwl];
+        let ch = st.half;
+        // Upper soffit cantilever beam rib
+        emit_oriented_box(
+            b, co, cd, cw,
+            -0.22, 0.22, -0.78, -0.42, -ch - 0.55, ch * 0.45,
+            RAMP_CONCRETE_RGB, 0.32, StructureClass::Concrete,
+        );
+        // Deep garage-pier haunch bracket tucked strictly on the east garage wall side
+        emit_oriented_box(
+            b, co, cd, cw,
+            -0.24, 0.24, -1.28, -0.76, -ch - 0.55, -ch + 0.35,
+            RAMP_CONCRETE_RGB, 0.38, StructureClass::Concrete,
+        );
+        s_corb += 7.5;
+    }
 }
 
 /// Stockton Tunnel (`OSM 417099350`) bilingual dado lining + warm limestone barrel vault
@@ -398,6 +485,58 @@ pub(crate) fn extract_garage_ramp(chains: &[Chain], sweeps: &[Option<Sweep>]) ->
         return Some(StocktonRampAnchor { stations });
     }
     None
+}
+
+/// Oriented 3D box helper for structural ramp tie-in decks, parapets, abutments & corbels.
+#[allow(clippy::too_many_arguments)]
+fn emit_oriented_box(
+    b: &mut Builder,
+    origin: V3,
+    dir: [f64; 2],
+    side: [f64; 2],
+    s0: f64,
+    s1: f64,
+    y0: f64,
+    y1: f64,
+    v0: f64,
+    v1: f64,
+    rgb: [u8; 3],
+    shade: f64,
+    class: StructureClass,
+) {
+    let pt = |s: f64, y: f64, v: f64| -> V3 {
+        [
+            origin[0] + dir[0] * s + side[0] * v,
+            origin[1] + y,
+            origin[2] + dir[1] * s + side[1] * v,
+        ]
+    };
+    let mut face = |pts: [V3; 4], n: V3, sh: f64| {
+        let mut idx = [0u32; 4];
+        for (i, p) in pts.iter().enumerate() {
+            let uv = if n[1].abs() > 0.7 { [p[0], p[2]] } else { [p[0] + p[2], p[1]] };
+            idx[i] = b.v(*p, n, rgb, sh, uv, class);
+        }
+        b.quad(idx, n);
+    };
+    let p000 = pt(s0, y0, v0);
+    let p100 = pt(s1, y0, v0);
+    let p101 = pt(s1, y0, v1);
+    let p001 = pt(s0, y0, v1);
+    let p010 = pt(s0, y1, v0);
+    let p110 = pt(s1, y1, v0);
+    let p111 = pt(s1, y1, v1);
+    let p011 = pt(s0, y1, v1);
+    let n_pos_s = [dir[0], 0.0, dir[1]];
+    let n_neg_s = [-dir[0], 0.0, -dir[1]];
+    let n_pos_v = [side[0], 0.0, side[1]];
+    let n_neg_v = [-side[0], 0.0, -side[1]];
+    face([p010, p011, p111, p110], [0.0, 1.0, 0.0], (shade * 0.75).max(0.10));
+    face([p000, p100, p101, p001], [0.0, -1.0, 0.0], (shade + 0.16).min(0.65));
+    face([p100, p110, p111, p101], n_pos_s, shade);
+    face([p001, p011, p010, p000], n_neg_s, shade);
+    face([p001, p101, p111, p011], n_pos_v, shade);
+    face([p100, p000, p010, p110], n_neg_v, shade);
 }
 
 /// Small 6-sided vertical steel post helper.
