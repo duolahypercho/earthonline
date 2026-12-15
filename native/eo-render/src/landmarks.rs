@@ -905,6 +905,10 @@ pub fn append_with_water_profiles(
                             gm.rough_flatten = -72.0;
                         } else if s.name.starts_with("fillmore-geary:bridge-concrete:") {
                             gm.rough_flatten = -73.0;
+                        } else if s.name.contains(":parking-asphalt:") || s.name.contains(":parking-lot:") {
+                            gm.rough_flatten = -74.0;
+                        } else if s.name.contains(":sf-sidewalk:") || s.name.contains(":park-path:") {
+                            gm.rough_flatten = -75.0;
                         }
                     }
                     materials.named(&format!("structure:{}", s.name), gm)

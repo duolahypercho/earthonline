@@ -502,7 +502,7 @@ mod tests {
     fn fillmore_geary_uv4k_specs_verify_sha256_and_decode_4k() {
         let paths = eo_data::DataPaths::discover().expect("repo data paths");
         let specs = fillmore_geary_uv4k_specs(&paths.repo_root).expect("load & verify fillmore-geary specs");
-        assert_eq!(specs.len(), 4);
+        assert_eq!(specs.len(), rc::FILLMORE_GEARY_UV4K_KEYS.len());
         let keys: Vec<&str> = specs.iter().map(|s| s.material_key.as_str()).collect();
         for want in rc::FILLMORE_GEARY_UV4K_KEYS {
             assert!(keys.contains(&want), "missing uv4k spec {want}");

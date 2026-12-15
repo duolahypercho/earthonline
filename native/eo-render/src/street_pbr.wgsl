@@ -1740,8 +1740,59 @@ fn sp_street(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u
         sp_gutter(s, world, kd, tint, dpx, dpy, fw);
     } else if (cls == SC_KERB_FACE || cls == SC_KERB_TOP) {
         sp_kerb(s, world, cls, kd, n_geom, fw);
+    } else if (cls == SC_RAMP) {
+        // California ADA detectable-warning truncated-dome tactile pads (4K `CC0_L_ADA_DOME` at
+        // 0.72 m per 12x12 tile = 60 mm dome pitch, plus procedural fallback when unloaded) or
+        // broom-finished ramp concrete for non-yellow ramp flares.
+        let is_yellow_pad = tint.r > tint.b * 1.8 && tint.g > tint.b * 1.4 && tint.r > 0.25;
+        if (is_yellow_pad) {
+            let dome_fade = 1.0 - smoothstep(26.0, 58.0, length(frame.cam_pos.xyz - world));
+            if (dome_fade > 0.005) {
+                if (CC0_L_ADA_DOME != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
+                    let ld = i32(CC0_L_ADA_DOME);
+                    let inv_d = 1.0 / 0.72;
+                    let td = cc0_tap(world.xz * inv_d, dpx.xz * inv_d, dpy.xz * inv_d, ld);
+                    (*s).albedo = mix((*s).albedo, td.alb.rgb * 0.96, 0.92 * dome_fade);
+                    (*s).rough = mix((*s).rough, clamp(td.rough, 0.34, 0.82), 0.92 * dome_fade);
+                    (*s).ao = (*s).ao * mix(1.0, clamp(td.ao, 0.45, 1.0), 0.92 * dome_fade);
+                    sp_lean(s, vec2<f32>(td.n.x, -td.n.y) * (0.72 * dome_fade));
+                } else {
+                    let dpitch = 0.060;
+                    let dome_r = 0.015;
+                    let cell_d = fract(world.xz / dpitch) - 0.5;
+                    let r = length(cell_d) * dpitch;
+                    let keep_d = wx_keep(dpitch * 0.7, fw) * dome_fade;
+                    let dome = (1.0 - smoothstep(dome_r - 0.0025 - 0.5 * fw, dome_r + 0.002 + 0.5 * fw, r)) * keep_d;
+                    let ring = smoothstep(dome_r * 0.85, dome_r * 1.15, r) * (1.0 - smoothstep(dome_r * 1.15, dome_r * 1.55, r)) * keep_d;
+                    let soil = 0.86 + 0.14 * st_noise(world.xz * 2.8 + 2.3);
+                    let ybase = vec3<f32>(0.64, 0.41, 0.032) * soil;
+                    (*s).albedo = mix(ybase * (0.90 - 0.16 * ring), ybase * 1.16, dome);
+                    (*s).rough = mix(0.68, 0.38, dome);
+                    (*s).ao = (*s).ao * (1.0 - 0.38 * ring - 0.14 * (1.0 - dome) * keep_d);
+                    if (dome > 0.01 && r > 1e-4) {
+                        let rad = (cell_d / (r / dpitch)) * smoothstep(0.0, dome_r, r);
+                        sp_lean(s, rad * (0.58 * dome));
+                    }
+                }
+            }
+        } else {
+            sp_slabs(s, world, rel, max(kd, 0.0), n_geom, fw, dpx, dpy);
+        }
     } else if (cls == SC_FOOTWAY && kd >= 0.0) {
         sp_slabs(s, world, rel, kd, n_geom, fw, dpx, dpy);
+        if (CC0_L_SF_SIDEWALK != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON) && cc0_p_plaza.w < 0.5) {
+            let sw_fade = 1.0 - smoothstep(32.0, 72.0, length(frame.cam_pos.xyz - world));
+            if (sw_fade > 0.005) {
+                let ls = i32(CC0_L_SF_SIDEWALK);
+                let inv_s = 1.0 / 4.8;
+                let ts = cc0_tap(world.xz * inv_s, dpx.xz * inv_s, dpy.xz * inv_s, ls);
+                let rel_s = dot(ts.alb.rgb, CC0_LUMA) / max(dot(cc0_lmean(ls).rgb, CC0_LUMA), 1e-3);
+                (*s).albedo = (*s).albedo * mix(1.0, clamp(rel_s, 0.72, 1.24), 0.72 * sw_fade);
+                (*s).rough = mix((*s).rough, clamp(ts.rough, 0.72, 0.96), 0.68 * sw_fade);
+                (*s).ao = (*s).ao * mix(1.0, clamp(ts.ao, 0.50, 1.0), 0.75 * sw_fade);
+                sp_lean(s, vec2<f32>(ts.n.x, -ts.n.y) * (0.48 * sw_fade));
+            }
+        }
         if (SF_REAL_PAVING && !SF_STREETSCAPE_LOOK && cc0_p_plaza.w < 0.5) {
             rp_block_concrete_tint(s, world.xz, -1.0, fw);
         }
@@ -5163,27 +5214,37 @@ fn ssl_walk(
     let explicit_tactile = has_sem && ((flags & SSL_FLAG_TACTILE_DOME) != 0u || (sk == SSL_KIND_CURB_RAMP && across >= 0.0 && across <= dome_depth));
     let fallback_tactile = !has_sem && cls == SC_RAMP && eff_kd >= 0.0 && eff_kd <= dome_depth && n_geom.y < 0.9985;
     if (dpitch > 0.0 && dome_r > 0.0 && dome_depth > 0.0 && (explicit_tactile || fallback_tactile)) {
-        let local_p = vec2<f32>(along, across);
-        let cell_d = fract(local_p / dpitch) - 0.5;
-        let r = length(cell_d) * dpitch;
-        let keep_d = wx_keep(dpitch * 0.7, fw);
-        var dome = (1.0 - smoothstep(dome_r - 0.0025 - 0.5 * fw, dome_r + 0.002 + 0.5 * fw, r)) * keep_d;
+        if (CC0_L_ADA_DOME != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
+            let ld = i32(CC0_L_ADA_DOME);
+            let inv_d = 1.0 / (dpitch * 12.0);
+            let td = cc0_tap(vec2<f32>(along, across) * inv_d, vec2<f32>(dot(dpx.xz, tan), dot(dpx.xz, nrm)) * inv_d, vec2<f32>(dot(dpy.xz, tan), dot(dpy.xz, nrm)) * inv_d, ld);
+            (*s).albedo = td.alb.rgb * 0.96;
+            (*s).rough = clamp(td.rough, 0.34, 0.82);
+            (*s).ao = (*s).ao * clamp(td.ao, 0.45, 1.0);
+            sp_lean(s, (tan * td.n.x + nrm * (-td.n.y)) * 0.72);
+        } else {
+            let local_p = vec2<f32>(along, across);
+            let cell_d = fract(local_p / dpitch) - 0.5;
+            let r = length(cell_d) * dpitch;
+            let keep_d = wx_keep(dpitch * 0.7, fw);
+            var dome = (1.0 - smoothstep(dome_r - 0.0025 - 0.5 * fw, dome_r + 0.002 + 0.5 * fw, r)) * keep_d;
 // sf:STREETSCAPE_LOOK&PROCEDURAL_AA+
-        let dome_mean = min(1.0, 3.14159265 * dome_r * dome_r / max(dpitch * dpitch, 1e-5));
-        let dome_near = 1.0 - aa_smooth_step(dome_r, r, max(fw, 0.0045));
-        dome = mix(dome_near, dome_mean, smoothstep(0.35, 1.0, fw / dpitch));
+            let dome_mean = min(1.0, 3.14159265 * dome_r * dome_r / max(dpitch * dpitch, 1e-5));
+            let dome_near = 1.0 - aa_smooth_step(dome_r, r, max(fw, 0.0045));
+            dome = mix(dome_near, dome_mean, smoothstep(0.35, 1.0, fw / dpitch));
 // sf:STREETSCAPE_LOOK+
-        let valley_ao = 1.0 - 0.22 * (1.0 - dome) * keep_d;
-        let soil = 0.84 + 0.16 * st_noise(world.xz / 0.35 + 2.3);
-        // Federal Yellow (FS 595B #33538, SFPW RX-6 note 8), subtly soiled in valleys
-        let yellow_base = vec3<f32>(0.72, 0.45, 0.028) * soil;
-        let dome_top = yellow_base * 1.12;
-        (*s).albedo = mix(yellow_base * 0.92, dome_top, dome);
-        (*s).rough = mix(0.62, 0.42, dome);
-        (*s).ao = (*s).ao * valley_ao;
-        if (dome > 0.01 && r > 1e-4) {
-            let radial = (cell_d / (r / dpitch)) * smoothstep(0.0, dome_r, r);
-            sp_lean(s, (tan * radial.x + nrm * radial.y) * 0.45 * dome);
+            let valley_ao = 1.0 - 0.22 * (1.0 - dome) * keep_d;
+            let soil = 0.84 + 0.16 * st_noise(world.xz / 0.35 + 2.3);
+            // Federal Yellow (FS 595B #33538, SFPW RX-6 note 8), subtly soiled in valleys
+            let yellow_base = vec3<f32>(0.72, 0.45, 0.028) * soil;
+            let dome_top = yellow_base * 1.12;
+            (*s).albedo = mix(yellow_base * 0.92, dome_top, dome);
+            (*s).rough = mix(0.62, 0.42, dome);
+            (*s).ao = (*s).ao * valley_ao;
+            if (dome > 0.01 && r > 1e-4) {
+                let radial = (cell_d / (r / dpitch)) * smoothstep(0.0, dome_r, r);
+                sp_lean(s, (tan * radial.x + nrm * radial.y) * 0.45 * dome);
+            }
         }
     }
 
