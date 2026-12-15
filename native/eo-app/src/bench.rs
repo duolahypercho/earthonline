@@ -608,6 +608,38 @@ fn summary(v: &[f64]) -> serde_json::Value {
     json!({ "median": percentile(v, 50.0), "p95": percentile(v, 95.0), "p99": percentile(v, 99.0), "min": percentile(v, 0.0), "max": percentile(v, 100.0), "n": v.len() })
 }
 
+// The main timestamp set jumps from late opaque draws to the water passes.
+// Lighting timestamps share its GPU clock. Split that interval separately
+// so the original serial shares stay comparable with earlier builds.
+const LATE_TO_WATER: [&str; 6] = ["lighting_before_composite", "rt_composite", "city_rest", "water_fft", "water_copy_and_ppr", "water_and_glass"];
+
+fn late_to_water(start: u64, lights: &[u64], frame: &[u64]) -> Option<[u64; LATE_TO_WATER.len()]> {
+    use eo_render::lighting as l;
+    let lights = lights.get(..l::QUERIES_PER_FRAME as usize)?;
+    let frame = frame.get(..QUERIES_PER_FRAME as usize)?;
+    let composite = lights[l::Q_RT_COMPOSITE as usize + 1];
+    let rest = lights[l::Q_CITY_REST as usize + 1];
+    let water = frame[eo_render::Q_WATER as usize + 1];
+    if start == 0 || composite == 0 || rest == 0 || water == 0 {
+        return None;
+    }
+    let before = [l::Q_RT_SHARC, l::Q_RT_PRE_VEL, l::Q_RT_RESTIR_DI, l::Q_RT_GI, l::Q_RT_REFLECT, l::Q_RT_SHADOW, l::Q_RESTIR_DI]
+        .into_iter()
+        .map(|q| lights[q as usize + 1])
+        .max()?;
+    let fft = frame[eo_render::Q_WATER_FFT as usize + 1];
+    let ppr = frame[eo_render::Q_WATER_PPR as usize + 1];
+    let last = water.max(fft).max(ppr).max(start);
+    let mut cursor = start;
+    Some([before, composite, rest, fft, ppr, water].map(|end| {
+        // End timestamps can overlap. A skipped pass can leave a zero.
+        let next = end.clamp(cursor, last);
+        let ticks = next - cursor;
+        cursor = next;
+        ticks
+    }))
+}
+
 // Frame inputs used by shared shading, distinct from surface-specific
 // attenuation and per-pixel visibility in the linear raster diagnostics.
 fn light_sources(look: &eo_render::look::LookGpu) -> serde_json::Value {
@@ -1538,8 +1570,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         }
         // the lighting additions' passes, per measured frame (empty spans for those off).
         let mut li_passes: Vec<Vec<f64>> = vec![vec![]; eo_render::lighting::PASSES.len()];
-        if let Some(target) = &li_resolve {
-            let ts = read_resolved(&ctx, target, total.div_ceil(TS_FRAMES), lq, li_stride)?;
+        let lighting_ticks = li_resolve.as_ref().map(|target| read_resolved(&ctx, target, total.div_ceil(TS_FRAMES), lq, li_stride)).transpose()?;
+        if let Some(ts) = &lighting_ticks {
             let ms = |a: u64, b: u64| if b >= a { (b - a) as f64 * period_ns / 1e6 } else { 0.0 };
             for i in warmup.min(total)..total {
                 let b = i * lq as usize;
@@ -1618,6 +1650,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             ("sky_bloom", eo_render::sky::Q_SKY_BLOOM), ("wire_overlay", eo_render::Q_WIRE_OVERLAY), ("scene_meter", eo_render::Q_SCENE_METER), ("post", eo_render::look::Q_POST),
         ];
         let mut serial: Vec<Vec<f64>> = vec![vec![]; SERIAL.len()];
+        let mut water_detail = [const { Vec::new() }; LATE_TO_WATER.len()];
         let (mut occ_ms, mut late_draw, mut early_draw) = (vec![], vec![], vec![]); // occlusion
         if let Some(target) = &ts_resolve {
             let ts = read_resolved(&ctx, target, total.div_ceil(TS_FRAMES), QUERIES_PER_FRAME, ts_stride)?;
@@ -1668,6 +1701,14 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                     let d = if end.wrapping_sub(prev) as i64 > 0 { ms(prev, end) } else { 0.0 };
                     serial[k].push(d);
                     prev = prev.max(end);
+                    if q == eo_render::Q_LATE_DRAW
+                        && let Some(lights) = lighting_ticks.as_ref().and_then(|ticks| ticks.get(i * lq as usize..))
+                        && let Some(parts) = late_to_water(prev, lights, &ts[b..])
+                    {
+                        for (values, ticks) in water_detail.iter_mut().zip(parts) {
+                            values.push(ms(0, ticks));
+                        }
+                    }
                 }
             }
             measured_water_gaps.extend(water_copy.iter().flatten().copied());
@@ -2354,6 +2395,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         }
         // the far layer after the path, and its last frame's counters (entries drawn, triangles, entries in the frustum, entries occluded).
         report["fixed_slot_lists"] = fixed_slot_json;
+        if !water_detail[0].is_empty() {
+            report["late_to_water_serial_ms"] = LATE_TO_WATER.into_iter().zip(&water_detail).map(|(k, v)| (k, summary(v))).collect();
+        }
         report["gpu_serial_ms"] = gpu_serial; // each pass's end minus the previous pass's end (frame order), median // without multi-draw-indirect-count: slots issued (draw_ranges) and held, per frame
         report["hlod_after"] = json!(models.hlod.as_ref().map(|h| h.stats_json()));
         report["hlod_last_frame"] = json!(renderer.hlod.get().map(|h| h.readback(&ctx.queue)));
@@ -3170,6 +3214,26 @@ fn anamorphic_diagnostics_distinguish_camera_flare_aperture_and_ray_queries() {
 #[cfg(test)]
 mod budget_tests {
     use super::budget_verdict;
+
+    #[test]
+    fn lighting_before_water_has_its_own_serial_share() {
+        use eo_render::lighting as l;
+        let mut lights = [0; l::QUERIES_PER_FRAME as usize];
+        let mut frame = [0; eo_render::QUERIES_PER_FRAME as usize];
+        lights[l::Q_RT_REFLECT as usize + 1] = 30;
+        lights[l::Q_RESTIR_DI as usize + 1] = 27; // overlaps reflection
+        lights[l::Q_RT_COMPOSITE as usize + 1] = 42;
+        lights[l::Q_CITY_REST as usize + 1] = 45;
+        frame[eo_render::Q_WATER as usize + 1] = 60;
+        // Inland, the optional FFT and copy can both be absent.
+        assert_eq!(super::late_to_water(10, &lights, &frame), Some([20, 12, 3, 0, 0, 15]));
+        frame[eo_render::Q_WATER_FFT as usize + 1] = 48;
+        frame[eo_render::Q_WATER_PPR as usize + 1] = 53;
+        assert_eq!(super::late_to_water(10, &lights, &frame), Some([20, 12, 3, 3, 5, 7]));
+        assert_eq!(super::late_to_water(10, &[], &frame), None);
+        lights[l::Q_CITY_REST as usize + 1] = 0;
+        assert_eq!(super::late_to_water(10, &lights, &frame), None);
+    }
 
     #[test]
     fn play_budget_caps_high_at_ten_and_keeps_tighter_tiers_and_diagnostics() {
