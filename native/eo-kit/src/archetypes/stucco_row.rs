@@ -77,9 +77,9 @@ const ROOF_PLANT_RESERVE_TRI: f64 = 100.0;
 // (`--doelger-blueprint`) Authentic 1940s San Francisco Outer Sunset / Henry Doelger
 // 25-ft residential row-house proportions (calibrated to `sf-building-ds91422` & 37th–43rd Ave).
 const DOELGER_GROUND_STOREY_M: f64 = 2.78;
-const DOELGER_UPPER_STOREY_M: f64 = 3.02; // 2.74 m (9'0") clear under 0.25 m roof slab
+const DOELGER_UPPER_STOREY_M: f64 = 3.28; // ~3.00 m (9'10") clear grand parlor ceiling under 0.25 m slab
 const DOELGER_PARAPET_SHOULDER_M: f64 = 0.66;
-const DOELGER_PARAPET_PEAK_M: f64 = 6.75; // matches sf-building-ds91422 LiDAR 6.77 m
+const DOELGER_PARAPET_PEAK_M: f64 = 6.96; // scales cleanly with 3.28 m grand upper storey + stepped parapet crest
 const DOELGER_END_PIER_M: f64 = 0.14;
 const DOELGER_GARAGE_WIDTH_M: f64 = 2.70;
 const DOELGER_GARAGE_HEIGHT_M: f64 = 2.18;
@@ -88,13 +88,13 @@ const DOELGER_TUNNEL_PORTAL_W_M: f64 = 1.65;
 const DOELGER_TUNNEL_PORTAL_H_M: f64 = 2.68;
 const DOELGER_TUNNEL_ARCH_RISE_M: f64 = 0.26;
 const DOELGER_OPEN_STAIR_W_M: f64 = 1.52;
-const DOELGER_BAY_SILL_M: f64 = 0.55;
-const DOELGER_BAY_HEAD_M: f64 = 2.35;
+const DOELGER_BAY_SILL_M: f64 = 0.52;
+const DOELGER_BAY_HEAD_M: f64 = 2.58;
 const DOELGER_BARREL_BAY_W_M: f64 = 4.80;
 const DOELGER_BARREL_BAY_DEPTH_M: f64 = 0.75;
 const DOELGER_CANTED_BAY_W_M: f64 = 5.00;
 const DOELGER_CANTED_BAY_DEPTH_M: f64 = 0.65;
-const DOELGER_TRIANGLE_BUDGET: f64 = 3600.0;
+const DOELGER_TRIANGLE_BUDGET: f64 = 4200.0;
 
 /// The stair porch's door opening over its top tread: `STAIR_DOOR`, or with `--real-doors`
 /// tall enough for a standard leaf (`DOOR_LEAF_M`) under the frame's head (2.13 m).
@@ -161,7 +161,7 @@ pub fn cache_tag() -> String {
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
         (open_bay_windows(), "open-bay-windows-v4"),
-        (crate::house_plans::doelger_active(), "doelger-blueprint-v4"),
+        (crate::house_plans::doelger_active(), "doelger-blueprint-v5"),
     ]
     .into_iter()
     .filter(|t| t.0)
@@ -1565,7 +1565,12 @@ fn fit_budget(plan: &mut Plan, front_index: usize, budget: f64) -> Vec<String> {
             break;
         }
         let before = plan.parts.len();
-        plan.parts.retain(|p| p.meta.truthy("shopJoinery") || p.meta.s("gate_aperture").is_some() || !drop(p));
+        plan.parts.retain(|p| {
+            p.meta.truthy("shopJoinery")
+                || p.meta.s("gate_aperture").is_some()
+                || p.meta.s("part") == Some("barrel-bay-mullion")
+                || !drop(p)
+        });
         if plan.parts.len() != before {
             taken.push(name.to_string());
             current = total_triangles(plan, stucco_row_part_triangles);
@@ -2491,11 +2496,113 @@ fn add_doelger_entry_gate(plan: &mut Plan, edge: &Edge, entry: &OpeningRecord, l
     );
 }
 
+/// Line ALL interior faces of a Doelger bay-window wall reveal (left jamb, right jamb,
+/// head soffit, and lower apron) with warm cream `"interiorPlaster"` (`bay-liner`) so zero
+/// exterior stucco shows inside the living room, plus crisp 1940s painted-white interior
+/// window casing trim, thick interior sill stool, and apron molding.
+#[allow(clippy::too_many_arguments)]
+fn add_doelger_bay_interior_jambs(
+    plan: &mut Plan,
+    front: &Edge,
+    garage_bay: i64,
+    op_s0: f64,
+    op_s1: f64,
+    y_floor: f64,
+    y_sill: f64,
+    y_head: f64,
+    tag: &dyn Fn(&str) -> J,
+) {
+    if !(op_s1 - op_s0 > 0.80) || !plan.materials.contains_key("interiorPlaster") {
+        return;
+    }
+    let fb = front.basis;
+    let wt = plan.envelope.wall_thickness.max(0.20);
+    let w_in = -wt - 0.006;
+    let w_bay = 0.015;
+
+    // 1. Warm cream interior plaster liners wrapping all 4 cut faces of the front wall reveal
+    //    (left jamb, right jamb, head soffit, and lower knee-wall apron below the sill).
+    plan.add_box(
+        &fb,
+        PartArgs::new("bay-liner", "interiorPlaster", op_s0 - 0.004, op_s0 + 0.030, y_floor, y_head + 0.004, w_in, w_bay)
+            .edge(front.index)
+            .storey(1)
+            .bay(garage_bay)
+            .meta(tag("barrel-bay-jamb-left")),
+    );
+    plan.add_box(
+        &fb,
+        PartArgs::new("bay-liner", "interiorPlaster", op_s1 - 0.030, op_s1 + 0.004, y_floor, y_head + 0.004, w_in, w_bay)
+            .edge(front.index)
+            .storey(1)
+            .bay(garage_bay)
+            .meta(tag("barrel-bay-jamb-right")),
+    );
+    plan.add_box(
+        &fb,
+        PartArgs::new("bay-liner", "interiorPlaster", op_s0 - 0.004, op_s1 + 0.004, y_head - 0.028, y_head + 0.006, w_in, w_bay)
+            .edge(front.index)
+            .storey(1)
+            .bay(garage_bay)
+            .meta(tag("barrel-bay-head-soffit")),
+    );
+    if y_sill - 0.048 > y_floor + 0.02 {
+        plan.add_box(
+            &fb,
+            PartArgs::new("bay-liner", "interiorPlaster", op_s0 - 0.004, op_s1 + 0.004, y_floor, y_sill - 0.048, w_in - 0.002, w_bay)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .meta(tag("barrel-bay-lower-apron")),
+        );
+    }
+
+    // 2. Thick painted-white interior window sill stool + lower apron casing + 1940s perimeter casing
+    let m_casing = tag("barrel-bay-interior-casing");
+    // Thick projecting interior window sill stool bridging the wall reveal into the bay sill
+    plan.add_box(
+        &fb,
+        PartArgs::new("bay-sill", "frame", op_s0 - 0.095, op_s1 + 0.095, y_sill - 0.052, y_sill + 0.004, -wt - 0.046, 0.024)
+            .edge(front.index)
+            .storey(1)
+            .bay(garage_bay)
+            .meta(tag("barrel-bay-interior-stool")),
+    );
+    // Painted-white interior apron molding beneath the sill stool
+    if y_sill - 0.135 > y_floor + 0.05 {
+        plan.add_box(
+            &fb,
+            PartArgs::new("trim", "frame", op_s0 - 0.070, op_s1 + 0.070, y_sill - 0.132, y_sill - 0.052, -wt - 0.026, -wt + 0.004)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .meta(m_casing.clone()),
+        );
+    }
+    // Left & right vertical interior casings + header casing + stepped crown cap
+    for (ca0, ca1, cy0, cy1, cw0, cw1) in [
+        (op_s0 - 0.095, op_s0 + 0.014, y_sill - 0.052, y_head + 0.095, -wt - 0.024, -wt + 0.004),
+        (op_s1 - 0.014, op_s1 + 0.095, y_sill - 0.052, y_head + 0.095, -wt - 0.024, -wt + 0.004),
+        (op_s0 - 0.105, op_s1 + 0.105, y_head - 0.012, y_head + 0.105, -wt - 0.024, -wt + 0.004),
+        (op_s0 - 0.125, op_s1 + 0.125, y_head + 0.105, y_head + 0.138, -wt - 0.036, -wt + 0.004),
+    ] {
+        plan.add_box(
+            &fb,
+            PartArgs::new("trim", "frame", ca0, ca1, cy0, cy1, cw0, cw1)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .meta(m_casing.clone()),
+        );
+    }
+}
+
 /// Option A (`"doelger-tunnel"`): full-front projecting 5-part curved barrel bay window
-/// (`4.80 m` wide, `+0.75 m` projection, `0.55..2.35 m` sill/head), smooth-shaded curved
-/// stucco apron/head & lower corbel soffit, crisp satin-white mullions & double-hung sashes,
+/// (`4.80 m` wide, `+0.75 m` projection, `0.52..2.58 m` tall parlor sill/head), smooth-shaded
+/// curved stucco apron/head & lower corbel soffit, crisp satin-white divided-light wood mullions,
+/// upper transom row & double-hung sashes, warm cream interior bay jambs & white casing trim,
 /// 2-tier curved stepped cornice molding + flat return, stepped Doelger parapet rising to
-/// `6.75 m` peak (`"roof": true`), and flanking deco plaster sconces.
+/// `6.96 m` peak (`"roof": true`), and flanking deco plaster sconces.
 #[allow(clippy::too_many_arguments)]
 fn add_doelger_barrel_bay(
     plan: &mut Plan,
@@ -2512,6 +2619,12 @@ fn add_doelger_barrel_bay(
     if storeys.len() < 2 {
         return;
     }
+    let bay_opening = plan
+        .edges
+        .iter()
+        .find(|e| e.index == front.index)
+        .and_then(|e| e.openings.iter().find(|op| op.storey == 1 && op.bay as i64 == garage_bay && op.type_ == "punched"))
+        .cloned();
     strip_opening_fill(plan, front.index, 1, garage_bay);
 
     let max_allow = frame_allowance(frame).min(allowance_of(front));
@@ -2602,21 +2715,34 @@ fn add_doelger_barrel_bay(
     plan.add_prism(prism_args(
         "bay-sill",
         "frame",
-        barrel_arc_ring_polygon(&fb, s_mid, half, depth, 0.045, -0.125, smooth_segs),
-        y_sill - 0.06,
-        y_sill,
+        barrel_arc_ring_polygon(&fb, s_mid, half, depth, 0.045, -0.145, smooth_segs),
+        y_sill - 0.055,
+        y_sill + 0.004,
         smooth_tag("barrel-bay-window-sill", false),
         None,
     ));
+    if has_interior_plaster && y_sill - 0.125 > y_apron_lo + 0.04 {
+        plan.add_prism(prism_args(
+            "trim",
+            "frame",
+            barrel_arc_ring_polygon(&fb, s_mid, half, depth, -0.095, -0.122, smooth_segs),
+            y_sill - 0.125,
+            y_sill - 0.055,
+            smooth_tag("barrel-bay-interior-apron-trim", false),
+            None,
+        ));
+    }
 
     // 3. 5-part curved barrel bay windows: 5 crisp angled `Shape::Box` panes (`glass-clear`,
     //    `meta.part = "barrel-bay-glass"`, `faces = 1` single outward quad to avoid 6x overdraw
     //    in `water_and_glass` while preserving `enterable_plans.rs` `bay_glass_facets` harvesting)
-    //    + 6 satin-white structural mullions, double-hung sash frames & meeting rails.
+    //    + 6 satin-white structural mullions, double-hung sash frames, upper transom bar &
+    //    classic 1940s SF Doelger divided-light wood mullions (`barrel-bay-mullion`).
     let stations = barrel_arc_stations(&fb, s_mid, half, depth, 0.0, 5);
     let mut m_glass = tag("barrel-bay-glass");
     set(&mut m_glass, "faces", json!(1));
     let m_trim = tag("barrel-bay-frame");
+    let m_mullion = tag("barrel-bay-mullion");
 
     // 6 vertical structural mullions at each station along the bow (averaged adjacent facet normals)
     let facet_normals: Vec<[f64; 2]> = (0..5)
@@ -2640,14 +2766,16 @@ fn add_doelger_barrel_bay(
         let mb = Basis { origin: [mp.x, mp.z], u: tangent, n: [rdx, rdz] };
         plan.add_box(
             &mb,
-            PartArgs::new("mullion", "frame", -0.038, 0.038, y_sill, y_head + 0.045, -0.045, 0.042)
+            PartArgs::new("mullion", "frame", -0.040, 0.040, y_sill, y_head + 0.045, -0.048, 0.044)
                 .edge(front.index)
                 .storey(1)
                 .bay(garage_bay)
-                .meta(m_trim.clone()),
+                .meta(m_mullion.clone()),
         );
     }
 
+    let y_transom = y_head - 0.44;
+    let y_mid = y_sill + (y_transom - y_sill) * 0.52;
     for f in 0..5 {
         let a = stations[f].2;
         let b = stations[f + 1].2;
@@ -2685,29 +2813,52 @@ fn add_doelger_barrel_bay(
                     .meta(m_trim.clone()),
             );
         }
-        // Horizontal double-hung meeting rail
-        let y_mid = y_sill + (y_head - y_sill) * 0.54;
+        // Crisp 4.5 cm painted-white upper transom bar across all 5 curved bay facets
         plan.add_box(
             &basis,
-            PartArgs::new("mullion", "frame", p0 + fw * 0.5, p1 - fw * 0.5, y_mid - 0.018, y_mid + 0.018, -0.026, 0.016)
+            PartArgs::new("mullion", "frame", p0 + fw * 0.4, p1 - fw * 0.4, y_transom - 0.0225, y_transom + 0.0225, -0.034, 0.024)
                 .edge(front.index)
                 .storey(1)
                 .bay(garage_bay)
-                .meta(m_trim.clone()),
+                .meta(m_mullion.clone()),
         );
-        // Classic 2-pane upper muntin on the flanking outer sashes (`f == 0` and `f == 4`)
-        if f == 0 || f == 4 {
-            let pm = (p0 + p1) * 0.5;
+        // Divided-light upper transom vertical muntin (4.0 cm wide) on every facet
+        let pm = (p0 + p1) * 0.5;
+        plan.add_box(
+            &basis,
+            PartArgs::new("mullion", "frame", pm - 0.020, pm + 0.020, y_transom, y_head - fw * 0.5, -0.026, 0.018)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .meta(m_mullion.clone()),
+        );
+        // Classic 4.4 cm horizontal double-hung meeting rail
+        plan.add_box(
+            &basis,
+            PartArgs::new("mullion", "frame", p0 + fw * 0.4, p1 - fw * 0.4, y_mid - 0.022, y_mid + 0.022, -0.032, 0.022)
+                .edge(front.index)
+                .storey(1)
+                .bay(garage_bay)
+                .meta(m_mullion.clone()),
+        );
+        // Classic 1940s SF Doelger upper-sash divided-light vertical muntin on flanking facets
+        // (`f = 0, 1, 3, 4`), leaving the grand central picture pane (`f = 2`) open below its transom.
+        if f != 2 {
             plan.add_box(
                 &basis,
-                PartArgs::new("mullion", "frame", pm - 0.012, pm + 0.012, y_mid, y_head - fw, -0.020, 0.008)
+                PartArgs::new("mullion", "frame", pm - 0.020, pm + 0.020, y_mid, y_transom, -0.024, 0.016)
                     .edge(front.index)
                     .storey(1)
                     .bay(garage_bay)
-                    .meta(m_trim.clone()),
+                    .meta(m_mullion.clone()),
             );
         }
     }
+
+    // 3b. Line ALL interior faces of the front-wall bay recess (left jamb, right jamb, head soffit,
+    //     lower apron) with warm cream `"interiorPlaster"` + crisp white interior casing & sill stool.
+    let (op_s0, op_s1) = bay_opening.as_ref().map(|op| (op.s0, op.s1)).unwrap_or((s0 + 0.05, s1 - 0.05));
+    add_doelger_bay_interior_jambs(plan, front, garage_bay, op_s0, op_s1, y_floor, y_sill, y_head, tag);
 
     // 4. Curved stucco head spandrel (`y_head .. y_cornice_bot`) + head drip trim +
     //    warm cream interior plaster head liner so zero exterior stucco shows inside living room.
@@ -3079,6 +3230,12 @@ fn add_doelger_canted_bay(
     if storeys.len() < 2 {
         return;
     }
+    let bay_opening = plan
+        .edges
+        .iter()
+        .find(|e| e.index == front.index)
+        .and_then(|e| e.openings.iter().find(|op| op.storey == 1 && op.bay as i64 == garage_bay && op.type_ == "punched"))
+        .cloned();
     strip_opening_fill(plan, front.index, 1, garage_bay);
 
     let max_allow = frame_allowance(frame).min(allowance_of(front));
@@ -3096,9 +3253,12 @@ fn add_doelger_canted_bay(
 
     let fb = front.basis;
     let st1 = &storeys[1];
+    let y_floor = lift + st1.y0;
     let y_base = lift + st1.y0 - 0.14;
     let y_sill = lift + st1.y0 + DOELGER_BAY_SILL_M;
     let y_head = lift + st1.y0 + DOELGER_BAY_HEAD_M;
+    let (op_s0, op_s1) = bay_opening.as_ref().map(|op| (op.s0, op.s1)).unwrap_or((b0 + 0.05, b1 - 0.05));
+    add_doelger_bay_interior_jambs(plan, front, garage_bay, op_s0, op_s1, y_floor, y_sill, y_head, tag);
     let outline = |grow: f64| {
         vec![
             on_edge(&fb, b0 - grow, -0.06),
@@ -5088,18 +5248,18 @@ mod tests {
             .filter(|&i| kc.records[i].polygon.iter().all(|p| (p.x - cx).abs() < 120.0 && (p.z - cz).abs() < 120.0))
             .collect();
 
-        // 1. Kill switch OFF: `doelger-blueprint-v4` absent from cache_tag and legacy plans match 1:1.
+        // 1. Kill switch OFF: `doelger-blueprint-v5` absent from cache_tag and legacy plans match 1:1.
         set_open_bay_windows(true);
         crate::house_plans::set_doelger_blueprint(false);
-        assert!(!cache_tag().contains("doelger-blueprint-v4"), "off: cache_tag must omit doelger tag");
+        assert!(!cache_tag().contains("doelger-blueprint-v5"), "off: cache_tag must omit doelger tag");
         let hero_idx = kc.records.iter().position(|r| r.id == "sf-building-ds91422").expect("hero house sf-building-ds91422");
         let legacy_hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("legacy hero plan");
         assert!(legacy_hero.spec["archetype"].get("doelgerVariant").is_none());
         assert!(crate::doors::entry_gate(&legacy_hero.plan).is_none());
 
-        // 2. Kill switch ON: `doelger-blueprint-v4` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
+        // 2. Kill switch ON: `doelger-blueprint-v5` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
         crate::house_plans::set_doelger_blueprint(true);
-        assert!(cache_tag().contains("doelger-blueprint-v4"), "on: cache_tag must include doelger-blueprint-v4");
+        assert!(cache_tag().contains("doelger-blueprint-v5"), "on: cache_tag must include doelger-blueprint-v5");
         let hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("doelger hero plan");
         assert_eq!(hero.spec["archetype"]["doelgerVariant"].as_str(), Some("doelger-tunnel"));
         let storeys: Vec<f64> = hero.spec["storeys"].as_array().unwrap().iter().filter_map(|s| s["height"].as_f64()).collect();
@@ -5112,18 +5272,23 @@ mod tests {
         assert!(gate_parts >= 12, "gate should have stiles, rails, crest, pickets, lockbox; got {gate_parts}");
         assert!(gate.s1 - gate.s0 >= 1.45, "wide tunnel gate span {:.2}", gate.s1 - gate.s0);
 
-        // 5-part curved barrel bay glass facets (`faces: 1` single-quad glass) + interior warm cream
-        // plaster liner (`interiorPlaster`) + stepped parapet peak >= 6.75 m + recessed 0.40 m garage
+        // 5-part curved barrel bay glass facets (`faces: 1` single-quad glass, tall 0.52..2.58 m parlor panes) +
+        // 3D white divided-light wood mullions & transoms (`barrel-bay-mullion`) + interior warm cream
+        // plaster liner (`interiorPlaster`) on curved apron/head & all 4 front-wall reveal faces +
+        // stepped parapet peak >= 6.96 m + recessed 0.40 m garage
         let barrel_panes: Vec<&Part> = hero.plan.parts.iter().filter(|p| p.kind == "glass" && p.meta.s("part") == Some("barrel-bay-glass")).collect();
         assert_eq!(barrel_panes.len(), 5, "5-part curved barrel bay should emit 5 angled glass panes");
         assert!(barrel_panes.iter().all(|p| p.meta.get("faces").and_then(|v| v.as_u64()) == Some(1)), "barrel-bay-glass must emit single outward face (`faces: 1`)");
+        assert!(barrel_panes.iter().all(|p| p.y1 - p.y0 >= 1.95), "tall parlor barrel-bay glass should span ~2.0 m");
+        let barrel_mullions = hero.plan.parts.iter().filter(|p| p.kind == "mullion" && p.meta.s("part") == Some("barrel-bay-mullion")).count();
+        assert!(barrel_mullions >= 20, "barrel bay should emit 3D white structural mullions, transoms & divided-light muntins; got {barrel_mullions}");
         assert_eq!(
             hero.plan.materials.get("interiorPlaster").map(|s| s.as_str()),
             Some("scanned-painted-plaster@f4ebd6"),
             "hero house must bind warm cream interior plaster material slot"
         );
         let bay_liners = hero.plan.parts.iter().filter(|p| p.kind == "bay-liner" && p.slot == "interiorPlaster").count();
-        assert_eq!(bay_liners, 2, "curved barrel bay apron & head must be lined inside with warm cream plaster");
+        assert!(bay_liners >= 6, "barrel bay apron, head & all 4 wall-reveal jambs/soffit/apron must be lined inside with warm cream plaster; got {bay_liners}");
 
         // Rear exterior bedroom & lower garden family room punched windows on `back` edge
         let back_idx = hero.frame.edge_for_role("back").expect("hero back edge").index;

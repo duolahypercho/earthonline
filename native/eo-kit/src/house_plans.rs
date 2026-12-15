@@ -404,13 +404,15 @@ mod tests {
         let master = plans.iter().find(|p| p.id == "sunset-doelger-master").expect("sunset-doelger-master");
         assert_eq!(master.storeys, 2);
         assert!((master.levels[0].height_m - 2.78).abs() < 1e-6);
-        assert!((master.levels[1].height_m - 3.02).abs() < 1e-6);
+        assert!((master.levels[1].height_m - 3.28).abs() < 1e-6);
         assert!(master.levels[1].rooms.iter().any(|r| r.id == "center_patio" && r.is_open_sky() && !r.is_void()));
         assert!(master.levels[1].rooms.iter().any(|r| r.id == "entry_void" && r.is_open_sky() && r.is_void()));
-        assert!(master.levels[1].rooms.iter().any(|r| r.id == "living" && !r.extra_rects.is_empty() && r.ceiling_cove_m == Some(0.14)));
+        assert!(master.levels[1].rooms.iter().any(|r| r.id == "living" && !r.extra_rects.is_empty() && r.ceiling_cove_m == Some(0.18)));
         assert!(master.levels[1].doors.iter().any(|d| d.from == "living" && d.to == "dining" && d.style.as_deref() == Some("arched")));
         assert!(master.levels[1].skylights.len() >= 2);
-        assert!(master.levels[1].bays.iter().any(|b| b.kind == "curved-5" && (b.depth_m - 0.75).abs() < 1e-6));
+        assert!(master.levels[1].bays.iter().any(|b| b.kind == "curved-5" && (b.depth_m - 0.75).abs() < 1e-6 && (b.sill_m - 0.52).abs() < 1e-6 && (b.head_m - 2.58).abs() < 1e-6));
+        assert_eq!(master.finishes.first().and_then(|f| f.by_kind.get("living")).and_then(|k| k.base_trim_height_m), Some(0.14));
+        assert_eq!(master.finishes.first().and_then(|f| f.by_kind.get("dining")).and_then(|k| k.base_trim_height_m), Some(0.14));
 
         let open = plans.iter().find(|p| p.id == "sunset-terrazzo-open").expect("sunset-terrazzo-open");
         assert!(open.levels[1].bays.iter().any(|b| b.kind == "canted-3"));
