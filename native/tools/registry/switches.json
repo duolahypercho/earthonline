@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1192,
-  "names": 1938,
+  "features": 1194,
+  "names": 1942,
   "kill_only": 305,
   "opt_in_only": 141,
-  "both_forms": 746,
+  "both_forms": 748,
   "play_look_on": 243,
   "refused": 39,
   "other_program": 14,
@@ -18,11 +18,11 @@
  },
  "by_stream": {
   "AU": 4,
-  "BU": 161,
+  "BU": 162,
   "CA": 58,
   "CH": 45,
   "DA": 2,
-  "GA": 321,
+  "GA": 322,
   "LF": 19,
   "LI": 128,
   "ON": 8,
@@ -8380,6 +8380,42 @@
    "status": []
   },
   {
+   "feature": "doelger-blueprint",
+   "on": "--doelger-blueprint",
+   "off": "--no-doelger-blueprint",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "84d8ca01",
+   "parser": {
+    "--doelger-blueprint": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-doelger-blueprint": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "dof",
    "on": "--dof",
    "off": "--no-dof",
@@ -9487,7 +9523,8 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/quality.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -15772,6 +15809,43 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "house-interior-detail",
+   "on": "--house-interior-detail",
+   "off": "--no-house-interior-detail",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-14",
+   "added_commit": "06d4b237",
+   "parser": {
+    "--house-interior-detail": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-house-interior-detail": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
