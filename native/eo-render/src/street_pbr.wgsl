@@ -4817,9 +4817,9 @@ fn ssl_stair_tread_wear(
         * smoothstep(0.40, 0.78, st_noise(world.xz / 0.30 + 9.4))
         * (0.55 + 0.45 * wet);
     let dirt_tint = mix(vec3<f32>(0.58, 0.56, 0.50), vec3<f32>(0.42, 0.54, 0.35), moss_w * 0.75);
-    (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), dirt_tint, dust_w * 0.62);
-    (*s).rough = mix((*s).rough, 0.96, dust_w * 0.88 * (1.0 - 0.42 * wet));
-    (*s).ao = (*s).ao * mix(1.0, 0.36, clamp(back_cove * 0.92 + margin_w * 0.72, 0.0, 1.0));
+    (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), dirt_tint, dust_w * 0.48);
+    (*s).rough = mix((*s).rough, 0.94, dust_w * 0.80 * (1.0 - 0.42 * wet));
+    (*s).ao = (*s).ao * mix(1.0, 0.58, clamp(back_cove * 0.82 + margin_w * 0.60, 0.0, 1.0));
 
     // Occasional hairline crack on ~20% of concrete steps (never every step).
     if (is_tread && !is_laid_brick && step_h3 < 0.22 && keep > 0.05) {
@@ -4843,6 +4843,7 @@ fn ssl_stair_riser_wear(
     lane_id: u32,
     fw: f32,
     vseed: f32,
+    is_laid_brick: bool,
 ) {
     let u_across = clamp(uv_wp.z, 0.0, 1.0);
     let h_riser = max(uv_wp.w, 0.0);
@@ -4851,9 +4852,26 @@ fn ssl_stair_riser_wear(
     let step_h1 = st_hash(vec2<f32>(step_idx * 2.17 + vseed * 13.0, 9.2));
     let keep = wx_keep(0.03, fw);
 
-    // Base cast-concrete riser tone variation per step.
-    (*s).albedo = (*s).albedo * (1.0 + (step_h1 - 0.5) * 0.08);
-    (*s).rough = clamp((*s).rough, 0.68, 0.94);
+    if (is_laid_brick) {
+        // Weathered terracotta red clay brick risers with subtle sandy header mortar joints
+        // matching the laid-brick treads & switchback paving (never charred black concrete).
+        let b_col = floor(uv_wp.x / 0.215);
+        let b_fu = fract(uv_wp.x / 0.215);
+        let bh0 = st_hash(vec2<f32>(b_col + step_idx * 3.1, 17.3 + vseed * 9.0));
+        let bh1 = st_hash(vec2<f32>(b_col * 1.7 + step_idx * 5.3, 41.9));
+        let brick_c = mix(vec3<f32>(0.152, 0.068, 0.062), vec3<f32>(0.215, 0.094, 0.078), bh0)
+            * (0.90 + 0.18 * bh1);
+        let mortar_c = vec3<f32>(0.235, 0.226, 0.214);
+        let du_j = min(b_fu, 1.0 - b_fu) * 0.215;
+        let dv_j = min(h_riser, max(rise_h - h_riser, 0.0));
+        let joint = (1.0 - smoothstep(0.004, 0.010 + 0.5 * fw, min(du_j, dv_j))) * keep;
+        (*s).albedo = mix(brick_c, mortar_c, joint * 0.85);
+        (*s).rough = mix(0.80, 0.94, joint);
+    } else {
+        // Base cast-concrete riser tone variation per step.
+        (*s).albedo = (*s).albedo * (1.0 + (step_h1 - 0.5) * 0.08);
+        (*s).rough = clamp((*s).rough, 0.68, 0.94);
+    }
 
     // 1. Lower 2-10 cm rubber toe-kick scuffs concentrated across the central walking corridor.
     let du = (u_across - 0.50) / 0.26;
@@ -4862,24 +4880,24 @@ fn ssl_stair_riser_wear(
     let scuff_n = st_noise(vec2<f32>(u_across * 16.0 + step_idx * 3.7, h_riser * 24.0 + 1.9)) * 0.6
         + st_noise(vec2<f32>(u_across * 42.0 + step_h1 * 19.0, h_riser * 14.0)) * 0.4;
     let scuff = smoothstep(0.42, 0.76, scuff_n) * walk_corridor * kick_band * keep;
-    (*s).albedo = mix((*s).albedo, (*s).albedo * vec3<f32>(0.34, 0.33, 0.31), scuff * 0.78);
-    (*s).rough = mix((*s).rough, 0.60, scuff * 0.65);
+    (*s).albedo = mix((*s).albedo, (*s).albedo * vec3<f32>(0.48, 0.46, 0.44), scuff * 0.58);
+    (*s).rough = mix((*s).rough, 0.64, scuff * 0.55);
 
-    // 2. Top overhanging nosing lip shadow line (upper 3.6 cm) + subtle vertical runoff drips.
+    // 2. Top overhanging nosing lip shadow line (upper 3.2 cm) + subtle vertical runoff drips.
     let d_top = max(rise_h - h_riser, 0.0);
-    let overhang_ao = mix(0.32, 1.0, smoothstep(0.0, 0.038, d_top));
+    let overhang_ao = mix(0.58, 1.0, smoothstep(0.0, 0.032, d_top));
     let drip_n = st_noise(vec2<f32>(u_across * 18.0 + vseed * 5.0, step_idx * 0.45 + h_riser * 3.0));
     let drip = smoothstep(0.56, 0.84, drip_n) * (1.0 - smoothstep(0.0, rise_h * 0.82, d_top)) * keep;
-    (*s).albedo = (*s).albedo * (1.0 - 0.24 * drip);
+    (*s).albedo = (*s).albedo * (1.0 - 0.18 * drip);
 
-    // 3. Bottom tread-riser inner cove & cheek-wall margins (settled grit + deep micro-cavity AO).
+    // 3. Bottom tread-riser inner cove & cheek-wall margins (settled grit + realistic cavity AO).
     let d_cheek = min(u_across, 1.0 - u_across);
-    let bot_cove = 1.0 - smoothstep(0.0, 0.055, h_riser);
-    let side_cove = 1.0 - smoothstep(0.02, 0.15, d_cheek);
-    let cove_w = clamp(bot_cove * 0.94 + side_cove * 0.65, 0.0, 1.0);
-    (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.60, 0.54), cove_w * 0.50);
-    (*s).rough = mix((*s).rough, 0.96, cove_w * 0.72);
-    (*s).ao = (*s).ao * overhang_ao * mix(1.0, 0.36, cove_w);
+    let bot_cove = 1.0 - smoothstep(0.0, 0.050, h_riser);
+    let side_cove = 1.0 - smoothstep(0.02, 0.14, d_cheek);
+    let cove_w = clamp(bot_cove * 0.85 + side_cove * 0.55, 0.0, 1.0);
+    (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.66), cove_w * 0.40);
+    (*s).rough = mix((*s).rough, 0.94, cove_w * 0.65);
+    (*s).ao = (*s).ao * overhang_ao * mix(1.0, 0.62, cove_w);
 }
 
 // Block-perimeter aligned concrete sidewalk slabs, varied pour tones, and curb-ramp tactile domes.
@@ -5267,7 +5285,8 @@ fn ssl_street(
         ssl_gutter(s, in.world, eff_kd, tint, dpx, dpy, fw, has_sem, uv_wp, low_spot_w);
     } else if (is_kerb) {
         if (SF_GAME_CINEMATIC && has_sem && (flags & SSL_FLAG_STAIR_RISER) != 0u) {
-            ssl_stair_riser_wear(s, in.world, n_geom, uv_wp, lane_id, fw, vseed);
+            let is_brick_riser = rp_en && rp_packed && (rp_pave_id == RP_MAT_BRICK_HERRINGBONE || rp_pave_id == RP_MAT_BRICK_RUNNING_BOND);
+            ssl_stair_riser_wear(s, in.world, n_geom, uv_wp, lane_id, fw, vseed, is_brick_riser);
         } else {
             ssl_kerb(s, in.world, cls, kd, n_geom, dpx, dpy, fw, has_sem, sk, uv_wp, red_curb_w, flags, vseed, rp_packed, rp_curb_id);
         }
