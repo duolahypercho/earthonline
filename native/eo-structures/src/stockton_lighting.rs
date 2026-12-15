@@ -32,6 +32,11 @@ fn stockton(c: &Chain) -> bool {
     c.kind == ChainKind::Tunnel && !c.pieces.is_empty() && c.pieces.iter().all(|p| p.way == STOCKTON)
 }
 
+pub(super) fn explicitly_off() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    *OFF.get_or_init(|| std::env::args().any(|a| a == "--no-stockton-side-lighting"))
+}
+
 pub(super) fn applies(c: &Chain) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| enabled(std::env::args())) && stockton(c)

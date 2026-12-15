@@ -382,7 +382,7 @@ pub fn place_pillars(planned: &mut eo_kit::pipeline::Planned, rec: &eo_kit::pipe
 /// drip decals built from `layouts` for every registry multi-storey garage in `city`. Empty when
 /// `--garage-structures` or `--garage-floor-decals` is off.
 pub fn floor_decals(city: &eo_data::City) -> Vec<crate::cc0_decals::Decal> {
-    if !eo_kit::garages::enabled() || !crate::cc0_decals::garage_floor_decals() {
+    if !eo_kit::garages::any_enabled() || !crate::cc0_decals::garage_floor_decals() {
         return vec![];
     }
     let Some(reg) = eo_kit::garages::registry() else { return vec![] };

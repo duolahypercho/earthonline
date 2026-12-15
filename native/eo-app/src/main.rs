@@ -14,6 +14,7 @@ mod agents; // agents
 mod corridor_life;
 mod dolores_visitors;
 mod market_street; // Market Street 1:1 corridor detail (`--no-market-street-detail`)
+mod stockton_tunnel; // Stockton Tunnel South Portal & Sutter-Stockton Garage 1:1 corridor (`--no-stockton-tunnel`)
 mod water_life;
 mod test_characters;
 mod car_access;
@@ -1610,6 +1611,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // read by their crates (Mission Dolores Park 1:1)
             "--no-embarcadero-detail" => {} // read by eo-landmarks (embarcadero_detail.rs) & eo-props (embarcadero_props.rs)
             "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // read by eo-landmarks & eo-props (Market Street 1:1 corridor)
+            "--stockton-tunnel" | "--no-stockton-tunnel" => {} // read by eo-structures, eo-landmarks, eo-props, eo-kit & eo-app (Stockton Tunnel 1:1 corridor)
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // read by eo-landmarks (russian_hill_detail.rs)
             "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // read by eo-landmarks (filbert_steps.rs: Telegraph Hill Filbert Street Steps 1:1)
             "--corridor-life" | "--no-corridor-life" => {} // read by eo-agents & eo-app (corridor_life.rs: 4-corridor SF street life)
@@ -3459,6 +3461,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut station_heroes_idx: Option<usize> = None;
     let mut ggb_heroes_idx: Option<usize> = None;
     let mut city_heroes_idx: Option<usize> = None;
+    let mut stockton_heroes_idx: Option<usize> = None;
     if uv0_maps_enabled() && kit_lib.is_some() {
         if eo_landmarks::features::subway() {
             let loaded = station_modular::StationModularAssets::load(&paths.repo_root, &mut authored.materials);
@@ -3480,6 +3483,12 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             let city_lib = city_heroes::load_library(&paths.repo_root, &mut authored.materials);
             if !city_lib.is_empty() {
                 city_heroes_idx = Some(hero_uv0.register(city_lib));
+            }
+            if eo_landmarks::stockton_tunnel_detail::enabled() {
+                let st_lib = stockton_tunnel::load_library(&paths.repo_root, &mut authored.materials);
+                if !st_lib.is_empty() {
+                    stockton_heroes_idx = Some(hero_uv0.register(st_lib));
+                }
             }
         }
     }
@@ -4242,6 +4251,18 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 decals.extend(city_heroes::dolores_park_world_decals(&dolores_ground));
             }
             streets::register_world_decals("city-heroes", decals);
+            if eo_landmarks::stockton_tunnel_detail::enabled() {
+                let st_surface = |x: f64, z: f64| -> f64 {
+                    street_world
+                        .as_deref()
+                        .map(|sw| sw.surface_at(x, z, None))
+                        .unwrap_or_else(|| elevation.ground(x, z))
+                };
+                streets::register_world_decals(
+                    "stockton-tunnel",
+                    stockton_tunnel::world_decals(&st_surface, &elev_ground),
+                );
+            }
         }
     }
     let mut dive_sites = vec![];
@@ -4361,6 +4382,24 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 }
             }
             let _ = set.add_filbert_steps(&drawn_ground);
+            if let Some(sw) = &street_world
+                && eo_landmarks::stockton_tunnel_detail::enabled()
+            {
+                let st_inputs = stockton_tunnel::surveyed_portal_inputs(
+                    &|x, z| sw.surface_at(x, z, None),
+                    &drawn_ground,
+                );
+                if let Some(rep) = set.add_stockton_tunnel_detail(
+                    &st_inputs,
+                    &|x, z| sw.surface_at(x, z, None),
+                    &drawn_ground,
+                ) {
+                    eprintln!(
+                        "stockton-tunnel-detail: {} structures ({} tris, {} lights, {} walk faces)",
+                        rep.structures, rep.triangles, rep.lights, rep.walk_faces
+                    );
+                }
+            }
             if eo_kit::chinatown_enabled() {
                 eo_landmarks::dragon_gate::add(&mut set, &|x, z| {
                     street_world.as_ref().and_then(|sw| sw.paved_hard_at(x, z)).unwrap_or_else(|| drawn_ground(x, z))
@@ -4527,6 +4566,30 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         authored.materials.named(
             eo_render::structures::BRIDGE_STEEL_MATERIAL_NAME,
             eo_render::structures::bridge_steel_material(),
+        );
+    }
+    if args.landmarks
+        && eo_landmarks::stockton_tunnel_detail::enabled()
+        && let Some(lib) = stockton_heroes_idx.and_then(|i| hero_uv0.get(i))
+    {
+        let st_surface = |x: f64, z: f64| -> f64 {
+            street_world
+                .as_deref()
+                .map(|sw| sw.surface_at(x, z, None))
+                .unwrap_or_else(|| elevation.ground(x, z))
+        };
+        let st_ground = |x: f64, z: f64| -> f64 { elevation.ground(x, z) };
+        let placements = stockton_tunnel::hero_placements(structures.as_deref(), &st_surface, &st_ground);
+        let mut stats = eo_render::authored::Uv0HeroStats {
+            assets_loaded: lib.len(),
+            ..Default::default()
+        };
+        for (key, placement) in placements {
+            lib.append_instance(&mut scene, &authored.materials, key, placement, &mut stats);
+        }
+        eprintln!(
+            "stockton-tunnel heroes: placed {} instances ({} tris, {} assets)",
+            stats.instances, stats.triangles, stats.assets_loaded
         );
     }
     // the moored boats: which lies in each berth (eo-props `boats`), as the physics floats them (eo-player `harbour`).
@@ -4844,6 +4907,7 @@ fn main() -> Result<()> {
     eo_kit::clutter::set_continuous_surfaces(continuous);
     eo_landmarks::geometry::set_continuous_surfaces(continuous);
     eo_kit::garages::set_enabled(last_switch("garage-structures").unwrap_or(false));
+    eo_kit::garages::set_stockton_garage(eo_landmarks::stockton_tunnel_detail::enabled());
     eo_render::kit::set_garage_excavation(last_switch("garage-excavation").unwrap_or(true));
     eo_kit::garages::set_lights(last_switch("garage-lights").unwrap_or(false));
     eo_render::garage_lights::set_deck_fill(last_switch("garage-deck-fill").unwrap_or(true));
