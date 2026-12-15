@@ -4,13 +4,13 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1219,
-  "names": 1991,
-  "kill_only": 305,
-  "opt_in_only": 142,
-  "both_forms": 772,
+  "features": 1231,
+  "names": 2008,
+  "kill_only": 313,
+  "opt_in_only": 141,
+  "both_forms": 777,
   "play_look_on": 260,
-  "refused": 39,
+  "refused": 38,
   "other_program": 14,
   "accepted_unread": 29,
   "read_by_index": 0,
@@ -35,7 +35,7 @@
   "TE": 46,
   "VG": 105,
   "VH": 50,
-  "WA": 62
+  "WA": 74
  },
  "census": {
   "refused": [
@@ -69,7 +69,6 @@
    "ped-symbols",
    "printed",
    "prop-sheet",
-   "real-tide",
    "room-blind-runs",
    "room-dim",
    "room-frames",
@@ -6695,6 +6694,35 @@
    "status": []
   },
   {
+   "feature": "coastal-flow",
+   "on": null,
+   "off": "--no-coastal-flow",
+   "form": "kill",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--no-coastal-flow": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "coastal-habitat",
    "on": "--coastal-habitat",
    "off": "--no-coastal-habitat",
@@ -6757,6 +6785,35 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "coastal-waves",
+   "on": null,
+   "off": "--no-coastal-waves",
+   "form": "kill",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--no-coastal-waves": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
@@ -29201,14 +29258,16 @@
   {
    "feature": "real-tide",
    "on": "--real-tide",
-   "off": null,
-   "form": "opt-in",
+   "off": "--no-real-tide",
+   "form": "both",
    "stream": "WA",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-water"
    ],
    "files": [
+    "native/eo-app/src/play.rs",
     "native/eo-water/src/tide.rs"
    ],
    "read": true,
@@ -29220,14 +29279,19 @@
     "--real-tide": {
      "main": "unknown",
      "main_play_look": "unknown",
-     "play": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-real-tide": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "real-time-clock",
@@ -32027,6 +32091,35 @@
      "main_play_look": "unknown",
      "play": "unknown",
      "net": "error",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "sediment",
+   "on": null,
+   "off": "--no-sediment",
+   "form": "kill",
+   "stream": "WA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--no-sediment": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
      "ui": "unknown"
     }
    },
@@ -36980,11 +37073,13 @@
    "stream": "WA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-water"
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/play.rs",
+    "native/eo-water/src/current.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -37039,6 +37134,42 @@
     "--no-swim-entry": {
      "main": "accepted",
      "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "swim-motion",
+   "on": "--swim-motion",
+   "off": "--no-swim-motion",
+   "form": "both",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "aa47a59b",
+   "parser": {
+    "--swim-motion": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-swim-motion": {
+     "main": "unknown",
+     "main_play_look": "unknown",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
@@ -40682,6 +40813,35 @@
    "status": []
   },
   {
+   "feature": "wake-feedback",
+   "on": null,
+   "off": "--no-wake-feedback",
+   "form": "kill",
+   "stream": "WA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--no-wake-feedback": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "walk-chroma",
    "on": "--walk-chroma",
    "off": "--no-walk-chroma",
@@ -41025,6 +41185,44 @@
    "status": []
   },
   {
+   "feature": "water-bubbles",
+   "on": "--water-bubbles",
+   "off": "--no-water-bubbles",
+   "form": "both",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "aa47a59b",
+   "parser": {
+    "--water-bubbles": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-water-bubbles": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "water-current",
    "on": null,
    "off": "--no-water-current",
@@ -41037,10 +41235,11 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-water/src/switches.rs"
+    "native/eo-water/src/switches.rs",
+    "native/eo-water/src/transport.rs"
    ],
    "read": true,
-   "read_by": "carrier",
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-18",
    "added_commit": "fdef1a04",
@@ -41223,6 +41422,44 @@
    "status": []
   },
   {
+   "feature": "water-forces",
+   "on": "--water-forces",
+   "off": "--no-water-forces",
+   "form": "both",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs",
+    "native/eo-water/src/current.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--water-forces": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-water-forces": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "water-glint",
    "on": null,
    "off": "--no-water-glint",
@@ -41367,6 +41604,46 @@
    "status": []
   },
   {
+   "feature": "water-physics",
+   "on": "--water-physics",
+   "off": "--no-water-physics",
+   "form": "both",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-water/src/current.rs",
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--water-physics": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-water-physics": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "water-ppr-blur",
    "on": null,
    "off": "--no-water-ppr-blur",
@@ -41504,6 +41781,35 @@
    "status": []
   },
   {
+   "feature": "water-transport",
+   "on": null,
+   "off": "--no-water-transport",
+   "form": "kill",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--no-water-transport": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "water-waves",
    "on": "--water-waves",
    "off": "--no-water-waves",
@@ -41603,6 +41909,64 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "wave-action",
+   "on": null,
+   "off": "--no-wave-action",
+   "form": "kill",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--no-wave-action": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "wave-depth",
+   "on": null,
+   "off": "--no-wave-depth",
+   "form": "kill",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--no-wave-depth": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
      "ui": "unknown"
     }
    },
@@ -42117,6 +42481,35 @@
      "play": "error",
      "net": "error",
      "ui": "error"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "wind-history",
+   "on": null,
+   "off": "--no-wind-history",
+   "form": "kill",
+   "stream": "WA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-water"
+   ],
+   "files": [
+    "native/eo-water/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "71491123",
+   "parser": {
+    "--no-wind-history": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
    "status": []
