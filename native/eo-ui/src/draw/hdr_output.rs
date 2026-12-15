@@ -100,3 +100,95 @@ fn hdr_ui_first_frame_blends_in_linear_light_and_preserves_the_preview() {
     check(21, [1.0, 0.25, 0.5, 1.0], 0.012);
     check(27, [4.0, 0.25, 0.5, 1.0], 0.001);
 }
+
+#[test]
+fn hdr_clock_stays_legible_over_peak_white_in_play_and_preview() {
+    use crate::contrast::{WCAG_TEXT_MIN, measure_text, preview_luminance};
+
+    let Some((device, queue)) = crate::tests::test_device() else {
+        eprintln!("skipping HDR clock test, no GPU adapter");
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut ui = crate::Ui::new(&device, &queue, Some(&root), None, None);
+    ui.set_screen(crate::Screen::Hud);
+    ui.settings.player.hud_visibility = "minimal".into();
+    ui.hud.hour = 12.0;
+
+    // Keep the same HUD and change only display conditions between frames.
+    // Use the viewport where the bottom clock margin failed and read just
+    // the top right corner, including the unshaded white around the clock.
+    let (w, h) = (3840, 2160);
+    let (cw, ch) = (256, 128);
+    for (peak, white) in [(0.0_f32, 1.0), (1.0, 1.0), (4.0, 1.0), (4.0, 0.5), (16.0, 0.5)] {
+        let (format, stride) = if peak == 0.0 {
+            (wgpu::TextureFormat::Rgba8Unorm, 4)
+        } else {
+            (wgpu::TextureFormat::Rgba16Float, 8)
+        };
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("clock over white"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        // HDR must protect the clock even without an explicit halo request.
+        ui.text_halo = peak == 0.0;
+        ui.set_hdr_output(peak, white);
+        ui.prepare(&device, &queue, &mut enc, w, h, &Default::default());
+        let view = target.create_view(&Default::default());
+        let v = f64::from(peak.max(1.0));
+        ui.gpu.encode(&device, &mut enc, &view, format, Some(wgpu::Color { r: v, g: v, b: v, a: 1.0 }), None);
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("clock and margin"),
+            size: u64::from(cw * ch * stride),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut source = target.as_image_copy();
+        source.origin.x = w - cw;
+        enc.copy_texture_to_buffer(
+            source,
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read,
+                layout: wgpu::TexelCopyBufferLayout { bytes_per_row: Some(cw * stride), ..Default::default() },
+            },
+            wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
+        );
+        queue.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        read.slice(..).map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let bytes = read.slice(..).get_mapped_range().unwrap();
+        let mut bounds = ui.hud_readout().clock_box;
+        bounds[0] -= (w - cw) as f32;
+        for preview in [false, true] {
+            let pixels = if stride == 4 {
+                bytes.to_vec()
+            } else {
+                bytes.chunks_exact(8).flat_map(|px| {
+                    let channel = |i: usize| {
+                        let bits = u16::from_le_bytes([px[i], px[i + 1]]);
+                        assert!(bits < 0x7c00);
+                        // Values too small for a normal binary16 round to black in the probe.
+                        if bits < 0x400 { 0.0 } else { f32::from_bits((u32::from(bits) << 13) + ((127 - 15) << 23)) }
+                    };
+                    let y = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+                    let luma = if preview { preview_luminance(y) } else { y };
+                    let byte = (eo_data::roof_colours::linear_to_srgb(luma) * 255.0).round() as u8;
+                    [byte, byte, byte, 255]
+                }).collect::<Vec<_>>()
+            };
+            let result = measure_text(&pixels, cw as usize, ch as usize, bounds).expect("visible clock");
+            assert!(result.passes(WCAG_TEXT_MIN), "peak {peak}, white {white}, preview {preview}: {result:?}");
+            assert!(result.glyph <= f64::from(white) + 0.01, "HUD brightness setting ignored: {result:?}");
+            if stride == 4 { break; }
+        }
+    }
+}

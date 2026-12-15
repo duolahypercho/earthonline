@@ -1293,6 +1293,7 @@ pub fn format_hour_12(hour: f64) -> String {
 /// panel can show a live `Restart required to apply` badge only when needed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartupSnapshot {
+    pub hdr_mode: String,
     pub lighting: String,
     pub structures: String,
     pub beaver_house: String,
@@ -1319,6 +1320,7 @@ impl StartupSnapshot {
             .map(|sp| (sp.key, s.features.effective_bool(sp.key, tier, play_defaults)))
             .collect();
         Self {
+            hdr_mode: s.player.hdr_mode.clone(),
             lighting: s.performance.lighting.clone(),
             structures: s.world.structures.clone(),
             beaver_house: s.features.effective_beaver_house(play_defaults).to_string(),
@@ -1367,6 +1369,10 @@ impl PlayerSettingsTab {
 }
 
 pub const DISPLAY_MODES: &[&str] = &["fullscreen", "borderless", "windowed"];
+pub const HDR_MODES: &[&str] = &["auto", "on", "off"];
+const DEFAULT_HDR_MODE: &str = "off";
+/// Slider stops after Auto, from 1 to 16 times SDR white in half-white increments.
+pub(crate) const HDR_PEAK_STEPS: f64 = 31.0;
 pub const FPS_CAPS: &[&str] = &["30", "60", "120", "unlimited"];
 pub const HUD_VISIBILITY_MODES: &[&str] = &["full", "minimal", "off"];
 pub const PERF_READOUT_MODES: &[&str] = &["off", "fps", "detailed"];
@@ -1390,6 +1396,11 @@ pub struct PlayerSettings {
     pub fps_cap: String,
     pub fov_deg: f64,
     pub brightness: f64,
+    pub hdr_mode: String,
+    /// Peak cap in multiples of SDR white. Zero follows the display.
+    pub hdr_peak: f64,
+    pub hdr_paper_white: f64,
+    pub hdr_ui_brightness: f64,
     pub traffic_density: f64,
     pub ambience_vol: f64,
     pub vehicles_vol: f64,
@@ -1415,6 +1426,10 @@ impl Default for PlayerSettings {
             fps_cap: "unlimited".into(),
             fov_deg: 75.0,
             brightness: 1.0,
+            hdr_mode: DEFAULT_HDR_MODE.into(),
+            hdr_peak: 0.0,
+            hdr_paper_white: 1.0,
+            hdr_ui_brightness: 1.0,
             traffic_density: 0.80,
             ambience_vol: 0.85,
             vehicles_vol: 0.80,
@@ -1438,10 +1453,27 @@ impl PlayerSettings {
         *self == Self::default()
     }
 
+    /// Display calibration alone should never switch a new player to the full HUD.
+    pub fn is_default_except_hdr(&self) -> bool {
+        *self == Self {
+            hdr_mode: self.hdr_mode.clone(),
+            hdr_peak: self.hdr_peak,
+            hdr_paper_white: self.hdr_paper_white,
+            hdr_ui_brightness: self.hdr_ui_brightness,
+            ..Self::default()
+        }
+    }
+
     pub fn normalize(mut self) -> Self {
         if !DISPLAY_MODES.contains(&self.display_mode.as_str()) {
             self.display_mode = "borderless".into();
         }
+        if !HDR_MODES.contains(&self.hdr_mode.as_str()) {
+            self.hdr_mode = DEFAULT_HDR_MODE.into();
+        }
+        self.set_hdr_peak_step(self.hdr_peak_step());
+        self.set_hdr_paper_white(self.hdr_paper_white);
+        self.set_hdr_ui_brightness(self.hdr_ui_brightness);
         if !PLAYER_RESOLUTIONS.contains(&self.resolution.as_str()) {
             self.resolution = "1920x1080".into();
         }
@@ -1461,6 +1493,23 @@ impl PlayerSettings {
         self.vehicles_vol = if self.vehicles_vol.is_finite() { (self.vehicles_vol.clamp(0.0, 1.0) * 20.0).round() / 20.0 } else { 0.80 };
         self.drive_sensitivity = if self.drive_sensitivity.is_finite() { (self.drive_sensitivity.clamp(0.2, 3.0) * 20.0).round() / 20.0 } else { 1.0 };
         self
+    }
+
+    pub(crate) fn hdr_peak_step(&self) -> f64 {
+        if self.hdr_peak.is_finite() && self.hdr_peak >= 1.0 { self.hdr_peak * 2.0 - 1.0 } else { 0.0 }
+    }
+
+    pub(crate) fn set_hdr_peak_step(&mut self, step: f64) {
+        let i = step.clamp(0.0, HDR_PEAK_STEPS).round();
+        self.hdr_peak = if i > 0.0 { (i + 1.0) * 0.5 } else { 0.0 };
+    }
+
+    pub(crate) fn set_hdr_paper_white(&mut self, value: f64) {
+        self.hdr_paper_white = if value.is_finite() { (value.clamp(0.5, 1.5) * 20.0).round() / 20.0 } else { 1.0 };
+    }
+
+    pub(crate) fn set_hdr_ui_brightness(&mut self, value: f64) {
+        self.hdr_ui_brightness = if value.is_finite() { (value.clamp(0.5, 1.0) * 20.0).round() / 20.0 } else { 1.0 };
     }
 
     pub fn display_mode_label(&self) -> &'static str {
@@ -1580,7 +1629,7 @@ impl Settings {
 
     /// True when any restart-bound setting differs from `startup`.
     pub fn needs_restart(&self, startup: &StartupSnapshot, play_defaults: bool) -> bool {
-        if self.performance.lighting != startup.lighting || self.world.structures != startup.structures {
+        if self.player.hdr_mode != startup.hdr_mode || self.performance.lighting != startup.lighting || self.world.structures != startup.structures {
             return true;
         }
         if self.features.effective_beaver_house(play_defaults) != startup.beaver_house {
@@ -2334,6 +2383,47 @@ mod tests {
         p5.features.toggle("dof", &p5.performance.lighting, false);
         p5.features.toggle("motionBlur", &p5.performance.lighting, false);
         assert_eq!((p5.features.dof, p5.features.motion_blur), (Some(false), Some(false)));
+    }
+
+    #[test]
+    fn hdr_settings_roundtrip_without_changing_legacy_profiles() {
+        let path = temp_file("hdr");
+        write(&path, &json!({ PLAYER_STORAGE_KEY: { "showCompass": false } }));
+        let mut s = Settings::load(&path);
+        let startup = StartupSnapshot::from_settings(&s, true);
+        assert_eq!(s.player.hdr_mode, "off");
+        assert_eq!((s.player.hdr_peak, s.player.hdr_paper_white, s.player.hdr_ui_brightness), (0.0, 1.0, 1.0));
+        s.player.hdr_peak = 3.5;
+        s.player.hdr_paper_white = 1.2;
+        s.player.hdr_ui_brightness = 0.65;
+        assert!(!s.needs_restart(&startup, true));
+        s.player.hdr_mode = "auto".into();
+        assert!(s.needs_restart(&startup, true));
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).player, s.player);
+        assert!(!s.player.show_compass);
+        s.reset_defaults();
+        assert!(s.player.is_default());
+        s.player.hdr_paper_white = 1.25;
+        assert!(s.player.is_default_except_hdr() && !s.player.is_default());
+        s.player.show_compass = !s.player.show_compass;
+        assert!(!s.player.is_default_except_hdr());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn hdr_settings_bound_untrusted_values() {
+        let pl = PlayerSettings {
+            hdr_mode: "unknown".into(), hdr_peak: 400.0, hdr_paper_white: f64::NAN, hdr_ui_brightness: 0.0,
+            ..Default::default()
+        }.normalize();
+        assert_eq!(pl.hdr_mode, "off");
+        assert_eq!((pl.hdr_peak, pl.hdr_paper_white, pl.hdr_ui_brightness), (16.0, 1.0, 0.5));
+        let pl = PlayerSettings {
+            hdr_peak: f64::INFINITY, hdr_paper_white: 0.0, hdr_ui_brightness: 2.0,
+            ..Default::default()
+        }.normalize();
+        assert_eq!((pl.hdr_peak, pl.hdr_paper_white, pl.hdr_ui_brightness), (0.0, 0.5, 1.0));
     }
 
     #[test]

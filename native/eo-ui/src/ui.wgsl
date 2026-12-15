@@ -12,7 +12,7 @@
 // Colours arrive premultiplied in sRGB space.
 
 struct Globals {
-    // w, h, reserved, 1 when backdrop blur is bound
+    // w, h, fractional HDR interface dimming, 1 when backdrop blur is bound
     screen: vec4<f32>,
     // player x, z, forward x, forward z (world metres, x east, z south)
     radar0: vec4<f32>,
@@ -262,10 +262,11 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
 }
 
 // Decode the straight color, then premultiply again for linear blending.
-// UI white stays at reference white even when the scene has extra range.
+// Scale only the light contributed by the UI. Alpha still covers the scene.
 @fragment
 fn fs_linear(i: VOut) -> @location(0) vec4<f32> {
     let c = ui_color(i);
     if (c.a <= 0.0) { return vec4<f32>(0.0); }
-    return vec4<f32>(to_linear(clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0))) * c.a, c.a);
+    let white = 1.0 - g.screen.z;
+    return vec4<f32>(to_linear(clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0))) * (white * c.a), c.a);
 }
