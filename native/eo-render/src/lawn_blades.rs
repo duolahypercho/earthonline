@@ -571,8 +571,53 @@ fn dist_point_seg_sq_2d(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) ->
     closest_point_on_seg_2d(px, pz, ax, az, bx, bz).0
 }
 
+#[inline]
+fn triangle_edge_distance_sq(px: f32, pz: f32, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
+    dist_point_seg_sq_2d(px, pz, a[0], a[2], b[0], b[2])
+        .min(dist_point_seg_sq_2d(px, pz, b[0], b[2], c[0], c[2]))
+        .min(dist_point_seg_sq_2d(px, pz, c[0], c[2], a[0], a[2]))
+}
+
+/// Squared distance for streamed paving. Outside the padded search
+/// margin, an infinite result is sufficient to reject the sample.
+#[inline]
+fn paving_distance_sq(
+    px: f32,
+    pz: f32,
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+    margin: f32,
+) -> f32 {
+    let area2 = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+    // Each cross product is signed distance times the length of
+    // the edge. On its outside this bounds distance to the entire
+    // footprint, avoiding three segment projections beyond the lip.
+    let mut outside = false;
+    for (u, v, w) in [(a, b, c), (b, c, a), (c, a, b)] {
+        let dx = v[0] - u[0];
+        let dz = v[2] - u[2];
+        let s = dx * (pz - u[2]) - dz * (px - u[0]);
+        let beyond = if area2 > 0. { s < 0. } else { s > 0. };
+        if beyond {
+            outside = true;
+            if s * s > (dx * dx + dz * dz) * margin * margin {
+                // Nearly collinear vertices can round to different windings.
+                // Reject only if the third vertex lies on the other side.
+                let opposite = dx * (w[2] - u[2]) - dz * (w[0] - u[0]);
+                if s * opposite <= 0. {
+                    return f32::INFINITY;
+                }
+            }
+        }
+    }
+    if !outside && area2.abs() > 1e-6 {
+        return 0.;
+    }
+    triangle_edge_distance_sq(px, pz, a, b, c)
+}
+
 /// Squared distance to the footprint, including zero-area vertical walls and curbs.
-/// Retain the distance until the paving cell is classified as a wall or a flush surface.
 #[inline]
 fn point_tri_dist_sq_2d(px: f32, pz: f32, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
     let c1 = (b[0] - a[0]) * (pz - a[2]) - (b[2] - a[2]) * (px - a[0]);
@@ -586,9 +631,7 @@ fn point_tri_dist_sq_2d(px: f32, pz: f32, a: [f32; 3], b: [f32; 3], c: [f32; 3])
             return 0.0;
         }
     }
-    dist_point_seg_sq_2d(px, pz, a[0], a[2], b[0], b[2])
-        .min(dist_point_seg_sq_2d(px, pz, b[0], b[2], c[0], c[2]))
-        .min(dist_point_seg_sq_2d(px, pz, c[0], c[2], a[0], a[2]))
+    triangle_edge_distance_sq(px, pz, a, b, c)
 }
 
 #[inline]
@@ -803,6 +846,7 @@ fn apply_street_pack_into(
                 let lz1 = (((tmax_z - cz_world) / step_m).floor() as i32).clamp(0, CHUNK_SIDE as i32 - 1) as usize;
                 let v_base = ci as usize * CHUNK_VERTS;
                 if lx0 <= lx1 && lz0 <= lz1 {
+                    let mut changed = false;
                     for lz in lz0..=lz1 {
                         let vz = cz_world + lz as f32 * step_m;
                         for lx in lx0..=lx1 {
@@ -848,9 +892,12 @@ fn apply_street_pack_into(
                                     bw0 * na[2] + bw1 * nb[2] + bw2 * nc[2],
                                 ];
                                 chunk_verts[idx] = pack_vert(ny_y, tn, target_lw, old_moist);
-                                dirty_verts.insert(ci);
+                                changed = true;
                             }
                         }
+                    }
+                    if changed {
+                        dirty_verts.insert(ci);
                     }
                 }
 
@@ -897,9 +944,10 @@ fn apply_street_pack_into(
                         }
                         if slot != u32::MAX {
                             let base_y = f32::from_bits(ov_data[slot as usize * LB_OV_SLOT_WORDS]);
+                            let mut changed = false;
                             for oz in oz0..=oz1 {
                                 let pz = cz_world + (oz as f32 + 0.5) * ov_step;
-                                for ox in ox0..=ox1 {
+                                for ox in paving_span(a, b, c, pz, cx_world, ov_step, tri_ov_pad, ox0..=ox1) {
                                     let px = cx_world + (ox as f32 + 0.5) * ov_step;
                                     let w0 = ((b[0] - px) * (c[2] - pz) - (b[2] - pz) * (c[0] - px)) * inv_area2;
                                     let w1 = ((c[0] - px) * (a[2] - pz) - (c[2] - pz) * (a[0] - px)) * inv_area2;
@@ -927,9 +975,12 @@ fn apply_street_pack_into(
                                     };
                                     if let Some((ny_val, ng_val)) = update {
                                         write_ov_u16(ov_data, slot, ox, oz, pack_ov_cell(true, ng_val, ny_val, base_y));
-                                        dirty_ov_data_slots.insert(slot);
+                                        changed = true;
                                     }
                                 }
+                            }
+                            if changed {
+                                dirty_ov_data_slots.insert(slot);
                             }
                         }
                     }
@@ -1044,6 +1095,13 @@ fn apply_street_pack_into(
             let (_, g_far) = query_lawn_at(top_mid[0] + lawn_dir[0] * 1.45, top_mid[2] + lawn_dir[1] * 1.45, ov_slots, ov_data);
             let skirt_is_grass = tri_max_lw > 0.02 || g_near || g_mid || g_far;
 
+            // A curb-top sample projects at most end_reach along the edge.
+            // Its perpendicular component is bounded by solving the signed
+            // lawn offset for that component. When the axes nearly coincide,
+            // keep the entire box. The ramp itself is inside the same band.
+            let end_reach = 0.28;
+            let cross = (seg_dir[0] * lawn_dir[1] - seg_dir[1] * lawn_dir[0]).abs();
+            let reach = (cross > 0.5).then(|| end_reach + (pave_reach + end_reach) / cross);
             let pad_w = pave_reach + 0.15;
             let bmin_x = top_a[0].min(top_b[0]) - pad_w;
             let bmax_x = top_a[0].max(top_b[0]) + pad_w;
@@ -1107,9 +1165,13 @@ fn apply_street_pack_into(
                         0.0
                     };
                     let tops = skirt_top.entry(ci).or_insert_with(|| vec![f32::NEG_INFINITY; LB_OV_CELLS]);
+                    let mut changed = false;
                     for oz in oz0..=oz1 {
                         let pz = cz_world + (oz as f32 + 0.5) * ov_step;
-                        for ox in ox0..=ox1 {
+                        let span = reach.map_or(ox0..=ox1, |pad| {
+                            paving_span(top_a, top_b, top_a, pz, cx_world, ov_step, pad, ox0..=ox1)
+                        });
+                        for ox in span {
                             let px = cx_world + (ox as f32 + 0.5) * ov_step;
                             let (d2, seg_t) = closest_point_on_seg_2d(px, pz, top_a[0], top_a[2], top_b[0], top_b[2]);
                             let cx_seg = top_a[0] + seg_t * seg_dx;
@@ -1122,7 +1184,7 @@ fn apply_street_pack_into(
 
                             // Record `skirt_top` up to `1.05 m` into the adjacent paving (and `0.35 m` into lawn)
                             // so flush/banked street edges bordering a `Ground` skirt never pollute `wall_mask`.
-                            if signed_in >= -pave_reach && signed_in <= 0.35 && along_off <= 0.28 {
+                            if signed_in >= -pave_reach && signed_in <= 0.35 && along_off <= end_reach {
                                 for z in oz.saturating_sub(1)..=(oz + 1).min(LB_OV_SIDE - 1) {
                                     let row = &mut tops[z * LB_OV_SIDE..][..LB_OV_SIDE];
                                     for x in ox.saturating_sub(1)..=(ox + 1).min(LB_OV_SIDE - 1) {
@@ -1171,9 +1233,12 @@ fn apply_street_pack_into(
                             if need_write {
                                 let final_y = old_cell.map_or(ramp_y, |(oy, _)| oy.max(ramp_y));
                                 write_ov_u16(ov_data, slot, ox, oz, pack_ov_cell(true, true, final_y, base_y));
-                                dirty_ov_data_slots.insert(slot);
+                                changed = true;
                             }
                         }
+                    }
+                    if changed {
+                        dirty_ov_data_slots.insert(slot);
                     }
                 }
             }
@@ -1202,6 +1267,10 @@ fn apply_street_pack_into(
         let tmax_x = a[0].max(b[0]).max(c[0]) + bbox_margin;
         let tmin_z = a[2].min(b[2]).min(c[2]) - bbox_margin;
         let tmax_z = a[2].max(b[2]).max(c[2]) + bbox_margin;
+        // Include rounding in the edge test and in the projected foot.
+        // The exact cell margin remains the final acceptance test.
+        let scale = tmin_x.abs().max(tmax_x.abs()).max(tmin_z.abs()).max(tmax_z.abs()).max(1.);
+        let reach = bbox_margin + 16. * f32::EPSILON * scale;
         if tmax_x < origin_x || tmin_x > grid_max_x || tmax_z < origin_z || tmin_z > grid_max_z {
             continue;
         }
@@ -1228,6 +1297,7 @@ fn apply_street_pack_into(
                 let v_base = ci as usize * CHUNK_VERTS;
                 let m_base = ci as usize * mask_words;
                 let tops = skirt_top.get(&ci);
+                let overlay = ov_enabled && ov_slots.get(ci as usize).is_some_and(|&slot| slot != u32::MAX);
                 let max_margin_sq = if photoreal { wall_margin_sq } else { default_margin_sq };
                 let mut mask_changed = false;
                 let mut wall_changed = false;
@@ -1235,6 +1305,11 @@ fn apply_street_pack_into(
                 for mz in mz0..=mz1 {
                     let pz = cz_world + (mz as f32 + 0.5) * mask_step;
                     let vz = (mz / m_to_v).min(CHUNK_SIDE - 1);
+                    // Adjacent photoreal paving cells share a coarser overlay
+                    // sample. The triangle and ground heights remain per cell.
+                    let mut last_ov = usize::MAX;
+                    let mut near_y = None;
+                    let mut grass_y = None;
                     for mx in paving_span(a, b, c, pz, cx_world, mask_step, bbox_margin, mx0..=mx1) {
                         let bit = mz * mask_side + mx;
                         let word_idx = m_base + (bit >> 5);
@@ -1247,30 +1322,28 @@ fn apply_street_pack_into(
                         // entire chunk. Reject cells outside both possible margins
                         // before sampling the overlay or interpolating the height.
                         let px = cx_world + (mx as f32 + 0.5) * mask_step;
-                        let dist_sq = point_tri_dist_sq_2d(px, pz, a, b, c);
+                        let dist_sq = paving_distance_sq(px, pz, a, b, c, reach);
                         if dist_sq > max_margin_sq {
                             continue;
                         }
                         let vx = (mx / m_to_v).min(CHUNK_SIDE - 1);
                         let ty = chunk_verts[v_base + vz * CHUNK_SIDE + vx].y;
-                        let eff_y = if ov_enabled {
-                            sample_ov_near_max_y(ov_slots, ov_data, ci as usize, mx, mz, mask_side)
-                                .map_or(ty, |oy| ty.max(oy))
-                        } else {
-                            ty
-                        };
+                        let ox = mx * LB_OV_SIDE / mask_side;
+                        if overlay && ox != last_ov {
+                            last_ov = ox;
+                            near_y = sample_ov_near_max_y(ov_slots, ov_data, ci as usize, mx, mz, mask_side);
+                            grass_y = sample_ov_cell(ov_slots, ov_data, ci as usize, mx, mz, mask_side)
+                                .and_then(|(y, grass)| grass.then_some(y));
+                        }
+                        let eff_y = near_y.map_or(ty, |oy| ty.max(oy));
                         if tmin_y > eff_y + 1.8 || tmax_y < eff_y - 1.2 {
                             continue;
                         }
                         let tri_y = if photoreal { tri_y_at_2d(px, pz, a, b, c) } else { tmax_y };
                         // Never let buried paving/curb skirts sitting below a raised grassy
                         // `ground_overlay` bank mask out 3D grass standing on top of the bank.
-                        if ov_enabled {
-                            if let Some((ov_y, true)) = sample_ov_cell(ov_slots, ov_data, ci as usize, mx, mz, mask_side) {
-                                if tri_y < ov_y - 0.025 {
-                                    continue;
-                                }
-                            }
+                        if grass_y.is_some_and(|ov_y| tri_y < ov_y - 0.025) {
+                            continue;
                         }
                         // Classify elevated vertical retaining walls using exact barycentric `tri_y`
                         // at `(px, pz)` (NOT `tmax_y`, so sloping flush sidewalks stay flush!).
@@ -3386,6 +3459,61 @@ mod tests {
                 assert!(walls == expect_walls, "wall bits differ at {side} for {face:?}");
             }
         }
+    }
+
+    #[test]
+    fn streamed_paving_preserves_margin_on_a_nearly_collinear_curb() {
+        // On this four-centimetre end edge, computing winding around
+        // different vertices gives opposite signs at f32 precision.
+        let a = [0.42550737, 0., -0.018333912];
+        let b = [8.135016, 0., 3.348947];
+        let c = [8.093844, 0., 3.3309646];
+        let margin = 0.025;
+        let d2 = paving_distance_sq(1.8003142, 0.55485964, a, b, c, margin + 16. * f32::EPSILON * 9.);
+        assert!(d2 <= margin * margin);
+    }
+
+    #[test]
+    fn streamed_paving_diagonal_overlay_keeps_the_whole_bank_and_its_edges() {
+        let side = LB_PHOTOREAL_MASK_SIDE;
+        let points = [[-5., 20.12, 2.], [65., 20.12, 61.], [-3., 20.12, 6.]];
+        let verts = points.map(|pos| Vertex { pos, normal: 0, color: 0 });
+        let mut slots = [u32::MAX];
+        let mut data = vec![];
+        let dirty = apply_street_pack_into(
+            0., 0., 64., 2., 1, 1, &[0], &mut [LbVert { y: 20., packed: 0 }; CHUNK_VERTS],
+            &mut vec![0; side * side / 32], &mut [0; LB_WALL_WORDS], &mut slots, &mut data,
+            side, true, [-5., 20., 2.], [65., 21., 61.], &verts, &[0, 1, 2], &[],
+        );
+        assert_eq!(dirty.ov_data_slots, [0]);
+        for oz in 0..LB_OV_SIDE {
+            for ox in 0..LB_OV_SIDE {
+                let px = (ox as f32 + 0.5) * 64. / LB_OV_SIDE as f32;
+                let pz = (oz as f32 + 0.5) * 64. / LB_OV_SIDE as f32;
+                let expected = point_in_or_near_tri_2d(px, pz, points[0], points[1], points[2], 0.08 * 0.08);
+                assert_eq!(read_ov_u16(&data, slots[0], ox, oz) & 1 != 0, expected, "overlay at {ox},{oz}");
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_paving_preserves_buried_grass_at_neighboring_overlay_cells() {
+        let side = LB_PHOTOREAL_MASK_SIDE;
+        let verts = [[0., 20., 0.], [4., 20., 0.], [0., 20., 4.]].map(|pos| Vertex { pos, normal: 0, color: 0 });
+        let mut mask = vec![0; side * side / 32];
+        let mut data = vec![0; LB_OV_SLOT_WORDS];
+        data[0] = 20_f32.to_bits();
+        for ox in [1, 3] {
+            write_ov_u16(&mut data, 0, ox, 0, pack_ov_cell(true, true, 20.25, 20.));
+        }
+        apply_street_pack_into(
+            0., 0., 64., 2., 1, 1, &[0], &mut [LbVert { y: 20., packed: 0 }; CHUNK_VERTS],
+            &mut mask, &mut [0; LB_WALL_WORDS], &mut [0], &mut data,
+            side, true, [0., 20., 0.], [4., 20., 4.], &verts, &[], &[0, 1, 2],
+        );
+        assert_eq!(mask[0] & 0xff, 0b0011_0011);
+        assert_eq!(mask[side / 32] & 0xff, 0b0011_0011);
+        assert_eq!(mask[2 * side / 32] & 0xff, 0xff);
     }
 
     #[test]
