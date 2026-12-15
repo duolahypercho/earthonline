@@ -1290,6 +1290,16 @@ pub struct LightingOptions {
     /// Multi-bounce path tracer (`--path-trace`, rt_path_trace.rs): as `rt_gi`
     /// (`ShaderFeatures::path_trace`); opt-in, no tier turns it on.
     pub path_trace: bool,
+    /// Path-traced full-BRDF cluster-guided ReSTIR DI (`--pt-restir-di` / `--realtime-pt`, rt_restir_di.rs).
+    pub pt_restir_di: bool,
+    /// NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc` / `--realtime-pt`, rt_sharc.rs).
+    pub sharc: bool,
+    /// NVIDIA ReSTIR GI spatiotemporal path resampling (`--restir-gi` / `--realtime-pt`, rt_path_trace.rs).
+    pub restir_gi: bool,
+    /// Unified multi-bounce GGX specular path tracer with ReBLUR denoiser (`--pt-specular` / `--realtime-pt`).
+    pub pt_specular: bool,
+    /// Unbiased stationary 4-bounce Monte Carlo reference accumulator (`--pt-reference`).
+    pub pt_reference: bool,
 }
 
 /// Bits of `LightingOptions::mask` (`Look.lx[LX_FLAGS].x`, look_common.wgsl `LX_BIT_*`).
@@ -1327,7 +1337,7 @@ pub const LX_SPARE: usize = 15;
 
 impl LightingOptions {
     /// Every feature off.
-    pub const OFF: Self = Self { cascade_blend: false, far_shadows: 0, ambient_volume: 0, probe_grid: 0, light_shadows: 0, light_shadow_moving: false, headlight_shadows: 0, lit_fog: 0, smooth_time: false, ground_bounce: false, rt_gi: false, rt_reflect: false, path_trace: false };
+    pub const OFF: Self = Self { cascade_blend: false, far_shadows: 0, ambient_volume: 0, probe_grid: 0, light_shadows: 0, light_shadow_moving: false, headlight_shadows: 0, lit_fog: 0, smooth_time: false, ground_bounce: false, rt_gi: false, rt_reflect: false, path_trace: false, pt_restir_di: false, sharc: false, restir_gi: false, pt_specular: false, pt_reference: false };
 
     /// Whether any feature is on.
     pub fn any(&self) -> bool {
@@ -1891,6 +1901,9 @@ pub struct LookGpu {
     /// True when the camera is deep inside `StationZone` (`weight >= 1.0`) so exposure is fixed and
     /// the GPU scene meter pass + blocking readback are unnecessary.
     station_fixed_exposure: std::sync::atomic::AtomicBool,
+    /// True when the primary solar key light is active (`key_dir.w > 0 && sun.y > -0.02`),
+    /// allowing `rt_shadow` to skip full-frame no-op compute dispatches at night.
+    sun_shadow_active: std::sync::atomic::AtomicBool,
     /// the cascade planes and refresh mask the last `update` wrote for the shadow cull.
     shadow_planes: Mutex<([[f32; 4]; 18], u32)>,
     /// the shadow-cull uniform the last `update` wrote, the count recovery's
@@ -2642,6 +2655,16 @@ pub struct ShaderFeatures {
     pub far_filter: bool,
     /// Multi-bounce path tracer (`--path-trace`, rt_path_trace.rs, `// sf:PATH_TRACE`). Opt-in (`ALL` and `NONE` leave it false).
     pub path_trace: bool,
+    /// Path-traced full-BRDF cluster-guided ReSTIR DI (`--pt-restir-di`, `// sf:PT_RESTIR_DI`). Opt-in (`ALL` and `NONE` leave it false).
+    pub pt_restir_di: bool,
+    /// NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc`, `// sf:SHARC`). Opt-in (`ALL` and `NONE` leave it false).
+    pub sharc: bool,
+    /// NVIDIA ReSTIR GI spatiotemporal path resampling (`--restir-gi`, `// sf:RESTIR_GI`). Opt-in (`ALL` and `NONE` leave it false).
+    pub restir_gi: bool,
+    /// Unified multi-bounce GGX specular path tracing (`--pt-specular`, `// sf:PT_SPECULAR`). Opt-in (`ALL` and `NONE` leave it false).
+    pub pt_specular: bool,
+    /// Unbiased stationary Monte Carlo reference mode (`--pt-reference`, `// sf:PT_REFERENCE`). Opt-in (`ALL` and `NONE` leave it false).
+    pub pt_reference: bool,
     /// Unified GPU liquid physics & phase memory (`--liquid-physics` / `--no-liquid-physics`, default on).
     pub liquid_physics: bool,
     /// Nested Cascade 1 micro-ripple solver (`--liquid-micro` / `--no-liquid-micro`, default on).
@@ -2857,6 +2880,11 @@ impl ShaderFeatures {
         far_haze: false,
         far_filter: false,
         path_trace: false,
+        pt_restir_di: false,
+        sharc: false,
+        restir_gi: false,
+        pt_specular: false,
+        pt_reference: false,
         liquid_physics: true,
         liquid_micro: true,
         aerial_ocean: true,
@@ -2976,6 +3004,11 @@ impl ShaderFeatures {
         far_haze: false,
         far_filter: false,
         path_trace: false,
+        pt_restir_di: false,
+        sharc: false,
+        restir_gi: false,
+        pt_specular: false,
+        pt_reference: false,
         liquid_physics: true,
         liquid_micro: true,
         aerial_ocean: true,
@@ -3113,7 +3146,7 @@ impl ShaderFeatures {
             uv0_maps: false,
             interior_pbr: false,
             garage_lights: false,
-            rt_refine: o.rt_refine && (o.lighting.rt_gi || o.lighting.rt_reflect || o.lighting.path_trace || o.glass_rt || o.rt_shadows),
+            rt_refine: o.rt_refine && (o.lighting.rt_gi || o.lighting.rt_reflect || o.lighting.path_trace || o.lighting.pt_restir_di || o.glass_rt || o.rt_shadows),
             unified_reflect: o.unified_reflect || o.glass_rt,
             window_sunlight: o.window_sunlight || o.glass_rt || o.hybrid_rooms,
             glass_rt: o.glass_rt,
@@ -3154,6 +3187,11 @@ impl ShaderFeatures {
             far_haze: o.far_haze,
             far_filter: o.far_filter,
             path_trace: o.lighting.path_trace,
+            pt_restir_di: o.lighting.pt_restir_di,
+            sharc: o.lighting.sharc,
+            restir_gi: o.lighting.restir_gi,
+            pt_specular: o.lighting.pt_specular,
+            pt_reference: o.lighting.pt_reference,
             liquid_physics: o.liquid_physics,
             liquid_micro: o.liquid_physics && o.liquid_micro,
             aerial_ocean: (o.water_features & crate::water::FEAT_AERIAL_OCEAN) != 0,
@@ -3287,6 +3325,11 @@ impl ShaderFeatures {
         g.rt_gi &= self.rt_gi;
         g.rt_reflect &= self.rt_reflect;
         g.path_trace &= self.path_trace;
+        g.pt_restir_di &= self.pt_restir_di;
+        g.sharc &= self.sharc;
+        g.restir_gi &= self.restir_gi;
+        g.pt_specular &= self.pt_specular;
+        g.pt_reference &= self.pt_reference;
         if !self.grime {
             l.grime = 0;
         }
@@ -3827,8 +3870,13 @@ fn sf_select_full(
         "INTERIOR_VOLUMES" => f.interior_volumes_active() && iv_on,
         "INTERIOR_VOLUMES_AGENTS" => f.interior_volumes,
         "INTERIOR_VOLUMES_ALL" => f.interior_volumes_active(),
-        // (`--path-trace`) multi-bounce path tracer composite path (rt_composite.wgsl)
+        // (`--path-trace`, `--realtime-pt`) real-time path tracing passes
         "PATH_TRACE" => f.path_trace,
+        "PT_RESTIR_DI" => f.pt_restir_di,
+        "SHARC" => f.sharc,
+        "RESTIR_GI" => f.restir_gi,
+        "PT_SPECULAR" => f.pt_specular,
+        "PT_REFERENCE" => f.pt_reference,
         // (`--liquid-physics` / `--no-liquid-physics`) unified 2D liquid SWE physics + phase memory.
         // `LIQUID_PHYSICS` stays out of `agent-opaque`, `prop-opaque`, `prop-cutout`, and `hlod-draw`
         // (`weather_fx_floor == false`), keeping them well below Apple AGX IR limits.
@@ -5563,7 +5611,7 @@ pub fn volume_free(src: String) -> String {
 
 fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_on: bool, park_pbr4k: bool) -> String {
     let f = shader_features();
-    let rt_gbuf = f.rt_gi || f.rt_reflect || f.path_trace || f.glass_rt || f.rt_shadows;
+    let rt_gbuf = f.rt_gi || f.rt_reflect || f.path_trace || f.pt_restir_di || f.restir_di || f.glass_rt || f.rt_shadows;
     let park_pbr4k_on = f.park_aaa && park_pbr4k && single_probe && shadow != ShadowLevels::Far;
     format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}",
@@ -5606,7 +5654,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + &crate::structures::wgsl() // the grade-separated roads' concrete (draw.wgsl kind 12)
         + &format!("\n// generated by look.rs city_shader_source_variant_probes\nconst FA_PROBE_SHADER: bool = {single_probe};\n") // the single probe's lookups (lighting)
         + CITY_CLASS_ALL_WGSL // every class's surface (draw.wgsl `CITY_CLASS`; `city_shader_source_class` picks one)
-        + &if rt_gbuf { crate::rt_composite::use_wgsl(f.rt_gi || f.path_trace, f.rt_reflect || f.path_trace || f.glass_rt, f.rt_shadows) } else { String::new() } // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`) the G-buffer's values and `fs_rtg`, with an option only
+        + &if rt_gbuf { crate::rt_composite::use_wgsl_with_local(f.rt_gi || f.path_trace || f.pt_restir_di, f.rt_reflect || f.path_trace || f.pt_restir_di || f.glass_rt, f.rt_shadows, f.pt_restir_di) } else { String::new() } // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--pt-restir-di`, `--restir-di`, `--glass-rt`, `--rt-shadows`) the G-buffer's values and `fs_rtg`, with an option only
 }
 
 /// Group 1 bindings 12-18 (the lighting additions' resources). Every shader
@@ -6367,6 +6415,7 @@ impl LookGpu {
             shadow_lists,
             shadows_suppressed: std::sync::atomic::AtomicBool::new(false),
             station_fixed_exposure: std::sync::atomic::AtomicBool::new(false),
+            sun_shadow_active: std::sync::atomic::AtomicBool::new(true),
             shadow_planes: Mutex::new(([[0.0; 4]; 18], 0)),
             cull_params: Mutex::new((None, None, false)),
             shadow_ranges: Mutex::new(None),
@@ -6552,6 +6601,11 @@ impl LookGpu {
     /// The camera of the last `update` (world view-projection, eye, forward, vertical fov in radians).
     pub fn current_camera(&self) -> Option<(glam::Mat4, glam::Vec3, glam::Vec3, f32)> {
         self.state.lock().unwrap().cur_cam
+    }
+
+    /// True when the solar key light casts shadows this frame (`key_dir.w > 0 && sun.y > -0.02`).
+    pub fn sun_shadow_active(&self) -> bool {
+        self.sun_shadow_active.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The stand-ins group 1 bindings 12-18 hold while no feature binds its own.
@@ -8059,6 +8113,11 @@ impl LookGpu {
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
+        let l_len2 = u.key_dir[0] * u.key_dir[0] + u.key_dir[1] * u.key_dir[1] + u.key_dir[2] * u.key_dir[2];
+        self.sun_shadow_active.store(
+            u.key_dir[3] > 0.0 && u.sun[1] > -0.02 && l_len2 >= 1e-6,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let garage_indoor = *self.garage_indoor.lock().unwrap();
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
         if self.compiled.sky_transport && u.hemi_sky[3] > 0.0

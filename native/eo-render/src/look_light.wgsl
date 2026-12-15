@@ -3470,6 +3470,27 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:SUPERMARKET+
     sky_loc_ng = ng;
 // sf:end
+// sf:PT_RESTIR_DI+
+    // (`--pt-restir-di` / `--realtime-pt`) On opaque city G-buffer passes (`rtg_di_active`),
+    // skip clustered per-light raster evaluation inside ReSTIR DI's 140 m reach and cross-fade
+    // smoothly over 140..200 m. Eliminates `GSlot::L` (saving 8 B/px MRT bandwidth) and saves
+    // fragment light-loop cost while keeping props, glass, agents, probes, and covered decks
+    // 100% raster-lit.
+    var di_raster_keep = 1.0;
+    if (rtg_di_active && frame.copy_step.z < 0.5 && look.ao_params.z < 9.5) {
+        var di_skip_enc = glass && (m.flags & F_THIN_GLASS) != 0u;
+// sf:PT_RESTIR_DI&GARAGE_LIGHTS+
+        di_skip_enc = di_skip_enc || (GL_ENCLOSURE && gl_e < 0.99);
+// sf:PT_RESTIR_DI&SUPERMARKET+
+        di_skip_enc = di_skip_enc || gs_wet_tun;
+// sf:PT_RESTIR_DI+
+        if (!di_skip_enc) {
+            let di_vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
+            di_raster_keep = smoothstep(140.0, 200.0, di_vd);
+        }
+    }
+    sky_restir_direct_scale = di_raster_keep;
+// sf:end
 // sf:RESTIR_DI+
     // (`--restir-di`) On opaque G-buffer-covered surfaces (not glass, not water, not probes, not
     // garage/car-wash enclosures where `rtg_b` is zeroed, and not props/agents where `SF_RESTIR_DI`
@@ -3504,6 +3525,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:!INTERIOR_VOLUMES&!RESTIR_DI+
     var local_lit = sky_local_lights_ao(world, n, v, diffuse, f0, rough_loc, ao); // street lamps, headlamps (`ao` and their shadows only with the light shadows on)
 // sf:end
+// sf:PT_RESTIR_DI+
+    sky_restir_direct_scale = 1.0;
+// sf:end
 // sf:SUPERMARKET+
     sky_loc_ng = vec3<f32>(0.0);
     if (!SF_AAA_BRDF) {
@@ -3528,16 +3552,20 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         }
     }
 // sf:end
-// sf:SOURCE_LIGHTING+
+// sf:SOURCE_LIGHTING&!RESTIR_DI+
     local_lit += sky_street_pool.rgb * s.albedo;
+// sf:SOURCE_LIGHTING&RESTIR_DI+
+    local_lit += sky_street_pool.rgb * (s.albedo * di_raster_keep);
 // sf:POOL_RETURN+
     // (`--pool-return`) the street's return of its lamps' pools (`lk_pool_return`), with the
     // lamps' own light: under the surface's occlusion, and none in a sealed volume.
     var pool_back = lk_pool_return(world, n) * ao_d;
 // sf:POOL_RETURN&INTERIOR_VOLUMES+
     pool_back *= 1.0 - iv.seal_sky;
-// sf:POOL_RETURN+
+// sf:POOL_RETURN&!RESTIR_DI+
     local_lit += pool_back * (diffuse * diffuse_share / LK_PI);
+// sf:POOL_RETURN&RESTIR_DI+
+    local_lit += pool_back * (diffuse * diffuse_share / LK_PI * di_raster_keep);
 // sf:end
     lit = lit + local_lit;
 // sf:INTERIOR_PBR+
