@@ -323,7 +323,11 @@ pub fn uw_fx_on(bit: u16) -> bool {
                 v &= !b;
             }
         }
-        UW_FX.store(v, Ordering::Relaxed);
+        // Shader pipelines can be compiled concurrently. A late initializer
+        // must not overwrite an effect set after the first initialization.
+        if let Err(current) = UW_FX.compare_exchange(0x8000, v, Ordering::Relaxed, Ordering::Relaxed) {
+            v = current;
+        }
     }
     v & bit != 0
 }
@@ -337,8 +341,14 @@ fn uw_debug() -> u32 {
 
 /// Set an underwater effect on or off (tests and tools).
 pub fn set_uw_fx(bit: u16, on: bool) {
-    let v = if uw_fx_on(bit) == on { return } else { UW_FX.load(Ordering::Relaxed) };
-    UW_FX.store(v ^ bit, Ordering::Relaxed);
+    if uw_fx_on(bit) == on {
+        return;
+    }
+    if on {
+        UW_FX.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        UW_FX.fetch_and(!bit, Ordering::Relaxed);
+    }
 }
 /// the spray's slots (quads) and the wind (m/s) it starts at.
 const SPRAY_SLOTS: u32 = 1536;
