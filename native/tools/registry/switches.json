@@ -339,8 +339,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-12-10",
-   "added_commit": "0419c0e0",
+   "added": "2026-11-28",
+   "added_commit": "cd5ae17d",
    "parser": {
     "--aged-aggregate": {
      "main": "unknown",
@@ -381,7 +381,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-09",
-   "added_commit": "1c9ace2e",
+   "added_commit": "f4065dfb",
    "parser": {
     "--aged-signs": {
      "main": "accepted",
@@ -804,7 +804,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "83c6912d",
+   "added_commit": "a018a7b8",
    "parser": {
     "--aniso-16x": {
      "main": "accepted",
@@ -5298,8 +5298,8 @@
    "read": true,
    "read_by": "carrier",
    "play_look_default": null,
-   "added": "2026-12-13",
-   "added_commit": "d03fba70",
+   "added": "2026-12-02",
+   "added_commit": "5878a89f",
    "parser": {
     "--no-caustic-detile": {
      "main": "accepted",
@@ -6482,7 +6482,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "210cdfd4",
+   "added_commit": "42331b50",
    "parser": {
     "--clump-sward": {
      "main": "accepted",
@@ -6712,7 +6712,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-14",
-   "added_commit": "83c6912d",
+   "added_commit": "a018a7b8",
    "parser": {
     "--cmaa2": {
      "main": "accepted",
@@ -7566,8 +7566,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": "on",
-   "added": "2026-11-28",
-   "added_commit": "60b68bb3",
+   "added": "2026-11-25",
+   "added_commit": "b632875e",
    "parser": {
     "--crowd": {
      "main": "accepted",
@@ -8270,8 +8270,8 @@
    "read": true,
    "read_by": "carrier",
    "play_look_default": null,
-   "added": "2026-12-13",
-   "added_commit": "d03fba70",
+   "added": "2026-12-02",
+   "added_commit": "5878a89f",
    "parser": {
     "--no-dive-cloud-shadow": {
      "main": "accepted",
@@ -8518,8 +8518,8 @@
    "read": true,
    "read_by": "carrier",
    "play_look_default": null,
-   "added": "2026-12-13",
-   "added_commit": "d03fba70",
+   "added": "2026-12-02",
+   "added_commit": "5878a89f",
    "parser": {
     "--no-dive-shade": {
      "main": "accepted",
@@ -10254,8 +10254,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "60b68bb3",
+   "added": "2026-11-25",
+   "added_commit": "b632875e",
    "parser": {
     "--far-facades": {
      "main": "accepted",
@@ -14738,7 +14738,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-10",
-   "added_commit": "78c9727c",
+   "added_commit": "99d63c1b",
    "parser": {
     "--grove-trees": {
      "main": "accepted",
@@ -15043,7 +15043,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-13",
-   "added_commit": "2208d13b",
+   "added_commit": "26851835",
    "parser": {
     "--hero-locomotion": {
      "main": "accepted",
@@ -19632,7 +19632,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-10",
-   "added_commit": "78c9727c",
+   "added_commit": "8863f1b0",
    "parser": {
     "--leaf-venation": {
      "main": "accepted",
@@ -21378,8 +21378,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-12-10",
-   "added_commit": "0419c0e0",
+   "added": "2026-11-28",
+   "added_commit": "cd5ae17d",
    "parser": {
     "--matte-wheel-paths": {
      "main": "unknown",
@@ -22225,7 +22225,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-13",
-   "added_commit": "b8c6059b",
+   "added_commit": "d03fba70",
    "parser": {
     "--natural-grass": {
      "main": "accepted",
@@ -22824,7 +22824,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-13",
-   "added_commit": "2208d13b",
+   "added_commit": "26851835",
    "parser": {
     "--npc-hero-gait": {
      "main": "accepted",
@@ -26986,7 +26986,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-13",
-   "added_commit": "b8c6059b",
+   "added_commit": "d03fba70",
    "parser": {
     "--photoreal-trees": {
      "main": "accepted",
@@ -27348,7 +27348,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-10",
-   "added_commit": "721f64f2",
+   "added_commit": "5fca38d3",
    "parser": {
     "--plant-bark": {
      "main": "accepted",
@@ -27732,8 +27732,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-12-10",
-   "added_commit": "0419c0e0",
+   "added": "2026-11-28",
+   "added_commit": "cd5ae17d",
    "parser": {
     "--plaza-setts": {
      "main": "unknown",
@@ -28245,7 +28245,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "83c6912d",
+   "added_commit": "a018a7b8",
    "parser": {
     "--procedural-aa": {
      "main": "accepted",
@@ -29790,8 +29790,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-12-14",
-   "added_commit": "3b172db9",
+   "added": "2026-12-09",
+   "added_commit": "cd1cb616",
    "parser": {
     "--release": {
      "main": "unknown",
@@ -29940,7 +29940,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-14",
-   "added_commit": "8b453496",
+   "added_commit": "944836a7",
    "parser": {
     "--restir-di": {
      "main": "accepted",
@@ -34542,8 +34542,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-12-13",
-   "added_commit": "394ac334",
+   "added": "2026-11-28",
+   "added_commit": "5f47c958",
    "parser": {
     "--spectral-sky": {
      "main": "accepted",
@@ -34617,7 +34617,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-14",
-   "added_commit": "042656bf",
+   "added_commit": "a018a7b8",
    "parser": {
     "--ssaa": {
      "main": "accepted",
@@ -35141,8 +35141,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-12-10",
-   "added_commit": "0419c0e0",
+   "added": "2026-11-28",
+   "added_commit": "cd5ae17d",
    "parser": {
     "--street-aggregate": {
      "main": "unknown",
@@ -35273,8 +35273,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-12-13",
-   "added_commit": "b24b6489",
+   "added": "2026-11-25",
+   "added_commit": "b632875e",
    "parser": {
     "--street-glare": {
      "main": "unknown",
@@ -35448,8 +35448,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": "on",
-   "added": "2026-11-28",
-   "added_commit": "60b68bb3",
+   "added": "2026-11-24",
+   "added_commit": "7bcd5f47",
    "parser": {
     "--street-pbr": {
      "main": "accepted",
@@ -35707,8 +35707,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-12-13",
-   "added_commit": "b24b6489",
+   "added": "2026-11-25",
+   "added_commit": "b632875e",
    "parser": {
     "--street-wear": {
      "main": "unknown",
@@ -35999,7 +35999,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-29",
-   "added_commit": "eb3e0525",
+   "added_commit": "b1cd9aed",
    "parser": {
     "--streetscape-look": {
      "main": "accepted",
@@ -37680,8 +37680,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-12-14",
-   "added_commit": "e811f96b",
+   "added": "2026-11-28",
+   "added_commit": "5f47c958",
    "parser": {
     "--no-terminator-bias": {
      "main": "accepted",
@@ -38769,8 +38769,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": "on",
-   "added": "2026-12-13",
-   "added_commit": "187227b5",
+   "added": "2026-12-09",
+   "added_commit": "c9e9728e",
    "parser": {
     "--transit-stops": {
      "main": "accepted",
@@ -39330,7 +39330,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "83c6912d",
+   "added_commit": "c915e45e",
    "parser": {
     "--tsr": {
      "main": "accepted",
@@ -40888,8 +40888,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-12-10",
-   "added_commit": "0419c0e0",
+   "added": "2026-11-28",
+   "added_commit": "cd5ae17d",
    "parser": {
     "--walk-relief": {
      "main": "unknown",
@@ -41606,7 +41606,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-13",
-   "added_commit": "c0a2677f",
+   "added_commit": "d03fba70",
    "parser": {
     "--water-reprojection": {
      "main": "accepted",
@@ -41748,8 +41748,8 @@
    "read": true,
    "read_by": "carrier",
    "play_look_default": null,
-   "added": "2026-12-13",
-   "added_commit": "d03fba70",
+   "added": "2026-12-02",
+   "added_commit": "5878a89f",
    "parser": {
     "--no-waterline-meniscus": {
      "main": "accepted",
