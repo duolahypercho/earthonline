@@ -35,6 +35,30 @@ fn pad(w: &PropsWorld, kerb_a: [f64; 2], kerb_b: [f64; 2], out: [f64; 2], out_pr
     let mid = [(kerb_a[0] + kerb_b[0]) / 2.0, (kerb_a[1] + kerb_b[1]) / 2.0];
     let mut c = [mid[0] + out[0] * depth / 2.0, mid[1] + out[1] * depth / 2.0];
     let mut mid_use = mid;
+    // Under `--real-switchbacks` / `--switchback-streets`, `eo-streetscape` owns the solved
+    // junction curb geometry and emits its own 3D ADA curb ramps (`SurfaceKind::CurbRamp`) on
+    // valid cross-street corners while intentionally omitting ramps on flared switchback mouths.
+    // Drop obsolete pre-flare legacy pads near a switchback envelope that no longer sit on a
+    // solved `eo-streetscape` curb ramp (or whose footprint overhangs the widened roadway).
+    if w.street.switchbacks_active()
+        && w.street.streetscape_in_switchback_envelope_at(c[0], c[1], 10.0)
+    {
+        let across = [out[1] * width / 2.0, -out[0] * width / 2.0];
+        let along = [out[0] * depth / 2.0, out[1] * depth / 2.0];
+        let any_on_road = w.street.only_carriageway_at(c[0], c[1])
+            || [-1.0, 1.0].into_iter().any(|side| {
+                [-1.0, 1.0].into_iter().any(|end| {
+                    w.street.only_carriageway_at(
+                        c[0] + side * across[0] + end * along[0],
+                        c[1] + side * across[1] + end * along[1],
+                    )
+                })
+            });
+        let on_solved_ramp = w.street.streetscape_nearest_curb_ramp(c[0], c[1], 1.8).is_some();
+        if any_on_road || !on_solved_ramp {
+            return;
+        }
+    }
     // A divided road can cut an obsolete return out of the planned footway.
     // Its panel cannot stand in the travel lane. Keep a panel spanning the
     // edge of a surviving ramp, including a footway below an upper road.

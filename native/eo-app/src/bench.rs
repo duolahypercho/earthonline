@@ -2360,6 +2360,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "shadows": renderer.look.options.shadows,
             "shadow_slope_bias": renderer.look.options.shadow_slope_bias,
             "stable_car_shadows": renderer.look.options.stable_car_shadows,
+            "z_stabilize": renderer.look.options.z_stabilize,
             "rail_lighting": renderer.look.options.rail_lighting,
             "rail_finish": renderer.look.options.rail_lighting && renderer.look.options.rail_finish,
             "liquid_physics": renderer.look.options.liquid_physics,

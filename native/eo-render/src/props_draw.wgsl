@@ -138,7 +138,21 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     }
     let world = pr_world_leaf(inst, vpos, uv, sway, is_leaf);
     var out: PrOut;
-    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    if (SF_Z_STABILIZE) {
+        let pr_overlay = (mflags & (PR_PLATE | PR_MEADOW_SOIL | PR_MEADOW_MAT)) != 0u;
+        let pr_rank = select(7u, 8u, pr_overlay);
+        let pr_hash = zstab_hash(
+            bitcast<u32>(i32(round(inst.pos.x * 100.0))),
+            bitcast<u32>(i32(round(inst.pos.y * 100.0))),
+            bitcast<u32>(i32(round(inst.pos.z * 100.0))),
+            (inst.model << 12u) ^ material,
+        );
+        // Reserve slot 0 of rank 8 for dynamic agents so agents always beat static overlays.
+        let pr_slot = select(pr_hash & 31u, 1u + (pr_hash % 31u), pr_overlay);
+        out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, pr_rank, pr_slot);
+    } else {
+        out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    }
     out.world = world;
     var nw = pr_rot(inst.yaw, pr_local_dir(inst, normal.xyz / max(inst.scale, vec3<f32>(1e-3))));
     if (PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL && is_leaf && sway <= -2.0) {

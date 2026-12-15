@@ -111,7 +111,7 @@ fn hr_vs(
     );
 
     var out: HrOut;
-    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 5u, idx & 31u);
     out.world = world;
     out.world_n = world_n;
     out.local_pos = local_pos;

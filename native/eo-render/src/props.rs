@@ -1682,6 +1682,8 @@ pub struct PropsGpu {
     cutout_fade: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     shadow_cut: wgpu::RenderPipeline,
+    shadow_sloped: wgpu::RenderPipeline,
+    shadow_cut_sloped: wgpu::RenderPipeline,
     /// (`--leaf-pbr`) the arbor leaves' pipelines and the first routed mesh; None without.
     leaf_pbr: Option<LeafPbr>,
     /// (`--leaf-fall`) the falling leaves; None without.
@@ -2512,7 +2514,7 @@ impl PropsGpu {
         let shadow_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_src.into()) });
         let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-shadow-layout"), bind_group_layouts: &[Some(&view_bgl), None, Some(&data_bgl)], immediate_size: 0 });
         let shadow_attrs = [attrs[0], attrs[2], attrs[4], attrs[5]];
-        let shadow_pipe = |label: &str, cut: bool| {
+        let shadow_pipe = |label: &str, cut: bool, bias: wgpu::DepthBiasState| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&shadow_layout),
@@ -2528,7 +2530,7 @@ impl PropsGpu {
                     depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    bias,
                 }),
                 multisample: Default::default(),
                 fragment: cut.then(|| wgpu::FragmentState { module: &shadow_mod, entry_point: Some("prop_shadow_cut_fs"), compilation_options: Default::default(), targets: &[] }),
@@ -2536,8 +2538,11 @@ impl PropsGpu {
                 cache: None,
             })
         };
-        let shadow = shadow_pipe("prop-shadow", false);
-        let shadow_cut = shadow_pipe("prop-shadow-cut", true);
+        let sloped_bias = wgpu::DepthBiasState { constant: 1, slope_scale: crate::look::SLOPE_BIAS_SCALE, clamp: crate::look::SLOPE_BIAS_CLAMP };
+        let shadow = shadow_pipe("prop-shadow", false, Default::default());
+        let shadow_cut = shadow_pipe("prop-shadow-cut", true, Default::default());
+        let shadow_sloped = shadow_pipe("prop-shadow (slope bias)", false, sloped_bias);
+        let shadow_cut_sloped = shadow_pipe("prop-shadow-cut (slope bias)", true, sloped_bias);
 
         // wires (cull in the props' compute passes, draw in a pass of its own).
         let wsrc = crate::look::sf_select(crate::wgsl!("props_wires.wgsl"));
@@ -2722,6 +2727,8 @@ impl PropsGpu {
             cutout_fade,
             shadow,
             shadow_cut,
+            shadow_sloped,
+            shadow_cut_sloped,
             leaf_pbr,
             leaf_fall,
             wires,
@@ -3168,9 +3175,9 @@ impl PropsGpu {
             pass.set_vertex_buffer(0, self.vbuf.slice(..));
             pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             let v = 1 + c as u64;
-            pass.set_pipeline(&self.shadow);
+            pass.set_pipeline(if look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow });
             self.draw_list(&mut pass, v * 2);
-            pass.set_pipeline(&self.shadow_cut);
+            pass.set_pipeline(if look.options.z_stabilize { &self.shadow_cut_sloped } else { &self.shadow_cut });
             self.draw_list(&mut pass, v * 2 + 1);
         }
     }

@@ -366,7 +366,8 @@ fn hero_shadow_cascade_dist(c: i32, world: vec3<f32>, ng: vec3<f32>, dist: f32) 
     let p = world + ng * nb + look.key_dir.xyz * key_off;
     let clip = look.cascade_vp[c] * vec4<f32>(p, 1.0);
     let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-    let z = clip.z + b.y * (1.0 + select(1.8, 1.45, c == 0) * graz);
+    let z_lsb = select(0.0, -1.5 / 65535.0, SF_Z_STABILIZE);
+    let z = clip.z + b.y * (1.0 + select(1.8, 1.45, c == 0) * graz) + z_lsb;
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || z < 0.0 || z > 1.0) {
         return 1.0;
     }

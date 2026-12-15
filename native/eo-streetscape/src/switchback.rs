@@ -334,7 +334,7 @@ impl SwitchbackCorridor {
         } else {
             let u = (d_end / blend_len).clamp(0.0, 1.0);
             let w = u * u * (3.0 - 2.0 * u);
-            let d_terr = terrain.sample_ground(p[0], p[1]) + road_lift_m;
+            let d_terr = terrain.sample_street_datum(p[0], p[1]) + road_lift_m;
             d_terr + (d_prof - d_terr) * w
         }
     }
@@ -1354,11 +1354,12 @@ pub fn solve_switchback_profile(
         let gl = terrain.sample_ground(pl[0], pl[1]);
         let gr = terrain.sample_ground(pr[0], pr[1]);
         let g_max = gc.max(gl).max(gr);
+        let g_mouth = terrain.sample_street_datum(p[0], p[1]);
 
         let d_end = cum[i].min((total - cum[i]).max(0.0));
         let t = (d_end / blend_m.max(0.5)).clamp(0.0, 1.0);
         let w = t * t * (3.0 - 2.0 * t);
-        let y_flat = gc + w * (g_max - gc) + road_lift_m;
+        let y_flat = g_mouth + w * (g_max - g_mouth) + road_lift_m;
         raw_y.push(y_flat);
         floor_y.push(y_flat - 0.02);
     }
@@ -1640,7 +1641,7 @@ pub fn build_switchback_layout(
             } else {
                 let u = (d_end / blend_len).clamp(0.0, 1.0);
                 let w = u * u * (3.0 - 2.0 * u);
-                let d_terr = terrain.sample_ground(p[0], p[1]) + heights.road_lift_m;
+                let d_terr = terrain.sample_street_datum(p[0], p[1]) + heights.road_lift_m;
                 d_terr + (d_prof - d_terr) * w
             }
         };

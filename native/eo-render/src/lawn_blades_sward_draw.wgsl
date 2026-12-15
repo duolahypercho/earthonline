@@ -131,7 +131,13 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
         let qr = q * (sw_draw.clock.y * 0.95);
         let dy = -(n_terr.x * qr.x + n_terr.y * 0.0 + n_terr.z * qr.y) / max(n_terr.y, 0.3);
         let world = root + vec3<f32>(qr.x, dy + 0.004, qr.y);
-        out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+        let sw_slot = zstab_hash(
+            bitcast<u32>(i32(round(root.x * 100.0))),
+            bitcast<u32>(i32(round(root.y * 100.0))),
+            bitcast<u32>(i32(round(root.z * 100.0))),
+            7u,
+        );
+        out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 6u, sw_slot);
         out.world = world;
         out.n_terr = n_terr;
         out.n_blade = n_terr;
@@ -296,7 +302,7 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     } else if (bj < cure) {
         alb = mix(pr.straw, pr.soil, 0.3 * sw_hb(seed, i, 0x18u)) * mix(0.78, 1.15, sw_hb(seed, i, 0x19u));
     }
-    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
     out.world = world;
     out.n_terr = n_terr;
     out.n_blade = n_round;

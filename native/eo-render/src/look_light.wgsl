@@ -411,7 +411,8 @@ fn lk_cascade(c: i32, world: vec3<f32>, ng: vec3<f32>, bounded: bool) -> f32 {
     let p = world + ng * nb;
     let clip = look.cascade_vp[c] * vec4<f32>(p, 1.0);
     let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-    let z = clip.z + b.y * (1.0 + 1.8 * graz);
+    let z_lsb = select(0.0, -1.5 / 65535.0, SF_Z_STABILIZE);
+    let z = clip.z + b.y * (1.0 + 1.8 * graz) + z_lsb;
     if (bounded && (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || z < 0.0 || z > 1.0)) {
         return -1.0;
     }
@@ -639,7 +640,7 @@ fn lk_cascades_soft(c0: i32, world: vec3<f32>, ng: vec3<f32>, vd: f32) -> f32 {
         let nb = b.x + b.z * (1.65 * graz);
         let clip = look.cascade_vp[c] * vec4<f32>(world + ng * nb, 1.0);
         let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-        let z = clip.z + b.y;
+        let z = clip.z + select(b.y, b.y * (1.0 + 1.2 * graz) - 1.5 / 65535.0, SF_Z_STABILIZE);
         if (i > 0 && (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || z < 0.0 || z > 1.0)) {
             break;
         }
@@ -660,7 +661,7 @@ fn lk_cascades_soft(c0: i32, world: vec3<f32>, ng: vec3<f32>, vd: f32) -> f32 {
     let nb = b.x + b.z * (1.65 * graz);
     let clip = look.cascade_vp[c0] * vec4<f32>(world + ng * nb, 1.0);
     let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-    let z = clip.z + b.y;
+    let z = clip.z + select(b.y, b.y * (1.0 + 1.2 * graz) - 1.5 / 65535.0, SF_Z_STABILIZE);
     var vis = lk_cascade_soft(c0, world, uv, z, b, ng);
     if (vis < 0.0) {
         vis = lk_cascade(c0, world, ng, false);
