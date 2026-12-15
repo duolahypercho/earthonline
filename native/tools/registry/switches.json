@@ -9,12 +9,12 @@
   "kill_only": 305,
   "opt_in_only": 141,
   "both_forms": 747,
-  "play_look_on": 243,
-  "refused": 40,
+  "play_look_on": 244,
+  "refused": 39,
   "other_program": 14,
   "accepted_unread": 29,
   "read_by_index": 0,
-  "documented_refused": 22
+  "documented_refused": 20
  },
  "by_stream": {
   "AU": 4,
@@ -39,7 +39,6 @@
  },
  "census": {
   "refused": [
-   "adapt-glare",
    "ap-lut",
    "area-paint",
    "bay-center-anchorage-opening",
@@ -113,12 +112,10 @@
   ],
   "read_by_index": [],
   "documented_refused": [
-   "--adapt-glare",
    "--area-paint",
    "--frontage",
    "--install",
    "--measured-aerosol",
-   "--no-adapt-glare",
    "--no-frontage-datum",
    "--no-frontage-drives",
    "--no-frontage-planting",
@@ -198,28 +195,26 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-14",
    "added_commit": "249c6ae7",
    "parser": {
     "--adapt-glare": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-adapt-glare": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "aerial-ground",
