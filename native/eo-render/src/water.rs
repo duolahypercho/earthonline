@@ -306,26 +306,24 @@ pub const UW_FX_SHAFTS: u16 = 256;
 pub const UW_FX_SEA_CLARITY: u16 = 512;
 pub const UW_FX_CAPILLARY_FILTER: u16 = 1024;
 pub const UW_FX_INLAND_DIVE: u16 = 2048;
-/// The bits on; 0x8000 until read from the command line.
-static UW_FX: AtomicU16 = AtomicU16::new(0x8000);
+/// A concurrent first read must never overwrite a tool's explicit settings.
+static UW_FX: std::sync::LazyLock<AtomicU16> = std::sync::LazyLock::new(|| {
+    let args: Vec<String> = std::env::args().collect();
+    let mut v = UNDERWATER_FX_SWITCHES.iter().zip(UNDERWATER_FX_BITS)
+        .filter(|(s, _)| !args.iter().any(|a| a == *s))
+        .fold(0, |m, (_, b)| m | b);
+    for (name, b) in UNDERWATER_FX_OPT_IN.iter().zip(UNDERWATER_FX_OPT_IN_BITS) {
+        if !args.iter().any(|a| a == name) {
+            v &= !b;
+        }
+    }
+    AtomicU16::new(v)
+});
 
 /// Whether an underwater effect (`UW_FX_*`) is on: each is unless its switch
 /// was given, but an opt-in one (`UNDERWATER_FX_OPT_IN`) only with its own.
 pub fn uw_fx_on(bit: u16) -> bool {
-    let mut v = UW_FX.load(Ordering::Relaxed);
-    if v & 0x8000 != 0 {
-        let args: Vec<String> = std::env::args().collect();
-        v = UNDERWATER_FX_SWITCHES.iter().zip(UNDERWATER_FX_BITS)
-            .filter(|(s, _)| !args.iter().any(|a| a == *s))
-            .fold(0, |m, (_, b)| m | b);
-        for (name, b) in UNDERWATER_FX_OPT_IN.iter().zip(UNDERWATER_FX_OPT_IN_BITS) {
-            if !args.iter().any(|a| a == name) {
-                v &= !b;
-            }
-        }
-        UW_FX.store(v, Ordering::Relaxed);
-    }
-    v & bit != 0
+    UW_FX.load(Ordering::Relaxed) & bit != 0
 }
 
 /// `EO_UW_DEBUG` (0 off): the submerged camera draws a term instead of the
@@ -337,8 +335,11 @@ fn uw_debug() -> u32 {
 
 /// Set an underwater effect on or off (tests and tools).
 pub fn set_uw_fx(bit: u16, on: bool) {
-    let v = if uw_fx_on(bit) == on { return } else { UW_FX.load(Ordering::Relaxed) };
-    UW_FX.store(v ^ bit, Ordering::Relaxed);
+    if on {
+        UW_FX.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        UW_FX.fetch_and(!bit, Ordering::Relaxed);
+    }
 }
 /// the spray's slots (quads) and the wind (m/s) it starts at.
 const SPRAY_SLOTS: u32 = 1536;
@@ -2958,11 +2959,15 @@ fn check_mirror() {
         }
     }
 
+    // Both permutation tests temporarily override the same underwater flags.
+    static UW_PERMUTATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// (underwater light and effects) the submerged camera's shader validates
     /// with each switch of `UNDERWATER_FX_SWITCHES` on and off, with the dive's
     /// daylight and canopy light and without them.
     #[test]
     fn the_submerged_shader_validates_with_each_underwater_switch() {
+        let _lock = UW_PERMUTATIONS.lock().unwrap();
         use wgpu::naga;
         let bits = [UW_FX_CAUSTIC_DETILE, UW_FX_SHADE, UW_FX_CLOUD_SHADOW, UW_FX_SILT_PATCHES, UW_FX_MENISCUS, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY, UW_FX_CAPILLARY_FILTER, UW_FX_INLAND_DIVE];
         assert_eq!(bits.len(), UNDERWATER_FX_SWITCHES.len());
@@ -3068,6 +3073,7 @@ fn check_mirror() {
 
     #[test]
     fn baseline_underwater_shader_validates_without_water_optics() {
+        let _lock = UW_PERMUTATIONS.lock().unwrap();
         use wgpu::naga;
         let before_men = uw_fx_on(UW_FX_MENISCUS);
         for optics in [false, true] {
