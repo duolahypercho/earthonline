@@ -12,38 +12,35 @@ struct GeomPolishOut {
     ao: f32,
 };
 
-fn gp_hash21(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(123.34, 456.21));
+const GP_HASH_SCALE2 = vec2<f32>(123.34, 456.21);
+
+fn gp_corner2(q: vec2<f32>) -> f32 {
     let r = q + dot(q, q + vec2<f32>(45.32, 45.32));
     return fract(r.x * r.y);
 }
 
-fn gp_hash31(p: vec3<f32>) -> f32 {
-    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+fn gp_hash21(p: vec2<f32>) -> f32 {
+    return gp_corner2(fract(p * GP_HASH_SCALE2));
+}
+
+fn gp_corner3(q: vec3<f32>) -> f32 {
     let r = q + dot(q, q.yzx + vec3<f32>(33.33));
     return fract((r.x + r.y) * r.z);
 }
 
-fn gp_noise2(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = gp_hash21(i);
-    let b = gp_hash21(i + vec2<f32>(1.0, 0.0));
-    let c = gp_hash21(i + vec2<f32>(0.0, 1.0));
-    let d = gp_hash21(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
+// Each lattice coordinate takes only two values across the corners.
+// Keep the original hash at each corner but share its per-axis inputs.
 fn gp_noise2_grad(p: vec2<f32>) -> vec3<f32> {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
     let du = 6.0 * f * (1.0 - f);
-    let a = gp_hash21(i);
-    let b = gp_hash21(i + vec2<f32>(1.0, 0.0));
-    let c = gp_hash21(i + vec2<f32>(0.0, 1.0));
-    let d = gp_hash21(i + vec2<f32>(1.0, 1.0));
+    let lo = fract(i * GP_HASH_SCALE2);
+    let hi = fract((i + vec2<f32>(1.0)) * GP_HASH_SCALE2);
+    let a = gp_corner2(lo);
+    let b = gp_corner2(vec2<f32>(hi.x, lo.y));
+    let c = gp_corner2(vec2<f32>(lo.x, hi.y));
+    let d = gp_corner2(hi);
     let ab = mix(a, b, u.x);
     let cd = mix(c, d, u.x);
     let val = mix(ab, cd, u.y);
@@ -52,38 +49,25 @@ fn gp_noise2_grad(p: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(val, dx, dy);
 }
 
-fn gp_noise3(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let n000 = gp_hash31(i);
-    let n100 = gp_hash31(i + vec3<f32>(1.0, 0.0, 0.0));
-    let n010 = gp_hash31(i + vec3<f32>(0.0, 1.0, 0.0));
-    let n110 = gp_hash31(i + vec3<f32>(1.0, 1.0, 0.0));
-    let n001 = gp_hash31(i + vec3<f32>(0.0, 0.0, 1.0));
-    let n101 = gp_hash31(i + vec3<f32>(1.0, 0.0, 1.0));
-    let n011 = gp_hash31(i + vec3<f32>(0.0, 1.0, 1.0));
-    let n111 = gp_hash31(i + vec3<f32>(1.0, 1.0, 1.0));
-    let nx00 = mix(n000, n100, u.x);
-    let nx10 = mix(n010, n110, u.x);
-    let nx01 = mix(n001, n101, u.x);
-    let nx11 = mix(n011, n111, u.x);
-    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+fn gp_noise2(p: vec2<f32>) -> f32 {
+    return gp_noise2_grad(p).x;
 }
 
-fn gp_noise3_grad(p: vec3<f32>) -> vec4<f32> {
+fn gp_noise3_grad(p: vec3<f32>, gradient: bool) -> vec4<f32> {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
-    let du = 6.0 * f * (1.0 - f);
-    let n000 = gp_hash31(i);
-    let n100 = gp_hash31(i + vec3<f32>(1.0, 0.0, 0.0));
-    let n010 = gp_hash31(i + vec3<f32>(0.0, 1.0, 0.0));
-    let n110 = gp_hash31(i + vec3<f32>(1.0, 1.0, 0.0));
-    let n001 = gp_hash31(i + vec3<f32>(0.0, 0.0, 1.0));
-    let n101 = gp_hash31(i + vec3<f32>(1.0, 0.0, 1.0));
-    let n011 = gp_hash31(i + vec3<f32>(0.0, 1.0, 1.0));
-    let n111 = gp_hash31(i + vec3<f32>(1.0, 1.0, 1.0));
+    let scale = vec3<f32>(0.1031, 0.1030, 0.0973);
+    let lo = fract(i * scale);
+    let hi = fract((i + vec3<f32>(1.0)) * scale);
+    let n000 = gp_corner3(lo);
+    let n100 = gp_corner3(vec3<f32>(hi.x, lo.yz));
+    let n010 = gp_corner3(vec3<f32>(lo.x, hi.y, lo.z));
+    let n110 = gp_corner3(vec3<f32>(hi.xy, lo.z));
+    let n001 = gp_corner3(vec3<f32>(lo.xy, hi.z));
+    let n101 = gp_corner3(vec3<f32>(hi.x, lo.y, hi.z));
+    let n011 = gp_corner3(vec3<f32>(lo.x, hi.yz));
+    let n111 = gp_corner3(hi);
     let nx00 = mix(n000, n100, u.x);
     let nx10 = mix(n010, n110, u.x);
     let nx01 = mix(n001, n101, u.x);
@@ -91,10 +75,18 @@ fn gp_noise3_grad(p: vec3<f32>) -> vec4<f32> {
     let nxy0 = mix(nx00, nx10, u.y);
     let nxy1 = mix(nx01, nx11, u.y);
     let val = mix(nxy0, nxy1, u.z);
+    if (!gradient) {
+        return vec4<f32>(val, 0.0, 0.0, 0.0);
+    }
+    let du = 6.0 * f * (1.0 - f);
     let dx = mix(mix(n100 - n000, n110 - n010, u.y), mix(n101 - n001, n111 - n011, u.y), u.z) * du.x;
     let dy = mix(nx10 - nx00, nx11 - nx01, u.z) * du.y;
     let dz = (nxy1 - nxy0) * du.z;
     return vec4<f32>(val, dx, dy, dz);
+}
+
+fn gp_noise3(p: vec3<f32>) -> f32 {
+    return gp_noise3_grad(p, false).x;
 }
 
 fn gp_tangent_basis(n: vec3<f32>) -> mat2x3<f32> {
@@ -452,15 +444,25 @@ fn geom_untextured_pbr(
     let p_mac = lp * 3.8 + vec3<f32>(11.2, 6.8, 3.1) + seed_off;
     let p_rust = lp * 9.5 + vec3<f32>(3.7, 14.2, 8.9) + seed_off * 1.15;
 
-    let gm_v = gp_noise3_grad(p_med);
+    // A base scan already supplied the normals. Only iron corrosion and
+    // bronze patina can perturb them further with the procedural gradient.
+    let need_gradient = med_keep > 0.01 && (!has_base_scan || is_ferrous || is_bronze);
+    let gm_v = gp_noise3_grad(p_med, need_gradient);
     let n_med = gm_v.x;
     var gf_v = vec4<f32>(n_med, 0.0, 0.0, 0.0);
     if (fine_keep > 0.01) {
-        gf_v = gp_noise3_grad(p_fine);
+        gf_v = gp_noise3_grad(p_fine, need_gradient);
     }
     let n_fine = gf_v.x;
     let n_mac = gp_noise3(p_mac);
-    let n_rust = gp_noise3(p_rust) * 0.58 + n_med * 0.27 + n_fine * 0.15;
+    // Timber and mineral surfaces use the corrosion field only for
+    // crevice moss, damp prop bases and chalk on upward-facing minerals.
+    let sun_face = smoothstep(0.26, 0.86, ng.y);
+    let can_moss = (is_mineral || is_wood) && (is_prop || baked_curv < 0.0);
+    var n_rust = 0.0;
+    if (is_ferrous || is_metal || can_moss || (is_mineral && sun_face > 0.0)) {
+        n_rust = gp_noise3(p_rust) * 0.58 + n_med * 0.27 + n_fine * 0.15;
+    }
     let patina = clamp(n_mac * 0.54 + n_med * 0.31 + n_fine * 0.15, 0.0, 1.0);
 
     var n_delta = vec3<f32>(0.0);
@@ -471,7 +473,7 @@ fn geom_untextured_pbr(
     }
     let proc_scale = select(1.0 - 0.72 * scan_w, 0.0, has_base_scan);
     var g_rust_tan = vec3<f32>(0.0);
-    if (med_keep > 0.01) {
+    if (need_gradient) {
         let ef = 0.24;
         let g_f = gf_v.yzw * ef;
         let g_m = gm_v.yzw * ef;
@@ -488,15 +490,21 @@ fn geom_untextured_pbr(
     // 2. Vertical rain-runoff & gravity drip streaks + upward sun/salt-air chalking.
     let az = atan2(lp.z, lp.x);
     let streak_u = select(world.x * 2.8 + world.z * 2.8, az * 4.6, is_prop) + cell_seed * 9.7;
-    let streak_n = gp_noise2(vec2<f32>(streak_u, lp.y * 1.25 + 3.2)) * 0.62
-                 + gp_noise2(vec2<f32>(streak_u * 2.9, lp.y * 2.8 + 7.4)) * 0.38;
-    let drip_fine = gp_noise2(vec2<f32>(streak_u * 2.1 + 4.3, lp.y * 0.72 + 1.9)) * 0.65
-                  + gp_noise2(vec2<f32>(streak_u * 5.2 + 1.1, lp.y * 1.95 + 5.7)) * 0.35;
     let vert_face = 1.0 - abs(ng.y);
     let wear_cap = clamp(wear_k, 0.16, 1.45);
-    let rain_streak = smoothstep(0.48, 0.84, streak_n) * vert_face * mac_keep * wear_cap;
-    let rust_drip = smoothstep(0.54, 0.85, drip_fine) * smoothstep(0.32, 0.78, n_mac) * vert_face * mac_keep;
-    let up_chalk = smoothstep(0.26, 0.86, ng.y) * (0.45 + 0.55 * patina) * mac_keep * wear_cap;
+    var rain_streak = 0.0;
+    var rust_drip = 0.0;
+    if (vert_face != 0.0 && mac_keep > 0.0) {
+        let streak_n = gp_noise2(vec2<f32>(streak_u, lp.y * 1.25 + 3.2)) * 0.62
+                     + gp_noise2(vec2<f32>(streak_u * 2.9, lp.y * 2.8 + 7.4)) * 0.38;
+        rain_streak = smoothstep(0.48, 0.84, streak_n) * vert_face * mac_keep * wear_cap;
+        if (is_ferrous || is_metal) {
+            let drip_fine = gp_noise2(vec2<f32>(streak_u * 2.1 + 4.3, lp.y * 0.72 + 1.9)) * 0.65
+                          + gp_noise2(vec2<f32>(streak_u * 5.2 + 1.1, lp.y * 1.95 + 5.7)) * 0.35;
+            rust_drip = smoothstep(0.54, 0.85, drip_fine) * smoothstep(0.32, 0.78, n_mac) * vert_face * mac_keep;
+        }
+    }
+    let up_chalk = sun_face * (0.45 + 0.55 * patina) * mac_keep * wear_cap;
 
     // 3. Substrate-calibrated weathered roughness, scanned cavity pores & macro tone breakup.
     let scan_dr = scan.drough * select(0.56, 0.46, is_metal) * scan_w;

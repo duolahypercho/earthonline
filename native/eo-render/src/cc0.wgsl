@@ -69,16 +69,19 @@ struct Cc0Tap {
     metal: f32,
 };
 
+fn cc0_grad_scale() -> f32 {
+// sf:MIP_BIAS-
+    return 1.0;
+// sf:MIP_BIAS+
+    return taau_grad_scale();
+// sf:end
+}
+
 fn cc0_tap_raw(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     var t: Cc0Tap;
-// sf:MIP_BIAS-
-    let sgx = gx;
-    let sgy = gy;
-// sf:MIP_BIAS+
-    let gs = taau_grad_scale();
+    let gs = cc0_grad_scale();
     let sgx = gx * gs;
     let sgy = gy * gs;
-// sf:end
 // sf:TEXTURE_STREAM+
     let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
     if (slot_w >= 0.5) {
@@ -258,16 +261,15 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
         // keeping V untouched so brick courses, lap siding, and plank seams stay perfectly level.
         let cell = floor(uv.x * 0.5);
         let f = fract(uv.x * 0.5);
-        let o0 = cc0_hex_hash2(vec2<f32>(cell, 7.1)).x;
-        let o1 = cc0_hex_hash2(vec2<f32>(cell + 1.0, 7.1)).x;
-        let t0 = cc0_tap_raw(vec2<f32>(uv.x + o0, uv.y), gx, gy, layer);
+        // Outside the blend, select the column before fetching its three maps.
         let blend_edge = smoothstep(0.32, 0.68, f);
-        if (blend_edge <= 0.005) {
+        let right = blend_edge >= 0.995;
+        let o0 = cc0_hex_hash2(vec2<f32>(select(cell, cell + 1.0, right), 7.1)).x;
+        let t0 = cc0_tap_raw(vec2<f32>(uv.x + o0, uv.y), gx, gy, layer);
+        if (blend_edge <= 0.005 || right) {
             return t0;
         }
-        if (blend_edge >= 0.995) {
-            return cc0_tap_raw(vec2<f32>(uv.x + o1, uv.y), gx, gy, layer);
-        }
+        let o1 = cc0_hex_hash2(vec2<f32>(cell + 1.0, 7.1)).x;
         let t1 = cc0_tap_raw(vec2<f32>(uv.x + o1, uv.y), gx, gy, layer);
         let a0 = t0.h + (1.0 - blend_edge) * 1.4;
         let a1 = t1.h + blend_edge * 1.4;
@@ -458,18 +460,28 @@ fn cc0_cladding_tap(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, off: vec2<f32>, 
     let up = vec3<f32>(0., 1., 0.);
     let top_b = vec3<f32>(0., 0., select(1., -1., fr.n.y >= 0.));
     let k = cc0_linv(max(CC0_L_CLADDING_GRAIN, 0)) * vec2<f32>(1., -1.);
-    let x = cc0_sheet_detail(fa_project(p, c.side) * k + off, fa_project(dx, c.side) * k, fa_project(dy, c.side) * k, layer);
-    let y = cc0_sheet_detail(vec2<f32>(p.x, dot(p, top_b)) * k + off, vec2<f32>(dx.x, dot(dx, top_b)) * k, vec2<f32>(dy.x, dot(dy, top_b)) * k, layer);
-    let z = cc0_sheet_detail(fa_project(p, c.t) * k + off, fa_project(dx, c.t) * k, fa_project(dy, c.t) * k, layer);
     let n2 = fr.n * fr.n;
 // sf:CONTINUOUS_SURFACES&SMOOTH_UV+
-    let w_raw = n2 * n2 * (vec3<f32>(0.25) + 0.75 * vec3<f32>(x.h, y.h, z.h));
+    // cc0_sheet_detail keeps the backing's height on all three axes, even at full detail.
+    let w_raw = n2 * n2 * (vec3<f32>(0.25) + 0.75 * vec3<f32>(cc0_lmisc(layer).z));
     let w_pk = max(w_raw.x, max(w_raw.y, w_raw.z));
     let w_h = max(w_raw - vec3<f32>(w_pk * 0.28), vec3<f32>(0.0));
     let w = w_h / max(w_h.x + w_h.y + w_h.z, 1e-4);
 // sf:CONTINUOUS_SURFACES&!SMOOTH_UV+
     let w = n2 * n2 / dot(n2, n2);
 // sf:CONTINUOUS_SURFACES+
+    var x: Cc0Tap;
+    var y: Cc0Tap;
+    var z: Cc0Tap;
+    if (w.x > 0.) {
+        x = cc0_sheet_detail(fa_project(p, c.side) * k + off, fa_project(dx, c.side) * k, fa_project(dy, c.side) * k, layer);
+    }
+    if (w.y > 0.) {
+        y = cc0_sheet_detail(vec2<f32>(p.x, dot(p, top_b)) * k + off, vec2<f32>(dx.x, dot(dx, top_b)) * k, vec2<f32>(dy.x, dot(dy, top_b)) * k, layer);
+    }
+    if (w.z > 0.) {
+        z = cc0_sheet_detail(fa_project(p, c.t) * k + off, fa_project(dx, c.t) * k, fa_project(dy, c.t) * k, layer);
+    }
     let slope = (c.side * x.n.x + up * x.n.y) * w.x
         + (vec3<f32>(y.n.x, 0., 0.) + top_b * y.n.y) * w.y
         + (c.t * z.n.x + up * z.n.y) * w.z;
@@ -537,6 +549,18 @@ fn cc0_biplanar_smooth(
         ta_w = vec3<f32>(sz, 0.0, 0.0); ba_w = vec3<f32>(0.0, 1.0, 0.0);
     }
 
+    let ta = cc0_tap(uva, gxa, gya, layer);
+    let slope_a = ta_w * ta.n.x + ba_w * ta.n.y;
+    let wa = max(wa_n - 0.12, 0.001);
+    let wb = max(wb_n - 0.12, 0.001);
+    // With normalized heights, wb <= wa/2 gives wb0 <= wa^4/16.
+    // Even the lowest wa0 clips that to zero (0.28 * 0.28 > 1/16).
+    if (2.0 * wb <= wa) {
+        var out = ta;
+        out.n = vec2<f32>(dot(fr.t, slope_a), dot(fr.b, slope_a));
+        return out;
+    }
+
     var uvb = vec2<f32>(0.0); var gxb = vec2<f32>(0.0); var gyb = vec2<f32>(0.0);
     var tb_w = vec3<f32>(1.0, 0.0, 0.0); var bb_w = vec3<f32>(0.0, 1.0, 0.0);
     if (mb == 0u) {
@@ -559,16 +583,14 @@ fn cc0_biplanar_smooth(
         tb_w = vec3<f32>(sz, 0.0, 0.0); bb_w = vec3<f32>(0.0, 1.0, 0.0);
     }
 
-    let ta = cc0_tap(uva, gxa, gya, layer);
     let tb = cc0_tap(uvb, gxb, gyb, layer);
-    let wa0 = pow(max(wa_n - 0.12, 0.001), 4.0) * (0.28 + 0.72 * ta.h);
-    let wb0 = pow(max(wb_n - 0.12, 0.001), 4.0) * (0.28 + 0.72 * tb.h);
+    let wa0 = pow(wa, 4.0) * (0.28 + 0.72 * ta.h);
+    let wb0 = pow(wb, 4.0) * (0.28 + 0.72 * tb.h);
     let peak = max(wa0, wb0);
     let fa = max(wa0 - peak * 0.28, 0.0);
     let fb = max(wb0 - peak * 0.28, 0.0);
     let w = fb / max(fa + fb, 1e-4);
 
-    let slope_a = ta_w * ta.n.x + ba_w * ta.n.y;
     let slope_b = tb_w * tb.n.x + bb_w * tb.n.y;
     let slope = mix(slope_a, slope_b, w);
     var out: Cc0Tap;
@@ -717,14 +739,25 @@ fn cc0_pom_self_shadow(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, 
     if (lt.z <= 0.03 || fade <= 0.01 || depth <= 0.002) {
         return 1.0;
     }
-    let h0 = cc0_tap_raw(uv, gx, gy, layer).h;
+    // Only the height channel casts a shadow. Match the primary tap's mip bias.
+    let gs = cc0_grad_scale();
+    let sgx = gx * gs;
+    let sgy = gy * gs;
+    let h0 = cc0_sample_rhm(uv, layer, sgx, sgy).z;
     let step_uv = vec2<f32>(lt.x, -lt.y) / max(lt.z, 0.22) * depth * dsc * fade * 0.24;
     var occ = 0.0;
     for (var i = 1; i <= 6; i = i + 1) {
         let fi = f32(i);
-        let hs = cc0_tap_raw(uv + step_uv * fi, gx, gy, layer).h;
-        let diff = (hs - h0) - fi * 0.065;
-        occ = max(occ, diff * (1.45 - fi * 0.14));
+        let rise = fi * 0.065;
+        let weight = 1.45 - fi * 0.14;
+        // RHM is UNORM. Even a height of one cannot increase the maximum
+        // past this bound, which decreases with every remaining step.
+        if (((1.0 - h0) - rise) * weight < occ) {
+            break;
+        }
+        let hs = cc0_sample_rhm(uv + step_uv * fi, layer, sgx, sgy).z;
+        let diff = (hs - h0) - rise;
+        occ = max(occ, diff * weight);
     }
     return clamp(1.0 - occ * 2.95 * fade, 0.16, 1.0);
 }
