@@ -583,6 +583,14 @@ fn is_doelger_plan(entry: &KitEntry) -> bool {
             .is_some_and(|t| t.starts_with("sunset-doelger") || t.starts_with("sunset-terrazzo"))
 }
 
+/// True whenever `--doelger-blueprint` is active and the building facade carries a Doelger
+/// arched wrought-iron tunnel entry gate (`EntryGate`), independent of which interior floor
+/// plan template fitted (so a stripped static kit gate in `eo-render/src/kit.rs` can NEVER
+/// leave an empty tunnel arch on a fallback template).
+fn has_doelger_portal(entry: &KitEntry) -> bool {
+    eo_kit::house_plans::doelger_active() && entry.entry_gate.is_some()
+}
+
 /// Combined `[s0, s1, w0, w1]` bounding rect across all `garage` room parts (`tandem_garage` +
 /// `tandem_garage_wing_1`) plus floor/ceiling heights and storey.
 fn doelger_garage_bounds(entry: &KitEntry) -> Option<([f64; 4], f64, f64, usize)> {
@@ -986,23 +994,26 @@ impl StuccoHouseInterior {
                     });
                 }
             }
-            // Warm brass ceiling lantern under the arched tunnel vestibule portal (lights iron gate & tile!).
-            if let Some(gate) = &entry.entry_gate {
-                let gs = (gate.s0 + gate.s1) * 0.5;
-                let gw = ((gate.w0 + gate.w1) * 0.5) - 0.85;
-                let gy = (gate.y1 - 0.14).max(gate.y0 + 2.25);
-                let (lx, lz) = gate.basis.at(gs, gw);
-                extra_lights.push(interior_practical(
-                    [lx as f32, gy as f32, lz as f32],
-                    [0.0, -1.0, 0.0],
-                    [1.0, 0.82, 0.52],
-                    440.0,
-                    6.8,
-                    0.16,
-                    INTERIOR_TUBE_Y_KIND,
-                    false,
-                ));
-            }
+        }
+        // Warm brass ceiling lantern under the arched tunnel vestibule portal (lights iron gate & tile!)
+        // emitted whenever a Doelger EntryGate is present, even on fallback interior templates.
+        if has_doelger_portal(entry)
+            && let Some(gate) = &entry.entry_gate
+        {
+            let gs = (gate.s0 + gate.s1) * 0.5;
+            let gw = ((gate.w0 + gate.w1) * 0.5) - 0.85;
+            let gy = (gate.y1 - 0.14).max(gate.y0 + 2.25);
+            let (lx, lz) = gate.basis.at(gs, gw);
+            extra_lights.push(interior_practical(
+                [lx as f32, gy as f32, lz as f32],
+                [0.0, -1.0, 0.0],
+                [1.0, 0.82, 0.52],
+                440.0,
+                6.8,
+                0.16,
+                INTERIOR_TUBE_Y_KIND,
+                false,
+            ));
         }
 
         for room in rooms {
@@ -2223,12 +2234,14 @@ impl StuccoHouseInterior {
     /// returning `(objects_added, dynamic_handles)`.
     pub fn append(&self, scene: &mut Scene, materials: &MaterialTable, hero_lib: Option<&Uv0HeroLibrary>) -> (usize, StuccoHouseDynamic) {
         let is_doelger = is_doelger_plan(&self.entry);
-        let use_speakeasy_hero = is_doelger && hero_lib.is_some_and(|l| l.get("doelger_speakeasy_door_hero").is_some());
+        let doelger_portal = has_doelger_portal(&self.entry);
+        let use_speakeasy_hero = (is_doelger || doelger_portal)
+            && hero_lib.is_some_and(|l| l.get("doelger_speakeasy_door_hero").is_some());
         let (mut objects_added, mut dyn_handles) = self.append_architecture(scene, !use_speakeasy_hero);
         if use_speakeasy_hero && let Some(lib) = hero_lib {
-            objects_added += emit_dynamic_doelger_front_door(scene, materials, lib, &self.entry, &mut dyn_handles);
+            objects_added += emit_dynamic_doelger_front_door(scene, materials, lib, &self.entry, self.shell_mats, &mut dyn_handles);
         }
-        if is_doelger && self.entry.entry_gate.is_some() {
+        if doelger_portal {
             objects_added += emit_dynamic_entry_gate(scene, materials, hero_lib, &self.entry, self.shell_mats, &mut dyn_handles);
         }
         if let Some(lib) = hero_lib {
@@ -2564,6 +2577,15 @@ impl StuccoHouseInterior {
             };
             let emit_side_liner = |s_wall: f64, s0_box: f64, s1_box: f64, map: &mut HashMap<u32, MeshBuf>| {
                 let mut panels = vec![[r[2] + 0.01, w_hi, y0, y1]];
+                // On L-shaped multi-rect garages (`tandem_garage` + `tandem_garage_wing_1`), never
+                // place a drywall liner across an open internal seam shared with another garage wing.
+                if room.kind == "garage" {
+                    for o in inner.rooms.iter().filter(|o| o.storey == room.storey && o.id != room.id && o.kind == "garage") {
+                        if (o.rect[0] - s_wall).abs() < 0.16 || (o.rect[1] - s_wall).abs() < 0.16 {
+                            panels = subtract_2d(panels, [o.rect[2] - 0.05, o.rect[3] + 0.05, y0 - 0.05, y1 + 0.05]);
+                        }
+                    }
+                }
                 for d in inner.doors.iter().filter(|d| d.storey == room.storey && d.along_s && (d.at[0] - s_wall).abs() < 0.35) {
                     let half = d.width * 0.5 + 0.02;
                     let door_top = if d.width > 1.15 { y1 } else { (y0 + 2.08).min(y1) };
@@ -3017,6 +3039,9 @@ impl StuccoHouseInterior {
             objects_added += emit_dynamic_front_door_liner(scene, &self.entry, sm, &mut dyn_handles);
         }
         objects_added += emit_dynamic_interior_doors(scene, &self.entry, sm, &mut dyn_handles);
+        if has_doelger_portal(&self.entry) {
+            objects_added += emit_vestibule_garage_fallback_door(scene, &self.entry, sm, &mut dyn_handles);
+        }
         objects_added += emit_dynamic_garage_door_and_button(
             scene,
             &self.entry,
@@ -4371,23 +4396,35 @@ fn hinge_hero_transform(
 /// (`--doelger-blueprint`) Emit the Cycles-baked 4K PBR 1941 Henry Doelger 4-panel mahogany front
 /// door with ornate cast-brass speakeasy peephole grille (`doelger_speakeasy_door_hero.glb`),
 /// hinged at `entry.hinge` and rotating smoothly in lockstep with `KitDoors`.
+///
+/// Positioned with its exterior `+Z` face strictly along `+bs.n` (facing the sunlit top terrazzo
+/// landing) and proud of `KitDoors`'s exterior `door-leaf`/`door_leaf_detail` (`d.w1 + 0.030`),
+/// paired with a stained-mahogany interior 4-panel liner + brushed-brass lever covering `d.w0`
+/// so neither face ever z-fights with the underlying `KitDoors` leaf.
 fn emit_dynamic_doelger_front_door(
     scene: &mut Scene,
     materials: &MaterialTable,
     hero_lib: &Uv0HeroLibrary,
     entry: &KitEntry,
+    sm: ShellMaterials,
     out: &mut StuccoHouseDynamic,
 ) -> usize {
     let d = &entry.door;
     let bs = d.basis;
     let hinge_s = (entry.hinge[0] - bs.origin[0]) * bs.u[0] + (entry.hinge[2] - bs.origin[1]) * bs.u[1];
     let near_s0 = (hinge_s - d.s0).abs() < (d.s1 - hinge_s).abs();
-    let handle_s = if near_s0 { d.s1 - 0.08 } else { d.s0 + 0.08 };
+    let handle_s = if near_s0 { d.s1 - 0.09 } else { d.s0 + 0.09 };
+    let lever_dir = if near_s0 { -1.0 } else { 1.0 };
     let y0 = d.y0 + 0.004;
     let y1 = d.y1 - 0.004;
-    let w_mid = (d.w0 + d.w1) * 0.5;
+    let h = (y1 - y0).max(1.8);
+    // Offset center to `d.w1 + 0.026` so the hero's recessed mahogany panels (`+0.010` local ->
+    // `d.w1 + 0.036`) clear `KitDoors`'s `door-panel` (`d.w1 + 0.014`) & `grille-bar` (`d.w1 + 0.030`),
+    // outer stiles (`+0.024` -> `d.w1 + 0.050`) sit flush with `door-casing`, and the ornate cast-brass
+    // speakeasy grille (`+0.024..+0.046`) gleams cleanly on the exterior `+bs.n` porch face.
+    let w_hero = d.w1 + 0.026;
 
-    let (linear, origin) = hinge_hero_transform(bs, d.s0, d.s1, y0, y1, w_mid, near_s0, 0.91, 2.03);
+    let (linear, origin) = hinge_hero_transform(bs, d.s0, d.s1, y0, y1, w_hero, near_s0, 0.91, 2.03);
     let v_first = scene.vertices.len() as u32;
     let obj_first = scene.objects.len();
     let mut stats = Uv0HeroStats::default();
@@ -4405,19 +4442,97 @@ fn emit_dynamic_doelger_front_door(
     let rest = scene.vertices[v_first as usize..].to_vec();
     let pivot = Vec3::new(entry.hinge[0] as f32, entry.hinge[1] as f32, entry.hinge[2] as f32);
     let swing = (std::f64::consts::FRAC_PI_2 * entry.swing) as f32;
-    let (lo, hi) = rotated_bounds(&rest, pivot, &[0.0, swing * 0.5, swing]);
+    let angles = [0.0, swing * 0.5, swing];
+    let (lo, hi) = rotated_bounds(&rest, pivot, &angles);
     for obj in &mut scene.objects[obj_first..] {
         for k in 0..3 {
             obj.min[k] = obj.min[k].min(lo[k]);
             obj.max[k] = obj.max[k].max(hi[k]);
         }
     }
-    let added = scene.objects.len() - obj_first;
-    let (hx, hz) = bs.at(handle_s, w_mid);
+    let mut added = scene.objects.len() - obj_first;
+    let mut spans = vec![DynamicVertSpan { vertex_at: v_first, rest }];
+
+    // Interior foyer face (`-bs.n`): stained mahogany 4-panel liner + stile edge caps + brass lever
+    // & deadbolt thumbturn covering `KitDoors`'s plain back face (`d.w0`) with zero z-fighting.
+    let w_in0 = d.w0 - 0.024;
+    let w_in1 = d.w0 - 0.003;
+    let mut wood_buf = MeshBuf { verts: vec![], idx: vec![] };
+    push_box_buf(
+        &mut wood_buf,
+        &BasisBox { basis: bs, s0: d.s0 + 0.004, s1: d.s1 - 0.004, y0, y1, w0: w_in0, w1: w_in1 },
+        0x5b351e,
+    );
+    // Thin mahogany edge caps bridging interior liner to hero stiles when swung open 90 deg
+    push_box_buf(
+        &mut wood_buf,
+        &BasisBox { basis: bs, s0: d.s0, s1: d.s0 + 0.014, y0, y1, w0: w_in0, w1: w_hero + 0.022 },
+        0x52301a,
+    );
+    push_box_buf(
+        &mut wood_buf,
+        &BasisBox { basis: bs, s0: d.s1 - 0.014, s1: d.s1, y0, y1, w0: w_in0, w1: w_hero + 0.022 },
+        0x52301a,
+    );
+    let p_s0 = d.s0 + 0.12;
+    let p_s1 = d.s1 - 0.12;
+    let p_sm = (p_s0 + p_s1) * 0.5;
+    if p_s1 > p_s0 + 0.24 {
+        for (sa, sb) in [(p_s0, p_sm - 0.045), (p_sm + 0.045, p_s1)] {
+            push_box_buf(
+                &mut wood_buf,
+                &BasisBox { basis: bs, s0: sa, s1: sb, y0: y0 + 0.22, y1: y0 + h * 0.43, w0: w_in0 - 0.007, w1: w_in0 },
+                0x683d23,
+            );
+            push_box_buf(
+                &mut wood_buf,
+                &BasisBox { basis: bs, s0: sa, s1: sb, y0: y0 + h * 0.51, y1: y1 - 0.18, w0: w_in0 - 0.007, w1: w_in0 },
+                0x683d23,
+            );
+        }
+    }
+    let mut brass_buf = MeshBuf { verts: vec![], idx: vec![] };
     let hy = y0 + 0.94;
+    let (ls0, ls1) = if lever_dir > 0.0 {
+        (handle_s - 0.018, handle_s + 0.115)
+    } else {
+        (handle_s - 0.115, handle_s + 0.018)
+    };
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: handle_s - 0.030, s1: handle_s + 0.030, y0: hy - 0.030, y1: hy + 0.030, w0: w_in0 - 0.014, w1: w_in0 },
+        0xcba358,
+    );
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: ls0, s1: ls1, y0: hy - 0.011, y1: hy + 0.011, w0: w_in0 - 0.054, w1: w_in0 - 0.032 },
+        0xd8b164,
+    );
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: handle_s - 0.011, s1: handle_s + 0.011, y0: hy - 0.011, y1: hy + 0.011, w0: w_in0 - 0.042, w1: w_in0 - 0.010 },
+        0xcba358,
+    );
+    push_box_buf(
+        &mut brass_buf,
+        &BasisBox { basis: bs, s0: handle_s - 0.025, s1: handle_s + 0.025, y0: hy + 0.10, y1: hy + 0.150, w0: w_in0 - 0.016, w1: w_in0 },
+        0xcba358,
+    );
+    let (lo_w, hi_w) = rotated_bounds(&wood_buf.verts, pivot, &angles);
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.furniture_oak, false, wood_buf, lo_w, hi_w, None) {
+        spans.push(sp);
+        added += 1;
+    }
+    let (lo_b, hi_b) = rotated_bounds(&brass_buf.verts, pivot, &angles);
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.brass, false, brass_buf, lo_b, hi_b, None) {
+        spans.push(sp);
+        added += 1;
+    }
+
+    let (hx, hz) = bs.at(handle_s, w_hero);
     let mut pmin = [f64::INFINITY; 3];
     let mut pmax = [f64::NEG_INFINITY; 3];
-    for &(s, w) in &[(d.s0, d.w0 - 0.06), (d.s1, d.w1 + 0.06), (d.s0, d.w1 + 0.06), (d.s1, d.w0 - 0.06)] {
+    for &(s, w) in &[(d.s0, w_in0 - 0.05), (d.s1, w_hero + 0.08), (d.s0, w_hero + 0.08), (d.s1, w_in0 - 0.05)] {
         let (x, z) = bs.at(s, w);
         pmin[0] = pmin[0].min(x);
         pmax[0] = pmax[0].max(x);
@@ -4429,7 +4544,212 @@ fn emit_dynamic_doelger_front_door(
         handle_world: [hx, hy, hz],
         pick_min: [pmin[0] - 0.08, y0, pmin[2] - 0.08],
         pick_max: [pmax[0] + 0.08, y1, pmax[2] + 0.08],
-        spans: vec![DynamicVertSpan { vertex_at: v_first, rest }],
+        spans,
+    });
+    added
+}
+
+/// (`--doelger-blueprint`) Defensive closed vestibule-to-garage side door leaf + casing when
+/// `eo-render/src/kit.rs` strips static `vestibule-door*` parts on a furnished building whose
+/// fitted interior template lacks an `L0` vestibule-to-garage door in `interactive_doors` (e.g.
+/// fallback templates). On `sunset-doelger-master`, `L0_d03` (`tunnel_vestibule` -> `tandem_garage`)
+/// is already emitted by `emit_dynamic_interior_doors`, so this helper is a no-op (`0`).
+fn emit_vestibule_garage_fallback_door(
+    scene: &mut Scene,
+    entry: &KitEntry,
+    sm: ShellMaterials,
+    out: &mut StuccoHouseDynamic,
+) -> usize {
+    let Some(gate) = &entry.entry_gate else {
+        return 0;
+    };
+    let bs = gate.basis;
+    let has_vestibule_door = out.interior_doors.iter().any(|d| {
+        d.storey == 0
+            && (d.from == "tunnel_vestibule"
+                || d.to == "tunnel_vestibule"
+                || (d.along_s && {
+                    let ds = (d.closed_centre[0] - bs.origin[0]) * bs.u[0]
+                        + (d.closed_centre[2] - bs.origin[1]) * bs.u[1];
+                    let dw = (d.closed_centre[0] - bs.origin[0]) * bs.n[0]
+                        + (d.closed_centre[2] - bs.origin[1]) * bs.n[1];
+                    ((ds - gate.s0).abs() < 0.35 || (ds - gate.s1).abs() < 0.35) && dw > -2.8 && dw < -0.15
+                }))
+    });
+    if has_vestibule_door {
+        return 0;
+    }
+
+    let gate_mid_s = (gate.s0 + gate.s1) * 0.5;
+    let garage_mid_s = entry
+        .interior
+        .garage_opening
+        .as_ref()
+        .map(|g| (g.s0 + g.s1) * 0.5)
+        .or_else(|| {
+            entry
+                .interior
+                .rooms
+                .iter()
+                .find(|r| r.storey == 0 && r.kind == "garage")
+                .map(|r| (r.rect[0] + r.rect[1]) * 0.5)
+        });
+    let Some(garage_mid_s) = garage_mid_s else {
+        return 0;
+    };
+    let garage_on_right = garage_mid_s > gate_mid_s;
+
+    // Match `stucco_row::add_doelger_stair_porch`'s vestibule cheek-wall cutout exactly:
+    // steps begin at `w = -vestibule`, and the cutout spans `w_mid = -vestibule * 0.56 ± 0.42`.
+    let raw_vestibule = entry
+        .door
+        .steps
+        .iter()
+        .map(|p| -p.w1)
+        .fold(f64::INFINITY, f64::min);
+    let vestibule = if raw_vestibule.is_finite() && (1.45..=3.0).contains(&raw_vestibule) {
+        raw_vestibule
+    } else {
+        1.85
+    };
+    let w_mid = -vestibule * 0.56;
+    let w_d0 = (w_mid - 0.42).max(-vestibule + 0.16);
+    let w_d1 = (w_mid + 0.42).min(-0.32);
+    let base = gate.y0 - 0.055;
+    let d_y1 = (base + 2.08).min(gate.y1 - 0.20);
+    if w_d1 - w_d0 < 0.65 || d_y1 - base < 1.80 {
+        return 0;
+    }
+
+    let entry_s0 = gate.s0 - 0.03;
+    let entry_s1 = gate.s1 + 0.03;
+    let (s_leaf0, s_leaf1, s_trim0, s_trim1, s_face, s_deep) = if garage_on_right {
+        (entry_s1 + 0.018, entry_s1 + 0.062, entry_s1 - 0.012, entry_s1 + 0.025, entry_s1, entry_s1 + 0.08)
+    } else {
+        (entry_s0 - 0.062, entry_s0 - 0.018, entry_s0 - 0.025, entry_s0 + 0.012, entry_s0 - 0.08, entry_s0)
+    };
+    let s_mid = (s_leaf0 + s_leaf1) * 0.5;
+    let y0 = base + 0.032;
+    let y1 = d_y1 - 0.028;
+    let lw0 = w_d0 + 0.028;
+    let lw1 = w_d1 - 0.028;
+    let h = (y1 - y0).max(1.70);
+    let width = (lw1 - lw0).max(0.55);
+
+    let mut added = 0usize;
+    // Static white doorway casing & jamb liners matching `stucco_row::add_doelger_stair_porch`.
+    let fw = 0.065;
+    let mut frame_buf = MeshBuf { verts: vec![], idx: vec![] };
+    for (w0, w1, fy0, fy1) in [
+        (w_d0 - fw, w_d0, base + 0.025, d_y1 + fw),
+        (w_d1, w_d1 + fw, base + 0.025, d_y1 + fw),
+        (w_d0 - fw, w_d1 + fw, d_y1, d_y1 + fw),
+    ] {
+        push_box_buf(&mut frame_buf, &BasisBox { basis: bs, s0: s_trim0, s1: s_trim1, y0: fy0, y1: fy1, w0, w1 }, 0xf6f2ea);
+    }
+    for (w0, w1, fy0, fy1) in [
+        (w_d0, w_d0 + 0.028, base + 0.025, d_y1),
+        (w_d1 - 0.028, w_d1, base + 0.025, d_y1),
+        (w_d0, w_d1, d_y1 - 0.028, d_y1),
+    ] {
+        push_box_buf(&mut frame_buf, &BasisBox { basis: bs, s0: s_face, s1: s_deep, y0: fy0, y1: fy1, w0, w1 }, 0xf6f2ea);
+    }
+    if !frame_buf.idx.is_empty() {
+        let base_vertex = scene.vertices.len() as i32;
+        let first_index = scene.indices.len() as u32;
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for v in &frame_buf.verts {
+            let p = Vec3::from_array(v.pos);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        scene.vertices.extend(frame_buf.verts);
+        scene.indices.extend(frame_buf.idx.iter().copied());
+        let mut obj = GpuObject::new(
+            ObjectKind::Model,
+            lo.to_array(),
+            hi.to_array(),
+            first_index,
+            frame_buf.idx.len() as u32,
+            base_vertex,
+        );
+        obj.material = sm.trim;
+        scene.objects.push(obj);
+        added += 1;
+    }
+
+    // Dynamic closed 2-panel painted wood door leaf + brushed-brass levers on both sides,
+    // hinged at `lw0` and swinging cleanly INTO the garage.
+    let bx = BasisBox { basis: bs, s0: s_leaf0, s1: s_leaf1, y0, y1, w0: lw0, w1: lw1 };
+    let mut trim_buf = MeshBuf { verts: vec![], idx: vec![] };
+    push_box_buf(&mut trim_buf, &bx, 0xf2ece0);
+    let pw0 = lw0 + 0.11;
+    let pw1 = lw1 - 0.11;
+    if pw1 > pw0 + 0.12 {
+        for (sa, sb) in [(s_leaf0 - 0.006, s_leaf0), (s_leaf1, s_leaf1 + 0.006)] {
+            push_box_buf(&mut trim_buf, &BasisBox { basis: bs, s0: sa, s1: sb, y0: y0 + 0.18, y1: y0 + h * 0.44, w0: pw0, w1: pw1 }, 0xfaf7f2);
+            push_box_buf(&mut trim_buf, &BasisBox { basis: bs, s0: sa, s1: sb, y0: y0 + h * 0.50, y1: y1 - 0.18, w0: pw0, w1: pw1 }, 0xfaf7f2);
+        }
+    }
+    let hw = lw1 - 0.09;
+    let hy = y0 + 0.93;
+    let mut brass_buf = MeshBuf { verts: vec![], idx: vec![] };
+    for (s_rose0, s_rose1, s_lev0, s_lev1) in [
+        (s_leaf0 - 0.014, s_leaf0, s_leaf0 - 0.054, s_leaf0 - 0.032),
+        (s_leaf1, s_leaf1 + 0.014, s_leaf1 + 0.032, s_leaf1 + 0.054),
+    ] {
+        push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: s_rose0, s1: s_rose1, y0: hy - 0.030, y1: hy + 0.030, w0: hw - 0.030, w1: hw + 0.030 }, 0xcba358);
+        push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: s_lev0, s1: s_lev1, y0: hy - 0.011, y1: hy + 0.011, w0: hw - 0.105, w1: hw + 0.015 }, 0xd8b164);
+        push_box_buf(&mut brass_buf, &BasisBox { basis: bs, s0: s_rose0.min(s_lev0), s1: s_rose1.max(s_lev1), y0: hy - 0.010, y1: hy + 0.010, w0: hw - 0.010, w1: hw + 0.010 }, 0xcba358);
+    }
+
+    let (hx, hz) = bs.at(s_mid, lw0);
+    let (lx, lz) = bs.at(s_mid, lw1);
+    let (cx, cz) = bs.at(s_mid, (lw0 + lw1) * 0.5);
+    let (hdlx, hdlz) = bs.at(s_mid, hw);
+    let v_closed = glam::DVec3::new(lx - hx, 0.0, lz - hz).normalize_or(glam::DVec3::X);
+    let garage_dir = if garage_on_right {
+        glam::DVec3::new(bs.u[0], 0.0, bs.u[1]).normalize_or(glam::DVec3::Z)
+    } else {
+        glam::DVec3::new(-bs.u[0], 0.0, -bs.u[1]).normalize_or(-glam::DVec3::Z)
+    };
+    let max_rad = 93.0_f64.to_radians();
+    let swing_rad = if (glam::DQuat::from_rotation_y(max_rad) * v_closed).dot(garage_dir) >= 0.0 {
+        max_rad
+    } else {
+        -max_rad
+    };
+    let closed_yaw = v_closed.z.atan2(v_closed.x);
+    let pivot = Vec3::new(hx as f32, y0 as f32, hz as f32);
+    let sw = swing_rad as f32;
+    let angles = [0.0, sw * 0.5, sw];
+    let (lo_t, hi_t) = rotated_bounds(&trim_buf.verts, pivot, &angles);
+    let (lo_b, hi_b) = rotated_bounds(&brass_buf.verts, pivot, &angles);
+    let mut spans = Vec::new();
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.trim, false, trim_buf, lo_t, hi_t, None) {
+        spans.push(sp);
+        added += 1;
+    }
+    if let Some(sp) = commit_dynamic_mesh(scene, sm.brass, false, brass_buf, lo_b, hi_b, None) {
+        spans.push(sp);
+        added += 1;
+    }
+    out.interior_doors.push(DynamicInteriorDoor {
+        id: "L0_vestibule_garage_fallback".into(),
+        label: "Garage Entry Door".into(),
+        storey: 0,
+        from: "tunnel_vestibule".into(),
+        to: "tandem_garage".into(),
+        hinge: [hx, y0, hz],
+        closed_centre: [cx, (y0 + y1) * 0.5, cz],
+        half: [width * 0.5, h * 0.5, 0.026],
+        closed_yaw,
+        swing_rad,
+        handle_world: [hdlx, hy, hdlz],
+        along_s: true,
+        width,
+        spans,
     });
     added
 }
@@ -4595,7 +4915,158 @@ mod doelger_hero_tests {
             for near_s0 in [true, false] {
                 let (lin, _) = hinge_hero_transform(bs, 0.0, 1.65, 0.0, 2.55, 0.0, near_s0, 1.65, 2.55);
                 assert!(lin.determinant() > 0.5, "non-right-handed transform det={}", lin.determinant());
+                // Exterior `+Z` face must ALWAYS point outward along `+bs.n`.
+                let z_out = lin.z_axis;
+                assert!(
+                    z_out.dot(Vec3::new(n[0] as f32, 0.0, n[1] as f32)) > 0.99,
+                    "exterior +Z axis must face +bs.n (got {z_out:?} for n={n:?})"
+                );
             }
         }
+    }
+
+    #[test]
+    fn entry_gate_speakeasy_and_vestibule_door_work_on_fallback_templates() {
+        let bs = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [0.0, -1.0], n: [1.0, 0.0] };
+        let gate = eo_kit::doors::EntryGate {
+            aperture: "entry-0-gate".into(),
+            edge: Some(0),
+            basis: bs,
+            s0: 6.02,
+            s1: 7.58,
+            y0: 0.055,
+            y1: 2.55,
+            w0: -0.18,
+            w1: -0.10,
+            hinge_s: 7.58,
+            hinge_w: -0.14,
+        };
+        let door = eo_kit::doors::FrontDoor {
+            aperture: "entry-0".into(),
+            edge: Some(0),
+            basis: bs,
+            s0: 6.32,
+            s1: 7.28,
+            y0: 2.86,
+            y1: 4.88,
+            w0: -5.77,
+            w1: -5.73,
+            hinge_s: 6.32,
+            hinge_w: -5.75,
+            recess_s0: 5.99,
+            recess_s1: 7.61,
+            steps: vec![],
+        };
+        let mut inner = eo_render::enterable::Interior::default();
+        inner.template = Some("sunset-short-lot");
+        inner.garage_opening = Some(eo_render::enterable::BasisBox {
+            basis: bs,
+            s0: 0.90,
+            s1: 4.10,
+            y0: 0.0,
+            y1: 2.25,
+            w0: -0.30,
+            w1: -0.05,
+        });
+        let (hx, hz) = bs.at(door.hinge_s, door.hinge_w);
+        let (lx, lz) = door.leaf_centre_xz();
+        let entry = KitEntry {
+            building: 91422,
+            ring: vec![[0.0, 0.0], [0.0, -7.6], [-13.0, -7.6], [-13.0, 0.0]],
+            door,
+            entry_gate: Some(gate),
+            floor: 0.0,
+            sill: 2.84,
+            walk: vec![],
+            barrier: vec![],
+            leaf_centre: [lx, 3.87, lz],
+            leaf_half: [0.48, 1.01, 0.02],
+            leaf_yaw: 0.0,
+            hinge: [hx, 2.86, hz],
+            swing: -1.0,
+            mouth: [0.0, -6.8],
+            leaf_mid: [lx, lz],
+            normal: [1.0, 0.0],
+            interior: inner,
+        };
+
+        let prev_doelger = eo_kit::house_plans::doelger_blueprint();
+        let prev_bays = eo_kit::archetypes::stucco_row::open_bay_windows();
+        eo_kit::archetypes::stucco_row::set_open_bay_windows(true);
+        eo_kit::house_plans::set_doelger_blueprint(false);
+        assert!(!has_doelger_portal(&entry), "has_doelger_portal must be false under --no-doelger-blueprint");
+        eo_kit::house_plans::set_doelger_blueprint(true);
+        assert!(!is_doelger_plan(&entry), "sunset-short-lot is a non-doelger fallback template");
+        assert!(has_doelger_portal(&entry), "has_doelger_portal must be true whenever EntryGate is present");
+        eo_kit::house_plans::set_doelger_blueprint(prev_doelger);
+        eo_kit::archetypes::stucco_row::set_open_bay_windows(prev_bays);
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut materials = MaterialTable::new();
+        let lib = Uv0HeroLibrary::load_provenance(
+            &repo_root,
+            SUNSET_HEROES_PROVENANCE_REL,
+            SUNSET_HEROES_MATERIAL_PREFIX,
+            &mut materials,
+        );
+        let sm = ShellMaterials {
+            oak: 0,
+            furniture_oak: 0,
+            upholstery: 0,
+            rug: 0,
+            plaster: 0,
+            trim: 0,
+            tile: 0,
+            garage_floor: 0,
+            garage_wall: 0,
+            ceramic: 0,
+            foliage: 0,
+            concrete: 0,
+            brass: 0,
+            dark_metal: 0,
+            lamp: 0,
+            lamp_shade: 0,
+            glass: 0,
+            led_amber: 0,
+            led_green: 0,
+            flame_outer: 0,
+            flame_core: 0,
+        };
+        let mut scene = Scene {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            objects: Vec::new(),
+            stats: eo_render::scene::SceneStats::default(),
+            world_min: [0.0; 3],
+            world_max: [0.0; 3],
+        };
+        let mut dyn_handles = StuccoHouseDynamic::default();
+
+        // 1. Wrought-iron tunnel gate populates even on fallback template!
+        let gate_objs = emit_dynamic_entry_gate(&mut scene, &materials, Some(&lib), &entry, sm, &mut dyn_handles);
+        assert!(gate_objs >= 2, "expected multi-material wrought-iron gate hero draw objects, got {gate_objs}");
+        let eg = dyn_handles.entry_gate.as_ref().expect("StuccoHouseDynamic.entry_gate must be populated");
+        assert!(!eg.spans.is_empty());
+
+        // 2. Speakeasy hero front door faces +bs.n (+X) cleanly proud of KitDoors (`d.w1 + 0.030`)
+        //    and includes its interior mahogany liner behind `d.w0`.
+        let door_objs = emit_dynamic_doelger_front_door(&mut scene, &materials, &lib, &entry, sm, &mut dyn_handles);
+        assert!(door_objs >= 3, "expected speakeasy hero + interior liner/brass spans, got {door_objs}");
+        let fd = dyn_handles.front_door.as_ref().expect("front_door must be populated");
+        let max_w = fd.spans[0].rest.iter().map(|v| v.pos[0] as f64).fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            max_w > entry.door.w1 + 0.055,
+            "exterior cast-brass speakeasy grille must protrude cleanly past KitDoors detail (max_w={max_w:.3}, d.w1={:.3})",
+            entry.door.w1
+        );
+
+        // 3. Fallback vestibule-to-garage door fills the cheek cutout when interactive_doors lacks d03,
+        //    and is a no-op once a vestibule door already exists.
+        let fb_objs = emit_vestibule_garage_fallback_door(&mut scene, &entry, sm, &mut dyn_handles);
+        assert!(fb_objs >= 3, "expected frame + closed door + brass handles on fallback template, got {fb_objs}");
+        assert_eq!(dyn_handles.interior_doors.len(), 1);
+        assert_eq!(dyn_handles.interior_doors[0].from, "tunnel_vestibule");
+        let noop_objs = emit_vestibule_garage_fallback_door(&mut scene, &entry, sm, &mut dyn_handles);
+        assert_eq!(noop_objs, 0, "must not duplicate vestibule-to-garage door when one already exists");
     }
 }
