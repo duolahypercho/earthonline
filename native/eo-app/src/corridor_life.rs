@@ -837,12 +837,12 @@ fn append_ferry_interior_life(
         ("vendor-e8-wine",     bay_u(8),  -29.65, bay_u(8),  -21.50, Family::Idle, None),
         ("vendor-e17-host",    bay_u(17) - 2.15, -26.45, bay_u(17), -21.50, Family::Talk, Some(HeldPropKind::GroceryBag)),
         ("vendor-e18-pantry",  bay_u(18), -28.45, bay_u(18), -21.50, Family::Talk, None),
-        // NE Central Crossing Info / Espresso Kiosk attendant standing inside the carved U-shaped Carrara marble counter!
-        ("vendor-crossing-info", 91.15, -31.35, 93.80, -27.20, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        // NE Central Crossing Info / Espresso Kiosk attendant in crisp light shirt right behind the front marble counter!
+        ("vendor-crossing-info", 91.20, -30.55, 93.80, -26.00, Family::Talk, Some(HeldPropKind::CoffeeCup)),
     ];
-    let vendor_slots: [usize; 12] = [0, 3, 4, 7, 10, 12, 13, 15, 17, 19, 21, 1];
+    let vendor_slots: [usize; 12] = [0, 3, 4, 7, 10, 12, 13, 15, 17, 19, 21, 9];
     for (vi, &(key, u, v, lu, lv, fam, prop)) in vendors.iter().enumerate() {
-        let pool = if vi == 11 || vi % 2 == 0 { &commuters } else { &casual };
+        let pool = if vi % 2 == 0 { &commuters } else { &casual };
         emit_ferry_interior_person(
             lib, ground, decks, focus, pool, vendor_slots[vi], key, u, v, lu, lv, false, fam, time_s, prop, 0.55, placed, out,
         );
@@ -850,20 +850,24 @@ fn append_ferry_interior_life(
 
     // 2. 4K Gourmet Counter & Wheeled Flower-Cart Hosts + Browsing Shoppers (hero foregrounds in
     //    `hero4`, `interior-gourmet-bistro-vendors`, `interior1` & `interior3` — TWO active baristas
-    //    standing directly inside the open behind-counter barista corridor `v = -16.18` of `BAY BAKERY & ESPRESSO`
-    //    plus East Bay 2 barista, zero counter clipping, zero repeated pink-top blonde avatars!).
-    let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, bool, usize); 10] = [
-        // West Bay 3 (`ferryGourmetCounter-v1.glb`): TWO active baristas behind pastry case & espresso bar + shoppers!
-        ("gourmet-w3-barista-a", bay_u(3) - 0.30, -16.18, bay_u(3) - 0.30, -18.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 1),
+    //    standing directly inside the open behind-counter corridor `v = -16.18` of BOTH West Bay 7
+    //    [`hero4` / `A7`-`A8` foreground!] AND West Bay 3, plus East Bay 6 & Bay 2 baristas!).
+    let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, bool, usize); 13] = [
+        // West Bay 7 (`A7`-`A8`, `hero4` & `interior-gourmet-bistro-vendors` HERO foreground!): TWO active baristas!
+        ("gourmet-w7-barista-a", bay_u(7) - 0.32, -16.18, bay_u(7) - 0.30, -18.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 1),
+        ("gourmet-w7-barista-b", bay_u(7) + 0.85, -16.18, bay_u(7) + 0.55, -18.50, Family::Idle, Some(HeldPropKind::CoffeeCup), false, 9),
+        ("gourmet-w7-shop",      bay_u(7) + 0.35, -17.88, bay_u(7),        -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 10),
+        // East Bay 6 (opposite Bay 7 across the nave!): active barista behind counter + shopper
+        ("gourmet-e6-barista",   bay_u(6) + 0.25, -26.82, bay_u(6) + 0.25, -24.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 3),
+        ("gourmet-e6-shop",      bay_u(6) - 0.25, -25.12, bay_u(6),        -26.55, Family::Wait, Some(HeldPropKind::CoffeeCup), false, 11),
+        // West Bay 3 (`ferryGourmetCounter-v1.glb`): TWO active baristas + shoppers
+        ("gourmet-w3-barista-a", bay_u(3) - 0.30, -16.18, bay_u(3) - 0.30, -18.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 2),
         ("gourmet-w3-barista-b", bay_u(3) + 0.85, -16.18, bay_u(3) + 0.55, -18.50, Family::Idle, Some(HeldPropKind::CoffeeCup), true, 4),
-        ("gourmet-w3-shop-a", bay_u(3) - 0.85, -17.88, bay_u(3) - 0.4, -16.45, Family::Point, Some(HeldPropKind::CoffeeCup), false, 2),
-        ("gourmet-w3-shop-b", bay_u(3) + 0.45, -17.96, bay_u(3) + 0.2, -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 5),
+        ("gourmet-w3-shop-a",    bay_u(3) - 0.85, -17.88, bay_u(3) - 0.4,  -16.45, Family::Point, Some(HeldPropKind::CoffeeCup), false, 2),
+        ("gourmet-w3-shop-b",    bay_u(3) + 0.45, -17.96, bay_u(3) + 0.2,  -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 5),
         // East Bay 2 (`ferryGourmetCounter-v1.glb`): active behind-counter vendor + shopper
-        ("gourmet-e2-barista", bay_u(2) + 0.25, -26.82, bay_u(2) + 0.25, -24.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 6),
-        ("gourmet-e2-shop",    bay_u(2) - 0.30, -25.12, bay_u(2),        -26.55, Family::Idle, Some(HeldPropKind::CoffeeCup), false, 7),
-        // West Bay 7 & East Bay 6 (`ferryGourmetCounter-v1.glb`)
-        ("gourmet-w7-shop",   bay_u(7) + 0.35, -17.88, bay_u(7),       -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 10),
-        ("gourmet-e6-shop",   bay_u(6) - 0.25, -25.12, bay_u(6),       -26.55, Family::Wait, Some(HeldPropKind::CoffeeCup), false, 11),
+        ("gourmet-e2-barista",   bay_u(2) + 0.25, -26.82, bay_u(2) + 0.25, -24.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 6),
+        ("gourmet-e2-shop",      bay_u(2) - 0.30, -25.12, bay_u(2),        -26.55, Family::Idle, Some(HeldPropKind::CoffeeCup), false, 7),
         // Bay 10 Wheeled Artisan Flower Carts (`West bay 10` & `East bay 10`)
         ("flower-w10-browse", 81.95, -17.85, 81.95, -16.12, Family::Photo, Some(HeldPropKind::Phone), false, 14),
         ("flower-e10-browse", 80.90, -25.15, 80.90, -26.88, Family::Idle, Some(HeldPropKind::GroceryBag), false, 19),

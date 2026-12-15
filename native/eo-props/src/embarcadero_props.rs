@@ -951,14 +951,15 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
         }
 
         // 3. Central Crossing overhead double-sided dark-bronze amber-LED departures board
-        //    (`u = 100.4, v = -27.0, y = base_y + 3.67 m`, scaled prominently like the real portal display).
+        //    (`u = 100.4, v = -27.0, y = base_y + 3.67 m`, exact 1:1 scale so hanger caps seat flush
+        //    at `4.92 m = Y_CEIL_1F`, strictly 28 cm below the 2F Venetian mosaic floor — ZERO poke-through!).
         let [dx, dz] = ferry_xz(DEPARTURES_SIGN_UV_SURVEYED.0 * s, DEPARTURES_SIGN_UV_SURVEYED.1 * s);
         if eo_street::tile_key(dx, dz) == key {
             out.props.push(Prop {
                 model: Model::FerryCafePatio,
                 pos: [dx, get_base_y() + DEPARTURES_SIGN_Y_REL_M, dz],
                 yaw,
-                scale: [1.28, 1.30, 1.20],
+                scale: [1.0, 1.0, 1.0],
                 variant: crate::FERRY_DEPARTURES_SIGN_VARIANT,
                 live: Live::None,
             });
