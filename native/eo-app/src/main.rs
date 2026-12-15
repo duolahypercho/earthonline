@@ -15,6 +15,7 @@ mod corridor_life;
 mod dolores_visitors;
 mod market_street; // Market Street 1:1 corridor detail (`--no-market-street-detail`)
 mod water_life;
+mod beach_life;
 mod test_characters;
 mod car_access;
 mod bicycle;
@@ -118,6 +119,7 @@ pub struct Args {
     pub park_bank_flowers: bool,
     pub park_birds: bool,
     pub water_life: bool,
+    pub beach_life: bool,
     pub park_trails: bool,
     pub park_lake_optics: bool,
     pub park_widths: bool,
@@ -663,6 +665,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         park_bank_flowers: false,
         park_birds: false,
         water_life: false,
+        beach_life: false,
         park_trails: false,
         park_lake_optics: false,
         park_widths: false,
@@ -1321,6 +1324,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-floating-docks" => a.floating_docks = false,
             "--water-profiles" | "--no-water-profiles" => a.look.water_profiles = s == "--water-profiles",
             "--water-life" | "--no-water-life" => a.water_life = s == "--water-life",
+            "--beach-life" | "--no-beach-life" => a.beach_life = s == "--beach-life",
             "--clear-water" | "--no-clear-water" => a.look.clear_water = s == "--clear-water",
             "--water-waves" | "--no-water-waves" => a.look.water_waves = s == "--water-waves",
             "--wave-optics" | "--no-wave-optics" => a.look.wave_optics = s == "--wave-optics",
@@ -1890,6 +1894,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-water-waves     Restore the previous inland surface (default)\n\
     --no-lake-gusts     Restore the previous inland ripple pattern under --wave-optics (--lake-gusts re-enables gusts)\n\
     --wave-optics       Filter lake reflections, ripples and submerged light (--no-wave-optics restores the previous optics)\n\
+    --beach-life       Beach picnics, walking groups and anchored boats (--no-beach-life by default)\n\
     --water-life        Visitors on beaches and shoreline walks (--no-water-life by default)\n\
     --water-detail       Ocean wind texture, anisotropic lean & waterfront quay detail (--water-wind-texture, --water-lean)\n\
     --underwater-habitats Coastal & Bay seabed habitats, kelp reefs, Aquatic Park cove, intertidal rock & dive optics (--dive-site, --start-underwater)\n\
@@ -2777,6 +2782,7 @@ pub struct World {
     /// without boats (`--no-boats`, `--no-props2`, no berths).
     pub fleet: Option<Arc<eo_player::harbour::Fleet>>,
     pub fleet_bodies: Arc<Vec<usize>>,
+    pub beach_picnics: Arc<[beach_life::Picnic]>,
     pub boat_interiors: Arc<Vec<boat_interiors::InteriorAsset>>,
     /// Rendered landmark footways: quay aprons, pier decks and plazas.
     /// Local play uses these triangles for collision and the crowd for footing.
@@ -4238,6 +4244,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // the bridges (eo-landmarks, the JS generators ported) on the
     // drawn ground, appended to the static table; their LOD groups follow the street's.
     let mut berths = Vec::new();
+    let mut beach_picnics = Vec::new();
     let mut pier_piles = None;
     let mut footway_decks = Vec::new();
     let mut dock_walls = Vec::new();
@@ -4276,6 +4283,13 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             };
             let _ = set.add_dolores_park(&drawn_ground);
             let _ = set.add_dolores_life(&drawn_ground);
+            if args.beach_life && args.look.water && let (Some(w), Some(sw)) = (&water, &street_world) {
+                beach_picnics = beach_life::picnics(&w.field, |x, z| {
+                    if sw.buildings.contains(x, z) || sw.paved_layer_at(x, z).is_some() { return None; }
+                    Some(sw.carpet_y(x, z))
+                });
+                beach_life::dress(&beach_picnics, &|x, z| sw.carpet_y(x, z), &mut set.structures);
+            }
             let emb_ground = |x: f64, z: f64| {
                 street_world.as_ref().map_or_else(|| elevation.ground(x, z), |sw| sw.surface_at(x, z, None))
             };
@@ -4520,7 +4534,10 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     });
     let (fleet, fleet_bodies) = match boats_enabled.then(|| eo_props::boats::load_bodies(&paths.repo_root)) {
         Some(Ok(bodies)) => {
-            let moored = eo_props::boats::moor(&berths, &bodies);
+            let mut moored = eo_props::boats::moor(&berths, &bodies);
+            if args.beach_life && args.look.water && let Some(w) = &water {
+                beach_life::anchor_boats(&mut moored, &bodies, &w.field, |x, z| elevation.ground(x, z));
+            }
             let boats = moored
                 .iter()
                 .map(|m| {
@@ -4568,7 +4585,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if args.shader_lab {
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {

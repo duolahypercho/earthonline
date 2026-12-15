@@ -76,6 +76,16 @@ fn cinematic_reflections_match_between_play_and_captures_independently_of_the_le
 }
 
 #[test]
+fn beach_life_matches_between_play_and_captures() {
+    for flags in [&[][..], &["--water-life"], &["--beach-life"], &["--beach-life", "--no-beach-life"], &["--no-beach-life", "--beach-life"]] {
+        let expected = flags.last() == Some(&"--beach-life");
+        assert_eq!(play(flags).0.beach_life, expected);
+        assert_eq!(main_parse(&[&["--play-look"], flags].concat()).beach_life, expected);
+        crate::net::parse_connect_for_test(&raw(&[&["--connect", "local"], flags].concat())).unwrap();
+    }
+}
+
+#[test]
 fn water_life_matches_between_play_and_captures() {
     for flags in [&[][..], &["--water-life"], &["--water-life", "--no-water-life"], &["--no-water-life", "--water-life"]] {
         let expected = flags.last() == Some(&"--water-life");

@@ -591,10 +591,25 @@ fn emit_leashed_dog(
     prefer_deck: bool,
     out: &mut Vec<GpuAgent>,
 ) {
-    let Some(dog) = lib.creature(eo_agents::creatures::BULLDOG.name) else { return };
     let Some(dog_raw_pos) = clear_dog_pos(ground, focus, owner_raw, fwd, right, lateral_m, prefer_deck) else { return };
     let [dx, dz] = plan(dog_raw_pos);
     let dy = surface_y(ground, decks, dx, dz, prefer_deck);
+    // Pitch dog subtly along local slope so all four paws stay planted on hills.
+    let (sy, cy) = (dog_yaw as f64).sin_cos();
+    let y_front = surface_y(ground, decks, dx + 0.25 * sy, dz + 0.25 * cy, prefer_deck);
+    let y_back = surface_y(ground, decks, dx - 0.25 * sy, dz - 0.25 * cy, prefer_deck);
+    let pitch = (((y_front - y_back) / 0.50).atan() as f32).clamp(-0.35, 0.35);
+    let dog_rot = (Quat::from_rotation_y(dog_yaw) * Quat::from_rotation_x(-pitch)).normalize();
+    let dog_pos = Vec3::new(dx as f32, dy as f32, dz as f32);
+
+    append_leashed_dog(lib, owner_idx, dog_pos, dog_rot, speed_m_s, travel_m, travel_m, out);
+}
+
+pub(super) fn append_leashed_dog(
+    lib: &Library, owner_idx: usize, dog_pos: Vec3, dog_rot: Quat,
+    speed_m_s: f64, travel_m: f64, idle_clock: f64, out: &mut Vec<GpuAgent>,
+) {
+    let Some(dog) = lib.creature(eo_agents::creatures::BULLDOG.name) else { return };
     let scale = dog.game_scale * eo_data::groundscale::people() as f32;
     let walk_idx = dog.find("Walk").unwrap_or(0);
     let run_idx = dog.find("Run").unwrap_or(walk_idx);
@@ -604,16 +619,8 @@ fn emit_leashed_dog(
     let stride = (dog.loops[active_lp].stride_m * scale).max(0.20) as f64;
     let anim = dog.phase(active_lp, fract(travel_m / stride), true);
     let idle_clip = dog.loops[idle_idx].slot;
-    let idle_phase = dog.phase(idle_idx, fract(travel_m * 0.15), true);
+    let idle_phase = dog.phase(idle_idx, fract(idle_clock * 0.15), true);
     let walk_weight = if speed_m_s > 0.08 { 1.0f32 } else { 0.0f32 };
-    // Pitch dog subtly along local slope so all four paws stay planted on hills.
-    let (sy, cy) = (dog_yaw as f64).sin_cos();
-    let y_front = surface_y(ground, decks, dx + 0.25 * sy, dz + 0.25 * cy, prefer_deck);
-    let y_back = surface_y(ground, decks, dx - 0.25 * sy, dz - 0.25 * cy, prefer_deck);
-    let pitch = (((y_front - y_back) / 0.50).atan() as f32).clamp(-0.35, 0.35);
-    let dog_rot = (Quat::from_rotation_y(dog_yaw) * Quat::from_rotation_x(-pitch)).normalize();
-    let dog_pos = Vec3::new(dx as f32, dy as f32, dz as f32);
-
     out.push(GpuAgent {
         pos: dog_pos.to_array(),
         model: dog.model,
@@ -641,7 +648,7 @@ fn emit_leashed_dog(
         .collar_at(anim, idle_clip, idle_phase, walk_weight)
         .unwrap_or(Vec3::new(0.0, 0.32, 0.22));
     let collar = dog_pos + dog_rot * (collar_local * scale);
-    let floor = dy.min(owner.pos[1] as f64) as f32 + 0.02;
+    let floor = dog_pos.y.min(owner.pos[1]) + 0.02;
     let pts = leash_points(hand, collar, LEASH_M * eo_data::groundscale::people() as f32, floor);
     leash_instances(leash_model, &pts, LEASH_RADIUS_M, 0, out);
 }

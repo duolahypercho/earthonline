@@ -1385,7 +1385,7 @@ pub fn switches_json(args: &Args) -> Value {
         "height_scale": gs::height_scale(), "height_scale_source": gs::height_source(),
         "low_camera": gs::low_camera(), "people_scale": gs::people(), "vehicle_scale": gs::vehicles(),
         "models": args.models, "kit": args.kit, "streets": args.streets, "terrain_lod": args.terrain_lod,
-        "props": args.props, "agents": args.agents, "water_life": args.water_life, "agent_density": args.agent_density, "rocketbox": args.rocketbox,
+        "props": args.props, "agents": args.agents, "water_life": args.water_life, "beach_life": args.beach_life, "agent_density": args.agent_density, "rocketbox": args.rocketbox,
         "landmarks": args.landmarks, "landmarks2": args.landmarks2, "msaa": args.msaa, "far_m": args.far,
         "play_look": args.play_globals.is_some(),
         "look_digest": look_digest(args),
