@@ -448,7 +448,10 @@ fn emit_stair_ramps(walk: &mut Vec<Tri>, barrier: &mut Vec<Tri>, steps: &[BasisB
                 let same_basis = (st.basis.origin[0] - prev.basis.origin[0]).abs() < 1e-4
                     && (st.basis.origin[1] - prev.basis.origin[1]).abs() < 1e-4
                     && (st.basis.u[0] - prev.basis.u[0]).abs() < 1e-4;
-                !same_basis || dy <= 0.02 || dy > 0.35
+                // Interior treads share the base of their storey. Successive
+                // flights can rise by one riser yet sit across the house.
+                let next_storey = floor_fallback.is_none() && st.y0 != prev.y0;
+                !same_basis || next_storey || dy <= 0.02 || dy > 0.35
             }
         };
         if new_flight {
@@ -1108,4 +1111,37 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         interior: inner,
         entry_gate,
     })
+}
+
+#[test]
+fn consecutive_storeys_keep_separate_walkable_stair_ramps() {
+    let tread = |s0: f64, w0: f64, y0: f64, rise: f64| BasisBox {
+        basis: eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] },
+        s0,
+        s1: s0 + 1.0,
+        w0,
+        w1: w0 + 0.30,
+        y0,
+        y1: y0 + rise,
+    };
+    let steps = [
+        tread(0.0, 0.0, 0.0, 0.18),
+        tread(0.0, 0.3, 0.0, 0.36),
+        tread(5.0, 0.3, 0.36, 0.18),
+        tread(5.0, 0.0, 0.36, 0.36),
+    ];
+    let (mut walk, mut barrier) = (vec![], vec![]);
+    emit_stair_ramps(&mut walk, &mut barrier, &steps, None);
+    // Each flight has a walking surface from its own lower landing to its upper one.
+    for (x, base) in [(0.0, 0.0), (5.0, 0.36)] {
+        assert!(walk.iter().any(|tri| {
+            tri.iter().all(|p| (x..=x + 1.0).contains(&p[0]))
+                && tri.iter().any(|p| p[1] == base)
+                && tri.iter().any(|p| p[1] == base + 0.36)
+        }));
+    }
+    // No side wall or ramp crosses the intervening room.
+    for tri in walk.iter().chain(&barrier) {
+        assert!(tri.iter().all(|p| p[0] <= 1.0) || tri.iter().all(|p| p[0] >= 5.0));
+    }
 }
