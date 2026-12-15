@@ -161,7 +161,11 @@ pub const NO_UNDERPASS_BRIDGE_FIX_SWITCH: &str = "--no-underpass-bridge-fix";
 static UNDERPASS_BRIDGE_FIX_OVERRIDE: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0);
 
-/// Explicitly override `--underpass-bridge-fix` for tests or hosts (`None` = read CLI/env).
+thread_local! {
+    static UNDERPASS_BRIDGE_FIX_LOCAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Explicitly override `--underpass-bridge-fix` process-wide for hosts (`None` = read CLI/env).
 pub fn set_underpass_bridge_fix(on: Option<bool>) {
     let v = match on {
         None => 0,
@@ -171,9 +175,17 @@ pub fn set_underpass_bridge_fix(on: Option<bool>) {
     UNDERPASS_BRIDGE_FIX_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Override `--underpass-bridge-fix` on the current thread only (safe for parallel tests).
+pub fn set_underpass_bridge_fix_local(on: Option<bool>) {
+    UNDERPASS_BRIDGE_FIX_LOCAL.with(|c| c.set(on));
+}
+
 /// True when the general bridge-underpass & trench retaining-wall geometry fix is active
 /// (default ON; disabled by `--no-underpass-bridge-fix` or `EO_UNDERPASS_BRIDGE_FIX=0`).
 pub fn underpass_bridge_fix_enabled() -> bool {
+    if let Some(local) = UNDERPASS_BRIDGE_FIX_LOCAL.with(|c| c.get()) {
+        return local;
+    }
     match UNDERPASS_BRIDGE_FIX_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => return false,
         2 => return true,

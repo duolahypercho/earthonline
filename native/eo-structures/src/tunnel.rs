@@ -1384,7 +1384,7 @@ mod underpass_bridge_tests {
     struct FixGuard;
     impl Drop for FixGuard {
         fn drop(&mut self) {
-            crate::set_underpass_bridge_fix(None);
+            crate::set_underpass_bridge_fix_local(None);
         }
     }
 
@@ -1421,7 +1421,7 @@ mod underpass_bridge_tests {
         let ca = eo_data::CaStandards::load(&paths).expect("standards");
         let opts = crate::StructureOptions { tunnels: true, ..crate::StructureOptions::default() };
 
-        crate::set_underpass_bridge_fix(Some(true));
+        crate::set_underpass_bridge_fix_local(Some(true));
         let joined = crate::build_joined(&streets, &city, &ca, eo_landmarks::LandmarksJs::get(), opts).expect("build_joined");
         let w = &joined.structures;
         let js = joined.streets.as_ref().expect("rebuilt streets");
@@ -1695,7 +1695,7 @@ mod underpass_bridge_tests {
             );
         }
 
-        crate::set_underpass_bridge_fix(None);
+        crate::set_underpass_bridge_fix_local(None);
     }
 
     #[test]
@@ -1726,7 +1726,7 @@ mod underpass_bridge_tests {
         let opts = crate::StructureOptions { tunnels: true, ..crate::StructureOptions::default() };
 
         // Run with fix ON.
-        crate::set_underpass_bridge_fix(Some(true));
+        crate::set_underpass_bridge_fix_local(Some(true));
         let c_on = case(segs.clone(), &roads, &ground);
         let mut w_on = solve(&c_on, vec![], opts);
         let ca = standards();
@@ -1754,7 +1754,7 @@ mod underpass_bridge_tests {
         assert!(w_on.audit_tunnel_headroom(3.66, 2.44).iter().all(|a| a.clears_vehicle));
 
         // Run with kill switch OFF (`--no-underpass-bridge-fix`): restores legacy behavior.
-        crate::set_underpass_bridge_fix(Some(false));
+        crate::set_underpass_bridge_fix_local(Some(false));
         let c_off = case(segs, &roads, &ground);
         let mut w_off = solve(&c_off, vec![], opts);
         w_off.attach_meshes(&c_off.streets, &ca, &|_| lane).unwrap();
@@ -1765,6 +1765,6 @@ mod underpass_bridge_tests {
         let eb_off_ti = w_off.tiles.sweeps[eb_off.id as usize].as_ref().unwrap().tunnel.as_ref().unwrap();
         assert!(eb_off_ti.plaza_soffit.is_none(), "kill-switch OFF must restore legacy non-box tunnel info");
 
-        crate::set_underpass_bridge_fix(None);
+        crate::set_underpass_bridge_fix_local(None);
     }
 }
