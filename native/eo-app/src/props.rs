@@ -3163,6 +3163,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         let span = sx.hypot(sz).max(1.0);
         let (vx, vz) = (sx / span, sz / span);
         let (ux, uz) = (vz, -vx);
+        let bridge_min_y = 35.0 * eo_data::groundscale::height_scale();
         props.retain(|p| {
             let gutter_prop = matches!(
                 p.model,
@@ -3183,6 +3184,12 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                     | Model::SignPlate
             );
             if !gutter_prop {
+                return true;
+            }
+            // Preserve elevated Fillmore Street Bridge deck furniture (benches, bus stop flags,
+            // Bigbelly bins, signs at y ~ 38.5 m) while keeping the sunken Geary trench floor
+            // (y ~ 32 m) clear of stray gutter props.
+            if p.pos[1] >= bridge_min_y {
                 return true;
             }
             let dx = p.pos[0] - ox;

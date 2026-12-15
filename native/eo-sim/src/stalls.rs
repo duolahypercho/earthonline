@@ -608,6 +608,28 @@ fn is_parkable_highway(hw: &str) -> bool {
     )
 }
 
+fn fillmore_geary_detail_enabled() -> bool {
+    static CLI_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CLI_ON.get_or_init(|| {
+        let mut on = true;
+        if let Ok(v) = std::env::var("EO_FILLMORE_GEARY_DETAIL") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => on = true,
+                "0" | "false" | "off" | "no" => on = false,
+                _ => {}
+            }
+        }
+        for arg in std::env::args() {
+            if arg == "--no-fillmore-geary-detail" {
+                on = false;
+            } else if arg == "--fillmore-geary-detail" {
+                on = true;
+            }
+        }
+        on
+    })
+}
+
 /// True when drawn world coordinate `pos` falls inside a surveyed Fillmore–Geary
 /// no-parking zone between Steiner St (`-134 m`) and Webster St (`+134 m`):
 /// - The depressed Geary Blvd expressway trench, slim retaining walls, and Fillmore Bridge
@@ -617,7 +639,11 @@ fn is_parkable_highway(hw: &str) -> bool {
 /// - The SE Geary Rapid `38/38R` eastbound bus stop red zone (`lx ∈ [+12.0, +61.0], lz ∈ [+13.5, +22.5]`).
 /// Legal metered curb stalls along SW Geary (The Fillmore / SW block) and SE Geary (Webster Tower
 /// & Terrace, `lx >= +62 m`) remain permitted.
+/// Honors `--no-fillmore-geary-detail` / `EO_FILLMORE_GEARY_DETAIL=0`.
 pub fn is_fillmore_geary_no_parking(pos: P2) -> bool {
+    if !fillmore_geary_detail_enabled() {
+        return false;
+    }
     let inv_s = 1.0 / groundscale::scale().max(1e-6);
     let rx = pos[0] * inv_s;
     let rz = pos[1] * inv_s;

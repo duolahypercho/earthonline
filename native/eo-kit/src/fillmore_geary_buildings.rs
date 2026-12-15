@@ -156,7 +156,7 @@ pub fn with_enabled_override<R>(on: bool, f: impl FnOnce() -> R) -> R {
 }
 
 /// Whether Fillmore-Geary R1–R7 architectural building overrides are active.
-/// Default ON; `--no-fillmore-geary-detail` turns them off cleanly.
+/// Default ON; `--no-fillmore-geary-detail` or `EO_FILLMORE_GEARY_DETAIL=0` turns them off cleanly.
 pub fn enabled() -> bool {
     let tl = THREAD_OVERRIDE.with(|c| c.get());
     if tl == 1 {
@@ -172,6 +172,13 @@ pub fn enabled() -> bool {
             static CLI_ON: OnceLock<bool> = OnceLock::new();
             *CLI_ON.get_or_init(|| {
                 let mut on = true;
+                if let Ok(v) = std::env::var("EO_FILLMORE_GEARY_DETAIL") {
+                    match v.trim().to_ascii_lowercase().as_str() {
+                        "1" | "true" | "on" | "yes" => on = true,
+                        "0" | "false" | "off" | "no" => on = false,
+                        _ => {}
+                    }
+                }
                 for a in std::env::args_os() {
                     if a == SWITCH {
                         on = false;

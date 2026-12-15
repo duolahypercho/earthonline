@@ -115,7 +115,8 @@ pub fn clear_override() {
     OVERRIDE.store(0, Ordering::Relaxed);
 }
 
-/// Whether Fillmore-Geary detail is active (default ON; `--no-fillmore-geary-detail` turns it off).
+/// Whether Fillmore-Geary detail is active (default ON; `--no-fillmore-geary-detail` or
+/// `EO_FILLMORE_GEARY_DETAIL=0` turns it off).
 pub fn enabled() -> bool {
     if let Some(v) = OVERRIDE_TEST.with(Cell::get) {
         return v;
@@ -127,6 +128,13 @@ pub fn enabled() -> bool {
             static CLI_ON: OnceLock<bool> = OnceLock::new();
             *CLI_ON.get_or_init(|| {
                 let mut on = true;
+                if let Ok(v) = std::env::var("EO_FILLMORE_GEARY_DETAIL") {
+                    match v.trim().to_ascii_lowercase().as_str() {
+                        "1" | "true" | "on" | "yes" => on = true,
+                        "0" | "false" | "off" | "no" => on = false,
+                        _ => {}
+                    }
+                }
                 for a in std::env::args() {
                     if a == SWITCH {
                         on = false;
