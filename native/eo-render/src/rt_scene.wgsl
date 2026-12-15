@@ -102,6 +102,10 @@ struct RtLocalLight {
 // volumetric cloud reflection dome (secondary glass & car clearcoat), packed dynamic pool,
 // shore-masked SF Bay / Pacific water field + uniform, and Sky's read-only frame light list.
 @group(0) @binding(9) var rt_albedo_tex: texture_2d_array<f32>;
+// sf:PHYSICAL_MATERIALS+
+@group(0) @binding(19) var rt_orm_tex: texture_2d_array<f32>;
+@group(0) @binding(20) var rt_normal_tex: texture_2d_array<f32>;
+// sf:end
 @group(0) @binding(10) var rt_albedo_samp: sampler;
 @group(0) @binding(11) var rt_cloud_refl: texture_2d<f32>;
 @group(0) @binding(12) var<storage, read> rt_dyn: array<u32>;
@@ -158,6 +162,47 @@ fn rt_changed_near(p: vec3f, n: vec3f, reach: f32) -> bool {
 // Neon sign area light kind (`eo_render::shop_lights::NEON_LIGHT_KIND`).
 const RT_NEON_LIGHT_KIND: u32 = 9u;
 
+// The merged light list appends per-axis bitsets (rt_dynamic_lights.rs,
+// bin_light). Intersect the two 16 m bins, then visit only set bits,
+// in the same order as the unfiltered list. All photometry, distance
+// tests, random sampling and the dominant-light ranking remain below.
+struct RtLightCursor {
+    x: u32,
+    z: u32,
+    words: u32,
+    base: u32,
+    bits: u32,
+}
+
+fn rt_candidates(p: vec3f, count: u32) -> RtLightCursor {
+    var c: RtLightCursor;
+    // The ordinary sky counter, blend passes, short lists and dedicated
+    // interior lists keep their direct indexing. The tag and length must
+    // both match before any appended word is accessed.
+    if (count >= 16u && arrayLength(&rt_local_count) == 8452u && rt_local_count[1] == 0x524c4731u
+        && all(abs(p.xz) < vec2f(1048576.))) {
+        let cell = vec2u(vec2i(floor(p.xz / 16.))) & vec2u(127u);
+        c.x = 4u + cell.x * 33u;
+        c.z = 4u + (128u + cell.y) * 33u;
+        c.words = rt_local_count[c.x] & rt_local_count[c.z];
+    }
+    return c;
+}
+
+fn rt_next_light(c: ptr<function, RtLightCursor>, sequential: u32) -> u32 {
+    if ((*c).x == 0u) { return sequential; }
+    while ((*c).bits == 0u) {
+        if ((*c).words == 0u) { return 0xffffffffu; }
+        let word = firstTrailingBit((*c).words);
+        (*c).words &= (*c).words - 1u;
+        (*c).base = word * 32u;
+        (*c).bits = rt_local_count[(*c).x + 1u + word] & rt_local_count[(*c).z + 1u + word];
+    }
+    let i = (*c).base + firstTrailingBit((*c).bits);
+    (*c).bits &= (*c).bits - 1u;
+    return i;
+}
+
 // Abstracted light fetch so `blend_trace_wgsl` can read Group 1's `sky_lights` without
 // adding a fragment-stage buffer slot (preserving Metal's 31-buffer limit).
 fn rt_fetch_local_light(i: u32) -> RtLocalLight {
@@ -186,7 +231,7 @@ fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
         return out;
     }
     let n = min(u32(look.lx[20].w + 0.5), 32u);
-    if (n == 0u) {
+    if (n == 0u || !iv_possible(world, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
         return out;
     }
     for (var i = 0u; i < n; i = i + 1u) {
@@ -451,7 +496,7 @@ fn rt_sample_sky_clouds(gr: vec3<f32>, env_i: f32, night_w: f32) -> vec3<f32> {
 
 // One-tap world-aligned planar albedo fetch from `rt_albedo_tex` matching `draw.wgsl`'s
 // triplanar projection (`m.params.w` repeats/m); falls back to `rt_layer_mean` when unloaded.
-fn rt_planar_albedo(m: RtMat, hit_p: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
+fn rt_planar_uv(m: RtMat, hit_p: vec3f, n: vec3f) -> vec2f {
     let k = select(m.params.w, 0.25, m.params.w <= 1e-4);
     let an = abs(n);
     var uv: vec2<f32>;
@@ -462,6 +507,11 @@ fn rt_planar_albedo(m: RtMat, hit_p: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3
     } else {
         uv = hit_p.xy * k;
     }
+    return uv;
+}
+
+fn rt_planar_albedo(m: RtMat, hit_p: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
+    let uv = rt_planar_uv(m, hit_p, n);
     let mip = clamp(log2(max(dist * 0.055, 1.0)), 0.0, 4.0);
     let samp = textureSampleLevel(rt_albedo_tex, rt_albedo_samp, uv, m.layer, mip);
     return select(rt_layer_mean[m.layer].rgb, samp.rgb, samp.a > 0.01);
@@ -507,14 +557,8 @@ fn rt_tower_facade(base_alb: vec3<f32>, hit_p: vec3<f32>, n: vec3<f32>, dist: f3
 
 // The Lambert albedo at a static city hit, from its geometry's material, the hit
 // triangle's first vertex colour, and planar `rt_albedo_tex` sampling for textured facades.
-fn rt_albedo(g: RtGeo, colour: u32, hit_p: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
-    let kind = g.kind & 255u;
+fn rt_albedo(kind: u32, m: RtMat, colour: u32, hit_p: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
     let c = unpack4x8unorm(colour);
-    var mi = g.material;
-    if (kind == 5u) {
-        mi = mi + u32(round(c.a * 255.0)); // the kit palette index
-    }
-    let m = rt_fetch_mat(mi);
     if ((m.flags & RT_F_GLASS) != 0u) {
         return vec3<f32>(RT_GLASS_ALBEDO);
     }
@@ -618,9 +662,8 @@ fn rt_albedo(g: RtGeo, colour: u32, hit_p: vec3<f32>, n: vec3<f32>, dist: f32) -
 // (`--supermarket`, `--park-aaa-assets`) A UV0-mapped material's albedo at a hit: its map at mip 1.5 at the UV0 the
 // triangle's colour bytes carry (draw.wgsl `vs`), interpolated, over its tint; the layer's
 // mean until the map has landed.
-fn rt_uv0_albedo(m: RtMat, c0: u32, c1: u32, c2: u32, bary: vec2<f32>) -> vec3<f32> {
-    let uv = unpack2x16float(c0) * (1.0 - bary.x - bary.y) + unpack2x16float(c1) * bary.x + unpack2x16float(c2) * bary.y;
-    let samp = textureSampleLevel(rt_albedo_tex, rt_albedo_samp, uv, m.layer, 1.5);
+fn rt_uv0_albedo(m: RtMat, uv: vec2f, mip: f32) -> vec3<f32> {
+    let samp = textureSampleLevel(rt_albedo_tex, rt_albedo_samp, uv, m.layer, mip);
     let tex = select(rt_layer_mean[m.layer].rgb, samp.rgb, samp.a > 0.01);
     return clamp(m.base.rgb * tex, vec3<f32>(0.0), vec3<f32>(0.95));
 }
@@ -1020,6 +1063,11 @@ struct RtHit {
 // Separate the base color of bare conductor grains from diffuse paint.
 // Keep a linear mixture for worn, partially exposed areas. Water, dielectric
 // glazing, coated vehicle bodies and lights keep their dedicated responses.
+fn rt_proxy_finish(tag: u32) -> vec2f {
+    let bits = tag - 8u;
+    return vec2f(f32(bits & 15u) / 15., f32(bits >> 4u) / 14.);
+}
+
 fn rt_finish(h: RtHit, rough: f32, metal: f32) -> RtHit {
     var r = h;
     r.metal = clamp(metal, 0.0, 1.0);
@@ -1132,7 +1180,10 @@ fn rt_canopy_edge(n: vec3<f32>, d: vec3<f32>) -> f32 {
 // The nearest hit along d from o within [tmin, tmax].
 // When `stop_on_bf` is true (used by DDGI `radiance_cache.wgsl`), solid backface hits
 // return early with `RT_HF_BACKFACE` in a single BVH traversal without shading albedo.
-fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool) -> RtHit {
+// A glass retry only needs the hit distance below distance_only_before.
+// Keep the full traversal, including foliage gaps and the water test, so
+// the next ray starts at exactly the same point. Other rays pass zero.
+fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool, distance_only_before: f32) -> RtHit {
     var rq: ray_query;
 // sf:PHOTOREAL-
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, 0xFFu, tmin, tmax, o, d));
@@ -1218,9 +1269,10 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
             let wp = o + d * t_w;
             let sh = rt_water_shore(wp.xz);
             if (sh.x > -0.5) {
-                let shallow = 1.0 - smoothstep(0.0, 28.0, max(sh.x, 0.0));
                 r.hit = true;
                 r.t = t_w;
+                if (t_w < distance_only_before) { return r; }
+                let shallow = 1.0 - smoothstep(0.0, 28.0, max(sh.x, 0.0));
                 r.n = rt_water_normal(wp.xz, t_w);
                 r.albedo = mix(vec3<f32>(0.012, 0.042, 0.068), vec3<f32>(0.032, 0.095, 0.098), shallow);
                 r.flags = RT_HF_WATER;
@@ -1231,6 +1283,9 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
     if (!bvh_hit) {
         return r;
     }
+    r.hit = true;
+    r.t = h.t;
+    if (h.t < distance_only_before) { return r; }
     let hit_p = o + d * h.t;
     // Dynamic instanced street tree, prop, boat, yard fence, vehicle, or pedestrian (`RT_DYN_BIT` set).
     if ((h.instance_custom_data & RT_DYN_BIT) != 0u) {
@@ -1274,8 +1329,6 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         let vc = unpack4x8unorm(colour);
         let vtag = u32(round(vc.a * 255.0));
         if (stop_on_bf && part_flags != RT_DYN_PART_FOLIAGE && vtag != RT_DYN_VTAG_FOLIAGE && dot(n, d) > 0.05) {
-            r.hit = true;
-            r.t = h.t;
             r.n = n;
             r.flags = RT_HF_BACKFACE;
             return r;
@@ -1284,8 +1337,6 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
             n = -n;
         }
         let base_rgb = rt_srgb(vc.rgb);
-        r.hit = true;
-        r.t = h.t;
         r.n = n;
         if (vtag == RT_DYN_VTAG_PERSON || dyn_kind == RT_DYN_KIND_PERSON) {
             let c1 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 4u]).rgb);
@@ -1355,8 +1406,17 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
             r.flags = 0u;
 // sf:SURFACE_LIGHTING+
             if (vtag >= 8u && vtag < 248u) {
-                let finish_bits = vtag - 8u;
-                r = rt_finish(r, f32(finish_bits & 15u) / 15., f32(finish_bits >> 4u) / 14.);
+                var rm = rt_proxy_finish(vtag);
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING+
+                if (dyn_kind == RT_DYN_KIND_PROP) {
+                    let t1 = rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 4u] >> 24u;
+                    let t2 = rt_dyn[RT_DYN_VERT_BASE_W + i2 * 5u + 4u] >> 24u;
+                    if (min(t1, t2) >= 8u && max(t1, t2) < 248u) {
+                        rm = rm * bw0 + rt_proxy_finish(t1) * h.barycentrics.x + rt_proxy_finish(t2) * h.barycentrics.y;
+                    }
+                }
+// sf:SURFACE_LIGHTING+
+                r = rt_finish(r, rm.x, rm.y);
             }
 // sf:end
         }
@@ -1380,8 +1440,6 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         }
         let n_l2 = dot(n_out, n_out);
         if (n_l2 > 1e-12 && dot(n_out * inverseSqrt(n_l2), d) > 0.05) {
-            r.hit = true;
-            r.t = h.t;
             r.n = n_out * inverseSqrt(n_l2);
             r.flags = RT_HF_BACKFACE;
             return r;
@@ -1396,10 +1454,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         n = -n;
     }
     let colour = rt_verts[i0 * 5u + 4u];
-    r.hit = true;
-    r.t = h.t;
     r.n = n;
-    r.albedo = rt_albedo(g, colour, hit_p, n, h.t);
     var mi = g.material;
     if (kind == 5u) {
         mi = mi + u32(round(unpack4x8unorm(colour).a * 255.0));
@@ -1408,6 +1463,16 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
     // and bits 21..23 (`RT_HF_NEON_SIGN` / `RT_HF_PERSON` / `RT_HF_BACKFACE`) so static material
     // flags (including `BEDROOM_LIGHT_BIT = 1 << 23`) never collide with `RT_HF_*`.
     let m_hit = rt_fetch_mat(mi);
+// sf:UV0_MAPS+
+    // A UV0 hit takes its colour from the map below, after sign decoding.
+    let is_uv0 = (m_hit.flags & RT_F_UV0_MAPS) != 0u;
+    let sample_uv0 = is_uv0 && (m_hit.flags & RT_F_GLASS) == 0u && m_hit.layer >= 0 && u32(m_hit.layer) < arrayLength(&rt_layer_mean);
+    if (!sample_uv0) {
+        r.albedo = rt_albedo(kind, m_hit, colour, hit_p, n, h.t);
+    }
+// sf:UV0_MAPS-
+    r.albedo = rt_albedo(kind, m_hit, colour, hit_p, n, h.t);
+// sf:end
 // sf:PALACE_LAGOON+
     // Palace granite, bark, leaves and windblown litter (landmarks.rs).
     r.palace_garden = (kind == 9u || kind == 10u) && m_hit.rough_flatten >= -67.0 && m_hit.rough_flatten <= -64.0;
@@ -1456,11 +1521,31 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
 // sf:UV0_MAPS+
     // (`--supermarket`, `--park-aaa-assets`) a UV0-mapped surface: its map's texel at the hit, not the layer's mean
     let mu = m_hit;
-    let is_uv0 = (mu.flags & RT_F_UV0_MAPS) != 0u;
-    if (is_uv0 && (mu.flags & RT_F_GLASS) == 0u && mu.layer >= 0 && u32(mu.layer) < arrayLength(&rt_layer_mean)) {
+    var mapped_uv = vec2f(0.);
+    var mapped_mip = 1.5;
+// sf:PHYSICAL_MATERIALS&UV0_MAPS+
+    // Use progressively coarser resident levels, down to the compact tail on long rays.
+    mapped_mip = max(mapped_mip, log2(max(h.t * 0.055, 1.)));
+// sf:UV0_MAPS+
+    if (sample_uv0) {
         let c1 = rt_verts[(g.base_vertex + rt_idx[at + 1u]) * 5u + 4u];
         let c2 = rt_verts[(g.base_vertex + rt_idx[at + 2u]) * 5u + 4u];
-        r.albedo = rt_uv0_albedo(mu, colour, c1, c2, h.barycentrics);
+        let bary = h.barycentrics;
+        mapped_uv = unpack2x16float(colour) * (1.0 - bary.x - bary.y) + unpack2x16float(c1) * bary.x + unpack2x16float(c2) * bary.y;
+        r.albedo = rt_uv0_albedo(mu, mapped_uv, mapped_mip);
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING&UV0_MAPS+
+        // A ray has no screen derivatives. Edges and their UV deltas give the
+        // same tangent frame, including mirrored islands and degenerate UVs.
+        if (mu.params.z > 0. && u32(mu.layer) < textureNumLayers(rt_normal_tex)) {
+            let bump = textureSampleLevel(rt_normal_tex, rt_albedo_samp, mapped_uv, mu.layer, mapped_mip);
+            if (bump.a > 0.5) {
+                let uv0 = unpack2x16float(colour);
+                let ns = uv_relief(n, p1 - p0, p2 - p0, unpack2x16float(c1) - uv0,
+                    unpack2x16float(c2) - uv0, bump.xyz * 2. - 1., mu.params.z);
+                if (dot(ns, d) < 0.) { r.n = ns; }
+            }
+        }
+// sf:UV0_MAPS+
     }
 // sf:end
     if (RT_EMISSIVE_BOUNCE && (r.flags & RT_HF_NEON_SIGN) == 0u) {
@@ -1502,12 +1587,48 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
     // Same palette lookup as the raster shader, after UV0 and facade decoding.
     if ((r.flags & (RT_F_GLASS | RT_HF_NEON_SIGN)) == 0u) {
         var finish = m_hit.params.xy;
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING+
+        var has_uv = false;
+        var uv = vec2f(0.);
+        var lod = clamp(log2(max(h.t * 0.055, 1.)), 0., 4.);
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING&UV0_MAPS+
+        has_uv = is_uv0;
+        uv = mapped_uv;
+        if (has_uv) { lod = mapped_mip; }
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING+
+        if (has_uv || (m_hit.flags & RT_F_TEXTURED) != 0u) {
+            var orm = vec4f(0.);
+            if (m_hit.layer >= 0 && u32(m_hit.layer) < textureNumLayers(rt_orm_tex)) {
+                if (!has_uv) { uv = rt_planar_uv(m_hit, hit_p, n); }
+                orm = textureSampleLevel(rt_orm_tex, rt_albedo_samp, uv, m_hit.layer, lod);
+            }
+            finish = finish_streamed(orm, finish, m_hit.rough_flatten, has_uv);
+        }
+        let finish_kind = finish_code(m_hit.thin_absorption);
+        if (finish_kind != 0.) {
+            var shelter = 0.;
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING&INTERIOR_VOLUMES_ALL+
+            shelter = rt_iv_eval(hit_p).seal_sky;
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING&INTERIOR_PBR+
+            shelter = max(shelter, rt_in_interior_enclosure(hit_p));
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING+
+            var coast = -400.;
+            if (finish_needs_shore(finish_kind, hit_p.y, shelter)) {
+                coast = rt_water_shore(hit_p.xz).x;
+            }
+            let exposure = finish_exposure(hit_p, n.y, coast, shelter);
+            let rain = select(0., look.lx[27].x, shelter < 0.5);
+            let layer = finish_layer(r.albedo, finish, finish_kind, hit_p, n.y, exposure, rain);
+            finish = layer.rm;
+            r.albedo = layer.color;
+        }
+// sf:SURFACE_LIGHTING+
         if (lmk == RT_LM_GILDED) {
             // As in lm_surface, the authored vertex color distinguishes
             // thin metal leaf from the cooler weathered backing.
 // sf:SURFACE_LIGHTING&CLADDING_FINISH+
             if (r.albedo.r - r.albedo.b <= RT_GILT.x * max(r.albedo.r, 1e-3)) {
-                let rain = select(0., skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
+                let rain = look.lx[27].x;
                 finish = cladding_response(finish, cladding_weather(hit_p), n.y, rain);
             }
 // sf:SURFACE_LIGHTING+
@@ -1526,7 +1647,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
 
 // Standard nearest-hit trace (constant-folds `stop_on_bf = false` out cleanly).
 fn rt_hit(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32) -> RtHit {
-    return rt_hit_ex(o, d, tmin, tmax, false);
+    return rt_hit_ex(o, d, tmin, tmax, false, 0.0);
 }
 
 // Fast early-exit hardware shadow ray for local lights on night RT hits (blocks light
@@ -1723,7 +1844,10 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
 // sf:!SOURCE_LIGHTING&SURFACE_LIGHTING+
     select_lamps = test_local || hit.metal > 0.;
 // sf:end
-    for (var i = 0u; i < n_lights; i = i + 1u) {
+    // Matching an interior fixture to the frame list precedes the
+    // distance test. Walk all entries when that deduplication is active.
+    var cursor = rt_candidates(p, select(0u, frame_count, n_lights == frame_count));
+    for (var i = rt_next_light(&cursor, 0u); i < n_lights; i = rt_next_light(&cursor, i + 1u)) {
 // sf:SOURCE_LIGHTING&INTERIOR_PBR+
         var li: RtLocalLight;
         if (i < frame_count) {
@@ -1968,9 +2092,19 @@ fn rt_escape(p: vec3f) -> vec4f {
     var fill = vec3f(0.);
 // sf:ENCLOSED_LIGHT&INTERIOR_PBR+
     seal = rt_in_interior_enclosure(p);
-// sf:ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL+
+// sf:ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL&!HOUSE_CYCLES_PBR_ALL+
     let iv = rt_iv_eval(p);
     if (iv.controls_sky) {
+        seal = clamp(iv.seal_sky, 0., 1.);
+        fill = iv.ambient / LK_PI;
+    }
+// sf:ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
+    // (`--house-cycles-pbr`) Above-grade house rooms (`p.y >= 0.0`) have open bay windows and
+    // center patios: an escaping ray (`!h.hit`) genuinely sees the outdoor SF sky dome, so do
+    // not let `IV_SEAL_SKY` kill skylight on outside-escaping bounce rays (keep underground
+    // stations at `p.y < 0.0` sealed).
+    let iv = rt_iv_eval(p);
+    if (iv.controls_sky && p.y < 0.0) {
         seal = clamp(iv.seal_sky, 0., 1.);
         fill = iv.ambient / LK_PI;
     }

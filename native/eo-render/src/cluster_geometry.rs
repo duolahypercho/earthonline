@@ -1,8 +1,8 @@
-//! Bounded, two-level triangle clusters for static opaque scene objects.
+//! Bounded triangle clusters for opaque scene objects.
 //!
-//! Every cluster has one pinned index range and, if it can be reduced, a finer
-//! range in a streamable page. A kit worker may append attribute-preserving
-//! corner copies for the pinned level. Fine indices are always original.
+//! Roots have a pinned index range. A refinement page holds original
+//! triangles or complete sibling groups. A kit worker can append corner
+//! copies to preserve attributes at coarse levels. Leaves retain the source.
 //! A missing page therefore changes accuracy, never coverage. The caller keeps
 //! the source material, base vertex and ordinary object/LOD visibility tests.
 //! Cook only the selected objects of a resident tile or upload batch.
@@ -15,12 +15,17 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+pub(crate) mod hierarchy;
+pub(crate) mod shared;
+mod vertices;
+use vertices::Packet;
+
 pub const PAGE_INDICES: usize = 4096; // 16 KiB per GPU slot, no cluster straddles a page.
 pub const CLUSTER_TRIANGLES: usize = 128;
 pub const MISSING: u32 = u32::MAX;
 
 /// GPU layout. `fine_first` is relative to the beginning of its page.
-/// `page == MISSING` means the pinned range is already the original mesh.
+/// `page == MISSING` means the coarse range is already the original mesh.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Cluster {
@@ -33,7 +38,22 @@ pub struct Cluster {
     pub fine_first: u32,
     pub fine_count: u32,
     pub page: u32,
-    pub _pad: [u32; 3],
+    /// One-based index, or zero for a pinned root. A child's coarse_first
+    /// is relative to its parent's refinement page.
+    pub parent: u32,
+    /// A nonzero value replaces the entire group on a page hit.
+    pub children: u32,
+    /// Groups store the original index count. Leaves derive that count
+    /// from their ranges and store a packed normal cone here (zero if absent).
+    pub source_or_cone: u32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Storage {
+    #[default]
+    Indices,
+    Packets,
+    Shared,
 }
 
 /// Runtime configuration kept out of the serialized mesh. Its cache key
@@ -41,10 +61,14 @@ pub struct Cluster {
 #[derive(Clone, Debug)]
 pub struct KitConfig {
     pub cache_dir: Option<std::path::PathBuf>,
+    pub storage: Storage,
 }
 
 #[derive(Default, Debug)]
 pub struct Cooked {
+    /// Pinned roots followed by the detail packets. Empty for index-only draws.
+    pub(crate) packets: Vec<Packet>,
+    pub(crate) shared: bool,
     pub stream_kit: Option<KitConfig>,
     /// Only kit workers can append hard-edge corners at a new position.
     pub extra_vertices: Vec<Vertex>,
@@ -317,17 +341,23 @@ fn acceptable(
 /// follows its vertices by barycentric interpolation, so its displacement
 /// is bounded by the largest moved vertex. Each of the two disappearing
 /// triangles maps to a surviving edge of the ring. No vertex moves twice.
-fn reduce(
+fn reduce<const SLOTS: usize>(
     part: &Part<'_>,
     fine: &[u32],
     order: &[usize],
     coarse: &mut Vec<u32>,
     mut extras: Option<&mut Vec<Vertex>>,
 ) -> f32 {
-    // At most 384 input corners. The hash chooses a starting slot
-    // only. Exact packed equality decides identity even on collisions.
-    const SLOTS: usize = 1024;
-    const _: () = assert!(CLUSTER_TRIANGLES * 3 < SLOTS);
+    // Exact packed equality decides identity even on hash collisions.
+    assert!(fine.len() < SLOTS && SLOTS.is_power_of_two());
+    // A merged kit patch can already refer to copies made at finer levels.
+    let vertex = |index: u32| match (
+        extras.as_ref(),
+        (index as usize).checked_sub(part.vertices.len()),
+    ) {
+        (Some(extra), Some(i)) => extra[i],
+        _ => part.vertex(index),
+    };
     let mut map = [0u16; SLOTS];
     let mut sites = Vec::<Site>::with_capacity(fine.len());
     // Static meshes can only reference existing corners. The kit worker
@@ -336,7 +366,7 @@ fn reduce(
     let ids: Vec<_> = fine
         .iter()
         .map(|&index| {
-            let mut v = part.vertex(index);
+            let mut v = vertex(index);
             if extras.is_some() && v.normal >> 24 == 0 {
                 v.normal = 0;
             }
@@ -397,7 +427,7 @@ fn reduce(
         {
             continue;
         }
-        let v = part.vertex(site.index);
+        let v = vertex(site.index);
         // Keep one large feature from dominating a whole kit patch.
         let mut best = if extras.is_some() {
             0.12
@@ -406,7 +436,7 @@ fn reduce(
         };
         let mut dst = None;
         for &j in &link {
-            let target = part.vertex(sites[j].index);
+            let target = vertex(sites[j].index);
             // Keep material words, UVs packed into colour and normal metadata.
             if target.color != v.color || (target.normal ^ v.normal) & 0xff00_0000 != 0 {
                 continue;
@@ -432,6 +462,8 @@ fn reduce(
         }
         return 0.0;
     }
+    // Stage copies separately so all input indices address the same snapshot.
+    let mut copies = Vec::new();
     let mut moved = HashMap::<[u32; 5], u32>::new();
     for &i in order {
         let t = &fine[3 * i..3 * i + 3];
@@ -442,16 +474,16 @@ fn reduce(
             if let Some(j) = replacement[s[k]] {
                 vanished = s.contains(&j);
                 tri[k] = sites[j].index;
-                if !vanished && let Some(extra) = extras.as_deref_mut() {
-                    let dst = part.vertex(tri[k]);
+                if !vanished && let Some(extra) = extras.as_ref() {
+                    let dst = vertex(tri[k]);
                     let v = Vertex {
                         pos: dst.pos,
-                        ..part.vertex(t[k])
+                        ..vertex(t[k])
                     };
                     if v != dst {
                         tri[k] = *moved.entry(bytemuck::cast(v)).or_insert_with(|| {
-                            let index = part.vertices.len() + extra.len();
-                            extra.push(v);
+                            let index = part.vertices.len() + extra.len() + copies.len();
+                            copies.push(v);
                             index as u32
                         });
                     }
@@ -463,21 +495,13 @@ fn reduce(
             coarse.extend_from_slice(&tri);
         }
     }
+    if let Some(extra) = extras.as_mut() {
+        extra.extend(copies);
+    }
     // Round up when converting the geometric bound to the GPU representation.
     (max_move as f32).next_up()
 }
 
-/// Pack a conservative bounding normal cone + sphere radius into `Cluster::_pad`
-/// (zero extra GPU bytes; `Cluster` stays 64 B).
-///
-/// - `_pad[0]`: 4× `i8` `(axis.x, axis.y, axis.z, cutoff)` quantized by `127`.
-/// - `_pad[1]`: bounding sphere radius (`f32::to_bits`), half-diagonal of AABB.
-/// - `_pad[2]`: flags (`bit 0 = 1` when the cone is valid for exterior backface culling).
-///
-/// Only closed, thick (`min_extent >= 1.5 m`) shells whose triangles carry explicit
-/// outward `snorm8` vertex normals consistent with the exterior direction away from the
-/// object's center enable backface culling, so flat sheets, canopies, interior courtyards,
-/// and double-winding legacy footprints are never false-culled.
 fn unpack_snorm8_normal(packed: u32) -> Option<[f64; 3]> {
     if packed & 0x00ff_ffff == 0 {
         return None;
@@ -492,19 +516,15 @@ fn unpack_snorm8_normal(packed: u32) -> Option<[f64; 3]> {
     Some([nx / len, ny / len, nz / len])
 }
 
-fn pack_cluster_cone(part: &Part<'_>, fine: &[u32], min: [f32; 3], max: [f32; 3]) -> [u32; 3] {
-    let dx = (max[0] - min[0]) as f64;
-    let dy = (max[1] - min[1]) as f64;
-    let dz = (max[2] - min[2]) as f64;
-    let radius = (0.5 * (dx * dx + dy * dy + dz * dz).sqrt()) as f32;
-    let radius_bits = radius.to_bits();
-
+/// Pack the exterior normal axis and cone cutoff as four signed normalized bytes.
+/// The shader computes the bounding radius from the same AABB for groups and leaves.
+fn pack_cluster_cone(part: &Part<'_>, fine: &[u32], min: [f32; 3], max: [f32; 3]) -> u32 {
     // Never backface-cull thin sheets, fences, signs or canopies.
     let o_dx = part.object.max[0] - part.object.min[0];
     let o_dy = part.object.max[1] - part.object.min[1];
     let o_dz = part.object.max[2] - part.object.min[2];
     if o_dx.min(o_dy).min(o_dz) < 1.5 {
-        return [0, radius_bits, 0];
+        return 0;
     }
 
     let mut min_n = [f64::INFINITY; 3];
@@ -512,13 +532,13 @@ fn pack_cluster_cone(part: &Part<'_>, fine: &[u32], min: [f32; 3], max: [f32; 3]
     let mut normals = Vec::with_capacity(fine.len());
     for tri in fine.chunks_exact(3) {
         let Some(n0) = unpack_snorm8_normal(part.vertex(tri[0]).normal) else {
-            return [0, radius_bits, 0];
+            return 0;
         };
         let Some(n1) = unpack_snorm8_normal(part.vertex(tri[1]).normal) else {
-            return [0, radius_bits, 0];
+            return 0;
         };
         let Some(n2) = unpack_snorm8_normal(part.vertex(tri[2]).normal) else {
-            return [0, radius_bits, 0];
+            return 0;
         };
         for n in [n0, n1, n2] {
             for a in 0..3 {
@@ -529,7 +549,7 @@ fn pack_cluster_cone(part: &Part<'_>, fine: &[u32], min: [f32; 3], max: [f32; 3]
         }
     }
     if normals.is_empty() {
-        return [0, radius_bits, 0];
+        return 0;
     }
     let ax = [
         0.5 * (min_n[0] + max_n[0]),
@@ -538,7 +558,7 @@ fn pack_cluster_cone(part: &Part<'_>, fine: &[u32], min: [f32; 3], max: [f32; 3]
     ];
     let ax_len = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
     if ax_len < 1e-4 {
-        return [0, radius_bits, 0];
+        return 0;
     }
     let axis = [ax[0] / ax_len, ax[1] / ax_len, ax[2] / ax_len];
     let mut min_dp = 1.0_f64;
@@ -547,7 +567,7 @@ fn pack_cluster_cone(part: &Part<'_>, fine: &[u32], min: [f32; 3], max: [f32; 3]
     }
     // Require a reasonably tight cone (half-angle < ~69°) and outward shell orientation.
     if min_dp <= 0.35 {
-        return [0, radius_bits, 0];
+        return 0;
     }
     let c_mid = [
         0.5 * (min[0] + max[0]) as f64,
@@ -563,35 +583,34 @@ fn pack_cluster_cone(part: &Part<'_>, fine: &[u32], min: [f32; 3], max: [f32; 3]
         + (c_mid[1] - o_mid[1]) * axis[1]
         + (c_mid[2] - o_mid[2]) * axis[2];
     if outward <= 0.15 {
-        return [0, radius_bits, 0];
+        return 0;
     }
     let sin_half = (1.0 - min_dp * min_dp).max(0.0).sqrt();
     let cutoff = (sin_half + 0.04).min(1.0);
     if cutoff >= 0.96 {
-        return [0, radius_bits, 0];
+        return 0;
     }
     let q = |v: f64| -> u8 { (v * 127.0).round().clamp(-127.0, 127.0) as i8 as u8 };
-    let pad0 = u32::from_le_bytes([q(axis[0]), q(axis[1]), q(axis[2]), q(cutoff)]);
-    [pad0, radius_bits, 1u32]
+    u32::from_le_bytes([q(axis[0]), q(axis[1]), q(axis[2]), q(cutoff)])
 }
 
 /// Unpack a cluster's bounding normal cone `(axis, cutoff, radius)` when valid.
 pub fn unpack_cluster_cone(c: &Cluster) -> Option<([f32; 3], f32, f32)> {
-    if c._pad[2] & 1 == 0 {
+    if c.children != 0 || c.source_or_cone == 0 {
         return None;
     }
-    let b = c._pad[0].to_le_bytes();
+    let b = c.source_or_cone.to_le_bytes();
     let axis = [
         b[0] as i8 as f32 / 127.0,
         b[1] as i8 as f32 / 127.0,
         b[2] as i8 as f32 / 127.0,
     ];
     let cutoff = b[3] as i8 as f32 / 127.0;
-    let radius = f32::from_bits(c._pad[1]);
+    let radius = (glam::Vec3::from(c.max) - glam::Vec3::from(c.min)).length() * 0.5;
     Some((axis, cutoff, radius))
 }
 
-fn build(parts: &[Part<'_>], kit: bool) -> Result<Cooked> {
+fn build(parts: &[Part<'_>], kit: bool, mut source: Option<&mut Vec<u32>>) -> Result<Cooked> {
     let mut out = Cooked::default();
     let mut fine = Vec::with_capacity(3 * CLUSTER_TRIANGLES);
     for p in parts {
@@ -616,7 +635,10 @@ fn build(parts: &[Part<'_>], kit: bool) -> Result<Cooked> {
             let mut order = std::array::from_fn::<_, CLUSTER_TRIANGLES, _>(|i| i);
             let order = &mut order[..block.len()];
             order.sort_unstable_by_key(|&i| block[i].1);
-            let error_m = reduce(
+            if let Some(offsets) = &mut source {
+                offsets.extend(order.iter().map(|&i| block[i].1 as u32));
+            }
+            let error_m = reduce::<1024>(
                 p,
                 &fine,
                 order,
@@ -628,7 +650,6 @@ fn build(parts: &[Part<'_>], kit: bool) -> Result<Cooked> {
                 coarse_count > 0 && coarse_count % 3 == 0,
                 "empty cluster fallback"
             );
-            let pad = pack_cluster_cone(p, &fine, min, max);
             let mut cluster = Cluster {
                 min,
                 max,
@@ -639,7 +660,9 @@ fn build(parts: &[Part<'_>], kit: bool) -> Result<Cooked> {
                 fine_first: 0,
                 fine_count: 0,
                 page: MISSING,
-                _pad: pad,
+                parent: 0,
+                children: 0,
+                source_or_cone: pack_cluster_cone(p, &fine, min, max),
             };
             if error_m > 0.0 {
                 if out
@@ -670,7 +693,7 @@ pub fn cook(
     objects: &[GpuObject],
     object_ids: &[u32],
 ) -> Result<Cooked> {
-    build(&select(vertices, indices, objects, object_ids), false)
+    build(&select(vertices, indices, objects, object_ids), false, None)
 }
 
 fn key(parts: &[Part<'_>]) -> [u8; 32] {
@@ -712,6 +735,16 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
         bytes.extend_from_slice(&u64::MAX.to_le_bytes());
         write(&mut bytes, &cooked.extra_vertices);
     }
+    if cooked.shared {
+        bytes.extend_from_slice(&(u64::MAX - 2).to_le_bytes());
+    }
+    if !cooked.packets.is_empty() {
+        bytes.extend_from_slice(&(u64::MAX - 1).to_le_bytes());
+        for packet in &cooked.packets {
+            write(&mut bytes, &packet.indices);
+            write(&mut bytes, &packet.vertices);
+        }
+    }
     for page in &cooked.pages {
         write(&mut bytes, page);
     }
@@ -740,6 +773,29 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
     } else {
         Vec::new()
     };
+    let shared = buf.starts_with(&(u64::MAX - 2).to_le_bytes());
+    if shared {
+        buf = &buf[8..];
+    }
+    let mut packets = Vec::new();
+    if let Some(rest) = buf.strip_prefix(&(u64::MAX - 1).to_le_bytes()) {
+        buf = rest;
+        let count = clusters
+            .iter()
+            .filter(|c| c.page != MISSING)
+            .map(|c| c.page as usize + 1)
+            .max()
+            .unwrap_or(0);
+        if count > clusters.len() {
+            return None;
+        }
+        for _ in 0..=count {
+            packets.push(Packet {
+                indices: read(&mut buf)?,
+                vertices: read(&mut buf)?,
+            });
+        }
+    }
     let mut pages = Vec::new();
     while !buf.is_empty() {
         let page: Vec<u32> = read(&mut buf)?;
@@ -749,31 +805,29 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         pages.push(page);
     }
     for c in &clusters {
-        let valid = |first: u32, count: u32, len: usize| {
-            count != 0
-                && count % 3 == 0
-                && first
-                    .checked_add(count)
-                    .is_some_and(|end| end as usize <= len)
-        };
-        if !valid(c.coarse_first, c.coarse_count, coarse_indices.len()) {
-            return None;
-        }
         if c.page == MISSING {
             if c.error_m != 0.0 || c.fine_count != 0 {
                 return None;
             }
-        } else if !valid(
-            c.fine_first,
-            c.fine_count,
-            pages.get(c.page as usize)?.len(),
-        ) || c.error_m <= 0.0
-            || !c.error_m.is_finite()
-        {
+        } else if c.error_m <= 0.0 || !c.error_m.is_finite() {
             return None;
         }
     }
+    if !hierarchy::valid(&clusters, coarse_indices.len(), &pages, shared) {
+        return None;
+    }
+    if !packets.is_empty()
+        && (packets.len() != 1 + pages.len()
+            || !packets
+                .iter()
+                .zip(std::iter::once(&coarse_indices).chain(&pages))
+                .all(|(p, src)| p.valid(src.len())))
+    {
+        return None;
+    }
     Some(Cooked {
+        shared,
+        packets,
         clusters,
         coarse_indices,
         pages,
@@ -794,14 +848,60 @@ pub fn cook_cached(
     object_ids: &[u32],
     cache_dir: Option<&Path>,
 ) -> Result<Cooked> {
-    cook_cached_inner(vertices, indices, objects, object_ids, cache_dir, false)
+    cook_cached_inner(
+        vertices,
+        indices,
+        objects,
+        object_ids,
+        cache_dir,
+        false,
+        Storage::Indices,
+    )
+}
+
+/// Build up to two additional group levels above the ordinary clusters.
+pub fn cook_virtual_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+) -> Result<Cooked> {
+    cook_cached_inner(
+        vertices,
+        indices,
+        objects,
+        object_ids,
+        cache_dir,
+        false,
+        Storage::Packets,
+    )
+}
+
+/// Hierarchical cuts over the exact same source buffers as shadows and reflections.
+pub fn cook_shared_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+) -> Result<Cooked> {
+    cook_cached_inner(
+        vertices,
+        indices,
+        objects,
+        object_ids,
+        cache_dir,
+        false,
+        Storage::Shared,
+    )
 }
 
 pub(crate) fn cook_kit_cached(
     vertices: &[Vertex],
     indices: &[u32],
     object: GpuObject,
-    cache_dir: Option<&Path>,
+    config: &KitConfig,
 ) -> Result<Cooked> {
     ensure!(
         object.base_vertex == 0
@@ -809,7 +909,15 @@ pub(crate) fn cook_kit_cached(
             && vertices.len() <= u32::MAX as usize / 2,
         "kit cluster input must be a local building"
     );
-    cook_cached_inner(vertices, indices, &[object], &[0], cache_dir, true)
+    cook_cached_inner(
+        vertices,
+        indices,
+        &[object],
+        &[0],
+        config.cache_dir.as_deref(),
+        true,
+        config.storage,
+    )
 }
 
 fn cook_cached_inner(
@@ -819,17 +927,46 @@ fn cook_cached_inner(
     object_ids: &[u32],
     cache_dir: Option<&Path>,
     kit: bool,
+    storage: Storage,
 ) -> Result<Cooked> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SERIAL: AtomicU64 = AtomicU64::new(0);
-    let Some(dir) = cache_dir else {
-        return build(&select(vertices, indices, objects, object_ids), kit);
-    };
     let parts = select(vertices, indices, objects, object_ids);
+    let cook = || -> Result<Cooked> {
+        let mut offsets = Vec::new();
+        let mut out = build(
+            &parts,
+            kit,
+            (storage == Storage::Shared).then_some(&mut offsets),
+        )?;
+        if storage != Storage::Indices {
+            hierarchy::build_groups(&parts, kit, &mut out)?;
+            if storage == Storage::Shared {
+                shared::pack(&mut out, &offsets)?;
+            } else {
+                out.packets = vertices::pack(&parts, &out)?;
+            }
+        }
+        Ok(out)
+    };
+    let Some(dir) = cache_dir else {
+        return cook();
+    };
     if parts.is_empty() {
-        return Ok(Cooked::default());
+        return cook();
     }
     let mut key = key(&parts);
+    if storage != Storage::Indices {
+        let mut hash = Sha256::new();
+        hash.update(include_bytes!("cluster_geometry/hierarchy.rs"));
+        if storage == Storage::Shared {
+            hash.update(include_bytes!("cluster_geometry/shared.rs"));
+        } else {
+            hash.update(include_bytes!("cluster_geometry/vertices.rs"));
+        }
+        hash.update(key);
+        key = hash.finalize().into();
+    }
     if kit {
         let mut h = Sha256::new();
         h.update(b"kit-local");
@@ -841,6 +978,9 @@ fn cook_cached_inner(
     let path = dir.join(format!("clusters-{hex}.bin"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Some(cooked) = decode(&bytes, &key)
+        && (storage == Storage::Shared) == cooked.shared
+        && (!cooked.shared || shared::valid_sources(&cooked, &parts))
+        && (storage == Storage::Packets) == !cooked.packets.is_empty()
         && cooked
             .object_ids
             .iter()
@@ -849,7 +989,7 @@ fn cook_cached_inner(
     {
         return Ok(cooked);
     }
-    let mut cooked = build(&parts, kit)?;
+    let mut cooked = cook()?;
     cooked.cache_id = Some(hex);
     if std::fs::create_dir_all(dir).is_ok() {
         let tmp = path.with_extension(format!(
@@ -926,6 +1066,162 @@ mod tests {
         }
         edges.retain(|_, count| *count != 0);
         edges
+    }
+
+    #[test]
+    fn shared_geometry_reconstructs_every_cut_from_the_original_faces() {
+        for n in [5, 40] {
+            let (vs, ix, mut obj) = grid(n);
+            let mut source = ix.clone();
+            // Nonzero first index and signed base. Two objects share pages.
+            obj.base_vertex = -1;
+            for i in &mut source[3..] {
+                *i += 2;
+            }
+            let other = GpuObject {
+                first_index: source.len() as u32,
+                base_vertex: 1,
+                ..obj
+            };
+            source.extend_from_slice(&ix[3..]);
+            let objects = [obj, other];
+            let regular = cook_virtual_cached(&vs, &source, &objects, &[0, 1], None).unwrap();
+            let shared = cook_shared_cached(&vs, &source, &objects, &[0, 1], None).unwrap();
+            assert!(shared.shared && shared.packets.is_empty());
+            let warm = decode(&encode(&shared, &[1; 32]), &[1; 32]).unwrap();
+            assert!(warm.shared && warm.cache_hit);
+            assert_eq!(regular.clusters.len(), warm.clusters.len());
+            let mut faces = 0;
+            for (a, b) in regular.clusters.iter().zip(&warm.clusters) {
+                let original = &source[objects[b.object_id as usize].first_index as usize..]
+                    [..obj.index_count as usize];
+                let expand = |words: &[u32]| {
+                    words
+                        .iter()
+                        .flat_map(|&i| &original[i as usize..][..3])
+                        .copied()
+                        .collect::<Vec<_>>()
+                };
+                let coarse = |m: &Cooked, c: &Cluster, shared: bool| {
+                    let data = if c.parent == 0 {
+                        &m.coarse_indices
+                    } else {
+                        &m.pages[m.clusters[c.parent as usize - 1].page as usize]
+                    };
+                    let start = c.coarse_first as usize;
+                    let count = c.coarse_count as usize;
+                    if shared && c.page == MISSING {
+                        expand(&data[start..start + count / 3])
+                    } else {
+                        data[start..start + count].to_vec()
+                    }
+                };
+                assert_eq!(coarse(&regular, a, false), coarse(&warm, b, true));
+                if b.children == 0 {
+                    faces += b.original_count() as usize / 3;
+                    if b.page != MISSING {
+                        let start = b.fine_first as usize;
+                        assert_eq!(
+                            detail(&regular, a),
+                            expand(
+                                &warm.pages[b.page as usize]
+                                    [start..start + b.fine_count as usize / 3]
+                            )
+                        );
+                    }
+                }
+            }
+            let words =
+                |m: &Cooked| m.coarse_indices.len() + m.pages.iter().map(Vec::len).sum::<usize>();
+            assert_eq!(words(&regular) - words(&warm), faces * 2);
+            assert_eq!(faces * 3, 2 * obj.index_count as usize);
+            let parts = select(&vs, &source, &objects, &[0, 1]);
+            assert!(shared::valid_sources(&warm, &parts));
+            let mut corrupted = warm;
+            let c = corrupted.clusters[0];
+            if c.page != MISSING {
+                corrupted.pages[c.page as usize][c.fine_first as usize] = obj.index_count;
+            } else if c.parent == 0 {
+                corrupted.coarse_indices[c.coarse_first as usize] = obj.index_count;
+            } else {
+                let page = corrupted.clusters[c.parent as usize - 1].page;
+                corrupted.pages[page as usize][c.coarse_first as usize] = obj.index_count;
+            }
+            assert!(!shared::valid_sources(&corrupted, &parts));
+        }
+    }
+
+    #[test]
+    fn virtual_geometry_keeps_every_cut_closed_and_reloads_the_same_tree() {
+        let (vs, ix, obj) = grid(40);
+        let dir = std::env::temp_dir().join(format!(
+            "eo-vg-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let flat = cook_cached(&vs, &ix, &[obj], &[0], Some(&dir)).unwrap();
+        let run = || cook_virtual_cached(&vs, &ix, &[obj], &[0], Some(&dir)).unwrap();
+        let data = run();
+        let warm = run();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!data.cache_hit && warm.cache_hit);
+        assert_ne!(data.cache_id, flat.cache_id);
+        assert_eq!(data.clusters, warm.clusters);
+        assert_eq!(data.pages, warm.pages);
+        assert_eq!(data.coarse_indices, warm.coarse_indices);
+        for mesh in [&data, &warm] {
+            assert_eq!(mesh.packets.len(), mesh.pages.len() + 1);
+            for (packet, src) in mesh
+                .packets
+                .iter()
+                .zip(std::iter::once(&mesh.coarse_indices).chain(&mesh.pages))
+            {
+                assert!(packet.valid(src.len()));
+                for (&local, &global) in packet.indices.iter().zip(src) {
+                    assert_eq!(
+                        bytemuck::bytes_of(&packet.vertices[local as usize]),
+                        bytemuck::bytes_of(&vs[global as usize + 1])
+                    );
+                }
+            }
+        }
+        assert!(data.coarse_indices.len() < flat.coarse_indices.len());
+        assert!(data.clusters.iter().any(|c| c.children > 0 && c.parent > 0));
+        assert!(data.pages.iter().all(|p| p.len() <= PAGE_INDICES));
+        let mut restored = Vec::new();
+        for c in &data.clusters {
+            let coarse = if c.parent == 0 {
+                pinned(&data, c)
+            } else {
+                let p = &data.clusters[c.parent as usize - 1];
+                assert!(p.error_m > c.error_m);
+                &data.pages[p.page as usize][c.coarse_first as usize..][..c.coarse_count as usize]
+            };
+            let fine = if c.page == MISSING {
+                coarse
+            } else {
+                detail(&data, c)
+            };
+            // Every possible substitution preserves the entire oriented boundary.
+            assert_eq!(outline(coarse), outline(fine));
+            if c.children == 0 {
+                restored.extend_from_slice(fine);
+            }
+        }
+        assert_eq!(outline(&data.coarse_indices), outline(&ix[3..]));
+        let sorted = |v: &[u32]| {
+            let mut tris: Vec<_> = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+            tris.sort_unstable();
+            tris
+        };
+        assert_eq!(sorted(&restored), sorted(&ix[3..]));
+        let mut broken = data;
+        let id = broken.clusters.iter().position(|c| c.parent > 0).unwrap();
+        broken.clusters[id].parent = id as u32 + 1;
+        assert!(decode(&encode(&broken, &[1; 32]), &[1; 32]).is_none());
     }
 
     #[test]
@@ -1119,6 +1415,10 @@ mod tests {
         let c = cooked.clusters[0];
         let (axis, cutoff, radius) = unpack_cluster_cone(&c).expect("exterior wall gets valid cone");
         assert!(axis[0] > 0.98 && cutoff < 0.10 && radius > 7.0);
+        assert_eq!(c.original_count(), obj.index_count);
+        let group = Cluster { children: 2, source_or_cone: 24, ..c };
+        assert_eq!(group.original_count(), 24);
+        assert!(unpack_cluster_cone(&group).is_none());
         let center = [10.0_f32, 5.0, 5.0];
         let back_eye = [-25.0_f32, 5.0, 5.0];
         let to_back = [center[0] - back_eye[0], center[1] - back_eye[1], center[2] - back_eye[2]];

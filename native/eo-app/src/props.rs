@@ -96,6 +96,7 @@ pub struct Props2Args {
     /// (play.rs `play_look_defaults_with`), each `--no-` form still winning. Set into eo-props
     /// (`ground_plants::apply`) before the world, the props library or a shader is made.
     pub ground_plants: u32,
+    pub native_street_grass: bool,
     /// The moored boats at the floating docks' berths (eo-props `boats`); `--no-boats`
     /// (or `--no-props2`) leaves them out of the library and draws none.
     pub boats: bool,
@@ -314,6 +315,11 @@ pub struct Props2Args {
     /// Species-specific Brisbane box leaves and lighting.
     pub botanical_box: bool,
     pub box_growth: bool,
+    /// Temporary, non-survey inspection of the four owner-supplied tree forms.
+    pub tree_nursery: bool,
+    pub tree_collection: bool,
+    pub street_tree_pack: bool,
+    pub tree_tone: bool,
     /// (`--leaf-shapes`) The close blade polygons draw their kind's leaves (needs `--leaf-geometry`).
     pub leaf_shapes: bool,
     pub plane_crowns: bool,
@@ -450,7 +456,7 @@ impl VegSwitches {
 
 impl Default for Props2Args {
     fn default() -> Self {
-        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, tree_walk_room: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true, photoreal_trees: false, photoreal_trees_cache: true, natural_leaves: false, leaf_geometry: false, botanical_box: false, box_growth: false, leaf_shapes: false, plane_crowns: false, photoreal_impostors: false, geometry_impostors: false }
+        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, native_street_grass: false, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, tree_walk_room: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true, photoreal_trees: false, photoreal_trees_cache: true, natural_leaves: false, leaf_geometry: false, botanical_box: false, box_growth: false, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: false, plane_crowns: false, photoreal_impostors: false, geometry_impostors: false }
     }
 }
 
@@ -502,7 +508,7 @@ impl Props2Args {
     pub fn parse_flag(&mut self, s: &str) -> bool {
         match s {
             "--no-props2" => {
-                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, tree_walk_room: self.tree_walk_room, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow, photoreal_trees: self.photoreal_trees, photoreal_trees_cache: self.photoreal_trees_cache, natural_leaves: self.natural_leaves, leaf_geometry: self.leaf_geometry, botanical_box: self.botanical_box, box_growth: self.box_growth, leaf_shapes: self.leaf_shapes, plane_crowns: self.plane_crowns, photoreal_impostors: self.photoreal_impostors, geometry_impostors: self.geometry_impostors };
+                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, native_street_grass: self.native_street_grass, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, tree_walk_room: self.tree_walk_room, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow, photoreal_trees: self.photoreal_trees, photoreal_trees_cache: self.photoreal_trees_cache, natural_leaves: self.natural_leaves, leaf_geometry: self.leaf_geometry, botanical_box: self.botanical_box, box_growth: self.box_growth, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: self.leaf_shapes, plane_crowns: self.plane_crowns, photoreal_impostors: self.photoreal_impostors, geometry_impostors: self.geometry_impostors };
             }
             "--signals" => self.set_signals(true),
             "--no-signals" => self.set_signals(false),
@@ -572,6 +578,7 @@ impl Props2Args {
             "--no-leaf-fall" => self.leaf_fall = false,
             "--leaf-pbr" => self.leaf_pbr = true,
             "--no-leaf-pbr" => self.leaf_pbr = false,
+            "--native-street-grass" | "--no-native-street-grass" => self.native_street_grass = s == "--native-street-grass",
             s if eo_props::ground_plants::FLAGS.contains(&s) => self.ground_plants = eo_props::ground_plants::apply_flag(self.ground_plants, s),
             s if self.veg.parse_flag(s) => {}
             "--tree-impostors" => self.tree_impostors = true,
@@ -584,6 +591,10 @@ impl Props2Args {
             "--natural-leaves" | "--no-natural-leaves" => self.natural_leaves = s == "--natural-leaves",
             "--geometry-impostors" | "--no-geometry-impostors" => self.geometry_impostors = s == "--geometry-impostors",
             "--plane-crowns" | "--no-plane-crowns" => self.plane_crowns = s == "--plane-crowns",
+            "--tree-tone" | "--no-tree-tone" => self.tree_tone = s == "--tree-tone",
+            "--street-tree-pack" | "--no-street-tree-pack" => self.street_tree_pack = s == "--street-tree-pack",
+            "--tree-collection" | "--no-tree-collection" => self.tree_collection = s == "--tree-collection",
+            "--tree-nursery" | "--no-tree-nursery" => self.tree_nursery = s == "--tree-nursery",
             "--box-growth" | "--no-box-growth" => self.box_growth = s == "--box-growth",
             "--leaf-shapes" | "--no-leaf-shapes" => self.leaf_shapes = s == "--leaf-shapes",
             "--botanical-box" | "--no-botanical-box" => self.botanical_box = s == "--botanical-box",
@@ -680,6 +691,14 @@ struct LibFacts {
     vlog_models: [bool; 6],
     /// GPU-instanced Russian Hill botanicals (`eo-landmarks::russian_hill_detail`) partitioned by 128 m tile key.
     russian_hill_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
+    /// GPU-instanced Fillmore–Geary retaining-wall planter & Webster courtyard shrubs
+    /// (`eo-landmarks::fillmore_geary_detail`) partitioned by 128 m tile key.
+    fillmore_geary_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
+    /// Fillmore St Bridge & Geary Blvd median cobra streetlamps + canopy / L5 practicals
+    /// (`eo-landmarks::fillmore_geary_detail`), partitioned by 128 m tile key so they illuminate
+    /// resident props tiles when `source_lighting` is off (`--play-look`), without duplicating
+    /// `lt_lamps` `LT_REGISTERED` when `source_lighting` is on.
+    fillmore_geary_lights: HashMap<Key, Vec<GpuLampLight>>,
 }
 
 /// (`--tree-impostors`) what the tile workers make a far tree's impostor record from.
@@ -1207,6 +1226,80 @@ impl PropsRuntime {
         for &p in world.russian_hill_plants.iter() {
             russian_hill_plants.entry(eo_street::tile_key(p.pos[0], p.pos[2])).or_default().push(p);
         }
+        let mut fillmore_geary_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>> = HashMap::new();
+        for &p in world.fillmore_geary_plants.iter() {
+            fillmore_geary_plants.entry(eo_street::tile_key(p.pos[0], p.pos[2])).or_default().push(p);
+        }
+        let mut fillmore_geary_lights: HashMap<Key, Vec<GpuLampLight>> = HashMap::new();
+        if eo_landmarks::fillmore_geary_detail::enabled()
+            && let Some(lm) = &world.landmarks
+        {
+            let s_end = eo_data::groundscale::plan(
+                eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_S_SURVEYED,
+            );
+            let n_end = eo_data::groundscale::plan(
+                eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_N_SURVEYED,
+            );
+            let fg_center = [0.5 * (s_end[0] + n_end[0]), 0.5 * (s_end[1] + n_end[1])];
+            let sx = s_end[0] - n_end[0];
+            let sz = s_end[1] - n_end[1];
+            let span = sx.hypot(sz).max(1.0);
+            let (vx, vz) = (sx / span, sz / span);
+            let inv_gs = 1.0 / eo_data::groundscale::scale().max(1e-6);
+            for l in &lm.lights {
+                if l.covered_road || crate::fillmore_geary::is_recessed_bridge_downlight(l) {
+                    continue; // underpass bore & recessed L3 canopy LEDs ride `GpuShopLight` (zero floating glare orbs!)
+                }
+                let dx = l.pos[0] - fg_center[0];
+                let dz = l.pos[2] - fg_center[1];
+                if dx * dx + dz * dz > 175.0 * 175.0 {
+                    continue;
+                }
+                let local_z = (dx * vx + dz * vz) * inv_gs;
+                let head_h = (l.pos[1] - l.base[1]).max(1.5);
+                let is_median_cobra = head_h >= 5.0 && local_z.abs() <= 4.0;
+                let gpu_light = if is_median_cobra {
+                    // Geary Blvd median double-arm cobra-head banner streetlamp (L1, H = 9.5 m):
+                    // run through the props banner/cobra luminaire path (`source_lift = 0.57 * h`).
+                    let mut seed = lamp_seed(l.base);
+                    while eo_sky::lamp_units::factor(seed, 1.0) <= 0.0 {
+                        seed = (seed.wrapping_add(2) | 1) & !eo_props::boats::AFLOAT_BIT;
+                    }
+                    GpuLampLight {
+                        pos: [l.pos[0] as f32, l.pos[1] as f32, l.pos[2] as f32],
+                        range: l.range_m,
+                        colour: l.colour_linear,
+                        intensity: l.intensity,
+                        angle: l.angle,
+                        penumbra: l.penumbra,
+                        decay: l.decay,
+                        source_lift: (head_h * 0.57) as f32,
+                        kind: Model::LampBanner as u32,
+                        pad: [0, seed, 0],
+                    }
+                } else {
+                    // Recessed Fillmore Bridge canopy LED practicals (L3) & warm 2700K architectural
+                    // landmark lights (L5: The Fillmore marquee, red AMC sign, Japantown lanterns,
+                    // backlit NextMuni totems, Bay Wheels kiosk).
+                    GpuLampLight {
+                        pos: [l.pos[0] as f32, l.pos[1] as f32, l.pos[2] as f32],
+                        range: l.range_m,
+                        colour: l.colour_linear,
+                        intensity: l.intensity,
+                        angle: l.angle,
+                        penumbra: l.penumbra,
+                        decay: l.decay,
+                        source_lift: 0.0,
+                        kind: eo_render::landmarks::LIGHT_KIND_LANDMARK,
+                        pad: [0; 3],
+                    }
+                };
+                fillmore_geary_lights
+                    .entry(eo_street::tile_key(l.pos[0], l.pos[2]))
+                    .or_default()
+                    .push(gpu_light);
+            }
+        }
         let gas_station_exclusions = world
             .gas_station
             .as_ref()
@@ -1368,7 +1461,7 @@ impl PropsRuntime {
                         heroes: heroes.as_deref().map(|h| h.as_slice()),
                         leaf_pbr: p2.leaf_pbr && arbor.is_some(),
                         tree_impostors: ti_on,
-                        switchback_plants: street.switchbacks_active() || !russian_hill_plants.is_empty(),
+                        switchback_plants: street.switchbacks_active() || !russian_hill_plants.is_empty() || !fillmore_geary_plants.is_empty() || eo_landmarks::fillmore_geary_detail::enabled(),
                         vlog_street_assets: eo_props::vlog_street_props::enabled(),
                         street_props_4k: eo_assets::street_props_4k::enabled(),
                     };
@@ -1514,7 +1607,7 @@ impl PropsRuntime {
                         lib2::SF_BIGBELLY_BIN,
                     ]
                     .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
-                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants };
+                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants, fillmore_geary_plants, fillmore_geary_lights };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
                     let ti = match (&facts.ti, &ez) {
@@ -1580,6 +1673,43 @@ impl PropsRuntime {
                     }
                     eprintln!("props2: library ready in {library_ms:.0} ms ({} meshes, {} tree species, {} sign variants)", lib.meshes.len(), facts.species, facts.sign_variants);
                     let mut fences = crate::yards::fence_instances(&world); // `--yard-detail`
+                    if p2.tree_nursery {
+                        // Attach only after the cached library has been read. Share the existing
+                        // static instance upload. These are never part of inventory or tile saves.
+                        let base = eo_render::photoreal_trees::nursery::append(&mut lib, &paths.repo_root)?;
+                        let scale = eo_data::groundscale::scale();
+                        // Midpoint of the surveyed cycling oval in golden-gate-park-cycle-alignment.json.
+                        let z = 1086.174 * scale;
+                        for (i, name) in eo_render::photoreal_trees::nursery::SPECIMENS.iter().enumerate() {
+                            let x = -6455.476 * scale + (i as f64 - 1.5) * 30.;
+                            let pos = [x as f32, world.ground(x, z) as f32, z as f32];
+                            eprintln!("tree nursery preview {name} at {pos:?}");
+                            fences.push(GpuPropInstance {
+                                pos, yaw: 0., scale: [1.; 3], model: base + i as u32,
+                                variant: 0, lamp: 0, slope: 0., pad: 0,
+                            });
+                        }
+                    }
+                    if p2.tree_collection {
+                        let slots = eo_render::photoreal_trees::nursery::append_collection(&mut lib)?;
+                        let scale = eo_data::groundscale::scale();
+                        let count = slots.len();
+                        for (i, (_, model)) in slots.into_iter().enumerate() {
+                            // Eight rows on each side of the four originals, in catalogue order.
+                            let x = -6455.476 * scale + (i % 27) as f64 * 10. - 130.;
+                            let bank = if i < 216 { -1. } else { 1. };
+                            let z = 1086.174 * scale + bank * (20. + (i / 27 % 8) as f64 * 9.);
+                            fences.push(GpuPropInstance {
+                                pos: [x as f32, world.ground(x,z) as f32, z as f32],
+                                yaw: 0., scale: [1.; 3], model,
+                                variant: 0, lamp: 0, slope: 0., pad: 0,
+                            });
+                        }
+                        eprintln!("collection display: {count} profiles");
+                    }
+                    if (p2.tree_collection || p2.tree_nursery) && let Some(limits) = eo_render::props::survey_limits() {
+                        eo_render::props::check_survey_buffers(&lib, limits)?;
+                    }
                     // the 7th & Harrison underpass's chain-link fences (`--underpass-dressing`), in the same block.
                     fences.extend(crate::underpass::instances(&world, &eo_data::geo::GeoFrame::of_city(&city.meta)));
                     if crate::solids::props_wanted() && crate::solids::prop_solids().get().is_none() {
@@ -3111,6 +3241,67 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         vegetation::retain_rooted(roads, &mut plants);
         props.retain(|p| !matches!(p.model, Model::Tree | Model::Palm) || roads.terrain_cut_at(p.pos[0], p.pos[2]).is_none());
     }
+    if eo_landmarks::fillmore_geary_detail::enabled() {
+        // Keep depressed Geary Blvd expressway lanes & retaining-wall gutters clear of stray
+        // sidewalk furniture (hydrants, tow-away parking signs, waste bins, meters) while
+        // preserving center-median guide/regulatory signs (`|lz| <= 2.2 m`) and upper frontage
+        // sidewalks (`|lz| >= 12.6 m`).
+        let s_end = eo_data::groundscale::plan(eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_S_SURVEYED);
+        let n_end = eo_data::groundscale::plan(eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_N_SURVEYED);
+        let ox = 0.5 * (s_end[0] + n_end[0]);
+        let oz = 0.5 * (s_end[1] + n_end[1]);
+        let sx = s_end[0] - n_end[0];
+        let sz = s_end[1] - n_end[1];
+        let span = sx.hypot(sz).max(1.0);
+        let (vx, vz) = (sx / span, sz / span);
+        let (ux, uz) = (vz, -vx);
+        let bridge_min_y = 35.0 * eo_data::groundscale::height_scale();
+        props.retain(|p| {
+            let gutter_prop = matches!(
+                p.model,
+                Model::Hydrant
+                    | Model::WasteBin
+                    | Model::Bench
+                    | Model::Mailbox
+                    | Model::ParkingMeter
+                    | Model::PayStation
+                    | Model::NewsBox
+                    | Model::BikeRack
+                    | Model::Planter
+                    | Model::TreeBasin
+                    | Model::Bollard
+                    | Model::BusStopFlag
+                    | Model::Standpipe
+                    | Model::SignPost
+                    | Model::SignPlate
+            );
+            if !gutter_prop {
+                return true;
+            }
+            // Preserve elevated Fillmore Street Bridge deck furniture (benches, bus stop flags,
+            // Bigbelly bins, signs at y ~ 38.5 m) while keeping the sunken Geary trench floor
+            // (y ~ 32 m) clear of stray gutter props.
+            if p.pos[1] >= bridge_min_y {
+                return true;
+            }
+            let dx = p.pos[0] - ox;
+            let dz = p.pos[2] - oz;
+            let lx = dx * ux + dz * uz;
+            let lz = dx * vx + dz * vz;
+            // Exclude stray hydrants, poles, bins, and planters across the full Steiner-to-Webster
+            // depressed Geary trench (`±130 m`) up to and flush against both retaining wall faces.
+            !(lx.abs() <= 130.0 && lz.abs() > 2.2 && lz > -9.85 && lz < 10.85)
+        });
+        // Keep sunken Geary trench, Fillmore Bridge, North Geary Rapid terracotta-red bus lane
+        // (`NO PARKING — TOW AWAY`), SE `38/38R` bus stop, Steiner St green Class II bike lane,
+        // and SW Fillmore×Geary crosswalk + 6 m daylighting buffer clear of static parked cars
+        // while preserving legal SW (The Fillmore) and SE (Webster Tower, `lx >= +62 m`) stalls.
+        // Shares exact geometry contract with `eo_sim::stalls::is_fillmore_geary_no_parking`.
+        parked.retain(|c| !eo_sim::stalls::is_fillmore_geary_no_parking([c.pos[0] as f64, c.pos[2] as f64]));
+        // Note: All Fillmore–Geary DataSF street trees (`Platanus`, `Eucalyptus nicholii`, `Podocarpus`,
+        // `Prunus`, `Fraxinus`, `Pyrus`) + flush cast-iron tree grates are placed natively by `eo-props`
+        // strictly on outer storefront sidewalks (`|lz| >= 21.5 m`, zero trees on the slim retaining walls).
+    }
     if let Some(sm) = &facts.supermarket {
         // (`--supermarket`) nothing of the street's on the market's floor or in its doorway
         props.retain(|p| !prop_blocked_by_supermarket(sm, p.pos));
@@ -3228,6 +3419,26 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     if let Some(rh_plants) = facts.russian_hill_plants.get(&key) {
         for sp in rh_plants {
             let name = if sp.is_hedge { "russian-hill border hedge" } else { "russian-hill garden bush" };
+            *extra_counts.entry(name).or_insert(0) += 1;
+            instances.push(GpuPropInstance {
+                pos: [sp.pos[0] as f32, sp.pos[1] as f32, sp.pos[2] as f32],
+                yaw: sp.yaw,
+                scale: sp.scale,
+                model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
+                variant: sp.seed & 255,
+                lamp: vegetation::pack_tint(sp.tint),
+                slope: 0.0,
+                pad: vegetation::pack_grad(sp.grad),
+            });
+        }
+    }
+    // Fillmore–Geary slim retaining-wall 0.5 m planter trough shrubs (*Agapanthus*, pittosporum,
+    // cascading rosemary/ivy) & Webster Tower courtyard shrubs routed directly from
+    // `eo-landmarks::fillmore_geary_detail` through `switchback_plants` GPU instancing
+    // (same `CorridorPlant` pattern as `russian_hill_plants`, empty when `--no-fillmore-geary-detail`).
+    if let Some(fg_plants) = facts.fillmore_geary_plants.get(&key) {
+        for sp in fg_plants {
+            let name = if sp.is_hedge { "fillmore-geary planter hedge" } else { "fillmore-geary parapet shrub" };
             *extra_counts.entry(name).or_insert(0) += 1;
             instances.push(GpuPropInstance {
                 pos: [sp.pos[0] as f32, sp.pos[1] as f32, sp.pos[2] as f32],
@@ -3532,6 +3743,11 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 });
             }
         }
+    }
+    if !eo_render::look::shader_features().source_lighting
+        && let Some(fg_lights) = facts.fillmore_geary_lights.get(&key)
+    {
+        lights.extend_from_slice(fg_lights);
     }
     // the street overhead of this tile.
     let t1 = Instant::now();

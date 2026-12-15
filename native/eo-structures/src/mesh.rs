@@ -202,6 +202,7 @@ pub(crate) fn strip(b: &mut Builder, sw: &Sweep, idx: &[usize], class: Structure
 /// the underside dropped to the ground.
 fn outline(sw: &Sweep, st: &Station, dims: &Dims, lod: u8) -> Vec<P> {
     let h = st.half;
+    let u_off = sw.u_offset;
     let bw = dims.barrier_base;
     let distant_surface = crate::sweep::distant_road_surfaces();
     let hb_full = dims.barrier_h;
@@ -224,10 +225,10 @@ fn outline(sw: &Sweep, st: &Station, dims: &Dims, lod: u8) -> Vec<P> {
     let mut half_side: Vec<P> = vec![];
     for (side, sgn) in [(0usize, 1.0f64), (1, -1.0)] {
         // (an edge a merged major covers sinks under its surface.)
-        let covered = if side == 0 { st.clip[1] < h - 1e-6 } else { st.clip[0] > -h + 1e-6 };
+        let covered = if side == 0 { st.clip[1] < u_off + h - 1e-6 } else { st.clip[0] > u_off - h + 1e-6 };
         let inside = st.merge_inside[side];
         let fascia = if inside { h } else { h + bw };
-        let ye = (if lod == 2 && !inside && !distant_surface { st.y } else { sw.top(st, sw.clamp_u(st, sgn * h)) }) - if covered || inside { GORE_SINK_M } else { 0.0 };
+        let ye = (if lod == 2 && !inside && !distant_surface { st.y } else { sw.top(st, sw.clamp_u(st, u_off + sgn * h)) }) - if covered || inside { GORE_SINK_M } else { 0.0 };
         let hb = if st.barrier[side] { hb_full } else { 0.0 };
         let off = if hb_full > 0.0 { lean * hb / hb_full } else { 0.0 };
         let ground_side = (st.ground[if side == 0 { 2 } else { 0 }] - EMBED_M).min(ye - te);
@@ -279,7 +280,7 @@ fn outline(sw: &Sweep, st: &Station, dims: &Dims, lod: u8) -> Vec<P> {
             }
         }
         for q in pts.iter_mut() {
-            q.u *= sgn;
+            q.u = q.u * sgn + u_off;
         }
         if side == 0 {
             half_side = pts;
@@ -295,11 +296,12 @@ fn outline(sw: &Sweep, st: &Station, dims: &Dims, lod: u8) -> Vec<P> {
 /// leaves to it, `Station::clip`, warped to meet the major there).
 pub(crate) fn deck_top(sw: &Sweep, st: &Station, lod: u8, gutter: f64, barrier: f64) -> Vec<P> {
     let h = st.half;
-    let clipped = [st.clip[0] > -h + 1e-6, st.clip[1] < h - 1e-6];
+    let off = sw.u_offset;
+    let clipped = [st.clip[0] > off - h + 1e-6, st.clip[1] < off + h - 1e-6];
     let us: Vec<f64> = match lod {
-        0 => crate::sweep::deck_offsets(h, gutter).map(|u| sw.clamp_u(st, u)).collect(),
+        0 => crate::sweep::deck_offsets_at(h, gutter, off).map(|u| sw.clamp_u(st, u)).collect(),
         1 => vec![st.clip[0], st.clip[1]],
-        _ => vec![if clipped[0] { st.clip[0] } else { -(h + barrier) }, if clipped[1] { st.clip[1] } else { h + barrier }],
+        _ => vec![if clipped[0] { st.clip[0] } else { off - (h + barrier) }, if clipped[1] { st.clip[1] } else { off + h + barrier }],
     };
     us.into_iter().map(|u| p(u, if lod == 2 && !clipped[0] && !clipped[1] && st.bank == 0.0 { st.y } else { sw.top(st, u) }, 0.0)).collect()
 }
@@ -315,23 +317,38 @@ fn pavement_lod(sw: &Sweep, lod: u8) -> u8 {
 
 /// Draw the pavement in runs of its source tint.
 pub(crate) fn pavement(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8, dims: &Dims) {
-    let span = |i: usize| {
-        let (a, b) = (&sw.st[idx[i]], &sw.st[idx[i + 1]]);
-        piece_index(c, (a.s + b.s) / 2.0)
+    let concrete_road = sw.concrete_deck && sw.draw != Draw::Tunnel;
+    let c_span = concrete_road.then(|| crate::fillmore_bridge::concrete_span(c.length()));
+    let span = |i: usize| -> (usize, bool) {
+        let (a, z) = (&sw.st[idx[i]], &sw.st[idx[i + 1]]);
+        let smid = (a.s + z.s) / 2.0;
+        let in_concrete = c_span.is_some_and(|(s0, s1)| smid >= s0 && smid <= s1);
+        (piece_index(c, smid), in_concrete)
     };
     let profile = pavement_lod(sw, lod);
     let first_vertex = b.m.colors.len();
     let mut start = 0;
     while start + 1 < idx.len() {
-        let piece = span(start);
+        let (piece, in_concrete) = span(start);
         let mut end = start + 1;
-        while end + 1 < idx.len() && span(end) == piece {
+        while end + 1 < idx.len() && span(end) == (piece, in_concrete) {
             end += 1;
         }
         let begin = b.m.colors.len();
-        strip(b, sw, &idx[start..=end], StructureClass::DeckSurface, sw.asphalt[piece],
+        let rgb = if in_concrete {
+            crate::fillmore_bridge::CONCRETE_DECK_RGB
+        } else if concrete_road {
+            crate::fillmore_bridge::DARK_ASPHALT_RGB
+        } else {
+            sw.asphalt[piece]
+        };
+        strip(b, sw, &idx[start..=end], StructureClass::DeckSurface, rgb,
             &|st| deck_top(sw, st, profile, sw.cross[1], dims.barrier_base));
-        if sw.east_pavement && sw.draw != Draw::Tunnel {
+        if in_concrete {
+            for color in &mut b.m.colors[begin..] {
+                *color = (*color & 0x00ff_ffff) | (u32::from(crate::CONCRETE_DECK_PAVING_ALPHA) << 24);
+            }
+        } else if sw.east_pavement && sw.draw != Draw::Tunnel {
             for color in &mut b.m.colors[begin..] {
                 *color = (*color & 0x00ff_ffff) | (u32::from(crate::EAST_SPAN_PAVING_ALPHA) << 24);
             }
@@ -413,7 +430,7 @@ fn deck_y(sw: &Sweep, st: &Station, lod: u8, gutter: f64, barrier: f64, u: f64) 
 /// `run` draws, so what lies on it never dips into it), and where the
 /// diagonal of the deck quad under offset `u` crosses it between stations
 /// (a point paint must have to follow the two triangles).
-struct DeckGrid<'a> {
+pub(crate) struct DeckGrid<'a> {
     sw: &'a Sweep,
     idx: &'a [usize],
     lod: u8,
@@ -421,7 +438,11 @@ struct DeckGrid<'a> {
     barrier: f64,
 }
 
-impl DeckGrid<'_> {
+impl<'a> DeckGrid<'a> {
+    pub(crate) fn new(sw: &'a Sweep, idx: &'a [usize], lod: u8, gutter: f64, barrier: f64) -> Self {
+        Self { sw, idx, lod, gutter, barrier }
+    }
+
     /// The step of `idx` holding `s`: (position, its two stations).
     fn step(&self, s: f64) -> usize {
         let n = self.idx.len();
@@ -432,7 +453,7 @@ impl DeckGrid<'_> {
         q
     }
 
-    fn y(&self, s: f64, u: f64) -> f64 {
+    pub(crate) fn y(&self, s: f64, u: f64) -> f64 {
         let st = self.sw.lerp(s);
         let q = self.step(s);
         let (a, b) = (&self.sw.st[self.idx[q]], &self.sw.st[self.idx[q + 1]]);
@@ -460,7 +481,7 @@ impl DeckGrid<'_> {
 
     /// Stations between `s0` and `s1` (one step) where offset `u` crosses a
     /// deck quad's diagonal.
-    fn diagonals(&self, s0: f64, s1: f64, u: f64) -> Vec<f64> {
+    pub(crate) fn diagonals(&self, s0: f64, s1: f64, u: f64) -> Vec<f64> {
         let q = self.step((s0 + s1) / 2.0);
         let (a, b) = (&self.sw.st[self.idx[q]], &self.sw.st[self.idx[q + 1]]);
         if b.s - a.s < 1e-9 {
@@ -527,6 +548,10 @@ pub(crate) fn near_deck_height(sw: &Sweep, s: f64, x: f64, z: f64) -> Option<f64
 /// pattern from the chain's start, solid lines whole. Every vertex lies on
 /// the deck as drawn, `PAINT_LIFT_M` above it.
 pub(crate) fn paint(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], dims: &Dims, lod: u8) {
+    if sw.concrete_deck && sw.draw != Draw::Tunnel {
+        crate::fillmore_bridge::emit_bridge_markings(b, sw, idx, dims, lod);
+        return;
+    }
     let edges_only = lod > 0;
     let grid = DeckGrid { sw, idx, lod, gutter: sw.cross[1], barrier: dims.barrier_base };
     let (s_lo, s_hi) = (sw.st[idx[0]].s, sw.st[*idx.last().unwrap()].s);
@@ -611,9 +636,15 @@ fn joints(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], last: bool) {
     let grid = DeckGrid { sw, idx, lod: 0, gutter: sw.cross[1], barrier: 0.0 };
     let len = c.length();
     let mut at: Vec<f64> = c.supports.iter().filter(|x| x.joint).map(|x| x.s).collect();
-    for (e, end) in c.ends.iter().enumerate() {
-        if end.kind != EndKind::Free {
-            at.push(if e == 0 { JOINT_W_M / 2.0 } else { len - JOINT_W_M / 2.0 });
+    if sw.concrete_deck && sw.draw != Draw::Tunnel {
+        let (s_c0, s_c1) = crate::fillmore_bridge::concrete_span(len);
+        at.push(s_c0);
+        at.push(s_c1);
+    } else {
+        for (e, end) in c.ends.iter().enumerate() {
+            if end.kind != EndKind::Free {
+                at.push(if e == 0 { JOINT_W_M / 2.0 } else { len - JOINT_W_M / 2.0 });
+            }
         }
     }
     for s in at {
@@ -648,7 +679,14 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
     if lod == 0 {
         joints(b, sw, c, idx, last);
     }
-    strip(b, sw, idx, StructureClass::Concrete, sw.tint, &|st| outline(sw, st, dims, lod));
+    if crate::stockton_tunnel::is_garage_ramp(c) {
+        strip(b, sw, idx, StructureClass::Concrete, crate::stockton_tunnel::RAMP_CONCRETE_RGB, &|st| {
+            crate::stockton_tunnel::cantilever_outline(sw, st, lod)
+        });
+        crate::stockton_tunnel::cantilever_top_rail(b, sw, idx, lod);
+    } else {
+        strip(b, sw, idx, StructureClass::Concrete, sw.tint, &|st| outline(sw, st, dims, lod));
+    }
 }
 
 pub(crate) fn piece_index(c: &Chain, s: f64) -> usize {
@@ -657,29 +695,36 @@ pub(crate) fn piece_index(c: &Chain, s: f64) -> usize {
 
 /// A closed face across the chain at a station (an end), as a fan from a
 /// point just under the deck top; `out` is the side it faces.
-fn end_face(b: &mut Builder, sw: &Sweep, st: &Station, dims: &Dims, lod: u8, out: V3) {
-    let mut ring = outline(sw, st, dims, lod);
+fn end_face(b: &mut Builder, sw: &Sweep, c: &Chain, st: &Station, dims: &Dims, lod: u8, out: V3) {
+    let cantilever = crate::stockton_tunnel::is_garage_ramp(c);
+    let mut ring = if cantilever {
+        crate::stockton_tunnel::cantilever_outline(sw, st, lod)
+    } else {
+        outline(sw, st, dims, lod)
+    };
+    let tint = if cantilever { crate::stockton_tunnel::RAMP_CONCRETE_RGB } else { sw.tint };
     // the body without the barriers (their end faces follow): from the +n
     // deck edge round to the -n deck edge, then back along the deck top.
     let h = st.half;
+    let off = sw.u_offset;
     let bw = dims.barrier_base;
     let distant_surface = crate::sweep::distant_road_surfaces();
     let skip = if lod < 2 { 3 } else if distant_surface { 2 } else { 1 };
     let n = ring.len();
     let body: Vec<P> = if n > 2 * skip { ring.drain(skip..n - skip).collect() } else { ring };
-    let mut poly = vec![p(h + bw, sw.top(st, h), 0.3)];
+    let mut poly = vec![p(off + h + bw, sw.top(st, off + h), 0.3)];
     poly.extend(body);
-    poly.push(p(-(h + bw), sw.top(st, -h), 0.3));
+    poly.push(p(off - (h + bw), sw.top(st, off - h), 0.3));
     let deck = deck_top(sw, st, if distant_surface { 0 } else { lod }, sw.cross[1], bw);
     let lowest = deck.iter().map(|q| q.y).fold(st.y, f64::min);
     // Close the concrete against the actual pavement, including its crown
     // and gutters. A chord across the edges can stand above the driven lane.
     if st.crown != [0.0; 2] || st.meet.iter().any(|v| v.is_finite()) {
-        poly.extend(deck.iter().filter(|q| q.u > -h && q.u < h).copied());
+        poly.extend(deck.iter().filter(|q| q.u > off - h && q.u < off + h).copied());
     }
-    let centre = p(0.0, lowest - 0.1_f64.min(st.depth * 0.5).max(0.05), 0.3);
-    let vc = b.v(st.at(centre.u, centre.y), out, sw.tint, 0.35, [0.0, centre.y - st.y], StructureClass::Concrete);
-    let vs: Vec<u32> = poly.iter().map(|q| b.v(st.at(q.u, q.y), out, sw.tint, q.wear.max(0.35), [q.u, q.y - st.y], StructureClass::Concrete)).collect();
+    let centre = p(off, lowest - 0.1_f64.min(st.depth * 0.5).max(0.05), 0.3);
+    let vc = b.v(st.at(centre.u, centre.y), out, tint, 0.35, [off, centre.y - st.y], StructureClass::Concrete);
+    let vs: Vec<u32> = poly.iter().map(|q| b.v(st.at(q.u, q.y), out, tint, q.wear.max(0.35), [q.u, q.y - st.y], StructureClass::Concrete)).collect();
     for i in 0..vs.len() {
         let j = (i + 1) % vs.len();
         b.tri([vc, vs[i], vs[j]], out);
@@ -690,24 +735,29 @@ fn end_face(b: &mut Builder, sw: &Sweep, st: &Station, dims: &Dims, lod: u8, out
             if !st.barrier[side] {
                 continue;
             }
-            let ye = sw.top(st, sgn * h);
-            let lean = if lod == 0 { bw - dims.barrier_top } else { 0.0 };
-            let pts = [p(h, ye, 0.4), p(h + lean, ye + dims.barrier_h, 0.2), p(h + bw, ye + dims.barrier_h, 0.2), p(h + bw, ye, 0.3)];
-            let vs: Vec<u32> = pts.iter().map(|q| b.v(st.at(sgn * q.u, q.y), out, sw.tint, q.wear, [sgn * q.u, q.y - st.y], StructureClass::Concrete)).collect();
+            let ye = sw.top(st, off + sgn * h);
+            let (bw_s, hb_s, lean_s) = if cantilever {
+                let is_east = (sgn * st.nx) >= 0.0;
+                (if is_east { 0.34 } else { 0.24 }, if is_east { 0.58 } else { 0.72 }, 0.04)
+            } else {
+                (bw, dims.barrier_h, if lod == 0 { bw - dims.barrier_top } else { 0.0 })
+            };
+            let pts = [p(h, ye, 0.4), p(h + lean_s, ye + hb_s, 0.2), p(h + bw_s, ye + hb_s, 0.2), p(h + bw_s, ye, 0.3)];
+            let vs: Vec<u32> = pts.iter().map(|q| b.v(st.at(off + sgn * q.u, q.y), out, tint, q.wear, [off + sgn * q.u, q.y - st.y], StructureClass::Concrete)).collect();
             b.quad([vs[0], vs[1], vs[2], vs[3]], out);
         }
     }
 }
 
 /// The face closing a chain's end (Free, Landmark and Paved ends).
-pub(crate) fn end(b: &mut Builder, sw: &Sweep, e: usize, lod: u8, dims: &Dims) {
+pub(crate) fn end(b: &mut Builder, sw: &Sweep, c: &Chain, e: usize, lod: u8, dims: &Dims) {
     if sw.ends[e] == EndKind::Shared || sw.bridge_tunnel_handoff[e] || sw.draw == Draw::Landmark {
         return;
     }
     let st = if e == 0 { sw.st[0] } else { *sw.st.last().unwrap() };
     let t = norm([st.tx, 0.0, st.tz]);
     let out = if e == 0 { scale(t, -1.0) } else { t };
-    end_face(b, sw, &st, dims, lod, out);
+    end_face(b, sw, c, &st, dims, lod, out);
 }
 
 /// A prism along the chain from station `s0` to `s1`: a closed outline in

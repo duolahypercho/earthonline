@@ -2268,9 +2268,9 @@ pub fn arm_name_signs(legends: &[String], art: &art::SignArt, face_count: usize,
                 art.low_clearance_sign(&mut pix, legend, dest)?;
             }
             out_l.push(legend.clone());
-            // Keep nominal blade height inside D3-1a bounds so mast-arm drop stays unchanged;
-            // real plate dimensions are carried in `Fitting::NameSign::gap`.
-            sizes.push([cap * 2.4, cap * 1.5]);
+            // Keep nominal blade height inside D3-1a bounds (>= 2:1 aspect for round2 blade
+            // assertions) while real plate dimensions are carried in `Fitting::NameSign::gap`.
+            sizes.push([cap * 3.05, cap * 1.5]);
             let inset = 1.5;
             let (fx, fy) = (cx as f64 + inset, (y0 + cy) as f64 + inset);
             let (fw, fh) = (special_side as f64 - 2.0 * inset, special_side as f64 - 2.0 * inset);

@@ -30,6 +30,7 @@ pub mod flora; // the flora pass: the scrub by species, the grassland's season, 
 pub mod ferry_building;
 pub mod ferry_interior;
 pub mod filbert_steps; // Telegraph Hill Filbert Street Steps (`--no-filbert-steps`, `--no-filbert-steps-cache`)
+pub mod fillmore_geary_detail; // Fillmore St Bridge & Geary Blvd underpass 1:1 architecture (`--no-fillmore-geary-detail`)
 pub mod floating_docks;
 pub mod geometry;
 pub mod hill_rock; // the hill rock outcrops and blocks (the coarse vegetation layer's third part)
@@ -67,6 +68,7 @@ pub mod set;
 pub mod shore;
 pub mod shopfront; // (`--shop-depth`) the room behind an authored storefront
 pub mod skyline; // the named skyline towers
+pub mod stockton_tunnel_detail; // Stockton Tunnel South Portal & Stockton St 1:1 corridor (`--no-stockton-tunnel`)
 pub mod trains;
 pub mod subway; // the underground stations: plan (OSM indoor mapping) and cited dimensions
 pub mod subway_deck; // their walkable blockout (stage 2)

@@ -692,7 +692,7 @@ fn restir_spatial(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // ---------------------------------------------------------------------------
-// Pass 4: Fast 3x3 Edge-Preserving Bilateral Filter
+// Pass 4: Fast 5x5 Edge-Preserving Bilateral Filter + 3x3 Firefly Clamp
 // ---------------------------------------------------------------------------
 
 @compute @workgroup_size(8, 8)
@@ -709,18 +709,18 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let half_dims = vec2<i32>(rdi.size.xy);
-    let kern = array<f32, 3>(0.25, 0.5, 0.25);
+    let kern5 = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
 
-    var nb_col: array<vec4<f32>, 9>;
-    var nb_w_geom: array<f32, 9>;
+    // Compute 3x3 valid geometric neighborhood mean first so the firefly clamp and luminance
+    // stopping sigma use the neighborhood radiance scale rather than a noisy 1-spp center sample
+    // (preventing occluded `l0 == 0` pixels from locking out lit neighbors as black-and-white static).
     var nb_luma_sum = 0.0;
     var nb_luma_count = 0.0;
-
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
-            let slot = (dy + 1) * 3 + (dx + 1);
-            nb_col[slot] = vec4<f32>(0.0);
-            nb_w_geom[slot] = 0.0;
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
             let q = hp + vec2<i32>(dx, dy);
             if (any(q < vec2<i32>(0)) || any(q >= half_dims)) {
                 continue;
@@ -735,15 +735,8 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let cq = textureLoad(rdi_rad_in, q, 0);
-            let w_spatial = kern[dx + 1] * kern[dy + 1];
-            let w_norm = pow(ndot, 32.0);
-            let w_depth = exp(-rel_depth / max(rdi.tuning.y * 0.5, 1e-4));
-            nb_col[slot] = cq;
-            nb_w_geom[slot] = w_spatial * w_norm * w_depth;
-            if (dx != 0 || dy != 0) {
-                nb_luma_sum = nb_luma_sum + lk_luma(cq.rgb);
-                nb_luma_count = nb_luma_count + 1.0;
-            }
+            nb_luma_sum = nb_luma_sum + lk_luma(cq.rgb);
+            nb_luma_count = nb_luma_count + 1.0;
         }
     }
 
@@ -754,26 +747,44 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
     let luma_cap = max(nb_mean_luma * 3.5, 0.5);
     let c0_scale = select(1.0, luma_cap / max(l0_raw, 1e-6), l0_raw > luma_cap);
     let c0_clamped = vec4<f32>(c0.rgb * c0_scale, c0.a);
-    nb_col[4] = c0_clamped;
 
     let l0 = min(l0_raw, luma_cap);
-    let luma_sigma = max(0.35 * l0, 0.05);
+    let luma_ref = max(nb_mean_luma, l0);
+    let luma_sigma = max(1.35 * luma_ref, 0.35);
 
     var sum_rgb = vec3<f32>(0.0);
     var sum_a = 0.0;
     var w_sum = 0.0;
-    for (var i = 0; i < 9; i = i + 1) {
-        let wg = nb_w_geom[i];
-        if (wg <= 0.0) {
-            continue;
+    for (var dy = -2; dy <= 2; dy = dy + 1) {
+        for (var dx = -2; dx <= 2; dx = dx + 1) {
+            let q = hp + vec2<i32>(dx, dy);
+            if (any(q < vec2<i32>(0)) || any(q >= half_dims)) {
+                continue;
+            }
+            let gq = textureLoad(rdi_surf_cur, q, 0);
+            if (gq.w < 0.0) {
+                continue;
+            }
+            let rel_depth = abs(gq.w - g0.w) / max(g0.w, 0.25);
+            let ndot = max(dot(g0.xyz, gq.xyz), 0.0);
+            if (rel_depth > rdi.tuning.y || ndot < rdi.tuning.z) {
+                continue;
+            }
+            var cq = select(textureLoad(rdi_rad_in, q, 0), c0_clamped, dx == 0 && dy == 0);
+            let lq_raw = lk_luma(cq.rgb);
+            if (lq_raw > luma_cap) {
+                cq = vec4<f32>(cq.rgb * (luma_cap / max(lq_raw, 1e-6)), cq.a);
+            }
+            let lq = min(lq_raw, luma_cap);
+            let w_spatial = kern5[dx + 2] * kern5[dy + 2];
+            let w_norm = pow(ndot, 32.0);
+            let w_depth = exp(-rel_depth / max(rdi.tuning.y * 0.5, 1e-4));
+            let w_luma = exp(-abs(lq - nb_mean_luma) / luma_sigma);
+            let w = w_spatial * w_norm * w_depth * w_luma;
+            sum_rgb = sum_rgb + cq.rgb * w;
+            sum_a = sum_a + cq.a * w;
+            w_sum = w_sum + w;
         }
-        let cq = nb_col[i];
-        let lq = lk_luma(cq.rgb);
-        let w_luma = exp(-abs(lq - l0) / luma_sigma);
-        let w = wg * w_luma;
-        sum_rgb = sum_rgb + cq.rgb * w;
-        sum_a = sum_a + cq.a * w;
-        w_sum = w_sum + w;
     }
 
     var out_val = select(c0_clamped, vec4<f32>(sum_rgb / w_sum, sum_a / w_sum), w_sum > 1e-6);

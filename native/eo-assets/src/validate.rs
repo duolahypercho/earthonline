@@ -357,6 +357,8 @@ mod tests {
         let uvs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
         let idx = [0, 1, 2];
         let good_mat = CookedMaterial {
+            extensions: Default::default(),
+            extension_maps: Vec::new(),
             name: "stone".into(),
             base_color: [0.42, 0.40, 0.38, 1.0],
             metallic: 0.0,

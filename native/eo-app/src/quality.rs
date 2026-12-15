@@ -546,8 +546,8 @@ pub struct Switches {
     headlight_shadows: Option<u8>,
     lit_fog: Option<u8>,
     smooth_time: Option<bool>,
-    ground_transport: bool,
     ground_bounce: Option<bool>,
+    ground_transport: bool,
     // the ray-traced diffuse light (`--rt-gi`, `--no-rt-gi`; no tier sets it).
     rt_gi: Option<bool>,
     // the ray-traced reflections (`--rt-reflect`, `--no-rt-reflect`; no tier sets it).
@@ -570,6 +570,10 @@ pub struct Switches {
     rt_refine: Option<bool>,
     // true 3D hardware ray-traced glass reflections (`--glass-rt`, `--no-glass-rt`; no tier sets it).
     glass_rt: Option<bool>,
+    physical_materials: Option<bool>,
+    surface_lighting: Option<bool>,
+    stable_reflections: Option<bool>,
+    brushed_metal: Option<bool>,
     // primary hardware ray-traced sun shadows (`--rt-shadows`, `--no-rt-shadows`; no tier sets it).
     rt_shadows: Option<bool>,
     // real per-frame `lt_frame` local lights inside `RtScene` (`--rt-local-lights`, `--no-rt-local-lights`; default true when RT is active).
@@ -606,9 +610,16 @@ pub struct Switches {
     global_patina: Option<bool>,
     // (`--ms-ggx` / `--no-ms-ggx`, SU1) the GGX lobe's multiple-scattering term (eo-render brdf.rs; opt-in, off in all tiers).
     ms_ggx: Option<bool>,
+    pbr: eo_render::brdf::PbrFeatures,
+    pbr_lighting: bool,
+    pbr_soft_given: bool,
+    pbr_ao_off: bool,
+    pbr_foliage_off: bool,
     // (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2) kit finishes with no scan take their kind's scan class (eo-render cc0.rs; opt-in).
     kit_scan_gaps: Option<bool>,
     subway_seen: bool,
+    enterable_houses_seen: bool,
+    house_interior_detail_off: bool,
     // analytical neon sign local lights & wet streaks (`--neon-lights`, `--no-neon-lights`; high and hyper).
     neon_lights: Option<bool>,
     // explicit coastal/damp wetness override 0..=1 (`--wet [0..1]`, `--no-wet`; no tier sets it).
@@ -642,10 +653,11 @@ pub struct Switches {
     shafts: Option<bool>,
     god_rays: Option<bool>,
     marine_fog: Option<bool>,
-    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--cmaa2`, `--taa-polish`, `--render-scale`/`--taau`/`--ssaa`, `--dynamic-res`/`--drs-min`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
+    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--cmaa2`, `--metalfx`, `--taa-polish`, `--render-scale`/`--taau`/`--ssaa`, `--dynamic-res`/`--drs-min`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
     taa: Option<bool>,
     tsr: Option<bool>,
     cmaa2: Option<bool>,
+    metalfx: Option<bool>,
     taa_polish: Option<bool>,
     render_scale: Option<f32>,
     drs_target_fps: Option<f32>,
@@ -809,6 +821,49 @@ impl Switches {
     /// `--no-contact-shadows`, `--sky-quality` and `--no-sky` are noted (the
     /// tier then leaves what they set) and left to the caller.
     pub fn take(&mut self, flag: &str, next: Option<&str>) -> Result<Option<usize>> {
+        use eo_render::brdf::PbrFeatures as Pbr;
+        let (on, name) = match flag.strip_prefix("--no-") {
+            Some(s) => (false, s),
+            None => (true, flag.strip_prefix("--").unwrap_or("")),
+        };
+        if name == "pbr-lighting" {
+            self.pbr_lighting = on;
+            return Ok(Some(0));
+        }
+        if name == "soft-shadows" { self.pbr_soft_given = true; }
+        if flag == "--no-ao" { self.pbr_ao_off = true; }
+        if name == "foliage-light" { self.pbr_foliage_off = !on; }
+        if name == "pbr-compression" {
+            if on { self.pbr.0 &= !Pbr::SKIP_COMPRESSION; } else { self.pbr.0 |= Pbr::SKIP_COMPRESSION; }
+            return Ok(Some(0));
+        }
+        if name == "pbr-maps" {
+            if on { self.pbr.0 &= !Pbr::SKIP_MAPS; } else { self.pbr.0 |= Pbr::SKIP_MAPS; }
+            return Ok(Some(0));
+        }
+        if matches!(name, "advanced-pbr" | "gltf-materials") {
+            self.pbr.0 &= !(Pbr::SKIP_MAPS | Pbr::SKIP_COMPRESSION);
+        }
+        let bits = match name {
+            "advanced-pbr" => { self.ms_ggx = Some(on); Pbr::ALL }
+            "gltf-materials" => Pbr::GLTF,
+            "pbr-specular" => Pbr::SPECULAR,
+            "pbr-anisotropy" => Pbr::ANISOTROPY,
+            "pbr-coat" => Pbr::COAT,
+            "pbr-sheen" => Pbr::SHEEN,
+            "pbr-transmission" => Pbr::TRANSMISSION,
+            "pbr-dispersion" => Pbr::DISPERSION,
+            "pbr-iridescence" => Pbr::IRIDESCENCE,
+            "pbr-diffuse-transmission" => Pbr::DIFFUSE_TRANSMISSION,
+            "pbr-specular-aa" => Pbr::SPECULAR_AA,
+            "pbr-subsurface" => Pbr::SUBSURFACE,
+            "rough-diffuse" => Pbr::ROUGH_DIFFUSE,
+            _ => 0,
+        };
+        if bits != 0 {
+            if on { self.pbr.0 |= bits; } else { self.pbr.0 &= !bits; }
+            return Ok(Some(0));
+        }
         // (eo-ui light_switches) a critic-gated lighting switch: noted, the last of its pair winning
         // over the table's tier wherever it stands (`apply`); every parser's own arm for it is passed by.
         if let Some((i, on)) = eo_ui::light_switches::parse_flag(flag) {
@@ -923,6 +978,22 @@ impl Switches {
             // (`--glass-rt`; off by default, in no tier) true 3D hardware RT reflections on building glass.
             "--glass-rt" | "--no-glass-rt" => {
                 self.glass_rt = Some(flag == "--glass-rt");
+                0
+            }
+            "--physical-materials" | "--no-physical-materials" => {
+                self.physical_materials = Some(flag == "--physical-materials");
+                0
+            }
+            "--surface-lighting" | "--no-surface-lighting" => {
+                self.surface_lighting = Some(flag == "--surface-lighting");
+                0
+            }
+            "--stable-reflections" | "--no-stable-reflections" => {
+                self.stable_reflections = Some(flag == "--stable-reflections");
+                0
+            }
+            "--brushed-metal" | "--no-brushed-metal" => {
+                self.brushed_metal = Some(flag == "--brushed-metal");
                 0
             }
             // (`--rt-shadows`; off by default, in no tier) primary hardware RT sun shadows.
@@ -1134,6 +1205,14 @@ impl Switches {
                 self.subway_seen = flag == "--subway";
                 return Ok(None); // caller still handles SUBWAY_SWITCHES
             }
+            "--enterable-houses" | "--no-enterable-houses" => {
+                self.enterable_houses_seen = flag == "--enterable-houses";
+                return Ok(None); // caller still handles kit_look_switch
+            }
+            "--house-interior-detail" | "--no-house-interior-detail" => {
+                self.house_interior_detail_off = flag == "--no-house-interior-detail";
+                return Ok(None); // caller still handles kit_look_switch
+            }
             "--shadow-slope-bias" | "--no-shadow-slope-bias" => {
                 self.shadow_slope_bias = Some(flag == "--shadow-slope-bias");
                 0
@@ -1272,7 +1351,19 @@ impl Switches {
                 0
             }
             "--cmaa2" | "--no-cmaa2" => {
-                self.cmaa2 = Some(flag == "--cmaa2");
+                let on = flag == "--cmaa2";
+                self.cmaa2 = Some(on);
+                if on {
+                    self.metalfx = Some(false);
+                }
+                0
+            }
+            "--metalfx" | "--no-metalfx" => {
+                let on = flag == "--metalfx";
+                self.metalfx = Some(on);
+                if on {
+                    self.cmaa2 = Some(false);
+                }
                 0
             }
             "--aniso-16x" | "--no-aniso-16x" => {
@@ -1587,8 +1678,8 @@ impl Switches {
             "--no-sky" => {
                 (self.ssr_given, self.contact_given, self.sky_quality_given, self.no_sky_given) = (true, true, true, true);
                 (self.fog, self.shafts, self.god_rays, self.marine_fog) = (None, None, None, None);
-                (self.taa, self.tsr, self.cmaa2, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
-                    (None, None, None, None, None, None, None, None, None, None, None, None, None, None);
+                (self.taa, self.tsr, self.cmaa2, self.metalfx, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
+                    (None, None, None, None, None, None, None, None, None, None, None, None, None, None, None);
                 return Ok(None);
             }
             _ => return Ok(None),
@@ -1601,6 +1692,18 @@ impl Switches {
         let q = self.quality.unwrap_or_default();
         let t = q.tier();
         a.quality = q;
+        if let Some(v) = self.physical_materials {
+            a.look.physical_materials = v;
+        }
+        if let Some(v) = self.surface_lighting {
+            a.look.surface_lighting = Some(v);
+        }
+        if let Some(v) = self.stable_reflections {
+            a.look.stable_reflections = v;
+        }
+        if let Some(v) = self.brushed_metal {
+            a.look.brushed_metal = v;
+        }
         if let Some(v) = t.shadow_map.filter(|_| !self.shadow_map_given) {
             a.look.shadow_map = v;
         }
@@ -1673,6 +1776,10 @@ impl Switches {
         a.look.aaa_buildings = aaa;
         a.look.sky.aaa_aerial = (aaa & eo_render::look::AAA_AERIAL) != 0;
         let mut l = t.lighting;
+        if self.pbr_lighting {
+            l.ambient_volume = l.ambient_volume.max(1);
+            if !self.no_sky_given { l.lit_fog = l.lit_fog.max(1); }
+        }
         let given = |v: &mut u8, s: Option<u8>| *v = s.unwrap_or(*v);
         let given_b = |v: &mut bool, s: Option<bool>| *v = s.unwrap_or(*v);
         given_b(&mut l.cascade_blend, self.cascade_blend);
@@ -1809,7 +1916,14 @@ impl Switches {
         if let Some(v) = self.cmaa2 {
             a.look.sky.cmaa2 = v;
         }
-        if a.look.sky.cmaa2 && self.taa.is_none() && self.tsr.is_none() {
+        if let Some(v) = self.metalfx {
+            a.look.sky.metalfx = v;
+        }
+        if a.look.sky.metalfx {
+            a.look.sky.taa = true;
+            a.look.sky.tsr = false;
+            a.look.sky.cmaa2 = false;
+        } else if a.look.sky.cmaa2 && self.taa.is_none() && self.tsr.is_none() {
             a.look.sky.taa = false;
             a.look.sky.tsr = false;
         }
@@ -1824,6 +1938,8 @@ impl Switches {
         }
         if let Some(v) = self.taa_polish.or(sky_t(t.taa_polish)) {
             a.look.sky.taa_polish = v;
+        } else if a.look.sky.metalfx {
+            a.look.sky.taa_polish = true;
         }
         if let Some(v) = self.render_scale {
             a.look.sky.render_scale = v;
@@ -1851,6 +1967,8 @@ impl Switches {
         }
         if let Some(v) = self.motion_vectors.or(sky_t(t.motion_vectors)) {
             a.look.sky.motion_vectors = v;
+        } else if a.look.sky.metalfx {
+            a.look.sky.motion_vectors = true;
         }
         if let Some(on) = self.night_photometry_group {
             eo_render::sky::set_headlamp_stray(on);
@@ -1865,8 +1983,10 @@ impl Switches {
             a.look.interior_pbr = v;
         }
         // (`--interior-volumes` / `--no-interior-volumes`): auto-enabled when `--subway`, `--supermarket`,
-        // or `--interior-pbr` is active unless explicitly overridden; default outdoor `medium` stays untouched.
-        a.look.interior_volumes = self.interior_volumes.unwrap_or(self.subway_seen || a.supermarket || a.look.interior_pbr);
+        // `--enterable-houses` (with `--house-interior-detail`), or `--interior-pbr` is active unless explicitly
+        // overridden; default outdoor `medium` stays untouched.
+        let enterable_detail = self.enterable_houses_seen && !self.house_interior_detail_off;
+        a.look.interior_volumes = self.interior_volumes.unwrap_or(self.subway_seen || enterable_detail || a.supermarket || a.look.interior_pbr);
         if let Some(v) = self.photoreal {
             a.look.photoreal = v;
         }
@@ -1889,6 +2009,19 @@ impl Switches {
         }
         a.look.rail_lighting = self.rail_lighting.unwrap_or(unified_gi || a.look.rail_lighting);
         a.look.global_patina = self.global_patina.unwrap_or(false);
+        a.look.pbr = self.pbr;
+        if self.pbr_lighting {
+            a.look.pbr.0 |= eo_render::brdf::PbrFeatures::LIGHTING;
+            if !self.pbr_ao_off { a.look.ao = true; }
+            if !self.pbr_foliage_off { a.look.nature |= eo_render::look::NATURE_FOLIAGE; }
+            a.look.ao_albedo = a.look.ao;
+            if !self.pbr_soft_given { a.look.soft_shadows = true; }
+            if !self.contact_given { a.look.sky.contact = true; }
+            if !self.no_sky_given {
+                a.look.sky.god_rays = self.god_rays.unwrap_or(true);
+                a.look.sky.lamp_bounce = self.lamp_bounce.unwrap_or(true);
+            }
+        }
         a.look.ms_ggx = self.ms_ggx.unwrap_or(false); // (`--ms-ggx`) opt-in on every tier and the play look
         a.look.kit_scan_gaps = self.kit_scan_gaps.unwrap_or(false); // (`--kit-scan-gaps`) opt-in on every tier and the play look
         a.structures = self.structures.unwrap_or(false).then(|| eo_structures::StructureOptions { tunnels: self.tunnels.unwrap_or(false) });
@@ -1998,10 +2131,12 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("underwater_gi_atten".into(), args.look.underwater_gi_atten.into());
         m.insert("global_patina".into(), args.look.global_patina.into());
         m.insert("ms_ggx".into(), args.look.ms_ggx.into());
+        m.insert("pbr_features".into(), args.look.pbr.0.into());
         m.insert("kit_scan_gaps".into(), args.look.kit_scan_gaps.into());
         m.insert("taa".into(), args.look.sky.taa.into());
         m.insert("tsr".into(), args.look.sky.tsr.into());
         m.insert("cmaa2".into(), args.look.sky.cmaa2.into());
+        m.insert("metalfx".into(), args.look.sky.metalfx.into());
         m.insert("aniso_16x".into(), args.look.aniso_16x.into());
         m.insert("procedural_aa".into(), args.look.procedural_aa.into());
         m.insert("z_stabilize".into(), args.look.z_stabilize.into());
@@ -2773,6 +2908,48 @@ mod tests {
         assert!(!parse(&["--play-look", "--no-megalights"]).look.restir_di);
         // Reset global rt_scene wanted state after test.
         let _ = parse(&[]);
+    }
+
+    #[test]
+    fn pbr_lighting_preserves_explicit_limits() {
+        use eo_render::brdf::PbrFeatures;
+        let on = parse(&["--advanced-pbr", "--pbr-lighting", "--rt-shadows"]);
+        assert!(on.look.pbr.has(PbrFeatures::LIGHTING) && on.look.pbr.maps());
+        assert!(on.look.soft_shadows && on.look.ao && on.look.ao_albedo && on.look.sky.contact);
+        assert!(on.look.sky.lamp_bounce && on.look.sky.god_rays && on.look.rt_shadows);
+        assert_ne!(on.look.nature & eo_render::look::NATURE_FOLIAGE, 0);
+        assert!(on.look.lighting.ground_bounce && on.look.lighting.lit_fog > 0);
+        let limited = parse(&["--pbr-lighting", "--no-soft-shadows", "--no-ao", "--no-contact-shadows", "--no-god-rays"]);
+        assert!(!limited.look.ao && !limited.look.soft_shadows && !limited.look.sky.contact && !limited.look.sky.god_rays);
+        assert!(same(&parse(&[]), &parse(&["--pbr-lighting", "--no-pbr-lighting"])));
+    }
+
+    #[test]
+    fn advanced_pbr_is_opt_in_and_reversible() {
+        use eo_render::brdf::PbrFeatures as Pbr;
+        for args in [&[][..], &["--play-look"], &["--quality","hyper"], &["--advanced-pbr","--no-advanced-pbr"]] {
+            let a = parse(args);
+            assert_eq!(a.look.pbr, Pbr(0));
+            assert!(!a.look.ms_ggx);
+        }
+        let a = parse(&["--advanced-pbr","--no-pbr-coat","--no-ms-ggx"]);
+        assert_eq!(a.look.pbr, Pbr(Pbr::ALL & !Pbr::COAT));
+        assert!(!a.look.ms_ggx);
+        let a = parse(&["--advanced-pbr","--no-gltf-materials"]);
+        assert_eq!(a.look.pbr, Pbr(Pbr::ROUGH_DIFFUSE | Pbr::SPECULAR_AA));
+        let disabled = parse(&["--advanced-pbr","--no-pbr-specular-aa","--no-pbr-subsurface","--no-pbr-compression"]);
+        assert!(!disabled.look.pbr.has(Pbr::SPECULAR_AA | Pbr::SUBSURFACE));
+        assert!(disabled.look.pbr.has(Pbr::SKIP_COMPRESSION));
+        assert!(a.look.ms_ggx);
+        assert_eq!(parse(&["--gltf-materials"]).look.pbr, Pbr(Pbr::GLTF));
+        let play = crate::play::parse_play_for_test(&[
+            "--play".into(), "--advanced-pbr".into(), "--no-pbr-maps-cache".into(),
+        ]).unwrap();
+        assert!(play.no_pbr_maps_cache && play.look.ms_ggx);
+        assert_eq!(play.look.pbr, Pbr(Pbr::ALL));
+        let factors = parse(&["--advanced-pbr", "--no-pbr-maps"]).look.pbr;
+        assert!(factors.materials() && !factors.maps());
+        assert!(parse(&["--gltf-materials", "--no-pbr-maps", "--pbr-maps"]).look.pbr.maps());
     }
 
     /// (`--ms-ggx`, SU1) off on every tier and the play look; the switch and its `--no-` form parse, the last wins.
@@ -3813,7 +3990,7 @@ mod tests {
         // `--connect` accepts all Pillar 5 + AA2 switches symmetrically.
         assert!(crate::net::parse_connect_for_test(&[
             "--connect", "local", "--taa", "--no-taa", "--tsr", "--no-tsr",
-            "--cmaa2", "--no-cmaa2", "--aniso-16x", "--no-aniso-16x",
+            "--cmaa2", "--no-cmaa2", "--metalfx", "--no-metalfx", "--aniso-16x", "--no-aniso-16x",
             "--procedural-aa", "--no-procedural-aa",
             "--z-stabilize", "--no-z-stabilize",
             "--taa-polish", "--no-taa-polish",
@@ -3846,6 +4023,33 @@ mod tests {
             let j = lighting_json(&a);
             assert_eq!((j["aniso_16x"].as_bool(), j["cmaa2"].as_bool(), j["procedural_aa"].as_bool()), (Some(true), Some(false), Some(true)));
         }
+
+        // `--metalfx` / `--no-metalfx`: off by default across all tiers & `--play-look`, mutually
+        // exclusive with `--cmaa2`, overrides `--tsr`/`--taa`, and `--no-metalfx` restores TSR/TAA.
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
+            let a = parse(line);
+            assert!(!a.look.sky.metalfx, "{line:?}: metalfx must default off");
+            assert_eq!(lighting_json(&a)["metalfx"].as_bool(), Some(false), "{line:?}");
+        }
+        let mfx = parse(&["--metalfx"]);
+        assert!(mfx.look.sky.metalfx && mfx.look.sky.taa && !mfx.look.sky.tsr && !mfx.look.sky.cmaa2);
+        assert!(mfx.look.sky.motion_vectors && mfx.look.sky.taa_polish);
+        assert_eq!(lighting_json(&mfx)["metalfx"].as_bool(), Some(true));
+
+        let mfx_play = parse(&["--play-look", "--metalfx"]);
+        assert!(mfx_play.look.sky.metalfx && mfx_play.look.sky.taa && !mfx_play.look.sky.tsr && !mfx_play.look.sky.cmaa2);
+        let mfx_killed_play = parse(&["--play-look", "--metalfx", "--no-metalfx"]);
+        assert!(!mfx_killed_play.look.sky.metalfx && mfx_killed_play.look.sky.tsr && mfx_killed_play.look.sky.taa);
+        let mfx_killed_hi = parse(&["--quality", "high", "--metalfx", "--no-metalfx"]);
+        assert!(!mfx_killed_hi.look.sky.metalfx && mfx_killed_hi.look.sky.tsr && mfx_killed_hi.look.sky.taa);
+
+        // Mutual exclusion with `--cmaa2` (last flag wins).
+        let cmaa_wins = parse(&["--metalfx", "--cmaa2"]);
+        assert!(cmaa_wins.look.sky.cmaa2 && !cmaa_wins.look.sky.metalfx && !cmaa_wins.look.sky.taa && !cmaa_wins.look.sky.tsr);
+        let mfx_wins = parse(&["--cmaa2", "--metalfx"]);
+        assert!(mfx_wins.look.sky.metalfx && !mfx_wins.look.sky.cmaa2 && mfx_wins.look.sky.taa && !mfx_wins.look.sky.tsr);
+        let mfx_drs = parse(&["--play-look", "--metalfx", "--dynamic-res", "90"]);
+        assert!(mfx_drs.look.sky.metalfx && (mfx_drs.look.sky.drs_target_fps - 90.0).abs() < 1e-6);
 
         // Kill switches win over high/hyper/--play-look regardless of position.
         let killed = parse(&["--no-aniso-16x", "--no-procedural-aa", "--quality", "hyper"]);

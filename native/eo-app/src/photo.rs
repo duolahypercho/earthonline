@@ -30,14 +30,14 @@ use anyhow::{Context, Result};
 use eo_player::world::{CollisionWorld, layer};
 use eo_render::camera::Camera;
 use eo_render::photo_mode::{self as rp, Dof, GRADES, Grade, PhotoParams};
-use eo_render::{GpuContext, Renderer, Targets, read_mapped, wgpu};
+use eo_render::{GpuContext, Renderer, Targets, wgpu};
 use eo_ui::photo::{PhotoPanel, PhotoRow};
 use glam::DVec3;
 #[cfg(test)]
 use glam::Vec3;
 use serde_json::json;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 /// The key that enters and leaves photo mode (unbound in the game's map, eo-player `input.rs`).
@@ -677,6 +677,7 @@ impl PhotoMode {
         let rows: Vec<PhotoRow> = self.rows().into_iter().map(row).collect();
         let selected = self.row.min(rows.len().saturating_sub(1));
         PhotoPanel {
+            title: None,
             summary: format!("{:.0} mm \u{b7} {} \u{b7} {} \u{b7} {:+.1} EV", self.focal_mm, if self.stop.is_some() { stop.clone() } else { "all sharp".into() }, fmt_m(self.focus_now), ev),
             tabs: TABS.iter().map(|t| t.to_string()).collect(),
             tab: self.tab,
@@ -792,38 +793,6 @@ fn target(ctx: &GpuContext, w: u32, h: u32, format: wgpu::TextureFormat) -> wgpu
     })
 }
 
-/// Read a colour texture to tight RGBA8 rows (BGRA formats swapped).
-pub fn read_rgba(ctx: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>> {
-    let (w, h) = (tex.width(), tex.height());
-    let row = (w * 4).div_ceil(256) * 256;
-    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("photo readback"), size: row as u64 * h as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    let mut enc = ctx.device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        tex.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-    );
-    ctx.queue.submit([enc.finish()]);
-    let bytes = read_mapped(ctx, &buf)?;
-    let bgra = matches!(tex.format(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h as usize {
-        for px in bytes[y * row as usize..y * row as usize + w as usize * 4].chunks_exact(4) {
-            if bgra { out.extend_from_slice(&[px[2], px[1], px[0], 255]) } else { out.extend_from_slice(&[px[0], px[1], px[2], 255]) }
-        }
-    }
-    Ok(out)
-}
-
-pub fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
-    let file = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| format!("create {}", path.display()))?);
-    let mut e = png::Encoder::new(file, w, h);
-    e.set_color(png::ColorType::Rgba);
-    e.set_depth(png::BitDepth::Eight);
-    e.write_header()?.write_image_data(rgba)?;
-    Ok(())
-}
-
 /// UTC date and time for a file name (no time-zone database: the name sorts and never collides).
 fn stamp() -> String {
     let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -877,10 +846,9 @@ pub fn capture(ctx: &GpuContext, renderer: &Renderer, cam: &Camera, size: (u32, 
     if held.is_some_and(|p| p.peaking) {
         renderer.photo_mode.set(held);
     }
-    let rgba = read_rgba(ctx, &tex)?;
     let name = format!("earth-online-{}", stamp());
     let png = dir.join(format!("{name}.png"));
-    write_png(&png, w, h, &rgba)?;
+    crate::bench::write_capture(ctx, &tex, &png)?;
     let meta = json!({ "file": png.file_name().map(|f| f.to_string_lossy().to_string()), "width": w, "height": h, "scale": scale, "photo": settings, "build": env!("EO_BUILD_COMMIT") });
     std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&meta)?)?;
     Ok(png)

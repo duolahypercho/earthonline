@@ -227,6 +227,9 @@ impl StallRegistry {
             if inp.stall_id == STALL_NONE || self.by_id.contains_key(&inp.stall_id) {
                 continue;
             }
+            if is_fillmore_geary_no_parking(inp.pos) {
+                continue;
+            }
             let len = inp.length.max(self.dims.off_street_length_m.min(self.dims.curb_min_length_m));
             let wid = inp.width.max(self.dims.curb_width_m * 0.8);
             if self.overlaps_any(inp.pos, inp.heading, len, wid) {
@@ -276,7 +279,10 @@ impl StallRegistry {
         let mut added = 0usize;
         for lid in lane_ids {
             let lane = &net.lanes[lid as usize];
-            if lane.level != 0 || !is_parkable_highway(&lane.highway) {
+            if lane.level != 0
+                || !is_parkable_highway(&lane.highway)
+                || matches!(lane.role, geom::LaneRole::BusOnly | geom::LaneRole::BikeOnly)
+            {
                 continue;
             }
             let start_clear = daylight;
@@ -301,6 +307,9 @@ impl StallRegistry {
                 let (lx, lz, dx, dz, _) = geom::at_arc(&lane.pts, &lane.cum, arc);
                 let pos = [lx - dz * lateral, lz + dx * lateral];
                 let heading = dx.atan2(dz);
+                if is_fillmore_geary_no_parking(pos) {
+                    continue;
+                }
 
                 // Statutory fire-hydrant clearance (15 ft).
                 if hydrants
@@ -599,6 +608,136 @@ fn is_parkable_highway(hw: &str) -> bool {
     )
 }
 
+pub(crate) fn fillmore_geary_detail_enabled() -> bool {
+    static CLI_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CLI_ON.get_or_init(|| {
+        let mut on = true;
+        if let Ok(v) = std::env::var("EO_FILLMORE_GEARY_DETAIL") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => on = true,
+                "0" | "false" | "off" | "no" => on = false,
+                _ => {}
+            }
+        }
+        for arg in std::env::args() {
+            if arg == "--no-fillmore-geary-detail" {
+                on = false;
+            } else if arg == "--fillmore-geary-detail" {
+                on = true;
+            }
+        }
+        on
+    })
+}
+
+/// Convert drawn world `(x, z)` metres into surveyed 1:1 Fillmore–Geary corridor local `(lx, lz)`
+/// (`+X = East along Geary`, `+Z = South along Fillmore`, origin at Fillmore Bridge center).
+/// Returns `None` outside the expanded Steiner–Webster AABB for O(1) city-wide fast reject.
+#[inline]
+pub(crate) fn fillmore_geary_local_xz(pos: P2) -> Option<(f64, f64)> {
+    let inv_s = 1.0 / groundscale::scale().max(1e-6);
+    let rx = pos[0] * inv_s;
+    let rz = pos[1] * inv_s;
+    // Expanded AABB covering Steiner St (`lx = -147`, `lz ∈ [-62, +62]`) through Webster St (`lx = +158`).
+    if !(-1375.0..=-1010.0).contains(&rx) || !(-800.0..=-610.0).contains(&rz) {
+        return None;
+    }
+    const S_END: [f64; 2] = [-1188.4, -687.5];
+    const N_END: [f64; 2] = [-1193.7, -721.3];
+    let ox = 0.5 * (S_END[0] + N_END[0]);
+    let oz = 0.5 * (S_END[1] + N_END[1]);
+    let sx = S_END[0] - N_END[0];
+    let sz = S_END[1] - N_END[1];
+    let span = sx.hypot(sz).max(1.0);
+    let (vx, vz) = (sx / span, sz / span);
+    let (ux, uz) = (vz, -vx);
+    let (dx, dz) = (rx - ox, rz - oz);
+    Some((dx * ux + dz * uz, dx * vx + dz * vz))
+}
+
+/// True when a lane polyline `pts` lies inside the NE or NW Geary North-curb `38/38R`
+/// terracotta-red transit-only bus lane (`lx ∈ [-136, +135], lz ∈ [-20.5, -17.0]`, aligned E-W
+/// along Geary Blvd). Strictly restricted to `KIND_BUS` when Fillmore–Geary detail is active.
+pub(crate) fn is_fillmore_geary_north_red_bus_lane(pts: &[P2]) -> bool {
+    if !fillmore_geary_detail_enabled() || pts.len() < 2 {
+        return false;
+    }
+    let Some((lx0, lz0)) = fillmore_geary_local_xz(pts[0]) else {
+        return false;
+    };
+    let Some((lx1, lz1)) = fillmore_geary_local_xz(*pts.last().unwrap()) else {
+        return false;
+    };
+    let dlx = lx1 - lx0;
+    let dlz = lz1 - lz0;
+    let len = dlx.hypot(dlz);
+    if len <= 1e-3 || (dlx.abs() / len) < 0.90 {
+        return false;
+    }
+    let mut sx = 0.0;
+    let mut sz = 0.0;
+    let mut count = 0usize;
+    for &p in pts {
+        if let Some((lx, lz)) = fillmore_geary_local_xz(p) {
+            sx += lx;
+            sz += lz;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return false;
+    }
+    let mid_lx = sx / count as f64;
+    let mid_lz = sz / count as f64;
+    (-136.0..=135.0).contains(&mid_lx) && (-20.5..=-17.0).contains(&mid_lz)
+}
+
+/// True when drawn world coordinate `pos` falls inside a surveyed Fillmore–Geary
+/// no-parking zone across the Steiner–Fillmore–Webster corridor:
+/// - The depressed Geary Blvd expressway trench, slim retaining walls, and Fillmore Bridge
+///   (`|lz| <= 13.5 m`);
+/// - The North Geary Rapid `38/38R` terracotta-red transit-only bus lane (`NO PARKING — TOW AWAY`,
+///   `lx ∈ [-136.0, +135.0], lz ∈ [-22.5, -13.5]`);
+/// - The SE Geary Rapid `38/38R` eastbound bus stop red zone & SE crosswalk (`lx ∈ [+6.4, +61.0], lz ∈ [+13.5, +23.5]`);
+/// - The SW Fillmore×Geary crosswalk (`lx ∈ [-16.0, -7.4]`) plus a clean `>= 6.0 m` statutory
+///   daylighting buffer (`lx ∈ [-22.0, -7.4], lz ∈ [+13.5, +23.5]`);
+/// - Steiner St's green Class II bike lane & bike boxes (`lx ∈ [-153.5, -140.0], lz ∈ [-62.0, +62.0]`).
+/// Legal metered curb stalls along SW Geary (The Fillmore `lx <= -22.5 m`) and SE Geary (Webster Tower
+/// & Terrace, `lx >= +62 m`) remain permitted.
+/// Honors `--no-fillmore-geary-detail` / `EO_FILLMORE_GEARY_DETAIL=0`.
+pub fn is_fillmore_geary_no_parking(pos: P2) -> bool {
+    if !fillmore_geary_detail_enabled() {
+        return false;
+    }
+    let Some((lx, lz)) = fillmore_geary_local_xz(pos) else {
+        return false;
+    };
+    // 0. Steiner St green Class II bike lanes & intersection bike boxes (`lx ∈ [-153.5, -140.0]`).
+    if (-153.5..=-140.0).contains(&lx) && (-62.0..=62.0).contains(&lz) {
+        return true;
+    }
+    if !(-136.0..=135.0).contains(&lx) {
+        return false;
+    }
+    // 1. Sunken Geary expressway trench, slim retaining walls, and Fillmore Bridge deck.
+    if lz.abs() <= 13.5 {
+        return true;
+    }
+    // 2. North Geary Rapid terracotta-red bus lane (NO PARKING — TOW AWAY).
+    if (-22.5..=-13.5).contains(&lz) {
+        return true;
+    }
+    // 3. SW Fillmore×Geary crosswalk (`[-16.0, -7.4]`) + `>= 6.0 m` daylighting buffer (`[-22.0, -7.4]`).
+    if (-22.0..=-7.4).contains(&lx) && (13.5..=23.5).contains(&lz) {
+        return true;
+    }
+    // 4. SE Fillmore×Geary crosswalk & SE Geary Rapid 38/38R eastbound bus stop red zone.
+    if (6.4..=61.0).contains(&lx) && (13.5..=23.5).contains(&lz) {
+        return true;
+    }
+    false
+}
+
 /// Deterministic 64-bit FNV-1a stall ID from `(street_key, ordinal)`.
 pub fn hash_stall_id(street_key: &str, ordinal: u32) -> StallId {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -613,4 +752,62 @@ pub fn hash_stall_id(street_key: &str, ordinal: u32) -> StallId {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     if h == STALL_NONE { h ^ 1 } else { h }
+}
+
+#[cfg(test)]
+mod fillmore_geary_stall_tests {
+    use super::*;
+    use crate::standards::{SignalTiming, Standards};
+
+    fn world_fg(lx: f64, lz: f64) -> P2 {
+        const S_END: [f64; 2] = [-1188.4, -687.5];
+        const N_END: [f64; 2] = [-1193.7, -721.3];
+        let ox = 0.5 * (S_END[0] + N_END[0]);
+        let oz = 0.5 * (S_END[1] + N_END[1]);
+        let sx = S_END[0] - N_END[0];
+        let sz = S_END[1] - N_END[1];
+        let span = sx.hypot(sz);
+        let (vx, vz) = (sx / span, sz / span);
+        let (ux, uz) = (vz, -vx);
+        groundscale::plan([ox + ux * lx + vx * lz, oz + uz * lx + vz * lz])
+    }
+
+    #[test]
+    fn stall_registry_excludes_north_geary_bus_lane_and_trench_but_keeps_legal_south_stalls() {
+        let dims = ParkingDims::bundled().expect("bundled parking dims");
+        let standards = Standards::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+        let net = Network::new(SignalTiming::from_standards(&standards).unwrap());
+        let mut reg = StallRegistry::new(dims);
+
+        let inputs = vec![
+            // Forbidden: sunken Geary WB & EB trench
+            StallInput { stall_id: 1, pos: world_fg(-40.0, -6.0), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-wb-trench".into() },
+            StallInput { stall_id: 2, pos: world_fg(35.0, 7.0), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-eb-trench".into() },
+            // Forbidden: North Geary Rapid terracotta-red 38/38R bus lane (NW & NE)
+            StallInput { stall_id: 3, pos: world_fg(-60.0, -19.2), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-nw-bus".into() },
+            StallInput { stall_id: 4, pos: world_fg(55.0, -19.2), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-ne-bus".into() },
+            // Forbidden: SE Geary Rapid 38/38R bus stop red zone
+            StallInput { stall_id: 5, pos: world_fg(42.0, 19.5), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-se-bus-stop".into() },
+            // Forbidden: Steiner St green Class II bike lane (West side by Bay Wheels & East side)
+            StallInput { stall_id: 6, pos: world_fg(-151.5, 36.0), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "steiner-sw-bike".into() },
+            StallInput { stall_id: 7, pos: world_fg(-142.0, -34.0), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "steiner-ne-bike".into() },
+            // Forbidden: SW Fillmore×Geary crosswalk (`[-16.0, -7.4]`) & `>= 6.0 m` daylighting buffer (`[-22.0, -16.0]`)
+            StallInput { stall_id: 8, pos: world_fg(-12.0, 20.0), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-sw-crosswalk".into() },
+            StallInput { stall_id: 9, pos: world_fg(-19.5, 20.4), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-sw-daylight".into() },
+            // Permitted: SW Geary metered stalls outside The Fillmore (Yellow loading) & SW block
+            StallInput { stall_id: 10, pos: world_fg(-28.0, 20.4), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-sw-fillmore".into() },
+            StallInput { stall_id: 11, pos: world_fg(-85.0, 20.4), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-sw-green".into() },
+            // Permitted: SE Geary general metered stalls outside Webster Tower & Terrace
+            StallInput { stall_id: 12, pos: world_fg(84.0, 20.4), heading: 0.0, length: 6.0, width: 2.4, kind: StallKind::CurbParallel, street_key: "geary-se-webster".into() },
+        ];
+
+        let added = reg.ingest_stalls(&net, &inputs);
+        assert_eq!(added, 3, "only the 3 legal SW/SE curb stalls should be ingested");
+        for forbidden in [1u64, 2, 3, 4, 5, 6, 7, 8, 9] {
+            assert!(reg.get(forbidden).is_none(), "forbidden stall {forbidden} must be excluded");
+        }
+        for legal in [10u64, 11, 12] {
+            assert!(reg.get(legal).is_some(), "legal stall {legal} must be retained");
+        }
+    }
 }

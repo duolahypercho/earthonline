@@ -993,7 +993,23 @@ fn underground_glass_and_brushed_metal_rt_gates_validate_and_render_on_gpu() {
 
     // 2. Station + InteriorVolumes + glass_rt + rt_reflect + light_balance:
     //    verify single-rule boundary across look_light.wgsl, BLEND_GLASS_RT_HOOK, rt_reflect.wgsl, and rt_composite.wgsl.
+    // Physical conductors retain their reflected lobe. The legacy path
+    // below gates all rough vertical surfaces, including metals.
     look::with_shader_features(station_iv_rt, || {
+        for class in [look::CITY_GENERAL, look::CITY_SPECIAL] {
+            let city = look::city_shader_source_class(class);
+            validate_wgsl("station physical material", &city);
+            assert!(city.contains("lk_iv_skip_rt = finish_ray_weight <= 0."));
+        }
+        let refl = eo_render::rt_reflect::shader_source();
+        let comp = eo_render::rt_composite::shader_source();
+        validate_wgsl("station physical reflections", &refl);
+        validate_wgsl("station physical composite", &comp);
+        assert!(!refl.contains("if (iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= 0.10) {"));
+        assert!(comp.contains("all(textureLoad(rc_gb_d, p, 0).rgb == vec3f(0.))"));
+    });
+    let legacy_station = ShaderFeatures { physical_materials: false, brushed_metal: false, stable_reflections: false, ..station_iv_rt };
+    look::with_shader_features(legacy_station, || {
         let blend_rt = look::city_shader_source_blend_rt(&eo_render::rt_scene::city_blend_trace_wgsl(2));
         let general = look::city_shader_source_class(look::CITY_GENERAL);
         let special = look::city_shader_source_class(look::CITY_SPECIAL);

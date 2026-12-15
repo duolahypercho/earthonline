@@ -25,6 +25,7 @@ pub mod grounding;
 pub mod joins;
 pub mod lots; // (`--lot-surface`) the open-air car parks' paving and stalls
 pub mod kerb_stalls; // (`--kerb-stalls`, parking plan P10) the marked stalls of the metered kerbs
+mod fillmore_geary;
 pub mod material;
 pub mod mesh;
 pub mod options;
@@ -727,6 +728,9 @@ pub struct StreetWorld {
     ground_openings: std::sync::OnceLock<road_openings::RoadOpenings>,
     /// Full-site openings for hand-built lots (`set_site_openings`), refreshed on demand.
     site_openings: std::sync::RwLock<Option<Arc<road_openings::RoadOpenings>>>,
+    /// Solved Fillmore St Bridge (`254466689`) concrete deck edge elevations handed in by
+    /// `eo-structures` for 0 mm vertical gap docking of dark-brick bridge sidewalks & mouths.
+    pub(crate) fillmore_bridge_deck: Option<Arc<joins::BridgeDeckProfile>>,
     driveway_openings: HashMap<usize, road_openings::RoadOpenings>,
     divided_carriageways: HashMap<String, road_openings::RoadOpenings>,
     pavement_overlap: pavement_overlap::PavementOverlap,
@@ -766,6 +770,10 @@ pub struct StreetWorld {
     /// `ground`: each junction's pad outline (the convex hull of its approach
     /// mouths' corners; empty under three approaches), built on first use.
     pub(crate) node_hulls: std::sync::OnceLock<Vec<Vec<[f64; 2]>>>,
+    /// Lazy 32 m spatial index of grade-separated (`separated`) road endpoints
+    /// `(end_pt, dir_into_structure, clear_half_width)` used under `underpass_bridge_fix`
+    /// so walkless junction chords never erect a curb wall across an unjoined bridge mouth.
+    pub(crate) separated_mouths: std::sync::OnceLock<HashMap<(i32, i32), Vec<([f64; 2], [f64; 2], f64)>>>,
     /// (`--street-tapers`, `StreetOptions::tapers`) each run's taper at its
     /// start and end: (how much narrower it is drawn at the joint, m; over
     /// how long, m), (0, 0) where it keeps its width (`half_at`).
@@ -1050,6 +1058,7 @@ impl StreetWorld {
             road_openings: Arc::default(),
             ground_openings: std::sync::OnceLock::new(),
             site_openings: std::sync::RwLock::new(None),
+            fillmore_bridge_deck: None,
             driveway_openings: HashMap::new(),
             divided_carriageways: HashMap::new(),
             pavement_overlap: Default::default(),
@@ -1067,6 +1076,7 @@ impl StreetWorld {
             ground_water: std::sync::OnceLock::new(),
             pads: plan::PadIndex::default(),
             node_hulls: std::sync::OnceLock::new(),
+            separated_mouths: std::sync::OnceLock::new(),
             joints: vec![],
             tapers: vec![],
             bikeways: vec![],
@@ -1111,7 +1121,9 @@ impl StreetWorld {
             w.load_lots();
         }
         if w.o.kerb_stalls {
-            w.plan_kerb_stalls();
+            w.plan_kerb_stalls(false);
+        } else if fillmore_geary::active(&w.o) {
+            w.plan_kerb_stalls(true);
         }
         w.rises_ok = w.check_rises();
         w.geoms = (0..w.plan.entries.len()).map(|ei| w.entry_geom(ei)).collect();
@@ -1120,6 +1132,9 @@ impl StreetWorld {
             w.mitre_joints();
             w.apply_seams();
             w.seam_walks();
+        }
+        if w.o.underpass_bridge_fix && !w.o.streetscape {
+            w.clip_trench_walks();
         }
         w.clamp_all_miters();
         let mut tiles: HashMap<(i32, i32), TileRefs> = HashMap::new();
@@ -1426,7 +1441,7 @@ impl StreetWorld {
     /// `kerb_stalls::METER_LAT_MIN` of the half width out), on the side it stands; each side's
     /// stalls laid from its meters (`kerb_stalls::lay`) between the run's marking trims, clear of
     /// its mid-block crossings.
-    fn plan_kerb_stalls(&mut self) {
+    fn plan_kerb_stalls(&mut self, corridor_only: bool) {
         let Some(census) = eo_data::DataPaths::discover().ok().and_then(|p| eo_data::parking_census::ParkingCensus::load(&p).ok()) else {
             eprintln!("kerb stalls: sf-parking.json.gz did not load; none marked");
             return;
@@ -1439,16 +1454,30 @@ impl StreetWorld {
                 return;
             }
         };
+        let fg_active = fillmore_geary::active(&self.o);
         let mut at: Vec<[Vec<(f64, eo_data::parking_census::MeterUse)>; 2]> = vec![[vec![], vec![]]; self.plan.entries.len()];
         let (mut meters, mut placed) = (0, 0);
-        for m in census.meters.iter().filter(|m| m.marks_a_stall()) {
-            meters += 1;
+        for m in census.meters.iter().filter(|m| m.marks_a_stall() || (fg_active && fillmore_geary::include_south_geary_meter(m))) {
             let p = [m.at[0] * s, m.at[1] * s];
+            if corridor_only && !fillmore_geary::in_corridor_world(p[0], p[1]) {
+                continue;
+            }
+            if fg_active && fillmore_geary::is_forbidden_parking_world(p[0], p[1]) {
+                continue;
+            }
+            meters += 1;
             let key = ((p[0] / 32.0).floor() as i32, (p[1] / 32.0).floor() as i32);
             let mut best: Option<(usize, f64, f64)> = None; // (entry, station, signed lateral)
             for &id in self.road_cells.get(&key).map(|v| v.as_slice()).unwrap_or(&[]) {
                 let (ei, a, b, half) = self.road_pieces[id as usize];
                 let e = &self.plan.entries[ei as usize];
+                let seg = &self.city.segments[e.road];
+                if fg_active && fillmore_geary::is_forbidden_parking_seg(seg) {
+                    continue;
+                }
+                if corridor_only && !fillmore_geary::is_corridor_segment(seg) {
+                    continue;
+                }
                 let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
                 let l2 = dx * dx + dz * dz;
                 if l2 < 1e-9 {
@@ -1476,13 +1505,39 @@ impl StreetWorld {
         let mut stalls = 0;
         for (ei, sides) in at.iter().enumerate() {
             let e = &self.plan.entries[ei];
+            let seg = &self.city.segments[e.road];
             let (m0, m1) = (e.marking_trim_start.max(e.s0()), (e.length - e.marking_trim_end).min(e.s1()));
             let gaps = self.midblock_gaps(ei);
+            let is_south_geary = fg_active && fillmore_geary::is_south_geary_frontage_seg(seg);
             for k in 0..2 {
                 if sides[k].is_empty() {
                     continue;
                 }
-                let laid: Vec<_> = kerb_stalls::lay(&sides[k], &dims, m0, m1).into_iter().filter(|st| !gaps.iter().any(|g| st.s1 > g[0] && st.s0 < g[1])).collect();
+                let laid: Vec<_> = kerb_stalls::lay(&sides[k], &dims, m0, m1)
+                    .into_iter()
+                    .filter(|st| !gaps.iter().any(|g| st.s1 > g[0] && st.s0 < g[1]))
+                    .filter(|st| {
+                        if !fg_active {
+                            return true;
+                        }
+                        let f0 = e.frame(st.s0.clamp(0.0, e.length), false);
+                        let f1 = e.frame(st.s1.clamp(0.0, e.length), false);
+                        let fm = e.frame((0.5 * (st.s0 + st.s1)).clamp(0.0, e.length), false);
+                        if fillmore_geary::is_forbidden_parking_world(f0.x, f0.z)
+                            || fillmore_geary::is_forbidden_parking_world(f1.x, f1.z)
+                            || fillmore_geary::is_forbidden_parking_world(fm.x, fm.z)
+                        {
+                            return false;
+                        }
+                        if is_south_geary {
+                            // Keep South Geary stalls cleanly outside the Fillmore crosswalks and SE red bus stop.
+                            return !fillmore_geary::is_south_geary_no_stall_world(f0.x, f0.z)
+                                && !fillmore_geary::is_south_geary_no_stall_world(f1.x, f1.z)
+                                && !fillmore_geary::is_south_geary_no_stall_world(fm.x, fm.z);
+                        }
+                        true
+                    })
+                    .collect();
                 stalls += laid.len();
                 out[ei][k] = laid;
             }
@@ -1764,10 +1819,10 @@ impl StreetWorld {
     pub fn terrain_cap(&self, x: f64, z: f64) -> Option<f64> {
         if eo_data::one_ground::on() {
             let under = -(self.o.gutter_depth + ground::UNDER_PAVING_M);
-            self.street_cap(x, z, &|_, _| under, under - ground::PAD_SAFETY_M, true)
+            self.street_cap(x, z, &|_, _| under, under - ground::PAD_SAFETY_M, true, false)
         } else {
             let lift = self.terrain.carpet_lift - self.o.road_lift;
-            self.street_cap(x, z, &|_, _| lift, lift, false)
+            self.street_cap(x, z, &|_, _| lift, lift, false, false)
         }
     }
 
@@ -1782,7 +1837,7 @@ impl StreetWorld {
     pub fn street_floor(&self, x: f64, z: f64) -> Option<f64> {
         let o = &self.o;
         let walk_top = |e: &plan::Entry, side: usize| o.sidewalk_surface_y(0.0, e.half + e.walks[side], e.half);
-        self.street_cap(x, z, &walk_top, o.curb_top_y(0.0), false)
+        self.street_cap(x, z, &walk_top, o.curb_top_y(0.0), false, true)
     }
 
     /// `terrain_cap`'s reach and datums: each run whose corridor (and the cap's
@@ -1791,14 +1846,20 @@ impl StreetWorld {
     /// walks), each junction pad holding it its approaches' datums plus
     /// `node_lift`; the lowest of them. `sag`: each run's datum lowered by its
     /// chord's rise over it a terrain cell's diagonal either side along its piece.
-    fn street_cap(&self, x: f64, z: f64, run_lift: &dyn Fn(&plan::Entry, usize) -> f64, node_lift: f64, sag: bool) -> Option<f64> {
+    /// When `prefer_direct` is true (`street_floor` building grounding), an upper
+    /// street's direct corridor is not pulled down by a lower trench's margin cap;
+    /// when false (`terrain_cap` 8 m carpet), the lowest cap always wins so an 8 m
+    /// triangle straddling a retaining wall never bulges up into the lower trench.
+    fn street_cap(&self, x: f64, z: f64, run_lift: &dyn Fn(&plan::Entry, usize) -> f64, node_lift: f64, sag: bool, prefer_direct: bool) -> Option<f64> {
         let k = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
-        let mut cap: Option<f64> = None;
+        let mut direct_cap: Option<f64> = None;
+        let mut close_margin_cap: Option<f64> = None;
+        let mut margin_cap: Option<f64> = None;
+        let fix = self.o.underpass_bridge_fix;
         if let Some(list) = self.road_cells.get(&k) {
             for &id in list {
                 let (ei, a, b, _) = self.road_pieces[id as usize];
                 let e = &self.plan.entries[ei as usize];
-                let reach = e.half + e.walks[0].max(e.walks[1]);
                 let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
                 let len2 = dx * dx + dz * dz;
                 if len2 < 1e-12 {
@@ -1807,6 +1868,29 @@ impl StreetWorld {
                 let raw = ((x - a[0]) * dx + (z - a[1]) * dz) / len2;
                 let Some(t) = self.piece_t(ei as usize, a, raw) else { continue };
                 let (px, pz) = (a[0] + dx * t, a[1] + dz * t);
+                let side = if (x - px) * -dz + (z - pz) * dx >= 0.0 { 0 } else { 1 };
+                let station = e.cum[seg_index(e, a)] + t * len2.sqrt();
+                let reach = if fix {
+                    let raw_w = if e.walks[side] >= self.o.min_sidewalk_width
+                        && !e.walk_yield_spans[side].iter().any(|sp| station >= sp[0] && station <= sp[1])
+                    {
+                        e.walks[side]
+                    } else {
+                        0.0
+                    };
+                    let w = self
+                        .geoms
+                        .get(ei as usize)
+                        .filter(|g| g.stations.len() >= 2 && !g.walk_w[side].is_empty())
+                        .map(|g| {
+                            let kk = g.stations.partition_point(|f| f.s <= station).clamp(1, g.stations.len() - 1);
+                            g.walk_at(side, kk - 1, raw_w).max(g.walk_at(side, kk, raw_w))
+                        })
+                        .unwrap_or(raw_w);
+                    e.half + w
+                } else {
+                    e.half + e.walks[0].max(e.walks[1])
+                };
                 // half a terrain cell past the paved corridor too, so
                 // an 8 m cell straddling the corridor edge on a cross slope
                 // cannot interpolate the carpet up through the street.
@@ -1816,10 +1900,10 @@ impl StreetWorld {
                 // one held a disc of open ground down round every bend of a
                 // road in a cut.
                 let margin = if (0.0..=1.0).contains(&raw) { 1.0 } else { 0.5 } * TERRAIN_CAP_MARGIN_M * eo_data::groundscale::scale();
-                if ((x - px).powi(2) + (z - pz).powi(2)).sqrt() > reach + margin {
+                let dist = ((x - px).powi(2) + (z - pz).powi(2)).sqrt();
+                if dist > reach + margin {
                     continue;
                 }
-                let side = if (x - px) * -dz + (z - pz) * dx >= 0.0 { 0 } else { 1 };
                 let lift = run_lift(e, side);
                 let mut base = self.run_ground(ei as usize, a, t, len2, px, pz) + self.o.road_lift;
                 if sag {
@@ -1840,11 +1924,22 @@ impl StreetWorld {
                 // a stub lowered into a tunnel's approach cut (`joins`): the
                 // carpet held under the street as drawn there.
                 if e.structure_ends.iter().any(Option::is_some) || !e.structure_ramps.is_empty() {
-                    if let Some(d) = self.geoms.get(ei as usize).and_then(|g| self.datum_at_station(g, e.cum[seg_index(e, a)] + t * (len2.sqrt()))) {
+                    if let Some(d) = self.geoms.get(ei as usize).and_then(|g| self.datum_at_station(g, station)) {
                         y = y.min(d + lift);
                     }
                 }
-                cap = Some(cap.map_or(y, |c: f64| c.min(y)));
+                if !fix || dist <= reach {
+                    direct_cap = Some(direct_cap.map_or(y, |c: f64| c.min(y)));
+                } else {
+                    margin_cap = Some(margin_cap.map_or(y, |c: f64| c.min(y)));
+                    // Within 5.5 m of a lower trench retaining wall, an 8 m terrain grid vertex
+                    // left up at an upper frontage level slices diagonally out through the retaining
+                    // wall above the lower carriageway (`carpet_y > surf`). Keep distant upper
+                    // frontage vertices (> 5.5 m past the trench edge) at `direct_cap`.
+                    if !prefer_direct && dist <= reach + 5.5 {
+                        close_margin_cap = Some(close_margin_cap.map_or(y, |c: f64| c.min(y)));
+                    }
+                }
             }
         }
         if let Some(list) = self.node_cells.get(&k) {
@@ -1869,11 +1964,19 @@ impl StreetWorld {
                     // (`seams`: a run moved to meet a busier one's surface, as its pad meets it)
                     let d = self.geoms.get(app.entry).filter(|g| g.seamed).and_then(|g| self.datum_at_station(g, f.s)).unwrap_or(self.ground(f.x, f.z) + self.o.road_lift);
                     let y = d + node_lift;
-                    cap = Some(cap.map_or(y, |c: f64| c.min(y)));
+                    direct_cap = Some(direct_cap.map_or(y, |c: f64| c.min(y)));
                 }
             }
         }
-        cap
+        let effective_margin = match (direct_cap, close_margin_cap, margin_cap) {
+            (Some(d), Some(cm), _) if fix && !prefer_direct => Some(d.min(cm)),
+            (Some(d), None, Some(m)) if fix && m < d - 1.0 => Some(d),
+            (Some(d), _, Some(m)) => Some(d.min(m)),
+            (Some(d), _, None) => Some(d),
+            (None, _, Some(m)) => Some(m),
+            (None, _, None) => None,
+        };
+        effective_margin
     }
 
     /// A point's parameter `raw` along run `ei`'s centreline piece from `a`:
@@ -2087,6 +2190,395 @@ impl StreetWorld {
             }
         }
         paved.or(front)
+    }
+
+    /// Nearest parallel higher paved carriageway along outward unit direction `(ox, oz)`
+    /// from `(x, z)` within `max_dist` metres whose drawn outer edge elevation exceeds
+    /// `y + min_dy`. Returns `Some((edge_dist, upper_edge_y))` where `edge_dist` is the
+    /// outward distance from `(x, z)` to the upper carriageway's nearer edge (may be <= 0
+    /// when `(x, z)` already lies horizontally underneath the upper carriageway).
+    #[allow(clippy::too_many_arguments)]
+    pub fn higher_parallel_carriageway(
+        &self,
+        x: f64,
+        z: f64,
+        y: f64,
+        tx: f64,
+        tz: f64,
+        ox: f64,
+        oz: f64,
+        max_dist: f64,
+        min_dy: f64,
+        own: Option<usize>,
+    ) -> Option<(f64, f64)> {
+        let ol = ox.hypot(oz);
+        let tl = tx.hypot(tz);
+        if ol < 1e-9 || tl < 1e-9 {
+            return None;
+        }
+        let (ox, oz) = (ox / ol, oz / ol);
+        let (tx, tz) = (tx / tl, tz / tl);
+        let px_mid = x + ox * (max_dist * 0.5);
+        let pz_mid = z + oz * (max_dist * 0.5);
+        let k = ((px_mid / 32.0).floor() as i32, (pz_mid / 32.0).floor() as i32);
+        let mut best: Option<(f64, f64)> = None;
+        for gz in k.1 - 1..=k.1 + 1 {
+            for gx in k.0 - 1..=k.0 + 1 {
+                let Some(list) = self.road_cells.get(&(gx, gz)) else { continue };
+                for &id in list {
+                    let (ei, a, b, half) = self.road_pieces[id as usize];
+                    let ei = ei as usize;
+                    if Some(ei) == own {
+                        continue;
+                    }
+                    let e = &self.plan.entries[ei];
+                    if e.structure_leg.is_some() {
+                        continue;
+                    }
+                    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                    let len2 = dx * dx + dz * dz;
+                    if len2 < 1e-12 {
+                        continue;
+                    }
+                    let len = len2.sqrt();
+                    if ((dx * tx + dz * tz) / len).abs() < 0.70 {
+                        continue;
+                    }
+                    let raw = ((x - a[0]) * dx + (z - a[1]) * dz) / len2;
+                    let overhang = if raw < 0.0 {
+                        -raw * len
+                    } else if raw > 1.0 {
+                        (raw - 1.0) * len
+                    } else {
+                        0.0
+                    };
+                    if overhang > 2.5 {
+                        continue;
+                    }
+                    let t = raw.clamp(0.0, 1.0);
+                    let (qx, qz) = (a[0] + dx * t, a[1] + dz * t);
+                    let center_out = (qx - x) * ox + (qz - z) * oz;
+                    if center_out <= 0.0 {
+                        continue;
+                    }
+                    let edge_dist = center_out - half;
+                    if edge_dist > max_dist {
+                        continue;
+                    }
+                    // Reject unrelated hillside streets separated by a building footprint.
+                    if edge_dist > 1.0
+                        && [0.25, 0.5, 0.75].into_iter().any(|u| {
+                            let d = edge_dist * u;
+                            self.buildings.contains(x + ox * d, z + oz * d)
+                        })
+                    {
+                        continue;
+                    }
+                    let station = e.cum[seg_index(e, a)] + t * len;
+                    if e.in_yield_span(station) {
+                        continue;
+                    }
+                    let datum = self
+                        .geoms
+                        .get(ei)
+                        .and_then(|g| self.datum_at_station(g, station))
+                        .unwrap_or_else(|| self.ground(qx, qz) + self.o.road_lift);
+                    let upper_edge_y = datum - self.o.gutter_depth;
+                    if upper_edge_y <= y + min_dy {
+                        continue;
+                    }
+                    if best.is_none_or(|b| edge_dist < b.0) {
+                        best = Some((edge_dist, upper_edge_y));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Nearest parallel lower paved carriageway along outward unit direction `(ox, oz)`
+    /// from `(x, z)` within `max_dist` metres whose drawn surface lies below `y - min_dy`.
+    /// Returns `Some((edge_dist, lower_y))`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_parallel_carriageway(
+        &self,
+        x: f64,
+        z: f64,
+        y: f64,
+        tx: f64,
+        tz: f64,
+        ox: f64,
+        oz: f64,
+        max_dist: f64,
+        min_dy: f64,
+        own: Option<usize>,
+    ) -> Option<(f64, f64)> {
+        let ol = ox.hypot(oz);
+        let tl = tx.hypot(tz);
+        if ol < 1e-9 || tl < 1e-9 {
+            return None;
+        }
+        let (ox, oz) = (ox / ol, oz / ol);
+        let (tx, tz) = (tx / tl, tz / tl);
+        let px_mid = x + ox * (max_dist * 0.5);
+        let pz_mid = z + oz * (max_dist * 0.5);
+        let k = ((px_mid / 32.0).floor() as i32, (pz_mid / 32.0).floor() as i32);
+        let mut best: Option<(f64, f64)> = None;
+        for gz in k.1 - 1..=k.1 + 1 {
+            for gx in k.0 - 1..=k.0 + 1 {
+                let Some(list) = self.road_cells.get(&(gx, gz)) else { continue };
+                for &id in list {
+                    let (ei, a, b, half) = self.road_pieces[id as usize];
+                    let ei = ei as usize;
+                    if Some(ei) == own {
+                        continue;
+                    }
+                    let e = &self.plan.entries[ei];
+                    if e.structure_leg.is_some() {
+                        continue;
+                    }
+                    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                    let len2 = dx * dx + dz * dz;
+                    if len2 < 1e-12 {
+                        continue;
+                    }
+                    let len = len2.sqrt();
+                    if ((dx * tx + dz * tz) / len).abs() < 0.70 {
+                        continue;
+                    }
+                    let raw = ((x - a[0]) * dx + (z - a[1]) * dz) / len2;
+                    let overhang = if raw < 0.0 {
+                        -raw * len
+                    } else if raw > 1.0 {
+                        (raw - 1.0) * len
+                    } else {
+                        0.0
+                    };
+                    if overhang > 2.5 {
+                        continue;
+                    }
+                    let t = raw.clamp(0.0, 1.0);
+                    let (qx, qz) = (a[0] + dx * t, a[1] + dz * t);
+                    let center_out = (qx - x) * ox + (qz - z) * oz;
+                    if center_out <= 0.0 {
+                        continue;
+                    }
+                    let edge_dist = center_out - half;
+                    if edge_dist > max_dist {
+                        continue;
+                    }
+                    if edge_dist > 1.0
+                        && [0.25, 0.5, 0.75].into_iter().any(|u| {
+                            let d = edge_dist * u;
+                            self.buildings.contains(x + ox * d, z + oz * d)
+                        })
+                    {
+                        continue;
+                    }
+                    let station = e.cum[seg_index(e, a)] + t * len;
+                    if e.in_yield_span(station) {
+                        continue;
+                    }
+                    let datum = self
+                        .geoms
+                        .get(ei)
+                        .and_then(|g| self.datum_at_station(g, station))
+                        .unwrap_or_else(|| self.ground(qx, qz) + self.o.road_lift);
+                    let lower_y = datum - self.o.gutter_depth;
+                    if lower_y >= y - min_dy {
+                        continue;
+                    }
+                    if best.is_none_or(|b| lower_y < b.1) {
+                        best = Some((edge_dist, lower_y));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Clip any lower road's phantom trench-side sidewalk when it passes horizontally
+    /// beneath or directly beside a higher parallel carriageway (`Δy > 1.0 m`), replacing
+    /// it with a clean narrow concrete maintenance curb (~0.45 m) that eases smoothly back
+    /// to full walk width as the sunken ramp climbs to street grade.
+    fn clip_trench_walks(&mut self) {
+        const TRENCH_MAINT_CURB_M: f64 = 0.45;
+        let min_walk = self.o.min_sidewalk_width;
+        let n_entries = self.plan.entries.len();
+        let mut updates: Vec<(usize, [Vec<f64>; 2], [Vec<f64>; 2])> = Vec::new();
+        for ei in 0..n_entries {
+            let e = &self.plan.entries[ei];
+            let g = &self.geoms[ei];
+            let n = g.stations.len();
+            if n < 2 || e.structure_leg.is_some() {
+                continue;
+            }
+            // Two residential carriageways can sit at different heights on a hill
+            // (Carolina Street). Keep both surveyed walks unless the run is
+            // grade-separated or tied to an actual structure.
+            if e.highway == "residential"
+                && e.walks.iter().all(|&width| width >= min_walk)
+                && e.structure_ends.iter().all(Option::is_none)
+                && e.structure_ramps.is_empty()
+                && e.landings.is_empty()
+                && e.pieces.iter().all(|&i| !self.city.segments[i].separated)
+            {
+                continue;
+            }
+            let mut ww = g.walk_w.clone();
+            let mut wy = g.walk_y.clone();
+            let mut changed = false;
+            for (k, side) in [(0usize, 1.0f64), (1, -1.0)] {
+                let walk = e.walks[k];
+                if !(walk >= min_walk) {
+                    continue;
+                }
+                let mut side_changed = false;
+                let mut w_vec = if ww[k].len() == n { ww[k].clone() } else { vec![walk; n] };
+                let mut y_vec = if wy[k].len() == n { wy[k].clone() } else { vec![f64::NAN; n] };
+                for i in 0..n {
+                    let f = g.stations[i];
+                    if e.in_yield_span(f.s) {
+                        continue;
+                    }
+                    let (lo, hi) = g.clip(i, e.half);
+                    if (k == 0 && hi < e.half - 1e-3) || (k == 1 && lo > -e.half + 1e-3) {
+                        continue;
+                    }
+                    let curb_pt = f.at(side * e.half);
+                    let edge_y = g.datums[i] - self.o.gutter_depth;
+                    let (ox, oz) = (side * f.nx, side * f.nz);
+                    // Search outward across same-corridor grade-separated frontage roads
+                    // (up to 14.5 m transverse reach with Δy > 0.85 m, building-free gap).
+                    let search = (walk + 6.5).max(14.5);
+                    let Some((edge_dist, upper_y)) = self.higher_parallel_carriageway(
+                        curb_pt[0],
+                        curb_pt[1],
+                        edge_y,
+                        f.tx,
+                        f.tz,
+                        ox,
+                        oz,
+                        search,
+                        0.85,
+                        Some(ei),
+                    ) else {
+                        continue;
+                    };
+                    let dy = upper_y - edge_y;
+                    let target_w = if dy >= 1.25 {
+                        TRENCH_MAINT_CURB_M.min((edge_dist - 0.15).max(0.0)).max(0.0)
+                    } else {
+                        // Smooth linear ease as the sunken approach climbs to street grade (0.85..1.25 m).
+                        let t = ((dy - 0.85) / 0.40).clamp(0.0, 1.0);
+                        let eased = walk + (TRENCH_MAINT_CURB_M - walk) * t;
+                        if edge_dist < walk + 0.15 {
+                            eased.min((edge_dist - 0.15).max(0.0))
+                        } else {
+                            eased
+                        }
+                    };
+                    if target_w < w_vec[i] - 1e-3 {
+                        w_vec[i] = target_w;
+                        y_vec[i] = f64::NAN;
+                        side_changed = true;
+                    }
+                }
+                if side_changed {
+                    ww[k] = w_vec;
+                    wy[k] = y_vec;
+                    changed = true;
+                }
+            }
+            if changed {
+                updates.push((ei, ww, wy));
+            }
+        }
+        for (ei, ww, wy) in updates {
+            self.geoms[ei].walk_w = ww;
+            self.geoms[ei].walk_y = wy;
+        }
+    }
+
+    /// True if a walkless junction edge span `(sa -> sb)` at `node_pos` cuts across the mouth
+    /// of an unjoined grade-separated bridge segment (e.g. Fillmore Street Bridge `254466689`
+    /// docking onto Geary South & North frontage intersections), so `ring_span` does not erect
+    /// a 15 cm concrete curb barrier across traffic entering the bridge deck.
+    pub(crate) fn crosses_separated_bridge_mouth(
+        &self,
+        node_pos: [f64; 2],
+        sa: &plan::CurbStation,
+        sb: &plan::CurbStation,
+    ) -> bool {
+        let cells = self.separated_mouths.get_or_init(|| {
+            let mut map: HashMap<(i32, i32), Vec<([f64; 2], [f64; 2], f64)>> = HashMap::new();
+            for seg in &self.city.segments {
+                if !seg.separated
+                    || self.o.exclude_highways.contains(&seg.highway)
+                    || seg.points.len() < 2
+                    || !seg.width.is_finite()
+                    || seg.width <= 0.2
+                {
+                    continue;
+                }
+                let half = 0.5 * seg.width;
+                let walk_s = seg
+                    .sidewalk_left
+                    .or(seg.sidewalk_w)
+                    .unwrap_or(0.0)
+                    .max(seg.sidewalk_right.or(seg.sidewalk_w).unwrap_or(0.0));
+                // Include curb/bus-stop lane clearance on urban sidewalked street bridges
+                // (e.g. Fillmore Bridge 254466689: 3.05 m + 4.50 m = 7.55 m half-roadway).
+                let clear_half = if walk_s >= self.o.min_sidewalk_width {
+                    half + walk_s.min(4.55)
+                } else {
+                    half + 0.50
+                };
+                let n = seg.points.len();
+                let ends = [
+                    (seg.points[0], seg.points[1]),
+                    (seg.points[n - 1], seg.points[n - 2]),
+                ];
+                for (p, q) in ends {
+                    let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+                    let len = dx.hypot(dz);
+                    if len < 1e-6 {
+                        continue;
+                    }
+                    let dir = [dx / len, dz / len];
+                    let key = ((p[0] / 32.0).floor() as i32, (p[1] / 32.0).floor() as i32);
+                    map.entry(key).or_default().push((p, dir, clear_half));
+                }
+            }
+            map
+        });
+        let mid = [0.5 * (sa.x + sb.x), 0.5 * (sa.z + sb.z)];
+        let out_m = [0.5 * (sa.out[0] + sb.out[0]), 0.5 * (sa.out[1] + sb.out[1])];
+        let snap = self.o.node_snap + 1.0;
+        let gx = (node_pos[0] / 32.0).floor() as i32;
+        let gz = (node_pos[1] / 32.0).floor() as i32;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let Some(list) = cells.get(&(gx + dx, gz + dz)) else { continue };
+                for &(end_pt, dir, clear_half) in list {
+                    if (end_pt[0] - node_pos[0]).hypot(end_pt[1] - node_pos[1]) > snap {
+                        continue;
+                    }
+                    // Only suppress the curb facing OUT into the separated bridge mouth.
+                    if out_m[0] * dir[0] + out_m[1] * dir[1] <= 0.25 {
+                        continue;
+                    }
+                    let rx = mid[0] - end_pt[0];
+                    let rz = mid[1] - end_pt[1];
+                    let along = rx * dir[0] + rz * dir[1];
+                    let lat = (rx * dir[1] - rz * dir[0]).abs();
+                    if along > -0.5 && along < 12.0 && lat <= clear_half {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Datum of the neighbouring paving an earth bank meets. A grade-separated
@@ -2360,6 +2852,19 @@ impl StreetWorld {
         self.switchback_tile_candidates.lock().unwrap().clear();
     }
 
+    /// Install the solved Fillmore St Bridge (`254466689`) concrete deck edge profile from
+    /// `eo-structures` so dark-brick bridge sidewalks & North/South mouths dock with 0 mm gap.
+    pub fn set_fillmore_bridge_deck(&mut self, profile: Option<Arc<joins::BridgeDeckProfile>>) {
+        self.fillmore_bridge_deck = profile;
+        self.paving_cache.clear();
+        self.surface_cache.clear();
+        self.mesh_cache.clear();
+        self.drawn_cache.clear();
+        self.overlay_cache.clear();
+        self.streetscape_cache.clear();
+        self.switchback_tile_candidates.lock().unwrap().clear();
+    }
+
     /// Toggle opt-in `--streetscape` mode on a built `StreetWorld` and invalidate tile caches.
     pub fn set_streetscape(&mut self, on: bool) {
         if self.o.streetscape == on {
@@ -2386,6 +2891,7 @@ impl StreetWorld {
         // the car parks after the street surfaces are resolved: they lie on the
         // drawn ground, apart from the streets, and change none of them
         self.draw_lots(key, &mut m);
+        fillmore_geary::apply_tile_detail(self, key, &mut m);
         m
     }
 
@@ -2412,6 +2918,7 @@ impl StreetWorld {
                     // the lots drawn here, after the overlays: a hand-built site's lot opening cut from them too
                     m.open_site(&self.site_openings_vol());
                 }
+                fillmore_geary::apply_tile_detail(self, key, &mut m);
                 // The mesh is cached (`mesh_cache`, by its buffers' capacity) and the load's
                 // city-wide sweeps read every tile's: give back what its pushes over-allocated.
                 m.shrink_to_fit();
@@ -2729,6 +3236,7 @@ impl StreetWorld {
             road_openings: Arc::default(),
             ground_openings: std::sync::OnceLock::new(),
             site_openings: std::sync::RwLock::new(None),
+            fillmore_bridge_deck: root.fillmore_bridge_deck.clone(),
             driveway_openings: HashMap::new(),
             divided_carriageways: HashMap::new(),
             pavement_overlap: Default::default(),
@@ -2747,6 +3255,7 @@ impl StreetWorld {
             ground_water: std::sync::OnceLock::new(),
             pads: plan::PadIndex::default(),
             node_hulls: std::sync::OnceLock::new(),
+            separated_mouths: std::sync::OnceLock::new(),
             tapers: Vec::new(),
             bikeways: Vec::new(),
             bike_dims: None,
@@ -2994,6 +3503,36 @@ pub struct GroundAt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underpass_trench_preserves_carolina_street_sidewalks() {
+        // The two hillside carriageways flanking DataSF tree 188582 both have sidewalks.
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let grid = Arc::new(ElevationGrid::load(&paths).unwrap());
+        let mut city = StreetCity::load().unwrap();
+        city.segments.retain(|s| matches!(s.street_id.as_deref(), Some("sf-street-28715903" | "sf-street-47108328")));
+        let mut o = StreetOptions::load().unwrap();
+        o.streetscape = false;
+        o.underpass_bridge_fix = false;
+        let terrain = Terrain { grid, carpet_lift: o.open_ground_lift };
+        let mut w = StreetWorld::build(o, StreetCity { segments: city.segments, ..Default::default() }, terrain, BuildingIndex::new(vec![]));
+        let widths = |w: &StreetWorld| {
+            let mut widths = Vec::new();
+            for (e, g) in w.plan.entries.iter().zip(&w.geoms) {
+                for i in 0..g.stations.len() {
+                    widths.push([g.walk_at(0, i, e.walks[0]), g.walk_at(1, i, e.walks[1])]);
+                }
+            }
+            widths
+        };
+        let before = widths(&w);
+        assert!(before.iter().any(|pair| pair.iter().all(|&width| width >= w.o.min_sidewalk_width)));
+        w.o.underpass_bridge_fix = true;
+        w.clip_trench_walks();
+        for (i, (after, original)) in widths(&w).into_iter().zip(before).enumerate() {
+            assert_eq!(after, original, "Carolina Street sidewalk widths at station {i}");
+        }
+    }
 
     #[test]
     fn building_index_push_outside_handles_interior_margin_and_party_wall() {

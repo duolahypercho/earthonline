@@ -1055,6 +1055,25 @@ fn emerald_luxe_uses_the_sedan_rig_and_payload_limits() {
 }
 
 #[test]
+fn metro_sport_uses_the_hatchback_rig_and_payload_limits() {
+    let mut config = VehicleConfig {
+        model: VehicleModel::parse("metro-sport").unwrap(),
+        occupants_kg: 100,
+        cargo_kg: 300,
+    };
+    let spec = config.validated().unwrap().spec();
+    let hatch = VehicleConfig { model: VehicleModel::Hatchback, ..config }.spec();
+    assert_eq!(spec.config.model.body(), "compactHatchSport");
+    assert_eq!(VehicleModel::parse("compactHatchSport").unwrap(), config.model);
+    assert_eq!(VehicleModel::from_code(config.model as u8), Some(config.model));
+    assert_eq!(spec.wheelbase, hatch.wheelbase);
+    assert_eq!(spec.wheel_radius, hatch.wheel_radius);
+    assert_eq!(spec.mass_kg, hatch.mass_kg);
+    config.cargo_kg += 1;
+    assert!(config.validated().is_err());
+}
+
+#[test]
 fn held_service_brakes_stop_and_hold_each_vehicle_in_both_directions() {
     for model in [
         VehicleModel::Hatchback,
@@ -1062,6 +1081,7 @@ fn held_service_brakes_stop_and_hold_each_vehicle_in_both_directions() {
         VehicleModel::DeliveryVan,
         VehicleModel::CatalogueSedan,
         VehicleModel::EmeraldLuxe,
+        VehicleModel::MetroSport,
     ] {
         for (grade, speed) in [(0.0, 8.0), (0.0, -5.0), (0.12, 8.0), (0.12, -5.0), (-0.12, 8.0), (-0.12, -5.0)] {
             let (mut p, mut world) = car(model, 0, grade);
@@ -1339,4 +1359,33 @@ fn releasing_the_brake_on_a_hill_lets_gravity_roll_the_car() {
     assert!(p.vehicles[0].datum(&w).z < held.z - 1.0);
     assert!(p.vehicles[0].forward_speed(&w) < -0.5);
     assert!(!p.vehicles[0].reverse_selected() && p.vehicles[0].controls.throttle == 0.0);
+}
+
+#[test]
+fn local_coupe_launch_braking_and_cornering() {
+    let model = VehicleModel::LocalCoupe;
+    let (standing, stop) = measure_straight_line(model);
+    println!("Coupe standing 0-60: {standing:.2} s, 70-0: {stop:.2} m");
+    for direction in [-1.0, 1.0] {
+        let run = skidpad(model, 0, 0.95, direction, 0.0);
+        println!("Coupe {direction}: {:.3} g, radius error {:.2} m", run.lateral_g, run.peak_radius_error);
+        assert!(run.peak_radius_error < 2.5 && (0.88..1.04).contains(&run.lateral_g));
+    }
+    assert!((3.6..5.3).contains(&standing));
+    assert!((38.0..48.0).contains(&stop));
+}
+
+#[test]
+fn local_coupe_drives_on_all_four_tyres_and_stops() {
+    let (mut p, mut world) = car(VehicleModel::LocalCoupe, 0, 0.);
+    assert_eq!(p.vehicles[0].wheels_in_contact(), 4);
+    for _ in 0..180 {
+        p.fixed_step(&mut world, &StepInput { throttle: 1., ..Default::default() });
+    }
+    assert!(p.vehicles[0].forward_speed(&world) > 4.);
+    assert_eq!(p.vehicles[0].wheels_in_contact(), 4);
+    for _ in 0..240 {
+        p.fixed_step(&mut world, &StepInput { handbrake: true, ..Default::default() });
+    }
+    assert!(p.vehicles[0].forward_speed(&world).abs() < 0.25);
 }

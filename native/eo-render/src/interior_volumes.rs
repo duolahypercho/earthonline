@@ -79,6 +79,59 @@ pub struct InteriorVolume {
 
 const _: () = assert!(std::mem::size_of::<InteriorVolume>() == 128);
 
+/// Four world-space boxes packed by axis for a single vector test in the
+/// surface and ray-hit shaders. The narrow phase still sees the original
+/// volumes in their original order. An empty first interval disables rejection.
+pub(crate) type InteriorBounds = [[f32; 4]; 6];
+
+pub(crate) fn interior_bounds(active: &[InteriorVolume]) -> InteriorBounds {
+    use glam::Vec3;
+    let mut boxes = [(Vec3::ZERO, Vec3::ZERO); 4];
+    let mut used = 0;
+    for v in active {
+        let [ox, oz, w, d] = v.origin_extent;
+        let [a, b, c, e] = v.inv_basis;
+        let det = a * e - b * c;
+        // Singular or ill-conditioned input must never hide a volume.
+        if !det.is_finite() || det.abs() <= 1e-4 * (a.abs() + b.abs()).max(1.) * (c.abs() + e.abs()).max(1.) {
+            return [[0.; 4]; 6];
+        }
+        // Transform the padded local rectangle back to world space. Both
+        // evaluators allow up to 0.35 m behind a wall and 0.15 m above a
+        // ceiling. Round outward to half a metre before the inverse transform.
+        let x = Vec3::new(e, 0., -c) / det;
+        let z = Vec3::new(-b, 0., a) / det;
+        let center = Vec3::new(ox, 0., oz) + (x * w + z * d) * 0.5;
+        let radius = (x.abs() * (w + 1.) + z.abs() * (d + 1.)) * 0.5;
+        let [floor, ceiling, _, fade] = v.y_bounds_flags;
+        let lo = (center - radius).with_y(floor - fade.max(0.05)) - Vec3::splat(0.5);
+        let hi = (center + radius).with_y(ceiling) + Vec3::splat(0.5);
+        if !lo.is_finite() || !hi.is_finite() || !lo.cmple(hi).all() {
+            return [[0.; 4]; 6];
+        }
+        if used < boxes.len() {
+            boxes[used] = (lo, hi);
+            used += 1;
+        } else {
+            // Grow the box whose surface area increases least. Repack only
+            // when the set of visible or ray-reachable rooms changes.
+            let area = |v: Vec3| v.x * v.y + v.y * v.z + v.x * v.z;
+            let growth = |&(l, h): &(Vec3, Vec3)| area(h.max(hi) - l.min(lo)) - area(h - l);
+            let (l, h) = boxes.iter_mut().min_by(|p, q| growth(p).total_cmp(&growth(q))).unwrap();
+            *l = l.min(lo);
+            *h = h.max(hi);
+        }
+    }
+    let mut rows = [[0.; 4]; 6];
+    for (i, (lo, hi)) in boxes.into_iter().enumerate() {
+        for axis in 0..3 {
+            rows[axis * 2][i] = lo[axis];
+            rows[axis * 2 + 1][i] = hi[axis];
+        }
+    }
+    rows
+}
+
 impl InteriorVolume {
     /// Build an oriented interior volume from a ground-floor origin and basis vectors
     /// (`across_xz`, `back_xz`: world XZ per local metre), local extent `[width_x, depth_z]`,
@@ -411,6 +464,59 @@ pub fn create_buffer(device: &wgpu::Device) -> wgpu::Buffer {
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    #[test]
+    fn interior_bounds_cover_rotated_rooms_and_fade_at_every_active_count() {
+        let mut rooms = Vec::new();
+        let mut points = Vec::new();
+        for i in 0..MAX_INTERIOR_VOLUMES {
+            let (sin, cos) = (i as f64 * 0.57).sin_cos();
+            let a = [cos * 1.4, sin * 1.4];
+            let b = [-sin + 0.3 * cos, cos + 0.3 * sin];
+            let o = [1000. * (i % 4) as f64 - 3000., (i / 4) as f64 * 11.];
+            let room = InteriorVolume::from_basis(o, a, b, [8., 6.], -11., -7., IV_SEAL_SUN | IV_SEAL_SKY)
+                .unwrap().with_portal_fade(1.25);
+            rooms.push(room);
+            for x in [-0.35, 8.35] {
+                for z in [-0.35, 6.35] {
+                    for y in [-12.25, -6.85] {
+                        points.push([(o[0] + x * a[0] + z * b[0]) as f32, y, (o[1] + x * a[1] + z * b[1]) as f32]);
+                    }
+                }
+            }
+            let r = interior_bounds(&rooms);
+            let covered = |p: [f32; 3]| (0..4).any(|slot| (0..3).all(|j| r[2*j][slot] <= p[j] && p[j] <= r[2*j+1][slot]));
+            assert!(points.iter().all(|&p| covered(p)), "lost a corner with {} rooms", rooms.len());
+            assert!(!covered([1200., -10., 30.]));
+        }
+        rooms.last_mut().unwrap().inv_basis = [1., 1., 1., 1.];
+        assert_eq!(interior_bounds(&rooms), [[0.; 4]; 6]);
+    }
+
+    #[test]
+    fn interior_bounds_gpu_reject_the_gap_without_losing_the_second_room() {
+        let rooms = [0., 100.].map(|x| InteriorVolume::from_basis(
+            [x, 0.], [1., 0.], [0., 1.], [10., 8.], 2., 6., IV_SEAL_SKY,
+        ).unwrap());
+        let params = interior_bounds(&rooms).map(|[a, b, c, d]| format!("vec4f({a:?}, {b:?}, {c:?}, {d:?})")).join(", ");
+        let src = format!(r#"{}
+var<private> look: Look;
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let x = f32(id.x) * 50. + 5.;
+    let indoor = iv_possible(vec3f(x, 4., 3.), {params});
+    let above = iv_possible(vec3f(x, 8., 3.), {params});
+    let outside = iv_possible(vec3f(x, 4., -5.), {params});
+    let z = vec4f(0.);
+    let fallback = iv_possible(vec3f(x, 4., 3.), z, z, z, z, z, z);
+    results[2u * id.x] = vec4f(vec4<bool>(indoor, above, outside, fallback));
+}}"#, crate::look::look_common_source());
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 3, 1) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(&row[..4], &[if i == 1 { 0. } else { 1. }, 0., 0., 1.]);
+        }
+    }
 
     #[test]
     fn wgsl_struct_matches_rust_128_byte_layout() {

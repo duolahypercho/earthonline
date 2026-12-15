@@ -632,6 +632,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             slot = atomicAdd(&counters[list], 1u) + select(0u, params.blend_base, blend);
         }
+        // VIRTUAL_DRAW
         write_cmd(slot, count, 1u, first, o.base_vertex, i);
     } else {
         // CLUSTER_FIXED
@@ -700,6 +701,7 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
         slot = atomicAdd(&counters[10], 1u) + params.occ.y;
     }
+    // VIRTUAL_DRAW
     write_cmd(slot, count, 1u, first, o.base_vertex, i);
     count_drawn(o, count);
 }

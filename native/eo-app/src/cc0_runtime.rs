@@ -7,15 +7,112 @@
 //! only then does the renderer switch the sets on (`RUN_ON`), so a frame never
 //! samples a half-written array.
 
+use anyhow::{Context, Result, ensure};
+use eo_assets::AssetRef;
 use eo_assets::cc0 as ac;
 use eo_render::authored::MaterialTable;
 use eo_render::cc0 as rc;
 use eo_render::upload::{Job, UploadQueue};
 use eo_render::{GpuContext, Renderer, wgpu};
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
+
+/// Generalized opt-in 4K (4096x4096) PBR texture triplet specification cooked to BC7/BC5
+/// and uploaded onto the CC0 4K GPU texture arrays (`gas-station-uv/...`, `fillmore-geary-uv/...`).
+type FileUv4kSpec = crate::gas_station::GasUv4kSpec;
+
+/// Tracked provenance manifest for the Fillmore St / Geary Expressway 4K PBR sets.
+pub const FILLMORE_GEARY_PBR4K_PROVENANCE: &str =
+    "public/assets/landmarks/fillmore-geary/fillmore-geary-pbr4k.provenance.json";
+
+#[derive(Debug, Deserialize)]
+struct FillmoreGearyProvenance {
+    sets: Vec<FillmoreGearySet>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FillmoreGearySet {
+    material_key: String,
+    #[serde(default = "default_rough_u8")]
+    fallback_rough_u8: u8,
+    #[serde(default)]
+    fallback_metal_u8: u8,
+    albedo: AssetRef,
+    normal: AssetRef,
+    orm: AssetRef,
+}
+
+fn default_rough_u8() -> u8 {
+    180
+}
+
+/// Decode and SHA-256-verify an 8-bit square (512..4096) baseline JPEG or RGB/RGBA PNG asset.
+fn decode_uv4k_rgba(root: &Path, asset: &AssetRef) -> Result<(usize, Vec<u8>)> {
+    let path = asset.path(root);
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    eo_assets::glb::verify_bytes(&bytes, asset)
+        .with_context(|| format!("verifying SHA-256 for {}", asset.url))?;
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let (w, h, rgb) = eo_assets::jpeg::decode_rgb(&bytes)
+            .with_context(|| format!("decoding baseline JPEG {}", asset.url))?;
+        ensure!(
+            w == h && matches!(w, 512 | 1024 | 2048 | 4096),
+            "uv4k JPEG {} must be square 512..4096 (got {}x{})",
+            asset.url,
+            w,
+            h
+        );
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for px in rgb.chunks_exact(3) {
+            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+        return Ok((w, rgba));
+    }
+    crate::gas_station::decode_rgba_asset(root, asset)
+}
+
+/// Load and hash-verify the 4K PBR `uv4k` specs for Fillmore St / Geary Expressway
+/// (`geary-concrete`, `geary-asphalt`, `fillmore-blue-glass`, `geary-aged-sign`).
+/// Every texture's SHA-256 and byte length are verified against
+/// `fillmore-geary-pbr4k.provenance.json` via `eo_assets::glb::verify_bytes`.
+pub fn fillmore_geary_uv4k_specs(repo_root: &Path) -> Result<Vec<FileUv4kSpec>> {
+    let prov_path = repo_root.join(FILLMORE_GEARY_PBR4K_PROVENANCE);
+    let raw = std::fs::read(&prov_path)
+        .with_context(|| format!("reading {}", prov_path.display()))?;
+    let prov: FillmoreGearyProvenance = serde_json::from_slice(&raw)
+        .with_context(|| format!("parsing {}", prov_path.display()))?;
+    ensure!(
+        !prov.sets.is_empty(),
+        "{} defines no 4K PBR sets",
+        prov_path.display()
+    );
+    let mut specs = Vec::with_capacity(prov.sets.len());
+    for set in prov.sets {
+        for asset in [&set.albedo, &set.normal, &set.orm] {
+            let p = asset.path(repo_root);
+            let bytes = std::fs::read(&p)
+                .with_context(|| format!("reading {} for {}", p.display(), set.material_key))?;
+            eo_assets::glb::verify_bytes(&bytes, asset)
+                .with_context(|| format!("verifying {} for {}", asset.url, set.material_key))?;
+        }
+        specs.push(FileUv4kSpec {
+            material_key: set.material_key,
+            root: repo_root.to_path_buf(),
+            albedo: set.albedo,
+            normal: Some(set.normal),
+            orm: Some(set.orm),
+            fallback_rough_u8: set.fallback_rough_u8,
+            fallback_metal_u8: set.fallback_metal_u8,
+            has_alpha: false,
+        });
+    }
+    Ok(specs)
+}
 
 /// Upload job tag (below the other streams' bits 58-62).
 pub const TAG_CC0: u64 = 1 << 57;
@@ -135,16 +232,128 @@ pub fn clump_sward_uv4k_specs(repo_root: &std::path::Path) -> Vec<crate::gas_sta
     specs
 }
 
+/// Opt-in 4K BC7/BC5 UV0 PBR texture set sourced directly from a verified `.glb`'s embedded
+/// full-resolution maps (e.g. Sunset stucco house hero furniture/architecture GLBs), cooked via
+/// `eo_assets::cc0::cook_uv4k_cached` and uploaded onto the CC0 4K GPU texture arrays.
+#[derive(Clone, Debug)]
+pub struct GlbUv4kSpec {
+    /// Exact `MaterialTable` key (`sunset-interior/<asset>/<idx>/<mat_name>`).
+    pub material_key: String,
+    /// Verified `.glb` file path on disk.
+    pub glb_path: std::path::PathBuf,
+    /// Expected byte length from the provenance manifest.
+    pub glb_bytes: u64,
+    /// Expected SHA-256 hex digest from the provenance manifest.
+    pub glb_sha256: String,
+    /// Material slot index inside the GLB (`mesh.materials[material_index]`).
+    pub material_index: usize,
+    /// Deduplicated content digest shared across identical PBR triplets within the same GLB
+    /// (e.g. `:brass`, `:stainless`, `:chrome` sharing one embedded metallic atlas).
+    pub content_digest: String,
+    /// Short stable cache stem for the `.eocc` disk cache filename.
+    pub cache_id: String,
+    /// True when `AlphaMode::Mask` or `AlphaMode::Blend`.
+    pub has_alpha: bool,
+}
+
+/// Source descriptor for an opt-in 4K BC7/BC5 UV0 layer uploaded into `cc0_albedo/normal/rhm`.
+#[derive(Clone, Debug)]
+pub enum Uv4kSpec {
+    Asset(crate::gas_station::GasUv4kSpec),
+    Glb(GlbUv4kSpec),
+}
+
+impl Uv4kSpec {
+    pub fn material_key(&self) -> &str {
+        match self {
+            Self::Asset(s) => &s.material_key,
+            Self::Glb(s) => &s.material_key,
+        }
+    }
+}
+
+/// Decode a verified `.glb`'s embedded full-resolution albedo/normal/ORM RGBA8 maps for one
+/// material slot, preserving `AlphaMode::Mask` dilation and scalar fallbacks identically to
+/// `Uv0HeroLibrary::register_material`.
+pub fn decode_glb_uv4k_rgba(spec: &GlbUv4kSpec) -> anyhow::Result<(usize, Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let mesh = eo_assets::park_models::load_glb_verified(&spec.glb_path, spec.glb_bytes, &spec.glb_sha256)?;
+    let mat = mesh
+        .materials
+        .get(spec.material_index)
+        .ok_or_else(|| anyhow::anyhow!("{} material index {} out of range ({})", spec.material_key, spec.material_index, mesh.materials.len()))?;
+    let src_res = [&mat.albedo, &mat.normal, &mat.orm]
+        .into_iter()
+        .flatten()
+        .map(|img| img.width.max(img.height))
+        .max()
+        .unwrap_or(eo_assets::kit::HIGH_RES as u32)
+        .max(1);
+    let alb = match &mat.albedo {
+        Some(img) => {
+            let mut resized = if img.width == src_res && img.height == src_res {
+                img.clone()
+            } else {
+                img.resize_rgba(src_res)
+            };
+            if mat.alpha_mode == eo_assets::glb::AlphaMode::Mask && resized.rgba.chunks_exact(4).any(|p| p[3] < 128) {
+                resized.dilate_alpha_rgb(4);
+            }
+            resized.rgba
+        }
+        None => vec![255u8; (src_res as usize) * (src_res as usize) * 4],
+    };
+    let nrm = match &mat.normal {
+        Some(img) => {
+            if img.width == src_res && img.height == src_res {
+                img.rgba.clone()
+            } else {
+                img.resize_normal(src_res).rgba
+            }
+        }
+        None => crate::gas_station::flat_normal_map_of(src_res as usize),
+    };
+    let orm = match &mat.orm {
+        Some(img) => {
+            if img.width == src_res && img.height == src_res {
+                img.rgba.clone()
+            } else {
+                img.resize_rgba(src_res).rgba
+            }
+        }
+        None => {
+            let lower = mat.name.to_ascii_lowercase();
+            let bare_metal = [
+                ":brass", ":chrome", ":copper", ":steel", ":iron", ":metallic", ":stainless", ":gold", ":nickel",
+                ":silver",
+            ]
+            .iter()
+            .any(|tag| lower.ends_with(tag) || lower.contains(tag));
+            let metallic = if bare_metal && mat.metallic < 0.5 { 0.85 } else { mat.metallic.clamp(0.0, 1.0) };
+            let r = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
+            let m = (metallic * 255.0).round() as u8;
+            crate::gas_station::scalar_orm_map_of(src_res as usize, r, m)
+        }
+    };
+    Ok((src_res as usize, alb, nrm, orm))
+}
+
 impl Cc0Runtime {
     pub fn start(
         cache: Option<std::path::PathBuf>,
         started: Instant,
-        uv4k_specs: Vec<crate::gas_station::GasUv4kSpec>,
+        uv4k_specs: Vec<Uv4kSpec>,
     ) -> Self {
         enum CookItem {
             Cc0(ac::SetKind, u32, ac::SetDef),
             Detail(u32, usize),
-            Uv4k(u32, crate::gas_station::GasUv4kSpec),
+            Uv4kAsset(u32, crate::gas_station::GasUv4kSpec),
+            /// One or more `uv4k` layers sharing the exact same embedded GLB PBR atlas
+            /// (`content_digest`), cooked once and uploaded to every bound layer without
+            /// duplicate BC7/BC5 work or `.eocc` temp-file races.
+            Uv4kGlbGroup {
+                layers: Vec<u32>,
+                spec: GlbUv4kSpec,
+            },
         }
         let mut items: Vec<CookItem> = rc::all_sets()
             .into_iter()
@@ -156,13 +365,62 @@ impl Cc0Runtime {
                 items.push(CookItem::Detail(base + slot as u32, slot));
             }
         }
+        let mut glb_groups: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut total = items.len();
+        let mut seen_keys = HashSet::new();
         for spec in uv4k_specs {
-            if let Some(layer) = rc::uv4k_layer_of(&spec.material_key) {
-                items.push(CookItem::Uv4k(layer, spec));
+            if !seen_keys.insert(spec.material_key().to_owned()) { continue; }
+            let Some(layer) = rc::uv4k_layer_of(spec.material_key()) else {
+                continue;
+            };
+            match spec {
+                Uv4kSpec::Asset(s) => {
+                    items.push(CookItem::Uv4kAsset(layer, s));
+                    total += 1;
+                }
+                Uv4kSpec::Glb(s) => {
+                    if let Some(&idx) = glb_groups.get(&s.content_digest) {
+                        if let CookItem::Uv4kGlbGroup { layers, .. } = &mut items[idx] {
+                            if !layers.contains(&layer) {
+                                layers.push(layer);
+                                total += 1;
+                            }
+                        }
+                    } else {
+                        let idx = items.len();
+                        glb_groups.insert(s.content_digest.clone(), idx);
+                        items.push(CookItem::Uv4kGlbGroup { layers: vec![layer], spec: s });
+                        total += 1;
+                    }
+                }
+            }
+        }
+        // If any Fillmore/Geary 4K PBR keys were registered via `eo_render::cc0::set_uv4k_materials`
+        // or `append_uv4k_materials` without being explicitly passed in `uv4k_specs`, load and
+        // SHA-256-verify them automatically so the GPU arrays never wait on an unqueued layer.
+        let need_fg = rc::FILLMORE_GEARY_UV4K_KEYS
+            .iter()
+            .any(|k| rc::uv4k_layer_of(k).is_some() && !seen_keys.contains(*k));
+        if need_fg {
+            if let Ok(paths) = eo_data::DataPaths::discover() {
+                match fillmore_geary_uv4k_specs(&paths.repo_root) {
+                    Ok(fg_specs) => {
+                        for spec in fg_specs {
+                            if let Some(layer) = rc::uv4k_layer_of(&spec.material_key) {
+                                if seen_keys.insert(spec.material_key.clone()) {
+                                    items.push(CookItem::Uv4kAsset(layer, spec));
+                                    total += 1;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("cc0: fillmore-geary 4K PBR unavailable ({e:#})");
+                    }
+                }
             }
         }
         let items = Arc::new(items);
-        let total = items.len();
         let (tx, rx) = std::sync::mpsc::sync_channel::<Arrival>(2);
         let next = Arc::new(AtomicUsize::new(0));
         let root = ac::root().unwrap_or_default();
@@ -180,28 +438,30 @@ impl Cc0Runtime {
                     loop {
                         let i = next.fetch_add(1, Ordering::SeqCst);
                         let Some(item) = items.get(i) else { break };
-                        let (kind, layer, r) = match item {
-                            CookItem::Cc0(kind, layer, def) => (
-                                *kind,
-                                *layer,
-                                ac::load_cached(&root, def, cache.as_deref()).map_err(|e| format!("{}: {e:#}", def.id)),
-                            ),
-                            CookItem::Detail(layer, slot) => (
-                                ac::SetKind::Decal,
-                                *layer,
-                                ac::cook_detail_cached(&root, *slot, cache.as_deref()).map_err(|e| format!("detail-{slot}: {e:#}")),
-                            ),
-                            CookItem::Uv4k(layer, spec) => {
+                        match item {
+                            CookItem::Cc0(kind, layer, def) => {
+                                let r = ac::load_cached(&root, def, cache.as_deref())
+                                    .map_err(|e| format!("{}: {e:#}", def.id));
+                                if tx.send((*kind, *layer, r)).is_err() {
+                                    break;
+                                }
+                            }
+                            CookItem::Detail(layer, slot) => {
+                                let r = ac::cook_detail_cached(&root, *slot, cache.as_deref())
+                                    .map_err(|e| format!("detail-{slot}: {e:#}"));
+                                if tx.send((ac::SetKind::Decal, *layer, r)).is_err() { break; }
+                            }
+                            CookItem::Uv4kAsset(layer, spec) => {
                                 let res = ac::cook_uv4k_cached(
                                     &spec.material_key,
                                     &spec.digest_tag(),
                                     spec.has_alpha,
                                     cache.as_deref(),
                                     || {
-                                        let (ar, alb) = crate::gas_station::decode_rgba_asset(&spec.root, &spec.albedo)?;
+                                        let (ar, alb) = decode_uv4k_rgba(&spec.root, &spec.albedo)?;
                                         let nrm = match &spec.normal {
                                             Some(a) => {
-                                                let (nr, data) = crate::gas_station::decode_rgba_asset(&spec.root, a)?;
+                                                let (nr, data) = decode_uv4k_rgba(&spec.root, a)?;
                                                 anyhow::ensure!(nr == ar, "uv4k normal res {nr} != albedo res {ar}");
                                                 data
                                             }
@@ -209,7 +469,7 @@ impl Cc0Runtime {
                                         };
                                         let orm = match &spec.orm {
                                             Some(a) => {
-                                                let (or_, data) = crate::gas_station::decode_rgba_asset(&spec.root, a)?;
+                                                let (or_, data) = decode_uv4k_rgba(&spec.root, a)?;
                                                 anyhow::ensure!(or_ == ar, "uv4k ORM res {or_} != albedo res {ar}");
                                                 data
                                             }
@@ -219,11 +479,43 @@ impl Cc0Runtime {
                                     },
                                 )
                                 .map_err(|e| format!("{}: {e:#}", spec.material_key));
-                                (ac::SetKind::Material, *layer, res)
+                                if tx.send((ac::SetKind::Material, *layer, res)).is_err() {
+                                    break;
+                                }
                             }
-                        };
-                        if tx.send((kind, layer, r)).is_err() {
-                            break;
+                            CookItem::Uv4kGlbGroup { layers, spec } => {
+                                let cooked = ac::cook_uv4k_cached(
+                                    &spec.cache_id,
+                                    &spec.content_digest,
+                                    spec.has_alpha,
+                                    cache.as_deref(),
+                                    || decode_glb_uv4k_rgba(spec),
+                                )
+                                .map_err(|e| format!("{}: {e:#}", spec.material_key));
+                                match cooked {
+                                    Ok(set) => {
+                                        let mut set = Some(set);
+                                        let last_pos = layers.len().saturating_sub(1);
+                                        for (pos, &layer) in layers.iter().enumerate() {
+                                            let payload = if pos == last_pos {
+                                                set.take().expect("last uv4k layer consumes cooked set")
+                                            } else {
+                                                set.as_ref().expect("cooked set available").clone()
+                                            };
+                                            if tx.send((ac::SetKind::Material, layer, Ok(payload))).is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        for &layer in layers {
+                                            if tx.send((ac::SetKind::Material, layer, Err(err.clone()))).is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 })
@@ -431,5 +723,25 @@ mod tests {
                 assert!(bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8, "{} must be JPEG", asset.url);
             }
         }
+    }
+
+    #[test]
+    fn fillmore_geary_uv4k_specs_verify_sha256_and_decode_4k() {
+        let paths = eo_data::DataPaths::discover().expect("repo data paths");
+        let specs = fillmore_geary_uv4k_specs(&paths.repo_root).expect("load & verify fillmore-geary specs");
+        assert_eq!(specs.len(), 4);
+        let keys: Vec<&str> = specs.iter().map(|s| s.material_key.as_str()).collect();
+        for want in rc::FILLMORE_GEARY_UV4K_KEYS {
+            assert!(keys.contains(&want), "missing uv4k spec {want}");
+        }
+        // Verify baseline JPEG decoding at full 4096x4096 for the first set's albedo/normal/orm.
+        let s0 = &specs[0];
+        let (ar, alb) = decode_uv4k_rgba(&s0.root, &s0.albedo).expect("decode albedo");
+        let (nr, nrm) = decode_uv4k_rgba(&s0.root, s0.normal.as_ref().unwrap()).expect("decode normal");
+        let (or_, orm) = decode_uv4k_rgba(&s0.root, s0.orm.as_ref().unwrap()).expect("decode orm");
+        assert_eq!((ar, nr, or_), (4096, 4096, 4096));
+        assert_eq!(alb.len(), 4096 * 4096 * 4);
+        assert_eq!(nrm.len(), 4096 * 4096 * 4);
+        assert_eq!(orm.len(), 4096 * 4096 * 4);
     }
 }

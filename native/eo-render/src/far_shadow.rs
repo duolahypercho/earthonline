@@ -29,11 +29,10 @@
 //! a normal offset and a pull-back (eo-look `recommend_bias` at the ring's
 //! texel).
 //!
-//! The culls run every frame for every ring in use (the tile being drawn, or
-//! the whole box of the fit the ring would take now), so the count
-//! emulation's bounds (counted.rs) always know the lists' size; they are in
-//! the renderer's recovery cull too. Everything is timed in
-//! `lighting::Q_FAR_SHADOW`.
+//! Only the scheduled tile is culled. On adapters with emulated draw
+//! counts, delayed feedback can report an incomplete tile while another
+//! tile is being drawn. Retry that ring with the updated draw bounds.
+//! The far map passes are timed in `lighting::Q_FAR_SHADOW`.
 
 use crate::camera::Camera;
 use crate::lighting::{self, Ts};
@@ -114,6 +113,8 @@ pub struct FarStats {
     pub for_camera: u64,
     pub for_first: u64,
     pub for_overflow: u64,
+    /// Redraws for changed or newly available far tree casters.
+    pub for_trees: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -122,6 +123,13 @@ struct Ring {
     front: Option<(FarRing, u32)>,
     /// A redraw under way: its fit, the next tile, its layer.
     back: Option<(FarRing, u32, u32)>,
+    /// A delayed count exceeded the number of draws issued for a tile.
+    retry: bool,
+    /// Object and cell counts needed to complete the replacement map.
+    retry_floor: [u32; 2],
+    /// Tree updates can arrive every frame. Finish a current pass before
+    /// applying the latest revision so a moving camera cannot starve it.
+    trees_dirty: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -138,8 +146,38 @@ struct State {
     /// What the coming encode culls and draws (set by `update`; None = idle frame, zero work).
     plan: Option<Plan>,
     frozen: bool,
-    overflow: bool,
     stats: FarStats,
+}
+
+impl State {
+    fn refresh(&mut self, k: usize, now: FarRing, to_sun: [f64; 3]) {
+        if self.frozen {
+            return;
+        }
+        let ring = &mut self.rings[k];
+        if ring.retry {
+            // The first tile clears the back layer. Leave the sampled front
+            // untouched and redo every tile, including the incomplete one.
+            self.stats.for_overflow += 1;
+        } else if let Some((b, _, _)) = ring.back {
+            if b.moved_m(now.eye) <= RESTART_SHARE * now.radius && b.sun_turn_deg(to_sun) <= RESTART_TURN_DEG && b.radius == now.radius {
+                return;
+            }
+        } else {
+            match ring.front {
+                None => self.stats.for_first += 1,
+                Some(_) if ring.trees_dirty => self.stats.for_trees += 1,
+                Some((f, _)) if f.sun_turn_deg(to_sun) > SUN_TURN_DEG => self.stats.for_sun += 1,
+                Some((f, _)) if f.moved_m(now.eye) > RECENTRE_SHARE * now.radius || f.radius != now.radius => self.stats.for_camera += 1,
+                _ => return,
+            }
+        }
+        let layer = ring.front.map_or(2 * k as u32, |(_, layer)| layer ^ 1);
+        ring.back = Some((now, 0, layer));
+        ring.retry = false;
+        ring.trees_dirty = false;
+        self.stats.redraws_started += 1;
+    }
 }
 
 struct Res {
@@ -239,7 +277,7 @@ impl FarShadowGpu {
     pub fn settled(&self, level: u8) -> bool {
         let Some(res) = self.res.get() else { return true };
         let st = self.state.lock().unwrap();
-        st.rings.iter().take((level as usize).min(res.rings)).all(|r| r.front.is_some() && r.back.is_none())
+        st.rings.iter().take((level as usize).min(res.rings)).all(|r| r.front.is_some() && r.back.is_none() && !r.retry && !r.trees_dirty)
     }
 
     /// Whether the coming encode draws a tile (the probe waits for the next frame).
@@ -409,57 +447,26 @@ impl FarShadowGpu {
             }
             return;
         }
-        for l in &res.lists {
-            if l.take_overflow() {
-                st.overflow = true; // a tile drew with a bound short of its count: draw every ring again
+        for (ring, list) in st.rings.iter_mut().zip(&res.lists) {
+            if let Some(counts) = list.take_overflow_counts() {
+                ring.retry = true;
+                for (floor, count) in ring.retry_floor.iter_mut().zip(counts) {
+                    *floor = (*floor).max(count);
+                }
             }
         }
         if r.hlod_trees.get().is_some_and(|t| t.take_shadow_stale()) {
-            st.overflow = true; // (`--tree-impostors`) the far trees' casters came up or moved: every ring again
+            for ring in &mut st.rings {
+                ring.trees_dirty = true;
+            }
         }
         let to_sun = r.look.frame().key_dir;
         let frozen = st.frozen;
         for k in 0..rings {
-            let current = st.rings[k].back.map(|b| b.0.radius).or(st.rings[k].front.map(|f| f.0.radius));
-            let now = self.fit_now(k, cam, to_sun, current);
-            let radius = now.radius;
-            let overflow = st.overflow;
-            let stats = &mut st.stats;
-            let ring = &mut st.rings[k];
-            if !frozen {
-                // a redraw under way whose fit is far out starts again from this frame's.
-                if let Some((b, _, layer)) = ring.back {
-                    if b.moved_m(now.eye) > RESTART_SHARE * radius || b.sun_turn_deg(to_sun) > RESTART_TURN_DEG || b.radius != radius {
-                        ring.back = Some((now, 0, layer));
-                        stats.redraws_started += 1;
-                    }
-                }
-                if ring.back.is_none() {
-                    let why = match ring.front {
-                        None => Some(0),
-                        Some(_) if overflow => Some(3),
-                        Some((f, _)) if f.sun_turn_deg(to_sun) > SUN_TURN_DEG => Some(1),
-                        Some((f, _)) if f.moved_m(now.eye) > RECENTRE_SHARE * radius || f.radius != radius => Some(2),
-                        _ => None,
-                    };
-                    if let Some(why) = why {
-                        let layer = match ring.front {
-                            Some((_, l)) => l ^ 1,
-                            None => 2 * k as u32,
-                        };
-                        ring.back = Some((now, 0, layer));
-                        stats.redraws_started += 1;
-                        match why {
-                            0 => stats.for_first += 1,
-                            1 => stats.for_sun += 1,
-                            2 => stats.for_camera += 1,
-                            _ => stats.for_overflow += 1,
-                        }
-                    }
-                }
-            }
+            let ring = &st.rings[k];
+            let current = ring.back.map(|b| b.0.radius).or(ring.front.map(|f| f.0.radius));
+            st.refresh(k, self.fit_now(k, cam, to_sun, current), to_sun);
         }
-        st.overflow = false;
         // at most one tile a frame, ring 0 first; only cull and activate the ring being drawn.
         let mut active_ring = None;
         if !frozen {
@@ -484,6 +491,15 @@ impl FarShadowGpu {
         }
         for (k, l) in res.lists.iter().enumerate() {
             l.set_active(active_ring == Some(k));
+            if active_ring == Some(k) {
+                // A cold recovery measurement only sees the scheduled tile.
+                // A retry must also cover the busiest tile already observed.
+                for (i, count) in st.rings[k].retry_floor.into_iter().enumerate() {
+                    if count != 0 {
+                        l.raise_bound(i, count);
+                    }
+                }
+            }
         }
         // the rows the frame samples: the fronts.
         let mut rows = [[0f32; 4]; LX_FAR_SHADOW_PARAMS - LX_FAR_SHADOW_VP + 1];
@@ -638,6 +654,7 @@ impl FarShadowGpu {
             if tile + 1 >= SLICES {
                 ring.front = Some((f, layer));
                 ring.back = None;
+                ring.retry_floor = [0; 2];
                 st.stats.maps_completed += 1;
             } else {
                 ring.back = Some((f, tile + 1, layer));
@@ -650,6 +667,51 @@ impl FarShadowGpu {
 mod tests {
     use super::scene_heights;
     use crate::scene::{GpuObject, ObjectKind};
+
+    #[test]
+    fn delayed_overflow_retries_only_the_damaged_ring_after_unfreezing() {
+        let sun = [0.0, 1.0, 0.0];
+        let fit = super::fit::fit_far_ring([0.; 3], 1000., sun, super::FAR_MAP_SIZE, (-10., 100.));
+        let mut state = super::State::default();
+        state.rings[0].front = Some((fit, 0));
+        state.rings[0].back = Some((fit, super::SLICES - 1, 1));
+        state.rings[1].front = Some((fit, 3));
+        state.rings[0].retry = true;
+        state.frozen = true;
+        state.refresh(0, fit, sun);
+        assert_eq!(state.rings[0].back.unwrap().1, super::SLICES - 1);
+        state.frozen = false;
+        state.refresh(0, fit, sun);
+        state.refresh(1, fit, sun);
+        assert_eq!(state.rings[0].front.unwrap().1, 0);
+        let (_, tile, layer) = state.rings[0].back.unwrap();
+        assert_eq!((tile, layer), (0, 1));
+        assert!(state.rings[1].back.is_none());
+        state.rings[0].back.as_mut().unwrap().1 += 1;
+        state.refresh(0, fit, sun);
+        assert_eq!(state.rings[0].back.unwrap().1, 1);
+        assert_eq!(state.stats.for_overflow, 1);
+        assert_eq!(state.stats.redraws_started, 1);
+    }
+
+    #[test]
+    fn changed_trees_schedule_one_followup_without_restarting_each_tile() {
+        let sun = [0.0, 1.0, 0.0];
+        let fit = super::fit::fit_far_ring([0.; 3], 1000., sun, super::FAR_MAP_SIZE, (-10., 100.));
+        let mut state = super::State::default();
+        state.rings[1].back = Some((fit, 2, 2));
+        state.rings[1].trees_dirty = true;
+        state.refresh(1, fit, sun);
+        assert_eq!(state.rings[1].back.unwrap().1, 2);
+        state.rings[1].back = None;
+        state.rings[1].front = Some((fit, 2));
+        state.refresh(1, fit, sun);
+        let (_, tile, layer) = state.rings[1].back.unwrap();
+        assert_eq!((tile, layer), (0, 3));
+        assert!(!state.rings[1].trees_dirty);
+        assert_eq!(state.stats.for_trees, 1);
+        assert_eq!(state.stats.for_overflow, 0);
+    }
 
     fn object(kind: ObjectKind, y0: f32, y1: f32) -> GpuObject {
         GpuObject::new(kind, [0.0, y0, 0.0], [1.0, y1, 1.0], 0, 3, 0)

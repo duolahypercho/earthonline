@@ -2,38 +2,6 @@
 // Unified, razor-sharp global camera & sensitometric AgX tone mapper compiled
 // into `look_cine_camera.wgsl` ONLY when `ShaderFeatures::hyper_tonemap` is on.
 
-fn cam_hyper_softplus(x: f32) -> f32 {
-    return max(x, 0.0) + log(1.0 + exp(-abs(x)));
-}
-
-/// C1 monotonic sensitometric log-EV curve (grounded mid-tone snap, anchored H&D shadow
-/// toe with deep-brick readability cushion, smooth night specular lift, and high luminous
-/// power-rational highlight shoulder). Exact `f(0) = 0`, `f(0.18) = HYPER_MID_GREY`.
-fn cam_hyper_curve_1d(x: f32, day: f32) -> f32 {
-    if (!(x > 0.0)) {
-        return 0.0;
-    }
-    let night = 1.0 - day;
-    let u0 = log2(max(x, 1e-10) / 0.18);
-    let sp_nu = cam_hyper_softplus((u0 - HYPER_NIGHT_SPEC_KNEE) / HYPER_NIGHT_SPEC_WIDTH);
-    let u = u0 + HYPER_NIGHT_SPEC_BOOST * night * HYPER_NIGHT_SPEC_WIDTH * (sp_nu - HYPER_NIGHT_SPEC_SP0);
-
-    let mid = mix(HYPER_MID_SLOPE.x, HYPER_MID_SLOPE.y, day);
-    let deep = mix(HYPER_DEEP_SLOPE.x, HYPER_DEEP_SLOPE.y, day);
-    let sp_tu = cam_hyper_softplus((u - HYPER_TOE_PIVOT) / HYPER_TOE_WIDTH);
-    let sp_du = cam_hyper_softplus((u - HYPER_DEEP_PIVOT) / HYPER_DEEP_WIDTH);
-    let u_s = deep * u
-        + (HYPER_TOE_SLOPE - deep) * HYPER_DEEP_WIDTH * (sp_du - HYPER_DEEP_SP0)
-        + (mid - HYPER_TOE_SLOPE) * HYPER_TOE_WIDTH * (sp_tu - HYPER_TOE_SP0);
-    let y = HYPER_MID_GREY * exp2(u_s);
-    if (y <= HYPER_SHOULDER_KNEE) {
-        return clamp(y, 0.0, 1.0);
-    }
-    let d = (y - HYPER_SHOULDER_KNEE) / (1.0 - HYPER_SHOULDER_KNEE);
-    let rolled = HYPER_SHOULDER_KNEE + (1.0 - HYPER_SHOULDER_KNEE) * (1.0 - pow(1.0 + d / HYPER_SHOULDER_POWER, -HYPER_SHOULDER_POWER));
-    return clamp(rolled, 0.0, 1.0);
-}
-
 /// Soft Rec. 709 display gamut fit: preserves full `[0, 1]` luminous headroom untouched and
 /// desaturates any channel above `1.0` smoothly toward its own luminance without single-channel clipping.
 fn cam_hyper_fit_gamut(rgb: vec3<f32>) -> vec3<f32> {
@@ -84,6 +52,9 @@ fn cam_hyper_color_render(rgb: vec3<f32>, day: f32) -> vec3<f32> {
 /// Unified Rec. 709 inset -> sensitometric C1 curve -> outset -> soft gamut ->
 /// neutral-safe bimodal Oklab color rendering. Returns display-linear Rec. 709 in `[0, 1]`.
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
+    if (SF_SCENE_TONEMAP || transport_enabled(16u)) {
+        return cam_luminance_curve(x0, day);
+    }
     // Column-major Rec. 709 -> inset working space (rows sum to 1.0 exactly).
     let m_in = mat3x3<f32>(
         vec3<f32>(0.870, 0.038, 0.036),
@@ -116,6 +87,11 @@ fn cam_hyper_sensor_noise(x: vec3<f32>, pos: vec2<f32>, seed: u32, e: f32) -> ve
     if (!(y > 1e-9)) {
         return xc;
     }
+    // The noise envelope is exactly zero outside its two ramps.
+    let env = smoothstep(0.001, 0.012, y) * (1.0 - smoothstep(1.2, 3.2, y));
+    if (transport_fast() && env == 0.0) {
+        return xc;
+    }
     let ev = log2(max(0.18 * SN_CD_PER_UNIT / max(e, 1e-30), 1e-30) * 100.0 / SN_METER_K);
     let iso = clamp(100.0 * exp2(SN_ISO_LIMIT_EV - ev), SN_ISO_BASE, SN_ISO_MAX);
     let g = clamp(iso / SN_ISO_BASE, 1.0, 16.0);
@@ -124,8 +100,6 @@ fn cam_hyper_sensor_noise(x: vec3<f32>, pos: vec2<f32>, seed: u32, e: f32) -> ve
     let u1 = max(0.5 * (ph_rand(p, seed, 31u) + 1.0), 1e-7);
     let u2 = 0.5 * (ph_rand(p, seed, 32u) + 1.0);
     let n = sqrt(-2.0 * log(u1)) * cos(6.2831853 * u2);
-    // Keep pure black strictly anchored and fade gently out in clipped highlights.
-    let env = smoothstep(0.001, 0.012, y) * (1.0 - smoothstep(1.2, 3.2, y));
     return max(xc * (1.0 + n * (sig * env) / y), vec3<f32>(0.0));
 }
 
@@ -204,7 +178,10 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 
     // 1. Razor-sharp edge-guarded RCAS + micro-clarity (skipped inside DoF blur).
     let sharp_s = select(CAM_SHARPEN, cine.cam5.w, SF_CAM_SHARPEN);
-    c = mix(cam_hyper_sharpen(vec2<i32>(pos), c, e_exp, sharp_s), c, smoothstep(0.6, 1.5, coc0));
+    let blur = smoothstep(0.6, 1.5, coc0);
+    if (!transport_fast() || blur < 1.0) {
+        c = mix(cam_hyper_sharpen(vec2<i32>(pos), c, e_exp, sharp_s), c, blur);
+    }
 
     // 2. Energy-conserving optical bloom (no muddy red 35mm halation wash).
     if (skyu.bloom.w > 0.5 && !(SF_PHOTO_MODE && cine.bloom.y > 0.5)) {
@@ -251,18 +228,15 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let seed = u32(max(look.post2.w, 0.0)) % 4096u;
     x = cam_hyper_sensor_noise(x, pos, seed, e_exp);
 
-    // 8. Unified C1 sensitometric AgX inset/outset + neutral-safe bimodal Oklab color rendering.
-    let alt_deg = degrees(asin(clamp(look.sun.y, -1.0, 1.0)));
-    let dt_day = clamp((alt_deg + 9.0) / 11.0, 0.0, 1.0);
-    let day = dt_day * dt_day * (3.0 - 2.0 * dt_day);
+    // 8. One display transform for the resolved HDR scene and optical effects.
+    let day = cam_daylight(look.sun.y);
     var d = to_srgb(cam_hyper_tonemap(x, day));
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.
-    let amp = look.post2.y;
-    let n = hash(pos, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
-    d = clamp(d + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
+    d = display_dither(d, pos);
 
-    if (cine.cam2.z > 0.5 && pos.y < 70.0) {
+    let meter_overlay = cine.cam2.z > 0.5 && pos.y < 70.0;
+    if (meter_overlay) {
         let row = u32(pos.y / 10.0);
         let w = dims.x * 0.5;
         var v = 0.0;
@@ -290,8 +264,5 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             d = vec3<f32>(1.0);
         }
     }
-    if (look.post2.z > 0.5) {
-        d = from_srgb(d);
-    }
-    return vec4<f32>(d, 1.0);
+    return finish_output(d, select(x, vec3<f32>(0.0), meter_overlay));
 }

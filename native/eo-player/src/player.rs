@@ -802,10 +802,25 @@ impl Player {
             speed::WALK_MPS
         };
         let before = self.character.feet();
+        // Slow the walk on an open house's stair ramp. A hillside can have
+        // the same pitch, but its continuous ground has no tread cadence.
+        let stair_pace = if self.character.grounded && !input.sprint && !crouched && !input.aim
+            && world.open_at(before.x, before.z).is_some()
+        {
+            world
+                .raycast(before + DVec3::Y * 0.18, DVec3::NEG_Y, 0.42, crate::world::layer::WORLD | crate::world::layer::STREET, None)
+                .filter(|h| h.normal.y < 0.848 && h.normal.y >= 0.70)
+                .map_or(1.0, |h| {
+                    let t = ((0.848 - h.normal.y) / (0.848 - 0.814)).clamp(0.0, 1.0);
+                    1.0 - t * 0.5625
+                })
+        } else {
+            1.0
+        };
         let (wx_speed_scale, wx_push_x, wx_push_z) = self.weather.on_foot_modifiers(before.x, before.z, lx, lz);
         let (eff_speed, water) = if self.swim_options.motion {
-            crate::swim::wade(self, world, before, target_speed * wx_speed_scale)
-        } else { (target_speed * wx_speed_scale, DVec3::ZERO) };
+            crate::swim::wade(self, world, before, target_speed * stair_pace * wx_speed_scale)
+        } else { (target_speed * stair_pace * wx_speed_scale, DVec3::ZERO) };
         let (mut dx, mut dz) = self.momentum.step(lx * eff_speed + wx_push_x + water.x, lz * eff_speed + wx_push_z + water.z, dt, input.aim || crouched, before.x, before.z);
         // (`Character::jump_assist`; off, a Jump only from the ground as before)
         if let Some(start) = self.character.jump_step(input.jump && !crouched, speed::JUMP_MPS) {

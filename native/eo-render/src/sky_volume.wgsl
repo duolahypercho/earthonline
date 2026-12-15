@@ -642,6 +642,20 @@ fn vol_air_mean_exp(h0: f32, h1: f32, hs: f32) -> f32 {
     return (exp(-a) - exp(-b)) / (b - a);
 }
 
+// --marine-scattering. The city's aerosol and the atmosphere occupy
+// the same path. In a homogeneous segment the two source radiances share
+// the optical depth in proportion to their extinction coefficients.
+// Change only the in-scatter. The product of the two transmissions is
+// still the correct attenuation of the scene behind them.
+fn vol_mixed_air(ins: vec3f, tr: vec3f, aerosol: vec3f, tau: vec3f, aerosol_tr: vec3f) -> vec3f {
+    let t = clamp(tr, vec3f(0.0), vec3f(1.0));
+    let air_depth = -log(max(t, vec3f(1e-8)));
+    let total = air_depth + tau;
+    let air_emission = ins * (air_depth / max(vec3f(1.0) - t, vec3f(1e-7)));
+    let mean = (air_emission + aerosol * tau) / max(total, vec3f(1e-7));
+    return mean * (vec3f(1.0) - t * aerosol_tr);
+}
+
 /// (`--air-lens`) the aerial perspective under the cinematic look: (in-scattered light, the
 /// transmittance's luminance). `has_veil`, `wv`: the weather's veil as `vol_aerial` makes it.
 fn vol_air_aerial(dir: vec3<f32>, dist: f32, eye_y: f32, has_veil: bool, wv: f32) -> vec4<f32> {
@@ -662,8 +676,10 @@ fn vol_air_aerial(dir: vec3<f32>, dist: f32, eye_y: f32, has_veil: bool, wv: f32
     // in-scatter by that share, the rest the light under the deck (the sky the frame draws over the
     // horizon, the weather's dome by its overcast), so no glow round a hidden sun.
     let beam = clamp(skyu.cloud1.w, 0.0, 1.0);
+    var deck_col = vec3f(0.);
     if (beam < 0.999) {
-        ins = mix(vol_air_cine_sky(dir) * (1.0 - dot(tr, vec3<f32>(0.2126, 0.7152, 0.0722))), ins, beam);
+        deck_col = vol_air_cine_sky(dir);
+        ins = mix(deck_col * (1.0 - dot(tr, vec3<f32>(0.2126, 0.7152, 0.0722))), ins, beam);
     }
     // (deltas on the table's path) the city's layer (`VOL_AIR_URBAN_EXT_KM`) and stage L4's golden
     // haze (the low sun's denser marine air), lit as the cinematic haze is: by the key through
@@ -680,9 +696,17 @@ fn vol_air_aerial(dir: vec3<f32>, dist: f32, eye_y: f32, has_veil: bool, wv: f32
         tau_x = (0.22 * urban + 0.08 * golden) * dl * smoothstep(260.0, 2000.0, dl);
     }
     if (tau_x > 1e-5) {
-        let tg = exp(-tau_x * skyu.atmo_s.rgb);
-        let col = vol_air_cine_sky(dir);
-        var lg = mix(col, vol_cine_direct(dir, col) * beam + col * VOL_CINE_SKY_SHARE, VOL_CINE_DIRECT_SHARE * vol_cine_day());
+        let tau = tau_x * skyu.atmo_s.rgb;
+        let tg = exp(-tau);
+        // Under cloud the beam already sampled this direction in the sky tables.
+        var col = deck_col;
+        if (!transport_fast() || beam >= 0.999) {
+            col = vol_air_cine_sky(dir);
+        }
+        var lg: vec3f;
+        if (!transport_fast() || !cs_clean) {
+            lg = mix(col, vol_cine_direct(dir, col) * beam + col * VOL_CINE_SKY_SHARE, VOL_CINE_DIRECT_SHARE * vol_cine_day());
+        }
         if (cs_clean) {
             let cs_mu = dot(dir, skyu.atmo.xyz);
             var cs_dir = skyu.sun_rad.xyz * sky_hg(cs_mu, 0.92) * smoothstep(0.78, 0.98, cs_mu) * beam;
@@ -691,7 +715,11 @@ fn vol_air_aerial(dir: vec3<f32>, dist: f32, eye_y: f32, has_veil: bool, wv: f32
             cs_dir = select(cs_dir, cs_dir * (cap_cs / max(ld_cs, 1e-12)), ld_cs > cap_cs);
             lg = mix(col, cs_dir + col * 0.25, 0.14 * vol_cine_day());
         }
-        ins = ins * tg + lg * (vec3<f32>(1.0) - tg);
+        if (transport_enabled(256u)) {
+            ins = vol_mixed_air(ins, tr, lg, tau, tg);
+        } else {
+            ins = ins * tg + lg * (vec3<f32>(1.0) - tg);
+        }
         tr = tr * tg;
     }
     // past the table's reach: toward the sky drawn over the horizon in this azimuth.
@@ -1120,6 +1148,34 @@ fn vol_cloud_t(p: vec3<f32>) -> f32 {
     // under a continuous deck the deck's beam floor (the map is not marched there).
     let tc = sky_cshadow_at(cl_shadow, vol_rep, p, look.key_dir.xyz, look.cam_pos.xyz, SKY_SEA_Y);
     return mix(tc, skyu.cloud1.w, clamp((skyu.cloud0.z - 0.75) / 0.2, 0.0, 1.0));
+}
+
+// Integral of smoothstep(0, roll, depth) from the top of the marine
+// bank down to this sample, divided by the density here. Multiplying by
+// local extinction gives vertical optical depth without a second march.
+fn vol_column_length(depth: f32, roll: f32) -> f32 {
+    let x = min(depth / max(roll, 1e-4), 1.0);
+    return depth * (1.0 - 0.5 * x) / (3.0 - 2.0 * x) + 0.5 * max(depth - roll, 0.0);
+}
+
+// eo_sky::lit_fog::glow_phase and spread_transmittance. Poisson weights
+// partition the incoming beam over one, two and higher scattering orders.
+// Each HG integrates to unity. The path to the eye broadens the lobe,
+// with Beer extinction to the eye already handled in the march.
+fn vol_fog_lobes(c: f32) -> vec3f {
+    let g = 0.9;
+    return vec3f(sky_hg(c, g), sky_hg(c, g * g), sky_hg(c, g * g * g));
+}
+
+fn vol_fog_scatter(lobes: vec3f, tau_light: f32, tau_eye: f32, visibility: f32) -> f32 {
+    let g = 0.9;
+    let tau = tau_light + tau_eye;
+    let p0 = exp(-tau);
+    let p1 = p0 * tau;
+    let p2 = max(0.0, 1.0 - p0 - p1);
+    let first = p0 * lobes.x * visibility;
+    let spread = p1 * lobes.y + p2 * lobes.z;
+    return (first + spread) * exp(-tau_light * (1.0 - g));
 }
 
 /// the key scattered at a point under optical depth `tau` toward it:
@@ -1721,6 +1777,13 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Denser samples near the start of the segment.
             let span = t1 - t0;
             var tprev = t0;
+            var eye_tau = 0.0;
+            // The ray-to-sun angle is invariant across all 10 or 16 samples.
+            let scatter = transport_enabled(256u);
+            var lobes: vec3f;
+            if (transport_fast() && scatter) {
+                lobes = vol_fog_lobes(cos_sun);
+            }
             for (var i = 0; i < n; i = i + 1) {
                 let f = (f32(i) + jit) / f32(n);
                 let t = t0 + span * f * f;
@@ -1730,6 +1793,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let p = eye + dir * t;
                 var sig = 0.0;
                 var top = skyu.cloud3.y;
+                var roll = 0.0;
                 if (!marine_on) {
                     let off = select(smoothstep(-13000.0, -16000.0, p.x), 1.0 - smoothstep(-16000.0, -13000.0, p.x), cs_mar_on);
                     let sig0 = max(skyu.cloud3.x, 0.35 * skyu.cloud3.w * off);
@@ -1741,14 +1805,16 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (skyu.cloud3.x <= 0.0) {
                         top = top * 0.55;
                     }
+                    let roll_m = mix(70.0, 180.0, off);
+                    roll = roll_m;
+                    let top_f = select(smoothstep(top, top - roll_m, p.y), 1.0 - smoothstep(top - roll_m, top, p.y), cs_mar_on);
+                    if (transport_fast() && top_f == 0.0) { continue; }
                     let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
                     let fq = mix(
                         textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0),
                         vec4<f32>(0.5),
                         hi_mar,
                     );
-                    let roll_m = mix(70.0, 180.0, off);
-                    let top_f = select(smoothstep(top, top - roll_m, p.y), 1.0 - smoothstep(top - roll_m, top, p.y), cs_mar_on);
                     sig = sig0 * top_f * (0.55 + 0.9 * s.a) * (0.35 + 1.3 * fq.r);
                 } else {
                     let s = vol_marine_sheet(p.xz, clamp(log2(max(vol_footprint(t), 1.0) / 37.5), 0.0, 6.0));
@@ -1757,14 +1823,16 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         continue;
                     }
                     top = mp.y;
+                    roll = mp.z;
+                    // Above the rolling bank, no 3D noise sample can change extinction.
+                    let top_f = select(smoothstep(top, top - mp.z, p.y), 1.0 - smoothstep(top - mp.z, top, p.y), cs_mar_on);
+                    if (transport_fast() && top_f == 0.0) { continue; }
                     let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
                     let fq = mix(
                         textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0),
                         vec4<f32>(0.5),
                         hi_mar,
                     );
-                    // Strictly ascending smoothstep under `--cloud-sculpt` preserves silky rolling marine tops on Apple Metal.
-                    let top_f = select(smoothstep(top, top - mp.z, p.y), 1.0 - smoothstep(top - mp.z, top, p.y), cs_mar_on);
                     sig = mp.x * top_f * (0.55 + 0.9 * s.a) * (0.30 + 1.15 * fq.r) * (0.72 + 0.56 * fq.g);
                 }
                 if (cs_storm > 0.001) {
@@ -1782,7 +1850,18 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             shadow_v = vol_far_visibility(p);
                         }
                     }
-                    let sun = key * vol_ms(tau, cos_sun) * 2.5 * vol_cloud_t(p) * shade * mix(0.24, 1.0, shadow_v);
+                    var sun: vec3f;
+                    if (scatter) {
+                        let tau_up = sig * vol_column_length(below, roll) / max(vol_l.y, 0.035);
+                        if (!transport_fast()) { lobes = vol_fog_lobes(cos_sun); }
+                        let phase = vol_fog_scatter(lobes, tau_up, eye_tau + sig * dt * 0.5, shadow_v);
+                        // vol_cloud_t already includes the deck transmission when mapped.
+                        let mapped = sky_on(bits, SKY_CLOUD_SHADOWS) && look.key_dir.y > 0.06;
+                        sun = key * phase * select(shade, vol_cloud_t(p), mapped);
+                        eye_tau += sig * dt;
+                    } else {
+                        sun = key * vol_ms(tau, cos_sun) * 2.5 * vol_cloud_t(p) * shade * mix(0.24, 1.0, shadow_v);
+                    }
                     let fr = clamp(1.0 - below / 250.0, 0.0, 1.0);
                     var amb = (mix(skyu.amb_base.xyz, skyu.amb_top.xyz, fr) + vol_extra_amb(p, dir)) * (0.45 + 0.55 * fr);
                     if (cs_storm > 0.001) {

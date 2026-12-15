@@ -216,7 +216,60 @@ fn the_special_class_draws_house_structure_and_seabed_bit_for_bit() {
         );
         assert_eq!(drawn.draws.len(), 7);
     });
+    check_masked_hero(&ctx);
     if let Some(e) = pollster::block_on(scope.pop()) {
         panic!("validation error: {e}");
     }
+}
+
+/// A textured model must still sample its alpha when it moves from the
+/// combined shader to the separate opaque cutout list.
+fn check_masked_hero(ctx: &GpuContext) {
+    use eo_render::authored::{F_ALPHA_MASK, F_UV0_MAPS};
+    use eo_render::look::{ShaderFeatures, with_shader_features};
+    let mut verts = vec![];
+    let mut indices = vec![];
+    let mut objects = vec![];
+    quad_box(Vec3::new(-6., 0., -6.), Vec3::new(6., 8., 6.), ObjectKind::Model, 0, &mut verts, &mut indices, &mut objects);
+    for v in &mut verts {
+        v.color = eo_render::authored::pack_uv0_f16([0.5, 0.5]);
+    }
+    let mut hero = GpuMaterial::vertex_colour();
+    hero.flags = F_UV0_MAPS | F_ALPHA_MASK;
+    hero.base[3] = 0.5;
+    hero.layer = 0;
+    let init = RendererInit {
+        vertices: &verts, indices: &indices, objects: &objects, extra_vertices: 0, extra_indices: 0,
+        materials: &[hero], groups: &[], hlod_enter_m: 0., hlod_exit_m: 0., kit_layers: 1, kit_res: 1,
+        color_format: wgpu::TextureFormat::Rgba8UnormSrgb, sample_count: 1, multiplier: 1,
+        debug_ids: false, blend_first_object: 0,
+    };
+    let sf = ShaderFeatures { park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE };
+    with_shader_features(sf, || {
+        let build = |classes| CityClasses::with(classes, || {
+            let mut r = Renderer::from_init(ctx, &init).unwrap();
+            let opts = LookOptions { ao: false, ..r.look.options };
+            r.look.set_options(&ctx.device, opts);
+            r
+        });
+        let one = build(false);
+        let split = build(true);
+        let mut first = None;
+        for alpha in [0, 255] {
+            let maps = eo_render::KitUpload {
+                res: 1,
+                layers: vec![[vec![vec![160, 140, 110, alpha]], vec![vec![128, 128, 255, 255]], vec![vec![255, 170, 0, 255]]]],
+            };
+            for r in [&one, &split] {
+                r.upload_kit(&ctx.queue, &maps).unwrap();
+            }
+            let reference = render(ctx, &one, false);
+            let actual = render(ctx, &split, false);
+            assert!(reference == actual, "split cutout changed the HDR image at alpha {alpha}");
+            if let Some(empty) = first.take() {
+                assert!(empty != actual, "texture alpha had no effect on the visible model");
+            }
+            first = Some(actual);
+        }
+    });
 }

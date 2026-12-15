@@ -272,7 +272,7 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
             (*s).ao = (*s).ao * lm_gg_deck_contact(world) * lm_bridge_sky_vis(world, n);
             lm_key_vis = lm_deck_key(world);
             lm_rim_vis = lm_bridge_rim();
-            if (LM_WEATHER_ON && lm_is_gg(world)) {
+            if (LM_WEATHER_ON) {
                 lm_weather(s, world, local, n, uv, du, dv, footprint, vertical);
             }
             if (LM_LEGCELLS_ON && lm_is_gg(world)) {
@@ -335,9 +335,9 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
         let wet = mix(LM_CO_WET_TONE, 1.0, lm_ss(0.0, LM_CO_WET_BAND_M, world.y));
         let streak = lm_noise(vec3<f32>(uv.x * 2.3, uv.y * 0.11, 4.2)) * LM_CO_STREAK_TONE * vertical;
         (*s).albedo = (*s).albedo * vec3<f32>((1.0 + tone - abs(streak)) * wet);
-        if (bridge && LM_CONCRETE2_ON && lm_is_gg(world)) {
+        if (bridge && LM_CONCRETE2_ON) {
             lm_concrete_age(s, world, n, uv, du, dv, footprint, vertical);
-            if (LM_AGE_CONCRETE_ON) {
+            if (LM_AGE_CONCRETE_ON && lm_is_gg(world)) {
                 lm_gg_age_concrete(s, world, n, uv, footprint, vertical);
             }
         }
@@ -567,7 +567,7 @@ fn lm_bridge_bounce_e(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let key = look.key.xyz * max(look.key_dir.y, 0.0) * sky_cloud_transmittance(world);
     var env_i = look.ambient.w * look.env_class.x;
     var ground = look.hemi_ground.xyz;
-    if (LM_DIELECTRIC_ON && lm_gg_over_water(world)) {
+    if (LM_DIELECTRIC_ON && lm_bridge_over_water(world)) {
         // (`dielectric`, the Golden Gate) the physical daylight fades the rig's
         // ground out (eo-look phys.rs `apply`) and delivers the ground's light
         // in the environment's lower hemisphere instead (its sky light over the
@@ -593,9 +593,13 @@ fn lm_is_gg(p: vec3<f32>) -> bool {
 
 // A Golden Gate point over the strait (between the shore-end pylon and the
 // Marin anchorage): the sea under it is what its faces turned down see.
-fn lm_gg_over_water(p: vec3<f32>) -> bool {
-    let c = dot(p.xz - LM_GG_ORIGIN, LM_GG_AXIS);
-    return lm_is_gg(p) && c > LM_GG_WATER_C.x && c < LM_GG_WATER_C.y;
+fn lm_bridge_over_water(p: vec3<f32>) -> bool {
+    if (lm_is_gg(p)) {
+        let c = dot(p.xz - LM_GG_ORIGIN, LM_GG_AXIS);
+        return c > LM_GG_WATER_C.x && c < LM_GG_WATER_C.y;
+    }
+    let c = dot(p.xz - LM_BAY_ORIGIN, LM_BAY_AXIS);
+    return c > LM_BAY_DECK[0] && c < LM_BAY_DECK[1];
 }
 
 // The view factor from a point to a rectangle in a plane parallel to the
@@ -6692,7 +6696,9 @@ fn lm_weather(s: ptr<function, Surface>, world: vec3<f32>, local: vec3<f32>, n: 
     // chalk: a lighter tint of the paint's own colour and a little white (the binder gone, the pigment and extender loose).
     let chalk = LM_WX_CHALK * (0.35 + 0.65 * age) * (0.65 + 0.35 * max(up, 0.0)) * (1.0 - touch);
     var c = mix(c0, c0 * 1.3 + vec3<f32>(0.010, 0.008, 0.007), chalk);
-    c = mix(c, c0 * vec3<f32>(0.95, 0.86, 0.82), touch);
+    // A fresh patch of grey paint keeps the west span's hue.
+    let golden_gate = lm_is_gg(world);
+    c = mix(c, c0 * select(vec3<f32>(0.88), vec3<f32>(0.95, 0.86, 0.82), golden_gate), touch);
     // (a fresher patch keeps the coat's roughness: a glossier one reflected the bright sky at grazing
     // views as pale blotches, and no gloss value for the touch-up coat was found)
     (*s).rough = clamp((*s).rough + 0.15 * chalk, 0.3, 0.95);
@@ -6710,7 +6716,19 @@ fn lm_weather(s: ptr<function, Surface>, world: vec3<f32>, local: vec3<f32>, n: 
     let ledge = LM_WX_LEDGE * lm_ss(0.55, 0.95, up) * (0.65 + 0.35 * lm_noise(local / 1.7 + vec3<f32>(2.2, 0.0, 9.1)));
     c = mix(c, c * 0.5 + vec3<f32>(0.012, 0.010, 0.008), ledge);
     // run-off under the ledge above: a leg's set-back top (in a tower's plan box) or the deck's edge.
-    let drop = lm_gg_drop(world);
+    var drop = 1e4;
+    if (golden_gate) {
+        drop = lm_gg_drop(world);
+    } else {
+        // Rain drains from the nearest deck edge above the member.
+        let rel = world.xz - LM_BAY_ORIGIN;
+        let c = dot(rel, LM_BAY_AXIS);
+        let across = abs(dot(rel, vec2f(-LM_BAY_AXIS.y, LM_BAY_AXIS.x)));
+        let dh = lm_bay_deck_top(c) - world.y;
+        if (c > LM_BAY_DECK[0] && c < LM_BAY_DECK[1] && dh > 0.0 && abs(across - LM_BAY_DECK[7]) < LM_PS_PLATE_U) {
+            drop = select(dh, dh - LM_BAY_DECK[6], dh > LM_BAY_DECK[6]);
+        }
+    }
     let fr = lm_fade(footprint, 1.2);
     let stripes = mix(0.5, lm_ss(-0.1, 0.6, lm_noise(vec3<f32>(uv.x * 0.9, world.y * 0.025, 6.3))), fr);
     let run = LM_WX_RUN_TONE * exp(-drop / LM_WX_RUN_M) * stripes * vertical;

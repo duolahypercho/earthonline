@@ -42,7 +42,7 @@ pub fn hull_forms(repo: &std::path::Path) -> Vec<Option<eo_props::boats::HullFor
         .map(|b| {
             let l = &b.lods[0];
             let asset = eo_assets::manifest::AssetRef { url: format!("/{}", l.path.trim_start_matches("public/")), sha256: l.sha256.clone(), bytes: l.bytes, storey: None };
-            let form = eo_assets::glb::read_verified(&repo.join(&l.path), &asset).and_then(|bytes| eo_assets::glb::cook_glb(&bytes)).map(|m| eo_props::boats::hull_form(&m.positions, b));
+            let form = eo_assets::glb::read_verified(&repo.join(&l.path), &asset).and_then(|bytes| eo_assets::glb::cook_glb_extensions_only(&bytes)).map(|m| eo_props::boats::hull_form(&m.positions, b));
             match form {
                 Ok(f) => f,
                 Err(e) => {
@@ -77,6 +77,7 @@ pub struct BoatMotion {
     physics: HashMap<usize, (DVec3, DQuat)>,
     unmoored: Vec<usize>,
     instances: Vec<GpuPropInstance>,
+    samples: Vec<harbour::MooringSamples>,
     hulls_in_water: bool,
     /// (dry hulls) per body its hull form, once read (`hull_forms`, on a thread of its own)
     forms: Option<Vec<Option<eo_props::boats::HullForm>>>,
@@ -141,8 +142,9 @@ impl BoatMotion {
     /// `repo`: where the bodies' files are, for their hull forms (`dry_hulls`: `--no-dry-hulls` reads none).
     pub fn new(fleet: Arc<Fleet>, models: Vec<u32>, water: Arc<eo_water::WaterData>, repo: std::path::PathBuf, dry_hulls: bool) -> Self {
         let instances = rest_instances(&fleet, &models);
+        let samples = fleet.boats.iter().map(|_| harbour::MooringSamples::default()).collect();
         let forms_job = dry_hulls.then(|| std::thread::Builder::new().name("eo-boats-hulls".into()).spawn(move || hull_forms(&repo)).expect("spawn hull forms"));
-        Self { fleet, models, water, sea: None, state: None, building: None, physics: HashMap::new(), unmoored: vec![], instances, hulls_in_water: false, forms: None, forms_job, trace: Trace::open() }
+        Self { fleet, models, water, sea: None, state: None, building: None, physics: HashMap::new(), unmoored: vec![], instances, samples, hulls_in_water: false, forms: None, forms_job, trace: Trace::open() }
     }
 
     /// The sea the boats float on, once built for the water's sea state.
@@ -244,7 +246,7 @@ impl BoatMotion {
                 None if distance_sq <= FLOAT_RADIUS_M.powi(2) => {
                     let t0 = self.trace.as_ref().map(|_| std::time::Instant::now());
                     let how = if distance_sq <= EXACT_RADIUS_M.powi(2) { eo_water::sea::inverse() } else { eo_water::sea::Inverse::FirstOrder };
-                    let pose = harbour::float_pose_with(m, sea_y, |x, z| now.as_ref().map(|s| s.sample_with(x, z, how).height));
+                    let pose = now.as_ref().map(|s| self.samples[i].pose(s, m, sea_y, how));
                     if let Some(t0) = t0 {
                         float_s += t0.elapsed().as_secs_f64();
                     }

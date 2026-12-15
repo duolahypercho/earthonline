@@ -147,37 +147,43 @@ fn sp_kerb_paint_wear_opt(
     let red_chroma = clamp((alb.r - max(alb.g, alb.b) * 1.32) / max(alb.r, 0.04), 0.0, 1.0);
     let yel_chroma = clamp((min(alb.r, alb.g * 1.12) - alb.b * 1.55) / max(alb.r, 0.04), 0.0, 1.0) * (1.0 - red_chroma);
     let blu_chroma = clamp((alb.b - max(alb.r, alb.g) * 1.28) / max(alb.b, 0.04), 0.0, 1.0) * (1.0 - red_chroma) * (1.0 - yel_chroma);
+    let grn_chroma = clamp((alb.g - max(alb.r, alb.b) * 1.24) / max(alb.g, 0.04), 0.0, 1.0) * (1.0 - red_chroma) * (1.0 - yel_chroma) * (1.0 - blu_chroma);
+    let color_chroma = max(max(red_chroma, yel_chroma), max(blu_chroma, grn_chroma));
     // White CVC 21458(c) passenger-loading paint is detected ONLY when an explicit curb-paint
     // decal/vertex paint signal (`cc0_p_alb.w > 0.05`) lifts high-luma low-chroma paint above bare stone.
     let wht_luma = dot(alb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let wht_chroma = select(
         0.0,
-        smoothstep(0.46, 0.70, wht_luma) * (1.0 - max(max(red_chroma, yel_chroma), blu_chroma)),
+        smoothstep(0.46, 0.70, wht_luma) * (1.0 - color_chroma),
         cc0_p_alb.w > 0.05,
     );
-    let paint_sig = max(max(red_chroma, yel_chroma), max(blu_chroma, wht_chroma));
-    let paint_w = clamp(max(cc0_p_alb.w * smoothstep(0.05, 0.25, paint_sig), smoothstep(0.18, 0.52, max(max(red_chroma, yel_chroma), blu_chroma))), 0.0, 1.0);
+    let paint_sig = max(color_chroma, wht_chroma);
+    let paint_w = clamp(max(cc0_p_alb.w * smoothstep(0.05, 0.25, paint_sig), smoothstep(0.18, 0.52, color_chroma)), 0.0, 1.0);
     if (paint_w <= 0.01) {
         return;
     }
-    // 0 = red (no stopping/bus), 1 = yellow (commercial loading), 2 = white (passenger loading), 3 = blue (disabled)
+    // 0 = red (no stopping/bus), 1 = yellow (commercial loading), 2 = white (passenger loading),
+    // 3 = blue (disabled), 4 = green (15-30 min short-term retail).
     var zone_kind = 0u;
-    if (yel_chroma > red_chroma && yel_chroma >= blu_chroma && yel_chroma >= wht_chroma) {
+    if (yel_chroma > red_chroma && yel_chroma >= blu_chroma && yel_chroma >= grn_chroma && yel_chroma >= wht_chroma) {
         zone_kind = 1u;
-    } else if (blu_chroma > red_chroma && blu_chroma > yel_chroma && blu_chroma >= wht_chroma) {
+    } else if (grn_chroma > red_chroma && grn_chroma > yel_chroma && grn_chroma >= blu_chroma && grn_chroma >= wht_chroma) {
+        zone_kind = 4u;
+    } else if (blu_chroma > red_chroma && blu_chroma > yel_chroma && blu_chroma > grn_chroma && blu_chroma >= wht_chroma) {
         zone_kind = 3u;
-    } else if (wht_chroma > red_chroma && wht_chroma > yel_chroma && wht_chroma > blu_chroma) {
+    } else if (wht_chroma > red_chroma && wht_chroma > yel_chroma && wht_chroma > grn_chroma && wht_chroma > blu_chroma) {
         zone_kind = 2u;
     }
 
     let block_age = st_noise(world.xz / 7.5 + vec2<f32>(3.1, 8.7));
     let local_fade = clamp(0.32 + 0.52 * block_age + (st_noise(world.xz / 1.9 + 5.3) - 0.5) * 0.32, 0.0, 1.0);
     // Physically weathered SF CVC 21458 traffic paint: sun-chalked crimson red, dusty ochre yellow,
-    // matte chalk white, and weathered traffic cobalt blue (all linear dielectric albedo).
+    // matte chalk white, weathered traffic cobalt blue, and civic short-term green (linear dielectric).
     let weathered_red = mix(vec3<f32>(0.215, 0.036, 0.032), vec3<f32>(0.295, 0.102, 0.088), local_fade);
     let weathered_yel = mix(vec3<f32>(0.360, 0.245, 0.042), vec3<f32>(0.425, 0.330, 0.118), local_fade);
     let weathered_wht = mix(vec3<f32>(0.545, 0.538, 0.515), vec3<f32>(0.420, 0.414, 0.396), local_fade);
     let weathered_blu = mix(vec3<f32>(0.034, 0.112, 0.268), vec3<f32>(0.082, 0.175, 0.335), local_fade);
+    let weathered_grn = mix(vec3<f32>(0.036, 0.195, 0.062), vec3<f32>(0.088, 0.260, 0.118), local_fade);
     var target_paint = weathered_red;
     if (zone_kind == 1u) {
         target_paint = weathered_yel;
@@ -185,6 +191,8 @@ fn sp_kerb_paint_wear_opt(
         target_paint = weathered_wht;
     } else if (zone_kind == 3u) {
         target_paint = weathered_blu;
+    } else if (zone_kind == 4u) {
+        target_paint = weathered_grn;
     }
 
     let stone_m = st_noise(vec2<f32>(along * 6.5, e * 18.0) + vec2<f32>(2.1, 9.4));
@@ -2451,25 +2459,30 @@ fn sp_paint_wet_at(s: ptr<function, Surface>, p: vec2<f32>, has_pos: bool, worn:
         w = w * sky_damp_left(p, kd);
     }
     let wn = clamp(worn, 0.0, 1.0);
-    let is_green_ssl = SF_STREETSCAPE_LOOK && (*s).albedo.g > (*s).albedo.r * 1.16 && (*s).albedo.g > (*s).albedo.b * 1.04;
+    let is_green_ssl = (SF_STREETSCAPE_LOOK || (SF_REAL_SWITCHBACKS && (*s).env == ENV_ASPHALT))
+        && (*s).albedo.g > (*s).albedo.r * 1.16 && (*s).albedo.g > (*s).albedo.b * 1.04;
+    let is_red_ssl = (SF_STREETSCAPE_LOOK || SF_REAL_SWITCHBACKS)
+        && (*s).albedo.r > (*s).albedo.g * 2.10 && (*s).albedo.r > (*s).albedo.b * 2.10 && (*s).albedo.r > 0.08;
+    let is_epoxy_ssl = is_green_ssl || is_red_ssl;
     if (darken_albedo) {
 // sf:PHOTOREAL_CITY-
-        let dk = select(mix(SP_PAINT_WET_DARKEN, 0.62, wn), mix(0.78, 0.56, wn), is_green_ssl);
+        let dk = select(select(mix(SP_PAINT_WET_DARKEN, 0.62, wn), mix(0.76, 0.52, wn), is_red_ssl), mix(0.78, 0.56, wn), is_green_ssl);
         (*s).albedo = (*s).albedo * mix(1.0, dk, w);
 // sf:end
 // sf:PHOTOREAL_CITY+
         // Drizzle-responsive porous darkening on worn-through asphalt + clean legible wet SF
-        // emerald-jade bike-lane paint (card5 Pin 3: lifted luma & cool sky-reflecting jade tint
-        // instead of dark oversaturated grass green, while preserving coarse pebbled stone grit).
+        // emerald-jade bike-lane paint (card5 Pin 3) and wet SFMTA terracotta-red transit-lane epoxy
+        // (deepening cleanly in rain while preserving coarse pebbled stone grit).
         let w_ramp_a = smoothstep(0.08, 0.45, w);
         let is_green_lane = (*s).albedo.g > (*s).albedo.r * 1.25 && (*s).albedo.g > (*s).albedo.b * 1.05;
-        let dk = mix(select(0.82, 1.06, is_green_lane), select(0.40, 0.44, is_green_lane), wn);
+        let is_red_lane = (*s).albedo.r > (*s).albedo.g * 2.10 && (*s).albedo.r > (*s).albedo.b * 2.10 && (*s).albedo.r > 0.08;
+        let dk = mix(select(select(0.82, 0.74, is_red_lane), 1.06, is_green_lane), select(select(0.40, 0.44, is_red_lane), 0.44, is_green_lane), wn);
         var wet_a = (*s).albedo * mix(1.0, dk, w_ramp_a);
         if (is_green_lane) {
             wet_a = wet_a * mix(vec3<f32>(1.0), vec3<f32>(1.08, 1.18, 1.16), w_ramp_a * (1.0 - wn));
         }
         let al = dot(wet_a, CC0_LUMA);
-        let sat_k = select(0.22, 0.04, is_green_lane);
+        let sat_k = select(select(0.22, 0.10, is_red_lane), 0.04, is_green_lane);
         wet_a = max(mix(vec3<f32>(al), wet_a, 1.0 + sat_k * w_ramp_a * (1.0 - wn)), vec3<f32>(0.0));
         (*s).albedo = wet_a;
 // sf:end
@@ -2507,25 +2520,26 @@ fn sp_paint_wet_at(s: ptr<function, Surface>, p: vec2<f32>, has_pos: bool, worn:
     if (flat_paint > 0.001) {
         (*s).n = normalize(mix((*s).n, SP_UP, flat_paint * w * 0.72));
     }
-    if (SF_STREETSCAPE_LOOK) {
-        // Under `--streetscape-look`, keep wet thermoplastic & mineral-green anti-skid grit rough
-        // and pebble-textured (green bike lane `>= 0.30` wet, thermoplastic `0.24..0.40`) so wet
-        // paint NEVER becomes mirror enamel.
+    if (SF_STREETSCAPE_LOOK || is_epoxy_ssl) {
+        // Under `--streetscape-look` (and on colored epoxy transit/bike lanes under `--play-look`),
+        // keep wet thermoplastic, terracotta-red bus-lane epoxy, and mineral-green bike-lane
+        // anti-skid grit rough and pebble-textured (`>= 0.28..0.30` wet on colored epoxy lanes,
+        // `0.24..0.40` thermoplastic) so wet paint NEVER becomes mirror enamel.
         let agg_s = select(0.5, st_noise(p * 24.0 + vec2<f32>(4.3, 11.7)), has_pos);
-        let ssl_floor = select(0.24, 0.32, is_green_ssl);
-        let ssl_ceil = select(0.38, 0.46, is_green_ssl);
+        let ssl_floor = select(select(0.24, 0.29, is_red_ssl), 0.32, is_green_ssl);
+        let ssl_ceil = select(select(0.38, 0.44, is_red_ssl), 0.46, is_green_ssl);
         wet_r = max(wet_r, clamp(mix(ssl_floor, ssl_ceil, wn * 0.65 + agg_s * 0.35), ssl_floor, ssl_ceil));
-        paint_streak_w = select(paint_streak_w * 0.55, paint_streak_w * 0.25, is_green_ssl);
+        paint_streak_w = select(select(paint_streak_w * 0.55, paint_streak_w * 0.38, is_red_ssl), paint_streak_w * 0.25, is_green_ssl);
         if (has_pos) {
             let gxs = st_noise(p * 24.0 + vec2<f32>(4.52, 11.7)) - agg_s;
             let gzs = st_noise(p * 24.0 + vec2<f32>(4.3, 11.92)) - agg_s;
-            (*s).n = normalize((*s).n + vec3<f32>(gxs, 0.0, gzs) * select(0.28, 0.36, is_green_ssl));
+            (*s).n = normalize((*s).n + vec3<f32>(gxs, 0.0, gzs) * select(0.28, 0.36, is_epoxy_ssl));
         }
     }
     let min_wet_r = select(
         select(0.0, 0.078 * smoothstep(0.08, 0.45, w), SF_PHOTOREAL),
-        select(0.22, 0.30, is_green_ssl),
-        SF_STREETSCAPE_LOOK,
+        select(select(0.22, 0.28, is_red_ssl), 0.30, is_green_ssl),
+        SF_STREETSCAPE_LOOK || is_epoxy_ssl,
     );
     (*s).rough = max(mix((*s).rough, min((*s).rough, wet_r), w_r), min_wet_r);
     if (sky_w2_on()) {
@@ -3816,6 +3830,9 @@ const SSL_FLAG_NO_PARK: u32 = 128u;
 const SSL_FLAG_STAIR_TREAD: u32 = 1024u;
 const SSL_FLAG_STAIR_RISER: u32 = 2048u;
 const SSL_FLAG_STAIR_LANDING: u32 = 4096u;
+const SSL_CURB_COLOR_SHIFT: u32 = 13u;
+const SSL_CURB_COLOR_MASK: u32 = 7u;
+const SSL_FLAG_DARK_PAVER: u32 = 65536u;
 
 // Nearest travel-lane decal recorded during `cc0_street_decals` for legacy fallback.
 var<private> ssl_lane_hit: bool = false;
@@ -4049,11 +4066,13 @@ fn ssl_road(
     var rough = (*s).rough;
     var lean = vec2<f32>(0.0);
 
-    // Protected green bikeways (`SurfaceKind::BikeLane`): matte weathered SFMTA mineral-green
-    // anti-skid grit on `ENV_ASPHALT` (rough >= 0.62 dry, >= 0.32 wet) with dark longitudinal
-    // tire-skid wear streaks and underlying pebbled asphalt stone micro-aggregate telegraphing
-    // through both albedo and micro-normals.
-    if (is_bike) {
+    // Protected green bikeways (`SurfaceKind::BikeLane`) and terracotta-red SFMTA transit-only
+    // bus lanes (`#a8443e` vertex tint on carriageway): matte weathered anti-skid mineral-grit
+    // epoxy on `ENV_ASPHALT` (rough >= 0.60 dry, >= 0.28..0.30 wet) with longitudinal wheel-track
+    // rubber scuffing and underlying pebbled asphalt stone micro-aggregate telegraphing through
+    // both albedo and micro-normals (never flat matte stickers or mirror enamel).
+    let is_red_transit_road = !is_bike && tint.r > tint.g * 2.10 && tint.r > tint.b * 2.10 && tint.r > 0.08;
+    if (is_bike || is_red_transit_road) {
         let q1 = vec2<f32>(q.x * 0.80 - q.y * 0.60, q.x * 0.60 + q.y * 0.80);
         let q2 = vec2<f32>(q.x * 0.36 + q.y * 0.933, -q.x * 0.933 + q.y * 0.36);
         let keep_b = 1.0 - smoothstep(0.010, 0.12, fw);
@@ -4061,24 +4080,35 @@ fn ssl_road(
         let grit_m = st_noise(q2 / 0.034 + vec2<f32>(7.7, 2.3));
         let grit_f = st_noise((q1 * 1.37 + q2 * 0.61) / 0.015 + vec2<f32>(13.4, 5.1));
         let grit = grit_c * 0.38 + grit_m * 0.38 + grit_f * 0.24;
-        // Longitudinal tire-skid & cyclist wear streaks along the bikeway corridor.
+        // Longitudinal tire-skid & bus/cyclist wheel-track wear streaks along the corridor.
         let b_along = select(q1.x, uv_wp.x, has_sem);
         let b_across = select(q1.y, uv_wp.y, has_sem);
         let skid_n = st_noise(vec2<f32>(b_along / 2.6, b_across / 0.14) + vec2<f32>(4.2, 9.1)) * 0.62
             + st_noise(vec2<f32>(b_along / 0.85, b_across / 0.055) + vec2<f32>(11.3, 2.7)) * 0.38;
-        let skid = smoothstep(0.46, 0.82, skid_n) * (0.45 + 0.55 * st_noise(q1 / 4.2 + 1.9));
-        let bare = smoothstep(0.56, 0.86, grit_m * 0.55 + skid * 0.45) * 0.24;
-        // Calibrate cool emerald vertex RGB toward authentic weathered SFMTA mineral leaf-green.
-        let mineral_green = tint * vec3<f32>(0.96, 1.00, 0.72) * (0.90 + 0.14 * st_noise(q1 / 5.4 + 1.9));
+        let bus_track_w = select(
+            0.0,
+            select(0.0, ssl_gauss(abs(abs(uv_wp.z) - 0.52), 0.24), has_sem && uv_wp.z > -1.5),
+            is_red_transit_road,
+        );
+        let skid = clamp(smoothstep(0.46, 0.82, skid_n) * (0.45 + 0.55 * st_noise(q1 / 4.2 + 1.9)) + bus_track_w * 0.42, 0.0, 1.0);
+        let bare = smoothstep(0.54, 0.86, grit_m * 0.55 + skid * 0.45) * select(0.24, 0.34, is_red_transit_road);
+        // Calibrate cool emerald vertex RGB toward SFMTA mineral leaf-green, or preserve weathered
+        // SFMTA terracotta-red (`#a8443e`) transit-only epoxy with subtle sunlit chalk/wear variation.
+        let lane_base = select(
+            tint * vec3<f32>(0.96, 1.00, 0.72),
+            tint * vec3<f32>(0.98, 0.96, 0.95),
+            is_red_transit_road,
+        ) * (0.90 + 0.14 * st_noise(q1 / 5.4 + 1.9));
         let asphalt_under = vec3<f32>(SP_ASPHALT_ALBEDO * 0.95) * (0.85 + 0.30 * grit_m);
-        var ba = mix(mineral_green, asphalt_under, bare);
-        ba = ba * (1.0 - 0.26 * skid) * (1.0 + (grit - 0.5) * 0.28 * keep_b);
-        var br = clamp(0.70 + (grit - 0.5) * 0.16 + 0.10 * bare - 0.06 * skid, 0.60, 0.94);
+        var ba = mix(lane_base, asphalt_under, bare);
+        ba = ba * (1.0 - select(0.26, 0.30, is_red_transit_road) * skid) * (1.0 + (grit - 0.5) * 0.28 * keep_b);
+        var br = clamp(select(0.70, 0.67, is_red_transit_road) + (grit - 0.5) * 0.16 + 0.10 * bare - 0.06 * skid, 0.58, 0.94);
         if (wet > 0.01) {
-            ba = ba * mix(1.0, 0.76, wet);
-            br = clamp(mix(br, max(0.32 + (grit - 0.5) * 0.12, 0.30), wet * 0.85), 0.30, 0.90);
+            ba = ba * mix(1.0, select(0.76, 0.72, is_red_transit_road), wet);
+            let wet_floor = select(0.30, 0.28, is_red_transit_road);
+            br = clamp(mix(br, max(wet_floor + 0.02 + (grit - 0.5) * 0.12, wet_floor), wet * 0.85), wet_floor, 0.90);
         }
-        // Preserve underlying pebbled asphalt micro-normals so wet/dry bikeways NEVER look glassy.
+        // Preserve underlying pebbled asphalt micro-normals so wet/dry colored lanes NEVER look glassy.
         if (keep_b > 0.01) {
             let gxb = (st_noise(q2 / 0.034 + vec2<f32>(7.92, 2.3)) - grit_m) * 0.58
                 + (st_noise((q1 * 1.37 + q2 * 0.61) / 0.015 + vec2<f32>(13.68, 5.1)) - grit_f) * 0.42;
@@ -4426,7 +4456,9 @@ fn ssl_gutter(
     (*s).rough = rough;
 }
 
-// Kerbs: cast segments, crumbled arrises, gutter-toe silt, and faded red daylighting paint.
+// Kerbs: cast segments, crumbled arrises, gutter-toe silt, and SFMTA CVC 21458 colored curb paint
+// (Red no-stopping, Yellow commercial loading, Green 15-30 min retail, Blue ADA, White passenger,
+// plus unpainted Grey concrete/granite).
 fn ssl_kerb(
     s: ptr<function, Surface>,
     world: vec3<f32>,
@@ -4444,6 +4476,7 @@ fn ssl_kerb(
     vseed: f32,
     rp_packed: bool,
     rp_curb_id: u32,
+    tint: vec3<f32>,
 ) {
     if (CC0_CURB_H <= 0.0) {
         return;
@@ -4459,18 +4492,58 @@ fn ssl_kerb(
         granite = sp_kerb_granite(s, world, face, kd, fw);
     }
 
-    // Explicit red daylighting / no-park zone paint driven by `StreetVertexSemantics`.
-    // (Legacy `eo-street` receives corner daylighting via `DK_KERB_PAINT` in `cc0.wgsl`.)
+    // Explicit SFMTA CVC 21458 colored curb paint driven by `StreetVertexSemantics` (`RED_CURB`,
+    // `CURB_COLOR_*` bits 13..=15) or calibrated `CaStandards` `curb-colors` vertex tint
+    // (1=Red, 2=Yellow, 3=Green, 4=Blue, 5=White; 0=unpainted Grey concrete/granite).
+    // (Legacy `eo-street` also receives corner daylighting via `DK_KERB_PAINT` in `cc0.wgsl`.)
     // Physical wear concentrates along the rounded top arris/curb nose, parallel-parking tire-rub
     // zones on the curb face, and cast expansion joints — keeping the flat curb top cohesive
     // (matching `valencia_or_castro-real.jpg`, eliminating blotchy polka-dot mid-curb chips).
     let red_mask = select(0.0, max(red_curb_w, select(0.0, 1.0, (flags & SSL_FLAG_RED_CURB) != 0u)), has_sem);
-    if (red_mask > 0.02) {
+    var curb_code = select(0u, (flags >> SSL_CURB_COLOR_SHIFT) & SSL_CURB_COLOR_MASK, has_sem);
+    var curb_mask = select(0.0, 1.0, curb_code >= 1u && curb_code <= 5u);
+    if (curb_code == 0u && red_mask > 0.02) {
+        curb_code = 1u;
+        curb_mask = red_mask;
+    } else if (curb_code == 0u) {
+        let tr = tint.r;
+        let tg = tint.g;
+        let tb = tint.b;
+        let cmax_t = max(tr, max(tg, tb));
+        let cmin_t = min(tr, min(tg, tb));
+        if (tr > max(tg, tb) * 1.45 && tr > 0.08) {
+            curb_code = 1u;
+            curb_mask = 1.0;
+        } else if (min(tr, tg * 1.15) > tb * 1.75 && tr > 0.16) {
+            curb_code = 2u;
+            curb_mask = 1.0;
+        } else if (tg > max(tr, tb) * 1.30 && tg > 0.08) {
+            curb_code = 3u;
+            curb_mask = 1.0;
+        } else if (tb > max(tr, tg) * 1.35 && tb > 0.08) {
+            curb_code = 4u;
+            curb_mask = 1.0;
+        } else if (cmin_t > 0.65 && (cmax_t - cmin_t) < 0.08) {
+            curb_code = 5u;
+            curb_mask = 1.0;
+        }
+    }
+    if (curb_mask > 0.02) {
         let along = select(world.x + world.z, uv_wp.x, has_sem);
         let fade = clamp(0.28 + 0.54 * vseed + (st_noise(world.xz / 2.6 + vseed * 9.0) - 0.5) * 0.36, 0.0, 1.0);
         var col = mix(WX_PAINT_RED, WX_PAINT_RED_FADED, fade);
-        if (SF_OPTICS_PBR) {
-            col = mix(vec3<f32>(0.215, 0.036, 0.032), vec3<f32>(0.295, 0.102, 0.088), fade);
+        if (curb_code == 1u) {
+            if (SF_OPTICS_PBR) {
+                col = mix(vec3<f32>(0.215, 0.036, 0.032), vec3<f32>(0.295, 0.102, 0.088), fade);
+            }
+        } else if (curb_code == 2u) {
+            col = mix(vec3<f32>(0.360, 0.245, 0.042), vec3<f32>(0.425, 0.330, 0.118), fade);
+        } else if (curb_code == 3u) {
+            col = mix(vec3<f32>(0.036, 0.195, 0.062), vec3<f32>(0.088, 0.260, 0.118), fade);
+        } else if (curb_code == 4u) {
+            col = mix(vec3<f32>(0.034, 0.112, 0.268), vec3<f32>(0.082, 0.175, 0.335), fade);
+        } else if (curb_code == 5u) {
+            col = mix(vec3<f32>(0.545, 0.538, 0.515), vec3<f32>(0.420, 0.414, 0.396), fade);
         }
         let e = select(max(kd, 0.0), max(CC0_CURB_H - kd, 0.0), face);
         let keep_p = wx_keep(0.035, fw);
@@ -4498,7 +4571,7 @@ fn ssl_kerb(
         let top_pin = smoothstep(0.84 - 0.06 * fade, 0.94, pore_n) * (1.0 - arris_band) * 0.45;
         let bare = clamp(arris_chip * 0.92 + tire_scrape * 0.68 + joint_chip * 0.72 + top_pin, 0.0, 1.0);
         let mean_cover = 1.0 - (0.10 + 0.16 * fade + 0.32 * arris_band + 0.14 * rub_band);
-        let cover = clamp(mix(mean_cover, 1.0 - bare, keep_p) * red_mask, 0.0, 1.0);
+        let cover = clamp(mix(mean_cover, 1.0 - bare, keep_p) * curb_mask, 0.0, 1.0);
         // Subtle rubber sidewall dark scuffing over painted curb face.
         let paint_col = mix(col * (0.94 + 0.10 * pore_n), vec3<f32>(0.09, 0.085, 0.082), tire_rubber * 0.46 * keep_p);
         (*s).albedo = mix((*s).albedo, paint_col, cover);
@@ -4506,7 +4579,7 @@ fn ssl_kerb(
         (*s).rough = mix((*s).rough, paint_r, cover);
     }
 // sf:STREETSCAPE_LOOK&OPTICS_PBR+
-    if (red_mask <= 0.02 && cc0_p_alb.w > 0.05) {
+    if (curb_mask <= 0.02 && cc0_p_alb.w > 0.05) {
         let along_ssl = select(world.x + world.z, uv_wp.x, has_sem);
         let e_ssl = select(max(kd, 0.0), max(CC0_CURB_H - kd, 0.0), face);
         let seg_l_ssl = max(CC0_SCORING_M * WR_KERB_SQUARES, 1.2);
@@ -4922,6 +4995,10 @@ fn ssl_walk(
     rp_packed: bool,
     rp_pave_id: u32,
     stair_fwd: vec2<f32>,
+    tint: vec3<f32>,
+    wall_uv_h: vec2<f32>,
+    wall_gx_h: vec2<f32>,
+    wall_gy_h: vec2<f32>,
 ) {
     // Do not overwrite legacy laid stone/brick plazas unless explicitly dispatched by `--real-paving`.
     if (cc0_p_plaza.w > 0.5 && !(SF_REAL_PAVING && rp_packed)) {
@@ -4936,7 +5013,14 @@ fn ssl_walk(
     let rp_laid_paver = rp_en_walk && rp_packed && !rp_is_scored_concrete(rp_pave_id);
     if (rp_en_walk) {
         if (rp_packed) {
-            rp_paving_apply(s, world, n_geom, dpx, dpy, fw, rp_pave_id, vseed, false);
+            let dark_brick_walk = rp_pave_id == RP_MAT_BRICK_RUNNING_BOND
+                && has_sem
+                && rp_is_dark_charcoal_paver(tint, flags);
+            if (dark_brick_walk) {
+                rp_brick_roadway_apply(s, world, n_geom, dpx, dpy, fw, wall_uv_h, wall_gx_h, wall_gy_h, -2.0, -1.0, vseed, true);
+            } else {
+                rp_paving_apply(s, world, n_geom, dpx, dpy, fw, rp_pave_id, vseed, false);
+            }
         } else {
             rp_block_concrete_tint(s, world.xz, select(-1.0, vseed, has_sem), fw);
         }
@@ -5262,7 +5346,8 @@ fn ssl_street(
         if (is_non_asphalt_road) {
             let is_brick_road = rp_pave_id == RP_MAT_BRICK_HERRINGBONE || rp_pave_id == RP_MAT_BRICK_RUNNING_BOND;
             if (is_brick_road && has_sem) {
-                rp_brick_roadway_apply(s, in.world, n_geom, dpx, dpy, fw, wall_uv_h, wall_gx_h, wall_gy_h, uv_wp.z, eff_kd, vseed);
+                let dark_brick_road = rp_pave_id == RP_MAT_BRICK_RUNNING_BOND && rp_is_dark_charcoal_paver(tint, flags);
+                rp_brick_roadway_apply(s, in.world, n_geom, dpx, dpy, fw, wall_uv_h, wall_gx_h, wall_gy_h, uv_wp.z, eff_kd, vseed, dark_brick_road);
             } else {
                 rp_paving_apply(s, in.world, n_geom, dpx, dpy, fw, rp_pave_id, vseed, true);
             }
@@ -5288,12 +5373,12 @@ fn ssl_street(
             let is_brick_riser = rp_en && rp_packed && (rp_pave_id == RP_MAT_BRICK_HERRINGBONE || rp_pave_id == RP_MAT_BRICK_RUNNING_BOND);
             ssl_stair_riser_wear(s, in.world, n_geom, uv_wp, lane_id, fw, vseed, is_brick_riser);
         } else {
-            ssl_kerb(s, in.world, cls, kd, n_geom, dpx, dpy, fw, has_sem, sk, uv_wp, red_curb_w, flags, vseed, rp_packed, rp_curb_id);
+            ssl_kerb(s, in.world, cls, kd, n_geom, dpx, dpy, fw, has_sem, sk, uv_wp, red_curb_w, flags, vseed, rp_packed, rp_curb_id, tint);
         }
     } else if (is_retaining) {
         ssl_retaining_wall(s, in.world, n_geom, wall_uv, wall_gx, wall_gy, -uv_wp.y, fw, vseed);
     } else if (is_walk) {
-        ssl_walk(s, in.world, in.rel, cls, kd, eff_kd, n_geom, fw, dpx, dpy, has_sem, sk, uv_wp, low_spot_w, lane_id, flags, vseed, rp_packed, rp_pave_id, stair_fwd);
+        ssl_walk(s, in.world, in.rel, cls, kd, eff_kd, n_geom, fw, dpx, dpy, has_sem, sk, uv_wp, low_spot_w, lane_id, flags, vseed, rp_packed, rp_pave_id, stair_fwd, tint, wall_uv_h, wall_gx_h, wall_gy_h);
     }
 }
 
@@ -5318,16 +5403,19 @@ fn ssl_paint(s: ptr<function, Surface>, in: VOut, an: f32, dpx: vec3<f32>, dpy: 
     let u = select(dot(q, along_dir), uv_wp.x, has_sem);
     let v = select(dot(q, nrm), uv_wp.y, has_sem);
 
-    // Detect green bike-lane / crossbike conflict paint: force `ENV_ASPHALT` matte mineral-green
-    // anti-skid grit (`rough >= 0.60` dry, `>= 0.30` wet), longitudinal tire-skid wear streaks,
-    // and underlying asphalt stone aggregate telegraphing through paint (NEVER mirror enamel!).
+    // Detect green bike-lane / bike-box conflict paint AND SFMTA terracotta-red transit-only bus
+    // lanes (`#a8443e`): force `ENV_ASPHALT` matte anti-skid mineral-grit epoxy (`rough >= 0.58..0.62`
+    // dry, `>= 0.28..0.30` wet), wheel-track rubber scuffing, and underlying asphalt stone aggregate
+    // telegraphing through both albedo and micro-normals (NEVER flat matte stickers or mirror enamel!).
     let is_green_bike = (*s).albedo.g > (*s).albedo.r * 1.16 && (*s).albedo.g > (*s).albedo.b * 1.04;
-    if (is_green_bike) {
+    let is_red_transit = (*s).albedo.r > (*s).albedo.g * 2.10 && (*s).albedo.r > (*s).albedo.b * 2.10 && (*s).albedo.r > 0.08;
+    let is_epoxy_lane = is_green_bike || is_red_transit;
+    if (is_epoxy_lane) {
         (*s).env = ENV_ASPHALT;
     }
 
-    // Raised thermoplastic edge bevel when `--street-pbr` is off (skipped on wide green anti-skid resin).
-    if (!SF_STREET_PBR && !is_green_bike && an >= 0.0 && gl > 0.05) {
+    // Raised thermoplastic edge bevel when `--street-pbr` is off (skipped on wide colored anti-skid resin).
+    if (!SF_STREET_PBR && !is_epoxy_lane && an >= 0.0 && gl > 0.05) {
         sp_paint_edge(s, an, gl, nrm, fw);
     }
 
@@ -5340,7 +5428,7 @@ fn ssl_paint(s: ptr<function, Surface>, in: VOut, an: f32, dpx: vec3<f32>, dpy: 
         let lp = fract(u / SP_LANE_M) * SP_LANE_M - 0.5 * SP_LANE_M;
         wheel_k = ssl_gauss(abs(abs(lp) - 0.5 * SP_TRACK_M), 0.34);
     }
-    let is_wide = is_green_bike || (has_sem && (flags & SSL_FLAG_CROSSWALK) != 0u) || (gl > 0.05 && (1.0 / gl) > 0.28);
+    let is_wide = is_epoxy_lane || (has_sem && (flags & SSL_FLAG_CROSSWALK) != 0u) || (gl > 0.05 && (1.0 / gl) > 0.28);
     let age = smoothstep(0.18, 0.82, st_noise(q / 15.0 + 2.9));
     let patch_n = mix(0.5, st_noise(vec2<f32>(u / 0.85, v / 0.24) + 3.1) * 0.65 + st_noise(vec2<f32>(u / 0.26, v / 0.09) + 8.4) * 0.35, wx_keep(0.16, fw));
     let wear_base = select(mix(SP_PAINT_WORN, SP_PAINT_WORN_OLD, age), 0.12, SF_STREET_PBR);
@@ -5367,28 +5455,37 @@ fn ssl_paint(s: ptr<function, Surface>, in: VOut, an: f32, dpx: vec3<f32>, dpy: 
     if (is_green_bike) {
         // Authentic weathered SFMTA mineral-green tone + anti-skid quartz grit texture.
         base_p = base_p * vec3<f32>(0.96, 1.00, 0.74) * (1.0 + ((agg_p1 - 0.5) * 0.22 + (agg_p2 - 0.5) * 0.16) * keep_ap);
+    } else if (is_red_transit) {
+        // Authentic weathered SFMTA Geary Rapid terracotta-red MMA/epoxy transit-lane grit.
+        base_p = base_p * vec3<f32>(0.98, 0.96, 0.95) * (1.0 + ((agg_p1 - 0.5) * 0.24 + (agg_p2 - 0.5) * 0.18) * keep_ap);
     } else {
         // Subtle asphalt grain telegraphing through white/yellow thermoplastic paint.
         base_p = base_p * (1.0 + ((agg_p1 - 0.5) * 0.10 + (agg_p2 - 0.5) * 0.08) * keep_ap);
     }
-    var a = mix(base_p, road, worn * select(1.0, 0.62, is_green_bike));
-    // Tyre rubber smudge streaks across crosswalk bars, stop bars & green bike lanes.
+    var a = mix(base_p, road, worn * select(1.0, select(0.68, 0.62, is_green_bike), is_epoxy_lane));
+    // Tyre rubber smudge streaks across crosswalk bars, stop bars, bus lanes & green bike lanes.
     let smudge_n = st_noise(vec2<f32>(v / 0.14, u / 0.75 + 4.1)) * 0.65 + st_noise(vec2<f32>(v / 0.055, u / 1.9 + 8.3)) * 0.35;
-    let smudge = select(wheel_k * select(0.18, 0.34, is_wide), 0.24 + 0.28 * wheel_k, is_green_bike) * (0.45 + 0.55 * smudge_n);
+    let smudge = select(
+        wheel_k * select(0.18, 0.34, is_wide),
+        select(0.20 + 0.34 * wheel_k, 0.24 + 0.28 * wheel_k, is_green_bike),
+        is_epoxy_lane,
+    ) * (0.45 + 0.55 * smudge_n);
     a = a * (1.0 - smudge * (1.0 - worn * 0.6));
 
     let finish = select(
         clamp(mix(0.46, 0.68, age) + (agg_p1 - 0.5) * 0.14 * keep_ap, 0.40, 0.85),
-        clamp(0.70 + (agg_p1 - 0.5) * 0.16 * keep_ap, 0.62, 0.92),
-        is_green_bike,
+        clamp(select(0.66, 0.70, is_green_bike) + (agg_p1 - 0.5) * 0.16 * keep_ap, select(0.58, 0.62, is_green_bike), 0.92),
+        is_epoxy_lane,
     );
     var rough = mix(finish, SP_ASPHALT_ROUGH, worn);
+    // Telegraph scanned asphalt macro-relief directly through the epoxy/thermoplastic film.
+    sp_lean(s, t.tn * select(0.24, 0.52, is_epoxy_lane) * (1.0 - 0.35 * worn));
     if (keep_ap > 0.01) {
         let gxp = (st_noise(qa_p / 0.032 + vec2<f32>(5.74, 9.1)) - agg_p1) * 0.60
             + (st_noise(q / 0.014 + vec2<f32>(11.55, 2.7)) - agg_p2) * 0.40;
         let gzp = (st_noise(qa_p / 0.032 + vec2<f32>(5.5, 9.34)) - agg_p1) * 0.60
             + (st_noise(q / 0.014 + vec2<f32>(11.3, 2.95)) - agg_p2) * 0.40;
-        sp_lean(s, vec2<f32>(gxp, gzp) * select(0.24, 0.34, is_green_bike) * keep_ap);
+        sp_lean(s, vec2<f32>(gxp, gzp) * select(0.24, 0.36, is_epoxy_lane) * keep_ap);
     }
 
     // Subtle transverse hairline crack running through the thermoplastic film

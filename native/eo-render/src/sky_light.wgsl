@@ -33,11 +33,11 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
         return 1.0;
     }
     let l = look.key_dir.xyz;
-// sf:WEATHER_FX_FLOOR+
     let nl = dot(ng, l);
     if (nl <= 0.0) {
         return 1.0;
     }
+// sf:WEATHER_FX_FLOOR+
     // (`--photoreal`) Screen-space contact shadows ground horizontal streets, sidewalks, curbs,
     // and plinths beneath vehicles, tires, bollards, and pedestrian feet; skip vertical walls &
     // columns (`abs(ng.y) < 0.55`) where forward-sun marching behind the column's own front depth
@@ -64,6 +64,9 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
     let dz_dir = dot(l, look.ao_fwd.xyz);
     let dims_f = vec2<f32>(dims);
     let dims_max = dims - 1;
+    // All hit weights are nonnegative. Once the final clamp saturates,
+    // no remaining depth sample can change the light reaching this pixel.
+    let full = select(0.45 * 8.0, 2.20, cine);
     var hits = 0.0;
     for (var i = 0; i < 8; i = i + 1) {
         let u = select(f32(i + 1) / 8.0, (f32(i) + 0.25 + 0.70 * jit) / 8.0, cine);
@@ -83,9 +86,10 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
         if (z > 0.0 && dz > bias && dz < max_dz) {
             let w = select(1.0, smoothstep(bias, bias * 2.15, dz) * (1.0 - smoothstep(0.24, 0.54, dz)) * mix(1.40, 0.62, u), cine);
             hits = hits + w;
+            if (hits >= full) { break; }
         }
     }
-    let occ = clamp(hits / select(0.45 * 8.0, 2.20, cine), 0.0, 1.0);
+    let occ = clamp(hits / full, 0.0, 1.0);
     return 1.0 - occ * select(0.72, select(0.82, 0.86, SF_PHOTOREAL || SF_OPTICS_PBR), cine) * fade * smoothstep(select(0.0, 0.02, cine), 0.25, nl) * ph_ground;
 // sf:end
 // sf:WEATHER_FX_FLOOR-
@@ -108,10 +112,11 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
         let dz = zr - z;
         if (z > 0.0 && dz > bias && dz < 0.5) {
             hits = hits + 1.0;
+            if (hits >= 0.45 * 8.0) { break; }
         }
     }
     let occ = clamp(hits / (0.45 * 8.0), 0.0, 1.0);
-    return 1.0 - occ * 0.72 * fade * smoothstep(0.0, 0.25, dot(ng, l));
+    return 1.0 - occ * 0.72 * fade * smoothstep(0.0, 0.25, nl);
 // sf:end
 }
 
@@ -316,6 +321,16 @@ fn sky_sm_tube_axis(cos_outer: f32) -> vec3<f32> {
     let bk = normalize(vec2<f32>(-ia.y, ia.x) + vec2<f32>(1e-6, 0.0));
     return vec3<f32>(bk.x, 0.0, bk.y);
 }
+// sf:end
+// sf:HOUSE_CYCLES_PBR+
+/// (`--house-cycles-pbr`) Cycles-grade interior shading compiled into `CITY_GENERAL`
+/// (folded `false` out of street/landmark/glass/special/blend/probe/wire).
+const LK_HOUSE_CYCLES_PBR: bool = true;
+/// (`--house-cycles-pbr`) Dielectric clearcoat glaze weight, roughness (`0.06..0.09`),
+/// and accumulated local-light clearcoat speculars gathered by `sky_local_lights_ao`.
+var<private> hc_coat: f32;
+var<private> hc_coat_rough: f32;
+var<private> hc_coat_lights: vec3<f32>;
 // sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
 /// (`--interior-pbr`, `--interior-volumes`) A 4-step quadratic march of the screen's depth
@@ -688,7 +703,44 @@ var<private> rtg_di_active: bool = false;
 var<private> sky_restir_direct_scale: f32 = 1.0;
 // sf:end
 
-fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
+// --night-irradiance. A lit bay is a one-sided Lambertian disc of the
+// window's area. Integrate the vector irradiance over the disc, divided
+// by pi times its luminance. The normal and radial components follow
+// from integrating h * (d + offset) / |d + offset|^4 in polar coordinates.
+// The rational form avoids cancellation in the far field. The projection
+// is exact with a fully visible disc, conservative at the receiver horizon.
+fn sky_bay_factor(d: vec3f, axis: vec3f, n: vec3f, radius_sq: f32) -> f32 {
+    let h = -dot(d, axis);
+    if (h <= 0.0) { return 0.0; }
+    let d2 = dot(d, d);
+    let k = d2 - radius_sq;
+    let q = max(sqrt(k * k + 4.0 * h * h * radius_sq), 1e-8);
+    var axial = 0.5 * (1.0 - k / q);
+    if (k >= 0.0) {
+        axial = (2.0 * h * h * radius_sq) / (q * (q + k));
+    }
+    let radial = (2.0 * h * radius_sq) / (q * (q + d2 + radius_sq));
+    let vector = radial * (d + h * axis) - axial * axis;
+    return clamp(dot(n, vector), 0.0, 1.0);
+}
+
+// The cluster radius is a culling bound. Preserve the lamp's candela
+// through the useful part of the beam and feather the outer quarter.
+// Here the path is source to surface. Surface to camera is in the volume.
+fn sky_lamp_transmission(range_sq_fraction: f32, distance_m: f32, extinction: f32) -> f32 {
+    let window = 1.0 - smoothstep(0.75 * 0.75, 1.0, range_sq_fraction);
+    if (transport_fast() && extinction == 0.0) { return window; }
+    return window * exp(-extinction * distance_m);
+}
+
+fn sky_lamp_window(r2: f32, dist: f32, y: f32, height: f32) -> f32 {
+    let below = skyu.cloud3.y - 0.5 * (y + height);
+    let sigma = select(0.0, skyu.cloud3.x * smoothstep(0.0, max(skyu.cloud3.z, 1.0), below),
+                       sky_on(skyu.flags.x, SKY_FOG));
+    return sky_lamp_transmission(r2, dist, sigma);
+}
+
+fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
     if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
         return vec3<f32>(0.0);
     }
@@ -719,7 +771,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     var dom_dist = 1.0;
     var int_pbr = false;
     let r_refl = reflect(-v, n);
-    let is_thin_glass_loc = rough < 0.14 && f0.r < 0.06 && max(diffuse.r, max(diffuse.g, diffuse.b)) < 1e-4;
+    let is_thin_glass_loc = rough < 0.14 && f0.r < 0.06 && max(pigment.r, max(pigment.g, pigment.b)) < 1e-4;
 // sf:end
 // sf:INTERIOR_PBR+
     int_pbr = int_pbr || (LK_INTERIOR_PBR && look.hemi_ground.w > 0.5);
@@ -763,18 +815,27 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             continue;
         }
         let is_neon = li.kind == SKY_NEON_KIND;
+        let is_shop = li.kind == 4u && li.cos_outer >= 0.0;
+        let rated = transport_enabled(2048u) && (li.kind == 0u || li.kind == 3u || is_shop || is_neon);
         if (!is_neon && dot(n, d) <= 0.0) {
+            continue;
+        }
+        // A one-sided window cannot light a receiver behind its plane.
+        if (transport_fast() && rated && is_shop && -dot(d, li.dir) <= 0.0) {
             continue;
         }
         let d2 = max(d2_raw, 0.04);
         // The finite-emitter near clamp belongs in attenuation only. A
         // short-range dimmer still needs its real cone and range window.
-        let geometric_d2 = select(d2, max(d2_raw, 1e-8), SF_SOURCE_LIGHTING);
+        let geometric_d2 = select(d2, max(d2_raw, 1e-8), SF_SOURCE_LIGHTING || rated);
         let dist = sqrt(geometric_d2);
         let l = d / dist;
         let r2 = geometric_d2 / (r_max * r_max);
         let w = clamp(1.0 - r2 * r2, 0.0, 1.0);
-        let w2 = w * w;
+        var w2 = w * w;
+        if (rated && !transport_fast()) {
+            w2 = sky_lamp_window(r2, dist, world.y, li.pos.y);
+        }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
         if (!SF_SOURCE_LIGHTING && (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0 && w2 < 0.015) {
             continue;
@@ -906,7 +967,6 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             }
 // sf:end
         }
-        let is_shop = li.kind == 4u && li.cos_outer >= 0.0;
         let nl_raw = dot(n, l);
         var nl = max(nl_raw, 0.0);
         if (SF_NIGHT_PHOTOMETRY && li.kind == 1u && sky_headlamp_pavement_n.y > 0.0) {
@@ -949,6 +1009,13 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             shape = max(ca, 0.0);
             d2_eff = d2 + area / LK_PI;
 // sf:end
+            if (rated) {
+                // Candela = luminance times area. The projected factor
+                // already includes both cosines and the inverse square.
+                d2_eff = max(li.size, 1e-4) / LK_PI;
+                shape = sky_bay_factor(d, li.dir, n, d2_eff);
+                nl = 1.0;
+            }
         }
 // sf:SUPERMARKET|INTERIOR_VOLUMES+
         // (`--supermarket`, `--interior-volumes`, `--gas-station`) interior practical: kind 4 or 11 (shadow-casting
@@ -973,6 +1040,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             nl = max(nl, 0.48); // LIGHT-LEDGER(garage-soffit-wrap)
         }
 // sf:end
+        if (rated && transport_fast()) {
+            // Only the unrated interior diffusers can later replace the
+            // lobe. Wait for cone, glass and horizon rejection before fog.
+            if (shape == 0.0 || nl == 0.0 || li.intensity == 0.0) { continue; }
+            w2 = sky_lamp_window(r2, dist, world.y, li.pos.y);
+        }
         var e = li.intensity * shape * w2 / d2_eff * nl;
 // sf:SUPERMARKET|INTERIOR_VOLUMES+
         if (SF_STATION_PATINA && interior_diffuser && li.pos.y < 1.5 && li.dir.y < -0.5) {
@@ -1071,6 +1144,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         }
 // sf:end
         if (e > 0.0) {
+            var diffuse = pigment;
+            if (transport_enabled(1u)) {
+                diffuse *= lk_diffuse_transmission(f0, rough, dot(n, v), nl_raw);
+            }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
             if (interior_diffuser && int_pbr) {
                 let has_shadow_map = LS_SHADER && li.pad >= 1.0;
@@ -1170,6 +1247,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                         sm_coat_lights = sm_coat_lights + li.color * e * cc_spec;
                     }
                 }
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+                if (LK_HOUSE_CYCLES_PBR && hc_coat > 0.001) {
+                    let r_hc = sqrt(min(hc_coat_rough * hc_coat_rough + tube_r / (2.0 * d_spec), 1.0));
+                    let hc_spec = min(lk_ggx(n, v, l_spec, vec3<f32>(0.04), r_hc) * spec_scale, vec3<f32>(3.0));
+                    hc_coat_lights = hc_coat_lights + li.color * e * hc_spec;
+                }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
                 }
 // sf:INTERIOR_PBR&SOURCE_LIGHTING|INTERIOR_VOLUMES&SOURCE_LIGHTING+
@@ -1265,6 +1348,13 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                 let bound = d2 / (LK_PI * SKY_CINE_SRC_STREET * SKY_CINE_SRC_STREET * max(nl, 1e-3));
                 sky_coat_lights = sky_coat_lights + li_col * cc_e * min(lk_ggx(n, v, cc_l, vec3<f32>(0.04), cc_r), vec3<f32>(bound));
             }
+// sf:HOUSE_CYCLES_PBR+
+            if (LK_HOUSE_CYCLES_PBR && hc_coat > 0.001) {
+                let r_hc = sqrt(min(hc_coat_rough * hc_coat_rough + max(re * re - rough * rough, 0.0) * 0.35, 1.0));
+                let hc_spec = min(lk_ggx(n, v, l, vec3<f32>(0.04), r_hc), vec3<f32>(3.2));
+                hc_coat_lights = hc_coat_lights + li_col * e * hc_spec;
+            }
+// sf:end
             if (LK_STREAKS && SKY_CINE_FULL && sky_streak_w > 0.0) {
                 // (stage L3) the wet film reflects the streak lights below; here the
                 // dry share's lobe only
@@ -1280,7 +1370,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             var ph_col = li_col; // (the garage luminaires' photometric colour and flux, `li_col`)
             var ph_e = e;
             var ph_spec = spec;
-            if (ph_night > 0.01) {
+            // Retain the gathered photometric colour and power, including
+            // the indirect street return. Do not recolour the pavement.
+            if (ph_night > 0.01 && !rated && !(transport_enabled(2048u) && li.kind == 5u)) {
                 // Gate night grazing specular boost to satin/smooth surfaces (worn brick `0.18..0.38`,
                 // tram rails, cars) and taper steep nadir streetlamp pool boost on flat matte grass/dirt
                 // verges (`rough >= 0.86`) so card6 Pin 1 softens cleanly while Pins 3 & 5 keep warm sheen.
@@ -1413,6 +1505,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         if (LK_INTERIOR_PBR && sm_coat > 0.001) {
             sm_coat_lights = sm_coat_lights * mix(1.0, sh_int, 0.65);
         }
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+        if (LK_HOUSE_CYCLES_PBR && hc_coat > 0.001) {
+            hc_coat_lights = hc_coat_lights * mix(1.0, sh_int, 0.55);
+        }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
     } else if (dom_e > 0.0) {
         out = out + int_out;
@@ -1425,7 +1521,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     out = out * sky_restir_direct_scale;
 // sf:end
 // sf:GARAGE_LIGHTS+
-    out = out + GL_RGB * (gl_deck * ao) * (diffuse / LK_PI); // (`--garage-lights`) the deck fill: diffuse alone (an even ceiling's broad lobe)
+    out = out + GL_RGB * (gl_deck * ao) * (pigment / LK_PI); // (`--garage-lights`) the deck fill: diffuse alone (an even ceiling's broad lobe)
 // sf:end
     if (LK_STREAKS && SKY_CINE_FULL && cine && sky_streak_w > 0.0) {
         let le_st = select(1.0, EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, n.y > 0.65), EO_LIGHT_ENV_ACTIVE);
@@ -1440,6 +1536,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     if (EO_LIGHT_ENV_ACTIVE) {
         out = out * EO_LIGHT_LOCAL_GAIN;
         sky_coat_lights = sky_coat_lights * (EO_LIGHT_LOCAL_GAIN * EO_SURFACE_SPEC_GAIN);
+// sf:HOUSE_CYCLES_PBR+
+        hc_coat_lights = hc_coat_lights * (EO_LIGHT_LOCAL_GAIN * EO_SURFACE_SPEC_GAIN);
+// sf:end
     }
     return out;
 }
@@ -2951,20 +3050,32 @@ fn sky_w2_generic(s: ptr<function, Surface>, ng: vec3<f32>, world: vec3<f32>, al
     }
     // a wall: the rain's runs down it
     let t = normalize(vec2<f32>(-ng.z, ng.x) + vec2<f32>(1e-5, 0.0));
-    let run = st_noise(vec2<f32>(dot(world.xz, t) * SKY_W2_RUNS.x, world.y * SKY_W2_RUNS.y + 5.3));
+    let u_wall = dot(world.xz, t);
+    let run_broad = st_noise(vec2<f32>(u_wall * SKY_W2_RUNS.x, world.y * SKY_W2_RUNS.y + 5.3));
+    let run_fine = st_noise(vec2<f32>(u_wall * 6.4 + 2.1, world.y * 0.28 + 1.7));
+    let drip_streak = smoothstep(0.46, 0.82, 0.68 * run_broad + 0.32 * run_fine);
     // (an hour after the rain, `--weather damp`, the walls have half dried)
     let w_wall = select(w, clamp(smoothstep(0.05, 0.46, w), w, 1.0), SF_PHOTOREAL);
-    let ww = w_wall * mix(SKY_W2_WALL.x, SKY_W2_WALL.y, smoothstep(0.5, 0.8, run)) * select(1.0, 0.5, sky_on(skyu.flags.x, SKY_DAMP));
+    let ww = w_wall * mix(SKY_W2_WALL.x, SKY_W2_WALL.y, drip_streak) * select(1.0, 0.5, sky_on(skyu.flags.x, SKY_DAMP));
     let wl_dk = select(SKY_W2_WALL.z, 0.28, SF_PHOTOREAL);
-    let wl_rg = select(SKY_W2_WALL.w, 0.34, SF_PHOTOREAL);
+    // Calibrated damp concrete/masonry wall roughness: subtle vertical rain-drip sheen (`>= 0.36` in
+    // streaks, `0.56..0.72` on damp porous wall faces) while relaxing normal micro-grit so grazing
+    // night streetlights never explode into high-contrast gravel sparkles.
+    let wl_rg_base = select(max(SKY_W2_WALL.w, 0.46), 0.38, SF_PHOTOREAL);
+    let wl_rg = mix(max(wl_rg_base + 0.14, 0.60), wl_rg_base, drip_streak);
     (*s).albedo = (*s).albedo * mix(1.0, mix(1.0, wl_dk, porosity), ww);
     if (SF_PHOTOREAL && ww > 0.02) {
         // Rain-splash capillary darkening along masonry plinths & lower ashlar (card5 Pins 7 & 8)
-        let splash_n = st_noise(vec2<f32>(dot(world.xz, t) * 1.8, world.y * 2.4 + 3.7));
-        let wall_grit = 0.82 + 0.30 * st_noise(vec2<f32>(dot(world.xz, t) * 9.5, world.y * 9.5));
-        (*s).albedo = (*s).albedo * mix(1.0, (0.76 + 0.24 * splash_n) * wall_grit, clamp(w_wall * 0.65, 0.0, 0.65));
+        let splash_n = st_noise(vec2<f32>(u_wall * 1.8, world.y * 2.4 + 3.7));
+        let wall_grit = 0.90 + 0.16 * st_noise(vec2<f32>(u_wall * 6.5, world.y * 6.5));
+        (*s).albedo = (*s).albedo * mix(1.0, (0.80 + 0.20 * splash_n) * wall_grit, clamp(w_wall * 0.55, 0.0, 0.55));
     }
-    (*s).rough = mix((*s).rough, min((*s).rough, wl_rg), ww);
+    let wall_r_floor = select(0.32, 0.56, porosity > 0.35 && (*s).metal < 0.20 && drip_streak < 0.45);
+    (*s).rough = max(mix((*s).rough, min((*s).rough, wl_rg), ww), min((*s).rough, wall_r_floor));
+    if (porosity > 0.30 && (*s).metal < 0.20 && ww > 0.02) {
+        // Rain film partially fills porous concrete/masonry micro-pits, calming grazing specular noise.
+        (*s).n = normalize(mix((*s).n, ng, clamp(ww * 0.48, 0.0, 0.48)));
+    }
     sky_w2_water = ww * 0.5;
 }
 

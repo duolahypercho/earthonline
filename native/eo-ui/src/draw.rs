@@ -7,6 +7,9 @@ use crate::theme::{Color, rgba};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 
+#[cfg(test)]
+mod hdr_output;
+
 pub const MODE_FILL: u32 = 0;
 pub const MODE_GLYPH: u32 = 1;
 pub const MODE_IMAGE: u32 = 2;
@@ -631,6 +634,7 @@ struct BackdropBlur {
     ubuf_down2: wgpu::Buffer,
     ubuf_up: wgpu::Buffer,
     size: (u32, u32),
+    linear_scene: bool,
     mip1_size: (u32, u32),
     mip2_size: (u32, u32),
     mip1: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -714,6 +718,7 @@ impl BackdropBlur {
             ubuf_down2: mk_ubuf("eo-ui blur down2"),
             ubuf_up: mk_ubuf("eo-ui blur up"),
             size: (0, 0),
+            linear_scene: false,
             mip1_size: (0, 0),
             mip2_size: (0, 0),
             mip1: None,
@@ -729,10 +734,10 @@ impl BackdropBlur {
         }
     }
 
-    fn ensure_mips(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui_backdrop_layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, w: u32, h: u32) {
+    fn ensure_mips(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui_backdrop_layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, w: u32, h: u32, linear_scene: bool) {
         let w = w.max(4);
         let h = h.max(4);
-        if self.size == (w, h) && self.mip1.is_some() {
+        if self.size == (w, h) && self.linear_scene == linear_scene && self.mip1.is_some() {
             return;
         }
         let m1 = ((w / 4).max(1), (h / 4).max(1));
@@ -754,7 +759,7 @@ impl BackdropBlur {
         let (t1, v1) = mk_tex("eo-ui blur mip1", m1.0, m1.1);
         let (t2, v2) = mk_tex("eo-ui blur mip2", m2.0, m2.1);
 
-        let u1 = BlurUniform { step: [1.5 / w as f32, 1.5 / h as f32, 0.0, 0.0] };
+        let u1 = BlurUniform { step: [1.5 / w as f32, 1.5 / h as f32, f32::from(linear_scene), 0.0] };
         let u2 = BlurUniform { step: [1.5 / m1.0 as f32, 1.5 / m1.1 as f32, 0.0, 0.0] };
         let uu = BlurUniform { step: [1.25 / m2.0 as f32, 1.25 / m2.1 as f32, 0.0, 0.0] };
         queue.write_buffer(&self.ubuf_down1, 0, bytemuck::bytes_of(&u1));
@@ -782,6 +787,7 @@ impl BackdropBlur {
         self.mip1 = Some((t1, v1));
         self.mip2 = Some((t2, v2));
         self.size = (w, h);
+        self.linear_scene = linear_scene;
         self.mip1_size = m1;
         self.mip2_size = m2;
     }
@@ -1073,7 +1079,7 @@ impl UiGpu {
         }
         let usage = src.usage();
         if let Some(view) = src_view.filter(|_| usage.contains(wgpu::TextureUsages::TEXTURE_BINDING)) {
-            self.blur.ensure_mips(device, queue, &self.backdrop_layout, &self.sampler, w, h);
+            self.blur.ensure_mips(device, queue, &self.backdrop_layout, &self.sampler, w, h, src.format() == wgpu::TextureFormat::Rgba16Float);
             let resized = self.blur.ensure_preview(device, w, h);
             if resized {
                 let pv_view = &self.blur.preview_tex.as_ref().unwrap().1;
@@ -1106,7 +1112,7 @@ impl UiGpu {
             self.has_preview = true;
             true
         } else if usage.contains(wgpu::TextureUsages::COPY_SRC) {
-            self.blur.ensure_mips(device, queue, &self.backdrop_layout, &self.sampler, w, h);
+            self.blur.ensure_mips(device, queue, &self.backdrop_layout, &self.sampler, w, h, src.format() == wgpu::TextureFormat::Rgba16Float);
             let resized = self.blur.ensure_preview(device, w, h);
             if resized {
                 let pv_view = &self.blur.preview_tex.as_ref().unwrap().1;
@@ -1156,7 +1162,7 @@ impl UiGpu {
         if cmd_count == 0 || cmd_count > self.cmds.len() || w < 4 || h < 4 {
             return false;
         }
-        self.blur.ensure_mips(device, queue, &self.backdrop_layout, &self.sampler, w, h);
+        self.blur.ensure_mips(device, queue, &self.backdrop_layout, &self.sampler, w, h, false);
         self.pipeline(device, BLUR_FORMAT);
         let pipeline = &self.pipelines[&BLUR_FORMAT];
         let (_, v1) = self.blur.mip1.as_ref().unwrap();
@@ -1211,7 +1217,7 @@ impl UiGpu {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &self.shader,
-                    entry_point: Some("fs"),
+                    entry_point: Some(if format.is_srgb() || format == wgpu::TextureFormat::Rgba16Float { "fs_linear" } else { "fs" }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
                 }),

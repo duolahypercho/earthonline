@@ -127,8 +127,9 @@ mod tests {
     #[test]
     fn ride_train_lens_respects_explicit_camera_and_lens_switches() {
         for (args, lens, active) in [
-            (&["--play"][..], false, false),
-            (&["--play", "--trains"], false, false),
+            (&["--play"][..], true, true),
+            (&["--play", "--trains"], true, true),
+            (&["--play", "--no-anamorphic"], false, false),
             (&["--play", "--ride-train", "BART"], true, true),
             (&["--play", "--no-anamorphic", "--ride-train", "N"], false, false),
             (&["--play", "--ride-train", "J", "--no-anamorphic"], false, false),

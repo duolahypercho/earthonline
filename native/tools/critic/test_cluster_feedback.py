@@ -45,8 +45,67 @@ class Feedback(unittest.TestCase):
         _, mixed, n = replay.selections(self.c, mesh, lambda lo, hi: 1., unsupported)
         self.assertEqual((mixed, n, unsupported), ({23}, 2, set()))
 
+    def test_vertex_pages_replay_and_reject_bad_addresses(self):
+        data = self.path.read_bytes()[:-32]
+        packet = data[-32:] + struct.pack("<Q", 4) + bytes(80)
+        def write(root):
+            raw = data[:-32] + struct.pack("<Q", 2**64-2) + root + packet + data[-32:]
+            self.path.write_bytes(raw + hashlib.sha256(raw).digest())
+            replay.cook.cache_clear()
+
+        write(packet)
+        self.c.update(vertex_capacity_bytes=164000, pinned_vertex_bytes=80, vertex_bytes_streamed=80,
+                      assembled_index_bytes=48)
+        self.c["gpu_buffer_bytes"] += 164048
+        self.verify()
+        self.c["vertex_bytes_streamed"] = 140
+        with self.assertRaisesRegex(ValueError, "vertex upload"):
+            self.verify()
+        write(packet[:8] + struct.pack("<I", 4) + packet[12:])
+        with self.assertRaisesRegex(ValueError, "packet vertex"):
+            self.verify()
+
+    def test_shared_source_faces_with_no_vertex_pool(self):
+        raw = self.path.read_bytes()[:-64] + struct.pack("<QQ2I", 2**64-3, 2, 0, 3)
+        self.path.write_bytes(raw + hashlib.sha256(raw).digest())
+        self.c.update(shared_geometry=True, vertex_capacity_bytes=0, pinned_vertex_bytes=0,
+                      vertex_bytes_streamed=0, assembled_index_bytes=48, bytes_streamed=8)
+        self.c["gpu_buffer_bytes"] += 48
+        self.verify()
+        for field in ("vertex_capacity_bytes", "pinned_vertex_bytes", "vertex_bytes_streamed"):
+            self.c[field] = 20
+            with self.assertRaisesRegex(ValueError, "duplicated vertices"):
+                self.verify()
+            self.c[field] = 0
+
     def test_bank_rebase_and_replay(self):
         self.verify()
+
+    def test_refinement_replay_rejects_overlap_and_missing_parent(self):
+        # Two child draws share one page with their parent's packet.
+        mesh = replay.load_roster(self.folder, self.c)
+        rows = mesh[0]
+        for i in (384, 385):
+            rows[i][13] = 387
+        parent = rows[384].copy()
+        parent[7] = 4.
+        parent[13:] = [0, 2, 12]
+        rows[386] = parent
+        self.c.update(clusters=3, groups_refined=1, source_triangles=4, max_error_px=4.)
+        samples = self.c["visible_samples"]
+        samples.append(dict(samples[0], id=386, level="split", error_px=4.))
+        def verify():
+            return replay.selections(self.c, mesh, lambda lo, hi: 1., set())
+        self.assertEqual(verify()[0]["split"], 1)
+        samples[2].update(level="fallback")
+        parent[12] = 1
+        mesh[2][1] = 24
+        with self.assertRaisesRegex(ValueError, "both drawn"):
+            verify()
+        samples.pop()
+        self.c.update(groups_refined=0, max_error_px=2.)
+        with self.assertRaisesRegex(ValueError, "without refined parent"):
+            verify()
 
     def test_unassigned_bank(self):
         self.c["visible_samples"][0]["id"] = 0

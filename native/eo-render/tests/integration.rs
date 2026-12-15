@@ -38,6 +38,7 @@ mod lighting;
 mod liquid;
 mod lit_fog;
 mod look;
+mod metalfx;
 mod night_light;
 mod occlusion;
 mod people_hero;
@@ -48,6 +49,8 @@ mod props;
 mod props_mesh_budget;
 mod dynamic_light;
 mod enclosed_light;
+#[cfg(target_os = "macos")]
+mod metal_bindings;
 mod metal_panel;
 mod rt_gi;
 mod rt_spike;

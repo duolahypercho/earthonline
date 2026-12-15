@@ -2614,8 +2614,13 @@ fn cl_light3d_full_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 /// 2x2x2 box-filter 3D mip downsample for `cl_light3d` (96x40x96 -> 48x20x48 -> 24x10x24 -> 12x5x12).
 @compute @workgroup_size(4, 4, 4)
-fn cl_light3d_down_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn cl_light3d_down_main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let dim = textureDimensions(cl_light3d_out);
+    // The base writes z = phase + 8i. Only its ancestors change, at strides 4, 2, 1.
+    // A full-depth dispatch gives stride 1 and offset 0 for every mip and phase.
+    let stride = max(1u, dim.z / (groups.z * 4u));
+    let offset = (skyu.flags.y % 8u) * stride / 8u;
+    let gid = vec3<u32>(id.xy, id.z * stride + offset);
     if (any(gid >= dim)) {
         return;
     }

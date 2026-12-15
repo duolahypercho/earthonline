@@ -70,16 +70,44 @@ pub fn triangles_for_part(part: &Part) -> usize {
     }
 }
 
+/// True when a glass/close-detail part declares an explicit max LOD (`meta.lod`) below `rung`.
+fn drops_by_meta_lod(p: &Part, rung: u32) -> bool {
+    let Some(max_lod) = p.meta.get("lod").and_then(|v| v.as_u64()) else { return false };
+    if rung <= max_lod as u32 {
+        return false;
+    }
+    p.kind == "glass"
+        || p.meta.s("part").is_some_and(|s| {
+            matches!(
+                s,
+                "garage-lites" | "door-lite" | "doelger-plaster-sconce" | "rear-window-glass"
+            )
+        })
+}
+
 /// `reducePlanToLod(plan, rung)` for rungs 0-3.
 pub fn reduce_plan_to_lod(plan: &Plan, frame: &Frame, rung: u32) -> Vec<Part> {
     // The Grant blades and the bakery valance are part of the silhouette.
     // Keep their mounts and lettering with the case when a mid pack draws
     // while the near tile loads. Fine surface wear remains near-only.
     let grant_sign = |p: &Part| matches!(p.kind.as_str(), "blade-sign" | "blade-bracket") && p.slot.starts_with("grant-");
+    let fg_keep = |p: &Part| crate::fillmore_geary_buildings::keep_at_lod(&p.kind, &p.slot);
     match rung {
         0 => plan.parts.clone(),
-        1 => collapse_wall_bands(plan.parts.iter().filter(|p| !lod1_drops(&p.kind) || grant_sign(p)).cloned().collect()),
-        2 => collapse_wall_bands(plan.parts.iter().filter(|p| !lod2_drops(&p.kind) || grant_sign(p)).cloned().collect()),
+        1 => collapse_wall_bands(
+            plan.parts
+                .iter()
+                .filter(|p| (!lod1_drops(&p.kind) && !drops_by_meta_lod(p, 1)) || grant_sign(p) || fg_keep(p))
+                .cloned()
+                .collect(),
+        ),
+        2 => collapse_wall_bands(
+            plan.parts
+                .iter()
+                .filter(|p| (!lod2_drops(&p.kind) && !drops_by_meta_lod(p, 2)) || grant_sign(p) || fg_keep(p))
+                .cloned()
+                .collect(),
+        ),
         _ => envelope_parts(plan, frame),
     }
 }
@@ -171,10 +199,11 @@ pub fn envelope_parts(plan: &Plan, frame: &Frame) -> Vec<Part> {
         .iter()
         .filter(|p| {
             p.kind == "bay"
+                || p.kind == "roof-crown"
                 || (detail
                     && matches!(
                         p.kind.as_str(),
-                        "oriel" | "roof-penthouse" | "roof-water-tank" | "roof-screen" | "roof-gable" | "gable" | "cooling-tower" | "roof-deck" | "roof-solar" | "roof-skylight" | "chimney" | "cornice"
+                        "oriel" | "roof-penthouse" | "roof-water-tank" | "roof-screen" | "roof-gable" | "gable" | "cooling-tower" | "roof-deck" | "roof-solar" | "roof-skylight" | "roof-monitor" | "chimney" | "cornice"
                     ))
         })
         .cloned()

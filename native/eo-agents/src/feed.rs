@@ -382,6 +382,69 @@ impl Carriageways {
     }
 }
 
+/// Probe a level-1 bridge deck directly under `(px, pz)` or within `7.0 m` laterally/along
+/// (covering widened bus-stop curb lanes and mouth flares at bridge ends) when that deck sits
+/// within `0.85 m` of `ref_y`. Never lifts a car travelling under a bridge (`|dy - ref_y| >> 0.85`).
+fn bridge_seam_deck_y(
+    sw: &eo_structures::StructureWorld,
+    px: f64,
+    pz: f64,
+    f: [f64; 2],
+    ref_y: f64,
+) -> Option<f64> {
+    let right = [-f[1], f[0]];
+    let probes = [
+        [px, pz],
+        [px + right[0] * 2.5, pz + right[1] * 2.5],
+        [px - right[0] * 2.5, pz - right[1] * 2.5],
+        [px + right[0] * 5.0, pz + right[1] * 5.0],
+        [px - right[0] * 5.0, pz - right[1] * 5.0],
+        [px + right[0] * 7.0, pz + right[1] * 7.0],
+        [px - right[0] * 7.0, pz - right[1] * 7.0],
+        [px + f[0] * 3.0, pz + f[1] * 3.0],
+        [px - f[0] * 3.0, pz - f[1] * 3.0],
+        [px + f[0] * 6.0, pz + f[1] * 6.0],
+        [px - f[0] * 6.0, pz - f[1] * 6.0],
+    ];
+    for [qx, qz] in probes {
+        if let Some(d) = sw.deck_at(qx, qz, 1) {
+            let dy = sw.deck_top(d.chain, qx, qz).unwrap_or(d.y);
+            if (dy - ref_y).abs() <= 0.85 {
+                return Some(dy);
+            }
+        }
+    }
+    None
+}
+
+/// Level a dipping axle at an overhead bridge mouth when one axle steps onto a depressed
+/// underpass cut slope (`|yf - yb| > 0.24 * half_base`) while an elevated bridge deck
+/// matches the upper axle's elevation.
+#[inline]
+fn level_bridge_seam_axles(
+    structures: Option<&eo_structures::StructureWorld>,
+    xf: f64,
+    zf: f64,
+    xb: f64,
+    zb: f64,
+    f: [f64; 2],
+    half_base: f64,
+    yf: &mut f64,
+    yb: &mut f64,
+) {
+    if (*yf - *yb).abs() <= 0.24 * half_base {
+        return;
+    }
+    let Some(sw) = structures else { return };
+    if *yf < *yb {
+        if let Some(dy) = bridge_seam_deck_y(sw, xf, zf, f, *yb) {
+            *yf = dy;
+        }
+    } else if let Some(dy) = bridge_seam_deck_y(sw, xb, zb, f, *yf) {
+        *yb = dy;
+    }
+}
+
 /// Where a car stands: its height (the mean of its two axles') and pitch
 /// (from their difference), the car centred at (x, z) heading along the unit
 /// plan direction `f`, its axles `half_base` either side. On a structure
@@ -408,7 +471,8 @@ pub fn car_ground(ground: &Ground, structures: Option<&eo_structures::StructureW
             None => ground.y(px, pz),
         }
     };
-    let (yf, yb) = (at(xf, zf), at(xb, zb));
+    let (mut yf, mut yb) = (at(xf, zf), at(xb, zb));
+    level_bridge_seam_axles(structures, xf, zf, xb, zb, f, half_base, &mut yf, &mut yb);
     (0.5 * (yf + yb), ((yf - yb) / (2.0 * half_base)).atan() as f32)
 }
 
@@ -430,21 +494,32 @@ pub fn car_ground_on_route(
     };
     let deck = structures.filter(|_| level != 0)
         .and_then(|sw| sw.deck_at(x, z, level).map(|d| (sw, d.chain)));
+    // An axle is half a wheelbase away from this route sample (~1.4 m). Allowing a
+    // full `half_base` jump accepts a 100% (45 deg) drop into an adjacent underpass
+    // cut at bridge mouths; 0.36 * half_base (min 0.42 m) covers San Francisco's
+    // steepest ~31.5% hills while keeping turning axles flush across bridge seams.
+    let max_step = (0.36 * half_base).max(0.42);
     let at = |px, pz| {
         let paved = match ground {
             Ground::Street(streets) => streets.carriageway_near(px, pz, y),
             _ => None,
         };
-        let deck = deck.and_then(|(sw, chain)| sw.deck_top(chain, px, pz));
-        [paved, deck].into_iter().flatten()
-            // An axle is half a wheelbase away from this route sample. A
-            // larger height change belongs to another surface at the seam.
-            .filter(|height| (height - y).abs() <= half_base)
+        let deck_y = deck
+            .and_then(|(sw, chain)| sw.deck_top(chain, px, pz))
+            .or_else(|| {
+                structures.and_then(|sw| {
+                    let d = sw.deck_at(px, pz, if level != 0 { level } else { 1 })?;
+                    sw.deck_top(d.chain, px, pz).or(Some(d.y))
+                })
+            });
+        [paved, deck_y].into_iter().flatten()
+            .filter(|height| (height - y).abs() <= max_step)
             .min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()))
             .unwrap_or(y)
     };
-    let yf = at(x + f[0] * half_base, z + f[1] * half_base);
-    let yb = at(x - f[0] * half_base, z - f[1] * half_base);
+    let (xf, zf, xb, zb) = (x + f[0] * half_base, z + f[1] * half_base, x - f[0] * half_base, z - f[1] * half_base);
+    let (mut yf, mut yb) = (at(xf, zf), at(xb, zb));
+    level_bridge_seam_axles(structures, xf, zf, xb, zb, f, half_base, &mut yf, &mut yb);
     (0.5 * (yf + yb), ((yf - yb) / (2.0 * half_base)).atan() as f32)
 }
 
@@ -3368,7 +3443,7 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
         anim,
         steer: 0.0,
         speed: speed as f32,
-        scale: if dna.is_some() { eo_data::groundscale::people() as f32 * dna_scale } else if lib.generator.is_some() { lib.meta.model_scale(model) as f32 } else { lib.meta.person_scale(0) as f32 },
+        scale: if dna.is_some() { lib.meta.model_scale(model) as f32 * dna_scale } else if lib.generator.is_some() { lib.meta.model_scale(model) as f32 } else { lib.meta.person_scale(0) as f32 },
         clip_phase,
         clip,
     })

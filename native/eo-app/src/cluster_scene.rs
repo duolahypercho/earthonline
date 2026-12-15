@@ -7,6 +7,28 @@ use eo_render::{
 };
 use serde_json::{Value, json};
 
+/// One camera geometry path per renderer. Explicit index-only selection
+/// stays available when the play look would otherwise enable vertex pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Geometry {
+    #[default]
+    Ordinary,
+    Clustered,
+    Virtual,
+}
+
+impl Geometry {
+    pub(crate) fn from_args(raw: &[String], default_virtual: bool) -> Self {
+        let clustered = crate::last_switch_in(raw, "cluster-geometry") == Some(true);
+        match crate::last_switch_in(raw, "virtual-geometry") {
+            Some(true) => Self::Virtual,
+            _ if clustered => Self::Clustered,
+            None if default_virtual => Self::Virtual,
+            _ => Self::Ordinary,
+        }
+    }
+}
+
 const MAX_PARENTS: usize = 128;
 const MAX_INDICES: usize = 1_200_000;
 const CELL_M: f32 = 256.0;
@@ -58,11 +80,20 @@ fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
         .collect()
 }
 
-pub fn prepare(world: &World, args: &Args) -> anyhow::Result<Option<Cooked>> {
-    let cg = crate::last_switch("cluster-geometry");
-    if cg == Some(false) || (cg != Some(true) && !eo_render::pbr_pipeline::cluster_hzb()) {
+pub fn prepare(
+    world: &World,
+    args: &Args,
+    ctx: &eo_render::GpuContext,
+    extra_indices: u32,
+) -> anyhow::Result<Option<Cooked>> {
+    // A standalone cluster-HZB request still opts an ordinary camera into
+    // clustered draws. Never override an explicit disable or multiply a page set.
+    let hzb = eo_render::pbr_pipeline::cluster_hzb()
+        && crate::last_switch("cluster-geometry") != Some(false);
+    if args.multiply != 1 || (args.geometry == Geometry::Ordinary && !hzb) {
         return Ok(None);
     }
+    let virtual_geometry = args.geometry == Geometry::Virtual;
     let start = std::time::Instant::now();
     let eye = crate::bench::shots::first_camera(world, args, 1.0)?
         .map_or_else(crate::bench::spawn, |c| [c.eye.x, c.eye.z]);
@@ -71,19 +102,42 @@ pub fn prepare(world: &World, args: &Args) -> anyhow::Result<Option<Cooked>> {
     let dir = crate::cache_dir(args)
         .filter(|_| crate::last_switch("cluster-cache") != Some(false))
         .map(|p| p.join("geometry"));
-    let mut cooked =
-        cluster_geometry::cook_cached(&s.vertices, &s.indices, &s.objects, &ids, dir.as_deref())?;
+    let shared = virtual_geometry
+        && crate::last_switch("shared-geometry") != Some(false)
+        && eo_render::cluster_draw::can_share_indices(
+            &ctx.device.limits(),
+            s.indices.len() as u64 + u64::from(extra_indices),
+            ids.iter()
+                .map(|&id| u64::from(s.objects[id as usize].index_count))
+                .sum(),
+        );
+    let cook = if shared {
+        cluster_geometry::cook_shared_cached
+    } else if virtual_geometry {
+        cluster_geometry::cook_virtual_cached
+    } else {
+        cluster_geometry::cook_cached
+    };
+    let mut cooked = cook(&s.vertices, &s.indices, &s.objects, &ids, dir.as_deref())?;
     eprintln!(
-        "startup: cluster geometry {:.2} ms, cache hit {}, {} objects, {} clusters, {} pages, eye {:?}",
+        "startup: cluster geometry {:.2} ms, cache hit {}, {} objects, {} clusters, {} pages, eye {:?}, virtual {virtual_geometry}, shared {shared}, {} groups",
         start.elapsed().as_secs_f64() * 1e3,
         cooked.cache_hit,
         cooked.object_ids.len(),
         cooked.clusters.len(),
         cooked.pages.len(),
-        eye
+        eye,
+        cooked.clusters.iter().filter(|c| c.children != 0).count()
     );
     cooked.stream_kit = Some(cluster_geometry::KitConfig {
         cache_dir: dir.map(|p| p.join("kit")),
+        storage: if shared {
+            cluster_geometry::Storage::Shared
+        } else if virtual_geometry {
+            cluster_geometry::Storage::Packets
+        } else {
+            cluster_geometry::Storage::Indices
+        },
     });
     Ok(Some(cooked))
 }
@@ -101,6 +155,8 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
         "bytes_streamed":s.uploaded_bytes, "slot_bytes":cluster_geometry::PAGE_INDICES * 4,
         "visible":s.visible, "fine":s.fine, "coarse":s.coarse, "fallback":s.fallback,
         "triangles":s.triangles, "max_error_px":s.max_error_millipx as f64 * 0.001,
+        "groups_drawn":s.groups_drawn, "groups_refined":s.groups_refined,
+        "source_triangles":s.source_triangles,
         "cache_hit":s.cache_hit,
         "kit_objects":s.kit_objects, "kit_tiles":s.kit_tiles, "kit_switches":s.kit_switches,
         "kit_visible":s.kit_visible, "kit_fine":s.kit_fine, "kit_triangles":s.kit_triangles,
@@ -108,6 +164,16 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
         "kit_source_triangles":s.kit_source_triangles, "kit_coarse_bytes":s.kit_coarse_bytes,
         "kit_cache_hits":s.kit_cache_hits, "evicted_pages":s.evicted_pages,
     });
+    if s.assembled_index_bytes > 0 {
+        result["shared_geometry"] = json!(s.shared_geometry);
+        result["city_vertex_bytes"] = json!(r.bytes.vertex);
+        result["city_index_bytes"] = json!(r.bytes.index);
+        result["renderer_bytes"] = json!(r.bytes.total());
+        result["vertex_capacity_bytes"] = json!(s.vertex_capacity_bytes);
+        result["pinned_vertex_bytes"] = json!(s.pinned_vertex_bytes);
+        result["vertex_bytes_streamed"] = json!(s.vertex_bytes_streamed);
+        result["assembled_index_bytes"] = json!(s.assembled_index_bytes);
+    }
     result["roster"] = c.roster();
     let samples = c.snapshot();
     if !samples.is_empty() {
@@ -130,6 +196,102 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
 mod tests {
     use super::*;
     use scene::GpuObject;
+
+    #[test]
+    fn virtual_geometry_switches_are_available_for_all_camera_modes() {
+        for flag in [
+            "--virtual-geometry",
+            "--no-virtual-geometry",
+            "--shared-geometry",
+            "--no-shared-geometry",
+        ] {
+            crate::parse_args_from(&["--play-look".into(), flag.into()]).unwrap();
+            crate::play::parse_full_for_test(&["--play".into(), flag.into()]).unwrap();
+            crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), flag.into()])
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn virtual_geometry_follows_play_and_respects_explicit_modes() {
+        use Geometry::*;
+        for (flags, expected) in [
+            (&[][..], Virtual),
+            (&["--no-virtual-geometry"], Ordinary),
+            (&["--cluster-geometry"], Clustered),
+            (&["--cluster-geometry", "--no-virtual-geometry"], Clustered),
+            (&["--cluster-geometry", "--virtual-geometry"], Virtual),
+            (&["--virtual-geometry", "--no-virtual-geometry"], Ordinary),
+            (&["--no-virtual-geometry", "--virtual-geometry"], Virtual),
+        ] {
+            let args = |prefix: &[&str]| {
+                prefix
+                    .iter()
+                    .chain(flags)
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+            };
+            let line = args(&["--play"]);
+            let mut play = crate::play::parse_play_for_test(&line).unwrap();
+            assert_eq!(play.geometry, expected, "{line:?}");
+            let mut saved = eo_ui::settings::Settings::default();
+            saved.apply_feature_preset("medium");
+            crate::ui::apply_play_settings(&saved, &line, &mut play);
+            assert_eq!(play.geometry, expected, "saved settings {line:?}");
+            let look = crate::parse_args_from(&args(&["--play-look"])).unwrap();
+            assert_eq!(look.geometry, expected, "capture {flags:?}");
+            let net = crate::net::parse_args_for_test(&args(&["--connect", "local"])).unwrap();
+            assert_eq!(net.geometry, expected, "multiplayer {flags:?}");
+        }
+        assert!(
+            crate::play::play_look_default_table()
+                .iter()
+                .any(|(on, off, enabled)| on == "--virtual-geometry"
+                    && off == "--no-virtual-geometry"
+                    && *enabled)
+        );
+    }
+
+    #[test]
+    fn plain_tiers_and_benchmarks_do_not_inherit_the_play_default() {
+        use Geometry::*;
+        for tier in ["low", "medium", "high", "hyper"] {
+            let raw = ["--quality".into(), tier.into()];
+            assert_eq!(crate::parse_args_from(&raw).unwrap().geometry, Ordinary);
+            let mut line = vec!["--play".into()];
+            line.extend(raw);
+            assert_eq!(
+                crate::play::parse_play_for_test(&line).unwrap().geometry,
+                Virtual
+            );
+        }
+        let mut line = vec!["--play".into(), "--bench".into()];
+        assert_eq!(
+            crate::play::parse_play_for_test(&line).unwrap().geometry,
+            Ordinary
+        );
+        line.push("--play-look".into());
+        assert_eq!(
+            crate::play::parse_play_for_test(&line).unwrap().geometry,
+            Virtual
+        );
+        assert_eq!(
+            crate::net::parse_args_for_test(&[
+                "--connect".into(),
+                "local".into(),
+                "--net-bench".into()
+            ])
+            .unwrap()
+            .geometry,
+            Ordinary
+        );
+        assert_eq!(
+            crate::parse_args_from(&["--bench".into(), "--virtual-geometry".into()])
+                .unwrap()
+                .geometry,
+            Virtual
+        );
+    }
 
     #[test]
     fn cluster_candidates_stay_on_static_near_geometry_and_ignore_blends() {

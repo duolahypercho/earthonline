@@ -177,11 +177,13 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     out.normal = nw;
     out.uv = uv;
     out.color = srgb_decode(color.rgb);
+// po:on+
     if (SF_LUMINAIRES && color.a < 0.9 && !is_leaf) {
         // (`--luminaires`) a district light's lit glass: its radiance (`pr_lamp_glass`) in the colour
         // (a leaf's alpha is its card id, not glass: eo-render props_lib2.rs `arbor_mesh`)
         out.color = pr_lamp_glass(color, inst, pos, normalize(look.cam_pos.xyz - world));
     }
+// po:end
 // sl:on+
     // (`--signal-light`; props.rs `signal_light_select` keeps this block or the next)
     out.glass = vec4<f32>(0.0);
@@ -203,10 +205,12 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     }
 // sl:end
 // sl:off+
+// po:on+
     if (SF_SIGNAL_SPILL && inst.model == PR_SIGNAL_HEAD && (materials[material].flags & PR_LENS) != 0u) {
         // (`--signal-spill`) a signal lens's radiance (`pr_signal_lens`) in the colour (a lens's albedo is 0)
         out.color = pr_signal_lens(materials[material].flags, inst, normalize(look.cam_pos.xyz - world));
     }
+// po:end
 // sl:end
     out.material = material;
     out.inst = idx;
@@ -306,11 +310,8 @@ fn pr_fade_test(in: PrOut) {
     let n = pr_dither(floor(in.clip.xy) + vec2<f32>(5.588238 * look.post2.w));
     let t = smoothstep(0.3, 0.7, in.fade.x);
 // sf:end
-    if (in.fade.y > 0.5) {
-        if (n >= t) {
-            discard;
-        }
-    } else if (n < t) {
+    // Incoming and outgoing meshes own complementary samples, including ties.
+    if ((in.fade.y > 0.5) != (n < t)) {
         discard;
     }
 }
@@ -319,7 +320,7 @@ fn pr_fade_test(in: PrOut) {
 fn pr_face_tile(variant: u32) -> vec4<f32> {
     let f = u32(pr.lens.w);
     let n = arrayLength(&pr_faces);
-    if ((pr.mode.z & PR_F_SIGNS) == 0u || f == 0u || n < 2u * f + 1u) {
+    if (!PR_SIGN_ATLAS || (pr.mode.z & PR_F_SIGNS) == 0u || f == 0u || n < 2u * f + 1u) {
         return vec4<f32>(0.0);
     }
     return pr_faces[f + 1u + min(variant, f - 1u)];
@@ -1465,8 +1466,9 @@ fn pr_palm(s: ptr<function, Surface>, inst: PrInstance, local: vec3<f32>, uv: ve
 // (their units per lux carry the practicals' gain: the caller takes look_light's off).
 // INFERRED (`LUM_PANE_SHARE`): a lantern's clear or seeded glass returns a tenth
 // of its lamp's luminance over the pane (frosted glass would be the whole).
-const LUM_PANE_SHARE: f32 = 0.1;
 const PR_LAMP_GLOW: u32 = 1048576u; // props_lib P_LAMP_GLOW (1 << 20)
+// po:on+
+const LUM_PANE_SHARE: f32 = 0.1;
 fn pr_lamp_glass(c: vec4<f32>, inst: PrInstance, local: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     if ((skyu.flags.x & LUM_BIT) == 0u) {
         return vec3<f32>(0.0);
@@ -1507,6 +1509,7 @@ fn pr_signal_lens(flags: u32, inst: PrInstance, v: vec3<f32>) -> vec3<f32> {
     let i = NT_SIGNAL_CD[k] * nt_lobe(v, pr_rot(inst.yaw, vec3<f32>(0.0, 0.0, 1.0)), NT_SIGNAL_V, NT_SIGNAL_H);
     return NT_SIGNAL_RGB[k] * i / NT_SIGNAL_LENS_M2 * skyu.bloom_w2.z;
 }
+// po:end
 // sl:on+
 
 // ---- (`--signal-light`) the lenses and the pedestrian faces as lights (props.rs `signal_light_wgsl`) ----
@@ -2060,6 +2063,28 @@ fn pr_aged_sign_front(
     let seed = vec4<f32>(clamp(raw_seed.x + age_boost, 0.18, 1.0), clamp(raw_seed.y + rust_boost, 0.18, 1.0), raw_seed.z, raw_seed.w);
     let wet = select(0.0, smoothstep(0.05, 0.50, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
 
+    // Optional 4K baked coastal sign-wear PBR detail map (`CC0_L_AGED_SIGN_DETAIL` via `uv4k`).
+    var tex_rel = 1.0;
+    var tex_rough = -1.0;
+    var tex_metal = 0.0;
+    var tex_ao = 1.0;
+    var tex_n = vec2<f32>(0.0);
+    if (CC0_L_AGED_SIGN_DETAIL != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
+        let l_sd = i32(CC0_L_AGED_SIGN_DETAIL);
+        let flip_x = select(1.0, -1.0, seed.z > 0.5);
+        let uv_sd = vec2<f32>(select(su, 1.0 - su, seed.z > 0.5), 1.0 - sv);
+        let gdx = vec2<f32>(dot(dpx, right_dir) * flip_x / w_m, -dot(dpx, up_dir) / h_m);
+        let gdy = vec2<f32>(dot(dpy, right_dir) * flip_x / w_m, -dot(dpy, up_dir) / h_m);
+        let sd_t = cc0_tap(uv_sd, gdx, gdy, l_sd);
+        let sd_mean = max(cc0_lmean(l_sd).w, 0.05);
+        let sd_l = dot(sd_t.alb.rgb, CC0_LUMA) / sd_mean;
+        tex_rel = mix(1.0, clamp(sd_l, 0.72, 1.24), (0.45 + 0.35 * seed.x) * keep);
+        tex_rough = sd_t.rough;
+        tex_metal = sd_t.metal;
+        tex_ao = mix(1.0, clamp(sd_t.ao, 0.55, 1.0), 0.72 * keep);
+        tex_n = vec2<f32>(sd_t.n.x * flip_x, sd_t.n.y) * (0.28 * keep);
+    }
+
     // Exact shape-aware perimeter distance (handles rectangles, STOP octagons, crosswalk diamonds, school pentagons).
     let esdf = pr_aged_edge_sdf(pm, w_m, h_m, shape);
     let edge_m = esdf.x;
@@ -2087,7 +2112,7 @@ fn pr_aged_sign_front(
     let red_dom = smoothstep(0.05, 0.22, (*s).albedo.r - max((*s).albedo.g, (*s).albedo.b));
     let yel_dom = smoothstep(0.06, 0.20, min((*s).albedo.r, (*s).albedo.g) - (*s).albedo.b);
     let grn_dom = smoothstep(0.03, 0.14, (*s).albedo.g - max((*s).albedo.r, (*s).albedo.b));
-    var alb = (*s).albedo;
+    var alb = (*s).albedo * mix(1.0, tex_rel, 0.42 + 0.58 * ink_guard);
     alb = mix(alb, mix(alb, vec3<f32>(0.48, 0.24, 0.23), 0.44), red_dom * chalk * 0.34);
     alb = mix(alb, mix(alb, vec3<f32>(0.52, 0.45, 0.25), 0.42), yel_dom * chalk * 0.30);
     alb = mix(alb, mix(alb, vec3<f32>(0.18, 0.26, 0.22), 0.36), grn_dom * chalk * 0.24);
@@ -2222,26 +2247,28 @@ fn pr_aged_sign_front(
     if (in_reach) {
         if (seed.w < 0.30) {
             let side_r = fract(seed.z * 7.3) > 0.5;
-            let sc_c = vec2<f32>(select(0.11, 0.89, side_r) * w_m, (0.075 + 0.045 * fract(seed.y * 5.1)) * h_m);
-            let ang = (fract(seed.x * 11.3) - 0.5) * 0.30;
+            // Tuck strictly into the blank lower outer corner border margin so stickers never overlap text/glyphs.
+            let sc_c = vec2<f32>(select(0.075, 0.925, side_r) * w_m, (0.055 + 0.025 * fract(seed.y * 5.1)) * h_m);
+            let ang = (fract(seed.x * 11.3) - 0.5) * 0.22;
             let ca = cos(ang);
             let sa = sin(ang);
             let q = pm - sc_c;
             let qr = vec2<f32>(q.x * ca - q.y * sa, q.x * sa + q.y * ca);
-            let half_s = vec2<f32>(min(0.024, w_m * 0.075), min(0.014, h_m * 0.052));
+            let half_s = vec2<f32>(min(0.020, w_m * 0.055), min(0.012, h_m * 0.040));
             let sd = max(abs(qr.x) - half_s.x, abs(qr.y) - half_s.y);
             let st_n = st_noise(qr * 85.0 + seed.z * 11.0);
             let is_tape_only = seed.w > 0.17 || is_white_field > 0.45;
+            let strict_guard = smoothstep(0.35, 0.85, ink_guard);
             if (is_tape_only) {
                 // Faded translucent tape/adhesive outline remnant (dust-trapped gummy perimeter).
                 let rim_t = smoothstep(-0.007, -0.001, sd) * (1.0 - smoothstep(0.0, 0.004 + fw * 0.5, sd));
                 let body_t = (1.0 - smoothstep(-0.002, 0.002 + fw * 0.5, sd)) * smoothstep(0.32, 0.78, st_n);
-                tape_res = clamp(rim_t * 0.85 + body_t * 0.38, 0.0, 1.0) * (0.55 + 0.45 * keep);
-                alb = mix(alb, alb * 0.82 + vec3<f32>(0.095, 0.090, 0.082), tape_res * 0.52 * (0.15 + 0.85 * ink_guard));
+                tape_res = clamp(rim_t * 0.85 + body_t * 0.38, 0.0, 1.0) * (0.55 + 0.45 * keep) * strict_guard;
+                alb = mix(alb, alb * 0.80 + vec3<f32>(0.10, 0.095, 0.085), tape_res * 0.56);
             } else {
-                // Sun-bleached peeling corner sticker (restricted strictly to lower corner margin).
-                sticker = (1.0 - smoothstep(-0.002, 0.003 + fw * 0.5, sd)) * (0.55 + 0.45 * keep) * (0.15 + 0.85 * ink_guard);
-                sticker_lip = smoothstep(-0.007, 0.002, sd) * (1.0 - smoothstep(0.002, 0.006, sd)) * keep * (0.15 + 0.85 * ink_guard);
+                // Sun-bleached peeling corner sticker (strictly ink-guarded so zero legend ink is ever overlapped).
+                sticker = (1.0 - smoothstep(-0.002, 0.003 + fw * 0.5, sd)) * (0.55 + 0.45 * keep) * strict_guard;
+                sticker_lip = smoothstep(-0.007, 0.002, sd) * (1.0 - smoothstep(0.002, 0.006, sd)) * keep * strict_guard;
                 let st_tint = select(vec3<f32>(0.62, 0.59, 0.52), vec3<f32>(0.54, 0.60, 0.62), fract(seed.z * 13.1) > 0.5);
                 alb = mix(alb, st_tint * (0.88 + 0.18 * st_n), sticker * 0.82);
                 alb = alb * (1.0 - 0.24 * sticker_lip);
@@ -2263,6 +2290,9 @@ fn pr_aged_sign_front(
     let prism_r = (cz.w - 0.25) * 0.045 * (1.0 - chalk * 0.65);
     var rough = select(mix(0.22, 0.28, sheen_n), mix(0.26, 0.34, sheen_n), is_overhead && fa < 1.0) + prism_r;
     // Patchy UV chalking preserves glossy `0.22–0.28` intact islands beside matte chalked patches.
+    if (tex_rough >= 0.0) {
+        rough = mix(rough, clamp(tex_rough, 0.18, 0.90), (0.38 + 0.32 * seed.x) * keep);
+    }
     let chalk_patch = smoothstep(0.32, 0.86, uv_var) * chalk;
     rough = mix(rough, mix(0.56, 0.72, sheen_n), chalk_patch * 0.58);
     // Lower-edge coastal salt-spray matte roughness lift (`0.26 -> 0.56`).
@@ -2286,7 +2316,7 @@ fn pr_aged_sign_front(
     rough = mix(rough, min(rough, 0.22), wet * 0.56 * (1.0 - clamp(max(rust_vis, rim_ox) + craze * 0.55, 0.0, 1.0)));
     rough = sqrt(min(rough * rough + min(0.42 * pr_dn, 0.16), 0.94));
 
-    var metal = 0.04;
+    var metal = mix(0.04, 0.82, clamp(tex_metal * keep * ink_guard, 0.0, 1.0));
     let peel_metal = mix(0.68, 0.76, al_brush) * (1.0 - rim_ox * 0.65);
     metal = mix(metal, peel_metal, edge_peel);
     if (paint_bolts) {
@@ -2309,6 +2339,7 @@ fn pr_aged_sign_front(
     let craze_bump = cz.yz * (craze_zone * craze_rgh_k * 0.65 * (0.28 + 0.72 * ink_guard));
     let grad_2d = edge_dir * (bead_slope + peel_slope)
         + craze_bump
+        + tex_n
         + washer_grad
         + vec2<f32>(oil_can + pit_n + brush_n, oil_can * 0.6 - pit_n * 0.8);
     let nb = normalize((*s).n + right_dir * grad_2d.x + up_dir * grad_2d.y);
@@ -2319,7 +2350,7 @@ fn pr_aged_sign_front(
     (*s).albedo = alb;
     (*s).rough = rough;
     (*s).metal = metal;
-    (*s).ao = (*s).ao * (1.0 - 0.22 * top_rim * grime_white_k - 0.22 * peel_lip - 0.22 * select(0.0, bolt_head, paint_bolts) - 0.10 * rust_vis - 0.24 * craze * craze_rgh_k);
+    (*s).ao = (*s).ao * tex_ao * (1.0 - 0.22 * top_rim * grime_white_k - 0.22 * peel_lip - 0.22 * select(0.0, bolt_head, paint_bolts) - 0.10 * rust_vis - 0.24 * craze * craze_rgh_k);
 
     // 9. Night retroreflection attenuated inversely by wear, crazing, edge peel, rust, chalk & grime
     //    (headlights & streetlamps reveal aged patches cleanly against glowing intact sheeting).
@@ -2375,8 +2406,14 @@ fn pr_aged_sign_back(
     // Weathered galvanized/mill-finish sign back: fine directional mill brushing, subtle crystalline
     // zinc spangle facets, and gravity-streaked / edge-anchored coastal oxidation (ZERO round
     // camouflage blobs!), keeping crisp differential roughness (`0.38` intact vs `0.82` oxidized).
+// sf:AGED_SIGNS&BRUSHED_METAL+
+    // Keep the mean substrate here. Add the mill finish once, through the
+    // remaining metal coverage after oxidation, stickers and fasteners.
+    let brush = 0.5;
+// sf:AGED_SIGNS&!BRUSHED_METAL+
     let brush = st_noise(vec2<f32>(pm.x * 20.0 + seed.z * 7.0, pm.y * 220.0)) * 0.58
         + st_noise(vec2<f32>(pm.x * 8.0 + seed.x * 5.0, pm.y * 85.0)) * 0.42;
+// sf:AGED_SIGNS+
     let sp_uv = pm * 78.0 + vec2<f32>(seed.z * 13.0, seed.w * 19.0);
     let sp_w = (vec2<f32>(st_noise(sp_uv * 0.45), st_noise(sp_uv * 0.45 + vec2<f32>(7.3, 4.1))) - vec2<f32>(0.5)) * 0.75;
     let sp_p = sp_uv + sp_w;
@@ -2463,6 +2500,11 @@ fn pr_aged_sign_back(
     (*s).albedo = alb;
     (*s).metal = metal;
     (*s).rough = sqrt(min(rough * rough + min(0.46 * pr_dn, 0.18), 0.94));
+// sf:AGED_SIGNS&BRUSHED_METAL+
+    (*s).metal = metal * (1. - bolt_head);
+    brushed_finish(s, pm.yx + seed.zw, fw, vec3f(0,1,0));
+    (*s).metal = metal;
+// sf:AGED_SIGNS+
 }
 
 // Weathered 3D sign hardware (galvanized button-head steel bolts, washer rings, cast-aluminum saddle
@@ -2703,12 +2745,36 @@ fn geom_scanned_triplanar_detail(
     return GeomScanDetail(dn, drough, ao, fade);
 }
 // sf:end
+
+// sf:TREE_TONE+
+// Classify the whole model so wood and leaves share an exposure. The final
+// model banks are Arbor and survey trees, including the local source pack.
+fn pr_tone_tree(id: u32) -> bool {
+    let specimen = id - PR_TONE_SPECIMEN;
+    return id >= PR_TONE_ARBOR || id == PR_TREE || id == PR_PALM ||
+        (id >= PR_TREE_BASE && id < PR_OH_BASE) ||
+        (id >= PR_VEG_BASE && id < PR_VEG_BASE + PR_VEG_TREES) ||
+        (id >= PR_TONE_GARDEN && id < PR_TONE_LAWN) ||
+        (id >= PR_TONE_TEA && id < PR_TONE_TURF) ||
+        (id >= PR_VEG_FORK && id < PR_VEG_BASE + PR_VEG_COUNT) ||
+        (id >= PR_TONE_SPECIMEN && id < PR_VEG_FORK && specimen != 4u && specimen != 5u);
+}
+// sf:end
 fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:PROP_FAR+
     lk_far_vertex = in.far_sun; // (`--prop-far-shadow`)
 // sf:end
     var m = materials[in.material];
+    // Every flag used by an opaque triangle is in the library's union.
+    // Give the compiler that fact before it inlines the material branches.
+    if (!allow_cut) {
+        m.flags &= PR_OPAQUE_FLAGS;
+    }
     let inst = pr_instances[in.inst];
+    var pr_stag = pr_surface_tag(m.flags);
+// sf:BRUSHED_METAL-
+    if (pr_stag == PR_TAG_BRUSHED_METAL) { pr_stag = PR_TAG_GENERIC; }
+// sf:end
     let dpx = dpdx(in.world);
     let dpy = dpdy(in.world);
     let duvx = dpdx(in.uv);
@@ -2724,7 +2790,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     let gc_pny = dpdy(in.normal);
     let gc_prop_s2 = select(0.0, min(0.5 * (dot(gc_pnx, gc_pnx) + dot(gc_pny, gc_pny)), 0.18), SF_GAME_CINEMATIC);
     let is_park_bot = (m.flags & PR_PARK_BOT) != 0u;
-    let is_park_leaf = is_park_bot && (m.flags & PR_CUT) != 0u;
+    let is_park_leaf = (allow_cut || PR_OPAQUE_PARK_LEAF) && is_park_bot && (m.flags & PR_CUT) != 0u;
     let is_park_bark = is_park_bot && !is_park_leaf;
     var uv_s = in.uv;
     var dux = duvx;
@@ -2797,12 +2863,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // the species' leaf albedo.
         albedo_tex = vec4<f32>(vec3<f32>(dot(albedo_tex.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * m.params.w), albedo_tex.a);
     }
+// pc:on+
 // lsh:on+
     if (pr_lsh.x > 0.0) {
         // (`--leaf-shapes`) a drawn leaf or stem (`pr_lsh_cut`): the species' colour, its surface below
         albedo_tex = vec4<f32>(1.0);
     }
 // lsh:end
+// pc:end
     let v = normalize(frame.cam_pos.xyz - in.world);
     var n = normalize(in.normal);
     if (dot(in.normal, in.normal) < 1e-8) {
@@ -2829,12 +2897,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     s.ao = 1.0;
     s.n = n;
     s.alpha = 1.0;
+// pc:on+
 // lsh:on+
     if (allow_cut && pr_lsh.x > 0.0) {
         // (`--leaf-shapes`) the drawn leaf's faces, veins and tilt (props_leaf_shapes.wgsl)
         pr_lsh_surface(&s, &leaf_through, n, dot(in.normal, v) < 0.0, dpx, dpy, duvx, duvy);
     } else
 // lsh:end
+// pc:end
     if (box_leaf) {
         // The waxy upper cuticle is darker and smoother. The lower surface
         // scatters more light. Keep vein thickness attached to each leaf UV.
@@ -2875,6 +2945,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.albedo *= mix(vec3<f32>(0.88,0.76,0.68), vec3<f32>(1.36,1.09,1.01), upper);
     }
     var bot_trans = 0.0;
+// sf:PHYSICAL_MATERIALS+
+    let mapped_finish = (m.flags & PR_GLB_MAPS) != 0u;
+// sf:PHYSICAL_MATERIALS-
+    let mapped_finish = false;
+// sf:end
     if ((m.flags & PR_GLB_MAPS) != 0u) {
         // glTF metallic-roughness: G roughness, B metalness (+ park botanical / 4K hero R baked-AO, A translucency, normal.A micro-AO).
 // sf:PHOTOREAL&!MIP_BIAS+
@@ -2909,8 +2984,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, gdux, gduy);
         let n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, gdux, gduy);
 // sf:end
+// sf:PHYSICAL_MATERIALS+
+        let surface_rm = finish_orm(orm, m.params.xy, 0.);
+        s.rough = surface_rm.x;
+        s.metal = surface_rm.y;
+// sf:PHYSICAL_MATERIALS-
         s.rough = orm.g;
         s.metal = orm.b;
+// sf:end
         let nt = n_samp.xyz * 2.0 - 1.0;
         let n_str = select(1.0, 0.62, is_park_bark);
 // sf:CONTINUOUS_SURFACES+
@@ -2977,9 +3058,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
     }
     // Tactile warning pads, rear-yard fences/items, signal/pedestrian heads, and luminaire glass
-    // are strictly opaque (`allow_cut == false`). Guarding them with `!allow_cut` lets Apple Metal's
-    // LLVM optimizer eliminate ~800 lines of opaque-only IR from `prop-cutout` / `prop-cutout-fade`.
-// op:on+
+    // are strictly opaque (`allow_cut == false`).
+// po:on+
     if (!allow_cut && inst.model == PR_TACTILE_PAD && (pr.mode.z & PR_F_DOMES) != 0u && pr.dome.z > 0.0) {
         // the truncated dome grid (DETECTABLE_WARNING_PAD: pitch, base, height),
         // as a normal detail in the pad's own metres, faded out where a pixel spans a pitch.
@@ -3015,10 +3095,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             }
         }
     }
-// op:end
-    if (inst.model == PR_TREE_BASIN) {
+// po:end
+    // Every TreeBasin LOD goes to the cutout index list. Keeping its
+    // procedural soil and litter in opaque draws overflows the Metal compiler.
+    if (allow_cut && inst.model == PR_TREE_BASIN) {
         pr_basin(&s, inst, in.local, in.world, dlx, dly, dpx, dpy);
     }
+// po:on+
 // yd:on+
     if (!allow_cut && inst.model == PR_YARD_FENCE) {
         pr_fence(&s, inst, in.local, dlx, dly); // a rear-yard fence's boards (props_yards.wgsl, `--yard-detail`)
@@ -3038,8 +3121,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.ao = s.ao * pr_chain_sky(inst); // the sky past the decks overhead
     }
 // cl:end
+// po:end
     m.emissive = vec4<f32>(0.0);
-// op:on+
+// po:on+
 // sl:on+
     // (`--signal-light`) a lens's, a face's or a lit visor's pixel, marked for the bounce (`PR_SL_AO_MARK`).
     // Collapse the mutually-exclusive lens / ped-face / visor paths into a single `pr_sl_hot` and
@@ -3180,10 +3264,10 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.albedo = m.base.rgb * albedo_tex.rgb * 0.3;
     }
     } // !allow_cut (opaque-only signals, visors, luminaires)
-// op:end
     // (`--night-photometry`) a lens's radiance is solved in display terms (x 1 / exposure):
     // look_light's practicals' gain does not apply to it (it lit the dark aspects).
     m.emissive = vec4<f32>(m.emissive.rgb / lk_practical_gain(), 0.0);
+// po:end
     if (inst.model >= PR_VEG_BASE + PR_VEG_GRASS && inst.model < PR_VEG_BASE + PR_VEG_ROCK && (m.flags & PR_TEX) != 0u) {
         // the ground cover's blades: the atlas cell's own shading near (blade by blade),
         // its mean from 6 m to 25 m. What survives the alpha test far off is the
@@ -3238,7 +3322,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             // the patch's cure (eo_landmarks::vegetation::meadow_patch_tint), sRGB x 4.
             live = live * srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
         }
-        if ((m.flags & PR_MEADOW_MAT) != 0u) {
+        if (PR_HAS_MEADOW_MATS && (m.flags & PR_MEADOW_MAT) != 0u) {
             if (allow_cut && PR_MEADOW_BREAKUP) {
                 // a lobed rim (`--no-meadow-breakup`): runs only in `prop_fs_cut` (`allow_cut == true`,
                 // with `P_CUT` set on `P_MEADOW_MAT`), keeping `prop_fs` (`prop-opaque`) 100% discard-free
@@ -3503,6 +3587,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     s.rough = 0.72;
                 }
             }
+// po:on+
             if (SF_GAME_CINEMATIC && inst.model >= PR_SB_PLANT_BASE && inst.model < PR_SB_PLANT_END) {
                 // (`--game-cinematic`) Terraced switchback botanicals (evaluated AFTER `PR_BLADE_PBR`
                 // so switchback leaves keep calibrated translucency & cavity AO): 3D micro-floret
@@ -3557,6 +3642,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     s.albedo = s.albedo * mix(1.0, 0.78, sb_wet);
                 }
             }
+// po:end
         }
     }
     // Golden Gate Park close-up botanicals, mallard plumage, and park furniture micro-PBR.
@@ -3687,7 +3773,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             blade_t = s.albedo * vec3<f32>(1.04, 0.72, 0.54) * 0.78;
             blade_velvet = vec3<f32>(0.42, 0.28, 0.20);
         }
-    } else if (pr_mallard(inst)) {
+    }
+// po:on+
+    else if (pr_mallard(inst)) {
         let fw = length(dpx) + length(dpy);
         let fk = 1.0 - smoothstep(0.002, 0.018, fw);
         let is_drake = inst.model == PR_HUMMINGBIRD + 1u;
@@ -3737,7 +3825,6 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.rough = clamp(s.rough + 0.08 * (cast_g - 0.5) + base_grime * 0.45, 0.28, 0.82);
         }
     }
-// op:on+
     if (!allow_cut && (m.flags & PR_ROCK) != 0u) {
         // rock grain: two octaves of value noise in world metres (mottle and
         // pitting), on the albedo and as a bump on the normal, faded out where
@@ -3864,7 +3951,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.albedo = s.albedo * mix(vec3<f32>(0.94, 0.96, 1.00), vec3<f32>(1.06, 1.02, 0.94), bseed) * mix(0.88, 1.0, root_f);
         s.rough = clamp(s.rough, 0.78, 0.98);
     }
-// op:end
+// po:end
 // sf:FOLIAGE|PALM+
     var palm_leaf = -1.0;
 // sf:end
@@ -3897,6 +3984,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let is_wild_shrub = (inst.model >= PR_VEG_BASE + 3u && inst.model < PR_VEG_BASE + PR_VEG_GRASS)
             || (inst.model >= PR_VEG_BASE + PR_VEG_MOUND && inst.model < PR_VEG_BASE + PR_VEG_MOUND_END)
             || (inst.model >= PR_VEG_BASE + PR_VEG_SPECIES && inst.model < PR_VEG_BASE + PR_VEG_SPECIES_END);
+// po:on+
         if (inst.model == PR_TACTILE_PAD) {
             // Tone down overly loud canary-yellow ADA tactile curb pads with realistic SF
             // street dust, subtle tire/foot wear, and matte polymer roughness (`05b`).
@@ -3908,6 +3996,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.albedo = mix(mix(s.albedo, muted_ochre, 0.58), street_dust, dust_w);
             s.rough = max(s.rough, 0.78);
         }
+// po:end
         if ((m.flags & PR_LEAF) != 0u) {
             // (`--leaf-palette`, `SF_AAA_LEAF_PALETTE`; look.rs `AAA_LEAF_PALETTE`)
             if (SF_AAA_LEAF_PALETTE && !box_leaf) {
@@ -4058,7 +4147,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     s.rough = sqrt(min(ar * ar + min(0.50 * pr_dn, 0.20), 0.92));
                     s.albedo = s.albedo * (0.90 + 0.14 * grain);
                 }
-            } else {
+            }
+// po:on+
+            else {
                 // Bitmask dispatch for poles/cabinets (`0,1,4,12,20,33,34`), enamel lamps/hoods
                 // (`2,3,18,19`), hydrants (`9,25`), and sidewalk hardware (`10,11,13..17,22..24,29`).
                 let mbit = select(0u, 1u << mid, mid < 32u);
@@ -4066,8 +4157,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                 let is_enamel = (mbit & 0x000c000cu) != 0u;
                 let is_hydrant = (mbit & 0x02000200u) != 0u;
                 let is_hw = (mbit & 0x21c3ec00u) != 0u;
-                let has_semantic_tag = SF_PHOTOREAL && pr_surface_tag(m.flags) != PR_TAG_GENERIC;
-                if (!has_semantic_tag && (is_pole || is_enamel || is_hydrant || is_hw)) {
+                // A single model can contain painted bodies, bare fasteners
+                // and plastic lenses. Only infer a finish on untagged proxies.
+// sf:AAA_DETAIL&PHYSICAL_MATERIALS+
+                let has_finish = mapped_finish || pr_stag != PR_TAG_GENERIC;
+// sf:AAA_DETAIL&!PHYSICAL_MATERIALS+
+                let has_finish = SF_PHOTOREAL && pr_stag != PR_TAG_GENERIC;
+// sf:AAA_DETAIL+
+                if (!has_finish && (is_pole || is_enamel || is_hydrant || is_hw)) {
                     let steel_hw = (mbit & 0x0080e400u) != 0u;
                     let r_base = select(select(select(select(0.35, 0.31, steel_hw), 0.27, is_hydrant), 0.30, is_enamel), select(0.32, 0.38, mid == 34u), is_pole);
                     let m_base = select(select(select(select(0.36, 0.58, steel_hw), 0.20, is_hydrant), 0.44, is_enamel), select(0.74, 0.56, mid == 34u), is_pole);
@@ -4128,6 +4225,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     }
                 }
             }
+// po:end
         }
     }
 // sf:end
@@ -4135,7 +4233,6 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     // Semantic material surface-tag PBR & weather response (`props_types.wgsl` `pr_surface_tag`):
     // targets fabric umbrellas, porous mulch/soil, painted & bare metals, cast iron, wood, and
     // planter foliage directly by tag without RGB heuristics or clobbering 4K Cycles-baked maps.
-    let pr_stag = pr_surface_tag(m.flags);
     if (pr_stag != PR_TAG_GENERIC) {
         let wet_t = select(0.0, smoothstep(0.05, 0.45, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
         let up_t = smoothstep(0.25, 0.85, s.n.y);
@@ -4158,12 +4255,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.ao = s.ao * mix(1.0, 0.85, wet_t);
         } else if (pr_stag == PR_TAG_PAINTED_METAL) {
             // Historic teal Embarcadero lamp enamel & dark café dining iron: crisp satin paint with rain sheen.
-            let paint_r = clamp(s.rough, 0.20, 0.78);
+            let paint_r = select(clamp(s.rough, 0.20, 0.78), s.rough, mapped_finish);
             s.rough = mix(paint_r, min(paint_r, mix(0.26, 0.20, up_t)), wet_t * 0.68);
-        } else if (pr_stag == PR_TAG_BARE_METAL) {
+        } else if (pr_stag == PR_TAG_BARE_METAL || pr_stag == PR_TAG_BRUSHED_METAL) {
             // Weathered zinc dome caps & bare metallic fittings.
-            s.metal = max(s.metal, 0.72);
-            let bm_r = clamp(s.rough, 0.16, 0.65);
+            // Oxide, dirt and paint can be dielectric texels on a metal
+            // part. A mesh-wide metallic floor would turn them into metal.
+            if (!mapped_finish) { s.metal = max(s.metal, 0.72); }
+            let bm_r = select(clamp(s.rough, 0.16, 0.65), s.rough, mapped_finish);
             s.rough = mix(bm_r, min(bm_r, 0.20), wet_t * 0.60);
         } else if (pr_stag == PR_TAG_BRONZE_COPPER) {
             // Sculpted antique cast bronze & gilt fretwork (e.g. Chinatown dragon lamp, statues):
@@ -4173,7 +4272,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.albedo = s.albedo * mix(1.0, mix(0.80, 0.96, s.metal), wet_t);
         } else if (pr_stag == PR_TAG_CAST_IRON) {
             // Cast-iron circular tree grates, steel rims & fasteners: metallic sheen with damp rust-pore darkening.
-            let ci_r = clamp(s.rough, 0.22, 0.84);
+            let ci_r = select(clamp(s.rough, 0.22, 0.84), s.rough, mapped_finish);
             s.rough = mix(ci_r, min(ci_r, mix(0.30, 0.22, up_t)), wet_t * 0.62);
             s.albedo = s.albedo * mix(1.0, mix(0.76, 0.94, s.metal), wet_t);
         } else if (pr_stag == PR_TAG_WOOD) {
@@ -4196,6 +4295,49 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
     }
 // sf:end
+// po:on+
+    if (inst.model == PR_PARKING_METER && inst.variant >= 1u && inst.variant <= 5u && (m.flags & F_GLASS) == 0u) {
+        // SFMTA parking-meter cap/head color encoding (`variant`: 0=Grey untinted default,
+        // 1=Yellow commercial loading, 2=Green 15-30 min retail, 3=Red 6-wheel truck loading,
+        // 4=Blue ADA, 5=White passenger loading). Targets `meter_head_enamel:painted-metal`
+        // (`PR_TAG_PAINTED_METAL`) on `parkingMeter-4k-v1.glb`, leaving steel post, stainless
+        // faceplate & solar glass untouched, with an `in.local.y >= 0.94` fallback on non-4K models.
+        let pm_tag = pr_surface_tag(m.flags);
+        let is_meter_cap = (pm_tag == PR_TAG_PAINTED_METAL)
+            || (pm_tag == PR_TAG_GENERIC && in.local.y >= 0.94);
+        if (is_meter_cap) {
+            // Physically calibrated SFMTA powder-coated enamel cap albedos (linear dielectric, zero neon).
+            var cap_col = vec3<f32>(0.56, 0.37, 0.032); // 1 = Yellow (commercial loading)
+            if (inst.variant == 2u) {
+                cap_col = vec3<f32>(0.038, 0.245, 0.072); // 2 = Green (15-30 min retail)
+            } else if (inst.variant == 3u) {
+                cap_col = vec3<f32>(0.34, 0.038, 0.032); // 3 = Red (6-wheel truck loading)
+            } else if (inst.variant == 4u) {
+                cap_col = vec3<f32>(0.034, 0.138, 0.365); // 4 = Blue (ADA)
+            } else if (inst.variant == 5u) {
+                cap_col = vec3<f32>(0.58, 0.575, 0.555); // 5 = White (passenger loading)
+            }
+            // Preserve baked 4K enamel micro-detail, scratches & edge patina from `s.albedo`
+            // (mean baked grey head luma ~0.11 linear), plus subtle per-meter sun/weather aging.
+            let pm_luma = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let pm_detail = clamp(pm_luma / 0.11, 0.52, 1.42);
+            let pm_age = st_hash(inst.pos.xz * 0.43 + vec2<f32>(f32(inst.variant) * 3.1, 7.7));
+            let pm_weather = st_noise(in.world.xz * 9.5 + vec2<f32>(in.world.y * 11.0, pm_age * 5.0));
+            let cap_fade = mix(0.92, 1.06, pm_age) * (0.93 + 0.14 * pm_weather);
+            let cap_w = select(
+                smoothstep(0.935, 0.965, in.local.y),
+                smoothstep(1.010, 1.042, in.local.y),
+                pm_tag == PR_TAG_PAINTED_METAL,
+            );
+            let aged_cap = clamp(cap_col * pm_detail * cap_fade, vec3<f32>(0.015), vec3<f32>(0.78));
+            s.albedo = mix(s.albedo, aged_cap, cap_w * 0.94);
+            s.metal = mix(s.metal, min(s.metal, 0.08), cap_w);
+            let wet_pm = select(0.0, smoothstep(0.05, 0.45, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
+            let enamel_r = clamp(max(s.rough, 0.36) + (pm_weather - 0.5) * 0.08 + 0.06 * pm_age, 0.34, 0.56);
+            s.rough = mix(s.rough, mix(enamel_r, min(enamel_r, 0.24), wet_pm * 0.65), cap_w);
+        }
+    }
+// po:end
 // cr:on+
     if ((m.flags & PR_CROWN) != 0u) {
         pr_crown_leaves(&s, in.local * inst.scale, dlx * inst.scale, dly * inst.scale, dpx, dpy);
@@ -4724,7 +4866,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     // - On semantically tagged non-hero GLB props (`SF_TAG_MATERIALS` + `m.params.w < 0.5`): layers substrate aging/rust/patina
     //   without clobbering 4K Cycles-baked `HeroPbrAsset` maps (`m.params.w >= 0.5`).
     {
-        let gp_stag_u = pr_surface_tag(m.flags);
+        let gp_stag_u = pr_surface_tag(m.flags) & 0xfu; // substrate only
         let gp_wear_u = u32(clamp(m.rough_flatten + 0.5, 0.0, 3.0));
         let gp_skip_tag = gp_stag_u == PR_TAG_EMISSIVE_GLASS || gp_stag_u == PR_TAG_GLASS_BLOCK || gp_stag_u == PR_TAG_FOLIAGE;
         let gp_untex = (m.flags & (PR_TEX | PR_LEAF | PR_LENS | PR_LAMP_GLOW | PR_PED_HAND | PR_PED_WALK)) == 0u;
@@ -4785,6 +4927,27 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.rough = gp_ow.rough;
         s.ao = gp_ow.ao;
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+    }
+// sf:end
+// sf:PHYSICAL_MATERIALS+
+    if (pr_stag == PR_TAG_CAST_IRON && all(m.emissive == vec4f(0.))) {
+        m.thin_absorption = FINISH_IRON - 128.;
+    }
+// sf:BRUSHED_METAL+
+    if (pr_stag == PR_TAG_BRUSHED_METAL && (m.flags & (F_GLASS | F_BLEND)) == 0u) {
+        // Use the same instance frame as the vertex normal, including a floating boat's roll and pitch.
+        let up = pr_rot(inst.yaw, pr_local_dir(inst, vec3f(0,1,0)));
+        let right = pr_rot(inst.yaw, pr_local_dir(inst, vec3f(1,0,0)));
+        brushed_local(&s, in.local * inst.scale, max(length(dpx),length(dpy)), n_light, up, right);
+    } else if (!SF_AGED_SIGNS && (SF_AAA_DETAIL || SF_STREETSCAPE_LOOK)) {
+        let plate = (m.flags & PR_PLATE) != 0u || inst.model == PR_SIGN_PLATE;
+        let sheet = inst.model >= PR_SIGN_MODEL_BASE && inst.model < PR_SIGN_MODEL_END && in.uv.y >= 0.938 && in.uv.x < 0.25;
+        if (plate || sheet) {
+            let fwd = pr_rot(inst.yaw,vec3f(0,0,1));
+            if (select(dot(in.normal,fwd) < -0.35, dot(fwd,v) <= 0., plate)) {
+                brushed_finish(&s, in.local.yx * inst.scale.yx, max(length(dpx),length(dpy)), vec3f(0,1,0));
+            }
+        }
     }
 // sf:end
     var c = look_light(s, m, v, in.world, n_light, 0u);
@@ -4865,7 +5028,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let trans = look.key.xyz * (blade_t * sss_term + s.albedo * velvet_rim) * sh * blade_day / LK_PI + sky_trans;
         c = vec4<f32>(c.rgb + trans * (1.0 - fog), c.a);
     }
-// op:on+
+// po:on+
 // sl:on+
     if (!allow_cut && PR_SIGNAL_LIGHT && sl_mark) {
         // (`--signal-light`) the screen-space bounce (surfaces_ao.wgsl) takes this pixel's light no
@@ -4874,15 +5037,23 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         c = vec4<f32>(c.rgb, PR_SL_AO_MARK);
     }
 // sl:end
-// op:end
+// po:end
+// sf:TREE_TONE+
+    if (pr_tone_tree(inst.model)) {
+        c = tree_tone(c, look.key.w, look.sun.y, lk_fog_out);
+    }
+// sf:end
     return c;
 }
 
+// po:on+
 @fragment
 fn prop_fs(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     return pr_shade(in, front, false);
 }
+// po:end
 
+// pc:on+
 // Alpha-tested parts: the JS foliage material's alpha test (leaf cards), and
 // (props2) the sign face's outline on a plate.
 fn pr_cut(in: PrOut) {
@@ -4976,25 +5147,31 @@ fn prop_fs_cut(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) ve
     pr_cut(in);
     return pr_shade(in, front, true);
 }
+// pc:end
 
+// po:on+
 @fragment
 fn prop_fs_fade(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     pr_fade_test(in);
     return pr_shade(in, front, false);
 }
+// po:end
 
+// pc:on+
 @fragment
 fn prop_fs_cut_fade(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     pr_fade_test(in);
     pr_cut(in);
     return pr_shade(in, front, true);
 }
+// pc:end
 
 struct PrIdsOut {
     @location(0) color: vec4<f32>,
     @location(1) ids: vec2<u32>,
 };
 
+// po:on+
 // The authored normal-incidence reflectance and grazing response blend with the
 // completed HDR scene. The opaque cabin and skipper stay visible through the pane.
 fn pr_marine_glass(in: PrOut) -> vec4<f32> {
@@ -5016,7 +5193,9 @@ fn prop_fs_marine_glass(in: PrOut) -> @location(0) vec4<f32> {
 fn prop_fs_marine_glass_ids(in: PrOut) -> PrIdsOut {
     return PrIdsOut(pr_marine_glass(in), vec2<u32>(0xfffffffdu, in.material));
 }
+// po:end
 
+// pc:on+
 @fragment
 fn prop_fs_cut_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     pr_cut(in);
@@ -5025,7 +5204,9 @@ fn prop_fs_cut_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     out.ids = vec2<u32>(0xfffffffdu, in.material);
     return out;
 }
+// pc:end
 
+// po:on+
 @fragment
 fn prop_fs_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     var out: PrIdsOut;
@@ -5042,7 +5223,9 @@ fn prop_fs_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     out.ids = vec2<u32>(0xfffffffdu, in.material);
     return out;
 }
+// po:end
 
+// pc:on+
 @fragment
 fn prop_fs_cut_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     pr_fade_test(in);
@@ -5052,3 +5235,4 @@ fn prop_fs_cut_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsO
     out.ids = vec2<u32>(0xfffffffdu, in.material);
     return out;
 }
+// pc:end

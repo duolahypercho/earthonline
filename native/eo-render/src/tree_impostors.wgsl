@@ -428,6 +428,9 @@ fn ti_shade(in: TiOut) -> TiLit {
     let vd = dot(hit - look.cam_pos.xyz, look.cam_fwd.xyz);
     let fog = select(lk_smooth(look.fog.x, look.fog.y, vd), lk_fog_out, SF_AAA_DETAIL);
     lit.color = vec4<f32>(lit.color.rgb + look.key.xyz * s.albedo * dif * sh / LK_PI * (1.0 - fog), lit.color.a);
+// sf:TREE_TONE+
+    lit.color = tree_tone(lit.color, look.key.w, look.sun.y, fog);
+// sf:end
     let clip = frame.view_proj * vec4<f32>(hit, 1.0);
     lit.depth = clamp(clip.z / clip.w, 0.0, 1.0);
     if (TI_LATE_DISCARD && cut) {

@@ -1,0 +1,41 @@
+{
+  "source": "Photoreal Trees 1.2.0, owner-supplied photoreal-trees-codex.zip",
+  "sha256": "3f51267c9dd968ee6839d21d375ee2351a73ac45ab0c07f5bc924f48f8b3728c",
+  "generator_license": "GPL-3.0-or-later",
+  "use": "Local preview only. Source images and derived binaries are not distributed.",
+  "seed": 7,
+  "models": {
+    "heartleaf": {
+      "sha256": "bcda2a775bb77acad0dbc1005991fbb7d3b71df84b563133918dd3d1e95a761f",
+      "bytes": 30226825,
+      "triangles": 419302,
+      "vertices": 559893,
+      "source_mesh": "1e95121fed22b16d92f03b0ebdfcedd3dbad6a284306922fcdc706f22189b733"
+    },
+    "cypress": {
+      "sha256": "39852184558e1dc4ee0fbcb815c06ea90673b8fdcbf23f730124cf6a30bbdbf9",
+      "bytes": 50640376,
+      "triangles": 684950,
+      "vertices": 942688,
+      "source_mesh": "149a2ee5de4ec1b1e9152cde8aae75740701d8ea39e91d4d8e4de35aa112e6c3"
+    },
+    "gum": {
+      "sha256": "144ae1b12c37c0cca16ba4142042e435219a80ba486b69f1b6e586655e430d43",
+      "bytes": 24239623,
+      "triangles": 375596,
+      "vertices": 438499,
+      "source_mesh": "932db5d8b2ce055ee6f8487eaf745a46c96aca90d951d50a6394872a30717d46"
+    },
+    "coconut": {
+      "sha256": "e787c0a042869c85dcadabd9947650cf9e84d241a3a3fe3670d7faa025e5d391",
+      "bytes": 6483715,
+      "triangles": 134172,
+      "vertices": 108303,
+      "source_mesh": "ce57f7dc3e9b5007df7d1df2d82beaacc2a902a4b17e0a97ea35f190a043ad96"
+    }
+  },
+  "atlas": {
+    "sha256": "04ce4d05b84d69f07fdfe6d7b853b134134d6fd2c1c5a17fa52cbae5b797c258",
+    "bytes": 34718113
+  }
+}

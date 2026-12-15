@@ -100,12 +100,13 @@ mod tests {
     }
 
     const SHADER: &str = r#"
+override uv_scale: f32 = 1.0;
 struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     var o: VOut;
     o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-    o.uv = p;
+    o.uv = p * uv_scale;
     return o;
 }
 @fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
@@ -118,14 +119,19 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 "#;
 
     /// Draw a picture and fill a buffer with a render and a compute pipeline.
-    fn draw(ctx: &crate::GpuContext) -> (Vec<u8>, Vec<u8>) {
+    fn draw(ctx: &crate::GpuContext, variants: bool) -> (Vec<u8>, Vec<u8>) {
         let d = &ctx.device;
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pipeline-threads-test"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let render = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let render = |scale| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("pipeline-threads-test-draw"),
             layout: None,
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("uv_scale", scale)], ..Default::default() },
+                buffers: &[],
+            },
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
@@ -133,6 +139,8 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
             multiview_mask: None,
             cache: None,
         });
+        let main = render(1.0);
+        let extra = variants.then(|| [render(0.0), render(1.0)]);
         let compute = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("pipeline-threads-test-fill"),
             layout: None,
@@ -164,8 +172,15 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
                 ..Default::default()
             });
-            pass.set_pipeline(&render);
+            pass.set_pipeline(&main);
             pass.draw(0..3, 0..1);
+            if let Some(extra) = &extra {
+                for (i, pipeline) in extra.iter().enumerate() {
+                    pass.set_scissor_rect(i as u32 * size / 3, 0, size / 3, size);
+                    pass.set_pipeline(pipeline);
+                    pass.draw(0..3, 0..1);
+                }
+            }
         }
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
@@ -192,12 +207,31 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
         let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
             return;
         };
-        let here = draw(&ctx);
+        let here = draw(&ctx, false);
         let threaded = defer(|| {
             assert_eq!(deferring_here(), cfg!(target_vendor = "apple") && thread_count() > 0);
-            draw(&ctx)
+            draw(&ctx, false)
         });
         assert!(here.0.iter().any(|&b| b != 0) && here.1.iter().any(|&b| b != 0), "the test draws something");
         assert!(here == threaded, "the pictures and buffers differ");
+    }
+
+    #[test]
+    fn shared_vertex_libraries_keep_pipeline_constants_distinct() {
+        let opts = crate::GpuOptions::default();
+        let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
+            return;
+        };
+        let reference = draw(&ctx, true).0;
+        let threaded = defer(|| draw(&ctx, true)).0;
+        assert_eq!(threaded, reference);
+        // The left third has zero UVs. The repeated and original variants
+        // both draw the normal UV gradient on the remaining two thirds.
+        for row in threaded.chunks_exact(64 * 4) {
+            for (i, px) in row.chunks_exact(4).enumerate() {
+                assert_eq!(px[3], 255);
+                assert_eq!(px[0] == 0, i < 64 / 3);
+            }
+        }
     }
 }

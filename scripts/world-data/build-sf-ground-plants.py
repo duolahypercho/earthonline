@@ -496,6 +496,57 @@ SPECIES = [
         "inferred": ["height_m", "leaf_srgb"],
         "note": "not a plant: the soil a kerb strip's plants stand in, a unit square an instance scales to the strip",
     },
+    # Vegetative tufts. The city gives mature size classes, not dimensions of
+    # individual shoots. The smaller crowns represent plants in maintained beds.
+    {
+        "id": "red-fescue",
+        "latin": "Festuca rubra",
+        "plant_finder_latin": "Festuca rubra",
+        "common": "red fescue",
+        "form": "tuft",
+        "uses": ["basin", "kerb", "verge"],
+        "height_m": [0.12, 0.28],
+        "spread_m": [0.18, 0.36],
+        "stems": [1, 1],
+        "leaves": [58, 90],
+        "leaf_len_m": [0.09, 0.28],
+        "leaf_wid_m": [0.001, 0.002],
+        "leaf_shape": "linear",
+        "leaf_srgb": [[94, 122, 92], [108, 134, 100], [116, 133, 91]],
+        "stem_srgb": [142, 147, 102],
+        "flower": None,
+        "lean_deg": 0,
+        "cell_m": 0.25,
+        "variants": 8,
+        "sources": [src(["form", "height_m"], PLANT_FINDER["url"], "Festuca rubra: SF native, below one foot, sun or part shade, sidewalk planting")],
+        "inferred": ["height_m", "spread_m", "leaves", "leaf_len_m", "leaf_wid_m", "leaf_srgb", "stem_srgb"],
+    },
+    {
+        "id": "california-oatgrass",
+        "latin": "Danthonia californica",
+        "plant_finder_latin": "Danthonia californica",
+        "common": "California oatgrass",
+        "form": "tuft",
+        "uses": ["verge"],
+        "height_m": [0.20, 0.40],
+        "spread_m": [0.24, 0.48],
+        "stems": [1, 1],
+        "leaves": [42, 72],
+        "leaf_len_m": [0.12, 0.40],
+        "leaf_wid_m": [0.002, 0.004],
+        "leaf_shape": "linear",
+        "leaf_srgb": [[108, 125, 67], [126, 138, 76], [139, 142, 83]],
+        "stem_srgb": [158, 149, 91],
+        "flower": None,
+        "lean_deg": 0,
+        "cell_m": 0.4,
+        "variants": 8,
+        "sources": [
+            src(["form"], PLANT_FINDER["url"], "Danthonia californica: SF native grass of sunny grassland and scrub"),
+            src(["form", "height_m"], "https://www.calfloranursery.com/plants/danthonia-californica", "dense tufts with stalks to 1.5 ft"),
+        ],
+        "inferred": ["height_m", "spread_m", "leaves", "leaf_len_m", "leaf_wid_m", "leaf_srgb", "stem_srgb"],
+    },
 ]
 
 
@@ -537,7 +588,7 @@ def main():
             "generator": "scripts/world-data/build-sf-ground-plants.py",
             "plantFinder": dict(PLANT_FINDER, sha256=digest),
             "units": "lengths m; colours sRGB 0-255; months 1-12",
-            "rule": "values cited per species in `sources`; fields in `inferred` were chosen from the approved reference photographs",
+            "rule": "values cited per species in `sources`; fields in `inferred` are visual estimates, not measurements",
         },
         "species": species,
     }
@@ -555,8 +606,8 @@ def main():
         f"  Commission and partners, licence {PLANT_FINDER['licence']}; file sha256 {digest}, retrieved {PLANT_FINDER['retrieved']}.\n"
         "- Published plant descriptions read for the table (the URL of each value is in its species' `sources`):\n"
         "  UC IPM weed gallery (ipm.ucanr.edu), Calscape (calscape.org), Cal-IPC plant profiles (cal-ipc.org),\n"
-        "  Wikipedia. Only facts (sizes, counts, colours, months) are taken; no text or image is reproduced.\n"
-        "- Fields listed in a species' `inferred` were chosen from the critic library's approved reference\n"
+        "  California Flora Nursery (calfloranursery.com), Wikipedia. Only facts (sizes, counts, colours, months) are taken; no text or image is reproduced.\n"
+        "- Fields listed in a species' `inferred` were estimated for the native grasses or chosen from the approved reference\n"
         "  photographs (cards veg-kerb-weeds, veg-ivy-walls, veg-front-gardens; CC BY 4.0 iNaturalist photographs,\n"
         "  kept outside the repository).\n"
     )

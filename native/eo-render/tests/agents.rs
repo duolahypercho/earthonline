@@ -112,6 +112,27 @@ fn project(cam: &Camera, p: Vec3) -> (u32, u32) {
 }
 
 #[test]
+fn agent_colour_pipeline_draws_a_sedan_on_the_ground() {
+    let ctx = ctx();
+    let mut lib = library();
+    // Real play installs the trains even when no train is in the camera.
+    // Their presence changes shader specialization for every vehicle.
+    let paths = eo_data::DataPaths::discover().expect("repo data");
+    eo_agents::rail::install(&mut lib, &paths.repo_root, Some(&eo_assets::default_cache_dir()), false).unwrap();
+    let r = renderer(&ctx, &lib);
+    let a = r.agents.get().unwrap();
+    let cam = Camera::new(Vec3::new(0., 1.7, 0.), 0., -0.10, W as f32 / H as f32);
+    r.look.set_time_of_day(12.);
+    let off = render(&ctx, &r, &cam, 3);
+    a.upload(&ctx.queue, &[car(&lib, "sedan", Vec3::new(0., 0., -7.), 0.0)]);
+    let on = render(&ctx, &r, &cam, 3);
+    let stats = a.stats_readback(&ctx).unwrap();
+    assert_eq!(stats[0], 1);
+    let changed = on.iter().zip(off.iter()).filter(|(a, b)| (*a - *b).abs() > 0.005).count();
+    assert!(changed > 100, "sedan absent from rendered colour target ({changed} changed pixels)");
+}
+
+#[test]
 fn gpu_cull_draws_the_frustum_and_caps_the_near_tier() {
     let ctx = ctx();
     let lib = library();

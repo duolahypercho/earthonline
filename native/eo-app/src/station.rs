@@ -836,7 +836,7 @@ impl Station {
                 if !mat.is_blend() {
                     mat.flags |= eo_render::authored::F_STATION_SPECIAL;
                 }
-                materials.named(&format!("subway-station/{}", m.name), mat)
+                materials.gltf(&format!("subway-station/{}", m.name), mat, m)
             })
             .collect();
         let tex_path = root.join(DIR).join(TEXTURES_FILE);
@@ -1442,6 +1442,8 @@ mod tests {
     fn collect_faregate_doors_splits_left_and_right_leaves_with_matching_swing_signs() {
         let n = eo_assets::glb::pack_normal(glam::Vec3::NEG_Z);
         let model = CookedModel {
+            uv0: Vec::new(),
+            uv1: Vec::new(),
             positions: vec![
                 [9.70, -3.5, -5.0],  // left leaf (x < 10.0)
                 [9.95, -2.2, -5.0],  // left leaf tip
@@ -1458,6 +1460,8 @@ mod tests {
                 max: [10.3, -2.2, -5.0],
             }],
             materials: vec![eo_assets::glb::CookedMaterial {
+                extension_maps: Vec::new(),
+                extensions: Default::default(),
                 name: FAREGATE_DOOR_MAT.to_string(),
                 base_color: [0.9, 0.95, 1.0, 0.25],
                 metallic: 0.0,
@@ -1533,6 +1537,8 @@ mod tests {
         let encode = |l: f32| (l / (1.0 + l)).sqrt();
         let decode = |e: f32| e * e / (1.0 - e * e);
         let model = CookedModel {
+            uv0: Vec::new(),
+            uv1: Vec::new(),
             positions: vec![
                 [10.0, -3.96, -5.0],
                 [10.002, -3.96, -5.001], // coincident within 1 cm
@@ -1548,6 +1554,8 @@ mod tests {
                 max: [12.0, -3.96, -5.0],
             }],
             materials: vec![eo_assets::glb::CookedMaterial {
+                extension_maps: Vec::new(),
+                extensions: Default::default(),
                 name: "marble".to_string(),
                 base_color: [0.42, 0.42, 0.46, 1.0],
                 metallic: 0.0,
@@ -1574,6 +1582,8 @@ mod tests {
     #[test]
     fn station_glass_materials_use_physical_thin_glass_flags_and_absorption() {
         let mk = |name: &str, rough: f32| eo_assets::glb::CookedMaterial {
+            extension_maps: Vec::new(),
+            extensions: Default::default(),
             name: name.to_string(),
             base_color: [0.8, 0.85, 0.85, 1.0],
             metallic: 0.0,

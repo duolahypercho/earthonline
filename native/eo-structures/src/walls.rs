@@ -153,8 +153,9 @@ pub(crate) fn stub_walls(streets: &StreetWorld, dims: &Dims, structure: &dyn Fn(
             continue;
         }
         let Some((era, rgb)) = ends.iter().find_map(|&j| structure(j)) else { continue };
+        let fix_on = crate::underpass_bridge_fix_enabled();
         for (k, side) in [(0usize, 1.0f64), (1, -1.0)] {
-            let walk = if e.walks[k] >= o.min_sidewalk_width { e.walks[k] } else { 0.0 };
+            let raw_walk = if e.walks[k] >= o.min_sidewalk_width { e.walks[k] } else { 0.0 };
             let mut run: Vec<(Kind, Sec)> = vec![];
             let mut flush = |run: &mut Vec<(Kind, Sec)>| {
                 if run.len() >= 2 && run.last().unwrap().1.s - run[0].1.s >= WALL_MIN_LEN_M {
@@ -163,19 +164,65 @@ pub(crate) fn stub_walls(streets: &StreetWorld, dims: &Dims, structure: &dyn Fn(
                 run.clear();
             };
             for (i, st, datum) in frames(&g.stations, &g.datums) {
+                let walk_yielded = e.walk_yield_spans[k].iter().any(|sp| st.s >= sp[0] && st.s <= sp[1]);
+                let walk = if fix_on && walk_yielded {
+                    0.0
+                } else if fix_on && raw_walk > 0.0 {
+                    g.walk_at(k, i, raw_walk)
+                } else {
+                    raw_walk
+                };
                 let oo = norm([side * st.nx, 0.0, side * st.nz]);
                 let o2 = [oo[0], oo[2]];
                 let at = |w: f64| st.at(side * (e.half + walk + w / st.miter.max(1e-6)));
                 let inside = at(-EDGE_IN_M);
                 // the edge as drawn (a kerbless edge at the stub's very end, where the
-                // street's cap stands back from it: its section's height).
-                let Some(edge) = streets.paved_at(inside[0], inside[1]).or_else(|| (walk == 0.0).then(|| o.cross_section_y(datum, e.half, e.half))) else {
+                // street's cap stands back from it: its section's height; when underpass_fix
+                // is enabled and walk is 0 or yielded beside an overhanging upper frontage road,
+                // keep the lower roadway's own section edge height).
+                let own_road_edge = o.cross_section_y(datum, e.half, e.half);
+                let Some(edge) = (if fix_on && walk == 0.0 {
+                    Some(own_road_edge)
+                } else {
+                    streets
+                        .paved_at(inside[0], inside[1])
+                        .filter(|&py| !fix_on || (py - datum).abs() <= 1.2)
+                        .or_else(|| (walk == 0.0).then_some(own_road_edge))
+                }) else {
                     flush(&mut run);
                     continue;
                 };
-                // a building's wall, or other paving (frontage, another street), beside: no wall.
+                // Parallel higher frontage carriageway beside a sunken approach: keep the
+                // trench retaining wall continuous (do not fragment it on 2D `paved_beyond`)
+                // and clamp its top + coping flush underneath the upper frontage slab.
+                let higher_upper = if fix_on {
+                    let curb_pt = at(0.0);
+                    streets.higher_parallel_carriageway(
+                        curb_pt[0],
+                        curb_pt[1],
+                        edge,
+                        st.tx,
+                        st.tz,
+                        o2[0],
+                        o2[1],
+                        14.5,
+                        0.85,
+                        Some(ei),
+                    )
+                } else {
+                    None
+                };
+                // a building's wall, or other same-level paving (frontage, another street), beside: no wall.
                 let beside = at(GAP_M + 0.3);
-                let paved_beyond = matches!(streets.paved_layer_at(beside[0], beside[1]), Some(l) if l != Layer::Verge);
+                let paved_beyond = if fix_on {
+                    matches!(streets.paved_layer_at(beside[0], beside[1]), Some(l) if l != Layer::Verge)
+                        && streets
+                            .paved_heights(beside[0], beside[1])
+                            .into_iter()
+                            .any(|py| (py - edge).abs() <= 1.0)
+                } else {
+                    matches!(streets.paved_layer_at(beside[0], beside[1]), Some(l) if l != Layer::Verge)
+                };
                 let building = (1..=8).any(|k| {
                     let q = at(GAP_M + 0.5 * k as f64);
                     streets.buildings.contains(q[0], q[1])
@@ -204,7 +251,8 @@ pub(crate) fn stub_walls(streets: &StreetWorld, dims: &Dims, structure: &dyn Fn(
                 // Side-hill cross-slope: uphill hillside above bank limit needs a cut wall;
                 // downhill hillside below bank limit needs a fill/side-hill retaining wall,
                 // even when the road centerline sits near natural grade (`raise ~ 0`).
-                let sidehill_cut = high - edge > o.verge_max_drop && high - edge > o.curb_face_height;
+                let sidehill_cut = (high - edge > o.verge_max_drop && high - edge > o.curb_face_height)
+                    || higher_upper.is_some();
                 let sidehill_fill = edge - low > o.verge_max_drop;
                 // (a kerbless side at its datum has no bank: any drop shows its underside.)
                 // (the carpet the street holds under its edge, as drawn, or the bare ground
@@ -215,14 +263,41 @@ pub(crate) fn stub_walls(streets: &StreetWorld, dims: &Dims, structure: &dyn Fn(
                 };
                 let p = at(GAP_M);
                 let kind_sec = if -raise > o.curb_face_height || sidehill_cut {
-                    // lowered into a cut or bench-cut into a steep uphill slope.
-                    let top = (edge - raise).max(high) + crate::tunnel::PARAPET_M;
-                    Some((Kind::Cut, Sec { p, o: o2, s, edge, top, foot: edge - crate::tunnel::EMBED_M, thick: crate::tunnel::WALL_M }))
+                    // lowered into a cut or bench-cut into a steep uphill slope / parallel upper frontage.
+                    let raw_top = (edge - raise).max(high) + crate::tunnel::PARAPET_M;
+                    let (top, thick) = if let Some((upper_dist, upper_y)) = higher_upper {
+                        let flush_top = upper_y - COPING_H_M - 0.02;
+                        let clamped_top = if upper_dist <= 8.5 {
+                            flush_top.max(edge + o.curb_face_height)
+                        } else {
+                            raw_top.min(flush_top).max(edge + o.curb_face_height)
+                        };
+                        let t = if upper_dist <= 8.5 {
+                            (upper_dist + 0.15).max(crate::tunnel::WALL_M)
+                        } else {
+                            crate::tunnel::WALL_M
+                        };
+                        (clamped_top, t)
+                    } else {
+                        (raw_top, crate::tunnel::WALL_M)
+                    };
+                    let cut_p = if higher_upper.is_some() { at(GAP_M + 0.14) } else { p };
+                    Some((Kind::Cut, Sec { p: cut_p, o: o2, s, edge, top, foot: edge - crate::tunnel::EMBED_M, thick }))
                 } else if (raise > o.verge_max_drop || sidehill_fill) && edge - low > o.verge_max_drop {
                     // raised past what its bank carries or perched over a steep downhill drop.
                     Some((Kind::Fill, Sec { p, o: o2, s, edge, top: edge + dims.barrier_h, foot: low - crate::tunnel::EMBED_M, thick: fill_thick }))
                 } else if !bank && edge - skirt_low > SKIRT_MIN_M {
-                    Some((Kind::Skirt, Sec { p: at(0.0), o: o2, s, edge, top: edge, foot: skirt_low - crate::tunnel::EMBED_M, thick: SKIRT_M }))
+                    if fix_on {
+                        // Tuck kerbless edge skirts cleanly beneath the asphalt edge (`-0.035 m` top,
+                        // inset `-0.08 m`, `0.16 m` thick) so they still close drops underneath the road
+                        // without protruding a discontinuous 0.30 m stepped concrete rim into medians.
+                        Some((
+                            Kind::Skirt,
+                            Sec { p: at(-0.08), o: o2, s, edge, top: edge - 0.035, foot: skirt_low - crate::tunnel::EMBED_M, thick: 0.16 },
+                        ))
+                    } else {
+                        Some((Kind::Skirt, Sec { p: at(0.0), o: o2, s, edge, top: edge, foot: skirt_low - crate::tunnel::EMBED_M, thick: SKIRT_M }))
+                    }
                 } else {
                     None
                 };
@@ -511,7 +586,11 @@ pub(crate) fn draw(b: &mut Builder, w: &Wall, q0: usize, q1: usize, lod: u8, dim
             }
         }
         Kind::Skirt => {
-            prism(b, &part, rgb, &|s| vec![(0.0, s.foot, 0.5), (0.0, s.edge + 0.005, 0.45), (s.thick, s.edge + 0.005, 0.45), (s.thick, s.foot, 0.6)]);
+            let fix_on = crate::underpass_bridge_fix_enabled();
+            prism(b, &part, rgb, &|s| {
+                let y_top = if fix_on { s.top.min(s.edge + 0.005) } else { s.edge + 0.005 };
+                vec![(0.0, s.foot, 0.5), (0.0, y_top, 0.45), (s.thick, y_top, 0.45), (s.thick, s.foot, 0.6)]
+            });
         }
         Kind::Fill => {
             // the body, its top flush with the edge (the bank behind it), a parapet on its outer edge.

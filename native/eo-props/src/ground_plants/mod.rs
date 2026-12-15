@@ -31,6 +31,18 @@
 
 pub mod generator;
 pub mod placement;
+pub(crate) mod spacing;
+
+static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set once at startup, before the model library and street caches are built.
+pub fn set_native_grass(on: bool) {
+    NATIVE.store(on, Ordering::Relaxed);
+}
+
+pub fn native_grass() -> bool {
+    NATIVE.load(Ordering::Relaxed)
+}
 pub mod region; // the regional look (design stage): place and season move a species' traits
 pub mod rng;
 pub mod species;

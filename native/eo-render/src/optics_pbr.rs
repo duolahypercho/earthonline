@@ -173,9 +173,33 @@ mod tests {
                 validate_msl("cine-post-anamorphic-optics-on", &post);
                 validate_msl("cine-camera-compute-anamorphic-on", &crate::cine_post::camera_compute_source());
 
-                let rt_refl_on = crate::rt_reflect::shader_source();
-                assert!(rt_refl_on.contains("let canopy_amb ="), "OPTICS_PBR_ALL foliage glass block active in rt_reflect");
-                validate_msl("rt-reflect-optics-pbr-on", &rt_refl_on);
+                // Verify `--no-anamorphic-lens` kill-switch parity compiles cleanly to MSL as well.
+                let no_anam_sf = crate::look::ShaderFeatures {
+                    camera_bits: crate::cine_post::CAM_BITS_ALL & !crate::cine_post::CAM_BIT_ANAMORPHIC,
+                    ..play_sf
+                };
+                crate::look::with_shader_features(no_anam_sf, || {
+                    let post_off = crate::cine_post::shader_source();
+                    assert!(post_off.contains("const SF_CAM_ANAMORPHIC: bool = false;"));
+                    assert!(!post_off.contains("fn cam_anamorphic_stars"));
+                    validate_msl("cine-post-anamorphic-off", &post_off);
+                    validate_msl("cine-camera-compute-anamorphic-off", &crate::cine_post::camera_compute_source());
+                });
+
+                // Verify DoF anamorphic bokeh & overcast-accurate RT reflect compile to MSL.
+                let dof_on = crate::dof::shader_source();
+                assert!(dof_on.contains("0.606 * cos(ang)"), "OPTICS_PBR_ALL activates 1.65:1 anamorphic bokeh in dof.wgsl");
+                validate_msl("dof-optics-pbr-on", &dof_on);
+
+                let rt_sf = crate::look::ShaderFeatures { rt_reflect: true, ..play_sf };
+                crate::look::with_shader_features(rt_sf, || {
+                    let rtr = crate::rt_reflect::shader_source();
+                    assert!(rtr.contains("let canopy_amb ="), "OPTICS_PBR_ALL foliage glass block active in rt_reflect");
+                    assert!(rtr.contains("let ov_rr ="), "OPTICS_PBR_ALL activates overcast RT sky-miss parity");
+                    validate_msl("rt-reflect-optics-pbr-on", &rtr);
+                });
+
+                assert!(crate::structures::wgsl().contains("const SX_PHYSICAL_PORTAL_SKY: bool = true;"));
 
                 let props = crate::props::prop_draw_source();
                 assert!(props.contains("const SF_AGED_SIGNS: bool = true;"));

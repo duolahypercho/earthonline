@@ -66,6 +66,10 @@ fn ramp_level_approved() -> bool {
 pub const HWY_101_NORTH_LEGEND: &str = "HWY:101 NORTH RIGHT LANE";
 /// Sentinel atlas legend for the CA MUTCD W12-2 yellow low-clearance diamond (`bayshore_hairball` Pin ⑥).
 pub const CLR_15_5_LEGEND: &str = "CLR:15'-5\"";
+/// Sentinel atlas legend for the Geary Expressway green guide sign (Fillmore St Bridge approaches).
+pub const HWY_GEARY_EXPRESSWAY_LEGEND: &str = "HWY:GEARY EXPRESSWAY";
+/// Sentinel atlas legend for the CA MUTCD W12-2 14'-0" yellow low-clearance diamond (Fillmore St Bridge).
+pub const CLR_14_0_LEGEND: &str = "CLR:14'-0\"";
 
 /// Whether a junction is on a State route: one of its approaches is a road the data marks as
 /// one (`eo_data::standards::is_sf_state_route`: the trunk and motorway ways, Sloat and Skyline
@@ -1538,6 +1542,12 @@ pub fn name_sign_legends(street: &eo_street::StreetWorld) -> Vec<String> {
     if street.o.streetscape {
         out.push(HWY_101_NORTH_LEGEND.into());
         out.push(CLR_15_5_LEGEND.into());
+    }
+    if street.o.streetscape || eo_landmarks::fillmore_geary_detail::enabled() {
+        out.push(HWY_GEARY_EXPRESSWAY_LEGEND.into());
+        out.push(CLR_14_0_LEGEND.into());
+        out.push("FILLMORE ST".into());
+        out.push("GEARY BLVD".into());
     }
     out.sort();
     out.dedup();

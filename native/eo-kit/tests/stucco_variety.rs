@@ -1,5 +1,4 @@
 //! `--stucco-variety` and `--wall-palette-v2`: opt-in, keyed, and they vary the houses.
-//! One test in its own binary: both switches are process-wide statics.
 
 use eo_kit::archetypes::stucco_row;
 use eo_kit::city::KitCity;
@@ -67,6 +66,7 @@ fn variety_and_palette_are_opt_in_keyed_and_vary_the_block() {
         .collect();
     assert!(picks.len() > 40, "{} buildings near the block", picks.len());
 
+    let _settings = crate::facade_settings();
     // Off (the default): no tags, and the plans are as they were.
     stucco_row::set_variety(false);
     wall_paint::set_palette_v2(false);

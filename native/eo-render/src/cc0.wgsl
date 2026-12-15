@@ -69,16 +69,19 @@ struct Cc0Tap {
     metal: f32,
 };
 
+fn cc0_grad_scale() -> f32 {
+// sf:MIP_BIAS-
+    return 1.0;
+// sf:MIP_BIAS+
+    return taau_grad_scale();
+// sf:end
+}
+
 fn cc0_tap_raw(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     var t: Cc0Tap;
-// sf:MIP_BIAS-
-    let sgx = gx;
-    let sgy = gy;
-// sf:MIP_BIAS+
-    let gs = taau_grad_scale();
+    let gs = cc0_grad_scale();
     let sgx = gx * gs;
     let sgy = gy * gs;
-// sf:end
 // sf:TEXTURE_STREAM+
     let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
     if (slot_w >= 0.5) {
@@ -258,16 +261,15 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
         // keeping V untouched so brick courses, lap siding, and plank seams stay perfectly level.
         let cell = floor(uv.x * 0.5);
         let f = fract(uv.x * 0.5);
-        let o0 = cc0_hex_hash2(vec2<f32>(cell, 7.1)).x;
-        let o1 = cc0_hex_hash2(vec2<f32>(cell + 1.0, 7.1)).x;
-        let t0 = cc0_tap_raw(vec2<f32>(uv.x + o0, uv.y), gx, gy, layer);
+        // Outside the blend, select the column before fetching its three maps.
         let blend_edge = smoothstep(0.32, 0.68, f);
-        if (blend_edge <= 0.005) {
+        let right = blend_edge >= 0.995;
+        let o0 = cc0_hex_hash2(vec2<f32>(select(cell, cell + 1.0, right), 7.1)).x;
+        let t0 = cc0_tap_raw(vec2<f32>(uv.x + o0, uv.y), gx, gy, layer);
+        if (blend_edge <= 0.005 || right) {
             return t0;
         }
-        if (blend_edge >= 0.995) {
-            return cc0_tap_raw(vec2<f32>(uv.x + o1, uv.y), gx, gy, layer);
-        }
+        let o1 = cc0_hex_hash2(vec2<f32>(cell + 1.0, 7.1)).x;
         let t1 = cc0_tap_raw(vec2<f32>(uv.x + o1, uv.y), gx, gy, layer);
         let a0 = t0.h + (1.0 - blend_edge) * 1.4;
         let a1 = t1.h + blend_edge * 1.4;
@@ -458,18 +460,28 @@ fn cc0_cladding_tap(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, off: vec2<f32>, 
     let up = vec3<f32>(0., 1., 0.);
     let top_b = vec3<f32>(0., 0., select(1., -1., fr.n.y >= 0.));
     let k = cc0_linv(max(CC0_L_CLADDING_GRAIN, 0)) * vec2<f32>(1., -1.);
-    let x = cc0_sheet_detail(fa_project(p, c.side) * k + off, fa_project(dx, c.side) * k, fa_project(dy, c.side) * k, layer);
-    let y = cc0_sheet_detail(vec2<f32>(p.x, dot(p, top_b)) * k + off, vec2<f32>(dx.x, dot(dx, top_b)) * k, vec2<f32>(dy.x, dot(dy, top_b)) * k, layer);
-    let z = cc0_sheet_detail(fa_project(p, c.t) * k + off, fa_project(dx, c.t) * k, fa_project(dy, c.t) * k, layer);
     let n2 = fr.n * fr.n;
 // sf:CONTINUOUS_SURFACES&SMOOTH_UV+
-    let w_raw = n2 * n2 * (vec3<f32>(0.25) + 0.75 * vec3<f32>(x.h, y.h, z.h));
+    // cc0_sheet_detail keeps the backing's height on all three axes, even at full detail.
+    let w_raw = n2 * n2 * (vec3<f32>(0.25) + 0.75 * vec3<f32>(cc0_lmisc(layer).z));
     let w_pk = max(w_raw.x, max(w_raw.y, w_raw.z));
     let w_h = max(w_raw - vec3<f32>(w_pk * 0.28), vec3<f32>(0.0));
     let w = w_h / max(w_h.x + w_h.y + w_h.z, 1e-4);
 // sf:CONTINUOUS_SURFACES&!SMOOTH_UV+
     let w = n2 * n2 / dot(n2, n2);
 // sf:CONTINUOUS_SURFACES+
+    var x: Cc0Tap;
+    var y: Cc0Tap;
+    var z: Cc0Tap;
+    if (w.x > 0.) {
+        x = cc0_sheet_detail(fa_project(p, c.side) * k + off, fa_project(dx, c.side) * k, fa_project(dy, c.side) * k, layer);
+    }
+    if (w.y > 0.) {
+        y = cc0_sheet_detail(vec2<f32>(p.x, dot(p, top_b)) * k + off, vec2<f32>(dx.x, dot(dx, top_b)) * k, vec2<f32>(dy.x, dot(dy, top_b)) * k, layer);
+    }
+    if (w.z > 0.) {
+        z = cc0_sheet_detail(fa_project(p, c.t) * k + off, fa_project(dx, c.t) * k, fa_project(dy, c.t) * k, layer);
+    }
     let slope = (c.side * x.n.x + up * x.n.y) * w.x
         + (vec3<f32>(y.n.x, 0., 0.) + top_b * y.n.y) * w.y
         + (c.t * z.n.x + up * z.n.y) * w.z;
@@ -537,6 +549,18 @@ fn cc0_biplanar_smooth(
         ta_w = vec3<f32>(sz, 0.0, 0.0); ba_w = vec3<f32>(0.0, 1.0, 0.0);
     }
 
+    let ta = cc0_tap(uva, gxa, gya, layer);
+    let slope_a = ta_w * ta.n.x + ba_w * ta.n.y;
+    let wa = max(wa_n - 0.12, 0.001);
+    let wb = max(wb_n - 0.12, 0.001);
+    // With normalized heights, wb <= wa/2 gives wb0 <= wa^4/16.
+    // Even the lowest wa0 clips that to zero (0.28 * 0.28 > 1/16).
+    if (2.0 * wb <= wa) {
+        var out = ta;
+        out.n = vec2<f32>(dot(fr.t, slope_a), dot(fr.b, slope_a));
+        return out;
+    }
+
     var uvb = vec2<f32>(0.0); var gxb = vec2<f32>(0.0); var gyb = vec2<f32>(0.0);
     var tb_w = vec3<f32>(1.0, 0.0, 0.0); var bb_w = vec3<f32>(0.0, 1.0, 0.0);
     if (mb == 0u) {
@@ -559,16 +583,14 @@ fn cc0_biplanar_smooth(
         tb_w = vec3<f32>(sz, 0.0, 0.0); bb_w = vec3<f32>(0.0, 1.0, 0.0);
     }
 
-    let ta = cc0_tap(uva, gxa, gya, layer);
     let tb = cc0_tap(uvb, gxb, gyb, layer);
-    let wa0 = pow(max(wa_n - 0.12, 0.001), 4.0) * (0.28 + 0.72 * ta.h);
-    let wb0 = pow(max(wb_n - 0.12, 0.001), 4.0) * (0.28 + 0.72 * tb.h);
+    let wa0 = pow(wa, 4.0) * (0.28 + 0.72 * ta.h);
+    let wb0 = pow(wb, 4.0) * (0.28 + 0.72 * tb.h);
     let peak = max(wa0, wb0);
     let fa = max(wa0 - peak * 0.28, 0.0);
     let fb = max(wb0 - peak * 0.28, 0.0);
     let w = fb / max(fa + fb, 1e-4);
 
-    let slope_a = ta_w * ta.n.x + ba_w * ta.n.y;
     let slope_b = tb_w * tb.n.x + bb_w * tb.n.y;
     let slope = mix(slope_a, slope_b, w);
     var out: Cc0Tap;
@@ -717,14 +739,25 @@ fn cc0_pom_self_shadow(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, 
     if (lt.z <= 0.03 || fade <= 0.01 || depth <= 0.002) {
         return 1.0;
     }
-    let h0 = cc0_tap_raw(uv, gx, gy, layer).h;
+    // Only the height channel casts a shadow. Match the primary tap's mip bias.
+    let gs = cc0_grad_scale();
+    let sgx = gx * gs;
+    let sgy = gy * gs;
+    let h0 = cc0_sample_rhm(uv, layer, sgx, sgy).z;
     let step_uv = vec2<f32>(lt.x, -lt.y) / max(lt.z, 0.22) * depth * dsc * fade * 0.24;
     var occ = 0.0;
     for (var i = 1; i <= 6; i = i + 1) {
         let fi = f32(i);
-        let hs = cc0_tap_raw(uv + step_uv * fi, gx, gy, layer).h;
-        let diff = (hs - h0) - fi * 0.065;
-        occ = max(occ, diff * (1.45 - fi * 0.14));
+        let rise = fi * 0.065;
+        let weight = 1.45 - fi * 0.14;
+        // RHM is UNORM. Even a height of one cannot increase the maximum
+        // past this bound, which decreases with every remaining step.
+        if (((1.0 - h0) - rise) * weight < occ) {
+            break;
+        }
+        let hs = cc0_sample_rhm(uv + step_uv * fi, layer, sgx, sgy).z;
+        let diff = (hs - h0) - rise;
+        occ = max(occ, diff * weight);
     }
     return clamp(1.0 - occ * 2.95 * fade, 0.16, 1.0);
 }
@@ -1956,10 +1989,175 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                 alb = alb * vec3<f32>(0.645, 0.640, 0.625) * (0.86 + 0.24 * curb_m);
             }
         }
+        var vc_rough_override = -1.0;
+        let opt_tag = i32(round(e0.y));
+        if ((kind == 9u || kind == 10u) && opt_tag == -14) {
+            // Fillmore-Geary poured concrete center median & weathered traffic paint (`-14`):
+            // replace world-aligned promenade tile grids with authentic calm weathered SF poured
+            // concrete (Wikimedia Photos 01 & 07) or weathered traffic-paint abrasion on yellow markings.
+            let c_max = max(vcol.r, max(vcol.g, vcol.b));
+            let c_min = min(vcol.r, min(vcol.g, vcol.b));
+            let c_sat = (c_max - c_min) / max(c_max, 1e-4);
+            let fw_m = max(length(dpx), length(dpy));
+            let keep_m = 1.0 - smoothstep(0.015, 0.22, fw_m);
+            if (c_sat > 0.30 || dot(vcol, CC0_LUMA) > 0.44) {
+                // Weathered SFMTA traffic paint (muted ochre yellow or white lane dividers with subtle tire-scuff asphalt grit breakup)
+                let wear_p = st_noise(world.xz * 2.8 + vec2<f32>(3.1, 7.4)) * 0.55 + st_noise(world.xz * 11.5 + vec2<f32>(9.2, 1.8)) * 0.45;
+                let scuff_p = smoothstep(0.56, 0.86, wear_p) * keep_m;
+                alb = mix(vcol * (0.90 + 0.16 * wear_p), vec3<f32>(CC0_ASPHALT_ALBEDO), scuff_p * 0.34);
+                micro_ao = mix(micro_ao, 0.88, 0.5);
+                micro_tn = micro_tn * 0.42;
+            } else {
+                // Calm weathered SF poured concrete median (4K Geary concrete or rotated worn-concrete dual tap)
+                let fr_m = fa_frame(n);
+                var mc_rel = vec3<f32>(1.0);
+                var mc_ao = 1.0;
+                var mc_tn = micro_tn;
+                var mc_r = 0.84;
+                if (CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu) {
+                    let lg = i32(CC0_L_GEARY_CONCRETE);
+                    let ig = vec2<f32>(1.0 / 3.6, 1.0 / 3.6);
+                    let uvg = vec2<f32>(dot(world, fr_m.t) * ig.x, -dot(world, fr_m.b) * ig.y);
+                    let gxg = vec2<f32>(dot(dpx, fr_m.t) * ig.x, -dot(dpx, fr_m.b) * ig.y);
+                    let gyg = vec2<f32>(dot(dpy, fr_m.t) * ig.x, -dot(dpy, fr_m.b) * ig.y);
+                    let ta = cc0_tap(uvg, gxg, gyg, lg);
+                    let tb = cc0_tap2(cc0_turn(uvg) + vec2<f32>(0.37, 0.61), cc0_turn(gxg), cc0_turn(gyg), lg);
+                    let bw = smoothstep(0.25, 0.75, st_noise(world.xz / 10.5 + vec2<f32>(4.2, 6.8)));
+                    let lmg = cc0_lmean(lg);
+                    mc_rel = clamp(mix(ta.alb.rgb, tb.alb.rgb, bw) / max(lmg.rgb, vec3<f32>(1e-3)), vec3<f32>(0.76), vec3<f32>(1.18));
+                    mc_ao = clamp(ta.ao / max(cc0_lmisc(lg).y, 0.05), 0.66, 1.0);
+                    mc_tn = mix(ta.n, vec2<f32>(tb.n.y, -tb.n.x), bw) * (0.42 * (0.35 + 0.65 * keep_m));
+                    mc_r = clamp(mix(ta.rough, tb.rough, bw * 0.5), 0.74, 0.94);
+                } else {
+                    let lw = CC0_L_CONCRETE_FLOOR_WORN_001;
+                    let iw = cc0_linv(lw);
+                    let uvw = vec2<f32>(dot(world, fr_m.t) * iw.x, -dot(world, fr_m.b) * iw.y);
+                    let gxw = vec2<f32>(dot(dpx, fr_m.t) * iw.x, -dot(dpx, fr_m.b) * iw.y);
+                    let gyw = vec2<f32>(dot(dpy, fr_m.t) * iw.x, -dot(dpy, fr_m.b) * iw.y);
+                    let ta = cc0_tap(uvw, gxw, gyw, lw);
+                    let tb = cc0_tap2(cc0_turn(uvw) + vec2<f32>(0.31, 0.57), cc0_turn(gxw), cc0_turn(gyw), lw);
+                    let bw = smoothstep(0.28, 0.72, st_noise(world.xz / 11.5 + vec2<f32>(3.7, 8.2)));
+                    let lmw = cc0_lmean(lw);
+                    mc_rel = clamp(mix(ta.alb.rgb, tb.alb.rgb, bw) / max(lmw.rgb, vec3<f32>(1e-3)), vec3<f32>(0.76), vec3<f32>(1.18));
+                    mc_ao = clamp(ta.ao / max(cc0_lmisc(lw).y, 0.05), 0.66, 1.0);
+                    mc_tn = mix(ta.n, vec2<f32>(tb.n.y, -tb.n.x), bw) * (0.40 * (0.35 + 0.65 * keep_m));
+                    mc_r = clamp(mix(ta.rough, tb.rough, bw * 0.5), 0.74, 0.94);
+                }
+                let dust_m = st_noise(world.xz * 0.35 + vec2<f32>(1.7, 5.3)) * 0.55 + st_noise(world.xz * 1.45 + vec2<f32>(8.3, 2.9)) * 0.45;
+                let grit_m = st_noise(world.xz * 10.5 + vec2<f32>(5.1, 9.7));
+                let grime_m = smoothstep(0.58, 0.90, st_noise(world.xz * 0.85 + vec2<f32>(2.4, 7.1))) * keep_m;
+                alb = vcol * mix(vec3<f32>(1.0), mc_rel, 0.72 * vfade) * (0.90 + 0.14 * dust_m) * (1.0 + (grit_m - 0.5) * 0.06 * keep_m) * (1.0 - 0.10 * grime_m);
+                micro_ao = micro_ao * mix(1.0, mc_ao, 0.68 * vfade) * (1.0 - 0.08 * grime_m);
+                micro_tn = mc_tn;
+                vc_rough_override = mc_r;
+            }
+        } else if ((kind == 9u || kind == 10u) && opt_tag == -15) {
+            // Planter soil / street-tree bark mulch (`:planting`, `-15`):
+            // dark shredded redwood/cedar bark mulch & organic loam micro-detail with 4K PBR normals,
+            // deep wood-chip crevice AO, and matte organic roughness (never flat chocolate plastic!).
+            let fw_p = max(length(dpx), length(dpy));
+            let keep_p = 1.0 - smoothstep(0.010, 0.18, fw_p);
+            var mul_alb = alb;
+            var mul_ao = micro_ao;
+            var mul_tn = micro_tn * 1.15;
+            var mul_r = 0.93;
+// sf:CLUMP_SWARD+
+            if (CC0_L_CLUMP_SWARD_MULCH >= 0) {
+                let lm = CC0_L_CLUMP_SWARD_MULCH;
+                let tm = cc0_clump_sward_tap(world, dpx, dpy, lm, 1.45, 0.27);
+                let mul_rel = clamp(tm.alb.rgb / max(cc0_lmean(lm).rgb, vec3<f32>(1e-3)), vec3<f32>(0.42), vec3<f32>(1.55));
+                mul_alb = mix(vcol * mul_rel, tm.alb.rgb * 0.78, 0.35);
+                mul_ao = clamp(tm.ao, 0.44, 1.0);
+                mul_tn = tm.n * (0.78 * (0.35 + 0.65 * keep_p));
+                mul_r = clamp(tm.rough, 0.86, 0.98);
+            }
+// sf:end
+            let c_a = vec2<f32>(world.x * 16.0 + world.z * 6.5, -world.x * 6.5 + world.z * 16.0);
+            let c_b = vec2<f32>(world.x * 9.0 - world.z * 14.5, world.x * 14.5 + world.z * 9.0);
+            let chip1 = st_noise(c_a * vec2<f32>(1.0, 2.8) + vec2<f32>(3.1, 7.7));
+            let chip2 = st_noise(c_b * vec2<f32>(2.6, 1.0) + vec2<f32>(8.9, 1.4));
+            let chips = clamp(0.55 * chip1 + 0.45 * chip2, 0.0, 1.0);
+            let loam = st_noise(world.xz * 2.2 + vec2<f32>(4.7, 9.1));
+            let dark_loam = vcol * vec3<f32>(0.48, 0.44, 0.40);
+            let bark_chip = vcol * vec3<f32>(1.24, 1.06, 0.86);
+            let chip_col = mix(dark_loam, bark_chip, smoothstep(0.28, 0.78, chips));
+            alb = mix(mul_alb, chip_col, 0.46 * keep_p) * (0.84 + 0.28 * loam);
+            micro_ao = mul_ao * mix(0.62, 1.0, smoothstep(0.20, 0.75, chips) * keep_p + (1.0 - keep_p));
+            let g_cx = (st_noise(c_a * vec2<f32>(1.0, 2.8) + vec2<f32>(3.45, 7.7)) - chip1) * 1.45;
+            let g_cz = (st_noise(c_b * vec2<f32>(2.6, 1.0) + vec2<f32>(8.9, 1.75)) - chip2) * 1.45;
+            micro_tn = mul_tn + vec2<f32>(g_cx, g_cz) * (0.36 * keep_p);
+            vc_rough_override = clamp(mix(mul_r, 0.96, (1.0 - chips) * 0.5), 0.84, 0.98);
+        } else if ((kind == 9u || kind == 10u) && opt_tag == -16) {
+            // Weathered kiln-fired masonry / bus-bulb & courtyard brick (`:brick`, `-16`):
+            // works cleanly on BOTH horizontal pavers (`n.y > 0.7`) and vertical walls, calibrating
+            // oversaturated orange tints toward weathered SF red-clay masonry with matte mortar grooves.
+            let fw_b = max(length(dpx), length(dpy));
+            let keep_b = 1.0 - smoothstep(0.010, 0.18, fw_b);
+            let fr_b = fa_frame(n);
+            let bu = dot(world, fr_b.t);
+            let bv = dot(world, fr_b.b);
+            let b_luma = dot(alb, CC0_LUMA);
+            // Gently pull oversaturated terracotta/orange back toward natural weathered kiln clay.
+            let cal_alb = mix(vec3<f32>(b_luma), alb, 0.72) * vec3<f32>(0.90, 0.88, 0.86);
+            let b_joint = 1.0 - smoothstep(lx.z - 0.16, lx.z + 0.04, t.h);
+            let b_jk = b_joint * keep_b;
+            let row_h = select(0.072, 0.105, abs(n.y) > 0.7);
+            let brick_l = 0.215;
+            let row_i = floor(bv / row_h);
+            let col_i = floor((bu + select(0.0, 0.5 * brick_l, (i32(row_i) & 1) != 0)) / brick_l);
+            let b_var = st_hash(vec2<f32>(col_i, row_i) + vec2<f32>(3.1, 7.7));
+            let patina_b = st_noise(world.xz * 0.95 + vec2<f32>(world.y * 0.65, 5.2));
+            let mortar_col = vec3<f32>(0.18, 0.17, 0.155) * (0.86 + 0.24 * patina_b);
+            let brick_tone = mix(vec3<f32>(0.78, 0.72, 0.68), vec3<f32>(1.14, 1.04, 0.96), b_var);
+            alb = mix(cal_alb * brick_tone * (0.88 + 0.20 * patina_b), mortar_col, b_jk * 0.62);
+            micro_ao = micro_ao * (1.0 - 0.36 * b_jk);
+            micro_tn = micro_tn * (0.85 * (0.35 + 0.65 * keep_b));
+            vc_rough_override = mix(clamp(0.70 + 0.14 * b_var + 0.08 * (1.0 - patina_b), 0.66, 0.90), 0.95, b_joint);
+        } else if ((kind == 9u || kind == 10u) && opt_tag == -17) {
+            // Fillmore-Geary retaining walls, bridge fascia & center pier (`bridge-concrete`, `-17`):
+            // calm 4K board-formed architectural concrete (`geary-concrete` or `concrete_wall_008`)
+            // with low-contrast mineral grain, subtle horizontal lift seams, and zero pebble static.
+            let fw_c = max(length(dpx), length(dpy));
+            let keep_c = 1.0 - smoothstep(0.014, 0.18, fw_c);
+            let fr_c = fa_frame(n);
+            let cu = dot(world, fr_c.t);
+            let cv = dot(world, fr_c.b);
+            var bc_rel = vec3<f32>(1.0);
+            var bc_ao = 1.0;
+            var bc_tn = micro_tn * 0.40;
+            var bc_r = 0.84;
+            if (CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu) {
+                let lg = i32(CC0_L_GEARY_CONCRETE);
+                let ig = vec2<f32>(1.0 / 3.6, 1.0 / 3.6);
+                let uvg = vec2<f32>(cu * ig.x, -cv * ig.y);
+                let gxg = vec2<f32>(dot(dpx, fr_c.t) * ig.x, -dot(dpx, fr_c.b) * ig.y);
+                let gyg = vec2<f32>(dot(dpy, fr_c.t) * ig.x, -dot(dpy, fr_c.b) * ig.y);
+                let ta = cc0_tap(uvg, gxg, gyg, lg);
+                let tb = cc0_tap2(cc0_turn(uvg) + vec2<f32>(0.37, 0.61), cc0_turn(gxg), cc0_turn(gyg), lg);
+                let bw = smoothstep(0.25, 0.75, st_noise(world.xz * 0.09 + vec2<f32>(world.y * 0.08, 4.1)));
+                let lmg = cc0_lmean(lg);
+                let alb_g = mix(ta.alb.rgb, tb.alb.rgb, bw);
+                let rl = dot(alb_g, CC0_LUMA) / max(dot(lmg.rgb, CC0_LUMA), 1e-3);
+                bc_rel = clamp(mix(vec3<f32>(rl), alb_g / max(lmg.rgb, vec3<f32>(1e-3)), 0.35), vec3<f32>(0.78), vec3<f32>(1.16));
+                bc_ao = clamp(mix(ta.ao, tb.ao, bw * 0.35), 0.68, 1.0);
+                let wet_calm = select(1.0, mix(1.0, 0.50, smoothstep(0.05, 0.45, skyu.wet.x)), sky_on(skyu.flags.x, SKY_WET));
+                bc_tn = mix(ta.n, vec2<f32>(tb.n.y, -tb.n.x), bw) * (0.38 * (0.30 + 0.70 * keep_c) * wet_calm);
+                bc_r = clamp(mix(ta.rough, tb.rough, bw * 0.5), 0.76, 0.94);
+            }
+            // Subtle architectural formwork lift seam every 1.22 m (4 ft panel) on vertical faces.
+            let seam_d = abs(fract(world.y / 1.22 + 0.5) - 0.5) * 1.22;
+            let seam = (1.0 - smoothstep(0.005, 0.018 + fw_c, seam_d)) * keep_c * (1.0 - abs(n.y));
+            let macro_c = st_noise(vec2<f32>(cu * 0.22, world.y * 0.35) + vec2<f32>(2.3, 6.1));
+            alb = vcol * mix(vec3<f32>(1.0), bc_rel, 0.70 * vfade) * (0.93 + 0.12 * macro_c) * (1.0 - 0.10 * seam);
+            micro_ao = micro_ao * mix(1.0, bc_ao, 0.65 * vfade) * (1.0 - 0.14 * seam);
+            micro_tn = bc_tn;
+            vc_rough_override = bc_r;
+        }
         (*s).albedo = mix((*s).albedo, alb, vfade);
         let r_ratio = t.rough / max(lx.x, 0.05);
         let r_mod = select(r_ratio, clamp(r_ratio, 0.65, 1.35), lm_surf);
-        (*s).rough = clamp((*s).rough * mix(1.0, r_mod, 0.7 * vfade), 0.04, 1.0);
+        let r_default = clamp((*s).rough * mix(1.0, r_mod, 0.7 * vfade), 0.04, 1.0);
+        (*s).rough = select(r_default, mix((*s).rough, vc_rough_override, vfade), vc_rough_override > 0.0);
     } else {
         (*s).albedo = alb * m.base.rgb * vcol;
 // sf:SUPERMARKET+
@@ -1973,9 +2171,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         }
 // sf:end
         var out_rough = clamp(m.params.x * mix(1.0, micro_rough, 0.85), 0.04, 1.0);
-        // Guard dry building flat roofs against mirror-like specular/SSR pool artifacts
-        // (both non-metal roofs and weathered metal roof decks stay above `SKY_CINE_SSR_ROUGH.y = 0.50`,
-        // excluding playable-house interior floors/counters; worn garage deck tracks & oil stay >= 0.56).
+        // Keep dry mineral roofs above the wet-surface reflection range.
 // sf:SUPERMARKET-
         if ((kind == 5u || (kind == 4u && (*s).env <= 0 && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u))) && n.y > 0.65) {
 // sf:SUPERMARKET+
@@ -1983,7 +2179,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:end
             let garage_rough_min = select(select(0.42, 0.18, SF_GARAGE_CINEMATIC), 0.10, SF_GARAGE_GRIME);
             let rough_floor = select(0.78, garage_rough_min, layer == CC0_L_DIRTY_CONCRETE && CC0_GARAGE_FLOOR_DECALS);
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING+
+            out_rough = finish_roof_roughness(out_rough, m.params.y, rough_floor);
+// sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING-
             out_rough = max(out_rough, select(rough_floor, 0.62, m.params.y >= 0.25));
+// sf:end
         }
 // sf:SUPERMARKET+
         if (wet_surf) {
@@ -2267,6 +2467,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         (*s).n = cc0_frame_normal(fr, micro_tn, n_str * vfade);
     }
     if (SF_AAA_DETAIL && vertex_colour && (kind == 9u || kind == 10u) && n.y > 0.85 && mode != CC0_MODE_PLAZA && mode != CC0_MODE_SAND
+        && i32(round(e0.y)) != -14
         && (layer == CC0_L_WOOD_TEXTURED_CONCRETE || layer == CC0_L_CONCRETE_WALL_008 || layer == CC0_L_DIRTY_CONCRETE || layer == CC0_L_CONCRETE_FLOOR_WORN_001)) {
         cc0_promenade_scoring(s, world, n, dpx, dpy);
     }
@@ -5621,8 +5822,9 @@ fn cc0_global_patina(
         }
         mode = u32(cc0_mats[mi * 4u + 1u].w + 0.5) & 15u;
     }
-    // Skip bespoke Dolores optical finishes (glass, ceramic mosaic, park walkways, frosted globes).
-    if (opt_tag == -2 || opt_tag == -3 || opt_tag == -8 || opt_tag == -9) {
+    // Skip bespoke Dolores optical finishes (glass, ceramic mosaic, park walkways, frosted globes)
+    // and Fillmore-Geary poured concrete median / tactile warnings (-14).
+    if (opt_tag == -2 || opt_tag == -3 || opt_tag == -8 || opt_tag == -9 || opt_tag == -14) {
         return;
     }
     // Exclude organic ground, timber siding/planks, roofing membranes, sand, and asphalt layers.

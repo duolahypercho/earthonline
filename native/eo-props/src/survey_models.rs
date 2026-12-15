@@ -13,6 +13,7 @@ use std::sync::{
 };
 
 mod box_wood;
+pub mod collection;
 mod foliage;
 pub mod leaf_shapes; // (`--leaf-shapes`) what a close blade polygon draws
 
@@ -130,16 +131,17 @@ fn manifest() -> Result<&'static Manifest> {
 }
 
 pub fn source_hash() -> &'static str {
-    static HASH: [OnceLock<String>; 10] = [const { OnceLock::new() }; 10];
+    static HASH: [OnceLock<String>; 20] = [const { OnceLock::new() }; 20];
     let natural = natural_leaves();
     let close = leaf_geometry();
     let botanical = botanical_box();
     let growth = box_growth();
     // (`--leaf-shapes`) the close polygons' own outline, width and cells: a library of its own
     let shapes = leaf_shapes::enabled();
-    HASH[natural as usize + close as usize + botanical as usize + growth as usize + 5 * shapes as usize].get_or_init(|| {
+    HASH[natural as usize + close as usize + botanical as usize + growth as usize + 5 * shapes as usize + 10 * collection::active() as usize].get_or_init(|| {
         let mut sha = Sha256::new();
         sha.update(NOTICE.as_bytes());
+        collection::source_hash(&mut sha);
         if natural {
             sha.update(foliage::NOTICE.as_bytes());
             sha.update(include_bytes!("survey_models/foliage.rs"));
@@ -190,10 +192,10 @@ struct Growth {
 }
 
 pub fn models() -> Result<&'static [SurveyModel]> {
-    static FORMS: [OnceLock<Result<Vec<SurveyModel>, String>>; 8] = [const { OnceLock::new() }; 8];
+    static FORMS: [OnceLock<Result<Vec<SurveyModel>, String>>; 16] = [const { OnceLock::new() }; 16];
     let natural = natural_leaves();
     // (`--leaf-shapes`) the closest level's blades are its canvases: forms of their own
-    FORMS[natural as usize + botanical_box() as usize + box_growth() as usize + 4 * leaf_shapes::enabled() as usize]
+    FORMS[natural as usize + botanical_box() as usize + box_growth() as usize + 4 * leaf_shapes::enabled() as usize + 8 * collection::active() as usize]
         .get_or_init(|| cook(natural).map_err(|e| e.to_string()))
         .as_deref()
         .map_err(|e| anyhow::anyhow!("{e}"))
@@ -219,9 +221,10 @@ pub fn source_hash_plain() -> &'static str {
 fn close_tier(plain: bool) -> Result<impl Iterator<Item = Result<(usize, EzMesh)>>> {
     let meta = manifest()?;
     let ez = EzData::get()?;
-    let records: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA))?;
-    let foliage = foliage::load(meta)?;
+    let mut records: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA))?;
+    let mut foliage = foliage::load(meta)?;
     ensure!(records.len() == meta.rows.len(), "wrong close tree count");
+    collection::replace(&mut records, &mut foliage)?;
     Ok(records.into_iter().zip(foliage).map(move |(g, crown)| {
         let grow = || g.mesh_with_detail(0, ez.bark, ez.bark, Some(&crown), true);
         let mesh = if plain { leaf_shapes::plain(grow) } else { grow() }?;
@@ -233,9 +236,12 @@ fn cook(natural: bool) -> Result<Vec<SurveyModel>> {
     let meta = manifest()?;
     let table = SpeciesTable::get()?;
     let ez = EzData::get()?;
-    let records: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA))?;
+    let mut records: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA))?;
     ensure!(records.len() == meta.rows.len(), "wrong survey model count");
-    let foliage = natural.then(|| foliage::load(meta)).transpose()?;
+    let mut foliage = natural.then(|| foliage::load(meta)).transpose()?;
+    if let Some(crowns) = &mut foliage {
+        collection::replace(&mut records, crowns)?;
+    }
     records
         .iter()
         .zip(&meta.rows)

@@ -1311,7 +1311,24 @@ pub fn append_with_water_profiles(
             let kit = s.kit.as_deref().and_then(|k| materials.kit_finish(k));
             match kit {
                 Some(m) => m,
-                None => materials.named(&format!("structure:{}", s.name), material(&s.material, [0.0, 0.0], false)),
+                None => {
+                    let mut gm = material(&s.material, [0.0, 0.0], false);
+                    // Tag vertex-colored planter soil (`:planting`), brick borders (`:brick`), and
+                    // Fillmore-Geary poured concrete walls (`bridge-concrete`) in unused negative
+                    // `rough_flatten` slots (`-71..-73`) so `draw.wgsl` can apply crisp bark-mulch,
+                    // weathered masonry brick, and calm board-formed concrete even when `external/cc0`
+                    // is unavailable.
+                    if gm.rough_flatten == 0.0 && (gm.flags & F_VERTEX_COLOUR) != 0 {
+                        if s.name.contains(":planter-soil:") || s.name.ends_with(":planting") {
+                            gm.rough_flatten = -71.0;
+                        } else if s.name.contains(":courtyard-brick:") || s.name.ends_with(":brick") {
+                            gm.rough_flatten = -72.0;
+                        } else if s.name.starts_with("fillmore-geary:bridge-concrete:") {
+                            gm.rough_flatten = -73.0;
+                        }
+                    }
+                    materials.named(&format!("structure:{}", s.name), gm)
+                }
             }
         };
         let kind = if s.cast { ObjectKind::Landmark } else { ObjectKind::LandmarkNoShadow };

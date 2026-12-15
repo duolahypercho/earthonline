@@ -8,6 +8,7 @@ use eo_kit::pipeline::{build_rung_with, plan_building};
 fn market_st_256969672_studio_fascia_is_unobstructed_and_grounded() {
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = KitCity::load(&root).expect("city");
+    let _settings = crate::facade_settings();
     eo_kit::typology::set_detail(true);
     eo_kit::clutter::set_level(1);
 
@@ -78,6 +79,7 @@ fn market_st_256969672_studio_fascia_is_unobstructed_and_grounded() {
 fn citywide_shutters_never_occlude_fascia_signs() {
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = KitCity::load(&root).expect("city");
+    let _settings = crate::facade_settings();
     eo_kit::typology::set_detail(true);
     let mut checked = 0usize;
     let mut signs = 0usize;

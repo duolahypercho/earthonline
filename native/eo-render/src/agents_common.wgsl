@@ -197,6 +197,23 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
             let sn = sin(angle);
             p = m.driver_door.xyz + ag_rotate_axis(p - m.driver_door.xyz, axis, cs, sn);
             n = ag_rotate_axis(n, axis, cs, sn);
+        } else if (part >= 32u) {
+            // Local car, rigid Blender clips in the joint palette. The three
+            // clip bytes can move independently while the driver gets in.
+            let channel = part & 3u;
+            let phase = select(f32((a.clip >> (8u * channel)) & 255u) / 255., a.clip_phase, channel == 3u);
+            if (phase > 0.) {
+                let frame = clamp(phase, 0., 1.) * 45.;
+                let lo = min(u32(frame), 44u);
+                let at = 3u * (m.skeleton + ((part - 32u) >> 2u) * 46u + lo);
+                let t = frame - f32(lo);
+                let x = mix(ag_bones[at], ag_bones[at + 3u], t);
+                let y = mix(ag_bones[at + 1u], ag_bones[at + 4u], t);
+                let z = mix(ag_bones[at + 2u], ag_bones[at + 5u], t);
+                p = vec4f(p, 1.) * mat3x4f(x, y, z);
+                // Inverse transpose up to scale for the telescoping linkages.
+                n = normalize(n * mat3x3f(cross(y.xyz, z.xyz), cross(z.xyz, x.xyz), cross(x.xyz, y.xyz)));
+            }
         } else if (part >= 10u && part <= 14u) {
             // Commuter GLB: chainset, level pedal platforms, and the inclined head tube.
             if (part <= 12u) {

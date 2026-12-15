@@ -55,7 +55,7 @@ pub const SWITCHES: &[Switch] = &[
 /// radar, no health bar), and the clock and street line sit on the derived 4.5:1 halo. Off: as
 /// main, the player's visibility setting (default "full", with the radar) and the old halo.
 pub fn apply_play_hud(ui: &mut eo_ui::Ui, play_hud: bool) {
-    if play_hud && ui.settings.player.is_default() {
+    if play_hud && ui.settings.player.is_default_except_hdr() {
         ui.settings.player.hud_visibility = eo_ui::settings::PLAY_HUD_VISIBILITY.into();
     }
     ui.text_halo = play_hud;

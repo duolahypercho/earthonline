@@ -398,6 +398,7 @@ impl FarShoreGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: crate::facade::aniso_clamp(1),
             ..Default::default()
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1062,6 +1063,12 @@ mod tests {
             let rec = eo_farshore::half::f16::from_bits(hi).to_f32() + eo_farshore::half::f16::from_bits(lo).to_f32();
             assert!((rec - v).abs() < 5e-4, "half2({v}) reconstructed {rec} (err {})", (rec - v).abs());
         }
+    }
+
+    #[test]
+    fn farshore_sampler_anisotropy_tracks_aniso_16x_switch() {
+        assert_eq!(crate::facade::with_aniso_16x(false, || crate::facade::aniso_clamp(1)), 1);
+        assert_eq!(crate::facade::with_aniso_16x(true, || crate::facade::aniso_clamp(1)), 16);
     }
 
     #[test]

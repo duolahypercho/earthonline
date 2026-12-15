@@ -576,6 +576,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         subs.push(eo_render::pace::submit(&io.ctx.queue, [enc.finish()]));
         let drs_hitch = drs_on.then(eo_render::hitch::take);
         if let (Some(p), Some(fg)) = (drs_perf.as_mut(), drs_fg) {
+            p.record_render_work(io.renderer, &fg);
             p.frame_end(io.renderer, cam.eye, fg);
         }
         if i % every == 0 {

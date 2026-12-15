@@ -42,18 +42,18 @@
       "lods": [
         {
           "url": "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb",
-          "sha256": "11c2f09a15b527e94a0837ea33b70417f70c888259b52676cf35cfd3a84ddcef",
-          "bytes": 2989576
+          "sha256": "7ca9a88178dd03ab88201478d7c628e529e1a966d7a85260735f62b2f99b784c",
+          "bytes": 5575612
         },
         {
           "url": "/assets/vehicles/studio-cars/compactHatchSport-lod1.glb",
-          "sha256": "a1a781de878e5cbbbad884dd8987c84a1a09361cdb3dad646f5e3e19efffef5d",
-          "bytes": 539228
+          "sha256": "323deaa919a3672af5f2c6ac76fd7bacf89841dbb2e69301095b190776703a79",
+          "bytes": 1050788
         },
         {
           "url": "/assets/vehicles/studio-cars/compactHatchSport-lod2.glb",
-          "sha256": "25e4d680cc828820dbb90918d5d8c671209f920ea26181f5be58ed8450cde667",
-          "bytes": 177972
+          "sha256": "b84689bce93905ad8afecbe686ea6d587ef4f46358135826cd6646485aa3e01f",
+          "bytes": 288872
         }
       ]
     },
@@ -61,18 +61,18 @@
       "lods": [
         {
           "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
-          "sha256": "e7cba2cf1133a0f2bfb9160f8bca4975678214d8ae4c96cbbb0f53784d34e80d",
-          "bytes": 3168320
+          "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
+          "bytes": 3428204
         },
         {
           "url": "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb",
-          "sha256": "f445fee0c7a8e78915aeecd9ad325725e88185fc70e6da16d114656ff48b9e8a",
-          "bytes": 592192
+          "sha256": "fd4be92afb90d166e89a66bace4a9c53539f2bbf3f11cc70919676c490ec9a30",
+          "bytes": 665060
         },
         {
           "url": "/assets/vehicles/studio-cars/sedanLuxe-lod2.glb",
-          "sha256": "cc3a5384e5871ed205d6fc80be013078802e821c729de7eb3c0c36fde73249be",
-          "bytes": 203248
+          "sha256": "7480b5b5d9d2a81142266f95b78308e6f8599aa08395198f2fea0d0905fe7d74",
+          "bytes": 236784
         }
       ]
     },
@@ -80,18 +80,18 @@
       "lods": [
         {
           "url": "/assets/vehicles/studio-cars/compactHatch-lod0.glb",
-          "sha256": "bf76b91cedf1df70137fe9f4b9b7b7ffbfe869e7529322284b82fd4108acbb4e",
-          "bytes": 5520472
+          "sha256": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
+          "bytes": 5491208
         },
         {
           "url": "/assets/vehicles/studio-cars/compactHatch-lod1.glb",
-          "sha256": "e52ef6e98120babf4aa233a0d0c34b10f863c01c8c4a06251bbecff359001dfb",
-          "bytes": 1218236
+          "sha256": "9dc33a222bc63cd789cfdf48f89587fbd0ba08b7ce1e0747a04174aaac59e318",
+          "bytes": 1192232
         },
         {
           "url": "/assets/vehicles/studio-cars/compactHatch-lod2.glb",
-          "sha256": "26c64ac8b7d6b7198822be85a272cc64171d2c8f92ac50df373ba9c05354b059",
-          "bytes": 329932
+          "sha256": "690fa046be13cd96ea35f842a3823edadc457ca3495584e061a574266b2310ac",
+          "bytes": 330392
         }
       ]
     }

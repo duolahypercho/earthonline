@@ -184,7 +184,10 @@ fn render(
         pass.take_feedback(&ctx.queue);
         let stats = pass.stats();
         assert!(stats.submitted_serial > 0, "{tag}: no cluster pass");
-        assert_eq!(stats.submitted_serial, stats.consumed_serial, "{tag}: stale selection");
+        assert_eq!(
+            stats.submitted_serial, stats.consumed_serial,
+            "{tag}: stale selection"
+        );
         stats
     } else {
         ClusterStats::default()
@@ -456,12 +459,26 @@ fn exercise(ctx: &GpuContext, id: &str, motion: bool) {
     }
     let run = |label: &str, clusters: Option<Cooked>| {
         let r = make(clusters);
-        views.map(|(tag, cam, occlusion)| {
+        let shots = views.map(|(tag, cam, occlusion)| {
             render(ctx, &r, &cam, &format!("{id}-{tag}-{label}"), occlusion, 4)
-        })
+        });
+        // Let a reflection probe finish at a fixed pose. Its six faces read
+        // the full source mesh even while the camera refines its own draw.
+        let radiance = if r.compact && matches!(label, "paged" | "shared") {
+            r.probe.reset();
+            let cam = pose(8., 0.);
+            render(ctx, &r, &cam, &format!("{id}-probe-{label}"), false, 20);
+            let stats = r.probe.stats();
+            assert!(stats.captures > 0 && stats.faces >= 6);
+            assert!(r.probe.front().1.is_some_and(|p| p == cam.eye));
+            Some(stats.lobe_radiance.expect("reflection probe readback"))
+        } else {
+            None
+        };
+        (shots, radiance)
     };
-    let original = run("off", None);
-    let clustered = run("on", Some(cooked));
+    let (original, _) = run("off", None);
+    let (clustered, _) = run("on", Some(cooked));
     for ((view, _, _), (a, b)) in views.into_iter().zip(original.iter().zip(&clustered)) {
         assert_eq!(
             a.shadows, b.shadows,
@@ -535,6 +552,87 @@ fn exercise(ctx: &GpuContext, id: &str, motion: bool) {
     assert!(clustered[2].reduced > 0);
     assert_eq!(clustered[2].selected.fine, 0);
     assert_eq!(clustered[2].selected.requested_pages, 0);
+    // Paged vertices reuse exactly one city command per parent. Exercise the
+    // real early and late passes, including a switch back to the ordinary LOD.
+    let paged = cluster_geometry::cook_virtual_cached(
+        &scene.vertices,
+        &scene.indices,
+        &scene.objects,
+        &ids,
+        None,
+    )
+    .unwrap();
+    let (assembled, reference_light) = run("paged", Some(paged));
+    let shared = cluster_geometry::cook_shared_cached(
+        &scene.vertices,
+        &scene.indices,
+        &scene.objects,
+        &ids,
+        None,
+    )
+    .unwrap();
+    let (reused, shared_light) = run("shared", Some(shared));
+    if let Some(a) = reference_light {
+        let b = shared_light.unwrap();
+        eprintln!("{id} reflection probe radiance {a} vs {b}");
+        assert!(
+            (a - b).abs() <= 1e-4 * a.abs().max(1.),
+            "{id}: probe changed"
+        );
+    }
+    for ((view, _, _), (a, b)) in views.into_iter().zip(assembled.iter().zip(&reused)) {
+        assert!(b.selected.shared_geometry);
+        assert_eq!(b.selected.vertex_capacity_bytes, 0);
+        assert_eq!(b.selected.pinned_vertex_bytes, 0);
+        assert_eq!(b.selected.vertex_bytes_streamed, 0);
+        assert!(
+            b.selected.buffer_bytes + a.selected.vertex_capacity_bytes <= a.selected.buffer_bytes
+        );
+        assert_eq!(a.cold.fallback, b.cold.fallback, "{view}: cold fallback");
+        assert_eq!(
+            a.selected.triangles, b.selected.triangles,
+            "{view}: triangles"
+        );
+        assert_eq!(a.selected.fine, b.selected.fine, "{view}: refinement");
+        assert_eq!(a.shadows, b.shadows, "{view}: caster triangles");
+        assert_eq!(a.shadow_frames, b.shadow_frames, "{view}: cascade refresh");
+        assert!(
+            a.ids == b.ids,
+            "{id} {view}: object or material coverage changed"
+        );
+    }
+    assert!(assembled[0].cold.fallback > 0);
+    assert!(assembled[0].selected.vertex_bytes_streamed > 0);
+    for ((view, _, _), (control, shot)) in views.into_iter().zip(original.iter().zip(&assembled)) {
+        assert_eq!(control.shadow_frames, shot.shadow_frames);
+        assert_eq!(control.shadows, shot.shadows);
+        if matches!(view, "far" | "hidden") {
+            assert!(control.ids == shot.ids);
+            assert_eq!(shot.selected.visible, 0);
+            continue;
+        }
+        assert!(shot.selected.visible > 0 && shot.selected.pinned_vertex_bytes > 0);
+        assert!(shot.ids.iter().any(|p| ids.contains(&p[0])));
+        for &parent in &ids {
+            assert!(shot.original.iter().filter(|&&v| v == parent).count() <= 1);
+        }
+        for &[object, material] in &shot.ids {
+            if object != u32::MAX {
+                assert_eq!(material, scene.objects[object as usize].material);
+            }
+        }
+        let coverage = |s: &Shot| s.ids.iter().filter(|p| p[0] != u32::MAX).count();
+        let shared = control
+            .ids
+            .iter()
+            .zip(&shot.ids)
+            .filter(|(a, b)| a[0] != u32::MAX && b[0] != u32::MAX)
+            .count();
+        assert!(
+            shared * 100 >= coverage(control).max(coverage(shot)) * 98,
+            "{view}: lost coverage"
+        );
+    }
     if let Some(e) = pollster::block_on(scope.pop()) {
         panic!("validation: {e}");
     }

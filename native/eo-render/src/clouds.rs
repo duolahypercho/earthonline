@@ -56,6 +56,15 @@ pub const RAD_XZ: u32 = 96;
 pub const RAD_Y: u32 = 40;
 pub const RAD_MIPS: u32 = 4;
 
+// Steady frames write every eighth base slice. A 2x2x2 box step halves that stride,
+// so each mip still has 12 affected slices until the stride reaches one. The shader
+// infers the stride from the dispatch width in Z, which must be whole workgroups.
+const _: () = assert!(RAD_XZ % (8 * 4) == 0);
+fn rad_z_groups(depth: u32, full_refresh: bool) -> u32 {
+    let slices = if full_refresh { depth } else { depth.min(RAD_XZ / 8) };
+    slices.div_ceil(4)
+}
+
 /// The baked noise volumes and their one-time bake (GPU).
 pub struct CloudNoise {
     pub base: wgpu::Texture,
@@ -465,7 +474,7 @@ impl CloudGpu {
         });
         let rad_down_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("clouds-rad-3d-down-bgl"),
-            entries: &[entry(28, t3(false)), entry(29, st3(wgpu::TextureFormat::Rgba8Unorm))],
+            entries: &[entry(1, ubuf), entry(28, t3(false)), entry(29, st3(wgpu::TextureFormat::Rgba8Unorm))],
         });
         let rad_down_pipe = compute("clouds-rad-3d-down", &layout("clouds-rad-3d-down-layout", &rad_down_bgl), inp.module, "cl_light3d_down_main");
         let rad_down_bgs = (1..RAD_MIPS)
@@ -476,6 +485,7 @@ impl CloudGpu {
                     label: Some("clouds-rad-3d-down-bg"),
                     layout: &rad_down_bgl,
                     entries: &[
+                        wgpu::BindGroupEntry { binding: 1, resource: inp.sky_uniform.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 28, resource: wgpu::BindingResource::TextureView(&src) },
                         wgpu::BindGroupEntry { binding: 29, resource: wgpu::BindingResource::TextureView(&dst) },
                     ],
@@ -611,12 +621,11 @@ impl CloudGpu {
     pub(crate) fn encode_rad(&self, pass: &mut wgpu::ComputePass, full_refresh: bool) {
         pass.set_pipeline(if full_refresh { &self.rad_full_pipe } else { &self.rad_pipe });
         pass.set_bind_group(0, &self.rad_bg, &[]);
-        let dz = if full_refresh { RAD_XZ } else { RAD_XZ / 8 };
-        pass.dispatch_workgroups(RAD_XZ.div_ceil(4), RAD_Y.div_ceil(4), dz.div_ceil(4));
+        pass.dispatch_workgroups(RAD_XZ.div_ceil(4), RAD_Y.div_ceil(4), rad_z_groups(RAD_XZ, full_refresh));
         pass.set_pipeline(&self.rad_down_pipe);
         for (bg, dim) in &self.rad_down_bgs {
             pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(dim[0].div_ceil(4), dim[1].div_ceil(4), dim[2].div_ceil(4));
+            pass.dispatch_workgroups(dim[0].div_ceil(4), dim[1].div_ceil(4), rad_z_groups(dim[2], full_refresh));
         }
     }
 }
@@ -712,6 +721,26 @@ pub fn blue_noise(n: usize, seed: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_cloud_radiance_mips_cover_every_changed_box() {
+        for full in [false, true] {
+            for phase in 0..8 {
+                let mut changed: Vec<_> = (0..RAD_XZ).filter(|z| full || z % 8 == phase).collect();
+                assert_eq!(rad_z_groups(RAD_XZ, full) * 4, changed.len() as u32);
+                for mip in 1..RAD_MIPS {
+                    // A voxel at z contributes only to its parent at z / 2.
+                    changed.iter_mut().for_each(|z| *z /= 2);
+                    changed.dedup();
+                    let depth = RAD_XZ >> mip;
+                    let threads = rad_z_groups(depth, full) * 4;
+                    let stride = (depth / threads).max(1);
+                    let written: Vec<_> = (0..threads).map(|z| z * stride + phase * stride / 8).collect();
+                    assert_eq!(written, changed, "full={full} phase={phase} mip={mip}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn blue_noise_is_a_permutation_and_has_no_clumps() {

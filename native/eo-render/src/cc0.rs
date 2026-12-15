@@ -320,8 +320,23 @@ fn machinery_scans(station: bool, grain: bool) -> impl Iterator<Item = &'static 
     GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN))
 }
 
+fn enterable_fabric_present() -> bool {
+    crate::kit::enterable_houses()
+        && crate::enterable::house_interior_detail()
+        && ac::root().is_some_and(|root| {
+            ac::Cc0Manifest::get().asset("Fabric030").is_some_and(|a| {
+                a.files.iter().filter(|f| f.role != "archive").all(|f| {
+                    std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+                })
+            })
+        })
+}
+
 fn gas_station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
-    machinery_scans(gas_station_sets_on(), CLADDING_GRAIN_ON.load(Ordering::Relaxed))
+    let station = gas_station_sets_on();
+    let grain = CLADDING_GRAIN_ON.load(Ordering::Relaxed);
+    let fabric = enterable_fabric_present();
+    GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN) || (fabric && d.id == "Fabric030"))
 }
 
 #[test]
@@ -343,12 +358,42 @@ fn material_layers_for(set_a: u32, station_on: bool) -> usize {
 
 static UV4K_MATERIALS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
-/// (`--gas-station`) Register opt-in 4K UV0 PBR material keys (e.g. `gas-station-uv/gas-uv-props-litter`)
+/// Opt-in 4K PBR `uv4k` material keys for Fillmore St / Geary Expressway
+/// (`public/assets/landmarks/fillmore-geary/fillmore-geary-pbr4k.provenance.json`).
+pub const UV4K_GEARY_CONCRETE: &str = "fillmore-geary-uv/geary-concrete";
+pub const UV4K_GEARY_ASPHALT: &str = "fillmore-geary-uv/geary-asphalt";
+pub const UV4K_FILLMORE_GLASS: &str = "fillmore-geary-uv/fillmore-blue-glass";
+pub const UV4K_AGED_SIGN_DETAIL: &str = "fillmore-geary-uv/geary-aged-sign";
+pub const FILLMORE_GEARY_UV4K_KEYS: [&str; 4] = [
+    UV4K_GEARY_CONCRETE,
+    UV4K_GEARY_ASPHALT,
+    UV4K_FILLMORE_GLASS,
+    UV4K_AGED_SIGN_DETAIL,
+];
+
+/// Register opt-in 4K UV0 PBR material keys (e.g. `gas-station-uv/...`, `fillmore-geary-uv/...`)
 /// whose layers append after `GAS_STATION_SETS` in the 4K BC7/BC5 CC0 material arrays.
-/// Empty by default (zero VRAM and zero shader cost on default runs).
+/// Deduplicates while preserving registration order. Empty by default (zero VRAM / shader cost).
 pub fn set_uv4k_materials(names: Vec<String>) {
+    let mut dedup = Vec::with_capacity(names.len());
+    for n in names {
+        if !dedup.contains(&n) {
+            dedup.push(n);
+        }
+    }
     if let Ok(mut w) = UV4K_MATERIALS.write() {
-        *w = names;
+        *w = dedup;
+    }
+}
+
+/// Append additional opt-in 4K UV0 PBR material keys (deduplicated) after any already registered.
+pub fn append_uv4k_materials(names: impl IntoIterator<Item = String>) {
+    if let Ok(mut w) = UV4K_MATERIALS.write() {
+        for n in names {
+            if !w.contains(&n) {
+                w.push(n);
+            }
+        }
     }
 }
 
@@ -362,7 +407,7 @@ pub fn uv4k_base_layer() -> usize {
     material_layers_for(set_a_uses(), station_sets_on()) + gas_station_loaded().count()
 }
 
-/// Layer index of a registered 4K UV0 material key (`gas-station-uv/...`), if any.
+/// Layer index of a registered 4K UV0 material key (`gas-station-uv/...`, `fillmore-geary-uv/...`), if any.
 pub fn uv4k_layer_of(name: &str) -> Option<u32> {
     let list = UV4K_MATERIALS.read().ok()?;
     let idx = list.iter().position(|n| n == name)?;
@@ -593,6 +638,10 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
+        // (`--house-cycles-pbr`) Silky matte Venetian/painted architectural interior plaster:
+        // ultra-low micro-normal, negligible grime & contrast so room walls, ceilings, coves,
+        // and arches have zero exterior stucco grain or vertical panel seams.
+        "interior-smooth-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.035, 0.0, 0.015, 0.035),
         "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
         // (`--kit-scan-gaps`) the same paint over the same scan as `painted-white`
         "signal-red" if kit_scan_gaps_on() => return kit_class("painted-white"),
@@ -825,6 +874,120 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         }
         return None;
     }
+    // Stockton Tunnel South Portal & Sutter-to-Bush corridor civil streetscape:
+    // route every surface to its substrate-matched 4K CC0 PBR scan with strong tangent
+    // normals, calibrated POM relief, and rich urban roughness breakup (never flat untagged vertex color!).
+    if key.starts_with("structure:stockton-tunnel:") {
+        if key.ends_with(":bus-pad") {
+            // Weathered broomed poured-concrete Muni 30/45 bus pad & downtown hardscape courtyards.
+            let set = if layer_of("dirty_concrete").is_some() {
+                "dirty_concrete"
+            } else if layer_of("concrete_floor_worn_001").is_some() {
+                "concrete_floor_worn_001"
+            } else {
+                "concrete_wall_008"
+            };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 1.28, 0.0025, 0.42, 0.96));
+        }
+        if key.ends_with(":red-lane") {
+            // Gritty anti-skid SFMTA terracotta-red Muni transit-only asphalt coating.
+            let set = if layer_of("worn_asphalt").is_some() { "worn_asphalt" } else { "clean_asphalt" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 1.38, 0.003, 0.34, 0.95));
+        }
+        if key.ends_with(":crosswalk") {
+            // Weathered thermoplastic MUTCD yellow school crosswalk bars & white 'BUS ONLY' stencils.
+            let set = if layer_of("worn_asphalt").is_some() { "worn_asphalt" } else { "clean_asphalt" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 1.18, 0.0, 0.26, 0.88));
+        }
+        if key.ends_with(":curb-granite") {
+            // Dressed SF granite curbs, curved 429 Stockton bus bulb & scuffed red towaway curb paint.
+            return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 1.18, 0.0025, 0.38, 0.92));
+        }
+        if key.ends_with(":coping") {
+            // Painted teal-green architectural cast-concrete Bush St stairwell coping.
+            let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 1.10, 0.0, 0.36, 0.88));
+        }
+        if key.ends_with(":tactile") {
+            // Federal Yellow ADA truncated-dome detectable warning mats at Sutter/Stockton curb ramps.
+            let set = if layer_of("TactilePaving003").is_some() { "TactilePaving003" } else { "gravel_floor_03" };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 1.15, 0.0, 0.24, 0.78));
+        }
+        if key.ends_with(":steel") {
+            // Galvanized stairwell guardrails, cast-iron SF storm drain grates & stainless ramp bulkheads.
+            let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.78, 0.0, 0.28, 0.84));
+        }
+        if key.ends_with(":court") {
+            // Textured acrylic athletic rooftop play court (Notre Dame 566 Bush).
+            return Some(cu("gravel_floor_03", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.22, 0.80));
+        }
+        if key.ends_with(":emissive") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.10, 0.0, 0.0, 0.12));
+        }
+    }
+    // Enterable Sunset stucco-row residential interior architectural & furniture finishes (`house_furnishings.rs`):
+    // authentic 4K CC0 PBR micro-detail around exact vertex colours, zero exterior peeling/weathering.
+    if key.starts_with("structure:stucco-house:") {
+        if key.ends_with(":oak") {
+            return Some(cu("Planks010", None, MODE_PAINTED, DRIVE_NONE, 0.36, 0.0, 0.06, 0.42));
+        }
+        if key.ends_with(":furniture-oak") {
+            return Some(cu("Planks010", None, MODE_PAINTED, DRIVE_NONE, 0.54, 0.0, 0.08, 0.50));
+        }
+        if key.ends_with(":upholstery") {
+            let set = if layer_of("Fabric030").is_some() { "Fabric030" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.92, 0.002, 0.14, 0.58));
+        }
+        if key.ends_with(":rug") {
+            let set = if layer_of("Fabric030").is_some() { "Fabric030" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.003, 0.18, 0.72));
+        }
+        if key.ends_with(":plaster") {
+            // Smooth SF painted lathe-and-plaster walls & ceilings: fine micro-grain only,
+            // never gritty exterior stucco bump or blotching.
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.03, 0.06));
+        }
+        if key.ends_with(":trim") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.03, 0.15));
+        }
+        if key.ends_with(":tile") {
+            // Smooth glazed 1941 bath/kitchen ceramic tile (Marble012 when resident, else smooth
+            // low-bump glaze — never porous cast concrete).
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.10, 0.0, 0.03, 0.10));
+        }
+        if key.ends_with(":garage-floor") {
+            let set = if layer_of("dirty_concrete").is_some() { "dirty_concrete" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.85, 0.0, 0.30, 0.42));
+        }
+        if key.ends_with(":garage-wall") {
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.42, 0.0, 0.10, 0.34));
+        }
+        if key.ends_with(":ceramic") {
+            // Ultra-smooth glazed porcelain/ceramic fixtures & surfaces.
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.02, 0.06));
+        }
+        if key.ends_with(":foliage") {
+            return Some(cu("leafy_grass", None, MODE_PAINTED, DRIVE_NONE, 0.68, 0.0, 0.12, 0.58));
+        }
+        if key.ends_with(":concrete") {
+            return Some(cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 0.48, 0.0, 0.14, 0.46));
+        }
+        if key.ends_with(":brass") {
+            return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.34, 0.0, 0.08, 0.38));
+        }
+        if key.ends_with(":dark-metal") {
+            return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.46, 0.0, 0.10, 0.42));
+        }
+        if key.ends_with(":lamp") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.0, 0.08));
+        }
+        return None;
+    }
     // Harry Bridges Plaza civic furniture & Embarcadero transit boarding island architectural materials:
     // route each specialized surface to its authentic 4K CC0 PBR scan rather than coarse generic fallbacks.
     if key.contains("corridor-plaza:") {
@@ -849,6 +1012,13 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.24, 0.76));
     }
     // Golden Gate Bridge, Bay Bridge (West & East Span), Sutro Tower, and road-bridge painted steel.
+    // Fillmore Street Bridge interlocking concrete pavers (`fillmore_geary_detail.rs`):
+    // bind 4K `patterned_concrete_pavers` in `MODE_DETAIL` directly so authentic SF charcoal-grey
+    // paver albedos (~0.18-0.22 linear, Photo 11) are preserved without hitting `MODE_PLAZA`'s
+    // `> 0.60` cobblestone/concrete luma cutoff.
+    if key.contains("fillmore-geary:bridge-pavers") {
+        return Some(cu("patterned_concrete_pavers", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.30, 0.85));
+    }
     if surf == SURFACE_PAINTED_STEEL
         || key.ends_with(":orange")
         || key.ends_with(":steel")
@@ -1019,6 +1189,26 @@ pub fn structure_optic_tag(name: &str) -> f32 {
         if name.contains(":well-wall") && crate::look::shader_features().station_patina {
             return -12.0;
         }
+    }
+    if name.contains("fillmore-geary:") {
+        if name.contains(":median-concrete:") || name.contains(":tactile-yellow:") {
+            return -14.0;
+        }
+        if name.contains(":planter-soil:") || name.ends_with(":planting") {
+            return -15.0;
+        }
+        if name.contains(":courtyard-brick:") || name.ends_with(":brick") {
+            return -16.0;
+        }
+        if name.contains(":bridge-concrete:") {
+            return -17.0;
+        }
+    }
+    if name.ends_with(":planting") || name.contains(":planting:") {
+        return -15.0;
+    }
+    if name.ends_with(":brick") || name.contains(":brick:") {
+        return -16.0;
     }
     if !crate::look::dolores_optics_enabled() {
         return -1.0;
@@ -1358,6 +1548,18 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ] {
             let l = uv4k_layer_of(key).map_or(-1, |i| i as i32);
             s.push_str(&format!("const CC0_L_CLUMP_SWARD_{c_name}: i32 = {l};\n"));
+        }
+    }
+    // Opt-in Fillmore/Geary 4K PBR `uv4k` layer indices (`0xFFFFFFFFu` when unloaded: zero regression).
+    for (const_name, key) in [
+        ("CC0_L_GEARY_CONCRETE", UV4K_GEARY_CONCRETE),
+        ("CC0_L_GEARY_ASPHALT", UV4K_GEARY_ASPHALT),
+        ("CC0_L_FILLMORE_GLASS", UV4K_FILLMORE_GLASS),
+        ("CC0_L_AGED_SIGN_DETAIL", UV4K_AGED_SIGN_DETAIL),
+    ] {
+        match uv4k_layer_of(key) {
+            Some(l) => s.push_str(&format!("const {const_name}: u32 = {l}u;\n")),
+            None => s.push_str(&format!("const {const_name}: u32 = 0xFFFFFFFFu;\n")),
         }
     }
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
@@ -1984,6 +2186,10 @@ mod tests {
         assert_eq!(kit_class("painted-steel-mid").unwrap().a, "blue_metal_plate");
         assert_eq!(kit_class("anodized-aluminium").unwrap().a, "blue_metal_plate");
         assert_eq!(kit_class("painted-white").unwrap().a, "white_stucco");
+        let isp = kit_class("interior-smooth-plaster").expect("interior-smooth-plaster class");
+        assert_eq!(isp.a, "white_stucco");
+        assert_eq!(isp.mode, MODE_PAINTED);
+        assert!(isp.normal <= 0.04 && isp.grime <= 0.02 && isp.contrast <= 0.04 && isp.pom_m == 0.0);
         assert_eq!(kit_class("perforated-metal").unwrap().a, "box_profile_metal_sheet");
         assert!(wgsl_constants(0.914).contains("CC0_L_WOODSIDING009"));
         assert!(wgsl_constants(0.914).contains("CC0_L_BLUE_METAL_PLATE"));
@@ -2057,6 +2263,19 @@ mod tests {
         check("structure:ocean-beach-seawall:planting", 0, "park_dirt", MODE_DETAIL);
         check("structure:ocean-beach-seawall:concrete", 0, "wood_textured_concrete", MODE_DETAIL);
         check("structure:civic:plaza", 0, "patterned_concrete_pavers", MODE_PLAZA);
+        check("structure:fillmore-geary:bridge-pavers:plaza", 0, "patterned_concrete_pavers", MODE_DETAIL);
+        check("structure:fillmore-geary:geary-shoulder:asphalt", 0, "clean_asphalt", MODE_DETAIL);
+        check("structure:fillmore-geary:median-concrete:concrete", 0, "wood_textured_concrete", MODE_DETAIL);
+        check("structure:fillmore-geary:webster-courtyard:grass", 0, "Grass004", MODE_DETAIL);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:geary-shoulder:asphalt"), -1.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:webster-courtyard:grass"), -1.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:median-concrete:concrete"), -14.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:tactile-yellow:precast"), -14.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:planter-soil:planting"), -15.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:courtyard-brick:brick"), -16.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:bridge-concrete:precast"), -17.0);
+        assert_eq!(structure_optic_tag("structure:ocean-beach-seawall:planting"), -15.0);
+        assert_eq!(structure_optic_tag("structure:wall:brick"), -16.0);
         check("structure:wall:brick", 0, "red_bricks_04", MODE_DETAIL);
         check("structure:wall:stucco", 0, "white_stucco", MODE_PAINTED);
         check("structure:wall:granite", 0, "granite_wall", MODE_DETAIL);
@@ -2286,6 +2505,44 @@ mod tests {
         assert_eq!(material_layers(), base_layers);
     }
 
+    #[test]
+    fn fillmore_geary_uv4k_layer_constants_default_sentinel_and_resolve_cleanly() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_gas_station_sets(false);
+        set_uv4k_materials(vec![]);
+        let base_layers = material_layers();
+        let off = wgsl_constants(0.914);
+        for name in [
+            "CC0_L_GEARY_CONCRETE",
+            "CC0_L_GEARY_ASPHALT",
+            "CC0_L_FILLMORE_GLASS",
+            "CC0_L_AGED_SIGN_DETAIL",
+        ] {
+            assert!(off.contains(&format!("const {name}: u32 = 0xFFFFFFFFu;")), "{name} must default to 0xFFFFFFFFu");
+        }
+
+        // Register gas-station key + Fillmore/Geary keys via `append_uv4k_materials` (deduplicated).
+        set_uv4k_materials(vec!["gas-station-uv/gas-uv-props-litter".into()]);
+        append_uv4k_materials(FILLMORE_GEARY_UV4K_KEYS.iter().map(|s| (*s).to_string()));
+        append_uv4k_materials(vec![UV4K_GEARY_CONCRETE.to_string()]);
+        assert_eq!(material_layers(), base_layers + 5);
+
+        let on = wgsl_constants(0.914);
+        for (const_name, key) in [
+            ("CC0_L_GEARY_CONCRETE", UV4K_GEARY_CONCRETE),
+            ("CC0_L_GEARY_ASPHALT", UV4K_GEARY_ASPHALT),
+            ("CC0_L_FILLMORE_GLASS", UV4K_FILLMORE_GLASS),
+            ("CC0_L_AGED_SIGN_DETAIL", UV4K_AGED_SIGN_DETAIL),
+        ] {
+            let l = uv4k_layer_of(key).expect(key);
+            assert!((l as usize) < material_layers());
+            assert!(on.contains(&format!("const {const_name}: u32 = {l}u;")), "{const_name} -> {l}u");
+        }
+
+        set_uv4k_materials(vec![]);
+        assert_eq!(material_layers(), base_layers);
+    }
+
     /// (`--kit-scan-gaps`) off: signal-red draws its kit bake; on: painted-white's class.
     #[test]
     fn kit_scan_gaps_is_opt_in() {
@@ -2441,6 +2698,8 @@ mod tests {
         let kit = eo_assets::kit::KitLibrary::load().expect("kit");
         let mut mt = MaterialTable::new();
         let make_mat = |name: &str, metallic: f32, roughness: f32| eo_assets::glb::CookedMaterial {
+            extensions: Default::default(),
+            extension_maps: Vec::new(),
             name: name.into(),
             base_color: [0.35, 0.32, 0.28, 1.0],
             metallic,
@@ -2533,5 +2792,32 @@ mod tests {
             );
         }
         set_uv4k_materials(saved_uv4k);
+    }
+
+    #[test]
+    fn stucco_house_plaster_tile_and_ceramic_are_smooth_and_glazed() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_station_sets(false);
+
+        let plaster = structure_class("structure:stucco-house:plaster").expect("plaster class");
+        assert!(plaster.normal <= 0.08, "interior plaster bump must stay smooth, got {}", plaster.normal);
+        assert!(plaster.grime <= 0.04, "interior plaster grime must stay subtle, got {}", plaster.grime);
+        assert!(plaster.contrast <= 0.08, "interior plaster contrast must stay clean, got {}", plaster.contrast);
+        assert!(layer_of(plaster.a).is_some(), "plaster fallback set must be resident");
+
+        let tile = structure_class("structure:stucco-house:tile").expect("tile class");
+        assert_ne!(tile.a, "concrete_wall_008", "glazed bath tile must not fall back to porous concrete");
+        assert!(tile.normal <= 0.12 && tile.contrast <= 0.12);
+        assert!(layer_of(tile.a).is_some(), "tile fallback set must be resident");
+
+        let ceramic = structure_class("structure:stucco-house:ceramic").expect("ceramic class");
+        assert_ne!(ceramic.a, "concrete_wall_008", "glazed ceramic must not fall back to porous concrete");
+        assert!(ceramic.normal <= 0.08 && ceramic.contrast <= 0.08);
+        assert!(layer_of(ceramic.a).is_some(), "ceramic fallback set must be resident");
+
+        set_station_sets(true);
+        assert_eq!(structure_class("structure:stucco-house:tile").unwrap().a, "Marble012");
+        assert_eq!(structure_class("structure:stucco-house:ceramic").unwrap().a, "Marble012");
+        set_station_sets(false);
     }
 }

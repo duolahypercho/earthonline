@@ -566,7 +566,9 @@ impl StreetWorld {
     /// distance. None away from the streets.
     fn fine_cap(&self, x: f64, z: f64) -> Option<f64> {
         let k = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
-        let mut cap: Option<f64> = None;
+        let mut direct_cap: Option<f64> = None;
+        let mut cut_cap: Option<f64> = None;
+        let fix = self.o.underpass_bridge_fix;
         // (`--one-ground`: the datum on the open ground, the ground held under the run's
         // gutter, as `StreetWorld::terrain_cap` holds the carpet)
         let lift = if eo_data::one_ground::on() { -(self.o.gutter_depth + UNDER_PAVING_M) } else { self.terrain.carpet_lift - self.o.road_lift };
@@ -657,14 +659,18 @@ impl StreetWorld {
                             let fade = t * t * (3.0 - 2.0 * t);
                             let r = m(x, z).filter(|r| r.is_finite()).unwrap_or(0.0).min(0.0);
                             let y = real.get_or_insert_with(|| self.terrain.grid.ground(x, z) + self.terrain.carpet_lift).to_owned() + r * fade;
-                            cap = Some(cap.map_or(y, |c: f64| c.min(y)));
+                            direct_cap = Some(direct_cap.map_or(y, |c: f64| c.min(y)));
                             continue;
                         }
                         if let Some(d) = self.geoms.get(ei as usize).and_then(|g| self.datum_at_station(g, station)) {
                             let edge = if walk > 0.0 { self.o.sidewalk_surface_y(d, reach, e.half) } else { self.o.cross_section_y(d, half_reach, e.half) };
                             let over = (real.get_or_insert_with(|| self.terrain.grid.ground(x, z) + self.terrain.carpet_lift).to_owned() - edge - CUT_SLOPE * CUT_BAND_M).max(0.0);
                             let y = edge + CUT_SLOPE * (dist - reach - SNAP_PROBE_M).max(0.0) + over;
-                            cap = Some(cap.map_or(y, |c: f64| c.min(y)));
+                            if fix {
+                                cut_cap = Some(cut_cap.map_or(y, |c: f64| c.min(y)));
+                            } else {
+                                direct_cap = Some(direct_cap.map_or(y, |c: f64| c.min(y)));
+                            }
                         }
                     }
                     continue;
@@ -677,7 +683,7 @@ impl StreetWorld {
                         y = y.min(d + lift);
                     }
                 }
-                cap = Some(cap.map_or(y, |c: f64| c.min(y)));
+                direct_cap = Some(direct_cap.map_or(y, |c: f64| c.min(y)));
             }
         }
         if let Some(list) = self.node_cells.get(&k) {
@@ -708,11 +714,17 @@ impl StreetWorld {
                 }
                 if wsum > 0.0 {
                     let y = ysum / wsum - PAD_SAFETY_M;
-                    cap = Some(cap.map_or(y, |c: f64| c.min(y)));
+                    direct_cap = Some(direct_cap.map_or(y, |c: f64| c.min(y)));
                 }
             }
         }
-        cap
+        match (direct_cap, cut_cap) {
+            (Some(d), Some(c)) if fix && c < d - 1.0 => Some(d),
+            (Some(d), Some(c)) => Some(d.min(c)),
+            (Some(d), None) => Some(d),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        }
     }
 
 
@@ -1763,6 +1775,37 @@ impl StreetWorld {
                     // plan area (x, z), negative the lattice's own winding
                     if u[0] * v[2] - u[2] * v[0] > -MIN_TRI_AREA2 {
                         continue;
+                    }
+                    // Suppress overlay triangles bridging vertically across a retained drop
+                    // between parallel grade-separated roads (sawtooth grass teeth across
+                    // retaining walls / frontage edges).
+                    if self.o.underpass_bridge_fix {
+                        let y_min = p0[1].min(p1[1]).min(p2[1]);
+                        let y_max = p0[1].max(p1[1]).max(p2[1]);
+                        let near_paving = tri.iter().any(|&(a, b)| {
+                            let idx = b * ge + a;
+                            was_under[idx] || edge_ph[idx].is_finite() || kerb_at[idx].is_finite()
+                        });
+                        if y_max - y_min > 1.5 && near_paving {
+                            continue;
+                        }
+                        if y_max - y_min > 0.6 && near_paving {
+                            let cuts_paving = GAP_SAMPLES.iter().any(|bc| {
+                                let px = bc[0] * p0[0] + bc[1] * p1[0] + bc[2] * p2[0];
+                                let py = bc[0] * p0[1] + bc[1] * p1[1] + bc[2] * p2[1];
+                                let pz = bc[0] * p0[2] + bc[1] * p1[2] + bc[2] * p2[2];
+                                let hs = self.paved_heights(px, pz);
+                                if hs.is_empty() {
+                                    return false;
+                                }
+                                let p_hi = hs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                                let p_lo = hs.iter().copied().fold(f64::INFINITY, f64::min);
+                                py > p_hi + 0.01 || (p_hi - p_lo > 1.0 && py > p_lo + 0.05 && py < p_hi - 0.05)
+                            });
+                            if cuts_paving {
+                                continue;
+                            }
+                        }
                     }
                     // a snapped sliver triangle spanning across a narrow carriageway or
                     // driveway must never poke up through the paving it crosses; under

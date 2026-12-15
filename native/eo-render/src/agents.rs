@@ -707,6 +707,7 @@ pub fn people_contact_wgsl() -> String {
     f.station = false;
     f.supermarket = false;
     f.interior_pbr = false;
+    f.house_cycles_pbr = false;
     if people_capsules() {
         crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("people_capsules.wgsl")))
     } else if people_contact() {
@@ -906,6 +907,45 @@ fn agents_city_source() -> String {
     agents_city_source_for(crate::look::shader_features().interior_volumes, false)
 }
 
+/// A smaller specialization of the same agent and city shaders. Keep
+/// geometry, rigging, the material buffers and the lighting bind layout.
+/// The city and the rest of the frame keep their selected features.
+fn compact_agent_source(generated: bool, cars_only: bool) -> String {
+    use crate::look::{ShaderFeatures, ShadowLevels, with_shader_features};
+    with_shader_features(ShaderFeatures::NONE, || {
+        let mut src = [
+            crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
+            "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;".to_owned(),
+            car_wgsl(),
+            crate::wgsl!("agents_types.wgsl").to_string(),
+            crate::wgsl!("agents_common.wgsl").to_string(),
+            // A play library includes the rail network even far from a station.
+            // Keep its geometry and rigging, but use ordinary agent materials
+            // so the platform, saloon and display branches stay out of Metal IR.
+            rail_variant(draw_source(generated && !cars_only), false),
+            crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+        ].join("\n");
+        if cars_only {
+            src = src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+        }
+        src
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn physical_materials_test_source() -> String {
+    format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        agents_city_source(),
+        people_shading_wgsl(),
+        car_wgsl(),
+        crate::wgsl!("agents_types.wgsl"),
+        crate::wgsl!("agents_common.wgsl"),
+        rail_variant(draw_source(false), true),
+        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+    )
+}
+
 fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool) -> String {
     let f = crate::look::shader_features();
     // Building-only `// sf:AAA_BUILDINGS+` blocks in `look_light.wgsl` (roof roughness,
@@ -954,6 +994,7 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     ag_f.uv0_maps = false;
     ag_f.supermarket = false;
     ag_f.interior_pbr = false;
+    ag_f.house_cycles_pbr = false;
     ag_f.escalators = false;
     ag_f.lift_car = false;
     ag_f.far_city = false;
@@ -963,10 +1004,9 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     ag_f.window_glass = false;
     ag_f.hybrid_rooms = false;
     ag_f.glass_rt = false;
-    // Agents render directly to HDR color without RT G-buffer MRT attachments (`agent_fs` returns
-    // `@location(0) vec4<f32>`), so stripping city-only RT G-buffer/shadow paths keeps `agent-opaque`
-    // well below Apple Metal AGX's IR limit when combined with `--garage-lights` + Wave 3 switches
-    // (`agents_rt.wgsl` splices into `agent-opaque-car-rt` via outer `shader_features()`).
+    // Keep the base module free of city-only outputs. The vehicle receiver
+    // specializes this same source after the city branches have been folded,
+    // keeping the people, glass and fallback pipelines within Metal's IR limit.
     ag_f.rt_gi = false;
     ag_f.rt_reflect = false;
     ag_f.path_trace = false;
@@ -1167,8 +1207,12 @@ struct AgPrevAgent {
     clip: u32,
     speed: f32,
     scale: f32,
-    _pad: [u32; 2],
+    /// Joint base index inside `ag_prev_live_bones` (`0` for `hero_locomotion`, `hero_joints` for `test_player`,
+    /// or `u32::MAX` when unavailable/invalid -> falls back to rigid-body motion).
+    prev_live_base: u32,
+    _pad: u32,
 }
+const _: () = assert!(std::mem::size_of::<AgPrevAgent>() == 64);
 
 impl AgPrevAgent {
     fn from_agent(a: &GpuAgent) -> Self {
@@ -1182,8 +1226,78 @@ impl AgPrevAgent {
             clip: a.clip,
             speed: a.speed,
             scale: a.scale,
-            _pad: [0; 2],
+            prev_live_base: u32::MAX,
+            _pad: 0,
         }
+    }
+}
+
+/// CPU double-buffer for `mesh.live_palette != 0` skinning rows (`--hero-locomotion` & `test_player`),
+/// ensuring `sky_velocity.wgsl` emits true per-vertex limb motion vectors regardless of whether
+/// `upload()` runs before or after `upload_hero_player()` / `upload_test_player()`, and zero residual
+/// velocity on held frames.
+#[derive(Default)]
+struct LivePaletteHistory {
+    cur_hero: Vec<[f32; 4]>,
+    prev_hero: Vec<[f32; 4]>,
+    hero_valid: bool,
+    hero_uploaded_this_frame: bool,
+    cur_test: Vec<[f32; 4]>,
+    prev_test: Vec<[f32; 4]>,
+    test_valid: bool,
+    test_uploaded_this_frame: bool,
+}
+
+impl LivePaletteHistory {
+    fn record_hero(&mut self, rows: &[[f32; 4]]) -> &[[f32; 4]] {
+        if self.cur_hero.is_empty() {
+            // Frame 0: mirror current pose into prev so newly spawned player emits zero limb smear.
+            self.prev_hero.clear();
+            self.prev_hero.extend_from_slice(rows);
+        } else {
+            self.prev_hero.clear();
+            self.prev_hero.extend_from_slice(&self.cur_hero);
+        }
+        self.cur_hero.clear();
+        self.cur_hero.extend_from_slice(rows);
+        self.hero_valid = true;
+        self.hero_uploaded_this_frame = true;
+        &self.prev_hero
+    }
+
+    fn record_test(&mut self, rows: &[[f32; 4]]) -> &[[f32; 4]] {
+        if self.cur_test.is_empty() {
+            self.prev_test.clear();
+            self.prev_test.extend_from_slice(rows);
+        } else {
+            self.prev_test.clear();
+            self.prev_test.extend_from_slice(&self.cur_test);
+        }
+        self.cur_test.clear();
+        self.cur_test.extend_from_slice(rows);
+        self.test_valid = true;
+        self.test_uploaded_this_frame = true;
+        &self.prev_test
+    }
+
+    /// On held frames (when `upload_hero_player` / `upload_test_player` did not run), promote
+    /// `cur -> prev` so held live-palette limbs emit zero residual velocity. Returns `(hero_dirty, test_dirty)`.
+    fn sync_held(&mut self) -> (bool, bool) {
+        let mut hero_dirty = false;
+        if !self.hero_uploaded_this_frame && !self.cur_hero.is_empty() && self.prev_hero != self.cur_hero {
+            self.prev_hero.clear();
+            self.prev_hero.extend_from_slice(&self.cur_hero);
+            hero_dirty = true;
+        }
+        let mut test_dirty = false;
+        if !self.test_uploaded_this_frame && !self.cur_test.is_empty() && self.prev_test != self.cur_test {
+            self.prev_test.clear();
+            self.prev_test.extend_from_slice(&self.cur_test);
+            test_dirty = true;
+        }
+        self.hero_uploaded_this_frame = false;
+        self.test_uploaded_this_frame = false;
+        (hero_dirty, test_dirty)
     }
 }
 
@@ -1223,14 +1337,14 @@ impl PrevAgentTracker {
         (d2 <= max_step * max_step).then_some(d2)
     }
 
-    fn update(&mut self, cur: &[GpuAgent]) -> &[AgPrevAgent] {
+    fn update(&mut self, cur: &[GpuAgent]) -> &mut [AgPrevAgent] {
         let n = cur.len();
         self.out.clear();
         self.out.resize(n, AgPrevAgent::default());
         if self.prev.is_empty() || n == 0 {
             self.prev.clear();
             self.prev.extend_from_slice(cur);
-            return &self.out;
+            return &mut self.out;
         }
         self.claimed.clear();
         self.claimed.resize(self.prev.len(), false);
@@ -1285,7 +1399,7 @@ impl PrevAgentTracker {
         }
         self.prev.clear();
         self.prev.extend_from_slice(cur);
-        &self.out
+        &mut self.out
     }
 }
 
@@ -1310,11 +1424,19 @@ struct CarRtPipes {
     maps: Option<wgpu::ComputePipeline>,
 }
 
+// The glass list keeps the opaque list's mesh indices. The cull writes zero
+// instances for every mesh without glass, so its empty suffix never needs a
+// draw, even on frames where every agent is visible.
+fn glass_draw_end(meshes: &[eo_agents::GpuMesh]) -> u32 {
+    meshes.iter().rposition(|m| m.glass_count != 0).map_or(0, |i| (i + 1) as u32)
+}
+
 pub struct AgentsGpu {
     enabled: AtomicBool,
     active: AtomicBool,
     count: AtomicU32,
     pub mesh_count: u32,
+    glass_end: u32,
     pub model_count: u32,
     /// (`--muni-livery`) the city bus's model index + 1 (`AgParams::cam.w`); 0 without the switch.
     pub muni_model: u32,
@@ -1329,8 +1451,12 @@ pub struct AgentsGpu {
     agents: wgpu::Buffer,
     bones: wgpu::Buffer,
     test_palette_offset: Option<u64>,
+    test_player_model: Option<u32>,
+    test_player_joints: u32,
     hero_palette_offset: Option<u64>,
     hero_palette_bytes: u64,
+    hero_player_model: Option<u32>,
+    hero_player_joints: u32,
     params: wgpu::Buffer,
     frame: wgpu::Buffer,
     counts: wgpu::Buffer,
@@ -1352,6 +1478,8 @@ pub struct AgentsGpu {
     data_bg: wgpu::BindGroup,
     view_bg: wgpu::BindGroup,
     opaque: wgpu::RenderPipeline,
+    /// Only the vehicle range of the opaque command list contributes to the G-buffer.
+    receiver: Option<wgpu::RenderPipeline>,
     glass: wgpu::RenderPipeline,
     /// (`--car-finish`) the people's own opaque and glass pipelines and the
     /// first of their meshes (`person_mesh_split`): the cars' (`opaque`,
@@ -1375,11 +1503,14 @@ pub struct AgentsGpu {
     pipes: AgentPipes,
     /// the velocity pipeline (single-sample renderers) and the model table the light gather reads.
     velocity: Option<wgpu::RenderPipeline>,
-    /// (`--taa-polish`, `--motion-blur`) glass/lens velocity pipeline and previous-frame pose buffer.
+    /// (`--taa-polish`, `--motion-blur`) glass/lens velocity pipeline, previous-frame pose buffer,
+    /// and previous-frame live-palette joint buffer (`ag_prev_live_bones`, `None` on `medium`).
     velocity_glass: Option<wgpu::RenderPipeline>,
     vel_prev_buf: Option<wgpu::Buffer>,
+    vel_prev_live_bones_buf: Option<wgpu::Buffer>,
     vel_prev_bg: Option<wgpu::BindGroup>,
     prev_tracker: Mutex<PrevAgentTracker>,
+    live_palette_hist: Mutex<LivePaletteHistory>,
     /// (`--car-contact`) the cars' occlusion of the street round them (agents_contact.rs); None without the switch.
     contact: Option<crate::agents_contact::Contact>,
     models_buf: wgpu::Buffer,
@@ -1440,12 +1571,16 @@ impl AgentPipes {
 
     /// `make_with_module` over another layout (`--car-rt`: the traced scene at group 3).
     fn make_with_layout(&self, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, fs: &str, blend: bool) -> wgpu::RenderPipeline {
-        let d = &self.device;
-        let stride = std::mem::size_of::<AgentVertex>() as u64;
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: if blend { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL } };
         let targets_ids = [Some(color.clone()), Some(ids)];
         let targets = [Some(color)];
+        self.make_for_targets(layout, module, label, fs, blend, if self.debug_ids { &targets_ids } else { &targets })
+    }
+
+    fn make_for_targets(&self, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, fs: &str, blend: bool, targets: &[Option<wgpu::ColorTargetState>]) -> wgpu::RenderPipeline {
+        let d = &self.device;
+        let stride = std::mem::size_of::<AgentVertex>() as u64;
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -1464,7 +1599,7 @@ impl AgentPipes {
                 bias: Default::default(),
             }),
             multisample: wgpu::MultisampleState { count: self.sample_count, ..Default::default() },
-            fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets: if self.debug_ids { &targets_ids } else { &targets } }),
+            fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets }),
             multiview_mask: None,
             cache: None,
         })
@@ -1952,6 +2087,17 @@ fn build_person_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibra
     if models.is_empty() { (None, is_person) } else { (Some(RtDynLibrary { models }), is_person) }
 }
 
+// The model and material tables are immutable. Rail cars can be appended
+// after the people, so specialize by the actual indirect draw range. Keep
+// tagged materials in every range because instances can share a palette.
+fn agent_material_features(lib: &Library, range: std::ops::Range<u32>, mut f: crate::look::ShaderFeatures) -> (crate::look::ShaderFeatures, bool) {
+    let rail = lib.models.iter().any(|m| {
+        m.skeleton == eo_agents::rail::RAIL && m.meshes.iter().any(|mesh| range.contains(mesh))
+    });
+    f.brushed_metal &= rail || lib.materials.iter().any(|m| m.thin_absorption <= eo_assets::glb::BRUSHED_FINISH);
+    (f, rail)
+}
+
 /// Whether the library holds a model the people's pipelines must draw (a
 /// person or a creature: they sample the atlases).
 fn has_atlas_side(lib: &Library) -> bool {
@@ -2064,12 +2210,13 @@ impl AgentsGpu {
                     return t;
                 }
                 for (layer, a) in lib.atlases.iter().enumerate() {
-                    let chain = if k == 0 {
-                        crate::authored::mip_chain(&a.maps[0], res as usize, true)
-                    } else if k == 1 {
-                        crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize).0
+                    let chain = if k != 0 && eo_assets::cc0::rough_mips() {
+                        let (normal, orm) = crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize);
+                        if k == 1 { normal } else { orm }
+                    } else if k == 2 && crate::look::shader_features().physical_materials {
+                        crate::authored::filtered_mips(&a.maps[k], res as usize, crate::authored::MipFilter::Orm)
                     } else {
-                        crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize).1
+                        crate::authored::mip_chain(&a.maps[k], res as usize, k == 0)
                     };
                     for (mip, level) in chain.iter().enumerate().take(mips as usize) {
                         let r = (res >> mip).max(1);
@@ -2170,45 +2317,91 @@ impl AgentsGpu {
         };
         let cull_c = [compute_c("assign"), compute_c("offsets"), compute_c("scatter")];
 
+        // The private vehicle uses one full-resolution atlas, independently
+        // of the people atlas tier. With no coupe, reuse a resident view.
+        let coupe_view = if let Some(maps) = &lib.coupe_maps {
+            use crate::authored::{MipFilter, filtered_mips};
+            let tex = d.create_texture(&wgpu::TextureDescriptor {
+                label: Some("coupe-base-normal-orm"),
+                size: wgpu::Extent3d { width: 4096, height: 4096, depth_or_array_layers: 3 },
+                mip_level_count: 13,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let filters = [MipFilter::Color, MipFilter::Linear, MipFilter::Orm];
+            for (layer, png) in maps.iter().enumerate() {
+                let (w, h, rgba) = eo_agents::packed_glb::decode_png_rgba(png)?;
+                anyhow::ensure!((w, h) == (4096, 4096), "expected a 4K coupe atlas");
+                let chain = filtered_mips(&rgba, w as usize, filters[layer]);
+                for (mip, bytes) in chain.iter().enumerate() {
+                    let side = w >> mip;
+                    let origin = wgpu::Origin3d { x: 0, y: 0, z: layer as u32 };
+                    q.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: mip as u32, origin, aspect: wgpu::TextureAspect::All },
+                        bytes,
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * side), rows_per_image: Some(side) },
+                        wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                    );
+                    tex_bytes += bytes.len() as u64;
+                }
+            }
+            view(&tex)
+        } else {
+            view(&textures[0])
+        };
+        let coupe_slot = entry(9, fs, wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false,
+        });
+        let coupe_binding = wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&coupe_view) };
         // Agent data (group 2 of the colour and shadow pipelines).
         let vs = wgpu::ShaderStages::VERTEX;
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-data-bgl"),
             // Bindings 3..=5 (`ag_meshes`, `ag_bones`, `ag_visible`) are vertex-only; keeping them
             // out of FRAGMENT preserves headroom for `agent-car-rt-layout` under Metal's 29-buffer cap.
-            entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true))],
+            entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot],
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agent-data-bg"),
             layout: &data_bgl,
-            entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible)],
+            entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()],
         });
         // Group 0 in draw.wgsl's layout, with the agents' own resources.
         let tex = |binding| {
             entry(binding, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false })
         };
+        let (draw_features, gltf_maps) = crate::prepare_gltf_materials(ctx, bytemuck::cast_slice(&lib.materials), Some(&lib.gltf_maps))?;
+        let mut draw_entries = vec![
+            entry(0, vf, ubuf),
+            entry(1, vf, sbuf(true)),
+            entry(2, if lib.generator.is_some() { vf } else { fs }, sbuf(true)),
+            tex(3),
+            tex(4),
+            tex(5),
+            entry(6, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            // look_light names the scene probe; agents keep the analytic sky
+            // (their frame says no probe), so a 1 x 1 stand-in is bound.
+            tex(14),
+            entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(16, fs, sbuf(true)),
+            // Scanned surfaces on rail sections. The same slots as the street props.
+            tex(17),
+            tex(18),
+            tex(19),
+            entry(20, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(22, fs, sbuf(true)),
+        ];
+        if let Some(view) = &gltf_maps {
+            draw_entries.push(tex(42));
+            tex_bytes += crate::gltf_map_bytes(view);
+        }
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-draw-bgl"),
-            entries: &[
-                entry(0, vf, ubuf),
-                entry(1, vf, sbuf(true)),
-                entry(2, if lib.generator.is_some() { vf } else { fs }, sbuf(true)),
-                tex(3),
-                tex(4),
-                tex(5),
-                entry(6, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                // look_light names the scene probe; agents keep the analytic sky
-                // (their frame says no probe), so a 1 x 1 stand-in is bound.
-                tex(14),
-                entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(16, fs, sbuf(true)),
-                // Scanned surfaces on rail sections. The same slots as the street props.
-                tex(17),
-                tex(18),
-                tex(19),
-                entry(20, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(22, fs, sbuf(true)),
-            ],
+            entries: &draw_entries,
         });
         let probe_stand_in = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("agent-probe-stand-in"),
@@ -2223,6 +2416,7 @@ impl AgentsGpu {
         let probe_view = view(&probe_stand_in); // facade
         let probe_sh = d.create_buffer(&wgpu::BufferDescriptor { label: Some("agent-probe-sh-stand-in"), size: 160, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false }); // facade
         let draw_parts = crate::props::DrawParts {
+            gltf_maps,
             layout: draw_bgl.clone(),
             frame: frame.clone(),
             objects: objects.clone(),
@@ -2243,7 +2437,8 @@ impl AgentsGpu {
         let people_depth_on = people_depth_contact();
         let contact_on = cars_contact_on || people_depth_on;
         let has_rail = lib.models.iter().any(|m| m.skeleton == eo_agents::rail::RAIL);
-        let mut draw_src = format!(
+        let (draw_features, _) = agent_material_features(lib, 0..mesh_count, draw_features);
+        let mut draw_src = crate::look::with_shader_features(draw_features, || format!(
             "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
             // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
             agents_city_source(),
@@ -2256,7 +2451,7 @@ impl AgentsGpu {
             if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
             people_contact_wgsl(), // (`--people-contact`) only with it
             people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
-        );
+        ));
         if npc_fade() {
             draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
         }
@@ -2274,7 +2469,8 @@ impl AgentsGpu {
         // WGSL `const` modules (`AG_PIPE` 1 vs 2) so naga/Metal fold dead branches before
         // AIR lowering and stay well within Apple Metal's compiler IR limits.
         let sf = crate::look::shader_features();
-        let split_pipes = sf.car_finish || sf.car_signals;
+        let receive = ctx.ray_query && !debug_ids && sample_count == 1 && crate::rt_composite::receivers_enabled();
+        let split_pipes = sf.car_finish || sf.car_signals || receive;
         let split = if split_pipes { person_mesh_split(lib) } else { None };
         let fs = if debug_ids { "agent_fs_ids" } else { "agent_fs" };
         let cars = if split_pipes && (split.is_some() || !has_atlas_side(lib)) { 1u32 } else { 0u32 };
@@ -2284,14 +2480,17 @@ impl AgentsGpu {
         // or ground-contact entry points so `agent-opaque` and `agent-opaque-car-rt` stay well
         // under Apple AGX's MTLCompilerService IR limit.
         let cars_draw_src = (cars == 1).then(|| {
-            let mut car_sf = sf;
+            // Keep the original rail branch layout in the forward pipeline.
+            // Removing it from mixed libraries can abort Metal compilation.
+            let mut car_sf = draw_features;
             car_sf.interior_volumes = false;
             car_sf.station = false;
             car_sf.supermarket = false;
             car_sf.interior_pbr = false;
+            car_sf.house_cycles_pbr = false;
             let mut src = format!(
                 "{}\nconst SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\n{}\n{}\n{}\n{}\n{}",
-                agents_city_source_for(false, false),
+                crate::look::with_shader_features(draw_features, || agents_city_source_for(false, false)),
                 car_wgsl(),
                 crate::wgsl!("agents_types.wgsl"),
                 crate::wgsl!("agents_common.wgsl"),
@@ -2306,8 +2505,11 @@ impl AgentsGpu {
         // People (`AG_PIPE = 2u`) never draw vehicle paint/signals/lamps/panels; strip dead car
         // code and ground-contact entry points from `agent-opaque-people` while keeping 100%
         // `InteriorVolume` + `people_shading` + `people_bounce` + `people_lamps` active.
-        let make_people_module = || -> wgpu::ShaderModule {
-            let mut ppl_sf = sf;
+        let make_people_module = |start| -> wgpu::ShaderModule {
+            // AG_HAS_RAIL also controls subway rider lighting, even if the
+            // train meshes themselves are all in the vehicle range.
+            let (people_features, _) = agent_material_features(lib, start..mesh_count, sf);
+            let mut ppl_sf = people_features;
             ppl_sf.car_materials = false;
             ppl_sf.car_reflections = false;
             ppl_sf.car_lamps = false;
@@ -2317,7 +2519,7 @@ impl AgentsGpu {
             let drl = DRL_CD / DRL_LENS_M2 / eo_sky::photometry::lux_per_unit();
             let mut src = format!(
                 "{}\n{}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
-                agents_city_source_for(sf.interior_volumes, true),
+                crate::look::with_shader_features(people_features, || agents_city_source_for(sf.interior_volumes, true)),
                 people_shading_wgsl(),
                 crate::wgsl!("agents_types.wgsl"),
                 crate::wgsl!("agents_common.wgsl"),
@@ -2330,19 +2532,54 @@ impl AgentsGpu {
             let src = src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1);
             d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.into()) })
         };
-        let (opaque, glass) = if let Some(car_src) = &cars_draw_src {
-            let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(car_src.as_str().into()) });
-            (pipes.make_with_module(&m, "agent-opaque", fs, false), pipes.make_with_module(&m, "agent-glass", fs, true))
-        } else {
-            (pipes.make("agent-opaque", fs, false), pipes.make("agent-glass", fs, true))
+        // An interrupted Metal compiler can return a pipeline handle that
+        // invalidates every later submit. Detect it before publishing the
+        // pipeline. Propagate unrelated errors and any failed recovery.
+        let build = |compact: bool| -> Result<_> {
+            let validation = d.push_error_scope(wgpu::ErrorFilter::Validation);
+            let internal = d.push_error_scope(wgpu::ErrorFilter::Internal);
+            let reduced = compact.then(|| compact_agent_source(lib.generator.is_some(), cars == 1 || !has_atlas_side(lib)));
+            let module = reduced.as_ref().or(cars_draw_src.as_ref()).map(|src| d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
+            }));
+            let module = module.as_ref().unwrap_or(&draw_module);
+            let result = (pipes.make_with_module(module, "agent-opaque", fs, false), pipes.make_with_module(module, "agent-glass", fs, true));
+            let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
+            if let Some(err) = errors.into_iter().flatten().next() {
+                return Err(anyhow!("agent pipeline: {err}"));
+            }
+            Ok(result)
         };
+        let mut compact = std::env::var("EO_COMPACT_AGENT_PIPELINES").as_deref() == Ok("1");
+        let (opaque, glass) = match build(compact) {
+            Err(e) if !compact && e.to_string().contains("XPC_ERROR_CONNECTION_INTERRUPTED") => {
+                compact = true;
+                eprintln!("gpu: Metal interrupted agent pipeline compilation, retrying with compact agent lighting");
+                build(true)?
+            }
+            result => result?,
+        };
+        // The opaque receiver uses the untraced car module. Tracing here
+        // as well as in the composite would count a reflection twice.
+        let receiver = cars_draw_src.as_ref().filter(|_| receive).map(|cars| {
+            // The additional G-buffer outputs increase register pressure.
+            // Keep station shading out of this pipeline if every train is
+            // drawn in the separate range after the first person mesh.
+            let (_, car_rail) = agent_material_features(lib, 0..split.unwrap_or(mesh_count), draw_features);
+            let src = rail_variant(crate::rt_composite::receiver_source(cars, "AgOut", "ag_shade(in)"), car_rail);
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(draw_module_label()),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            });
+            pipes.make_for_targets(&draw_layout, &module, "agent-car-receiver", "fs_rtg", false, &crate::rt_composite::receiver_targets())
+        });
         let people_pipes = split.map(|k| {
-            let m = make_people_module();
+            let m = make_people_module(k);
             (k, pipes.make_with_module(&m, "agent-opaque-people", fs, false), pipes.make_with_module(&m, "agent-glass-people", fs, true))
         });
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
-        let car_rt_init = (sf.car_rt && cars == 1).then(|| {
+        let car_rt_init = (!compact && sf.car_rt && cars == 1).then(|| {
             // (the car-only module above: no `InteriorVolume` or people code, below the Apple AGX IR limit)
             let cars_src = cars_draw_src.expect("cars == 1 builds the car-only module");
             if !car_rt_maps() {
@@ -2354,19 +2591,32 @@ impl AgentsGpu {
             let maps_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("agent-data-car-rt-maps-bgl"),
                 // 3..=5 vertex-only as in `agent-data-bgl` (Metal's 29-buffer fragment cap)
-                entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered)],
+                entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot],
             });
             let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
             let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agent-data-car-rt-maps-bg"),
                 layout: &maps_bgl,
-                entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view)],
+                entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding],
             });
             CarRtInit { cars: cars_src, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
+        let test_player_model = lib.test_player.as_ref().map(|p| p.model);
+        let test_player_joints = lib.test_player.as_ref().map_or(0u32, |p| {
+            lib.models.get(p.model as usize).map_or(0, |m| {
+                if m.joints > 0 {
+                    m.joints
+                } else {
+                    lib.meshes.get(m.meshes[0] as usize).map_or(0, |gm| gm.pad[1])
+                }
+            })
+        });
+        let hero_player_model = lib.hero_locomotion.as_ref().map(|hl| hl.model).or_else(|| lib.player_live_rig.as_ref().map(|r| r.model));
+        let hero_player_joints = lib.hero_locomotion.as_ref().map(|hl| hl.joints).or_else(|| lib.player_live_rig.as_ref().map(|r| r.joints)).unwrap_or(0);
+
         // the agents' screen motion for the temporal resolve (single-sample, no ids).
-        let prev_vel_on = sf.taa_polish || sf.motion_blur;
-        let (velocity, velocity_glass, vel_prev_buf, vel_prev_bg) = if sample_count == 1 && !debug_ids {
+        let prev_vel_on = sf.taa_polish || sf.motion_blur || sf.metalfx;
+        let (velocity, velocity_glass, vel_prev_buf, vel_prev_live_bones_buf, vel_prev_bg) = if sample_count == 1 && !debug_ids {
             if prev_vel_on {
                 let prev_buf = d.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("agent-prev-poses"),
@@ -2374,14 +2624,24 @@ impl AgentsGpu {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                let total_live_joints = hero_player_joints.saturating_add(test_player_joints).max(1);
+                let prev_live_bones_buf = d.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("agent-prev-live-bones"),
+                    size: u64::from(total_live_joints) * 48,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
                 let prev_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("agent-vel-prev-bgl"),
-                    entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))],
+                    entries: &[
+                        entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)),
+                        entry(1, wgpu::ShaderStages::VERTEX, sbuf(true)),
+                    ],
                 });
                 let prev_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("agent-vel-prev-bg"),
                     layout: &prev_bgl,
-                    entries: &[bge(0, &prev_buf)],
+                    entries: &[bge(0, &prev_buf), bge(1, &prev_live_bones_buf)],
                 });
                 let vel_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("agent-vel-layout"),
@@ -2419,7 +2679,7 @@ impl AgentsGpu {
                 };
                 let vo = make_vel("agent-velocity", "agent_vel_fs", wgpu::DepthBiasState { constant: 4, slope_scale: 1.0, clamp: 0.0 });
                 let vg = make_vel("agent-velocity-glass", "agent_vel_glass_fs", Default::default());
-                (Some(vo), Some(vg), Some(prev_buf), Some(prev_bg))
+                (Some(vo), Some(vg), Some(prev_buf), Some(prev_live_bones_buf), Some(prev_bg))
             } else {
                 let vo = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("agent-velocity"),
@@ -2448,10 +2708,10 @@ impl AgentsGpu {
                     multiview_mask: None,
                     cache: None,
                 });
-                (Some(vo), None, None, None)
+                (Some(vo), None, None, None, None)
             }
         } else {
-            (None, None, None, None)
+            (None, None, None, None, None)
         };
 
         // (`--people-contact`) the people's ground occlusion: a quad on the
@@ -2560,6 +2820,7 @@ impl AgentsGpu {
         let (tail, brake, head, ind) = (lamp("tail"), lamp("brake"), lamp("head"), lamp("indicator"));
         let bytes = [&vbuf, &ibuf, &meshes, &models, &bones, &materials, &objects, &agents, &params, &params_c, &frame, &records, &visible, &counts, &hist, &cmds, &stats].iter().map(|b| b.size()).sum::<u64>()
             + vel_prev_buf.as_ref().map_or(0, |b| b.size())
+            + vel_prev_live_bones_buf.as_ref().map_or(0, |b| b.size())
             + tex_bytes
             + hero_bytes;
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
@@ -2569,6 +2830,7 @@ impl AgentsGpu {
             active: AtomicBool::new(false),
             count: AtomicU32::new(0),
             mesh_count,
+            glass_end: glass_draw_end(&lib.meshes),
             model_count: lib.models.len() as u32,
             muni_model: if muni_livery() { lib.model(MUNI_LIVERY_BODY).map_or(0, |m| m + 1) } else { 0 },
             bus_sign: match (bus_sign(), lib.model(BUS_SIGN_BODY)) {
@@ -2587,8 +2849,21 @@ impl AgentsGpu {
             agents,
             bones,
             test_palette_offset: lib.test_player.as_ref().map(|player| u64::from(player.palette) * 48),
-            hero_palette_offset: lib.hero_locomotion.as_ref().map(|hl| u64::from(hl.palette) * 48),
-            hero_palette_bytes: lib.hero_locomotion.as_ref().map_or(0, |hl| u64::from(hl.joints) * 48),
+            test_player_model,
+            test_player_joints,
+            hero_palette_offset: lib
+                .hero_locomotion
+                .as_ref()
+                .map(|hl| u64::from(hl.palette) * 48)
+                .or_else(|| lib.player_live_rig.as_ref().map(|r| u64::from(r.palette) * 48)),
+            hero_palette_bytes: lib
+                .hero_locomotion
+                .as_ref()
+                .map(|hl| u64::from(hl.joints) * 48)
+                .or_else(|| lib.player_live_rig.as_ref().map(|r| u64::from(r.joints) * 48))
+                .unwrap_or(0),
+            hero_player_model,
+            hero_player_joints,
             params,
             frame,
             counts,
@@ -2608,6 +2883,7 @@ impl AgentsGpu {
             data_bg,
             view_bg,
             opaque,
+            receiver,
             glass,
             people_pipes,
             bore: std::sync::OnceLock::new(),
@@ -2618,8 +2894,10 @@ impl AgentsGpu {
             velocity,                // sky
             velocity_glass,
             vel_prev_buf,
+            vel_prev_live_bones_buf,
             vel_prev_bg,
             prev_tracker: Mutex::new(PrevAgentTracker::default()),
+            live_palette_hist: Mutex::new(LivePaletteHistory::default()),
             contact,
             models_buf: models.clone(), // sky
             shadow,
@@ -2735,6 +3013,15 @@ impl AgentsGpu {
         if !bytes.is_empty() {
             debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
             queue.write_buffer(&self.bones, offset, bytes);
+            if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
+                let n = rows.len().min(self.test_player_joints as usize * 3);
+                if n > 0 {
+                    let mut hist = self.live_palette_hist.lock().unwrap();
+                    let prev_rows = hist.record_test(&rows[..n]);
+                    let byte_off = u64::from(self.hero_player_joints) * 48;
+                    queue.write_buffer(prev_buf, byte_off, bytemuck::cast_slice(prev_rows));
+                }
+            }
         }
         bytes.len()
     }
@@ -2746,6 +3033,14 @@ impl AgentsGpu {
         if !bytes.is_empty() && bytes.len() as u64 == self.hero_palette_bytes {
             debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
             queue.write_buffer(&self.bones, offset, bytes);
+            if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
+                let n = rows.len().min(self.hero_player_joints as usize * 3);
+                if n > 0 {
+                    let mut hist = self.live_palette_hist.lock().unwrap();
+                    let prev_rows = hist.record_hero(&rows[..n]);
+                    queue.write_buffer(prev_buf, 0, bytemuck::cast_slice(prev_rows));
+                }
+            }
             return bytes.len();
         }
         0
@@ -2771,8 +3066,23 @@ impl AgentsGpu {
         }
         self.bore_live.store(bored && self.bore.get().is_some(), Ordering::Relaxed);
         if let Some(prev_buf) = &self.vel_prev_buf {
+            let (hero_valid, test_valid) = {
+                let hist = self.live_palette_hist.lock().unwrap();
+                (hist.hero_valid, hist.test_valid)
+            };
             let mut tracker = self.prev_tracker.lock().unwrap();
             let prev_poses = tracker.update(&agents[..n]);
+            for (i, a) in agents[..n].iter().enumerate() {
+                if prev_poses[i].valid != 0 {
+                    if self.hero_player_model == Some(a.model) && hero_valid {
+                        prev_poses[i].prev_live_base = 0;
+                    } else if self.test_player_model == Some(a.model) && test_valid {
+                        prev_poses[i].prev_live_base = self.hero_player_joints;
+                    } else {
+                        prev_poses[i].prev_live_base = u32::MAX;
+                    }
+                }
+            }
             if !prev_poses.is_empty() {
                 queue.write_buffer(prev_buf, 0, bytemuck::cast_slice(prev_poses));
             }
@@ -3087,6 +3397,7 @@ impl AgentsGpu {
             // without an occlusion pass this frame.
             // y: (`--car-materials`) the cars' materials' level (agents_draw.wgsl `ag_car_on`; 0 as before).
             // z: bit 0 `--car-lamps`, bit 1 `--car-wet`, bit 2 `--car-finish`, bit 3 `--car-signals`, bit 4 `injury_fx` (`!no_injury_fx`), bit 5 `--stable-car-shadows`.
+            // z continued: bit 6 hero, bits 7/8 rail lighting/finish, bit 9 local coupe reflections.
             // w: corridor boxes to the far plane (agents_cull.wgsl).
             misc: [
                 ((look.encoded_shadow_mask() & 0b111) << 1) | if self.camera_late.load(Ordering::Relaxed) { 0 } else { 1 },
@@ -3099,7 +3410,8 @@ impl AgentsGpu {
                     | (look.options.stable_car_shadows as u32) << 5
                     | (self.hero.as_ref().is_some_and(|h| h.active_count() > 0) as u32) << 6
                     | (look.options.rail_lighting as u32) << 7
-                    | ((look.options.rail_lighting && look.options.rail_finish) as u32) << 8,
+                    | ((look.options.rail_lighting && look.options.rail_finish) as u32) << 8
+                    | (look.options.coupe_reflections as u32) << 9,
                 1,
             ],
             view_proj: vp.to_cols_array_2d(),
@@ -3121,6 +3433,17 @@ impl AgentsGpu {
             copy_step: [0.0, crate::facade::grime_bits(look.options.grime) as f32, 0.0, self.cc0_run.load(Ordering::Relaxed) as f32],
         };
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&f));
+        if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
+            let mut hist = self.live_palette_hist.lock().unwrap();
+            let (hero_dirty, test_dirty) = hist.sync_held();
+            if hero_dirty {
+                queue.write_buffer(prev_buf, 0, bytemuck::cast_slice(&hist.prev_hero));
+            }
+            if test_dirty {
+                let byte_off = u64::from(self.hero_player_joints) * 48;
+                queue.write_buffer(prev_buf, byte_off, bytemuck::cast_slice(&hist.prev_test));
+            }
+        }
     }
 
     /// The compute pass and the casters into the cascades the look refreshed
@@ -3242,8 +3565,31 @@ impl AgentsGpu {
     /// `draw_opaque`, and (`--car-rt`) with the traced scene's group `rt_bg` (rt_scene.rs
     /// `bind_group`; None when it was not built for this view) the cars in their traced pipeline.
     pub fn draw_opaque_rt(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
+        self.draw_color(pass, look, rt_bg, true);
+    }
+
+    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let Some(pipe) = &self.receiver else { return };
+        if !self.active.load(Ordering::Relaxed) { return; }
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
+        look.bind_main(pass);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.set_vertex_buffer(0, self.vbuf.slice(..));
+        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        let vehicles = self.people_pipes.as_ref().map_or(self.mesh_count, |(k, _, _)| *k);
+        pass.multi_draw_indexed_indirect(&self.cmds, 0, vehicles);
+    }
+
+    /// A library with interleaved people and vehicles keeps the ordinary draw.
+    /// Bores, contact patches and heroes always draw after the composite.
+    pub(crate) fn draw_rest(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
+        self.draw_color(pass, look, rt_bg, self.receiver.is_none());
+    }
+
+    fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>, vehicles: bool) {
         if self.active.load(Ordering::Relaxed) {
-            let rt = self.car_rt_pipes(rt_bg);
+            let rt = if vehicles { self.car_rt_pipes(rt_bg) } else { None };
             pass.set_pipeline(rt.map_or(&self.opaque, |(p, _, _)| &p[0]));
             pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
             look.bind_main(pass);
@@ -3257,13 +3603,15 @@ impl AgentsGpu {
             pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             if let Some((k, people, _)) = &self.people_pipes {
                 // (`--car-finish`) the cars' meshes, then the people's in their own pipeline
-                pass.multi_draw_indexed_indirect(&self.cmds, 0, *k);
+                if vehicles {
+                    pass.multi_draw_indexed_indirect(&self.cmds, 0, *k);
+                }
                 pass.set_pipeline(people);
                 if rebind {
                     pass.set_bind_group(2, &self.data_bg, &[]);
                 }
                 pass.multi_draw_indexed_indirect(&self.cmds, *k as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
-            } else {
+            } else if vehicles {
                 pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
                 if rebind {
                     pass.set_bind_group(2, &self.data_bg, &[]);
@@ -3343,23 +3691,27 @@ impl AgentsGpu {
 
     /// the camera's visible agents again, into the velocity target (after the city pass).
     pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        let Some(p) = &self.velocity else { return };
-        if !self.active.load(Ordering::Relaxed) {
-            return;
+        if self.active.load(Ordering::Relaxed)
+            && let Some(p) = &self.velocity
+        {
+            pass.set_pipeline(p);
+            pass.set_bind_group(0, &self.draw_bg, &[]);
+            look.bind_main(pass);
+            pass.set_bind_group(2, &self.data_bg, &[]);
+            if let Some(prev_bg) = &self.vel_prev_bg {
+                pass.set_bind_group(3, prev_bg, &[]);
+            }
+            pass.set_vertex_buffer(0, self.vbuf.slice(..));
+            pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
+            if let Some(pg) = &self.velocity_glass && self.glass_end != 0 {
+                pass.set_pipeline(pg);
+                pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
+            }
         }
-        pass.set_pipeline(p);
-        pass.set_bind_group(0, &self.draw_bg, &[]);
-        look.bind_main(pass);
-        pass.set_bind_group(2, &self.data_bg, &[]);
-        if let Some(prev_bg) = &self.vel_prev_bg {
-            pass.set_bind_group(3, prev_bg, &[]);
-        }
-        pass.set_vertex_buffer(0, self.vbuf.slice(..));
-        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
-        if let Some(pg) = &self.velocity_glass {
-            pass.set_pipeline(pg);
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.mesh_count);
+        // (`--npc-hero`) LOD0 hero characters write their own morphed + live-skinned motion vectors.
+        if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
+            h.draw_velocity(pass, look);
         }
     }
 
@@ -3370,7 +3722,7 @@ impl AgentsGpu {
 
     /// `draw_glass`, and (`--car-rt`) the cars' glass in their traced pipeline (as `draw_opaque_rt`).
     pub fn draw_glass_rt(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
-        if !self.active.load(Ordering::Relaxed) {
+        if self.glass_end == 0 || !self.active.load(Ordering::Relaxed) {
             return;
         }
         let rt = self.car_rt_pipes(rt_bg);
@@ -3385,23 +3737,23 @@ impl AgentsGpu {
         let rebind = rt.is_some_and(|(_, data, _)| !std::ptr::eq(data, &self.data_bg));
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        if let Some((k, _, people)) = &self.people_pipes {
+        if let Some((k, _, people)) = self.people_pipes.as_ref().filter(|(k, ..)| *k < self.glass_end) {
             // (`--car-finish`) the cars' glass and lenses, then the people's in their own pipeline
             pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, *k);
             pass.set_pipeline(people);
             if rebind {
                 pass.set_bind_group(2, &self.data_bg, &[]);
             }
-            pass.multi_draw_indexed_indirect(&self.cmds, (self.mesh_count + k) as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
+            pass.multi_draw_indexed_indirect(&self.cmds, (self.mesh_count + k) as u64 * DRAW_ARGS_BYTES, self.glass_end - k);
         } else {
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.mesh_count);
+            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
             if rebind {
                 pass.set_bind_group(2, &self.data_bg, &[]);
             }
         }
         if let Some(b) = self.bore.get().filter(|_| self.bore_live.load(Ordering::Relaxed)) {
             pass.set_pipeline(&b[1]);
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.mesh_count);
+            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
         }
     }
 
@@ -3437,6 +3789,17 @@ mod enclosed_agent_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn glass_draws_reach_the_last_transparent_mesh_even_after_a_gap() {
+        use super::glass_draw_end;
+        let mut meshes = [eo_agents::GpuMesh::default(); 12];
+        assert_eq!(glass_draw_end(&meshes), 0);
+        for i in [0, 2, 9, 11] {
+            meshes[i].glass_count = 3;
+            assert_eq!(glass_draw_end(&meshes), i as u32 + 1);
+        }
+    }
+
     /// The people's switches (`set_people_contact`, `set_people_capsules`, ...) are process-wide:
     /// the tests that flip them hold this so they do not flip them under one another.
     static PEOPLE_SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -3811,6 +4174,8 @@ mod tests {
                 )
                 .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
                 assert!(!cars.contains("ag_rt_") && !cars.contains("wgpu_ray_query"), "the agents' own module carries none of it");
+                let receivers = crate::rt_composite::receiver_source(&cars, "AgOut", "ag_shade(in)");
+                crate::cache_visibility_test::validate(&receivers);
                 let src = super::car_rt_source(&cars).expect("every splice point found");
                 for call in ["ag_rt_prepare(in, g, car,", "indirect_s = ag_rt_base(", "rad_c = ag_rt_coat(", "rad = ag_rt_base_env("] {
                     assert_eq!(src.matches(call).count(), 1, "{call}");
@@ -4186,6 +4551,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn brushed_agent_ranges_keep_rail_and_tagged_materials() {
+        use crate::look::ShaderFeatures;
+        use eo_agents::{AgentMaterial, GpuModel, NO_MESH};
+        let mut lib = eo_agents::library::Library::default();
+        lib.models.push(GpuModel {
+            skeleton: eo_agents::rail::RAIL,
+            meshes: [2, NO_MESH, NO_MESH, NO_MESH],
+            ..Default::default()
+        });
+        let on = ShaderFeatures { physical_materials: true, brushed_metal: true, ..ShaderFeatures::NONE };
+        let check = |lib: &eo_agents::library::Library, range, features| {
+            let (f, rail) = super::agent_material_features(lib, range, features);
+            (f.brushed_metal_active(), rail)
+        };
+        assert_eq!(check(&lib, 0..1, on), (false, false));
+        assert_eq!(check(&lib, 1..3, on), (true, true));
+        assert_eq!(check(&lib, 0..3, on), (true, true));
+        assert_eq!(check(&lib, 0..3, ShaderFeatures { brushed_metal: false, ..on }), (false, true));
+        lib.materials.push(AgentMaterial { thin_absorption: eo_assets::glb::BRUSHED_FINISH, ..Default::default() });
+        assert_eq!(check(&lib, 0..1, on), (true, false));
+    }
+
     /// The handheld props and the companion dog, appended after the people as
     /// static vehicle bodies, keep the cars' and the people's pipelines apart.
     #[test]
@@ -4412,16 +4800,434 @@ mod tests {
                 )
             });
             assert_eq!(src.contains("struct AgPrevAgent"), expect_prev, "{label}");
+            assert_eq!(src.contains("ag_prev_live_bones"), expect_prev, "{label}");
             assert_eq!(src.contains("fn agent_vel_glass_fs"), expect_prev, "{label}");
             let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&m)
                 .unwrap_or_else(|e| panic!("{label}: {e:?}"));
             if expect_prev {
                 let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("AgPrevAgent")).expect("AgPrevAgent");
                 let naga::TypeInner::Struct { span, .. } = ty.inner else { panic!() };
                 assert_eq!(span as usize, std::mem::size_of::<super::AgPrevAgent>(), "{label} struct span");
+                #[cfg(target_os = "macos")]
+                {
+                    let msl_opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                    let pipe_opts = naga::back::msl::PipelineOptions::default();
+                    let (msl, _) = naga::back::msl::write_string(&m, &info, &msl_opts, &pipe_opts)
+                        .unwrap_or_else(|e| panic!("{label} MSL: {e:?}"));
+                    assert!(msl.contains("agent_vel_vs") && msl.contains("agent_vel_fs"));
+                }
             }
+            let _ = info;
+        }
+        // Verify `--car-rt` + `--taa-polish` (both using `@group(3)` on disjoint entry points) validates cleanly.
+        let car_rt_taa = crate::look::ShaderFeatures {
+            car_materials: true,
+            car_wet: true,
+            car_finish: true,
+            car_rt: true,
+            taa_polish: true,
+            ..crate::look::ShaderFeatures::ALL
+        };
+        crate::look::with_shader_features(car_rt_taa, || {
+            let cars = format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                super::agents_city_source(),
+                super::people_shading_wgsl(),
+                super::car_wgsl(),
+                crate::wgsl!("agents_types.wgsl"),
+                crate::wgsl!("agents_common.wgsl"),
+                crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
+                crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+            )
+            .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+            let src = super::car_rt_source(&cars).expect("car_rt_source with taa_polish");
+            let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("car-rt+taa_polish: {}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("car-rt+taa_polish validate: {e:?}"));
+        });
+    }
+
+    #[test]
+    fn live_palette_history_tracks_prev_frame_and_zeros_held_frames() {
+        let pose = |tx: f32| [[1.0, 0.0, 0.0, tx], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let mut hist = super::LivePaletteHistory::default();
+        assert!(!hist.hero_valid && !hist.test_valid);
+
+        // Frame 0: first upload mirrors cur -> prev (zero frame-0 limb smear).
+        let p0 = pose(0.0);
+        assert_eq!(hist.record_hero(&p0), &p0);
+        assert!(hist.hero_valid);
+        // End-of-frame update must NOT clobber freshly uploaded history.
+        assert_eq!(hist.sync_held(), (false, false));
+
+        // Frame 1: limb moves to +0.25 -> prev holds Frame 0 (0.0), cur holds Frame 1 (0.25).
+        let p1 = pose(0.25);
+        assert_eq!(hist.record_hero(&p1), &p0);
+        assert_eq!(hist.cur_hero, p1);
+        assert_eq!(hist.sync_held(), (false, false));
+
+        // Frame 2 (held: upload_hero_player NOT called): sync_held promotes cur -> prev once.
+        assert_eq!(hist.sync_held(), (true, false));
+        assert_eq!(hist.prev_hero, p1);
+        // Frame 3 (held again): already synced -> zero redundant upload.
+        assert_eq!(hist.sync_held(), (false, false));
+
+        // Test-player mirror follows the exact same transitions independently.
+        let t0 = pose(-0.1);
+        let t1 = pose(0.4);
+        assert_eq!(hist.record_test(&t0), &t0);
+        assert!(hist.test_valid);
+        assert_eq!(hist.sync_held(), (false, false));
+        assert_eq!(hist.record_test(&t1), &t0);
+        assert_eq!(hist.sync_held(), (false, false));
+        assert_eq!(hist.sync_held(), (false, true));
+        assert_eq!(hist.prev_test, t1);
+        assert_eq!(hist.sync_held(), (false, false));
+    }
+
+    #[test]
+    fn live_palette_player_velocity_gpu_and_medium_default_parity() {
+        use crate::camera::Camera;
+        use crate::look::{LookOptions, ShaderFeatures, with_shader_features};
+        use crate::people_hero::{HeroPeopleFeatures, with_hero_features};
+        use crate::scene::{GpuObject, ObjectKind, Vertex};
+        use crate::{GpuContext, GpuOptions, Renderer, Targets, read_mapped};
+        use eo_agents::cmu_retarget::{CorePose, FEATURE_DIM, MotionDatabase};
+        use eo_agents::library::{HeroLocomotionAssets, Library};
+        use eo_agents::people::Atlas;
+        use eo_agents::{AGENT_PLAYER, AgentMaterial, AgentVertex, CLASS_PERSON, GpuAgent, GpuMesh, GpuModel, M_ATLAS, NO_MESH};
+        use glam::Vec3;
+
+        let opts = GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP live-palette velocity GPU test: {e}");
+                return;
+            }
+            Err(e) => panic!("GPU context: {e}"),
+        };
+
+        const W: u32 = 160;
+        const H: u32 = 120;
+
+        // Minimal ground slab.
+        let mut verts = Vec::new();
+        let mut idx = Vec::new();
+        let mut objs = Vec::new();
+        for i in 0..8 {
+            let p = [
+                if i & 1 != 0 { 40.0 } else { -40.0 },
+                if i & 2 != 0 { 0.0 } else { -1.0 },
+                if i & 4 != 0 { 40.0 } else { -40.0 },
+            ];
+            verts.push(Vertex { pos: p, normal: 0, color: 0xff80_8080 });
+        }
+        for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+            idx.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
+        }
+        objs.push(GpuObject::new(ObjectKind::Terrain, [-40.0, -1.0, -40.0], [40.0, 0.0, 40.0], 0, 36, 0));
+
+        // Synthetic Library containing a 2-joint live-palette player (`hero_locomotion`):
+        // - Left quad (x in [-1.1, -0.5]): torso skinned 100% to joint 0 (stationary)
+        // - Right quad (x in [+0.2, +0.8]): arm/limb skinned 100% to joint 1 (animated!)
+        let mut lib = Library::default();
+        let mut atlas = Atlas { res: 4, ..Default::default() };
+        for k in 0..3 {
+            atlas.maps[k] = [200u8, 160, 140, 255].repeat(16);
+        }
+        lib.atlases.push(atlas);
+        lib.meta.atlas_res = 4;
+        lib.meta.clip_frames = [1, 1, 1, 1];
+        lib.meta.clip_base = [0, 1, 2, 3];
+        lib.materials.push(AgentMaterial { base: [0.8, 0.6, 0.5, 1.0], layer: 0, flags: M_ATLAS, ..Default::default() });
+
+        let palette_joint_base = 0u32;
+        for _ in 0..2 {
+            lib.bones.push([1.0, 0.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 1.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 0.0, 1.0, 0.0]);
+        }
+        let mut add_quad = |x0: f32, x1: f32, y0: f32, y1: f32, joint: u8| {
+            let base = lib.vertices.len() as u32;
+            for p in [[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]] {
+                lib.vertices.push(AgentVertex {
+                    pos: p,
+                    normal: [0, 0, 127, 0],
+                    uv: [32768, 32768],
+                    joints: [joint, 0, 0, 0],
+                    weights: [255, 0, 0, 0],
+                    tag: 0,
+                });
+            }
+            lib.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        };
+        add_quad(-1.1, -0.5, 1.1, 1.9, 0); // torso (joint 0)
+        add_quad(0.2, 0.8, 1.1, 1.9, 1);   // limb  (joint 1)
+        lib.meshes.push(GpuMesh {
+            first_index: 0,
+            index_count: lib.indices.len() as u32,
+            glass_first: lib.indices.len() as u32,
+            glass_count: 0,
+            base_vertex: 0,
+            pad: [palette_joint_base, 2, 1], // pad[2] = 1 -> mesh.live_palette != 0
+        });
+        lib.models.push(GpuModel {
+            meshes: [0, 0, 0, NO_MESH],
+            center: [0.0, 1.5, 0.0],
+            radius: 2.0,
+            class: CLASS_PERSON,
+            skeleton: palette_joint_base,
+            joints: 2,
+            ..Default::default()
+        });
+        lib.meta.people_models = vec![0];
+        lib.hero_locomotion = Some(HeroLocomotionAssets {
+            model: 0,
+            palette: palette_joint_base,
+            joints: 2,
+            db: MotionDatabase {
+                version: 1,
+                fps: 60.0,
+                clips: vec![],
+                poses: vec![],
+                meta: vec![],
+                search_features: vec![],
+                search_frames: vec![],
+                regime_buckets: std::array::from_fn(|_| Vec::new()),
+                feat_mean: [0.0; FEATURE_DIM],
+                feat_inv_std: [1.0; FEATURE_DIM],
+                idle_pose: CorePose::default(),
+                bind: vec![[0.0; 3]; 2],
+            },
+            bind: vec![[0.0; 3]; 2],
+        });
+
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let cam = Camera::new(Vec3::new(0.0, 1.5, 0.0), 0.0, 0.0, W as f32 / H as f32);
+        let vp = cam.view_proj();
+        let project_uv = |p: Vec3| -> [f32; 2] {
+            let c = vp * p.extend(1.0);
+            [c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5]
+        };
+
+        // Part 1: Live-palette limb motion vectors with `--taa-polish`.
+        with_shader_features(ShaderFeatures { taa_polish: true, motion_vectors: true, ..ShaderFeatures::NONE }, || {
+            with_hero_features(HeroPeopleFeatures::NONE, || {
+                let mut r = Renderer::from_parts(&ctx, &verts, &idx, &objs, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                let mut lopts = LookOptions::default();
+                lopts.sky.taa = true;
+                lopts.sky.taa_polish = true;
+                lopts.sky.motion_vectors = true;
+                r.look.set_options(&ctx.device, lopts);
+                r.attach_agents(&ctx, &lib).unwrap();
+                let ag = r.agents.get().unwrap();
+                assert!(ag.vel_prev_live_bones_buf.is_some());
+
+                let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let ov = out.create_view(&Default::default());
+                let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+
+                let vel_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("live-palette-vel-tex"),
+                    size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: crate::sky::VEL_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let vel_view = vel_tex.create_view(&Default::default());
+                let row = (W * 4).div_ceil(256) * 256;
+                let vel_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("live-palette-vel-rb"),
+                    size: (row * H) as u64,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let f16_to_f32 = |h: u16| -> f32 {
+                    let s = if h >> 15 != 0 { -1.0 } else { 1.0 };
+                    let e = ((h >> 10) & 31) as i32;
+                    let m = (h & 1023) as f32;
+                    s * if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
+                };
+
+                let step_vel = |r: &Renderer, ag: &super::AgentsGpu| -> Vec<[f32; 2]> {
+                    r.update(&ctx.queue, &cam);
+                    let mut enc = ctx.device.create_command_encoder(&Default::default());
+                    r.encode(&mut enc, &ov, None, &targets.depth, None);
+                    {
+                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("live-palette-vel-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &vel_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                                        r: crate::sky::VEL_NONE,
+                                        g: crate::sky::VEL_NONE,
+                                        b: 0.0,
+                                        a: 0.0,
+                                    }),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &targets.depth,
+                                depth_ops: None,
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        ag.draw_velocity(&mut pass, &r.look);
+                    }
+                    enc.copy_texture_to_buffer(
+                        vel_tex.as_image_copy(),
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &vel_buf,
+                            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(H) },
+                        },
+                        wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                    );
+                    ctx.queue.submit([enc.finish()]);
+                    let raw = read_mapped(&ctx, &vel_buf).unwrap();
+                    let mut out_v = Vec::with_capacity((W * H) as usize);
+                    for y in 0..H as usize {
+                        for x in 0..W as usize {
+                            let o = y * row as usize + x * 4;
+                            out_v.push([
+                                f16_to_f32(u16::from_le_bytes([raw[o], raw[o + 1]])),
+                                f16_to_f32(u16::from_le_bytes([raw[o + 2], raw[o + 3]])),
+                            ]);
+                        }
+                    }
+                    out_v
+                };
+
+                let sample_at = |vel: &[[f32; 2]], p: Vec3| -> [f32; 2] {
+                    let uv = project_uv(p);
+                    let px = ((uv[0] * W as f32).floor() as u32).min(W - 1);
+                    let py = ((uv[1] * H as f32).floor() as u32).min(H - 1);
+                    vel[(py * W + px) as usize]
+                };
+
+                let player = GpuAgent {
+                    pos: [0.0, 0.0, -4.0],
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                    model: 0,
+                    color: 0xffff_ffff,
+                    flags: AGENT_PLAYER,
+                    speed: 0.0,
+                    scale: 1.0,
+                    ..Default::default()
+                };
+                let rows_for = |limb_dx: f32, limb_dy: f32| -> [[f32; 4]; 6] {
+                    [
+                        // Joint 0 (torso): stationary identity
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                        // Joint 1 (limb): translated by (limb_dx, limb_dy, 0)
+                        [1.0, 0.0, 0.0, limb_dx],
+                        [0.0, 1.0, 0.0, limb_dy],
+                        [0.0, 0.0, 1.0, 0.0],
+                    ]
+                };
+
+                // Frame 0: upload() BEFORE upload_hero_player() (exact eo-app call order).
+                ag.upload(&ctx.queue, &[player]);
+                assert_eq!(ag.upload_hero_player(&ctx.queue, &rows_for(0.0, 0.0)), 2 * 48);
+                let v0 = step_vel(&r, ag);
+                let torso_p = Vec3::new(-0.8, 1.5, -4.0);
+                let limb_p0 = Vec3::new(0.5, 1.5, -4.0);
+                let s_t0 = sample_at(&v0, torso_p);
+                let s_l0 = sample_at(&v0, limb_p0);
+                assert!(s_t0[0].abs() < 1e-3 && s_t0[1].abs() < 1e-3, "Frame 0 torso MV={s_t0:?}");
+                assert!(s_l0[0].abs() < 1e-3 && s_l0[1].abs() < 1e-3, "Frame 0 limb MV={s_l0:?}");
+
+                // Frame 1: root is 100% stationary, joint 1 swings (+0.35 X, +0.20 Y)!
+                ag.upload(&ctx.queue, &[player]);
+                assert_eq!(ag.upload_hero_player(&ctx.queue, &rows_for(0.35, 0.20)), 2 * 48);
+                let v1 = step_vel(&r, ag);
+                let limb_p1 = Vec3::new(0.5 + 0.35, 1.5 + 0.20, -4.0);
+                let uv_prev = project_uv(limb_p0);
+                let uv_cur = project_uv(limb_p1);
+                let want_limb = [uv_cur[0] - uv_prev[0], uv_cur[1] - uv_prev[1]];
+                let got_torso = sample_at(&v1, torso_p);
+                let got_limb = sample_at(&v1, limb_p1);
+                assert!(
+                    got_torso[0].abs() < 1e-3 && got_torso[1].abs() < 1e-3,
+                    "Stationary torso joint 0 must emit 0 velocity, got {got_torso:?}"
+                );
+                assert!(
+                    (got_limb[0] - want_limb[0]).abs() < 2e-3 && (got_limb[1] - want_limb[1]).abs() < 2e-3,
+                    "Animated limb joint 1 MV mismatch: got {got_limb:?}, want {want_limb:?}"
+                );
+                assert!(got_limb[0] > 0.02 && got_limb[1] < -0.01, "expected +u/-v limb MV, got {got_limb:?}");
+
+                // Frame 2 (held frame: upload() called, upload_hero_player() NOT called): limb MV -> 0!
+                ag.upload(&ctx.queue, &[player]);
+                let v2 = step_vel(&r, ag);
+                let held_limb = sample_at(&v2, limb_p1);
+                assert!(
+                    held_limb[0].abs() < 1e-3 && held_limb[1].abs() < 1e-3,
+                    "Held live-palette limb must emit 0 velocity, got {held_limb:?}"
+                );
+            });
+        });
+
+        // Part 2: `medium` default (`ShaderFeatures::NONE` + `HeroPeopleFeatures::NONE`):
+        // 0 extra buffers, 0 hero renderer, 0 validation errors, 100% legacy parity.
+        with_shader_features(ShaderFeatures::NONE, || {
+            with_hero_features(HeroPeopleFeatures::NONE, || {
+                crate::facade::with_aniso_16x(false, || {
+                    let r = Renderer::from_parts(&ctx, &verts, &idx, &objs, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                    r.attach_agents(&ctx, &lib).unwrap();
+                    let ag = r.agents.get().unwrap();
+                    assert!(ag.hero().is_none(), "medium default must not build PeopleHeroGpu");
+                    assert!(ag.vel_prev_buf.is_none(), "medium default must not allocate vel_prev_buf");
+                    assert!(ag.vel_prev_live_bones_buf.is_none(), "medium default must not allocate vel_prev_live_bones_buf");
+                    assert!(ag.vel_prev_bg.is_none(), "medium default must not allocate vel_prev_bg");
+
+                    let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                        label: None,
+                        size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &[],
+                    });
+                    let ov = out.create_view(&Default::default());
+                    let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+                    ag.upload(&ctx.queue, &[GpuAgent { pos: [0.0, 0.0, -4.0], rot: [0.0, 0.0, 0.0, 1.0], model: 0, flags: AGENT_PLAYER, scale: 1.0, ..Default::default() }]);
+                    r.update(&ctx.queue, &cam);
+                    let mut enc = ctx.device.create_command_encoder(&Default::default());
+                    r.encode(&mut enc, &ov, None, &targets.depth, None);
+                    ctx.queue.submit([enc.finish()]);
+                });
+            });
+        });
+
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            panic!("Live-palette / medium-parity GPU validation error: {e}");
         }
     }
 
@@ -4468,3 +5274,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "advanced_pbr_tests.rs"]
+mod advanced_pbr_tests;

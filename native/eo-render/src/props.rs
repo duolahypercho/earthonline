@@ -284,22 +284,163 @@ pub(crate) fn prop_draw_source() -> String {
 
 #[cfg(test)]
 fn prop_draw_source_with(prop_types: &str) -> String {
+    let draw = marker_select(&marker_select(&crate::props_yards::draw_wgsl(), "po", true), "pc", true);
     format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types,
-        signal_light_select(&crate::look::sf_select(&crate::props_yards::draw_wgsl())))
+        signal_light_select(&crate::look::sf_select(&draw)))
 }
 
-/// Lean split prop shader source (`opaque = true` for `prop-opaque`/`prop-opaque-fade`/`marine-glass`,
-/// `opaque = false` for `prop-cutout`/`prop-cutout-fade`). Strips opaque-only code (including
-/// `--signal-light` helpers, yards, chain-link, tactile pads, rocks) from cutout pipelines and
-/// cutout-only code (`--leaf-shapes`, `--tree-crowns`) from opaque pipelines.
-fn prop_draw_source_split(prop_types: &str, opaque: bool) -> String {
-    let draw = crate::look::sf_select(&crate::props_yards::draw_wgsl_split(opaque));
-    let draw = if opaque {
-        signal_light_select(&draw)
-    } else {
-        marker_select(&draw, "sl", false)
-    };
-    format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types, draw)
+/// Opaque prop shader (`prop-opaque`, `prop-opaque-fade`, `marine-glass`): keeps all opaque-only
+/// branches (`po:on+`, signal lights, `--aged-signs`, `--streetscape-look`, `--yard-detail`,
+/// `--underpass-dressing`) while stripping cutout-only foliage/crown/leaf-shape paths (`pc:on+`,
+/// `cr:on+`, `lsh:on+`) to preserve Apple Metal AGX compiler headroom.
+fn prop_opaque_source_with(prop_types: &str) -> String {
+    let chain = if eo_props::underpass::enabled() { eo_props::underpass::ChainLink::bundled().ok() } else { None };
+    let raw = crate::props_yards::draw_wgsl_with(
+        eo_props::yards::enabled(),
+        eo_props::yards::plants_enabled(),
+        eo_props::yards::wood_enabled(),
+        false, // crown cores render exclusively in prop-cutout
+        chain.as_ref(),
+        false, // survey leaf shapes render exclusively in prop-cutout
+    );
+    let draw = marker_select(&marker_select(&raw, "po", true), "pc", false);
+    format!(
+        "{}\n{}\n{}",
+        crate::look::props_city_base_source(),
+        prop_types,
+        signal_light_select(&crate::look::sf_select(&draw))
+    )
+}
+
+/// Lean alpha-cutout prop shader (`prop-cutout`, `prop-cutout-fade`): folds `SF_AGED_SIGNS = false`
+/// and `SF_STREETSCAPE_LOOK = false` and strips opaque-only branches (`po:on+` signal heads,
+/// luminaires, tactile pads, yards, chain-link, poles, hydrants, rocks, specimen bark; `sl:on+`
+/// signal optics) so `prop-cutout` compiles cleanly on Apple Metal even with full `--play-look
+/// --aged-signs --leaf-shapes`.
+fn prop_cutout_source_with(prop_types: &str) -> String {
+    let mut cut_features = crate::look::shader_features();
+    cut_features.street &= !(crate::look::AGED_SIGNS | crate::look::STREETSCAPE_LOOK);
+    crate::look::with_shader_features(cut_features, || {
+        let raw = crate::props_yards::draw_wgsl_with(
+            false, // rear-yard fences & items are opaque-only
+            false,
+            false,
+            eo_props::eztree::tree_crowns_enabled(),
+            None, // chain-link fabric & windscreen are opaque-only
+            eo_props::survey_models::leaf_shapes::enabled(),
+        );
+        let draw = marker_select(
+            &marker_select(&marker_select(&raw, "po", false), "pc", true),
+            "sl",
+            false,
+        );
+        format!(
+            "{}\n{}\n{}",
+            crate::look::props_city_base_source(),
+            prop_types,
+            crate::look::sf_select(&draw)
+        )
+    })
+}
+
+fn prop_receiver_source(opaque: &str) -> String {
+    let mut src = crate::rt_composite::receiver_source(
+        opaque,
+        "PrOut, @builtin(front_facing) front: bool",
+        "pr_shade(in, front, false)",
+    );
+    src.push_str(r#"
+@fragment
+fn prop_fade_rtg(in: PrOut, @builtin(front_facing) front: bool) -> RtgOut {
+    pr_fade_test(in);
+    rtg_init();
+    let shaded = pr_shade(in, front, false);
+    return rtg_pack(shaded);
+}
+"#);
+    src
+}
+
+#[test]
+fn tree_tone_validates_near_far_and_impostor_draws() {
+    use crate::cache_visibility_test::validate;
+    use crate::look::{ShaderFeatures, with_shader_features};
+    for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        with_shader_features(ShaderFeatures { tree_tone: true, ..base }, || {
+            let types = pr_types_src();
+            validate(&prop_opaque_source_with(&types));
+            validate(&prop_cutout_source_with(&types));
+            for fallback in [true, false] {
+                validate(&crate::hlod_trees::draw_shader_source_with(fallback, fallback, true));
+                validate(&crate::tree_impostors::shader_source(fallback, fallback));
+            }
+        });
+    }
+}
+
+#[test]
+fn tree_tone_gpu_model_boundaries_and_dynamic_range() {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    use crate::props_lib2::{OH_BASE, SURVEY_BASE, TEA_TREE_BASE, TREE_BASE, WORN_TURF_BASE, vegetation_models::*};
+    let mut source = with_shader_features(ShaderFeatures { tree_tone: true, ..ShaderFeatures::NONE }, || {
+        let types = pr_types_src();
+        let draw = crate::look::sf_select(&crate::props_yards::draw_wgsl());
+        let predicate = &draw[draw.find("fn pr_tone_tree(").unwrap()..];
+        let predicate = &predicate[..predicate.find('}').unwrap() + 1];
+        let constants = types.lines().filter(|l| {
+            let mut words = l.split_whitespace();
+            words.next() == Some("const") && words.next().is_some_and(|name| predicate.contains(name.trim_end_matches(':')))
+        }).collect::<Vec<_>>().join("\n");
+        format!("{constants}\n{predicate}\n{}", crate::wgsl!("tree_tone.wgsl"))
+    });
+    // Two output vectors for every input. The low end is sampled more densely.
+    source += r#"
+@group(0) @binding(0) var<storage,read_write> meter: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let f = f32(id.x) / 100.0;
+    let y = f * f * 0.18;
+    let c = vec4f(y,y,y,0.4375);
+    let rgb = tree_tone(vec4f(y,2.0*y,0.5*y,0.0),1.0,1.0,0.0);
+    meter[2u*id.x] = tree_tone(c,1.0,1.0,0.0);
+    meter[2u*id.x+1u] = vec4f(tree_tone(c,1.0,-0.1,0.0).x, tree_tone(c,1.0,1.0,1.0).x,
+        rgb.g - 2.0*rgb.r, select(0.0,1.0,pr_tone_tree(id.x)));
+}"#;
+    let Some(rows) = crate::metal_energy_tests::read_grid(source, SURVEY_BASE + 2, 1) else { return };
+    let mut prev = -1.0;
+    for (i, r) in rows.iter().enumerate() {
+        let y = (i as f32 / 100.).powi(2) * 0.18;
+        assert!(r[0].is_finite() && r[0] > prev, "lost contrast at {y}");
+        assert_eq!(&r[1..4], &[r[0], r[0], 0.4375]);
+        assert!((r[4] - y).abs() + (r[5] - y).abs() < 1e-5 * (1. + y));
+        assert!(r[6].abs() < 1e-5 * (1. + y));
+        prev = r[0];
+    }
+    assert_eq!(rows[0][0], 0.);
+    assert!(rows[25][0] > 0.018);
+    assert!((rows[100][0] - 0.18).abs() < 1e-5);
+    assert!(rows[200][0] < 0.72);
+    for id in [TREE_BASE, OH_BASE - 1, V_TREE, V_GARDEN_TREE, V_SPECIMEN, V_SPECIMEN + 8, V_FORK, TEA_TREE_BASE, SURVEY_BASE + 1] {
+        assert_eq!(rows[id as usize][7], 1., "missed tree {id}");
+    }
+    for id in [TREE_BASE - 1, OH_BASE, V_SHRUB, V_GRASS, V_LAWN, V_SPECIMEN + 4, V_SPECIMEN + 5, WORN_TURF_BASE] {
+        assert_eq!(rows[id as usize][7], 0., "graded unrelated model {id}");
+    }
+}
+
+#[test]
+fn physical_materials_prop_receivers_validate() {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    for features in [
+        ShaderFeatures { physical_materials: true, rt_reflect: true, ..ShaderFeatures::NONE },
+        ShaderFeatures { rt_reflect: true, rt_gi: true, rt_shadows: true, glass_rt: true, ..ShaderFeatures::ALL },
+        ShaderFeatures { glass_rt: true, radiance_cache: true, cache_precision: true, ..ShaderFeatures::ALL },
+    ] {
+        with_shader_features(features, || {
+            let opaque = prop_opaque_source_with(&pr_types_src());
+            crate::cache_visibility_test::validate(&prop_receiver_source(&opaque));
+        });
+    }
 }
 
 #[test]
@@ -452,6 +593,25 @@ fn aged_signs_and_streetscape_props_shaders_validate_on_and_off() {
         assert!(p.contains("const SF_AGED_SIGNS: bool = true;"));
         assert!(p.contains("fn pr_aged_sign_front"));
         validate_msl("props-streetscape-aged-full", &p);
+        let types = pr_types_src();
+        let op = prop_opaque_source_with(&types);
+        assert!(op.contains("const SF_AGED_SIGNS: bool = true;"));
+        assert!(op.contains("fn pr_aged_sign_front"));
+        assert!(op.contains("inst.model == PR_PARKING_METER"), "opaque props shader must include SFMTA parking meter cap tinting");
+        assert!(op.contains("fn prop_fs("));
+        assert!(!op.contains("fn pr_cut("), "opaque module strips cutout-only pr_cut");
+        assert!(!op.contains("fn prop_fs_cut("), "opaque module strips prop_fs_cut");
+        validate_msl("props-opaque-aged-full", &op);
+        let cu = prop_cutout_source_with(&types);
+        assert!(cu.contains("const SF_AGED_SIGNS: bool = false;"), "cutout folds SF_AGED_SIGNS = false");
+        assert!(cu.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "cutout folds SF_STREETSCAPE_LOOK = false");
+        assert!(!cu.contains("fn pr_aged_sign_front"), "cutout strips aged-sign helpers");
+        assert!(!cu.contains("inst.model == PR_PARKING_METER"), "cutout strips opaque parking meter cap tinting");
+        assert!(!cu.contains("fn pr_sl_vertex"), "cutout strips opaque signal-light vertex");
+        assert!(!cu.contains("fn pr_lamp_glass"), "cutout strips opaque lamp glass");
+        assert!(!cu.contains("fn prop_fs("), "cutout strips opaque entry point");
+        assert!(cu.contains("fn pr_cut(") && cu.contains("fn prop_fs_cut("), "cutout keeps cutout entry points");
+        validate_msl("props-cutout-aged-full", &cu);
         validate_msl("leaf-streetscape-aged-full", &leaf_pbr_source());
         for (lbl, cls) in [
             ("street", CITY_STREET),
@@ -553,8 +713,28 @@ fn leaf_shapes_prop_pipelines_build_on_the_gpu() {
     eo_props::survey_models::set_leaf_geometry(true);
     eo_props::survey_models::set_botanical_box(true);
     eo_props::survey_models::set_box_growth(true);
-    // on first (the one in question), then off: the same build without the leaves
-    for on in [true, false] {
+    // on first (the one in question), then off: the same build without the leaves;
+    // also verify full `--play-look --aged-signs --streetscape-look --photoreal --photo-tonemap`
+    // builds prop-opaque, prop-cutout, and prop-cutout-fade on Apple Metal with zero XPC errors.
+    let play_aged = ShaderFeatures {
+        street_pbr: true,
+        street: crate::look::AGED_SIGNS | crate::look::STREETSCAPE_LOOK | crate::look::REAL_PAVING,
+        photoreal: true,
+        photo_tonemap: true,
+        source_lighting: true,
+        surface_lighting: true,
+        continuous_surfaces: true,
+        global_patina: true,
+        ms_ggx: true,
+        ..play
+    };
+    for (label, features, on, aged) in [
+        ("leaf-on-aged-on", play_aged, true, true),
+        ("leaf-on", play, true, false),
+        ("leaf-off", play, false, false),
+    ] {
+        crate::look::set_shader_features(features);
+        set_aged_signs(aged);
         eo_props::survey_models::leaf_shapes::set(on);
         assert_eq!(eo_props::survey_models::leaf_shapes::enabled(), on);
         assert_eq!(prop_draw_source().contains("fn pr_lsh_draw("), on);
@@ -564,12 +744,13 @@ fn leaf_shapes_prop_pipelines_build_on_the_gpu() {
         let built = PropsGpu::new(&r.props_init(&ctx), &lib);
         ctx.device.poll(wgpu::PollType::wait_indefinitely()).ok();
         let errors = [pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
-        eprintln!("leaf shapes gpu: switch {on}: every prop pipeline built in {:.1} s", t.elapsed().as_secs_f64());
-        assert!(built.is_ok(), "switch {on}: {:?}", built.err());
+        eprintln!("leaf shapes gpu: {label} (leaf={on}, aged={aged}): every prop pipeline built in {:.1} s", t.elapsed().as_secs_f64());
+        assert!(built.is_ok(), "{label}: {:?}", built.err());
         for e in errors.into_iter().flatten() {
-            panic!("switch {on}: GPU error building the prop pipelines: {e}");
+            panic!("{label}: GPU error building the prop pipelines: {e}");
         }
     }
+    set_aged_signs(false);
     eo_props::survey_models::leaf_shapes::set(false);
 }
 
@@ -650,9 +831,13 @@ fn play_look_prop_pipelines_build_on_the_gpu() {
         hybrid_reflect: true,
         ..play_look
     };
-    // Build Renderer once with minimal features (+ NATURE_PROP_FAR so group 1 binding 2 has VERTEX
-    // visibility in `main_bgl`), then switch `ShaderFeatures` for each `PropsGpu::new` build under test.
-    crate::look::set_shader_features(ShaderFeatures { nature: crate::look::NATURE_PROP_FAR, ..ShaderFeatures::NONE });
+    // Both prop variants need vertex access to binding 2 and the same shore
+    // texture layout as the material shader at binding 30.
+    crate::look::set_shader_features(ShaderFeatures {
+        nature: crate::look::NATURE_PROP_FAR,
+        physical_materials: play_look.physical_materials,
+        ..ShaderFeatures::NONE
+    });
     let r = crate::Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
     let init = r.props_init(&ctx);
     for (label, features) in [("play-look", play_look), ("play-look+radiance-cache", play_look_rc)] {
@@ -975,10 +1160,55 @@ fn tree_impostors_off_leaves_the_cull_as_it_was() {
 /// `--legacy-leaf-hue`'s block): every shader that composes props_types.wgsl
 /// takes it from here (light_shadow.rs's props variant too).
 pub(crate) fn pr_types_src() -> String {
-    pr_types_src_with(true, true, true)
+    pr_types_src_with(None)
 }
 
-pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: bool) -> String {
+// A library may contain leaf cards only in the alpha-cutout index list.
+// Identify the flags reachable from opaque triangles before Metal compiles
+// the material shader, using the same index ranges and base vertices as the draw.
+fn opaque_material_flags(lib: &PropLibrary) -> Option<(u32, bool)> {
+    use crate::props_lib::{P_CUT, P_PARK_BOTANICAL};
+    let mut flags = 0;
+    let mut park_leaf = false;
+    for mesh in &lib.meshes {
+        if mesh.count == 0 {
+            continue;
+        }
+        let first = mesh.first as usize;
+        let end = first.checked_add(mesh.count as usize)?;
+        for &index in lib.indices.get(first..end)? {
+            let vertex = usize::try_from(i64::from(mesh.base_vertex) + i64::from(index)).ok()?;
+            let material = lib.vertices.get(vertex)?.material;
+            let f = lib.materials.get(material as usize)?.flags;
+            flags |= f;
+            park_leaf |= (f & (P_CUT | P_PARK_BOTANICAL)) == (P_CUT | P_PARK_BOTANICAL);
+        }
+    }
+    Some((flags, park_leaf))
+}
+
+fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
+    let has_model = |id: u32| library.is_none_or(|lib| {
+        lib.models.get(id as usize).is_some_and(|model| model.meshes[0] != crate::props_lib::NONE)
+    });
+    // Keep all paths for generic modules and incomplete mesh data.
+    let (opaque_flags, park_leaf) = library.and_then(opaque_material_flags).unwrap_or((u32::MAX, true));
+    let sign_atlas = library.is_none_or(|lib| {
+        lib.face_count > 0 && lib.faces.len() > 2 * lib.face_count as usize
+    });
+    let birds = has_model(crate::props_lib2::HUMMINGBIRD);
+    let bank_flowers = has_model(crate::props_lib2::MONKEYFLOWER_BASE);
+    let verge_life = has_model(crate::props_lib2::VERGE_LIFE_BASE);
+    // The cooker retains material records for optional meadow mats even when
+    // it emits no mat vertices. Only compile straw and soil for libraries
+    // that can draw them, including libraries loaded from cache.
+    let mats = library.is_none_or(|lib| {
+        use crate::props_lib2::vegetation_models::{P_MEADOW, P_MEADOW_MAT};
+        let mask = P_MEADOW | P_MEADOW_MAT;
+        lib.vertices.iter().any(|v| {
+            lib.materials.get(v.material as usize).is_none_or(|m| m.flags & mask == mask)
+        })
+    });
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
     let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
@@ -1010,8 +1240,26 @@ pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: boo
     } else { u32::MAX };
     let zoom = crate::impostor_bake::box_zoom();
     let growth = eo_props::survey_models::box_growth();
-    let chain = chain + &format!("const PR_BOX_MODEL: u32 = {box_model}u;\nconst PR_BOX_ZOOM: bool = {zoom};\nconst PR_BOX_GROWTH: bool = {growth};\n")
+    let chain = chain + &format!(
+        "const PR_OPAQUE_FLAGS: u32 = {opaque_flags}u;\n\
+         const PR_OPAQUE_PARK_LEAF: bool = {park_leaf};\n\
+         const PR_SIGN_ATLAS: bool = {sign_atlas};\n\
+         const PR_HAS_MEADOW_MATS: bool = {mats};\n\
+         const PR_BOX_MODEL: u32 = {box_model}u;\n\
+         const PR_BOX_ZOOM: bool = {zoom};\n\
+         const PR_BOX_GROWTH: bool = {growth};\n"
+    )
         + crate::wgsl!("box_detail.wgsl");
+    let chain = if crate::look::shader_features().tree_tone {
+        use crate::props_lib2::{TEA_TREE_BASE, WORN_TURF_BASE, arbor_models::ARBOR_BASE, vegetation_models::*};
+        chain + &format!(
+            "const PR_TONE_ARBOR: u32 = {ARBOR_BASE}u;\nconst PR_TONE_GARDEN: u32 = {V_GARDEN_TREE}u;\n\
+             const PR_TONE_LAWN: u32 = {V_LAWN}u;\nconst PR_TONE_SPECIMEN: u32 = {V_SPECIMEN}u;\n\
+             const PR_TONE_TEA: u32 = {TEA_TREE_BASE}u;\nconst PR_TONE_TURF: u32 = {WORN_TURF_BASE}u;\n"
+        )
+    } else {
+        chain
+    };
     let boats = crate::props_lib2::BOAT_BASE..crate::props_lib2::SIGN_MODEL_BASE;
     let verge_base = crate::props_lib2::VERGE_LIFE_BASE;
     let blackbird_base = verge_base + eo_landmarks::park_verge_life::Form::Cock as u32;
@@ -1421,10 +1669,16 @@ pub(crate) fn leaf_pbr_source() -> String {
 }
 
 pub(crate) fn leaf_pbr_source_for(diag: u32) -> String {
-    let leaf = marker_select(crate::wgsl!("props_leaf_pbr.wgsl"), "ld", diag != 0);
-    let leaf = if diag != 0 { format!("// generated by props.rs leaf_pbr_source (`--leaf-diag {diag}`)\nconst LP_DIAG: u32 = {diag}u;\n{leaf}") } else { leaf };
-    let draw = format!("{}\n{}", crate::props_yards::draw_wgsl(), leaf);
-    format!("{}\n{}\n{}", crate::look::props_city_base_source(), pr_types_src(), signal_light_select(&crate::look::sf_select(&draw)))
+    let mut leaf_features = crate::look::shader_features();
+    leaf_features.street &= !(crate::look::AGED_SIGNS | crate::look::STREETSCAPE_LOOK);
+    crate::look::with_shader_features(leaf_features, || {
+        let leaf = marker_select(crate::wgsl!("props_leaf_pbr.wgsl"), "ld", diag != 0);
+        let leaf = if diag != 0 { format!("// generated by props.rs leaf_pbr_source (`--leaf-diag {diag}`)\nconst LP_DIAG: u32 = {diag}u;\n{leaf}") } else { leaf };
+        let raw = crate::props_yards::draw_wgsl_with(false, false, false, false, None, false);
+        let stripped = marker_select(&marker_select(&marker_select(&raw, "po", false), "pc", false), "sl", false);
+        let draw = format!("{stripped}\n{leaf}");
+        format!("{}\n{}\n{}", crate::look::props_city_base_source(), pr_types_src(), crate::look::sf_select(&draw))
+    })
 }
 
 /// (`--signal-light`) The occlusion pass's constants (look.rs `ao_shader_source`): the marked
@@ -1500,6 +1754,7 @@ pub struct PropsInit {
     pub main_bgl: wgpu::BindGroupLayout,
     pub shadow_views: wgpu::Buffer,
     pub late_bgl: wgpu::BindGroupLayout,
+    pub rt_receivers: bool,
     pub sample_count: u32,
     pub debug_ids: bool,
 }
@@ -1678,6 +1933,8 @@ pub struct PropsGpu {
     opaque: wgpu::RenderPipeline,
     cutout: wgpu::RenderPipeline,
     opaque_fade: wgpu::RenderPipeline,
+    /// Opaque list and its cross-fade pair, using the city's attached G-buffer.
+    receivers: Option<[wgpu::RenderPipeline; 2]>,
     boat_glass: Option<(wgpu::RenderPipeline, u32)>,
     cutout_fade: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
@@ -1841,8 +2098,9 @@ fn texture_array_normal_orm(
     };
     let t_nor = make_tex("prop-normal");
     let t_orm = make_tex("prop-orm");
+    let filter = if crate::look::shader_features().physical_materials { MipFilter::Orm } else { MipFilter::Linear };
     for (layer, (n_data, o_data)) in normals.iter().zip(orms.iter()).enumerate() {
-        let (n_chain, o_chain) = crate::authored::mip_chain_normal_orm(n_data, o_data, res as usize);
+        let (n_chain, o_chain) = crate::authored::mip_chain_normal_orm_with_filter(n_data, o_data, res as usize, filter);
         for mip in 0..(mips as usize).min(n_chain.len()).min(o_chain.len()) {
             let r = (res >> mip).max(1);
             let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r * 4), rows_per_image: Some(r) };
@@ -1865,7 +2123,10 @@ fn texture_array_normal_orm(
     (t_nor, bytes, t_orm, bytes)
 }
 
-fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, format: wgpu::TextureFormat, res: u32, layers: &[&[u8]], keep_alpha_coverage: Option<(&[usize], f32)>) -> (wgpu::Texture, u64) {
+use crate::authored::MipFilter;
+
+fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, filter: MipFilter, res: u32, layers: &[&[u8]], keep_alpha_coverage: Option<(&[usize], f32)>) -> (wgpu::Texture, u64) {
+    let format = if filter == MipFilter::Color { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
     let mips = res.ilog2() + 1;
     let n = layers.len().max(1) as u32;
     let t = d.create_texture(&wgpu::TextureDescriptor {
@@ -1878,9 +2139,8 @@ fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, format: wgpu::T
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let srgb = format == wgpu::TextureFormat::Rgba8UnormSrgb;
     for (layer, data) in layers.iter().enumerate() {
-        let mut chain = crate::authored::mip_chain(data, res as usize, srgb);
+        let mut chain = crate::authored::filtered_mips(data, res as usize, filter);
         // alpha-tested foliage keeps its mip 0 coverage at every mip
         // (else the crowns thin out with distance as the alpha averages down).
         if let Some((ls, test)) = keep_alpha_coverage {
@@ -1929,6 +2189,8 @@ fn preserve_coverage(chain: &mut [Vec<u8>], res: usize, test: f32) {
 
 /// What the props' and agents' group 0 binds, kept so it can be bound again with the CC0 sets.
 pub(super) struct DrawParts {
+    /// Only vehicle materials reference the optional extension atlas.
+    pub(super) gltf_maps: Option<wgpu::TextureView>,
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) frame: wgpu::Buffer,
     pub(super) objects: wgpu::Buffer,
@@ -1951,26 +2213,30 @@ impl DrawParts {
             Some((m, s, l)) => ([&m[0], &m[1], &m[2]], s, l),
             None => ([&self.cc0_tex, &self.cc0_tex, &self.cc0_tex], &self.sampler, &self.cc0_layers),
         };
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: self.objects.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: self.materials.as_entire_binding() },
+            tv(3, &self.kit[0]),
+            tv(4, &self.kit[1]),
+            tv(5, &self.kit[2]),
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            tv(14, &self.probe),
+            wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            wgpu::BindGroupEntry { binding: 16, resource: self.probe_sh.as_entire_binding() },
+            tv(17, mat[0]),
+            tv(18, mat[1]),
+            tv(19, mat[2]),
+            wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(samp) },
+            wgpu::BindGroupEntry { binding: 22, resource: layers.as_entire_binding() },
+        ];
+        if let Some(view) = &self.gltf_maps {
+            entries.push(tv(42, view));
+        }
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: self.objects.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: self.materials.as_entire_binding() },
-                tv(3, &self.kit[0]),
-                tv(4, &self.kit[1]),
-                tv(5, &self.kit[2]),
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                tv(14, &self.probe),
-                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 16, resource: self.probe_sh.as_entire_binding() },
-                tv(17, mat[0]),
-                tv(18, mat[1]),
-                tv(19, mat[2]),
-                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(samp) },
-                wgpu::BindGroupEntry { binding: 22, resource: layers.as_entire_binding() },
-            ],
+            entries: &entries,
         })
     }
 
@@ -2173,7 +2439,7 @@ impl PropsGpu {
                 }
             }
         }
-        let (t_alb, b0) = texture_array(d, q, "prop-albedo", wgpu::TextureFormat::Rgba8UnormSrgb, crate::props_lib::ALBEDO_RES, &alb, (!cov_layers.is_empty()).then_some((cov_layers.as_slice(), lib.alpha_test)));
+        let (t_alb, b0) = texture_array(d, q, "prop-albedo", MipFilter::Color, crate::props_lib::ALBEDO_RES, &alb, (!cov_layers.is_empty()).then_some((cov_layers.as_slice(), lib.alpha_test)));
         let (t_nor, b1, t_orm, b2) = texture_array_normal_orm(d, q, crate::props_lib::AUX_RES, &nor, &orm);
         // Restore coverage only for the vegetation atlases, including on a warm library load.
         let big: Vec<&[u8]> = lib.big_layers.iter().map(|l| l.as_slice()).collect();
@@ -2182,9 +2448,9 @@ impl PropsGpu {
         let (t_big, b3) = if big_ok {
             use crate::props_lib2::survey_models;
             let coverage: &[usize] = if survey_models::has_sprays(&lib.big_layers, &lib.materials) { &[0, survey_models::SPRAY_LAYER] } else { &[0] };
-            texture_array(d, q, "prop-big", wgpu::TextureFormat::Rgba8UnormSrgb, crate::props_lib::BIG_RES, &big, Some((coverage, lib.alpha_test)))
+            texture_array(d, q, "prop-big", MipFilter::Color, crate::props_lib::BIG_RES, &big, Some((coverage, lib.alpha_test)))
         } else {
-            texture_array(d, q, "prop-big", wgpu::TextureFormat::Rgba8UnormSrgb, 4, &[&fallback, &fallback, &fallback], None)
+            texture_array(d, q, "prop-big", MipFilter::Color, 4, &[&fallback, &fallback, &fallback], None)
         };
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
@@ -2259,8 +2525,7 @@ impl PropsGpu {
         let ti = lib.models.iter().any(|m| m.cast[2] != 0);
         let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
         let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
-        let has_model = |id: u32| lib.models.get(id as usize).is_some_and(|model| model.meshes[0] != crate::props_lib::NONE);
-        let prop_types = pr_types_src_with(has_model(crate::props_lib2::HUMMINGBIRD), has_model(crate::props_lib2::MONKEYFLOWER_BASE), has_model(crate::props_lib2::VERGE_LIFE_BASE));
+        let prop_types = pr_types_src_with(Some(lib));
         let cull_src = offsets_source(lp_first, ti, glass_commands > 0, capacity);
         let plain_src = format!("{prop_types}\n{cull_src}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
         let hzb_tail = format!(
@@ -2371,6 +2636,7 @@ impl PropsGpu {
             view_formats: &[],
         });
         let draw_parts = DrawParts {
+            gltf_maps: None,
             layout: draw_bgl.clone(),
             frame: frame.clone(),
             objects: objects.clone(),
@@ -2383,10 +2649,23 @@ impl PropsGpu {
             cc0_layers: empty("prop-cc0-layers-stand-in", 64, U::STORAGE),
         };
         let draw_bg = draw_parts.bind_with_decals(d, "prop-draw-bg", None);
-        let opaque_src = prop_draw_source_split(&prop_types, true);
-        let cutout_src = prop_draw_source_split(&prop_types, false);
+        // Split opaque and alpha-cutout prop pipelines into dedicated shader modules: opaque keeps
+        // signal optics, `--aged-signs`, yards, chain-link, and street furniture while stripping
+        // cutout-only foliage/crown/leaf-shape paths; cutout strips all opaque-only branches and
+        // folds `SF_AGED_SIGNS = false` so Apple Metal's AGX compiler stays well within IR limits.
+        // Only the immutable material tags and procedural sign backs can
+        // request brushing. Sign plates can occur in either draw range.
+        let mut features = crate::look::shader_features();
+        features.brushed_metal &= features.street & (crate::look::AGED_SIGNS | crate::look::STREETSCAPE_LOOK) != 0
+            || features.aaa_buildings & crate::look::AAA_DETAIL != 0
+            || lib.materials.iter().any(|m| {
+                crate::props_lib::surface_tag_of(m.flags) == crate::props_lib::SURFACE_TAG_BRUSHED_METAL
+            });
+        let (opaque_src, cutout_src) = crate::look::with_shader_features(features, || {
+            (prop_opaque_source_with(&prop_types), prop_cutout_source_with(&prop_types))
+        });
         let opaque_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_opaque.wgsl"), source: wgpu::ShaderSource::Wgsl(opaque_src.as_str().into()) });
-        let cutout_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_cutout.wgsl"), source: wgpu::ShaderSource::Wgsl(cutout_src.into()) });
+        let cutout_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_cutout.wgsl"), source: wgpu::ShaderSource::Wgsl(cutout_src.as_str().into()) });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("prop-draw-layout"),
             bind_group_layouts: &[Some(&draw_bgl), Some(&pi.main_bgl), Some(&data_bgl)],
@@ -2401,7 +2680,7 @@ impl PropsGpu {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 28, shader_location: 5 }, // wind weight
         ];
         let stride = std::mem::size_of::<crate::props_lib::PropVertex>() as u64;
-        let make_in = |module: &wgpu::ShaderModule, label: &str, fs_entry: &str, glass: bool| {
+        let make = |module: &wgpu::ShaderModule, label: &str, fs_entry: &str, glass: bool, mrt: Option<&[Option<wgpu::ColorTargetState>]>| {
             let color = wgpu::ColorTargetState {
                 format: crate::look::HDR_FORMAT,
                 blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -2433,19 +2712,36 @@ impl PropsGpu {
                     module,
                     entry_point: Some(&entry_name),
                     compilation_options: Default::default(),
-                    targets: if debug_ids { &targets_ids } else { &targets },
+                    targets: mrt.unwrap_or(if debug_ids { &targets_ids } else { &targets }),
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let receivers = pi.rt_receivers.then(|| {
+            let src = prop_receiver_source(&opaque_src);
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("props-receivers.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            });
+            let targets = crate::rt_composite::receiver_targets();
+            [
+                make(&module, "prop-receiver", "fs_rtg", false, Some(&targets)),
+                make(&module, "prop-receiver-fade", "prop_fade_rtg", false, Some(&targets)),
+            ]
+        });
+        let make_in = |module: &wgpu::ShaderModule, label: &str, fs: &str, glass: bool| make(module, label, fs, glass, None);
         let boat_glass = (glass_commands > 0).then(|| (make_in(&opaque_mod, "marine-glass", "prop_fs_marine_glass", true), glass_commands));
         let prop_t0 = std::time::Instant::now();
         let opaque = make_in(&opaque_mod, "prop-opaque", "prop_fs", false);
         if crate::perf_log::tag_on(crate::perf_log::Tag::Shader) {
             crate::perf_log::log_shader("prop-opaque", &opaque_src, prop_t0.elapsed().as_secs_f64() * 1e3);
         }
+        let cut_t0 = std::time::Instant::now();
         let cutout = make_in(&cutout_mod, "prop-cutout", "prop_fs_cut", false);
+        if crate::perf_log::tag_on(crate::perf_log::Tag::Shader) {
+            crate::perf_log::log_shader("prop-cutout", &cutout_src, cut_t0.elapsed().as_secs_f64() * 1e3);
+        }
         let opaque_fade = make_in(&opaque_mod, "prop-opaque-fade", "prop_fs_fade", false);
         let cutout_fade = make_in(&cutout_mod, "prop-cutout-fade", "prop_fs_cut_fade", false);
         // (`--leaf-pbr`) the leaf pipeline and its fade pair, in a module of their own
@@ -2723,6 +3019,7 @@ impl PropsGpu {
             opaque,
             cutout,
             opaque_fade,
+            receivers,
             boat_glass,
             cutout_fade,
             shadow,
@@ -3259,25 +3556,50 @@ impl PropsGpu {
         }
     }
 
-    /// Inside the (late) city pass, after the opaque city list. Leaves the
-    /// props vertex and index buffers bound: the caller binds its own again.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        if !self.active.load(Ordering::Relaxed) {
-            return;
-        }
+    fn bind_draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &self.data_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_pipeline(&self.opaque);
+    }
+
+    /// Draw the opaque lists once, alongside the city's reflection receivers.
+    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let Some([opaque, fade]) = &self.receivers else { return };
+        if !self.active.load(Ordering::Relaxed) { return; }
+        self.bind_draw(pass, look);
+        pass.set_pipeline(opaque);
         self.draw_list(pass, 0);
+        pass.set_pipeline(fade);
+        self.draw_list(pass, 8);
+        self.draw_list(pass, 10);
+    }
+
+    /// Without the G-buffer the camera pass still draws the full list.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        self.draw_color(pass, look, true);
+    }
+
+    pub(crate) fn draw_rest(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        self.draw_color(pass, look, self.receivers.is_none());
+    }
+
+    fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool) {
+        if !self.active.load(Ordering::Relaxed) { return; }
+        self.bind_draw(pass, look);
+        if opaque {
+            pass.set_pipeline(&self.opaque);
+            self.draw_list(pass, 0);
+        }
         pass.set_pipeline(&self.cutout);
         self.draw_list(pass, 1);
         // the cross-fade pair (leaving level 8/9, arriving level 10/11).
-        pass.set_pipeline(&self.opaque_fade);
-        self.draw_list(pass, 8);
-        self.draw_list(pass, 10);
+        if opaque {
+            pass.set_pipeline(&self.opaque_fade);
+            self.draw_list(pass, 8);
+            self.draw_list(pass, 10);
+        }
         pass.set_pipeline(&self.cutout_fade);
         self.draw_list(pass, 9);
         self.draw_list(pass, 11);

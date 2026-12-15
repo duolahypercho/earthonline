@@ -5,13 +5,10 @@
 //! its node transform (translation * rotation * scale, parents first), the
 //! POSITION and NORMAL attributes and the indices; every material's name and
 //! its PBR factors (base colour, metallic, roughness, emissive, alpha mode).
-//! The building GLBs carry no textures and no texture references (checked on
-//! all 1,958 files: 0 images, 0 textures); their surfaces are the authored
-//! kit's procedural maps, chosen by material name (see `kit`).
+//! Most building GLBs use the kit's procedural maps, chosen by material name.
+//! Materials keep the UV sets used by their glTF texture maps.
 //!
-//! What is dropped: nodes named `shadow-proxy*` (the JS runtime takes them off
-//! the main camera's layer: they are shadow-only casters) and TEXCOORD/COLOR
-//! attributes (no texture reads them).
+//! Nodes named `shadow-proxy*` are shadow-only casters and are excluded.
 
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{Mat3, Mat4, Vec3};
@@ -19,6 +16,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 use crate::manifest::AssetRef;
+use crate::material_extensions::{self, ExtensionMap, ExternalImage, MapReader, MapSource};
 
 /// Lower-case hex SHA-256.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -49,6 +47,22 @@ pub fn verify_bytes(bytes: &[u8], asset: &AssetRef) -> Result<()> {
     Ok(())
 }
 
+/// Opaque material finish lane shared by the city and moving model cooks.
+/// Negative codes cannot be mistaken for glass transmission.
+pub const BRUSHED_FINISH: f32 = -256.;
+
+/// A brushed finish is an explicit manufacturing process. A metal name alone
+/// does not imply a direction, nor does a folder or an atlas containing steel.
+pub fn is_brushed(name: &str) -> bool {
+    let key = name.split('|').next().unwrap_or_default();
+    let leaf = key.rsplit('/').next().unwrap_or_default();
+    let base = leaf.split(['@', '*', '~']).next().unwrap_or_default();
+    let tag = base.rsplit(':').next().unwrap_or_default().trim();
+    ["brushed-stainless", "brushed-steel", "brushed-metal", "brushed-aluminium", "brushed-aluminum"]
+        .iter()
+        .any(|kind| tag.eq_ignore_ascii_case(kind))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AlphaMode {
@@ -59,6 +73,8 @@ pub enum AlphaMode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CookedMaterial {
+    pub extensions: crate::material_extensions::MaterialExtensions,
+    pub extension_maps: Vec<ExtensionMap>,
     pub name: String,
     pub base_color: [f32; 4],
     pub metallic: f32,
@@ -73,6 +89,8 @@ pub struct CookedMaterial {
 impl CookedMaterial {
     fn default_material() -> Self {
         Self {
+            extensions: Default::default(),
+            extension_maps: Vec::new(),
             name: String::new(),
             base_color: [1.0; 4],
             metallic: 1.0,
@@ -101,6 +119,9 @@ pub struct CookedPart {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CookedModel {
     pub positions: Vec<[f32; 3]>,
+    /// Indexed by vertex. Each UV set is empty unless a drawn material uses it.
+    pub uv0: Vec<[f32; 2]>,
+    pub uv1: Vec<[f32; 2]>,
     /// Unit normals packed as snorm8 x 3 (w = 0).
     pub normals: Vec<u32>,
     pub indices: Vec<u32>,
@@ -385,6 +406,8 @@ fn materials_of(doc: &gltf::Document) -> Vec<CookedMaterial> {
                 metallic = 0.0;
             }
             CookedMaterial {
+                extensions: crate::material_extensions::MaterialExtensions::read(&m),
+                extension_maps: Vec::new(),
                 name,
                 base_color,
                 metallic,
@@ -448,9 +471,18 @@ fn check_stride(accessor: &gltf::Accessor<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Parse a (verified) GLB and flatten it.
+/// Parse a (verified) GLB and flatten it. In-memory inputs must be self-contained.
 pub fn cook_glb(bytes: &[u8]) -> Result<CookedModel> {
+    cook_mesh_colored(bytes, None, None, None, None, None, None, MapSource::All)
+}
+
+/// For a custom material pipeline that already resolves the five core textures.
+pub fn cook_glb_extensions_only(bytes: &[u8]) -> Result<CookedModel> {
     cook_mesh(bytes, None, None, None, None, None)
+}
+
+pub(crate) fn cook_file(bytes: &[u8], directory: &Path, images: &mut Vec<ExternalImage>) -> Result<CookedModel> {
+    cook_mesh_colored(bytes, None, None, None, None, None, None, MapSource::Verified(directory, images))
 }
 
 /// Return the first texture coordinates in the same vertex order as the cooked mesh.
@@ -505,24 +537,30 @@ pub fn cook_furnished_glb_filtered(
 }
 
 fn cook_mesh(bytes: &[u8], uv: Option<&mut Vec<[f32; 2]>>, visibility: Option<&mut Vec<f32>>, cut: Option<&mut CutPattern>, placements: Option<&std::collections::HashMap<String, Mat4>>, omit_mesh: Option<&dyn Fn(&str) -> bool>) -> Result<CookedModel> {
-    cook_mesh_colored(bytes, uv, visibility, cut, placements, omit_mesh, None)
+    cook_mesh_colored(bytes, uv, visibility, cut, placements, omit_mesh, None, MapSource::ExtensionsOnly)
 }
 
 /// Return each vertex's first colour (COLOR_0, linear RGB) in the same vertex order as the cooked mesh: a baked
 /// light per vertex (the Embarcadero station's Cycles bake). A primitive without COLOR_0 is refused.
 pub fn cook_glb_with_colors(bytes: &[u8]) -> Result<(CookedModel, Vec<[f32; 3]>)> {
     let mut colors = Vec::new();
-    let model = cook_mesh_colored(bytes, None, None, None, None, None, Some(&mut colors))?;
+    let model = cook_mesh_colored(bytes, None, None, None, None, None, Some(&mut colors), MapSource::ExtensionsOnly)?;
     Ok((model, colors))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visibility: Option<&mut Vec<f32>>, mut cut: Option<&mut CutPattern>, placements: Option<&std::collections::HashMap<String, Mat4>>, omit_mesh: Option<&dyn Fn(&str) -> bool>, mut colors: Option<&mut Vec<[f32; 3]>>) -> Result<CookedModel> {
-    let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
+fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visibility: Option<&mut Vec<f32>>, mut cut: Option<&mut CutPattern>, placements: Option<&std::collections::HashMap<String, Mat4>>, omit_mesh: Option<&dyn Fn(&str) -> bool>, mut colors: Option<&mut Vec<[f32; 3]>>, source: MapSource<'_>) -> Result<CookedModel> {
+    let gltf = material_extensions::parse_glb(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
     let blob = gltf.blob.as_deref();
     let doc = &gltf.document;
     let mut model = CookedModel::default();
     let mut materials = materials_of(doc);
+    if doc.textures().len() != 0 || material_extensions::has_maps(doc) {
+        let mut images = MapReader::with_source(doc, blob.unwrap_or_default(), source);
+        for (material, input) in materials.iter_mut().zip(doc.materials()) {
+            material.extension_maps = images.read(&input)?;
+        }
+    }
     let default_material = materials.len() as u32;
     let mut used_default = false;
     let mut prims: Vec<PrimOut> = Vec::new();
@@ -596,17 +634,25 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
                     colors.push([rgba[0], rgba[1], rgba[2]]);
                 }
             }
-            if let Some(uv) = uv.as_deref_mut() {
-                let allow_auto_uv = crate::mesh_polish::auto_uv_enabled() && visibility.is_none() && cut.is_none();
+            let maps = p.material().index().map(|i| materials[i].extension_maps.as_slice()).unwrap_or_default();
+            for (set, output) in [(0, &mut model.uv0), (1, &mut model.uv1)] {
+                // A custom UV0 bake may coexist with a glTF extension on UV1.
+                // Preserve both in the shared record used by the draw path.
+                let mapped = maps.iter().any(|m| m.uv_set == set)
+                    || (set == 0 && uv.is_some() && maps.iter().any(|m| m.uv_set == 1));
+                if !mapped && !(set == 0 && uv.is_some()) { continue; }
+                let allow_auto_uv = set == 0 && !mapped && crate::mesh_polish::auto_uv_enabled()
+                    && visibility.is_none() && cut.is_none();
                 if allow_auto_uv && p.get(&gltf::Semantic::TexCoords(0)).is_none() {
-                    uv.resize(end as usize, [0.0, 0.0]);
-                } else {
-                    for coord in reader.read_tex_coords(0).context("primitive without readable TEXCOORD_0")?.into_f32() {
-                        if !allow_auto_uv {
-                            anyhow::ensure!(coord.iter().all(|v| v.is_finite()), "non-finite TEXCOORD_0");
-                        }
-                        uv.push(coord);
-                    }
+                    if let Some(out) = uv.as_deref_mut() { out.resize(end as usize, [0.; 2]); }
+                    continue;
+                }
+                if mapped { output.resize(base as usize, [0.; 2]); }
+                let coords = reader.read_tex_coords(set).with_context(|| format!("primitive without readable TEXCOORD_{set}"))?;
+                for coord in coords.into_f32() {
+                    anyhow::ensure!(allow_auto_uv || coord.iter().all(|v| v.is_finite()), "non-finite TEXCOORD_{set}");
+                    if mapped { output.push(coord); }
+                    if set == 0 && let Some(out) = uv.as_deref_mut() { out.push(coord); }
                 }
             }
             if let Some(values) = visibility.as_deref_mut() {
@@ -651,6 +697,9 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
             model.primitives += 1;
             prims.push(PrimOut { material, indices });
         }
+    }
+    for coords in [&mut model.uv0, &mut model.uv1] {
+        if !coords.is_empty() { coords.resize(model.positions.len(), [0.; 2]); }
     }
     if used_default {
         materials.push(CookedMaterial::default_material());
@@ -758,7 +807,9 @@ pub struct GlbCounts {
 /// What a GLB's JSON chunk says, without reading or checking its binary chunk.
 pub struct GlbHeader {
     pub counts: GlbCounts,
-    /// Same order and values `cook_glb` gives (default material appended last if used).
+    /// The renderer can request the verified model before resolving textured materials.
+    pub has_extension_maps: bool,
+    /// Material factors in cooked order. Image bytes require a verified load.
     pub materials: Vec<CookedMaterial>,
 }
 
@@ -821,7 +872,8 @@ pub fn peek_header(path: &Path) -> Result<GlbHeader> {
         c.materials += 1;
         materials.push(CookedMaterial::default_material());
     }
-    Ok(GlbHeader { counts: c, materials })
+    let has_extension_maps = material_extensions::has_maps(&doc);
+    Ok(GlbHeader { counts: c, materials, has_extension_maps })
 }
 
 #[cfg(test)]
@@ -831,7 +883,7 @@ mod geometry_tests {
 
     // Two primitives sharing a material. The second starts at vertex 3
     // after batching, where a stray index in the first can appear valid.
-    fn fixture(change: impl FnOnce(&mut Value, &mut [u8])) -> Vec<u8> {
+    fn fixture(change: impl FnOnce(&mut Value, &mut Vec<u8>)) -> Vec<u8> {
         let mut bin = Vec::new();
         for f in [
             0.0_f32, 0., 0., 1., 0., 0., 0., 1., 0., // positions
@@ -862,6 +914,230 @@ mod geometry_tests {
             json: serde_json::to_vec(&doc).unwrap().into(),
             bin: Some(bin.into()),
         }.to_vec().unwrap()
+    }
+
+    fn map_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut png = png::Encoder::new(&mut bytes, 2, 1);
+        png.set_color(png::ColorType::Rgba);
+        png.set_depth(png::BitDepth::Eight);
+        png.write_header().unwrap().write_image_data(&[128, 16, 200, 96, 255, 255, 90, 128]).unwrap();
+        bytes
+    }
+
+    fn mapped_triangle(modify: impl FnOnce(&mut Value)) -> Vec<u8> {
+        fixture(|doc, bin| {
+            let offset = bin.len();
+            bin.extend(map_png());
+            doc["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":bin.len()-offset}));
+            doc["buffers"][0]["byteLength"] = json!(bin.len());
+            doc["images"] = json!([{"bufferView":1,"mimeType":"image/png"}]);
+            doc["samplers"] = json!([{"wrapS":33071,"wrapT":33648}]);
+            doc["textures"] = json!([{"sampler":0,"source":0}]);
+            let extensions = json!(["KHR_materials_specular", "KHR_texture_transform"]);
+            doc["extensionsUsed"] = extensions.clone();
+            doc["extensionsRequired"] = extensions;
+            doc["materials"] = json!([{"extensions":{"KHR_materials_specular":{
+                "specularTexture":{"index":0},
+                "specularColorTexture":{"index":0,"texCoord":1,"extensions":{
+                    "KHR_texture_transform":{"texCoord":0, "scale":[2.,0.5], "offset":[0.25,0.5],
+                                             "rotation":std::f32::consts::FRAC_PI_2}
+                }}
+            }}}]);
+            let primitives = &mut doc["meshes"][0]["primitives"];
+            primitives[0]["attributes"].as_object_mut().unwrap().remove("TEXCOORD_0");
+            primitives[1]["material"] = json!(0);
+            modify(doc);
+        })
+    }
+
+    #[test]
+    fn advanced_pbr_maps_keep_their_channels_uvs_and_shared_image_through_cache() {
+        use crate::material_extensions::MapKind;
+        let model = cook_glb(&mapped_triangle(|_| {})).unwrap();
+        assert_eq!(&model.uv0[..3], &[[0.; 2]; 3]);
+        assert_eq!(&model.uv0[3..], &[[-1., 0.], [2., 0.], [0., 1.]]);
+        let encoded = crate::cache::encode(&model);
+        let cached = crate::cache::decode(&encoded).unwrap();
+        assert_eq!(model, cached);
+        assert!(crate::cache::decode(&encoded[..encoded.len()-1]).is_err());
+        for m in [model, cached] {
+            let maps = &m.materials[0].extension_maps;
+            assert_eq!(maps.len(), 2);
+            let strength = maps.iter().find(|t| t.kind == MapKind::Specular).unwrap();
+            let tint = maps.iter().find(|t| t.kind == MapKind::SpecularColor).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&strength.rgba, &tint.rgba));
+            assert_eq!(strength.wrap, [1, 2]);
+            let sample = strength.sample([-1., 0.5]);
+            assert!((sample[0] - 128./255.).abs() < 1e-6);
+            assert!((sample[3] - 96./255.).abs() < 1e-6);
+            let colour = tint.sample([0., 0.]);
+            assert!((colour[0] - 0.21586).abs() < 1e-5);
+            assert!((colour[3] - sample[3]).abs() < 1e-6);
+            // Rotation maps -V to +U. Filter the two neighbouring samples in linear space.
+            assert!((tint.sample([0., -0.5])[0] - (1. + colour[0]) * 0.5).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn advanced_pbr_refuses_unsupported_or_incomplete_extension_inputs() {
+        let unsupported = mapped_triangle(|doc| doc["extensionsRequired"] = json!(["UNKNOWN_extension"]));
+        assert!(cook_glb(&unsupported).is_err());
+        let no_uv = mapped_triangle(|doc| {
+            doc["meshes"][0]["primitives"][1]["attributes"].as_object_mut().unwrap().remove("TEXCOORD_0");
+        });
+        assert!(cook_glb(&no_uv).is_err());
+        let external = mapped_triangle(|doc| doc["images"][0] = json!({"uri":"outside.png"}));
+        assert!(cook_glb(&external).is_err());
+        let missing = mapped_triangle(|doc| {
+            doc["materials"][0]["extensions"]["KHR_materials_specular"]["specularTexture"]["index"] = json!(1);
+        });
+        assert!(cook_glb(&missing).is_err());
+    }
+
+    #[test]
+    fn advanced_pbr_core_and_scatter_maps_use_both_uv_sets_and_keep_alpha_modes() {
+        use crate::material_extensions::MapKind;
+        let bytes = mapped_triangle(|doc| {
+            doc["accessors"].as_array_mut().unwrap().push(json!({
+                "bufferView":0,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC2"
+            }));
+            doc["meshes"][0]["primitives"][1]["attributes"]["TEXCOORD_1"] = json!(4);
+            doc["extensionsRequired"] = json!(["KHR_materials_scatter", "KHR_texture_transform"]);
+            doc["extensionsUsed"] = doc["extensionsRequired"].clone();
+            doc["materials"][0] = json!({
+                "alphaMode":"MASK","alphaCutoff":0.375,
+                "pbrMetallicRoughness":{
+                    "baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"texCoord":1,"offset":[0.25,0.5]}}},
+                    "metallicRoughnessTexture":{"index":0}
+                },
+                "normalTexture":{"index":0,"scale":0.5},
+                "occlusionTexture":{"index":0,"texCoord":1,"strength":0.75},
+                "emissiveTexture":{"index":0},
+                "extensions":{"KHR_materials_scatter":{
+                    "multiscatterColorFactor":[0.5,0.25,0.125],"scatterStrengthFactor":0.3,"scatterAnisotropy":-0.6,
+                    "scatterStrengthTexture":{"index":0,"texCoord":1},"multiscatterColorTexture":{"index":0}
+                }}
+            });
+        });
+        let cooked = cook_glb(&bytes).unwrap();
+        let model = crate::cache::decode(&crate::cache::encode(&cooked)).unwrap();
+        assert_eq!(model, cooked);
+        assert_eq!(&model.uv1[3..], &[[0., 0.], [1., 0.], [0., 1.]]);
+        assert_eq!(&model.uv0[3..], &[[-1., 0.], [2., 0.], [0., 1.]]);
+        let material = &model.materials[0];
+        let volume = material.extensions.scatter_row().unwrap();
+        assert_eq!(volume.a, [0.5, 0.25, 0.125, 0.3]);
+        assert_eq!(volume.b, [-0.6, 0., 0., 21.]);
+        assert!(model.materials[1].extensions.scatter_row().is_none());
+        let maps = &material.extension_maps;
+        let find = |kind| maps.iter().find(|m| m.kind == kind).unwrap();
+        assert_eq!(maps.len(), 7);
+        assert_eq!(find(MapKind::Normal).normal_scale, 0.5);
+        assert_eq!(find(MapKind::Occlusion).normal_scale, 0.75);
+        assert_eq!(find(MapKind::ScatterStrength).uv_set, 1);
+        assert_eq!(find(MapKind::MetallicRoughness).uv_set, 0);
+        assert!(find(MapKind::Emissive).kind.is_srgb() && find(MapKind::MultiscatterColor).kind.is_srgb());
+        let mut atlas = crate::extension_atlas::Atlas::default();
+        for (map, descriptor) in maps.iter().zip(atlas.descriptors(maps)) {
+            let base = map.kind == MapKind::BaseColor;
+            if base { assert_eq!((map.uv_set, map.offset), (1, [0.25, 0.5])); }
+            assert_eq!(descriptor.extra[0], if base { 0.375 } else { 0. });
+            assert_eq!(descriptor.c[3], map.uv_set as f32);
+        }
+        assert_eq!(atlas.images.len(), 2);
+    }
+
+    fn image_uri_triangle(image: Value, mode: &str, set: u32) -> Vec<u8> {
+        mapped_triangle(|doc| {
+            doc["images"][0] = image;
+            let attributes = &mut doc["meshes"][0]["primitives"][1]["attributes"];
+            attributes.as_object_mut().unwrap().remove("TEXCOORD_0");
+            attributes["TEXCOORD_1"] = json!(2);
+            doc["materials"][0] = json!({"alphaMode":mode, "pbrMetallicRoughness":{
+                "baseColorTexture":{"index":0, "texCoord":set}
+            }});
+        })
+    }
+
+    #[test]
+    fn advanced_pbr_data_uri_supports_uv1_without_uv0() {
+        let png = map_png();
+        let mut data = String::from("data:image/png;base64,");
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for block in png.chunks(3) {
+            let bits = block.iter().fold(0u32, |bits, &x| bits * 256 + u32::from(x)) << ((3 - block.len()) * 8);
+            for i in 0..4 {
+                let index = (bits >> (6 * (3 - i))) & 63;
+                data.push(if i <= block.len() { ALPHABET[index as usize] as char } else { '=' });
+            }
+        }
+        let image = json!({"uri":data});
+        for (mode, expected) in [("OPAQUE", -2.), ("BLEND", -1.), ("MASK", 0.5)] {
+            let bytes = image_uri_triangle(image.clone(), mode, 1);
+            let model = cook_glb(&bytes).unwrap();
+            assert!(model.uv0.is_empty());
+            assert_eq!(&model.uv1[3..], &[[-1., 0.], [2., 0.], [0., 1.]]);
+            let map = &model.materials[0].extension_maps[0];
+            assert_eq!(map.alpha_cutoff, expected);
+            assert_eq!(&map.rgba[..4], &[128, 16, 200, 96]);
+        }
+        assert!(cook_glb(&image_uri_triangle(image.clone(), "OPAQUE", 0)).is_err());
+        assert!(cook_glb(&image_uri_triangle(image, "OPAQUE", 2)).is_err());
+        let malformed = image_uri_triangle(json!({"uri":"data:image/png;base64,?!"}), "OPAQUE", 1);
+        assert!(cook_glb(&malformed).is_err());
+        assert!(cook_glb_extensions_only(&malformed).unwrap().materials[0].extension_maps.is_empty());
+    }
+
+    #[test]
+    fn advanced_pbr_external_images_recheck_verified_pins_on_cache_hits() {
+        use crate::cache::{load_model, LoadSource};
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("eo-map-test-{}", std::process::id()));
+        let directory = root.join("public/models");
+        let cache = root.join("cache");
+        fs::create_dir_all(directory.join("textures")).unwrap();
+        let png = map_png();
+        let pin = sha256_hex(&png);
+        let external = directory.join("textures/tint colour.png");
+        let outside = root.join("public/other.png");
+        fs::write(&external, &png).unwrap();
+        fs::write(&outside, &png).unwrap();
+        let load = |image: Value| {
+            let bytes = image_uri_triangle(image, "OPAQUE", 1);
+            assert!(cook_glb(&bytes).is_err(), "a byte-only GLB has no authorized external directory");
+            let asset = AssetRef {
+                url: "models/material.glb".into(), sha256: sha256_hex(&bytes),
+                bytes: bytes.len() as u64, storey: None,
+            };
+            fs::write(asset.path(&root), bytes).unwrap();
+            load_model(&root, Some(&cache), &asset)
+        };
+        let uri = "textures/tint%20colour.png";
+        let image = json!({"uri":uri,"extras":{"sha256":pin}});
+        let bytes = image_uri_triangle(image.clone(), "OPAQUE", 1);
+        let gltf = material_extensions::parse_glb(&bytes).unwrap();
+        let mut files = Vec::new();
+        let mut reader = MapReader::new(&gltf.document, gltf.blob.as_deref().unwrap()).verified(&directory, &mut files);
+        assert_eq!(reader.read(&gltf.materials().next().unwrap()).unwrap().len(), 1);
+        assert_eq!(files[0].read(&directory).unwrap(), png);
+        let (cold, source) = load(image.clone()).unwrap();
+        assert_eq!(source, LoadSource::Cooked);
+        let (warm, source) = load(image.clone()).unwrap();
+        assert_eq!(source, LoadSource::Cache);
+        assert_eq!(cold, warm);
+        fs::write(&external, [png.as_slice(), &[0]].concat()).unwrap();
+        assert!(load(image.clone()).is_err(), "stale cache accepted changed texture");
+        fs::write(&external, &png).unwrap();
+        assert!(load(json!({"uri":uri})).is_err());
+        assert!(load(json!({"uri":"%2e%2e/other.png","extras":{"sha256":pin}})).is_err());
+        #[cfg(unix)]
+        {
+            fs::remove_file(&external).unwrap();
+            std::os::unix::fs::symlink(outside, external).unwrap();
+            assert!(load(image).is_err(), "symlink accepted through warm cache");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1177,5 +1453,38 @@ mod geometry_tests {
         crate::mesh_polish::set_auto_uv(true);
         let (_, auto_uvs) = cook_glb_with_uv0(&no_uv_glb).unwrap();
         assert_eq!(auto_uvs, vec![[0.0, 0.0], [2.0, 0.0], [0.0, 3.0]]);
+    }
+}
+
+#[cfg(test)]
+mod advanced_pbr {
+    use super::*;
+
+    #[test]
+    fn material_factors_survive_the_model_cache() {
+        let gltf = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{},{"extensions":{
+            "KHR_materials_specular":{"specularColorFactor":[1.7,0.8,0.6],"specularFactor":0.7},
+            "KHR_materials_clearcoat":{"clearcoatFactor":1,"clearcoatRoughnessFactor":0.08},
+            "KHR_materials_ior":{"ior":1.52},
+            "KHR_materials_anisotropy":{"anisotropyStrength":0.8,"anisotropyRotation":-1.57},
+            "KHR_materials_sheen":{"sheenColorFactor":[1,0,0],"sheenRoughnessFactor":0.4},
+            "KHR_materials_iridescence":{"iridescenceFactor":0.4},
+            "KHR_materials_volume":{"thicknessFactor":0.01,"attenuationColor":[0.5,0.6,0.7],"attenuationDistance":0.1},
+            "KHR_materials_transmission":{"transmissionFactor":0.95},
+            "KHR_materials_dispersion":{"dispersion":0.1},
+            "KHR_materials_diffuse_transmission":{"diffuseTransmissionFactor":0.2}
+        }}]}"#).unwrap();
+        let model = CookedModel { materials: materials_of(&gltf.document), ..Default::default() };
+        let cached = crate::cache::decode(&crate::cache::encode(&model)).unwrap();
+        assert_eq!(cached, model);
+        assert_eq!(cached.materials[0].extensions, Default::default());
+        let p = cached.materials[1].extensions;
+        assert_eq!(p.specular, [1.7, 0.8, 0.6, 0.7]);
+        assert_eq!(p.finish, [1., 0.08, 0.8, -1.57]);
+        assert_eq!(p.sheen, [1., 0., 0., 0.4]);
+        assert_eq!(p.optics, [1.52, 0.95, 0.01, 0.1]);
+        assert_eq!(p.attenuation, [0.5, 0.6, 0.7, 0.1]);
+        assert_eq!(p.film, [0.4, 1.3, 100., 400.]);
+        assert_eq!(p.diffuse, [1., 1., 1., 0.2]);
     }
 }

@@ -2782,6 +2782,7 @@ pub fn shader_source() -> String {
                 camera.push_str(&crate::look::sf_select(crate::wgsl!("look_cine_camera.wgsl")));
                 if features.hyper_tonemap {
                     camera.push_str("\n");
+                    camera.push_str(crate::wgsl!("scene_response.wgsl"));
                     camera.push_str(crate::wgsl!("hyper_tonemap.wgsl"));
                 }
                 camera
@@ -3605,7 +3606,10 @@ mod tests {
                 assert_eq!(camera.contains("cine.cam2.x"), !clear_water);
                 assert_eq!(camera.contains("cam_grain_photoreal("), photoreal && !clear_water);
                 assert_eq!(camera.contains("cam_grain_filmic("), !photoreal && !clear_water);
-                assert!(camera.contains("hash(pos, look.post2.w)"));
+                assert!(camera.contains("d = display_dither(d, pos);"));
+                let dither = src.split_once("fn display_dither(").unwrap().1.split_once("\n}").unwrap().0;
+                assert!(dither.contains("hash(pos, look.post2.w)"));
+                assert!(dither.contains("hash(pos.yx * 1.31, look.post2.w + 3.7)"));
                 let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("camera validates");
             }
@@ -4955,10 +4959,13 @@ mod tests {
                 f.cinematic_shaders = true;
                 f.auto_exposure_v2 = true;
                 f.hyper_tonemap = true;
-                crate::look::with_shader_features(f, || {
-                    validate("cine_camera.wgsl (hyper_tonemap)", &camera_compute_source());
-                    validate("look_cine.wgsl (hyper_tonemap)", &shader_source());
-                });
+                for scene in [false, true] {
+                    f.scene_tonemap = scene;
+                    crate::look::with_shader_features(f, || {
+                        validate("cine_camera.wgsl (hyper_tonemap)", &camera_compute_source());
+                        validate("look_cine.wgsl (hyper_tonemap)", &shader_source());
+                    });
+                }
             }
         }
     }

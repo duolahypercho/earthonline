@@ -12,7 +12,7 @@ use eo_landmarks::trains::{Alignment, Datum, Route, routes};
 use eo_sim::rail::{Service, State};
 use glam::{DVec3, Quat, Vec3};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     path::Path,
     sync::OnceLock,
     time::Instant,
@@ -269,14 +269,14 @@ impl Line {
         embedded: bool,
         out: &mut Vec<GpuAgent>,
         riders: Option<&mut riders::Roster>,
-    ) {
+    ) -> bool {
         let at = (start + end) * 0.5;
         let (i, d) = self.station(at);
         let stop = &self.r.stops[i];
         let span = self.span(i);
         let inside = d.abs() < span;
         if inside && stop.name == "Embarcadero" {
-            return;
+            return false;
         }
         let tunnel = self.path.underground(at);
         let hall = tunnel && inside && self.tier() != 2;
@@ -286,7 +286,7 @@ impl Line {
         let b = self.point(end);
         let len = (b - a).length() as f32;
         if len < 0.001 {
-            return;
+            return false;
         }
         let dir = (b - a).as_vec3() / len;
         let rot = facing(dir * side);
@@ -356,12 +356,13 @@ impl Line {
         };
         let j = (d / 24.).round() as i32;
         let mark = center + 24. * j as f64;
-        if (hall || high)
-            && let Some(roster) = riders
-        {
+        let placed_platform = if let Some(roster) = riders.filter(|_| hall || high) {
             let post_z = (high && j.abs() <= repeats).then_some((mark - at) as f32 * side);
             roster.platform(module, fit, self.tier(), post_z);
-        }
+            true
+        } else {
+            false
+        };
         if j.abs() <= repeats && contains(mark) {
             let mut foot = self.point(mark).as_vec3();
             let model = if hall {
@@ -397,14 +398,16 @@ impl Line {
             }
             out.push(board);
         }
+        placed_platform
     }
 
+    /// Whether this way also supplied platform places for the riders.
     fn modules(
         &self,
         index: usize,
         out: &mut Vec<GpuAgent>,
         mut riders: Option<&mut riders::Roster>,
-    ) {
+    ) -> bool {
         let a = self.path.d[index];
         let b = self.path.d[index + 1];
         // Join the two end planes on the tangent bisector. Without this
@@ -440,6 +443,7 @@ impl Line {
         // End modules meet the exact platform limits, even on long straight
         // ways. Partition at a stop rather than putting a seam through its sign.
         let mut left = a;
+        let mut placed_platform = false;
         let mut interval = |end: f64| {
             if end <= left {
                 return;
@@ -464,7 +468,7 @@ impl Line {
                         0.
                     },
                 ];
-                self.section(
+                placed_platform |= self.section(
                     left + j as f64 * step,
                     left + (j + 1) as f64 * step,
                     slopes,
@@ -483,6 +487,7 @@ impl Line {
             }
         }
         interval(b);
+        placed_platform
     }
 }
 
@@ -493,6 +498,9 @@ pub struct Network {
     tiles: HashMap<Cell, Vec<(usize, usize)>>,
     current: Option<Cell>,
     nearby: Vec<GpuAgent>,
+    // Per way in the current neighbourhood, its range in `nearby`.
+    // None for ways whose rider places must be rebuilt before reservation.
+    sections: HashMap<(usize, usize), Option<std::ops::Range<usize>>>,
     entrances: Vec<GpuAgent>,
     terminal: Vec<eo_landmarks::trains::TerminalIsland>,
     has_tracks: bool,
@@ -733,6 +741,7 @@ impl Network {
             tiles,
             current: None,
             nearby: vec![],
+            sections: HashMap::new(),
             entrances: vec![],
             terminal: vec![],
             has_tracks: false,
@@ -746,22 +755,34 @@ impl Network {
             return;
         }
         self.current = Some(c);
-        self.nearby.clear();
+        let mut nearby = Vec::with_capacity(self.nearby.len());
         if let Some(roster) = &mut self.riders {
             roster.clear_platforms();
         }
-        let mut drawn = HashSet::new();
+        let mut drawn = HashMap::with_capacity(self.sections.len());
         for x in c.0 - 2..=c.0 + 2 {
             for z in c.1 - 2..=c.1 + 2 {
                 if let Some(list) = self.tiles.get(&(x, z)) {
                     for &(line, i) in list {
-                        if drawn.insert((line, i)) {
-                            self.lines[line].modules(i, &mut self.nearby, self.riders.as_mut());
+                        let key = (line, i);
+                        let Entry::Vacant(entry) = drawn.entry(key) else {
+                            continue;
+                        };
+                        // Keep first-visit order even when a way spans several cells.
+                        // Station times and wear are applied to copies in append().
+                        let start = nearby.len();
+                        if let Some(Some(range)) = self.sections.get(&key) {
+                            nearby.extend_from_slice(&self.nearby[range.clone()]);
+                        } else if self.lines[line].modules(i, &mut nearby, self.riders.as_mut()) {
+                            entry.insert(None);
+                            continue;
                         }
+                        entry.insert(Some(start..nearby.len()));
                     }
                 }
             }
         }
+        self.nearby = nearby;
         self.nearby
             .extend(self.entrances.iter().copied().filter(|entry| {
                 let (x, z) = cell(entry.pos[0] as f64, entry.pos[2] as f64);
@@ -780,6 +801,7 @@ impl Network {
             approaches::append(c, &self.terminal, &self.lines, line, &mut self.nearby);
         }
         self.has_tracks = !drawn.is_empty() || !self.nearby.is_empty();
+        self.sections = drawn;
         if let Some(roster) = &mut self.riders {
             roster.reserve(c, &self.lines);
         }

@@ -151,10 +151,18 @@ pub const SURFACE_TAG_BRICK: u32 = eo_assets::material_tags::SurfaceTag::Brick a
 pub const SURFACE_TAG_STUCCO_PLASTER: u32 = eo_assets::material_tags::SurfaceTag::StuccoPlaster as u32;
 pub const SURFACE_TAG_RUBBER_PLASTIC: u32 = eo_assets::material_tags::SurfaceTag::RubberPlastic as u32;
 
+/// The four substrate bits are full. Encode brushing on bare metal with
+/// lens index 3, unused by red, amber and green (indices 0..=2).
+const P_BRUSHED_FINISH: u32 = 3 << P_LENS_SHIFT;
+pub const SURFACE_TAG_BRUSHED_METAL: u32 = SURFACE_TAG_BARE_METAL | 0x10;
+
 /// Parse a glTF material's semantic `:tag` suffix (e.g. `lamp_painted_metal:painted-metal`,
-/// `lamp_collar:bronze:aged`, `patio_umbrella_canvas:fabric`) into its 4-bit tag ID
+/// `lamp_collar:bronze:aged`, `patio_umbrella_canvas:fabric`) into its surface tag
 /// via the shared Earth-wide `eo_assets::material_tags` registry.
 pub fn surface_tag_for_material(name: &str) -> u32 {
+    if crate::finish::is_brushed(name) {
+        return SURFACE_TAG_BRUSHED_METAL;
+    }
     eo_assets::material_tags::parse_material_tags(name).surface.id()
 }
 
@@ -164,14 +172,20 @@ pub fn wear_tier_for_material(name: &str) -> u32 {
     eo_assets::material_tags::parse_material_tags(name).wear.id()
 }
 
-/// Encode a 4-bit semantic surface tag ID into `PropMaterial.flags` bits `28..31`.
+/// Encode the substrate in bits 28..31 and the optional brushed finish in bits 24..25.
 pub const fn surface_tag_flags(tag: u32) -> u32 {
-    (tag & 0xf) << P_SURFACE_TAG_SHIFT
+    let finish = if tag == SURFACE_TAG_BRUSHED_METAL { P_BRUSHED_FINISH } else { 0 };
+    ((tag & 0xf) << P_SURFACE_TAG_SHIFT) | finish
 }
 
-/// Decode the 4-bit semantic surface tag ID from `PropMaterial.flags`.
+/// Decode the semantic surface tag and its finish from `PropMaterial.flags`.
 pub const fn surface_tag_of(flags: u32) -> u32 {
-    (flags >> P_SURFACE_TAG_SHIFT) & 0xf
+    let tag = (flags >> P_SURFACE_TAG_SHIFT) & 0xf;
+    if tag == SURFACE_TAG_BARE_METAL && flags & P_BRUSHED_FINISH == P_BRUSHED_FINISH {
+        SURFACE_TAG_BRUSHED_METAL
+    } else {
+        tag
+    }
 }
 
 /// Descriptor of a hero prop GLB whose native 4K PBR textures (albedo, normal, ORM) are
@@ -1396,6 +1410,7 @@ impl PropLibrary {
         }
         // The boats only when drawn (`--no-boats`: the key over the inputs before them).
         if let Some(bodies) = x.boats {
+            h.update(b"boat-pbr-atlas-v2");
             for l in bodies.iter().flat_map(|b| b.lods.iter()) {
                 h.update(l.sha256.as_bytes());
             }
@@ -2301,7 +2316,8 @@ impl PropLibrary {
             [(sum[0] / n as f64) as f32, (sum[1] / n as f64) as f32, (sum[2] / n as f64) as f32]
         }
 
-        let surface_lighting = crate::look::shader_features().surface_lighting;
+        let features = crate::look::shader_features();
+        let surface_lighting = features.surface_lighting;
         let mut orm_tags = HashMap::new();
         let layer_means: Vec<[f32; 3]> = self.layers.iter().map(|l| mean_opaque_rgba(&l[0])).collect();
         let mut big_means: Vec<[f32; 3]> = self.big_layers.iter().map(|l| mean_opaque_rgba(l)).collect();
@@ -2370,6 +2386,7 @@ impl PropLibrary {
                 let c = (count / 3 * 3) as usize;
                 let Some(slice) = self.indices.get(f..f + c) else { return Vec::new() };
                 let mut out = Vec::with_capacity(c);
+                let mut has_mapped_finish = false;
                 for &raw in slice {
                     let abs_v = gm.base_vertex + raw as i32;
                     if abs_v < 0 || (abs_v as usize) >= self.vertices.len() {
@@ -2409,6 +2426,7 @@ impl PropLibrary {
                                 vtag = RT_DYN_VTAG_GLASS;
                             } else if surface_lighting && !is_tree && mat.flags & P_PARK_BOTANICAL == 0 && surface_tag_of(mat.flags) != SURFACE_TAG_FOLIAGE {
                                 vtag = if mat.flags & P_GLB_MAPS != 0 {
+                                    has_mapped_finish = true;
                                     *orm_tags.entry(mat.layer).or_insert_with(|| {
                                         self.layers.get(mat.layer as usize).map_or(RT_DYN_VTAG_OPAQUE, rt_orm_tag)
                                     })
@@ -2428,6 +2446,9 @@ impl PropLibrary {
                         idx
                     });
                     out.push(local);
+                }
+                if features.physical_materials && has_mapped_finish {
+                    self.rt_mapped_finishes(gm.base_vertex, slice, &out, &mut verts);
                 }
                 out
             };
@@ -2526,6 +2547,58 @@ impl PropLibrary {
             }
         }
         RtDynLibrary { models }
+    }
+
+    /// Sample each corner inside its UV chart to avoid the padding on atlas boundaries.
+    /// Shared vertices average incident faces. The ray interpolates the decoded finishes
+    /// while the proxy keeps the same vertex count, index order and BLAS.
+    fn rt_mapped_finishes(&self, base: i32, raw: &[u32], local: &[u32], verts: &mut [crate::scene::Vertex]) {
+        use crate::rt_scene::{RT_DYN_VTAG_EMISSIVE, RT_DYN_VTAG_PERSON, opaque_material_tag};
+        let mut sums = vec![[0u32; 3]; verts.len()];
+        for (source, triangle) in raw.chunks_exact(3).zip(local.chunks_exact(3)) {
+            // The remapper checked these indices. A material seam cannot share a vertex.
+            let face: [&PropVertex; 3] = std::array::from_fn(|i| &self.vertices[(base + source[i] as i32) as usize]);
+            let Some(mat) = self.materials.get(face[0].material as usize) else { continue };
+            if mat.flags & (P_GLB_MAPS | P_BIG) != P_GLB_MAPS || face.iter().any(|v| v.material != face[0].material) {
+                continue;
+            }
+            let Some([albedo, _, orm]) = self.layers.get(mat.layer as usize) else { continue };
+            if albedo.len() != (ALBEDO_RES * ALBEDO_RES * 4) as usize || orm.len() != (AUX_RES * AUX_RES * 4) as usize {
+                continue;
+            }
+            for (corner, &index) in triangle.iter().enumerate() {
+                let tag = verts[index as usize].color.to_le_bytes()[3];
+                if tag <= RT_DYN_VTAG_PERSON || tag >= RT_DYN_VTAG_EMISSIVE {
+                    continue;
+                }
+                // Symmetric three-point triangle quadrature (2/3, 1/6, 1/6).
+                let axis = |k: usize| {
+                    let uv = |i: usize| u32::from(face[i].uv[k]);
+                    3 * uv(corner) + uv(0) + uv(1) + uv(2)
+                };
+                let (u, v) = (axis(0), axis(1));
+                let offset = |res: u32| {
+                    let at = |t: u32| (t * res / (6 * u32::from(u16::MAX))).min(res - 1);
+                    (4 * (at(v) * res + at(u))) as usize
+                };
+                if albedo[offset(ALBEDO_RES) + 3] < 96 {
+                    continue;
+                }
+                let o = offset(AUX_RES);
+                let sum = &mut sums[index as usize];
+                sum[0] += u32::from(orm[o + 1]);
+                sum[1] += u32::from(orm[o + 2]);
+                sum[2] += 1;
+            }
+        }
+        // Corners without opaque samples retain the layer's coverage-aware mean.
+        for (vertex, [rough, metal, count]) in verts.iter_mut().zip(sums) {
+            if count != 0 {
+                let scale = 1.0 / (255.0 * count as f32);
+                let tag = opaque_material_tag(rough as f32 * scale, metal as f32 * scale);
+                vertex.color = (vertex.color & 0x00ff_ffff) | (u32::from(tag) << 24);
+            }
+        }
     }
 }
 
@@ -3163,7 +3236,8 @@ fn downsample_hero_rgba(src: &[u8], w: usize, channel: usize) -> Vec<u8> {
                             + srgb_lut[src[idx[3] + c] as usize]);
                         out[o + c] = linear_to_srgb_u8_hero(avg);
                     }
-                    out[o + 3] = 255;
+                    // The botanical albedo carries coverage. Opaque hero maps still reduce to 255.
+                    out[o + 3] = ((idx.iter().map(|&i| src[i + 3] as u32).sum::<u32>() + 2) / 4) as u8;
                 }
                 1 => {
                     let mut n = [0.0f32; 3];
@@ -3322,11 +3396,23 @@ pub fn cook_or_load_hero_pbr(repo: &Path, cache_dir: Option<&Path>, asset: &Hero
         triangles: None,
         dimensions_m: None,
     };
-    let g = read_glb(repo, &prop)?;
+    let (m0, m1, m2) = if asset.path == "external/tree-nursery/trees.eopbr" {
+        let mut maps = crate::photoreal_trees::nursery::maps(repo)?;
+        for (channel, data) in maps.iter_mut().enumerate() {
+            let mut side = 4096;
+            while side > res {
+                *data = downsample_hero_rgba(data, side as usize, channel);
+                side /= 2;
+            }
+            anyhow::ensure!(side == res, "unsupported tree material resolution");
+        }
+        let [a, b, c] = maps;
+        (a, b, c)
+    } else {
+        let g = read_glb(repo, &prop)?;
+        (prepare_hero_mip0(g.maps[0].as_ref(), res, 0), prepare_hero_mip0(g.maps[1].as_ref(), res, 1), prepare_hero_mip0(g.maps[2].as_ref(), res, 2))
+    };
     let (c0, c1, c2) = std::thread::scope(|s| {
-        let m0 = prepare_hero_mip0(g.maps[0].as_ref(), res, 0);
-        let m1 = prepare_hero_mip0(g.maps[1].as_ref(), res, 1);
-        let m2 = prepare_hero_mip0(g.maps[2].as_ref(), res, 2);
         let h0 = s.spawn(move || encode_hero_channel_bc7(m0, res, 0));
         let h1 = s.spawn(move || encode_hero_channel_bc7(m1, res, 1));
         let c2 = encode_hero_channel_bc7(m2, res, 2);
@@ -3453,6 +3539,74 @@ mod atlas_tests {
                 assert_eq!(after[3], if is_tree { 0 } else { expected[i / 3] });
             }
         }
+    }
+
+    #[test]
+    fn physical_materials_prop_proxy_retains_opaque_finish_regions() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::rt_scene::{RT_DYN_VTAG_FOLIAGE, RT_DYN_VTAG_GLASS, RT_DYN_VTAG_LAMP_GLOW};
+
+        let mut materials = Vec::new();
+        for flags in [0, P_LAMP_GLOW, crate::authored::F_GLASS, P_LEAF] {
+            let id = glb_mat(&mut materials, 0);
+            materials[id as usize].flags |= flags;
+        }
+        let mut albedo = flat_layer([255; 4], ALBEDO_RES);
+        let mut orm = flat_layer([255, 51, 255, 255], AUX_RES);
+        // Satin metal on the left, rough dielectric on the right, empty padding below.
+        for row in orm.chunks_exact_mut((4 * AUX_RES) as usize) {
+            for p in row.chunks_exact_mut(4).skip((AUX_RES / 2) as usize) {
+                p.copy_from_slice(&[255, 204, 0, 255]);
+            }
+        }
+        let bottom = orm.len() / 2;
+        orm[bottom..].fill(0);
+        let bottom = albedo.len() / 2;
+        albedo[bottom..].fill(0);
+
+        // Two triangles share the diagonal of a single mapped quad. The next triangle
+        // lands entirely on transparent padding and the others carry special tags.
+        let mut vertices = vec![PropVertex::default()];
+        for (u, v, material) in [(0., 0., 0), (1., 0., 0), (1., 0.5, 0), (0., 0.5, 0)]
+            .into_iter().chain((0..4).flat_map(|m| {
+                let y = if m == 0 { 0.6 } else { 0. };
+                [(0., y, m), (1., y, m), (0., y + 0.3, m)]
+            }))
+        {
+            vertices.push(PropVertex { pos: [u, v, 0.], uv: uv16(u, v), material, color: [255; 4], ..Default::default() });
+        }
+        let mut indices = vec![0, 1, 2, 0, 2, 3];
+        indices.extend(4..16);
+        let id = eo_props::Model::SignalPole as usize;
+        let mut models = vec![GpuPropModel { meshes: [NONE; 4], ..Default::default() }; id + 1];
+        models[id].meshes = [0; 4];
+        let lib = PropLibrary {
+            meshes: vec![GpuPropMesh { base_vertex: 1, count: indices.len() as u32, ..Default::default() }],
+            indices, vertices, models, materials, layers: vec![[albedo, vec![], orm]],
+            faces: vec![], lens: [[0.0; 4]; 6], alpha_test: 0.5, sources: vec![], missing: vec![],
+            big_layers: vec![], tree_species: vec![], tree_dims: vec![], face_count: 0, dome: [0.0; 4],
+            arbor: None, leaf_pbr: false, hero_pbr: vec![], hero_repo: None, hero_cache: None,
+        };
+        let cook = |surface_lighting, physical_materials| {
+            let features = ShaderFeatures { surface_lighting, physical_materials, ..ShaderFeatures::NONE };
+            with_shader_features(features, || lib.build_rt_library().models.remove(0))
+        };
+        let plain = cook(true, false);
+        let mapped = cook(true, true);
+        assert_eq!(plain.parts, mapped.parts);
+        assert_eq!(plain.vertices.len(), mapped.vertices.len());
+        let tags = |m: &crate::rt_scene::RtDynModel| {
+            m.vertices.iter().map(|v| v.color.to_le_bytes()[3]).collect::<Vec<_>>()
+        };
+        let before = tags(&plain);
+        let after = tags(&mapped);
+        assert!(before[..7].iter().all(|&tag| tag == before[0]));
+        assert_eq!(&after[..4], &[235, 20, 20, 235]); // (3/15, 14/14) and (12/15, 0/14)
+        assert_eq!(&after[4..7], &before[4..7]);
+        assert_eq!(&after[7..10], &[RT_DYN_VTAG_LAMP_GLOW; 3]);
+        assert_eq!(&after[10..13], &[RT_DYN_VTAG_GLASS; 3]);
+        assert_eq!(&after[13..16], &[RT_DYN_VTAG_FOLIAGE; 3]);
+        assert_eq!(tags(&cook(false, true)), tags(&cook(false, false)));
     }
 
     #[test]
@@ -3587,10 +3741,19 @@ mod atlas_tests {
             ("ferry-building:ribbon-glass:glass-block", SURFACE_TAG_GLASS_BLOCK),
             ("railing_trim:metallic", SURFACE_TAG_BARE_METAL),
             ("bench_bolt:stainless", SURFACE_TAG_BARE_METAL),
+            ("fascia:brushed-stainless", SURFACE_TAG_BRUSHED_METAL),
+            ("rack:brushed-metal", SURFACE_TAG_BRUSHED_METAL),
+            ("lamp_collar:bronze:aged", SURFACE_TAG_BRONZE_COPPER),
+            ("brushed-stainless:painted-metal", SURFACE_TAG_PAINTED_METAL),
+            ("handle:chrome", SURFACE_TAG_BARE_METAL),
             ("kiosk_pane:glass", SURFACE_TAG_EMISSIVE_GLASS),
             ("kiosk_pane:clear-glass", SURFACE_TAG_EMISSIVE_GLASS),
             ("untagged_material", SURFACE_TAG_GENERIC),
         ];
+        for lens in 0..3 {
+            let flags = P_LENS | (lens << P_LENS_SHIFT) | surface_tag_flags(SURFACE_TAG_BARE_METAL);
+            assert_eq!(surface_tag_of(flags), SURFACE_TAG_BARE_METAL);
+        }
         for (name, want) in cases {
             let got = surface_tag_for_material(name);
             assert_eq!(got, want, "material `{name}` mapped to tag {got}, expected {want}");

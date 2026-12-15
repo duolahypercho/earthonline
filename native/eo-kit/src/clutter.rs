@@ -2124,7 +2124,7 @@ fn collect_sign_lights(out: &mut ClutterPlan, seed: u32, detail_on: bool) {
 /// Plan a building's clutter at `level` (1 or 2; 0 plans nothing).
 pub fn plan(planned: &Planned, level: u8) -> ClutterPlan {
     let mut out = ClutterPlan::default();
-    if level == 0 {
+    if level == 0 || crate::fillmore_geary_buildings::suppresses_clutter(&planned.plan) {
         return out;
     }
     let l = limits();

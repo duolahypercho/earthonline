@@ -1,4 +1,4 @@
-//! (`--grove-trees`, opt-in; without it, or with `--no-grove-trees`, the
+//! (`--grove-trees`, on in play; with `--no-grove-trees`, the
 //! groves as before) The Mount Sutro and Pioneer Park groves (eo-landmarks
 //! grove.rs: the trees planted round Sutro and Coit towers from the OSM
 //! greens and the ESA WorldCover tree class, each with its height and crown
@@ -15,9 +15,9 @@
 use super::lidar_trees::{Form, Placed, ROOT_SINK_M, lean_of, variety_on};
 use std::sync::OnceLock;
 
-/// The switch (opt-in until a blind review puts it in the play look).
+/// The explicit switch outside the play look.
 pub const SWITCH: &str = "--grove-trees";
-/// Its off form (the default).
+/// Its off form.
 pub const OFF: &str = "--no-grove-trees";
 
 /// Whether the command line asks for it: the last of [`SWITCH`] and [`OFF`] wins.

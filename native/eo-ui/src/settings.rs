@@ -46,7 +46,9 @@ pub const PLAYER_STORAGE_KEY: &str = "earth-online.player.v1";
 pub const GRAPHICS_LEVELS: &[&str] = &["high", "medium", "low"];
 pub const POST_EFFECT_LEVELS: &[&str] = &["high", "medium", "low", "off"];
 pub const TOGGLE_LEVELS: &[&str] = &["on", "off"];
-pub const ANTIALIAS_LEVELS: &[&str] = &["tsr", "taa", "cmaa2", "off"];
+pub const ANTIALIAS_LEVELS: &[&str] = &["metalfx", "tsr", "taa", "cmaa2", "off"];
+/// Anti-aliasing options shown on platforms / GPUs without native Apple MetalFX support.
+pub const ANTIALIAS_LEVELS_NO_METALFX: &[&str] = &["tsr", "taa", "cmaa2", "off"];
 pub const DYNAMIC_RES_LEVELS: &[&str] = &["off", "60", "90", "100", "120"];
 pub const INTERNAL_RESOLUTION_LEVELS: &[&str] = &["native", "1440p", "1080p"];
 /// The "Lighting and detail" row: eo-app's `--quality` tiers by their own
@@ -299,7 +301,7 @@ impl PerformanceSettings {
         }
         let tier_default_aa = "tsr";
         self.antialiasing = match self.antialiasing.as_str() {
-            "tsr" | "taa" | "cmaa2" | "off" => self.antialiasing,
+            "metalfx" | "tsr" | "taa" | "cmaa2" | "off" => self.antialiasing,
             "smaa" => tier_default_aa.into(),
             "fxaa" => "taa".into(),
             _ => tier_default_aa.into(),
@@ -357,6 +359,7 @@ pub fn option_label(value: &str) -> &str {
         "high" => "High",
         "medium" => "Medium",
         "low" => "Low",
+        "metalfx" => "MetalFX",
         "tsr" => "TSR",
         "taa" => "TAA",
         "cmaa2" => "CMAA2",
@@ -1293,6 +1296,7 @@ pub fn format_hour_12(hour: f64) -> String {
 /// panel can show a live `Restart required to apply` badge only when needed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartupSnapshot {
+    pub hdr_mode: String,
     pub lighting: String,
     pub structures: String,
     pub beaver_house: String,
@@ -1301,6 +1305,8 @@ pub struct StartupSnapshot {
     pub tsr_compiled: bool,
     pub drs_compiled: bool,
     pub ssaa_compiled: bool,
+    pub metalfx_compiled: bool,
+    pub metalfx_supported: bool,
 }
 
 impl StartupSnapshot {
@@ -1318,19 +1324,24 @@ impl StartupSnapshot {
             .filter(|sp| sp.apply == ApplyMode::LiveIfCompiled)
             .map(|sp| (sp.key, s.features.effective_bool(sp.key, tier, play_defaults)))
             .collect();
+        let aa = s.effective_antialiasing(play_defaults);
         Self {
+            hdr_mode: s.player.hdr_mode.clone(),
             lighting: s.performance.lighting.clone(),
             structures: s.world.structures.clone(),
             beaver_house: s.features.effective_beaver_house(play_defaults).to_string(),
             restart_flags,
             compiled_flags,
-            tsr_compiled: s.effective_antialiasing(play_defaults) == "tsr",
-            drs_compiled: s.performance.dynamic_res != "off"
-                || s.effective_antialiasing(play_defaults) == "tsr",
+            tsr_compiled: aa == "tsr",
+            drs_compiled: s.performance.dynamic_res != "off" || matches!(aa, "tsr" | "metalfx"),
             ssaa_compiled: s.performance.resolution_scale > 1.001
                 || play_defaults
                 || matches!(s.performance.lighting.as_str(), "high" | "hyper")
-                || matches!(s.effective_antialiasing(play_defaults), "tsr" | "cmaa2"),
+                || matches!(aa, "tsr" | "cmaa2" | "metalfx"),
+            metalfx_compiled: matches!(aa, "metalfx" | "tsr")
+                || play_defaults
+                || matches!(s.performance.lighting.as_str(), "high" | "hyper"),
+            metalfx_supported: cfg!(target_vendor = "apple"),
         }
     }
 }
@@ -1367,6 +1378,10 @@ impl PlayerSettingsTab {
 }
 
 pub const DISPLAY_MODES: &[&str] = &["fullscreen", "borderless", "windowed"];
+pub const HDR_MODES: &[&str] = &["auto", "on", "off"];
+const DEFAULT_HDR_MODE: &str = "off";
+/// Slider stops after Auto, from 1 to 16 times SDR white in half-white increments.
+pub(crate) const HDR_PEAK_STEPS: f64 = 31.0;
 pub const FPS_CAPS: &[&str] = &["30", "60", "120", "unlimited"];
 pub const HUD_VISIBILITY_MODES: &[&str] = &["full", "minimal", "off"];
 pub const PERF_READOUT_MODES: &[&str] = &["off", "fps", "detailed"];
@@ -1390,6 +1405,11 @@ pub struct PlayerSettings {
     pub fps_cap: String,
     pub fov_deg: f64,
     pub brightness: f64,
+    pub hdr_mode: String,
+    /// Peak cap in multiples of SDR white. Zero follows the display.
+    pub hdr_peak: f64,
+    pub hdr_paper_white: f64,
+    pub hdr_ui_brightness: f64,
     pub traffic_density: f64,
     pub ambience_vol: f64,
     pub vehicles_vol: f64,
@@ -1415,6 +1435,10 @@ impl Default for PlayerSettings {
             fps_cap: "unlimited".into(),
             fov_deg: 75.0,
             brightness: 1.0,
+            hdr_mode: DEFAULT_HDR_MODE.into(),
+            hdr_peak: 0.0,
+            hdr_paper_white: 1.0,
+            hdr_ui_brightness: 1.0,
             traffic_density: 0.80,
             ambience_vol: 0.85,
             vehicles_vol: 0.80,
@@ -1438,10 +1462,27 @@ impl PlayerSettings {
         *self == Self::default()
     }
 
+    /// Display calibration alone should never switch a new player to the full HUD.
+    pub fn is_default_except_hdr(&self) -> bool {
+        *self == Self {
+            hdr_mode: self.hdr_mode.clone(),
+            hdr_peak: self.hdr_peak,
+            hdr_paper_white: self.hdr_paper_white,
+            hdr_ui_brightness: self.hdr_ui_brightness,
+            ..Self::default()
+        }
+    }
+
     pub fn normalize(mut self) -> Self {
         if !DISPLAY_MODES.contains(&self.display_mode.as_str()) {
             self.display_mode = "borderless".into();
         }
+        if !HDR_MODES.contains(&self.hdr_mode.as_str()) {
+            self.hdr_mode = DEFAULT_HDR_MODE.into();
+        }
+        self.set_hdr_peak_step(self.hdr_peak_step());
+        self.set_hdr_paper_white(self.hdr_paper_white);
+        self.set_hdr_ui_brightness(self.hdr_ui_brightness);
         if !PLAYER_RESOLUTIONS.contains(&self.resolution.as_str()) {
             self.resolution = "1920x1080".into();
         }
@@ -1461,6 +1502,23 @@ impl PlayerSettings {
         self.vehicles_vol = if self.vehicles_vol.is_finite() { (self.vehicles_vol.clamp(0.0, 1.0) * 20.0).round() / 20.0 } else { 0.80 };
         self.drive_sensitivity = if self.drive_sensitivity.is_finite() { (self.drive_sensitivity.clamp(0.2, 3.0) * 20.0).round() / 20.0 } else { 1.0 };
         self
+    }
+
+    pub(crate) fn hdr_peak_step(&self) -> f64 {
+        if self.hdr_peak.is_finite() && self.hdr_peak >= 1.0 { self.hdr_peak * 2.0 - 1.0 } else { 0.0 }
+    }
+
+    pub(crate) fn set_hdr_peak_step(&mut self, step: f64) {
+        let i = step.clamp(0.0, HDR_PEAK_STEPS).round();
+        self.hdr_peak = if i > 0.0 { (i + 1.0) * 0.5 } else { 0.0 };
+    }
+
+    pub(crate) fn set_hdr_paper_white(&mut self, value: f64) {
+        self.hdr_paper_white = if value.is_finite() { (value.clamp(0.5, 1.5) * 20.0).round() / 20.0 } else { 1.0 };
+    }
+
+    pub(crate) fn set_hdr_ui_brightness(&mut self, value: f64) {
+        self.hdr_ui_brightness = if value.is_finite() { (value.clamp(0.5, 1.0) * 20.0).round() / 20.0 } else { 1.0 };
     }
 
     pub fn display_mode_label(&self) -> &'static str {
@@ -1539,6 +1597,19 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// In play the map comes from the world loader. Old graphics presets
+    /// stored explicit off values even for places the player never disabled.
+    pub fn keep_play_map(&mut self) {
+        self.world.structures = "tunnels".into();
+        for key in ["bridgeDetail", "streetSurvey", "signalsFurniture", "streetTrees",
+                    "treeCrowns", "yardDetail", "underwaterHabitats", "landmarkAccess"] {
+            self.features.set_bool(key, None);
+        }
+        if self.features.beaver_house.as_deref() != Some("fitted") {
+            self.features.beaver_house = None;
+        }
+    }
+
     /// Apply one of the 5 upgraded presets (`low`, `medium`, `high`, `hyper`, `maxCinematic`).
     /// Preserves `show_fps`, live `time_of_day`, `live_sf_time`, and `weather`.
     pub fn apply_feature_preset(&mut self, key: &str) {
@@ -1564,8 +1635,8 @@ impl Settings {
         self.performance.preset_name()
     }
 
-    /// Active anti-aliasing mode (`"tsr"`, `"taa"`, `"cmaa2"`, or `"off"`). Returns `"tsr"` on a
-    /// fresh install under `--play` (`play_defaults`) or `high`/`hyper` tiers until an
+    /// Active anti-aliasing mode (`"metalfx"`, `"tsr"`, `"taa"`, `"cmaa2"`, or `"off"`). Returns
+    /// `"tsr"` on a fresh install under `--play` (`play_defaults`) or `high`/`hyper` tiers until an
     /// explicit preset or custom override is stored.
     pub fn effective_antialiasing(&self, play_defaults: bool) -> &str {
         if self.features.preset.is_none()
@@ -1578,15 +1649,26 @@ impl Settings {
         }
     }
 
+    /// Hardware-aware effective anti-aliasing mode: maps `"metalfx"` cleanly to `"tsr"` on
+    /// non-Apple / unsupported GPUs where MetalFX is omitted from the Display selector.
+    pub fn effective_antialiasing_for(&self, play_defaults: bool, metalfx_supported: bool) -> &str {
+        let mode = self.effective_antialiasing(play_defaults);
+        if mode == "metalfx" && !metalfx_supported { "tsr" } else { mode }
+    }
+
     /// True when any restart-bound setting differs from `startup`.
     pub fn needs_restart(&self, startup: &StartupSnapshot, play_defaults: bool) -> bool {
-        if self.performance.lighting != startup.lighting || self.world.structures != startup.structures {
+        if self.player.hdr_mode != startup.hdr_mode || self.performance.lighting != startup.lighting || self.world.structures != startup.structures {
             return true;
         }
         if self.features.effective_beaver_house(play_defaults) != startup.beaver_house {
             return true;
         }
-        if !startup.tsr_compiled && self.effective_antialiasing(play_defaults) == "tsr" {
+        let eff_aa = self.effective_antialiasing_for(play_defaults, startup.metalfx_supported);
+        if !startup.tsr_compiled && eff_aa == "tsr" {
+            return true;
+        }
+        if !startup.metalfx_compiled && eff_aa == "metalfx" {
             return true;
         }
         if !startup.drs_compiled && self.performance.dynamic_res != "off" {
@@ -2078,6 +2160,23 @@ mod tests {
     }
 
     #[test]
+    fn play_map_preserves_graphics_and_restores_places() {
+        for preset in FEATURE_PRESETS {
+            let mut s = Settings::default();
+            s.apply_feature_preset(preset.key);
+            let before = s.performance.lighting.clone();
+            s.keep_play_map();
+            assert_eq!(s.performance.lighting, before);
+            assert_eq!(s.world.structures, "tunnels");
+            assert_ne!(s.features.effective_beaver_house(true), "off");
+            for key in ["streetTrees", "treeCrowns", "bridgeDetail", "streetSurvey",
+                        "landmarkAccess", "signalsFurniture", "yardDetail", "underwaterHabitats"] {
+                assert!(s.features.effective_bool(key, &before, true), "{key} on {before}");
+            }
+        }
+    }
+
+    #[test]
     fn the_js_presets_keep_their_rows_and_take_the_tier_of_their_name() {
         assert_eq!(presets().map(|p| p.key), ["hyper", "high", "medium", "low"]);
         let rows = |key: &str| {
@@ -2337,6 +2436,47 @@ mod tests {
     }
 
     #[test]
+    fn hdr_settings_roundtrip_without_changing_legacy_profiles() {
+        let path = temp_file("hdr");
+        write(&path, &json!({ PLAYER_STORAGE_KEY: { "showCompass": false } }));
+        let mut s = Settings::load(&path);
+        let startup = StartupSnapshot::from_settings(&s, true);
+        assert_eq!(s.player.hdr_mode, "off");
+        assert_eq!((s.player.hdr_peak, s.player.hdr_paper_white, s.player.hdr_ui_brightness), (0.0, 1.0, 1.0));
+        s.player.hdr_peak = 3.5;
+        s.player.hdr_paper_white = 1.2;
+        s.player.hdr_ui_brightness = 0.65;
+        assert!(!s.needs_restart(&startup, true));
+        s.player.hdr_mode = "auto".into();
+        assert!(s.needs_restart(&startup, true));
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).player, s.player);
+        assert!(!s.player.show_compass);
+        s.reset_defaults();
+        assert!(s.player.is_default());
+        s.player.hdr_paper_white = 1.25;
+        assert!(s.player.is_default_except_hdr() && !s.player.is_default());
+        s.player.show_compass = !s.player.show_compass;
+        assert!(!s.player.is_default_except_hdr());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn hdr_settings_bound_untrusted_values() {
+        let pl = PlayerSettings {
+            hdr_mode: "unknown".into(), hdr_peak: 400.0, hdr_paper_white: f64::NAN, hdr_ui_brightness: 0.0,
+            ..Default::default()
+        }.normalize();
+        assert_eq!(pl.hdr_mode, "off");
+        assert_eq!((pl.hdr_peak, pl.hdr_paper_white, pl.hdr_ui_brightness), (16.0, 1.0, 0.5));
+        let pl = PlayerSettings {
+            hdr_peak: f64::INFINITY, hdr_paper_white: 0.0, hdr_ui_brightness: 2.0,
+            ..Default::default()
+        }.normalize();
+        assert_eq!((pl.hdr_peak, pl.hdr_paper_white, pl.hdr_ui_brightness), (0.0, 0.5, 1.0));
+    }
+
+    #[test]
     fn devlogs_setting_defaults_off_and_roundtrips() {
         let path = temp_file("devlogs");
         let legacy = serde_json::json!({
@@ -2472,7 +2612,9 @@ mod tests {
 
     #[test]
     fn cmaa2_and_ssaa_render_scale_normalize_roundtrip_and_restart_rules() {
-        assert_eq!(ANTIALIAS_LEVELS, &["tsr", "taa", "cmaa2", "off"]);
+        assert_eq!(ANTIALIAS_LEVELS, &["metalfx", "tsr", "taa", "cmaa2", "off"]);
+        assert_eq!(ANTIALIAS_LEVELS_NO_METALFX, &["tsr", "taa", "cmaa2", "off"]);
+        assert_eq!(option_label("metalfx"), "MetalFX");
         assert_eq!(option_label("cmaa2"), "CMAA2");
 
         // Presets stay unchanged: 100%, 100%, 85%, 65%.
@@ -2532,5 +2674,49 @@ mod tests {
         assert!(ssaa_snap.ssaa_compiled);
         ssaa_start.performance.resolution_scale = 2.0;
         assert!(!ssaa_start.needs_restart(&ssaa_snap, false));
+    }
+
+    #[test]
+    fn metalfx_antialiasing_roundtrip_fallback_and_restart_rules() {
+        let path = temp_file("metalfx");
+        let mut s = Settings::default();
+        s.performance.antialiasing = "metalfx".into();
+        s.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.performance.antialiasing, "metalfx");
+        done(&path);
+
+        // On unsupported hardware, `effective_antialiasing_for` maps `"metalfx"` cleanly to `"tsr"`.
+        assert_eq!(loaded.effective_antialiasing_for(false, true), "metalfx");
+        assert_eq!(loaded.effective_antialiasing_for(false, false), "tsr");
+
+        // Started on `medium` without MetalFX/TSR compiled -> switching to MetalFX requires restart.
+        let mut med = Settings::default();
+        let mut med_snap = StartupSnapshot::from_settings(&med, false);
+        med_snap.metalfx_supported = true;
+        assert!(!med_snap.metalfx_compiled && !med_snap.tsr_compiled);
+        med.performance.antialiasing = "metalfx".into();
+        assert!(med.needs_restart(&med_snap, false));
+
+        // Started on `--play` (`play_defaults = true`): MetalFX/TSR/TAA/CMAA2/Off all switch live!
+        let mut play = Settings::default();
+        let mut play_snap = StartupSnapshot::from_settings(&play, true);
+        play_snap.metalfx_supported = true;
+        assert!(play_snap.metalfx_compiled && play_snap.tsr_compiled);
+        play.features.preset = Some("custom".into());
+        for mode in ANTIALIAS_LEVELS {
+            play.performance.antialiasing = (*mode).into();
+            assert!(!play.needs_restart(&play_snap, true), "mode {mode} must be live");
+        }
+
+        // Started with `--metalfx` on `medium`: MetalFX/TAA/CMAA2/Off live, TSR needs restart.
+        let mut mfx = Settings::default();
+        mfx.performance.antialiasing = "metalfx".into();
+        let mut mfx_snap = StartupSnapshot::from_settings(&mfx, false);
+        mfx_snap.metalfx_supported = true;
+        assert!(mfx_snap.metalfx_compiled && !mfx_snap.tsr_compiled && mfx_snap.drs_compiled && mfx_snap.ssaa_compiled);
+        assert!(!mfx.needs_restart(&mfx_snap, false));
+        mfx.performance.antialiasing = "tsr".into();
+        assert!(mfx.needs_restart(&mfx_snap, false));
     }
 }

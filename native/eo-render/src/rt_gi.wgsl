@@ -381,6 +381,18 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
         }
     }
+// sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+    // (`--house-cycles-pbr`) Boost indoor diffuse 1st-bounce & local-light/emissive indirect
+    // return (1.45x on surface hits inside active InteriorVolumes; firefly-clamped by `gi_cap`
+    // below) so sunlit oak floors and warm fireplace/under-cabinet practicals visibly bounce
+    // warm indirect light onto white plaster walls and ceilings.
+    if (open < 0.5) {
+        let hc_in_iv = smoothstep(0.05, 0.35, rt_iv_eval(world).weight);
+        if (hc_in_iv > 0.001) {
+            l = l * mix(1.0, 1.45, hc_in_iv);
+        }
+    }
+// sf:end
     // Importance-sampled irradiance estimate: (dot(n, d) / p_mix(d)) * radiance
     // (reduces to pi * radiance for pure cosine sampling), soft-clamped relative
     // to exposure to eliminate single-ray bounce fireflies.
@@ -601,12 +613,56 @@ fn rt_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
     return dir * (vd / max(dot(dir, rt.fwd.xyz), 1e-6));
 }
 
+// sf:TRANSPORT_FAST+
+// An 8x8 group covers one residue class of the filter stride. Its 64
+// overlapping 5x5 stencils contain only 12x12 distinct samples, even on
+// the third pass. Cache their f32 position and irradiance guide once.
+struct RtFilterSample {
+    surface: vec4f,
+    light: vec4f,
+    point_guide: vec4f,
+}
+var<workgroup> rt_filter_tile: array<RtFilterSample, 144>;
+
+fn rt_filter_sample(q: vec2i) -> RtFilterSample {
+    let g = textureLoad(rt_in_b, q, 0);
+    let c = textureLoad(rt_in_a, q, 0);
+    return RtFilterSample(g, c, vec4f(rt_ray_rel(q, g.w), rt_guide(c, g.xyz)));
+}
+
+fn rt_filter_origin(group: vec2u, stride: u32) -> vec2i {
+    let s = vec2u(stride);
+    return vec2i((group / s) * s * 8u + group % s);
+}
+// sf:end
+
 @compute @workgroup_size(8, 8)
 fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= rt.size.x || gid.y >= rt.size.y) {
+// sf:TRANSPORT_FAST+
+    let group = gid.xy / 8u;
+    let lane = vec2i(gid.xy % 8u);
+    let stride = max(rt_step.x, 1u);
+    // The dispatch is unchanged. A partial group of residues at either
+    // border uses the direct path, so no padding or out-of-frame work.
+    let tiled = rt_step.x != 0u && all((group / stride + vec2u(1u)) * stride <= rt.size.xy / 8u);
+    var hp = vec2i(gid.xy);
+    if (tiled) {
+        let origin = rt_filter_origin(group, stride);
+        hp = origin + lane * i32(stride);
+        for (var j = lane.y * 8 + lane.x; j < 144; j += 64) {
+            let q = origin + (vec2i(j % 12, j / 12) - vec2i(2)) * i32(stride);
+            if (all(q >= vec2i(0)) && all(q < vec2i(rt.size.xy))) {
+                rt_filter_tile[j] = rt_filter_sample(q);
+            }
+        }
+    }
+    workgroupBarrier();
+// sf:TRANSPORT_FAST-
+    let hp = vec2<i32>(gid.xy);
+// sf:end
+    if (any(vec2u(hp) >= rt.size.xy)) {
         return;
     }
-    let hp = vec2<i32>(gid.xy);
     let last = rt_step.y == 1u;
     let g0 = textureLoad(rt_in_b, hp, 0);
     let c0 = textureLoad(rt_in_a, hp, 0);
@@ -690,21 +746,36 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (any(q < vec2<i32>(0)) || any(q >= dims)) {
                 continue;
             }
+// sf:TRANSPORT_FAST+
+            var sample_q: RtFilterSample;
+            if (tiled) {
+                sample_q = rt_filter_tile[(lane.y + 2 + dy) * 12 + lane.x + 2 + dx];
+            } else {
+                sample_q = rt_filter_sample(q);
+            }
+            let gq = sample_q.surface;
+            let pq = sample_q.point_guide.xyz;
+            let cq = sample_q.light;
+            let iq = sample_q.point_guide.w;
+// sf:TRANSPORT_FAST-
             let gq = textureLoad(rt_in_b, q, 0);
+// sf:end
             if (gq.w < 0.0) {
                 continue;
             }
             let wn = pow(max(dot(g0.xyz, gq.xyz), 0.0), rt.fade.z);
+// sf:TRANSPORT_FAST-
             let pq = rt_ray_rel(q, gq.w);
+            let cq = textureLoad(rt_in_a, q, 0);
+            let iq = rt_guide(cq, gq.xyz);
+// sf:end
             let dist = abs(dot(pq - p0, g0.xyz));
             let wp = exp(-dist / tol_eff);
-            let cq = textureLoad(rt_in_a, q, 0);
 // sf:SURFACE_LIGHTING-
-            let wl = exp(-abs(rt_guide(cq, gq.xyz) - i0) / lstop);
+            let wl = exp(-abs(iq - i0) / lstop);
 // sf:SURFACE_LIGHTING+
             // After disocclusion or a lighting edit, a single dark sample
             // has zero variance. Do not let it reject all of its lit peers.
-            let iq = rt_guide(cq, gq.xyz);
             let wl = exp(-abs(iq - i0) / max(lstop, young * 4. * max(i0, iq)));
 // sf:end
             let w = kern[dx + 2] * kern[dy + 2] * wn * wp * wl;

@@ -17,6 +17,7 @@ use std::collections::HashMap;
 /// any shader is made (the library's models and the props shader's range follow it).
 pub fn apply(args: &crate::Args) {
     gp::set_switches(args.props2.ground_plants);
+    gp::set_native_grass(args.props2.native_street_grass);
 }
 
 /// The lamp word's top byte: the lean over `ground_plant_models::LEAN_MAX`, 0-255.

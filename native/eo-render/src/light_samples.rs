@@ -68,6 +68,21 @@ fn linear(c: f32) -> f32 {
         ((c + 0.055) / 1.055).powf(2.4)
     }
 }
+
+impl Layer {
+    // Both the patch statistics and its center pixel use linear light. SDR
+    // display bytes carry an sRGB curve even on a plain Unorm surface.
+    fn linear_sample(&self, bytes: &[u8]) -> [f32; 4] {
+        let mut rgba = decode(self.format, bytes);
+        if self.name == "display" && !matches!(self.format, F::Rgba16Float | F::R32Float) {
+            for channel in &mut rgba[..3] {
+                *channel = linear(*channel);
+            }
+        }
+        rgba
+    }
+}
+
 // Keep the same field of view for quarter/half-rate shading and full-rate
 // color. Round to a physical texel, with one sample at the smallest mip.
 fn patch_side(full: [u32; 2], size: [u32; 2]) -> u32 {
@@ -182,7 +197,7 @@ impl Samples {
                 for r in 0..l.side as usize {
                     for c in 0..l.side as usize {
                         let o = start + r * PITCH as usize + c * bytes_per_pixel(l.format).unwrap();
-                        let mut rgba = decode(l.format, &bytes[o..]);
+                        let rgba = l.linear_sample(&bytes[o..]);
                         ensure!(
                             rgba.iter().all(|x| x.is_finite()),
                             "nonfinite {} sample at {uv:?}",
@@ -190,11 +205,6 @@ impl Samples {
                         );
                         if l.format == F::R32Float && rgba[0] > 0. {
                             valid += 1
-                        }
-                        if l.name == "display" {
-                            for x in &mut rgba[..3] {
-                                *x = linear(*x)
-                            }
                         }
                         for (sum, v) in sums.iter_mut().zip(rgba) {
                             *sum += v as f64
@@ -215,10 +225,7 @@ impl Samples {
                 });
                 let at = start + (center[1] - start_xy[1]) as usize * PITCH as usize
                     + (center[0] - start_xy[0]) as usize * bytes_per_pixel(l.format).unwrap();
-                let mut pixel = decode(l.format, &bytes[at..]);
-                if l.name == "display" {
-                    for x in &mut pixel[..3] { *x = linear(*x); }
-                }
+                let pixel = l.linear_sample(&bytes[at..]);
                 let mut patch = json!({"origin":start_xy,"mean":sums.map(|s|s/n),"pixel":center,"rgba":pixel});
                 if l.format == F::R32Float {
                     patch["valid_fraction"] = json!(valid as f64 / n);
@@ -246,6 +253,26 @@ impl Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_samples_display_preserves_linear_hdr_highlights_and_shadows() {
+        let layer = Layer { name: "display", format: F::Rgba16Float, size: [1, 1], side: 1 };
+        assert_eq!(layer.linear_sample(&[0, 64, 0, 56, 0, 52, 0, 56]), [2., 0.5, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn light_samples_display_decodes_sdr_rgb_once_and_leaves_alpha_and_scene_alone() {
+        for format in [F::Rgba8UnormSrgb, F::Bgra8UnormSrgb, F::Rgba8Unorm, F::Bgra8Unorm] {
+            let layer = Layer { name: "display", format, size: [1, 1], side: 1 };
+            let bytes = [128; 4];
+            let rgba = layer.linear_sample(&bytes);
+            assert!(rgba[..3].iter().all(|c| (*c - 0.2158605).abs() < 1e-6));
+            assert_eq!(rgba[3], 128. / 255.);
+            let scene = Layer { name: "scene", ..layer };
+            assert_eq!(scene.linear_sample(&bytes), [128. / 255.; 4]);
+        }
+    }
+
     #[test]
     fn light_samples_clip_at_edges_and_decode_hdr_and_gbuffer() {
         let full = [1920, 1080];

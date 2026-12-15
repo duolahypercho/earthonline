@@ -40,6 +40,7 @@ pub mod npc_gait; // (`--npc-hero-gait`) 4 distinct Vicon NPC walk types + 4 dis
 pub mod occupants;
 pub mod packed_glb; // people
 pub mod people;
+pub mod player_rig; // live 55-joint player stair IK, reach-to-handle/button IK & smooth seated pose
 pub mod pose_edit; // the players' emotes, edited at the bake
 pub mod swim;
 pub mod pose_pool; // (`--npc-hero`) the near-field live pose pool: IK, upper-body layers, car entry and exit, seated drivers

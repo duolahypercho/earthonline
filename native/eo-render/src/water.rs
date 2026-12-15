@@ -309,26 +309,24 @@ pub const UW_FX_SHAFTS: u16 = 256;
 pub const UW_FX_SEA_CLARITY: u16 = 512;
 pub const UW_FX_CAPILLARY_FILTER: u16 = 1024;
 pub const UW_FX_INLAND_DIVE: u16 = 2048;
-/// The bits on; 0x8000 until read from the command line.
-static UW_FX: AtomicU16 = AtomicU16::new(0x8000);
+/// A concurrent first read must never overwrite a tool's explicit settings.
+static UW_FX: std::sync::LazyLock<AtomicU16> = std::sync::LazyLock::new(|| {
+    let args: Vec<String> = std::env::args().collect();
+    let mut v = UNDERWATER_FX_SWITCHES.iter().zip(UNDERWATER_FX_BITS)
+        .filter(|(s, _)| !args.iter().any(|a| a == *s))
+        .fold(0, |m, (_, b)| m | b);
+    for (name, b) in UNDERWATER_FX_OPT_IN.iter().zip(UNDERWATER_FX_OPT_IN_BITS) {
+        if !args.iter().any(|a| a == name) {
+            v &= !b;
+        }
+    }
+    AtomicU16::new(v)
+});
 
 /// Whether an underwater effect (`UW_FX_*`) is on: each is unless its switch
 /// was given, but an opt-in one (`UNDERWATER_FX_OPT_IN`) only with its own.
 pub fn uw_fx_on(bit: u16) -> bool {
-    let mut v = UW_FX.load(Ordering::Relaxed);
-    if v & 0x8000 != 0 {
-        let args: Vec<String> = std::env::args().collect();
-        v = UNDERWATER_FX_SWITCHES.iter().zip(UNDERWATER_FX_BITS)
-            .filter(|(s, _)| !args.iter().any(|a| a == *s))
-            .fold(0, |m, (_, b)| m | b);
-        for (name, b) in UNDERWATER_FX_OPT_IN.iter().zip(UNDERWATER_FX_OPT_IN_BITS) {
-            if !args.iter().any(|a| a == name) {
-                v &= !b;
-            }
-        }
-        UW_FX.store(v, Ordering::Relaxed);
-    }
-    v & bit != 0
+    UW_FX.load(Ordering::Relaxed) & bit != 0
 }
 
 /// `EO_UW_DEBUG` (0 off): the submerged camera draws a term instead of the
@@ -340,8 +338,11 @@ fn uw_debug() -> u32 {
 
 /// Set an underwater effect on or off (tests and tools).
 pub fn set_uw_fx(bit: u16, on: bool) {
-    let v = if uw_fx_on(bit) == on { return } else { UW_FX.load(Ordering::Relaxed) };
-    UW_FX.store(v ^ bit, Ordering::Relaxed);
+    if on {
+        UW_FX.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        UW_FX.fetch_and(!bit, Ordering::Relaxed);
+    }
 }
 /// the spray's slots (quads) and the wind (m/s) it starts at.
 const SPRAY_SLOTS: u32 = 1536;
@@ -730,6 +731,13 @@ pub(crate) struct ShaderBits {
 pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String {
     let draw_src = format!("{common}\n{}\n{}\n{}\n{}\n{}", crate::look::look_common_source(), crate::wgsl!("sky_light_core.wgsl"), crate::look::LOOK_EXT_WGSL, crate::look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl")) + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true); // + the spray, the cloud shadow and the fog depth; + group 1 bindings 12-18; + the far sun shadow map's lookup and the probe grid's (lighting)
     let opt = o.water_optics;
+    let response = if crate::look::shader_features().scene_tonemap {
+        crate::hyper_tonemap::wgsl(true)
+            + "const CAM_LW = vec3f(0.2126, 0.7152, 0.0722);\n"
+            + crate::wgsl!("scene_response.wgsl")
+    } else {
+        String::new()
+    };
     // + baseline vs full underwater optics constants, display transforms (look.rs `DISPLAY_SHADER`, camera look at group 0 bindings 16, 17)
     draw_src + &format!("\nconst UW_CLEAR_WATER: bool = {};\nconst UW_WAVE_OPTICS: bool = {};\n", o.clear_water, o.wave_optics)
         + &format!("const UW_OPTICS: bool = {};\nconst UW_DEPTH_EXPOSURE: bool = {};\nconst UW_DIVE_DETAIL: bool = {};\nconst UW_COASTAL_HABITAT: bool = {};\nconst UW_DIVE_DAYLIGHT: bool = {};\n", opt, opt && o.dive_exposure, opt && o.dive_detail, opt && o.coastal_habitat, opt && o.dive_daylight)
@@ -739,7 +747,8 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
         + &crate::look::DISPLAY_SHADER + &crate::look::camera_wgsl_at(0, 16, 17) + if opt && o.reef_canopy_light { crate::wgsl!("ocean_life/canopy.wgsl") } else { "\nfn reef_transmission(p:vec3f, sun:vec3f) -> vec2f { return vec2f(1.); }\n" }
         + &format!("\nconst UW_INLAND: bool = {};\n", o.wave_optics && uw_fx_on(UW_FX_INLAND_DIVE))
         + &crate::look::sf_select(crate::wgsl!("lake_waves.wgsl"))
-        + crate::wgsl!("underwater_meter.wgsl") + crate::wgsl!("underwater.wgsl") + crate::wgsl!("underwater_inland.wgsl")
+        + &response + crate::wgsl!("underwater_meter.wgsl")
+        + &crate::look::sf_select(crate::wgsl!("underwater.wgsl")) + crate::wgsl!("underwater_inland.wgsl")
 }
 
 /// Standalone lightweight reactive-mask shader for the sea surface in `sky-velocity`
@@ -1183,9 +1192,9 @@ impl WaterGpu {
         });
         let features = look.options.water_features | if look.options.water_profiles { FEAT_PROFILES } else { 0 };
         let common = common_source(look.options.cove_detail, ShaderBits { features, parts: gg2, debug: debug_mode(), optics: look.options.water_optics });
-        let plain_src = format!("{common}\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", crate::wgsl!("water_cull.wgsl"));
+        let plain_src = format!("{common}\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>, vp: mat4x4f) -> bool {{ return false; }}\n", crate::wgsl!("water_cull.wgsl"));
         let hzb_src = format!(
-            "{common}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, wu.view_proj, hzb_info.screen.xy); }}\n",
+            "{common}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>, vp: mat4x4f) -> bool {{ return hzb_occluded(mn, mx, vp, hzb_info.screen.xy); }}\n",
             crate::wgsl!("water_cull.wgsl"),
             crate::occlusion::OCCLUSION_WGSL
         );
@@ -2985,11 +2994,15 @@ fn check_mirror() {
         }
     }
 
+    // Both permutation tests temporarily override the same underwater flags.
+    static UW_PERMUTATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// (underwater light and effects) the submerged camera's shader validates
     /// with each switch of `UNDERWATER_FX_SWITCHES` on and off, with the dive's
     /// daylight and canopy light and without them.
     #[test]
     fn the_submerged_shader_validates_with_each_underwater_switch() {
+        let _lock = UW_PERMUTATIONS.lock().unwrap();
         use wgpu::naga;
         let bits = [UW_FX_CAUSTIC_DETILE, UW_FX_SHADE, UW_FX_CLOUD_SHADOW, UW_FX_SILT_PATCHES, UW_FX_MENISCUS, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY, UW_FX_CAPILLARY_FILTER, UW_FX_INLAND_DIVE];
         assert_eq!(bits.len(), UNDERWATER_FX_SWITCHES.len());
@@ -3095,7 +3108,41 @@ fn check_mirror() {
     }
 
     #[test]
+    fn scene_tonemap_validates_over_the_ocean_and_inland_water() {
+        use wgpu::naga;
+        for optics in [false, true] {
+            let mut o = look::LookOptions {
+                water_optics: optics,
+                wave_optics: optics,
+                look: look::LookProfile::Cinematic,
+                hyper_tonemap: true,
+                scene_tonemap: true,
+                ..Default::default()
+            };
+            o.sky.cine_camera = true;
+            let features = look::ShaderFeatures::of(&o, false, false, false);
+            assert!(features.scene_tonemap);
+            look::with_shader_features(features, || {
+                let common = common_source(false, ShaderBits { features: FEAT_ALL, parts: eo_water::switches::ALL, debug: 0.0, optics });
+                let src = draw_source(&common, &o);
+                let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                #[cfg(target_os = "macos")]
+                {
+                    let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                    naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default()).unwrap();
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = info;
+            });
+        }
+    }
+
+    #[test]
     fn baseline_underwater_shader_validates_without_water_optics() {
+        let _lock = UW_PERMUTATIONS.lock().unwrap();
         use wgpu::naga;
         let before_men = uw_fx_on(UW_FX_MENISCUS);
         for optics in [false, true] {

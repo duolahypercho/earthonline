@@ -370,7 +370,7 @@ fn decode_png_rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     Ok((w, h, rgba))
 }
 
-fn decode_embedded_image_rgba(bytes: &[u8], mime_type: &str) -> Result<(u32, u32, Vec<u8>)> {
+pub(crate) fn decode_embedded_image_rgba(bytes: &[u8], mime_type: &str) -> Result<(u32, u32, Vec<u8>)> {
     let is_png = mime_type.eq_ignore_ascii_case("image/png") || bytes.starts_with(b"\x89PNG\r\n\x1a\n");
     let is_jpeg = mime_type.eq_ignore_ascii_case("image/jpeg")
         || mime_type.eq_ignore_ascii_case("image/jpg")
@@ -387,14 +387,14 @@ fn decode_embedded_image_rgba(bytes: &[u8], mime_type: &str) -> Result<(u32, u32
         }
         return Ok((w as u32, h as u32, rgba));
     }
-    bail!("hybrid kit glb: unsupported embedded image mime={mime_type:?}");
+    bail!("glb: unsupported embedded image mime={mime_type:?}");
 }
 
 // ---------------------------------------------------------------------------
 // Per-quadrant mipmap generation & BC7 cooking (Tier B dual atlas)
 // ---------------------------------------------------------------------------
 
-fn srgb_to_linear_lut() -> &'static [f32; 256] {
+pub(crate) fn srgb_to_linear_lut() -> &'static [f32; 256] {
     static LUT: OnceLock<[f32; 256]> = OnceLock::new();
     LUT.get_or_init(|| {
         let mut t = [0.0f32; 256];

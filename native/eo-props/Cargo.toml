@@ -39,3 +39,8 @@ path = "tests/inventory_trees_switch.rs"
 [[test]]
 name = "tree_walk_room"
 path = "tests/tree_walk_room.rs"
+
+# Plant selection is process-wide. Keep the baseline species tests independent.
+[[test]]
+name = "native_street_grass"
+path = "tests/native_street_grass.rs"

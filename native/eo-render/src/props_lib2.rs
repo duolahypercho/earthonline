@@ -2227,7 +2227,7 @@ fn cook_sign_models(out: &mut Out, repo: &std::path::Path, signs: &eo_props::sig
 /// on the boats' atlas (one texture layer while the bodies share its bytes, as built).
 /// A body with a file missing or refused is left out (its berths stay empty).
 fn cook_boats(out: &mut Out, repo: &std::path::Path, bodies: &[eo_props::boats::Body], interiors: &[eo_props::data::StreetProp]) {
-    let mut atlases: Vec<(Vec<u8>, u32)> = vec![]; // (albedo pixels, material)
+    let mut atlases = vec![];
     let mut interior_atlases = vec![];
     for (i, body) in bodies.iter().enumerate().take(eo_props::boats::BODIES.len()) {
         let read: Result<Vec<Glb>, String> = body.lods.iter().map(|l| read_glb(repo, l).map_err(|e| format!("{} ({e:#})", l.path))).collect();
@@ -2238,7 +2238,7 @@ fn cook_boats(out: &mut Out, repo: &std::path::Path, bodies: &[eo_props::boats::
                 continue;
             }
         };
-        let m = boat_material(out, &glbs[0], &mut atlases);
+        let m = boat_material(out, &glbs[0].maps, &mut atlases);
         let mut ids = [0u32; 3];
         for (k, g) in glbs.iter().enumerate() {
             add_mesh(&mut out.b, m, &g.positions, &g.normals, &g.uvs, &g.indices);
@@ -2255,7 +2255,7 @@ fn cook_boats(out: &mut Out, repo: &std::path::Path, bodies: &[eo_props::boats::
                 continue;
             }
         };
-        let material = if g.maps == glbs[0].maps { m } else { boat_material(out, &g, &mut interior_atlases) };
+        let material = if g.maps == glbs[0].maps { m } else { boat_material(out, &g.maps, &mut interior_atlases) };
         if let Some(glass) = g.glazing {
             let glass_id = out.materials.len() as u32;
             out.materials.push(glass);
@@ -2299,18 +2299,25 @@ fn read_boat_interior(repo: &std::path::Path, model: &eo_props::data::StreetProp
     Ok(glb)
 }
 
-fn boat_material(out: &mut Out, g: &Glb, atlases: &mut Vec<(Vec<u8>, u32)>) -> u32 {
-    let albedo = g.maps[0].as_ref().map_or(&[][..], |(_, _, rgb)| rgb.as_slice());
-    if let Some((_, material)) = atlases.iter().find(|(rgb, _)| rgb == albedo) {
+type BoatMaps = [Option<(usize, usize, Vec<u8>)>; 3];
+type BoatAtlasKey = [Option<(usize, usize, [u8; 32])>; 3];
+
+fn boat_material(out: &mut Out, maps: &BoatMaps, atlases: &mut Vec<(BoatAtlasKey, u32)>) -> u32 {
+    use sha2::Digest;
+    // Hulls can share paint colours while differing in polished fittings or relief.
+    let key: BoatAtlasKey = maps.each_ref().map(|map| {
+        map.as_ref().map(|(w, h, rgb)| (*w, *h, sha2::Sha256::digest(rgb).into()))
+    });
+    if let Some((_, material)) = atlases.iter().find(|(other, _)| *other == key) {
         return *material;
     }
-    let map = |k: usize, res: u32, fallback: [u8; 4]| match &g.maps[k] {
+    let map = |k: usize, res: u32, fallback: [u8; 4]| match &maps[k] {
         Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
         None => flat_layer(fallback, res),
     };
     out.layers.push([map(0, ALBEDO_RES, [255; 4]), map(1, AUX_RES, [128, 128, 255, 255]), map(2, AUX_RES, [255, 255, 0, 255])]);
     let material = glb_mat(out.materials, out.layers.len() as i32 - 1);
-    atlases.push((albedo.to_vec(), material));
+    atlases.push((key, material));
     material
 }
 
@@ -4347,6 +4354,27 @@ fn signal_head_stand_in(out: &mut Out, pm: &PMats, cx: &StandInCtx) {
 #[cfg(test)]
 mod stand_in_tests {
     use super::*;
+
+    #[test]
+    fn physical_materials_boat_atlas_preserves_the_complete_finish() {
+        let mut out = Out {
+            b: Builder::with_surfaces(true),
+            meshes: &mut vec![], v: &mut vec![], i: &mut vec![], models: &mut vec![],
+            materials: &mut vec![], layers: &mut vec![], sources: &mut vec![], missing: &mut vec![],
+        };
+        let mut atlases = vec![];
+        let mut maps = [Some((1, 1, vec![140; 3])), None, None];
+        let paint = boat_material(&mut out, &maps, &mut atlases);
+        maps[2] = Some((1, 1, vec![255, 64, 255]));
+        let polished = boat_material(&mut out, &maps, &mut atlases);
+        assert_ne!(paint, polished);
+        assert_eq!(polished, boat_material(&mut out, &maps, &mut atlases));
+        maps[1] = Some((1, 1, vec![155, 128, 252]));
+        assert_ne!(polished, boat_material(&mut out, &maps, &mut atlases));
+        assert_eq!(out.layers.len(), 3);
+        assert_eq!(&out.layers[1][2][..3], &[255, 64, 255]);
+        assert_eq!(&out.layers[2][1][..3], &[155, 128, 252]);
+    }
 
     #[test]
     fn prop_cylinder_lathe_preserves_profile_corners_and_closes_poles_and_seams() {

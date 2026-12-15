@@ -74,7 +74,7 @@
 //! `--no-photo-mode` the lens's field of view is kept and nothing else of it
 //! (no depth of field, grade, finish or roll): the shot as before photo mode.
 
-use super::{CAPTURE_WALL_WARN_M, blocked_view, draw, read_color, settle_p, write_png};
+use super::{CAPTURE_WALL_WARN_M, blocked_view, draw, settle_p};
 use crate::agents::AgentRuntime;
 use crate::models::ModelRuntime;
 use crate::props::PropsRuntime;
@@ -273,11 +273,12 @@ pub struct Spec {
     pub person: Option<(DVec3, f64)>,
     /// Vehicles standing in the shot (`"vehicles"`), for a close look at a body.
     pub vehicles: Vec<VehicleSpec>,
+    pub transport: eo_render::transport::Selection,
     /// The entry as written.
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose", "transport_only"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -664,7 +665,12 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
             Some(_) => bail!("shot \"{name}\": \"person\" is not an object"),
         };
         let vehicles = o.get("vehicles").map(|v| parse_vehicles(&name, v)).transpose()?.unwrap_or_default();
-        out.push(Spec { name, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, input: e.clone() });
+        let transport = match o.get("transport_only") {
+            None => Default::default(),
+            Some(value) => value.as_str().and_then(eo_render::transport::Selection::only)
+                .ok_or_else(|| anyhow!("shot {name}: unknown transport_only option {value}"))?,
+        };
+        out.push(Spec { name, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, transport, input: e.clone() });
     }
     if out.is_empty() {
         bail!("no shots");
@@ -1222,7 +1228,7 @@ impl Io<'_> {
         // Shared GPU lease only around the shot's GPU render/convergence frames (zero lock
         // during CPU world load and streaming settle; multiple captures still run in parallel).
         eo_render::gpu_turn::take_shared()?;
-        let res = (|| -> Result<(Vec<u8>, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
+        let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
             let mut frames = 0;
             let mut prev: Option<Vec<u8>> = None;
             let mut last = (f64::NAN, f64::NAN);
@@ -1245,9 +1251,9 @@ impl Io<'_> {
                         &self.renderer.look.frame(), crate::shader_lab::center(), 0., 1.2, None);
                     self.ctx.queue.submit([enc.finish()]);
                 }
-                let img = read_color(self.ctx, self.color)?;
+                let img = crate::display::Frame::read(self.ctx, self.color)?;
                 if let Some(p) = &prev {
-                    last = difference(p, &img);
+                    last = difference(p, &img.rgba);
                     trace.push((frames, last.0, last.1));
                     converged = None;
                     let mut pix = None;
@@ -1275,7 +1281,7 @@ impl Io<'_> {
                 if frames >= fixed.unwrap_or(if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES }) {
                     break img;
                 }
-                prev = Some(img);
+                prev = Some(img.rgba);
             };
             // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
             let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
@@ -1284,8 +1290,7 @@ impl Io<'_> {
         let rel = eo_render::gpu_turn::release_shared(&self.ctx.device);
         let (img, frames, converged, last, trace, meter_gap, scene_light) = res?;
         rel?;
-        let (w, h) = (self.color.width(), self.color.height());
-        write_png(png, w, h, &img)?;
+        img.write(png)?;
         Ok(json!({
             "scene_light": scene_light,
             "meter_gap_ev": meter_gap,
@@ -1385,10 +1390,12 @@ pub fn switches_json(args: &Args) -> Value {
         "height_scale": gs::height_scale(), "height_scale_source": gs::height_source(),
         "low_camera": gs::low_camera(), "people_scale": gs::people(), "vehicle_scale": gs::vehicles(),
         "models": args.models, "kit": args.kit, "streets": args.streets, "terrain_lod": args.terrain_lod,
-        "props": args.props, "agents": args.agents, "water_life": args.water_life, "agent_density": args.agent_density, "rocketbox": args.rocketbox,
+        "props": args.props, "agents": args.agents, "water_life": args.water_life, "beach_life": args.beach_life, "agent_density": args.agent_density, "rocketbox": args.rocketbox,
         "landmarks": args.landmarks, "landmarks2": args.landmarks2, "msaa": args.msaa, "far_m": args.far,
         "play_look": args.play_globals.is_some(),
         "look_digest": look_digest(args),
+        "adaptive_glass": args.look.glass_rt && eo_render::rt_reflect::adaptive_glass_from_args(),
+        "glass_reproject": args.look.glass_rt && eo_render::rt_reflect::glass_reproject_from_args(),
         "look": format!("{:?}", args.look),
         "props2": format!("{:?}", args.props2),
         "perf": format!("{:?}", args.perf),
@@ -1426,7 +1433,16 @@ pub fn look_digest(args: &Args) -> String {
     a.stream_threads = 0;
     a.kit_threads = 0;
     a.split_finish = false; // (`--split-finish`) the frame's CPU finish, not its look
-    eo_assets::glb::sha256_hex(format!("{a:?}").as_bytes())
+    // These shader switches are read by eo-render, outside Args. Keep the
+    // original digest when both are off, even on a build with no glass RT.
+    let mut input = format!("{a:?}");
+    if a.look.glass_rt && eo_render::rt_reflect::adaptive_glass_from_args() {
+        input.push_str(" --adaptive-glass");
+    }
+    if a.look.glass_rt && eo_render::rt_reflect::glass_reproject_from_args() {
+        input.push_str(" --glass-reproject");
+    }
+    eo_assets::glb::sha256_hex(input.as_bytes())
 }
 
 /// What every manifest of a run shares.
@@ -2141,7 +2157,12 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                     io.agents.hide_near.push((feet.as_vec3().to_array(), 0.8));
                 }
                 place_vehicles(io, &gf, spec, &mut shot);
-                shoot(io, &common, &shot, dir, timeout)?;
+                io.renderer.look.set_transport_selection(spec.transport);
+                shot.info.insert("light_transport".into(), json!(spec.transport.names().collect::<Vec<_>>()));
+                shot.info.insert("transport_fast".into(), json!(eo_render::transport::fast()));
+                let result = shoot(io, &common, &shot, dir, timeout);
+                io.renderer.look.set_transport_selection(Default::default());
+                result?;
                 eo_render::deck_rooms::set_player(None);
                 io.agents.hide_near.clear();
                 n += 1;
@@ -2275,6 +2296,17 @@ mod tests {
         for bad in [json!(0), json!(13), json!(-1), json!(2.5), json!("6"), Value::Null] {
             assert!(parse_subject("row", &json!({"at": [2, 3], "lineup": bad})).is_err());
         }
+    }
+
+    #[test]
+    fn light_transport_shot_selection_is_local_and_checked() {
+        let mut input = json!([{"name":"a","eye":[0,2,0],"yaw":0,"pitch":0,"transport_only":"gi-stability"},
+                               {"name":"b","eye":[0,2,0],"yaw":0,"pitch":0}]);
+        let shots = parse_specs(&input).unwrap();
+        assert_eq!(shots[0].transport, eo_render::transport::Selection::only("gi-stability").unwrap());
+        assert_eq!(shots[1].transport, Default::default());
+        input[0]["transport_only"] = json!("unknown");
+        assert!(parse_specs(&input).is_err());
     }
 
     #[test]

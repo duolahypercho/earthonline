@@ -46,6 +46,8 @@ pub struct Reticle {
 /// What the panel shows this frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhotoPanel {
+    /// Other in-game tools can reuse this drawer in the same viewport.
+    pub title: Option<String>,
     /// One line under the title (lens, aperture, focus, exposure).
     pub summary: String,
     /// The pages' names and the one shown.
@@ -75,6 +77,7 @@ pub struct PhotoPanel {
 impl Default for PhotoPanel {
     fn default() -> Self {
         Self {
+            title: None,
             summary: String::new(),
             tabs: vec![],
             tab: 0,
@@ -317,7 +320,7 @@ pub(crate) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
     let ts = st(Stack::PauseCondensed, 600, 14.0).tracking(0.22).upper();
     icons::camera_aperture(p, Rect::new(x, y + (head_h - 18.0) * 0.5, 18.0, 18.0), ds::ACCENT);
     let hb = p.text.baseline(ts, y + (head_h - ts.size * 1.15) * 0.5, 1.15);
-    p.text(x + 26.0, hb, "Photo mode", ts, ds::INK);
+    p.text(x + 26.0, hb, panel.title.as_deref().unwrap_or("Photo mode"), ts, ds::INK);
     y += head_h + 12.0;
 
     // Segmented 3-Tab Strip (CAMERA | LOOK | FRAME).

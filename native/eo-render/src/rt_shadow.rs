@@ -420,7 +420,7 @@ impl RtShadow {
         st.frame = st.frame.wrapping_add(1);
         let hour = look.time_of_day();
         // Drop history cleanly if time of day jumped (e.g. scrubbing or pose switch).
-        let prev = st.made.filter(|p| (hour - p.hour).abs() <= 0.02);
+        let prev = st.made.filter(|p| (hour - p.hour).abs() <= 0.02 && crate::camera::history_continues(p.vp, p.eye, vp, eye));
         let tan_half = (0.5 * (cfg.sun_diameter_deg as f64).to_radians()).tan() as f32;
         let u = RtShad {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],

@@ -15,6 +15,7 @@
 # The real program's GPU benches: they launch `eo-app --bench` on a GPU and
 # run locally (native/README.md, frame_budget and occlusion_check).
 gpu-bench  eo-app  test:integration  *
+needs-gpu  eo-app  bin:eo-app  play::live::tests::game_frame_preview_preserves_colour_across_padded_rows
 
 # Flaky on a loaded machine (native/README.md, Known failing tests): a few
 # millimetres of prediction drift when other network tests run beside it.
@@ -224,6 +225,7 @@ needs-gpu  eo-render  test:integration  props::props2_kinds_fade_wires_lights
 needs-gpu  eo-render  test:integration  props::props2_kinds_fade_wires_lights_with_stand_ins
 needs-gpu  eo-render  test:integration  props::props_cull_lod_occlusion_shadow_and_lamps
 needs-gpu  eo-render  test:integration  dynamic_light::offscreen_bounce_tracks_lamp_and_blocker
+needs-gpu  eo-render  test:integration  dynamic_light::physical_materials_gpu
 needs-gpu  eo-render  test:integration  dynamic_light::source_canopy_sun_gpu
 needs-gpu  eo-render  test:integration  dynamic_light::source_practical_gpu
 needs-gpu  eo-render  test:integration  dynamic_light::source_solar_gpu_deck_at_secondary_hit
@@ -231,8 +233,11 @@ needs-gpu  eo-render  test:integration  dynamic_light::traced_gi_shadows_the_lam
 needs-gpu  eo-render  test:integration  enclosed_light::closed_room_blocks_daylight_but_accepts_local_light
 needs-gpu  eo-render  test:integration  enclosed_light::enclosed_light_roof_sides_gpu_near_wall
 needs-gpu  eo-render  test:integration  enclosed_light::source_lighting_gpu_tagged_lights_add_dim_and_respect_range
+needs-gpu  eo-render  test:integration  metal_panel::brushed_reflection_stability_preserves_motion
 needs-gpu  eo-render  test:integration  metal_panel::coplanar_finish_cannot_relight_the_receiver
 needs-gpu  eo-render  test:integration  metal_panel::materials_follow_an_offscreen_panel
+needs-gpu  eo-render  test:integration  metal_panel::physical_materials_receive_on_instanced_geometry
+needs-gpu  eo-render  test:integration  metal_panel::physical_reflection_stability_preserves_motion
 needs-gpu  eo-render  test:integration  metal_panel::reflection_follows_a_moving_panel
 needs-gpu  eo-render  test:integration  metal_panel::same_receiver_across_ray_cutoff
 needs-gpu  eo-render  test:integration  metal_panel::secondary_copper_preserves_directional_light
@@ -258,6 +263,8 @@ needs-gpu  eo-render  test:integration  shop_rooms::shop_patrons_follow_the_hour
 needs-gpu  eo-render  test:integration  shop_rooms::the_rooms_find_the_same_front_as_the_placement
 needs-gpu  eo-render  test:integration  sky::a_street_lamp_lights_the_ground_at_night_only
 needs-gpu  eo-render  test:integration  sky::a_waterside_lamp_glitters_on_the_sea_and_an_inland_one_does_not
+needs-gpu  eo-render  test:integration  sky::live_point_light_changes_a_frame_and_removal_restores_the_city
+needs-gpu  eo-render  test:integration  agents::agent_colour_pipeline_draws_a_sedan_on_the_ground
 needs-gpu  eo-render  test:integration  sky::an_overcast_deck_greys_the_sky_and_clear_air_keeps_it_blue
 needs-gpu  eo-render  test:integration  sky::the_temporal_resolve_converges_on_a_still_scene
 needs-gpu  eo-render  test:integration  smooth_time::a_turn_moves_the_smooth_exposure_a_little_each_frame
@@ -268,6 +275,7 @@ needs-gpu  eo-render  test:integration  structures::real_city_structures_draw_ea
 needs-gpu  eo-render  test:integration  structures::the_concrete_casts_at_the_level_its_group_shows
 needs-gpu  eo-render  test:integration  tsr::tsr_camera_walk_retains_confidence_on_parked_agent_and_adapts_on_moving_agent
 needs-gpu  eo-render  test:integration  tsr::tsr_gpu_renders_cleanly_converges_confidence_resets_on_cut_and_keeps_medium_parity
+needs-gpu  eo-render  test:integration  tsr::tsr_keeps_the_sun_above_its_surrounding_sky_after_history_settles
 needs-gpu  eo-render  test:integration  upload::cc0_bc_mips_go_in_block_row_bands_within_the_budget
 needs-gpu  eo-render  test:integration  upload::empty_mesh_ranges_cannot_block_later_jobs_or_their_finish_writes
 needs-gpu  eo-render  test:integration  upload::staged_uploads_equal_direct_writes_and_cancellation_never_lands
@@ -289,6 +297,7 @@ needs-gpu  eo-render  test:integration  water::the_physics_height_is_the_drawn_s
 needs-gpu  eo-render  test:integration  water::wave_optics_filters_submerged_optics
 needs-gpu  eo-render  test:integration  water::water_draws_where_the_field_says_water
 needs-gpu  eo-render  test:integration  water::whitecaps_form_on_the_gpu
+needs-gpu  eo-render  test:integration  water_profiles::grazing_water_keeps_its_narrow_footprint_off_axis
 needs-gpu  eo-render  test:integration  water_profiles::optical_mixtures_match_cpu
 needs-gpu  eo-render  test:integration  water_profiles::water_waves_respond_to_fetch_wind_time_and_footprint
 needs-gpu  eo-render  test:integration  water_profiles::wave_optics_foam_conserves_drift_and_bounds_aerated_water

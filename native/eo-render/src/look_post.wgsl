@@ -24,13 +24,18 @@ fn post_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 /// (`--rcas`, `SF_RCAS`) standalone robust contrast-adaptive sharpen on range-compressed
 /// exposed luminance before bloom & tone-map (compiled out when `SF_RCAS == false`).
 /// Scale-adaptive & AA-mode-aware: boosts cleanly under upscaling (`< 1.0x`), keeps the
-/// calibrated `0.707` at native `1.0x` TSR/TAA, moderates under crisp spatial `CMAA2`, and
-/// tapers smoothly toward `0.0` under supersampled SSAA (`1.0x..2.0x`) to prevent over-sharpening.
+/// calibrated `0.707` at native `1.0x` TSR/TAA, moderates under crisp spatial `CMAA2`, uses
+/// gentle micro-contrast sharpening under `MetalFX` (`P5_BIT_METALFX`, preventing double-sharpen
+/// halos), and tapers smoothly toward `0.0` under supersampled SSAA (`1.0x..2.0x`).
 fn post_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
     let rscale = clamp(look.cam_pos.w, 0.5, 2.0);
-    let cmaa2_on = (u32(look.fog_color.w + 0.5) & 2048u) != 0u;
+    let p5_bits = u32(look.fog_color.w + 0.5);
+    let cmaa2_on = (p5_bits & 2048u) != 0u;
+    let metalfx_on = (p5_bits & 4096u) != 0u;
     var sharp_gain: f32;
-    if (cmaa2_on) {
+    if (metalfx_on) {
+        sharp_gain = mix(0.38, 0.22, smoothstep(0.55, 1.0, rscale));
+    } else if (cmaa2_on) {
         if (rscale <= 1.0) {
             sharp_gain = mix(0.75, 0.42, smoothstep(0.60, 1.0, rscale));
         } else {

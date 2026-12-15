@@ -656,6 +656,47 @@ fn water_draws_where_the_field_says_water() {
     let up = Camera::new(Vec3::new(0.0, 30.0, 200.0), 0.0, 1.2, W as f32 / H as f32);
     let (_, c_up) = frame(&ctx, &r, &up, 2);
     assert_eq!(c_up[0], 0, "a patch drawn while looking at the sky");
+    check_horizon_occlusion(&ctx, &r);
+}
+
+// The narrow view looks along -Z from the field's dry corner. Only the
+// horizon skirt survives the land mask. Its vertices lie past the camera's
+// far plane and take the same 1e-9 / view depth form as distant terrain.
+fn check_horizon_occlusion(ctx: &GpuContext, r: &Renderer) {
+    let mut cam = Camera::new(Vec3::new(-3200., 30., -2200.), 0., 0., 1.);
+    cam.fov_y_deg = 12.;
+    cam.far = 1000.;
+    let water = r.water.get().unwrap();
+    let targets = Targets::new(&ctx.device, 64, 64, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+    let counts = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 16, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+    });
+    let cull = |depth: f32| -> [u32; 4] {
+        water.update(&ctx.queue, &cam, None, true, 1e7);
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &targets.depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(depth), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        }));
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            r.occlusion.build(&mut pass, &targets.depth, |pass, hzb| water.cull_hzb(pass, hzb));
+        }
+        enc.copy_buffer_to_buffer(water.counter_buffer(), 0, &counts, 0, 16);
+        ctx.queue.submit([enc.finish()]);
+        bytemuck::pod_read_unaligned(&read_mapped(ctx, &counts).unwrap()[..16])
+    };
+    let sky = cull(0.);
+    let beyond = cull(1e-9 / 65000.);
+    let wall = cull(0.1);
+    assert!(sky[0] > 0, "the horizon must reach beyond the far plane");
+    assert_eq!(beyond[0], sky[0], "farther terrain must leave the sea visible");
+    assert_eq!(wall[0], 0, "a near opaque wall hides the entire horizon");
+    assert_eq!(wall[3], sky[0], "the hidden patches should all be culled by depth");
 }
 
 /// (dry hulls) A floating hull given to the water pass keeps the sea out of

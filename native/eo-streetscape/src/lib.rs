@@ -93,6 +93,23 @@ pub mod sem_flags {
     pub const STAIR_RISER: u32 = 1 << 11;
     /// Level pedestrian stairway landing (`u_across` in `wheel_path_coord`).
     pub const STAIR_LANDING: u32 = 1 << 12;
+    /// SFMTA painted-curb color code packed in bits `13..=15` (3 bits:
+    /// `0 = auto/plain`, `1 = Red`, `2 = Yellow`, `3 = Green`, `4 = Blue`, `5 = White`).
+    pub const CURB_COLOR_SHIFT: u32 = 13;
+    pub const CURB_COLOR_MASK: u32 = 0x7 << CURB_COLOR_SHIFT;
+    pub const CURB_COLOR_RED: u32 = 1 << CURB_COLOR_SHIFT;
+    pub const CURB_COLOR_YELLOW: u32 = 2 << CURB_COLOR_SHIFT;
+    pub const CURB_COLOR_GREEN: u32 = 3 << CURB_COLOR_SHIFT;
+    pub const CURB_COLOR_BLUE: u32 = 4 << CURB_COLOR_SHIFT;
+    pub const CURB_COLOR_WHITE: u32 = 5 << CURB_COLOR_SHIFT;
+    /// Dark charcoal architectural paver tint/roughness hint (e.g. Fillmore Bridge dark running-bond brick).
+    pub const DARK_PAVER: u32 = 1 << 16;
+
+    /// Pack a 3-bit SFMTA curb-color code (`0..=5`) into `VertexSemantics::flags`.
+    #[inline]
+    pub const fn curb_color_flags(code: u8) -> u32 {
+        ((code as u32) & 0x7) << CURB_COLOR_SHIFT
+    }
 }
 
 /// Exact 32-byte GPU-ready per-vertex layout semantics (zero padding, `std430`-aligned,
@@ -1495,5 +1512,18 @@ mod tests {
         assert!(total_corridors > 200);
         assert!(total_junctions > 50);
         assert!(total_bays > 50);
+    }
+
+    #[test]
+    fn sem_flags_dark_paver_and_curb_color_bits_non_overlapping() {
+        assert_eq!(sem_flags::DARK_PAVER, 1 << 16);
+        assert_eq!(sem_flags::DARK_PAVER & sem_flags::ELEVATED, 0);
+        assert_eq!(sem_flags::DARK_PAVER & sem_flags::CURB_COLOR_MASK, 0);
+        assert_eq!(sem_flags::CURB_COLOR_MASK & ((1 << 13) - 1), 0);
+        assert_eq!(sem_flags::curb_color_flags(1), sem_flags::CURB_COLOR_RED);
+        assert_eq!(sem_flags::curb_color_flags(2), sem_flags::CURB_COLOR_YELLOW);
+        assert_eq!(sem_flags::curb_color_flags(3), sem_flags::CURB_COLOR_GREEN);
+        assert_eq!(sem_flags::curb_color_flags(4), sem_flags::CURB_COLOR_BLUE);
+        assert_eq!(sem_flags::curb_color_flags(5), sem_flags::CURB_COLOR_WHITE);
     }
 }

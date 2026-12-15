@@ -30,7 +30,13 @@ def main():
                 lo, hi = -1e9, 1e9
                 for e in (d['from'], d['to']):
                     if e in rooms:
-                        r = rooms[e]['rect']
+                        rects = [rooms[e]['rect']] + list(rooms[e].get('extra_rects', []))
+                        def rect_dist(rc):
+                            px, py = d['at']
+                            dx = max(rc[0] - px, 0.0, px - rc[2])
+                            dy = max(rc[1] - py, 0.0, py - rc[3])
+                            return dx * dx + dy * dy
+                        r = min(rects, key=rect_dist)
                         a0, a1 = (r[0], r[2]) if ax == 'y' else (r[1], r[3])
                         lo, hi = max(lo, a0), min(hi, a1)
                 lo, hi = lo + 0.05, hi - 0.05

@@ -114,6 +114,31 @@ fn an_overcast_deck_greys_the_sky_and_clear_air_keeps_it_blue() {
 }
 
 #[test]
+fn live_point_light_changes_a_frame_and_removal_restores_the_city() {
+    let ctx = ctx();
+    let (v, i, o) = scene();
+    let r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+    r.look.set_time_of_day(22.0);
+    r.look.set_sky_options(SkyOptions { lights: true, taa: false, clouds: false, fog: false, shafts: false, bloom: false, adaptation: false, ..SkyOptions::default() });
+    let cam = Camera::new(Vec3::new(0.0, 6.0, 4.0), 0.0, -0.45, W as f32 / H as f32);
+    let lamp = eo_sky::lights::LampLight {
+        pos: [0.0, 3.0, -8.0], candela: 1200.0, color: [1.0; 3], range: 20.0,
+        dir: [0.0, -1.0, 0.0], kind: eo_sky::lights::LampKind::Point, ..Default::default()
+    };
+    let fixed = eo_sky::lights::LampLight { pos: [21.0, 4.0, -8.0], ..lamp };
+    r.look.sky.set_lamps(&ctx.queue, &[fixed]);
+    let sample = || mean(&render(&ctx, &r, &cam, 4), H / 3..H)[1];
+    let base = sample();
+    r.look.sky.set_editor_lights(&ctx.queue, 1, &[lamp]);
+    let lit = sample();
+    r.look.sky.set_editor_lights(&ctx.queue, 1, &[]);
+    let restored = sample();
+    assert_eq!(r.look.sky.lamp_count(), 1);
+    assert!(lit > base + 3.0, "point light failed to illuminate the ground: {base} -> {lit}");
+    assert!((restored - base).abs() < 1.0, "removal failed to restore illumination: {base} -> {restored}");
+}
+
+#[test]
 fn a_street_lamp_lights_the_ground_at_night_only() {
     let ctx = ctx();
     let (v, i, o) = scene();
