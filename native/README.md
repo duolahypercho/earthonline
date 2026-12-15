@@ -839,7 +839,7 @@ Core world, view, and quality switches:
 | `--width W --height H` | Frame size (default 1920 x 1080) |
 | `--msaa 1\|4` | Multisampling |
 | `--no-vsync` | Present without vertical sync |
-| `--hdr` / `--no-hdr` | Opt into [HDR output](#hdr-output) for play, the interface, multiplayer, the viewer and captures. SDR is the default. |
+| `--hdr` / `--no-hdr` | Override [HDR output](#hdr-output) for this run. Interactive windows use saved calibration. Captures and benchmarks use SDR unless given `--hdr`. |
 | `--far M` | Camera far plane in metres (default 4200) |
 | `--shadow-map N` | Sun shadow map size (default 3072) |
 | `--quality low\|medium\|high\|hyper` | Quality tier (default `medium`, the street look: `--grime 1`, `--stand-ins`, `--surveyed-furniture`, `--tree-basins`); see [Quality tiers](#quality-tiers). Any explicit feature switch wins over the tier |
@@ -1470,10 +1470,20 @@ blender -b artifacts/ocean/sf-habitats.blend --python-exit-code 1 --python scrip
 
 ### HDR output
 
-Run `./target/release/eo-app --play --hdr` on an HDR display. The window
-requests linear extended sRGB on a 16-bit floating-point surface. An
-unsupported format or color space falls back to SDR. The log reports the
-selected output and the available brightness relative to SDR white.
+Choose **Settings → Display → HDR Output** in the title or pause menu.
+New and existing profiles without a saved choice start in SDR. Restart
+to change modes. **Auto** checks the screen at launch. **On**
+requests a linear extended sRGB surface with 16-bit floating-point channels
+even when the system cannot report the panel's potential. **Off** keeps
+the original SDR surface. Play, the interface and multiplayer share the
+saved choice. `--hdr` and `--no-hdr` override it for a single launch.
+Unsupported formats or color spaces fall back to SDR.
+
+The three HDR sliders take effect live. Set **Peak Brightness** to Auto
+for the available range or cap highlights in multiples of SDR white.
+**Paper White** controls ordinary white surfaces from 50% to 150% of
+SDR white, capped at the current peak. **UI Brightness** sets the HUD
+and menu white independently from 50% to 100% of SDR white.
 
 The camera uses exposed scene light to distinguish bright reflections and
 light sources even when their SDR values match. It checks the display's
@@ -1487,6 +1497,12 @@ and photo mode include a linear RGB `.pfm` next to the SDR preview PNG.
 In that float map, 1.0 means SDR white. The PNG rolls luminance above 0.75 into
 the top quarter of the SDR range and reduces saturation where needed
 to fit those highlights into the preview.
+
+For matched daylight, night and reflection stills, a tunnel exit and a
+waterfront pan, follow the paired capture commands in
+[`hdr_audit.py`](tools/critic/hdr_audit.py). Motion measurements identify
+frames to inspect. Moving water, traffic and exposure changes can also
+affect the numbers.
 
 ### Kill switches
 

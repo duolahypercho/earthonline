@@ -386,10 +386,10 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_street::options::set_real_switchbacks_from_args(&raw);
         globals.apply();
         if settings_apply {
-            if let Some(p) = eo_ui::settings::default_path() {
-                let stored = eo_ui::settings::Settings::load(&p);
-                crate::ui::apply_play_settings(&stored, &raw, &mut args);
-            }
+            let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
+            crate::ui::apply_play_settings(&stored, &raw, &mut args);
+        } else if !opts.bench {
+            crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.
@@ -500,6 +500,7 @@ fn base_args() -> Args {
         lab_smoke: false,
         vsync: true,
         hdr: false,
+        window_hdr: Default::default(),
         out_dir: None,
         label: None,
         capture: false,
@@ -4803,7 +4804,7 @@ mod window {
                 }
             }
             crate::ocean_habitat::dive_lens(&self.world, &mut cam);
-            g.display.update(&g.ctx, &g.surface, &mut g.renderer);
+            g.display.update(&g.ctx, &g.surface, &mut g.renderer, g.ui.as_mut());
             let t_acq = Instant::now();
             let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
             g.perf.note_present_wait(&mut fg, t_acq.elapsed().as_secs_f64() * 1e3);

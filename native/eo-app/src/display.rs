@@ -31,9 +31,73 @@ pub enum Overlay {
     Backdrop,
 }
 
+/// A saved preference is applied only by interactive windows. Headless
+/// output remains reproducible, even on a machine with a calibrated display.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct WindowHdr {
+    auto: bool,
+    calibration: Calibration,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Calibration {
+    peak_limit: f32,
+    paper_white: f32,
+    ui_white: f32,
+}
+
+impl Default for Calibration {
+    fn default() -> Self {
+        Self { peak_limit: 0.0, paper_white: 1.0, ui_white: 1.0 }
+    }
+}
+
+impl From<&eo_ui::settings::PlayerSettings> for Calibration {
+    fn from(p: &eo_ui::settings::PlayerSettings) -> Self {
+        Self { peak_limit: p.hdr_peak as f32, paper_white: p.hdr_paper_white as f32, ui_white: p.hdr_ui_brightness as f32 }
+    }
+}
+
+impl Calibration {
+    fn peak(self, current: f32) -> f32 {
+        if self.peak_limit >= 1.0 { current.min(self.peak_limit) } else { current }
+    }
+}
+
+/// CLI parsers have already resolved multiple flags in command-line order.
+/// Explicit switches only override the mode, leaving calibration usable.
+pub fn apply_settings(args: &mut Args, raw: &[String], player: &eo_ui::settings::PlayerSettings) {
+    let explicit = raw.iter().any(|s| matches!(s.as_str(), "--hdr" | "--no-hdr"));
+    args.window_hdr = WindowHdr {
+        auto: !explicit && player.hdr_mode == "auto",
+        calibration: Calibration::from(player),
+    };
+    if !explicit {
+        args.hdr = player.hdr_mode == "on";
+    }
+}
+
+fn live_peak(info: &wgpu::DisplayHdrInfo) -> f32 {
+    info.tone_map_headroom().filter(|v| v.is_finite() && *v >= 1.0).unwrap_or(1.0)
+}
+
+fn hdr_panel(info: &wgpu::DisplayHdrInfo) -> bool {
+    // Apple can withhold EDR until the first HDR drawable. Potential is
+    // enough to choose the surface, never enough to light a pixel.
+    live_peak(info) > 1.0 || info.headroom.and_then(|h| h.potential).is_some_and(|v| v.is_finite() && v > 1.0)
+}
+
+pub fn capture_ui(ui: &mut eo_ui::Ui, hdr: bool) {
+    if hdr {
+        ui.set_hdr_output(CAPTURE_HEADROOM, 1.0);
+    }
+}
+
 pub struct Display {
     next_read: Option<Instant>,
     last_peak: f32,
+    calibration: Calibration,
+    live_controls: bool,
 }
 
 impl Display {
@@ -50,7 +114,11 @@ impl Display {
         let caps = surface.get_capabilities(&ctx.adapter);
         config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
         let mut next_read = None;
-        if args.hdr {
+        let auto = args.window_hdr.auto && hdr_panel(&surface.display_hdr_info(&ctx.adapter));
+        if args.window_hdr.auto && !auto {
+            eprintln!("display: Auto selected SDR (no extended brightness reported)");
+        }
+        if args.hdr || auto {
             let features = ctx.adapter.get_texture_format_features(HDR_FORMAT);
             if supports_hdr(&caps) && features.flags.sample_count_supported(args.msaa) {
                 config.format = HDR_FORMAT;
@@ -70,26 +138,34 @@ impl Display {
         }
         config.present_mode = if args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         surface.configure(&ctx.device, &config);
-        Ok((config, Self { next_read, last_peak: 0.0 }))
+        Ok((config, Self {
+            next_read,
+            last_peak: 0.0,
+            calibration: args.window_hdr.calibration,
+            live_controls: matches!(overlay, Overlay::Backdrop),
+        }))
     }
 
     /// Read on the window thread. Brightness, battery state and moving the
     /// window can all change the available range without resizing the surface.
-    pub fn update(&mut self, ctx: &GpuContext, surface: &wgpu::Surface<'_>, renderer: &mut Renderer) {
+    pub fn update(&mut self, ctx: &GpuContext, surface: &wgpu::Surface<'_>, renderer: &mut Renderer, ui: Option<&mut eo_ui::Ui>) {
         let Some(next) = &mut self.next_read else { return };
         let now = Instant::now();
         if now >= *next {
-            let info = surface.display_hdr_info(&ctx.adapter);
-            // An EDR screen may start at 1.0 until the first drawable. Never
-            // substitute the panel's potential maximum for the live value.
-            let peak = info.tone_map_headroom().unwrap_or(1.0).max(1.0);
+            let peak = live_peak(&surface.display_hdr_info(&ctx.adapter));
             if self.last_peak == 0.0 || (self.last_peak > 1.0) != (peak > 1.0) {
                 eprintln!("display: current headroom {peak:.2}x SDR white");
             }
             self.last_peak = peak;
-            renderer.look.set_display_headroom(peak);
             *next = now + Duration::from_millis(250);
         }
+        if let Some(ui) = ui {
+            if self.live_controls {
+                self.calibration = Calibration::from(&ui.settings.player);
+            }
+            ui.set_hdr_output(self.calibration.peak(self.last_peak), self.calibration.ui_white);
+        }
+        renderer.look.set_display_calibration(self.calibration.peak(self.last_peak), self.calibration.paper_white);
     }
 }
 
@@ -115,8 +191,7 @@ fn preview(pixel: &[u8]) -> [u8; 4] {
     // saturated reflections from getting darker as their energy rises.
     let c = rgb(pixel);
     let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-    let excess = (y - 0.75).max(0.0);
-    let mapped = y.min(0.75) + excess / (1.0 + 4.0 * excess);
+    let mapped = eo_ui::contrast::preview_luminance(y);
     let gain = if y > 0.75 { mapped / y } else { 1.0 };
     let top = c[0].max(c[1]).max(c[2]);
     let chroma = if top * gain > 1.0 { (1.0 - mapped) / (top - y) } else { gain };
@@ -221,6 +296,53 @@ mod tests {
             assert_eq!(crate::net::parse_args_for_test(&args("--connect local")).unwrap().hdr, expected);
             assert_eq!(crate::ui::parse_args(&args("--ui")).unwrap().hdr, expected);
         }
+    }
+
+    #[test]
+    fn hdr_player_preference_uses_the_window_only_and_explicit_flags_win() {
+        let mut s = eo_ui::settings::Settings::default();
+        for (mode, flags, force, auto) in [
+            ("auto", "", false, true),
+            ("off", "", false, false),
+            ("on", "", true, false),
+            ("on", "--hdr --no-hdr", false, false),
+            ("off", "--no-hdr --hdr", true, false),
+            ("auto", "--no-hdr", false, false),
+        ] {
+            s.player.hdr_mode = mode.into();
+            let raw: Vec<_> = format!("--play {flags}").split_whitespace().map(str::to_owned).collect();
+            let mut args = crate::play::parse_args(&raw).unwrap();
+            crate::ui::apply_play_settings(&s, &raw, &mut args);
+            assert_eq!((args.hdr, args.window_hdr.auto), (force, auto), "{mode}, {flags}");
+        }
+        let bench = crate::parse_args_from(&["--bench".into()]).unwrap();
+        assert!(!bench.hdr && !bench.window_hdr.auto);
+    }
+
+    #[test]
+    fn hdr_auto_cannot_invent_headroom_from_a_panel_rating_or_an_invalid_reading() {
+        let info = |current, potential| wgpu::DisplayHdrInfo {
+            headroom: Some(wgpu::DisplayHeadroom { current, potential, ..Default::default() }),
+            ..Default::default()
+        };
+        for point in [None, Some(f32::NAN), Some(1.0), Some(f32::INFINITY)] {
+            let sdr = info(point, point);
+            assert!(!hdr_panel(&sdr));
+            assert_eq!(live_peak(&sdr), 1.0);
+            let warming = info(point, Some(4.0));
+            assert!(hdr_panel(&warming));
+            assert_eq!(live_peak(&warming), 1.0);
+        }
+        let hdr = info(Some(2.0), None);
+        assert!(hdr_panel(&hdr));
+        assert_eq!(live_peak(&hdr), 2.0);
+        let mut settings = eo_ui::settings::PlayerSettings::default();
+        settings.hdr_peak = 3.0;
+        settings.hdr_paper_white = 1.25;
+        settings.hdr_ui_brightness = 0.75;
+        let c = Calibration::from(&settings);
+        assert_eq!((c.peak(2.0), c.peak(4.0), c.paper_white, c.ui_white), (2.0, 3.0, 1.25, 0.75));
+        assert_eq!(Calibration::default().peak(5.0), 5.0);
     }
 
     #[test]

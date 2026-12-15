@@ -146,8 +146,12 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
         eo_street::options::set_real_switchbacks_from_args(&raw);
         Ok((args, o))
-    }).and_then(|(args, o)| match o.mode {
-        Mode2::Window => window::run(&args, &o, process_start),
+    }).and_then(|(mut args, o)| match o.mode {
+        Mode2::Window => {
+            let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
+            crate::display::apply_settings(&mut args, &raw, &stored.player);
+            window::run(&args, &o, process_start)
+        }
         Mode2::Bench => bench(&args, &o, process_start),
         Mode2::Capture => capture(&args, &o, process_start),
         Mode2::Shots => net_shots::run(&args, &o, process_start),
@@ -243,6 +247,7 @@ fn base_args() -> Args {
         lab_smoke: false,
         vsync: true,
         hdr: false,
+        window_hdr: Default::default(),
         out_dir: None,
         label: None,
         capture: false,
@@ -2106,6 +2111,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
     let land = eo_data::LandCover::load(&world.paths).ok();
     let pois = crate::map_pois::build(&world.paths, &world.city);
     let mut ui = eo_ui::Ui::new(&g.ctx.device, &g.ctx.queue, Some(&world.paths.repo_root), None, Some(eo_ui::MapInputs { city: &world.city, tunnels: crate::structures::options(&world).is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: [sa[0] as f32, sa[1] as f32] }));
+    crate::display::capture_ui(&mut ui, args.hdr);
     ui.set_screen(eo_ui::Screen::Hud);
     // Both stand still, facing each other, while the street fills (10 s).
     let t0 = Instant::now();
@@ -2391,7 +2397,7 @@ mod window {
             if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
                 g.renderer.observe_drs_gpu_ms(gpu_ms);
             }
-            g.display.update(&g.ctx, &g.surface, &mut g.renderer);
+            g.display.update(&g.ctx, &g.surface, &mut g.renderer, Some(&mut g.ui));
             let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
             let surf = match acquired {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -2937,6 +2943,7 @@ mod net_shots {
                 let land = eo_data::LandCover::load(&world.paths).ok();
                 let pois = crate::map_pois::build(&world.paths, &world.city);
                 let mut ui = eo_ui::Ui::new(&g.ctx.device, &g.ctx.queue, Some(&world.paths.repo_root), None, Some(eo_ui::MapInputs { city: &world.city, tunnels: crate::structures::options(&world).is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: [sc.frame.o[0] as f32, sc.frame.o[1] as f32] }));
+                crate::display::capture_ui(&mut ui, args.hdr);
                 ui.set_screen(eo_ui::Screen::Hud);
                 ui.hud_chrome = false;
                 if let Some(w) = g.renderer.water.get() {

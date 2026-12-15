@@ -228,7 +228,7 @@ impl App {
         if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
             g.renderer.observe_drs_gpu_ms(gpu_ms);
         }
-        g.display.update(&g.ctx, &g.surface, &mut g.renderer);
+        g.display.update(&g.ctx, &g.surface, &mut g.renderer, None);
         let t_acq = Instant::now();
         let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
         g.perf.note_present_wait(&mut fg, t_acq.elapsed().as_secs_f64() * 1e3);

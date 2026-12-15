@@ -606,6 +606,7 @@ pub(crate) fn apply_feature_overrides_with(
 /// `--play`'s full Metal-safe AAA defaults on a fresh install (when no preset or
 /// explicit overrides have been saved) and letting any explicit CLI switch win.
 pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String], args: &mut Args) {
+    crate::display::apply_settings(args, raw, &s.player);
     let has_saved_preset = s.features.preset.is_some();
     if (has_saved_preset || s.performance.lighting != eo_ui::settings::DEFAULT_LIGHTING_LEVEL)
         && !cli_has_any(raw, &["--quality"])
@@ -1068,6 +1069,12 @@ impl Flags {
         if let Some(s) = stored {
             apply_feature_overrides(s, raw, &mut args, false);
         }
+        if matches!(mode, Mode::Window) {
+            match stored {
+                Some(s) => crate::display::apply_settings(&mut args, raw, &s.player),
+                None => crate::display::apply_settings(&mut args, raw, &Default::default()),
+            }
+        }
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
 }
@@ -1263,6 +1270,7 @@ fn default_args() -> Args {
         lab_smoke: false,
         vsync: true,
         hdr: false,
+        window_hdr: Default::default(),
         out_dir: None,
         label: None,
         capture: false,
@@ -1694,6 +1702,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
     let land = eo_data::LandCover::load(&paths).ok();
     // Captures never touch the player's settings file.
     let mut ui = make_ui(&ctx, city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
+    crate::display::capture_ui(&mut ui, args.hdr);
     if let Some(s) = &street {
         ui.set_map_places(crate::map_pois::places_for_run(&s.world, args)); // the places built this run (`--no-map-places`)
     }
@@ -2229,6 +2238,7 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     let paths = eo_data::DataPaths::discover()?;
     let land = eo_data::LandCover::load(&paths).ok();
     let mut ui = make_ui(&ctx, &street.world.city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
+    crate::display::capture_ui(&mut ui, args.hdr);
     let heading = yaw_of(street.heading);
     ui.hud = demo_hud(crate::bench::spawn(), heading);
     if args.game.play_hud {
@@ -2488,7 +2498,7 @@ mod window {
                 &ctx.device,
                 &ctx.queue,
                 Some(&self.world.paths.repo_root),
-                eo_ui::settings::default_path(),
+                self.settings_apply.then(eo_ui::settings::default_path).flatten(),
                 Some(eo_ui::MapInputs { city: &self.world.city, tunnels: self.args.structures.is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: crate::bench::spawn() }),
             );
             ui.set_map_places(crate::map_pois::places_for_run(&self.world, &self.args)); // the places built this run (`--no-map-places`)
@@ -2568,7 +2578,7 @@ mod window {
             if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
                 g.renderer.observe_drs_gpu_ms(gpu_ms);
             }
-            g.display.update(&g.ctx, &g.surface, &mut g.renderer);
+            g.display.update(&g.ctx, &g.surface, &mut g.renderer, Some(&mut g.ui));
             let t_acq = Instant::now();
             let frame = match g.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
