@@ -1,0 +1,47 @@
+[
+  {
+    "name": "07-union",
+    "what": "Looking along the Geary sidewalk on the south side of Union Square.",
+    "geo_eye": {"lat": 37.787571, "lon": -122.4072, "height_m": 1.52, "heading": 81, "pitch": -6, "fov": 42},
+    "time_of_day": 15.8,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.2, "grain": 0.08, "focus": 7, "f_number": 4}
+  },
+  {
+    "name": "commercial-night",
+    "what": "Grant near Commercial after rain. Street lights and dark shop fronts.",
+    "geo_eye": {"lat": 37.793764, "lon": -122.40625, "height_m": 1.53, "heading": 354, "pitch": 4, "fov": 38},
+    "time_of_day": 22,
+    "day_of_year": 265,
+    "weather": "damp",
+    "photo": {"grade": "neutral", "ev": -0.25, "grain": 0.08, "focus": 7.5, "f_number": 2.8},
+    "note": "The 10-commercial camera and weather from sf-cinematic at 22:00, after twilight."
+  },
+  {
+    "name": "13-waterfront",
+    "what": "At the Embarcadero, the Bay Bridge and the light on the water.",
+    "geo_eye": {"lat": 37.793083, "lon": -122.391404, "height_m": 1.62, "heading": 83.8, "pitch": -1.7, "fov": 29},
+    "time_of_day": 7.1,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.23, "grain": 0.08, "focus": 120, "f_number": 8},
+    "far": 12000
+  },
+  {
+    "name": "03-stockton-interior",
+    "what": "Inside Stockton Tunnel looking back toward daylight at the south portal.",
+    "eye": [1071.984, 30.32, -1404.744],
+    "look_at": [1076.24, 31.84, -1368.0],
+    "fov": 55,
+    "far": 1250,
+    "time_of_day": 14,
+    "weather": "clear",
+    "note": "Recorded with 1.25 ground and elevation scales. Both camera vectors converted to the current 1.0 scale.",
+    "day_of_year": 265
+  }
+]
