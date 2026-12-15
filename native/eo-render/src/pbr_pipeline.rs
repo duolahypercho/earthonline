@@ -53,6 +53,44 @@ pub const SWITCH_BITS: [(&str, &str, u32); 18] = [
     ("--tag-materials", "--no-tag-materials", BIT_TAG_MATERIALS),
 ];
 
+/// Switches promoted to default ON in `--play` and `--play-look` (with `--no-<feature>` kill switches).
+/// Keeps `--scan-colour` (alters SF surveyed paint/sidewalk palette), `--texture-stream` (caps 4K pool
+/// for low-VRAM GPUs), and `--cluster-hzb` (startup meshlet cook) explicitly opt-in.
+pub const PLAY_DEFAULT_SWITCH_BITS: [(&str, &str, u32); 15] = [
+    ("--one-brdf", "--no-one-brdf", BIT_ONE_BRDF),
+    ("--hex-tiling", "--no-hex-tiling", BIT_HEX_TILING),
+    ("--detail-layer", "--no-detail-layer", BIT_DETAIL_LAYER),
+    ("--age-model", "--no-age-model", BIT_AGE_MODEL),
+    ("--far-surface", "--no-far-surface", BIT_FAR_SURFACE),
+    ("--surface-relief", "--no-surface-relief", BIT_SURFACE_RELIEF),
+    ("--decals-by-cause", "--no-decals-by-cause", BIT_DECALS_BY_CAUSE),
+    ("--screen-cull", "--no-screen-cull", BIT_SCREEN_CULL),
+    ("--auto-lod", "--no-auto-lod", BIT_AUTO_LOD),
+    ("--trim-sheets", "--no-trim-sheets", BIT_TRIM_SHEETS),
+    ("--edge-bevel", "--no-edge-bevel", BIT_EDGE_BEVEL),
+    ("--edge-round", "--no-edge-round", BIT_EDGE_ROUND),
+    ("--organic-warp", "--no-organic-warp", BIT_ORGANIC_WARP),
+    ("--smooth-uv", "--no-smooth-uv", BIT_SMOOTH_UV),
+    ("--tag-materials", "--no-tag-materials", BIT_TAG_MATERIALS),
+];
+
+/// Bitmask of every `PLAY_DEFAULT_SWITCH_BITS` feature enabled by default in `--play` and `--play-look`.
+pub const PLAY_DEFAULT_MASK: u32 = BIT_ONE_BRDF
+    | BIT_HEX_TILING
+    | BIT_DETAIL_LAYER
+    | BIT_AGE_MODEL
+    | BIT_FAR_SURFACE
+    | BIT_SURFACE_RELIEF
+    | BIT_DECALS_BY_CAUSE
+    | BIT_SCREEN_CULL
+    | BIT_AUTO_LOD
+    | BIT_TRIM_SHEETS
+    | BIT_EDGE_BEVEL
+    | BIT_EDGE_ROUND
+    | BIT_ORGANIC_WARP
+    | BIT_SMOOTH_UV
+    | BIT_TAG_MATERIALS;
+
 /// Flat switch list accepted by `eo-app` parsers (`main.rs`, `play.rs`, `ui.rs`, `net.rs`).
 pub const SWITCHES: [&str; 36] = [
     "--one-brdf", "--no-one-brdf",

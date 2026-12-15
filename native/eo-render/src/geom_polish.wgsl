@@ -35,6 +35,23 @@ fn gp_noise2(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+fn gp_noise2_grad(p: vec2<f32>) -> vec3<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = gp_hash21(i);
+    let b = gp_hash21(i + vec2<f32>(1.0, 0.0));
+    let c = gp_hash21(i + vec2<f32>(0.0, 1.0));
+    let d = gp_hash21(i + vec2<f32>(1.0, 1.0));
+    let ab = mix(a, b, u.x);
+    let cd = mix(c, d, u.x);
+    let val = mix(ab, cd, u.y);
+    let dx = mix(b - a, d - c, u.y) * du.x;
+    let dy = (cd - ab) * du.y;
+    return vec3<f32>(val, dx, dy);
+}
+
 fn gp_noise3(p: vec3<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
@@ -52,6 +69,32 @@ fn gp_noise3(p: vec3<f32>) -> f32 {
     let nx01 = mix(n001, n101, u.x);
     let nx11 = mix(n011, n111, u.x);
     return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+fn gp_noise3_grad(p: vec3<f32>) -> vec4<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let n000 = gp_hash31(i);
+    let n100 = gp_hash31(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = gp_hash31(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = gp_hash31(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = gp_hash31(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = gp_hash31(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = gp_hash31(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = gp_hash31(i + vec3<f32>(1.0, 1.0, 1.0));
+    let nx00 = mix(n000, n100, u.x);
+    let nx10 = mix(n010, n110, u.x);
+    let nx01 = mix(n001, n101, u.x);
+    let nx11 = mix(n011, n111, u.x);
+    let nxy0 = mix(nx00, nx10, u.y);
+    let nxy1 = mix(nx01, nx11, u.y);
+    let val = mix(nxy0, nxy1, u.z);
+    let dx = mix(mix(n100 - n000, n110 - n010, u.y), mix(n101 - n001, n111 - n011, u.y), u.z) * du.x;
+    let dy = mix(nx10 - nx00, nx11 - nx01, u.z) * du.y;
+    let dz = (nxy1 - nxy0) * du.z;
+    return vec4<f32>(val, dx, dy, dz);
 }
 
 fn gp_tangent_basis(n: vec3<f32>) -> mat2x3<f32> {
@@ -89,6 +132,47 @@ fn geom_edge_round(
     if (fade <= 0.005) {
         return out;
     }
+    // Check screen-space crease & bounding-arris proximity BEFORE evaluating 3D chip noise so
+    // ~95% of interior flat-wall/road pixels early-return with zero noise calls.
+    let crease_w = smoothstep(0.020, 0.20, dn_curv) * (1.0 - smoothstep(0.35, 1.25, fw));
+    let r_base = clamp(max(0.095, fw * 2.8), 0.095, 0.28);
+    let r_max = r_base * 1.20;
+    var ext = vec3<f32>(0.0);
+    var near_bound = false;
+    var dx0 = 1e6;
+    var dx1 = 1e6;
+    var dy0 = 1e6;
+    var dy1 = 1e6;
+    var dz0 = 1e6;
+    var dz1 = 1e6;
+    var ax = 0.0;
+    var ay = 0.0;
+    var az = 0.0;
+    if (has_bounds) {
+        ext = bmax - bmin;
+        if (ext.x > 0.08 && ext.y > 0.08 && ext.z > 0.08) {
+            ax = 1.0 - smoothstep(0.42, 0.78, abs(ng.x));
+            ay = 1.0 - smoothstep(0.42, 0.78, abs(ng.y));
+            az = 1.0 - smoothstep(0.42, 0.78, abs(ng.z));
+            dx0 = max(world.x - bmin.x, 0.0);
+            dx1 = max(bmax.x - world.x, 0.0);
+            dy0 = max(world.y - bmin.y, 0.0);
+            dy1 = max(bmax.y - world.y, 0.0);
+            dz0 = max(world.z - bmin.z, 0.0);
+            dz1 = max(bmax.z - world.z, 0.0);
+            let lim_x = min(r_max, ext.x * 0.25);
+            let lim_y1 = min(r_max * 1.25, ext.y * 0.25);
+            let lim_y0 = min(r_max * 1.40, ext.y * 0.22);
+            let lim_z = min(r_max, ext.z * 0.25);
+            near_bound = (ax > 0.005 && (dx0 < lim_x || dx1 < lim_x))
+                || (ay > 0.005 && (dy1 < lim_y1 || dy0 < lim_y0))
+                || (az > 0.005 && (dz0 < lim_z || dz1 < lim_z));
+        }
+    }
+    if (!near_bound && crease_w <= 0.005) {
+        return out;
+    }
+
     let chip_n = gp_noise3(world * 5.2 + vec3<f32>(1.7, 3.1, 2.3));
     let fine_chip = gp_noise3(world * 17.5 + vec3<f32>(4.2, 0.9, 7.1));
     let chip_k = 0.62 + 0.38 * (chip_n * 0.65 + fine_chip * 0.35);
@@ -96,37 +180,22 @@ fn geom_edge_round(
     var bev_dir = vec3<f32>(0.0);
     var edge_w = 0.0;
     var base_concave = 0.0;
-    if (has_bounds) {
-        let ext = bmax - bmin;
-        if (ext.x > 0.08 && ext.y > 0.08 && ext.z > 0.08) {
-            let r_bev = clamp(max(0.095, fw * 2.8), 0.095, 0.28) * (0.78 + 0.42 * chip_n);
-            let ax = 1.0 - smoothstep(0.42, 0.78, abs(ng.x));
-            let ay = 1.0 - smoothstep(0.42, 0.78, abs(ng.y));
-            let az = 1.0 - smoothstep(0.42, 0.78, abs(ng.z));
+    if (near_bound) {
+        let r_bev = r_base * (0.78 + 0.42 * chip_n);
+        let wx0 = (1.0 - smoothstep(0.0, min(r_bev, ext.x * 0.25), dx0)) * ax;
+        let wx1 = (1.0 - smoothstep(0.0, min(r_bev, ext.x * 0.25), dx1)) * ax;
+        let wy1 = (1.0 - smoothstep(0.0, min(r_bev * 1.25, ext.y * 0.25), dy1)) * ay;
+        let wz0 = (1.0 - smoothstep(0.0, min(r_bev, ext.z * 0.25), dz0)) * az;
+        let wz1 = (1.0 - smoothstep(0.0, min(r_bev, ext.z * 0.25), dz1)) * az;
+        // Bottom edge against ground/ledge is a concave meeting corner, not a convex overhang.
+        base_concave = (1.0 - smoothstep(0.0, min(r_bev * 1.4, ext.y * 0.22), dy0)) * ay;
 
-            let dx0 = max(world.x - bmin.x, 0.0);
-            let dx1 = max(bmax.x - world.x, 0.0);
-            let dy0 = max(world.y - bmin.y, 0.0);
-            let dy1 = max(bmax.y - world.y, 0.0);
-            let dz0 = max(world.z - bmin.z, 0.0);
-            let dz1 = max(bmax.z - world.z, 0.0);
-
-            let wx0 = (1.0 - smoothstep(0.0, min(r_bev, ext.x * 0.25), dx0)) * ax;
-            let wx1 = (1.0 - smoothstep(0.0, min(r_bev, ext.x * 0.25), dx1)) * ax;
-            let wy1 = (1.0 - smoothstep(0.0, min(r_bev * 1.25, ext.y * 0.25), dy1)) * ay;
-            let wz0 = (1.0 - smoothstep(0.0, min(r_bev, ext.z * 0.25), dz0)) * az;
-            let wz1 = (1.0 - smoothstep(0.0, min(r_bev, ext.z * 0.25), dz1)) * az;
-            // Bottom edge against ground/ledge is a concave meeting corner, not a convex overhang.
-            base_concave = (1.0 - smoothstep(0.0, min(r_bev * 1.4, ext.y * 0.22), dy0)) * ay;
-
-            bev_dir = vec3<f32>(wx1 - wx0, wy1, wz1 - wz0);
-            edge_w = clamp(max(max(wx0, wx1), max(wy1, max(wz0, wz1))), 0.0, 1.0);
-        }
+        bev_dir = vec3<f32>(wx1 - wx0, wy1, wz1 - wz0);
+        edge_w = clamp(max(max(wx0, wx1), max(wy1, max(wz0, wz1))), 0.0, 1.0);
     }
 
     // Also catch interior architectural/prop creases, steps, curb lips, window surrounds, and curved facets
     // via screen-space normal curvature `dn_curv = |dpdx(ng)| + |dpdy(ng)|`.
-    let crease_w = smoothstep(0.020, 0.20, dn_curv) * (1.0 - smoothstep(0.35, 1.25, fw));
     let combined_edge = clamp(max(edge_w, crease_w * 0.92), 0.0, 1.0) * fade;
 
     if (length(bev_dir) > 1e-4) {
@@ -226,12 +295,12 @@ fn geom_organic_warp(
         let shz = (gp_hash21(slab_id + vec2<f32>(13.7, 8.1)) - 0.5) * 0.042;
         let sht = (gp_hash21(slab_id + vec2<f32>(23.1, 4.7)) - 0.5);
 
-        let e = 0.14;
-        let w0 = gp_noise2(world.xz * 0.42) * 0.65 + gp_noise2(world.xz * 0.16 + vec2<f32>(7.2, 3.1)) * 0.35;
-        let wx = gp_noise2((world.xz + vec2<f32>(e, 0.0)) * 0.42) * 0.65 + gp_noise2((world.xz + vec2<f32>(e, 0.0)) * 0.16 + vec2<f32>(7.2, 3.1)) * 0.35;
-        let wz = gp_noise2((world.xz + vec2<f32>(0.0, e)) * 0.42) * 0.65 + gp_noise2((world.xz + vec2<f32>(0.0, e)) * 0.16 + vec2<f32>(7.2, 3.1)) * 0.35;
-        let gx = ((wx - w0) / e) * 0.052 + shx * joint_soft;
-        let gz = ((wz - w0) / e) * 0.052 + shz * joint_soft;
+        let ga = gp_noise2_grad(world.xz * 0.42);
+        let gb = gp_noise2_grad(world.xz * 0.16 + vec2<f32>(7.2, 3.1));
+        let w0 = ga.x * 0.65 + gb.x * 0.35;
+        let dw = ga.yz * (0.65 * 0.42) + gb.yz * (0.35 * 0.16);
+        let gx = dw.x * 0.052 + shx * joint_soft;
+        let gz = dw.y * 0.052 + shz * joint_soft;
 
         out.n = normalize(out.n + vec3<f32>(gx, 0.0, gz) * fw_fade);
         out.albedo = out.albedo * (1.0 + (sht * 0.060 * joint_soft + (w0 - 0.5) * 0.055) * fw_fade);
@@ -241,14 +310,14 @@ fn geom_organic_warp(
 
     // Architectural walls, stucco, brick, concrete, and stamped-metal props:
     // Hand-troweled waviness (~1.2 m) + panel/stud bow (~3.5 m) so raking sun rolls organically.
-    let e = 0.10;
     let p_a = vec2<f32>(h_coord, v_coord) * 0.85 + vec2<f32>(seed * 11.3, seed * 7.1);
     let p_b = vec2<f32>(h_coord, v_coord) * 0.29 + vec2<f32>(4.2, 9.7);
-    let f0 = gp_noise2(p_a) * 0.55 + gp_noise2(p_b) * 0.45;
-    let fu = gp_noise2(p_a + vec2<f32>(e * 0.85, 0.0)) * 0.55 + gp_noise2(p_b + vec2<f32>(e * 0.29, 0.0)) * 0.45;
-    let fv = gp_noise2(p_a + vec2<f32>(0.0, e * 0.85)) * 0.55 + gp_noise2(p_b + vec2<f32>(0.0, e * 0.29)) * 0.45;
-    let du = ((fu - f0) / e) * 0.044 * fw_fade;
-    let dv = ((fv - f0) / e) * 0.044 * fw_fade;
+    let ga = gp_noise2_grad(p_a);
+    let gb = gp_noise2_grad(p_b);
+    let f0 = ga.x * 0.55 + gb.x * 0.45;
+    let df = ga.yz * (0.55 * 0.85) + gb.yz * (0.45 * 0.29);
+    let du = df.x * 0.044 * fw_fade;
+    let dv = df.y * 0.044 * fw_fade;
 
     out.n = normalize(out.n + t_ax * du + b_ax * dv);
     out.albedo = out.albedo * (1.0 + (f0 - 0.5) * 0.068 * fw_fade);
@@ -376,14 +445,20 @@ fn geom_untextured_pbr(
     let inst_age = mix(0.82, 1.24, cell_seed) * wear_k;
     let seed_off = vec3<f32>(cell_seed * 19.3, cell_seed * 7.1, cell_seed * 13.7);
 
-    // 1. Macro weathering patina + cellular corrosion noise + real scanned triplanar micro-relief.
+    // 1. Macro weathering patina + cellular corrosion noise + real scanned triplanar micro-relief
+    //    (analytical 3D gradients reuse the 8 corner hashes, cutting 10 noise calls -> 3-4 calls).
     let p_fine = lp * 54.0 + vec3<f32>(1.3, 4.7, 2.9) + seed_off * 0.25;
     let p_med = lp * 16.0 + vec3<f32>(7.1, 2.3, 5.4) + seed_off * 0.50;
     let p_mac = lp * 3.8 + vec3<f32>(11.2, 6.8, 3.1) + seed_off;
     let p_rust = lp * 9.5 + vec3<f32>(3.7, 14.2, 8.9) + seed_off * 1.15;
 
-    let n_fine = gp_noise3(p_fine);
-    let n_med = gp_noise3(p_med);
+    let gm_v = gp_noise3_grad(p_med);
+    let n_med = gm_v.x;
+    var gf_v = vec4<f32>(n_med, 0.0, 0.0, 0.0);
+    if (fine_keep > 0.01) {
+        gf_v = gp_noise3_grad(p_fine);
+    }
+    let n_fine = gf_v.x;
     let n_mac = gp_noise3(p_mac);
     let n_rust = gp_noise3(p_rust) * 0.58 + n_med * 0.27 + n_fine * 0.15;
     let patina = clamp(n_mac * 0.54 + n_med * 0.31 + n_fine * 0.15, 0.0, 1.0);
@@ -398,19 +473,14 @@ fn geom_untextured_pbr(
     var g_rust_tan = vec3<f32>(0.0);
     if (med_keep > 0.01) {
         let ef = 0.24;
-        let g_fx = gp_noise3(p_fine + vec3<f32>(ef, 0.0, 0.0)) - n_fine;
-        let g_fy = gp_noise3(p_fine + vec3<f32>(0.0, ef, 0.0)) - n_fine;
-        let g_fz = gp_noise3(p_fine + vec3<f32>(0.0, 0.0, ef)) - n_fine;
-        let g_mx = gp_noise3(p_med + vec3<f32>(ef, 0.0, 0.0)) - n_med;
-        let g_my = gp_noise3(p_med + vec3<f32>(0.0, ef, 0.0)) - n_med;
-        let g_mz = gp_noise3(p_med + vec3<f32>(0.0, 0.0, ef)) - n_med;
-
-        let g_raw = vec3<f32>(g_fx, g_fy, g_fz) * fine_keep + vec3<f32>(g_mx, g_my, g_mz) * med_keep * 0.65;
+        let g_f = gf_v.yzw * ef;
+        let g_m = gm_v.yzw * ef;
+        let g_raw = g_f * fine_keep + g_m * med_keep * 0.65;
         g_rust_tan = g_raw - sn * dot(g_raw, sn);
         if (proc_scale > 0.04) {
             let sf = select(0.68, 0.50, is_metal) * fine_keep * proc_scale;
             let sm = select(0.42, 0.32, is_metal) * med_keep * proc_scale;
-            let g3 = vec3<f32>(g_fx, g_fy, g_fz) * sf + vec3<f32>(g_mx, g_my, g_mz) * sm;
+            let g3 = g_f * sf + g_m * sm;
             n_delta = n_delta - (g3 - sn * dot(g3, sn));
         }
     }

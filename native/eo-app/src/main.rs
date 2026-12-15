@@ -1360,8 +1360,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cc0" => a.look.cc0 = 0, // disable CC0 scanned texture sets
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
-            "--rough-mips" => eo_assets::cc0::set_rough_mips(true),
-            "--no-rough-mips" => eo_assets::cc0::set_rough_mips(false),
+            "--rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(true); },
+            "--no-rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(false); },
             "--cc0-res" => {
                 let v = val()?;
                 let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;

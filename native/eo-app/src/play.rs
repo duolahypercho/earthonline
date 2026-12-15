@@ -138,6 +138,8 @@ pub struct PlayGlobals {
     streetscape_look: Option<bool>,
     aged_signs: Option<bool>,
     optics_pbr: Option<bool>,
+    rough_mips: Option<bool>,
+    pbr_pipeline_mask: Option<u32>,
     auto_merge_gaps: Option<bool>,
     procedural_signs: Option<bool>,
     streetscape_traffic_laws: Option<bool>,
@@ -282,7 +284,16 @@ impl PlayGlobals {
         if let Some(v) = self.optics_pbr {
             eo_render::optics_pbr::set_enabled(v);
         }
-        eo_render::pbr_pipeline::set_from_args(&std::env::args().skip(1).collect::<Vec<_>>());
+        if let Some(v) = self.rough_mips {
+            eo_assets::cc0::set_rough_mips(v);
+        }
+        let raw_env: Vec<String> = std::env::args().skip(1).collect();
+        eo_render::pbr_pipeline::set_texture_pool_mb(eo_render::pbr_pipeline::pool_mb_from_args(&raw_env));
+        if let Some(m) = self.pbr_pipeline_mask {
+            eo_render::pbr_pipeline::set_mask(m);
+        } else {
+            eo_render::pbr_pipeline::set_from_args(&raw_env);
+        }
         if let Some(v) = self.auto_merge_gaps { eo_street::options::set_auto_merge_gaps(v); }
         if let Some(v) = self.procedural_signs { eo_street::options::set_procedural_signs(v); }
         if let Some(v) = self.streetscape_traffic_laws { eo_street::options::set_streetscape_traffic_laws(v); }
@@ -1550,6 +1561,11 @@ pub fn play_look_defaults(raw: &[String], a: &mut Args, g: &mut PlayGlobals) {
         Some((g_on, g_off)) => group_flag_default(raw, on, off, g_on, g_off, true),
         None => flag_default(raw, on, off, true),
     });
+    // Preserve explicit opt-in bits (`--scan-colour`, `--texture-stream`, `--cluster-hzb`)
+    // that are not part of `PLAY_DEFAULT_SWITCH_BITS`.
+    if let Some(m) = g.pbr_pipeline_mask.as_mut() {
+        *m |= eo_render::pbr_pipeline::mask_from_args(raw) & !eo_render::pbr_pipeline::PLAY_DEFAULT_MASK;
+    }
 }
 
 /// Every switch `play_look_defaults` reads, both forms (main.rs accepts them
@@ -1857,6 +1873,18 @@ fn play_look_defaults_with(
     g.frontage_paths = Some(query("--frontage-paths", "--no-frontage-paths", None));
     // (`--real-switchbacks`) localized 1:1 curve-aligned 4K brick switchbacks, curved architectural concrete retaining walls, flanking brick stairs, and terraced gardens
     g.real_switchbacks = Some(query("--real-switchbacks", "--no-real-switchbacks", None));
+    // AAA PBR & Geometry Pipeline + Earth-wide `--tag-materials` (4K Chinatown dragon lamp, 4K BC7 hero props,
+    // Toksvig rough-mips, unified GGX BRDF, hex anti-tiling, micro-detail, age model, far surface, POM,
+    // mesh decals, screen culling, auto-LODs, 4K trim sheets, beveled/rounded/organic/smooth-UV polish):
+    // ON by default in `--play` and `--play-look` with individual `--no-<feature>` kill switches; default `medium` stays untouched.
+    g.rough_mips = Some(query("--rough-mips", "--no-rough-mips", None));
+    let mut pbr_mask = 0u32;
+    for &(on, off, bit) in &eo_render::pbr_pipeline::PLAY_DEFAULT_SWITCH_BITS {
+        if query(on, off, None) {
+            pbr_mask |= bit;
+        }
+    }
+    g.pbr_pipeline_mask = Some(pbr_mask);
     // (`--optics-pbr`, `--aged-signs`) remain opt-in until reviewed under the visual gate (AGENTS.md).
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and
