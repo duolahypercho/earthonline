@@ -1514,13 +1514,15 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         load_emb("lampEmbarcadero", &emb.lamp, LAMP_EMBARCADERO, [40.0, 90.0, 0.0, near], cascades_for(5.45), x.luminaires, None, Some(14.0));
         load_emb("ferryCafePatio", &emb.cafe_patio, FERRY_CAFE_PATIO, [28.0, 70.0, 0.0, near], cascades_for(2.58), false, Some(26.0), Some(11.0));
         load_emb("embarcaderoTreeGrate", &emb.tree_grate, EMBARCADERO_TREE_GRATE, [24.0, 55.0, 0.0, 80.0], 0, false, None, None);
-        load_emb("ferryGreatSeal", &emb.great_seal, FERRY_GREAT_SEAL, [45.0, 90.0, 0.0, 120.0], 0, false, None, None);
-        load_emb("ferryMarketStall", &emb.market_stall, FERRY_MARKET_STALL, [36.0, 75.0, 0.0, 120.0], cascades_for(2.65), false, Some(26.0), None);
-        load_emb("ferryDeparturesSign", &emb.departures_sign, FERRY_DEPARTURES_SIGN, [40.0, 85.0, 0.0, 120.0], cascades_for(1.25), false, None, None);
+        load_emb("ferryGreatSeal", &emb.great_seal, FERRY_GREAT_SEAL, [32.0, 65.0, 0.0, 95.0], 0, false, None, None);
+        // Indoor Ferry Building hero props sit under roofs/overhangs: disable sun shadow cascades (`cast = 0`)
+        // and tighten near/far LOD radii so Hyper/Ultra 4K cascades pay zero indoor prop shadow overhead.
+        load_emb("ferryMarketStall", &emb.market_stall, FERRY_MARKET_STALL, [24.0, 52.0, 0.0, 88.0], 0, false, Some(26.0), None);
+        load_emb("ferryDeparturesSign", &emb.departures_sign, FERRY_DEPARTURES_SIGN, [28.0, 60.0, 0.0, 95.0], 0, false, None, None);
         load_emb("ferryBayPatio", &emb.bay_patio, FERRY_BAY_PATIO, [34.0, 80.0, 0.0, near], cascades_for(2.75), false, Some(24.0), Some(11.0));
-        load_emb("ferryBronzePlaque", &emb.bronze_plaque, FERRY_BRONZE_PLAQUE, [30.0, 65.0, 0.0, 90.0], cascades_for(0.85), false, None, None);
-        load_emb("ferryGourmetCounter", &emb.gourmet_counter, FERRY_GOURMET_COUNTER, [36.0, 75.0, 0.0, 120.0], cascades_for(2.85), false, Some(26.0), None);
-        load_emb("ferryBistroSet", &emb.bistro_set, FERRY_BISTRO_SET, [30.0, 68.0, 0.0, 110.0], cascades_for(1.10), false, Some(22.0), None);
+        load_emb("ferryBronzePlaque", &emb.bronze_plaque, FERRY_BRONZE_PLAQUE, [20.0, 45.0, 0.0, 70.0], 0, false, None, None);
+        load_emb("ferryGourmetCounter", &emb.gourmet_counter, FERRY_GOURMET_COUNTER, [24.0, 52.0, 0.0, 88.0], 0, false, Some(26.0), None);
+        load_emb("ferryBistroSet", &emb.bistro_set, FERRY_BISTRO_SET, [22.0, 48.0, 0.0, 82.0], 0, false, Some(22.0), None);
     }
     // (`--vlog-street-assets`) Citywide SF street-vlog 4K hero props (`sf-vlog-props-v1.provenance.json`):
     // cooked strictly when `x.vlog_street_assets` is true so default `medium` stays at 0 extra meshes,

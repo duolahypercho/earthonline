@@ -60,6 +60,8 @@ pub const SURFACE_PAINTED_STEEL: u32 = 1;
 pub const SURFACE_CONCRETE: u32 = 2;
 /// LOD group kind of a landmark (cull.wgsl `lod`).
 pub const GROUP_KIND: u32 = 3;
+/// LOD group kind for walkable landmark interiors with tight near-sphere distance culling (cull.wgsl `lod`).
+pub const GROUP_KIND_INTERIOR: u32 = 6;
 /// Plan cell the draws are split into for culling, metres.
 pub const CHUNK_M: f64 = 128.0;
 
@@ -963,6 +965,36 @@ pub fn append_with_water_profiles(
         let v_center = -21.5 * sc;
         [nw[0] + nv[0] * v_center, nw[1] + nv[1] * v_center]
     };
+    // Distance-cull walkable Ferry Building interior geometry (opaque + transparent `clear-glass`
+    // in `water_and_glass`) outside 240 m from the building envelope so distant city paths pay 0 draws.
+    let ferry_interior_group: Option<u32> = {
+        let (mut mn, mut mx, mut any) = ([f32::MAX; 3], [f32::MIN; 3], false);
+        for s in ordered.iter().filter(|s| s.name.starts_with("ferry-interior:")) {
+            for p in s.mesh.positions.chunks_exact(3) {
+                any = true;
+                for k in 0..3 {
+                    mn[k] = mn[k].min(p[k]);
+                    mx[k] = mx[k].max(p[k]);
+                }
+            }
+        }
+        if any {
+            let c = (Vec3::from(mn) + Vec3::from(mx)) * 0.5;
+            let r = (Vec3::from(mx) - Vec3::from(mn)).length() * 0.5;
+            let gid = group_base + out.groups.len() as u32;
+            out.groups.push(GpuLodGroup {
+                center: c.to_array(),
+                radius: r,
+                ready: 240.0_f32.to_bits(),
+                detailed: 0,
+                kind: GROUP_KIND_INTERIOR,
+                level: 0,
+            });
+            Some(gid)
+        } else {
+            None
+        }
+    };
     for s in ordered {
         if is_blended(&s) {
             let mut gm = material(&s.material, [0.0, 0.0], false);
@@ -995,7 +1027,11 @@ pub fn append_with_water_profiles(
             let mat = materials.named(&format!("structure:{}", s.name), gm);
             let first = scene.objects.len();
             out.blend_first.get_or_insert(first as u32);
-            out.objects += push_chunks(scene, next_chunks(), ObjectKind::LandmarkNoShadow, crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP, mat);
+            let (role, group) = match ferry_interior_group {
+                Some(gid) if s.name.starts_with("ferry-interior:") => (crate::scene::LOD_LANDMARK_NEAR, gid),
+                _ => (crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP),
+            };
+            out.objects += push_chunks(scene, next_chunks(), ObjectKind::LandmarkNoShadow, role, group, mat);
             for o in &mut scene.objects[first..] {
                 o.kind |= BLEND_BIT;
             }
@@ -1282,7 +1318,11 @@ pub fn append_with_water_profiles(
         let first = scene.objects.len();
         let vfirst = scene.vertices.len();
         let v_start = vfirst as u32;
-        out.objects += push_chunks(scene, next_chunks(), kind, crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP, mat);
+        let (role, group) = match ferry_interior_group {
+            Some(gid) if s.name.starts_with("ferry-interior:") => (crate::scene::LOD_LANDMARK_NEAR, gid),
+            _ => (crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP),
+        };
+        out.objects += push_chunks(scene, next_chunks(), kind, role, group, mat);
         if s.name == "ferry-building:clock-hands" {
             let v_count = scene.vertices.len() as u32 - v_start;
             if v_count > 0 {
