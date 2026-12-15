@@ -3465,14 +3465,14 @@ mod atlas_tests {
             return;
         };
         let lib = PropLibrary::cook_full(&repo, &js, 0.30, &extras_on, [0.0; 4]).expect("cook vlog library");
-        assert_eq!(lib.hero_pbr.len(), 9, "expected 3 Embarcadero + 6 SF vlog hero PBR assets, got {}", lib.hero_pbr.len());
+        assert_eq!(lib.hero_pbr.len(), 16, "expected 10 Embarcadero + 6 SF vlog hero PBR assets, got {}", lib.hero_pbr.len());
         let slots: &[(u32, &eo_assets::vlog_props::VlogPropEntry, f32, &[u32])] = &[
-            (RECOLOGY_CART_CLUSTER, &vlog.recology_cart_cluster, 4.0f32, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON]),
-            (SF_GAMEWELL_BOX, &vlog.sf_gamewell_box, 5.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL, SURFACE_TAG_EMISSIVE_GLASS]),
-            (SF_KIOSK_JCDECAUX, &vlog.sf_kiosk_jcdecaux, 6.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL, SURFACE_TAG_EMISSIVE_GLASS]),
-            (SF_CAFE_PARKLET, &vlog.sf_cafe_parklet, 7.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_SOIL_MULCH, SURFACE_TAG_FOLIAGE, SURFACE_TAG_EMISSIVE_GLASS]),
-            (SF_AWSS_HYDRANT, &vlog.sf_awss_hydrant, 8.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL]),
-            (SF_BIGBELLY_BIN, &vlog.sf_bigbelly_bin, 9.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS]),
+            (RECOLOGY_CART_CLUSTER, &vlog.recology_cart_cluster, 11.0f32, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON]),
+            (SF_GAMEWELL_BOX, &vlog.sf_gamewell_box, 12.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_KIOSK_JCDECAUX, &vlog.sf_kiosk_jcdecaux, 13.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_CAFE_PARKLET, &vlog.sf_cafe_parklet, 14.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_SOIL_MULCH, SURFACE_TAG_FOLIAGE, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_AWSS_HYDRANT, &vlog.sf_awss_hydrant, 15.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL]),
+            (SF_BIGBELLY_BIN, &vlog.sf_bigbelly_bin, 16.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS]),
         ];
         for &(slot, entry, want_hero_param, want_tags) in slots {
             let prop = eo_props::data::StreetProp {
@@ -3531,7 +3531,7 @@ mod atlas_tests {
             return;
         };
         let lib = PropLibrary::cook_full(&repo, &js, 0.30, &extras_on, [0.0; 4]).expect("cook 4k props library");
-        assert_eq!(lib.hero_pbr.len(), 13, "expected 3 Embarcadero + 10 4K street props, got {}", lib.hero_pbr.len());
+        assert_eq!(lib.hero_pbr.len(), 20, "expected 10 Embarcadero + 10 4K street props, got {}", lib.hero_pbr.len());
         let slots: &[(&str, eo_props::Model)] = &[
             ("transitShelter", eo_props::Model::TransitShelter),
             ("bench", eo_props::Model::Bench),
