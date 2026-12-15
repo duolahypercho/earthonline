@@ -2163,6 +2163,61 @@ fn poly_area_p2(poly: &[P2]) -> f64 {
     (sum * 0.5).abs()
 }
 
+fn is_convex_p2(poly: &[P2]) -> bool {
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut sign = 0.0f64;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let c = poly[(i + 2) % n];
+        let cross = (b.x - a.x) * (c.z - b.z) - (b.z - a.z) * (c.x - b.x);
+        if cross.abs() > 1e-9 {
+            if sign == 0.0 {
+                sign = cross.signum();
+            } else if cross * sign < 0.0 {
+                return false;
+            }
+        }
+    }
+    sign != 0.0
+}
+
+/// Decompose a simple polygon (possibly concave, e.g., a notched SF row-house footprint)
+/// into strictly convex pieces so repeated Sutherland-Hodgman half-plane clips never
+/// bridge across a concave indentation or emit stray ear triangles over a patio cutout.
+fn decompose_to_convex_p2(poly: &[P2]) -> Vec<Vec<P2>> {
+    let mut clean: Vec<P2> = Vec::with_capacity(poly.len());
+    for &p in poly {
+        if clean.last().is_none_or(|q| (p.x - q.x).hypot(p.z - q.z) > 1e-6) {
+            clean.push(p);
+        }
+    }
+    if clean.len() >= 2 && (clean[0].x - clean.last().unwrap().x).hypot(clean[0].z - clean.last().unwrap().z) < 1e-6 {
+        clean.pop();
+    }
+    if clean.len() < 3 || poly_area_p2(&clean) <= 1e-4 {
+        return vec![];
+    }
+    if is_convex_p2(&clean) {
+        return vec![clean];
+    }
+    let plan2d: Vec<[f64; 2]> = clean.iter().map(|p| [p.x, p.z]).collect();
+    let mut tri: Vec<u32> = Vec::new();
+    let mut ear = earcut::Earcut::<f64>::new();
+    ear.earcut(plan2d.iter().copied(), &[] as &[u32], &mut tri);
+    let mut out = Vec::with_capacity(tri.len() / 3);
+    for t in tri.chunks_exact(3) {
+        let piece = vec![clean[t[0] as usize], clean[t[1] as usize], clean[t[2] as usize]];
+        if poly_area_p2(&piece) > 1e-4 {
+            out.push(piece);
+        }
+    }
+    out
+}
+
 fn subtract_rect_p2(poly: &[P2], basis: &Basis, r: [f64; 4]) -> Vec<Vec<P2>> {
     let [s0, s1, w0, w1] = r;
     let s_of = |p: P2| (p.x - basis.origin[0]) * basis.u[0] + (p.z - basis.origin[1]) * basis.u[1];
@@ -2185,7 +2240,7 @@ fn subtract_rect_p2(poly: &[P2], basis: &Basis, r: [f64; 4]) -> Vec<Vec<P2>> {
         clip_poly_p2(&mid, &|p| w0 - w_of(p)),
         clip_poly_p2(&mid, &|p| w_of(p) - w1),
     ];
-    pieces.into_iter().filter(|p| p.len() >= 3 && poly_area_p2(p) > 0.02).collect()
+    pieces.into_iter().filter(|p| p.len() >= 3 && poly_area_p2(p) > 1e-4).collect()
 }
 
 fn part_overlaps_cutout(part: &Part, basis: &Basis, cutouts: &[[f64; 4]]) -> bool {
@@ -2236,11 +2291,7 @@ pub fn cut_roof_slab_openings(plan: &mut Plan, basis: &Basis, basis_rects: &[[f6
     for part in old_parts {
         if part.kind == "roof-slab" {
             if let Shape::Prism(pts) = &part.shape {
-                let mut open = pts.clone();
-                if open.len() >= 2 && (open[0].x - open.last().unwrap().x).hypot(open[0].z - open.last().unwrap().z) < 1e-6 {
-                    open.pop();
-                }
-                let mut pieces = vec![open];
+                let mut pieces = decompose_to_convex_p2(pts);
                 for &r in &cutouts {
                     pieces = pieces.into_iter().flat_map(|p| subtract_rect_p2(&p, basis, r)).collect();
                 }
@@ -2275,6 +2326,47 @@ pub fn cut_roof_slab_openings(plan: &mut Plan, basis: &Basis, basis_rects: &[[f6
 mod roof_cutout_tests {
     use super::*;
     use crate::frame::point_in_polygon;
+
+    /// Returns true if triangle `(a, b, c)` in basis `(s, w)` space has strictly positive
+    /// overlap area with the open interior of axis-aligned rect `[s0, s1, w0, w1]`.
+    fn tri_intersects_rect_interior(tri: [[f64; 2]; 3], r: [f64; 4]) -> bool {
+        let [s0, s1, w0, w1] = r;
+        let eps = 1e-4;
+        let mut poly: Vec<P2> = tri.iter().map(|&[s, w]| P2::new(s, w)).collect();
+        poly = clip_poly_p2(&poly, &|p| p.x - (s0 + eps));
+        poly = clip_poly_p2(&poly, &|p| (s1 - eps) - p.x);
+        poly = clip_poly_p2(&poly, &|p| p.z - (w0 + eps));
+        poly = clip_poly_p2(&poly, &|p| (w1 - eps) - p.z);
+        poly_area_p2(&poly) > 1e-5
+    }
+
+    fn assert_zero_slab_triangles_in_cutouts(slabs: &[&Part], basis: &Basis, cutouts: &[[f64; 4]]) {
+        let s_of = |p: P2| (p.x - basis.origin[0]) * basis.u[0] + (p.z - basis.origin[1]) * basis.u[1];
+        let w_of = |p: P2| (p.x - basis.origin[0]) * basis.n[0] + (p.z - basis.origin[1]) * basis.n[1];
+        for slab in slabs {
+            let Shape::Prism(pts) = &slab.shape else { continue };
+            assert!(is_convex_p2(pts), "every subdivided roof-slab piece must be convex, got {:?}", pts);
+            let plan2d: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.z]).collect();
+            let mut tri: Vec<u32> = Vec::new();
+            let mut ear = earcut::Earcut::<f64>::new();
+            ear.earcut(plan2d.iter().copied(), &[] as &[u32], &mut tri);
+            for t in tri.chunks_exact(3) {
+                let sw = [
+                    [s_of(pts[t[0] as usize]), w_of(pts[t[0] as usize])],
+                    [s_of(pts[t[1] as usize]), w_of(pts[t[1] as usize])],
+                    [s_of(pts[t[2] as usize]), w_of(pts[t[2] as usize])],
+                ];
+                for &c in cutouts {
+                    assert!(
+                        !tri_intersects_rect_interior(sw, c),
+                        "roof-slab triangle {:?} overhangs cutout {:?}",
+                        sw,
+                        c
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn cut_roof_slab_openings_subdivides_cleanly_with_exact_area_and_open_shafts() {
@@ -2322,7 +2414,63 @@ mod roof_cutout_tests {
                 }
             }
         }
+        assert_zero_slab_triangles_in_cutouts(&slabs, &basis, &cutouts);
         assert!(plan.parts.iter().all(|p| p.kind != "roof-unit"), "clutter over cutout must be dropped");
         assert!(plan.parts.iter().any(|p| p.kind == "parapet"), "parapet must be preserved");
+    }
+
+    #[test]
+    fn cut_roof_slab_openings_concave_doelger_footprint_has_zero_triangles_over_patio() {
+        let basis = Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        // Concave Outer Sunset Doelger footprint with BOTH a projecting front bay jog
+        // and a concave side lightwell notch overlapping the open-sky Center Patio.
+        let concave_pts = vec![
+            P2::new(0.0, 1.10),
+            P2::new(5.40, 1.10),
+            P2::new(5.40, 0.0),
+            P2::new(7.62, 0.0),
+            P2::new(7.62, -13.90),
+            P2::new(0.0, -13.90),
+            P2::new(0.0, -8.50),
+            P2::new(1.15, -8.50),
+            P2::new(1.15, -7.20),
+            P2::new(0.0, -7.20),
+        ];
+        let orig_area = poly_area_p2(&concave_pts);
+        let mut plan = Plan::empty();
+        plan.add_prism(PartArgs {
+            kind: "roof-slab".into(),
+            slot: "roof".into(),
+            points: concave_pts,
+            y0: 5.5,
+            y1: 5.8,
+            side_faces: Some(false),
+            ..Default::default()
+        });
+        let cutouts = [
+            [0.24, 2.25, -8.85, -7.10], // Center Patio straddling the concave notch!
+            [5.85, 7.45, -5.75, -1.85], // Entry stair lightwell
+            [4.95, 5.65, -9.50, -7.50], // Center hall skylight
+        ];
+        cut_roof_slab_openings(&mut plan, &basis, &cutouts);
+
+        let slabs: Vec<&Part> = plan.parts.iter().filter(|p| p.kind == "roof-slab").collect();
+        assert!(!slabs.is_empty(), "concave roof must retain surrounding slab pieces");
+        let slab_area: f64 = slabs
+            .iter()
+            .map(|p| match &p.shape {
+                Shape::Prism(pts) => poly_area_p2(pts),
+                _ => 0.0,
+            })
+            .sum();
+        // Patio cutout overlaps concave notch [0.0..1.15, -8.50..-7.20] (which is already outside the footprint).
+        let patio_overlap_with_footprint = (2.25 - 0.24) * (8.85 - 7.10) - (1.15 - 0.24) * (8.50 - 7.20);
+        let other_cutouts = (7.45 - 5.85) * (5.75 - 1.85) + (5.65 - 4.95) * (9.50 - 7.50);
+        let expected_area = orig_area - patio_overlap_with_footprint - other_cutouts;
+        assert!(
+            (slab_area - expected_area).abs() < 1e-3,
+            "concave slab area {slab_area:.4} != expected {expected_area:.4}"
+        );
+        assert_zero_slab_triangles_in_cutouts(&slabs, &basis, &cutouts);
     }
 }

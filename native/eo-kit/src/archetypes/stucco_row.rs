@@ -161,7 +161,7 @@ pub fn cache_tag() -> String {
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
         (open_bay_windows(), "open-bay-windows-v4"),
-        (crate::house_plans::doelger_active(), "doelger-blueprint-v2"),
+        (crate::house_plans::doelger_active(), "doelger-blueprint-v3"),
     ]
     .into_iter()
     .filter(|t| t.0)
@@ -1230,6 +1230,84 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         );
     }
 
+    let back_edge = frame.edge_for_role("back");
+    let back_elevation = if doelger_row {
+        if let (Some(front_e), Some(back_e)) = (front, back_edge) {
+            if back_e.length >= 3.2 && storeys.len() >= 2 {
+                // Align lower-storey `garden_family` (wide French-door/garden window) with the
+                // garage/living side and `garden_mudroom` with the entry side; upper storey gets
+                // 2 symmetric wide rear bedroom bay windows (`w07`, `w08`: sill 0.65 m, head 2.25 m).
+                let g_idx = garage_bay.max(0) as usize;
+                let garage_s = bay_starts.get(g_idx).copied().unwrap_or(0.0) + widths.get(g_idx).copied().unwrap_or(0.0) * 0.5;
+                let s_start = (back_e.start.x - front_e.basis.origin[0]) * front_e.basis.u[0]
+                    + (back_e.start.z - front_e.basis.origin[1]) * front_e.basis.u[1];
+                let s_end = (back_e.end.x - front_e.basis.origin[0]) * front_e.basis.u[0]
+                    + (back_e.end.z - front_e.basis.origin[1]) * front_e.basis.u[1];
+                let bay0_is_family = (s_start - garage_s).abs() <= (s_end - garage_s).abs();
+                let rear_end_pier = 0.30;
+                let rear_avail = (back_e.length - 2.0 * rear_end_pier).max(2.0);
+                let bay_w = rear_avail * 0.5;
+                let mut rear_bays = Vec::with_capacity(2);
+                for bi in 0..2 {
+                    let is_family = (bi == 0) == bay0_is_family;
+                    let g0 = if is_family {
+                        json!({
+                            "window": "punched",
+                            "openingWidth": 2.20f64.min((bay_w - 0.50).max(1.0)),
+                            "sillHeight": 0.15,
+                            "head": 2.15,
+                            "mullions": 1,
+                            "transoms": 0,
+                        })
+                    } else {
+                        json!({
+                            "window": "punched",
+                            "openingWidth": 1.10f64.min((bay_w - 0.50).max(0.75)),
+                            "sillHeight": 1.00,
+                            "head": 2.10,
+                            "mullions": 0,
+                            "transoms": 0,
+                        })
+                    };
+                    let g1 = json!({
+                        "window": "punched",
+                        "openingWidth": 2.40f64.min((bay_w - 0.50).max(1.10)),
+                        "sillHeight": 0.65,
+                        "head": 2.25,
+                        "mullions": 1,
+                        "transoms": 0,
+                    });
+                    let mut per = Map::new();
+                    per.insert("0".into(), g0);
+                    per.insert("1".into(), g1);
+                    rear_bays.push(json!({ "width": bay_w, "storeys": J::Object(per) }));
+                }
+                for edge in &frame.edges {
+                    if edge.role == "back" && edge.length < 3.2 && !by_edge.contains_key(&edge.index.to_string()) {
+                        by_edge.insert(edge.index.to_string(), blind.clone());
+                    }
+                }
+                json!({
+                    "bays": rear_bays,
+                    "endPier": rear_end_pier,
+                    "window": "punched",
+                    "reveal": st.at("reveal").cloned().unwrap_or(J::Null),
+                    "pierMin": 0.40,
+                    "sill": st.at("sill").cloned().unwrap_or(J::Null),
+                    "windowSpec": { "frameWidth": 0.065, "frameDepth": 0.08, "sillHeight": 0.65, "headClear": 0.45 },
+                    "parapet": !pitched,
+                    "cornice": false,
+                })
+            } else {
+                blind.clone()
+            }
+        } else {
+            blind.clone()
+        }
+    } else {
+        blind.clone()
+    };
+
     let pitched_rise = if pitched { 2.4f64.min(0.9f64.max(excess.map(|e| e + reserve * 0.5).unwrap_or(1.4))) } else { 0.0 };
     let gable_extra = if st.truthy("gable") && !pitched { excess.map(|e| 1.3f64.min(e)).unwrap_or(0.8) } else { 0.0 };
 
@@ -1271,7 +1349,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         },
         "elevations": {
             "front": front_elevation,
-            "left": blind, "right": blind, "back": blind, "front-secondary": blind, "default": blind,
+            "left": blind, "right": blind, "back": back_elevation, "front-secondary": blind, "default": blind,
             "byEdge": J::Object(by_edge),
         },
         "archetype": {
@@ -1305,6 +1383,8 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
     });
     if let Some(dv) = doelger_variant {
         set(obj_mut(&mut out, "archetype"), "doelgerVariant", json!(dv));
+        set(obj_mut(&mut out, "archetype"), "isHero", json!(c.record_id == "sf-building-ds91422"));
+        set(obj_mut(&mut out, "materials"), "interiorPlaster", json!("scanned-painted-plaster@f4ebd6"));
     }
     // (frontage design v2, 3.6) with a frontage fit, the detail pass reads the
     // fit by the record's key: the entry's sill and whether the frontage draws
@@ -1697,6 +1777,9 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
     };
     plan.add_prism(prism_args("bay-sill", "trim", outline(0.025), y_base - 0.06, y_base + 0.04, tag("canted-bay-sill"), None));
     if open_bay_windows() {
+        // Strip any hidden flat backing window glass inside the wall behind the projecting bay
+        // so non-Doelger canted bays never emit double-layer overlapping glass in `water_and_glass`.
+        strip_opening_fill_span(plan, front.index, b0 - 0.15, b1 + 0.15);
         // Emit apron + head wall bands instead of one solid wall block so canted-bay windows stay two-way see-through.
         let mut y_band = y_base;
         for (s, st) in storeys.iter().enumerate().skip(1) {
@@ -1736,8 +1819,10 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
                 continue;
             }
             let m = tag("canted-bay-window");
+            let mut m_gl = m.clone();
+            set(&mut m_gl, "faces", json!(1));
             let si = s as i64;
-            plan.add_box(&basis, PartArgs::new("glass", "glass", w0, w1, y_sill, y_head, 0.002, 0.012).edge(front.index).storey(si).meta(m.clone()).shadow(false));
+            plan.add_box(&basis, PartArgs::new("glass", "glass", w0, w1, y_sill, y_head, 0.002, 0.012).edge(front.index).storey(si).meta(m_gl).shadow(false));
             let fw = 0.07;
             let f_depth = if detail_on { 0.074 } else { 0.05 };
             for (p0, p1, q0, q1) in [(w0, w0 + fw, y_sill, y_head), (w1 - fw, w1, y_sill, y_head), (w0, w1, y_head - fw, y_head), (w0, w1, y_sill, y_sill + fw)] {
@@ -1795,6 +1880,9 @@ fn add_curved_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
         return;
     }
     let radius = (depth - 0.02).min((b1 - b0) / 4.0).min(0.6);
+    if open_bay_windows() {
+        strip_opening_fill_span(plan, front.index, b0 - 0.15, b1 + 0.15);
+    }
     let fb = front.basis;
     let solid = rounded_bay(&fb, b0, b1, depth, radius, 4);
     let glass = rounded_bay(&fb, b0 + 0.04, b1 - 0.04, depth - 0.03, 0.05f64.max(radius - 0.03), 4);
@@ -1873,6 +1961,29 @@ fn strip_opening_fill(plan: &mut Plan, edge_index: usize, storey: i64, bay: i64)
                 "glass" | "frame" | "mullion" | "transom" | "sill" | "window-blind" | "window-head" | "sill-drip"
             ))
     });
+    if let Some(er) = plan.edges.iter_mut().find(|e| e.index == edge_index) {
+        er.openings.retain(|op| !(op.storey as i64 == storey && op.bay as i64 == bay && op.type_ == "punched"));
+    }
+}
+
+/// Remove flat upper-storey backing window fill overlapping `[s0, s1]` along `edge_index`
+/// behind projecting canted/curved/moderne bays so two layers of glass never overdraw.
+fn strip_opening_fill_span(plan: &mut Plan, edge_index: usize, s0: f64, s1: f64) {
+    plan.parts.retain(|p| {
+        !(p.edge == Some(edge_index)
+            && p.storey.is_some_and(|st| st >= 1)
+            && p.is_box()
+            && p.s1 > s0
+            && p.s0 < s1
+            && p.w1 <= 0.02
+            && matches!(
+                p.kind.as_str(),
+                "glass" | "frame" | "mullion" | "transom" | "sill" | "window-blind" | "window-head" | "sill-drip"
+            ))
+    });
+    if let Some(er) = plan.edges.iter_mut().find(|e| e.index == edge_index) {
+        er.openings.retain(|op| !(op.storey >= 1 && op.type_ == "punched" && op.s1 > s0 && op.s0 < s1));
+    }
 }
 
 /// Outward-facing local `Basis` along segment `a -> b`, oriented so `n` agrees
@@ -1892,25 +2003,36 @@ fn facet_basis(a: P2, b: P2, ref_n: [f64; 2]) -> Option<(Basis, f64)> {
     Some((Basis { origin: [a.x, a.z], u, n }, len))
 }
 
-/// Sample `segs + 1` points along a smooth circular-arc barrel bow passing through
-/// `(s_mid - half_eff, 0)`, `(s_mid, depth_eff)`, `(s_mid + half_eff, 0)` so every
-/// apron, corbel, sill, cornice, and parapet terminates strictly flush at `w = 0.0`
-/// on both wall returns with zero protruding wedge or clamping kink.
+/// Sample `segs + 1` points along an authentic 1940s Henry Doelger rounded-shoulder
+/// barrel bow passing through `(s_mid - half_eff, 0)`, `(s_mid, depth_eff)`, and
+/// `(s_mid + half_eff, 0)`. Tight rounded shoulders (`r_sh`) + gently bowed front
+/// strictly enclose the interior walk-in oak bay floor (`bay_poly` + `bay_floor_rect`)
+/// with >= 4.7 cm stucco clearance while terminating flush at `w = 0.0` on both returns.
 fn barrel_arc_stations(basis: &Basis, s_mid: f64, half: f64, depth: f64, grow_w: f64, segs: usize) -> Vec<(f64, f64, P2)> {
-    let half_eff = (half + grow_w * 0.45).max(0.40);
+    let half_grow = if grow_w < 0.0 { grow_w } else { grow_w * 0.45 };
+    let half_eff = (half + half_grow).max(0.40);
     let depth_eff = (depth + grow_w).max(0.12);
-    let r = (half_eff * half_eff + depth_eff * depth_eff) / (2.0 * depth_eff);
-    let w_center = depth_eff - r;
-    let alpha = (half_eff / r).min(0.999).asin();
+    let r_sh = (depth_eff * 0.37).min(half_eff * 0.16).max(0.08);
+    let front_bow = (depth_eff * 0.067).min(0.055);
+    let w_sh = (depth_eff - front_bow).max(0.06);
+    let s_l = s_mid - half_eff + r_sh;
+    let s_r = s_mid + half_eff - r_sh;
     (0..=segs)
         .map(|i| {
-            let t = -1.0 + 2.0 * (i as f64 / segs as f64);
-            let theta = t * alpha;
-            let s = s_mid + r * theta.sin();
-            let w = if i == 0 || i == segs {
-                0.0
+            let t = i as f64 / segs as f64;
+            let (s, w) = if i == 0 {
+                (s_mid - half_eff, 0.0)
+            } else if i == segs {
+                (s_mid + half_eff, 0.0)
+            } else if t <= 0.20 {
+                let a = (PI * 0.5) * (t / 0.20);
+                (s_l - r_sh * a.cos(), w_sh * a.sin())
+            } else if t >= 0.80 {
+                let a = (PI * 0.5) * ((1.0 - t) / 0.20);
+                (s_r + r_sh * a.cos(), w_sh * a.sin())
             } else {
-                (w_center + r * theta.cos()).max(0.0)
+                let u = (t - 0.50) / 0.30;
+                (s_mid + u * (half_eff - r_sh), w_sh + front_bow * (1.0 - u * u))
             };
             (s, w, on_edge(basis, s, w))
         })
@@ -1930,6 +2052,43 @@ fn barrel_arc_polygon(basis: &Basis, s_mid: f64, half: f64, depth: f64, grow_w: 
     }
     if let Some(&(s_last, _, _)) = stations.last() {
         pts.push(on_edge(basis, s_last, -0.06));
+    }
+    pts
+}
+
+/// Hollow curved U-ring world polygon between `outer_grow` (streetward outer face)
+/// and `inner_grow` (living-room inner face, strictly `< outer_grow`), anchored at
+/// `w = -0.06 m` on both wall returns so the barrel bay opens cleanly inside while
+/// keeping separate exterior stucco (`"wall"`) and warm cream plaster (`"interiorPlaster"`).
+fn barrel_arc_ring_polygon(
+    basis: &Basis,
+    s_mid: f64,
+    half: f64,
+    depth: f64,
+    outer_grow: f64,
+    inner_grow: f64,
+    segs: usize,
+) -> Vec<P2> {
+    let outer = barrel_arc_stations(basis, s_mid, half, depth, outer_grow, segs);
+    let inner = barrel_arc_stations(basis, s_mid, half, depth, inner_grow, segs);
+    let mut pts = Vec::with_capacity(outer.len() + inner.len() + 4);
+    if let Some(&(s_first, _, _)) = outer.first() {
+        pts.push(on_edge(basis, s_first, -0.06));
+    }
+    for &(_, _, p) in &outer {
+        pts.push(p);
+    }
+    if let Some(&(s_last, _, _)) = outer.last() {
+        pts.push(on_edge(basis, s_last, -0.06));
+    }
+    if let Some(&(s_last_in, _, _)) = inner.last() {
+        pts.push(on_edge(basis, s_last_in, -0.06));
+    }
+    for &(_, _, p) in inner.iter().rev() {
+        pts.push(p);
+    }
+    if let Some(&(s_first_in, _, _)) = inner.first() {
+        pts.push(on_edge(basis, s_first_in, -0.06));
     }
     pts
 }
@@ -2403,20 +2562,47 @@ fn add_doelger_barrel_bay(
         None,
     ));
 
-    // 2. Smooth-shaded curved stucco apron & projecting curved white sill ledge
+    // 2. Solid underside structural deck below living floor (`y_base + 0.02 .. y_floor`),
+    //    then hollow curved exterior stucco knee wall (`"wall"`) + warm cream interior plaster
+    //    liner (`"interiorPlaster"`) up to the projecting satin-white curved window sill shelf.
+    let y_floor = lift + st1.y0;
+    let has_interior_plaster = plan.materials.contains_key("interiorPlaster");
+    if y_floor > y_base + 0.03 {
+        plan.add_prism(prism_args(
+            "bay",
+            "wall",
+            barrel_arc_polygon(&fb, s_mid, half, depth, 0.0, smooth_segs),
+            y_base + 0.02,
+            y_floor,
+            smooth_tag("barrel-bay-deck", false),
+            None,
+        ));
+    }
+    let y_apron_lo = y_floor.max(y_base + 0.02);
     plan.add_prism(prism_args(
         "bay",
         "wall",
-        barrel_arc_polygon(&fb, s_mid, half, depth, 0.0, smooth_segs),
-        y_base + 0.02,
+        barrel_arc_ring_polygon(&fb, s_mid, half, depth, 0.0, -0.065, smooth_segs),
+        y_apron_lo,
         y_sill - 0.06,
         smooth_tag("barrel-bay-apron", false),
         None,
     ));
+    if has_interior_plaster {
+        plan.add_prism(prism_args(
+            "bay-liner",
+            "interiorPlaster",
+            barrel_arc_ring_polygon(&fb, s_mid, half, depth, -0.060, -0.105, smooth_segs),
+            y_apron_lo,
+            y_sill - 0.055,
+            smooth_tag("barrel-bay-interior-apron", false),
+            None,
+        ));
+    }
     plan.add_prism(prism_args(
         "bay-sill",
         "frame",
-        barrel_arc_polygon(&fb, s_mid, half, depth, 0.045, smooth_segs),
+        barrel_arc_ring_polygon(&fb, s_mid, half, depth, 0.045, -0.125, smooth_segs),
         y_sill - 0.06,
         y_sill,
         smooth_tag("barrel-bay-window-sill", false),
@@ -2424,22 +2610,34 @@ fn add_doelger_barrel_bay(
     ));
 
     // 3. 5-part curved barrel bay windows: 5 crisp angled `Shape::Box` panes (`glass-clear`,
-    //    `meta.part = "barrel-bay-glass"` for `enterable_plans.rs` harvesting) + 6 satin-white
-    //    structural mullions, double-hung sash frames & meeting rails.
+    //    `meta.part = "barrel-bay-glass"`, `faces = 1` single outward quad to avoid 6x overdraw
+    //    in `water_and_glass` while preserving `enterable_plans.rs` `bay_glass_facets` harvesting)
+    //    + 6 satin-white structural mullions, double-hung sash frames & meeting rails.
     let stations = barrel_arc_stations(&fb, s_mid, half, depth, 0.0, 5);
-    let m_glass = tag("barrel-bay-glass");
+    let mut m_glass = tag("barrel-bay-glass");
+    set(&mut m_glass, "faces", json!(1));
     let m_trim = tag("barrel-bay-frame");
 
-    // 6 vertical structural mullions at each station along the bow
-    for &(ms, mw, mp) in &stations {
-        let mut rdx = mp.x - on_edge(&fb, s_mid, depth - (half * half + depth * depth) / (2.0 * depth)).x;
-        let mut rdz = mp.z - on_edge(&fb, s_mid, depth - (half * half + depth * depth) / (2.0 * depth)).z;
+    // 6 vertical structural mullions at each station along the bow (averaged adjacent facet normals)
+    let facet_normals: Vec<[f64; 2]> = (0..5)
+        .map(|f| facet_basis(stations[f].2, stations[f + 1].2, fb.n).map_or(fb.n, |(b, _)| b.n))
+        .collect();
+    for (si, &(_, _, mp)) in stations.iter().enumerate() {
+        let mut rdx = 0.0;
+        let mut rdz = 0.0;
+        if si > 0 {
+            rdx += facet_normals[si - 1][0];
+            rdz += facet_normals[si - 1][1];
+        }
+        if si < 5 {
+            rdx += facet_normals[si][0];
+            rdz += facet_normals[si][1];
+        }
         let rlen = rdx.hypot(rdz).max(1e-6);
         rdx /= rlen;
         rdz /= rlen;
         let tangent = [-rdz, rdx];
         let mb = Basis { origin: [mp.x, mp.z], u: tangent, n: [rdx, rdz] };
-        let _ = (ms, mw);
         plan.add_box(
             &mb,
             PartArgs::new("mullion", "frame", -0.038, 0.038, y_sill, y_head + 0.045, -0.045, 0.042)
@@ -2511,11 +2709,12 @@ fn add_doelger_barrel_bay(
         }
     }
 
-    // 4. Curved stucco head spandrel (`y_head .. y_cornice_bot`) + head drip trim
+    // 4. Curved stucco head spandrel (`y_head .. y_cornice_bot`) + head drip trim +
+    //    warm cream interior plaster head liner so zero exterior stucco shows inside living room.
     plan.add_prism(prism_args(
         "bay-head",
         "frame",
-        barrel_arc_polygon(&fb, s_mid, half, depth, 0.035, smooth_segs),
+        barrel_arc_ring_polygon(&fb, s_mid, half, depth, 0.035, -0.115, smooth_segs),
         y_head,
         y_head + 0.048,
         smooth_tag("barrel-bay-head-trim", false),
@@ -2524,12 +2723,23 @@ fn add_doelger_barrel_bay(
     plan.add_prism(prism_args(
         "bay",
         "wall",
-        barrel_arc_polygon(&fb, s_mid, half, depth, 0.0, smooth_segs),
+        barrel_arc_ring_polygon(&fb, s_mid, half, depth, 0.0, -0.065, smooth_segs),
         y_head + 0.048,
         y_cornice_bot,
         smooth_tag("barrel-bay-head", false),
         None,
     ));
+    if has_interior_plaster {
+        plan.add_prism(prism_args(
+            "bay-liner",
+            "interiorPlaster",
+            barrel_arc_ring_polygon(&fb, s_mid, half, depth, -0.060, -0.105, smooth_segs),
+            y_head + 0.035,
+            (lift + st1.y1).max(y_cornice_bot),
+            smooth_tag("barrel-bay-interior-head", false),
+            None,
+        ));
+    }
 
     // 5. 2-tier curved stepped white cornice molding + flat return across the entry bay
     let crown_grow = 0.105f64.min((max_allow - 0.02 - depth).max(0.05));
@@ -2908,6 +3118,8 @@ fn add_doelger_canted_bay(
     // 3 angled window facets (`0 = left splay`, `1 = center picture`, `2 = right splay`)
     let corners = [on_edge(&fb, b0, 0.0), on_edge(&fb, f0, depth), on_edge(&fb, f1, depth), on_edge(&fb, b1, 0.0)];
     let m_win = tag("canted-bay-window");
+    let mut m_win_gl = m_win.clone();
+    set(&mut m_win_gl, "faces", json!(1));
     for f in 0..3 {
         let Some((basis, len)) = facet_basis(corners[f], corners[f + 1], fb.n) else { continue };
         let margin = if f == 1 { 0.10 } else { 0.08 };
@@ -2917,8 +3129,8 @@ fn add_doelger_canted_bay(
             continue;
         }
         let fw = 0.060;
-        // Seat canted-bay glass cleanly `+0.020 m` proud of the bay face so zero backing
-        // geometry can z-fight through neighboring non-furnished canted bay panes.
+        // Seat canted-bay glass cleanly `+0.020 m` proud of the bay face with `faces: 1`
+        // (single outward quad) so zero backing geometry z-fights or overdraws `water_and_glass`.
         plan.add_box(
             &basis,
             PartArgs::new("glass", "glass", p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5, 0.008, 0.020)
@@ -2926,7 +3138,7 @@ fn add_doelger_canted_bay(
                 .storey(1)
                 .bay(garage_bay)
                 .shadow(false)
-                .meta(m_win.clone()),
+                .meta(m_win_gl.clone()),
         );
         for (a0, a1, q0, q1) in [
             (p0, p0 + fw, y_sill, y_head),
@@ -3014,7 +3226,9 @@ fn recess_doelger_garage(plan: &mut Plan, front: &Edge, g: &OpeningRecord, garag
         plan.add_box(&fb, PartArgs::new("recess", "recess", g.s0, g.s1, g.y1 - rev, g.y1, target_w - 0.04, -0.005).edge(front.index).storey(0).bay(garage_bay).meta(tag("garage-reveal")));
     }
 
-    // Ensure top transom divided / sunburst glass lites (`glass-clear`) on the recessed garage door
+    // Ensure top transom divided / sunburst glass lites (`glass-clear`) on the recessed garage door:
+    // emit one merged `faces: 1` `lod: 0` glass band behind the 4 muntin frames (2 tris near, 0 mid)
+    // instead of 4 separate 6-face glass boxes (48 tris near & mid in `water_and_glass`).
     let rail = 0.08;
     let ds0 = g.s0 + rail + 0.05;
     let ds1 = g.s1 - rail - 0.05;
@@ -3024,6 +3238,21 @@ fn recess_doelger_garage(plan: &mut Plan, front: &Edge, g: &OpeningRecord, garag
     if dw_span >= 1.4 && lite_y1 - lite_y0 >= 0.20 {
         let cols = if dw_span >= 2.2 { 4usize } else { 3usize };
         let cw = dw_span / cols as f64;
+        let mut gm = tag("garage-lites");
+        set(&mut gm, "lod", json!(0));
+        let mut gm_gl = gm.clone();
+        set(&mut gm_gl, "faces", json!(1));
+        if !has_lites {
+            plan.add_box(
+                &fb,
+                PartArgs::new("glass", "glass", ds0 + 0.06, ds1 - 0.06, lite_y0, lite_y1, target_w + 0.022, target_w + 0.030)
+                    .edge(front.index)
+                    .storey(0)
+                    .bay(garage_bay)
+                    .shadow(false)
+                    .meta(gm_gl),
+            );
+        }
         for ci in 0..cols {
             let ls0 = ds0 + ci as f64 * cw + 0.06;
             let ls1 = ds0 + (ci + 1) as f64 * cw - 0.06;
@@ -3031,12 +3260,11 @@ fn recess_doelger_garage(plan: &mut Plan, front: &Edge, g: &OpeningRecord, garag
                 continue;
             }
             if !has_lites {
-                plan.add_box(&fb, PartArgs::new("frame", "frame", ls0 - 0.025, ls1 + 0.025, lite_y0 - 0.025, lite_y1 + 0.025, target_w + 0.015, target_w + 0.048).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(tag("garage-lites")));
-                plan.add_box(&fb, PartArgs::new("glass", "glass", ls0, ls1, lite_y0, lite_y1, target_w + 0.022, target_w + 0.036).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(tag("garage-lites")));
+                plan.add_box(&fb, PartArgs::new("frame", "frame", ls0 - 0.025, ls1 + 0.025, lite_y0 - 0.025, lite_y1 + 0.025, target_w + 0.015, target_w + 0.048).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(gm.clone()));
             }
             // Crisp vertical muntin dividing each top lite into classic 1940s sunburst / divided panes
             let lm = (ls0 + ls1) * 0.5;
-            plan.add_box(&fb, PartArgs::new("frame", "frame", lm - 0.012, lm + 0.012, lite_y0, lite_y1, target_w + 0.026, target_w + 0.048).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(tag("garage-lites")));
+            plan.add_box(&fb, PartArgs::new("frame", "frame", lm - 0.012, lm + 0.012, lite_y0, lite_y1, target_w + 0.026, target_w + 0.048).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(gm.clone()));
         }
     }
 }
@@ -3235,6 +3463,9 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
         let y_head = lift + storey.y1 - if open_bay_windows() { 0.36 } else { 0.38 };
         let y1 = lift + storey.y1 - 0.12;
         if y_head - y_sill > 0.6 && width > 2.0 * radius + 0.4 {
+            if open_bay_windows() {
+                strip_opening_fill_span(plan, front.index, s0 - 0.15, s1 + 0.15);
+            }
             let solid = rounded_bay(&front.basis, s0, s1, depth, radius, 3);
             let glass = rounded_bay(&front.basis, s0 + 0.03, s1 - 0.03, depth - 0.035, 0.05f64.max(radius - 0.035), 3);
             plan.add_prism(prism_args("bay", "wall", solid.clone(), y0, y_sill, tag("moderne-bay-apron"), None));
@@ -3279,6 +3510,27 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                 }
             } else if is_doelger_open_stair {
                 add_doelger_canted_bay(plan, frame, front, gb, garage_bay as i64, lift, &storeys, wall_top, roof_top, st.truthy("pent"), pitched, tag);
+            }
+        }
+    }
+    // (`kit_street` glass LOD) On Doelger houses, keep all glass boxes single-quad (`faces: 1`)
+    // to eliminate 6x overdraw in `water_and_glass`, and drop non-hero rear/secondary glass
+    // past LOD 0 (`lod: 0`) while keeping featured `sf-building-ds91422` at full fidelity.
+    if is_doelger_tunnel || is_doelger_open_stair {
+        let is_hero = meta.truthy("isHero");
+        let back_edges: Vec<usize> = frame.edges.iter().filter(|e| e.role == "back").map(|e| e.index).collect();
+        for p in plan.parts.iter_mut() {
+            if p.kind == "glass" && p.is_box() {
+                if !p.meta.is_object() {
+                    p.meta = json!({});
+                }
+                set(&mut p.meta, "faces", json!(1));
+                if p.edge.is_some_and(|ei| back_edges.contains(&ei)) {
+                    set(&mut p.meta, "part", json!("rear-window-glass"));
+                    if !is_hero {
+                        set(&mut p.meta, "lod", json!(0));
+                    }
+                }
             }
         }
     }
@@ -3971,7 +4223,8 @@ pub fn door_leaf_detail(cx: &Cx, plan: &mut Plan, e: impl Into<CEdge>, style: &s
         }
     } else if style == "lite-top" {
         let lite_h = h * 0.3;
-        cx.bx(plan, e, CK::COURSE, d.glass_slot, "door-lite", [s0 + m, s1 - m, y1 - m - lite_h, y1 - m, face - 0.004, face + 0.004], None);
+        let lite_gl = json!({ "faces": 1 });
+        cx.bx(plan, e, CK::COURSE, d.glass_slot, "door-lite", [s0 + m, s1 - m, y1 - m - lite_h, y1 - m, face - 0.004, face + 0.004], Some(&lite_gl));
         cx.bx(plan, e, CK::RAIL, d.frame_slot, "lite-bar", [s0 + m, s1 - m, y1 - m - lite_h / 2.0 - 0.012, y1 - m - lite_h / 2.0 + 0.012, face, face + 0.012], None);
         let ph = (h - lite_h - 3.0 * m) / 2.0;
         for r in 0..2 {
@@ -4053,7 +4306,8 @@ pub fn garage_door_detail(cx: &Cx, plan: &mut Plan, e: impl Into<CEdge>, style: 
         for i in 0..n {
             let ps0 = s0 + gap + i as f64 * (pw + gap);
             if top && lites {
-                cx.bx(plan, e, CK::COURSE, glass_slot, "door-lite", [ps0, ps0 + pw, a, b, face - 0.03, face - 0.016], None);
+                let lite_gl = json!({ "faces": 1 });
+                cx.bx(plan, e, CK::COURSE, glass_slot, "door-lite", [ps0, ps0 + pw, a, b, face - 0.03, face - 0.016], Some(&lite_gl));
             } else {
                 cx.bx(plan, e, CK::COURSE, roller_slot, "door-panel", [ps0, ps0 + pw, a, b, face - 0.03, face - 0.016], None);
             }
@@ -4834,18 +5088,18 @@ mod tests {
             .filter(|&i| kc.records[i].polygon.iter().all(|p| (p.x - cx).abs() < 120.0 && (p.z - cz).abs() < 120.0))
             .collect();
 
-        // 1. Kill switch OFF: `doelger-blueprint-v2` absent from cache_tag and legacy plans match 1:1.
+        // 1. Kill switch OFF: `doelger-blueprint-v3` absent from cache_tag and legacy plans match 1:1.
         set_open_bay_windows(true);
         crate::house_plans::set_doelger_blueprint(false);
-        assert!(!cache_tag().contains("doelger-blueprint-v2"), "off: cache_tag must omit doelger tag");
+        assert!(!cache_tag().contains("doelger-blueprint-v3"), "off: cache_tag must omit doelger tag");
         let hero_idx = kc.records.iter().position(|r| r.id == "sf-building-ds91422").expect("hero house sf-building-ds91422");
         let legacy_hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("legacy hero plan");
         assert!(legacy_hero.spec["archetype"].get("doelgerVariant").is_none());
         assert!(crate::doors::entry_gate(&legacy_hero.plan).is_none());
 
-        // 2. Kill switch ON: `doelger-blueprint-v2` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
+        // 2. Kill switch ON: `doelger-blueprint-v3` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
         crate::house_plans::set_doelger_blueprint(true);
-        assert!(cache_tag().contains("doelger-blueprint-v2"), "on: cache_tag must include doelger-blueprint-v2");
+        assert!(cache_tag().contains("doelger-blueprint-v3"), "on: cache_tag must include doelger-blueprint-v3");
         let hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("doelger hero plan");
         assert_eq!(hero.spec["archetype"]["doelgerVariant"].as_str(), Some("doelger-tunnel"));
         let storeys: Vec<f64> = hero.spec["storeys"].as_array().unwrap().iter().filter_map(|s| s["height"].as_f64()).collect();
@@ -4858,9 +5112,75 @@ mod tests {
         assert!(gate_parts >= 12, "gate should have stiles, rails, crest, pickets, lockbox; got {gate_parts}");
         assert!(gate.s1 - gate.s0 >= 1.45, "wide tunnel gate span {:.2}", gate.s1 - gate.s0);
 
-        // 5-part curved barrel bay glass facets + stepped parapet peak >= 6.75 m + recessed 0.40 m garage
-        let barrel_panes = hero.plan.parts.iter().filter(|p| p.kind == "glass" && p.meta.s("part") == Some("barrel-bay-glass")).count();
-        assert_eq!(barrel_panes, 5, "5-part curved barrel bay should emit 5 angled glass panes");
+        // 5-part curved barrel bay glass facets (`faces: 1` single-quad glass) + interior warm cream
+        // plaster liner (`interiorPlaster`) + stepped parapet peak >= 6.75 m + recessed 0.40 m garage
+        let barrel_panes: Vec<&Part> = hero.plan.parts.iter().filter(|p| p.kind == "glass" && p.meta.s("part") == Some("barrel-bay-glass")).collect();
+        assert_eq!(barrel_panes.len(), 5, "5-part curved barrel bay should emit 5 angled glass panes");
+        assert!(barrel_panes.iter().all(|p| p.meta.get("faces").and_then(|v| v.as_u64()) == Some(1)), "barrel-bay-glass must emit single outward face (`faces: 1`)");
+        assert_eq!(
+            hero.plan.materials.get("interiorPlaster").map(|s| s.as_str()),
+            Some("scanned-painted-plaster@f4ebd6"),
+            "hero house must bind warm cream interior plaster material slot"
+        );
+        let bay_liners = hero.plan.parts.iter().filter(|p| p.kind == "bay-liner" && p.slot == "interiorPlaster").count();
+        assert_eq!(bay_liners, 2, "curved barrel bay apron & head must be lined inside with warm cream plaster");
+
+        // Rear exterior bedroom & lower garden family room punched windows on `back` edge
+        let back_idx = hero.frame.edge_for_role("back").expect("hero back edge").index;
+        let rear_upper_glass = hero.plan.parts.iter().filter(|p| p.edge == Some(back_idx) && p.storey == Some(1) && p.kind == "glass").count();
+        let rear_lower_glass = hero.plan.parts.iter().filter(|p| p.edge == Some(back_idx) && p.storey == Some(0) && p.kind == "glass").count();
+        assert_eq!(rear_upper_glass, 2, "hero back wall must punch 2 upper rear bedroom windows, got {rear_upper_glass}");
+        assert_eq!(rear_lower_glass, 2, "hero back wall must punch 2 lower garden/mudroom windows, got {rear_lower_glass}");
+
+        // Verify barrel-bay rounded-shoulder bow strictly encloses interior `bay_poly` + `bay_floor_rect` (zero floor sliver!)
+        let test_basis = Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let half = DOELGER_BARREL_BAY_W_M * 0.5;
+        let depth = DOELGER_BARREL_BAY_DEPTH_M;
+        let s_mid = 3.0;
+        let bow = barrel_arc_stations(&test_basis, s_mid, half, depth, 0.0, 30);
+        let w_at = |s_q: f64| -> f64 {
+            for win in bow.windows(2) {
+                let (sa, wa, _) = win[0];
+                let (sb, wb, _) = win[1];
+                if (sa <= s_q && s_q <= sb) || (sb <= s_q && s_q <= sa) {
+                    let denom = (sb - sa).abs();
+                    if denom < 1e-9 {
+                        return wa.max(wb);
+                    }
+                    let t = (s_q - sa) / (sb - sa);
+                    return wa + t * (wb - wa);
+                }
+            }
+            0.0
+        };
+        let bs0 = s_mid - half + 0.06;
+        let bs1 = s_mid + half - 0.06;
+        let span = bs1 - bs0;
+        let d_in = depth - 0.06;
+        let r_corner = (d_in * 0.90).min(span * 0.25);
+        for si in 0..=5 {
+            let ang = PI * (1.0 - si as f64 / 5.0);
+            let s_pos = if si as f64 / 5.0 <= 0.5 { bs0 + r_corner + r_corner * ang.cos() } else { bs1 - r_corner + r_corner * ang.cos() };
+            let w_pos = d_in * ang.sin().powf(0.85);
+            assert!(w_at(s_pos) >= w_pos + 0.035, "bay_poly[{si}] pokes out of barrel bow at s={s_pos:.3}: w_poly={w_pos:.3} vs w_bow={:.3}", w_at(s_pos));
+        }
+        let inset_s = (d_in * 0.55).min(span * 0.18);
+        for s_c in [bs0 + inset_s, bs1 - inset_s] {
+            assert!(w_at(s_c) >= (d_in - 0.03) + 0.035, "bay_floor_rect pokes out at s={s_c:.3}: w_rect={:.3} vs w_bow={:.3}", d_in - 0.03, w_at(s_c));
+        }
+
+        // Verify mid-distance LOD2 drops non-hero rear glass & garage-lites on kit_street
+        if let Some(&non_hero_idx) = picks.iter().find(|&&i| i != hero_idx) {
+            if let Some(nh) = plan_building(&kc.records[non_hero_idx], &kc.world, non_hero_idx as u32, 0.0) {
+                if nh.spec["archetype"].get("doelgerVariant").is_some() {
+                    let lod2 = crate::lod::reduce_plan_to_lod(&nh.plan, &nh.frame, 2);
+                    assert!(
+                        lod2.iter().all(|p| p.meta.s("part") != Some("garage-lites") && p.meta.s("part") != Some("rear-window-glass")),
+                        "non-hero Doelger house must drop garage-lites and rear-window-glass at LOD2"
+                    );
+                }
+            }
+        }
         let max_y = hero.plan.parts.iter().map(|p| p.y1).fold(0.0f64, f64::max);
         assert!(max_y >= DOELGER_PARAPET_PEAK_M - 0.02, "stepped Doelger parapet should peak near 6.75 m, got {max_y:.2}");
         let roller = hero.plan.parts.iter().find(|p| p.kind == "roller-door").expect("garage roller door");
