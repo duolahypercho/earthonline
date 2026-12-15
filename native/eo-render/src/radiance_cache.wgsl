@@ -157,7 +157,8 @@ fn rc_eval_interior_practicals(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) ->
     var dom_score = 0.0;
     var dom_dir = vec3<f32>(0.0, 1.0, 0.0);
     var dom_t = 0.0;
-    for (var i = 0u; i < frame_count; i = i + 1u) {
+    var cursor = rt_candidates(p, frame_count);
+    for (var i = rt_next_light(&cursor, 0u); i < frame_count; i = rt_next_light(&cursor, i + 1u)) {
         let li = rt_fetch_local_light(i);
         if (li.kind != 4u || li.cos_outer >= 0.0) {
             continue;

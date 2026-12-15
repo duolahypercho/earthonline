@@ -158,6 +158,47 @@ fn rt_changed_near(p: vec3f, n: vec3f, reach: f32) -> bool {
 // Neon sign area light kind (`eo_render::shop_lights::NEON_LIGHT_KIND`).
 const RT_NEON_LIGHT_KIND: u32 = 9u;
 
+// The merged light list appends per-axis bitsets (rt_dynamic_lights.rs,
+// bin_light). Intersect the two 16 m bins, then visit only set bits,
+// in the same order as the unfiltered list. All photometry, distance
+// tests, random sampling and the dominant-light ranking remain below.
+struct RtLightCursor {
+    x: u32,
+    z: u32,
+    words: u32,
+    base: u32,
+    bits: u32,
+}
+
+fn rt_candidates(p: vec3f, count: u32) -> RtLightCursor {
+    var c: RtLightCursor;
+    // The ordinary sky counter, blend passes, short lists and dedicated
+    // interior lists keep their direct indexing. The tag and length must
+    // both match before any appended word is accessed.
+    if (count >= 16u && arrayLength(&rt_local_count) == 8452u && rt_local_count[1] == 0x524c4731u
+        && all(abs(p.xz) < vec2f(1048576.))) {
+        let cell = vec2u(vec2i(floor(p.xz / 16.))) & vec2u(127u);
+        c.x = 4u + cell.x * 33u;
+        c.z = 4u + (128u + cell.y) * 33u;
+        c.words = rt_local_count[c.x] & rt_local_count[c.z];
+    }
+    return c;
+}
+
+fn rt_next_light(c: ptr<function, RtLightCursor>, sequential: u32) -> u32 {
+    if ((*c).x == 0u) { return sequential; }
+    while ((*c).bits == 0u) {
+        if ((*c).words == 0u) { return 0xffffffffu; }
+        let word = firstTrailingBit((*c).words);
+        (*c).words &= (*c).words - 1u;
+        (*c).base = word * 32u;
+        (*c).bits = rt_local_count[(*c).x + 1u + word] & rt_local_count[(*c).z + 1u + word];
+    }
+    let i = (*c).base + firstTrailingBit((*c).bits);
+    (*c).bits &= (*c).bits - 1u;
+    return i;
+}
+
 // Abstracted light fetch so `blend_trace_wgsl` can read Group 1's `sky_lights` without
 // adding a fragment-stage buffer slot (preserving Metal's 31-buffer limit).
 fn rt_fetch_local_light(i: u32) -> RtLocalLight {
@@ -1723,7 +1764,10 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
 // sf:!SOURCE_LIGHTING&SURFACE_LIGHTING+
     select_lamps = test_local || hit.metal > 0.;
 // sf:end
-    for (var i = 0u; i < n_lights; i = i + 1u) {
+    // Matching an interior fixture to the frame list precedes the
+    // distance test. Walk all entries when that deduplication is active.
+    var cursor = rt_candidates(p, select(0u, frame_count, n_lights == frame_count));
+    for (var i = rt_next_light(&cursor, 0u); i < n_lights; i = rt_next_light(&cursor, i + 1u)) {
 // sf:SOURCE_LIGHTING&INTERIOR_PBR+
         var li: RtLocalLight;
         if (i < frame_count) {
