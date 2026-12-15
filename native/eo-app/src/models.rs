@@ -726,6 +726,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let park_aaa_assets = world.park_aaa_layer_count > 0 || (world.park.is_some() && args.park_aaa_assets);
     // (`--gas-station`) the station's shop borrows the market's interior shading (its enclosure and
     // the practicals' gather), so the variant is compiled in with either loaded; off, as before.
+    let house_cycles_pbr = world.stucco_house.is_some() && eo_render::enterable::house_cycles_pbr();
     let features = eo_render::look::ShaderFeatures {
         supermarket: world.supermarket.is_some() || world.gas_station.is_some(),
         station: world.station_objects.is_some(),
@@ -733,6 +734,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         uv0_maps: auto_uv0_maps,
         interior_pbr: world.supermarket.is_some() && args.look.interior_pbr,
         interior_volumes: args.look.interior_volumes,
+        house_cycles_pbr,
         ..features
     };
     // The ray scene admits opaque static `ObjectKind::Model` objects in these ranges only.
@@ -742,7 +744,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.gas_station_objects,
         world.station_objects,
         world.house_objects,
-        world.stucco_house_objects,
+        house_cycles_pbr.then_some(world.stucco_house_objects).flatten(),
         args.look.dynamic_lighting,
         eo_render::rt_scene::rt_underground(),
     );
@@ -973,7 +975,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
                 .map(|s| s.material_key),
         );
     }
-    if let Some(sh) = &world.stucco_house {
+    if house_cycles_pbr
+        && let Some(sh) = &world.stucco_house
+    {
         uv4k_keys.extend(sh.uv4k_specs().iter().map(|s| s.material_key.clone()));
     }
     eo_render::cc0::set_uv4k_materials(uv4k_keys);
@@ -1182,7 +1186,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if !initial_interior_lights.is_empty() {
         r.look.sky.set_shop_lights(&ctx.queue, &initial_interior_lights);
     }
-    r.look.set_options(&ctx.device, args.look);
+    let mut look_opts = args.look;
+    look_opts.house_cycles_pbr = house_cycles_pbr;
+    r.look.set_options(&ctx.device, look_opts);
     r.set_drs_config(eo_render::drs::DrsConfig {
         target_fps: args.look.sky.drs_target_fps,
         min_scale: args.look.sky.drs_min_scale,
@@ -2250,7 +2256,9 @@ impl ModelRuntime {
                         .map(crate::cc0_runtime::Uv4kSpec::Asset),
                 );
             }
-            if let Some(sh) = &world.stucco_house {
+            if eo_render::look::shader_features().house_cycles_pbr
+                && let Some(sh) = &world.stucco_house
+            {
                 uv4k.extend(
                     sh.uv4k_specs()
                         .iter()

@@ -2186,6 +2186,9 @@ pub fn street_pbr() -> bool {
 /// shop lights and back yards) and `--front-yards` (the front yard paved to the facade and
 /// dressed). Each has its `--no-` form. Sets the switch when `flag` is one of them and says so.
 /// `--house-interior-detail` (with `--enterable-houses`, on: realistic room finishes & hero props),
+/// `--house-cycles-pbr` (with `--enterable-houses` + `--house-interior-detail`, on: Cycles-calibrated
+/// interior shading, 4K `uv4k` hero atlases & `RtScene` static house tracing; `--no-house-cycles-pbr`
+/// restores the pre-upgrade 512px non-RT look),
 /// `--doelger-blueprint` (with `--enterable-houses` + `--house-interior-detail`, on: 1940s Outer Sunset
 /// Henry Doelger barrel-bay/open-stair facade, swinging iron tunnel gate & open-sky roof cutouts;
 /// `--no-doelger-blueprint` restores legacy `sunset-classic` + `stucco_row` 1:1).
@@ -2207,6 +2210,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
         "--house-interior-detail" | "--no-house-interior-detail" => eo_render::enterable::set_house_interior_detail(flag == "--house-interior-detail"),
+        "--house-cycles-pbr" | "--no-house-cycles-pbr" => eo_render::enterable::set_house_cycles_pbr(flag == "--house-cycles-pbr"),
         "--doelger-blueprint" | "--no-doelger-blueprint" => eo_kit::house_plans::set_doelger_blueprint(flag == "--doelger-blueprint"),
         // (off by default everywhere) foundation skirts with their sides' outward normals (eo-render scene.rs)
         "--skirt-normals" | "--no-skirt-normals" => eo_render::scene::set_skirt_normals(flag == "--skirt-normals"),
