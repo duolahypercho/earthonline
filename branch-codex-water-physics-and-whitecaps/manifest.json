@@ -1,0 +1,46 @@
+{
+  "title": "Breaking wave foam in local water",
+  "base": "dcaed7b0b",
+  "after": "3f902b7d2",
+  "createdAt": "2026-12-15T06:56:02.585642+00:00",
+  "diffThreshold": 24,
+  "embedded": true,
+  "pairs": [
+    {
+      "id": "swimming-height",
+      "name": "Swimming height",
+      "note": "The crest separates into streaks with gaps of green water and a bright upper edge.",
+      "before": "before/swimming-height.png",
+      "after": "after/swimming-height.png",
+      "beforeSHA256": "b6b9ad7813ada036980249ea80f77b27ac5345bfe39a4f225bb45898f6fd4803",
+      "afterSHA256": "7dd65c9d6bf8fff02897989f16a2b589b67ecf7cd9d902380372beb4aad30e0f",
+      "identical": false,
+      "changedPercent": 24.95,
+      "diff": "diff/swimming-height.png"
+    },
+    {
+      "id": "overhead",
+      "name": "Overhead",
+      "note": "The broad foam patch breaks into narrow strands across the wave.",
+      "before": "before/overhead.png",
+      "after": "after/overhead.png",
+      "beforeSHA256": "c7d9a5fa8df2d92b71318df5a30ce906a73194c7b4c145e526c0ca7bdf9a49f1",
+      "afterSHA256": "121dac55e7bfefc7868757769f8cd295029f4ed506436d60fcf79e42e8bae69c",
+      "identical": false,
+      "changedPercent": 81.38,
+      "diff": "diff/overhead.png"
+    },
+    {
+      "id": "close-view",
+      "name": "Close view",
+      "note": "At four degrees of vertical field of view the camera looks into the foam. The preview reveals curved rims and open water.",
+      "before": "before/close-view.png",
+      "after": "after/close-view.png",
+      "beforeSHA256": "601ffd436c4ab9339cd5934ae9d24f95d39b6c5f5121d73ca0ffe54a674800fa",
+      "afterSHA256": "e4647eff138e57d08eb9e2bca72e93e6b0190307f67bd8bf34eaf10fdb7a002b",
+      "identical": false,
+      "changedPercent": 99.68,
+      "diff": "diff/close-view.png"
+    }
+  ]
+}
