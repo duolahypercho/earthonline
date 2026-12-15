@@ -94,13 +94,15 @@ fn w_cascade_ramp(f: vec2<f32>) -> vec4<f32> {
 
 fn w_displacement_vel(base: vec2<f32>, spacing: f32, f: vec2<f32>) -> vec3<f32> {
     var disp = vec3<f32>(0.0);
+    let local = wg_local(base);
+    let gain = wg_action(base) * (1. + local.y);
     if (wu.flags.w > 0.5 && wv_feat(2048u)) {
         let ramp = w_cascade_ramp(f);
         if (ramp.z > 0.0) {
             let w = wg_band(spacing) * wg_cascade_amp(base.x) * ramp;
             for (var c = 0u; c < 4u; c = c + 1u) {
                 if (w[c] > 0.0) {
-                    disp = disp + textureSampleLevel(w_disp, w_repeat, w_casc_uv(base, c), c, 0.0).xyz * w[c];
+                    disp = disp + textureSampleLevel(w_disp, w_repeat, w_casc_uv(base + local.zw, c), c, 0.0).xyz * (w[c] * gain[c]);
                 }
             }
         }
@@ -110,12 +112,13 @@ fn w_displacement_vel(base: vec2<f32>, spacing: f32, f: vec2<f32>) -> vec3<f32> 
             let w = wg_band(spacing) * wg_cascade_amp(base.x);
             for (var c = 0u; c < 4u; c = c + 1u) {
                 if (w[c] > 0.0) {
-                    disp = disp + textureSampleLevel(w_disp, w_repeat, w_casc_uv(base, c), c, 0.0).xyz * w[c];
+                    disp = disp + textureSampleLevel(w_disp, w_repeat, w_casc_uv(base + local.zw, c), c, 0.0).xyz * (w[c] * gain[c]);
                 }
             }
             disp = disp * ramp;
         }
     }
+    disp.y += local.x;
     return disp;
 }
 

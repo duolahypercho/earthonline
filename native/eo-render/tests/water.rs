@@ -74,6 +74,10 @@ fn setup_view(ctx: &GpuContext, water_optics: bool, water_profiles: bool, clear_
 }
 
 fn setup_detail(ctx: &GpuContext, water_optics: bool, water_profiles: bool, clear_water: bool, wave_optics: bool) -> (Renderer, eo_water::WaterData) {
+    setup_surface(ctx, water_optics, water_profiles, clear_water, wave_optics, false)
+}
+
+fn setup_surface(ctx: &GpuContext, water_optics: bool, water_profiles: bool, clear_water: bool, wave_optics: bool, bubbles: bool) -> (Renderer, eo_water::WaterData) {
     let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
     let sand = 0xff60_7080;
     boxed(&mut v, &mut i, &mut o, ObjectKind::Terrain, Vec3::new(-400.0, -8.0, -400.0), Vec3::new(400.0, -6.0, 400.0), sand);
@@ -95,6 +99,7 @@ fn setup_detail(ctx: &GpuContext, water_optics: bool, water_profiles: bool, clea
         water_profiles,
         clear_water,
         wave_optics,
+        water_features: r.look.options.water_features | if bubbles { eo_render::water::FEAT_BUBBLES } else { 0 },
         ..r.look.options
     });
     let data = eo_water::WaterData { field: test_field(), field_from_cache: false, ms: 0.0 };
@@ -412,6 +417,97 @@ fn whitecaps_form_on_the_gpu() {
     }
     assert!(got[0].0 > got[0].1 / 3.0 && got[0].0 < got[0].1 * 3.0, "afternoon foam cover {:?}", got[0]);
     assert!(got[1].0 < 1e-3, "foam on a calm morning {:?}", got[1]);
+}
+
+fn save_foam_views(images: &[(&str, &[u8])]) {
+    let Some(dir) = std::env::var_os("EO_BUBBLE_FIXTURE_OUT") else { return };
+    for &(name, bytes) in images {
+        let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+        let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), W, H);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(bytes).unwrap();
+    }
+}
+
+#[test]
+fn bubble_caps_open_nearby_foam_and_leave_distant_water_alone() {
+    let ctx = ctx();
+    let render = |bubbles| {
+        let (r, _) = setup_surface(&ctx, true, false, false, true, bubbles);
+        let water = r.water.get().unwrap();
+        water.set_always(true);
+        water.set_time(20.0);
+        water.set_sea(Some(eo_render::water::SeaInput::Fixed(eo_water::waves::sea_state(16., [16., 0.], 4.))));
+        let view = |eye, fov| {
+            let mut cam = Camera::new(eye, 0., -1.4, W as f32 / H as f32);
+            cam.fov_y_deg = fov;
+            let (image, counts) = frame(&ctx, &r, &cam, 3);
+            assert!(counts[0] > 0);
+            image
+        };
+        // A small field of view can fall between strands. Sample the
+        // centre and the foreground of this same breaker at the same time.
+        let eye = Vec3::new(0.0, 2.0, 0.0);
+        [
+            view(eye, 52.0),
+            view(Vec3::new(0.0, 90.0, 0.0), 52.0),
+            view(eye, 4.0),
+            view(eye + Vec3::new(0.6, 0.0, 1.0), 4.0),
+        ]
+    };
+    let [before, far, macro_before, front_before] = render(false);
+    let [after, far_after, macro_after, front_after] = render(true);
+    save_foam_views(&[
+        ("off", &before), ("on", &after), ("macro-off", &macro_before), ("macro-on", &macro_after),
+        ("front-off", &front_before), ("front-on", &front_after),
+    ]);
+    // Gaps in white foam expose darker water underneath. Don't count
+    // single-level rounding differences from different GPU pipelines.
+    let openings = |old: &[u8], new: &[u8]| {
+        old.chunks_exact(4).zip(new.chunks_exact(4)).filter(|(a, b)| a[0].saturating_sub(b[0]) > 8).count()
+    };
+    let opened = openings(&before, &after);
+    let changed_far = far.iter().zip(&far_after).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    eprintln!("caps opened {opened} pixels, distant channels changed {changed_far}");
+    assert!(opened > 50, "no near foam opened");
+    assert!(changed_far < 10, "changed distant water");
+    assert!(openings(&macro_before, &macro_after) > 50, "no close-up foam opened");
+    let rims = [&macro_after, &front_after].into_iter()
+        .flat_map(|view| view.chunks_exact(4)).filter(|pixel| pixel[0] > 190).count();
+    assert!(rims > 50, "lost the highlights in both close-ups ({rims})");
+}
+
+#[test]
+fn a_breaking_crest_has_open_water_and_bright_foam_at_swimming_height() {
+    // Play uses the regular wave path. A view across the surface averages
+    // many small bubbles into each pixel, unlike the overhead macro shot.
+    let ctx = ctx();
+    let render = |bubbles| {
+        let (r, _) = setup_surface(&ctx, true, false, false, false, bubbles);
+        let water = r.water.get().unwrap();
+        water.set_always(true);
+        water.set_time(20.0);
+        water.set_sea(Some(eo_render::water::SeaInput::Fixed(eo_water::waves::sea_state(16., [16., 0.], 4.))));
+        let mut cam = Camera::new(Vec3::new(0., 1.5, 0.), 0., -0.22, W as f32 / H as f32);
+        cam.fov_y_deg = 15.;
+        frame(&ctx, &r, &cam, 3).0
+    };
+    let before = render(false);
+    let after = render(true);
+    save_foam_views(&[("crest-off", &before), ("crest-on", &after)]);
+    // Within the original bright cap, retain highlights as well as gaps.
+    // Erasing the breaker or dimming it uniformly should both fail.
+    let mut openings = 0;
+    let mut bright = 0;
+    for (old, new) in before.chunks_exact(4).zip(after.chunks_exact(4)) {
+        if old[0] > 210 {
+            openings += usize::from(new[0] < 160);
+            bright += usize::from(new[0] > 210);
+        }
+    }
+    eprintln!("grazing crest: {openings} openings, {bright} highlights");
+    assert!(openings > 50 && bright > 50, "gaps {openings}, highlights {bright}");
 }
 
 #[test]
@@ -899,4 +995,43 @@ fn a_new_sea_plan_eases_in() {
     let d_off = dist(&drawn_h0(&ctx, w, ha.len()), &hb, &ha);
     eo_render::water::set_sea_ease(true);
     assert!(d_off < 1e-3, "--no-sea-ease draws the new plan at once ({d_off})");
+}
+
+#[test]
+fn a_sediment_plume_attenuates_light_at_the_lens() {
+    use eo_water::{near_water::Window, transport::{Band, SEDIMENT}};
+    let ctx = ctx();
+    let mut window = Window::default();
+    let centre = [-70., 0.];
+    window.prepare(centre, Band::default(), 0., SEDIMENT, |_, _| 3.);
+    for _ in 0..360 {
+        window.displace(centre, [4., 0.], 2., 1./60., SEDIMENT);
+        window.step(1./60., SEDIMENT);
+    }
+    let eye = Vec3::new(-70., eo_water::SEA_LEVEL_Y as f32 - 2., 0.);
+    let cam = Camera::new(eye, 0., 1.2, W as f32 / H as f32);
+    let render = |patch: Option<&Window>| {
+        let (r, _) = setup_view(&ctx, true, true, true);
+        let water = r.water.get().unwrap();
+        water.set_always(true);
+        water.set_time(2.);
+        water.set_transport(patch, eye);
+        frame(&ctx, &r, &cam, 3).0
+    };
+    let clear = render(None);
+    let cloudy = render(Some(&window));
+    if let Some(dir) = std::env::var_os("EO_TRANSPORT_FIXTURE_OUT") {
+        for (name, bytes) in [("clear", &clear), ("plume", &cloudy)] {
+            let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+            let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), W, H);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(bytes).unwrap();
+        }
+    }
+    let light = |image: &[u8]| {
+        let i = ((H / 2 * W + W / 2) * 4) as usize;
+        image[i..i + 3].iter().map(|&v| u32::from(v)).sum::<u32>()
+    };
+    assert!(light(&cloudy) < light(&clear), "cloudy {}, clear {}", light(&cloudy), light(&clear));
 }

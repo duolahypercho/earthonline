@@ -1353,6 +1353,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // previous procedural foam & surf lace (eo-render FEAT_FOAM_LACE)
             "--no-water-foam-lace" => a.look.water_features &= !eo_render::water::FEAT_FOAM_LACE,
             // aerial & multi-weather ocean cinematography (eo-render FEAT_AERIAL_OCEAN)
+            "--water-bubbles" => a.look.water_features |= eo_render::water::FEAT_BUBBLES,
+            "--no-water-bubbles" => a.look.water_features &= !eo_render::water::FEAT_BUBBLES,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
             "--no-aerial-ocean" => a.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
             // the physics' first-order height over a point (read by eo-water `sea::inverse`)
@@ -1581,7 +1583,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--overcast-measured" | "--no-overcast-measured" => {} // eo-look features::overcast_measured (no display lift of a dry overcast sky)
             "--deck-law" | "--no-deck-law" => {} // eo-look features::deck_law (a dry deck from its optical depth under the CIE overcast law)
             "--spectral-air" | "--no-spectral-air" => {} // eo-look features::spectral_air (the clear air's aerial perspective per colour channel, Koschmieder)
-            "--no-gg2-water" | "--no-water-exposure" | "--no-water-current" | "--no-water-ppr-blur" | "--no-beach-profiles" | "--no-water-streak-caps" | "--no-water-far-calm" | "--no-baker-surf" | "--no-swash-line" => {} // read by its crate (the water)
+            arg if eo_water::transport::is_switch(arg) => {}
+            "--no-water-physics" | "--water-physics" | "--no-gg2-water" | "--no-water-exposure" | "--no-water-current" | "--no-water-ppr-blur" | "--no-beach-profiles" | "--no-water-streak-caps" | "--no-water-far-calm" | "--no-baker-surf" | "--no-swash-line" => {} // read by its crate (the water)
             "--no-gg2-ground" | "--no-beach-sand-limit" | "--no-sand-albedo" | "--no-rocks" | "--no-riprap" | "--no-pier-lines" | "--no-ground-steps" | "--no-season-seam" => {} // read by its crate (the shore ground)
             "--no-chinatown" => {} // read once by eo-kit and shared at startup
             "--no-gg2-far" | "--no-far-fallback" | "--no-landmark-far-models" | "--no-far-tree-density" | "--no-presidio-rule" | "--no-far-paint" => {} // read by its crate (the far layer)
@@ -5584,6 +5587,25 @@ mod tests {
             assert_eq!(off.look.water_features, base & !bit);
             assert_eq!(on.look.water_features, base | bit);
             assert!(off.look.wave_optics && on.look.wave_optics);
+        }
+    }
+
+    #[test]
+    fn bubble_preview_in_play_and_captures_is_opt_in() {
+        crate::ui::census_parse("--water-bubbles").unwrap();
+        crate::ui::census_parse("--no-water-bubbles").unwrap();
+        for (switches, expected) in [
+            (vec![], false),
+            (vec!["--water-bubbles"], true),
+            (vec!["--water-bubbles", "--no-water-bubbles"], false),
+        ] {
+            let mut raw = switches.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let capture = super::parse_args_from(&raw).unwrap();
+            raw.insert(0, "--play".into());
+            let play = crate::play::parse_play_for_test(&raw).unwrap();
+            for args in [capture, play] {
+                assert_eq!(args.look.water_features & eo_render::water::FEAT_BUBBLES != 0, expected);
+            }
         }
     }
 

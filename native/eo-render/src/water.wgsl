@@ -52,7 +52,7 @@ const W_SURF_OPTICS: bool = false;
 @group(0) @binding(21) var w_cloud_refl: texture_2d<f32>;
 // (`FEAT_FOAM_LACE`, `--no-water-foam-lace`) mipmapped 512^2 fluid-advected ocean foam atlas:
 // R reticulated foam network & gossamer filaments, G 3D cauliflower height, B subsurface plume, A micro-fizz
-@group(0) @binding(22) var w_foam_atlas: texture_2d<f32>;
+@group(0) @binding(22) var w_foam_atlas: texture_2d_array<f32>;
 // sf:UNIFIED_REFLECT_ALL+
 // (`--unified-reflect`) citywide 2.5D skyline heightfield (look-bgl binding 24) for off-screen Bay skyline reflections
 @group(1) @binding(24) var w_skyline_field: texture_2d<f32>;
@@ -691,7 +691,7 @@ fn w_foam_atlas_eval(p: vec2<f32>, dir: vec2<f32>, stretch: f32, speed: f32, t: 
     let qw = q + (wtap.xy - vec2<f32>(0.5)) * 2.0;
     let inv_a = 1.0 / scale_m;
     let uv_a = (qw - vec2<f32>(t * speed * inv_s, 0.0)) * inv_a;
-    let s_a = textureSampleGrad(w_foam_atlas, w_repeat, uv_a, qdx * inv_a, qdy * inv_a);
+    let s_a = textureSampleGrad(w_foam_atlas, w_repeat, uv_a, 0, qdx * inv_a, qdy * inv_a);
     // Secondary rotated incommensurate scale (37 deg, 0.47x, differential shear drift).
     let ca = 0.7986355;
     let sa = 0.6018150;
@@ -700,7 +700,7 @@ fn w_foam_atlas_eval(p: vec2<f32>, dir: vec2<f32>, stretch: f32, speed: f32, t: 
     let uv_b = vec2<f32>(qb.x * ca - qb.y * sa, qb.x * sa + qb.y * ca) * inv_b + vec2<f32>(0.37, 0.71);
     let dx_b = vec2<f32>(qdx.x * ca - qdx.y * sa, qdx.x * sa + qdx.y * ca) * inv_b;
     let dy_b = vec2<f32>(qdy.x * ca - qdy.y * sa, qdy.x * sa + qdy.y * ca) * inv_b;
-    let s_b = textureSampleGrad(w_foam_atlas, w_repeat, uv_b, dx_b, dy_b);
+    let s_b = textureSampleGrad(w_foam_atlas, w_repeat, uv_b, 0, dx_b, dy_b);
     // Preserve the connected sweeping macro foam bridges & rounded pools in `s_a` while letting
     // rotated secondary `s_b` carve organic secondary pinholes and contribute delicate cross-veins
     // (never multiplying `s_a * s_b` which chops continuous curved ridges into isolated scraps!).
@@ -758,13 +758,13 @@ fn w_foam_relief_grad(p: vec2<f32>, t: f32, h0: f32) -> vec2<f32> {
     let ex_b = vec2<f32>(ex_q.x * ca - ex_q.y * sa, ex_q.x * sa + ex_q.y * ca) * inv_b;
     let ez_b = vec2<f32>(ez_q.x * ca - ez_q.y * sa, ez_q.x * sa + ez_q.y * ca) * inv_b;
     let hx = clamp(
-        textureSampleGrad(w_foam_atlas, w_repeat, uv_a + ex_q * inv_a, qdx * inv_a, qdy * inv_a).y * 0.68
-        + textureSampleGrad(w_foam_atlas, w_repeat, uv_b + ex_b, dx_b, dy_b).y * 0.42,
+        textureSampleGrad(w_foam_atlas, w_repeat, uv_a + ex_q * inv_a, 0, qdx * inv_a, qdy * inv_a).y * 0.68
+        + textureSampleGrad(w_foam_atlas, w_repeat, uv_b + ex_b, 0, dx_b, dy_b).y * 0.42,
         0.0, 1.0
     );
     let hz = clamp(
-        textureSampleGrad(w_foam_atlas, w_repeat, uv_a + ez_q * inv_a, qdx * inv_a, qdy * inv_a).y * 0.68
-        + textureSampleGrad(w_foam_atlas, w_repeat, uv_b + ez_b, dx_b, dy_b).y * 0.42,
+        textureSampleGrad(w_foam_atlas, w_repeat, uv_a + ez_q * inv_a, 0, qdx * inv_a, qdy * inv_a).y * 0.68
+        + textureSampleGrad(w_foam_atlas, w_repeat, uv_b + ez_b, 0, dx_b, dy_b).y * 0.42,
         0.0, 1.0
     );
     return clamp(vec2<f32>(hx - h0, hz - h0) / eps * 1.15, vec2<f32>(-2.4), vec2<f32>(2.4)) * vis;
@@ -819,6 +819,40 @@ fn w_wind_foam(center: vec4f, uv: vec2f, c: u32, wind: vec2f, x: f32, gust: f32)
     return wv_foam(local_foam, x, gust);
 }
 // sf:end
+
+// A breaking texel spans many bubbles. Use its density to feed broken
+// lines across the wind and finer threads behind them. Leave openings in
+// both the surface and the plume, so they expose the same moving water.
+fn w_crest_film(base: vec2f, t: f32, raw: f32, fine: f32, weight: f32) -> f32 {
+    let across = vec2f(-W_FOAM_WIND_AX.y, W_FOAM_WIND_AX.x);
+    let axes = mat2x2f(vec2f(W_FOAM_WIND_AX.x, across.x), vec2f(W_FOAM_WIND_AX.y, across.y));
+    let q = axes * base - vec2f(0.32 * t, 0.0);
+    let dx = axes * w_wdx;
+    let dy = axes * w_wdy;
+    let curl = textureSampleGrad(w_foam_atlas, w_repeat, q * 0.23, 0, dx * 0.23, dy * 0.23);
+    let front_scale = vec2f(1.15, 0.24);
+    let front_uv = (q + (curl.gb - vec2f(0.5)) * 0.19) * front_scale;
+    let front = textureSampleGrad(w_foam_atlas, w_repeat, front_uv, 0, dx * front_scale, dy * front_scale);
+    let trail_scale = vec2f(0.83, 1.72);
+    let trail_uv = (q + (front.gb - vec2f(0.5)) * 0.035 + vec2f(0.043 * t, 0.0)) * trail_scale;
+    let trail = textureSampleGrad(w_foam_atlas, w_repeat, trail_uv, 0, dx * trail_scale, dy * trail_scale);
+
+    // A thick breaker can approach full coverage locally. Residual foam
+    // only survives where the surface flow concentrates it into strands.
+    let density = raw * (1.0 + 1.8 * clamp(fine, -0.25, 0.25));
+    let mass = 1.0 - exp(-1.35 * density);
+    let net = dot(vec3f(front.r, trail.r, curl.r), vec3f(0.54, 0.33, 0.13));
+    let threshold = 0.92 - 0.47 * mass;
+    let core = wg_smooth(threshold - 0.09, threshold + 0.09, net);
+    let fringe = wg_smooth(threshold - 0.28, threshold, net);
+    let cover = mass * (0.80 * core + 0.20 * fringe);
+    let thickness = cover * (0.42 + 0.48 * front.g);
+    let plume = mass * (0.07 + 0.26 * front.b) * fringe;
+    w_fm = mix(w_fm, vec4f(thickness, front.g, plume, trail.a), weight);
+    w_fm_frame = vec4f(W_FOAM_WIND_AX, 2.25, 15.5);
+    w_fm_speed = 0.32;
+    return cover;
+}
 
 // (foam lit) a whitecap from the cascades' foam `raw` (1 fresh, fading as it
 // ages) and the fine chop under it: each crest its own size (a random scale
@@ -938,8 +972,12 @@ fn w_tidal(p: vec2<f32>, t: f32) -> vec2<f32> {
     // mid-span of the Golden Gate Bridge (game m) and the strait's seaward axis (heading 255 deg)
     let o = vec2<f32>(-6478.0, -5791.0);
     let ax = vec2<f32>(-0.966, 0.259);
-    let d = p - o;
+    let d = p * wu.bay.w - o;
     let along = dot(d, ax);
+    // Outside the jet, or at slack water, its cross-stream position is immaterial.
+    if (along <= -5000.0 || along >= 7000.0 || (wg_gg2(2u) && abs(wu.wv_gg2.x) <= 0.15)) {
+        return vec2<f32>(0.0);
+    }
     let across = dot(d, vec2<f32>(-ax.y, ax.x));
     let wob = mx_noise(vec3<f32>(along / 1400.0, 0.3, t * 0.002)) * 260.0;
     var m = wg_smooth(1000.0, 450.0, abs(across + wob)) * wg_smooth(-5000.0, -2500.0, along) * wg_smooth(7000.0, 3000.0, along);
@@ -1386,6 +1424,8 @@ fn w_cascade_ramp(f: vec2<f32>) -> vec4<f32> {
 // The camera and the mesh sample the same swell, breakers and swash.
 fn w_displacement(base: vec2<f32>, spacing: f32, f: vec2<f32>) -> vec3<f32> {
     var disp = vec3<f32>(0.0);
+    let local = wg_local(base);
+    let gain = wg_action(base) * (1. + local.y);
     if (wu.flags.w > 0.5 && wv_feat(2048u)) {
         // (basin chop) each cascade's own ramp: the short chop runs up to a wall
         let ramp = w_cascade_ramp(f);
@@ -1393,7 +1433,7 @@ fn w_displacement(base: vec2<f32>, spacing: f32, f: vec2<f32>) -> vec3<f32> {
             let w = wg_band(spacing) * wg_cascade_amp(base.x) * ramp;
             for (var c = 0u; c < 4u; c = c + 1u) {
                 if (w[c] > 0.0) {
-                    disp = disp + textureSampleLevel(w_disp, w_repeat, w_casc_uv(base, c), c, 0.0).xyz * w[c];
+                    disp = disp + textureSampleLevel(w_disp, w_repeat, w_casc_uv(base + local.zw, c), c, 0.0).xyz * (w[c] * gain[c]);
                 }
             }
         }
@@ -1406,7 +1446,7 @@ fn w_displacement(base: vec2<f32>, spacing: f32, f: vec2<f32>) -> vec3<f32> {
             let w = wg_band(spacing) * wg_cascade_amp(base.x);
             for (var c = 0u; c < 4u; c = c + 1u) {
                 if (w[c] > 0.0) {
-                    disp = disp + textureSampleLevel(w_disp, w_repeat, w_casc_uv(base, c), c, 0.0).xyz * w[c];
+                    disp = disp + textureSampleLevel(w_disp, w_repeat, w_casc_uv(base + local.zw, c), c, 0.0).xyz * (w[c] * gain[c]);
                 }
             }
             // a storm's sea stands higher (the chop and the swell, 1.6 x at the storm preset)
@@ -1472,6 +1512,7 @@ fn w_displacement(base: vec2<f32>, spacing: f32, f: vec2<f32>) -> vec3<f32> {
     }
     disp.y = disp.y + lq_wake_h;
 // sf:end
+    disp.y += local.x;
     return disp;
 }
 
@@ -1574,26 +1615,56 @@ fn w_rip2(p: vec2<f32>) -> f32 {
                mix(w_rh2(i + vec2<f32>(0.0, 1.0)), w_rh2(i + vec2<f32>(1.0, 1.0)), u.x), u.y) * 2.0 - 1.0;
 }
 // sf:end
-fn mx_noise(p: vec3<f32>) -> f32 {
-    let fl = floor(p);
-    let i = vec3<i32>(fl);
-    let f = p - fl;
+// The three finite-difference samples of an octave usually share a
+// lattice cell. Reuse its eight gradient choices, never the interpolated value.
+struct MxCell {
+    lo: vec4u,
+    hi: vec4u,
+}
+
+fn mx_cell(i: vec3i) -> MxCell {
+    return MxCell(
+        vec4u(mx_hash3(i.x, i.y, i.z),
+              mx_hash3(i.x + 1, i.y, i.z),
+              mx_hash3(i.x, i.y + 1, i.z),
+              mx_hash3(i.x + 1, i.y + 1, i.z)),
+        vec4u(mx_hash3(i.x, i.y, i.z + 1),
+              mx_hash3(i.x + 1, i.y, i.z + 1),
+              mx_hash3(i.x, i.y + 1, i.z + 1),
+              mx_hash3(i.x + 1, i.y + 1, i.z + 1)));
+}
+
+fn mx_sample(cell: MxCell, f: vec3f) -> f32 {
     let u = mx_fade(f.x);
     let v = mx_fade(f.y);
     let w = mx_fade(f.z);
-    let g000 = mx_grad(mx_hash3(i.x, i.y, i.z), f.x, f.y, f.z);
-    let g100 = mx_grad(mx_hash3(i.x + 1, i.y, i.z), f.x - 1.0, f.y, f.z);
-    let g010 = mx_grad(mx_hash3(i.x, i.y + 1, i.z), f.x, f.y - 1.0, f.z);
-    let g110 = mx_grad(mx_hash3(i.x + 1, i.y + 1, i.z), f.x - 1.0, f.y - 1.0, f.z);
-    let g001 = mx_grad(mx_hash3(i.x, i.y, i.z + 1), f.x, f.y, f.z - 1.0);
-    let g101 = mx_grad(mx_hash3(i.x + 1, i.y, i.z + 1), f.x - 1.0, f.y, f.z - 1.0);
-    let g011 = mx_grad(mx_hash3(i.x, i.y + 1, i.z + 1), f.x, f.y - 1.0, f.z - 1.0);
-    let g111 = mx_grad(mx_hash3(i.x + 1, i.y + 1, i.z + 1), f.x - 1.0, f.y - 1.0, f.z - 1.0);
+    let g000 = mx_grad(cell.lo.x, f.x, f.y, f.z);
+    let g100 = mx_grad(cell.lo.y, f.x - 1.0, f.y, f.z);
+    let g010 = mx_grad(cell.lo.z, f.x, f.y - 1.0, f.z);
+    let g110 = mx_grad(cell.lo.w, f.x - 1.0, f.y - 1.0, f.z);
+    let g001 = mx_grad(cell.hi.x, f.x, f.y, f.z - 1.0);
+    let g101 = mx_grad(cell.hi.y, f.x - 1.0, f.y, f.z - 1.0);
+    let g011 = mx_grad(cell.hi.z, f.x, f.y - 1.0, f.z - 1.0);
+    let g111 = mx_grad(cell.hi.w, f.x - 1.0, f.y - 1.0, f.z - 1.0);
     let s1 = 1.0 - u;
     let t1 = 1.0 - v;
     let r1 = 1.0 - w;
     let res = r1 * (t1 * (g000 * s1 + g100 * u) + v * (g010 * s1 + g110 * u)) + w * (t1 * (g001 * s1 + g101 * u) + v * (g011 * s1 + g111 * u));
     return 0.982 * res;
+}
+
+fn mx_noise(p: vec3f) -> f32 {
+    let fl = floor(p);
+    return mx_sample(mx_cell(vec3i(fl)), p - fl);
+}
+
+fn mx_nearby(p: vec3f, origin: vec3f, cell: MxCell) -> f32 {
+    let fl = floor(p);
+    var gradients = cell;
+    if (any(fl != origin)) {
+        gradients = mx_cell(vec3i(fl));
+    }
+    return mx_sample(gradients, p - fl);
 }
 
 // ---- tidewater's optics (ocean-water-optics.js) ----
@@ -2323,11 +2394,16 @@ fn w_chop(p: vec2<f32>, t: f32, footprint: f32, fine_fade: f32, rough: f32) -> v
             let dz0 = p.y - t * az * drift_v;
             let nt = t * 0.55 * sqrt(o.x) + f32(i) * 17.3;
             let step = WS_CHOP_STEP / o.x;
-            let n0 = mx_noise(vec3<f32>((dx0 * ax + dz0 * az) * WS_CHOP_ALONG * o.x, (-dx0 * az + dz0 * ax) * WS_CHOP_CROSS * o.x, nt));
+            let p0 = vec3<f32>((dx0 * ax + dz0 * az) * WS_CHOP_ALONG * o.x, (-dx0 * az + dz0 * ax) * WS_CHOP_CROSS * o.x, nt);
             let xs = dx0 + step;
-            let n1 = mx_noise(vec3<f32>((xs * ax + dz0 * az) * WS_CHOP_ALONG * o.x, (-xs * az + dz0 * ax) * WS_CHOP_CROSS * o.x, nt));
+            let p1 = vec3<f32>((xs * ax + dz0 * az) * WS_CHOP_ALONG * o.x, (-xs * az + dz0 * ax) * WS_CHOP_CROSS * o.x, nt);
             let zs = dz0 + step;
-            let n2 = mx_noise(vec3<f32>((dx0 * ax + zs * az) * WS_CHOP_ALONG * o.x, (-dx0 * az + zs * ax) * WS_CHOP_CROSS * o.x, nt));
+            let p2 = vec3<f32>((dx0 * ax + zs * az) * WS_CHOP_ALONG * o.x, (-dx0 * az + zs * ax) * WS_CHOP_CROSS * o.x, nt);
+            let origin = floor(p0);
+            let cell = mx_cell(vec3i(origin));
+            let n0 = mx_sample(cell, p0 - origin);
+            let n1 = mx_nearby(p1, origin, cell);
+            let n2 = mx_nearby(p2, origin, cell);
             let gain = fade * (WS_CHOP_GAIN * sqrt(o.z) * WS_CHOP_UNDER_FFT / o.x) * ruffle;
             sx = sx + (n1 - n0) / step * gain;
             sz = sz + (n2 - n0) / step * gain;
@@ -2478,7 +2554,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         }
         let far_sl = wg_smooth(250.0, 2500.0, view_dist);
         let ax = vec2<f32>(-0.966, 0.259);
-        let d0 = p - vec2<f32>(-6478.0, -5791.0);
+        let d0 = p * wu.bay.w - vec2<f32>(-6478.0, -5791.0);
         let al = dot(d0, ax);
         let wob = mx_noise(vec3<f32>(al / 1800.0, 0.7, t * 0.001)) * 120.0;
         let ac = dot(d0, vec2<f32>(-ax.y, ax.x)) + wob;
@@ -2502,13 +2578,15 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         ae_blend = wg_smooth(0.22, 0.78, sq_a);
         ae_sq = clamp(det.y * 0.58 + (sq_a * 0.45 + sq_b * 0.55) * 0.62 - 0.11, 0.0, 1.0);
         det.y = mix(det.y, ae_sq, 0.48);
-        // Wind-elongated non-periodic cluster envelope (~240 m x 90 m) so aerial breaking crests
-        // form organic patchy wind squalls rather than isolated repeating lattice ticks.
-        let wa_al = dot(pae, wd_ae);
-        let wa_ac = dot(pae, vec2<f32>(-wd_ae.y, wd_ae.x));
-        let cl_a = textureSampleLevel(w_detail, w_repeat, vec2<f32>(wa_al / 290.0, wa_ac / 105.0) + vec2<f32>(0.33, 0.81), 0.0).z;
-        let cl_b = textureSampleLevel(w_detail, w_repeat, rp_ae / 175.0 + vec2<f32>(0.47, 0.13), 0.0).w;
-        ae_cluster = wg_smooth(0.28, 0.78, cl_a * 0.58 + cl_b * 0.42) * wg_smooth(0.18, 0.76, ae_sq);
+        if (ae_alt > 0.0) {
+            // Wind-elongated non-periodic cluster envelope (~240 m x 90 m) so aerial breaking crests
+            // form organic patchy wind squalls rather than isolated repeating lattice ticks.
+            let wa_al = dot(pae, wd_ae);
+            let wa_ac = dot(pae, vec2<f32>(-wd_ae.y, wd_ae.x));
+            let cl_a = textureSampleLevel(w_detail, w_repeat, vec2<f32>(wa_al / 290.0, wa_ac / 105.0) + vec2<f32>(0.33, 0.81), 0.0).z;
+            let cl_b = textureSampleLevel(w_detail, w_repeat, rp_ae / 175.0 + vec2<f32>(0.47, 0.13), 0.0).w;
+            ae_cluster = wg_smooth(0.28, 0.78, cl_a * 0.58 + cl_b * 0.42) * wg_smooth(0.18, 0.76, ae_sq);
+        }
     }
     // the sun-keyed westerly, the swell banding and the storm's noise caps are
     // retired: the waves simulation carries the wind, the swell and the whitecaps
@@ -2544,11 +2622,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     // above-water wall/fender (`open_bay_no_wall`), eliminating phantom 90-deg L-lines & tint splits.
     let in_land = wg_smooth(1.5, -2.5, signed) * (1.0 - beach);
     let exposed_coast_pre = wg_smooth(0.18, 0.42, max(wg_ocean(p.x), clamp(wb.kr, 0.0, 1.0)));
-    let ob_pre = wb_obstacle(p);
+    let ob = wb_obstacle(p);
     let open_bay_no_wall = (1.0 - exposed_coast_pre)
         * (1.0 - beach)
         * (1.0 - wg_smooth(0.05, 0.25, wall_near))
-        * wg_smooth(12.0, 22.0, ob_pre.x)
+        * wg_smooth(12.0, 22.0, ob.x)
         * wg_smooth(1.5, 4.0, signed);
     if (open_bay_no_wall > 0.005 && column < 4.2) {
         // Prevent submerged Ferry Plaza apron DEM shelves in open sheltered Bay water from
@@ -2558,15 +2636,23 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
 
     // --- the shore collar (water-surface.js): a wandering break line, grain
     // scrolling shoreward on the shore distance, dissolve, spindrift.
-    let surge_a = sin(p.x * 0.085 - p.y * 0.062 + t * 0.62) * 0.5;
-    let surge_b = sin(p.x * 0.031 + p.y * 0.043 - t * 0.37) * 0.5;
-    let surge_n = mx_noise(vec3<f32>(p.x * 0.021, p.y * 0.021, t * 0.13)) * 0.5;
-    let surge = clamp(surge_a * 0.62 + surge_b * 0.5 + surge_n * 0.55 + 0.5, 0.0, 1.0);
-    let break_line = surge * (WS_RUNUP * WS_HS) + WS_RUNUP * WS_HS * 0.5;
     var relief = 0.0;
     var collar = 0.0;
     var drift = 0.0;
     let collar_land_ok = (1.0 - in_land) * (1.0 - open_bay_no_wall) * select(1.0, mix(wg_smooth(0.55, 0.12, column), 1.0, max(beach, wg_smooth(0.05, 0.25, wall_near))), shore_feat);
+    let wall = max(1.0 - beach, emergent) * (1.0 - in_land) * (1.0 - open_bay_no_wall);
+    let wall_contact = shore_feat && ((wall > 0.01 && column < 1.2) || wall_near > 0.0);
+    // The surge is clamped to [0, 1]. Even at its peak the drift ends here.
+    let runup = WS_RUNUP * WS_HS;
+    let max_break = runup + runup * 0.5;
+    var surge = 0.0;
+    if (wall_contact || (collar_land_ok > 0.002 && shore < max_break + 8.0 * WS_DRIFT_CARRY)) {
+        let surge_a = sin(p.x * 0.085 - p.y * 0.062 + t * 0.62) * 0.5;
+        let surge_b = sin(p.x * 0.031 + p.y * 0.043 - t * 0.37) * 0.5;
+        let surge_n = mx_noise(vec3<f32>(p.x * 0.021, p.y * 0.021, t * 0.13)) * 0.5;
+        surge = clamp(surge_a * 0.62 + surge_b * 0.5 + surge_n * 0.55 + 0.5, 0.0, 1.0);
+    }
+    let break_line = surge * runup + runup * 0.5;
     if (shore < break_line + 8.0 * WS_DRIFT_CARRY && collar_land_ok > 0.002) {
         relief = mx_noise(vec3<f32>(p.x * WS_GRAIN_FREQ, p.y * WS_GRAIN_FREQ, shore * 0.9 - t * 1.2));
         let grain = (mx_noise(vec3<f32>(p.x * 0.115, p.y * 0.115, shore * 0.42 - t * 1.05)) * 0.5 + 0.5) * 0.62 + (relief * 0.5 + 0.5) * 0.38;
@@ -2580,8 +2666,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         drift = torn * shore_foam * exp(-max(shore - break_line, 0.0) / WS_DRIFT_CARRY) * WS_DRIFT_TAKE * collar_land_ok;
     }
 
-    if (shore_feat && ((max(1.0 - beach, emergent) * (1.0 - in_land) * (1.0 - open_bay_no_wall) > 0.01 && column < 1.2) || wall_near > 0.0)) {
-        let wall = max(1.0 - beach, emergent) * (1.0 - in_land) * (1.0 - open_bay_no_wall);
+    if (wall_contact) {
         let reach = 0.28 + 0.24 * surge;
         let cov = max(wg_smooth(reach, 0.0, column) * wall * select(1.0, 0.0, column >= 1.2), wall_near * mix(0.35, 0.72, surge));
         if (cov > 0.002) {
@@ -2606,7 +2691,6 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     let over_ground = wg_smooth(0.3, 1.0, column) * wg_smooth(-0.6, 0.0, wb.depth) * pier_clear;
     if (wg_gg3(2048u) && wb.on > 0.0 && on_beach < 0.6 && view_dist < 3000.0 && over_ground > 0.0) {
         let cur = wu.wv_gg2.x;
-        let ob = wb_obstacle(p);
         var wake = 0.0;
         if (wg_gg2(2u) && abs(cur) > 0.3) {
             wake = select(ob.z, ob.y, cur > 0.0) * wg_smooth(0.3, 1.5, abs(cur));
@@ -2788,9 +2872,14 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     if (wg_gg2(2u)) {
         // (iteration 2, current) the wind sea on the tidal jet: steepened running
         // against the ebb, eased on the flood (water.rs `doppler_gain`)
-        amp = amp * mix(vec4<f32>(1.0), wu.wv_dop, tide.x);
+        if (wu.transport.w > 0.) {
+            amp *= wg_action(world.xz);
+        } else {
+            amp = amp * mix(vec4<f32>(1.0), wu.wv_dop, tide.x);
+        }
     }
     var whitecap = 0.0;
+    var crest_film = 0.0;
     // the spectrum's slope variance (all of it, and what this pixel's normal carries)
     var wv_var_all = 0.0;
     var cap_resolved = 0.0;
@@ -3121,8 +3210,17 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         }
         whitecap = wv_edge(wv_raw, wv_fine, wv_lace * 1.6, wv_farness, p.x, foam_mean);
         if (wv_feat(128u)) {
-            // (foam lit) the crest's foam dissolved through its own texture: lace, streaks, sizes
-            whitecap = w_whitecap(wv_raw, wv_fine, p, t, det.y, wv_farness); // (wv_raw already gathered into the gusts)
+            if (wv_feat(65536u) && wv_feat(8192u) && wv_raw > 0.002) {
+                // Fade to the original coverage once a pixel spans a whole strand.
+                crest_film = 1.0 - wg_smooth(0.045, 0.14, footprint);
+            }
+            if (crest_film < 1.0) {
+                whitecap = w_whitecap(wv_raw, wv_fine, p, t, det.y, wv_farness);
+            }
+            if (crest_film > 0.0) {
+                let cover = w_crest_film(base, t, wv_raw, wv_fine, crest_film);
+                whitecap = mix(whitecap, cover, crest_film);
+            }
         }
         // Near-field capillary ripples: band-limited along grazing footprint and calmed in sheltered harbors.
         let fp_cap = max(footprint, w_fp_along * 0.35);
@@ -3139,6 +3237,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             sz = sz + g.y * near;
         }
     }
+    let crest_cover = whitecap;
     // rain on the water: rings where a pixel resolves them (+ splash crowns & sparkles under `--weather-fx`).
     let rain = select(0.0, wg_smooth(0.2, 8.0, skyu.wet.z), sky_on(skyu.flags.x, SKY_RAIN));
     var rain_spark = 0.0;
@@ -3375,6 +3474,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         }
     }
 // sf:end
+    var film_opacity = 1.0;
     var n_foam = vec3<f32>(0.0, 1.0, 0.0);
     if (wv_feat(8192u)) {
         if (foam > 0.005) {
@@ -3403,8 +3503,39 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             }
             // Dedicated 3D sculpted foam normal with bounded gentle relief so sunlit foam pillows
             // stay softly modeled without turning steep crevices back-facing dark.
-            let fg = clamp(w_foam_relief_grad(p, t, w_fm.y) * 0.68, vec2<f32>(-1.25), vec2<f32>(1.25)) * (0.50 + 0.50 * wg_smooth(0.06, 0.55, foam));
-            n_foam = normalize(vec3<f32>(-(sx * 0.55 + fg.x), 1.0, -(sz * 0.55 + fg.y)));
+            // A thin film follows the wave slope. Only use the larger foam
+            // mounds for the remainder (surf, wash, wakes and distant foam).
+            let film_share = crest_film * min(1.0, crest_cover / foam);
+            var slope = vec2f(sx, sz) * mix(0.55, 1.0, film_share);
+            if (film_share < 1.0) {
+                let fg = clamp(w_foam_relief_grad(p, t, w_fm.y) * 0.68, vec2f(-1.25), vec2f(1.25));
+                slope += (1.0 - film_share) * fg * (0.50 + 0.50 * wg_smooth(0.06, 0.55, foam));
+            }
+            if (wv_feat(65536u) && footprint < 0.12) {
+                // Follow the breaking crest or wash in material space. Keep gaps
+                // between clusters visible after the individual films are subpixel.
+                let q = base - w_fm_frame.xy * (w_fm_speed * t);
+                var clusters = vec4f(1.0, 0.5, 0.5, 0.5);
+                if (film_share < 1.0) {
+                    clusters = textureSampleGrad(w_foam_atlas, w_repeat, q * 0.58, 0, wdx * 0.58, wdy * 0.58);
+                }
+                let fill = mix(wg_smooth(0.17, 0.65, clusters.r), 1.0, film_share);
+                let nearby = 1.0 - wg_smooth(0.024, 0.12, footprint);
+                film_opacity = mix(1.0, 0.13 + 0.75 * fill, nearby);
+                if (footprint < 0.022) {
+                    // Curved films have opposed slopes at the two rims. Fade
+                    // their life cycle before mip filtering averages the phases.
+                    let uv = q * 2.0 + (clusters.gb - vec2<f32>(0.5)) * 0.04;
+                    let cap = textureSampleGrad(w_foam_atlas, w_repeat, uv, 1, wdx * 2.0, wdy * 2.0);
+                    let resolved = 1.0 - wg_smooth(0.002, 0.022, footprint);
+                    let age = fract(cap.a + t * 0.24);
+                    let live = wg_smooth(0.0, 0.17, age) * (1.0 - wg_smooth(0.89, 1.0, age));
+                    let scatter = cap.b * mix(1.0, live, 1.0 - wg_smooth(0.001, 0.004, footprint));
+                    film_opacity = mix(film_opacity, (0.20 + 0.80 * fill) * (0.13 + 0.87 * scatter), resolved);
+                    slope -= (cap.rg * 2.0 - vec2<f32>(1.0)) * (0.86 * resolved);
+                }
+            }
+            n_foam = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
         }
     } else if (foam > 0.001) {
         // Foam relief: its own light and shade (0.30 RMS slope at full foam).
@@ -4158,6 +4289,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let shallow_op = mix(0.32, 0.96, wg_smooth(0.018, 0.24, column));
         let thick_op = wg_smooth(0.10, 0.66, w_fm.x);
         foam_w = clamp(foam * mix(0.26, shallow_op, max(thick_op, clamp(surf_cov * 0.68 * thick_op, 0.0, 1.0))), 0.0, shallow_op);
+        foam_w *= film_opacity;
         if (foam_w > 0.001) {
             let deck = clamp(max(look.wx.x, storm), 0.0, 1.0);
             let fm_ao = mix(0.74, 1.0, wg_smooth(0.06, 0.78, w_fm.y)) * mix(0.88, 1.0, wg_smooth(0.04, 0.48, w_fm.x));

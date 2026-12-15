@@ -248,6 +248,10 @@ impl Sea {
         Arc::new(Self { field, shore, grids: Mutex::new(HashMap::new()), ready: Condvar::new() })
     }
 
+    pub(crate) fn incident(&self, x: f64, z: f64) -> eo_water::transport::Band {
+        self.field.dominant(x, z)
+    }
+
     pub fn shore(&self, x: f64, z: f64) -> Shore {
         self.shore.shore(x, z)
     }
@@ -265,10 +269,16 @@ impl Sea {
         let k = (t / SEA_STEP_S).floor();
         let f = t / SEA_STEP_S - k;
         let k = k as i64;
-        for ahead in 0..=3 {
-            self.prefetch(k + ahead, k);
+        // Most reads share a pair for twelve physics ticks. Lock once on
+        // a cache hit, including the prefetch horizon.
+        let mut g = self.grids.lock().unwrap();
+        if !(0..=3).all(|ahead| g.contains_key(&(k + ahead))) {
+            drop(g);
+            for ahead in 0..=3 {
+                self.prefetch(k + ahead, k);
+            }
+            g = self.grids.lock().unwrap();
         }
-        let g = self.grids.lock().unwrap();
         let (a, b) = (g.get(&k)?.clone()?, g.get(&(k + 1))?.clone()?);
         drop(g);
         Some(SeaAt { sea: self.clone(), a, b, f })
@@ -299,12 +309,15 @@ impl Sea {
         if g.contains_key(&k) {
             return;
         }
-        // Retire 7.9 MB grids on the worker that builds their replacements.
+        // Retire grids and their cached columns on the worker that builds their replacements.
         // Only the map entries move while a render or physics thread holds the lock.
         let mut retired = Vec::new();
         if g.len() >= 9 {
             retired.extend(g.extract_if(|&q, _| q < now - 2 || q > now + 6).filter_map(|(_, grid)| grid));
         }
+        // The current grid has already been sampled as the second half
+        // of the previous pair. Only predict work for future lattice times.
+        let recent = if k > now { g.get(&now).cloned().flatten() } else { None };
         g.insert(k, None);
         drop(g);
         let me = self.clone();
@@ -313,6 +326,9 @@ impl Sea {
             .spawn(move || {
                 drop(retired);
                 let grid = Arc::new(me.field.grid(k as f64 * SEA_STEP_S));
+                if let Some(old) = recent {
+                    grid.warm_from(&old);
+                }
                 // A camera cut can retire this request before it finishes.
                 if let Some(slot @ None) = me.grids.lock().unwrap().get_mut(&k) {
                     *slot = Some(grid);
@@ -324,9 +340,6 @@ impl Sea {
 
     /// The grid at lattice time `k` (waits for it if it is still being built).
     fn grid(self: &Arc<Self>, k: i64) -> Arc<SeaGrid> {
-        for ahead in 0..=3 {
-            self.prefetch(k + ahead, k);
-        }
         let mut g = self.grids.lock().unwrap();
         loop {
             match g.get(&k) {
@@ -349,7 +362,8 @@ impl Sea {
 
     /// Physics waits for both grids, then samples every hull at the same time
     /// without touching the grid mutex again.
-    fn at(self: &Arc<Self>, t: f64) -> SeaAt {
+    pub(crate) fn at(self: &Arc<Self>, t: f64) -> SeaAt {
+        if let Some(ready) = self.try_at(t) { return ready; }
         let k = (t / SEA_STEP_S).floor();
         let f = t / SEA_STEP_S - k;
         let (a, b) = (self.grid(k as i64), self.grid(k as i64 + 1));
@@ -373,6 +387,59 @@ pub struct SeaAt {
 impl SeaAt {
     fn float_pose(&self, m: &Moored, sea_y: f64) -> (DVec3, DQuat) {
         float_pose_with(m, sea_y, |x, z| Some(self.sample(x, z).height)).expect("a waiting read")
+    }
+
+    /// Difference the two bracketing grids at the same material point.
+    /// Driving over a crest must not add the hull's speed to the current.
+    pub(crate) fn motion(&self, x: f64, z: f64) -> (f64, DVec3) {
+        let s = self.sample(x, z);
+        let w = self.a.weights(x, z, self.sea.shore(x, z));
+        let position = |grid: &SeaGrid| {
+            let q = grid.field_at(x - s.shift[0], z - s.shift[1], &w);
+            DVec3::new(q.shift[0], q.height, q.shift[1])
+        };
+        (s.height, (position(&self.b) - position(&self.a)) / SEA_STEP_S)
+    }
+
+    /// Surface and material velocity at the same inverse-displaced point.
+    /// Each cascade attenuates with its own energy-weighted wave number.
+    pub(crate) fn particles(&self, at: DVec3, depth: f64, still: f64, tide: f64,
+        local: &eo_water::near_water::Local, flags: u8) -> (Sample, DVec3, DVec3) {
+        use eo_water::transport::{self, ACTION, DEPTH, DRIFT};
+        let (x, z) = (at.x, at.z);
+        let mut weights = self.a.weights(x, z, self.sea.shore(x, z));
+        let jet = if flags & ACTION != 0 { eo_water::current::jet(x, z) } else { 0. };
+        if jet > 0. {
+            for (w, gain) in weights.iter_mut().zip(transport::wave_action(tide, self.sea.field.wind_direction)) {
+                *w *= 1. + jet * (gain - 1.);
+            }
+        }
+        let (dx, dz) = (local.phase[0], local.phase[1]);
+        for w in &mut weights { *w *= 1. + local.gain_delta; }
+        let s = eo_water::sea::surface_at(x, z, eo_water::sea::inverse(), |a, b| {
+            let read = |grid: &SeaGrid| grid.field_at(a + dx, b + dz, &weights);
+            Sample::lerp(read(&self.a), read(&self.b), self.f)
+        });
+        let d = (still + s.height + local.height - at.y).max(0.);
+        let mut orbital = DVec3::ZERO;
+        let mut drift = DVec3::ZERO;
+        for (i, w) in weights.into_iter().enumerate() {
+            if w == 0. { continue; }
+            let band = self.sea.field.bands[i];
+            let read = |grid: &SeaGrid| {
+                let a = grid.read(i, x - s.shift[0] + dx, z - s.shift[1] + dz);
+                DVec3::new(a[3], a[0], a[4])
+            };
+            let [h, v] = if flags & DEPTH != 0 {
+                transport::orbital(band.k, depth, d)
+            } else { [(-0.5*d).exp(); 2] };
+            orbital += (read(&self.b) - read(&self.a)) * DVec3::new(h, v, h) * (w / SEA_STEP_S);
+            if flags & DRIFT != 0 {
+                let [u, v] = band.stokes(w, d);
+                drift += DVec3::new(u, 0., v);
+            }
+        }
+        (s, orbital, drift)
     }
 
     /// The drawn sea over a point (`Sea::try_sample`'s).
@@ -605,7 +672,7 @@ impl Harbour {
             }
             let saved = self.dormant.remove(&i);
             let unmoored = saved.is_some();
-            let (pos, rot) = saved.unwrap_or_else(|| sea.float_pose(&m, self.fleet.sea_y));
+            let (pos, rot) = saved.unwrap_or_else(|| sea.float_pose(&m, self.fleet.sea_y + eo_water::tide::offset_m()));
             let hull = m.hull;
             let depth = 2.0 * hull.rest_depth();
             let (fb, half_b, half_l) = (hull.freeboard(), hull.beam / 2.0, hull.loa / 2.0);
@@ -649,9 +716,19 @@ impl Harbour {
     /// Before a physics step: each body's buoyancy at its six points, its
     /// mooring lines or helm; then the sea's clock moves on by the step.
     pub fn apply_forces(&mut self, physics: &mut PhysicsWorld, dt: f64) {
+        self.apply_in_water(physics, dt, None, None);
+    }
+
+    pub(crate) fn apply_in_water(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        dt: f64,
+        motion: Option<&crate::water::WaterMotion>,
+        ground: Option<&dyn crate::world::GroundProvider>,
+    ) {
         let t = self.time;
         let sea = LazyCell::new(|| self.sea.at(t));
-        let sea_y = self.fleet.sea_y;
+        let sea_y = self.fleet.sea_y + eo_water::tide::offset_m();
         let weight_per_m3 = WATER_DENSITY * f64::from(-physics.gravity.y);
         let mut keys: Vec<usize> = self.bodies.keys().copied().collect();
         keys.sort_unstable(); // a fixed order on every machine
@@ -665,20 +742,32 @@ impl Harbour {
             let hull = m.hull;
             let (d0, area, top) = (hull.rest_depth(), hull.waterplane() / 6.0, hull.rest_depth() + hull.freeboard());
             let mut immersion = 0.0;
+            let mut weighted_flow = DVec3::ZERO;
+            // One depth lookup per hull, six displacement and flow samples.
+            let bed = motion.and_then(|_| ground?.water_column(pos.x, pos.z)).map(|c| c.0);
             for pt in hull.points() {
                 let w = pos + rot * pt;
-                let water = sea_y + sea.sample(w.x, w.z).height;
-                let depth = (d0 + water - w.y).clamp(0.0, top);
-                if b.unmoored {
-                    immersion += depth;
-                }
+                let flow = match (motion, bed) {
+                    (Some(env), Some(floor)) => env.sample(Some(&sea), t, w, floor, sea_y),
+                    _ => crate::water::Flow { height: sea.sample(w.x, w.z).height, ..Default::default() },
+                };
+                let depth = (d0 + sea_y + flow.height - w.y).clamp(0.0, top);
+                immersion += depth;
+                weighted_flow += flow.velocity * depth;
                 let f = weight_per_m3 * area * depth;
                 rb.add_force_at_point(Vector::new(0.0, f as f32, 0.0), Vector::new(w.x as f32, w.y as f32, w.z as f32), true);
             }
+            let wet = (immersion / (6.0 * d0)).clamp(0.0, 1.0);
+            let water_velocity = weighted_flow / immersion.max(1e-6);
             if b.unmoored && let Some(motor) = m.motor {
-                let wet = (immersion / (6.0 * d0)).clamp(0.0, 1.0);
-                apply_propulsion(rb, hull, rot, motor, b.helm.unwrap_or_default(), wet);
+                apply_propulsion(rb, hull, rot, motor, b.helm.unwrap_or_default(), wet, water_velocity);
                 continue;
+            }
+            if wet > 0.0 && water_velocity != DVec3::ZERO {
+                // Rapier damps a moored boat relative to land. Add back the
+                // velocity of the water, leaving the lines fixed to the dock.
+                let force = water_velocity * (f64::from(LINEAR_DAMPING) * hull.mass_kg * wet);
+                rb.add_force(Vector::from_array(force.as_vec3().to_array()), true);
             }
             // the mooring lines: the bow and the stern pulled back across the water to their berth.
             let rest_rot = DQuat::from_rotation_y(m.yaw());
@@ -697,6 +786,20 @@ impl Harbour {
             }
         }
         self.time += dt;
+    }
+
+    /// Only mobile hulls generate displacement wakes. Reuse the stable fleet
+    /// indices to keep source summation independent of hash iteration order.
+    pub(crate) fn wake_sources(&self, physics: &PhysicsWorld, mut emit: impl FnMut(DVec3, DVec3, f64)) {
+        let mut moving: Vec<_> = self.bodies.iter().filter(|(_, b)| b.unmoored).collect();
+        moving.sort_unstable_by_key(|&(&i, _)| i);
+        for (&i, b) in moving {
+            if let Some(rb) = physics.bodies.get(b.body) {
+                let hull = self.fleet.boats[i].hull;
+                let v = DVec3::from_array(rb.linvel().to_array().map(f64::from));
+                emit(position_and_rotation(rb).0, v, hull.beam * hull.rest_depth());
+            }
+        }
     }
 
     /// The boats the bodies carry now: (fleet index, waterline middle, rotation).
@@ -720,12 +823,12 @@ impl Harbour {
     }
 }
 
-fn apply_propulsion(rb: &mut RigidBody, hull: Hull, rot: DQuat, motor: Motor, helm: BoatInput, wet: f64) {
+fn apply_propulsion(rb: &mut RigidBody, hull: Hull, rot: DQuat, motor: Motor, helm: BoatInput, wet: f64, water_velocity: DVec3) {
     let nose = rot * DVec3::Z;
     let forward = DVec3::new(nose.x, 0.0, nose.z).normalize_or_zero();
     let port = DVec3::Y.cross(forward);
     let v = rb.linvel();
-    let vel = DVec3::new(v.x as f64, v.y as f64, v.z as f64);
+    let vel = DVec3::new(v.x as f64, v.y as f64, v.z as f64) - water_velocity;
     let surge = vel.dot(forward);
     let (accel, top_speed, reverse_speed) = motor.limits();
     let reverse_accel = accel * REVERSE_THRUST_SCALE;

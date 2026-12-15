@@ -16,8 +16,9 @@
 //! [`SeaField::grid`] is that transform on the CPU for cascades 0 to 2 (waves
 //! over 1.1 m; the ripples of cascade 3 move no hull): every mode of each,
 //! on the GPU's 256 grids (`GRIDS`), the height, its two slopes and the two
-//! horizontal displacements. A grid is the whole sea at one time (the cascades tile the
-//! world), so any number of points sample it at the cost of a lookup;
+//! horizontal displacements. A grid covers the whole tiled sea at one time.
+//! Workers finish the vertical transforms for columns read on a recent grid.
+//! New columns are computed on first use. All readers share the texels.
 //! [`SeaGrid::sample`] reads it bilinearly, as the drawn sea reads the GPU's.
 //!
 //! Heights are metres above the still sea (`SEA_LEVEL_Y`), slopes are
@@ -307,18 +308,17 @@ struct Mode {
 #[derive(Clone, Debug)]
 pub struct SeaField {
     modes: [Vec<Mode>; HULL_CASCADES],
+    pub bands: [crate::transport::Band; HULL_CASCADES],
+    pub wind_direction: f64,
     places: std::sync::Arc<Places>,
     chop: f64,
-    /// e^{+2 pi i j / side} per cascade
-    twiddle: [Vec<[f64; 2]>; HULL_CASCADES],
 }
 
 /// The sea at one time: per cascade, the five fields on the grid.
 #[derive(Clone, Debug)]
 pub struct SeaGrid {
     pub t: f64,
-    /// per cascade, per texel: height, dh/dx, dh/dz, dx, dz (displacements with the choppiness)
-    cells: [Vec<[f64; 5]>; HULL_CASCADES],
+    cells: [Cascade; HULL_CASCADES],
     places: std::sync::Arc<Places>,
 }
 
@@ -351,15 +351,33 @@ impl SeaField {
                 }
             }
         }
-        let twiddle = GRIDS.map(|side| {
-            (0..side)
-                .map(|j| {
-                    let (s, c) = libm::sincos(std::f64::consts::TAU * j as f64 / side as f64);
-                    [c, s]
-                })
-                .collect()
+        let bands = std::array::from_fn(|c| {
+            let mut moment = [0.; 4];
+            for m in &modes[c] {
+                if m.k <= 0. { continue; }
+                let e = m.a * m.a + m.b * m.b;
+                moment[0] += e;
+                moment[1] += e * m.k;
+                moment[2] += e * m.kx / m.k;
+                moment[3] += e * m.kz / m.k;
+            }
+            let [energy, k, x, z] = moment;
+            let inv = 1. / energy.max(1e-20);
+            crate::transport::Band { k: k * inv, variance: plan.e_gpu[c], direction: [x * inv, z * inv] }
         });
-        Self { modes, places: std::sync::Arc::new(places), chop: plan.chop, twiddle }
+        Self { modes, bands, wind_direction: plan.state.bay.dir, places: std::sync::Arc::new(places), chop: plan.chop }
+    }
+
+    /// Incident wave train carrying the most variance at a location before
+    /// the shoreline mask. Used for unresolved bottom stress and refraction.
+    pub fn dominant(&self, x: f64, z: f64) -> crate::transport::Band {
+        let amp = self.places.amp(x, z);
+        let mut peak = crate::transport::Band::default();
+        for (mut band, a) in self.bands.into_iter().zip(amp) {
+            band.variance *= a * a;
+            if band.variance > peak.variance { peak = band; }
+        }
+        peak
     }
 
     /// Modes per cascade.
@@ -367,112 +385,165 @@ impl SeaField {
         [self.modes[0].len(), self.modes[1].len(), self.modes[2].len()]
     }
 
-    /// The sea at world time `t` (s, the water's clock).
+    /// Build the horizontal transforms ahead of the physics tick. Vertical
+    /// transforms are independent per x column. Materialize only those sampled
+    /// by a hull, camera or body, at the same resolution and lattice times.
     pub fn grid(&self, t: f64) -> SeaGrid {
-        let mut cells: [Vec<[f64; 5]>; HULL_CASCADES] = Default::default();
-        for (c, out) in cells.iter_mut().enumerate() {
-            let side = GRIDS[c];
-            let n2 = side * side;
-            // The five fields' spectra: F_h = h, F_dhdx = i kx h, F_dhdz = i kz h,
-            // F_dx = -i (kx / k) chop h, F_dz = -i (kz / k) chop h (water_fft.wgsl `fields_at`).
-            let mut f: Vec<[[f64; 2]; 5]> = vec![[[0.0; 2]; 5]; n2];
-            for md in &self.modes[c] {
-                let (s, co) = libm::sincos(md.omega * t);
-                let h = [md.a * co + md.b * s, -md.a * s + md.b * co];
-                let i_h = [-h[1], h[0]];
-                let (ux, uz) = (md.kx / md.k * self.chop, md.kz / md.k * self.chop);
-                f[md.at] = [h, [md.kx * i_h[0], md.kx * i_h[1]], [md.kz * i_h[0], md.kz * i_h[1]], [-ux * i_h[0], -ux * i_h[1]], [-uz * i_h[0], -uz * i_h[1]]];
-            }
-            // Each real field is Re of its transform; packed two to a transform by their
-            // Hermitian parts H(k) = (F(k) + conj F(-k)) / 2 (as water_fft.wgsl `packed`).
-            let herm = |q: usize, at: usize| -> [f64; 2] {
-                let (m, k) = (at / side, at % side);
-                let mirror = ((side - m) % side) * side + (side - k) % side;
-                let (p, r) = (f[at][q], f[mirror][q]);
-                [(p[0] + r[0]) * 0.5, (p[1] - r[1]) * 0.5]
-            };
-            let pack = |q0: usize, q1: Option<usize>| -> Vec<[f64; 2]> {
-                (0..n2)
-                    .map(|at| {
-                        let a = herm(q0, at);
-                        let b = q1.map_or([0.0; 2], |q| herm(q, at));
-                        // a + i b
-                        [a[0] - b[1], a[1] + b[0]]
-                    })
-                    .collect()
-            };
-            let mut p0 = pack(0, Some(1));
-            let mut p1 = pack(2, Some(3));
-            let mut p2 = pack(4, None);
-            for p in [&mut p0, &mut p1, &mut p2] {
-                Self::inverse_2d(&self.twiddle[c], p);
-            }
-            *out = (0..n2)
-                .map(|at| {
-                    // the centred spectrum's shift: (-1)^(m + n)
-                    let sgn = if ((at / side) + (at % side)) % 2 == 0 { 1.0 } else { -1.0 };
-                    [p0[at][0] * sgn, p0[at][1] * sgn, p1[at][0] * sgn, p1[at][1] * sgn, p2[at][0] * sgn]
-                })
-                .collect();
-        }
-        SeaGrid { t, cells, places: self.places.clone() }
-    }
-
-    /// Inverse DFT along rows then columns (unnormalised, e^{+2 pi i}).
-    fn inverse_2d(twiddle: &[[f64; 2]], d: &mut [[f64; 2]]) {
-        let side = twiddle.len();
-        let mut line = vec![[0.0; 2]; side];
-        let mut scratch = vec![[0.0; 2]; side];
-        for r in 0..side {
-            line.copy_from_slice(&d[r * side..(r + 1) * side]);
-            Self::inverse_1d(twiddle, &mut line, &mut scratch);
-            d[r * side..(r + 1) * side].copy_from_slice(&line);
-        }
-        for col in 0..side {
-            for r in 0..side {
-                line[r] = d[r * side + col];
-            }
-            Self::inverse_1d(twiddle, &mut line, &mut scratch);
-            for r in 0..side {
-                d[r * side + col] = line[r];
-            }
-        }
-    }
-
-    /// Radix-2 Stockham in the order `spectrum::stockham_inverse` and the GPU use;
-    /// the result in `a`.
-    fn inverse_1d(twiddle: &[[f64; 2]], a: &mut [[f64; 2]], b: &mut [[f64; 2]]) {
-        let side = twiddle.len();
-        let stages = side.trailing_zeros() as usize;
-        let mut ns = 1;
-        for stage in 0..stages {
-            let (src, dst) = if stage % 2 == 0 { (&*a, &mut *b) } else { (&*b, &mut *a) };
-            Self::stage(twiddle, ns, src, dst);
-            ns *= 2;
-        }
-        if stages % 2 == 1 {
-            a.copy_from_slice(b);
-        }
-    }
-
-    fn stage(twiddle: &[[f64; 2]], ns: usize, src: &[[f64; 2]], dst: &mut [[f64; 2]]) {
-        let side = twiddle.len();
-        let half = side / 2;
-        for j in 0..half {
-            let k = j % ns;
-            let w = twiddle[k * (side / (2 * ns))];
-            let (x, y) = (src[j], src[j + half]);
-            let t = [y[0] * w[0] - y[1] * w[1], y[0] * w[1] + y[1] * w[0]];
-            let d = (j / ns) * ns * 2 + k;
-            dst[d] = [x[0] + t[0], x[1] + t[1]];
-            dst[d + ns] = [x[0] - t[0], x[1] - t[1]];
+        SeaGrid {
+            t,
+            cells: std::array::from_fn(|c| Cascade::new(&self.modes[c], self.chop, t)),
+            places: self.places.clone(),
         }
     }
 }
 
+use crate::spectrum::N;
+type Complex = [f64; 2];
+type Line = [Complex; N];
+type Fields = [Complex; 5];
+type Row = [Line; 3];
+type Column = [[f64; 5]; N];
+
+#[derive(Clone, Debug, Default)]
+struct ColumnSlot {
+    values: std::sync::OnceLock<Box<Column>>,
+    // Only a real sample sets this. Speculative work must not keep old
+    // columns alive indefinitely when the camera leaves a busy harbour.
+    sampled: std::sync::OnceLock<()>,
+}
+
+#[derive(Clone, Debug)]
+struct Cascade {
+    // Nonempty frequency rows after the first axis of the inverse FFT.
+    rows: Vec<(usize, Row)>,
+    columns: Box<[ColumnSlot]>,
+}
+
+impl Cascade {
+    fn new(modes: &[Mode], chop: f64, time: f64) -> Self {
+        // Modes are in row-major order. Pair each row with its negative so
+        // both Hermitian parts use the very same sin/cos evaluation.
+        let mut offsets = [0; N + 1];
+        for md in modes { offsets[1 + md.at / N] += 1; }
+        for i in 1..=N { offsets[i] += offsets[i - 1]; }
+        let row = |j: usize| &modes[offsets[j]..offsets[j + 1]];
+        let mirror = |i: usize| (N - i) % N;
+        let active = |j: usize| !row(j).is_empty() || !row(mirror(j)).is_empty();
+        let mut rows = Vec::with_capacity((0..N).filter(|&j| active(j)).count());
+        let mut spectrum = [[[0.; 2]; 5]; N];
+        let mut opposite = spectrum;
+        let evolve = |j: usize, dst: &mut [Fields; N]| {
+            dst.fill([[0.; 2]; 5]);
+            for md in row(j) {
+                let (s, co) = libm::sincos(md.omega * time);
+                let h = [md.a * co + md.b * s, -md.a * s + md.b * co];
+                let i_h = [-h[1], h[0]];
+                let (ux, uz) = (md.kx / md.k * chop, md.kz / md.k * chop);
+                dst[md.at % N] = [h, [md.kx * i_h[0], md.kx * i_h[1]], [md.kz * i_h[0], md.kz * i_h[1]], [-ux * i_h[0], -ux * i_h[1]], [-uz * i_h[0], -uz * i_h[1]]];
+            }
+        };
+        for j in 0..=N / 2 {
+            if !active(j) { continue; }
+            evolve(j, &mut spectrum);
+            if mirror(j) == j {
+                rows.push((j, Self::horizontal(&spectrum, &spectrum)));
+            } else {
+                evolve(mirror(j), &mut opposite);
+                rows.push((j, Self::horizontal(&spectrum, &opposite)));
+                rows.push((mirror(j), Self::horizontal(&opposite, &spectrum)));
+            }
+        }
+        Self { rows, columns: (0..N).map(|_| Default::default()).collect() }
+    }
+
+    fn horizontal(row: &[Fields; N], opposite: &[Fields; N]) -> Row {
+        let mut lines = [[[0.; 2]; N]; 3];
+        for i in 0..N {
+            // Pack height, both slopes and both displacements just like
+            // water_fft.wgsl. The two real fields occupy Re and Im.
+            let herm = |q: usize| {
+                let (p, r) = (row[i][q], opposite[(N - i) % N][q]);
+                [(p[0] + r[0]) * 0.5, (p[1] - r[1]) * 0.5]
+            };
+            for (line, q) in lines[..2].iter_mut().zip([0, 2]) {
+                let (a, b) = (herm(q), herm(q + 1));
+                line[i] = [a[0] - b[1], a[1] + b[0]];
+            }
+            lines[2][i] = herm(4);
+        }
+        for line in &mut lines { inverse_1d(line); }
+        lines
+    }
+
+    fn column(&self, i: usize) -> &Column {
+        self.columns[i].sampled.get_or_init(|| ());
+        self.prepare_column(i)
+    }
+
+    fn prepare_column(&self, i: usize) -> &Column {
+        self.columns[i].values.get_or_init(|| {
+            let mut lines = [[[0.; 2]; N]; 3];
+            for (j, row) in &self.rows {
+                for q in 0..3 { lines[q][*j] = row[q][i]; }
+            }
+            for line in &mut lines { inverse_1d(line); }
+            Box::new(std::array::from_fn(|j| {
+                let s = if (i + j) % 2 == 0 { 1. } else { -1. };
+                [lines[0][j][0] * s, lines[0][j][1] * s, lines[1][j][0] * s, lines[1][j][1] * s, lines[2][j][0] * s]
+            }))
+        })
+    }
+}
+
+// Preserve the radix-2 Stockham order used by the drawn sea. Specializing
+// each stride removes division and remainder from the butterfly loop.
+fn inverse_1d(a: &mut Line) {
+    const { assert!(N == 256); }
+    static ROOTS: std::sync::OnceLock<Line> = std::sync::OnceLock::new();
+    let twiddle = ROOTS.get_or_init(|| std::array::from_fn(|j| {
+        let (s, c) = libm::sincos(std::f64::consts::TAU * j as f64 / N as f64);
+        [c, s]
+    }));
+    let mut b = [[0.; 2]; N];
+    stage::<1>(twiddle, a, &mut b);
+    stage::<2>(twiddle, &b, a);
+    stage::<4>(twiddle, a, &mut b);
+    stage::<8>(twiddle, &b, a);
+    stage::<16>(twiddle, a, &mut b);
+    stage::<32>(twiddle, &b, a);
+    stage::<64>(twiddle, a, &mut b);
+    stage::<128>(twiddle, &b, a);
+}
+
+#[inline(always)]
+fn stage<const STRIDE: usize>(twiddle: &Line, src: &Line, dst: &mut Line) {
+    for j in 0..N / 2 {
+        let k = j % STRIDE;
+        let w = twiddle[k * (N / (2 * STRIDE))];
+        let (x, y) = (src[j], src[j + N / 2]);
+        let t = [y[0] * w[0] - y[1] * w[1], y[0] * w[1] + y[1] * w[0]];
+        let d = (j / STRIDE) * STRIDE * 2 + k;
+        dst[d] = [x[0] + t[0], x[1] + t[1]];
+        dst[d + STRIDE] = [x[0] - t[0], x[1] - t[1]];
+    }
+}
+
 impl SeaGrid {
+    /// Finish the vertical transforms needed by recent hull and swimmer reads
+    /// on the grid builder. Reuse the locations only, never the wave values.
+    /// A new or moving body can still read any other column on demand.
+    pub fn warm_from(&self, recent: &Self) {
+        for (next, old) in self.cells.iter().zip(&recent.cells) {
+            for (i, slot) in old.columns.iter().enumerate() {
+                if slot.sampled.get().is_some() {
+                    next.prepare_column(i);
+                }
+            }
+        }
+    }
+
     /// One cascade's five fields at a world point (bilinear, the tile repeating).
-    fn read(&self, c: usize, x: f64, z: f64) -> [f64; 5] {
+    pub fn read(&self, c: usize, x: f64, z: f64) -> [f64; 5] {
         let (s, side) = (SIZES[c], GRIDS[c]);
         let (u, v) = (x / s * side as f64, z / s * side as f64);
         let (fu, fv) = (u.floor(), v.floor());
@@ -480,8 +551,8 @@ impl SeaGrid {
         let wrap = |i: f64| (i as i64).rem_euclid(side as i64) as usize;
         let (i0, j0) = (wrap(fu), wrap(fv));
         let (i1, j1) = ((i0 + 1) % side, (j0 + 1) % side);
-        let cell = &self.cells[c];
-        let (a, b, cc, d) = (cell[j0 * side + i0], cell[j0 * side + i1], cell[j1 * side + i0], cell[j1 * side + i1]);
+        let (left, right) = (self.cells[c].column(i0), self.cells[c].column(i1));
+        let (a, b, cc, d) = (left[j0], right[j0], left[j1], right[j1]);
         let mut o = [0.0; 5];
         for q in 0..5 {
             o[q] = (a[q] * (1.0 - tu) + b[q] * tu) * (1.0 - tv) + (cc[q] * (1.0 - tu) + d[q] * tu) * tv;
@@ -550,6 +621,42 @@ impl SeaGrid {
     /// One cascade's five fields at texel (i, j) of its grid (height, dh/dx,
     /// dh/dz, dx, dz; the GPU's at texel (i, j) of that cascade's layers), for the tests.
     pub fn cell(&self, c: usize, i: usize, j: usize) -> [f64; 5] {
-        self.cells[c][j * GRIDS[c] + i]
+        self.cells[c].column(i)[j]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warm_columns_follow_actual_reads_and_use_the_new_wave_time() {
+        let field = SeaField::new(&Plan::new(&waves::sea_state(16.0, [0.0, 0.0], 0.0)));
+        let previous = field.grid(12.0);
+        let next = field.grid(12.2);
+        let cold = field.grid(12.2);
+        let ready = |grid: &SeaGrid| {
+            grid.cells.iter().flat_map(|c| c.columns.iter())
+                .filter(|s| s.values.get().is_some()).count()
+        };
+
+        // Cross the periodic seam in all three bands.
+        for c in 0..HULL_CASCADES {
+            previous.read(c, -0.001, 31.0);
+        }
+        next.warm_from(&previous);
+        let n = ready(&previous);
+        assert!(n > 0 && n < HULL_CASCADES * N);
+        assert_eq!(ready(&next), n);
+        let unused = field.grid(12.4);
+        unused.warm_from(&next);
+        assert_eq!(ready(&unused), 0, "speculation must not propagate after a camera cut");
+
+        for c in 0..HULL_CASCADES {
+            assert_eq!(next.read(c, -0.001, 31.0), cold.read(c, -0.001, 31.0));
+        }
+        assert_eq!(ready(&next), n, "the same hull needs no new transforms");
+        let open = Shore { signed_m: 1000.0, beach: 0.0 };
+        assert_eq!(next.sample(127.3, 49.0, open), cold.sample(127.3, 49.0, open));
     }
 }

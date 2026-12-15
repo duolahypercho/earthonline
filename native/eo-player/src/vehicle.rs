@@ -676,10 +676,11 @@ impl Vehicle {
             c.steer *= (rack_limit / self.spec.max_steer_rad).min(1.0);
         }
         self.controls = c;
+        if (self.spec.powertrain.is_some() || world.water_motion.is_some()) && self.displace_water(world) {
+            c.throttle = 0.0;
+        }
         if self.spec.powertrain.is_some() {
-            let mut road = c;
-            if self.displace_water(world) { road.throttle = 0.0; }
-            self.road_step(world, road, weather, speed);
+            self.road_step(world, c, weather, speed);
             return;
         }
         let s = &self.spec;
