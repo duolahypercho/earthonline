@@ -343,12 +343,42 @@ fn material_layers_for(set_a: u32, station_on: bool) -> usize {
 
 static UV4K_MATERIALS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
-/// (`--gas-station`) Register opt-in 4K UV0 PBR material keys (e.g. `gas-station-uv/gas-uv-props-litter`)
+/// Opt-in 4K PBR `uv4k` material keys for Fillmore St / Geary Expressway
+/// (`public/assets/landmarks/fillmore-geary/fillmore-geary-pbr4k.provenance.json`).
+pub const UV4K_GEARY_CONCRETE: &str = "fillmore-geary-uv/geary-concrete";
+pub const UV4K_GEARY_ASPHALT: &str = "fillmore-geary-uv/geary-asphalt";
+pub const UV4K_FILLMORE_GLASS: &str = "fillmore-geary-uv/fillmore-blue-glass";
+pub const UV4K_AGED_SIGN_DETAIL: &str = "fillmore-geary-uv/geary-aged-sign";
+pub const FILLMORE_GEARY_UV4K_KEYS: [&str; 4] = [
+    UV4K_GEARY_CONCRETE,
+    UV4K_GEARY_ASPHALT,
+    UV4K_FILLMORE_GLASS,
+    UV4K_AGED_SIGN_DETAIL,
+];
+
+/// Register opt-in 4K UV0 PBR material keys (e.g. `gas-station-uv/...`, `fillmore-geary-uv/...`)
 /// whose layers append after `GAS_STATION_SETS` in the 4K BC7/BC5 CC0 material arrays.
-/// Empty by default (zero VRAM and zero shader cost on default runs).
+/// Deduplicates while preserving registration order. Empty by default (zero VRAM / shader cost).
 pub fn set_uv4k_materials(names: Vec<String>) {
+    let mut dedup = Vec::with_capacity(names.len());
+    for n in names {
+        if !dedup.contains(&n) {
+            dedup.push(n);
+        }
+    }
     if let Ok(mut w) = UV4K_MATERIALS.write() {
-        *w = names;
+        *w = dedup;
+    }
+}
+
+/// Append additional opt-in 4K UV0 PBR material keys (deduplicated) after any already registered.
+pub fn append_uv4k_materials(names: impl IntoIterator<Item = String>) {
+    if let Ok(mut w) = UV4K_MATERIALS.write() {
+        for n in names {
+            if !w.contains(&n) {
+                w.push(n);
+            }
+        }
     }
 }
 
@@ -362,7 +392,7 @@ pub fn uv4k_base_layer() -> usize {
     material_layers_for(set_a_uses(), station_sets_on()) + gas_station_loaded().count()
 }
 
-/// Layer index of a registered 4K UV0 material key (`gas-station-uv/...`), if any.
+/// Layer index of a registered 4K UV0 material key (`gas-station-uv/...`, `fillmore-geary-uv/...`), if any.
 pub fn uv4k_layer_of(name: &str) -> Option<u32> {
     let list = UV4K_MATERIALS.read().ok()?;
     let idx = list.iter().position(|n| n == name)?;
@@ -707,6 +737,13 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.24, 0.76));
     }
     // Golden Gate Bridge, Bay Bridge (West & East Span), Sutro Tower, and road-bridge painted steel.
+    // Fillmore Street Bridge interlocking concrete pavers (`fillmore_geary_detail.rs`):
+    // bind 4K `patterned_concrete_pavers` in `MODE_DETAIL` directly so authentic SF charcoal-grey
+    // paver albedos (~0.18-0.22 linear, Photo 11) are preserved without hitting `MODE_PLAZA`'s
+    // `> 0.60` cobblestone/concrete luma cutoff.
+    if key.contains("fillmore-geary:bridge-pavers") {
+        return Some(cu("patterned_concrete_pavers", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.30, 0.85));
+    }
     if surf == SURFACE_PAINTED_STEEL
         || key.ends_with(":orange")
         || key.ends_with(":steel")
@@ -844,6 +881,14 @@ pub fn structure_optic_tag(name: &str) -> f32 {
         }
         if name.contains(":well-wall") && crate::look::shader_features().station_patina {
             return -12.0;
+        }
+    }
+    if name.contains("fillmore-geary:") {
+        if name.contains(":geary-shoulder:") {
+            return -13.0;
+        }
+        if name.contains(":median-concrete:") || name.contains(":tactile-yellow:") {
+            return -14.0;
         }
     }
     if !crate::look::dolores_optics_enabled() {
@@ -1157,6 +1202,18 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ] {
             let l = uv4k_layer_of(key).map_or(-1, |i| i as i32);
             s.push_str(&format!("const CC0_L_CLUMP_SWARD_{c_name}: i32 = {l};\n"));
+        }
+    }
+    // Opt-in Fillmore/Geary 4K PBR `uv4k` layer indices (`0xFFFFFFFFu` when unloaded: zero regression).
+    for (const_name, key) in [
+        ("CC0_L_GEARY_CONCRETE", UV4K_GEARY_CONCRETE),
+        ("CC0_L_GEARY_ASPHALT", UV4K_GEARY_ASPHALT),
+        ("CC0_L_FILLMORE_GLASS", UV4K_FILLMORE_GLASS),
+        ("CC0_L_AGED_SIGN_DETAIL", UV4K_AGED_SIGN_DETAIL),
+    ] {
+        match uv4k_layer_of(key) {
+            Some(l) => s.push_str(&format!("const {const_name}: u32 = {l}u;\n")),
+            None => s.push_str(&format!("const {const_name}: u32 = 0xFFFFFFFFu;\n")),
         }
     }
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
@@ -1794,6 +1851,12 @@ mod tests {
         check("structure:ocean-beach-seawall:planting", 0, "park_dirt", MODE_DETAIL);
         check("structure:ocean-beach-seawall:concrete", 0, "wood_textured_concrete", MODE_DETAIL);
         check("structure:civic:plaza", 0, "patterned_concrete_pavers", MODE_PLAZA);
+        check("structure:fillmore-geary:bridge-pavers:plaza", 0, "patterned_concrete_pavers", MODE_DETAIL);
+        check("structure:fillmore-geary:geary-shoulder:asphalt", 0, "clean_asphalt", MODE_DETAIL);
+        check("structure:fillmore-geary:median-concrete:concrete", 0, "wood_textured_concrete", MODE_DETAIL);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:geary-shoulder:asphalt"), -13.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:median-concrete:concrete"), -14.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:tactile-yellow:precast"), -14.0);
         check("structure:wall:brick", 0, "red_bricks_04", MODE_DETAIL);
         check("structure:wall:stucco", 0, "white_stucco", MODE_PAINTED);
         check("structure:wall:granite", 0, "granite_wall", MODE_DETAIL);
@@ -2020,6 +2083,44 @@ mod tests {
 
         set_uv4k_materials(vec![]);
         set_gas_station_sets(false);
+        assert_eq!(material_layers(), base_layers);
+    }
+
+    #[test]
+    fn fillmore_geary_uv4k_layer_constants_default_sentinel_and_resolve_cleanly() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_gas_station_sets(false);
+        set_uv4k_materials(vec![]);
+        let base_layers = material_layers();
+        let off = wgsl_constants(0.914);
+        for name in [
+            "CC0_L_GEARY_CONCRETE",
+            "CC0_L_GEARY_ASPHALT",
+            "CC0_L_FILLMORE_GLASS",
+            "CC0_L_AGED_SIGN_DETAIL",
+        ] {
+            assert!(off.contains(&format!("const {name}: u32 = 0xFFFFFFFFu;")), "{name} must default to 0xFFFFFFFFu");
+        }
+
+        // Register gas-station key + Fillmore/Geary keys via `append_uv4k_materials` (deduplicated).
+        set_uv4k_materials(vec!["gas-station-uv/gas-uv-props-litter".into()]);
+        append_uv4k_materials(FILLMORE_GEARY_UV4K_KEYS.iter().map(|s| (*s).to_string()));
+        append_uv4k_materials(vec![UV4K_GEARY_CONCRETE.to_string()]);
+        assert_eq!(material_layers(), base_layers + 5);
+
+        let on = wgsl_constants(0.914);
+        for (const_name, key) in [
+            ("CC0_L_GEARY_CONCRETE", UV4K_GEARY_CONCRETE),
+            ("CC0_L_GEARY_ASPHALT", UV4K_GEARY_ASPHALT),
+            ("CC0_L_FILLMORE_GLASS", UV4K_FILLMORE_GLASS),
+            ("CC0_L_AGED_SIGN_DETAIL", UV4K_AGED_SIGN_DETAIL),
+        ] {
+            let l = uv4k_layer_of(key).expect(key);
+            assert!((l as usize) < material_layers());
+            assert!(on.contains(&format!("const {const_name}: u32 = {l}u;")), "{const_name} -> {l}u");
+        }
+
+        set_uv4k_materials(vec![]);
         assert_eq!(material_layers(), base_layers);
     }
 

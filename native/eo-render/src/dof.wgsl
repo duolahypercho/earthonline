@@ -156,7 +156,11 @@ fn dof_autofocus(@builtin(local_invocation_index) li: u32) {
         let close_t = smoothstep(0.08, 0.35, focus_d);
         let night_boost = 1.0 + 0.15 * clamp(dof.cfg.z, 0.0, 1.0);
         let scale_y = dof.size.y / 1080.0;
+// sf:ANAMORPHIC|OPTICS_PBR_ALL+
+        let full_px_per_d = mix(7.2, 12.2, close_t) * night_boost * dof.lens.z * scale_y;
+// sf:ANAMORPHIC|OPTICS_PBR_ALL-
         let full_px_per_d = mix(6.5, 11.0, close_t) * night_boost * dof.lens.z * scale_y;
+// sf:end
         dof_state_rw.focus_d = focus_d;
         dof_state_rw.half_px_per_d = 0.5 * full_px_per_d;
         dof_state_rw.init = 1.0;
@@ -310,12 +314,12 @@ fn dof_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
             let fi = f32(i);
             let frac = sqrt((fi + 0.5) / f32(DOF_TAPS));
             let ang = base_ang + fi * DOF_GOLDEN_ANGLE;
-// sf:ANAMORPHIC+
-            // A 1.6x squeeze narrows both layers' sampling footprints. Measure
-            // reach in the original pupil coordinates so depth clipping and
-            // the ratio of sampled area to blur area stay unchanged.
-            let dir = vec2<f32>(0.625 * cos(ang), sin(ang));
-// sf:ANAMORPHIC-
+// sf:ANAMORPHIC|OPTICS_PBR_ALL+
+            // A 1.65x cylindrical anamorphic squeeze narrows both layers' horizontal pupil
+            // footprint (0.606x) into authentic vertical oval bokeh while measuring reach in
+            // original pupil coordinates so depth clipping and sampled-to-blur area stay exact.
+            let dir = vec2<f32>(0.606 * cos(ang), sin(ang));
+// sf:ANAMORPHIC|OPTICS_PBR_ALL-
             let dir = vec2<f32>(cos(ang), sin(ang));
 // sf:end
 

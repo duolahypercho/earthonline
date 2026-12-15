@@ -226,12 +226,27 @@ pub(crate) fn portal_sky_enabled() -> bool {
 }
 
 pub(crate) fn physical_portal_sky_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        portal_sky_enabled()
-            && std::env::args().any(|s| s == "--physical-portal-sky")
-            && !std::env::args().any(|s| s == "--no-physical-portal-sky")
-    })
+    if !portal_sky_enabled() {
+        return false;
+    }
+    static CLI: std::sync::OnceLock<(Option<bool>, bool)> = std::sync::OnceLock::new();
+    let (explicit, play_flag) = *CLI.get_or_init(|| {
+        let mut explicit = None;
+        let mut play_flag = false;
+        for arg in std::env::args() {
+            match arg.as_str() {
+                "--physical-portal-sky" => explicit = Some(true),
+                "--no-physical-portal-sky" => explicit = Some(false),
+                "--play-look" | "--play" => play_flag = true,
+                _ => {}
+            }
+        }
+        (explicit, play_flag)
+    });
+    match explicit {
+        Some(v) => v,
+        None => play_flag || crate::optics_pbr::enabled(),
+    }
 }
 
 pub(crate) fn mouth_light_enabled() -> bool {
@@ -794,17 +809,18 @@ pub const TUNNEL_POOL_OVERLAP: f64 = 1.43;
 /// camera exposed for the street shows it, and the interior within reach of
 /// the exposure's adaptation). INFERRED (a mapping of the rig's scale, not a
 /// measurement).
-pub const TUNNEL_DAY_STOPS: f64 = 7.0;
-/// The even interreflection in a bore lined in light glazed tile (about 0.6
-/// reflectance over three quarters of its surface, the asphalt's 0.07-0.1 over
-/// the rest): the light it returns of the lamps' is about a third of the
-/// roadway's level. INFERRED (an even-room estimate, not a measurement).
-pub const BORE_BOUNCE: f64 = 0.35;
+pub const TUNNEL_DAY_STOPS: f64 = 6.45;
+/// The even interreflection in a bore lined in light glazed tile and concrete
+/// walls/soffits (about 0.6 reflectance over three quarters of its surface,
+/// the asphalt's 0.07-0.1 over the rest): warm sunlit portal & luminaire bounce
+/// lifting the underpass shade floor while preserving rich tunnel contrast.
+/// INFERRED (an even-room estimate, not a measurement).
+pub const BORE_BOUNCE: f64 = 0.48;
 /// The linear luminaire's diffuser luminance over the interior's roadway
 /// illuminance (cd/m2 per lux): an LED tunnel luminaire behind an opal cover,
-/// about 10,000 cd/m2 over the interior's 100 lux. INFERRED (no measured
-/// luminaire is sourced; of the order of lit LED panels).
-pub const LUMINAIRE_OVER_INTERIOR: f64 = 10_000.0 / TUNNEL_INTERIOR_LUX;
+/// about 13,500 cd/m2 over the interior's 100 lux so soffit fixtures read as
+/// crisp bright emitters in daytime and night underpass views. INFERRED.
+pub const LUMINAIRE_OVER_INTERIOR: f64 = 13_500.0 / TUNNEL_INTERIOR_LUX;
 /// Where the luminaire's image falls in the glaze (structures.wgsl
 /// `sx_tile`): across the bore from a wall to the crown (half the inside of
 /// a bore of two 3.66 m lanes and a 0.9 m walkway: `travel-lane-width-state-

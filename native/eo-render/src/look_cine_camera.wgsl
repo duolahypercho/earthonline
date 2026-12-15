@@ -714,7 +714,8 @@ fn cam_dof(pos: vec2<f32>, dims: vec2<f32>, c0: vec3<f32>, a0: f32, coc0: f32) -
 // sf:ANAMORPHIC+
         let q = pos + vec2f(0.625 * cos(th), sin(th)) * rr;
 // sf:ANAMORPHIC-
-        let q = pos + vec2<f32>(cos(th), sin(th)) * rr;
+        let squeeze_x = select(1.0, 0.606, SF_CAM_ANAMORPHIC);
+        let q = pos + vec2<f32>(squeeze_x * cos(th), sin(th)) * rr;
 // sf:end
         let a = textureLoad(hdr, clamp(vec2<i32>(q), vec2<i32>(0), dmax), 0).a;
         var rt = 0.5 * cam_coc(a, dims);
@@ -818,19 +819,24 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         out = out + ray_col * star_s + wrap_col * (cil * cil_env * 0.34 * hi_fl * ss_spec);
     } else {
 // sf:ANAMORPHIC_FLARE+
-    // sun_e measures the unobstructed fraction of the solar disc in HDR.
-    out += anamorphic_streak(d / px, mix(270.0, 930.0, ss), col, 1.1 * ss);
-// sf:ANAMORPHIC_FLARE-
-    var star = 0.0;
-    for (var k = 0; k < 3; k = k + 1) {
-        let ang = 0.2618 + f32(k) * 1.0471976;
-        let across = abs(dot(d, vec2<f32>(-sin(ang), cos(ang)))) / px;
-        let w = 1.1 + 0.008 * r;
-        star = star + exp(-(across * across) / (w * w));
+    // sun_e measures the unobstructed fraction of the solar disc in HDR;
+    // skip when `--anamorphic-lens` already renders `cam_anamorphic_sun` to avoid double-stacking.
+    if (!SF_CAM_ANAMORPHIC) {
+        out += anamorphic_streak(d / px, mix(270.0, 930.0, ss), col, 1.1 * ss);
     }
-    let len = 140.0 * (0.5 + 0.5 * ss);
-    let fall = pow(1.0 + r / 6.0, -1.8) * (1.0 - smoothstep(0.3 * len, len, r));
-    out = out + col * (star * fall * 0.65 * ss);
+// sf:ANAMORPHIC_FLARE-
+    if (!SF_CAM_ANAMORPHIC) {
+        var star = 0.0;
+        for (var k = 0; k < 3; k = k + 1) {
+            let ang = 0.2618 + f32(k) * 1.0471976;
+            let across = abs(dot(d, vec2<f32>(-sin(ang), cos(ang)))) / px;
+            let w = 1.1 + 0.008 * r;
+            star = star + exp(-(across * across) / (w * w));
+        }
+        let len = 140.0 * (0.5 + 0.5 * ss);
+        let fall = pow(1.0 + r / 6.0, -1.8) * (1.0 - smoothstep(0.3 * len, len, r));
+        out = out + col * (star * fall * 0.65 * ss);
+    }
 // sf:end
     }
     // coated-prime ghosts kept very faint so artificial colored hexagon rings do not clutter the view.
@@ -852,7 +858,8 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
 // sf:ANAMORPHIC_FLARE+
         let h = cam_hex((pos - gc) * vec2f(1.6, 1.0), rad, rot);
 // sf:ANAMORPHIC_FLARE-
-        let h = cam_hex(pos - gc, rad, rot);
+        let g_sq = select(vec2<f32>(1.0), vec2<f32>(1.65, 1.0), SF_CAM_ANAMORPHIC);
+        let h = cam_hex((pos - gc) * g_sq, rad, rot);
 // sf:end
         // Outside this hexagon the body is zero and the rim is below
         // exp(-121), smaller than the least positive f32 subnormal.
@@ -1269,7 +1276,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         // shade balance or finish), the lens's glare, the plain response, no grade table.
         var xo = c * (e0 * cam_state.gain);
         xo = xo + cam_flare(pos, dims) * wbg;
-        if (SF_CAM_FLARE) {
+        if (SF_CAM_FLARE && !SF_CAM_ANAMORPHIC) {
             xo = xo + cam_spikes(pos, dims) * wbg;
         }
         if (SF_CAM_ANAMORPHIC) {
@@ -1313,18 +1320,19 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             }
         }
 // sf:PHOTOREAL+
-        // Apply cos^4 optical fall-off consistently to lens flare and softly restrained lamp spikes.
+        // Apply cos^4 optical fall-off consistently to lens flare and softly restrained lamp spikes
+        // (replaced cleanly by horizontal cylindrical streaks when `--anamorphic-lens` is active).
         x = x + cam_flare(pos, dims) * (wbg * vig);
-        if (SF_CAM_FLARE) {
+        if (SF_CAM_FLARE && !SF_CAM_ANAMORPHIC) {
             x = x + cam_spikes(pos, dims) * (wbg * (0.45 * vig));
         }
 // sf:PHOTOREAL-
         x = x + cam_flare(pos, dims) * wbg;
-        // (`--lens-flare`) the point sources' diffraction spikes (look_cine_flare.wgsl).
-        if (SF_CAM_FLARE) {
-            // Moderate 6-ray star spikes subtly when cylindrical anamorphic streaks run alongside them.
-            let sp_k = select(1.0, 0.55, SF_CAM_ANAMORPHIC);
-            x = x + cam_spikes(pos, dims) * (wbg * sp_k);
+        // (`--lens-flare`) the point sources' diffraction spikes (look_cine_flare.wgsl);
+        // suppressed under `--anamorphic-lens` so clean horizontal streaks replace 6-ray stars
+        // and never double-stack if `--anamorphic` is also set.
+        if (SF_CAM_FLARE && !SF_CAM_ANAMORPHIC) {
+            x = x + cam_spikes(pos, dims) * wbg;
         }
 // sf:end
         // (`--anamorphic-lens`, post-TAA scene-linear HDR pre-tonemap) cylindrical horizontal streaks & ghosts.

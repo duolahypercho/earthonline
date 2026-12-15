@@ -154,6 +154,16 @@ fn rr_miss_sky(l: vec3<f32>, rough: f32, env_i: f32) -> vec3<f32> {
 // sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS+
             phys_sky = at_view_color(rr_atmo_view, rr_sky_samp, phys_sky, sky_up, sun_d,
                                      rr.atmo_gain.rgb, rr.sky_weather.x, rr.sky_weather.y, SF_PHOTOREAL);
+// sf:OPTICS_PBR_ALL&!CINEMATIC_REFLECTIONS+
+            if (rr.sky_weather.z > 0.5) {
+                phys_sky = at_view_color(rr_atmo_view, rr_sky_samp, phys_sky, sky_up, sun_d,
+                                         rr.atmo_gain.rgb, rr.sky_weather.x, rr.sky_weather.y, SF_PHOTOREAL);
+            }
+// sf:OPTICS_PBR_ALL&CINEMATIC_REFLECTIONS&!WAVE_OPTICS+
+            if (rr.sky_weather.z > 0.5) {
+                phys_sky = at_view_color(rr_atmo_view, rr_sky_samp, phys_sky, sky_up, sun_d,
+                                         rr.atmo_gain.rgb, rr.sky_weather.x, rr.sky_weather.y, SF_PHOTOREAL);
+            }
 // sf:end
         } else {
             let raw_zen = textureSampleLevel(rr_atmo_view, rr_sky_samp, at_view_uv(vec3<f32>(0.0, 1.0, 0.0), sun_d), 0.0).rgb;
@@ -171,7 +181,19 @@ fn rr_miss_sky(l: vec3<f32>, rough: f32, env_i: f32) -> vec3<f32> {
     if (day_c > 0.001) {
         // Preserve bright clear-day San Francisco azure brilliance in low-F0 storefront & window glass
         // reflections without altering golden-hour (`sun.y <= 0.05`) or night photometry.
-        sky = sky * mix(vec3<f32>(1.0), vec3<f32>(1.02, 1.14, 1.32), day_c * 0.72);
+        var az_w = day_c * 0.72;
+// sf:OPTICS_PBR_ALL&!CINEMATIC_REFLECTIONS+
+        let ov_rr = clamp(max(look.wx.x, smoothstep(0.45, 0.92, rr.sky_weather.y)), 0.0, 1.0);
+        az_w = az_w * (1.0 - ov_rr);
+// sf:CINEMATIC_REFLECTIONS-
+        sky = sky * mix(vec3<f32>(1.0), vec3<f32>(1.02, 1.14, 1.32), az_w);
+// sf:OPTICS_PBR_ALL&!CINEMATIC_REFLECTIONS+
+        if (ov_rr > 0.05) {
+            // Under overcast/rain, match RT sky misses to neutral rainy cloud deck instead of cyan sky blobs.
+            let ov_lum = lk_luma(sky);
+            sky = mix(sky, vec3<f32>(0.94, 0.97, 1.02) * ov_lum, ov_rr * 0.82 * day_c);
+        }
+// sf:CINEMATIC_REFLECTIONS-
     }
 // sf:end
     if (rr.sky_flags.x > 0.5 && look.sun.y > -0.06) {

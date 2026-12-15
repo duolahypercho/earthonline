@@ -927,6 +927,8 @@ var<private> lk_win_f0: f32 = 0.0;
 // sf:end
 // (`--pane-reflectance`) set by draw.wgsl on a clear kit pane whose reflectance is the clear unit's.
 var<private> lk_pane_clear: bool = false;
+// (`--optics-pbr`) Architectural blue laminated glass flag set by draw.wgsl on bridge/landmark panes.
+var<private> lk_laminated_glass: bool = false;
 
 // sf:AAA_BUILDINGS|UNIFIED_REFLECT+
 /// Seamless hemi-octahedral encode matching `sky_clouds.wgsl::vc_hemi_oct_decode`.
@@ -1251,6 +1253,29 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (allow_wet) {
         sky_wet_generic_at(&s, ng, world, object != 0u); // roofs, ground, walls, bodies in the rain (the street wets itself)
     }
+// sf:OPTICS_PBR+
+    // (`--optics-pbr`) Porous concrete/masonry retaining walls & sloped embankments (`abs(ng.y) < 0.82`)
+    // absorb rainwater into dark vertical gravity runoff streaks rather than forming liquid-mercury
+    // mirror sheets (`rough >= 0.54`, no puddle-sheet flatness, excluded from half-res RT).
+    if (allow_wet && s.metal < 0.25 && abs(ng.y) < 0.82 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02) {
+        let ww_w = smoothstep(0.06, 0.45, skyu.wet.x);
+        let h_run = dot(world.xz, vec2<f32>(0.73, 0.68));
+        let run_a = fract(sin(floor(h_run * 1.4) * 127.1 + floor(world.y * 0.25) * 311.7) * 43758.5453);
+        let streak_x = 0.5 + 0.5 * sin(h_run * 4.2 + run_a * 6.2831);
+        let streak_f = 0.5 + 0.5 * sin(h_run * 13.5 + world.y * 0.35 + run_a * 11.0);
+        let damp_run = smoothstep(0.28, 0.82, 0.62 * streak_x + 0.38 * streak_f) * ww_w;
+        s.albedo = s.albedo * (1.0 - 0.14 * damp_run);
+        let wall_r = mix(0.54, 0.74, 1.0 - damp_run * 0.65);
+        s.rough = max(max(s.rough, mix(s.rough, wall_r, ww_w)), 0.54);
+        if (sky_w2_on()) {
+            sky_w2_water = 0.0;
+        }
+        if (SKY_CINE_FULL) {
+            sky_streak_w = 0.0;
+            sky_streak_pud = 0.0;
+        }
+    }
+// sf:end
 // sf:GARAGE_LIGHTS&REF_LOOKDEV_CITY+
     // (`--ref-lookdev`, Docs/GAME-REF-AUDIT.md) Evaluate covered-deck enclosure before the outdoor
     // dry-flat-roof clamp so interior power-troweled garage concrete decks (`gl_e < 0.99`) preserve
@@ -2346,10 +2371,14 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     gl_garage_skip = (GL_ENCLOSURE || (SF_REF_LOOKDEV && GL_ENCLOSURE_EYE)) && gl_e < 0.99 && (SF_REF_LOOKDEV || EO_LIGHT_ENV_ACTIVE);
     gl_rt_skip = gl_rt_skip || gl_garage_skip;
 // sf:end
-    // (`--game-cinematic` / `--optics-pbr`) Keep wet non-mirror road films on full-res SSR + unified
-    // physical sky + real specular occlusion rather than half-res RT sky-miss glare wash (mirror puddles
+    // (`--game-cinematic` / `--optics-pbr`) Keep wet non-mirror road films (`rough > 0.22`) and wet
+    // sloped/vertical porous concrete walls (`abs(ng.y) < 0.82`) on full-res SSR + unified physical
+    // sky + real specular occlusion rather than half-res blurry RT sky-miss wash (mirror puddles
     // `rough <= 0.22` and architectural glass stay traced).
-    let gc_wet_film = (SF_GAME_CINEMATIC || SF_OPTICS_PBR) && !glass && !kitchen && ng.y > 0.6 && (sky_w2_water > 0.01 || sky_streak_w > 0.01) && rough > select(0.10, 0.22, SF_OPTICS_PBR && !SF_GAME_CINEMATIC);
+    let gc_wet_film = (SF_GAME_CINEMATIC || SF_OPTICS_PBR) && !glass && !kitchen && (
+        (ng.y > 0.6 && (sky_w2_water > 0.01 || sky_streak_w > 0.01) && rough > select(0.10, 0.22, SF_OPTICS_PBR && !SF_GAME_CINEMATIC))
+        || (SF_OPTICS_PBR && s.metal < 0.25 && abs(ng.y) < 0.82 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02)
+    );
     // Inside sky-sealed interiors (`iv.seal_sky > 0.05` / `sm_enc > 0.5`), stacked `F_BLEND` glass
     // skips inline BVH traces (`lk_blend_rt_skip`) and vertical/sloped brushed or rough opaque
     // surfaces (`iv.seal_sky > 0.5 && ng.y < 0.70 && rough >= 0.10`) skip half-res BVH traces
@@ -2932,7 +2961,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         lk_rt_n = normalize(mix(lk_rt_n, n, lm_beach_film));
     }
 // sf:end
-    if ((SF_GLASS_RT || LK_RT_OPAQUE_REFL) && !SF_GAME_CINEMATIC && !glass && !kitchen && ng.y > 0.7 && sky_streak_w > 0.05 && rough <= 0.45) {
+    if ((SF_GLASS_RT || LK_RT_OPAQUE_REFL) && !SF_GAME_CINEMATIC && !SF_OPTICS_PBR && !glass && !kitchen && ng.y > 0.7 && sky_streak_w > 0.05 && rough <= 0.45) {
         // Hardware RT traces real curb/car/building occlusion; keep wet puddle/rut reflections crisp near curbs.
 // sf:OPTICS_PBR-
         lk_rt_fss = fss * mix(spec_occ, 1.0, select(0.55, 0.14, SF_PHOTOREAL) * clamp(sky_streak_w, 0.0, 1.0));
@@ -2940,6 +2969,16 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         lk_rt_fss = fss * mix(spec_occ, 1.0, 0.14 * clamp(sky_streak_w, 0.0, 1.0));
 // sf:end
     }
+// sf:OPTICS_PBR+
+    if ((SF_GLASS_RT || LK_RT_OPAQUE_REFL) && !SF_GAME_CINEMATIC && !glass && !kitchen && ng.y > 0.7 && sky_streak_w > 0.05 && rough <= 0.22 && !gc_wet_film) {
+        // Hardware RT + hybrid water SSR already resolve real vehicle/curb/bridge occlusion: lift
+        // mid-lane tire-track rut & rain puddle reflections (`rough 0.07..0.16`) while keeping
+        // tight dark contact grounding directly underneath tires and car chassis (`ao4.a < 0.06`).
+        let pud_k = smoothstep(0.22, 0.08, rough) * clamp(sky_streak_w, 0.0, 1.0);
+        let contact_keep = smoothstep(0.06, 0.28, ao4.a);
+        lk_rt_fss = fss * mix(spec_occ, mix(spec_occ, 1.0, 0.78 * contact_keep), pud_k);
+    }
+// sf:end
     if (gc_wet_film) {
         lk_rt_rough = 1.0;
         lk_rt_fss = fss * spec_occ;
@@ -2952,7 +2991,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         lk_rt_fss = fss * spec_occ;
     }
 // sf:end
-    if (SF_GLASS_RT && glass && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && abs(ng.y) < 0.72 && rough <= 0.20) {
+    if (SF_GLASS_RT && glass && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && (abs(ng.y) < 0.72 || lk_laminated_glass) && rough <= 0.20) {
         // Double-pane insulated glazing unit (IGU) multi-interface Fresnel: `2R / (1 + R)` gives
         // physical ~18-32% oblique reflectance on residential/storefront panes and 30-45% on coated office glass.
 // sf:OPTICS_PBR-
@@ -3373,8 +3412,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:AAA_BUILDINGS&GARAGE_LIGHTS+
         wet_floor = wet_floor || (!SF_PHOTOREAL && GL_CINEMATIC && gl_e < 0.99 && ng.y > 0.7 && rough < 0.48);
 // sf:AAA_BUILDINGS+
-        let ndev_k = select(select(0.36, 0.14, wet_floor), select(0.10, 0.06, wet_floor), SF_PHOTOREAL);
-        rough_loc = sqrt(min(rough * rough + ndev_k * n_dev + select(0.0, 0.035, !SF_PHOTOREAL && !glass && !wet_floor && rough < 0.42), 1.0));
+        let ndev_k = select(select(0.36, 0.14, wet_floor), select(0.10, 0.06, wet_floor), SF_PHOTOREAL || SF_OPTICS_PBR);
+        rough_loc = sqrt(min(rough * rough + ndev_k * n_dev + select(0.0, 0.035, !SF_PHOTOREAL && !SF_OPTICS_PBR && !glass && !wet_floor && rough < 0.42), 1.0));
 // sf:AAA_BUILDINGS&INTERIOR_PBR+
         }
 // sf:AAA_BUILDINGS+
@@ -3742,7 +3781,38 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (glass) {
         let fv = glass_schlick(0.04, nv, 5.0);
         alpha = mix(alpha, 1.0, fv);
-        if (SF_GLASS_RT && (m.flags & F_BLEND) != 0u && !kitchen && (m.flags & F_THIN_GLASS) == 0u) {
+        var handled_lam_glass = false;
+// sf:OPTICS_PBR+
+        if (lk_laminated_glass && (m.flags & F_BLEND) != 0u && !kitchen && (m.flags & F_THIN_GLASS) == 0u) {
+            // Physically based dark-tinted laminated architectural float glass (Fillmore Bridge):
+            // two-interface dielectric Fresnel reflection + restrained Beer-Lambert daylight tint
+            // + subtle frosted ceramic-frit translucency, with ZERO artificial blue night glow
+            // and soft-capped nearby practical light response (no milky white blowout at night).
+            let f1 = clamp(lk_luma(fss), fv, 1.0);
+            let fv_lam = clamp((2.0 * f1) / (1.0 + f1), f1, 1.0);
+            let frost_s = smoothstep(0.06, 0.22, rough);
+            let path_k = clamp(1.0 / max(nv, 0.32), 1.0, 2.4);
+            let base_a = clamp(s.alpha, 0.26, 0.64);
+            let body_a = clamp(1.0 - exp(-(-log(max(1.0 - base_a, 0.08))) * (0.84 + 0.16 * path_k)), 0.28, 0.72);
+            alpha = clamp(mix(body_a, 1.0, fv_lam), 0.28, 1.0);
+            // Physical glass body: daylight sky/sun transmission scaled by actual muted `s.albedo`
+            // (naturally goes dark at night since `look.key` and `look.hemi_sky` drop to night levels).
+            let back_sun = pow(max(dot(-l, v), 0.0), 2.8) * 0.34 + abs(dot(n, l)) * 0.30;
+            let sun_body = look.key.xyz * (max(look.sun.y, 0.0) * back_sun * mix(0.48, 1.0, lk_key_vis) * (0.28 + 0.32 * frost_s) / LK_PI);
+            let sky_body = (look.hemi_sky.xyz * 0.72 + look.hemi_ground.xyz * 0.28) * ((0.42 + 0.34 * frost_s) / LK_PI) * mix(0.60, 1.0, s.ao);
+            let body_lit = s.albedo * (sun_body + sky_body) * (1.0 - fv_lam);
+            // Crisp neutral Fresnel sky/environment/RT reflections conserved under hardware ALPHA_BLENDING.
+            let refl_tot = (indirect_s + direct_s) * mix(1.06, 0.60, frost_s) / max(alpha, 0.18);
+            // Local practical & vehicle lights: restrained glossy glints without `1/alpha` blowout.
+            let loc_raw = local_lit * mix(0.24, 0.14, frost_s);
+            let loc_cap_g = 0.42 / max(look.key.w, 0.08);
+            let loc_l_g = lk_luma(loc_raw);
+            let loc_clean = select(loc_raw, loc_raw * (loc_cap_g / max(loc_l_g, 1e-5)), loc_l_g > loc_cap_g);
+            lit = body_lit + refl_tot + loc_clean + m.emissive.rgb;
+            handled_lam_glass = true;
+        }
+// sf:end
+        if (!handled_lam_glass && SF_GLASS_RT && (m.flags & F_BLEND) != 0u && !kitchen && (m.flags & F_THIN_GLASS) == 0u) {
             // (`--glass-rt`) Physically conserved Fresnel reflection + background transmission under
             // hardware `ALPHA_BLENDING` (`src * alpha + dst * (1 - alpha)`): scale reflections by
             // `1 / alpha` so transparent storefront/lobby glass never loses 70-80% of its reflection at normal incidence.
@@ -3769,9 +3839,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         }
 // sf:end
         if ((m.flags & F_THIN_GLASS) != 0u) {
-            let fv_t = select(fv, clamp(lk_luma(fss), fv, 1.0), SF_GLASS_RT);
+            let thin_conserve = SF_GLASS_RT || SF_AAA_BRDF || SF_OPTICS_PBR;
+            let fv_t = select(fv, clamp(lk_luma(fss), fv, 1.0), thin_conserve);
             alpha = clamp(1.0 - (1.0 - fv_t) * (1.0 - m.thin_absorption), 0.04, 1.0);
-            lit = select(indirect_s + direct_s, (indirect_s + direct_s) / alpha, SF_GLASS_RT && (m.flags & F_BLEND) != 0u);
+            lit = select(indirect_s + direct_s, (indirect_s + direct_s) / alpha, thin_conserve && (m.flags & F_BLEND) != 0u);
 // sf:RT_SHADOWS+
             lk_sun_u = vec3<f32>(0.0);
 // sf:end
@@ -3880,6 +3951,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
 // sf:end
     lk_no_contact_shadow = false;
+    lk_laminated_glass = false;
     // RT_GI_HOOK
     return vec4<f32>(lit, alpha);
 }

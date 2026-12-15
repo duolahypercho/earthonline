@@ -1389,6 +1389,63 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                 alb = alb * vec3<f32>(0.645, 0.640, 0.625) * (0.86 + 0.24 * curb_m);
             }
         }
+        if ((kind == 9u || kind == 10u) && i32(round(e0.y)) == -14) {
+            // Fillmore-Geary poured concrete center median & weathered traffic paint (`-14`):
+            // replace world-aligned promenade tile grids with authentic dusty weathered SF poured
+            // concrete (Wikimedia Photos 01 & 07) or weathered traffic-paint abrasion on yellow markings.
+            let c_max = max(vcol.r, max(vcol.g, vcol.b));
+            let c_min = min(vcol.r, min(vcol.g, vcol.b));
+            let c_sat = (c_max - c_min) / max(c_max, 1e-4);
+            let fw_m = max(length(dpx), length(dpy));
+            let keep_m = 1.0 - smoothstep(0.015, 0.22, fw_m);
+            if (c_sat > 0.30 || dot(vcol, CC0_LUMA) > 0.44) {
+                // Weathered SFMTA traffic paint (muted ochre yellow or white lane dividers with subtle tire-scuff asphalt grit breakup)
+                let wear_p = st_noise(world.xz * 2.8 + vec2<f32>(3.1, 7.4)) * 0.55 + st_noise(world.xz * 11.5 + vec2<f32>(9.2, 1.8)) * 0.45;
+                let scuff_p = smoothstep(0.56, 0.86, wear_p) * keep_m;
+                alb = mix(vcol * (0.90 + 0.16 * wear_p), vec3<f32>(CC0_ASPHALT_ALBEDO), scuff_p * 0.34);
+                micro_ao = mix(micro_ao, 0.88, 0.5);
+                micro_tn = micro_tn * 0.42;
+            } else {
+                // Dusty weathered SF poured concrete median (4K Geary concrete or rotated worn-concrete dual tap)
+                let fr_m = fa_frame(n);
+                var mc_rel = vec3<f32>(1.0);
+                var mc_ao = 1.0;
+                var mc_tn = micro_tn;
+                if (CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu) {
+                    let lg = i32(CC0_L_GEARY_CONCRETE);
+                    let ig = vec2<f32>(1.0 / 3.6, 1.0 / 3.6);
+                    let uvg = vec2<f32>(dot(world, fr_m.t) * ig.x, -dot(world, fr_m.b) * ig.y);
+                    let gxg = vec2<f32>(dot(dpx, fr_m.t) * ig.x, -dot(dpx, fr_m.b) * ig.y);
+                    let gyg = vec2<f32>(dot(dpy, fr_m.t) * ig.x, -dot(dpy, fr_m.b) * ig.y);
+                    let ta = cc0_tap(uvg, gxg, gyg, lg);
+                    let tb = cc0_tap2(cc0_turn(uvg) + vec2<f32>(0.37, 0.61), cc0_turn(gxg), cc0_turn(gyg), lg);
+                    let bw = smoothstep(0.25, 0.75, st_noise(world.xz / 10.5 + vec2<f32>(4.2, 6.8)));
+                    let lmg = cc0_lmean(lg);
+                    mc_rel = clamp(mix(ta.alb.rgb, tb.alb.rgb, bw) / max(lmg.rgb, vec3<f32>(1e-3)), vec3<f32>(0.52), vec3<f32>(1.32));
+                    mc_ao = clamp(ta.ao / max(cc0_lmisc(lg).y, 0.05), 0.45, 1.0);
+                    mc_tn = mix(ta.n, vec2<f32>(tb.n.y, -tb.n.x), bw) * 0.85;
+                } else {
+                    let lw = CC0_L_CONCRETE_FLOOR_WORN_001;
+                    let iw = cc0_linv(lw);
+                    let uvw = vec2<f32>(dot(world, fr_m.t) * iw.x, -dot(world, fr_m.b) * iw.y);
+                    let gxw = vec2<f32>(dot(dpx, fr_m.t) * iw.x, -dot(dpx, fr_m.b) * iw.y);
+                    let gyw = vec2<f32>(dot(dpy, fr_m.t) * iw.x, -dot(dpy, fr_m.b) * iw.y);
+                    let ta = cc0_tap(uvw, gxw, gyw, lw);
+                    let tb = cc0_tap2(cc0_turn(uvw) + vec2<f32>(0.31, 0.57), cc0_turn(gxw), cc0_turn(gyw), lw);
+                    let bw = smoothstep(0.28, 0.72, st_noise(world.xz / 11.5 + vec2<f32>(3.7, 8.2)));
+                    let lmw = cc0_lmean(lw);
+                    mc_rel = clamp(mix(ta.alb.rgb, tb.alb.rgb, bw) / max(lmw.rgb, vec3<f32>(1e-3)), vec3<f32>(0.54), vec3<f32>(1.30));
+                    mc_ao = clamp(ta.ao / max(cc0_lmisc(lw).y, 0.05), 0.48, 1.0);
+                    mc_tn = mix(ta.n, vec2<f32>(tb.n.y, -tb.n.x), bw) * 0.78;
+                }
+                let dust_m = st_noise(world.xz * 0.35 + vec2<f32>(1.7, 5.3)) * 0.55 + st_noise(world.xz * 1.45 + vec2<f32>(8.3, 2.9)) * 0.45;
+                let grit_m = st_noise(world.xz * 14.0 + vec2<f32>(5.1, 9.7));
+                let grime_m = smoothstep(0.55, 0.88, st_noise(world.xz * 0.85 + vec2<f32>(2.4, 7.1))) * keep_m;
+                alb = vcol * mix(vec3<f32>(1.0), mc_rel, 0.85 * vfade) * (0.82 + 0.24 * dust_m) * (1.0 + (grit_m - 0.5) * 0.14 * keep_m) * (1.0 - 0.16 * grime_m);
+                micro_ao = micro_ao * mix(1.0, mc_ao, 0.75 * vfade) * (1.0 - 0.14 * grime_m);
+                micro_tn = mc_tn;
+            }
+        }
         (*s).albedo = mix((*s).albedo, alb, vfade);
         let r_ratio = t.rough / max(lx.x, 0.05);
         let r_mod = select(r_ratio, clamp(r_ratio, 0.65, 1.35), lm_surf);
@@ -1700,6 +1757,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         (*s).n = cc0_frame_normal(fr, micro_tn, n_str * vfade);
     }
     if (SF_AAA_DETAIL && vertex_colour && (kind == 9u || kind == 10u) && n.y > 0.85 && mode != CC0_MODE_PLAZA && mode != CC0_MODE_SAND
+        && i32(round(e0.y)) != -14
         && (layer == CC0_L_WOOD_TEXTURED_CONCRETE || layer == CC0_L_CONCRETE_WALL_008 || layer == CC0_L_DIRTY_CONCRETE || layer == CC0_L_CONCRETE_FLOOR_WORN_001)) {
         cc0_promenade_scoring(s, world, n, dpx, dpy);
     }
@@ -5026,8 +5084,9 @@ fn cc0_global_patina(
         }
         mode = u32(cc0_mats[mi * 4u + 1u].w + 0.5) & 15u;
     }
-    // Skip bespoke Dolores optical finishes (glass, ceramic mosaic, park walkways, frosted globes).
-    if (opt_tag == -2 || opt_tag == -3 || opt_tag == -8 || opt_tag == -9) {
+    // Skip bespoke Dolores optical finishes (glass, ceramic mosaic, park walkways, frosted globes)
+    // and Fillmore-Geary seamless weathered carriageway asphalt / poured concrete median (-13, -14).
+    if (opt_tag == -2 || opt_tag == -3 || opt_tag == -8 || opt_tag == -9 || opt_tag == -13 || opt_tag == -14) {
         return;
     }
     // Exclude organic ground, timber siding/planks, roofing membranes, sand, and asphalt layers.

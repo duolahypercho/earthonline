@@ -1387,6 +1387,17 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         // weathering (`--grime`, weathering.wgsl): aged walks, chipped kerbs, a patched and sealed carriageway.
         wx_street(&s, in.world, in.rel, cls, kd_slab, dpx, dpy);
     }
+// sf:OPTICS_PBR+
+    if (wx_level() != 0u && (objects[in.object].kind & 255u) == 11u && cls == SC_ASPHALT) {
+        // (`--optics-pbr`) Subtle sealed/hairline asphalt cracks on overpass & underpass structure decks
+        // (`StructureDeck`), blended cleanly over `sx_deck_weather` without double-darkening.
+        var s_dk = s;
+        let fw_dk = wx_fw(dpx, dpy);
+        wx_cracks(&s_dk, in.world, vec2<f32>(0.0), fw_dk, length(in.rel));
+        s.albedo = mix(s.albedo, s_dk.albedo, 0.65);
+        s.rough = mix(s.rough, s_dk.rough, 0.75);
+    }
+// sf:end
     if (SF_STREET_PBR) {
         sp_street(&s, in.world, in.rel, cls, kd_slab, n_geom, dpx, dpy, in.color); // the physically based street (`--street-pbr`, street_pbr.wgsl)
     }
@@ -1467,6 +1478,79 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
 // sf:end
 // sf:STREETSCAPE_LOOK-
     sky_wet_street(&s, in.world, n_geom, in.aux.y * 6.35, !concrete); // wet ground, puddles, rain rings
+// sf:end
+// sf:OPTICS_PBR+
+    if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02) {
+        let ww_op = smoothstep(0.06, 0.45, skyu.wet.x);
+        if (n_geom.y < 0.85) {
+            // Sloped concrete retaining walls, curbs & underpass banks: dark porous damp runoff
+            // streaks rather than liquid-mercury mirror wetness (`rough >= 0.56`, excluded from RT).
+            let h_run = dot(in.world.xz, vec2<f32>(0.73, 0.68));
+            let run_n = st_noise(vec2<f32>(h_run * 1.8, in.world.y * 0.35)) * 0.65
+                + st_noise(vec2<f32>(h_run * 6.5, in.world.y * 0.85)) * 0.35;
+            let damp_run = smoothstep(0.32, 0.78, run_n) * ww_op;
+            s.albedo = s.albedo * (1.0 - 0.14 * damp_run);
+            s.rough = max(s.rough, mix(0.56, 0.74, 1.0 - damp_run * 0.60));
+            if (sky_w2_on()) {
+                sky_w2_water = 0.0;
+            }
+            if (SKY_CINE_FULL) {
+                sky_streak_w = 0.0;
+                sky_streak_pud = 0.0;
+            }
+        } else if (!concrete && !SF_PHOTOREAL) {
+            // Wet horizontal asphalt: tactile pebbled stone aggregate ridges (`0.34..0.52`, NEVER
+            // melted candle-wax) contrasted against coherent glossy tire-track ruts, curb-gutter
+            // drainage channels, and rain puddle pools (`0.07..0.16`) that crisply reflect the blue
+            // Fillmore Bridge canopy, red taillights, white headlights, and underpass soffit lights.
+            let fw_op = max(length(dpx), length(dpy));
+            let keep_agg = 1.0 - smoothstep(0.015, 0.14, fw_op);
+            let agg_m = st_noise(in.world.xz * 18.0 + vec2<f32>(4.3, 11.7));
+            let agg_f = st_noise(in.world.xz * 44.0 + vec2<f32>(13.1, 6.2));
+            let agg_h = 0.56 * agg_m + 0.44 * agg_f;
+            let kd_op = in.aux.y * 6.35;
+            var rut_w = 0.0;
+            var gutter_w = 0.0;
+            if (kd_op >= 0.0 && SP_LANE_M > 0.0 && SP_TRACK_M > 0.0) {
+                let x_rut = kd_op - ST_GUTTER_WIDTH;
+                if (x_rut > 0.0) {
+                    let lx = x_rut - SP_LANE_M * floor(x_rut / SP_LANE_M) - 0.5 * SP_LANE_M;
+                    let dt = abs(abs(lx) - 0.5 * SP_TRACK_M);
+                    let rut_band = exp(-0.5 * (dt / 0.38) * (dt / 0.38)) * smoothstep(0.0, 0.35, x_rut);
+                    let rut_flow = 0.42 + 0.58 * st_noise(in.world.xz / 4.8 + vec2<f32>(7.1, 3.4));
+                    rut_w = rut_band * rut_flow;
+                }
+                gutter_w = (1.0 - smoothstep(0.05, 0.68, kd_op)) * (0.48 + 0.52 * st_noise(in.world.xz / 3.6 + vec2<f32>(2.3, 9.7)));
+            }
+            let basin_raw = st_noise(in.world.xz / 6.8 + vec2<f32>(5.3, 2.1)) * 0.52
+                + st_noise(in.world.xz / 2.3 + vec2<f32>(1.9, 8.4)) * 0.36
+                + (1.0 - agg_m) * 0.12;
+            let pool_field = clamp(max(basin_raw + 0.24 * rut_w + 0.18 * gutter_w, sp_pond), 0.0, 1.0);
+            let pud_a = smoothstep(0.48, 0.80, pool_field);
+            let deep_pud = smoothstep(0.58, 0.90, pool_field);
+            let damp_r = mix(0.34, 0.52, agg_h);
+            let pud_r = mix(0.16, 0.07, deep_pud);
+            let target_r = mix(damp_r, pud_r, pud_a);
+            let stone_var = 1.0 + ((agg_m - 0.5) * 0.20 + (agg_f - 0.5) * 0.14) * keep_agg * (1.0 - 0.65 * pud_a);
+            s.albedo = s.albedo * stone_var * mix(1.0, mix(0.80, 0.64, pud_a), ww_op);
+            s.rough = mix(s.rough, target_r, ww_op * 0.92);
+            if (keep_agg > 0.01 && pud_a < 0.92) {
+                let gx_o = (st_noise(in.world.xz * 18.0 + vec2<f32>(4.55, 11.7)) - agg_m) * 0.56
+                    + (st_noise(in.world.xz * 44.0 + vec2<f32>(13.38, 6.2)) - agg_f) * 0.44;
+                let gz_o = (st_noise(in.world.xz * 18.0 + vec2<f32>(4.3, 11.95)) - agg_m) * 0.56
+                    + (st_noise(in.world.xz * 44.0 + vec2<f32>(13.1, 6.48)) - agg_f) * 0.44;
+                s.n = normalize(s.n + vec3<f32>(gx_o, 0.0, gz_o) * (0.44 * keep_agg * (1.0 - 0.78 * pud_a)));
+            }
+            s.n = normalize(mix(s.n, n_geom, clamp(0.84 * pud_a * ww_op, 0.0, 0.88)));
+            if (sky_w2_on()) {
+                sky_w2_water = max(sky_w2_water, mix(0.32, 0.96, pud_a) * ww_op);
+            }
+            if (SKY_CINE_FULL && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
+                sky_streak_w = max(sky_streak_w, mix(0.48, 1.0, pud_a) * ww_op);
+                sky_streak_pud = max(sky_streak_pud, pud_a * 0.85 * ww_op);
+            }
+        }
+    }
 // sf:end
 // sf:PHOTOREAL_CITY+
     // Anti-Over-Smoothing coastal-rain surface calibration (card5):
@@ -2335,6 +2419,16 @@ fn sgn_sign(s: ptr<function, Surface>, g: SgnCode, t: vec2<f32>, du: vec2<f32>, 
         let base_sr = mix(0.18, 0.42, s_age) + 0.08 * (drip_n - 0.5);
         let aged_sr = clamp(mix(base_sr, 0.68, grime * 0.72) + 0.16 * frame_ox + 0.14 * bot_dust + 0.24 * brk_rust, 0.16, 0.92);
         (*s).rough = select(aged_sr, mix(aged_sr, (*s).rough, tube), g.mode == SGN_NEON);
+        // Subtle tangent-space normal relief along oxidized frame borders, corner bracket rust, and rain-drip grit.
+        let rel_amp = clamp(brk_rust * 0.55 + frame_ox * 0.42 + grime * 0.26 + bot_dust * 0.22, 0.0, 0.65)
+            * (1.0 - smoothstep(0.015, 0.14, fw));
+        if (rel_amp > 0.005 && length(pu) > 1e-4 && length(pv) > 1e-4) {
+            let tu_s = normalize(pu);
+            let tv_s = normalize(pv);
+            let g_u = st_noise(uv_c * 32.0 + vec2<f32>(0.25 + s_phase * 7.0, 0.0)) - st_noise(uv_c * 32.0 + vec2<f32>(s_phase * 7.0, 0.0));
+            let g_v = st_noise(uv_c * 32.0 + vec2<f32>(s_phase * 7.0, 0.25)) - st_noise(uv_c * 32.0 + vec2<f32>(s_phase * 7.0, 0.0));
+            (*s).n = normalize((*s).n + (tu_s * g_u + tv_s * g_v) * (0.28 * rel_amp));
+        }
         if (g.mode != 0u) {
             // Diffuser age & bottom-lip dust attenuation on illuminated boxes; rare subtly dimmer aged segment on vintage neon.
             var diff_k = mix(1.04, 0.78, s_age) * (1.0 - 0.26 * bot_dust - 0.18 * grime);
@@ -4091,6 +4185,99 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
     }
     // Bridges, landmarks, open spaces, and tagged structures: 4K CC0 PBR detail around their vertex/surface colour.
+    var fg_opt = -1;
+    if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking
+        && cc0_on(CC0_RUN_ON) && (in.material * 4u) < arrayLength(&cc0_mats)) {
+        fg_opt = i32(round(cc0_mats[in.material * 4u].y));
+    }
+    if (fg_opt == -13 && n.y > 0.70) {
+        // Fillmore-Geary inner expressway asphalt (`fillmore-geary:geary-shoulder:asphalt`):
+        // shade with the EXACT city carriageway 4K `asphalt_04` + crack + imperfection + wet-street
+        // pipeline so the inner buffer lanes match adjacent `eo-street` Geary Blvd asphalt seamlessly
+        // in both dry sun and rain-slick night scenes (zero flat light-grey plastic band!).
+        lm_road_or_marking = true;
+        let p = in.world.xz;
+        let gx = dpx.xz;
+        let gy = dpy.xz;
+        let dist_fg = length(frame.cam_pos.xyz - in.world);
+        let near_fg = dist_fg < ST_SCAN_CUTOFF_M;
+        let mean_fg = ST_ASPHALT_MEAN;
+        let mean_r_fg = ST_ASPHALT_MEAN_ROUGH;
+        let mean_ao_fg = ST_ASPHALT_MEAN_AO;
+        let k_fg = 1.0 / ST_ASPHALT_TILE;
+// sf:TAAU-
+        let sg_fg = 1.0;
+// sf:end
+// sf:TAAU+
+        let sg_fg = taau_grad_scale();
+// sf:end
+        var f_fg: StTap;
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
+        if (near_fg && cc0_on(CC0_RUN_STREET)) {
+            cc0_street_asphalt_base(&f_fg, p, gx * sg_fg, gy * sg_fg, in.world, mean_fg, mean_r_fg, mean_ao_fg);
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS+
+            st_scan_cracks(&f_fg, p * k_fg, gx * k_fg, gy * k_fg, in.world, mean_fg, mean_r_fg, mean_ao_fg);
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
+        } else if (near_fg) {
+            f_fg = st_tap(p * k_fg, gx * k_fg, gy * k_fg, 0);
+        } else {
+            f_fg.albedo = mean_fg;
+            f_fg.rough = mean_r_fg;
+            f_fg.ao = mean_ao_fg;
+            f_fg.tn = vec2<f32>(0.0);
+        }
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS-
+        if (near_fg) {
+            f_fg = st_tap(p * k_fg, gx * k_fg, gy * k_fg, 0);
+        } else {
+            f_fg.albedo = mean_fg;
+            f_fg.rough = mean_r_fg;
+            f_fg.ao = mean_ao_fg;
+            f_fg.tn = vec2<f32>(0.0);
+        }
+// sf:end
+        if (near_fg && cc0_on(CC0_RUN_STREET)) {
+            cc0_street_asphalt(&f_fg, p, gx * sg_fg, gy * sg_fg, in.world, -1.0, mean_fg, mean_r_fg, mean_ao_fg);
+        }
+        var amp_fg = ST_ASPHALT_CONTRAST * mix(ST_ASPHALT_FAR_CONTRAST, 1.0, st_fade(ST_ASPHALT_NEAR, ST_ASPHALT_FAR, dist_fg));
+        if (cc0_on(CC0_RUN_STREET)) {
+            amp_fg = min(amp_fg * CC0_ASPHALT_DETAIL_GAIN, 1.0);
+        }
+        var alb_t_fg = mix(vec3<f32>(1.0), clamp(f_fg.albedo / mean_fg, vec3<f32>(ST_ASPHALT_ALBEDO_CLAMP.x), vec3<f32>(ST_ASPHALT_ALBEDO_CLAMP.y)), amp_fg);
+        var r_t_fg = clamp(mix(1.0, f_fg.rough / mean_r_fg, ST_ASPHALT_ROUGH_GAIN), ST_ASPHALT_ROUGH_CLAMP.x, ST_ASPHALT_ROUGH_CLAMP.y);
+        let ao_t_fg = mix(1.0, min(1.0, f_fg.ao / mean_ao_fg), ST_ASPHALT_AO_STRENGTH);
+        var tn_fg = f_fg.tn * ST_ASPHALT_NORMAL;
+        if (near_fg) {
+            let ka_fg = 1.0 / ST_AGG_TILE;
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS-
+            let g_fg = st_tap(p * ka_fg, gx * ka_fg, gy * ka_fg, 0);
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
+            var g_fg: StTap;
+            if (cc0_on(CC0_RUN_STREET)) {
+                g_fg = cc0_street_asphalt_agg(p, gx * sg_fg, gy * sg_fg, mean_fg, mean_r_fg, mean_ao_fg);
+            } else {
+                g_fg = st_tap(p * ka_fg, gx * ka_fg, gy * ka_fg, 0);
+            }
+// sf:end
+            let gamp_fg = ST_AGG_CONTRAST * mix(ST_AGG_FAR_CONTRAST, 1.0, st_fade(ST_AGG_NEAR, ST_AGG_FAR, dist_fg));
+            alb_t_fg = alb_t_fg * mix(vec3<f32>(1.0), clamp(g_fg.albedo / mean_fg, vec3<f32>(ST_AGG_ALBEDO_CLAMP.x), vec3<f32>(ST_AGG_ALBEDO_CLAMP.y)), gamp_fg);
+            r_t_fg = r_t_fg * clamp(mix(1.0, g_fg.rough / mean_r_fg, ST_AGG_ROUGH_GAIN), ST_AGG_ROUGH_CLAMP.x, ST_AGG_ROUGH_CLAMP.y);
+            tn_fg = tn_fg + g_fg.tn * ST_AGG_NORMAL * st_fade(ST_AGG_RELIEF_NEAR, ST_AGG_RELIEF_FAR, dist_fg);
+        }
+        s.albedo = CC0_ASPHALT_TINT * CC0_ASPHALT_ALBEDO * alb_t_fg;
+        s.rough = clamp(ST_ASPHALT_ROUGHNESS * r_t_fg, 0.04, 1.0);
+        s.ao = ao_t_fg;
+        s.n = normalize(n + vec3<f32>(tn_fg.x, 0.0, tn_fg.y));
+        s.metal = 0.0;
+        s.env = ENV_ASPHALT;
+        if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02) {
+            sky_wet_street(&s, in.world, n, -1.0, true);
+        }
+    }
     if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking) {
 // sf:PALACE_LAGOON+
         let palace_part = m.rough_flatten <= -61.0 && m.rough_flatten >= -66.0;
@@ -4107,6 +4294,9 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:PALACE_LAGOON-
         let vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
 // sf:end
+        if (fg_opt == -14 && n.y > 0.70 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02) {
+            sky_wet_street(&s, in.world, n, -1.0, false);
+        }
     }
     // a finish drawn from the scanned facade atlas (`atlasId`): the JS
     // blends two translations of the scan under a world-anchored noise, on the
@@ -4794,16 +4984,117 @@ fn shade(in: VOut) -> vec4<f32> {
         n_light = rm_authored_glass(&s, &m, in.world, ng_out, v, in.object, room, max(length(dpx), length(dpy)));
         glass_canyon = (m.flags & F_BLEND) == 0u && m.params.y < 0.35;
         glass_ng = ng_out;
-    } else if (SF_GLASS_RT && (m.flags & F_GLASS) != 0u && (!SF_HOUSE || (objects[in.object].kind & 0xfffffe00u) == 0u) && !house_finish && frame.copy_step.z < 0.5) {
-        // (`--glass-rt`) Exterior building glazing without a room tag (podium/lobby panes, doors,
-        // canopies, storefronts with `F_GLASS` & `room == 0`): bowed pane normals + crisp Fresnel F0.
+    } else if ((SF_GLASS_RT || SF_OPTICS_PBR) && (m.flags & F_GLASS) != 0u && (!SF_HOUSE || (objects[in.object].kind & 0xfffffe00u) == 0u) && !house_finish && frame.copy_step.z < 0.5) {
+        // (`--glass-rt` / `--optics-pbr`) Exterior glazing without a room tag (podium/lobby panes,
+        // doors, canopies, landmarks, bridges/structures with `F_GLASS` & `room == 0`).
         let okind = objects[in.object].kind & 255u;
-        if (okind == 4u || okind == 5u || okind == 9u || okind == 10u) {
+        let is_arch_glass = okind == 4u || okind == 5u || okind == 9u || okind == 10u || (SF_OPTICS_PBR && (okind == 11u || okind == 12u));
+        if (is_arch_glass) {
             var ng_out = select(face, normalize(n_in), dot(n_in, n_in) > 0.25);
             if (dot(ng_out, v) < 0.0) {
                 ng_out = -ng_out;
             }
-            if (abs(ng_out.y) < 0.72 && s.rough < 0.35) {
+            let is_lam_blue = SF_OPTICS_PBR
+                && (m.flags & F_BLEND) != 0u
+                && (m.flags & F_THIN_GLASS) == 0u
+                && (okind == 9u || okind == 10u || okind == 11u || okind == 12u)
+                && s.albedo.b > max(s.albedo.r, s.albedo.g) * 1.12
+                && s.rough < 0.45;
+            if (is_lam_blue) {
+                // Architectural dark-tinted laminated float glass (Fillmore Bridge Mildred Howard
+                // 3-band smoked slate-navy / muted steel-teal / cool smoked glass walls & canopy):
+                // planar normals, 4K `CC0_L_FILLMORE_GLASS` ceramic-frit roughness/micro-normal
+                // modulation (no synthetic blue saturation boost), physical float-glass F0 = 0.04.
+                n_light = ng_out;
+                s.rough = clamp(min(s.rough, 0.045), 0.028, 0.045);
+                s.metal = 0.0;
+                m.emissive.w = 0.0;
+// sf:OPTICS_PBR+
+                let is_canopy_g = abs(ng_out.y) >= 0.55;
+                let inv_b_g = 1.0 / max(s.albedo.b, 1e-4);
+                let rb_g = s.albedo.r * inv_b_g;
+                let gb_g = s.albedo.g * inv_b_g;
+                let is_bot_cobalt = !is_canopy_g && gb_g < 0.44;
+                let is_mid_cerulean = !is_canopy_g && !is_bot_cobalt && rb_g < 0.24;
+                // Real-world architectural 3-band laminated glass tints calibrated to KartaView 03
+                // & Wikimedia Photos 01/11: cool deep steel-sapphire bottom, muted cerulean middle,
+                // airy smoked ice-slate top, and visibly frosted translucent sea-slate canopy roof
+                // (never neon cyan, never colourless clear glass, and zero fake night self-glow).
+                var band_tint = s.albedo;
+                var band_alpha = clamp(s.alpha, 0.30, 0.56);
+                if (is_canopy_g) {
+                    band_tint = mix(s.albedo, vec3<f32>(0.105, 0.155, 0.168), 0.65);
+                    band_alpha = 0.54;
+                } else if (is_bot_cobalt) {
+                    band_tint = mix(s.albedo, vec3<f32>(0.012, 0.044, 0.118), 0.62);
+                    band_alpha = 0.56;
+                } else if (is_mid_cerulean) {
+                    band_tint = mix(s.albedo, vec3<f32>(0.018, 0.088, 0.165), 0.62);
+                    band_alpha = 0.45;
+                } else {
+                    band_tint = mix(s.albedo, vec3<f32>(0.042, 0.112, 0.172), 0.62);
+                    band_alpha = 0.35;
+                }
+                s.albedo = band_tint;
+                s.alpha = band_alpha;
+                if (is_canopy_g) {
+                    s.rough = 0.22;
+                }
+                if (CC0_L_FILLMORE_GLASS != 0xFFFFFFFFu && cc0_on(CC0_RUN_WALLS)) {
+                    let la_fg = i32(CC0_L_FILLMORE_GLASS);
+                    let ob_g = objects[in.object];
+                    // Left-to-right viewer-aligned horizontal tangent along wall (`cross(+Y, ng_out)`).
+                    let tx_raw = vec3<f32>(ng_out.z, 0.0, -ng_out.x);
+                    let tx_g = select(vec3<f32>(1.0, 0.0, 0.0), normalize(tx_raw), dot(tx_raw, tx_raw) > 1e-4);
+                    let ty_g = select(vec3<f32>(0.0, 1.0, 0.0), normalize(cross(ng_out, tx_g)), is_canopy_g);
+                    let rel_g = in.world - ob_g.min;
+                    let u_fg = dot(rel_g, tx_g) / 10.4;
+                    let ob_h_g = max(ob_g.max.y - ob_g.min.y, 1.8);
+                    var v_fg: f32;
+                    var gx_fg: vec2<f32>;
+                    var gy_fg: vec2<f32>;
+                    if (is_canopy_g) {
+                        v_fg = 0.055 + clamp(abs(dot(rel_g, ty_g)) / 3.6, 0.0, 1.0) * 0.24;
+                        gx_fg = vec2<f32>(dot(dpx, tx_g) / 10.4, dot(dpx, ty_g) * (0.24 / 3.6));
+                        gy_fg = vec2<f32>(dot(dpy, tx_g) / 10.4, dot(dpy, ty_g) * (0.24 / 3.6));
+                    } else {
+                        let v_norm = clamp((ob_g.max.y - in.world.y) / ob_h_g, 0.0, 1.0);
+                        // Clamp strictly inside each band's clear interior so baked horizontal texture
+                        // mullions never double-line against our 3D steel framing.
+                        let v_lo = select(select(0.045, 0.365, is_mid_cerulean), 0.695, is_bot_cobalt);
+                        let v_hi = select(select(0.305, 0.635, is_mid_cerulean), 0.965, is_bot_cobalt);
+                        v_fg = clamp(v_norm, v_lo, v_hi);
+                        gx_fg = vec2<f32>(dot(dpx, tx_g) / 10.4, -dpx.y / ob_h_g);
+                        gy_fg = vec2<f32>(dot(dpy, tx_g) / 10.4, -dpy.y / ob_h_g);
+                    }
+                    let t_fg = cc0_tap(vec2<f32>(u_fg, v_fg), gx_fg, gy_fg, la_fg);
+                    // Suppress the texture's thin metallic mullion grid (`t_fg.metal > 0.05`) so 3D
+                    // stanchions & spider clamps stand clean without misaligned dark stripes.
+                    let seam_fg = smoothstep(0.04, 0.24, t_fg.metal);
+                    let tex_alb = mix(t_fg.alb.rgb, band_tint, seam_fg);
+                    let tex_r = mix(t_fg.rough, 0.05, seam_fg);
+                    let tex_n = t_fg.n * (1.0 - seam_fg);
+                    let raw_frost = smoothstep(0.095, 0.185, tex_r);
+                    let frost_k = select(raw_frost, mix(0.55, 0.92, raw_frost), is_canopy_g);
+                    // Extract restrained luminance patina & neutral ceramic-frit etching contrast from
+                    // the 4K map without injecting bright cyan paint into clear float glass.
+                    let tex_luma = lk_luma(tex_alb);
+                    let patina = mix(0.84, 1.16, clamp(tex_luma * 2.2, 0.0, 1.0));
+                    let frit_col = select(vec3<f32>(0.095, 0.125, 0.155), vec3<f32>(0.145, 0.195, 0.205), is_canopy_g);
+                    s.albedo = mix(band_tint * patina, frit_col, frost_k * select(0.30, 0.42, is_canopy_g));
+                    s.rough = select(mix(0.032, 0.19, frost_k), mix(0.16, 0.28, frost_k), is_canopy_g);
+                    s.alpha = clamp(band_alpha + 0.08 * frost_k, 0.28, 0.64);
+                    s.ao = mix(s.ao, clamp(mix(t_fg.ao, 1.0, seam_fg), 0.78, 1.0), 0.55);
+                    let n_etched = normalize(ng_out + (tx_g * tex_n.x + ty_g * tex_n.y) * 0.15);
+                    n_light = select(ng_out, n_etched, dot(n_etched, v) > 0.02);
+                }
+// sf:end
+                s.n = n_light;
+// sf:WINDOW_SUNLIGHT+
+                lk_win_f0 = 0.04;
+// sf:end
+                lk_laminated_glass = true;
+            } else if (abs(ng_out.y) < 0.72 && s.rough < 0.35) {
                 n_light = rm_blender_pane_normal(in.world, ng_out, objects[in.object].lod_group);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
@@ -4812,7 +5103,15 @@ fn shade(in: VOut) -> vec4<f32> {
                 s.rough = clamp(min(s.rough, 0.048), 0.018, 0.048);
                 m.emissive.w = 0.0;
 // sf:WINDOW_SUNLIGHT+
-                lk_win_f0 = select(0.115, 0.22, m.params.y >= 0.35 || okind == 9u || okind == 10u);
+                if (SF_OPTICS_PBR) {
+                    // Physical architectural float-glass Fresnel (F0 = 0.04 -> two-interface ~7.7%
+                    // on transparent landmark/structure glass; restrained 0.074..0.120 on opaque coated glass)
+                    // replacing the legacy 0.22 chrome-mirror override on landmarks.
+                    let base_f0 = select(0.074, 0.120, m.params.y >= 0.35);
+                    lk_win_f0 = select(base_f0, 0.04, (m.flags & F_BLEND) != 0u && (okind == 9u || okind == 10u || okind == 11u || okind == 12u));
+                } else {
+                    lk_win_f0 = select(0.115, 0.22, m.params.y >= 0.35 || okind == 9u || okind == 10u);
+                }
                 if (SF_PHOTOREAL) {
                     // Architectural IGU lobby/podium glazing (card3): dark realistic head-on glass
                     // with restrained Fresnel reflections instead of 22% chrome mirror opacity.
@@ -4840,6 +5139,21 @@ fn shade(in: VOut) -> vec4<f32> {
     if (SF_FACADE_CLUTTER && kit_object && (m.flags & F_GLASS) == 0u && in.aux.y > 0.5 && (fa_run() & 256u) == 0u) {
         fc = fc_glow(s.albedo, in.aux.y, in.world, in.normal);
         fc_on = true;
+// sf:AGED_SIGNS+
+        if (SF_AGED_SIGNS) {
+            // Subtle coastal grime roughness & tangent-space surface relief on fascia/blade sign faces.
+            let sh_s = fract(sin(dot(floor(in.world.xz * 0.5), vec2<f32>(127.1, 311.7))) * 43758.5453);
+            let d_s = st_noise(vec2<f32>((in.world.x + in.world.z) * 5.2 + sh_s * 9.0, in.world.y * 1.9));
+            s.rough = clamp(mix(s.rough, mix(0.24, 0.66, smoothstep(0.32, 0.82, d_s)), 0.55), 0.18, 0.90);
+            let keep_s = 1.0 - smoothstep(0.015, 0.14, max(length(dpx), length(dpy)));
+            let ts_x = vec3<f32>(-s.n.z, 0.0, s.n.x);
+            if (keep_s > 0.01 && dot(ts_x, ts_x) > 1e-4) {
+                let gx_s = st_noise(vec2<f32>((in.world.x + in.world.z) * 14.0 + 0.25, in.world.y * 4.5)) - st_noise(vec2<f32>((in.world.x + in.world.z) * 14.0, in.world.y * 4.5));
+                let gy_s = st_noise(vec2<f32>((in.world.x + in.world.z) * 14.0, in.world.y * 4.5 + 0.25)) - st_noise(vec2<f32>((in.world.x + in.world.z) * 14.0, in.world.y * 4.5));
+                s.n = normalize(s.n + (normalize(ts_x) * gx_s + vec3<f32>(0.0, 1.0, 0.0) * gy_s) * (0.14 * keep_s));
+            }
+        }
+// sf:end
     }
     if (sgn_on) {
         fc = sgn_sign(&s, sgn, in.ft * SGN_UV_SPAN + SGN_UV_MIN, ft_du * SGN_UV_SPAN, ft_dv * SGN_UV_SPAN, in.world, in.normal, dpx, dpy, objects[in.object].lod_group);

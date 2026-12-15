@@ -159,11 +159,13 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     out.normal = nw;
     out.uv = uv;
     out.color = srgb_decode(color.rgb);
+// po:on+
     if (SF_LUMINAIRES && color.a < 0.9 && !is_leaf) {
         // (`--luminaires`) a district light's lit glass: its radiance (`pr_lamp_glass`) in the colour
         // (a leaf's alpha is its card id, not glass: eo-render props_lib2.rs `arbor_mesh`)
         out.color = pr_lamp_glass(color, inst, pos, normalize(look.cam_pos.xyz - world));
     }
+// po:end
 // sl:on+
     // (`--signal-light`; props.rs `signal_light_select` keeps this block or the next)
     out.glass = vec4<f32>(0.0);
@@ -185,10 +187,12 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     }
 // sl:end
 // sl:off+
+// po:on+
     if (SF_SIGNAL_SPILL && inst.model == PR_SIGNAL_HEAD && (materials[material].flags & PR_LENS) != 0u) {
         // (`--signal-spill`) a signal lens's radiance (`pr_signal_lens`) in the colour (a lens's albedo is 0)
         out.color = pr_signal_lens(materials[material].flags, inst, normalize(look.cam_pos.xyz - world));
     }
+// po:end
 // sl:end
     out.material = material;
     out.inst = idx;
@@ -1444,8 +1448,9 @@ fn pr_palm(s: ptr<function, Surface>, inst: PrInstance, local: vec3<f32>, uv: ve
 // (their units per lux carry the practicals' gain: the caller takes look_light's off).
 // INFERRED (`LUM_PANE_SHARE`): a lantern's clear or seeded glass returns a tenth
 // of its lamp's luminance over the pane (frosted glass would be the whole).
-const LUM_PANE_SHARE: f32 = 0.1;
 const PR_LAMP_GLOW: u32 = 1048576u; // props_lib P_LAMP_GLOW (1 << 20)
+// po:on+
+const LUM_PANE_SHARE: f32 = 0.1;
 fn pr_lamp_glass(c: vec4<f32>, inst: PrInstance, local: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     if ((skyu.flags.x & LUM_BIT) == 0u) {
         return vec3<f32>(0.0);
@@ -1486,6 +1491,7 @@ fn pr_signal_lens(flags: u32, inst: PrInstance, v: vec3<f32>) -> vec3<f32> {
     let i = NT_SIGNAL_CD[k] * nt_lobe(v, pr_rot(inst.yaw, vec3<f32>(0.0, 0.0, 1.0)), NT_SIGNAL_V, NT_SIGNAL_H);
     return NT_SIGNAL_RGB[k] * i / NT_SIGNAL_LENS_M2 * skyu.bloom_w2.z;
 }
+// po:end
 // sl:on+
 
 // ---- (`--signal-light`) the lenses and the pedestrian faces as lights (props.rs `signal_light_wgsl`) ----
@@ -1895,13 +1901,15 @@ fn pr_aged_edge_sdf(pm: vec2<f32>, w_m: f32, h_m: f32, shape: u32) -> vec4<f32> 
 
 // Cellular Voronoi retroreflective sheeting micro-crazing cracks + analytic tangent-space normal
 // gradient (zero extra neighbor loops!) + subtle 4.5 mm micro-prismatic sheeting cell grain.
+// Widened distance fade (`0.008..0.075`) so fine crazing & delamination read crisply at 3..18 m
+// without 1-px sub-pixel shimmer.
 // Returns `vec4(crack_mask, crack_grad.x, crack_grad.y, micro_prism)`.
 fn pr_aged_crazing(pm: vec2<f32>, seed: vec4<f32>, fw: f32) -> vec4<f32> {
-    let ck = 1.0 - smoothstep(0.0032, 0.026, fw);
+    let ck = 1.0 - smoothstep(0.008, 0.075, fw);
     if (ck <= 0.004) {
         return vec4<f32>(0.0);
     }
-    let cell_m = mix(0.044, 0.027, seed.x);
+    let cell_m = mix(0.048, 0.030, seed.x);
     let warp = (vec2<f32>(
         st_noise(pm * 17.5 + vec2<f32>(seed.z * 11.3, seed.w * 7.1)),
         st_noise(pm * 17.5 + vec2<f32>(seed.w * 15.7 + 4.3, seed.x * 9.2)),
@@ -1935,12 +1943,12 @@ fn pr_aged_crazing(pm: vec2<f32>, seed: vec4<f32>, fw: f32) -> vec4<f32> {
     let en = ev / el;
     // Exact perpendicular distance (in cell units) to the Voronoi crazing crack seam.
     let ridge = max(dot(0.5 * (v1 + v2), en), 0.0);
-    let half_w = max(0.036 + 0.026 * seed.x, fw / cell_m * 0.85);
-    let crack = (1.0 - smoothstep(half_w * 0.25, half_w * 1.45, ridge)) * ck;
-    let lip = smoothstep(0.0, half_w * 0.60, ridge) * (1.0 - smoothstep(half_w * 0.60, half_w * 2.25, ridge)) * ck;
+    let half_w = max(0.042 + 0.030 * seed.x, fw / cell_m * 0.92);
+    let crack = (1.0 - smoothstep(half_w * 0.25, half_w * 1.55, ridge)) * ck;
+    let lip = smoothstep(0.0, half_w * 0.60, ridge) * (1.0 - smoothstep(half_w * 0.60, half_w * 2.35, ridge)) * ck;
     let grad = en * lip;
     // 4.5 mm diamond micro-prismatic sheeting cell pattern on intact surfaces.
-    let pk = 1.0 - smoothstep(0.0007, 0.0044, fw);
+    let pk = 1.0 - smoothstep(0.0010, 0.0065, fw);
     let prism = abs(sin((pm.x + pm.y) * 220.0)) * abs(sin((pm.x - pm.y) * 220.0)) * pk;
     return vec4<f32>(crack, grad.x, grad.y, prism);
 }
@@ -1999,7 +2007,7 @@ fn pr_aged_sign_front(
 ) {
     let pm = vec2<f32>(su * w_m, sv * h_m);
     let fw = max(length(dpx), length(dpy));
-    let keep = 1.0 - smoothstep(0.005, 0.052, fw);
+    let keep = 1.0 - smoothstep(0.010, 0.085, fw);
     let raw_seed = pr_aged_seed(seed_pos, seed_var, inst.model);
     // Align per-instance shader age & rust subtly with 3D GLB wear tier (`0=aged`, `1=rusty`, `2=battered`)
     // while keeping every sign uniquely seeded by its world position (never clone twins).
@@ -2007,6 +2015,29 @@ fn pr_aged_sign_front(
     let rust_boost = select(select(0.0, 0.22, wear_tier == 1u), 0.10, wear_tier == 2u);
     let seed = vec4<f32>(clamp(raw_seed.x + age_boost, 0.18, 1.0), clamp(raw_seed.y + rust_boost, 0.18, 1.0), raw_seed.z, raw_seed.w);
     let wet = select(0.0, smoothstep(0.05, 0.50, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
+    let up_dir = vec3<f32>(0.0, 1.0, 0.0);
+
+    // Optional 4K baked coastal sign-wear PBR detail map (`CC0_L_AGED_SIGN_DETAIL` via `uv4k`).
+    var tex_rel = 1.0;
+    var tex_rough = -1.0;
+    var tex_metal = 0.0;
+    var tex_ao = 1.0;
+    var tex_n = vec2<f32>(0.0);
+    if (CC0_L_AGED_SIGN_DETAIL != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
+        let l_sd = i32(CC0_L_AGED_SIGN_DETAIL);
+        let flip_x = select(1.0, -1.0, seed.z > 0.5);
+        let uv_sd = vec2<f32>(select(su, 1.0 - su, seed.z > 0.5), 1.0 - sv);
+        let gdx = vec2<f32>(dot(dpx, right_dir) * flip_x / w_m, -dot(dpx, up_dir) / h_m);
+        let gdy = vec2<f32>(dot(dpy, right_dir) * flip_x / w_m, -dot(dpy, up_dir) / h_m);
+        let sd_t = cc0_tap(uv_sd, gdx, gdy, l_sd);
+        let sd_mean = max(cc0_lmean(l_sd).w, 0.05);
+        let sd_l = dot(sd_t.alb.rgb, CC0_LUMA) / sd_mean;
+        tex_rel = mix(1.0, clamp(sd_l, 0.72, 1.24), (0.45 + 0.35 * seed.x) * keep);
+        tex_rough = sd_t.rough;
+        tex_metal = sd_t.metal;
+        tex_ao = mix(1.0, clamp(sd_t.ao, 0.55, 1.0), 0.72 * keep);
+        tex_n = vec2<f32>(sd_t.n.x * flip_x, sd_t.n.y) * (0.28 * keep);
+    }
 
     // Exact shape-aware perimeter distance (handles rectangles, STOP octagons, crosswalk diamonds, school pentagons).
     let esdf = pr_aged_edge_sdf(pm, w_m, h_m, shape);
@@ -2035,25 +2066,50 @@ fn pr_aged_sign_front(
     let red_dom = smoothstep(0.05, 0.22, (*s).albedo.r - max((*s).albedo.g, (*s).albedo.b));
     let yel_dom = smoothstep(0.06, 0.20, min((*s).albedo.r, (*s).albedo.g) - (*s).albedo.b);
     let grn_dom = smoothstep(0.03, 0.14, (*s).albedo.g - max((*s).albedo.r, (*s).albedo.b));
-    var alb = (*s).albedo;
-    alb = mix(alb, mix(alb, vec3<f32>(0.48, 0.24, 0.23), 0.46), red_dom * chalk * 0.34);
-    alb = mix(alb, mix(alb, vec3<f32>(0.52, 0.45, 0.25), 0.44), yel_dom * chalk * 0.32);
-    alb = mix(alb, mix(alb, vec3<f32>(0.18, 0.26, 0.22), 0.38), grn_dom * chalk * 0.26);
-    alb = mix(alb, vec3<f32>(luma * 0.86 + 0.095), chalk * 0.16 * ink_guard);
+    var alb = (*s).albedo * mix(1.0, tex_rel, 0.42 + 0.58 * ink_guard);
+    alb = mix(alb, mix(alb, vec3<f32>(0.50, 0.25, 0.24), 0.52), red_dom * chalk * 0.40);
+    alb = mix(alb, mix(alb, vec3<f32>(0.54, 0.47, 0.26), 0.48), yel_dom * chalk * 0.36);
+    alb = mix(alb, mix(alb, vec3<f32>(0.19, 0.27, 0.23), 0.42), grn_dom * chalk * 0.30);
+    alb = mix(alb, vec3<f32>(luma * 0.86 + 0.095), chalk * 0.18 * ink_guard);
 
-    // 2. Substrate-accurate aluminum perimeter chipping & coastal SF salt haze (chalky matte light-grey/white, NEVER orange).
+    // 2. Substrate-accurate aluminum perimeter chipping, fresh bare-aluminum scratch gouges & coastal salt haze
+    //    (oxidized aluminum borders are chalky matte light-grey/white 0.84..0.92, NEVER orange;
+    //    fresh metal gouges glint bare aluminum metallic 0.82 / roughness 0.25!).
     let en = st_noise(pm * 25.0 + vec2<f32>(seed.z * 19.0, seed.x * 7.0)) * 0.58
         + st_noise(pm * 72.0 + vec2<f32>(seed.y * 13.0, seed.w * 29.0)) * 0.42;
-    let chip_w = (0.004 + 0.013 * seed.x) * (0.42 + 0.98 * smoothstep(0.28, 0.78, en));
-    let edge_ox = (1.0 - smoothstep(0.0018, chip_w + fw * 0.5, edge_m)) * (0.48 + 0.52 * keep);
-    let peel_lip = smoothstep(0.18, 0.52, edge_ox) * (1.0 - smoothstep(0.52, 0.86, edge_ox)) * keep;
-    let fresh_al = smoothstep(0.76, 0.91, en) * (1.0 - smoothstep(0.0, 0.0048 + fw * 0.4, edge_m)) * keep;
+    let chip_w = (0.006 + 0.020 * seed.x) * (0.42 + 1.04 * smoothstep(0.26, 0.76, en));
+    let edge_ox = (1.0 - smoothstep(0.0018, chip_w + fw * 0.55, edge_m)) * (0.50 + 0.50 * keep);
+    let peel_lip = smoothstep(0.16, 0.52, edge_ox) * (1.0 - smoothstep(0.52, 0.86, edge_ox)) * keep;
+    var fresh_al = smoothstep(0.74, 0.90, en) * (1.0 - smoothstep(0.0, 0.0056 + fw * 0.45, edge_m)) * keep;
+    // Sparse diagonal bare-aluminum scratch gouge on weathered street signs (`3..18 m` readable)
+    var scratch_grad = vec2<f32>(0.0);
+    if (seed.x > 0.34 && keep > 0.01) {
+        let sc_c = vec2<f32>(mix(0.22, 0.78, fract(seed.z * 5.3)), mix(0.24, 0.76, fract(seed.w * 7.7))) * vec2<f32>(w_m, h_m);
+        let sc_ang = mix(-0.95, 0.95, fract(seed.y * 9.1));
+        let sca = cos(sc_ang);
+        let ssa = sin(sc_ang);
+        let sd_q = pm - sc_c;
+        let s_along = sd_q.x * sca + sd_q.y * ssa;
+        let s_perp = -sd_q.x * ssa + sd_q.y * sca;
+        let s_len = mix(0.055, min(0.19, w_m * 0.34), seed.x);
+        let s_hw = max(0.0022, fw * 0.55);
+        let s_mask = (1.0 - smoothstep(s_len * 0.38, s_len * 0.52, abs(s_along)))
+            * (1.0 - smoothstep(s_hw * 0.35, s_hw * 1.45, abs(s_perp)))
+            * (0.55 + 0.45 * st_noise(vec2<f32>(s_along * 45.0, seed.z * 13.0)))
+            * keep * (0.28 + 0.72 * ink_guard);
+        fresh_al = max(fresh_al, clamp(max(s_mask, tex_metal * keep), 0.0, 1.0));
+        let s_lip = smoothstep(s_hw * 0.25, s_hw * 1.1, abs(s_perp)) * (1.0 - smoothstep(s_hw * 1.1, s_hw * 2.5, abs(s_perp)))
+            * (1.0 - smoothstep(s_len * 0.38, s_len * 0.52, abs(s_along))) * keep;
+        scratch_grad = vec2<f32>(-ssa, sca) * (sign(s_perp) * s_lip * 0.28);
+    } else if (tex_metal > 0.05) {
+        fresh_al = max(fresh_al, clamp(tex_metal * keep, 0.0, 1.0));
+    }
     let salt_n = st_noise(pm * 46.0 + vec2<f32>(seed.z * 23.0, 4.1));
-    let salt_rim = (1.0 - smoothstep(0.008, 0.090, edge_m)) * smoothstep(0.45, 0.84, salt_n) * (0.30 + 0.48 * seed.x);
+    let salt_rim = (1.0 - smoothstep(0.008, 0.095, edge_m)) * smoothstep(0.44, 0.84, salt_n) * (0.30 + 0.50 * seed.x);
     let al_oxide_col = vec3<f32>(0.56, 0.57, 0.565) * (0.90 + 0.18 * en);
-    alb = mix(alb, al_oxide_col, edge_ox * 0.80);
-    alb = alb * (1.0 - 0.24 * peel_lip);
-    alb = mix(alb, vec3<f32>(0.68, 0.70, 0.72), fresh_al * 0.76);
+    alb = mix(alb, al_oxide_col, edge_ox * 0.84);
+    alb = alb * (1.0 - 0.28 * peel_lip);
+    alb = mix(alb, vec3<f32>(0.72, 0.74, 0.76), fresh_al * 0.82);
     alb = mix(alb, vec3<f32>(0.60, 0.61, 0.59), salt_rim * 0.16 * ink_guard);
 
     // 3. Millimeter-exact steel bolt/clamp positions driving downward gravity iron-oxide rust streaks
@@ -2125,26 +2181,28 @@ fn pr_aged_sign_front(
     if (in_reach) {
         if (seed.w < 0.30) {
             let side_r = fract(seed.z * 7.3) > 0.5;
-            let sc_c = vec2<f32>(select(0.11, 0.89, side_r) * w_m, (0.075 + 0.045 * fract(seed.y * 5.1)) * h_m);
-            let ang = (fract(seed.x * 11.3) - 0.5) * 0.30;
+            // Tuck strictly into the blank lower outer corner border margin so stickers never overlap text/glyphs.
+            let sc_c = vec2<f32>(select(0.075, 0.925, side_r) * w_m, (0.055 + 0.025 * fract(seed.y * 5.1)) * h_m);
+            let ang = (fract(seed.x * 11.3) - 0.5) * 0.22;
             let ca = cos(ang);
             let sa = sin(ang);
             let q = pm - sc_c;
             let qr = vec2<f32>(q.x * ca - q.y * sa, q.x * sa + q.y * ca);
-            let half_s = vec2<f32>(min(0.024, w_m * 0.075), min(0.014, h_m * 0.052));
+            let half_s = vec2<f32>(min(0.020, w_m * 0.055), min(0.012, h_m * 0.040));
             let sd = max(abs(qr.x) - half_s.x, abs(qr.y) - half_s.y);
             let st_n = st_noise(qr * 85.0 + seed.z * 11.0);
             let is_tape_only = seed.w > 0.17 || is_white_field > 0.45;
+            let strict_guard = smoothstep(0.35, 0.85, ink_guard);
             if (is_tape_only) {
                 // Faded translucent tape/adhesive outline remnant (dust-trapped gummy perimeter).
                 let rim_t = smoothstep(-0.007, -0.001, sd) * (1.0 - smoothstep(0.0, 0.004 + fw * 0.5, sd));
                 let body_t = (1.0 - smoothstep(-0.002, 0.002 + fw * 0.5, sd)) * smoothstep(0.32, 0.78, st_n);
-                tape_res = clamp(rim_t * 0.85 + body_t * 0.38, 0.0, 1.0) * (0.55 + 0.45 * keep);
-                alb = mix(alb, alb * 0.80 + vec3<f32>(0.10, 0.095, 0.085), tape_res * 0.56 * (0.15 + 0.85 * ink_guard));
+                tape_res = clamp(rim_t * 0.85 + body_t * 0.38, 0.0, 1.0) * (0.55 + 0.45 * keep) * strict_guard;
+                alb = mix(alb, alb * 0.80 + vec3<f32>(0.10, 0.095, 0.085), tape_res * 0.56);
             } else {
-                // Sun-bleached peeling corner sticker (restricted strictly to lower corner margin).
-                sticker = (1.0 - smoothstep(-0.002, 0.003 + fw * 0.5, sd)) * (0.55 + 0.45 * keep) * (0.15 + 0.85 * ink_guard);
-                sticker_lip = smoothstep(-0.007, 0.002, sd) * (1.0 - smoothstep(0.002, 0.006, sd)) * keep * (0.15 + 0.85 * ink_guard);
+                // Sun-bleached peeling corner sticker (strictly ink-guarded so zero legend ink is ever overlapped).
+                sticker = (1.0 - smoothstep(-0.002, 0.003 + fw * 0.5, sd)) * (0.55 + 0.45 * keep) * strict_guard;
+                sticker_lip = smoothstep(-0.007, 0.002, sd) * (1.0 - smoothstep(0.002, 0.006, sd)) * keep * strict_guard;
                 let st_tint = select(vec3<f32>(0.62, 0.59, 0.52), vec3<f32>(0.54, 0.60, 0.62), fract(seed.z * 13.1) > 0.5);
                 alb = mix(alb, st_tint * (0.88 + 0.18 * st_n), sticker * 0.82);
                 alb = alb * (1.0 - 0.24 * sticker_lip);
@@ -2158,32 +2216,36 @@ fn pr_aged_sign_front(
     }
 
     // 7. Roughness-first PBR contrast:
-    //    glossy-satin intact retroreflective sheeting (0.20..0.32) with micro-prism shimmer
-    //    vs matte chalked UV-faded paint (0.65..0.82), crazing cracks (0.82..0.90),
-    //    chalky oxidized aluminum edges (0.82..0.90), and rough bolt rust (0.87..0.95).
+    //    glossy-satin intact retroreflective sheeting (0.18..0.28) with micro-prism shimmer
+    //    vs matte chalked UV-faded paint (0.72..0.85), greasy top-rim soot drips (0.45..0.65),
+    //    crazing cracks (0.84..0.90), chalky oxidized aluminum edges (0.84..0.92),
+    //    rough bolt rust (0.88..0.95), and bright scratched aluminum gouges (0.25).
     let sheen_n = st_noise(pm * 6.8 + vec2<f32>(seed.z * 7.1, 2.3));
     let prism_r = (cz.w - 0.25) * 0.06 * (1.0 - chalk * 0.8);
-    var rough = select(mix(0.20, 0.31, sheen_n), mix(0.26, 0.38, sheen_n), is_overhead && fa < 1.0) + prism_r;
-    rough = mix(rough, mix(0.65, 0.82, sheen_n), chalk * 0.78);
-    rough = mix(rough, mix(0.46, 0.65, drip_n), grime * 0.74);
-    rough = mix(rough, 0.74, scuff * 0.68);
-    rough = mix(rough, 0.86, craze * 0.82);
+    var rough = select(mix(0.18, 0.28, sheen_n), mix(0.24, 0.35, sheen_n), is_overhead && fa < 1.0) + prism_r;
+    if (tex_rough >= 0.0) {
+        rough = mix(rough, clamp(tex_rough, 0.18, 0.90), (0.38 + 0.32 * seed.x) * keep);
+    }
+    rough = mix(rough, mix(0.72, 0.85, sheen_n), chalk * 0.82);
+    rough = mix(rough, mix(0.45, 0.65, drip_n), grime * 0.76);
+    rough = mix(rough, 0.76, scuff * 0.70);
+    rough = mix(rough, 0.88, craze * 0.86);
     rough = mix(rough, 0.44, tape_res * 0.65);
-    rough = mix(rough, mix(0.82, 0.90, en), edge_ox * 0.90);
-    rough = mix(rough, 0.32, fresh_al * 0.82);
+    rough = mix(rough, mix(0.84, 0.92, en), edge_ox * 0.92);
+    rough = mix(rough, 0.25, fresh_al * 0.88);
     rough = min(0.96, rough + 0.18 * salt_rim);
-    rough = mix(rough, mix(0.87, 0.95, rust_n), rust_vis * 0.94);
+    rough = mix(rough, mix(0.88, 0.95, rust_n), rust_vis * 0.95);
     rough = mix(rough, 0.88, max(sticker, bird) * 0.90);
     if (paint_bolts) {
-        rough = mix(rough, mix(0.46, 0.84, seed.y * 0.7), bolt_head * 0.88);
+        rough = mix(rough, mix(0.44, 0.84, seed.y * 0.7), bolt_head * 0.88);
         rough = mix(rough, 0.72, bolt_wash * 0.80);
     }
-    rough = mix(rough, min(rough, 0.23), wet * 0.56 * (1.0 - clamp(max(rust_vis, edge_ox) + craze * 0.6, 0.0, 1.0)));
+    rough = mix(rough, min(rough, 0.22), wet * 0.56 * (1.0 - clamp(max(rust_vis, edge_ox) + craze * 0.6, 0.0, 1.0)));
     rough = sqrt(min(rough * rough + min(0.42 * pr_dn, 0.16), 0.94));
 
     var metal = 0.04;
     metal = mix(metal, 0.05, edge_ox);
-    metal = mix(metal, 0.76, fresh_al);
+    metal = mix(metal, 0.82, fresh_al);
     if (paint_bolts) {
         metal = mix(metal, mix(0.56, 0.12, seed.y * 0.75), bolt_head);
     }
@@ -2191,18 +2253,19 @@ fn pr_aged_sign_front(
 
     // 8. Tangent-space micro-bump normal relief:
     //    embossed aluminum border bead, peeling edge-chip lip, analytic Voronoi crazing crack
-    //    grooves, rust pitting, bolt washer bevel, and subtle sheet oil-canning.
-    let up_dir = vec3<f32>(0.0, 1.0, 0.0);
-    let oil_can = (su - 0.5) * 0.022 * (seed.x - 0.35) + (sv - 0.5) * 0.014 * (seed.y - 0.5);
+    //    grooves, bare-aluminum scratch gouges, 4K scan relief, rust pitting, and sheet oil-canning.
+    let oil_can = (su - 0.5) * 0.025 * (seed.x - 0.35) + (sv - 0.5) * 0.016 * (seed.y - 0.5);
     // Embossed perimeter border bead (~1.4..2.4 cm inside true sign silhouette; raised ridge).
     let has_emboss = select(0.0, 1.0, min(w_m, h_m) > 0.22);
     let bead_d = (edge_m - 0.018) / 0.0055;
-    let bead_slope = clamp(-bead_d, -1.0, 1.0) * exp(-bead_d * bead_d * 1.6) * 0.14 * has_emboss * keep;
-    let peel_slope = (peel_lip * 0.24) + (sticker_lip * 0.16);
-    let pit_n = (st_noise(pm * 88.0 + seed.zz * 9.0) - 0.5) * (rust_vis * 0.18 + edge_ox * 0.12) * keep;
-    let craze_bump = cz.yz * (craze_zone * craze_field_k * 0.28 * (0.20 + 0.80 * ink_guard));
+    let bead_slope = clamp(-bead_d, -1.0, 1.0) * exp(-bead_d * bead_d * 1.6) * 0.20 * has_emboss * keep;
+    let peel_slope = (peel_lip * 0.32) + (sticker_lip * 0.18);
+    let pit_n = (st_noise(pm * 88.0 + seed.zz * 9.0) - 0.5) * (rust_vis * 0.20 + edge_ox * 0.14) * keep;
+    let craze_bump = cz.yz * (craze_zone * craze_field_k * 0.34 * (0.20 + 0.80 * ink_guard));
     let grad_2d = edge_dir * (bead_slope + peel_slope)
         + craze_bump
+        + scratch_grad
+        + tex_n
         + vec2<f32>(oil_can + pit_n, oil_can * 0.6 - pit_n * 0.8);
     let nb = normalize((*s).n + right_dir * grad_2d.x + up_dir * grad_2d.y);
     if (all(nb == nb)) {
@@ -2212,7 +2275,7 @@ fn pr_aged_sign_front(
     (*s).albedo = alb;
     (*s).rough = rough;
     (*s).metal = metal;
-    (*s).ao = (*s).ao * (1.0 - 0.24 * top_rim - 0.20 * select(0.0, bolt_head, paint_bolts) - 0.14 * rust_vis * 0.5 - 0.18 * craze * 0.6);
+    (*s).ao = (*s).ao * tex_ao * (1.0 - 0.24 * top_rim - 0.20 * select(0.0, bolt_head, paint_bolts) - 0.16 * rust_vis * 0.5 - 0.20 * craze * 0.6);
 
     // 9. Night retroreflection attenuated inversely by wear, crazing, rust, chalk & grime
     //    (headlights & streetlamps reveal aged patches cleanly against glowing intact sheeting).
@@ -2253,7 +2316,7 @@ fn pr_aged_sign_back(
 ) {
     let pm = vec2<f32>(su * w_m, sv * h_m);
     let fw = max(length(dpx), length(dpy));
-    let keep = 1.0 - smoothstep(0.005, 0.052, fw);
+    let keep = 1.0 - smoothstep(0.010, 0.085, fw);
     let raw_seed = pr_aged_seed(seed_pos, seed_var, inst.model);
     // Align per-instance shader age & rust subtly with 3D GLB wear tier (`0=aged`, `1=rusty`, `2=battered`)
     // while keeping every sign uniquely seeded by its world position (never clone twins).
@@ -2261,6 +2324,29 @@ fn pr_aged_sign_back(
     let rust_boost = select(select(0.0, 0.22, wear_tier == 1u), 0.10, wear_tier == 2u);
     let seed = vec4<f32>(clamp(raw_seed.x + age_boost, 0.18, 1.0), clamp(raw_seed.y + rust_boost, 0.18, 1.0), raw_seed.z, raw_seed.w);
     let wet = select(0.0, smoothstep(0.05, 0.50, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
+    let up_dir = vec3<f32>(0.0, 1.0, 0.0);
+
+    // Optional 4K baked coastal sign-wear PBR detail map (`CC0_L_AGED_SIGN_DETAIL` via `uv4k`).
+    var tex_rel = 1.0;
+    var tex_rough = -1.0;
+    var tex_metal = 0.0;
+    var tex_ao = 1.0;
+    var tex_n = vec2<f32>(0.0);
+    if (CC0_L_AGED_SIGN_DETAIL != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
+        let l_sd = i32(CC0_L_AGED_SIGN_DETAIL);
+        let flip_x = select(1.0, -1.0, seed.z > 0.5);
+        let uv_sd = vec2<f32>(select(su, 1.0 - su, seed.z > 0.5), 1.0 - sv);
+        let gdx = vec2<f32>(dot(dpx, right_dir) * flip_x / w_m, -dot(dpx, up_dir) / h_m);
+        let gdy = vec2<f32>(dot(dpy, right_dir) * flip_x / w_m, -dot(dpy, up_dir) / h_m);
+        let sd_t = cc0_tap(uv_sd, gdx, gdy, l_sd);
+        let sd_mean = max(cc0_lmean(l_sd).w, 0.05);
+        let sd_l = dot(sd_t.alb.rgb, CC0_LUMA) / sd_mean;
+        tex_rel = mix(1.0, clamp(sd_l, 0.72, 1.24), (0.45 + 0.35 * seed.x) * keep);
+        tex_rough = sd_t.rough;
+        tex_metal = sd_t.metal;
+        tex_ao = mix(1.0, clamp(sd_t.ao, 0.55, 1.0), 0.72 * keep);
+        tex_n = vec2<f32>(sd_t.n.x * flip_x, sd_t.n.y) * (0.28 * keep);
+    }
     let esdf = pr_aged_edge_sdf(pm, w_m, h_m, shape);
     let edge_m = esdf.x;
     let d_top = esdf.w;
@@ -2538,12 +2624,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // the species' leaf albedo.
         albedo_tex = vec4<f32>(vec3<f32>(dot(albedo_tex.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * m.params.w), albedo_tex.a);
     }
+// pc:on+
 // lsh:on+
     if (pr_lsh.x > 0.0) {
         // (`--leaf-shapes`) a drawn leaf or stem (`pr_lsh_cut`): the species' colour, its surface below
         albedo_tex = vec4<f32>(1.0);
     }
 // lsh:end
+// pc:end
     let v = normalize(frame.cam_pos.xyz - in.world);
     var n = normalize(in.normal);
     if (dot(in.normal, in.normal) < 1e-8) {
@@ -2570,12 +2658,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     s.ao = 1.0;
     s.n = n;
     s.alpha = 1.0;
+// pc:on+
 // lsh:on+
     if (allow_cut && pr_lsh.x > 0.0) {
         // (`--leaf-shapes`) the drawn leaf's faces, veins and tilt (props_leaf_shapes.wgsl)
         pr_lsh_surface(&s, &leaf_through, n, dot(in.normal, v) < 0.0, dpx, dpy, duvx, duvy);
     } else
 // lsh:end
+// pc:end
     if (box_leaf) {
         // The waxy upper cuticle is darker and smoother. The lower surface
         // scatters more light. Keep vein thickness attached to each leaf UV.
@@ -2718,9 +2808,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
     }
     // Tactile warning pads, rear-yard fences/items, signal/pedestrian heads, and luminaire glass
-    // are strictly opaque (`allow_cut == false`). Guarding them with `!allow_cut` lets Apple Metal's
-    // LLVM optimizer eliminate ~800 lines of opaque-only IR from `prop-cutout` / `prop-cutout-fade`.
-// op:on+
+    // are strictly opaque (`allow_cut == false`).
+// po:on+
     if (!allow_cut && inst.model == PR_TACTILE_PAD && (pr.mode.z & PR_F_DOMES) != 0u && pr.dome.z > 0.0) {
         // the truncated dome grid (DETECTABLE_WARNING_PAD: pitch, base, height),
         // as a normal detail in the pad's own metres, faded out where a pixel spans a pitch.
@@ -2756,10 +2845,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             }
         }
     }
-// op:end
+// po:end
     if (inst.model == PR_TREE_BASIN) {
         pr_basin(&s, inst, in.local, in.world, dlx, dly, dpx, dpy);
     }
+// po:on+
 // yd:on+
     if (!allow_cut && inst.model == PR_YARD_FENCE) {
         pr_fence(&s, inst, in.local, dlx, dly); // a rear-yard fence's boards (props_yards.wgsl, `--yard-detail`)
@@ -2779,8 +2869,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.ao = s.ao * pr_chain_sky(inst); // the sky past the decks overhead
     }
 // cl:end
+// po:end
     m.emissive = vec4<f32>(0.0);
-// op:on+
+// po:on+
 // sl:on+
     // (`--signal-light`) a lens's, a face's or a lit visor's pixel, marked for the bounce (`PR_SL_AO_MARK`).
     // Collapse the mutually-exclusive lens / ped-face / visor paths into a single `pr_sl_hot` and
@@ -2921,10 +3012,10 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.albedo = m.base.rgb * albedo_tex.rgb * 0.3;
     }
     } // !allow_cut (opaque-only signals, visors, luminaires)
-// op:end
     // (`--night-photometry`) a lens's radiance is solved in display terms (x 1 / exposure):
     // look_light's practicals' gain does not apply to it (it lit the dark aspects).
     m.emissive = vec4<f32>(m.emissive.rgb / lk_practical_gain(), 0.0);
+// po:end
     if (inst.model >= PR_VEG_BASE + PR_VEG_GRASS && inst.model < PR_VEG_BASE + PR_VEG_ROCK && (m.flags & PR_TEX) != 0u) {
         // the ground cover's blades: the atlas cell's own shading near (blade by blade),
         // its mean from 6 m to 25 m. What survives the alpha test far off is the
@@ -3244,6 +3335,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     s.rough = 0.72;
                 }
             }
+// po:on+
             if (SF_GAME_CINEMATIC && inst.model >= PR_SB_PLANT_BASE && inst.model < PR_SB_PLANT_END) {
                 // (`--game-cinematic`) Terraced switchback botanicals (evaluated AFTER `PR_BLADE_PBR`
                 // so switchback leaves keep calibrated translucency & cavity AO): 3D micro-floret
@@ -3298,6 +3390,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     s.albedo = s.albedo * mix(1.0, 0.78, sb_wet);
                 }
             }
+// po:end
         }
     }
     // Golden Gate Park close-up botanicals, mallard plumage, and park furniture micro-PBR.
@@ -3428,7 +3521,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             blade_t = s.albedo * vec3<f32>(1.04, 0.72, 0.54) * 0.78;
             blade_velvet = vec3<f32>(0.42, 0.28, 0.20);
         }
-    } else if (pr_mallard(inst)) {
+    }
+// po:on+
+    else if (pr_mallard(inst)) {
         let fw = length(dpx) + length(dpy);
         let fk = 1.0 - smoothstep(0.002, 0.018, fw);
         let is_drake = inst.model == PR_HUMMINGBIRD + 1u;
@@ -3478,7 +3573,6 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.rough = clamp(s.rough + 0.08 * (cast_g - 0.5) + base_grime * 0.45, 0.28, 0.82);
         }
     }
-// op:on+
     if (!allow_cut && (m.flags & PR_ROCK) != 0u) {
         // rock grain: two octaves of value noise in world metres (mottle and
         // pitting), on the albedo and as a bump on the normal, faded out where
@@ -3605,7 +3699,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.albedo = s.albedo * mix(vec3<f32>(0.94, 0.96, 1.00), vec3<f32>(1.06, 1.02, 0.94), bseed) * mix(0.88, 1.0, root_f);
         s.rough = clamp(s.rough, 0.78, 0.98);
     }
-// op:end
+// po:end
 // sf:FOLIAGE|PALM+
     var palm_leaf = -1.0;
 // sf:end
@@ -3638,6 +3732,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let is_wild_shrub = (inst.model >= PR_VEG_BASE + 3u && inst.model < PR_VEG_BASE + PR_VEG_GRASS)
             || (inst.model >= PR_VEG_BASE + PR_VEG_MOUND && inst.model < PR_VEG_BASE + PR_VEG_MOUND_END)
             || (inst.model >= PR_VEG_BASE + PR_VEG_SPECIES && inst.model < PR_VEG_BASE + PR_VEG_SPECIES_END);
+// po:on+
         if (inst.model == PR_TACTILE_PAD) {
             // Tone down overly loud canary-yellow ADA tactile curb pads with realistic SF
             // street dust, subtle tire/foot wear, and matte polymer roughness (`05b`).
@@ -3649,6 +3744,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.albedo = mix(mix(s.albedo, muted_ochre, 0.58), street_dust, dust_w);
             s.rough = max(s.rough, 0.78);
         }
+// po:end
         if ((m.flags & PR_LEAF) != 0u) {
             // (`--leaf-palette`, `SF_AAA_LEAF_PALETTE`; look.rs `AAA_LEAF_PALETTE`)
             if (SF_AAA_LEAF_PALETTE && !box_leaf) {
@@ -3799,7 +3895,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     s.rough = sqrt(min(ar * ar + min(0.50 * pr_dn, 0.20), 0.92));
                     s.albedo = s.albedo * (0.90 + 0.14 * grain);
                 }
-            } else {
+            }
+// po:on+
+            else {
                 // Bitmask dispatch for poles/cabinets (`0,1,4,12,20,33,34`), enamel lamps/hoods
                 // (`2,3,18,19`), hydrants (`9,25`), and sidewalk hardware (`10,11,13..17,22..24,29`).
                 let mbit = select(0u, 1u << mid, mid < 32u);
@@ -3869,6 +3967,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     }
                 }
             }
+// po:end
         }
     }
 // sf:end
@@ -4531,7 +4630,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let trans = look.key.xyz * (blade_t * sss_term + s.albedo * velvet_rim) * sh * blade_day / LK_PI + sky_trans;
         c = vec4<f32>(c.rgb + trans * (1.0 - fog), c.a);
     }
-// op:on+
+// po:on+
 // sl:on+
     if (!allow_cut && PR_SIGNAL_LIGHT && sl_mark) {
         // (`--signal-light`) the screen-space bounce (surfaces_ao.wgsl) takes this pixel's light no
@@ -4540,15 +4639,18 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         c = vec4<f32>(c.rgb, PR_SL_AO_MARK);
     }
 // sl:end
-// op:end
+// po:end
     return c;
 }
 
+// po:on+
 @fragment
 fn prop_fs(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     return pr_shade(in, front, false);
 }
+// po:end
 
+// pc:on+
 // Alpha-tested parts: the JS foliage material's alpha test (leaf cards), and
 // (props2) the sign face's outline on a plate.
 fn pr_cut(in: PrOut) {
@@ -4642,25 +4744,31 @@ fn prop_fs_cut(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) ve
     pr_cut(in);
     return pr_shade(in, front, true);
 }
+// pc:end
 
+// po:on+
 @fragment
 fn prop_fs_fade(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     pr_fade_test(in);
     return pr_shade(in, front, false);
 }
+// po:end
 
+// pc:on+
 @fragment
 fn prop_fs_cut_fade(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     pr_fade_test(in);
     pr_cut(in);
     return pr_shade(in, front, true);
 }
+// pc:end
 
 struct PrIdsOut {
     @location(0) color: vec4<f32>,
     @location(1) ids: vec2<u32>,
 };
 
+// po:on+
 // The authored normal-incidence reflectance and grazing response blend with the
 // completed HDR scene. The opaque cabin and skipper stay visible through the pane.
 fn pr_marine_glass(in: PrOut) -> vec4<f32> {
@@ -4682,7 +4790,9 @@ fn prop_fs_marine_glass(in: PrOut) -> @location(0) vec4<f32> {
 fn prop_fs_marine_glass_ids(in: PrOut) -> PrIdsOut {
     return PrIdsOut(pr_marine_glass(in), vec2<u32>(0xfffffffdu, in.material));
 }
+// po:end
 
+// pc:on+
 @fragment
 fn prop_fs_cut_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     pr_cut(in);
@@ -4691,7 +4801,9 @@ fn prop_fs_cut_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     out.ids = vec2<u32>(0xfffffffdu, in.material);
     return out;
 }
+// pc:end
 
+// po:on+
 @fragment
 fn prop_fs_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     var out: PrIdsOut;
@@ -4708,7 +4820,9 @@ fn prop_fs_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     out.ids = vec2<u32>(0xfffffffdu, in.material);
     return out;
 }
+// po:end
 
+// pc:on+
 @fragment
 fn prop_fs_cut_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     pr_fade_test(in);
@@ -4718,3 +4832,4 @@ fn prop_fs_cut_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsO
     out.ids = vec2<u32>(0xfffffffdu, in.material);
     return out;
 }
+// pc:end
