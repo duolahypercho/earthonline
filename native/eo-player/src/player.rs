@@ -554,6 +554,12 @@ impl Player {
             self.blend.vehicles.extend(self.vehicles.iter().map(|v| v.pose(world)));
         }
         let dt = tuning::FIXED_STEP_S;
+        let previous = world.water_motion.take();
+        if self.swim_options.rigid_bodies || self.swim_options.motion {
+            let mut water = previous.unwrap_or_default();
+            water.advance(self, world, dt);
+            world.water_motion = Some(water);
+        }
         self.fixed_step_inner(world, input, dt);
         // the swimmer's sea clock moves on with the step (swim.rs)
         if let Some(w) = &mut self.swim_water {
@@ -751,7 +757,12 @@ impl Player {
             self.sprint_held_s = 0.;
             self.sprint = 0.;
             self.ground_speed = self.character.feet().distance(feet) / dt;
-            self.facing_yaw = self.yaw;
+            let v = self.swim.stroke;
+            let heading = if self.swim_options.motion && v.x.hypot(v.z) > 0.2 { v.x.atan2(v.z) } else { self.yaw };
+            let turn = heading - self.facing_yaw;
+            self.facing_yaw = if self.swim_options.motion {
+                self.facing_yaw + turn.sin().atan2(turn.cos()).clamp(-4.0 * dt, 4.0 * dt)
+            } else { heading };
             return;
         }
         let (x, z) = momentum::stick_world(input.move_x, input.move_y * self.pitch.cos(), self.yaw);
@@ -792,8 +803,10 @@ impl Player {
         };
         let before = self.character.feet();
         let (wx_speed_scale, wx_push_x, wx_push_z) = self.weather.on_foot_modifiers(before.x, before.z, lx, lz);
-        let eff_speed = target_speed * wx_speed_scale;
-        let (mut dx, mut dz) = self.momentum.step(lx * eff_speed + wx_push_x, lz * eff_speed + wx_push_z, dt, input.aim || crouched, before.x, before.z);
+        let (eff_speed, water) = if self.swim_options.motion {
+            crate::swim::wade(self, world, before, target_speed * wx_speed_scale)
+        } else { (target_speed * wx_speed_scale, DVec3::ZERO) };
+        let (mut dx, mut dz) = self.momentum.step(lx * eff_speed + wx_push_x + water.x, lz * eff_speed + wx_push_z + water.z, dt, input.aim || crouched, before.x, before.z);
         // (`Character::jump_assist`; off, a Jump only from the ground as before)
         if let Some(start) = self.character.jump_step(input.jump && !crouched, speed::JUMP_MPS) {
             self.jump_counts.jumps_started += 1;
@@ -1508,6 +1521,11 @@ impl Player {
 
     fn rig_camera(&mut self, world: &CollisionWorld, swimming: bool, frame_dt: f64, aspect: f64, interior: bool, ceiling_y: Option<f64>) -> CameraView {
         if swimming {
+            if self.swim_options.motion {
+                let mut view = self.walk_camera(world, frame_dt, interior, ceiling_y);
+                view.roll = self.swim.tilt[1] * 0.35;
+                return view;
+            }
             return crate::swim::view(self);
         }
         match self.mode {

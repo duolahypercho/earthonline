@@ -78,6 +78,55 @@ fn forward() -> StepInput {
 }
 
 #[test]
+fn drift_does_not_start_a_stroke_and_a_swimmer_glides_after_a_pull() {
+    let k = eo_water::ground_scale();
+    let at = DVec3::new(-5310.3664 * k, SEA - 1.1, -4556.6784 * k);
+    let mut w = world(Deep, at);
+    let mut p = Player::new(at, 0.0);
+    p.swim_options = SwimOptions::local_play();
+    p.tide_mps = 1.2;
+    step(&mut p, &mut w, StepInput::default(), 180);
+    assert!(p.swim.active && p.character.feet().x > at.x + 1.0);
+    assert_eq!(p.swim.effort, 0.0);
+    assert_eq!(p.swim.stroke, DVec3::ZERO);
+    p.tide_mps = 0.0;
+    step(&mut p, &mut w, forward(), 1);
+    let first = p.swim.stroke.length();
+    step(&mut p, &mut w, forward(), 240);
+    let speed = p.swim.stroke.length();
+    assert!(first > 0.0 && first < 0.2 && speed > 1.0 && speed < 1.7);
+    let release = p.character.feet();
+    step(&mut p, &mut w, StepInput::default(), 30);
+    assert!((p.character.feet() - release).length() > 0.1);
+    assert!(p.swim.stroke.length() < speed);
+    step(&mut p, &mut w, StepInput::default(), 600);
+    assert!(p.swim.stroke.length() < 0.1);
+}
+
+#[test]
+fn a_floating_car_drifts_in_both_directions_before_it_floods() {
+    use eo_player::vehicle::VehicleModel;
+    let k = eo_water::ground_scale();
+    let at = DVec3::new(-5310.3664 * k, SEA, -4556.6784 * k);
+    for tide in [1.2, -1.2] {
+        let mut w = world(Deep, at);
+        let mut p = Player::new(at, 0.0);
+        p.swim_options = SwimOptions::local_play();
+        p.tide_mps = tide;
+        p.spawn_config.model = VehicleModel::Sedan;
+        let i = p.spawn_vehicle(&mut w, at.x, at.z, 0.0);
+        p.enter_vehicle(i);
+        let body = p.vehicles[i].body;
+        w.physics.bodies[body].set_translation(at.as_vec3().to_array().into(), true);
+        for _ in 0..240 {
+            p.fixed_step(&mut w, &StepInput::default());
+        }
+        let delta = p.position(&w) - at;
+        assert!(delta.x * tide.signum() > 0.4 && delta.y > -2.0, "{tide}: {delta:?}");
+    }
+}
+
+#[test]
 fn without_a_switch_the_swim_is_as_before() {
     // the same inputs with the options all off and with a sea and a tide set: the same feet
     let start = DVec3::new(0.0, SEA - 4.0, 120.0);
@@ -229,7 +278,8 @@ fn two_runs_of_a_float_are_the_same() {
 #[test]
 fn the_tide_carries_a_swimmer_in_the_gate_and_one_can_swim_against_a_weak_one() {
     // the channel dive site, under the bridge's jet: 90 m of water
-    let site = DVec3::new(-6638.0, SEA - eo_player::swim::DRAFT_M, -5696.0);
+    let scale = eo_water::ground_scale();
+    let site = DVec3::new(-5310.3664 * scale, SEA - eo_player::swim::DRAFT_M, -4556.6784 * scale);
     let flood = eo_water::current::flood_dir();
     let drifted = |tide: f64, stroke: f64| {
         let mut w = world(Deep, site);
@@ -349,4 +399,105 @@ fn a_swimmer_starting_deep_hangs_where_it_is() {
     let f = step(&mut p, &mut w, StepInput::default(), 240);
     assert!(p.is_swimming(&w) && !p.swim.floating);
     assert!((f[f.len() - 1].y - start.y).abs() < 1e-9, "{}", f[f.len() - 1].y);
+}
+
+#[test]
+fn local_divers_move_with_swell_but_a_deeper_diver_feels_less_of_it() {
+    let ocean = open_sea();
+    let travel = |depth: f64| {
+        let start = DVec3::new(-14000., SEA - depth, 0.);
+        let mut w = world(Deep, start);
+        let mut p = Player::new(start, 0.);
+        p.swim_options = SwimOptions::local_play();
+        p.set_swim_water(ocean.clone(), 10.);
+        let poses = step(&mut p, &mut w, StepInput::default(), 90);
+        assert!(p.swim.active && !p.swim.floating);
+        poses.windows(2).map(|v| v[1].distance(v[0])).sum::<f64>()
+    };
+    let shallow = travel(5.);
+    let deep = travel(55.);
+    assert!(shallow > 0.01 && deep < 0.5 * shallow, "shallow {shallow}, deep {deep}");
+}
+
+#[test]
+fn a_passing_car_pushes_a_resting_swimmer_without_input() {
+    let start = DVec3::new(0., SEA - 1.1, 0.);
+    let mut w = world(Deep, start);
+    let mut p = Player::new(start, 0.);
+    p.swim_options = SwimOptions::local_play();
+    let i = p.spawn_vehicle(&mut w, -4., -5., 0.);
+    let body = p.vehicles[i].body;
+    let rb = &mut w.physics.bodies[body];
+    rb.set_translation([-4., SEA as f32, -5.].into(), true);
+    rb.set_linvel([0., 0., 6.].into(), true);
+    let poses = step(&mut p, &mut w, StepInput::default(), 150);
+    assert!(p.swim.active && p.swim.floating);
+    assert_eq!(p.swim.stroke, DVec3::ZERO);
+    let travel = poses.iter().map(|pos| (*pos - start).with_y(0.).length()).fold(0., f64::max);
+    assert!(travel > 0.001 && travel < 0.5, "wake displacement {travel}");
+}
+
+#[test]
+fn arm_pulls_leave_a_wake_in_the_water_behind_the_swimmer() {
+    let start = DVec3::new(0., SEA - 1.1, 0.);
+    let mut w = world(Deep, start);
+    let mut p = Player::new(start, 0.);
+    p.swim_options = SwimOptions::local_play();
+    step(&mut p, &mut w, forward(), 150);
+    let field = w.water_motion.as_ref().unwrap().window.as_ref().unwrap();
+    let wake = field.read([0., 0.], 0.);
+    assert!(wake.turbulence > 0. && wake.velocity[1].abs() > 1e-6);
+}
+
+/// A renderer can visit other columns first. That must never change the
+/// trajectory seen by a swimmer sharing the sea with a car and a boat.
+#[test]
+fn mixed_water_traffic_is_independent_of_column_access_order() {
+    use harbour::{Fleet, Hull, Moored};
+    let scale = eo_water::ground_scale();
+    let at = DVec3::new(-5310.3664 * scale, SEA - 1.1, -4556.6784 * scale);
+    let run = |other_reader: bool| {
+        let sea = open_sea();
+        let mut w = world(Deep, at);
+        let fleet = Fleet {
+            boats: vec![Moored {
+                hull: Hull { loa: 3.37, beam: 1.27, mass_kg: 378. },
+                pos: [at.x + 6., at.z], heading: 0., motor: None,
+            }],
+            sea_y: SEA,
+            ..Default::default()
+        };
+        w.set_harbour(Arc::new(fleet), sea.clone(), 0.);
+        w.stream_harbour(at);
+        let mut player = Player::new(at, 0.);
+        player.swim_options = SwimOptions::local_play();
+        player.set_swim_water(sea.clone(), 0.);
+        player.tide_mps = -0.6;
+        let i = player.spawn_vehicle(&mut w, at.x - 6., at.z - 3., 0.);
+        let car = player.vehicles[i].body;
+        let start = DVec3::new(at.x - 6., SEA, at.z - 3.);
+        w.physics.bodies[car].set_translation(start.as_vec3().to_array().into(), true);
+        w.physics.bodies[car].set_linvel([0., 0., 3.].into(), true);
+        let mut poses = Vec::new();
+        let mut ms = Vec::new();
+        for tick in 0..600 {
+            if other_reader {
+                let t = player.swim_water.as_ref().unwrap().time;
+                let _ = sea.sample(at.x + (tick % 17) as f64, at.z, t);
+            }
+            let before = std::time::Instant::now();
+            player.fixed_step(&mut w, &forward());
+            ms.push(before.elapsed().as_secs_f64() * 1000.);
+            let boats = w.harbour.as_ref().unwrap().poses(&w.physics);
+            assert!(player.swim.active && w.water_motion.as_ref().unwrap().window.is_some());
+            assert_eq!(boats.len(), 1);
+            poses.push((player.character.feet(), boats[0].1, w.physics.bodies[car].translation().to_array()));
+        }
+        ms.sort_by(f64::total_cmp);
+        eprintln!("mixed water steps (other reader {other_reader}): median {:.4} p95 {:.4} max {:.4} ms", ms[300], ms[570], ms[599]);
+        poses
+    };
+    let cold = run(false);
+    let warm = run(true);
+    for (one, two) in cold.iter().zip(&warm) { assert_eq!(one, two); }
 }

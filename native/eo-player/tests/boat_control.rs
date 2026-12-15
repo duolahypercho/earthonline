@@ -37,8 +37,12 @@ fn basin(motor: Option<Motor>) -> CollisionWorld {
 }
 
 fn basin_with(hull: Hull, motor: Option<Motor>, interior: Option<Arc<BoatInterior>>) -> CollisionWorld {
+    basin_at(hull, motor, interior, DVec3::ZERO)
+}
+
+fn basin_at(hull: Hull, motor: Option<Motor>, interior: Option<Arc<BoatInterior>>, at: DVec3) -> CollisionWorld {
     let mut world = CollisionWorld::new(Arc::new(Basin), Arc::new(BuildingSet::empty()), 1);
-    world.load_blocking(DVec3::ZERO, 80.0);
+    world.load_blocking(at, 80.0);
     let plan = waves::Plan::new(&waves::sea_state(12.0, [0.0, 0.0], 0.0));
     let spectrum = waves::build(&plan, &waves::gaussians());
     let sea = Sea::new(
@@ -46,12 +50,12 @@ fn basin_with(hull: Hull, motor: Option<Motor>, interior: Option<Arc<BoatInterio
         Arc::new(Basin),
     );
     let fleet = Fleet {
-        boats: vec![Moored { hull, pos: [0.0, 0.0], heading: std::f64::consts::FRAC_PI_2, motor }],
+        boats: vec![Moored { hull, pos: [at.x, at.z], heading: std::f64::consts::FRAC_PI_2, motor }],
         sea_y: 0.0,
         interiors: interior.map(|layout| (0, layout)).into_iter().collect(),
     };
     world.set_harbour(Arc::new(fleet), sea, 0.0);
-    world.stream_harbour(DVec3::ZERO);
+    world.stream_harbour(at);
     world.step_physics();
     world
 }
@@ -62,6 +66,24 @@ fn press(p: &mut Player, w: &mut CollisionWorld, map: &mut ActionMap, keys: &[&s
     for _ in 0..ticks {
         let frame = map.resolve(&mut raw, FIXED_STEP_S, false);
         p.fixed_step(w, &StepInput::from_frame(&frame));
+    }
+}
+
+#[test]
+fn an_unpowered_drift_reverses_with_the_tide_after_casting_off() {
+    let k = eo_water::ground_scale();
+    let at = DVec3::new(-5310.3664 * k, HULL.freeboard(), -4556.6784 * k);
+    for tide in [1.2, -1.2] {
+        let mut w = basin_at(HULL, Some(Motor::Jet), None, at);
+        let mut p = Player::new(at, 0.0);
+        p.swim_options = eo_player::swim::SwimOptions::local_play();
+        p.tide_mps = tide;
+        let mut map = ActionMap::default();
+        press(&mut p, &mut w, &mut map, &["KeyF"], 1);
+        assert_eq!(p.mode, Mode::Boating(0));
+        press(&mut p, &mut w, &mut map, &[], 480);
+        let delta = p.position(&w) - at;
+        assert!(delta.x * tide.signum() > 0.5, "{tide}: {delta:?}");
     }
 }
 
@@ -406,4 +428,18 @@ fn the_helm_can_be_released_and_retaken_while_the_motor_yacht_coasts() {
     p.fixed_step(&mut w, &helm_button);
     assert_eq!(p.mode, Mode::Boating(0));
     assert!(p.piloted_boat(&w).unwrap().forward_speed() > 1.5);
+}
+
+#[test]
+fn an_accelerating_boat_leaves_a_propagating_wake() {
+    let mut w = basin(Some(Motor::Jet));
+    let mut p = Player::new(DVec3::new(0., HULL.freeboard(), 0.), 0.);
+    p.swim_options = eo_player::swim::SwimOptions::local_play();
+    let mut map = ActionMap::default();
+    press(&mut p, &mut w, &mut map, &["KeyF"], 1);
+    assert_eq!(p.mode, Mode::Boating(0));
+    press(&mut p, &mut w, &mut map, &["KeyW"], 90);
+    let field = w.water_motion.as_ref().unwrap().window.as_ref().unwrap();
+    let wake = field.read([2., 0.], 0.);
+    assert!(wake.height.abs() > 1e-5 && wake.velocity[0].abs() > 1e-5, "wake {}", wake.height);
 }

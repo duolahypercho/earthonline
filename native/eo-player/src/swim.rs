@@ -94,17 +94,30 @@ pub struct SwimOptions {
     /// `--swim-rocks`: the habitat's drawn stones are solid (`SwimRocks`).
     #[serde(default)]
     pub rocks: bool,
+    /// Stroke propulsion, wading drag and the local avatar's swimming pose.
+    #[serde(default)]
+    pub motion: bool,
+    /// Share the wave and current feed with cars and boats, independently of swim toggles.
+    #[serde(default)]
+    pub rigid_bodies: bool,
 }
 
 impl SwimOptions {
+    /// The local game's defaults. A bare controller (including network play)
+    /// still works without any ocean data.
+    pub fn local_play() -> Self {
+        Self { waves: true, current: true, surge: true, entry: true, rocks: true, motion: true, rigid_bodies: true }
+    }
+
     /// Whether the body's swimming is kept as state (a body switch on) rather
     /// than read from its place each time (as before). (`rocks` only adds colliders.)
     pub fn stateful(&self) -> bool {
-        self.waves || self.current || self.surge || self.entry
+        self.waves || self.current || self.surge || self.entry || self.motion
     }
 }
 
 /// The drawn sea the swimmer floats on and its clock (s): the water's.
+#[derive(Clone)]
 pub struct SwimWater {
     pub sea: Arc<Sea>,
     pub time: f64,
@@ -123,6 +136,9 @@ pub struct SurfAt {
 /// the weather's share of a storm (the surf's height grows with it).
 pub trait Surge: Send + Sync {
     fn at(&self, x: f64, z: f64, t: f64, storm: f64) -> Option<SurfAt>;
+    fn over_bed(&self, x: f64, z: f64, t: f64, storm: f64, _depth: f64) -> Option<SurfAt> {
+        self.at(x, z, t, storm)
+    }
 }
 
 /// The swimmer's state between steps (part of `PlayerState`).
@@ -134,6 +150,11 @@ pub struct SwimState {
     pub floating: bool,
     /// The float's vertical speed (m/s).
     pub heave_vel: f64,
+    /// Stroke velocity relative to the water. Drifting alone never starts a crawl.
+    pub stroke: DVec3,
+    /// One cycle per pair of arm pulls, shared by propulsion, wake and pose.
+    pub phase: f64,
+    pub effort: f64,
     /// The drawn surface's horizontal displacement where the float was last step (m).
     pub shift: Option<[f64; 2]>,
     /// The head's pitch up and roll (camera convention: right side down) (rad).
@@ -165,12 +186,12 @@ fn sample(p: &Player, x: f64, z: f64) -> Option<eo_water::sea::Sample> {
 }
 
 /// (`--swim-surge`) The drawn surf at the body.
-fn surf(p: &Player, x: f64, z: f64) -> Option<SurfAt> {
+fn surf(p: &Player, x: f64, z: f64, depth: f64) -> Option<SurfAt> {
     if !p.swim_options.surge {
         return None;
     }
     let (sg, w) = (p.swim_surge.as_ref()?, p.swim_water.as_ref()?);
-    sg.at(x, z, w.time, p.swim_storm)
+    sg.over_bed(x, z, w.time, p.swim_storm, depth)
 }
 
 /// (any switch) Start or stop swimming at the start of a fixed step.
@@ -182,14 +203,19 @@ pub(crate) fn update_active(p: &mut Player, world: &CollisionWorld) {
         None => false,
         Some((floor, still)) => {
             let depth = still - floor;
-            let top = still + sample(p, feet.x, feet.z).map_or(0.0, |s| s.height) + surf(p, feet.x, feet.z).map_or(0.0, |s| s.height);
-            near_surface = feet.y >= top - DRAFT_M - FLOAT_REACH_M;
+            let top = if world.ground.inland_water(feet.x, feet.z) || feet.y > still + 1.0 {
+                still
+            } else {
+                still + sample(p, feet.x, feet.z).map_or(0.0, |s| s.height)
+                    + surf(p, feet.x, feet.z, depth).map_or(0.0, |s| s.height)
+            };
+            near_surface = feet.y >= top.min(still) - DRAFT_M - FLOAT_REACH_M;
             if was {
                 // out where the still water is too shallow to float in, or the body is out of the water
                 let leave = if p.swim_options.entry { LEAVE_DEPTH_M } else { ENTER_DEPTH_M };
                 // (the float's feet are its draft under the water; a lagging float in a falling
                 // trough comes nearer, so only feet within OUT_OF_WATER_M of the top are out of it)
-                depth > leave && feet.y >= floor - 0.35 && feet.y <= top - OUT_OF_WATER_M
+                depth > leave && feet.y >= floor - 0.35 && (feet.y <= top - OUT_OF_WATER_M || (p.swim.floating && feet.y <= still + 1.0))
             } else {
                 // in as before
                 depth > ENTER_DEPTH_M && feet.y <= still - 1.09 && feet.y >= floor - 0.35
@@ -204,6 +230,45 @@ pub(crate) fn update_active(p: &mut Player, world: &CollisionWorld) {
     }
 }
 
+/// Submerged legs slow a wader and intercept the passing bore before the
+/// water is deep enough to swim. Dry ground and decks keep normal locomotion.
+pub(crate) fn wade(p: &Player, world: &CollisionWorld, feet: DVec3, speed: f64) -> (f64, DVec3) {
+    let Some((floor, still)) = world.ground.water_column(feet.x, feet.z) else { return (speed, DVec3::ZERO) };
+    let wet = ((still - feet.y) / ENTER_DEPTH_M).clamp(0.0, 1.0);
+    if wet == 0.0 { return (speed, DVec3::ZERO); }
+    let mut drift = DVec3::ZERO;
+    if !world.ground.inland_water(feet.x, feet.z) {
+        let depth = still - floor;
+        if let Some(env) = &world.water_motion {
+            let local = env.local(feet, still);
+            drift += DVec3::new(local.velocity[0], 0., local.velocity[1]);
+        }
+        if let Some(s) = surf(p, feet.x, feet.z, depth) {
+            drift += DVec3::new(s.push[0], 0.0, s.push[1]);
+        }
+        if p.swim_options.current {
+            let [x, z] = eo_water::current::velocity(feet.x, feet.z, p.tide_mps, depth, feet.y - floor + BODY_MID_M);
+            drift += DVec3::new(x, 0.0, z);
+        }
+    }
+    // Inferred stance resistance, easing toward free drift at chest depth.
+    (speed / (1.0 + 2.5 * wet * wet), drift * wet * wet)
+}
+
+/// Thrust opposed by linear and quadratic drag. The existing stroke speeds
+/// are the steady speeds in still water. Gains and cadence are inferred.
+/// Two pulls per cycle, with a short glide between them.
+fn propel(s: &mut SwimState, target: DVec3, dt: f64) -> DVec3 {
+    let speed = target.length();
+    let effort = (speed / STROKE_MPS).min(1.0);
+    s.effort += (effort - s.effort) * (1.0 - (-dt / 0.24).exp());
+    s.phase = (s.phase + dt * (0.46 + 0.29 * speed) * std::f64::consts::TAU).rem_euclid(std::f64::consts::TAU);
+    let drag = |v: f64| 1.7 + 0.8 * v;
+    let pulse = 1.0 - 0.18 * (2.0 * s.phase).cos();
+    s.stroke = (s.stroke + target * (dt * drag(speed) * pulse)) / (1.0 + dt * drag(s.stroke.length()));
+    s.stroke
+}
+
 /// (any switch) One fixed step of the swimmer.
 pub(crate) fn step(p: &mut Player, world: &CollisionWorld, input: &StepInput, dt: f64) {
     let o = p.swim_options;
@@ -214,9 +279,23 @@ pub(crate) fn step(p: &mut Player, world: &CollisionWorld, input: &StepInput, dt
     let stroke = DVec3::new(x, vertical, z).clamp_length_max(1.) * speed;
     let column = world.ground.water_column(feet.x, feet.z);
     let still = column.map_or(eo_water::SEA_LEVEL_Y, |c| c.1);
-    let sea = sample(p, feet.x, feet.z);
-    let surf_here = surf(p, feet.x, feet.z);
-    let level = still + sea.map_or(0.0, |s| s.height) + surf_here.map_or(0.0, |s| s.height) - DRAFT_M;
+    let marine = !world.ground.inland_water(feet.x, feet.z);
+    let at = feet + DVec3::Y * BODY_MID_M;
+    let env = world.water_motion.as_ref().filter(|e| marine && o.motion && e.flags != 0);
+    let local = env.map_or_else(Default::default, |e| e.local(at, still));
+    let mut orbital = DVec3::ZERO;
+    let mut stokes = DVec3::ZERO;
+    let sea = if let Some(e) = env {
+        p.swim_water.as_ref().filter(|_| o.waves).map(|w| {
+            let depth = column.map_or(100., |(bed, top)| top - bed);
+            let (s, v, u) = w.sea.at(w.time).particles(at, depth, still, p.tide_mps, &local, e.flags);
+            orbital = v;
+            stokes = u;
+            s
+        })
+    } else { marine.then(|| sample(p, feet.x, feet.z)).flatten() };
+    let surf_here = column.filter(|_| marine).and_then(|(bed, top)| surf(p, feet.x, feet.z, top - bed));
+    let level = still + local.height + sea.map_or(0.0, |s| s.height) + surf_here.map_or(0.0, |s| s.height) - DRAFT_M;
     let mut s = p.swim;
     let dive = -DIVE_FROM_SURFACE * speed;
     if s.floating && stroke.y < dive {
@@ -227,6 +306,10 @@ pub(crate) fn step(p: &mut Player, world: &CollisionWorld, input: &StepInput, dt
         s.floating = true;
         s.heave_vel = stroke.y;
     }
+    let stroke = if o.motion {
+        let target = if s.floating { stroke.with_y(0.0) } else { stroke };
+        propel(&mut s, target, dt)
+    } else { stroke };
     let mut delta = DVec3::new(stroke.x * dt, 0.0, stroke.z * dt);
     if s.floating {
         let w = std::f64::consts::TAU / HEAVE_PERIOD_S;
@@ -236,7 +319,8 @@ pub(crate) fn step(p: &mut Player, world: &CollisionWorld, input: &StepInput, dt
     } else {
         s.heave_vel = stroke.y;
         // never above the water: a dive under a falling trough keeps the surface over it
-        delta.y = (stroke.y * dt).min((level - feet.y).max(-STROKE_MPS * dt));
+        delta += orbital.with_y(0.) * dt;
+        delta.y = ((stroke.y + orbital.y) * dt).min((level - feet.y).max(-STROKE_MPS * dt));
     }
     // (--swim-waves) the orbital motion: the floating body rides the drawn surface's displacement
     match sea.filter(|_| s.floating) {
@@ -249,10 +333,15 @@ pub(crate) fn step(p: &mut Player, world: &CollisionWorld, input: &StepInput, dt
         }
         None => s.shift = None,
     }
+    // The floating swimmer already follows the horizontal FFT shift above.
+    // Only add the wake and mean flow to avoid counting that motion twice.
+    delta += DVec3::new(local.velocity[0], 0., local.velocity[1]) * dt;
     // (--swim-current) the tidal current carries the body
     let mut drift = [0.0; 2];
-    if o.current && let Some((floor, still)) = column {
+    if o.current && marine && let Some((floor, still)) = column {
         drift = eo_water::current::velocity(feet.x, feet.z, p.tide_mps, still - floor, feet.y + BODY_MID_M - floor);
+        drift[0] += stokes.x;
+        drift[1] += stokes.z;
         delta.x += drift[0] * dt;
         delta.z += drift[1] * dt;
     }
@@ -291,7 +380,7 @@ pub(crate) fn step(p: &mut Player, world: &CollisionWorld, input: &StepInput, dt
 }
 
 /// The swimmer's first-person view: the eye over the feet, the head's tilt (0 without `--swim-waves`).
-pub(crate) fn view(p: &Player) -> CameraView {
+pub fn view(p: &Player) -> CameraView {
     let pitch = p.pitch - p.swim.tilt[0];
     CameraView {
         eye: p.character.feet() + DVec3::Y * EYE_M,
