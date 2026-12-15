@@ -3,13 +3,17 @@
   "copyrightOwner": "Earth Online contributors",
   "sourcePixels": "none",
   "recipeSha256": {
-    "scripts/assets/studio-cars/build.py": "85c762cf339f32a39607524573147928d656f3819a1860d07fb4d08548118948",
-    "scripts/assets/studio-cars/extract.py": "77eb952f4bcdb3a7f8477620e3a8a21d88bf9e487264e030bb55ea866bb04962",
-    "scripts/assets/studio-cars/model.py": "15350d1af3e62b2180ea8e92a3626313c70ec5d1cb4bf68b97e64c00fcd675e8",
+    "scripts/assets/studio-cars/build.py": "bfd9fded86d018a04625f1db6209557b2c9219d089b4f024a4637aa8b0b354de",
+    "scripts/assets/studio-cars/extract.py": "603c3a46b1185bd0a06b391b452e4dcbafa6d2354c62512c3089f228808cf054",
+    "scripts/assets/studio-cars/model.py": "1783d7e2d0fecd839040139fb8900f466390cdce236115bf02afa02598ddc77f",
+    "scripts/assets/studio-cars/metro.py": "cc487a27e3902561ad30a22a2da38a030ada87f178fcf561a2123676eca5a2a4",
+    "scripts/assets/studio-cars/metro_optics.py": "f9690d4ad499fce8552fe680bd8e179333c47f7090edcc1f1fb3a1d91bd78220",
     "scripts/assets/studio-cars/hood.py": "2eace8024448d46618a0eb461a4fd315747c95111224a8bd3f2871eee92de9e0",
-    "scripts/assets/studio-cars/lagoon.py": "1ec22194a28c5c851921dd1c159bd338a219d6d9d1f9a056d932d4ad1870a66b",
+    "scripts/assets/studio-cars/lagoon.py": "aeeec689929f85332ab2a52b91aaadc4c474b3406d1bfde892f5eff23bce1df8",
     "scripts/assets/studio-cars/luxe_optics.py": "6ac493b1b63a9ca15a3dde242880fed99db71198d1a3933e2449cff726c173ca",
-    "scripts/assets/studio-cars/luxe_surface.py": "930a84d7225c1a19012c335a1f9447b651f6de41965226299976690cddf9ebcc"
+    "scripts/assets/studio-cars/luxe_surface.py": "930a84d7225c1a19012c335a1f9447b651f6de41965226299976690cddf9ebcc",
+    "scripts/assets/studio-cars/luxe_hood.py": "3938b043e69f693db4c44dc81dcfe687b804a1b1eeeddc502ea2292064add698",
+    "scripts/assets/studio-cars/luxe_glass.py": "8e4385fd0882ddf983c24e8487732c1fb6a28e9c12fd6652608b7098fe50eac4"
   },
   "blender": "5.3.0",
   "bodies": {
@@ -32,8 +36,8 @@
       "paletteSha256": "713cd7c1a8d25148430bfb2648c5ca33f92257e74c0cffe60ff515679e09da9e"
     },
     "sedanLuxe": {
-      "master": "Emerald Luxe - Studio 07/Emerald Luxe.blend",
-      "masterSha256": "9e42c94cd69602eae0bef3abfaeaccd25dd013b106699d7f97333ba757dc2aa4",
+      "master": "Emerald Luxe - Studio 09/Emerald Luxe.blend",
+      "masterSha256": "05a692bbbf3a0c78ae2ccbc6c275270a182eeb913818df9556ecd3d7bab339c9",
       "palette": "public/assets/vehicles/fleet-v4/sedanLuxe-lod0.glb",
       "paletteSha256": "07c648f598be6ecab152f082efd052ae77800d1aa643273229385d279622136f"
     },
@@ -76,49 +80,49 @@
       "bytes": 204012
     },
     "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb": {
-      "triangles": 143224,
-      "sha256": "11c2f09a15b527e94a0837ea33b70417f70c888259b52676cf35cfd3a84ddcef",
-      "bytes": 2989576
+      "triangles": 144968,
+      "sha256": "7ca9a88178dd03ab88201478d7c628e529e1a966d7a85260735f62b2f99b784c",
+      "bytes": 5575612
     },
     "/assets/vehicles/studio-cars/compactHatchSport-lod1.glb": {
-      "triangles": 21383,
-      "sha256": "a1a781de878e5cbbbad884dd8987c84a1a09361cdb3dad646f5e3e19efffef5d",
-      "bytes": 539228
+      "triangles": 21399,
+      "sha256": "323deaa919a3672af5f2c6ac76fd7bacf89841dbb2e69301095b190776703a79",
+      "bytes": 1050788
     },
     "/assets/vehicles/studio-cars/compactHatchSport-lod2.glb": {
-      "triangles": 5901,
-      "sha256": "25e4d680cc828820dbb90918d5d8c671209f920ea26181f5be58ed8450cde667",
-      "bytes": 177972
+      "triangles": 5927,
+      "sha256": "b84689bce93905ad8afecbe686ea6d587ef4f46358135826cd6646485aa3e01f",
+      "bytes": 288872
     },
     "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
-      "triangles": 144035,
-      "sha256": "e7cba2cf1133a0f2bfb9160f8bca4975678214d8ae4c96cbbb0f53784d34e80d",
-      "bytes": 3168320
+      "triangles": 143851,
+      "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
+      "bytes": 3428204
     },
     "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb": {
-      "triangles": 21377,
-      "sha256": "f445fee0c7a8e78915aeecd9ad325725e88185fc70e6da16d114656ff48b9e8a",
-      "bytes": 592192
+      "triangles": 21354,
+      "sha256": "fd4be92afb90d166e89a66bace4a9c53539f2bbf3f11cc70919676c490ec9a30",
+      "bytes": 665060
     },
     "/assets/vehicles/studio-cars/sedanLuxe-lod2.glb": {
-      "triangles": 5794,
-      "sha256": "cc3a5384e5871ed205d6fc80be013078802e821c729de7eb3c0c36fde73249be",
-      "bytes": 203248
+      "triangles": 5784,
+      "sha256": "7480b5b5d9d2a81142266f95b78308e6f8599aa08395198f2fea0d0905fe7d74",
+      "bytes": 236784
     },
     "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
-      "triangles": 143474,
-      "sha256": "bf76b91cedf1df70137fe9f4b9b7b7ffbfe869e7529322284b82fd4108acbb4e",
-      "bytes": 5520472
+      "triangles": 143631,
+      "sha256": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
+      "bytes": 5491208
     },
     "/assets/vehicles/studio-cars/compactHatch-lod1.glb": {
-      "triangles": 21547,
-      "sha256": "e52ef6e98120babf4aa233a0d0c34b10f863c01c8c4a06251bbecff359001dfb",
-      "bytes": 1218236
+      "triangles": 20515,
+      "sha256": "9dc33a222bc63cd789cfdf48f89587fbd0ba08b7ce1e0747a04174aaac59e318",
+      "bytes": 1192232
     },
     "/assets/vehicles/studio-cars/compactHatch-lod2.glb": {
-      "triangles": 5592,
-      "sha256": "26c64ac8b7d6b7198822be85a272cc64171d2c8f92ac50df373ba9c05354b059",
-      "bytes": 329932
+      "triangles": 5620,
+      "sha256": "690fa046be13cd96ea35f842a3823edadc457ca3495584e061a574266b2310ac",
+      "bytes": 330392
     }
   }
 }

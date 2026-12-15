@@ -47,8 +47,18 @@ def set_doors(value):
     }
 
 
+if root and root.name == LAGOON:
+    # Keep the separate indicator tucked under the upper trim.
+    for side in ("L", "R"):
+        objects[f"Signal blade {side}"].data.bevel_depth = 0.002
+
 opened = set_doors(1.0)
 closed = set_doors(0.0)
+if root and root.name == "Metro controls":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import metro_optics
+
+    metro_optics.refit(bpy, export=True)
 rig = {}
 for name, mat in closed.items():
     entry = {"pivot": list(mat.translation)}
@@ -104,14 +114,17 @@ for ob in sorted(objects, key=lambda o: o.name):
     # The negative-offset solidify return shares vertices with the exterior.
     # Export the original smooth stamp, so simplification cannot blend its
     # normals with inward-facing triangles or collapse the two layers together.
-    skin = (
+    stamping = (
         root
-        and root.name == "Luxe controls"
-        and group != "Hood"
         and ob.type == "MESH"
         and len(ob.modifiers) == 1
         and ob.modifiers[0].type == "SOLIDIFY"
         and ob.modifiers[0].offset == -1
+    )
+    skin = (
+        stamping
+        and root.name == "Luxe controls"
+        and (group != "Hood" or ob.name == "HoodSkin")
         and ob.data.materials.get("VehiclePaint")
     )
     # Lagoon adds a bevel after its rolled return, including on the glazing.
@@ -123,7 +136,32 @@ for ob in sorted(objects, key=lambda o: o.name):
             and ob.modifiers[0].type == "SOLIDIFY"
             and ob.modifiers[0].offset == -1
         )
-    obj = ob if skin else ob.evaluated_get(dg)
+    # Export a single optical surface per pane. The inner surface and edge
+    # of the solidified glass would blend a second time at a different angle.
+    glass = (
+        stamping
+        and root.name == "Luxe controls"
+        and ob.name in ("Windscreen", "RearWindow", "Window_FL", "Window_FR", "Window_RL", "Window_RR")
+    )
+    surround = (
+        stamping
+        and root.name == "Luxe controls"
+        and ob.name.startswith(("B forward ", "B aft ", "Window rail ", "Reveal"))
+        and ob.data.materials.get("VehicleTrimGloss")
+    )
+    metro_panel = (
+        stamping
+        and root.name == "Metro controls"
+        and any(
+            mat and mat.name in {"VehiclePaint", "VehicleGlass", "VehicleGlassTint", "VehicleTrimGloss"}
+            for mat in ob.data.materials
+        )
+    )
+    # Retain the exposed undersides of the spoiler, skirts, splitter and
+    # valance. Sample their top and bottom normals independently of the rim.
+    thick = metro_panel and ob.name.startswith(("Wing blade", "Skirt ", "Splitter", "Valance"))
+    thick = thick or surround
+    obj = ob if skin or glass or (metro_panel and not thick) else ob.evaluated_get(dg)
     mesh = obj.to_mesh()
     mesh.calc_loop_triangles()
     if len(mesh.loop_triangles):
@@ -134,12 +172,38 @@ for ob in sorted(objects, key=lambda o: o.name):
         normal = array(mesh.vertices, "normal", "f", 3) @ np.linalg.inv(
             transform[:3, :3]
         )
+        if thick:
+            outer = array(ob.data.vertices, "normal", "f", 3)
+            assert len(normal) == 2 * len(outer)
+            normal = np.vstack((outer, -outer)) @ np.linalg.inv(transform[:3, :3])
         indices = array(mesh.loop_triangles, "vertices", "i", 3)
         if np.linalg.det(transform[:3, :3]) < 0:
             indices = indices[:, ::-1]
+        if thick:
+            # A rim joins the opposing sides. Without a split the interpolated
+            # normal goes through zero along its centre, creating a jagged edge.
+            inside = indices >= len(outer)
+            rim = inside.any(axis=1) & ~inside.all(axis=1)
+            edge, local = np.unique(indices[rim].ravel(), return_inverse=True)
+            a, b, c = verts[indices[rim]].transpose(1, 0, 2)
+            rim_normals = np.zeros_like(verts[edge])
+            np.add.at(rim_normals, local, np.repeat(np.cross(b - a, c - a), 3, axis=0))
+            indices[rim] = len(verts) + local.reshape(-1, 3)
+            verts = np.vstack((verts, verts[edge]))
+            normal = np.vstack((normal, rim_normals))
         mats = [m.name if m else "" for m in mesh.materials] or [""]
         slots = array(mesh.loop_triangles, "material_index", "i", 1)
         key = str(len(meshes))
+        if glass or (skin and root.name == "Luxe controls" and ob.name in ("HoodSkin", "Fender L", "Fender R")):
+            # Both the glazing and the front stampings have metric UV charts.
+            # A single coordinate per vertex must survive the LOD remap.
+            uv = array(mesh.uv_layers.active.data, "uv", "f", 2)
+            ids = array(mesh.loops, "vertex_index", "i", 1).ravel()
+            chart = np.empty((len(verts), 2), dtype="<f4")
+            chart[ids] = uv
+            assert np.array_equal(chart[ids], uv)
+            chart[:, 1] = 1 - chart[:, 1]
+            arrays["uv" + key] = chart
         arrays["v" + key] = np.column_stack((verts, normal)).astype("<f4")
         arrays["t" + key] = np.column_stack((indices, slots)).astype("<i4")
         meshes.append([ob.name, group, mats])
