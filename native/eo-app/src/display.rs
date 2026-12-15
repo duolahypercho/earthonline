@@ -110,13 +110,20 @@ fn rgb(pixel: &[u8]) -> [f32; 3] {
 }
 
 fn preview(pixel: &[u8]) -> [u8; 4] {
-    // Leave the lower three quarters of the SDR interval untouched. Roll
-    // the rest into the PNG's last quarter with a single gain for all RGB.
+    // Compress luminance, then reduce chroma toward the same gray only
+    // where a channel would exceed the PNG gamut. This keeps bright,
+    // saturated reflections from getting darker as their energy rises.
     let c = rgb(pixel);
+    let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let excess = (y - 0.75).max(0.0);
+    let mapped = y.min(0.75) + excess / (1.0 + 4.0 * excess);
+    let gain = if y > 0.75 { mapped / y } else { 1.0 };
     let top = c[0].max(c[1]).max(c[2]);
-    let excess = (top - 0.75).max(0.0);
-    let gain = if excess > 0.0 { (0.75 + excess / (1.0 + 4.0 * excess)) / top } else { 1.0 };
-    let [r, g, b] = c.map(|v| (eo_data::roof_colours::linear_to_srgb(v * gain) * 255.0).round() as u8);
+    let chroma = if top * gain > 1.0 { (1.0 - mapped) / (top - y) } else { gain };
+    let [r, g, b] = c.map(|v| {
+        let linear = mapped + (v - y) * chroma;
+        (eo_data::roof_colours::linear_to_srgb(linear) * 255.0).round() as u8
+    });
     [r, g, b, 255]
 }
 
@@ -240,6 +247,24 @@ mod tests {
         std::fs::remove_file(png.with_extension("pfm")).unwrap();
         std::fs::remove_file(png).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn hdr_preview_keeps_the_sunlit_reflection_brighter_than_the_sky() {
+        // Linear samples from the waterfront shot. Scaling by the strongest
+        // channel makes the redder reflection darker than the surrounding sky.
+        let luminance = |c: [f32; 3]| {
+            let pixel: Vec<u8> = c.into_iter()
+                .flat_map(|v| eo_farshore::half::f16::from_f32(v).to_bits().to_le_bytes())
+                .collect();
+            let [r, g, b, _] = preview(&pixel);
+            let [r, g, b] = eo_data::roof_colours::rgb8_linear([r, g, b]);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let sky = luminance([2.193, 1.096, 0.315]);
+        let reflection = luminance([3.277, 1.283, 0.729]);
+        assert!(sky > 0.75 && reflection > sky, "sky {sky}, reflection {reflection}");
+        assert!((luminance([0.18; 3]) - 0.18).abs() < 0.003);
     }
 
     #[test]

@@ -1484,8 +1484,9 @@ and menus stay within that white level while highlights can exceed it.
 Offscreen `--hdr` runs use a fixed peak of four times SDR white so results
 do not depend on monitor settings. Stills from `--shots`, `--capture-ui`
 and photo mode include a linear RGB `.pfm` next to the SDR preview PNG.
-In that float map, 1.0 means SDR white. The PNG compresses the brightest
-quarter of the SDR range and the highlights into its top quarter.
+In that float map, 1.0 means SDR white. The PNG rolls luminance above 0.75 into
+the top quarter of the SDR range and reduces saturation where needed
+to fit those highlights into the preview.
 
 ### Kill switches
 
