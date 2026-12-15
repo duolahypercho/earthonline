@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["numpy==2.5.5","meshoptimizer==0.2.30a0", "xatlas==0.0.11"]
+# dependencies = ["numpy==2.5.5","meshoptimizer==0.2.30a0","xatlas==0.0.11"]
 # ///
 """Run uv run scripts/assets/studio-cars/build.py MASTERS --blender /path/to/Blender."""
 
@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 import lagoon
+import metro_optics
 import numpy as np
 from model import LIGHTS, parts, tiers
 
@@ -23,7 +24,7 @@ SOURCES = {
     "sedanSport": "Garnet Sport - Studio 02/Garnet Sport",
     "coupe": "Blue Coupe - Studio 07/Blue Coupe",
     "compactHatchSport": "Metro Sport - Studio 02/Metro Sport",
-    "sedanLuxe": "Emerald Luxe - Studio 07/Emerald Luxe",
+    "sedanLuxe": "Emerald Luxe - Studio 09/Emerald Luxe",
     "compactHatch": "Lagoon - Studio 01/Lagoon",
 }
 
@@ -69,7 +70,7 @@ def encode(rig, batches, palette, *, uv0=False):
             assert np.isfinite(a).all()
             d.update(
                 componentType=5126,
-                type=f"VEC{a.shape[1]}",
+                type={2: "VEC2", 3: "VEC3"}[a.shape[1]],
                 min=a.min(0).tolist(),
                 max=a.max(0).tolist(),
             )
@@ -81,14 +82,17 @@ def encode(rig, batches, palette, *, uv0=False):
             return name[:8]
         if name == "Handle_FL":
             return "Door_FL"
+        if name == "Hood_Trim":
+            return "Hood"
         return None
 
     def origin_of(name):
         return rig.get(parent_of(name) or name, {}).get("pivot", np.zeros(3))
 
     streams = {}
+    guides = {}
     for key, chunks in sorted(batches.items()):
-        positions, normals, faces = zip(*chunks)
+        positions, normals, faces = zip(*(chunk[:3] for chunk in chunks))
         p = (np.vstack(positions) - origin_of(key[0])).astype("<f4")
         n = np.vstack(normals).astype("<f4")
         offsets = np.cumsum([0] + [len(v) for v in positions[:-1]])
@@ -96,7 +100,17 @@ def encode(rig, batches, palette, *, uv0=False):
             "<u2" if len(p) < 65536 else "<u4"
         )
         assert idx.max() < len(p) and len(idx) % 3 == 0
-        streams[key] = p, n, idx, None
+        uv = None
+        if len(chunks[0]) >= 4:
+            uv = np.vstack([chunk[3] for chunk in chunks]).astype("<f4")
+            assert len(uv) == len(p)
+            a, b, c = uv[idx.reshape(-1, 3)].transpose(1, 0, 2)
+            assert (np.abs(np.linalg.det(np.stack((b - a, c - a), axis=1))) > 1e-9).all()
+        if len(chunks[0]) == 5:
+            guide = np.vstack([chunk[4] for chunk in chunks]).astype("<f4")
+            assert guide.shape == (len(p), 2) and np.isfinite(guide).all()
+            guides[key] = guide
+        streams[key] = p, n, idx, uv
     if uv0:
         streams = lagoon.unwrap(streams, batches)
 
@@ -143,6 +157,8 @@ def encode(rig, batches, palette, *, uv0=False):
             attributes = {"POSITION": accessor(p), "NORMAL": accessor(n)}
             if uv is not None:
                 attributes["TEXCOORD_0"] = accessor(uv)
+            if (name, mat) in guides:
+                attributes["TEXCOORD_1"] = accessor(guides[name, mat])
             primitives.append(
                 {
                     "attributes": attributes,
@@ -189,10 +205,14 @@ def main():
             "build.py",
             "extract.py",
             "model.py",
+            "metro.py",
+            "metro_optics.py",
             "hood.py",
             "lagoon.py",
             "luxe_optics.py",
             "luxe_surface.py",
+            "luxe_hood.py",
+            "luxe_glass.py",
         ]
     }
     provenance = {
@@ -214,7 +234,18 @@ def main():
             palette = {m["name"]: m for m in fleet["materials"]}
             if key == "compactHatch":
                 lagoon.optics(palette)
+            if key == "compactHatchSport":
+                metro_optics.palette(palette)
             if key == "sedanLuxe":
+                # Match Studio 09's glass finish. Keep the game's optical
+                # absorption, which is independent of the Blender viewport alpha.
+                for label, rgb in {
+                    "VehicleGlass": [0.078, 0.125, 0.150],
+                    "VehicleGlassTint": [0.040, 0.067, 0.075],
+                }.items():
+                    pbr = palette[label]["pbrMetallicRoughness"]
+                    pbr["baseColorFactor"][:3] = rgb
+                    pbr["roughnessFactor"] = 0.065
                 # Dark reflectors behind the clear shields when the lamps are
                 # off. The engine applies signal colours and brightness separately.
                 for label, rgb in {
@@ -245,7 +276,7 @@ def main():
                 ],
                 check=True,
             )
-            rig, meshes = parts(key, archive, fleet)
+            rig, meshes, charts = parts(key, archive, fleet)
             provenance["bodies"][key] = {
                 "master": stem + ".blend",
                 "masterSha256": digest(src),
@@ -253,7 +284,7 @@ def main():
                 "paletteSha256": digest(original),
             }
             levels = []
-            for k, count, groups in tiers(meshes, rig, key):
+            for k, count, groups in tiers(meshes, rig, key, charts):
                 path = stage / f"{key}-lod{k}.glb"
                 written, glb = encode(rig, groups, palette, uv0=key == "compactHatch")
                 assert 0 < written <= count

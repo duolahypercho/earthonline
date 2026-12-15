@@ -115,6 +115,120 @@ fn studio_cars_cook_with_their_rigs_and_light_channels() {
 }
 
 #[test]
+fn studio_cars_metro_keeps_the_split_rear_lights_on_both_sides() {
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut fleet = AgentsJs::load_fleet(true).unwrap();
+    fleet.apply_studio_cars().unwrap();
+    let lamps = LampColours::from_js(&fleet);
+    for (level, lod) in fleet.vehicles["compactHatchSport"].lods.iter().enumerate() {
+        let bytes = read_verified(&root, &lod.asset()).unwrap();
+        let car = cook_body_opts(&bytes, &lamps, true, true).unwrap();
+        for side in [-1.0, 1.0] {
+            // The hatch seam lies between the inner blade and the quarter hook.
+            // Check the drawn triangles, including the reduced distance meshes.
+            let mut hatch = 0;
+            let mut quarter = 0;
+            let mut stop_rows = [false; 3];
+            let mut painted_above_hook = false;
+            for tri in car.opaque.chunks_exact(3) {
+                let verts = [tri[0], tri[1], tri[2]].map(|i| car.vertices[i as usize]);
+                let [x, y, z] = std::array::from_fn(|j| verts.iter().map(|v| v.pos[j]).sum::<f32>() / 3.0);
+                if x * side <= 0. || z > -1.8 {
+                    continue;
+                }
+                let flags = car.materials[(verts[0].tag & 0xffff) as usize].flags;
+                // The short painted section below the pillar can disappear
+                // at distance. Probe the rear projection just above the hook.
+                if flags & M_PAINT != 0 && !painted_above_hook {
+                    let probe = glam::vec2(side * 0.71, 0.996);
+                    let [a, b, c] = verts.map(|v| glam::vec2(v.pos[0], v.pos[1]) - probe);
+                    let edges = [a.perp_dot(b), b.perp_dot(c), c.perp_dot(a)];
+                    painted_above_hook = edges.iter().all(|&e| e > 0.)
+                        || edges.iter().all(|&e| e < 0.);
+                }
+                if !(0.83..0.98).contains(&y) {
+                    continue;
+                }
+                if flags & M_TAIL != 0 {
+                    let mat = car.materials[(verts[0].tag & 0xffff) as usize];
+                    assert_eq!(mat.layer, eo_agents::vehicles::LAMP_GUIDE_LAYER);
+                    // Every guide triangle spans the diffuser's luminous centre.
+                    let v = verts.map(|v| v.uv[1]);
+                    assert!(v.iter().any(|&y| y < 32768) && v.iter().any(|&y| y > 32768));
+                }
+                if x.abs() < 0.59 {
+                    hatch |= flags;
+                    if flags & M_BRAKE != 0 && (0.46..0.55).contains(&x.abs()) {
+                        // Three distinct stop rows below the inner running light.
+                        for (row, h) in [0.862, 0.875, 0.887].into_iter().enumerate() {
+                            stop_rows[row] |= (y - h).abs() < 0.005;
+                        }
+                    }
+                } else {
+                    quarter |= flags;
+                }
+            }
+            assert_eq!(hatch & (M_TAIL | M_REVERSE | M_BRAKE), M_TAIL | M_REVERSE | M_BRAKE);
+            assert_eq!(quarter & (M_TAIL | M_INDICATOR), M_TAIL | M_INDICATOR);
+            assert_eq!(quarter & (M_BRAKE | M_REVERSE), 0);
+            assert!(painted_above_hook, "hole above lamp at LOD{level} on side {side}");
+            if level == 0 {
+                assert_eq!(stop_rows, [true; 3], "stop cells on side {side}");
+            }
+        }
+    }
+}
+
+#[test]
+fn studio_cars_metro_has_usable_uvs_and_smooth_door_skins() {
+    use glam::{Vec2, Vec3};
+
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut fleet = AgentsJs::load_fleet(true).unwrap();
+    fleet.apply_studio_cars().unwrap();
+    for lod in &fleet.vehicles["compactHatchSport"].lods {
+        let bytes = read_verified(&root, &lod.asset()).unwrap();
+        let glb = gltf::Gltf::from_slice(&bytes).unwrap();
+        let mut doors = std::collections::BTreeSet::new();
+        for node in glb.nodes() {
+            let Some(mesh) = node.mesh() else { continue };
+            let name = node.name().unwrap();
+            let origin = Vec3::from(node.transform().decomposed().0);
+            for part in mesh.primitives() {
+                let read = part.reader(|_| glb.blob.as_deref());
+                let p: Vec<_> = read.read_positions().unwrap().map(Vec3::from).collect();
+                let n: Vec<_> = read.read_normals().unwrap().map(Vec3::from).collect();
+                let uv: Vec<_> = read.read_tex_coords(0).unwrap().into_f32().map(Vec2::from).collect();
+                let idx: Vec<_> = read.read_indices().unwrap().into_u32().collect();
+                assert_eq!(p.len(), uv.len());
+                assert_eq!(p.len(), n.len());
+                assert!(n.iter().all(|v| v.is_normalized()), "{} {name}", lod.url);
+                let door = name.starts_with("Door_") && part.material().name() == Some("VehiclePaint");
+                for tri in idx.as_chunks::<3>().0 {
+                    let ids = tri.map(|i| i as usize);
+                    let [a, b, c] = ids.map(|i| uv[i]);
+                    assert!((b - a).perp_dot(c - a).abs() > 1e-9, "{} {name} UV {tri:?}", lod.url);
+                    // Sample the exterior between rocker and handle, right up to
+                    // the panel cuts. An averaged return tips the highlight by
+                    // about 45 degrees here, despite a nearly flat outer face.
+                    if door && ids.iter().all(|&i| (0.36..0.75).contains(&(origin.y + p[i].y))) {
+                        let [a, b, c] = ids.map(|i| p[i]);
+                        let face = (b - a).cross(c - a).normalize_or_zero();
+                        if face.x * origin.x.signum() > 0.9 {
+                            doors.insert(name);
+                            for i in ids {
+                                assert!(n[i].dot(face) > 15f32.to_radians().cos(), "{} {name} vertex {i}", lod.url);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(doors.len(), 4, "{} door coverage", lod.url);
+    }
+}
+
+#[test]
 fn studio_cars_are_drawn_by_the_vehicle_library() {
     let root = eo_data::DataPaths::discover().unwrap().repo_root;
     let opts = CookOptions {
@@ -130,6 +244,9 @@ fn studio_cars_are_drawn_by_the_vehicle_library() {
         "../../../public/assets/vehicles/studio-cars/studio-cars.provenance.json"
     ))
     .unwrap();
+    let mut fleet = AgentsJs::load_fleet(true).unwrap();
+    fleet.apply_studio_cars().unwrap();
+    let lamps = LampColours::from_js(&fleet);
     for id in IDS {
         let model = &lib.models[lib.model(id).unwrap() as usize];
         for (k, mesh) in model.meshes[..3].iter().enumerate() {
@@ -139,6 +256,33 @@ fn studio_cars_are_drawn_by_the_vehicle_library() {
                 lib.triangles(*mesh),
                 "{id} level {k}"
             );
+            if id == "compactHatchSport" {
+                let bytes = read_verified(&root, &fleet.vehicles[id].lods[k].asset()).unwrap();
+                let src = cook_body_opts(&bytes, &lamps, true, true).unwrap();
+                let m = &lib.meshes[*mesh as usize];
+                let start = m.base_vertex as usize;
+                let end = lib.meshes[model.meshes[k + 1] as usize].base_vertex as usize;
+                let vertices = &lib.vertices[start..end];
+                eprintln!("Metro LOD{k}: {} -> {} vertices", src.vertices.len(), vertices.len());
+                assert!(vertices.len() < src.vertices.len());
+                // Resolve local materials before comparing every corner in draw order.
+                for (first, count, original) in [
+                    (m.first_index, m.index_count, &src.opaque),
+                    (m.glass_first, m.glass_count, &src.glass),
+                ] {
+                    assert_eq!(count as usize, original.len());
+                    let indices = &lib.indices[first as usize..(first + count) as usize];
+                    for (&before, &after) in original.iter().zip(indices) {
+                        let mut v = src.vertices[before as usize];
+                        let actual = vertices[after as usize];
+                        let local = (v.tag & 0xffff) as usize;
+                        let global = actual.tag & 0xffff;
+                        assert_eq!(src.materials[local], lib.materials[global as usize]);
+                        v.tag = (v.tag & !0xffff) | global;
+                        assert_eq!(bytemuck::bytes_of(&v), bytemuck::bytes_of(&actual));
+                    }
+                }
+            }
         }
     }
 }
