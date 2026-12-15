@@ -318,9 +318,13 @@ fn fs_water(world: vec3<f32>, v: vec3<f32>, irr: vec3<f32>) -> vec3<f32> {
     let hv = normalize(l + v);
     let nh = max(dot(n, hv), 0.0);
     // a broad glint (wind-roughened, slope variance ~0.02)
+// sf:ONE_BRDF+
+    let spec = look.key.xyz * max(l.y, 0.0) * brdf_d_ggx(nh, 0.376) * fres * 0.25 * sky_cloud_transmittance(world);
+// sf:ONE_BRDF-
     let a2 = 0.02;
     let dd = nh * nh * (a2 - 1.0) + 1.0;
     let spec = look.key.xyz * max(l.y, 0.0) * a2 / (FS_PI * dd * dd) * fres * 0.25 * sky_cloud_transmittance(world);
+// sf:end
     return sky * fres + body * (1.0 - fres) + spec;
 }
 

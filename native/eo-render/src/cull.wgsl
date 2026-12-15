@@ -409,11 +409,31 @@ fn in_frustum(o: Object) -> bool {
     return true;
 }
 
+// Priority 7 (`--screen-cull`, bit 3 of `params.occ.w`): reject tiny distant opaque
+// non-landmark/non-terrain/non-sea objects whose bounding sphere projects below ~1.4 px.
+fn screen_size_culled(o: Object) -> bool {
+    if ((params.occ.w & 8u) == 0u) {
+        return false;
+    }
+    let kind = o.kind & 255u;
+    if (kind != KIND_MODEL && kind != KIND_KIT && kind != KIND_BUILDING && kind != KIND_STREET_PAINT) {
+        return false;
+    }
+    let center = (o.min + o.max) * 0.5;
+    let radius = length(o.max - o.min) * 0.5;
+    let clip_p = params.view_proj * vec4<f32>(center, 1.0);
+    if (clip_p.w <= radius + 4.0) {
+        return false;
+    }
+    let proj_y = abs(params.view_proj[1][1]);
+    return (radius * proj_y) / clip_p.w < 0.0013;
+}
+
 // what the LOD role and the frustum say about object i (shared by
 // the early and late passes): x = visible, y = first index, z = index count.
 fn lod_and_frustum(i: u32, o: Object) -> vec3<u32> {
     let l = lod_select(i, o);
-    let visible = l.x == 1u && in_frustum(o);
+    let visible = l.x == 1u && in_frustum(o) && !screen_size_culled(o);
     return vec3<u32>(select(0u, 1u, visible), l.y, l.z);
 }
 
@@ -472,7 +492,7 @@ fn count_drawn(o: Object, count: u32) {
 // 4 opaque glass (kit opaque-glass splits + non-landmark/special `F_GLASS`
 // models), 0 the rest (`CITY_GENERAL`). Not split: 0.
 fn city_class(o: Object) -> u32 {
-    let mode = params.occ.w;
+    let mode = params.occ.w & 7u;
     if (mode == 0u) {
         return 0u;
     }
@@ -576,7 +596,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (ls.x == 1u && params.guard.z == 1.0) {
         count_guards(o, blend);
     }
-    var visible = ls.x == 1u && in_frustum(o);
+    var visible = ls.x == 1u && in_frustum(o) && !screen_size_culled(o);
     let first = ls.y;
     let count = ls.z;
     let list = select(0u, 1u, blend);

@@ -599,7 +599,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let kit_default = (args.kit_vertices, args.kit_indices, args.kit_objects) == KIT_ARENA_DEFAULT;
     let glass_mul: u32 = if eo_render::city_glass_active() { 2 } else { 1 };
     let near_mul: u32 = if eo_render::city_glass_active() && eo_render::hybrid_rooms::enabled() { 3 } else { glass_mul };
-    let (near_v, near_i) = if eo_kit::garages::enabled() {
+    let (mut near_v, mut near_i) = if eo_kit::garages::enabled() {
         // (`--garage-structures`) Multi-storey open garages (e.g. 7-level 833 Mission St,
         // ~2.07 M vertices / 3.48 M indices at RUNG_NEAR) push dense downtown near-tile
         // peaks past the default 3.5 M / 5.4 M budget, which otherwise defers the garage
@@ -608,9 +608,18 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     } else {
         (VD_KIT_NEAR.0, VD_KIT_NEAR.1)
     };
+    let (mut mid_v, mut mid_i) = (VD_KIT_MID.0, VD_KIT_MID.1);
+    if eo_render::pbr_pipeline::edge_bevel() {
+        // (`--edge-bevel`) Architectural chamfer strips & corner tris add vertex/index headroom
+        // so dense downtown & Chinatown near tiles never defer to RUNG_MID.
+        near_v = near_v.saturating_mul(3) / 2;
+        near_i = near_i.saturating_mul(3) / 2;
+        mid_v = mid_v.saturating_mul(3) / 2;
+        mid_i = mid_i.saturating_mul(3) / 2;
+    }
     let kit_near = (sized && kit_default).then_some((near_v, near_i, VD_KIT_NEAR.2 * near_mul));
     let (kit_v, kit_i, kit_o) = match kit_near {
-        Some(n) => (VD_KIT_MID.0 + n.0, VD_KIT_MID.1 + n.1, VD_KIT_MID.2 * glass_mul + n.2),
+        Some(n) => (mid_v + n.0, mid_i + n.1, VD_KIT_MID.2 * glass_mul + n.2),
         None => (args.kit_vertices, args.kit_indices, args.kit_objects * glass_mul),
     };
     let street_arena = if sized { VD_STREET_ARENA } else { STREET_ARENA };
@@ -1228,6 +1237,15 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
                 eprintln!("cc0: downloads present at {} ({checked:.0} ms to check), {:.1} MB of arrays, tables and decal buffers allocated in {:.0} ms", eo_assets::cc0::root().unwrap_or_default().display(), b as f64 / 1e6, t.elapsed().as_secs_f64() * 1e3 - checked);
             }
             Err(e) => crate::cc0_runtime::say_unavailable(&e),
+        }
+    }
+    // Priority 6 (`--decals-by-cause`): populate reversed-Z depth-biased Mesh Decals
+    // (SFPUC storm grates, street manholes, shopfront doorway thresholds) grounded on streets.
+    if eo_render::pbr_pipeline::decals_by_cause() {
+        let decals = build_cause_mesh_decals(world);
+        if !decals.is_empty() {
+            eprintln!("mesh-decals: uploaded {} cause-driven street/doorway mesh decals", decals.len());
+            r.set_mesh_decals(ctx, &decals);
         }
     }
     // (`--park-aaa-assets`) True-4K CC0 photogrammetry PBR arrays for Golden Gate Park bridges,
@@ -2534,6 +2552,155 @@ fn traced_shop_models(market: Option<(usize, usize)>, station: Option<(usize, us
         (Some((a, b)), _) | (None, Some((a, b))) => a..b,
         (None, None) => 0..0,
     }
+}
+
+/// Priority 6 (`--decals-by-cause`): build world-grounded Mesh Decals (SFPUC storm grates,
+/// street utility manholes, and shopfront doorway threshold wear plates) snapped to street
+/// geometry height so they render in the reversed-Z depth-biased Mesh Decal pass.
+fn build_cause_mesh_decals(world: &World) -> Vec<eo_render::mesh_decals::MeshDecal> {
+    use eo_render::mesh_decals::{
+        DECAL_KIND_GRATE, DECAL_KIND_MANHOLE, DECAL_KIND_THRESHOLD, MAX_MESH_DECALS, MeshDecal,
+    };
+    let sample_y = |x: f64, z: f64| -> Option<f32> {
+        if let Some(st) = world.street.as_ref()
+            && let Some(y) = st.world.paved_at(x, z)
+        {
+            return Some(y as f32);
+        }
+        None
+    };
+    // Focus budget across Embarcadero/FiDi, Mission, Market, Stockton, and Civic Center corridors.
+    let hubs = [[2135.0_f64, -2068.0_f64], [1530.0, -930.0], [1800.0, -1800.0], [1080.0, -1340.0], [140.0, -140.0]];
+    let dist2_dt = |x: f64, z: f64| {
+        hubs.iter()
+            .map(|h| (x - h[0]).powi(2) + (z - h[1]).powi(2))
+            .fold(f64::INFINITY, f64::min)
+    };
+
+    let mut items: Vec<(f64, MeshDecal)> = Vec::with_capacity(MAX_MESH_DECALS);
+
+    // 1. Surveyed SFPUC storm-drain catch basins → cast-iron storm grates.
+    let frame = eo_data::Frame::from_meta(&world.city.meta);
+    if let Ok(paths) = eo_data::DataPaths::discover()
+        && let Ok(bytes) = eo_data::read_maybe_gzip(&paths.sf("sf-storm-drains.json.gz"))
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && let Some(rows) = val["drains"].as_array()
+    {
+        for r in rows {
+            let (Some(lat), Some(lon)) = (r.get(0).and_then(|v| v.as_f64()), r.get(1).and_then(|v| v.as_f64())) else {
+                continue;
+            };
+            let p = eo_data::groundscale::plan([
+                (lon - frame.center_lon) * frame.m_per_deg_lon,
+                -(lat - frame.center_lat) * frame.m_per_deg_lat,
+            ]);
+            let d2 = dist2_dt(p[0], p[1]);
+            if d2 > 2200.0 * 2200.0 {
+                continue;
+            }
+            if let Some(y) = sample_y(p[0], p[1]) {
+                items.push((
+                    d2,
+                    MeshDecal::new(
+                        [p[0] as f32, y + 0.022, p[1] as f32],
+                        [0.0, 1.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [0.72, 0.48],
+                        DECAL_KIND_GRATE,
+                        [0.34, 0.36, 0.40],
+                        0.32,
+                    ),
+                ));
+            }
+        }
+    }
+
+    // 2. Urban street utility manholes spaced every ~16 m along road segments.
+    for road in &world.city.roads {
+        if road.bridge || road.tunnel || road.layer != 0 || road.points.len() < 2 {
+            continue;
+        }
+        if matches!(road.highway.as_str(), "footway" | "path" | "steps" | "cycleway" | "service") {
+            continue;
+        }
+        for w in road.points.windows(2) {
+            let dx = w[1][0] - w[0][0];
+            let dz = w[1][1] - w[0][1];
+            let seg_len = dx.hypot(dz);
+            if seg_len < 6.0 {
+                continue;
+            }
+            let tx = dx / seg_len;
+            let tz = dz / seg_len;
+            let steps = ((seg_len / 16.0).floor() as usize).clamp(1, 12);
+            for si in 0..steps {
+                let t = (si as f64 + 0.5) / steps as f64;
+                let mx = w[0][0] as f64 + dx as f64 * t;
+                let mz = w[0][1] as f64 + dz as f64 * t;
+                let d2 = dist2_dt(mx, mz);
+                if d2 > 1800.0 * 1800.0 {
+                    continue;
+                }
+                if let Some(y) = sample_y(mx, mz) {
+                    items.push((
+                        d2 + 1_500.0,
+                        MeshDecal::new(
+                            [mx as f32, y + 0.022, mz as f32],
+                            [0.0, 1.0, 0.0],
+                            [tx, 0.0, tz],
+                            [0.62, 0.62],
+                            DECAL_KIND_MANHOLE,
+                            [0.32, 0.30, 0.28],
+                            0.36,
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 3. Shopfront doorway threshold wear aprons beside retail facades.
+    for b in &world.city.buildings {
+        let walk_in = !b.tags.amenity.is_empty()
+            || matches!(b.tags.building.as_str(), "retail" | "commercial" | "supermarket");
+        if !walk_in || b.ring.len() < 2 {
+            continue;
+        }
+        let a = b.ring[0];
+        let c = b.ring[1];
+        let dx = c[0] - a[0];
+        let dz = c[1] - a[1];
+        let len = dx.hypot(dz);
+        if len < 3.0 {
+            continue;
+        }
+        let mx = 0.5 * (a[0] + c[0]) as f64;
+        let mz = 0.5 * (a[1] + c[1]) as f64;
+        let d2 = dist2_dt(mx, mz);
+        if d2 > 1600.0 * 1600.0 {
+            continue;
+        }
+        let tx = dx / len;
+        let tz = dz / len;
+        if let Some(y) = sample_y(mx, mz) {
+            items.push((
+                d2 + 4_000.0,
+                MeshDecal::new(
+                    [mx as f32, y + 0.018, mz as f32],
+                    [0.0, 1.0, 0.0],
+                    [tx, 0.0, tz],
+                    [1.15, 0.56],
+                    DECAL_KIND_THRESHOLD,
+                    [0.18, 0.16, 0.14],
+                    0.56,
+                ),
+            ));
+        }
+    }
+
+    items.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    items.truncate(MAX_MESH_DECALS);
+    items.into_iter().map(|(_, d)| d).collect()
 }
 
 /// Static `ObjectKind::Model` object ranges admitted into `RtScene::static_cells_ranges`.

@@ -916,6 +916,7 @@ mod tests {
         survey_models: [bool; 7],
         impostor_bake: [bool; 3],
         render: [bool; 8],
+        pbr_pipeline: (u32, u32),
         agents: [bool; 3],
     }
 
@@ -947,6 +948,7 @@ mod tests {
                     eo_render::rt_scene::rt_underground(),
                     eo_render::rt_scene::rt_emissive_bounce(),
                 ],
+                pbr_pipeline: eo_render::pbr_pipeline::snapshot(),
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
             }
         }
@@ -987,6 +989,7 @@ mod tests {
             eo_render::rt_scene::set_rt_canopy(self.render[5]);
             eo_render::rt_scene::set_rt_underground(self.render[6]);
             eo_render::rt_scene::set_rt_emissive_bounce(self.render[7]);
+            eo_render::pbr_pipeline::restore(self.pbr_pipeline);
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);
             ag::set_people_capsules(self.agents[2]);

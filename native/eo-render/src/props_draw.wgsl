@@ -97,6 +97,10 @@ struct PrOut {
     // (`--signal-light`) the share of the sun the glass sees through its visor or hood (`pr_sl_exit`)
     @location(11) sun_vis: f32,
 // sl:end
+// sf:SMOOTH_UV_ALL+
+    // (`--smooth-uv`) cook-time baked signed geometric curvature & crevice AO (`PropVertex.normal[3]`, Snorm8 -> -1..+1).
+    @location(12) baked_curv: f32,
+// sf:end
 };
 
 @vertex
@@ -219,6 +223,9 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
         let height_sq = select((-1.0 - sway) / 0.6, pos.y * pos.y * 0.01, PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL);
         out.sway = 0.15 + 0.85 * pow(clamp(height_sq, 0.0, 1.0), 0.75);
     }
+// sf:end
+// sf:SMOOTH_UV_ALL+
+    out.baked_curv = normal.w;
 // sf:end
     return out;
 }
@@ -2458,6 +2465,104 @@ fn pr_garden_colour(c: vec3<f32>, grass: bool) -> vec3<f32> {
     return mix(c, c.g * olive, green * select(0.67, 0.47, grass));
 }
 // sf:end
+// sf:SMOOTH_UV_ALL+
+fn geom_scan_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, dl: i32, ml: i32, mean_r: f32, mean_ao: f32) -> GeomScanTap {
+    if (CC0_DETAIL_BASE >= 0) {
+        let dn = textureSampleGrad(cc0_dnormal, cc0_samp, uv, dl, gx, gy).xy * 2.0 - 1.0;
+        let r = textureSampleGrad(cc0_drhm, cc0_samp, uv, dl, gx, gy);
+        return GeomScanTap(dn, r.x - 0.5, r.y, r.z);
+    }
+    let dn = cc0_sample_normal(uv, ml, gx, gy).xy * 2.0 - 1.0;
+    let r = cc0_sample_rhm(uv, ml, gx, gy);
+    let dr = clamp(r.x - mean_r, -0.45, 0.45);
+    let ao = clamp(r.y / max(mean_ao, 0.25), 0.55, 1.05);
+    return GeomScanTap(dn, dr, ao, r.z);
+}
+
+// Height-weighted 3-axis triplanar sampler over real scanned CC0 micro-detail:
+// prefers 1K high-pass `cc0_dnormal`/`cc0_drhm` (`CC0_DETAIL_BASE + 0..7`) when `--detail-layer`
+// is on, else falls back seamlessly to always-resident 4K/2K `cc0_normal`/`cc0_rhm`.
+// Uses explicit `textureSampleGrad` derivatives & footprint/distance fade for zero aliasing.
+fn geom_scanned_triplanar_detail(
+    p: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    ng: vec3<f32>,
+    fw: f32,
+    dist: f32,
+    metal: f32,
+    rough: f32,
+    is_prop: bool,
+    surface_tag: u32,
+) -> GeomScanDetail {
+    let fade = (1.0 - smoothstep(0.014, 0.075, fw)) * (1.0 - smoothstep(32.0, 82.0, dist));
+    if (fade <= 0.005 || !cc0_on(CC0_RUN_ON)) {
+        return GeomScanDetail(vec3<f32>(0.0), 0.0, 1.0, 0.0);
+    }
+    let is_metal_or_coat = metal >= 0.12 || rough < 0.72;
+    var slot = select(0, 6, is_metal_or_coat);
+    var ml = select(CC0_L_WHITE_STUCCO, CC0_L_BLUE_METAL_PLATE, is_metal_or_coat);
+    if (surface_tag == PR_TAG_PAINTED_METAL || surface_tag == PR_TAG_BARE_METAL || surface_tag == PR_TAG_CAST_IRON
+        || surface_tag == PR_TAG_BRONZE_COPPER || surface_tag == PR_TAG_RUSTED_METAL) {
+        slot = 6;
+        ml = CC0_L_BLUE_METAL_PLATE;
+    } else if (surface_tag == PR_TAG_WOOD) {
+        slot = 5;
+        ml = CC0_L_PLANKS010;
+    } else if (surface_tag == PR_TAG_BRICK) {
+        slot = 4;
+        ml = CC0_L_RED_BRICKS_04;
+    } else if (surface_tag == PR_TAG_STONE_CONCRETE) {
+        slot = 0;
+        ml = CC0_L_CONCRETE_WALL_008;
+    } else if (surface_tag == PR_TAG_STUCCO_PLASTER || surface_tag == PR_TAG_FABRIC) {
+        slot = 2;
+        ml = CC0_L_WHITE_STUCCO;
+    } else if (surface_tag == PR_TAG_SOIL_MULCH) {
+        slot = 7;
+        ml = CC0_L_PARK_DIRT;
+    } else if (surface_tag == PR_TAG_RUBBER_PLASTIC) {
+        slot = 0;
+        ml = CC0_L_CONCRETE_WALL_008;
+    }
+    let dl = CC0_DETAIL_BASE + slot;
+    var sc = select(2.0, 3.2, is_prop);
+    var mean_r = 0.5;
+    var mean_ao = 1.0;
+    if (CC0_DETAIL_BASE < 0) {
+        let misc = cc0_lmisc(ml);
+        mean_r = misc.x;
+        mean_ao = misc.y;
+        sc = clamp(max(cc0_linv(ml).x, 0.25) * select(1.4, 2.4, is_prop), 0.6, 3.6);
+    }
+    let an = abs(ng);
+    var w0 = an * an * an * an;
+    w0 = w0 / max(w0.x + w0.y + w0.z, 1e-5);
+    var tx = GeomScanTap(vec2<f32>(0.0), 0.0, 1.0, 0.5);
+    var ty = tx;
+    var tz = tx;
+    if (w0.x > 0.02) {
+        tx = geom_scan_tap(vec2<f32>(p.z, -p.y) * sc, vec2<f32>(dpx.z, -dpx.y) * sc, vec2<f32>(dpy.z, -dpy.y) * sc, dl, ml, mean_r, mean_ao);
+    }
+    if (w0.y > 0.02) {
+        ty = geom_scan_tap(vec2<f32>(p.x, p.z) * sc, vec2<f32>(dpx.x, dpx.z) * sc, vec2<f32>(dpy.x, dpy.z) * sc, dl, ml, mean_r, mean_ao);
+    }
+    if (w0.z > 0.02) {
+        tz = geom_scan_tap(vec2<f32>(p.x, -p.y) * sc, vec2<f32>(dpx.x, -dpx.y) * sc, vec2<f32>(dpy.x, -dpy.y) * sc, dl, ml, mean_r, mean_ao);
+    }
+    let h_tri = vec3<f32>(tx.h, ty.h, tz.h);
+    let a_tri = select(vec3<f32>(-8.0), w0 * 1.35 + (h_tri - vec3<f32>(0.5)) * 0.45, w0 > vec3<f32>(0.02));
+    let top_tri = max(a_tri.x, max(a_tri.y, a_tri.z)) - 0.22;
+    let wh = max(a_tri - vec3<f32>(top_tri), vec3<f32>(0.0));
+    let w = wh / max(wh.x + wh.y + wh.z, 1e-5);
+    let dn = vec3<f32>(0.0, tx.dn.y, tx.dn.x) * w.x
+           + vec3<f32>(ty.dn.x, 0.0, -ty.dn.y) * w.y
+           + vec3<f32>(tz.dn.x, tz.dn.y, 0.0) * w.z;
+    let drough = tx.dr * w.x + ty.dr * w.y + tz.dr * w.z;
+    let ao = tx.ao * w.x + ty.ao * w.y + tz.ao * w.z;
+    return GeomScanDetail(dn, drough, ao, fade);
+}
+// sf:end
 fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:PROP_FAR+
     lk_far_vertex = in.far_sun; // (`--prop-far-shadow`)
@@ -3920,6 +4025,12 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.metal = max(s.metal, 0.72);
             let bm_r = clamp(s.rough, 0.16, 0.65);
             s.rough = mix(bm_r, min(bm_r, 0.20), wet_t * 0.60);
+        } else if (pr_stag == PR_TAG_BRONZE_COPPER) {
+            // Sculpted antique cast bronze & gilt fretwork (e.g. Chinatown dragon lamp, statues):
+            // preserves 4K baked verdigris crevices while sharpening burnished metallic rain sheen.
+            let br_r = clamp(s.rough, 0.18, 0.88);
+            s.rough = mix(br_r, min(br_r, mix(0.28, 0.20, up_t)), wet_t * 0.62);
+            s.albedo = s.albedo * mix(1.0, mix(0.80, 0.96, s.metal), wet_t);
         } else if (pr_stag == PR_TAG_CAST_IRON) {
             // Cast-iron circular tree grates, steel rims & fasteners: metallic sheen with damp rust-pore darkening.
             let ci_r = clamp(s.rough, 0.22, 0.84);
@@ -4465,6 +4576,75 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         && in.local.z > -0.001) {
         let plate_front = pr_rot(inst.yaw, vec3<f32>(0.0, 0.0, 1.0));
         sky_retroreflector = dot(plate_front, v) > 0.0;
+    }
+// sf:end
+// sf:SMOOTH_UV_ALL+
+    // Tag-driven scanned CC0 triplanar micro-detail & substrate weathering (`--tag-materials`, `--smooth-uv`):
+    // - On untextured props (`PR_TEX == 0`): binds substrate-matched CC0 micro-detail + baked curvature + aging/rust/patina.
+    // - On semantically tagged non-hero GLB props (`SF_TAG_MATERIALS` + `m.params.w < 0.5`): layers substrate aging/rust/patina
+    //   without clobbering 4K Cycles-baked `HeroPbrAsset` maps (`m.params.w >= 0.5`).
+    {
+        let gp_stag_u = pr_surface_tag(m.flags);
+        let gp_wear_u = u32(clamp(m.rough_flatten + 0.5, 0.0, 3.0));
+        let gp_skip_tag = gp_stag_u == PR_TAG_EMISSIVE_GLASS || gp_stag_u == PR_TAG_GLASS_BLOCK || gp_stag_u == PR_TAG_FOLIAGE;
+        let gp_untex = (m.flags & (PR_TEX | PR_LEAF | PR_LENS | PR_LAMP_GLOW | PR_PED_HAND | PR_PED_WALK)) == 0u;
+        let gp_tagged_tex = SF_TAG_MATERIALS && !gp_untex && (m.flags & (PR_LEAF | PR_LENS | PR_LAMP_GLOW | PR_PED_HAND | PR_PED_WALK | PR_PLATE)) == 0u
+            && m.params.w < 0.5 && gp_stag_u != PR_TAG_GENERIC;
+        if ((gp_untex || gp_tagged_tex) && !gp_skip_tag && !is_park_leaf && s.alpha > 0.92) {
+            let gp_fw_u = max(length(dpx), length(dpy));
+            let gp_dist_u = length(look.cam_pos.xyz - in.world);
+            let gp_curv_u = length(gc_pnx) + length(gc_pny);
+            let gp_lp_u = in.local * inst.scale;
+            let gp_nloc_u = normalize(pr_rot(-inst.yaw, n_light));
+            var gp_scan_u = GeomScanDetail(vec3<f32>(0.0), 0.0, 1.0, 0.0);
+            if (gp_untex) {
+                gp_scan_u = geom_scanned_triplanar_detail(
+                    gp_lp_u, dlx * inst.scale, dly * inst.scale, gp_nloc_u,
+                    gp_fw_u, gp_dist_u, s.metal, s.rough, true, gp_stag_u,
+                );
+                gp_scan_u.dn = pr_rot(inst.yaw, gp_scan_u.dn);
+            }
+            let gp_u = geom_untextured_pbr(
+                s.n, s.albedo, s.rough, s.metal, s.ao, n_light,
+                in.world, gp_lp_u, gp_fw_u, gp_curv_u, gp_dist_u, true,
+                gp_scan_u, in.baked_curv, gp_stag_u, gp_wear_u, !gp_untex,
+            );
+            s.n = gp_u.n;
+            s.albedo = gp_u.albedo;
+            s.rough = gp_u.rough;
+            s.metal = gp_u.metal;
+            s.ao = gp_u.ao;
+        }
+    }
+// sf:end
+// sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+    if ((m.flags & PR_LEAF) == 0u && !is_park_leaf) {
+        let gp_fw = max(length(dpx), length(dpy));
+        let gp_dist = length(look.cam_pos.xyz - in.world);
+        let gp_curv = length(gc_pnx) + length(gc_pny);
+        let gp_glass = (m.flags & (PR_LENS | PR_LAMP_GLOW)) != 0u;
+        let gp_seed = fract(f32(in.inst) * 0.6180339);
+// sf:EDGE_ROUND_ALL+
+        let gp_er = geom_edge_round(
+            s.n, s.albedo, s.rough, s.ao, n_light, in.world,
+            vec3<f32>(0.0), vec3<f32>(0.0), gp_fw, gp_curv, gp_dist,
+            false, gp_glass, false,
+        );
+        s.n = gp_er.n;
+        s.albedo = gp_er.albedo;
+        s.rough = gp_er.rough;
+        s.ao = gp_er.ao;
+// sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+// sf:ORGANIC_WARP_ALL+
+        let gp_ow = geom_organic_warp(
+            s.n, s.albedo, s.rough, s.ao, n_light, in.world,
+            gp_fw, gp_dist, gp_glass, false, false, gp_seed,
+        );
+        s.n = gp_ow.n;
+        s.albedo = gp_ow.albedo;
+        s.rough = gp_ow.rough;
+        s.ao = gp_ow.ao;
+// sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     }
 // sf:end
     var c = look_light(s, m, v, in.world, n_light, 0u);

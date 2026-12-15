@@ -1360,6 +1360,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cc0" => a.look.cc0 = 0, // disable CC0 scanned texture sets
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(true); },
+            "--no-rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(false); },
             "--cc0-res" => {
                 let v = val()?;
                 let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
@@ -1669,6 +1671,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::front_yard::SWITCHES.contains(&s) => {} // read by its crate (`--frontage-paths`; play look sets it via PlayGlobals)
             s if eo_street::options::REAL_SWITCHBACKS_SWITCHES.contains(&s) => {} // read by its crate (`--real-switchbacks`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
+            s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8 PBR & geometry pipeline)
+            s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
@@ -1984,7 +1988,7 @@ Display, world, capture, streaming & hardware:\n\
   --width W --height H --msaa 1|4 --no-vsync --far M --time-of-day H --weather KIND --weather-seed N --world-time S --moon-day D\n\
   --frames N --warmup N --drive-frames N --segments LIST (veg: the seven vegetation paths) --one-cascade 0|1|2 --out DIR --label NAME --capture --pace realtime|60hz|all-60hz|none --worst-frames N\n\
   --cache DIR --no-cache --no-street-world-cache --no-structures-cache --no-lawn-blades-cache --no-external --stream-threads N --stream-radius M --kit-threads N --upload-budget-mb MB --agent-density N\n\
-  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --no-cc0\n\
+  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --rough-mips --no-rough-mips --no-cc0\n\
   --no-rt-near-streets --no-street-asphalt-4k --no-street-sharp --no-street-bank-pbr --no-street-near-zone --no-smooth-carriageway\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
   --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --no-audio --audio-null\n\
@@ -2092,6 +2096,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::front_yard::set_frontage_paths_from_args(raw);
     eo_street::options::set_real_switchbacks_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
+    eo_render::pbr_pipeline::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
     // (`--light-balance`, off by default; bundled with `--photoreal` unless `--no-light-balance`) indirect light of the right amount and kind.
@@ -4658,6 +4663,8 @@ fn cc0_res_flags() -> Result<()> {
         match a[i].as_str() {
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--rough-mips" => eo_assets::cc0::set_rough_mips(true),
+            "--no-rough-mips" => eo_assets::cc0::set_rough_mips(false),
             "--cc0-res" => {
                 i += 1;
                 let v = a.get(i).ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;

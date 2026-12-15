@@ -385,6 +385,7 @@ pub(crate) struct Out<'a> {
 impl Out<'_> {
     /// Close the builder's geometry as one mesh.
     fn finish(&mut self) -> u32 {
+        self.b.bake_solid_prop_mesh(Some(self.materials));
         let b = &mut self.b;
         let base_vertex = self.v.len() as i32;
         self.v.append(&mut b.v);
@@ -718,6 +719,7 @@ fn lathe_surface(b: &mut Builder, m: u32, profile: &[[f32; 2]], sides: u32, col:
 
 /// `lathe(profile, sides, hex, x, y, z)`: [radius, height] pairs bottom up, about +Y.
 fn lathe(b: &mut Builder, m: u32, profile: &[[f32; 2]], sides: u32, col: [u8; 3], at: [f32; 3]) {
+    let sides = if crate::pbr_pipeline::edge_bevel() && sides >= 10 { (sides * 2).clamp(24, 40) } else { sides };
     if b.continuous_surfaces() {
         return lathe_surface(b, m, profile, sides, col, at);
     }
@@ -747,6 +749,11 @@ fn lathe(b: &mut Builder, m: u32, profile: &[[f32; 2]], sides: u32, col: [u8; 3]
 
 /// `ring(radius, tube, sides, hex, x, y, z, axis)`: a torus, flat unless laid along 'z' (facing Z) or 'x'.
 fn torus(b: &mut Builder, m: u32, radius: f32, tube: f32, sides: u32, section: u32, col: [u8; 3], at: [f32; 3], axis: Option<char>) {
+    let bevel_on = crate::pbr_pipeline::edge_bevel();
+    let (sides, section) = if bevel_on { ((sides * 2).clamp(24, 36), section.max(10)) } else { (sides, section) };
+    let circ = std::f32::consts::TAU * radius.max(0.01);
+    let tube_circ = std::f32::consts::TAU * tube.max(0.005);
+    let direct_uv = bevel_on && circ <= 1.0 && tube_circ <= 1.0;
     let base = b.v.len() as u32;
     for i in 0..=sides {
         let u = i as f32 / sides as f32 * std::f32::consts::TAU;
@@ -761,7 +768,8 @@ fn torus(b: &mut Builder, m: u32, radius: f32, tube: f32, sides: u32, section: u
                 Some('x') => ([p[2], p[1], -p[0]], [n[2], n[1], -n[0]]),
                 _ => ([p[0], -p[2], p[1]], [n[0], -n[2], n[1]]),
             };
-            b.vert([p[0] + at[0], p[1] + at[1], p[2] + at[2]], n, [0.0, 0.0], col, m);
+            let uv = if direct_uv { [i as f32 / sides as f32 * circ, j as f32 / section as f32 * tube_circ] } else { [0.0, 0.0] };
+            b.vert([p[0] + at[0], p[1] + at[1], p[2] + at[2]], n, uv, col, m);
         }
     }
     let row = section + 1;
@@ -1075,18 +1083,12 @@ fn add_lamp_base_flange(b: &mut Builder, m_iron: u32) {
 /// A GLB kind: level 0 the GLB, levels 1 and 2 clustered at 1/24 and 1/9 of its diagonal.
 fn glb_model(out: &mut Out, repo: &std::path::Path, js: &JsProps, name: &str, id: u32, lod: [f32; 4], cast: u32, glow: bool, m_flange: Option<u32>) -> bool {
     let Some((g, layer)) = load_glb(out, repo, js, name) else { return false };
-    let m = glb_mat(out.materials, layer);
-    // (`--luminaires`) a district light's lit glass on a material of its own: the GLB's
-    // maps, `P_LAMP_GLOW`, and its glass's shading (`luminaire_sockets`; one part's,
-    // the parts of a post being alike) in `emissive`.
     let sockets = if glow { crate::props_lib::luminaire_sockets(&crate::props_lib::glow_parts(&g)) } else { vec![] };
-    let m_glow = sockets.first().map(|(_, params)| {
-        let k = glb_mat(out.materials, layer);
-        let mat = &mut out.materials[k as usize];
-        mat.flags |= crate::props_lib::P_LAMP_GLOW;
-        mat.emissive = *params;
-        k
-    });
+    let glow_params = sockets.first().map(|(_, params)| *params);
+    let has_part_tags = crate::pbr_pipeline::tag_materials()
+        && g.parts
+            .iter()
+            .any(|(pn, _, _)| surface_tag_for_material(pn) != SURFACE_TAG_GENERIC || wear_tier_for_material(pn) != 0);
     let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in &g.positions {
         for a in 0..3 {
@@ -1095,6 +1097,70 @@ fn glb_model(out: &mut Out, repo: &std::path::Path, js: &JsProps, name: &str, id
         }
     }
     let diag = ((mx[0] - mn[0]).powi(2) + (mx[1] - mn[1]).powi(2) + (mx[2] - mn[2]).powi(2)).sqrt();
+    let v2 = js.street_prop(name).ok().is_some_and(|p| eo_props::props_v2::active().is_some_and(|v| v.is_v2(p)));
+
+    if has_part_tags {
+        let mut mat_cache: std::collections::HashMap<(u32, u32, bool), u32> = std::collections::HashMap::new();
+        let mut mat_for = |tag: u32, wear: u32, is_glow: bool| -> u32 {
+            *mat_cache.entry((tag, wear, is_glow)).or_insert_with(|| {
+                let k = glb_mat(out.materials, layer);
+                let mat = &mut out.materials[k as usize];
+                mat.flags |= surface_tag_flags(tag);
+                mat.rough_flatten = wear as f32;
+                if is_glow {
+                    if let Some(params) = glow_params {
+                        mat.flags |= crate::props_lib::P_LAMP_GLOW;
+                        mat.emissive = params;
+                    }
+                }
+                k
+            })
+        };
+        let fallback_mat = mat_for(SURFACE_TAG_GENERIC, 0, false);
+        let mut vmat = vec![fallback_mat; g.positions.len()];
+        for (pn, first, count) in &g.parts {
+            let tag = surface_tag_for_material(pn);
+            let wear = wear_tier_for_material(pn);
+            let end = (*first + *count).min(g.positions.len() as u32);
+            for k in *first..end {
+                let is_glow = glow_params.is_some() && g.glow.iter().any(|&(gf, gn)| k >= gf && k < gf + gn);
+                vmat[k as usize] = mat_for(tag, wear, is_glow);
+            }
+        }
+        add_mesh_glow_multi(&mut out.b, &g, &vmat, glow_params);
+        if let Some(mf) = m_flange {
+            add_lamp_base_flange(&mut out.b, mf);
+        }
+        let m0 = out.finish();
+        let m1 = if v2 {
+            m0
+        } else {
+            let (p1, n1, u1, vm1, i1) = cluster_with_mats(&g, diag / 24.0, &vmat);
+            add_mesh_multi(&mut out.b, &p1, &n1, &u1, &vm1, &i1);
+            out.finish()
+        };
+        let m2 = if v2 && g.indices.len() / 3 <= V2_FAR_FULL_TRIANGLES {
+            m0
+        } else {
+            let (p2, n2, u2, vm2, i2) = cluster_with_mats(&g, diag / 9.0, &vmat);
+            add_mesh_multi(&mut out.b, &p2, &n2, &u2, &vm2, &i2);
+            out.finish()
+        };
+        out.set(id, [m0, m1, m2], lod, cast, 0.0);
+        return true;
+    }
+
+    let m = glb_mat(out.materials, layer);
+    // (`--luminaires`) a district light's lit glass on a material of its own: the GLB's
+    // maps, `P_LAMP_GLOW`, and its glass's shading (`luminaire_sockets`; one part's,
+    // the parts of a post being alike) in `emissive`.
+    let m_glow = glow_params.map(|params| {
+        let k = glb_mat(out.materials, layer);
+        let mat = &mut out.materials[k as usize];
+        mat.flags |= crate::props_lib::P_LAMP_GLOW;
+        mat.emissive = params;
+        k
+    });
     match m_glow {
         Some(mg) => add_mesh_glow(&mut out.b, m, mg, &g, sockets[0].1),
         None => add_mesh(&mut out.b, m, &g.positions, &g.normals, &g.uvs, &g.indices),
@@ -1106,7 +1172,6 @@ fn glb_model(out: &mut Out, repo: &std::path::Path, js: &JsProps, name: &str, id
     // A v2 file (eo_props::props_v2) is built to the v1 slot's budget and keeps its thin
     // members (lamp arms, crossarms) that clustering erases: level 1 is the file itself, and
     // level 2 as well for a light file (the cobra and banner lamps' arms past 75 m).
-    let v2 = js.street_prop(name).ok().is_some_and(|p| eo_props::props_v2::active().is_some_and(|v| v.is_v2(p)));
     let m1 = if v2 {
         m0
     } else {
@@ -1298,7 +1363,12 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
             out.set(model as u32, [k, k, k], [near, near, 0.0, near], cascades_for(h), 0.0);
         }
     }
-    if eo_props::overhead::chinatown() {
+    // Grant Avenue Chinatown streetlight: default keeps procedural `grant_lamp`; when
+    // `--tag-materials` or `--photoreal` is active, upgrades below via the 4K hero GLB path.
+    let grant_uses_hero = eo_props::overhead::chinatown()
+        && (crate::pbr_pipeline::tag_materials() || crate::look::shader_features().photoreal)
+        && eo_props::overhead::try_load_chinatown_lamp(repo).is_some();
+    if eo_props::overhead::chinatown() && !grant_uses_hero {
         let (mut pm, cx) = stand_kit(&mut stand, out, js, x, [m_paint, m_metal, m_matte]);
         if x.luminaires {
             pm.glass = push_mat(out.materials, hex("#efe4c8"), 0.14, 0.0, crate::props_lib::P_LAMP_GLOW, 0);
@@ -1441,15 +1511,16 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
             let hero_param = info.hero_pbr.len() as f32;
             let sockets = if glow { crate::props_lib::luminaire_sockets(&crate::props_lib::glow_parts(&g)) } else { vec![] };
             let glow_params = sockets.first().map(|(_, params)| *params);
-            // Deduplicate `PropMaterial` entries by `(semantic_surface_tag, is_glow)` inside the
+            // Deduplicate `PropMaterial` entries by `(semantic_surface_tag, wear_tier, is_glow)` inside the
             // SAME `PropMesh` -> 0 extra mesh slots, 0 extra vertex bytes!
-            let mut mat_cache: std::collections::HashMap<(u32, bool), u32> = std::collections::HashMap::new();
-            let mut mat_for = |tag: u32, is_glow: bool| -> u32 {
-                *mat_cache.entry((tag, is_glow)).or_insert_with(|| {
+            let mut mat_cache: std::collections::HashMap<(u32, u32, bool), u32> = std::collections::HashMap::new();
+            let mut mat_for = |tag: u32, wear: u32, is_glow: bool| -> u32 {
+                *mat_cache.entry((tag, wear, is_glow)).or_insert_with(|| {
                     let k = glb_mat(out.materials, layer);
                     let mat = &mut out.materials[k as usize];
                     mat.params[3] = hero_param;
                     mat.flags |= surface_tag_flags(tag);
+                    mat.rough_flatten = wear as f32;
                     if is_glow {
                         if let Some(params) = glow_params {
                             mat.flags |= crate::props_lib::P_LAMP_GLOW;
@@ -1459,14 +1530,15 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
                     k
                 })
             };
-            let fallback_mat = mat_for(SURFACE_TAG_GENERIC, false);
+            let fallback_mat = mat_for(SURFACE_TAG_GENERIC, 0, false);
             let mut vmat = vec![fallback_mat; g.positions.len()];
             for (name, first, count) in &g.parts {
                 let tag = surface_tag_for_material(name);
+                let wear = wear_tier_for_material(name);
                 let end = (*first + *count).min(g.positions.len() as u32);
                 for k in *first..end {
                     let is_glow = glow_params.is_some() && g.glow.iter().any(|&(gf, gn)| k >= gf && k < gf + gn);
-                    vmat[k as usize] = mat_for(tag, is_glow);
+                    vmat[k as usize] = mat_for(tag, wear, is_glow);
                 }
             }
             let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -1500,6 +1572,11 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         load_emb("lampEmbarcadero", &emb.lamp, LAMP_EMBARCADERO, [40.0, 90.0, 0.0, near], cascades_for(5.45), x.luminaires, None, Some(14.0));
         load_emb("ferryCafePatio", &emb.cafe_patio, FERRY_CAFE_PATIO, [28.0, 70.0, 0.0, near], cascades_for(2.58), false, Some(26.0), Some(11.0));
         load_emb("embarcaderoTreeGrate", &emb.tree_grate, EMBARCADERO_TREE_GRATE, [24.0, 55.0, 0.0, 80.0], 0, false, None, None);
+        if grant_uses_hero {
+            if let Some(grant) = eo_props::overhead::try_load_chinatown_lamp(repo) {
+                load_emb("lampGrantDragon", &grant, GRANT_LAMP, [35.0, 80.0, 0.0, near], cascades_for(6.27), x.luminaires, Some(28.0), Some(13.0));
+            }
+        }
     }
     // (`--vlog-street-assets`) Citywide SF street-vlog 4K hero props (`sf-vlog-props-v1.provenance.json`):
     // cooked strictly when `x.vlog_street_assets` is true so default `medium` stays at 0 extra meshes,
@@ -2442,14 +2519,44 @@ struct PMats {
     galv: u32,
     glass: u32,
     satin: u32,
+    iron: u32,
+    bronze: u32,
+    wood: u32,
+    concrete: u32,
 }
 
 impl PMats {
     fn push(v: &mut Vec<PropMaterial>, paint: u32, metal: u32, matte: u32) -> Self {
         let white = [255u8; 3];
-        // Hot-dip galvanised steel weathers to a dull, partly metallic grey; glass is smooth;
-        // the satin finish is powder coat and enamel signs.
-        PMats { paint, metal, matte, galv: push_mat(v, white, 0.55, 0.2, 0, 0), glass: push_mat(v, white, 0.1, 0.0, 0, 0), satin: push_mat(v, white, 0.4, 0.0, 0, 0) }
+        if !(crate::pbr_pipeline::tag_materials() || crate::pbr_pipeline::smooth_uv()) {
+            // Default `medium` keeps the exact baseline material slots with zero extra entries.
+            return PMats {
+                paint,
+                metal,
+                matte,
+                galv: push_mat(v, white, 0.55, 0.2, 0, 0),
+                glass: push_mat(v, white, 0.1, 0.0, 0, 0),
+                satin: push_mat(v, white, 0.4, 0.0, 0, 0),
+                iron: paint,
+                bronze: metal,
+                wood: matte,
+                concrete: matte,
+            };
+        }
+        // (`--tag-materials` / `--smooth-uv`) Semantic surface-tagged stand-in materials so every
+        // procedural street-furniture substrate automatically binds its matched CC0 scan & aging profile.
+        PMats {
+            paint: push_mat(v, white, 0.62, 0.05, surface_tag_flags(SURFACE_TAG_PAINTED_METAL), 0),
+            metal: push_mat(v, white, 0.45, 0.72, surface_tag_flags(SURFACE_TAG_BARE_METAL), 0),
+            matte,
+            galv: push_mat(v, white, 0.55, 0.35, surface_tag_flags(SURFACE_TAG_BARE_METAL), 0),
+            glass: push_mat(v, white, 0.1, 0.0, surface_tag_flags(SURFACE_TAG_EMISSIVE_GLASS), 0),
+            satin: push_mat(v, white, 0.42, 0.05, surface_tag_flags(SURFACE_TAG_PAINTED_METAL), 0),
+            iron: push_mat(v, white, 0.64, 0.08, surface_tag_flags(SURFACE_TAG_CAST_IRON), 0),
+            bronze: push_mat(v, white, 0.42, 0.78, surface_tag_flags(SURFACE_TAG_BRONZE_COPPER), 0),
+            wood: push_mat(v, white, 0.84, 0.0, surface_tag_flags(SURFACE_TAG_WOOD), 0),
+            concrete: push_mat(v, white, 0.88, 0.0, surface_tag_flags(SURFACE_TAG_STONE_CONCRETE), 0),
+        }
     }
 }
 
@@ -2506,6 +2613,13 @@ fn shade(c: [u8; 3], k: f32) -> [u8; 3] {
 
 /// Facets of a round part at a level (near count, half at mid, a third far).
 fn fa(level: usize, near: u32) -> u32 {
+    if crate::pbr_pipeline::edge_bevel() {
+        return match level {
+            0 => (near * 2).clamp(24, 40),
+            1 => (near * 2 / 3).clamp(8, 22),
+            _ => (near / 3).clamp(4, 12),
+        };
+    }
     match level {
         0 => near,
         1 => (near / 2).max(6),
@@ -2564,10 +2678,163 @@ impl Turn {
     }
 }
 
+/// Insert smooth micro-bevel fillets at every sharp `kp(...)` profile corner (`smooth < 0.5`)
+/// and refine coarse curved smooth arcs (`smooth >= 0.5` segments with tangent turn > 16 deg)
+/// via circular-arc-matched cubic Hermite interpolation so turned domes, bells, collars,
+/// hydrants, and bollards catch real rim highlights with genuinely smooth silhouettes (`--edge-bevel`).
+fn bevel_profile(prof: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    bevel_profile_ex(prof, true)
+}
+
+fn bevel_profile_ex(prof: &[[f32; 3]], refine_arcs: bool) -> Vec<[f32; 3]> {
+    let n = prof.len();
+    if n < 3 {
+        return prof.to_vec();
+    }
+    // Step A: micro-bevel sharp `kp(...)` corners while tracking originally smooth vertices
+    // and marking inserted micro-bevel chamfer spans so Step B only refines authored curved arcs.
+    let mut stage: Vec<([f32; 3], bool, bool)> = Vec::with_capacity(n * 2);
+    stage.push((prof[0], prof[0][2] >= 0.5, false));
+    for i in 1..n - 1 {
+        let p0 = prof[i - 1];
+        let p1 = prof[i];
+        let p2 = prof[i + 1];
+        if p1[2] < 0.5 && p1[0] > 0.012 {
+            let d0 = [p1[0] - p0[0], p1[1] - p0[1]];
+            let d1 = [p2[0] - p1[0], p2[1] - p1[1]];
+            let l0 = d0[0].hypot(d0[1]);
+            let l1 = d1[0].hypot(d1[1]);
+            if l0 > 0.008 && l1 > 0.008 {
+                let dot = (d0[0] * d1[0] + d0[1] * d1[1]) / (l0 * l1);
+                if dot < 0.94 {
+                    let b0 = (l0 * 0.22).min(0.011);
+                    let b1 = (l1 * 0.22).min(0.011);
+                    stage.push(([p1[0] - d0[0] / l0 * b0, p1[1] - d0[1] / l0 * b0, 1.0], false, true));
+                    stage.push(([p1[0] + d1[0] / l1 * b1, p1[1] + d1[1] / l1 * b1, 1.0], false, false));
+                    continue;
+                }
+            }
+        }
+        stage.push((p1, p1[2] >= 0.5, false));
+    }
+    stage.push((prof[n - 1], prof[n - 1][2] >= 0.5, false));
+
+    if !refine_arcs || stage.len() < 3 {
+        return stage.into_iter().map(|(p, _, _)| p).collect();
+    }
+
+    // Step B: refine coarse smooth arcs (`> 16 deg` total tangent turn) with cubic Hermite
+    // curves whose tangent scale matches a circular arc's midpoint sagitta (`L / cos^2(dev / 4)`).
+    let m = stage.len();
+    let dir = |a: [f32; 3], b: [f32; 3]| -> Option<([f32; 2], f32)> {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let l = dx.hypot(dy);
+        (l > 1e-5).then_some(([dx / l, dy / l], l))
+    };
+    let smooth_tan = |idx: usize, fallback: [f32; 2]| -> [f32; 2] {
+        if idx == 0 || idx + 1 >= m || stage[idx].0[2] < 0.5 {
+            return fallback;
+        }
+        let (Some((d_prev, _)), Some((d_next, _))) = (dir(stage[idx - 1].0, stage[idx].0), dir(stage[idx].0, stage[idx + 1].0)) else {
+            return fallback;
+        };
+        if d_prev[0] * d_next[0] + d_prev[1] * d_next[1] <= 0.1 {
+            return fallback;
+        }
+        let sx = d_prev[0] + d_next[0];
+        let sy = d_prev[1] + d_next[1];
+        let sl = sx.hypot(sy);
+        if sl > 1e-5 { [sx / sl, sy / sl] } else { fallback }
+    };
+    let end_tan_from_other = |pt: [f32; 3], chord: [f32; 2], other_t: [f32; 2]| -> [f32; 2] {
+        if pt[0] <= 1e-4 {
+            // Horizontal pole tangent for dome caps; keep chord for steep spires.
+            return if chord[0].abs() > 0.25 { [chord[0].signum(), 0.0] } else { chord };
+        }
+        let dc = other_t[0] * chord[0] + other_t[1] * chord[1];
+        let mut tx = 2.0 * dc * chord[0] - other_t[0];
+        let mut ty = 2.0 * dc * chord[1] - other_t[1];
+        if ty * chord[1] < 0.0 {
+            ty = 0.0;
+        }
+        let tl = tx.hypot(ty);
+        if tl <= 1e-5 {
+            return chord;
+        }
+        tx /= tl;
+        ty /= tl;
+        let dot = (tx * chord[0] + ty * chord[1]).clamp(-1.0, 1.0);
+        if dot < 0.57 {
+            let sx = tx + chord[0];
+            let sy = ty + chord[1];
+            let sl = sx.hypot(sy);
+            if sl > 1e-5 { [sx / sl, sy / sl] } else { chord }
+        } else {
+            [tx, ty]
+        }
+    };
+
+    const MIN_TURN_RAD: f32 = 16.0 * std::f32::consts::PI / 180.0;
+    const TARGET_STEP_RAD: f32 = 14.0 * std::f32::consts::PI / 180.0;
+
+    let mut out = Vec::with_capacity(m * 2);
+    out.push(stage[0].0);
+    for k in 0..m - 1 {
+        let (p0, s0, is_fillet) = stage[k];
+        let (p1, s1, _) = stage[k + 1];
+        if !is_fillet && (s0 || s1) {
+            if let Some((chord, len)) = dir(p0, p1) {
+                if len > 0.008 {
+                    let mut t0 = smooth_tan(k, chord);
+                    let mut t1 = smooth_tan(k + 1, chord);
+                    if p0[2] < 0.5 {
+                        t0 = end_tan_from_other(p0, chord, t1);
+                    }
+                    if p1[2] < 0.5 {
+                        t1 = end_tan_from_other(p1, chord, t0);
+                    }
+                    let dot0 = (t0[0] * chord[0] + t0[1] * chord[1]).clamp(-1.0, 1.0);
+                    let dot1 = (t1[0] * chord[0] + t1[1] * chord[1]).clamp(-1.0, 1.0);
+                    let dev = dot0.acos() + dot1.acos();
+                    if dot0 > 0.25 && dot1 > 0.25 && dev > MIN_TURN_RAD {
+                        let steps = (dev / TARGET_STEP_RAD).ceil().clamp(2.0, 4.0) as usize;
+                        let cos_q = (0.25 * dev.min(2.0)).cos().max(0.75);
+                        let scale = len / (cos_q * cos_q);
+                        let (y_lo, y_hi) = (p0[1].min(p1[1]), p0[1].max(p1[1]));
+                        for s in 1..steps {
+                            let u = s as f32 / steps as f32;
+                            let u2 = u * u;
+                            let u3 = u2 * u;
+                            let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+                            let h10 = u3 - 2.0 * u2 + u;
+                            let h01 = -2.0 * u3 + 3.0 * u2;
+                            let h11 = u3 - u2;
+                            let r = (h00 * p0[0] + h10 * scale * t0[0] + h01 * p1[0] + h11 * scale * t1[0]).max(0.0);
+                            let y = (h00 * p0[1] + h10 * scale * t0[1] + h01 * p1[1] + h11 * scale * t1[1]).clamp(y_lo, y_hi);
+                            out.push([r, y, 1.0]);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(p1);
+    }
+    out
+}
+
 /// A surface of revolution about +Y through `at`: `prof` is (radius, y, smooth) bottom
 /// up, and the normal breaks at a point whose smooth value is 0. Caps close an end
 /// whose radius is above zero.
 fn turn(b: &mut Builder, m: u32, prof: &[[f32; 3]], t: Turn, col: [u8; 3], at: Vec3) {
+    let bevel_on = crate::pbr_pipeline::edge_bevel();
+    let prof_buf: Vec<[f32; 3]>;
+    let prof: &[[f32; 3]] = if bevel_on {
+        prof_buf = bevel_profile_ex(prof, t.sides >= 20);
+        &prof_buf
+    } else {
+        prof
+    };
     let n = prof.len();
     if n < 2 || t.sides < 3 {
         return;
@@ -2580,6 +2847,13 @@ fn turn(b: &mut Builder, m: u32, prof: &[[f32; 3]], t: Turn, col: [u8; 3], at: V
             [dy / l, -dr / l]
         })
         .collect();
+    // Cumulative profile arc length for metric UVs when `--edge-bevel` is enabled.
+    let mut arc_v = Vec::with_capacity(n);
+    arc_v.push(0.0f32);
+    for w in prof.windows(2) {
+        let dl = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        arc_v.push(arc_v.last().copied().unwrap_or(0.0) + dl);
+    }
     let mix = |a: [f32; 2], c: [f32; 2]| {
         let s = [a[0] + c[0], a[1] + c[1]];
         let l = (s[0] * s[0] + s[1] * s[1]).sqrt().max(1e-6);
@@ -2606,29 +2880,110 @@ fn turn(b: &mut Builder, m: u32, prof: &[[f32; 3]], t: Turn, col: [u8; 3], at: V
         }
         let na = if prof[k][2] > 0.5 && k > 0 { mix(seg[k - 1], seg[k]) } else { seg[k] };
         let nb = if prof[k + 1][2] > 0.5 && k + 1 < n - 1 { mix(seg[k], seg[k + 1]) } else { seg[k] };
+        let r_mid = (prof[k][0] + prof[k + 1][0]) * 0.5;
+        let circ = std::f32::consts::TAU * r_mid.max(0.05);
         for i in 0..t.sides {
             let (a0, a1) = (ang(i), ang(i + 1));
+            if bevel_on && t.facet && r_mid > 0.03 {
+                // Architectural faceted cast-iron plinth (e.g. octagonal lamppost base):
+                // keep the main flat face crisp with face-weighted normal `am`, and insert
+                // a smooth normal-interpolated chamfer strip at every vertical corner arris.
+                let da = a1 - a0;
+                let frac = 0.085f32;
+                let p0a = point(prof[k], a0);
+                let p0b = point(prof[k], a1);
+                let p1a = point(prof[k + 1], a0);
+                let p1b = point(prof[k + 1], a1);
+                let f00 = p0a.lerp(p0b, frac);
+                let f01 = p0a.lerp(p0b, 1.0 - frac);
+                let f10 = p1a.lerp(p1b, frac);
+                let f11 = p1a.lerp(p1b, 1.0 - frac);
+                let am = (a0 + a1) * 0.5;
+                let am_next = (a1 + ang(i + 2)) * 0.5;
+                let p0c = point(prof[k], ang(i + 2));
+                let p1c = point(prof[k + 1], ang(i + 2));
+                let n00 = p0b.lerp(p0c, frac);
+                let n10 = p1b.lerp(p1c, frac);
+                let (u0, u1) = crate::props_lib::metric_uv_span(
+                    (i as f32 + frac) / t.sides as f32 * circ,
+                    (i as f32 + 1.0 - frac) / t.sides as f32 * circ,
+                );
+                let (u1c, u2c) = crate::props_lib::metric_uv_span(
+                    (i as f32 + 1.0 - frac) / t.sides as f32 * circ,
+                    (i as f32 + 1.0 + frac) / t.sides as f32 * circ,
+                );
+                let (v0, v1) = crate::props_lib::metric_uv_span(arc_v[k], arc_v[k + 1]);
+                let _ = da;
+                // Flat main facet (face-weighted normal = `am`)
+                let base = b.v.len() as u32;
+                b.vert(f00.to_array(), normal(na, am).to_array(), [u0, v0], col, m);
+                b.vert(f01.to_array(), normal(na, am).to_array(), [u1, v0], col, m);
+                b.vert(f11.to_array(), normal(nb, am).to_array(), [u1, v1], col, m);
+                b.vert(f10.to_array(), normal(nb, am).to_array(), [u0, v1], col, m);
+                b.tri(false, base, base + 1, base + 2);
+                b.tri(false, base, base + 2, base + 3);
+                // Smooth beveled corner strip from facet `i` -> facet `i+1`
+                let cbase = b.v.len() as u32;
+                b.vert(f01.to_array(), normal(na, am).to_array(), [u1c, v0], col, m);
+                b.vert(n00.to_array(), normal(na, am_next).to_array(), [u2c, v0], col, m);
+                b.vert(n10.to_array(), normal(nb, am_next).to_array(), [u2c, v1], col, m);
+                b.vert(f11.to_array(), normal(nb, am).to_array(), [u1c, v1], col, m);
+                b.tri(false, cbase, cbase + 1, cbase + 2);
+                b.tri(false, cbase, cbase + 2, cbase + 3);
+                continue;
+            }
             let (n0, n1) = if t.facet { ((a0 + a1) * 0.5, (a0 + a1) * 0.5) } else { (a0, a1) };
+            let (uv00, uv10, uv11, uv01) = if bevel_on {
+                let (u0, u1) = crate::props_lib::metric_uv_span(i as f32 / t.sides as f32 * circ, (i + 1) as f32 / t.sides as f32 * circ);
+                let (v0, v1) = crate::props_lib::metric_uv_span(arc_v[k], arc_v[k + 1]);
+                ([u0, v0], [u1, v0], [u1, v1], [u0, v1])
+            } else {
+                ([0.0; 2], [0.0; 2], [0.0; 2], [0.0; 2])
+            };
             let base = b.v.len() as u32;
-            b.vert(point(prof[k], a0).to_array(), normal(na, n0).to_array(), [0.0; 2], col, m);
-            b.vert(point(prof[k], a1).to_array(), normal(na, n1).to_array(), [0.0; 2], col, m);
-            b.vert(point(prof[k + 1], a1).to_array(), normal(nb, n1).to_array(), [0.0; 2], col, m);
-            b.vert(point(prof[k + 1], a0).to_array(), normal(nb, n0).to_array(), [0.0; 2], col, m);
+            b.vert(point(prof[k], a0).to_array(), normal(na, n0).to_array(), uv00, col, m);
+            b.vert(point(prof[k], a1).to_array(), normal(na, n1).to_array(), uv10, col, m);
+            b.vert(point(prof[k + 1], a1).to_array(), normal(nb, n1).to_array(), uv11, col, m);
+            b.vert(point(prof[k + 1], a0).to_array(), normal(nb, n0).to_array(), uv01, col, m);
             b.tri(false, base, base + 1, base + 2);
             b.tri(false, base, base + 2, base + 3);
         }
     }
+    let cap_uv = |pt: Vec3, r: f32| -> [f32; 2] {
+        if !bevel_on {
+            return [0.0; 2];
+        }
+        let scale = if r > 0.48 { 0.48 / r } else { 1.0 };
+        [(0.5 + (pt.x - at.x) * scale).clamp(0.0, 1.0), (0.5 + (pt.z - at.z) * scale).clamp(0.0, 1.0)]
+    };
     for (p, ny) in [(prof[0], -1.0f32), (prof[n - 1], 1.0)] {
         if p[0] <= 1e-5 || t.open {
             continue;
         }
-        let c = b.vert((at + Vec3::Y * p[1]).to_array(), [0.0, ny, 0.0], [0.0; 2], col, m);
+        let c = b.vert((at + Vec3::Y * p[1]).to_array(), [0.0, ny, 0.0], if bevel_on { [0.5, 0.5] } else { [0.0; 2] }, col, m);
         let ring = b.v.len() as u32;
-        for i in 0..=t.sides {
-            b.vert(point(p, ang(i)).to_array(), [0.0, ny, 0.0], [0.0; 2], col, m);
-        }
-        for i in 0..t.sides {
-            b.tri(false, c, ring + i, ring + i + 1);
+        if bevel_on && t.facet && p[0] > 0.03 {
+            let frac = 0.085f32;
+            let count = t.sides * 2;
+            for i in 0..t.sides {
+                let pa = point(p, ang(i));
+                let pb = point(p, ang(i + 1));
+                let q0 = pa.lerp(pb, frac);
+                let q1 = pa.lerp(pb, 1.0 - frac);
+                b.vert(q0.to_array(), [0.0, ny, 0.0], cap_uv(q0, p[0]), col, m);
+                b.vert(q1.to_array(), [0.0, ny, 0.0], cap_uv(q1, p[0]), col, m);
+            }
+            for i in 0..count {
+                b.tri(false, c, ring + i, ring + (i + 1) % count);
+            }
+        } else {
+            for i in 0..=t.sides {
+                let q = point(p, ang(i));
+                b.vert(q.to_array(), [0.0, ny, 0.0], cap_uv(q, p[0]), col, m);
+            }
+            for i in 0..t.sides {
+                b.tri(false, c, ring + i, ring + i + 1);
+            }
         }
     }
 }
@@ -2651,7 +3006,75 @@ fn quad(b: &mut Builder, m: u32, p: [Vec3; 4], n: Vec3, col: [u8; 3]) {
 }
 
 /// An axis-aligned box from `mn` to `mx`, its sides cut at `DIRT_CUTS`.
+/// Under `--edge-bevel`, solid boxes (>= 6 cm thick) emit face-weighted micro-chamfers along all 12 edges.
 fn bxa(b: &mut Builder, m: u32, mn: Vec3, mx: Vec3, col: [u8; 3]) {
+    let ext = mx - mn;
+    let min_dim = ext.x.min(ext.y).min(ext.z);
+    if crate::pbr_pipeline::edge_bevel() && min_dim >= 0.06 {
+        let bv = (min_dim * 0.12).clamp(0.008, 0.018);
+        let (x0, x1) = (mn.x + bv, mx.x - bv);
+        let (y0, y1) = (mn.y + bv, mx.y - bv);
+        let (z0, z1) = (mn.z + bv, mx.z - bv);
+        if x1 > x0 + 1e-4 && y1 > y0 + 1e-4 && z1 > z0 + 1e-4 {
+            // Inset flat faces (face-weighted crisp normals)
+            quad(b, m, [v3(x0, mx.y, z0), v3(x0, mx.y, z1), v3(x1, mx.y, z1), v3(x1, mx.y, z0)], Vec3::Y, col);
+            quad(b, m, [v3(x0, mn.y, z0), v3(x1, mn.y, z0), v3(x1, mn.y, z1), v3(x0, mn.y, z1)], -Vec3::Y, col);
+            let mut ys = vec![y0];
+            ys.extend(DIRT_CUTS.iter().copied().filter(|&c| c > y0 + 1e-3 && c < y1 - 1e-3));
+            ys.push(y1);
+            let sides: [(Vec3, [f32; 2], [f32; 2]); 4] = [
+                (Vec3::X, [mx.x, z0], [mx.x, z1]),
+                (-Vec3::X, [mn.x, z1], [mn.x, z0]),
+                (Vec3::Z, [x1, mx.z], [x0, mx.z]),
+                (-Vec3::Z, [x0, mn.z], [x1, mn.z]),
+            ];
+            for (n, a, c) in sides {
+                for w in ys.windows(2) {
+                    quad(b, m, [v3(a[0], w[0], a[1]), v3(c[0], w[0], c[1]), v3(c[0], w[1], c[1]), v3(a[0], w[1], a[1])], n, col);
+                }
+            }
+            let mut quad_n = |p: [Vec3; 4], n: [Vec3; 4]| {
+                let base = b.v.len() as u32;
+                for (k, (q, nn)) in p.into_iter().zip(n).enumerate() {
+                    b.vert(q.to_array(), nn.to_array(), [(k == 1 || k == 2) as u8 as f32, (k >= 2) as u8 as f32], col, m);
+                }
+                b.tri(false, base, base + 1, base + 2);
+                b.tri(false, base, base + 2, base + 3);
+            };
+            // 4 vertical corner bevel strips (smooth face-weighted normals)
+            quad_n([v3(mx.x, y0, z1), v3(x1, y0, mx.z), v3(x1, y1, mx.z), v3(mx.x, y1, z1)], [Vec3::X, Vec3::Z, Vec3::Z, Vec3::X]);
+            quad_n([v3(x0, y0, mx.z), v3(mn.x, y0, z1), v3(mn.x, y1, z1), v3(x0, y1, mx.z)], [Vec3::Z, -Vec3::X, -Vec3::X, Vec3::Z]);
+            quad_n([v3(mn.x, y0, z0), v3(x0, y0, mn.z), v3(x0, y1, mn.z), v3(mn.x, y1, z0)], [-Vec3::X, -Vec3::Z, -Vec3::Z, -Vec3::X]);
+            quad_n([v3(x1, y0, mn.z), v3(mx.x, y0, z0), v3(mx.x, y1, z0), v3(x1, y1, mn.z)], [-Vec3::Z, Vec3::X, Vec3::X, -Vec3::Z]);
+            // 4 top edge bevel strips
+            quad_n([v3(mx.x, y1, z0), v3(mx.x, y1, z1), v3(x1, mx.y, z1), v3(x1, mx.y, z0)], [Vec3::X, Vec3::X, Vec3::Y, Vec3::Y]);
+            quad_n([v3(mn.x, y1, z1), v3(mn.x, y1, z0), v3(x0, mx.y, z0), v3(x0, mx.y, z1)], [-Vec3::X, -Vec3::X, Vec3::Y, Vec3::Y]);
+            quad_n([v3(x1, y1, mx.z), v3(x0, y1, mx.z), v3(x0, mx.y, z1), v3(x1, mx.y, z1)], [Vec3::Z, Vec3::Z, Vec3::Y, Vec3::Y]);
+            quad_n([v3(x0, y1, mn.z), v3(x1, y1, mn.z), v3(x1, mx.y, z0), v3(x0, mx.y, z0)], [-Vec3::Z, -Vec3::Z, Vec3::Y, Vec3::Y]);
+            // 4 bottom edge bevel strips
+            quad_n([v3(x1, mn.y, z0), v3(x1, mn.y, z1), v3(mx.x, y0, z1), v3(mx.x, y0, z0)], [-Vec3::Y, -Vec3::Y, Vec3::X, Vec3::X]);
+            quad_n([v3(x0, mn.y, z1), v3(x0, mn.y, z0), v3(mn.x, y0, z0), v3(mn.x, y0, z1)], [-Vec3::Y, -Vec3::Y, -Vec3::X, -Vec3::X]);
+            quad_n([v3(x1, mn.y, z1), v3(x0, mn.y, z1), v3(x0, y0, mx.z), v3(x1, y0, mx.z)], [-Vec3::Y, -Vec3::Y, Vec3::Z, Vec3::Z]);
+            quad_n([v3(x0, mn.y, z0), v3(x1, mn.y, z0), v3(x1, y0, mn.z), v3(x0, y0, mn.z)], [-Vec3::Y, -Vec3::Y, -Vec3::Z, -Vec3::Z]);
+            // 4 top corner tris + 4 bottom corner tris
+            let mut tri_n = |p: [Vec3; 3], n: [Vec3; 3]| {
+                let base = b.v.len() as u32;
+                for (q, nn) in p.into_iter().zip(n) {
+                    b.vert(q.to_array(), nn.to_array(), [0.5, 0.5], col, m);
+                }
+                b.tri(false, base, base + 1, base + 2);
+            };
+            tri_n([v3(mx.x, y1, z1), v3(x1, y1, mx.z), v3(x1, mx.y, z1)], [Vec3::X, Vec3::Z, Vec3::Y]);
+            tri_n([v3(x0, y1, mx.z), v3(mn.x, y1, z1), v3(x0, mx.y, z1)], [Vec3::Z, -Vec3::X, Vec3::Y]);
+            tri_n([v3(mn.x, y1, z0), v3(x0, y1, mn.z), v3(x0, mx.y, z0)], [-Vec3::X, -Vec3::Z, Vec3::Y]);
+            tri_n([v3(x1, y1, mn.z), v3(mx.x, y1, z0), v3(x1, mx.y, z0)], [-Vec3::Z, Vec3::X, Vec3::Y]);
+            tri_n([v3(mx.x, y0, z1), v3(x1, mn.y, z1), v3(x1, y0, mx.z)], [Vec3::X, -Vec3::Y, Vec3::Z]);
+            tri_n([v3(x0, y0, mx.z), v3(x0, mn.y, z1), v3(mn.x, y0, z1)], [Vec3::Z, -Vec3::Y, -Vec3::X]);
+            tri_n([v3(mn.x, y0, z0), v3(x0, mn.y, z0), v3(x0, y0, mn.z)], [-Vec3::X, -Vec3::Y, -Vec3::Z]);
+            tri_n([v3(x1, y0, mn.z), v3(x1, mn.y, z0), v3(mx.x, y0, z0)], [-Vec3::Z, -Vec3::Y, Vec3::X]);
+            return;
+        }
+    }
     let mut ys = vec![mn.y];
     ys.extend(DIRT_CUTS.iter().copied().filter(|&c| c > mn.y + 1e-3 && c < mx.y - 1e-3));
     ys.push(mx.y);
@@ -2877,24 +3300,24 @@ fn hydrant(b: &mut Builder, pm: &PMats, l: usize) {
     let body = hex("#ecebe4");
     let bonnet = hex("#4a7db0");
     if l == 2 {
-        turn(b, pm.paint, &[kp(0.16, 0.0), kp(0.16, 0.04), kp(0.12, 0.05), kp(0.125, 0.58)], Turn::round(6), body, Vec3::ZERO);
-        turn(b, pm.paint, &[kp(0.135, 0.58), sp(0.12, 0.67), kp(0.03, 0.78)], Turn::round(6), bonnet, Vec3::ZERO);
-        bxc(b, pm.paint, v3(0.0, 0.5, 0.0), v3(0.48, 0.1, 0.1), body);
-        bxc(b, pm.paint, v3(0.0, 0.47, -0.1), v3(0.13, 0.13, 0.22), body);
+        turn(b, pm.iron, &[kp(0.16, 0.0), kp(0.16, 0.04), kp(0.12, 0.05), kp(0.125, 0.58)], Turn::round(6), body, Vec3::ZERO);
+        turn(b, pm.iron, &[kp(0.135, 0.58), sp(0.12, 0.67), kp(0.03, 0.78)], Turn::round(6), bonnet, Vec3::ZERO);
+        bxc(b, pm.iron, v3(0.0, 0.5, 0.0), v3(0.48, 0.1, 0.1), body);
+        bxc(b, pm.iron, v3(0.0, 0.47, -0.1), v3(0.13, 0.13, 0.22), body);
         return;
     }
     let s = fa(l, 20);
-    turn(b, pm.paint, &[kp(0.17, 0.0), kp(0.17, 0.035), kp(0.135, 0.05), kp(0.118, 0.07), sp(0.112, 0.2), kp(0.115, 0.33), kp(0.135, 0.34), kp(0.135, 0.39), kp(0.122, 0.4), sp(0.128, 0.5), kp(0.124, 0.58)], Turn::round(s), body, Vec3::ZERO);
-    turn(b, pm.paint, &[kp(0.142, 0.575), kp(0.142, 0.61), sp(0.127, 0.65), sp(0.088, 0.705), kp(0.045, 0.725), kp(0.032, 0.73)], Turn::round(s), bonnet, Vec3::ZERO);
+    turn(b, pm.iron, &[kp(0.17, 0.0), kp(0.17, 0.035), kp(0.135, 0.05), kp(0.118, 0.07), sp(0.112, 0.2), kp(0.115, 0.33), kp(0.135, 0.34), kp(0.135, 0.39), kp(0.122, 0.4), sp(0.128, 0.5), kp(0.124, 0.58)], Turn::round(s), body, Vec3::ZERO);
+    turn(b, pm.iron, &[kp(0.142, 0.575), kp(0.142, 0.61), sp(0.127, 0.65), sp(0.088, 0.705), kp(0.045, 0.725), kp(0.032, 0.73)], Turn::round(s), bonnet, Vec3::ZERO);
     turn(b, pm.metal, &[kp(0.032, 0.725), kp(0.028, 0.78)], Turn::facets(5), shade(bonnet, 0.75), Vec3::ZERO);
     let o = fa(l, 14);
     for sx in [-1.0f32, 1.0] {
         let ax = v3(sx, 0.0, 0.0);
-        turn_on(b, pm.paint, &[kp(0.05, 0.0), kp(0.05, 0.1), kp(0.058, 0.105), kp(0.058, 0.14)], Turn::round(o), body, v3(sx * 0.105, 0.5, 0.0), ax);
+        turn_on(b, pm.iron, &[kp(0.05, 0.0), kp(0.05, 0.1), kp(0.058, 0.105), kp(0.058, 0.14)], Turn::round(o), body, v3(sx * 0.105, 0.5, 0.0), ax);
         turn_on(b, pm.metal, &[kp(0.024, 0.0), kp(0.02, 0.035)], Turn::facets(5), shade(bonnet, 0.75), v3(sx * 0.245, 0.5, 0.0), ax);
     }
     let ax = v3(0.0, 0.0, -1.0);
-    turn_on(b, pm.paint, &[kp(0.064, 0.0), kp(0.064, 0.085), kp(0.074, 0.09), kp(0.074, 0.12)], Turn::round(o), body, v3(0.0, 0.47, -0.1), ax);
+    turn_on(b, pm.iron, &[kp(0.064, 0.0), kp(0.064, 0.085), kp(0.074, 0.09), kp(0.074, 0.12)], Turn::round(o), body, v3(0.0, 0.47, -0.1), ax);
     turn_on(b, pm.metal, &[kp(0.026, 0.0), kp(0.022, 0.03)], Turn::facets(5), shade(bonnet, 0.75), v3(0.0, 0.47, -0.22), ax);
     if l == 0 {
         // Flange bolts.
@@ -2903,8 +3326,9 @@ fn hydrant(b: &mut Builder, pm: &PMats, l: usize) {
             bxc(b, pm.metal, v3(a.cos() * 0.152, 0.042, a.sin() * 0.152), v3(0.022, 0.016, 0.022), shade(body, 0.6));
         }
         // Cap chains, a link hanging from each side cap toward the barrel.
+        let (chain_steps, chain_sides) = if crate::pbr_pipeline::edge_bevel() { (8, 8) } else { (5, 4) };
         for sx in [-1.0f32, 1.0] {
-            sweep(b, pm.metal, &bez([v3(sx * 0.215, 0.47, 0.03), v3(sx * 0.2, 0.36, 0.05), v3(sx * 0.15, 0.36, 0.08), v3(sx * 0.12, 0.43, 0.09)], 5), &[0.004], 4, shade(body, 0.5), false);
+            sweep(b, pm.metal, &bez([v3(sx * 0.215, 0.47, 0.03), v3(sx * 0.2, 0.36, 0.05), v3(sx * 0.15, 0.36, 0.08), v3(sx * 0.12, 0.43, 0.09)], chain_steps), &[0.004], chain_sides, shade(body, 0.5), false);
         }
     }
 }
@@ -3008,12 +3432,12 @@ fn bollard(b: &mut Builder, pm: &PMats, l: usize) {
     let band = hex("#e6e4dc");
     let s = fa(l, 16);
     if l == 2 {
-        turn(b, pm.paint, &[kp(0.09, 0.0), kp(0.085, 0.82), kp(0.06, 0.9), kp(0.0, 0.92)], Turn::round(6), black, Vec3::ZERO);
+        turn(b, pm.iron, &[kp(0.09, 0.0), kp(0.085, 0.82), kp(0.06, 0.9), kp(0.0, 0.92)], Turn::round(6), black, Vec3::ZERO);
         return;
     }
-    turn(b, pm.paint, &[kp(0.094, 0.0), kp(0.094, 0.04), kp(0.085, 0.055), sp(0.083, 0.4), kp(0.081, 0.7)], Turn::round(s), black, Vec3::ZERO);
+    turn(b, pm.iron, &[kp(0.094, 0.0), kp(0.094, 0.04), kp(0.085, 0.055), sp(0.083, 0.4), kp(0.081, 0.7)], Turn::round(s), black, Vec3::ZERO);
     turn(b, pm.satin, &[kp(0.0815, 0.7), kp(0.0815, 0.78)], Turn::round(s), band, Vec3::ZERO);
-    turn(b, pm.paint, &[kp(0.081, 0.78), kp(0.081, 0.82), kp(0.088, 0.83), kp(0.088, 0.85), sp(0.072, 0.89), sp(0.035, 0.915), kp(0.0, 0.92)], Turn::round(s), black, Vec3::ZERO);
+    turn(b, pm.iron, &[kp(0.081, 0.78), kp(0.081, 0.82), kp(0.088, 0.83), kp(0.088, 0.85), sp(0.072, 0.89), sp(0.035, 0.915), kp(0.0, 0.92)], Turn::round(s), black, Vec3::ZERO);
 }
 
 /// SF municipal litter receptacle (`wasteBin` 0.59 x 0.94 x 0.58 m): dark green, a
@@ -3037,7 +3461,7 @@ fn waste_bin(b: &mut Builder, pm: &PMats, l: usize) {
         let f = ((y - k[0][1]) / (k[1][1] - k[0][1])).clamp(0.0, 1.0);
         k[0][0] + (k[1][0] - k[0][0]) * f
     };
-    let n = 8;
+    let n = if crate::pbr_pipeline::edge_bevel() && l == 0 { 16 } else { 8 };
     let base = b.v.len() as u32;
     for i in 0..=n {
         let a = std::f32::consts::FRAC_PI_2 + (i as f32 / n as f32 - 0.5) * 0.95;
@@ -3053,8 +3477,9 @@ fn waste_bin(b: &mut Builder, pm: &PMats, l: usize) {
         b.tri(false, a, a + 3, a + 1);
     }
     if l == 0 {
-        cyl(b, pm.satin, 0.055, 0.055, 0.004, 16, hex("#e5e3da"), [0.0, 0.55, 0.283], Some('z'));
-        cyl(b, pm.satin, 0.04, 0.04, 0.006, 16, hex("#2b5f8a"), [0.0, 0.55, 0.284], Some('z'));
+        let rs = fa(l, 16);
+        cyl(b, pm.satin, 0.055, 0.055, 0.004, rs, hex("#e5e3da"), [0.0, 0.55, 0.283], Some('z'));
+        cyl(b, pm.satin, 0.04, 0.04, 0.006, rs, hex("#2b5f8a"), [0.0, 0.55, 0.284], Some('z'));
     }
 }
 
@@ -3063,7 +3488,7 @@ fn waste_bin(b: &mut Builder, pm: &PMats, l: usize) {
 fn bike_rack(b: &mut Builder, pm: &PMats, l: usize) {
     let galv = hex("#b4b8b6");
     let (h, half, rc, r) = (0.9f32, 0.34f32, 0.17f32, 0.03f32);
-    let arc = if l == 0 { 5 } else if l == 1 { 2 } else { 1 };
+    let arc = if l == 0 { if crate::pbr_pipeline::edge_bevel() { 10 } else { 5 } } else if l == 1 { 2 } else { 1 };
     for x in [-0.9f32, 0.0, 0.9] {
         let mut pts = vec![v3(x, 0.0, -half), v3(x, h - rc, -half)];
         for k in 1..=arc {
@@ -3078,7 +3503,7 @@ fn bike_rack(b: &mut Builder, pm: &PMats, l: usize) {
         sweep(b, pm.galv, &pts, &[r], fa(l, 10), galv, false);
         if l == 0 {
             for z in [-half, half] {
-                turn(b, pm.galv, &[kp(0.055, 0.0), kp(0.055, 0.008), kp(0.035, 0.014)], Turn::round(10), shade(galv, 0.85), v3(x, 0.0, z));
+                turn(b, pm.galv, &[kp(0.055, 0.0), kp(0.055, 0.008), kp(0.035, 0.014)], Turn::round(fa(l, 10)), shade(galv, 0.85), v3(x, 0.0, z));
             }
         }
     }
@@ -3160,33 +3585,33 @@ fn bench(b: &mut Builder, pm: &PMats, l: usize) {
     let wood = hex("#7f5b3a");
     let lean = Quat::from_rotation_x(-0.2);
     if l == 2 {
-        bxa(b, pm.paint, v3(-0.54, 0.0, -0.26), v3(-0.48, 0.65, 0.24), iron);
-        bxa(b, pm.paint, v3(0.48, 0.0, -0.26), v3(0.54, 0.65, 0.24), iron);
-        bxa(b, pm.matte, v3(-0.54, 0.42, -0.26), v3(0.54, 0.47, 0.22), wood);
-        cube(b, pm.matte, v3(0.0, 0.68, 0.24), v3(1.08, 0.3, 0.03), lean, wood);
+        bxa(b, pm.iron, v3(-0.54, 0.0, -0.26), v3(-0.48, 0.65, 0.24), iron);
+        bxa(b, pm.iron, v3(0.48, 0.0, -0.26), v3(0.54, 0.65, 0.24), iron);
+        bxa(b, pm.wood, v3(-0.54, 0.42, -0.26), v3(0.54, 0.47, 0.22), wood);
+        cube(b, pm.wood, v3(0.0, 0.68, 0.24), v3(1.08, 0.3, 0.03), lean, wood);
         return;
     }
     for x in [-0.5f32, 0.5] {
-        bxa(b, pm.paint, v3(x - 0.03, 0.0, -0.27), v3(x + 0.03, 0.44, -0.21), iron);
-        bxa(b, pm.paint, v3(x - 0.03, 0.0, 0.16), v3(x + 0.03, 0.44, 0.22), iron);
-        bxa(b, pm.paint, v3(x - 0.025, 0.4, -0.27), v3(x + 0.025, 0.44, 0.24), iron);
-        cube(b, pm.paint, v3(x, 0.66, 0.235), v3(0.05, 0.46, 0.04), lean, iron);
-        bxa(b, pm.paint, v3(x - 0.032, 0.62, -0.29), v3(x + 0.032, 0.655, 0.18), iron);
-        bxa(b, pm.paint, v3(x - 0.02, 0.44, -0.26), v3(x + 0.02, 0.62, -0.22), iron);
+        bxa(b, pm.iron, v3(x - 0.03, 0.0, -0.27), v3(x + 0.03, 0.44, -0.21), iron);
+        bxa(b, pm.iron, v3(x - 0.03, 0.0, 0.16), v3(x + 0.03, 0.44, 0.22), iron);
+        bxa(b, pm.iron, v3(x - 0.025, 0.4, -0.27), v3(x + 0.025, 0.44, 0.24), iron);
+        cube(b, pm.iron, v3(x, 0.66, 0.235), v3(0.05, 0.46, 0.04), lean, iron);
+        bxa(b, pm.iron, v3(x - 0.032, 0.62, -0.29), v3(x + 0.032, 0.655, 0.18), iron);
+        bxa(b, pm.iron, v3(x - 0.02, 0.44, -0.26), v3(x + 0.02, 0.62, -0.22), iron);
         if l == 0 {
-            bxa(b, pm.paint, v3(x - 0.045, 0.0, -0.285), v3(x + 0.045, 0.02, -0.195), iron);
-            bxa(b, pm.paint, v3(x - 0.045, 0.0, 0.145), v3(x + 0.045, 0.02, 0.235), iron);
+            bxa(b, pm.iron, v3(x - 0.045, 0.0, -0.285), v3(x + 0.045, 0.02, -0.195), iron);
+            bxa(b, pm.iron, v3(x - 0.045, 0.0, 0.145), v3(x + 0.045, 0.02, 0.235), iron);
         }
     }
     for i in 0..4 {
         let z = -0.25 + i as f32 * 0.12;
         let tone = if i % 2 == 0 { wood } else { shade(wood, 0.9) };
-        bxa(b, pm.matte, v3(-0.545, 0.44, z), v3(0.545, 0.475, z + 0.1), tone);
+        bxa(b, pm.wood, v3(-0.545, 0.44, z), v3(0.545, 0.475, z + 0.1), tone);
     }
     for i in 0..3 {
         let y = 0.56 + i as f32 * 0.105;
         let tone = if i % 2 == 0 { shade(wood, 0.95) } else { wood };
-        cube(b, pm.matte, v3(0.0, y + 0.04, 0.245 + (y - 0.56) * 0.2), v3(1.09, 0.08, 0.025), lean, tone);
+        cube(b, pm.wood, v3(0.0, y + 0.04, 0.245 + (y - 0.56) * 0.2), v3(1.09, 0.08, 0.025), lean, tone);
     }
 }
 
@@ -3335,7 +3760,7 @@ fn sandwich_board(b: &mut Builder, pm: &PMats, l: usize) {
         let q = Quat::from_rotation_x(s * a);
         let c = hinge + q * v3(0.0, -0.51, 0.0);
         let out = q * v3(0.0, 0.0, -s * 0.012);
-        cube(b, pm.matte, c, v3(0.5, 1.02, 0.022), q, wood);
+        cube(b, pm.wood, c, v3(0.5, 1.02, 0.022), q, wood);
         if l == 2 {
             continue;
         }
@@ -3358,7 +3783,7 @@ fn sandwich_board(b: &mut Builder, pm: &PMats, l: usize) {
 fn utility_box(b: &mut Builder, pm: &PMats, l: usize) {
     let shell = hex(pal("cabinetShell"));
     let trim = hex(pal("cabinetTrim"));
-    bxa(b, pm.matte, v3(-0.49, 0.0, -0.25), v3(0.49, 0.06, 0.25), hex(pal("cabinetPlinth")));
+    bxa(b, pm.concrete, v3(-0.49, 0.0, -0.25), v3(0.49, 0.06, 0.25), hex(pal("cabinetPlinth")));
     bxa(b, pm.paint, v3(-0.45, 0.06, -0.21), v3(0.45, 1.08, 0.21), shell);
     bxa(b, pm.paint, v3(-0.47, 1.08, -0.23), v3(0.47, 1.12, 0.23), shade(shell, 0.95));
     if l == 2 {
@@ -3461,18 +3886,19 @@ const GRANT_PANE_HALF: f32 = 0.40;
 const GRANT_PANE_AREA: f32 = 4.0 * GRANT_PANE_RADIUS * GRANT_PANE_HALF;
 
 fn grant_lamp(b: &mut Builder, m: &PMats, h: f32, level: usize, glow: bool) {
+    let bevel = crate::pbr_pipeline::edge_bevel();
     let (teal, gold, red) = (hex("#22877d"), hex("#d8a74d"), hex("#b62e22"));
     let oct = Turn::facets(8);
     let round = Turn::round(fa(level, 14));
-    let shaft = if level == 0 { Turn::fluted(32, 8, 0.13) } else { round };
+    let shaft = if level == 0 { Turn::fluted(if bevel { 48 } else { 32 }, 8, 0.13) } else { round };
     let base = Vec3::ZERO;
-    turn(b, m.satin, &[kp(0.23, 0.0), kp(0.23, 0.11), kp(0.19, 0.17), kp(0.18, 0.66)], oct, teal, base);
-    turn(b, m.metal, &[kp(0.2, 0.66), kp(0.2, 0.74), kp(0.14, 0.82)], oct, gold, base);
+    turn(b, m.iron, &[kp(0.23, 0.0), kp(0.23, 0.11), kp(0.19, 0.17), kp(0.18, 0.66)], oct, teal, base);
+    turn(b, m.bronze, &[kp(0.2, 0.66), kp(0.2, 0.74), kp(0.14, 0.82)], oct, gold, base);
     turn(b, m.satin, &[kp(0.14, 0.82), kp(0.1, 1.12), kp(0.145, 1.2)], round, red, base);
     turn(b, m.paint, &[kp(0.11, 1.2), kp(0.078, h - 0.70), kp(0.163, h - 0.48)], shaft, teal, base);
     if level < 2 {
         for y in [1.2, 1.98, 2.76, 3.54, h - 0.70] {
-            turn(b, m.metal, &[kp(0.115, y), sp(0.13, y + 0.035), kp(0.106, y + 0.065)], round, gold, base);
+            turn(b, m.bronze, &[kp(0.115, y), sp(0.13, y + 0.035), kp(0.106, y + 0.065)], round, gold, base);
         }
     }
     let socket = v3(0.0, h, 0.0);
@@ -3482,7 +3908,7 @@ fn grant_lamp(b: &mut Builder, m: &PMats, h: f32, level: usize, glow: bool) {
         sweep(b, m.metal, &[p(0.06,-1.56), p(0.3,-1.31), p(0.25,-1.1), p(0.37,-0.88),
             p(0.46,-0.69), p(0.34,-0.56), p(0.22,-0.5)], &[0.03,0.055,0.067,0.083,0.105,0.093,0.052], fa(level, 9), gold, true);
         if level == 0 {
-            sweep(b, m.metal, &[p(0.49,-0.71), p(0.59,-0.68), p(0.63,-0.55)], &[0.038, 0.025, 0.005], 5, gold, true);
+            sweep(b, m.metal, &[p(0.49,-0.71), p(0.59,-0.68), p(0.63,-0.55)], &[0.038, 0.025, 0.005], if bevel { 10 } else { 5 }, gold, true);
             for z in [-0.095, 0.095] {
                 turn(b, m.paint, &[kp(0.023,-0.025), kp(0.023,0.025)], round, red, p(0.438,-0.666) + Vec3::Z * z);
             }
@@ -3491,16 +3917,17 @@ fn grant_lamp(b: &mut Builder, m: &PMats, h: f32, level: usize, glow: bool) {
     let a = GRANT_PANE_HALF;
     turn(b, m.satin, &[kp(0.16,-0.51), kp(0.34,-0.45), kp(0.34,-a)], oct, red, socket);
     turn(b, m.satin, &[kp(0.34,a), kp(0.51,a+0.06), kp(0.27,a+0.12), kp(0.075,a+0.29)], oct, red, socket);
-    turn(b, m.metal, &[kp(0.08,a+0.29), sp(0.06,a+0.39), kp(0.0,a+0.49)], round, gold, socket);
+    turn(b, m.bronze, &[kp(0.08,a+0.29), sp(0.06,a+0.39), kp(0.0,a+0.49)], round, gold, socket);
     if level < 2 {
+        let strut_sides = if bevel && level == 0 { 8 } else { 4 };
         for i in 0..8 {
             let (s, c) = ((i as f32 + 0.5) * std::f32::consts::FRAC_PI_4).sin_cos();
             let p = |r: f32, y: f32| socket + v3(r * c, y, r * s);
-            sweep(b, m.metal, &[p(0.255,-a), p(GRANT_PANE_RADIUS,a)], &[0.019], 4, gold, false);
+            sweep(b, m.bronze, &[p(0.255,-a), p(GRANT_PANE_RADIUS,a)], &[0.019], strut_sides, gold, false);
             if level == 0 {
                 // Upturned eaves and the suspended bronze bells.
-                sweep(b, m.satin, &[p(0.41,a+0.06), p(0.55,a+0.105), p(0.61,a+0.19)], &[0.055,0.039,0.008], 5, red, true);
-                turn(b, m.metal, &[kp(0.047,-0.13), kp(0.022,-0.07), kp(0.009,0.0)], Turn::facets(6), gold, p(0.49,a+0.06));
+                sweep(b, m.satin, &[p(0.41,a+0.06), p(0.55,a+0.105), p(0.61,a+0.19)], &[0.055,0.039,0.008], if bevel { 10 } else { 5 }, red, true);
+                turn(b, m.bronze, &[kp(0.047,-0.13), kp(0.022,-0.07), kp(0.009,0.0)], Turn::facets(6), gold, p(0.49,a+0.06));
             }
         }
     }
@@ -3558,12 +3985,12 @@ fn dist_pole(b: &mut Builder, pm: &PMats, cx: &StandInCtx, l: usize) {
     let steel = hex("#868b8c");
     let [h, hw, arm_len] = cx.pole;
     let r_at = |y: f32| 0.19 + (0.13 - 0.19) * ((y - 0.3) / (h - 0.3)).clamp(0.0, 1.0);
-    turn(b, pm.matte, &[kp(0.2, 0.0), kp(0.19, 0.3), kp(0.13, h - 0.02), kp(0.1, h + 0.02)], Turn::round(fa(l, 14)), wood, Vec3::ZERO);
+    turn(b, pm.wood, &[kp(0.2, 0.0), kp(0.19, 0.3), kp(0.13, h - 0.02), kp(0.1, h + 0.02)], Turn::round(fa(l, 14)), wood, Vec3::ZERO);
     for a in &cx.arms {
         let top = a[2] - 0.16;
         let r = r_at(top);
         let (z0, z1) = (-(r + 0.095), -r + 0.005);
-        bxa(b, pm.matte, v3(-arm_len / 2.0, top - 0.11, z0), v3(arm_len / 2.0, top, z1), arm);
+        bxa(b, pm.wood, v3(-arm_len / 2.0, top - 0.11, z0), v3(arm_len / 2.0, top, z1), arm);
         let zc = (z0 + z1) * 0.5;
         if l < 2 {
             for x in [-0.6f32, 0.6] {
@@ -3575,7 +4002,7 @@ fn dist_pole(b: &mut Builder, pm: &PMats, cx: &StandInCtx, l: usize) {
         }
         for x in [a[0], a[1]] {
             if l == 0 {
-                turn(b, pm.glass, &[kp(0.014, top), kp(0.014, top + 0.03), kp(0.055, top + 0.05), kp(0.048, top + 0.075), kp(0.058, top + 0.1), kp(0.045, top + 0.125), kp(0.04, top + 0.15), kp(0.0, a[2])], Turn::round(10), porcelain, v3(x, 0.0, zc));
+                turn(b, pm.glass, &[kp(0.014, top), kp(0.014, top + 0.03), kp(0.055, top + 0.05), kp(0.048, top + 0.075), kp(0.058, top + 0.1), kp(0.045, top + 0.125), kp(0.04, top + 0.15), kp(0.0, a[2])], Turn::round(fa(l, 10)), porcelain, v3(x, 0.0, zc));
             } else if l == 1 {
                 turn(b, pm.glass, &[kp(0.05, top), kp(0.045, a[2])], Turn::round(6), porcelain, v3(x, 0.0, zc));
             }
@@ -3862,7 +4289,7 @@ fn signal_head_stand_in(out: &mut Out, pm: &PMats, cx: &StandInCtx) {
                 torus(b, pm.paint, e.2 + 0.008, 0.01, 20, 4, black, [0.0, y, face + 0.002], Some('z'));
                 // Tunnel visor: a three-quarter tube open underneath.
                 let r = e.2 + 0.03;
-                let (n, deep) = (14u32, 0.24f32);
+                let (n, deep) = (if crate::pbr_pipeline::edge_bevel() { 28u32 } else { 14u32 }, 0.24f32);
                 let vb = b.v.len() as u32;
                 for k in 0..=n {
                     let a = -0.35 + (std::f32::consts::PI + 0.7) * k as f32 / n as f32;
@@ -3877,7 +4304,7 @@ fn signal_head_stand_in(out: &mut Out, pm: &PMats, cx: &StandInCtx) {
                     b.tri(false, a, a + 3, a + 1);
                 }
             }
-            turn(b, pm.paint, &[kp(0.032, hh - 0.01), kp(0.032, hh + 0.13)], Turn::round(10), black, Vec3::ZERO);
+            turn(b, pm.paint, &[kp(0.032, hh - 0.01), kp(0.032, hh + 0.13)], Turn::round(fa(0, 10)), black, Vec3::ZERO);
             bxa(b, pm.paint, v3(-0.08, hh - 0.01, -0.06), v3(0.08, hh + 0.02, 0.06), black);
             bxa(b, pm.paint, v3(-0.05, -hh - 0.02, -0.05), v3(0.05, -hh, 0.05), black);
         } else {
@@ -4038,7 +4465,7 @@ mod stand_in_tests {
     }
 
     fn pm() -> PMats {
-        PMats { paint: 0, metal: 1, matte: 2, galv: 3, glass: 4, satin: 5 }
+        PMats { paint: 0, metal: 1, matte: 2, galv: 3, glass: 4, satin: 5, iron: 6, bronze: 7, wood: 8, concrete: 9 }
     }
 
     fn level(name: &str, cx: &StandInCtx, l: usize) -> Builder {
@@ -4076,6 +4503,217 @@ mod stand_in_tests {
             }
             assert!(((high + low) * 0.5 - Vec3::Y * cx.column).length() < 1e-4);
         }
+    }
+
+    #[test]
+    fn edge_bevel_upgrades_chinatown_lamp_with_bevels_smooth_curves_and_metric_uvs() {
+        let (_, cx) = ctx();
+        let mut base = Builder::default();
+        crate::pbr_pipeline::with_mask(0, || grant_lamp(&mut base, &pm(), cx.column, 0, true));
+        let mut bev = Builder::default();
+        crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_EDGE_BEVEL, || grant_lamp(&mut bev, &pm(), cx.column, 0, true));
+        assert!(bev.opaque.len() > base.opaque.len() + 300, "beveled lamppost must add chamfer strips & smooth segments");
+        assert_eq!(bounds(&bev).0.y, 0.0);
+        let nonzero_uvs = bev.v.iter().filter(|v| v.uv[0] != 0 || v.uv[1] != 0).count();
+        assert!(nonzero_uvs > bev.v.len() / 2, "beveled turned prop must carry metric UVs");
+        for v in &bev.v {
+            assert!(v.pos.iter().all(|c| c.is_finite()));
+            let n = (v.normal[0] as f32).hypot(v.normal[1] as f32).hypot(v.normal[2] as f32);
+            assert!(n > 100.0, "unit normal expected, got len {n}");
+        }
+    }
+
+    fn stand_in_test_mats() -> Vec<PropMaterial> {
+        let mut mats = Vec::new();
+        let mut add = |rough: f32, metal: f32, flags: u32| {
+            mats.push(PropMaterial {
+                base: [0.8, 0.8, 0.8, 1.0],
+                emissive: [0.0; 4],
+                params: [rough, metal, 1.0, 0.0],
+                layer: 0,
+                flags,
+                rough_flatten: 0.0,
+                thin_absorption: 0.0,
+            });
+        };
+        // Matches `pm()`: paint=0, metal=1, matte=2, galv=3, glass=4, satin=5.
+        add(0.45, 0.05, 0);
+        add(0.32, 0.85, 0);
+        add(0.82, 0.0, 0);
+        add(0.38, 0.72, 0);
+        add(0.08, 0.0, 0);
+        add(0.55, 0.05, 0);
+        mats
+    }
+
+    fn cook_via_out(mats: &mut Vec<PropMaterial>, build: impl FnOnce(&mut Builder)) -> (Vec<PropVertex>, Vec<u32>, Vec<u32>) {
+        let (mut meshes, mut v, mut i, mut models, mut layers, mut sources, mut missing) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+        let mut out = Out {
+            b: Builder::default(),
+            meshes: &mut meshes,
+            v: &mut v,
+            i: &mut i,
+            models: &mut models,
+            materials: mats,
+            layers: &mut layers,
+            sources: &mut sources,
+            missing: &mut missing,
+        };
+        build(&mut out.b);
+        let id = out.finish();
+        let g = meshes[id as usize];
+        let opaque = i[g.first as usize..(g.first + g.count) as usize].to_vec();
+        let cut = i[g.cut_first as usize..(g.cut_first + g.cut_count) as usize].to_vec();
+        (v, opaque, cut)
+    }
+
+    #[test]
+    fn hydrant_and_chinatown_lamp_smooth_curves_curvature_ao_and_metric_uvs() {
+        let (js, cx) = ctx();
+        let mask_both = crate::pbr_pipeline::BIT_EDGE_BEVEL | crate::pbr_pipeline::BIT_SMOOTH_UV;
+
+        // 1. Round LOD0 tessellation in `fa` is >= 24 (capped <= 40) and strictly LOD0 > LOD1 > LOD2.
+        crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_EDGE_BEVEL, || {
+            for near in [6u32, 9, 10, 12, 14, 16, 20, 24, 28] {
+                let l0 = fa(0, near);
+                let l1 = fa(1, near);
+                let l2 = fa(2, near);
+                assert!((24..=40).contains(&l0), "near={near}: LOD0={l0} must be in 24..=40");
+                assert!(l0 > l1 && l1 > l2, "near={near}: expected LOD0({l0}) > LOD1({l1}) > LOD2({l2})");
+            }
+        });
+
+        // 2. `bevel_profile` refines coarse curved smooth arcs beyond sharp-kink filleting alone.
+        let hydrant_bonnet = [kp(0.142, 0.575), kp(0.142, 0.61), sp(0.127, 0.65), sp(0.088, 0.705), kp(0.045, 0.725), kp(0.032, 0.73)];
+        let bonnet_kinks_only = bevel_profile_ex(&hydrant_bonnet, false);
+        let bonnet_refined = bevel_profile(&hydrant_bonnet);
+        assert!(
+            bonnet_refined.len() > bonnet_kinks_only.len(),
+            "hydrant dome must insert smooth arc points ({} vs {})",
+            bonnet_refined.len(),
+            bonnet_kinks_only.len()
+        );
+        for w in bonnet_refined.windows(2) {
+            assert!(w[0][0] >= 0.0 && w[1][0] >= 0.0, "non-negative radii");
+            assert!(w[1][1] >= w[0][1] - 1e-5, "monotonic bonnet height: {:?} -> {:?}", w[0], w[1]);
+        }
+        let bollard_dome = [kp(0.088, 0.85), sp(0.072, 0.89), sp(0.035, 0.915), kp(0.0, 0.92)];
+        let bollard_refined = bevel_profile(&bollard_dome);
+        assert!(
+            bollard_refined.len() > bevel_profile_ex(&bollard_dome, false).len() + 2,
+            "bollard dome must subdivide coarse smooth arc ({})",
+            bollard_refined.len()
+        );
+
+        // 3. Full bake via `Out::finish()` on both SF fire hydrant and Chinatown lamppost under `--edge-bevel --smooth-uv`.
+        let p = pm();
+        let cases: [(&str, Box<dyn Fn(&mut Builder, usize)>); 2] = [
+            ("hydrant", Box::new(move |b, l| hydrant(b, &p, l))),
+            ("chinatown_lamp", Box::new(move |b, l| grant_lamp(b, &p, cx.column, l, true))),
+        ];
+        crate::pbr_pipeline::with_mask(mask_both, || {
+            for (name, build_fn) in &cases {
+                let mut tri_counts = [0usize; 3];
+                for l in 0..3 {
+                    let mut mats = stand_in_test_mats();
+                    let (verts, opaque, _cut) = cook_via_out(&mut mats, |b| build_fn(b, l));
+                    tri_counts[l] = opaque.len() / 3;
+                    if l > 0 {
+                        continue;
+                    }
+                    let mut min_y = f32::MAX;
+                    let mut max_curv = i8::MIN;
+                    let mut min_curv = i8::MAX;
+                    let mut pos_curv = 0usize;
+                    let mut neg_curv = 0usize;
+                    let mut flat_band = 0usize;
+                    for v in &verts {
+                        assert!(v.pos.iter().all(|c| c.is_finite()), "{name}: finite pos");
+                        let nlen = (v.normal[0] as f32).hypot(v.normal[1] as f32).hypot(v.normal[2] as f32);
+                        assert!(nlen > 100.0, "{name}: unit normal len {nlen}");
+                        min_y = min_y.min(v.pos[1]);
+                        if v.material == p.glass || v.color[3] < 255 {
+                            assert_eq!(v.normal[3], 0, "{name}: glass/glow vertex must keep normal[3] == 0");
+                        } else {
+                            let c = v.normal[3];
+                            max_curv = max_curv.max(c);
+                            min_curv = min_curv.min(c);
+                            if c > 15 {
+                                pos_curv += 1;
+                            } else if c < -15 {
+                                neg_curv += 1;
+                            } else {
+                                flat_band += 1;
+                            }
+                        }
+                    }
+                    assert!(min_y.abs() < 1e-4, "{name}: grounded at y=0, got {min_y}");
+                    assert!(max_curv > 15 && pos_curv >= 8, "{name}: expected convex ridge curvature > 15 (max={max_curv}, count={pos_curv})");
+                    assert!(min_curv < -15 && neg_curv >= 8, "{name}: expected concave crevice AO < -15 (min={min_curv}, count={neg_curv})");
+                    assert!(flat_band > 0, "{name}: smooth/planar interiors should stay near 0 (flat_band={flat_band})");
+                    let mut zero_uv_solid_tris = 0usize;
+                    for tri in opaque.chunks_exact(3) {
+                        let vs = [tri[0], tri[1], tri[2]].map(|k| &verts[k as usize]);
+                        if vs.iter().any(|v| v.material == p.glass || v.color[3] < 255) {
+                            continue;
+                        }
+                        if vs.iter().all(|v| v.uv == [0, 0]) {
+                            zero_uv_solid_tris += 1;
+                        }
+                    }
+                    assert_eq!(zero_uv_solid_tris, 0, "{name}: all opaque solid triangles must have non-zero metric UVs");
+                    eprintln!("{name} LOD0: verts={} tris={tri_counts:?} curv=[{min_curv}..{max_curv}] (+>15:{pos_curv}, flat:{flat_band}, <-15:{neg_curv})", verts.len());
+                }
+                assert!(tri_counts[0] > tri_counts[1] && tri_counts[1] > tri_counts[2], "{name}: expected LOD0 > LOD1 > LOD2, got {tri_counts:?}");
+            }
+        });
+
+        // 4. Baseline parity: with flags OFF, `normal[3]` stays `0` on every vertex.
+        crate::pbr_pipeline::with_mask(0, || {
+            for (name, build_fn) in &cases {
+                let mut mats = stand_in_test_mats();
+                let (verts, _, _) = cook_via_out(&mut mats, |b| build_fn(b, 0));
+                assert!(verts.iter().all(|v| v.normal[3] == 0), "{name}: flags OFF must keep normal[3] == 0");
+            }
+        });
+
+        // 5. Protected channels (cutout leaves with crown bake, sway, glow) stay untouched when flags are ON.
+        crate::pbr_pipeline::with_mask(mask_both, || {
+            let mut mats = stand_in_test_mats();
+            let leaf_m = mats.len() as u32;
+            mats.push(PropMaterial { base: [0.3, 0.5, 0.2, 1.0], emissive: [0.0; 4], params: [0.7, 0.0, 1.0, 0.0], layer: 0, flags: P_LEAF | P_CUT, rough_flatten: 0.0, thin_absorption: 0.0 });
+            let glow_m = mats.len() as u32;
+            mats.push(PropMaterial { base: [1.0; 4], emissive: [1.0; 4], params: [0.1, 0.0, 1.0, 0.0], layer: 0, flags: P_LAMP_GLOW, rough_flatten: 0.0, thin_absorption: 0.0 });
+            let (verts, _, _) = cook_via_out(&mut mats, |b| {
+                let la = b.vert_rgba([0.0, 1.0, 0.0], [0.0, 1.0, 0.0], 77, [0.0, 0.0], [100, 140, 80, 12], leaf_m);
+                let lb = b.vert_rgba([0.2, 1.0, 0.0], [0.0, 1.0, 0.0], 77, [1.0, 0.0], [100, 140, 80, 12], leaf_m);
+                let lc = b.vert_rgba([0.1, 1.2, 0.0], [0.0, 1.0, 0.0], 77, [0.5, 1.0], [100, 140, 80, 12], leaf_m);
+                b.tri(true, la, lb, lc);
+                let sa = b.vert([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0], [120, 140, 90], p.paint);
+                let sb = b.vert([1.2, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0], [120, 140, 90], p.paint);
+                let sc = b.vert([1.1, 0.2, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0], [120, 140, 90], p.paint);
+                for k in [sa, sb, sc] {
+                    b.v[k as usize].pad = 0.5f32.to_bits();
+                }
+                b.tri(false, sa, sb, sc);
+                let ga = b.vert_rgba([2.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0, [0.0, 0.0], [255, 240, 200, 64], glow_m);
+                let gb = b.vert_rgba([2.2, 0.0, 0.0], [0.0, 0.0, 1.0], 0, [0.0, 0.0], [255, 240, 200, 64], glow_m);
+                let gc = b.vert_rgba([2.1, 0.2, 0.0], [0.0, 0.0, 1.0], 0, [0.0, 0.0], [255, 240, 200, 64], glow_m);
+                b.tri(false, ga, gb, gc);
+                bxa(b, p.paint, v3(3.0, 0.0, 0.0), v3(3.3, 0.3, 0.3), [200, 200, 200]);
+            });
+            assert!(verts[0..3].iter().all(|v| v.normal[3] == 77), "cutout leaf crown visibility must be preserved");
+            assert!(verts[3..6].iter().all(|v| v.normal[3] == 0), "swaying vertices must keep normal[3] == 0");
+            assert!(verts[6..9].iter().all(|v| v.normal[3] == 0), "glow vertices must keep normal[3] == 0");
+            assert!(verts[9..].iter().any(|v| v.normal[3] > 15), "solid box edges must bake positive convex curvature");
+        });
+
+        // 6. Prop cache keys separate all 4 combinations of `--edge-bevel` and `--smooth-uv`.
+        let k00 = crate::pbr_pipeline::with_mask(0, || PropLibrary::key(&js));
+        let k10 = crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_EDGE_BEVEL, || PropLibrary::key(&js));
+        let k01 = crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_SMOOTH_UV, || PropLibrary::key(&js));
+        let k11 = crate::pbr_pipeline::with_mask(mask_both, || PropLibrary::key(&js));
+        assert_eq!(std::collections::HashSet::from([k00, k10, k01, k11]).len(), 4, "all 4 edge-bevel/smooth-uv flag combinations must produce distinct cache keys");
     }
 
     /// Every stand-in has three levels, each lighter than the one before, a near level in

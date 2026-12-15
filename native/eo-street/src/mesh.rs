@@ -232,6 +232,17 @@ const COPING_WIDTH_M: f64 = 0.30;
 
 static WALL_COPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static JUNCTION_GROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static EDGE_BEVEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (`--edge-bevel` / `--no-edge-bevel`) Emit a smooth quarter-round bullnose bevel
+/// with face-weighted normals along the top arris of every raised street curb.
+pub fn set_edge_bevel(on: bool) {
+    EDGE_BEVEL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn edge_bevel_enabled() -> bool {
+    EDGE_BEVEL.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub fn set_wall_coping(on: bool) {
     WALL_COPING.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -438,6 +449,39 @@ impl TileMesh {
         self.quad(layer, p, c, face_ref);
         if self.positions.len() == first + 4 {
             self.kerb[first..first + 4].copy_from_slice(&kerb);
+            // (`--edge-bevel`) Quarter-round bullnose chamfer along the curb's upper arris
+            // with face-weighted normals (face -> 45 deg -> top) so every curb catches sunlit rim highlights.
+            if edge_bevel_enabled() && layer == Layer::CurbFace && kerb[2] >= 0.08 && kerb[3] >= 0.08 {
+                if let Some(n) = quad_normal(&p, face_ref) {
+                    let hn_len = n[0].hypot(n[2]);
+                    if hn_len > 0.5 {
+                        let (nx, nz) = (n[0] / hn_len, n[2] / hn_len);
+                        let n_face = [nx, 0.0, nz];
+                        let n_mid = norm([nx * 0.76, 0.65, nz * 0.76]);
+                        let n_top = [0.0, 1.0, 0.0];
+                        let top_a = p[3];
+                        let top_b = p[2];
+                        let shift = |q: [f64; 3], out: f64, dy: f64| [q[0] + nx * out, q[1] + dy, q[2] + nz * out];
+                        let lo_a = shift(top_a, 0.0015, -0.022);
+                        let lo_b = shift(top_b, 0.0015, -0.022);
+                        let md_a = shift(top_a, 0.0065, -0.003);
+                        let md_b = shift(top_b, 0.0065, -0.003);
+                        let hi_a = shift(top_a, -0.022, 0.003);
+                        let hi_b = shift(top_b, -0.022, 0.003);
+                        let c_bevel = [c[3], c[2], c[2], c[3]];
+                        let f1 = self.positions.len();
+                        self.quad_smooth(Layer::CurbFace, [lo_a, lo_b, md_b, md_a], [n_face, n_face, n_mid, n_mid], c_bevel);
+                        if self.positions.len() == f1 + 4 {
+                            self.kerb[f1..f1 + 4].copy_from_slice(&[kerb[3], kerb[2], kerb[2], kerb[3]]);
+                        }
+                        let f2 = self.positions.len();
+                        self.quad_smooth(Layer::CurbTop, [md_a, md_b, hi_b, hi_a], [n_mid, n_mid, n_top, n_top], c_bevel);
+                        if self.positions.len() == f2 + 4 {
+                            self.kerb[f2..f2 + 4].copy_from_slice(&[kerb[3], kerb[2], kerb[2], kerb[3]]);
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -260,7 +260,9 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((pr.mode.x & 1u) != 0u && (m.casts.z == 0u || dl < m.lod.y) && pr_in_camera(s)) {
 // ti:end
         let r = vec3<f32>(s.r);
-        if (!pr_occluded(s.c - r, s.c + r)) {
+        let screen_small = ((pr.mode.z & PR_F_SCREEN_CULL) != 0u)
+            && ((s.r * abs(pr.view_proj[1][1])) / max(d + s.r, 1.0) < 0.0014);
+        if (!screen_small && !pr_occluded(s.c - r, s.c + r)) {
             let camera_lod = pr_camera_lod_of(m, dl);
             let mesh = pr_mesh_at(m, camera_lod);
             if (mesh != PR_NONE) {
