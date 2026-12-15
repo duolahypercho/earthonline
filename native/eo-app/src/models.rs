@@ -742,6 +742,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.gas_station_objects,
         world.station_objects,
         world.house_objects,
+        world.stucco_house_objects,
         args.look.dynamic_lighting,
         eo_render::rt_scene::rt_underground(),
     );
@@ -971,6 +972,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
                 .into_iter()
                 .map(|s| s.material_key),
         );
+    }
+    if let Some(sh) = &world.stucco_house {
+        uv4k_keys.extend(sh.uv4k_specs().iter().map(|s| s.material_key.clone()));
     }
     eo_render::cc0::set_uv4k_materials(uv4k_keys);
     if let Some(t) = &world.station_textures {
@@ -2228,13 +2232,31 @@ impl ModelRuntime {
         }
         // cooked sets into the queue (two at a time), the tables once every layer is on the GPU.
         if self.cc0.is_none() && renderer.cc0.attached() {
-            let mut uv4k = world
+            let mut uv4k: Vec<crate::cc0_runtime::Uv4kSpec> = world
                 .gas_station
                 .as_ref()
-                .map(|g| g.uv4k_specs().to_vec())
+                .map(|g| {
+                    g.uv4k_specs()
+                        .iter()
+                        .cloned()
+                        .map(crate::cc0_runtime::Uv4kSpec::Asset)
+                        .collect()
+                })
                 .unwrap_or_default();
             if eo_render::look::shader_features().clump_sward {
-                uv4k.extend(crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root));
+                uv4k.extend(
+                    crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root)
+                        .into_iter()
+                        .map(crate::cc0_runtime::Uv4kSpec::Asset),
+                );
+            }
+            if let Some(sh) = &world.stucco_house {
+                uv4k.extend(
+                    sh.uv4k_specs()
+                        .iter()
+                        .cloned()
+                        .map(crate::cc0_runtime::Uv4kSpec::Glb),
+                );
             }
             self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k));
         }
@@ -2558,29 +2580,8 @@ fn traced_shop_models(market: Option<(usize, usize)>, station: Option<(usize, us
     }
 }
 
-/// Static `ObjectKind::Model` object ranges admitted into `RtScene::static_cells_ranges`.
-/// When `rt_underground` is off, matches `traced_shop_models` byte-for-byte; when on
-/// (`--radiance-cache` unless `--no-rt-underground`, or explicit `--rt-underground`), also
-/// traces the underground subway station GLB shell (`--subway-art`), fuel station (`--gas-station`),
-/// and playable house (`--beaver-house`) as disjoint ranges without spanning unrelated models.
-fn traced_static_model_ranges(
-    market: Option<(usize, usize)>,
-    gas_station: Option<(usize, usize)>,
-    subway_station: Option<(usize, usize)>,
-    house: Option<(usize, usize)>,
-    dynamic: bool,
-    rt_underground: bool,
-) -> Vec<std::ops::Range<usize>> {
-    if !rt_underground {
-        let r = traced_shop_models(market, gas_station, dynamic);
-        return if r.is_empty() { Vec::new() } else { vec![r] };
-    }
-    let mut raw: Vec<std::ops::Range<usize>> = [house, market, gas_station, subway_station]
-        .into_iter()
-        .flatten()
-        .filter(|(a, b)| a < b)
-        .map(|(a, b)| a..b)
-        .collect();
+fn merge_non_empty_ranges(mut raw: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+    raw.retain(|r| !r.is_empty());
     raw.sort_by_key(|r| (r.start, r.end));
     let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(raw.len());
     for r in raw {
@@ -2593,6 +2594,44 @@ fn traced_static_model_ranges(
         merged.push(r);
     }
     merged
+}
+
+/// Static `ObjectKind::Model` object ranges admitted into `RtScene::static_cells_ranges`.
+/// When `rt_underground` is off, matches `traced_shop_models` byte-for-byte for market, gas station,
+/// subway station, and `--beaver-house`, while always admitting `stucco_house` (`--enterable-houses`
+/// + `--house-interior-detail`) when present; when `rt_underground` is on (`--radiance-cache` unless
+/// `--no-rt-underground`, or explicit `--rt-underground`), also traces the underground subway station
+/// GLB shell (`--subway-art`), fuel station (`--gas-station`), and playable house (`--beaver-house`)
+/// as disjoint ranges without spanning unrelated models.
+fn traced_static_model_ranges(
+    market: Option<(usize, usize)>,
+    gas_station: Option<(usize, usize)>,
+    subway_station: Option<(usize, usize)>,
+    house: Option<(usize, usize)>,
+    stucco_house: Option<(usize, usize)>,
+    dynamic: bool,
+    rt_underground: bool,
+) -> Vec<std::ops::Range<usize>> {
+    if !rt_underground {
+        let mut raw = Vec::new();
+        let r = traced_shop_models(market, gas_station, dynamic);
+        if !r.is_empty() {
+            raw.push(r);
+        }
+        if let Some((a, b)) = stucco_house
+            && a < b
+        {
+            raw.push(a..b);
+        }
+        return merge_non_empty_ranges(raw);
+    }
+    let raw: Vec<std::ops::Range<usize>> = [house, stucco_house, market, gas_station, subway_station]
+        .into_iter()
+        .flatten()
+        .filter(|(a, b)| a < b)
+        .map(|(a, b)| a..b)
+        .collect();
+    merge_non_empty_ranges(raw)
 }
 
 #[cfg(test)]
@@ -2616,14 +2655,33 @@ mod supermarket_light_tests {
         let gas = Some((50, 62));
         let subway = Some((62, 140));
 
-        // Off: byte-for-byte identical to baseline `traced_shop_models`.
-        assert_eq!(ranges(None, gas, subway, house, false, false), Vec::<std::ops::Range<usize>>::new());
-        assert_eq!(ranges(market, gas, subway, house, false, false), vec![30..50]);
-        assert_eq!(ranges(market, gas, subway, house, true, false), vec![30..62]);
+        // Off (with no stucco_house): byte-for-byte identical to baseline `traced_shop_models`.
+        assert_eq!(ranges(None, gas, subway, house, None, false, false), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(ranges(market, gas, subway, house, None, false, false), vec![30..50]);
+        assert_eq!(ranges(market, gas, subway, house, None, true, false), vec![30..62]);
 
         // On: includes house, market, gas, and subway station, merging adjacent ranges without spanning gaps.
-        assert_eq!(ranges(market, gas, subway, house, false, true), vec![10..25, 30..140]);
-        assert_eq!(ranges(None, None, subway, None, false, true), vec![62..140]);
+        assert_eq!(ranges(market, gas, subway, house, None, false, true), vec![10..25, 30..140]);
+        assert_eq!(ranges(None, None, subway, None, None, false, true), vec![62..140]);
+    }
+
+    #[test]
+    fn stucco_house_objects_join_traced_static_model_ranges_with_or_without_rt_underground() {
+        use super::traced_static_model_ranges as ranges;
+        let house = Some((10, 25));
+        let stucco = Some((25, 56));
+        let market = Some((60, 80));
+        let gas = Some((80, 92));
+        let subway = Some((92, 140));
+
+        // Even when `rt_underground` is off, the Sunset stucco house objects are traced cleanly
+        // without dragging in `--beaver-house`, gas station (when dynamic=false), or subway.
+        assert_eq!(ranges(None, gas, subway, house, stucco, false, false), vec![25..56]);
+        assert_eq!(ranges(market, gas, subway, house, stucco, false, false), vec![25..56, 60..80]);
+        assert_eq!(ranges(market, gas, subway, house, stucco, true, false), vec![25..56, 60..92]);
+
+        // When `rt_underground` is on, adjacent house + stucco_house ranges merge without spanning gaps.
+        assert_eq!(ranges(market, gas, subway, house, stucco, false, true), vec![10..56, 60..140]);
     }
 
     use super::supermarket_shop_lights_from;

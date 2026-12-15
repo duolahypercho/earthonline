@@ -18,11 +18,13 @@ use anyhow::{Context, Result};
 use eo_assets::{AssetRef, CookedMaterial, CookedModel, KitLibrary};
 use eo_player::solids::SolidBox;
 use eo_render::authored::{
-    F_BLEND, F_GLASS, F_THIN_GLASS, GpuMaterial, MaterialTable, Uv0HeroLibrary, Uv0HeroPlacement, Uv0HeroStats,
+    F_BLEND, F_GLASS, F_THIN_GLASS, F_UV0_MAPS, GpuMaterial, MaterialTable, Uv0HeroLibrary, Uv0HeroPlacement, Uv0HeroStats,
 };
 use eo_render::enterable::{BasisBox, CeilingFixture, FloorMaterial, KitEntry, PlanDoor, PlanFlight, PlanRoom};
-use eo_render::interior_volumes::{IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_FRONT, IV_SEAL_SKY, InteriorVolume};
-use eo_render::probe_grid::InteriorProbe;
+use eo_render::interior_volumes::{
+    IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_SEAL_SKY, InteriorVolume,
+};
+use eo_render::probe_grid::{InteriorProbe, MAX_SLOTS, SPARE_SLOTS};
 use eo_render::scene::{BLEND_BIT, GpuObject, ObjectKind, Scene, Vertex};
 use eo_render::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, interior_practical};
 use glam::{Mat3, Mat4, Vec3};
@@ -291,10 +293,104 @@ pub struct StuccoHouseInterior {
     resolved_mats: HashMap<&'static str, Vec<(u32, u32, bool)>>,
     pub lights: Vec<GpuShopLight>,
     pub volume: Option<InteriorVolume>,
-    /// Box-parallax local interior reflection probes (living floor + ground garage).
+    /// Box-parallax local interior reflection probes across the house's major hero rooms.
     pub interior_probes: Vec<InteriorProbe>,
+    /// Native 4K BC7/BC5 `uv4k` specs for every textured Sunset interior hero GLB material.
+    uv4k_specs: Vec<crate::cc0_runtime::GlbUv4kSpec>,
     pub colliders: Vec<SolidBox>,
     interactive_meta: InteractiveMeta,
+}
+
+fn decoded_img_eq(
+    a: Option<&eo_assets::park_models::DecodedImage>,
+    b: Option<&eo_assets::park_models::DecodedImage>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.width == y.width && x.height == y.height && x.rgba == y.rgba,
+        _ => false,
+    }
+}
+
+/// Build native 4K BC7/BC5 `uv4k` specs for every textured (`F_UV0_MAPS`) material across all
+/// verified Sunset interior hero GLBs, deduplicating identical embedded atlases within each GLB
+/// (e.g. `:brass`, `:stainless`, `:chrome` sharing one metallic atlas).
+pub fn sunset_hero_uv4k_specs(
+    repo_root: &Path,
+    hero_lib: &Uv0HeroLibrary,
+    materials: &MaterialTable,
+) -> Vec<crate::cc0_runtime::GlbUv4kSpec> {
+    let prov_path = repo_root.join(SUNSET_HEROES_PROVENANCE_REL);
+    let Ok(bytes) = std::fs::read(&prov_path) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    let Some(entries) = parsed.get("assets").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&String> = entries.keys().collect();
+    keys.sort();
+    let mut specs = Vec::new();
+    for key in keys {
+        let Some(asset) = hero_lib.get(key) else {
+            continue;
+        };
+        let entry = &entries[key];
+        let Some(rel) = entry.get("path").and_then(|v| v.as_str()) else { continue };
+        let Some(sha) = entry.get("sha256").and_then(|v| v.as_str()) else { continue };
+        let Some(len) = entry.get("bytes").and_then(|v| v.as_u64()) else { continue };
+        let glb_path = repo_root.join(rel);
+        let mats = &asset.mesh.materials;
+        for (idx, (mat, &mat_id)) in mats.iter().zip(&asset.materials).enumerate() {
+            let Some(gpu) = materials.gpu.get(mat_id as usize) else { continue };
+            if gpu.flags & F_UV0_MAPS == 0 {
+                continue;
+            }
+            let material_key = materials
+                .names
+                .get(mat_id as usize)
+                .cloned()
+                .unwrap_or_else(|| format!("{SUNSET_HEROES_MATERIAL_PREFIX}{key}/{idx}/{}", mat.name));
+            let has_alpha = mat.alpha_mode != eo_assets::glb::AlphaMode::Opaque;
+            let mat_r = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
+            let mat_m = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let canon_idx = (0..idx)
+                .find(|&prev| {
+                    let pm = &mats[prev];
+                    let prev_has_map = pm.albedo.is_some() || pm.normal.is_some() || pm.orm.is_some();
+                    if !prev_has_map || pm.alpha_mode != mat.alpha_mode {
+                        return false;
+                    }
+                    let same_maps = decoded_img_eq(pm.albedo.as_ref(), mat.albedo.as_ref())
+                        && decoded_img_eq(pm.normal.as_ref(), mat.normal.as_ref())
+                        && decoded_img_eq(pm.orm.as_ref(), mat.orm.as_ref());
+                    if !same_maps {
+                        return false;
+                    }
+                    if mat.orm.is_none() {
+                        let pr = (pm.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
+                        let pmet = (pm.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        pr == mat_r && pmet == mat_m
+                    } else {
+                        true
+                    }
+                })
+                .unwrap_or(idx);
+            specs.push(crate::cc0_runtime::GlbUv4kSpec {
+                material_key,
+                glb_path: glb_path.clone(),
+                glb_bytes: len,
+                glb_sha256: sha.to_string(),
+                material_index: idx,
+                content_digest: format!("{sha}|slot{canon_idx}|a{}", u8::from(has_alpha)),
+                cache_id: format!("sunset-{key}-s{canon_idx}"),
+                has_alpha,
+            });
+        }
+    }
+    specs
 }
 
 const PIECE_KEYS: &[&str] = &[
@@ -778,6 +874,10 @@ impl StuccoHouseInterior {
         } else {
             None
         };
+        let uv4k_specs = hero_lib
+            .as_ref()
+            .map(|lib| sunset_hero_uv4k_specs(repo_root, lib, materials))
+            .unwrap_or_default();
 
         let shell_mats = ShellMaterials {
             // Varnished 1940s California honey-amber oak strip flooring (roughness 0.20 catches
@@ -1007,10 +1107,10 @@ impl StuccoHouseInterior {
             extra_lights.push(interior_practical(
                 [lx as f32, gy as f32, lz as f32],
                 [0.0, -1.0, 0.0],
-                [1.0, 0.82, 0.52],
-                440.0,
-                6.8,
-                0.16,
+                [1.0, 0.82, 0.54],
+                360.0,
+                7.4,
+                0.24,
                 INTERIOR_TUBE_Y_KIND,
                 false,
             ));
@@ -1098,14 +1198,14 @@ impl StuccoHouseInterior {
                         true,
                         &mut occupied,
                     );
-                    let np = to_world(ms, (room.ceiling_y - 0.42).max(y + 1.95), mw);
+                    let np = to_world(ms, (room.ceiling_y - 0.44).max(y + 1.95), mw);
                     extra_lights.push(interior_practical(
                         np.to_array(),
                         [0.0, -1.0, 0.0],
-                        [1.0, 0.84, 0.56],
-                        260.0,
-                        4.8,
-                        0.14,
+                        [1.0, 0.84, 0.58],
+                        220.0,
+                        5.8,
+                        0.24,
                         INTERIOR_TUBE_Y_KIND,
                         false,
                     ));
@@ -1175,26 +1275,26 @@ impl StuccoHouseInterior {
                         true,
                         &mut occupied,
                     );
-                    // Motivated warm 3200K under-cabinet & sink daylight kitchen task lights
-                    let kp1 = to_world(u_s, y + 1.38, r[3] - 0.45);
+                    // Motivated clean 3400K architectural kitchen counter & range hood task fills
+                    let kp1 = to_world(u_s, y + 1.52, r[3] - 0.56);
                     extra_lights.push(interior_practical(
                         kp1.to_array(),
                         [0.0, -1.0, 0.0],
-                        [1.0, 0.90, 0.74],
-                        240.0,
-                        4.8,
-                        0.28,
+                        [1.0, 0.92, 0.80],
+                        210.0,
+                        5.8,
+                        0.36,
                         INTERIOR_TUBE_Y_KIND,
                         false,
                     ));
-                    let kp2 = to_world(range_s, y + 1.62, app_w_range + 0.14);
+                    let kp2 = to_world(range_s, y + 1.68, app_w_range + 0.24);
                     extra_lights.push(interior_practical(
                         kp2.to_array(),
                         [0.0, -1.0, 0.0],
-                        [1.0, 0.88, 0.68],
-                        180.0,
-                        3.6,
-                        0.18,
+                        [1.0, 0.90, 0.76],
+                        165.0,
+                        5.4,
+                        0.30,
                         INTERIOR_TUBE_Y_KIND,
                         false,
                     ));
@@ -1253,15 +1353,16 @@ impl StuccoHouseInterior {
                         true,
                         &mut occupied,
                     );
-                    // Warm 3000K milk-glass vanity sconce illumination
-                    let vp = to_world(van_s, y + 1.56, van_w + 0.16);
+                    // Clean 3300K architectural milk-glass vanity sconce fill aimed smoothly into the bath
+                    let vp = to_world(van_s, y + 1.62, van_w + 0.28);
+                    let vdir = basis_vec(&bs, 0.0, 1.0);
                     extra_lights.push(interior_practical(
                         vp.to_array(),
-                        [0.0, -0.4, 0.9],
-                        [1.0, 0.86, 0.64],
-                        210.0,
-                        3.8,
-                        0.20,
+                        [vdir[0] as f32 * 0.52, -0.85, vdir[1] as f32 * 0.52],
+                        [1.0, 0.90, 0.76],
+                        195.0,
+                        5.6,
+                        0.32,
                         INTERIOR_TUBE_Y_KIND,
                         false,
                     ));
@@ -1346,14 +1447,14 @@ impl StuccoHouseInterior {
                         &mut occupied,
                     ) {
                         laundry_bench_placed = true;
-                        let lp = to_world(ls, (room.ceiling_y - 0.24).max(y + 1.95), lw + ldw * 0.25);
+                        let lp = to_world(ls, (room.ceiling_y - 0.28).max(y + 1.95), lw + ldw * 0.36);
                         extra_lights.push(interior_practical(
                             lp.to_array(),
                             [0.0, -1.0, 0.0],
-                            [0.98, 0.95, 0.88],
-                            260.0,
-                            5.2,
-                            0.32,
+                            [0.98, 0.95, 0.89],
+                            230.0,
+                            6.8,
+                            0.42,
                             INTERIOR_TUBE_Y_KIND,
                             false,
                         ));
@@ -1377,15 +1478,15 @@ impl StuccoHouseInterior {
                         true,
                         &mut occupied,
                     );
-                    // Warm 2700K under-shelf wet-bar accent light glowing across emerald zellige tile & brass sink
-                    let wlp = to_world(wb_s, y + 1.78, wb_w + 0.14);
+                    // Warm 2800K under-shelf wet-bar fill wrapping softly across emerald zellige tile & brass sink
+                    let wlp = to_world(wb_s, y + 1.84, wb_w - 0.12);
                     extra_lights.push(interior_practical(
                         wlp.to_array(),
                         [0.0, -1.0, 0.0],
-                        [1.0, 0.76, 0.42],
-                        240.0,
-                        4.8,
-                        0.32,
+                        [1.0, 0.80, 0.50],
+                        210.0,
+                        6.4,
+                        0.40,
                         INTERIOR_TUBE_Y_KIND,
                         false,
                     ));
@@ -1440,14 +1541,14 @@ impl StuccoHouseInterior {
                         if rect_clear([ts - 0.24, ts + 0.24, tw - 0.24, tw + 0.24], r, room.storey, doors, flights, &occupied, 0.02, 0.45) {
                             stage.add_piece("bedside-table", ts, y, tw, ds, dw, Vec3::splat(0.92), true, &mut occupied);
                             stage.add_piece("bedside-lamp", ts, y + 0.54, tw, ds, dw, Vec3::splat(0.94), false, &mut occupied);
-                            let lp = to_world(ts, y + 0.88, tw);
+                            let lp = to_world(ts + if outer_low_s { 0.16 } else { -0.16 }, y + 0.94, tw);
                             extra_lights.push(interior_practical(
                                 lp.to_array(),
                                 [0.0, -1.0, 0.0],
-                                [1.0, 0.76, 0.44],
-                                185.0,
-                                3.8,
-                                0.10,
+                                [1.0, 0.78, 0.48],
+                                135.0,
+                                5.8,
+                                0.26,
                                 INTERIOR_TUBE_Y_KIND,
                                 false,
                             ));
@@ -1460,14 +1561,14 @@ impl StuccoHouseInterior {
                     let dr_w = safe_clamp(mw - 0.10, r[2] + 0.82, r[3] - 0.82);
                     if rect_clear([dr_s - 0.25, dr_s + 0.25, dr_w - 0.74, dr_w + 0.74], r, room.storey, doors, flights, &occupied, 0.0, 0.44) {
                         stage.add_hero("bedroom_wardrobe_dresser_hero", dr_s, y, dr_w, dr_ds, 0.0, Vec3::ONE, [1.46, 1.85, 0.49], true, &mut occupied);
-                        let dlp = to_world(dr_s + dr_ds * 0.08, y + 1.24, dr_w - dr_ds * 0.52);
+                        let dlp = to_world(dr_s + dr_ds * 0.24, y + 1.32, dr_w - dr_ds * 0.48);
                         extra_lights.push(interior_practical(
                             dlp.to_array(),
                             [0.0, -1.0, 0.0],
-                            [1.0, 0.75, 0.42],
-                            170.0,
-                            3.6,
-                            0.10,
+                            [1.0, 0.78, 0.48],
+                            130.0,
+                            5.6,
+                            0.26,
                             INTERIOR_TUBE_Y_KIND,
                             false,
                         ));
@@ -1605,18 +1706,18 @@ impl StuccoHouseInterior {
                         let rect = [bx - hs, bx + hs, bw - hw, bw + hw];
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.58) {
                             if stage.add_hero("fluted_credenza_hero", bx, y, bw, ds, dw, Vec3::ONE, [1.54, 1.44, 0.46], true, &mut occupied) {
-                                // Place motivated warm 2600K local pool right inside the credenza's linen lamp shade!
-                                let lamp_s = bx + ds * 0.06;
+                                // Place motivated warm 2750K soft pool centered above the credenza's linen lamp shade
+                                let lamp_s = bx + ds * 0.18;
                                 let lamp_w = bw + if ds > 0.0 { -0.48 } else { 0.48 };
-                                let lp = to_world(lamp_s, y + 1.32, lamp_w);
+                                let lp = to_world(lamp_s, y + 1.34, lamp_w);
                                 let lamp_idx = extra_lights.len();
                                 extra_lights.push(interior_practical(
                                     lp.to_array(),
                                     [0.0, -1.0, 0.0],
-                                    [1.0, 0.74, 0.40],
-                                    280.0,
-                                    4.8,
-                                    0.12,
+                                    [1.0, 0.78, 0.46],
+                                    220.0,
+                                    6.2,
+                                    0.26,
                                     INTERIOR_TUBE_Y_KIND,
                                     false,
                                 ));
@@ -1637,14 +1738,14 @@ impl StuccoHouseInterior {
                                 stage.add_piece("oak-sideboard", bx, y, bw, ds, dw, Vec3::new(0.92, 1.0, 0.92), true, &mut occupied);
                                 let lamp_w = bw + 0.34 * if ds != 0.0 { 1.0 } else { 0.0 };
                                 stage.add_piece("bedside-lamp", bx, y + 0.92, lamp_w, ds, dw, Vec3::splat(1.02), false, &mut occupied);
-                                let lp = to_world(bx + ds * 0.04, y + 1.24, lamp_w);
+                                let lp = to_world(bx + ds * 0.16, y + 1.28, lamp_w);
                                 extra_lights.push(interior_practical(
                                     lp.to_array(),
                                     [0.0, -1.0, 0.0],
-                                    [1.0, 0.74, 0.40],
-                                    260.0,
-                                    4.4,
-                                    0.10,
+                                    [1.0, 0.78, 0.46],
+                                    210.0,
+                                    5.8,
+                                    0.26,
                                     INTERIOR_TUBE_Y_KIND,
                                     false,
                                 ));
@@ -1888,10 +1989,10 @@ impl StuccoHouseInterior {
                             extra_lights.push(interior_practical(
                                 pp.to_array(),
                                 [0.0, -1.0, 0.0],
-                                [1.0, 0.80, 0.50],
-                                360.0,
-                                5.6,
-                                0.12,
+                                [1.0, 0.82, 0.54],
+                                310.0,
+                                6.8,
+                                0.26,
                                 INTERIOR_TUBE_Y_KIND,
                                 false,
                             ));
@@ -1954,17 +2055,17 @@ impl StuccoHouseInterior {
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.44)
                             && stage.add_hero("fluted_credenza_hero", bx, y, bw, ds, dw, Vec3::ONE, [1.54, 1.44, 0.46], true, &mut occupied)
                         {
-                            let lamp_s = bx + ds * 0.06 + if dw != 0.0 { 0.48 * dw } else { 0.0 };
-                            let lamp_w = bw + dw * 0.06 + if ds != 0.0 { -0.48 * ds } else { 0.0 };
-                            let lp = to_world(lamp_s, y + 1.32, lamp_w);
+                            let lamp_s = bx + ds * 0.18 + if dw != 0.0 { 0.48 * dw } else { 0.0 };
+                            let lamp_w = bw + dw * 0.18 + if ds != 0.0 { -0.48 * ds } else { 0.0 };
+                            let lp = to_world(lamp_s, y + 1.34, lamp_w);
                             let lamp_idx = extra_lights.len();
                             extra_lights.push(interior_practical(
                                 lp.to_array(),
                                 [0.0, -1.0, 0.0],
-                                [1.0, 0.74, 0.40],
-                                260.0,
-                                4.6,
-                                0.12,
+                                [1.0, 0.78, 0.46],
+                                210.0,
+                                6.0,
+                                0.26,
                                 INTERIOR_TUBE_Y_KIND,
                                 false,
                             ));
@@ -2091,10 +2192,10 @@ impl StuccoHouseInterior {
                         extra_lights.push(interior_practical(
                             wl_pos.to_array(),
                             [0.0, -1.0, 0.0],
-                            [1.0, 0.96, 0.88],
+                            [0.99, 0.96, 0.90],
                             0.0, // turns ON automatically when the wall button activates the garage opener!
-                            8.5,
-                            0.18,
+                            9.5,
+                            0.36,
                             INTERIOR_TUBE_Y_KIND,
                             false,
                         ));
@@ -2154,15 +2255,15 @@ impl StuccoHouseInterior {
             }
         }
 
-        // Restrained overhead residential fill + motivated warm practical lights (lamp & dining pendant),
-        // letting real golden California sunlight through the transparent windows lead the contrast ratio!
+        // Soft studio-area overhead fills + motivated warm practicals, with generous radii so
+        // illumination wraps cleanly around curved furniture & plaster walls with zero halo rings.
         let mut lights = extra_lights;
         for fx in &entry.interior.fixtures {
             let (colour, candela, range, half_len, drop_y) = match fx.kind {
-                1 => ([1.0, 0.92, 0.78], 270.0, 6.2, 0.16, 0.22), // Kitchen / Bath 3400K
-                2 => ([0.98, 0.96, 0.92], 340.0, 8.2, 0.36, 0.22), // Garage / Utility warm daylight 3600K
-                3 => ([1.0, 0.84, 0.56], 420.0, 6.4, 0.16, 0.10), // Bright inviting porch soffit lantern 2800K
-                _ => ([1.0, 0.86, 0.64], 250.0, 7.6, 0.22, 0.22), // Living / Dining / Bedroom / Hall 2900K warm fill
+                1 => ([1.0, 0.92, 0.80], 240.0, 7.6, 0.34, 0.26), // Kitchen / Bath architectural 3400K
+                2 => ([0.97, 0.96, 0.93], 290.0, 9.6, 0.52, 0.28), // Garage / Utility clean daylight 3700K
+                3 => ([1.0, 0.84, 0.56], 360.0, 7.4, 0.24, 0.14), // Inviting porch soffit lantern 2800K
+                _ => ([1.0, 0.86, 0.64], 220.0, 8.6, 0.38, 0.26), // Living / Dining / Bedroom / Hall 2900K soft fill
             };
             interactive_meta.fixture_light_indices.push(lights.len());
             lights.push(interior_practical(
@@ -2207,11 +2308,17 @@ impl StuccoHouseInterior {
                 lights,
                 volume,
                 interior_probes,
+                uv4k_specs,
                 colliders,
                 interactive_meta,
             },
             hero_lib,
         ))
+    }
+
+    /// Native 4K BC7/BC5 `uv4k` texture specs for all loaded Sunset interior hero GLBs.
+    pub fn uv4k_specs(&self) -> &[crate::cc0_runtime::GlbUv4kSpec] {
+        &self.uv4k_specs
     }
 
     /// Append the 4K CC0 PBR architectural interior shell, transparent window glazing, Cycles-baked
@@ -3233,9 +3340,10 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
         return None;
     }
     // Orient the volume from the front street facade (`w1`) looking inward (`-bs.n`) and open
-    // `IV_PORTAL_FRONT` across the exterior stair mouth (`recess_s0..recess_s1`) so real SF
-    // outdoor daylight pours cleanly up the open entry stairs and landing (no pitch-black porch!),
-    // while keeping the enclosed house interior warm and sealed behind the front door.
+    // BOTH `IV_PORTAL_FRONT` (front bay window + entry stair mouth) AND `IV_PORTAL_BACK` (rear
+    // garden bedroom bay windows + lower garden family room sliders) so cool San Francisco coastal
+    // daylight streams cleanly into both front and rear hero rooms, while keeping a crisp low
+    // ambient floor (`0.07`) so toe-kicks, furniture undersides, and wall corners hold real contrast.
     let (ox, oz) = bs.at(s0, w1);
     let y0 = entry.interior.floors.first().map_or(entry.floor, |f| f.0).min(entry.floor) - 0.1;
     let y1 = entry.interior.ceilings.last().map_or(entry.sill + 3.0, |c| c.0) + 0.1;
@@ -3243,6 +3351,7 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
     let porch_depth = (w1 - w_leaf).max(1.0);
     let portal_u0 = (entry.door.recess_s0 - s0 - 0.25).max(0.0) as f32;
     let portal_u1 = (entry.door.recess_s1 - s0 + 0.25).min(s1 - s0) as f32;
+    let portal_reach = (porch_depth + 0.85).clamp(3.2, 5.2) as f32;
     InteriorVolume::from_basis(
         [ox, oz],
         [bs.u[0], bs.u[1]],
@@ -3253,40 +3362,40 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
         IV_SEAL_SKY | IV_MICRO_AO | IV_PARALLAX_PROBE,
     )
     .map(|v| {
-        v.with_portal(portal_u0, portal_u1, IV_PORTAL_FRONT, (porch_depth + 0.85) as f32)
-            .with_ambient_floor([1.0, 0.91, 0.74], 0.20)
+        v.with_portal(portal_u0, portal_u1, IV_PORTAL_FRONT | IV_PORTAL_BACK, portal_reach)
+            .with_ambient_floor([1.0, 0.92, 0.78], 0.07)
     })
 }
 
-/// Build box-parallax-corrected local reflection cubemap probes inside the living room and garage
-/// so varnished honey-oak floorboards, fireplace brass/mirror, and ocean-teal garage coupe paint
-/// reflect the real warm interior rooms instead of leaking outdoor sky!
+/// Maximum active per-house interior probes safely fitting inside `probe_grid`'s active slot cap
+/// (`MAX_SLOTS - SPARE_SLOTS = 9`).
+const MAX_HOUSE_PROBES: usize = MAX_SLOTS - SPARE_SLOTS;
+
+/// Build room-accurate box-parallax-corrected local reflection cubemap probes across every major
+/// hero room (living, split bath, kitchen, dining, primary rear bedroom, lower garden family /
+/// wetbar suite, and garage) so mirrors, glazed ceramic tile, honey-oak floorboards, stainless
+/// appliances, and garage coupe paint reflect their own real room instead of leaking outdoor sky.
 fn build_house_probes(entry: &KitEntry) -> Vec<InteriorProbe> {
     let bs = entry.door.basis;
-    let mut out = Vec::new();
-    for want in ["living", "garage"] {
-        let matching: Vec<&PlanRoom> = entry
-            .interior
-            .rooms
-            .iter()
-            .filter(|r| r.kind == want && (want != "living" || r.storey == 1))
-            .collect();
+    let rooms = &entry.interior.rooms;
+
+    let probe_from_rooms = |matching: &[&PlanRoom]| -> Option<InteriorProbe> {
         if matching.is_empty() {
-            continue;
+            return None;
         }
         let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
         let (mut min_z, mut max_z) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut min_s = f64::INFINITY;
-        let mut max_s = f64::NEG_INFINITY;
-        let mut min_w = f64::INFINITY;
-        let mut max_w = f64::NEG_INFINITY;
-        let floor_y = matching[0].floor_y;
-        let ceiling_y = matching[0].ceiling_y;
-        for r in &matching {
+        let (mut min_s, mut max_s) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut min_w, mut max_w) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut floor_y = f64::INFINITY;
+        let mut ceiling_y = f64::NEG_INFINITY;
+        for r in matching {
             min_s = min_s.min(r.rect[0]);
             max_s = max_s.max(r.rect[1]);
             min_w = min_w.min(r.rect[2]);
             max_w = max_w.max(r.rect[3]);
+            floor_y = floor_y.min(r.floor_y);
+            ceiling_y = ceiling_y.max(r.ceiling_y);
             for (x, z) in [
                 bs.at(r.rect[0], r.rect[2]),
                 bs.at(r.rect[1], r.rect[2]),
@@ -3299,14 +3408,89 @@ fn build_house_probes(entry: &KitEntry) -> Vec<InteriorProbe> {
                 max_z = max_z.max(z);
             }
         }
+        if !(max_s > min_s && max_w > min_w && ceiling_y > floor_y) {
+            return None;
+        }
         let (cx, cz) = bs.at((min_s + max_s) * 0.5, (min_w + max_w) * 0.5);
         let cy = (floor_y + 1.45).min(ceiling_y - 0.35);
-        out.push(InteriorProbe {
+        let diag = ((max_x - min_x).hypot(max_z - min_z)).hypot(ceiling_y - floor_y) as f32;
+        Some(InteriorProbe {
             pos: [cx as f32, cy as f32, cz as f32],
             box_min: [min_x as f32, floor_y as f32, min_z as f32],
             box_max: [max_x as f32, ceiling_y as f32, max_z as f32],
-            radius_m: 12.0,
+            radius_m: (diag * 1.15).clamp(6.0, 12.0),
+        })
+    };
+
+    let room_area = |r: &PlanRoom| (r.rect[1] - r.rect[0]).max(0.0) * (r.rect[3] - r.rect[2]).max(0.0);
+
+    // 1. Living (main upper floor)
+    let living: Vec<&PlanRoom> = rooms
+        .iter()
+        .filter(|r| r.kind == "living" && r.storey >= 1 && !r.id.ends_with("_bay_floor"))
+        .collect();
+    // 2. Split Bath (prefer `bath_main` over narrow `bath_wc`; fallback to any upper bath)
+    let mut bath: Vec<&PlanRoom> = rooms
+        .iter()
+        .filter(|r| r.storey >= 1 && (r.id == "bath_main" || (r.kind == "bath" && r.id != "bath_wc")))
+        .collect();
+    if bath.is_empty() {
+        bath = rooms.iter().filter(|r| r.kind == "bath" && r.storey >= 1).collect();
+    }
+    // 3. Kitchen (prefer main `kitchen` over separate `nook` so probe centers on counters/appliances)
+    let mut kitchen: Vec<&PlanRoom> = rooms
+        .iter()
+        .filter(|r| r.storey >= 1 && (r.id == "kitchen" || r.id.starts_with("kitchen_")))
+        .collect();
+    if kitchen.is_empty() {
+        kitchen = rooms.iter().filter(|r| r.kind == "kitchen" && r.storey >= 1).collect();
+    }
+    // 4. Dining (upper floor)
+    let dining: Vec<&PlanRoom> = rooms.iter().filter(|r| r.kind == "dining" && r.storey >= 1).collect();
+    // 5. Primary rear bedroom (pick single largest rear bedroom so probe sits in open air, not a partition wall)
+    let bedroom: Vec<&PlanRoom> = rooms
+        .iter()
+        .filter(|r| r.kind == "bedroom" && r.storey >= 1)
+        .max_by(|a, b| {
+            let a_rear = a.id == "bed_right" || a.id == "bed_rear";
+            let b_rear = b.id == "bed_right" || b.id == "bed_rear";
+            a_rear
+                .cmp(&b_rear)
+                .then_with(|| room_area(a).total_cmp(&room_area(b)))
+                .then_with(|| b.rect[2].total_cmp(&a.rect[2]))
+        })
+        .into_iter()
+        .collect();
+    // 6. Lower rear garden family / wetbar suite (storey 0 living/family/den)
+    let family: Vec<&PlanRoom> = rooms
+        .iter()
+        .filter(|r| {
+            r.id == "garden_family"
+                || r.id.contains("family")
+                || r.id.contains("wetbar")
+                || (r.storey == 0 && matches!(r.kind.as_str(), "living" | "family" | "recreation" | "den" | "bonus"))
+        })
+        .collect();
+    // 7. Garage (ground floor)
+    let garage: Vec<&PlanRoom> = rooms.iter().filter(|r| r.kind == "garage" && r.storey == 0).collect();
+
+    let mut out: Vec<InteriorProbe> = Vec::new();
+    for group in [&living, &bath, &kitchen, &dining, &bedroom, &family, &garage] {
+        if out.len() >= MAX_HOUSE_PROBES {
+            break;
+        }
+        let Some(cand) = probe_from_rooms(group) else {
+            continue;
+        };
+        let c_pos = Vec3::from_array(cand.pos);
+        // Deduplicate probes whose capture origins nearly overlap on the same storey
+        let overlaps_existing = out.iter().any(|p| {
+            let same_floor = (p.pos[1] - cand.pos[1]).abs() < 1.0;
+            same_floor && Vec3::from_array(p.pos).distance(c_pos) < 1.35
         });
+        if !overlaps_existing {
+            out.push(cand);
+        }
     }
     out
 }
@@ -5054,5 +5238,169 @@ mod doelger_hero_tests {
         assert_eq!(dyn_handles.interior_doors[0].from, "tunnel_vestibule");
         let noop_objs = emit_vestibule_garage_fallback_door(&mut scene, &entry, sm, &mut dyn_handles);
         assert_eq!(noop_objs, 0, "must not duplicate vestibule-to-garage door when one already exists");
+    }
+
+    #[test]
+    fn sunset_hero_uv4k_specs_register_deduplicate_and_resolve_via_uv4k_layer_of() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut table = MaterialTable::new();
+        let lib = Uv0HeroLibrary::load_provenance(
+            &repo_root,
+            SUNSET_HEROES_PROVENANCE_REL,
+            SUNSET_HEROES_MATERIAL_PREFIX,
+            &mut table,
+        );
+        let specs = sunset_hero_uv4k_specs(&repo_root, &lib, &table);
+        // All 26 heroes have at least `body` textured; 4 untextured glass slots are excluded.
+        assert!(specs.len() >= 26, "expected >= 26 Sunset hero uv4k specs, got {}", specs.len());
+        let unique_assets: HashSet<&str> = specs
+            .iter()
+            .filter_map(|s| s.material_key.strip_prefix(SUNSET_HEROES_MATERIAL_PREFIX)?.split('/').next())
+            .collect();
+        assert_eq!(unique_assets.len(), 26, "every one of the 26 Sunset hero GLBs must register uv4k specs");
+
+        // Shared metallic atlases (`pulls:brass`, `sink:stainless`, `fixtures:chrome`) on the same GLB
+        // must deduplicate onto one shared `content_digest` & `cache_id` while keeping distinct material keys.
+        let kitchen_metals: Vec<_> = specs
+            .iter()
+            .filter(|s| {
+                s.material_key.starts_with("sunset-interior/doelger_kitchen_u_counters_hero/")
+                    && !s.material_key.ends_with("/body")
+            })
+            .collect();
+        assert_eq!(kitchen_metals.len(), 3, "expected 3 metallic slots on doelger_kitchen_u_counters_hero");
+        assert!(
+            kitchen_metals.iter().all(|s| s.content_digest == kitchen_metals[0].content_digest),
+            "shared metallic slots on one GLB should deduplicate onto one content_digest"
+        );
+        assert!(
+            kitchen_metals.iter().all(|s| s.cache_id == kitchen_metals[0].cache_id),
+            "shared metallic slots on one GLB should share one .eocc cache_id"
+        );
+
+        // Verify exact matching through `eo_render::cc0::set_uv4k_materials`, `uv4k_layer_of`, and `material_table`.
+        let prev = eo_render::cc0::uv4k_materials();
+        let keys: Vec<String> = specs.iter().map(|s| s.material_key.clone()).collect();
+        eo_render::cc0::set_uv4k_materials(keys.clone());
+        let infos = vec![eo_render::cc0::LayerInfo::default(); eo_render::cc0::material_layers()];
+        let (mat_table_gpu, _) = eo_render::cc0::material_table(&table, &[], &infos);
+        for spec in &specs {
+            let layer = eo_render::cc0::uv4k_layer_of(&spec.material_key)
+                .unwrap_or_else(|| panic!("uv4k_layer_of missed {}", spec.material_key));
+            let mid = table
+                .by_name(&spec.material_key)
+                .unwrap_or_else(|| panic!("MaterialTable missing {}", spec.material_key)) as usize;
+            let row = mat_table_gpu[mid * 4];
+            assert_eq!(row[0], layer as f32, "material_table layer mismatch for {}", spec.material_key);
+            assert!(row[3] > 0.5, "uv4k flag must be enabled for {}", spec.material_key);
+        }
+        eo_render::cc0::set_uv4k_materials(prev);
+
+        // Verify full-resolution GLB RGBA decoding succeeds on a representative multi-material hero.
+        let sample = kitchen_metals[0];
+        let (res, alb, nrm, orm) = crate::cc0_runtime::decode_glb_uv4k_rgba(sample)
+            .expect("decode_glb_uv4k_rgba must decode verified Sunset hero GLB");
+        assert!(res >= 1024, "expected >= 1024px embedded atlas, got {res}");
+        assert_eq!(alb.len(), res * res * 4);
+        assert_eq!(nrm.len(), res * res * 4);
+        assert_eq!(orm.len(), res * res * 4);
+    }
+
+    #[test]
+    fn multi_room_house_probes_and_dual_daylight_portals_cover_doelger_hero_rooms() {
+        let bs = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let door = eo_kit::doors::FrontDoor {
+            aperture: "entry-0".into(),
+            edge: Some(0),
+            basis: bs,
+            s0: 5.8,
+            s1: 6.8,
+            y0: 2.86,
+            y1: 4.88,
+            w0: -3.2,
+            w1: -3.16,
+            hinge_s: 5.8,
+            hinge_w: -3.18,
+            recess_s0: 5.6,
+            recess_s1: 7.0,
+            steps: vec![],
+        };
+        let mk_room = |id: &str, kind: &str, storey: usize, rect: [f64; 4], floor_y: f64, ceiling_y: f64| PlanRoom {
+            id: id.into(),
+            kind: kind.into(),
+            storey,
+            rect,
+            floor_y,
+            ceiling_y,
+            floor_mat: FloorMaterial::OakHardwood,
+            wall_rgb: 0xf4eee2,
+            ceiling_rgb: 0xfaf7f0,
+            trim_rgb: 0xfaf6ec,
+            trim_height_m: 0.14,
+        };
+        let mut inner = eo_render::enterable::Interior::default();
+        inner.template = Some("sunset-doelger-master");
+        inner.floors = vec![(0.0, vec![]), (2.86, vec![])];
+        inner.ceilings = vec![(2.60, 0xfaf7f0, vec![]), (5.56, 0xfaf7f0, vec![])];
+        inner.rooms = vec![
+            mk_room("tandem_garage", "garage", 0, [0.2, 5.4, -9.0, -0.2], 0.0, 2.60),
+            mk_room("garden_family", "living", 0, [0.2, 5.0, -14.2, -9.6], 0.0, 2.60),
+            mk_room("living", "living", 1, [0.2, 5.2, -5.2, -0.2], 2.86, 5.56),
+            mk_room("dining", "dining", 1, [0.2, 3.6, -8.8, -5.4], 2.86, 5.56),
+            mk_room("kitchen", "kitchen", 1, [0.2, 4.2, -11.0, -9.0], 2.86, 5.56),
+            mk_room("bath_main", "bath", 1, [4.6, 7.2, -10.8, -8.2], 2.86, 5.56),
+            mk_room("bath_wc", "bath", 1, [4.6, 7.2, -8.0, -7.0], 2.86, 5.56),
+            mk_room("bed_left", "bedroom", 1, [0.2, 3.6, -14.6, -11.2], 2.86, 5.56),
+            mk_room("bed_right", "bedroom", 1, [3.8, 7.2, -14.6, -11.2], 2.86, 5.56),
+        ];
+        let entry = KitEntry {
+            building: 91422,
+            ring: vec![[0.0, 0.0], [7.6, 0.0], [7.6, -15.0], [0.0, -15.0]],
+            door,
+            entry_gate: None,
+            floor: 0.0,
+            sill: 2.86,
+            walk: vec![],
+            barrier: vec![],
+            leaf_centre: [6.3, 3.87, -3.18],
+            leaf_half: [0.5, 1.01, 0.02],
+            leaf_yaw: 0.0,
+            hinge: [5.8, 2.86, -3.18],
+            swing: -1.0,
+            mouth: [6.3, 0.0],
+            leaf_mid: [6.3, -3.18],
+            normal: [0.0, 1.0],
+            interior: inner,
+        };
+
+        // 1. Multi-room probes cover all 7 major hero rooms without exceeding MAX_HOUSE_PROBES.
+        let probes = build_house_probes(&entry);
+        assert_eq!(probes.len(), 7, "expected 7 hero room probes (living, bath, kitchen, dining, bedroom, family, garage)");
+        assert!(probes.len() <= MAX_HOUSE_PROBES);
+        for (room_id, want_box) in [
+            ("living", [0.2_f32, 5.2, -5.2, -0.2, 2.86, 5.56]),
+            ("bath_main", [4.6, 7.2, -10.8, -8.2, 2.86, 5.56]),
+            ("kitchen", [0.2, 4.2, -11.0, -9.0, 2.86, 5.56]),
+            ("dining", [0.2, 3.6, -8.8, -5.4, 2.86, 5.56]),
+            ("bed_right", [3.8, 7.2, -14.6, -11.2, 2.86, 5.56]),
+            ("garden_family", [0.2, 5.0, -14.2, -9.6, 0.0, 2.60]),
+            ("tandem_garage", [0.2, 5.4, -9.0, -0.2, 0.0, 2.60]),
+        ] {
+            let covered = probes.iter().any(|p| {
+                p.pos[0] >= want_box[0]
+                    && p.pos[0] <= want_box[1]
+                    && p.pos[2] >= want_box[2]
+                    && p.pos[2] <= want_box[3]
+                    && p.pos[1] >= want_box[4]
+                    && p.pos[1] <= want_box[5]
+            });
+            assert!(covered, "expected an InteriorProbe inside hero room '{room_id}'");
+        }
+
+        // 2. House volume opens both front and rear daylight portals with low 0.07 ambient floor.
+        let vol = build_house_volume(&entry).expect("house InteriorVolume");
+        let side_mask = (vol.portal_rect[2] + 0.5) as u32;
+        assert_eq!(side_mask & (IV_PORTAL_FRONT | IV_PORTAL_BACK), IV_PORTAL_FRONT | IV_PORTAL_BACK);
+        assert!((vol.ambient_floor[3] - 0.07).abs() < 1e-4, "ambient floor should be 0.07, got {}", vol.ambient_floor[3]);
     }
 }

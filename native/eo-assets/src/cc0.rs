@@ -833,11 +833,40 @@ where
         }
         if cur != target_res {
             let mut out = vec![[0f32; 4]; target_res * target_res];
+            let scale = cur as f32 / target_res as f32;
+            let max_i = (cur - 1) as f32;
             for y in 0..target_res {
-                let sy = (y * cur / target_res).min(cur - 1);
+                let fy_full = ((y as f32 + 0.5) * scale - 0.5).clamp(0.0, max_i);
+                let y0 = fy_full.floor() as usize;
+                let y1 = (y0 + 1).min(cur - 1);
+                let wy = fy_full - y0 as f32;
                 for x in 0..target_res {
-                    let sx = (x * cur / target_res).min(cur - 1);
-                    out[y * target_res + x] = data[sy * cur + sx];
+                    let fx_full = ((x as f32 + 0.5) * scale - 0.5).clamp(0.0, max_i);
+                    let x0 = fx_full.floor() as usize;
+                    let x1 = (x0 + 1).min(cur - 1);
+                    let wx = fx_full - x0 as f32;
+                    let p00 = data[y0 * cur + x0];
+                    let p10 = data[y0 * cur + x1];
+                    let p01 = data[y1 * cur + x0];
+                    let p11 = data[y1 * cur + x1];
+                    let w00 = (1.0 - wx) * (1.0 - wy);
+                    let w10 = wx * (1.0 - wy);
+                    let w01 = (1.0 - wx) * wy;
+                    let w11 = wx * wy;
+                    let mut v = [0f32; 4];
+                    for c in 0..4 {
+                        v[c] = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
+                    }
+                    if renorm {
+                        let (nx, ny) = (v[0] * 2.0 - 1.0, v[1] * 2.0 - 1.0);
+                        let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+                        let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+                        v[0] = nx / len * 0.5 + 0.5;
+                        v[1] = ny / len * 0.5 + 0.5;
+                        v[2] = nz / len * 0.5 + 0.5;
+                        v[3] = 1.0;
+                    }
+                    out[y * target_res + x] = v;
                 }
             }
             return out;
