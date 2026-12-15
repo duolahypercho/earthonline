@@ -1457,9 +1457,12 @@ impl StreetWorld {
         let fg_active = fillmore_geary::active(&self.o);
         let mut at: Vec<[Vec<(f64, eo_data::parking_census::MeterUse)>; 2]> = vec![[vec![], vec![]]; self.plan.entries.len()];
         let (mut meters, mut placed) = (0, 0);
-        for m in census.meters.iter().filter(|m| m.marks_a_stall()) {
+        for m in census.meters.iter().filter(|m| m.marks_a_stall() || (fg_active && fillmore_geary::include_south_geary_meter(m))) {
             let p = [m.at[0] * s, m.at[1] * s];
             if corridor_only && !fillmore_geary::in_corridor_world(p[0], p[1]) {
+                continue;
+            }
+            if fg_active && fillmore_geary::is_forbidden_parking_world(p[0], p[1]) {
                 continue;
             }
             meters += 1;
@@ -1502,13 +1505,39 @@ impl StreetWorld {
         let mut stalls = 0;
         for (ei, sides) in at.iter().enumerate() {
             let e = &self.plan.entries[ei];
+            let seg = &self.city.segments[e.road];
             let (m0, m1) = (e.marking_trim_start.max(e.s0()), (e.length - e.marking_trim_end).min(e.s1()));
             let gaps = self.midblock_gaps(ei);
+            let is_south_geary = fg_active && fillmore_geary::is_south_geary_frontage_seg(seg);
             for k in 0..2 {
                 if sides[k].is_empty() {
                     continue;
                 }
-                let laid: Vec<_> = kerb_stalls::lay(&sides[k], &dims, m0, m1).into_iter().filter(|st| !gaps.iter().any(|g| st.s1 > g[0] && st.s0 < g[1])).collect();
+                let laid: Vec<_> = kerb_stalls::lay(&sides[k], &dims, m0, m1)
+                    .into_iter()
+                    .filter(|st| !gaps.iter().any(|g| st.s1 > g[0] && st.s0 < g[1]))
+                    .filter(|st| {
+                        if !fg_active {
+                            return true;
+                        }
+                        let f0 = e.frame(st.s0.clamp(0.0, e.length), false);
+                        let f1 = e.frame(st.s1.clamp(0.0, e.length), false);
+                        let fm = e.frame((0.5 * (st.s0 + st.s1)).clamp(0.0, e.length), false);
+                        if fillmore_geary::is_forbidden_parking_world(f0.x, f0.z)
+                            || fillmore_geary::is_forbidden_parking_world(f1.x, f1.z)
+                            || fillmore_geary::is_forbidden_parking_world(fm.x, fm.z)
+                        {
+                            return false;
+                        }
+                        if is_south_geary {
+                            // Keep South Geary stalls cleanly outside the Fillmore crosswalks and SE red bus stop.
+                            return !fillmore_geary::is_south_geary_no_stall_world(f0.x, f0.z)
+                                && !fillmore_geary::is_south_geary_no_stall_world(f1.x, f1.z)
+                                && !fillmore_geary::is_south_geary_no_stall_world(fm.x, fm.z);
+                        }
+                        true
+                    })
+                    .collect();
                 stalls += laid.len();
                 out[ei][k] = laid;
             }

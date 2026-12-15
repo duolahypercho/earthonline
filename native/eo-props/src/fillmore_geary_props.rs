@@ -27,7 +27,7 @@
 //!   parking meters and ZERO parked cars.
 
 use crate::clearance::{self, Extent};
-use crate::overhead::{OverheadTile, TrolleyGauge, Wire, WireKind, WireSystem, owner_of, wire_gauge};
+use crate::overhead::{OverheadTile, TrolleyGauge, Wire, WireKind, WireSystem, owner_of};
 use crate::{Live, Model, Prop, PropsWorld, TilePlacement, station_at};
 use eo_data::parking_census::{MeterState, MeterUse, ParkingCensus};
 use eo_landmarks::fillmore_geary_detail::{
@@ -142,8 +142,9 @@ const CANOPY_BAYS: usize = 9;
 const CANOPY_COL_H: f64 = 3.04;
 const CANOPY_MAST_INDICES: [usize; 5] = [1, 3, 5, 7, 8];
 
-/// Muni 22 Fillmore Bridge overhead trolleybus contact wire height above bridge roadway deck (m).
-const MUNI_22_CONTACT_HEIGHT_M: f64 = 5.80;
+/// Minimum Muni 22 Fillmore Bridge overhead trolleybus contact wire height above bridge deck (m);
+/// runtime prefers `STREET_OVERHEAD.contactHeightM` (`5.90 m`) for seamless approach continuity.
+const MUNI_22_CONTACT_HEIGHT_FALLBACK_M: f64 = 5.90;
 
 /// Neutral-white 3800–4000K LED linear RGB for `L4` outer storefront streetlights.
 const L4_LED_LINEAR_RGB: [f32; 3] = [1.0, 0.91, 0.78];
@@ -243,6 +244,20 @@ pub fn in_north_geary_bus_lane(lx: f64, lz: f64) -> bool {
 #[inline]
 pub fn in_se_geary_bus_stop(lx: f64, lz: f64) -> bool {
     (28.0..=61.5).contains(&lx) && (13.0..=26.0).contains(&lz)
+}
+
+/// Whether `(lx, lz)` lies inside the SW Steiner 31-dock Bay Wheels bike-share station footprint
+/// (centered at `(-151.65, +38.81)`, `22.32 m` dock row + concrete apron + docked bikes), where
+/// street trees, basins, and grates must be suppressed so zero trunks punch through the docks.
+#[inline]
+pub fn in_sw_steiner_baywheels(lx: f64, lz: f64) -> bool {
+    (-154.5..=-149.8).contains(&lx) && (26.2..=51.5).contains(&lz)
+}
+
+/// Whether `(lx, lz)` lies inside the Steiner St green Class II bike lane corridor (`lx ≈ -147 m`).
+#[inline]
+pub fn in_steiner_bike_lane(lx: f64, lz: f64) -> bool {
+    (-153.5..=-140.0).contains(&lx) && lz.abs() <= 64.0
 }
 
 /// Whether street entry `e` belongs to the Fillmore–Geary corridor (so `basins::entry_basins`
@@ -665,11 +680,14 @@ fn apply_exclusions(f: &FillmoreFrame, out: &mut TilePlacement) {
         }
 
         // 1. Strictly ZERO street trees, palms, basins, or grates inside Geary trench / retaining
-        //    walls (`|lz| < 20.5`) or on Fillmore Bridge (`|lx| <= 18, |lz| <= 20.5`).
+        //    walls (`|lz| < 20.5`), on Fillmore Bridge (`|lx| <= 18, |lz| <= 20.5`), or inside the
+        //    SW Steiner 31-dock Bay Wheels station footprint.
         if matches!(
             p.model,
             Model::Tree | Model::Palm | Model::TreeBasin | Model::EmbarcaderoTreeGrate
-        ) && (in_geary_trench_or_walls(lx, lz) || on_fillmore_bridge(lx, lz))
+        ) && (in_geary_trench_or_walls(lx, lz)
+            || on_fillmore_bridge(lx, lz)
+            || in_sw_steiner_baywheels(lx, lz))
         {
             return false;
         }
@@ -778,19 +796,26 @@ fn apply_exclusions(f: &FillmoreFrame, out: &mut TilePlacement) {
         out.lights.retain(|l| !dropped_lamp_bases.contains(&l.base.map(f64::to_bits)));
     }
 
-    // Also suppress any distant impostor fate (`out.trees`) inside the Geary trench/walls/bridge.
+    // Also suppress any distant impostor fate (`out.trees`) inside the Geary trench/walls/bridge/Bay Wheels.
     for (_, at) in &mut out.trees {
         if let Some(pt) = *at {
             let (lx, lz) = f.to_local(pt[0], pt[1]);
-            if in_geary_trench_or_walls(lx, lz) || on_fillmore_bridge(lx, lz) {
+            if in_geary_trench_or_walls(lx, lz)
+                || on_fillmore_bridge(lx, lz)
+                || in_sw_steiner_baywheels(lx, lz)
+            {
                 *at = None;
             }
         }
     }
 
-    // Keep Geary sunken trench, North Geary Rapid red bus lane, and SE red bus stop free of static parked cars.
+    // Keep Geary sunken trench, North Geary Rapid red bus lane, SE red bus stop, Steiner green
+    // Class II bike lane, and SW Fillmore crosswalk daylighting free of static parked cars.
     out.parked.retain(|c| {
         let (lx, lz) = f.to_local(c.pos[0], c.pos[2]);
+        if in_steiner_bike_lane(lx, lz) {
+            return false;
+        }
         if lx.abs() > TRENCH_HALF_X_M {
             return true;
         }
@@ -801,6 +826,9 @@ fn apply_exclusions(f: &FillmoreFrame, out: &mut TilePlacement) {
             return false;
         }
         if in_se_geary_bus_stop(lx, lz) {
+            return false;
+        }
+        if (-14.5..=-6.0).contains(&lx) && (12.0..=23.5).contains(&lz) {
             return false;
         }
         true
@@ -963,8 +991,11 @@ fn plan_datasf_trees_and_grates(
 
     // 1. Place every surveyed DataSF corridor tree not already placed on an outer sidewalk.
     for (ti, t) in corridor_trees().iter().enumerate() {
-        // Strictly reject trench / retaining wall / bridge points.
-        if in_geary_trench_or_walls(t.lx, t.lz) || on_fillmore_bridge(t.lx, t.lz) {
+        // Strictly reject trench / retaining wall / bridge / SW Steiner Bay Wheels points.
+        if in_geary_trench_or_walls(t.lx, t.lz)
+            || on_fillmore_bridge(t.lx, t.lz)
+            || in_sw_steiner_baywheels(t.lx, t.lz)
+        {
             continue;
         }
         // Along Geary (`|lx| <= 135`, outside Fillmore N/S approaches), strictly enforce outer
@@ -989,7 +1020,10 @@ fn plan_datasf_trees_and_grates(
         for &d in &[0.0_f64, 0.35, -0.35, 0.70, -0.70] {
             let nlx = t.lx + nudge_dir_x * d;
             let nlz = t.lz + nudge_dir_z * d;
-            if in_geary_trench_or_walls(nlx, nlz) || on_fillmore_bridge(nlx, nlz) {
+            if in_geary_trench_or_walls(nlx, nlz)
+                || on_fillmore_bridge(nlx, nlz)
+                || in_sw_steiner_baywheels(nlx, nlz)
+            {
                 continue;
             }
             if along_geary && !(21.5..=25.5).contains(&nlz.abs()) {
@@ -1145,20 +1179,49 @@ fn plan_sfmta_parking_meters(
             continue;
         }
 
+        // Skip if a meter already stands for this surveyed post (prevents longitudinal fallback
+        // nudges from duplicating an existing curb-edge meter 2.3 m away).
+        let already_present = out.props.iter().any(|p| {
+            if !matches!(p.model, Model::ParkingMeter | Model::PayStation) {
+                return false;
+            }
+            let (plx, plz) = f.to_local(p.pos[0], p.pos[2]);
+            if on_south_geary {
+                (plx - m.lx).abs() < 2.2 && (20.5..=26.5).contains(&plz)
+            } else {
+                (plx - m.lx).hypot(plz - m.lz) < 2.2
+            }
+        });
+        if already_present {
+            continue;
+        }
+
         let (yaw, candidates): (f64, Vec<(f64, f64)>) = if on_south_geary {
-            // South Geary outer curb (`#19`): SW curb ~+21.70, SE curb ~+20.50; probe from
-            // `curb + edge_off` outward to surveyed `m.lz` so meter sits cleanly in edge zone.
-            let curb_z = if m.lx < 0.0 { 21.70 } else { 20.50 };
-            let z0 = (curb_z + edge_off).min(m.lz);
-            (
-                yaw_south_geary,
-                vec![
-                    (m.lx, z0),
-                    (m.lx, (z0 + 0.35).min(24.4)),
-                    (m.lx, m.lz.min(24.5)),
-                    (m.lx, (m.lz - 0.55).max(curb_z + 0.35)),
-                ],
-            )
+            // Exact interpolated South Geary outer curb (`254466693` SE & `1416025530` SW):
+            // seat meter cleanly 0.45 m behind the drawn curb face inside the furnishing edge zone.
+            let curb_z = if m.lx < 0.0 {
+                21.69 + (-m.lx / 110.38).clamp(0.0, 1.0) * 0.30
+            } else {
+                20.16 - (m.lx / 146.39).clamp(0.0, 1.0) * 0.13
+            };
+            let z_min = TRENCH_WALL_CLEAR_Z_M + 0.10;
+            let z_edge = (curb_z + edge_off.max(0.45)).clamp(z_min, 24.4);
+            let mut cands = vec![
+                (m.lx, z_edge),
+                (m.lx, (z_edge + 0.30).clamp(z_min, 24.5)),
+                (m.lx, (curb_z + 0.35).clamp(z_min, 24.4)),
+            ];
+            // For The Fillmore commercial loading zone (`1801–1811 Geary`), prefer curb-edge shifts
+            // strictly west of the SW corner ADA ramp flare (`lx ≈ -14.05 m`) so all 6 surveyed
+            // Yellow commercial meters seat cleanly on flat sidewalk 0.45 m behind the SW curb.
+            if m.use_ == MeterUse::CommercialLoading && (-42.0..=-8.0).contains(&m.lx) {
+                for &dx in &[-3.60_f64, -3.75, -3.90] {
+                    cands.push((m.lx + dx, z_edge));
+                    cands.push((m.lx + dx, (z_edge + 0.30).clamp(z_min, 24.5)));
+                }
+            }
+            cands.push((m.lx, m.lz.clamp(z_min, 24.5)));
+            (yaw_south_geary, cands)
         } else {
             let y = if m.lx < 0.0 { yaw_fillmore_w } else { yaw_fillmore_e };
             let sgn = if m.lx < 0.0 { -1.0 } else { 1.0 };
@@ -1174,17 +1237,38 @@ fn plan_sfmta_parking_meters(
         };
 
         for (clx, clz) in candidates {
+            if in_geary_trench_or_walls(clx, clz)
+                || in_north_geary_bus_lane(clx, clz)
+                || on_fillmore_bridge(clx, clz)
+                || in_se_geary_bus_stop(clx, clz)
+            {
+                continue;
+            }
             let pt = f.to_world(clx, clz);
             if eo_street::tile_key(pt[0], pt[1]) != key {
                 continue;
             }
-            if on_carriageway_or_ramp(w, pt[0], pt[1], 0.22) || near_building(w, pt[0], pt[1], 0.25) {
+            // A parking meter post is ~6 cm wide: verify it sits cleanly off the carriageway,
+            // strictly on non-ramp pavement (`paved_layer_at`), and clear of the ramp lip by its post radius.
+            let meter_blocked = w.roadway.hit(pt[0], pt[1], 0.22).is_some()
+                || w.roadway.ramp_hit(pt[0], pt[1], 0.08)
+                || matches!(
+                    w.street.paved_layer_at(pt[0], pt[1]),
+                    Some(eo_street::Layer::Carriageway | eo_street::Layer::Ramp)
+                )
+                || near_building(w, pt[0], pt[1], 0.25);
+            if meter_blocked {
                 continue;
             }
+            let min_meter_gap = if m.use_ == MeterUse::CommercialLoading && (-13.0..=-8.0).contains(&m.lx) {
+                1.40
+            } else {
+                2.20
+            };
             let too_close = out.props.iter().any(|p| {
                 let d = (p.pos[0] - pt[0]).hypot(p.pos[2] - pt[1]);
                 match p.model {
-                    Model::ParkingMeter | Model::PayStation => d < 2.2,
+                    Model::ParkingMeter | Model::PayStation => d < min_meter_gap,
                     Model::Tree | Model::Palm => d < 0.85,
                     Model::SfAwssHydrant | Model::Hydrant => d < 1.20,
                     Model::TransitShelter | Model::SfBigbellyBin | Model::Bench => d < 1.35,
@@ -1633,9 +1717,15 @@ pub fn plan_tile(
     plan_furniture_lamps_and_signs(w, key, clear, &f, out);
 }
 
-/// Emit native Muni Route 22 twin `H = 5.8 m` trolleybus overhead contact wires, cross-span
-/// support cables anchored to the 10 Fillmore Bridge canopy trolley masts, and insulated hangers
-/// into `OverheadTile` (rendered natively via `props_wires.wgsl`).
+/// Emit native Muni Route 22 twin `H = 5.9 m` trolleybus overhead contact wires, cross-span
+/// support cables anchored to the 10 Fillmore Bridge canopy trolley masts, and thin insulated
+/// hangers into `OverheadTile` (rendered natively via `props_wires.wgsl`).
+///
+/// Uses authentic published trolleybus wire radii from `TrolleyGauge::get()`
+/// (`data/trolley-overhead-gauge.json`: 4/0 grooved copper contact `6.12 mm`, 8 mm steel span
+/// & hanger rope `4.0 mm`) and recalibrates any pre-existing thick legacy bridge-junction
+/// trolley wires in the bridge zone so overhead lines stay gossamer-thin and never slash like
+/// black beams across Fillmore views.
 /// O(1) no-op outside the Fillmore Bridge tile or when `--no-fillmore-geary-detail`.
 pub fn plan_bridge_catenary(
     w: &PropsWorld,
@@ -1657,16 +1747,35 @@ pub fn plan_bridge_catenary(
         .consts["streetOverhead"]["contactPairHalfGapM"]
         .as_f64()
         .unwrap_or(0.30);
-    let (contact_r, span_r, hanger_r) = if wire_gauge() {
-        let g = TrolleyGauge::get();
-        (g.contact_r as f32, g.span_r as f32, g.span_r as f32)
-    } else {
-        (
-            oh.js.wire_radius(WireKind::Contact),
-            oh.js.wire_radius(WireKind::Span),
-            oh.js.wire_radius(WireKind::Hanger),
-        )
-    };
+    let contact_h = oh
+        .js
+        .consts["streetOverhead"]["contactHeightM"]
+        .as_f64()
+        .unwrap_or(MUNI_22_CONTACT_HEIGHT_FALLBACK_M);
+    // Always use published thin `TrolleyGauge` radii (6.12 mm contact, 4.0 mm span/hanger) on
+    // Fillmore Bridge so overhead lines match authentic Muni 22 wire gauge even in default `--play-look`.
+    let g = TrolleyGauge::get();
+    let contact_r = g.contact_r as f32;
+    let span_r = g.span_r as f32;
+    let hanger_r = g.span_r as f32;
+
+    // Recalibrate pre-existing thick legacy overhead trolley/span/hanger wires spanning the
+    // Fillmore Bridge & N/S Fillmore×Geary junctions (`|lx| <= 16 m, |lz| <= 28 m`) to the same
+    // authentic `TrolleyGauge` radii so no 24–30 mm legacy cables slash across the bridge or Fillmore.
+    for wr in &mut out.wires {
+        if wr.points.is_empty() {
+            continue;
+        }
+        let mid = wr.points[wr.points.len() / 2];
+        let (lx, lz) = f.to_local(mid[0] as f64, mid[2] as f64);
+        if lx.abs() <= 16.0 && lz.abs() <= 28.0 {
+            match wr.kind {
+                WireKind::Contact => wr.radius_m = wr.radius_m.min(contact_r),
+                WireKind::Span | WireKind::Hanger => wr.radius_m = wr.radius_m.min(span_r),
+                _ => {}
+            }
+        }
+    }
 
     let f3 = |lx: f64, y: f64, lz: f64| -> [f32; 3] {
         let p = f.to_world(lx, lz);
@@ -1691,10 +1800,10 @@ pub fn plan_bridge_catenary(
     let contact_y_at = |lx: f64, lz: f64, span_frac: f64| -> f64 {
         let deck = bridge_deck_y(w, clear, &f, lx.clamp(-6.5, 5.5), lz);
         let sag = 0.045 * (PI * span_frac).sin();
-        deck + MUNI_22_CONTACT_HEIGHT_M - sag
+        deck + contact_h - sag
     };
 
-    // 1. Two twin pairs (4 parallel copper contact wires) spanning Fillmore Bridge continuously.
+    // 1. Two twin pairs (4 parallel 4/0 grooved copper contact wires) spanning Fillmore Bridge continuously.
     for is_nb in [false, true] {
         for &pair_off in &[-pair_half, pair_half] {
             for w_span in cuts.windows(2) {
@@ -1720,13 +1829,13 @@ pub fn plan_bridge_catenary(
         }
     }
 
-    // 2. Five transverse cross-span support wires anchored onto the 10 canopy trolley masts
-    //    (`west_mast_x = -12.41`, `east_mast_x = +11.41`) + 4 insulated vertical hangers per span.
+    // 2. Five transverse 8 mm cross-span support wires anchored onto the 10 canopy trolley masts
+    //    (`west_mast_x = -12.41`, `east_mast_x = +11.41`) + 4 thin insulated vertical hangers per span.
     let span_samples = 8usize;
     for &mz in &mast_zs {
         let wy_w = bridge_sidewalk_y(w, clear, &f, -1.0, mz) + CANOPY_COL_H + 2.82;
         let wy_e = bridge_sidewalk_y(w, clear, &f, 1.0, mz) + CANOPY_COL_H + 2.82;
-        let wy_mid = bridge_deck_y(w, clear, &f, 0.0, mz) + MUNI_22_CONTACT_HEIGHT_M + 0.26;
+        let wy_mid = bridge_deck_y(w, clear, &f, 0.0, mz) + contact_h + 0.20;
         let span_y = |u: f64| -> f64 {
             let lin = wy_w + (wy_e - wy_w) * u;
             let sag = (0.5 * (wy_w + wy_e) - wy_mid).max(0.08);
@@ -1748,7 +1857,7 @@ pub fn plan_bridge_catenary(
             out.wires.push(span_wire);
         }
 
-        // Vertical insulated hanger droppers linking cross-span cable down to each contact wire.
+        // Thin 4 mm insulated hanger droppers linking cross-span cable down to each contact wire.
         for is_nb in [false, true] {
             for &pair_off in &[-pair_half, pair_half] {
                 let lx = lane_center(is_nb, mz) + pair_off;
@@ -1901,6 +2010,90 @@ mod tests {
             with_enabled(true, || crate::overhead::plan_tile(&w, bridge_key)),
             with_enabled(false, || crate::overhead::plan_tile(&w, bridge_key)),
         );
+        // Regression assertions: Bay Wheels tree clearance, 6× Fillmore yellow commercial meters,
+        // Steiner bike-lane parked car exclusion, and authentic thin Muni 22 catenary wire gauge.
+        let mut fillmore_yellow_meters = 0usize;
+        with_enabled(true, || {
+            for &key in &keys {
+                let tile = w.plan_tile(key);
+                for p in &tile.props {
+                    let (lx, lz) = f.to_local(p.pos[0], p.pos[2]);
+                    if matches!(p.model, Model::Tree | Model::Palm | Model::EmbarcaderoTreeGrate | Model::TreeBasin) {
+                        assert!(
+                            !in_sw_steiner_baywheels(lx, lz),
+                            "colliding {:?} inside SW Steiner Bay Wheels station at local ({lx:.2}, {lz:.2})",
+                            p.model
+                        );
+                    }
+                    if p.model == Model::ParkingMeter
+                        && p.variant == METER_CAP_YELLOW
+                        && (-42.0..=-9.5).contains(&lx)
+                        && (21.5..=23.5).contains(&lz)
+                    {
+                        assert!(
+                            !near_building(&w, p.pos[0], p.pos[2], 0.10),
+                            "Fillmore yellow meter buried in building at ({lx:.2}, {lz:.2})"
+                        );
+                        fillmore_yellow_meters += 1;
+                    }
+                }
+                for (_, at) in &tile.trees {
+                    if let Some(pt) = *at {
+                        let (lx, lz) = f.to_local(pt[0], pt[1]);
+                        assert!(
+                            !in_sw_steiner_baywheels(lx, lz),
+                            "stray tree impostor inside SW Steiner Bay Wheels station at ({lx:.2}, {lz:.2})"
+                        );
+                    }
+                }
+                for c in &tile.parked {
+                    let (lx, lz) = f.to_local(c.pos[0], c.pos[2]);
+                    assert!(
+                        !in_steiner_bike_lane(lx, lz),
+                        "parked car straddling Steiner green bike lane at ({lx:.2}, {lz:.2})"
+                    );
+                }
+            }
+        });
+        assert_eq!(
+            fillmore_yellow_meters, 6,
+            "expected all 6 Yellow-capped commercial meters cleanly seated outside The Fillmore (1801–1811 Geary), got {fillmore_yellow_meters}"
+        );
+
+        let g = TrolleyGauge::get();
+        let mut thin_bridge_wires = 0usize;
+        for wr in &oh_on.wires {
+            if wr.points.is_empty() {
+                continue;
+            }
+            let mid = wr.points[wr.points.len() / 2];
+            let (lx, lz) = f.to_local(mid[0] as f64, mid[2] as f64);
+            if lx.abs() <= 16.0 && lz.abs() <= 28.0 {
+                match wr.kind {
+                    WireKind::Contact => {
+                        assert!(
+                            wr.radius_m <= g.contact_r as f32 + 1e-4,
+                            "oversized Fillmore Bridge contact wire radius {} m (expected <= {} m)",
+                            wr.radius_m,
+                            g.contact_r
+                        );
+                        thin_bridge_wires += 1;
+                    }
+                    WireKind::Span | WireKind::Hanger => {
+                        assert!(
+                            wr.radius_m <= g.span_r as f32 + 1e-4,
+                            "oversized Fillmore Bridge {:?} wire radius {} m (expected <= {} m)",
+                            wr.kind,
+                            wr.radius_m,
+                            g.span_r
+                        );
+                        thin_bridge_wires += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(thin_bridge_wires >= 45, "expected >= 45 thin bridge catenary wires, got {thin_bridge_wires}");
         assert!(
             oh_on.wires.len() >= oh_off.wires.len() + 40,
             "expected Fillmore Bridge Muni 22 twin contact + 5 span + 20 hanger wires (on={}, off={})",

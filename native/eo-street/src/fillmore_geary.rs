@@ -8,7 +8,7 @@
 //! `StreetOptions`; surveyed local coordinates match the Fillmore Bridge & Geary
 //! Underpass 6-sheet CAD blueprint, `eo-structures`, and `eo-landmarks`.
 
-use eo_data::parking_census::MeterUse;
+use eo_data::parking_census::{Meter, MeterState, MeterUse};
 use eo_data::standards::CaStandards;
 use eo_streetscape::paving_material::PavingMaterial;
 use eo_streetscape::{SurfaceKind, VertexSemantics, sem_flags};
@@ -33,6 +33,7 @@ pub(crate) const FILLMORE_BRIDGE_WAY: &str = "sf-street-254466689";
 pub(crate) const NE_GEARY_FRONTAGE_WAY: &str = "sf-street-84733312";
 const NW_GEARY_FRONTAGE_WAY: &str = "sf-street-254466692";
 const SW_GEARY_FRONTAGE_WAY: &str = "sf-street-1416025530";
+const SW_GEARY_WEST_WAY: &str = "sf-street-84733307";
 const SE_GEARY_FRONTAGE_WAY: &str = "sf-street-254466693";
 const FILLMORE_NORTH_WAY: &str = "sf-street-512283898";
 const FILLMORE_SOUTH_WAY: &str = "sf-street-399138121";
@@ -168,6 +169,7 @@ struct CorridorDims {
     chevron_w: f64,
     word_h: f64,
     tactile_depth: f64,
+    #[cfg_attr(not(test), allow(dead_code))]
     outer_return_r: f64,
     bike_lane_w: f64,
     bike_symbol_len: f64,
@@ -232,6 +234,25 @@ pub(crate) fn is_ne_geary_frontage_seg(seg: &Segment) -> bool {
     seg.street_id.as_deref() == Some(NE_GEARY_FRONTAGE_WAY)
 }
 
+/// True for North Geary WB Rapid `38/38R` frontage segments (NW & NE Geary), where
+/// `emit_geary_rapid_transit` owns the authoritative solid/dashed transit lane separator.
+#[inline]
+pub(crate) fn is_north_geary_rapid_seg(seg: &Segment) -> bool {
+    matches!(
+        seg.street_id.as_deref(),
+        Some(NW_GEARY_FRONTAGE_WAY | NE_GEARY_FRONTAGE_WAY)
+    )
+}
+
+/// True for South Geary EB frontage segments (SW & SE Geary) carrying legal metered/loading stalls.
+#[inline]
+pub(crate) fn is_south_geary_frontage_seg(seg: &Segment) -> bool {
+    matches!(
+        seg.street_id.as_deref(),
+        Some(SW_GEARY_FRONTAGE_WAY | SW_GEARY_WEST_WAY | SE_GEARY_FRONTAGE_WAY)
+    )
+}
+
 /// 2-lane half-width for NE Geary WB frontage (`84733312`), widened from 1 lane (3.05 m)
 /// to 2 lanes (`2 × travel-lane-clearance-at-bulbout-auto-sf` = 6.096 m) matching NW Geary.
 pub(crate) fn ne_geary_half_width(o: &StreetOptions) -> f64 {
@@ -267,6 +288,59 @@ pub(crate) fn is_forbidden_parking_seg(seg: &Segment) -> bool {
         || sid == NW_GEARY_FRONTAGE_WAY
         || sid == NE_GEARY_FRONTAGE_WAY
         || SUNKEN_TRENCH_WAYS.contains(&sid)
+}
+
+/// World-space exclusion for corridor `kerb_stalls`: strictly forbids stalls inside
+/// North Geary Rapid `38/38R` bus lane, Fillmore Bridge, sunken Geary trench, and
+/// Steiner St / Webster St green Class II bike lane corridors.
+pub(crate) fn is_forbidden_parking_world(wx: f64, wz: f64) -> bool {
+    let [lx, lz] = local_of(wx, wz);
+    if !in_corridor_local(lx, lz) {
+        return false;
+    }
+    // Steiner St (`lx ≈ -147`) and Webster St (`lx ≈ +150`) green Class II bike lanes.
+    if ((-158.0..=-136.0).contains(&lx) || (136.0..=166.0).contains(&lx)) && lz.abs() <= 64.0 {
+        return true;
+    }
+    // North Geary Rapid `38/38R` red bus lane (`NO STOPPING`).
+    if lx.abs() <= 138.0 && (-25.5..=0.0).contains(&lz) {
+        return true;
+    }
+    // Sunken Geary trench & Fillmore Bridge span.
+    if lx.abs() <= 138.0 && lz.abs() < 13.0 {
+        return true;
+    }
+    lx.abs() <= 18.0 && lz.abs() <= 14.0
+}
+
+/// South Geary EB frontage zones where parallel stalls must not be placed:
+/// SE Geary `38/38R` red bus stop (`lx ∈ [+27.8, +64.2]`) and Fillmore×Geary crosswalk approaches.
+pub(crate) fn is_south_geary_no_stall_world(wx: f64, wz: f64) -> bool {
+    let [lx, lz] = local_of(wx, wz);
+    (13.0..=27.0).contains(&lz)
+        && ((27.8..=64.2).contains(&lx) || (-14.0..=14.0).contains(&lx))
+}
+
+/// Include surveyed South Geary frontage meters (`1801–1847` SW & `1711–1747` SE outside
+/// the SE bus stop) even when recorded as `MeterState::Unmetered` in DataSF, matching
+/// Blueprint Sheet 6 and `eo-props::fillmore_geary_props`.
+pub(crate) fn include_south_geary_meter(m: &Meter) -> bool {
+    if m.off_street || m.pay_station || !matches!(m.state, MeterState::Unmetered) {
+        return false;
+    }
+    let s = eo_data::groundscale::scale();
+    let [lx, lz] = local_of(m.at[0] * s, m.at[1] * s);
+    if !(20.5..=26.5).contains(&lz) {
+        return false;
+    }
+    let legal_x = (-132.0..=-14.0).contains(&lx)
+        || (16.5..=26.5).contains(&lx)
+        || (66.0..=125.0).contains(&lx);
+    legal_x
+        && matches!(
+            m.use_,
+            MeterUse::CommercialLoading | MeterUse::Accessible | MeterUse::General
+        )
 }
 
 /// True when a segment belongs to the Fillmore–Geary corridor (for scoped kerb-stall planning
@@ -548,6 +622,89 @@ impl<'a> BridgeHeights<'a> {
                 .map(|(y, _)| y)
         })
     }
+
+    /// Query the exact centerline `lz` and unscaled half-width `half_m` of a Geary frontage
+    /// segment (matching any of `way_ids`) at local `lx` directly from `StreetWorld::plan`.
+    fn frontage_center_and_half(&self, way_ids: &[&str], lx: f64) -> Option<(f64, f64)> {
+        let s = eo_data::groundscale::scale().max(1e-6);
+        let mut best: Option<(f64, f64, f64)> = None; // (dist_to_span, z_center, half_m)
+        for e in &self.world.plan.entries {
+            let Some(sid) = self.world.city.segments[e.road].street_id.as_deref() else {
+                continue;
+            };
+            if !way_ids.contains(&sid) || e.points.len() < 2 {
+                continue;
+            }
+            for w in e.points.windows(2) {
+                let a = local_of(w[0][0], w[0][1]);
+                let b = local_of(w[1][0], w[1][1]);
+                let (x_lo, x_hi) = (a[0].min(b[0]), a[0].max(b[0]));
+                let dist = if lx < x_lo {
+                    x_lo - lx
+                } else if lx > x_hi {
+                    lx - x_hi
+                } else {
+                    0.0
+                };
+                if dist > 4.0 {
+                    continue;
+                }
+                let dx = b[0] - a[0];
+                let t = if dx.abs() > 1e-6 {
+                    ((lx - a[0]) / dx).clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+                let zc = a[1] + (b[1] - a[1]) * t;
+                let half_m = e.half / s;
+                if best.is_none_or(|cur| dist < cur.0) {
+                    best = Some((dist, zc, half_m));
+                }
+            }
+        }
+        best.map(|(_, zc, half_m)| (zc, half_m))
+    }
+
+    /// Clamp a nominal target `z_target` inward toward `z_inside` until `(lx, z)` lies strictly
+    /// on legal upper carriageway surface (`upper_road_y` returns `Some`), preventing edge quads
+    /// from being silently dropped when a curb drifts or tapers by a few centimetres.
+    fn clamp_road_z(&self, lx: f64, z_inside: f64, z_target: f64) -> Option<(f64, f64)> {
+        if let Some(y) = self.upper_road_y(lx, z_target) {
+            return Some((z_target, y));
+        }
+        // Verify seed `z_inside` is on carriageway (probe tiny lateral nudges if right on a seam).
+        let (mut lo_z, mut lo_y) = match self.upper_road_y(lx, z_inside) {
+            Some(y) => (z_inside, y),
+            None => {
+                let mut found = None;
+                for &d in &[0.25_f64, -0.25, 0.55, -0.55, 0.90, -0.90] {
+                    if let Some(y) = self.upper_road_y(lx, z_inside + d) {
+                        found = Some((z_inside + d, y));
+                        break;
+                    }
+                }
+                found?
+            }
+        };
+        let mut hi_z = z_target;
+        for _ in 0..10 {
+            let mid = 0.5 * (lo_z + hi_z);
+            if let Some(y) = self.upper_road_y(lx, mid) {
+                lo_z = mid;
+                lo_y = y;
+            } else {
+                hi_z = mid;
+            }
+        }
+        // Back off 3 cm inward from the curb transition for crisp non-clipping edges.
+        let dir = (lo_z - z_target).signum();
+        let safe_z = lo_z + dir * 0.03;
+        if let Some(y) = self.upper_road_y(lx, safe_z) {
+            Some((safe_z, y))
+        } else {
+            Some((lo_z, lo_y))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -712,18 +869,87 @@ fn emit_road_rect(
     }
 }
 
+/// Emit a subdivided marking strip over `[lx0, lx1]` whose transverse `(z_lo, z_hi)` edges
+/// follow exact surveyed road curves `bounds(x) -> Option<(z_inside, z_lo, z_hi)>`, clamping
+/// outer edges cleanly onto the legal carriageway surface so zero bus-lane or bus-pad quads drop.
+#[allow(clippy::too_many_arguments)]
+fn emit_road_strip(
+    m: &mut TileMesh,
+    key: (i32, i32),
+    bh: &BridgeHeights,
+    lx0: f64,
+    lx1: f64,
+    step_m: f64,
+    lift: f64,
+    rgb: [u8; 3],
+    surface_kind: SurfaceKind,
+    flags: u32,
+    bounds: impl Fn(f64) -> Option<(f64, f64, f64)>,
+) {
+    let (xa, xb) = (lx0.min(lx1), lx0.max(lx1));
+    let nx = (((xb - xa) / step_m).ceil() as usize).max(1);
+    let mut sem = VertexSemantics::default();
+    sem.surface_kind = surface_kind as u8;
+    sem.flags = flags;
+    for ix in 0..nx {
+        let x0 = xa + (xb - xa) * ix as f64 / nx as f64;
+        let x1 = xa + (xb - xa) * (ix + 1) as f64 / nx as f64;
+        let (Some((zi0, za0, zb0)), Some((zi1, za1, zb1))) = (bounds(x0), bounds(x1)) else {
+            continue;
+        };
+        let Some((z00, y00)) = bh.clamp_road_z(x0, zi0, za0) else { continue };
+        let Some((z01, y01)) = bh.clamp_road_z(x0, zi0, zb0) else { continue };
+        let Some((z10, y10)) = bh.clamp_road_z(x1, zi1, za1) else { continue };
+        let Some((z11, y11)) = bh.clamp_road_z(x1, zi1, zb1) else { continue };
+        if (z01 - z00).abs() < 0.04 || (z11 - z10).abs() < 0.04 {
+            continue;
+        }
+        let p00 = world_of(x0, z00);
+        let p10 = world_of(x1, z10);
+        let p11 = world_of(x1, z11);
+        let p01 = world_of(x0, z01);
+        push_sem_quad(
+            m,
+            key,
+            Layer::Marking,
+            [
+                [p00[0], y00 + lift, p00[1]],
+                [p10[0], y10 + lift, p10[1]],
+                [p11[0], y11 + lift, p11[1]],
+                [p01[0], y01 + lift, p01[1]],
+            ],
+            rgb,
+            [0.0, 1.0, 1.0, 0.0],
+            [
+                [x0 as f32, z00 as f32],
+                [x1 as f32, z10 as f32],
+                [x1 as f32, z11 as f32],
+                [x0 as f32, z01 as f32],
+            ],
+            sem,
+            None,
+        );
+    }
+}
+
 /// Emit a single convex marking quad specified in local `(lx, lz)` coordinates.
 #[allow(clippy::too_many_arguments)]
 fn emit_local_marking_quad(
     m: &mut TileMesh,
     key: (i32, i32),
     bh: &BridgeHeights,
-    corners: [(f64, f64); 4],
+    mut corners: [(f64, f64); 4],
     lift: f64,
     rgb: [u8; 3],
     surface_kind: SurfaceKind,
     flags: u32,
 ) {
+    // Normalize 2D winding in local `(lx, lz)` to match `emit_road_rect` (`(p1-p0)×(p2-p0) > 0` in XZ).
+    let cross_xz = (corners[1].0 - corners[0].0) * (corners[2].1 - corners[0].1)
+        - (corners[1].1 - corners[0].1) * (corners[2].0 - corners[0].0);
+    if cross_xz < 0.0 {
+        corners.swap(1, 3);
+    }
     let mut pts = [[0.0; 3]; 4];
     let mut uvs = [[0.0f32; 2]; 4];
     for (k, &(lx, lz)) in corners.iter().enumerate() {
@@ -778,6 +1004,10 @@ pub(crate) fn apply_tile_detail(world: &StreetWorld, key: (i32, i32), m: &mut Ti
     // 6. Green Class II bike lanes & green intersection bike boxes on Webster (+146) & Steiner (-147),
     //    plus Class III bike sharrows on Fillmore St N & S approaches (zero in sunken trench).
     emit_corridor_bikeways(m, key, &bh, dims, lift, jlift);
+
+    // 7. Crisp white `6.0 × 2.4 m` parallel parking stall T/L markings along legal SW Geary
+    //    (outside The Fillmore) and SE Geary (Fillmore Center / Webster Tower) metered kerbs.
+    emit_corridor_parking_stalls(world, m, key, &bh, dims, lift);
 }
 
 fn apply_asphalt_and_curb_colors(world: &StreetWorld, m: &mut TileMesh) {
@@ -826,19 +1056,94 @@ fn apply_asphalt_and_curb_colors(world: &StreetWorld, m: &mut TileMesh) {
     }
 }
 
+/// True when `(lx, lz)` lies inside (or on the curb boundary of) one of the 4 curved
+/// Fillmore Bridge corner aprons (`|lz| ∈ [12.80, 14.00]`, quarter-ellipse nose `r_x = 1.80, r_z = 1.20`).
+fn inside_bridge_corner_apron(lx: f64, lz: f64) -> bool {
+    let az = lz.abs();
+    if !(12.75..=14.04).contains(&az) {
+        return false;
+    }
+    let (x_out, x_in, sx) = if lx < 0.0 {
+        (BRIDGE_WEST_WALK_OUTER_X, BRIDGE_WEST_CURB_X, 1.0_f64)
+    } else {
+        (BRIDGE_EAST_WALK_OUTER_X, BRIDGE_EAST_CURB_X, -1.0_f64)
+    };
+    let (x_lo, x_hi) = (x_out.min(x_in), x_out.max(x_in));
+    if lx < x_lo - 0.04 || lx > x_hi + 0.04 {
+        return false;
+    }
+    let r_x = 1.80_f64;
+    let r_z = 1.20_f64;
+    let cx = x_in - sx * r_x;
+    // Flat portion between `x_out` and `cx` extends all the way to `az = 14.00`.
+    if (sx > 0.0 && lx <= cx) || (sx < 0.0 && lx >= cx) {
+        return true;
+    }
+    // Rounded quarter-ellipse nose between `cx` and `x_in`: `(dx/r_x)^2 + (dz/r_z)^2 <= 1`.
+    let dx = (lx - cx) / r_x;
+    let dz = (az - BRIDGE_HALF_Z) / r_z;
+    dx * dx + dz * dz <= 1.02
+}
+
 /// Bridge-to-intersection flush dark-charcoal asphalt transition caps at `lz = ±12.80 m`
-/// spanning the full unified `13.80 m` bridge roadway (`lx ∈ [-7.40, +6.40]`) so there is
-/// zero 40 cm mouth drop and zero gap on the 0.50 m West edge (`[-7.40, -6.90]`).
+/// spanning the full unified `13.80 m` bridge roadway (`lx ∈ [-7.40, +6.40]`) plus the
+/// curved-apron roadway pockets (`[-9.40, +8.40]`) so there is zero 40 cm mouth drop, zero
+/// gap on the West edge, and zero protruding pre-widening concrete apron tabs at the NE/NW/SW/SE corners.
 fn emit_bridge_mouth_transitions(m: &mut TileMesh, key: (i32, i32), bh: &BridgeHeights) {
+    // Suppress any pre-existing pre-widening `eo-street` Sidewalk/CurbTop/CurbFace/Verge triangles
+    // that protrude outside our 4 curved bridge-head aprons into the intersection roadway mouth
+    // (fixes the pale triangular tab poking past the NE curved curb edge in `01_bridge_overview_day`).
+    let mut suppress_vert = vec![false; m.positions.len()];
+    for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
+        if !matches!(
+            m.layers[ti],
+            Layer::Sidewalk | Layer::CurbTop | Layer::CurbFace | Layer::Verge
+        ) {
+            continue;
+        }
+        let cx = (m.positions[tri[0] as usize][0]
+            + m.positions[tri[1] as usize][0]
+            + m.positions[tri[2] as usize][0]) as f64
+            / 3.0;
+        let cz = (m.positions[tri[0] as usize][2]
+            + m.positions[tri[1] as usize][2]
+            + m.positions[tri[2] as usize][2]) as f64
+            / 3.0;
+        let [lx, lz] = local_of(cx, cz);
+        if (BRIDGE_WEST_CURB_X - 2.2..=BRIDGE_EAST_CURB_X + 2.2).contains(&lx)
+            && (12.70..=14.45).contains(&lz.abs())
+            && !inside_bridge_corner_apron(lx, lz)
+        {
+            for &vi in tri {
+                let p = m.positions[vi as usize];
+                let [vlx, vlz] = local_of(p[0] as f64, p[2] as f64);
+                if (BRIDGE_WEST_CURB_X - 2.4..=BRIDGE_EAST_CURB_X + 2.4).contains(&vlx)
+                    && (12.65..=14.55).contains(&vlz.abs())
+                    && !inside_bridge_corner_apron(vlx, vlz)
+                {
+                    suppress_vert[vi as usize] = true;
+                }
+            }
+        }
+    }
+    for (vi, &drop) in suppress_vert.iter().enumerate() {
+        if drop {
+            m.positions[vi][1] -= 0.35;
+            m.colors[vi] = rgba(DARK_ASPHALT_RGB);
+        }
+    }
+
     let mut sem = VertexSemantics::default();
     sem.surface_kind = SurfaceKind::Asphalt as u8;
     sem.flags = sem_flags::JUNCTION;
-    let nx = 8usize;
-    for &(lz_joint, lz_inter) in &[(-BRIDGE_HALF_Z, -14.30_f64), (BRIDGE_HALF_Z, 14.30_f64)] {
+    let x_min = BRIDGE_WEST_CURB_X - 2.0; // -9.40 (tucks cleanly beneath West curved apron!)
+    let x_max = BRIDGE_EAST_CURB_X + 2.0; // +8.40 (tucks cleanly beneath East curved apron!)
+    let nx = 12usize;
+    for &(lz_joint, lz_inter) in &[(-BRIDGE_HALF_Z, -14.40_f64), (BRIDGE_HALF_Z, 14.40_f64)] {
         let (za, zb) = (lz_joint.min(lz_inter), lz_joint.max(lz_inter));
         for ix in 0..nx {
-            let x0 = BRIDGE_WEST_CURB_X + (BRIDGE_EAST_CURB_X - BRIDGE_WEST_CURB_X) * ix as f64 / nx as f64;
-            let x1 = BRIDGE_WEST_CURB_X + (BRIDGE_EAST_CURB_X - BRIDGE_WEST_CURB_X) * (ix + 1) as f64 / nx as f64;
+            let x0 = x_min + (x_max - x_min) * ix as f64 / nx as f64;
+            let x1 = x_min + (x_max - x_min) * (ix + 1) as f64 / nx as f64;
             // Anchor the `lz_joint` edge directly to `BridgeDeckProfile` (`0.0 mm` vertical step!)
             // and the `lz_inter` edge to the North/South intersection asphalt.
             let y_j0 = bh.deck_y(x0, lz_joint);
@@ -1042,10 +1347,11 @@ fn emit_bridge_sidewalks(m: &mut TileMesh, key: (i32, i32), bh: &BridgeHeights, 
     }
 }
 
-/// Emit the 4 curved pale scored-concrete bridge-head corner aprons (`R = 2.0 m` bridge noses,
-/// `R = 3.048 m` outer storefront corners from `bulbout-return-radii-sf.outer`), 12 flush
-/// Federal Yellow truncated-dome ADA curb ramps (`detectable-warning-size.depthMin = 0.914 m`),
-/// and 6 aligned white continental zebra crosswalks + white stop bars at Fillmore×Geary.
+/// Emit the 4 curved pale scored-concrete bridge-head corner aprons (`r_x = 1.80 m, r_z = 1.20 m`),
+/// 4 flush Federal Yellow truncated-dome ADA curb ramps seated strictly *inside* those 4 bridge-head
+/// aprons (`detectable-warning-size.depthMin = 0.914 m`, never duplicating or protruding past outer
+/// storefront corners that `eo-street` already ramps cleanly), and 6 aligned white continental zebra
+/// crosswalks + white stop bars at Fillmore×Geary.
 fn emit_four_corners_and_crosswalks(
     world: &StreetWorld,
     m: &mut TileMesh,
@@ -1061,8 +1367,8 @@ fn emit_four_corners_and_crosswalks(
 
     // --- A. 4 Curved Pale Scored-Concrete Bridge-Head Corner Aprons (NW, NE, SW, SE) ---
     // Each apron connects the dark-brick bridge sidewalk at `lz = ±12.80 m` smoothly to the
-    // Geary frontage curb at `lz = ±14.00 m`, with a quarter-round `R = 1.20..2.00 m` rounded nose
-    // facing the Fillmore×Geary intersection.
+    // Geary frontage curb at `lz = ±14.00 m`, with a quarter-ellipse rounded nose facing the
+    // Fillmore×Geary intersection, trimmed strictly flush to the curb face (zero overhang tabs).
     let mut apron_sem = VertexSemantics::default();
     apron_sem.surface_kind = SurfaceKind::Sidewalk as u8;
     apron_sem.material_id = packed_paving(PavingMaterial::ConcreteBroom);
@@ -1070,15 +1376,21 @@ fn emit_four_corners_and_crosswalks(
     let mut curb_sem = VertexSemantics::default();
     curb_sem.surface_kind = SurfaceKind::CurbFace as u8;
 
+    let mut ramp_sem = VertexSemantics::default();
+    ramp_sem.surface_kind = SurfaceKind::CurbRamp as u8;
+    ramp_sem.flags = sem_flags::TACTILE_DOME | sem_flags::CROSSWALK;
+
     let corners = [
-        // (is_west, is_north, x_outer, x_inner_curb, z_brick, z_frontage_curb)
-        (true, true, BRIDGE_WEST_WALK_OUTER_X, BRIDGE_WEST_CURB_X, -BRIDGE_HALF_Z, -14.00_f64),
-        (false, true, BRIDGE_EAST_WALK_OUTER_X, BRIDGE_EAST_CURB_X, -BRIDGE_HALF_Z, -14.00_f64),
-        (true, false, BRIDGE_WEST_WALK_OUTER_X, BRIDGE_WEST_CURB_X, BRIDGE_HALF_Z, 14.00_f64),
-        (false, false, BRIDGE_EAST_WALK_OUTER_X, BRIDGE_EAST_CURB_X, BRIDGE_HALF_Z, 14.00_f64),
+        // (is_west, is_north, x_outer, x_inner_curb, z_brick, z_frontage_curb, ramp_center_x)
+        (true, true, BRIDGE_WEST_WALK_OUTER_X, BRIDGE_WEST_CURB_X, -BRIDGE_HALF_Z, -14.00_f64, -10.30_f64),
+        (false, true, BRIDGE_EAST_WALK_OUTER_X, BRIDGE_EAST_CURB_X, -BRIDGE_HALF_Z, -14.00_f64, 9.40_f64),
+        (true, false, BRIDGE_WEST_WALK_OUTER_X, BRIDGE_WEST_CURB_X, BRIDGE_HALF_Z, 14.00_f64, -10.30_f64),
+        (false, false, BRIDGE_EAST_WALK_OUTER_X, BRIDGE_EAST_CURB_X, BRIDGE_HALF_Z, 14.00_f64, 9.40_f64),
     ];
 
-    for (is_west, is_north, x_out, x_in, z_brick, z_front) in corners {
+    let ramp_half_w = 0.85_f64; // 1.70 m wide ADA ramp strictly inside flat [x_out, cx] curb span
+
+    for (is_west, is_north, x_out, x_in, z_brick, z_front, ramp_cx) in corners {
         let ys = bh.at_lz(z_brick);
         let y_road = if is_west { ys[0] } else { ys[1] };
         let y_walk = y_road + curb_h;
@@ -1124,7 +1436,7 @@ fn emit_four_corners_and_crosswalks(
                 ],
                 apron_sem,
             );
-            // Vertical curved concrete curb return down to road grade.
+            // Vertical curved concrete curb return down cleanly into road grade.
             let y_ra = bh.upper_road_y(a.0, a.1).unwrap_or(y_road);
             let y_rb = bh.upper_road_y(b.0, b.1).unwrap_or(y_road);
             let mid_x = 0.5 * (a.0 + b.0);
@@ -1138,8 +1450,8 @@ fn emit_four_corners_and_crosswalks(
                 key,
                 Layer::CurbFace,
                 [
-                    [wa[0], y_ra - 0.03, wa[1]],
-                    [wb[0], y_rb - 0.03, wb[1]],
+                    [wa[0], y_ra - 0.05, wa[1]],
+                    [wb[0], y_rb - 0.05, wb[1]],
                     [wb[0], y_walk, wb[1]],
                     [wa[0], y_walk, wa[1]],
                 ],
@@ -1155,19 +1467,57 @@ fn emit_four_corners_and_crosswalks(
                 Some(out_w),
             );
         }
+
+        // Flush Federal Yellow truncated-dome ADA detectable-warning pad seated STRICTLY inside
+        // this bridge-head apron (`z_lip` 6 cm behind `z_front`, extending `tactile_d = 0.914 m`
+        // inward toward `z_brick`, well within the flat `[x_out, cx]` segment!).
+        let flat_lo = x_out.min(cx) + 0.10;
+        let flat_hi = x_out.max(cx) - 0.10;
+        let rx0 = (ramp_cx - ramp_half_w).clamp(flat_lo, flat_hi);
+        let rx1 = (ramp_cx + ramp_half_w).clamp(flat_lo, flat_hi);
+        let inward_z = -sz; // toward bridge center (`+1` on North aprons, `-1` on South aprons)
+        let z_lip = z_front + inward_z * 0.08;
+        let z_back = z_front + inward_z * (0.08 + tactile_d).min(r_z - 0.12);
+        let y_pad_lip = y_walk + 0.006;
+        let y_pad_back = y_walk + 0.010;
+        let w0 = world_of(rx0, z_lip);
+        let w1 = world_of(rx1, z_lip);
+        let w2 = world_of(rx1, z_back);
+        let w3 = world_of(rx0, z_back);
+        push_sem_quad(
+            m,
+            key,
+            Layer::Ramp,
+            [
+                [w0[0], y_pad_lip, w0[1]],
+                [w1[0], y_pad_lip, w1[1]],
+                [w2[0], y_pad_back, w2[1]],
+                [w3[0], y_pad_back, w3[1]],
+            ],
+            ADA_TACTILE_YELLOW_RGB,
+            [0.0, 0.0, tactile_d as f32, tactile_d as f32],
+            [
+                [0.0, 0.0],
+                [(rx1 - rx0) as f32, 0.0],
+                [(rx1 - rx0) as f32, tactile_d as f32],
+                [0.0, tactile_d as f32],
+            ],
+            ramp_sem,
+            None,
+        );
     }
 
     // --- B. 6 Aligned White Continental Zebra Crosswalks at Fillmore×Geary ---
     // Exact bar width & pitch from `StreetOptions` (sourced from `crosswalk-continental-bars`).
+    // Outer storefront corners ALREADY have crisp native `eo-street` curved sidewalks & ADA ramps:
+    // never duplicate hardcoded outer-corner ramps or overlay triangles over them!
     let bar_w = world.o.crossing_stripe_width;
     let bar_pitch = world.o.crossing_stripe_pitch;
     let band_d = world.o.crosswalk_band_depth.max(3.0);
     let inset = world.o.crosswalk_edge_inset;
     let stop_w = world.o.stop_bar_depth;
 
-    // Helper: emit one continental zebra crosswalk along X (`along_x = true`, crossing N-S traffic)
-    // or along Z (`along_x = false`, crossing E-W traffic), plus flush yellow ADA ramps at BOTH ends.
-    let mut emit_crosswalk_with_ramps =
+    let mut emit_crosswalk =
         |along_x: bool, span_lo: f64, span_hi: f64, center_perp: f64, stop_bar_perp: Option<f64>| {
             let half_b = 0.5 * band_d;
             let a = span_lo + inset;
@@ -1184,7 +1534,6 @@ fn emit_four_corners_and_crosswalks(
                 let s0 = start + bi as f64 * bar_pitch;
                 let s1 = s0 + bar_w;
                 if along_x {
-                    // Bars stretch along Z (`center_perp ± half_b`), spaced along X (`s0..s1`).
                     emit_road_rect(
                         m,
                         key,
@@ -1200,7 +1549,6 @@ fn emit_four_corners_and_crosswalks(
                         sem_flags::CROSSWALK,
                     );
                 } else {
-                    // Bars stretch along X (`center_perp ± half_b`), spaced along Z (`s0..s1`).
                     emit_road_rect(
                         m,
                         key,
@@ -1218,7 +1566,6 @@ fn emit_four_corners_and_crosswalks(
                 }
             }
 
-            // Optional crisp white stop/limit bar upstream of crosswalk.
             if let Some(sb) = stop_bar_perp {
                 if along_x {
                     emit_road_rect(
@@ -1252,117 +1599,29 @@ fn emit_four_corners_and_crosswalks(
                     );
                 }
             }
-
-            // Flush Federal Yellow truncated-dome ADA curb ramps aimed dead-center at BOTH ends!
-            let ramp_half_w = 0.90_f64; // 1.80 m wide ADA ramp
-            let mut ramp_sem = VertexSemantics::default();
-            ramp_sem.surface_kind = SurfaceKind::CurbRamp as u8;
-            ramp_sem.flags = sem_flags::TACTILE_DOME | sem_flags::CROSSWALK;
-
-            for &(edge_s, out_dir) in &[(span_lo, -1.0_f64), (span_hi, 1.0_f64)] {
-                let s_lip = edge_s + out_dir * 0.05;
-                let s_back = edge_s + out_dir * (0.05 + tactile_d);
-                let (c0, c1, c2, c3) = if along_x {
-                    (
-                        (s_lip, center_perp - ramp_half_w),
-                        (s_lip, center_perp + ramp_half_w),
-                        (s_back, center_perp + ramp_half_w),
-                        (s_back, center_perp - ramp_half_w),
-                    )
-                } else {
-                    (
-                        (center_perp - ramp_half_w, s_lip),
-                        (center_perp + ramp_half_w, s_lip),
-                        (center_perp + ramp_half_w, s_back),
-                        (center_perp - ramp_half_w, s_back),
-                    )
-                };
-                let y_lip = bh.upper_road_y(c0.0, c0.1).unwrap_or(36.5) + 0.012;
-                let y_back = y_lip + curb_h * 0.88;
-                let w0 = world_of(c0.0, c0.1);
-                let w1 = world_of(c1.0, c1.1);
-                let w2 = world_of(c2.0, c2.1);
-                let w3 = world_of(c3.0, c3.1);
-                push_sem_quad(
-                    m,
-                    key,
-                    Layer::Ramp,
-                    [
-                        [w0[0], y_lip, w0[1]],
-                        [w1[0], y_lip, w1[1]],
-                        [w2[0], y_back, w2[1]],
-                        [w3[0], y_back, w3[1]],
-                    ],
-                    ADA_TACTILE_YELLOW_RGB,
-                    [0.0, 0.0, tactile_d as f32, tactile_d as f32],
-                    [
-                        [0.0, 0.0],
-                        [1.8, 0.0],
-                        [1.8, tactile_d as f32],
-                        [0.0, tactile_d as f32],
-                    ],
-                    ramp_sem,
-                    None,
-                );
-            }
         };
 
-    // 1. NW Geary WB frontage crosswalk (`lx = -9.80`, aligned with West bridge sidewalk `[-12.2, -7.4]`).
-    emit_crosswalk_with_ramps(false, -20.30, -14.10, -9.80, None);
-    // 2. NE Geary WB frontage crosswalk (`lx = +8.80`, aligned with East bridge sidewalk `[+6.4, +11.2]`).
-    emit_crosswalk_with_ramps(false, -20.30, -14.10, 8.80, Some(11.60));
-    // 3. SW Geary EB frontage crosswalk (`lx = -9.80`, aligned with West bridge sidewalk `[-12.2, -7.4]`).
-    emit_crosswalk_with_ramps(false, 14.10, 21.40, -9.80, Some(-12.60));
-    // 4. SE Geary EB frontage crosswalk (`lx = +8.80`, aligned with East bridge sidewalk `[+6.4, +11.2]`).
-    emit_crosswalk_with_ramps(false, 14.10, 20.40, 8.80, None);
+    // 1. NW Geary WB frontage crosswalk (`lx = -10.30`, aligned with West bridge sidewalk & NW apron ramp).
+    emit_crosswalk(false, -20.00, -14.25, -10.30, None);
+    // 2. NE Geary WB frontage crosswalk (`lx = +9.40`, aligned with East bridge sidewalk & NE apron ramp).
+    emit_crosswalk(false, -20.05, -14.25, 9.40, Some(12.20));
+    // 3. SW Geary EB frontage crosswalk (`lx = -10.30`, aligned with West bridge sidewalk & SW apron ramp).
+    emit_crosswalk(false, 14.25, 21.55, -10.30, Some(-13.10));
+    // 4. SE Geary EB frontage crosswalk (`lx = +9.40`, aligned with East bridge sidewalk & SE apron ramp).
+    emit_crosswalk(false, 14.25, 20.05, 9.40, None);
     // 5. Fillmore North crosswalk (`lz = -23.80`, matching surveyed `1392188647` at `-23.82`).
-    emit_crosswalk_with_ramps(true, -5.50, 5.50, -23.80, Some(-26.40));
+    emit_crosswalk(true, -5.35, 5.35, -23.80, Some(-26.40));
     // 6. Fillmore South crosswalk (`lz = +24.50`, matching surveyed `1392188648` at `+24.50`).
-    emit_crosswalk_with_ramps(true, -4.40, 4.40, 24.50, Some(27.10));
-
-    // Also ensure curved outer storefront corner returns (`R = 3.048 m` from `bulbout-return-radii-sf.outer`)
-    // carry clean pale scored-concrete aprons behind the outer Fillmore×Geary ramps.
-    let r_out = dims.outer_return_r;
-    for &(sx, sz, cx, cz) in &[
-        (-1.0_f64, -1.0_f64, -8.50_f64, -22.20_f64),
-        (1.0_f64, -1.0_f64, 8.20_f64, -22.20_f64),
-        (-1.0_f64, 1.0_f64, -8.50_f64, 22.80_f64),
-        (1.0_f64, 1.0_f64, 8.20_f64, 22.80_f64),
-    ] {
-        let Some(y_road) = bh.upper_road_y(cx - sx * 1.5, cz - sz * 1.5) else { continue };
-        let y_walk = y_road + curb_h;
-        let pivot = world_of(cx + sx * r_out, cz + sz * r_out);
-        let p_pivot = [pivot[0], y_walk, pivot[1]];
-        let steps = 6usize;
-        let mut pts_2d = Vec::with_capacity(steps + 1);
-        for k in 0..=steps {
-            let th = std::f64::consts::FRAC_PI_2 * k as f64 / steps as f64;
-            pts_2d.push((cx + sx * r_out * (1.0 - th.cos()), cz + sz * r_out * (1.0 - th.sin())));
-        }
-        for w in pts_2d.windows(2) {
-            let wa = world_of(w[0].0, w[0].1);
-            let wb = world_of(w[1].0, w[1].1);
-            push_sem_tri(
-                m,
-                key,
-                Layer::Sidewalk,
-                [p_pivot, [wa[0], y_walk, wa[1]], [wb[0], y_walk, wb[1]]],
-                CORNER_APRON_CONCRETE_RGB,
-                [1.0, 0.2, 0.2],
-                [
-                    [(cz + sz * r_out) as f32, (cx + sx * r_out) as f32],
-                    [w[0].1 as f32, w[0].0 as f32],
-                    [w[1].1 as f32, w[1].0 as f32],
-                ],
-                apron_sem,
-            );
-        }
-    }
+    emit_crosswalk(true, -4.15, 4.15, 24.50, Some(27.10));
 }
 
 /// Emit SFMTA terracotta-red Geary Rapid `38/38R` transit-only bus lanes (`#a8443e`),
 /// red/white mixing zones, pale poured-concrete bus pads (`#c4c2ba`), white `"BUS ONLY"`
 /// stencils, and WB Geary white diagonal shoulder hatching.
+///
+/// Lane edges follow each frontage's surveyed polyline centerline and half-width (`StreetWorld::plan`)
+/// with automatic inward carriageway clamping (`clamp_road_z`) so NW and SE bus lanes & concrete
+/// pads render 100% continuously with crisp curb-hugging edges.
 fn emit_geary_rapid_transit(
     m: &mut TileMesh,
     key: (i32, i32),
@@ -1375,44 +1634,54 @@ fn emit_geary_rapid_transit(
     let word_h = dims.word_h; // 1.829 m (`word-marking-height.guidanceMin`)
     let chev_w = dims.chevron_w * 0.65; // crisp diagonal shoulder hatching bar
 
-    // --- A. North WB Geary Rapid `38/38R` Bus Lane (`lz ∈ [-20.2, -17.3]`) ---
-    let nb_lo = -20.15_f64;
-    let nb_hi = -17.35_f64;
-    let nb_mid = 0.5 * (nb_lo + nb_hi);
+    // Surveyed North Geary WB bus-lane bounds `(z_inside, z_north_curb, z_lane_divider)` at `lx`.
+    let north_bus_bounds = |lx: f64| -> Option<(f64, f64, f64)> {
+        let ways: &[&str] = if lx < 0.0 {
+            &[NW_GEARY_FRONTAGE_WAY]
+        } else {
+            &[NE_GEARY_FRONTAGE_WAY]
+        };
+        let (zc, half) = bh.frontage_center_and_half(ways, lx)?;
+        let z_curb = zc - (half - 0.06);
+        let z_div = zc;
+        Some((0.5 * (z_curb + z_div), z_curb, z_div))
+    };
+    let north_line_bounds = |lx: f64| -> Option<(f64, f64, f64)> {
+        let (zi, _, z_div) = north_bus_bounds(lx)?;
+        Some((zi, z_div - 0.5 * line_w, z_div + 0.5 * line_w))
+    };
 
-    // Solid red transit-only segments:
+    // --- A. North WB Geary Rapid `38/38R` Bus Lane (NW `[-136, -13.5]` + NE `[+13.5, +135]`) ---
+    // Solid terracotta-red transit-only segments:
     //   West of NW bus pad: [-122.0, -44.0]
     //   Between NW bus pad & Fillmore: [-19.0, -13.5]
     //   East of Fillmore mixing zone: [+28.0, +135.0]
     for &(x0, x1) in &[(-122.0_f64, -44.0_f64), (-19.0, -13.5), (28.0, 135.0)] {
-        emit_road_rect(
+        emit_road_strip(
             m,
             key,
             bh,
             x0,
             x1,
-            nb_lo,
-            nb_hi,
-            4.0,
+            3.5,
             lift,
             BUS_LANE_RED_RGB,
             SurfaceKind::Marking,
             sem_flags::BUS_STOP | sem_flags::NO_PARK_ZONE,
+            north_bus_bounds,
         );
-        // Crisp solid white southern lane separator at `lz = nb_hi`.
-        emit_road_rect(
+        emit_road_strip(
             m,
             key,
             bh,
             x0,
             x1,
-            nb_hi - 0.5 * line_w,
-            nb_hi + 0.5 * line_w,
-            4.0,
+            3.5,
             lift + 0.002,
             white,
             SurfaceKind::Marking,
             0,
+            north_line_bounds,
         );
     }
 
@@ -1424,150 +1693,190 @@ fn emit_geary_rapid_transit(
         let gap = 1.40_f64;
         while x < x1 - 0.2 {
             let xe = (x + dash).min(x1);
-            emit_road_rect(
+            emit_road_strip(
                 m,
                 key,
                 bh,
                 x,
                 xe,
-                nb_lo,
-                nb_hi,
                 2.0,
                 lift,
                 BUS_LANE_RED_RGB,
                 SurfaceKind::Marking,
                 sem_flags::BUS_STOP,
+                north_bus_bounds,
             );
-            emit_road_rect(
+            emit_road_strip(
                 m,
                 key,
                 bh,
                 x,
                 xe,
-                nb_hi - 0.5 * line_w,
-                nb_hi + 0.5 * line_w,
                 2.0,
                 lift + 0.002,
                 white,
                 SurfaceKind::Marking,
                 0,
+                north_line_bounds,
             );
             x += dash + gap;
         }
     }
 
-    // NW pale poured-concrete bus boarding pad (`lx ∈ [-44.0, -19.0]`, `lz ∈ [-20.15, -17.35]`).
-    emit_road_rect(
+    // NW pale poured-concrete bus boarding pad (`lx ∈ [-44.0, -19.0]`, `#c4c2ba`).
+    emit_road_strip(
         m,
         key,
         bh,
         -44.0,
         -19.0,
-        nb_lo,
-        nb_hi,
-        3.0,
+        2.5,
         lift,
         BUS_PAD_CONCRETE_RGB,
         SurfaceKind::Sidewalk,
         sem_flags::BUS_STOP | sem_flags::NO_PARK_ZONE,
+        north_bus_bounds,
     );
-    emit_road_rect(
+    emit_road_strip(
         m,
         key,
         bh,
         -44.0,
         -19.0,
-        nb_hi - 0.5 * line_w,
-        nb_hi + 0.5 * line_w,
-        4.0,
+        3.5,
         lift + 0.002,
         white,
         SurfaceKind::Marking,
         0,
+        north_line_bounds,
     );
 
-    // White `"BUS ONLY"` stencils along WB North Geary Rapid lane (drivers travel West `-X`).
-    for &xc in &[-96.0_f64, -64.0, -31.5, 54.0, 92.0, 120.0] {
-        emit_horizontal_word(m, key, bh, "BUS", xc + 2.1, nb_mid, word_h, true, lift + 0.003, white);
-        emit_horizontal_word(m, key, bh, "ONLY", xc - 2.1, nb_mid, word_h, true, lift + 0.003, white);
+    // White `"BUS ONLY"` stencils along WB North Geary Rapid lane (drivers travel West `-X`),
+    // centered dynamically on the local bus-lane midline and clear of the `-73 m` side-street mouth.
+    for &xc in &[-106.0_f64, -84.0, -31.5, 54.0, 92.0, 120.0] {
+        let Some((_, z_lo, z_hi)) = north_bus_bounds(xc) else { continue };
+        let z_mid = 0.5 * (z_lo + z_hi);
+        emit_horizontal_word(m, key, bh, "BUS", xc + 2.1, z_mid, word_h, true, lift + 0.003, white);
+        emit_horizontal_word(m, key, bh, "ONLY", xc - 2.1, z_mid, word_h, true, lift + 0.003, white);
     }
 
-    // --- B. SE EB Geary Rapid `38/38R` Bus Stop (`lx ∈ [+28.0, +64.0]`, `lz ∈ [+17.4, +20.4]`) ---
-    let se_lo = 17.45_f64;
-    let se_hi = 20.35_f64;
-    let se_mid = 0.5 * (se_lo + se_hi);
+    // --- B. SE EB Geary Rapid `38/38R` Bus Stop (`lx ∈ [+28.0, +64.0]`) ---
+    let se_bus_bounds = |lx: f64| -> Option<(f64, f64, f64)> {
+        let (zc, half) = bh.frontage_center_and_half(&[SE_GEARY_FRONTAGE_WAY], lx)?;
+        let z_div = zc;
+        let z_curb = zc + (half - 0.06);
+        Some((0.5 * (z_div + z_curb), z_div, z_curb))
+    };
+    let se_line_bounds = |lx: f64| -> Option<(f64, f64, f64)> {
+        let (zi, z_div, _) = se_bus_bounds(lx)?;
+        Some((zi, z_div - 0.5 * line_w, z_div + 0.5 * line_w))
+    };
+
     // Red approach & departure tapers `[+28, +38]` & `[+58, +64]`:
     for &(x0, x1) in &[(28.0_f64, 38.0_f64), (58.0, 64.0)] {
-        emit_road_rect(
+        emit_road_strip(
             m,
             key,
             bh,
             x0,
             x1,
-            se_lo,
-            se_hi,
-            3.0,
+            2.5,
             lift,
             BUS_LANE_RED_RGB,
             SurfaceKind::Marking,
             sem_flags::BUS_STOP | sem_flags::NO_PARK_ZONE,
+            se_bus_bounds,
         );
     }
-    // SE pale poured-concrete bus boarding pad `[+38, +58]`:
-    emit_road_rect(
+    // SE pale poured-concrete bus boarding pad `[+38, +58]` (`#c4c2ba`):
+    emit_road_strip(
         m,
         key,
         bh,
         38.0,
         58.0,
-        se_lo,
-        se_hi,
-        3.0,
+        2.5,
         lift,
         BUS_PAD_CONCRETE_RGB,
         SurfaceKind::Sidewalk,
         sem_flags::BUS_STOP | sem_flags::NO_PARK_ZONE,
+        se_bus_bounds,
     );
     // White northern border line along full SE bus stop `[+28, +64]`:
-    emit_road_rect(
+    emit_road_strip(
         m,
         key,
         bh,
         28.0,
         64.0,
-        se_lo - 0.5 * line_w,
-        se_lo + 0.5 * line_w,
-        4.0,
+        3.5,
         lift + 0.002,
         white,
         SurfaceKind::Marking,
         0,
+        se_line_bounds,
     );
-    // Eastbound `"BUS ONLY"` stencil on SE bus pad (drivers travel East `+X`).
-    emit_horizontal_word(m, key, bh, "BUS", 45.8, se_mid, word_h, false, lift + 0.003, white);
-    emit_horizontal_word(m, key, bh, "ONLY", 50.2, se_mid, word_h, false, lift + 0.003, white);
+    // Eastbound `"BUS ONLY"` stencil centered on SE concrete bus pad (drivers travel East `+X`).
+    if let Some((_, z_lo, z_hi)) = se_bus_bounds(48.0) {
+        let se_mid = 0.5 * (z_lo + z_hi);
+        emit_horizontal_word(m, key, bh, "BUS", 45.8, se_mid, word_h, false, lift + 0.003, white);
+        emit_horizontal_word(m, key, bh, "ONLY", 50.2, se_mid, word_h, false, lift + 0.003, white);
+    }
 
-    // --- C. WB Geary White Diagonal Shoulder Hatching along trench-side gore (`lz ∈ [-14.85, -14.15]`) ---
-    let sh_lo = -14.85_f64;
-    let sh_hi = -14.15_f64;
+    // --- C. WB Geary White Diagonal Shoulder Hatching hugging trench-side south curb ---
+    let north_hatch_bounds = |lx: f64| -> Option<(f64, f64, f64)> {
+        let ways: &[&str] = if lx < 0.0 {
+            &[NW_GEARY_FRONTAGE_WAY]
+        } else {
+            &[NE_GEARY_FRONTAGE_WAY]
+        };
+        let (zc, half) = bh.frontage_center_and_half(ways, lx)?;
+        let z_hi = zc + (half - 0.06);
+        let z_lo = z_hi - 0.68;
+        Some((0.5 * (z_lo + z_hi), z_lo, z_hi))
+    };
     let dx_bar = chev_w * std::f64::consts::SQRT_2;
     let pitch = 1.90_f64;
     for &(xa, xb) in &[(-66.0_f64, -15.5_f64), (15.5, 66.0)] {
-        // Solid white inner shoulder edge lines:
-        emit_road_rect(m, key, bh, xa, xb, sh_lo - 0.5 * dims.local_line_w, sh_lo + 0.5 * dims.local_line_w, 4.0, lift, white, SurfaceKind::Marking, 0);
+        emit_road_strip(
+            m,
+            key,
+            bh,
+            xa,
+            xb,
+            3.5,
+            lift,
+            white,
+            SurfaceKind::Marking,
+            0,
+            |lx| {
+                let (zi, z_lo, _) = north_hatch_bounds(lx)?;
+                Some((zi, z_lo - 0.5 * dims.local_line_w, z_lo + 0.5 * dims.local_line_w))
+            },
+        );
         let mut x = xa;
         while x < xb - dx_bar {
-            let x_top = (x + (sh_hi - sh_lo)).min(xb);
+            let Some((_, sh_lo_a, sh_hi_a)) = north_hatch_bounds(x) else {
+                x += pitch;
+                continue;
+            };
+            let x_top = (x + (sh_hi_a - sh_lo_a)).min(xb);
+            let Some((_, _, sh_hi_b)) = north_hatch_bounds(x_top) else {
+                x += pitch;
+                continue;
+            };
+            let x_r = (x + dx_bar).min(xb);
+            let x_tr = (x_top + dx_bar).min(xb);
             if x_top - x > 0.25 {
                 emit_local_marking_quad(
                     m,
                     key,
                     bh,
                     [
-                        (x, sh_lo),
-                        (x_top, sh_hi),
-                        ((x_top + dx_bar).min(xb), sh_hi),
-                        ((x + dx_bar).min(xb), sh_lo),
+                        (x, sh_lo_a),
+                        (x_top, sh_hi_b),
+                        (x_tr, sh_hi_b),
+                        (x_r, sh_lo_a),
                     ],
                     lift,
                     white,
@@ -1576,6 +1885,86 @@ fn emit_geary_rapid_transit(
                 );
             }
             x += pitch;
+        }
+    }
+}
+
+/// Emit crisp white `CaStandards`-backed parallel parking stall T/L markings (`6.0 × 2.4 m`)
+/// along legal metered/loading stalls of SW Geary (outside The Fillmore & west) and SE Geary
+/// (Fillmore Center & Webster Tower). Never emits stalls in the SE bus stop, North Geary red
+/// bus lane, sunken trench, or Steiner/Webster green Class II bike lanes.
+fn emit_corridor_parking_stalls(
+    world: &StreetWorld,
+    m: &mut TileMesh,
+    key: (i32, i32),
+    bh: &BridgeHeights,
+    dims: &CorridorDims,
+    lift: f64,
+) {
+    let Some(sd) = world.stall_dims else { return };
+    let white = crate::material::StreetMaterial::get().tint("markingWhite");
+    let line_w = dims.wide_line_w; // 0.152 m (`parking-space-markings` 6 in crisp stall line)
+    let arm = (sd.arm * 2.0).max(0.60); // crisp visible 0.61 m T/L bar & stem
+    let stall_lift = lift + 0.002;
+
+    for (ei, sides) in world.kerb_stalls.iter().enumerate() {
+        let e = &world.plan.entries[ei];
+        let seg = &world.city.segments[e.road];
+        if !is_south_geary_frontage_seg(seg) {
+            continue;
+        }
+        for (k, side_sign) in [(0usize, 1.0_f64), (1, -1.0)] {
+            if sides[k].is_empty() {
+                continue;
+            }
+            let lane_w = world.parking_lane_width(ei, k);
+            let line_u = side_sign * (e.half - lane_w);
+            let to_local_pt = |s: f64, u: f64| -> (f64, f64) {
+                let f = e.frame(s.clamp(0.0, e.length), false);
+                let w = f.at(u);
+                let l = local_of(w[0], w[1]);
+                (l[0], l[1])
+            };
+
+            // Emit T-mark where two stalls join and L-mark at each stall run's ends.
+            for mk in crate::kerb_stalls::marks(&sides[k]) {
+                let (at, bar_s0, bar_s1) = match mk {
+                    crate::kerb_stalls::Mark::T(s) => (s, s - arm, s + arm),
+                    crate::kerb_stalls::Mark::L(s, dir) => (s, s.min(s + dir * arm), s.max(s + dir * arm)),
+                };
+                // Longitudinal bar along the parking-lane boundary (`2.4 m` from south curb).
+                let b0 = to_local_pt(bar_s0, line_u - 0.5 * line_w);
+                let b1 = to_local_pt(bar_s1, line_u - 0.5 * line_w);
+                let b2 = to_local_pt(bar_s1, line_u + 0.5 * line_w);
+                let b3 = to_local_pt(bar_s0, line_u + 0.5 * line_w);
+                emit_local_marking_quad(
+                    m,
+                    key,
+                    bh,
+                    [b0, b1, b2, b3],
+                    stall_lift,
+                    white,
+                    SurfaceKind::Marking,
+                    0,
+                );
+                // Transverse stem pointing from the parking-lane boundary toward the south curb.
+                let stem_u0 = line_u + side_sign * (0.5 * line_w);
+                let stem_u1 = line_u + side_sign * (0.5 * line_w + arm);
+                let t0 = to_local_pt(at - 0.5 * line_w, stem_u0);
+                let t1 = to_local_pt(at + 0.5 * line_w, stem_u0);
+                let t2 = to_local_pt(at + 0.5 * line_w, stem_u1);
+                let t3 = to_local_pt(at - 0.5 * line_w, stem_u1);
+                emit_local_marking_quad(
+                    m,
+                    key,
+                    bh,
+                    [t0, t1, t2, t3],
+                    stall_lift,
+                    white,
+                    SurfaceKind::Marking,
+                    0,
+                );
+            }
         }
     }
 }
@@ -1748,7 +2137,7 @@ fn emit_bike_symbol(
     }
 }
 
-/// Emit horizontal block-letter word (`"BUS"` / `"ONLY"`) along Geary Blvd (`X` axis).
+/// Emit horizontal single-struck block-letter word (`"BUS"` / `"ONLY"`) along Geary Blvd (`X` axis).
 /// `westbound = true`: driver travels West (`-X`, so letter tops point `-X`).
 /// `westbound = false`: driver travels East (`+X`, so letter tops point `+X`).
 #[allow(clippy::too_many_arguments)]
@@ -1768,29 +2157,26 @@ fn emit_horizontal_word(
     if chars.is_empty() {
         return;
     }
-    let letter_w = 0.42_f64;
-    let letter_gap = 0.14_f64;
+    let letter_w = 0.44_f64;
+    let letter_gap = 0.16_f64;
     let total_w = chars.len() as f64 * letter_w + (chars.len() - 1) as f64 * letter_gap;
     let dir_fwd = if westbound { -1.0_f64 } else { 1.0 }; // along X
     let dir_right = if westbound { -1.0_f64 } else { 1.0 }; // along Z (WB driver's right = North `-Z`, EB right = South `+Z`)
 
     for (ci, ch) in chars.into_iter().enumerate() {
         let r0 = -0.5 * total_w + ci as f64 * (letter_w + letter_gap);
-        for &(gx0, gy0, gx1, gy1) in glyph_rects(ch) {
-            let z0 = lz_center + dir_right * (r0 + gx0 * letter_w);
-            let z1 = lz_center + dir_right * (r0 + gx1 * letter_w);
-            let x0 = lx_center + dir_fwd * ((gy0 - 0.5) * letter_h);
-            let x1 = lx_center + dir_fwd * ((gy1 - 0.5) * letter_h);
+        for &quad in glyph_quads(ch) {
+            let mut corners = [(0.0_f64, 0.0_f64); 4];
+            for (k, &(gx, gy)) in quad.iter().enumerate() {
+                let lx = lx_center + dir_fwd * ((gy - 0.5) * letter_h);
+                let lz = lz_center + dir_right * (r0 + gx * letter_w);
+                corners[k] = (lx, lz);
+            }
             emit_local_marking_quad(
                 m,
                 key,
                 bh,
-                [
-                    (x0.min(x1), z0.min(z1)),
-                    (x0.max(x1), z0.min(z1)),
-                    (x0.max(x1), z0.max(z1)),
-                    (x0.min(x1), z0.max(z1)),
-                ],
+                corners,
                 lift,
                 rgb,
                 SurfaceKind::Marking,
@@ -1800,49 +2186,54 @@ fn emit_horizontal_word(
     }
 }
 
-fn glyph_rects(ch: char) -> &'static [(f64, f64, f64, f64)] {
-    const T: f64 = 0.22;
+/// Strictly non-overlapping, single-struck convex-quad strokes in `[0, 1] × [0, 1]` glyph space
+/// (`gx`: left->right, `gy`: bottom->top) so every `"BUS ONLY"` character renders razor-sharp
+/// with true diagonal `'N'` and angled-V `'Y'` strokes and zero overlapping corner artifacts.
+fn glyph_quads(ch: char) -> &'static [[(f64, f64); 4]] {
+    const T: f64 = 0.20;
     const H: f64 = 0.13;
+    const HALF_H: f64 = 0.5 * H;
+    const DIAG_H: f64 = 0.19;
     match ch {
         'B' => &[
-            (0.0, 0.0, T, 1.0),
-            (0.0, 1.0 - H, 0.88, 1.0),
-            (0.0, 0.5 - 0.5 * H, 0.88, 0.5 + 0.5 * H),
-            (0.0, 0.0, 0.88, H),
-            (1.0 - T, 0.54, 1.0, 1.0 - H),
-            (1.0 - T, H, 1.0, 0.46),
+            [(0.0, 0.0), (T, 0.0), (T, 1.0), (0.0, 1.0)],
+            [(T, 1.0 - H), (1.0 - T, 1.0 - H), (1.0 - T, 1.0), (T, 1.0)],
+            [(T, 0.5 - HALF_H), (1.0 - T, 0.5 - HALF_H), (1.0 - T, 0.5 + HALF_H), (T, 0.5 + HALF_H)],
+            [(T, 0.0), (1.0 - T, 0.0), (1.0 - T, H), (T, H)],
+            [(1.0 - T, 0.5 + HALF_H), (1.0, 0.5 + HALF_H), (1.0, 1.0 - HALF_H), (1.0 - T, 1.0)],
+            [(1.0 - T, 0.0), (1.0, HALF_H), (1.0, 0.5 - HALF_H), (1.0 - T, 0.5 - HALF_H)],
         ],
         'U' => &[
-            (0.0, H, T, 1.0),
-            (1.0 - T, H, 1.0, 1.0),
-            (0.0, 0.0, 1.0, H),
+            [(0.0, H), (T, H), (T, 1.0), (0.0, 1.0)],
+            [(1.0 - T, H), (1.0, H), (1.0, 1.0), (1.0 - T, 1.0)],
+            [(0.0, 0.0), (1.0, 0.0), (1.0, H), (0.0, H)],
         ],
         'S' => &[
-            (0.0, 1.0 - H, 1.0, 1.0),
-            (0.0, 0.5 - 0.5 * H, 1.0, 0.5 + 0.5 * H),
-            (0.0, 0.0, 1.0, H),
-            (0.0, 0.5, T, 1.0),
-            (1.0 - T, 0.0, 1.0, 0.5),
+            [(0.0, 1.0 - H), (1.0, 1.0 - H), (1.0, 1.0), (0.0, 1.0)],
+            [(0.0, 0.5 + HALF_H), (T, 0.5 + HALF_H), (T, 1.0 - H), (0.0, 1.0 - H)],
+            [(0.0, 0.5 - HALF_H), (1.0, 0.5 - HALF_H), (1.0, 0.5 + HALF_H), (0.0, 0.5 + HALF_H)],
+            [(1.0 - T, H), (1.0, H), (1.0, 0.5 - HALF_H), (1.0 - T, 0.5 - HALF_H)],
+            [(0.0, 0.0), (1.0, 0.0), (1.0, H), (0.0, H)],
         ],
         'O' => &[
-            (0.0, 0.0, T, 1.0),
-            (1.0 - T, 0.0, 1.0, 1.0),
-            (0.0, 1.0 - H, 1.0, 1.0),
-            (0.0, 0.0, 1.0, H),
+            [(0.0, H), (T, H), (T, 1.0 - H), (0.0, 1.0 - H)],
+            [(1.0 - T, H), (1.0, H), (1.0, 1.0 - H), (1.0 - T, 1.0 - H)],
+            [(0.0, 1.0 - H), (1.0, 1.0 - H), (1.0, 1.0), (0.0, 1.0)],
+            [(0.0, 0.0), (1.0, 0.0), (1.0, H), (0.0, H)],
         ],
         'N' => &[
-            (0.0, 0.0, T, 1.0),
-            (1.0 - T, 0.0, 1.0, 1.0),
-            (T, 0.60, 0.48, 0.88),
-            (0.38, 0.36, 0.62, 0.64),
-            (0.52, 0.12, 1.0 - T, 0.40),
+            [(0.0, 0.0), (T, 0.0), (T, 1.0), (0.0, 1.0)],
+            [(1.0 - T, 0.0), (1.0, 0.0), (1.0, 1.0), (1.0 - T, 1.0)],
+            [(T, 1.0 - DIAG_H), (1.0 - T, 0.0), (1.0 - T, DIAG_H), (T, 1.0)],
         ],
-        'L' => &[(0.0, 0.0, T, 1.0), (0.0, 0.0, 1.0, H)],
+        'L' => &[
+            [(0.0, H), (T, H), (T, 1.0), (0.0, 1.0)],
+            [(0.0, 0.0), (1.0, 0.0), (1.0, H), (0.0, H)],
+        ],
         'Y' => &[
-            (0.0, 0.55, T, 1.0),
-            (1.0 - T, 0.55, 1.0, 1.0),
-            (0.0, 0.46, 1.0, 0.58),
-            (0.5 - 0.5 * T, 0.0, 0.5 + 0.5 * T, 0.52),
+            [(0.0, 1.0), (0.5 - 0.5 * T, 0.48), (0.5, 0.48), (T, 1.0)],
+            [(1.0 - T, 1.0), (0.5, 0.48), (0.5 + 0.5 * T, 0.48), (1.0, 1.0)],
+            [(0.5 - 0.5 * T, 0.0), (0.5 + 0.5 * T, 0.0), (0.5 + 0.5 * T, 0.48), (0.5 - 0.5 * T, 0.48)],
         ],
         _ => &[],
     }
@@ -1885,5 +2276,139 @@ mod tests {
             sem_flags::RED_CURB | sem_flags::CURB_COLOR_RED
         );
         assert!(meter_use_curb_style(MeterUse::General).is_none());
+
+        // Verify single-struck convex glyph quads for `"BUS ONLY"` (true diagonal N, V-shaped Y).
+        assert_eq!(glyph_quads('N').len(), 3);
+        assert_eq!(glyph_quads('Y').len(), 3);
+        for ch in ['B', 'U', 'S', 'O', 'N', 'L', 'Y'] {
+            let qs = glyph_quads(ch);
+            assert!(!qs.is_empty(), "empty glyph {ch}");
+            for q in qs {
+                for i in 0..4 {
+                    let a = q[i];
+                    let b = q[(i + 1) % 4];
+                    let c = q[(i + 2) % 4];
+                    let cross = (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0);
+                    assert!(cross > 1e-6, "non-convex stroke in glyph {ch}: {q:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fillmore_geary_nw_se_bus_lanes_pads_ramps_and_stalls_regression() {
+        use std::sync::Arc;
+        let paths = eo_data::DataPaths::discover().expect("repo root");
+        let city = eo_data::City::load(&paths).expect("city");
+        let elev = eo_data::ElevationGrid::load(&paths).expect("elev");
+        let sc = crate::StreetCity::load().expect("street city");
+        let mut o = StreetOptions::load().expect("options");
+        o.fillmore_geary_detail = true;
+        let lift = o.open_ground_lift;
+        let rings = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
+        let w = StreetWorld::build(o, sc, crate::Terrain { grid: Arc::new(elev), carpet_lift: lift }, crate::BuildingIndex::new(rings));
+
+        // 1. Verify NW/NE Geary have no duplicate generic dashed divider, legal SW/SE Geary have
+        //    kerb_stalls, SE bus stop has zero stalls, and Steiner green bike lane has zero stalls.
+        let mut sw_stalls = 0usize;
+        let mut se_stalls = 0usize;
+        for (ei, e) in w.plan.entries.iter().enumerate() {
+            let seg = &w.city.segments[e.road];
+            let sid = seg.street_id.as_deref().unwrap_or("");
+            if sid == NW_GEARY_FRONTAGE_WAY || sid == NE_GEARY_FRONTAGE_WAY {
+                assert!(
+                    w.lines[ei].iter().all(|l| l.role != "divider"),
+                    "duplicate generic dashed divider on North Geary Rapid lane {sid}"
+                );
+            }
+            let sides = &w.kerb_stalls[ei];
+            for side in sides {
+                for st in side {
+                    let fm = e.frame(0.5 * (st.s0 + st.s1), false);
+                    let [lx, lz] = local_of(fm.x, fm.z);
+                    assert!(
+                        !((-158.0..=-136.0).contains(&lx) && lz.abs() <= 64.0),
+                        "illegal kerb_stall on Steiner green Class II bike lane at ({lx:.2}, {lz:.2})"
+                    );
+                    if sid == SW_GEARY_FRONTAGE_WAY || sid == SW_GEARY_WEST_WAY {
+                        sw_stalls += 1;
+                    } else if sid == SE_GEARY_FRONTAGE_WAY {
+                        assert!(
+                            !(27.8..=64.2).contains(&lx),
+                            "illegal kerb_stall inside SE Geary red bus stop at lx={lx:.2}"
+                        );
+                        se_stalls += 1;
+                    }
+                }
+            }
+        }
+        assert!(sw_stalls >= 8, "expected >= 8 SW Geary parallel stalls, got {sw_stalls}");
+        assert!(se_stalls >= 8, "expected >= 8 SE Geary parallel stalls, got {se_stalls}");
+
+        // 2. Verify continuous NW & SE terracotta-red 38/38R bus lanes, NW & SE pale concrete bus
+        //    pads, and strict bridge-head containment of all `fillmore_geary` yellow ADA ramps.
+        let mut keys = Vec::new();
+        for lx in [-130.0_f64, -70.0, -30.0, 0.0, 45.0, 100.0] {
+            for lz in [-18.0_f64, 0.0, 18.0] {
+                let p = world_of(lx, lz);
+                keys.push(tile_key(p[0], p[1]));
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let (mut nw_red, mut nw_pad, mut se_red, mut se_pad, mut bridge_ramps) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        for &k in &keys {
+            let m = w.tile_mesh(k);
+            for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
+                let c = m.colors[tri[0] as usize];
+                let cx = (m.positions[tri[0] as usize][0]
+                    + m.positions[tri[1] as usize][0]
+                    + m.positions[tri[2] as usize][0]) as f64
+                    / 3.0;
+                let cz = (m.positions[tri[0] as usize][2]
+                    + m.positions[tri[1] as usize][2]
+                    + m.positions[tri[2] as usize][2]) as f64
+                    / 3.0;
+                let [lx, lz] = local_of(cx, cz);
+                if m.layers[ti] == Layer::Marking {
+                    if c == rgba(BUS_LANE_RED_RGB) {
+                        if (-137.0..=-13.0).contains(&lx) && (-21.0..=-16.0).contains(&lz) {
+                            nw_red += 1;
+                        }
+                        if (27.5..=64.5).contains(&lx) && (16.5..=21.0).contains(&lz) {
+                            se_red += 1;
+                        }
+                    }
+                    if c == rgba(BUS_PAD_CONCRETE_RGB) {
+                        if (-44.5..=-18.5).contains(&lx) && (-21.0..=-16.0).contains(&lz) {
+                            nw_pad += 1;
+                        }
+                        if (37.5..=58.5).contains(&lx) && (16.5..=21.0).contains(&lz) {
+                            se_pad += 1;
+                        }
+                    }
+                } else if m.layers[ti] == Layer::Ramp && c == rgba(ADA_TACTILE_YELLOW_RGB) {
+                    // Every Fillmore-Geary authored yellow ramp must sit strictly inside one of the
+                    // 4 curved bridge-head aprons — never protruding onto outer storefront corners!
+                    for &vi in tri {
+                        let p = m.positions[vi as usize];
+                        let [vlx, vlz] = local_of(p[0] as f64, p[2] as f64);
+                        assert!(
+                            inside_bridge_corner_apron(vlx, vlz),
+                            "Fillmore-Geary yellow ADA ramp vertex ({vlx:.2}, {vlz:.2}) protrudes outside bridge apron!"
+                        );
+                    }
+                    bridge_ramps += 1;
+                }
+            }
+        }
+        eprintln!(
+            "Fillmore-Geary street regression: nw_red={nw_red}, nw_pad={nw_pad}, se_red={se_red}, se_pad={se_pad}, bridge_ramp_tris={bridge_ramps}, sw_stalls={sw_stalls}, se_stalls={se_stalls}"
+        );
+        assert!(nw_red >= 50, "expected continuous NW red bus lane, got {nw_red} tris");
+        assert!(nw_pad >= 16, "expected NW concrete bus pad, got {nw_pad} tris");
+        assert!(se_red >= 12, "expected SE red bus stop tapers, got {se_red} tris");
+        assert!(se_pad >= 14, "expected SE concrete bus pad, got {se_pad} tris");
+        assert_eq!(bridge_ramps, 8, "expected exactly 4 bridge-head ADA ramps (8 tris), got {bridge_ramps}");
     }
 }

@@ -163,6 +163,13 @@ pub fn segment_markings(seg: &Segment, highway: &str, width: f64, lanes: i32, o:
     }
     let lanes = lanes.max(1);
     let oneway = seg.is_oneway();
+    if oneway && crate::fillmore_geary::active(o) && crate::fillmore_geary::is_north_geary_rapid_seg(seg) {
+        // `fillmore_geary::emit_geary_rapid_transit` paints the authoritative solid white
+        // 38/38R transit-lane separator and dashed right-turn mixing-zone line along the
+        // exact frontage centerline; suppress the generic dashed divider so it never clashes
+        // with or double-strikes the red bus lane and `BUS ONLY` stencils.
+        return lines;
+    }
     let parking = parking_term(seg, highway, width, lanes, o);
     let rank = street_class_rank(highway);
     let k = if rank >= 6 { 1.3 } else if rank >= 5 { 1.15 } else { 1.0 };
