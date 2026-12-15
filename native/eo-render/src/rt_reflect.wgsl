@@ -1014,7 +1014,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
     }
-// sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL&!PHYSICAL_MATERIALS+
+// sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
     let hc_r_lim = select(0.10, 0.18, (c.y + rr.cam.y) >= 0.0);
     if (iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));

@@ -735,7 +735,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         if (!is_glass && in_box > 0.5 && n_up.y < 0.70) {
             rc_skip_refl = textureLoad(rc_gb_c, p, 0).a >= 0.10;
         }
-// sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL&!PHYSICAL_MATERIALS+
+// sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
         // Prevent half-res floor reflections from bleeding onto rough vertical indoor walls,
         // while keeping smooth mirrors (`< 0.10`) and above-grade glazed ceramic/porcelain (`< 0.18`) traced.
         if (!is_glass && in_box > 0.5 && n_up.y < 0.70) {
