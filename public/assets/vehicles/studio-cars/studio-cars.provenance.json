@@ -3,10 +3,11 @@
   "copyrightOwner": "Earth Online contributors",
   "sourcePixels": "none",
   "recipeSha256": {
-    "scripts/assets/studio-cars/build.py": "d812da5b951eb7fc75411c4a8a5a79de17fcb1c49f28582908dd94d3c78b19aa",
-    "scripts/assets/studio-cars/extract.py": "d719f884c6096a5b303997ab254cc4dc5a141ac24bed219e69d545ee0b1e78d8",
-    "scripts/assets/studio-cars/model.py": "aa93e9d93fbe8baebd2dd1c018632ff1507986c9fbe3a1716b342fc854b047fe",
+    "scripts/assets/studio-cars/build.py": "85c762cf339f32a39607524573147928d656f3819a1860d07fb4d08548118948",
+    "scripts/assets/studio-cars/extract.py": "77eb952f4bcdb3a7f8477620e3a8a21d88bf9e487264e030bb55ea866bb04962",
+    "scripts/assets/studio-cars/model.py": "1c380eccf6fff565b7cca4b6a3a653574866f8df42cadec7c253dc4cf450a579",
     "scripts/assets/studio-cars/hood.py": "2eace8024448d46618a0eb461a4fd315747c95111224a8bd3f2871eee92de9e0",
+    "scripts/assets/studio-cars/lagoon.py": "4d5b1f79af15beae523241d62dbed078fa8d204588428086591b385bea822af5",
     "scripts/assets/studio-cars/luxe_optics.py": "6ac493b1b63a9ca15a3dde242880fed99db71198d1a3933e2449cff726c173ca",
     "scripts/assets/studio-cars/luxe_surface.py": "930a84d7225c1a19012c335a1f9447b651f6de41965226299976690cddf9ebcc"
   },
@@ -35,6 +36,12 @@
       "masterSha256": "9e42c94cd69602eae0bef3abfaeaccd25dd013b106699d7f97333ba757dc2aa4",
       "palette": "public/assets/vehicles/fleet-v4/sedanLuxe-lod0.glb",
       "paletteSha256": "07c648f598be6ecab152f082efd052ae77800d1aa643273229385d279622136f"
+    },
+    "compactHatch": {
+      "master": "Lagoon - Studio 01/Lagoon.blend",
+      "masterSha256": "ea3138f037dfcf04b9fe1222829d9d0646838b561cdc1ba23b4f932cd5125c34",
+      "palette": "public/assets/vehicles/fleet-v4/compactHatch-lod0.glb",
+      "paletteSha256": "4effeb2d3cbd8bafa41ddc9da66d14fbcc7b5cf1657a6e7ac1ef3e4fe6d43c49"
     }
   },
   "outputs": {
@@ -97,6 +104,21 @@
       "triangles": 5794,
       "sha256": "cc3a5384e5871ed205d6fc80be013078802e821c729de7eb3c0c36fde73249be",
       "bytes": 203248
+    },
+    "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
+      "triangles": 143472,
+      "sha256": "e8dc4fa140af5c88bd80927ba8be40205c9eba73779a3fc7991c05d33fb5c90b",
+      "bytes": 5525796
+    },
+    "/assets/vehicles/studio-cars/compactHatch-lod1.glb": {
+      "triangles": 21546,
+      "sha256": "f7987097dcf38797a1f5e4c6818c78e23935730a1d469237e05161690cc87cd4",
+      "bytes": 1218800
+    },
+    "/assets/vehicles/studio-cars/compactHatch-lod2.glb": {
+      "triangles": 5591,
+      "sha256": "e01176b5bbca5af78720cf7cf1de7e92ee018a2fe8df4b0bc5b405403a495157",
+      "bytes": 330208
     }
   }
 }

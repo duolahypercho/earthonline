@@ -11,11 +11,18 @@ source, cache = map(Path, sys.argv[sys.argv.index("--") + 1 :])
 assert bpy.app.version == (5, 3, 0), bpy.app.version
 bpy.ops.wm.open_mainfile(filepath=str(source), load_ui=False)
 objects = bpy.context.scene.objects
+LAGOON = "LAGOON   •   Controls"
 root = next(
     (
         o
         for o in objects
-        if o.name in {"Coupe controls", "Metro controls", "Luxe controls"}
+        if o.name
+        in {
+            "Coupe controls",
+            "Metro controls",
+            "Luxe controls",
+            LAGOON,
+        }
     ),
     None,
 )
@@ -30,8 +37,9 @@ anchors = (
 def set_doors(value):
     if root:
         for name in doors:
-            if name in root:
-                root[name] = value
+            control = "Open " + name[-2:] if root.name == LAGOON else name
+            if control in root:
+                root[control] = value
         root.update_tag()
     bpy.context.view_layer.update()
     return {
@@ -106,6 +114,15 @@ for ob in sorted(objects, key=lambda o: o.name):
         and ob.modifiers[0].offset == -1
         and ob.data.materials.get("VehiclePaint")
     )
+    # Lagoon adds a bevel after its rolled return, including on the glazing.
+    # Use the original outside surface so inward normals at the seam cannot
+    # be averaged into the paint or glass by the game mesh simplifier.
+    if root and root.name == LAGOON and ob.type == "MESH":
+        skin = (
+            ob.modifiers
+            and ob.modifiers[0].type == "SOLIDIFY"
+            and ob.modifiers[0].offset == -1
+        )
     obj = ob if skin else ob.evaluated_get(dg)
     mesh = obj.to_mesh()
     mesh.calc_loop_triangles()

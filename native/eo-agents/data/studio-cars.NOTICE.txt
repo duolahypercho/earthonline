@@ -1,5 +1,5 @@
 studio-cars.json: SHA-256 and LOD manifest for the studio car vehicle meshes (eo-agents).
 Built by scripts/assets/studio-cars/build.py; see public/assets/vehicles/studio-cars/studio-cars.provenance.json for the Blender master digests and GLB outputs.
-Output sha256: 63747396994c8a2f84c9880dc9c83b6f289ed1ed7fb55217070ea9e447d8a907 (studio-cars.json)
+Output sha256: 7348ecadeb3b62202756708287b1a69df1bc4bbc995c77446505edfd37f50eb5 (studio-cars.json)
 
 Licence: Apache-2.0 (original work of Earth Online contributors, derived from the hand-built fleet and the project's Blender studio masters).
