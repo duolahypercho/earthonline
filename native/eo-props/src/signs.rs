@@ -50,10 +50,32 @@ static MERGE_POSTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static AGED_SIGNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Clean CA MUTCD vertical plate separation, stack capping, and duplicate curb-pole deduplication.
-/// Active whenever `--aged-signs` or `--corridor-plaza-arch` is enabled; off when both are off so
-/// baseline (`off_fingerprint`, `sign_post_merge`, `--no-aged-signs` parity) remains bit-identical.
-fn clean_sign_stacks() -> bool {
-    aged_signs() || eo_landmarks::features::corridor_plaza_arch()
+fn clean_sign_stacks_at(x: f64, z: f64) -> bool {
+    if aged_signs() {
+        return true;
+    }
+    if !eo_landmarks::features::corridor_plaza_arch() {
+        return false;
+    }
+    let s = eo_data::groundscale::scale().max(1e-6);
+    let (u, v) = crate::embarcadero_props::ferry_uv(x, z);
+    let (us, vs) = (u / s, v / s);
+    (-160.0..=380.0).contains(&us) && (-180.0..=210.0).contains(&vs)
+}
+
+/// Whether clean CA MUTCD single-post deduplication is active for tile `key`:
+/// `--aged-signs` activates it citywide; `--corridor-plaza-arch` activates it strictly inside
+/// the Embarcadero / Ferry Building corridor so distant downtown/SoMa tiles stay bit-identical.
+fn clean_sign_stacks_tile(key: (i32, i32)) -> bool {
+    if aged_signs() {
+        return true;
+    }
+    if !eo_landmarks::features::corridor_plaza_arch() {
+        return false;
+    }
+    let cx = (key.0 as f64 + 0.5) * 128.0;
+    let cz = (key.1 as f64 + 0.5) * 128.0;
+    clean_sign_stacks_at(cx, cz)
 }
 
 /// One pole per spot: a post seated within the merge radius of one already placed hangs its
@@ -673,7 +695,7 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
     let mut placed: Vec<PlacedPost> = vec![];
     let mut seats: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     let max_yaw = MERGE_YAW_DEG.to_radians();
-    let clean = clean_sign_stacks();
+    let clean = clean_sign_stacks_tile(key);
     let seat_cell = if clean { CLEAN_MERGE_M } else { MERGE_M };
     let warning_face = inv.faces.iter().position(|f| f == "warning").map(|p| p as u16);
     let (cap_w, cap_h) = if w.street.o.streetscape { urban_post_plate_cap() } else { (f64::INFINITY, f64::INFINITY) };
@@ -1045,7 +1067,7 @@ fn plan_streetscape_sign_specs_with(
 
     // Spatial hash of surveyed posts + placed procedural posts for O(1) dedup (`CLEAN_MERGE_M` when
     // clean sign stacks are active, `MERGE_M` for exact baseline parity).
-    let dedup_r = if clean_sign_stacks() { CLEAN_MERGE_M } else { MERGE_M };
+    let dedup_r = if specs.first().is_some_and(|sp| clean_sign_stacks_at(sp.pos_3d[0], sp.pos_3d[2])) { CLEAN_MERGE_M } else { MERGE_M };
     let mut occupied: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
     let mark_occupied = |p: [f64; 2], map: &mut HashMap<(i64, i64), Vec<[f64; 2]>>| {
         let g = ((p[0] / dedup_r).floor() as i64, (p[1] / dedup_r).floor() as i64);
