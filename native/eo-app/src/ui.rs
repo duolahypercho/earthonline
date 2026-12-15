@@ -1042,6 +1042,8 @@ impl Flags {
                 | "--ferry-architecture" | "--no-ferry-architecture" | "--ferry-interior" | "--no-ferry-interior"
                 | "--corridor-plaza-arch" | "--no-corridor-plaza-arch" | "--shop-depth" | "--no-shop-depth" => {}
                 "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // Market Street 1:1 corridor
+                "--fillmore-geary-detail" | "--no-fillmore-geary-detail" | "--no-fillmore-geary-detail-cache" => {} // Fillmore St Bridge & Geary Blvd Underpass 1:1
+                "--underpass-bridge-fix" | "--no-underpass-bridge-fix" => {} // grade-separated bridge/underpass geometry fix
                 "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
                 "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
                 "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life

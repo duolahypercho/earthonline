@@ -14,6 +14,7 @@ mod agents; // agents
 mod corridor_life;
 mod dolores_visitors;
 mod market_street; // Market Street 1:1 corridor detail (`--no-market-street-detail`)
+mod fillmore_geary; // Fillmore St Bridge & Geary Blvd Underpass 1:1 detail (`--no-fillmore-geary-detail`)
 mod water_life;
 mod test_characters;
 mod car_access;
@@ -1591,6 +1592,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // read by their crates (Mission Dolores Park 1:1)
             "--no-embarcadero-detail" => {} // read by eo-landmarks (embarcadero_detail.rs) & eo-props (embarcadero_props.rs)
             "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // read by eo-landmarks & eo-props (Market Street 1:1 corridor)
+            "--fillmore-geary-detail" | "--no-fillmore-geary-detail" | "--no-fillmore-geary-detail-cache" => {} // read by eo-landmarks (Fillmore St Bridge & Geary Blvd Underpass 1:1)
+            "--underpass-bridge-fix" | "--no-underpass-bridge-fix" => {} // read by eo-structures & eo-street (grade-separated bridge/underpass geometry fix)
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // read by eo-landmarks (russian_hill_detail.rs)
             "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // read by eo-landmarks (filbert_steps.rs: Telegraph Hill Filbert Street Steps 1:1)
             "--corridor-life" | "--no-corridor-life" => {} // read by eo-agents & eo-app (corridor_life.rs: 4-corridor SF street life)
@@ -3032,6 +3035,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let plaza_job = match (&street_world, args.landmarks) {
         (Some(sw), true) => {
             let (sw, city, root, standards, plaza_cache) = (sw.clone(), city.clone(), paths.repo_root.clone(), standards.clone(), cache_dir(args));
+            let structures_world = structures_job.as_ref().and_then(|j| j.world().cloned());
             let authored_records: HashSet<String> = authored.group_of_record.keys().cloned().collect();
             let bay_tones = args.landmarks2;
             Some(std::thread::spawn(move || -> Result<(eo_landmarks::LandmarkSet, eo_landmarks::set::PlazaReport, [(usize, usize); 2])> {
@@ -3242,6 +3246,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                         }
                     }
                     market_street::add(&mut s, &root, &standards, &sw, &city, &authored_records, plaza_cache.as_deref(), lift);
+                    fillmore_geary::add(&mut s, &standards, &sw, structures_world.as_deref(), plaza_cache.as_deref());
                 }
                 laps.lap("plazas: corridor palms, market street detail");
                 Ok((s, r, pr))

@@ -1,21 +1,27 @@
-//! Curated, grounded San Francisco street life across four signature corridors:
-//! **The Embarcadero**, **Market Street**, **Russian Hill**, and **Filbert Steps**.
+//! Curated, grounded San Francisco street life across five signature corridors:
+//! **The Embarcadero**, **Market Street**, **Russian Hill**, **Filbert Steps**,
+//! and **Fillmore Street & Geary Boulevard** (underpass, Fillmore Bridge,
+//! Muni 22/38 transit stops, and Japantown frontage).
 //!
 //! Uses only verified Rocketbox MIT avatars, 100STYLE CC-BY-4.0 / Rocketbox
-//! motions (including the corridor slope/stair/carry locomotion cycles), shipped
-//! verified handheld props (`public/assets/props/handheld/`), and the shipped
+//! motions (including the corridor slope/stair/carry locomotion cycles and
+//! Round 4 transit poses with `--no-lounge` fallback), shipped verified
+//! handheld props (`public/assets/props/handheld/`), and the shipped
 //! skinned French bulldog + catenary leash (`public/assets/animals/`).
 //!
 //! Architecture matches `dolores_visitors.rs`:
 //! - Gated cleanly by `--no-corridor-life` (`eo_agents::corridor_life::enabled()`).
-//! - Fast O(1) `active_near(focus)` guard skips all work outside the 4 corridors
-//!   (0 CPU/GPU cost on Folsom/Castro/Geary benches and elsewhere in SF).
+//! - Fast O(1) `active_near(focus)` guard skips all work outside the 5 corridors
+//!   (0 CPU/GPU cost on Folsom/Castro/Geary-west benches and elsewhere in SF).
 //! - Every person queries exact walkable deck surfaces (`Decks::top`, covering
-//!   Ferry Plaza / quay aprons AND `@filbert-steps` `promenade_surfaces` treads
-//!   and landings) with fallback to `detail_ground` / `Ground::y`.
+//!   Ferry Plaza / quay aprons, `@filbert-steps` `promenade_surfaces` treads
+//!   and landings, and elevated Fillmore Street Bridge sidewalks with an
+//!   explicit `> 35 m` elevated-deck guard) with fallback to `detail_ground` /
+//!   `Ground::y` on street sidewalks.
 //! - Every spawn validates building footprint clearance (`StreetWorld::buildings`),
-//!   camera near-plane clearance (`EYE_CLEAR_M`), and existing-crowd separation
-//!   so zero people clip into buildings, roadways, or simulated walkers.
+//!   camera near-plane clearance (`EYE_CLEAR_M`), carriageway & Geary expressway
+//!   trench exclusion, and existing-crowd separation so zero people clip into
+//!   buildings, roadways, or simulated walkers.
 
 use eo_agents::corridor_life::{
     SF_CASUAL_AVATARS, SF_COMMUTER_AVATARS, SF_JOGGER_AVATARS, enabled, resolve_avatar_pool,
@@ -58,6 +64,36 @@ const NOB_HILL_RADIUS_M: f64 = 220.0;
 
 const UNION_SQUARE_CENTER_RAW: [f64; 2] = [1055.0, -1085.0];
 const UNION_SQUARE_RADIUS_M: f64 = 210.0;
+
+const FILLMORE_GEARY_CENTER_RAW: [f64; 2] = [-1191.1, -704.0];
+const FILLMORE_GEARY_RADIUS_M: f64 = 280.0;
+/// Minimum elevated Fillmore Street Bridge deck height above MSL (1:1 metres).
+/// The depressed Geary expressway trench floor underneath sits near `31.8–32.8 m`,
+/// while the upper Fillmore Bridge deck sits near `38.1–38.8 m`.
+const FILLMORE_BRIDGE_MIN_Y_M: f64 = 35.0;
+
+/// Geary Boulevard depressed expressway trench axis through Fillmore underpass
+/// (1:1 surveyed metres: tilted ~-9 deg ENE-WSW, retaining walls + frontage roadways
+/// span `|s_south| < 20.5 m` around centerline while outer building-side sidewalks
+/// sit at `|s_south| >= 22.8 m`).
+const GEARY_AXIS_ORIGIN_RAW: [f64; 2] = [-1191.1, -703.85];
+const GEARY_EAST_UNIT: [f64; 2] = [0.98767, -0.15656];
+const GEARY_SOUTH_UNIT: [f64; 2] = [0.15656, 0.98767];
+const GEARY_TRENCH_HALF_LEN_M: f64 = 165.0;
+const GEARY_TRENCH_HALF_WIDTH_M: f64 = 20.5;
+
+/// Surveyed Fillmore Street Bridge elevated sidewalks (1:1 metres, OSM `1392188645` & `1392188646`).
+pub const FILLMORE_BRIDGE_WEST_WALK: &[[f64; 2]] = &[[-1202.74, -715.48], [-1198.51, -689.63]];
+pub const FILLMORE_BRIDGE_EAST_WALK: &[[f64; 2]] = &[[-1184.84, -718.51], [-1180.88, -693.43]];
+
+/// Surveyed Geary Blvd outer building-side frontage sidewalks & Fillmore St approaches
+/// (strictly outside buildings, carriageways, and the depressed Geary expressway trench).
+const FG_NW_GEARY_WB_WALK: &[[f64; 2]] = &[[-1206.5, -726.6], [-1255.0, -719.2]];
+const FG_NE_GEARY_WB_WALK: &[[f64; 2]] = &[[-1183.0, -730.2], [-1132.0, -738.5]];
+const FG_SW_GEARY_EB_WALK: &[[f64; 2]] = &[[-1258.0, -669.5], [-1200.0, -678.5]];
+const FG_SE_GEARY_EB_WALK: &[[f64; 2]] = &[[-1175.0, -682.3], [-1100.0, -694.1]];
+const FG_NW_FILLMORE_WALK: &[[f64; 2]] = &[[-1205.2, -730.0], [-1211.8, -774.0]];
+const FG_NE_FILLMORE_WALK: &[[f64; 2]] = &[[-1187.2, -732.0], [-1191.5, -759.0]];
 
 /// Never place a corridor person inside the camera near plane.
 const EYE_CLEAR_M: f64 = 1.85;
@@ -185,7 +221,7 @@ fn within(focus: [f64; 3], center_raw: [f64; 2], radius_m: f64) -> bool {
 }
 
 /// Fast O(1) check used by `AgentRuntime::pump` to skip all curated neighborhood
-/// street-life work outside the 9 surveyed SF corridors or when `--no-corridor-life` is set.
+/// street-life work outside the 10 surveyed SF corridors or when `--no-corridor-life` is set.
 pub fn active_near(focus: [f64; 3]) -> bool {
     if !enabled() {
         return false;
@@ -199,6 +235,19 @@ pub fn active_near(focus: [f64; 3]) -> bool {
         || within(focus, NORTH_BEACH_CENTER_RAW, NORTH_BEACH_RADIUS_M)
         || within(focus, NOB_HILL_CENTER_RAW, NOB_HILL_RADIUS_M)
         || within(focus, UNION_SQUARE_CENTER_RAW, UNION_SQUARE_RADIUS_M)
+        || within(focus, FILLMORE_GEARY_CENTER_RAW, FILLMORE_GEARY_RADIUS_M)
+}
+
+/// True when 1:1 surveyed coordinate `raw` lies inside the depressed Geary Blvd
+/// expressway trench, retaining walls, or upper frontage carriageways (strictly
+/// excluding non-bridge ground-level pedestrians from the underpass cut).
+#[inline]
+pub fn in_geary_trench_raw(raw: [f64; 2]) -> bool {
+    let dx = raw[0] - GEARY_AXIS_ORIGIN_RAW[0];
+    let dz = raw[1] - GEARY_AXIS_ORIGIN_RAW[1];
+    let t_east = dx * GEARY_EAST_UNIT[0] + dz * GEARY_EAST_UNIT[1];
+    let s_south = dx * GEARY_SOUTH_UNIT[0] + dz * GEARY_SOUTH_UNIT[1];
+    t_east.abs() <= GEARY_TRENCH_HALF_LEN_M && s_south.abs() < GEARY_TRENCH_HALF_WIDTH_M
 }
 
 /// Convert local Ferry Building `(u, v)` (where `u` runs NW -> SW along the west
@@ -382,27 +431,33 @@ fn style_prefer_vicon(lib: &Library, vicon: &[&str], legacy: &[&str]) -> usize {
     style_or(lib, legacy)
 }
 
-/// Pick a standing `(clip_slot, clip_phase)` for `family` with graceful fallback.
+/// Pick a standing or seated `(clip_slot, clip_phase)` for `family` with graceful
+/// fallback when `--no-lounge` disables transit/seated/lean motion clips.
 fn standing_pose(lib: &Library, fam: Family, key: &str, time_s: f64, phase_off: f64) -> (u32, f32) {
     let mo = &lib.meta.motion;
-    let fallback = match fam {
-        Family::Photo | Family::Point => Family::Idle,
-        Family::PhoneBrowse => Family::Text,
-        Family::Talk => Family::Talk,
-        Family::Listen => Family::Listen,
-        Family::Wait => Family::Wait,
-        _ => Family::Idle,
+    if let Some(res) = mo.sample_loop(fam, key, time_s, phase_off) {
+        return res;
+    }
+    let fallbacks: &[Family] = match fam {
+        Family::Photo | Family::Point => &[Family::Idle],
+        Family::PhoneBrowse => &[Family::Text, Family::Wait, Family::Idle],
+        Family::SitBench => &[Family::Wait, Family::Idle],
+        Family::SitBenchPhone => &[Family::SitBench, Family::Text, Family::Wait, Family::Idle],
+        Family::LeanWall => &[Family::Wait, Family::Idle],
+        Family::Call => &[Family::Text, Family::Wait, Family::Idle],
+        Family::Talk => &[Family::Talk, Family::Idle],
+        Family::Listen => &[Family::Listen, Family::Idle],
+        Family::Wait => &[Family::Wait, Family::Idle],
+        _ => &[Family::Idle],
     };
-    if let Some((slot, phase)) = mo
-        .sample_loop(fam, key, time_s, phase_off)
-        .or_else(|| mo.sample_loop(fallback, key, time_s, phase_off))
-        .or_else(|| mo.sample_loop(Family::Idle, key, time_s, phase_off))
-    {
-        return (slot, phase);
+    for &fb in fallbacks {
+        if let Some(res) = mo.sample_loop(fb, key, time_s, phase_off) {
+            return res;
+        }
     }
     let slot = match fam {
         Family::Talk | Family::Listen => CLIP_TALK,
-        Family::Call | Family::Text | Family::PhoneBrowse => CLIP_PHONE,
+        Family::Call | Family::Text | Family::PhoneBrowse | Family::SitBenchPhone => CLIP_PHONE,
         _ => CLIP_IDLE,
     };
     let secs = lib.meta.clip_seconds[slot as usize].max(0.1) as f64;
@@ -531,7 +586,13 @@ fn emit_standing(
     out.push(person);
     placed.push([wx as f32, wz as f32]);
     if let Some(kind) = prop {
-        if let Some(prop_agent) = eo_agents::props::emit_handheld_prop(lib, &person, kind, None, wy as f32) {
+        let prop_agent = if kind == HeldPropKind::Phone && family.holds_phone() {
+            eo_agents::feed::person_held_phone_instance(lib, &person, family)
+                .or_else(|| eo_agents::props::emit_handheld_prop(lib, &person, kind, None, wy as f32))
+        } else {
+            eo_agents::props::emit_handheld_prop(lib, &person, kind, None, wy as f32)
+        };
+        if let Some(prop_agent) = prop_agent {
             out.push(prop_agent);
         }
     }
@@ -1507,10 +1568,626 @@ fn append_union_square(
     }
 }
 
+// ------------------------------------------------------------------ Corridor 5: Fillmore Street & Geary Boulevard
+
+/// Minimum elevated Fillmore Bridge deck Y in active world height units.
+#[inline]
+fn fillmore_bridge_min_y() -> f64 {
+    FILLMORE_BRIDGE_MIN_Y_M * eo_data::groundscale::height_scale()
+}
+
+/// Resolve elevated Fillmore Street Bridge sidewalk deck height at `(wx, wz)`.
+/// Returns `None` if no elevated bridge deck is loaded above `FILLMORE_BRIDGE_MIN_Y_M`
+/// (e.g. `--no-fillmore-geary-detail` or off-deck), preventing actors from ever
+/// floating or dropping into the `~32.3 m` depressed Geary expressway trench below.
+#[inline]
+fn fillmore_bridge_deck_y(
+    ground: &Ground,
+    decks: Option<&Decks>,
+    wx: f64,
+    wz: f64,
+) -> Option<f64> {
+    let min_y = fillmore_bridge_min_y();
+    deck_surface_y(ground, decks, wx, wz).filter(|&top| top > min_y)
+}
+
+/// True when a ground-level Fillmore/Geary sidewalk spawn clears the depressed
+/// Geary expressway trench AND any vehicle carriageway in `StreetWorld`.
+#[inline]
+fn fg_ground_sidewalk_clear(ground: &Ground, raw_pos: [f64; 2], wx: f64, wz: f64) -> bool {
+    if in_geary_trench_raw(raw_pos) {
+        return false;
+    }
+    if let Ground::Street(sw) = ground {
+        if matches!(sw.paved_layer_at(wx, wz), Some(eo_street::Layer::Carriageway)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Probe outward along a Fillmore Bridge sidewalk toward its outer parapet/canopy
+/// edge, returning the first candidate offset where BOTH the actor position and an
+/// additional `+0.35 m` outward safety probe sit cleanly on the elevated bridge deck.
+fn probe_bridge_deck_offset(
+    ground: &Ground,
+    decks: Option<&Decks>,
+    base_raw: [f64; 2],
+    outward: [f64; 2],
+    offsets: &[f64],
+) -> Option<[f64; 2]> {
+    for &off in offsets {
+        let cand = [base_raw[0] + outward[0] * off, base_raw[1] + outward[1] * off];
+        let [wx, wz] = plan(cand);
+        if fillmore_bridge_deck_y(ground, decks, wx, wz).is_none() {
+            continue;
+        }
+        let guard = [cand[0] + outward[0] * 0.35, cand[1] + outward[1] * 0.35];
+        let [gx, gz] = plan(guard);
+        if fillmore_bridge_deck_y(ground, decks, gx, gz).is_some() {
+            return Some(cand);
+        }
+    }
+    let [wx, wz] = plan(base_raw);
+    fillmore_bridge_deck_y(ground, decks, wx, wz).map(|_| base_raw)
+}
+
+/// Emit a moving Fillmore Bridge pedestrian only when `fillmore_bridge_deck_y`
+/// confirms elevated bridge deck support (`wy > 35.0 m`).
+#[allow(clippy::too_many_arguments)]
+fn emit_bridge_walker(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    pool: &[(usize, u32)],
+    slot: usize,
+    key: &str,
+    raw_pos: [f64; 2],
+    yaw: f32,
+    speed_m_s: f64,
+    travel_m: f64,
+    style_idx: usize,
+    prop: Option<HeldPropKind>,
+    min_sep: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) -> Option<usize> {
+    let [wx, wz] = plan(raw_pos);
+    fillmore_bridge_deck_y(ground, decks, wx, wz)?;
+    emit_walker(
+        lib, ground, decks, focus, pool, slot, key, raw_pos,
+        yaw, speed_m_s, travel_m, style_idx, prop, true, min_sep, placed, out,
+    )
+}
+
+/// Emit a stationary or seated Fillmore Bridge pedestrian only when
+/// `fillmore_bridge_deck_y` confirms elevated bridge deck support (`wy > 35.0 m`).
+#[allow(clippy::too_many_arguments)]
+fn emit_bridge_standing(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    pool: &[(usize, u32)],
+    slot: usize,
+    key: &str,
+    raw_pos: [f64; 2],
+    yaw: f32,
+    family: Family,
+    time_s: f64,
+    prop: Option<HeldPropKind>,
+    min_sep: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) -> Option<usize> {
+    let [wx, wz] = plan(raw_pos);
+    fillmore_bridge_deck_y(ground, decks, wx, wz)?;
+    emit_standing(
+        lib, ground, decks, focus, pool, slot, key, raw_pos,
+        yaw, family, time_s, prop, true, min_sep, placed, out,
+    )
+}
+
+/// Emit a skinned French bulldog on an 8-segment catenary leash along a Fillmore
+/// Bridge sidewalk, verifying that every candidate dog position and pitch sample
+/// sits cleanly on the elevated bridge sidewalk deck (`> 35.0 m`, clear of traffic).
+#[allow(clippy::too_many_arguments)]
+fn emit_bridge_leashed_dog(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    owner_idx: usize,
+    owner_raw: [f64; 2],
+    fwd: [f64; 2],
+    right: [f64; 2],
+    lateral_m: f64,
+    dog_yaw: f32,
+    speed_m_s: f64,
+    travel_m: f64,
+    out: &mut Vec<GpuAgent>,
+) {
+    let Some(dog) = lib.creature(eo_agents::creatures::BULLDOG.name) else { return };
+    // Prefer ahead-and-outward, ahead-and-inward, or straight ahead along sidewalk centerline.
+    let candidates = [
+        [owner_raw[0] + fwd[0] * 0.90 + right[0] * lateral_m, owner_raw[1] + fwd[1] * 0.90 + right[1] * lateral_m],
+        [owner_raw[0] + fwd[0] * 0.90 - right[0] * lateral_m, owner_raw[1] + fwd[1] * 0.90 - right[1] * lateral_m],
+        [owner_raw[0] + fwd[0] * 0.96, owner_raw[1] + fwd[1] * 0.96],
+    ];
+    let mut chosen = None;
+    for cand in candidates {
+        let [dx, dz] = plan(cand);
+        if (dx - focus[0]).hypot(dz - focus[1]) < EYE_CLEAR_M {
+            continue;
+        }
+        if let Ground::Street(sw) = ground {
+            if sw.buildings.contains(dx, dz) {
+                continue;
+            }
+        }
+        if let Some(dy) = fillmore_bridge_deck_y(ground, decks, dx, dz) {
+            // Keep dog strictly outside Fillmore St bridge roadway (`lat_east in [-6.8, +6.8]`).
+            // Check 0.30 m inward & outward margins on the bridge deck.
+            let [mx1, mz1] = plan([cand[0] + right[0] * 0.30, cand[1] + right[1] * 0.30]);
+            let [mx2, mz2] = plan([cand[0] - right[0] * 0.30, cand[1] - right[1] * 0.30]);
+            if fillmore_bridge_deck_y(ground, decks, mx1, mz1).is_some()
+                && fillmore_bridge_deck_y(ground, decks, mx2, mz2).is_some()
+            {
+                chosen = Some((dx, dy, dz));
+                break;
+            }
+        }
+    }
+    let Some((dx, dy, dz)) = chosen else { return };
+    let scale = dog.game_scale * eo_data::groundscale::people() as f32;
+    let walk_idx = dog.find("Walk").unwrap_or(0);
+    let run_idx = dog.find("Run").unwrap_or(walk_idx);
+    let idle_idx = dog.find("Idle").unwrap_or(0);
+    let (run_above, _) = dog_gait_speeds(&dog.loops[walk_idx], &dog.loops[run_idx], scale);
+    let active_lp = if speed_m_s as f32 > run_above { run_idx } else { walk_idx };
+    let stride = (dog.loops[active_lp].stride_m * scale).max(0.20) as f64;
+    let anim = dog.phase(active_lp, fract(travel_m / stride), true);
+    let idle_clip = dog.loops[idle_idx].slot;
+    let idle_phase = dog.phase(idle_idx, fract(travel_m * 0.15), true);
+    let walk_weight = if speed_m_s > 0.08 { 1.0f32 } else { 0.0f32 };
+
+    let (sy, cy) = (dog_yaw as f64).sin_cos();
+    let y_front = fillmore_bridge_deck_y(ground, decks, dx + 0.25 * sy, dz + 0.25 * cy).unwrap_or(dy);
+    let y_back = fillmore_bridge_deck_y(ground, decks, dx - 0.25 * sy, dz - 0.25 * cy).unwrap_or(dy);
+    let pitch = (((y_front - y_back) / 0.50).atan() as f32).clamp(-0.30, 0.30);
+    let dog_rot = (Quat::from_rotation_y(dog_yaw) * Quat::from_rotation_x(-pitch)).normalize();
+    let dog_pos = Vec3::new(dx as f32, dy as f32, dz as f32);
+
+    out.push(GpuAgent {
+        pos: dog_pos.to_array(),
+        model: dog.model,
+        rot: dog_rot.to_array(),
+        color: 0xffffffff,
+        flags: 0,
+        anim,
+        steer: walk_weight,
+        speed: speed_m_s as f32,
+        scale,
+        clip_phase: idle_phase,
+        clip: idle_clip,
+    });
+
+    let Some(leash_model) = lib.meta.leash_model else { return };
+    let owner = out[owner_idx];
+    let hand = eo_agents::rig::right_hand(lib, &owner)
+        .map(|(w, f, n, _)| w + f * (0.055 * owner.scale) + n * (0.022 * owner.scale))
+        .unwrap_or_else(|| {
+            let r = Quat::from_array(owner.rot);
+            Vec3::from(owner.pos) + r * Vec3::new(-0.24 * owner.scale, 0.86 * owner.scale, 0.10 * owner.scale)
+        });
+    let collar_local = dog
+        .collar_at(anim, idle_clip, idle_phase, walk_weight)
+        .unwrap_or(Vec3::new(0.0, 0.32, 0.22));
+    let collar = dog_pos + dog_rot * (collar_local * scale);
+    let floor = dy.min(owner.pos[1] as f64) as f32 + 0.02;
+    let pts = leash_points(hand, collar, LEASH_M * eo_data::groundscale::people() as f32, floor);
+    leash_instances(leash_model, &pts, LEASH_RADIUS_M, 0, out);
+}
+
+/// Ground-level standing/seated Fillmore & Geary sidewalk vignettes:
+/// Muni 38/38R WB & EB frontage bus stops, 4 signalized Fillmore x Geary corners,
+/// The Fillmore auditorium patrons, and Japantown / Japan Center / Peace Plaza frontage.
+/// Every coordinate is verified clear of buildings, carriageways, and the Geary trench.
+const FILLMORE_GEARY_GROUND_SPOTS: [(&str, [f64; 2], [f64; 2], Family, Option<HeldPropKind>, bool); 43] = [
+    // --- Muni 38/38R Geary WB frontage bus stop (NW, surveyed 'S' stop (-1221.8, -723.3) — Photo 05!) ---
+    ("fg-wb-stop-seat-0", [-1222.4, -723.6], [-1221.0, -716.8], Family::SitBench, None, true),
+    ("fg-wb-stop-seat-1", [-1221.2, -723.8], [-1220.0, -716.8], Family::SitBenchPhone, Some(HeldPropKind::Phone), true),
+    ("fg-wb-stop-wait-0", [-1219.4, -723.7], [-1193.7, -721.3], Family::Wait, Some(HeldPropKind::CoffeeCup), true),
+    ("fg-wb-stop-phone-0", [-1224.2, -723.2], [-1222.8, -716.8], Family::PhoneBrowse, Some(HeldPropKind::Phone), false),
+    ("fg-wb-stop-talk-0", [-1217.2, -724.3], [-1215.9, -724.5], Family::Talk, Some(HeldPropKind::GroceryBag), false),
+    ("fg-wb-stop-listen-0", [-1215.9, -724.5], [-1217.2, -724.3], Family::Listen, None, false),
+    // --- NW Geary upper frontage storefront & bakery/restaurant life (visible in 07-geary-wide-elevated!) ---
+    ("fg-nw-bakery-talk", [-1252.0, -719.8], [-1250.7, -720.0], Family::Talk, Some(HeldPropKind::CoffeeCup), false),
+    ("fg-nw-bakery-listen", [-1250.7, -720.0], [-1252.0, -719.8], Family::Listen, Some(HeldPropKind::GroceryBag), false),
+    ("fg-nw-rest-phone", [-1241.5, -721.4], [-1240.0, -716.0], Family::PhoneBrowse, Some(HeldPropKind::Phone), true),
+    ("fg-nw-cleaners-wait", [-1232.0, -722.9], [-1230.5, -716.0], Family::Wait, Some(HeldPropKind::Briefcase), true),
+    // --- SW Geary upper frontage Liquor & Deli / Fillmore promenade (visible in 07-geary-wide-elevated!) ---
+    ("fg-sw-deli-talk", [-1248.5, -671.0], [-1247.2, -671.2], Family::Talk, Some(HeldPropKind::CoffeeCup), false),
+    ("fg-sw-deli-listen", [-1247.2, -671.2], [-1248.5, -671.0], Family::Listen, None, false),
+    ("fg-sw-deli-call", [-1236.0, -673.0], [-1234.5, -679.0], Family::Call, Some(HeldPropKind::Phone), true),
+    ("fg-sw-shop-wait", [-1224.0, -674.9], [-1222.5, -681.0], Family::Wait, Some(HeldPropKind::GroceryBag), false),
+    // --- NE Geary Used Books / Cocktails & AMC Kabuki frontage (visible in 05-geary-wb-approach!) ---
+    ("fg-ne-books-talk", [-1167.0, -733.5], [-1165.7, -733.7], Family::Talk, Some(HeldPropKind::CoffeeCup), false),
+    ("fg-ne-books-listen", [-1165.7, -733.7], [-1167.0, -733.5], Family::Listen, Some(HeldPropKind::GroceryBag), false),
+    ("fg-ne-cocktails-phone", [-1159.5, -734.8], [-1158.0, -728.0], Family::PhoneBrowse, Some(HeldPropKind::Phone), false),
+    // --- SE Geary Lounge & Fillmore Center frontage (visible in 05-geary-wb-approach!) ---
+    ("fg-se-lounge-talk", [-1154.0, -685.6], [-1152.7, -685.8], Family::Talk, Some(HeldPropKind::CoffeeCup), false),
+    ("fg-se-lounge-listen", [-1152.7, -685.8], [-1154.0, -685.6], Family::Listen, None, false),
+    ("fg-se-promenade-photo", [-1144.0, -687.2], [-1165.0, -708.0], Family::Photo, Some(HeldPropKind::Phone), false),
+    // --- Signalized Fillmore x Geary 4-corner crosswalk waiters (2 per corner) ---
+    ("fg-corner-nw-0", [-1204.6, -726.6], [-1186.4, -729.5], Family::Wait, Some(HeldPropKind::CoffeeCup), true),
+    ("fg-corner-nw-1", [-1206.0, -726.9], [-1202.7, -715.5], Family::PhoneBrowse, Some(HeldPropKind::Phone), false),
+    ("fg-corner-ne-0", [-1186.1, -729.9], [-1204.5, -726.2], Family::Wait, Some(HeldPropKind::GroceryBag), false),
+    ("fg-corner-ne-1", [-1184.8, -730.2], [-1184.8, -718.5], Family::Call, Some(HeldPropKind::Phone), true),
+    ("fg-corner-sw-0", [-1197.2, -678.7], [-1198.5, -689.6], Family::Wait, Some(HeldPropKind::Briefcase), true),
+    ("fg-corner-sw-1", [-1198.6, -678.5], [-1178.7, -681.6], Family::Wait, None, false),
+    ("fg-corner-se-0", [-1178.4, -681.7], [-1180.9, -693.4], Family::Wait, Some(HeldPropKind::CoffeeCup), true),
+    ("fg-corner-se-1", [-1177.1, -681.9], [-1196.9, -678.6], Family::PhoneBrowse, Some(HeldPropKind::Phone), false),
+    // --- The Fillmore Auditorium / SW storefront music-venue patrons ---
+    ("fg-fillmore-aud-talk", [-1208.4, -677.6], [-1207.0, -677.8], Family::Talk, Some(HeldPropKind::CoffeeCup), false),
+    ("fg-fillmore-aud-listen", [-1207.0, -677.8], [-1208.4, -677.6], Family::Listen, None, false),
+    ("fg-fillmore-aud-phone", [-1213.8, -677.1], [-1212.5, -684.0], Family::PhoneBrowse, Some(HeldPropKind::Phone), false),
+    // --- Muni 38/38R Geary EB frontage bus stop & Fillmore Center SE storefront ---
+    ("fg-eb-stop-near-0", [-1168.0, -683.6], [-1188.4, -687.5], Family::Wait, Some(HeldPropKind::Briefcase), true),
+    ("fg-eb-stop-near-1", [-1166.5, -683.8], [-1168.0, -690.5], Family::Call, Some(HeldPropKind::Phone), false),
+    ("fg-eb-stop-seat-0", [-1109.8, -693.5], [-1110.8, -700.0], Family::SitBench, None, true),
+    ("fg-eb-stop-wait-0", [-1108.2, -693.8], [-1130.0, -696.5], Family::Wait, Some(HeldPropKind::CoffeeCup), true),
+    ("fg-eb-stop-phone-0", [-1111.5, -693.2], [-1112.5, -700.0], Family::PhoneBrowse, Some(HeldPropKind::Phone), false),
+    // --- Japantown / Kabuki & Japan Center / Peace Plaza forecourt visitors (NE) ---
+    ("fg-jtown-talk-0", [-1155.0, -735.8], [-1153.6, -736.0], Family::Talk, Some(HeldPropKind::GroceryBag), false),
+    ("fg-jtown-listen-0", [-1153.6, -736.0], [-1155.0, -735.8], Family::Listen, Some(HeldPropKind::CoffeeCup), false),
+    ("fg-jtown-phone-0", [-1146.5, -737.2], [-1148.0, -746.0], Family::PhoneBrowse, Some(HeldPropKind::Phone), false),
+    ("fg-jtown-photo-0", [-1136.0, -738.8], [-1115.0, -765.0], Family::Photo, Some(HeldPropKind::Phone), false),
+    ("fg-jtown-plaza-talk", [-1134.2, -739.1], [-1132.8, -739.3], Family::Talk, None, false),
+    ("fg-jtown-plaza-listen", [-1132.8, -739.3], [-1134.2, -739.1], Family::Listen, Some(HeldPropKind::CoffeeCup), false),
+    ("fg-jtown-kino-wait", [-1095.0, -742.5], [-1096.5, -756.0], Family::Wait, Some(HeldPropKind::GroceryBag), false),
+];
+
+fn append_fillmore_geary(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    time_s: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) {
+    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
+    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
+
+    let walk_neutral = style_or(lib, &["Neutral"]);
+    let walk_proud = style_or(lib, &["Proud", "Neutral"]);
+    let walk_pockets = style_or(lib, &["HandsInPockets", "Neutral"]);
+    let walk_bag = style_or(lib, &["CarryBagRight", "Neutral"]);
+    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "Neutral"]);
+    let walk_phone = style_or(lib, &["OnPhoneRight", "OnPhoneLeft", "Neutral"]);
+    let jog_a = style_or(lib, &["NeutralJog", "ProudJog", "Rushed"]);
+
+    // ======================================================================
+    // A. Fillmore Street Bridge Sidewalks (prefer_deck = true, strict wy > 35 m)
+    // ======================================================================
+    // West sidewalk `1392188645` (N -> S): outward = West (over Geary WB/EB underpass),
+    // inward = East (toward Fillmore St roadway).
+    // East sidewalk `1392188646` (N -> S): outward = East (over Geary toward Japantown),
+    // inward = West (toward Fillmore St roadway).
+    let west_outward: [f64; 2] = [-0.9869, 0.1615];
+    let west_inward: [f64; 2] = [0.9869, -0.1615];
+    let east_outward: [f64; 2] = [0.9878, -0.1560];
+    let east_inward: [f64; 2] = [-0.9878, 0.1560];
+
+    let lerp_walk = |pts: &[[f64; 2]], t: f64| -> [f64; 2] {
+        [
+            pts[0][0] + (pts[1][0] - pts[0][0]) * t,
+            pts[0][1] + (pts[1][1] - pts[0][1]) * t,
+        ]
+    };
+
+    // 1. Muni 22 Fillmore Bridge bus-stop commuters (Photo 11!):
+    //    Strict lane separation + generous personal space (`BRIDGE_CLEAR_M = 1.28 m`) so seated
+    //    commuters, rail spectators, standing bus riders, and moving walkers/joggers NEVER overlap:
+    //    - Outer canopy zone (`west_outward` / `east_outward`): benches, totem checkers, rail viewers,
+    //      and waiting commuters spaced >= 2.2 m apart along the shelter.
+    //    - Inner curb-side pedestrian aisle: moving walkers, walking pairs, jogger, and dog-walker.
+    const BRIDGE_CLEAR_M: f64 = 1.28;
+    const BRIDGE_SEAT_CLEAR_M: f64 = 0.90;
+    let w_bench_s0 = lerp_walk(FILLMORE_BRIDGE_WEST_WALK, 0.665); // exact West South bench (`lz = +4.65`)
+    let w_bench_s1 = lerp_walk(FILLMORE_BRIDGE_WEST_WALK, 0.708); // exact West South bench (`lz = +5.75`, 1.10 m apart)
+    let w_bench_n0 = lerp_walk(FILLMORE_BRIDGE_WEST_WALK, 0.289); // exact West North bench (`lz = -5.20`)
+    let e_bench_s0 = lerp_walk(FILLMORE_BRIDGE_EAST_WALK, 0.716); // exact East South bench (`lz = +5.20`)
+    let e_bench_n0 = lerp_walk(FILLMORE_BRIDGE_EAST_WALK, 0.306); // exact East North bench (`lz = -5.20`)
+    let w_stop_d = lerp_walk(FILLMORE_BRIDGE_WEST_WALK, 0.79);    // clear of South bench (0.71) & bin (0.84)
+    let w_totem_check = lerp_walk(FILLMORE_BRIDGE_WEST_WALK, 0.14); // checking West NextMuni totem (`z ≈ -8.2`)
+    let e_stop_a = lerp_walk(FILLMORE_BRIDGE_EAST_WALK, 0.43);    // clear of North bench (0.31) & talk pair (0.53)
+    let e_stop_b = lerp_walk(FILLMORE_BRIDGE_EAST_WALK, 0.80);    // clear of South bench (0.72) & bin (0.85)
+    let e_totem_check = lerp_walk(FILLMORE_BRIDGE_EAST_WALK, 0.14); // checking East NextMuni totem
+
+    let yaw_face_road_from_w = yaw_toward(west_inward[0], west_inward[1]);
+    let yaw_face_road_from_e = yaw_toward(east_inward[0], east_inward[1]);
+    let yaw_north = yaw_toward(-0.155, -0.988);
+
+    // West South bench pair (facing East toward Fillmore St roadway — crisp in 06-fillmore-bridge-ped!)
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_bench_s0, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &commuters, 0, "fg-br-muni22-seat-0", p,
+            yaw_face_road_from_w, Family::SitBench, time_s, Some(HeldPropKind::CoffeeCup), BRIDGE_SEAT_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_bench_s1, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &commuters, 1, "fg-br-muni22-seat-1", p,
+            yaw_face_road_from_w, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,
+        );
+    }
+    // West North bench commuter + East North & South bench commuters
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_bench_n0, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 10, "fg-br-muni22-seat-wn", p,
+            yaw_face_road_from_w, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, e_bench_s0, east_outward, &[2.95, 2.35, 1.85, 1.35, 0.90, 0.45]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &commuters, 11, "fg-br-muni22-seat-es", p,
+            yaw_face_road_from_e, Family::SitBench, time_s, None, BRIDGE_SEAT_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, e_bench_n0, east_outward, &[2.95, 2.35, 1.85, 1.35, 0.90, 0.45]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 12, "fg-br-muni22-seat-en", p,
+            yaw_face_road_from_e, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,
+        );
+    }
+    // Standing Muni 22 commuters & NextMuni arrival totem checkers (strictly in outer shelter bay!)
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_stop_d, west_outward, &[1.45, 1.15, 0.85]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 3, "fg-br-muni22-stand-1", p,
+            yaw_face_road_from_w, Family::PhoneBrowse, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_totem_check, west_outward, &[1.55, 1.20, 0.85, 0.45]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &commuters, 13, "fg-br-muni22-totem-w", p,
+            yaw_north, Family::Wait, time_s, Some(HeldPropKind::Briefcase), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, e_stop_a, east_outward, &[2.15, 1.75, 1.35, 0.95]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &commuters, 4, "fg-br-muni22-stand-2", p,
+            yaw_face_road_from_e, Family::Call, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, e_stop_b, east_outward, &[2.15, 1.75, 1.35, 0.95]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 5, "fg-br-muni22-stand-3", p,
+            yaw_face_road_from_e, Family::Wait, time_s, Some(HeldPropKind::GroceryBag), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, e_totem_check, east_outward, &[2.35, 1.85, 1.35, 0.85]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 14, "fg-br-muni22-totem-e", p,
+            yaw_north, Family::PhoneBrowse, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+
+    // 2. Bridge-railing spectators along the outer west & east blue-glass parapets
+    //    facing out over Geary Blvd underpass traffic & Japantown (creating cinematic silhouettes
+    //    behind the laminated blue glass in 01-geary-eb-day, 05-geary-wb-approach & 08-closeup!).
+    let w_rail_photo = lerp_walk(FILLMORE_BRIDGE_WEST_WALK, 0.41);
+    let w_rail_talk = lerp_walk(FILLMORE_BRIDGE_WEST_WALK, 0.51);
+    let w_rail_listen = lerp_walk(FILLMORE_BRIDGE_WEST_WALK, 0.57);
+    let e_rail_talk = lerp_walk(FILLMORE_BRIDGE_EAST_WALK, 0.53);
+    let e_rail_listen = lerp_walk(FILLMORE_BRIDGE_EAST_WALK, 0.595);
+    let e_rail_photo = lerp_walk(FILLMORE_BRIDGE_EAST_WALK, 0.23);
+
+    // Photographer facing straight west over Geary Blvd underpass (`04-geary-underpass` hero view!).
+    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_rail_photo, west_outward, &[1.75, 1.40, 1.05, 0.70]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 7, "fg-br-rail-photo-0", p,
+            yaw_toward(west_outward[0], west_outward[1]), Family::Photo, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    // West parapet chatting friends overlooking Geary underpass (~1.55 m apart, facing each other)!
+    if let Some(p1) = probe_bridge_deck_offset(ground, decks, w_rail_talk, west_outward, &[1.75, 1.40, 1.05, 0.70]) {
+        let look_w = [p1[0] + west_outward[0] * 4.0 + 0.4, p1[1] + west_outward[1] * 4.0 + 3.0];
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 15, "fg-br-rail-wtalk-0", p1,
+            yaw_toward(look_w[0] - p1[0], look_w[1] - p1[1]), Family::Talk, time_s, Some(HeldPropKind::CoffeeCup), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p2) = probe_bridge_deck_offset(ground, decks, w_rail_listen, west_outward, &[1.75, 1.40, 1.05, 0.70]) {
+        let look_w = [p2[0] + west_outward[0] * 4.0 - 0.4, p2[1] + west_outward[1] * 4.0 - 3.0];
+        emit_bridge_standing(
+            lib, ground, decks, focus, &commuters, 16, "fg-br-rail-wlisten-0", p2,
+            yaw_toward(look_w[0] - p2[0], look_w[1] - p2[1]), Family::Listen, time_s, None, BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    // East parapet pair chatting & photographer looking out over Geary Blvd toward Japantown!
+    if let Some(p1) = probe_bridge_deck_offset(ground, decks, e_rail_talk, east_outward, &[2.65, 2.25, 1.85, 1.35]) {
+        let look_e = [p1[0] + east_outward[0] * 4.0 + 0.5, p1[1] + east_outward[1] * 4.0 + 3.0];
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 8, "fg-br-rail-talk-0", p1,
+            yaw_toward(look_e[0] - p1[0], look_e[1] - p1[1]), Family::Talk, time_s, Some(HeldPropKind::CoffeeCup), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p2) = probe_bridge_deck_offset(ground, decks, e_rail_listen, east_outward, &[2.65, 2.25, 1.85, 1.35]) {
+        let look_e = [p2[0] + east_outward[0] * 4.0 - 0.5, p2[1] + east_outward[1] * 4.0 - 3.0];
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 9, "fg-br-rail-listen-0", p2,
+            yaw_toward(look_e[0] - p2[0], look_e[1] - p2[1]), Family::Listen, time_s, None, BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+    if let Some(p3) = probe_bridge_deck_offset(ground, decks, e_rail_photo, east_outward, &[2.65, 2.25, 1.85, 1.35]) {
+        emit_bridge_standing(
+            lib, ground, decks, focus, &casual, 18, "fg-br-rail-ephoto-0", p3,
+            yaw_toward(east_outward[0], east_outward[1]), Family::Photo, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+
+    // 3. Commuters & neighborhood strollers walking N/S in the clear curb-side pedestrian aisle
+    //    (explicit world-inward lane offsets so oncoming walkers stay strictly clear of canopy
+    //    benches/queues AND pass each other with >= 1.28 m separation).
+    struct BridgeWalkSpec {
+        path: &'static [[f64; 2]],
+        inward_dir: [f64; 2],
+        inward_m: f64,
+        speed: f64,
+        seed_f: f64,
+        style: usize,
+        prop: Option<HeldPropKind>,
+        commuter_pool: bool,
+    }
+    let bridge_walkers = [
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: 0.45, speed: 1.28, seed_f: 0.12, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup), commuter_pool: true },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: -0.35, speed: 1.42, seed_f: 0.54, style: walk_bag, prop: Some(HeldPropKind::Briefcase), commuter_pool: true },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: 0.35, speed: 1.18, seed_f: 0.80, style: walk_bag, prop: Some(HeldPropKind::GroceryBag), commuter_pool: false },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_EAST_WALK, inward_dir: east_inward, inward_m: -0.45, speed: 1.34, seed_f: 0.22, style: walk_phone, prop: Some(HeldPropKind::Phone), commuter_pool: true },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_EAST_WALK, inward_dir: east_inward, inward_m: -1.15, speed: 1.16, seed_f: 0.68, style: walk_pockets, prop: None, commuter_pool: false },
+    ];
+    for (i, sp) in bridge_walkers.iter().enumerate() {
+        let (pos, fwd, _, travel, _) = ping_pong_along(sp.path, sp.speed, time_s, sp.seed_f, 2.2);
+        let raw = [pos[0] + sp.inward_dir[0] * sp.inward_m, pos[1] + sp.inward_dir[1] * sp.inward_m];
+        let pool = if sp.commuter_pool { &commuters } else { &casual };
+        let key = format!("fg-br-walker-{i}");
+        emit_bridge_walker(
+            lib, ground, decks, focus, pool, 6 + i, &key, raw,
+            yaw_toward(fwd[0], fwd[1]), sp.speed, travel, sp.style, sp.prop, BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+
+    // 4. Two bridge pairs walking & chatting side-by-side (`0.96 m` shoulder clearance between
+    //    partners, strictly `>= BRIDGE_CLEAR_M` from every other person on the bridge).
+    let bridge_pairs: [(&[[f64; 2]], [f64; 2], f64, f64, f64, Option<HeldPropKind>); 2] = [
+        (FILLMORE_BRIDGE_WEST_WALK, west_inward, 0.15, 1.12, 0.34, Some(HeldPropKind::CoffeeCup)),
+        (FILLMORE_BRIDGE_EAST_WALK, east_inward, -0.75, 1.15, 0.86, Some(HeldPropKind::GroceryBag)),
+    ];
+    for (pi, &(path, in_dir, lane_off, speed, seed_f, pair_prop)) in bridge_pairs.iter().enumerate() {
+        let (center, fwd, _, travel, _) = ping_pong_along(path, speed, time_s, seed_f, 2.4);
+        let base = [center[0] + in_dir[0] * lane_off, center[1] + in_dir[1] * lane_off];
+        let yaw = yaw_toward(fwd[0], fwd[1]);
+        let pair_raws = [
+            [base[0] - in_dir[0] * 0.48, base[1] - in_dir[1] * 0.48],
+            [base[0] + in_dir[0] * 0.48, base[1] + in_dir[1] * 0.48],
+        ];
+        let clear_of_others = pair_raws.iter().all(|&r| {
+            let [wx, wz] = plan(r);
+            placed.iter().all(|p| ((wx as f32 - p[0]).hypot(wz as f32 - p[1]) as f64) >= BRIDGE_CLEAR_M)
+        });
+        if !clear_of_others {
+            continue;
+        }
+        for (si, raw) in pair_raws.into_iter().enumerate() {
+            let key = format!("fg-br-pair-{pi}-{si}");
+            let (st, prop) = if si == 0 {
+                let style = match pair_prop {
+                    Some(HeldPropKind::CoffeeCup) => walk_coffee,
+                    Some(HeldPropKind::GroceryBag) => walk_bag,
+                    _ => walk_neutral,
+                };
+                (style, pair_prop)
+            } else {
+                (walk_proud, None)
+            };
+            emit_bridge_walker(
+                lib, ground, decks, focus, &casual, 12 + pi * 2 + si, &key, raw,
+                yaw, speed, travel, st, prop, 0.88, placed, out,
+            );
+        }
+    }
+
+    // 5. One athletic jogger jogging smoothly northbound/southbound in the clear curb-side East lane.
+    {
+        let (pos, fwd, _, travel, _) = ping_pong_along(FILLMORE_BRIDGE_EAST_WALK, 2.75, time_s, 0.44, 2.2);
+        let raw = [pos[0] - east_inward[0] * 0.15, pos[1] - east_inward[1] * 0.15];
+        emit_bridge_walker(
+            lib, ground, decks, focus, &joggers, 0, "fg-br-jogger-0", raw,
+            yaw_toward(fwd[0], fwd[1]), 2.75, travel, jog_a, None, BRIDGE_CLEAR_M, placed, out,
+        );
+    }
+
+    // 6. One resident walking a leashed French bulldog along the wide West Fillmore Bridge sidewalk.
+    {
+        let (pos, fwd, right, travel, _) = ping_pong_along(FILLMORE_BRIDGE_WEST_WALK, 1.06, time_s, 0.91, 2.6);
+        let raw = [pos[0] + west_inward[0] * 0.10, pos[1] + west_inward[1] * 0.10];
+        let yaw = yaw_toward(fwd[0], fwd[1]);
+        if let Some(owner_idx) = emit_bridge_walker(
+            lib, ground, decks, focus, &casual, 17, "fg-br-dogwalker-0", raw,
+            yaw, 1.06, travel, walk_neutral, None, BRIDGE_CLEAR_M, placed, out,
+        ) {
+            emit_bridge_leashed_dog(
+                lib, ground, decks, focus, owner_idx, raw, fwd, right, 0.44, yaw, 1.06, travel, out,
+            );
+        }
+    }
+
+    // ======================================================================
+    // B. Geary Blvd Upper Frontage Sidewalks, Bus Stops & 4-Corner Life
+    //    (prefer_deck = false, strictly clear of Geary expressway trench!)
+    // ======================================================================
+    // 1. Ground-level standing & seated vignettes (Muni 38/38R WB/EB stops,
+    //    4 Fillmore x Geary corners, The Fillmore auditorium, Japantown / Japan Center).
+    for (si, &(key, raw, look_raw, fam, prop, use_commuter)) in FILLMORE_GEARY_GROUND_SPOTS.iter().enumerate() {
+        let [wx, wz] = plan(raw);
+        if !fg_ground_sidewalk_clear(ground, raw, wx, wz) {
+            continue;
+        }
+        let pool = if use_commuter { &commuters } else { &casual };
+        let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
+        emit_standing(
+            lib, ground, decks, focus, pool, 8 + si, key, raw,
+            yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+
+    // 2. Strollers & shoppers moving along outer building-side Geary frontage sidewalks
+    //    and North Fillmore St approaches (NW/NE/SW/SE).
+    struct FrontageWalkSpec {
+        path: &'static [[f64; 2]],
+        speed: f64,
+        seed_f: f64,
+        style: usize,
+        prop: Option<HeldPropKind>,
+        commuter_pool: bool,
+    }
+    let frontage_walkers = [
+        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.22, seed_f: 0.14, style: walk_bag, prop: Some(HeldPropKind::GroceryBag), commuter_pool: false },
+        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.36, seed_f: 0.45, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup), commuter_pool: true },
+        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.18, seed_f: 0.78, style: walk_pockets, prop: None, commuter_pool: false },
+        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 1.24, seed_f: 0.19, style: walk_bag, prop: Some(HeldPropKind::GroceryBag), commuter_pool: false },
+        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 1.32, seed_f: 0.55, style: walk_phone, prop: Some(HeldPropKind::Phone), commuter_pool: true },
+        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 2.65, seed_f: 0.82, style: jog_a, prop: None, commuter_pool: false },
+        FrontageWalkSpec { path: FG_SW_GEARY_EB_WALK, speed: 1.26, seed_f: 0.24, style: walk_pockets, prop: None, commuter_pool: false },
+        FrontageWalkSpec { path: FG_SW_GEARY_EB_WALK, speed: 1.34, seed_f: 0.68, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup), commuter_pool: true },
+        FrontageWalkSpec { path: FG_SE_GEARY_EB_WALK, speed: 1.38, seed_f: 0.30, style: walk_bag, prop: Some(HeldPropKind::Briefcase), commuter_pool: true },
+        FrontageWalkSpec { path: FG_SE_GEARY_EB_WALK, speed: 1.20, seed_f: 0.72, style: walk_bag, prop: Some(HeldPropKind::GroceryBag), commuter_pool: false },
+        FrontageWalkSpec { path: FG_NW_FILLMORE_WALK, speed: 1.28, seed_f: 0.27, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup), commuter_pool: false },
+        FrontageWalkSpec { path: FG_NE_FILLMORE_WALK, speed: 1.20, seed_f: 0.78, style: walk_proud, prop: None, commuter_pool: false },
+    ];
+    for (wi, sp) in frontage_walkers.iter().enumerate() {
+        let (pos, fwd, _, travel, _) = ping_pong_along(sp.path, sp.speed, time_s, sp.seed_f, 3.0);
+        let [wx, wz] = plan(pos);
+        if !fg_ground_sidewalk_clear(ground, pos, wx, wz) {
+            continue;
+        }
+        let pool = if sp.commuter_pool { &commuters } else { &casual };
+        let key = format!("fg-frontage-walk-{wi}");
+        emit_walker(
+            lib, ground, decks, focus, pool, 14 + wi, &key, pos,
+            yaw_toward(fwd[0], fwd[1]), sp.speed, travel, sp.style, sp.prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+}
+
 /// Append grounded, lively neighborhood pedestrians, handheld props, and leashed dogs
-/// for whichever of the 9 surveyed SF corridors lies within range of `focus`.
+/// for whichever of the 10 surveyed SF corridors lies within range of `focus`.
 ///
-/// No-op when `--no-corridor-life` is set or when `focus` is outside all 9 corridors.
+/// No-op when `--no-corridor-life` is set or when `focus` is outside all 10 corridors.
 pub fn append_people(
     lib: &Library,
     ground: &Ground,
@@ -1531,7 +2208,8 @@ pub fn append_people(
     let in_nb = within(focus, NORTH_BEACH_CENTER_RAW, NORTH_BEACH_RADIUS_M);
     let in_nob = within(focus, NOB_HILL_CENTER_RAW, NOB_HILL_RADIUS_M);
     let in_usq = within(focus, UNION_SQUARE_CENTER_RAW, UNION_SQUARE_RADIUS_M);
-    if !(in_emb || in_mkt || in_rh || in_fs || in_val || in_alamo || in_nb || in_nob || in_usq) {
+    let in_fg = within(focus, FILLMORE_GEARY_CENTER_RAW, FILLMORE_GEARY_RADIUS_M);
+    if !(in_emb || in_mkt || in_rh || in_fs || in_val || in_alamo || in_nb || in_nob || in_usq || in_fg) {
         return;
     }
 
@@ -1569,6 +2247,9 @@ pub fn append_people(
     if in_usq {
         append_union_square(lib, ground, decks, focus, time_s, &mut placed, out);
     }
+    if in_fg {
+        append_fillmore_geary(lib, ground, decks, focus, time_s, &mut placed, out);
+    }
 }
 
 #[cfg(test)]
@@ -1589,15 +2270,18 @@ mod tests {
             NORTH_BEACH_CENTER_RAW,
             NOB_HILL_CENTER_RAW,
             UNION_SQUARE_CENTER_RAW,
+            FILLMORE_GEARY_CENTER_RAW,
         ] {
             let c = plan(c_raw);
             assert!(active_near([c[0], c[1], 0.0]), "should activate at {c_raw:?}");
         }
-        // Far from all 4 corridors (e.g., Sunset District / Ocean Beach / Folsom bench).
+        // Far from all 5 corridors (e.g., Sunset District / Ocean Beach / Folsom bench / Geary west bench).
         let far = plan([-5500.0, 200.0]);
         assert!(!active_near([far[0], far[1], 0.0]), "inactive far from corridors");
         let folsom_bench = plan([800.0, -500.0]);
         assert!(!active_near([folsom_bench[0], folsom_bench[1], 0.0]), "inactive at Folsom bench");
+        let geary_west_bench = plan([-1600.0, -650.0]);
+        assert!(!active_near([geary_west_bench[0], geary_west_bench[1], 0.0]), "inactive at Geary west bench start");
 
         set_enabled(false);
         for c_raw in [
@@ -1610,6 +2294,7 @@ mod tests {
             NORTH_BEACH_CENTER_RAW,
             NOB_HILL_CENTER_RAW,
             UNION_SQUARE_CENTER_RAW,
+            FILLMORE_GEARY_CENTER_RAW,
         ] {
             let c = plan(c_raw);
             assert!(!active_near([c[0], c[1], 0.0]), "inactive when --no-corridor-life is set");
@@ -1987,5 +2672,244 @@ mod tests {
         assert_eq!(style_prefer_vicon(&lib, &["HoldWalkStroll"], &["Neutral"]), 3);
         assert_eq!(style_prefer_vicon(&lib, &["HoldWalkBrisk"], &["Rushed", "Neutral"]), 4);
         assert_eq!(style_prefer_vicon(&lib, &["HoldRunEasyJog"], &["NeutralJog", "Rushed"]), 5);
+    }
+
+    #[test]
+    fn fillmore_geary_ground_spots_and_walks_stay_outside_depressed_trench() {
+        // Points inside the depressed Geary expressway trench must be flagged by `in_geary_trench_raw`.
+        for trench_pt in [
+            [-1191.1, -704.0], // directly under Fillmore Bridge center
+            [-1200.0, -706.0], // WB expressway underpass
+            [-1185.0, -698.0], // EB expressway underpass
+            [-1240.0, -696.0], // western depressed cut
+            [-1140.0, -712.0], // eastern depressed cut
+        ] {
+            assert!(
+                in_geary_trench_raw(trench_pt),
+                "expected {trench_pt:?} to be inside depressed Geary expressway trench"
+            );
+        }
+
+        // Every ground-level standing/seated Fillmore & Geary vignette must stay strictly outside the trench.
+        for &(key, raw, _, _, _, _) in &FILLMORE_GEARY_GROUND_SPOTS {
+            assert!(
+                !in_geary_trench_raw(raw),
+                "ground spot {key} at {raw:?} must never lie inside Geary expressway trench"
+            );
+        }
+
+        // Every ground-level Fillmore & Geary walk polyline must stay strictly outside the trench at all samples.
+        for (name, path) in [
+            ("FG_NW_GEARY_WB_WALK", FG_NW_GEARY_WB_WALK),
+            ("FG_NE_GEARY_WB_WALK", FG_NE_GEARY_WB_WALK),
+            ("FG_SW_GEARY_EB_WALK", FG_SW_GEARY_EB_WALK),
+            ("FG_SE_GEARY_EB_WALK", FG_SE_GEARY_EB_WALK),
+            ("FG_NW_FILLMORE_WALK", FG_NW_FILLMORE_WALK),
+            ("FG_NE_FILLMORE_WALK", FG_NE_FILLMORE_WALK),
+        ] {
+            for k in 0..=20 {
+                let t = k as f64 / 20.0;
+                let raw = [
+                    path[0][0] + (path[1][0] - path[0][0]) * t,
+                    path[0][1] + (path[1][1] - path[0][1]) * t,
+                ];
+                assert!(
+                    !in_geary_trench_raw(raw),
+                    "{name} sample t={t:.2} at {raw:?} must stay outside depressed Geary trench"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fillmore_bridge_deck_guard_rejects_trench_floor_and_probes_outer_edge() {
+        let paths = eo_data::DataPaths::discover().expect("repo paths");
+        let elev = eo_data::ElevationGrid::load(&paths).expect("sf-elevation.bin.gz");
+        let ground = Ground::Elevation(std::sync::Arc::new(elev));
+        let mid_raw = [-1200.62, -702.55];
+        let [mx, mz] = plan(mid_raw);
+        let low_y = (32.0 * eo_data::groundscale::height_scale()) as f32;
+        let high_y = (38.3 * eo_data::groundscale::height_scale()) as f32;
+        let make_deck = |y: f32, hw: f64| {
+            let a = plan(FILLMORE_BRIDGE_WEST_WALK[0]);
+            let b = plan(FILLMORE_BRIDGE_WEST_WALK[1]);
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dz);
+            let hws = hw * eo_data::groundscale::scale();
+            let (rx, rz) = (-dz / l * hws, dx / l * hws);
+            let p0 = [(a[0] - rx) as f32, y, (a[1] - rz) as f32];
+            let p1 = [(a[0] + rx) as f32, y, (a[1] + rz) as f32];
+            let p2 = [(b[0] + rx) as f32, y, (b[1] + rz) as f32];
+            let p3 = [(b[0] - rx) as f32, y, (b[1] - rz) as f32];
+            Decks::new(vec![[p0, p1, p2], [p0, p2, p3]])
+        };
+        // No deck or a low 32 m trench-floor deck must be rejected by `fillmore_bridge_deck_y`.
+        assert!(fillmore_bridge_deck_y(&ground, None, mx, mz).is_none());
+        let low_deck = make_deck(low_y, 2.0);
+        assert!(fillmore_bridge_deck_y(&ground, Some(&low_deck), mx, mz).is_none());
+
+        // Elevated 38.3 m bridge sidewalk deck resolves cleanly and outer-edge probe respects the +0.35 m margin.
+        let high_deck = make_deck(high_y, 1.5);
+        let y = fillmore_bridge_deck_y(&ground, Some(&high_deck), mx, mz).expect("elevated bridge deck");
+        assert!((y - high_y as f64).abs() < 1e-3);
+        let west_outward = [-0.9869, 0.1615];
+        let probed = probe_bridge_deck_offset(
+            &ground,
+            Some(&high_deck),
+            mid_raw,
+            west_outward,
+            &[1.40, 1.05, 0.70],
+        )
+        .expect("probed outer edge inside 1.5 m half-width");
+        // 1.40 + 0.35 = 1.75 > 1.50 (rejected), so probe must pick 1.05 (1.05 + 0.35 = 1.40 <= 1.50).
+        let off = (probed[0] - mid_raw[0]) * west_outward[0] + (probed[1] - mid_raw[1]) * west_outward[1];
+        assert!((off - 1.05).abs() < 1e-3, "expected outer probe at 1.05 m, got {off:.3} m");
+    }
+
+    #[test]
+    fn fillmore_geary_emits_bridge_deck_and_frontage_life_with_no_lounge_fallback() {
+        let people = eo_agents::library::PeopleSource::from_env();
+        if matches!(people, eo_agents::library::PeopleSource::Off) {
+            eprintln!("corridor_life: no Rocketbox copy in external/people; skipped");
+            return;
+        }
+        let paths = eo_data::DataPaths::discover().expect("repo paths");
+        let city = eo_data::City::load(&paths).expect("sf-city.json.gz");
+        let elev = eo_data::ElevationGrid::load(&paths).expect("sf-elevation.bin.gz");
+        let ground = Ground::Elevation(std::sync::Arc::new(elev));
+        let rings: Vec<Vec<[f64; 2]>> = city
+            .buildings
+            .iter()
+            .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+            .collect();
+        let bldgs = eo_street::BuildingIndex::new(rings);
+
+        // Build synthetic Fillmore Bridge West & East sidewalk decks at elevated y = 38.3 m
+        // (`hw = 2.0 m` around `1392188645` and `1392188646`) to verify elevated deck grounding.
+        let deck_y = (38.3 * eo_data::groundscale::height_scale()) as f32;
+        let mut tris: Vec<[[f32; 3]; 3]> = Vec::new();
+        for walk in [FILLMORE_BRIDGE_WEST_WALK, FILLMORE_BRIDGE_EAST_WALK] {
+            let a = plan(walk[0]);
+            let b = plan(walk[1]);
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dz);
+            let hw = 2.0 * eo_data::groundscale::scale();
+            let (rx, rz) = (-dz / l * hw, dx / l * hw);
+            let p0 = [(a[0] - rx) as f32, deck_y, (a[1] - rz) as f32];
+            let p1 = [(a[0] + rx) as f32, deck_y, (a[1] + rz) as f32];
+            let p2 = [(b[0] + rx) as f32, deck_y, (b[1] + rz) as f32];
+            let p3 = [(b[0] - rx) as f32, deck_y, (b[1] - rz) as f32];
+            tris.push([p0, p1, p2]);
+            tris.push([p0, p2, p3]);
+        }
+        let bridge_decks = Decks::new(tris);
+
+        // Verify both default (`lounge_motions = true`) and `--no-lounge` (`lounge_motions = false`).
+        for lounge_on in [true, false] {
+            let cook = eo_agents::library::CookOptions {
+                steady_heads: true,
+                more_idles: true,
+                realistic_gait: true,
+                corridor_life: true,
+                lounge_motions: lounge_on,
+                ..Default::default()
+            };
+            let lib = eo_agents::library::Library::load_opts(
+                &paths.repo_root,
+                Some(&eo_assets::default_cache_dir()),
+                &people,
+                cook,
+            )
+            .expect("cook agent library for Fillmore/Geary");
+
+            // Check `standing_pose` handles all bridge/bus-stop families cleanly with or without lounge.
+            for fam in [
+                Family::SitBench,
+                Family::SitBenchPhone,
+                Family::LeanWall,
+                Family::PhoneBrowse,
+                Family::Call,
+                Family::Photo,
+                Family::Wait,
+            ] {
+                let (slot, phase) = standing_pose(&lib, fam, "fg-test", 2.5, 0.3);
+                assert!(phase.is_finite() && (0.0..=1.0).contains(&phase), "lounge={lounge_on} fam={fam:?} phase={phase}");
+                assert!((slot as usize) < lib.meta.clip_seconds.len(), "lounge={lounge_on} fam={fam:?} valid clip slot");
+            }
+
+            set_enabled(true);
+            let c = plan(FILLMORE_GEARY_CENTER_RAW);
+            let focus = [c[0] + 45.0, c[1] + 45.0, 0.0];
+
+            // 1. Without bridge decks (`decks = None`): bridge spawns skip cleanly; zero people in trench!
+            let mut out_ground = Vec::new();
+            append_people(&lib, &ground, None, focus, 3.0, &mut out_ground);
+            let ground_people: Vec<&GpuAgent> = out_ground
+                .iter()
+                .filter(|a| lib.models.get(a.model as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON))
+                .collect();
+            assert!(
+                ground_people.len() >= 25,
+                "lounge={lounge_on}: expected >= 25 ground frontage people, got {}",
+                ground_people.len()
+            );
+            let inv_s = 1.0 / eo_data::groundscale::scale().max(0.5);
+            for a in &ground_people {
+                let raw = [a.pos[0] as f64 * inv_s, a.pos[2] as f64 * inv_s];
+                assert!(
+                    !in_geary_trench_raw(raw),
+                    "lounge={lounge_on}: ground person at {raw:?} (y={:.2}) dropped into Geary trench!",
+                    a.pos[1]
+                );
+                assert!(
+                    f64::from(a.pos[1]) > fillmore_bridge_min_y(),
+                    "lounge={lounge_on}: ground person at {raw:?} y={:.2} must sit on upper frontage (> 35 m)",
+                    a.pos[1]
+                );
+                assert!(
+                    !bldgs.contains(a.pos[0] as f64, a.pos[2] as f64),
+                    "lounge={lounge_on}: person at ({:.1}, {:.1}) clipped into building",
+                    a.pos[0], a.pos[2]
+                );
+            }
+
+            // 2. With Fillmore Bridge decks loaded: elevated bridge walkers, jogger, bulldog + leash,
+            //    railing spectators, and Muni 22 bus-stop commuters all emit cleanly on deck_y!
+            let mut out_full = Vec::new();
+            append_people(&lib, &ground, Some(&bridge_decks), focus, 3.0, &mut out_full);
+            let full_people: Vec<&GpuAgent> = out_full
+                .iter()
+                .filter(|a| lib.models.get(a.model as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON))
+                .collect();
+            let bridge_added = full_people.len().saturating_sub(ground_people.len());
+            assert!(
+                bridge_added >= 16,
+                "lounge={lounge_on}: expected >= 16 Fillmore Bridge people when bridge decks loaded, got {bridge_added}"
+            );
+            let has_dog = out_full
+                .iter()
+                .any(|a| lib.creature(eo_agents::creatures::BULLDOG.name).is_some_and(|d| d.model == a.model));
+            let has_leash = out_full.iter().any(|a| Some(a.model) == lib.meta.leash_model);
+            assert!(has_dog && has_leash, "lounge={lounge_on}: expected leashed French bulldog on Fillmore Bridge");
+            for a in &full_people {
+                assert!(
+                    f64::from(a.pos[1]) > fillmore_bridge_min_y(),
+                    "lounge={lounge_on}: Fillmore/Geary person y={:.2} must never drop into trench",
+                    a.pos[1]
+                );
+                assert!(
+                    !bldgs.contains(a.pos[0] as f64, a.pos[2] as f64),
+                    "lounge={lounge_on}: person at ({:.1}, {:.1}) clipped into building",
+                    a.pos[0], a.pos[2]
+                );
+            }
+
+            // 3. Kill switch `--no-corridor-life` emits zero agents at Fillmore/Geary.
+            set_enabled(false);
+            let mut out_off = Vec::new();
+            append_people(&lib, &ground, Some(&bridge_decks), focus, 3.0, &mut out_off);
+            assert!(out_off.is_empty(), "--no-corridor-life must emit zero agents at Fillmore/Geary");
+        }
+        clear_override();
     }
 }

@@ -966,6 +966,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         );
     }
     eo_render::cc0::set_uv4k_materials(uv4k_keys);
+    if eo_landmarks::fillmore_geary_detail::enabled() {
+        eo_render::cc0::append_uv4k_materials(
+            eo_render::cc0::FILLMORE_GEARY_UV4K_KEYS.iter().map(|s| (*s).to_string()),
+        );
+    }
     if let Some(t) = &world.station_textures {
         let (axis, table) = t.resolve(|set| eo_render::cc0::layer_of(set));
         eprintln!("subway: {} of {} station materials textured from the CC0 sets", table.len(), t.sets().count());
