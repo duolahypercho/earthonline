@@ -6606,10 +6606,12 @@ impl LookGpu {
         let clamped: Vec<_> = volumes.iter().take(crate::interior_volumes::MAX_INTERIOR_VOLUMES)
             .map(|v| v.for_lighting(self.compiled.enclosed_light))
             .collect();
+        // Keep the table and the selection used for draw limits in sync.
+        let mut rooms = self.interior_volumes.lock().unwrap();
         if !clamped.is_empty() {
             queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(&clamped));
         }
-        *self.interior_volumes.lock().unwrap() = clamped;
+        *rooms = clamped;
         *self.interior_volumes_active_mask.lock().unwrap() = None;
         *self.interior_enclosure_synced.lock().unwrap() = None;
     }
@@ -6617,6 +6619,14 @@ impl LookGpu {
     /// Storage buffer holding the active `InteriorVolume` table (shared with `RtScene` and `RtComposite`).
     pub fn interior_volumes_buffer(&self) -> &wgpu::Buffer {
         &self.interior_volumes_buf
+    }
+
+    /// Match the explicit room table and selection uploaded to the city cull.
+    /// A legacy enclosure or a pending update keeps the regular draw bounds.
+    pub(crate) fn with_active_interiors<T>(&self, f: impl FnOnce(&[crate::interior_volumes::InteriorVolume], u64) -> T) -> Option<T> {
+        let rooms = self.interior_volumes.lock().unwrap();
+        let mask = self.interior_volumes_active_mask.lock().unwrap().as_ref()?.0;
+        Some(f(&rooms, mask))
     }
 
     /// Number of explicitly uploaded interior volumes (clamped to `MAX_INTERIOR_VOLUMES`).

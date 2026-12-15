@@ -987,36 +987,46 @@ impl Counts {
     /// At the end of the frame's commands: copy every count buffer into a free
     /// read-back (none free: this frame is not read back).
     pub fn encode_copies(&self, enc: &mut wgpu::CommandEncoder) {
+        self.encode_copies_with_limits(enc, None);
+    }
+
+    /// Draw statistics and overflow checks use the counts actually issued.
+    /// Motion prediction keeps the original reserves, which still have to
+    /// cover a different selection of rooms or newly streamed objects.
+    pub(crate) fn encode_copies_with_limits(&self, enc: &mut wgpu::CommandEncoder, issued: Option<(&CountedLists, &[u32])>) {
         let mut guard = self.state.lock().unwrap();
         let st = &mut *guard;
         let (seq, step) = (st.seq, st.step);
         st.seq += 1;
-        for e in st.entries.iter_mut() {
+        for (id, e) in st.entries.iter_mut().enumerate() {
             if !e.active {
                 continue;
             }
-            // Record what was actually encoded, after any recovery cull.
-            if e.lists.iter().zip(&e.stats.bounds).all(|(l, b)| l.max == *b) {
+            let bounds = match issued {
+                Some((lists, actual)) if lists.id == id => &actual[..e.lists.len()],
+                _ => e.stats.bounds.as_slice(),
+            };
+            if e.lists.iter().zip(bounds).all(|(l, b)| l.max == *b) {
                 e.stats.full_frames += 1;
             }
-            for (peak, bound) in e.stats.peak_bounds.iter_mut().zip(&e.stats.bounds) {
+            for (peak, bound) in e.stats.peak_bounds.iter_mut().zip(bounds) {
                 *peak = (*peak).max(*bound);
             }
             e.stats.frames += 1;
-            for (sum, bound) in e.stats.encoded.iter_mut().zip(&e.stats.bounds) {
+            for (sum, bound) in e.stats.encoded.iter_mut().zip(bounds) {
                 *sum += *bound as u64;
             }
             e.full_left = e.full_left.saturating_sub(1);
             e.stats.steady_frames += e.steady as u64;
             e.stats.chained_frames += e.chained as u64;
-            let bounds = e.stats.bounds.clone();
-            e.log.push_back(Frame { seq, bounds: bounds.clone(), occlusion: step.is_some_and(|s| s.occlusion), quiet: step.is_some_and(|s| s.quiet) });
+            e.log.push_back(Frame { seq, bounds: e.stats.bounds.clone(), occlusion: step.is_some_and(|s| s.occlusion), quiet: step.is_some_and(|s| s.quiet) });
             if e.log.len() > LOG_FRAMES {
                 e.log.pop_front();
             }
             if let Some(rb) = e.readbacks.iter_mut().find(|rb| rb.stage.load(Ordering::Acquire) == FREE) {
                 enc.copy_buffer_to_buffer(&e.counts, 0, &rb.buf, 0, e.copy_bytes);
-                rb.bounds = bounds;
+                rb.bounds.clear();
+                rb.bounds.extend_from_slice(bounds);
                 rb.seq = seq;
                 rb.turn = step.map_or(-1.0, |s| s.turn);
                 rb.step = step.map_or(-1.0, |s| s.step);
@@ -1069,6 +1079,15 @@ impl CountedLists {
         let e = &mut st.entries[self.id];
         e.recovered_bounds = None;
         e.recovered_added = 0;
+    }
+
+    /// Snapshot a complete set of bounds without locking per draw.
+    pub(crate) fn bounds<const N: usize>(&self) -> [u32; N] {
+        let state = self.counts.state.lock().unwrap();
+        let bounds = &state.entries[self.id].stats.bounds;
+        let mut out = [0; N];
+        out[..bounds.len()].copy_from_slice(bounds);
+        out
     }
 
     /// This frame's bound of list `list` (in registration order).
