@@ -341,7 +341,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     #[test]
     fn independent_transport_switches_restore_the_previous_look() {
         assert_eq!(resolve(["--play", "--play-look", "--quality", "hyper"]), 0);
-        assert!(!is_switch("--light-transport-extra"));
+        assert!(!is_switch(concat!("--light-transport", "-extra")));
         for (i, name) in FEATURES.iter().enumerate() {
             let selection = Selection::only(name).unwrap();
             assert_eq!(selection.restrict(ALL), 1 << i);

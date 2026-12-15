@@ -2698,6 +2698,8 @@ mod tests {
         let kit = eo_assets::kit::KitLibrary::load().expect("kit");
         let mut mt = MaterialTable::new();
         let make_mat = |name: &str, metallic: f32, roughness: f32| eo_assets::glb::CookedMaterial {
+            extensions: Default::default(),
+            extension_maps: Vec::new(),
             name: name.into(),
             base_color: [0.35, 0.32, 0.28, 1.0],
             metallic,
