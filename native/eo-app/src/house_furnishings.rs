@@ -225,11 +225,24 @@ pub struct InteractiveSeat {
     pub pick_max: [f64; 3],
 }
 
+/// (`--doelger-blueprint`) Interactive street-facing wrought-iron entry gate (Sunset tunnel arch).
+#[derive(Clone, Debug)]
+pub struct DynamicEntryGate {
+    pub hinge: [f64; 3],
+    pub closed_centre: [f64; 3],
+    pub half: [f64; 3],
+    pub closed_yaw: f64,
+    pub swing_rad: f64,
+    pub handle_world: [f64; 3],
+    pub spans: Vec<DynamicVertSpan>,
+}
+
 /// Dynamic vertex spans and interactive prop descriptors emitted by `StuccoHouseInterior::append`.
 #[derive(Clone, Debug, Default)]
 pub struct StuccoHouseDynamic {
     pub building: u32,
     pub front_door: Option<DynamicFrontDoorLiner>,
+    pub entry_gate: Option<DynamicEntryGate>,
     pub interior_doors: Vec<DynamicInteriorDoor>,
     pub garage_door: Option<DynamicGarageDoor>,
     pub wall_button: Option<DynamicWallButton>,

@@ -134,6 +134,68 @@ pub struct Interior {
     /// (`--house-interior-detail`) Hinged interior room doors built closed in their frames for
     /// smooth interactive open/close animation and dynamic blocking collision.
     pub interactive_doors: Vec<InteractiveDoor>,
+    /// (`--doelger-blueprint`) Open-sky roof cutouts (center patio, entry lightwell, skylights).
+    pub sky_cutouts: Vec<SkyCutout>,
+    /// (`--doelger-blueprint`) Vertical glass facets harvested from curved/canted projecting bays.
+    pub bay_glass_facets: Vec<BayGlassFacet>,
+    /// (`--doelger-blueprint`) Arched interior openings (living-dining scalloped arch, foyer arch).
+    pub arched_passages: Vec<ArchedPassage>,
+    /// (`--doelger-blueprint`) Coved plaster ceilings and crown lines.
+    pub coved_rooms: Vec<CovedRoom>,
+    /// (`--doelger-blueprint`) Split-bath barrel-vaulted tub alcove & tiled walk-in shower envelopes.
+    pub bath_vaults: Vec<BathVault>,
+}
+
+/// (`--doelger-blueprint`) An open-sky roof cutout (center patio, entry stair lightwell, or skylight)
+/// in the front door's basis `(s0, s1, w0, w1)`.
+#[derive(Clone, Copy, Debug)]
+pub struct SkyCutout {
+    pub rect: [f64; 4],
+    pub is_skylight: bool,
+    pub frosted: bool,
+    pub roof_y: f64,
+}
+
+/// (`--doelger-blueprint`) One vertical glazing facet harvested from a curved/canted projecting bay
+/// (`Shape::Prism` or `Shape::Box` glass part), stored in world XZ endpoints plus vertical span.
+#[derive(Clone, Copy, Debug)]
+pub struct BayGlassFacet {
+    pub p0: [f64; 2],
+    pub p1: [f64; 2],
+    pub y0: f64,
+    pub y1: f64,
+    pub outward_xz: [f64; 2],
+}
+
+/// (`--doelger-blueprint`) An arched interior doorway/passage (e.g., 2.70 m scalloped dining arch).
+#[derive(Clone, Copy, Debug)]
+pub struct ArchedPassage {
+    pub basis: eo_kit::frame::Basis,
+    pub center_sw: [f64; 2],
+    pub along_s: bool,
+    pub width: f64,
+    pub y0: f64,
+    pub y1: f64,
+    pub wall_thick: f64,
+    pub scalloped: bool,
+}
+
+/// (`--doelger-blueprint`) A room with a coved plaster ceiling and picture-rail/crown line.
+#[derive(Clone, Copy, Debug)]
+pub struct CovedRoom {
+    pub rect: [f64; 4],
+    pub ceiling_y: f64,
+    pub cove_drop_m: f64,
+    pub crown_y: f64,
+}
+
+/// (`--doelger-blueprint`) San Francisco split-bath barrel-vaulted tub alcove & tiled shower envelope.
+#[derive(Clone, Copy, Debug)]
+pub struct BathVault {
+    pub tub_rect: [f64; 4],
+    pub shower_rect: [f64; 4],
+    pub floor_y: f64,
+    pub ceiling_y: f64,
 }
 
 /// (`--house-interior-detail`) One interior room door's exact closed geometry, hinge pivot,
@@ -325,6 +387,8 @@ pub struct KitEntry {
     pub ring: Vec<[f64; 2]>,
     /// Its floors and stairs.
     pub interior: Interior,
+    /// (`--doelger-blueprint`) Optional street-facing wrought-iron entry gate (Sunset tunnel arch).
+    pub entry_gate: Option<eo_kit::doors::EntryGate>,
 }
 
 fn sloped_walk_quad(out: &mut Vec<Tri>, p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], p3: [f64; 3]) {
@@ -896,6 +960,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     let tip = [leaf_mid[0] - hx, leaf_mid[1] - hz];
     let turned = [tip[1], -tip[0]]; // a positive quarter turn about +y: (x, z) -> (z, -x)
     let swing = if turned[0] * -bs.n[0] + turned[1] * -bs.n[1] >= 0.0 { 1.0 } else { -1.0 };
+    let entry_gate = eo_kit::doors::entry_gate(&planned.plan);
     Some(KitEntry {
         building: b,
         floor,
@@ -913,5 +978,6 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         ring,
         door,
         interior: inner,
+        entry_gate,
     })
 }

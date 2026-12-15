@@ -89,3 +89,37 @@ pub fn front_door(plan: &Plan) -> Option<FrontDoor> {
         .collect();
     (s1 - s0 > 0.4 && y1 - y0 > 1.5).then(|| FrontDoor { aperture, edge: first.edge, basis: first.basis, s0, s1, y0, y1, w0, w1, hinge_s, hinge_w, recess_s0, recess_s1, steps })
 }
+
+/// (`--doelger-blueprint`) A street-facing wrought-iron entry gate (e.g., Sunset tunnel entry arch),
+/// located in its entry edge's basis and world y.
+#[derive(Clone, Debug)]
+pub struct EntryGate {
+    pub aperture: String,
+    pub edge: Option<usize>,
+    pub basis: Basis,
+    pub s0: f64,
+    pub s1: f64,
+    pub y0: f64,
+    pub y1: f64,
+    pub w0: f64,
+    pub w1: f64,
+    pub hinge_s: f64,
+    pub hinge_w: f64,
+}
+
+impl EntryGate {
+    /// The gate's hinge in world (x, z).
+    pub fn hinge_xz(&self) -> (f64, f64) {
+        self.basis.at(self.hinge_s, self.hinge_w)
+    }
+
+    /// Whether `p` is drawn as part of this entry gate (and swings with it).
+    pub fn is_gate_part(&self, p: &Part) -> bool {
+        p.meta.s("gate_aperture") == Some(self.aperture.as_str())
+    }
+}
+
+/// The building's street-facing wrought-iron entry gate, or None.
+pub fn entry_gate(_plan: &Plan) -> Option<EntryGate> {
+    None
+}

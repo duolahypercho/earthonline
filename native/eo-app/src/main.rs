@@ -2203,6 +2203,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
         "--house-interior-detail" | "--no-house-interior-detail" => eo_render::enterable::set_house_interior_detail(flag == "--house-interior-detail"),
+        "--doelger-blueprint" | "--no-doelger-blueprint" => eo_kit::house_plans::set_doelger_blueprint(flag == "--doelger-blueprint"),
         // (off by default everywhere) foundation skirts with their sides' outward normals (eo-render scene.rs)
         "--skirt-normals" | "--no-skirt-normals" => eo_render::scene::set_skirt_normals(flag == "--skirt-normals"),
         _ => return false,

@@ -9,6 +9,25 @@
 
 use serde::Deserialize;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// (`--doelger-blueprint` / `--no-doelger-blueprint`, default `true`) 1940s Outer Sunset
+/// Henry Doelger master floor-plan & architectural blueprint (gated with `open_bay_windows()`
+/// so non-enterable and default benchmark modes remain unaffected; `--no-doelger-blueprint`
+/// restores the legacy `sunset-classic` plan and `stucco_row` layout 1:1).
+static DOELGER_BLUEPRINT: AtomicBool = AtomicBool::new(true);
+
+pub fn set_doelger_blueprint(on: bool) {
+    DOELGER_BLUEPRINT.store(on, Ordering::Relaxed);
+}
+
+pub fn doelger_blueprint() -> bool {
+    DOELGER_BLUEPRINT.load(Ordering::Relaxed)
+}
+
+pub fn doelger_active() -> bool {
+    doelger_blueprint() && crate::archetypes::stucco_row::open_bay_windows()
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct HousePlan {
@@ -48,6 +67,65 @@ pub struct Level {
     pub doors: Vec<Door>,
     #[serde(default)]
     pub stairs: Vec<Stair>,
+    #[serde(default)]
+    pub windows: Vec<PlanWindow>,
+    #[serde(default)]
+    pub skylights: Vec<Skylight>,
+    #[serde(default)]
+    pub bays: Vec<ProjectingBay>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PlanWindow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub room: String,
+    #[serde(default)]
+    pub wall: String,
+    #[serde(default)]
+    pub at: Vec<f64>,
+    #[serde(default)]
+    pub width_m: f64,
+    #[serde(default)]
+    pub sill_m: f64,
+    #[serde(default)]
+    pub head_m: f64,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub faces: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Skylight {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub room: String,
+    pub rect: [f64; 4],
+    #[serde(default)]
+    pub frosted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProjectingBay {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub room: String,
+    #[serde(default)]
+    pub wall: String,
+    pub span_m: [f64; 2],
+    #[serde(default)]
+    pub depth_m: f64,
+    /// `"curved-5"` or `"canted-3"`.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub sill_m: f64,
+    #[serde(default)]
+    pub head_m: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -56,12 +134,31 @@ pub struct Room {
     pub kind: String,
     /// x0, y0, x1, y1 (m).
     pub rect: [f64; 4],
+    /// True when the room is open to the sky (e.g., open-air center patio or lightwell).
+    #[serde(default)]
+    pub open_to_sky: bool,
+    /// Optional coved-ceiling drop height (m) for 1940s plaster coves.
+    #[serde(default)]
+    pub ceiling_cove_m: Option<f64>,
+    /// Additional rectangles joined to `rect` for L-shaped unified rooms.
+    #[serde(default)]
+    pub extra_rects: Vec<[f64; 4]>,
 }
 
 impl Room {
     /// A room open through its floor and ceiling (a stair's upper void, a recess, a light well).
     pub fn is_void(&self) -> bool {
         self.kind == "lightwell" || self.id.contains("recess") || self.id.contains("void")
+    }
+
+    /// All rectangles forming this room (`rect` followed by `extra_rects`).
+    pub fn all_rects(&self) -> impl Iterator<Item = [f64; 4]> + '_ {
+        std::iter::once(self.rect).chain(self.extra_rects.iter().copied())
+    }
+
+    /// Whether this room is open to the sky (open-air center patio or lightwell).
+    pub fn is_open_sky(&self) -> bool {
+        self.open_to_sky || self.kind == "patio" || self.kind == "lightwell"
     }
 }
 
@@ -87,6 +184,9 @@ pub struct Door {
     pub height_m: Option<f64>,
     #[serde(default)]
     pub swing_into: Option<String>,
+    /// Optional doorway style (e.g., `Some("arched")` for scalloped dining/foyer arches).
+    #[serde(default)]
+    pub style: Option<String>,
 }
 
 fn default_door_width() -> f64 {

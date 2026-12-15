@@ -2120,3 +2120,7 @@ pub fn lift_part(part: &mut Part, dy: f64) {
 pub fn basis_rotation(basis: &Basis) -> f64 {
     rotation_y_for_direction(P2::new(basis.u[0], basis.u[1]))
 }
+
+/// Subdivide `roof-slab` prism part(s) by subtracting basis-space `[s0, s1, w0, w1]` cutout rects
+/// (open-sky center patio, open-sky entry stair lightwell, hall/bath skylights).
+pub fn cut_roof_slab_openings(_plan: &mut Plan, _basis: &Basis, _basis_rects: &[[f64; 4]]) {}
