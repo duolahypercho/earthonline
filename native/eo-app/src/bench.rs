@@ -2591,7 +2591,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["pool_return"] = serde_json::json!(eo_render::look::shader_features().pool_return_active());
     out["cluster_fit"] = serde_json::json!(eo_render::look::shader_features().cluster_fit_active());
     out["true_lamp_colour"] = serde_json::json!(eo_render::look::shader_features().true_lamp_colour_active());
-    out["visible_bounce"] = serde_json::json!(crate::last_switch("visible-bounce").unwrap_or(false));
+    out["visible_bounce"] = serde_json::json!(eo_render::look::shader_features().visible_bounce);
     out["sky_transport"] = serde_json::json!(eo_render::look::shader_features().sky_transport);
     // what the shaders were compiled with, as `optics.shader_features` reports it (models.rs): the grain
     // limiter only where the camera has it, the cache's two only with the compact cache on a device with ray queries
