@@ -3675,6 +3675,7 @@ pub fn plan_tile(w: &PropsWorld, key: (i32, i32)) -> OverheadTile {
 /// `plan_tile`, with what keeping clear of the structures did there.
 pub fn plan_tile_stats(w: &PropsWorld, key: (i32, i32)) -> (OverheadTile, crate::clearance::ClearStats) {
     let mut t = shared(w).plan_tile(w, key);
+    crate::fillmore_geary_props::plan_bridge_catenary(w, key, w.clear_structures(), &mut t);
     let mut stats = crate::clearance::ClearStats::default();
     if let Some(s) = w.clear_structures() {
         crate::clearance::clear_overhead(w, s, key, &mut t, &mut stats);

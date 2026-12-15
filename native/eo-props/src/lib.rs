@@ -33,6 +33,7 @@ pub mod boats; // moored boats at the floating docks' berths (eo-app `--no-boats
 pub mod clearance;
 pub mod data;
 pub mod embarcadero_props; // Embarcadero teal double-globe lamps, Ferry café patios, circular grates & plaza exclusion
+pub mod fillmore_geary_props; // Fillmore St Bridge & Geary Blvd native DataSF trees, grates, SFMTA meters, bike racks, L4 lamps & catenary
 pub mod market_street_props; // Market Street Path of Gold lamps, cast-iron tree grates & furnishing line (`--no-market-street-detail`)
 pub mod eztree;
 pub mod furniture;
@@ -771,12 +772,15 @@ impl PropsWorld {
             // Emit Fillmore St Bridge / Geary Blvd underpass CA MUTCD `14'-0"` low-clearance
             // diamonds & expressway gore signs in standard `--play-look` too (honoring
             // `--no-fillmore-geary-detail` cleanly when `--streetscape` is off).
-            if eo_landmarks::fillmore_geary_detail::enabled() {
+            if fillmore_geary_props::enabled() {
                 self.plan_streetscape_corridor_hardware(key, clear, &mut out);
             }
         }
         // (`--vlog-street-assets`) citywide SF street-vlog hero props & maximized shipped prop reuse.
         vlog_street_props::plan_tile(self, key, clear, &mut out);
+        // Fillmore St Bridge & Geary Blvd (Steiner to Webster) native DataSF trees, grates,
+        // SFMTA color-capped meters, bike racks, 4K transit furniture & L4 streetlights.
+        fillmore_geary_props::plan_tile(self, key, clear, &mut out);
         if self.street.switchbacks_active() && self.street.has_switchback_candidate_tile(key) {
             out.props.retain(|p| {
                 let clear_r = match p.model {
@@ -822,7 +826,7 @@ impl PropsWorld {
         out: &mut TilePlacement,
     ) {
         let streetscape = self.street.o.streetscape;
-        let fillmore_geary_signs = streetscape || eo_landmarks::fillmore_geary_detail::enabled();
+        let fillmore_geary_signs = streetscape || fillmore_geary_props::enabled();
         if !streetscape && !fillmore_geary_signs {
             return;
         }

@@ -157,7 +157,8 @@ pub fn entry_basins(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<Pro
         // tree basins (`valencia_18th` Pin ④, `market_vanness` Pin ③), sized strictly from
         // `street-tree-basin-sf` (`[across, along]`) relative to `TREE_GRATE_RADIUS_M`.
         let market_grate = crate::market_street_props::enabled() && crate::market_street_props::is_market_corridor_entry(w, e);
-        if (o.streetscape && is_commercial_grate_corridor(w, e, walk_surveyed)) || market_grate {
+        let fillmore_geary_grate = crate::fillmore_geary_props::enabled() && crate::fillmore_geary_props::is_corridor_entry(w, e);
+        if (o.streetscape && is_commercial_grate_corridor(w, e, walk_surveyed)) || market_grate || fillmore_geary_grate {
             let grate_d = 2.0 * crate::embarcadero_props::TREE_GRATE_RADIUS_M;
             let (sx, sz) = if market_grate {
                 // Keep circular Market Street cast-iron tree grates 1:1 circular inside `street-tree-basin-sf`.
