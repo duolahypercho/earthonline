@@ -73,6 +73,46 @@ def optics(palette):
         palette[label]["pbrMetallicRoughness"]["baseColorFactor"] = rgba
 
 
+def front_wing(p, faces):
+    """Join the apron to the wheel arch by height on the Lagoon stamp."""
+    grid = np.arange(len(p)).reshape(69, 110)
+    tri = faces.reshape(-1, 3)
+    # Across each end of the arch the first row steps up from the sill
+    # to the hub. Connecting equal row numbers creates 130 mm slivers.
+    columns = tri % grid.shape[1]
+    keep = ~np.isin(columns, [12, 98]).any(axis=1)
+    strips = []
+    for edge, arch, outer in [(12, 13, 11), (98, 97, 99)]:
+        apron = grid[:, edge]
+        low = apron[p[apron, 1] < p[arch, 1]]
+        a = grid[:, outer]
+        b = np.concatenate((low, grid[:, arch]))
+        if edge > arch:
+            a, b = b, a
+        # Advance the lower of the two edges, keeping both boundaries.
+        i = j = 0
+        while i + 1 < len(a) or j + 1 < len(b):
+            left = j + 1 == len(b) or (
+                i + 1 < len(a) and p[a[i + 1], 1] < p[b[j + 1], 1]
+            )
+            strips.append([a[i], b[j], a[i + 1] if left else b[j + 1]])
+            i += int(left)
+            j += int(not left)
+    patch = np.asarray(strips, dtype=np.uint32)
+    if p[0, 0] < 0:
+        patch = patch[:, ::-1]
+    tri = np.vstack((tri[keep], patch))
+    a, b, c = p[tri].transpose(1, 0, 2)
+    face = np.cross(b - a, c - a)
+    normals = np.zeros_like(p)
+    for corner in tri.T:
+        np.add.at(normals, corner, face)
+    ids, local = np.unique(tri, return_inverse=True)
+    normals = normals[ids]
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    return p[ids], normals, local.ravel().astype(np.uint32)
+
+
 def projector(p, n, idx):
     """Weld the lathe seam and poles before simplifying the projector domes."""
     pos, inverse = np.unique(p, axis=0, return_inverse=True)

@@ -229,6 +229,8 @@ def parts(key, file, fleet):
                 normals = normal[vertices]
                 if key == "compactHatch" and material == "VehicleHeadlamp":
                     p, normals, faces = lagoon.projector(p, normals, faces)
+                if key == "compactHatch" and name in ("Front wing L", "Front wing R"):
+                    p, normals, faces = lagoon.front_wing(p, faces)
                 out.append((node, material, name, p, normals, faces, size))
     return rig, out
 
