@@ -52,10 +52,10 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         label: None, layout: None, module: &module, entry_point: Some("probe"), compilation_options: Default::default(), cache: None,
     });
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: None, contents: bytemuck::bytes_of(&look), usage: wgpu::BufferUsages::UNIFORM,
+        label: None, contents: bytemuck::bytes_of(&look), usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
     let pixels = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: None, contents: bytemuck::cast_slice(&input), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        label: None, contents: bytemuck::cast_slice(&input), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
     });
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: None, size: pixels.size(), usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
@@ -67,16 +67,19 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             wgpu::BindGroupEntry { binding: 1, resource: pixels.as_entire_binding() },
         ],
     });
-    let mut enc = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = enc.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(input.len() as u32, 1, 1);
-    }
-    enc.copy_buffer_to_buffer(&pixels, 0, &read, 0, pixels.size());
-    ctx.queue.submit([enc.finish()]);
-    let out: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+    let run = || {
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(input.len() as u32, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&pixels, 0, &read, 0, pixels.size());
+        ctx.queue.submit([enc.finish()]);
+        bytemuck::pod_collect_to_vec::<_, [f32; 4]>(&crate::read_mapped(&ctx, &read).unwrap())
+    };
+    let out = run();
 
     for p in &out[..2] {
         assert_eq!(*p, [0.25, 0.5, 0.75, 1.]);
@@ -96,4 +99,18 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     // The colored excess over the graded white has the source's 4:2:1 ratio.
     let [r, g, b, _] = out[9].map(|c| c - out[4][0]);
     assert!(b > 0. && (r - 2. * g).abs() < 1e-5 && (g - 2. * b).abs() < 1e-5, "{out:?}");
+
+    // Changing paper white moves the diffuse patch. The same display
+    // peak must hold for the brightest patch at both ends of the slider.
+    for paper in [0.5, 1.5] {
+        look.post2[2] = paper;
+        look.shadow_tint[3] = 3.0 / paper;
+        ctx.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&look));
+        ctx.queue.write_buffer(&pixels, 0, bytemuck::cast_slice(&input));
+        let calibrated = run();
+        assert!((calibrated[3][0] - 0.214041 * paper).abs() < 1e-5);
+        assert!((calibrated[4][0] - paper).abs() < 1e-5);
+        assert!((2.99..=3.).contains(&calibrated[8][0]), "{calibrated:?}");
+        assert!(calibrated[4..9].windows(2).all(|p| p[0][0] < p[1][0]));
+    }
 }

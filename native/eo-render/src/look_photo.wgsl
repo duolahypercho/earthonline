@@ -204,8 +204,6 @@ fn photo_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let vig = 1.0 - smoothstep(0.12, 0.5, dot(cu, cu)) * look.post1.w;
     d = clamp(vivid * vig, vec3<f32>(0.0), vec3<f32>(1.0));
     // Display dither: triangular, +-1 step of 8-bit.
-    let amp = look.post2.y;
-    let n = hash(pos.xy, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
-    d = clamp(d + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
+    d = display_dither(d, pos.xy);
     return finish_output(d, x);
 }

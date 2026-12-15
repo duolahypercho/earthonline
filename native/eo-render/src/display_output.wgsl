@@ -6,7 +6,10 @@ fn display_linear(graded: vec3<f32>, exposed: vec3<f32>, peak: f32) -> vec3<f32>
         return graded;
     }
     let x = clamp(exposed, vec3<f32>(0.0), vec3<f32>(65504.0));
-    let brightest = max(1.0, max(x.r, max(x.g, x.b)));
+    let brightest = max(x.r, max(x.g, x.b));
+    if (brightest <= 1.0) {
+        return graded;
+    }
     let over = brightest - 1.0;
     let rise = over * (over / brightest);
     let room = peak - 1.0;

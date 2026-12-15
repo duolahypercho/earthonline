@@ -1252,7 +1252,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     if (cine.cam2.z > 1.5) {
         let t = clamp((log2(max(dot(c, CAM_LW) * e0, 1e-12)) + 16.0) / 26.0, 0.0, 1.0) * 255.0;
         var q = vec3<f32>(floor(t) / 255.0, fract(t), 0.0);
-        if (look.post2.z > 0.5) {
+        if (look.post2.z > 0.0) {
             q = from_srgb(q);
         }
         return vec4<f32>(q, 1.0);
@@ -1590,9 +1590,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     }
 // sf:end
     // Display dither: triangular, +-1 step of 8-bit (as `finish_color`).
-    let amp = look.post2.y;
-    let n = hash(pos, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
-    d = clamp(d + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
+    d = display_dither(d, pos);
     // (`EO_CAM_DEBUG=1`) the meter's state as bars along the top: the sun's energy (log2,
     // 0 .. 10), the meter's gain (log2, -4 .. +4 about the middle), its metered mean (-12 .. +2),
     // the local exposure's shadow compression (0 .. 1) and highlight compression (0 .. 2), the range's dark end

@@ -258,9 +258,7 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     var d = to_srgb(cam_hyper_tonemap(x, day));
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.
-    let amp = look.post2.y;
-    let n = hash(pos, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
-    d = clamp(d + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
+    d = display_dither(d, pos);
 
     let meter_overlay = cine.cam2.z > 0.5 && pos.y < 70.0;
     if (meter_overlay) {

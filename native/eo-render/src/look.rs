@@ -1886,6 +1886,7 @@ pub struct LookGpu {
     pub options: LookOptions,
     pub(crate) output_format: wgpu::TextureFormat,
     display_headroom: f32,
+    paper_white: f32,
     /// the shadow lists' ring guard margin, metres (f32 bits; `set_guard_move`).
     guard_move: std::sync::atomic::AtomicU32,
     object_count: u32,
@@ -6024,8 +6025,16 @@ impl LookGpu {
     /// Peak linear output relative to SDR white. Only a negotiated floating-point
     /// display or an explicit HDR capture can enable the extended shoulder.
     pub fn set_display_headroom(&mut self, peak: f32) {
+        self.set_display_calibration(peak, 1.0);
+    }
+
+    /// Both levels are in SDR whites. The shader spends only the range
+    /// between diffuse white and peak on highlights. No extra render pass.
+    pub fn set_display_calibration(&mut self, peak: f32, paper_white: f32) {
         if self.output_format == wgpu::TextureFormat::Rgba16Float {
-            self.display_headroom = if peak.is_finite() { peak.clamp(1.0, 65504.0) } else { 1.0 };
+            let peak = if peak.is_finite() { peak.clamp(1.0, 65504.0) } else { 1.0 };
+            self.paper_white = if paper_white.is_finite() { paper_white.clamp(0.5, peak.min(1.5)) } else { 1.0 };
+            self.display_headroom = peak / self.paper_white;
         }
     }
 
@@ -6415,6 +6424,7 @@ impl LookGpu {
             front_door_open: false,
             output_format: init.output_format,
             display_headroom: 0.0,
+            paper_white: 1.0,
             object_count: init.object_count,
             compact: init.compact,
             bounded: init.bounded,
@@ -8038,7 +8048,7 @@ impl LookGpu {
             post2: [
                 look.finish_density as f32,
                 if self.display_headroom > 0.0 { 0.0 } else { 1.0 / 255.0 },
-                f32::from(self.output_format.is_srgb() || self.display_headroom > 0.0),
+                if self.display_headroom > 0.0 { self.paper_white } else { f32::from(self.output_format.is_srgb()) },
                 (frame_index % 64) as f32,
             ],
             shadow_tint: v4(look.finish_shadow_tint, self.display_headroom as f64),
