@@ -50,6 +50,7 @@ pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitche
 }
 
 mod trace;
+mod walk_lens;
 mod train_view; // (--ride-train) on board, follow and nearest platform
 mod boarding_bench;
 mod bicycle_bench;
@@ -97,6 +98,7 @@ struct PlayOpts {
     ride_train: Option<usize>,
     spawn: Option<[f64; 3]>,
     interior_eye: bool,
+    walking_lens: walk_lens::WalkingLens,
     car_door_animation: bool,
     bench: bool,
     /// Frames per path (default: walk 7200, drive 3600).
@@ -615,11 +617,11 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         && !raw.iter().any(|s| s == "--no-boat-interiors");
     let mut g = PlayGlobals::default();
     let mut test_character = crate::test_characters::Options::default();
-    let mut o = PlayOpts { vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: Default::default(), capture_every: None, smooth_curb_step: false, real_time_clock: true };
     let interactive_play = raw.iter().any(|s| s == "--play") && !raw.iter().any(|s| s == "--bench");
     // The play look: interactive play always, `--play --bench` only when `--play-look` asks
     // (so the walk/drive bench can time the frame the player sees).
     let look_defaults = interactive_play || raw.iter().any(|s| s == "--play-look");
+    let mut o = PlayOpts { walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: Default::default(), capture_every: None, smooth_curb_step: false, real_time_clock: true };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
         play_tier(&mut tier)?;
@@ -1017,6 +1019,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 val()?;
             }
             "--low-camera" | "--default-camera" => {}
+            "--close-camera" | "--no-close-camera" | "--player-focus" | "--no-player-focus" => {} // WalkingLens::from_args
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             // canonical groups 18 & 26: rear yards and distant tree crowns (applied in `roofs_flags` / `PlayGlobals`),
             // plus `--species-lod` (applied in `roofs_flags`).
@@ -1494,9 +1497,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     if o.ride_train.is_some() {
         anyhow::ensure!(interactive_play && a.agents && o.render, "--ride-train requires interactive play with rendered agents");
         anyhow::ensure!(g.subway == Some(true) && flag_default(raw, "--trains", "--no-trains", true), "--ride-train requires --subway and --trains");
-        // The lens is a pipeline feature. Only an explicit ride at launch
-        // requests it by default. The cinematic camera still gates the effect.
-        a.look.anamorphic = flag_default(raw, "--anamorphic", "--no-anamorphic", true);
         a.look.rail_lighting = flag_default(raw, "--rail-lighting", "--no-rail-lighting", true);
     }
     if o.boat_drive {
@@ -1898,6 +1898,9 @@ fn play_look_defaults_with(
         }
     }
     // 10. Camera model under cinematic look (tone, white balance, lens halation, flare, print)
+    // The aperture shapes the existing defocus and metered flares. The extra
+    // cylindrical streak layer (--anamorphic-lens) stays independently selectable.
+    a.look.anamorphic = query("--anamorphic", "--no-anamorphic", None);
     a.look.sky.cine_camera = a.look.look.is_cinematic() && query("--cine-camera", "--no-cine-camera", None);
     if a.look.sky.cine_camera {
         let mut cb = 0u32;
@@ -2719,6 +2722,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let spawn_load_ms = t_spawn.elapsed().as_secs_f64() * 1e3;
         start.y = cw.arrival_y(start.x, start.z);
         let mut player = Player::new(start, yaw0);
+        player.on_foot_cam.close_follow = opts.walking_lens.close;
         player.character.smooth_curb_step = opts.smooth_curb_step;
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         player.spawn_config = replay.as_ref().map_or(config, |r| r.vehicle);
@@ -3380,6 +3384,8 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     rt.driver_eye = Some(cam.eye);
                     rt.pump(ctx, renderer, [pos.x, pos.z, player.yaw], dt);
                 }
+                let following = name == "walk_player" && agents_rt.as_ref().is_some_and(|rt| rt.lib.is_some());
+                opts.walking_lens.apply_focus(renderer, &player, &view, following);
                 renderer.update(&ctx.queue, &cam);
                 let mut enc = ctx.device.create_command_encoder(&Default::default());
                 let (attach, resolve) = match &targets.msaa {
@@ -3674,6 +3680,7 @@ mod window {
         npc_interact: bool,
         car_theft: bool,
         interior_eye: bool,
+        walking_lens: walk_lens::WalkingLens,
         /// (`--house-eye-camera`, `--enterable-houses`) the eye camera in a room of an open kit house.
         kit_room_eye: bool,
         /// User-toggled first-person camera (`F5`); false = third-person (including underground stations).
@@ -3833,6 +3840,7 @@ mod window {
             }
             player
         };
+        player.on_foot_cam.close_follow = opts.walking_lens.close;
         player.character.smooth_curb_step = opts.smooth_curb_step;
         player.latch_taps = args.game.latch_taps; // (`--latch-taps`, game_lane.rs)
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
@@ -3845,6 +3853,7 @@ mod window {
             npc_interact: opts.npc_interact,
             car_theft: opts.car_theft,
             interior_eye: args.house_finishes && args.house_furniture && opts.interior_eye,
+            walking_lens: opts.walking_lens,
             kit_room_eye: opts.interior_eye,
             first_person: false,
             car_door_animation: opts.car_door_animation,
@@ -4973,6 +4982,9 @@ mod window {
                 g.renderer.write_vertices(&g.ctx.queue, at, &v);
             }
             eo_render::hitch::timed(eo_render::hitch::Phase::CameraUpdate, || {
+                let following = !photo_on && !fly_on && !self.ride.active && boarding.is_none() && transfer.is_none()
+                    && g.agents.lib.is_some() && !self.player.is_swimming(&self.cw);
+                self.walking_lens.apply_focus(&g.renderer, &self.player, &view, following);
                 g.renderer.update(&g.ctx.queue, &cam);
             });
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());

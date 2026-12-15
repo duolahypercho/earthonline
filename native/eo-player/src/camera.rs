@@ -49,6 +49,10 @@ pub mod on_foot {
     const WALK_LENS_HEIGHT_M: f64 = 2.5;
     pub const WALK_DISTANCE: f64 = WALK_DISTANCE_M;
     pub const RUN_DISTANCE: f64 = 4.83;
+    // At 50° vertical and 16:9, half a metre of shoulders fills 14% of the width.
+    // Keep the same rest pitch. Running gives the player a view of the ground again.
+    pub const CLOSE_WALK_M: f64 = 2.15;
+    pub const CLOSE_RUN_M: f64 = 3.05;
     pub const AIM_DISTANCE: f64 = 2.2;
     pub const COVER_DISTANCE: f64 = 3.0;
     pub const WALK_FOV: f64 = 50.0;
@@ -354,6 +358,10 @@ impl CameraEnclosure {
 /// Persistent filter state of the on-foot rig (the JS `state` object).
 #[derive(Clone, Debug, Default)]
 pub struct OnFootCamera {
+    /// Closer outdoor composition for the local player. Replay and remote rigs opt in separately.
+    pub close_follow: bool,
+    last_yaw: Option<f64>,
+    turn_shift: f64,
     feet: Option<DVec3>,
     crouch: f64,
     cover_lift: f64,
@@ -422,6 +430,11 @@ struct Reach {
 }
 
 impl OnFootCamera {
+    /// Shoulder height above the drawn feet, including the filtered crouch transition.
+    pub fn shoulder_height(&self) -> f64 {
+        on_foot::PIVOT_HEIGHT - 0.38 * self.crouch
+    }
+
     /// `seedOnFootCamera`: hand the walk rig the lens distance it already has
     /// (the drive -> walk handover).
     pub fn seed(&mut self, feet: DVec3, distance: f64) {
@@ -430,6 +443,8 @@ impl OnFootCamera {
             return;
         }
         self.feet = Some(feet);
+        self.last_yaw = None;
+        self.turn_shift = 0.0;
         self.height = feet.y + c::PIVOT_HEIGHT;
         self.follow = (feet.x, feet.z);
         self.rise = 0.0;
@@ -459,16 +474,17 @@ impl OnFootCamera {
         self.crouch = if teleported { if i.crouched { 1.0 } else { 0.0 } } else { damp(self.crouch, if i.crouched { 1.0 } else { 0.0 }, 14.0, dt) };
         let lift = clamp(i.cover_lift, 0.0, 0.5);
         self.cover_lift = if teleported { lift } else { damp(self.cover_lift, lift, 8.0, dt) };
-        let pivot_height = c::PIVOT_HEIGHT - 0.38 * self.crouch + self.cover_lift;
+        let pivot_height = self.shoulder_height() + self.cover_lift;
         let interior_target = if i.interior { 1.0 } else { 0.0 };
         self.interior = if teleported { interior_target } else { damp(self.interior, interior_target, c::INTERIOR_RATE, dt) };
         let interior = self.interior;
+        let (walk_m, run_m) = if self.close_follow { (c::CLOSE_WALK_M, c::CLOSE_RUN_M) } else { (c::walk_distance(), c::run_distance()) };
         let base_walk_dist = {
-            let d = c::walk_distance() + (c::INTERIOR_WALK_DISTANCE - c::walk_distance()) * interior;
+            let d = walk_m + (c::INTERIOR_WALK_DISTANCE - walk_m) * interior;
             d + (c::CAB_DISTANCE - d) * enc_blend
         };
         let base_run_dist = {
-            let d = c::run_distance() + (c::INTERIOR_RUN_DISTANCE - c::run_distance()) * interior;
+            let d = run_m + (c::INTERIOR_RUN_DISTANCE - run_m) * interior;
             d + (c::CAB_DISTANCE - d) * enc_blend
         };
         let base_shoulder = {
@@ -540,7 +556,11 @@ impl OnFootCamera {
         let shoulder_side = self.shoulder_side.unwrap();
         self.feet = Some(feet);
         self.aim = damp(self.aim, if i.aiming { 1.0 } else { 0.0 }, if i.aiming { 12.0 } else { 9.0 }, dt);
-        self.run = damp(self.run, if i.aiming { 0.0 } else { clamp((i.speed - 2.0) / 3.6, 0.0, 1.0) }, 5.0, dt);
+        let run_target = if i.aiming { 0.0 } else { clamp((i.speed - 2.0) / 3.6, 0.0, 1.0) };
+        // Releasing sprint brings both distance terms in at once. Ease the
+        // longer outdoor return before the probes so a wall still stops it immediately.
+        let returning = self.close_follow && !in_interior && !i.aiming && run_target < self.run;
+        self.run = damp(self.run, run_target, if returning { c::SPRINT_RATE } else { 5.0 }, dt);
         let sprint_target = if i.aiming { 0.0 } else { clamp((i.speed - c::SPRINT_FROM_MPS) / (c::SPRINT_FULL_MPS - c::SPRINT_FROM_MPS), 0.0, 1.0) };
         self.sprint = Some(match self.sprint {
             Some(s) if !teleported => damp(s, sprint_target, if i.aiming { 12.0 } else { c::SPRINT_RATE }, dt),
@@ -554,10 +574,22 @@ impl OnFootCamera {
             self.height += dy;
         }
         self.height = clamp(damp(self.height, feet.y + pivot_height, 14.0, dt), feet.y + pivot_height - c::PIVOT_SLACK, feet.y + pivot_height + c::PIVOT_SLACK);
-        self.follow = (damp(self.follow.0, feet.x, c::FOLLOW_RATE, dt), damp(self.follow.1, feet.z, c::FOLLOW_RATE, dt));
+        // Move the pivot a little into the turn before probing walls. Mouse look still
+        // controls the view direction immediately. A hard cut never carries the old turn.
+        let close = if self.close_follow { (1.0 - interior) * (1.0 - enc_blend) * (1.0 - self.aim) * (1.0 - cover) } else { 0.0 };
+        if close > 0.0 && !teleported && dt > 0.0 {
+            let turn = wrap_angle(yaw - self.last_yaw.unwrap_or(yaw)) / dt;
+            // At most ~3% of the screen, even on a fast mouse flick.
+            self.turn_shift = damp(self.turn_shift, -0.11 * (turn / 2.0).clamp(-1.0, 1.0), 8.0, dt);
+        } else if teleported || close == 0.0 {
+            self.turn_shift = 0.0;
+        }
+        self.last_yaw = Some(yaw);
+        let follow_rate = c::FOLLOW_RATE - close * (1.0 - self.run) * 8.0;
+        self.follow = (damp(self.follow.0, feet.x, follow_rate, dt), damp(self.follow.1, feet.z, follow_rate, dt));
         let right = DVec3::new(-yaw.cos(), 0.0, yaw.sin());
         let side_sign = if shoulder_side < 0.0 { -1.0 } else { 1.0 };
-        let shoulder = (base_shoulder + self.aim * c::AIM_SHOULDER) * shoulder_side.abs();
+        let shoulder = (base_shoulder + self.aim * c::AIM_SHOULDER + side_sign * self.turn_shift * close) * shoulder_side.abs();
         let lateral = right * side_sign;
         let sealed_cab = active_enc.is_some_and(|enc| enc.door_open <= 0.65);
         let mut pivot = DVec3::new(self.follow.0, self.height, self.follow.1);
@@ -1182,6 +1214,67 @@ mod tests {
             }
             best.is_finite().then_some(ProbeHit { distance: best, soft: false })
         }
+    }
+
+    #[test]
+    fn close_camera_opens_up_with_speed_and_returns_to_walking() {
+        let mut ground = FlatGround { y: 0.0, wall_z: None };
+        for hz in [30, 60, 120] {
+            let mut camera = OnFootCamera { close_follow: true, ..Default::default() };
+            let mut input = OnFootInput { delta: 1.0 / f64::from(hz), shoulder_side: 1.0, ..Default::default() };
+            let walk = camera.update(&input, &mut ground);
+            let forward = (walk.target - walk.position).normalize();
+            let width = 0.5 / (2.0 * walk.boom * (walk.fov_deg * 0.5).to_radians().tan() * 16.0 / 9.0);
+            assert!((0.135..0.145).contains(&width) && walk.body_visible && walk.fov_deg == 50.0);
+            assert!((walk.position.y - 1.70).abs() < 0.02);
+            assert!((forward.y + on_foot::rest_elevation().sin()).abs() < 1e-6);
+            let mut last = walk;
+            for (speed, distance) in [(5.6, 3.05), (7.2, 3.45), (0.0, 2.15)] {
+                for _ in 0..hz * 3 {
+                    input.speed = speed;
+                    input.feet.z += speed * input.delta;
+                    let pose = camera.update(&input, &mut ground);
+                    assert!((pose.boom - last.boom).abs() < 5.0 * input.delta);
+                    assert!(pose.body_visible && !pose.blocked);
+                    last = pose;
+                }
+                assert!((last.boom - distance).abs() < 0.005, "{hz} Hz, {speed} m/s: {last:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn close_camera_leads_the_turn_without_delaying_look_or_clipping() {
+        let mut ground = FlatGround { y: 0.0, wall_z: None };
+        let mut camera = OnFootCamera { close_follow: true, ..Default::default() };
+        let mut input = OnFootInput { yaw: 3.0, delta: 1.0 / 60.0, shoulder_side: 1.0, ..Default::default() };
+        camera.update(&input, &mut ground);
+        for _ in 0..24 {
+            input.yaw = wrap_angle(input.yaw + 2.0 * input.delta);
+            let pose = camera.update(&input, &mut ground);
+            let forward = pose.target - pose.position;
+            assert!(wrap_angle(forward.x.atan2(forward.z) - input.yaw).abs() < 1e-6);
+            assert!((0.389..0.5).contains(&pose.pivot.with_y(0.0).length()));
+        }
+        for _ in 0..60 {
+            camera.update(&input, &mut ground);
+        }
+        let settled = camera.update(&input, &mut ground);
+        assert!((settled.pivot.with_y(0.0).length() - 0.5).abs() < 0.001);
+        input.yaw = 0.0;
+        input.feet.x = 20.0;
+        let cut = camera.update(&input, &mut ground);
+        assert!((cut.pivot.x - 19.5).abs() < 1e-6);
+        ground.wall_z = Some(-1.5);
+        let blocked = camera.update(&input, &mut ground);
+        assert!(blocked.position.z > -1.5, "{blocked:?}");
+        input.interior = true;
+        input.feet.x = 40.0;
+        ground.wall_z = None;
+        let inside = camera.update(&input, &mut ground);
+        let previous = OnFootCamera::default().update(&input, &mut ground);
+        assert_eq!(inside.position, previous.position);
+        assert_eq!(inside.fov_deg, previous.fov_deg);
     }
 
     #[test]

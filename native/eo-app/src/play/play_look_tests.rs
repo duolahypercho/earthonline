@@ -38,7 +38,8 @@ fn anamorphic_matches_between_play_and_captures_and_leaves_camera_flags_alone() 
     let default = play(&[]).0.look;
     let active = |a: &Args| eo_render::look::ShaderFeatures::of(&a.look, false, false, false).anamorphic;
     for (flags, enabled) in [
-        (&[][..], false),
+        (&[][..], true),
+        (&["--no-anamorphic"], false),
         (&["--anamorphic"], true),
         (&["--anamorphic", "--no-anamorphic"], false),
         (&["--no-anamorphic", "--anamorphic"], true),
@@ -62,8 +63,9 @@ fn anamorphic_matches_between_play_and_captures_and_leaves_camera_flags_alone() 
 #[test]
 fn cinematic_reflections_match_between_play_and_captures_independently_of_the_lens() {
     for (flags, reflections, lens) in [
-        (&[][..], false, false),
-        (&["--cinematic-reflections"], true, false),
+        (&[][..], false, true),
+        (&["--cinematic-reflections"], true, true),
+        (&["--no-anamorphic"], false, false),
         (&["--no-cinematic-reflections", "--cinematic-reflections", "--anamorphic"], true, true),
         (&["--cinematic-reflections", "--anamorphic", "--no-cinematic-reflections"], false, true),
         (&["--anamorphic", "--cinematic-reflections", "--no-anamorphic"], true, false),

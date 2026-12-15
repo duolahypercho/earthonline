@@ -1923,8 +1923,10 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --cinematic-surfaces Global material, reflection and daylight lens response (--no-cinematic-surfaces restores the prior look)\n\
     --cine-camera        Cinematic camera response, tone, white balance, halation, flare & photo mode (--look, --photo-finish, --no-photo-mode,\n\
                          --taa, --tsr, --cmaa2, --aniso-16x, --procedural-aa, --taa-polish, --render-scale <0.5..=2.0>, --taau, --ssaa [1.0..=2.0], --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
-    --anamorphic         Add horizontal streaks and oval bokeh with the cinematic camera (--play or --play-look)\n\
-    --no-anamorphic      Restore the standard lens (default)\n\
+    --anamorphic         Oval bokeh and metered horizontal flares (default in --play and --play-look)\n\
+    --no-anamorphic      Restore the standard aperture and diffraction\n\
+    --no-close-camera    Restore the wider walking camera and scene autofocus in --play\n\
+    --no-player-focus    Use scene autofocus with the close walking camera in --play\n\
     --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (on in --play / --play-look; --no-hyper-tonemap: off)\n\
     --adapt-glare        Transient dark-to-light eye-adaptation glare burst & decaying streak on bright lights (on in --play / --play-look; --no-adapt-glare: off)\n\
     --cinematic-reflections    Match reflected light to the sky's radiance\n\

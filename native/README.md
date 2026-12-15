@@ -523,8 +523,8 @@ The marker follows the eight San Francisco calls. The destination, boarding
 state and Mission arrival boards use the game timetable. No live service
 data is required.
 
-The ride uses `--rail-lighting` and `--anamorphic`. Pass both to
-`--play-look --shots` for the same lighting and lens. The station look uses
+The ride uses `--rail-lighting` and the regular play lens. Use
+`--play-look --shots --rail-lighting` for the same lighting and lens. The station look uses
 the shared 4K scans for metal, concrete, stone, tactile paving, ballast
 and herringbone pavers where available. With the optional sign-art set,
 the station names use the verified Overpass face. Without it, the small
@@ -644,9 +644,9 @@ With the park and its water enabled, `--park-bank-flowers` grows seep monkeyflow
 
 Use `--park-widths` with `--golden-gate-park` for mapped midblock carriageway widths. Add `--park-trails` to apply the measured left and right edges to walkable paths and their planting mask. Both measurements use the active ground scale. Junctions, occluded verges and unsigned paths can retain estimated widths. [Survey method and attribution](../public/data/sf/golden-gate-park-widths.NOTICE.txt)
 
-Use `./target/release/eo-app --play --water-waves --water-profiles --clear-water --cinematic-reflections --anamorphic`
-to preview the lake surface with the shared cinematic lens. Each switch is
-opt-in. `--cinematic-reflections` uses the sky pass’s daylight calibration for
+Use `./target/release/eo-app --play --water-waves --water-profiles --clear-water --cinematic-reflections`
+to preview the lake surface with the default anamorphic lens.
+The optional `--cinematic-reflections` uses the sky pass’s daylight calibration for
 the ocean and for rays that reach the sky from water, glass and other reflective
 surfaces. It removes the extra daytime blue tint and cloud gain from those rays.
 The existing weather, surface roughness and direct sun still drive the highlights.
@@ -682,8 +682,9 @@ walkable decks. For park views include `--golden-gate-park --park-trails`.
 The `water_visitors` field in a capture lists the nearby actors submitted to
 the renderer. They may be behind the camera or hidden behind scenery.
 
-With the cinematic camera, `--anamorphic` shapes defocused highlights into
-vertical ovals using an inferred 1.6× squeeze. The field of view stays fixed.
+In `--play` and `--play-look`, the cinematic camera uses `--anamorphic`
+by default. It shapes defocused highlights into vertical ovals with a 1.6×
+squeeze. The field of view stays fixed.
 With lens flare enabled, bright sources in the metered HDR frame produce a
 horizontal streak and the solar ghosts follow the same aperture shape.
 The source list includes visible glints and point lights. The sun uses the
@@ -1552,7 +1553,9 @@ online, and crate-level kill switches.
 | The sea's plans | `--no-sea-ease` (a new sea plan drawn from its first frame instead of eased in over about 15 s) |
 | Unified liquid physics & phases | `--no-liquid-physics` (disables the camera-local 2D GPU shallow-water solver, 4-channel liquid phase memory `wet/film/foam/strand`, interactive shoe/boat/tire wakes, shallow calm damping, and PPR reflection fixes across ocean/beaches, wet sand, park lakes, and street puddles; restores the previous water and wet-sand output) |
 | The weather schedule | `--no-continuous-weather` (the schedule's state taken at the whole world second and held for it, so the gust, severity, rain and wetness step once a second; the low cloud deck at the drift in force times the clock; the gust in the GPU's wind phases, the props' sway rate and the sea's plan) |
-| Anamorphic lens (opt-in) | `--anamorphic` adds oval defocus and horizontal streaks in the cinematic camera. `--no-anamorphic` restores the standard aperture and diffraction. |
+| Anamorphic lens (on in `--play` and `--play-look`) | `--anamorphic` shapes defocused lights into vertical ovals. With lens flare on, bright sources also streak horizontally. `--no-anamorphic` restores the standard aperture and diffraction. The additional streaks from `--anamorphic-lens` remain opt-in. |
+| Walking camera (on in `--play`, including player captures with `--play --bench --play-look`) | `--close-camera` follows at 2.15 m outdoors with a 50° vertical field of view. It eases out to 3.05 m running and 3.45 m sprinting and leaves room in turns. `--no-close-camera` restores the previous framing and scene autofocus. Add `--no-anamorphic` to restore the previous optics too. |
+| Walking focus | `--player-focus` follows the visible player's shoulders with a slight bias toward the path. It defaults to the walking camera setting. `--no-player-focus` keeps scene autofocus at any distance. `--no-dof` disables depth of field. |
 | Reflected daylight (opt-in) | `--cinematic-reflections` matches reflected light to the sky’s spectral scale. `--no-cinematic-reflections` restores the previous reflection grading. |
 | Wave optics (opt-in) | `--wave-optics` filters ocean glints and the submerged light field. With `--water-waves` it also adjusts ripple energy, suspended sediment and reflection filtering. `--no-wave-optics` restores the previous shading. |
 | Surface and seabed filtering (with `--wave-optics`) | `--no-capillary-filter` restores the shared cutoff for the two fine ripple bands and the previous minimum glint roughness. `--no-sediment-blend` restores the patchy transition from sand to terrain at 7–15 m. `--no-inland-dive` disables the submerged camera at mapped inland waters. |
