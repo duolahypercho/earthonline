@@ -221,6 +221,16 @@ fn lod(@builtin(global_invocation_id) gid: vec3<u32>) {
         groups[i].detailed = select(0u, 1u, near);
         return;
     }
+    if (g.kind == 6u) {
+        // Landmark interior / near-corridor detail (`landmarks::GROUP_KIND_INTERIOR`):
+        // drawn only while the camera is within `bitcast<f32>(g.ready)` metres of its
+        // bounding sphere (with 16 m hysteresis), avoiding citywide opaque, shadow and
+        // transparent glass cost when far from the landmark.
+        let max_d = bitcast<f32>(g.ready);
+        let near = select(d < max_d - 16.0, d < max_d + 16.0, g.detailed == 1u);
+        groups[i].detailed = select(0u, 1u, near);
+        return;
+    }
     if (g.kind == 5u) {
         // 4x4 street super-tile: splits to individual 128 m child tiles (level 0)
         // whenever the camera enters its near radius (its sphere encloses every

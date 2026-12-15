@@ -214,7 +214,21 @@ pub const CHAIN_LINK_BASE: u32 = VERGE_LIFE_BASE + eo_landmarks::park_verge_life
 pub const SWITCHBACK_PLANT_BASE: u32 = CHAIN_LINK_BASE + chain_link_models::COUNT;
 /// The decorative Grant Avenue variant of the historic column light.
 pub const GRANT_LAMP: u32 = SWITCHBACK_PLANT_BASE + switchback_plants::COUNT;
-pub const RENDER_MODEL_COUNT: usize = GRANT_LAMP as usize + 1;
+/// 1898 2F Grand Nave circular State of California Great Seal marble mosaic (`ferryGreatSeal-v1.glb`).
+pub const FERRY_GREAT_SEAL: u32 = GRANT_LAMP + 1;
+/// 1F Great Nave open-alcove artisan marketplace stall (`ferryMarketStall-v1.glb`).
+pub const FERRY_MARKET_STALL: u32 = FERRY_GREAT_SEAL + 1;
+/// Central Crossing overhead double-sided amber-LED departures signboard (`ferryDeparturesSign-v1.glb`).
+pub const FERRY_DEPARTURES_SIGN: u32 = FERRY_MARKET_STALL + 1;
+/// Bayfront East Pier weathered cedar waterfront dining pergola (`ferryBayPatio-v1.glb`).
+pub const FERRY_BAY_PATIO: u32 = FERRY_DEPARTURES_SIGN + 1;
+/// Ornate 1898 cast-bronze Ferry Building historic landmark plaque & sandstone plinth (`ferryBronzePlaque-v1.glb`).
+pub const FERRY_BRONZE_PLAQUE: u32 = FERRY_BAY_PATIO + 1;
+/// 1F Great Nave honey-oak & Carrara marble gourmet bakery and espresso counter (`ferryGourmetCounter-v1.glb`).
+pub const FERRY_GOURMET_COUNTER: u32 = FERRY_BRONZE_PLAQUE + 1;
+/// 1F Great Nave Parisian woven-rattan bistro dining set & A-frame menu chalkboard (`ferryBistroSet-v1.glb`).
+pub const FERRY_BISTRO_SET: u32 = FERRY_GOURMET_COUNTER + 1;
+pub const RENDER_MODEL_COUNT: usize = FERRY_BISTRO_SET as usize + 1;
 /// A pole lamp leaves out the triangles of its light's mesh wholly below this (m over its foot):
 /// the district lights' base cover (`lampCobra-v2`, `lampBanner-v2`: 0.185 m round to 0.39 m
 /// up, wider than the mast pole). The post (one tube from 0.3 m inside the cover to its top)
@@ -1572,6 +1586,15 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         load_emb("lampEmbarcadero", &emb.lamp, LAMP_EMBARCADERO, [40.0, 90.0, 0.0, near], cascades_for(5.45), x.luminaires, None, Some(14.0));
         load_emb("ferryCafePatio", &emb.cafe_patio, FERRY_CAFE_PATIO, [28.0, 70.0, 0.0, near], cascades_for(2.58), false, Some(26.0), Some(11.0));
         load_emb("embarcaderoTreeGrate", &emb.tree_grate, EMBARCADERO_TREE_GRATE, [24.0, 55.0, 0.0, 80.0], 0, false, None, None);
+        load_emb("ferryGreatSeal", &emb.great_seal, FERRY_GREAT_SEAL, [32.0, 65.0, 0.0, 95.0], 0, false, None, None);
+        // Indoor Ferry Building hero props sit under roofs/overhangs: disable sun shadow cascades (`cast = 0`)
+        // and tighten near/far LOD radii so Hyper/Ultra 4K cascades pay zero indoor prop shadow overhead.
+        load_emb("ferryMarketStall", &emb.market_stall, FERRY_MARKET_STALL, [24.0, 52.0, 0.0, 88.0], 0, false, Some(26.0), None);
+        load_emb("ferryDeparturesSign", &emb.departures_sign, FERRY_DEPARTURES_SIGN, [28.0, 60.0, 0.0, 95.0], 0, false, None, None);
+        load_emb("ferryBayPatio", &emb.bay_patio, FERRY_BAY_PATIO, [34.0, 80.0, 0.0, near], cascades_for(2.75), false, Some(24.0), Some(11.0));
+        load_emb("ferryBronzePlaque", &emb.bronze_plaque, FERRY_BRONZE_PLAQUE, [20.0, 45.0, 0.0, 70.0], 0, false, None, None);
+        load_emb("ferryGourmetCounter", &emb.gourmet_counter, FERRY_GOURMET_COUNTER, [24.0, 52.0, 0.0, 88.0], 0, false, Some(26.0), None);
+        load_emb("ferryBistroSet", &emb.bistro_set, FERRY_BISTRO_SET, [22.0, 48.0, 0.0, 82.0], 0, false, Some(22.0), None);
         if grant_uses_hero {
             if let Some(grant) = eo_props::overhead::try_load_chinatown_lamp(repo) {
                 load_emb("lampGrantDragon", &grant, GRANT_LAMP, [35.0, 80.0, 0.0, near], cascades_for(6.27), x.luminaires, Some(28.0), Some(13.0));

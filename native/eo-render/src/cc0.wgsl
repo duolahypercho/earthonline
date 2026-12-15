@@ -5583,6 +5583,13 @@ fn cc0_global_patina(
     if (max(m.emissive.r, max(m.emissive.g, m.emissive.b)) > 1.5) {
         return;
     }
+    // Preserve bespoke Ferry Building interior floors, opal pendants & warm interior brick/plaster
+    // (`LM_FERRY_CONCRETE_FLOOR = -26`, `LM_FERRY_MOSAIC_FLOOR = -27`, `LM_FERRY_PENDANT_OPAL = -28`,
+    // `LM_FERRY_INTERIOR_WARM = -29`) without overriding their calibrated roughness or stamping a
+    // world-XY 1.22 m grid across Ferry-aligned joints.
+    if (m.rough_flatten < -25.5 && m.rough_flatten > -29.5) {
+        return;
+    }
     let dv = frame.cam_pos.xyz - world;
     let dist2 = dot(dv, dv);
     if (dist2 > 1444.0) {

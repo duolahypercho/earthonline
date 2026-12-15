@@ -501,6 +501,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 io.renderer.write_vertices(&io.ctx.queue, at, &v);
             }
         }
+        // (`--ferry-architecture`) Live 4-face Ferry Building clock hands synced to clip `time_of_day`
+        if let Some(clock) = world.ferry_clock.as_ref()
+            && let Ok(mut clock) = clock.lock()
+            && let Some((at, v)) = clock.update(io.renderer.look.time_of_day())
+        {
+            io.renderer.write_vertices(&io.ctx.queue, at, &v);
+        }
         io.renderer.observe_view(&cam, Some(view_t0 + i as f64 / 60.0));
         io.models.set_camera(cam.eye);
         let pf = io.models.pump(io.ctx, io.renderer, io.world, cam.eye)?;

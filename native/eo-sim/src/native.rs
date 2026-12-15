@@ -790,6 +790,8 @@ pub struct PathWay {
     pub shop_share: f32,
     /// Optional override for `FootActivity::place` (`0.0` = default from `highway`).
     pub place_weight: f32,
+    /// Elevated deck floor height offset above local ground/1F datum in metres (`0.0` at grade).
+    pub deck_height_m: f32,
 }
 
 impl PathWay {
@@ -909,6 +911,7 @@ impl FrontageIndex {
             shop_fronts,
             role: crate::consts::WalkwayRole::Standard,
             view_side: 0,
+            deck_height_m: 0.0,
         }
     }
 
@@ -2389,7 +2392,7 @@ impl NativeSource {
         }
         // (`--crowd`) the walks of their own in these tiles, in tile then path order.
         let first_path = build.footways.len();
-        let mut path_meta: Vec<(f32, crate::consts::WalkwayRole, i8, f32)> = vec![];
+        let mut path_meta: Vec<(f32, crate::consts::WalkwayRole, i8, f32, f32)> = vec![];
         let mut path_ids: Vec<u32> = tiles.iter().filter_map(|t| self.path_tiles.get(t)).flatten().copied().collect();
         path_ids.sort_unstable();
         path_ids.dedup();
@@ -2397,9 +2400,10 @@ impl NativeSource {
             let p = &self.paths[i as usize];
             // (with the drawn sections) a walk is cut where it runs over a drawn
             // carriageway: its walkers keep to the paving either side. Raised rail
-            // boarding islands (`TransitPlatform`) stand on their own surveyed kerbed
-            // platforms inside the street corridor and keep their full deck polyline.
-            let runs: Vec<Vec<P2>> = if p.role == crate::consts::WalkwayRole::TransitPlatform {
+            // boarding islands (`TransitPlatform`) and elevated mezzanine decks
+            // (`deck_height_m > 0.05`) stand above grade on their own decks.
+            let elevated = p.deck_height_m > 0.05;
+            let runs: Vec<Vec<P2>> = if p.role == crate::consts::WalkwayRole::TransitPlatform || elevated {
                 vec![p.points.clone()]
             } else {
                 match &self.sections {
@@ -2413,6 +2417,15 @@ impl NativeSource {
                 crate::consts::PLACE_PEDESTRIAN
             } else {
                 crate::consts::PLACE_FOOTPATH
+            };
+            // Isolate elevated deck nodes from ground-level footway nodes at matching (x, z)
+            // so 1F shoppers never route up onto a 2F mezzanine and 2F visitors never walk off to 1F.
+            let level_suffix = elevated.then(|| format!("@h{}", (p.deck_height_m * 100.0).round() as i32));
+            let node_key_for = |q: P2| -> String {
+                match &level_suffix {
+                    Some(sfx) => format!("{}{sfx}", node_text(q)),
+                    None => node_text(q),
+                }
             };
             for (ri, run) in runs.into_iter().enumerate() {
                 let (a, b) = (run[0], run[run.len() - 1]);
@@ -2428,16 +2441,16 @@ impl NativeSource {
                     highway: p.highway.clone(),
                     segment: if ri == 0 { format!("p{}", p.id) } else { format!("p{}r{ri}", p.id) },
                     road_side: 1,
-                    node_keys: Some([node_text(a), node_text(b)]),
+                    node_keys: Some([node_key_for(a), node_key_for(b)]),
                     normal: [d[1] / dl, -d[0] / dl],
                     cross_index: [None; 2],
                     original_arc_start: None,
                     ends: [FootEndBuild { kerb_trim: 0.0, crossing_arc: 0.0, no_crossing: false, zebra_only: false }, FootEndBuild { kerb_trim: 0.0, crossing_arc: 0.0, no_crossing: false, zebra_only: false }],
                     tile: Some(TileKey::of(mid[0], mid[1])),
                 });
-                path_meta.push((place, p.role, p.view_side, p.shop_share));
+                path_meta.push((place, p.role, p.view_side, p.shop_share, p.deck_height_m));
                 for q in [a, b] {
-                    let key = node_text(q);
+                    let key = node_key_for(q);
                     foot_nodes.entry(key.clone()).or_insert(FootNodeBuild { key, pos: q, signal: None });
                 }
             }
@@ -2458,12 +2471,20 @@ impl NativeSource {
             build.footway_activity = build.footways.iter().map(|f| fr.activity(&f.points, [f.normal[0] * f.road_side as f64, f.normal[1] * f.road_side as f64], reach)).collect();
             build.occluders = fr.edges_in_tiles(&want);
         }
-        for (k, (place, role, view_side, shop_share)) in path_meta.into_iter().enumerate() {
+        for (k, (place, role, view_side, shop_share, deck_height_m)) in path_meta.into_iter().enumerate() {
             let act = &mut build.footway_activity[first_path + k];
             act.place = place;
             act.role = role;
             act.view_side = view_side;
-            if shop_share > 0.0 {
+            act.deck_height_m = deck_height_m;
+            if role == crate::consts::WalkwayRole::MezzanineGallery {
+                // Elevated interior mezzanine galleries use their own curated visitor density
+                // rather than inheriting exterior perimeter building storeys/nightlife.
+                act.storeys = 0.0;
+                act.night = 0.0;
+                act.shops = shop_share.clamp(0.0, 1.0);
+                act.shop_fronts = if shop_share > 0.0 { u64::MAX } else { 0 };
+            } else if shop_share > 0.0 {
                 act.shops = act.shops.max(shop_share.clamp(0.0, 1.0));
                 if act.shop_fronts == 0 {
                     act.shop_fronts = u64::MAX;

@@ -778,6 +778,220 @@ fn append_embarcadero(
             yaw, fam, time_s, prop, true, CROWD_CLEAR_M, placed, out,
         );
     }
+
+    // 6. (`--ferry-interior`) Living Ferry Building Marketplace interior life: working shop vendors
+    //    behind 1F artisan counters, gourmet bakery shoppers, cozy Parisian bistro café patrons,
+    //    and 2F historic Grand Nave mezzanine visitors (zero cost / zero actors when OFF).
+    if eo_landmarks::features::ferry_interior()
+        && let Some(deck_ref) = decks
+    {
+        append_ferry_interior_life(lib, ground, deck_ref, focus, time_s, placed, out);
+    }
+}
+
+/// Emit a grounded stationary person inside the walkable Ferry Building Great Nave (`1F` or `2F`),
+/// querying exact `WALK_DECK_1F` support (`base_y + 0.012 m`) without rejecting the Ferry Building's
+/// exterior footprint polygon.
+#[allow(clippy::too_many_arguments)]
+fn emit_ferry_interior_person(
+    lib: &Library,
+    ground: &Ground,
+    decks: &Decks,
+    focus: [f64; 3],
+    pool: &[(usize, u32)],
+    slot: usize,
+    key: &str,
+    u_s: f64,
+    v_s: f64,
+    look_u_s: f64,
+    look_v_s: f64,
+    level_2f: bool,
+    family: Family,
+    time_s: f64,
+    prop: Option<HeldPropKind>,
+    min_sep: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) {
+    if pool.is_empty() {
+        return;
+    }
+    let s = eo_data::groundscale::scale();
+    let [wx, wz] = eo_props::embarcadero_props::ferry_xz(u_s * s, v_s * s);
+    let [lx, lz] = eo_props::embarcadero_props::ferry_xz(look_u_s * s, look_v_s * s);
+    if (wx - focus[0]).hypot(wz - focus[1]) < EYE_CLEAR_M {
+        return;
+    }
+    // Check horizontal spacing only among same-level actors for 1F vs 2F, or general spacing against `placed`.
+    let sep2 = (min_sep * min_sep) as f32;
+    let (fx, fz) = (wx as f32, wz as f32);
+    if !level_2f
+        && placed.iter().any(|p| {
+            let dx = p[0] - fx;
+            let dz = p[1] - fz;
+            dx * dx + dz * dz < sep2
+        })
+    {
+        return;
+    }
+    // Query exact 1F Great Nave walkable deck (`WALK_DECK_1F = base_y + 0.012 m`, covering
+    // `v in [-26.2, -16.8]`). Clamp the sample `v` into the central concourse band so behind-the-counter
+    // shop vendors (`v = -14.55 / -28.45`) and outer 2F portico visitors still resolve exact flat
+    // Ferry Building slab elevation when `ferry_interior` is loaded, and skip cleanly when absent.
+    let [sx, sz] = eo_props::embarcadero_props::ferry_xz(u_s * s, v_s.clamp(-25.8, -17.2) * s);
+    let base_g = ground.y(sx, sz);
+    let Some(y_deck_1f) = decks.support(sx, sz, base_g + 2.5).filter(|&top| top >= base_g - 1.5) else {
+        return;
+    };
+    // Exact floor elevation: 1F polished concrete sits at `base_y + 0.020 m` (+0.008 above walk deck);
+    // 2F Venetian marble mosaic sits at `base_y + 5.200 m` (+5.188 above walk deck).
+    let wy = if level_2f { y_deck_1f + 5.188 } else { y_deck_1f + 0.008 };
+    let yaw = yaw_toward(lx - wx, lz - wz);
+    let (pool_idx, model) = pool[slot % pool.len()];
+    let scale = person_scale(lib, pool_idx, key);
+    let phase_off = eo_sim::rng::keyed_random(key, "ferry-int-phase");
+    let (clip, clip_phase) = standing_pose(lib, family, key, time_s, phase_off);
+    let person = GpuAgent {
+        pos: [wx as f32, wy as f32, wz as f32],
+        model,
+        rot: Quat::from_rotation_y(yaw).to_array(),
+        color: 0xffffffff,
+        flags: 0,
+        anim: 0.0,
+        steer: 0.0,
+        speed: 0.0,
+        scale,
+        clip_phase,
+        clip,
+    };
+    out.push(person);
+    if !level_2f {
+        placed.push([fx, fz]);
+    }
+    if let Some(kind) = prop
+        && let Some(prop_agent) = eo_agents::props::emit_handheld_prop(lib, &person, kind, None, wy as f32)
+    {
+        out.push(prop_agent);
+    }
+}
+
+/// Curated living interior life for the San Francisco Ferry Building Marketplace (`--ferry-interior`,
+/// Sheet A-02): working vendors behind 1F artisan counters, gourmet pastry/espresso hosts & browsers,
+/// Parisian bistro café patrons, florists beside wheeled flower carts, and 2F mosaic mezzanine visitors.
+fn append_ferry_interior_life(
+    lib: &Library,
+    ground: &Ground,
+    decks: &Decks,
+    focus: [f64; 3],
+    time_s: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) {
+    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
+    let bay_u = eo_props::embarcadero_props::market_stall_bay_u;
+
+    // 1. 12 Working Shop Vendors behind open procedural 1F counters, 4K stall side passes & carved open-back NE Info Kiosk
+    //    (standing squarely inside the behind-counter/side-pass workspaces facing out into the nave).
+    let vendors: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 12] = [
+        // West procedural counters (facing East `-v` into Great Nave)
+        ("vendor-w1-bakery",   bay_u(1),  -14.55, bay_u(1),  -21.50, Family::Talk, None),
+        ("vendor-w5-wine",     bay_u(5),  -13.35, bay_u(5),  -21.50, Family::Idle, None),
+        ("vendor-w9-grill",    bay_u(9),  -14.55, bay_u(9),  -21.50, Family::Wait, None),
+        ("vendor-w18-coffee",  bay_u(18), -14.55, bay_u(18), -21.50, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ("vendor-w22-oyster",  bay_u(22), -14.55, bay_u(22), -21.50, Family::Idle, None),
+        // East procedural counters & Bay 3/17 stall side-passes (facing West `+v` into Great Nave)
+        ("vendor-e1-coffee",   bay_u(1),  -28.45, bay_u(1),  -21.50, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ("vendor-e3-barista",  bay_u(3) + 2.15, -26.45, bay_u(3) + 0.4, -21.50, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ("vendor-e4-grill",    bay_u(4),  -28.45, bay_u(4),  -21.50, Family::Wait, None),
+        ("vendor-e8-wine",     bay_u(8),  -29.65, bay_u(8),  -21.50, Family::Idle, None),
+        ("vendor-e17-host",    bay_u(17) - 2.15, -26.45, bay_u(17), -21.50, Family::Talk, Some(HeldPropKind::GroceryBag)),
+        ("vendor-e18-pantry",  bay_u(18), -28.45, bay_u(18), -21.50, Family::Talk, None),
+        // NE Central Crossing Info / Espresso Kiosk attendant in crisp light shirt right behind the front marble counter!
+        ("vendor-crossing-info", 91.20, -30.55, 93.80, -26.00, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+    ];
+    let vendor_slots: [usize; 12] = [0, 3, 4, 7, 10, 12, 13, 15, 17, 19, 21, 9];
+    for (vi, &(key, u, v, lu, lv, fam, prop)) in vendors.iter().enumerate() {
+        let pool = if vi % 2 == 0 { &commuters } else { &casual };
+        emit_ferry_interior_person(
+            lib, ground, decks, focus, pool, vendor_slots[vi], key, u, v, lu, lv, false, fam, time_s, prop, 0.55, placed, out,
+        );
+    }
+
+    // 2. 4K Gourmet Counter & Wheeled Flower-Cart Hosts + Browsing Shoppers (hero foregrounds in
+    //    `hero4`, `interior-gourmet-bistro-vendors`, `interior1` & `interior3` — TWO active baristas
+    //    standing directly inside the open behind-counter corridor `v = -16.18` of BOTH West Bay 7
+    //    [`hero4` / `A7`-`A8` foreground!] AND West Bay 3, plus East Bay 6 & Bay 2 baristas!).
+    let gourmet_life: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, bool, usize); 13] = [
+        // West Bay 7 (`A7`-`A8`, `hero4` & `interior-gourmet-bistro-vendors` HERO foreground!): TWO active baristas!
+        ("gourmet-w7-barista-a", bay_u(7) - 0.32, -16.18, bay_u(7) - 0.30, -18.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 1),
+        ("gourmet-w7-barista-b", bay_u(7) + 0.85, -16.18, bay_u(7) + 0.55, -18.50, Family::Idle, Some(HeldPropKind::CoffeeCup), false, 9),
+        ("gourmet-w7-shop",      bay_u(7) + 0.35, -17.88, bay_u(7),        -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 10),
+        // East Bay 6 (opposite Bay 7 across the nave!): active barista behind counter + shopper
+        ("gourmet-e6-barista",   bay_u(6) + 0.25, -26.82, bay_u(6) + 0.25, -24.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 3),
+        ("gourmet-e6-shop",      bay_u(6) - 0.25, -25.12, bay_u(6),        -26.55, Family::Wait, Some(HeldPropKind::CoffeeCup), false, 11),
+        // West Bay 3 (`ferryGourmetCounter-v1.glb`): TWO active baristas + shoppers
+        ("gourmet-w3-barista-a", bay_u(3) - 0.30, -16.18, bay_u(3) - 0.30, -18.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 2),
+        ("gourmet-w3-barista-b", bay_u(3) + 0.85, -16.18, bay_u(3) + 0.55, -18.50, Family::Idle, Some(HeldPropKind::CoffeeCup), true, 4),
+        ("gourmet-w3-shop-a",    bay_u(3) - 0.85, -17.88, bay_u(3) - 0.4,  -16.45, Family::Point, Some(HeldPropKind::CoffeeCup), false, 2),
+        ("gourmet-w3-shop-b",    bay_u(3) + 0.45, -17.96, bay_u(3) + 0.2,  -16.45, Family::Talk, Some(HeldPropKind::GroceryBag), false, 5),
+        // East Bay 2 (`ferryGourmetCounter-v1.glb`): active behind-counter vendor + shopper
+        ("gourmet-e2-barista",   bay_u(2) + 0.25, -26.82, bay_u(2) + 0.25, -24.50, Family::Talk, Some(HeldPropKind::CoffeeCup), true, 6),
+        ("gourmet-e2-shop",      bay_u(2) - 0.30, -25.12, bay_u(2),        -26.55, Family::Idle, Some(HeldPropKind::CoffeeCup), false, 7),
+        // Bay 10 Wheeled Artisan Flower Carts (`West bay 10` & `East bay 10`)
+        ("flower-w10-browse", 81.95, -17.85, 81.95, -16.12, Family::Photo, Some(HeldPropKind::Phone), false, 14),
+        ("flower-e10-browse", 80.90, -25.15, 80.90, -26.88, Family::Idle, Some(HeldPropKind::GroceryBag), false, 19),
+    ];
+    for &(key, u, v, lu, lv, fam, prop, use_commuter, slot) in &gourmet_life {
+        let pool = if use_commuter { &commuters } else { &casual };
+        emit_ferry_interior_person(
+            lib, ground, decks, focus, pool, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.58, placed, out,
+        );
+    }
+
+    // 3. Cozy Parisian Bistro Café Patrons, 2 family stroller parents & foreground Central Crossing shoppers
+    //    (strictly clear of bistro table footprints and clear of the `v = -19.25..-23.75` walking lanes!).
+    let bistro_patrons: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, usize); 11] = [
+        // Beside West Bay 1 bistro set (`u = 15.65 ± 0.86`)
+        ("bistro-w1-a", bay_u(1) + 1.42, -17.95, bay_u(1) + 2.26, -17.95, Family::Talk, Some(HeldPropKind::CoffeeCup), 3),
+        ("bistro-w1-b", bay_u(1) + 2.26, -17.95, bay_u(1) + 1.42, -17.95, Family::Listen, None, 8),
+        // Beside East Bay 4 bistro set (`u = 37.76 ± 0.86`)
+        ("bistro-e4-a", bay_u(4) + 1.42, -25.05, bay_u(4) + 2.26, -25.05, Family::Talk, Some(HeldPropKind::CoffeeCup), 9),
+        ("bistro-e4-b", bay_u(4) + 2.26, -25.05, bay_u(4) + 1.42, -25.05, Family::Listen, Some(HeldPropKind::CoffeeCup), 13),
+        // Beside West Bay 5 & West Bay 18 bistro sets
+        ("bistro-w5-solo",  bay_u(5) + 1.45,  -17.95, bay_u(5),  -17.95, Family::PhoneBrowse, Some(HeldPropKind::CoffeeCup), 18),
+        ("bistro-w18-solo", bay_u(18) + 1.45, -17.95, bay_u(18), -17.95, Family::Idle, Some(HeldPropKind::CoffeeCup), 21),
+        // Parents standing cleanly behind the handles of the 2 sculpted 1F nave family strollers!
+        ("stroller-parent-south", 137.98, -25.86, 132.00, -25.86, Family::Idle, Some(HeldPropKind::CoffeeCup), 6),
+        ("stroller-parent-north",  33.35, -25.84,  38.00, -25.84, Family::Idle, Some(HeldPropKind::CoffeeCup), 15),
+        // Warm foreground Central Crossing visitors (`r14_04`, animating the wide concourse & SE Market Showcase!)
+        ("crossing-chat-a",   96.40, -19.60,  97.60, -19.80, Family::Talk, Some(HeldPropKind::CoffeeCup), 20),
+        ("crossing-chat-b",   97.60, -19.80,  96.40, -19.60, Family::Listen, Some(HeldPropKind::GroceryBag), 23),
+        ("crossing-market-v", 110.80, -34.20, 111.50, -37.20, Family::Point, Some(HeldPropKind::CoffeeCup), 25),
+    ];
+    for &(key, u, v, lu, lv, fam, prop, slot) in &bistro_patrons {
+        emit_ferry_interior_person(
+            lib, ground, decks, focus, &casual, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.58, placed, out,
+        );
+    }
+
+    // 4. 2F Historic Grand Nave Mezzanine Visitors (`y = base_y + 5.20 m`, `interior4` & `interior5`):
+    //    admiring the 4K California Great Seal from its clean perimeter (`r > 3.6 m`), overlooking the
+    //    sunlit 1F light well over the glass balustrade, and chatting beside the South communal oak table.
+    let mezz_visitors: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>, usize); 6] = [
+        ("mezz-seal-photo-a", 103.85, -19.15, 100.40, -21.50, Family::Photo, Some(HeldPropKind::Phone), 0),
+        ("mezz-seal-photo-b", 104.25, -20.25, 100.40, -21.50, Family::Point, None, 5),
+        ("mezz-south-rail",   113.75, -21.50, 125.00, -21.50, Family::Idle, Some(HeldPropKind::CoffeeCup), 8),
+        ("mezz-oak-chat-a",   108.35, -20.45, 108.35, -21.75, Family::Talk, Some(HeldPropKind::CoffeeCup), 11),
+        ("mezz-oak-chat-b",   108.35, -21.75, 108.35, -20.45, Family::Listen, None, 14),
+        ("mezz-east-portico", 99.60,  -26.85, 100.40, -21.50, Family::Idle, None, 19),
+    ];
+    for (mi, &(key, u, v, lu, lv, fam, prop, slot)) in mezz_visitors.iter().enumerate() {
+        let pool = if mi % 2 == 0 { &casual } else { &commuters };
+        emit_ferry_interior_person(
+            lib, ground, decks, focus, pool, slot, key, u, v, lu, lv, true, fam, time_s, prop, 0.62, placed, out,
+        );
+    }
 }
 
 // ------------------------------------------------------------------ Corridor 2: Market Street

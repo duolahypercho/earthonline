@@ -211,6 +211,9 @@ fn bloom_down(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 /// up_i = level_i x weight_i + tent(up_(i+1)); `bl_level.x` the weight.
+/// (`--anamorphic-lens`, `SF_CAM_ANAMORPHIC`) uses an exact unit-sum (16/16) 5x3 horizontal
+/// cylindrical tent so optical bloom halos stretch softly along the horizontal anamorphic axis
+/// while conserving energy identically on every uniform wall, sky, and shadow surface.
 @compute @workgroup_size(8, 8)
 fn bloom_up(@builtin(global_invocation_id) gid: vec3<u32>) {
     let od = textureDimensions(bl_dst);
@@ -219,9 +222,18 @@ fn bloom_up(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(od);
     let t = 1.0 / vec2<f32>(textureDimensions(bl_src));
-    var s = bl_tap(uv, false) * 4.0;
-    s = s + (bl_tap(uv + vec2<f32>(t.x, 0.0), false) + bl_tap(uv - vec2<f32>(t.x, 0.0), false) + bl_tap(uv + vec2<f32>(0.0, t.y), false) + bl_tap(uv - vec2<f32>(0.0, t.y), false)) * 2.0;
-    s = s + bl_tap(uv + t, false) + bl_tap(uv - t, false) + bl_tap(uv + vec2<f32>(t.x, -t.y), false) + bl_tap(uv + vec2<f32>(-t.x, t.y), false);
+    var s: vec3<f32>;
+    if (SF_CAM_ANAMORPHIC) {
+        s = bl_tap(uv, false) * 3.50;
+        s = s + (bl_tap(uv + vec2<f32>(t.x, 0.0), false) + bl_tap(uv - vec2<f32>(t.x, 0.0), false)) * 2.35;
+        s = s + (bl_tap(uv + vec2<f32>(2.0 * t.x, 0.0), false) + bl_tap(uv - vec2<f32>(2.0 * t.x, 0.0), false)) * 0.90;
+        s = s + (bl_tap(uv + vec2<f32>(0.0, t.y), false) + bl_tap(uv - vec2<f32>(0.0, t.y), false)) * 1.40;
+        s = s + (bl_tap(uv + t, false) + bl_tap(uv - t, false) + bl_tap(uv + vec2<f32>(t.x, -t.y), false) + bl_tap(uv + vec2<f32>(-t.x, t.y), false)) * 0.80;
+    } else {
+        s = bl_tap(uv, false) * 4.0;
+        s = s + (bl_tap(uv + vec2<f32>(t.x, 0.0), false) + bl_tap(uv - vec2<f32>(t.x, 0.0), false) + bl_tap(uv + vec2<f32>(0.0, t.y), false) + bl_tap(uv - vec2<f32>(0.0, t.y), false)) * 2.0;
+        s = s + bl_tap(uv + t, false) + bl_tap(uv - t, false) + bl_tap(uv + vec2<f32>(t.x, -t.y), false) + bl_tap(uv + vec2<f32>(-t.x, t.y), false);
+    }
     s = s / 16.0 * bl_level.y;
     let lv = textureSampleLevel(bl_add, bl_lin, uv, 0.0).rgb * bl_level.x;
     textureStore(bl_dst, vec2<i32>(gid.xy), vec4<f32>(lv + s, 1.0));

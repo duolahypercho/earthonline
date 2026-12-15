@@ -272,7 +272,21 @@ mod tests {
             with_shader_features(feat, || {
                 let p = prop_draw_source();
                 assert!(p.contains("const SF_AGED_SIGNS: bool = true;"));
-                for sym in ["fn pr_aged_crazing", "fn pr_aged_edge_sdf", "fn pr_aged_sign_front", "fn pr_aged_sign_back", "fn pr_aged_sign_hardware", "fn pr_aged_sign_post"] {
+                for sym in [
+                    "fn pr_aged_crazing",
+                    "fn pr_aged_edge_sdf",
+                    "fn pr_aged_sign_front",
+                    "fn pr_aged_sign_back",
+                    "fn pr_aged_sign_hardware",
+                    "fn pr_aged_sign_post",
+                    "let fw_r =",
+                    "let crack_w_m =",
+                    "let edge_peel =",
+                    "let peel_lip =",
+                    "let lower_salt =",
+                    "let slot_ox =",
+                    "glb_raw_n > 0.45",
+                ] {
                     assert!(p.contains(sym), "{sym} missing in {lbl}");
                 }
                 validate(&format!("props-aged-{lbl}"), &p);

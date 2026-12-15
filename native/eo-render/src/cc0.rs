@@ -780,38 +780,45 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     // route each merged architectural bucket to its exact 4K CC0 PBR scan, preferring loaded
     // station sets (`Concrete042A`, `Marble012`, `Metal009`, `plastered_wall_02`) when active and
     // falling back seamlessly to always-resident 4K `MATERIAL_SETS` in `MODE_PAINTED` so:
-    // - polished 1F dark-slate concrete (`floor-concrete`) & warm 2F 1898 speckled marble mosaic
-    //   (`floor-marble`) bypass both `cc0_promenade_scoring` AND `cc0.wgsl` Dolores Park curb darkening
-    //   (`mode == CC0_MODE_DETAIL`), preserving sleek `0.15..0.19` cubemap probe reflections;
-    // - 1F/2F buff Roman brick (`brick`) uses clean uniform `brick_wall_006` at gentle `0.32` normal /
-    //   `1 mm` POM instead of chunky rough `yellow_bricks` stone blocks;
+    // - polished 1F dark-slate concrete (`floor-concrete`) routes to 4K `Concrete042A` (or
+    //   `concrete_wall_008` fallback) with crisp subtle concrete micro-texture layered over
+    //   `LM_FERRY_CONCRETE_FLOOR` saw-cut joints & hairline shrinkage cracks;
+    // - 2F 1898 speckled Venetian marble tesserae mosaic (`floor-marble`) routes to 4K `Marble012`
+    //   (or limestone-ashlar `white_sandstone_blocks_02` fallback) with ultra-light blend so
+    //   `LM_FERRY_MOSAIC_FLOOR` tesserae & settlement cracks stay razor sharp;
+    // - 1F/2F pale buff glazed pressed Roman brick (`brick`) uses clean uniform `brick_wall_006`
+    //   at gentle `0.22` normal / `0.8 mm` POM (paired with `rough 0.56` in `landmarks.rs`);
     // - honey-oak handrails & slats (`wood`) use continuous-grain `WoodSiding009` with zero plank
     //   butt-joint seam notches across round cylindrical handrails.
     if key.starts_with("structure:ferry-interior:") {
         if key.ends_with(":floor-concrete") {
-            let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "white_stucco" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.12, 0.0, 0.04, 0.24));
+            let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.02, 0.24));
         }
         if key.ends_with(":floor-marble") {
-            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.04, 0.28));
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_sandstone_blocks_02" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.08, 0.0, 0.0, 0.16));
         }
         if key.ends_with(":brick") {
-            return Some(cu("brick_wall_006", None, MODE_PAINTED, DRIVE_NONE, 0.32, 0.001, 0.08, 0.42));
+            return Some(cu("brick_wall_006", None, MODE_PAINTED, DRIVE_NONE, 0.22, 0.0008, 0.05, 0.30));
         }
         if key.ends_with(":vault-plaster") {
             let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "concrete_wall_008" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.10, 0.36));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.36, 0.0, 0.08, 0.34));
         }
         if key.ends_with(":steel") {
             let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.48, 0.0, 0.18, 0.62));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.46, 0.0, 0.16, 0.58));
+        }
+        if key.ends_with(":brass") {
+            let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.22, 0.0, 0.06, 0.30));
         }
         if key.ends_with(":wood") {
             return Some(cu("WoodSiding009", None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.06, 0.44));
         }
         if key.ends_with(":tile-accent") {
-            return Some(cu("rectangular_facade_tiles", None, MODE_PAINTED, DRIVE_NONE, 0.44, 0.002, 0.08, 0.44));
+            return Some(cu("rectangular_facade_tiles", None, MODE_PAINTED, DRIVE_NONE, 0.40, 0.002, 0.06, 0.42));
         }
         if key.ends_with(":pendant-opal") {
             return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.08, 0.0, 0.0, 0.10));
@@ -2390,11 +2397,12 @@ mod tests {
         // Without optional station sets (`--subway-art` off), every opaque interior bucket resolves
         // cleanly to an always-loaded 4K `MATERIAL_SETS` layer (and never trips promenade scoring on floors).
         for (key, want_set, want_mode) in [
-            ("structure:ferry-interior:floor-concrete", "white_stucco", MODE_PAINTED),
-            ("structure:ferry-interior:floor-marble", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-interior:floor-concrete", "concrete_wall_008", MODE_PAINTED),
+            ("structure:ferry-interior:floor-marble", "white_sandstone_blocks_02", MODE_PAINTED),
             ("structure:ferry-interior:brick", "brick_wall_006", MODE_PAINTED),
             ("structure:ferry-interior:vault-plaster", "concrete_wall_008", MODE_PAINTED),
             ("structure:ferry-interior:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:ferry-interior:brass", "blue_metal_plate", MODE_PAINTED),
             ("structure:ferry-interior:wood", "WoodSiding009", MODE_PAINTED),
             ("structure:ferry-interior:tile-accent", "rectangular_facade_tiles", MODE_PAINTED),
             ("structure:ferry-interior:pendant-opal", "white_stucco", MODE_PAINTED),
@@ -2404,6 +2412,10 @@ mod tests {
             assert_eq!(c.mode, want_mode, "{key}");
             assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
         }
+        let brick = structure_class("structure:ferry-interior:brick").expect("brick class");
+        assert!((brick.normal - 0.22).abs() < 1e-5, "ferry-interior:brick normal must be gentle 0.22");
+        let marble = structure_class("structure:ferry-interior:floor-marble").expect("marble class");
+        assert!(marble.normal <= 0.10 && marble.contrast <= 0.20, "floor-marble fallback must stay ultra-light for shader tesserae");
         // When optional 4K station sets are enabled, concrete/marble/plaster/steel upgrade seamlessly.
         let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
         set_station_sets(true);
@@ -2412,6 +2424,7 @@ mod tests {
             ("structure:ferry-interior:floor-marble", "Marble012"),
             ("structure:ferry-interior:vault-plaster", "plastered_wall_02"),
             ("structure:ferry-interior:steel", "Metal009"),
+            ("structure:ferry-interior:brass", "Metal009"),
         ] {
             let c = structure_class(key).unwrap_or_else(|| panic!("missing station-upgraded class for {key}"));
             assert_eq!(c.a, want_set, "{key}");
