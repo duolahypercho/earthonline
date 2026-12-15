@@ -1244,6 +1244,7 @@ mod tests {
     #[test]
     fn every_room_of_the_templated_houses_on_37th_avenue_is_walked_to() {
         use eo_render::enterable::KitEntry;
+        let _flags = crate::house_furnishings::house_plan_guard();
         // `EO_FRONT_WALK_FLOOR=1`: as the game plays with `--front-walk-floor` (floors raised to the walk)
         if std::env::var_os("EO_FRONT_WALK_FLOOR").is_some() {
             eo_street::grounding::set_front_walk_floor(true);
@@ -1252,7 +1253,6 @@ mod tests {
         let city = Arc::new(eo_data::City::load(&paths).unwrap());
         let elev = eo_data::ElevationGrid::load(&paths).unwrap();
         let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
-        let _flags = crate::house_furnishings::house_plan_guard();
         let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
         let o = eo_street::StreetOptions::load().unwrap();
         let lift = o.open_ground_lift;

@@ -5253,33 +5253,44 @@ fn emit_dynamic_entry_gate(
 /// give the same building a different layout during a walkthrough.
 #[cfg(test)]
 pub(crate) fn house_plan_guard() -> impl Drop {
-    use eo_kit::{archetypes::stucco_row, house_plans};
-    use eo_render::enterable;
+    use eo_kit::{archetypes::stucco_row, elevation, house_plans, pipeline};
+    use eo_render::{enterable, kit};
+    use eo_street::grounding;
     use std::sync::{Mutex, MutexGuard};
 
     static LOCK: Mutex<()> = Mutex::new(());
     struct Guard {
         _lock: MutexGuard<'static, ()>,
-        plans: bool,
-        detail: bool,
-        doelger: bool,
-        bays: bool,
+        restore: Vec<(fn(bool), bool)>,
     }
     impl Drop for Guard {
         fn drop(&mut self) {
-            enterable::set_house_plans(self.plans);
-            enterable::set_house_interior_detail(self.detail);
-            house_plans::set_doelger_blueprint(self.doelger);
-            // Setting interior detail also changes the bay-window switch.
-            stucco_row::set_open_bay_windows(self.bays);
+            for &(set, value) in &self.restore {
+                set(value);
+            }
         }
     }
     Guard {
         _lock: LOCK.lock().unwrap_or_else(|e| e.into_inner()),
-        plans: enterable::house_plans(),
-        detail: enterable::house_interior_detail(),
-        doelger: house_plans::doelger_blueprint(),
-        bays: stucco_row::open_bay_windows(),
+        // The switch census visits the off forms as well as the on forms.
+        // Keep the same entrance, street floor and room layout across tests.
+        restore: vec![
+            (stucco_row::set_variety, stucco_row::variety()),
+            (stucco_row::set_storey_heights, stucco_row::storey_heights()),
+            (stucco_row::set_ground_level_storeys, stucco_row::ground_level_storeys()),
+            (elevation::set_real_doors, elevation::real_doors()),
+            (pipeline::set_row_front_floor, pipeline::row_front_floor()),
+            (grounding::set_ground_level, grounding::ground_level()),
+            (grounding::set_front_walk_floor, grounding::front_walk_floor()),
+            (grounding::set_front_yards, grounding::front_yards()),
+            (kit::set_enterable_houses, kit::enterable_houses()),
+            (enterable::set_house_plans, enterable::house_plans()),
+            (enterable::set_house_interior_detail, enterable::house_interior_detail()),
+            (enterable::set_house_cycles_pbr, enterable::house_cycles_pbr()),
+            (house_plans::set_doelger_blueprint, house_plans::doelger_blueprint()),
+            // Both enterable houses and interior detail change this switch.
+            (stucco_row::set_open_bay_windows, stucco_row::open_bay_windows()),
+        ],
     }
 }
 
