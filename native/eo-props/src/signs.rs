@@ -911,8 +911,13 @@ fn plan_streetscape_sign_specs_with(
     // Grade-separated (`level_id != 0`) signs stay in the `StreetContract` for `eo-sim`, but
     // their decks are not drawn on the ground street tiles (`eo-structures` owns them, at its
     // own deck heights): a post seated at the contract's solved deck height would hang in the
-    // air over the ground street, so only ground-level signs become props.
-    let specs: Vec<_> = all_specs.iter().filter(|s| s.level_id == 0).collect();
+    // air over the ground street, so only ground-level signs become props — except overhead
+    // low-clearance (`ClearanceMaxHeight`) warnings on underpass/tunnel portals (e.g. Geary
+    // Blvd under Fillmore St Bridge), which mount over the lower roadway at signed clearance.
+    let specs: Vec<_> = all_specs
+        .iter()
+        .filter(|s| s.level_id == 0 || matches!(s.kind, SignKind::ClearanceMaxHeight { .. }))
+        .collect();
     if specs.is_empty() {
         return Vec::new();
     }
@@ -972,8 +977,12 @@ fn plan_streetscape_sign_specs_with(
         let bottom = spec.bottom_height_m.max(w.std.sign_mount_secondary_min);
         let top = bottom + ph;
         let raw_face_name = profile.face;
-        // Never paint W17-1 `"SPEED HUMP"` (`"warning"` art) on major arterial intersections.
-        let face_name = if raw_face_name == "warning" && is_major_arterial_at(w, x, z) {
+        // Never paint W17-1 `"SPEED HUMP"` (`"warning"` art) on major arterial intersections,
+        // while preserving yellow warning plates on `ClearanceMaxHeight` underpass/portal signs.
+        let face_name = if raw_face_name == "warning"
+            && !matches!(spec.kind, SignKind::ClearanceMaxHeight { .. })
+            && is_major_arterial_at(w, x, z)
+        {
             "regulatory"
         } else {
             raw_face_name
@@ -1030,15 +1039,17 @@ fn plan_streetscape_sign_specs_with(
         let ground = w.ground(sx, sz);
 
         if let Some(s) = structures {
-            let ext = crate::clearance::Extent {
-                x: sx,
-                z: sz,
-                r: (pw * 0.5).max(post_r),
-                y0: ground,
-                y1: ground + top,
-            };
-            if crate::clearance::blocked(s, &ext, None) {
-                continue;
+            if !(is_overhead && matches!(spec.kind, SignKind::ClearanceMaxHeight { .. })) {
+                let ext = crate::clearance::Extent {
+                    x: sx,
+                    z: sz,
+                    r: (pw * 0.5).max(post_r),
+                    y0: ground,
+                    y1: ground + top,
+                };
+                if crate::clearance::blocked(s, &ext, None) {
+                    continue;
+                }
             }
         }
 
