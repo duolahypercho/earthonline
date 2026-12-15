@@ -1965,7 +1965,7 @@ fn play_look_defaults_with(
     a.look.cinematic_shaders = a.look.look.is_cinematic() && query("--cinematic-shaders", "--no-cinematic-shaders", None);
     // 10b. Pillar 5 camera & post-processing polish (on in --play / --play-look; every switch individually toggleable; DRS stays OFF by default per R36)
     let tsr_q = query("--tsr", "--no-tsr", None);
-    a.look.sky.tsr = if a.look.sky.cmaa2 { a.look.sky.tsr && tsr_q } else { tsr_q };
+    a.look.sky.tsr = if a.look.sky.cmaa2 || a.look.sky.metalfx { a.look.sky.tsr && tsr_q } else { tsr_q };
     a.look.sky.taa_polish = query("--taa-polish", "--no-taa-polish", None);
     a.look.sky.rcas = query("--rcas", "--no-rcas", None);
     a.look.sky.auto_exposure_v2 = query("--auto-exposure-v2", "--no-auto-exposure-v2", None);
@@ -4040,6 +4040,8 @@ mod window {
             snap.tsr_compiled = sf.tsr;
             snap.drs_compiled = sf.drs;
             snap.ssaa_compiled = sf.ssaa;
+            snap.metalfx_compiled = sf.metalfx || sf.tsr || sf.taa_polish;
+            snap.metalfx_supported = eo_render::metalfx::supports_device(&g.ctx.device);
             u.set_startup_snapshot(snap);
             crate::devlog::apply_stored_setting(&mut u);
             self.last_time_pref = (u.settings.features.time_of_day, u.settings.features.live_sf_time);

@@ -1622,10 +1622,16 @@ impl Ui {
             "foliage" => self.settings.step_foliage_detail(dir, self.play_defaults),
             "fpsCap" => cycle_str(&mut self.settings.player.fps_cap, settings::FPS_CAPS),
             "antialiasing" => {
-                let cur = self.settings.effective_antialiasing(self.play_defaults);
-                let i = settings::ANTIALIAS_LEVELS.iter().position(|v| *v == cur).unwrap_or(0) as i32;
-                let next = (i + dir).rem_euclid(settings::ANTIALIAS_LEVELS.len() as i32) as usize;
-                self.settings.performance.antialiasing = settings::ANTIALIAS_LEVELS[next].to_string();
+                let metalfx_sup = self.startup.as_ref().is_none_or(|st| st.metalfx_supported);
+                let list = if metalfx_sup {
+                    settings::ANTIALIAS_LEVELS
+                } else {
+                    settings::ANTIALIAS_LEVELS_NO_METALFX
+                };
+                let cur = self.settings.effective_antialiasing_for(self.play_defaults, metalfx_sup);
+                let i = list.iter().position(|v| *v == cur).unwrap_or(0) as i32;
+                let next = (i + dir).rem_euclid(list.len() as i32) as usize;
+                self.settings.performance.antialiasing = list[next].to_string();
                 self.settings.features.preset = Some("custom".into());
             }
             "dynamicRes" => {

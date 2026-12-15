@@ -642,10 +642,11 @@ pub struct Switches {
     shafts: Option<bool>,
     god_rays: Option<bool>,
     marine_fog: Option<bool>,
-    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--cmaa2`, `--taa-polish`, `--render-scale`/`--taau`/`--ssaa`, `--dynamic-res`/`--drs-min`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
+    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--cmaa2`, `--metalfx`, `--taa-polish`, `--render-scale`/`--taau`/`--ssaa`, `--dynamic-res`/`--drs-min`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
     taa: Option<bool>,
     tsr: Option<bool>,
     cmaa2: Option<bool>,
+    metalfx: Option<bool>,
     taa_polish: Option<bool>,
     render_scale: Option<f32>,
     drs_target_fps: Option<f32>,
@@ -1272,7 +1273,19 @@ impl Switches {
                 0
             }
             "--cmaa2" | "--no-cmaa2" => {
-                self.cmaa2 = Some(flag == "--cmaa2");
+                let on = flag == "--cmaa2";
+                self.cmaa2 = Some(on);
+                if on {
+                    self.metalfx = Some(false);
+                }
+                0
+            }
+            "--metalfx" | "--no-metalfx" => {
+                let on = flag == "--metalfx";
+                self.metalfx = Some(on);
+                if on {
+                    self.cmaa2 = Some(false);
+                }
                 0
             }
             "--aniso-16x" | "--no-aniso-16x" => {
@@ -1587,8 +1600,8 @@ impl Switches {
             "--no-sky" => {
                 (self.ssr_given, self.contact_given, self.sky_quality_given, self.no_sky_given) = (true, true, true, true);
                 (self.fog, self.shafts, self.god_rays, self.marine_fog) = (None, None, None, None);
-                (self.taa, self.tsr, self.cmaa2, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
-                    (None, None, None, None, None, None, None, None, None, None, None, None, None, None);
+                (self.taa, self.tsr, self.cmaa2, self.metalfx, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
+                    (None, None, None, None, None, None, None, None, None, None, None, None, None, None, None);
                 return Ok(None);
             }
             _ => return Ok(None),
@@ -1809,7 +1822,14 @@ impl Switches {
         if let Some(v) = self.cmaa2 {
             a.look.sky.cmaa2 = v;
         }
-        if a.look.sky.cmaa2 && self.taa.is_none() && self.tsr.is_none() {
+        if let Some(v) = self.metalfx {
+            a.look.sky.metalfx = v;
+        }
+        if a.look.sky.metalfx {
+            a.look.sky.taa = true;
+            a.look.sky.tsr = false;
+            a.look.sky.cmaa2 = false;
+        } else if a.look.sky.cmaa2 && self.taa.is_none() && self.tsr.is_none() {
             a.look.sky.taa = false;
             a.look.sky.tsr = false;
         }
@@ -1824,6 +1844,8 @@ impl Switches {
         }
         if let Some(v) = self.taa_polish.or(sky_t(t.taa_polish)) {
             a.look.sky.taa_polish = v;
+        } else if a.look.sky.metalfx {
+            a.look.sky.taa_polish = true;
         }
         if let Some(v) = self.render_scale {
             a.look.sky.render_scale = v;
@@ -1851,6 +1873,8 @@ impl Switches {
         }
         if let Some(v) = self.motion_vectors.or(sky_t(t.motion_vectors)) {
             a.look.sky.motion_vectors = v;
+        } else if a.look.sky.metalfx {
+            a.look.sky.motion_vectors = true;
         }
         if let Some(on) = self.night_photometry_group {
             eo_render::sky::set_headlamp_stray(on);
@@ -2002,6 +2026,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("taa".into(), args.look.sky.taa.into());
         m.insert("tsr".into(), args.look.sky.tsr.into());
         m.insert("cmaa2".into(), args.look.sky.cmaa2.into());
+        m.insert("metalfx".into(), args.look.sky.metalfx.into());
         m.insert("aniso_16x".into(), args.look.aniso_16x.into());
         m.insert("procedural_aa".into(), args.look.procedural_aa.into());
         m.insert("z_stabilize".into(), args.look.z_stabilize.into());
@@ -3813,7 +3838,7 @@ mod tests {
         // `--connect` accepts all Pillar 5 + AA2 switches symmetrically.
         assert!(crate::net::parse_connect_for_test(&[
             "--connect", "local", "--taa", "--no-taa", "--tsr", "--no-tsr",
-            "--cmaa2", "--no-cmaa2", "--aniso-16x", "--no-aniso-16x",
+            "--cmaa2", "--no-cmaa2", "--metalfx", "--no-metalfx", "--aniso-16x", "--no-aniso-16x",
             "--procedural-aa", "--no-procedural-aa",
             "--z-stabilize", "--no-z-stabilize",
             "--taa-polish", "--no-taa-polish",
@@ -3846,6 +3871,33 @@ mod tests {
             let j = lighting_json(&a);
             assert_eq!((j["aniso_16x"].as_bool(), j["cmaa2"].as_bool(), j["procedural_aa"].as_bool()), (Some(true), Some(false), Some(true)));
         }
+
+        // `--metalfx` / `--no-metalfx`: off by default across all tiers & `--play-look`, mutually
+        // exclusive with `--cmaa2`, overrides `--tsr`/`--taa`, and `--no-metalfx` restores TSR/TAA.
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
+            let a = parse(line);
+            assert!(!a.look.sky.metalfx, "{line:?}: metalfx must default off");
+            assert_eq!(lighting_json(&a)["metalfx"].as_bool(), Some(false), "{line:?}");
+        }
+        let mfx = parse(&["--metalfx"]);
+        assert!(mfx.look.sky.metalfx && mfx.look.sky.taa && !mfx.look.sky.tsr && !mfx.look.sky.cmaa2);
+        assert!(mfx.look.sky.motion_vectors && mfx.look.sky.taa_polish);
+        assert_eq!(lighting_json(&mfx)["metalfx"].as_bool(), Some(true));
+
+        let mfx_play = parse(&["--play-look", "--metalfx"]);
+        assert!(mfx_play.look.sky.metalfx && mfx_play.look.sky.taa && !mfx_play.look.sky.tsr && !mfx_play.look.sky.cmaa2);
+        let mfx_killed_play = parse(&["--play-look", "--metalfx", "--no-metalfx"]);
+        assert!(!mfx_killed_play.look.sky.metalfx && mfx_killed_play.look.sky.tsr && mfx_killed_play.look.sky.taa);
+        let mfx_killed_hi = parse(&["--quality", "high", "--metalfx", "--no-metalfx"]);
+        assert!(!mfx_killed_hi.look.sky.metalfx && mfx_killed_hi.look.sky.tsr && mfx_killed_hi.look.sky.taa);
+
+        // Mutual exclusion with `--cmaa2` (last flag wins).
+        let cmaa_wins = parse(&["--metalfx", "--cmaa2"]);
+        assert!(cmaa_wins.look.sky.cmaa2 && !cmaa_wins.look.sky.metalfx && !cmaa_wins.look.sky.taa && !cmaa_wins.look.sky.tsr);
+        let mfx_wins = parse(&["--cmaa2", "--metalfx"]);
+        assert!(mfx_wins.look.sky.metalfx && !mfx_wins.look.sky.cmaa2 && mfx_wins.look.sky.taa && !mfx_wins.look.sky.tsr);
+        let mfx_drs = parse(&["--play-look", "--metalfx", "--dynamic-res", "90"]);
+        assert!(mfx_drs.look.sky.metalfx && (mfx_drs.look.sky.drs_target_fps - 90.0).abs() < 1e-6);
 
         // Kill switches win over high/hyper/--play-look regardless of position.
         let killed = parse(&["--no-aniso-16x", "--no-procedural-aa", "--quality", "hyper"]);

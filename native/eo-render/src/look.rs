@@ -1478,6 +1478,7 @@ pub const P5_BIT_VEL_DEBUG: u32 = 1 << 8;
 pub const P5_BIT_TSR: u32 = 1 << 9;
 pub const P5_BIT_DRS: u32 = 1 << 10;
 pub const P5_BIT_CMAA2: u32 = 1 << 11;
+pub const P5_BIT_METALFX: u32 = 1 << 12;
 
 /// Whether `EO_VEL_DEBUG` is enabled (cached once per process; non-empty and not `"0"`).
 pub(crate) fn vel_debug_enabled() -> bool {
@@ -2821,6 +2822,9 @@ pub struct ShaderFeatures {
     /// (`--procedural-aa`) Analytic `fwidth` box-filtered procedural AA (`SF_PROCEDURAL_AA`,
     /// `// sf:PROCEDURAL_AA+`, `// sf:PROCEDURAL_AA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub procedural_aa: bool,
+    /// (`--metalfx`) Native Apple MetalFX Temporal Scaler pre-AA resolve & motion-vector path
+    /// (`SF_METALFX`, `// sf:METALFX+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub metalfx: bool,
     /// (`--z-stabilize`) Engine-level Z-fighting & shadow stabilization (`SF_Z_STABILIZE`).
     /// On by default across all modes and quality tiers (`ALL` and `NONE` keep it true; `--no-z-stabilize` compiles it out).
     pub z_stabilize: bool,
@@ -2954,6 +2958,7 @@ impl ShaderFeatures {
         aniso_16x: false,
         ssaa: false,
         procedural_aa: false,
+        metalfx: false,
         z_stabilize: true,
     };
     /// No opt-in feature compiled in (the default frame's pipelines: the
@@ -3081,6 +3086,7 @@ impl ShaderFeatures {
         aniso_16x: false,
         ssaa: false,
         procedural_aa: false,
+        metalfx: false,
         z_stabilize: true,
     };
 
@@ -3178,16 +3184,16 @@ impl ShaderFeatures {
             natural_ground: o.natural_ground,
             natural_grass: o.natural_grass,
             clump_sward: o.clump_sward,
-            taa_polish: o.sky.taa_polish,
-            taau: o.sky.render_scale < 0.999 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || (o.sky.drs_target_fps > 0.0 && o.sky.taa) || o.sky.cmaa2,
+            taa_polish: o.sky.taa_polish || o.sky.metalfx,
+            taau: o.sky.render_scale < 0.999 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || (o.sky.drs_target_fps > 0.0 && (o.sky.taa || o.sky.metalfx)) || o.sky.cmaa2 || o.sky.metalfx,
             rcas: o.sky.rcas,
             auto_exposure_v2: o.sky.auto_exposure_v2,
             dof: o.sky.dof,
             motion_blur: o.sky.motion_blur,
             bloom_karis: o.sky.bloom_karis,
-            motion_vectors: o.sky.motion_vectors,
+            motion_vectors: o.sky.motion_vectors || o.sky.metalfx,
             tsr: o.sky.tsr && o.sky.taa,
-            drs: (o.sky.drs_target_fps > 0.0 || (o.sky.tsr && o.sky.taa)) && o.sky.taa,
+            drs: (o.sky.drs_target_fps > 0.0 || (o.sky.tsr && o.sky.taa) || o.sky.metalfx) && (o.sky.taa || o.sky.metalfx),
             station: false,
             escalators: false,
             lift_car: false,
@@ -3266,8 +3272,9 @@ impl ShaderFeatures {
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
             aniso_16x: o.aniso_16x,
-            ssaa: o.sky.render_scale > 1.001 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || o.sky.cmaa2,
+            ssaa: o.sky.render_scale > 1.001 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || o.sky.cmaa2 || o.sky.metalfx,
             procedural_aa: o.procedural_aa,
+            metalfx: o.sky.metalfx,
             z_stabilize: o.z_stabilize,
         }
     }
@@ -3449,6 +3456,7 @@ impl ShaderFeatures {
         l.sky.bloom_karis &= self.bloom_karis;
         l.sky.motion_vectors &= self.motion_vectors;
         l.sky.tsr &= self.tsr;
+        l.sky.metalfx &= self.metalfx || self.tsr || self.taa_polish;
         if !self.drs {
             l.sky.drs_target_fps = 0.0;
         }
@@ -3651,6 +3659,7 @@ impl ShaderFeatures {
                 ("SF_MS_GGX", self.ms_ggx),
                 ("SF_SSAA", self.ssaa),
                 ("SF_PROCEDURAL_AA", self.procedural_aa),
+                ("SF_METALFX", self.metalfx),
                 ("SF_Z_STABILIZE", self.z_stabilize),
             ]
             .iter()
@@ -3848,7 +3857,8 @@ fn sf_select_full(
         "SSAA" => f.ssaa,
         "PROCEDURAL_AA" => f.procedural_aa && weather_fx_floor,
         "PROCEDURAL_AA_ALL" => f.procedural_aa,
-        "MIP_BIAS" => f.taau || f.tsr,
+        "METALFX" => f.metalfx,
+        "MIP_BIAS" => f.taau || f.tsr || f.metalfx,
         "RCAS" => f.rcas,
         "AUTO_EXP_V2" => f.auto_exposure_v2,
         "DOF" => f.dof,
@@ -7139,7 +7149,7 @@ impl LookGpu {
     /// Upscale (`0.5..=1.0`, temporal TSR/TAAU with TAA or clamped Lanczos2 with CMAA2/Off) -> `1.0`.
     pub fn effective_render_scale(&self) -> f32 {
         let o = self.sky.options();
-        if self.compiled.drs && o.taa && o.drs_target_fps > 0.0 {
+        if self.compiled.drs && (o.taa || o.metalfx) && o.drs_target_fps > 0.0 {
             let out = self.out_size();
             let cur = self.drs_sizes.lock().unwrap().0;
             if cur.0 > 0 && out.0 > 0 {
@@ -7161,7 +7171,7 @@ impl LookGpu {
     pub fn render_size(&self) -> (u32, u32) {
         let out = self.out_size();
         let o = self.sky.options();
-        if self.compiled.drs && o.taa && o.drs_target_fps > 0.0 {
+        if self.compiled.drs && (o.taa || o.metalfx) && o.drs_target_fps > 0.0 {
             let cur = self.drs_sizes.lock().unwrap().0;
             if cur.0 > 0 && cur.1 > 0 {
                 return (cur.0.min(out.0).max(1), cur.1.min(out.1).max(1));
@@ -7174,6 +7184,13 @@ impl LookGpu {
     /// Whether pure-WGSL compute CMAA2 (`--cmaa2`) is active at runtime.
     pub fn cmaa2_active(&self) -> bool {
         self.sky.options().cmaa2
+    }
+
+    /// Whether native Apple MetalFX Temporal Scaler (`--metalfx`) is supported, compiled,
+    /// requested, and in valid `<= 1.0x` scale range at runtime.
+    pub fn metalfx_active(&self) -> bool {
+        let o = self.sky.options();
+        o.metalfx && self.sky.metalfx_supported() && self.sky.metalfx_compiled() && self.effective_render_scale() <= 1.001
     }
 
     /// Current frame exposure for post-resolve passes (`cmaa2` perceptual HDR transform).
@@ -7206,7 +7223,7 @@ impl LookGpu {
     /// Whether dynamic resolution scaling (`--dynamic-res`) is both compiled in and active at runtime.
     pub fn drs_active(&self) -> bool {
         let o = self.sky.options();
-        self.compiled.drs && o.drs_target_fps > 0.0 && o.taa
+        self.compiled.drs && o.drs_target_fps > 0.0 && (o.taa || o.metalfx)
     }
 
     /// Runtime Pillar 5 bitmask written to `LookUniform::fog_color.w` (strictly `0` on `medium` default).
@@ -7243,11 +7260,14 @@ impl LookGpu {
         if self.compiled.tsr && o.tsr && o.taa {
             m |= P5_BIT_TSR;
         }
-        if self.compiled.drs && o.drs_target_fps > 0.0 && o.taa {
+        if self.compiled.drs && o.drs_target_fps > 0.0 && (o.taa || o.metalfx) {
             m |= P5_BIT_DRS;
         }
         if o.cmaa2 {
             m |= P5_BIT_CMAA2;
+        }
+        if self.metalfx_active() {
+            m |= P5_BIT_METALFX;
         }
         m
     }
@@ -7327,7 +7347,7 @@ impl LookGpu {
 
     /// Staged Pillar 5 sky pass up through `sky-resolve` (skipping `sky-bloom` so wire overlays,
     /// DoF, Motion Blur, and `cine_camera` exposure adapt can run cleanly before bloom).
-    /// Returns the resolved history parity (or `None` when sky post is off).
+    /// Returns `(parity, metalfx_job)`.
     pub(crate) fn encode_sky_resolve_with(
         &self,
         enc: &mut wgpu::CommandEncoder,
@@ -7337,13 +7357,13 @@ impl LookGpu {
         ts: Option<(&wgpu::QuerySet, u32)>,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
         vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>),
-    ) -> Option<usize> {
+    ) -> (Option<usize>, Option<crate::sky::MetalFxJob>) {
         let dt = depth.texture();
         let depth_now = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         self.set_sky_depth_ok(depth_now);
-        let r = self.sky.encode_after_no_bloom(enc, &self.look_buf, &self.shadow_array, &self.cmp_sampler, depth, hdr, agents, self, ts, depth_now, mid, vel_extra);
+        let (r, mfx) = self.sky.encode_after_no_bloom(enc, &self.look_buf, &self.shadow_array, &self.cmp_sampler, depth, hdr, agents, self, ts, depth_now, mid, vel_extra);
         self.post_source.store(r.map(|p| p as u32 + 1).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
-        r
+        (r, mfx)
     }
 
     /// (`--render-scale < 1.0` / `--dynamic-res`) Edge-aware depth-only upsample from scaled
@@ -7963,18 +7983,19 @@ impl LookGpu {
         let focal_px = 0.5 * out_h / (0.5 * cam.fov_y_deg.to_radians()).tan();
         let eff_scale = self.effective_render_scale();
         let tsr_on = self.tsr_active();
+        let metalfx_on = self.metalfx_active();
         let drs_on = self.drs_active();
         let taau_mip_bias = if eff_scale > 1.001 {
             0.0
         } else if self.compiled.taau && eff_scale < 0.999 {
-            if self.sky.options().taa {
+            if self.sky.options().taa || metalfx_on {
                 (eff_scale.clamp(0.5, 1.0).log2() - 0.15).max(-1.25)
             } else {
                 // Non-temporal spatial upscale (`CMAA2` / `Off`): half-strength MIP bias keeps
                 // oblique textures crisp without introducing unjittered sub-pixel shimmer.
                 (eff_scale.clamp(0.5, 1.0).log2() * 0.5).max(-0.5)
             }
-        } else if tsr_on {
+        } else if tsr_on || metalfx_on {
             -0.25
         } else {
             0.0
@@ -11639,7 +11660,8 @@ mod ssaa_tests {
             assert!(common.contains("const SF_PROCEDURAL_AA: bool = false;"));
             let resolve = crate::sky::resolve_source(&common);
             assert!(!resolve.contains("fn rs_mitchell("));
-            assert!(!resolve.contains("let ssaa_on ="));
+            assert!(!resolve.contains("var ssaa_on ="));
+            assert!(!resolve.contains("fn resolve_fs_pre_aa("));
         });
     }
 
@@ -11689,8 +11711,90 @@ mod ssaa_tests {
                 let common = look_common_source();
                 let resolve = crate::sky::resolve_source(&common);
                 assert!(resolve.contains("fn rs_mitchell("), "{label}: must include Mitchell kernel");
-                assert!(resolve.contains("let ssaa_on ="), "{label}: must include ssaa_on");
+                assert!(resolve.contains("var ssaa_on ="), "{label}: must include ssaa_on");
                 validate_msl(&format!("sky_resolve({label})"), &resolve);
+            });
+        }
+    }
+
+    #[test]
+    fn metalfx_features_rcas_and_pre_aa_resolve_validate_wgsl_and_msl() {
+        let sky_def = crate::sky::SkyOptions::default();
+        let sky_off = crate::sky::SkyOptions::off();
+        let look_def = LookOptions::default();
+        assert!(!sky_def.metalfx && !sky_off.metalfx);
+        assert_eq!(P5_BIT_METALFX, 1 << 12);
+        assert!(crate::sky::SkyOptions { metalfx: true, ..sky_off }.any_post());
+        assert!(crate::sky::SkyOptions { metalfx: true, ..sky_off }.needs_post_hdr());
+
+        for f in [ShaderFeatures::ALL, ShaderFeatures::NONE] {
+            assert!(!f.metalfx);
+        }
+        let med = ShaderFeatures::of(&look_def, false, false, false);
+        assert!(!med.metalfx);
+
+        let mfx = ShaderFeatures::of(
+            &LookOptions {
+                sky: crate::sky::SkyOptions { metalfx: true, ..sky_def },
+                ..look_def
+            },
+            false,
+            false,
+            false,
+        );
+        assert!(mfx.metalfx && mfx.taau && mfx.drs && mfx.ssaa && mfx.motion_vectors && mfx.taa_polish);
+
+        // `limit` keeps MetalFX live when started with metalfx, tsr, or taa_polish, and off on NONE.
+        let want_mfx = LookOptions { sky: crate::sky::SkyOptions { metalfx: true, ..sky_def }, ..look_def };
+        assert!(!ShaderFeatures::NONE.limit(&want_mfx).sky.metalfx);
+        assert!(ShaderFeatures { tsr: true, ..ShaderFeatures::NONE }.limit(&want_mfx).sky.metalfx);
+        assert!(ShaderFeatures { taa_polish: true, ..ShaderFeatures::NONE }.limit(&want_mfx).sky.metalfx);
+        assert!(ShaderFeatures { metalfx: true, ..ShaderFeatures::NONE }.limit(&want_mfx).sky.metalfx);
+
+        // Validate `sky_resolve.wgsl` (`resolve_fs_pre_aa`) and `look_post.wgsl` (gentle MetalFX RCAS)
+        // across MetalFX feature permutations in Naga + macOS MSL.
+        let perms = [
+            ("metalfx_only", ShaderFeatures { metalfx: true, ..ShaderFeatures::NONE }),
+            (
+                "metalfx+mv+drs+rcas",
+                ShaderFeatures {
+                    metalfx: true,
+                    taau: true,
+                    drs: true,
+                    ssaa: true,
+                    taa_polish: true,
+                    motion_vectors: true,
+                    rcas: true,
+                    ..ShaderFeatures::NONE
+                },
+            ),
+            (
+                "metalfx+tsr+drs+cam+glass",
+                ShaderFeatures {
+                    metalfx: true,
+                    tsr: true,
+                    drs: true,
+                    taau: true,
+                    ssaa: true,
+                    taa_polish: true,
+                    motion_vectors: true,
+                    rcas: true,
+                    camera: true,
+                    camera_bits: crate::cine_post::CAM_BIT_RESOLVE,
+                    glass_reproject: true,
+                    ..ShaderFeatures::NONE
+                },
+            ),
+        ];
+        for (label, f) in perms {
+            with_shader_features(f, || {
+                let common = look_common_source();
+                assert!(common.contains("const SF_METALFX: bool = true;"), "{label}");
+                let resolve = crate::sky::resolve_source(&common);
+                assert!(resolve.contains("fn resolve_fs_pre_aa("), "{label}: must expose resolve_fs_pre_aa");
+                validate_msl(&format!("sky_resolve({label})"), &resolve);
+                let post = format!("{common}\n{}\n{}\n{}", DISPLAY_SHADER, camera_wgsl(), crate::wgsl!("look_post.wgsl"));
+                validate_msl(&format!("look_post({label})"), &post);
             });
         }
     }

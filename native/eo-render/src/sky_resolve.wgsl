@@ -1275,7 +1275,7 @@ fn rs_out(c: vec3<f32>, dist: f32) -> vec4<f32> {
     return vec4<f32>(c, 1.0);
 }
 
-fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f32> {
+fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: bool) -> vec4<f32> {
     *out_conf = vec2<f32>(0.0, 0.0);
     let dims = rs_active_dims(textureDimensions(rs_hdr));
     var out_dims = dims;
@@ -1286,16 +1286,25 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
 // sf:TSR+
     tsr_on_flag = (u32(look.fog_color.w + 0.5) & 512u) != 0u;
 // sf:end
-// sf:TAA_POLISH|TAAU|TSR|DRS|SSAA+
-    out_dims = vec2<i32>(textureDimensions(rs_hist));
-    let ssaa_on = SF_SSAA && (dims.x > out_dims.x || dims.y > out_dims.y);
-    let taau_on = (SF_TAAU || SF_TSR || SF_DRS) && !ssaa_on && any(dims != out_dims);
-    uv = pos.xy / vec2<f32>(out_dims);
-    let scene_f = uv * vec2<f32>(dims);
-    p = clamp(vec2<i32>(floor(scene_f)), vec2<i32>(0), dims - 1);
-    let uv_p = select(uv, (vec2<f32>(p) + 0.5) / vec2<f32>(dims), taau_on || ssaa_on);
-    ndc = vec2<f32>(uv_p.x * 2.0 - 1.0, 1.0 - uv_p.y * 2.0);
+// sf:TAA_POLISH|TAAU|TSR|DRS|SSAA|METALFX+
+    var ssaa_on = false;
+    var taau_on = false;
+    var scene_f = pos.xy;
     var taau_conf = 1.0;
+    if (!pre_aa) {
+        out_dims = vec2<i32>(textureDimensions(rs_hist));
+        ssaa_on = SF_SSAA && (dims.x > out_dims.x || dims.y > out_dims.y);
+        taau_on = (SF_TAAU || SF_TSR || SF_DRS) && !ssaa_on && any(dims != out_dims);
+        uv = pos.xy / vec2<f32>(out_dims);
+        scene_f = uv * vec2<f32>(dims);
+        p = clamp(vec2<i32>(floor(scene_f)), vec2<i32>(0), dims - 1);
+        let uv_p = select(uv, (vec2<f32>(p) + 0.5) / vec2<f32>(dims), taau_on || ssaa_on);
+        ndc = vec2<f32>(uv_p.x * 2.0 - 1.0, 1.0 - uv_p.y * 2.0);
+    } else {
+        p = clamp(vec2<i32>(pos.xy), vec2<i32>(0), dims - 1);
+        uv = (vec2<f32>(p) + 0.5) / vec2<f32>(dims);
+        ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    }
 // sf:end
     let d = textureLoad(rs_depth, p, 0);
     var dist = -1.0;
@@ -1791,6 +1800,15 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
     if (any(c != c)) {
         c = vec3<f32>(0.0);
     }
+// sf:METALFX&MOTION_VECTORS|TSR&MOTION_VECTORS|TAA_POLISH&MOTION_VECTORS+
+    if (pre_aa) {
+        return rs_out(rs_vel_debug(max(c, vec3<f32>(0.0)), p, dims), dist);
+    }
+// sf:METALFX&!MOTION_VECTORS|TSR&!MOTION_VECTORS|TAA_POLISH&!MOTION_VECTORS+
+    if (pre_aa) {
+        return rs_out(max(c, vec3<f32>(0.0)), dist);
+    }
+// sf:end
 // sf:TSR+
     if (tsr_on_flag && skyu.taa.x >= 0.5) {
         // Pure-WGSL TSR core:
@@ -2442,7 +2460,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
 @fragment
 fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var conf = vec2<f32>(0.0, 0.0);
-    return rs_resolve_impl(pos, &conf);
+    return rs_resolve_impl(pos, &conf, false);
 }
 // sf:TSR+
 
@@ -2454,7 +2472,15 @@ struct ResolveOut {
 @fragment
 fn resolve_fs_tsr(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     var conf = vec2<f32>(0.0, 0.0);
-    let color = rs_resolve_impl(pos, &conf);
+    let color = rs_resolve_impl(pos, &conf, false);
     return ResolveOut(color, vec4<f32>(conf, 0.0, 1.0));
+}
+// sf:end
+// sf:METALFX|TSR|TAA_POLISH+
+
+@fragment
+fn resolve_fs_pre_aa(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    var conf = vec2<f32>(0.0, 0.0);
+    return rs_resolve_impl(pos, &conf, true);
 }
 // sf:end

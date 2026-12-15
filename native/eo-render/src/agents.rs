@@ -1167,8 +1167,12 @@ struct AgPrevAgent {
     clip: u32,
     speed: f32,
     scale: f32,
-    _pad: [u32; 2],
+    /// Joint base index inside `ag_prev_live_bones` (`0` for `hero_locomotion`, `hero_joints` for `test_player`,
+    /// or `u32::MAX` when unavailable/invalid -> falls back to rigid-body motion).
+    prev_live_base: u32,
+    _pad: u32,
 }
+const _: () = assert!(std::mem::size_of::<AgPrevAgent>() == 64);
 
 impl AgPrevAgent {
     fn from_agent(a: &GpuAgent) -> Self {
@@ -1182,8 +1186,78 @@ impl AgPrevAgent {
             clip: a.clip,
             speed: a.speed,
             scale: a.scale,
-            _pad: [0; 2],
+            prev_live_base: u32::MAX,
+            _pad: 0,
         }
+    }
+}
+
+/// CPU double-buffer for `mesh.live_palette != 0` skinning rows (`--hero-locomotion` & `test_player`),
+/// ensuring `sky_velocity.wgsl` emits true per-vertex limb motion vectors regardless of whether
+/// `upload()` runs before or after `upload_hero_player()` / `upload_test_player()`, and zero residual
+/// velocity on held frames.
+#[derive(Default)]
+struct LivePaletteHistory {
+    cur_hero: Vec<[f32; 4]>,
+    prev_hero: Vec<[f32; 4]>,
+    hero_valid: bool,
+    hero_uploaded_this_frame: bool,
+    cur_test: Vec<[f32; 4]>,
+    prev_test: Vec<[f32; 4]>,
+    test_valid: bool,
+    test_uploaded_this_frame: bool,
+}
+
+impl LivePaletteHistory {
+    fn record_hero(&mut self, rows: &[[f32; 4]]) -> &[[f32; 4]] {
+        if self.cur_hero.is_empty() {
+            // Frame 0: mirror current pose into prev so newly spawned player emits zero limb smear.
+            self.prev_hero.clear();
+            self.prev_hero.extend_from_slice(rows);
+        } else {
+            self.prev_hero.clear();
+            self.prev_hero.extend_from_slice(&self.cur_hero);
+        }
+        self.cur_hero.clear();
+        self.cur_hero.extend_from_slice(rows);
+        self.hero_valid = true;
+        self.hero_uploaded_this_frame = true;
+        &self.prev_hero
+    }
+
+    fn record_test(&mut self, rows: &[[f32; 4]]) -> &[[f32; 4]] {
+        if self.cur_test.is_empty() {
+            self.prev_test.clear();
+            self.prev_test.extend_from_slice(rows);
+        } else {
+            self.prev_test.clear();
+            self.prev_test.extend_from_slice(&self.cur_test);
+        }
+        self.cur_test.clear();
+        self.cur_test.extend_from_slice(rows);
+        self.test_valid = true;
+        self.test_uploaded_this_frame = true;
+        &self.prev_test
+    }
+
+    /// On held frames (when `upload_hero_player` / `upload_test_player` did not run), promote
+    /// `cur -> prev` so held live-palette limbs emit zero residual velocity. Returns `(hero_dirty, test_dirty)`.
+    fn sync_held(&mut self) -> (bool, bool) {
+        let mut hero_dirty = false;
+        if !self.hero_uploaded_this_frame && !self.cur_hero.is_empty() && self.prev_hero != self.cur_hero {
+            self.prev_hero.clear();
+            self.prev_hero.extend_from_slice(&self.cur_hero);
+            hero_dirty = true;
+        }
+        let mut test_dirty = false;
+        if !self.test_uploaded_this_frame && !self.cur_test.is_empty() && self.prev_test != self.cur_test {
+            self.prev_test.clear();
+            self.prev_test.extend_from_slice(&self.cur_test);
+            test_dirty = true;
+        }
+        self.hero_uploaded_this_frame = false;
+        self.test_uploaded_this_frame = false;
+        (hero_dirty, test_dirty)
     }
 }
 
@@ -1223,14 +1297,14 @@ impl PrevAgentTracker {
         (d2 <= max_step * max_step).then_some(d2)
     }
 
-    fn update(&mut self, cur: &[GpuAgent]) -> &[AgPrevAgent] {
+    fn update(&mut self, cur: &[GpuAgent]) -> &mut [AgPrevAgent] {
         let n = cur.len();
         self.out.clear();
         self.out.resize(n, AgPrevAgent::default());
         if self.prev.is_empty() || n == 0 {
             self.prev.clear();
             self.prev.extend_from_slice(cur);
-            return &self.out;
+            return &mut self.out;
         }
         self.claimed.clear();
         self.claimed.resize(self.prev.len(), false);
@@ -1285,7 +1359,7 @@ impl PrevAgentTracker {
         }
         self.prev.clear();
         self.prev.extend_from_slice(cur);
-        &self.out
+        &mut self.out
     }
 }
 
@@ -1337,8 +1411,12 @@ pub struct AgentsGpu {
     agents: wgpu::Buffer,
     bones: wgpu::Buffer,
     test_palette_offset: Option<u64>,
+    test_player_model: Option<u32>,
+    test_player_joints: u32,
     hero_palette_offset: Option<u64>,
     hero_palette_bytes: u64,
+    hero_player_model: Option<u32>,
+    hero_player_joints: u32,
     params: wgpu::Buffer,
     frame: wgpu::Buffer,
     counts: wgpu::Buffer,
@@ -1383,11 +1461,14 @@ pub struct AgentsGpu {
     pipes: AgentPipes,
     /// the velocity pipeline (single-sample renderers) and the model table the light gather reads.
     velocity: Option<wgpu::RenderPipeline>,
-    /// (`--taa-polish`, `--motion-blur`) glass/lens velocity pipeline and previous-frame pose buffer.
+    /// (`--taa-polish`, `--motion-blur`) glass/lens velocity pipeline, previous-frame pose buffer,
+    /// and previous-frame live-palette joint buffer (`ag_prev_live_bones`, `None` on `medium`).
     velocity_glass: Option<wgpu::RenderPipeline>,
     vel_prev_buf: Option<wgpu::Buffer>,
+    vel_prev_live_bones_buf: Option<wgpu::Buffer>,
     vel_prev_bg: Option<wgpu::BindGroup>,
     prev_tracker: Mutex<PrevAgentTracker>,
+    live_palette_hist: Mutex<LivePaletteHistory>,
     /// (`--car-contact`) the cars' occlusion of the street round them (agents_contact.rs); None without the switch.
     contact: Option<crate::agents_contact::Contact>,
     models_buf: wgpu::Buffer,
@@ -2372,9 +2453,22 @@ impl AgentsGpu {
             });
             CarRtInit { cars: cars_src, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
+        let test_player_model = lib.test_player.as_ref().map(|p| p.model);
+        let test_player_joints = lib.test_player.as_ref().map_or(0u32, |p| {
+            lib.models.get(p.model as usize).map_or(0, |m| {
+                if m.joints > 0 {
+                    m.joints
+                } else {
+                    lib.meshes.get(m.meshes[0] as usize).map_or(0, |gm| gm.pad[1])
+                }
+            })
+        });
+        let hero_player_model = lib.hero_locomotion.as_ref().map(|hl| hl.model);
+        let hero_player_joints = lib.hero_locomotion.as_ref().map_or(0u32, |hl| hl.joints);
+
         // the agents' screen motion for the temporal resolve (single-sample, no ids).
-        let prev_vel_on = sf.taa_polish || sf.motion_blur;
-        let (velocity, velocity_glass, vel_prev_buf, vel_prev_bg) = if sample_count == 1 && !debug_ids {
+        let prev_vel_on = sf.taa_polish || sf.motion_blur || sf.metalfx;
+        let (velocity, velocity_glass, vel_prev_buf, vel_prev_live_bones_buf, vel_prev_bg) = if sample_count == 1 && !debug_ids {
             if prev_vel_on {
                 let prev_buf = d.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("agent-prev-poses"),
@@ -2382,14 +2476,24 @@ impl AgentsGpu {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                let total_live_joints = hero_player_joints.saturating_add(test_player_joints).max(1);
+                let prev_live_bones_buf = d.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("agent-prev-live-bones"),
+                    size: u64::from(total_live_joints) * 48,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
                 let prev_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("agent-vel-prev-bgl"),
-                    entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))],
+                    entries: &[
+                        entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)),
+                        entry(1, wgpu::ShaderStages::VERTEX, sbuf(true)),
+                    ],
                 });
                 let prev_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("agent-vel-prev-bg"),
                     layout: &prev_bgl,
-                    entries: &[bge(0, &prev_buf)],
+                    entries: &[bge(0, &prev_buf), bge(1, &prev_live_bones_buf)],
                 });
                 let vel_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("agent-vel-layout"),
@@ -2427,7 +2531,7 @@ impl AgentsGpu {
                 };
                 let vo = make_vel("agent-velocity", "agent_vel_fs", wgpu::DepthBiasState { constant: 4, slope_scale: 1.0, clamp: 0.0 });
                 let vg = make_vel("agent-velocity-glass", "agent_vel_glass_fs", Default::default());
-                (Some(vo), Some(vg), Some(prev_buf), Some(prev_bg))
+                (Some(vo), Some(vg), Some(prev_buf), Some(prev_live_bones_buf), Some(prev_bg))
             } else {
                 let vo = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("agent-velocity"),
@@ -2456,10 +2560,10 @@ impl AgentsGpu {
                     multiview_mask: None,
                     cache: None,
                 });
-                (Some(vo), None, None, None)
+                (Some(vo), None, None, None, None)
             }
         } else {
-            (None, None, None, None)
+            (None, None, None, None, None)
         };
 
         // (`--people-contact`) the people's ground occlusion: a quad on the
@@ -2568,6 +2672,7 @@ impl AgentsGpu {
         let (tail, brake, head, ind) = (lamp("tail"), lamp("brake"), lamp("head"), lamp("indicator"));
         let bytes = [&vbuf, &ibuf, &meshes, &models, &bones, &materials, &objects, &agents, &params, &params_c, &frame, &records, &visible, &counts, &hist, &cmds, &stats].iter().map(|b| b.size()).sum::<u64>()
             + vel_prev_buf.as_ref().map_or(0, |b| b.size())
+            + vel_prev_live_bones_buf.as_ref().map_or(0, |b| b.size())
             + tex_bytes
             + hero_bytes;
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
@@ -2596,8 +2701,12 @@ impl AgentsGpu {
             agents,
             bones,
             test_palette_offset: lib.test_player.as_ref().map(|player| u64::from(player.palette) * 48),
+            test_player_model,
+            test_player_joints,
             hero_palette_offset: lib.hero_locomotion.as_ref().map(|hl| u64::from(hl.palette) * 48),
             hero_palette_bytes: lib.hero_locomotion.as_ref().map_or(0, |hl| u64::from(hl.joints) * 48),
+            hero_player_model,
+            hero_player_joints,
             params,
             frame,
             counts,
@@ -2627,8 +2736,10 @@ impl AgentsGpu {
             velocity,                // sky
             velocity_glass,
             vel_prev_buf,
+            vel_prev_live_bones_buf,
             vel_prev_bg,
             prev_tracker: Mutex::new(PrevAgentTracker::default()),
+            live_palette_hist: Mutex::new(LivePaletteHistory::default()),
             contact,
             models_buf: models.clone(), // sky
             shadow,
@@ -2744,6 +2855,15 @@ impl AgentsGpu {
         if !bytes.is_empty() {
             debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
             queue.write_buffer(&self.bones, offset, bytes);
+            if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
+                let n = rows.len().min(self.test_player_joints as usize * 3);
+                if n > 0 {
+                    let mut hist = self.live_palette_hist.lock().unwrap();
+                    let prev_rows = hist.record_test(&rows[..n]);
+                    let byte_off = u64::from(self.hero_player_joints) * 48;
+                    queue.write_buffer(prev_buf, byte_off, bytemuck::cast_slice(prev_rows));
+                }
+            }
         }
         bytes.len()
     }
@@ -2755,6 +2875,14 @@ impl AgentsGpu {
         if !bytes.is_empty() && bytes.len() as u64 == self.hero_palette_bytes {
             debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
             queue.write_buffer(&self.bones, offset, bytes);
+            if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
+                let n = rows.len().min(self.hero_player_joints as usize * 3);
+                if n > 0 {
+                    let mut hist = self.live_palette_hist.lock().unwrap();
+                    let prev_rows = hist.record_hero(&rows[..n]);
+                    queue.write_buffer(prev_buf, 0, bytemuck::cast_slice(prev_rows));
+                }
+            }
             return bytes.len();
         }
         0
@@ -2780,8 +2908,23 @@ impl AgentsGpu {
         }
         self.bore_live.store(bored && self.bore.get().is_some(), Ordering::Relaxed);
         if let Some(prev_buf) = &self.vel_prev_buf {
+            let (hero_valid, test_valid) = {
+                let hist = self.live_palette_hist.lock().unwrap();
+                (hist.hero_valid, hist.test_valid)
+            };
             let mut tracker = self.prev_tracker.lock().unwrap();
             let prev_poses = tracker.update(&agents[..n]);
+            for (i, a) in agents[..n].iter().enumerate() {
+                if prev_poses[i].valid != 0 {
+                    if self.hero_player_model == Some(a.model) && hero_valid {
+                        prev_poses[i].prev_live_base = 0;
+                    } else if self.test_player_model == Some(a.model) && test_valid {
+                        prev_poses[i].prev_live_base = self.hero_player_joints;
+                    } else {
+                        prev_poses[i].prev_live_base = u32::MAX;
+                    }
+                }
+            }
             if !prev_poses.is_empty() {
                 queue.write_buffer(prev_buf, 0, bytemuck::cast_slice(prev_poses));
             }
@@ -3130,6 +3273,17 @@ impl AgentsGpu {
             copy_step: [0.0, crate::facade::grime_bits(look.options.grime) as f32, 0.0, self.cc0_run.load(Ordering::Relaxed) as f32],
         };
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&f));
+        if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
+            let mut hist = self.live_palette_hist.lock().unwrap();
+            let (hero_dirty, test_dirty) = hist.sync_held();
+            if hero_dirty {
+                queue.write_buffer(prev_buf, 0, bytemuck::cast_slice(&hist.prev_hero));
+            }
+            if test_dirty {
+                let byte_off = u64::from(self.hero_player_joints) * 48;
+                queue.write_buffer(prev_buf, byte_off, bytemuck::cast_slice(&hist.prev_test));
+            }
+        }
     }
 
     /// The compute pass and the casters into the cascades the look refreshed
@@ -3352,23 +3506,27 @@ impl AgentsGpu {
 
     /// the camera's visible agents again, into the velocity target (after the city pass).
     pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        let Some(p) = &self.velocity else { return };
-        if !self.active.load(Ordering::Relaxed) {
-            return;
+        if self.active.load(Ordering::Relaxed)
+            && let Some(p) = &self.velocity
+        {
+            pass.set_pipeline(p);
+            pass.set_bind_group(0, &self.draw_bg, &[]);
+            look.bind_main(pass);
+            pass.set_bind_group(2, &self.data_bg, &[]);
+            if let Some(prev_bg) = &self.vel_prev_bg {
+                pass.set_bind_group(3, prev_bg, &[]);
+            }
+            pass.set_vertex_buffer(0, self.vbuf.slice(..));
+            pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
+            if let Some(pg) = &self.velocity_glass && self.glass_end != 0 {
+                pass.set_pipeline(pg);
+                pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
+            }
         }
-        pass.set_pipeline(p);
-        pass.set_bind_group(0, &self.draw_bg, &[]);
-        look.bind_main(pass);
-        pass.set_bind_group(2, &self.data_bg, &[]);
-        if let Some(prev_bg) = &self.vel_prev_bg {
-            pass.set_bind_group(3, prev_bg, &[]);
-        }
-        pass.set_vertex_buffer(0, self.vbuf.slice(..));
-        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
-        if let Some(pg) = &self.velocity_glass && self.glass_end != 0 {
-            pass.set_pipeline(pg);
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
+        // (`--npc-hero`) LOD0 hero characters write their own morphed + live-skinned motion vectors.
+        if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
+            h.draw_velocity(pass, look);
         }
     }
 
@@ -4432,16 +4590,434 @@ mod tests {
                 )
             });
             assert_eq!(src.contains("struct AgPrevAgent"), expect_prev, "{label}");
+            assert_eq!(src.contains("ag_prev_live_bones"), expect_prev, "{label}");
             assert_eq!(src.contains("fn agent_vel_glass_fs"), expect_prev, "{label}");
             let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&m)
                 .unwrap_or_else(|e| panic!("{label}: {e:?}"));
             if expect_prev {
                 let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("AgPrevAgent")).expect("AgPrevAgent");
                 let naga::TypeInner::Struct { span, .. } = ty.inner else { panic!() };
                 assert_eq!(span as usize, std::mem::size_of::<super::AgPrevAgent>(), "{label} struct span");
+                #[cfg(target_os = "macos")]
+                {
+                    let msl_opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                    let pipe_opts = naga::back::msl::PipelineOptions::default();
+                    let (msl, _) = naga::back::msl::write_string(&m, &info, &msl_opts, &pipe_opts)
+                        .unwrap_or_else(|e| panic!("{label} MSL: {e:?}"));
+                    assert!(msl.contains("agent_vel_vs") && msl.contains("agent_vel_fs"));
+                }
             }
+            let _ = info;
+        }
+        // Verify `--car-rt` + `--taa-polish` (both using `@group(3)` on disjoint entry points) validates cleanly.
+        let car_rt_taa = crate::look::ShaderFeatures {
+            car_materials: true,
+            car_wet: true,
+            car_finish: true,
+            car_rt: true,
+            taa_polish: true,
+            ..crate::look::ShaderFeatures::ALL
+        };
+        crate::look::with_shader_features(car_rt_taa, || {
+            let cars = format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                super::agents_city_source(),
+                super::people_shading_wgsl(),
+                super::car_wgsl(),
+                crate::wgsl!("agents_types.wgsl"),
+                crate::wgsl!("agents_common.wgsl"),
+                crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
+                crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+            )
+            .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+            let src = super::car_rt_source(&cars).expect("car_rt_source with taa_polish");
+            let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("car-rt+taa_polish: {}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("car-rt+taa_polish validate: {e:?}"));
+        });
+    }
+
+    #[test]
+    fn live_palette_history_tracks_prev_frame_and_zeros_held_frames() {
+        let pose = |tx: f32| [[1.0, 0.0, 0.0, tx], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let mut hist = super::LivePaletteHistory::default();
+        assert!(!hist.hero_valid && !hist.test_valid);
+
+        // Frame 0: first upload mirrors cur -> prev (zero frame-0 limb smear).
+        let p0 = pose(0.0);
+        assert_eq!(hist.record_hero(&p0), &p0);
+        assert!(hist.hero_valid);
+        // End-of-frame update must NOT clobber freshly uploaded history.
+        assert_eq!(hist.sync_held(), (false, false));
+
+        // Frame 1: limb moves to +0.25 -> prev holds Frame 0 (0.0), cur holds Frame 1 (0.25).
+        let p1 = pose(0.25);
+        assert_eq!(hist.record_hero(&p1), &p0);
+        assert_eq!(hist.cur_hero, p1);
+        assert_eq!(hist.sync_held(), (false, false));
+
+        // Frame 2 (held: upload_hero_player NOT called): sync_held promotes cur -> prev once.
+        assert_eq!(hist.sync_held(), (true, false));
+        assert_eq!(hist.prev_hero, p1);
+        // Frame 3 (held again): already synced -> zero redundant upload.
+        assert_eq!(hist.sync_held(), (false, false));
+
+        // Test-player mirror follows the exact same transitions independently.
+        let t0 = pose(-0.1);
+        let t1 = pose(0.4);
+        assert_eq!(hist.record_test(&t0), &t0);
+        assert!(hist.test_valid);
+        assert_eq!(hist.sync_held(), (false, false));
+        assert_eq!(hist.record_test(&t1), &t0);
+        assert_eq!(hist.sync_held(), (false, false));
+        assert_eq!(hist.sync_held(), (false, true));
+        assert_eq!(hist.prev_test, t1);
+        assert_eq!(hist.sync_held(), (false, false));
+    }
+
+    #[test]
+    fn live_palette_player_velocity_gpu_and_medium_default_parity() {
+        use crate::camera::Camera;
+        use crate::look::{LookOptions, ShaderFeatures, with_shader_features};
+        use crate::people_hero::{HeroPeopleFeatures, with_hero_features};
+        use crate::scene::{GpuObject, ObjectKind, Vertex};
+        use crate::{GpuContext, GpuOptions, Renderer, Targets, read_mapped};
+        use eo_agents::cmu_retarget::{CorePose, FEATURE_DIM, MotionDatabase};
+        use eo_agents::library::{HeroLocomotionAssets, Library};
+        use eo_agents::people::Atlas;
+        use eo_agents::{AGENT_PLAYER, AgentMaterial, AgentVertex, CLASS_PERSON, GpuAgent, GpuMesh, GpuModel, M_ATLAS, NO_MESH};
+        use glam::Vec3;
+
+        let opts = GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP live-palette velocity GPU test: {e}");
+                return;
+            }
+            Err(e) => panic!("GPU context: {e}"),
+        };
+
+        const W: u32 = 160;
+        const H: u32 = 120;
+
+        // Minimal ground slab.
+        let mut verts = Vec::new();
+        let mut idx = Vec::new();
+        let mut objs = Vec::new();
+        for i in 0..8 {
+            let p = [
+                if i & 1 != 0 { 40.0 } else { -40.0 },
+                if i & 2 != 0 { 0.0 } else { -1.0 },
+                if i & 4 != 0 { 40.0 } else { -40.0 },
+            ];
+            verts.push(Vertex { pos: p, normal: 0, color: 0xff80_8080 });
+        }
+        for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+            idx.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
+        }
+        objs.push(GpuObject::new(ObjectKind::Terrain, [-40.0, -1.0, -40.0], [40.0, 0.0, 40.0], 0, 36, 0));
+
+        // Synthetic Library containing a 2-joint live-palette player (`hero_locomotion`):
+        // - Left quad (x in [-1.1, -0.5]): torso skinned 100% to joint 0 (stationary)
+        // - Right quad (x in [+0.2, +0.8]): arm/limb skinned 100% to joint 1 (animated!)
+        let mut lib = Library::default();
+        let mut atlas = Atlas { res: 4, ..Default::default() };
+        for k in 0..3 {
+            atlas.maps[k] = [200u8, 160, 140, 255].repeat(16);
+        }
+        lib.atlases.push(atlas);
+        lib.meta.atlas_res = 4;
+        lib.meta.clip_frames = [1, 1, 1, 1];
+        lib.meta.clip_base = [0, 1, 2, 3];
+        lib.materials.push(AgentMaterial { base: [0.8, 0.6, 0.5, 1.0], layer: 0, flags: M_ATLAS, ..Default::default() });
+
+        let palette_joint_base = 0u32;
+        for _ in 0..2 {
+            lib.bones.push([1.0, 0.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 1.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 0.0, 1.0, 0.0]);
+        }
+        let mut add_quad = |x0: f32, x1: f32, y0: f32, y1: f32, joint: u8| {
+            let base = lib.vertices.len() as u32;
+            for p in [[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]] {
+                lib.vertices.push(AgentVertex {
+                    pos: p,
+                    normal: [0, 0, 127, 0],
+                    uv: [32768, 32768],
+                    joints: [joint, 0, 0, 0],
+                    weights: [255, 0, 0, 0],
+                    tag: 0,
+                });
+            }
+            lib.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        };
+        add_quad(-1.1, -0.5, 1.1, 1.9, 0); // torso (joint 0)
+        add_quad(0.2, 0.8, 1.1, 1.9, 1);   // limb  (joint 1)
+        lib.meshes.push(GpuMesh {
+            first_index: 0,
+            index_count: lib.indices.len() as u32,
+            glass_first: lib.indices.len() as u32,
+            glass_count: 0,
+            base_vertex: 0,
+            pad: [palette_joint_base, 2, 1], // pad[2] = 1 -> mesh.live_palette != 0
+        });
+        lib.models.push(GpuModel {
+            meshes: [0, 0, 0, NO_MESH],
+            center: [0.0, 1.5, 0.0],
+            radius: 2.0,
+            class: CLASS_PERSON,
+            skeleton: palette_joint_base,
+            joints: 2,
+            ..Default::default()
+        });
+        lib.meta.people_models = vec![0];
+        lib.hero_locomotion = Some(HeroLocomotionAssets {
+            model: 0,
+            palette: palette_joint_base,
+            joints: 2,
+            db: MotionDatabase {
+                version: 1,
+                fps: 60.0,
+                clips: vec![],
+                poses: vec![],
+                meta: vec![],
+                search_features: vec![],
+                search_frames: vec![],
+                regime_buckets: std::array::from_fn(|_| Vec::new()),
+                feat_mean: [0.0; FEATURE_DIM],
+                feat_inv_std: [1.0; FEATURE_DIM],
+                idle_pose: CorePose::default(),
+                bind: vec![[0.0; 3]; 2],
+            },
+            bind: vec![[0.0; 3]; 2],
+        });
+
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let cam = Camera::new(Vec3::new(0.0, 1.5, 0.0), 0.0, 0.0, W as f32 / H as f32);
+        let vp = cam.view_proj();
+        let project_uv = |p: Vec3| -> [f32; 2] {
+            let c = vp * p.extend(1.0);
+            [c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5]
+        };
+
+        // Part 1: Live-palette limb motion vectors with `--taa-polish`.
+        with_shader_features(ShaderFeatures { taa_polish: true, motion_vectors: true, ..ShaderFeatures::NONE }, || {
+            with_hero_features(HeroPeopleFeatures::NONE, || {
+                let mut r = Renderer::from_parts(&ctx, &verts, &idx, &objs, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                let mut lopts = LookOptions::default();
+                lopts.sky.taa = true;
+                lopts.sky.taa_polish = true;
+                lopts.sky.motion_vectors = true;
+                r.look.set_options(&ctx.device, lopts);
+                r.attach_agents(&ctx, &lib).unwrap();
+                let ag = r.agents.get().unwrap();
+                assert!(ag.vel_prev_live_bones_buf.is_some());
+
+                let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let ov = out.create_view(&Default::default());
+                let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+
+                let vel_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("live-palette-vel-tex"),
+                    size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: crate::sky::VEL_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let vel_view = vel_tex.create_view(&Default::default());
+                let row = (W * 4).div_ceil(256) * 256;
+                let vel_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("live-palette-vel-rb"),
+                    size: (row * H) as u64,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let f16_to_f32 = |h: u16| -> f32 {
+                    let s = if h >> 15 != 0 { -1.0 } else { 1.0 };
+                    let e = ((h >> 10) & 31) as i32;
+                    let m = (h & 1023) as f32;
+                    s * if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
+                };
+
+                let step_vel = |r: &Renderer, ag: &super::AgentsGpu| -> Vec<[f32; 2]> {
+                    r.update(&ctx.queue, &cam);
+                    let mut enc = ctx.device.create_command_encoder(&Default::default());
+                    r.encode(&mut enc, &ov, None, &targets.depth, None);
+                    {
+                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("live-palette-vel-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &vel_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                                        r: crate::sky::VEL_NONE,
+                                        g: crate::sky::VEL_NONE,
+                                        b: 0.0,
+                                        a: 0.0,
+                                    }),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &targets.depth,
+                                depth_ops: None,
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        ag.draw_velocity(&mut pass, &r.look);
+                    }
+                    enc.copy_texture_to_buffer(
+                        vel_tex.as_image_copy(),
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &vel_buf,
+                            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(H) },
+                        },
+                        wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                    );
+                    ctx.queue.submit([enc.finish()]);
+                    let raw = read_mapped(&ctx, &vel_buf).unwrap();
+                    let mut out_v = Vec::with_capacity((W * H) as usize);
+                    for y in 0..H as usize {
+                        for x in 0..W as usize {
+                            let o = y * row as usize + x * 4;
+                            out_v.push([
+                                f16_to_f32(u16::from_le_bytes([raw[o], raw[o + 1]])),
+                                f16_to_f32(u16::from_le_bytes([raw[o + 2], raw[o + 3]])),
+                            ]);
+                        }
+                    }
+                    out_v
+                };
+
+                let sample_at = |vel: &[[f32; 2]], p: Vec3| -> [f32; 2] {
+                    let uv = project_uv(p);
+                    let px = ((uv[0] * W as f32).floor() as u32).min(W - 1);
+                    let py = ((uv[1] * H as f32).floor() as u32).min(H - 1);
+                    vel[(py * W + px) as usize]
+                };
+
+                let player = GpuAgent {
+                    pos: [0.0, 0.0, -4.0],
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                    model: 0,
+                    color: 0xffff_ffff,
+                    flags: AGENT_PLAYER,
+                    speed: 0.0,
+                    scale: 1.0,
+                    ..Default::default()
+                };
+                let rows_for = |limb_dx: f32, limb_dy: f32| -> [[f32; 4]; 6] {
+                    [
+                        // Joint 0 (torso): stationary identity
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                        // Joint 1 (limb): translated by (limb_dx, limb_dy, 0)
+                        [1.0, 0.0, 0.0, limb_dx],
+                        [0.0, 1.0, 0.0, limb_dy],
+                        [0.0, 0.0, 1.0, 0.0],
+                    ]
+                };
+
+                // Frame 0: upload() BEFORE upload_hero_player() (exact eo-app call order).
+                ag.upload(&ctx.queue, &[player]);
+                assert_eq!(ag.upload_hero_player(&ctx.queue, &rows_for(0.0, 0.0)), 2 * 48);
+                let v0 = step_vel(&r, ag);
+                let torso_p = Vec3::new(-0.8, 1.5, -4.0);
+                let limb_p0 = Vec3::new(0.5, 1.5, -4.0);
+                let s_t0 = sample_at(&v0, torso_p);
+                let s_l0 = sample_at(&v0, limb_p0);
+                assert!(s_t0[0].abs() < 1e-3 && s_t0[1].abs() < 1e-3, "Frame 0 torso MV={s_t0:?}");
+                assert!(s_l0[0].abs() < 1e-3 && s_l0[1].abs() < 1e-3, "Frame 0 limb MV={s_l0:?}");
+
+                // Frame 1: root is 100% stationary, joint 1 swings (+0.35 X, +0.20 Y)!
+                ag.upload(&ctx.queue, &[player]);
+                assert_eq!(ag.upload_hero_player(&ctx.queue, &rows_for(0.35, 0.20)), 2 * 48);
+                let v1 = step_vel(&r, ag);
+                let limb_p1 = Vec3::new(0.5 + 0.35, 1.5 + 0.20, -4.0);
+                let uv_prev = project_uv(limb_p0);
+                let uv_cur = project_uv(limb_p1);
+                let want_limb = [uv_cur[0] - uv_prev[0], uv_cur[1] - uv_prev[1]];
+                let got_torso = sample_at(&v1, torso_p);
+                let got_limb = sample_at(&v1, limb_p1);
+                assert!(
+                    got_torso[0].abs() < 1e-3 && got_torso[1].abs() < 1e-3,
+                    "Stationary torso joint 0 must emit 0 velocity, got {got_torso:?}"
+                );
+                assert!(
+                    (got_limb[0] - want_limb[0]).abs() < 2e-3 && (got_limb[1] - want_limb[1]).abs() < 2e-3,
+                    "Animated limb joint 1 MV mismatch: got {got_limb:?}, want {want_limb:?}"
+                );
+                assert!(got_limb[0] > 0.02 && got_limb[1] < -0.01, "expected +u/-v limb MV, got {got_limb:?}");
+
+                // Frame 2 (held frame: upload() called, upload_hero_player() NOT called): limb MV -> 0!
+                ag.upload(&ctx.queue, &[player]);
+                let v2 = step_vel(&r, ag);
+                let held_limb = sample_at(&v2, limb_p1);
+                assert!(
+                    held_limb[0].abs() < 1e-3 && held_limb[1].abs() < 1e-3,
+                    "Held live-palette limb must emit 0 velocity, got {held_limb:?}"
+                );
+            });
+        });
+
+        // Part 2: `medium` default (`ShaderFeatures::NONE` + `HeroPeopleFeatures::NONE`):
+        // 0 extra buffers, 0 hero renderer, 0 validation errors, 100% legacy parity.
+        with_shader_features(ShaderFeatures::NONE, || {
+            with_hero_features(HeroPeopleFeatures::NONE, || {
+                crate::facade::with_aniso_16x(false, || {
+                    let r = Renderer::from_parts(&ctx, &verts, &idx, &objs, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                    r.attach_agents(&ctx, &lib).unwrap();
+                    let ag = r.agents.get().unwrap();
+                    assert!(ag.hero().is_none(), "medium default must not build PeopleHeroGpu");
+                    assert!(ag.vel_prev_buf.is_none(), "medium default must not allocate vel_prev_buf");
+                    assert!(ag.vel_prev_live_bones_buf.is_none(), "medium default must not allocate vel_prev_live_bones_buf");
+                    assert!(ag.vel_prev_bg.is_none(), "medium default must not allocate vel_prev_bg");
+
+                    let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                        label: None,
+                        size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &[],
+                    });
+                    let ov = out.create_view(&Default::default());
+                    let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+                    ag.upload(&ctx.queue, &[GpuAgent { pos: [0.0, 0.0, -4.0], rot: [0.0, 0.0, 0.0, 1.0], model: 0, flags: AGENT_PLAYER, scale: 1.0, ..Default::default() }]);
+                    r.update(&ctx.queue, &cam);
+                    let mut enc = ctx.device.create_command_encoder(&Default::default());
+                    r.encode(&mut enc, &ov, None, &targets.depth, None);
+                    ctx.queue.submit([enc.finish()]);
+                });
+            });
+        });
+
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            panic!("Live-palette / medium-parity GPU validation error: {e}");
         }
     }
 

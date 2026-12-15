@@ -1018,15 +1018,27 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 desc: "Adjusts horizontal camera field of view between 60\u{b0} and 105\u{b0}.",
                 live: true,
             },
-            SettingRow {
-                label: "Anti-Aliasing",
-                value: settings::option_label(s.effective_antialiasing(pd)).to_string(),
-                kind: RowKind::Cycle,
-                action: Action::PlayerCycle("antialiasing", 0),
-                frac: None,
-                toggle_on: false,
-                desc: "Temporal Super Resolution (TSR) reconstructs crisp edges, cables, and distant brickwork; TAA uses standard temporal anti-aliasing; CMAA2 smooths edges spatially with zero ghosting; Off disables AA.",
-                live: c.startup.is_none_or(|st| st.tsr_compiled || s.effective_antialiasing(pd) != "tsr"),
+            {
+                let metalfx_sup = c.startup.is_none_or(|st| st.metalfx_supported);
+                let eff_aa = s.effective_antialiasing_for(pd, metalfx_sup);
+                SettingRow {
+                    label: "Anti-Aliasing",
+                    value: settings::option_label(eff_aa).to_string(),
+                    kind: RowKind::Cycle,
+                    action: Action::PlayerCycle("antialiasing", 0),
+                    frac: None,
+                    toggle_on: false,
+                    desc: if metalfx_sup {
+                        "MetalFX uses Apple hardware temporal upscaling & AA; TSR reconstructs crisp edges, cables, and distant brickwork; TAA uses standard temporal AA; CMAA2 smooths spatially with zero ghosting; Off disables AA."
+                    } else {
+                        "Temporal Super Resolution (TSR) reconstructs crisp edges, cables, and distant brickwork; TAA uses standard temporal anti-aliasing; CMAA2 smooths edges spatially with zero ghosting; Off disables AA."
+                    },
+                    live: c.startup.is_none_or(|st| match eff_aa {
+                        "tsr" => st.tsr_compiled,
+                        "metalfx" => st.metalfx_compiled,
+                        _ => true,
+                    }),
+                }
             },
             SettingRow {
                 label: "Brightness",

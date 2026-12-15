@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 40;
+pub const QUERIES_PER_FRAME: u32 = 42;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -58,8 +58,10 @@ pub const Q_RT_RESTIR_DI: u32 = 34;
 pub const Q_RT_PRE_VEL: u32 = 36;
 /// Architectural mirror compute only. Transparent panes trace inline in the blend pass.
 pub const Q_RT_GLASS: u32 = 38;
+/// Native Apple MetalFX Temporal Scaler (`metalfx`, `--metalfx`).
+pub const Q_METALFX: u32 = 40;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 20] = [
+pub const PASSES: [(&str, u32); 21] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -80,6 +82,7 @@ pub const PASSES: [(&str, u32); 20] = [
     ("rt_restir_di", Q_RT_RESTIR_DI),
     ("rt_pre_vel", Q_RT_PRE_VEL),
     ("rt_glass", Q_RT_GLASS),
+    ("metalfx", Q_METALFX),
 ];
 
 /// This frame's lighting timestamps: the set and its first slot for this frame.
