@@ -233,6 +233,7 @@ needs-gpu  eo-render  test:integration  dynamic_light::traced_gi_shadows_the_lam
 needs-gpu  eo-render  test:integration  enclosed_light::closed_room_blocks_daylight_but_accepts_local_light
 needs-gpu  eo-render  test:integration  enclosed_light::enclosed_light_roof_sides_gpu_near_wall
 needs-gpu  eo-render  test:integration  enclosed_light::source_lighting_gpu_tagged_lights_add_dim_and_respect_range
+needs-gpu  eo-render  test:integration  metal_panel::brushed_reflection_stability_preserves_motion
 needs-gpu  eo-render  test:integration  metal_panel::coplanar_finish_cannot_relight_the_receiver
 needs-gpu  eo-render  test:integration  metal_panel::materials_follow_an_offscreen_panel
 needs-gpu  eo-render  test:integration  metal_panel::physical_materials_receive_on_instanced_geometry
