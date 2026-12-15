@@ -1729,13 +1729,13 @@
   {
    "layer": "native/eo-agents/data/studio-cars.json",
    "files": 1,
-   "bytes": 2679,
-   "sha256": "63747396994c8a2f84c9880dc9c83b6f289ed1ed7fb55217070ea9e447d8a907",
+   "bytes": 3351,
+   "sha256": "db75eaf668e80ac699674f6feb9b643bb07317574ffe5f11712bad16194be336",
    "notice": "native/eo-agents/data/studio-cars.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "63747396994c8a2f84c9880dc9c83b6f289ed1ed7fb55217070ea9e447d8a907",
+   "recorded_output_sha256": "db75eaf668e80ac699674f6feb9b643bb07317574ffe5f11712bad16194be336",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": "scripts/assets/studio-cars/build.py",
