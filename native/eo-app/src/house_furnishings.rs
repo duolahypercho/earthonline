@@ -96,6 +96,7 @@ struct ShellMaterials {
     glass: u32,
     led_amber: u32,
     led_green: u32,
+    led_undercab: u32,
     flame_outer: u32,
     flame_core: u32,
 }
@@ -278,6 +279,8 @@ struct InteractiveMeta {
     fixture_light_indices: Vec<usize>,
     /// Placed garage occupied rectangles `[s0, s1, w0, w1]` so the wall button stays 100% clear.
     garage_occupied: Vec<[f64; 4]>,
+    /// Warm 2800K architectural under-cabinet & under-shelf linear LED strips (kitchen + wet bar).
+    undercab_strips: Vec<BasisBox>,
 }
 
 /// Furnished interior state for one opened enterable house.
@@ -901,6 +904,7 @@ impl StuccoHouseInterior {
             glass: glass_material(materials),
             led_amber: shell_material(materials, "structure:stucco-house:led-amber", 0.14, 0.0, [4.2, 2.0, 0.25]),
             led_green: shell_material(materials, "structure:stucco-house:led-green", 0.14, 0.0, [0.35, 4.6, 0.85]),
+            led_undercab: shell_material(materials, "structure:stucco-house:led-undercab", 0.20, 0.0, [5.2, 3.6, 1.7]),
             flame_outer: shell_material(materials, "structure:stucco-house:flame-outer", 0.45, 0.0, [6.4, 2.2, 0.28]),
             flame_core: shell_material(materials, "structure:stucco-house:flame-core", 0.40, 0.0, [9.2, 5.6, 1.6]),
         };
@@ -1275,6 +1279,34 @@ impl StuccoHouseInterior {
                         true,
                         &mut occupied,
                     );
+                    // Warm 2800K architectural under-cabinet linear LED strips beneath upper kitchen cabinets
+                    // (both side runs of `doelger_kitchen_u_counters_hero` at y = 1.38 m) + soft linear lights!
+                    let uc_y = y + 1.375;
+                    let uc_w0 = (u_w - 0.52 * u_sz as f64).max(r[2] + 0.18);
+                    let uc_w1 = (u_w + 0.68 * u_sz as f64).min(r[3] - 0.12);
+                    for side_sign in [-1.0_f64, 1.0_f64] {
+                        let uc_s = u_s + side_sign * (u_half_s - 0.20);
+                        interactive_meta.undercab_strips.push(BasisBox {
+                            basis: bs,
+                            s0: uc_s - 0.014,
+                            s1: uc_s + 0.014,
+                            y0: uc_y,
+                            y1: uc_y + 0.014,
+                            w0: uc_w0,
+                            w1: uc_w1,
+                        });
+                        let lp = to_world(uc_s - side_sign * 0.04, uc_y - 0.03, (uc_w0 + uc_w1) * 0.5);
+                        extra_lights.push(interior_practical(
+                            lp.to_array(),
+                            [0.0, -1.0, 0.0],
+                            [1.0, 0.80, 0.50],
+                            145.0,
+                            4.2,
+                            0.36,
+                            INTERIOR_TUBE_Y_KIND,
+                            false,
+                        ));
+                    }
                     // Motivated clean 3400K architectural kitchen counter & range hood task fills
                     let kp1 = to_world(u_s, y + 1.52, r[3] - 0.56);
                     extra_lights.push(interior_practical(
@@ -1478,15 +1510,40 @@ impl StuccoHouseInterior {
                         true,
                         &mut occupied,
                     );
-                    // Warm 2800K under-shelf wet-bar fill wrapping softly across emerald zellige tile & brass sink
-                    let wlp = to_world(wb_s, y + 1.84, wb_w - 0.12);
+                    // Warm 2800K under-shelf linear LED strips underneath both floating walnut wet-bar shelves
+                    // (y = 1.41 m & 1.79 m) + soft linear wash wrapping emerald zellige tile & brass sink!
+                    let wb_half_s = (2.20 * wb_sx as f64) * 0.44;
+                    let wb_strip_w = wb_w + 0.44;
+                    for shelf_y in [y + 1.405, y + 1.785] {
+                        interactive_meta.undercab_strips.push(BasisBox {
+                            basis: bs,
+                            s0: wb_s - wb_half_s,
+                            s1: wb_s + wb_half_s,
+                            y0: shelf_y,
+                            y1: shelf_y + 0.014,
+                            w0: wb_strip_w - 0.014,
+                            w1: wb_strip_w + 0.014,
+                        });
+                    }
+                    let wlp = to_world(wb_s, y + 1.74, wb_w + 0.28);
                     extra_lights.push(interior_practical(
                         wlp.to_array(),
                         [0.0, -1.0, 0.0],
                         [1.0, 0.80, 0.50],
-                        210.0,
+                        215.0,
                         6.4,
-                        0.40,
+                        0.44,
+                        INTERIOR_TUBE_Y_KIND,
+                        false,
+                    ));
+                    let wlp_low = to_world(wb_s, y + 1.37, wb_w + 0.28);
+                    extra_lights.push(interior_practical(
+                        wlp_low.to_array(),
+                        [0.0, -1.0, 0.0],
+                        [1.0, 0.78, 0.46],
+                        155.0,
+                        4.8,
+                        0.44,
                         INTERIOR_TUBE_Y_KIND,
                         false,
                     ));
@@ -1650,10 +1707,10 @@ impl StuccoHouseInterior {
                             extra_lights.push(interior_practical(
                                 fp_pos.to_array(),
                                 [ds as f32 * bs.u[0] as f32, 0.25, ds as f32 * bs.u[1] as f32],
-                                [1.0, 0.56, 0.20],
-                                0.0, // starts unlit; flickers warmly when lit by clicking / pressing E!
-                                6.2,
-                                0.14,
+                                [1.0, 0.52, 0.16],
+                                280.0, // warm 2200K hearth firelight bouncing real RT GI onto hearth, table & sofa
+                                6.8,
+                                0.26,
                                 INTERIOR_TUBE_Y_KIND,
                                 false,
                             ));
@@ -1665,15 +1722,58 @@ impl StuccoHouseInterior {
                                 dw,
                                 light_index: fp_light_idx,
                             });
-                            // Doelger master blueprint: twin built-in flanking bookcases beside the fireplace!
-                            if is_doelger {
-                                let bc_s = if is_right { s_right_in - 0.22 } else { s_left_in + 0.22 };
-                                let bc_ds = if is_right { -1.0 } else { 1.0 };
-                                for off_w in [-1.30_f64, 1.30_f64] {
-                                    let bw = fw + off_w;
-                                    let brect = [bc_s - 0.22, bc_s + 0.22, bw - 0.44, bw + 0.44];
-                                    if rect_clear(brect, r, room.storey, doors, flights, &occupied, 0.0, 0.42) {
+                            // Built-in fluted walnut bookshelves (`living_built_in_bookshelf_hero`)
+                            // flanking the fireplace (right first, plus left if room fits cleanly!)
+                            let bc_s = if is_right { s_right_in - 0.19 } else { s_left_in + 0.19 };
+                            let bc_ds = if is_right { -1.0 } else { 1.0 };
+                            let bs_sy = ((ceil_h - 0.02) / 2.55).clamp(0.92, 1.06) as f32;
+                            let mut bookshelf_placed = false;
+                            for off_w in [-1.42_f64, 1.42_f64] {
+                                let bw = fw + off_w;
+                                let brect = [bc_s - 0.20, bc_s + 0.20, bw - 0.54, bw + 0.54];
+                                if rect_clear(brect, r, room.storey, doors, flights, &occupied, 0.0, 0.36) {
+                                    if stage.add_hero(
+                                        "living_built_in_bookshelf_hero",
+                                        bc_s,
+                                        y,
+                                        bw,
+                                        bc_ds,
+                                        0.0,
+                                        Vec3::new(1.0, bs_sy, 1.0),
+                                        [1.10, 2.55, 0.36],
+                                        true,
+                                        &mut occupied,
+                                    ) {
+                                        bookshelf_placed = true;
+                                    } else {
                                         stage.add_piece("stocked-bookcase", bc_s, y, bw, bc_ds, 0.0, Vec3::new(0.88, 1.0, 0.88), true, &mut occupied);
+                                        bookshelf_placed = true;
+                                    }
+                                }
+                            }
+                            if !bookshelf_placed {
+                                // Fallback: flush against rear living wall or opposite wall if fireplace flanks are tight
+                                let fb_candidates = [
+                                    (ms, r[2] + 0.20, 0.0, 1.0, [ms - 0.54, ms + 0.54, r[2] + 0.02, r[2] + 0.40]),
+                                    (s_left_in + 0.19, r[2] + 0.72, 1.0, 0.0, [s_left_in + 0.01, s_left_in + 0.39, r[2] + 0.18, r[2] + 1.26]),
+                                    (s_right_in - 0.19, r[2] + 0.72, -1.0, 0.0, [s_right_in - 0.39, s_right_in - 0.01, r[2] + 0.18, r[2] + 1.26]),
+                                ];
+                                for (bs_s, bs_w, bds, bdw, brect) in fb_candidates {
+                                    if rect_clear(brect, r, room.storey, doors, flights, &occupied, 0.0, 0.36)
+                                        && stage.add_hero(
+                                            "living_built_in_bookshelf_hero",
+                                            bs_s,
+                                            y,
+                                            bs_w,
+                                            bds,
+                                            bdw,
+                                            Vec3::new(1.0, bs_sy, 1.0),
+                                            [1.10, 2.55, 0.36],
+                                            true,
+                                            &mut occupied,
+                                        )
+                                    {
+                                        break;
                                     }
                                 }
                             }
@@ -1702,7 +1802,7 @@ impl StuccoHouseInterior {
                             (s_right_in - 0.25, w_front_in - 1.08, -1.0, 0.0, 0.24, 0.78, false),
                         ]
                     };
-                    for (bx, bw, ds, dw, hs, hw, add_art) in cred_candidates {
+                    for (bx, bw, ds, dw, hs, hw, _add_art) in cred_candidates {
                         let rect = [bx - hs, bx + hs, bw - hw, bw + hw];
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.58) {
                             if stage.add_hero("fluted_credenza_hero", bx, y, bw, ds, dw, Vec3::ONE, [1.54, 1.44, 0.46], true, &mut occupied) {
@@ -1728,11 +1828,9 @@ impl StuccoHouseInterior {
                                     pick_max: [lp.x as f64 + 0.24, y + 1.48, lp.z as f64 + 0.24],
                                     light_index: lamp_idx,
                                 });
-                                if add_art {
-                                    let art_y = y + 1.62;
-                                    let (ax, aw) = (bx - ds * 0.20, bw - dw * 0.20);
-                                    stage.add_piece("framed-coastal-print", ax, art_y, aw, -dw, ds, Vec3::splat(0.95), false, &mut occupied);
-                                }
+                                let art_y = y + 1.62;
+                                let (ax, aw) = (bx - ds * 0.20, bw - dw * 0.20);
+                                stage.add_piece("framed-coastal-print", ax, art_y, aw, -dw, ds, Vec3::splat(1.16), false, &mut occupied);
                                 break;
                             } else {
                                 stage.add_piece("oak-sideboard", bx, y, bw, ds, dw, Vec3::new(0.92, 1.0, 0.92), true, &mut occupied);
@@ -1901,8 +1999,90 @@ impl StuccoHouseInterior {
                         }
                     }
 
+                    // 7b. Large framed California coastal artwork on the rear living wall (when clear of doors)
+                    //     so no large blank plaster wall stares back empty!
+                    if free[2] {
+                        let art_s = safe_clamp(ms, s_left_in + 0.90, s_right_in - 0.90);
+                        let art_rect = [art_s - 0.45, art_s + 0.45, r[2] + 0.01, r[2] + 0.14];
+                        if rect_clear(art_rect, r, room.storey, doors, flights, &occupied, 0.0, 0.35) {
+                            stage.add_piece("framed-coastal-print", art_s, y + 1.58, r[2] + 0.04, 1.0, 0.0, Vec3::splat(1.18), false, &mut occupied);
+                        }
+                    }
+
+                    // 7c. Tall arched brushed-brass floor lamp (`arched_brass_floor_lamp_hero`) arching warmly
+                    //     over the reading nook / sofa-armchair corner + motivated 2700K warm GI pool!
+                    let lamp_candidates: Vec<(f64, f64, f64, f64)> = if let Some((sx, sw, ds, dw)) = sofa_placed {
+                        if ds.abs() > 0.5 {
+                            vec![
+                                (sx - ds * 0.34, sw + 1.34, ds * 0.72, -0.69),
+                                (sx - ds * 0.34, sw - 1.34, ds * 0.72, 0.69),
+                                (s_left_in + 0.34, w_front_in - 0.56, 0.72, -0.69),
+                                (s_right_in - 0.34, w_front_in - 0.56, -0.72, -0.69),
+                                (s_left_in + 0.38, r[2] + 0.42, 0.70, 0.71),
+                                (s_right_in - 0.38, r[2] + 0.42, -0.70, 0.71),
+                            ]
+                        } else {
+                            vec![
+                                (sx + 1.32, sw - dw * 0.32, -0.70, dw * 0.71),
+                                (sx - 1.32, sw - dw * 0.32, 0.70, dw * 0.71),
+                                (s_left_in + 0.34, w_front_in - 0.56, 0.72, -0.69),
+                                (s_right_in - 0.34, w_front_in - 0.56, -0.72, -0.69),
+                                (s_left_in + 0.38, r[2] + 0.42, 0.70, 0.71),
+                            ]
+                        }
+                    } else {
+                        vec![
+                            (s_left_in + 0.34, w_front_in - 0.56, 0.72, -0.69),
+                            (s_right_in - 0.34, w_front_in - 0.56, -0.72, -0.69),
+                            (s_left_in + 0.38, r[2] + 0.42, 0.70, 0.71),
+                            (s_right_in - 0.38, r[2] + 0.42, -0.70, 0.71),
+                        ]
+                    };
+                    for (lx, lw, lds, ldw) in lamp_candidates {
+                        let rect = [lx - 0.18, lx + 0.18, lw - 0.18, lw + 0.18];
+                        if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.08)
+                            && stage.add_hero(
+                                "arched_brass_floor_lamp_hero",
+                                lx,
+                                y,
+                                lw,
+                                lds,
+                                ldw,
+                                Vec3::ONE,
+                                [0.36, 2.15, 0.36],
+                                true,
+                                &mut occupied,
+                            )
+                        {
+                            let dlen = lds.hypot(ldw).max(1e-4);
+                            let (us, uw) = (lds / dlen, ldw / dlen);
+                            let shade_p = to_world(lx + us * 0.86, y + 1.72, lw + uw * 0.86);
+                            let lamp_idx = extra_lights.len();
+                            extra_lights.push(interior_practical(
+                                shade_p.to_array(),
+                                [0.0, -1.0, 0.0],
+                                [1.0, 0.78, 0.44],
+                                245.0,
+                                6.2,
+                                0.26,
+                                INTERIOR_TUBE_Y_KIND,
+                                false,
+                            ));
+                            interactive_meta.lamps.push(DynamicLamp {
+                                label: "Arched Brass Floor Lamp".into(),
+                                world_pos: [shade_p.x as f64, shade_p.y as f64, shade_p.z as f64],
+                                pick_min: [shade_p.x as f64 - 0.26, y + 1.48, shade_p.z as f64 - 0.26],
+                                pick_max: [shade_p.x as f64 + 0.26, y + 2.02, shade_p.z as f64 + 0.26],
+                                light_index: lamp_idx,
+                            });
+                            break;
+                        }
+                    }
+
                     // 8. Full-height pleated flax linen bay window drapery panels on slim brushed-brass rod
                     //    framing the ENTIRE front bay window expanse (outer panels clear of all glass!).
+                    //    Falls back cleanly to `[s_left_in, s_right_in]` on barrel-bay living rooms whose
+                    //    curved bay glazing is emitted directly as prisms rather than `entry.interior.windows`.
                     let front_wins: Vec<_> = entry
                         .interior
                         .windows
@@ -1912,17 +2092,26 @@ impl StuccoHouseInterior {
                             ws > 0.5 && w.y0 >= room.floor_y && w.y1 <= room.ceiling_y + 0.35 && (w.w0 + w.w1) * 0.5 >= r[3] - 0.85 && w.s1 > r[0] + 0.15 && w.s0 < r[1] - 0.15
                         })
                         .collect();
-                    if stage.has_hero("bay_curtains_hero") && !front_wins.is_empty() {
-                        let mut u_s0 = f64::INFINITY;
-                        let mut u_s1 = f64::NEG_INFINITY;
-                        let mut max_y1 = room.floor_y + 2.25;
-                        for win in &front_wins {
-                            u_s0 = u_s0.min(win.s0.max(s_left_in + 0.06));
-                            u_s1 = u_s1.max(win.s1.min(s_right_in - 0.06));
-                            max_y1 = max_y1.max(win.y1);
-                        }
-                        let pad = if wide_living { 0.84 } else { 0.44 };
-                        let span_want = ((u_s1 - u_s0) + pad).min((s_right_in - s_left_in) - 0.08).max(1.80);
+                    if stage.has_hero("bay_curtains_hero") {
+                        let (u_s0, u_s1, max_y1, span_want) = if !front_wins.is_empty() {
+                            let mut u0 = f64::INFINITY;
+                            let mut u1 = f64::NEG_INFINITY;
+                            let mut my1 = room.floor_y + 2.25;
+                            for win in &front_wins {
+                                u0 = u0.min(win.s0.max(s_left_in + 0.06));
+                                u1 = u1.max(win.s1.min(s_right_in - 0.06));
+                                my1 = my1.max(win.y1);
+                            }
+                            let pad = if wide_living { 0.84 } else { 0.44 };
+                            let sw = ((u1 - u0) + pad).min((s_right_in - s_left_in) - 0.08).max(1.80);
+                            (u0, u1, my1, sw)
+                        } else {
+                            // Barrel-bay fallback: span full interior front wall width so pleated drapes frame left & right edges!
+                            let u0 = s_left_in + 0.12;
+                            let u1 = s_right_in - 0.12;
+                            let sw = (u1 - u0).clamp(2.20, 4.40);
+                            (u0, u1, room.ceiling_y - 0.23, sw)
+                        };
                         let rod_s = safe_clamp((u_s0 + u_s1) * 0.5, s_left_in + span_want * 0.5 + 0.04, s_right_in - span_want * 0.5 - 0.04);
                         let rod_y = (max_y1 + 0.14).min(room.ceiling_y - 0.09);
                         let drop_h = (rod_y - y - 0.02).clamp(2.05, 2.75);
@@ -3091,6 +3280,11 @@ impl StuccoHouseInterior {
             );
         }
 
+        // 11b. Warm 2800K under-cabinet & under-shelf linear LED light bars (kitchen + wet bar).
+        for strip in &self.interactive_meta.undercab_strips {
+            push_box(sm.led_undercab, strip, 0xffeed2, &mut by_mat);
+        }
+
         // Commit each static opaque material bucket into `scene` as clean `ObjectKind::Model` draw objects.
         let mut objects_added = 0usize;
         for (mat_id, buf) in by_mat {
@@ -3365,7 +3559,8 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
     // BOTH `IV_PORTAL_FRONT` (front bay window + entry stair mouth) AND `IV_PORTAL_BACK` (rear
     // garden bedroom bay windows + lower garden family room sliders) so cool San Francisco coastal
     // daylight streams cleanly into both front and rear hero rooms, while keeping a crisp low
-    // ambient floor (`0.07`) so toe-kicks, furniture undersides, and wall corners hold real contrast.
+    // ambient floor (`0.04`) so sunlit bay bounce, hearth fire, under-cabinet LEDs & floor lamp
+    // sculpt real Cycles-grade contrast!
     let (ox, oz) = bs.at(s0, w1);
     let y0 = entry.interior.floors.first().map_or(entry.floor, |f| f.0).min(entry.floor) - 0.1;
     let y1 = entry.interior.ceilings.last().map_or(entry.sill + 3.0, |c| c.0) + 0.1;
@@ -3385,7 +3580,7 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
     )
     .map(|v| {
         v.with_portal(portal_u0, portal_u1, IV_PORTAL_FRONT | IV_PORTAL_BACK, portal_reach)
-            .with_ambient_floor([1.0, 0.92, 0.78], 0.07)
+            .with_ambient_floor([1.0, 0.92, 0.78], 0.04)
     })
 }
 
@@ -5057,6 +5252,9 @@ fn emit_dynamic_entry_gate(
 #[cfg(test)]
 mod doelger_hero_tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static DOELGER_FLAG_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn sunset_interior_provenance_loads_all_26_heroes_with_glass_and_metal_tags() {
@@ -5068,7 +5266,7 @@ mod doelger_hero_tests {
             SUNSET_HEROES_MATERIAL_PREFIX,
             &mut table,
         );
-        assert_eq!(lib.len(), 26, "expected 12 original + 14 Doelger hero GLBs");
+        assert_eq!(lib.len(), 28, "expected 12 original + 14 Doelger + 2 tactile living hero GLBs");
         let new14 = [
             "doelger_kitchen_u_counters_hero",
             "doelger_gas_range_hood_hero",
@@ -5084,6 +5282,8 @@ mod doelger_hero_tests {
             "tandem_garage_laundry_bench_hero",
             "rear_wet_bar_hero",
             "bedroom_wardrobe_dresser_hero",
+            "living_built_in_bookshelf_hero",
+            "arched_brass_floor_lamp_hero",
         ];
         for key in new14 {
             let asset = lib.get(key).unwrap_or_else(|| panic!("missing hero asset '{key}'"));
@@ -5182,6 +5382,7 @@ mod doelger_hero_tests {
             interior: inner,
         };
 
+        let _flag_guard = DOELGER_FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_doelger = eo_kit::house_plans::doelger_blueprint();
         let prev_bays = eo_kit::archetypes::stucco_row::open_bay_windows();
         eo_kit::archetypes::stucco_row::set_open_bay_windows(true);
@@ -5192,6 +5393,7 @@ mod doelger_hero_tests {
         assert!(has_doelger_portal(&entry), "has_doelger_portal must be true whenever EntryGate is present");
         eo_kit::house_plans::set_doelger_blueprint(prev_doelger);
         eo_kit::archetypes::stucco_row::set_open_bay_windows(prev_bays);
+        drop(_flag_guard);
 
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut materials = MaterialTable::new();
@@ -5221,6 +5423,7 @@ mod doelger_hero_tests {
             glass: 0,
             led_amber: 0,
             led_green: 0,
+            led_undercab: 0,
             flame_outer: 0,
             flame_core: 0,
         };
@@ -5273,13 +5476,13 @@ mod doelger_hero_tests {
             &mut table,
         );
         let specs = sunset_hero_uv4k_specs(&repo_root, &lib, &table);
-        // All 26 heroes have at least `body` textured; 4 untextured glass slots are excluded.
-        assert!(specs.len() >= 26, "expected >= 26 Sunset hero uv4k specs, got {}", specs.len());
+        // All 28 heroes have at least `body` textured; untextured glass slots are excluded.
+        assert!(specs.len() >= 28, "expected >= 28 Sunset hero uv4k specs, got {}", specs.len());
         let unique_assets: HashSet<&str> = specs
             .iter()
             .filter_map(|s| s.material_key.strip_prefix(SUNSET_HEROES_MATERIAL_PREFIX)?.split('/').next())
             .collect();
-        assert_eq!(unique_assets.len(), 26, "every one of the 26 Sunset hero GLBs must register uv4k specs");
+        assert_eq!(unique_assets.len(), 28, "every one of the 28 Sunset hero GLBs must register uv4k specs");
 
         // Shared metallic atlases (`pulls:brass`, `sink:stainless`, `fixtures:chrome`) on the same GLB
         // must deduplicate onto one shared `content_digest` & `cache_id` while keeping distinct material keys.
@@ -5419,10 +5622,116 @@ mod doelger_hero_tests {
             assert!(covered, "expected an InteriorProbe inside hero room '{room_id}'");
         }
 
-        // 2. House volume opens both front and rear daylight portals with low 0.07 ambient floor.
+        // 2. House volume opens both front and rear daylight portals with low 0.04 ambient floor.
         let vol = build_house_volume(&entry).expect("house InteriorVolume");
         let side_mask = (vol.portal_rect[2] + 0.5) as u32;
         assert_eq!(side_mask & (IV_PORTAL_FRONT | IV_PORTAL_BACK), IV_PORTAL_FRONT | IV_PORTAL_BACK);
-        assert!((vol.ambient_floor[3] - 0.07).abs() < 1e-4, "ambient floor should be 0.07, got {}", vol.ambient_floor[3]);
+        assert!((vol.ambient_floor[3] - 0.04).abs() < 1e-4, "ambient floor should be 0.04, got {}", vol.ambient_floor[3]);
+    }
+
+    #[test]
+    fn living_room_spawns_curtains_bookshelf_and_arched_brass_lamp_in_ds91422() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bs = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let door = eo_kit::doors::FrontDoor {
+            aperture: "entry-0".into(),
+            edge: Some(0),
+            basis: bs,
+            s0: 5.8,
+            s1: 6.8,
+            y0: 2.86,
+            y1: 4.88,
+            w0: -3.2,
+            w1: -3.16,
+            hinge_s: 5.8,
+            hinge_w: -3.18,
+            recess_s0: 5.6,
+            recess_s1: 7.0,
+            steps: vec![],
+        };
+        let mk_room = |id: &str, kind: &str, storey: usize, rect: [f64; 4], floor_y: f64, ceiling_y: f64| PlanRoom {
+            id: id.into(),
+            kind: kind.into(),
+            storey,
+            rect,
+            floor_y,
+            ceiling_y,
+            floor_mat: FloorMaterial::OakHardwood,
+            wall_rgb: 0xf4eee2,
+            ceiling_rgb: 0xfaf7f0,
+            trim_rgb: 0xfaf6ec,
+            trim_height_m: 0.14,
+        };
+        let mut inner = eo_render::enterable::Interior::default();
+        inner.template = Some("sunset-doelger-master");
+        inner.floors = vec![(0.0, vec![]), (2.86, vec![])];
+        inner.ceilings = vec![(2.60, 0xfaf7f0, vec![]), (5.56, 0xfaf7f0, vec![])];
+        // Storey 0 rooms precede storey 1 rooms (matching house-plans.json); leave `windows` empty to test barrel-bay curtain fallback!
+        inner.rooms = vec![
+            mk_room("garden_family", "living", 0, [0.2, 5.0, -14.2, -9.6], 0.0, 2.60),
+            mk_room("living", "living", 1, [0.2, 5.2, -5.2, -0.2], 2.86, 5.56),
+            mk_room("kitchen", "kitchen", 1, [0.2, 4.2, -11.0, -9.0], 2.86, 5.56),
+        ];
+        let entry = KitEntry {
+            building: 91422,
+            ring: vec![[0.0, 0.0], [7.6, 0.0], [7.6, -15.0], [0.0, -15.0]],
+            door,
+            entry_gate: None,
+            floor: 0.0,
+            sill: 2.86,
+            walk: vec![],
+            barrier: vec![],
+            leaf_centre: [6.3, 3.87, -3.18],
+            leaf_half: [0.5, 1.01, 0.02],
+            leaf_yaw: 0.0,
+            hinge: [5.8, 2.86, -3.18],
+            swing: -1.0,
+            mouth: [6.3, 0.0],
+            leaf_mid: [6.3, -3.18],
+            normal: [0.0, 1.0],
+            interior: inner,
+        };
+
+        let _flag_guard = DOELGER_FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_doelger = eo_kit::house_plans::doelger_blueprint();
+        let prev_bays = eo_kit::archetypes::stucco_row::open_bay_windows();
+        eo_kit::archetypes::stucco_row::set_open_bay_windows(true);
+        eo_kit::house_plans::set_doelger_blueprint(true);
+        let kit = KitLibrary::load().expect("load KitLibrary");
+        let mut materials = MaterialTable::new();
+        let build_res = StuccoHouseInterior::build_for_entry(&repo_root, &entry, &kit, &mut materials);
+        eo_kit::house_plans::set_doelger_blueprint(prev_doelger);
+        eo_kit::archetypes::stucco_row::set_open_bay_windows(prev_bays);
+        drop(_flag_guard);
+        let (interior, hero_lib) = build_res.expect("build_for_entry for ds91422");
+        assert!(hero_lib.is_some(), "expected Sunset Uv0HeroLibrary to load");
+
+        let living_heroes: HashSet<&str> = interior
+            .hero_placements
+            .iter()
+            .filter(|(_, p)| p.pos[1] >= 2.80)
+            .map(|(k, _)| *k)
+            .collect();
+        for want in [
+            "bay_curtains_hero",
+            "living_built_in_bookshelf_hero",
+            "arched_brass_floor_lamp_hero",
+            "sunset_fireplace_hero",
+        ] {
+            assert!(
+                living_heroes.contains(want),
+                "expected '{want}' to spawn inside ds91422 living room; got {living_heroes:?}"
+            );
+        }
+        let fp = interior.interactive_meta.fireplace.as_ref().expect("fireplace meta");
+        assert!(
+            interior.lights[fp.light_index].candela > 100.0,
+            "fireplace hearth practical light should be warmly lit by default"
+        );
+        assert!(
+            interior.interactive_meta.undercab_strips.len() >= 4,
+            "expected kitchen + wet-bar under-cabinet LED strips, got {}",
+            interior.interactive_meta.undercab_strips.len()
+        );
     }
 }
