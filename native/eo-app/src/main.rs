@@ -2310,6 +2310,18 @@ fn subway_flags() {
     SubwayFlags::from_args(&args).apply();
 }
 
+/// Real surveyed Ferry Building architecture, walkable 200 m Great Nave interior,
+/// and Embarcadero corridor plaza furniture: enabled natively by default across
+/// every launch mode (`--play`, `--ui`, `--connect`, default window, `--shots`, `--bench`),
+/// while `--no-ferry-architecture`, `--no-ferry-interior`, and `--no-corridor-plaza-arch`
+/// cleanly disable each feature for parity and A/B timing.
+fn ferry_corridor_flags() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    eo_landmarks::features::set_ferry_architecture(last_switch_in(&args, "ferry-architecture").unwrap_or(true));
+    eo_landmarks::features::set_ferry_interior(last_switch_in(&args, "ferry-interior").unwrap_or(true));
+    eo_landmarks::features::set_corridor_plaza_arch(last_switch_in(&args, "corridor-plaza-arch").unwrap_or(true));
+}
+
 /// The last of `--<name>` and `--no-<name>` in `args`: on, off or not given.
 fn last_switch_in(args: &[String], name: &str) -> Option<bool> {
     let (on, off) = (format!("--{name}"), format!("--no-{name}"));
@@ -4851,6 +4863,9 @@ fn main() -> Result<()> {
     // initialized before `net::intercept`, `play::intercept`, `ui::run`, and `parse_args()` so every mode
     // opens the street stairwells, builds the station deck/lifts/conveyors, and loads the baked art.
     subway_flags();
+    // Surveyed Ferry Building Beaux-Arts architecture, walkable Great Nave interior, live clock, and
+    // Embarcadero plaza furniture: natively on by default across all modes, with `--no-*` kill switches.
+    ferry_corridor_flags();
     let process_start = Instant::now();
     startup::set_process_start(process_start);
     // `--connect ADDR|local` (online: window, --net-bench, --net-capture), see net.rs.
