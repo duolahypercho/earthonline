@@ -2549,6 +2549,11 @@ impl Renderer {
         self.drs.lock().unwrap().set_config(cfg);
     }
 
+    /// Submit CPU work measured without the display wait when dynamic resolution is active.
+    pub fn observe_drs_cpu_ms(&self, cpu_ms: f64) {
+        self.drs.lock().unwrap().observe_cpu_ms(cpu_ms);
+    }
+
     /// Feed the latest measured GPU frame time (ms) into the Dynamic Resolution controller.
     /// Returns `Some(new_scale)` when the active linear render scale stepped.
     pub fn observe_drs_gpu_ms(&self, gpu_ms: f64) -> Option<f32> {

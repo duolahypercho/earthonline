@@ -6,7 +6,8 @@
 //! texture or bind-group reallocations.
 //!
 //! Control loop properties:
-//! - Target GPU frame budget: `(1000.0 / target_fps) * headroom_frac` (default `0.88`).
+//! - Reserve the rolling median render-thread cost inside the target frame.
+//!   Cap the GPU budget at the configured share (default 88%).
 //! - Exponential moving average (`alpha = 0.25`) with a single-frame outlier spike guard
 //!   so isolated OS/driver hitches never trigger spurious drops.
 //! - Asymmetric hysteresis with a wide deadband (`0.78..0.96` of budget):
@@ -123,6 +124,7 @@ pub struct DrsController {
     frames_since_change: u32,
     up_streak: u32,
     pending_spike: u8,
+    cpu_ms: [f64; 5],
 }
 
 impl DrsController {
@@ -141,6 +143,7 @@ impl DrsController {
             frames_since_change: DOWN_COOLDOWN_FRAMES,
             up_streak: 0,
             pending_spike: 0,
+            cpu_ms: [-1.; 5],
         }
     }
 
@@ -148,6 +151,9 @@ impl DrsController {
     pub fn set_config(&mut self, cfg: DrsConfig) {
         let was_enabled = self.enabled();
         let cfg = cfg.sanitized();
+        if self.cfg.target_fps != cfg.target_fps {
+            self.cpu_ms = [-1.; 5];
+        }
         self.cfg = cfg;
         if cfg.target_fps <= 0.0 {
             self.scale = 1.0;
@@ -216,6 +222,31 @@ impl DrsController {
         (quant(out_size.0), quant(out_size.1))
     }
 
+    /// Render-thread work only. Keep presentation and any wait for a
+    /// swapchain image out of this measurement. The median of five samples
+    /// rejects an isolated upload spike and does not allocate.
+    pub fn observe_cpu_ms(&mut self, ms: f64) {
+        if !self.enabled() || !ms.is_finite() || ms < 0. {
+            return;
+        }
+        self.cpu_ms.rotate_left(1);
+        self.cpu_ms[4] = ms;
+    }
+
+    fn gpu_budget_ms(&self) -> f64 {
+        let ceiling = self.cfg.budget_ms();
+        if !self.enabled() || self.cpu_ms[0] < 0. {
+            return ceiling;
+        }
+        let mut samples = self.cpu_ms;
+        samples.sort_unstable_by(f64::total_cmp);
+        let frame_ms = 1000. / f64::from(self.cfg.target_fps);
+        // Lowering resolution cannot recover an entire CPU-bound frame.
+        // Stop reducing the target at the controller's minimum pixel fraction.
+        let floor = frame_ms * f64::from(SCALE_MIN_FLOOR * SCALE_MIN_FLOOR);
+        (frame_ms - samples[2]).clamp(floor, ceiling)
+    }
+
     /// Feed the latest measured GPU frame time in milliseconds.
     ///
     /// Returns `Some(new_scale)` only when the linear render scale actually changed.
@@ -223,7 +254,7 @@ impl DrsController {
         if !self.enabled() || !gpu_ms.is_finite() || gpu_ms <= 0.0 {
             return None;
         }
-        let budget = self.cfg.budget_ms();
+        let budget = self.gpu_budget_ms();
         if budget <= 0.0 {
             return None;
         }
@@ -320,7 +351,7 @@ impl DrsController {
             max_seen: self.max_seen,
             changes: self.changes,
             ema_gpu_ms: self.ema_gpu_ms,
-            budget_ms: self.cfg.budget_ms(),
+            budget_ms: self.gpu_budget_ms(),
         }
     }
 }
@@ -328,6 +359,36 @@ impl DrsController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_frame_reserve_responds_to_sustained_cpu_work_only() {
+        let cfg = DrsConfig { target_fps: 100., ..Default::default() };
+        let mut d = DrsController::new(cfg);
+        let default_budget = d.stats().budget_ms;
+        for ms in [1., 1., 60., 1., 1.] {
+            d.observe_cpu_ms(ms);
+        }
+        assert_eq!(d.stats().budget_ms, default_budget);
+        for _ in 0..12 {
+            d.observe_cpu_ms(4.);
+            d.observe_gpu_ms(7.);
+        }
+        assert_eq!(d.stats().budget_ms, 6.);
+        assert!(d.current_scale() < 1.);
+        for ms in [f64::NAN, -1., f64::INFINITY, 100.] {
+            d.observe_cpu_ms(ms);
+        }
+        assert_eq!(d.stats().budget_ms, 6.);
+        for _ in 0..5 {
+            d.observe_cpu_ms(20.);
+        }
+        assert_eq!(d.stats().budget_ms, 2.5);
+        d.set_config(DrsConfig::default());
+        d.observe_cpu_ms(7.);
+        assert_eq!(d.active_dims((1920, 1080)), (1920, 1080));
+        d.set_config(cfg);
+        assert_eq!(d.stats().budget_ms, default_budget);
+    }
 
     #[test]
     fn default_config_is_disabled_and_identity() {

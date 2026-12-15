@@ -5174,6 +5174,7 @@ mod window {
                 }
             }
             g.window.pre_present_notify();
+            g.perf.record_render_work(&g.renderer, &fg);
             g.ctx.queue.present(surf);
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             if let Some(ph) = self.photo.as_mut() {

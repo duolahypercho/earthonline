@@ -2667,6 +2667,7 @@ mod window {
                 g.ctx.queue.submit([cb]);
             });
             g.window.pre_present_notify();
+            g.perf.record_render_work(&g.renderer, &fg);
             g.ctx.queue.present(frame);
             g.perf.frame_end(&g.renderer, eye_for_perf, fg);
             self.input.mouse = input.mouse;

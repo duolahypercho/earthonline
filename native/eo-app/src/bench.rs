@@ -1482,7 +1482,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             pump_bytes.push(pf.bytes as f64);
             encode_ms.push((t1 - tp).as_secs_f64() * 1e3);
             submit_ms.push((t2 - t1).as_secs_f64() * 1e3);
-            cpu_ms.push((t2 - t0).as_secs_f64() * 1e3 + charged_ms); // + a prepay the wait did not absorb
+            let cpu_work_ms = (t2 - t0).as_secs_f64() * 1e3 + charged_ms;
+            cpu_ms.push(cpu_work_ms);
+            if drs_on {
+                renderer.observe_drs_cpu_ms(cpu_work_ms);
+            }
             // what is on screen at a lower level than its zone wants (outside the frame's timing).
             vd.frame(&world, &models, &cam, cam_i as f64 * FRAME_PERIOD_S * 1e3, pf.bytes, cam_i >= args.warmup);
             if vd_caps.first().is_some_and(|&f| cam_i >= f) {

@@ -286,6 +286,7 @@ impl App {
             eo_render::pace::submit(&g.ctx.queue, cbs); // counted
         });
         g.window.pre_present_notify();
+        g.perf.record_render_work(&g.renderer, &fg);
         g.ctx.queue.present(frame);
         g.perf.frame_end(&g.renderer, self.cam.eye, fg);
         if !self.first_frame_reported {

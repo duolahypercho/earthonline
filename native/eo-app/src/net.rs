@@ -2393,12 +2393,14 @@ mod window {
             g.ui.tags = s.name_tags(&cam, g.config.width, g.config.height, dt);
             g.ui.tag_avoid.clone_from(&s.tag_avoid);
             self.net_ms_max = self.net_ms_max.max(s.net_ms);
-            let fg = g.perf.frame_begin(&g.ctx.device);
+            let mut fg = g.perf.frame_begin(&g.ctx.device);
             if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
                 g.renderer.observe_drs_gpu_ms(gpu_ms);
             }
             g.display.update(&g.ctx, &g.surface, &mut g.renderer, Some(&mut g.ui));
+            let acquire_start = std::time::Instant::now();
             let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
+            g.perf.note_present_wait(&mut fg, acquire_start.elapsed().as_secs_f64() * 1e3);
             let surf = match acquired {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
                 _ => {
@@ -2488,6 +2490,7 @@ mod window {
             eo_render::pace::submit(&g.ctx.queue, [enc.finish()]); // counted
             g.probe.submitted(probed);
             g.window.pre_present_notify();
+            g.perf.record_render_work(&g.renderer, &fg);
             g.ctx.queue.present(surf);
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             if let Some(ph) = self.photo.as_mut() {
