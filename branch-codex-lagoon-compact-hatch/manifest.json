@@ -1,0 +1,70 @@
+{
+  "title": "Lagoon in Earth Online",
+  "base": "75b58d79 --no-studio-cars",
+  "after": "75b58d79 --studio-cars",
+  "createdAt": "2026-12-15T02:55:28.461961+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "rear-three-quarter",
+      "name": "Rear three-quarter",
+      "note": "The new liftgate separates the lamp housings at the panel gap.",
+      "before": "before/rear-three-quarter.png",
+      "after": "after/rear-three-quarter.png",
+      "beforeSHA256": "0ad34393244a62374d1a0a9bb5f5dbbbbfa8ec0905e82c0f399079b5613dc08c",
+      "afterSHA256": "49972d4eb94043770504d0708c69b7cabd02d2607036acd992740e821a78c095",
+      "identical": false,
+      "changedPercent": 16.38,
+      "diff": "diff/rear-three-quarter.png"
+    },
+    {
+      "id": "rear-lights",
+      "name": "Rear lights",
+      "note": "The clear cover reveals the red light guides and the reverse lens.",
+      "before": "before/rear-lights.png",
+      "after": "after/rear-lights.png",
+      "beforeSHA256": "f627e88d8a2ec1936b890b61ad629d480782b0b777d3221553cc8b6d9d2cf724",
+      "afterSHA256": "02a8eaa2b850e3beeb6611c2f114289cb894c873122dedd7c1ae7a287f4b6b2c",
+      "identical": false,
+      "changedPercent": 42.04,
+      "diff": "diff/rear-lights.png"
+    },
+    {
+      "id": "side-profile",
+      "name": "Side profile",
+      "note": "The painted doors and wheel arches follow the existing wheel positions.",
+      "before": "before/side-profile.png",
+      "after": "after/side-profile.png",
+      "beforeSHA256": "977c9fa22a427f97f579e13942178c2759822f80ac4733e84504b3a3c9f9b59b",
+      "afterSHA256": "253f1b4ba209b5f318b678bba95de19e774ad583d21b47445cc0da9ee02a1da1",
+      "identical": false,
+      "changedPercent": 18.65,
+      "diff": "diff/side-profile.png"
+    },
+    {
+      "id": "front-three-quarter",
+      "name": "Front three-quarter",
+      "note": "The bonnet, grille and paired projector housings follow the updated body.",
+      "before": "before/front-three-quarter.png",
+      "after": "after/front-three-quarter.png",
+      "beforeSHA256": "dc4416fd99a0ac9198f63ea66dfd6012551590d38d52fb7e3afbfa2c5ab02300",
+      "afterSHA256": "4f91caf1ad5d0a4f1a4fec3910e98c3bd9dc12c7c0cfc7f24a9dc310327426a2",
+      "identical": false,
+      "changedPercent": 10.97,
+      "diff": "diff/front-three-quarter.png"
+    },
+    {
+      "id": "night",
+      "name": "Night",
+      "note": "The light guides trace the corner of the housing.",
+      "before": "before/night.png",
+      "after": "after/night.png",
+      "beforeSHA256": "9b670a065cf59d75648c64a5598ee776796ab91c4f4cbf9efd3db99f2906b9ab",
+      "afterSHA256": "d2b0189cec50720f65d5aa07af2356bb4f3733c3752cca47879db26e0484e8fc",
+      "identical": false,
+      "changedPercent": 4.89,
+      "diff": "diff/night.png"
+    }
+  ]
+}

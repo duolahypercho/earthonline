@@ -1,0 +1,117 @@
+[
+  {
+    "name": "rear",
+    "geo_eye": {
+      "lat": 37.773312172,
+      "lon": -122.389210484,
+      "height_m": 1.54,
+      "heading": 342,
+      "pitch": -8.55,
+      "fov": 25
+    },
+    "vehicles": [
+      {
+        "body": "compactHatch",
+        "lat": 37.773367,
+        "lon": -122.389229,
+        "heading": 20,
+        "paint": "#017F84"
+      }
+    ],
+    "time_of_day": 12,
+    "weather": "clear",
+    "sky": "cloudless"
+  },
+  {
+    "name": "front",
+    "geo_eye": {
+      "lat": 37.773403055,
+      "lon": -122.389170834,
+      "height_m": 1.65,
+      "heading": 234.8,
+      "pitch": -11.15,
+      "fov": 27
+    },
+    "vehicles": [
+      {
+        "body": "compactHatch",
+        "lat": 37.773367,
+        "lon": -122.389229,
+        "heading": 20,
+        "paint": "#017F84"
+      }
+    ],
+    "time_of_day": 12,
+    "weather": "clear",
+    "sky": "cloudless"
+  },
+  {
+    "name": "lamps",
+    "geo_eye": {
+      "lat": 37.773332839,
+      "lon": -122.389236592,
+      "height_m": 1.08,
+      "heading": 15,
+      "pitch": -5.5,
+      "fov": 21
+    },
+    "vehicles": [
+      {
+        "body": "compactHatch",
+        "lat": 37.773367,
+        "lon": -122.389229,
+        "heading": 20,
+        "paint": "#017F84"
+      }
+    ],
+    "time_of_day": 12,
+    "weather": "clear",
+    "sky": "cloudless"
+  },
+  {
+    "name": "night",
+    "geo_eye": {
+      "lat": 37.773319878,
+      "lon": -122.389223804,
+      "height_m": 1.25,
+      "heading": 351.6,
+      "pitch": -7.2,
+      "fov": 28
+    },
+    "vehicles": [
+      {
+        "body": "compactHatch",
+        "lat": 37.773367,
+        "lon": -122.389229,
+        "heading": 20,
+        "paint": "#017F84"
+      }
+    ],
+    "time_of_day": 19.75,
+    "weather": "clear",
+    "sky": "cloudless"
+  },
+  {
+    "name": "side",
+    "geo_eye": {
+      "lat": 37.773344197,
+      "lon": -122.389150034,
+      "height_m": 1.54,
+      "heading": 290,
+      "pitch": -5.95,
+      "fov": 22
+    },
+    "vehicles": [
+      {
+        "body": "compactHatch",
+        "lat": 37.773367,
+        "lon": -122.389229,
+        "heading": 20,
+        "paint": "#017F84"
+      }
+    ],
+    "time_of_day": 12,
+    "weather": "clear",
+    "sky": "cloudless"
+  }
+]
