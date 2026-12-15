@@ -12,6 +12,25 @@
 
 use crate::elevation::{Part, Plan, Shape};
 use crate::frame::{DEFAULT_PROJECTION_ALLOWANCE, FITTING_PROJECTION_ALLOWANCE, Frame, point_in_polygon};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static EDGE_BEVEL: AtomicBool = AtomicBool::new(false);
+
+/// (`--edge-bevel` / `--no-edge-bevel`) Emit true architectural micro-bevels with
+/// face-weighted normals on qualifying procedural building boxes (off by default).
+pub fn set_edge_bevel(on: bool) {
+    EDGE_BEVEL.store(on, Ordering::Relaxed);
+}
+
+/// Whether geometric micro-bevels are enabled for procedural kit boxes.
+pub fn edge_bevel_enabled() -> bool {
+    EDGE_BEVEL.load(Ordering::Relaxed)
+}
+
+/// Cache key suffix contributed to `eo_kit::rules_cache_tag()`.
+pub fn edge_bevel_cache_tag() -> &'static str {
+    if edge_bevel_enabled() { "edge-bevel-v2" } else { "" }
+}
 
 /// Triangles of one material: positions, normals, indices local to `positions`.
 #[derive(Clone, Debug, Default)]
@@ -24,6 +43,16 @@ pub struct Sink {
 impl Sink {
     pub fn triangles(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    /// A triangle with a normal per vertex (for chamfered box corners).
+    fn tri_n(&mut self, p: [[f64; 3]; 3], n: [[f64; 3]; 3]) {
+        let base = self.positions.len() as u32;
+        for (q, m) in p.into_iter().zip(n) {
+            self.positions.push(q);
+            self.normals.push([m[0] as f32, m[1] as f32, m[2] as f32]);
+        }
+        self.indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
 
     /// A quad with a normal per vertex (the relief's bevelled and smooth sides).
@@ -159,6 +188,44 @@ fn emit_box(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
     let [ux, uz] = part.basis.u;
     let [nx, nz] = part.basis.n;
     let (s0, s1, y0, y1, w0, w1) = (part.s0, part.s1, part.y0, part.y1, part.w0, part.w1);
+    let mask = box_faces(part);
+    if edge_bevel_enabled() {
+        let ds = (s1 - s0).abs();
+        let dy = (y1 - y0).abs();
+        let dw = (w1 - w0).abs();
+        let min_dim = ds.min(dy).min(dw);
+        // Chamfer major structural/masonry architectural boxes (>= 22 cm thick, >= 80 cm long)
+        // while keeping thin mullions, window frames, railings, awnings, and glass sheets untouched
+        // so kit triangle budgets stay compact and every near building stays resident.
+        let max_dim = ds.max(dy).max(dw);
+        let skip_thin_part = part.slot.contains("glass")
+            || part.kind.contains("glass")
+            || part.kind.contains("mullion")
+            || part.kind.contains("rail")
+            || part.kind.contains("frame")
+            || part.kind.contains("bar")
+            || part.kind.contains("sign")
+            || part.kind.contains("awning")
+            || part.kind.contains("door")
+            || part.kind.contains("window")
+            || part.kind.contains("balust");
+        let rh = ux * nz - uz * nx >= 0.0;
+        if rh && min_dim >= 0.22 && max_dim >= 0.80 && !skip_thin_part {
+            let b = (min_dim * 0.08).clamp(0.018, 0.036);
+            emit_box_beveled_geom(
+                sink,
+                part.basis.u,
+                part.basis.n,
+                (s0, s1),
+                (y0, y1),
+                (w0, w1),
+                mask,
+                b,
+                |s, y, w| clamp.apply(part, basis_point(part, s, y, w)),
+            );
+            return;
+        }
+    }
     let mut p = |s, y, w| clamp.apply(part, basis_point(part, s, y, w));
     let q = [
         ([p(s0, y0, w1), p(s1, y0, w1), p(s1, y1, w1), p(s0, y1, w1)], [nx, 0.0, nz]),
@@ -168,12 +235,104 @@ fn emit_box(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
         ([p(s0, y1, w1), p(s1, y1, w1), p(s1, y1, w0), p(s0, y1, w0)], [0.0, 1.0, 0.0]),
         ([p(s0, y0, w0), p(s1, y0, w0), p(s1, y0, w1), p(s0, y0, w1)], [0.0, -1.0, 0.0]),
     ];
-    let mask = box_faces(part);
     for (k, ([a, b, c, d], n)) in q.into_iter().enumerate() {
         if mask & (1 << k) != 0 {
             sink.quad(a, b, c, d, n);
         }
     }
+}
+
+/// Emit a chamfered architectural box with flat face-weighted main faces and
+/// smooth normal-interpolated 45-degree bevel strips along every exposed edge.
+#[allow(clippy::too_many_arguments)]
+fn emit_box_beveled_geom(
+    sink: &mut Sink,
+    u_ax: [f64; 2],
+    n_ax: [f64; 2],
+    s_rng: (f64, f64),
+    y_rng: (f64, f64),
+    w_rng: (f64, f64),
+    mask: u32,
+    b: f64,
+    mut p: impl FnMut(f64, f64, f64) -> [f64; 3],
+) {
+    let [ux, uz] = u_ax;
+    let [nx, nz] = n_ax;
+    let (s0, s1) = if s_rng.0 <= s_rng.1 { s_rng } else { (s_rng.1, s_rng.0) };
+    let (y0, y1) = if y_rng.0 <= y_rng.1 { y_rng } else { (y_rng.1, y_rng.0) };
+    let (w0, w1) = if w_rng.0 <= w_rng.1 { w_rng } else { (w_rng.1, w_rng.0) };
+    let (sa, sb) = (s0 + b, s1 - b);
+    let (ya, yb) = (y0 + b, y1 - b);
+    let (wa, wb) = (w0 + b, w1 - b);
+    if sb <= sa + 1e-5 || yb <= ya + 1e-5 || wb <= wa + 1e-5 {
+        return;
+    }
+    let has = |k: u32| (mask & (1 << k)) != 0;
+    let n_fn = [nx, 0.0, nz];
+    let n_bn = [-nx, 0.0, -nz];
+    let n_pu = [ux, 0.0, uz];
+    let n_mu = [-ux, 0.0, -uz];
+    let n_up = [0.0, 1.0, 0.0];
+    let n_dn = [0.0, -1.0, 0.0];
+
+    // 1. Inset planar faces (100% flat face-weighted normals -> zero pillowing).
+    if has(0) { sink.quad(p(sa, ya, w1), p(sb, ya, w1), p(sb, yb, w1), p(sa, yb, w1), n_fn); }
+    if has(1) { sink.quad(p(sb, ya, w0), p(sa, ya, w0), p(sa, yb, w0), p(sb, yb, w0), n_bn); }
+    if has(2) { sink.quad(p(s1, ya, wb), p(s1, ya, wa), p(s1, yb, wa), p(s1, yb, wb), n_pu); }
+    if has(3) { sink.quad(p(s0, ya, wa), p(s0, ya, wb), p(s0, yb, wb), p(s0, yb, wa), n_mu); }
+    if has(4) { sink.quad(p(sa, y1, wb), p(sb, y1, wb), p(sb, y1, wa), p(sa, y1, wa), n_up); }
+    if has(5) { sink.quad(p(sa, y0, wa), p(sb, y0, wa), p(sb, y0, wb), p(sa, y0, wb), n_dn); }
+
+    // 2. 12 chamfer strips with face-weighted edge normals (only where BOTH meeting faces exist).
+    // Vertical corners (4):
+    if has(0) && has(2) {
+        sink.quad_n([p(sb, ya, w1), p(s1, ya, wb), p(s1, yb, wb), p(sb, yb, w1)], [n_fn, n_pu, n_pu, n_fn]);
+    }
+    if has(2) && has(1) {
+        sink.quad_n([p(s1, ya, wa), p(sb, ya, w0), p(sb, yb, w0), p(s1, yb, wa)], [n_pu, n_bn, n_bn, n_pu]);
+    }
+    if has(1) && has(3) {
+        sink.quad_n([p(sa, ya, w0), p(s0, ya, wa), p(s0, yb, wa), p(sa, yb, w0)], [n_bn, n_mu, n_mu, n_bn]);
+    }
+    if has(3) && has(0) {
+        sink.quad_n([p(s0, ya, wb), p(sa, ya, w1), p(sa, yb, w1), p(s0, yb, wb)], [n_mu, n_fn, n_fn, n_mu]);
+    }
+    // Top edges (4):
+    if has(0) && has(4) {
+        sink.quad_n([p(sa, yb, w1), p(sb, yb, w1), p(sb, y1, wb), p(sa, y1, wb)], [n_fn, n_fn, n_up, n_up]);
+    }
+    if has(1) && has(4) {
+        sink.quad_n([p(sb, yb, w0), p(sa, yb, w0), p(sa, y1, wa), p(sb, y1, wa)], [n_bn, n_bn, n_up, n_up]);
+    }
+    if has(2) && has(4) {
+        sink.quad_n([p(s1, yb, wb), p(s1, yb, wa), p(sb, y1, wa), p(sb, y1, wb)], [n_pu, n_pu, n_up, n_up]);
+    }
+    if has(3) && has(4) {
+        sink.quad_n([p(s0, yb, wa), p(s0, yb, wb), p(sa, y1, wb), p(sa, y1, wa)], [n_mu, n_mu, n_up, n_up]);
+    }
+    // Bottom edges (4):
+    if has(0) && has(5) {
+        sink.quad_n([p(sa, y0, wb), p(sb, y0, wb), p(sb, ya, w1), p(sa, ya, w1)], [n_dn, n_dn, n_fn, n_fn]);
+    }
+    if has(1) && has(5) {
+        sink.quad_n([p(sb, y0, wa), p(sa, y0, wa), p(sa, ya, w0), p(sb, ya, w0)], [n_dn, n_dn, n_bn, n_bn]);
+    }
+    if has(2) && has(5) {
+        sink.quad_n([p(sb, y0, wb), p(sb, y0, wa), p(s1, ya, wa), p(s1, ya, wb)], [n_dn, n_dn, n_pu, n_pu]);
+    }
+    if has(3) && has(5) {
+        sink.quad_n([p(sa, y0, wa), p(sa, y0, wb), p(s0, ya, wb), p(s0, ya, wa)], [n_dn, n_dn, n_mu, n_mu]);
+    }
+
+    // 3. 8 triangular corner chamfers (only where all 3 meeting faces exist).
+    if has(0) && has(2) && has(4) { sink.tri_n([p(sb, yb, w1), p(s1, yb, wb), p(sb, y1, wb)], [n_fn, n_pu, n_up]); }
+    if has(2) && has(1) && has(4) { sink.tri_n([p(s1, yb, wa), p(sb, yb, w0), p(sb, y1, wa)], [n_pu, n_bn, n_up]); }
+    if has(1) && has(3) && has(4) { sink.tri_n([p(sa, yb, w0), p(s0, yb, wa), p(sa, y1, wa)], [n_bn, n_mu, n_up]); }
+    if has(3) && has(0) && has(4) { sink.tri_n([p(s0, yb, wb), p(sa, yb, w1), p(sa, y1, wb)], [n_mu, n_fn, n_up]); }
+    if has(0) && has(2) && has(5) { sink.tri_n([p(sb, ya, w1), p(sb, y0, wb), p(s1, ya, wb)], [n_fn, n_dn, n_pu]); }
+    if has(2) && has(1) && has(5) { sink.tri_n([p(s1, ya, wa), p(sb, y0, wa), p(sb, ya, w0)], [n_pu, n_dn, n_bn]); }
+    if has(1) && has(3) && has(5) { sink.tri_n([p(sa, ya, w0), p(sa, y0, wa), p(s0, ya, wa)], [n_bn, n_dn, n_mu]); }
+    if has(3) && has(0) && has(5) { sink.tri_n([p(s0, ya, wb), p(sa, y0, wb), p(sa, ya, w1)], [n_mu, n_dn, n_fn]); }
 }
 
 /// A relief box's faces (`relief::F_*`: +n, -n, +u, -u, top, bottom); all six for any other part.
@@ -414,6 +573,54 @@ fn emit_prism_smooth(sink: &mut Sink, part: &Part, pts: &[crate::frame::P2], cla
             sink.quad_n([p00, p10, p11, p01], [na0, nb0, nb1, na1]);
         } else {
             sink.quad_n([p10, p00, p01, p11], [nb0, na0, na1, nb1]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_bevel_box_emits_outward_wound_chamfers_and_cache_tag() {
+        let prev = edge_bevel_enabled();
+        set_edge_bevel(false);
+        assert_eq!(edge_bevel_cache_tag(), "");
+        set_edge_bevel(true);
+        assert_eq!(edge_bevel_cache_tag(), "edge-bevel-v2");
+        set_edge_bevel(prev);
+
+        // Right-handed kit basis: u = +X, y = +Y, n = u x y = +Z.
+        let mut s_on = Sink::default();
+        emit_box_beveled_geom(
+            &mut s_on,
+            [1.0, 0.0],
+            [0.0, 1.0],
+            (0.0, 2.0),
+            (0.0, 3.0),
+            (0.0, 1.0),
+            63,
+            0.03,
+            |s, y, w| [s, y, w],
+        );
+
+        // 6 faces (12 tris) + 12 bevel strips (24 tris) + 8 corner tris = 44 tris.
+        assert_eq!(s_on.triangles(), 44);
+        for tri in s_on.indices.chunks_exact(3) {
+            let a = s_on.positions[tri[0] as usize];
+            let b = s_on.positions[tri[1] as usize];
+            let c = s_on.positions[tri[2] as usize];
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let cx = e1[1] * e2[2] - e1[2] * e2[1];
+            let cy = e1[2] * e2[0] - e1[0] * e2[2];
+            let cz = e1[0] * e2[1] - e1[1] * e2[0];
+            let na = s_on.normals[tri[0] as usize];
+            let nb = s_on.normals[tri[1] as usize];
+            let nc = s_on.normals[tri[2] as usize];
+            let avg = [na[0] as f64 + nb[0] as f64 + nc[0] as f64, na[1] as f64 + nb[1] as f64 + nc[1] as f64, na[2] as f64 + nb[2] as f64 + nc[2] as f64];
+            let dot = cx * avg[0] + cy * avg[1] + cz * avg[2];
+            assert!(dot > 0.0, "chamfer triangle must wind outward, dot={dot}");
         }
     }
 }

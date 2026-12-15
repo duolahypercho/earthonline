@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["numpy==2.5.5","meshoptimizer==0.2.30a0"]
+# dependencies = ["numpy==2.5.5","meshoptimizer==0.2.30a0", "xatlas==0.0.11"]
 # ///
 """Run uv run scripts/assets/studio-cars/build.py MASTERS --blender /path/to/Blender."""
 
@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import lagoon
 import numpy as np
 from model import LIGHTS, parts, tiers
 
@@ -23,6 +24,7 @@ SOURCES = {
     "coupe": "Blue Coupe - Studio 07/Blue Coupe",
     "compactHatchSport": "Metro Sport - Studio 02/Metro Sport",
     "sedanLuxe": "Emerald Luxe - Studio 07/Emerald Luxe",
+    "compactHatch": "Lagoon - Studio 01/Lagoon",
 }
 
 
@@ -39,8 +41,9 @@ def document(path):
     return json.loads(data[20 : 20 + struct.unpack_from("<I", data, 12)[0]])
 
 
-def encode(rig, batches, palette):
+def encode(rig, batches, palette, *, uv0=False):
     nodes, meshes, materials, views, accessors = [], [], [], [], []
+    triangles = 0
     doc = {
         "asset": {"version": "2.0", "generator": "Earth Online Studio vehicle cook"},
         "scene": 0,
@@ -66,14 +69,38 @@ def encode(rig, batches, palette):
             assert np.isfinite(a).all()
             d.update(
                 componentType=5126,
-                type="VEC3",
+                type=f"VEC{a.shape[1]}",
                 min=a.min(0).tolist(),
                 max=a.max(0).tolist(),
             )
         accessors.append(d)
         return len(accessors) - 1
 
-    labels = sorted({m for node, m in batches})
+    def parent_of(name):
+        if name.endswith("_Spin"):
+            return name[:8]
+        if name == "Handle_FL":
+            return "Door_FL"
+        return None
+
+    def origin_of(name):
+        return rig.get(parent_of(name) or name, {}).get("pivot", np.zeros(3))
+
+    streams = {}
+    for key, chunks in sorted(batches.items()):
+        positions, normals, faces = zip(*chunks)
+        p = (np.vstack(positions) - origin_of(key[0])).astype("<f4")
+        n = np.vstack(normals).astype("<f4")
+        offsets = np.cumsum([0] + [len(v) for v in positions[:-1]])
+        idx = np.concatenate([a + b for a, b in zip(faces, offsets)]).astype(
+            "<u2" if len(p) < 65536 else "<u4"
+        )
+        assert idx.max() < len(p) and len(idx) % 3 == 0
+        streams[key] = p, n, idx, None
+    if uv0:
+        streams = lagoon.unwrap(streams, batches)
+
+    labels = sorted({m for node, m in streams})
     assert LIGHTS | {
         "VehicleGlass",
         "VehiclePlate",
@@ -91,14 +118,8 @@ def encode(rig, batches, palette):
         materials.append(mat)
     names = sorted({n for n, m in batches} | set(rig))
     for name in names:
-        parent = (
-            name[:8]
-            if name.endswith("_Spin")
-            else "Door_FL"
-            if name == "Handle_FL"
-            else None
-        )
-        origin = rig.get(parent or name, {}).get("pivot", np.zeros(3))
+        parent = parent_of(name)
+        origin = origin_of(name)
         node = {"name": name}
         if parent:
             nodes[names.index(parent)].setdefault("children", []).append(len(nodes))
@@ -115,20 +136,16 @@ def encode(rig, batches, palette):
             node["extras"] = {"steers": name.startswith("Wheel_F")}
         primitives = []
         for m, mat in enumerate(labels):
-            chunks = batches.get((name, mat))
-            if not chunks:
+            if (name, mat) not in streams:
                 continue
-            positions, normals, faces = zip(*chunks)
-            p = (np.vstack(positions) - origin).astype("<f4")
-            n = np.vstack(normals).astype("<f4")
-            offsets = np.cumsum([0] + [len(v) for v in positions[:-1]])
-            idx = np.concatenate([a + b for a, b in zip(faces, offsets)]).astype(
-                "<u2" if len(p) < 65536 else "<u4"
-            )
-            assert idx.max() < len(p) and len(idx) % 3 == 0
+            p, n, idx, uv = streams[name, mat]
+            triangles += len(idx) // 3
+            attributes = {"POSITION": accessor(p), "NORMAL": accessor(n)}
+            if uv is not None:
+                attributes["TEXCOORD_0"] = accessor(uv)
             primitives.append(
                 {
-                    "attributes": {"POSITION": accessor(p), "NORMAL": accessor(n)},
+                    "attributes": attributes,
                     "indices": accessor(idx),
                     "material": m,
                 }
@@ -141,7 +158,7 @@ def encode(rig, batches, palette):
     doc["buffers"] = [{"byteLength": len(binary)}]
     metadata = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
     metadata += b" " * (-len(metadata) % 4)
-    return (
+    return triangles, (
         struct.pack(
             "<4sIIII",
             b"glTF",
@@ -173,6 +190,7 @@ def main():
             "extract.py",
             "model.py",
             "hood.py",
+            "lagoon.py",
             "luxe_optics.py",
             "luxe_surface.py",
         ]
@@ -192,7 +210,10 @@ def main():
         for key, stem in SOURCES.items():
             src = args.masters / (stem + ".blend")
             original = DEST.parent / "fleet-v4" / (key + "-lod0.glb")
-            palette = {m["name"]: m for m in document(original)["materials"]}
+            fleet = document(original)
+            palette = {m["name"]: m for m in fleet["materials"]}
+            if key == "compactHatch":
+                lagoon.optics(palette)
             if key == "sedanLuxe":
                 # Dark reflectors behind the clear shields when the lamps are
                 # off. The engine applies signal colours and brightness separately.
@@ -224,7 +245,7 @@ def main():
                 ],
                 check=True,
             )
-            rig, meshes = parts(key, archive)
+            rig, meshes = parts(key, archive, fleet)
             provenance["bodies"][key] = {
                 "master": stem + ".blend",
                 "masterSha256": digest(src),
@@ -234,12 +255,14 @@ def main():
             levels = []
             for k, count, groups in tiers(meshes, rig, key):
                 path = stage / f"{key}-lod{k}.glb"
-                path.write_bytes(encode(rig, groups, palette))
+                written, glb = encode(rig, groups, palette, uv0=key == "compactHatch")
+                assert 0 < written <= count
+                path.write_bytes(glb)
                 info = record(path)
                 url = f"/assets/vehicles/studio-cars/{path.name}"
-                provenance["outputs"][url] = dict(triangles=count, **info)
+                provenance["outputs"][url] = dict(triangles=written, **info)
                 levels.append(dict(url=url, **info))
-                print(key, k, count, info, flush=True)
+                print(key, k, written, info, flush=True)
             overlay["vehicles"][key] = {"lods": levels}
         paths = {DEST / name.name: name for name in stage.glob("*.glb")}
         for dest, data in [
@@ -249,6 +272,17 @@ def main():
             file = stage / dest.name
             file.write_text(json.dumps(data, indent=2) + "\n")
             paths[dest] = file
+        notice = CATALOG.with_suffix(".NOTICE.txt")
+        updated = stage / notice.name
+        updated.write_text(
+            "".join(
+                f"Output sha256: {digest(paths[CATALOG])} ({CATALOG.name})\n"
+                if line.startswith("Output sha256: ")
+                else line
+                for line in notice.read_text().splitlines(keepends=True)
+            )
+        )
+        paths[notice] = updated
         for target, path in paths.items():
             if args.verify:
                 assert target.read_bytes() == path.read_bytes(), target

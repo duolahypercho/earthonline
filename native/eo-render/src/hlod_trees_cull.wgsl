@@ -64,6 +64,13 @@ fn tc_keep(i: u32) -> bool {
             return false;
         }
     }
+    if (tc.counts.z != 0u) {
+        let h = max(b.max.y - b.min.y, 1.0);
+        let d_block = max(distance((b.min + b.max) * 0.5, tc.cam.xyz), 1.0);
+        if ((h * abs(tc.view_proj[1][1])) / d_block < 0.0012) {
+            return false;
+        }
+    }
     atomicAdd(&tc_count[2], 1u);
     if (tc_occluded(b.min, b.max)) {
         atomicAdd(&tc_count[3], 1u);

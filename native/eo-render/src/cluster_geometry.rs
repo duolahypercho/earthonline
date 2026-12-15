@@ -467,6 +467,130 @@ fn reduce(
     (max_move as f32).next_up()
 }
 
+/// Pack a conservative bounding normal cone + sphere radius into `Cluster::_pad`
+/// (zero extra GPU bytes; `Cluster` stays 64 B).
+///
+/// - `_pad[0]`: 4× `i8` `(axis.x, axis.y, axis.z, cutoff)` quantized by `127`.
+/// - `_pad[1]`: bounding sphere radius (`f32::to_bits`), half-diagonal of AABB.
+/// - `_pad[2]`: flags (`bit 0 = 1` when the cone is valid for exterior backface culling).
+///
+/// Only closed, thick (`min_extent >= 1.5 m`) shells whose triangles carry explicit
+/// outward `snorm8` vertex normals consistent with the exterior direction away from the
+/// object's center enable backface culling, so flat sheets, canopies, interior courtyards,
+/// and double-winding legacy footprints are never false-culled.
+fn unpack_snorm8_normal(packed: u32) -> Option<[f64; 3]> {
+    if packed & 0x00ff_ffff == 0 {
+        return None;
+    }
+    let nx = (packed & 0xff) as u8 as i8 as f64 / 127.0;
+    let ny = ((packed >> 8) & 0xff) as u8 as i8 as f64 / 127.0;
+    let nz = ((packed >> 16) & 0xff) as u8 as i8 as f64 / 127.0;
+    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+    if len < 0.25 {
+        return None;
+    }
+    Some([nx / len, ny / len, nz / len])
+}
+
+fn pack_cluster_cone(part: &Part<'_>, fine: &[u32], min: [f32; 3], max: [f32; 3]) -> [u32; 3] {
+    let dx = (max[0] - min[0]) as f64;
+    let dy = (max[1] - min[1]) as f64;
+    let dz = (max[2] - min[2]) as f64;
+    let radius = (0.5 * (dx * dx + dy * dy + dz * dz).sqrt()) as f32;
+    let radius_bits = radius.to_bits();
+
+    // Never backface-cull thin sheets, fences, signs or canopies.
+    let o_dx = part.object.max[0] - part.object.min[0];
+    let o_dy = part.object.max[1] - part.object.min[1];
+    let o_dz = part.object.max[2] - part.object.min[2];
+    if o_dx.min(o_dy).min(o_dz) < 1.5 {
+        return [0, radius_bits, 0];
+    }
+
+    let mut min_n = [f64::INFINITY; 3];
+    let mut max_n = [f64::NEG_INFINITY; 3];
+    let mut normals = Vec::with_capacity(fine.len());
+    for tri in fine.chunks_exact(3) {
+        let Some(n0) = unpack_snorm8_normal(part.vertex(tri[0]).normal) else {
+            return [0, radius_bits, 0];
+        };
+        let Some(n1) = unpack_snorm8_normal(part.vertex(tri[1]).normal) else {
+            return [0, radius_bits, 0];
+        };
+        let Some(n2) = unpack_snorm8_normal(part.vertex(tri[2]).normal) else {
+            return [0, radius_bits, 0];
+        };
+        for n in [n0, n1, n2] {
+            for a in 0..3 {
+                min_n[a] = min_n[a].min(n[a]);
+                max_n[a] = max_n[a].max(n[a]);
+            }
+            normals.push(n);
+        }
+    }
+    if normals.is_empty() {
+        return [0, radius_bits, 0];
+    }
+    let ax = [
+        0.5 * (min_n[0] + max_n[0]),
+        0.5 * (min_n[1] + max_n[1]),
+        0.5 * (min_n[2] + max_n[2]),
+    ];
+    let ax_len = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
+    if ax_len < 1e-4 {
+        return [0, radius_bits, 0];
+    }
+    let axis = [ax[0] / ax_len, ax[1] / ax_len, ax[2] / ax_len];
+    let mut min_dp = 1.0_f64;
+    for n in &normals {
+        min_dp = min_dp.min(n[0] * axis[0] + n[1] * axis[1] + n[2] * axis[2]);
+    }
+    // Require a reasonably tight cone (half-angle < ~69°) and outward shell orientation.
+    if min_dp <= 0.35 {
+        return [0, radius_bits, 0];
+    }
+    let c_mid = [
+        0.5 * (min[0] + max[0]) as f64,
+        0.5 * (min[1] + max[1]) as f64,
+        0.5 * (min[2] + max[2]) as f64,
+    ];
+    let o_mid = [
+        0.5 * (part.object.min[0] + part.object.max[0]) as f64,
+        0.5 * (part.object.min[1] + part.object.max[1]) as f64,
+        0.5 * (part.object.min[2] + part.object.max[2]) as f64,
+    ];
+    let outward = (c_mid[0] - o_mid[0]) * axis[0]
+        + (c_mid[1] - o_mid[1]) * axis[1]
+        + (c_mid[2] - o_mid[2]) * axis[2];
+    if outward <= 0.15 {
+        return [0, radius_bits, 0];
+    }
+    let sin_half = (1.0 - min_dp * min_dp).max(0.0).sqrt();
+    let cutoff = (sin_half + 0.04).min(1.0);
+    if cutoff >= 0.96 {
+        return [0, radius_bits, 0];
+    }
+    let q = |v: f64| -> u8 { (v * 127.0).round().clamp(-127.0, 127.0) as i8 as u8 };
+    let pad0 = u32::from_le_bytes([q(axis[0]), q(axis[1]), q(axis[2]), q(cutoff)]);
+    [pad0, radius_bits, 1u32]
+}
+
+/// Unpack a cluster's bounding normal cone `(axis, cutoff, radius)` when valid.
+pub fn unpack_cluster_cone(c: &Cluster) -> Option<([f32; 3], f32, f32)> {
+    if c._pad[2] & 1 == 0 {
+        return None;
+    }
+    let b = c._pad[0].to_le_bytes();
+    let axis = [
+        b[0] as i8 as f32 / 127.0,
+        b[1] as i8 as f32 / 127.0,
+        b[2] as i8 as f32 / 127.0,
+    ];
+    let cutoff = b[3] as i8 as f32 / 127.0;
+    let radius = f32::from_bits(c._pad[1]);
+    Some((axis, cutoff, radius))
+}
+
 fn build(parts: &[Part<'_>], kit: bool) -> Result<Cooked> {
     let mut out = Cooked::default();
     let mut fine = Vec::with_capacity(3 * CLUSTER_TRIANGLES);
@@ -504,6 +628,7 @@ fn build(parts: &[Part<'_>], kit: bool) -> Result<Cooked> {
                 coarse_count > 0 && coarse_count % 3 == 0,
                 "empty cluster fallback"
             );
+            let pad = pack_cluster_cone(p, &fine, min, max);
             let mut cluster = Cluster {
                 min,
                 max,
@@ -514,7 +639,7 @@ fn build(parts: &[Part<'_>], kit: bool) -> Result<Cooked> {
                 fine_first: 0,
                 fine_count: 0,
                 page: MISSING,
-                _pad: [0; 3],
+                _pad: pad,
             };
             if error_m > 0.0 {
                 if out
@@ -973,5 +1098,53 @@ mod tests {
         assert!(decode(&bytes[..20], &k).is_none());
         bytes[50] ^= 1;
         assert!(decode(&bytes, &k).is_none());
+    }
+
+    #[test]
+    fn cluster_normal_cone_packs_and_culls_backface_wall() {
+        let pack_n = |x: i8, y: i8, z: i8| u32::from_le_bytes([x as u8, y as u8, z as u8, 0]);
+        // +X exterior face on a 10x10x10 building shell.
+        let n_pos_x = pack_n(127, 0, 0);
+        let vs = [
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [10.0, 10.0, 10.0],
+            [10.0, 0.0, 10.0],
+        ]
+        .map(|pos| Vertex { pos, normal: n_pos_x, color: 0xffff_ffff });
+        let ix = [0, 1, 2, 0, 2, 3, 0, 1, 2, 0, 2, 3];
+        let obj = GpuObject::new(ObjectKind::Model, [0.0; 3], [10.0; 3], 0, 12, 0);
+        let cooked = cook(&vs, &ix, &[obj], &[0]).unwrap();
+        assert_eq!(cooked.clusters.len(), 1);
+        let c = cooked.clusters[0];
+        let (axis, cutoff, radius) = unpack_cluster_cone(&c).expect("exterior wall gets valid cone");
+        assert!(axis[0] > 0.98 && cutoff < 0.10 && radius > 7.0);
+        let center = [10.0_f32, 5.0, 5.0];
+        let back_eye = [-25.0_f32, 5.0, 5.0];
+        let to_back = [center[0] - back_eye[0], center[1] - back_eye[1], center[2] - back_eye[2]];
+        let d_back = (to_back[0] * to_back[0] + to_back[1] * to_back[1] + to_back[2] * to_back[2]).sqrt();
+        let dp_back = to_back[0] * axis[0] + to_back[1] * axis[1] + to_back[2] * axis[2];
+        assert!(dp_back >= cutoff * d_back + radius, "back eye must cull +X wall");
+        let front_eye = [35.0_f32, 5.0, 5.0];
+        let to_front = [center[0] - front_eye[0], center[1] - front_eye[1], center[2] - front_eye[2]];
+        let d_front = (to_front[0] * to_front[0] + to_front[1] * to_front[1] + to_front[2] * to_front[2]).sqrt();
+        let dp_front = to_front[0] * axis[0] + to_front[1] * axis[1] + to_front[2] * axis[2];
+        assert!(dp_front < cutoff * d_front + radius, "front eye must keep +X wall");
+    }
+
+    #[test]
+    fn cluster_normal_cone_disables_for_thin_sheet_or_missing_normals() {
+        let pack_n = |x: i8, y: i8, z: i8| u32::from_le_bytes([x as u8, y as u8, z as u8, 0]);
+        let vs = [
+            [0.0, 0.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [0.0, 4.0, 4.0],
+            [0.0, 0.0, 4.0],
+        ]
+        .map(|pos| Vertex { pos, normal: pack_n(127, 0, 0), color: 0xffff_ffff });
+        let ix = [0, 1, 2, 0, 2, 3, 0, 1, 2, 0, 2, 3];
+        let thin = GpuObject::new(ObjectKind::Model, [0.0, 0.0, 0.0], [0.1, 4.0, 4.0], 0, 12, 0);
+        let cooked = cook(&vs, &ix, &[thin], &[0]).unwrap();
+        assert!(unpack_cluster_cone(&cooked.clusters[0]).is_none());
     }
 }

@@ -775,6 +775,7 @@ pub struct PeopleHeroGpu {
     gb_pipe: wgpu::ComputePipeline,
     gb_bg: wgpu::BindGroup,
     shadow_pipe: wgpu::RenderPipeline,
+    shadow_pipe_sloped: wgpu::RenderPipeline,
     skin_pipe: wgpu::RenderPipeline,
     sss_mask_pipe: Option<wgpu::RenderPipeline>,
     eye_opaque_pipe: Option<wgpu::RenderPipeline>,
@@ -2363,32 +2364,39 @@ impl PeopleHeroGpu {
             bind_group_layouts: &[Some(shadow_view_bgl)],
             immediate_size: 0,
         });
-        let shadow_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hero-shadow"),
-            layout: Some(&shadow_layout),
-            vertex: wgpu::VertexState {
-                module: &shadow_mod,
-                entry_point: Some("hero_shadow_vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 }],
-                })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::look::SHADOW_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_shadow = |label: &str, bias: wgpu::DepthBiasState| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shadow_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_mod,
+                    entry_point: Some("hero_shadow_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 }],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::look::SHADOW_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shadow_pipe = make_shadow("hero-shadow", Default::default());
+        let shadow_pipe_sloped = make_shadow(
+            "hero-shadow (slope bias)",
+            wgpu::DepthBiasState { constant: 1, slope_scale: crate::look::SLOPE_BIAS_SCALE, clamp: crate::look::SLOPE_BIAS_CLAMP },
+        );
 
         // 4. Dedicated Skin Pipeline (`people_hero_skin.wgsl`) + SSSS Mask Pipeline
         let skin_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2797,6 +2805,7 @@ impl PeopleHeroGpu {
             gb_pipe,
             gb_bg,
             shadow_pipe,
+            shadow_pipe_sloped,
             skin_pipe,
             sss_mask_pipe,
             eye_opaque_pipe,
@@ -3453,13 +3462,13 @@ impl PeopleHeroGpu {
 
     /// Stage 1b (inside cascade 0 `agents-casters` pass): cast exact live morphed+skinned
     /// hero shadows so shadows on sidewalks and faces match the live pose & slope foot-IK 1:1.
-    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, shadow_view_bg: &wgpu::BindGroup) {
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, shadow_view_bg: &wgpu::BindGroup, sloped: bool) {
         let draws = self.active_draws.lock().unwrap();
         if draws.is_empty() {
             return;
         }
         let ibuf = self.hero_ibuf.lock().unwrap();
-        pass.set_pipeline(&self.shadow_pipe);
+        pass.set_pipeline(if sloped { &self.shadow_pipe_sloped } else { &self.shadow_pipe });
         pass.set_bind_group(0, shadow_view_bg, &[0]);
         pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
         pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);

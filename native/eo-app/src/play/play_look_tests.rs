@@ -13,6 +13,26 @@ fn play(flags: &[&str]) -> (Args, PlayGlobals) {
 }
 
 #[test]
+fn ground_transport_matches_play_and_capture_and_respects_overrides() {
+    use eo_ui::light_switches::SKY_TRANSPORT;
+    let on = "--ground-transport";
+    let off = "--no-ground-transport";
+    let state = |a: Args| (a.look.lighting, a.light.effective().has(SKY_TRANSPORT));
+    for flags in [&[on][..], &[on, "--no-ground-bounce"], &["--no-ambient-volume", on], &[on, off]] {
+        assert_eq!(state(play(flags).0), state(main_parse(&[&["--play-look"][..], flags].concat())));
+    }
+    for (tier, level) in [("medium", 1), ("high", 1), ("hyper", 2)] {
+        let (l, sky) = state(main_parse(&[on, "--quality", tier]));
+        assert!(l.ground_bounce_on() && sky);
+        assert_eq!(l.ambient_volume, level);
+        assert_eq!(state(main_parse(&[on, off, "--quality", tier])), state(main_parse(&["--quality", tier])));
+    }
+    assert!(!state(play(&["--no-sky-transport", on]).0).1);
+    assert!(!state(play(&[on, "--no-ground-bounce"]).0).0.ground_bounce_on());
+    assert_eq!(state(main_parse(&["--no-ambient-volume", on])).0.ambient_volume, 0);
+}
+
+#[test]
 fn shade_exposure_matches_play_and_capture_and_is_reversible() {
     let opt = eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
     let (on, off) = ("--shade-exposure", "--no-shade-exposure");
@@ -1174,4 +1194,108 @@ fn restir_di_is_default_in_play_and_opt_in_elsewhere() {
     assert!(ui_on.look.restir_di && ui_on.look.rt_local_lights, "--ui --restir-di");
     let ui_off = crate::ui::parse_args(&raw(&["--ui", "--restir-di", "--no-megalights"])).unwrap();
     assert!(!ui_off.look.restir_di, "--ui --restir-di --no-megalights");
+}
+
+/// Transient dark-to-light eye-adaptation glare (`--adapt-glare` / `--no-adapt-glare`) is
+/// ON by default in interactive `--play` and `--play-look`, OFF in plain `medium`, every
+/// `--quality` tier, `--bench`, `--play --bench`, `--ui`, and `--connect` unless requested,
+/// preserved across `apply_play_settings`, and cleanly overridden by `--no-adapt-glare`.
+#[test]
+fn play_look_enables_adapt_glare_by_default_with_kill_switch() {
+    let glare = eo_render::cine_post::CAM_BIT_ADAPT_GLARE;
+    let (p, g) = play(&[]);
+    let m = main_parse(&["--play-look"]);
+    assert_ne!(p.look.sky.cam_bits & glare, 0, "--play enables CAM_BIT_ADAPT_GLARE by default");
+    assert_ne!(m.look.sky.cam_bits & glare, 0, "--play-look enables CAM_BIT_ADAPT_GLARE by default");
+    assert_same_frame(&p, &g, &m, "--play vs --play-look with default --adapt-glare");
+    assert!(play_look_switches().iter().any(|s| s == "--adapt-glare"));
+    assert!(play_look_switches().iter().any(|s| s == "--no-adapt-glare"));
+
+    // `--no-adapt-glare` clears only `CAM_BIT_ADAPT_GLARE`; last switch wins.
+    let (p_off, g_off) = play(&["--no-adapt-glare"]);
+    let m_off = main_parse(&["--play-look", "--no-adapt-glare"]);
+    assert_same_frame(&p_off, &g_off, &m_off, "--no-adapt-glare");
+    assert_eq!(p_off.look.sky.cam_bits & glare, 0);
+    assert_eq!(m_off.look.sky.cam_bits & glare, 0);
+    assert_eq!(p_off.look.sky.cam_bits | glare, p.look.sky.cam_bits, "only CAM_BIT_ADAPT_GLARE moves");
+    assert_ne!(play(&["--no-adapt-glare", "--adapt-glare"]).0.look.sky.cam_bits & glare, 0);
+    assert_ne!(main_parse(&["--play-look", "--no-adapt-glare", "--adapt-glare"]).look.sky.cam_bits & glare, 0);
+
+    // Preserved across stored play settings (both default and saved lighting/cine_camera overrides).
+    let mut a_def = play(&[]).0;
+    crate::ui::apply_play_settings(&eo_ui::settings::Settings::default(), &raw(&["--play"]), &mut a_def);
+    assert_ne!(a_def.look.sky.cam_bits & glare, 0, "default settings preserve CAM_BIT_ADAPT_GLARE");
+    let mut a_saved = play(&[]).0;
+    let mut saved = eo_ui::settings::Settings::default();
+    saved.performance.lighting = "medium".to_string();
+    saved.features.cine_camera = Some(true);
+    crate::ui::apply_play_settings(&saved, &raw(&["--play"]), &mut a_saved);
+    assert_ne!(a_saved.look.sky.cam_bits & glare, 0, "saved lighting + cine_camera preserve CAM_BIT_ADAPT_GLARE");
+
+    // Plain `medium`, `--quality` tiers, `--bench`, `--play --bench`, `--ui`, and `--connect` stay untouched.
+    for line in [
+        &[][..],
+        &["--quality", "low"],
+        &["--quality", "medium"],
+        &["--quality", "high"],
+        &["--quality", "hyper"],
+        &["--bench"],
+    ] {
+        assert_eq!(main_parse(line).look.sky.cam_bits & glare, 0, "non-play-look line stays off: {line:?}");
+    }
+    let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert_eq!(pb.look.sky.cam_bits & glare, 0, "--play --bench stays off");
+
+    // Explicit toggles work in `--connect` and `--ui`.
+    let net_on = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--adapt-glare"])).unwrap();
+    assert_ne!(net_on.look.sky.cam_bits & glare, 0);
+    let net_off = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--adapt-glare", "--no-adapt-glare"])).unwrap();
+    assert_eq!(net_off.look.sky.cam_bits & glare, 0);
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--adapt-glare"])).unwrap();
+    assert_ne!(ui_on.look.sky.cam_bits & glare, 0);
+    let ui_off = crate::ui::parse_args(&raw(&["--ui", "--adapt-glare", "--no-adapt-glare"])).unwrap();
+    assert_eq!(ui_off.look.sky.cam_bits & glare, 0);
+}
+
+/// AAA PBR Materials & Geometry Pipeline (`--rough-mips`, `--one-brdf`, `--hex-tiling`,
+/// `--detail-layer`, `--age-model`, `--far-surface`, `--surface-relief`, `--decals-by-cause`,
+/// `--screen-cull`, `--auto-lod`, `--trim-sheets`, `--edge-bevel`, `--edge-round`,
+/// `--organic-warp`, `--smooth-uv`, `--tag-materials`) is ON by default in `--play` and
+/// `--play-look`, honors every individual `--no-<feature>` kill switch, preserves explicit
+/// opt-ins (`--scan-colour`, `--texture-stream`, `--cluster-hzb`), and leaves plain `medium` off.
+#[test]
+fn play_look_enables_pbr_geometry_and_tag_materials_by_default_with_kill_switches() {
+    use eo_render::pbr_pipeline::{
+        BIT_CLUSTER_HZB, BIT_SCAN_COLOUR, BIT_TEXTURE_STREAM, PLAY_DEFAULT_MASK, PLAY_DEFAULT_SWITCH_BITS,
+    };
+    let (p, g) = play(&[]);
+    let m = main_parse(&["--play-look"]);
+    assert_same_frame(&p, &g, &m, "--play vs --play-look with default PBR/geometry/tag pipeline");
+    assert_eq!(g.rough_mips, Some(true), "--play enables --rough-mips by default");
+    assert_eq!(g.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK), "--play enables PLAY_DEFAULT_MASK by default");
+    assert!(play_look_switches().iter().any(|s| s == "--rough-mips"));
+    assert!(play_look_switches().iter().any(|s| s == "--no-rough-mips"));
+    for &(on, off, bit) in &PLAY_DEFAULT_SWITCH_BITS {
+        assert!(play_look_switches().iter().any(|s| s == on), "missing {on}");
+        assert!(play_look_switches().iter().any(|s| s == off), "missing {off}");
+        let (p_off, g_off) = play(&[off]);
+        let m_off = main_parse(&["--play-look", off]);
+        assert_same_frame(&p_off, &g_off, &m_off, off);
+        assert_eq!(g_off.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK & !bit), "{off} clears only its bit");
+        let (_, g_back) = play(&[off, on]);
+        assert_eq!(g_back.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK), "{off} {on}: last switch wins");
+    }
+    let (_, g_no_rm) = play(&["--no-rough-mips"]);
+    assert_eq!(g_no_rm.rough_mips, Some(false));
+    assert_eq!(g_no_rm.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK));
+
+    // Explicit opt-ins not in `PLAY_DEFAULT_SWITCH_BITS` are preserved under `--play` / `--play-look`.
+    let (_, g_opt) = play(&["--scan-colour", "--texture-stream", "--cluster-hzb"]);
+    let m_opt = main_parse(&["--play-look", "--scan-colour", "--texture-stream", "--cluster-hzb"]);
+    let want_opt = PLAY_DEFAULT_MASK | BIT_SCAN_COLOUR | BIT_TEXTURE_STREAM | BIT_CLUSTER_HZB;
+    assert_eq!(g_opt.pbr_pipeline_mask, Some(want_opt));
+    assert_eq!(m_opt.play_globals.as_ref().unwrap().pbr_pipeline_mask, Some(want_opt));
+
+    // Plain default `medium` stays completely untouched (`play_globals == None`).
+    assert!(main_parse(&[]).play_globals.is_none());
 }

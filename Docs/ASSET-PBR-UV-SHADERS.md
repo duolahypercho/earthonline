@@ -74,14 +74,44 @@ materials.
      `materials.street()`.
    - Bridges, landmarks, and custom structures
      (`eo_render::cc0::structure_class_for()`): standard `surface` kinds or
-     `:steel`, `:metal`, `:metallic`, `:concrete`, `:stone`, `:granite`,
-     `:brick`, `:stucco`, `:wood`, `:plaza`, `:sand`, `:planting`, `:park`,
-     `:asphalt`.
-2. **Custom hero PBR assets**: Bake full **4096x4096** PBR triplets (sRGB
+     semantic tags parsed by `eo_assets::material_tags`.
+2. **Earth-wide tag-once automatic 4K PBR & substrate aging (`--tag-materials`)**:
+   Tag any Blender `.glb`, building, landmark, structure, or street-prop
+   material using the unified grammar `<part>:<substrate>[:<wear>][@rrggbb]`.
+   `eo_assets::material_tags` binds the matching shared 4K CC0 PBR set (world
+   meshes) or substrate-matched triplanar micro-detail slot (street props) plus
+   substrate-accurate weathering automatically — no per-asset texture authoring
+   or shader overrides needed across cities:
+
+   | Substrate tag(s) | Auto 4K CC0 / detail scan | Automatic physical aging & roughness |
+   | --- | --- | --- |
+   | `:painted-metal`, `:enamel`, `:powder-coat` | `blue_metal_plate` (slot 6) | Weathered coastal enamel (`0.46–0.84`), chipped dark-iron bevels, dielectric seam/drip/base rust (`metal -> 0`) |
+   | `:cast-iron`, `:iron`, `:steel` | `blue_metal_plate` (slot 6) | Heavy matte cast iron (`0.50–0.88`), pitted flaking iron-oxide rust & rising damp corrosion |
+   | `:rusted-metal`, `:rust`, `:corten`, `:weathered-steel` | `blue_metal_plate` / `corrugated_iron_02` (slot 6) | Full-surface oxidized matte iron-oxide crust (`0.84–0.97`, dielectric `metal -> 0`) |
+   | `:bronze`, `:brass`, `:copper` | `blue_metal_plate` (slot 6) | Warm burnished metallic rims (`0.22–0.38`), dark umber tarnish & green verdigris patina in concave seams |
+   | `:bare-metal`, `:metal`, `:metallic`, `:stainless`, `:chrome`, `:aluminum`, `:zinc` | `Metal049A` / `blue_metal_plate` (slot 6) | Brushed metallic reflectance (`0.26–0.62`), light oxidation blotches & fastener seam tarnish |
+   | `:wood`, `:timber`, `:cedar`, `:planks` | `Planks010` / `WoodSiding009` (slot 5) | Matte weathered timber grain (`0.68–0.94`), upward UV silvering & damp ground rot (zero iron rust) |
+   | `:concrete`, `:precast`, `:stone`, `:granite`, `:sandstone`, `:marble` | `concrete_wall_008` / `granite_wall` / `white_sandstone_blocks_02` (slot 0/3) | Matte mineral tooth (`0.72–0.96`), vertical rain streaks, crevice moss & efflorescence (zero iron rust) |
+   | `:brick`, `:masonry`, `:terracotta`, `:tile` | `red_bricks_04` / `brick_wall_006` / `rectangular_facade_tiles` (slot 4) | Mortar joint grime, damp rising efflorescence & weathered brick roughness (zero iron rust) |
+   | `:stucco`, `:plaster`, `:render` | `white_stucco` / `plastered_wall_02` (slot 2) | Hand-troweled matte plaster (`0.72–0.96`), rain runoff & hairline weathering |
+   | `:fabric`, `:canvas`, `:awning`, `:cloth` | `Fabric030` / `white_stucco` (slot 2) | Matte woven canvas (`0.84–0.97`), UV fade & rain darkening (zero iron rust) |
+   | `:soil`, `:mulch`, `:organic-mulch`, `:dirt` | `park_dirt` (slot 7) | Deep porous matte (`0.90–0.98`) |
+   | `:rubber`, `:plastic`, `:vinyl` | `Rubber004` / `Plastic018B` (slot 0) | Scuffed matte elastomer/polymer (`0.46–0.82`), zero iron rust |
+
+   Optional wear modifiers can be appended directly to any substrate tag:
+   - *(omitted)*: realistic outdoor city default (`1.0x`)
+   - `:clean` / `:new` / `:interior`: freshly painted / clean maintained (`0.16x`)
+   - `:aged` / `:weathered` / `:patina`: clearly weathered outdoor patina (`1.24x`)
+   - `:rusty` / `:heavy` / `:abandoned`: heavy corrosion / flaking rust / deep grime (`1.75x`)
+
+   Examples: `lamp_shaft:painted-metal`, `lamp_collar:bronze:aged`,
+   `hydrant_body:cast-iron:rusty`, `bench_slats:wood:aged`, `bollard:concrete`,
+   `facade_wall:brick:weathered`, `storefront:glass@d8ecf4`.
+3. **Custom hero PBR assets**: Bake full **4096x4096** PBR triplets (sRGB
    albedo, OpenGL `+Y` tangent-space normal, ORM `[R=AO, G=roughness,
    B=metalness]`) and route through `HeroPbrAsset` (4K BC7 street props),
    `uv4k` (`eo_render::cc0::set_uv4k_materials`), or `park_textures_4k`.
-3. **Never bypass global shaders**: Keep all geometry inside the engine's
+4. **Never bypass global shaders**: Keep all geometry inside the engine's
    unified lighting, shadow, weather, and reflection passes instead of adding
    per-asset custom shaders or untagged flat materials.
 

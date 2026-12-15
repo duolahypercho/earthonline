@@ -87,6 +87,8 @@ const PR_F_AFLOAT: u32 = 64u;
 const PR_F_RETRO_VIEWER: u32 = 128u;
 // (eo-app `--no-sign-back-aged`) an arm name sign's back is dull weathered aluminium
 const PR_F_SIGN_BACK_AGED: u32 = 256u;
+// Priority 7 (`--screen-cull`) projected sub-pixel prop culling in camera view
+const PR_F_SCREEN_CULL: u32 = 1024u;
 const PR_AFLOAT_BIT: u32 = 0x80000000u;
 // Semantic material surface tag packed in `Material.flags` bits 28..31 (props_lib.rs `P_SURFACE_TAG_*`).
 const PR_SURFACE_TAG_SHIFT: u32 = 28u;
@@ -102,6 +104,11 @@ const PR_TAG_FOLIAGE: u32 = 7u;
 const PR_TAG_SOIL_MULCH: u32 = 8u;
 const PR_TAG_STONE_CONCRETE: u32 = 9u;
 const PR_TAG_GLASS_BLOCK: u32 = 10u;
+const PR_TAG_BRONZE_COPPER: u32 = 11u;
+const PR_TAG_RUSTED_METAL: u32 = 12u;
+const PR_TAG_BRICK: u32 = 13u;
+const PR_TAG_STUCCO_PLASTER: u32 = 14u;
+const PR_TAG_RUBBER_PLASTIC: u32 = 15u;
 
 fn pr_surface_tag(flags: u32) -> u32 {
     return (flags >> PR_SURFACE_TAG_SHIFT) & 0xfu;

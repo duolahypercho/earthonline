@@ -219,7 +219,61 @@ fn vs(
         pos = esc_move(pos, skyu.wet.w);
     }
 // sf:end
-    out.clip = frame.view_proj * vec4<f32>(pos, 1.0);
+    if (SF_Z_STABILIZE) {
+        let z_kind = o.kind & 255u;
+        let z_blend = (o.kind & 256u) != 0u;
+        let z_hash = zstab_hash(
+            bitcast<u32>(i32(round((o.min.x + o.max.x) * 50.0))),
+            bitcast<u32>(i32(round((o.min.y + o.max.y) * 50.0))),
+            bitcast<u32>(i32(round((o.min.z + o.max.z) * 50.0))),
+            (o.material << 8u) ^ z_kind,
+        );
+        var z_rank: u32 = 5u;
+        var z_slot: u32 = select(1u + (z_hash % 31u), 0u, z_blend);
+        if (z_kind == 3u || z_kind == 13u) {
+            z_rank = 0u;
+            z_slot = z_hash & 31u;
+        } else if (z_kind == 1u || z_kind == 10u) {
+            z_rank = 1u;
+            z_slot = z_hash & 31u;
+        } else if (z_kind == 8u) {
+            z_rank = 2u;
+            z_slot = z_hash & 31u;
+        } else if (z_kind == 2u) {
+            z_rank = 3u;
+            z_slot = 24u + (z_hash & 7u);
+        } else if (z_kind == 6u) {
+            let sc = u32(round(color.a * 255.0));
+            if (sc == SC_PAINT) {
+                z_rank = 6u;
+                z_slot = z_hash & 31u;
+            } else {
+                z_rank = 3u;
+                if (sc == SC_KERB_TOP) {
+                    z_slot = z_hash & 3u;
+                } else if (sc == SC_KERB_FACE) {
+                    z_slot = 4u + (z_hash & 3u);
+                } else if (sc == SC_FOOTWAY || sc == SC_PAD || sc == SC_RAMP) {
+                    z_slot = 8u + (z_hash & 3u);
+                } else if (sc == SC_VERGE) {
+                    z_slot = 14u + (z_hash & 3u);
+                } else if (sc == SC_GUTTER) {
+                    z_slot = 18u + (z_hash & 3u);
+                } else {
+                    z_slot = 24u + (z_hash & 7u);
+                }
+            }
+        } else if (z_kind == 7u) {
+            z_rank = 6u;
+            z_slot = z_hash & 31u;
+        } else if (z_kind == 11u || z_kind == 12u) {
+            z_rank = 4u;
+            z_slot = z_hash & 31u;
+        }
+        out.clip = zstab_project(pos, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, z_rank, z_slot);
+    } else {
+        out.clip = frame.view_proj * vec4<f32>(pos, 1.0);
+    }
     out.world = pos;
     // Vertex colours are authored as sRGB bytes; light in linear.
     out.color = pow(color.rgb, vec3<f32>(2.2));
@@ -1319,6 +1373,18 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         base = base * ST_CONCRETE_BASE;
     }
     s.albedo = base * albedo_term;
+// sf:SCAN_COLOUR+
+    // Priority 2 (`--scan-colour`): preserve calibrated 4K mineral asphalt/concrete scan chroma
+    // & micro-contrast instead of flat legacy JS-palette neutral washout.
+    if (cc0_street) {
+        let sc_cal = clamp(f.albedo, vec3<f32>(0.025), vec3<f32>(0.78));
+        let sc_luma = max(dot(sc_cal, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
+        let sc_base_luma = max(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
+        let sc_true = sc_cal * clamp(sc_base_luma / sc_luma, 0.62, 1.48);
+        let sc_warm = select(vec3<f32>(0.90, 0.93, 1.04), vec3<f32>(1.08, 1.03, 0.92), concrete);
+        s.albedo = mix(s.albedo, sc_true * sc_warm, 0.62);
+    }
+// sf:end
     s.rough = base_rough * rough_term;
     s.metal = 0.0;
     s.ao = ao_term;
@@ -1331,6 +1397,29 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     s.env = select(ENV_ASPHALT, ENV_SIDEWALK, concrete);
     // the decal effects past the composition; the SF scoring joints on the footway.
     cc0_street_post(&s, n_geom);
+// sf:DETAIL_LAYER+
+    // Priority 3 (`--detail-layer`): arm's-length 1K RNM micro-detail normal & roughness breakup on streets & walks.
+    if (CC0_DETAIL_BASE >= 0 && cc0_on(CC0_RUN_ON)) {
+        let st_d_layer = select(CC0_L_WORN_ASPHALT, CC0_L_CONCRETE_FLOOR_WORN_001, concrete);
+        let st_inv = cc0_linv(st_d_layer);
+        let st_duv = in.world.xz * st_inv;
+        let st_dgx = dpdx(in.world).xz * st_inv;
+        let st_dgy = dpdy(in.world).xz * st_inv;
+        var st_tap = Cc0Tap(vec4<f32>(s.albedo, 1.0), vec2<f32>(0.0), s.rough, s.ao, 0.5, 0.0);
+        cc0_apply_detail(&st_tap, st_duv, st_dgx, st_dgy, st_d_layer);
+        s.albedo = st_tap.alb.rgb;
+        s.rough = clamp(st_tap.rough, 0.06, 0.98);
+        s.ao = clamp(st_tap.ao, 0.20, 1.0);
+        let st_dtz = sqrt(max(0.0, 1.0 - dot(st_tap.n, st_tap.n)));
+        s.n = normalize(s.n * st_dtz + ta * st_tap.n.x + ba * st_tap.n.y);
+    }
+// sf:end
+// sf:TRIM_SHEETS+
+    trim_sheet_apply_kerb(&s, in.world, n_geom, dpdx(in.world), dpdy(in.world), length(frame.cam_pos.xyz - in.world));
+// sf:end
+// sf:FAR_SURFACE+
+    far_surface_apply(&s, in.world, n_geom, length(frame.cam_pos.xyz - in.world), true, false);
+// sf:end
     if (palace_hall) {
         // An interior slab has no curb cuts, outdoor scoring or rain pools.
         palace_path_finish(&s, in.world.xz, true);
@@ -3536,6 +3625,105 @@ fn sx_road_at_portal(kind: u32, flags: u32) -> bool {
         && ((flags & F_STREET) != 0u || flags == F_VERTEX_COLOUR);
 }
 
+// sf:SMOOTH_UV+
+fn geom_scan_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, dl: i32, ml: i32, mean_r: f32, mean_ao: f32) -> GeomScanTap {
+    if (CC0_DETAIL_BASE >= 0) {
+        let dn = textureSampleGrad(cc0_dnormal, cc0_samp, uv, dl, gx, gy).xy * 2.0 - 1.0;
+        let r = textureSampleGrad(cc0_drhm, cc0_samp, uv, dl, gx, gy);
+        return GeomScanTap(dn, r.x - 0.5, r.y, r.z);
+    }
+    let dn = cc0_sample_normal(uv, ml, gx, gy).xy * 2.0 - 1.0;
+    let r = cc0_sample_rhm(uv, ml, gx, gy);
+    let dr = clamp(r.x - mean_r, -0.45, 0.45);
+    let ao = clamp(r.y / max(mean_ao, 0.25), 0.55, 1.05);
+    return GeomScanTap(dn, dr, ao, r.z);
+}
+
+// Height-weighted 3-axis triplanar sampler over real scanned CC0 micro-detail:
+// prefers 1K high-pass `cc0_dnormal`/`cc0_drhm` (`CC0_DETAIL_BASE + 0..7`) when `--detail-layer`
+// is on, else falls back seamlessly to always-resident 4K/2K `cc0_normal`/`cc0_rhm`.
+// Uses explicit `textureSampleGrad` derivatives & footprint/distance fade for zero aliasing.
+fn geom_scanned_triplanar_detail(
+    p: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    ng: vec3<f32>,
+    fw: f32,
+    dist: f32,
+    metal: f32,
+    rough: f32,
+    is_prop: bool,
+    surface_tag: u32,
+) -> GeomScanDetail {
+    let fade = (1.0 - smoothstep(0.014, 0.075, fw)) * (1.0 - smoothstep(32.0, 82.0, dist));
+    if (fade <= 0.005 || !cc0_on(CC0_RUN_ON)) {
+        return GeomScanDetail(vec3<f32>(0.0), 0.0, 1.0, 0.0);
+    }
+    let is_metal_or_coat = metal >= 0.12 || rough < 0.72;
+    var slot = select(0, 6, is_metal_or_coat);
+    var ml = select(CC0_L_WHITE_STUCCO, CC0_L_BLUE_METAL_PLATE, is_metal_or_coat);
+    if (surface_tag == GP_TAG_PAINTED_METAL || surface_tag == GP_TAG_BARE_METAL || surface_tag == GP_TAG_CAST_IRON
+        || surface_tag == GP_TAG_BRONZE_COPPER || surface_tag == GP_TAG_RUSTED_METAL) {
+        slot = 6;
+        ml = CC0_L_BLUE_METAL_PLATE;
+    } else if (surface_tag == GP_TAG_WOOD) {
+        slot = 5;
+        ml = CC0_L_PLANKS010;
+    } else if (surface_tag == GP_TAG_BRICK) {
+        slot = 4;
+        ml = CC0_L_RED_BRICKS_04;
+    } else if (surface_tag == GP_TAG_STONE_CONCRETE) {
+        slot = 0;
+        ml = CC0_L_CONCRETE_WALL_008;
+    } else if (surface_tag == GP_TAG_STUCCO_PLASTER || surface_tag == GP_TAG_FABRIC) {
+        slot = 2;
+        ml = CC0_L_WHITE_STUCCO;
+    } else if (surface_tag == GP_TAG_SOIL_MULCH) {
+        slot = 7;
+        ml = CC0_L_PARK_DIRT;
+    } else if (surface_tag == GP_TAG_RUBBER_PLASTIC) {
+        slot = 0;
+        ml = CC0_L_CONCRETE_WALL_008;
+    }
+    let dl = CC0_DETAIL_BASE + slot;
+    var sc = select(2.0, 3.2, is_prop);
+    var mean_r = 0.5;
+    var mean_ao = 1.0;
+    if (CC0_DETAIL_BASE < 0) {
+        let misc = cc0_lmisc(ml);
+        mean_r = misc.x;
+        mean_ao = misc.y;
+        sc = clamp(max(cc0_linv(ml).x, 0.25) * select(1.4, 2.4, is_prop), 0.6, 3.6);
+    }
+    let an = abs(ng);
+    var w0 = an * an * an * an;
+    w0 = w0 / max(w0.x + w0.y + w0.z, 1e-5);
+    var tx = GeomScanTap(vec2<f32>(0.0), 0.0, 1.0, 0.5);
+    var ty = tx;
+    var tz = tx;
+    if (w0.x > 0.02) {
+        tx = geom_scan_tap(vec2<f32>(p.z, -p.y) * sc, vec2<f32>(dpx.z, -dpx.y) * sc, vec2<f32>(dpy.z, -dpy.y) * sc, dl, ml, mean_r, mean_ao);
+    }
+    if (w0.y > 0.02) {
+        ty = geom_scan_tap(vec2<f32>(p.x, p.z) * sc, vec2<f32>(dpx.x, dpx.z) * sc, vec2<f32>(dpy.x, dpy.z) * sc, dl, ml, mean_r, mean_ao);
+    }
+    if (w0.z > 0.02) {
+        tz = geom_scan_tap(vec2<f32>(p.x, -p.y) * sc, vec2<f32>(dpx.x, -dpx.y) * sc, vec2<f32>(dpy.x, -dpy.y) * sc, dl, ml, mean_r, mean_ao);
+    }
+    let h_tri = vec3<f32>(tx.h, ty.h, tz.h);
+    let a_tri = select(vec3<f32>(-8.0), w0 * 1.35 + (h_tri - vec3<f32>(0.5)) * 0.45, w0 > vec3<f32>(0.02));
+    let top_tri = max(a_tri.x, max(a_tri.y, a_tri.z)) - 0.22;
+    let wh = max(a_tri - vec3<f32>(top_tri), vec3<f32>(0.0));
+    let w = wh / max(wh.x + wh.y + wh.z, 1e-5);
+    let dn = vec3<f32>(0.0, tx.dn.y, tx.dn.x) * w.x
+           + vec3<f32>(ty.dn.x, 0.0, -ty.dn.y) * w.y
+           + vec3<f32>(tz.dn.x, tz.dn.y, 0.0) * w.z;
+    let drough = tx.dr * w.x + ty.dr * w.y + tz.dr * w.z;
+    let ao = tx.ao * w.x + ty.ao * w.y + tz.ao * w.z;
+    return GeomScanDetail(dn, drough, ao, fade);
+}
+// sf:end
+
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
@@ -4255,10 +4443,10 @@ fn shade(in: VOut) -> vec4<f32> {
         let uv4k = cc0_mats[in.material * 4u];
         if (cc0_on(CC0_RUN_ON) && uv4k.w > 0.5 && uv4k.x >= 0.0) {
             let l4 = i32(uv4k.x + 0.5);
-            alb = textureSampleGrad(cc0_albedo, cc0_samp, in.ft, l4, uv0_dx, uv0_dy);
-            let nxy = textureSampleGrad(cc0_normal, cc0_samp, in.ft, l4, uv0_dx, uv0_dy).xy * 2.0 - 1.0;
+            alb = cc0_sample_albedo(in.ft, l4, uv0_dx, uv0_dy);
+            let nxy = cc0_sample_normal(in.ft, l4, uv0_dx, uv0_dy).xy * 2.0 - 1.0;
             bump = vec3<f32>(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0025)));
-            let rhm = textureSampleGrad(cc0_rhm, cc0_samp, in.ft, l4, uv0_dx, uv0_dy);
+            let rhm = cc0_sample_rhm(in.ft, l4, uv0_dx, uv0_dy);
             orm = vec4<f32>(rhm.y, rhm.x, rhm.w, 1.0);
         } else {
             alb = textureSampleGrad(kit_albedo, kit_sampler, in.ft, m.layer, uv0_dx, uv0_dy);
@@ -4330,8 +4518,16 @@ fn shade(in: VOut) -> vec4<f32> {
             let t_vec = (dpx * scan_dy.y - dpy * scan_dx.y) * inv_det;
             let b_vec = (dpy * scan_dx.x - dpx * scan_dy.x) * inv_det;
             if (dot(t_vec, t_vec) > 1e-12 && dot(b_vec, b_vec) > 1e-12) {
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&SMOOTH_UV+
+                // MikkTSpace-style Gram-Schmidt orthonormal tangent frame (prevents skewed/pinched normal maps).
+                let t_proj = t_vec - n * dot(n, t_vec);
+                let along = select(normalize(t_vec), normalize(t_proj), dot(t_proj, t_proj) > 1e-12);
+                let handed = select(1.0, -1.0, dot(cross(n, along), b_vec) < 0.0);
+                let across = cross(n, along) * handed;
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!SMOOTH_UV+
                 let along = normalize(t_vec);
                 let across = normalize(b_vec);
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES+
                 let bump_n = n * max(bump.z, 0.05) + m.params.z * (along * bump.x - across * bump.y);
                 if (dot(bump_n, bump_n) > 1e-12) {
                     s.n = normalize(bump_n);
@@ -4367,6 +4563,35 @@ fn shade(in: VOut) -> vec4<f32> {
     }
 // sf:end
     s.rough = clamp(s.rough, 0.03, 1.0);
+    // Priorities 4 & 8 (`--age-model`, `--trim-sheets`): apply to ALL opaque urban building facades
+    // (kit, Blender, procedural & authored downtown towers `lm_kind == 7`), excluding hero monuments/palms.
+    let pbr_kind = objects[in.object].kind & 255u;
+    let pbr_bldg_wall = !cc0_wall_hit
+        && !lm_road_or_marking
+        && CITY_CLASS != CITY_STREET
+        && CITY_CLASS != CITY_GLASS
+        && (m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u
+        && abs(n.y) < 0.65
+        && (pbr_kind == 0u || pbr_kind == 4u || pbr_kind == 5u || lm_kind(m.flags) == 7u);
+    if (pbr_bldg_wall) {
+        let pbr_ob = objects[in.object];
+        let pbr_fr = fa_frame(n);
+        let pbr_dist = length(frame.cam_pos.xyz - in.world);
+        let pbr_seed = fract(sin(f32(in.object) * 12.9898) * 43758.5453);
+        var pbr_base_y = pbr_ob.min.y;
+        if (amb_on()) {
+            pbr_base_y = max(pbr_base_y, amb_plane(in.world.xz + n.xz * 0.45).z);
+        }
+// sf:AGE_MODEL+
+        let pbr_h = st_noise(vec2<f32>(dot(in.world, pbr_fr.t) * 6.5, in.world.y * 6.5));
+        age_apply(&s, in.world, n, dpx, dpy, pbr_h, 0.5, pbr_base_y, pbr_seed, true);
+// sf:end
+// sf:TRIM_SHEETS+
+        if (s.metal < 0.35) {
+            trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, pbr_base_y, pbr_ob.max.y, pbr_dist);
+        }
+// sf:end
+    }
 // sf:LIFT_CAR+
     if (CITY_CLASS != CITY_STREET && CITY_CLASS != CITY_SPECIAL && CITY_CLASS != CITY_GLASS && (m.flags & F_BLEND) == 0u && lift_finish(m) < 0
         && ((m.flags & 524288u) != 0u || ((m.flags & (F_TEXTURED | F_VERTEX_COLOUR)) == 0u && m.layer < 0))) {
@@ -6364,6 +6589,86 @@ fn shade(in: VOut) -> vec4<f32> {
             lm_flood(&s, m, in.world, n_light);
         }
 // sf:CLADDING_FINISH+
+    }
+// sf:end
+// sf:SMOOTH_UV+
+    // Earth-wide Tag-Driven Scanned PBR & Substrate Weathering (`--tag-materials`, `--smooth-uv`):
+    // - On untextured opaque world meshes: binds substrate-matched scanned CC0 triplanar micro-detail + aging/rust/patina.
+    // - On tagged 4K CC0-mapped meshes (`SF_TAG_MATERIALS` + `cc0_wall_hit` + non-generic tag): layers substrate-accurate
+    //   macro weathering, curvature edge wear, rust/verdigris/moss without overwriting the 4K CC0 micro-normal map.
+    if (CITY_CLASS != CITY_STREET
+        && CITY_CLASS != CITY_GLASS
+        && (m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u
+        && s.env != ENV_PARK_LAKE && s.env != ENV_INDOOR_WATER && s.env != ENV_WET_FILM) {
+        var gp_stag_u = 0u;
+        var gp_wear_u = 0u;
+        let gp_mi_tag = in.material * 4u + 1u;
+        if (gp_mi_tag < arrayLength(&cc0_mats)) {
+            let gp_tag_code = u32(max(cc0_mats[gp_mi_tag].w, 0.0) + 0.5);
+            gp_stag_u = (gp_tag_code >> 8u) & 0xfu;
+            gp_wear_u = (gp_tag_code >> 12u) & 0x3u;
+        }
+        let gp_skip_tag = gp_stag_u == GP_TAG_EMISSIVE_GLASS || gp_stag_u == GP_TAG_GLASS_BLOCK || gp_stag_u == GP_TAG_FOLIAGE;
+        let gp_untex = !cc0_wall_hit && (m.flags & F_TEXTURED) == 0u && m.layer < 0;
+        let gp_tagged_cc0 = SF_TAG_MATERIALS && cc0_wall_hit && gp_stag_u != GP_TAG_GENERIC;
+        if ((gp_untex || gp_tagged_cc0) && !gp_skip_tag) {
+            let gp_fw_u = max(length(dpx), length(dpy));
+            let gp_dist_u = length(frame.cam_pos.xyz - in.world);
+            let gp_ob_u = objects[in.object];
+            let gp_is_baked = CITY_CLASS == CITY_GENERAL && gp_ob_u.kind == 4u && abs(in.aux.y * 127.0 - 123.0) > 0.5;
+            let gp_baked_curv_u = select(0.0, in.aux.y, gp_is_baked);
+            var gp_scan_u = GeomScanDetail(vec3<f32>(0.0), 0.0, 1.0, 0.0);
+            if (gp_untex) {
+                gp_scan_u = geom_scanned_triplanar_detail(
+                    in.world, dpx, dpy, n_light,
+                    gp_fw_u, gp_dist_u, s.metal, s.rough, false, gp_stag_u,
+                );
+            }
+            let gp_u = geom_untextured_pbr(
+                s.n, s.albedo, s.rough, s.metal, s.ao, n_light,
+                in.world, in.world, gp_fw_u, cc0_n_curv, gp_dist_u, false,
+                gp_scan_u, gp_baked_curv_u, gp_stag_u, gp_wear_u, !gp_untex,
+            );
+            s.n = gp_u.n;
+            s.albedo = gp_u.albedo;
+            s.rough = gp_u.rough;
+            s.metal = gp_u.metal;
+            s.ao = gp_u.ao;
+        }
+    }
+// sf:end
+// sf:EDGE_ROUND|ORGANIC_WARP+
+    {
+        let gp_fw = max(length(dpx), length(dpy));
+        let gp_dist = length(frame.cam_pos.xyz - in.world);
+        let gp_ob = objects[in.object];
+        let gp_kind = gp_ob.kind & 255u;
+        let gp_is_glass = (m.flags & F_GLASS) != 0u || CITY_CLASS == CITY_GLASS;
+        let gp_is_water = s.env == ENV_PARK_LAKE || s.env == ENV_INDOOR_WATER || s.env == ENV_WET_FILM;
+        let gp_is_street = (m.flags & F_STREET) != 0u || CITY_CLASS == CITY_STREET;
+        let gp_has_bounds = !gp_is_street && gp_kind != 1u;
+        let gp_seed = fract(sin(f32(in.object) * 12.9898) * 43758.5453);
+// sf:EDGE_ROUND+
+        let gp_er = geom_edge_round(
+            s.n, s.albedo, s.rough, s.ao, n_light, in.world,
+            gp_ob.min, gp_ob.max, gp_fw, cc0_n_curv, gp_dist,
+            gp_has_bounds, gp_is_glass, gp_is_water,
+        );
+        s.n = gp_er.n;
+        s.albedo = gp_er.albedo;
+        s.rough = gp_er.rough;
+        s.ao = gp_er.ao;
+// sf:EDGE_ROUND|ORGANIC_WARP+
+// sf:ORGANIC_WARP+
+        let gp_ow = geom_organic_warp(
+            s.n, s.albedo, s.rough, s.ao, n_light, in.world,
+            gp_fw, gp_dist, gp_is_glass, gp_is_street, gp_is_water, gp_seed,
+        );
+        s.n = gp_ow.n;
+        s.albedo = gp_ow.albedo;
+        s.rough = gp_ow.rough;
+        s.ao = gp_ow.ao;
+// sf:EDGE_ROUND|ORGANIC_WARP+
     }
 // sf:end
     let lit = look_light(s, m, v, in.world, n_light, in.object);

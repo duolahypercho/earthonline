@@ -15,6 +15,14 @@
 /// length (it fades out, it is not cut). A source further than its length is
 /// skipped at the cost of one test.
 fn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
+    // (`--anamorphic-lens`) Vintage 2x cylindrical anamorphic prime point-source optics:
+    // chroma-preserving multi-coated horizontal streaks with outer-feather spectral dispersion,
+    // compact short cross-glints, and filled translucent 1.90x vertical oval counter-ghosts
+    // (zero hollow O-rings). Compiled out completely when `--no-anamorphic-lens` sets
+    // `SF_CAM_ANAMORPHIC = false`.
+    if (SF_CAM_ANAMORPHIC) {
+        return cam_anam_prime_point(pos, dims);
+    }
     let n = min(cam_stars.count, CAM_FLARE_SOURCES);
     if (n == 0u) {
         return vec3<f32>(0.0);

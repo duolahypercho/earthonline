@@ -488,6 +488,13 @@ fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: b
             });
             let positions: Vec<[f32; 3]> = reader.read_positions().ok_or_else(|| anyhow!("primitive without POSITION"))?.collect();
             let normals: Option<Vec<[f32; 3]>> = reader.read_normals().map(|n| n.collect());
+            // Preserve authored UV islands through the vehicle cook. Plates and
+            // badges keep their dedicated local coordinates below.
+            let uv0 = reader.read_tex_coords(0).map(|uv| {
+                uv.into_f32()
+                    .map(|pair| pair.map(|x| (x.clamp(0.0, 1.0) * 65535.0).round() as u16))
+                    .collect::<Vec<_>>()
+            });
             // (`--car-panels`) a badge's emblem: the chrome in a material of its own with the badge role
             let (mut plo, mut phi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for q in &positions {
@@ -552,7 +559,7 @@ fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: b
                         let v = (p3[1] - plo.y) / size.y;
                         [(u.clamp(0.0, 1.0) * 65535.0).round() as u16, (v.clamp(0.0, 1.0) * 65535.0).round() as u16]
                     }
-                    None => [0, 0],
+                    None => uv0.as_ref().map_or([0, 0], |coords| coords[i]),
                 };
                 // (`--car-materials`) the normal's residual in its spare byte.
                 let normal = if car_materials { pack_normal_fine(n) } else { pack_normal(n) };

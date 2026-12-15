@@ -1747,7 +1747,16 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
 // sf:SOURCE_LIGHTING-
         if (li.kind == 6u || (li.kind == 4u && li.cos_outer < 0.0)) { continue; }
 // sf:end
+// sf:PATH_TRACE&PHOTOREAL_CITY+
+        let is_neon = li.kind == RT_NEON_LIGHT_KIND;
+        let is_shop = li.kind == 4u && li.cos_outer >= 0.0;
+        var rng = li.range;
+        if (look.sun.y < 0.02 && (li.kind == 0u || li.kind == 3u || is_shop)) {
+            rng *= select(1.42, 1.38, is_shop);
+        }
+// sf:!PATH_TRACE|!PHOTOREAL_CITY+
         let rng = li.range;
+// sf:end
         let dv = li.pos - p;
         let d2 = dot(dv, dv);
 // sf:SOURCE_LIGHTING+
@@ -1764,8 +1773,10 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
         let dist = sqrt(d2c);
 // sf:end
         let l = dv / dist;
+// sf:!PATH_TRACE|!PHOTOREAL_CITY+
         let is_neon = li.kind == RT_NEON_LIGHT_KIND;
         let is_shop = li.kind == 4u && li.cos_outer >= 0.0;
+// sf:end
         let nl_raw = dot(n, l);
         var nl = max(nl_raw, 0.0);
         var d2_eff = d2c;
@@ -1825,6 +1836,7 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
         let contrib = li.color * atten;
 // sf:PHOTOREAL&!SOURCE_LIGHTING+
         var rt_lcol = li.color;
+        var rt_atten = atten;
         if (is_shop) {
             let l_in = max(lk_luma(rt_lcol), 1e-4);
             let warm_s = vec3<f32>(1.34, 0.78, 0.25);
@@ -1833,8 +1845,13 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             let l_in = max(lk_luma(rt_lcol), 1e-4);
             let warm_l = rt_lcol * vec3<f32>(1.30, 0.84, 0.36);
             rt_lcol = mix(rt_lcol, warm_l * (l_in / max(lk_luma(warm_l), 1e-4)), 0.78);
+// sf:PATH_TRACE&PHOTOREAL_CITY&!SOURCE_LIGHTING+
+            if (look.sun.y < 0.02) {
+                rt_atten *= 1.78;
+            }
+// sf:PHOTOREAL&!SOURCE_LIGHTING+
         }
-        let contrib = rt_lcol * atten;
+        let contrib = rt_lcol * rt_atten;
 // sf:end
 // sf:SOURCE_LIGHTING+
         rt_offer_lamp(&lamps, rt_lamp_head(li), contrib, li.color, light_seed);
@@ -1842,7 +1859,12 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
         sum = sum + contrib;
         if (select_lamps && li.kind != 5u) {
             let score = lk_luma(contrib);
+// sf:PATH_TRACE&!SOURCE_LIGHTING+
+            let area_r = sqrt(max(li.size, 0.12));
+            let pad = select(select(select(0.52, 0.75, li.kind == 3u), max(1.65, area_r * 1.35), is_neon), max(0.95, area_r * 0.55), is_shop);
+// sf:!PATH_TRACE&!SOURCE_LIGHTING+
             let pad = select(select(0.50, 0.30, is_neon), 0.65, is_shop);
+// sf:SOURCE_LIGHTING-
 // sf:DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
             var ray = vec4f(l, dist - pad);
             if (score > dom2_score && li.kind == 3u && li.size > 0.) {

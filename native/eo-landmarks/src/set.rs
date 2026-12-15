@@ -1662,6 +1662,7 @@ impl LandmarkSet {
             let mut material = plain_material(p.rough, p.metal, match p.key {
                 "floor:concrete" | "ribbon-concrete:concrete" | "ribbon-glass:glass-block" => "sidewalk",
                 "glass" | "shop:glass" | "skylight:glass" => "facade-glass",
+                "clock-hands" => "painted-metal",
                 _ => "facade-masonry",
             });
             // (`--ferry-interior`) Render the exterior roof monitor skylight as transparent

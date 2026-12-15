@@ -110,25 +110,35 @@ fn game_cinematic_all_shaders_validate_with_naga() {
 #[test]
 fn anamorphic_lens_validates_with_game_cinematic_and_play_look() {
     let anam = eo_render::cine_post::CAM_BIT_ANAMORPHIC;
-    let base_bits = eo_render::cine_post::CAM_BITS_ALL & !anam;
+    let flare = eo_render::cine_post::CAM_BIT_FLARE;
+    let base_bits = eo_render::cine_post::CAM_BITS_ALL & !(anam | flare);
     for ana in [false, true] {
-        let f = ShaderFeatures {
-            cinematic: true,
-            cinematic_shaders: true,
-            game_cinematic: true,
-            photo_tonemap: true,
-            bloom_karis: true,
-            rcas: true,
-            dof: true,
-            camera: true,
-            camera_bits: if ana { base_bits | anam } else { base_bits },
-            ..ShaderFeatures::ALL
-        };
-        look::with_shader_features(f, || {
-            let post = eo_render::cine_post::shader_source();
-            assert!(post.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {ana};")));
-            validate(&format!("cine_post (game_cinematic, ana={ana})"), &post);
-            validate(&format!("cine_post::wgsl (ana={ana})"), &eo_render::cine_post::wgsl());
-        });
+        for has_flare in [false, true] {
+            let mut bits = base_bits;
+            if ana { bits |= anam; }
+            if has_flare { bits |= flare; }
+            let f = ShaderFeatures {
+                cinematic: true,
+                cinematic_shaders: true,
+                game_cinematic: true,
+                photo_tonemap: true,
+                bloom_karis: true,
+                rcas: true,
+                dof: true,
+                camera: true,
+                camera_bits: bits,
+                ..ShaderFeatures::ALL
+            };
+            look::with_shader_features(f, || {
+                let post = eo_render::cine_post::shader_source();
+                assert!(post.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {ana};")));
+                assert!(post.contains(&format!("const SF_ANAMORPHIC_POST: bool = {ana};")));
+                assert_eq!(post.contains("fn cam_anam_coat_tint("), ana);
+                validate(&format!("cine_post (game_cinematic, ana={ana}, flare={has_flare})"), &post);
+                validate(&format!("cine_post::wgsl (ana={ana})"), &eo_render::cine_post::wgsl());
+                let bloom_wgsl = eo_render::cine_post::bloom_wgsl(true);
+                assert!(bloom_wgsl.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {ana};")));
+            });
+        }
     }
 }

@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 117,
+  "sites": 121,
   "timed": 16,
-  "conditional": 69,
+  "conditional": 73,
   "untimed": 31,
   "unknown": 1
  },
@@ -30,7 +30,7 @@
   },
   "native/eo-render/src/sky.rs": {
    "timed": 4,
-   "conditional": 8,
+   "conditional": 9,
    "untimed": 2,
    "unknown": 0
   },
@@ -282,7 +282,7 @@
   },
   "native/eo-render/src/rt_path_trace.rs": {
    "timed": 0,
-   "conditional": 1,
+   "conditional": 2,
    "untimed": 0,
    "unknown": 0
   },
@@ -292,7 +292,19 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/rt_restir_di.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/rt_shadow.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_sharc.rs": {
    "timed": 0,
    "conditional": 1,
    "untimed": 0,
@@ -944,6 +956,13 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/rt_path_trace.rs",
+   "n": 2,
+   "kind": "compute",
+   "label": "rt-path-trace-spec",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/rt_reflect.rs",
    "n": 1,
    "kind": "compute",
@@ -951,10 +970,24 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/rt_restir_di.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "rt-restir-di",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/rt_shadow.rs",
    "n": 1,
    "kind": "compute",
    "label": "rt-shadow",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_sharc.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "rt-sharc",
    "timer": "conditional"
   },
   {
@@ -988,43 +1021,43 @@
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 5,
+   "kind": "render",
+   "label": "rt-pre-velocity",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/sky.rs",
+   "n": 6,
    "kind": "compute",
    "label": "sky (off)",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 6,
+   "n": 7,
    "kind": "render",
    "label": "sky-fx",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 7,
+   "n": 8,
    "kind": "render",
    "label": "sky-velocity",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 8,
+   "n": 9,
    "kind": "compute",
    "label": "sky-atmosphere",
    "timer": "untimed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
-   "n": 9,
+   "n": 10,
    "kind": "compute",
    "label": "sky-volume",
-   "timer": "conditional"
-  },
-  {
-   "file": "native/eo-render/src/sky.rs",
-   "n": 10,
-   "kind": "render",
-   "label": "sky-resolve",
    "timer": "conditional"
   },
   {
@@ -1037,9 +1070,9 @@
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 12,
-   "kind": "compute",
-   "label": "sky-bloom (off)",
-   "timer": "timed"
+   "kind": "render",
+   "label": "sky-resolve",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/sky.rs",
@@ -1051,6 +1084,13 @@
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 14,
+   "kind": "compute",
+   "label": "sky-bloom (off)",
+   "timer": "timed"
+  },
+  {
+   "file": "native/eo-render/src/sky.rs",
+   "n": 15,
    "kind": "compute",
    "label": "sky-bloom",
    "timer": "conditional"

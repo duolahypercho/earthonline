@@ -503,7 +503,7 @@ fn strand_draw_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ji: u
     let wet = clamp(job.params.z, 0.0, 1.0);
     let col = clamp(base_col * root_grad * var_mul * hue_v * mix(1.0, 0.66, wet), vec3<f32>(0.016, 0.014, 0.012), vec3<f32>(0.94));
 
-    out.clip = hframe.view_proj * vec4<f32>(world, 1.0);
+    out.clip = zstab_project(world, hframe.view_proj, look.view_proj_rel, hframe.cam_pos.xyz, false, 8u, 0u);
     out.world_t = vec4<f32>(world, t_along);
     out.tan_edge = vec4<f32>(tan, side_s);
     out.color_cov = vec4<f32>(col, cov);

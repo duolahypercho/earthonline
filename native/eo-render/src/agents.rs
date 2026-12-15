@@ -970,6 +970,11 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     ag_f.rt_gi = false;
     ag_f.rt_reflect = false;
     ag_f.path_trace = false;
+    ag_f.restir_di = false;
+    ag_f.sharc = false;
+    ag_f.restir_gi = false;
+    ag_f.pt_specular = false;
+    ag_f.pt_reference = false;
     ag_f.rt_refine = false;
     ag_f.rt_shadows = false;
     ag_f.rt_contact = false;
@@ -2140,7 +2145,13 @@ impl AgentsGpu {
                     return t;
                 }
                 for (layer, a) in lib.atlases.iter().enumerate() {
-                    let chain = crate::authored::mip_chain(&a.maps[k], res as usize, k == 0);
+                    let chain = if k == 0 {
+                        crate::authored::mip_chain(&a.maps[0], res as usize, true)
+                    } else if k == 1 {
+                        crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize).0
+                    } else {
+                        crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize).1
+                    };
                     for (mip, level) in chain.iter().enumerate().take(mips as usize) {
                         let r = (res >> mip).max(1);
                         q.write_texture(
@@ -3319,7 +3330,7 @@ impl AgentsGpu {
             }
             return;
         }
-        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows { &self.shadow_sloped } else { &self.shadow };
+        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows || look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow };
         for (k, &c) in list.iter().enumerate() {
             let tw = ts.as_ref().and_then(|(q, b)| {
                 let begin = (k == 0).then_some(*b + 2);
@@ -3346,7 +3357,7 @@ impl AgentsGpu {
             pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
             // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
             if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
-                h.draw_shadow(&mut pass, &self.view_bg);
+                h.draw_shadow(&mut pass, &self.view_bg, look.options.z_stabilize);
             }
         }
     }
@@ -3477,6 +3488,11 @@ impl AgentsGpu {
     pub fn sky_buffers(&self) -> (&wgpu::Buffer, &wgpu::Buffer, u32) {
         let n = if self.active.load(Ordering::Relaxed) { self.count.load(Ordering::Relaxed) } else { 0 };
         (&self.agents, &self.models_buf, n)
+    }
+
+    /// True when the velocity pipeline is compiled and at least one moving agent is live.
+    pub fn has_live_velocity(&self) -> bool {
+        self.velocity.is_some() && self.active.load(Ordering::Relaxed) && self.count.load(Ordering::Relaxed) > 0
     }
 
     /// the camera's visible agents again, into the velocity target (after the city pass).

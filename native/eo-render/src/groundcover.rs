@@ -257,9 +257,9 @@ impl GroundCover {
     /// Inside cascade `cascade`'s shadow-depth pass, after the city's casters
     /// (`LookGpu::encode_shadows_with`), beside the props' caster passes: the
     /// near LODs' shadow casters (the lists the previous frame's `encode_pre` made).
-    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, _look: &LookGpu) {
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, look: &LookGpu) {
         if let Some(r) = self.rock() {
-            r.draw_shadow(pass, cascade);
+            r.draw_shadow(pass, cascade, look.options.z_stabilize);
         }
     }
 

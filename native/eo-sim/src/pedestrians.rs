@@ -428,6 +428,28 @@ impl Walker {
                     self.activity = self.ambulatory.unwrap_or(Activity::Walk);
                     self.facing = Facing::Keep;
                 }
+                WalkwayRole::MezzanineGallery => {
+                    if walker_draw_salt(self.key, "mezz-init") < 0.52 {
+                        let r = walker_draw_salt(self.key, "mezz-act");
+                        self.activity = if r < 0.42 {
+                            Activity::Browse
+                        } else if r < 0.72 && self.group {
+                            Activity::Talk
+                        } else if r < 0.88 {
+                            Activity::Stand
+                        } else {
+                            Activity::Phone
+                        };
+                        self.ambulatory = None;
+                        self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Inward };
+                        self.activity_timer = 6.0 + walker_draw_salt(self.key, "seed") * 20.0;
+                        return false;
+                    }
+                    self.activity_timer = 5.0 + walker_draw_salt(self.key, "seed") * 15.0;
+                    self.ambulatory = self.ambulatory_for(hour);
+                    self.activity = self.ambulatory.unwrap_or(Activity::Walk);
+                    self.facing = Facing::Keep;
+                }
                 WalkwayRole::Standard | WalkwayRole::CivicMarketplace => {
                     self.activity_timer = 4.0 + walker_draw_salt(self.key, "seed") * 24.0;
                     self.ambulatory = self.ambulatory_for(hour);
@@ -453,6 +475,7 @@ impl Walker {
                 WalkwayRole::ScenicWaterfront => WATERFRONT_WALK_LEG_SECONDS,
                 WalkwayRole::CivicMarketplace => MARKETPLACE_WALK_LEG_SECONDS,
                 WalkwayRole::MarketCounter => MARKET_COUNTER_WALK_LEG_SECONDS,
+                WalkwayRole::MezzanineGallery => MEZZANINE_WALK_LEG_SECONDS,
             };
             self.activity_timer = lo + walker_draw(self.key, "walk-", leg) * (hi - lo);
             self.ambulatory = self.ambulatory_for(hour);
@@ -508,6 +531,22 @@ impl Walker {
             self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Inward };
             let [lo, hi] = MARKET_COUNTER_PAUSE_SECONDS;
             self.activity_timer = lo + walker_draw(self.key, "counter-dur-", leg) * (hi - lo);
+            return false;
+        }
+        if fw_act.role == WalkwayRole::MezzanineGallery {
+            let r = walker_draw(self.key, "mezz-pause-", leg);
+            self.activity = if r < 0.42 {
+                Activity::Browse
+            } else if r < 0.72 && self.group {
+                Activity::Talk
+            } else if r < 0.88 {
+                Activity::Stand
+            } else {
+                Activity::Phone
+            };
+            self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Inward };
+            let [lo, hi] = MEZZANINE_PAUSE_SECONDS;
+            self.activity_timer = lo + walker_draw(self.key, "mezz-dur-", leg) * (hi - lo);
             return false;
         }
         // (`--crowd`) at a nightlife front in its hours, a walk often ends at
@@ -607,6 +646,7 @@ impl Crowd {
         let mut closest = (f64::INFINITY, u32::MAX);
         let mut cross_people: Vec<crate::vehicles::TrafficObstacle> = Vec::new();
         let cross_avoid = net.has_contract();
+        let w_deck_h = net.footways[w.footway as usize].activity.deck_height_m;
         grid.query(x - reach, z - reach, x + reach, z + reach, |j| {
             let other = &self.walkers[j as usize];
             if other.key == w.key || other.leg.is_some()
@@ -614,7 +654,8 @@ impl Crowd {
                 return;
             }
             if other.footway != w.footway {
-                if cross_avoid {
+                let other_deck_h = net.footways[other.footway as usize].activity.deck_height_m;
+                if cross_avoid && (w_deck_h - other_deck_h).abs() <= 1.5 {
                     cross_people.push(crate::vehicles::TrafficObstacle {
                         pos: [self.x[j as usize], self.z[j as usize]],
                         yaw: 0.0,
@@ -674,11 +715,13 @@ impl Crowd {
                 }
             }
         };
-        if let Some(player) = player {
-            apply_person(player);
-        }
-        for &person in extra_people {
-            apply_person(person);
+        if w_deck_h <= 1.5 {
+            if let Some(player) = player {
+                apply_person(player);
+            }
+            for &person in extra_people {
+                apply_person(person);
+            }
         }
         for &person in &cross_people {
             apply_person(person);
@@ -793,15 +836,18 @@ impl Crowd {
                 is_player,
             });
         };
-        if let Some(p) = player {
-            push_person(p, true);
-        }
-        for &person in extra_people {
-            push_person(person, false);
+        let w_elevated = net.footways[w.footway as usize].activity.deck_height_m > 1.5;
+        if !w_elevated {
+            if let Some(p) = player {
+                push_person(p, true);
+            }
+            for &person in extra_people {
+                push_person(person, false);
+            }
         }
         // Treat a kerb-clipping vehicle obstacle in the footway frame as an impassable
         // lateral barrier so all 17 squeeze slots steer cleanly into the clear sidewalk corridor.
-        if let Some(v) = vehicle.filter(|v| v.level == 0) {
+        if !w_elevated && let Some(v) = vehicle.filter(|v| v.level == 0) {
             let ahead = ((v.pos[0] - wx) * tx + (v.pos[1] - wz) * tz) * dir_f;
             let (vs, vc) = v.yaw.sin_cos();
             let along_cos = (vs * tx + vc * tz).abs();
@@ -1069,11 +1115,16 @@ impl Crowd {
             let offset = w.passing_offset;
             let shift = (clearance.passing_offset - offset).clamp(-sidestep, sidestep);
             if shift != 0.0 {
+                let elevated = ctx.net.footways[w.footway as usize].activity.deck_height_m > 1.5;
                 let start = position_at(ctx.net, w, w.s);
                 w.passing_offset += shift;
                 let end = position_at(ctx.net, w, w.s);
-                let mut clear = vehicle_hit_fraction(ctx, start, end, PERSON_CAPSULE_R_M, true);
-                if ctx.squeeze_deadlocks && clear > 0.0 {
+                let mut clear = if elevated {
+                    1.0
+                } else {
+                    vehicle_hit_fraction(ctx, start, end, PERSON_CAPSULE_R_M, true)
+                };
+                if !elevated && ctx.squeeze_deadlocks && clear > 0.0 {
                     if let Some(pl) = ctx.on_foot_player.filter(|p| p.level == 0) {
                         let min_r = 0.5 * (WALKER_WIDTH_M + pl.width) + 0.06;
                         let d0 = (start[0] - pl.pos[0]).hypot(start[1] - pl.pos[1]);
@@ -1209,7 +1260,7 @@ impl Crowd {
                 continue;
             };
             let lead = self.walkers[li].clone();
-            let role = if lead.leg.is_none() {
+            let role = if lead.leg.is_none_or(|l| l.kind == LegKind::Corner) {
                 net.footways[lead.footway as usize].activity.role
             } else {
                 WalkwayRole::Standard
@@ -1228,7 +1279,7 @@ impl Crowd {
             if role != WalkwayRole::Standard && w.activity == Activity::Phone {
                 w.activity = if w.ground_speed > 0.0 || w.leg.is_some() {
                     Activity::Walk
-                } else if role == WalkwayRole::ScenicWaterfront || role == WalkwayRole::MarketCounter {
+                } else if matches!(role, WalkwayRole::ScenicWaterfront | WalkwayRole::MarketCounter | WalkwayRole::MezzanineGallery) {
                     Activity::Browse
                 } else {
                     Activity::Stand
@@ -1252,22 +1303,25 @@ impl Crowd {
             let line = !walking_form && (lead.kerb.is_some() || matches!(lead.facing, Facing::Across | Facing::Inward));
             let (k, size) = (p.slot as f64, p.size as f64);
             let mid = k - (size - 1.0) / 2.0;
-            let role = if lead.leg.is_none() {
+            let role = if lead.leg.is_none_or(|l| l.kind == LegKind::Corner) {
                 net.footways[lead.footway as usize].activity.role
             } else {
                 WalkwayRole::Standard
             };
             let on_platform = role == WalkwayRole::TransitPlatform;
             let on_counter = role == WalkwayRole::MarketCounter;
-            let abreast_m = if on_platform { 0.68 } else if on_counter { 0.72 } else { GROUP_ABREAST_M };
+            let on_mezzanine = role == WalkwayRole::MezzanineGallery;
+            let abreast_m = if on_platform { 0.68 } else if on_counter { 0.72 } else if on_mezzanine { 0.74 } else { GROUP_ABREAST_M };
             let line_m = if on_platform || on_counter {
                 0.76
+            } else if on_mezzanine {
+                0.78
             } else if !walking_form && p.size == 2 && lead.kerb.is_none() {
                 0.84
             } else {
                 GROUP_ABREAST_M
             };
-            let talk_gap_m = if on_platform || on_counter { 0.88 } else { GROUP_TALK_GAP_M };
+            let talk_gap_m = if on_platform || on_counter { 0.88 } else if on_mezzanine { 0.92 } else { GROUP_TALK_GAP_M };
             let sq = if squeeze_deadlocks { lead.party_squeeze.clamp(0.0, 1.0) } else { 0.0 };
             let target = if walking_form {
                 let back = if p.size == 3 && p.slot == 1 { -GROUP_V_BACK_M } else { 0.0 };
@@ -1381,6 +1435,7 @@ pub(crate) fn position_at(net: &Network, w: &Walker, arc: f64) -> P2 {
             match net.footways[w.footway as usize].activity.role {
                 WalkwayRole::TransitPlatform => PLATFORM_LATERAL_LIMIT_M,
                 WalkwayRole::MarketCounter => MARKET_COUNTER_LATERAL_LIMIT_M,
+                WalkwayRole::MezzanineGallery => MEZZANINE_LATERAL_LIMIT_M,
                 WalkwayRole::ScenicWaterfront => WATERFRONT_LATERAL_LIMIT_M,
                 WalkwayRole::Standard | WalkwayRole::CivicMarketplace => WALKER_LATERAL_LIMIT_M,
             }
@@ -1810,8 +1865,9 @@ fn continue_along(ctx: &WalkCtx, w: &mut Walker, node_id: u32, from_end: usize, 
         }
         (lateral_to, [p0, p1, [0.0; 2]], 2)
     };
+    let from_elevated = from_way.activity.deck_height_m > 1.5;
     let corner_blocked = |pts: &[P2; 3], n: usize| {
-        pts[..n].windows(2).any(|e| vehicle_hit_fraction(ctx, e[0], e[1], PERSON_CAPSULE_R_M, false).is_finite())
+        !from_elevated && pts[..n].windows(2).any(|e| vehicle_hit_fraction(ctx, e[0], e[1], PERSON_CAPSULE_R_M, false).is_finite())
     };
     let (mut lateral_to, mut pts, mut pts_n) = build_corner(to_fw, to_end);
     if corner_blocked(&pts, pts_n) {
@@ -2551,7 +2607,8 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
     } else {
         (0.0, total)
     };
-    if dt > 0.0 && escape_stopped_vehicle(ctx, w, dt, walk_end0, walk_end1) {
+    let elevated = net.footways[w.footway as usize].activity.deck_height_m > 1.5;
+    if dt > 0.0 && !elevated && escape_stopped_vehicle(ctx, w, dt, walk_end0, walk_end1) {
         return;
     }
     let waiting = update_kerb_wait(ctx, w, dt, stats);
@@ -2578,7 +2635,7 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
         let start = position_at(net, w, w.s);
         let next = w.s + f64::from(w.dir) * pace * dt;
         let end = position_at(net, w, next);
-        let mut clear = vehicle_hit_fraction(ctx, start, end, PERSON_CAPSULE_R_M, true);
+        let mut clear = if elevated { 1.0 } else { vehicle_hit_fraction(ctx, start, end, PERSON_CAPSULE_R_M, true) };
         if routed && clear < 1.0 {
             // A vehicle may occupy the kerb side while leaving room farther
             // from the road. Only step sideways when that line is clear.
@@ -2753,7 +2810,7 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
             let start = position_at(net, w, w.s);
             let next_s = w.s + f64::from(w.dir) * step_dist;
             let end = position_at(net, w, next_s);
-            if step_dist > 1e-4 && vehicle_hit_fraction(ctx, start, end, PERSON_CAPSULE_R_M, true) >= 0.99 {
+            if step_dist > 1e-4 && (elevated || vehicle_hit_fraction(ctx, start, end, PERSON_CAPSULE_R_M, true) >= 0.99) {
                 let eff = step_dist / dt;
                 w.ground_speed = eff;
                 w.s = next_s;
@@ -2779,7 +2836,8 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
         }
     }
     if w.s >= walk_end1 {
-        let snap_ok = (walk_end1 - w.s).abs() <= 1e-3
+        let snap_ok = elevated
+            || (walk_end1 - w.s).abs() <= 1e-3
             || vehicle_hit_fraction(ctx, position_at(net, w, w.s), position_at(net, w, walk_end1), PERSON_CAPSULE_R_M, false) >= 1.0;
         if snap_ok {
             w.s = walk_end1;
@@ -2799,7 +2857,8 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
             w.dir = -1;
         }
     } else if w.s <= walk_end0 {
-        let snap_ok = (walk_end0 - w.s).abs() <= 1e-3
+        let snap_ok = elevated
+            || (walk_end0 - w.s).abs() <= 1e-3
             || vehicle_hit_fraction(ctx, position_at(net, w, w.s), position_at(net, w, walk_end0), PERSON_CAPSULE_R_M, false) >= 1.0;
         if snap_ok {
             w.s = walk_end0;

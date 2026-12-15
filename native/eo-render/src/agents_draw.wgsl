@@ -63,7 +63,7 @@ fn agent_vs(
     // GENERATED_EXPRESSION
     let pose = ag_pose(ag_visible[inst], bind_pos, nrm, joints, weights, tag);
     var out: AgOut;
-    out.clip = frame.view_proj * vec4<f32>(pose.world, 1.0);
+    out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
     out.world = pose.world;
     out.normal = pose.normal;
     out.uv = uv;
@@ -1246,6 +1246,9 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     let aaa_dn_x = dpdx(g.n);
     let aaa_dn_y = dpdy(g.n);
     let aaa_dn = dot(aaa_dn_x, aaa_dn_x) + dot(aaa_dn_y, aaa_dn_y);
+// sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+    let gp_ag_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
+// sf:end
     let rail_agent = ag_agents[in.agent];
     let rail = AG_HAS_RAIL && ag_models[rail_agent.model].skeleton == AG_RAIL;
     if (rail) {
@@ -1373,6 +1376,35 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     // AG_CAR_RT_TRACE (`--car-rt`: agents.rs `car_rt_source` splices the cars' traced reflections in here, in their own pipelines only)
     let stable_sh = (ag.misc.z & 32u) != 0u;
     let sh_ng = select(g.n, g.ng, stable_sh);
+// sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+    if (!(person && person_class == PP_SKIN)) {
+        let gp_dist = length(look.cam_pos.xyz - in.world);
+        let gp_curv = length(aaa_dn_x) + length(aaa_dn_y);
+        let gp_glass = ag_is_window || (g.m.flags & F_GLASS) != 0u;
+        let gp_seed = fract(f32(in.agent) * 0.6180339);
+// sf:EDGE_ROUND_ALL+
+        let gp_er = geom_edge_round(
+            g.s.n, g.s.albedo, g.s.rough, g.s.ao, sh_ng, in.world,
+            vec3<f32>(0.0), vec3<f32>(0.0), gp_ag_fw, gp_curv, gp_dist,
+            false, gp_glass, false,
+        );
+        g.s.n = gp_er.n;
+        g.s.albedo = gp_er.albedo;
+        g.s.rough = gp_er.rough;
+        g.s.ao = gp_er.ao;
+// sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+// sf:ORGANIC_WARP_ALL+
+        let gp_ow = geom_organic_warp(
+            g.s.n, g.s.albedo, g.s.rough, g.s.ao, sh_ng, in.world,
+            gp_ag_fw, gp_dist, gp_glass, false, false, gp_seed,
+        );
+        g.s.n = gp_ow.n;
+        g.s.albedo = gp_ow.albedo;
+        g.s.rough = gp_ow.rough;
+        g.s.ao = gp_ow.ao;
+// sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+    }
+// sf:end
     lk_no_contact_shadow = ag_is_car && stable_sh;
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
     lk_no_contact_shadow = false;

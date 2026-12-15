@@ -3,6 +3,7 @@
 import json
 from collections import defaultdict
 
+import lagoon
 import meshoptimizer as opt
 import numpy as np
 
@@ -125,7 +126,7 @@ def frame(p):
     return np.asarray(p)[..., [0, 2, 1]] * [1.0, 1.0, -1.0]
 
 
-def parts(key, file):
+def parts(key, file, fleet):
     # The Studio 06 coupe was modelled at 2.575 m between axles. Keep each
     # wheel round and map each track to the original game's spinning nodes.
     scale = np.ones(3)
@@ -135,9 +136,14 @@ def parts(key, file):
         shift[1] = -1.33 + scale[1] * 1.2725
     data = np.load(file)
     rig, objects = json.loads(str(data["meta"]))
+    if key == "compactHatch":
+        scale, shift = lagoon.fit(rig, fleet)
     offsets = {}
+    wheel_shifts = {}
     for label, entry in rig.items():
         p = np.array(entry["pivot"]) * scale + shift
+        if label.startswith("Wheel_") and key == "compactHatch":
+            wheel_shifts[label] = p - entry["pivot"]
         if label.startswith("Wheel_") and key == "coupe":
             offsets[label] = np.sign(p[0]) * 0.8 - p[0]
             p[0] += offsets[label]
@@ -164,11 +170,16 @@ def parts(key, file):
             continue
         v = data["v" + str(i)]
         t = data["t" + str(i)]
-        xyz = v[:, :3] * scale + shift
-        if parent.startswith("Wheel_"):
-            xyz[:, 0] += offsets.get(parent[:8], 0.0)
+        if parent[:8] in wheel_shifts:
+            # Translate whole wheel assemblies so the tyres stay round.
+            xyz = v[:, :3] + wheel_shifts[parent[:8]]
+            norm = v[:, 3:].astype("d")
+        else:
+            xyz = v[:, :3] * scale + shift
+            if parent.startswith("Wheel_"):
+                xyz[:, 0] += offsets.get(parent[:8], 0.0)
+            norm = v[:, 3:] / scale
         assert abs(xyz).max() < 2.65 and xyz[:, 2].min() > -0.02, name
-        norm = v[:, 3:] / scale
         norm /= np.maximum(np.linalg.norm(norm, axis=1, keepdims=True), 1e-10)
         pos = frame(xyz).astype("f")
         normal = frame(norm).astype("f")
@@ -190,6 +201,17 @@ def parts(key, file):
                 if not len(tris):
                     continue
                 material = role(name, mats[slot])
+                if key == "compactHatch" and not mats[slot].startswith("Vehicle"):
+                    material = lagoon.MATERIALS.get(mats[slot])
+                    if not material:
+                        # Small service items inside the closed engine bay.
+                        assert mats[slot] in {
+                            "Cap",
+                            "Marking",
+                            "Reservoir shell",
+                            "Light   /   Garnet acrylic",
+                        }
+                        continue
                 node = part
                 if material == "VehiclePlate":
                     node = "PlateRear" if xyz[:, 1].mean() > 0 else "PlateFront"
@@ -204,7 +226,12 @@ def parts(key, file):
                 size = float(np.linalg.norm(span))
                 if size < 0.004:
                     continue
-                out.append((node, material, name, p, normal[vertices], faces, size))
+                normals = normal[vertices]
+                if key == "compactHatch" and material == "VehicleHeadlamp":
+                    p, normals, faces = lagoon.projector(p, normals, faces)
+                if key == "compactHatch" and name in ("Front wing L", "Front wing R"):
+                    p, normals, faces = lagoon.front_wing(p, faces)
+                out.append((node, material, name, p, normals, faces, size))
     return rig, out
 
 
@@ -213,7 +240,13 @@ def distant_wheels(rig, key, batches):
     sides = 16
     angles = np.arange(sides) * 2 * np.pi / sides
     radial = np.column_stack((np.zeros(sides), np.cos(angles), np.sin(angles)))
-    spokes = {"sedanLuxe": 10, "sedanSport": 8, "coupe": 5, "compactHatchSport": 5}[key]
+    spokes = {
+        "sedanLuxe": 10,
+        "sedanSport": 8,
+        "coupe": 5,
+        "compactHatchSport": 5,
+        "compactHatch": 5,
+    }[key]
     for end in ("FL", "FR", "RL", "RR"):
         name = "Wheel_" + end
         center = rig[name]["pivot"]
@@ -433,6 +466,11 @@ def simplify(meshes, level, budget, rig, key):
         ):
             # Preserve the compound curve from arch crown to shoulder.
             factor *= 1.7
+        if key == "compactHatch" and mat == "VehicleHeadlamp":
+            floor = (96, 32, 12)[level]
+        # Retain the compact hood's roll-off where the crown meets the nose.
+        if key == "compactHatch" and name == "HoodSkin" and level == 2:
+            floor = 210
         if key == "sedanLuxe" and mat == "VehicleDRL":
             floor = (220, 96, 36)[level]
         weight = factor * min(size, 2.0) ** 0.7 * (len(idx) / 3) ** 0.44

@@ -49,6 +49,10 @@ struct RtCompositeView {
     int_inv_basis: vec4<f32>,
     int_y_active: vec4<f32>,
 // sf:end
+// sf:PT_RESTIR_DI+
+    // (`--pt-restir-di`) x active (1/0), y weight, z fade start (m), w fade end (m)
+    di: vec4<f32>,
+// sf:end
 };
 
 @group(0) @binding(0) var<uniform> look: Look;
@@ -69,6 +73,10 @@ struct RtCompositeView {
 @group(0) @binding(15) var rc_shadow_z: texture_2d<f32>;
 // sf:RESTIR_DI+
 @group(0) @binding(17) var rc_restir_di: texture_2d<f32>;
+// sf:end
+// sf:PT_RESTIR_DI+
+@group(0) @binding(18) var rc_di: texture_2d<f32>;
+@group(0) @binding(19) var rc_di_z: texture_2d<f32>;
 // sf:end
 
 // Architectural glass alpha threshold in `rc_gb_n.a` (Rgb10a2Unorm: 0 sky, 0.67 non-glass, 1.0 glass).
@@ -204,7 +212,7 @@ fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n
     return RcSample(s / wsum, 1.0, angular / wsum);
 // sf:end
 }
-// sf:PATH_TRACE|LAKE_REFLECTIONS|CACHE_VISIBILITY+
+// sf:PATH_TRACE|RESTIR_DI|LAKE_REFLECTIONS|CACHE_VISIBILITY+
 
 // Camera-relative point at the actual full-resolution sample of a half-res ray.
 fn rc_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
@@ -252,7 +260,7 @@ fn rc_lake_reflection(p: vec2<i32>, height: f32) -> RcSample {
     }
     return rc_value(s / total, 1.0);
 }
-// sf:PATH_TRACE+
+// sf:PATH_TRACE|RESTIR_DI+
 
 // Joint-bilateral (exact plane-distance + normal) upsample for half-res
 // demodulated path-traced irradiance. Using plane distance `abs(dot(pq - p0, n_full))`
@@ -495,16 +503,20 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // recesses), and preserve full-res 1080p contact AO for photorealistic grounding.
             let ga = textureLoad(rc_gb_a, p, 0);
             let gb = textureLoad(rc_gb_b, p, 0);
+            let pt_compact = rc_view.misc.x > 2.5;
+            let ga_rgb = select(ga.rgb, rc_decode_diffuse(ga, look.key.w), pt_compact);
+            let gb_rgb = gb.rgb * select(1.0, 1.0 / 3.0, pt_compact);
+            let env_i_pt = select(ga.a, textureLoad(rc_gb_d, p, 0).a * 4.0, pt_compact);
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
-            var e = s.v.rgb + rc_sh(n_pt) * ga.a * (sky_vis * 0.65);
+            var e = s.v.rgb + rc_sh(n_pt) * env_i_pt * (sky_vis * 0.65);
 // sf:PATH_TRACE&UNDERWATER_GI_ATTEN+
             e = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_pt, e, in_box);
 // sf:PATH_TRACE&SURFACE_LIGHTING+
             broad = vec4f(e / LK_PI, s.w);
 // sf:PATH_TRACE+
             let ao = rc_multi_bounce(mix(gb.a, 1.0, 0.15));
-            let traced = gb.rgb * e * ao;
-            add = fade * s.w * (traced - ga.rgb);
+            let traced = gb_rgb * e * ao;
+            add = fade * s.w * (traced - ga_rgb);
             dbg = traced;
             any_term = true;
             rt_gi_applied = true;
@@ -803,6 +815,21 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         }
         }
     }
+// sf:PT_RESTIR_DI+
+    if (rc_view.di.x > 0.5) {
+        let di_fade = (1.0 - lk_smooth(rc_view.di.z, rc_view.di.w, vd)) * rc_view.di.y;
+        if (di_fade > 0.0) {
+            let p0_di = w4.xyz / w4.w;
+            let s_di = rc_upsample_pt(rc_di, rc_di_z, p, vd, p0_di, n_up);
+            if (s_di.w > 0.0) {
+                // Direct clustered local lights were skipped inside `look_light.wgsl` across
+                // PT ReSTIR DI's coverage (smoothly cross-faded 140..200 m), so composite is pure additive.
+                add = add + di_fade * s_di.v.rgb;
+                any_term = true;
+            }
+        }
+    }
+// sf:end
 // sf:RESTIR_DI+
     if (rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA) {
         let rdi_s = rc_upsample_restir(p, vd, n_up);

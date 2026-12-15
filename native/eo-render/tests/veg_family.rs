@@ -30,7 +30,10 @@ use std::collections::BTreeMap;
 
 /// Models that are not plants but carry living foliage in their own mesh, and why. A
 /// per-family count leaves their foliage with the furniture: it cannot be drawn apart.
-const PLANTED_FURNITURE: &[(u32, &str)] = &[(lib2::FERRY_CAFE_PATIO, "the Ferry Building cafe patio (ferryCafePatio-v1.glb): its planters' foliage is in the patio's one mesh")];
+const PLANTED_FURNITURE: &[(u32, &str)] = &[
+    (lib2::FERRY_CAFE_PATIO, "the Ferry Building cafe patio (ferryCafePatio-v1.glb): its planters' foliage is in the patio's one mesh"),
+    (lib2::FERRY_BISTRO_SET, "the Ferry Building 1F Parisian bistro dining set (ferryBistroSet-v1.glb): its tabletop flower vase foliage is in the set's one mesh"),
+];
 
 /// Plant rows whose models draw no plant flag, and why they are plants all the same. Each is
 /// one or more whole rows of the table, named by its constants.

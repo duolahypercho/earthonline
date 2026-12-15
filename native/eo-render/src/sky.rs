@@ -1394,6 +1394,9 @@ struct State {
     frame_bloom: bool,
     /// the uniform's bloom terms this frame (`bloom_terms`).
     bloom_terms: [f32; 4],
+    /// Froxel cluster grid & camera basis for ReSTIR DI (`cluster_di_params`):
+    /// `(cam_right + nightness, cam_up + lamps_on, cluster, [gx, gy, gz, cap])`.
+    cluster_di: ([f32; 4], [f32; 4], [f32; 4], [u32; 4]),
     /// the frame of the last cut or turn the scene meter snapped for: no reading
     /// older (of the view before it) sets the exposure after it.
     meter_floor: u32,
@@ -2515,6 +2518,7 @@ impl SkyGpu {
                 ug_frame: UndergroundFrame::default(),
                 frame_bloom: false,
                 bloom_terms: [0.0; 4],
+                cluster_di: ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [CLUSTER_NEAR_M, CLUSTER_FAR_M, 1.0, 1.0], [CLUSTERS[0], CLUSTERS[1], CLUSTERS[2], 0]),
                 meter_floor: 0,
                 atmo_built: None,
                 atmo_medium: [[0.0; 4]; 5],
@@ -2652,6 +2656,18 @@ impl SkyGpu {
     /// in `lights_buffer()`, clamped to `FRAME_LIGHT_CAP`), for RT night lighting.
     pub fn light_count_buffer(&self) -> &wgpu::Buffer {
         &self.counter
+    }
+
+    /// Read-only access to this frame's froxel light cluster buffer (`array<u32>`), for
+    /// cluster-guided ReSTIR DI (`rt_restir_di.rs`).
+    pub fn clusters_buffer(&self) -> &wgpu::Buffer {
+        &self.clusters
+    }
+
+    /// Current frame's froxel cluster basis & grid for `RtRestirDi`:
+    /// `(cam_right + nightness, cam_up + lamps_on, cluster, [gx, gy, gz, cap])`.
+    pub fn cluster_di_params(&self) -> ([f32; 4], [f32; 4], [f32; 4], [u32; 4]) {
+        self.state.lock().unwrap().cluster_di
     }
 
     /// Stage A8 (`--tunnels`; Renderer::update, before the look's update):
@@ -4074,6 +4090,12 @@ impl SkyGpu {
         s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         s.bloom_terms = [u.bloom[0], u.bloom[1], u.bloom_w2[1], u.bloom[3]];
+        s.cluster_di = (
+            [right.x, right.y, right.z, terms.nightness as f32],
+            [up.x, up.y, up.z, lamps_on as f32],
+            u.cluster,
+            [u.lights[1], u.lights[2], u.lights[3], if o.lights { CLUSTER_CAP } else { 0 }],
+        );
         // The lights' scales: candela -> irradiance units, on with the lamps.
         let agents = s.agents_bg.as_ref().map(|a| a.0).unwrap_or(0);
         // The props lamps carry the JS practical's intensity in the JS's light
@@ -4475,6 +4497,59 @@ impl SkyGpu {
     /// Per-pixel agent velocity target (`render_size`, `VEL_FORMAT = Rg16Float`) for Motion Blur.
     pub(crate) fn velocity_view(&self) -> Option<wgpu::TextureView> {
         self.targets.lock().unwrap().as_ref().map(|t| t.vel.clone())
+    }
+
+    /// Pre-composite moving-agent velocity pass for `--restir-di` / `--path-trace` / `--realtime-pt`:
+    /// clears `t.vel` to `VEL_NONE` and rasterizes unoccluded moving vehicles and pedestrians against
+    /// read-only static-city `depth` so RT temporal stages detect dynamic shadows, GI, reflections,
+    /// and vehicle wakes before `CityPart::Rest` draws agents. Timed under `lighting::Q_RT_PRE_VEL`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_pre_velocity(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        look: &crate::look::LookGpu,
+        agents: Option<&crate::agents::AgentsGpu>,
+        depth: &wgpu::TextureView,
+        render_size: (u32, u32),
+        out_size: (u32, u32),
+        hdr_format: wgpu::TextureFormat,
+        active_render_size: (u32, u32),
+        drs_subrect: bool,
+        lts: crate::lighting::Ts<'_>,
+    ) -> Option<wgpu::TextureView> {
+        let dt = depth.texture();
+        let depth_ok = dt.sample_count() == 1 && dt.format() == crate::DEPTH_FORMAT;
+        let Some(a) = agents.filter(|a| depth_ok && a.has_live_velocity()) else {
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
+            return None;
+        };
+        self.ensure_targets_scaled(render_size, out_size, hdr_format);
+        let tg = self.targets.lock().unwrap();
+        let Some(t) = tg.as_ref() else {
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_PRE_VEL, "rt-pre-vel (no target)");
+            return None;
+        };
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rt-pre-velocity"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.vel,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: VEL_NONE, g: VEL_NONE, b: 0.0, a: 0.0 }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: None, stencil_ops: None }),
+                timestamp_writes: crate::lighting::render_writes(lts, crate::lighting::Q_RT_PRE_VEL),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if drs_subrect {
+                pass.set_viewport(0.0, 0.0, active_render_size.0 as f32, active_render_size.1 as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, active_render_size.0, active_render_size.1);
+            }
+            a.draw_velocity(&mut pass, look);
+        }
+        Some(t.vel.clone())
     }
 
     /// The bloom's prefilter threshold, knee and ceiling and its share as the

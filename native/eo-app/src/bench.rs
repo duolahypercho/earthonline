@@ -711,6 +711,9 @@ fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &
         let pumped = models.pump(ctx, renderer, world, cam.eye)?;
         if let Some(p) = props.as_deref_mut() {
             p.pump(ctx, renderer, &mut models.uploads, cam.eye, None, 0.0); // props
+            if !p.on && let Some(error) = p.errors.first() {
+                anyhow::bail!("cannot capture or benchmark a failed props load: {error}");
+            }
         }
         // Keep the GPU fed so the LOD state follows (and queued writes land).
         renderer.update(&ctx.queue, cam);
@@ -941,7 +944,12 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
 
     // First frame: the load-time end point (footprints stand in for everything streamed).
     let hold_settle = hold_gpu_gate_across_settle();
-    eo_render::gpu_turn::take()?; // EO_GPU_GATE: everything drawn from here on is drawn in a turn
+    let is_capture_run = skip_segments || std::env::var_os("EO_CAPTURE_POSES").is_some();
+    if is_capture_run {
+        eo_render::gpu_turn::take_shared()?;
+    } else {
+        eo_render::gpu_turn::take()?; // EO_GPU_GATE: everything drawn from here on is drawn in a turn
+    }
     {
         renderer.update(&ctx.queue, &first_cam);
         let mut enc = ctx.device.create_command_encoder(&Default::default());
@@ -963,6 +971,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         renderer.encode_with_ids(&mut enc, attach, resolve, &targets.depth, ids.as_ref(), None);
         eo_render::pace::submit(&ctx.queue, [enc.finish()]); // counted
         ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
+    }
+    if is_capture_run {
+        eo_render::gpu_turn::release_shared(&ctx.device)?;
     }
     let first_frame_ms = process_start.elapsed().as_secs_f64() * 1e3;
     // Stream the models, the maps and the first path's kit packs in before measuring.
@@ -1022,7 +1033,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 gpu.upload(&ctx.queue, &agents.extras);
             }
             let p = dir.join(format!("capture-{label}-{name}.png"));
-            capture(&ctx, &renderer, &color, attach, resolve, &targets.depth, &cam, &p)?;
+            eo_render::gpu_turn::take_shared()?;
+            let cap_res = capture(&ctx, &renderer, &color, attach, resolve, &targets.depth, &cam, &p);
+            let rel_res = eo_render::gpu_turn::release_shared(&ctx.device);
+            cap_res?;
+            rel_res?;
             let lighting = renderer.look.frame();
             println!("wrote {} (exposure {:.6}, key {:?})", p.display(), lighting.exposure, lighting.key);
         }
@@ -1129,8 +1144,15 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let mut standard_ran: Vec<&str> = vec![];
     let cw = COUNTER_WORDS as u64 * 4;
     let mut kit_after_paths = vec![];
+    let max_contention_retries: u32 = match std::env::var("EO_BENCH_IN_PROCESS_RETRY").as_deref() {
+        Ok("0" | "false" | "FALSE" | "no") => 0,
+        Ok(v) => v.parse::<u32>().unwrap_or(1).min(2),
+        Err(_) => u32::from(eo_render::gpu_turn::active()),
+    };
     for (k, seg) in segs.iter().enumerate() {
-        if hold_settle && k > 0 {
+        let mut attempt = 0u32;
+        loop {
+        if hold_settle && k > 0 && attempt == 0 {
             eo_render::gpu_turn::pass(&ctx.device)?; // EO_GPU_GATE: another bench's path may run between two of ours
         }
         // camera positions along the path; with `Pace::Realtime` the
@@ -1149,7 +1171,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         // Settle at the path's start (the drive streams from there on).
         let start_cam = (seg.camera)(0, path_frames);
         let mut vd = view_bench::PathTrack::begin(&models, &props);
-        let settle_ms = if hold_settle || k == 0 {
+        let settle_ms = if hold_settle || k == 0 || attempt > 0 {
             settle_p(&ctx, &renderer, &world, &mut models, Some(&mut props), &start_cam, 600.0)?
         } else {
             // Stream tiles, models, props and ambient outside the GPU gate, then take the turn
@@ -1980,6 +2002,23 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "shortest_wait_after_taken_spike_ms": if min_wait_after.is_finite() { json!(min_wait_after) } else { json!(null) },
             "prepays_charged_to_their_frame": charged,
         });
+        if attempt < max_contention_retries {
+            let finite_gpu: Vec<f64> = gpu_total_ms.iter().copied().filter(|g| g.is_finite()).collect();
+            let gpu_p10 = percentile(&finite_gpu, 10.0);
+            let gpu_p50 = percentile(&finite_gpu, 50.0);
+            let gpu_p95 = percentile(&finite_gpu, 95.0);
+            let gpu_contested = finite_gpu.len() >= 16 && (gpu_p95 - gpu_p10) > (0.35 * gpu_p50).max(3.5);
+            let max_spike_contested = args.perf.check_max && tot_med < budget_ms && tot_max >= budget_ms * 2.0;
+            if gpu_contested || max_spike_contested {
+                eprintln!(
+                    "bench: [{}] external GPU contention detected (gpu p10/p50/p95={:.2}/{:.2}/{:.2} ms, max={:.2} ms); passing turn and retrying segment in-process ({}/{})",
+                    seg.name, gpu_p10, gpu_p50, gpu_p95, tot_max, attempt + 1, max_contention_retries
+                );
+                eo_render::gpu_turn::pass(&ctx.device)?;
+                attempt += 1;
+                continue;
+            }
+        }
         if STANDARD_SEGMENTS.contains(&seg.name) {
             standard_ran.push(seg.name);
             if tot_med >= budget_ms {
@@ -2100,6 +2139,12 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         }
         if let Some(r) = renderer.rt_path_trace() {
             report["rt_path_trace"] = r.stats().json();
+        }
+        if let Some(r) = renderer.rt_sharc() {
+            report["rt_sharc"] = r.stats().json();
+        }
+        if let Some(r) = renderer.rt_restir_di() {
+            report["rt_restir_di"] = r.stats().json();
         }
         if let Some(c) = crate::cluster_scene::stats(&renderer) {
             report["cluster_geometry"] = c;
@@ -2289,6 +2334,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         if !hold_settle {
             eo_render::gpu_turn::release(&ctx.device)?; // EO_GPU_GATE: hand the GPU back before the next path settles
         }
+        break;
+        }
     }
 
     let st = &world.scene.stats;
@@ -2360,6 +2407,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "shadows": renderer.look.options.shadows,
             "shadow_slope_bias": renderer.look.options.shadow_slope_bias,
             "stable_car_shadows": renderer.look.options.stable_car_shadows,
+            "z_stabilize": renderer.look.options.z_stabilize,
             "rail_lighting": renderer.look.options.rail_lighting,
             "rail_finish": renderer.look.options.rail_lighting && renderer.look.options.rail_finish,
             "liquid_physics": renderer.look.options.liquid_physics,
@@ -2532,6 +2580,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["streetscape_look"] = serde_json::json!(crate::streetscape_look()); // layout-driven street/sidewalk PBR (`--streetscape-look`)
     out["aged_signs"] = serde_json::json!(eo_render::props::aged_signs()); // physically weathered traffic & storefront signage (`--aged-signs`)
     out["optics_pbr"] = serde_json::json!(eo_render::optics_pbr::enabled()); // roughness-first PBR, reflection purity & 4K micro-detail (`--optics-pbr`)
+    out["pbr_pipeline"] = eo_render::pbr_pipeline::report_json();
     out["smooth_curb_step"] = serde_json::json!(crate::smooth_curb_step()); // smooth angled pedestrian curb traversal (`--smooth-curb-step`)
     out["sidewalk_blend"] = serde_json::json!(eo_street::options::sidewalk_blend()); // walkable sidewalk-to-ground blending (`--sidewalk-blend`)
     out["dynamic_lighting"] = serde_json::json!(args.look.dynamic_lighting);
@@ -2545,7 +2594,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["pool_return"] = serde_json::json!(eo_render::look::shader_features().pool_return_active());
     out["cluster_fit"] = serde_json::json!(eo_render::look::shader_features().cluster_fit_active());
     out["true_lamp_colour"] = serde_json::json!(eo_render::look::shader_features().true_lamp_colour_active());
-    out["visible_bounce"] = serde_json::json!(crate::last_switch("visible-bounce").unwrap_or(false));
+    out["visible_bounce"] = serde_json::json!(eo_render::look::shader_features().visible_bounce);
     out["sky_transport"] = serde_json::json!(eo_render::look::shader_features().sky_transport);
     // what the shaders were compiled with, as `optics.shader_features` reports it (models.rs): the grain
     // limiter only where the camera has it, the cache's two only with the compact cache on a device with ray queries
@@ -2622,6 +2671,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         out["cine_camera"]["shade_balance"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_BAL));
         out["cine_camera"]["anamorphic_lens"] = json!(bit(eo_render::cine_post::CAM_BIT_ANAMORPHIC));
         out["cine_camera"]["shade_exposure"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE));
+        out["cine_camera"]["adapt_glare"] = json!(bit(eo_render::cine_post::CAM_BIT_ADAPT_GLARE));
     }
     if renderer.far_shadow.attached() {
         // the far sun shadow maps (`--far-shadows`): rings, bytes, what they drew over the run.

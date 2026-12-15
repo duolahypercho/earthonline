@@ -385,6 +385,11 @@ impl RtShadow {
             && dt.format() == crate::DEPTH_FORMAT
             && gb_n.texture().width() == alloc_full.0
             && gb_n.texture().height() == alloc_full.1;
+        if !look.sun_shadow_active() && self.config.debug == 0 {
+            st.made = None;
+            lighting::empty_span(enc, ts, lighting::Q_RT_SHADOW, "rt-shadow (night)");
+            return None;
+        }
         let Some((vp, eye, fwd, _)) = look.current_camera().filter(|_| usable && scene.live()) else {
             st.made = None;
             lighting::empty_span(enc, ts, lighting::Q_RT_SHADOW, "rt-shadow (idle)");
