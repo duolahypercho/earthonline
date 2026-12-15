@@ -17,8 +17,8 @@
 //! over 1.1 m; the ripples of cascade 3 move no hull): every mode of each,
 //! on the GPU's 256 grids (`GRIDS`), the height, its two slopes and the two
 //! horizontal displacements. A grid covers the whole tiled sea at one time.
-//! The first reader of a column completes its vertical transform. Further
-//! readers share the resulting texels, including across threads.
+//! Workers finish the vertical transforms for columns read on a recent grid.
+//! New columns are computed on first use. All readers share the texels.
 //! [`SeaGrid::sample`] reads it bilinearly, as the drawn sea reads the GPU's.
 //!
 //! Heights are metres above the still sea (`SEA_LEVEL_Y`), slopes are
@@ -404,11 +404,19 @@ type Fields = [Complex; 5];
 type Row = [Line; 3];
 type Column = [[f64; 5]; N];
 
+#[derive(Clone, Debug, Default)]
+struct ColumnSlot {
+    values: std::sync::OnceLock<Box<Column>>,
+    // Only a real sample sets this. Speculative work must not keep old
+    // columns alive indefinitely when the camera leaves a busy harbour.
+    sampled: std::sync::OnceLock<()>,
+}
+
 #[derive(Clone, Debug)]
 struct Cascade {
     // Nonempty frequency rows after the first axis of the inverse FFT.
     rows: Vec<(usize, Row)>,
-    columns: Box<[std::sync::OnceLock<Box<Column>>]>,
+    columns: Box<[ColumnSlot]>,
 }
 
 impl Cascade {
@@ -468,7 +476,12 @@ impl Cascade {
     }
 
     fn column(&self, i: usize) -> &Column {
-        self.columns[i].get_or_init(|| {
+        self.columns[i].sampled.get_or_init(|| ());
+        self.prepare_column(i)
+    }
+
+    fn prepare_column(&self, i: usize) -> &Column {
+        self.columns[i].values.get_or_init(|| {
             let mut lines = [[[0.; 2]; N]; 3];
             for (j, row) in &self.rows {
                 for q in 0..3 { lines[q][*j] = row[q][i]; }
@@ -516,6 +529,19 @@ fn stage<const STRIDE: usize>(twiddle: &Line, src: &Line, dst: &mut Line) {
 }
 
 impl SeaGrid {
+    /// Finish the vertical transforms needed by recent hull and swimmer reads
+    /// on the grid builder. Reuse the locations only, never the wave values.
+    /// A new or moving body can still read any other column on demand.
+    pub fn warm_from(&self, recent: &Self) {
+        for (next, old) in self.cells.iter().zip(&recent.cells) {
+            for (i, slot) in old.columns.iter().enumerate() {
+                if slot.sampled.get().is_some() {
+                    next.prepare_column(i);
+                }
+            }
+        }
+    }
+
     /// One cascade's five fields at a world point (bilinear, the tile repeating).
     pub fn read(&self, c: usize, x: f64, z: f64) -> [f64; 5] {
         let (s, side) = (SIZES[c], GRIDS[c]);
@@ -596,5 +622,41 @@ impl SeaGrid {
     /// dh/dz, dx, dz; the GPU's at texel (i, j) of that cascade's layers), for the tests.
     pub fn cell(&self, c: usize, i: usize, j: usize) -> [f64; 5] {
         self.cells[c].column(i)[j]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warm_columns_follow_actual_reads_and_use_the_new_wave_time() {
+        let field = SeaField::new(&Plan::new(&waves::sea_state(16.0, [0.0, 0.0], 0.0)));
+        let previous = field.grid(12.0);
+        let next = field.grid(12.2);
+        let cold = field.grid(12.2);
+        let ready = |grid: &SeaGrid| {
+            grid.cells.iter().flat_map(|c| c.columns.iter())
+                .filter(|s| s.values.get().is_some()).count()
+        };
+
+        // Cross the periodic seam in all three bands.
+        for c in 0..HULL_CASCADES {
+            previous.read(c, -0.001, 31.0);
+        }
+        next.warm_from(&previous);
+        let n = ready(&previous);
+        assert!(n > 0 && n < HULL_CASCADES * N);
+        assert_eq!(ready(&next), n);
+        let unused = field.grid(12.4);
+        unused.warm_from(&next);
+        assert_eq!(ready(&unused), 0, "speculation must not propagate after a camera cut");
+
+        for c in 0..HULL_CASCADES {
+            assert_eq!(next.read(c, -0.001, 31.0), cold.read(c, -0.001, 31.0));
+        }
+        assert_eq!(ready(&next), n, "the same hull needs no new transforms");
+        let open = Shore { signed_m: 1000.0, beach: 0.0 };
+        assert_eq!(next.sample(127.3, 49.0, open), cold.sample(127.3, 49.0, open));
     }
 }

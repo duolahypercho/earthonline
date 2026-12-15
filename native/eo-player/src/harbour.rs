@@ -315,6 +315,9 @@ impl Sea {
         if g.len() >= 9 {
             retired.extend(g.extract_if(|&q, _| q < now - 2 || q > now + 6).filter_map(|(_, grid)| grid));
         }
+        // The current grid has already been sampled as the second half
+        // of the previous pair. Only predict work for future lattice times.
+        let recent = if k > now { g.get(&now).cloned().flatten() } else { None };
         g.insert(k, None);
         drop(g);
         let me = self.clone();
@@ -323,6 +326,9 @@ impl Sea {
             .spawn(move || {
                 drop(retired);
                 let grid = Arc::new(me.field.grid(k as f64 * SEA_STEP_S));
+                if let Some(old) = recent {
+                    grid.warm_from(&old);
+                }
                 // A camera cut can retire this request before it finishes.
                 if let Some(slot @ None) = me.grids.lock().unwrap().get_mut(&k) {
                     *slot = Some(grid);
