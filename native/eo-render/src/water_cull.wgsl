@@ -40,6 +40,25 @@ fn land_max_over(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
     );
 }
 
+// The skirt's outer line reaches past the far plane. Its vertex shader
+// clamps clip.z to at least 1e-9 *before* interpolation. Testing the
+// ordinary projection there could hide it behind land even farther away.
+// Bound every vertex by the largest clamped clip.z in the displaced box.
+// Keep clip.xyw intact, so the depth pyramid still tests the entire skirt.
+fn skirt_projection(mn: vec3f, mx: vec3f, vp: mat4x4f) -> mat4x4f {
+    let z = vec4f(vp[0].z, vp[1].z, vp[2].z, vp[3].z);
+    let corner = select(mn, mx, z.xyz >= vec3f(0.0));
+    let top = dot(z, vec4f(corner, 1.0));
+    // Allow for rounding and cancellation in the vertex transform.
+    let pad = 0.000004 * dot(abs(z), vec4f(max(abs(mn), abs(mx)), 1.0));
+    var out = vp;
+    out[0].z = 0.0;
+    out[1].z = 0.0;
+    out[2].z = 0.0;
+    out[3].z = max(top + pad, 1e-9);
+    return out;
+}
+
 fn cull_patch(id: u32) {
     if (id >= WG_PATCHES * WG_PATCHES) {
         return;
@@ -65,9 +84,8 @@ fn cull_patch(id: u32) {
     if (lo.x >= hi.x || lo.y >= hi.y) {
         return;
     }
-    // a patch on the grid's rim carries the skirt to the horizon; its
-    // land and occlusion tests (of the rim's own box) stand down for it; its
-    // frustum test takes the thrown-out box (a culled rim patch left a wedge).
+    // The shore field stops before the skirt, so only the frustum and
+    // early depth can reject a rim patch. Both use the extended box.
     let rim = pi == 0u || pj == 0u || pi == WG_PATCHES - 1u || pj == WG_PATCHES - 1u;
     // The displaced surface moves horizontally too (choppiness): widen.
     let pad = wu.grid.w;
@@ -85,7 +103,15 @@ fn cull_patch(id: u32) {
         atomicAdd(&wcount[2], 1u);
         return;
     }
-    if (!rim && patch_occluded(mn, mx)) {
+    var vp = wu.view_proj;
+    if (rim) {
+        // Include the full reach of every triangle, even beyond the shore
+        // cut, because the clipped end can share vertices with that region.
+        let skirt_min = vec3f(x0 - pad, mn.y, z0 - pad);
+        let skirt_max = vec3f(x1 + pad, mx.y, z1 + pad);
+        vp = skirt_projection(skirt_min, skirt_max, vp);
+    }
+    if (patch_occluded(mn, mx, vp)) {
         atomicAdd(&wcount[3], 1u);
         return;
     }

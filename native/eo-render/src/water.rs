@@ -1199,9 +1199,9 @@ impl WaterGpu {
         });
         let features = look.options.water_features | if look.options.water_profiles { FEAT_PROFILES } else { 0 };
         let common = common_source(look.options.cove_detail, ShaderBits { features, parts: gg2, debug: debug_mode(), optics: look.options.water_optics });
-        let plain_src = format!("{common}\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", crate::wgsl!("water_cull.wgsl"));
+        let plain_src = format!("{common}\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>, vp: mat4x4f) -> bool {{ return false; }}\n", crate::wgsl!("water_cull.wgsl"));
         let hzb_src = format!(
-            "{common}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, wu.view_proj, hzb_info.screen.xy); }}\n",
+            "{common}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>, vp: mat4x4f) -> bool {{ return hzb_occluded(mn, mx, vp, hzb_info.screen.xy); }}\n",
             crate::wgsl!("water_cull.wgsl"),
             crate::occlusion::OCCLUSION_WGSL
         );
