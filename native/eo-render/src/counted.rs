@@ -441,8 +441,8 @@ struct Entry {
     /// (`CutWindow`) The window still holds the view before the cut: the first
     /// read-back from `view_from` on replaces it (the window never empties).
     stale: bool,
-    /// An overflow not yet taken by the owner (`take_overflow`).
-    overflow_pending: bool,
+    /// Highest missed count per list since the owner last took an overflow.
+    overflow_pending: Option<Vec<u32>>,
     /// Whether this entry encodes draws on the current frame (`CountedLists::set_active`).
     /// Inactive entries (e.g. idle far-shadow rings) skip `encode_zero`, `encode_copies`,
     /// and `prepare_recovery` so they neither clear buffers nor pollute readback history.
@@ -651,7 +651,7 @@ impl Counts {
             full_left: 0,
             view_from: 0,
             stale: false,
-            overflow_pending: false,
+            overflow_pending: None,
             active: true,
             recovered_bounds: None,
             recovered_added: 0,
@@ -700,7 +700,12 @@ impl Counts {
                         let drawn = &e.readbacks[k].bounds;
                         if counts.iter().zip(drawn).any(|(c, b)| c > b) {
                             e.stats.overflows += 1;
-                            e.overflow_pending = true;
+                            let missed = e.overflow_pending.get_or_insert_with(|| vec![0; counts.len()]);
+                            for ((peak, &count), &issued) in missed.iter_mut().zip(&counts).zip(drawn) {
+                                if count > issued {
+                                    *peak = (*peak).max(count);
+                                }
+                            }
                             // (`OverflowWindow`) a frame of the window's view: its true counts join
                             // the window below and bound the coming frames, nothing waited for.
                             let in_view = !e.history.is_empty() && !e.stale && e.readbacks[k].seq >= e.view_from;
@@ -1098,7 +1103,13 @@ impl CountedLists {
     /// Whether a read-back since the last call found a count past the bound it
     /// was drawn with (some objects were not drawn in that frame).
     pub fn take_overflow(&self) -> bool {
-        std::mem::take(&mut self.counts.state.lock().unwrap().entries[self.id].overflow_pending)
+        self.take_overflow_counts().is_some()
+    }
+
+    /// Staggered redraws may retry a sparse tile before the one that
+    /// overflowed. Carry the actual missed counts across that retry.
+    pub(crate) fn take_overflow_counts(&self) -> Option<Vec<u32>> {
+        self.counts.state.lock().unwrap().entries[self.id].overflow_pending.take()
     }
 
     /// Raise this frame's bound of list `list` to at least `n` (its capacity

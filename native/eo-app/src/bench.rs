@@ -2707,7 +2707,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "rings": renderer.far_shadow.rings(), "map_px": eo_render::far_shadow::FAR_MAP_SIZE, "ring_radius_m": eo_render::far_shadow::FAR_RING_RADIUS_M,
             "bytes": renderer.far_shadow.bytes(), "tiles_per_map": eo_render::far_shadow::SLICES,
             "redraws_started": s.redraws_started, "maps_completed": s.maps_completed, "tiles_drawn": s.tiles_drawn,
-            "for_sun": s.for_sun, "for_camera": s.for_camera, "for_first": s.for_first, "for_overflow": s.for_overflow,
+            "for_sun": s.for_sun, "for_camera": s.for_camera, "for_first": s.for_first, "for_overflow": s.for_overflow, "for_trees": s.for_trees,
         });
     }
     if renderer.probe_grid.attached() {
