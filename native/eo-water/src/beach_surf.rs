@@ -164,6 +164,8 @@ pub struct SurfPoint {
     pub bored: f64,
     /// The wave's local phase (-0.5..0.5; 0 the crest passing, negative its face coming).
     pub u: f64,
+    /// Incident amplitude before shoaling, for the playable bed.
+    pub incident_m: f64,
     /// The model's depth here (m).
     pub depth: f64,
     /// The bore's height (m).
@@ -193,6 +195,7 @@ pub fn surf_at(time: f64, offshore: f64, along: f64, weight: f64, amp: f64) -> S
     let a = mix(a_own, (a_own + a_other) * 0.5, smooth(TROUGH_BLEND_FROM, 0.5, u.abs()));
     let bk = breaking(a, d);
     SurfPoint {
+        incident_m: a,
         height: profile_y(u, &bk).max(-0.7 * d) * w,
         bored: smooth(0.9, 1.3, bk.b) * w,
         u,
@@ -217,6 +220,22 @@ pub fn push(p: &SurfPoint) -> f64 {
     }
     let pulse = if p.u < 0.0 { smooth(-PUSH_RISE, 0.0, p.u) } else { (-p.u * PERIOD_S / ROLLER_S).exp() };
     p.bored * bore_water_speed(p.depth, p.bore_m) * pulse
+}
+
+/// Keep the phase and height of the drawn wave. For momentum exchange
+/// evaluate breaking on the actual column under the body. The analytic
+/// beach profile can be several metres deeper than that bed.
+pub fn push_over_bed(p: &SurfPoint, depth: f64) -> f64 {
+    if p.incident_m <= 0.0 || depth <= 0.0 || p.weight <= 0.0 {
+        return 0.0;
+    }
+    let b = breaking(p.incident_m, depth);
+    push(&SurfPoint {
+        depth,
+        bored: smooth(0.9, 1.3, b.b) * p.weight,
+        bore_m: b.hb,
+        ..*p
+    })
 }
 
 /// (beach profiles) The surf model's compression of the offshore distance at a
@@ -336,13 +355,24 @@ mod tests {
     #[test]
     fn the_push_comes_with_the_bore_and_fades_behind_it() {
         // a broken wave's points through one period, 1 m of water: it pushes after the crest and not before its face
-        let at = |u: f64| push(&SurfPoint { height: 0.0, bored: 1.0, u, depth: 1.0, bore_m: 0.6, weight: 1.0 });
+        let at = |u: f64| push(&SurfPoint { incident_m: 0.0, height: 0.0, bored: 1.0, u, depth: 1.0, bore_m: 0.6, weight: 1.0 });
         assert_eq!(at(-0.3), 0.0);
         let peak = at(0.0);
         assert!((peak - bore_water_speed(1.0, 0.6)).abs() < 1e-12 && peak > 1.0, "{peak}");
         assert!(at(0.2) < 0.25 * peak && at(0.2) > 0.0);
         // unbroken water does not push
         assert_eq!(push(&SurfPoint { bored: 0.0, u: 0.0, depth: 1.0, bore_m: 0.6, ..Default::default() }), 0.0);
+    }
+
+    #[test]
+    fn the_same_crest_breaks_over_a_shoal_but_not_in_a_deep_channel() {
+        let mut peak = 0.0_f64;
+        for i in 0..600 {
+            let point = surf_at(i as f64 * 0.1, 190.0, 0.0, 1.0, 1.9);
+            assert_eq!(push_over_bed(&point, 30.0), 0.0);
+            peak = peak.max(push_over_bed(&point, 1.3));
+        }
+        assert!(peak > 0.1, "peak push {peak} m/s");
     }
 
     #[test]
