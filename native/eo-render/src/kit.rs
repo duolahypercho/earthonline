@@ -58,6 +58,7 @@ static ENTERABLE_HOUSES: AtomicBool = AtomicBool::new(false);
 /// their key as before.
 pub fn set_enterable_houses(on: bool) {
     ENTERABLE_HOUSES.store(on, Ordering::Relaxed);
+    eo_kit::archetypes::stucco_row::set_open_bay_windows(on && crate::enterable::house_interior_detail());
 }
 
 /// Whether `--enterable-houses` is on.
@@ -594,6 +595,80 @@ const INTERIOR_FLOOR_TINT: u32 = 0x9c7048;
 const INTERIOR_FLOOR_THICKNESS_M: f64 = 0.2;
 /// (`--house-plans`) the rooms' door leaves: a warm white enamel (sRGB).
 const INTERIOR_DOOR_TINT: u32 = 0xf4eee2;
+
+/// Emit a smooth octagonal flush-mount ceiling fixture: brushed-brass bezel collar + warm glowing frosted-glass diffuser.
+fn emit_ceiling_fixture(
+    fx: crate::enterable::CeilingFixture,
+    pal_brass: u8,
+    pal_lamp: u8,
+    verts: &mut Vec<Vertex>,
+    by_pal: &mut std::collections::BTreeMap<u8, Vec<u32>>,
+) {
+    let [cx, cy, cz] = [fx.pos[0] as f32, fx.pos[1] as f32, fx.pos[2] as f32];
+    let r = fx.radius as f32;
+    let bezel_h = 0.024f32;
+    let dome_h = 0.055f32;
+    let brass_rgb: u32 = if fx.kind == 2 { 0x8e9296 } else { 0xc9a356 };
+    let lamp_rgb: u32 = match fx.kind {
+        1 => 0xfff6e5,
+        2 => 0xf4f7ff,
+        3 => 0xffe4b0,
+        _ => 0xffefd0,
+    };
+    let pack_col = |rgb: u32, pal: u8| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
+    let brass_col = pack_col(brass_rgb, pal_brass);
+    let lamp_col = pack_col(lamp_rgb, pal_lamp);
+    let glow_bits = (crate::garage_lights::GLOW_CODE as u32) << 24;
+    let n_seg = 12usize;
+    let ring = |rad: f32, y: f32| -> Vec<[f32; 3]> {
+        (0..n_seg)
+            .map(|k| {
+                let a = (k as f32) * std::f32::consts::TAU / (n_seg as f32);
+                [cx + rad * a.cos(), y, cz + rad * a.sin()]
+            })
+            .collect()
+    };
+    let top_b = ring(r, cy - 0.002);
+    let bot_b = ring(r * 0.96, cy - bezel_h);
+    let brass_idx = by_pal.entry(pal_brass).or_default();
+    for k in 0..n_seg {
+        let kn = (k + 1) % n_seg;
+        let a = (k as f32 + 0.5) * std::f32::consts::TAU / (n_seg as f32);
+        let n = eo_assets::glb::pack_normal(Vec3::new(a.cos(), -0.15, a.sin()).normalize());
+        let o = verts.len() as u32;
+        verts.push(Vertex { pos: top_b[k], normal: n, color: brass_col });
+        verts.push(Vertex { pos: bot_b[k], normal: n, color: brass_col });
+        verts.push(Vertex { pos: bot_b[kn], normal: n, color: brass_col });
+        verts.push(Vertex { pos: top_b[kn], normal: n, color: brass_col });
+        brass_idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+    }
+    let rim_g = ring(r * 0.86, cy - bezel_h);
+    let mid_g = ring(r * 0.52, cy - bezel_h - dome_h * 0.72);
+    let apex = [cx, cy - bezel_h - dome_h, cz];
+    let lamp_idx = by_pal.entry(pal_lamp).or_default();
+    let down_n = eo_assets::glb::pack_normal(-Vec3::Y) | glow_bits;
+    for k in 0..n_seg {
+        let kn = (k + 1) % n_seg;
+        let a = (k as f32 + 0.5) * std::f32::consts::TAU / (n_seg as f32);
+        let n = eo_assets::glb::pack_normal(Vec3::new(a.cos() * 0.55, -0.83, a.sin() * 0.55).normalize()) | glow_bits;
+        let o = verts.len() as u32;
+        verts.push(Vertex { pos: rim_g[k], normal: n, color: lamp_col });
+        verts.push(Vertex { pos: mid_g[k], normal: n, color: lamp_col });
+        verts.push(Vertex { pos: mid_g[kn], normal: n, color: lamp_col });
+        verts.push(Vertex { pos: rim_g[kn], normal: n, color: lamp_col });
+        lamp_idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+    }
+    let center_v = verts.len() as u32;
+    verts.push(Vertex { pos: apex, normal: down_n, color: lamp_col });
+    let ring_base = verts.len() as u32;
+    for p in &mid_g {
+        verts.push(Vertex { pos: *p, normal: down_n, color: lamp_col });
+    }
+    for k in 0..n_seg {
+        let kn = (k + 1) % n_seg;
+        lamp_idx.extend_from_slice(&[center_v, ring_base + k as u32, ring_base + kn as u32]);
+    }
+}
 
 /// A flat polygon at `y`, facing up or down (an upper floor's top or underside).
 fn flat_face(poly: &[[f64; 2]], y: f32, up: bool, color: u32, verts: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
@@ -1360,16 +1435,86 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         let mut planned = planned;
         // (`--enterable-houses`) the front door the near pack draws apart
         let door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
+        let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
         for (k, rung) in [if ft != 0 { 3u32 } else { 0 }, 2].into_iter().enumerate() {
             // (`--window-depth`) the near rung's ribbons behind piers and floor bands drawn as the openings they leave
             let split = if wd && rung == 0 { split_ribbons(&planned.plan) } else { None };
             let whole = split.map(|p| std::mem::replace(&mut planned.plan, p));
+            // (`--doelger-blueprint`, RUNG_NEAR) Cut open-sky roof openings (Center Patio,
+            // Entry Stair Lightwell, Hall/Bath Skylights) before `build_rung_split` so the
+            // roof mesh genuinely opens to the sky; reuse `inner` below for non-furnished houses.
+            let mut precomputed_inner: Option<crate::enterable::Interior> = None;
+            let mut saved_roof_parts: Option<Vec<eo_kit::elevation::Part>> = None;
+            if k == 0 && eo_kit::house_plans::doelger_active() {
+                if let (Some(d), Some(_)) = (&door, &set.streets) {
+                    let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+                    let inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
+                    if !inner.sky_cutouts.is_empty() {
+                        if whole.is_none() {
+                            saved_roof_parts = Some(planned.plan.parts.clone());
+                        }
+                        let sky_rects: Vec<[f64; 4]> = inner.sky_cutouts.iter().map(|c| c.rect).collect();
+                        eo_kit::elevation::cut_roof_slab_openings(&mut planned.plan, &d.basis, &sky_rects);
+                    }
+                    precomputed_inner = Some(inner);
+                }
+            }
             let mut mesh = match (&door, k == 0) {
                 (Some(d), true) => {
-                    let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
-                    let first = m.groups.len();
-                    m.groups.extend(leaf.groups);
-                    (m, first)
+                    let open_garage = crate::enterable::furnished_building() == Some(b) && crate::enterable::house_interior_detail();
+                    if open_garage {
+                        let saved_parts = std::mem::take(&mut planned.plan.parts);
+                        let garage_bounds: Vec<(f64, f64, f64, f64)> = saved_parts
+                            .iter()
+                            .filter(|p| p.kind == "roller-door")
+                            .map(|p| (p.s0 - 0.05, p.s1 + 0.05, p.y0 - 0.05, p.y1 + 0.05))
+                            .collect();
+                        let in_garage_opening = |p: &eo_kit::elevation::Part| {
+                            p.storey == Some(0)
+                                && matches!(p.kind.as_str(), "frame" | "glass")
+                                && garage_bounds.iter().any(|&(s0, s1, y0, y1)| p.s0 >= s0 && p.s1 <= s1 && p.y0 >= y0 && p.y1 <= y1)
+                        };
+                        let is_hero_gate = |p: &eo_kit::elevation::Part| entry_gate.as_ref().is_some_and(|g| g.is_gate_part(p));
+                        // Remove closed ground-floor garage roller curtain, close-detail slats/panels/lites/handle,
+                        // static entry gate parts (driven interactively via `house_furnishings.rs` + `house_interact.rs`),
+                        // and low-hanging `--kit-detail` porch-mouth lanterns that obstruct stair headroom.
+                        planned.plan.parts = saved_parts
+                            .iter()
+                            .filter(|p| {
+                                d.is_door_part(p)
+                                    || (!is_hero_gate(p)
+                                        && !matches!(
+                                            p.kind.as_str(),
+                                            "roller-door"
+                                                | "roller-slat"
+                                                | "roller-bar"
+                                                | "door-rib"
+                                                | "door-panel"
+                                                | "roller-hardware"
+                                                | "porch-lantern"
+                                                | "vestibule-door"
+                                                | "vestibule-door-frame"
+                                                | "vestibule-door-knob"
+                                        ) && !matches!(
+                                            p.meta.get("part").and_then(|v| v.as_str()),
+                                            Some("door-panel" | "door-rib" | "door-lite" | "garage-handle")
+                                        ) && p.meta.get("porchLantern").is_none()
+                                        && !(p.kind == "door-lite" && p.storey == Some(0))
+                                        && !in_garage_opening(p))
+                            })
+                            .cloned()
+                            .collect();
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
+                        planned.plan.parts = saved_parts;
+                        let first = m.groups.len();
+                        m.groups.extend(leaf.groups);
+                        (m, first)
+                    } else {
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
+                        let first = m.groups.len();
+                        m.groups.extend(leaf.groups);
+                        (m, first)
+                    }
                 }
                 _ => (eo_kit::pipeline::build_rung(&planned, rung), usize::MAX),
             };
@@ -1385,6 +1530,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let occluders = if wd { reveal_occluders(&planned.plan) } else { vec![] };
             if let Some(p) = whole {
                 planned.plan = p;
+            } else if let Some(parts) = saved_roof_parts {
+                planned.plan.parts = parts;
             }
             let pack = &mut packs[k];
             let mut ft_top: Option<f32> = None; // the envelope walls' top
@@ -1407,7 +1554,38 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 // (stage S1) a lettered sign's vertex bytes (rgb, the normal's y and w; draw.wgsl `sgn_decode`).
                 let letters = mesh.letters.get(gi).filter(|l| !l.is_empty() && l.len() == sink.positions.len());
                 let base = eo_kit::pipeline::base_material_name(name);
-                let pal = match set.palette_index.get(base) {
+                // (`--enterable-houses` + `--house-interior-detail`) Omit opaque kit glazing for the
+                // furnished enterable house so real sunlight & exterior views pass cleanly through the
+                // transparent thin-glass panes in `house_furnishings.rs` (keeping frames/mullions intact).
+                if k == 0
+                    && crate::enterable::furnished_building() == Some(b)
+                    && crate::enterable::house_interior_detail()
+                    && (base.starts_with("glass-") || crate::rooms::kit_glass_room(base) != 0)
+                {
+                    continue;
+                }
+                // (`--enterable-houses` + `--house-interior-detail` / `--doelger-blueprint`) Route
+                // maintained Sunset exterior window frames (`painted-white`) to crisp
+                // `scanned-painted-plaster` (`0xf7f5ef`) so `facade_age.wgsl`'s heavy sash paint
+                // peeling does not put brown blotches onto white barrel/canted bay frames or
+                // garage top-lite muntins across the 37th Ave Sunset block.
+                let is_furnished_near = k == 0
+                    && crate::enterable::furnished_building() == Some(b)
+                    && crate::enterable::house_interior_detail();
+                let is_doelger_near = k == 0
+                    && eo_kit::house_plans::doelger_active()
+                    && planned.spec["archetype"].get("doelgerVariant").is_some();
+                let clean_white_trim = (is_furnished_near || is_doelger_near) && base == "painted-white";
+                let base_resolved = if clean_white_trim {
+                    if crate::enterable::house_cycles_pbr() && set.palette_index.contains_key("interior-smooth-plaster") {
+                        "interior-smooth-plaster"
+                    } else {
+                        "scanned-painted-plaster"
+                    }
+                } else {
+                    base
+                };
+                let pal = match set.palette_index.get(base_resolved) {
                     Some(p) => *p,
                     None => {
                         *st.unknown_materials.entry(base.to_string()).or_default() += 1;
@@ -1415,7 +1593,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     }
                 };
                 // (a material painted after its `@`: the garages' marks, columns and bays)
-                let rgb = tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff);
+                let rgb = if clean_white_trim {
+                    0xf7f5ef
+                } else {
+                    tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff)
+                };
                 let color = ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
                 let first_vertex = pack.vertices.len() as u32 - vertex_start;
                 let split_start = pack.indices.len() as u32;
@@ -1518,47 +1700,166 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     splits.push((split_start, count, pal));
                 }
             }
-            // (`--enterable-houses`, the near pack) the house's floors above the ground and its stairs
-            if k == 0 {
+            // (`--enterable-houses`) the door's groups end right after `mesh.groups`, BEFORE
+            // any interior geometry is appended — otherwise swinging the front door rotates the
+            // entire house interior out onto the porch.
+            let door_vertex_end = pack.vertices.len() as u32 - vertex_start;
+            // (`--enterable-houses`, the near pack) the house's floors, ceilings, stairs, partitions and trim
+            // (skipped for a building whose full interior finish shell is rendered via `house_furnishings.rs`).
+            if k == 0 && crate::enterable::furnished_building() != Some(b) {
                 if let (Some(d), Some(_)) = (&door, &set.streets) {
-                    let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
-                    let inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
-                    let pal = *set.palette_index.get("wood-siding").unwrap_or(&skirt_pal);
-                    let rgb = INTERIOR_FLOOR_TINT;
-                    let color = ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
-                    // (`--house-plans`) the partitions in the house's paint, the leaves in door white, on the plaster palette
-                    let plaster = ["scanned-painted-plaster", "painted-stucco"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
-                    let tint = |rgb: u32| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((plaster as u32) << 24);
-                    let (wall_color, leaf_color) = (tint(inner.wall_rgb), tint(INTERIOR_DOOR_TINT));
-                    let (mut iv, mut ii) = (vec![], vec![]);
-                    for (fk, (y, polys)) in inner.floors.iter().enumerate() {
-                        if fk == 0 {
-                            continue; // the ground storey stands on the foundation slab
-                        }
-                        for poly in polys {
-                            flat_face(poly, *y as f32, true, color, &mut iv, &mut ii);
-                            flat_face(poly, (*y - INTERIOR_FLOOR_THICKNESS_M) as f32, false, color, &mut iv, &mut ii);
-                        }
-                    }
-                    for st in &inner.steps {
+                    let inner = precomputed_inner.take().unwrap_or_else(|| {
+                        let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+                        crate::enterable::interior_of(&planned, d, base_y, &ring, b)
+                    });
+                    let detail = crate::enterable::house_interior_detail();
+                    let pack_col = |rgb: u32, pal: u8| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
+                    let pal_oak = *set.palette_index.get("wood-siding").unwrap_or(&skirt_pal);
+                    // Use `interior-smooth-plaster` under `--house-cycles-pbr` (silky matte Venetian
+                    // plaster with zero exterior stucco grain or vertical seams), falling back to
+                    // `scanned-painted-plaster` (never `painted-white`, which triggers exterior sash peeling).
+                    let plaster_candidates: &[&str] = if crate::enterable::house_cycles_pbr() {
+                        &["interior-smooth-plaster", "scanned-painted-plaster", "painted-stucco"]
+                    } else {
+                        &["scanned-painted-plaster", "painted-stucco"]
+                    };
+                    let pal_plaster = plaster_candidates.iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
+                    let pal_tile = ["cast-stone-trim", "cast-stone", "scanned-painted-plaster"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(pal_plaster);
+                    let pal_concrete = ["cast-stone", "deck-concrete", "concrete-precast"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
+                    let pal_brass = ["anodized-aluminium", "painted-steel"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
+                    let pal_lamp = set.palette_index.get("lamp-lens").copied().unwrap_or(pal_plaster);
+                    let (mut iv, mut by_pal) = (vec![], std::collections::BTreeMap::<u8, Vec<u32>>::new());
+                    let emit_box = |bx: &crate::enterable::BasisBox, rgb: u32, pal: u8, iv: &mut Vec<Vertex>, by_pal: &mut std::collections::BTreeMap<u8, Vec<u32>>| {
                         let c = |s: f64, w: f64| {
-                            let (x, z) = st.basis.at(s, w);
+                            let (x, z) = bx.basis.at(s, w);
                             [x, z]
                         };
-                        box_faces([c(st.s0, st.w0), c(st.s1, st.w0), c(st.s1, st.w1), c(st.s0, st.w1)], st.y0 as f32, st.y1 as f32, color, &mut iv, &mut ii);
-                    }
-                    for (boxes, tone) in [(&inner.walls, wall_color), (&inner.leaves, leaf_color)] {
-                        for bx in boxes {
+                        let col = pack_col(rgb, pal);
+                        box_faces([c(bx.s0, bx.w0), c(bx.s1, bx.w0), c(bx.s1, bx.w1), c(bx.s0, bx.w1)], bx.y0 as f32, bx.y1 as f32, col, iv, by_pal.entry(pal).or_default());
+                    };
+                    if detail {
+                        // Structural subfloor top on upper storeys (covered by per-room finishes where rooms sit).
+                        let subfloor_col = pack_col(0xcfa87e, pal_oak);
+                        for (fk, (y, polys)) in inner.floors.iter().enumerate() {
+                            if fk == 0 {
+                                continue;
+                            }
+                            let idx = by_pal.entry(pal_oak).or_default();
+                            for poly in polys {
+                                flat_face(poly, *y as f32, true, subfloor_col, &mut iv, idx);
+                            }
+                        }
+                        // Per-room finished floors from `house-plans.json` (hardwood oak/fir, bath/kitchen/quarry tile, sealed concrete).
+                        let bs = d.basis;
+                        for r in &inner.rooms {
+                            if r.kind == "stair" {
+                                continue;
+                            }
+                            let [s0, s1, w0, w1] = r.rect;
+                            if s1 - s0 < 0.1 || w1 - w0 < 0.1 {
+                                continue;
+                            }
                             let c = |s: f64, w: f64| {
-                                let (x, z) = bx.basis.at(s, w);
+                                let (x, z) = bs.at(s, w);
                                 [x, z]
                             };
-                            box_faces([c(bx.s0, bx.w0), c(bx.s1, bx.w0), c(bx.s1, bx.w1), c(bx.s0, bx.w1)], bx.y0 as f32, bx.y1 as f32, tone, &mut iv, &mut ii);
+                            let quad = [c(s0, w0), c(s1, w0), c(s1, w1), c(s0, w1)];
+                            let (pal, rgb) = match r.floor_mat {
+                                crate::enterable::FloorMaterial::OakHardwood => (pal_oak, 0xd4ae82),
+                                crate::enterable::FloorMaterial::FirHardwood => (pal_oak, 0xc9a074),
+                                crate::enterable::FloorMaterial::CeramicTile => (pal_tile, 0xe4e0d4),
+                                crate::enterable::FloorMaterial::KitchenTile => (pal_tile, 0xddd5c5),
+                                crate::enterable::FloorMaterial::QuarryTile => (pal_tile, 0xb87e60),
+                                crate::enterable::FloorMaterial::SealedConcrete => (pal_concrete, 0xbcb8b0),
+                            };
+                            let lift = if r.storey == 0 { 0.004 } else { 0.003 };
+                            let col = pack_col(rgb, pal);
+                            flat_face(&quad, (r.floor_y + lift) as f32, true, col, &mut iv, by_pal.entry(pal).or_default());
+                        }
+                        // Smooth painted plaster ceilings for every storey including the top storey.
+                        if !inner.ceilings.is_empty() {
+                            let idx = by_pal.entry(pal_plaster).or_default();
+                            for (cy, crgb, polys) in &inner.ceilings {
+                                let col = pack_col(*crgb, pal_plaster);
+                                for poly in polys {
+                                    flat_face(poly, *cy as f32, false, col, &mut iv, idx);
+                                }
+                            }
+                        } else {
+                            let idx = by_pal.entry(pal_plaster).or_default();
+                            let col = pack_col(0xfaf4e8, pal_plaster);
+                            for (fk, (y, polys)) in inner.floors.iter().enumerate() {
+                                if fk == 0 {
+                                    continue;
+                                }
+                                for poly in polys {
+                                    flat_face(poly, (*y - INTERIOR_FLOOR_THICKNESS_M) as f32, false, col, &mut iv, idx);
+                                }
+                            }
+                        }
+                        // Crafted stair treads (oak) and crisp painted risers (or fallback steps if open-plan).
+                        if !inner.stair_treads.is_empty() {
+                            for st in &inner.stair_risers {
+                                emit_box(&st.bx, st.rgb, pal_plaster, &mut iv, &mut by_pal);
+                            }
+                            for st in &inner.stair_treads {
+                                emit_box(&st.bx, st.rgb, pal_oak, &mut iv, &mut by_pal);
+                            }
+                        } else {
+                            for st in &inner.steps {
+                                emit_box(st, 0xd0a77a, pal_oak, &mut iv, &mut by_pal);
+                            }
+                        }
+                        for bx in &inner.walls {
+                            emit_box(bx, inner.wall_rgb, pal_plaster, &mut iv, &mut by_pal);
+                        }
+                        for bx in &inner.leaves {
+                            emit_box(bx, INTERIOR_DOOR_TINT, pal_plaster, &mut iv, &mut by_pal);
+                        }
+                        for tb in &inner.trim_boxes {
+                            emit_box(&tb.bx, tb.rgb, pal_plaster, &mut iv, &mut by_pal);
+                        }
+                        for wb in &inner.wood_trim {
+                            emit_box(&wb.bx, wb.rgb, pal_oak, &mut iv, &mut by_pal);
+                        }
+                        for bb in &inner.brass_boxes {
+                            emit_box(&bb.bx, bb.rgb, pal_brass, &mut iv, &mut by_pal);
+                        }
+                        for fx in &inner.fixtures {
+                            emit_ceiling_fixture(*fx, pal_brass, pal_lamp, &mut iv, &mut by_pal);
+                        }
+                    } else {
+                        let color = pack_col(INTERIOR_FLOOR_TINT, pal_oak);
+                        let (wall_color, leaf_color) = (pack_col(inner.wall_rgb, pal_plaster), pack_col(INTERIOR_DOOR_TINT, pal_plaster));
+                        let idx = by_pal.entry(pal_oak).or_default();
+                        for (fk, (y, polys)) in inner.floors.iter().enumerate() {
+                            if fk == 0 {
+                                continue; // the ground storey stands on the foundation slab
+                            }
+                            for poly in polys {
+                                flat_face(poly, *y as f32, true, color, &mut iv, idx);
+                                flat_face(poly, (*y - INTERIOR_FLOOR_THICKNESS_M) as f32, false, color, &mut iv, idx);
+                            }
+                        }
+                        for st in &inner.steps {
+                            let c = |s: f64, w: f64| {
+                                let (x, z) = st.basis.at(s, w);
+                                [x, z]
+                            };
+                            box_faces([c(st.s0, st.w0), c(st.s1, st.w0), c(st.s1, st.w1), c(st.s0, st.w1)], st.y0 as f32, st.y1 as f32, color, &mut iv, idx);
+                        }
+                        for (boxes, tone) in [(&inner.walls, wall_color), (&inner.leaves, leaf_color)] {
+                            for bx in boxes {
+                                let c = |s: f64, w: f64| {
+                                    let (x, z) = bx.basis.at(s, w);
+                                    [x, z]
+                                };
+                                box_faces([c(bx.s0, bx.w0), c(bx.s1, bx.w0), c(bx.s1, bx.w1), c(bx.s0, bx.w1)], bx.y0 as f32, bx.y1 as f32, tone, &mut iv, idx);
+                            }
                         }
                     }
-                    if !ii.is_empty() {
+                    if !iv.is_empty() {
                         let first_vertex = pack.vertices.len() as u32 - vertex_start;
-                        let split_start = pack.indices.len() as u32;
                         for v in &iv {
                             for a in 0..3 {
                                 mn[a] = mn[a].min(v.pos[a]);
@@ -1566,13 +1867,17 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                             }
                         }
                         pack.vertices.extend(iv);
-                        pack.indices.extend(ii.iter().map(|ix| ix + first_vertex));
-                        splits.push((split_start, pack.indices.len() as u32 - split_start, pal));
+                        for (pal, ii) in by_pal {
+                            if ii.is_empty() {
+                                continue;
+                            }
+                            let split_start = pack.indices.len() as u32;
+                            pack.indices.extend(ii.iter().map(|ix| ix + first_vertex));
+                            splits.push((split_start, pack.indices.len() as u32 - split_start, pal));
+                        }
                     }
                 }
             }
-            // (`--enterable-houses`) the door's groups end with the mesh's groups
-            let door_vertex_end = pack.vertices.len() as u32 - vertex_start;
             // The foundation skirt: the outline walled from the floor down to
             // below the lowest ground round it (planBuildingFoundation), plus
             // solid retaining plinths under outward-projecting stoops on sloped
@@ -1636,7 +1941,13 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let room_start = pack.rooms.len() as u32;
             if tier_a_index_count > 0 {
                 pack.indices.extend_from_slice(&tier_a_indices);
-                if let Some(plan) = interior_plan {
+                // Keep transparent Tier A glazing on enterable detailed houses so daylight pours
+                // in and windows look straight out onto the street, without fake parallax boxes
+                // intersecting the real interior rooms.
+                let skip_fake_rooms = k == 0 && door.is_some() && crate::enterable::house_interior_detail();
+                if !skip_fake_rooms
+                    && let Some(plan) = interior_plan
+                {
                     for (ri, room) in plan.rooms.into_iter().enumerate() {
                         if matched_rooms.get(ri).copied().unwrap_or(false) {
                             pack.rooms.push(room);
@@ -1702,15 +2013,27 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
     }
     // (`--enterable-houses`) the near packs carry each front door's own vertex range (off: unchanged).
     if enterable_houses() {
-        h.update(b"enterable-houses-v4"); // + the floors and stairs inside, oak toned
+        h.update(b"enterable-houses-v5"); // v5: door_vertex_end before interior geometry
         if crate::enterable::house_plans() {
             // the rooms from the templates: the fitter (bump with any change to enterable_plans.rs
             // that moves drawn geometry) and the data it reads
             h.update(b"house-plans-v2"); // v2: walls stop under the slab above
+            if crate::enterable::house_interior_detail() {
+                h.update(b"house-interior-detail-v10");
+                if let Some(fb) = crate::enterable::furnished_building() {
+                    h.update(&fb.to_le_bytes());
+                }
+            }
             if let Some(root) = eo_kit::repo_root() {
                 h.update(&std::fs::read(root.join("public/data/sf/house-plans.json")).unwrap_or_default());
             }
         }
+    }
+    if eo_kit::house_plans::doelger_active() {
+        h.update(b"doelger-blueprint-v5");
+    }
+    if crate::enterable::house_cycles_pbr() && (enterable_houses() || eo_kit::house_plans::doelger_active()) {
+        h.update(b"house-cycles-pbr-plaster-v1");
     }
     if streets {
         // Slice 4: floors and skirts stand on the street surface.

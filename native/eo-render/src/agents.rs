@@ -707,6 +707,7 @@ pub fn people_contact_wgsl() -> String {
     f.station = false;
     f.supermarket = false;
     f.interior_pbr = false;
+    f.house_cycles_pbr = false;
     if people_capsules() {
         crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("people_capsules.wgsl")))
     } else if people_contact() {
@@ -954,6 +955,7 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     ag_f.uv0_maps = false;
     ag_f.supermarket = false;
     ag_f.interior_pbr = false;
+    ag_f.house_cycles_pbr = false;
     ag_f.escalators = false;
     ag_f.lift_car = false;
     ag_f.far_city = false;
@@ -2378,6 +2380,7 @@ impl AgentsGpu {
             car_sf.station = false;
             car_sf.supermarket = false;
             car_sf.interior_pbr = false;
+            car_sf.house_cycles_pbr = false;
             let mut src = format!(
                 "{}\nconst SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\n{}\n{}\n{}\n{}\n{}",
                 agents_city_source_for(false, false),
@@ -2463,8 +2466,8 @@ impl AgentsGpu {
                 }
             })
         });
-        let hero_player_model = lib.hero_locomotion.as_ref().map(|hl| hl.model);
-        let hero_player_joints = lib.hero_locomotion.as_ref().map_or(0u32, |hl| hl.joints);
+        let hero_player_model = lib.hero_locomotion.as_ref().map(|hl| hl.model).or_else(|| lib.player_live_rig.as_ref().map(|r| r.model));
+        let hero_player_joints = lib.hero_locomotion.as_ref().map(|hl| hl.joints).or_else(|| lib.player_live_rig.as_ref().map(|r| r.joints)).unwrap_or(0);
 
         // the agents' screen motion for the temporal resolve (single-sample, no ids).
         let prev_vel_on = sf.taa_polish || sf.motion_blur || sf.metalfx;
@@ -2703,8 +2706,17 @@ impl AgentsGpu {
             test_palette_offset: lib.test_player.as_ref().map(|player| u64::from(player.palette) * 48),
             test_player_model,
             test_player_joints,
-            hero_palette_offset: lib.hero_locomotion.as_ref().map(|hl| u64::from(hl.palette) * 48),
-            hero_palette_bytes: lib.hero_locomotion.as_ref().map_or(0, |hl| u64::from(hl.joints) * 48),
+            hero_palette_offset: lib
+                .hero_locomotion
+                .as_ref()
+                .map(|hl| u64::from(hl.palette) * 48)
+                .or_else(|| lib.player_live_rig.as_ref().map(|r| u64::from(r.palette) * 48)),
+            hero_palette_bytes: lib
+                .hero_locomotion
+                .as_ref()
+                .map(|hl| u64::from(hl.joints) * 48)
+                .or_else(|| lib.player_live_rig.as_ref().map(|r| u64::from(r.joints) * 48))
+                .unwrap_or(0),
             hero_player_model,
             hero_player_joints,
             params,

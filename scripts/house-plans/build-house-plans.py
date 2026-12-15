@@ -13,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(ROOT, 'public/data/sf/house-plans.json')
 KEEP = ['id', 'name', 'archetype', 'era', 'storeys', 'front_width_m', 'depth_m', 'exterior_wall_m', 'partition_m',
         'selection_weight', 'fits', 'walkable']
-KEEP_LEVEL = ['height_m', 'rooms', 'doors', 'stairs', 'windows']
+KEEP_LEVEL = ['height_m', 'rooms', 'doors', 'stairs', 'windows', 'skylights', 'bays']
 
 def main():
     src = sys.argv[1]

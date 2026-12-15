@@ -609,6 +609,8 @@ pub struct Switches {
     // (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2) kit finishes with no scan take their kind's scan class (eo-render cc0.rs; opt-in).
     kit_scan_gaps: Option<bool>,
     subway_seen: bool,
+    enterable_houses_seen: bool,
+    house_interior_detail_off: bool,
     // analytical neon sign local lights & wet streaks (`--neon-lights`, `--no-neon-lights`; high and hyper).
     neon_lights: Option<bool>,
     // explicit coastal/damp wetness override 0..=1 (`--wet [0..1]`, `--no-wet`; no tier sets it).
@@ -1134,6 +1136,14 @@ impl Switches {
             "--subway" | "--no-subway" => {
                 self.subway_seen = flag == "--subway";
                 return Ok(None); // caller still handles SUBWAY_SWITCHES
+            }
+            "--enterable-houses" | "--no-enterable-houses" => {
+                self.enterable_houses_seen = flag == "--enterable-houses";
+                return Ok(None); // caller still handles kit_look_switch
+            }
+            "--house-interior-detail" | "--no-house-interior-detail" => {
+                self.house_interior_detail_off = flag == "--no-house-interior-detail";
+                return Ok(None); // caller still handles kit_look_switch
             }
             "--shadow-slope-bias" | "--no-shadow-slope-bias" => {
                 self.shadow_slope_bias = Some(flag == "--shadow-slope-bias");
@@ -1889,8 +1899,10 @@ impl Switches {
             a.look.interior_pbr = v;
         }
         // (`--interior-volumes` / `--no-interior-volumes`): auto-enabled when `--subway`, `--supermarket`,
-        // or `--interior-pbr` is active unless explicitly overridden; default outdoor `medium` stays untouched.
-        a.look.interior_volumes = self.interior_volumes.unwrap_or(self.subway_seen || a.supermarket || a.look.interior_pbr);
+        // `--enterable-houses` (with `--house-interior-detail`), or `--interior-pbr` is active unless explicitly
+        // overridden; default outdoor `medium` stays untouched.
+        let enterable_detail = self.enterable_houses_seen && !self.house_interior_detail_off;
+        a.look.interior_volumes = self.interior_volumes.unwrap_or(self.subway_seen || enterable_detail || a.supermarket || a.look.interior_pbr);
         if let Some(v) = self.photoreal {
             a.look.photoreal = v;
         }

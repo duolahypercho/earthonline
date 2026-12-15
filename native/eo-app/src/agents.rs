@@ -3367,6 +3367,12 @@ impl AgentRuntime {
                             }
                         }
                     }
+                    // Always attach the lightweight 55-joint live player rig when `hero_locomotion`
+                    // isn't active so stair climbing/descending IK, door/button reach IK, and smooth
+                    // sofa/chair sitting work with zero external motion-pack dependency.
+                    if lib.hero_locomotion.is_none() {
+                        let _ = lib.install_player_live_rig();
+                    }
                     let trains = if crate::trains::enabled() {
                         Some(crate::trains::Network::load(&mut lib, &repo, cache.as_deref(), rail_ground)?)
                     } else { None };
@@ -5206,6 +5212,12 @@ pub struct PlayerVisual {
     pub hero_rows: Vec<[f32; 4]>,
     /// (`--hero-locomotion` + `--player-dna`) Latest evaluated 55-joint pose for `LivePosePool`.
     pub last_hero_pose: Option<Arc<eo_agents::pose_pool::BipPose>>,
+    /// Live 55-joint procedural & IK controller for stairs, door/button reach, and house seating.
+    pub rig_state: eo_agents::player_rig::PlayerRigState,
+    /// Active house interaction animation overlay (door handle, garage wall button, light switch, sofa seat).
+    pub house_action: eo_agents::player_rig::PlayerActionPose,
+    /// Exact physical visual stair tread frame around the player (populated by `KitDoors`).
+    pub stair_treads: Option<eo_agents::player_rig::StairTreadFrame>,
     /// Local player emote / lounging pose (shown in both offline `--play` and online `--connect`).
     pub emote: eo_net::presence::Emote,
     emote_started: f64,
@@ -5438,7 +5450,7 @@ impl PlayerVisual {
             1.0
         };
         let scale = if let Some(d) = self.dna.as_ref() {
-            eo_data::groundscale::people() as f32 * d.height_scale
+            lib.meta.model_scale(d.model) as f32 * d.height_scale
         } else if lib.generator.is_some() {
             lib.meta.model_scale(lib.meta.player_model) as f32
         } else {
@@ -5576,7 +5588,7 @@ impl PlayerVisual {
                 b.map(|mut b| {
                     if let Some(d) = self.dna.as_ref() {
                         b.model = d.model;
-                        b.scale = eo_data::groundscale::people() as f32 * d.height_scale;
+                        b.scale = lib.meta.model_scale(d.model) as f32 * d.height_scale;
                     }
                     b
                 })
@@ -5624,6 +5636,75 @@ impl PlayerVisual {
                         && let Some(ph) = eo_agents::rig::phone(lib, &b)
                     {
                         out.push(ph);
+                    }
+                } else if !held && !player.is_swimming(cw) && !dna_differs && !use_hero_loco {
+                    // Live 55-joint procedural + analytical IK for stairs (up/down tread planting,
+                    // high knee lift, climb lean, handrail poise) and interactive house actions
+                    // (door handles, garage wall button, light switches, fireplace, seating).
+                    let yaw_f = player.facing_yaw as f32;
+                    let fwd = glam::DVec3::new(player.facing_yaw.sin(), 0.0, player.facing_yaw.cos());
+                    let left = glam::DVec3::new(player.facing_yaw.cos(), 0.0, -player.facing_yaw.sin());
+                    let sample_ground = |p: glam::DVec3| -> Option<f32> {
+                        cw.raycast(
+                            glam::DVec3::new(p.x, f.y + 0.72, p.z),
+                            glam::DVec3::NEG_Y,
+                            1.50,
+                            eo_player::world::layer::WORLD | eo_player::world::layer::STREET,
+                            None,
+                        )
+                        .map(|h| h.point.y as f32)
+                    };
+                    let y_ahead = sample_ground(f + fwd * 0.42);
+                    let y_behind = sample_ground(f - fwd * 0.30);
+                    let stair_grade = match (y_ahead, y_behind) {
+                        (Some(a), Some(b)) if (a - f.y as f32).abs() <= 0.65 && (b - f.y as f32).abs() <= 0.65 => {
+                            let g = (a - b) / 0.72;
+                            if g.abs() >= 0.24 { g } else { 0.0 }
+                        }
+                        _ => 0.0,
+                    };
+                    let (left_foot_y, right_foot_y, handrail_side) = if stair_grade.abs() > 0.15 {
+                        let lf = sample_ground(f + left * 0.11);
+                        let rf = sample_ground(f - left * 0.11);
+                        let l_wall = cw.raycast(f + glam::DVec3::Y * 0.92, left, 0.78, eo_player::world::layer::WORLD, None).is_some();
+                        let r_wall = cw.raycast(f + glam::DVec3::Y * 0.92, -left, 0.78, eo_player::world::layer::WORLD, None).is_some();
+                        let hr = if l_wall && !r_wall { -1 } else if r_wall { 1 } else { 0 };
+                        (lf, rf, hr)
+                    } else {
+                        (None, None, 0)
+                    };
+                    let tread_frame = self.stair_treads.unwrap_or_else(|| {
+                        let mut tf = eo_agents::player_rig::StairTreadFrame { tread_depth: 0.26, riser_height: 0.185, tread_y: [None; 5] };
+                        if stair_grade.abs() > 0.15 {
+                            for (slot, k) in (-2..=2).enumerate() {
+                                tf.tread_y[slot] = sample_ground(f + fwd * (k as f64 * 0.26));
+                            }
+                        }
+                        tf
+                    });
+                    let rig_in = eo_agents::player_rig::PlayerRigInput {
+                        feet: glam::Vec3::new(f.x as f32, f.y as f32, f.z as f32),
+                        yaw: yaw_f,
+                        scale: b.scale,
+                        ground_speed: player.ground_speed as f32,
+                        walk_phase: self.phase,
+                        clip: b.clip,
+                        clip_phase: b.clip_phase,
+                        dt: dt as f32,
+                        time: self.time as f32,
+                        stair_grade,
+                        left_foot_y,
+                        right_foot_y,
+                        tread_frame,
+                        handrail_side,
+                        action: self.house_action,
+                    };
+                    if let Some(live_model) = self.rig_state.evaluate(lib, &rig_in, &mut self.hero_rows) {
+                        b.model = live_model;
+                        b.clip = 0;
+                        b.clip_phase = 0.0;
+                        b.speed = 0.0;
+                        b.steer = 0.0;
                     }
                 }
                 out.push(b);

@@ -3264,6 +3264,22 @@ impl SkyGpu {
         self.state.lock().unwrap().shops.as_ref().map(|(_, n)| *n).unwrap_or(0)
     }
 
+    /// Update a contiguous slice of `GpuShopLight` entries in-place on the GPU (e.g., interactive
+    /// residential room light switches, lamps, garage work light, and animated hearth firelight).
+    pub fn write_shop_lights_at(&self, queue: &wgpu::Queue, first: u32, lights: &[crate::shop_lights::GpuShopLight]) {
+        if lights.is_empty() {
+            return;
+        }
+        let s = self.state.lock().unwrap();
+        if let Some((buf, count)) = &s.shops {
+            let end = first.saturating_add(lights.len() as u32);
+            if end <= *count {
+                let offset = u64::from(first) * std::mem::size_of::<crate::shop_lights::GpuShopLight>() as u64;
+                queue.write_buffer(buf, offset, bytemuck::cast_slice(lights));
+            }
+        }
+    }
+
     /// The last gather's frame list (as many as it kept) and every light
     /// cluster's list (its count, then its slots): tests and the capture
     /// cards' census (blocks; diagnostics only).

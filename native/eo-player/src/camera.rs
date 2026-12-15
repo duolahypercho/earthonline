@@ -64,7 +64,7 @@ pub mod on_foot {
     pub const SPRINT_DISTANCE_ADD: f64 = 0.4;
     pub const SPRINT_RATE: f64 = 3.0;
     pub const PIVOT_HEIGHT: f64 = PIVOT_HEIGHT_M;
-    pub const PIVOT_SLACK: f64 = 0.18;
+    pub const PIVOT_SLACK: f64 = 0.28;
     pub fn rest_elevation() -> f64 {
         if eo_data::groundscale::low_camera() {
             return ((LOW_LENS_HEIGHT_M - PIVOT_HEIGHT_M) / LOW_WALK_DISTANCE_M).asin();

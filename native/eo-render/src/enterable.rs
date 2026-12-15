@@ -62,6 +62,37 @@ pub struct BasisBox {
     pub w1: f64,
 }
 
+/// Floor finish class read from `house-plans.json`'s room finish table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FloorMaterial {
+    #[default]
+    OakHardwood,
+    FirHardwood,
+    CeramicTile,
+    KitchenTile,
+    QuarryTile,
+    SealedConcrete,
+}
+
+/// An interior box (trim, casing, tread, riser, hardware) paired with its sRGB paint/tint.
+#[derive(Clone, Copy, Debug)]
+pub struct ColoredBox {
+    pub bx: BasisBox,
+    pub rgb: u32,
+}
+
+/// A ceiling-mounted architectural luminaire inside an enterable room (or porch soffit).
+#[derive(Clone, Copy, Debug)]
+pub struct CeilingFixture {
+    /// World position of the ceiling mount point `(x, ceiling_y, z)`.
+    pub pos: [f64; 3],
+    /// Fixture outer bezel radius (m).
+    pub radius: f64,
+    /// Warmth/room class: 0 = residential warm (living/dining/bed/hall/entry),
+    /// 1 = kitchen/bath crisp warm, 2 = garage/utility practical, 3 = porch lantern.
+    pub kind: u8,
+}
+
 /// A house's interior: its floors (world y and the polygons each covers) and its stairs' steps;
 /// with a floor-plan template (`--house-plans`), its partitions and open door leaves too.
 #[derive(Clone, Debug, Default)]
@@ -80,15 +111,136 @@ pub struct Interior {
     pub rooms: Vec<PlanRoom>,
     pub doors: Vec<PlanDoor>,
     pub flights: Vec<PlanFlight>,
+    /// (`--house-interior-detail`) Per-storey painted plaster ceilings (including top storey).
+    pub ceilings: Vec<(f64, u32, Vec<Vec<[f64; 2]>>)>,
+    /// (`--house-interior-detail`) Painted architectural trim: baseboards, crown moulding, door casings, door panels.
+    pub trim_boxes: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Warm hardwood trim: stair handrails, top cap rails, sills.
+    pub wood_trim: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Brushed brass / dark metal hardware: door knobs, handrail brackets, fixture bezels.
+    pub brass_boxes: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Crafted hardwood overhanging stair treads (visual; `steps` carries collision).
+    pub stair_treads: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Crisp painted stair risers and side stringers.
+    pub stair_risers: Vec<ColoredBox>,
+    /// (`--house-interior-detail`) Ceiling light fixtures in habitable rooms, garage, and front porch.
+    pub fixtures: Vec<CeilingFixture>,
+    /// (`--house-interior-detail`) Exterior window apertures (in the door basis) for transparent glass,
+    /// interior wood casings/sills, and flax Roman blinds.
+    pub windows: Vec<BasisBox>,
+    /// (`--house-interior-detail`) Ground-floor front garage roller opening (in the door basis),
+    /// kept open for driving/parking a car cleanly inside the garage bay.
+    pub garage_opening: Option<BasisBox>,
+    /// (`--house-interior-detail`) Hinged interior room doors built closed in their frames for
+    /// smooth interactive open/close animation and dynamic blocking collision.
+    pub interactive_doors: Vec<InteractiveDoor>,
+    /// (`--doelger-blueprint`) Open-sky roof cutouts (center patio, entry lightwell, skylights).
+    pub sky_cutouts: Vec<SkyCutout>,
+    /// (`--doelger-blueprint`) Vertical glass facets harvested from curved/canted projecting bays.
+    pub bay_glass_facets: Vec<BayGlassFacet>,
+    /// (`--doelger-blueprint`) Arched interior openings (living-dining scalloped arch, foyer arch).
+    pub arched_passages: Vec<ArchedPassage>,
+    /// (`--doelger-blueprint`) Coved plaster ceilings and crown lines.
+    pub coved_rooms: Vec<CovedRoom>,
+    /// (`--doelger-blueprint`) Split-bath barrel-vaulted tub alcove & tiled walk-in shower envelopes.
+    pub bath_vaults: Vec<BathVault>,
 }
 
-/// A fitted room: its storey, the template's id and kind, its clear rectangle (s0, s1, w0, w1).
+/// (`--doelger-blueprint`) An open-sky roof cutout (center patio, entry stair lightwell, or skylight)
+/// in the front door's basis `(s0, s1, w0, w1)`.
+#[derive(Clone, Copy, Debug)]
+pub struct SkyCutout {
+    pub rect: [f64; 4],
+    pub is_skylight: bool,
+    pub frosted: bool,
+    pub roof_y: f64,
+}
+
+/// (`--doelger-blueprint`) One vertical glazing facet harvested from a curved/canted projecting bay
+/// (`Shape::Prism` or `Shape::Box` glass part), stored in world XZ endpoints plus vertical span.
+#[derive(Clone, Copy, Debug)]
+pub struct BayGlassFacet {
+    pub p0: [f64; 2],
+    pub p1: [f64; 2],
+    pub y0: f64,
+    pub y1: f64,
+    pub outward_xz: [f64; 2],
+}
+
+/// (`--doelger-blueprint`) An arched interior doorway/passage (e.g., 2.70 m scalloped dining arch).
+#[derive(Clone, Copy, Debug)]
+pub struct ArchedPassage {
+    pub basis: eo_kit::frame::Basis,
+    pub center_sw: [f64; 2],
+    pub along_s: bool,
+    pub width: f64,
+    pub y0: f64,
+    pub y1: f64,
+    pub wall_thick: f64,
+    pub scalloped: bool,
+}
+
+/// (`--doelger-blueprint`) A room with a coved plaster ceiling and picture-rail/crown line.
+#[derive(Clone, Copy, Debug)]
+pub struct CovedRoom {
+    pub rect: [f64; 4],
+    pub ceiling_y: f64,
+    pub cove_drop_m: f64,
+    pub crown_y: f64,
+}
+
+/// (`--doelger-blueprint`) San Francisco split-bath barrel-vaulted tub alcove & tiled shower envelope.
+#[derive(Clone, Copy, Debug)]
+pub struct BathVault {
+    pub tub_rect: [f64; 4],
+    pub shower_rect: [f64; 4],
+    pub floor_y: f64,
+    pub ceiling_y: f64,
+}
+
+/// (`--house-interior-detail`) One interior room door's exact closed geometry, hinge pivot,
+/// clear open swing angle (`±93°`), and brass handle position for interactive swinging & arm IK.
+#[derive(Clone, Debug)]
+pub struct InteractiveDoor {
+    pub id: String,
+    pub storey: usize,
+    pub from: String,
+    pub to: String,
+    /// Closed door leaf box inside the doorway opening.
+    pub closed_box: BasisBox,
+    /// Vertical hinge pivot in world coordinates `[x, floor_y, z]`.
+    pub hinge: [f64; 3],
+    /// Closed door leaf center in world coordinates `[x, mid_y, z]`.
+    pub closed_centre: [f64; 3],
+    /// Leaf half-extents `[half_x, half_y, half_z]` aligned to `closed_yaw`.
+    pub half: [f64; 3],
+    /// World yaw (radians around +Y) of the closed leaf.
+    pub closed_yaw: f64,
+    /// Signed open swing angle in radians (rotates `closed_box` onto the clear open-leaf position).
+    pub swing_rad: f64,
+    /// World coordinates of the closed door handle (for right-arm reach IK & click picking).
+    pub handle_world: [f64; 3],
+    /// Whether traffic passes along basis `s` (true) or `w` (false).
+    pub along_s: bool,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A fitted room: its storey, the template's id and kind, its clear rectangle (s0, s1, w0, w1),
+/// and its measured finishes from `house-plans.json`.
 #[derive(Clone, Debug)]
 pub struct PlanRoom {
     pub storey: usize,
     pub id: String,
     pub kind: String,
     pub rect: [f64; 4],
+    pub floor_y: f64,
+    pub ceiling_y: f64,
+    pub floor_mat: FloorMaterial,
+    pub wall_rgb: u32,
+    pub ceiling_rgb: u32,
+    pub trim_rgb: u32,
+    pub trim_height_m: f64,
 }
 
 /// A fitted doorway: the rooms either side, its middle (s, w), whether it is passed along s
@@ -101,6 +253,17 @@ pub struct PlanDoor {
     pub at: [f64; 2],
     pub along_s: bool,
     pub width: f64,
+}
+
+/// Exact physical visual tread surface underneath a world point on a house's
+/// exterior porch stairs or interior staircase (used by `PlayerRigState` for
+/// millimeter-accurate 1-step-per-tread foot locking with zero clipping).
+#[derive(Clone, Copy, Debug)]
+pub struct StairTreadSample {
+    pub tread_y: f64,
+    pub tread_depth: f64,
+    pub riser_h: f64,
+    pub tread_center_xz: [f64; 2],
 }
 
 /// A fitted flight: from the room at its foot on storey `lo` to the room at its head on `hi`;
@@ -125,6 +288,57 @@ pub fn set_house_plans(on: bool) {
 
 pub fn house_plans() -> bool {
     HOUSE_PLANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (`--house-interior-detail`, with `--enterable-houses`; on) realistic room finishes, plaster
+/// ceilings, baseboards, crown moulding, doorway casings, brass hardware, crafted stairs with
+/// handrails, ceiling luminaires, residential lighting, and fitted furnishings; `--no-house-interior-detail`
+/// restores the bare enterable shell for matched A/B comparison.
+static HOUSE_INTERIOR_DETAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_house_interior_detail(on: bool) {
+    HOUSE_INTERIOR_DETAIL.store(on, std::sync::atomic::Ordering::Relaxed);
+    eo_kit::archetypes::stucco_row::set_open_bay_windows(crate::kit::enterable_houses() && on);
+}
+
+pub fn house_interior_detail() -> bool {
+    HOUSE_INTERIOR_DETAIL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (`--house-cycles-pbr` / `--no-house-cycles-pbr`; on by default, active in shaders only when
+/// `eo-app` enables `LookOptions::house_cycles_pbr` for a loaded Sunset stucco house so default
+/// `medium` frames stay bit-identical): Cycles-grade residential interior shading (dielectric
+/// clearcoat glaze, upholstery microfiber sheen, crisp `uv4k` roughness/AO preservation, and
+/// full-strength indoor mirror & glazed RT reflections).
+static HOUSE_CYCLES_PBR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_house_cycles_pbr(on: bool) {
+    HOUSE_CYCLES_PBR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn house_cycles_pbr() -> bool {
+    HOUSE_CYCLES_PBR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Optional building index whose interior finish shell is drawn directly as high-detail
+/// `ObjectKind::Model` meshes (`house_furnishings.rs`), so `kit.rs` omits duplicate interior
+/// geometry for that building while keeping its exterior walls, transparent windows, and swinging door.
+static FURNISHED_BUILDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+pub fn set_furnished_building(building: Option<u32>) {
+    FURNISHED_BUILDING.store(building.unwrap_or(u32::MAX), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn furnished_building() -> Option<u32> {
+    let v = FURNISHED_BUILDING.load(std::sync::atomic::Ordering::Relaxed);
+    (v != u32::MAX).then_some(v)
+}
+
+/// Triangulate a simple 2D polygon ring into triangle vertex indices.
+pub fn triangulate_ring(poly: &[[f64; 2]]) -> Vec<u32> {
+    let mut tri = Vec::new();
+    earcut::Earcut::<f64>::new().earcut(poly.iter().copied(), &[] as &[u32], &mut tri);
+    tri
 }
 
 /// A house's interior: its template's when one fits (`--house-plans`), else the open plan.
@@ -188,6 +402,210 @@ pub struct KitEntry {
     pub ring: Vec<[f64; 2]>,
     /// Its floors and stairs.
     pub interior: Interior,
+    /// (`--doelger-blueprint`) Optional street-facing wrought-iron entry gate (Sunset tunnel arch).
+    pub entry_gate: Option<eo_kit::doors::EntryGate>,
+}
+
+fn sloped_walk_quad(out: &mut Vec<Tri>, p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], p3: [f64; 3]) {
+    let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+    let ny = e1[2] * e2[0] - e1[0] * e2[2];
+    if ny >= 0.0 {
+        out.push([p0, p1, p2]);
+        out.push([p0, p2, p3]);
+    } else {
+        out.push([p0, p2, p1]);
+        out.push([p0, p3, p2]);
+    }
+}
+
+/// Emit smooth continuous walkable stair ramps (matching `subway_deck.rs` subway stairs &
+/// escalators) for a slice of stepped `BasisBox` risers so the Rapier capsule glides up and
+/// down without single-tick autostep teleports, kerb-lift hovers, or descent airborne drops.
+/// Visual steps remain crisp and stepped; `KitEntry::stair_tread_at` exposes exact tread tops.
+fn emit_stair_ramps(walk: &mut Vec<Tri>, barrier: &mut Vec<Tri>, steps: &[BasisBox], floor_fallback: Option<f64>) {
+    if steps.is_empty() {
+        return;
+    }
+    let emit_box = |walk: &mut Vec<Tri>, barrier: &mut Vec<Tri>, p: &BasisBox| {
+        let c = |s: f64, w: f64| -> [f64; 2] {
+            let (x, z) = p.basis.at(s, w);
+            [x, z]
+        };
+        let (a, b2, c2, d) = (c(p.s0, p.w0), c(p.s1, p.w0), c(p.s1, p.w1), c(p.s0, p.w1));
+        flat(walk, &[a, b2, c2, d], p.y1);
+        for (e0, e1) in [(a, b2), (b2, c2), (c2, d), (d, a)] {
+            quad(barrier, e0, e1, p.y0, p.y1);
+        }
+    };
+    // Partition into contiguous ascending flights.
+    let mut flights: Vec<Vec<&BasisBox>> = Vec::new();
+    for st in steps {
+        let new_flight = match flights.last().and_then(|f| f.last()) {
+            None => true,
+            Some(prev) => {
+                let dy = st.y1 - prev.y1;
+                let same_basis = (st.basis.origin[0] - prev.basis.origin[0]).abs() < 1e-4
+                    && (st.basis.origin[1] - prev.basis.origin[1]).abs() < 1e-4
+                    && (st.basis.u[0] - prev.basis.u[0]).abs() < 1e-4;
+                !same_basis || dy <= 0.02 || dy > 0.35
+            }
+        };
+        if new_flight {
+            flights.push(vec![st]);
+        } else {
+            flights.last_mut().unwrap().push(st);
+        }
+    }
+    for fl in flights {
+        if fl.len() < 2 {
+            emit_box(walk, barrier, fl[0]);
+            continue;
+        }
+        let first = fl[0];
+        let last = fl[fl.len() - 1];
+        let bs = first.basis;
+        let pt = |s: f64, w: f64, y: f64| -> [f64; 3] {
+            let (x, z) = bs.at(s, w);
+            [x, y, z]
+        };
+        let xz = |s: f64, w: f64| -> [f64; 2] {
+            let (x, z) = bs.at(s, w);
+            [x, z]
+        };
+        let y_bot = floor_fallback.map_or(first.y0, |f| first.y0.max(f));
+        let y_top = last.y1;
+
+        // Exterior stoop-steps all share `w0 = -depth` while `w1` recedes monotonically inward.
+        let nested_w = (first.w0 - last.w0).abs() < 0.02 && (first.w1 - last.w1).abs() > 0.15;
+        if nested_w {
+            let sign = (last.w1 - first.w1).signum();
+            let w_bot = first.w1 - sign * 0.08;
+            let w_top_raw = last.w1 + sign * 0.12;
+            let w_top = if sign < 0.0 { w_top_raw.max(last.w0) } else { w_top_raw.min(last.w0) };
+            let (s0, s1) = (first.s0.min(last.s0), first.s1.max(last.s1));
+            sloped_walk_quad(walk, pt(s0, w_bot, y_bot), pt(s1, w_bot, y_bot), pt(s1, w_top, y_top), pt(s0, w_top, y_top));
+            if (w_top - last.w0).abs() > 0.02 {
+                let (la, lb) = (last.w0.min(w_top), last.w0.max(w_top));
+                flat(walk, &[xz(s0, la), xz(s1, la), xz(s1, lb), xz(s0, lb)], y_top);
+            }
+            continue;
+        }
+
+        // Non-overlapping interior treads: climb either along `s` or along `w`.
+        let ds = (last.s0 + last.s1) * 0.5 - (first.s0 + first.s1) * 0.5;
+        let dw = (last.w0 + last.w1) * 0.5 - (first.w0 + first.w1) * 0.5;
+        if ds.abs() >= dw.abs() && ds.abs() > 0.15 {
+            let sign = ds.signum();
+            let first_front = if sign > 0.0 { first.s0 } else { first.s1 };
+            let last_front = if sign > 0.0 { last.s0 } else { last.s1 };
+            let last_back = if sign > 0.0 { last.s1 } else { last.s0 };
+            let s_bot = first_front - sign * 0.10;
+            let s_top_raw = last_front + sign * 0.12;
+            let s_top = if sign > 0.0 { s_top_raw.min(last_back) } else { s_top_raw.max(last_back) };
+            let (w0, w1) = (first.w0.min(last.w0), first.w1.max(last.w1));
+            sloped_walk_quad(walk, pt(s_bot, w0, y_bot), pt(s_bot, w1, y_bot), pt(s_top, w1, y_top), pt(s_top, w0, y_top));
+            if (last_back - s_top).abs() > 0.01 {
+                let (la, lb) = (s_top.min(last_back), s_top.max(last_back));
+                flat(walk, &[xz(la, w0), xz(lb, w0), xz(lb, w1), xz(la, w1)], y_top);
+            }
+            quad(barrier, xz(s_bot, w0), xz(last_back, w0), y_bot, y_bot + (y_top - y_bot) * 0.35);
+            quad(barrier, xz(s_bot, w1), xz(last_back, w1), y_bot, y_bot + (y_top - y_bot) * 0.35);
+        } else if dw.abs() > 0.15 {
+            let sign = dw.signum();
+            let first_front = if sign > 0.0 { first.w0 } else { first.w1 };
+            let last_front = if sign > 0.0 { last.w0 } else { last.w1 };
+            let last_back = if sign > 0.0 { last.w1 } else { last.w0 };
+            let w_bot = first_front - sign * 0.10;
+            let w_top_raw = last_front + sign * 0.12;
+            let w_top = if sign > 0.0 { w_top_raw.min(last_back) } else { w_top_raw.max(last_back) };
+            let (s0, s1) = (first.s0.min(last.s0), first.s1.max(last.s1));
+            sloped_walk_quad(walk, pt(s0, w_bot, y_bot), pt(s1, w_bot, y_bot), pt(s1, w_top, y_top), pt(s0, w_top, y_top));
+            if (last_back - w_top).abs() > 0.01 {
+                let (la, lb) = (w_top.min(last_back), w_top.max(last_back));
+                flat(walk, &[xz(s0, la), xz(s1, la), xz(s1, lb), xz(s0, lb)], y_top);
+            }
+            quad(barrier, xz(s0, w_bot), xz(s0, last_back), y_bot, y_bot + (y_top - y_bot) * 0.35);
+            quad(barrier, xz(s1, w_bot), xz(s1, last_back), y_bot, y_bot + (y_top - y_bot) * 0.35);
+        } else {
+            for p in fl {
+                emit_box(walk, barrier, p);
+            }
+        }
+    }
+}
+
+impl KitEntry {
+    /// Query the exact physical visual tread surface underneath `(wx, wz)` near `ref_y` across
+    /// both exterior porch stairs (`door.steps`) and interior flights (`interior.steps`).
+    pub fn stair_tread_at(&self, wx: f64, wz: f64, ref_y: f64) -> Option<StairTreadSample> {
+        let mut best: Option<StairTreadSample> = None;
+        let pad = 0.04;
+        // 1. Exterior porch steps (nested `w0 = -depth`, take highest `y1` containing `(s, w)`).
+        if !self.door.steps.is_empty() {
+            let tread_depth = if self.door.steps.len() >= 2 {
+                (self.door.steps[0].w1 - self.door.steps[1].w1).abs().clamp(0.22, 0.34)
+            } else {
+                0.26
+            };
+            let riser_h = if self.door.steps.len() >= 2 {
+                (self.door.steps[1].y1 - self.door.steps[0].y1).abs().clamp(0.14, 0.22)
+            } else {
+                0.19
+            };
+            for st in &self.door.steps {
+                if (st.y1 - ref_y).abs() > 0.75 {
+                    continue;
+                }
+                let bs = st.basis;
+                let s = (wx - bs.origin[0]) * bs.u[0] + (wz - bs.origin[1]) * bs.u[1];
+                let w = (wx - bs.origin[0]) * bs.n[0] + (wz - bs.origin[1]) * bs.n[1];
+                if s >= st.s0 - pad && s <= st.s1 + pad && w >= st.w0 - pad && w <= st.w1 + pad {
+                    if best.is_none_or(|b| st.y1 > b.tread_y) {
+                        let cw = (st.w1 - tread_depth * 0.5).max(st.w0 + 0.12);
+                        let (cx, cz) = bs.at(s.clamp(st.s0 + 0.08, st.s1 - 0.08), cw);
+                        best = Some(StairTreadSample {
+                            tread_y: st.y1,
+                            tread_depth,
+                            riser_h,
+                            tread_center_xz: [cx, cz],
+                        });
+                    }
+                }
+            }
+        }
+        // 2. Interior staircase steps (non-overlapping per-tread boxes).
+        if !self.interior.steps.is_empty() {
+            let riser_h = self
+                .interior
+                .steps
+                .windows(2)
+                .map(|w| (w[1].y1 - w[0].y1).abs())
+                .find(|&d| d > 0.05 && d < 0.30)
+                .unwrap_or(0.185);
+            for st in &self.interior.steps {
+                if (st.y1 - ref_y).abs() > 0.75 {
+                    continue;
+                }
+                let bs = st.basis;
+                let s = (wx - bs.origin[0]) * bs.u[0] + (wz - bs.origin[1]) * bs.u[1];
+                let w = (wx - bs.origin[0]) * bs.n[0] + (wz - bs.origin[1]) * bs.n[1];
+                if s >= st.s0 - pad && s <= st.s1 + pad && w >= st.w0 - pad && w <= st.w1 + pad {
+                    let tread_depth = (st.s1 - st.s0).min(st.w1 - st.w0).clamp(0.22, 0.34);
+                    if best.is_none_or(|b| (st.y1 - ref_y).abs() < (b.tread_y - ref_y).abs()) {
+                        let (cx, cz) = bs.at((st.s0 + st.s1) * 0.5, (st.w0 + st.w1) * 0.5);
+                        best = Some(StairTreadSample {
+                            tread_y: st.y1,
+                            tread_depth,
+                            riser_h,
+                            tread_center_xz: [cx, cz],
+                        });
+                    }
+                }
+            }
+        }
+        best
+    }
 }
 
 pub(crate) fn quad(out: &mut Vec<Tri>, a: [f64; 2], b: [f64; 2], y0: f64, y1: f64) {
@@ -439,6 +857,40 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     // porch); a house whose entry storey is its top storey, to the roof
     let (storeys, _) = storey_floors(&planned.plan, &door, floor);
     let recess_top = storeys.iter().copied().find(|y| *y > sill + 1.0).unwrap_or(top).min(top);
+    let inner = interior_of(&planned, &door, floor, &ring, b);
+    // (`--doelger-blueprint`) Detect a Tunnel Entry house where the upper living room spans over
+    // the front tunnel vestibule (`y >= sill`, `w > tunnel_void_front_w`) ahead of the open-sky
+    // stair lightwell. In that case the front mouth & cheek walls over the vestibule stop at
+    // `sill`, while the upper front wall above `sill` closes the living room to the street.
+    let tunnel_void_front_w: Option<f64> = inner
+        .rooms
+        .iter()
+        .filter(|r| r.storey >= 1 && r.floor_y >= sill - 0.15 && r.kind != "stair" && r.kind != "landing")
+        .filter(|r| r.rect[1] > rs0 + 0.25 && r.rect[0] < rs1 - 0.25 && r.rect[3] > w_leaf + 0.5)
+        .map(|r| r.rect[2])
+        .reduce(f64::min);
+    let mouth_recess_top = if tunnel_void_front_w.is_some() { sill.min(recess_top) } else { recess_top };
+    // Detect a front projecting walk-in bay window on the entry storey (`y >= sill`) so the front
+    // exterior collision wall opens across the bay mouth and closes along the bay glass facets.
+    let front_bay_cut: Option<(f64, f64, f64)> = if house_interior_detail() && !inner.bay_glass_facets.is_empty() {
+        let mut bs0 = f64::INFINITY;
+        let mut bs1 = f64::NEG_INFINITY;
+        for f in &inner.bay_glass_facets {
+            let (s_a, w_a) = (s_of(f.p0), w_of(f.p0));
+            let (s_b, w_b) = (s_of(f.p1), w_of(f.p1));
+            if w_a.max(w_b) > 0.10 && f.y1 > sill + 0.5 {
+                bs0 = bs0.min(s_a.min(s_b));
+                bs1 = bs1.max(s_a.max(s_b));
+            }
+        }
+        if bs1.is_finite() && bs1 - bs0 > 1.0 {
+            Some((bs0 + 0.06, bs1 - 0.06, sill))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let (mut walk, mut barrier) = (vec![], vec![]);
     // the outline's walls, open across the recess's mouth; the mouth's wall line
     let mut mouth_w: Option<f64> = None;
@@ -460,65 +912,161 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
             continue;
         }
         mouth_w = Some(mouth_w.map_or((wa + wc) / 2.0, |m: f64| m.max((wa + wc) / 2.0)));
-        // the pieces of the edge outside [rs0, rs1] (by s, on the edge itself)
+        // the pieces of the edge outside [rs0, rs1] and (when open) the ground-floor garage opening
+        // and (when walk-in bay projects ahead of the wall) the upper-storey bay window portal
         let point = |s: f64| {
             let t = ((s - sa) / (sc - sa)).clamp(0.0, 1.0);
             [a[0] + dx * t, a[1] + dz * t]
         };
         let (lo, hi) = (sa.min(sc), sa.max(sc));
-        if lo < rs0 {
-            quad(&mut barrier, point(lo), point(rs0), foot, top);
-        }
-        if hi > rs1 {
-            quad(&mut barrier, point(rs1), point(hi), foot, top);
-        }
-        // the front wall over the recess's mouth, from its top up
-        if recess_top < top {
-            quad(&mut barrier, point(lo.max(rs0)), point(hi.min(rs1)), recess_top, top);
+        let garage_cut = inner
+            .garage_opening
+            .as_ref()
+            .filter(|_| house_interior_detail())
+            .map(|g| (g.s0.max(lo), g.s1.min(hi), g.y1.min(top)))
+            .filter(|(g0, g1, _)| g1 - g0 > 1.5);
+        let bay_cut = front_bay_cut
+            .map(|(b0, b1, by0)| (b0.max(lo), b1.min(hi), by0))
+            .filter(|(b0, b1, _)| b1 - b0 > 1.0);
+        let mut emit_upper = |u0: f64, u1: f64, y_lo: f64| {
+            if u1 <= u0 + 0.01 || y_lo >= top {
+                return;
+            }
+            if let Some((b0, b1, by0)) = bay_cut {
+                if b0 < u1 && b1 > u0 && by0 < top {
+                    if u0 < b0 {
+                        quad(&mut barrier, point(u0), point(b0), y_lo, top);
+                    }
+                    if b1 < u1 {
+                        quad(&mut barrier, point(b1), point(u1), y_lo, top);
+                    }
+                    if by0 > y_lo + 0.01 {
+                        quad(&mut barrier, point(u0.max(b0)), point(u1.min(b1)), y_lo, by0);
+                    }
+                    return;
+                }
+            }
+            quad(&mut barrier, point(u0), point(u1), y_lo, top);
+        };
+        let mut wall_span = |a_s: f64, b_s: f64| {
+            if b_s <= a_s + 0.01 {
+                return;
+            }
+            if let Some((g0, g1, gy1)) = garage_cut {
+                if g0 < b_s && g1 > a_s {
+                    if a_s < g0 {
+                        emit_upper(a_s, g0, foot);
+                    }
+                    if g1 < b_s {
+                        emit_upper(g1, b_s, foot);
+                    }
+                    if gy1 < top {
+                        emit_upper(a_s.max(g0), b_s.min(g1), gy1);
+                    }
+                    return;
+                }
+            }
+            emit_upper(a_s, b_s, foot);
+        };
+        wall_span(lo, rs0.min(hi));
+        wall_span(rs1.max(lo), hi);
+        // the front wall over the recess's mouth, from its top up (for tunnel entries, from `sill` up!)
+        if mouth_recess_top < top {
+            quad(&mut barrier, point(lo.max(rs0)), point(hi.min(rs1)), mouth_recess_top, top);
         }
     }
     let mouth_w = mouth_w.unwrap_or(0.0);
+    // Close the perimeter of any projecting front walk-in bay window along its glass facets so
+    // players can step inside the curved/canted bay without walking out into thin air.
+    if front_bay_cut.is_some() {
+        for f in &inner.bay_glass_facets {
+            if w_of(f.p0).max(w_of(f.p1)) > 0.05 && f.y1 > sill + 0.5 {
+                quad(&mut barrier, f.p0, f.p1, sill, top);
+            }
+        }
+    }
+    // Flat walkable/driveable apron across the open garage door mouth so cars & walkers enter smoothly.
+    if house_interior_detail()
+        && let Some(g) = &inner.garage_opening
+    {
+        flat(
+            &mut walk,
+            &[at(g.s0, mouth_w - 0.6), at(g.s1, mouth_w - 0.6), at(g.s1, mouth_w + 1.2), at(g.s0, mouth_w + 1.2)],
+            floor,
+        );
+    }
     // the recess: cheeks, the leaf's wall open across the doorway, its floor
     if mouth_w - w_leaf > 0.05 {
-        quad(&mut barrier, at(rs0, mouth_w), at(rs0, w_leaf), foot, recess_top);
-        quad(&mut barrier, at(rs1, mouth_w), at(rs1, w_leaf), foot, recess_top);
+        let emit_cheek = |barrier: &mut Vec<Tri>, s_cheek: f64, w_hi: f64, w_lo: f64, y_top: f64, allow_l0_doors: bool| {
+            if w_hi <= w_lo + 0.02 || y_top <= foot + 0.02 {
+                return;
+            }
+            if !allow_l0_doors {
+                quad(barrier, at(s_cheek, w_hi), at(s_cheek, w_lo), foot, y_top);
+                return;
+            }
+            // Cut ground-floor interior doors (e.g., tunnel vestibule -> tandem garage side door)
+            // cleanly through the lower cheek wall while keeping the header above the doorway closed.
+            let mut cuts: Vec<(f64, f64)> = inner
+                .doors
+                .iter()
+                .filter(|d| d.storey == 0 && d.along_s && (d.at[0] - s_cheek).abs() < 0.32 && d.at[1] > w_lo && d.at[1] < w_hi)
+                .map(|d| ((d.at[1] - d.width * 0.5).max(w_lo), (d.at[1] + d.width * 0.5).min(w_hi)))
+                .filter(|(a, b)| b - a > 0.25)
+                .collect();
+            if cuts.is_empty() {
+                quad(barrier, at(s_cheek, w_hi), at(s_cheek, w_lo), foot, y_top);
+                return;
+            }
+            cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let door_head = (floor + 2.05).min(y_top);
+            let mut cur = w_lo;
+            for (c0, c1) in cuts {
+                if c0 > cur + 0.02 {
+                    quad(barrier, at(s_cheek, c0), at(s_cheek, cur), foot, y_top);
+                }
+                if door_head < y_top - 0.02 {
+                    quad(barrier, at(s_cheek, c1), at(s_cheek, c0), door_head, y_top);
+                }
+                cur = cur.max(c1);
+            }
+            if w_hi > cur + 0.02 {
+                quad(barrier, at(s_cheek, w_hi), at(s_cheek, cur), foot, y_top);
+            }
+        };
+        if let Some(wf) = tunnel_void_front_w {
+            let wf_clamped = wf.clamp(w_leaf + 0.05, mouth_w - 0.05);
+            // Front covered tunnel vestibule: cheek stops at `sill` so L1 living room spans freely over it!
+            emit_cheek(&mut barrier, rs0, mouth_w, wf_clamped, sill.min(recess_top), true);
+            emit_cheek(&mut barrier, rs1, mouth_w, wf_clamped, sill.min(recess_top), true);
+            // Open-sky stair lightwell behind the tunnel overhang: cheek rises to `recess_top`.
+            emit_cheek(&mut barrier, rs0, wf_clamped, w_leaf, recess_top, false);
+            emit_cheek(&mut barrier, rs1, wf_clamped, w_leaf, recess_top, false);
+        } else {
+            emit_cheek(&mut barrier, rs0, mouth_w, w_leaf, recess_top, true);
+            emit_cheek(&mut barrier, rs1, mouth_w, w_leaf, recess_top, true);
+        }
         flat(&mut walk, &[at(rs0, w_leaf), at(rs1, w_leaf), at(rs1, mouth_w + MOUTH_APRON_M), at(rs0, mouth_w + MOUTH_APRON_M)], floor);
     }
     quad(&mut barrier, at(rs0, w_leaf), at(door.s0, w_leaf), foot, recess_top);
     quad(&mut barrier, at(door.s1, w_leaf), at(rs1, w_leaf), foot, recess_top);
     quad(&mut barrier, at(door.s0, w_leaf), at(door.s1, w_leaf), door.y1, recess_top);
     quad(&mut barrier, at(door.s0, w_leaf), at(door.s1, w_leaf), foot, sill);
-    // the steps: tops to walk on, faces to meet
-    for p in &door.steps {
-        let pb = p.basis;
-        let c = |s: f64, w: f64| -> [f64; 2] {
-            let (x, z) = pb.at(s, w);
-            [x, z]
-        };
-        let (a, b2, c2, d) = (c(p.s0, p.w0), c(p.s1, p.w0), c(p.s1, p.w1), c(p.s0, p.w1));
-        flat(&mut walk, &[a, b2, c2, d], p.y1);
-        for (e0, e1) in [(a, b2), (b2, c2), (c2, d), (d, a)] {
-            quad(&mut barrier, e0, e1, p.y0, p.y1);
-        }
-    }
-    // inside: a floor at every storey and the stairs between them
-    let inner = interior_of(&planned, &door, floor, &ring, b);
+    // Exterior steps: smooth walkable stair ramp (matching subway escalators/stairs) so the
+    // character glides seamlessly without single-tick autostep teleports or descent drops.
+    let door_step_boxes: Vec<BasisBox> = door
+        .steps
+        .iter()
+        .map(|p| BasisBox { basis: p.basis, s0: p.s0, s1: p.s1, y0: p.y0, y1: p.y1, w0: p.w0, w1: p.w1 })
+        .collect();
+    emit_stair_ramps(&mut walk, &mut barrier, &door_step_boxes, Some(floor));
+    // inside: a floor at every storey and smooth walkable stair ramps between them
     for (y, polys) in &inner.floors {
         for p in polys {
             flat(&mut walk, p, *y);
         }
     }
-    for st in &inner.steps {
-        let c = |s: f64, w: f64| -> [f64; 2] {
-            let (x, z) = st.basis.at(s, w);
-            [x, z]
-        };
-        let (a, b2, c2, d) = (c(st.s0, st.w0), c(st.s1, st.w0), c(st.s1, st.w1), c(st.s0, st.w1));
-        flat(&mut walk, &[a, b2, c2, d], st.y1);
-        for (e0, e1) in [(a, b2), (b2, c2), (c2, d), (d, a)] {
-            quad(&mut barrier, e0, e1, st.y0, st.y1);
-        }
-    }
+    emit_stair_ramps(&mut walk, &mut barrier, &inner.steps, None);
     // (`--house-plans`) the partitions and the open leaves: their sides to meet
     for bx in inner.walls.iter().chain(&inner.leaves) {
         let c = |s: f64, w: f64| -> [f64; 2] {
@@ -540,6 +1088,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     let tip = [leaf_mid[0] - hx, leaf_mid[1] - hz];
     let turned = [tip[1], -tip[0]]; // a positive quarter turn about +y: (x, z) -> (z, -x)
     let swing = if turned[0] * -bs.n[0] + turned[1] * -bs.n[1] >= 0.0 { 1.0 } else { -1.0 };
+    let entry_gate = eo_kit::doors::entry_gate(&planned.plan);
     Some(KitEntry {
         building: b,
         floor,
@@ -557,5 +1106,6 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         ring,
         door,
         interior: inner,
+        entry_gate,
     })
 }

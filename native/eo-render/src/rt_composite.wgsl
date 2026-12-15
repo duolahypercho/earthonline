@@ -597,7 +597,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
             // Inside a sealed interior cut outdoor sky ambient so shelves, benches & niches stay rich.
             let inside = smoothstep(0.05, 0.35, in_box);
-            let amb_scale = mix(1.0, mix(0.18, 0.85, sky_vis), inside);
+            var amb_scale = mix(1.0, mix(0.18, 0.85, sky_vis), inside);
+// sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+            // (`--house-cycles-pbr`) Tighten residual fake ambient floor in deep interior recesses
+            // (down to 0.06) so room shading is sculpted by real traced GI bounce + contact AO.
+            amb_scale = mix(1.0, mix(0.06, 0.55, sky_vis), inside);
 // sf:end
 // sf:DYNAMIC_LIGHTING|ENCLOSED_LIGHT|SOURCE_LIGHTING+
             // An opaque miss through the portal can see sky. A confirmed hit
@@ -692,7 +696,10 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         let blend_w = ddgi.a * dist_fade;
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let inside_rc = smoothstep(0.05, 0.35, in_box);
-                        let amb_scale = mix(1.0, 0.22, inside_rc);
+                        var amb_scale = mix(1.0, 0.22, inside_rc);
+// sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING&HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+                        amb_scale = mix(1.0, 0.06, inside_rc);
+// sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let ddgi_e = ddgi.rgb + look.ambient.xyz * amb_scale;
                         let blend_w = mix(0.65, 0.45, inside_rc) * ddgi.a * dist_fade;
 // sf:RADIANCE_CACHE+
@@ -715,12 +722,20 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         let fade = (1.0 - lk_smooth(rc_view.refl.z, rc_view.refl.w, vd)) * rc_view.refl.y;
         let is_glass = rc_view.refl.x > 0.5 && gn.a >= RC_GLASS_ALPHA;
         var rc_skip_refl = false;
-// sf:INTERIOR_VOLUMES_ALL+
+// sf:INTERIOR_VOLUMES_ALL&!HOUSE_CYCLES_PBR_ALL+
         // Prevent half-res floor reflections from bleeding across perpendicular seams onto
         // vertical/sloped brushed stainless doors, portals & walls inside sky-sealed interiors.
         if (!is_glass && in_box > 0.5 && n_up.y < 0.70) {
             rc_skip_refl = textureLoad(rc_gb_c, p, 0).a >= 0.10;
         }
+// sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
+        // Prevent half-res floor reflections from bleeding onto rough vertical indoor walls,
+        // while keeping smooth mirrors (`< 0.10`) and above-grade glazed ceramic/porcelain (`< 0.18`) traced.
+        if (!is_glass && in_box > 0.5 && n_up.y < 0.70) {
+            let hc_r_lim = select(0.10, 0.18, (rel.y + look.cam_pos.y) >= 0.0);
+            rc_skip_refl = textureLoad(rc_gb_c, p, 0).a >= hc_r_lim;
+        }
+// sf:INTERIOR_VOLUMES_ALL+
         // Let underground honed station floors (`SF_STATION_PATINA`, `world.y < 0.0`) keep
         // full-res textured SSR + local parallax corridor cubemap probes (`gc.rgb`) unless
         // `--hybrid-reflect` drives unified SSR-first + RT-fallback reflections directly.
@@ -787,14 +802,30 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                 let wax_f = 0.09 + 0.32 * pow(1.0 - nv_c, 3.2);
                 gd_eff = mix(gd.rgb, max(gd.rgb, vec3<f32>(wax_f)), floor_coat);
             }
+// sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+            // (`--house-cycles-pbr`) Keep crisp glazed porcelain/tile Fresnel response on vertical/curved
+            // indoor surfaces (`gc.a < 0.18`) while preserving full-strength silvered mirror RT reflections.
+            let hc_in = smoothstep(0.05, 0.30, in_box);
+            if (!is_glass && hc_in > 0.001 && gc.a >= 0.0 && gc.a < 0.18) {
+                let nv_hc = clamp(dot(n_c, normalize(-rel)), 0.0, 1.0);
+                let hc_glaze_f = 0.04 + 0.96 * pow(1.0 - nv_hc, 5.0);
+                let hc_glaze_w = hc_in * (1.0 - smoothstep(0.08, 0.18, gc.a)) * (1.0 - floor_coat);
+                gd_eff = mix(gd_eff, max(gd_eff, vec3<f32>(hc_glaze_f)), hc_glaze_w * 0.65);
+            }
+// sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
             let traced = gd_eff * s.v.rgb;
 // sf:end
             // `gc.rgb` carries only `indirect_s` (env IBL + SSR + glass coat) from `look_light.wgsl`
             // — never `local_lit` / `sky_cine_streaks` — so swapping `gc.rgb` for `traced` replaces
             // SSR cleanly without double-counting while leaving wet-asphalt GGX streaks 100% additive.
-// sf:SURFACE_LIGHTING+
+// sf:SURFACE_LIGHTING&!HOUSE_CYCLES_PBR_ALL+
             let limit = rc_view.misc.y - 1.;
             let trace_fraction = select(rc_ray_weight(gc.a, limit), 1., is_glass || gc.a < 0. || limit <= 0.);
+            add += fade * trace_fraction * (traced - gc.rgb);
+// sf:SURFACE_LIGHTING&HOUSE_CYCLES_PBR_ALL+
+            let limit = rc_view.misc.y - 1.;
+            let hc_mirror_full = !is_glass && in_box > 0.05 && gc.a >= 0.0 && gc.a < 0.10;
+            let trace_fraction = select(rc_ray_weight(gc.a, limit), 1., is_glass || gc.a < 0. || limit <= 0. || hc_mirror_full);
             add += fade * trace_fraction * (traced - gc.rgb);
 // sf:SURFACE_LIGHTING-
             add = add + fade * (traced - gc.rgb);

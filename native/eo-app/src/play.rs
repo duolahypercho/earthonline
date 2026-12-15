@@ -2042,6 +2042,8 @@ fn play_look_defaults_with(
         a.look.interior_volumes |= volumes;
         a.look.station_patina = patina;
         a.look.station_gi = patina && station_gi;
+    } else if eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail() {
+        a.look.interior_volumes |= volumes;
     }
     // 14. Waterfront corridor architectural fidelity, citywide transit island architecture,
     //     civic plaza furniture, and clear-glass arcade storefront depth (`--no-<feature>` kill switches).
@@ -2721,7 +2723,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         // Start far enough before the steepest stretch that the path crosses
         // several blocks on the level and then climbs it.
         let lead = if driving { 500.0 } else { 450.0 };
-        let frames = replay.as_ref().map(|r| r.frames.len()).or(opts.frames).unwrap_or(if keyboard_drive { 390 } else if hero_showcase || npc_gait_showcase { 360 } else if crossing { 180 } else if access_path { ACCESS_FRAMES } else if walk_in { 1500 } else if dock_to_helm { 420 } else if boat_access || npc_turn { 150 } else if npc_driver { 90 } else if bicycle_ride { bicycle_bench::FRAMES } else if bicycle_mount { 220 } else if driving { 3600 } else { 7200 });
+        let frames = replay.as_ref().map(|r| r.frames.len()).or(opts.frames).unwrap_or(if keyboard_drive { 390 } else if hero_showcase || npc_gait_showcase { 360 } else if crossing { 180 } else if access_path { ACCESS_FRAMES } else if walk_in { 2650 } else if dock_to_helm { 420 } else if boat_access || npc_turn { 150 } else if npc_driver { 90 } else if bicycle_ride { bicycle_bench::FRAMES } else if bicycle_mount { 220 } else if driving { 3600 } else { 7200 });
         let cabin_timer = cabin_count.and_then(|_| boarding_bench::CabinTimer::new(&gpu_state.as_ref()?.0, frames));
         let path = from_arc(&path, (steep_s - lead).max(0.0));
         let (mut cw, _door) = collision_world(&world, opts.collision_threads, args.landmark_access)?;
@@ -2940,13 +2942,36 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let mut max_door = [0.0f32; 2];
         let mut got_in = false;
         // (`house_walk_in`) the doors' controller and the frame the body first stood inside
-        let mut kit_doors = walk_in.then(crate::kit_doors::KitDoors::default);
+        let mut house_interact = (walk_in && eo_render::enterable::house_interior_detail())
+            .then(|| world.stucco_house_dynamic.clone().map(crate::house_interact::HouseInteraction::new))
+            .flatten();
+        let mut kit_doors = walk_in.then(|| {
+            let mut kd = crate::kit_doors::KitDoors::default();
+            if let Some(sh) = &world.stucco_house {
+                kd.set_extra_boxes(sh.building, &sh.colliders);
+                if house_interact.is_some() {
+                    kd.set_manual_only(sh.building, true);
+                }
+            }
+            kd
+        });
+        let mut garage_stage: u8 = 0; // 0 = walk to wall button, 1 = press button, 2 = watch garage door open
+        let mut garage_btn_pause: usize = 0;
+        let mut garage_opened_at: Option<usize> = None;
+        let mut door_wait = false;
         let mut inside_at: Option<usize> = None;
-        // (`house_walk_in`) once in: to the stair, up it, then a look round the room above
-        // (its waypoints, the next one, the frame it was done, the floor above's height)
-        let stair = walk_entry.as_ref().and_then(crate::kit_doors::stair_route);
+        // (`house_walk_in`) once in: tour the living room (with a standing showcase pause), dining room,
+        // and down/up the interior flight to the next storey, routing cleanly around placed furniture.
+        let obs = world.stucco_house.as_ref().map_or(&[][..], |sh| sh.colliders.as_slice());
+        let stair = walk_entry.as_ref().and_then(|e| crate::kit_doors::tour_route(e, obs));
         let mut stair_next = 0usize;
+        let mut stand_pause = 0usize;
+        let mut stand_paused_once = false;
         let mut stair_done: Option<usize> = None;
+        let mut showcase_zone: Option<i32> = None;
+        let mut showcase_eye = DVec3::ZERO;
+        let mut showcase_target = DVec3::ZERO;
+        let mut showcase_feet = DVec3::ZERO;
         let mut in_room_frames = 0usize;
         let mut entry_handoff = None;
         let mut traffic = Default::default();
@@ -2997,23 +3022,137 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             } else if access_path {
                 StepInput { vehicle_toggle: i == ACCESS_ENTER || i == ACCESS_EXIT, handbrake: true, ..Default::default() }
             } else if walk_in {
-                if let (Some(_), Some((route, _))) = (inside_at, stair.as_ref()) {
-                    // inside: walk the stair's waypoints, then turn on the spot (a quarter turn a second)
+                door_wait = false;
+                if let (Some(hi), Some(kd)) = (house_interact.as_mut(), kit_doors.as_mut()) {
+                    door_wait = hi.script_open_nearby_doors(prior, kd);
+                }
+                if let (Some(_), Some(tour)) = (inside_at, stair.as_ref()) {
+                    // inside: walk furniture-clear waypoints, pause briefly standing cleanly in the living room
+                    // (lighting the fireplace), then continue through closed interior doors & down the stairs
+                    // before walking up to the garage wall button and pressing it to roll up the garage door!
                     let p = player.position(&cw);
-                    while stair_next < route.len() && (route[stair_next][0] - p.x).hypot(route[stair_next][1] - p.z) < 0.35 {
-                        stair_next += 1;
-                    }
-                    if stair_next < route.len() {
-                        player.yaw = (route[stair_next][0] - p.x).atan2(route[stair_next][1] - p.z);
-                        StepInput { move_y: 1.0, ..Default::default() }
-                    } else {
-                        stair_done.get_or_insert(i);
-                        player.yaw += std::f64::consts::FRAC_PI_2 * dt;
+                    if door_wait {
                         StepInput::default()
+                    } else if stand_pause > 0 {
+                        stand_pause -= 1;
+                        let target_yaw = if stand_pause > 46
+                            && let Some(fp) = house_interact.as_ref().and_then(|hi| hi.fireplace_world_pos())
+                        {
+                            (fp.x - p.x).atan2(fp.z - p.z)
+                        } else {
+                            tour.stand_yaw
+                        };
+                        if stand_pause == 62
+                            && let Some(hi) = house_interact.as_mut()
+                        {
+                            hi.script_light_fireplace();
+                        }
+                        let mut diff = target_yaw - player.yaw;
+                        while diff > std::f64::consts::PI {
+                            diff -= std::f64::consts::TAU;
+                        }
+                        while diff < -std::f64::consts::PI {
+                            diff += std::f64::consts::TAU;
+                        }
+                        player.yaw += diff.clamp(-4.2 * dt, 4.2 * dt);
+                        StepInput::default()
+                    } else {
+                        while stair_next < tour.waypoints.len() && (tour.waypoints[stair_next][0] - p.x).hypot(tour.waypoints[stair_next][1] - p.z) < 0.35 {
+                            if !stand_paused_once && tour.stand_index == Some(stair_next) {
+                                stand_paused_once = true;
+                                stand_pause = 78;
+                                stair_next += 1;
+                                break;
+                            }
+                            stair_next += 1;
+                        }
+                        if stand_pause > 0 {
+                            StepInput::default()
+                        } else if stair_next < tour.waypoints.len() {
+                            player.yaw = (tour.waypoints[stair_next][0] - p.x).atan2(tour.waypoints[stair_next][1] - p.z);
+                            StepInput { move_y: 1.0, ..Default::default() }
+                        } else {
+                            let done_at = *stair_done.get_or_insert(i);
+                            if eo_render::enterable::house_interior_detail() {
+                                if let Some(hi) = house_interact.as_mut()
+                                    && let Some((wb_stand, wb_yaw)) = hi.wall_button_stand_pose()
+                                {
+                                    match garage_stage {
+                                        0 => {
+                                            let dist = (wb_stand.x - p.x).hypot(wb_stand.z - p.z);
+                                            if dist > 0.24 {
+                                                player.yaw = (wb_stand.x - p.x).atan2(wb_stand.z - p.z);
+                                                StepInput { move_y: 1.0, ..Default::default() }
+                                            } else {
+                                                garage_stage = 1;
+                                                garage_btn_pause = 44;
+                                                StepInput::default()
+                                            }
+                                        }
+                                        1 => {
+                                            let mut diff = wb_yaw - player.yaw;
+                                            while diff > std::f64::consts::PI {
+                                                diff -= std::f64::consts::TAU;
+                                            }
+                                            while diff < -std::f64::consts::PI {
+                                                diff += std::f64::consts::TAU;
+                                            }
+                                            player.yaw += diff.clamp(-4.2 * dt, 4.2 * dt);
+                                            if garage_btn_pause == 34 {
+                                                hi.press_garage_wall_button();
+                                                println!("house_walk_in: pressed garage wall button at frame {i}");
+                                            }
+                                            if garage_btn_pause > 0 {
+                                                garage_btn_pause -= 1;
+                                            } else {
+                                                garage_stage = 2;
+                                            }
+                                            StepInput::default()
+                                        }
+                                        _ => {
+                                            if let Some(e) = &walk_entry {
+                                                let bs = e.door.basis;
+                                                let door_s = e.interior.garage_opening.as_ref().map_or((e.door.s0 + e.door.s1) * 0.5, |g| (g.s0 + g.s1) * 0.5);
+                                                let (gx, gz) = bs.at(door_s, 0.0);
+                                                let want_yaw = (gx - p.x).atan2(gz - p.z);
+                                                let mut diff = want_yaw - player.yaw;
+                                                while diff > std::f64::consts::PI {
+                                                    diff -= std::f64::consts::TAU;
+                                                }
+                                                while diff < -std::f64::consts::PI {
+                                                    diff += std::f64::consts::TAU;
+                                                }
+                                                player.yaw += diff.clamp(-2.2 * dt, 2.2 * dt);
+                                            }
+                                            StepInput::default()
+                                        }
+                                    }
+                                } else {
+                                    if let Some(e) = &walk_entry {
+                                        let bs = e.door.basis;
+                                        let door_s = e.interior.garage_opening.as_ref().map_or((e.door.s0 + e.door.s1) * 0.5, |g| (g.s0 + g.s1) * 0.5);
+                                        let (gx, gz) = bs.at(door_s, 0.0);
+                                        let want_yaw = (gx - p.x).atan2(gz - p.z) + 0.35 * ((i - done_at) as f64 / 90.0).min(1.0);
+                                        let mut diff = want_yaw - player.yaw;
+                                        while diff > std::f64::consts::PI {
+                                            diff -= std::f64::consts::TAU;
+                                        }
+                                        while diff < -std::f64::consts::PI {
+                                            diff += std::f64::consts::TAU;
+                                        }
+                                        player.yaw += diff.clamp(-1.8 * dt, 1.8 * dt);
+                                    }
+                                    StepInput::default()
+                                }
+                            } else {
+                                player.yaw += std::f64::consts::FRAC_PI_2 * dt;
+                                StepInput::default()
+                            }
+                        }
                     }
                 } else {
-                    // straight in; the body waits while the leaf swings (the door clip plays)
-                    let wait = i < 30 || kit_doors.as_ref().is_some_and(|d| d.swinging()) || inside_at.is_some();
+                    // straight in; the body waits while the closed front door swings open (reach IK plays!)
+                    let wait = i < 30 || door_wait || kit_doors.as_ref().is_some_and(|d| d.swinging()) || inside_at.is_some();
                     StepInput { move_y: if wait { 0.0 } else { 1.0 }, ..Default::default() }
                 }
             } else if npc_gait_showcase {
@@ -3079,7 +3218,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             }
             if let Some(e) = &walk_entry {
                 let p = player.position(&cw);
-                if inside_at.is_none() && crate::kit_doors::depth_inside(e, p) > 1.0 && (p.y - e.sill).abs() < 0.3 {
+                if inside_at.is_none() && crate::kit_doors::depth_inside(e, p) > 0.45 && (p.y - e.sill).abs() < 0.3 {
                     inside_at = Some(i);
                 }
             }
@@ -3159,7 +3298,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             if i % 10 == 0 {
                 track.push(pos);
             }
-            if (pos - stall_anchor.1).with_y(0.0).length() > STALL_MOVE_M || i == 0 {
+            if (pos - stall_anchor.1).with_y(0.0).length() > STALL_MOVE_M || i == 0 || (walk_in && (stand_pause > 0 || door_wait || garage_stage >= 1)) {
                 stall_anchor = (i, pos);
             } else if first_stall.is_none() && (i - stall_anchor.0) as f64 * dt >= STALL_S && !(crossing && crossing_stop.is_some()) {
                 first_stall = Some(stall_probe(&cw, &player, pos, i));
@@ -3189,8 +3328,56 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                 } else if bicycle_ride && let Some(bike) = player.bicycles.first() {
                     bicycle_bench::camera(bike.datum, road_heading, aspect, args.far)
                 } else if walk_in {
-                    // (`house_walk_in`) the fixed camera at the porch until the body is in, then the player's own
-                    if inside_at.is_some() { to_camera(&view, aspect, args.far) } else { first.clone() }
+                    // (`house_walk_in`) architectural showcase camera when `--house-interior-detail` is on
+                    // (showing the full character climbing with clear headroom, standing on the oak floor & rug,
+                    // touring the furnished rooms and stairs); bare mode keeps the fixed porch -> eye camera.
+                    if let Some(e) = walk_entry.as_ref().filter(|_| eo_render::enterable::house_interior_detail()) {
+                        let stand_t = if let Some(done_at) = stair_done {
+                            ((i.saturating_sub(done_at)) as f64 / 220.0).clamp(0.0, 1.0)
+                        } else if stand_paused_once {
+                            (1.0 - stand_pause as f64 / 78.0).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        if showcase_zone.is_none() {
+                            showcase_feet = pos;
+                        } else {
+                            let a_xz = (1.0 - (-6.5 * dt).exp()).clamp(0.0, 1.0);
+                            let a_y = (1.0 - (-4.5 * dt).exp()).clamp(0.0, 1.0);
+                            showcase_feet.x += (pos.x - showcase_feet.x) * a_xz;
+                            showcase_feet.z += (pos.z - showcase_feet.z) * a_xz;
+                            showcase_feet.y += (pos.y - showcase_feet.y) * a_y;
+                        }
+                        let (raw_cam, zone, raw_eye, raw_target) =
+                            crate::kit_doors::showcase_camera(e, showcase_feet, inside_at.is_some(), stand_t, aspect, args.far);
+                        if showcase_zone != Some(zone) {
+                            showcase_zone = Some(zone);
+                            showcase_eye = raw_eye;
+                            showcase_target = raw_target;
+                            raw_cam
+                        } else {
+                            let alpha = (1.0 - (-5.5 * dt).exp()).clamp(0.0, 1.0);
+                            showcase_eye = showcase_eye.lerp(raw_eye, alpha);
+                            showcase_target = showcase_target.lerp(raw_target, alpha);
+                            let fwd = (showcase_target - showcase_eye).normalize_or(DVec3::Z);
+                            let cyaw = fwd.x.atan2(-fwd.z) as f32;
+                            let cpitch = fwd.y.clamp(-1.0, 1.0).asin() as f32;
+                            Camera {
+                                fov_y_deg: raw_cam.fov_y_deg,
+                                far: args.far,
+                                ..Camera::new(
+                                    Vec3::new(showcase_eye.x as f32, showcase_eye.y as f32, showcase_eye.z as f32),
+                                    cyaw,
+                                    cpitch,
+                                    aspect,
+                                )
+                            }
+                        }
+                    } else if inside_at.is_some() {
+                        to_camera(&view, aspect, args.far)
+                    } else {
+                        first.clone()
+                    }
                 } else if npc_gait_showcase {
                     // 4-lane side-by-side NPC gait parade down the sunlit street:
                     //   0..180  (3.0 s): 4 distinct NPC Walking Types (Stroll, Everyday, Confident, Brisk)
@@ -3273,6 +3460,12 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                 }
                 models.set_camera(cam.eye);
                 models.pump(ctx, renderer, &world, cam.eye)?;
+                if let Some(hi) = house_interact.as_mut() {
+                    hi.step(dt, &mut player, false, kit_doors.as_ref(), &mut cw);
+                    visual.house_action = hi.player_action_pose();
+                    hi.upload(renderer, &ctx.queue, models.stucco_house_light_base, models.shop_lights_generation);
+                }
+                visual.stair_treads = kit_doors.as_ref().and_then(|d| d.stair_tread_frame(player.drawn_feet(), player.facing_yaw));
                 if let (Some(p), Some(rt)) = (props_rt.as_mut(), agents_rt.as_mut()) {
                     // tiles, lamps on the simulation clock, parked cars to the agents.
                     if boat_access && let Some(h) = &cw.harbour { p.set_boat_physics(h.poses(&cw.physics), |i| h.is_unmoored(i)); }
@@ -3299,7 +3492,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         let stage = usize::from(i >= ACCESS_EXIT);
                         max_door[stage] = max_door[stage].max(fraction);
                     }
-                    let body_visible = !npc_driver && !npc_gait_showcase && (access_path || bicycle_mount || crossing || (walk_in && inside_at.is_none()) || view.body_visible || boat_access && (args.vehicle_occupants || player.mode == Mode::OnFoot));
+                    let body_visible = !npc_driver && !npc_gait_showcase && (access_path || bicycle_mount || crossing || (walk_in && (inside_at.is_none() || eo_render::enterable::house_interior_detail())) || view.body_visible || boat_access && (args.vehicle_occupants || player.mode == Mode::OnFoot));
                     rt.set_player_entry(&mut visual, &player, &cw, body_visible, dt, transfer.as_ref(), boarding.as_ref());
                     if npc_gait_showcase && let Some(lib) = rt.lib.as_deref() {
                         // Spawn 4 distinct full-body NPCs (2 men + 2 women with visible legs & shoes)
@@ -3449,8 +3642,18 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                 complete_frame_ms.push(t0.elapsed().as_secs_f64() * 1e3 + charged_ms);
             }
             if walk_in {
-                // a one-storey house: a look from inside the door; else up the stair and four seconds round
-                if inside_at.is_some_and(|f| i > f + 90) && stair.is_none() || stair_done.is_some_and(|f| i > f + 240) {
+                if let Some(hi) = house_interact.as_ref()
+                    && hi.garage_open_fraction() >= 0.99
+                {
+                    garage_opened_at.get_or_insert(i);
+                }
+                let garage_done = if house_interact.as_ref().is_some_and(|hi| hi.wall_button_stand_pose().is_some()) {
+                    garage_opened_at.is_some_and(|f| i > f + 55) || stair_done.is_some_and(|f| i > f + 340)
+                } else {
+                    stair_done.is_some_and(|f| i > f + 90)
+                };
+                // a one-storey house: a look from inside the door; else tour the rooms, stairs, and garage finale
+                if inside_at.is_some_and(|f| i > f + 90) && stair.is_none() || garage_done {
                     break;
                 }
             } else if !access_path && ((driving && drive_pilot.done()) || (!driving && walk_pilot.done())) {
@@ -3473,7 +3676,8 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             let p = player.position(&cw);
             anyhow::ensure!(inside_at.is_some(), "house_walk_in: the body did not get in (ended {:.2} m behind the leaf's plane at y {:.2})", walk_entry.as_ref().map_or(0.0, |e| crate::kit_doors::depth_inside(e, p)), p.y);
             println!("house_walk_in: inside at frame {}", inside_at.unwrap_or(0));
-            if let Some((_, up)) = &stair {
+            if let Some(tour) = &stair {
+                let up = tour.dest_y;
                 anyhow::ensure!(stair_done.is_some() && (p.y - up).abs() < 0.3, "house_walk_in: the body did not take the stair (at y {:.2}, the next storey's floor at {up:.2})", p.y);
                 println!("house_walk_in: down or up the stair at frame {}, on the next storey's floor at y {:.2} ({up:.2}); the eye camera in the rooms {in_room_frames} frames", stair_done.unwrap_or(0), p.y);
             }
@@ -3738,6 +3942,10 @@ mod window {
         door: Option<crate::house::Door>,
         /// (`--enterable-houses`) the kit houses opened round the player and their front doors.
         kit_doors: Option<crate::kit_doors::KitDoors>,
+        /// (`--enterable-houses` + `--house-interior-detail`) interactive doors, garage wall button, lights, hearth & seating.
+        house_interact: Option<crate::house_interact::HouseInteraction>,
+        /// Last rendered camera world `(eye, forward)` for exact 3D left-click raycast picking.
+        last_cam_ray: Option<(DVec3, DVec3)>,
         /// (`--supermarket`) the market's sliding doors (they open for the player and the walkers near them).
         supermarket_doors: Option<crate::supermarket::SlidingDoors>,
         /// (`--subway`) Embarcadero commuters, ticketed faregates, and TVM/booth prompts.
@@ -3747,6 +3955,7 @@ mod window {
         map: ActionMap,
         raw: RawInput,
         interact_requested: bool,
+        click_requested: bool,
         lift_floor_requested: u8,
         vehicle_toggle_requested: bool,
         /// (`--play-hud`) The HUD drawn on every frame of play, minimal unless the player chose.
@@ -3874,6 +4083,19 @@ mod window {
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         let event_loop = EventLoop::new()?;
         let swim_feed = swim_water::SwimWaterFeed::new(opts.swim, &world);
+        let house_interact = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail())
+            .then(|| world.stucco_house_dynamic.clone().map(crate::house_interact::HouseInteraction::new))
+            .flatten();
+        let kit_doors = eo_render::kit::enterable_houses().then(|| {
+            let mut kd = crate::kit_doors::KitDoors::default();
+            if let Some(sh) = &world.stucco_house {
+                kd.set_extra_boxes(sh.building, &sh.colliders);
+                if house_interact.is_some() {
+                    kd.set_manual_only(sh.building, true);
+                }
+            }
+            kd
+        });
         let mut app = App {
             contact_physics: opts.contact_physics,
             pedestrian_physics: opts.pedestrian_physics,
@@ -3904,7 +4126,9 @@ mod window {
             traffic_bodies: Default::default(),
             people_bodies: Default::default(),
             door,
-            kit_doors: eo_render::kit::enterable_houses().then(crate::kit_doors::KitDoors::default),
+            kit_doors,
+            house_interact,
+            last_cam_ray: None,
             supermarket_doors,
             subway_life,
             player,
@@ -3912,6 +4136,7 @@ mod window {
             map: { let mut m = ActionMap::default(); m.latch_taps = args.game.latch_taps; m }, // (`--latch-taps`)
             raw: RawInput::default(),
             interact_requested: false,
+            click_requested: false,
             lift_floor_requested: 0,
             vehicle_toggle_requested: false,
             play_hud: args.game.play_hud,
@@ -4061,6 +4286,7 @@ mod window {
             self.raw.mouse_dx = 0.0;
             self.raw.mouse_dy = 0.0;
             self.interact_requested = false;
+            self.click_requested = false;
             self.lift_floor_requested = 0;
             self.vehicle_toggle_requested = false;
             self.player.clear_pending_taps();
@@ -4504,10 +4730,17 @@ mod window {
                 let frame = if fly_on || self.clipper_kiosk_open { Default::default() } else { self.map.resolve(&mut self.raw, dt, false) };
                 let mut interact = if self.clipper_kiosk_open {
                     self.interact_requested = false;
+                    self.click_requested = false;
                     false
                 } else {
                     std::mem::take(&mut self.interact_requested)
                         || frame.tapped(eo_player::input::Action::Interact)
+                };
+                let clicked = if self.clipper_kiosk_open || fly_on || photo_on {
+                    self.click_requested = false;
+                    false
+                } else {
+                    std::mem::take(&mut self.click_requested)
                 };
                 let lift_floor = if self.clipper_kiosk_open || fly_on {
                     self.lift_floor_requested = 0;
@@ -4540,6 +4773,39 @@ mod window {
                         }
                     }
                     doors.upload(kit, &g.renderer, &g.ctx.queue);
+                }
+                if let Some(hi) = &mut self.house_interact {
+                    let feet = self.player.position(&self.cw);
+                    let (ray_eye, ray_fwd) = self.last_cam_ray.unwrap_or_else(|| {
+                        let fwd = DVec3::new(
+                            self.player.yaw.sin() * self.player.pitch.cos(),
+                            -self.player.pitch.sin(),
+                            self.player.yaw.cos() * self.player.pitch.cos(),
+                        );
+                        (feet + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), fwd)
+                    });
+                    let can_house = self.player.mode == Mode::OnFoot
+                        && !self.car_access.is_active()
+                        && !fly_on
+                        && !photo_on
+                        && !self.clipper_kiosk_open;
+                    if can_house {
+                        if clicked {
+                            if let Some((tgt, _)) = hi.hovered_target(ray_eye, ray_fwd, feet, true) {
+                                hi.trigger(tgt, &mut self.player, self.kit_doors.as_mut(), &mut self.cw);
+                            }
+                        } else if interact {
+                            if let Some((tgt, _)) = hi.hovered_target(ray_eye, ray_fwd, feet, false) {
+                                if hi.trigger(tgt, &mut self.player, self.kit_doors.as_mut(), &mut self.cw) {
+                                    interact = false;
+                                }
+                            }
+                        }
+                    }
+                    let move_req = frame.move_x.abs() > 0.1
+                        || frame.move_y.abs() > 0.1
+                        || frame.tapped(eo_player::input::Action::Jump);
+                    hi.step(dt, &mut self.player, move_req, self.kit_doors.as_ref(), &mut self.cw);
                 }
                 if let Some(doors) = &mut self.supermarket_doors {
                     // (`--supermarket`) the sliding doors open for the player and the walkers within 6 m of them
@@ -4625,8 +4891,10 @@ mod window {
                 // the interact tap (a quick one between redraws too) also rides a landmark lift from its stop
                 // (photo mode takes no input: no ride starts in it, and one under way waits).
                 let mut input = StepInput { interact, lift_floor, ..StepInput::from_frame(&frame) };
-                // (`--enterable-houses`) the player stands while a front door swings in (the door clip plays)
-                if self.kit_doors.as_ref().is_some_and(|d| d.swinging()) {
+                // (`--enterable-houses`) the player stands while a front door swings in or while seated
+                if self.kit_doors.as_ref().is_some_and(|d| d.swinging())
+                    || self.house_interact.as_ref().is_some_and(|h| h.is_seated())
+                {
                     (input.move_x, input.move_y, input.sprint, input.jump) = (0.0, 0.0, false, false);
                 }
                 if fly_on && matches!(self.player.mode, Mode::Driving(_)) {
@@ -4778,7 +5046,10 @@ mod window {
                 g.renderer.observe_drs_gpu_ms(gpu_ms);
             }
             if !photo_on && !fly_on && self.player.mode == Mode::OnFoot && self.player.lift.is_none() && !self.player.in_lift_cab(&self.cw) {
-                if bench_step.camera_drop_m > 1e-4 {
+                let house_drop = self.house_interact.as_ref().map_or(0.0, |h| h.camera_drop_m());
+                if house_drop > 1e-4 {
+                    view.eye.y = (view.eye.y - house_drop).max(pos.y + 0.55);
+                } else if bench_step.camera_drop_m > 1e-4 {
                     // Smooth 3rd-person seated framing (subtle torso-level drop) and 1st-person eye-level drop.
                     if view.body_visible {
                         view.eye.y = (view.eye.y - bench_step.camera_drop_m * 0.72).max(pos.y + 0.65);
@@ -4857,6 +5128,12 @@ mod window {
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, cam.eye) {
                 eprintln!("model streaming: {e:#}");
             }
+            self.last_cam_ray = Some((cam.eye.as_dvec3(), cam.forward().as_dvec3()));
+            if let Some(hi) = &mut self.house_interact {
+                g.visual.house_action = hi.player_action_pose();
+                hi.upload(&g.renderer, &g.ctx.queue, g.models.stucco_house_light_base, g.models.shop_lights_generation);
+            }
+            g.visual.stair_treads = self.kit_doors.as_ref().and_then(|d| d.stair_tread_frame(self.player.drawn_feet(), self.player.facing_yaw));
             if let Some(h) = self.cw.harbour.as_ref() {
                 g.props.set_boat_physics(h.poses(&self.cw.physics), |i| h.is_unmoored(i));
             }
@@ -5049,7 +5326,12 @@ mod window {
             let plain_format = g.config.format.remove_srgb_suffix();
             let use_plain = g.config.view_formats.contains(&plain_format);
             let ui_format = if use_plain { plain_format } else { g.config.format };
-            let hud_prompt = compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), photo_on, fly_on);
+            let house_prompt = if !photo_on && !fly_on && self.player.mode == Mode::OnFoot {
+                self.house_interact.as_ref().and_then(|hi| hi.hud_prompt(cam.eye.as_dvec3(), cam.forward().as_dvec3(), pos))
+            } else {
+                None
+            };
+            let hud_prompt = compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), photo_on, fly_on).or(house_prompt);
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
@@ -5289,6 +5571,11 @@ mod window {
                 let bed_hint = if on_foot_here && self.world.house.as_ref().is_some_and(|h| h.by_bed(pos)) { " - R: sleep until 07:00" } else { "" };
                 // a landmark lift's stop or subway prompt also mirrors into the window title bar as backup.
                 let prompt = compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), photo_on, fly_on)
+                    .or_else(|| {
+                        (!photo_on && !fly_on && self.player.mode == Mode::OnFoot)
+                            .then(|| self.house_interact.as_ref().and_then(|hi| hi.hud_prompt(cam.eye.as_dvec3(), cam.forward().as_dvec3(), pos)))
+                            .flatten()
+                    })
                     .map(|(k, t)| format!("{k}: {t} - "))
                     .unwrap_or_default();
                 let keys = if self.ride.active {
@@ -5608,6 +5895,9 @@ mod window {
                     if state == ElementState::Pressed && !self.looking {
                         self.set_looking(true);
                         return;
+                    }
+                    if state == ElementState::Pressed && button == MouseButton::Left && self.looking {
+                        self.click_requested = true;
                     }
                     if let Some(c) = mouse_code(button) {
                         match state {

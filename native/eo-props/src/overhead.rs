@@ -3365,7 +3365,11 @@ impl Overhead {
                     if l2 == 0.0 {
                         l2 = 1.0;
                     }
-                    let t = (((pole.x - a[0]) * dx + (pole.z - a[1]) * dz) / l2).clamp(0.0, 1.0);
+                    // Keep service-drop anchors slightly inside sharp corners on long facade edges so
+                    // drops land on solid upper wall masonry rather than floating past recessed porches/bays.
+                    let edge_len = l2.sqrt();
+                    let margin = if edge_len > 1.8 { (0.35 / edge_len).min(0.18) } else { 0.0 };
+                    let t = (((pole.x - a[0]) * dx + (pole.z - a[1]) * dz) / l2).clamp(margin, 1.0 - margin);
                     let (x, z) = (a[0] + dx * t, a[1] + dz * t);
                     let gap = (pole.x - x).hypot(pole.z - z);
                     if best.is_none_or(|bb| gap < bb.3) {
@@ -3386,9 +3390,25 @@ impl Overhead {
                     seat = Some((ws, d));
                 }
             }
-            let storey = (b.height / b.levels).min(b.height - 0.3);
-            let end = [x, self.footway(w, x, z) + storey, z];
-            if let Some(wr) = self.hang(seat.unwrap().0, end, WireKind::Drop) {
+            let seat_pos = seat.unwrap().0;
+            let base_y = self.footway(w, x, z);
+            // CPUC GO 95 Rule 54.8 / PG&E residential service drop: anchor cleanly at the upper eave /
+            // parapet weatherhead (below the pole's crossarm) and inset slightly inside the footprint
+            // perimeter so drops never slash across second-storey bay windows or dangle in mid-air.
+            let max_drop_h = (seat_pos[1] - base_y - 0.35).max(3.6);
+            let attach_h = if b.height <= 11.5 {
+                let min_h = 3.6f64.min((b.height - 0.20).max(2.6));
+                (b.height - 0.30).min(max_drop_h).max(min_h)
+            } else {
+                ((b.height / b.levels) * 2.0).min(b.height - 0.35).min(max_drop_h).max(4.5)
+            };
+            let (cx, cz) = b.ring.iter().fold((0.0, 0.0), |(sx, sz), p| (sx + p[0], sz + p[1]));
+            let n = b.ring.len() as f64;
+            let (ix, iz) = (cx / n - x, cz / n - z);
+            let idist = ix.hypot(iz).max(1e-6);
+            let inset = 0.28f64.min(idist * 0.25);
+            let end = [x + ix / idist * inset, base_y + attach_h, z + iz / idist * inset];
+            if let Some(wr) = self.hang(seat_pos, end, WireKind::Drop) {
                 out.push(wr);
             }
         }

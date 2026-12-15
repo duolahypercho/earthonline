@@ -348,6 +348,32 @@ impl MaterialTable {
                 self.by_key.insert(name.clone(), prev);
             }
         }
+        // (`--house-cycles-pbr`) Append a dedicated smooth interior architectural plaster slot
+        // at the end of the palette (never shifting existing 0..N-1 indices; omitted when off so
+        // `house_cycles_pbr = false` stays bit-identical). Clones `scanned-painted-plaster`'s
+        // base texture layer with exterior facade weathering/peeling stripped and smooth matte
+        // roughness, binding via `cc0::kit_class("interior-smooth-plaster")`.
+        if crate::enterable::house_cycles_pbr()
+            && !names.iter().any(|n| n == "interior-smooth-plaster")
+            && names.len() < 255
+        {
+            if let Some(src_pos) = ["scanned-painted-plaster", "painted-stucco"]
+                .iter()
+                .find_map(|k| names.iter().position(|n| n == k))
+            {
+                let mut g = self.gpu[base as usize + src_pos];
+                g.flags = F_TEXTURED;
+                g.params[0] = 0.88;
+                g.params[2] = 0.06;
+                g.rough_flatten = 0.92;
+                let before = self.by_key.remove("interior-smooth-plaster");
+                self.push("interior-smooth-plaster".to_string(), g);
+                if let Some(prev) = before {
+                    self.by_key.insert("interior-smooth-plaster".to_string(), prev);
+                }
+                names.push("interior-smooth-plaster".to_string());
+            }
+        }
         (base, names)
     }
 

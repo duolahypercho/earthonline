@@ -306,6 +306,11 @@ fn rr_eval_miss(world: vec3<f32>, n: vec3<f32>, o: vec3<f32>, l: vec3<f32>, roug
     if (iv_m.seal_sky > 0.5) {
         return vec4<f32>(iv_m.ambient * 0.45, rr.fwd.w);
     }
+// sf:INTERIOR_VOLUMES_ALL&!ENCLOSED_LIGHT&HOUSE_CYCLES_PBR_ALL+
+    if (iv_m.seal_sky > 0.05) {
+        let hc_miss_sky = rr_miss_sky(l, rough, env_i);
+        return vec4<f32>(mix(hc_miss_sky, iv_m.ambient * 0.45, smoothstep(0.05, 0.45, iv_m.seal_sky)), rr.fwd.w);
+    }
 // sf:end
 // sf:ENCLOSED_LIGHT+
     let escape = rt_escape(world);
@@ -965,11 +970,20 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // brushed stainless elevator doors, portals & walls) keep smooth interior parallax cubemap
     // IBL instead of noisy 1-spp half-res BVH traces; horizontal honed floors (`n.y >= 0.70`)
     // and mirror-smooth surfaces (`rough < 0.10`) remain traced.
+// sf:INTERIOR_VOLUMES_ALL&!HOUSE_CYCLES_PBR_ALL+
     if (iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= 0.10) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
     }
+// sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
+    let hc_r_lim = select(0.10, 0.18, (c.y + rr.cam.y) >= 0.0);
+    if (iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
+        textureStore(rr_out_a, hp, vec4<f32>(0.0));
+        textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
+        return;
+    }
+// sf:INTERIOR_VOLUMES_ALL+
 // sf:INTERIOR_VOLUMES_ALL&!HYBRID_REFLECT+
     // Underground honed station floors (`SF_STATION_PATINA`, `world.y < 0.0`) use full-res
     // textured SSR + local parallax corridor cubemap probes instead of untextured half-res BVH

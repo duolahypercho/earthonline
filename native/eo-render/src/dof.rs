@@ -48,6 +48,9 @@ pub struct DofParams {
     pub deadzone_px: f32,
     /// Night share `0.0..=1.0` (slightly opens aperture at night for subtle lamp bokeh).
     pub nightness: f32,
+    /// (`--house-cycles-pbr`) Inside an `InteriorVolume`, keep near-field foreground (< 4.5 m)
+    /// razor-sharp at 4K and stop down to architectural f/11 depth of field.
+    pub indoor_crisp: bool,
 }
 
 impl Default for DofParams {
@@ -58,6 +61,7 @@ impl Default for DofParams {
             max_radius_px: DEFAULT_MAX_RADIUS_PX,
             deadzone_px: DEFAULT_DEADZONE_PX,
             nightness: 0.0,
+            indoor_crisp: false,
         }
     }
 }
@@ -230,12 +234,14 @@ impl DofPass {
         let override_m = params.focus_override_m.or_else(|| *self.focus_override.lock().unwrap());
         let override_d = override_m.filter(|m| m.is_finite() && *m > 0.05).map_or(0.0, |m| 1.0 / m);
         let nightness = nightness.max(params.nightness).clamp(0.0, 1.0);
-        let coc_scale = focal_scale * aperture_scale(crate::cine_post::cinematic_surfaces(), nightness, override_d);
+        let indoor_scale = if params.indoor_crisp && override_d <= 0.0 { 0.25 } else { 1.0 };
+        let coc_scale = focal_scale * aperture_scale(crate::cine_post::cinematic_surfaces(), nightness, override_d) * indoor_scale;
+        let cfg_w = if params.indoor_crisp && override_d <= 0.0 { 2.0 } else { 1.0 };
         let u = DofUniform {
             size: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             half: [hw as f32, hh as f32, tw as f32, th as f32],
             lens: [cam.near.max(0.05), cam.far.max(cam.near + 1.0), coc_scale, override_d],
-            cfg: [max_r_half, deadzone_half, nightness, 1.0],
+            cfg: [max_r_half, deadzone_half, nightness, cfg_w],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         *self.written.lock().unwrap() = Some((w, h));
@@ -570,7 +576,7 @@ mod tests {
                 &cam,
                 (w, h),
                 0.0,
-                DofParams { enabled: true, focus_override_m: Some(focus_m), max_radius_px: DEFAULT_MAX_RADIUS_PX, deadzone_px: DEFAULT_DEADZONE_PX, nightness: 0.0 },
+                DofParams { enabled: true, focus_override_m: Some(focus_m), max_radius_px: DEFAULT_MAX_RADIUS_PX, deadzone_px: DEFAULT_DEADZONE_PX, nightness: 0.0, indoor_crisp: false },
             );
             let src_v = src_tex.create_view(&Default::default());
             let depth_stage_v = depth_stage.create_view(&Default::default());

@@ -22,6 +22,8 @@ mod car_access;
 mod bicycle;
 mod boarding;
 mod house;
+mod house_furnishings; // (`--enterable-houses` + `--house-interior-detail`) realistic stucco-row furnishings & lighting
+mod house_interact; // (`--enterable-houses` + `--house-interior-detail`) interactive closed doors, garage wall button, switches, hearth & seats
 mod kit_doors; // (`--enterable-houses`, `--play`) walking into the kit's houses
 mod supermarket; // the walkable Bay Market (`--supermarket`)
 mod gas_station; // the hand-built fuel station on 19th Avenue (`--gas-station`)
@@ -2229,6 +2231,13 @@ pub fn street_pbr() -> bool {
 /// slabs), `--row-front-floor` (each planned frame's own front: a stucco row's floor, clutter,
 /// shop lights and back yards) and `--front-yards` (the front yard paved to the facade and
 /// dressed). Each has its `--no-` form. Sets the switch when `flag` is one of them and says so.
+/// `--house-interior-detail` (with `--enterable-houses`, on: realistic room finishes & hero props),
+/// `--house-cycles-pbr` (with `--enterable-houses` + `--house-interior-detail`, on: Cycles-calibrated
+/// interior shading, 4K `uv4k` hero atlases & `RtScene` static house tracing; `--no-house-cycles-pbr`
+/// restores the pre-upgrade 512px non-RT look),
+/// `--doelger-blueprint` (with `--enterable-houses` + `--house-interior-detail`, on: 1940s Outer Sunset
+/// Henry Doelger barrel-bay/open-stair facade, swinging iron tunnel gate & open-sky roof cutouts;
+/// `--no-doelger-blueprint` restores legacy `sunset-classic` + `stucco_row` 1:1).
 /// Every argument parser (this one, `--play`, `--ui`, `--connect`) passes its flags here before
 /// any kit tile is cooked; their tags join the tile cache key, so with a switch off its tiles
 /// are as before.
@@ -2246,6 +2255,9 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
+        "--house-interior-detail" | "--no-house-interior-detail" => eo_render::enterable::set_house_interior_detail(flag == "--house-interior-detail"),
+        "--house-cycles-pbr" | "--no-house-cycles-pbr" => eo_render::enterable::set_house_cycles_pbr(flag == "--house-cycles-pbr"),
+        "--doelger-blueprint" | "--no-doelger-blueprint" => eo_kit::house_plans::set_doelger_blueprint(flag == "--doelger-blueprint"),
         // (off by default everywhere) foundation skirts with their sides' outward normals (eo-render scene.rs)
         "--skirt-normals" | "--no-skirt-normals" => eo_render::scene::set_skirt_normals(flag == "--skirt-normals"),
         _ => return false,
@@ -2756,6 +2768,9 @@ pub struct World {
     pub ferry_clock: Option<std::sync::Mutex<ferry_clock::FerryClockVisuals>>,
     pub house_vertex_base: usize,
     pub house: Option<Arc<house::House>>,
+    pub stucco_house: Option<Arc<house_furnishings::StuccoHouseInterior>>,
+    pub stucco_house_objects: Option<(usize, usize)>,
+    pub stucco_house_dynamic: Option<house_furnishings::StuccoHouseDynamic>,
     pub park: Option<Arc<park::Preview>>,
     pub paths: DataPaths,
     pub city: Arc<City>,
@@ -3336,6 +3351,30 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         let ground = |x, z| street_world.as_ref().map_or_else(|| elevation.ground(x, z), |w| w.surface_at(x, z, None));
         Some(Arc::new(house::House::build(args.interior_lighting, finishes.as_ref(), record, &ground, street_world.as_deref(), &paths.repo_root, kit_lib.as_ref().unwrap(), &mut authored.materials)?))
     } else { None };
+    // (`--enterable-houses` + `--house-interior-detail`) furnished interior, Cycles-baked F_UV0_MAPS
+    // hero assets, warm ceiling lighting, local reflection probes, and walkable furniture collision
+    // for the featured Sunset stucco-row house on 37th Avenue.
+    let (stucco_house, mut stucco_house_hero_lib) = if eo_render::kit::enterable_houses()
+        && eo_render::enterable::house_interior_detail()
+        && let (Some(sw), Some(kl)) = (street_world.as_deref(), kit_lib.as_ref())
+    {
+        let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
+        match kit_doors::walk_in_house(&kc, &city, sw) {
+            Some(entry) => {
+                let (interior, hero_lib) = house_furnishings::StuccoHouseInterior::build_for_entry(
+                    &paths.repo_root,
+                    &entry,
+                    kl,
+                    &mut authored.materials,
+                )?;
+                (Some(Arc::new(interior)), hero_lib)
+            }
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
     // (`--supermarket`) the walkable Bay Market on its footprint, claimed from the kit and the far layer.
     let mut supermarket_loaded = if args.supermarket {
         let record = city.buildings.iter().find(|b| supermarket::owns(&b.id)).ok_or_else(|| anyhow::anyhow!("missing the Bay Market's footprint ({})", supermarket::ID))?;
@@ -3468,7 +3507,11 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut ggb_heroes_idx: Option<usize> = None;
     let mut city_heroes_idx: Option<usize> = None;
     let mut stockton_heroes_idx: Option<usize> = None;
+    let mut stucco_house_heroes_idx: Option<usize> = None;
     if uv0_maps_enabled() && kit_lib.is_some() {
+        if let Some(lib) = stucco_house_hero_lib.take() && !lib.is_empty() {
+            stucco_house_heroes_idx = Some(hero_uv0.register(lib));
+        }
         if eo_landmarks::features::subway() {
             let loaded = station_modular::StationModularAssets::load(&paths.repo_root, &mut authored.materials);
             if !loaded.is_empty() {
@@ -4101,6 +4144,25 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         house.append(&mut scene, &authored.materials, args.house_photo_lod);
         (first, scene.objects.len())
     });
+    let mut stucco_house_dynamic = None;
+    let mut stucco_house_objects = None;
+    if let Some(sh) = &stucco_house {
+        let first = scene.objects.len();
+        let hero_lib = stucco_house_heroes_idx.and_then(|i| hero_uv0.get(i));
+        let (count, dyn_handles) = sh.append(&mut scene, &authored.materials, hero_lib);
+        let last = scene.objects.len();
+        if last > first {
+            stucco_house_objects = Some((first, last));
+        }
+        eprintln!(
+            "stucco house interior: {count} draw objects appended ({first}..{last}, {} interior doors, {} switches, {} seats, entry_gate={})",
+            dyn_handles.interior_doors.len(),
+            dyn_handles.light_switches.len(),
+            dyn_handles.seats.len(),
+            dyn_handles.entry_gate.is_some(),
+        );
+        stucco_house_dynamic = Some(dyn_handles);
+    }
     let supermarket_handles = supermarket.as_ref().map(|sm| sm.append(&mut scene, &authored.materials)); // (`--supermarket`)
     let gas_station_objects = gas_station.as_ref().map(|gs| gs.append(&mut scene, &authored.materials)); // (`--gas-station`)
     if let Some((first, last)) = gas_station_objects {
@@ -4674,7 +4736,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if args.shader_lab {
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {

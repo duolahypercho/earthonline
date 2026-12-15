@@ -3979,7 +3979,9 @@ impl Renderer {
         if let Some(dof) = &self.dof {
             let nightness = eo_sky::night::nightness(self.look.frame().model.sun.altitude_deg) as f32;
             let enabled = !photo_active && self.look.options.sky.dof && lift_door_w <= 0.15;
-            dof.update(queue, cam, out_size, nightness, dof::DofParams { enabled, nightness, ..Default::default() });
+            let indoor_crisp = self.look.options.house_cycles_pbr
+                && self.look.in_interior_volume([cam.eye.x as f32, cam.eye.y as f32, cam.eye.z as f32]);
+            dof.update(queue, cam, out_size, nightness, dof::DofParams { enabled, nightness, indoor_crisp, ..Default::default() });
         }
         if let Some(mb) = &self.motion_blur {
             let enabled = !photo_active && self.look.options.sky.motion_blur && lift_eye_w <= 0.5;

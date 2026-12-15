@@ -2409,7 +2409,13 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (iv.seal_sky > 0.05) {
         lk_blend_rt_skip = true;
     }
+// sf:INTERIOR_VOLUMES&!HOUSE_CYCLES_PBR+
     if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= 0.10 && (ng.y < 0.70 || (!(SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) && SF_STATION_PATINA && world.y < 0.0))) {
+        lk_iv_skip_rt = true;
+    }
+// sf:INTERIOR_VOLUMES&HOUSE_CYCLES_PBR+
+    let hc_rt_r_lim = select(0.10, 0.18, LK_HOUSE_CYCLES_PBR && world.y >= 0.0);
+    if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= hc_rt_r_lim && (ng.y < 0.70 || (!(SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) && SF_STATION_PATINA && world.y < 0.0))) {
         lk_iv_skip_rt = true;
     }
 // sf:end
@@ -2469,6 +2475,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // crisp real-time grazing reflections (SSR + RT reflections + parallax probes) off the floor.
         let damp_refl_keep = 1.0 - smoothstep(0.18, iv_refl_r_max, rough);
         spec_occ = mix(spec_occ, max(spec_occ, s.ao * (0.66 + 0.34 * ao_vis)), damp_refl_keep * 0.80);
+    }
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+    if (LK_HOUSE_CYCLES_PBR && iv.weight > 0.05 && !glass && s.metal > 0.85 && rough < 0.10) {
+        // (`--house-cycles-pbr`) Keep indoor silvered mirrors at full RT/probe clarity
+        // instead of dimming wall-mounted mirrors with recess GTAO specular occlusion.
+        spec_occ = max(spec_occ, mix(0.85, 1.0, s.ao));
     }
 // sf:end
 // sf:UNIFIED_REFLECT+
@@ -3454,6 +3466,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:AAA_BUILDINGS+
         let ndev_k = select(select(0.36, 0.14, wet_floor), select(0.10, 0.06, wet_floor), SF_PHOTOREAL);
         rough_loc = sqrt(min(rough * rough + ndev_k * n_dev + select(0.0, 0.035, !SF_PHOTOREAL && !glass && !wet_floor && rough < 0.42), 1.0));
+// sf:AAA_BUILDINGS&HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+        if (LK_HOUSE_CYCLES_PBR && iv.weight > 0.05 && (m.flags & 524288u) != 0u) {
+            // (`--house-cycles-pbr`) Preserve razor-crisp UV0 roughness on indoor porcelain,
+            // glazed tile, marble, chrome, brass, and mirrors without outdoor anti-firefly smearing.
+            rough_loc = sqrt(min(rough * rough + 0.10 * n_dev, 1.0));
+        }
 // sf:AAA_BUILDINGS&INTERIOR_PBR+
         }
 // sf:AAA_BUILDINGS+
@@ -3469,6 +3487,26 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             // (`--interior-pbr`) a dielectric clearcoat on the glossy UV0 surfaces (the honed
             // terrazzo, the glazed tile, waxed produce, laminated cartons).
             sm_coat = smoothstep(0.28, 0.06, rough) * (1.0 - s.metal) * sm_enc * select(0.52, 0.78, n.y > 0.85);
+        }
+    }
+// sf:end
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+    if (LK_HOUSE_CYCLES_PBR) {
+        hc_coat = 0.0;
+        hc_coat_rough = 0.08;
+        hc_coat_lights = vec3<f32>(0.0);
+        let hc_iv_e = iv.weight;
+        var hc_not_sm = true;
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES&INTERIOR_PBR+
+        hc_not_sm = sm_coat <= 0.001;
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+        if (hc_not_sm && hc_iv_e > 0.05 && (m.flags & 524288u) != 0u && !glass && s.metal < 0.45 && rough < 0.34) {
+            // (`--house-cycles-pbr`) Dielectric clearcoat glaze (F0 = 0.04, roughness 0.06..0.09)
+            // matching Cycles Principled BSDF Clearcoat on porcelain, glazed bath tile, marble,
+            // and lacquered hardwood inside active interior volumes.
+            let hc_smooth = smoothstep(0.34, 0.06, rough);
+            hc_coat = hc_smooth * (1.0 - s.metal) * hc_iv_e;
+            hc_coat_rough = mix(0.09, 0.06, hc_smooth);
         }
     }
 // sf:end
@@ -3596,6 +3634,57 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:INTERIOR_PBR+
         sm_coat = 0.0;
         sm_coat_lights = vec3<f32>(0.0);
+    }
+// sf:end
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+    if (LK_HOUSE_CYCLES_PBR && hc_coat > 0.001) {
+        // (`--house-cycles-pbr`) Dielectric clearcoat glaze over indoor UV0 porcelain, glazed tile,
+        // marble, and lacquered wood: indoor probe/room env + sun + local lights with Fresnel attenuation.
+        let cc_r = hc_coat_rough;
+        let nvc = max(dot(ng, v), 1e-4);
+        let fcc = 0.04 + 0.96 * pow(1.0 - nvc, 5.0);
+        let dfg_c = lk_dfg(nvc, cc_r);
+        let rc = reflect(-v, ng);
+        let hc_fb = select(
+            iv_env_fallback(rc, iv_ambient_floor_of(iv, world.y).rgb, iv_reflection_base),
+            iv_env_fallback_crisp(rc, iv_ambient_floor_of(iv, world.y).rgb, iv_reflection_base),
+            SF_RADIANCE_CACHE || SF_HYBRID_REFLECT
+        );
+        var hc_env_rad = hc_fb;
+        if (frame.copy_step.z < 0.5 && (iv_flags_of(iv, world.y) & IV_PARALLAX_PROBE) != 0u) {
+            let pg_hc = pg_sample_interior(world, rc, cc_r, iv_probe_min_of(iv, world.y).xyz, iv_probe_max_of(iv, world.y).xyz, iv_probe_min_of(iv, world.y).w);
+            hc_env_rad = mix(hc_fb, pg_hc.rgb, pg_hc.w);
+        }
+        if (ssr.a > 0.0) {
+            hc_env_rad = mix(hc_env_rad, ssr.rgb, ssr.a * 0.65);
+        }
+        let hc_env_c = hc_env_rad * (0.04 * dfg_c.x + dfg_c.y) * spec_occ;
+        var cc_sun = vec3<f32>(0.0);
+        if (nl > 0.0) {
+            cc_sun = key * lk_ggx(ng, v, l, vec3<f32>(0.04), cc_r) / max(nl, 1e-4) * max(dot(ng, l), 0.0);
+        }
+        let hc_w = hc_coat * select(0.58, 0.78, ng.y > 0.85);
+        lit = lit * (1.0 - hc_w * fcc * 0.65) + hc_w * (hc_env_c + cc_sun + hc_coat_lights);
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES&RT_SHADOWS+
+        var cc_sun_u = vec3<f32>(0.0);
+        if (nl > 0.0) {
+            cc_sun_u = lk_key_unsh * lk_ggx(ng, v, l, vec3<f32>(0.04), cc_r) / max(nl, 1e-4) * max(dot(ng, l), 0.0);
+        }
+        lk_sun_u = lk_sun_u * (1.0 - hc_w * fcc * 0.65) + hc_w * cc_sun_u;
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+        hc_coat = 0.0;
+        hc_coat_lights = vec3<f32>(0.0);
+    }
+    if (LK_HOUSE_CYCLES_PBR && iv.weight > 0.05 && (m.flags & 524288u) != 0u && !glass && s.metal < 0.05 && rough >= 0.72) {
+        // (`--house-cycles-pbr`) Charlie / velvet microfiber grazing sheen on matte upholstered
+        // fabrics, boucle, drapes, rugs, and bedding: subtly albedo-tinted and strictly modulated
+        // by actual indoor irradiance + AO (never glows in pitch black).
+        let sh_r = smoothstep(0.70, 0.85, rough);
+        let sh_graze = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.5);
+        let sh_alb_l = max(lk_luma(s.albedo), 1e-4);
+        let sh_tint = mix(vec3<f32>(1.0), clamp(s.albedo / sh_alb_l, vec3<f32>(0.40), vec3<f32>(1.50)), 0.50) * mix(0.35, 1.0, smoothstep(0.02, 0.35, sh_alb_l));
+        let sh_irr = max(direct_d + indirect_d + bounce + local_lit, vec3<f32>(0.0)) / max(diffuse, vec3<f32>(0.15));
+        lit = lit + sh_irr * sh_tint * (sh_r * sh_graze * iv.weight * ao * 0.24);
     }
 // sf:end
 // sf:WEATHER_FX_FLOOR+

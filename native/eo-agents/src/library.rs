@@ -354,6 +354,8 @@ pub struct Library {
     pub test_player: Option<crate::test_characters::PlayerBody>,
     /// (`--hero-locomotion`) Live-palette clone of the player model + continuous motion-matching DB.
     pub hero_locomotion: Option<HeroLocomotionAssets>,
+    /// Lightweight 55-joint live palette clone of the player model for stair IK, door/button reach & sitting.
+    pub player_live_rig: Option<crate::player_rig::PlayerLiveRig>,
     pub meta: Meta,
     /// How it was loaded (not cached).
     pub from_cache: bool,
@@ -867,6 +869,83 @@ impl Library {
         self.models.push(live_model);
         self.meta.model_names.push("player_hero_live".to_string());
         self.hero_locomotion = Some(HeroLocomotionAssets { model, palette, joints, db, bind });
+        Ok(true)
+    }
+
+    /// Attach a lightweight 55-joint live-palette clone of the player model for procedural
+    /// stair climbing/descending IK, door/wall-button reach IK, and smooth sofa/chair sitting
+    /// (zero external motion-pack requirement; reuses the `hero_palette_offset` GPU bone slot).
+    pub fn install_player_live_rig(&mut self) -> Result<bool> {
+        if self.hero_locomotion.is_some() || self.player_live_rig.is_some() || self.meta.people_models.is_empty() {
+            return Ok(false);
+        }
+        let Some(base_model_idx) = self.models.get(self.meta.player_model as usize).copied() else {
+            return Ok(false);
+        };
+        let player_pool = self
+            .meta
+            .people_models
+            .iter()
+            .position(|&m| m == self.meta.player_model)
+            .unwrap_or(0);
+        let group_idx = self
+            .meta
+            .motion
+            .person_group
+            .get(player_pool)
+            .copied()
+            .unwrap_or(0) as usize;
+        let Some(bind) = self
+            .meta
+            .motion
+            .group_bind
+            .get(group_idx)
+            .filter(|b| b.len() >= crate::pose_pool::LIVE_POSE_JOINTS)
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let joints = crate::pose_pool::LIVE_POSE_JOINTS as u32;
+        let needed_meshes = base_model_idx.meshes.iter().filter(|&&mi| mi != NO_MESH).count();
+        if self.meshes.len() + needed_meshes > MAX_MESHES {
+            return Ok(false);
+        }
+        let idle_bip = self
+            .meshes
+            .get(base_model_idx.meshes[0] as usize)
+            .map(|mesh| {
+                let idle_phase = self.meta.motion.clip_phase(crate::CLIP_IDLE as usize, 0, 0.0);
+                crate::pose_pool::sample_baked_slot(
+                    self,
+                    mesh.pad[0] as usize,
+                    mesh.pad[1] as usize,
+                    crate::CLIP_IDLE as usize,
+                    idle_phase,
+                    &bind,
+                )
+            })
+            .unwrap_or_else(|| crate::pose_pool::BipPose::bind(&bind));
+        let palette = (self.bones.len() / 3) as u32;
+        crate::hero_locomotion::write_skin_rows_exact(&idle_bip, &bind, joints as usize, &mut self.bones);
+        let mut live_meshes = [NO_MESH; LODS];
+        for (slot, &mi) in base_model_idx.meshes.iter().enumerate() {
+            if mi == NO_MESH {
+                continue;
+            }
+            let Some(mut gm) = self.meshes.get(mi as usize).copied() else {
+                continue;
+            };
+            gm.pad = [palette, joints, 1];
+            let new_mi = self.meshes.len() as u32;
+            self.meshes.push(gm);
+            live_meshes[slot] = new_mi;
+        }
+        let model = self.models.len() as u32;
+        let mut live_model = base_model_idx;
+        live_model.meshes = live_meshes;
+        self.models.push(live_model);
+        self.meta.model_names.push("player_live_rig".to_string());
+        self.player_live_rig = Some(crate::player_rig::PlayerLiveRig { model, palette, joints, bind });
         Ok(true)
     }
 
@@ -2799,6 +2878,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         generator: None,
         test_player: None,
         hero_locomotion: None,
+        player_live_rig: None,
         meta,
         from_cache: true,
         load_ms: 0.0,
@@ -2952,6 +3032,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         generator: None,
         test_player: None,
         hero_locomotion: None,
+        player_live_rig: None,
         meta,
         from_cache: true,
         load_ms: 0.0,

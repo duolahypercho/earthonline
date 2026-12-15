@@ -317,6 +317,16 @@ fn sky_sm_tube_axis(cos_outer: f32) -> vec3<f32> {
     return vec3<f32>(bk.x, 0.0, bk.y);
 }
 // sf:end
+// sf:HOUSE_CYCLES_PBR+
+/// (`--house-cycles-pbr`) Cycles-grade interior shading compiled into `CITY_GENERAL`
+/// (folded `false` out of street/landmark/glass/special/blend/probe/wire).
+const LK_HOUSE_CYCLES_PBR: bool = true;
+/// (`--house-cycles-pbr`) Dielectric clearcoat glaze weight, roughness (`0.06..0.09`),
+/// and accumulated local-light clearcoat speculars gathered by `sky_local_lights_ao`.
+var<private> hc_coat: f32;
+var<private> hc_coat_rough: f32;
+var<private> hc_coat_lights: vec3<f32>;
+// sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
 /// (`--interior-pbr`, `--interior-volumes`) A 4-step quadratic march of the screen's depth
 /// (0.04..0.65 m) toward the strongest unshadowed interior practical within 12 m (8 m on rough
@@ -1170,6 +1180,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                         sm_coat_lights = sm_coat_lights + li.color * e * cc_spec;
                     }
                 }
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+                if (LK_HOUSE_CYCLES_PBR && hc_coat > 0.001) {
+                    let r_hc = sqrt(min(hc_coat_rough * hc_coat_rough + tube_r / (2.0 * d_spec), 1.0));
+                    let hc_spec = min(lk_ggx(n, v, l_spec, vec3<f32>(0.04), r_hc) * spec_scale, vec3<f32>(3.0));
+                    hc_coat_lights = hc_coat_lights + li.color * e * hc_spec;
+                }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
                 }
 // sf:INTERIOR_PBR&SOURCE_LIGHTING|INTERIOR_VOLUMES&SOURCE_LIGHTING+
@@ -1265,6 +1281,13 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                 let bound = d2 / (LK_PI * SKY_CINE_SRC_STREET * SKY_CINE_SRC_STREET * max(nl, 1e-3));
                 sky_coat_lights = sky_coat_lights + li_col * cc_e * min(lk_ggx(n, v, cc_l, vec3<f32>(0.04), cc_r), vec3<f32>(bound));
             }
+// sf:HOUSE_CYCLES_PBR+
+            if (LK_HOUSE_CYCLES_PBR && hc_coat > 0.001) {
+                let r_hc = sqrt(min(hc_coat_rough * hc_coat_rough + max(re * re - rough * rough, 0.0) * 0.35, 1.0));
+                let hc_spec = min(lk_ggx(n, v, l, vec3<f32>(0.04), r_hc), vec3<f32>(3.2));
+                hc_coat_lights = hc_coat_lights + li_col * e * hc_spec;
+            }
+// sf:end
             if (LK_STREAKS && SKY_CINE_FULL && sky_streak_w > 0.0) {
                 // (stage L3) the wet film reflects the streak lights below; here the
                 // dry share's lobe only
@@ -1413,6 +1436,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         if (LK_INTERIOR_PBR && sm_coat > 0.001) {
             sm_coat_lights = sm_coat_lights * mix(1.0, sh_int, 0.65);
         }
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+        if (LK_HOUSE_CYCLES_PBR && hc_coat > 0.001) {
+            hc_coat_lights = hc_coat_lights * mix(1.0, sh_int, 0.55);
+        }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
     } else if (dom_e > 0.0) {
         out = out + int_out;
@@ -1440,6 +1467,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     if (EO_LIGHT_ENV_ACTIVE) {
         out = out * EO_LIGHT_LOCAL_GAIN;
         sky_coat_lights = sky_coat_lights * (EO_LIGHT_LOCAL_GAIN * EO_SURFACE_SPEC_GAIN);
+// sf:HOUSE_CYCLES_PBR+
+        hc_coat_lights = hc_coat_lights * (EO_LIGHT_LOCAL_GAIN * EO_SURFACE_SPEC_GAIN);
+// sf:end
     }
     return out;
 }

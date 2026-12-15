@@ -320,8 +320,23 @@ fn machinery_scans(station: bool, grain: bool) -> impl Iterator<Item = &'static 
     GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN))
 }
 
+fn enterable_fabric_present() -> bool {
+    crate::kit::enterable_houses()
+        && crate::enterable::house_interior_detail()
+        && ac::root().is_some_and(|root| {
+            ac::Cc0Manifest::get().asset("Fabric030").is_some_and(|a| {
+                a.files.iter().filter(|f| f.role != "archive").all(|f| {
+                    std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+                })
+            })
+        })
+}
+
 fn gas_station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
-    machinery_scans(gas_station_sets_on(), CLADDING_GRAIN_ON.load(Ordering::Relaxed))
+    let station = gas_station_sets_on();
+    let grain = CLADDING_GRAIN_ON.load(Ordering::Relaxed);
+    let fabric = enterable_fabric_present();
+    GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN) || (fabric && d.id == "Fabric030"))
 }
 
 #[test]
@@ -593,6 +608,10 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
+        // (`--house-cycles-pbr`) Silky matte Venetian/painted architectural interior plaster:
+        // ultra-low micro-normal, negligible grime & contrast so room walls, ceilings, coves,
+        // and arches have zero exterior stucco grain or vertical panel seams.
+        "interior-smooth-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.035, 0.0, 0.015, 0.035),
         "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
         // (`--kit-scan-gaps`) the same paint over the same scan as `painted-white`
         "signal-red" if kit_scan_gaps_on() => return kit_class("painted-white"),
@@ -876,6 +895,68 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         if key.ends_with(":emissive") {
             return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.10, 0.0, 0.0, 0.12));
         }
+    }
+    // Enterable Sunset stucco-row residential interior architectural & furniture finishes (`house_furnishings.rs`):
+    // authentic 4K CC0 PBR micro-detail around exact vertex colours, zero exterior peeling/weathering.
+    if key.starts_with("structure:stucco-house:") {
+        if key.ends_with(":oak") {
+            return Some(cu("Planks010", None, MODE_PAINTED, DRIVE_NONE, 0.36, 0.0, 0.06, 0.42));
+        }
+        if key.ends_with(":furniture-oak") {
+            return Some(cu("Planks010", None, MODE_PAINTED, DRIVE_NONE, 0.54, 0.0, 0.08, 0.50));
+        }
+        if key.ends_with(":upholstery") {
+            let set = if layer_of("Fabric030").is_some() { "Fabric030" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.92, 0.002, 0.14, 0.58));
+        }
+        if key.ends_with(":rug") {
+            let set = if layer_of("Fabric030").is_some() { "Fabric030" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.003, 0.18, 0.72));
+        }
+        if key.ends_with(":plaster") {
+            // Smooth SF painted lathe-and-plaster walls & ceilings: fine micro-grain only,
+            // never gritty exterior stucco bump or blotching.
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.03, 0.06));
+        }
+        if key.ends_with(":trim") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.03, 0.15));
+        }
+        if key.ends_with(":tile") {
+            // Smooth glazed 1941 bath/kitchen ceramic tile (Marble012 when resident, else smooth
+            // low-bump glaze — never porous cast concrete).
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.10, 0.0, 0.03, 0.10));
+        }
+        if key.ends_with(":garage-floor") {
+            let set = if layer_of("dirty_concrete").is_some() { "dirty_concrete" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.85, 0.0, 0.30, 0.42));
+        }
+        if key.ends_with(":garage-wall") {
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.42, 0.0, 0.10, 0.34));
+        }
+        if key.ends_with(":ceramic") {
+            // Ultra-smooth glazed porcelain/ceramic fixtures & surfaces.
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.02, 0.06));
+        }
+        if key.ends_with(":foliage") {
+            return Some(cu("leafy_grass", None, MODE_PAINTED, DRIVE_NONE, 0.68, 0.0, 0.12, 0.58));
+        }
+        if key.ends_with(":concrete") {
+            return Some(cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 0.48, 0.0, 0.14, 0.46));
+        }
+        if key.ends_with(":brass") {
+            return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.34, 0.0, 0.08, 0.38));
+        }
+        if key.ends_with(":dark-metal") {
+            return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.46, 0.0, 0.10, 0.42));
+        }
+        if key.ends_with(":lamp") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.0, 0.08));
+        }
+        return None;
     }
     // Harry Bridges Plaza civic furniture & Embarcadero transit boarding island architectural materials:
     // route each specialized surface to its authentic 4K CC0 PBR scan rather than coarse generic fallbacks.
@@ -2036,6 +2117,10 @@ mod tests {
         assert_eq!(kit_class("painted-steel-mid").unwrap().a, "blue_metal_plate");
         assert_eq!(kit_class("anodized-aluminium").unwrap().a, "blue_metal_plate");
         assert_eq!(kit_class("painted-white").unwrap().a, "white_stucco");
+        let isp = kit_class("interior-smooth-plaster").expect("interior-smooth-plaster class");
+        assert_eq!(isp.a, "white_stucco");
+        assert_eq!(isp.mode, MODE_PAINTED);
+        assert!(isp.normal <= 0.04 && isp.grime <= 0.02 && isp.contrast <= 0.04 && isp.pom_m == 0.0);
         assert_eq!(kit_class("perforated-metal").unwrap().a, "box_profile_metal_sheet");
         assert!(wgsl_constants(0.914).contains("CC0_L_WOODSIDING009"));
         assert!(wgsl_constants(0.914).contains("CC0_L_BLUE_METAL_PLATE"));
@@ -2585,5 +2670,32 @@ mod tests {
             );
         }
         set_uv4k_materials(saved_uv4k);
+    }
+
+    #[test]
+    fn stucco_house_plaster_tile_and_ceramic_are_smooth_and_glazed() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_station_sets(false);
+
+        let plaster = structure_class("structure:stucco-house:plaster").expect("plaster class");
+        assert!(plaster.normal <= 0.08, "interior plaster bump must stay smooth, got {}", plaster.normal);
+        assert!(plaster.grime <= 0.04, "interior plaster grime must stay subtle, got {}", plaster.grime);
+        assert!(plaster.contrast <= 0.08, "interior plaster contrast must stay clean, got {}", plaster.contrast);
+        assert!(layer_of(plaster.a).is_some(), "plaster fallback set must be resident");
+
+        let tile = structure_class("structure:stucco-house:tile").expect("tile class");
+        assert_ne!(tile.a, "concrete_wall_008", "glazed bath tile must not fall back to porous concrete");
+        assert!(tile.normal <= 0.12 && tile.contrast <= 0.12);
+        assert!(layer_of(tile.a).is_some(), "tile fallback set must be resident");
+
+        let ceramic = structure_class("structure:stucco-house:ceramic").expect("ceramic class");
+        assert_ne!(ceramic.a, "concrete_wall_008", "glazed ceramic must not fall back to porous concrete");
+        assert!(ceramic.normal <= 0.08 && ceramic.contrast <= 0.08);
+        assert!(layer_of(ceramic.a).is_some(), "ceramic fallback set must be resident");
+
+        set_station_sets(true);
+        assert_eq!(structure_class("structure:stucco-house:tile").unwrap().a, "Marble012");
+        assert_eq!(structure_class("structure:stucco-house:ceramic").unwrap().a, "Marble012");
+        set_station_sets(false);
     }
 }

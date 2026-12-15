@@ -683,6 +683,13 @@ pub struct LookOptions {
     /// bottles' rim thickness, close contact occlusion. Compiled in only with the market
     /// loaded (`ShaderFeatures::interior_pbr`, `// sf:INTERIOR_PBR`); off, the frame as before.
     pub interior_pbr: bool,
+    /// (`--house-cycles-pbr` / `--no-house-cycles-pbr`; off by default, in no tier) Blender
+    /// Cycles-calibrated interior shading inside active `InteriorVolume`s: crisp `uv4k` roughness
+    /// & Cycles AO preservation, dielectric clearcoat glaze (`F0 = 0.04`), Charlie/velvet
+    /// microfiber fabric sheen, and full-strength indoor mirror & glazed RT reflections.
+    /// Compiled in only when active (`ShaderFeatures::house_cycles_pbr`, `// sf:HOUSE_CYCLES_PBR`);
+    /// off compiles out completely (`0.00 ms`, bit-identical output).
+    pub house_cycles_pbr: bool,
     /// (`--rt-refine` / `--no-rt-refine`; off by default, in no tier) the ray-traced light's
     /// refinements with `--rt-gi` or `--rt-reflect`: near-camera ray offsets and history
     /// tolerances that keep small things (shelves, kerbs, sills), emissive surfaces lighting
@@ -1201,6 +1208,7 @@ impl Default for LookOptions {
             shop_patrons: false,
             grade_retune: false,
             interior_pbr: false,
+            house_cycles_pbr: false,
             rt_refine: false,
             unified_reflect: false,
             window_sunlight: false,
@@ -2099,6 +2107,7 @@ pub fn city_shader_source_far() -> String {
             "SF_SMOOTH_UV",
             "SF_TAG_MATERIALS",
             "LK_INTERIOR_PBR",
+            "LK_HOUSE_CYCLES_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
         ],
@@ -2184,6 +2193,7 @@ pub fn city_shader_source_wire() -> String {
             "SF_SMOOTH_UV",
             "SF_TAG_MATERIALS",
             "LK_INTERIOR_PBR",
+            "LK_HOUSE_CYCLES_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
         ],
@@ -2517,6 +2527,10 @@ pub struct ShaderFeatures {
     /// The market's interior shading (`--interior-pbr` with `--supermarket`;
     /// `// sf:INTERIOR_PBR`, `LK_INTERIOR_PBR`). The world's, as `supermarket`.
     pub interior_pbr: bool,
+    /// Blender Cycles-calibrated residential interior shading (`--house-cycles-pbr`;
+    /// `// sf:HOUSE_CYCLES_PBR`, `// sf:HOUSE_CYCLES_PBR_ALL`, `LK_HOUSE_CYCLES_PBR`).
+    /// Opt-in (`ALL` and `NONE` leave it false so default `medium` stays bit-identical).
+    pub house_cycles_pbr: bool,
     /// The parking garages' luminaires (`--garage-lights` with `--garage-structures`;
     /// `// sf:GARAGE_LIGHTS`, garage_lights.rs): their lenses' glow and their light. Opt-in
     /// (`ALL`, `NONE` and `of` leave it false: new code, the shaders as before).
@@ -2858,6 +2872,7 @@ impl ShaderFeatures {
         park_aaa: false,
         uv0_maps: false,
         interior_pbr: false,
+        house_cycles_pbr: false,
         garage_lights: false,
         rt_refine: false,
         unified_reflect: false,
@@ -2986,6 +3001,7 @@ impl ShaderFeatures {
         park_aaa: false,
         uv0_maps: false,
         interior_pbr: false,
+        house_cycles_pbr: false,
         garage_lights: false,
         rt_refine: false,
         unified_reflect: false,
@@ -3173,6 +3189,7 @@ impl ShaderFeatures {
             park_aaa: false,
             uv0_maps: false,
             interior_pbr: false,
+            house_cycles_pbr: o.house_cycles_pbr,
             garage_lights: false,
             rt_refine: o.rt_refine && (o.lighting.rt_gi || o.lighting.rt_reflect || o.lighting.path_trace || o.lighting.pt_restir_di || o.glass_rt || o.rt_shadows),
             unified_reflect: o.unified_reflect || o.glass_rt,
@@ -3281,10 +3298,10 @@ impl ShaderFeatures {
 
     /// Whether multi-volume interior lighting (`// sf:INTERIOR_VOLUMES`,
     /// `// sf:INTERIOR_VOLUMES_ALL`) is compiled into shaders: active when
-    /// `interior_volumes` or `station` is enabled, or when both `interior_pbr`
-    /// and `supermarket` are active.
+    /// `interior_volumes`, `station`, or `house_cycles_pbr` is enabled, or when
+    /// both `interior_pbr` and `supermarket` are active.
     pub fn interior_volumes_active(&self) -> bool {
-        self.interior_volumes || self.station || (self.interior_pbr && self.supermarket)
+        self.interior_volumes || self.station || self.house_cycles_pbr || (self.interior_pbr && self.supermarket)
     }
 
     /// Whether the per-lamp ownership bits are compiled in (`--lamp-ownership`):
@@ -3432,6 +3449,7 @@ impl ShaderFeatures {
         l.shop_patrons &= self.shop_patrons;
         l.grade_retune &= self.grade_retune;
         l.interior_pbr &= self.interior_pbr;
+        l.house_cycles_pbr &= self.house_cycles_pbr;
         l.rt_refine &= self.rt_refine;
         l.unified_reflect &= self.unified_reflect;
         l.window_sunlight &= self.window_sunlight;
@@ -3808,6 +3826,10 @@ fn sf_select_full(
         "PALACE_LAGOON" => weather_fx_floor && eo_landmarks::palace::cinematic(),
         "PALACE_GARDEN" => eo_landmarks::palace::garden(),
         "INTERIOR_PBR" => f.interior_pbr && f.supermarket && weather_fx_floor,
+        // (`--house-cycles-pbr`) Cycles-grade interior clearcoat, sheen, uv4k AO/AA (city near
+        // pipelines only) & indoor mirror/glazed RT reflections (`HOUSE_CYCLES_PBR_ALL`).
+        "HOUSE_CYCLES_PBR" => f.house_cycles_pbr && weather_fx_floor,
+        "HOUSE_CYCLES_PBR_ALL" => f.house_cycles_pbr,
         // (`--garage-lights`) parking garage luminaires & enclosure
         "GARAGE_LIGHTS" => f.garage_lights,
         // (`--ref-lookdev`) city-only real-world reference lookdev extensions (stripped from agents/props/hlod)
@@ -4383,6 +4405,7 @@ fn landmark_class_folds() -> Vec<&'static str> {
         "SF_AAA_DETAIL",
         "SF_AAA_SKYLINE_FIELD",
         "LK_INTERIOR_PBR",
+        "LK_HOUSE_CYCLES_PBR",
         "LK_COAT",
         "LK_STREAKS",
     ]
@@ -4538,6 +4561,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_WIRE_LIGHT",
                 // (`--interior-pbr`) the market's interior is drawn by the general class only
                 "LK_INTERIOR_PBR",
+                "LK_HOUSE_CYCLES_PBR",
                 // Streets never carry `F_GLASS` materials; keep `LK_COAT` when `--street-glare` is active.
                 "LK_GLASS",
             ];
@@ -4659,6 +4683,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_WET_RELIEF",
                 "SF_LAMP_STREAKS",
                 "LK_INTERIOR_PBR",
+                "LK_HOUSE_CYCLES_PBR",
                 "LK_COAT",
                 "LK_STREAKS",
             ],
@@ -4717,6 +4742,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_WET_RELIEF",
                 "SF_LAMP_STREAKS",
                 "LK_INTERIOR_PBR",
+                "LK_HOUSE_CYCLES_PBR",
                 "LK_COAT",
                 "LK_STREAKS",
             ];
@@ -4780,6 +4806,7 @@ pub fn city_shader_source_blend() -> String {
             "SF_WET_RELIEF",
             "SF_LAMP_STREAKS",
             "SF_RT_SHADOWS",
+            "LK_HOUSE_CYCLES_PBR",
             "LK_COAT",
             "LK_STREAKS",
         ],
@@ -4825,6 +4852,7 @@ pub fn city_shader_source_probe() -> String {
             "SF_GLASS_RT",
             "SF_HYBRID_ROOMS",
             "LK_INTERIOR_PBR",
+            "LK_HOUSE_CYCLES_PBR",
             "LK_STREAKS",
         ],
     )
@@ -4995,6 +5023,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
             "SF_WET_RELIEF",
             "SF_LAMP_STREAKS",
             "SF_RT_SHADOWS",
+            "LK_HOUSE_CYCLES_PBR",
             "LK_COAT",
             "LK_STREAKS",
         ],
@@ -6667,6 +6696,11 @@ impl LookGpu {
     /// Number of explicitly uploaded interior volumes (clamped to `MAX_INTERIOR_VOLUMES`).
     pub fn interior_volume_count(&self) -> u32 {
         self.interior_volumes.lock().unwrap().len() as u32
+    }
+
+    /// True when `world` lies inside any explicitly uploaded `InteriorVolume`.
+    pub fn in_interior_volume(&self, world: [f32; 3]) -> bool {
+        self.interior_volumes.lock().unwrap().iter().any(|v| v.contains(world))
     }
 
     /// The optical survey measured the entry leaf at its closed position.
@@ -11713,6 +11747,186 @@ mod ssaa_tests {
                 assert!(resolve.contains("fn rs_mitchell("), "{label}: must include Mitchell kernel");
                 assert!(resolve.contains("var ssaa_on ="), "{label}: must include ssaa_on");
                 validate_msl(&format!("sky_resolve({label})"), &resolve);
+            });
+        }
+    }
+
+    #[test]
+    fn house_cycles_pbr_defaults_kill_switch_and_shader_parity() {
+        let def = LookOptions::default();
+        assert!(!def.house_cycles_pbr, "LookOptions::default must keep house_cycles_pbr off");
+        assert!(!ShaderFeatures::ALL.house_cycles_pbr, "ShaderFeatures::ALL must keep house_cycles_pbr off");
+        assert!(!ShaderFeatures::NONE.house_cycles_pbr, "ShaderFeatures::NONE must keep house_cycles_pbr off");
+        assert!(!ShaderFeatures::of(&def, false, false, false).house_cycles_pbr);
+
+        let on_opt = LookOptions { house_cycles_pbr: true, ..def };
+        let on_sf = ShaderFeatures::of(&on_opt, false, false, false);
+        assert!(on_sf.house_cycles_pbr);
+        assert!(on_sf.interior_volumes_active(), "house_cycles_pbr activates interior_volumes");
+        assert!(!ShaderFeatures::NONE.limit(&on_opt).house_cycles_pbr);
+        assert!(on_sf.limit(&on_opt).house_cycles_pbr);
+
+        // Atomic enterable toggle defaults true and round-trips cleanly.
+        assert!(crate::enterable::house_cycles_pbr());
+        crate::enterable::set_house_cycles_pbr(false);
+        assert!(!crate::enterable::house_cycles_pbr());
+        crate::enterable::set_house_cycles_pbr(true);
+        assert!(crate::enterable::house_cycles_pbr());
+
+        // When off, zero house_cycles_pbr markers remain in any shader source.
+        for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+            let f = ShaderFeatures { rt_gi: true, rt_reflect: true, uv0_maps: true, interior_volumes: true, ..base };
+            with_shader_features(f, || {
+                for (label, src) in [
+                    ("city-general", city_shader_source_class(CITY_GENERAL)),
+                    ("city-blend", city_shader_source_blend()),
+                    ("rt-reflect", crate::rt_reflect::shader_source()),
+                    ("rt-composite", crate::rt_composite::shader_source()),
+                ] {
+                    assert!(!src.contains("LK_HOUSE_CYCLES_PBR"), "{label}: leaked LK_HOUSE_CYCLES_PBR when off");
+                    assert!(!src.contains("hc_coat"), "{label}: leaked hc_coat when off");
+                    assert!(!src.contains("hc_uv4k"), "{label}: leaked hc_uv4k when off");
+                    assert!(!src.contains("// sf:HOUSE_CYCLES_PBR"), "{label}: unresolved sf directive");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn house_cycles_pbr_validates_all_shaders_in_naga_and_msl() {
+        let perms = [
+            (
+                "off_baseline",
+                ShaderFeatures {
+                    house_cycles_pbr: false,
+                    interior_volumes: true,
+                    uv0_maps: true,
+                    aaa_buildings: AAA_ALL,
+                    rt_gi: true,
+                    rt_reflect: true,
+                    rt_shadows: true,
+                    rt_refine: true,
+                    ..ShaderFeatures::NONE
+                },
+            ),
+            (
+                "on_minimal",
+                ShaderFeatures {
+                    house_cycles_pbr: true,
+                    rt_gi: true,
+                    rt_reflect: true,
+                    ..ShaderFeatures::NONE
+                },
+            ),
+            (
+                "on_uv0_aaa_rt",
+                ShaderFeatures {
+                    house_cycles_pbr: true,
+                    interior_volumes: true,
+                    uv0_maps: true,
+                    aaa_buildings: AAA_ALL,
+                    rt_gi: true,
+                    rt_reflect: true,
+                    rt_shadows: true,
+                    rt_refine: true,
+                    surface_lighting: true,
+                    ..ShaderFeatures::NONE
+                },
+            ),
+            (
+                "on_with_supermarket_and_enclosed",
+                ShaderFeatures {
+                    house_cycles_pbr: true,
+                    interior_volumes: true,
+                    supermarket: true,
+                    interior_pbr: true,
+                    uv0_maps: true,
+                    aaa_buildings: AAA_ALL,
+                    rt_gi: true,
+                    rt_reflect: true,
+                    rt_shadows: true,
+                    rt_refine: true,
+                    enclosed_light: true,
+                    surface_lighting: true,
+                    ..ShaderFeatures::ALL
+                },
+            ),
+        ];
+
+        for (label, f) in perms {
+            with_shader_features(f, || {
+                let general = city_shader_source_class(CITY_GENERAL);
+                let street = city_shader_source_class(CITY_STREET);
+                let landmark = city_shader_source_class(CITY_LANDMARK);
+                let glass = city_shader_source_class(CITY_GLASS);
+                let special = city_shader_source_class(CITY_SPECIAL);
+                let blend = city_shader_source_blend();
+                let probe = city_shader_source_probe();
+                let wire = city_shader_source_wire();
+                let rt_refl = crate::rt_reflect::shader_source();
+                let rt_comp = crate::rt_composite::shader_source();
+                let props = crate::props::prop_draw_source();
+
+                assert_eq!(general.contains("const LK_HOUSE_CYCLES_PBR: bool = true;"), f.house_cycles_pbr, "{label}: CITY_GENERAL");
+                assert_eq!(general.contains("hc_coat"), f.house_cycles_pbr, "{label}: CITY_GENERAL hc_coat");
+                assert_eq!(general.contains("hc_uv4k"), f.house_cycles_pbr && (f.uv0_maps || f.supermarket || f.park_aaa), "{label}: CITY_GENERAL hc_uv4k");
+                assert!(!props.contains("LK_HOUSE_CYCLES_PBR"), "{label}: props must strip HOUSE_CYCLES_PBR");
+
+                let rt_gi_src = crate::rt_gi::shader_source();
+                let dof_src = crate::dof::shader_source();
+                if f.house_cycles_pbr {
+                    for (cls_name, cls_src) in [
+                        ("street", &street),
+                        ("landmark", &landmark),
+                        ("glass", &glass),
+                        ("special", &special),
+                        ("blend", &blend),
+                        ("probe", &probe),
+                        ("wire", &wire),
+                    ] {
+                        assert!(cls_src.contains("const LK_HOUSE_CYCLES_PBR: bool = false;"), "{label}/{cls_name}: must fold LK_HOUSE_CYCLES_PBR false");
+                    }
+                    assert!(rt_comp.contains("hc_glaze_f"), "{label}: rt_composite glaze hook");
+                    assert!(rt_refl.contains("hc_r_lim"), "{label}: rt_reflect vertical glazed gate");
+                    assert!(rt_gi_src.contains("hc_in_iv"), "{label}: rt_gi indoor bounce boost");
+                    assert!(dof_src.contains("dof.cfg.w > 1.5"), "{label}: dof indoor foreground gate");
+                } else {
+                    assert!(!rt_gi_src.contains("hc_in_iv"), "{label}: rt_gi leaked hc_in_iv when off");
+                    assert!(!dof_src.contains("dof.cfg.w > 1.5"), "{label}: dof leaked indoor gate when off");
+                }
+
+                for (name, src) in [
+                    ("city-general", general),
+                    ("city-street", street),
+                    ("city-landmark", landmark),
+                    ("city-glass", glass),
+                    ("city-special", special),
+                    ("city-blend", blend),
+                    ("city-probe", probe),
+                    ("city-wire", wire),
+                    ("rt-composite", rt_comp),
+                    ("dof", dof_src),
+                    ("props", props),
+                ] {
+                    validate_msl(&format!("house_cycles_pbr/{label}/{name}"), &src);
+                }
+                // `rt-reflect` and `rt-gi` use hardware `ray_query`, which requires MSL >= 2.4.
+                for (rt_name, rt_src) in [("rt-reflect", &rt_refl), ("rt-gi", &rt_gi_src)] {
+                    let rt_m = naga::front::wgsl::parse_str(rt_src)
+                        .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/{rt_name}: {}", e.emit_to_string(rt_src)));
+                    let rt_info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&rt_m)
+                        .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/{rt_name}: {}", e.emit_to_string(rt_src)));
+                    #[cfg(target_os = "macos")]
+                    {
+                        let mut opts = naga::back::msl::Options::default();
+                        opts.lang_version = (2, 4);
+                        let _ = naga::back::msl::write_string(&rt_m, &rt_info, &opts, &naga::back::msl::PipelineOptions::default())
+                            .unwrap_or_else(|e| panic!("house_cycles_pbr/{label}/{rt_name} MSL 2.4 translation failed: {e:?}"));
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = rt_info;
+                }
             });
         }
     }
