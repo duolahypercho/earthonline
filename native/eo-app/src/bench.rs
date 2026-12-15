@@ -711,6 +711,9 @@ fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &
         let pumped = models.pump(ctx, renderer, world, cam.eye)?;
         if let Some(p) = props.as_deref_mut() {
             p.pump(ctx, renderer, &mut models.uploads, cam.eye, None, 0.0); // props
+            if !p.on && let Some(error) = p.errors.first() {
+                anyhow::bail!("cannot capture or benchmark a failed props load: {error}");
+            }
         }
         // Keep the GPU fed so the LOD state follows (and queued writes land).
         renderer.update(&ctx.queue, cam);
