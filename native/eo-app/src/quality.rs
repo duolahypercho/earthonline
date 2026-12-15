@@ -392,8 +392,6 @@ pub struct Tier {
     /// Native AA upgrades (#3 `16×` anisotropy, #6 analytic procedural AA; `high`/`hyper` only so `medium` stays bit-identical).
     pub aniso_16x: Option<bool>,
     pub procedural_aa: Option<bool>,
-    /// Engine-level Z-fighting & shadow stabilization (`--z-stabilize` / `--no-z-stabilize`; `high`/`hyper`/`--play`).
-    pub z_stabilize: Option<bool>,
     pub lighting: LightingOptions,
 }
 
@@ -451,7 +449,7 @@ impl Quality {
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
             tsr: None, taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
-            aniso_16x: None, procedural_aa: None, z_stabilize: None,
+            aniso_16x: None, procedural_aa: None,
             lighting: LightingOptions::OFF,
         };
         let high = LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, rt_gi: false, rt_reflect: false, path_trace: false };
@@ -473,7 +471,7 @@ impl Quality {
                 luminaires: Some(true), god_rays: Some(true), marine_fog: Some(true),
                 tsr: Some(true), taa_polish: Some(true), rcas: Some(true), auto_exposure_v2: Some(true),
                 dof: Some(true), motion_blur: Some(true), bloom_karis: Some(true),
-                motion_vectors: Some(true), aniso_16x: Some(true), procedural_aa: Some(true), z_stabilize: Some(true),
+                motion_vectors: Some(true), aniso_16x: Some(true), procedural_aa: Some(true),
                 lighting: high, ..none
             },
             Quality::Hyper => Tier {
@@ -521,7 +519,6 @@ impl Quality {
                 motion_vectors: Some(true),
                 aniso_16x: Some(true),
                 procedural_aa: Some(true),
-                z_stabilize: Some(true),
                 lighting: LightingOptions { far_shadows: 2, ambient_volume: 2, probe_grid: 2, light_shadows: 3, light_shadow_moving: true, headlight_shadows: 8, lit_fog: 2, ..high },
                 ..none
             },
@@ -1765,7 +1762,7 @@ impl Switches {
         if let Some(v) = self.procedural_aa.or(t.procedural_aa) {
             a.look.procedural_aa = v;
         }
-        if let Some(v) = self.z_stabilize.or(t.z_stabilize) {
+        if let Some(v) = self.z_stabilize {
             a.look.z_stabilize = v;
         }
         if let Some(v) = self.taa_polish.or(sky_t(t.taa_polish)) {
@@ -2841,7 +2838,7 @@ mod tests {
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
             tsr: None, taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
-            aniso_16x: None, procedural_aa: None, z_stabilize: None,
+            aniso_16x: None, procedural_aa: None,
             lighting: LightingOptions::OFF,
         });
         assert_eq!((none.look.grime, none.props2.stand_ins, none.props2.surveyed_furniture), (1, true, true), "no flag is the street look");
@@ -2912,7 +2909,6 @@ mod tests {
             assert!(t.bloom_karis != Some(d.look.sky.bloom_karis), "{q:?}");
             assert!(t.aniso_16x != Some(d.look.aniso_16x), "{q:?}");
             assert!(t.procedural_aa != Some(d.look.procedural_aa), "{q:?}");
-            assert!(t.z_stabilize != Some(d.look.z_stabilize), "{q:?}");
         }
         let budgets: Vec<f64> = Quality::ALL.iter().map(|q| q.budget_ms()).collect();
         assert_eq!(budgets, vec![8.0, 10.0, 16.6, 33.3]);
@@ -3746,23 +3742,22 @@ mod tests {
         paa.look.procedural_aa = false;
         assert!(same(&paa, &parse(&["--bench"])));
 
-        // --z-stabilize follows the same tier/kill-switch contract (OFF on low/medium, ON on high/hyper/--play-look).
-        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"]] {
-            let a = parse(line);
-            assert!(!a.look.z_stabilize, "{line:?}");
-            assert_eq!(lighting_json(&a)["z_stabilize"].as_bool(), Some(false));
-        }
-        for line in [&["--quality", "high"][..], &["--quality", "hyper"], &["--play-look"]] {
+        // --z-stabilize is ON by default across every mode and every quality tier (never turned off by any quality);
+        // --no-z-stabilize kills it cleanly anywhere.
+        for line in [&[][..], &["--bench"], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
             let a = parse(line);
             assert!(a.look.z_stabilize, "{line:?}");
             assert_eq!(lighting_json(&a)["z_stabilize"].as_bool(), Some(true));
         }
-        assert!(!parse(&["--no-z-stabilize", "--quality", "hyper"]).look.z_stabilize);
-        assert!(!parse(&["--play-look", "--no-z-stabilize"]).look.z_stabilize);
-        let mut zs = parse(&["--bench", "--z-stabilize"]);
-        assert!(zs.look.z_stabilize);
-        zs.look.z_stabilize = false;
-        assert!(same(&zs, &parse(&["--bench"])));
+        for line in [&["--no-z-stabilize"][..], &["--no-z-stabilize", "--quality", "low"], &["--no-z-stabilize", "--quality", "hyper"], &["--play-look", "--no-z-stabilize"]] {
+            let a = parse(line);
+            assert!(!a.look.z_stabilize, "{line:?}");
+            assert_eq!(lighting_json(&a)["z_stabilize"].as_bool(), Some(false));
+        }
+        let mut zs_off = parse(&["--bench", "--no-z-stabilize"]);
+        assert!(!zs_off.look.z_stabilize);
+        zs_off.look.z_stabilize = true;
+        assert!(same(&zs_off, &parse(&["--bench"])));
     }
 
     #[test]
