@@ -53,7 +53,17 @@ fn rock_vs(
     let rim = gc_rim_dist(k, normal.w);
     let world = r.pos + gc_rotate(r.rot, gc_rim_sink(k, pos, rim) * r.scale);
     var out: GcOut;
-    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    if (SF_Z_STABILIZE) {
+        let r_slot = zstab_hash(
+            bitcast<u32>(i32(round(r.pos.x * 100.0))),
+            bitcast<u32>(i32(round(r.pos.y * 100.0))),
+            bitcast<u32>(i32(round(r.pos.z * 100.0))),
+            r.kind,
+        );
+        out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, r_slot);
+    } else {
+        out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    }
     out.world = world;
     out.normal = gc_rotate(r.rot, normal.xyz / max(r.scale, vec3<f32>(1e-3)));
     out.uv = uv;

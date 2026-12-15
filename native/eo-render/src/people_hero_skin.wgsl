@@ -37,7 +37,7 @@ fn hero_skin_vs(
     @location(6) hero_aux: u32,
 ) -> HeroVertOut {
     var out: HeroVertOut;
-    out.clip = hframe.view_proj * vec4<f32>(world_thick.xyz, 1.0);
+    out.clip = zstab_project(world_thick.xyz, hframe.view_proj, look.view_proj_rel, hframe.cam_pos.xyz, false, 8u, 0u);
     out.world_thick = world_thick;
     out.normal_root = normal_root;
     out.tangent_sign = tangent_sign;

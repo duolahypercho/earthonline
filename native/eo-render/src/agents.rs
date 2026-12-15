@@ -3165,7 +3165,7 @@ impl AgentsGpu {
             }
             return;
         }
-        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows { &self.shadow_sloped } else { &self.shadow };
+        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows || look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow };
         for (k, &c) in list.iter().enumerate() {
             let tw = ts.as_ref().and_then(|(q, b)| {
                 let begin = (k == 0).then_some(*b + 2);
@@ -3192,7 +3192,7 @@ impl AgentsGpu {
             pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
             // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
             if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
-                h.draw_shadow(&mut pass, &self.view_bg);
+                h.draw_shadow(&mut pass, &self.view_bg, look.options.z_stabilize);
             }
         }
     }

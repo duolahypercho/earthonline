@@ -219,7 +219,61 @@ fn vs(
         pos = esc_move(pos, skyu.wet.w);
     }
 // sf:end
-    out.clip = frame.view_proj * vec4<f32>(pos, 1.0);
+    if (SF_Z_STABILIZE) {
+        let z_kind = o.kind & 255u;
+        let z_blend = (o.kind & 256u) != 0u;
+        let z_hash = zstab_hash(
+            bitcast<u32>(i32(round((o.min.x + o.max.x) * 50.0))),
+            bitcast<u32>(i32(round((o.min.y + o.max.y) * 50.0))),
+            bitcast<u32>(i32(round((o.min.z + o.max.z) * 50.0))),
+            (o.material << 8u) ^ z_kind,
+        );
+        var z_rank: u32 = 5u;
+        var z_slot: u32 = select(1u + (z_hash % 31u), 0u, z_blend);
+        if (z_kind == 3u || z_kind == 13u) {
+            z_rank = 0u;
+            z_slot = z_hash & 31u;
+        } else if (z_kind == 1u || z_kind == 10u) {
+            z_rank = 1u;
+            z_slot = z_hash & 31u;
+        } else if (z_kind == 8u) {
+            z_rank = 2u;
+            z_slot = z_hash & 31u;
+        } else if (z_kind == 2u) {
+            z_rank = 3u;
+            z_slot = 24u + (z_hash & 7u);
+        } else if (z_kind == 6u) {
+            let sc = u32(round(color.a * 255.0));
+            if (sc == SC_PAINT) {
+                z_rank = 6u;
+                z_slot = z_hash & 31u;
+            } else {
+                z_rank = 3u;
+                if (sc == SC_KERB_TOP) {
+                    z_slot = z_hash & 3u;
+                } else if (sc == SC_KERB_FACE) {
+                    z_slot = 4u + (z_hash & 3u);
+                } else if (sc == SC_FOOTWAY || sc == SC_PAD || sc == SC_RAMP) {
+                    z_slot = 8u + (z_hash & 3u);
+                } else if (sc == SC_VERGE) {
+                    z_slot = 14u + (z_hash & 3u);
+                } else if (sc == SC_GUTTER) {
+                    z_slot = 18u + (z_hash & 3u);
+                } else {
+                    z_slot = 24u + (z_hash & 7u);
+                }
+            }
+        } else if (z_kind == 7u) {
+            z_rank = 6u;
+            z_slot = z_hash & 31u;
+        } else if (z_kind == 11u || z_kind == 12u) {
+            z_rank = 4u;
+            z_slot = z_hash & 31u;
+        }
+        out.clip = zstab_project(pos, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, z_rank, z_slot);
+    } else {
+        out.clip = frame.view_proj * vec4<f32>(pos, 1.0);
+    }
     out.world = pos;
     // Vertex colours are authored as sRGB bytes; light in linear.
     out.color = pow(color.rgb, vec3<f32>(2.2));
