@@ -1686,6 +1686,14 @@ impl PropsRuntime {
         self.tiles_rx = Some(rx);
     }
 
+    fn load_result<T>(rx: &Receiver<Result<T, String>>, worker: &str) -> Option<Result<T, String>> {
+        match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(format!("{worker} exited without a result"))),
+        }
+    }
+
     /// Every wanted tile resident (bench settle).
     pub fn settled(&self) -> bool {
         !self.on
@@ -1811,7 +1819,7 @@ impl PropsRuntime {
             return;
         }
         if let Some(rx) = &self.rx {
-            if let Ok(r) = rx.try_recv() {
+            if let Some(r) = Self::load_result(rx, "props loader") {
                 self.rx = None;
                 match r {
                     Ok(l) => {
@@ -1856,7 +1864,7 @@ impl PropsRuntime {
             }
         }
         if let Some(rx) = &self.gpu_rx {
-            if let Ok(r) = rx.try_recv() {
+            if let Some(r) = Self::load_result(rx, "eo-props-gpu") {
                 self.gpu_rx = None;
                 match r {
                     Ok((g, world, source, facts)) => {
@@ -4164,6 +4172,16 @@ pub fn capture_cameras(world: &crate::World, aspect: f32, far: f32) -> Vec<(Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn props_load_distinguishes_pending_completed_and_disconnected_workers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert_eq!(PropsRuntime::load_result(&rx, "worker"), None);
+        tx.send(Ok(42)).unwrap();
+        drop(tx);
+        assert_eq!(PropsRuntime::load_result(&rx, "worker"), Some(Ok(42)));
+        assert!(PropsRuntime::load_result(&rx, "worker").unwrap().unwrap_err().contains("worker"));
+    }
 
     /// (`--leaf-fall`) the season: the plane's autumn fall about eight times its summer's, the gum's
     /// and box's summer shed half as many again, the others the same all year; the nearest trees

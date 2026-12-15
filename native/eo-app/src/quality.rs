@@ -546,6 +546,7 @@ pub struct Switches {
     headlight_shadows: Option<u8>,
     lit_fog: Option<u8>,
     smooth_time: Option<bool>,
+    ground_transport: bool,
     ground_bounce: Option<bool>,
     // the ray-traced diffuse light (`--rt-gi`, `--no-rt-gi`; no tier sets it).
     rt_gi: Option<bool>,
@@ -868,6 +869,10 @@ impl Switches {
             }
             "--smooth-time" | "--no-smooth-time" => {
                 self.smooth_time = Some(flag == "--smooth-time");
+                0
+            }
+            "--ground-transport" | "--no-ground-transport" => {
+                self.ground_transport = flag == "--ground-transport";
                 0
             }
             "--ground-bounce" | "--no-ground-bounce" => {
@@ -1672,6 +1677,9 @@ impl Switches {
         let given_b = |v: &mut bool, s: Option<bool>| *v = s.unwrap_or(*v);
         given_b(&mut l.cascade_blend, self.cascade_blend);
         given(&mut l.far_shadows, self.far_shadows);
+        if self.ground_transport && self.ground_bounce != Some(false) {
+            l.ambient_volume = l.ambient_volume.max(1);
+        }
         given(&mut l.ambient_volume, self.ambient_volume);
         given(&mut l.probe_grid, self.probe_grid);
         given(&mut l.light_shadows, self.light_shadows);
@@ -1906,6 +1914,10 @@ impl Switches {
         // play look's is High's), the line's `--X` / `--no-X` over them. What an earlier pass took
         // from the line stays (ui.rs re-applies a stored tier with a fresh `Switches`).
         a.light.defaults = eo_ui::light_switches::tier_set(q.name());
+        if self.ground_transport && l.ground_bounce_on() {
+            let sky = eo_ui::light_switches::LightSet::NONE.with(eo_ui::light_switches::SKY_TRANSPORT, true);
+            a.light = a.light.over(sky, sky);
+        }
         a.light = a.light.over(self.light_given, self.light_on);
         settle_light(a);
     }

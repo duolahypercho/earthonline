@@ -789,7 +789,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.pool_return = light.has(light_sw::POOL_RETURN);
     features.cluster_fit = light.has(light_sw::CLUSTER_FIT);
     features.true_lamp_colour = light.has(light_sw::TRUE_LAMP_COLOUR);
-    features.visible_bounce = crate::last_switch("visible-bounce").unwrap_or(false);
+    features.visible_bounce = crate::last_switch("visible-bounce").unwrap_or_else(|| {
+        args.look.lighting.ground_bounce_on() && crate::last_switch("ground-transport") == Some(true)
+    });
     features.sky_transport = light.has(light_sw::SKY_TRANSPORT);
     // (`--shadow-grain`) on only where the camera's grain has the limiter (look_cine_camera.wgsl): the
     // cinematic camera with its tone and the cinematic shaders, without `--photoreal`, `--clear-water`
