@@ -238,6 +238,18 @@ impl KitSet {
         (dx * dx + dz * dz).sqrt()
     }
 
+    fn pack_rank(
+        &self,
+        (tile, rung): (u32, u8),
+        cam: Vec3,
+        cone: Option<&crate::view_detail::ViewCone>,
+        heights: &[[f32; 2]],
+    ) -> f32 {
+        let (mn, mx) = self.tile_box(tile as usize, heights);
+        let d = self.tile_distance(tile as usize, cam);
+        crate::view_detail::rank(cone, mn, mx, d) + if rung == RUNG_NEAR { 0.0 } else { 40.0 }
+    }
+
     /// every tile's height range (its buildings' bounding spheres).
     pub fn tile_heights(&self) -> Vec<[f32; 2]> {
         self.tiles
@@ -2019,13 +2031,20 @@ struct Alloc {
     near_pool: bool,
 }
 
+impl Alloc {
+    fn size(self) -> [u32; 3] {
+        [self.vertices, self.indices, self.objects]
+    }
+}
+
 enum Slot {
     Requested,
+    /// Exactly one retry owns these ranges until it arrives or is cancelled.
+    Reserved(Alloc),
     Uploading(Alloc),
     Resident(Alloc),
-    /// arrived while its part of the arena was full; asked for
-    /// again once that part frees space (instead of every frame).
-    Deferred,
+    /// The pack's vertex, index and object counts. Discard the geometry.
+    Deferred([u32; 3]),
 }
 
 /// the near packs' part of the kit arena (`split_near`): ranges
@@ -2080,6 +2099,12 @@ pub struct DoorSpan {
     pub closed: Vec<Vertex>,
 }
 
+#[derive(Default)]
+struct RetryScratch {
+    waiting: Vec<(f32, (u32, u8), [u32; 3])>,
+    offscreen: Vec<(f32, u32, Alloc)>,
+}
+
 pub struct KitRuntime {
     pub set: Arc<KitSet>,
     pub arena: KitArena,
@@ -2120,10 +2145,11 @@ pub struct KitRuntime {
     /// EVICTIONS_PER_FRAME a frame): what an earlier camera left behind.
     pub stale_resident: usize,
     /// the near packs' own part of the arena (None: one arena for
-    /// both rungs, as before), and whether a part freed space since a pack was
-    /// deferred (near, mid).
+    /// both rungs, as before). Reconsider blocked packs after a release or
+    /// a new deferral in that part (near, mid).
     near_pool: Option<NearPool>,
-    freed: [bool; 2],
+    refill: [bool; 2],
+    retry_scratch: RetryScratch,
     /// (`--rt-gi`) each uploading pack's buildings as acceleration-structure
     /// geometries, handed to the renderer when the pack is resident.
     rt_pending: HashMap<(u32, u8), (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)>,
@@ -2179,6 +2205,101 @@ fn capture_order_is_independent_of_hash_iteration() {
     assert_eq!(choose(&keys, true), choose(&reversed, true));
     assert_eq!(choose(&keys, false), keys[..EVICTIONS_PER_FRAME]);
     assert_ne!(choose(&keys, false), choose(&reversed, false));
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::*;
+
+    // A closed city channel keeps these allocator tests independent of disk,
+    // GPU and worker arrival order. The camera looks along negative Z.
+    fn fixture(z: &[f32]) -> (KitRuntime, crate::view_detail::ViewCone) {
+        let tiles = z.iter().enumerate().map(|(i, &z)| KitTile {
+            key: (i as i32, 0), buildings: vec![], group_first: 0,
+            min: [-1., z - 1.], max: [1., z + 1.],
+        }).collect();
+        let set = KitSet {
+            tiles, tile_of_key: Default::default(), building_group: vec![], group_base: 0,
+            groups: vec![], base_y: vec![], palette_base: 0, palette: vec![],
+            palette_index: Default::default(), palette_glass: vec![], buildings: 0, excluded: 0, streets: None,
+        };
+        let arena = KitArena { vertex_capacity: 12, index_capacity: 12, object_capacity: 12, ..Default::default() };
+        let rt = KitRuntime::start(Arc::new(set), std::sync::mpsc::channel().1, None, arena,
+            KitRadii::default(), 1, Vec3::ZERO, false, Instant::now());
+        let cone = crate::view_detail::ViewCone {
+            eye: Vec3::ZERO, yaw: 0., pitch: 0., left: 0.6, right: 0.6, up: 0.6, down: 0.6,
+            half_h: 0.6, t: 0., hold_s: 0., blind: false,
+        };
+        (rt, cone)
+    }
+
+    #[test]
+    fn one_release_reserves_only_the_best_fitting_request() {
+        let (mut rt, cone) = fixture(&[20., -300., -100., -50.]);
+        for t in 0..3 {
+            rt.slots.insert((t, RUNG_MID), Slot::Deferred([12; 3]));
+        }
+        // Closest but short of object slots. Failed partial fits must roll back.
+        rt.slots.insert((3, RUNG_MID), Slot::Deferred([1, 1, 13]));
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], false, |_, _, _| unreachable!());
+        assert_eq!(rt.requested(), 1);
+        assert_eq!(rt.deferred_count(), 3);
+        assert!(rt.outbox.flush(&rt.pending));
+        assert_eq!(*rt.pending.lock().unwrap(), [(2, RUNG_MID)]);
+        let Slot::Reserved(a) = rt.slots[&(2, RUNG_MID)] else { panic!("no reservation for the near visible tile") };
+        assert!(rt.alloc_ranges(false, [1; 3]).is_none());
+        assert!(rt.admit(RUNG_MID, [12; 3], Some(a)).is_some());
+        // Geometry repacked for another camera cannot overrun a reservation.
+        assert!(rt.admit(RUNG_MID, [12, 13, 12], Some(a)).is_none());
+        assert_eq!((rt.vtx.used, rt.idx.used, rt.obj.used), (0, 0, 0));
+    }
+
+    #[test]
+    fn fragmented_space_never_dispatches_an_unplaceable_pack() {
+        let (mut rt, cone) = fixture(&[-20., -60., -100.]);
+        let a = rt.alloc_ranges(false, [4; 3]).unwrap();
+        let _b = rt.alloc_ranges(false, [4; 3]).unwrap();
+        let c = rt.alloc_ranges(false, [4; 3]).unwrap();
+        rt.free(a);
+        rt.free(c);
+        rt.slots.insert((0, RUNG_MID), Slot::Deferred([6; 3]));
+        for t in [1, 2] {
+            rt.slots.insert((t, RUNG_MID), Slot::Deferred([4; 3]));
+        }
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], false, |_, _, _| unreachable!());
+        assert_eq!(rt.requested(), 2);
+        assert!(matches!(rt.slots[&(0, RUNG_MID)], Slot::Deferred(_)));
+        assert_eq!((rt.vtx.used, rt.idx.used, rt.obj.used), (12, 12, 12));
+    }
+
+    #[test]
+    fn reclaim_respects_the_eviction_limit_near_fallback_and_view() {
+        let (mut rt, cone) = fixture(&[80., -450., 400., -100., -120.]);
+        rt.split_near(6, 6, 6);
+        let near = rt.alloc_ranges(true, [6; 3]).unwrap();
+        rt.slots.insert((0, RUNG_NEAR), Slot::Resident(near));
+        for t in 0..3 {
+            let a = rt.alloc_ranges(false, [2; 3]).unwrap();
+            rt.slots.insert((t, RUNG_MID), Slot::Resident(a));
+        }
+        for t in [3, 4] {
+            rt.slots.insert((t, RUNG_MID), Slot::Deferred([2; 3]));
+        }
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], false, |_, _, _| unreachable!());
+        assert_eq!(rt.requested(), 0);
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |kit, key, a| {
+            assert_eq!(key, (2, RUNG_MID));
+            kit.free(a);
+        });
+        assert!(matches!(rt.slots[&(0, RUNG_NEAR)], Slot::Resident(_)));
+        assert!(matches!(rt.slots[&(0, RUNG_MID)], Slot::Resident(_)));
+        assert!(matches!(rt.slots[&(1, RUNG_MID)], Slot::Resident(_)));
+        assert!(matches!(rt.slots[&(2, RUNG_MID)], Slot::Deferred(_)));
+        assert!(matches!(rt.slots[&(3, RUNG_MID)], Slot::Reserved(_)));
+        assert_eq!(rt.requested(), 1);
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |_, _, _| unreachable!());
+        assert_eq!(rt.stats.packs_evicted, 1);
+    }
 }
 
 impl KitRuntime {
@@ -2267,10 +2388,7 @@ impl KitRuntime {
                         let best = p
                             .iter()
                             .enumerate()
-                            .map(|(k, &(t, r))| {
-                                let (mn, mx) = set.tile_box(t as usize, &tile_y);
-                                (k, crate::view_detail::rank(v.as_ref(), mn, mx, set.tile_distance(t as usize, c)) + if r == RUNG_NEAR { 0.0 } else { 40.0 })
-                            })
+                            .map(|(k, &key)| (k, set.pack_rank(key, c, v.as_ref(), &tile_y)))
                             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
                         best.map(|(k, _)| {
                             in_flight.fetch_add(1, Ordering::SeqCst);
@@ -2353,7 +2471,8 @@ impl KitRuntime {
             near_out_of_view: 0,
             stale_resident: 0,
             near_pool: None,
-            freed: [false; 2],
+            refill: [false; 2],
+            retry_scratch: RetryScratch::default(),
             rt_pending: HashMap::new(),
             rooms_pending: HashMap::new(),
             doors: HashMap::new(),
@@ -2381,6 +2500,11 @@ impl KitRuntime {
         &self.tile_y
     }
 
+    // A shared arena uses the mid pool for both rungs.
+    fn pool_of(split: bool, rung: u8) -> usize {
+        usize::from(!split || rung != RUNG_NEAR)
+    }
+
     /// Requests and evictions for the camera, then arrivals into upload jobs.
     /// Per-tile work only (the tiles around the camera).
     pub fn update(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, cam: Vec3) {
@@ -2394,25 +2518,15 @@ impl KitRuntime {
         let cone = renderer.view_cone();
         crate::hitch::try_set(&self.view, cone);
         self.near_out_of_view = 0;
-        // a deferred pack (its part of the arena was full) is asked
-        // for again once that part freed space; while one waits, that part is
-        // under pressure: near packs out of view are not held, and mid packs
+        // While a pack waits, that part of the arena is under pressure:
+        // near packs out of view are not held, and mid packs
         // past their load radius are not kept.
-        let pool_of = |near_pool: bool, rung: u8| if near_pool && rung == RUNG_NEAR { 0 } else { 1 };
         let split = self.near_pool.is_some();
         let mut pressure = [false; 2];
         for (k, s) in &self.slots {
-            if matches!(s, Slot::Deferred) {
-                pressure[pool_of(split, k.1)] = true;
-                if !split {
-                    pressure = [true; 2];
-                }
+            if matches!(s, Slot::Deferred(_)) {
+                pressure[Self::pool_of(split, k.1)] = true;
             }
-        }
-        if self.freed.iter().any(|f| *f) {
-            let freed = self.freed;
-            self.slots.retain(|k, s| !(matches!(s, Slot::Deferred) && (freed[pool_of(split, k.1)] || !split)));
-            self.freed = [false; 2];
         }
         let r = self.radii;
         let reach = (r.mid_drop as f64 / KIT_TILE_M).ceil() as i32 + 1;
@@ -2443,7 +2557,7 @@ impl KitRuntime {
                     continue;
                 }
                 for (rung, load, drop) in [(RUNG_NEAR, r.near_load, r.near_drop), (RUNG_MID, r.mid_load, r.mid_drop)] {
-                    let under = pressure[pool_of(split, rung)];
+                    let under = pressure[Self::pool_of(split, rung)];
                     if d <= load || (d <= drop && !(under && rung == RUNG_MID) && self.slots.contains_key(&(t, rung))) {
                         if let (RUNG_NEAR, Some(c)) = (rung, cone.as_ref()) {
                             let (mn, mx) = self.set.tile_box(t as usize, &self.tile_y);
@@ -2495,6 +2609,7 @@ impl KitRuntime {
                         self.evict(renderer, queue, k, a);
                         self.stats.packs_evicted += 1;
                     }
+                    Some(Slot::Reserved(a)) => self.free(a),
                     Some(Slot::Uploading(a)) => {
                         self.free(a);
                         self.rt_pending.remove(&k);
@@ -2507,6 +2622,17 @@ impl KitRuntime {
                     _ => {}
                 }
             }
+        }
+        // A turn can expose a waiting mid pack even when nothing leaves
+        // the load radius. Revisit those cases every eight frames.
+        let mut refill = std::mem::take(&mut self.refill);
+        if split && cone.is_some() && self.updates.is_multiple_of(8) {
+            refill[1] = true;
+        }
+        if (pressure[0] && refill[0]) || (pressure[1] && refill[1]) {
+            self.retry_deferred(cam, cone.as_ref(), refill, evictable < EVICTIONS_PER_FRAME, |kit, k, a| {
+                kit.evict(renderer, queue, k, a);
+            });
         }
         // Request what is wanted and absent.
         visit_pack_keys(self.wanted_scratch.iter().copied(), self.capture_order, |k| {
@@ -2535,13 +2661,19 @@ impl KitRuntime {
                 self.stats.city_ready_at_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
             }
             let key = (a.pack.tile, a.pack.rung);
-            if !matches!(self.slots.get(&key), Some(Slot::Requested)) {
-                self.stats.packs_dropped_unneeded += 1;
-                crate::upload::bury(Box::new(a)); // a whole pack (MBs) is not freed on the render thread
-                continue;
-            }
-            match self.make_job(&mut a, renderer.rt_scene_live()) {
-                Some((job, alloc)) => {
+            let reserved = match self.slots.get(&key) {
+                Some(Slot::Requested) => None,
+                Some(Slot::Reserved(ranges)) => Some(*ranges),
+                _ => {
+                    self.stats.packs_dropped_unneeded += 1;
+                    crate::upload::bury(Box::new(a)); // a whole pack (MBs) is not freed on the render thread
+                    continue;
+                }
+            };
+            let size = self.upload_size(&a);
+            match self.admit(key.1, size, reserved) {
+                Some(alloc) => {
+                    let job = self.make_job(&mut a, alloc, renderer.rt_scene_live());
                     self.slots.insert(key, Slot::Uploading(alloc));
                     if !candidates.is_empty() {
                         self.cluster_pending.insert(key.0, candidates);
@@ -2549,16 +2681,86 @@ impl KitRuntime {
                     uploads.push(job);
                 }
                 None => {
-                    // Arena full: stays a box (or the other rung); asked for
-                    // again once its part of the arena frees space (viewdetail:
-                    // deferred, instead of loaded again every frame).
-                    self.slots.insert(key, Slot::Deferred);
+                    self.slots.insert(key, Slot::Deferred(size));
+                    self.refill[Self::pool_of(split, key.1)] = true;
                     self.stats.packs_skipped_arena_full += 1;
                     self.stats.packs_deferred += 1;
                 }
             }
             crate::upload::bury(Box::new(a)); // the pack's buildings (and the bytes of a skipped one) freed off this thread
         }
+    }
+
+    /// Refill in the workers' view order. Reserve contiguous ranges before
+    /// asking a worker to read a pack again: one release must not wake every
+    /// blocked pack, and later arrivals cannot claim the same free space.
+    fn retry_deferred(
+        &mut self,
+        cam: Vec3,
+        cone: Option<&crate::view_detail::ViewCone>,
+        refill: [bool; 2],
+        can_evict: bool,
+        mut evict: impl FnMut(&mut Self, (u32, u8), Alloc),
+    ) {
+        let split = self.near_pool.is_some();
+        let mut scratch = std::mem::take(&mut self.retry_scratch);
+        let view = cone.filter(|_| split && refill[1] && can_evict);
+        // Test each resident against the widened view once per refill, never
+        // once per waiting tile. Keep the near zone's fallback in every direction.
+        for (&key, slot) in &self.slots {
+            let (tile, rung) = key;
+            if let Slot::Deferred(size) = slot {
+                if refill[Self::pool_of(split, rung)] {
+                    scratch.waiting.push((self.set.pack_rank(key, cam, cone, &self.tile_y), key, *size));
+                }
+            } else if let (Some(c), RUNG_MID, Slot::Resident(a)) = (view, rung, slot) {
+                let d = self.set.tile_distance(tile as usize, cam);
+                let (mn, mx) = self.set.tile_box(tile as usize, &self.tile_y);
+                if d > self.radii.near_drop && !c.sees_box(mn, mx) {
+                    scratch.offscreen.push((d, tile, *a));
+                }
+            }
+        }
+        scratch.waiting.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        scratch.offscreen.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, key, size) in scratch.waiting.drain(..) {
+            let mut alloc = self.alloc_ranges(key.1 == RUNG_NEAR, size);
+            // At most one trade within the frame's eviction cap. The farther
+            // pack alone must supply all three ranges, even with fragmentation.
+            if alloc.is_none() && key.1 == RUNG_MID && !scratch.offscreen.is_empty() && let Some(c) = view {
+                let (mn, mx) = self.set.tile_box(key.0 as usize, &self.tile_y);
+                if !c.sees_box(mn, mx) {
+                    continue;
+                }
+                let d = self.set.tile_distance(key.0 as usize, cam);
+                if let Some(&(_, t, a)) = scratch.offscreen.iter().find(|(dist, _, a)| {
+                    *dist > d && size.iter().zip(a.size()).all(|(&need, have)| need <= have)
+                }) {
+                    self.slots.insert((t, RUNG_MID), Slot::Deferred(a.size()));
+                    evict(self, (t, RUNG_MID), a);
+                    self.stats.packs_evicted += 1;
+                    scratch.offscreen.clear();
+                    alloc = self.alloc_ranges(false, size);
+                }
+            }
+            if let Some(ranges) = alloc {
+                self.slots.insert(key, Slot::Reserved(ranges));
+                self.outbox.request(key);
+            }
+        }
+        scratch.offscreen.clear();
+        self.retry_scratch = scratch;
+    }
+
+    fn admit(&mut self, rung: u8, size: [u32; 3], reserved: Option<Alloc>) -> Option<Alloc> {
+        if let Some(a) = reserved {
+            if a.size() == size {
+                return Some(a);
+            }
+            // The worker can repack geometry against a different camera.
+            self.free(a);
+        }
+        self.alloc_ranges(rung == RUNG_NEAR, size)
     }
 
     fn free(&mut self, a: Alloc) {
@@ -2568,20 +2770,20 @@ impl KitRuntime {
                 p.vtx.free(a.vertex - p.base[0], a.vertices);
                 p.idx.free(a.index - p.base[1], a.indices);
                 p.obj.free(a.object - p.base[2], a.objects);
-                self.freed[0] = true;
+                self.refill[0] = true;
             }
             _ => {
                 self.vtx.free(a.vertex, a.vertices);
                 self.idx.free(a.index, a.indices);
                 self.obj.free(a.object, a.objects);
-                self.freed[1] = true;
+                self.refill[1] = true;
             }
         }
     }
 
     /// vertex, index and object ranges (from the arena's start)
     /// from the pack's part of the arena, or None when it is full.
-    fn alloc_ranges(&mut self, near: bool, nv: u32, ni: u32, no: u32) -> Option<(u32, u32, u32, bool)> {
+    fn alloc_ranges(&mut self, near: bool, [nv, ni, no]: [u32; 3]) -> Option<Alloc> {
         let (vtx, idx, obj, base, pooled) = match (&mut self.near_pool, near) {
             (Some(p), true) => (&mut p.vtx, &mut p.idx, &mut p.obj, p.base, true),
             _ => (&mut self.vtx, &mut self.idx, &mut self.obj, [0; 3], false),
@@ -2596,10 +2798,13 @@ impl KitRuntime {
             idx.free(i, ni);
             return None;
         };
-        Some((v + base[0], i + base[1], o + base[2], pooled))
+        Some(Alloc {
+            vertex: v + base[0], vertices: nv, index: i + base[1], indices: ni,
+            object: o + base[2], objects: no, near_pool: pooled,
+        })
     }
 
-    fn make_job(&mut self, a: &mut PackArrival, rt_gi: bool) -> Option<(Job, Alloc)> {
+    fn upload_size(&self, a: &PackArrival) -> [u32; 3] {
         let building_objs = |(bi, b): (usize, &PackBuilding)| -> u32 {
             let opaque_count = b.index_count.saturating_sub(b.tier_a_index_count);
             let tier_a = u32::from(b.tier_a_index_count > 0);
@@ -2612,9 +2817,12 @@ impl KitRuntime {
             }
         };
         let objects_needed: u32 = a.pack.buildings.iter().enumerate().map(building_objs).sum();
-        let (v, i, o, pooled) = self.alloc_ranges(a.pack.rung == RUNG_NEAR, a.nv, a.ni, objects_needed)?;
+        [a.nv, a.ni, objects_needed]
+    }
+
+    fn make_job(&mut self, a: &mut PackArrival, alloc: Alloc, rt_gi: bool) -> Job {
         let pack = &a.pack;
-        let alloc = Alloc { vertex: v, vertices: a.nv, index: i, indices: a.ni, object: o, objects: objects_needed, near_pool: pooled };
+        let Alloc { vertex: v, index: i, object: o, objects: objects_needed, .. } = alloc;
         // (`--enterable-houses`) the near pack's door leaves, live once it is resident
         if pack.rung == RUNG_NEAR {
             let spans: Vec<(u32, DoorSpan)> = pack
@@ -2732,15 +2940,14 @@ impl KitRuntime {
             }
             finals.push(Write { target: Target::Age, offset: g0 as u64 * 16, data: Data::Bytes(bytemuck::cast_slice(&ages).to_vec()) });
         }
-        let job = Job::new(
+        Job::new(
             tag_of(pack.tile, pack.rung),
             vec![
                 Write { target: Target::Vertex, offset: (ar.vertex_base + v) as u64 * vsize, data: Data::Bytes(std::mem::take(&mut a.vbytes)) },
                 Write { target: Target::Index, offset: (ar.index_base + i) as u64 * 4, data: Data::Bytes(std::mem::take(&mut a.ibytes)) },
             ],
             finals,
-        );
-        Some((job, alloc))
+        )
     }
 
     /// Write the tile's groups from the mirror (ready bits changed).
@@ -2884,27 +3091,27 @@ impl KitRuntime {
 
     /// Packs that could not get arena space at capture time.
     pub fn deferred_count(&self) -> usize {
-        self.slots.values().filter(|slot| matches!(slot, Slot::Deferred)).count()
+        self.slots.values().filter(|slot| matches!(slot, Slot::Deferred(_))).count()
     }
 
     /// Everything wanted around the camera is resident (nothing requested,
     /// cooking or uploading).
     pub fn settled(&self) -> bool {
         let split = self.near_pool.is_some();
-        let deferred_waiting_on_free = self.freed.iter().any(|&f| f)
+        let deferred_waiting_on_refill = self.refill.iter().any(|&f| f)
             && self.slots.iter().any(|(k, s)| {
-                matches!(s, Slot::Deferred) && (!split || self.freed[usize::from(k.1 != RUNG_NEAR)])
+                matches!(s, Slot::Deferred(_)) && self.refill[Self::pool_of(split, k.1)]
             });
         self.updates > 0
             && self.outbox.is_empty() // hitch
             && self.pending.lock().unwrap().is_empty()
             && self.in_flight.load(Ordering::SeqCst) == 0
-            && !deferred_waiting_on_free
-            && self.slots.values().all(|s| matches!(s, Slot::Resident(_) | Slot::Deferred)) // + deferred (waits for space, not for work)
+            && !deferred_waiting_on_refill
+            && self.slots.values().all(|s| matches!(s, Slot::Resident(_) | Slot::Deferred(_))) // + deferred (waits for space, not for work)
     }
 
     pub fn requested(&self) -> usize {
-        self.slots.values().filter(|s| matches!(s, Slot::Requested)).count()
+        self.slots.values().filter(|s| matches!(s, Slot::Requested | Slot::Reserved(_))).count()
     }
 
     /// Used and peak of the arena (both parts summed when split;

@@ -359,7 +359,7 @@ impl RtContact {
         }
         st.frame = st.frame.wrapping_add(1);
         // A cut (a pose switch, a teleport) drops the history: nothing of it reprojects honestly.
-        let prev = st.made.filter(|p| p.eye.distance(eye) <= 25.0);
+        let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
         let u = RtCon {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],

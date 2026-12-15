@@ -1540,6 +1540,10 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if (world.hlod.is_some() || args.cove_detail || park_crowns > 0) && world.hlod_trees.is_some() {
         r.bytes.draws += r.attach_far_trees_for_park(ctx, park_crowns);
     }
+    // Offscreen target. Windows replace the capture peak with their live reading before drawing.
+    if args.hdr && format == crate::display::HDR_FORMAT {
+        r.look.set_display_headroom(crate::display::CAPTURE_HEADROOM);
+    }
     let shop_lights = ShopLightRegistration::new(features.source_lighting, initial_interior_lights);
     Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, shop_lights }))
 }

@@ -22,7 +22,7 @@
   "CA": 59,
   "CH": 45,
   "DA": 2,
-  "GA": 328,
+  "GA": 329,
   "LF": 19,
   "LI": 139,
   "ON": 8,
@@ -3629,6 +3629,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/bench.rs",
     "native/eo-app/src/main.rs"
    ],
    "read": true,
@@ -14891,6 +14892,46 @@
    "status": [
     "accepted_unread"
    ]
+  },
+  {
+   "feature": "hdr",
+   "on": "--hdr",
+   "off": "--no-hdr",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/display.rs",
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "e028b8ba",
+   "parser": {
+    "--hdr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-hdr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
   },
   {
    "feature": "headlight-shadows",

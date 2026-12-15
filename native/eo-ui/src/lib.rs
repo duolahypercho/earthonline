@@ -401,6 +401,7 @@ pub(crate) const HOVER_SLOTS: usize = 64;
 pub(crate) const HUD_MAP_RECENTRE_M: f32 = 200.0;
 
 pub struct Ui {
+    hdr: Option<HdrOutput>,
     pub(crate) text: TextSystem,
     list: DrawList,
     scratch: Scratch,
@@ -497,6 +498,13 @@ pub struct Ui {
     title_blur_at: f64,
 }
 
+/// Linear display and interface limits, both in units of SDR white.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HdrOutput {
+    peak: f32,
+    white: f32,
+}
+
 impl Ui {
     /// `repo_root` locates the fallback font; `settings_path` is where
     /// settings persist (None: in memory only, as with blocked storage).
@@ -530,6 +538,7 @@ impl Ui {
         let start = map.as_ref().and_then(|m| m.pois.as_ref()).filter(|p| p.layer_toggles);
         let map_layers = start.map_or(map::MapLayers::ALL_SHOWN, |p| map::MapLayers::ALL_SHOWN.with(map::MapLayer::Lines, !p.hide_lines));
         Ui {
+            hdr: None,
             text: TextSystem::new(repo_root),
             list: DrawList::default(),
             scratch: Scratch::default(),
@@ -672,6 +681,21 @@ impl Ui {
         self.focus = Some(6);
         self.scroll = 0.0;
         self.dirty = true;
+    }
+
+    /// Set the negotiated peak and UI white before preparing a frame. A zero
+    /// peak denotes SDR. A change can invalidate the HUD halo even when the
+    /// clock and every other element on screen are still.
+    pub fn set_hdr_output(&mut self, headroom: f32, ui_white: f32) {
+        let hdr = (headroom.is_finite() && headroom >= 1.0).then(|| HdrOutput {
+            peak: headroom,
+            white: if ui_white.is_finite() { ui_white.clamp(0.5, 1.0) } else { 1.0 },
+        });
+        if self.hdr != hdr {
+            self.hdr = hdr;
+            self.gpu.globals.screen[2] = hdr.map_or(0.0, |h| 1.0 - h.white);
+            self.dirty = true;
+        }
     }
 
     /// Tell the UI whether the host rendered a live 3D San Francisco scene directly behind Title/Loading.
@@ -949,7 +973,6 @@ impl Ui {
         if self.format != Some(format) {
             self.format = Some(format);
         }
-        self.gpu.globals.screen[2] = if format.is_srgb() { 1.0 } else { 0.0 };
         self.gpu.encode(device, enc, view, format, None, timestamps);
     }
 
@@ -1176,7 +1199,9 @@ impl Ui {
             scene_preview: self.scene_preview,
             preview_image: self.gpu.preview_image,
             play_defaults: self.play_defaults,
-            text_halo: self.text_halo,
+            // Linear highlights behind labels can exceed the color of the glyphs.
+            text_halo: self.text_halo || self.hdr.is_some(),
+            hdr: self.hdr,
             startup: self.startup.as_ref(),
             settings: &self.settings,
             loading: &self.loading,
@@ -1589,6 +1614,7 @@ impl Ui {
         match key {
             "preset" => self.settings.step_graphics_preset(dir),
             "displayMode" => cycle_str(&mut self.settings.player.display_mode, settings::DISPLAY_MODES),
+            "hdrMode" => cycle_str(&mut self.settings.player.hdr_mode, settings::HDR_MODES),
             "resolution" => self.settings.step_resolution(dir),
             "shadows" => self.settings.step_shadow_quality(dir, self.play_defaults),
             "lighting" => self.settings.step_lighting_quality(dir, self.play_defaults),
@@ -1643,6 +1669,9 @@ impl Ui {
 
     fn step_player_slider(&mut self, key: &str, dir: f64) {
         match key {
+            "hdrPeak" => self.settings.player.set_hdr_peak_step(self.settings.player.hdr_peak_step() + dir),
+            "hdrPaperWhite" => self.settings.player.set_hdr_paper_white(self.settings.player.hdr_paper_white + dir * 0.05),
+            "hdrUiBrightness" => self.settings.player.set_hdr_ui_brightness(self.settings.player.hdr_ui_brightness + dir * 0.05),
             "trafficDensity" => self.settings.set_traffic_density(self.settings.player.traffic_density + dir * 0.05),
             "fov" => self.settings.player.fov_deg = (self.settings.player.fov_deg + dir * 1.0).clamp(60.0, 105.0).round(),
             "brightness" => self.settings.player.brightness = ((self.settings.player.brightness + dir * 0.05).clamp(0.5, 1.5) * 20.0).round() / 20.0,
@@ -1656,6 +1685,9 @@ impl Ui {
     fn set_player_slider_frac(&mut self, key: &str, frac: f64) {
         let f = frac.clamp(0.0, 1.0);
         match key {
+            "hdrPeak" => self.settings.player.set_hdr_peak_step(f * settings::HDR_PEAK_STEPS),
+            "hdrPaperWhite" => self.settings.player.set_hdr_paper_white(0.50 + f),
+            "hdrUiBrightness" => self.settings.player.set_hdr_ui_brightness(0.50 + f * 0.50),
             "trafficDensity" => self.settings.set_traffic_density(0.20 + f * 0.80),
             "fov" => self.settings.player.fov_deg = (60.0 + f * 45.0).round(),
             "brightness" => self.settings.player.brightness = (((0.5 + f * 1.0) * 20.0).round() / 20.0).clamp(0.5, 1.5),
@@ -1683,10 +1715,48 @@ mod tests {
         }
     }
 
-    fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    pub(crate) fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = block_on_ready(inst.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    #[test]
+    fn hdr_display_controls_accept_keyboard_and_pointer_input() {
+        let Some((device, queue)) = test_device() else {
+            eprintln!("skipping HDR display controls test, no GPU adapter");
+            return;
+        };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_title_view(TitleView::Settings);
+        ui.set_player_settings_tab(PlayerSettingsTab::Display);
+        ui.build();
+        let keyboard = |ui: &mut Ui, action, keys| {
+            let row = ui.hits.iter().filter(|h| h.focusable).position(|h| h.action == action).unwrap();
+            ui.focus = Some(row);
+            assert_eq!(ui.handle_input(&Input { keys, ..Default::default() }), Some(Event::SettingsChanged));
+        };
+        for mode in ["auto", "on", "off"] {
+            keyboard(&mut ui, Action::PlayerCycle("hdrMode", 0), key::RIGHT);
+            assert_eq!(ui.settings.player.hdr_mode, mode);
+        }
+        keyboard(&mut ui, Action::PlayerSlider("hdrPeak"), key::RIGHT);
+        assert_eq!(ui.settings.player.hdr_peak, 1.0);
+        keyboard(&mut ui, Action::PlayerSlider("hdrPeak"), key::LEFT);
+        assert_eq!(ui.settings.player.hdr_peak, 0.0);
+        ui.set_screen(Screen::Pause);
+        ui.set_pause_tab(PauseTab::Settings);
+        ui.set_hdr_output(4.0, 1.0);
+        ui.build();
+        for (key, fraction) in [("hdrPeak", 0.99), ("hdrPaperWhite", 0.75), ("hdrUiBrightness", 0.50)] {
+            let r = ui.hits.iter().find(|h| h.action == Action::PlayerSlider(key)).unwrap().rect;
+            assert!(r.w > 0.0 && r.h > 0.0, "visible control for {key}");
+            let mouse = Some([r.x + r.w * fraction, r.y + r.h * 0.5]);
+            assert_eq!(ui.handle_input(&Input { mouse, click: true, ..Default::default() }), Some(Event::SettingsChanged));
+        }
+        assert_eq!(ui.settings.player.hdr_peak, 16.0);
+        assert_eq!(ui.settings.player.hdr_paper_white, 1.25);
+        assert_eq!(ui.settings.player.hdr_ui_brightness, 0.75);
     }
 
     /// The pause map's place pins (`pins`): a click on one marks that place (its card names

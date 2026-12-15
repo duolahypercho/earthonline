@@ -55,9 +55,10 @@ struct Look {
     post0: vec4<f32>,
     // brightness, finish balance, vibrance, vignette
     post1: vec4<f32>,
-    // density, dither amplitude (display), output is sRGB-encoded by the target (1/0), frame index
+    // density, dither amplitude, linear paper white (0 for encoded output), frame index
     post2: vec4<f32>,
-    shadow_tint: vec4<f32>,
+    shadow_tint: vec3<f32>,
+    display_headroom: f32, // peak in paper whites, zero for the legacy output
     highlight_tint: vec3<f32>,
     blender_camera: f32,
     // the camera the occlusion/bounce result was made with
@@ -132,7 +133,8 @@ struct Look {
     //          lx[20].w = active InteriorVolume count (0..32), lx[21].w = interior_volumes runtime enable (1/0)
     //   24     liquid simulation window: origin_x, origin_z, inv_size_m, sea_level_y (`LX_LIQUID_0`)
     //   25     liquid simulation params: grid_cells, cell_m, coastal_mode, active (`LX_LIQUID_1`)
-    lx: array<vec4<f32>, 26>,
+    //   26-31  active interior bounds, four boxes in parallel (min/max x, y, z)
+    lx: array<vec4<f32>, 32>,
 };
 
 // Multi-volume interior lighting descriptor (interior_volumes.rs `InteriorVolume`, 128 B = 8 x vec4<f32>).
@@ -157,6 +159,15 @@ const IV_PORTAL_LEFT: u32 = 4u;
 const IV_PORTAL_RIGHT: u32 = 8u;
 const IV_PORTAL_TRANSLUCENT_ROOF: u32 = 16u;
 const IV_ROOF_SIDES: u32 = 32u;
+
+// Four conservative world boxes cover the active rooms. The all-zero
+// layout used by a single legacy enclosure always runs the exact test.
+fn iv_possible(world: vec3f, x0: vec4f, x1: vec4f, y0: vec4f, y1: vec4f, z0: vec4f, z1: vec4f) -> bool {
+    let x = (vec4f(world.x) >= x0) & (vec4f(world.x) <= x1);
+    let y = (vec4f(world.y) >= y0) & (vec4f(world.y) <= y1);
+    let z = (vec4f(world.z) >= z0) & (vec4f(world.z) <= z1);
+    return x0.x >= x1.x || any(x & y & z);
+}
 
 // A registered roof filter owns sky transmission even when fully clear.
 // A haze, probe or micro-AO volume alone cannot cancel a room enclosure.

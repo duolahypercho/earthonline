@@ -560,6 +560,22 @@ pub(crate) fn read_resolved(ctx: &GpuContext, target: &wgpu::Buffer, chunks: usi
 
 /// The whole-frame target at 1920x1080 on the reference desktop GPU.
 pub const FRAME_BUDGET_MS: f64 = 10.0;
+
+// The native play target is stricter than the High tier's standalone test.
+// A lower tier may already have a tighter budget. Keep explicit diagnostic
+// limits and other resolutions independent of the 1080p play target.
+fn frame_budget(quality: crate::quality::Quality, play_1080: bool, requested: Option<f64>) -> (f64, &'static str) {
+    match requested {
+        Some(ms) => (ms, "--budget-ms"),
+        None if play_1080 && quality.budget_ms() > FRAME_BUDGET_MS => (FRAME_BUDGET_MS, "1080p play"),
+        None => (quality.budget_ms(), "quality tier"),
+    }
+}
+
+fn complete_gpu_timings(gpu: &[f64], frames: usize) -> bool {
+    frames > 0 && gpu.len() == frames && gpu.iter().all(|ms| ms.is_finite() && *ms > 0.)
+}
+
 /// set by the device-lost callback (`run`).
 static DEVICE_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -590,6 +606,38 @@ fn percentile(v: &[f64], p: f64) -> f64 {
 
 fn summary(v: &[f64]) -> serde_json::Value {
     json!({ "median": percentile(v, 50.0), "p95": percentile(v, 95.0), "p99": percentile(v, 99.0), "min": percentile(v, 0.0), "max": percentile(v, 100.0), "n": v.len() })
+}
+
+// The main timestamp set jumps from late opaque draws to the water passes.
+// Lighting timestamps share its GPU clock. Split that interval separately
+// so the original serial shares stay comparable with earlier builds.
+const LATE_TO_WATER: [&str; 6] = ["lighting_before_composite", "rt_composite", "city_rest", "water_fft", "water_copy_and_ppr", "water_and_glass"];
+
+fn late_to_water(start: u64, lights: &[u64], frame: &[u64]) -> Option<[u64; LATE_TO_WATER.len()]> {
+    use eo_render::lighting as l;
+    let lights = lights.get(..l::QUERIES_PER_FRAME as usize)?;
+    let frame = frame.get(..QUERIES_PER_FRAME as usize)?;
+    let composite = lights[l::Q_RT_COMPOSITE as usize + 1];
+    let rest = lights[l::Q_CITY_REST as usize + 1];
+    let water = frame[eo_render::Q_WATER as usize + 1];
+    if start == 0 || composite == 0 || rest == 0 || water == 0 {
+        return None;
+    }
+    let before = [l::Q_RT_SHARC, l::Q_RT_PRE_VEL, l::Q_RT_RESTIR_DI, l::Q_RT_GI, l::Q_RT_REFLECT, l::Q_RT_SHADOW, l::Q_RESTIR_DI]
+        .into_iter()
+        .map(|q| lights[q as usize + 1])
+        .max()?;
+    let fft = frame[eo_render::Q_WATER_FFT as usize + 1];
+    let ppr = frame[eo_render::Q_WATER_PPR as usize + 1];
+    let last = water.max(fft).max(ppr).max(start);
+    let mut cursor = start;
+    Some([before, composite, rest, fft, ppr, water].map(|end| {
+        // End timestamps can overlap. A skipped pass can leave a zero.
+        let next = end.clamp(cursor, last);
+        let ticks = next - cursor;
+        cursor = next;
+        ticks
+    }))
 }
 
 // Frame inputs used by shared shading, distinct from surface-specific
@@ -813,7 +861,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
     crate::startup::phase("gpu: device", t_ctx);
     let (w, h) = (args.width, args.height);
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let format = crate::display::capture_format(args.hdr && !args.perf.occlusion_check);
     let t_r = Instant::now();
     // the check renders object ids (ground truth).
     let (renderer, bases) = make_renderer(&ctx, &mut world, args, format, args.perf.occlusion_check)?;
@@ -1137,9 +1185,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let mut seg_reports = vec![];
     let mut budget_failures: Vec<String> = vec![];
     let mut max_failures: Vec<String> = vec![]; // hitch
-    // the tier's budget (medium: FRAME_BUDGET_MS), unless `--budget-ms` says otherwise.
-    let budget_ms = args.budget_ms.unwrap_or(args.quality.budget_ms());
-    let budget_note = format!("[quality {}, budget {budget_ms} ms{}]", args.quality.name(), if args.budget_ms.is_some() { " from --budget-ms" } else { "" });
+    let play_1080 = args.play_globals.is_some() && (w, h) == (1920, 1080);
+    let (budget_ms, budget_source) = frame_budget(args.quality, play_1080, args.budget_ms);
+    let budget_note = format!("[quality {}, budget {budget_ms} ms from {budget_source}]", args.quality.name());
     // the standard segments that ran (the budget line says "not run" when none did).
     let mut standard_ran: Vec<&str> = vec![];
     let cw = COUNTER_WORDS as u64 * 4;
@@ -1469,7 +1517,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             pump_bytes.push(pf.bytes as f64);
             encode_ms.push((t1 - tp).as_secs_f64() * 1e3);
             submit_ms.push((t2 - t1).as_secs_f64() * 1e3);
-            cpu_ms.push((t2 - t0).as_secs_f64() * 1e3 + charged_ms); // + a prepay the wait did not absorb
+            let cpu_work_ms = (t2 - t0).as_secs_f64() * 1e3 + charged_ms;
+            cpu_ms.push(cpu_work_ms);
+            if drs_on {
+                renderer.observe_drs_cpu_ms(cpu_work_ms);
+            }
             // what is on screen at a lower level than its zone wants (outside the frame's timing).
             vd.frame(&world, &models, &cam, cam_i as f64 * FRAME_PERIOD_S * 1e3, pf.bytes, cam_i >= args.warmup);
             if vd_caps.first().is_some_and(|&f| cam_i >= f) {
@@ -1521,8 +1573,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         }
         // the lighting additions' passes, per measured frame (empty spans for those off).
         let mut li_passes: Vec<Vec<f64>> = vec![vec![]; eo_render::lighting::PASSES.len()];
-        if let Some(target) = &li_resolve {
-            let ts = read_resolved(&ctx, target, total.div_ceil(TS_FRAMES), lq, li_stride)?;
+        let lighting_ticks = li_resolve.as_ref().map(|target| read_resolved(&ctx, target, total.div_ceil(TS_FRAMES), lq, li_stride)).transpose()?;
+        if let Some(ts) = &lighting_ticks {
             let ms = |a: u64, b: u64| if b >= a { (b - a) as f64 * period_ns / 1e6 } else { 0.0 };
             for i in warmup.min(total)..total {
                 let b = i * lq as usize;
@@ -1601,6 +1653,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             ("sky_bloom", eo_render::sky::Q_SKY_BLOOM), ("wire_overlay", eo_render::Q_WIRE_OVERLAY), ("scene_meter", eo_render::Q_SCENE_METER), ("post", eo_render::look::Q_POST),
         ];
         let mut serial: Vec<Vec<f64>> = vec![vec![]; SERIAL.len()];
+        let mut water_detail = [const { Vec::new() }; LATE_TO_WATER.len()];
         let (mut occ_ms, mut late_draw, mut early_draw) = (vec![], vec![], vec![]); // occlusion
         if let Some(target) = &ts_resolve {
             let ts = read_resolved(&ctx, target, total.div_ceil(TS_FRAMES), QUERIES_PER_FRAME, ts_stride)?;
@@ -1651,6 +1704,14 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                     let d = if end.wrapping_sub(prev) as i64 > 0 { ms(prev, end) } else { 0.0 };
                     serial[k].push(d);
                     prev = prev.max(end);
+                    if q == eo_render::Q_LATE_DRAW
+                        && let Some(lights) = lighting_ticks.as_ref().and_then(|ticks| ticks.get(i * lq as usize..))
+                        && let Some(parts) = late_to_water(prev, lights, &ts[b..])
+                    {
+                        for (values, ticks) in water_detail.iter_mut().zip(parts) {
+                            values.push(ms(0, ticks));
+                        }
+                    }
                 }
             }
             measured_water_gaps.extend(water_copy.iter().flatten().copied());
@@ -1701,7 +1762,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let frame_total: Vec<f64> =
             if gpu_total_ms.is_empty() { interval_ms.clone() } else { cpu_meas.iter().zip(&gpu_total_ms).zip(&interval_ms).map(|((c, g), w)| if g.is_finite() { c + g } else { *w }).collect() };
         let (tot_med, tot_p95, tot_max) = (percentile(&frame_total, 50.0), percentile(&frame_total, 95.0), percentile(&frame_total, 100.0));
-        let verdict = |v: f64| if v < budget_ms { "PASS" } else { "FAIL" };
+        let fully_timed = complete_gpu_timings(&gpu_total_ms, cpu_meas.len());
+        let unverified = play_1080 && !fully_timed;
+        let verdict = |v: f64| if unverified || !v.is_finite() || v >= budget_ms { "FAIL" } else { "PASS" };
         let enc_m = &encode_ms[args.warmup..];
         let sub_m = &submit_ms[args.warmup..];
         let pump_m = &pump_ms[args.warmup..];
@@ -1709,6 +1772,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let worst = frame_total.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(k, _)| k).unwrap_or(0);
         let budget = json!({
             "budget_ms": budget_ms,
+            "budget_source": budget_source,
+            "complete_gpu_timings": fully_timed,
             "frame_total_definition": if gpu_total_ms.is_empty() { "wall interval (no timestamps)" } else { "CPU (streaming pump + encode + submit) + GPU cull-begin..draw-end, summed per frame" },
             "frame_total_ms": summary(&frame_total),
             "median_verdict": verdict(tot_med),
@@ -2019,8 +2084,14 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 continue;
             }
         }
+        if unverified {
+            max_failures.push(format!("{} incomplete GPU timings", seg.name));
+        }
         if STANDARD_SEGMENTS.contains(&seg.name) {
             standard_ran.push(seg.name);
+            if unverified {
+                budget_failures.push(format!("{} incomplete GPU timings", seg.name));
+            }
             if tot_med >= budget_ms {
                 budget_failures.push(format!("{} median {tot_med:.3} ms", seg.name));
             }
@@ -2327,6 +2398,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         }
         // the far layer after the path, and its last frame's counters (entries drawn, triangles, entries in the frustum, entries occluded).
         report["fixed_slot_lists"] = fixed_slot_json;
+        if !water_detail[0].is_empty() {
+            report["late_to_water_serial_ms"] = LATE_TO_WATER.into_iter().zip(&water_detail).map(|(k, v)| (k, summary(v))).collect();
+        }
         report["gpu_serial_ms"] = gpu_serial; // each pass's end minus the previous pass's end (frame order), median // without multi-draw-indirect-count: slots issued (draw_ranges) and held, per frame
         report["hlod_after"] = json!(models.hlod.as_ref().map(|h| h.stats_json()));
         report["hlod_last_frame"] = json!(renderer.hlod.get().map(|h| h.readback(&ctx.queue)));
@@ -2680,7 +2754,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "rings": renderer.far_shadow.rings(), "map_px": eo_render::far_shadow::FAR_MAP_SIZE, "ring_radius_m": eo_render::far_shadow::FAR_RING_RADIUS_M,
             "bytes": renderer.far_shadow.bytes(), "tiles_per_map": eo_render::far_shadow::SLICES,
             "redraws_started": s.redraws_started, "maps_completed": s.maps_completed, "tiles_drawn": s.tiles_drawn,
-            "for_sun": s.for_sun, "for_camera": s.for_camera, "for_first": s.for_first, "for_overflow": s.for_overflow,
+            "for_sun": s.for_sun, "for_camera": s.for_camera, "for_first": s.for_first, "for_overflow": s.for_overflow, "for_trees": s.for_trees,
         });
     }
     if renderer.probe_grid.attached() {
@@ -3064,10 +3138,9 @@ pub(crate) fn write_scene_light(ctx: &GpuContext, renderer: &Renderer, png: &std
     Ok(rec)
 }
 
-/// The offscreen colour target written to `path` as a PNG.
+/// Write a PNG preview and, for HDR, a linear RGB float map beside it.
 pub(crate) fn write_capture(ctx: &GpuContext, color: &wgpu::Texture, path: &std::path::Path) -> Result<()> {
-    let rgba = read_color(ctx, color)?;
-    write_png(path, color.width(), color.height(), &rgba)
+    crate::display::Frame::read(ctx, color)?.write(path)
 }
 
 /// Draw `cam` once into the offscreen target.
@@ -3081,27 +3154,7 @@ fn draw(ctx: &GpuContext, renderer: &Renderer, attach: &wgpu::TextureView, resol
 
 /// The offscreen colour target read back, tightly packed RGBA8 rows.
 pub(crate) fn read_color(ctx: &GpuContext, color: &wgpu::Texture) -> Result<Vec<u8>> {
-    let (w, h) = (color.width(), color.height());
-    let row = (w * 4).div_ceil(256) * 256;
-    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("capture"),
-        size: row as u64 * h as u64,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut enc = ctx.device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        color.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-    );
-    eo_render::pace::submit(&ctx.queue, [enc.finish()]); // counted
-    let bytes = read_mapped(ctx, &buf)?;
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h as usize {
-        rgba.extend_from_slice(&bytes[y * row as usize..y * row as usize + w as usize * 4]);
-    }
-    Ok(rgba)
+    Ok(crate::display::Frame::read(ctx, color)?.rgba)
 }
 
 /// Write tightly packed RGBA8 rows as a PNG.
@@ -3164,6 +3217,63 @@ fn anamorphic_diagnostics_distinguish_camera_flare_aperture_and_ray_queries() {
 #[cfg(test)]
 mod budget_tests {
     use super::budget_verdict;
+
+    #[test]
+    fn lighting_before_water_has_its_own_serial_share() {
+        use eo_render::lighting as l;
+        let mut lights = [0; l::QUERIES_PER_FRAME as usize];
+        let mut frame = [0; eo_render::QUERIES_PER_FRAME as usize];
+        lights[l::Q_RT_REFLECT as usize + 1] = 30;
+        lights[l::Q_RESTIR_DI as usize + 1] = 27; // overlaps reflection
+        lights[l::Q_RT_COMPOSITE as usize + 1] = 42;
+        lights[l::Q_CITY_REST as usize + 1] = 45;
+        frame[eo_render::Q_WATER as usize + 1] = 60;
+        // Inland, the optional FFT and copy can both be absent.
+        assert_eq!(super::late_to_water(10, &lights, &frame), Some([20, 12, 3, 0, 0, 15]));
+        frame[eo_render::Q_WATER_FFT as usize + 1] = 48;
+        frame[eo_render::Q_WATER_PPR as usize + 1] = 53;
+        assert_eq!(super::late_to_water(10, &lights, &frame), Some([20, 12, 3, 3, 5, 7]));
+        assert_eq!(super::late_to_water(10, &[], &frame), None);
+        lights[l::Q_CITY_REST as usize + 1] = 0;
+        assert_eq!(super::late_to_water(10, &lights, &frame), None);
+    }
+
+    #[test]
+    fn play_budget_caps_high_at_ten_and_keeps_tighter_tiers_and_diagnostics() {
+        use super::frame_budget;
+        use crate::quality::Quality::*;
+        assert_eq!(frame_budget(High, true, None), (10., "1080p play"));
+        assert_eq!(frame_budget(Hyper, true, None).0, 10.);
+        assert_eq!(frame_budget(Low, true, None).0, 8.);
+        assert_eq!(frame_budget(Medium, true, None).0, 10.);
+        assert_eq!(frame_budget(High, false, None).0, 16.6);
+        assert_eq!(frame_budget(Hyper, false, None).0, 33.3);
+        assert_eq!(frame_budget(High, true, Some(7.)).0, 7.);
+        assert_eq!(frame_budget(High, true, Some(12.)).0, 12.);
+    }
+
+    #[test]
+    fn play_budget_rejects_non_finite_and_non_positive_overrides() {
+        let parse = |ms: &str| crate::parse_args_from(&["--bench".into(), "--play-look".into(), "--budget-ms".into(), ms.into()]);
+        for invalid in ["NaN", "inf", "-1", "0"] {
+            assert!(parse(invalid).is_err(), "accepted {invalid}");
+        }
+        let args = parse("9.5").unwrap();
+        assert!(args.play_globals.is_some());
+        assert_eq!(args.budget_ms, Some(9.5));
+    }
+
+    #[test]
+    fn wall_intervals_cannot_certify_a_whole_frame_without_gpu_times() {
+        use super::complete_gpu_timings;
+        assert!(complete_gpu_timings(&[3., 6.], 2));
+        assert!(!complete_gpu_timings(&[], 0));
+        assert!(!complete_gpu_timings(&[], 2));
+        assert!(!complete_gpu_timings(&[2.], 2));
+        for bad in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(!complete_gpu_timings(&[bad, 5.], 2));
+        }
+    }
 
     #[test]
     fn the_budget_line_has_no_verdict_when_no_standard_segment_ran() {

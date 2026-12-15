@@ -1252,7 +1252,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     if (cine.cam2.z > 1.5) {
         let t = clamp((log2(max(dot(c, CAM_LW) * e0, 1e-12)) + 16.0) / 26.0, 0.0, 1.0) * 255.0;
         var q = vec3<f32>(floor(t) / 255.0, fract(t), 0.0);
-        if (look.post2.z > 0.5) {
+        if (look.post2.z > 0.0) {
             q = from_srgb(q);
         }
         return vec4<f32>(q, 1.0);
@@ -1324,6 +1324,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     c = c * vig;
 // sf:end
     var d: vec3<f32>;
+    var exposed: vec3<f32>;
     if (SF_ONE_CAMERA) {
         // (`--one-camera`, CA1; one_camera.rs) the metered exposure alone (no local exposure, push,
         // shade balance or finish), the lens's glare, the plain response, no grade table.
@@ -1351,6 +1352,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             // (`--sensor-noise`) the sensor records the light the lens forms, with its noise.
             xo = cam_sensor_noise(xo, pos, u32(max(look.post2.w, 0.0)) % 4096u, e0 * cam_state.gain);
         }
+        exposed = xo;
         d = to_srgb(cam_one_response(xo));
     } else {
         // the exposure (the hour's x the meter's), the local exposure, the sun's glare.
@@ -1442,6 +1444,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let shade_gain = cam_shade_gain(x);
         cam_shade_read = shade_gain;
 // sf:end
+        exposed = x;
         // (`--camera-hue`) the curve on the luminance, the colour the scene's; else per channel.
         // (`--photo-tonemap`) daytime photographic AgX inset + velvety toe + airy shoulder, fading
         // smoothly to the baseline path across sunrise/sunset so blue hour and night stay untouched.
@@ -1587,14 +1590,13 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     }
 // sf:end
     // Display dither: triangular, +-1 step of 8-bit (as `finish_color`).
-    let amp = look.post2.y;
-    let n = hash(pos, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
-    d = clamp(d + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
+    d = display_dither(d, pos);
     // (`EO_CAM_DEBUG=1`) the meter's state as bars along the top: the sun's energy (log2,
     // 0 .. 10), the meter's gain (log2, -4 .. +4 about the middle), its metered mean (-12 .. +2),
     // the local exposure's shadow compression (0 .. 1) and highlight compression (0 .. 2), the range's dark end
     // (EV about grey, -10 .. 0), the focus (dioptres, 0 .. 1).
-    if (cine.cam2.z > 0.5 && pos.y < 70.0) {
+    let meter_overlay = cine.cam2.z > 0.5 && pos.y < 70.0;
+    if (meter_overlay) {
         let row = u32(pos.y / 10.0);
         let w = dims.x * 0.5;
         var v = 0.0;
@@ -1622,8 +1624,5 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             d = vec3<f32>(1.0);
         }
     }
-    if (look.post2.z > 0.5) {
-        d = from_srgb(d);
-    }
-    return vec4<f32>(d, 1.0);
+    return finish_output(d, select(exposed, vec3<f32>(0.0), meter_overlay));
 }

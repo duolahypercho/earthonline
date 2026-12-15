@@ -39,6 +39,7 @@ impl Default for super::CommandState {
             raw_primitive_type: MTLPrimitiveType::Point,
             index: None,
             stage_infos: Default::default(),
+            sizes_dirty: Default::default(),
             storage_buffer_length_map: Default::default(),
             vertex_buffer_size_map: Default::default(),
             immediates: Vec::new(),
@@ -83,6 +84,30 @@ impl Encoder<'_> {
                 Self::Task(enc) => enc.setObjectBuffer_offset_atIndex(buffer, offset, index),
                 Self::Mesh(enc) => enc.setMeshBuffer_offset_atIndex(buffer, offset, index),
                 Self::Compute(enc) => enc.setBuffer_offset_atIndex(buffer, offset, index),
+            }
+        }
+    }
+
+    fn set_buffers(
+        &self,
+        buffers: &[NonNull<ProtocolObject<dyn MTLBuffer>>],
+        offsets: &[NSUInteger],
+        first: NSUInteger,
+    ) {
+        let range = NSRange::new(first, buffers.len());
+        assert_eq!(buffers.len(), offsets.len());
+        let buffers = NonNull::from(buffers).cast();
+        let offsets = NonNull::from(offsets).cast();
+        // SAFETY: Metal only reads these arrays for this call. NonNull<T>
+        // has the same representation as a pointer to T. The slices cover
+        // the same validated slots as the per-resource calls.
+        unsafe {
+            match *self {
+                Self::Vertex(e) => e.setVertexBuffers_offsets_withRange(buffers, offsets, range),
+                Self::Fragment(e) => e.setFragmentBuffers_offsets_withRange(buffers, offsets, range),
+                Self::Task(e) => e.setObjectBuffers_offsets_withRange(buffers, offsets, range),
+                Self::Mesh(e) => e.setMeshBuffers_offsets_withRange(buffers, offsets, range),
+                Self::Compute(e) => e.setBuffers_offsets_withRange(buffers, offsets, range),
             }
         }
     }
@@ -139,6 +164,31 @@ impl Encoder<'_> {
         }
     }
 
+    fn set_samplers(
+        &self,
+        samplers: &[NonNull<ProtocolObject<dyn MTLSamplerState>>],
+        first: NSUInteger,
+    ) {
+        // SAFETY: Same borrowed pointer representation and slot bounds as
+        // set_buffers. The bind group keeps all objects alive.
+        unsafe {
+            match samplers {
+                [] => return,
+                [one] => return self.set_sampler_state(Some(one.as_ref()), first),
+                _ => {}
+            }
+            let range = NSRange::new(first, samplers.len());
+            let ptrs = NonNull::from(samplers).cast();
+            match *self {
+                Self::Vertex(e) => e.setVertexSamplerStates_withRange(ptrs, range),
+                Self::Fragment(e) => e.setFragmentSamplerStates_withRange(ptrs, range),
+                Self::Task(e) => e.setObjectSamplerStates_withRange(ptrs, range),
+                Self::Mesh(e) => e.setMeshSamplerStates_withRange(ptrs, range),
+                Self::Compute(e) => e.setSamplerStates_withRange(ptrs, range),
+            }
+        }
+    }
+
     fn set_texture(&self, texture: Option<&ProtocolObject<dyn MTLTexture>>, index: NSUInteger) {
         unsafe {
             match *self {
@@ -147,6 +197,31 @@ impl Encoder<'_> {
                 Self::Task(enc) => enc.setObjectTexture_atIndex(texture, index),
                 Self::Mesh(enc) => enc.setMeshTexture_atIndex(texture, index),
                 Self::Compute(enc) => enc.setTexture_atIndex(texture, index),
+            }
+        }
+    }
+
+    fn set_textures(
+        &self,
+        textures: &[NonNull<ProtocolObject<dyn MTLTexture>>],
+        first: NSUInteger,
+    ) {
+        // SAFETY: Same borrowed pointer representation and slot bounds as
+        // set_buffers. The bind group keeps all objects alive.
+        unsafe {
+            match textures {
+                [] => return,
+                [one] => return self.set_texture(Some(one.as_ref()), first),
+                _ => {}
+            }
+            let range = NSRange::new(first, textures.len());
+            let ptrs = NonNull::from(textures).cast();
+            match *self {
+                Self::Vertex(e) => e.setVertexTextures_withRange(ptrs, range),
+                Self::Fragment(e) => e.setFragmentTextures_withRange(ptrs, range),
+                Self::Task(e) => e.setObjectTextures_withRange(ptrs, range),
+                Self::Mesh(e) => e.setMeshTextures_withRange(ptrs, range),
+                Self::Compute(e) => e.setTextures_withRange(ptrs, range),
             }
         }
     }
@@ -316,26 +391,26 @@ impl super::CommandEncoder {
         group_index: u32,
         group: &super::BindGroup,
     ) {
-        use naga::ShaderStage as S;
-        let resource_indices = match encoder.stage() {
-            S::Vertex => &bg_info.base_resource_indices.vs,
-            S::Fragment => &bg_info.base_resource_indices.fs,
-            S::Task => &bg_info.base_resource_indices.ts,
-            S::Mesh => &bg_info.base_resource_indices.ms,
-            S::Compute => &bg_info.base_resource_indices.cs,
-            S::RayGeneration | S::AnyHit | S::ClosestHit | S::Miss => unimplemented!(),
-        };
-        let buffers = match encoder.stage() {
-            S::Vertex => group.counters.vs.buffers,
-            S::Fragment => group.counters.fs.buffers,
-            S::Task => group.counters.ts.buffers,
-            S::Mesh => group.counters.ms.buffers,
-            S::Compute => group.counters.cs.buffers,
-            S::RayGeneration | S::AnyHit | S::ClosestHit | S::Miss => unimplemented!(),
-        };
+        let stage = encoder.stage();
+        let counts = &group.counters[stage];
+        if counts.buffers == 0 && counts.samplers == 0 && counts.textures == 0 {
+            return;
+        }
+        let resource_indices = &bg_info.base_resource_indices[stage];
+        let start = index_base.buffers as usize;
+        let range = start..start + counts.buffers as usize;
+        let batch = group.buffer_batch.as_ref().filter(|_| counts.buffers > 1);
+        if let Some(batch) = batch {
+            encoder.set_buffers(
+                &batch.buffers[range.clone()],
+                &batch.offsets[range.clone()],
+                resource_indices.buffers as usize,
+            );
+        }
+        // The shader's storage lengths are updated independently of whether
+        // the underlying buffers were set together or individually.
         let mut changes_sizes_buffer = false;
-        for index in 0..buffers {
-            let res = &group.buffers[(index_base.buffers + index) as usize];
+        for (index, res) in group.buffers[range].iter().enumerate() {
             match res {
                 super::BufferLikeResource::Buffer {
                     ptr,
@@ -344,12 +419,14 @@ impl super::CommandEncoder {
                     binding_size,
                     binding_location,
                 } => {
-                    let buffer = Some(unsafe { ptr.as_ref() });
-                    if let Some(dyn_index) = dynamic_index {
-                        offset += dynamic_offsets[*dyn_index as usize] as wgt::BufferAddress;
+                    if batch.is_none() {
+                        let buffer = Some(unsafe { ptr.as_ref() });
+                        if let Some(dyn_index) = dynamic_index {
+                            offset += dynamic_offsets[*dyn_index as usize] as wgt::BufferAddress;
+                        }
+                        let index = resource_indices.buffers as usize + index;
+                        encoder.set_buffer(buffer, offset as usize, index);
                     }
-                    let index = (resource_indices.buffers + index) as usize;
-                    encoder.set_buffer(buffer, offset as usize, index);
                     let br = naga::ResourceBinding {
                         group: group_index,
                         binding: *binding_location,
@@ -364,9 +441,11 @@ impl super::CommandEncoder {
                     array_element_sizes,
                     binding_location,
                 } => {
-                    let buffer = Some(unsafe { ptr.as_ref() });
-                    let index = (resource_indices.buffers + index) as usize;
-                    encoder.set_buffer(buffer, 0, index);
+                    if batch.is_none() {
+                        let buffer = Some(unsafe { ptr.as_ref() });
+                        let index = resource_indices.buffers as usize + index;
+                        encoder.set_buffer(buffer, 0, index);
+                    }
                     let br = naga::ResourceBinding {
                         group: group_index,
                         binding: *binding_location,
@@ -380,57 +459,71 @@ impl super::CommandEncoder {
                 }
                 super::BufferLikeResource::AccelerationStructure(ptr) => {
                     let buffer = Some(unsafe { ptr.as_ref() });
-                    let index = (resource_indices.buffers + index) as usize;
+                    let index = resource_indices.buffers as usize + index;
                     encoder.set_acceleration_structure(buffer, index);
                 }
             }
         }
-        if changes_sizes_buffer {
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(encoder.stage(), &mut self.temp.binding_sizes)
-            {
-                let bytes_ptr = NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap();
-                let length = sizes.len() * WORD_SIZE;
-                let index = index as _;
-                encoder.set_bytes(bytes_ptr, length, index);
+        if changes_sizes_buffer && self.state.stage_infos[stage].sizes_slot.is_some() {
+            let dirty = &mut self.state.sizes_dirty;
+            match encoder {
+                Encoder::Vertex(_) => dirty.vs = true,
+                Encoder::Fragment(_) => dirty.fs = true,
+                Encoder::Task(_) => dirty.ts = true,
+                Encoder::Mesh(_) => dirty.ms = true,
+                Encoder::Compute(_) => dirty.cs = true,
             }
         }
-        let samplers = match encoder.stage() {
-            S::Vertex => group.counters.vs.samplers,
-            S::Fragment => group.counters.fs.samplers,
-            S::Task => group.counters.ts.samplers,
-            S::Mesh => group.counters.ms.samplers,
-            S::Compute => group.counters.cs.samplers,
-            S::RayGeneration | S::AnyHit | S::ClosestHit | S::Miss => unimplemented!(),
-        };
-        for index in 0..samplers {
-            let res = group.samplers[(index_base.samplers + index) as usize];
-            let index = (resource_indices.samplers + index) as usize;
-            let state = Some(unsafe { res.as_ref() });
-            encoder.set_sampler_state(state, index);
-        }
+        let first = index_base.samplers as usize;
+        encoder.set_samplers(
+            &group.samplers[first..first + counts.samplers as usize],
+            resource_indices.samplers as usize,
+        );
+        let first = index_base.textures as usize;
+        encoder.set_textures(
+            &group.textures[first..first + counts.textures as usize],
+            resource_indices.textures as usize,
+        );
+    }
 
-        let textures = match encoder.stage() {
-            S::Vertex => group.counters.vs.textures,
-            S::Fragment => group.counters.fs.textures,
-            S::Task => group.counters.ts.textures,
-            S::Mesh => group.counters.ms.textures,
-            S::Compute => group.counters.cs.textures,
-            S::RayGeneration | S::AnyHit | S::ClosestHit | S::Miss => unimplemented!(),
-        };
-        for index in 0..textures {
-            let res = group.textures[(index_base.textures + index) as usize];
-            let index = (resource_indices.textures + index) as usize;
-            let texture = Some(unsafe { res.as_ref() });
-            encoder.set_texture(texture, index);
+    // A pipeline switch, several bind groups and vertex stream changes
+    // can all precede one draw. Only the final table for each stage is
+    // visible to the GPU. Never carry pending writes across a pipeline
+    // change, which can change both the slot and the layout of the table.
+    fn flush_render_sizes(&mut self) {
+        let dirty = core::mem::take(&mut self.state.sizes_dirty);
+        if !(dirty.vs || dirty.fs || dirty.ts || dirty.ms) {
+            return;
+        }
+        let render = self.state.render.as_ref().unwrap();
+        let mut write = |encoder| self.state.write_sizes(encoder, &mut self.temp.binding_sizes);
+        if dirty.vs {
+            write(Encoder::Vertex(render));
+        }
+        if dirty.fs {
+            write(Encoder::Fragment(render));
+        }
+        if dirty.ts {
+            write(Encoder::Task(render));
+        }
+        if dirty.ms {
+            write(Encoder::Mesh(render));
         }
     }
+
+    fn flush_compute_sizes(&mut self) {
+        if core::mem::take(&mut self.state.sizes_dirty.cs) {
+            let compute = self.state.compute.as_ref().unwrap();
+            self.state.write_sizes(Encoder::Compute(compute), &mut self.temp.binding_sizes);
+        }
+    }
+
 }
 
 impl super::CommandState {
     fn reset(&mut self) {
         self.storage_buffer_length_map.clear();
+        self.sizes_dirty = Default::default();
         self.vertex_buffer_size_map.clear();
         self.stage_infos.vs.clear();
         self.stage_infos.fs.clear();
@@ -440,13 +533,9 @@ impl super::CommandState {
         self.immediates.clear();
     }
 
-    fn make_sizes_buffer_update<'a>(
-        &self,
-        stage: naga::ShaderStage,
-        result_sizes: &'a mut Vec<u32>,
-    ) -> Option<(u32, &'a [u32])> {
-        let stage_info = &self.stage_infos[stage];
-        let slot = stage_info.sizes_slot?;
+    fn write_sizes(&self, encoder: Encoder<'_>, result_sizes: &mut Vec<u32>) {
+        let stage_info = &self.stage_infos[encoder.stage()];
+        let Some(slot) = stage_info.sizes_slot else { return };
 
         result_sizes.clear();
         result_sizes.extend(stage_info.sized_bindings.iter().map(|(br, array_idx)| {
@@ -466,9 +555,8 @@ impl super::CommandState {
         }));
 
         if !result_sizes.is_empty() {
-            Some((slot as _, result_sizes))
-        } else {
-            None
+            let bytes = NonNull::new(result_sizes.as_ptr().cast_mut().cast()).unwrap();
+            encoder.set_bytes(bytes, result_sizes.len() * WORD_SIZE, slot as _);
         }
     }
 }
@@ -1308,34 +1396,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             );
         }
 
-        if pipeline.vs_info.is_some() {
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(naga::ShaderStage::Vertex, &mut self.temp.binding_sizes)
-            {
-                unsafe {
-                    encoder.setVertexBytes_length_atIndex(
-                        NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                        sizes.len() * WORD_SIZE,
-                        index as _,
-                    )
-                };
-            }
-        }
-        if pipeline.fs_info.is_some() {
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(naga::ShaderStage::Fragment, &mut self.temp.binding_sizes)
-            {
-                unsafe {
-                    encoder.setFragmentBytes_length_atIndex(
-                        NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                        sizes.len() * WORD_SIZE,
-                        index as _,
-                    )
-                };
-            }
-        }
+        self.state.sizes_dirty = self.state.stage_infos.map_ref(|info| info.sizes_slot.is_some());
         if let Some(ts_info) = &pipeline.ts_info {
             // update the threadgroup memory sizes
             while self.state.stage_infos.ms.work_group_memory_sizes.len()
@@ -1357,37 +1418,6 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     *cur_size = size;
                     unsafe { encoder.setObjectThreadgroupMemoryLength_atIndex(size as _, index) };
                 }
-            }
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(naga::ShaderStage::Task, &mut self.temp.binding_sizes)
-            {
-                unsafe {
-                    encoder.setObjectBytes_length_atIndex(
-                        NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                        sizes.len() * WORD_SIZE,
-                        index as _,
-                    )
-                };
-            }
-        }
-        if let Some(_ms_info) = &pipeline.ms_info {
-            // So there isn't an equivalent to
-            // https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setthreadgroupmemorylength(_:offset:index:)
-            // for mesh shaders. This is probably because the CPU has less control over the dispatch sizes and such. Interestingly
-            // it also affects mesh shaders without task/object shaders, even though none of compute, task or fragment shaders
-            // behave this way.
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(naga::ShaderStage::Mesh, &mut self.temp.binding_sizes)
-            {
-                unsafe {
-                    encoder.setMeshBytes_length_atIndex(
-                        NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                        sizes.len() * WORD_SIZE,
-                        index as _,
-                    )
-                };
             }
         }
     }
@@ -1431,18 +1461,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             self.state.vertex_buffer_size_map.remove(&buffer_index);
         }
 
-        if let Some((index, sizes)) = self
-            .state
-            .make_sizes_buffer_update(naga::ShaderStage::Vertex, &mut self.temp.binding_sizes)
-        {
-            unsafe {
-                encoder.setVertexBytes_length_atIndex(
-                    NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                    sizes.len() * WORD_SIZE,
-                    index as _,
-                )
-            };
-        }
+        self.state.sizes_dirty.vs = self.state.stage_infos.vs.sizes_slot.is_some();
     }
 
     unsafe fn set_viewport(&mut self, rect: &crate::Rect<f32>, depth_range: Range<f32>) {
@@ -1488,6 +1507,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         first_instance: u32,
         instance_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         if first_instance != 0 {
             unsafe {
@@ -1527,6 +1547,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         first_instance: u32,
         instance_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
         let offset = (index.offset + index.stride * first_index as wgt::BufferAddress) as usize;
@@ -1573,6 +1594,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         group_count_y: u32,
         group_count_z: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let size = MTLSize {
             width: group_count_x as usize,
@@ -1592,6 +1614,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         mut offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         for _ in 0..draw_count {
             unsafe {
@@ -1611,6 +1634,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         mut offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
         for _ in 0..draw_count {
@@ -1634,6 +1658,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         mut offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         for _ in 0..draw_count {
             unsafe {
@@ -1767,18 +1792,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let encoder = self.state.compute.as_ref().unwrap();
         encoder.setComputePipelineState(&pipeline.raw);
 
-        if let Some((index, sizes)) = self
-            .state
-            .make_sizes_buffer_update(naga::ShaderStage::Compute, &mut self.temp.binding_sizes)
-        {
-            unsafe {
-                encoder.setBytes_length_atIndex(
-                    NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                    sizes.len() * WORD_SIZE,
-                    index as _,
-                )
-            };
-        }
+        self.state.sizes_dirty.cs = self.state.stage_infos.cs.sizes_slot.is_some();
 
         // update the threadgroup memory sizes
         for (i, current_size) in self
@@ -1803,6 +1817,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 
     unsafe fn dispatch_workgroups(&mut self, count: [u32; 3]) {
+        self.flush_compute_sizes();
         if count[0] > 0 && count[1] > 0 && count[2] > 0 {
             let encoder = self.state.compute.as_ref().unwrap();
             let raw_count = MTLSize {
@@ -1822,6 +1837,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         buffer: &super::Buffer,
         offset: wgt::BufferAddress,
     ) {
+        self.flush_compute_sizes();
         let encoder = self.state.compute.as_ref().unwrap();
         unsafe {
             encoder

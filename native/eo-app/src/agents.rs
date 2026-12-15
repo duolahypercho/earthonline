@@ -2261,12 +2261,26 @@ fn subway_opening_zones() -> &'static [SubwayOpeningZone] {
         .as_slice()
 }
 
-fn deflect_xz_around_zones(zones: &[SubwayOpeningZone], x: f64, z: f64, margin: f64, blocked: &dyn Fn(f64, f64) -> bool) -> Option<[f64; 2]> {
+fn deflect_xz_around_zones(
+    zones: &[SubwayOpeningZone],
+    x: f64,
+    z: f64,
+    margin: f64,
+    blocked: &dyn Fn(f64, f64) -> bool,
+    eligible: impl FnOnce() -> bool,
+) -> Option<[f64; 2]> {
+    // No displacement is possible before the first overlapping box. Delay
+    // street height and interior lookups until a box actually reaches us.
+    let first = zones.iter().position(|zone| zone.near_aabb(x, z, margin))?;
+    if !eligible() {
+        return None;
+    }
     let mut cur = [x, z];
     let mut moved = false;
-    for _ in 0..2 {
+    // A push may enter an earlier zone, so the second pass starts at zero.
+    for candidates in [&zones[first..], zones] {
         let mut pass_moved = false;
-        for zone in zones {
+        for zone in candidates {
             if let Some(next) = zone.deflect_point(cur[0], cur[1], margin, blocked) {
                 cur = next;
                 moved = true;
@@ -2311,13 +2325,9 @@ fn deflect_frame_layer(
             if is_elevated != elevated_only {
                 continue;
             }
-            if !r.npc_rich.is_empty()
-                && r.npc_rich.iter().any(|nr| nr.walker_id == w.id && nr.interior_y.is_finite())
-            {
-                continue;
-            }
             let (wx, wz) = (ox + f64::from(w.pos[0]), oz + f64::from(w.pos[2]));
-            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
+            let exterior = || !r.npc_rich.iter().any(|nr| nr.walker_id == w.id && nr.interior_y.is_finite());
+            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked, exterior) {
                 w.pos[0] = (nx - ox) as f32;
                 w.pos[2] = (nz - oz) as f32;
             }
@@ -2330,7 +2340,7 @@ fn deflect_frame_layer(
         if c.kind < eo_sim::output::KIND_WALKER_BASE || !c.pos[0].is_finite() || !c.pos[2].is_finite() {
             continue;
         }
-        if let Some([nx, nz]) = deflect_xz_around_zones(zones, f64::from(c.pos[0]), f64::from(c.pos[2]), margin, blocked) {
+        if let Some([nx, nz]) = deflect_xz_around_zones(zones, f64::from(c.pos[0]), f64::from(c.pos[2]), margin, blocked, || true) {
             c.pos[0] = nx as f32;
             c.pos[2] = nz as f32;
             c.pos[1] = ground.y(nx, nz) as f32;
@@ -2399,11 +2409,8 @@ fn clamp_fed_output_with_surfaces_layer(
             continue;
         }
         let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
-        let is_elevated = f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5;
-        if is_elevated != elevated_only {
-            continue;
-        }
-        if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
+        let on_layer = || (f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5) == elevated_only;
+        if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked, on_layer) {
             let ny = resolve_y(nx, nz, wx, wz, f64::from(a.pos[1]));
             shifts.push((idx, a.pos, [nx as f32, ny, nz as f32]));
         }
@@ -2537,11 +2544,8 @@ fn clamp_posed_walkers_around_subway_openings(
                 continue;
             }
             let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
-            let is_elevated = f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5;
-            if is_elevated != elevated_only {
-                continue;
-            }
-            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
+            let on_layer = || (f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5) == elevated_only;
+            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked, on_layer) {
                 let cur_y = f64::from(a.pos[1]);
                 let ny = if elevated_only {
                     decks
@@ -6599,6 +6603,47 @@ mod tests {
             vis.step_lounge_blend(1.0 / 30.0);
         }
         assert!(vis.camera_drop_m() < 1e-3, "expected camera drop to ease back to 0, got {}", vis.camera_drop_m());
+    }
+
+    #[test]
+    fn walker_zone_lookup_preserves_overlapping_pushes_and_ignores_distant_points() {
+        let zones = [
+            SubwayOpeningZone::from_ring(vec![[2.2, 0.75], [5., 0.75], [5., 2.75], [2.2, 2.75]]).unwrap(),
+            SubwayOpeningZone::from_ring(vec![[0., 0.], [2., 0.], [2., 2.], [0., 2.]]).unwrap(),
+        ];
+        let blocked = |_: f64, _: f64| false;
+        let margin = CORRIDOR_OBSTACLE_PRE_MARGIN_M;
+        let far = deflect_xz_around_zones(&zones, 400., 10., margin, &blocked, || panic!("unnecessary surface query"));
+        assert_eq!(far, None);
+        let other_level = deflect_xz_around_zones(&zones, 1.6, 0.79, margin, &blocked, || false);
+        assert_eq!(other_level, None);
+        // A push out of zone 1 reaches zone 0, which did not cover the original point.
+        let first = zones[1].deflect_point(1.6, 0.79, margin, &blocked).unwrap();
+        let second = zones[0].deflect_point(first[0], first[1], margin, &blocked).unwrap();
+        assert_eq!(deflect_xz_around_zones(&zones, 1.6, 0.79, margin, &blocked, || true), Some(second));
+    }
+
+    #[test]
+    fn walker_zone_lookup_respects_interiors_and_region_origins() {
+        use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, NpcRichState, level_flags};
+        let zone = SubwayOpeningZone::from_ring(vec![[10., 12.], [14., 12.], [14., 16.], [10., 16.]]).unwrap();
+        let walker = AgentInstance { id: 1, kind: KIND_WALKER_BASE, pos: [0.5, 0.0, 1.0], ..Default::default() };
+        let inside = AgentInstance { id: 2, ..walker };
+        let elevated = AgentInstance { id: 3, flags: level_flags(1), ..walker };
+        let mut frame = eo_sim::world::Frame {
+            regions: vec![AgentBuffer {
+                origin: [10., 12.],
+                walkers: vec![walker, inside, elevated],
+                npc_rich: vec![NpcRichState { walker_id: inside.id, interior_y: 3.0, ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        deflect_frame_with_zones(&mut frame, &[zone], SUBWAY_WELL_PRE_MARGIN_M, &Ground::Flat);
+        let walkers = &frame.regions[0].walkers;
+        assert!(walkers[0].pos[0] < 0.);
+        assert_eq!(walkers[1], inside);
+        assert_eq!(walkers[2], elevated);
     }
 
     #[test]

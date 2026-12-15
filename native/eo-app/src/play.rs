@@ -386,10 +386,10 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_street::options::set_real_switchbacks_from_args(&raw);
         globals.apply();
         if settings_apply {
-            if let Some(p) = eo_ui::settings::default_path() {
-                let stored = eo_ui::settings::Settings::load(&p);
-                crate::ui::apply_play_settings(&stored, &raw, &mut args);
-            }
+            let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
+            crate::ui::apply_play_settings(&stored, &raw, &mut args);
+        } else if !opts.bench {
+            crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.
@@ -499,6 +499,8 @@ fn base_args() -> Args {
         shader_lab: false,
         lab_smoke: false,
         vsync: true,
+        hdr: false,
+        window_hdr: Default::default(),
         out_dir: None,
         label: None,
         capture: false,
@@ -963,6 +965,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--msaa" => a.msaa = val()?.parse()?,
             "--leaf-diag" => a.props2.veg.leaf_diag = crate::props::VegSwitches::parse_leaf_diag(&val()?)?, // (the vegetation programme's debug path)
             "--no-vsync" => a.vsync = false,
+            "--hdr" => a.hdr = true,
+            "--no-hdr" => a.hdr = false,
             "--out" => a.out_dir = Some(val()?.into()),
             "--cache" => a.cache_dir = Some(val()?.into()),
             "--no-cache" => a.no_cache = true,
@@ -2603,7 +2607,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
     let mut gpu_state: Option<GpuState> = None;
     if opts.render {
         let ctx = GpuContext::new(GpuContext::create_instance(&gpu_opts), None, gpu_opts)?;
-        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let format = crate::display::capture_format(args.hdr);
         let (renderer, bases) = make_renderer(&ctx, &mut world, args, format, false)?;
         let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("play-offscreen"),
@@ -3651,6 +3655,7 @@ mod window {
         window: Arc<Window>,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
+        display: crate::display::Display,
         ctx: GpuContext,
         renderer: Renderer,
         targets: Targets,
@@ -3916,19 +3921,8 @@ mod window {
             let surface = instance.create_surface(window.clone())?;
             let ctx = GpuContext::new(instance, Some(&surface), opts)?;
             let size = window.inner_size();
-            let caps = surface.get_capabilities(&ctx.adapter);
-            let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-            let mut config = surface.get_default_config(&ctx.adapter, size.width.max(1), size.height.max(1)).ok_or_else(|| anyhow!("surface unsupported by adapter"))?;
-            config.format = format;
-            if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-                config.usage |= wgpu::TextureUsages::COPY_SRC;
-            }
-            let plain = format.remove_srgb_suffix();
-            if plain != format {
-                config.view_formats = vec![plain];
-            }
-            config.present_mode = if self.args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-            surface.configure(&ctx.device, &config);
+            let (config, display) = crate::display::Display::configure(&ctx, &surface, size, &self.args, crate::display::Overlay::Backdrop)?;
+            let format = config.format;
             let t_r = Instant::now();
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
             crate::startup::phase("gpu: renderer", t_r);
@@ -3961,7 +3955,7 @@ mod window {
                 }
             }
             let fade = crate::fade::Fade::new(&ctx.device, format);
-            self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, agents, visual: Default::default(), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0 });
+            self.gfx = Some(Gfx { window, surface, config, display, ctx, renderer, targets, models, agents, visual: Default::default(), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0 });
             eo_render::devlog_msg!(
                 eo_render::devlog::Channel::Sim,
                 eo_render::devlog::Level::Info,
@@ -4810,6 +4804,7 @@ mod window {
                 }
             }
             crate::ocean_habitat::dive_lens(&self.world, &mut cam);
+            g.display.update(&g.ctx, &g.surface, &mut g.renderer, g.ui.as_mut());
             let t_acq = Instant::now();
             let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
             g.perf.note_present_wait(&mut fg, t_acq.elapsed().as_secs_f64() * 1e3);
@@ -5179,6 +5174,7 @@ mod window {
                 }
             }
             g.window.pre_present_notify();
+            g.perf.record_render_work(&g.renderer, &fg);
             g.ctx.queue.present(surf);
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             if let Some(ph) = self.photo.as_mut() {

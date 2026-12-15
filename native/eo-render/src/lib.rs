@@ -29,6 +29,7 @@ pub mod camera;
 pub mod interior_meter;
 pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
+mod city_draws;
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
 pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
@@ -861,6 +862,7 @@ pub struct Renderer {
     pub counts: Option<std::sync::Arc<counted::Counts>>,
     /// The opaque, transparent and late opaque lists in the emulation.
     main_lists: Option<counted::CountedLists>,
+    street_limits: Option<std::sync::Mutex<city_draws::StreetLimits>>,
     /// The last update's camera, and the writes counted then (`vis_writes`,
     /// `vis_added`): a jump is a cut for the emulation; the step, the
     /// motion-aware bounds' (counted.rs `ViewStep`).
@@ -2372,6 +2374,8 @@ impl Renderer {
             group_count: init.groups.len() as u32,
             compact: ctx.compaction(),
             counts,
+            street_limits: (volume_classes && main_lists.is_some())
+                .then(|| std::sync::Mutex::new(city_draws::StreetLimits::new(&objects, init.materials))),
             main_lists,
             last_view: std::sync::Mutex::new(None),
             vis_writes: std::sync::atomic::AtomicU64::new(0),
@@ -2543,6 +2547,11 @@ impl Renderer {
     /// Zero GPU allocations or bind-group rebuilds; changes take effect on the next frame.
     pub fn set_drs_config(&self, cfg: drs::DrsConfig) {
         self.drs.lock().unwrap().set_config(cfg);
+    }
+
+    /// Submit CPU work measured without the display wait when dynamic resolution is active.
+    pub fn observe_drs_cpu_ms(&self, cpu_ms: f64) {
+        self.drs.lock().unwrap().observe_cpu_ms(cpu_ms);
     }
 
     /// Feed the latest measured GPU frame time (ms) into the Dynamic Resolution controller.
@@ -2802,8 +2811,22 @@ impl Renderer {
         })
     }
 
-    /// the CPU copy of the object table follows a write of the GPU table (bytes at `offset`).
+    /// The upload ring has staged object bytes, but their submission can still be delayed.
     pub fn note_object_write(&self, offset: u64, data: &[u8]) {
+        if let Some(limits) = &self.street_limits {
+            limits.lock().unwrap().stage(offset, data.len());
+        }
+        self.track_object_write(offset, data);
+    }
+
+    fn note_direct_object_write(&self, offset: u64, data: &[u8]) {
+        if let Some(limits) = &self.street_limits {
+            limits.lock().unwrap().write(offset, data);
+        }
+        self.track_object_write(offset, data);
+    }
+
+    fn track_object_write(&self, offset: u64, data: &[u8]) {
         let objs = (data.len() / std::mem::size_of::<scene::GpuObject>()).max(1) as u64;
         self.note_vis_added(objs);
         if let Some(r) = &self.ranges {
@@ -3123,7 +3146,7 @@ impl Renderer {
             Target::Object => {
                 if self.multiplier <= 1 {
                     queue.write_buffer(&self.object_buf, offset, data);
-                    self.note_object_write(offset, data);
+                    self.note_direct_object_write(offset, data);
                 } else {
                     let objs: Vec<GpuObject> = bytemuck::pod_collect_to_vec(data);
                     for k in 0..self.multiplier {
@@ -3239,7 +3262,7 @@ impl Renderer {
             let at = (k * self.base_object_count + object_at) as u64 * std::mem::size_of::<GpuObject>() as u64;
             queue.write_buffer(&self.object_buf, at, bytemuck::cast_slice(data));
             if k == 0 {
-                self.note_object_write(at, bytemuck::cast_slice(data));
+                self.note_direct_object_write(at, bytemuck::cast_slice(data));
             }
         }
         if let Some(s) = &self.rt_scene {
@@ -3631,7 +3654,7 @@ impl Renderer {
         self.note_vis_write();
         let at = object as u64 * std::mem::size_of::<GpuObject>() as u64 + 44;
         queue.write_buffer(&self.object_buf, at, bytemuck::bytes_of(&material));
-        self.note_object_write(at, bytemuck::bytes_of(&material));
+        self.note_direct_object_write(at, bytemuck::bytes_of(&material));
     }
 
     /// Upload this frame's camera (two small uniform writes; the only
@@ -4309,7 +4332,8 @@ impl Renderer {
         ids: Option<&wgpu::TextureView>,
         ts: Option<(&wgpu::QuerySet, u32)>,
     ) {
-        let ug = self.look.sky.underground_frame();
+        let (ug, far_lamps_live) = self.look.sky.city_visibility();
+        let far_lights = self.hlod_lights.get().filter(|_| far_lamps_live);
         if let Some(c) = &self.counts {
             if self.last_view.lock().unwrap().is_some_and(|(_, seen_w, seen_a)| seen_w != self.vis_writes() + self.occlusion.resets() || seen_a != self.vis_added()) {
                 c.relax(); // written since the update: no motion-aware bound this frame
@@ -4477,6 +4501,19 @@ impl Renderer {
         let keep_depth = keep_depth || self.keep_depth_readback.load(std::sync::atomic::Ordering::Relaxed);
         let draw_bg = self.draw_bg.lock().unwrap()[self.probe.front().0].clone(); // the front cube's
         let blend_rt_draw_bg = self.blend_rt_draw_bg.as_ref().map(|m| m.lock().unwrap()[self.probe.front().0].clone());
+        // Take all city bounds under one lock after any second-encode
+        // relaxation. Only the volume lists can take a smaller geometry cap.
+        let city_bounds = self.main_lists.as_ref().map(|lists| {
+            let mut bounds = lists.bounds::<{ city_draws::FIRST_NEAR + 4 }>();
+            if let Some(limits) = &self.street_limits
+                && let Some(caps) = self.look.with_active_interiors(|rooms, mask| limits.lock().unwrap().caps(rooms, mask))
+            {
+                for (n, cap) in bounds[city_draws::FIRST_NEAR..].iter_mut().zip(caps) {
+                    *n = (*n).min(cap);
+                }
+            }
+            bounds
+        });
         let frame_ranges = self.frame_ranges.lock().unwrap().clone(); // (fixed-slot lists) this frame's ranges
         // with occlusion on the city is two passes, the early
         // (objects visible last frame, depth kept for the pyramid) and the
@@ -4586,7 +4623,7 @@ impl Renderer {
                 CityPart::Opaque => self.class_rt_pipelines.as_ref(),
                 CityPart::Rest => None,
             };
-            let mut lists: Vec<(&wgpu::RenderPipeline, u64, u64)> = Vec::with_capacity(base_lists.len() + 3);
+            let mut lists: Vec<(&wgpu::RenderPipeline, u64, u64)> = Vec::with_capacity(base_lists.len() + if classes.is_some() { 6 } else { 0 });
             for &(pipeline, offset, counter) in base_lists {
                 match classes {
                     Some(cp) if std::ptr::eq(pipeline, opaque_city) => {
@@ -4681,7 +4718,7 @@ impl Renderer {
                         continue; // the glass after the water pass
                     }
                     if !ug.no_sky_portal
-                        && let Some(l) = self.hlod_lights.get()
+                        && let Some(l) = far_lights
                     {
                         // stage 3, the far lamps over the sky and the city (with water: after the water pass).
                         self.look.bind_main(&mut pass);
@@ -4702,7 +4739,7 @@ impl Renderer {
                     // the classes' from CLASS_WORD (the bounded draws, which keep the classes together:
                     // early / only opaque, glass, late opaque).
                     let list = match counter / 4 { 0 => 0, 1 => 1, 10 => 2, w => 3 + (w - CLASS_WORD as u64) as usize };
-                    let bound = fb.map(|m| m.city[[0, 2, 1][list.min(2)]]);
+                    let bound = fb.map(|m| m.city[[0, 2, 1][list.min(2)]]).or_else(|| city_bounds.as_ref().map(|b| b[list]));
                     draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
                 } else {
                     let k = (offset != 0) as usize;
@@ -5011,7 +5048,7 @@ impl Renderer {
                     pass.set_bind_group(3, &g.bg, &[]); // (`--glass-reproject`) the panes' mirror-image distances
                 }
                 if self.compact {
-                    draw_compacted(pass, fb.map(|m| m.city[2]), self.main_lists.as_ref(), 1, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4, self.object_count);
+                    draw_compacted(pass, fb.map(|m| m.city[2]).or_else(|| city_bounds.as_ref().map(|b| b[1])), self.main_lists.as_ref(), 1, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4, self.object_count);
                 } else if let Some(fr) = &frame_ranges {
                     draw_ranges::draw(pass, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &fr.1); // the glass list's fillable blocks
                 } else if self.object_count > self.blend_first {
@@ -5028,7 +5065,7 @@ impl Renderer {
                     self.look.bind_main(pass);
                     l.draw_wires(pass);
                 }
-                if let Some(l) = self.hlod_lights.get() {
+                if let Some(l) = far_lights {
                     // stage 3, the far lamps after the water.
                     pass.set_bind_group(0, &draw_bg, &[]);
                     self.look.bind_main(pass);
@@ -5238,7 +5275,8 @@ impl Renderer {
         self.look.set_post_hdr_override(None);
         if let Some(m) = samples { m.capture(enc, "display", output); }
         if let Some(c) = &self.counts {
-            c.encode_copies(enc); // this frame's counts, read back for the next bounds
+            let issued = self.main_lists.as_ref().zip(city_bounds.as_ref().map(|b| b.as_slice()));
+            c.encode_copies_with_limits(enc, issued);
         }
         if let Some(m) = fb.filter(|m| m.frame > 0) {
             // the bounded lists' counters, read back a frame or two later (never waited for).

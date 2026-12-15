@@ -912,15 +912,15 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hp = vec2<i32>(gid.xy);
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
     let gn = textureLoad(rr_gb_n, px, 0);
-    let gc = textureLoad(rr_gb_c, px, 0);
-    var gd = textureLoad(rr_gb_d, px, 0);
     // (`--glass-rt`) Architectural glass (`gn.a >= RR_GLASS_ALPHA`) is traced at native full
     // resolution in `rr_trace_glass`; skip it here so glass never bleeds into rough mullions.
-    if (rr.sky_flags.w > 0.5 && gn.a >= RR_GLASS_ALPHA) {
+    if (gn.a < 0.5 || (rr.sky_flags.w > 0.5 && gn.a >= RR_GLASS_ALPHA)) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
     }
+    let gc = textureLoad(rr_gb_c, px, 0);
+    var gd = textureLoad(rr_gb_d, px, 0);
     let c = rr_pos(px);
     let vd = dot(c.xyz, rr.fwd.xyz);
 // sf:LAKE_REFLECTIONS-
@@ -932,7 +932,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lake_residual = gd.gb - 0.5;
     if (gc.a < 0.0) { gd = gd.rrra; }
 // sf:end
-    if (gn.a < 0.5 || c.w <= 0.0 || vd >= rr.limits.y || rough > rr.limits.z || max(gd.r, max(gd.g, gd.b)) < 1e-3) {
+    if (c.w <= 0.0 || vd >= rr.limits.y || rough > rr.limits.z || max(gd.r, max(gd.g, gd.b)) < 1e-3) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
@@ -1153,6 +1153,47 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // noise, temporal ghosting, and recessed-frame self-intersection.
 // ---------------------------------------------------------------------------
 
+fn rr_glass_hit(world: vec3f, n: vec3f, o: vec3f, l: vec3f, vd: f32, reach: f32) -> RtHit {
+    let side_lim = mix(0.32, 0.90, smoothstep(4.5, 14.0, vd));
+    let head_lim = mix(0.24, 0.68, smoothstep(4.5, 14.0, vd));
+    let self_lim = mix(0.28, 1.05, smoothstep(5.0, 28.0, vd)) + vd * 0.004;
+    // Below all three limits either the self or the reveal test rejects
+    // the hit for every normal. Only the last attempt must shade that hit.
+    let near_limit = min(self_lim, min(side_lim, head_lim));
+    var t_start = 0.05;
+    var hit: RtHit;
+    for (var attempt = 0; attempt <= 3; attempt++) {
+        let last = attempt == 3;
+        hit = rt_hit_ex(o, l, t_start, reach, false, select(near_limit, 0.0, last));
+        if (!hit.hit || last) {
+            break;
+        }
+        if (hit.t >= near_limit) {
+            let nd = abs(dot(hit.n, n));
+            let is_self = nd >= 0.48 && hit.t < self_lim;
+            let rev_lim = select(side_lim, head_lim, abs(hit.n.y) >= 0.55);
+            let is_reveal = nd < 0.48 && hit.t < rev_lim;
+// sf:TRACED_WINDOWS-
+            if (!is_self && !is_reveal) {
+                break;
+            }
+// sf:TRACED_WINDOWS+
+            // (`--traced-windows`) Look past a building shell just in front of a recessed pane.
+            let is_shell = nd >= 0.9 && dot(o + l * hit.t - world, n) < WG_SHELL_M && (hit.flags & WG_KEEP_HITS) == 0u;
+            if (!is_self && !is_reveal && !is_shell) {
+                break;
+            }
+// sf:end
+        }
+        t_start = hit.t + 0.06;
+        if (t_start >= reach) {
+            hit.hit = false;
+            break;
+        }
+    }
+    return hit;
+}
+
 @compute @workgroup_size(8, 8)
 fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rr.size.z || gid.y >= rr.size.w) {
@@ -1163,7 +1204,6 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gn.a < RR_GLASS_ALPHA) {
         return;
     }
-    let gc = textureLoad(rr_gb_c, px, 0);
     let gd = textureLoad(rr_gb_d, px, 0);
     let c = rr_pos(px);
     let vd = dot(c.xyz, rr.fwd.xyz);
@@ -1184,39 +1224,7 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ndotv = max(dot(n, v), 0.04);
     let graze_push = mix(0.065, 0.026, smoothstep(0.08, 0.45, ndotv));
     let o = world + n * (max(rr.params.x, graze_push) + max(rr.params.y, 0.0028) * vd);
-    let side_lim = mix(0.32, 0.90, smoothstep(4.5, 14.0, vd));
-    let head_lim = mix(0.24, 0.68, smoothstep(4.5, 14.0, vd));
-    let self_lim = mix(0.28, 1.05, smoothstep(5.0, 28.0, vd)) + vd * 0.004;
-    var t_start = 0.05;
-    var hit = rt_hit(o, l, t_start, rr.fwd.w);
-    for (var retry = 0; retry < 3; retry = retry + 1) {
-        if (!hit.hit) {
-            break;
-        }
-        let nd = abs(dot(hit.n, n));
-        let is_self = nd >= 0.48 && hit.t < self_lim;
-        let rev_lim = select(side_lim, head_lim, abs(hit.n.y) >= 0.55);
-        let is_reveal = nd < 0.48 && hit.t < rev_lim;
-// sf:TRACED_WINDOWS-
-        if (!is_self && !is_reveal) {
-            break;
-        }
-// sf:TRACED_WINDOWS+
-        // (`--traced-windows`) the building's own outer plane a little in front of a recessed pane (the
-        // traced scene's shell across an arcade or a set-back shop front, `WG_SHELL_M`): not what the
-        // glass sees, so the street beyond it is (a facade across the street lies far further out)
-        let is_shell = nd >= 0.9 && dot(o + l * hit.t - world, n) < WG_SHELL_M && (hit.flags & WG_KEEP_HITS) == 0u;
-        if (!is_self && !is_reveal && !is_shell) {
-            break;
-        }
-// sf:end
-        t_start = hit.t + 0.06;
-        if (t_start >= rr.fwd.w) {
-            hit.hit = false;
-            break;
-        }
-        hit = rt_hit(o, l, t_start, rr.fwd.w);
-    }
+    let hit = rr_glass_hit(world, n, o, l, vd, rr.fwd.w);
     var rad: vec3<f32>;
     var t = rr.fwd.w;
     if (hit.hit) {
@@ -1260,7 +1268,8 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
 // sf:end
     } else {
-        let miss = rr_eval_miss(world, n, o, l, min(gc.a, 0.06), gd.a * 4.0);
+        let rough = textureLoad(rr_gb_c, px, 0).a;
+        let miss = rr_eval_miss(world, n, o, l, min(rough, 0.06), gd.a * 4.0);
         rad = miss.rgb;
         t = miss.a;
     }
@@ -1290,14 +1299,14 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let hp = vec2<i32>(gid.xy);
-    var cur = textureLoad(rr_in_a, hp, 0);
-    var empty_frames = 0.;
     let g = textureLoad(rr_in_b, hp, 0);
     if (g.w < 0.0) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0));
         return;
     }
+    var cur = textureLoad(rr_in_a, hp, 0);
+    var empty_frames = 0.;
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
 // sf:LAKE_REFLECTIONS-
     let rough = textureLoad(rr_gb_c, px, 0).a;
@@ -1305,16 +1314,18 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rough = abs(textureLoad(rr_gb_c, px, 0).a);
 // sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
+    // Only a floor with a nonzero polish weight needs the interior search.
+    let polish = 1.0 - smoothstep(0.10, 0.22, rough);
     var in_int_floor = false;
-// sf:end
+    if (g.y > 0.85 && polish > 0.0) {
+        let floor_world = rr_pos(px).xyz + rr.cam.xyz;
 // sf:INTERIOR_PBR+
-    in_int_floor = in_int_floor || (rt_in_interior_enclosure(rr_pos(px).xyz + rr.cam.xyz) > 0.5 && g.y > 0.85);
-// sf:end
+        in_int_floor = rt_in_interior_enclosure(floor_world) > 0.5;
 // sf:INTERIOR_VOLUMES_ALL+
-    in_int_floor = in_int_floor || (rt_iv_eval(rr_pos(px).xyz + rr.cam.xyz).seal_sky > 0.5 && g.y > 0.85);
-// sf:end
+        in_int_floor = in_int_floor || rt_iv_eval(floor_world).seal_sky > 0.5;
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
-    let eff_rough = mix(rough, rough * 0.45, select(0.0, 1.0 - smoothstep(0.10, 0.22, rough), in_int_floor));
+    }
+    let eff_rough = mix(rough, rough * 0.45, select(0.0, polish, in_int_floor));
 // sf:end
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
     let eff_rough = rough;
@@ -1568,7 +1579,6 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hp = vec2<i32>(gid.xy);
     let last = rr_step.y == 1u;
     let g0 = textureLoad(rr_in_b, hp, 0);
-    let c0 = textureLoad(rr_in_a, hp, 0);
     if (last) {
         textureStore(rr_out_c, hp, vec4<f32>(g0.w));
     }
@@ -1576,6 +1586,7 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         return;
     }
+    let c0 = textureLoad(rr_in_a, hp, 0);
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
 // sf:LAKE_REFLECTIONS-
     let r0 = textureLoad(rr_gb_c, px, 0).a;

@@ -116,6 +116,12 @@ impl GroundCover {
         }
     }
 
+    /// The optional mapped sward shares its mutable store with live lawn
+    /// patches. Keep those writes together on the synchronous path.
+    pub(crate) fn street_lawn(&self) -> Option<&crate::lawn_blades::LawnBladesGpu> {
+        if self.sward().is_some() { None } else { self.lawn() }
+    }
+
     /// Sync newly streamed street `ground_overlay` heights and street paving masks
     /// into overlapping lawn blade chunks (no-op when off or outside park lawns).
     pub(crate) fn apply_street_pack(

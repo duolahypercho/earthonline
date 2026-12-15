@@ -314,8 +314,15 @@ impl LivePerfTracker {
     }
 
     pub fn note_present_wait(&mut self, fg: &mut FrameGuard, wait_ms: f64) {
-        if fg.active {
+        if fg.active || self.drs_active {
             fg.present_wait_ms += wait_ms;
+        }
+    }
+
+    /// Called after command submission and before waiting on presentation.
+    pub fn record_render_work(&self, renderer: &Renderer, fg: &FrameGuard) {
+        if self.drs_active && fg.gpu_ts {
+            renderer.observe_drs_cpu_ms((fg.start.elapsed().as_secs_f64() * 1e3 - fg.present_wait_ms).max(0.));
         }
     }
 

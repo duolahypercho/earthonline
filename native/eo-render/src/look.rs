@@ -33,6 +33,7 @@ pub mod camera_look;
 pub use camera_look::CameraSwitches;
 /// the scene meter (`--no-scene-meter`).
 pub mod scene_meter;
+#[cfg(test)] mod display_output_tests;
 /// Pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2` / `--no-cmaa2`).
 #[path = "cmaa2.rs"]
 pub mod cmaa2;
@@ -1315,7 +1316,8 @@ pub const LX_BIT_SMOOTH_TIME: u32 = 1 << 7;
 /// Rows 16..24 carry frame-constant ambient occluder/soffit/lobe terms precomputed
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
 /// Rows 24..26 carry the unified camera-local liquid simulation window and parameters.
-pub const LX_LEN: usize = 26;
+/// Rows 26..32 carry conservative world bounds for the active interior volumes.
+pub const LX_LEN: usize = 32;
 /// row 24: unified liquid simulation window `(origin_x, origin_z, inv_size_m, sea_level_y)`.
 pub const LX_LIQUID_0: usize = 24;
 /// row 25: unified liquid simulation params `(grid_cells, cell_m, coastal_mode, active)`.
@@ -1867,7 +1869,7 @@ pub struct LookGpu {
     interior_volumes: Mutex<Vec<crate::interior_volumes::InteriorVolume>>,
     /// Bitmask of explicit `interior_volumes` currently compacted in `interior_volumes_buf`
     /// (`None` until first update or after `set_interior_volumes`).
-    interior_volumes_active_mask: Mutex<Option<u64>>,
+    interior_volumes_active_mask: Mutex<Option<(u64, crate::interior_volumes::InteriorBounds)>>,
     /// Tracks whether `interior_enclosure` was auto-mirrored into `interior_volumes_buf[0]`.
     interior_enclosure_synced: Mutex<Option<InteriorEnclosure>>,
     /// World position and emitting radius of the furnished house pendant.
@@ -1884,6 +1886,8 @@ pub struct LookGpu {
     front_door_open: bool,
     pub options: LookOptions,
     pub(crate) output_format: wgpu::TextureFormat,
+    display_headroom: f32,
+    paper_white: f32,
     /// the shadow lists' ring guard margin, metres (f32 bits; `set_guard_move`).
     guard_move: std::sync::atomic::AtomicU32,
     object_count: u32,
@@ -2004,7 +2008,7 @@ pub struct LookGpu {
 
 pub(crate) const DISPLAY_SHADER: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    S.get_or_init(|| format!("{}\n{}", crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("look_finish.wgsl"))).as_str()
+    S.get_or_init(|| format!("{}\n{}\n{}", crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("display_output.wgsl"), crate::wgsl!("look_finish.wgsl"))).as_str()
 });
 
 /// WGSL of the city shader: draw.wgsl + the look's shared code and lighting.
@@ -4359,11 +4363,53 @@ fn landmark_class_source(s: String, trim: bool) -> String {
 
 /// Fold a list of compile-time `const SF_*: bool = true;` flags to `false` inside a
 /// specialized pipeline variant whose objects can never reach those branches.
-fn fold_const_false(mut s: String, flags: &[&str]) -> String {
-    for name in flags {
-        s = s.replacen(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"), 1);
+fn fold_const_false(s: String, flags: &[&str]) -> String {
+    // A city variant can exceed a megabyte. Scan once, copying only the
+    // spans between matches. Each flag folds one declaration, as before.
+    const ON: &str = ": bool = true;";
+    let mut pending = flags.to_vec();
+    let mut out = String::new();
+    let mut start = 0;
+    for (end, _) in s.match_indices(ON) {
+        let Some((prefix, name)) = s[..end].rsplit_once(' ') else { continue };
+        if !prefix.ends_with("const") {
+            continue;
+        }
+        let Some(i) = pending.iter().position(|&flag| flag == name) else { continue };
+        pending.swap_remove(i);
+        if start == 0 {
+            out.reserve(s.len() + flags.len());
+        }
+        out.push_str(&s[start..end]);
+        out.push_str(": bool = false;");
+        start = end + ON.len();
+        if pending.is_empty() {
+            break;
+        }
     }
-    s
+    if start == 0 {
+        return s;
+    }
+    out.push_str(&s[start..]);
+    out
+}
+
+#[test]
+fn shader_specialization_matches_ordered_folds() {
+    let check = |source: String, flags: &[&str]| {
+        let mut expected = source.clone();
+        for name in flags {
+            expected = expected.replacen(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"), 1);
+        }
+        assert_eq!(fold_const_false(source, flags), expected);
+    };
+    for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        check(features.wgsl(), &landmark_class_folds());
+    }
+    let source = "// façade\nconst A: bool = false; const A: bool = true; const AB: bool = true;\nconst A: bool = true; let A: bool = true;";
+    for flags in [&[][..], &["B"], &["A"], &["A", "AB", "A"]] {
+        check(source.into(), flags);
+    }
 }
 
 /// The city shader for one opaque class of the split city pass (lib.rs
@@ -5518,7 +5564,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
         // kit facades, houses, viaducts, seabed, cascades or screen reflections; folding those
         // dead near-city branches out keeps `hlod-draw` well inside Apple Metal's compiler limit
         // when every round-2 track is enabled together in `--play`.
-        for name in [
+        s = fold_const_false(s, &[
             "SF_HOUSE",
             "SF_STREET_PBR",
             "SF_STREET_WEAR",
@@ -5591,9 +5637,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "GL_ENCLOSURE",
             "GL_DECK_ON",
             "CC0_WORLD_DECALS",
-        ] {
-            s = s.replacen(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"), 1);
-        }
+        ]);
     }
     s
 }
@@ -6019,6 +6063,22 @@ fn source_light_frame(f: &mut LookFrame, rim_disabled: bool) {
 }
 
 impl LookGpu {
+    /// Peak linear output relative to SDR white. Only a negotiated floating-point
+    /// display or an explicit HDR capture can enable the extended shoulder.
+    pub fn set_display_headroom(&mut self, peak: f32) {
+        self.set_display_calibration(peak, 1.0);
+    }
+
+    /// Both levels are in SDR whites. The shader spends only the range
+    /// between diffuse white and peak on highlights. No extra render pass.
+    pub fn set_display_calibration(&mut self, peak: f32, paper_white: f32) {
+        if self.output_format == wgpu::TextureFormat::Rgba16Float {
+            let peak = if peak.is_finite() { peak.clamp(1.0, 65504.0) } else { 1.0 };
+            self.paper_white = if paper_white.is_finite() { paper_white.clamp(0.5, peak.min(1.5)) } else { 1.0 };
+            self.display_headroom = peak / self.paper_white;
+        }
+    }
+
     pub fn new(device: &wgpu::Device, init: LookInit) -> Self {
         // a bare renderer (tests) starts with the sky slice's stages off;
         // the app turns them on through `set_options` (LookOptions::default()).
@@ -6404,6 +6464,8 @@ impl LookGpu {
             trace_window_glass: false,
             front_door_open: false,
             output_format: init.output_format,
+            display_headroom: 0.0,
+            paper_white: 1.0,
             object_count: init.object_count,
             compact: init.compact,
             bounded: init.bounded,
@@ -6544,10 +6606,12 @@ impl LookGpu {
         let clamped: Vec<_> = volumes.iter().take(crate::interior_volumes::MAX_INTERIOR_VOLUMES)
             .map(|v| v.for_lighting(self.compiled.enclosed_light))
             .collect();
+        // Keep the table and the selection used for draw limits in sync.
+        let mut rooms = self.interior_volumes.lock().unwrap();
         if !clamped.is_empty() {
             queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(&clamped));
         }
-        *self.interior_volumes.lock().unwrap() = clamped;
+        *rooms = clamped;
         *self.interior_volumes_active_mask.lock().unwrap() = None;
         *self.interior_enclosure_synced.lock().unwrap() = None;
     }
@@ -6555,6 +6619,14 @@ impl LookGpu {
     /// Storage buffer holding the active `InteriorVolume` table (shared with `RtScene` and `RtComposite`).
     pub fn interior_volumes_buffer(&self) -> &wgpu::Buffer {
         &self.interior_volumes_buf
+    }
+
+    /// Match the explicit room table and selection uploaded to the city cull.
+    /// A legacy enclosure or a pending update keeps the regular draw bounds.
+    pub(crate) fn with_active_interiors<T>(&self, f: impl FnOnce(&[crate::interior_volumes::InteriorVolume], u64) -> T) -> Option<T> {
+        let rooms = self.interior_volumes.lock().unwrap();
+        let mask = self.interior_volumes_active_mask.lock().unwrap().as_ref()?.0;
+        Some(f(&rooms, mask))
     }
 
     /// Number of explicitly uploaded interior volumes (clamped to `MAX_INTERIOR_VOLUMES`).
@@ -8024,8 +8096,13 @@ impl LookGpu {
             disc: v4(f.disc, f.disc_radius.cos()),
             post0: [tone::aces_neutral_inverse(tone::HIGHLIGHT_START_DISPLAY) as f32, tone::HIGHLIGHT_SCALE as f32, look.grade_saturation as f32, look.grade_contrast as f32],
             post1: [look.grade_brightness as f32, look.finish_balance as f32, look.finish_vibrance as f32, look.finish_vignette as f32],
-            post2: [look.finish_density as f32, 1.0 / 255.0, if self.output_format.is_srgb() { 1.0 } else { 0.0 }, (frame_index % 64) as f32],
-            shadow_tint: v4(look.finish_shadow_tint, 0.0),
+            post2: [
+                look.finish_density as f32,
+                if self.display_headroom > 0.0 { 0.0 } else { 1.0 / 255.0 },
+                if self.display_headroom > 0.0 { self.paper_white } else { f32::from(self.output_format.is_srgb()) },
+                (frame_index % 64) as f32,
+            ],
+            shadow_tint: v4(look.finish_shadow_tint, self.display_headroom as f64),
             highlight_tint: v4(look.finish_highlight_tint, f64::from(self.options.blender_camera)),
             ao_vp: ao_made.map(|m| m.0.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
             ao_cam: ao_made.map(|m| m.1.extend(1.0).to_array()).unwrap_or([0.0; 4]),
@@ -8140,7 +8217,6 @@ impl LookGpu {
                 let planes = crate::frustum_planes(cam.view_proj());
                 let eye = cam.eye;
                 let mut mask: u64 = 0;
-                let mut active: Vec<crate::interior_volumes::InteriorVolume> = Vec::with_capacity(explicit.len());
                 for (i, v) in explicit.iter().enumerate() {
                     let [ox, oz, w, d] = v.origin_extent;
                     let [ax, az, bx, bz] = v.inv_basis;
@@ -8180,17 +8256,20 @@ impl LookGpu {
                     });
                     if in_frustum {
                         mask |= 1u64 << i;
-                        active.push(*v);
                     }
                 }
                 let mut prev = self.interior_volumes_active_mask.lock().unwrap();
-                if *prev != Some(mask) {
+                if prev.as_ref().map(|p| p.0) != Some(mask) {
+                    let active: Vec<_> = explicit.iter().enumerate()
+                        .filter_map(|(i, v)| (mask & (1u64 << i) != 0).then_some(*v))
+                        .collect();
                     if !active.is_empty() {
                         queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(&active));
                     }
-                    *prev = Some(mask);
+                    *prev = Some((mask, crate::interior_volumes::interior_bounds(&active)));
                 }
-                active.len().min(crate::interior_volumes::MAX_INTERIOR_VOLUMES)
+                u.lx[26..32].copy_from_slice(&prev.as_ref().unwrap().1);
+                mask.count_ones() as usize
             } else if let Some(enc) = self.interior_enclosure {
                 let mut synced = self.interior_enclosure_synced.lock().unwrap();
                 if *synced != Some(enc) {

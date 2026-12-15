@@ -100,7 +100,7 @@ fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(hdr));
     if (look.ao_params.z > 9.5) {
         var p = cn_probe_encode(max(textureLoad(hdr, vec2<i32>(pos.xy), 0).rgb, vec3<f32>(0.0)));
-        if (look.post2.z > 0.5) {
+        if (look.post2.z > 0.0) {
             p = from_srgb(p);
         }
         return vec4<f32>(p, 1.0);
@@ -244,11 +244,6 @@ fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cu = pos.xy / dims - 0.5;
     d = clamp(d * (1.0 - smoothstep(0.12, 0.5, dot(cu, cu)) * cine.grade.x), vec3<f32>(0.0), vec3<f32>(1.0));
     // Display dither: triangular, +-1 step of 8-bit (as `finish_color`).
-    let amp = look.post2.y;
-    let n = hash(pos.xy, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
-    d = clamp(d + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
-    if (look.post2.z > 0.5) {
-        d = from_srgb(d);
-    }
-    return vec4<f32>(d, 1.0);
+    d = display_dither(d, pos.xy);
+    return finish_output(d, x);
 }

@@ -606,6 +606,7 @@ pub(crate) fn apply_feature_overrides_with(
 /// `--play`'s full Metal-safe AAA defaults on a fresh install (when no preset or
 /// explicit overrides have been saved) and letting any explicit CLI switch win.
 pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String], args: &mut Args) {
+    crate::display::apply_settings(args, raw, &s.player);
     let has_saved_preset = s.features.preset.is_some();
     if (has_saved_preset || s.performance.lighting != eo_ui::settings::DEFAULT_LIGHTING_LEVEL)
         && !cli_has_any(raw, &["--quality"])
@@ -1008,6 +1009,8 @@ impl Flags {
                 | "--npc-hero-gait" | "--no-npc-hero-gait"
                 | "--far-facades" | "--no-far-facades" => {}
                 "--no-vsync" => args.vsync = false,
+                "--hdr" => args.hdr = true,
+                "--no-hdr" => args.hdr = false,
                 "--no-props" => args.props = false, // props in the UI's street
                 "--no-landmark-access" => args.landmark_access = false, // the landmark decks
                 "--no-audio" | "--audio-null" => {} // read by audio::AudioRuntime::start
@@ -1065,6 +1068,12 @@ impl Flags {
         let apply = Self::settings_apply(&mode, raw);
         if let Some(s) = stored {
             apply_feature_overrides(s, raw, &mut args, false);
+        }
+        if matches!(mode, Mode::Window) {
+            match stored {
+                Some(s) => crate::display::apply_settings(&mut args, raw, &s.player),
+                None => crate::display::apply_settings(&mut args, raw, &Default::default()),
+            }
         }
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
@@ -1260,6 +1269,8 @@ fn default_args() -> Args {
         shader_lab: false,
         lab_smoke: false,
         vsync: true,
+        hdr: false,
+        window_hdr: Default::default(),
         out_dir: None,
         label: None,
         capture: false,
@@ -1401,27 +1412,28 @@ fn demo_hud(player: [f32; 2], heading: f32) -> HudState {
 
 struct Offscreen {
     color: wgpu::Texture,
-    /// sRGB view for the 3D renderer.
-    srgb: wgpu::TextureView,
-    /// Unorm view of the same texture for the UI: blending happens on the
-    /// stored sRGB values, as a browser composites CSS.
-    unorm: wgpu::TextureView,
+    scene: wgpu::TextureView,
+    /// SDR blends over stored sRGB values. HDR blends in linear light.
+    ui: wgpu::TextureView,
+    ui_format: wgpu::TextureFormat,
 }
 
-fn offscreen(ctx: &GpuContext, w: u32, h: u32) -> Offscreen {
+fn offscreen(ctx: &GpuContext, w: u32, h: u32, hdr: bool) -> Offscreen {
+    let format = crate::display::capture_format(hdr);
+    let ui_format = format.remove_srgb_suffix();
     let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("ui offscreen"),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+        view_formats: crate::display::ui_views(format),
     });
-    let srgb = color.create_view(&Default::default());
-    let unorm = color.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
-    Offscreen { color, srgb, unorm }
+    let scene = color.create_view(&Default::default());
+    let ui = color.create_view(&wgpu::TextureViewDescriptor { format: Some(ui_format), ..Default::default() });
+    Offscreen { color, scene, ui, ui_format }
 }
 
 /// (game_lane.rs test) The game lane's switches as the `--ui` line's parser reads them.
@@ -1444,6 +1456,30 @@ struct HudBackdrop {
 }
 
 impl HudBackdrop {
+    fn upload(&self, queue: &wgpu::Queue, target: &wgpu::Texture) {
+        let linear;
+        let (pixels, pixel_bytes) = if target.format() == crate::display::HDR_FORMAT {
+            // The supplied PNG is SDR. Decode its RGB once and leave alpha linear.
+            let mut bytes = Vec::with_capacity(self.rgba.len() * 2);
+            for px in self.rgba.chunks_exact(4) {
+                let [r, g, b] = eo_data::roof_colours::rgb8_linear([px[0], px[1], px[2]]);
+                for v in [r, g, b, px[3] as f32 / 255.0] {
+                    bytes.extend_from_slice(&eo_farshore::half::f16::from_f32(v).to_bits().to_le_bytes());
+                }
+            }
+            linear = bytes;
+            (linear.as_slice(), 8)
+        } else {
+            (self.rgba.as_slice(), 4)
+        };
+        queue.write_texture(
+            target.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.w * pixel_bytes), rows_per_image: Some(self.h) },
+            wgpu::Extent3d { width: self.w, height: self.h, depth_or_array_layers: 1 },
+        );
+    }
+
     fn from_env() -> Result<Option<Self>> {
         let raw: Vec<String> = std::env::args().collect();
         let after = |f: &str| raw.iter().position(|s| s == f).and_then(|i| raw.get(i + 1)).cloned();
@@ -1492,43 +1528,11 @@ fn clear_ts(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, ts: Option
     });
 }
 
-/// (play's `--tap-script`) A presented surface as a PNG: BGRA surfaces swapped to RGBA.
+/// (play's `--tap-script`) Save the presented surface with the same preview and HDR data as a shot.
 pub(crate) fn save_surface_png(ctx: &GpuContext, tex: &wgpu::Texture, format: wgpu::TextureFormat, path: &std::path::Path) -> Result<()> {
     anyhow::ensure!(tex.usage().contains(wgpu::TextureUsages::COPY_SRC), "the surface cannot be copied");
-    let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-    anyhow::ensure!(bgra || matches!(format, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb), "surface format {format:?}");
-    save_png_swapped(ctx, tex, path, bgra)
-}
-
-fn save_png(ctx: &GpuContext, tex: &wgpu::Texture, path: &std::path::Path) -> Result<()> {
-    save_png_swapped(ctx, tex, path, false)
-}
-
-fn save_png_swapped(ctx: &GpuContext, tex: &wgpu::Texture, path: &std::path::Path, bgra: bool) -> Result<()> {
-    let (w, h) = (tex.width(), tex.height());
-    let row = (w * 4).div_ceil(256) * 256;
-    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ui capture"), size: row as u64 * h as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    let mut enc = ctx.device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        tex.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-    );
-    ctx.queue.submit([enc.finish()]);
-    let bytes = read_mapped(ctx, &buf)?;
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h as usize {
-        rgba.extend_from_slice(&bytes[y * row as usize..y * row as usize + w as usize * 4]);
-    }
-    if bgra {
-        rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-    }
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut e = png::Encoder::new(file, w, h);
-    e.set_color(png::ColorType::Rgba);
-    e.set_depth(png::BitDepth::Eight);
-    e.write_header()?.write_image_data(&rgba)?;
-    Ok(())
+    anyhow::ensure!(matches!(format.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm | crate::display::HDR_FORMAT), "surface format {format:?}");
+    crate::bench::write_capture(ctx, tex, path)
 }
 
 /// Stream around `cam` until everything it wants is resident (or `timeout_s`).
@@ -1564,8 +1568,9 @@ struct Street {
 impl Street {
     fn new(ctx: &GpuContext, args: &Args, w: u32, h: u32, process_start: Instant) -> Result<Street> {
         let mut world = load_world(args)?;
-        let (renderer, bases) = make_renderer(ctx, &mut world, args, wgpu::TextureFormat::Rgba8UnormSrgb, false)?;
-        let targets = Targets::new(&ctx.device, w, h, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+        let format = crate::display::capture_format(args.hdr);
+        let (renderer, bases) = make_renderer(ctx, &mut world, args, format, false)?;
+        let targets = Targets::new(&ctx.device, w, h, format, 1);
         let heading = folsom_heading(&world);
         let start = Vec3::new(crate::bench::spawn()[0], 0.0, crate::bench::spawn()[1]);
         let models = ModelRuntime::start(&mut world, args, bases, start, process_start);
@@ -1668,7 +1673,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
     let dir = out_dir(args);
     std::fs::create_dir_all(&dir)?;
     let (cw, ch) = (args.width.max(320), args.height.max(240));
-    let off = offscreen(&ctx, cw, ch);
+    let off = offscreen(&ctx, cw, ch, args.hdr);
     // (`hud-play --hud-backdrop`) the frame given is the 3D: no world to load for it
     let backdrop_given = std::env::args().any(|a| a == "--hud-backdrop");
     let want_3d = list.iter().any(|s| {
@@ -1697,12 +1702,12 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
     let land = eo_data::LandCover::load(&paths).ok();
     // Captures never touch the player's settings file.
     let mut ui = make_ui(&ctx, city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
+    crate::display::capture_ui(&mut ui, args.hdr);
     if let Some(s) = &street {
         ui.set_map_places(crate::map_pois::places_for_run(&s.world, args)); // the places built this run (`--no-map-places`)
     }
     let gf = eo_data::geo::GeoFrame::of_city(&city_meta);
     let heading = street.as_ref().map(|s| yaw_of(s.heading)).unwrap_or(1.2);
-    let format = wgpu::TextureFormat::Rgba8Unorm;
     // the map's layers as the run starts them: each map screen starts from these (the
     // player's choice otherwise holds across the screens of one capture)
     let map_layers_start = ui.map_layers();
@@ -2034,7 +2039,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             for _ in 0..if photo.is_some() { 64 } else { 2 } {
                 s.renderer.update(&ctx.queue, &cam);
                 let mut e = ctx.device.create_command_encoder(&Default::default());
-                s.renderer.encode(&mut e, &off.srgb, None, &s.targets.depth, None);
+                s.renderer.encode(&mut e, &off.scene, None, &s.targets.depth, None);
                 ctx.queue.submit([e.finish()]);
             }
             s.renderer.photo_mode.set(None);
@@ -2053,30 +2058,25 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             ui.set_time(t_draw);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &cap_input);
             if ui.needs_backdrop_blur() {
-                ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, Some(&off.unorm));
+                ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, Some(&off.ui));
             }
         } else if let (Some(b), true) = (&backdrop, name == "hud-play") {
-            ctx.queue.write_texture(
-                off.color.as_image_copy(),
-                &b.rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(b.w * 4), rows_per_image: Some(b.h) },
-                wgpu::Extent3d { width: b.w, height: b.h, depth_or_array_layers: 1 },
-            );
+            b.upload(&ctx.queue, &off.color);
             ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
             ui.set_time(age_t0 + 0.6);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &Input::default());
         } else {
             ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
-            clear(&mut enc, &off.unorm);
+            clear(&mut enc, &off.ui);
             ui.set_time(age_t0 + 3.0 / 60.0);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &Input::default());
         }
-        ui.draw(&ctx.device, &mut enc, &off.unorm, format, None);
+        ui.draw(&ctx.device, &mut enc, &off.ui, off.ui_format, None);
         ctx.queue.submit([enc.finish()]);
         ui.photo = None;
         ui.close_clipper_kiosk();
         let path = dir.join(format!("capture-ui-{name}.png"));
-        save_png(&ctx, &off.color, &path)?;
+        crate::bench::write_capture(&ctx, &off.color, &path)?;
         println!("wrote {}", path.display());
         if name == "hud-play" {
             // where `contrast::measure_text` (or rounds' measure-text.py) reads the clock
@@ -2149,14 +2149,14 @@ fn measure(
             st.props.pump(ctx, &st.renderer, &mut st.models.uploads, cam.eye, None, 1.0 / 60.0);
             let _ = st.models.uploads.pump(&st.renderer, &ctx.queue);
             st.renderer.update(&ctx.queue, &cam);
-            st.renderer.encode(&mut enc, &off.srgb, None, &st.targets.depth, qs.as_ref().map(|q| (q, per * i as u32)));
+            st.renderer.encode(&mut enc, &off.scene, None, &st.targets.depth, qs.as_ref().map(|q| (q, per * i as u32)));
         } else {
-            clear_ts(&mut enc, &off.unorm, qs.as_ref().map(|q| (q, per * i as u32)));
+            clear_ts(&mut enc, &off.ui, qs.as_ref().map(|q| (q, per * i as u32)));
         }
         let t1 = Instant::now();
         ui.prepare(&ctx.device, &ctx.queue, &mut enc, W, H, &input);
         let t2 = Instant::now();
-        ui.draw(&ctx.device, &mut enc, &off.unorm, wgpu::TextureFormat::Rgba8Unorm, qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME)));
+        ui.draw(&ctx.device, &mut enc, &off.ui, off.ui_format, qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME)));
         let t3 = Instant::now();
         subs.push(ctx.queue.submit([enc.finish()]));
         if i >= warmup {
@@ -2233,11 +2233,12 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     if !ctx.timestamps {
         eprintln!("warning: no timestamp queries on this adapter; GPU UI cost cannot be measured");
     }
-    let off = offscreen(&ctx, W, H);
+    let off = offscreen(&ctx, W, H, args.hdr);
     let mut street = Street::new(&ctx, args, W, H, process_start)?;
     let paths = eo_data::DataPaths::discover()?;
     let land = eo_data::LandCover::load(&paths).ok();
     let mut ui = make_ui(&ctx, &street.world.city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
+    crate::display::capture_ui(&mut ui, args.hdr);
     let heading = yaw_of(street.heading);
     ui.hud = demo_hud(crate::bench::spawn(), heading);
     if args.game.play_hud {
@@ -2246,7 +2247,7 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
         ui.settings.player = Default::default(); // a player who never set the interface
         crate::game_lane::apply_play_hud(&mut ui, true);
     }
-    ui.warm(&ctx.device, wgpu::TextureFormat::Rgba8Unorm);
+    ui.warm(&ctx.device, off.ui_format);
     let cam = street.camera(0.0, 0.0, args.far, W as f32 / H as f32);
     settle(&ctx, &street.renderer, &street.world, &mut street.models, &cam, 600.0)?;
     street.settle_props(&ctx, cam.eye, 600.0)?;
@@ -2384,6 +2385,7 @@ mod window {
         window: Arc<Window>,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
+        display: crate::display::Display,
         ctx: GpuContext,
         renderer: Renderer,
         targets: Targets,
@@ -2481,20 +2483,8 @@ mod window {
             let surface = instance.create_surface(window.clone())?;
             let ctx = GpuContext::new(instance, Some(&surface), opts)?;
             let size = window.inner_size();
-            let caps = surface.get_capabilities(&ctx.adapter);
-            let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-            let mut config = surface.get_default_config(&ctx.adapter, size.width.max(1), size.height.max(1)).ok_or_else(|| anyhow!("surface unsupported"))?;
-            config.format = format;
-            if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-                config.usage |= wgpu::TextureUsages::COPY_SRC;
-            }
-            // The UI blends on the stored sRGB values through a non-sRGB view when the surface allows one.
-            let plain = format.remove_srgb_suffix();
-            if plain != format {
-                config.view_formats = vec![plain];
-            }
-            config.present_mode = if self.args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-            surface.configure(&ctx.device, &config);
+            let (config, display) = crate::display::Display::configure(&ctx, &surface, size, &self.args, crate::display::Overlay::Backdrop)?;
+            let format = config.format;
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
             crate::perf_log::log_config("ui", &ctx, &self.args, &renderer);
             crate::perf_log::log_window("init", config.width, config.height, window.scale_factor(), 1, config.present_mode);
@@ -2508,7 +2498,7 @@ mod window {
                 &ctx.device,
                 &ctx.queue,
                 Some(&self.world.paths.repo_root),
-                eo_ui::settings::default_path(),
+                self.settings_apply.then(eo_ui::settings::default_path).flatten(),
                 Some(eo_ui::MapInputs { city: &self.world.city, tunnels: self.args.structures.is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: crate::bench::spawn() }),
             );
             ui.set_map_places(crate::map_pois::places_for_run(&self.world, &self.args)); // the places built this run (`--no-map-places`)
@@ -2524,7 +2514,7 @@ mod window {
             let props = crate::props::PropsRuntime::start(&self.world, &self.args);
             let mut audio = crate::audio::AudioRuntime::start(&self.world, eo_audio::Output::Device, &self.args); // audio
             audio.set_volume(&ui.settings);
-            self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, ui, props, audio, perf, devlogs_seq: 0 });
+            self.gfx = Some(Gfx { window, surface, config, display, ctx, renderer, targets, models, ui, props, audio, perf, devlogs_seq: 0 });
             eo_render::devlog_msg!(eo_render::devlog::Channel::Ui, eo_render::devlog::Level::Info, "ui window ready screen=Title");
             Ok(())
         }
@@ -2588,6 +2578,7 @@ mod window {
             if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
                 g.renderer.observe_drs_gpu_ms(gpu_ms);
             }
+            g.display.update(&g.ctx, &g.surface, &mut g.renderer, Some(&mut g.ui));
             let t_acq = Instant::now();
             let frame = match g.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -2676,6 +2667,7 @@ mod window {
                 g.ctx.queue.submit([cb]);
             });
             g.window.pre_present_notify();
+            g.perf.record_render_work(&g.renderer, &fg);
             g.ctx.queue.present(frame);
             g.perf.frame_end(&g.renderer, eye_for_perf, fg);
             self.input.mouse = input.mouse;

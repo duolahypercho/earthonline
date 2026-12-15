@@ -25,7 +25,7 @@ fn cam_probe_encode(radiance: vec3<f32>) -> vec3<f32> {
 fn finish_camera(radiance: vec3<f32>, pos: vec4<f32>) -> vec4<f32> {
     if (look.ao_params.z > 9.5) {
         var p = cam_probe_encode(max(radiance, vec3<f32>(0.0)));
-        if (look.post2.z > 0.5) {
+        if (look.post2.z > 0.0) {
             p = from_srgb(p);
         }
         return vec4<f32>(p, 1.0);
@@ -37,11 +37,6 @@ fn finish_camera(radiance: vec3<f32>, pos: vec4<f32>) -> vec4<f32> {
     // texel centres: u (N - 1) / N + 0.5 / N
     let uvw = cam_shaper(x) * ((CAM_N - 1.0) / CAM_N) + 0.5 / CAM_N;
     var e = textureSampleLevel(cam_lut, cam_samp, uvw, 0.0).rgb;
-    let amp = look.post2.y;
-    let n = hash(pos.xy, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;
-    e = clamp(e + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
-    if (look.post2.z > 0.5) {
-        e = from_srgb(e);
-    }
-    return vec4<f32>(e, 1.0);
+    e = display_dither(e, pos.xy);
+    return finish_output(e, x);
 }
