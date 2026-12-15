@@ -43,7 +43,7 @@ Material pipeline:
     Bevel curvature edge mask, and exact UV coverage mask.
   * Triplanar-samples the 4K CC0 albedo, roughness/AO, and micro-relief per paint slot, combining
     real scanned 4K micro-detail with Cycles AO crevices, subtle edge highlight, woven rug motif,
-    zellige fireplace tiles, and tangent-space normal maps into a 1024x1024 baseline-JPEG UV0 PBR
+    zellige fireplace tiles, and tangent-space normal maps into a 2048x2048 baseline-JPEG UV0 PBR
     atlas (albedo + tangent-space normal + ORM [R=AO, G=roughness, B=metalness]).
   * Audits every exported GLB and writes SHA-256 digests + 4K CC0 provenance to
     `public/assets/houses/sunset-interior/sunset-interior.provenance.json`.
@@ -67,9 +67,9 @@ SCRIPT = os.path.abspath(__file__)
 OUT_DIR = os.path.join(ROOT, 'public', 'assets', 'houses', 'sunset-interior')
 PROVENANCE_PATH = os.path.join(OUT_DIR, 'sunset-interior.provenance.json')
 
-ATLAS_PX = 1024
-JPEG_QUALITY = 90
-BAKE_MARGIN = 8
+ATLAS_PX = 2048
+JPEG_QUALITY = 88
+BAKE_MARGIN = 12
 SHARP_ANGLE = math.radians(46.0)
 TAU = math.tau
 PI = math.pi
@@ -224,7 +224,7 @@ def discover_cc0_root():
 _CC0_CACHE = {}
 
 
-def _load_image_np(path, downsample=4):
+def _load_image_np(path, downsample=2):
     if not os.path.isfile(path):
         raise FileNotFoundError(f'Missing 4K CC0 texture: {path}')
     img = bpy.data.images.load(path, check_existing=False)
@@ -244,12 +244,12 @@ def get_cc0_set(cc0_root, key):
     if key in _CC0_CACHE:
         return _CC0_CACHE[key]
     spec = CC0_SETS[key]
-    alb = _load_image_np(os.path.join(cc0_root, spec['albedo']), downsample=4)
+    alb = _load_image_np(os.path.join(cc0_root, spec['albedo']), downsample=2)
     alb_lin = np.where(alb <= 0.04045, alb / 12.92, np.power((alb + 0.055) / 1.055, 2.4))
     mean_c = np.maximum(alb_lin.mean(axis=(0, 1), keepdims=True), 0.05)
     alb_rel = np.clip(alb_lin / mean_c, 0.42, 1.75).astype(np.float32)
 
-    nrm = _load_image_np(os.path.join(cc0_root, spec['normal']), downsample=4)
+    nrm = _load_image_np(os.path.join(cc0_root, spec['normal']), downsample=2)
     nx = nrm[:, :, 0] * 2.0 - 1.0
     ny = nrm[:, :, 1] * 2.0 - 1.0
     lum = alb[:, :, 0] * 0.299 + alb[:, :, 1] * 0.587 + alb[:, :, 2] * 0.114
@@ -257,13 +257,13 @@ def get_cc0_set(cc0_root, key):
     bump = np.clip(0.5 + 0.36 * (nx - ny) + 0.64 * lum_rel, 0.0, 1.0).astype(np.float32)
 
     if 'arm' in spec:
-        arm = _load_image_np(os.path.join(cc0_root, spec['arm']), downsample=4)
+        arm = _load_image_np(os.path.join(cc0_root, spec['arm']), downsample=2)
         ao_map = arm[:, :, 0]
         rough_map = arm[:, :, 1]
     else:
-        rough_map = _load_image_np(os.path.join(cc0_root, spec['roughness']), downsample=4)[:, :, 0]
+        rough_map = _load_image_np(os.path.join(cc0_root, spec['roughness']), downsample=2)[:, :, 0]
         if spec.get('ao'):
-            ao_map = _load_image_np(os.path.join(cc0_root, spec['ao']), downsample=4)[:, :, 0]
+            ao_map = _load_image_np(os.path.join(cc0_root, spec['ao']), downsample=2)[:, :, 0]
         else:
             ao_map = np.ones_like(rough_map)
     rough_delta = (rough_map - float(rough_map.mean())).astype(np.float32)
@@ -357,38 +357,38 @@ PAINTS = {
         linear_axis='y', bump=0.68,
     ),
 
-    # Fabrics, upholstery, drapery, knit throw & woven rug
+    # Fabrics, upholstery, drapery, knit throw & woven rug (matte 0.82..0.92 + tactile weave normal)
     'boucle_cream': P(
-        c='#ded4c3', r=0.92, m=0.0, cc0='fabric030', tile=0.28, cc0_str=0.34,
-        bump=0.72, fabric_soft=0.55,
+        c='#ded4c3', r=0.88, m=0.0, cc0='fabric030', tile=0.26, cc0_str=0.38,
+        bump=0.82, fabric_soft=0.55,
     ),
     'linen_flax': P(
-        c='#e4dccb', r=0.88, m=0.0, cc0='fabric030', tile=0.32, cc0_str=0.24,
-        bump=0.52, fabric_soft=0.35,
+        c='#e4dccb', r=0.86, m=0.0, cc0='fabric030', tile=0.30, cc0_str=0.28,
+        bump=0.60, fabric_soft=0.38,
     ),
     'throw_terracotta': P(
-        c='#9d5338', r=0.91, m=0.0, cc0='fabric030', tile=0.22, cc0_str=0.38,
-        bump=0.76, fabric_soft=0.45,
+        c='#9d5338', r=0.89, m=0.0, cc0='fabric030', tile=0.22, cc0_str=0.40,
+        bump=0.84, fabric_soft=0.48,
     ),
     'pillow_sage': P(
-        c='#6f7e69', r=0.90, m=0.0, cc0='fabric030', tile=0.24, cc0_str=0.34,
-        bump=0.62, fabric_soft=0.40,
-    ),
-    'pillow_ochre': P(
-        c='#b68348', r=0.89, m=0.0, cc0='fabric030', tile=0.24, cc0_str=0.34,
-        bump=0.62, fabric_soft=0.40,
-    ),
-    'pillow_cream': P(
-        c='#d8cdb9', r=0.91, m=0.0, cc0='fabric030', tile=0.22, cc0_str=0.36,
+        c='#6f7e69', r=0.87, m=0.0, cc0='fabric030', tile=0.24, cc0_str=0.36,
         bump=0.68, fabric_soft=0.42,
     ),
+    'pillow_ochre': P(
+        c='#b68348', r=0.86, m=0.0, cc0='fabric030', tile=0.24, cc0_str=0.36,
+        bump=0.68, fabric_soft=0.42,
+    ),
+    'pillow_cream': P(
+        c='#d8cdb9', r=0.88, m=0.0, cc0='fabric030', tile=0.22, cc0_str=0.38,
+        bump=0.74, fabric_soft=0.44,
+    ),
     'rug_woven': P(
-        c='#cfc2ac', r=0.94, m=0.0, cc0='fabric030', tile=0.26, cc0_str=0.38,
-        bump=0.80, rug_motif=1.0,
+        c='#cfc2ac', r=0.91, m=0.0, cc0='fabric030', tile=0.26, cc0_str=0.42,
+        bump=0.86, rug_motif=1.0,
     ),
     'lamp_linen_shade': P(
-        c='#f3e5cc', r=0.84, m=0.0, cc0='fabric030', tile=0.25, cc0_str=0.18,
-        bump=0.32, warm_shade=0.45,
+        c='#f3e5cc', r=0.84, m=0.0, cc0='fabric030', tile=0.25, cc0_str=0.20,
+        bump=0.38, warm_shade=0.45,
     ),
 
     # Architectural plaster, stone, tile & ceramic
@@ -405,8 +405,8 @@ PAINTS = {
         bump=0.16,
     ),
     'zellige_tile': P(
-        c='#d2c1a9', r=0.24, m=0.0, cc0='tiles', tile=0.52, cc0_str=0.36,
-        bump=0.52, zellige=1.0,
+        c='#d2c1a9', r=0.09, m=0.0, cc0='tiles', tile=0.52, cc0_str=0.32,
+        bump=0.48, zellige=1.0,
     ),
     'firebox_soot': P(
         c='#201e1c', r=0.92, m=0.0, cc0='concrete042a', tile=0.50, cc0_str=0.35,
@@ -441,16 +441,16 @@ PAINTS = {
 
     # Metals, mirror glass & studio props
     'brushed_brass': P(
-        c='#c49b52', r=0.28, m=0.90, cc0='metal009', tile=0.36, cc0_str=0.24,
-        bump=0.24, wear=0.32, wear_col='#e2c278', wear_metal=0.96,
+        c='#c69d50', r=0.18, m=0.96, cc0='metal009', tile=0.36, cc0_str=0.22,
+        bump=0.20, wear=0.28, wear_col='#e2c278', wear_metal=0.98, mat_slot='frame:brass',
     ),
     'mirror_glass': P(
-        c='#c8d0d6', r=0.06, m=0.92, cc0='metal009', tile=0.60, cc0_str=0.06,
-        bump=0.04, mirror_grad=1.0,
+        c='#f5f7f8', r=0.025, m=0.98, cc0=None, tile=0.60, cc0_str=0.0,
+        bump=0.0, mirror_silver=1.0, mat_slot='mirror:chrome',
     ),
     'dark_iron': P(
-        c='#2a2c2f', r=0.42, m=0.80, cc0='metal009', tile=0.42, cc0_str=0.28,
-        bump=0.38, wear=0.30, wear_col='#646a70', wear_metal=0.90,
+        c='#2a2c2f', r=0.36, m=0.88, cc0='metal009', tile=0.42, cc0_str=0.26,
+        bump=0.34, wear=0.28, wear_col='#646a70', wear_metal=0.94, mat_slot='iron:metallic',
     ),
     'galv_steel': P(
         c='#9ba1a6', r=0.36, m=0.84, cc0='metal009', tile=0.45, cc0_str=0.36,
@@ -509,28 +509,28 @@ PAINTS = {
         bump=0.20, wear=0.10, wear_col='#ece6da',
     ),
     'enamel_appliance_cream': P(
-        c='#e3ddd0', r=0.24, m=0.0, cc0='plaster02', tile=0.70, cc0_str=0.10,
-        bump=0.10,
+        c='#e3ddd0', r=0.10, m=0.0, cc0='plaster02', tile=0.70, cc0_str=0.08,
+        bump=0.06,
     ),
     'enamel_white_porcelain': P(
-        c='#e5e1d8', r=0.18, m=0.0, cc0='marble012', tile=0.85, cc0_str=0.12,
-        bump=0.10,
+        c='#e5e1d8', r=0.07, m=0.0, cc0='marble012', tile=0.85, cc0_str=0.08,
+        bump=0.06,
     ),
     'vintage_tile_cream': P(
-        c='#dfd6c4', r=0.20, m=0.0, cc0='tiles', tile=0.54, cc0_str=0.24,
-        bump=0.48, bath_tile_4in=1.0,
+        c='#dfd6c4', r=0.08, m=0.0, cc0='tiles', tile=0.54, cc0_str=0.22,
+        bump=0.46, bath_tile_4in=1.0,
     ),
     'vintage_tile_blush': P(
-        c='#cca3a6', r=0.20, m=0.0, cc0='tiles', tile=0.42, cc0_str=0.18,
-        bump=0.26,
+        c='#cca3a6', r=0.08, m=0.0, cc0='tiles', tile=0.42, cc0_str=0.16,
+        bump=0.22,
     ),
     'mosaic_shower_floor': P(
-        c='#d4cdc0', r=0.30, m=0.0, cc0='tiles', tile=0.36, cc0_str=0.28,
-        bump=0.56, mosaic_hex=1.0,
+        c='#d4cdc0', r=0.12, m=0.0, cc0='tiles', tile=0.36, cc0_str=0.26,
+        bump=0.52, mosaic_hex=1.0,
     ),
     'emerald_zellige_tile': P(
-        c='#2e5e50', r=0.22, m=0.0, cc0='tiles', tile=0.48, cc0_str=0.32,
-        bump=0.50, zellige=1.0,
+        c='#2e5e50', r=0.09, m=0.0, cc0='tiles', tile=0.48, cc0_str=0.28,
+        bump=0.46, zellige=1.0,
     ),
     'granite_counter_dark': P(
         c='#46484b', r=0.26, m=0.0, cc0='granite001b', tile=0.68, cc0_str=0.46,
@@ -591,36 +591,36 @@ PAINTS = {
 
     # Bare Metals (tagged into dedicated `:brass`/`:chrome`/`:stainless`/`:metallic` glTF slots with metallicFactor = 1.0!)
     'cast_brass': P(
-        c='#c69c4b', r=0.26, m=0.94, cc0='metal029', tile=0.34, cc0_str=0.28,
-        bump=0.30, wear=0.34, wear_col='#e2c074', wear_metal=0.98, mat_slot='speakeasy:brass',
+        c='#c69c4b', r=0.18, m=0.96, cc0='metal029', tile=0.34, cc0_str=0.24,
+        bump=0.26, wear=0.30, wear_col='#e2c074', wear_metal=0.98, mat_slot='speakeasy:brass',
     ),
     'bar_brass': P(
-        c='#c49848', r=0.24, m=0.94, cc0='metal029', tile=0.34, cc0_str=0.26,
-        bump=0.26, wear=0.30, wear_col='#e0be72', wear_metal=0.98, mat_slot='bar_sink:brass',
+        c='#c49848', r=0.16, m=0.96, cc0='metal029', tile=0.34, cc0_str=0.22,
+        bump=0.22, wear=0.26, wear_col='#e0be72', wear_metal=0.98, mat_slot='bar_sink:brass',
     ),
     'pulls_brass': P(
-        c='#c49a4e', r=0.26, m=0.94, cc0='metal029', tile=0.32, cc0_str=0.24,
-        bump=0.24, wear=0.28, wear_col='#e0be74', wear_metal=0.98, mat_slot='pulls:brass',
+        c='#c49a4e', r=0.18, m=0.96, cc0='metal029', tile=0.32, cc0_str=0.22,
+        bump=0.22, wear=0.26, wear_col='#e0be74', wear_metal=0.98, mat_slot='pulls:brass',
     ),
     'plaque_brass': P(
-        c='#be964a', r=0.28, m=0.92, cc0='metal029', tile=0.34, cc0_str=0.26,
-        bump=0.28, wear=0.30, wear_col='#dcc076', wear_metal=0.96, mat_slot='plaque:brass',
+        c='#be964a', r=0.20, m=0.95, cc0='metal029', tile=0.34, cc0_str=0.24,
+        bump=0.24, wear=0.28, wear_col='#dcc076', wear_metal=0.98, mat_slot='plaque:brass',
     ),
     'polished_chrome': P(
-        c='#cfd4d8', r=0.19, m=0.96, cc0='metal049a', tile=0.40, cc0_str=0.16,
-        bump=0.14, wear=0.22, wear_col='#e2e6ea', wear_metal=0.98, mat_slot='fixtures:chrome',
+        c='#d6dbdf', r=0.08, m=0.98, cc0='metal049a', tile=0.40, cc0_str=0.10,
+        bump=0.08, wear=0.18, wear_col='#e8ecef', wear_metal=0.99, mat_slot='fixtures:chrome',
     ),
     'mirror_chrome': P(
-        c='#ccd4da', r=0.06, m=0.96, cc0='metal049a', tile=0.60, cc0_str=0.05,
-        bump=0.03, mirror_grad=1.0, mat_slot='mirror:chrome',
+        c='#f5f7f8', r=0.025, m=0.98, cc0=None, tile=0.60, cc0_str=0.0,
+        bump=0.0, mirror_silver=1.0, mat_slot='mirror:chrome',
     ),
     'brushed_stainless': P(
-        c='#bfc5ca', r=0.25, m=0.94, cc0='metal049a', tile=0.42, cc0_str=0.24,
-        bump=0.24, brushed_x=1.0, wear=0.24, wear_col='#d8dde2', wear_metal=0.98, mat_slot='sink:stainless',
+        c='#c4cacf', r=0.22, m=0.96, cc0='metal049a', tile=0.42, cc0_str=0.22,
+        bump=0.22, brushed_x=1.0, wear=0.22, wear_col='#dce1e6', wear_metal=0.98, mat_slot='sink:stainless',
     ),
     'range_stainless': P(
-        c='#bec4c9', r=0.24, m=0.94, cc0='metal049a', tile=0.44, cc0_str=0.24,
-        bump=0.24, brushed_x=1.0, wear=0.24, wear_col='#d8dde2', wear_metal=0.98, mat_slot='range:stainless',
+        c='#c3c9ce', r=0.21, m=0.96, cc0='metal049a', tile=0.44, cc0_str=0.22,
+        bump=0.22, brushed_x=1.0, wear=0.22, wear_col='#dce1e6', wear_metal=0.98, mat_slot='range:stainless',
     ),
     'wrought_iron_dark': P(
         c='#34383d', r=0.34, m=0.90, cc0='metal009', tile=0.38, cc0_str=0.30,
@@ -2638,6 +2638,7 @@ SPECS = {
         cc0_keys=['plaster02', 'marble012', 'tiles', 'metal009', 'planks010', 'concrete042a'],
         bevel=(0.004, 1),
         ao=0.38,
+        multi_material=True,
     ),
     'boucle_sofa_hero': dict(
         build=build_boucle_sofa,
@@ -2984,7 +2985,7 @@ def bake(obj, res, overhead, ao_dist):
     L.new(geo.outputs['Normal'], nrm.inputs[0])
 
     ao = N.new('ShaderNodeAmbientOcclusion')
-    ao.samples = 16
+    ao.samples = 24
     ao.inputs['Distance'].default_value = ao_dist
 
     bev = N.new('ShaderNodeBevel')
@@ -3007,7 +3008,7 @@ def bake(obj, res, overhead, ao_dist):
         'id':   (idm.outputs[0], 1, BAKE_MARGIN),
         'pos':  (div.outputs['Vector'], 1, BAKE_MARGIN),
         'nrm':  (nrm.outputs['Vector'], 1, BAKE_MARGIN),
-        'ao':   (ao.outputs['AO'], 16, BAKE_MARGIN),
+        'ao':   (ao.outputs['AO'], 24, BAKE_MARGIN),
         'edge': (edge.outputs[0], 8, BAKE_MARGIN),
     }
 
@@ -3164,8 +3165,8 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
             c *= tone[:, None]
             grout_col = lin('#9e9282')
             c = np.where(grout[:, None], grout_col, c)
-            r = np.where(grout, 0.88, r + (tile_h - 0.5) * 0.10)
-            h += np.where(grout, -0.65, 0.20 * (n2[s] - 0.5))
+            r = np.where(grout, 0.72, np.clip(r + (tile_h - 0.5) * 0.05, 0.06, 0.12))
+            h += np.where(grout, -0.65, 0.16 * (n2[s] - 0.5))
 
         # 5. Soft upholstery sheen & natural linen weave variation
         if p.get('fabric_soft'):
@@ -3184,14 +3185,12 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
             t_v = ss(0.25, 0.78, n1[s] * 0.65 + n2[s] * 0.35)
             c = dark_l * (1.0 - t_v)[:, None] + silver * t_v[:, None]
 
-        # 8. Soft architectural reflection gradient on brass-framed mantel mirror & oval vanity mirror
-        if p.get('mirror_grad'):
-            ymn = float(y[s].min()) if cnt > 0 else 1.0
-            ymx = float(y[s].max()) if cnt > 0 else 2.0
-            grad = ss(ymn, max(ymx, ymn + 0.05), y[s])
-            warm_low = lin('#b9ae9c')
-            sky_hi = lin('#d7dfe6')
-            c = warm_low * (1.0 - grad)[:, None] + sky_hi * grad[:, None]
+        # 8. Crisp bare-metal silvered glass mirror (albedo ~ 0.92, metallic = 0.98, roughness = 0.025)
+        if p.get('mirror_silver'):
+            c = np.tile(np.array([0.92, 0.925, 0.93]), (cnt, 1))
+            r = np.full(cnt, 0.025)
+            mt = np.full(cnt, 0.98)
+            h = np.zeros(cnt)
 
         # 8b. Classic 1940s SF 4-inch (0.102 m) square glazed ceramic bath/kitchen wall & counter tile
         if p.get('bath_tile_4in'):
@@ -3209,8 +3208,8 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
             tile_h = _hash(tx, ty, np.zeros_like(tx), seed + 131)
             c *= (0.94 + 0.11 * tile_h)[:, None]
             c = np.where(grout[:, None], lin('#9a9285'), c)
-            r = np.where(grout, 0.86, np.clip(r + (tile_h - 0.5) * 0.06, 0.14, 0.30))
-            h += np.where(grout, -0.62, 0.14 * (n2[s] - 0.5))
+            r = np.where(grout, 0.72, np.clip(r + (tile_h - 0.5) * 0.04, 0.06, 0.12))
+            h += np.where(grout, -0.62, 0.12 * (n2[s] - 0.5))
 
         # 8c. Classic 1940s SF 1-inch mosaic shower pan floor tile
         if p.get('mosaic_hex'):
@@ -3224,7 +3223,7 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
             th = _hash(tx, tz, np.ones_like(tx), seed + 149)
             c *= (0.90 + 0.18 * th)[:, None]
             c = np.where(grout[:, None], lin('#74706a'), c)
-            r = np.where(grout, 0.88, 0.28 + 0.08 * th)
+            r = np.where(grout, 0.72, np.clip(0.10 + 0.06 * th, 0.08, 0.16))
             h += np.where(grout, -0.58, 0.10)
 
         # 8d. Vintage 1941 Doelger enameled "1849" street-number plaque (matches ent_02!)
@@ -3287,7 +3286,7 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
         if p.get('brushed_x'):
             streak = fbm(np.stack([P_pos[s, 0] * 6.0, P_pos[s, 1] * 85.0, P_pos[s, 2] * 6.0], axis=1), seed + 211, 2)
             c *= (0.93 + 0.14 * streak)[:, None]
-            r = np.clip(r + (streak - 0.5) * 0.08, 0.18, 0.38)
+            r = np.clip(r + (streak - 0.5) * 0.08, 0.18, 0.28)
             h += 0.22 * (streak - 0.5)
 
         if p.get('pegboard'):
@@ -3303,15 +3302,23 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
             # Rich warm hand-rubbed mahogany/walnut sheen variation across door panels
             c *= (0.90 + 0.20 * n1[s])[:, None]
 
-        # 9. Gentle convex edge highlight (polished wood/brass edges)
+        # 9. Gentle convex edge highlight (polished wood/brass/chrome edges)
         if p.get('wear'):
             w = p['wear'] * ss(0.14, 0.58, convex[s]) * (0.55 + 0.45 * ss(0.25, 0.75, n2[s]))
             c = c + (lin(p.get('wear_col', '#c8b8a4')) - c) * w[:, None]
-            r = r + (max(0.16, p['r'] - 0.10) - r) * w
+            wear_r = max(0.06, p['r'] - 0.04) if p['m'] >= 0.5 else max(0.14, p['r'] - 0.08)
+            r = r + (wear_r - r) * w
             mt = mt + (p.get('wear_metal', mt) - mt) * w
 
         # 10. Rich Cycles baked AO crevice shading (gives genuine Cycles depth inside every seam!)
-        c *= (0.54 + 0.46 * ao_local)[:, None]
+        if p.get('mirror_silver'):
+            ao_crevice = 0.90 + 0.10 * np.clip(ao_local, 0.0, 1.0)
+            c *= ao_crevice[:, None]
+            ao_local = ao_crevice
+        else:
+            ao_crevice = np.power(np.clip(ao_local, 0.0, 1.0), 1.15)
+            c *= (0.48 + 0.52 * ao_crevice)[:, None]
+            ao_local = ao_crevice
         # Keep dielectric linear albedos within natural measured physical bounds [0.03, 0.85]
         if p['m'] < 0.1 and p.get('mat_slot') is None and pname not in ('firebox_soot',):
             c = np.clip(c, 0.03, 0.85)
@@ -3331,7 +3338,7 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
     same_y = m2[:-1, :] & m2[1:, :] & (pid2[:-1, :] == pid2[1:, :])
     dx[:, :-1] = np.where(same_x, h2[:, 1:] - h2[:, :-1], 0.0)
     dy[:-1, :] = np.where(same_y, h2[1:, :] - h2[:-1, :], 0.0)
-    strength = 2.6
+    strength = 3.2
     nx = -dx * strength
     ny = -dy * strength
     nz = np.ones_like(h2)
@@ -3344,7 +3351,7 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
 
     return (
         np.clip(col, 0.0, 1.0),
-        np.clip(rough, 0.05, 1.0),
+        np.clip(rough, 0.02, 1.0),
         np.clip(metal, 0.0, 1.0),
         np.clip(ao_out, 0.0, 1.0),
         nrm8,
@@ -3450,6 +3457,11 @@ def assign_body_material(obj, albedo_img, nrm_img, mr_img):
     nt.links.new(t2.outputs['Color'], sep.inputs['Color'])
     nt.links.new(sep.outputs['Green'], bsdf.inputs['Roughness'])
     nt.links.new(sep.outputs['Blue'], bsdf.inputs['Metallic'])
+
+    # Wire ORM.Red -> glTF Material Output.Occlusion so Blender preserves Cycles AO in ORM.R!
+    gn = nt.nodes.new('ShaderNodeGroup')
+    gn.node_tree = _ensure_gltf_occlusion_group()
+    nt.links.new(sep.outputs['Red'], gn.inputs['Occlusion'])
 
     me.materials.append(mat)
     if 'paint' in me.attributes:
@@ -4004,7 +4016,7 @@ def main():
             'San Francisco Outer Sunset stucco-row house F_UV0_MAPS interior hero GLBs built '
             'deterministically by scripts/blender-buildings/build_sunset_interior_heroes.py from '
             'verified 4K CC0-1.0 PBR sources and Cycles AO/bevel bakes. Frame: glTF Y-up, dielectric '
-            '`body` + tagged bare-metal (`:brass`, `:chrome`, `:stainless`, `:metallic`) 1024x1024 '
+            '`body` + tagged bare-metal (`:brass`, `:chrome`, `:stainless`, `:metallic`) 2048x2048 '
             'baseline-JPEG PBR atlases (albedo, tangent-space normal, ORM [R=AO, G=roughness, B=metalness]) '
             'and AlphaMode::Blend glazing (`:clear-glass`, `:frosted-glass`) for global F_GLASS Fresnel.'
         ),

@@ -1,14 +1,14 @@
 {
   "version": "sunset-interior-v1",
-  "note": "San Francisco Outer Sunset stucco-row house F_UV0_MAPS interior hero GLBs built deterministically by scripts/blender-buildings/build_sunset_interior_heroes.py from verified 4K CC0-1.0 PBR sources and Cycles AO/bevel bakes. Frame: glTF Y-up, dielectric `body` + tagged bare-metal (`:brass`, `:chrome`, `:stainless`, `:metallic`) 1024x1024 baseline-JPEG PBR atlases (albedo, tangent-space normal, ORM [R=AO, G=roughness, B=metalness]) and AlphaMode::Blend glazing (`:clear-glass`, `:frosted-glass`) for global F_GLASS Fresnel.",
+  "note": "San Francisco Outer Sunset stucco-row house F_UV0_MAPS interior hero GLBs built deterministically by scripts/blender-buildings/build_sunset_interior_heroes.py from verified 4K CC0-1.0 PBR sources and Cycles AO/bevel bakes. Frame: glTF Y-up, dielectric `body` + tagged bare-metal (`:brass`, `:chrome`, `:stainless`, `:metallic`) 2048x2048 baseline-JPEG PBR atlases (albedo, tangent-space normal, ORM [R=AO, G=roughness, B=metalness]) and AlphaMode::Blend glazing (`:clear-glass`, `:frosted-glass`) for global F_GLASS Fresnel.",
   "assets": {
     "bay_curtains_hero": {
       "path": "public/assets/houses/sunset-interior/bay_curtains_hero.glb",
       "url": "/assets/houses/sunset-interior/bay_curtains_hero.glb",
       "slot": "living_bay_window_linen_drapery",
       "pivotAnchor": "brass curtain rod center (0, 0, 0); drapes hang to y=-2.36 m, face +Z inward",
-      "sha256": "47afb1d0f162ecdb322f9dd991e7c16e27cd4a04b000301fa1f30cd6a8880c93",
-      "bytes": 441112,
+      "sha256": "3541119d3d1f1a336d770cff72b64df764ce8205ad7f086cdb0be44afa543b9a",
+      "bytes": 1558536,
       "triangles": 1972,
       "dimensionsM": [
         2.808,
@@ -27,7 +27,7 @@
           0.0452
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -41,28 +41,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 153472
+          "bytes": 650012
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 112355
+          "bytes": 351975
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 98564
+          "bytes": 479791
         }
       ],
       "cc0Sources": [
@@ -86,7 +86,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -96,8 +96,8 @@
       "url": "/assets/houses/sunset-interior/bedroom_wardrobe_dresser_hero.glb",
       "slot": "bedroom_walnut_6drawer_dresser_and_mirror",
       "pivotAnchor": "floor center (0, 0, 0); 1.46 x 1.86 x 0.48 m, back flush at z=-0.24, faces +Z",
-      "sha256": "9e9d9c78d917855d151284f84f78960c1cecd6e8afdd2e9cc41164a06f588b25",
-      "bytes": 455380,
+      "sha256": "4f5d31aed79f7a9461359c7db14935814f645bc84989a28b564ebdc236760277",
+      "bytes": 1313088,
       "triangles": 1900,
       "dimensionsM": [
         1.46,
@@ -116,7 +116,7 @@
           0.2512
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "pulls:brass",
@@ -132,37 +132,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 110615
+          "bytes": 477829
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 91588
+          "bytes": 264901
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 68634
+          "bytes": 210455
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 96426
+          "bytes": 271765
         }
       ],
       "cc0Sources": [
@@ -218,7 +218,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -228,8 +228,8 @@
       "url": "/assets/houses/sunset-interior/boucle_accent_chair_hero.glb",
       "slot": "living_barrel_accent_chair",
       "pivotAnchor": "floor center (0, 0, 0); seat faces +Z",
-      "sha256": "fae2bc3e0e14ebba7c09ea6ce9f1d7ea3c7417b3366bb6deda4038920e254d1f",
-      "bytes": 555344,
+      "sha256": "e680f300abd509a5abfc293be56ed3e69622b075473d12fd1fdad01db2f92f7f",
+      "bytes": 2126716,
       "triangles": 950,
       "dimensionsM": [
         0.7778,
@@ -248,7 +248,7 @@
           0.3349
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -262,28 +262,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 278455
+          "bytes": 1210987
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 151224
+          "bytes": 278222
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 90852
+          "bytes": 602656
         }
       ],
       "cc0Sources": [
@@ -307,7 +307,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -317,8 +317,8 @@
       "url": "/assets/houses/sunset-interior/boucle_sofa_hero.glb",
       "slot": "living_sculpted_boucle_sofa",
       "pivotAnchor": "floor center (0, 0, 0); 2.22 m wide along X, seat faces +Z",
-      "sha256": "8fc3327cfce760064dadff5cd4bc671cf9969117062683fc7936540c55671021",
-      "bytes": 661860,
+      "sha256": "850befb8f279fce2461aa992925fe4dd962d5de26b27823b2431613efbebe97a",
+      "bytes": 2263640,
       "triangles": 3424,
       "dimensionsM": [
         2.2736,
@@ -337,7 +337,7 @@
           0.4236
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -351,28 +351,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 268471
+          "bytes": 1166758
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 161083
+          "bytes": 376324
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 121468
+          "bytes": 609682
         }
       ],
       "cc0Sources": [
@@ -396,7 +396,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "d381aa5cc18303455f66b7b8c5acdb36c925f121abd5dfb1443c84a84880c948",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -406,8 +406,8 @@
       "url": "/assets/houses/sunset-interior/doelger_fridge_hero.glb",
       "slot": "kitchen_vintage_modern_refrigerator",
       "pivotAnchor": "floor center (0, 0, 0); 0.80 x 1.82 x 0.68 m, back flush at z=-0.34, doors face +Z",
-      "sha256": "bd21408c951ef1d14c7f0a317ecc97b7635357bb1196f15ee5aef8dfb3678859",
-      "bytes": 271892,
+      "sha256": "6d88a9b091ac671bf46b36e9c582496d3ec160540de89b19b801651eee364d1d",
+      "bytes": 910092,
       "triangles": 736,
       "dimensionsM": [
         0.8,
@@ -426,7 +426,7 @@
           0.399
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "fixtures:chrome"
@@ -441,37 +441,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 50256
+          "bytes": 301826
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 65081
+          "bytes": 205788
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 54745
+          "bytes": 160570
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 65601
+          "bytes": 205697
         }
       ],
       "cc0Sources": [
@@ -503,7 +503,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -513,8 +513,8 @@
       "url": "/assets/houses/sunset-interior/doelger_gas_range_hood_hero.glb",
       "slot": "kitchen_30in_gas_range_and_hood",
       "pivotAnchor": "floor center (0, 0, 0); 0.76 x 2.24 x 0.66 m, back flush at z=-0.33, faces +Z",
-      "sha256": "11911d884dac74c01f98f8df4be61b1fe95df47e00e75850745f116e991f0bc4",
-      "bytes": 534084,
+      "sha256": "7dd34af214f307aa64e62888f490d4284200453df098b8fbf315808dc0dff6d0",
+      "bytes": 1219588,
       "triangles": 3884,
       "dimensionsM": [
         0.76,
@@ -533,7 +533,7 @@
           0.37
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "range:stainless",
@@ -549,37 +549,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 50144
+          "bytes": 185185
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 116030
+          "bytes": 319429
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 80802
+          "bytes": 219732
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 120314
+          "bytes": 328437
         }
       ],
       "cc0Sources": [
@@ -619,7 +619,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -629,8 +629,8 @@
       "url": "/assets/houses/sunset-interior/doelger_kitchen_u_counters_hero.glb",
       "slot": "kitchen_u_counters_sink_and_cabinets",
       "pivotAnchor": "floor center (0, 0, 0); 2.90 x 2.24 x 1.66 m, patio-window sink wall flush at z=-0.83, faces +Z",
-      "sha256": "56292a72b2d920a6aa33254e2386e7bab4e006973d6ac992217ebf152b986fd3",
-      "bytes": 866008,
+      "sha256": "d502ba19bb05d663bdbcc3a3be9d9f744b55ccbda696bf3812fc125c92d0630d",
+      "bytes": 2032380,
       "triangles": 7800,
       "dimensionsM": [
         2.905,
@@ -649,7 +649,7 @@
           0.84
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "pulls:brass",
@@ -666,37 +666,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 110417
+          "bytes": 454768
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 152371
+          "bytes": 445668
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 112140
+          "bytes": 343239
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 158181
+          "bytes": 455793
         }
       ],
       "cc0Sources": [
@@ -744,7 +744,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -754,8 +754,8 @@
       "url": "/assets/houses/sunset-interior/doelger_speakeasy_door_hero.glb",
       "slot": "entry_doelger_4panel_speakeasy_door",
       "pivotAnchor": "hinge at origin (0, y, 0); leaf spans +X [0.00..0.91], Y [0.00..2.03], exterior speakeasy grille faces +Z",
-      "sha256": "34ed10833282a3dada2b7bccc8a99cd3487c4f4ea3d988eb5763f1a9e8a8315d",
-      "bytes": 671072,
+      "sha256": "866253f82fe8c7065f43b75783298c6e638a8b9dcf2ed71351d8bc58b7676d3e",
+      "bytes": 1451800,
       "triangles": 7024,
       "dimensionsM": [
         0.9188,
@@ -774,7 +774,7 @@
           0.097
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "speakeasy:brass"
@@ -789,37 +789,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 66137
+          "bytes": 273496
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 121699
+          "bytes": 339466
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 69299
+          "bytes": 202303
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 131760
+          "bytes": 354352
         }
       ],
       "cc0Sources": [
@@ -851,7 +851,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "24adc3152c702e6f7693c350fe7e2e8289f089e6ed3ff6de4834a3523bbc1b32",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -861,8 +861,8 @@
       "url": "/assets/houses/sunset-interior/doelger_wrought_iron_gate_hero.glb",
       "slot": "tunnel_arched_wrought_iron_security_gate",
       "pivotAnchor": "hinge at origin (0, y, 0); arched double-panel leaf spans +X [0.00..1.65], Y [0.00..2.55], street face & 1849 plaque face +Z",
-      "sha256": "653d151d006abb1354f32d1398b1b70d109f3859848de9735ce9729cd0860960",
-      "bytes": 536492,
+      "sha256": "1e4f0fffb774d219409ac414582cdcb574dad011780999fbdd18bbbbeba36a21",
+      "bytes": 1226596,
       "triangles": 3284,
       "dimensionsM": [
         1.664,
@@ -881,7 +881,7 @@
           0.0794
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "iron:metallic",
@@ -897,37 +897,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 22578
+          "bytes": 139512
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 130611
+          "bytes": 333308
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 90491
+          "bytes": 259145
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 130401
+          "bytes": 332215
         }
       ],
       "cc0Sources": [
@@ -959,7 +959,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "24adc3152c702e6f7693c350fe7e2e8289f089e6ed3ff6de4834a3523bbc1b32",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -969,8 +969,8 @@
       "url": "/assets/houses/sunset-interior/fluted_credenza_hero.glb",
       "slot": "living_fluted_oak_credenza_and_lamp",
       "pivotAnchor": "floor center (0, 0, 0); 1.54 m wide along X, front fluted doors face +Z",
-      "sha256": "f338c562bd86c7ca170532a4be3093622bd2f68bd0de6d1d8670cfa119d220d1",
-      "bytes": 408240,
+      "sha256": "21fa81ff8ae5e522fb5775ece31d87544aa1930fb89495bcb4c316674bcc198b",
+      "bytes": 1170536,
       "triangles": 2464,
       "dimensionsM": [
         1.54,
@@ -989,7 +989,7 @@
           0.2312
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -1003,28 +1003,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 128396
+          "bytes": 532969
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 83370
+          "bytes": 265979
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 92041
+          "bytes": 267121
         }
       ],
       "cc0Sources": [
@@ -1064,7 +1064,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1074,8 +1074,8 @@
       "url": "/assets/houses/sunset-interior/garage_opener_hero.glb",
       "slot": "garage_ceiling_door_opener",
       "pivotAnchor": "ceiling mount center (0, 0, 0); T-rail extends along +Z toward garage door",
-      "sha256": "4cfa0a45007df13bed694e2ebf1fb3fbcdf828a75b4e5e368f4ef3379aa956f1",
-      "bytes": 185508,
+      "sha256": "923914d73054a167b42b596e2f03d6a6407874a1a8515e8c76c143628cc82d2d",
+      "bytes": 566816,
       "triangles": 556,
       "dimensionsM": [
         0.38,
@@ -1094,7 +1094,7 @@
           2.624
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -1108,28 +1108,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 22324
+          "bytes": 132434
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 54405
+          "bytes": 235854
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 82303
+          "bytes": 172016
         }
       ],
       "cc0Sources": [
@@ -1153,7 +1153,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1163,8 +1163,8 @@
       "url": "/assets/houses/sunset-interior/garage_utility_rack_hero.glb",
       "slot": "garage_storage_rack_and_bins",
       "pivotAnchor": "floor center (0, 0, 0); 1.46 m wide along X, faces +Z",
-      "sha256": "b85ceec81155b5f25a1708bbf840bd9c12b70d5a2fe3835904ef22bcfb671552",
-      "bytes": 286780,
+      "sha256": "0ddac490a10d118c235f802576ca5a4f6ae926f79edb7035922941bf301f6f2f",
+      "bytes": 833108,
       "triangles": 1508,
       "dimensionsM": [
         1.456,
@@ -1183,7 +1183,7 @@
           0.228
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -1197,28 +1197,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 50507
+          "bytes": 272318
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 69714
+          "bytes": 286388
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 98255
+          "bytes": 206067
         }
       ],
       "cc0Sources": [
@@ -1258,7 +1258,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1268,8 +1268,8 @@
       "url": "/assets/houses/sunset-interior/olive_tree_hero.glb",
       "slot": "living_tall_indoor_olive_tree",
       "pivotAnchor": "floor center (0, 0, 0); 2.15 m tall sculptural olive tree",
-      "sha256": "7766fa3c11f6116507b841980a307732955a165966152c85d2e2ef90a505ffa8",
-      "bytes": 550584,
+      "sha256": "d77555d1504ab2c848d5af2a534e12336bc7d0d5dba6aa34b1dfee17c2f1e40c",
+      "bytes": 1526380,
       "triangles": 1566,
       "dimensionsM": [
         1.0891,
@@ -1288,7 +1288,7 @@
           0.4678
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -1302,28 +1302,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 154589
+          "bytes": 614645
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 104132
+          "bytes": 530684
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 195208
+          "bytes": 284362
         }
       ],
       "cc0Sources": [
@@ -1355,7 +1355,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "556d4c4aaad92ce7115ea143f281c0b533aaa4adc2e3f3957a97c63a02706334",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1365,8 +1365,8 @@
       "url": "/assets/houses/sunset-interior/patio_lemon_cafe_hero.glb",
       "slot": "center_patio_meyer_lemon_and_bistro_set",
       "pivotAnchor": "floor center (0, 0, 0); 1.56 x 1.72 x 1.24 m (fits 1.92x1.60 m center patio), faces +Z",
-      "sha256": "58d40e61f6b38c05d53fc47cae0de4c3d22c1b219e3b1297cf71b9cb83f11a50",
-      "bytes": 778252,
+      "sha256": "6a747cdd603eecd473e22cfe2d85b1b03fa79ea367c9635e49f634cbcc5dea3b",
+      "bytes": 1892564,
       "triangles": 4894,
       "dimensionsM": [
         1.723,
@@ -1385,7 +1385,7 @@
           0.6845
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "iron:metallic"
@@ -1400,37 +1400,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 104708
+          "bytes": 428488
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 155752
+          "bytes": 429818
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 125615
+          "bytes": 337153
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 170228
+          "bytes": 475141
         }
       ],
       "cc0Sources": [
@@ -1502,7 +1502,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1512,8 +1512,8 @@
       "url": "/assets/houses/sunset-interior/pullman_banquette_nook_hero.glb",
       "slot": "nook_pullman_l_banquette_and_table",
       "pivotAnchor": "floor center (0, 0, 0); 1.88 x 2.26 x 1.64 m (fits 1.96x1.72 m nook), back at z=-0.82, right at x=+0.94, open -X/+Z",
-      "sha256": "1fd75fb3ecd3814641d50f6f72dbd9a7323578e2a898531d0c418bb6e373dabf",
-      "bytes": 490764,
+      "sha256": "a610d551bfb85e244946c148f547d121cbe9010cae6184858a37145d03dd3035",
+      "bytes": 1392236,
       "triangles": 2816,
       "dimensionsM": [
         1.9,
@@ -1532,7 +1532,7 @@
           0.825
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "fixtures:chrome"
@@ -1547,37 +1547,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 91516
+          "bytes": 426079
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 102480
+          "bytes": 290635
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 86702
+          "bytes": 274429
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 103780
+          "bytes": 294794
         }
       ],
       "cc0Sources": [
@@ -1617,7 +1617,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1627,8 +1627,8 @@
       "url": "/assets/houses/sunset-interior/rear_wet_bar_hero.glb",
       "slot": "garden_family_walnut_wet_bar_and_stools",
       "pivotAnchor": "floor center (0, 0, 0); 2.20 x 2.16 x 1.18 m, back tile wall flush at z=-0.59, stools extend to z=+0.59, faces +Z",
-      "sha256": "37a18657db6ffe1cccc2d46752657937161262fe4ab8d897c79db6c389f559d8",
-      "bytes": 774104,
+      "sha256": "503178c57ee4f6e333448137f074b22cf6f7d1550cae96e97dd8d9b021779504",
+      "bytes": 1896600,
       "triangles": 6864,
       "dimensionsM": [
         2.22,
@@ -1647,7 +1647,7 @@
           0.5512
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "bar_sink:brass",
@@ -1663,37 +1663,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 136453
+          "bytes": 552412
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 134271
+          "bytes": 382624
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 104345
+          "bytes": 308722
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 141960
+          "bytes": 395761
         }
       ],
       "cc0Sources": [
@@ -1749,7 +1749,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1759,8 +1759,8 @@
       "url": "/assets/houses/sunset-interior/sculpted_dining_chair_hero.glb",
       "slot": "dining_sculpted_walnut_chair",
       "pivotAnchor": "floor center (0, 0, 0); exact 0.46 m seat / 0.82 m back height, faces +Z",
-      "sha256": "3c6582133da9cc73da355496d1b3cfe03322a3649cec5b8e2150dcc3ac2e281a",
-      "bytes": 322988,
+      "sha256": "f4e3c0b28ea0e5d28c15aec93e59a20ded7fa1cde4c6ca51ee9b6a8856e8f824",
+      "bytes": 1124324,
       "triangles": 524,
       "dimensionsM": [
         0.5079,
@@ -1779,7 +1779,7 @@
           0.224
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -1793,28 +1793,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 133717
+          "bytes": 550915
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 77618
+          "bytes": 256689
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 89595
+          "bytes": 294625
         }
       ],
       "cc0Sources": [
@@ -1838,7 +1838,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1848,8 +1848,8 @@
       "url": "/assets/houses/sunset-interior/split_bath_glass_shower_hero.glb",
       "slot": "bath_main_walkin_glass_shower",
       "pivotAnchor": "floor center (0, 0, 0); 0.90 x 2.15 x 0.90 m, tiled walls at z=-0.45 and x=-0.45, clear glass door faces +Z",
-      "sha256": "e6c137909877c15dce8547361cd63e9b329a879683d0a921d0711cd97ca6db40",
-      "bytes": 913036,
+      "sha256": "3a1051c215307a6437193c28d3e9f1f28b1ef12076db7d8a68c90e4a21ff6021",
+      "bytes": 2584528,
       "triangles": 2204,
       "dimensionsM": [
         0.9,
@@ -1868,7 +1868,7 @@
           0.465
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "fixtures:chrome",
@@ -1884,37 +1884,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 191036
+          "bytes": 653108
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 226716
+          "bytes": 653109
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 170837
+          "bytes": 518052
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 232490
+          "bytes": 668291
         }
       ],
       "cc0Sources": [
@@ -1954,7 +1954,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1964,8 +1964,8 @@
       "url": "/assets/houses/sunset-interior/split_bath_tub_alcove_hero.glb",
       "slot": "bath_main_5ft_tub_and_tile_alcove",
       "pivotAnchor": "floor center (0, 0, 0); 1.52 x 1.34 x 0.78 m, back tile wall flush at z=-0.39, open tub apron faces +Z",
-      "sha256": "2b052acd8ac6921dd96b72bbca04e18fc6b1020ba0b59d21dbec0c0e3fb6288a",
-      "bytes": 679916,
+      "sha256": "90c15ab8e1a23f960532c2a663a1f439224e4279cbc0d0c1d24d2fb536912e0d",
+      "bytes": 1813060,
       "triangles": 2528,
       "dimensionsM": [
         1.522,
@@ -1984,7 +1984,7 @@
           0.392
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "fixtures:chrome"
@@ -1999,37 +1999,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 132369
+          "bytes": 471718
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 162476
+          "bytes": 440911
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 117305
+          "bytes": 347288
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 168524
+          "bytes": 453898
         }
       ],
       "cc0Sources": [
@@ -2061,7 +2061,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2071,8 +2071,8 @@
       "url": "/assets/houses/sunset-interior/split_bath_vanity_mirror_hero.glb",
       "slot": "bath_main_pedestal_vanity_oval_mirror",
       "pivotAnchor": "floor center (0, 0, 0); 0.96 x 1.94 x 0.50 m, back flush at z=-0.25, faces +Z",
-      "sha256": "aafdd4f2f51c60b7fd9626727252f152f152a4af992e084f7d06cd25e7e90f1a",
-      "bytes": 427840,
+      "sha256": "12375d657b7e0b03262658a055fa20fcb721bb8bec81498b7c30d950eaf1f1de",
+      "bytes": 973288,
       "triangles": 2754,
       "dimensionsM": [
         0.9859,
@@ -2091,7 +2091,7 @@
           0.239
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "fixtures:chrome",
@@ -2108,37 +2108,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 17872
+          "bytes": 67389
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 104412
+          "bytes": 273785
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 73535
+          "bytes": 212944
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 116204
+          "bytes": 303348
         }
       ],
       "cc0Sources": [
@@ -2162,7 +2162,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "24adc3152c702e6f7693c350fe7e2e8289f089e6ed3ff6de4834a3523bbc1b32",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2172,8 +2172,8 @@
       "url": "/assets/houses/sunset-interior/split_bath_wc_hero.glb",
       "slot": "bath_wc_toilet_and_petite_basin",
       "pivotAnchor": "floor center (0, 0, 0); 1.28 x 1.08 x 0.70 m, back flush at z=-0.35, faces +Z",
-      "sha256": "0ca9e4f890a13f909e624659bb9105b627be6e433c8412869d1ac2a51c3394e6",
-      "bytes": 384008,
+      "sha256": "814a95c7ded9f62ce7b5deab86f6c11bfbdb37fd7de997032d708c52581aa806",
+      "bytes": 872820,
       "triangles": 2320,
       "dimensionsM": [
         1.27,
@@ -2192,7 +2192,7 @@
           0.3081
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "fixtures:chrome"
@@ -2207,37 +2207,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 18280
+          "bytes": 69729
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 95833
+          "bytes": 247341
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 70005
+          "bytes": 192984
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 103619
+          "bytes": 266492
         }
       ],
       "cc0Sources": [
@@ -2269,7 +2269,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "24adc3152c702e6f7693c350fe7e2e8289f089e6ed3ff6de4834a3523bbc1b32",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2279,8 +2279,8 @@
       "url": "/assets/houses/sunset-interior/sunset_fireplace_hero.glb",
       "slot": "living_fireplace_mantel_mirror",
       "pivotAnchor": "hearth base center (0, 0, 0); back flush at z=-0.22, hearth & mirror face +Z",
-      "sha256": "4e8fa9723b6e9765b449c8c3ba99a1dd96eb902b303b62b2e40c9a5390841a4a",
-      "bytes": 413136,
+      "sha256": "fee43955085ca938532ef980ef6fcc3978a970edeef29e60b31914b26158cabc",
+      "bytes": 1422288,
       "triangles": 2887,
       "dimensionsM": [
         1.66,
@@ -2299,9 +2299,12 @@
           0.34
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
-        "body"
+        "body",
+        "iron:metallic",
+        "frame:brass",
+        "mirror:chrome"
       ],
       "maps": {
         "baseColor": true,
@@ -2313,28 +2316,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 68527
+          "bytes": 355416
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 97380
+          "bytes": 331384
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 131030
+          "bytes": 273930
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 344407
         }
       ],
       "cc0Sources": [
@@ -2390,7 +2402,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "d381aa5cc18303455f66b7b8c5acdb36c925f121abd5dfb1443c84a84880c948",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2400,8 +2412,8 @@
       "url": "/assets/houses/sunset-interior/tandem_garage_laundry_bench_hero.glb",
       "slot": "garage_laundry_wd_sink_and_workbench",
       "pivotAnchor": "floor center (0, 0, 0); 3.00 x 1.68 x 0.74 m, back wall flush at z=-0.37, faces +Z",
-      "sha256": "f25322457fb79ae2ad7945bf966f50211922d74c8fbe7aec629dfe002705085b",
-      "bytes": 634456,
+      "sha256": "3a27d23ae96a0dc9e143097bef8358c65c66aad2950592964b3e556503f65335",
+      "bytes": 1538232,
       "triangles": 4980,
       "dimensionsM": [
         2.98,
@@ -2420,7 +2432,7 @@
           0.4611
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body",
         "fixtures:chrome",
@@ -2437,37 +2449,37 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 82181
+          "bytes": 330110
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 121046
+          "bytes": 333975
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 109454
+          "bytes": 326539
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 129581
+          "bytes": 355401
         }
       ],
       "cc0Sources": [
@@ -2523,7 +2535,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "e6c080078e1223652eb5fd53c8c81a07548abb66518c67d74acb9399477fd25a",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2533,8 +2545,8 @@
       "url": "/assets/houses/sunset-interior/walnut_coffee_table_hero.glb",
       "slot": "living_walnut_coffee_table",
       "pivotAnchor": "floor center (0, 0, 0); 1.24 m long along X, 0.42 m top height",
-      "sha256": "fdee205bcfb48984093045231b07e93ace24fbf1c553a5cb74f91240b33cd1cf",
-      "bytes": 297756,
+      "sha256": "2f92c73e581f89afcbcce7147bfd366a000e34a2cdeb2a807cedd5f4a3e92fca",
+      "bytes": 963880,
       "triangles": 998,
       "dimensionsM": [
         1.24,
@@ -2553,7 +2565,7 @@
           0.34
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -2567,28 +2579,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 113079
+          "bytes": 483061
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 67148
+          "bytes": 235371
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 77178
+          "bytes": 205057
         }
       ],
       "cc0Sources": [
@@ -2636,7 +2648,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2646,8 +2658,8 @@
       "url": "/assets/houses/sunset-interior/walnut_dining_table_hero.glb",
       "slot": "dining_walnut_table_and_centerpiece",
       "pivotAnchor": "floor center (0, 0, 0); 1.68 m long along X, exact 0.75 m table height",
-      "sha256": "a7a61c075ac61bdca2d30aaeb3cae03567e565d42ed5ce5675e4beba0a5cbdbe",
-      "bytes": 282176,
+      "sha256": "f79dca475ad345a144007c22dd0681e59384b3a0a729e5a027c9591e88ed99a5",
+      "bytes": 955928,
       "triangles": 978,
       "dimensionsM": [
         1.68,
@@ -2666,7 +2678,7 @@
           0.47
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -2680,28 +2692,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 123579
+          "bytes": 525516
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 52985
+          "bytes": 223060
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 66337
+          "bytes": 168052
         }
       ],
       "cc0Sources": [
@@ -2741,7 +2753,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2751,8 +2763,8 @@
       "url": "/assets/houses/sunset-interior/woven_rug_hero.glb",
       "slot": "living_woven_wool_rug",
       "pivotAnchor": "floor center (0, 0, 0); 2.80 x 2.10 m, 0.018 m thick",
-      "sha256": "6f1b87ef6bf95d30da7efe4051f25c4291d3d737d19d9caf911e4a9364b3f34f",
-      "bytes": 630452,
+      "sha256": "afbadfec49963ea03318d1e799a403e681bc99fcaebd90c035dea274a4e6262e",
+      "bytes": 2503264,
       "triangles": 548,
       "dimensionsM": [
         2.905,
@@ -2771,7 +2783,7 @@
           1.05
         ]
       },
-      "atlasPx": 1024,
+      "atlasPx": 2048,
       "materials": [
         "body"
       ],
@@ -2785,28 +2797,28 @@
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 350437
+          "bytes": 1441085
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 176786
+          "bytes": 259352
         },
         {
           "mime": "image/jpeg",
           "baseline": true,
           "size": [
-            1024,
-            1024
+            2048,
+            2048
           ],
-          "bytes": 65802
+          "bytes": 765365
         }
       ],
       "cc0Sources": [
@@ -2822,7 +2834,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "35f4c46e87490c729f8fce55bbb44b137b3faa75d04919aeb4914dbd8566e2de",
+        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
