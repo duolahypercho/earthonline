@@ -609,6 +609,11 @@ fn doelger_garage_bounds(entry: &KitEntry) -> Option<([f64; 4], f64, f64, usize)
     found.then_some(([lo_s, hi_s, lo_w, hi_w], floor_y, ceil_y, storey))
 }
 
+#[inline]
+fn safe_clamp(v: f64, lo: f64, hi: f64) -> f64 {
+    if lo <= hi { v.clamp(lo, hi) } else { (lo + hi) * 0.5 }
+}
+
 /// Compute the deterministic basis `(s, w)` positions of the 3 structural `6"×6"` Douglas fir
 /// garage posts on concrete pedestals inside the tandem garage (matching `1576 27th Ave` /
 /// blueprint Sheet A-02), guaranteed clear of the front garage door lane and parked coupe.
@@ -628,9 +633,9 @@ fn doelger_garage_post_positions(entry: &KitEntry) -> Vec<(f64, f64)> {
         .map_or((r[0] + r[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
     // Place the structural column line on the wider side of the garage door lane (~4.06 m clear from outer wall)
     let post_s = if (r[1] - door_mid_s) >= (door_mid_s - r[0]) {
-        (r[0] + 4.06).clamp(door_mid_s + 1.52, r[1] - 0.95)
+        safe_clamp(r[0] + 4.06, door_mid_s + 1.52, r[1] - 0.95)
     } else {
-        (r[1] - 4.06).clamp(r[0] + 0.95, door_mid_s - 1.52)
+        safe_clamp(r[1] - 4.06, r[0] + 0.95, door_mid_s - 1.52)
     };
     // Avoid blocking any interior garage doorway along the column line
     let mut out = Vec::new();
@@ -1001,9 +1006,6 @@ impl StuccoHouseInterior {
         }
 
         for room in rooms {
-            let r = room.rect;
-            let span_s = r[1] - r[0];
-            let span_w = r[3] - r[2];
             if room.kind == "stair"
                 || room.kind == "closet"
                 || room.kind == "lightwell"
@@ -1012,6 +1014,23 @@ impl StuccoHouseInterior {
             {
                 continue;
             }
+            let mut r = room.rect;
+            // On L-shaped Doelger living rooms (`living` over tunnel + `living_wing_1` main hearth
+            // zone behind it), furnish across the unified main rectangular zone spanning from the
+            // front bay back to the dining arch while staying strictly clear of `entry_void`.
+            if is_doelger
+                && room.id == "living"
+                && let Some(wing) = rooms.iter().find(|w| w.storey == room.storey && w.id == "living_wing_1")
+            {
+                r = [
+                    r[0].max(wing.rect[0]),
+                    r[1].min(wing.rect[1]),
+                    r[2].min(wing.rect[2]),
+                    r[3].max(wing.rect[3]),
+                ];
+            }
+            let span_s = r[1] - r[0];
+            let span_w = r[3] - r[2];
             if is_doelger && ((room.kind == "living" && placed_kinds.contains("living")) || (room.kind == "garage" && placed_kinds.contains("garage"))) {
                 continue;
             }
@@ -1347,7 +1366,7 @@ impl StuccoHouseInterior {
                 } else if is_garden_family {
                     // Rear Garden Family Suite (4.82 x 3.52 m): walnut/emerald-tile Wet Bar + lounge sofa, rug & coffee table!
                     let wb_sx = ((span_s - 0.60).min(2.22) / 2.22).clamp(0.84, 1.0) as f32;
-                    let wb_s = (ms - 0.35).clamp(r[0] + 1.18, r[1] - 1.18);
+                    let wb_s = safe_clamp(ms - 0.35, r[0] + 1.18, r[1] - 1.18);
                     let wb_w = r[3] - 0.60;
                     stage.add_hero(
                         "rear_wet_bar_hero",
@@ -1374,7 +1393,7 @@ impl StuccoHouseInterior {
                         false,
                     ));
                     // Cozy garden lounge seating facing backyard French doors (`-w`)
-                    let lg_s = (r[0] + span_s * 0.58).clamp(r[0] + 1.25, r[1] - 1.25);
+                    let lg_s = safe_clamp(r[0] + span_s * 0.58, r[0] + 1.25, r[1] - 1.25);
                     let lg_w = (r[2] + 1.38).min(wb_w - 1.18);
                     stage.add_hero("woven_rug_hero", lg_s, y + 0.002, lg_w, 0.0, -1.0, Vec3::new(0.82, 1.0, 0.78), [2.30, 0.02, 1.64], false, &mut occupied);
                     let sofa_w = (lg_w + 0.38).min(wb_w - 1.02);
@@ -1441,7 +1460,7 @@ impl StuccoHouseInterior {
                     }
                     // Mid-century solid walnut 6-drawer dresser + framed wall mirror on opposite wall!
                     let (dr_s, dr_ds) = if outer_low_s { (r[1] - 0.26, -1.0) } else { (r[0] + 0.26, 1.0) };
-                    let dr_w = (mw - 0.10).clamp(r[2] + 0.82, r[3] - 0.82);
+                    let dr_w = safe_clamp(mw - 0.10, r[2] + 0.82, r[3] - 0.82);
                     if rect_clear([dr_s - 0.25, dr_s + 0.25, dr_w - 0.74, dr_w + 0.74], r, room.storey, doors, flights, &occupied, 0.0, 0.44) {
                         stage.add_hero("bedroom_wardrobe_dresser_hero", dr_s, y, dr_w, dr_ds, 0.0, Vec3::ONE, [1.46, 1.85, 0.49], true, &mut occupied);
                         let dlp = to_world(dr_s + dr_ds * 0.08, y + 1.24, dr_w - dr_ds * 0.52);
@@ -1476,11 +1495,11 @@ impl StuccoHouseInterior {
 
                     // 1. Hand-knotted Moroccan diamond wool rug anchoring the seating & hearth zone.
                     let rug_s = if wide_living {
-                        (s_left_in + span_s * 0.60).clamp(s_left_in + 1.65, s_right_in - 1.45)
+                        safe_clamp(s_left_in + span_s * 0.60, s_left_in + 1.65, s_right_in - 1.45)
                     } else {
                         ms + 0.04
                     };
-                    let rug_w = (w_front_in - 2.02).clamp(r[2] + 1.55, w_front_in - 1.35);
+                    let rug_w = safe_clamp(w_front_in - 2.02, r[2] + 1.55, w_front_in - 1.35);
                     if stage.has_hero("woven_rug_hero") {
                         let (ds, dw, sx, sz) = if wide_living {
                             // 2.80 m along w, 2.35 m across s: front legs of floating sofa on rug, coffee table centered, hearth edge framed!
@@ -1806,7 +1825,7 @@ impl StuccoHouseInterior {
                         }
                         let pad = if wide_living { 0.84 } else { 0.44 };
                         let span_want = ((u_s1 - u_s0) + pad).min((s_right_in - s_left_in) - 0.08).max(1.80);
-                        let rod_s = ((u_s0 + u_s1) * 0.5).clamp(s_left_in + span_want * 0.5 + 0.04, s_right_in - span_want * 0.5 - 0.04);
+                        let rod_s = safe_clamp((u_s0 + u_s1) * 0.5, s_left_in + span_want * 0.5 + 0.04, s_right_in - span_want * 0.5 - 0.04);
                         let rod_y = (max_y1 + 0.14).min(room.ceiling_y - 0.09);
                         let drop_h = (rod_y - y - 0.02).clamp(2.05, 2.75);
                         let sx = (span_want / 2.60) as f32;
@@ -2061,7 +2080,7 @@ impl StuccoHouseInterior {
                         let car_w = car.size[0] as f64 * car_scale.x as f64;
                         let car_l = car.size[2] as f64 * car_scale.z as f64;
                         if span_s > car_w + 0.65 && span_w > car_l + 0.85 {
-                            let parked_s = door_s.clamp(r[0] + car_w * 0.5 + 0.42, r[1] - car_w * 0.5 - 0.42);
+                            let parked_s = safe_clamp(door_s, r[0] + car_w * 0.5 + 0.42, r[1] - car_w * 0.5 - 0.42);
                             let car_w_pos = (w_front_in - car_l * 0.5 - 0.52).max(r[2] + car_l * 0.5 + 1.00);
                             stage.add_piece("garage-coupe", parked_s, y, car_w_pos, 1.0, 0.0, car_scale, true, &mut occupied);
                         }
