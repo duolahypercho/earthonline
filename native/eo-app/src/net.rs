@@ -140,6 +140,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         }
         crate::props::ground_plants::apply(&args);
         eo_render::optics_pbr::set_from_args(&raw);
+        eo_render::pbr_pipeline::set_from_args(&raw);
         eo_props::vlog_street_props::set_from_args(&raw);
         eo_assets::street_props_4k::set_from_args(&raw);
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
@@ -591,7 +592,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
             "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
-            "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
+            "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
+            s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
+            s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
             "--cc0-res" => {
                 val()?;
             }
@@ -2438,6 +2441,13 @@ mod window {
                 for (at, v) in cars.update_all(ride, &shafts, dt) {
                     g.renderer.write_vertices(&g.ctx.queue, at, &v);
                 }
+            }
+            // (`--ferry-architecture`) Live 4-face Ferry Building clock hands synced to `time_of_day`
+            if let Some(clock) = &self.world.ferry_clock
+                && let Ok(mut clock) = clock.lock()
+                && let Some((at, v)) = clock.update(g.renderer.look.time_of_day())
+            {
+                g.renderer.write_vertices(&g.ctx.queue, at, &v);
             }
             g.renderer.update(&g.ctx.queue, &cam);
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());

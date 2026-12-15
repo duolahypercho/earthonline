@@ -194,40 +194,47 @@ fn anamorphic_lens_kill_switch_restores_cinematic_post_bit_for_bit() {
         ..eo_render::look::ShaderFeatures::ALL
     };
 
-    let (opts_off, out_off) = eo_render::look::with_shader_features(feat_off, || {
+    let hours = [22.0, 17.8];
+    let (opts_off, outs_off) = eo_render::look::with_shader_features(feat_off, || {
         let mut r_off = cinematic(&ctx);
         let base = r_off.look.options;
         let opts_off = LookOptions {
-            sky: eo_render::sky::SkyOptions { cine_camera: true, cam_bits: base.sky.cam_bits & !anam, ..base.sky },
+            sky: eo_render::sky::SkyOptions { cine_camera: true, bloom: true, cam_bits: base.sky.cam_bits & !anam, ..base.sky },
             ..base
         };
         r_off.look.set_options(&ctx.device, opts_off);
-        r_off.look.set_time_of_day(22.0);
-        let (_, out) = render(&ctx, &r_off, &cam, 2);
-        (opts_off, out)
+        let outs: Vec<_> = hours.iter().map(|&hour| {
+            r_off.look.set_time_of_day(hour);
+            render(&ctx, &r_off, &cam, 2).1
+        }).collect();
+        (opts_off, outs)
     });
 
     let opts_on = LookOptions {
-        sky: eo_render::sky::SkyOptions { cine_camera: true, cam_bits: opts_off.sky.cam_bits | anam, ..opts_off.sky },
+        sky: eo_render::sky::SkyOptions { cine_camera: true, bloom: true, cam_bits: opts_off.sky.cam_bits | anam, ..opts_off.sky },
         ..opts_off
     };
-    let out_on = eo_render::look::with_shader_features(feat_on, || {
+    let outs_on = eo_render::look::with_shader_features(feat_on, || {
         let mut r_on = cinematic(&ctx);
         r_on.look.set_options(&ctx.device, opts_on);
-        r_on.look.set_time_of_day(22.0);
-        let (_, out) = render(&ctx, &r_on, &cam, 2);
-        out
+        hours.iter().map(|&hour| {
+            r_on.look.set_time_of_day(hour);
+            render(&ctx, &r_on, &cam, 2).1
+        }).collect::<Vec<_>>()
     });
-    assert_eq!(out_on.len(), out_off.len());
 
-    // Fresh renderer with the kill switch off restores baseline bit for bit.
-    let out_off2 = eo_render::look::with_shader_features(feat_off, || {
+    // Fresh renderer with the kill switch off restores baseline bit for bit at night and golden hour.
+    let outs_off2 = eo_render::look::with_shader_features(feat_off, || {
         let mut r_off2 = cinematic(&ctx);
         r_off2.look.set_options(&ctx.device, opts_on);
         r_off2.look.set_options(&ctx.device, opts_off);
-        r_off2.look.set_time_of_day(22.0);
-        let (_, out) = render(&ctx, &r_off2, &cam, 2);
-        out
+        hours.iter().map(|&hour| {
+            r_off2.look.set_time_of_day(hour);
+            render(&ctx, &r_off2, &cam, 2).1
+        }).collect::<Vec<_>>()
     });
-    assert!(out_off == out_off2, "--no-anamorphic-lens must restore baseline bit for bit");
+    for (idx, &hour) in hours.iter().enumerate() {
+        assert_eq!(outs_on[idx].len(), outs_off[idx].len());
+        assert!(outs_off[idx] == outs_off2[idx], "hour={hour}: --no-anamorphic-lens must restore baseline bit for bit");
+    }
 }

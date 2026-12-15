@@ -24,6 +24,7 @@
 //! camera or on which tiles were asked before.
 
 pub mod arbor; // the in-repo street-tree generator (eo-app `--arbor`) and the SF species table (`--species-table`)
+pub mod auto_lod; // Priority 7 (`--auto-lod`): automated meshopt LOD chain builder & cache
 // (V0) the attachment check: leaf stalks against the drawn wood. Declared here, not in arbor/mod.rs,
 // so the arbor cook's key (which hashes mod.rs) does not change: the check only reads forms.
 #[path = "arbor/attach.rs"]
@@ -242,6 +243,17 @@ pub struct Prop {
 /// estimated seats, including its clearances and its shared-pole exclusions.
 /// https://waterpowersewer.wordpress.com/2019/11/14/a-look-back-in-history-chinatown-decorative-streetlights/
 pub const GRANT_LAMP_VARIANT: u16 = u16::MAX;
+
+/// Ferry Building corridor & interior true-4K hero GLB variants dispatched through
+/// `Model::FerryCafePatio` (`variant == 0` remains the south-arcade `ferryCafePatio-v1.glb`).
+/// Mirrors `GRANT_LAMP_VARIANT` and `wall_meter::VARIANT_RECESSED` so `MODEL_COUNT` stays stable.
+pub const FERRY_GREAT_SEAL_VARIANT: u16 = 1;
+pub const FERRY_MARKET_STALL_VARIANT: u16 = 2;
+pub const FERRY_DEPARTURES_SIGN_VARIANT: u16 = 3;
+pub const FERRY_BAY_PATIO_VARIANT: u16 = 4;
+pub const FERRY_BRONZE_PLAQUE_VARIANT: u16 = 5;
+pub const FERRY_GOURMET_COUNTER_VARIANT: u16 = 6;
+pub const FERRY_BISTRO_SET_VARIANT: u16 = 7;
 
 fn grant_lamp_way(id: Option<&str>) -> bool {
     // sf-city.json.gz, Grant Avenue from Bush to Broadway, south to north.

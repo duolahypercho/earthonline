@@ -13,6 +13,26 @@ fn play(flags: &[&str]) -> (Args, PlayGlobals) {
 }
 
 #[test]
+fn ground_transport_matches_play_and_capture_and_respects_overrides() {
+    use eo_ui::light_switches::SKY_TRANSPORT;
+    let on = "--ground-transport";
+    let off = "--no-ground-transport";
+    let state = |a: Args| (a.look.lighting, a.light.effective().has(SKY_TRANSPORT));
+    for flags in [&[on][..], &[on, "--no-ground-bounce"], &["--no-ambient-volume", on], &[on, off]] {
+        assert_eq!(state(play(flags).0), state(main_parse(&[&["--play-look"][..], flags].concat())));
+    }
+    for (tier, level) in [("medium", 1), ("high", 1), ("hyper", 2)] {
+        let (l, sky) = state(main_parse(&[on, "--quality", tier]));
+        assert!(l.ground_bounce_on() && sky);
+        assert_eq!(l.ambient_volume, level);
+        assert_eq!(state(main_parse(&[on, off, "--quality", tier])), state(main_parse(&["--quality", tier])));
+    }
+    assert!(!state(play(&["--no-sky-transport", on]).0).1);
+    assert!(!state(play(&[on, "--no-ground-bounce"]).0).0.ground_bounce_on());
+    assert_eq!(state(main_parse(&["--no-ambient-volume", on])).0.ambient_volume, 0);
+}
+
+#[test]
 fn shade_exposure_matches_play_and_capture_and_is_reversible() {
     let opt = eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
     let (on, off) = ("--shade-exposure", "--no-shade-exposure");
@@ -1235,4 +1255,47 @@ fn play_look_enables_adapt_glare_by_default_with_kill_switch() {
     assert_ne!(ui_on.look.sky.cam_bits & glare, 0);
     let ui_off = crate::ui::parse_args(&raw(&["--ui", "--adapt-glare", "--no-adapt-glare"])).unwrap();
     assert_eq!(ui_off.look.sky.cam_bits & glare, 0);
+}
+
+/// AAA PBR Materials & Geometry Pipeline (`--rough-mips`, `--one-brdf`, `--hex-tiling`,
+/// `--detail-layer`, `--age-model`, `--far-surface`, `--surface-relief`, `--decals-by-cause`,
+/// `--screen-cull`, `--auto-lod`, `--trim-sheets`, `--edge-bevel`, `--edge-round`,
+/// `--organic-warp`, `--smooth-uv`, `--tag-materials`) is ON by default in `--play` and
+/// `--play-look`, honors every individual `--no-<feature>` kill switch, preserves explicit
+/// opt-ins (`--scan-colour`, `--texture-stream`, `--cluster-hzb`), and leaves plain `medium` off.
+#[test]
+fn play_look_enables_pbr_geometry_and_tag_materials_by_default_with_kill_switches() {
+    use eo_render::pbr_pipeline::{
+        BIT_CLUSTER_HZB, BIT_SCAN_COLOUR, BIT_TEXTURE_STREAM, PLAY_DEFAULT_MASK, PLAY_DEFAULT_SWITCH_BITS,
+    };
+    let (p, g) = play(&[]);
+    let m = main_parse(&["--play-look"]);
+    assert_same_frame(&p, &g, &m, "--play vs --play-look with default PBR/geometry/tag pipeline");
+    assert_eq!(g.rough_mips, Some(true), "--play enables --rough-mips by default");
+    assert_eq!(g.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK), "--play enables PLAY_DEFAULT_MASK by default");
+    assert!(play_look_switches().iter().any(|s| s == "--rough-mips"));
+    assert!(play_look_switches().iter().any(|s| s == "--no-rough-mips"));
+    for &(on, off, bit) in &PLAY_DEFAULT_SWITCH_BITS {
+        assert!(play_look_switches().iter().any(|s| s == on), "missing {on}");
+        assert!(play_look_switches().iter().any(|s| s == off), "missing {off}");
+        let (p_off, g_off) = play(&[off]);
+        let m_off = main_parse(&["--play-look", off]);
+        assert_same_frame(&p_off, &g_off, &m_off, off);
+        assert_eq!(g_off.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK & !bit), "{off} clears only its bit");
+        let (_, g_back) = play(&[off, on]);
+        assert_eq!(g_back.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK), "{off} {on}: last switch wins");
+    }
+    let (_, g_no_rm) = play(&["--no-rough-mips"]);
+    assert_eq!(g_no_rm.rough_mips, Some(false));
+    assert_eq!(g_no_rm.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK));
+
+    // Explicit opt-ins not in `PLAY_DEFAULT_SWITCH_BITS` are preserved under `--play` / `--play-look`.
+    let (_, g_opt) = play(&["--scan-colour", "--texture-stream", "--cluster-hzb"]);
+    let m_opt = main_parse(&["--play-look", "--scan-colour", "--texture-stream", "--cluster-hzb"]);
+    let want_opt = PLAY_DEFAULT_MASK | BIT_SCAN_COLOUR | BIT_TEXTURE_STREAM | BIT_CLUSTER_HZB;
+    assert_eq!(g_opt.pbr_pipeline_mask, Some(want_opt));
+    assert_eq!(m_opt.play_globals.as_ref().unwrap().pbr_pipeline_mask, Some(want_opt));
+
+    // Plain default `medium` stays completely untouched (`play_globals == None`).
+    assert!(main_parse(&[]).play_globals.is_none());
 }

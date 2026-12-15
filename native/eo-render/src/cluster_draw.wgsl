@@ -52,6 +52,39 @@ fn select_clusters(@builtin(global_invocation_id) gid: vec3u) {
         let v = select(c.lo, c.hi, p.xyz >= vec3f(0.0));
         if (dot(p.xyz, v) + p.w < 0.0) { return; }
     }
+    let obj = objects[c.object_id];
+    let cull_flags = projection.sample_info.w;
+    // Priority 7 (`--cluster-hzb`): conservative per-cluster normal-cone backface culling
+    // for exterior building/landmark shells when the camera is outside the object AABB.
+    if ((cull_flags & 1u) != 0u && (c.pad2 & 1u) != 0u) {
+        let outside_obj = any(clip.eye.xyz < obj.lo - vec3f(0.5)) || any(clip.eye.xyz > obj.hi + vec3f(0.5));
+        if (outside_obj) {
+            let center = (c.lo + c.hi) * 0.5;
+            let radius = bitcast<f32>(c.pad1);
+            let to_c = center - clip.eye.xyz;
+            let dist = length(to_c);
+            if (dist > radius) {
+                let ax = f32(i32(c.pad0 << 24u) >> 24) / 127.0;
+                let ay = f32(i32((c.pad0 >> 8u) << 24u) >> 24) / 127.0;
+                let az = f32(i32((c.pad0 >> 16u) << 24u) >> 24) / 127.0;
+                let cutoff = f32(i32(c.pad0) >> 24) / 127.0;
+                if (dot(to_c, vec3f(ax, ay, az)) >= cutoff * dist + radius) {
+                    return;
+                }
+            }
+        }
+    }
+    // Priority 7 (`--screen-cull`): reject sub-pixel distant clusters (< 1.25 px diameter).
+    if ((cull_flags & 2u) != 0u) {
+        let radius = bitcast<f32>(c.pad1);
+        if (radius > 0.0) {
+            let nearest_px = select(c.hi, c.lo, projection.forward >= vec3f(0.0));
+            let depth_px = max(dot(nearest_px - clip.eye.xyz, projection.forward), projection.near_m);
+            if (radius * 2.0 * projection.focal_px / depth_px < 1.25) {
+                return;
+            }
+        }
+    }
     var selection = 4u; // already full detail in the pinned range
     var projected = 0.0;
     var first = c.coarse_first;
@@ -94,7 +127,6 @@ fn select_clusters(@builtin(global_invocation_id) gid: vec3u) {
     }
     let region = route - 2u;
     let dst = region * arrayLength(&clusters) + atomicAdd(&feedback[region], 1u);
-    let obj = objects[c.object_id];
     commands[dst] = Draw(count, 1u, first, obj.base_vertex, c.object_id);
     let triangles = count / 3u;
     atomicAdd(&feedback[15], 1u);

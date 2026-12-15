@@ -112,6 +112,10 @@ struct Look {
     lift_cars: array<vec4<f32>, 16>,
     // each car's light scale, four a row (lift_car.rs `light_scales`: 1, or in a station the station's)
     lift_light: array<vec4<f32>, 4>,
+    // (`--z-stabilize`) camera-relative (Relative-To-Eye) reversed-Z view-projection matrix
+    // computed in f64 on CPU (camera.rs `view_proj_rel`): eliminates SF-scale f32 translation
+    // cancellation when projecting `world - cam_pos`.
+    view_proj_rel: mat4x4<f32>,
     // the lighting additions (look.rs `LightingOptions`), all zero while every one is off.
     // Rows (look.rs `LX_*`):
     //   0      flags: x the feature bits (read `bitcast<u32>(look.lx[0].x) & LX_BIT_*`,
@@ -702,3 +706,42 @@ fn aa_filtered_sin(phase: f32, fw_phase: f32) -> f32 {
     return sin(phase) * exp(-0.125 * fw * fw);
 }
 // sf:end
+
+// Engine-level Z-fighting stabilization (`--z-stabilize` / `--no-z-stabilize`, `SF_Z_STABILIZE`):
+// 1. Camera-relative (Relative-To-Eye) projection `view_proj_rel * (world - cam_pos)` eliminates
+//    city-scale `f32` translation cancellation when walking.
+// 2. Deterministic reversed-Z relative clip-depth layering (`clip.z *= 1.0 - back_eps`) breaks
+//    coplanar ties across 9 surface priority ranks (`0..8`) and 32 spatially-stable per-object
+//    slots inside each rank. Strictly shrinks reversed-Z `z_ndc` inside `[0, 1]`, so it never
+//    clips near/far planes and keeps constant `Depth32Float` ULP spacing from 0.5 m to 13 km.
+//    Dead-code eliminated completely when `SF_Z_STABILIZE` is false.
+const ZSTAB_MAX_RANK: u32 = 8u;
+const ZSTAB_RANK_STEP: f32 = 4.5e-5;
+const ZSTAB_SLOT_STEP: f32 = 1.2e-6;
+
+fn zstab_hash(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    var h = a * 73856093u ^ b * 19349663u ^ c * 83492791u ^ d * 2654435761u;
+    h = (h ^ (h >> 16u)) * 0x45d9f3bu;
+    h = (h ^ (h >> 16u)) * 0x45d9f3bu;
+    return h ^ (h >> 16u);
+}
+
+fn zstab_project(
+    world: vec3<f32>,
+    fallback_vp: mat4x4<f32>,
+    view_proj_rel: mat4x4<f32>,
+    cam_pos: vec3<f32>,
+    is_probe: bool,
+    rank: u32,
+    sub_slot: u32,
+) -> vec4<f32> {
+    if (!SF_Z_STABILIZE || is_probe) {
+        return fallback_vp * vec4<f32>(world, 1.0);
+    }
+    var clip = view_proj_rel * vec4<f32>(world - cam_pos, 1.0);
+    let inv_rank = f32(ZSTAB_MAX_RANK - min(rank, ZSTAB_MAX_RANK));
+    let slot = f32(sub_slot & 31u);
+    let back_eps = inv_rank * ZSTAB_RANK_STEP + slot * ZSTAB_SLOT_STEP;
+    clip.z = clip.z * (1.0 - back_eps);
+    return clip;
+}

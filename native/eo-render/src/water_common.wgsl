@@ -22,7 +22,7 @@ struct WaterU {
     sizes: vec4<f32>,
     // probe capture point xyz; w beach mask (m)
     probe: vec4<f32>,
-    // bay amplitude per cascade (the open Pacific is 1)
+    // x bay swell, w world-to-tidal-chart scale (eo_water::current::chart_scale)
     bay: vec4<f32>,
     planes: array<vec4<f32>, 6>,
     // per cascade, the bay's and the open Pacific's amplitude (eo-water waves.rs Plan)
@@ -58,6 +58,9 @@ struct WaterU {
     // Local lake level, distance to bank (zero when dry), openness, drawn floor.
     inland: vec4f,
     inland_bed: vec4f, // linear terrain colour, focal length / near plane
+    transport: vec4f, // local grid origin, inverse spacing, wave action on
+    particles: vec4f, // silt and turbulence at the lens
+    near_water: array<vec4f, 256>, // wake height, gain delta, phase offset xz
 };
 
 // (iteration 3) the extra field (eo-water extra.rs, RGBA16F; a 1 x 1 zero texel
@@ -189,6 +192,31 @@ fn wg_spacing(c: f32, r: f32) -> f32 {
 fn wg_smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
+}
+
+// The fixed-step ocean window (eo-water near_water.rs), including its
+// absorbing border. Outside, the ordinary spectral ocean is unchanged.
+fn wg_local(p: vec2f) -> vec4f {
+    let q = (p - wu.transport.xy) * wu.transport.z;
+    if (wu.transport.z == 0.0 || any(q < vec2f(0.)) || any(q >= vec2f(15.))) {
+        return vec4f(0.);
+    }
+    let i = u32(q.x) + 16u * u32(q.y);
+    let t = fract(q);
+    return mix(mix(wu.near_water[i], wu.near_water[i+1u], t.x),
+               mix(wu.near_water[i+16u], wu.near_water[i+17u], t.x), t.y);
+}
+
+// Same chart-space jet as eo_water::current::jet. The noisy foam streaks
+// can wander independently of the wave action felt by a hull.
+fn wg_action(p: vec2f) -> vec4f {
+    if (wu.transport.w == 0.0) { return vec4f(1.); }
+    let d = p * wu.bay.w - vec2f(-6478., -5791.);
+    let along = dot(d, vec2f(-0.966, 0.259));
+    let across = dot(d, vec2f(-0.259, -0.966));
+    let jet = wg_smooth(1000., 450., abs(across)) * wg_smooth(-5000., -2500., along)
+            * wg_smooth(7000., 3000., along);
+    return mix(vec4f(1.), wu.wv_dop, jet);
 }
 
 // (iteration 2) an iteration-2 water part is on (eo-water switches.rs bits):

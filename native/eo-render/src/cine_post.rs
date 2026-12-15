@@ -689,11 +689,96 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 pub const CAM_SUNLIT_SLOTS: u64 = 3;
 mod shade_exposure;
 
-/// (`--anamorphic-lens` / `--no-anamorphic-lens`) physically grounded cylindrical anamorphic
-/// lens optics (horizontal diffraction streaks on bright point sources & over-white speculars,
-/// solar cylindrical flare + 2:1 elliptical ghosts, subtle horizontal-dominant cylindrical lateral
-/// dispersion), executed strictly post-TAA and pre-AgX tonemap in exposed scene-linear HDR.
+/// (`--anamorphic-lens` / `--no-anamorphic-lens`) physically grounded vintage 2x cylindrical
+/// anamorphic prime optics: multi-coated horizontal diffraction streaks with subtle outer-feather
+/// spectral dispersion, compact short cross-glints, filled translucent 1.9x vertical oval
+/// counter-ghosts (zero hollow O-rings), threshold-gated golden-hour & skylight optical veiling
+/// glare + micro-specular glints, elliptical `cos^4` falloff, outer-15%-corner silhouette lateral
+/// micro-fringing, and bounded warm red-orange filmic halation, executed strictly post-TAA and
+/// pre-AgX tonemap in exposed scene-linear HDR.
 pub const CAM_BIT_ANAMORPHIC: u32 = 8192;
+
+/// (`--anamorphic-lens`) Vertical-to-horizontal elongation aspect ratio (`1.90x`, within `1.8x..2.0x`)
+/// for filled translucent coated-lens vertical oval counter-ghosts & solar ghosts.
+pub const ANAM_PRIME_OVAL_ASPECT: f64 = 1.90;
+/// (`--anamorphic-lens`) Strict exposed-linear luminance threshold `[lo, hi]` for golden-hour &
+/// sunlit skylight wide optical veiling glare (zero on flat sunlit walls, clear sky, and shadows).
+pub const ANAM_PRIME_VEIL_KNEE: [f64; 2] = [0.11, 0.42];
+/// (`--anamorphic-lens`) Strict exposed-linear specular threshold `[lo, hi]` for crisp
+/// micro-specular glints off polished water, brass handrails, chrome, and glass.
+pub const ANAM_PRIME_GLINT_KNEE: [f64; 2] = [2.40, 5.20];
+/// (`--anamorphic-lens`) Strict excess-bloom threshold `[lo, hi]` for bounded warm red-orange
+/// filmic halation around sharp bright-on-dark practicals (streetlamps, crimson neon, clock dial,
+/// evening market pendants).
+pub const ANAM_PRIME_HALATION_KNEE: [f64; 2] = [0.016, 0.18];
+
+/// (`--anamorphic-lens`) CPU reference of `cam_anam_oval_fill`: strictly monotonically decreasing
+/// center-weighted filled translucent coated-lens oval profile (`rn = 0` at center, `1` at nominal
+/// radius, `0` beyond `1.18`), mathematically guaranteeing zero hollow O-rings.
+pub fn anam_prime_oval_fill(rn: f64) -> f64 {
+    if !rn.is_finite() || rn < 0.0 || rn >= 1.18 {
+        return 0.0;
+    }
+    let disc = 1.0 - eo_look::math::smoothstep(0.68, 1.18, rn);
+    let dome = 0.62 + 0.38 * (-1.6 * rn * rn).exp();
+    disc * dome
+}
+
+/// (`--anamorphic-lens`) CPU reference of `cam_anam_coat_tint`: chroma-preserving vintage 2x
+/// multi-coated anamorphic tint with subtle outer-feather spectral dispersion (`u_along` in `0..1`):
+/// - cool LEDs / neutral headlights -> `H ~= 220 deg` cobalt-cyan -> delicate deep-indigo feather;
+/// - warm tungsten / sodium Ferry lamps & pendants -> `H ~= 30 deg` amber-gold -> amber-copper;
+/// - ruby-crimson taillights & rooftop neon -> rich ruby-crimson -> deep garnet feather;
+/// - emerald green traffic signals -> preserved emerald -> subtle emerald-cyan feather.
+pub fn anam_prime_coat_tint(src_rgb: [f64; 3], u_along: f64) -> [f64; 3] {
+    let s = src_rgb.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+    let sl = (0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]).max(1e-5);
+    let sn = s.map(|v| v / sl);
+    let sum_c = (sn[0] + sn[1] + sn[2]).max(1e-4);
+    let warm_idx = (sn[0] - sn[2]) / sum_c;
+    let crimson_idx = (sn[0] - sn[1].max(sn[2])) / sn[0].max(1e-4);
+    let ruby_w = eo_look::math::smoothstep(0.45, 0.72, crimson_idx)
+        * (1.0 - eo_look::math::smoothstep(0.28, 0.48, sn[1] / sn[0].max(1e-4)));
+    let green_idx = (sn[1] - sn[0].max(sn[2])) / sn[1].max(1e-4);
+    let green_w = eo_look::math::smoothstep(0.28, 0.56, green_idx);
+    let warm_w = eo_look::math::smoothstep(0.08, 0.34, warm_idx) * (1.0 - ruby_w) * (1.0 - green_w);
+    let cool_w = (1.0 - warm_w - ruby_w - green_w).max(0.0);
+
+    let u = u_along.clamp(0.0, 1.0);
+    let mid_t = eo_look::math::smoothstep(0.06, 0.44, u);
+    let disp_t = eo_look::math::smoothstep(0.46, 0.96, u);
+    let lerp3 = |a: [f64; 3], b: [f64; 3], t: f64| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
+    let cool_c = lerp3([0.372, 0.946, 3.380], [0.320, 0.380, 3.150], 0.72 * disp_t);
+    let warm_c = lerp3([1.922, 0.807, 0.192], [1.950, 0.440, 0.105], 0.72 * disp_t);
+    let ruby_c = lerp3([3.150, 0.380, 0.260], [2.650, 0.240, 0.520], 0.55 * disp_t);
+    let grn_c = lerp3([0.280, 1.240, 0.720], [0.220, 1.050, 1.150], 0.50 * disp_t);
+    let coat_target = [0, 1, 2].map(|i| cool_c[i] * cool_w + warm_c[i] * warm_w + ruby_c[i] * ruby_w + grn_c[i] * green_w);
+    let coat_amt = (0.18 + (0.78 - 0.18) * mid_t) * (1.0 - 0.18 * ruby_w);
+    lerp3(sn, coat_target, coat_amt)
+}
+
+/// (`--anamorphic-lens`) CPU reference of the luminance threshold gate for golden-hour / skylight
+/// optical veiling glare (`wide_y` exposed bloom luma, `cur_y` local pixel exposed luma).
+pub fn anam_prime_veil_gate(wide_y: f64, cur_y: f64) -> f64 {
+    if !wide_y.is_finite() || wide_y <= ANAM_PRIME_VEIL_KNEE[0] {
+        return 0.0;
+    }
+    let peak = eo_look::math::smoothstep(ANAM_PRIME_VEIL_KNEE[0], ANAM_PRIME_VEIL_KNEE[1], wide_y);
+    let sh = eo_look::math::smoothstep(0.015, 0.14, cur_y.max(0.0) + 0.25 * wide_y);
+    peak * sh
+}
+
+/// (`--anamorphic-lens`) CPU reference of the bounded warm red-orange filmic halation gate
+/// (`ex_y` excess ring bloom exposed luma, `cur_y` local pixel exposed luma).
+pub fn anam_prime_halation_gate(ex_y: f64, cur_y: f64) -> f64 {
+    if !ex_y.is_finite() || ex_y <= ANAM_PRIME_HALATION_KNEE[0] {
+        return 0.0;
+    }
+    let bright = eo_look::math::smoothstep(ANAM_PRIME_HALATION_KNEE[0], ANAM_PRIME_HALATION_KNEE[1], ex_y);
+    let dark_edge = (1.0 - eo_look::math::smoothstep(0.16, 0.72, cur_y.max(0.0)))
+        * eo_look::math::smoothstep(0.005, 0.045, ex_y - 0.14 * cur_y.max(0.0));
+    bright * dark_edge
+}
 /// Explicit local exposure adjustment. The standard camera bundle keeps
 /// its original settings even when selected with --cine-camera.
 pub const CAM_BIT_SHADE_EXPOSURE: u32 = 1 << 14;
@@ -1612,11 +1697,14 @@ pub fn bloom_level_weights() -> [f32; crate::sky::CAM_BLOOM_LEVELS] {
 
 /// The bloom's WGSL constants and its prefilter's switch (sky.rs composes it before sky_bloom.wgsl);
 /// (`--lens-halation`, `SF_CAM_HALATION`) the weather's halo, compiled in with its bit;
+/// (`--anamorphic-lens`, `SF_CAM_ANAMORPHIC`) energy-conserving cylindrical horizontal bloom tent;
 /// (`--bloom-karis`, `SF_BLOOM_KARIS`) Karis partial luminance-weighted prefilter average.
 pub fn bloom_wgsl(camera: bool) -> String {
-    let karis = crate::look::shader_features().bloom_karis;
+    let sf = crate::look::shader_features();
+    let karis = sf.bloom_karis;
+    let anamorphic = camera && sf.camera_bits & CAM_BIT_ANAMORPHIC != 0;
     format!(
-        "\n// generated by cine_post.rs bloom_wgsl (`--cine-camera`, `--bloom-karis`)\nconst SF_CAMERA: bool = {camera};\nconst SF_BLOOM_KARIS: bool = {karis};\n{}",
+        "\n// generated by cine_post.rs bloom_wgsl (`--cine-camera`, `--bloom-karis`, `--anamorphic-lens`)\nconst SF_CAMERA: bool = {camera};\nconst SF_BLOOM_KARIS: bool = {karis};\nconst SF_CAM_ANAMORPHIC: bool = {anamorphic};\n{}",
         bloom_part_wgsl(camera),
     )
 }
@@ -2022,12 +2110,13 @@ pub fn print_toe(sun_alt_deg: f64) -> f64 {
 /// paint, foliage and brick read as colours, not tints).
 pub const CAM_SATURATION: f64 = 1.18;
 
-/// eo-look's curve as WGSL constants (`CN_*`).
+/// eo-look's curve as WGSL constants (`CN_*`) and `--anamorphic-lens` post guard (`SF_ANAMORPHIC_POST`).
 pub fn wgsl() -> String {
     let c = grade::curve_params();
     let f = |v: f64| format!("{:?}", v as f32);
+    let anam_post = crate::look::shader_features().camera_bits & CAM_BIT_ANAMORPHIC != 0;
     format!(
-        "\n// generated by cine_post.rs wgsl (eo-look cinematic::grade)\nconst CN_X0: f32 = {};\nconst CN_Y0: f32 = {};\nconst CN_SLOPE: f32 = {};\nconst CN_TOE_POWER: f32 = {};\nconst CN_X1: f32 = {};\nconst CN_Y1: f32 = {};\nconst CN_RATE: f32 = {};\nconst CN_WHITE_X: f32 = {};\nconst CN_WHITEN_EV0: f32 = {};\nconst CN_WHITEN_EV1: f32 = {};\nconst CN_MAX_X: f32 = {:.1};\n",
+        "\n// generated by cine_post.rs wgsl (eo-look cinematic::grade)\nconst CN_X0: f32 = {};\nconst CN_Y0: f32 = {};\nconst CN_SLOPE: f32 = {};\nconst CN_TOE_POWER: f32 = {};\nconst CN_X1: f32 = {};\nconst CN_Y1: f32 = {};\nconst CN_RATE: f32 = {};\nconst CN_WHITE_X: f32 = {};\nconst CN_WHITEN_EV0: f32 = {};\nconst CN_WHITEN_EV1: f32 = {};\nconst CN_MAX_X: f32 = {:.1};\nconst SF_ANAMORPHIC_POST: bool = {anam_post};\n",
         f(c.x0),
         f(c.y0),
         f(c.slope),
@@ -2278,6 +2367,365 @@ struct CamStarsR {
 /// (`--lens-flare`) the list's buffer: 16 bytes of count, two vec4 a source.
 pub const CAM_STARS_BYTES: u64 = 16 + CAM_FLARE_SOURCES as u64 * 32;
 
+/// (`--anamorphic-lens`) Vintage 2x cylindrical anamorphic prime optical helpers (compiled in
+/// only when `CAM_BIT_ANAMORPHIC` is active; zero-cost stubs stand in when `--no-anamorphic-lens`).
+fn anam_prime_wgsl(on: bool) -> &'static str {
+    if on {
+        CAM_ANAM_PRIME_WGSL
+    } else {
+        CAM_ANAM_PRIME_STUB_WGSL
+    }
+}
+
+const CAM_ANAM_PRIME_STUB_WGSL: &str = "
+fn cam_anam_oval_fill(rn: f32) -> f32 { return 0.0; }
+fn cam_anam_prime_point(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }
+fn cam_anam_prime_bloom_veil(uv: vec2<f32>, dims: vec2<f32>, c: vec3<f32>, e_exp: f32) -> vec3<f32> { return vec3<f32>(0.0); }
+fn cam_anam_prime_micro_glints(pos: vec2<f32>, dims: vec2<f32>, c: vec3<f32>, e_exp: f32) -> vec3<f32> { return vec3<f32>(0.0); }
+fn cam_anam_prime_sun(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }
+fn cam_anam_halation(c: vec3<f32>, b: vec3<f32>, part: vec3<f32>, uv: vec2<f32>, dims: vec2<f32>, e_bloom: f32) -> vec3<f32> { return vec3<f32>(0.0); }
+";
+
+const CAM_ANAM_PRIME_WGSL: &str = "
+const ANAM_PRIME_LW: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+const ANAM_PRIME_OVAL_ASPECT: f32 = 1.90;
+
+/// Strictly monotonically decreasing center-weighted filled translucent oval disc (`rn = 0` at
+/// center, `0` past `1.18`): authentic coated-lens aperture ghost with zero hollow O-rings.
+fn cam_anam_oval_fill(rn: f32) -> f32 {
+    if (!(rn < 1.18)) {
+        return 0.0;
+    }
+    let disc = 1.0 - smoothstep(0.68, 1.18, rn);
+    let dome = 0.62 + 0.38 * exp(-1.6 * rn * rn);
+    return disc * dome;
+}
+
+/// Chroma-preserving vintage 2x multi-coated anamorphic streak tint with ultra-subtle physical
+/// coating spectral dispersion along the extreme outer feather (`u_along` in `0..1`):
+/// - cool LEDs & neutral headlights -> H~=220 deg cobalt-cyan -> delicate deep-indigo feather;
+/// - warm tungsten / sodium lamps & milk-glass pendants -> H~=30 deg amber-gold -> amber-copper;
+/// - ruby-crimson taillights & rooftop neon -> rich ruby-crimson -> subtle deep-garnet feather;
+/// - green signals -> preserved emerald -> subtle emerald-cyan feather.
+fn cam_anam_coat_tint(src: vec3<f32>, u_along: f32) -> vec3<f32> {
+    let s = max(src, vec3<f32>(0.0));
+    let sl = max(dot(s, ANAM_PRIME_LW), 1e-5);
+    let sn = s / sl;
+    let sum_c = max(sn.r + sn.g + sn.b, 1e-4);
+    let warm_idx = (sn.r - sn.b) / sum_c;
+    let crimson_idx = (sn.r - max(sn.g, sn.b)) / max(sn.r, 1e-4);
+    let ruby_w = smoothstep(0.45, 0.72, crimson_idx) * (1.0 - smoothstep(0.28, 0.48, sn.g / max(sn.r, 1e-4)));
+    let green_idx = (sn.g - max(sn.r, sn.b)) / max(sn.g, 1e-4);
+    let green_w = smoothstep(0.28, 0.56, green_idx);
+    let warm_w = smoothstep(0.08, 0.34, warm_idx) * (1.0 - ruby_w) * (1.0 - green_w);
+    let cool_w = max(1.0 - warm_w - ruby_w - green_w, 0.0);
+
+    let u = clamp(u_along, 0.0, 1.0);
+    let mid_t = smoothstep(0.06, 0.44, u);
+    let disp_t = smoothstep(0.46, 0.96, u);
+    let cool_c = mix(vec3<f32>(0.372, 0.946, 3.380), vec3<f32>(0.320, 0.380, 3.150), 0.72 * disp_t);
+    let warm_c = mix(vec3<f32>(1.922, 0.807, 0.192), vec3<f32>(1.950, 0.440, 0.105), 0.72 * disp_t);
+    let ruby_c = mix(vec3<f32>(3.150, 0.380, 0.260), vec3<f32>(2.650, 0.240, 0.520), 0.55 * disp_t);
+    let grn_c = mix(vec3<f32>(0.280, 1.240, 0.720), vec3<f32>(0.220, 1.050, 1.150), 0.50 * disp_t);
+    let coat_target = cool_c * cool_w + warm_c * warm_w + ruby_c * ruby_w + grn_c * green_w;
+    let coat_amt = mix(0.18, 0.78, mid_t) * (1.0 - 0.18 * ruby_w);
+    return mix(sn, coat_target, coat_amt);
+}
+
+/// Vintage 2x anamorphic prime point-source optics (`cam_stars`):
+/// 1. Silky dual-lobe horizontal multi-coated diffraction streak with spectral outer-feather
+///    dispersion and soft flux compression (zero white laser needles, zero midtone washout);
+/// 2. Compact crystalline short cross-glint (squeezed vertical + subtle +/-56 deg iris glint);
+/// 3. Filled translucent coated-lens vertical oval counter-ghosts (1.90x aspect, reflected across
+///    optical center, strictly gated to bright isolated practicals, zero hollow O-rings).
+fn cam_anam_prime_point(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
+    let n = min(cam_stars.count, CAM_FLARE_SOURCES);
+    if (n == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let px = max(dims.y / 1080.0, 1e-4);
+    let half = 0.5 * dims;
+    let inv_dims = 1.0 / max(dims, vec2<f32>(1.0));
+    var acc = vec3<f32>(0.0);
+    for (var i = 0u; i < n; i = i + 1u) {
+        let a = cam_stars.s[2u * i];
+        let src = max(cam_stars.s[2u * i + 1u].rgb, vec3<f32>(0.0));
+        let flux = a.z / (1.0 + 0.55 * a.z);
+        let len_1080 = clamp(a.w / px * 2.35, 38.0, 260.0);
+        let d = pos - a.xy;
+        let dx = abs(d.x) / px;
+        let dy = abs(d.y) / px;
+
+        // 1. Multi-coated horizontal cylindrical streak with subtle outer-feather spectral dispersion.
+        if (dx < len_1080 && dy < 22.0) {
+            let u = dx / len_1080;
+            let w_core = 1.25 + 0.0050 * dx;
+            let w_skirt = 3.60 + 0.0155 * dx;
+            let v_prof = 0.64 * exp(-(dy * dy) / (w_core * w_core)) / w_core
+                + 0.36 * exp(-(dy * dy) / (w_skirt * w_skirt)) / w_skirt;
+            let disp = vec3<f32>(1.05, 1.00, 0.94);
+            let r_disp = vec3<f32>(dx) / disp;
+            let fall = pow(vec3<f32>(18.0) / (vec3<f32>(18.0) + r_disp), vec3<f32>(1.55)) / disp;
+            let taper = (1.0 - smoothstep(0.28, 1.0, u)) * (1.0 - smoothstep(14.0, 22.0, dy));
+            let tint = cam_anam_coat_tint(src, u);
+            acc = acc + tint * fall * (flux * 0.64 * v_prof * taper);
+        }
+
+        // 2. Subtle short cross-glint right around the lamp core (vertical + squeezed +/-56 deg).
+        if (dx < 24.0 && dy < 24.0) {
+            let v_len = clamp(len_1080 * 0.13, 7.0, 21.0);
+            let wv = 1.15 + 0.022 * dy;
+            let glint_v = (exp(-(dx * dx) / (wv * wv)) / wv)
+                * pow(4.5 / (4.5 + dy), 2.2)
+                * (1.0 - smoothstep(0.22, 1.0, dy / v_len));
+            let d_len = clamp(len_1080 * 0.10, 5.5, 15.0);
+            let d_px = d / px;
+            let al0 = abs(d_px.x * 0.5591929 + d_px.y * 0.8290376);
+            let ac0 = abs(-d_px.x * 0.8290376 + d_px.y * 0.5591929);
+            let wd0 = 1.05 + 0.025 * al0;
+            let g0 = (exp(-(ac0 * ac0) / (wd0 * wd0)) / wd0)
+                * pow(3.8 / (3.8 + al0), 2.3)
+                * (1.0 - smoothstep(0.20, 1.0, al0 / d_len));
+            let al1 = abs(-d_px.x * 0.5591929 + d_px.y * 0.8290376);
+            let ac1 = abs(-d_px.x * 0.8290376 - d_px.y * 0.5591929);
+            let wd1 = 1.05 + 0.025 * al1;
+            let g1 = (exp(-(ac1 * ac1) / (wd1 * wd1)) / wd1)
+                * pow(3.8 / (3.8 + al1), 2.3)
+                * (1.0 - smoothstep(0.20, 1.0, al1 / d_len));
+            acc = acc + cam_anam_coat_tint(src, 0.10) * (flux * (0.20 * glint_v + 0.065 * (g0 + g1)));
+        }
+
+        // 3. Filled translucent coated-lens vertical oval counter-ghosts (1.90x aspect, zero O-rings).
+        //    Extreme luminance gate (`a.z > 0.95`) and tightly capped gain ensure only direct sun or
+        //    close-range intense glare spawns delicate counter-ghosts, eliminating faint floating ovals
+        //    in dark night skies flanking bright architectural landmarks.
+        if (a.z > 0.95) {
+            let axis_px = half - a.xy;
+            let axis_norm = length(axis_px * inv_dims);
+            let ghost_gate = smoothstep(0.95, 1.85, a.z) * smoothstep(0.02, 0.08, axis_norm);
+            if (ghost_gate > 0.001) {
+                for (var g = 0; g < 2; g = g + 1) {
+                    let frac = select(1.28, 0.52, g == 0);
+                    let rad = select(
+                        clamp(22.0 + 0.115 * len_1080, 26.0, 50.0),
+                        clamp(14.0 + 0.075 * len_1080, 16.0, 32.0),
+                        g == 0
+                    );
+                    let gc = half + axis_px * frac;
+                    let q = (pos - gc) / px;
+                    if (abs(q.x) < rad * 0.70 && abs(q.y) < rad * 1.25) {
+                        let qe = vec2<f32>(q.x * ANAM_PRIME_OVAL_ASPECT, q.y);
+                        let rn = length(qe) / max(rad, 1.0);
+                        let fill = cam_anam_oval_fill(rn);
+                        if (fill > 0.0) {
+                            let base_t = cam_anam_coat_tint(src, select(0.76, 0.42, g == 0));
+                            let coat_blush = select(vec3<f32>(1.14, 0.84, 0.48), vec3<f32>(0.55, 0.92, 1.45), g == 0);
+                            let g_col = mix(base_t, coat_blush, select(0.22, 0.25, g == 0));
+                            let gain = select(0.0025, 0.0040, g == 0);
+                            acc = acc + g_col * (flux * ghost_gate * gain * fill);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return select(min(acc, vec3<f32>(0.92)), vec3<f32>(0.0), any(acc != acc));
+}
+
+/// Dense continuous 8-pair spectral-dispersed horizontal HDR bloom streak (zero ghost beading) +
+/// luminance-thresholded golden-hour & backlit Great Nave skylight warm optical veiling glare
+/// (strictly zero on flat sunlit midtones, walls, clear sky, and shadows).
+fn cam_anam_prime_bloom_veil(uv: vec2<f32>, dims: vec2<f32>, c: vec3<f32>, e_exp: f32) -> vec3<f32> {
+    if (!(e_exp > 1e-6) || !(skyu.bloom.w > 0.5) || (SF_PHOTO_MODE && cine.bloom.y > 0.5)) {
+        return vec3<f32>(0.0);
+    }
+    let dx_per_1080 = (dims.y / 1080.0) / max(dims.x, 1.0);
+    let taps = array<f32, 8>(
+        ANAM_BLOOM_TAPS_A.x, ANAM_BLOOM_TAPS_A.y, ANAM_BLOOM_TAPS_A.z, ANAM_BLOOM_TAPS_A.w,
+        ANAM_BLOOM_TAPS_B.x, ANAM_BLOOM_TAPS_B.y, ANAM_BLOOM_TAPS_B.z, ANAM_BLOOM_TAPS_B.w,
+    );
+    let wts = array<f32, 8>(
+        ANAM_BLOOM_WEIGHTS_A.x, ANAM_BLOOM_WEIGHTS_A.y, ANAM_BLOOM_WEIGHTS_A.z, ANAM_BLOOM_WEIGHTS_A.w,
+        ANAM_BLOOM_WEIGHTS_B.x, ANAM_BLOOM_WEIGHTS_B.y, ANAM_BLOOM_WEIGHTS_B.z, ANAM_BLOOM_WEIGHTS_B.w,
+    );
+    var acc = vec3<f32>(0.0);
+    for (var k = 0; k < 8; k = k + 1) {
+        let du = taps[k] * dx_per_1080;
+        let b_l = max(textureSampleLevel(bloom_tex, ph_lin, vec2<f32>(clamp(uv.x - du, 0.0, 1.0), uv.y), 0.0).rgb, vec3<f32>(0.0)) * e_exp;
+        let b_r = max(textureSampleLevel(bloom_tex, ph_lin, vec2<f32>(clamp(uv.x + du, 0.0, 1.0), uv.y), 0.0).rgb, vec3<f32>(0.0)) * e_exp;
+        let yl = dot(b_l, ANAM_PRIME_LW);
+        let yr = dot(b_r, ANAM_PRIME_LW);
+        let gl = smoothstep(ANAM_BLOOM_KNEE.x, ANAM_BLOOM_KNEE.y, yl) * max(yl - ANAM_BLOOM_KNEE.x, 0.0) / max(yl, 1e-4);
+        let gr = smoothstep(ANAM_BLOOM_KNEE.x, ANAM_BLOOM_KNEE.y, yr) * max(yr - ANAM_BLOOM_KNEE.x, 0.0) / max(yr, 1e-4);
+        let sum_pair = b_l * gl + b_r * gr;
+        let sy = dot(sum_pair, ANAM_PRIME_LW);
+        if (sy > 1e-5) {
+            let u_tap = f32(k) / 7.0;
+            let coated = cam_anam_coat_tint(sum_pair, u_tap) * sy;
+            let tinted = mix(sum_pair, coated, 0.28 + 0.42 * u_tap);
+            acc = acc + tinted * wts[k];
+        }
+    }
+
+    // Restrained warm optical veiling glare around extreme HDR sun/skylight peaks (4 wide taps).
+    let r_veil = vec2<f32>(34.0 * dx_per_1080, 18.0 / 1080.0);
+    let b_wide = 0.25 * (
+        max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(r_veil.x, r_veil.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+        max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(-r_veil.x, r_veil.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+        max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(r_veil.x, -r_veil.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+        max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(-r_veil.x, -r_veil.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0))
+    ) * e_exp;
+    let wide_y = dot(b_wide, ANAM_PRIME_LW);
+    var veil = vec3<f32>(0.0);
+    if (wide_y > 0.11) {
+        let peak_gate = smoothstep(0.11, 0.42, wide_y);
+        let cur_y = dot(max(c, vec3<f32>(0.0)), ANAM_PRIME_LW) * e_exp;
+        let sh_guard = smoothstep(0.015, 0.14, cur_y + 0.25 * wide_y);
+        let day_w = smoothstep(-0.04, 0.10, look.sun.y);
+        let golden_w = smoothstep(0.01, 0.12, look.sun.y)
+            * (1.0 - smoothstep(0.32, 0.56, look.sun.y))
+            * (1.0 - smoothstep(0.35, 0.80, look.wx.x));
+        let base_tint = mix(vec3<f32>(1.04, 0.99, 0.92), vec3<f32>(1.18, 0.93, 0.64), golden_w);
+        let veil_tint = mix(base_tint, b_wide / max(wide_y, 1e-4), 0.45);
+        let veil_gain = mix(0.055, 0.145 + 0.105 * golden_w, day_w);
+        veil = min(veil_tint * (wide_y * veil_gain * peak_gate * sh_guard), vec3<f32>(0.11));
+    }
+
+    let out = acc * (ANAM_BLOOM_GAIN * 0.95) + veil;
+    return select(min(out, vec3<f32>(ANAM_MAX_ADD * 0.68)), vec3<f32>(0.0), any(out != out));
+}
+
+/// Crisp micro-specular diamond glints off polished water, brass handrails, chrome, and glass.
+/// Strictly gated above 2.40 exposed linear & peak-isolated so shadows and diffuse walls stay at 0.
+fn cam_anam_prime_micro_glints(pos: vec2<f32>, dims: vec2<f32>, c: vec3<f32>, e_exp: f32) -> vec3<f32> {
+    if (!(e_exp > 1e-6)) {
+        return vec3<f32>(0.0);
+    }
+    let px = dims.y / 1080.0;
+    let inv_dims = 1.0 / max(dims, vec2<f32>(1.0));
+    let yc = dot(max(c, vec3<f32>(0.0)), ANAM_PRIME_LW) * e_exp;
+    let offs = array<vec2<f32>, 4>(
+        vec2<f32>(-2.0 * px, 0.0),
+        vec2<f32>(2.0 * px, 0.0),
+        vec2<f32>(0.0, -1.5 * px),
+        vec2<f32>(0.0, 1.5 * px),
+    );
+    let wts = array<f32, 4>(0.15, 0.15, 0.07, 0.07);
+    var acc = vec3<f32>(0.0);
+    for (var k = 0; k < 4; k = k + 1) {
+        let q_uv = clamp((pos + offs[k]) * inv_dims, vec2<f32>(0.0), vec2<f32>(1.0));
+        let tap = max(textureSampleLevel(hdr, ph_lin, q_uv, 0.0).rgb, vec3<f32>(0.0)) * e_exp;
+        let yt = dot(tap, ANAM_PRIME_LW);
+        if (yt > 2.40) {
+            let g_spec = smoothstep(2.40, 5.20, yt);
+            let g_pin = smoothstep(0.28, 0.82, (yt - yc) / max(yt, 1e-4));
+            let ex = max(yt - 2.40, 0.0);
+            let e_g = min(ex / (1.0 + 0.35 * ex), 1.6);
+            acc = acc + (tap / max(yt, 1e-4)) * (e_g * g_spec * g_pin * wts[k]);
+        }
+    }
+    return select(min(acc, vec3<f32>(0.34)), vec3<f32>(0.0), any(acc != acc));
+}
+
+/// Restrained horizontal solar cylindrical flare + warm golden-hour solar veiling aura +
+/// two filled translucent coated-lens 1.90x vertical oval ghosts (zero hollow O-rings), gated
+/// strictly by unobstructed solar disc energy (`cam_state.sun_e`).
+fn cam_anam_prime_sun(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
+    let le = log2(max(cam_state.sun_e, 1e-6));
+    let s = smoothstep(CAM_FLARE_EV.x + 0.5, CAM_FLARE_EV.y + 0.5, le) * cine.cam2.y;
+    if (s <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let sc = skyu.vp * vec4<f32>(skyu.atmo.xyz, 0.0);
+    if (sc.w <= 1e-6) {
+        return vec3<f32>(0.0);
+    }
+    let suv = vec2<f32>(sc.x / sc.w * 0.5 + 0.5, 0.5 - sc.y / sc.w * 0.5);
+    let sp = suv * dims;
+    let px = max(dims.y / 1080.0, 1e-4);
+    let d = (pos - sp) / px;
+    let key = max(look.key.rgb, vec3<f32>(0.0));
+    let col = mix(vec3<f32>(1.0), key / max(dot(key, ANAM_PRIME_LW), 1e-6), 0.60);
+    var out = vec3<f32>(0.0);
+
+    // 1. Dual-lobe silky horizontal cylindrical solar streak with multi-coated spectral feather.
+    let along = abs(d.x);
+    let across = abs(d.y);
+    if (along < ANAM_SUN_LEN_PX && across < 36.0) {
+        let u = along / ANAM_SUN_LEN_PX;
+        let w_core = 3.2 + 0.012 * along;
+        let w_skirt = 9.5 + 0.032 * along;
+        let v_band = 0.62 * exp(-(across * across) / (w_core * w_core))
+            + 0.38 * exp(-(across * across) / (w_skirt * w_skirt));
+        let h_fall = pow(1.0 + along / 44.0, -1.55) * (1.0 - smoothstep(0.32, 1.0, u));
+        let tint = cam_anam_coat_tint(col, u);
+        out = out + tint * (v_band * h_fall * ANAM_SUN_GAIN);
+    }
+
+    // 2. Restrained golden-hour solar veiling aura (tightly rolled off so shadows stay clean).
+    let golden_w = smoothstep(0.01, 0.12, look.sun.y)
+        * (1.0 - smoothstep(0.32, 0.56, look.sun.y))
+        * (1.0 - smoothstep(0.35, 0.80, look.wx.x));
+    if (golden_w > 0.001) {
+        let r = length(d);
+        let aura = (1.0 / (1.0 + (r / 42.0) * (r / 42.0))) * (1.0 - smoothstep(140.0, 320.0, r));
+        out = out + mix(col, vec3<f32>(1.20, 0.90, 0.58), 0.55) * (0.13 * golden_w * aura);
+    }
+
+    // 3. Two filled translucent coated-lens 1.90x vertical oval ghosts along the optical axis (zero O-rings).
+    let axis = vec2<f32>(0.5) - suv;
+    for (var i = 0; i < 2; i = i + 1) {
+        let frac = select(1.48, 0.68, i == 0);
+        let rad = select(44.0, 26.0, i == 0);
+        let g_tint = select(vec3<f32>(0.52, 0.82, 1.08), vec3<f32>(1.08, 0.74, 0.42), i == 0);
+        let gc = (suv + axis * frac) * dims;
+        let q = (pos - gc) / px;
+        let rn = length(vec2<f32>(q.x * ANAM_PRIME_OVAL_ASPECT, q.y)) / rad;
+        let fill = cam_anam_oval_fill(rn);
+        if (fill > 0.0) {
+            out = out + g_tint * (select(0.014, 0.020, i == 0) * fill);
+        }
+    }
+    return select(min(out * s, vec3<f32>(ANAM_MAX_ADD * 0.72)), vec3<f32>(0.0), any(out != out));
+}
+
+/// Bounded warm red-orange 35mm filmic emulsion halation strictly around sharp bright-on-dark
+/// practicals (streetlamps, crimson neon letters, backlit clock dial, evening market pendants).
+/// Zero on uniform skies, flat sunlit walls, and dark shadows away from intense bright edges.
+fn cam_anam_halation(
+    c: vec3<f32>,
+    b: vec3<f32>,
+    part: vec3<f32>,
+    uv: vec2<f32>,
+    dims: vec2<f32>,
+    e_bloom: f32,
+) -> vec3<f32> {
+    if (!(e_bloom > 1e-6)) {
+        return vec3<f32>(0.0);
+    }
+    let r_uv = vec2<f32>(dims.y / max(dims.x, 1.0) * 1.15, 1.0) * (3.4 / 1080.0);
+    let b_ring = 0.25 * (
+        max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(r_uv.x, r_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+        max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(-r_uv.x, r_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+        max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(r_uv.x, -r_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+        max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(-r_uv.x, -r_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0))
+    );
+    let ex = max(mix(b, b_ring, 0.72) - part, vec3<f32>(0.0));
+    let ex_y = dot(ex, ANAM_PRIME_LW) * e_bloom;
+    if (!(ex_y > 0.016)) {
+        return vec3<f32>(0.0);
+    }
+    let cur_y = dot(max(c, vec3<f32>(0.0)), ANAM_PRIME_LW) * e_bloom;
+    let bright_gate = smoothstep(0.016, 0.18, ex_y);
+    let dark_edge = (1.0 - smoothstep(0.16, 0.72, cur_y)) * smoothstep(0.004, 0.040, ex_y - 0.14 * cur_y);
+    let ex_sum = max(ex.r + ex.g + ex.b, 1e-5);
+    let warm_bias = 1.0 + 0.35 * smoothstep(0.04, 0.42, (ex.r - ex.b) / ex_sum);
+    let hal_e = min(ex_y * (0.28 * bright_gate * dark_edge * warm_bias), 0.20);
+    let out = vec3<f32>(1.0, 0.23, 0.045) * (hal_e / e_bloom);
+    return select(out, vec3<f32>(0.0), any(out != out));
+}
+";
+
 /// The pass's whole shader: photo.rs's (the look's common source, the old
 /// display transform's helpers, the photo finish's lens and noise), the
 /// constants, and look_cine.wgsl; (`--cine-camera`, `SF_CAMERA`) with the
@@ -2300,6 +2748,7 @@ pub fn shader_source() -> String {
                 if has_flare || has_anam || has_glare {
                     s.push_str("@group(0) @binding(11) var<storage, read> cam_stars: CamStarsR;\n");
                 }
+                s.push_str(anam_prime_wgsl(has_anam));
                 if has_flare {
                     s.push_str(&crate::look::sf_select(crate::wgsl!("look_cine_flare.wgsl")));
                 } else {
@@ -3866,8 +4315,8 @@ mod tests {
         }
         // Photo Mode shader validates and carries `bloom_cam_part` matching `cine_post.rs` constants,
         // while `look_cine_camera.wgsl` skips duplicate bloom when Photo Mode composited it upstream.
-        let pm_src = crate::wgsl!("photo_mode.wgsl");
-        validate("photo_mode.wgsl", pm_src);
+        let pm_src = crate::look::sf_select(crate::wgsl!("photo_mode.wgsl"));
+        validate("photo_mode.wgsl", &pm_src);
         assert!(pm_src.contains("fn bloom_cam_part("));
         assert!(pm_src.contains("else if (P.bloom.y < 0.0)"));
         assert!(pm_src.contains(&format!("{}", CAM_BLOOM_VEIL)));
@@ -4332,6 +4781,132 @@ mod tests {
         assert!((inside.cam3[1] as f64 - CAM_STATION_INDOOR_HIGHLIGHT_ROOM_EV).abs() < 1e-4, "highlight room expanded: {}", inside.cam3[1]);
         assert!((inside.cam9[3] - 1.0).abs() < 1e-6, "station_w carried in cam9.w");
         assert_eq!(inside.cam7[0], 1.0, "outdoor hour WB neutralized underground");
+    }
+
+    /// (`--anamorphic-lens` / `--no-anamorphic-lens`) Verifies vintage 2x cinema-prime optical
+    /// physics & strict kill-switch parity:
+    /// 1. Chroma-preserving multi-coated tints (`H~=220 deg` cobalt-cyan -> deep indigo on cool LEDs,
+    ///    `H~=30 deg` amber-gold -> amber-copper on tungsten/sodium lamps & pendants, ruby-crimson on
+    ///    taillights & rooftop neon, emerald preserved on green signals).
+    /// 2. Filled translucent coated-lens vertical oval counter-ghosts (`1.90x` aspect in `1.8..2.0`)
+    ///    are strictly monotonically decreasing from center to edge (mathematically zero hollow O-rings).
+    /// 3. Golden-hour/skylight veiling glare & bounded warm red-orange filmic halation stay strictly
+    ///    zero on flat sunlit midtones, walls, skies, and dark shadows (zero shadow lift).
+    /// 4. Naga WGSL + Apple Metal MSL 2.4 validation across all `(SF_CAM_ANAMORPHIC, SF_CAM_FLARE,
+    ///    anamorphic, photoreal, game_cinematic, one_camera)` permutations and `sky_bloom.wgsl`.
+    #[test]
+    fn anamorphic_prime_optics_spectral_ovals_halation_and_kill_switch_hold() {
+        let to_srgb = |l: f64| if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let hsv_hue_deg = |rgb: [f64; 3]| -> f64 {
+            let mx = rgb[0].max(rgb[1]).max(rgb[2]).max(1e-9);
+            let s = rgb.map(|c| to_srgb((c / mx).clamp(0.0, 1.0)));
+            let cmax = s[0].max(s[1]).max(s[2]);
+            let cmin = s[0].min(s[1]).min(s[2]);
+            let d = (cmax - cmin).max(1e-9);
+            let h = if (cmax - s[0]).abs() < 1e-9 {
+                60.0 * (((s[1] - s[2]) / d).rem_euclid(6.0))
+            } else if (cmax - s[1]).abs() < 1e-9 {
+                60.0 * ((s[2] - s[0]) / d + 2.0)
+            } else {
+                60.0 * ((s[0] - s[1]) / d + 4.0)
+            };
+            h.rem_euclid(360.0)
+        };
+
+        // 1. Chroma-preserving hues + outer-feather spectral dispersion.
+        let cool_mid = anam_prime_coat_tint([0.88, 1.00, 1.32], 0.44);
+        let cool_far = anam_prime_coat_tint([0.88, 1.00, 1.32], 0.96);
+        let h_cool_mid = hsv_hue_deg(cool_mid);
+        let h_cool_far = hsv_hue_deg(cool_far);
+        assert!((208.0..=230.0).contains(&h_cool_mid), "cool LED mid-streak should be cobalt-cyan (~220 deg), got {h_cool_mid:.1}");
+        assert!(h_cool_far > h_cool_mid + 3.0 && h_cool_far <= 246.0, "cool LED outer feather should disperse toward deep indigo: {h_cool_mid:.1} -> {h_cool_far:.1}");
+
+        let warm_mid = anam_prime_coat_tint([1.65, 0.90, 0.25], 0.44);
+        let warm_far = anam_prime_coat_tint([1.65, 0.90, 0.25], 0.96);
+        let h_warm_mid = hsv_hue_deg(warm_mid);
+        let h_warm_far = hsv_hue_deg(warm_far);
+        assert!((24.0..=38.0).contains(&h_warm_mid), "tungsten/sodium mid-streak should be amber-gold (~30 deg), got {h_warm_mid:.1}");
+        assert!(h_warm_far < h_warm_mid - 2.0 && h_warm_far >= 14.0, "tungsten outer feather should disperse toward amber-copper: {h_warm_mid:.1} -> {h_warm_far:.1}");
+
+        let ruby_mid = anam_prime_coat_tint([3.40, 0.32, 0.22], 0.44);
+        let ruby_far = anam_prime_coat_tint([3.40, 0.32, 0.22], 0.96);
+        assert!(ruby_mid[0] > ruby_mid[1] * 4.0 && ruby_mid[0] > ruby_mid[2] * 4.0, "ruby taillight/neon stays rich ruby-crimson: {ruby_mid:?}");
+        assert!(ruby_far[0] > ruby_far[2] * 3.0, "ruby outer feather never turns blue: {ruby_far:?}");
+
+        let green_mid = anam_prime_coat_tint([0.18, 1.30, 0.35], 0.44);
+        assert!(green_mid[1] > green_mid[0] * 2.5 && green_mid[1] > green_mid[2] * 1.2, "green signal preserves emerald hue: {green_mid:?}");
+
+        // 2. Filled translucent vertical oval counter-ghosts (1.8x-2.0x aspect, strictly zero hollow O-rings).
+        assert!((1.80..=2.00).contains(&ANAM_PRIME_OVAL_ASPECT), "oval aspect in 1.8x..2.0x: {}", ANAM_PRIME_OVAL_ASPECT);
+        let center = anam_prime_oval_fill(0.0);
+        assert!((center - 1.0).abs() < 1e-9, "oval ghost peaks cleanly at center: {center}");
+        let mut prev = center;
+        for step in 1..=130 {
+            let rn = step as f64 * 0.01;
+            let v = anam_prime_oval_fill(rn);
+            assert!(v.is_finite() && v >= 0.0 && v <= prev + 1e-12, "oval profile must decrease monotonically (zero hollow O-ring) at rn={rn}: {v} > {prev}");
+            prev = v;
+        }
+        assert!(anam_prime_oval_fill(0.55) > 0.75, "oval interior stays genuinely filled & translucent");
+        assert_eq!(anam_prime_oval_fill(1.20), 0.0, "oval vanishes cleanly past feather");
+
+        // 3. Strict luminance threshold gates: zero shadow lift & zero midtone washout.
+        for &(wide_y, cur_y) in &[(0.0, 0.0), (0.002, 0.35), (0.025, 1.1), (0.10, 0.02)] {
+            assert_eq!(anam_prime_veil_gate(wide_y, cur_y), 0.0, "veil must stay zero at wide_y={wide_y} cur_y={cur_y}");
+        }
+        assert!(anam_prime_veil_gate(0.36, 0.12) > 0.5, "extreme golden/skylight HDR peak triggers restrained veil");
+        for &(ex_y, cur_y) in &[(0.0, 0.0), (0.004, 0.02), (0.015, 0.05), (0.12, 0.85)] {
+            assert_eq!(anam_prime_halation_gate(ex_y, cur_y), 0.0, "halation must stay zero on flat walls/skies/shadows: ex={ex_y} cur={cur_y}");
+        }
+        assert!(anam_prime_halation_gate(0.14, 0.04) > 0.4, "sharp bright-on-dark practical triggers bounded halation");
+
+        // 4. Shader validation (Naga + Apple Metal MSL 2.4) & strict kill-switch parity.
+        let validate_msl = |name: &str, src: &str| {
+            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+            #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            #[cfg(target_os = "macos")]
+            {
+                let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                    .unwrap_or_else(|e| panic!("{name} MSL: {e:?}"));
+            }
+        };
+        for anam_lens in [false, true] {
+            for flare in [false, true] {
+                for anam_flag in [false, true] {
+                    for photoreal in [false, true] {
+                        let mut bits = CAM_BITS_ALL & !(CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC);
+                        if flare { bits |= CAM_BIT_FLARE; }
+                        if anam_lens { bits |= CAM_BIT_ANAMORPHIC; }
+                        let f = crate::look::ShaderFeatures {
+                            cinematic: true,
+                            cinematic_shaders: true,
+                            camera: true,
+                            camera_bits: bits,
+                            anamorphic: anam_flag,
+                            photoreal,
+                            ..crate::look::ShaderFeatures::ALL
+                        };
+                        crate::look::with_shader_features(f, || {
+                            let post = shader_source();
+                            assert!(post.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {anam_lens};")));
+                            assert!(post.contains(&format!("const SF_ANAMORPHIC_POST: bool = {anam_lens};")));
+                            assert_eq!(post.contains("fn cam_anam_coat_tint("), anam_lens, "heavy anamorphic prime code compiled out when off");
+                            validate_msl(
+                                &format!("cine_post anam_lens={anam_lens} flare={flare} anam={anam_flag} photoreal={photoreal}"),
+                                &post,
+                            );
+                            let bloom = format!("{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), bloom_wgsl(true), crate::wgsl!("sky_bloom.wgsl"));
+                            assert!(bloom.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {anam_lens};")));
+                            validate_msl(&format!("sky_bloom anam_lens={anam_lens}"), &bloom);
+                        });
+                    }
+                }
+            }
+        }
     }
 
     #[test]

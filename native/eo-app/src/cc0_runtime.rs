@@ -165,6 +165,11 @@ pub struct Cc0Stats {
     pub materials_mapped: usize,
     /// (SU2 audit) `eo_render::cc0::Coverage::json` once the table is written.
     pub coverage: Option<serde_json::Value>,
+    /// (`--texture-stream`, Priority 5) Mip-tail + bounded 4K pool VRAM savings telemetry.
+    pub stream_on: bool,
+    pub stream_pool_slots: usize,
+    pub stream_resident_4k: usize,
+    pub stream_monolithic_bytes: u64,
 }
 
 type Arrival = (ac::SetKind, u32, Result<ac::CookedSet, String>);
@@ -177,6 +182,7 @@ pub struct Cc0Runtime {
     in_queue: usize,
     mats: Vec<rc::LayerInfo>,
     decals: Vec<rc::LayerInfo>,
+    residency: Option<rc::StreamResidency>,
     finished: bool,
     failed: bool,
     started: Instant,
@@ -234,12 +240,19 @@ impl Cc0Runtime {
     ) -> Self {
         enum CookItem {
             Cc0(ac::SetKind, u32, ac::SetDef),
+            Detail(u32, usize),
             Uv4k(u32, Uv4kSpec),
         }
         let mut items: Vec<CookItem> = rc::all_sets()
             .into_iter()
             .map(|(k, l, d)| CookItem::Cc0(k, l, d))
             .collect();
+        if eo_render::pbr_pipeline::detail_layer() {
+            let base = ac::DECAL_SETS.len() as u32;
+            for slot in 0..ac::DETAIL_LAYER_COUNT {
+                items.push(CookItem::Detail(base + slot as u32, slot));
+            }
+        }
         let mut seen_keys: HashSet<String> = HashSet::new();
         for spec in uv4k_specs {
             if let Some(layer) = rc::uv4k_layer_of(&spec.material_key) {
@@ -297,6 +310,11 @@ impl Cc0Runtime {
                                 *layer,
                                 ac::load_cached(&root, def, cache.as_deref()).map_err(|e| format!("{}: {e:#}", def.id)),
                             ),
+                            CookItem::Detail(layer, slot) => (
+                                ac::SetKind::Decal,
+                                *layer,
+                                ac::cook_detail_cached(&root, *slot, cache.as_deref()).map_err(|e| format!("detail-{slot}: {e:#}")),
+                            ),
                             CookItem::Uv4k(layer, spec) => {
                                 let res = ac::cook_uv4k_cached(
                                     &spec.material_key,
@@ -335,6 +353,11 @@ impl Cc0Runtime {
                 })
                 .expect("spawn cc0 cook thread");
         }
+        let stream_on = eo_render::pbr_pipeline::texture_stream();
+        let residency = stream_on.then(|| {
+            rc::StreamResidency::new(rc::material_layers(), rc::stream_tail_slices(), rc::stream_pool_slots())
+        });
+        let monolithic_bytes = 3 * rc::array_bytes(ac::material_res(), rc::material_layers());
         Self {
             rx,
             total,
@@ -342,11 +365,18 @@ impl Cc0Runtime {
             uploaded: 0,
             in_queue: 0,
             mats: vec![Default::default(); rc::material_layers()],
-            decals: vec![Default::default(); ac::DECAL_SETS.len()],
+            decals: vec![Default::default(); rc::decal_layers()],
+            residency,
             finished: false,
             failed: false,
             started,
-            stats: Cc0Stats { sets: total, ..Default::default() },
+            stats: Cc0Stats {
+                sets: total,
+                stream_on,
+                stream_pool_slots: rc::stream_pool_slots(),
+                stream_monolithic_bytes: monolithic_bytes,
+                ..Default::default()
+            },
         }
     }
 
@@ -386,9 +416,23 @@ impl Cc0Runtime {
                         ac::SetKind::Material => layer as u64,
                         ac::SetKind::Decal => 512 + layer as u64,
                     };
-                    let writes = rc::set_writes(kind, layer, &mut set);
-                    uploads.push(Job::new(TAG_CC0 | idx, writes, vec![]));
-                    self.in_queue += 1;
+                    if let (ac::SetKind::Material, Some(res)) = (kind, self.residency.as_mut()) {
+                        // Always write the 512 px..4 px mip tail into the resident 8x8 tail atlas slice.
+                        renderer.cc0_write_stream_tail(queue, layer as usize, &set);
+                        let prio = rc::stream_layer_priority(layer as usize);
+                        if let Some(gpu_slice) = res.request(layer as usize, prio) {
+                            let writes = rc::set_writes(kind, gpu_slice as u32, &mut set);
+                            uploads.push(Job::new(TAG_CC0 | idx, writes, vec![]));
+                            self.in_queue += 1;
+                        } else {
+                            // Tail-only layer: already resident in slice `layer / 64`, no 4K upload needed!
+                            self.uploaded += 1;
+                        }
+                    } else {
+                        let writes = rc::set_writes(kind, layer, &mut set);
+                        uploads.push(Job::new(TAG_CC0 | idx, writes, vec![]));
+                        self.in_queue += 1;
+                    }
                 }
                 Err(e) => {
                     eprintln!("cc0: {e}; the CC0 sets stay off and the renderer keeps its own materials");
@@ -401,7 +445,20 @@ impl Cc0Runtime {
         if self.uploaded == self.total {
             if let Some(km) = kit_means {
                 let (mats, mapped) = rc::material_table(materials, km, &self.mats);
-                let layers = rc::layer_table(&self.mats, &self.decals);
+                let layers = rc::layer_table_with_residency(&self.mats, &self.decals, self.residency.as_ref());
+                if let Some(res) = &self.residency {
+                    self.stats.stream_resident_4k = res.resident_4k_count();
+                    let pool_bytes = 3 * rc::array_bytes(ac::material_res(), rc::gpu_material_slices());
+                    let saved_mb = self.stats.stream_monolithic_bytes.saturating_sub(pool_bytes) as f64 / 1e6;
+                    eprintln!(
+                        "cc0 stream: {} 4K pool slots + {} tail slice(s) ({:.1} MB vs {:.1} MB monolithic; saved {:.1} MB VRAM)",
+                        self.stats.stream_resident_4k,
+                        rc::stream_tail_slices(),
+                        pool_bytes as f64 / 1e6,
+                        self.stats.stream_monolithic_bytes as f64 / 1e6,
+                        saved_mb
+                    );
+                }
                 renderer.cc0_finish(queue, &mats, &layers);
                 self.stats.materials_mapped = mapped;
                 // (SU2 audit) which materials draw no scan, and why
@@ -468,6 +525,8 @@ impl Cc0Runtime {
             "process_start_to_first_set_ms": s.first_set_at_ms, "process_start_to_all_sets_ms": s.all_received_at_ms,
             "process_start_to_on_ms": s.ready_at_ms, "failed": s.failed, "gpu_block_bytes": s.gpu_block_bytes,
             "materials_mapped": s.materials_mapped, "coverage": s.coverage, "on": self.finished,
+            "texture_stream": s.stream_on, "stream_pool_slots": s.stream_pool_slots,
+            "stream_resident_4k": s.stream_resident_4k, "stream_monolithic_bytes": s.stream_monolithic_bytes,
         })
     }
 }

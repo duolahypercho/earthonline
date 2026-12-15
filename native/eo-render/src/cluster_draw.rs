@@ -654,7 +654,8 @@ impl ClusterDraw {
                 },
                 (HEADER_WORDS + self.page_count) as u32,
                 self.static_clusters as u32,
-                0,
+                u32::from(crate::pbr_pipeline::cluster_hzb())
+                    | (u32::from(crate::pbr_pipeline::screen_cull()) << 1),
             ],
         };
         queue.write_buffer(&self.projection, 0, bytemuck::bytes_of(&p));

@@ -54,6 +54,7 @@ mod farshore; // the far terrain's load and attach
 mod ground_tone; // the terrain's vertex tone and the far land (the scene build's closures)
 mod hill_outcrops; // the hills' scanned rock placed again on the drawn ground (`--no-outcrop-cache`)
 mod fade; // the landmark lift's fade and prompt
+mod ferry_clock; // live moving 4-face Ferry Building clock hands (`--ferry-architecture`), moved in scene vertices
 mod lifts; // the lifts' cars on a ride (eo-player lift.rs), moved in the scene's vertices
 mod models;
 mod net; // net
@@ -1342,6 +1343,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // previous procedural foam & surf lace (eo-render FEAT_FOAM_LACE)
             "--no-water-foam-lace" => a.look.water_features &= !eo_render::water::FEAT_FOAM_LACE,
             // aerial & multi-weather ocean cinematography (eo-render FEAT_AERIAL_OCEAN)
+            "--water-bubbles" => a.look.water_features |= eo_render::water::FEAT_BUBBLES,
+            "--no-water-bubbles" => a.look.water_features &= !eo_render::water::FEAT_BUBBLES,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
             "--no-aerial-ocean" => a.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
             // the physics' first-order height over a point (read by eo-water `sea::inverse`)
@@ -1361,6 +1364,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cc0" => a.look.cc0 = 0, // disable CC0 scanned texture sets
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(true); },
+            "--no-rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(false); },
             "--cc0-res" => {
                 let v = val()?;
                 let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
@@ -1568,7 +1573,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--overcast-measured" | "--no-overcast-measured" => {} // eo-look features::overcast_measured (no display lift of a dry overcast sky)
             "--deck-law" | "--no-deck-law" => {} // eo-look features::deck_law (a dry deck from its optical depth under the CIE overcast law)
             "--spectral-air" | "--no-spectral-air" => {} // eo-look features::spectral_air (the clear air's aerial perspective per colour channel, Koschmieder)
-            "--no-gg2-water" | "--no-water-exposure" | "--no-water-current" | "--no-water-ppr-blur" | "--no-beach-profiles" | "--no-water-streak-caps" | "--no-water-far-calm" | "--no-baker-surf" | "--no-swash-line" => {} // read by its crate (the water)
+            arg if eo_water::transport::is_switch(arg) => {}
+            "--no-water-physics" | "--water-physics" | "--no-gg2-water" | "--no-water-exposure" | "--no-water-current" | "--no-water-ppr-blur" | "--no-beach-profiles" | "--no-water-streak-caps" | "--no-water-far-calm" | "--no-baker-surf" | "--no-swash-line" => {} // read by its crate (the water)
             "--no-gg2-ground" | "--no-beach-sand-limit" | "--no-sand-albedo" | "--no-rocks" | "--no-riprap" | "--no-pier-lines" | "--no-ground-steps" | "--no-season-seam" => {} // read by its crate (the shore ground)
             "--no-chinatown" => {} // read once by eo-kit and shared at startup
             "--no-gg2-far" | "--no-far-fallback" | "--no-landmark-far-models" | "--no-far-tree-density" | "--no-presidio-rule" | "--no-far-paint" => {} // read by its crate (the far layer)
@@ -1672,6 +1678,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::front_yard::SWITCHES.contains(&s) => {} // read by its crate (`--frontage-paths`; play look sets it via PlayGlobals)
             s if eo_street::options::REAL_SWITCHBACKS_SWITCHES.contains(&s) => {} // read by its crate (`--real-switchbacks`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
+            s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8 PBR & geometry pipeline)
+            s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
@@ -1845,6 +1853,12 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --hybrid-reflect     Unified hybrid reflections: textured Hi-Z SSR first with hardware RT fallback (opt-in; off in all presets; --no-hybrid-reflect: off)\n\
     --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (on in --play/--play-look; opt-in in quality tiers; --no-radiance-cache: off)\n\
     --realtime-gi        Lumen-style hybrid real-time GI: --unified-gi + half-res per-pixel 1st-bounce --rt-gi with DDGI multi-bounce (on in --play/--play-look; opt-in in quality tiers; --no-realtime-gi: off)\n\
+    --realtime-pt        NVIDIA-style unified real-time path tracing: --path-trace + --pt-restir-di + --restir-gi + --sharc + --pt-specular + --rt-shadows + --rt-local-lights (opt-in everywhere; --no-realtime-pt: off)\n\
+    --pt-restir-di       NVIDIA ReSTIR DI full-BRDF cluster-guided spatiotemporal direct illumination across all local lights & interior fixtures (--no-pt-restir-di: off)\n\
+    --restir-gi          NVIDIA ReSTIR GI spatiotemporal path reservoir resampling with Jacobian + visibility check (--no-restir-gi: off)\n\
+    --sharc              NVIDIA SHaRC world-space Spatial Hash Radiance Cache for infinite multi-bounce terminal closure (--no-sharc: off)\n\
+    --pt-specular        Unified multi-bounce GGX VNDF specular path tracer with ReBLUR virtual-motion denoiser (--no-pt-specular: off)\n\
+    --pt-reference       Unbiased 4-bounce stationary Monte Carlo reference mode up to 1,024 spp (--no-pt-reference: off)\n\
     --rt-dynamic-lights  Feed dynamic moving vehicle headlights/taillights into real-time GI local-light bounce (auto with --realtime-gi / --radiance-cache + --rt-local-lights unless --no-rt-dynamic-lights)\n\
     --rt-canopy          Add lightweight tree-crown canopy proxies for park specimens, forked grove trees & tea trees to RtScene (on with --radiance-cache unless --no-rt-canopy)\n\
     --rt-underground     Trace underground station art (--subway-art) & playable interiors (--gas-station, --beaver-house) in RtScene (on with --radiance-cache unless --no-rt-underground)\n\
@@ -1936,6 +1950,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --night-sky        The clear night sky from its sources: natural sky, moonlight, the street lamps' glow, stars at their flux; no night tint or floor (--no-night-sky restores default)\n\
     --sky-transport    Separate sky visibility and ground return in daylight (--no-sky-transport restores default)\n\
     --shadow-grain     Camera grain from the camera's gain: at most one 8-bit code by day, a real sensor's noise at the night's ISO (--no-shadow-grain restores default)\n\
+    --ground-transport  Combine measured bounce, sky transport and wall coverage (--no-ground-transport restores defaults)\n\
     --visible-bounce   Avoid adding street light twice in covered areas (--no-visible-bounce restores default)\n\
     --source-lighting   Use source-driven lighting and visible sky fill (--no-source-lighting restores default)\n\
     --lamp-ownership    With --source-lighting, show each street lamp's lens once, by the brighter of the near and far lamp draws (--no-lamp-ownership restores default)\n\
@@ -1981,7 +1996,7 @@ Display, world, capture, streaming & hardware:\n\
   --width W --height H --msaa 1|4 --no-vsync --far M --time-of-day H --weather KIND --weather-seed N --world-time S --moon-day D\n\
   --frames N --warmup N --drive-frames N --segments LIST (veg: the seven vegetation paths) --one-cascade 0|1|2 --out DIR --label NAME --capture --pace realtime|60hz|all-60hz|none --worst-frames N\n\
   --cache DIR --no-cache --no-street-world-cache --no-structures-cache --no-lawn-blades-cache --no-external --stream-threads N --stream-radius M --kit-threads N --upload-budget-mb MB --agent-density N\n\
-  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --no-cc0\n\
+  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --rough-mips --no-rough-mips --no-cc0\n\
   --no-rt-near-streets --no-street-asphalt-4k --no-street-sharp --no-street-bank-pbr --no-street-near-zone --no-smooth-carriageway\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
   --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --no-audio --audio-null\n\
@@ -2069,12 +2084,13 @@ Display, world, capture, streaming & hardware:\n\
         }
     }
     crate::quality::apply_dynamic_lighting(raw, &mut a);
-    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
-    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || a.look.lighting.path_trace || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
-    // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI unless kill-switched; off by default.
-    eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache));
-    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache));
-    eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(raw, a.look.radiance_cache || a.look.lighting.rt_gi));
+    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
+    let rt_pt_any = a.look.lighting.path_trace || a.look.lighting.pt_restir_di || a.look.lighting.sharc || a.look.lighting.restir_gi || a.look.lighting.pt_specular || a.look.lighting.pt_reference;
+    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || rt_pt_any || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
+    // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI/PT unless kill-switched; off by default.
+    eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
+    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
+    eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(raw, a.look.radiance_cache || a.look.lighting.rt_gi || rt_pt_any));
     // (`--shade-fix`, off by default; bundled with `--photoreal` unless `--no-shade-fix`) before any pipeline or the traced prop library is made.
     eo_render::shade_fix::set_enabled(quality::photoreal_shade_fix(raw, a.look.photoreal));
     // (`--lawn-mix`, `--lawn-kinds`, `--lawn-photoreal`, `--foliage-photoreal`; off by default on medium, enabled by `--play-look` via PlayGlobals)
@@ -2088,6 +2104,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::front_yard::set_frontage_paths_from_args(raw);
     eo_street::options::set_real_switchbacks_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
+    eo_render::pbr_pipeline::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
     // (`--light-balance`, off by default; bundled with `--photoreal` unless `--no-light-balance`) indirect light of the right amount and kind.
@@ -2310,6 +2327,18 @@ impl SubwayFlags {
 fn subway_flags() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     SubwayFlags::from_args(&args).apply();
+}
+
+/// Real surveyed Ferry Building architecture, walkable 200 m Great Nave interior,
+/// and Embarcadero corridor plaza furniture: enabled natively by default across
+/// every launch mode (`--play`, `--ui`, `--connect`, default window, `--shots`, `--bench`),
+/// while `--no-ferry-architecture`, `--no-ferry-interior`, and `--no-corridor-plaza-arch`
+/// cleanly disable each feature for parity and A/B timing.
+fn ferry_corridor_flags() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    eo_landmarks::features::set_ferry_architecture(last_switch_in(&args, "ferry-architecture").unwrap_or(true));
+    eo_landmarks::features::set_ferry_interior(last_switch_in(&args, "ferry-interior").unwrap_or(true));
+    eo_landmarks::features::set_corridor_plaza_arch(last_switch_in(&args, "corridor-plaza-arch").unwrap_or(true));
 }
 
 /// The last of `--<name>` and `--no-<name>` in `args`: on, off or not given.
@@ -2697,6 +2726,8 @@ pub struct World {
     /// the scene's vertices while it holds them: the clip bench's rides (`"ride"`).
     pub lift_defs: Vec<eo_player::LiftDef>,
     pub lift_cars: Option<std::sync::Mutex<lifts::LiftVisuals>>,
+    /// (`--ferry-architecture`) Live 4-face Ferry Building tower clock hands animated to `time_of_day`.
+    pub ferry_clock: Option<std::sync::Mutex<ferry_clock::FerryClockVisuals>>,
     pub house_vertex_base: usize,
     pub house: Option<Arc<house::House>>,
     pub park: Option<Arc<park::Preview>>,
@@ -4227,7 +4258,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut russian_hill_plants = Vec::new();
     let mut fillmore_geary_plants = Vec::new();
     let mut landmark_solids = None;
-    let (mut lift_defs, mut lift_cars) = (vec![], None);
+    let (mut lift_defs, mut lift_cars, mut ferry_clock) = (vec![], None, None);
     let landmarks = if let Some(mut set) = landmark_set {
         let _ = landmark_wait_ms;
         // (the park's own structures are its ground's collision: solids.rs)
@@ -4407,6 +4438,17 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 scene.vertices[at as usize..at as usize + v.len()].copy_from_slice(&v);
             }
         }
+        // (`--ferry-architecture`) Live 4-face Ferry Building clock hands synchronized to initial `args.time_of_day`
+        // before GPU upload so every mode (`play`, `net`, `--shots`, `--clip`, `--bench`) starts on exact time.
+        ferry_clock = lm
+            .ferry_clock_hands
+            .and_then(|(at, count)| ferry_clock::FerryClockVisuals::new(&scene.vertices, at, count, lm.ferry_base_y))
+            .map(std::sync::Mutex::new);
+        if let Some(Ok(mut clock)) = ferry_clock.as_ref().map(|c| c.lock())
+            && let Some((at, v)) = clock.update(args.time_of_day)
+        {
+            scene.vertices[at as usize..at as usize + v.len()].copy_from_slice(&v);
+        }
         Some(Arc::new(lm))
     } else {
         None
@@ -4540,7 +4582,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if args.shader_lab {
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
@@ -4661,6 +4703,8 @@ fn cc0_res_flags() -> Result<()> {
         match a[i].as_str() {
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--rough-mips" => eo_assets::cc0::set_rough_mips(true),
+            "--no-rough-mips" => eo_assets::cc0::set_rough_mips(false),
             "--cc0-res" => {
                 i += 1;
                 let v = a.get(i).ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;
@@ -4847,6 +4891,9 @@ fn main() -> Result<()> {
     // initialized before `net::intercept`, `play::intercept`, `ui::run`, and `parse_args()` so every mode
     // opens the street stairwells, builds the station deck/lifts/conveyors, and loads the baked art.
     subway_flags();
+    // Surveyed Ferry Building Beaux-Arts architecture, walkable Great Nave interior, live clock, and
+    // Embarcadero plaza furniture: natively on by default across all modes, with `--no-*` kill switches.
+    ferry_corridor_flags();
     let process_start = Instant::now();
     startup::set_process_start(process_start);
     // `--connect ADDR|local` (online: window, --net-bench, --net-capture), see net.rs.
@@ -5536,6 +5583,25 @@ mod tests {
             assert_eq!(off.look.water_features, base & !bit);
             assert_eq!(on.look.water_features, base | bit);
             assert!(off.look.wave_optics && on.look.wave_optics);
+        }
+    }
+
+    #[test]
+    fn bubble_preview_in_play_and_captures_is_opt_in() {
+        crate::ui::census_parse("--water-bubbles").unwrap();
+        crate::ui::census_parse("--no-water-bubbles").unwrap();
+        for (switches, expected) in [
+            (vec![], false),
+            (vec!["--water-bubbles"], true),
+            (vec!["--water-bubbles", "--no-water-bubbles"], false),
+        ] {
+            let mut raw = switches.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let capture = super::parse_args_from(&raw).unwrap();
+            raw.insert(0, "--play".into());
+            let play = crate::play::parse_play_for_test(&raw).unwrap();
+            for args in [capture, play] {
+                assert_eq!(args.look.water_features & eo_render::water::FEAT_BUBBLES != 0, expected);
+            }
         }
     }
 

@@ -134,37 +134,34 @@ pub const P_PARK_BOTANICAL: u32 = 1 << 27;
 pub const P_SURFACE_TAG_SHIFT: u32 = 28;
 pub const P_SURFACE_TAG_MASK: u32 = 0xf << P_SURFACE_TAG_SHIFT;
 
-pub const SURFACE_TAG_GENERIC: u32 = 0;
-pub const SURFACE_TAG_PAINTED_METAL: u32 = 1;
-pub const SURFACE_TAG_BARE_METAL: u32 = 2;
-pub const SURFACE_TAG_CAST_IRON: u32 = 3;
-pub const SURFACE_TAG_EMISSIVE_GLASS: u32 = 4;
-pub const SURFACE_TAG_FABRIC: u32 = 5;
-pub const SURFACE_TAG_WOOD: u32 = 6;
-pub const SURFACE_TAG_FOLIAGE: u32 = 7;
-pub const SURFACE_TAG_SOIL_MULCH: u32 = 8;
-pub const SURFACE_TAG_STONE_CONCRETE: u32 = 9;
-pub const SURFACE_TAG_GLASS_BLOCK: u32 = 10;
+pub const SURFACE_TAG_GENERIC: u32 = eo_assets::material_tags::SurfaceTag::Generic as u32;
+pub const SURFACE_TAG_PAINTED_METAL: u32 = eo_assets::material_tags::SurfaceTag::PaintedMetal as u32;
+pub const SURFACE_TAG_BARE_METAL: u32 = eo_assets::material_tags::SurfaceTag::BareMetal as u32;
+pub const SURFACE_TAG_CAST_IRON: u32 = eo_assets::material_tags::SurfaceTag::CastIron as u32;
+pub const SURFACE_TAG_EMISSIVE_GLASS: u32 = eo_assets::material_tags::SurfaceTag::EmissiveGlass as u32;
+pub const SURFACE_TAG_FABRIC: u32 = eo_assets::material_tags::SurfaceTag::Fabric as u32;
+pub const SURFACE_TAG_WOOD: u32 = eo_assets::material_tags::SurfaceTag::Wood as u32;
+pub const SURFACE_TAG_FOLIAGE: u32 = eo_assets::material_tags::SurfaceTag::Foliage as u32;
+pub const SURFACE_TAG_SOIL_MULCH: u32 = eo_assets::material_tags::SurfaceTag::SoilMulch as u32;
+pub const SURFACE_TAG_STONE_CONCRETE: u32 = eo_assets::material_tags::SurfaceTag::StoneConcrete as u32;
+pub const SURFACE_TAG_GLASS_BLOCK: u32 = eo_assets::material_tags::SurfaceTag::GlassBlock as u32;
+pub const SURFACE_TAG_BRONZE_COPPER: u32 = eo_assets::material_tags::SurfaceTag::BronzeCopper as u32;
+pub const SURFACE_TAG_RUSTED_METAL: u32 = eo_assets::material_tags::SurfaceTag::RustedMetal as u32;
+pub const SURFACE_TAG_BRICK: u32 = eo_assets::material_tags::SurfaceTag::Brick as u32;
+pub const SURFACE_TAG_STUCCO_PLASTER: u32 = eo_assets::material_tags::SurfaceTag::StuccoPlaster as u32;
+pub const SURFACE_TAG_RUBBER_PLASTIC: u32 = eo_assets::material_tags::SurfaceTag::RubberPlastic as u32;
 
 /// Parse a glTF material's semantic `:tag` suffix (e.g. `lamp_painted_metal:painted-metal`,
-/// `patio_umbrella_canvas:fabric`, `grate_bark_mulch:organic-mulch`) into its 4-bit tag ID.
+/// `lamp_collar:bronze:aged`, `patio_umbrella_canvas:fabric`) into its 4-bit tag ID
+/// via the shared Earth-wide `eo_assets::material_tags` registry.
 pub fn surface_tag_for_material(name: &str) -> u32 {
-    if !name.contains(':') {
-        return SURFACE_TAG_GENERIC;
-    }
-    match name.rsplit(':').next().unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "painted-metal" | "enamel" | "powder-coat" => SURFACE_TAG_PAINTED_METAL,
-        "metal" | "metallic" | "bare-metal" | "chrome" | "stainless" | "zinc" | "brass" | "copper" | "bronze" | "aluminum" | "aluminium" => SURFACE_TAG_BARE_METAL,
-        "cast-iron" | "iron" | "steel" => SURFACE_TAG_CAST_IRON,
-        "emissive-glass" | "lamp-glass" | "glass" | "clear-glass" | "frosted-glass" | "window-glass" => SURFACE_TAG_EMISSIVE_GLASS,
-        "fabric" | "canvas" | "awning" | "cloth" => SURFACE_TAG_FABRIC,
-        "wood" | "timber" => SURFACE_TAG_WOOD,
-        "foliage" | "leaf" | "leaves" | "plant" => SURFACE_TAG_FOLIAGE,
-        "soil" | "organic-mulch" | "mulch" | "dirt" | "bark-mulch" => SURFACE_TAG_SOIL_MULCH,
-        "concrete" | "stone" | "granite" | "masonry" | "sandstone" => SURFACE_TAG_STONE_CONCRETE,
-        "glass-block" | "glassblock" => SURFACE_TAG_GLASS_BLOCK,
-        _ => SURFACE_TAG_GENERIC,
-    }
+    eo_assets::material_tags::parse_material_tags(name).surface.id()
+}
+
+/// Parse an optional wear modifier (`:clean`, `:aged`, `:rusty`) into `0..=3`
+/// (`0 = auto outdoor`, `1 = clean/new`, `2 = aged/weathered`, `3 = rusty/heavy`).
+pub fn wear_tier_for_material(name: &str) -> u32 {
+    eo_assets::material_tags::parse_material_tags(name).wear.id()
 }
 
 /// Encode a 4-bit semantic surface tag ID into `PropMaterial.flags` bits `28..31`.
@@ -257,6 +254,72 @@ fn pack_n(n: [f32; 3]) -> [i8; 4] {
 
 fn uv16(u: f32, v: f32) -> [u16; 2] {
     [(u.clamp(0.0, 1.0) * 65535.0).round() as u16, (v.clamp(0.0, 1.0) * 65535.0).round() as u16]
+}
+
+/// Map a pair of metric UV coordinates into `[0, 1]` at `1.0 UV = 1.0 m` without clamping
+/// distortion or backwards wrapping inside `Unorm16x2`.
+pub(crate) fn metric_uv_span(a: f32, b: f32) -> (f32, f32) {
+    let lo = a.min(b);
+    let hi = a.max(b);
+    let span = hi - lo;
+    if span <= 1e-6 {
+        let m = lo.rem_euclid(1.0);
+        return (m, m);
+    }
+    if span <= 1.0 {
+        let base = lo.floor();
+        let shift = if hi - base <= 1.0 { base } else { lo };
+        (a - shift, b - shift)
+    } else {
+        ((a - lo) / span, (b - lo) / span)
+    }
+}
+
+/// Fit three raw metric coordinates of a triangle into `[0, 1]` at `1.0 UV = 1.0 m`
+/// without backwards wrapping across integer boundaries or clamping large triangles.
+fn fit_metric_tri_axis(vals: [f32; 3]) -> [f32; 3] {
+    let lo = vals[0].min(vals[1]).min(vals[2]);
+    let hi = vals[0].max(vals[1]).max(vals[2]);
+    let span = hi - lo;
+    if span <= 1e-6 {
+        let m = lo.rem_euclid(1.0);
+        return [m, m, m];
+    }
+    if span <= 1.0 {
+        let base = lo.floor();
+        let shift = if hi - base <= 1.0 { base } else { lo };
+        [vals[0] - shift, vals[1] - shift, vals[2] - shift]
+    } else {
+        [(vals[0] - lo) / span, (vals[1] - lo) / span, (vals[2] - lo) / span]
+    }
+}
+
+/// Uniform metric tri-planar box UVs (`1.0 UV = 1.0 m`) encoded as `Unorm16x2` for one triangle.
+fn triplanar_tri_uvs(p: [[f32; 3]; 3], n_hint: [f32; 3]) -> [[u16; 2]; 3] {
+    let e1 = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+    let e2 = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+    let fnrm = [
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+    ];
+    let flen2 = fnrm[0] * fnrm[0] + fnrm[1] * fnrm[1] + fnrm[2] * fnrm[2];
+    let n = if flen2 > 1e-12 { fnrm } else { n_hint };
+    let (ax, ay, az) = (n[0].abs(), n[1].abs(), n[2].abs());
+    let (raw_u, raw_v) = if ax >= ay && ax >= az {
+        ([p[0][2], p[1][2], p[2][2]], [p[0][1], p[1][1], p[2][1]])
+    } else if ay >= az {
+        ([p[0][0], p[1][0], p[2][0]], [p[0][2], p[1][2], p[2][2]])
+    } else {
+        ([p[0][0], p[1][0], p[2][0]], [p[0][1], p[1][1], p[2][1]])
+    };
+    let us = fit_metric_tri_axis(raw_u);
+    let vs = fit_metric_tri_axis(raw_v);
+    let mut out = [uv16(us[0], vs[0]), uv16(us[1], vs[1]), uv16(us[2], vs[2])];
+    if out.iter().all(|&uv| uv == [0, 0]) {
+        out = [uv16(0.25, 0.25), uv16(0.5, 0.25), uv16(0.25, 0.5)];
+    }
+    out
 }
 
 impl Builder {
@@ -384,6 +447,285 @@ impl Builder {
         self.vert([c[0] - w / 2.0, c[1] + h / 2.0, c[2]], n, [uv[0], uv[3]], col, m);
         self.tri(cut, b, b + 1, b + 2);
         self.tri(cut, b, b + 2, b + 3);
+    }
+
+    /// Cook-time geometric curvature + crevice AO bake into `PropVertex.normal[3]` (`snorm8`:
+    /// `+1..+127` convex ridge/bevel/rim, `-1..-127` concave groove/crevice, `0` flat/off)
+    /// and metric tri-planar box UV fill for any remaining all-zero-UV opaque solid triangles.
+    /// Strictly a no-op when both `--edge-bevel` and `--smooth-uv` are off.
+    pub(crate) fn bake_solid_prop_mesh(&mut self, materials: Option<&[PropMaterial]>) {
+        if !(crate::pbr_pipeline::edge_bevel()
+            || crate::pbr_pipeline::smooth_uv()
+            || crate::pbr_pipeline::tag_materials())
+        {
+            return;
+        }
+        if self.opaque.len() < 3 || self.v.is_empty() {
+            return;
+        }
+        use glam::Vec3;
+        use std::collections::HashMap;
+
+        // Material flags that must keep `normal[3]` untouched (foliage/cutout/meadow/lens/glass/plates).
+        const SKIP_CURV_FLAGS: u32 = P_LEAF
+            | P_CUT
+            | P_LENS
+            | P_PED_HAND
+            | P_PED_WALK
+            | P_PLATE
+            | P_LAMP_GLOW
+            | P_PARK_BOTANICAL
+            | crate::props_lib2::P_CROWN
+            | crate::authored::F_GLASS
+            | (1 << 18) // P_MEADOW
+            | (1 << 21); // P_BLADE_PBR
+
+        let nv = self.v.len();
+        let mut skip = vec![false; nv];
+        for &idx in &self.cut {
+            if let Some(s) = skip.get_mut(idx as usize) {
+                *s = true;
+            }
+        }
+        let mut any_eligible = false;
+        for (i, v) in self.v.iter().enumerate() {
+            if skip[i] || v.normal[3] != 0 || v.color[3] < 255 || v.pad != 0 {
+                skip[i] = true;
+                continue;
+            }
+            if let Some(mats) = materials {
+                if let Some(mat) = mats.get(v.material as usize) {
+                    if (mat.flags & SKIP_CURV_FLAGS) != 0
+                        || matches!(
+                            surface_tag_of(mat.flags),
+                            SURFACE_TAG_FOLIAGE | SURFACE_TAG_EMISSIVE_GLASS | SURFACE_TAG_GLASS_BLOCK
+                        )
+                        || ((mat.flags & !P_SURFACE_TAG_MASK) == 0 && mat.params[0] <= 0.12 && mat.params[1] < 0.01)
+                    {
+                        skip[i] = true;
+                        continue;
+                    }
+                }
+            }
+            any_eligible = true;
+        }
+        if !any_eligible {
+            return;
+        }
+
+        // 1. Weld eligible opaque vertices on a 0.5 mm grid so split hard-edge seams see neighbors.
+        let mut weld_map: HashMap<[i32; 3], u32> = HashMap::with_capacity(nv);
+        let mut vert_node = vec![u32::MAX; nv];
+        let mut node_pos: Vec<Vec3> = Vec::new();
+        let mut node_pos_n: Vec<u32> = Vec::new();
+        let mut node_n_sum: Vec<Vec3> = Vec::new();
+        let mut node_n_cnt: Vec<u32> = Vec::new();
+        let mut edges: Vec<(u32, u32)> = Vec::with_capacity(self.opaque.len() * 2);
+
+        let decode_n = |n: [i8; 4]| -> Vec3 {
+            Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32).normalize_or_zero()
+        };
+
+        let mut referenced = vec![false; nv];
+        for tri in self.opaque.chunks_exact(3) {
+            let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if a >= nv || b >= nv || c >= nv || skip[a] || skip[b] || skip[c] {
+                continue;
+            }
+            let mut w = [0u32; 3];
+            for (slot, &vi) in [a, b, c].iter().enumerate() {
+                let mut wid = vert_node[vi];
+                if wid == u32::MAX {
+                    let p = self.v[vi].pos;
+                    let key = [
+                        (p[0] * 2000.0).round() as i32,
+                        (p[1] * 2000.0).round() as i32,
+                        (p[2] * 2000.0).round() as i32,
+                    ];
+                    wid = *weld_map.entry(key).or_insert_with(|| {
+                        let id = node_pos.len() as u32;
+                        node_pos.push(Vec3::ZERO);
+                        node_pos_n.push(0);
+                        node_n_sum.push(Vec3::ZERO);
+                        node_n_cnt.push(0);
+                        id
+                    });
+                    vert_node[vi] = wid;
+                }
+                if !referenced[vi] {
+                    referenced[vi] = true;
+                    let id = wid as usize;
+                    node_pos[id] += Vec3::from(self.v[vi].pos);
+                    node_pos_n[id] += 1;
+                    let vn = decode_n(self.v[vi].normal);
+                    if vn.length_squared() > 0.25 {
+                        node_n_sum[id] += vn;
+                        node_n_cnt[id] += 1;
+                    }
+                }
+                w[slot] = wid;
+            }
+            for &(u, v) in &[(w[0], w[1]), (w[1], w[2]), (w[2], w[0])] {
+                if u != v {
+                    edges.push((u, v));
+                    edges.push((v, u));
+                }
+            }
+        }
+
+        let nw = node_pos.len();
+        if nw >= 2 && !edges.is_empty() {
+            let mut node_n = vec![Vec3::ZERO; nw];
+            let mut node_valid = vec![false; nw];
+            let mut node_spread = vec![0.0f32; nw];
+            for id in 0..nw {
+                if node_pos_n[id] > 0 {
+                    node_pos[id] /= node_pos_n[id] as f32;
+                }
+                if node_n_cnt[id] > 0 {
+                    let mean_len = node_n_sum[id].length() / node_n_cnt[id] as f32;
+                    node_spread[id] = (1.0 - mean_len).max(0.0);
+                    if mean_len >= 0.25 {
+                        node_n[id] = node_n_sum[id].normalize();
+                        node_valid[id] = true;
+                    }
+                }
+            }
+
+            edges.sort_unstable();
+            edges.dedup();
+
+            // 2. Signed discrete curvature across deduplicated adjacent welded edges.
+            let mut node_curv = vec![0i8; nw];
+            let mut start = 0usize;
+            while start < edges.len() {
+                let w = edges[start].0 as usize;
+                let mut end = start + 1;
+                while end < edges.len() && edges[end].0 as usize == w {
+                    end += 1;
+                }
+                if node_valid[w] {
+                    let pw = node_pos[w];
+                    let nw_v = node_n[w];
+                    let spread = node_spread[w];
+                    let mut sum = 0.0f32;
+                    let mut cnt = 0u32;
+                    let mut k_min = 0.0f32;
+                    let mut k_max = 0.0f32;
+                    for &(_, u_u32) in &edges[start..end] {
+                        let u = u_u32 as usize;
+                        let delta = node_pos[u] - pw;
+                        let dist = delta.length();
+                        if dist < 1e-4 {
+                            continue;
+                        }
+                        let e = delta / dist;
+                        let c_pos = -delta.dot(nw_v) / dist;
+                        let c_edge = if c_pos.abs() < 1e-3 && spread < 0.05 {
+                            0.0
+                        } else {
+                            let c_nrm = if node_valid[u] {
+                                0.5 * (node_n[u] - nw_v).dot(e)
+                            } else {
+                                c_pos
+                            };
+                            0.55 * c_pos + 0.45 * c_nrm
+                        };
+                        sum += c_edge;
+                        cnt += 1;
+                        k_min = k_min.min(c_edge);
+                        k_max = k_max.max(c_edge);
+                    }
+                    if cnt > 0 {
+                        let mean = sum / cnt as f32;
+                        let conc = (-k_min).max(0.0);
+                        let conv = k_max.max(0.0);
+                        let dom = if conc >= conv * 0.85 && conc > 0.08 { -conc } else { conv };
+                        let val = 0.45 * mean + 0.55 * dom;
+                        let q = if val > 0.10 {
+                            ((val - 0.10) * 2.2).min(1.0)
+                        } else if val < -0.06 {
+                            -((-val - 0.06) * 2.4).min(1.0)
+                        } else {
+                            0.0
+                        };
+                        if q != 0.0 {
+                            node_curv[w] = (q * 127.0).round().clamp(-127.0, 127.0) as i8;
+                        }
+                    }
+                }
+                start = end;
+            }
+
+            for vi in 0..nv {
+                let wid = vert_node[vi];
+                if wid != u32::MAX && !skip[vi] {
+                    self.v[vi].normal[3] = node_curv[wid as usize];
+                }
+            }
+        }
+
+        // 3. Metric auto-UV fill for any remaining all-zero-UV untextured solid opaque triangles.
+        let was_zero: Vec<bool> = self.v.iter().map(|v| v.uv == [0, 0]).collect();
+        let mut assigned = vec![false; nv];
+        // Protect any vertex belonging to an authored non-zero-UV triangle from in-place UV edits.
+        for tri in self.opaque.chunks_exact(3) {
+            let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if a >= nv || b >= nv || c >= nv {
+                continue;
+            }
+            if !(was_zero[a] && was_zero[b] && was_zero[c]) {
+                assigned[a] = true;
+                assigned[b] = true;
+                assigned[c] = true;
+            }
+        }
+        let mut split_map: HashMap<(u32, [u16; 2]), u32> = HashMap::new();
+        let tri_count = self.opaque.len() / 3;
+        for ti in 0..tri_count {
+            let base = ti * 3;
+            let ids = [self.opaque[base], self.opaque[base + 1], self.opaque[base + 2]];
+            let (a, b, c) = (ids[0] as usize, ids[1] as usize, ids[2] as usize);
+            if a >= nv || b >= nv || c >= nv || skip[a] || skip[b] || skip[c] {
+                continue;
+            }
+            if !(was_zero[a] && was_zero[b] && was_zero[c]) {
+                continue;
+            }
+            if let Some(mats) = materials {
+                let untextured = [a, b, c].into_iter().all(|k| {
+                    mats.get(self.v[k].material as usize)
+                        .is_none_or(|m| (m.flags & P_TEX) == 0 && m.params[3] == 0.0)
+                });
+                if !untextured {
+                    continue;
+                }
+            }
+            let p = [self.v[a].pos, self.v[b].pos, self.v[c].pos];
+            let nh = [
+                self.v[a].normal[0] as f32 + self.v[b].normal[0] as f32 + self.v[c].normal[0] as f32,
+                self.v[a].normal[1] as f32 + self.v[b].normal[1] as f32 + self.v[c].normal[1] as f32,
+                self.v[a].normal[2] as f32 + self.v[b].normal[2] as f32 + self.v[c].normal[2] as f32,
+            ];
+            let uvs = triplanar_tri_uvs(p, nh);
+            for j in 0..3 {
+                let orig = ids[j];
+                let oi = orig as usize;
+                let uv = uvs[j];
+                if !assigned[oi] {
+                    self.v[oi].uv = uv;
+                    assigned[oi] = true;
+                } else if self.v[oi].uv != uv {
+                    let new_id = *split_map.entry((orig, uv)).or_insert_with(|| {
+                        let mut copy = self.v[oi];
+                        copy.uv = uv;
+                        self.v.push(copy);
+                        self.v.len() as u32 - 1
+                    });
+                    self.opaque[base + j] = new_id;
+                }
+            }
+        }
     }
 }
 
@@ -798,6 +1140,15 @@ impl PropLibrary {
         if continuous {
             h.update(b"continuous-revolved-surfaces");
         }
+        if crate::pbr_pipeline::edge_bevel() {
+            h.update(b"edge-bevel-props-v2");
+        }
+        if crate::pbr_pipeline::smooth_uv() {
+            h.update(b"smooth-uv-curv-v1");
+        }
+        if crate::pbr_pipeline::tag_materials() {
+            h.update(b"tag-materials-v1");
+        }
         if eo_props::overhead::chinatown() {
             h.update(b"grant-lamp");
             h.update(eo_props::furniture::data::FURNITURE_JS_GZ);
@@ -898,12 +1249,28 @@ impl PropLibrary {
             h.update(wm.prop.sha256.as_bytes());
             h.update(wm.recessed.sha256.as_bytes());
         }
-        // Embarcadero hero street props (`embarcadero-props-v1.provenance.json`).
+        // Embarcadero & Ferry Building hero street props (`embarcadero-props-v1.provenance.json`).
         if let Some(emb) = eo_props::embarcadero_props::cached() {
-            h.update(b"embarcadero-props-v2-4k-tags");
+            h.update(b"embarcadero-props-v4-ferry-heroes-4k");
             h.update(emb.lamp.sha256.as_bytes());
             h.update(emb.cafe_patio.sha256.as_bytes());
             h.update(emb.tree_grate.sha256.as_bytes());
+            h.update(emb.great_seal.sha256.as_bytes());
+            h.update(emb.market_stall.sha256.as_bytes());
+            h.update(emb.departures_sign.sha256.as_bytes());
+            h.update(emb.bay_patio.sha256.as_bytes());
+            h.update(emb.bronze_plaque.sha256.as_bytes());
+            h.update(emb.gourmet_counter.sha256.as_bytes());
+            h.update(emb.bistro_set.sha256.as_bytes());
+        }
+        // Chinatown 4K hero dragon streetlight (`chinatown-props-v1.provenance.json`) when enabled.
+        if eo_props::overhead::chinatown()
+            && (crate::pbr_pipeline::tag_materials() || crate::look::shader_features().photoreal)
+        {
+            if let Some(lamp) = eo_props::overhead::cached_chinatown_lamp() {
+                h.update(b"chinatown-props-v1-4k-hero");
+                h.update(lamp.sha256.as_bytes());
+            }
         }
         // (`--vlog-street-assets`) SF street-vlog 4K hero props (`sf-vlog-props-v1.provenance.json`),
         // hashed strictly when requested so default `medium` keeps its `.eopl` cache key intact.
@@ -1260,7 +1627,8 @@ impl PropLibrary {
 
         let mut b = Builder::default();
         let mut meshes: Vec<GpuPropMesh> = vec![];
-        let finish = |b: &mut Builder, meshes: &mut Vec<GpuPropMesh>, all_v: &mut Vec<PropVertex>, all_i: &mut Vec<u32>| -> u32 {
+        let finish = |b: &mut Builder, materials: &[PropMaterial], meshes: &mut Vec<GpuPropMesh>, all_v: &mut Vec<PropVertex>, all_i: &mut Vec<u32>| -> u32 {
+            b.bake_solid_prop_mesh(Some(materials));
             let base_vertex = all_v.len() as i32;
             all_v.append(&mut b.v);
             let first = all_i.len() as u32;
@@ -1285,18 +1653,19 @@ impl PropLibrary {
         let set = |models: &mut Vec<GpuPropModel>, m: Model, meshes: [u32; 3], lod: [f32; 4], center: [f32; 3], radius: f32, cast: u32| {
             models[m as usize] = GpuPropModel { meshes: [meshes[0], meshes[1], meshes[2], NONE], lod, center, radius, cast: [cast, 0, 0, 0] };
         };
+        let bevel_on = crate::pbr_pipeline::edge_bevel();
         // Signal pole: unit height, scale.y = height (radii stay).
-        for sides in [12u32, 6] {
+        for (lod, sides) in [if bevel_on { 24u32 } else { 12 }, 6].into_iter().enumerate() {
             b.cylinder([0.0; 3], 0.0, 1.0, r_base, r_top, sides, grey, m_metal, true);
-            if sides == 12 {
+            if lod == 0 {
                 b.cylinder([0.0; 3], 0.0, 0.42 / 6.9, 0.26, 0.2, sides, grey, m_metal, true);
             }
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
         }
         let n = meshes.len() as u32;
         set(&mut models, Model::SignalPole, [n - 2, n - 1, n - 1], [40.0, 160.0, 400.0, 400.0], [0.0, 0.5, 0.0], 0.6, 2);
         // Mast arm: unit length along +x.
-        for sides in [8u32, 4] {
+        for sides in [if bevel_on { 24u32 } else { 8 }, 4] {
             let bb = b.v.len();
             b.cylinder([0.0; 3], 0.0, 1.0, 0.09, 0.06, sides, grey, m_metal, false);
             for v in &mut b.v[bb..] {
@@ -1306,7 +1675,7 @@ impl PropLibrary {
                 let [nx, ny, nz, w] = v.normal;
                 v.normal = [ny, nx, nz, w];
             }
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
         }
         let n = meshes.len() as u32;
         set(&mut models, Model::MastArm, [n - 2, n - 1, n - 1], [40.0, 160.0, 400.0, 400.0], [0.5, 0.0, 0.0], 0.6, 2);
@@ -1375,7 +1744,7 @@ impl PropLibrary {
                 }
             }
             if sig_head && lod == 0 {
-                finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+                finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
                 continue;
             }
             for (k, dy) in [0.35f32, 0.0, -0.35].into_iter().enumerate() {
@@ -1391,7 +1760,7 @@ impl PropLibrary {
                     b.tri(false, c, ring + i, ring + i + 1);
                 }
             }
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
         }
         let n = meshes.len() as u32;
         set(&mut models, Model::SignalHead, [n - 2, n - 1, n - 1], [45.0, 220.0, 400.0, 400.0], [0.0, 0.0, 0.0], 0.8, 1);
@@ -1417,10 +1786,10 @@ impl PropLibrary {
                 for t in g.indices.chunks_exact(3) {
                     b.tri(false, base + t[0], base + t[1], base + t[2]);
                 }
-                finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+                finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
                 b.cuboid([-w / 2.0, -h / 2.0, -d], [w / 2.0, h / 2.0, 0.0], dark, m_paint);
                 b.quad_z([0.0, 0.0, 0.003], fw.min(w), fh.min(h), [0.0, 1.0, 1.0, 0.0], white, mf, false);
-                finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+                finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
                 let n = meshes.len() as u32;
                 set(&mut models, Model::PedHead, [n - 2, n - 1, n - 1], [45.0, 120.0, 220.0, 220.0], [0.0, 0.0, -0.1], 0.4, 1);
             }
@@ -1428,16 +1797,16 @@ impl PropLibrary {
                 b.cuboid([-w / 2.0, -h / 2.0, -d], [w / 2.0, h / 2.0, 0.0], dark, m_paint);
                 b.quad_z([-w / 4.0, 0.0, 0.003], w / 2.0 - 0.04, h - 0.06, [0.0, 0.0, 1.0, 1.0], white, m_hand, false);
                 b.quad_z([w / 4.0, 0.0, 0.003], w / 2.0 - 0.04, h - 0.06, [0.0, 0.0, 1.0, 1.0], white, m_walk, false);
-                finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+                finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
                 let n = meshes.len() as u32;
                 set(&mut models, Model::PedHead, [n - 1, n - 1, n - 1], [45.0, 120.0, 220.0, 220.0], [0.0, 0.0, -0.1], 0.4, 1);
             }
         }
         // Sign post: the JS pipe (manifest shaft radius), unit height.
         let pipe = js.consts["signPostRadiusM"].as_f64().unwrap_or(0.03) as f32;
-        for sides in [10u32, 5] {
+        for sides in [if bevel_on { 24u32 } else { 10 }, 5] {
             b.cylinder([0.0; 3], 0.0, 1.0, pipe, pipe, sides, zinc, m_metal, true);
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
         }
         let n = meshes.len() as u32;
         set(&mut models, Model::SignPost, [n - 2, n - 1, n - 1], [35.0, 120.0, 180.0, 180.0], [0.0, 0.5, 0.0], 0.6, 1);
@@ -1448,7 +1817,7 @@ impl PropLibrary {
             b.cuboid([-0.5, -0.5, -0.003], [0.5, 0.5, 0.0], white, m_plate);
             let moved: Vec<u32> = b.opaque.drain(bb..).collect();
             b.cut.extend(moved);
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
         }
         let n = meshes.len() as u32;
         set(&mut models, Model::SignPlate, [n - 1, n - 1, n - 1], [60.0, 120.0, 180.0, 180.0], [0.0, 0.0, 0.0], 0.75, 1);
@@ -1523,7 +1892,7 @@ impl PropLibrary {
                         b.tri(true, base, base + 2, base + 3);
                     }
                 }
-                finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+                finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
             }
             let n = meshes.len() as u32;
             // JS street trees: near ring 120 m, window 260 m, far silhouettes beyond.
@@ -1546,16 +1915,16 @@ impl PropLibrary {
             match (near, far) {
                 (Some(nr), Some(fr)) => {
                     add_glb(nr.0, nr.1, &mut b, &mut materials);
-                    finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+                    finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
                     add_glb(fr.0, fr.1, &mut b, &mut materials);
-                    finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+                    finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
                     let n = meshes.len() as u32;
                     set(&mut models, Model::Palm, [n - 2, n - 1, n - 1], [120.0, 450.0, 450.0, 450.0], [0.0, 5.0, 0.0], 6.5, 3);
                 }
                 _ => {
                     // Proxy: a trunk; the JS draws palms only from the GLB (`installedOnly`).
                     b.cylinder([0.0; 3], 0.0, 1.0, 0.025, 0.02, 6, srgb_hex("#7a6a55"), m_paint, true);
-                    finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+                    finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
                     let n = meshes.len() as u32;
                     set(&mut models, Model::Palm, [n - 1, n - 1, n - 1], [450.0, 450.0, 450.0, 450.0], [0.0, 0.5, 0.0], 0.6, 2);
                 }
@@ -1608,7 +1977,7 @@ impl PropLibrary {
                 b.tri(false, s0, s0 + 1, s0 + 2);
                 b.tri(false, s0, s0 + 2, s0 + 3);
             }
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
         }
         let n = meshes.len() as u32;
         set(&mut models, Model::TactilePad, [n - 1, n - 1, n - 1], [60.0, 90.0, 120.0, 120.0], [0.0, 0.0, 0.0], 0.75, 0);
@@ -1630,11 +1999,11 @@ impl PropLibrary {
                 b.tri(true, base, base + 3, base + 2);
             };
             quad(&mut b, 0.5 + BASIN_FRINGE);
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
             quad(&mut b, 0.5);
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
             quad(&mut b, 0.5);
-            finish(&mut b, &mut meshes, &mut all_v, &mut all_i);
+            finish(&mut b, &materials, &mut meshes, &mut all_v, &mut all_i);
         }
         let n = meshes.len() as u32;
         set(&mut models, Model::TreeBasin, [n - 3, n - 2, n - 1], [35.0, 70.0, 110.0, 110.0], [0.0, 0.0, 0.0], (0.5 + BASIN_FRINGE) * std::f32::consts::SQRT_2, 0);
@@ -2684,8 +3053,10 @@ pub fn is_rt_tree_model(model: u32) -> bool {
 /// bike racks, news boxes, boats, yard fences/items/backs — skipping only flat ground pads/grass).
 pub fn is_rt_prop_model(model: u32) -> bool {
     use crate::props_lib2::{
-        BOAT_BASE, FERRY_CAFE_PATIO, GRANT_LAMP, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_BASE, OH_SIGN_BASE, SIGN_MODEL_BASE,
-        SIGNAL_LAMP_BASE, SIGNAL_LAMP_MODELS, SIGNAL_POLE_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE, yard_backs,
+        BOAT_BASE, FERRY_BAY_PATIO, FERRY_BISTRO_SET, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO, FERRY_DEPARTURES_SIGN,
+        FERRY_GOURMET_COUNTER, FERRY_MARKET_STALL, GRANT_LAMP, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_BASE,
+        OH_SIGN_BASE, SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_LAMP_MODELS, SIGNAL_POLE_BASE, YARD_BACK_BASE,
+        YARD_FENCE, YARD_ITEM_BASE, yard_backs,
     };
     use eo_props::Model as M;
     if is_rt_tree_model(model) {
@@ -2698,6 +3069,12 @@ pub fn is_rt_prop_model(model: u32) -> bool {
         || model == LAMP_EMBARCADERO
         || model == GRANT_LAMP
         || model == FERRY_CAFE_PATIO
+        || model == FERRY_MARKET_STALL
+        || model == FERRY_DEPARTURES_SIGN
+        || model == FERRY_BAY_PATIO
+        || model == FERRY_BRONZE_PLAQUE
+        || model == FERRY_GOURMET_COUNTER
+        || model == FERRY_BISTRO_SET
         || model == YARD_FENCE
         || (YARD_ITEM_BASE..YARD_BACK_BASE + yard_backs::COUNT).contains(&model)
     {
@@ -3116,9 +3493,10 @@ mod atlas_tests {
     #[test]
     fn rt_prop_and_tree_filters_cover_street_furniture_signs_boats_and_all_coastal_trees() {
         use crate::props_lib2::{
-            BOAT_BASE, EMBARCADERO_TREE_GRATE, FERRY_CAFE_PATIO, GRANT_LAMP, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_SIGN_BASE,
-            SIGN_MODEL_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
-            arbor_models::ARBOR_BASE,
+            BOAT_BASE, EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BISTRO_SET, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO,
+            FERRY_DEPARTURES_SIGN, FERRY_GOURMET_COUNTER, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, GRANT_LAMP,
+            LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_SIGN_BASE, SIGN_MODEL_BASE, YARD_BACK_BASE, YARD_FENCE,
+            YARD_ITEM_BASE, arbor_models::ARBOR_BASE,
             vegetation_models::{V_GARDEN, V_GARDEN_TREE, V_GARDEN_TREES, V_GRASS, V_SHRUB, V_TREE, V_TREES},
         };
         use eo_props::Model as M;
@@ -3144,6 +3522,13 @@ mod atlas_tests {
         assert!(!is_rt_tree_model(GRANT_LAMP));
         assert!(is_rt_prop_model(FERRY_CAFE_PATIO));
         assert!(!is_rt_prop_model(EMBARCADERO_TREE_GRATE));
+        assert!(!is_rt_prop_model(FERRY_GREAT_SEAL));
+        assert!(is_rt_prop_model(FERRY_MARKET_STALL));
+        assert!(is_rt_prop_model(FERRY_DEPARTURES_SIGN));
+        assert!(is_rt_prop_model(FERRY_BAY_PATIO));
+        assert!(is_rt_prop_model(FERRY_BRONZE_PLAQUE));
+        assert!(is_rt_prop_model(FERRY_GOURMET_COUNTER));
+        assert!(is_rt_prop_model(FERRY_BISTRO_SET));
         assert!(is_rt_prop_model(YARD_FENCE));
         assert!(is_rt_prop_model(YARD_ITEM_BASE));
         assert!(is_rt_prop_model(YARD_BACK_BASE));
@@ -3233,6 +3618,23 @@ mod atlas_tests {
         check("lampEmbarcadero", &emb.lamp, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS]);
         check("ferryCafePatio", &emb.cafe_patio, &[SURFACE_TAG_FABRIC, SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_SOIL_MULCH, SURFACE_TAG_FOLIAGE]);
         check("embarcaderoTreeGrate", &emb.tree_grate, &[SURFACE_TAG_CAST_IRON, SURFACE_TAG_SOIL_MULCH]);
+        check("ferryGreatSeal", &emb.great_seal, &[SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_BRONZE_COPPER]);
+        check("ferryMarketStall", &emb.market_stall, &[SURFACE_TAG_WOOD, SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_BARE_METAL, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FABRIC]);
+        check("ferryDeparturesSign", &emb.departures_sign, &[SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS]);
+        check("ferryBayPatio", &emb.bay_patio, &[SURFACE_TAG_WOOD, SURFACE_TAG_FABRIC, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON]);
+        check("ferryBronzePlaque", &emb.bronze_plaque, &[SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_STONE_CONCRETE]);
+        check("ferryGourmetCounter", &emb.gourmet_counter, &[SURFACE_TAG_WOOD, SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_BARE_METAL, SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FABRIC]);
+        check("ferryBistroSet", &emb.bistro_set, &[SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_FABRIC, SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FOLIAGE]);
+        // Verify `ferryDeparturesSign-v1.glb` LED screen anti-glare roughness (`interior2` C5: rough ~ 0.64, metal == 0).
+        let dep = read_glb(&repo, &emb.departures_sign).expect("read ferryDeparturesSign");
+        let (ow, oh, orm) = dep.maps[2].as_ref().expect("departures ORM");
+        let mid_y = oh / 2; // middle of LED display panel (`v in 0.14..0.72`)
+        let mid_x = ow / 2;
+        let o = (mid_y * ow + mid_x) * 3;
+        let led_r = orm[o + 1] as f32 / 255.0;
+        let led_m = orm[o + 2] as f32 / 255.0;
+        assert!(led_r >= 0.55 && led_r <= 0.76, "departures LED panel must be matte anti-glare (~0.64), got rough={led_r:.3}");
+        assert!(led_m <= 0.05, "departures LED panel must remain dielectric, got metal={led_m:.3}");
     }
 
     #[test]
@@ -3264,12 +3666,16 @@ mod atlas_tests {
 
     #[test]
     fn embarcadero_cooked_library_assigns_semantic_tags_and_hero_layers_with_zero_extra_meshes() {
-        use crate::props_lib2::{EMBARCADERO_TREE_GRATE, FERRY_CAFE_PATIO, LAMP_EMBARCADERO, LibExtras};
+        use crate::props_lib2::{
+            EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BISTRO_SET, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO,
+            FERRY_DEPARTURES_SIGN, FERRY_GOURMET_COUNTER, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, LAMP_EMBARCADERO,
+            LibExtras,
+        };
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let js = eo_props::JsProps::load().expect("js props");
         let extras = LibExtras { luminaires: true, ..Default::default() };
         let lib = PropLibrary::cook_full(&repo, &js, 0.30, &extras, [0.0; 4]).expect("cook library");
-        assert_eq!(lib.hero_pbr.len(), 3, "expected 3 Embarcadero hero PBR assets, got {}", lib.hero_pbr.len());
+        assert_eq!(lib.hero_pbr.len(), 10, "expected 10 Embarcadero/Ferry hero PBR assets, got {}", lib.hero_pbr.len());
         let check_model = |model_id: u32, want_hero_param: f32, want_tags: &[u32], require_glow: bool| {
             let model = lib.models[model_id as usize];
             assert_ne!(model.meshes[0], NONE, "model {model_id} missing LOD0 mesh");
@@ -3298,6 +3704,13 @@ mod atlas_tests {
         check_model(LAMP_EMBARCADERO, 1.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS], true);
         check_model(FERRY_CAFE_PATIO, 2.0, &[SURFACE_TAG_FABRIC, SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_SOIL_MULCH, SURFACE_TAG_FOLIAGE], false);
         check_model(EMBARCADERO_TREE_GRATE, 3.0, &[SURFACE_TAG_CAST_IRON, SURFACE_TAG_SOIL_MULCH], false);
+        check_model(FERRY_GREAT_SEAL, 4.0, &[SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_BRONZE_COPPER], false);
+        check_model(FERRY_MARKET_STALL, 5.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_BARE_METAL, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FABRIC], false);
+        check_model(FERRY_DEPARTURES_SIGN, 6.0, &[SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS], false);
+        check_model(FERRY_BAY_PATIO, 7.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_FABRIC, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON], false);
+        check_model(FERRY_BRONZE_PLAQUE, 8.0, &[SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_STONE_CONCRETE], false);
+        check_model(FERRY_GOURMET_COUNTER, 9.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_BARE_METAL, SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FABRIC], false);
+        check_model(FERRY_BISTRO_SET, 10.0, &[SURFACE_TAG_STONE_CONCRETE, SURFACE_TAG_FABRIC, SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS, SURFACE_TAG_FOLIAGE], false);
         // Verify `.eopl` cache serialization roundtrips `hero_pbr` intact.
         let tmp = std::env::temp_dir().join(format!("eo-props-lib-roundtrip-{}.eopl", std::process::id()));
         lib.write_cache(&tmp).expect("write eopl");
@@ -3305,6 +3718,24 @@ mod atlas_tests {
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(reloaded.hero_pbr, lib.hero_pbr);
         assert_eq!(reloaded.materials.len(), lib.materials.len());
+    }
+
+    #[test]
+    fn chinatown_dragon_lamp_4k_glb_semantic_tags_and_luminaire_socket() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let prop = eo_props::overhead::try_load_chinatown_lamp(&repo).expect("chinatown lamp provenance");
+        let g = read_glb(&repo, &prop).expect("verify SHA-256 and read lampGrantDragon-v1.glb");
+        assert!(g.positions.len() > 4000, "hero dragon lamp must carry detailed 3D geometry");
+        assert!(g.maps[0].is_some() && g.maps[1].is_some() && g.maps[2].is_some(), "4K albedo/normal/orm maps required");
+        assert_eq!(g.maps[0].as_ref().map(|(w, h, _)| (*w, *h)), Some((4096, 4096)));
+        let tags: std::collections::BTreeSet<u32> = g.parts.iter().map(|(n, _, _)| surface_tag_for_material(n)).collect();
+        for want in [SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS] {
+            assert!(tags.contains(&want), "lampGrantDragon missing surface tag {want} (got {tags:?})");
+        }
+        let sockets = luminaire_sockets(&glow_parts(&g));
+        assert_eq!(sockets.len(), 1, "expected 1 centered pagoda lantern glow socket");
+        let h_center = sockets[0].1[2];
+        assert!((h_center - 5.12).abs() < 0.05, "lantern glow height {h_center} must match LAMP_HEAD.column 5.12 m");
     }
 
     #[test]
@@ -3414,14 +3845,14 @@ mod atlas_tests {
             return;
         };
         let lib = PropLibrary::cook_full(&repo, &js, 0.30, &extras_on, [0.0; 4]).expect("cook vlog library");
-        assert_eq!(lib.hero_pbr.len(), 9, "expected 3 Embarcadero + 6 SF vlog hero PBR assets, got {}", lib.hero_pbr.len());
+        assert_eq!(lib.hero_pbr.len(), 16, "expected 10 Embarcadero + 6 SF vlog hero PBR assets, got {}", lib.hero_pbr.len());
         let slots: &[(u32, &eo_assets::vlog_props::VlogPropEntry, f32, &[u32])] = &[
-            (RECOLOGY_CART_CLUSTER, &vlog.recology_cart_cluster, 4.0f32, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON]),
-            (SF_GAMEWELL_BOX, &vlog.sf_gamewell_box, 5.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL, SURFACE_TAG_EMISSIVE_GLASS]),
-            (SF_KIOSK_JCDECAUX, &vlog.sf_kiosk_jcdecaux, 6.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL, SURFACE_TAG_EMISSIVE_GLASS]),
-            (SF_CAFE_PARKLET, &vlog.sf_cafe_parklet, 7.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_SOIL_MULCH, SURFACE_TAG_FOLIAGE, SURFACE_TAG_EMISSIVE_GLASS]),
-            (SF_AWSS_HYDRANT, &vlog.sf_awss_hydrant, 8.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BARE_METAL]),
-            (SF_BIGBELLY_BIN, &vlog.sf_bigbelly_bin, 9.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS]),
+            (RECOLOGY_CART_CLUSTER, &vlog.recology_cart_cluster, 11.0f32, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON]),
+            (SF_GAMEWELL_BOX, &vlog.sf_gamewell_box, 12.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_KIOSK_JCDECAUX, &vlog.sf_kiosk_jcdecaux, 13.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BRONZE_COPPER, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_CAFE_PARKLET, &vlog.sf_cafe_parklet, 14.0, &[SURFACE_TAG_WOOD, SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_SOIL_MULCH, SURFACE_TAG_FOLIAGE, SURFACE_TAG_EMISSIVE_GLASS]),
+            (SF_AWSS_HYDRANT, &vlog.sf_awss_hydrant, 15.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_BRONZE_COPPER]),
+            (SF_BIGBELLY_BIN, &vlog.sf_bigbelly_bin, 16.0, &[SURFACE_TAG_PAINTED_METAL, SURFACE_TAG_BARE_METAL, SURFACE_TAG_CAST_IRON, SURFACE_TAG_EMISSIVE_GLASS]),
         ];
         for &(slot, entry, want_hero_param, want_tags) in slots {
             let prop = eo_props::data::StreetProp {
@@ -3480,7 +3911,7 @@ mod atlas_tests {
             return;
         };
         let lib = PropLibrary::cook_full(&repo, &js, 0.30, &extras_on, [0.0; 4]).expect("cook 4k props library");
-        assert_eq!(lib.hero_pbr.len(), 13, "expected 3 Embarcadero + 10 4K street props, got {}", lib.hero_pbr.len());
+        assert_eq!(lib.hero_pbr.len(), 20, "expected 10 Embarcadero + 10 4K street props, got {}", lib.hero_pbr.len());
         let slots: &[(&str, eo_props::Model)] = &[
             ("transitShelter", eo_props::Model::TransitShelter),
             ("bench", eo_props::Model::Bench),

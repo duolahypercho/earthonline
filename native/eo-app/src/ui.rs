@@ -870,6 +870,8 @@ impl Flags {
                 "--water-waves" | "--no-water-waves" => args.look.water_waves = s == "--water-waves",
                 "--wave-optics" | "--no-wave-optics" => args.look.wave_optics = s == "--wave-optics",
                 "--liquid-micro" | "--no-liquid-micro" => args.look.liquid_micro = s == "--liquid-micro",
+                "--water-bubbles" => args.look.water_features |= eo_render::water::FEAT_BUBBLES,
+                "--no-water-bubbles" => args.look.water_features &= !eo_render::water::FEAT_BUBBLES,
                 "--aerial-ocean" => args.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
                 "--no-aerial-ocean" => args.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
                 "--no-settings-apply" => {} // read by `settings_apply`
@@ -1053,7 +1055,9 @@ impl Flags {
                 flag if crate::kit_look_switch(flag) => {} // `--stucco-variety`, `--wall-palette-v2`
                 flag if crate::street_geometry_switch(flag) => {} // `--no-road-seams`, `--no-street-ground`, `--one-ground`, ...
                 s if eo_render::street_render::SWITCHES.contains(&s) => {} // read by eo-render (street_render.rs)
-                "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
+                "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
+                s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
+                s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
                 "--cc0-res" => {
                     val()?;
                 }
@@ -1120,6 +1124,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let cmaa2 = wanted.sky.cmaa2;
     let aniso_16x = start.aniso_16x;
     let procedural_aa = start.procedural_aa && wanted.procedural_aa;
+    let z_stabilize = start.z_stabilize && wanted.z_stabilize;
     let taa_polish = start.sky.taa_polish && wanted.sky.taa_polish;
     let rcas = start.sky.rcas && wanted.sky.rcas;
     let auto_exposure_v2 = start.sky.auto_exposure_v2 && wanted.sky.auto_exposure_v2;
@@ -1154,6 +1159,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.sky.cmaa2 = cmaa2;
     out.aniso_16x = aniso_16x;
     out.procedural_aa = procedural_aa;
+    out.z_stabilize = z_stabilize;
     out.sky.taa_polish = taa_polish;
     out.sky.rcas = rcas;
     out.sky.auto_exposure_v2 = auto_exposure_v2;
@@ -1333,6 +1339,7 @@ pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
+    eo_render::pbr_pipeline::set_from_args(&flags.raw);
     eo_props::vlog_street_props::set_from_args(&flags.raw);
     eo_assets::street_props_4k::set_from_args(&flags.raw);
     eo_render::front_yard::set_frontage_paths_from_args(&flags.raw);

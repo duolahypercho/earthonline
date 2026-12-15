@@ -17,10 +17,22 @@ impl Vehicle {
         };
         // Even on a bridge above a tidal channel the body stays entirely dry.
         let half_span = 0.5 * specs.length.hypot(specs.width).hypot(specs.height);
-        if f64::from(centre.y) > water + half_span {
+        let env = world.water_motion.as_ref().filter(|w| w.rigid && !world.ground.inland_water(centre.x.into(), centre.z.into()));
+        let waves = env.and_then(|e| e.waves.as_ref());
+        // Skip dry and elevated vehicles before touching the wave grids.
+        if f64::from(centre.y) > water + half_span + if waves.is_some() { 5.0 } else { 0.0 } {
             self.flood_ticks = self.flood_ticks.saturating_sub(1);
             return false;
         }
+        let sea = waves.map(|w| w.sea.at(w.time));
+        let surface_at = |point: Vector| {
+            let p = glam::DVec3::from_array(point.to_array().map(f64::from));
+            let (floor, still) = world.ground.water_column(p.x, p.z)?;
+            let flow = env.map_or_else(crate::water::Flow::default, |e| {
+                e.sample(sea.as_ref(), waves.map_or(0.0, |w| w.time), p, floor, still)
+            });
+            Some((still + flow.height, Vector::from_array(flow.velocity.as_vec3().to_array())))
+        };
         let rotation = *car.rotation();
         let dt = tuning::FIXED_STEP_S as f32;
         let g = tuning::GRAVITY_MPS2 as f32;
@@ -42,7 +54,7 @@ impl Vehicle {
                             -height * 0.28,
                             lz * specs.length as f32 + u * specs.com_offset_z as f32,
                         );
-                let Some((_, surface)) = world.ground.water_column(point.x.into(), point.z.into())
+                let Some((surface, flow)) = surface_at(point)
                 else {
                     continue;
                 };
@@ -56,7 +68,7 @@ impl Vehicle {
                 // The centre of pressure rises as the column immerses. Acting
                 // at the bottom of a fully wet hull makes it overturn in still water.
                 let pressure = point + rotation * Vector::Y * ((0.35 * fraction - 0.17) * height);
-                let velocity = car.velocity_at_point(pressure);
+                let velocity = car.velocity_at_point(pressure) - flow;
                 // Bounded quadratic drag at each corner also damps pitch and roll.
                 let drag = (0.75 * fraction * dt * velocity.length()).min(0.24) * mass * 0.25;
                 let impulse = Vector::Y * (max_buoyancy * 0.25 * fraction * dt) - velocity * drag;
@@ -69,9 +81,6 @@ impl Vehicle {
             self.flood_ticks = self.flood_ticks.saturating_sub(1);
         }
         let intake = centre + rotation * Vector::new(0.0, height * 0.06, specs.front_axle_z as f32);
-        world
-            .ground
-            .water_column(intake.x.into(), intake.z.into())
-            .is_some_and(|(_, surface)| surface >= f64::from(intake.y))
+        surface_at(intake).is_some_and(|(surface, _)| surface >= f64::from(intake.y))
     }
 }

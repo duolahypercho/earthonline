@@ -423,9 +423,15 @@ fn sky_cine_film(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, t: vec3<f32>, at: f32
     }
     let b = cross(n, t);
     let h = normalize(l + v);
+    let nh = dot(n, h);
+// sf:ONE_BRDF+
+    let d = brdf_d_ggx_aniso(nh, dot(t, h), dot(b, h), at, ab);
+    let vis = brdf_v_smith_aniso(nv, nl, dot(t, v), dot(b, v), dot(t, l), dot(b, l), at, ab);
+    let f = brdf_f_schlick(max(dot(v, h), 0.0), vec3<f32>(SKY_CINE_STREAK_F0)).x;
+    return f * d * vis * nl;
+// sf:ONE_BRDF-
     let th = dot(t, h) / at;
     let bh = dot(b, h) / ab;
-    let nh = dot(n, h);
     let dd = th * th + bh * bh + nh * nh;
     let d = 1.0 / (LK_PI * at * ab * dd * dd);
     let gv = nl * length(vec3<f32>(at * dot(t, v), ab * dot(b, v), nv));
@@ -433,6 +439,7 @@ fn sky_cine_film(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, t: vec3<f32>, at: f32
     let vis = 0.5 / max(gv + gl, 1e-6);
     let f = SKY_CINE_STREAK_F0 + (1.0 - SKY_CINE_STREAK_F0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
     return f * d * vis * nl;
+// sf:end
 }
 
 /// (stage L3) The streak lights' reflections in the wet film at a street
@@ -676,6 +683,10 @@ var<private> sky_headlamp_pavement_n: vec3<f32>;
 // sf:SOURCE_LIGHTING+
 var<private> sky_street_pool: vec4f;
 // sf:end
+// sf:PT_RESTIR_DI+
+var<private> rtg_di_active: bool = false;
+var<private> sky_restir_direct_scale: f32 = 1.0;
+// sf:end
 
 fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
     if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
@@ -725,7 +736,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
 // sf:GARAGE_LIGHTS+
     var gl_deck = 0.0; // (`--garage-lights`) the deck fill's light here (the most of its pieces')
 // sf:end
+// sf:PT_RESTIR_DI+
+    let di_loop_count = select(count, 0u, sky_restir_direct_scale <= 0.001);
+    for (var k = 0u; k < di_loop_count; k = k + 1u) {
+// sf:PT_RESTIR_DI-
     for (var k = 0u; k < count; k = k + 1u) {
+// sf:end
         let li = sky_lights[sky_clusters[base + k]];
 // sf:GARAGE_LIGHTS+
         if (li.kind == GL_DECK_KIND) {
@@ -1401,6 +1417,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     } else if (dom_e > 0.0) {
         out = out + int_out;
     }
+// sf:end
+// sf:PT_RESTIR_DI+
+    // Cross-fade direct clustered local lights smoothly to 0 inside PT ReSTIR DI's coverage
+    // (140..200 m) without writing an extra G-buffer MRT (`GSlot::L`), while keeping
+    // garage deck fills and wet-asphalt `sky_cine_streaks` ribbons 100% intact.
+    out = out * sky_restir_direct_scale;
 // sf:end
 // sf:GARAGE_LIGHTS+
     out = out + GL_RGB * (gl_deck * ao) * (diffuse / LK_PI); // (`--garage-lights`) the deck fill: diffuse alone (an even ceiling's broad lobe)

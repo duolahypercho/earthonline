@@ -73,7 +73,7 @@ fn hero_hair_vs(
     }
 
     var out: HeroVertOut;
-    out.clip = hframe.view_proj * vec4<f32>(world, 1.0);
+    out.clip = zstab_project(world, hframe.view_proj, look.view_proj_rel, hframe.cam_pos.xyz, false, 8u, 0u);
     out.world_thick = vec4<f32>(world, world_thick.w);
     out.normal_root = normal_root;
     out.tangent_sign = tangent_sign;

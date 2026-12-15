@@ -34,9 +34,49 @@ const MERGE_YAW_DEG: f64 = 20.0;
 /// Two plates on one pole facing at least this far apart are back to back and may share a
 /// height; nearer facings (a corner's two plates at 90 deg) would cross each other's edges.
 const BACK_TO_BACK_DEG: f64 = 150.0;
+/// Clean CA MUTCD inter-plate vertical clearance gap (m) when [`clean_sign_stacks`] is active so
+/// stacked rectangular and diamond plates never touch or clip brackets/corners.
+const CLEAN_STACK_GAP_M: f64 = 0.06;
+/// Co-axial/duplicate curb sign-pole merge radius (m) under [`clean_sign_stacks`] (eliminating
+/// duplicate poles jammed `< 1.5 m` apart while preserving orthogonal crosswalk/curb pairs).
+const CLEAN_MERGE_M: f64 = 1.65;
+/// Maximum plates merged onto a single urban curb post under [`clean_sign_stacks`] (eliminating
+/// 4-5 plate colliding totem stacks; critical regulatory/crossing plates may use up to 3 if within cap).
+const MAX_CLEAN_MERGED_PLATES: usize = 2;
+/// Maximum top height (m) allowed when merging extra plates onto an urban post under [`clean_sign_stacks`].
+const MAX_CLEAN_POST_TOP_M: f64 = 3.60;
 
 static MERGE_POSTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static AGED_SIGNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Clean CA MUTCD vertical plate separation, stack capping, and duplicate curb-pole deduplication.
+fn clean_sign_stacks_at(x: f64, z: f64) -> bool {
+    if aged_signs() {
+        return true;
+    }
+    if !eo_landmarks::features::corridor_plaza_arch() {
+        return false;
+    }
+    let s = eo_data::groundscale::scale().max(1e-6);
+    let (u, v) = crate::embarcadero_props::ferry_uv(x, z);
+    let (us, vs) = (u / s, v / s);
+    (-160.0..=380.0).contains(&us) && (-180.0..=210.0).contains(&vs)
+}
+
+/// Whether clean CA MUTCD single-post deduplication is active for tile `key`:
+/// `--aged-signs` activates it citywide; `--corridor-plaza-arch` activates it strictly inside
+/// the Embarcadero / Ferry Building corridor so distant downtown/SoMa tiles stay bit-identical.
+fn clean_sign_stacks_tile(key: (i32, i32)) -> bool {
+    if aged_signs() {
+        return true;
+    }
+    if !eo_landmarks::features::corridor_plaza_arch() {
+        return false;
+    }
+    let cx = (key.0 as f64 + 0.5) * 128.0;
+    let cz = (key.1 as f64 + 0.5) * 128.0;
+    clean_sign_stacks_at(cx, cz)
+}
 
 /// One pole per spot: a post seated within the merge radius of one already placed hangs its
 /// plates on it (eo-app; `--no-sign-post-merge` leaves it off). Off in the library unless set.
@@ -74,6 +114,7 @@ pub fn is_critical_sign_face(face: &str) -> bool {
         face,
         "stop"
             | "allWay"
+            | "yield"
             | "doNotEnter"
             | "school"
             | "schoolAhead"
@@ -476,14 +517,17 @@ fn is_do_not_enter_face(face: &str) -> bool {
 }
 
 /// Hang the plates of a post seated on `host`'s spot (`merge_posts`) on `host`.
+#[allow(clippy::too_many_arguments)]
 fn mount_on(
     host: &mut PlacedPost,
     stack: &[(u16, f64, f64, i32)],
+    faces: &[String],
     top: f64,
     post_yaw: Option<f64>,
     post_r: f64,
     secondary_min: f64,
-    faces: &[String],
+    stack_has_critical: bool,
+    clean: bool,
 ) {
     let max_yaw = MERGE_YAW_DEG.to_radians();
     let back = BACK_TO_BACK_DEG.to_radians();
@@ -491,9 +535,11 @@ fn mount_on(
         .plates
         .iter()
         .any(|q| faces.get(q.0 as usize).is_some_and(|f| is_do_not_enter_face(f)));
-    // Follow the host post's actual packed lean so merged plates stay 100% flush with the pole shaft
-    // (plumb if the host carries a critical regulatory sign, leaning only if the host post leans).
-    let lean = host
+    // Follow the host post's actual packed lean so merged plates stay 100% flush with the pole shaft,
+    // EXCEPT if any newly mounted plate is a safety-critical regulatory/crossing sign (`STOP`, `YIELD`,
+    // `ONE WAY`, `DO NOT ENTER`, `PED XING`, `SCHOOL`): straighten the host post and its existing
+    // plates cleanly back to strictly plumb `[0.0, 0.0]`.
+    let old_lean = host
         .props
         .last()
         .filter(|p| p.model == Model::SignPost)
@@ -502,28 +548,101 @@ fn mount_on(
             [u[0] as f64, u[1] as f64]
         })
         .unwrap_or([0.0, 0.0]);
+    let mut lean = old_lean;
+    let mut straightened = false;
+    let ensure_plumb = |host: &mut PlacedPost, lean: &mut [f64; 2], straightened: &mut bool| {
+        if *straightened {
+            return;
+        }
+        if lean[0].abs() > 1e-6 || lean[1].abs() > 1e-6 {
+            for prop in &mut host.props {
+                match prop.model {
+                    Model::SignPlate => {
+                        let h_mid = prop.pos[1] - host.ground;
+                        prop.pos[0] -= lean[0] * h_mid;
+                        prop.pos[2] -= lean[1] * h_mid;
+                    }
+                    Model::SignPost => {
+                        prop.variant = 0;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        *lean = [0.0, 0.0];
+        *straightened = true;
+    };
+    if !clean && stack_has_critical {
+        ensure_plumb(host, &mut lean, &mut straightened);
+    }
+    let host_primary_yaw = host.plates.first().map(|q| q.1);
     let mut cursor = top;
     for pl in stack {
         let h = pl.2;
         let yaw = plate_yaw(pl.3, post_yaw.unwrap_or(0.0));
+        let is_crit = faces.get(pl.0 as usize).is_some_and(|f| is_critical_sign_face(f));
         let mut bottom = cursor - h;
-        cursor = bottom;
-        // the pole already carries this face this way.
-        if host.plates.iter().any(|q| q.0 == pl.0 && yaw_gap(q.1, yaw) <= max_yaw) {
-            continue;
-        }
+        cursor = if clean { bottom - CLEAN_STACK_GAP_M } else { bottom };
         // CA MUTCD Fig. 2B-12: when `ONE WAY` (R6-1) shares a corner pole with `DO NOT ENTER`
         // (R5-1), mount `ONE WAY` cleanly above `DO NOT ENTER` rather than tucking it underneath.
         let mount_above_dne =
             host_has_dne && faces.get(pl.0 as usize).is_some_and(|f| is_one_way_face(f));
-        let crosses = |b: f64, spans: &[(f64, f64, f64)]| spans.iter().any(|s| yaw_gap(s.0, yaw) < back && b < s.2 - 0.01 && b + h > s.1 + 0.01);
-        if mount_above_dne {
-            bottom = host.spans.iter().map(|s| s.2).fold(host.top, f64::max) + 0.02;
-        } else if crosses(bottom, &host.spans) {
-            let low = host.spans.iter().filter(|s| yaw_gap(s.0, yaw) < back).map(|s| s.1).fold(f64::INFINITY, f64::min);
-            bottom = low - h;
-            if bottom < secondary_min || crosses(bottom, &host.spans) {
-                bottom = host.spans.iter().map(|s| s.2).fold(host.top, f64::max);
+        if clean {
+            // 1. Never duplicate an existing sign face category on the same curb pole (at any yaw).
+            if host.plates.iter().any(|q| q.0 == pl.0) {
+                continue;
+            }
+            // 2. Keep non-critical plates facing with the pole's primary traffic direction so
+            //    mismatched opposite-facing backs never jut out behind front-facing signs.
+            if !is_crit && host_primary_yaw.is_some_and(|hy| yaw_gap(hy, yaw) > 65.0_f64.to_radians()) {
+                continue;
+            }
+            // 3. Enforce CA MUTCD urban single-post plate count cap (no 4-5 plate totem stacks).
+            let max_plates = if is_crit { MAX_CLEAN_MERGED_PLATES + 1 } else { MAX_CLEAN_MERGED_PLATES };
+            if host.plates.len() >= max_plates {
+                continue;
+            }
+            // 4. Require strictly disjoint vertical spans with `CLEAN_STACK_GAP_M` breathing room
+            //    across ALL plates on the pole so no two plates ever overlap or clip.
+            let gap = CLEAN_STACK_GAP_M;
+            let overlaps = |b: f64, spans: &[(f64, f64, f64)]| {
+                spans.iter().any(|s| b < s.2 + gap - 1e-4 && b + h > s.1 - gap + 1e-4)
+            };
+            if mount_above_dne {
+                let high = host.spans.iter().map(|s| s.2).fold(host.top, f64::max);
+                bottom = high + gap;
+            } else if overlaps(bottom, &host.spans) {
+                let low = host.spans.iter().map(|s| s.1).fold(f64::INFINITY, f64::min);
+                let high = host.spans.iter().map(|s| s.2).fold(host.top, f64::max);
+                let cand_below = low - gap - h;
+                let cand_above = high + gap;
+                if cand_below >= secondary_min && !overlaps(cand_below, &host.spans) {
+                    bottom = cand_below;
+                } else if cand_above + h <= MAX_CLEAN_POST_TOP_M && !overlaps(cand_above, &host.spans) {
+                    bottom = cand_above;
+                } else {
+                    continue;
+                }
+            } else if bottom + h > MAX_CLEAN_POST_TOP_M {
+                continue;
+            }
+            if is_crit {
+                ensure_plumb(host, &mut lean, &mut straightened);
+            }
+        } else {
+            // the pole already carries this face this way.
+            if host.plates.iter().any(|q| q.0 == pl.0 && yaw_gap(q.1, yaw) <= max_yaw) {
+                continue;
+            }
+            let crosses = |b: f64, spans: &[(f64, f64, f64)]| spans.iter().any(|s| yaw_gap(s.0, yaw) < back && b < s.2 - 0.01 && b + h > s.1 + 0.01);
+            if mount_above_dne {
+                bottom = host.spans.iter().map(|s| s.2).fold(host.top, f64::max) + 0.02;
+            } else if crosses(bottom, &host.spans) {
+                let low = host.spans.iter().filter(|s| yaw_gap(s.0, yaw) < back).map(|s| s.1).fold(f64::INFINITY, f64::min);
+                bottom = low - h;
+                if bottom < secondary_min || crosses(bottom, &host.spans) {
+                    bottom = host.spans.iter().map(|s| s.2).fold(host.top, f64::max);
+                }
             }
         }
         host.spans.push((yaw, bottom, bottom + h));
@@ -576,6 +695,8 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
     let mut placed: Vec<PlacedPost> = vec![];
     let mut seats: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     let max_yaw = MERGE_YAW_DEG.to_radians();
+    let clean = clean_sign_stacks_tile(key);
+    let seat_cell = if clean { CLEAN_MERGE_M } else { MERGE_M };
     let warning_face = inv.faces.iter().position(|f| f == "warning").map(|p| p as u16);
     let (cap_w, cap_h) = if w.street.o.streetscape { urban_post_plate_cap() } else { (f64::INFINITY, f64::INFINITY) };
     for i in idx {
@@ -610,7 +731,7 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
                 h *= s;
             }
             if !stack.is_empty() {
-                lower += h;
+                lower += h + if clean { CLEAN_STACK_GAP_M } else { 0.0 };
             }
             stack.push((face as u16, pw, h, code));
         }
@@ -631,15 +752,34 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
             }
         };
         let Some((x, z, moved)) = seat else { continue };
-        let (gx, gz) = ((x / MERGE_M).floor() as i64, (z / MERGE_M).floor() as i64);
+        let (gx, gz) = ((x / seat_cell).floor() as i64, (z / seat_cell).floor() as i64);
         // One pole per spot (`merge_posts`): the nearest post placed within the merge radius takes the plates.
+        // Under `clean_sign_stacks()`, also deduplicate co-axial or shared-face curb poles jammed `< 1.65 m`
+        // apart while preserving distinct orthogonal pairs (such as `card7a`'s crosswalk diamond beside
+        // its curb `NO STOPPING` / `BIKE ROUTE` pole).
         if merge_posts() {
+            let coaxial_tol = 35.0_f64.to_radians();
+            let coaxial_opp = 145.0_f64.to_radians();
             let mut host: Option<(f64, usize)> = None;
             for di in -1..=1 {
                 for dj in -1..=1 {
                     for &p in seats.get(&(gx + di, gz + dj)).map(|v| v.as_slice()).unwrap_or(&[]) {
                         let d = (placed[p].seat[0] - x).hypot(placed[p].seat[1] - z);
-                        if d <= MERGE_M && host.is_none_or(|h| d < h.0) {
+                        let eligible = if d <= MERGE_M {
+                            true
+                        } else if clean && d <= CLEAN_MERGE_M {
+                            let other = &placed[p];
+                            stack.iter().any(|pl| {
+                                let yaw = plate_yaw(pl.3, post_yaw.unwrap_or(0.0));
+                                other.plates.iter().any(|q| {
+                                    let g = yaw_gap(q.1, yaw);
+                                    q.0 == pl.0 || g <= coaxial_tol || g >= coaxial_opp
+                                })
+                            })
+                        } else {
+                            false
+                        };
+                        if eligible && host.is_none_or(|h| d < h.0) {
                             host = Some((d, p));
                         }
                     }
@@ -690,14 +830,19 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
                 }
             }
             if let Some((_, p)) = host {
+                let stack_has_critical = stack
+                    .iter()
+                    .any(|pl| inv.faces.get(pl.0 as usize).is_some_and(|f| is_critical_sign_face(f)));
                 mount_on(
                     &mut placed[p],
                     &stack,
+                    &inv.faces,
                     top,
                     post_yaw,
                     post_r,
                     w.std.sign_mount_secondary_min,
-                    &inv.faces,
+                    stack_has_critical,
+                    clean,
                 );
                 continue;
             }
@@ -731,7 +876,7 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
         let mut props = vec![];
         for pl in &stack {
             let bottom = cursor - pl.2;
-            cursor = bottom;
+            cursor = if clean { bottom - CLEAN_STACK_GAP_M } else { bottom };
             let yaw = plate_yaw(pl.3, post_yaw.unwrap_or(0.0));
             let h_mid = bottom + pl.2 / 2.0;
             plates.push((pl.0, yaw, h_mid));
@@ -925,10 +1070,12 @@ fn plan_streetscape_sign_specs_with(
     let ramp_r = (w.std.detectable_warning_depth * 0.5).max(post_r);
     let (cap_w, cap_h) = urban_post_plate_cap();
 
-    // Spatial hash of surveyed posts + placed procedural posts for O(1) MERGE_M dedup.
+    // Spatial hash of surveyed posts + placed procedural posts for O(1) dedup (`CLEAN_MERGE_M` when
+    // clean sign stacks are active, `MERGE_M` for exact baseline parity).
+    let dedup_r = if specs.first().is_some_and(|sp| clean_sign_stacks_at(sp.pos_3d[0], sp.pos_3d[2])) { CLEAN_MERGE_M } else { MERGE_M };
     let mut occupied: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
     let mark_occupied = |p: [f64; 2], map: &mut HashMap<(i64, i64), Vec<[f64; 2]>>| {
-        let g = ((p[0] / MERGE_M).floor() as i64, (p[1] / MERGE_M).floor() as i64);
+        let g = ((p[0] / dedup_r).floor() as i64, (p[1] / dedup_r).floor() as i64);
         map.entry(g).or_default().push(p);
     };
     for &p in existing_posts {
@@ -936,8 +1083,8 @@ fn plan_streetscape_sign_specs_with(
     }
 
     let has_nearby = |p: [f64; 2], map: &HashMap<(i64, i64), Vec<[f64; 2]>>, radius: f64| -> bool {
-        let gx = (p[0] / MERGE_M).floor() as i64;
-        let gz = (p[1] / MERGE_M).floor() as i64;
+        let gx = (p[0] / dedup_r).floor() as i64;
+        let gz = (p[1] / dedup_r).floor() as i64;
         for dj in -1..=1 {
             for di in -1..=1 {
                 if let Some(list) = map.get(&(gx + di, gz + dj)) {
@@ -1013,7 +1160,7 @@ fn plan_streetscape_sign_specs_with(
             }
         }
 
-        if !is_overhead && has_nearby([x, z], &occupied, MERGE_M) {
+        if !is_overhead && has_nearby([x, z], &occupied, dedup_r) {
             continue;
         }
 
@@ -1027,7 +1174,7 @@ fn plan_streetscape_sign_specs_with(
             && w.roadway.hit(x, z, post_r).is_some();
         let (sx, sz) = if on_road || on_ramp_or_apron {
             match snap(w, x, z, pw * 0.5, post_r, true) {
-                Some((nx, nz, moved)) if moved <= 4.0 && !has_nearby([nx, nz], &occupied, MERGE_M) => {
+                Some((nx, nz, moved)) if moved <= 4.0 && !has_nearby([nx, nz], &occupied, dedup_r) => {
                     (nx, nz)
                 }
                 _ => continue,
@@ -1102,7 +1249,7 @@ mod tests {
 
     #[test]
     fn critical_sign_faces_stay_strictly_plumb_while_non_critical_lean_within_1_2_deg() {
-        for f in ["stop", "allWay", "doNotEnter", "school", "schoolAhead", "pedestrian", "oneWayRight", "oneWayLeft"] {
+        for f in ["stop", "allWay", "yield", "doNotEnter", "school", "schoolAhead", "pedestrian", "oneWayRight", "oneWayLeft"] {
             assert!(is_critical_sign_face(f), "{f} should be classified critical");
             assert_eq!(post_lean_xz_for_faces_forced(2248.8, -1914.6, &[f]), [0.0, 0.0]);
             assert_eq!(post_lean_xz_for_faces_forced(2248.8, -1914.6, &["regulatory", f]), [0.0, 0.0]);
@@ -1127,6 +1274,62 @@ mod tests {
         }
         assert!(mid_band > 180, "organic 0.5..1.2 deg lean should cover non-critical aged posts ({mid_band}/500)");
         assert!(max_tan > 0.018 && max_tan <= cap_tan + 1e-12);
+    }
+
+    #[test]
+    fn merging_critical_plate_straightens_leaning_host_post_to_plumb() {
+        let seat = [2248.8, -1914.6];
+        let ground = 4.2;
+        let post_r = 0.03;
+        let lean = [0.016, -0.011];
+        let packed = pack_post_lean_variant(lean);
+        let unpacked = unpack_post_lean_variant(packed);
+        let h_mid0 = 2.4;
+        let yaw0 = 0.0f64;
+        let mut host = PlacedPost {
+            index: 1,
+            listed: seat,
+            seat,
+            moved_m: 0.0,
+            plates: vec![(5, yaw0, h_mid0)],
+            spans: vec![(yaw0, 2.15, 2.65)],
+            ground,
+            top: 2.65,
+            props: vec![
+                Prop {
+                    model: Model::SignPlate,
+                    pos: [
+                        seat[0] + unpacked[0] as f64 * h_mid0 + yaw0.sin() * post_r,
+                        ground + h_mid0,
+                        seat[1] + unpacked[1] as f64 * h_mid0 + yaw0.cos() * post_r,
+                    ],
+                    yaw: yaw0,
+                    scale: [0.30, 0.50, 1.0],
+                    variant: 5,
+                    live: Live::None,
+                },
+                Prop {
+                    model: Model::SignPost,
+                    pos: [seat[0], ground, seat[1]],
+                    yaw: yaw0,
+                    scale: [1.0, 2.65, 1.0],
+                    variant: packed,
+                    live: Live::None,
+                },
+            ],
+        };
+        // Mounting a critical STOP plate (face 0) straightens the host post and re-centers all plates.
+        let faces: Vec<String> = ["stop", "a", "b", "c", "d", "noParking"].iter().map(|s| (*s).to_string()).collect();
+        mount_on(&mut host, &[(0, 0.762, 0.762, 255)], &faces, 3.10, Some(yaw0), post_r, 1.83, true, true);
+        let post = host.props.last().expect("host sign post");
+        assert_eq!(post.model, Model::SignPost);
+        assert_eq!(post.variant, 0, "merged critical regulatory post must be strictly plumb");
+        for plate in host.props.iter().filter(|p| p.model == Model::SignPlate) {
+            let ex = seat[0] + plate.yaw.sin() * post_r;
+            let ez = seat[1] + plate.yaw.cos() * post_r;
+            assert!((plate.pos[0] - ex).abs() < 1e-6, "plate x should sit flush on plumb post");
+            assert!((plate.pos[2] - ez).abs() < 1e-6, "plate z should sit flush on plumb post");
+        }
     }
 
     #[test]

@@ -28,7 +28,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// The repository's provenance manifest (small JSON, tracked).
 pub const MANIFEST_JSON: &str = include_str!("../../assets/cc0-manifest.json");
@@ -42,6 +42,19 @@ pub const DECAL_RES: u32 = 1024;
 pub const MIN_MIP: u32 = 4;
 
 static RUNTIME_MATERIAL_RES: AtomicU32 = AtomicU32::new(MATERIAL_RES);
+/// (`--rough-mips` / `--no-rough-mips`, SU9) Fold normal-map mip variance into
+/// roughness mips at cook time (Toksvig 2005 / GGX slope-variance filtering).
+static ROUGH_MIPS: AtomicBool = AtomicBool::new(false);
+
+/// Whether Toksvig normal-variance → roughness mip folding is enabled (`--rough-mips`).
+pub fn rough_mips() -> bool {
+    ROUGH_MIPS.load(Ordering::Relaxed)
+}
+
+/// Enable or disable Toksvig normal-variance → roughness mip folding (`--rough-mips` / `--no-rough-mips`).
+pub fn set_rough_mips(on: bool) {
+    ROUGH_MIPS.store(on, Ordering::Relaxed);
+}
 
 /// Active CC0 material texture resolution (4096 by default; 2048 with `--no-cc0-4k` / `--cc0-res 2048`).
 pub fn material_res() -> u32 {
@@ -265,6 +278,21 @@ pub const DECAL_SETS: [SetDef; 14] = [
     d("Leaking008", [3.2, 0.8]),
     d("Grate002", [0.9, 0.9]),
     d("RoadLines004", [0.6, 0.6]),
+];
+
+/// (`--detail-layer`, Priority 3 / SU3) 8 substrate-matched 1024×1024 high-pass micro-detail
+/// normal/roughness/cavity sets derived directly from verified CC0-1.0 4K scans in the manifest.
+/// Slot order: 0 concrete, 1 asphalt, 2 stucco/plaster, 3 stone/granite, 4 brick, 5 wood, 6 metal, 7 organic.
+pub const DETAIL_LAYER_COUNT: usize = 8;
+pub const DETAIL_SOURCES: [&str; DETAIL_LAYER_COUNT] = [
+    "concrete_floor_worn_001",
+    "worn_asphalt",
+    "white_stucco",
+    "granite_wall",
+    "red_bricks_04",
+    "Planks010",
+    "blue_metal_plate",
+    "park_dirt",
 ];
 
 /// Opt-in 4K station material sets (`--subway-art`; loaded by `eo-render` only
@@ -501,6 +529,95 @@ fn mips_rgba(base: Vec<[f32; 4]>, res: usize, renorm_normal: bool) -> Vec<Vec<[f
     chain
 }
 
+/// Build normal and RHM mip chains together.
+///
+/// When `toksvig` is `false`, preserves the baseline independent box-average +
+/// normal renormalisation. When `toksvig` is `true` (`--rough-mips`, SU9),
+/// carries the un-normalised average 3D normal vector across mip levels and
+/// folds the lost normal-distribution variance (`2 * (1 - |N_avg|) / |N_avg|`)
+/// into the GGX variance (`r^4`) of each RHM roughness mip (`RHM.r`), eliminating
+/// distant specular shimmer and false glossy falloff at zero runtime GPU cost.
+pub fn mips_normal_and_rough(
+    base_nrm: Vec<[f32; 4]>,
+    base_rhm: Vec<[f32; 4]>,
+    res: usize,
+    toksvig: bool,
+) -> (Vec<Vec<[f32; 4]>>, Vec<Vec<[f32; 4]>>) {
+    if !toksvig {
+        return (mips_rgba(base_nrm, res, true), mips_rgba(base_rhm, res, false));
+    }
+    let mut avg_n: Vec<[f32; 3]> = base_nrm
+        .iter()
+        .map(|p| {
+            let nx = p[0] * 2.0 - 1.0;
+            let ny = p[1] * 2.0 - 1.0;
+            let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+            [nx / len, ny / len, nz / len]
+        })
+        .collect();
+    let mut avg_a2: Vec<f32> = base_rhm
+        .iter()
+        .map(|p| {
+            let r = p[0].clamp(0.0, 1.0);
+            let a = r * r;
+            a * a
+        })
+        .collect();
+    let mut nrm_chain = vec![base_nrm];
+    let mut rhm_chain = vec![base_rhm];
+    let mut r = res;
+    while r > MIN_MIP as usize {
+        let h = r / 2;
+        let prev_rhm = rhm_chain.last().unwrap();
+        let mut next_avg_n = vec![[0f32; 3]; h * h];
+        let mut next_avg_a2 = vec![0f32; h * h];
+        let mut next_nrm = vec![[0f32; 4]; h * h];
+        let mut next_rhm = vec![[0f32; 4]; h * h];
+        for y in 0..h {
+            for x in 0..h {
+                let mut sn = [0f32; 3];
+                let mut sa2 = 0f32;
+                let mut srhm = [0f32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let idx = (2 * y + dy) * r + 2 * x + dx;
+                    let nv = avg_n[idx];
+                    sn[0] += nv[0];
+                    sn[1] += nv[1];
+                    sn[2] += nv[2];
+                    sa2 += avg_a2[idx];
+                    let pr = prev_rhm[idx];
+                    for c in 0..4 {
+                        srhm[c] += pr[c];
+                    }
+                }
+                let an = [sn[0] * 0.25, sn[1] * 0.25, sn[2] * 0.25];
+                let len = (an[0] * an[0] + an[1] * an[1] + an[2] * an[2]).sqrt();
+                let inv_len = 1.0 / len.max(1e-6);
+                let ux = (an[0] * inv_len).clamp(-1.0, 1.0);
+                let uy = (an[1] * inv_len).clamp(-1.0, 1.0);
+                let base_a2 = sa2 * 0.25;
+                let r_len = len.clamp(0.05, 1.0);
+                let toksvig_a2 = if r_len >= 0.99999 { 0.0 } else { 2.0 * (1.0 - r_len) / r_len };
+                let combined_a2 = (base_a2 + toksvig_a2).clamp(0.0, 1.0);
+                let rough_out = combined_a2.powf(0.25).clamp(0.0, 1.0);
+
+                let dst = y * h + x;
+                next_avg_n[dst] = an;
+                next_avg_a2[dst] = base_a2;
+                next_nrm[dst] = [ux * 0.5 + 0.5, uy * 0.5 + 0.5, 0.0, 1.0];
+                next_rhm[dst] = [rough_out, srhm[1] * 0.25, srhm[2] * 0.25, srhm[3] * 0.25];
+            }
+        }
+        avg_n = next_avg_n;
+        avg_a2 = next_avg_a2;
+        nrm_chain.push(next_nrm);
+        rhm_chain.push(next_rhm);
+        r = h;
+    }
+    (nrm_chain, rhm_chain)
+}
+
 fn to_bytes4(level: &[[f32; 4]], srgb_rgb: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(level.len() * 4);
     for p in level {
@@ -533,6 +650,9 @@ fn cache_key(def: &SetDef, a: &Cc0Asset) -> String {
     let mut h = Sha256::new();
     h.update(COOK_VERSION.as_bytes());
     h.update(set_res(def).to_le_bytes());
+    if rough_mips() {
+        h.update(b"toksvig-v1");
+    }
     h.update(format!("{def:?}").as_bytes());
     for f in &a.files {
         h.update(f.role.as_bytes());
@@ -627,8 +747,7 @@ pub fn cook(root: &Path, def: &SetDef) -> Result<CookedSet> {
     let mean_rgb = [(sum[0] / w) as f32, (sum[1] / w) as f32, (sum[2] / w) as f32];
     let decal = def.kind == SetKind::Decal;
     let ca = mips_rgba(alb, res, false);
-    let cn = mips_rgba(nrm, res, true);
-    let cr = mips_rgba(rhm, res, false);
+    let (cn, cr) = mips_normal_and_rough(nrm, rhm, res, rough_mips());
     let mut maps: [Vec<Vec<u8>>; 3] = [vec![], vec![], vec![]];
     for (k, level) in ca.iter().enumerate() {
         let r = (res >> k) as u32;
@@ -748,6 +867,192 @@ pub fn load_cached(root: &Path, def: &SetDef, cache_dir: Option<&Path>) -> Resul
     Ok(s)
 }
 
+/// Extract a seamless zero-mean high-pass micro-detail patch (separable periodic box blur
+/// of radius `rad`) so close-range detail normals and roughness deltas carry pure tactile
+/// micro-frequency pores/grit with zero macro lighting bias or seam jumps.
+pub fn extract_highpass_detail(src_xyr: &[[f32; 3]], res: usize, rad: usize) -> Vec<[f32; 3]> {
+    let n = res * res;
+    if n == 0 || rad == 0 {
+        return src_xyr.to_vec();
+    }
+    let w = (2 * rad + 1) as f32;
+    let mut tmp = vec![[0f32; 3]; n];
+    // Horizontal periodic box pass.
+    for y in 0..res {
+        let row = y * res;
+        let mut acc = [0f32; 3];
+        for dx in 0..=(2 * rad) {
+            let x = (dx + res - rad) % res;
+            let p = src_xyr[row + x];
+            acc[0] += p[0];
+            acc[1] += p[1];
+            acc[2] += p[2];
+        }
+        for x in 0..res {
+            tmp[row + x] = [acc[0] / w, acc[1] / w, acc[2] / w];
+            let x_old = (x + res - rad) % res;
+            let x_new = (x + rad + 1) % res;
+            let p_old = src_xyr[row + x_old];
+            let p_new = src_xyr[row + x_new];
+            for c in 0..3 {
+                acc[c] += p_new[c] - p_old[c];
+            }
+        }
+    }
+    // Vertical periodic box pass + high-pass subtraction.
+    let mut out = vec![[0f32; 3]; n];
+    for x in 0..res {
+        let mut acc = [0f32; 3];
+        for dy in 0..=(2 * rad) {
+            let y = (dy + res - rad) % res;
+            let p = tmp[y * res + x];
+            acc[0] += p[0];
+            acc[1] += p[1];
+            acc[2] += p[2];
+        }
+        for y in 0..res {
+            let idx = y * res + x;
+            let lp = [acc[0] / w, acc[1] / w, acc[2] / w];
+            let s = src_xyr[idx];
+            out[idx] = [
+                (s[0] - lp[0]).clamp(-0.95, 0.95),
+                (s[1] - lp[1]).clamp(-0.95, 0.95),
+                (s[2] - lp[2]).clamp(-0.5, 0.5),
+            ];
+            let y_old = (y + res - rad) % res;
+            let y_new = (y + rad + 1) % res;
+            let p_old = tmp[y_old * res + x];
+            let p_new = tmp[y_new * res + x];
+            for c in 0..3 {
+                acc[c] += p_new[c] - p_old[c];
+            }
+        }
+    }
+    out
+}
+
+/// (`--detail-layer`, Priority 3) Cook one of the 8 substrate-matched 1024×1024 high-pass
+/// micro-detail BC5/BC7 sets directly from its verified CC0-1.0 4K source, cached on disk.
+pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) -> Result<CookedSet> {
+    let t = std::time::Instant::now();
+    let id = *DETAIL_SOURCES.get(slot).ok_or_else(|| anyhow!("detail slot {slot} out of range"))?;
+    let man = Cc0Manifest::get();
+    let a = man.asset(id).ok_or_else(|| anyhow!("detail source {id} is not in the manifest"))?;
+    let res = DECAL_RES as usize;
+    let mut h = Sha256::new();
+    h.update(COOK_VERSION.as_bytes());
+    h.update(b"detail-v1");
+    h.update((res as u32).to_le_bytes());
+    if rough_mips() {
+        h.update(b"toksvig-v1");
+    }
+    for f in &a.files {
+        h.update(f.role.as_bytes());
+        h.update(f.sha256.as_bytes());
+    }
+    let key: String = h.finalize().iter().take(10).map(|b| format!("{b:02x}")).collect();
+    let file = cache_root(cache_dir).map(|c| c.join(format!("detail-{id}-{key}.eocc")));
+    let dummy_def = SetDef { id, kind: SetKind::Decal, scale: Scale::Metres([0.4, 0.4]), rough_default: 0.5 };
+    if let Some(f) = &file {
+        if let Ok(bytes) = std::fs::read(f) {
+            if let Some(mut s) = decode_cache(&bytes, &dummy_def) {
+                s.ms = t.elapsed().as_secs_f64() * 1e3;
+                return Ok(s);
+            }
+        }
+    }
+    let load = |role: &str, ch: usize| -> Result<Option<Img>> {
+        match a.file(role) {
+            Some(f) => Ok(Some(Img::decode(&read_verified(root, f)?, ch).with_context(|| format!("detail {id}: decoding {role}"))?)),
+            None => Ok(None),
+        }
+    };
+    let normal = load("normal", 3)?.ok_or_else(|| anyhow!("detail {id}: no normal"))?;
+    let arm = load("arm", 3)?;
+    let rough = load("roughness", 1)?;
+    // Crop a native 1024x1024 tile from the center of the 4K scan so high-frequency micro-pores survive 1:1.
+    let mut src_xyr = vec![[0f32; 3]; res * res];
+    let ox = normal.w.saturating_sub(res) / 2;
+    let oy = normal.h.saturating_sub(res) / 2;
+    for y in 0..res {
+        let sy = (oy + y) % normal.h;
+        for x in 0..res {
+            let sx = (ox + x) % normal.w;
+            let ni = (sy * normal.w + sx) * 3;
+            let nx = normal.px[ni] * 2.0 - 1.0;
+            let ny = normal.px[ni + 1] * 2.0 - 1.0;
+            let r_val = match (&arm, &rough) {
+                (Some(m), _) => {
+                    let mi = ((sy * m.h / normal.h) * m.w + (sx * m.w / normal.w)) * 3 + 1;
+                    m.px[mi]
+                }
+                (None, Some(r)) => {
+                    let ri = (sy * r.h / normal.h) * r.w + (sx * r.w / normal.w);
+                    r.px[ri]
+                }
+                _ => 0.5,
+            };
+            src_xyr[y * res + x] = [nx, ny, r_val];
+        }
+    }
+    let hp = extract_highpass_detail(&src_xyr, res, 16);
+    // Tile-fade edges smoothly over 32 px so the center crop wraps seamlessly with zero border step.
+    let mut alb = vec![[0.5f32, 0.5, 0.5, 1.0]; res * res];
+    let mut nrm = vec![[0.5f32, 0.5, 0.0, 1.0]; res * res];
+    let mut rhm = vec![[0.5f32, 1.0, 0.5, 0.0]; res * res];
+    let border = 32.0_f32;
+    for y in 0..res {
+        let wy = ((y as f32).min((res - 1 - y) as f32) / border).clamp(0.0, 1.0);
+        for x in 0..res {
+            let wx = ((x as f32).min((res - 1 - x) as f32) / border).clamp(0.0, 1.0);
+            let fade = wx * wy;
+            let idx = y * res + x;
+            let d = hp[idx];
+            let dx = (d[0] * 1.35 * fade).clamp(-0.92, 0.92);
+            let dy = (d[1] * 1.35 * fade).clamp(-0.92, 0.92);
+            let dr = (d[2] * 1.50 * fade).clamp(-0.48, 0.48);
+            let cavity = (1.0 - (dx * dx + dy * dy).sqrt() * 0.45).clamp(0.55, 1.0);
+            nrm[idx] = [dx * 0.5 + 0.5, dy * 0.5 + 0.5, 0.0, 1.0];
+            rhm[idx] = [dr + 0.5, cavity, 0.5 + dr * 0.5, 0.0];
+            let lum = (0.5 + dr * 0.25).clamp(0.25, 0.75);
+            alb[idx] = [lum, lum, lum, 1.0];
+        }
+    }
+    let ca = mips_rgba(alb, res, false);
+    let (cn, cr) = mips_normal_and_rough(nrm, rhm, res, rough_mips());
+    let mut maps: [Vec<Vec<u8>>; 3] = [vec![], vec![], vec![]];
+    for (k, level) in ca.iter().enumerate() {
+        maps[0].push(bc7(&to_bytes4(level, true), (res >> k) as u32, false));
+    }
+    for (k, level) in cn.iter().enumerate() {
+        maps[1].push(bc5(level, (res >> k) as u32));
+    }
+    for (k, level) in cr.iter().enumerate() {
+        maps[2].push(bc7(&to_bytes4(level, false), (res >> k) as u32, true));
+    }
+    let s = CookedSet {
+        id: format!("detail-{id}"),
+        kind: SetKind::Decal,
+        res: res as u32,
+        maps,
+        mean_rgb: [0.5, 0.5, 0.5],
+        mean_rough: 0.5,
+        mean_ao: 0.95,
+        mean_height: 0.5,
+        size_m: [0.4, 0.4],
+        from_cache: false,
+        ms: t.elapsed().as_secs_f64() * 1e3,
+    };
+    if let Some(f) = &file {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let tmp = f.with_extension("tmp");
+        if std::fs::write(&tmp, encode_cache(&s)).is_ok() {
+            let _ = std::fs::rename(&tmp, f);
+        }
+    }
+    Ok(s)
+}
+
 /// Cook an arbitrary RGBA8 PBR texture triplet (e.g., 4K `--gas-station` UV0 assets)
 /// into BC7 sRGB albedo, BC5 OpenGL +Y normal, and BC7 RHM (R=rough, G=AO, B=height, A=metal)
 /// mip chains at `material_res()` (4096 by default; 2048 with `--no-cc0-4k`), cached under
@@ -768,6 +1073,9 @@ where
     h.update(COOK_VERSION.as_bytes());
     h.update(b"uv4k-v1");
     h.update((target_res as u32).to_le_bytes());
+    if rough_mips() {
+        h.update(b"toksvig-v1");
+    }
     h.update([u8::from(has_alpha)]);
     h.update(digest_tag.as_bytes());
     let key: String = h.finalize().iter().take(10).map(|b| format!("{b:02x}")).collect();
@@ -861,8 +1169,7 @@ where
     }
     let w = wsum.max(1e-6);
     let ca = mips_rgba(alb, target_res, false);
-    let cn = mips_rgba(nrm, target_res, true);
-    let cr = mips_rgba(rhm, target_res, false);
+    let (cn, cr) = mips_normal_and_rough(nrm, rhm, target_res, rough_mips());
     let mut maps: [Vec<Vec<u8>>; 3] = [vec![], vec![], vec![]];
     for (k, level) in ca.iter().enumerate() {
         maps[0].push(bc7(&to_bytes4(level, true), (target_res >> k) as u32, has_alpha));
@@ -1043,5 +1350,70 @@ mod tests {
         let img = Img { w, h, c: 1, px };
         let p = dominant_period_rows(&img).unwrap();
         assert!((p - 32.0).abs() < 0.6, "{p}");
+    }
+
+    #[test]
+    fn toksvig_flat_normals_preserve_roughness_and_bumpy_normals_widen_it() {
+        let res = 16usize;
+        let n = res * res;
+        // 1. Flat normals: roughness stays identical across all mips.
+        let flat_n = vec![[0.5, 0.5, 0.0, 1.0]; n];
+        let base_r = vec![[0.25, 0.9, 0.5, 0.0]; n];
+        let (cn_flat, cr_flat) = mips_normal_and_rough(flat_n.clone(), base_r.clone(), res, true);
+        assert_eq!(cn_flat.len(), 3); // 16 -> 8 -> 4
+        for lvl in &cr_flat {
+            for px in lvl {
+                assert!((px[0] - 0.25).abs() < 1e-4, "flat normal altered roughness: {}", px[0]);
+                assert!((px[1] - 0.9).abs() < 1e-4);
+            }
+        }
+        // 2. High-frequency bumpy checkerboard normals (±35 deg in x): roughness widens monotonically across mips.
+        let tilt = 35.0_f32.to_radians().sin();
+        let bumpy_n: Vec<[f32; 4]> = (0..n)
+            .map(|i| {
+                let s = if ((i % res) + (i / res)) % 2 == 0 { tilt } else { -tilt };
+                [s * 0.5 + 0.5, 0.5, 0.0, 1.0]
+            })
+            .collect();
+        let (_, cr_off) = mips_normal_and_rough(bumpy_n.clone(), base_r.clone(), res, false);
+        let (_, cr_on) = mips_normal_and_rough(bumpy_n, base_r, res, true);
+        assert!((cr_off[1][0][0] - 0.25).abs() < 1e-4, "baseline off must stay unchanged");
+        assert!(cr_on[1][0][0] > 0.65, "Toksvig mip 1 should widen roughness significantly, got {}", cr_on[1][0][0]);
+        assert!(cr_on[2][0][0] >= cr_on[1][0][0] - 1e-4, "roughness must not shrink on coarser mip");
+    }
+
+    #[test]
+    fn rough_mips_flag_branches_cache_key() {
+        let man = Cc0Manifest::get();
+        let def = &MATERIAL_SETS[0];
+        let a = man.asset(def.id).unwrap();
+        let prev = rough_mips();
+        set_rough_mips(false);
+        let k_off = cache_key(def, a);
+        set_rough_mips(true);
+        let k_on = cache_key(def, a);
+        set_rough_mips(prev);
+        assert_ne!(k_off, k_on, "--rough-mips must separate cooked cache keys");
+    }
+
+    #[test]
+    fn detail_highpass_is_zero_mean_and_preserves_fine_grain() {
+        let res = 64usize;
+        let mut src = vec![[0f32; 3]; res * res];
+        for y in 0..res {
+            for x in 0..res {
+                // Macro ramp + fine high-frequency grain.
+                let macro_bias = 0.25 + 0.15 * ((x as f32 / res as f32) * std::f32::consts::TAU).sin();
+                let fine = if (x + y) % 2 == 0 { 0.20 } else { -0.20 };
+                src[y * res + x] = [macro_bias + fine, -macro_bias + fine * 0.5, 0.6 + fine * 0.25];
+            }
+        }
+        let hp = extract_highpass_detail(&src, res, 8);
+        let mean_x = hp.iter().map(|p| p[0]).sum::<f32>() / (res * res) as f32;
+        let mean_r = hp.iter().map(|p| p[2]).sum::<f32>() / (res * res) as f32;
+        assert!(mean_x.abs() < 1e-3, "high-pass normal x must be zero-mean, got {mean_x}");
+        assert!(mean_r.abs() < 1e-3, "high-pass roughness must be zero-mean, got {mean_r}");
+        let peak_x = hp.iter().map(|p| p[0].abs()).fold(0.0_f32, f32::max);
+        assert!(peak_x > 0.15, "fine grain must survive high-pass, got peak {peak_x}");
     }
 }

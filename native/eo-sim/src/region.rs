@@ -813,9 +813,10 @@ impl Region {
         let role = f.activity.role;
         let on_platform = role == WalkwayRole::TransitPlatform;
         let on_counter = role == WalkwayRole::MarketCounter;
+        let on_mezzanine = role == WalkwayRole::MezzanineGallery;
         let as_group = rng.next_f64() < GROUP_SHARE;
         let members = if as_group {
-            let max_m = if on_platform || on_counter { 2 } else { GROUP_SIZE[1] };
+            let max_m = if on_platform || on_counter || on_mezzanine { 2 } else { GROUP_SIZE[1] };
             max_m.min(GROUP_SIZE[0] + (rng.next_f64() * (GROUP_SIZE[1] - GROUP_SIZE[0] + 1) as f64) as u32)
         } else {
             1
@@ -845,6 +846,9 @@ impl Region {
                 WalkwayRole::MarketCounter => {
                     (raw_lateral * 0.45).clamp(-MARKET_COUNTER_LATERAL_LIMIT_M, MARKET_COUNTER_LATERAL_LIMIT_M)
                 }
+                WalkwayRole::MezzanineGallery => {
+                    (raw_lateral * 0.40).clamp(-MEZZANINE_LATERAL_LIMIT_M, MEZZANINE_LATERAL_LIMIT_M)
+                }
                 WalkwayRole::ScenicWaterfront => {
                     (raw_lateral * 1.45).clamp(-WATERFRONT_LATERAL_LIMIT_M, WATERFRONT_LATERAL_LIMIT_M)
                 }
@@ -858,10 +862,13 @@ impl Region {
                 Some(u) => solo_cruise_speed(speed, u),
                 None => speed,
             };
+            if on_mezzanine {
+                walker_speed = (walker_speed * 0.88).clamp(PED_CRUISE_MIN, 1.35);
+            }
             let s = js_clamp(base + (m as f64 - (members - 1) as f64 / 2.0) * 0.9, lo, hi);
             let key = self.crowd.next_key;
             self.crowd.next_key += 1;
-            if self.cfg.joggers && !as_group {
+            if self.cfg.joggers && !as_group && !on_mezzanine {
                 let jr = crate::rng::keyed_random(&format!("ambient-{key}"), "jogger");
                 if jr < 0.06 {
                     walker_speed = 2.55 + (jr / 0.06) * 0.70;
@@ -890,6 +897,9 @@ impl Region {
                 WalkwayRole::MarketCounter => {
                     mean.clamp(-MARKET_COUNTER_LATERAL_LIMIT_M + 0.10, MARKET_COUNTER_LATERAL_LIMIT_M - 0.10)
                 }
+                WalkwayRole::MezzanineGallery => {
+                    mean.clamp(-MEZZANINE_LATERAL_LIMIT_M + 0.08, MEZZANINE_LATERAL_LIMIT_M - 0.08)
+                }
                 WalkwayRole::Standard | WalkwayRole::TransitPlatform => mean,
             };
             self.crowd.walkers[first].s = base;
@@ -900,7 +910,7 @@ impl Region {
         }
         // Admit the whole group only when its actual spawn poses are clear.
         // A kerb trim can move the nominal spawn right up to a queued car.
-        if self.crowd.walkers[first..].iter().any(|w| {
+        if f.activity.deck_height_m <= 1.5 && self.crowd.walkers[first..].iter().any(|w| {
             let [x, z] = crate::pedestrians::position_at(net, w, w.s.clamp(lo, hi));
             let blocked = |cx: f64, cz: f64, yaw, length: f64, width: f64| {
                 (cx - x).hypot(cz - z) <= (length + width) / 2.0 + PERSON_CAPSULE_R_M
@@ -1318,11 +1328,27 @@ impl Region {
         let smart_spawn = self.cfg.rich_life_enabled() || self.life.is_some();
         let max_attempts = if smart_spawn && !self.cold_seed { deficit * 14 } else { deficit * 8 };
         let prefer_hidden_until = (max_attempts * 3) / 4;
+        // When cold-seeding a scene that contains semantic walkways (boarding islands, waterfront
+        // piers, artisan stall counters, elevated 2F mezzanine galleries), use an R1 golden-ratio
+        // low-discrepancy sequence across `[0, running)` so every prefix hits every activity zone
+        // within ±1 group of its exact expectation (zero Poisson voids, zero tail cutoff), while
+        // pure `Standard` scenes preserve bit-identical IID draws.
+        const PHI_CONJ: f64 = 0.618_033_988_749_894_9;
+        let has_semantic_roles = self.cold_seed
+            && self.foot_scratch.iter().any(|&(f, _)| net.footways[f as usize].activity.role != WalkwayRole::Standard);
+        let r1_offset = if has_semantic_roles { self.walker_rng.next_f64() } else { 0.0 };
+        let mut r1_idx = 0usize;
         let mut spawned = 0;
         let mut attempts = 0;
         while spawned < deficit && attempts < max_attempts {
             attempts += 1;
-            let t = self.walker_rng.next_f64() * running;
+            let t = if has_semantic_roles {
+                let u = (r1_offset + (r1_idx as f64) * PHI_CONJ).fract();
+                r1_idx += 1;
+                u * running
+            } else {
+                self.walker_rng.next_f64() * running
+            };
             let k = self.foot_scratch.partition_point(|e| e.1 < t).min(self.foot_scratch.len() - 1);
             let f = self.foot_scratch[k].0;
             let fw = &net.footways[f as usize];
@@ -1827,6 +1853,7 @@ impl Region {
                 let mut active_keys = Vec::with_capacity(self.crowd.walkers.len());
                 let mut new_keys = Vec::new();
                 for (wi, w) in self.crowd.walkers.iter().enumerate() {
+                    let deck_h = net.footways[w.footway as usize].activity.deck_height_m;
                     let yaw = if w.yaw.is_finite() { w.yaw } else { 0.0 };
                     let (s, c) = yaw.sin_cos();
                     let ped_id = if w.leg.is_none() {
@@ -1834,16 +1861,18 @@ impl Region {
                     } else {
                         w.key
                     };
-                    extra_peds.push(PedObstacle {
-                        id: ped_id,
-                        pos: [self.crowd.x[wi], self.crowd.z[wi]],
-                        vel: [s * w.ground_speed, c * w.ground_speed],
-                        radius: 0.36,
-                        is_player: false,
-                    });
+                    if deck_h <= 1.5 {
+                        extra_peds.push(PedObstacle {
+                            id: ped_id,
+                            pos: [self.crowd.x[wi], self.crowd.z[wi]],
+                            vel: [s * w.ground_speed, c * w.ground_speed],
+                            radius: 0.36,
+                            is_player: false,
+                        });
+                    }
                     if life.enable_social {
                         let is_party_follower = w.party.is_some_and(|p| p.slot > 0);
-                        if !is_party_follower {
+                        if !is_party_follower && deck_h <= 1.5 {
                             active_keys.push(w.key);
                             if self.ambient_social_seeded.insert(w.key) {
                                 new_keys.push(w.key);
@@ -1852,9 +1881,9 @@ impl Region {
                         ambient_inputs.push(SocialActorInput {
                             citizen_id: w.key,
                             pos: [self.crowd.x[wi], self.crowd.z[wi]],
-                            y: 0.0,
+                            y: f64::from(deck_h),
                             yaw,
-                            busy_in_vehicle: w.leg.is_some() || is_party_follower,
+                            busy_in_vehicle: w.leg.is_some() || is_party_follower || deck_h > 1.5,
                             personality: Personality::for_citizen(w.key, self.cfg.seed_int),
                         });
                     }
@@ -2008,8 +2037,15 @@ impl Region {
                     activity = if w.ground_speed > 0.0 { Activity::Walk } else { Activity::Stand };
                 }
             }
+            let deck_h = net.footways.get(w.footway as usize).map_or(0.0, |fw| fw.activity.deck_height_m);
+            let walker_y = if deck_h > 0.05 {
+                flags |= crate::output::level_flags(1);
+                deck_h
+            } else {
+                0.0
+            };
             out.walkers.push(AgentInstance {
-                pos: [(self.crowd.x[i] - origin[0]) as f32, 0.0, (self.crowd.z[i] - origin[1]) as f32],
+                pos: [(self.crowd.x[i] - origin[0]) as f32, walker_y, (self.crowd.z[i] - origin[1]) as f32],
                 heading: w.yaw as f32,
                 speed: w.ground_speed as f32,
                 anim: (w.gait % std::f64::consts::TAU) as f32,

@@ -217,7 +217,7 @@ fn hlod_vs(
         p = pos + to_eye * min(fade_bias / max(length(to_eye), 1.0), 0.5);
 // sf:end
     }
-    out.clip = frame.view_proj * vec4<f32>(p, 1.0);
+    out.clip = zstab_project(p, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 0u, 0u);
     out.world = pos;
     out.normal = unpack4x8snorm(nrm).xyz;
     let c = unpack4x8unorm(col);
@@ -2161,6 +2161,9 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
         s.ao = s.ao * mix(1.0, mix(FCY_BOUNCE, 1.0, fcy_sky), FCY_SKY_K * fcy_w);
         fr_sun_vis = fr_sun_vis * mix(1.0, fcy_sun(in.world, n, look.key_dir.xyz, fcy_j), fcy_w);
     }
+// sf:end
+// sf:FAR_SURFACE+
+    far_surface_apply(&s, in.world, n, length(in.world - frame.cam_pos.xyz), false, false);
 // sf:end
     // Object 0 is a building: the painted-facade environment class.
     return look_light(s, m, v, in.world, n, 0u);

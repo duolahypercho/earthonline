@@ -237,6 +237,7 @@ needs-gpu  eo-render  test:integration  metal_panel::reflection_follows_a_moving
 needs-gpu  eo-render  test:integration  metal_panel::same_receiver_across_ray_cutoff
 needs-gpu  eo-render  test:integration  metal_panel::secondary_copper_preserves_directional_light
 needs-gpu  eo-render  test:integration  rt_gi::traced_light_runs_and_sees_the_canopy
+needs-gpu  eo-render  test:integration  rt_gi::realtime_pt_and_reference_run_on_gpu
 needs-gpu  eo-render  test:integration  shader_features::a_feature_compiled_in_alone_draws_as_with_every_feature_in
 needs-gpu  eo-render  test:integration  shader_features::compiling_the_features_out_leaves_the_default_frame_unchanged
 needs-gpu  eo-render  test:integration  shader_features::glass_rt_compiles_and_renders_with_fragment_ray_query_on_gpu
@@ -273,8 +274,12 @@ needs-gpu  eo-render  test:integration  upload::staged_uploads_equal_direct_writ
 needs-gpu  eo-render  test:integration  upload::texture_mips_go_in_row_bands_within_the_budget
 needs-gpu  eo-render  test:integration  veg_seams::the_props_pipelines_are_created_with_the_seams_and_every_leaf_diag_mode
 needs-gpu  eo-render  test:integration  volume_classes::the_classes_split_by_the_volumes_draw_the_frame_one_pipeline_a_class_draws
+needs-gpu  eo-app  bin:eo-app  play::swim_bench::swim_timer_reads_every_end_timestamp_across_set_reuse
+needs-gpu  eo-render  test:integration  water::a_breaking_crest_has_open_water_and_bright_foam_at_swimming_height
 needs-gpu  eo-render  test:integration  water::a_hull_keeps_the_sea_out
+needs-gpu  eo-render  test:integration  water::a_sediment_plume_attenuates_light_at_the_lens
 needs-gpu  eo-render  test:integration  water::a_new_sea_plan_eases_in
+needs-gpu  eo-render  test:integration  water::bubble_caps_open_nearby_foam_and_leave_distant_water_alone
 needs-gpu  eo-render  test:integration  water::clear_water_preserves_snells_window_and_attenuation
 needs-gpu  eo-render  test:integration  water::cove_bed_daylight_keeps_the_measured_vertical_loss_across_the_waterline
 needs-gpu  eo-render  test:integration  water::fft_matches_the_cpu_sum

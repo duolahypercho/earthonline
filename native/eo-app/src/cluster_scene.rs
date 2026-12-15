@@ -59,7 +59,8 @@ fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
 }
 
 pub fn prepare(world: &World, args: &Args) -> anyhow::Result<Option<Cooked>> {
-    if crate::last_switch("cluster-geometry") != Some(true) {
+    let cg = crate::last_switch("cluster-geometry");
+    if cg == Some(false) || (cg != Some(true) && !eo_render::pbr_pipeline::cluster_hzb()) {
         return Ok(None);
     }
     let start = std::time::Instant::now();
