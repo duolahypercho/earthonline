@@ -82,6 +82,21 @@ pub const NIGHT_SPEC_WIDTH_EV: f64 = 0.45;
 pub const SHOULDER_KNEE: f64 = 0.30;
 pub const SHOULDER_POWER: f64 = 1.48;
 
+// A rational shoulder leaves more steps between diffuse white, clouds and the solar disc.
+// For non-negative Rec. 709 light, peak/Y - 1 <= 1/0.0722 - 1. The derivative
+// of L / (1 + a L² (1-L)) stays positive for a < 27, including pure blue.
+const SCENE_COLOR_RESERVE: f64 = 1.40;
+// Start the gamut shoulder with 40% of the remaining range still available.
+// This keeps separation in the brightest channel of warm water reflections.
+const SCENE_GAMUT_KNEE: f64 = 0.60;
+// At night, up to just under one stop of separation in the deepest shadows.
+// Taper quadratically to zero at middle grey to preserve its placement and slope.
+const SCENE_NIGHT_SHADOW: f64 = 0.85;
+
+fn shoulder_power() -> f64 {
+    if crate::look::shader_features().scene_tonemap { 1.0 } else { SHOULDER_POWER }
+}
+
 /// Rec. 709 -> inset working space (row-major; every row sums to `1.0` for exact achromatic preservation).
 pub const M_IN: [[f64; 3]; 3] = [
     [0.870, 0.072, 0.058],
@@ -110,6 +125,17 @@ pub const NEUTRAL_HI: f64 = 0.048;
 pub const CHROMA_GAIN: f64 = 1.26;
 pub const CHROMA_SOFT: f64 = 0.155;
 pub const SKY_CHROMA_ADD: f64 = 0.22;
+
+/// Compile the same chroma gains into the GPU curve that the CPU reference uses.
+/// The blue mask uses color and lightness, so it also boosts clothing and paint.
+/// The trial caps midtone chroma at +8% before the existing soft limit.
+fn chroma_gains() -> (f64, f64) {
+    if crate::look::shader_features().natural_grade {
+        (1.08, 0.0)
+    } else {
+        (CHROMA_GAIN, SKY_CHROMA_ADD)
+    }
+}
 
 /// Outdoor exposure trims (EV) over base metering:
 /// - Clear midday: `-0.10 EV` protects sunlit white facades from clipping while anchoring car contact shadows
@@ -143,7 +169,7 @@ fn mat3_mul(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// CPU reference of `hyper_tonemap.wgsl` `cam_hyper_curve_1d`:
+/// CPU reference of `scene_response.wgsl` `cam_hyper_curve_1d`:
 /// exposed scene-linear channel `x >= 0` (`0.18` middle grey) -> display-linear `0..1`.
 /// Strictly monotonic, C¹ continuous, `f(0) = 0`, `f(0.18) = MID_GREY_OUT`.
 pub fn curve_1d(x: f64, day: f64) -> f64 {
@@ -168,10 +194,15 @@ pub fn curve_1d(x: f64, day: f64) -> f64 {
         + (mid - TOE_SLOPE) * TOE_WIDTH_EV * (sp_tu - sp_t0);
     let y = MID_GREY_OUT * 2.0f64.powf(u_s);
     if y <= SHOULDER_KNEE {
+        if crate::look::shader_features().scene_tonemap {
+            let shade = (1.0 - y / MID_GREY_OUT).max(0.0);
+            return y * (1.0 + SCENE_NIGHT_SHADOW * night * shade * shade);
+        }
         return y.clamp(0.0, 1.0);
     }
     let d = (y - SHOULDER_KNEE) / (1.0 - SHOULDER_KNEE);
-    let rolled = SHOULDER_KNEE + (1.0 - SHOULDER_KNEE) * (1.0 - (1.0 + d / SHOULDER_POWER).powf(-SHOULDER_POWER));
+    let power = shoulder_power();
+    let rolled = SHOULDER_KNEE + (1.0 - SHOULDER_KNEE) * (1.0 - (1.0 + d / power).powf(-power));
     rolled.clamp(0.0, 1.0)
 }
 
@@ -201,6 +232,24 @@ pub fn fit_gamut(rgb: [f64; 3]) -> [f64; 3] {
 /// exposed linear Rec. 709 RGB -> display-linear Rec. 709 RGB in `[0, 1]`.
 pub fn tonemap(rgb: [f64; 3], day: f64) -> [f64; 3] {
     let x = rgb.map(|c| c.max(0.0));
+    if crate::look::shader_features().scene_tonemap {
+        let y = 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2];
+        let l = curve_1d(y, day);
+        let excess = (x[0].max(x[1]).max(x[2]) - y).max(0.0) / y.max(1e-10);
+        let out_y = l / (1.0 + SCENE_COLOR_RESERVE * excess * l * l * (1.0 - l));
+        let chroma = x.map(|v| (v - y) * (out_y / y.max(1e-10)));
+        let peak = chroma[0].max(chroma[1]).max(chroma[2]);
+        let room = 1.0 - out_y;
+        let knee = SCENE_GAMUT_KNEE * room;
+        let scale = if peak > knee {
+            let width = room - knee;
+            let d = peak - knee;
+            (knee + width * d / (width + d).max(1e-10)) / peak
+        } else {
+            1.0
+        };
+        return chroma.map(|v| (out_y + scale * v).clamp(0.0, 1.0));
+    }
     let vi = mat3_mul(&M_IN, x);
     let vc = [curve_1d(vi[0], day), curve_1d(vi[1], day), curve_1d(vi[2], day)];
     let vo_full = mat3_mul(&M_OUT, vc);
@@ -238,8 +287,9 @@ pub fn color_render(rgb: [f64; 3], day: f64) -> [f64; 3] {
         * (1.0 - smoothstep(0.88, 0.98, l))
         * d_share
         * n_mask;
-    let base_gain = 1.0 + (CHROMA_GAIN - 1.0) * n_mask * v_soft * l_env;
-    let sky_gain = 1.0 + SKY_CHROMA_ADD * w_sky * v_soft;
+    let (gain, blue) = chroma_gains();
+    let base_gain = 1.0 + (gain - 1.0) * n_mask * v_soft * l_env;
+    let sky_gain = 1.0 + blue * w_sky * v_soft;
     let k = base_gain * sky_gain;
     let out = cine_post::oklab_inv([l, lab[1] * k, lab[2] * k]).map(|c| c.max(0.0));
     fit_gamut(out)
@@ -299,12 +349,17 @@ pub fn wgsl(on: bool) -> String {
     if !on {
         return String::new();
     }
+    let (gain, blue) = chroma_gains();
     let f = |v: f64| format!("{:?}", v as f32);
     let sp_t0 = softplus((0.0 - TOE_PIVOT_EV) / TOE_WIDTH_EV);
     let sp_d0 = softplus((0.0 - DEEP_PIVOT_EV) / DEEP_WIDTH_EV);
     let sp_n0 = softplus((0.0 - NIGHT_SPEC_KNEE_EV) / NIGHT_SPEC_WIDTH_EV);
     format!(
-        "const HYPER_VIGNETTE: f32 = {};\n\
+        "const SF_SCENE_TONEMAP: bool = {};\n\
+const SCENE_COLOR_RESERVE: f32 = {};\n\
+const SCENE_NIGHT_SHADOW: f32 = {};\n\
+const SCENE_GAMUT_KNEE: f32 = {};\n\
+const HYPER_VIGNETTE: f32 = {};\n\
 const HYPER_MID_GREY: f32 = {};\n\
 const HYPER_MID_SLOPE: vec2<f32> = vec2<f32>({}, {});\n\
 const HYPER_TOE_SLOPE: f32 = {};\n\
@@ -327,6 +382,10 @@ const HYPER_CHROMA_GAIN: f32 = {};\n\
 const HYPER_CHROMA_SOFT: f32 = {};\n\
 const HYPER_SKY_CHROMA_ADD: f32 = {};\n\
 const HYPER_NIGHT_READ_B: f32 = {};\n",
+        crate::look::shader_features().scene_tonemap,
+        f(SCENE_COLOR_RESERVE),
+        f(SCENE_NIGHT_SHADOW),
+        f(SCENE_GAMUT_KNEE),
         f(VIGNETTE),
         f(MID_GREY_OUT),
         f(MID_SLOPE[0]),
@@ -345,13 +404,13 @@ const HYPER_NIGHT_READ_B: f32 = {};\n",
         f(NIGHT_SPEC_WIDTH_EV),
         f(sp_n0),
         f(SHOULDER_KNEE),
-        f(SHOULDER_POWER),
+        f(shoulder_power()),
         f(OUTSET_MIX),
         f(NEUTRAL_LO),
         f(NEUTRAL_HI),
-        f(CHROMA_GAIN),
+        f(gain),
         f(CHROMA_SOFT),
-        f(SKY_CHROMA_ADD),
+        f(blue),
         f(NIGHT_READ_B),
     )
 }
@@ -362,6 +421,109 @@ mod tests {
 
     fn to_srgb(c: f64) -> f64 {
         if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    }
+
+    #[test]
+    fn scene_tonemap_preserves_hue_and_orders_exposures_from_black_to_sunlight() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let f = ShaderFeatures { hyper_tonemap: true, scene_tonemap: true, ..ShaderFeatures::NONE };
+        let night_shade = with_shader_features(ShaderFeatures::NONE, || curve_1d(0.018, 0.0));
+        with_shader_features(f, || {
+            let gain = curve_1d(0.018, 0.0) / night_shade;
+            assert!((1.5..2.0).contains(&gain), "night shadow gain {gain}");
+            let luma = |[r, g, b]: [f64; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            for day in [0.0, 0.5, 1.0] {
+                assert_eq!(tonemap([0.0; 3], day), [0.0; 3]);
+                for x in tonemap([0.18; 3], day) {
+                    assert!((x - MID_GREY_OUT).abs() < 1e-8);
+                }
+                for rgb in [
+                    [0.341, 0.198, 0.145], [0.59, 0.055, 0.033], [0.135, 0.275, 0.43],
+                    [0.07, 0.18, 0.04], [1.0, 0.42, 0.06], [0.0, 0.0, 1.0], [1.0; 3],
+                ] {
+                    let [r, g, b] = rgb;
+                    let mut last_y = 0.0;
+                    for i in -96..=128 {
+                        let input = rgb.map(|v| v * 2f64.powf(i as f64 / 8.0));
+                        let out = tonemap(input, day);
+                        let [a, m, z] = out;
+                        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+                        assert!(luma(out) >= last_y, "{input:?} at day={day}");
+                        last_y = luma(out);
+                        // The chromatic direction must survive compression, including the gamut knee.
+                        assert!(((a - m) * (g - b) - (m - z) * (r - g)).abs() < 1e-8);
+                        assert!((a - m) * (r - g) >= -1e-10 && (m - z) * (g - b) >= -1e-10);
+                    }
+                }
+            }
+            let [r, g, _] = tonemap([2.36, 0.22, 0.132], 1.0);
+            assert!(r - g > 0.55, "sunlit red paint lost its color");
+            // One more stop should still move the dominant channel by more
+            // than the two levels spanned by the final 8-bit dither.
+            let brighter = tonemap([4.72, 0.44, 0.264], 1.0);
+            assert!((to_srgb(brighter[0]) - to_srgb(r)) * 255.0 > 2.0);
+            let white = |v| to_srgb(tonemap([v; 3], 1.0)[0]);
+            assert!(white(4.0) - white(1.0) > 0.06);
+            assert!(white(65504.0) - white(4.0) > 0.01);
+        });
+    }
+
+    #[test]
+    fn scene_tonemap_gpu_matches_the_reference_in_daylight_and_at_night() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let f = ShaderFeatures { hyper_tonemap: true, scene_tonemap: true, ..ShaderFeatures::NONE };
+        with_shader_features(f, || {
+            let mut src = wgsl(true);
+            src += "const CAM_LW = vec3f(0.2126, 0.7152, 0.0722);\nfn transport_fast() -> bool { return false; }\n";
+            src += crate::wgsl!("scene_response.wgsl");
+            src += r#"
+@group(0) @binding(0) var<storage, read_write> out: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let i = 2u * (id.x + id.y * 65u);
+    let v = exp2(0.25 * f32(id.x) - 8.0);
+    let day = f32(id.y);
+    out[i] = vec4f(cam_luminance_curve(vec3f(0.59, 0.055, 0.033) * v, day), cam_luminance_curve(vec3f(0.), day).r);
+    out[i+1u] = vec4f(cam_luminance_curve(vec3f(0.135, 0.275, 0.43) * v, day), cam_luminance_curve(vec3f(0.18 * v), day).r);
+}
+"#;
+            let Some(rows) = crate::metal_energy_tests::read_grid(src, 65, 2) else { return };
+            for (i, row) in rows.iter().enumerate() {
+                let v = 2f64.powf((i % 65) as f64 * 0.25 - 8.0);
+                let day = (i / 65) as f64;
+                let rgb = |r, g, b| tonemap([r * v, g * v, b * v], day);
+                let [r, g, b] = rgb(0.59, 0.055, 0.033);
+                let [x, y, z] = rgb(0.135, 0.275, 0.43);
+                for (actual, expected) in row.iter().zip([r, g, b, 0.0, x, y, z, curve_1d(0.18 * v, day)]) {
+                    assert!((*actual as f64 - expected).abs() < 0.0001, "{i}: {actual} vs {expected}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn natural_grade_limits_chroma_without_changing_neutrals_or_midtone_lightness() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let render = |natural_grade, day, rgb| {
+            let f = ShaderFeatures { hyper_tonemap: true, natural_grade, ..ShaderFeatures::NONE };
+            with_shader_features(f, || color_render(rgb, day))
+        };
+        for grey in [0.0, 0.018, 0.18, 0.7, 1.0] {
+            assert_eq!(render(true, 1.0, [grey; 3]), [grey; 3]);
+        }
+        // The same midtone blues in a shirt and sky must get the same modest gain
+        // as the other swatches, including under a change of daylight weighting.
+        for rgb in [[0.341, 0.198, 0.145], [0.168, 0.082, 0.054], [0.135, 0.275, 0.43]] {
+            let lab = cine_post::oklab(rgb);
+            let chroma = |c: [f64; 3]| c[1].hypot(c[2]);
+            let out = render(true, 1.0, rgb);
+            assert_eq!(out, render(true, 0.0, rgb));
+            let result = cine_post::oklab(out);
+            let gain = chroma(result) / chroma(lab);
+            assert!((1.01..=1.08001).contains(&gain), "{rgb:?} gained {gain}");
+            assert!((result[0] - lab[0]).abs() < 1e-6);
+            assert!(chroma(result) < chroma(cine_post::oklab(render(false, 1.0, rgb))));
+        }
     }
 
     #[test]

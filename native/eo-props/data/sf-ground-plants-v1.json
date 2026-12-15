@@ -9,7 +9,7 @@
    "sha256": "ed79628c7c3f3154986607601b9df0a6d763837d6c427ea4fdcf3e5eb815f15b",
    "url": "https://data.sfgov.org/d/vmnk-skih"
   },
-  "rule": "values cited per species in `sources`; fields in `inferred` were chosen from the approved reference photographs",
+  "rule": "values cited per species in `sources`; fields in `inferred` are visual estimates, not measurements",
   "units": "lengths m; colours sRGB 0-255; months 1-12",
   "version": "sf-ground-plants-v1"
  },
@@ -2106,6 +2106,191 @@
     "kerb"
    ],
    "variants": 4
+  },
+  {
+   "cell_m": 0.25,
+   "common": "red fescue",
+   "flower": null,
+   "form": "tuft",
+   "height_m": [
+    0.12,
+    0.28
+   ],
+   "id": "red-fescue",
+   "inferred": [
+    "height_m",
+    "spread_m",
+    "leaves",
+    "leaf_len_m",
+    "leaf_wid_m",
+    "leaf_srgb",
+    "stem_srgb"
+   ],
+   "latin": "Festuca rubra",
+   "leaf_len_m": [
+    0.09,
+    0.28
+   ],
+   "leaf_shape": "linear",
+   "leaf_srgb": [
+    [
+     94,
+     122,
+     92
+    ],
+    [
+     108,
+     134,
+     100
+    ],
+    [
+     116,
+     133,
+     91
+    ]
+   ],
+   "leaf_wid_m": [
+    0.001,
+    0.002
+   ],
+   "lean_deg": 0,
+   "leaves": [
+    58,
+    90
+   ],
+   "note": "",
+   "plant_finder": {
+    "bloom_time": "Spring",
+    "flower_color": "Yellow",
+    "latin": "Festuca rubra",
+    "plant_type": "Grass",
+    "sidewalk_landscaping": true,
+    "size_at_maturity": "< 1 ft"
+   },
+   "sources": [
+    {
+     "fields": [
+      "form",
+      "height_m"
+     ],
+     "note": "Festuca rubra: SF native, below one foot, sun or part shade, sidewalk planting",
+     "url": "https://data.sfgov.org/d/vmnk-skih"
+    }
+   ],
+   "spread_m": [
+    0.18,
+    0.36
+   ],
+   "stem_srgb": [
+    142,
+    147,
+    102
+   ],
+   "stems": [
+    1,
+    1
+   ],
+   "uses": [
+    "basin",
+    "kerb",
+    "verge"
+   ],
+   "variants": 8
+  },
+  {
+   "cell_m": 0.4,
+   "common": "California oatgrass",
+   "flower": null,
+   "form": "tuft",
+   "height_m": [
+    0.2,
+    0.4
+   ],
+   "id": "california-oatgrass",
+   "inferred": [
+    "height_m",
+    "spread_m",
+    "leaves",
+    "leaf_len_m",
+    "leaf_wid_m",
+    "leaf_srgb",
+    "stem_srgb"
+   ],
+   "latin": "Danthonia californica",
+   "leaf_len_m": [
+    0.12,
+    0.4
+   ],
+   "leaf_shape": "linear",
+   "leaf_srgb": [
+    [
+     108,
+     125,
+     67
+    ],
+    [
+     126,
+     138,
+     76
+    ],
+    [
+     139,
+     142,
+     83
+    ]
+   ],
+   "leaf_wid_m": [
+    0.002,
+    0.004
+   ],
+   "lean_deg": 0,
+   "leaves": [
+    42,
+    72
+   ],
+   "note": "",
+   "plant_finder": {
+    "bloom_time": "Winter",
+    "flower_color": "Brown;Green",
+    "latin": "Danthonia californica",
+    "plant_type": "Grass",
+    "sidewalk_landscaping": false,
+    "size_at_maturity": "1-3 ft"
+   },
+   "sources": [
+    {
+     "fields": [
+      "form"
+     ],
+     "note": "Danthonia californica: SF native grass of sunny grassland and scrub",
+     "url": "https://data.sfgov.org/d/vmnk-skih"
+    },
+    {
+     "fields": [
+      "form",
+      "height_m"
+     ],
+     "note": "dense tufts with stalks to 1.5 ft",
+     "url": "https://www.calfloranursery.com/plants/danthonia-californica"
+    }
+   ],
+   "spread_m": [
+    0.24,
+    0.48
+   ],
+   "stem_srgb": [
+    158,
+    149,
+    91
+   ],
+   "stems": [
+    1,
+    1
+   ],
+   "uses": [
+    "verge"
+   ],
+   "variants": 8
   }
  ]
 }

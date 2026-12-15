@@ -180,7 +180,13 @@ const LK_LAMP_MAP_ORIGIN_M: f32 = -12288.0;
 // `lk_spec_aa_var` holds `min(0.5 * (|dpdx(n)|^2 + |dpdy(n)|^2), 0.18)` evaluated in
 // uniform control flow at the fragment entry point and folded into GGX roughness here.
 var<private> lk_spec_aa_var: f32 = 0.0;
+// sf:PBR_SPECULAR_AA+
+var<private> pbr_normal_variance: f32;
 
+fn pbr_variance(dx: vec3f, dy: vec3f) -> f32 {
+    return min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18);
+}
+// sf:TAA_POLISH|PBR_SPECULAR_AA+
 fn lk_spec_aa_rough(r: f32, sigma2: f32) -> f32 {
     return sqrt(clamp(r * r + sigma2, 0.0009, 1.0));
 }
@@ -377,6 +383,18 @@ fn lk_sky_spec(r: vec3<f32>, rig: vec3<f32>) -> vec3<f32> {
     return mix(rig, lk_phys_sky(r), w);
 }
 
+// With full physical daylight, the analytic dome and street field have
+// zero weight. Below the horizon blend the physical sky is precisely the
+// SH fallback we already have, including its ground term.
+fn lk_surface_sky(r: vec3f, below: vec3f, sharp: f32) -> vec3f {
+    if (sharp == 0.) { return below; }
+    if (lk_phys() == 1.) {
+        if (r.y <= -0.03) { return below; }
+        return mix(below, lk_phys_sky(r), sharp);
+    }
+    return mix(below, lk_sky_spec(r, lk_sky_sample(r)), sharp);
+}
+
 /// (`--night-photometry`; eo-sky `night_photometry`) the practicals' gain on
 /// the emission carried in the rig's own units (lit rooms, signs, the lenses
 /// of lamps, signals and vehicles): the look uniform's `fog.z`, 1 off.
@@ -393,6 +411,35 @@ fn lk_sh(n: vec3<f32>) -> vec3<f32> {
     e = e + look.sh[4].xyz * (1.092548 * x * y) + look.sh[5].xyz * (1.092548 * y * z) + look.sh[6].xyz * (0.315392 * (3.0 * z * z - 1.0));
     e = e + look.sh[7].xyz * (1.092548 * x * z) + look.sh[8].xyz * (0.546274 * (x * x - y * y));
     return max(e, vec3<f32>(0.0));
+}
+
+// CIE overcast sky, L(w) proportional to 1 + 2 w.y. Integrating the
+// cosine-weighted linear term over the intersection of the two hemispheres
+// gives the Lambert phase function. Normalize to the horizontal meter.
+fn lk_overcast_sky(y: f32) -> f32 {
+    let mu = clamp(y, -1., 1.);
+    // The cosine integral has closed forms for axis-aligned receivers.
+    if (transport_fast()) {
+        if (mu == 0.) { return (1.5 + 4. / LK_PI) / 7.; }
+        if (abs(mu) == 1.) { return max(mu, 0.); }
+    }
+    let phase = (sqrt(max(0., 1. - mu * mu)) + acos(-mu) * mu) / LK_PI;
+    return (1.5 * (1. + mu) + 4. * phase) / 7.;
+}
+
+// Horizontal first moments from ambient_bake::coefficients and the sky's
+// irradiance SH. Remove the component along the normal already counted by
+// amb_vis. For a half sky open toward +X, ax = 1/4 and the cosine-weighted
+// first moment on an upward surface is 2/(3 pi). Limit this approximation
+// by both the available and the blocked light, per colour channel.
+fn lk_sky_covariance(aperture: vec2f, n: vec3f, visible: f32, open: vec3f, east: vec3f, south: vec3f) -> vec3f {
+    // A symmetric opening has zero directional correction for any sky.
+    if (transport_fast() && all(aperture == vec2f(0.))) { return vec3f(0.); }
+    let a = aperture - n.xz * dot(n.xz, aperture);
+    let total = max(0., (1. + n.y) * .5);
+    let share = clamp(visible / max(total, 1e-5), 0., 1.);
+    let delta = (a.x * east + a.y * south) * (8. / (3. * LK_PI)) * total;
+    return clamp(delta, -open * share, open * (1. - share));
 }
 
 // Sun visibility from cascade `c` at a world point (normal offset, depth
@@ -453,6 +500,14 @@ const PS_FILTER_DISC_8: array<vec2<f32>, 8> = array<vec2<f32>, 8>(
     vec2<f32>(-0.236190, 0.869893),
     vec2<f32>(-0.448009, -0.858364),
 );
+
+// In shadow texels. The nearest blocker sets the edge even where a second,
+// much higher roof overlaps the contact. A bilinear comparison supplies
+// reconstruction at zero radius. Retain the slope guard at grazing angles.
+fn lk_contact_radius(distance_m: f32, texel_m: f32, limit: f32, grazing: f32) -> f32 {
+    let radius = .5 * max(distance_m, 0.) * PS_TAN_DIAMETER / texel_m;
+    return min(limit, max(radius, grazing * PS_TENT_TEXELS));
+}
 
 fn lk_cascade_soft(c: i32, world: vec3<f32>, uv: vec2<f32>, z: f32, b: vec4<f32>, ng: vec3<f32>) -> f32 {
     let nl = dot(ng, look.key_dir.xyz);
@@ -551,6 +606,8 @@ fn lk_cascade_soft(c: i32, world: vec3<f32>, uv: vec2<f32>, z: f32, b: vec4<f32>
     let rf_max = min(rs, 6.0);
     let rf_floor = min(mix(1.75, 2.35, graz), rf_max);
     let ms = mat2x2<f32>(rot.x, rot.y, -rot.y, rot.x) * rs;
+    let contact = transport_enabled(64u);
+    let nearest_only = transport_fast() && contact;
     var dz_min = 1e9;
     var dz_sum = 0.0;
     var dz_cnt = 0.0;
@@ -562,11 +619,16 @@ fn lk_cascade_soft(c: i32, world: vec3<f32>, uv: vec2<f32>, z: f32, b: vec4<f32>
             let h = (zp - d) * b.w;
             if (h > PS_MIN_CASTER_M) {
                 dz_min = min(dz_min, h);
-                dz_sum = dz_sum + h;
-                dz_cnt = dz_cnt + 1.0;
+                if (!nearest_only) {
+                    dz_sum = dz_sum + h;
+                    dz_cnt = dz_cnt + 1.0;
+                }
             }
         }
     }
+    // The contact model uses only the nearest blocker. Retain the exact
+    // search taps and let the sentinel represent an empty search.
+    if (nearest_only) { dz_cnt = select(0., 1., dz_min < 1e9); }
 // sf:STABLE_SHADOWS+
     if (isolated) {
         // The search disc has no centre tap. Resolve a distant, isolated
@@ -580,7 +642,7 @@ fn lk_cascade_soft(c: i32, world: vec3<f32>, uv: vec2<f32>, z: f32, b: vec4<f32>
         }
         // A sub-texel solar radius needs the same contact footprint as
         // the fast path, not a broadened filter across the empty ring.
-        if (0.5 * dz_min * PS_TAN_DIAMETER <= b.z * PS_TENT_TEXELS) {
+        if (!contact && 0.5 * dz_min * PS_TAN_DIAMETER <= b.z * PS_TENT_TEXELS) {
             return -1.0;
         }
     }
@@ -588,9 +650,15 @@ fn lk_cascade_soft(c: i32, world: vec3<f32>, uv: vec2<f32>, z: f32, b: vec4<f32>
     // Blend nearest caster with mean caster distance for spatial stability, and keep the
     // filter radius within dense overlapping 2x2 bilinear hardware PCF coverage.
     var rf = rf_floor;
-    if (dz_cnt >= 0.5) {
+    if (!nearest_only && dz_cnt >= 0.5) {
         let dz = mix(dz_min, dz_sum / dz_cnt, 0.35);
         rf = clamp(0.5 * dz * PS_TAN_DIAMETER / b.z, rf_floor, rf_max);
+    }
+    if (contact) {
+        rf = lk_contact_radius(select(0., dz_min, dz_cnt > 0.), b.z, rf_max, graz);
+        if (rf < 0.25) {
+            return textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv, c, zb);
+        }
     }
     let mf = mat2x2<f32>(rot.x, rot.y, -rot.y, rot.x) * (rf * texel);
     var s = 0.0;
@@ -783,7 +851,115 @@ fn lk_shadow_tent(world: vec3<f32>, ng: vec3<f32>) -> f32 {
     return lk_shadow_ex(world, ng, false);
 }
 
+// sf:ROUGH_DIFFUSE+
+// Oren-Nayar's two-term approximation. The azimuth and sine factors
+// cancel into the projected dot product, including at normal incidence.
+fn pbr_oren_nayar(n: vec3f, v: vec3f, l: vec3f, rough: f32) -> f32 {
+    let nv = saturate(dot(n, v));
+    let nl = saturate(dot(n, l));
+    let sigma = rough * rough;
+    let variance = sigma * sigma;
+    let a = 1.0 - 0.5 * variance / (variance + 0.33);
+    let b = 0.45 * variance / (variance + 0.09);
+    let projected = max(dot(l, v) - nl * nv, 0.0);
+    return a + b * projected / max(max(nl, nv), 1e-4);
+}
+// sf:end
+// sf:PBR_SUBSURFACE+
+var<private> pbr_scatter: vec4f;
+var<private> pbr_scatter_anisotropy: f32;
+
+// A sheet splits its diffuse transport between hemispheres. For a slab,
+// approximate a scatter halfway through its thickness. The light arriving
+// from behind must survive the path to that point. Normalize both shares.
+fn pbr_scatter_split(attenuation: vec3f, phase: f32, volume: bool) -> vec3f {
+    let forward = clamp(0.5 + 0.5 * phase, 0., 1.);
+    if (!volume) { return vec3f(forward); }
+    let transmitted = forward * sqrt(clamp(attenuation, vec3f(0.), vec3f(1.)));
+    return transmitted / max(transmitted + (1. - forward), vec3f(1e-5));
+}
+// sf:PBR_MATERIALS+
+// Only material-backed fragment entries set these. A plain surface or
+// a non-material pass pays no extra table reads.
+var<private> pbr_record: u32;
+var<private> pbr_grain: vec3f;
+
+fn pbr_f0(specular: vec4f, ior: f32) -> vec3f {
+    let r = (ior - 1.0) / (ior + 1.0);
+    return min(specular.rgb * (r * r), vec3f(1.0)) * specular.a;
+}
+
+// Two dielectric interfaces, evaluated at representative RGB wavelengths.
+// Use the maximum film thickness for a constant (untextured) film.
+fn pbr_film(f0: vec3f, film: vec4f, nv: f32) -> vec3f {
+    let cosine = sqrt(max(0.0, 1.0 - (1.0 - nv*nv)/(film.y*film.y)));
+    let phase = (4.0 * LK_PI * film.y * film.w * cosine) / vec3f(650., 510., 475.);
+    let substrate = (1.0 + sqrt(f0)) / max(1.0 - sqrt(f0), vec3f(0.0001));
+    let a = (1.0 - film.y) / (1.0 + film.y);
+    let b = (film.y - substrate) / (film.y + substrate);
+    let wave = 2.0 * a * b * cos(phase);
+    let reflectance = (a*a + b*b + wave) / max(1.0 + a*a*b*b + wave, vec3f(1e-5));
+    return mix(f0, saturate(reflectance), film.x);
+}
+
+// sf:ANISOTROPIC_LIGHT+
+// Use the same orthogonal, rotated grain for the sun and the environment.
+fn pbr_axis(n: vec3f, grain: vec3f, angle: f32) -> vec3f {
+    var axis = grain - n * dot(grain, n);
+    if (dot(axis,axis) < 1e-8) {
+        axis = cross(n, select(vec3f(0,1,0), vec3f(1,0,0), abs(n.y) > 0.9));
+    }
+    let t0 = normalize(axis);
+    return t0 * cos(angle) + cross(n,t0) * sin(angle);
+}
+
+// Approximate an elliptical reflection with one prefiltered lookup. As the
+// tangent lobe widens, steer its normal towards the view in the narrow plane.
+// A grazing view parallel to the tangent has no projection onto this plane.
+fn pbr_bent_normal(n: vec3f, v: vec3f, t: vec3f, rough: f32, strength: f32) -> vec3f {
+    let narrow = v - t * dot(t, v);
+    let a = 1. - strength * (1. - rough);
+    let bent = mix(narrow, n, (a*a)*(a*a));
+    if (dot(bent, bent) < 1e-8 || dot(n, bent) <= 0.) { return n; }
+    return normalize(bent);
+}
+
+// Anisotropic Trowbridge-Reitz distribution with correlated Smith masking.
+fn pbr_aniso(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f, t: vec3f, strength: f32) -> vec3f {
+    let b = cross(n,t);
+    let h = (v+l) * inverseSqrt(max(dot(v+l,v+l), 1e-8));
+    let ay = max(rough*rough, 0.0025);
+    let ax = mix(ay, 1., strength * strength);
+    let nh = saturate(dot(n,h));
+    let nl = saturate(dot(n,l));
+    let nv = max(dot(n,v), 0.0001);
+    let q = vec3f(dot(t,h)/ax, dot(b,h)/ay, nh);
+    let d = 1.0 / (LK_PI * ax * ay * max(1e-8, dot(q,q)*dot(q,q)));
+    let gv = nl * length(vec3f(ax*dot(t,v), ay*dot(b,v), nv));
+    let gl = nv * length(vec3f(ax*dot(t,l), ay*dot(b,l), nl));
+    let f = f0 + (1.0-f0) * pow(1.0-saturate(dot(v,h)),5.);
+    return f * (0.5 * d / max(gv + gl, 1e-6));
+}
+
+// sf:PBR_MATERIALS+
+// Charlie distribution and Neubelt visibility for fabric fibres.
+fn pbr_sheen(n: vec3f, v: vec3f, l: vec3f, rough: f32) -> f32 {
+    let nv = saturate(dot(n,v));
+    let nl = saturate(dot(n,l));
+    let h = (v+l) * inverseSqrt(max(dot(v+l,v+l),1e-8));
+    let nh = saturate(dot(n,h));
+    let power = 1. / max(rough*rough, 0.0025);
+    let d = (2.+power) * pow(max(1.-nh*nh, 0.), 0.5*power) / (2.*LK_PI);
+    return d / max(4.*(nl+nv-nl*nv), 1e-4);
+}
+// sf:end
+
 fn lk_ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
+    let nv = max(dot(n, v), 1e-4);
+    return lk_ggx_single(n, v, l, f0, rough) * lk_ms_comp(f0, nv, rough);
+}
+
+fn lk_ggx_single(n: vec3f, v: vec3f, l: vec3f, f0: vec3f, rough: f32) -> vec3f {
     let h = normalize(l + v);
     let nl = max(dot(n, l), 0.0);
     let nv = max(dot(n, v), 1e-4);
@@ -792,8 +968,7 @@ fn lk_ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32) -
     let d = brdf_d_ggx(nh, rough);
     let vis = brdf_v_smith_ggx(nv, nl, rough);
     let f = brdf_f_schlick(vh, f0);
-    // (`--ms-ggx` / `--one-brdf`, brdf.rs) the energy the microfacets pass between them (1 when off)
-    return f * (vis * d) * lk_ms_comp(f0, nv, rough);
+    return f * (vis * d);
 }
 
 // Analytic split-sum DFG (three's `DFGApprox`).
@@ -803,6 +978,69 @@ fn lk_dfg(nv: f32, rough: f32) -> vec2<f32> {
     let r = rough * c0 + c1;
     let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
     return vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+}
+
+// Only the 0.50..0.52 transition needs both integrated fits. The
+// analytic scale and bias are unused for a fully weighted fit, and a
+// grazing reflection below the lower cutoff never uses either fit.
+fn lk_environment_dfg(nv: f32, rough: f32, weight: f32) -> vec2f {
+    let share = weight * smoothstep(0.10, 0.15, nv);
+    var dfg = vec2f(0.);
+    if (!transport_fast() || share != 1.) {
+        dfg = lk_dfg(nv, rough);
+    }
+    if (weight > 0. && (!transport_fast() || share > 0.)) {
+        var fit = vec2f(0.);
+        if (!transport_fast() || rough > 0.50) {
+            fit = lk_rough_albedo(nv, rough);
+        }
+        if (rough < 0.52) {
+            fit = mix(lk_glossy_albedo(nv, rough), fit, smoothstep(0.50, 0.52, rough));
+        }
+        dfg = mix(dfg, vec2f(fit.x - fit.y, fit.y), share);
+    }
+    return dfg;
+}
+
+// A diffuse ray crosses the dielectric interface on entry and exit. The
+// projected area term from Smith GGX approximates the two Fresnel cosines.
+// A smooth interface recovers Schlick exactly. Use the same pair in either
+// order so light paths remain reciprocal.
+fn lk_diffuse_transmission(f0: vec3f, rough: f32, nv: f32, nl: f32) -> vec3f {
+    let mu = saturate(vec2f(nv, nl));
+    let a = saturate(rough * rough);
+    let cosine = 0.5 * (mu + sqrt(mu * mu * (1. - a*a) + a*a));
+    let x = 1. - cosine;
+    let x2 = x*x;
+    let t = 1. - x2*x2*x;
+    let base = 1. - saturate(f0);
+    return base*base * (t.x*t.y);
+}
+
+// The project's linear 0.03..0.85 dielectric range. Both knees meet the
+// original curve with slope one. Preserve variation in dark and chalky
+// materials instead of clipping all the texels to the same value.
+fn lk_dielectric_albedo(rgb: vec3f) -> vec3f {
+    if (transport_fast() && all(rgb >= vec3f(0.06)) && all(rgb <= vec3f(0.70))) {
+        return rgb;
+    }
+    let x = max(rgb, vec3f(0.));
+    let toe = max(vec3f(0.06) - x, vec3f(0.));
+    let shoulder = max(x - 0.70, vec3f(0.));
+    return min(x + toe * toe / 0.12, vec3f(0.70)) + 0.15 * (shoulder / (0.15 + shoulder));
+}
+
+// Centre the environment lookup on the dominant GGX direction. The lobe
+// approaches the normal as roughness grows. Project a perturbed reflection
+// that points into the surface onto its geometric horizon before sampling.
+fn lk_environment_ray(n: vec3f, ng: vec3f, v: vec3f, rough: f32) -> vec3f {
+    let a = saturate(rough * rough);
+    let smoothness = 1. - a;
+    let weight = smoothness * (sqrt(smoothness) + a);
+    let normal = select(ng, n, dot(n,v) > 0. && dot(n,ng) > 0.);
+    let ray = mix(normal, reflect(-v, normal), weight);
+    let above = ray + ng * max(0., 1e-4 - dot(ray,ng));
+    return normalize(above);
 }
 
 // sf:SURFACE_LIGHTING+
@@ -898,6 +1136,7 @@ var<private> lk_leaf_sun: f32 = 1.0;
 
 // (`--car-materials`) a car paint's reflection class (agents_draw.wgsl; 0 elsewhere: the surface's own).
 var<private> sky_coat_env: f32;
+var<private> lk_coupe_finish: bool;
 
 // (`--soft-shadows`) the sun's visibility looked up before the shading
 // (LK_SUN_PRE, look.rs `shadow_wgsl`: on only in the agents' module, whose
@@ -1203,6 +1442,19 @@ var<private> iv_ssr_allow: bool = false;
 var<private> iv_ssr_interior: bool = false;
 // sf:end
 
+// sf:PHYSICAL_MATERIALS+
+@group(1) @binding(30) var finish_shore: texture_2d<f32>;
+
+fn finish_coast(xz: vec2f) -> f32 {
+    let field = look.lx[26];
+    if (any(field.zw <= vec2f(1.))) { return -400.; }
+    let uv = (xz - field.xy) / field.zw;
+    if (any(uv < vec2f(0.)) || any(uv > vec2f(1.))) { return -400.; }
+    let size = vec2f(textureDimensions(finish_shore, 0));
+    return textureSampleLevel(finish_shore, lk_ao_samp, (uv * (size - 1.) + 0.5) / size, 0.).x;
+}
+// sf:end
+
 fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: vec3<f32>, object: u32) -> vec4<f32> {
     var s = s_in; // sky
 // sf:PALACE_LAGOON+
@@ -1245,6 +1497,23 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:CLADDING_FINISH+
     // The convex sheet drains. Its film already modified the finish.
     allow_wet = allow_wet && !lk_sheet;
+// sf:end
+// sf:PHYSICAL_MATERIALS+
+    let finish_kind = finish_code(m.thin_absorption);
+    if (finish_kind != 0. && (m.flags & (F_GLASS | F_BLEND)) == 0u) {
+        let shelter = select(1., 0., allow_wet);
+        var coast = -400.;
+        if (finish_needs_shore(finish_kind, world.y, shelter)) {
+            coast = finish_coast(world.xz);
+        }
+        let exposure = finish_exposure(world, ng.y, coast, shelter);
+        let rain = select(0., skyu.wet.x, sky_on(skyu.flags.x, SKY_WET) && allow_wet);
+        let layer = finish_layer(s.albedo, vec2f(s.rough, s.metal), finish_kind, world, ng.y, exposure, rain);
+        s.albedo = layer.color;
+        s.rough = layer.rm.x;
+        s.metal = layer.rm.y;
+        allow_wet = false;
+    }
 // sf:end
     if (allow_wet) {
         sky_wet_generic_at(&s, ng, world, object != 0u); // roofs, ground, walls, bodies in the rain (the street wets itself)
@@ -1339,9 +1608,16 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         }
     }
 // sf:end
+// sf:TAA_POLISH|PBR_SPECULAR_AA+
+    // Both paths estimate the same footprint. Count it once when both run.
+    var geometric_variance = 0.;
 // sf:TAA_POLISH+
-    if ((u32(look.fog_color.w + 0.5) & 1u) != 0u && lk_spec_aa_var > 0.0) {
-        s.rough = lk_spec_aa_rough(s.rough, lk_spec_aa_var);
+    geometric_variance = select(0., lk_spec_aa_var, (u32(look.fog_color.w + 0.5) & 1u) != 0u);
+// sf:PBR_SPECULAR_AA+
+    geometric_variance = max(geometric_variance, pbr_normal_variance);
+// sf:TAA_POLISH|PBR_SPECULAR_AA+
+    if (geometric_variance > 0.) {
+        s.rough = lk_spec_aa_rough(s.rough, geometric_variance);
     }
 // sf:end
     let n = s.n;
@@ -1367,12 +1643,20 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let le_rscale = EO_SURFACE_ROUGH_SCALE * select(1.0, EO_FLOOR_ROUGH_SCALE, ng.y > 0.65);
         s.rough = clamp(s.rough * le_rscale, 0.04, 1.0);
     }
-    let rough = s.rough;
-// sf:INTERIOR_PBR-
-    let diffuse = s.albedo * (1.0 - s.metal);
-// sf:INTERIOR_PBR+
-    var diffuse = s.albedo * (1.0 - s.metal);
+// sf:PHYSICAL_MATERIALS+
+    let final_rm = finish_bounds(vec2f(s.rough, s.metal));
+    s.rough = final_rm.x;
+    s.metal = final_rm.y;
 // sf:end
+    let rough = s.rough;
+    var diffuse = s.albedo * (1.0 - s.metal);
+    // Only the diffuse substrate represents a pigment. A conductor's RGB
+    // sets its specular F0, glass and water can encode transmission,
+    // and a dark emitter backing must stay dark.
+    if (transport_enabled(8u) && s.metal < 1. && (m.flags & (F_GLASS | F_BLEND)) == 0u
+        && s.env <= ENV_PAINTED_METAL && !any(m.emissive.rgb > vec3f(0.))) {
+        diffuse = lk_dielectric_albedo(s.albedo) * (1. - s.metal);
+    }
     var f0 = mix(vec3<f32>(0.04), s.albedo, s.metal);
 // sf:AAA_BUILDINGS+
     if (SF_AAA_BRDF && dry_flat_roof) {
@@ -1419,6 +1703,48 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let body_tint = pow(max(s.albedo, vec3<f32>(0.02)), vec3<f32>(1.0 + 0.95 * rim_t));
         diffuse = body_tint * (1.0 - s.metal) * mix(1.0, 0.36, rim_t);
         f0 = vec3<f32>(0.04);
+    }
+// sf:end
+// sf:PBR_MATERIALS+
+    var pbr_finish: Material;
+// sf:PBR_MAPS+
+    var pbr_coat_n = select(ng, n, lk_no_contact_shadow);
+// sf:PBR_MATERIALS+
+    var pbr_volume: Material;
+    let pbr_authored = pbr_record != 0u;
+    if (pbr_authored) {
+        pbr_finish = materials[pbr_record - 1u];
+        pbr_volume = materials[pbr_record];
+// sf:PBR_MATERIALS&PBR_SUBSURFACE+
+        // Scattering factors follow texture descriptors, including on a
+        // textured asset loaded with map sampling disabled.
+        if (pbr_volume.layer < -1) {
+            let last = materials[pbr_record + u32(-1 - pbr_volume.layer)];
+            if (last.emissive.w == 21.) {
+                pbr_scatter = last.base;
+                pbr_scatter_anisotropy = last.emissive.x;
+            }
+        }
+// sf:PBR_MAPS+
+        if (pbr_volume.layer < -1) {
+            pbr_apply_maps(pbr_record, &pbr_finish, &pbr_volume, &pbr_coat_n);
+        }
+// sf:PBR_MATERIALS+
+        if (PBR_SPECULAR) {
+            let dielectric = pbr_f0(pbr_finish.base, pbr_volume.emissive.x);
+            f0 = mix(dielectric, s.albedo, s.metal);
+        }
+        if (PBR_IRIDESCENCE && pbr_volume.params.x > 0.) {
+            f0 = pbr_film(saturate(f0), pbr_volume.params, saturate(dot(v,n)));
+        }
+        if (PBR_COAT && pbr_finish.emissive.x > 0.) {
+            // Reuse the existing coat for both the probe and local lights.
+            sky_coat = pbr_finish.emissive.x;
+            sky_coat_rough = clamp(pbr_finish.emissive.y, 0.04, 1.);
+// sf:PBR_SPECULAR_AA&PBR_MATERIALS+
+            sky_coat_rough = lk_spec_aa_rough(sky_coat_rough, pbr_normal_variance);
+// sf:PBR_MATERIALS+
+        }
     }
 // sf:end
     // envMapIntensity class: glass, roads and the street surface (asphalt),
@@ -1494,11 +1820,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         mix(vec3<f32>(1.105, 1.014, 0.972), vec3<f32>(1.275, 1.032, 0.745), cine_low_sun),
         SF_PHOTOREAL,
     );
-    let lk_sun_col = look.key.xyz * mix(vec3<f32>(1.0), lk_sun_tint, select(cine_day, ph_day, SF_PHOTOREAL));
+    var lk_sun_col = look.key.xyz * mix(vec3<f32>(1.0), lk_sun_tint, select(cine_day, ph_day, SF_PHOTOREAL));
     var lk_sun_vis_c = 0.0;
 // sf:end
 // sf:WEATHER_FX_FLOOR-
-    let lk_sun_col = look.key.xyz;
+    var lk_sun_col = look.key.xyz;
+// sf:PBR_LIGHTING+
+    if (look.lx[28].y > 0. && nl > 0. && !glass && distance(world, look.cam_pos.xyz) < 24.) {
+        lk_sun_col *= pbr_sun_filter(world);
+    }
 // sf:end
 // sf:RT_SHADOWS+
     var lk_key_unsh = vec3<f32>(0.0);
@@ -1600,38 +1930,86 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:SOURCE_LIGHTING-
     var direct_d = key * diffuse / LK_PI;
 // sf:end
+    let conserve = transport_enabled(1u) && !glass && !is_water && s.env != ENV_WET_FILM;
+    var sun_transmission = vec3f(1.);
+    // Both the shaded and unshadowed sun terms include max(N.L, 0).
+    if (conserve && (!transport_fast() || nl > 0.)) {
+        sun_transmission = lk_diffuse_transmission(f0, rough, dot(n,v), nl);
+        direct_d *= sun_transmission;
+    }
+    // Directional albedo depends on the view and finish, independent of
+    // the light. Reuse it for the sun, rim and environment. Lake glints
+    // broaden the solar lobe alone and need their own compensation.
+    let nv = max(dot(n, v), 1e-4);
+    let surface_ms = lk_ms_comp(f0, nv, rough);
+    var sun_ms = surface_ms;
     var sun_rough = rough;
 // sf:WAVE_OPTICS&WATER_WAVES+
     if (lake && look.sun.y > 0.0) {
         sun_rough = at_solar_roughness(rough, dot(v, l));
+        sun_ms = lk_ms_comp(f0, nv, sun_rough);
     }
 // sf:end
-// sf:INTERIOR_VOLUMES&!RT_SHADOWS+
-    var direct_s = vec3<f32>(0.0);
-    if (any(key > vec3<f32>(0.0))) {
-        direct_s = key * lk_ggx(n, v, l, f0, sun_rough);
-    }
-// sf:!INTERIOR_VOLUMES&!RT_SHADOWS+
-    var direct_s = key * lk_ggx(n, v, l, f0, sun_rough);
+    var sun_lit = true;
 // sf:RT_SHADOWS+
     if (EO_LIGHT_ENV_ACTIVE) {
         lk_key_unsh = lk_key_unsh * EO_LIGHT_SUN_GAIN;
     }
+// sf:ROUGH_DIFFUSE&!INTERIOR_VOLUMES+
+    // The shared GGX and rough diffuse lobes contribute nothing under a
+    // fully blocked key. Keep the unshadowed source for traced visibility.
+    sun_lit = any(key != vec3f(0.));
+// sf:ROUGH_DIFFUSE&!INTERIOR_VOLUMES&RT_SHADOWS+
+    sun_lit = sun_lit || any(lk_key_unsh != vec3f(0.));
 // sf:INTERIOR_VOLUMES&RT_SHADOWS+
-    var lk_sun_ggx = vec3<f32>(0.0);
-    if (any(key > vec3<f32>(0.0)) || any(lk_key_unsh > vec3<f32>(0.0))) {
-        lk_sun_ggx = lk_ggx(n, v, l, f0, sun_rough);
+    sun_lit = any(key > vec3f(0.)) || any(lk_key_unsh > vec3f(0.));
+// sf:INTERIOR_VOLUMES&!RT_SHADOWS+
+    sun_lit = any(key > vec3f(0.));
+// sf:end
+// sf:PBR_MATERIALS+
+    let authored_aniso = pbr_authored && PBR_ANISOTROPY && pbr_finish.emissive.z > 0.;
+    var grain_axis = vec3f(0.);
+    if (authored_aniso) {
+        grain_axis = pbr_axis(n, pbr_grain, pbr_finish.emissive.w);
+    }
+// sf:end
+    // The raster sun and the unshadowed term for traced visibility must
+    // use the same lobe. Evaluate it once, including on a brushed receiver.
+    var lk_sun_ggx = vec3f(0.);
+    if (sun_lit) {
+// sf:PBR_MATERIALS+
+        if (authored_aniso && nl > 0.) {
+            lk_sun_ggx = pbr_aniso(n, v, l, sun_rough, f0, grain_axis, pbr_finish.emissive.z) * sun_ms;
+        } else
+// sf:BRUSHED_METAL+
+        if (brushed_lobe.w > 0. && !glass && s.metal > 0. && nl > 0.) {
+            let axis = pbr_axis(n, brushed_lobe.xyz, 0.);
+            lk_sun_ggx = pbr_aniso(n, v, l, sun_rough, f0, axis, brushed_lobe.w) * sun_ms;
+        } else
+// sf:ANISOTROPIC_LIGHT+
+        {
+// sf:end
+        lk_sun_ggx = lk_ggx_single(n, v, l, f0, sun_rough) * sun_ms;
+// sf:ANISOTROPIC_LIGHT+
+        }
+// sf:end
     }
     var direct_s = key * lk_sun_ggx;
-    var lk_sun_u = lk_key_unsh * (diffuse / LK_PI + lk_sun_ggx * select(1.0, EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, ng.y > 0.65), EO_LIGHT_ENV_ACTIVE && !glass));
-// sf:!INTERIOR_VOLUMES&RT_SHADOWS+
-    let lk_sun_ggx = lk_ggx(n, v, l, f0, sun_rough);
-    var direct_s = key * lk_sun_ggx;
-    var lk_sun_u = lk_key_unsh * (diffuse / LK_PI + lk_sun_ggx * select(1.0, EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, ng.y > 0.65), EO_LIGHT_ENV_ACTIVE && !glass));
+// sf:RT_SHADOWS+
+    var lk_sun_u = lk_key_unsh * (diffuse * sun_transmission / LK_PI + lk_sun_ggx * select(1.0, EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, ng.y > 0.65), EO_LIGHT_ENV_ACTIVE && !glass));
 // sf:SOURCE_LIGHTING&RT_SHADOWS+
     // The traced visibility correction needs the same unshadowed lobe.
     if (sky_retroreflector) {
-        lk_sun_u += lk_key_unsh * (source_diffuse - diffuse) / LK_PI;
+        lk_sun_u += lk_key_unsh * (source_diffuse - diffuse) * sun_transmission / LK_PI;
+    }
+// sf:end
+// sf:ROUGH_DIFFUSE+
+    if (sun_lit && !glass && !is_water) {
+        let pbr_diffuse_gain = pbr_oren_nayar(n, v, l, rough);
+        direct_d *= pbr_diffuse_gain;
+// sf:ROUGH_DIFFUSE&RT_SHADOWS+
+        lk_sun_u += lk_key_unsh * (diffuse * sun_transmission / LK_PI) * (pbr_diffuse_gain - 1.);
+// sf:ROUGH_DIFFUSE+
     }
 // sf:end
 // sf:ONE_BRDF+
@@ -1723,30 +2101,28 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // so overcast drizzle and night crevices stay physically grounded instead of washed grey).
     rim = vec3<f32>(0.0);
 // sf:end
-    direct_d = direct_d + rim * diffuse / LK_PI;
+    var rim_diffuse = diffuse;
+    if (conserve && any(rim > vec3f(0.))) {
+        rim_diffuse *= lk_diffuse_transmission(f0, rough, dot(n,v), rnl);
+    }
+    direct_d = direct_d + rim * rim_diffuse / LK_PI;
 // sf:WAVE_OPTICS+
     rim *= 1.0 - lm_beach_film;
 // sf:end
-// sf:WEATHER_FX_FLOOR+
     var rim_spec_w = select(1.0, 0.0, is_water || s.env == ENV_WET_FILM || s.env == ENV_LOCAL_PROBE || s.env == ENV_INTERIOR_FLOOR); // the rig's rim light draws no false sun in a water film
+// sf:WEATHER_FX_FLOOR+
     if (sky_weather_fx_on(skyu.cirrus) && skyu.wet.x > 0.05 && ng.y > 0.92) {
         // Suppress the rig's synthetic rim-light glare on glossy rain puddles so storm puddles reflect the sky instead of a false white sun.
         rim_spec_w = rim_spec_w * (1.0 - smoothstep(0.32, 0.06, rough) * skyu.wet.x);
     }
-// sf:WEATHER_FX_FLOOR&INTERIOR_VOLUMES+
-    if (any(rim > vec3<f32>(0.0)) && rim_spec_w > 0.0) {
-        direct_s = direct_s + rim * lk_ggx(n, v, rl, f0, rough) * rim_spec_w;
-    }
-// sf:WEATHER_FX_FLOOR&!INTERIOR_VOLUMES+
-    direct_s = direct_s + rim * lk_ggx(n, v, rl, f0, rough) * rim_spec_w;
+// sf:INTERIOR_VOLUMES+
+    if (any(rim > vec3f(0.)) && rim_spec_w > 0.0) {
+// sf:ROUGH_DIFFUSE&!INTERIOR_VOLUMES+
+    if (any(rim != vec3f(0.)) && rim_spec_w != 0.) {
 // sf:end
-// sf:!WEATHER_FX_FLOOR&INTERIOR_VOLUMES+
-    let rim_sw = select(1.0, 0.0, is_water || s.env == ENV_WET_FILM || s.env == ENV_LOCAL_PROBE || s.env == ENV_INTERIOR_FLOOR);
-    if (any(rim > vec3<f32>(0.0)) && rim_sw > 0.0) {
-        direct_s = direct_s + rim * lk_ggx(n, v, rl, f0, rough) * rim_sw; // the rig's rim light draws no false sun in a water film
+        direct_s += rim * (lk_ggx_single(n, v, rl, f0, rough) * surface_ms) * rim_spec_w;
+// sf:INTERIOR_VOLUMES|ROUGH_DIFFUSE+
     }
-// sf:!WEATHER_FX_FLOOR&!INTERIOR_VOLUMES+
-    direct_s = direct_s + rim * lk_ggx(n, v, rl, f0, rough) * select(1.0, 0.0, is_water || s.env == ENV_WET_FILM || s.env == ENV_LOCAL_PROBE || s.env == ENV_INTERIOR_FLOOR); // the rig's rim light draws no false sun in a water film
 // sf:end
 
     // Indirect diffuse.
@@ -1792,6 +2168,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     var irr = hemi + look.ambient.xyz + env_e * env_i;
     let amb = amb_on();
 // sf:end
+// sf:PBR_LIGHTING+
+    if (look.lx[28].x > 0. && distance(world, look.cam_pos.xyz) < 24.) {
+        irr += pbr_emitter_irradiance(world, n);
+    }
+// sf:end
     var av = AMB_OPEN;
     var lk_closed_ground = 0.0;
 // sf:AAA_BUILDINGS&VISIBLE_BOUNCE+
@@ -1819,6 +2200,14 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
         av = amb_sample_ground(world, ng, n);
         irr = amb_irradiance(av, n, env_e * env_i);
+        if (transport_enabled(4u) && lk_phys() > 0. && ((fa_run() & 16u) == 0u || (!pg && !fa_probe_on()))) {
+            // Probe captures already contain the occluders. Correct only
+            // the open sky still represented by the environment expansion.
+            let aperture = av.yw;
+            let e = lk_sky_covariance(aperture, n, amb_vis(av, n), env_e,
+                                      look.sh[3].xyz * 0.488603, look.sh[2].xyz * 0.488603);
+            irr = max(vec3f(0.), irr + e * (lk_phys() * env_i));
+        }
         // the ground bounce (`--ground-bounce`, ambient.wgsl): light from the
         // sunlit open ground below (look.lx[0].yzw, zero while off or at night).
         // Upward-facing surfaces (`n.y >= 0.985`, e.g. streets, sidewalks, flat roofs)
@@ -1851,6 +2240,17 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             }
 // sf:end
         }
+    }
+    if (transport_enabled(2u) && look.tw2.w > 0. && look.sun.y > 0.) {
+        // Only the analytic sky fill yields to the cloud deck. Ground,
+        // sun, probe radiance and the physical clear-sky SH stay separate.
+        let t = .5 + .5 * n.y;
+        let visible = clamp(amb_vis(av, n) / max(t, 1e-5), 0., 1.);
+        let cover = smoothstep(.1, .6, look.tw2.w) * smoothstep(0., .06, look.sun.y);
+        if (!transport_fast() || (cover > 0. && visible > 0.)) {
+            irr += look.hemi_sky.xyz * ((lk_overcast_sky(n.y) - t) * cover * visible);
+        }
+        irr = max(vec3f(0.), irr);
     }
     if (sky_ground_light_on()) {
         irr = irr * sky_ground_sky_vis(world);
@@ -1954,31 +2354,38 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:INTERIOR_VOLUMES&!ENCLOSED_LIGHT+
     let iv_reflection_base = max(iv_base, 0.08);
 // sf:end
-    let nv = max(dot(n, v), 1e-4);
+    let reflection_response = transport_enabled(512u) && !is_water && s.env != ENV_WET_FILM;
+    var fit_weight = 0.;
 // sf:SURFACE_LIGHTING+
-    var dfg = lk_dfg(nv, rough);
-    if (s.metal > 0.0 && !glass && !is_water && s.env != ENV_WET_FILM) {
-        var fit = lk_rough_albedo(nv, rough);
-        if (rough < 0.52) {
-            fit = mix(lk_glossy_albedo(nv, rough), fit, smoothstep(0.50, 0.52, rough));
-        }
-        let share = s.metal * smoothstep(0.10, 0.15, nv);
-        dfg = mix(dfg, vec2f(fit.x - fit.y, fit.y), share);
-    }
-// sf:SURFACE_LIGHTING-
-    let dfg = lk_dfg(nv, rough);
+    if (!glass && !is_water && s.env != ENV_WET_FILM) { fit_weight = s.metal; }
 // sf:end
+    // The integrated scale and Fresnel bias in look_common are independent
+    // of F0. The same fits also apply to glass and opaque dielectrics.
+    if (reflection_response) { fit_weight = 1.; }
+    let dfg = lk_environment_dfg(nv, rough, fit_weight);
+    // The broad conductor lobe below already returns the missing energy.
+    // Never add a second copy to its directional reflection.
+    let single_spec = f0 * dfg.x + vec3f(dfg.y);
+// sf:SURFACE_LIGHTING+
+    let diffuse_scatter = s.metal > 0.0 && !glass && !is_water && s.env != ENV_WET_FILM;
+// sf:SURFACE_LIGHTING-
+    let diffuse_scatter = false;
+// sf:end
+    var environment_spec = single_spec;
+    if (SF_MS_GGX && !diffuse_scatter) {
+        environment_spec = saturate(single_spec * surface_ms);
+    }
 // sf:PALACE_LAGOON|WATER_WAVES+
     // Both the SSR gather and the hardware reflection buffer consume fss.
     // (`--ms-ggx`, brdf.rs) the environment's share of the multiple-scattering term (1 when off)
-    var fss = (f0 * dfg.x + vec3<f32>(dfg.y)) * lk_ms_comp(f0, nv, rough);
+    var fss = environment_spec;
 // sf:WATER_WAVES+
     if (lake) { fss = vec3f(lake_fresnel(nv)); }
 // sf:PALACE_LAGOON+
     if (is_lagoon) { fss = vec3<f32>(lk_lagoon_fresnel(nv)); }
 // sf:PALACE_LAGOON|WATER_WAVES-
     // (`--ms-ggx`, brdf.rs) the environment's share of the multiple-scattering term (1 when off)
-    let fss = (f0 * dfg.x + vec3<f32>(dfg.y)) * lk_ms_comp(f0, nv, rough);
+    let fss = environment_spec;
 // sf:end
     // the scene-scale occlusion and bounce (previous frame).
     var ao4 = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -2096,11 +2503,18 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:WATER_WAVES-
     let diffuse_share = vec3f(1.0) - fss;
 // sf:end
+    if ((SF_SCREEN_GI || SF_GLOBAL_GI) && transport_enabled(128u) && !glass && !is_water &&
+        !(SF_HOUSE && (measured_room || measured_front > 0.0 || measured_wall > 0.0))) {
+        let analytic = max(ao_d - vec3f(s.ao * ao4.a), vec3f(0.0));
+        let exchange = gi_cavity_return(ao4, diffuse, analytic * diffuse_share * (irr / LK_PI));
+        ao_d -= analytic * exchange.a;
+        ao4 = vec4f(ao4.rgb + exchange.rgb, ao4.a);
+    }
 // sf:SURFACE_LIGHTING+
     // Traced GI replaces indirect_d with new irradiance times this same
     // response. Keep the broad lobe separate from directional reflection.
     var indirect_response = diffuse * diffuse_share;
-    if (s.metal > 0.0 && !glass && !is_water && s.env != ENV_WET_FILM) {
+    if (diffuse_scatter) {
         var scatter = lk_metal_scatter(f0, dfg);
         if (rough > 0.50) {
             scatter = mix(scatter, lk_rough_scatter(f0, dfg, rough), smoothstep(0.50, 0.52, rough));
@@ -2309,15 +2723,26 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
 
     // Indirect specular: the sky along the reflection, blurred with roughness.
-    let r = reflect(-v, n);
+    var specular_n = n;
+// sf:PBR_MATERIALS+
+    // Preserve the authored probe convention. The procedural brush broadens
+    // the highlight about n. Steering the ray towards v instead would reverse
+    // parallax once the bend crosses half the view angle.
+    if (authored_aniso) {
+        specular_n = pbr_bent_normal(n, v, grain_axis, rough, pbr_finish.emissive.z);
+    }
+// sf:end
+    var r = reflect(-v, specular_n);
+    if (reflection_response) {
+        r = lk_environment_ray(specular_n, select(ng, n, lk_no_contact_shadow || dot(ng,v) <= 0.), v, rough);
+    }
     let sharp = 1.0 - lk_smooth(0.15, 0.5, rough);
     var lk_base_closed = lk_closed_ground;
-// sf:INTERIOR_VOLUMES+
+    // A room or facade probe supplies the entire reflection. Evaluate
+    // the nine sky coefficients only where their light contributes.
     var rad = vec3<f32>(0.0);
+// sf:INTERIOR_VOLUMES+
     if (iv_sky_open) {
-        rad = lk_sh(r) / LK_PI;
-// sf:INTERIOR_VOLUMES-
-    var rad = lk_sh(r) / LK_PI;
 // sf:end
         if (SF_HOUSE && (s.env == ENV_LOCAL_PROBE || s.env == ENV_INTERIOR_FLOOR)) { // (only the house's surfaces take these classes)
             rad = room_radiance;
@@ -2336,13 +2761,13 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 if (!SF_AAA_BRDF || sharp > 0.0 || lk_phys() <= 0.0) {
                     rad = fa_probe_sample(r, fa_probe_lod(rough));
                     lk_base_closed = 0.;
+                } else {
+                    rad = lk_sh(r) / LK_PI;
                 }
 // sf:end
             }
         } else {
-            if (sharp > 0.0) {
-                rad = mix(rad, lk_sky_spec(r, lk_sky_sample(r)), sharp);
-            }
+            rad = lk_surface_sky(r, lk_sh(r) / LK_PI, sharp);
             if (pg && pgs.cover > 0.0) {
                 // the probe grid is the specular environment where its probes reach
                 // (glass through the glazing floor and the canyon lift).
@@ -2391,7 +2816,19 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     // glossy (wet) ground reflects the previous frame where its ray finds it.
     // (`--look cinematic`, stage L3) on car paint the clearcoat's sharper reflection (below)
-    let coat_on = LK_GLASS_COAT && LK_COAT && SKY_CINE_FULL && sky_coat > 0.0;
+// sf:PHYSICAL_MATERIALS+
+    // The vehicle pass can use near shadows only. Far shadow coverage
+    // must not determine whether the authored lacquer exists.
+    let coat_quality = SKY_CINE_FULL || SF_CAR_MATERIALS;
+// sf:PHYSICAL_MATERIALS-
+    let coat_quality = SKY_CINE_FULL;
+// sf:end
+// sf:PBR_MATERIALS-
+    let coat_on = LK_GLASS_COAT && LK_COAT && coat_quality && sky_coat > 0.0;
+// sf:PBR_MATERIALS+
+    let coat_on = (LK_GLASS_COAT && LK_COAT && coat_quality && sky_coat > 0.0)
+        || (PBR_COAT && pbr_authored && pbr_finish.emissive.x > 0.);
+// sf:end
     // the house's kitchen and its other local probes reflect their own captured room
     // (draw.wgsl `kitchen_reflection`, `floor_reflected_room`): no screen-space term,
     // ambient volume or environment intensity over it.
@@ -2433,6 +2870,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // surfaces (`iv.seal_sky > 0.5 && ng.y < 0.70 && rough >= 0.10`) skip half-res BVH traces
     // (`lk_iv_skip_rt`), using the smooth parallax interior cubemap IBL directly.
     var lk_iv_skip_rt = false;
+// sf:PHYSICAL_MATERIALS+
+    var finish_ray_weight = 1.;
+// sf:end
     var lk_blend_rt_skip = false;
 // sf:INTERIOR_PBR+
     if (LK_INTERIOR_PBR && sm_enc > 0.5) {
@@ -2443,8 +2883,19 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (iv.seal_sky > 0.05) {
         lk_blend_rt_skip = true;
     }
+// sf:INTERIOR_VOLUMES&!HOUSE_CYCLES_PBR+
     if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= 0.10 && (ng.y < 0.70 || (!(SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) && SF_STATION_PATINA && world.y < 0.0))) {
+// sf:INTERIOR_VOLUMES&HOUSE_CYCLES_PBR+
+    let hc_rt_r_lim = select(0.10, 0.18, LK_HOUSE_CYCLES_PBR && world.y >= 0.0);
+    if (iv.seal_sky > 0.5 && !glass && !kitchen && rough >= hc_rt_r_lim && (ng.y < 0.70 || (!(SF_HYBRID_REFLECT || SF_RADIANCE_CACHE) && SF_STATION_PATINA && world.y < 0.0))) {
+// sf:INTERIOR_VOLUMES&PHYSICAL_MATERIALS+
+        // Inside, transition smoothly from dielectric probe lighting to a
+        // conductor's traced lobe. Use the same roughness limit as outdoors.
+        finish_ray_weight = select(smoothstep(0.20, 0.50, s.metal), 1., coat_on);
+        lk_iv_skip_rt = finish_ray_weight <= 0.;
+// sf:INTERIOR_VOLUMES&!PHYSICAL_MATERIALS+
         lk_iv_skip_rt = true;
+// sf:INTERIOR_VOLUMES+
     }
 // sf:end
 // sf:LIGHT_BALANCE&GLASS_RT-
@@ -2465,17 +2916,22 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:UNIFIED_REFLECT&INTERIOR_VOLUMES+
     ur_outdoor = ur_outdoor && iv.seal_sky < 0.999;
 // sf:UNIFIED_REFLECT+
-    if (ur_outdoor && !lk_rt_opaque_cov && !lk_rt_blend_cov) {
-        let has_p = fa_probe_on() || (pg && pgs.cover > 0.0);
+    // Rough metal and wet films can still be classified as glossy after the
+    // environment blend has faded out. Resolve only the lobes with weight.
+    let u_blend = select(1.0 - lk_smooth(0.20, 0.36, rough), 1.0, ur_cls == REFL_MIRROR);
+    if (ur_outdoor && !lk_rt_opaque_cov && !lk_rt_blend_cov && u_blend > 0.0) {
         var u_gain = 1.;
 // sf:UNIFIED_REFLECT&ENCLOSED_LIGHT+
         // When the base already contains captured radiance, correct
         // only the outdoor estimates introduced by this second blend.
         u_gain = amb_before_probe(av, r, select(0., 0.45, glass), lk_closed_ground - lk_base_closed);
 // sf:UNIFIED_REFLECT+
-        let u_env = lk_unified_env(r, rough, world, ng, rad, select(0., 1., has_p), glass, u_gain);
-        let u_blur = mix((lk_sh(r) / LK_PI) * u_gain, u_env, sharp);
-        let u_blend = select(1.0 - lk_smooth(0.20, 0.36, rough), 1.0, ur_cls == REFL_MIRROR);
+        var u_blur = (lk_sh(r) / LK_PI) * u_gain;
+        if (sharp > 0.0) {
+            let has_p = fa_probe_on() || (pg && pgs.cover > 0.0);
+            let u_env = lk_unified_env(r, rough, world, ng, rad, select(0., 1., has_p), glass, u_gain);
+            u_blur = mix(u_blur, u_env, sharp);
+        }
         rad = mix(rad, u_blur, u_blend);
     }
 // sf:end
@@ -2483,9 +2939,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let local = select(indoor_field * (hemi + look.ambient.xyz + env_e * env_i) / LK_PI, room_diffuse + surface_fixture, measured_room);
         rad = mix(rad, local, room_enclosure * smoothstep(0.18, 0.75, rough));
     }
-// sf:PHOTOREAL_CITY|OPTICS_PBR-
+// sf:PHOTOREAL_CITY|OPTICS_PBR|PBR_LIGHTING-
     var spec_occ = clamp(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0);
-// sf:PHOTOREAL_CITY|OPTICS_PBR+
+// sf:PHOTOREAL_CITY|OPTICS_PBR|PBR_LIGHTING+
     // (`--photoreal` / `--optics-pbr`) Single-bounce raw visibility for specular occlusion (Lagarde & de Rousiers):
     // prevents multi-bounce diffuse AO lift from leaking unoccluded sky IBL under cars, feet, and arches.
     let ao_spec = s.ao * ao4.a;
@@ -2498,6 +2954,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // crisp real-time grazing reflections (SSR + RT reflections + parallax probes) off the floor.
         let damp_refl_keep = 1.0 - smoothstep(0.18, iv_refl_r_max, rough);
         spec_occ = mix(spec_occ, max(spec_occ, s.ao * (0.66 + 0.34 * ao_vis)), damp_refl_keep * 0.80);
+    }
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+    if (LK_HOUSE_CYCLES_PBR && iv.weight > 0.05 && !glass && s.metal > 0.85 && rough < 0.10) {
+        // (`--house-cycles-pbr`) Keep indoor silvered mirrors at full RT/probe clarity
+        // instead of dimming wall-mounted mirrors with recess GTAO specular occlusion.
+        spec_occ = max(spec_occ, mix(0.85, 1.0, s.ao));
     }
 // sf:end
 // sf:UNIFIED_REFLECT+
@@ -2528,7 +2990,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sky_sr_glass = glass; // (`--screen-reflect`) panes trace too
         sky_sr_interior = gl_rt_skip;
         sky_sr_brushed = gl_garage_skip && gl_is_bldg && (s.metal > 0.55 || (s.metal < 0.05 && rough < 0.12 && abs(ng.y) < 0.45));
-        var ssr_n = select(n, select(ng, n, lk_no_contact_shadow), coat_on);
+        var ssr_n = select(specular_n, select(ng, n, lk_no_contact_shadow), coat_on);
         if (((gl_rt_skip && !gl_garage_skip) || (gl_garage_skip && gl_is_bldg)) && ng.y > 0.65 && s.metal < 0.55) {
             // Preserve crisp concrete micro-aggregate grain on damp concrete and dry sealed decks while allowing
             // near-mirror flatness (`0.12`) inside standing car-wash tunnel water puddles (`rough < 0.08`).
@@ -2550,7 +3012,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sky_sr_glass = false;
         sky_sr_interior = true;
         sky_sr_brushed = gl_is_bldg && (s.metal > 0.55 || (s.metal < 0.05 && rough < 0.12 && abs(ng.y) < 0.45));
-        let ssr_n2 = select(n, select(ng, n, lk_no_contact_shadow), coat_on);
+        let ssr_n2 = select(specular_n, select(ng, n, lk_no_contact_shadow), coat_on);
         ssr = sky_surface_reflection(world, ssr_n2, v, select(rough, sky_coat_rough, coat_on), is_water);
         sky_sr_interior = false;
         sky_sr_brushed = false;
@@ -3029,6 +3491,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         lk_rt_n = n;
     }
 // sf:end
+// sf:PBR_MATERIALS+
+    if (authored_aniso && !glass && dot(specular_n, ng) > 0. && dot(reflect(-v, specular_n), ng) > 0.) {
+        lk_rt_n = specular_n;
+    }
+// sf:end
     var lk_rt_is_glass = false;
     if (is_water || s.env == ENV_WET_FILM || (ng.y > 0.7 && sky_w2_water > 0.5)) {
         // Route live ripple, raindrop-ring, and wake normals into hardware RT reflections
@@ -3053,20 +3520,28 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // Hardware RT + hybrid water SSR already resolve real vehicle/curb/bridge occlusion: lift
         // mid-lane tire-track rut & rain puddle reflections (`rough 0.07..0.16`) while keeping
         // tight dark contact grounding directly underneath tires and car chassis (`ao4.a < 0.06`).
-        let pud_k = smoothstep(0.22, 0.08, rough) * clamp(sky_streak_w, 0.0, 1.0);
+        let pud_k = (1.0 - smoothstep(0.08, 0.22, rough)) * clamp(sky_streak_w, 0.0, 1.0);
         let contact_keep = smoothstep(0.06, 0.28, ao4.a);
         lk_rt_fss = fss * mix(spec_occ, mix(spec_occ, 1.0, 0.78 * contact_keep), pud_k);
     }
+// sf:PHYSICAL_MATERIALS+
+    var finish_skip_ray = gc_wet_film || lk_iv_skip_rt;
 // sf:end
     if (gc_wet_film) {
+// sf:PHYSICAL_MATERIALS-
         lk_rt_rough = 1.0;
+// sf:end
         lk_rt_fss = fss * spec_occ;
     }
 // sf:LIGHT_BALANCE&GLASS_RT+
     if (lb_wet_film) {
         // (`--light-balance`) the film past what the reflect pass traces (rt_reflect.wgsl skips
         // it, the composite adds nothing); the occlusion boost only on the water still traced.
+// sf:LIGHT_BALANCE&GLASS_RT&PHYSICAL_MATERIALS+
+        finish_skip_ray = true;
+// sf:LIGHT_BALANCE&GLASS_RT&!PHYSICAL_MATERIALS+
         lk_rt_rough = LB_NO_TRACE_ROUGH;
+// sf:LIGHT_BALANCE&GLASS_RT+
         lk_rt_fss = fss * spec_occ;
     }
 // sf:end
@@ -3137,6 +3612,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         }
     }
 // sf:end
+    // The screen bounce arrives as irradiance. Reserve the same outgoing
+    // specular share as the sky irradiance before mixing in any glazing.
+    if (conserve) { bounce *= saturate(diffuse_share); }
     if (EO_LIGHT_ENV_ACTIVE) {
         let le_fb = mix(1.0, EO_FLOOR_BOUNCE_GAIN, clamp(0.55 - 0.45 * n.y, 0.0, 1.0));
         bounce = bounce * (EO_LIGHT_BOUNCE_GAIN * le_fb);
@@ -3405,7 +3883,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         lk_rt_fss = fss * glass_trace_occ(spec_occ);
         lk_rt_is_glass = true;
     }
-// sf:INTERIOR_VOLUMES+
+// sf:INTERIOR_VOLUMES&!PHYSICAL_MATERIALS+
     if (lk_iv_skip_rt && !lk_rt_is_glass) {
         // Gate vertical/sloped brushed or rough opaque surfaces inside sky-sealed interiors (e.g.
         // brushed stainless elevator doors, portals & station walls) past `RtReflectConfig::max_rough`
@@ -3493,6 +3971,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:AAA_BUILDINGS+
         let ndev_k = select(select(0.36, 0.14, wet_floor), select(0.10, 0.06, wet_floor), SF_PHOTOREAL || SF_OPTICS_PBR);
         rough_loc = sqrt(min(rough * rough + ndev_k * n_dev + select(0.0, 0.035, !SF_PHOTOREAL && !SF_OPTICS_PBR && !glass && !wet_floor && rough < 0.42), 1.0));
+// sf:AAA_BUILDINGS&HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+        if (LK_HOUSE_CYCLES_PBR && iv.weight > 0.05 && (m.flags & 524288u) != 0u) {
+            // (`--house-cycles-pbr`) Preserve razor-crisp UV0 roughness on indoor porcelain,
+            // glazed tile, marble, chrome, brass, and mirrors without outdoor anti-firefly smearing.
+            rough_loc = sqrt(min(rough * rough + 0.10 * n_dev, 1.0));
+        }
 // sf:AAA_BUILDINGS&INTERIOR_PBR+
         }
 // sf:AAA_BUILDINGS+
@@ -3508,6 +3992,26 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             // (`--interior-pbr`) a dielectric clearcoat on the glossy UV0 surfaces (the honed
             // terrazzo, the glazed tile, waxed produce, laminated cartons).
             sm_coat = smoothstep(0.28, 0.06, rough) * (1.0 - s.metal) * sm_enc * select(0.52, 0.78, n.y > 0.85);
+        }
+    }
+// sf:end
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+    if (LK_HOUSE_CYCLES_PBR) {
+        hc_coat = 0.0;
+        hc_coat_rough = 0.08;
+        hc_coat_lights = vec3<f32>(0.0);
+        let hc_iv_e = iv.weight;
+        var hc_not_sm = true;
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES&INTERIOR_PBR+
+        hc_not_sm = sm_coat <= 0.001;
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+        if (hc_not_sm && hc_iv_e > 0.05 && (m.flags & 524288u) != 0u && !glass && s.metal < 0.45 && rough < 0.34) {
+            // (`--house-cycles-pbr`) Dielectric clearcoat glaze (F0 = 0.04, roughness 0.06..0.09)
+            // matching Cycles Principled BSDF Clearcoat on porcelain, glazed bath tile, marble,
+            // and lacquered hardwood inside active interior volumes.
+            let hc_smooth = smoothstep(0.34, 0.06, rough);
+            hc_coat = hc_smooth * (1.0 - s.metal) * hc_iv_e;
+            hc_coat_rough = mix(0.09, 0.06, hc_smooth);
         }
     }
 // sf:end
@@ -3637,6 +4141,57 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sm_coat_lights = vec3<f32>(0.0);
     }
 // sf:end
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+    if (LK_HOUSE_CYCLES_PBR && hc_coat > 0.001) {
+        // (`--house-cycles-pbr`) Dielectric clearcoat glaze over indoor UV0 porcelain, glazed tile,
+        // marble, and lacquered wood: indoor probe/room env + sun + local lights with Fresnel attenuation.
+        let cc_r = hc_coat_rough;
+        let nvc = max(dot(ng, v), 1e-4);
+        let fcc = 0.04 + 0.96 * pow(1.0 - nvc, 5.0);
+        let dfg_c = lk_dfg(nvc, cc_r);
+        let rc = reflect(-v, ng);
+        let hc_fb = select(
+            iv_env_fallback(rc, iv_ambient_floor_of(iv, world.y).rgb, iv_reflection_base),
+            iv_env_fallback_crisp(rc, iv_ambient_floor_of(iv, world.y).rgb, iv_reflection_base),
+            SF_RADIANCE_CACHE || SF_HYBRID_REFLECT
+        );
+        var hc_env_rad = hc_fb;
+        if (frame.copy_step.z < 0.5 && (iv_flags_of(iv, world.y) & IV_PARALLAX_PROBE) != 0u) {
+            let pg_hc = pg_sample_interior(world, rc, cc_r, iv_probe_min_of(iv, world.y).xyz, iv_probe_max_of(iv, world.y).xyz, iv_probe_min_of(iv, world.y).w);
+            hc_env_rad = mix(hc_fb, pg_hc.rgb, pg_hc.w);
+        }
+        if (ssr.a > 0.0) {
+            hc_env_rad = mix(hc_env_rad, ssr.rgb, ssr.a * 0.65);
+        }
+        let hc_env_c = hc_env_rad * (0.04 * dfg_c.x + dfg_c.y) * spec_occ;
+        var cc_sun = vec3<f32>(0.0);
+        if (nl > 0.0) {
+            cc_sun = key * lk_ggx(ng, v, l, vec3<f32>(0.04), cc_r) / max(nl, 1e-4) * max(dot(ng, l), 0.0);
+        }
+        let hc_w = hc_coat * select(0.58, 0.78, ng.y > 0.85);
+        lit = lit * (1.0 - hc_w * fcc * 0.65) + hc_w * (hc_env_c + cc_sun + hc_coat_lights);
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES&RT_SHADOWS+
+        var cc_sun_u = vec3<f32>(0.0);
+        if (nl > 0.0) {
+            cc_sun_u = lk_key_unsh * lk_ggx(ng, v, l, vec3<f32>(0.04), cc_r) / max(nl, 1e-4) * max(dot(ng, l), 0.0);
+        }
+        lk_sun_u = lk_sun_u * (1.0 - hc_w * fcc * 0.65) + hc_w * cc_sun_u;
+// sf:HOUSE_CYCLES_PBR&INTERIOR_VOLUMES+
+        hc_coat = 0.0;
+        hc_coat_lights = vec3<f32>(0.0);
+    }
+    if (LK_HOUSE_CYCLES_PBR && iv.weight > 0.05 && (m.flags & 524288u) != 0u && !glass && s.metal < 0.05 && rough >= 0.72) {
+        // (`--house-cycles-pbr`) Charlie / velvet microfiber grazing sheen on matte upholstered
+        // fabrics, boucle, drapes, rugs, and bedding: subtly albedo-tinted and strictly modulated
+        // by actual indoor irradiance + AO (never glows in pitch black).
+        let sh_r = smoothstep(0.70, 0.85, rough);
+        let sh_graze = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.5);
+        let sh_alb_l = max(lk_luma(s.albedo), 1e-4);
+        let sh_tint = mix(vec3<f32>(1.0), clamp(s.albedo / sh_alb_l, vec3<f32>(0.40), vec3<f32>(1.50)), 0.50) * mix(0.35, 1.0, smoothstep(0.02, 0.35, sh_alb_l));
+        let sh_irr = max(direct_d + indirect_d + bounce + local_lit, vec3<f32>(0.0)) / max(diffuse, vec3<f32>(0.15));
+        lit = lit + sh_irr * sh_tint * (sh_r * sh_graze * iv.weight * ao * 0.24);
+    }
+// sf:end
 // sf:WEATHER_FX_FLOOR+
     if (sky_weather_fx_on(skyu.cirrus) && sky_rain_spark > 0.001) {
         // (`--weather-fx`) subtle raindrop specular glints on standing puddles,
@@ -3681,10 +4236,38 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         }
         lit = lit*(1.-finish.y*grazing) + finish.y*wax;
     }
+// sf:PBR_MATERIALS+
+    if (pbr_authored && !glass) {
+        // Thin translucent layers share the diffuse energy with a backlit
+        // lobe. Thick, spatial diffusion remains the domain of the skin pass.
+        if (PBR_DIFFUSE_TRANSMISSION && pbr_volume.thin_absorption > 0.) {
+            let w = pbr_volume.thin_absorption;
+            let colour = vec3f(pbr_finish.rough_flatten, pbr_finish.thin_absorption, pbr_volume.rough_flatten);
+            var back = vec3f(0.);
+            if (ngl < 0. && dot(n,l) < 0.) {
+                let visibility = lk_shadow(world, -ng) * sky_cloud_transmittance(world) * lm_key_vis * (1. - lm_unlit);
+                back = lk_sun_col * (-dot(n,l)) * visibility * s.ao;
+// sf:PBR_MATERIALS&INTERIOR_VOLUMES+
+                back *= 1. - iv_eff_seal_sun;
+// sf:PBR_MATERIALS+
+            }
+            lit = max(lit - w * direct_d, vec3f(0.)) + w * back * colour * diffuse / LK_PI;
+        }
+        let fibres = pbr_finish.params;
+        if (PBR_SHEEN && any(fibres.rgb > vec3f(0.))) {
+            let gain = max(fibres.r, max(fibres.g, fibres.b)) * pow(1.-saturate(nv),5.);
+            lit = lit * (1. - gain) + fibres.rgb * (key * pbr_sheen(n,v,l,fibres.w) + irr * (gain / LK_PI));
+        }
+    }
+// sf:end
     var alpha = s.alpha;
     var lk_cc_ind = vec3<f32>(0.0);
     var lk_cc_w = vec3<f32>(0.0);
     var lk_cc_r = 1.0;
+// sf:PHYSICAL_MATERIALS+
+    var finish_coat_fresnel = 0.;
+    var finish_trace_coat = false;
+// sf:end
     if (glass && m.emissive.w > 0.0) {
         // the glass's clearcoat layer (three's PhysicalLightingModel:
         // F0 0.04 on the geometry normal, the base attenuated by
@@ -3697,12 +4280,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let rc = reflect(-v, ncc);
 // sf:UNIFIED_REFLECT-
         let ccr = max(GLAZING_ROUGHNESS_FLOOR, 0.08);
-        let sharp_c = 1.0 - lk_smooth(0.15, 0.5, ccr);
-        var rad_c = mix(lk_sh(rc) / LK_PI, lk_sky_spec(rc, lk_sky_sample(rc)), sharp_c);
+        var rad_c: vec3f;
         if (fa_probe_on()) {
             rad_c = fa_glazing(rc, world, ccr); // facade
-        } else if (pg && pgs.cover > 0.0) {
-            rad_c = mix(rad_c, pg_reflect(pgs, rc, world, ccr, true), pgs.cover); // the probe grid
+        } else {
+            let sharp_c = 1.0 - lk_smooth(0.15, 0.5, ccr);
+            rad_c = lk_surface_sky(rc, lk_sh(rc) / LK_PI, sharp_c);
+            if (pg && pgs.cover > 0.0) {
+                rad_c = mix(rad_c, pg_reflect(pgs, rc, world, ccr, true), pgs.cover);
+            }
         }
         if (SF_CANYON_GLASS && cg_sky.w > 0.0) {
             rad_c = cg_apply(rad_c); // (`--canyon-glass`, rooms.wgsl) the street canyon in kit glass
@@ -3800,12 +4386,28 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // (gathered in the clusters' loop, `sky_coat_lights`).
         // Keep car clearcoat reflections smooth on `n` when `ng` carries the flat geometric
         // triangle normal for shadow bias (`lk_no_contact_shadow`), preserving `ng` for streets.
+// sf:PBR_MAPS-
         let coat_n = select(ng, n, lk_no_contact_shadow);
+// sf:PBR_MAPS+
+        let coat_n = pbr_coat_n;
+// sf:end
         let ccr = sky_coat_rough;
         let nvc = max(dot(coat_n, v), 1e-4);
         let fcc = 0.04 + 0.96 * pow(1.0 - nvc, 5.0);
         let rc = reflect(-v, coat_n);
-        var rad_c = mix(lk_sh(rc) / LK_PI, lk_sky_sample(rc), 1.0 - lk_smooth(0.15, 0.5, ccr));
+        var coat_sky = vec3f(0.);
+        if (lk_coupe_finish && sky_coat_env > 0.) {
+            // Approximate the vertical spread of a reflected GGX lobe with two
+            // hemisphere samples. Their directions and weights vary continuously.
+            let width = clamp(2. * ccr * ccr, 0.045, 0.24);
+            let span = sqrt(rc.y * rc.y + width * width);
+            let up = normalize(vec3f(rc.x, 0.5 * (rc.y + span), rc.z));
+            let down = normalize(vec3f(rc.x, 0.5 * (rc.y - span), rc.z));
+            coat_sky = mix(lk_ground_field(down), lk_sky_upper(up), 0.5 + 0.5 * rc.y / span);
+        } else {
+            coat_sky = lk_sky_sample(rc);
+        }
+        var rad_c = mix(lk_sh(rc) / LK_PI, coat_sky, 1.0 - lk_smooth(0.15, 0.5, ccr));
         var coat_closed = lk_closed_ground;
         if (pg && pgs.cover > 0.0) {
 // sf:ENCLOSED_LIGHT+
@@ -3877,6 +4479,18 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
         let coat_occ = select(ao, mix(mix(0.32, 1.0, spec_occ), 1.0, ssr.a), SF_REF_LOOKDEV);
         lit = lit * (1.0 - sky_coat * fcc) + sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l);
+// sf:PHYSICAL_MATERIALS+
+        // One ray samples one lobe. Leave the rough base in the original
+        // lighting when a smoother clearcoat receives the directional trace.
+        finish_coat_fresnel = fcc;
+        finish_trace_coat = !glass && ccr < lk_rt_rough && dot(coat_n, v) > 0.;
+        if (finish_trace_coat) {
+            lk_cc_w = vec3f(sky_coat * (0.04 * dfg_c.x + dfg_c.y) * coat_occ);
+            lk_cc_ind = rad_c * lk_cc_w;
+            lk_cc_r = ccr;
+            lk_rt_n = coat_n;
+        }
+// sf:end
 // sf:RT_SHADOWS+
         var car_cc_u = vec3<f32>(0.0);
         if (nl > 0.0) {
@@ -3983,6 +4597,37 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     }
     // three's range fog on view depth.
+// sf:PBR_MATERIALS+
+    if (pbr_authored && PBR_TRANSMISSION && pbr_volume.emissive.y > 0. && (m.flags & F_BLEND) != 0u) {
+        let optics = pbr_volume.emissive;
+        let path = pbr_path(n, v, pbr_volume);
+        var scattered = vec4f(0.);
+// sf:PBR_MATERIALS&PBR_SUBSURFACE+
+        if (pbr_scatter.a > 0.) {
+            let solid = PBR_VOLUME && optics.z > 0.;
+            var back = vec3f(0.);
+            if (ngl < 0. && dot(n, l) < 0.) {
+                let exit_point = world - ng * select(0., optics.z, solid);
+                let visibility = lk_shadow_tent(exit_point, -ng) * sky_cloud_transmittance(exit_point);
+                back = lk_sun_col * (-dot(n, l)) * visibility * lm_key_vis * (1. - lm_unlit);
+// sf:PBR_MATERIALS&PBR_SUBSURFACE&INTERIOR_VOLUMES+
+                back *= 1. - iv_eff_seal_sun;
+// sf:PBR_MATERIALS&PBR_SUBSURFACE+
+            }
+            let forward = pbr_scatter_split(path.attenuation, pbr_scatter_anisotropy, solid);
+            let incoming = (mix(key, back, forward) + irr * s.ao) / LK_PI;
+            // A sheet gives up its straight-through share. A solid recovers
+            // only light lost to extinction, without absorbing it twice.
+            let albedo = saturate(pbr_scatter.rgb) * pbr_scatter.a;
+            let share = select(vec3f(1.), 1. - path.attenuation, solid);
+            scattered = vec4f(incoming * albedo * share, select(pbr_scatter.a, 0., solid));
+        }
+// sf:PBR_MATERIALS+
+        let glass_result = pbr_glass(world, n, v, rough, optics, path, lit, alpha, direct_s + indirect_s, m.base.rgb, f0, scattered);
+        lit = glass_result.rgb;
+        alpha = glass_result.a;
+    }
+// sf:end
     var vd = lk_vd;
     if (frame.copy_step.z > 0.5) {
         vd = distance(world, frame.cam_pos.xyz); // probe pass
@@ -4091,3 +4736,44 @@ fn lk_probe(term: i32, all: vec3<f32>, sun_d: vec3<f32>, sun_s: vec3<f32>, sky_d
         default: { return all; }
     }
 }
+
+// sf:PBR_LIGHTING+
+// Evaluate only the nearest intersection. This avoids double attenuation
+// at shared triangle edges and across the two faces of a closed pane.
+fn pbr_sun_filter(world: vec3f) -> vec3f {
+    var nearest = 12.;
+    var tint = vec3f(1.);
+    for (var j = 0u; j < u32(look.lx[28].y); j++) {
+        let i = 29u + j * 4u;
+        let delta = world - look.lx[i].xyz;
+        let a = look.lx[i+1u];
+        let b = look.lx[i+2u];
+        let c = look.lx[i+3u];
+        let u = dot(delta, a.xyz);
+        let v = dot(delta, b.xyz);
+        let t = dot(delta, c.xyz);
+        if (t > 0.002 && t < nearest && u >= 0. && v >= 0. && u+v <= 1.) {
+            nearest = t;
+            tint = 1. - vec3f(a.w,b.w,c.w) * (1. - smoothstep(8.,12.,t));
+        }
+    }
+    return tint;
+}
+
+// A finite-area approximation to nearby emitter irradiance. Avoid
+// counting the same bounce a second time when traced GI supplies it.
+fn pbr_emitter_irradiance(world: vec3f, n: vec3f) -> vec3f {
+    if (SF_RADIANCE_CACHE) { return vec3f(0.); }
+    var e = vec3f(0.);
+    for (var j = 0u; j < u32(look.lx[28].x); j++) {
+        let i = 45u + j * 2u;
+        let src = look.lx[i];
+        let r = src.xyz - world;
+        let d2 = max(dot(r,r), 0.0001);
+        let cosine = max(dot(n,r),0.) * inverseSqrt(d2);
+        let solid_angle = src.w / (d2 + src.w / LK_PI);
+        e += look.lx[i+1u].rgb * (solid_angle * cosine * (1. - smoothstep(16.,64.,d2)));
+    }
+    return e;
+}
+// sf:end

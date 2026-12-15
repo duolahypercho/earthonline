@@ -27,6 +27,7 @@ pub(crate) struct MapRefs<'a> {
 pub(crate) struct Ctx<'a> {
     /// (`Ui::text_halo`) the clock's and street line's 4.5:1 halos
     pub text_halo: bool,
+    pub hdr: Option<crate::HdrOutput>,
     pub vp: Viewport,
     pub t: f32,
     pub now: f64,
@@ -928,6 +929,46 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 live: true,
             },
             SettingRow {
+                label: "HDR Output",
+                value: pl.hdr_mode.to_ascii_uppercase(),
+                kind: RowKind::Cycle,
+                action: Action::PlayerCycle("hdrMode", 0),
+                frac: None,
+                toggle_on: false,
+                desc: "Auto follows the display. On requests HDR where supported. Off uses SDR. Restart the game to switch output modes.",
+                live: false,
+            },
+            SettingRow {
+                label: "HDR Peak Brightness",
+                value: if pl.hdr_peak == 0.0 { "Auto".into() } else { format!("{:.1}×", pl.hdr_peak) },
+                kind: RowKind::Slider,
+                action: Action::PlayerSlider("hdrPeak"),
+                frac: Some((pl.hdr_peak_step() / settings::HDR_PEAK_STEPS) as f32),
+                toggle_on: false,
+                desc: "Limit bright highlights relative to SDR white. Move all the way left for Auto to use the display’s available brightness.",
+                live: true,
+            },
+            SettingRow {
+                label: "HDR Paper White",
+                value: format!("{:.0}%", pl.hdr_paper_white * 100.0),
+                kind: RowKind::Slider,
+                action: Action::PlayerSlider("hdrPaperWhite"),
+                frac: Some((pl.hdr_paper_white - 0.50) as f32),
+                toggle_on: false,
+                desc: "Set the brightness of ordinary white surfaces. Start at 100% and adjust until a sunlit wall looks comfortable.",
+                live: true,
+            },
+            SettingRow {
+                label: "HDR UI Brightness",
+                value: format!("{:.0}%", pl.hdr_ui_brightness * 100.0),
+                kind: RowKind::Slider,
+                action: Action::PlayerSlider("hdrUiBrightness"),
+                frac: Some(((pl.hdr_ui_brightness - 0.50) / 0.50) as f32),
+                toggle_on: false,
+                desc: "Dim menus and the HUD independently of the scene. At 100%, white text matches SDR white.",
+                live: true,
+            },
+            SettingRow {
                 label: "Render Scale",
                 value: format!("{}%", (s.performance.resolution_scale * 100.0).round() as i32),
                 kind: RowKind::Slider,
@@ -977,15 +1018,27 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 desc: "Adjusts horizontal camera field of view between 60\u{b0} and 105\u{b0}.",
                 live: true,
             },
-            SettingRow {
-                label: "Anti-Aliasing",
-                value: settings::option_label(s.effective_antialiasing(pd)).to_string(),
-                kind: RowKind::Cycle,
-                action: Action::PlayerCycle("antialiasing", 0),
-                frac: None,
-                toggle_on: false,
-                desc: "Temporal Super Resolution (TSR) reconstructs crisp edges, cables, and distant brickwork; TAA uses standard temporal anti-aliasing; CMAA2 smooths edges spatially with zero ghosting; Off disables AA.",
-                live: c.startup.is_none_or(|st| st.tsr_compiled || s.effective_antialiasing(pd) != "tsr"),
+            {
+                let metalfx_sup = c.startup.is_none_or(|st| st.metalfx_supported);
+                let eff_aa = s.effective_antialiasing_for(pd, metalfx_sup);
+                SettingRow {
+                    label: "Anti-Aliasing",
+                    value: settings::option_label(eff_aa).to_string(),
+                    kind: RowKind::Cycle,
+                    action: Action::PlayerCycle("antialiasing", 0),
+                    frac: None,
+                    toggle_on: false,
+                    desc: if metalfx_sup {
+                        "MetalFX uses Apple hardware temporal upscaling & AA; TSR reconstructs crisp edges, cables, and distant brickwork; TAA uses standard temporal AA; CMAA2 smooths spatially with zero ghosting; Off disables AA."
+                    } else {
+                        "Temporal Super Resolution (TSR) reconstructs crisp edges, cables, and distant brickwork; TAA uses standard temporal anti-aliasing; CMAA2 smooths edges spatially with zero ghosting; Off disables AA."
+                    },
+                    live: c.startup.is_none_or(|st| match eff_aa {
+                        "tsr" => st.tsr_compiled,
+                        "metalfx" => st.metalfx_compiled,
+                        _ => true,
+                    }),
+                }
             },
             SettingRow {
                 label: "Brightness",
@@ -1478,7 +1531,10 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
     // Bottom-left translucent pill badge inside preview image (e.g. `HIGH PRESET`).
     let badge_text = match c.player_tab {
         PlayerSettingsTab::Graphics => format!("{} PRESET", c.settings.graphics_preset_label()),
-        PlayerSettingsTab::Display => format!("{} \u{b7} {}", c.settings.player.resolution_label().to_uppercase(), c.settings.player.fps_cap_label().to_uppercase()),
+        PlayerSettingsTab::Display => match c.hdr {
+            Some(hdr) => format!("HDR · {:.2}× SDR WHITE", hdr.peak),
+            None => format!("SDR · {}", c.settings.player.resolution_label().to_uppercase()),
+        },
         PlayerSettingsTab::Audio => "SAN FRANCISCO AUDIO MIX".to_string(),
         PlayerSettingsTab::Controls => "KEYBOARD & MOUSE".to_string(),
         PlayerSettingsTab::Interface => format!("HUD: {}", c.settings.player.hud_visibility_label().to_uppercase()),
@@ -1720,6 +1776,8 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
     let needs_restart = show_gpu_meter && (c.startup.is_some_and(|snap| c.settings.needs_restart(snap, c.play_defaults)) || !active_row.live);
     let (status_txt, status_dot) = if needs_restart {
         ("Restart Required", ds::ACCENT)
+    } else if c.hdr.is_none() && matches!(active_row.action, Action::PlayerSlider("hdrPeak" | "hdrPaperWhite" | "hdrUiBrightness")) {
+        ("Saved for HDR", ds::INK_SEC)
     } else {
         ("Applied Live", ds::LIVE)
     };
@@ -2582,20 +2640,9 @@ fn edges(vp: Viewport) -> (f32, f32) {
     )
 }
 
-/// Top-Center Floating Translucent Rounded Pill Compass + Street/District Whisper (`ref_hud_driving_v2` 1:1).
-/// (`Ui::text_halo`, eo-app `--play-hud`) A feathered dark halo under a line of HUD text,
-/// one value for the clock and the street line.
-///
-/// What is chosen and what is derived (`crate::contrast`):
-/// - Chosen: the halo's colour `rgb` (the HUD's near-black ink), its feather `sigma` and the
-///   pad round the text's line box in feathers, `pad_sigmas`.
-/// - Derived: the alpha. The text keeps WCAG 2.2 SC 1.4.3's 4.5:1 over pure white (relative
-///   luminance 1.0, the palest any frame can be, so no frame is measured) only if the pixels
-///   round its glyphs fall to `contrast::max_surround` of the text colour. The halo's
-///   coverage at the line box's corner, `pad_sigmas` feathers in from its edge, is the
-///   shader's own erf (ui.wgsl `MODE_SHADOW`), and the alpha is the least that gives that
-///   surround there (`alpha_for`). The blend in linear light is the binding case; on
-///   sRGB-encoded values the same alpha gives a darker surround.
+/// Feathered shade for the clock and street line. Its outer extent protects
+/// every pixel checked by `contrast::measure_text`, including the four corners
+/// of the margin. Its opacity follows the brightest possible background.
 pub(crate) struct TextHalo {
     pub rgb: [u8; 3],
     pub sigma: f32,
@@ -2608,21 +2655,30 @@ const CLOCK_INK: Color = theme::hex(0xf6f4ef);
 pub(crate) const PLAY_TEXT_HALO: TextHalo = TextHalo { rgb: [4, 8, 14], sigma: 6.0, pad_sigmas: 2.5 };
 
 impl TextHalo {
-    /// The halo under text `w` wide whose line box starts at `top` and is `line_h` tall, for
-    /// text of colour `text`.
-    fn draw(&self, p: &mut Painter, x: f32, top: f32, w: f32, line_h: f32, text: Color) {
+    fn draw(&self, p: &mut Painter, line: Rect, text: Color, hdr: Option<crate::HdrOutput>) {
         let pad = self.pad_sigmas * self.sigma;
-        let r = Rect::new(x - pad, top - pad, w + 2.0 * pad, line_h + 2.0 * pad);
+        let inset = pad + crate::contrast::MARGIN_PX as f32;
+        let (x, y) = (line.x.floor() - inset, line.y.floor() - inset);
+        let r = Rect::new(x, y, line.right().ceil() + inset - x, line.bottom().ceil() + inset - y);
+        let ink = [text.r, text.g, text.b];
+        let alpha = match hdr {
+            None => self.alpha_for(ink),
+            Some(output) => {
+                // The preview can dim light ink while leaving a dark backdrop
+                // unchanged. Protect that case as well as the linear frame.
+                let white = f64::from(output.white);
+                let glyph = crate::contrast::relative_luminance(ink) * white;
+                let preview = crate::contrast::preview_luminance(glyph as f32);
+                self.minimum_alpha(f64::from(output.peak), white, f64::from(preview))
+            }
+        };
+        // The vertex stores alpha in eight bits. Round up to keep the bound.
         let [cr, cg, cb] = self.rgb;
-        // corners rounded by `pad`: the line box's corner is then the corner circle's centre,
-        // `pad` from the rounded edge, the same coverage as along the sides
-        p.shadow(r, pad, 0.0, self.sigma, rgba(cr, cg, cb, self.alpha_for([text.r, text.g, text.b]) as f32));
+        p.shadow(r, pad, 0.0, self.sigma, rgba(cr, cg, cb, ((alpha * 255.0).ceil() / 255.0) as f32));
     }
 
-    /// The shader's coverage of the halo at the line box's edges and corner: `pad_sigmas`
-    /// feathers inside the box (ui.wgsl `MODE_SHADOW`, 0.5 erfc(d / (sqrt 2 sigma)) at signed
-    /// distance d = -pad; with corners rounded by `pad` the line box's corner is the corner
-    /// circle's centre, also `pad` inside).
+    /// Conservative coverage at the margin, even at rounded corners. The
+    /// shader's fast path gives full coverage beyond 2.2 sigmas inside.
     pub fn coverage_at_line_box(&self) -> f64 {
         crate::contrast::gauss_cdf(f64::from(self.pad_sigmas))
     }
@@ -2630,10 +2686,14 @@ impl TextHalo {
     /// The least alpha that keeps `text` at 4.5:1 over pure white at the line box's corner,
     /// blended in linear light; at most 1.
     pub fn alpha_for(&self, text: [u8; 3]) -> f64 {
-        let halo = crate::contrast::relative_luminance(self.rgb);
-        let need = crate::contrast::max_surround(crate::contrast::relative_luminance(text), crate::contrast::WCAG_TEXT_MIN);
-        // white (1.0) under a halo of alpha a covering c: 1 - a c (1 - halo) <= need
-        ((1.0 - need) / ((1.0 - halo) * self.coverage_at_line_box())).min(1.0)
+        self.minimum_alpha(1.0, 1.0, crate::contrast::relative_luminance(text))
+    }
+
+    fn minimum_alpha(&self, peak: f64, white: f64, glyph: f64) -> f64 {
+        let halo = crate::contrast::relative_luminance(self.rgb) * white;
+        let need = crate::contrast::max_surround(glyph, crate::contrast::WCAG_TEXT_MIN);
+        // peak - alpha * coverage * (peak - halo) <= need
+        ((peak - need) / ((peak - halo) * self.coverage_at_line_box())).min(1.0)
     }
 
     /// The relative luminance of a pixel of `under` luminance with the halo for `text` over it
@@ -2738,7 +2798,7 @@ fn hud_compass_pill(p: &mut Painter, c: &mut Ctx, ey: f32, street_district: &str
         let loc_y = pill.bottom() + 9.0;
         if c.text_halo {
             // (`--play-hud`) the street line on the clock's 4.5:1 halo (`PLAY_TEXT_HALO`)
-            PLAY_TEXT_HALO.draw(p, cx - lw * 0.5, loc_y, lw, loc_sz * 1.15, theme::hex(0xf8f6f1));
+            PLAY_TEXT_HALO.draw(p, Rect::new(cx - lw * 0.5, loc_y, lw, loc_sz * 1.15), theme::hex(0xf8f6f1), c.hdr);
         } else {
             let halo = Rect::new(cx - lw * 0.5 - 12.0, loc_y + 1.0, lw + 24.0, loc_sz + 3.0);
             p.shadow(halo, loc_sz * 0.5, 1.0, 11.0, rgba(4, 8, 14, 0.64));
@@ -2994,7 +3054,7 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     let clk_line = clk_st.size * 1.1;
     if c.text_halo {
         // (`--play-hud`) the clock on its 4.5:1 halo (`PLAY_TEXT_HALO`)
-        PLAY_TEXT_HALO.draw(p, right - clk_w, ty, clk_w, clk_line, CLOCK_INK);
+        PLAY_TEXT_HALO.draw(p, Rect::new(right - clk_w, ty, clk_w, clk_line), CLOCK_INK, c.hdr);
         c.mem.readout.frames_with_clock_halo += 1;
     }
     c.mem.readout.clock_box = [right - clk_w, ty, clk_w, clk_line];

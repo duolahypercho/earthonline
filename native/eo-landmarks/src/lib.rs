@@ -68,6 +68,7 @@ pub mod set;
 pub mod shore;
 pub mod shopfront; // (`--shop-depth`) the room behind an authored storefront
 pub mod skyline; // the named skyline towers
+pub mod stockton_tunnel_detail; // Stockton Tunnel South Portal & Stockton St 1:1 corridor (`--no-stockton-tunnel`)
 pub mod trains;
 pub mod subway; // the underground stations: plan (OSM indoor mapping) and cited dimensions
 pub mod subway_deck; // their walkable blockout (stage 2)

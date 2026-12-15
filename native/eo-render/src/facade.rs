@@ -983,9 +983,17 @@ mod switch_tests {
                     ("weathering.wgsl", crate::wgsl!("weathering.wgsl")),
                     ("structures.wgsl", crate::wgsl!("structures.wgsl")),
                 ];
+                let select = |name: &str, text: &str| {
+                    let src = crate::look::sf_select(text);
+                    if name == "look_common.wgsl" {
+                        crate::transport::plan().specialize(src)
+                    } else {
+                        src
+                    }
+                };
                 for (name, raw) in chunks {
-                    let off_sel = crate::look::sf_select(raw);
-                    let on_sel = crate::look::sf_select(&enable_procaa_directives(raw));
+                    let off_sel = select(name, raw);
+                    let on_sel = select(name, &enable_procaa_directives(raw));
                     assert!(
                         city_on.contains(&off_sel),
                         "{name} sf_select chunk must match composed city_shader_source"
@@ -1015,8 +1023,8 @@ mod switch_tests {
                 assert!(!hr_off.contains("aa_filtered_"), "hybrid_rooms_off omits procedural AA");
                 validate_msl("hybrid-rooms-full-procaa-off", &hr_off);
 
-                let lc_off = crate::look::sf_select(crate::wgsl!("look_common.wgsl"));
-                let lc_on = crate::look::sf_select(&enable_procaa_directives(crate::wgsl!("look_common.wgsl")));
+                let lc_off = select("look_common.wgsl", crate::wgsl!("look_common.wgsl"));
+                let lc_on = select("look_common.wgsl", &enable_procaa_directives(crate::wgsl!("look_common.wgsl")));
                 let hr_wgsl_off = crate::look::sf_select(crate::wgsl!("hybrid_rooms_draw.wgsl"));
                 let hr_wgsl_on = crate::look::sf_select(&enable_procaa_directives(crate::wgsl!("hybrid_rooms_draw.wgsl")));
                 assert!(hr_off.contains(&lc_off), "hybrid_rooms contains look_common chunk");

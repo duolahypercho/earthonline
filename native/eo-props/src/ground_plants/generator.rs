@@ -111,6 +111,17 @@ pub fn grow(sp: &Species, variant: u32, level: u8) -> PlantMesh {
         Form::Vine => vine(&mut g, sp, &mut r),
         Form::Bed => bed(&mut g, sp, &mut r),
     }
+    // Give the placement pass a conservative crown radius at both levels.
+    // Scale the whole tuft uniformly to preserve the normals and blade angles.
+    if sp.native_grass() {
+        let radius = g.m.v.iter().map(|v| v.pos[0].hypot(v.pos[2])).fold(0.0, f32::max);
+        if radius > sp.spread_m[1] * 0.5 {
+            let scale = sp.spread_m[1] * 0.5 / radius;
+            for v in &mut g.m.v {
+                v.pos = mul(v.pos, scale);
+            }
+        }
+    }
     g.m
 }
 
@@ -669,7 +680,10 @@ fn tuft(g: &mut Gen, sp: &Species, r: &mut Rng, bloom: bool) {
     for k in 0..n {
         let a = r.f() * std::f32::consts::TAU;
         let u = r.f().sqrt();
-        let rr = 0.36 * spread * u * (1.0 + lobe_amp * (a - lobe_az).cos());
+        // Bunchgrass shoots emerge from a tight crown. The arch of each
+        // leaf supplies most of the spread, particularly for fine fescue.
+        let root = if sp.native_grass() { 0.10 } else { 0.36 };
+        let rr = root * spread * u * (1.0 + lobe_amp * (a - lobe_az).cos());
         let p = [a.cos() * rr, 0.0, a.sin() * rr];
         // Inner shoots rise steeply; outer blades fountain gracefully outward.
         let el = (1.28 - 0.68 * u + r.sym(0.24)).clamp(0.32, 1.46);
@@ -683,7 +697,8 @@ fn tuft(g: &mut Gen, sp: &Species, r: &mut Rng, bloom: bool) {
         let droop = (0.35 + 0.65 * u + 0.45 * r.f()).min(1.55);
         // Scale physical blade width up into camera-readable ribbon grass blades (~7-10 mm near,
         // ~13-18 mm at LOD 1) so 1080p MSAA=1 rasterizes arching tufts cleanly from 5-24 m.
-        let w_near = (r.range(sp.leaf_wid_m) * 2.5).max(0.007);
+        let width = r.range(sp.leaf_wid_m);
+        let w_near = if sp.native_grass() { width * 1.5 } else { (width * 2.5).max(0.007) };
         let keep_blade = if g.level == 0 {
             true
         } else {

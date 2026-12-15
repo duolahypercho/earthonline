@@ -58,6 +58,7 @@ static ENTERABLE_HOUSES: AtomicBool = AtomicBool::new(false);
 /// their key as before.
 pub fn set_enterable_houses(on: bool) {
     ENTERABLE_HOUSES.store(on, Ordering::Relaxed);
+    eo_kit::archetypes::stucco_row::set_open_bay_windows(on && crate::enterable::house_interior_detail());
 }
 
 /// Whether `--enterable-houses` is on.
@@ -236,6 +237,18 @@ impl KitSet {
         let dx = (tile.min[0] - cam.x).max(0.0).max(cam.x - tile.max[0]);
         let dz = (tile.min[1] - cam.z).max(0.0).max(cam.z - tile.max[1]);
         (dx * dx + dz * dz).sqrt()
+    }
+
+    fn pack_rank(
+        &self,
+        (tile, rung): (u32, u8),
+        cam: Vec3,
+        cone: Option<&crate::view_detail::ViewCone>,
+        heights: &[[f32; 2]],
+    ) -> f32 {
+        let (mn, mx) = self.tile_box(tile as usize, heights);
+        let d = self.tile_distance(tile as usize, cam);
+        crate::view_detail::rank(cone, mn, mx, d) + if rung == RUNG_NEAR { 0.0 } else { 40.0 }
     }
 
     /// every tile's height range (its buildings' bounding spheres).
@@ -582,6 +595,80 @@ const INTERIOR_FLOOR_TINT: u32 = 0x9c7048;
 const INTERIOR_FLOOR_THICKNESS_M: f64 = 0.2;
 /// (`--house-plans`) the rooms' door leaves: a warm white enamel (sRGB).
 const INTERIOR_DOOR_TINT: u32 = 0xf4eee2;
+
+/// Emit a smooth octagonal flush-mount ceiling fixture: brushed-brass bezel collar + warm glowing frosted-glass diffuser.
+fn emit_ceiling_fixture(
+    fx: crate::enterable::CeilingFixture,
+    pal_brass: u8,
+    pal_lamp: u8,
+    verts: &mut Vec<Vertex>,
+    by_pal: &mut std::collections::BTreeMap<u8, Vec<u32>>,
+) {
+    let [cx, cy, cz] = [fx.pos[0] as f32, fx.pos[1] as f32, fx.pos[2] as f32];
+    let r = fx.radius as f32;
+    let bezel_h = 0.024f32;
+    let dome_h = 0.055f32;
+    let brass_rgb: u32 = if fx.kind == 2 { 0x8e9296 } else { 0xc9a356 };
+    let lamp_rgb: u32 = match fx.kind {
+        1 => 0xfff6e5,
+        2 => 0xf4f7ff,
+        3 => 0xffe4b0,
+        _ => 0xffefd0,
+    };
+    let pack_col = |rgb: u32, pal: u8| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
+    let brass_col = pack_col(brass_rgb, pal_brass);
+    let lamp_col = pack_col(lamp_rgb, pal_lamp);
+    let glow_bits = (crate::garage_lights::GLOW_CODE as u32) << 24;
+    let n_seg = 12usize;
+    let ring = |rad: f32, y: f32| -> Vec<[f32; 3]> {
+        (0..n_seg)
+            .map(|k| {
+                let a = (k as f32) * std::f32::consts::TAU / (n_seg as f32);
+                [cx + rad * a.cos(), y, cz + rad * a.sin()]
+            })
+            .collect()
+    };
+    let top_b = ring(r, cy - 0.002);
+    let bot_b = ring(r * 0.96, cy - bezel_h);
+    let brass_idx = by_pal.entry(pal_brass).or_default();
+    for k in 0..n_seg {
+        let kn = (k + 1) % n_seg;
+        let a = (k as f32 + 0.5) * std::f32::consts::TAU / (n_seg as f32);
+        let n = eo_assets::glb::pack_normal(Vec3::new(a.cos(), -0.15, a.sin()).normalize());
+        let o = verts.len() as u32;
+        verts.push(Vertex { pos: top_b[k], normal: n, color: brass_col });
+        verts.push(Vertex { pos: bot_b[k], normal: n, color: brass_col });
+        verts.push(Vertex { pos: bot_b[kn], normal: n, color: brass_col });
+        verts.push(Vertex { pos: top_b[kn], normal: n, color: brass_col });
+        brass_idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+    }
+    let rim_g = ring(r * 0.86, cy - bezel_h);
+    let mid_g = ring(r * 0.52, cy - bezel_h - dome_h * 0.72);
+    let apex = [cx, cy - bezel_h - dome_h, cz];
+    let lamp_idx = by_pal.entry(pal_lamp).or_default();
+    let down_n = eo_assets::glb::pack_normal(-Vec3::Y) | glow_bits;
+    for k in 0..n_seg {
+        let kn = (k + 1) % n_seg;
+        let a = (k as f32 + 0.5) * std::f32::consts::TAU / (n_seg as f32);
+        let n = eo_assets::glb::pack_normal(Vec3::new(a.cos() * 0.55, -0.83, a.sin() * 0.55).normalize()) | glow_bits;
+        let o = verts.len() as u32;
+        verts.push(Vertex { pos: rim_g[k], normal: n, color: lamp_col });
+        verts.push(Vertex { pos: mid_g[k], normal: n, color: lamp_col });
+        verts.push(Vertex { pos: mid_g[kn], normal: n, color: lamp_col });
+        verts.push(Vertex { pos: rim_g[kn], normal: n, color: lamp_col });
+        lamp_idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+    }
+    let center_v = verts.len() as u32;
+    verts.push(Vertex { pos: apex, normal: down_n, color: lamp_col });
+    let ring_base = verts.len() as u32;
+    for p in &mid_g {
+        verts.push(Vertex { pos: *p, normal: down_n, color: lamp_col });
+    }
+    for k in 0..n_seg {
+        let kn = (k + 1) % n_seg;
+        lamp_idx.extend_from_slice(&[center_v, ring_base + k as u32, ring_base + kn as u32]);
+    }
+}
 
 /// A flat polygon at `y`, facing up or down (an upper floor's top or underside).
 fn flat_face(poly: &[[f64; 2]], y: f32, up: bool, color: u32, verts: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
@@ -1348,16 +1435,86 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         let mut planned = planned;
         // (`--enterable-houses`) the front door the near pack draws apart
         let door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
+        let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
         for (k, rung) in [if ft != 0 { 3u32 } else { 0 }, 2].into_iter().enumerate() {
             // (`--window-depth`) the near rung's ribbons behind piers and floor bands drawn as the openings they leave
             let split = if wd && rung == 0 { split_ribbons(&planned.plan) } else { None };
             let whole = split.map(|p| std::mem::replace(&mut planned.plan, p));
+            // (`--doelger-blueprint`, RUNG_NEAR) Cut open-sky roof openings (Center Patio,
+            // Entry Stair Lightwell, Hall/Bath Skylights) before `build_rung_split` so the
+            // roof mesh genuinely opens to the sky; reuse `inner` below for non-furnished houses.
+            let mut precomputed_inner: Option<crate::enterable::Interior> = None;
+            let mut saved_roof_parts: Option<Vec<eo_kit::elevation::Part>> = None;
+            if k == 0 && eo_kit::house_plans::doelger_active() {
+                if let (Some(d), Some(_)) = (&door, &set.streets) {
+                    let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+                    let inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
+                    if !inner.sky_cutouts.is_empty() {
+                        if whole.is_none() {
+                            saved_roof_parts = Some(planned.plan.parts.clone());
+                        }
+                        let sky_rects: Vec<[f64; 4]> = inner.sky_cutouts.iter().map(|c| c.rect).collect();
+                        eo_kit::elevation::cut_roof_slab_openings(&mut planned.plan, &d.basis, &sky_rects);
+                    }
+                    precomputed_inner = Some(inner);
+                }
+            }
             let mut mesh = match (&door, k == 0) {
                 (Some(d), true) => {
-                    let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
-                    let first = m.groups.len();
-                    m.groups.extend(leaf.groups);
-                    (m, first)
+                    let open_garage = crate::enterable::furnished_building() == Some(b) && crate::enterable::house_interior_detail();
+                    if open_garage {
+                        let saved_parts = std::mem::take(&mut planned.plan.parts);
+                        let garage_bounds: Vec<(f64, f64, f64, f64)> = saved_parts
+                            .iter()
+                            .filter(|p| p.kind == "roller-door")
+                            .map(|p| (p.s0 - 0.05, p.s1 + 0.05, p.y0 - 0.05, p.y1 + 0.05))
+                            .collect();
+                        let in_garage_opening = |p: &eo_kit::elevation::Part| {
+                            p.storey == Some(0)
+                                && matches!(p.kind.as_str(), "frame" | "glass")
+                                && garage_bounds.iter().any(|&(s0, s1, y0, y1)| p.s0 >= s0 && p.s1 <= s1 && p.y0 >= y0 && p.y1 <= y1)
+                        };
+                        let is_hero_gate = |p: &eo_kit::elevation::Part| entry_gate.as_ref().is_some_and(|g| g.is_gate_part(p));
+                        // Remove closed ground-floor garage roller curtain, close-detail slats/panels/lites/handle,
+                        // static entry gate parts (driven interactively via `house_furnishings.rs` + `house_interact.rs`),
+                        // and low-hanging `--kit-detail` porch-mouth lanterns that obstruct stair headroom.
+                        planned.plan.parts = saved_parts
+                            .iter()
+                            .filter(|p| {
+                                d.is_door_part(p)
+                                    || (!is_hero_gate(p)
+                                        && !matches!(
+                                            p.kind.as_str(),
+                                            "roller-door"
+                                                | "roller-slat"
+                                                | "roller-bar"
+                                                | "door-rib"
+                                                | "door-panel"
+                                                | "roller-hardware"
+                                                | "porch-lantern"
+                                                | "vestibule-door"
+                                                | "vestibule-door-frame"
+                                                | "vestibule-door-knob"
+                                        ) && !matches!(
+                                            p.meta.get("part").and_then(|v| v.as_str()),
+                                            Some("door-panel" | "door-rib" | "door-lite" | "garage-handle")
+                                        ) && p.meta.get("porchLantern").is_none()
+                                        && !(p.kind == "door-lite" && p.storey == Some(0))
+                                        && !in_garage_opening(p))
+                            })
+                            .cloned()
+                            .collect();
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
+                        planned.plan.parts = saved_parts;
+                        let first = m.groups.len();
+                        m.groups.extend(leaf.groups);
+                        (m, first)
+                    } else {
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
+                        let first = m.groups.len();
+                        m.groups.extend(leaf.groups);
+                        (m, first)
+                    }
                 }
                 _ => (eo_kit::pipeline::build_rung(&planned, rung), usize::MAX),
             };
@@ -1373,6 +1530,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let occluders = if wd { reveal_occluders(&planned.plan) } else { vec![] };
             if let Some(p) = whole {
                 planned.plan = p;
+            } else if let Some(parts) = saved_roof_parts {
+                planned.plan.parts = parts;
             }
             let pack = &mut packs[k];
             let mut ft_top: Option<f32> = None; // the envelope walls' top
@@ -1395,7 +1554,38 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 // (stage S1) a lettered sign's vertex bytes (rgb, the normal's y and w; draw.wgsl `sgn_decode`).
                 let letters = mesh.letters.get(gi).filter(|l| !l.is_empty() && l.len() == sink.positions.len());
                 let base = eo_kit::pipeline::base_material_name(name);
-                let pal = match set.palette_index.get(base) {
+                // (`--enterable-houses` + `--house-interior-detail`) Omit opaque kit glazing for the
+                // furnished enterable house so real sunlight & exterior views pass cleanly through the
+                // transparent thin-glass panes in `house_furnishings.rs` (keeping frames/mullions intact).
+                if k == 0
+                    && crate::enterable::furnished_building() == Some(b)
+                    && crate::enterable::house_interior_detail()
+                    && (base.starts_with("glass-") || crate::rooms::kit_glass_room(base) != 0)
+                {
+                    continue;
+                }
+                // (`--enterable-houses` + `--house-interior-detail` / `--doelger-blueprint`) Route
+                // maintained Sunset exterior window frames (`painted-white`) to crisp
+                // `scanned-painted-plaster` (`0xf7f5ef`) so `facade_age.wgsl`'s heavy sash paint
+                // peeling does not put brown blotches onto white barrel/canted bay frames or
+                // garage top-lite muntins across the 37th Ave Sunset block.
+                let is_furnished_near = k == 0
+                    && crate::enterable::furnished_building() == Some(b)
+                    && crate::enterable::house_interior_detail();
+                let is_doelger_near = k == 0
+                    && eo_kit::house_plans::doelger_active()
+                    && planned.spec["archetype"].get("doelgerVariant").is_some();
+                let clean_white_trim = (is_furnished_near || is_doelger_near) && base == "painted-white";
+                let base_resolved = if clean_white_trim {
+                    if crate::enterable::house_cycles_pbr() && set.palette_index.contains_key("interior-smooth-plaster") {
+                        "interior-smooth-plaster"
+                    } else {
+                        "scanned-painted-plaster"
+                    }
+                } else {
+                    base
+                };
+                let pal = match set.palette_index.get(base_resolved) {
                     Some(p) => *p,
                     None => {
                         *st.unknown_materials.entry(base.to_string()).or_default() += 1;
@@ -1403,7 +1593,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     }
                 };
                 // (a material painted after its `@`: the garages' marks, columns and bays)
-                let rgb = tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff);
+                let rgb = if clean_white_trim {
+                    0xf7f5ef
+                } else {
+                    tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff)
+                };
                 let color = ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
                 let first_vertex = pack.vertices.len() as u32 - vertex_start;
                 let split_start = pack.indices.len() as u32;
@@ -1506,47 +1700,166 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     splits.push((split_start, count, pal));
                 }
             }
-            // (`--enterable-houses`, the near pack) the house's floors above the ground and its stairs
-            if k == 0 {
+            // (`--enterable-houses`) the door's groups end right after `mesh.groups`, BEFORE
+            // any interior geometry is appended — otherwise swinging the front door rotates the
+            // entire house interior out onto the porch.
+            let door_vertex_end = pack.vertices.len() as u32 - vertex_start;
+            // (`--enterable-houses`, the near pack) the house's floors, ceilings, stairs, partitions and trim
+            // (skipped for a building whose full interior finish shell is rendered via `house_furnishings.rs`).
+            if k == 0 && crate::enterable::furnished_building() != Some(b) {
                 if let (Some(d), Some(_)) = (&door, &set.streets) {
-                    let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
-                    let inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
-                    let pal = *set.palette_index.get("wood-siding").unwrap_or(&skirt_pal);
-                    let rgb = INTERIOR_FLOOR_TINT;
-                    let color = ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
-                    // (`--house-plans`) the partitions in the house's paint, the leaves in door white, on the plaster palette
-                    let plaster = ["scanned-painted-plaster", "painted-stucco"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
-                    let tint = |rgb: u32| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((plaster as u32) << 24);
-                    let (wall_color, leaf_color) = (tint(inner.wall_rgb), tint(INTERIOR_DOOR_TINT));
-                    let (mut iv, mut ii) = (vec![], vec![]);
-                    for (fk, (y, polys)) in inner.floors.iter().enumerate() {
-                        if fk == 0 {
-                            continue; // the ground storey stands on the foundation slab
-                        }
-                        for poly in polys {
-                            flat_face(poly, *y as f32, true, color, &mut iv, &mut ii);
-                            flat_face(poly, (*y - INTERIOR_FLOOR_THICKNESS_M) as f32, false, color, &mut iv, &mut ii);
-                        }
-                    }
-                    for st in &inner.steps {
+                    let inner = precomputed_inner.take().unwrap_or_else(|| {
+                        let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+                        crate::enterable::interior_of(&planned, d, base_y, &ring, b)
+                    });
+                    let detail = crate::enterable::house_interior_detail();
+                    let pack_col = |rgb: u32, pal: u8| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
+                    let pal_oak = *set.palette_index.get("wood-siding").unwrap_or(&skirt_pal);
+                    // Use `interior-smooth-plaster` under `--house-cycles-pbr` (silky matte Venetian
+                    // plaster with zero exterior stucco grain or vertical seams), falling back to
+                    // `scanned-painted-plaster` (never `painted-white`, which triggers exterior sash peeling).
+                    let plaster_candidates: &[&str] = if crate::enterable::house_cycles_pbr() {
+                        &["interior-smooth-plaster", "scanned-painted-plaster", "painted-stucco"]
+                    } else {
+                        &["scanned-painted-plaster", "painted-stucco"]
+                    };
+                    let pal_plaster = plaster_candidates.iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
+                    let pal_tile = ["cast-stone-trim", "cast-stone", "scanned-painted-plaster"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(pal_plaster);
+                    let pal_concrete = ["cast-stone", "deck-concrete", "concrete-precast"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
+                    let pal_brass = ["anodized-aluminium", "painted-steel"].iter().find_map(|n| set.palette_index.get(*n)).copied().unwrap_or(skirt_pal);
+                    let pal_lamp = set.palette_index.get("lamp-lens").copied().unwrap_or(pal_plaster);
+                    let (mut iv, mut by_pal) = (vec![], std::collections::BTreeMap::<u8, Vec<u32>>::new());
+                    let emit_box = |bx: &crate::enterable::BasisBox, rgb: u32, pal: u8, iv: &mut Vec<Vertex>, by_pal: &mut std::collections::BTreeMap<u8, Vec<u32>>| {
                         let c = |s: f64, w: f64| {
-                            let (x, z) = st.basis.at(s, w);
+                            let (x, z) = bx.basis.at(s, w);
                             [x, z]
                         };
-                        box_faces([c(st.s0, st.w0), c(st.s1, st.w0), c(st.s1, st.w1), c(st.s0, st.w1)], st.y0 as f32, st.y1 as f32, color, &mut iv, &mut ii);
-                    }
-                    for (boxes, tone) in [(&inner.walls, wall_color), (&inner.leaves, leaf_color)] {
-                        for bx in boxes {
+                        let col = pack_col(rgb, pal);
+                        box_faces([c(bx.s0, bx.w0), c(bx.s1, bx.w0), c(bx.s1, bx.w1), c(bx.s0, bx.w1)], bx.y0 as f32, bx.y1 as f32, col, iv, by_pal.entry(pal).or_default());
+                    };
+                    if detail {
+                        // Structural subfloor top on upper storeys (covered by per-room finishes where rooms sit).
+                        let subfloor_col = pack_col(0xcfa87e, pal_oak);
+                        for (fk, (y, polys)) in inner.floors.iter().enumerate() {
+                            if fk == 0 {
+                                continue;
+                            }
+                            let idx = by_pal.entry(pal_oak).or_default();
+                            for poly in polys {
+                                flat_face(poly, *y as f32, true, subfloor_col, &mut iv, idx);
+                            }
+                        }
+                        // Per-room finished floors from `house-plans.json` (hardwood oak/fir, bath/kitchen/quarry tile, sealed concrete).
+                        let bs = d.basis;
+                        for r in &inner.rooms {
+                            if r.kind == "stair" {
+                                continue;
+                            }
+                            let [s0, s1, w0, w1] = r.rect;
+                            if s1 - s0 < 0.1 || w1 - w0 < 0.1 {
+                                continue;
+                            }
                             let c = |s: f64, w: f64| {
-                                let (x, z) = bx.basis.at(s, w);
+                                let (x, z) = bs.at(s, w);
                                 [x, z]
                             };
-                            box_faces([c(bx.s0, bx.w0), c(bx.s1, bx.w0), c(bx.s1, bx.w1), c(bx.s0, bx.w1)], bx.y0 as f32, bx.y1 as f32, tone, &mut iv, &mut ii);
+                            let quad = [c(s0, w0), c(s1, w0), c(s1, w1), c(s0, w1)];
+                            let (pal, rgb) = match r.floor_mat {
+                                crate::enterable::FloorMaterial::OakHardwood => (pal_oak, 0xd4ae82),
+                                crate::enterable::FloorMaterial::FirHardwood => (pal_oak, 0xc9a074),
+                                crate::enterable::FloorMaterial::CeramicTile => (pal_tile, 0xe4e0d4),
+                                crate::enterable::FloorMaterial::KitchenTile => (pal_tile, 0xddd5c5),
+                                crate::enterable::FloorMaterial::QuarryTile => (pal_tile, 0xb87e60),
+                                crate::enterable::FloorMaterial::SealedConcrete => (pal_concrete, 0xbcb8b0),
+                            };
+                            let lift = if r.storey == 0 { 0.004 } else { 0.003 };
+                            let col = pack_col(rgb, pal);
+                            flat_face(&quad, (r.floor_y + lift) as f32, true, col, &mut iv, by_pal.entry(pal).or_default());
+                        }
+                        // Smooth painted plaster ceilings for every storey including the top storey.
+                        if !inner.ceilings.is_empty() {
+                            let idx = by_pal.entry(pal_plaster).or_default();
+                            for (cy, crgb, polys) in &inner.ceilings {
+                                let col = pack_col(*crgb, pal_plaster);
+                                for poly in polys {
+                                    flat_face(poly, *cy as f32, false, col, &mut iv, idx);
+                                }
+                            }
+                        } else {
+                            let idx = by_pal.entry(pal_plaster).or_default();
+                            let col = pack_col(0xfaf4e8, pal_plaster);
+                            for (fk, (y, polys)) in inner.floors.iter().enumerate() {
+                                if fk == 0 {
+                                    continue;
+                                }
+                                for poly in polys {
+                                    flat_face(poly, (*y - INTERIOR_FLOOR_THICKNESS_M) as f32, false, col, &mut iv, idx);
+                                }
+                            }
+                        }
+                        // Crafted stair treads (oak) and crisp painted risers (or fallback steps if open-plan).
+                        if !inner.stair_treads.is_empty() {
+                            for st in &inner.stair_risers {
+                                emit_box(&st.bx, st.rgb, pal_plaster, &mut iv, &mut by_pal);
+                            }
+                            for st in &inner.stair_treads {
+                                emit_box(&st.bx, st.rgb, pal_oak, &mut iv, &mut by_pal);
+                            }
+                        } else {
+                            for st in &inner.steps {
+                                emit_box(st, 0xd0a77a, pal_oak, &mut iv, &mut by_pal);
+                            }
+                        }
+                        for bx in &inner.walls {
+                            emit_box(bx, inner.wall_rgb, pal_plaster, &mut iv, &mut by_pal);
+                        }
+                        for bx in &inner.leaves {
+                            emit_box(bx, INTERIOR_DOOR_TINT, pal_plaster, &mut iv, &mut by_pal);
+                        }
+                        for tb in &inner.trim_boxes {
+                            emit_box(&tb.bx, tb.rgb, pal_plaster, &mut iv, &mut by_pal);
+                        }
+                        for wb in &inner.wood_trim {
+                            emit_box(&wb.bx, wb.rgb, pal_oak, &mut iv, &mut by_pal);
+                        }
+                        for bb in &inner.brass_boxes {
+                            emit_box(&bb.bx, bb.rgb, pal_brass, &mut iv, &mut by_pal);
+                        }
+                        for fx in &inner.fixtures {
+                            emit_ceiling_fixture(*fx, pal_brass, pal_lamp, &mut iv, &mut by_pal);
+                        }
+                    } else {
+                        let color = pack_col(INTERIOR_FLOOR_TINT, pal_oak);
+                        let (wall_color, leaf_color) = (pack_col(inner.wall_rgb, pal_plaster), pack_col(INTERIOR_DOOR_TINT, pal_plaster));
+                        let idx = by_pal.entry(pal_oak).or_default();
+                        for (fk, (y, polys)) in inner.floors.iter().enumerate() {
+                            if fk == 0 {
+                                continue; // the ground storey stands on the foundation slab
+                            }
+                            for poly in polys {
+                                flat_face(poly, *y as f32, true, color, &mut iv, idx);
+                                flat_face(poly, (*y - INTERIOR_FLOOR_THICKNESS_M) as f32, false, color, &mut iv, idx);
+                            }
+                        }
+                        for st in &inner.steps {
+                            let c = |s: f64, w: f64| {
+                                let (x, z) = st.basis.at(s, w);
+                                [x, z]
+                            };
+                            box_faces([c(st.s0, st.w0), c(st.s1, st.w0), c(st.s1, st.w1), c(st.s0, st.w1)], st.y0 as f32, st.y1 as f32, color, &mut iv, idx);
+                        }
+                        for (boxes, tone) in [(&inner.walls, wall_color), (&inner.leaves, leaf_color)] {
+                            for bx in boxes {
+                                let c = |s: f64, w: f64| {
+                                    let (x, z) = bx.basis.at(s, w);
+                                    [x, z]
+                                };
+                                box_faces([c(bx.s0, bx.w0), c(bx.s1, bx.w0), c(bx.s1, bx.w1), c(bx.s0, bx.w1)], bx.y0 as f32, bx.y1 as f32, tone, &mut iv, idx);
+                            }
                         }
                     }
-                    if !ii.is_empty() {
+                    if !iv.is_empty() {
                         let first_vertex = pack.vertices.len() as u32 - vertex_start;
-                        let split_start = pack.indices.len() as u32;
                         for v in &iv {
                             for a in 0..3 {
                                 mn[a] = mn[a].min(v.pos[a]);
@@ -1554,13 +1867,17 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                             }
                         }
                         pack.vertices.extend(iv);
-                        pack.indices.extend(ii.iter().map(|ix| ix + first_vertex));
-                        splits.push((split_start, pack.indices.len() as u32 - split_start, pal));
+                        for (pal, ii) in by_pal {
+                            if ii.is_empty() {
+                                continue;
+                            }
+                            let split_start = pack.indices.len() as u32;
+                            pack.indices.extend(ii.iter().map(|ix| ix + first_vertex));
+                            splits.push((split_start, pack.indices.len() as u32 - split_start, pal));
+                        }
                     }
                 }
             }
-            // (`--enterable-houses`) the door's groups end with the mesh's groups
-            let door_vertex_end = pack.vertices.len() as u32 - vertex_start;
             // The foundation skirt: the outline walled from the floor down to
             // below the lowest ground round it (planBuildingFoundation), plus
             // solid retaining plinths under outward-projecting stoops on sloped
@@ -1624,7 +1941,13 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let room_start = pack.rooms.len() as u32;
             if tier_a_index_count > 0 {
                 pack.indices.extend_from_slice(&tier_a_indices);
-                if let Some(plan) = interior_plan {
+                // Keep transparent Tier A glazing on enterable detailed houses so daylight pours
+                // in and windows look straight out onto the street, without fake parallax boxes
+                // intersecting the real interior rooms.
+                let skip_fake_rooms = k == 0 && door.is_some() && crate::enterable::house_interior_detail();
+                if !skip_fake_rooms
+                    && let Some(plan) = interior_plan
+                {
                     for (ri, room) in plan.rooms.into_iter().enumerate() {
                         if matched_rooms.get(ri).copied().unwrap_or(false) {
                             pack.rooms.push(room);
@@ -1690,15 +2013,27 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
     }
     // (`--enterable-houses`) the near packs carry each front door's own vertex range (off: unchanged).
     if enterable_houses() {
-        h.update(b"enterable-houses-v4"); // + the floors and stairs inside, oak toned
+        h.update(b"enterable-houses-v5"); // v5: door_vertex_end before interior geometry
         if crate::enterable::house_plans() {
             // the rooms from the templates: the fitter (bump with any change to enterable_plans.rs
             // that moves drawn geometry) and the data it reads
             h.update(b"house-plans-v2"); // v2: walls stop under the slab above
+            if crate::enterable::house_interior_detail() {
+                h.update(b"house-interior-detail-v10");
+                if let Some(fb) = crate::enterable::furnished_building() {
+                    h.update(&fb.to_le_bytes());
+                }
+            }
             if let Some(root) = eo_kit::repo_root() {
                 h.update(&std::fs::read(root.join("public/data/sf/house-plans.json")).unwrap_or_default());
             }
         }
+    }
+    if eo_kit::house_plans::doelger_active() {
+        h.update(b"doelger-blueprint-v5");
+    }
+    if crate::enterable::house_cycles_pbr() && (enterable_houses() || eo_kit::house_plans::doelger_active()) {
+        h.update(b"house-cycles-pbr-plaster-v1");
     }
     if streets {
         // Slice 4: floors and skirts stand on the street surface.
@@ -1754,8 +2089,8 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
         h.update(f.as_bytes());
         h.update(std::fs::read(repo_root.join(f)).unwrap_or_default());
     }
-    // (`--garage-structures`) the garages and the survey their decks and columns read; off: the key is unchanged
-    if eo_kit::garages::enabled() {
+    // (`--garage-structures` or Stockton corridor's Sutter-Stockton Garage)
+    if eo_kit::garages::any_enabled() {
         for f in ["public/data/sf/sf-garages.json.gz", "public/data/sf/sf-lot-survey.json.gz"] {
             h.update(f.as_bytes());
             h.update(std::fs::read(repo_root.join(f)).unwrap_or_default());
@@ -2019,13 +2354,20 @@ struct Alloc {
     near_pool: bool,
 }
 
+impl Alloc {
+    fn size(self) -> [u32; 3] {
+        [self.vertices, self.indices, self.objects]
+    }
+}
+
 enum Slot {
     Requested,
+    /// Exactly one retry owns these ranges until it arrives or is cancelled.
+    Reserved(Alloc),
     Uploading(Alloc),
     Resident(Alloc),
-    /// arrived while its part of the arena was full; asked for
-    /// again once that part frees space (instead of every frame).
-    Deferred,
+    /// The pack's vertex, index and object counts. Discard the geometry.
+    Deferred([u32; 3]),
 }
 
 /// the near packs' part of the kit arena (`split_near`): ranges
@@ -2080,6 +2422,12 @@ pub struct DoorSpan {
     pub closed: Vec<Vertex>,
 }
 
+#[derive(Default)]
+struct RetryScratch {
+    waiting: Vec<(f32, (u32, u8), [u32; 3])>,
+    offscreen: Vec<(f32, u32, Alloc)>,
+}
+
 pub struct KitRuntime {
     pub set: Arc<KitSet>,
     pub arena: KitArena,
@@ -2120,10 +2468,11 @@ pub struct KitRuntime {
     /// EVICTIONS_PER_FRAME a frame): what an earlier camera left behind.
     pub stale_resident: usize,
     /// the near packs' own part of the arena (None: one arena for
-    /// both rungs, as before), and whether a part freed space since a pack was
-    /// deferred (near, mid).
+    /// both rungs, as before). Reconsider blocked packs after a release or
+    /// a new deferral in that part (near, mid).
     near_pool: Option<NearPool>,
-    freed: [bool; 2],
+    refill: [bool; 2],
+    retry_scratch: RetryScratch,
     /// (`--rt-gi`) each uploading pack's buildings as acceleration-structure
     /// geometries, handed to the renderer when the pack is resident.
     rt_pending: HashMap<(u32, u8), (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)>,
@@ -2179,6 +2528,101 @@ fn capture_order_is_independent_of_hash_iteration() {
     assert_eq!(choose(&keys, true), choose(&reversed, true));
     assert_eq!(choose(&keys, false), keys[..EVICTIONS_PER_FRAME]);
     assert_ne!(choose(&keys, false), choose(&reversed, false));
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::*;
+
+    // A closed city channel keeps these allocator tests independent of disk,
+    // GPU and worker arrival order. The camera looks along negative Z.
+    fn fixture(z: &[f32]) -> (KitRuntime, crate::view_detail::ViewCone) {
+        let tiles = z.iter().enumerate().map(|(i, &z)| KitTile {
+            key: (i as i32, 0), buildings: vec![], group_first: 0,
+            min: [-1., z - 1.], max: [1., z + 1.],
+        }).collect();
+        let set = KitSet {
+            tiles, tile_of_key: Default::default(), building_group: vec![], group_base: 0,
+            groups: vec![], base_y: vec![], palette_base: 0, palette: vec![],
+            palette_index: Default::default(), palette_glass: vec![], buildings: 0, excluded: 0, streets: None,
+        };
+        let arena = KitArena { vertex_capacity: 12, index_capacity: 12, object_capacity: 12, ..Default::default() };
+        let rt = KitRuntime::start(Arc::new(set), std::sync::mpsc::channel().1, None, arena,
+            KitRadii::default(), 1, Vec3::ZERO, false, Instant::now());
+        let cone = crate::view_detail::ViewCone {
+            eye: Vec3::ZERO, yaw: 0., pitch: 0., left: 0.6, right: 0.6, up: 0.6, down: 0.6,
+            half_h: 0.6, t: 0., hold_s: 0., blind: false,
+        };
+        (rt, cone)
+    }
+
+    #[test]
+    fn one_release_reserves_only_the_best_fitting_request() {
+        let (mut rt, cone) = fixture(&[20., -300., -100., -50.]);
+        for t in 0..3 {
+            rt.slots.insert((t, RUNG_MID), Slot::Deferred([12; 3]));
+        }
+        // Closest but short of object slots. Failed partial fits must roll back.
+        rt.slots.insert((3, RUNG_MID), Slot::Deferred([1, 1, 13]));
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], false, |_, _, _| unreachable!());
+        assert_eq!(rt.requested(), 1);
+        assert_eq!(rt.deferred_count(), 3);
+        assert!(rt.outbox.flush(&rt.pending));
+        assert_eq!(*rt.pending.lock().unwrap(), [(2, RUNG_MID)]);
+        let Slot::Reserved(a) = rt.slots[&(2, RUNG_MID)] else { panic!("no reservation for the near visible tile") };
+        assert!(rt.alloc_ranges(false, [1; 3]).is_none());
+        assert!(rt.admit(RUNG_MID, [12; 3], Some(a)).is_some());
+        // Geometry repacked for another camera cannot overrun a reservation.
+        assert!(rt.admit(RUNG_MID, [12, 13, 12], Some(a)).is_none());
+        assert_eq!((rt.vtx.used, rt.idx.used, rt.obj.used), (0, 0, 0));
+    }
+
+    #[test]
+    fn fragmented_space_never_dispatches_an_unplaceable_pack() {
+        let (mut rt, cone) = fixture(&[-20., -60., -100.]);
+        let a = rt.alloc_ranges(false, [4; 3]).unwrap();
+        let _b = rt.alloc_ranges(false, [4; 3]).unwrap();
+        let c = rt.alloc_ranges(false, [4; 3]).unwrap();
+        rt.free(a);
+        rt.free(c);
+        rt.slots.insert((0, RUNG_MID), Slot::Deferred([6; 3]));
+        for t in [1, 2] {
+            rt.slots.insert((t, RUNG_MID), Slot::Deferred([4; 3]));
+        }
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], false, |_, _, _| unreachable!());
+        assert_eq!(rt.requested(), 2);
+        assert!(matches!(rt.slots[&(0, RUNG_MID)], Slot::Deferred(_)));
+        assert_eq!((rt.vtx.used, rt.idx.used, rt.obj.used), (12, 12, 12));
+    }
+
+    #[test]
+    fn reclaim_respects_the_eviction_limit_near_fallback_and_view() {
+        let (mut rt, cone) = fixture(&[80., -450., 400., -100., -120.]);
+        rt.split_near(6, 6, 6);
+        let near = rt.alloc_ranges(true, [6; 3]).unwrap();
+        rt.slots.insert((0, RUNG_NEAR), Slot::Resident(near));
+        for t in 0..3 {
+            let a = rt.alloc_ranges(false, [2; 3]).unwrap();
+            rt.slots.insert((t, RUNG_MID), Slot::Resident(a));
+        }
+        for t in [3, 4] {
+            rt.slots.insert((t, RUNG_MID), Slot::Deferred([2; 3]));
+        }
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], false, |_, _, _| unreachable!());
+        assert_eq!(rt.requested(), 0);
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |kit, key, a| {
+            assert_eq!(key, (2, RUNG_MID));
+            kit.free(a);
+        });
+        assert!(matches!(rt.slots[&(0, RUNG_NEAR)], Slot::Resident(_)));
+        assert!(matches!(rt.slots[&(0, RUNG_MID)], Slot::Resident(_)));
+        assert!(matches!(rt.slots[&(1, RUNG_MID)], Slot::Resident(_)));
+        assert!(matches!(rt.slots[&(2, RUNG_MID)], Slot::Deferred(_)));
+        assert!(matches!(rt.slots[&(3, RUNG_MID)], Slot::Reserved(_)));
+        assert_eq!(rt.requested(), 1);
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |_, _, _| unreachable!());
+        assert_eq!(rt.stats.packs_evicted, 1);
+    }
 }
 
 impl KitRuntime {
@@ -2267,10 +2711,7 @@ impl KitRuntime {
                         let best = p
                             .iter()
                             .enumerate()
-                            .map(|(k, &(t, r))| {
-                                let (mn, mx) = set.tile_box(t as usize, &tile_y);
-                                (k, crate::view_detail::rank(v.as_ref(), mn, mx, set.tile_distance(t as usize, c)) + if r == RUNG_NEAR { 0.0 } else { 40.0 })
-                            })
+                            .map(|(k, &key)| (k, set.pack_rank(key, c, v.as_ref(), &tile_y)))
                             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
                         best.map(|(k, _)| {
                             in_flight.fetch_add(1, Ordering::SeqCst);
@@ -2288,7 +2729,10 @@ impl KitRuntime {
                             crate::cluster_draw::kit::prepare(&arrival, config, cluster_view.as_ref()),
                         _ => Vec::new(),
                     };
-                    crate::cluster_draw::kit::pack_corners(&mut arrival, &mut clusters);
+                    // Only independent vertex packets already contain the new hard-edge corners.
+                    if !cluster_config.get().is_some_and(|c| c.storage == crate::cluster_geometry::Storage::Packets) {
+                        crate::cluster_draw::kit::pack_corners(&mut arrival, &mut clusters);
+                    }
                     let sent = tx.send((arrival, clusters));
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     if sent.is_err() {
@@ -2353,7 +2797,8 @@ impl KitRuntime {
             near_out_of_view: 0,
             stale_resident: 0,
             near_pool: None,
-            freed: [false; 2],
+            refill: [false; 2],
+            retry_scratch: RetryScratch::default(),
             rt_pending: HashMap::new(),
             rooms_pending: HashMap::new(),
             doors: HashMap::new(),
@@ -2381,6 +2826,11 @@ impl KitRuntime {
         &self.tile_y
     }
 
+    // A shared arena uses the mid pool for both rungs.
+    fn pool_of(split: bool, rung: u8) -> usize {
+        usize::from(!split || rung != RUNG_NEAR)
+    }
+
     /// Requests and evictions for the camera, then arrivals into upload jobs.
     /// Per-tile work only (the tiles around the camera).
     pub fn update(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, cam: Vec3) {
@@ -2394,25 +2844,15 @@ impl KitRuntime {
         let cone = renderer.view_cone();
         crate::hitch::try_set(&self.view, cone);
         self.near_out_of_view = 0;
-        // a deferred pack (its part of the arena was full) is asked
-        // for again once that part freed space; while one waits, that part is
-        // under pressure: near packs out of view are not held, and mid packs
+        // While a pack waits, that part of the arena is under pressure:
+        // near packs out of view are not held, and mid packs
         // past their load radius are not kept.
-        let pool_of = |near_pool: bool, rung: u8| if near_pool && rung == RUNG_NEAR { 0 } else { 1 };
         let split = self.near_pool.is_some();
         let mut pressure = [false; 2];
         for (k, s) in &self.slots {
-            if matches!(s, Slot::Deferred) {
-                pressure[pool_of(split, k.1)] = true;
-                if !split {
-                    pressure = [true; 2];
-                }
+            if matches!(s, Slot::Deferred(_)) {
+                pressure[Self::pool_of(split, k.1)] = true;
             }
-        }
-        if self.freed.iter().any(|f| *f) {
-            let freed = self.freed;
-            self.slots.retain(|k, s| !(matches!(s, Slot::Deferred) && (freed[pool_of(split, k.1)] || !split)));
-            self.freed = [false; 2];
         }
         let r = self.radii;
         let reach = (r.mid_drop as f64 / KIT_TILE_M).ceil() as i32 + 1;
@@ -2443,7 +2883,7 @@ impl KitRuntime {
                     continue;
                 }
                 for (rung, load, drop) in [(RUNG_NEAR, r.near_load, r.near_drop), (RUNG_MID, r.mid_load, r.mid_drop)] {
-                    let under = pressure[pool_of(split, rung)];
+                    let under = pressure[Self::pool_of(split, rung)];
                     if d <= load || (d <= drop && !(under && rung == RUNG_MID) && self.slots.contains_key(&(t, rung))) {
                         if let (RUNG_NEAR, Some(c)) = (rung, cone.as_ref()) {
                             let (mn, mx) = self.set.tile_box(t as usize, &self.tile_y);
@@ -2495,6 +2935,7 @@ impl KitRuntime {
                         self.evict(renderer, queue, k, a);
                         self.stats.packs_evicted += 1;
                     }
+                    Some(Slot::Reserved(a)) => self.free(a),
                     Some(Slot::Uploading(a)) => {
                         self.free(a);
                         self.rt_pending.remove(&k);
@@ -2507,6 +2948,17 @@ impl KitRuntime {
                     _ => {}
                 }
             }
+        }
+        // A turn can expose a waiting mid pack even when nothing leaves
+        // the load radius. Revisit those cases every eight frames.
+        let mut refill = std::mem::take(&mut self.refill);
+        if split && cone.is_some() && self.updates.is_multiple_of(8) {
+            refill[1] = true;
+        }
+        if (pressure[0] && refill[0]) || (pressure[1] && refill[1]) {
+            self.retry_deferred(cam, cone.as_ref(), refill, evictable < EVICTIONS_PER_FRAME, |kit, k, a| {
+                kit.evict(renderer, queue, k, a);
+            });
         }
         // Request what is wanted and absent.
         visit_pack_keys(self.wanted_scratch.iter().copied(), self.capture_order, |k| {
@@ -2535,13 +2987,19 @@ impl KitRuntime {
                 self.stats.city_ready_at_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
             }
             let key = (a.pack.tile, a.pack.rung);
-            if !matches!(self.slots.get(&key), Some(Slot::Requested)) {
-                self.stats.packs_dropped_unneeded += 1;
-                crate::upload::bury(Box::new(a)); // a whole pack (MBs) is not freed on the render thread
-                continue;
-            }
-            match self.make_job(&mut a, renderer.rt_scene_live()) {
-                Some((job, alloc)) => {
+            let reserved = match self.slots.get(&key) {
+                Some(Slot::Requested) => None,
+                Some(Slot::Reserved(ranges)) => Some(*ranges),
+                _ => {
+                    self.stats.packs_dropped_unneeded += 1;
+                    crate::upload::bury(Box::new(a)); // a whole pack (MBs) is not freed on the render thread
+                    continue;
+                }
+            };
+            let size = self.upload_size(&a);
+            match self.admit(key.1, size, reserved) {
+                Some(alloc) => {
+                    let job = self.make_job(&mut a, alloc, renderer.rt_scene_live());
                     self.slots.insert(key, Slot::Uploading(alloc));
                     if !candidates.is_empty() {
                         self.cluster_pending.insert(key.0, candidates);
@@ -2549,16 +3007,86 @@ impl KitRuntime {
                     uploads.push(job);
                 }
                 None => {
-                    // Arena full: stays a box (or the other rung); asked for
-                    // again once its part of the arena frees space (viewdetail:
-                    // deferred, instead of loaded again every frame).
-                    self.slots.insert(key, Slot::Deferred);
+                    self.slots.insert(key, Slot::Deferred(size));
+                    self.refill[Self::pool_of(split, key.1)] = true;
                     self.stats.packs_skipped_arena_full += 1;
                     self.stats.packs_deferred += 1;
                 }
             }
             crate::upload::bury(Box::new(a)); // the pack's buildings (and the bytes of a skipped one) freed off this thread
         }
+    }
+
+    /// Refill in the workers' view order. Reserve contiguous ranges before
+    /// asking a worker to read a pack again: one release must not wake every
+    /// blocked pack, and later arrivals cannot claim the same free space.
+    fn retry_deferred(
+        &mut self,
+        cam: Vec3,
+        cone: Option<&crate::view_detail::ViewCone>,
+        refill: [bool; 2],
+        can_evict: bool,
+        mut evict: impl FnMut(&mut Self, (u32, u8), Alloc),
+    ) {
+        let split = self.near_pool.is_some();
+        let mut scratch = std::mem::take(&mut self.retry_scratch);
+        let view = cone.filter(|_| split && refill[1] && can_evict);
+        // Test each resident against the widened view once per refill, never
+        // once per waiting tile. Keep the near zone's fallback in every direction.
+        for (&key, slot) in &self.slots {
+            let (tile, rung) = key;
+            if let Slot::Deferred(size) = slot {
+                if refill[Self::pool_of(split, rung)] {
+                    scratch.waiting.push((self.set.pack_rank(key, cam, cone, &self.tile_y), key, *size));
+                }
+            } else if let (Some(c), RUNG_MID, Slot::Resident(a)) = (view, rung, slot) {
+                let d = self.set.tile_distance(tile as usize, cam);
+                let (mn, mx) = self.set.tile_box(tile as usize, &self.tile_y);
+                if d > self.radii.near_drop && !c.sees_box(mn, mx) {
+                    scratch.offscreen.push((d, tile, *a));
+                }
+            }
+        }
+        scratch.waiting.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        scratch.offscreen.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, key, size) in scratch.waiting.drain(..) {
+            let mut alloc = self.alloc_ranges(key.1 == RUNG_NEAR, size);
+            // At most one trade within the frame's eviction cap. The farther
+            // pack alone must supply all three ranges, even with fragmentation.
+            if alloc.is_none() && key.1 == RUNG_MID && !scratch.offscreen.is_empty() && let Some(c) = view {
+                let (mn, mx) = self.set.tile_box(key.0 as usize, &self.tile_y);
+                if !c.sees_box(mn, mx) {
+                    continue;
+                }
+                let d = self.set.tile_distance(key.0 as usize, cam);
+                if let Some(&(_, t, a)) = scratch.offscreen.iter().find(|(dist, _, a)| {
+                    *dist > d && size.iter().zip(a.size()).all(|(&need, have)| need <= have)
+                }) {
+                    self.slots.insert((t, RUNG_MID), Slot::Deferred(a.size()));
+                    evict(self, (t, RUNG_MID), a);
+                    self.stats.packs_evicted += 1;
+                    scratch.offscreen.clear();
+                    alloc = self.alloc_ranges(false, size);
+                }
+            }
+            if let Some(ranges) = alloc {
+                self.slots.insert(key, Slot::Reserved(ranges));
+                self.outbox.request(key);
+            }
+        }
+        scratch.offscreen.clear();
+        self.retry_scratch = scratch;
+    }
+
+    fn admit(&mut self, rung: u8, size: [u32; 3], reserved: Option<Alloc>) -> Option<Alloc> {
+        if let Some(a) = reserved {
+            if a.size() == size {
+                return Some(a);
+            }
+            // The worker can repack geometry against a different camera.
+            self.free(a);
+        }
+        self.alloc_ranges(rung == RUNG_NEAR, size)
     }
 
     fn free(&mut self, a: Alloc) {
@@ -2568,20 +3096,20 @@ impl KitRuntime {
                 p.vtx.free(a.vertex - p.base[0], a.vertices);
                 p.idx.free(a.index - p.base[1], a.indices);
                 p.obj.free(a.object - p.base[2], a.objects);
-                self.freed[0] = true;
+                self.refill[0] = true;
             }
             _ => {
                 self.vtx.free(a.vertex, a.vertices);
                 self.idx.free(a.index, a.indices);
                 self.obj.free(a.object, a.objects);
-                self.freed[1] = true;
+                self.refill[1] = true;
             }
         }
     }
 
     /// vertex, index and object ranges (from the arena's start)
     /// from the pack's part of the arena, or None when it is full.
-    fn alloc_ranges(&mut self, near: bool, nv: u32, ni: u32, no: u32) -> Option<(u32, u32, u32, bool)> {
+    fn alloc_ranges(&mut self, near: bool, [nv, ni, no]: [u32; 3]) -> Option<Alloc> {
         let (vtx, idx, obj, base, pooled) = match (&mut self.near_pool, near) {
             (Some(p), true) => (&mut p.vtx, &mut p.idx, &mut p.obj, p.base, true),
             _ => (&mut self.vtx, &mut self.idx, &mut self.obj, [0; 3], false),
@@ -2596,10 +3124,13 @@ impl KitRuntime {
             idx.free(i, ni);
             return None;
         };
-        Some((v + base[0], i + base[1], o + base[2], pooled))
+        Some(Alloc {
+            vertex: v + base[0], vertices: nv, index: i + base[1], indices: ni,
+            object: o + base[2], objects: no, near_pool: pooled,
+        })
     }
 
-    fn make_job(&mut self, a: &mut PackArrival, rt_gi: bool) -> Option<(Job, Alloc)> {
+    fn upload_size(&self, a: &PackArrival) -> [u32; 3] {
         let building_objs = |(bi, b): (usize, &PackBuilding)| -> u32 {
             let opaque_count = b.index_count.saturating_sub(b.tier_a_index_count);
             let tier_a = u32::from(b.tier_a_index_count > 0);
@@ -2612,9 +3143,12 @@ impl KitRuntime {
             }
         };
         let objects_needed: u32 = a.pack.buildings.iter().enumerate().map(building_objs).sum();
-        let (v, i, o, pooled) = self.alloc_ranges(a.pack.rung == RUNG_NEAR, a.nv, a.ni, objects_needed)?;
+        [a.nv, a.ni, objects_needed]
+    }
+
+    fn make_job(&mut self, a: &mut PackArrival, alloc: Alloc, rt_gi: bool) -> Job {
         let pack = &a.pack;
-        let alloc = Alloc { vertex: v, vertices: a.nv, index: i, indices: a.ni, object: o, objects: objects_needed, near_pool: pooled };
+        let Alloc { vertex: v, index: i, object: o, objects: objects_needed, .. } = alloc;
         // (`--enterable-houses`) the near pack's door leaves, live once it is resident
         if pack.rung == RUNG_NEAR {
             let spans: Vec<(u32, DoorSpan)> = pack
@@ -2732,15 +3266,14 @@ impl KitRuntime {
             }
             finals.push(Write { target: Target::Age, offset: g0 as u64 * 16, data: Data::Bytes(bytemuck::cast_slice(&ages).to_vec()) });
         }
-        let job = Job::new(
+        Job::new(
             tag_of(pack.tile, pack.rung),
             vec![
                 Write { target: Target::Vertex, offset: (ar.vertex_base + v) as u64 * vsize, data: Data::Bytes(std::mem::take(&mut a.vbytes)) },
                 Write { target: Target::Index, offset: (ar.index_base + i) as u64 * 4, data: Data::Bytes(std::mem::take(&mut a.ibytes)) },
             ],
             finals,
-        );
-        Some((job, alloc))
+        )
     }
 
     /// Write the tile's groups from the mirror (ready bits changed).
@@ -2884,27 +3417,27 @@ impl KitRuntime {
 
     /// Packs that could not get arena space at capture time.
     pub fn deferred_count(&self) -> usize {
-        self.slots.values().filter(|slot| matches!(slot, Slot::Deferred)).count()
+        self.slots.values().filter(|slot| matches!(slot, Slot::Deferred(_))).count()
     }
 
     /// Everything wanted around the camera is resident (nothing requested,
     /// cooking or uploading).
     pub fn settled(&self) -> bool {
         let split = self.near_pool.is_some();
-        let deferred_waiting_on_free = self.freed.iter().any(|&f| f)
+        let deferred_waiting_on_refill = self.refill.iter().any(|&f| f)
             && self.slots.iter().any(|(k, s)| {
-                matches!(s, Slot::Deferred) && (!split || self.freed[usize::from(k.1 != RUNG_NEAR)])
+                matches!(s, Slot::Deferred(_)) && self.refill[Self::pool_of(split, k.1)]
             });
         self.updates > 0
             && self.outbox.is_empty() // hitch
             && self.pending.lock().unwrap().is_empty()
             && self.in_flight.load(Ordering::SeqCst) == 0
-            && !deferred_waiting_on_free
-            && self.slots.values().all(|s| matches!(s, Slot::Resident(_) | Slot::Deferred)) // + deferred (waits for space, not for work)
+            && !deferred_waiting_on_refill
+            && self.slots.values().all(|s| matches!(s, Slot::Resident(_) | Slot::Deferred(_))) // + deferred (waits for space, not for work)
     }
 
     pub fn requested(&self) -> usize {
-        self.slots.values().filter(|s| matches!(s, Slot::Requested)).count()
+        self.slots.values().filter(|s| matches!(s, Slot::Requested | Slot::Reserved(_))).count()
     }
 
     /// Used and peak of the arena (both parts summed when split;

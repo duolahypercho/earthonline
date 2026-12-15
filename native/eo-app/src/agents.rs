@@ -2261,12 +2261,26 @@ fn subway_opening_zones() -> &'static [SubwayOpeningZone] {
         .as_slice()
 }
 
-fn deflect_xz_around_zones(zones: &[SubwayOpeningZone], x: f64, z: f64, margin: f64, blocked: &dyn Fn(f64, f64) -> bool) -> Option<[f64; 2]> {
+fn deflect_xz_around_zones(
+    zones: &[SubwayOpeningZone],
+    x: f64,
+    z: f64,
+    margin: f64,
+    blocked: &dyn Fn(f64, f64) -> bool,
+    eligible: impl FnOnce() -> bool,
+) -> Option<[f64; 2]> {
+    // No displacement is possible before the first overlapping box. Delay
+    // street height and interior lookups until a box actually reaches us.
+    let first = zones.iter().position(|zone| zone.near_aabb(x, z, margin))?;
+    if !eligible() {
+        return None;
+    }
     let mut cur = [x, z];
     let mut moved = false;
-    for _ in 0..2 {
+    // A push may enter an earlier zone, so the second pass starts at zero.
+    for candidates in [&zones[first..], zones] {
         let mut pass_moved = false;
-        for zone in zones {
+        for zone in candidates {
             if let Some(next) = zone.deflect_point(cur[0], cur[1], margin, blocked) {
                 cur = next;
                 moved = true;
@@ -2311,13 +2325,9 @@ fn deflect_frame_layer(
             if is_elevated != elevated_only {
                 continue;
             }
-            if !r.npc_rich.is_empty()
-                && r.npc_rich.iter().any(|nr| nr.walker_id == w.id && nr.interior_y.is_finite())
-            {
-                continue;
-            }
             let (wx, wz) = (ox + f64::from(w.pos[0]), oz + f64::from(w.pos[2]));
-            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
+            let exterior = || !r.npc_rich.iter().any(|nr| nr.walker_id == w.id && nr.interior_y.is_finite());
+            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked, exterior) {
                 w.pos[0] = (nx - ox) as f32;
                 w.pos[2] = (nz - oz) as f32;
             }
@@ -2330,7 +2340,7 @@ fn deflect_frame_layer(
         if c.kind < eo_sim::output::KIND_WALKER_BASE || !c.pos[0].is_finite() || !c.pos[2].is_finite() {
             continue;
         }
-        if let Some([nx, nz]) = deflect_xz_around_zones(zones, f64::from(c.pos[0]), f64::from(c.pos[2]), margin, blocked) {
+        if let Some([nx, nz]) = deflect_xz_around_zones(zones, f64::from(c.pos[0]), f64::from(c.pos[2]), margin, blocked, || true) {
             c.pos[0] = nx as f32;
             c.pos[2] = nz as f32;
             c.pos[1] = ground.y(nx, nz) as f32;
@@ -2399,11 +2409,8 @@ fn clamp_fed_output_with_surfaces_layer(
             continue;
         }
         let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
-        let is_elevated = f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5;
-        if is_elevated != elevated_only {
-            continue;
-        }
-        if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
+        let on_layer = || (f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5) == elevated_only;
+        if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked, on_layer) {
             let ny = resolve_y(nx, nz, wx, wz, f64::from(a.pos[1]));
             shifts.push((idx, a.pos, [nx as f32, ny, nz as f32]));
         }
@@ -2537,11 +2544,8 @@ fn clamp_posed_walkers_around_subway_openings(
                 continue;
             }
             let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
-            let is_elevated = f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5;
-            if is_elevated != elevated_only {
-                continue;
-            }
-            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
+            let on_layer = || (f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5) == elevated_only;
+            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked, on_layer) {
                 let cur_y = f64::from(a.pos[1]);
                 let ny = if elevated_only {
                     decks
@@ -2780,6 +2784,7 @@ pub struct AgentRuntime {
     pub sim: Option<AsyncSim>,
     feed: Option<FeedThread>,
     feed_failed: bool,
+    footing: Option<crate::corridor_life::FootingPrefetch>,
     ground: Ground,
     /// the grade-separated roads beside the ground (`--structures`), handed to the feed.
     structures: Option<Arc<eo_structures::StructureWorld>>,
@@ -3128,15 +3133,22 @@ fn map_traffic_observations(
 impl AgentRuntime {
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
-        Self::start_mode(world, args, focus, false)
+        Self::start_mode(world, args, focus, false, None)
+    }
+
+    pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {
+        let coupe = (model == eo_player::vehicle::VehicleModel::LocalCoupe)
+            .then(eo_agents::library::local_coupe::LocalCoupe::load).transpose()?
+            .map(|c| c.with_textures(coupe_textures).with_optics(coupe_optics));
+        Ok(Self::start_mode(world, args, focus, false, coupe))
     }
 
     /// the library and the feed only; the frames come from the server (`remote`).
     pub fn start_remote(world: &World, args: &Args) -> Self {
-        Self::start_mode(world, args, [0.0; 3], true)
+        Self::start_mode(world, args, [0.0; 3], true, None)
     }
 
-    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool) -> Self {
+    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>) -> Self {
         let opts = AgentOpts { on: args.agents, occupants: args.vehicle_occupants, density: args.agent_density, car_detail: args.car_detail, crowd: crowd_on(), npc: args.npc, pigeons: args.pigeons, crows: args.crows, hero_hyper: args.quality == crate::quality::Quality::Hyper };
         let ground = match &world.street {
             Some(s) => Ground::Street(s.world.clone()),
@@ -3168,6 +3180,7 @@ impl AgentRuntime {
             sim: None,
             feed: None,
             feed_failed: false,
+            footing: if opts.on && !remote_mode { crate::corridor_life::FootingPrefetch::start(&ground) } else { None },
             ground,
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
@@ -3236,7 +3249,7 @@ impl AgentRuntime {
             } else {
                 None
             },
-            water_life: (opts.on && args.water_life && args.look.water).then(|| crate::water_life::WaterLife::new(world)),
+            water_life: (opts.on && (args.water_life || args.beach_life) && args.look.water).then(|| crate::water_life::WaterLife::new(world, args.water_life, args.beach_life, !opts.npc.no_dogs)),
             bridge_walk: world.bridge_walk.clone(),
             places: world.places.clone(),
             paths: opts.npc.any_sim().then(|| world.paths.clone()),
@@ -3275,6 +3288,9 @@ impl AgentRuntime {
         let car_materials = args.look.car_materials > 0 || args.look.car_contact > 0;
         // (`--npc-life`) the residents' clips and walk, the child avatars, the handheld props and the dog.
         let cook = eo_agents::library::CookOptions {
+            gltf_materials: args.look.pbr.materials(),
+            gltf_factors_only: !args.look.pbr.maps(),
+            gltf_transmission: args.look.pbr.has(eo_render::brdf::PbrFeatures::TRANSMISSION),
             far_body: opts.car_detail > 0,
             car_materials,
             car_panels: car_materials && eo_render::agents::car_panels(),
@@ -3301,7 +3317,7 @@ impl AgentRuntime {
             npc_hero_gait: eo_agents::npc_gait::enabled(),
             lounge_motions: args.lounge_motions,
             // (`--npc-life` dogs, `--pigeons`, `--crows`) the animals' models, appended after loading.
-            creatures: opts.npc.dogs() || opts.pigeons || opts.crows,
+            creatures: opts.npc.dogs() || opts.pigeons || opts.crows || (args.beach_life && args.look.water && !opts.npc.no_dogs),
             // (`--no-corridor-life`) SF outdoor human atlas calibration, slope/stair/carry gaits, and corridor props/dogs.
             corridor_life: eo_agents::corridor_life::enabled(),
         };
@@ -3333,6 +3349,10 @@ impl AgentRuntime {
                         }
                     };
                     footprints_slot.set(report);
+                    // Keep the private model out of traffic selection, scale reports and disk caches.
+                    if let Some(coupe) = coupe {
+                        coupe.install(&mut lib, cook)?;
+                    }
                     // Attach ground shadow anchors unconditionally at library load so EVERY
                     // NPC (Embarcadero SubwayLife extra_people, Golden Gate Bridge corridor
                     // walkers, Bay Market shoppers, and city pedestrians) carries grounded
@@ -3362,6 +3382,12 @@ impl AgentRuntime {
                                 }
                             }
                         }
+                    }
+                    // Always attach the lightweight 55-joint live player rig when `hero_locomotion`
+                    // isn't active so stair climbing/descending IK, door/button reach IK, and smooth
+                    // sofa/chair sitting work with zero external motion-pack dependency.
+                    if lib.hero_locomotion.is_none() {
+                        let _ = lib.install_player_live_rig();
                     }
                     let trains = if crate::trains::enabled() {
                         Some(crate::trains::Network::load(&mut lib, &repo, cache.as_deref(), rail_ground)?)
@@ -4361,6 +4387,11 @@ impl AgentRuntime {
                     base
                 };
                 let dolores_on = !self.hide_people && crate::dolores_visitors::active_near(focus);
+                if !self.hide_people && self.lib.as_ref().is_some_and(|l| !l.meta.people_models.is_empty()) {
+                    if let Some(footing) = &mut self.footing {
+                        footing.update(focus, dt);
+                    }
+                }
                 let corridor_on = !self.hide_people && !self.remote_mode && crate::corridor_life::active_near(focus);
                 let water_visitors = self.water_life.as_mut().is_some_and(|life| {
                     life.prepare(self.lib.as_deref().filter(|_| !self.hide_people), &self.ground, self.decks.as_deref(), focus, renderer.look.time_of_day())
@@ -5188,6 +5219,7 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
 pub struct PlayerVisual {
     pub phase: f64,
     pub spins: Vec<f64>,
+    coupe_panels: Vec<CoupePanels>,
     /// (`--no-steer-slew`) each car's drawn front-wheel angle, following the physics steering
     /// at a road wheel's rate (`steer_follow`); None until the car is first drawn.
     pub steers: Vec<Option<f64>>,
@@ -5202,6 +5234,12 @@ pub struct PlayerVisual {
     pub hero_rows: Vec<[f32; 4]>,
     /// (`--hero-locomotion` + `--player-dna`) Latest evaluated 55-joint pose for `LivePosePool`.
     pub last_hero_pose: Option<Arc<eo_agents::pose_pool::BipPose>>,
+    /// Live 55-joint procedural & IK controller for stairs, door/button reach, and house seating.
+    pub rig_state: eo_agents::player_rig::PlayerRigState,
+    /// Active house interaction animation overlay (door handle, garage wall button, light switch, sofa seat).
+    pub house_action: eo_agents::player_rig::PlayerActionPose,
+    /// Exact physical visual stair tread frame around the player (populated by `KitDoors`).
+    pub stair_treads: Option<eo_agents::player_rig::StairTreadFrame>,
     /// Local player emote / lounging pose (shown in both offline `--play` and online `--connect`).
     pub emote: eo_net::presence::Emote,
     emote_started: f64,
@@ -5223,6 +5261,57 @@ pub struct PlayerVisual {
     test: crate::test_characters::Playback,
 }
 
+#[derive(Default)]
+struct CoupePanels {
+    target: [bool; 3],
+    phase: [f32; 3],
+}
+
+impl CoupePanels {
+    fn step(&mut self, moving: bool, dt: f64) -> u32 {
+        if moving {
+            self.target.fill(false);
+        }
+        // The Blender clips already contain the easing. Keep the phase intact
+        // on reversal and pack one byte per panel in the car's unused clip ID.
+        let mut bytes = [0; 4];
+        for (i, phase) in self.phase.iter_mut().enumerate() {
+            let seconds = if moving { 0.45 } else { [1.2, 1.1, 0.85][i] };
+            let step = dt.max(0.) as f32 / seconds;
+            *phase = (*phase + if self.target[i] { step } else { -step }).clamp(0., 1.);
+            bytes[i] = (*phase * 255.).round() as u8;
+        }
+        u32::from_le_bytes(bytes)
+    }
+}
+
+fn coupe_moving(car: &eo_player::vehicle::Vehicle, cw: &eo_player::CollisionWorld) -> bool {
+    let v = cw.physics.bodies[car.body].linvel();
+    v.x.hypot(v.z) > 0.5
+}
+
+impl PlayerVisual {
+    pub(crate) fn toggle_coupe_panel(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld, panel: usize) -> Option<String> {
+        use eo_player::Mode;
+        let pos = player.position(cw);
+        let (index, car) = player.vehicles.iter().enumerate()
+            .filter(|(i, car)| self.vehicle_body(*i, car) == "localCoupe" && match player.mode {
+                Mode::Driving(k) => k == *i,
+                Mode::OnFoot => pos.distance(car.datum(cw)) <= 4.0,
+                _ => false,
+            })
+            .min_by(|(_, a), (_, b)| pos.distance_squared(a.datum(cw)).total_cmp(&pos.distance_squared(b.datum(cw))))?;
+        if coupe_moving(car, cw) {
+            return Some("Stop the coupe first - ".into());
+        }
+        self.coupe_panels.resize_with(player.vehicles.len(), Default::default);
+        let open = &mut self.coupe_panels[index].target[panel];
+        *open = !*open;
+        let name = ["Hood", "Trunk", "Passenger door"][panel];
+        Some(format!("{name} {} - ", if *open { "opening" } else { "closing" }))
+    }
+}
+
 /// The player's car body (src/vehicles/hero-sedan-glb.js `HERO_SEDAN_ASSET`: the sedan LOD0).
 pub const PLAYER_CAR_BODY: &str = "sedan";
 /// The player's car paint (the civilian set's `red`; the JS hero sedan takes its paint from the presentation draw).
@@ -5231,6 +5320,8 @@ pub const PLAYER_CAR_PAINT: &str = "#a8332b";
 pub(crate) fn player_car_paint(model: eo_player::vehicle::VehicleModel, fallback: &str) -> &str {
     match model {
         eo_player::vehicle::VehicleModel::EmeraldLuxe => "#105540",
+        eo_player::vehicle::VehicleModel::MetroSport => "#ef580b",
+        eo_player::vehicle::VehicleModel::LocalCoupe => "#9e121e",
         _ => fallback,
     }
 }
@@ -5434,7 +5525,7 @@ impl PlayerVisual {
             1.0
         };
         let scale = if let Some(d) = self.dna.as_ref() {
-            eo_data::groundscale::people() as f32 * d.height_scale
+            lib.meta.model_scale(d.model) as f32 * d.height_scale
         } else if lib.generator.is_some() {
             lib.meta.model_scale(lib.meta.player_model) as f32
         } else {
@@ -5572,7 +5663,7 @@ impl PlayerVisual {
                 b.map(|mut b| {
                     if let Some(d) = self.dna.as_ref() {
                         b.model = d.model;
-                        b.scale = eo_data::groundscale::people() as f32 * d.height_scale;
+                        b.scale = lib.meta.model_scale(d.model) as f32 * d.height_scale;
                     }
                     b
                 })
@@ -5621,6 +5712,75 @@ impl PlayerVisual {
                     {
                         out.push(ph);
                     }
+                } else if !held && !player.is_swimming(cw) && !dna_differs && !use_hero_loco {
+                    // Live 55-joint procedural + analytical IK for stairs (up/down tread planting,
+                    // high knee lift, climb lean, handrail poise) and interactive house actions
+                    // (door handles, garage wall button, light switches, fireplace, seating).
+                    let yaw_f = player.facing_yaw as f32;
+                    let fwd = glam::DVec3::new(player.facing_yaw.sin(), 0.0, player.facing_yaw.cos());
+                    let left = glam::DVec3::new(player.facing_yaw.cos(), 0.0, -player.facing_yaw.sin());
+                    let sample_ground = |p: glam::DVec3| -> Option<f32> {
+                        cw.raycast(
+                            glam::DVec3::new(p.x, f.y + 0.72, p.z),
+                            glam::DVec3::NEG_Y,
+                            1.50,
+                            eo_player::world::layer::WORLD | eo_player::world::layer::STREET,
+                            None,
+                        )
+                        .map(|h| h.point.y as f32)
+                    };
+                    let y_ahead = sample_ground(f + fwd * 0.42);
+                    let y_behind = sample_ground(f - fwd * 0.30);
+                    let stair_grade = match (y_ahead, y_behind) {
+                        (Some(a), Some(b)) if (a - f.y as f32).abs() <= 0.65 && (b - f.y as f32).abs() <= 0.65 => {
+                            let g = (a - b) / 0.72;
+                            if g.abs() >= 0.24 { g } else { 0.0 }
+                        }
+                        _ => 0.0,
+                    };
+                    let (left_foot_y, right_foot_y, handrail_side) = if stair_grade.abs() > 0.15 {
+                        let lf = sample_ground(f + left * 0.11);
+                        let rf = sample_ground(f - left * 0.11);
+                        let l_wall = cw.raycast(f + glam::DVec3::Y * 0.92, left, 0.78, eo_player::world::layer::WORLD, None).is_some();
+                        let r_wall = cw.raycast(f + glam::DVec3::Y * 0.92, -left, 0.78, eo_player::world::layer::WORLD, None).is_some();
+                        let hr = if l_wall && !r_wall { -1 } else if r_wall { 1 } else { 0 };
+                        (lf, rf, hr)
+                    } else {
+                        (None, None, 0)
+                    };
+                    let tread_frame = self.stair_treads.unwrap_or_else(|| {
+                        let mut tf = eo_agents::player_rig::StairTreadFrame { tread_depth: 0.26, riser_height: 0.185, tread_y: [None; 5] };
+                        if stair_grade.abs() > 0.15 {
+                            for (slot, k) in (-2..=2).enumerate() {
+                                tf.tread_y[slot] = sample_ground(f + fwd * (k as f64 * 0.26));
+                            }
+                        }
+                        tf
+                    });
+                    let rig_in = eo_agents::player_rig::PlayerRigInput {
+                        feet: glam::Vec3::new(f.x as f32, f.y as f32, f.z as f32),
+                        yaw: yaw_f,
+                        scale: b.scale,
+                        ground_speed: player.ground_speed as f32,
+                        walk_phase: self.phase,
+                        clip: b.clip,
+                        clip_phase: b.clip_phase,
+                        dt: dt as f32,
+                        time: self.time as f32,
+                        stair_grade,
+                        left_foot_y,
+                        right_foot_y,
+                        tread_frame,
+                        handrail_side,
+                        action: self.house_action,
+                    };
+                    if let Some(live_model) = self.rig_state.evaluate(lib, &rig_in, &mut self.hero_rows) {
+                        b.model = live_model;
+                        b.clip = 0;
+                        b.clip_phase = 0.0;
+                        b.speed = 0.0;
+                        b.steer = 0.0;
+                    }
                 }
                 out.push(b);
                 drawn = Some(([f.x, f.y, f.z], height));
@@ -5650,6 +5810,9 @@ impl PlayerVisual {
             let (body, paint) = self.vehicle_overrides.get(k).and_then(|o| o.as_ref())
                 .map_or((model.body(), player_car_paint(model, PLAYER_CAR_PAINT)), |(b, p)| (b.as_str(), p.as_str()));
             if let Some(mut c) = eo_agents::feed::player_car(lib, body, [datum.x, datum.y, datum.z], [rot.x, rot.y, rot.z, rot.w], self.spins[k], steer, speed, braking, paint) {
+                if body == "localCoupe" && let Some(panels) = self.coupe_panels.get_mut(k) {
+                    c.clip = panels.step(coupe_moving(v, cw), dt);
+                }
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
@@ -6087,6 +6250,7 @@ mod tests {
             sim: None,
             feed: None,
             feed_failed: false,
+            footing: None,
             ground: Ground::Flat,
             structures: None,
             physical_traffic: Default::default(),
@@ -6253,7 +6417,97 @@ mod tests {
     }
 
     #[test]
+    fn local_coupe_panels_reverse_independently_and_close_at_speed() {
+        let mut panels = CoupePanels::default();
+        panels.target[0] = true;
+        let half = panels.step(false, 0.60).to_le_bytes();
+        assert_eq!(half, [128, 0, 0, 0]);
+        panels.target = [false, true, true];
+        let reversing = panels.step(false, 0.15).to_le_bytes();
+        assert!(reversing[0] < half[0] && reversing[0] > 0 && reversing[1] > 0 && reversing[2] > 0);
+        assert_eq!(panels.step(false, 1.2).to_le_bytes(), [0, 255, 255, 0]);
+        assert_eq!(panels.step(true, 0.5), 0);
+        assert_eq!(panels.step(false, 1.), 0);
+    }
+
+    #[test]
+    fn local_coupe_entry_and_exit_follow_the_drawn_wheels_and_driver_door() {
+        use eo_agents::library::{CookOptions, local_coupe::{LocalCoupe, SET}};
+        use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Mode, Player};
+        use eo_player::vehicle::VehicleModel;
+        use glam::DVec3;
+
+        if !SET.root().is_some_and(|dir| dir.exists()) {
+            eprintln!("private coupe absent, skipping entry check");
+            return;
+        }
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+        }
+        let mut lib = Library::default();
+        LocalCoupe::load().unwrap().install(&mut lib, CookOptions {
+            vehicle_poses: true, car_materials: true, ..Default::default()
+        }).unwrap();
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 60.0);
+        let mut player = Player::new(DVec3::new(1.55, 0.0, 0.14), 0.0);
+        player.spawn_config.model = VehicleModel::LocalCoupe;
+        let i = player.spawn_vehicle(&mut world, 0., 0., 0.);
+        let mut visual = PlayerVisual::default();
+        assert_eq!(fit_player_vehicles_with_lib(&lib, &mut visual, &mut player, &mut world), 1);
+        let model = &lib.models[lib.model("localCoupe").unwrap() as usize];
+        let spec = &player.vehicles[i].spec;
+        assert!((spec.wheel_radius - f64::from(model.wheel_radius)).abs() < 0.0001);
+        for (pivot, (x, z)) in model.wheel.iter().zip([
+            (spec.track_front / 2., spec.front_axle_z), (-spec.track_front / 2., spec.front_axle_z),
+            (spec.track_rear / 2., spec.rear_axle_z), (-spec.track_rear / 2., spec.rear_axle_z),
+        ]) {
+            assert!((f64::from(pivot[0]) - x).abs() < 0.0001 && (f64::from(pivot[2]) - z).abs() < 0.0001);
+        }
+        for _ in 0..75 { player.fixed_step(&mut world, &Default::default()); }
+        let mut out = Vec::new();
+        for panel in [0, 2] {
+            assert!(visual.toggle_coupe_panel(&player, &world, panel).is_some());
+        }
+        for goal in [Mode::Driving(i), Mode::OnFoot] {
+            let transfer = crate::boarding::Transfer::start(&player, &world, &lib, None).unwrap();
+            let mut open = 0.0_f32;
+            while !transfer.expired(&player) {
+                if let Some((index, angle)) = transfer.frame(&player, &world).unwrap().door {
+                    assert_eq!(index, i);
+                    open = open.max(angle);
+                }
+                player.fixed_step(&mut world, &crate::boarding::hold());
+            }
+            assert!(open > 0.9);
+            transfer.finish(&mut player, &mut world);
+            assert_eq!(player.mode, goal);
+            out.clear();
+            visual.instances_with_door(&lib, &player, &world, false, 1.5, &mut out, Some((i, 0.75)));
+            let c = out.iter().find(|c| c.model == lib.model("localCoupe").unwrap()).unwrap();
+            assert_eq!(c.clip_phase, 0.75);
+            assert_eq!(c.clip.to_le_bytes(), [255, if goal == Mode::OnFoot {255} else {0}, 255, 0]);
+            assert!(visual.toggle_coupe_panel(&player, &world, 1).is_some());
+        }
+        world.physics.bodies[player.vehicles[i].body].set_linvel([0., 0., 2.].into(), true);
+        assert!(visual.toggle_coupe_panel(&player, &world, 0).unwrap().contains("Stop"));
+        out.clear();
+        visual.instances(&lib, &player, &world, false, 0.6, &mut out);
+        assert_eq!(out.last().unwrap().clip, 0);
+    }
+
+    #[test]
     fn emerald_luxe_spawn_fits_and_draws_the_studio_car() {
+        check_studio_spawn("emerald-luxe", "sedanLuxe", "#105540");
+    }
+
+    #[test]
+    fn metro_sport_spawn_fits_and_draws_the_studio_car() {
+        check_studio_spawn("metro-sport", "compactHatchSport", "#ef580b");
+    }
+
+    fn check_studio_spawn(selector: &str, body: &str, paint: &str) {
         use eo_agents::library::{CookOptions, PeopleSource};
         use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player};
         use eo_player::vehicle::VehicleModel;
@@ -6267,12 +6521,12 @@ mod tests {
         let paths = eo_data::DataPaths::discover().unwrap();
         let opts = CookOptions { fleet_v4: true, studio_cars: true, ..Default::default() };
         let lib = Library::load_opts(&paths.repo_root, None, &PeopleSource::Off, opts).unwrap();
-        let id = lib.model("sedanLuxe").unwrap();
+        let id = lib.model(body).unwrap();
         let geom = lib.vehicle_chassis_geometry(id, eo_data::groundscale::vehicles() as f32).unwrap();
         let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
         world.load_blocking(DVec3::ZERO, eo_player::world::STEP_RADIUS_M);
         let mut player = Player::new(DVec3::ZERO, 0.0);
-        player.spawn_config.model = VehicleModel::parse("emerald-luxe").unwrap();
+        player.spawn_config.model = VehicleModel::parse(selector).unwrap();
         let i = player.spawn_vehicle(&mut world, 0.0, 6.0, 0.0);
         let mut visual = PlayerVisual::default();
         assert_eq!(fit_player_vehicles_with_lib(&lib, &mut visual, &mut player, &mut world), 1);
@@ -6282,7 +6536,7 @@ mod tests {
         let mut out = Vec::new();
         visual.instances_with_door(&lib, &player, &world, false, 0.0, &mut out, Some((i, 0.75)));
         let car = out.iter().find(|instance| instance.model == id).unwrap();
-        assert_eq!(car.color, eo_agents::hex_packed("#105540"));
+        assert_eq!(car.color, eo_agents::hex_packed(paint));
         assert_eq!(car.clip_phase, 0.75);
     }
 
@@ -6641,6 +6895,47 @@ mod tests {
             vis.step_lounge_blend(1.0 / 30.0);
         }
         assert!(vis.camera_drop_m() < 1e-3, "expected camera drop to ease back to 0, got {}", vis.camera_drop_m());
+    }
+
+    #[test]
+    fn walker_zone_lookup_preserves_overlapping_pushes_and_ignores_distant_points() {
+        let zones = [
+            SubwayOpeningZone::from_ring(vec![[2.2, 0.75], [5., 0.75], [5., 2.75], [2.2, 2.75]]).unwrap(),
+            SubwayOpeningZone::from_ring(vec![[0., 0.], [2., 0.], [2., 2.], [0., 2.]]).unwrap(),
+        ];
+        let blocked = |_: f64, _: f64| false;
+        let margin = CORRIDOR_OBSTACLE_PRE_MARGIN_M;
+        let far = deflect_xz_around_zones(&zones, 400., 10., margin, &blocked, || panic!("unnecessary surface query"));
+        assert_eq!(far, None);
+        let other_level = deflect_xz_around_zones(&zones, 1.6, 0.79, margin, &blocked, || false);
+        assert_eq!(other_level, None);
+        // A push out of zone 1 reaches zone 0, which did not cover the original point.
+        let first = zones[1].deflect_point(1.6, 0.79, margin, &blocked).unwrap();
+        let second = zones[0].deflect_point(first[0], first[1], margin, &blocked).unwrap();
+        assert_eq!(deflect_xz_around_zones(&zones, 1.6, 0.79, margin, &blocked, || true), Some(second));
+    }
+
+    #[test]
+    fn walker_zone_lookup_respects_interiors_and_region_origins() {
+        use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, NpcRichState, level_flags};
+        let zone = SubwayOpeningZone::from_ring(vec![[10., 12.], [14., 12.], [14., 16.], [10., 16.]]).unwrap();
+        let walker = AgentInstance { id: 1, kind: KIND_WALKER_BASE, pos: [0.5, 0.0, 1.0], ..Default::default() };
+        let inside = AgentInstance { id: 2, ..walker };
+        let elevated = AgentInstance { id: 3, flags: level_flags(1), ..walker };
+        let mut frame = eo_sim::world::Frame {
+            regions: vec![AgentBuffer {
+                origin: [10., 12.],
+                walkers: vec![walker, inside, elevated],
+                npc_rich: vec![NpcRichState { walker_id: inside.id, interior_y: 3.0, ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        deflect_frame_with_zones(&mut frame, &[zone], SUBWAY_WELL_PRE_MARGIN_M, &Ground::Flat);
+        let walkers = &frame.regions[0].walkers;
+        assert!(walkers[0].pos[0] < 0.);
+        assert_eq!(walkers[1], inside);
+        assert_eq!(walkers[2], elevated);
     }
 
     #[test]

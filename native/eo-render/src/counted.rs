@@ -401,6 +401,8 @@ struct Entry {
     /// Bytes copied from the count buffer (up to the last list's word).
     copy_bytes: u64,
     lists: Vec<List>,
+    /// The immutable floor and capacity of each list, used for motion and recovery.
+    specs: Vec<(Option<usize>, u32)>,
     margin: u32,
     zero_cmds: bool,
     recover_sync: bool,
@@ -409,6 +411,8 @@ struct Entry {
     readbacks: Vec<Readback>,
     /// Per frame read back, the count of every list (newest last).
     history: VecDeque<Vec<u32>>,
+    /// Exact maxima of the current window, distinct from the lifetime stats.
+    peaks: Vec<u32>,
     /// Per frame read back, its rotation (negative: none known, the
     /// recovery's counts).
     turns: VecDeque<f32>,
@@ -437,8 +441,8 @@ struct Entry {
     /// (`CutWindow`) The window still holds the view before the cut: the first
     /// read-back from `view_from` on replaces it (the window never empties).
     stale: bool,
-    /// An overflow not yet taken by the owner (`take_overflow`).
-    overflow_pending: bool,
+    /// Highest missed count per list since the owner last took an overflow.
+    overflow_pending: Option<Vec<u32>>,
     /// Whether this entry encodes draws on the current frame (`CountedLists::set_active`).
     /// Inactive entries (e.g. idle far-shadow rings) skip `encode_zero`, `encode_copies`,
     /// and `prepare_recovery` so they neither clear buffers nor pollute readback history.
@@ -478,16 +482,15 @@ struct State {
 impl Entry {
     /// The motion-aware bounds on this frame's `bounds` (`motion_bounds`).
     fn tighten(&mut self, bounds: &mut [u32], step: ViewStep, seq: u64) {
-        let lists: Vec<(Option<usize>, u32)> = self.lists.iter().map(|l| (l.floor, l.max)).collect();
-        let seen = Seen { history: &self.history, turns: &self.turns, steps: &self.steps, newest: self.newest.as_ref(), log: &self.log };
-        (self.steady, self.chained) = motion_bounds(&lists, &seen, bounds, step, seq, self.margin);
+        let seen = Seen { peaks: &self.peaks, turns: &self.turns, steps: &self.steps, newest: self.newest.as_ref(), log: &self.log };
+        (self.steady, self.chained) = motion_bounds(&self.specs, &seen, bounds, step, seq, self.margin);
         self.tightened = self.steady || self.chained;
     }
 }
 
 /// What a registered count buffer's read-backs and encodes have seen.
 struct Seen<'a> {
-    history: &'a VecDeque<Vec<u32>>,
+    peaks: &'a [u32],
     turns: &'a VecDeque<f32>,
     steps: &'a VecDeque<f32>,
     newest: Option<&'a (u64, Vec<u32>)>,
@@ -535,7 +538,7 @@ fn motion_bounds(lists: &[(Option<usize>, u32)], seen: &Seen<'_>, bounds: &mut [
             // its own reserve, without the early list's bound as a floor.
             // A translating eye keeps 2x peak + margin headroom against newly uncovered occluders,
             // plus exact headroom for any small incremental streaming write this frame.
-            let peak = seen.history.iter().map(|h| h[i]).max().unwrap_or(0);
+            let peak = seen.peaks[i];
             let base_own = if moving {
                 peak.saturating_mul(2).saturating_add(margin)
             } else {
@@ -624,6 +627,8 @@ impl Counts {
         let full: Vec<u32> = lists.iter().map(|l| opts.recover_seed.map_or(l.max, |s| s.min(l.max))).collect();
         let mut st = self.state.lock().unwrap();
         st.entries.push(Entry {
+            specs: lists.iter().map(|l| (l.floor, l.max)).collect(),
+            peaks: vec![0; n],
             counts: counts.clone(),
             copy_bytes,
             lists,
@@ -646,7 +651,7 @@ impl Counts {
             full_left: 0,
             view_from: 0,
             stale: false,
-            overflow_pending: false,
+            overflow_pending: None,
             active: true,
             recovered_bounds: None,
             recovered_added: 0,
@@ -695,7 +700,12 @@ impl Counts {
                         let drawn = &e.readbacks[k].bounds;
                         if counts.iter().zip(drawn).any(|(c, b)| c > b) {
                             e.stats.overflows += 1;
-                            e.overflow_pending = true;
+                            let missed = e.overflow_pending.get_or_insert_with(|| vec![0; counts.len()]);
+                            for ((peak, &count), &issued) in missed.iter_mut().zip(&counts).zip(drawn) {
+                                if count > issued {
+                                    *peak = (*peak).max(count);
+                                }
+                            }
                             // (`OverflowWindow`) a frame of the window's view: its true counts join
                             // the window below and bound the coming frames, nothing waited for.
                             let in_view = !e.history.is_empty() && !e.stale && e.readbacks[k].seq >= e.view_from;
@@ -727,8 +737,7 @@ impl Counts {
                                     // of a frame before the window's view), or a non-blocking `recover_sync: false`
                                     // entry such as `probe`: raise bounds immediately on CPU with 2x headroom +
                                     // early floors instead of stalling the render thread in `device.poll(Wait)`.
-                                    let specs: Vec<(Option<usize>, u32)> = e.lists.iter().map(|l| (l.floor, l.max)).collect();
-                                    e.recovered_bounds = Some(smooth_overflow_bounds(&specs, &e.history, &counts, drawn, e.margin));
+                                    e.recovered_bounds = Some(smooth_overflow_bounds(&e.specs, &e.history, &counts, drawn, e.margin));
                                 }
                                 e.recovered_added = 0;
                             }
@@ -764,11 +773,10 @@ impl Counts {
                         if e.memory.len() > MEMORY {
                             e.memory.pop_front();
                         }
-                        e.history.push_back(counts);
+                        push_counts(&mut e.history, &mut e.peaks, counts);
                         e.turns.push_back(turn);
                         e.steps.push_back(step);
-                        if e.history.len() > WINDOW {
-                            e.history.pop_front();
+                        if e.turns.len() > WINDOW {
                             e.turns.pop_front();
                             e.steps.pop_front();
                         }
@@ -781,7 +789,7 @@ impl Counts {
                         // (64) frames. Floored late lists retain full headroom from their
                         // early list floor (`bounds[i] >= bounds[f]`).
                         if st.cut_window {
-                            trim_stale_spike(&mut e.history, &mut e.turns, &mut e.steps, &e.lists);
+                            trim_stale_spike(&mut e.history, &mut e.turns, &mut e.steps, e.specs.iter().map(|s| s.0), &mut e.peaks);
                         }
                     }
                     _ => {}
@@ -816,28 +824,24 @@ impl Counts {
                 }
             }
             let margin = e.margin;
-            let mut bounds: Vec<u32> = e
-                .lists
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    if full {
-                        e.recovered_bounds
-                            .as_ref()
-                            .map_or_else(|| e.recover_seed.map_or(l.max, |seed| seed.min(l.max)), |rb| rb[i])
+            let mut bounds = std::mem::take(&mut e.stats.bounds);
+            for (i, l) in e.lists.iter().enumerate() {
+                bounds[i] = if full {
+                    e.recovered_bounds
+                        .as_ref()
+                        .map_or_else(|| e.recover_seed.map_or(l.max, |seed| seed.min(l.max)), |rb| rb[i])
+                } else {
+                    let peak = e.peaks[i];
+                    let bound = draw_reserve_with(peak, l.max, margin);
+                    if turning {
+                        // (`TurnMemory`) a fast turn: the views seen over the memory, capped
+                        let seen = e.memory.iter().map(|h| h[i]).max().unwrap_or(0);
+                        bound.max(draw_reserve_with(seen, l.max, margin).min(bound.saturating_add(MEMORY_CAP)))
                     } else {
-                        let peak = e.history.iter().map(|h| h[i]).max().unwrap_or(0);
-                        let bound = draw_reserve_with(peak, l.max, margin);
-                        if turning {
-                            // (`TurnMemory`) a fast turn: the views seen over the memory, capped
-                            let seen = e.memory.iter().map(|h| h[i]).max().unwrap_or(0);
-                            bound.max(draw_reserve_with(seen, l.max, margin).min(bound.saturating_add(MEMORY_CAP)))
-                        } else {
-                            bound
-                        }
+                        bound
                     }
-                })
-                .collect();
+                };
+            }
             for (i, l) in e.lists.iter().enumerate() {
                 if let Some(f) = l.floor {
                     if let Some(last) = e.history.back() {
@@ -853,9 +857,7 @@ impl Counts {
             if let (true, false, Some(step)) = (motion, full, step) {
                 e.tighten(&mut bounds, step, seq);
             }
-            for (i, b) in bounds.into_iter().enumerate() {
-                e.stats.bounds[i] = b;
-            }
+            e.stats.bounds = bounds;
         }
     }
 
@@ -935,7 +937,7 @@ impl Counts {
                     }
                     e.stats.recovery_syncs += 1;
                     if cold {
-                        e.history.push_back(counts);
+                        push_counts(&mut e.history, &mut e.peaks, counts);
                         e.turns.push_back(-1.0); // no frame's rotation: no motion-aware bound while it is in the window
                         e.steps.push_back(-1.0);
                         // Cold start has `visible_last == 0` (identical to a cut frame), so
@@ -990,36 +992,46 @@ impl Counts {
     /// At the end of the frame's commands: copy every count buffer into a free
     /// read-back (none free: this frame is not read back).
     pub fn encode_copies(&self, enc: &mut wgpu::CommandEncoder) {
+        self.encode_copies_with_limits(enc, None);
+    }
+
+    /// Draw statistics and overflow checks use the counts actually issued.
+    /// Motion prediction keeps the original reserves, which still have to
+    /// cover a different selection of rooms or newly streamed objects.
+    pub(crate) fn encode_copies_with_limits(&self, enc: &mut wgpu::CommandEncoder, issued: Option<(&CountedLists, &[u32])>) {
         let mut guard = self.state.lock().unwrap();
         let st = &mut *guard;
         let (seq, step) = (st.seq, st.step);
         st.seq += 1;
-        for e in st.entries.iter_mut() {
+        for (id, e) in st.entries.iter_mut().enumerate() {
             if !e.active {
                 continue;
             }
-            // Record what was actually encoded, after any recovery cull.
-            if e.lists.iter().zip(&e.stats.bounds).all(|(l, b)| l.max == *b) {
+            let bounds = match issued {
+                Some((lists, actual)) if lists.id == id => &actual[..e.lists.len()],
+                _ => e.stats.bounds.as_slice(),
+            };
+            if e.lists.iter().zip(bounds).all(|(l, b)| l.max == *b) {
                 e.stats.full_frames += 1;
             }
-            for (peak, bound) in e.stats.peak_bounds.iter_mut().zip(&e.stats.bounds) {
+            for (peak, bound) in e.stats.peak_bounds.iter_mut().zip(bounds) {
                 *peak = (*peak).max(*bound);
             }
             e.stats.frames += 1;
-            for (sum, bound) in e.stats.encoded.iter_mut().zip(&e.stats.bounds) {
+            for (sum, bound) in e.stats.encoded.iter_mut().zip(bounds) {
                 *sum += *bound as u64;
             }
             e.full_left = e.full_left.saturating_sub(1);
             e.stats.steady_frames += e.steady as u64;
             e.stats.chained_frames += e.chained as u64;
-            let bounds = e.stats.bounds.clone();
-            e.log.push_back(Frame { seq, bounds: bounds.clone(), occlusion: step.is_some_and(|s| s.occlusion), quiet: step.is_some_and(|s| s.quiet) });
+            e.log.push_back(Frame { seq, bounds: e.stats.bounds.clone(), occlusion: step.is_some_and(|s| s.occlusion), quiet: step.is_some_and(|s| s.quiet) });
             if e.log.len() > LOG_FRAMES {
                 e.log.pop_front();
             }
             if let Some(rb) = e.readbacks.iter_mut().find(|rb| rb.stage.load(Ordering::Acquire) == FREE) {
                 enc.copy_buffer_to_buffer(&e.counts, 0, &rb.buf, 0, e.copy_bytes);
-                rb.bounds = bounds;
+                rb.bounds.clear();
+                rb.bounds.extend_from_slice(bounds);
                 rb.seq = seq;
                 rb.turn = step.map_or(-1.0, |s| s.turn);
                 rb.step = step.map_or(-1.0, |s| s.step);
@@ -1074,6 +1086,15 @@ impl CountedLists {
         e.recovered_added = 0;
     }
 
+    /// Snapshot a complete set of bounds without locking per draw.
+    pub(crate) fn bounds<const N: usize>(&self) -> [u32; N] {
+        let state = self.counts.state.lock().unwrap();
+        let bounds = &state.entries[self.id].stats.bounds;
+        let mut out = [0; N];
+        out[..bounds.len()].copy_from_slice(bounds);
+        out
+    }
+
     /// This frame's bound of list `list` (in registration order).
     pub fn bound(&self, list: usize) -> u32 {
         self.counts.state.lock().unwrap().entries[self.id].stats.bounds[list]
@@ -1082,7 +1103,13 @@ impl CountedLists {
     /// Whether a read-back since the last call found a count past the bound it
     /// was drawn with (some objects were not drawn in that frame).
     pub fn take_overflow(&self) -> bool {
-        std::mem::take(&mut self.counts.state.lock().unwrap().entries[self.id].overflow_pending)
+        self.take_overflow_counts().is_some()
+    }
+
+    /// Staggered redraws may retry a sparse tile before the one that
+    /// overflowed. Carry the actual missed counts across that retry.
+    pub(crate) fn take_overflow_counts(&self) -> Option<Vec<u32>> {
+        self.counts.state.lock().unwrap().entries[self.id].overflow_pending.take()
     }
 
     /// Raise this frame's bound of list `list` to at least `n` (its capacity
@@ -1104,20 +1131,46 @@ impl CountedLists {
     }
 }
 
+/// Update each peak from the arriving row. Only a departing maximum
+/// without an equal or larger replacement requires a scan of its column.
+fn push_counts(history: &mut VecDeque<Vec<u32>>, peaks: &mut [u32], counts: Vec<u32>) {
+    if history.is_empty() {
+        peaks.copy_from_slice(&counts);
+    } else {
+        let expired = (history.len() == WINDOW).then(|| history.pop_front().unwrap());
+        for (i, peak) in peaks.iter_mut().enumerate() {
+            if counts[i] >= *peak {
+                *peak = counts[i];
+            } else if expired.as_ref().is_some_and(|old| old[i] == *peak) {
+                *peak = history.iter().map(|h| h[i]).fold(counts[i], u32::max);
+            }
+        }
+    }
+    history.push_back(counts);
+}
+
 /// Trim an older pre-transition prefix from the 64-frame history when at least
 /// one list has stayed >= 4x and >= 4096 draws below an older spike for
 /// `FULL_FRAMES` consecutive read-backs, and every unfloored (early/standalone)
 /// list either stayed within 2x / 256 draws of its older max (preserving turning
 /// headroom) or also dropped >= 4x and >= 4096. Floored late lists retain their
 /// early list's bound as a floor (`bounds[i] >= bounds[f]`).
-fn trim_stale_spike_floors(history: &mut VecDeque<Vec<u32>>, turns: &mut VecDeque<f32>, steps: &mut VecDeque<f32>, floors: &[Option<usize>]) -> bool {
-    if history.len() <= FULL_FRAMES as usize {
+fn trim_stale_spike(
+    history: &mut VecDeque<Vec<u32>>,
+    turns: &mut VecDeque<f32>,
+    steps: &mut VecDeque<f32>,
+    floors: impl Iterator<Item = Option<usize>>,
+    peaks: &mut [u32],
+) -> bool {
+    if history.len() <= FULL_FRAMES as usize || peaks.iter().all(|&p| p < 4096) {
         return false;
     }
     let split = history.len() - FULL_FRAMES as usize;
     let mut huge_drop = false;
-    for (li, floor) in floors.iter().enumerate() {
-        let old_max = history.iter().take(split).map(|h| h[li]).max().unwrap_or(0);
+    for (li, floor) in floors.enumerate() {
+        // Both drop tests require old_max > rec_max. When the window
+        // maximum is recent neither can pass. Otherwise it is the old max.
+        let old_max = peaks[li];
         let rec_max = history.iter().skip(split).map(|h| h[li]).max().unwrap_or(0);
         let is_huge_drop = old_max >= rec_max.saturating_mul(4) && old_max.saturating_sub(rec_max) >= 4096;
         if is_huge_drop {
@@ -1135,12 +1188,10 @@ fn trim_stale_spike_floors(history: &mut VecDeque<Vec<u32>>, turns: &mut VecDequ
         turns.pop_front();
         steps.pop_front();
     }
+    for (i, peak) in peaks.iter_mut().enumerate() {
+        *peak = history.iter().map(|h| h[i]).max().unwrap_or(0);
+    }
     true
-}
-
-fn trim_stale_spike(history: &mut VecDeque<Vec<u32>>, turns: &mut VecDeque<f32>, steps: &mut VecDeque<f32>, lists: &[List]) -> bool {
-    let floors: Vec<Option<usize>> = lists.iter().map(|l| l.floor).collect();
-    trim_stale_spike_floors(history, turns, steps, &floors)
 }
 
 /// Whether an entry stays on recovery bounds this frame: cold history, active
@@ -1258,7 +1309,8 @@ mod tests {
 
     fn run(c: &Case, step: ViewStep, seq: u64) -> (Vec<u32>, (bool, bool)) {
         let mut b = today(c.newest.1[0], c.newest.1[1]);
-        let seen = Seen { history: &c.history, turns: &c.turns, steps: &c.steps, newest: Some(&c.newest), log: &c.log };
+        let peaks = c.history.iter().fold([0u32; 2], |[a, b], h| [a.max(h[0]), b.max(h[1])]);
+        let seen = Seen { peaks: &peaks, turns: &c.turns, steps: &c.steps, newest: Some(&c.newest), log: &c.log };
         let took = motion_bounds(&LISTS, &seen, &mut b, step, seq, MARGIN);
         (b, took)
     }
@@ -1349,10 +1401,9 @@ mod tests {
             if frame >= 4 {
                 let k = frame - 3;
                 let newest = (k, counts[k as usize].to_vec());
-                let history: VecDeque<Vec<u32>> = vec![newest.1.clone()].into();
                 let turns: VecDeque<f32> = vec![0.0].into();
                 let steps: VecDeque<f32> = vec![0.0].into();
-                let seen = Seen { history: &history, turns: &turns, steps: &steps, newest: Some(&newest), log: &log };
+                let seen = Seen { peaks: &newest.1, turns: &turns, steps: &steps, newest: Some(&newest), log: &log };
                 let mut b = vec![CAP, CAP];
                 motion_bounds(&LISTS, &seen, &mut b, ViewStep { turn: 0.0, ..STILL }, frame, MARGIN);
                 assert!(early <= b[0], "frame {frame}: early {early} past its exact bound {}", b[0]);
@@ -1405,7 +1456,32 @@ mod tests {
     }
 
     #[test]
+    fn rolling_peaks_match_a_fresh_scan_after_eviction_and_cuts() {
+        let mut peaks = [0; 5];
+        let mut history = VecDeque::new();
+        let mut reference = VecDeque::new();
+        for t in 0..(WINDOW * 5) {
+            if t == WINDOW * 3 + 2 {
+                history.clear();
+                reference.clear();
+            }
+            let t = t as u32;
+            let row = vec![t, u32::MAX - t, 0, t % 3, t.wrapping_mul(2_654_435_769) % 1000];
+            reference.push_back(row.clone());
+            if reference.len() > WINDOW {
+                reference.pop_front();
+            }
+            push_counts(&mut history, &mut peaks, row);
+            assert_eq!(history, reference);
+            for (i, peak) in peaks.iter().enumerate() {
+                assert_eq!(Some(*peak), reference.iter().map(|h| h[i]).max());
+            }
+        }
+    }
+
+    #[test]
     fn post_streaming_spike_is_trimmed_after_full_frames() {
+        let mut peaks = [0; 5];
         let mut history: VecDeque<Vec<u32>> = VecDeque::new();
         let mut turns: VecDeque<f32> = VecDeque::new();
         let mut steps: VecDeque<f32> = VecDeque::new();
@@ -1413,23 +1489,24 @@ mod tests {
         let floors = [None, Some(0), None, Some(2), None];
         // Pre-HLOD cold-start spike: 146k late_gen, 1422 late_st (visible_last == 0).
         for _ in 0..3 {
-            history.push_back(vec![5_697, 146_466, 1_645, 1_422, 0]);
+            push_counts(&mut history, &mut peaks, vec![5_697, 146_466, 1_645, 1_422, 0]);
             turns.push_back(-1.0);
             steps.push_back(-1.0);
         }
         // First 7 steady frames after HLOD activates: not yet `FULL_FRAMES` (8), must NOT trim.
         for _ in 0..(FULL_FRAMES - 1) {
-            history.push_back(vec![5_640, 200, 1_620, 200, 45]);
+            push_counts(&mut history, &mut peaks, vec![5_640, 200, 1_620, 200, 45]);
             turns.push_back(0.01);
             steps.push_back(0.0);
-            assert!(!trim_stale_spike_floors(&mut history, &mut turns, &mut steps, &floors));
+            assert!(!trim_stale_spike(&mut history, &mut turns, &mut steps, floors.iter().copied(), &mut peaks));
         }
         // 8th consecutive post-HLOD frame: trims the 3-frame pre-HLOD spike even though
         // floored `late_st` also dropped from 1422 to 200 (it keeps `early_st` as its floor).
-        history.push_back(vec![5_640, 200, 1_620, 200, 45]);
+        push_counts(&mut history, &mut peaks, vec![5_640, 200, 1_620, 200, 45]);
         turns.push_back(0.01);
         steps.push_back(0.0);
-        assert!(trim_stale_spike_floors(&mut history, &mut turns, &mut steps, &floors));
+        assert!(trim_stale_spike(&mut history, &mut turns, &mut steps, floors.iter().copied(), &mut peaks));
+        assert_eq!(peaks, [5_640, 200, 1_620, 200, 45]);
         assert_eq!(history.len(), FULL_FRAMES as usize);
         assert_eq!(history.iter().map(|h| h[1]).max(), Some(200));
         assert!(turns.iter().all(|&t| t >= 0.0));
@@ -1443,7 +1520,7 @@ mod tests {
             t2.push_back(0.01);
             s2.push_back(0.0);
         }
-        assert!(!trim_stale_spike_floors(&mut h2, &mut t2, &mut s2, &[None, None]));
+        assert!(!trim_stale_spike(&mut h2, &mut t2, &mut s2, [None, None].into_iter(), &mut [146_481, 2_000]));
         assert_eq!(h2.len(), FULL_FRAMES as usize + 1);
     }
 

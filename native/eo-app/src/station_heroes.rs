@@ -91,6 +91,13 @@ impl StationHeroAssets {
             HEROES_MATERIAL_PREFIX,
             materials,
         );
+        // The exported body atlas combines No. 4 sheet, seals and fittings.
+        // Only the conductor texels carry the brush, with glass on a separate primitive.
+        for key in [KEY_ELEVATOR_DOOR_LEFT, KEY_ELEVATOR_DOOR_RIGHT, KEY_ELEVATOR_LANDING_PORTAL, KEY_ELEVATOR_CAB] {
+            if let Some(asset) = library.get(key) {
+                asset.mark_brushed_atlas(materials, "body");
+            }
+        }
         Self { library }
     }
 
@@ -567,6 +574,16 @@ mod tests {
         }
 
         // Verify Clipper TVM exact 1:1 dimensions and transparent protective glass + backlit LCD screen
+        for key in [KEY_ELEVATOR_DOOR_LEFT, KEY_ELEVATOR_DOOR_RIGHT] {
+            let door = assets.library().get(key).unwrap();
+            for (mat, id) in door.mesh.materials.iter().zip(&door.materials) {
+                let gpu = table.gpu[*id as usize];
+                assert_eq!(gpu.thin_absorption == eo_assets::glb::BRUSHED_FINISH, mat.name == "body");
+                if mat.name == "body" {
+                    assert!(gpu.params[3].is_finite() && gpu.params[3] > 0.);
+                }
+            }
+        }
         let tvm = assets.library().get(KEY_CLIPPER_TVM).unwrap();
         let td = tvm.mesh.dimensions();
         assert!((td[0] - 0.88).abs() < 0.04, "TVM width {} != ~0.88 m", td[0]);

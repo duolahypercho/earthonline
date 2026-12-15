@@ -4,7 +4,9 @@ comment. No network, no git, no GPU; well under a second.
   python3 -I -m unittest discover -s native/tools/tests -p 'test_bench_bot.py' -v
 """
 
+import datetime as dt
 import json
+from unittest.mock import Mock
 import os
 import re
 import sys
@@ -29,6 +31,104 @@ def pr(number=7, sha=SHA_A, cross=False, head_repo=REPO, head_owner="owner", aut
 
 def state(**prs):
     return {"prs": {k.lstrip("n"): {"shas": v} for k, v in prs.items()}, "main_cache": {}}
+
+
+class Coverage(unittest.TestCase):
+    def test_no_scene_work(self):
+        files = ["native/eo-" + crate + "/src/lib.rs" for crate in ("net", "server", "sim", "player", "audio", "ui")]
+        files += ["native/README.md", "native/tools/run.py", "native/eo-render/tests/check.rs",
+                  "native/assets/blender-buildings/b112072207.js"]
+        self.assertEqual(bb.benchmark_plan(files), {})
+        self.assertEqual(bb.benchmark_plan(files + ["native/assets/blender-buildings/b118229926.js"]),
+                         {"1080p": ["authored_street"]})
+
+    def test_mixed_targets_and_fallback(self):
+        files = ["native/eo-kit/src/lib.rs", "native/eo-props/src/signs.rs", "native/eo-sim/src/lib.rs"]
+        self.assertEqual(bb.benchmark_plan(files), {"1080p": ["street_walk", "elevated_sweep", "kit_street", "sidewalk_walk"]})
+        for path in ("native/eo-render/src/cull.wgsl", "native/eo-render/src/lighting.rs",
+                     "native/eo-new/src/lib.rs", "native/Cargo.lock", "public/data/sf/city.gz"):
+            self.assertEqual(bb.benchmark_plan([path]), {"1080p": bb.STANDARD_PATHS})
+        for path in ("native/eo-props/src/trees.rs", "public/assets/ground/clump-sward/lush/a.png"):
+            plan = bb.benchmark_plan([path])
+            self.assertIn("lawn_walk", plan["1080p"])
+            self.assertNotIn("4K", plan)
+
+    def test_scope_can_expand_but_cannot_downgrade(self):
+        both = {"1080p": bb.STANDARD_PATHS, "4K": bb.STANDARD_PATHS}
+        self.assertEqual(bb.benchmark_plan(["native/eo-render/src/draw.wgsl"], "bench-scope: full"), both)
+        self.assertEqual(bb.benchmark_plan(["native/eo-sim/src/lib.rs"], "bench-scope: major"), both)
+        for status in ("done", "skipped", "carried"):
+            st = state(n7={SHA_A: {"status": status}})
+            request = dict(pr(), body="bench-scope: major")
+            self.assertEqual(bb.select([request], st, REPO, ["owner"]), [request])
+        self.assertFalse(bb.pr_switches("bench-args: --width --height --budget-ms")[0])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.bot = bb.Bot(bb.default_config(Path(tmp.name), Path(tmp.name)))
+        self.bot._machine = "test"
+
+    def test_plan_skips_cpu_and_preserves_new_scope_until_run(self):
+        bot = self.bot
+        bot.cfg.update(repo=REPO, authors=["owner"])
+        bot.gh.open_prs = Mock(return_value=[pr()])
+        bot.fetch = Mock(side_effect=lambda src, dst: SHA_B if src == "refs/heads/main" else SHA_A)
+        bot.git = Mock(side_effect=lambda cmd, *args: "native/eo-net/src/wire.rs\0" if cmd == "diff" else "")
+        self.assertEqual(bot.plan(), (SHA_B, []))
+        bot.gh.open_prs.return_value = [dict(pr(), body="bench-scope: major")]
+        for _ in range(2):
+            _, todo = bot.plan()
+            self.assertEqual(set(todo[0]["profiles"]), {"1080p", "4K"})
+
+    def test_profile_isolation_and_cache(self):
+        bot = self.bot
+        cfg = bot.cfg
+        keys = set()
+        for name, paths, width in [("1080p", ["street_walk"], "1920"), ("1080p", bb.STANDARD_PATHS, "1920"),
+                                   ("4K", bb.STANDARD_PATHS, "3840")]:
+            with bot.profile(name, paths):
+                args = bb.run_args(bot.cfg)
+                self.assertEqual(args[args.index("--width") + 1], width)
+                self.assertEqual(args[-1], ",".join(paths))
+                keys.add(bot.cached_baseline(SHA_A)[0])
+            self.assertIs(bot.cfg, cfg)
+        self.assertEqual(len(keys), 3)
+
+    def test_nightly_once_in_window_and_compare_next_day(self):
+        bot = self.bot
+        bot.baseline = Mock(return_value=dict(runs=[str(bot.home)], main=SHA_A))
+        bot.compare = Mock(return_value=("table", "tool"))
+        budget = dict(median_verdict="PASS", p95_verdict="PASS", max_verdict="FAIL")
+        bb.save_json(bot.home / "bench-test.json", {"segments": [{"name": "street_walk", "budget": budget}]})
+        bot.nightly(SHA_A, dt.datetime(2026, 1, 1, 1))
+        self.assertFalse(bot.baseline.called)
+        for hour in (2, 3):
+            bot.nightly(SHA_A, dt.datetime(2026, 1, 1, hour))
+        self.assertEqual(bot.baseline.call_count, 2)
+        self.assertFalse(bot.compare.called)
+        self.assertEqual(bot.state["nightly"]["1080p"]["budget_failures"], ["street_walk"])
+        self.assertNotIn("budget_failures", bot.state["nightly"]["4K"])
+        bot.nightly(SHA_B, dt.datetime(2026, 1, 2, 2))
+        self.assertEqual(bot.compare.call_count, 2)
+
+    def test_dual_resolution_pr_has_one_combined_result(self):
+        bot = self.bot
+        request = dict(pr(), profiles=bb.benchmark_plan(["native/eo-render/src/scene.rs"]))
+        bot.gh.pr = Mock(return_value=dict(request, state="OPEN"))
+        bot.post = Mock()
+        bot.worktree = bot.build = bot.git = bot.merge = Mock(return_value="mock")
+        bot.baseline = Mock(side_effect=lambda sha, switches: dict(
+            runs=[bot.cfg["bench_args"][-1]], disturbed={}, reruns={}, when=1))
+        bot.bench_side = Mock(side_effect=lambda *args: ([str(bot.home)], {}, {}))
+        bb.save_json(bot.home / "bench-test.json", {"segments": []})
+        bot.compare = Mock(return_value=("table", "tool"))
+        bot.bench_pr(request, SHA_B)
+        self.assertEqual([c.args[0] for c in bot.compare.call_args_list], [["1080"], ["2160"]])
+        result = bot.pr_state(7)["last"]
+        self.assertIn("4K (diagnostic only)", result["table"])
+        self.assertEqual(result["table"].count("table"), 2)
+        self.assertEqual(result["table"].count("over budget"), 1)
 
 
 class Eligible(unittest.TestCase):

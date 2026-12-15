@@ -1,0 +1,24 @@
+{
+  "source": "Owner-supplied Photoreal Trees 1.2.0 and standalone generator",
+  "archive": "3f51267c9dd968ee6839d21d375ee2351a73ac45ab0c07f5bc924f48f8b3728c",
+  "license": "GPL-3.0-or-later generator, local use",
+  "attribution": "San Francisco Public Works, DataSF Street Tree List (PDDL 1.0). See sf-tree-species-v1.NOTICE.txt for botanical inputs and licences.",
+  "seed": 7,
+  "street": {
+    "sha256": "e4a955bf0496904cefe5d97818913427ee9ed7384443d3467c8c50d1ed62ab0a",
+    "count": 2,
+    "bytes": 35076
+  },
+  "collection": {
+    "sha256": "ec614f87c84ea70e8c5b84e7d198835e7fc25e037eb8402bd91d05021e6309bc",
+    "count": 121,
+    "bytes": 648634
+  },
+  "inputs": {
+    "build-tree-collection.py": "30fb2c4d92afd77a143e2e01cbc54e1dcdfe1e04c6de9e6666ee51171e9ca7e2",
+    "build-survey-models.py": "94019269a7683a134541b990cf8fca4f601124a4b9f83d7e2d3e64a420fcc282",
+    "build-survey-foliage.py": "e37ec35ea154940b0ad136ab75f1c6889285b2f3f0bd170d642e5137e669b3ef",
+    "survey-models-v1.json.NOTICE.txt": "482eff8c2fc29ba96029b22828cccb1576f5e65598e747340ed70ff61516cf72",
+    "survey-foliage-v1.json.NOTICE.txt": "0124fcf6f150a07c7907602d6a9fa76cd2885ff4e6d505b7c623f8c749de9604"
+  }
+}

@@ -719,12 +719,16 @@ fn lk_phys() -> f32 { return 1.; }
 fn lk_smooth(a: f32, b: f32, x: f32) -> f32 { return smoothstep(a,b,x); }
 fn lk_sh(d: vec3f) -> vec3f { return vec3f(LK_PI,0.,0.); }
 fn lk_sky_sample(d: vec3f) -> vec3f { return vec3f(1.,0.,0.); }
-fn lk_sky_spec(d: vec3f, a: vec3f) -> vec3f { return a; }
+fn transport_fast() -> bool { return true; }
 fn fa_probe_lod(x: f32) -> f32 { return x; }
 fn fa_probe_sample(d: vec3f, l: f32) -> vec3f { return vec3f(0.,0.,1.); }
 fn fa_glazing(d: vec3f, p: vec3f, l: f32) -> vec3f { return vec3f(0.); }
 fn pg_reflect(g: Grid, d: vec3f, p: vec3f, l: f32, b: bool) -> vec3f { return vec3f(0.,0.,1.); }
 "#);
+    for name in ["lk_sky_spec", "lk_surface_sky"] {
+        src.push_str(light_function(&city, name));
+        src.push('\n');
+    }
     src += &format!("const SF_UNIFIED_REFLECT = {unified};\n");
     if unified {
         src += light_function(&city, "lk_unified_env");
@@ -755,8 +759,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let end = city[start..].find("// glossy (wet) ground reflects").unwrap();
     src += &city[start..start + end];
     if unified {
-        let start = city.find("let has_p = fa_probe_on()").unwrap();
-        let end = city[start..].find("\n    }").unwrap();
+        src += "    let ur_outdoor = true; let lk_rt_opaque_cov = false; let lk_rt_blend_cov = false;\n";
+        let start = city.find("let u_blend = select(").unwrap();
+        let end = city[start..].find("\n    }").unwrap() + "\n    }".len();
         src += &city[start..start + end];
     }
     src += r#"

@@ -43,7 +43,6 @@ fn probe(source: bool, dynamic: bool, gi: bool) -> String {
     for (before, after) in [
         ("return rt_local_lights[i];", "return fixture_lamps[i];"),
         ("let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);", "let max_l = 2u;"),
-        ("let frame_count = min(rt_local_count[0], max_l);", "let frame_count = max_l;"),
     ] {
         assert_eq!(src.matches(before).count(), 1, "fixture binding drift: {before}");
         src = src.replace(before, after);
@@ -65,14 +64,20 @@ fn lifted_lamp_permutations_validate() {
     }
 }
 
-#[test]
-fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
+fn probe_context() -> anyhow::Result<GpuContext> {
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INIT.lock().unwrap();
     let options = GpuOptions::default();
     let wanted = rt_scene::wanted();
     rt_scene::set_wanted(true);
     let gpu = GpuContext::new(GpuContext::create_instance(&options), None, options);
     rt_scene::set_wanted(wanted);
-    let ctx = gpu.expect("a GPU adapter is required");
+    gpu
+}
+
+#[test]
+fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
+    let ctx = probe_context().expect("a GPU adapter is required");
     if !ctx.ray_query {
         eprintln!("SKIP: {} has no inline ray queries", ctx.info.name);
         return;
@@ -118,6 +123,9 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
     let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor {
         label: None, size: 16 * LANES as u64, usage, mapped_at_creation: false,
     });
+    let count = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("fixture light count"), contents: bytemuck::bytes_of(&2u32), usage: wgpu::BufferUsages::STORAGE,
+    });
     let result = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let staging = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     for (source, dynamic, gi) in [
@@ -134,7 +142,13 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
         let bind = |index, binding, resource| d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout: &pipe.get_bind_group_layout(index), entries: &[wgpu::BindGroupEntry { binding, resource }],
         });
-        let scene = bind(0, 1, tlas.as_binding());
+        let scene = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipe.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 1, resource: tlas.as_binding() },
+                wgpu::BindGroupEntry { binding: 17, resource: count.as_entire_binding() },
+            ],
+        });
         let output = bind(1, 0, result.as_entire_binding());
         let mut enc = d.create_command_encoder(&Default::default());
         {
@@ -163,5 +177,113 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
             }
         }
         eprintln!("source={source} dynamic={dynamic} gi={gi} red={:?}", got.map(|v| v[0]));
+    }
+}
+
+/// Check the real GPU merge against a linear scan of that same frame. The
+/// atomic append order is device-dependent, but the lookup must preserve it.
+#[test]
+fn merged_light_candidates_cover_every_reachable_slot_in_order() {
+    use crate::rt_dynamic_lights::{RtDynamicLight, RtDynamicLightsGpu};
+    const CHECK: &str = r#"
+@group(1) @binding(0) var<storage, read_write> result: array<vec4u>;
+@compute @workgroup_size(64)
+fn check(@builtin(global_invocation_id) gid: vec3u) {
+    let count = min(rt_local_count[0], 1024u);
+    let p = vec3f(f32(gid.x % 32u) * 16. - 256., 0., f32(gid.x / 32u) * 16. - 256.);
+    var cursor = rt_candidates(p, count);
+    var slot = rt_next_light(&cursor, 0u);
+    var visited = 0u;
+    var missed = 0u;
+    var hits = 0u;
+    for (var i = 0u; i < count; i++) {
+        let l = rt_fetch_local_light(i);
+        let v = l.pos - p;
+        let reach = l.range * 1.42;
+        if (dot(v,v) < reach * reach) {
+            hits++;
+            if (slot != i) { missed++; }
+        }
+        if (slot == i) {
+            visited++;
+            slot = rt_next_light(&cursor, i + 1u);
+        }
+    }
+    result[gid.x] = vec4u(missed + u32(slot < count), visited, hits, count);
+}
+"#;
+    let ctx = match probe_context() {
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP: {e}");
+            return;
+        }
+        other => other.unwrap(),
+    };
+    if !ctx.ray_query {
+        eprintln!("SKIP: {} has no inline ray queries", ctx.info.name);
+        return;
+    }
+    let d = &ctx.device;
+    let f = ShaderFeatures { rt_reflect: true, ..ShaderFeatures::NONE };
+    let src = with_shader_features(f, || rt_scene::module_source(CHECK));
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("frame light lookup"), source: wgpu::ShaderSource::Wgsl(src.into()),
+    });
+    let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None, layout: None, module: &module, entry_point: Some("check"),
+        compilation_options: Default::default(), cache: None,
+    });
+    let buffer = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size, usage, mapped_at_creation: false,
+    });
+    let input = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+    let lights = buffer(1024 * 64, input);
+    let count = buffer(4, input);
+    let gpu = RtDynamicLightsGpu::new(d, &lights, &count);
+    let result = buffer(1024 * 16, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let staging = buffer(result.size(), wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let scene = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &pipe.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 16, resource: gpu.merged_lights.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 17, resource: gpu.merged_count.as_entire_binding() },
+        ],
+    });
+    let out = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &pipe.get_bind_group_layout(1),
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: result.as_entire_binding() }],
+    });
+    for (n, dx) in [(1016u32, -0.001), (65, 256.001), (65, -256.0), (0, 0.)] {
+        let lamp = |i: u32| RtDynamicLight {
+            pos: [(i % 32) as f32 * 16. - 256. + dx, 1., (i / 32) as f32 * 16. - 256.],
+            range: if i == 0 { 2200. } else { (i % 43 + 1) as f32 },
+            ..Default::default()
+        };
+        let frame: Vec<_> = (0..n).map(lamp).collect();
+        let cars: Vec<_> = (264..272).map(|i| RtDynamicLight { kind: 1, ..lamp(i) }).collect();
+        if n > 0 { ctx.queue.write_buffer(&lights, 0, bytemuck::cast_slice(&frame)); }
+        ctx.queue.write_buffer(&count, 0, bytemuck::bytes_of(&n));
+        let mut enc = d.create_command_encoder(&Default::default());
+        gpu.encode(&ctx.queue, &mut enc, &cars, None);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &scene, &[]);
+            pass.set_bind_group(1, &out, &[]);
+            pass.dispatch_workgroups(16, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&result, 0, &staging, 0, result.size());
+        ctx.queue.submit([enc.finish()]);
+        let data = read_mapped(&ctx, &staging).unwrap();
+        for &[errors, visits, hits, total] in bytemuck::cast_slice::<u8, [u32; 4]>(&data) {
+            assert_eq!(total, n + 8);
+            assert_eq!(errors, 0, "count={total} shift={dx}");
+            assert!(visits >= hits && visits <= total);
+            if n > 0 {
+                assert!(hits > 0 && visits < total);
+            } else {
+                assert_eq!(visits, total);
+            }
+        }
     }
 }

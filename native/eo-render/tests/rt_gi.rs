@@ -50,7 +50,8 @@ fn camera() -> Camera {
     Camera::new(Vec3::new(25.0, 1.6, 12.0), 0.0, -0.4, W as f32 / H as f32)
 }
 
-fn readback(ctx: &GpuContext, tex: &wgpu::Texture, texel: u32) -> Vec<u8> {
+fn readback(ctx: &GpuContext, tex: &wgpu::Texture) -> Vec<u8> {
+    let texel = tex.format().block_copy_size(None).expect("copyable render target");
     let (w, h) = (tex.width(), tex.height());
     let row = (w * texel).div_ceil(256) * 256;
     let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -59,6 +60,20 @@ fn readback(ctx: &GpuContext, tex: &wgpu::Texture, texel: u32) -> Vec<u8> {
     ctx.queue.submit([enc.finish()]);
     let raw = read_mapped(ctx, &buf).unwrap();
     raw.chunks(row as usize).flat_map(|r| r[..(w * texel) as usize].to_vec()).collect()
+}
+
+// Directional GI adds a second channel for the angular ratio. Both it
+// and the single-channel reflection target store view depth in red.
+fn read_depth(ctx: &GpuContext, tex: &wgpu::Texture) -> Vec<f32> {
+    let stride = match tex.format() {
+        wgpu::TextureFormat::R32Float => 4,
+        wgpu::TextureFormat::Rg32Float => 8,
+        format => panic!("unexpected traced depth format {format:?}"),
+    };
+    readback(ctx, tex)
+        .chunks_exact(stride)
+        .map(|pixel| f32::from_le_bytes(pixel[..4].try_into().unwrap()))
+        .collect()
 }
 
 /// Draw `frames` frames; the HDR target's bytes.
@@ -83,7 +98,7 @@ fn render(ctx: &GpuContext, r: &Renderer, frames: u32) -> Vec<u8> {
         r.encode(&mut enc, &ov, None, &targets.depth, None);
         ctx.queue.submit([enc.finish()]);
     }
-    readback(ctx, r.look.hdr_target(W, H).texture(), 8)
+    readback(ctx, r.look.hdr_target(W, H).texture())
 }
 
 fn f16(b: &[u8]) -> f32 {
@@ -160,11 +175,11 @@ fn traced_light_runs_and_sees_the_canopy() {
     let (gi, z) = g.result_views().expect("the targets exist after a traced frame");
     let (gw, gh) = (gi.texture().width(), gi.texture().height());
     assert_eq!((gw, gh), (W / 2, H / 2));
-    let gb = readback(&ctx, gi.texture(), 8);
-    let zb = readback(&ctx, z.texture(), 4);
+    let gb = readback(&ctx, gi.texture());
+    let depths = read_depth(&ctx, z.texture());
     let mut valid = 0;
     for k in 0..(gw * gh) as usize {
-        let zv = f32::from_le_bytes(zb[k * 4..k * 4 + 4].try_into().unwrap());
+        let zv = depths[k];
         let px: Vec<f32> = (0..4).map(|c| f16(&gb[k * 8 + c * 2..])).collect();
         assert!(px.iter().all(|v| v.is_finite() && *v >= 0.0), "texel {k}: {px:?}");
         if zv >= 0.0 {
@@ -180,7 +195,7 @@ fn traced_light_runs_and_sees_the_canopy() {
         assert!((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v), "{p} in view ({u}, {v})");
         let (x, y) = ((u * gw as f32) as usize, (v * gh as f32) as usize);
         let k = y.min(gh as usize - 1) * gw as usize + x.min(gw as usize - 1);
-        (f16(&gb[k * 8 + 6..]), f32::from_le_bytes(zb[k * 4..k * 4 + 4].try_into().unwrap()))
+        (f16(&gb[k * 8 + 6..]), depths[k])
     };
     let (open, zo) = at(Vec3::new(25.0, 0.0, -40.0));
     let (under, zu) = at(Vec3::new(25.0, 0.0, 9.0));
@@ -247,13 +262,13 @@ fn traced_light_runs_and_sees_the_canopy() {
         let p = r.rt_reflect().unwrap();
         assert!(p.stats().traced_frames >= 19, "{:?}", p.stats());
         let (out, z) = p.result_views().expect("the targets exist after a traced frame");
-        let ob = readback(&ctx, out.texture(), 8);
-        let zb = readback(&ctx, z.texture(), 4);
+        let ob = readback(&ctx, out.texture());
+        let depths = read_depth(&ctx, z.texture());
         let mut traced = 0;
         for k in 0..(out.texture().width() * out.texture().height()) as usize {
             let px: Vec<f32> = (0..4).map(|c| f16(&ob[k * 8 + c * 2..])).collect();
             assert!(px.iter().all(|v| v.is_finite() && *v >= 0.0), "texel {k}: {px:?}");
-            traced += (f32::from_le_bytes(zb[k * 4..k * 4 + 4].try_into().unwrap()) >= 0.0) as usize;
+            traced += (depths[k] >= 0.0) as usize;
         }
         println!("reflections (with the diffuse light: {gi}): {traced} texels traced; {:?}", p.stats());
     }

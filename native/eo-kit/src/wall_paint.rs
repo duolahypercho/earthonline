@@ -350,6 +350,25 @@ const APARTMENT_COASTAL: [Entry; 14] = [
     ([186, 152, 154], 1.2, Tone::Deep),   // weathered dusty rose-mauve
 ];
 
+/// Calibrated real-life Outer Sunset / Sunset District stucco row palette (`--kit-detail` only):
+/// grounded in real daytime POV streetscapes (37th–43rd Ave: butter-yellow, powder/periwinkle
+/// blue, coastal sage/mint green, warm ivory-cream, soft peach, lavender-mist, olive, and
+/// coastal charcoal-slate — replacing uniform cool grey-white rows).
+const STUCCO_SUNSET_PASTEL: [Entry; 12] = [
+    ([234, 224, 200], 1.6, Tone::Pale),   // warm Sunset sunlit ivory-cream
+    ([232, 226, 214], 1.0, Tone::Pale),   // warm coastal linen-white
+    ([236, 218, 162], 2.8, Tone::Pastel), // Sunset butter-yellow
+    ([170, 200, 222], 2.8, Tone::Pastel), // Outer Sunset powder / periwinkle blue
+    ([178, 206, 178], 2.8, Tone::Pastel), // seafoam / sage green stucco
+    ([232, 198, 178], 2.2, Tone::Pastel), // soft Sunset peach / apricot stucco
+    ([194, 194, 220], 1.8, Tone::Pastel), // lavender-periwinkle mist
+    ([224, 208, 178], 1.6, Tone::Earth),  // warm sand stucco
+    ([172, 188, 156], 1.6, Tone::Earth),  // coastal olive-sage
+    ([118, 128, 138], 1.4, Tone::Deep),   // coastal charcoal-slate (43rd Ave)
+    ([208, 158, 138], 1.5, Tone::Deep),   // terracotta-coral stucco
+    ([160, 186, 206], 1.5, Tone::Deep),   // sunlit coastal sky-blue
+];
+
 /// Shopfront and civic painted walls.
 const COMMERCIAL: [Entry; 11] = [
     ([232, 232, 229], 3.5, Tone::Pale),
@@ -406,6 +425,9 @@ fn district_bias_for(district: Option<&str>, detail_on: bool) -> [f32; 4] {
         if let Some(d) = district {
             if matches!(d, "Russian Hill" | "North Beach" | "Telegraph Hill" | "Nob Hill") {
                 return [0.72, 1.38, 1.18, 1.38];
+            }
+            if matches!(d, "Sunset/Parkside" | "Inner Sunset" | "Outer Richmond" | "Inner Richmond") {
+                return [0.70, 1.65, 1.05, 1.15];
             }
         }
     }
@@ -474,6 +496,11 @@ pub fn apply(c: &Classified, materials: &BTreeMap<String, String>, own_tints: bo
             && matches!(district.unwrap_or(""), "Russian Hill" | "North Beach" | "Telegraph Hill" | "Nob Hill")
         {
             Some(&APARTMENT_COASTAL[..])
+        } else if detail_on
+            && matches!(c.archetype, "stucco-row" | "cottage-garage" | "midcentury-stucco")
+            && matches!(district.unwrap_or(""), "Sunset/Parkside" | "Inner Sunset" | "Outer Richmond" | "Inner Richmond")
+        {
+            Some(&STUCCO_SUNSET_PASTEL[..])
         } else {
             palette
         };

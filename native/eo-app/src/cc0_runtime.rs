@@ -24,7 +24,7 @@ use std::time::Instant;
 
 /// Generalized opt-in 4K (4096x4096) PBR texture triplet specification cooked to BC7/BC5
 /// and uploaded onto the CC0 4K GPU texture arrays (`gas-station-uv/...`, `fillmore-geary-uv/...`).
-pub type Uv4kSpec = crate::gas_station::GasUv4kSpec;
+type FileUv4kSpec = crate::gas_station::GasUv4kSpec;
 
 /// Tracked provenance manifest for the Fillmore St / Geary Expressway 4K PBR sets.
 pub const FILLMORE_GEARY_PBR4K_PROVENANCE: &str =
@@ -80,7 +80,7 @@ fn decode_uv4k_rgba(root: &Path, asset: &AssetRef) -> Result<(usize, Vec<u8>)> {
 /// (`geary-concrete`, `geary-asphalt`, `fillmore-blue-glass`, `geary-aged-sign`).
 /// Every texture's SHA-256 and byte length are verified against
 /// `fillmore-geary-pbr4k.provenance.json` via `eo_assets::glb::verify_bytes`.
-pub fn fillmore_geary_uv4k_specs(repo_root: &Path) -> Result<Vec<Uv4kSpec>> {
+pub fn fillmore_geary_uv4k_specs(repo_root: &Path) -> Result<Vec<FileUv4kSpec>> {
     let prov_path = repo_root.join(FILLMORE_GEARY_PBR4K_PROVENANCE);
     let raw = std::fs::read(&prov_path)
         .with_context(|| format!("reading {}", prov_path.display()))?;
@@ -100,7 +100,7 @@ pub fn fillmore_geary_uv4k_specs(repo_root: &Path) -> Result<Vec<Uv4kSpec>> {
             eo_assets::glb::verify_bytes(&bytes, asset)
                 .with_context(|| format!("verifying {} for {}", asset.url, set.material_key))?;
         }
-        specs.push(Uv4kSpec {
+        specs.push(FileUv4kSpec {
             material_key: set.material_key,
             root: repo_root.to_path_buf(),
             albedo: set.albedo,
@@ -232,6 +232,111 @@ pub fn clump_sward_uv4k_specs(repo_root: &std::path::Path) -> Vec<crate::gas_sta
     specs
 }
 
+/// Opt-in 4K BC7/BC5 UV0 PBR texture set sourced directly from a verified `.glb`'s embedded
+/// full-resolution maps (e.g. Sunset stucco house hero furniture/architecture GLBs), cooked via
+/// `eo_assets::cc0::cook_uv4k_cached` and uploaded onto the CC0 4K GPU texture arrays.
+#[derive(Clone, Debug)]
+pub struct GlbUv4kSpec {
+    /// Exact `MaterialTable` key (`sunset-interior/<asset>/<idx>/<mat_name>`).
+    pub material_key: String,
+    /// Verified `.glb` file path on disk.
+    pub glb_path: std::path::PathBuf,
+    /// Expected byte length from the provenance manifest.
+    pub glb_bytes: u64,
+    /// Expected SHA-256 hex digest from the provenance manifest.
+    pub glb_sha256: String,
+    /// Material slot index inside the GLB (`mesh.materials[material_index]`).
+    pub material_index: usize,
+    /// Deduplicated content digest shared across identical PBR triplets within the same GLB
+    /// (e.g. `:brass`, `:stainless`, `:chrome` sharing one embedded metallic atlas).
+    pub content_digest: String,
+    /// Short stable cache stem for the `.eocc` disk cache filename.
+    pub cache_id: String,
+    /// True when `AlphaMode::Mask` or `AlphaMode::Blend`.
+    pub has_alpha: bool,
+}
+
+/// Source descriptor for an opt-in 4K BC7/BC5 UV0 layer uploaded into `cc0_albedo/normal/rhm`.
+#[derive(Clone, Debug)]
+pub enum Uv4kSpec {
+    Asset(crate::gas_station::GasUv4kSpec),
+    Glb(GlbUv4kSpec),
+}
+
+impl Uv4kSpec {
+    pub fn material_key(&self) -> &str {
+        match self {
+            Self::Asset(s) => &s.material_key,
+            Self::Glb(s) => &s.material_key,
+        }
+    }
+}
+
+/// Decode a verified `.glb`'s embedded full-resolution albedo/normal/ORM RGBA8 maps for one
+/// material slot, preserving `AlphaMode::Mask` dilation and scalar fallbacks identically to
+/// `Uv0HeroLibrary::register_material`.
+pub fn decode_glb_uv4k_rgba(spec: &GlbUv4kSpec) -> anyhow::Result<(usize, Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let mesh = eo_assets::park_models::load_glb_verified(&spec.glb_path, spec.glb_bytes, &spec.glb_sha256)?;
+    let mat = mesh
+        .materials
+        .get(spec.material_index)
+        .ok_or_else(|| anyhow::anyhow!("{} material index {} out of range ({})", spec.material_key, spec.material_index, mesh.materials.len()))?;
+    let src_res = [&mat.albedo, &mat.normal, &mat.orm]
+        .into_iter()
+        .flatten()
+        .map(|img| img.width.max(img.height))
+        .max()
+        .unwrap_or(eo_assets::kit::HIGH_RES as u32)
+        .max(1);
+    let alb = match &mat.albedo {
+        Some(img) => {
+            let mut resized = if img.width == src_res && img.height == src_res {
+                img.clone()
+            } else {
+                img.resize_rgba(src_res)
+            };
+            if mat.alpha_mode == eo_assets::glb::AlphaMode::Mask && resized.rgba.chunks_exact(4).any(|p| p[3] < 128) {
+                resized.dilate_alpha_rgb(4);
+            }
+            resized.rgba
+        }
+        None => vec![255u8; (src_res as usize) * (src_res as usize) * 4],
+    };
+    let nrm = match &mat.normal {
+        Some(img) => {
+            if img.width == src_res && img.height == src_res {
+                img.rgba.clone()
+            } else {
+                img.resize_normal(src_res).rgba
+            }
+        }
+        None => crate::gas_station::flat_normal_map_of(src_res as usize),
+    };
+    let orm = match &mat.orm {
+        Some(img) => {
+            if img.width == src_res && img.height == src_res {
+                img.rgba.clone()
+            } else {
+                img.resize_rgba(src_res).rgba
+            }
+        }
+        None => {
+            let lower = mat.name.to_ascii_lowercase();
+            let bare_metal = [
+                ":brass", ":chrome", ":copper", ":steel", ":iron", ":metallic", ":stainless", ":gold", ":nickel",
+                ":silver",
+            ]
+            .iter()
+            .any(|tag| lower.ends_with(tag) || lower.contains(tag));
+            let metallic = if bare_metal && mat.metallic < 0.5 { 0.85 } else { mat.metallic.clamp(0.0, 1.0) };
+            let r = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
+            let m = (metallic * 255.0).round() as u8;
+            crate::gas_station::scalar_orm_map_of(src_res as usize, r, m)
+        }
+    };
+    Ok((src_res as usize, alb, nrm, orm))
+}
+
 impl Cc0Runtime {
     pub fn start(
         cache: Option<std::path::PathBuf>,
@@ -241,7 +346,14 @@ impl Cc0Runtime {
         enum CookItem {
             Cc0(ac::SetKind, u32, ac::SetDef),
             Detail(u32, usize),
-            Uv4k(u32, Uv4kSpec),
+            Uv4kAsset(u32, crate::gas_station::GasUv4kSpec),
+            /// One or more `uv4k` layers sharing the exact same embedded GLB PBR atlas
+            /// (`content_digest`), cooked once and uploaded to every bound layer without
+            /// duplicate BC7/BC5 work or `.eocc` temp-file races.
+            Uv4kGlbGroup {
+                layers: Vec<u32>,
+                spec: GlbUv4kSpec,
+            },
         }
         let mut items: Vec<CookItem> = rc::all_sets()
             .into_iter()
@@ -253,11 +365,33 @@ impl Cc0Runtime {
                 items.push(CookItem::Detail(base + slot as u32, slot));
             }
         }
-        let mut seen_keys: HashSet<String> = HashSet::new();
+        let mut glb_groups: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut total = items.len();
+        let mut seen_keys = HashSet::new();
         for spec in uv4k_specs {
-            if let Some(layer) = rc::uv4k_layer_of(&spec.material_key) {
-                if seen_keys.insert(spec.material_key.clone()) {
-                    items.push(CookItem::Uv4k(layer, spec));
+            if !seen_keys.insert(spec.material_key().to_owned()) { continue; }
+            let Some(layer) = rc::uv4k_layer_of(spec.material_key()) else {
+                continue;
+            };
+            match spec {
+                Uv4kSpec::Asset(s) => {
+                    items.push(CookItem::Uv4kAsset(layer, s));
+                    total += 1;
+                }
+                Uv4kSpec::Glb(s) => {
+                    if let Some(&idx) = glb_groups.get(&s.content_digest) {
+                        if let CookItem::Uv4kGlbGroup { layers, .. } = &mut items[idx] {
+                            if !layers.contains(&layer) {
+                                layers.push(layer);
+                                total += 1;
+                            }
+                        }
+                    } else {
+                        let idx = items.len();
+                        glb_groups.insert(s.content_digest.clone(), idx);
+                        items.push(CookItem::Uv4kGlbGroup { layers: vec![layer], spec: s });
+                        total += 1;
+                    }
                 }
             }
         }
@@ -274,7 +408,8 @@ impl Cc0Runtime {
                         for spec in fg_specs {
                             if let Some(layer) = rc::uv4k_layer_of(&spec.material_key) {
                                 if seen_keys.insert(spec.material_key.clone()) {
-                                    items.push(CookItem::Uv4k(layer, spec));
+                                    items.push(CookItem::Uv4kAsset(layer, spec));
+                                    total += 1;
                                 }
                             }
                         }
@@ -286,7 +421,6 @@ impl Cc0Runtime {
             }
         }
         let items = Arc::new(items);
-        let total = items.len();
         let (tx, rx) = std::sync::mpsc::sync_channel::<Arrival>(2);
         let next = Arc::new(AtomicUsize::new(0));
         let root = ac::root().unwrap_or_default();
@@ -304,18 +438,20 @@ impl Cc0Runtime {
                     loop {
                         let i = next.fetch_add(1, Ordering::SeqCst);
                         let Some(item) = items.get(i) else { break };
-                        let (kind, layer, r) = match item {
-                            CookItem::Cc0(kind, layer, def) => (
-                                *kind,
-                                *layer,
-                                ac::load_cached(&root, def, cache.as_deref()).map_err(|e| format!("{}: {e:#}", def.id)),
-                            ),
-                            CookItem::Detail(layer, slot) => (
-                                ac::SetKind::Decal,
-                                *layer,
-                                ac::cook_detail_cached(&root, *slot, cache.as_deref()).map_err(|e| format!("detail-{slot}: {e:#}")),
-                            ),
-                            CookItem::Uv4k(layer, spec) => {
+                        match item {
+                            CookItem::Cc0(kind, layer, def) => {
+                                let r = ac::load_cached(&root, def, cache.as_deref())
+                                    .map_err(|e| format!("{}: {e:#}", def.id));
+                                if tx.send((*kind, *layer, r)).is_err() {
+                                    break;
+                                }
+                            }
+                            CookItem::Detail(layer, slot) => {
+                                let r = ac::cook_detail_cached(&root, *slot, cache.as_deref())
+                                    .map_err(|e| format!("detail-{slot}: {e:#}"));
+                                if tx.send((ac::SetKind::Decal, *layer, r)).is_err() { break; }
+                            }
+                            CookItem::Uv4kAsset(layer, spec) => {
                                 let res = ac::cook_uv4k_cached(
                                     &spec.material_key,
                                     &spec.digest_tag(),
@@ -343,11 +479,43 @@ impl Cc0Runtime {
                                     },
                                 )
                                 .map_err(|e| format!("{}: {e:#}", spec.material_key));
-                                (ac::SetKind::Material, *layer, res)
+                                if tx.send((ac::SetKind::Material, *layer, res)).is_err() {
+                                    break;
+                                }
                             }
-                        };
-                        if tx.send((kind, layer, r)).is_err() {
-                            break;
+                            CookItem::Uv4kGlbGroup { layers, spec } => {
+                                let cooked = ac::cook_uv4k_cached(
+                                    &spec.cache_id,
+                                    &spec.content_digest,
+                                    spec.has_alpha,
+                                    cache.as_deref(),
+                                    || decode_glb_uv4k_rgba(spec),
+                                )
+                                .map_err(|e| format!("{}: {e:#}", spec.material_key));
+                                match cooked {
+                                    Ok(set) => {
+                                        let mut set = Some(set);
+                                        let last_pos = layers.len().saturating_sub(1);
+                                        for (pos, &layer) in layers.iter().enumerate() {
+                                            let payload = if pos == last_pos {
+                                                set.take().expect("last uv4k layer consumes cooked set")
+                                            } else {
+                                                set.as_ref().expect("cooked set available").clone()
+                                            };
+                                            if tx.send((ac::SetKind::Material, layer, Ok(payload))).is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        for &layer in layers {
+                                            if tx.send((ac::SetKind::Material, layer, Err(err.clone()))).is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 })

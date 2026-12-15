@@ -552,6 +552,14 @@ pub(crate) fn crown_of(w: [f64; 2]) -> (f64, f64) {
     ((w[0] - w[1]) / 2.0, (w[0] + w[1]) / 2.0)
 }
 
+pub(crate) fn bore_outline_pub(sw: &Sweep, st: &Station, info: &TunnelInfo, i: usize, lod: u8, box_section: bool) -> Vec<P> {
+    bore_outline(sw, st, info, i, lod, box_section)
+}
+
+pub(crate) fn station_index_pub(sw: &Sweep, st: &Station) -> usize {
+    station_index(sw, st)
+}
+
 /// The bore's inside outline at a station (sweep index `i`), from the +n
 /// walkway's back up the +n wall, over the vault, down the -n wall to the
 /// -n walkway's back (so the faces it sweeps look into the bore).
@@ -779,11 +787,16 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
         });
     }
     let box_section = presidio::applies(c);
-    let wall_lights = stockton_lighting::applies(c);
+    let stockton_corridor = crate::stockton_tunnel::is_stockton_bore(c);
+    let wall_lights = stockton_lighting::applies(c) || (stockton_corridor && !stockton_lighting::explicitly_off());
     let lining = if box_section || info.plaza_soffit.is_some() { sw.tint } else { TILE_TINT };
     // the bore.
     for (a, z) in stretches(info, idx, true) {
         let part = &idx[a..=z];
+        if stockton_corridor {
+            crate::stockton_tunnel::bore_lining(b, sw, c, part, info, lod);
+            continue;
+        }
         if wall_lights {
             stockton_lighting::lining(b, sw, part, info, lod);
             continue;
@@ -981,15 +994,15 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
             continue;
         }
         let (k, open_dir) = if info.covered[j] { (j, -1.0) } else { (i, 1.0) };
-        portal(b, sw, &sw.st[k], info, k, open_dir, lod, box_section, canopy_for(k), r_thick);
+        portal(b, sw, c, &sw.st[k], info, k, open_dir, lod, box_section, canopy_for(k), r_thick);
     }
     if info.bridge_handoff[0] && !idx.is_empty() && idx[0] == 0 && info.covered[0] {
-        portal(b, sw, &sw.st[0], info, 0, -1.0, lod, box_section, canopy_for(0), r_thick);
+        portal(b, sw, c, &sw.st[0], info, 0, -1.0, lod, box_section, canopy_for(0), r_thick);
     }
     if info.bridge_handoff[1] {
         let last_st = sw.st.len() - 1;
         if idx.last().copied() == Some(last_st) && info.covered[last_st] {
-            portal(b, sw, &sw.st[last_st], info, last_st, 1.0, lod, box_section, canopy_for(last_st), r_thick);
+            portal(b, sw, c, &sw.st[last_st], info, last_st, 1.0, lod, box_section, canopy_for(last_st), r_thick);
         }
     }
     lining
@@ -1010,7 +1023,7 @@ pub(crate) fn station_index(sw: &Sweep, st: &Station) -> usize {
 /// the hillside, out to its wings (to the middle where a twin bore is
 /// beside it), its top, and its two ends; its back is in the hill.
 #[allow(clippy::too_many_arguments)]
-fn portal(b: &mut Builder, sw: &Sweep, st: &Station, info: &TunnelInfo, i: usize, open_dir: f64, lod: u8, box_section: bool, canopy_len: f64, roof_thick: f64) {
+fn portal(b: &mut Builder, sw: &Sweep, c: &Chain, st: &Station, info: &TunnelInfo, i: usize, open_dir: f64, lod: u8, box_section: bool, canopy_len: f64, roof_thick: f64) {
     let t = mesh::norm([st.tx, 0.0, st.tz]);
     let out: V3 = mesh::scale(t, open_dir);
     // (its top and ends reach back over the bore as a canopy, over the
@@ -1067,7 +1080,9 @@ fn portal(b: &mut Builder, sw: &Sweep, st: &Station, info: &TunnelInfo, i: usize
     // own, the centre wall kept): a band of `ARCH_W_M` round the opening
     // from the walkways up the jambs and over the vault, standing
     // `ARCH_PROUD_M` proud of the face, and its coping along the top.
-    if lod < 2 && info.plaza_soffit.is_none() {
+    // Stockton Tunnel's south portal swaps this crude protruding ring for the
+    // authored 1914 Beaux-Arts triple-arch limestone portal hero.
+    if lod < 2 && info.plaza_soffit.is_none() && !crate::stockton_tunnel::is_south_portal(c, out) {
         let arch = |k: usize| if info.twin[i][k] { (info.back[i][k] - info.wall[i][k]).clamp(0.0, ARCH_W_M) } else { ARCH_W_M };
         portal_arch(b, st, &ring, out, rgb, arch(0), arch(1));
         let (c, h) = (crate::walls::COPING_OUT_M, crate::walls::COPING_H_M);
@@ -1164,7 +1179,9 @@ pub(crate) fn lights(c: &Chain, sw: &Sweep) -> Vec<crate::TunnelLight> {
         return crate::fillmore_bridge::geary_bore_lights(c, sw);
     }
     let groups = light_groups(c, sw);
-    if stockton_lighting::applies(c) && let Some(info) = &sw.tunnel {
+    let wall_lights = stockton_lighting::applies(c)
+        || (crate::stockton_tunnel::is_stockton_bore(c) && !stockton_lighting::explicitly_off());
+    if wall_lights && let Some(info) = &sw.tunnel {
         return stockton_lighting::rows(sw, info, groups);
     }
     if let Some((info, shape)) = sw.tunnel.as_ref().and_then(|info| Some((info, island_lighting::applies(info)?))) {

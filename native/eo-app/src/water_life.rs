@@ -18,7 +18,16 @@ const SPAN: usize = 16;
 const HALF: f64 = SPAN as f64 / 2.0;
 const RAMP: f64 = 0.8;
 
+struct Companion {
+    offset: DVec2,
+    height: [f64; SPAN + 1],
+    dog: bool,
+    key: String,
+    style: usize,
+}
+
 struct Stroll {
+    beside: Option<Box<Companion>>,
     height: [f64; SPAN + 1],
     pace: f64,
     pause: f64,
@@ -63,7 +72,49 @@ impl Stroll {
             offset: keyed_random(key, "offset"),
             priority: keyed_random(key, "stroll"),
             style: 0,
+            beside: None,
         })
+    }
+
+    // Validate both lanes against the dry strip. A companion shares the
+    // leader's distance clock, but has independent foot heights and stride.
+    fn company(
+        &mut self,
+        pos: DVec2,
+        normal: DVec2,
+        key: &str,
+        floor: &impl Fn(DVec2) -> Option<f64>,
+        dogs: bool,
+        jog: bool,
+    ) {
+        let choice = keyed_random(key, "party");
+        if choice < 0.20 && jog {
+            self.pace = 2.35 + keyed_random(key, "run") * 0.68;
+            self.pause = 4. + keyed_random(key, "breath") * 4.;
+            return;
+        }
+        if choice > 0.84 {
+            return;
+        }
+        let gap = 0.94 + 0.23 * keyed_random(key, "gap");
+        for dx in [gap, -gap] {
+            if let Some(other) = Self::on_sand(pos + normal * dx, normal, key, floor) {
+                self.beside = Some(Box::new(Companion {
+                    offset: normal * dx,
+                    height: other.height,
+                    dog: dogs && choice < 0.46,
+                    key: format!("{key}-friend"),
+                    style: 0,
+                }));
+                break;
+            }
+        }
+    }
+
+    fn level(height: &[f64; SPAN + 1], along: f64) -> f64 {
+        let u = (along + HALF).clamp(0., SPAN as f64);
+        let j = (u as usize).min(SPAN - 1);
+        height[j] + (u - j as f64) * (height[j + 1] - height[j])
     }
 
     // Distance, heading and gait share the simulation pose time. Integrating
@@ -93,11 +144,9 @@ impl Stroll {
             a * a * (3.0 - 2.0 * a)
         };
         let along = sign * (distance - HALF);
-        let u = (along + HALF).clamp(0.0, SPAN as f64);
-        let j = (u as usize).min(SPAN - 1);
         Step {
             along,
-            y: self.height[j] + (u - j as f64) * (self.height[j + 1] - self.height[j]),
+            y: Self::level(&self.height, along),
             turn: sign * std::f64::consts::FRAC_PI_2 * (smooth(t - travel) - smooth(leg - t)),
             speed: self.pace * (t.min(left) / RAMP).min(1.0),
             odometer: count * SPAN as f64 + distance,
@@ -109,6 +158,7 @@ struct Visitor {
     pos: DVec2,
     y: f64,
     yaw: f32,
+    tilt: Option<Quat>,
     key: String,
     slot: usize,
     family: Family,
@@ -118,6 +168,11 @@ struct Visitor {
 }
 
 pub(crate) struct WaterLife {
+    beach_life: bool,
+    water_life: bool,
+    picnics: Arc<[crate::beach_life::Picnic]>,
+    dogs: bool,
+    jog: bool,
     coast: Option<Arc<eo_water::WaterData>>,
     inland: Option<Arc<eo_landmarks::InlandWater>>,
     park: Option<Arc<crate::park::Preview>>,
@@ -154,8 +209,13 @@ fn footing(p: DVec2, floor: &impl Fn(DVec2) -> Option<f64>) -> Option<f64> {
 }
 
 impl WaterLife {
-    pub fn new(world: &crate::World) -> Self {
+    pub fn new(world: &crate::World, water_life: bool, beach_life: bool, dogs: bool) -> Self {
         Self {
+            beach_life,
+            water_life,
+            picnics: world.beach_picnics.clone(),
+            dogs,
+            jog: false,
             coast: world.water.clone(),
             inland: world.inland_water.clone(),
             park: world.park.clone(),
@@ -200,6 +260,12 @@ impl WaterLife {
         if self.centre != Some(centre) {
             self.centre = Some(centre);
             self.near.clear();
+            if self.beach_life {
+                let m = &lib.meta.motion;
+                self.jog = (m.realistic_gait || m.npc_hero_gait)
+                    && (!m.jog_styles.is_empty() || m.jog_style.is_some());
+                self.place_picnics(lib, ground, DVec2::new(focus[0], focus[1]));
+            }
             // Include conflicting walks beyond the draw radius so a camera
             // cell change cannot decide which of two nearby walkers survives.
             let reach = ((VIEW + 3.0 * HALF + 2.0) / CELL).ceil() as i32;
@@ -233,10 +299,101 @@ impl WaterLife {
                     false,
                     &v.key,
                 );
+                if let Some(other) = s.beside.as_mut().filter(|c| !c.dog) {
+                    let (friend, _) = self.pool[v.slot.wrapping_add(1) % self.pool.len()];
+                    other.style = lib.meta.motion.pick_style(
+                        friend,
+                        s.pace,
+                        lib.meta.person_scale(friend) as f32,
+                        false,
+                        &other.key,
+                    );
+                }
                 true
             });
         }
         !self.near.is_empty()
+    }
+
+    fn place_picnics(&mut self, lib: &Library, ground: &Ground, centre: DVec2) {
+        let y = |p: DVec2| match ground {
+            Ground::Street(sw) => sw.carpet_y(p.x, p.y),
+            _ => {
+                let y = ground.y(p.x, p.y);
+                self.coast
+                    .as_ref()
+                    .map_or(y, |w| w.field.press_ground(p.x, p.y, y))
+            }
+        };
+        for picnic in self
+            .picnics
+            .iter()
+            .filter(|p| p.centre.distance_squared(centre) < (VIEW + 2. * CELL).powi(2))
+        {
+            let site = picnic.site;
+            let side = DVec2::from_angle(site.yaw);
+            let key = format!("beach-{}", site.seed);
+            let slot = hash_string(&key) as usize;
+            let arrival = keyed_random(&key, "arrival") * 0.85;
+            let mut add = |n: usize, p: DVec2, dir: DVec2, family: Family, cloth: bool| {
+                let key = format!("{key}-{n}");
+                let (base, rot) = if lib.has_motion_family(family) {
+                    let normal = glam::Vec3::new(
+                        (y(p - DVec2::X * 0.5) - y(p + DVec2::X * 0.5)) as f32,
+                        1.,
+                        (y(p - DVec2::Y * 0.5) - y(p + DVec2::Y * 0.5)) as f32,
+                    )
+                    .normalize();
+                    (
+                        y(p) + if cloth { 0.052 } else { 0.012 },
+                        Some(Quat::from_rotation_arc(glam::Vec3::Y, normal)),
+                    )
+                } else {
+                    (y(p) + if cloth { 0.04 } else { 0. }, None)
+                };
+                self.near.push(Visitor {
+                    pos: p,
+                    y: base,
+                    yaw: dir.x.atan2(dir.y) as f32,
+                    tilt: rot,
+                    slot: slot.wrapping_add(n),
+                    family: if rot.is_some() { family } else { Family::Idle },
+                    phase: keyed_random(&key, "phase"),
+                    key,
+                    arrival,
+                    stroll: None,
+                });
+            };
+            let relax = match site.seed % 7 {
+                0 => Family::LieBack,
+                2 => Family::LieSide,
+                4 => Family::LieStomach,
+                _ => Family::SitLounge,
+            };
+            let p = picnic.centre;
+            let look = picnic.sea;
+            // Leave the shade on the right clear. The middle of the cloth
+            // stays free of the existing backpack and the folded jacket.
+            add(0, p, look - side * 0.17, relax, true);
+            if site.seed % 4 != 0 {
+                add(
+                    1,
+                    p - side * (site.hw + 0.54),
+                    look + side * 0.46,
+                    Family::SitLounge,
+                    false,
+                );
+            }
+            if site.shade == 0 && site.seed % 5 == 0 {
+                add(
+                    2,
+                    p + side * (site.hw + 0.61),
+                    look - side * 0.62,
+                    Family::LieSide,
+                    false,
+                );
+            }
+        }
     }
 
     fn place(&mut self, p: DVec2, key: String, ground: &Ground, decks: Option<&Decks>) {
@@ -265,13 +422,23 @@ impl WaterLife {
                 .is_some_and(|w| w.field.beach_at(q.x, q.y) > 0.85)
         };
         let beach = inland.is_none() && sand(p);
-        if !beach && d < -16.0 {
+        if !beach && (!self.water_life || d < -16.0) {
             return;
         }
         // Keep the walking strip clear of stationary groups. The shoulder
         // samples of each route must be on exposed sand as well.
         let moving = beach && d >= -18.5;
         if beach && !moving && (d > -21.0 || keyed_random(&key, "attend") > 0.67) {
+            return;
+        }
+        if self.beach_life
+            && beach
+            && !moving
+            && self
+                .picnics
+                .iter()
+                .any(|s| s.centre.distance_squared(p) < 5.0 * 5.0)
+        {
             return;
         }
         let floor = |q: DVec2| {
@@ -315,6 +482,7 @@ impl WaterLife {
         let choice = keyed_random(&key, "activity");
         let arrival = keyed_random(&key, "arrival");
         let slot = hash_string(&key) as usize;
+        let (dogs, jog, enhanced) = (self.dogs, self.jog, self.beach_life);
         let mut add = |pos: DVec2,
                        y: f64,
                        dir: DVec2,
@@ -326,6 +494,7 @@ impl WaterLife {
                 pos,
                 y,
                 yaw: dir.x.atan2(dir.y) as f32,
+                tilt: None,
                 phase: keyed_random(&key, "phase"),
                 key,
                 slot: slot.wrapping_add(member),
@@ -335,7 +504,10 @@ impl WaterLife {
             });
         };
         if moving {
-            if let Some(stroll) = Stroll::on_sand(p, towards, &key, &floor) {
+            if let Some(mut stroll) = Stroll::on_sand(p, towards, &key, &floor) {
+                if enhanced {
+                    stroll.company(p, towards, &key, &floor, dogs, jog);
+                }
                 add(p, y, towards, Family::Idle, 0, Some(stroll));
             }
         } else if choice < (if beach { 0.30 } else { 0.46 })
@@ -373,6 +545,20 @@ impl WaterLife {
         }
     }
 
+    fn walk(
+        lib: &Library,
+        pool: usize,
+        person: &mut GpuAgent,
+        step: &Step,
+        style: usize,
+        phase: f64,
+    ) {
+        let motion = &lib.meta.motion;
+        let stride = (motion.walk_of(pool, style)[0] * person.scale).max(0.35);
+        person.anim = motion.walk_anim(style, step.odometer / f64::from(stride) + phase);
+        person.speed = step.speed as f32;
+    }
+
     pub fn append(
         &mut self,
         lib: &Library,
@@ -408,7 +594,7 @@ impl WaterLife {
                     position.x,
                     y,
                     position.y,
-                    Quat::from_rotation_y(yaw).to_array(),
+                    (v.tilt.unwrap_or(Quat::IDENTITY) * Quat::from_rotation_y(yaw)).to_array(),
                     family,
                     0.0,
                     &v.key,
@@ -422,14 +608,14 @@ impl WaterLife {
                 person
             };
             let mut person = pose(v.family, heading);
-            let action = if let Some((path, step)) = motion {
-                let motion = &lib.meta.motion;
-                let stride = (motion.walk_of(pool_idx, path.style)[0] * person.scale).max(0.35);
-                person.anim =
-                    motion.walk_anim(path.style, step.odometer / f64::from(stride) + v.phase);
-                person.speed = step.speed as f32;
+            let action = if let Some((path, step)) = &motion {
+                Self::walk(lib, pool_idx, &mut person, step, path.style, v.phase);
                 if step.speed > 0.0 {
-                    "walking"
+                    if step.speed > 2.2 {
+                        "jogging"
+                    } else {
+                        "walking"
+                    }
                 } else {
                     "watching"
                 }
@@ -449,11 +635,64 @@ impl WaterLife {
                     }
                     Family::Talk => "talking",
                     Family::Listen => "listening",
+                    Family::SitLounge => "seated",
+                    Family::LieBack | Family::LieSide | Family::LieStomach => "lounging",
                     _ => "watching",
                 }
             };
             self.drawn.push((action, person.pos));
+            let owner = out.len();
             out.push(person);
+            if let Some((path, step)) = &motion
+                && let Some(other) = path.beside.as_ref()
+            {
+                let q = position + other.offset;
+                let y = Stroll::level(&other.height, step.along);
+                let yaw = heading + 0.07 * (time as f32 * 1.1 + v.phase as f32 * 6.).sin();
+                if other.dog {
+                    let j = (step.along + HALF).clamp(0., SPAN as f64 - 1.) as usize;
+                    let pitch = (other.height[j + 1] - other.height[j]).atan() as f32
+                        * -step.turn.sin() as f32;
+                    let pos = glam::Vec3::new(q.x as f32, y as f32, q.y as f32);
+                    crate::corridor_life::append_leashed_dog(
+                        lib,
+                        owner,
+                        pos,
+                        Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch),
+                        step.speed,
+                        step.odometer,
+                        time + v.phase * 6.,
+                        out,
+                    );
+                    if out.len() > owner + 1 {
+                        self.drawn.push(("dog", pos.to_array()));
+                    }
+                } else {
+                    let slot = v.slot.wrapping_add(1);
+                    let (pool, model) = self.pool[slot % self.pool.len()];
+                    let mut friend = make_visitor(
+                        lib,
+                        pool,
+                        model,
+                        q.x,
+                        y,
+                        q.y,
+                        Quat::from_rotation_y(yaw).to_array(),
+                        Family::Idle,
+                        0.,
+                        &other.key,
+                        time,
+                        1. - v.phase,
+                        1.,
+                    );
+                    Self::walk(lib, pool, &mut friend, step, other.style, 1. - v.phase);
+                    if let Some(g) = lib.generator {
+                        friend.color = g.park(slot);
+                    }
+                    self.drawn.push((action, friend.pos));
+                    out.push(friend);
+                }
+            }
         }
     }
 }
@@ -478,6 +717,11 @@ mod tests {
             bake_ms: 0.0,
         };
         WaterLife {
+            water_life: true,
+            beach_life: false,
+            picnics: Arc::from([]),
+            dogs: false,
+            jog: false,
             coast: Some(Arc::new(eo_water::WaterData {
                 field,
                 field_from_cache: false,
@@ -491,6 +735,90 @@ mod tests {
             drawn: vec![],
         }
     }
+
+    #[test]
+    fn beach_life_emits_grounded_groups_on_the_golden_gate_shore() {
+        use eo_agents::library::{CookOptions, PeopleSource};
+
+        let people = PeopleSource::from_env();
+        if matches!(people, PeopleSource::Off) {
+            eprintln!("beach life needs the optional people library, skipped");
+            return;
+        }
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let lib = Library::load_opts(
+            &paths.repo_root,
+            Some(&eo_assets::default_cache_dir()),
+            &people,
+            CookOptions {
+                more_idles: true,
+                realistic_gait: true,
+                lounge_motions: true,
+                creatures: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let water = Arc::new(eo_water::load(&paths.repo_root, None).unwrap());
+        let ground = Ground::Elevation(Arc::new(eo_data::ElevationGrid::load(&paths).unwrap()));
+        let mut life = coast();
+        life.coast = Some(water.clone());
+        life.beach_life = true;
+        life.water_life = false;
+        life.dogs = true;
+        life.picnics = crate::beach_life::picnics(&water.field, |x, z| {
+            Some(water.field.press_ground(x, z, ground.y(x, z)))
+        })
+        .into();
+        let mut kinds = std::collections::BTreeSet::new();
+        let scale = eo_water::ground_scale();
+        for (x, z) in [
+            (-3740., -2949.),
+            (-3258., -3059.),
+            (-2796., -3118.),
+            (-5660., -1705.),
+            (-362., -3156.),
+            (-4094., -3022.),
+        ] {
+            let eye = [x * scale, z * scale, 2.];
+            life.prepare(Some(&lib), &ground, None, eye, 14.);
+            for t in [0., 4., 11.] {
+                let mut drawn = Vec::new();
+                life.append(&lib, eye, t, 14., &mut drawn);
+                assert!(
+                    !life.visitors().is_empty(),
+                    "no beach visitors near {x}, {z}"
+                );
+                for &(action, [x, y, z]) in life.visitors() {
+                    kinds.insert(action);
+                    let (x, z) = (f64::from(x), f64::from(z));
+                    let sand = water.field.press_ground(x, z, ground.y(x, z));
+                    assert!(
+                        (sand - f64::from(y)).abs() < 0.10,
+                        "{action} at {x}, {z} off ground {y} vs {sand}"
+                    );
+                    assert!(water.field.signed_at(x, z) < -6.9);
+                }
+                assert!(
+                    drawn.iter().all(|person| person
+                        .rot
+                        .iter()
+                        .chain(&person.pos)
+                        .all(|x| x.is_finite()))
+                );
+            }
+        }
+        assert!(kinds.contains("walking"), "{kinds:?}");
+        if lib.has_motion_family(Family::SitLounge) {
+            assert!(kinds.contains("seated"), "{kinds:?}");
+        }
+        if lib.creature(eo_agents::creatures::BULLDOG.name).is_some() {
+            assert!(kinds.contains("dog"), "{kinds:?}");
+        }
+        assert!(!life.prepare(Some(&lib), &ground, None, [0.; 3], 2.));
+        assert!(life.visitors().is_empty());
+    }
+
     #[test]
     fn water_life_only_uses_dry_supported_views() {
         let mut life = coast();
@@ -580,6 +908,28 @@ mod tests {
         let after = walk.at(leg + 1e-4);
         assert!((before.turn - after.turn).abs() < 1e-6);
         assert!((before.along - after.along).abs() < 1e-6);
+    }
+
+    #[test]
+    fn companions_use_their_own_footing_and_stay_together_on_the_return() {
+        let floor = |p: DVec2| Some(1.0 + 0.06 * p.x + 0.04 * p.y);
+        let mut s = Stroll::on_sand(DVec2::ZERO, DVec2::X, "pair", &floor).unwrap();
+        let key = (0..100)
+            .map(|i| anchor(i, 0).0)
+            .find(|k| keyed_random(k, "party") < 0.8)
+            .unwrap();
+        s.company(DVec2::ZERO, DVec2::X, &key, &floor, false, false);
+        let other = s.beside.as_ref().unwrap();
+        for frame in 0..1200 {
+            let step = s.at(frame as f64 / 20.);
+            let q = DVec2::Y * step.along + other.offset;
+            assert!((Stroll::level(&other.height, step.along) - floor(q).unwrap()).abs() < 1e-8);
+            assert!((q.distance(DVec2::Y * step.along) - 1.).abs() < 0.2);
+        }
+        let narrow = |p: DVec2| (p.x.abs() < 0.5).then_some(1.);
+        let mut solo = Stroll::on_sand(DVec2::ZERO, DVec2::X, &key, &narrow).unwrap();
+        solo.company(DVec2::ZERO, DVec2::X, &key, &narrow, true, false);
+        assert!(solo.beside.is_none());
     }
 
     #[test]

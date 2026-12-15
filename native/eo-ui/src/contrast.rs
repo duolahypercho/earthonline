@@ -28,6 +28,13 @@ pub fn max_surround(text: f64, min: f64) -> f64 {
     (text + 0.05) / min - 0.05
 }
 
+/// Luminance of the SDR preview written next to an HDR still. Above
+/// three quarters of SDR white the curve rolls smoothly toward white.
+pub fn preview_luminance(y: f32) -> f32 {
+    let excess = (y - 0.75).max(0.0);
+    y.min(0.75) + excess / (1.0 + 4.0 * excess)
+}
+
 /// The standard normal's cumulative distribution, 0.5 erfc(-x / sqrt 2), with the same
 /// Abramowitz and Stegun 7.1.26 erfc the UI shader uses (ui.wgsl `erfc_approx`).
 pub fn gauss_cdf(x: f64) -> f64 {

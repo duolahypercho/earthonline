@@ -426,6 +426,10 @@ struct MergeParams {
     pad: u32,
 }
 
+// Four counter words, then one 32-bit occupancy summary and 1024
+// candidate bits for each periodic X and Z bin. See rt_candidates.
+const MERGED_COUNT_WORDS: u64 = 4 + 2 * 128 * (1 + FRAME_LIGHT_CAP as u64 / 32);
+
 const MERGE_WGSL: &str = r#"
 struct RtDynLight {
     pos: vec3<f32>,
@@ -454,15 +458,41 @@ struct MergeParams {
 @group(0) @binding(4) var<storage, read_write> dst_lights: array<RtDynLight>;
 @group(0) @binding(5) var<storage, read_write> dst_count: array<atomic<u32>>;
 
+// Each axis has 128 periodic 16 m bins. A bin holds a mask of nonempty
+// words followed by one bit per slot of the merged list in its original
+// order. A wrap can only admit more candidates. No frame-to-frame state.
+fn bin_light(index: u32, l: RtDynLight) {
+    // Includes the night-time 1.42x range extension and FP roundoff.
+    let reach = abs(l.range) * 1.5 + 0.125;
+    let word = index >> 5u;
+    for (var axis = 0u; axis < 2u; axis++) {
+        let p = l.pos[axis * 2u];
+        var lo = 0;
+        var count = 128;
+        if (reach < 1024. && abs(p) < 1048576.) {
+            lo = i32(floor((p - reach) / 16.));
+            count = min(128, i32(floor((p + reach) / 16.)) - lo + 1);
+        }
+        for (var j = 0; j < count; j++) {
+            let bin = axis * 128u + (u32(lo + j) & 127u);
+            let base = 4u + bin * 33u;
+            atomicOr(&dst_count[base], 1u << word);
+            atomicOr(&dst_count[base + 1u + word], 1u << (index & 31u));
+        }
+    }
+}
+
 @compute @workgroup_size(64)
 fn merge_dyn(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     let n = min(params.dyn_count, params.cap);
     if (i == 0u) {
         atomicStore(&dst_count[0], n);
+        atomicStore(&dst_count[1], 0x524c4731u);
     }
     if (i < n) {
         dst_lights[i] = dyn_lights[i];
+        bin_light(i, dyn_lights[i]);
     }
 }
 
@@ -495,6 +525,7 @@ fn merge_src(@builtin(global_invocation_id) gid: vec3<u32>) {
     let out_i = atomicAdd(&dst_count[0], 1u);
     if (out_i < params.cap) {
         dst_lights[out_i] = l;
+        bin_light(out_i, l);
     }
 }
 "#;
@@ -519,9 +550,10 @@ impl RtDynamicLightsGpu {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let merged_count = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let merged_count = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt-merged-local-count"),
-            contents: bytemuck::cast_slice(&[0u32; 4]),
+            size: MERGED_COUNT_WORDS * 4,
+            mapped_at_creation: false,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         });
         let dyn_lights = device.create_buffer(&wgpu::BufferDescriptor {
@@ -637,6 +669,7 @@ impl RtDynamicLightsGpu {
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
 
+        enc.clear_buffer(&self.merged_count, 0, None);
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("rt-dynamic-lights-merge"),
             timestamp_writes: ts.map(|(q, slot)| wgpu::ComputePassTimestampWrites {

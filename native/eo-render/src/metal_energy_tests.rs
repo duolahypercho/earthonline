@@ -1340,16 +1340,17 @@ fn stable_shadows_gpu_track_the_same_receiver_through_both_splits() {
         near: GAME_NEAR_M as f64, far: GAME_FAR_M as f64,
     };
     let [a, b, c] = fit_cascades(&cam, [0., 0., 1.], MAP_SIZE);
-    let source = |stable_shadows| {
+    let source = |stable_shadows, fast: bool, contact: bool| {
         let features = ShaderFeatures { stable_shadows, soft_shadows: true, ..ShaderFeatures::NONE };
         let light = with_shader_features(features, || sf_select(crate::wgsl!("look_light.wgsl")));
         let mut src = crate::look::shadow_wgsl(crate::look::ShadowLevels::Full);
-        for line in features.wgsl().lines().filter(|l| l.starts_with("const PS_")) {
+        src += &format!("fn transport_fast() -> bool {{ return {fast}; }}\nconst CONTACT_HARDENING = {contact};\n");
+        for line in features.wgsl().lines().filter(|l| l.starts_with("const PS_") || l.starts_with("const SF_Z_STABILIZE:")) {
             src.push_str(line);
             src.push('\n');
         }
         let common = crate::wgsl!("look_common.wgsl");
-        for name in ["lk_smooth", "lk_lx_on"] {
+        for name in ["lk_smooth", "lk_lx_on", "transport_enabled"] {
             let start = common.find(&format!("fn {name}(")).unwrap();
             let end = start + common[start..].find("\n}").unwrap() + 2;
             src.push_str(&common[start..end]);
@@ -1368,8 +1369,8 @@ const SF_SOFT_SHADOWS = true;
 const SF_RT_SHADOWS = false;
 const SF_PHOTOREAL = false;
 struct MeterLook {
-    key_dir: vec4f, cam_pos: vec4f, cam_fwd: vec4f, ao_params: vec4f, lx: array<vec4f, 1>,
-    cascade_bias: array<vec4f, 3>, cascade_vp: array<mat4x4f, 3>, cascade_split: vec4f,
+    key_dir: vec4f, cam_pos: vec4f, cam_fwd: vec4f, ao_params: vec4f, lx: array<vec4f, 28>,
+    cascade_bias: array<vec4f, 3>, cascade_vp: array<mat4x4f, 3>, cascade_split: vec4f, shadow_tint: vec4f,
 }
 struct MeterFrame { view_proj: mat4x4f, copy_step: vec4f }
 var<private> look: MeterLook;
@@ -1406,6 +1407,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     look.ao_params.y = .001;
     look.cascade_split = SPLIT;
     look.lx[0].x = bitcast<f32>(LX_BIT_CASCADE_BLEND);
+    look.lx[27].y = select(0., 64., CONTACT_HARDENING);
     var dx = 0.;
     var depth = 15.;
     if (id.y < 4u) {
@@ -1446,8 +1448,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         }
         Err(e) => panic!("{e}"),
     };
-    let (off, contact_off) = shadow_strip(&ctx, source(false));
-    let (on, contact_on) = shadow_strip(&ctx, source(true));
+    let (off, contact_off) = shadow_strip(&ctx, source(false, false, false));
+    let (on, contact_on) = shadow_strip(&ctx, source(true, false, false));
+    let reference = shadow_strip(&ctx, source(true, false, true));
+    let fast = shadow_strip(&ctx, source(true, true, true));
+    for (a, b) in reference.0.iter().chain(&reference.1).zip(fast.0.iter().chain(&fast.1)) {
+        assert!(a.iter().zip(b).all(|(x,y)| (x-y).abs() <= 1e-6), "nearest blocker {a:?} {b:?}");
+    }
     let jumps = |samples: &[[f32; 8]]| {
         let mut worst = [0.0f32; 3];
         for (i, v) in samples.iter().enumerate() {

@@ -58,14 +58,35 @@ def cook(folder, objects, clusters, pages):
             copies = u64(data, pos + 8)
             check(0 < copies <= 2048, "invalid kit corner copy count")
             pos += 16 + 20 * copies
+        shared = pos < len(data) - 32 and u64(data, pos) == 2**64 - 3
+        if shared:
+            pos += 8
+        packets = []
+        if not shared and pos < len(data) - 32 and u64(data, pos) == 2**64 - 2:
+            pos += 8
+            packet_pages = max((row[12]+1 for row in rows if row[12] != PINNED), default=0)
+            check(packet_pages <= clusters, "invalid packet page count")
+            for i in range(1 + packet_pages):
+                words = u64(data, pos)
+                pos += 8
+                check(0 < 4*words <= (pinned if i == 0 else PAGE_BYTES), "bad packet size")
+                indices = data[pos:pos + 4*words]
+                pos += 4*words
+                vertices = u64(data, pos)
+                pos += 8 + 20*vertices
+                check(0 < vertices <= words and pos <= len(data)-32 and
+                      all(j < vertices for j, in struct.iter_unpack("<I", indices)),
+                      "invalid packet vertex")
+                packets.append(4*words)
         sizes = []
         while pos < len(data) - 32:
             size = 4 * u64(data, pos)
-            check(0 < size <= PAGE_BYTES and size % 12 == 0, "bad page size")
+            check(0 < size <= PAGE_BYTES and size % (4 if shared else 12) == 0, "bad page size")
             sizes.append(size)
             pos += 8 + size
         check(pos == len(data) - 32 and len(rows) == clusters, "bad cook layout")
         if len(sizes) == pages:
+            check(not packets or packets == [pinned, *sizes], "packet range mismatch")
             found.append((rows, pinned, sizes))
     check(len(found) <= 1, "ambiguous cooks, specify --cache FILE")
     return found[0] if found else None
@@ -78,7 +99,9 @@ def load_roster(folder, c):
     stat, pages, objects = r["static_clusters"], r["static_pages"], r["static_objects"]
     check(banks in (0, 16) and all(type(v) is int and 0 <= v <= 400000 for v in (stat, pages, objects)),
           "invalid static roster")
-    check(r["cluster_capacity"] == stat + 128*banks and r["page_capacity"] == pages + 13*banks,
+    nodes, slots = r.get("bank_clusters", 128), r.get("bank_pages", 13)
+    check((nodes, slots) in ((128, 13), (176, 61)), "invalid bank dimensions")
+    check(r["cluster_capacity"] == stat + nodes*banks and r["page_capacity"] == pages + slots*banks,
           "incorrect bank capacity")
     check(r["sample_stride"] == (r["cluster_capacity"] + MAX_SAMPLES - 1)//MAX_SAMPLES,
           "wrong sample stride")
@@ -105,15 +128,15 @@ def load_roster(folder, c):
         return None
     rows, pinned, sizes = static
     used_objects = {row[3] for row in rows}
-    rows = rows + [None]*(128*banks)
-    sizes = sizes + [0]*(13*banks)
+    rows = rows + [None]*(nodes*banks)
+    sizes = sizes + [0]*(slots*banks)
     used_banks = set()
     for a in active:
         bank, obj, key = a["bank"], a["object"], a["cache"]
         check(0 <= bank < banks and bank not in used_banks and obj not in used_objects,
               "duplicate kit bank or object")
         check(a["first_serial"] <= c["consumed_serial"], "future bank assignment")
-        check(0 < a["clusters"] <= 128 and 0 <= a["pages"] <= 13, "oversized bank")
+        check(0 < a["clusters"] <= nodes and 0 <= a["pages"] <= slots, "oversized bank")
         used_banks.add(bank)
         used_objects.add(obj)
         base = folder.parent if folder.is_file() else folder
@@ -122,8 +145,8 @@ def load_roster(folder, c):
             return None
         parts, cost, lengths = local
         check(cost <= 128*128*12, "overflowing kit pinned range")
-        start = stat + 128*bank
-        page_base = pages + 13*bank
+        start = stat + nodes*bank
+        page_base = pages + slots*bank
         sizes[page_base:page_base+len(lengths)] = lengths
         for i, part in enumerate(parts):
             row = list(part)
@@ -132,6 +155,9 @@ def load_roster(folder, c):
             if row[12] != PINNED:
                 check(row[12] < len(lengths), "missing detail page in bank")
                 row[12] += page_base
+            if row[13]:
+                check(i + 1 < row[13] <= len(parts), "bad parent id in bank")
+                row[13] += start
             rows[start+i] = row
     return rows, pinned + banks*128*128*12, sizes
 
@@ -165,7 +191,10 @@ def camera(doc, frame, height):
 def counters(c, mesh, previous, unsupported):
     visible, fine, coarse, fallback = (c[k] for k in ("visible", "fine", "coarse", "fallback"))
     check(visible == fine + coarse and fallback <= coarse, "inconsistent selection totals")
-    check(visible <= c.get("clusters", visible) and visible <= c["triangles"], "bad visible count")
+    splits = c.get("groups_refined", 0)
+    check(0 <= c.get("groups_drawn", 0) <= coarse and splits >= 0, "invalid hierarchy counts")
+    check(visible + splits <= c.get("clusters", visible) and visible <= c["triangles"], "bad visible count")
+    check(c.get("source_triangles", c["triangles"]) >= c["triangles"], "invalid triangle reduction")
     stats = dict(c)
     for new, old in [("bytes_streamed", "uploaded_bytes"), ("slot_bytes", "page_bytes"),
                      ("gpu_buffer_bytes", "buffer_bytes")]:
@@ -195,8 +224,11 @@ def counters(c, mesh, previous, unsupported):
         check(c["uploaded_pages"] <= min(4, slots, c["missing_pages"], r), "upload budget")
         hits = c["requested_pages"] - c["missing_pages"]
         check(hits <= min(r, slots), "too many page hits")
-        check(hits <= c["fine"], "more page hits than fine clusters")
+        check(hits <= c["fine"] + splits, "too many refinement hits")
         check(c["missing_pages"] <= fallback, "more missing pages than fallback clusters")
+    # Exact faces use one word in the shared layout. Simplified faces still use three.
+    shared = stats.get("shared_geometry", False)
+    unit = 4 if shared else 12
     if "bytes_streamed" in stats:
         b = stats["bytes_streamed"]
         if "evicted_pages" in c:
@@ -205,16 +237,16 @@ def counters(c, mesh, previous, unsupported):
                   "invalid eviction history")
             # Every copy either still occupies one slot or has been retired.
             copies = r + evicted
-            check(12*copies <= b <= PAGE_BYTES*copies, "impossible lifetime copy volume")
+            check(unit*copies <= b <= PAGE_BYTES*copies, "impossible lifetime copy volume")
             if "evicted_pages" in previous:
                 elapsed = c["submitted_serial"] - previous["submitted_serial"]
                 new = copies - previous["evicted_pages"] - previous["resident_pages"]
                 check(c["uploaded_pages"] <= new <= 4 * elapsed, "impossible lifetime copy count")
-        check(b % 12 == 0 and b >= 12*peak, "invalid cumulative index bytes")
+        check(b % unit == 0 and b >= unit*peak, "invalid cumulative index bytes")
         if "bytes_streamed" in previous and "uploaded_pages" in c:
             delta = b - previous["bytes_streamed"]
             uploads = c["uploaded_pages"]
-            minimum = sum(sorted(v for v in mesh[2] if v)[:uploads]) if mesh else 12 * uploads
+            minimum = sum(sorted(v for v in mesh[2] if v)[:uploads]) if mesh else unit * uploads
             check(delta >= minimum, "new uploads missing from streamed bytes")
             before = previous.get("submitted_serial")
             after = c.get("submitted_serial")
@@ -233,8 +265,26 @@ def counters(c, mesh, previous, unsupported):
                 check(b <= sum(sorted(mesh[2], reverse=True)[:r]), "too many bytes without eviction")
     if mesh and "pinned_index_bytes" in stats:
         check(stats["pinned_index_bytes"] == mesh[1], "wrong pinned index bytes")
+    extra = 0
+    if "vertex_capacity_bytes" in stats:
+        for k in ("pinned_vertex_bytes", "vertex_capacity_bytes", "assembled_index_bytes",
+                  "vertex_bytes_streamed"):
+            check(type(stats.get(k)) is int and stats[k] >= 0, "invalid " + k)
+        streamed = stats["vertex_bytes_streamed"]
+        if shared:
+            check(streamed == stats["pinned_vertex_bytes"] == stats["vertex_capacity_bytes"] == 0,
+                  "shared geometry duplicated vertices")
+        else:
+            check(stats["pinned_vertex_bytes"] + 5*slots*PAGE_BYTES <= stats["vertex_capacity_bytes"],
+                  "vertex residency exceeds capacity")
+            minimum = 20*(r + stats.get("evicted_pages", 0))
+            check(streamed % 20 == 0 and minimum <= streamed <= 5*stats["bytes_streamed"],
+                  "impossible vertex upload volume")
+        check(streamed >= previous.get("vertex_bytes_streamed", 0), "vertex uploads decreased")
+        check(12*c["triangles"] <= stats["assembled_index_bytes"], "output range overflow")
+        extra = stats["vertex_capacity_bytes"] + stats["assembled_index_bytes"]
     if "gpu_buffer_bytes" in stats:
-        check(stats["gpu_buffer_bytes"] >= slots*PAGE_BYTES + stats.get("pinned_index_bytes", 0),
+        check(stats["gpu_buffer_bytes"] >= extra + slots*PAGE_BYTES + stats.get("pinned_index_bytes", 0),
               "GPU footprint below index allocation")
     for k in ("peak_resident_pages", "bytes_streamed"):
         if k in stats and k in previous:
@@ -245,14 +295,15 @@ def selections(c, mesh, scale, unsupported):
     samples = c.get("visible_samples", c.get("samples", []))
     if not samples:
         if "visible_samples" in c or "samples" in c:
-            check(c["visible"] == 0, "empty sample list for visible geometry")
+            check(c["visible"] + c.get("groups_refined", 0) == 0, "empty sample list for visible geometry")
         unsupported.update(["camera reprojection", "within-object mix", "draw replay"])
         return None
     capacity = c.get("roster", {}).get("cluster_capacity", c.get("clusters", len(samples)))
     stride = (capacity + MAX_SAMPLES - 1) // MAX_SAMPLES
     check(stride > 0, "empty cook with samples")
     full = stride == 1
-    check(len(samples) <= c["visible"] and (not full or len(samples) == c["visible"]),
+    total = c["visible"] + c.get("groups_refined", 0)
+    check(len(samples) <= total and (not full or len(samples) == total),
           "missing or surplus visible samples")
     if not full:
         unsupported.add("complete counts (sampled)")
@@ -263,7 +314,9 @@ def selections(c, mesh, scale, unsupported):
     requests = {}
     priority = {}
     levels = defaultdict(set)
-    triangles = 0
+    triangles = source = groups = 0
+    splits = set()
+    parents = set()
     kit_start = c.get("roster", {}).get("static_clusters", math.inf)
     kit_count = Counter()
     errors = []
@@ -276,14 +329,14 @@ def selections(c, mesh, scale, unsupported):
         check(i not in seen and type(i) is int and type(obj) is int and i >= 0 and i % stride == 0,
               "duplicate or invalid sample id")
         seen.add(i)
-        check(level in ("pinned", "fallback", "coarse", "fine"), "unknown detail level")
+        check(level in ("pinned", "fallback", "coarse", "fine", "split"), "unknown detail level")
         counts[level] += 1
         levels[obj].add(level)
         err = s["error_px"]
         check(math.isfinite(err) and err >= 0, "invalid error")
         errors.append(err)
         expect = "pinned" if err == 0 else "coarse" if err <= 1 else "detail"
-        observed = "detail" if level in ("fine", "fallback") else level
+        observed = "detail" if level in ("fine", "fallback", "split") else level
         check(expect == observed, f"cluster {i} violates 1 px selection rule")
         if not mesh:
             continue
@@ -293,13 +346,28 @@ def selections(c, mesh, scale, unsupported):
         check(obj == row[3] and s["min"] == list(lo) and s["max"] == list(hi),
               f"wrong cook or mismatched bounds for cluster {i}")
         check((page == PINNED) == (level == "pinned"), f"wrong pinned classification {i}")
-        drawn = (row[11] if level == "fine" else row[9]) // 3
-        triangles += drawn
-        if i >= kit_start:
+        parent, children, original = row[13:16]
+        if parent:
+            check(i < parent-1 < len(mesh[0]) and mesh[0][parent-1] is not None,
+                  "invalid parent address")
+            group = mesh[0][parent-1]
+            check(group[3] == obj and group[14] and group[7] > row[7], "invalid parent")
+            parents.add(parent-1)
+        if level == "split":
+            check(children > 0, "split leaf")
+            splits.add(i)
+        else:
+            check(not children or level in ("coarse", "fallback"), "invalid group draw")
+            groups += int(children > 0)
+            drawn = (row[11] if level == "fine" else row[9]) // 3
+            covered = max(original, row[9], row[11]) // 3
+            triangles += drawn
+            source += covered
+        if i >= kit_start and level != "split":
             kit_count["kit_visible"] += 1
             kit_count["kit_fine"] += int(level == "fine")
             kit_count["kit_triangles"] += drawn
-            kit_count["kit_source_triangles"] += max(row[9], row[11]) // 3
+            kit_count["kit_source_triangles"] += covered
         if page == PINNED:
             continue
         check(page < len(mesh[2]), "invalid page id")
@@ -308,16 +376,22 @@ def selections(c, mesh, scale, unsupported):
         if not math.isclose(err, expected, rel_tol=1e-4, abs_tol=0.0001):
             worst = max(worst, (abs(err-expected),
                          f"cluster {i} recorded {err:.4f} px expected {expected:.4f} px"))
-        if level in ("fine", "fallback"):
-            check(requests.setdefault(page, level) == level, "same page resident and absent")
+        if level in ("fine", "fallback", "split"):
+            resident = level != "fallback"
+            check(requests.setdefault(page, resident) == resident, "same page resident and absent")
             priority[page] = max(priority.get(page, 0), err)
     check(not worst[0], "stale or mismatched camera telemetry, " + worst[1])
+    check(parents.intersection(seen) <= splits, "parent and child both drawn")
     if full:
+        check(counts["split"] == c.get("groups_refined", 0), "split count mismatch")
         check(counts["fine"] == c["fine"] and counts["fallback"] == c["fallback"],
               "sample/summary count mismatch")
         if "max_error_px" in c:
             check(abs(max(errors) - c["max_error_px"]) < 0.0006, "peak error mismatch")
         if mesh:
+            check(parents <= splits, "child without refined parent")
+            check(groups == c.get("groups_drawn", 0), "group draw count mismatch")
+            check(source == c.get("source_triangles", source), "source triangle count mismatch")
             check(triangles == c["triangles"], "triangle count mismatch")
             if "roster" in c:
                 for key in ("kit_visible", "kit_fine", "kit_triangles", "kit_source_triangles"):
@@ -333,7 +407,7 @@ def selections(c, mesh, scale, unsupported):
                 check(sum(mesh[2][p] for p in ranked[:n]) == c["bytes_streamed"],
                       "cold upload byte count mismatch")
             # The GPU sees the old slots, the CPU reports residency after uploads.
-            hits = sum(v == "fine" for v in requests.values())
+            hits = sum(requests.values())
             check(hits <= c.get("slots", math.inf), "too many fine pages")
             if "missing_pages" in c:
                 check(len(requests) - hits == c["missing_pages"], "page miss replay mismatch")
@@ -396,6 +470,8 @@ def validate(path, args):
             checked += int(n > 0)
         for key in ("kit_objects", "kit_tiles", "kit_switches", "kit_visible", "kit_fine",
                     "kit_parent_triangles", "kit_source_triangles", "kit_triangles", "evicted_pages",
+                    "groups_refined", "groups_drawn", "source_triangles",
+                    "vertex_capacity_bytes", "pinned_vertex_bytes", "assembled_index_bytes", "vertex_bytes_streamed",
                     "visible", "fine", "coarse", "triangles", "requested_pages", "missing_pages", "uploaded_pages",
                     "fallback", "resident_pages", "peak_resident_pages", "bytes_streamed", "gpu_buffer_bytes"):
             if key in stats:

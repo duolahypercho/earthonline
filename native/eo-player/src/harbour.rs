@@ -315,9 +315,6 @@ impl Sea {
         if g.len() >= 9 {
             retired.extend(g.extract_if(|&q, _| q < now - 2 || q > now + 6).filter_map(|(_, grid)| grid));
         }
-        // The current grid has already been sampled as the second half
-        // of the previous pair. Only predict work for future lattice times.
-        let recent = if k > now { g.get(&now).cloned().flatten() } else { None };
         g.insert(k, None);
         drop(g);
         let me = self.clone();
@@ -326,14 +323,19 @@ impl Sea {
             .spawn(move || {
                 drop(retired);
                 let grid = Arc::new(me.field.grid(k as f64 * SEA_STEP_S));
-                if let Some(old) = recent {
-                    grid.warm_from(&old);
-                }
                 // A camera cut can retire this request before it finishes.
-                if let Some(slot @ None) = me.grids.lock().unwrap().get_mut(&k) {
-                    *slot = Some(grid);
-                }
+                let previous = {
+                    let mut active = me.grids.lock().unwrap();
+                    if let Some(slot @ None) = active.get_mut(&k) {
+                        *slot = Some(grid.clone());
+                        if k > now + 1 { active.get(&now).and_then(Clone::clone) } else { None }
+                    } else {
+                        None
+                    }
+                };
                 me.ready.notify_all();
+                // Only predict columns for a future grid, after publication.
+                if let Some(previous) = previous { grid.warm_from(&previous); }
             })
             .expect("spawn sea grid");
     }
@@ -382,6 +384,54 @@ pub struct SeaAt {
     a: Arc<SeaGrid>,
     b: Arc<SeaGrid>,
     f: f64,
+}
+
+/// The six first-order heights at each end of the current sea interval.
+/// A weak grid reference distinguishes a changed sea at the same time
+/// without retaining its retired wave data.
+#[derive(Default)]
+struct GridHeights {
+    grid: std::sync::Weak<SeaGrid>,
+    heights: [f64; 6],
+}
+
+/// One per mooring. Only the wave readings are fixed between grid changes.
+/// The height interpolation, tide and fitted attitude still run every frame.
+#[derive(Default)]
+pub struct MooringSamples {
+    berth: Option<Moored>,
+    a: GridHeights,
+    b: GridHeights,
+}
+
+impl MooringSamples {
+    /// Read the same six points as `float_pose_with`. Only the first-order
+    /// inverse samples each endpoint independently before interpolation.
+    pub fn pose(&mut self, sea: &SeaAt, m: &Moored, sea_y: f64, how: Inverse) -> (DVec3, DQuat) {
+        if how != Inverse::FirstOrder {
+            return float_pose_with(m, sea_y, |x, z| Some(sea.sample_with(x, z, how).height)).unwrap();
+        }
+        if self.b.grid.as_ptr() == Arc::as_ptr(&sea.a) {
+            std::mem::swap(&mut self.a, &mut self.b);
+        }
+        let moved = self.berth.as_ref() != Some(m);
+        let read_a = moved || self.a.grid.as_ptr() != Arc::as_ptr(&sea.a);
+        let read_b = moved || self.b.grid.as_ptr() != Arc::as_ptr(&sea.b);
+        let mut points = self.a.heights.iter_mut().zip(&mut self.b.heights);
+        let pose = float_pose_with(m, sea_y, |x, z| {
+            let (a, b) = points.next().unwrap();
+            if read_a || read_b {
+                let shore = sea.sea.shore(x, z);
+                if read_a { *a = sea.a.sample_with(x, z, shore, how).height; }
+                if read_b { *b = sea.b.sample_with(x, z, shore, how).height; }
+            }
+            Some(*a + (*b - *a) * sea.f)
+        }).unwrap();
+        if read_a { self.a.grid = Arc::downgrade(&sea.a); }
+        if read_b { self.b.grid = Arc::downgrade(&sea.b); }
+        if moved { self.berth = Some(*m); }
+        pose
+    }
 }
 
 impl SeaAt {
@@ -463,7 +513,7 @@ pub fn float_pose(sea: &Arc<Sea>, m: &Moored, sea_y: f64, t: f64) -> (DVec3, DQu
 }
 
 /// `float_pose` from whatever reads the sea's height (None: not yet built).
-pub fn float_pose_with(m: &Moored, sea_y: f64, height: impl Fn(f64, f64) -> Option<f64>) -> Option<(DVec3, DQuat)> {
+pub fn float_pose_with(m: &Moored, sea_y: f64, mut height: impl FnMut(f64, f64) -> Option<f64>) -> Option<(DVec3, DQuat)> {
     let yaw = DQuat::from_rotation_y(m.yaw());
     let centre = DVec3::new(m.pos[0], sea_y, m.pos[1]);
     let pts = m.hull.points();

@@ -11,8 +11,8 @@
 //!
 //! Architecture matches `dolores_visitors.rs`:
 //! - Gated cleanly by `--no-corridor-life` (`eo_agents::corridor_life::enabled()`).
-//! - Fast O(1) `active_near(focus)` guard skips all work outside the 5 corridors
-//!   (0 CPU/GPU cost on Folsom/Castro/Geary-west benches and elsewhere in SF).
+//! - `active_near(focus)` limits placement to the surveyed corridors. Ahead
+//!   of a crossing, a worker warms street surfaces along the walking paths.
 //! - Every person queries exact walkable deck surfaces (`Decks::top`, covering
 //!   Ferry Plaza / quay aprons, `@filbert-steps` `promenade_surfaces` treads
 //!   and landings, and elevated Fillmore Street Bridge sidewalks with an
@@ -34,7 +34,7 @@ use eo_agents::library::Library;
 use eo_agents::motion::Family;
 use eo_agents::{CLIP_IDLE, CLIP_PHONE, CLIP_TALK, GpuAgent};
 use eo_sim::output::HeldPropKind;
-use glam::{Quat, Vec3};
+use glam::{DVec2, Quat, Vec3};
 
 /// Corridor activation centres in 1:1 surveyed metres (scaled by `groundscale::plan`).
 const EMBARCADERO_CENTER_RAW: [f64; 2] = [2265.0, -1910.0];
@@ -220,22 +220,174 @@ fn within(focus: [f64; 3], center_raw: [f64; 2], radius_m: f64) -> bool {
     (focus[0] - c[0]).hypot(focus[1] - c[1]) <= r
 }
 
-/// Fast O(1) check used by `AgentRuntime::pump` to skip all curated neighborhood
-/// street-life work outside the 10 surveyed SF corridors or when `--no-corridor-life` is set.
-pub fn active_near(focus: [f64; 3]) -> bool {
-    if !enabled() {
-        return false;
+// Keep activation, draw order and the walking paths whose surfaces we can
+// request in advance together. The cache never decides which people to draw.
+struct Corridor {
+    centre: [f64; 2],
+    radius: f64,
+    walks: &'static [&'static [[f64; 2]]],
+    append: fn(&Library, &Ground, Option<&Decks>, [f64; 3], f64, &mut Vec<[f32; 2]>, &mut Vec<GpuAgent>),
+}
+
+const CORRIDORS: [Corridor; 10] = [
+    Corridor {
+        centre: EMBARCADERO_CENTER_RAW, radius: EMBARCADERO_RADIUS_M,
+        walks: &[&[FERRY_NW_RAW, FERRY_SW_RAW]], append: append_embarcadero,
+    },
+    Corridor {
+        centre: MARKET_CENTER_RAW, radius: MARKET_RADIUS_M,
+        walks: &[MARKET_NW_MAIN_FREMONT, MARKET_SE_MAIN_FIRST, MARKET_MID_MONTGOMERY], append: append_market_street,
+    },
+    Corridor {
+        centre: RUSSIAN_HILL_CENTER_RAW, radius: RUSSIAN_HILL_RADIUS_M,
+        walks: &[HYDE_WEST_LOWER, HYDE_EAST_LOWER, HYDE_EAST_UPPER, HYDE_WEST_UPPER], append: append_russian_hill,
+    },
+    Corridor {
+        centre: FILBERT_STEPS_CENTER_RAW, radius: FILBERT_STEPS_RADIUS_M,
+        walks: &[FILBERT_LOWER_CONCRETE, FILBERT_WOODEN_STEPS, FILBERT_UPPER_CONCRETE], append: append_filbert_steps,
+    },
+    Corridor {
+        centre: VALENCIA_CENTER_RAW, radius: VALENCIA_RADIUS_M,
+        walks: &[VALENCIA_WEST, VALENCIA_EAST, VALENCIA_19TH], append: append_valencia,
+    },
+    Corridor {
+        centre: ALAMO_SQUARE_CENTER_RAW, radius: ALAMO_SQUARE_RADIUS_M,
+        walks: &[STEINER_PARK_NORTH, STEINER_LADIES_EAST, STEINER_PARK_SOUTH, ALAMO_NORTH_FULTON, ALAMO_SOUTH_HAYES],
+        append: append_alamo_square,
+    },
+    Corridor {
+        centre: NORTH_BEACH_CENTER_RAW, radius: NORTH_BEACH_RADIUS_M,
+        walks: &[COLUMBUS_SW, COLUMBUS_NE, WASH_SQ_SOUTH, WASH_SQ_NORTH], append: append_north_beach,
+    },
+    Corridor {
+        centre: NOB_HILL_CENTER_RAW, radius: NOB_HILL_RADIUS_M,
+        walks: &[CALIFORNIA_SOUTH, CALIFORNIA_NORTH, CALIFORNIA_WEST, TAYLOR_HILL], append: append_nob_hill,
+    },
+    Corridor {
+        centre: UNION_SQUARE_CENTER_RAW, radius: UNION_SQUARE_RADIUS_M,
+        walks: &[UNION_SQ_POST, UNION_SQ_GEARY, UNION_SQ_POWELL, UNION_SQ_STOCKTON], append: append_union_square,
+    },
+    Corridor {
+        centre: FILLMORE_GEARY_CENTER_RAW, radius: FILLMORE_GEARY_RADIUS_M,
+        walks: &[
+            FILLMORE_BRIDGE_WEST_WALK, FILLMORE_BRIDGE_EAST_WALK,
+            FG_NW_GEARY_WB_WALK, FG_NE_GEARY_WB_WALK, FG_SW_GEARY_EB_WALK, FG_SE_GEARY_EB_WALK,
+            FG_NW_FILLMORE_WALK, FG_NE_FILLMORE_WALK,
+        ],
+        append: append_fillmore_geary,
+    },
+];
+
+impl Corridor {
+    fn active(&self, focus: [f64; 3]) -> bool {
+        within(focus, self.centre, self.radius)
     }
-    within(focus, EMBARCADERO_CENTER_RAW, EMBARCADERO_RADIUS_M)
-        || within(focus, MARKET_CENTER_RAW, MARKET_RADIUS_M)
-        || within(focus, RUSSIAN_HILL_CENTER_RAW, RUSSIAN_HILL_RADIUS_M)
-        || within(focus, FILBERT_STEPS_CENTER_RAW, FILBERT_STEPS_RADIUS_M)
-        || within(focus, VALENCIA_CENTER_RAW, VALENCIA_RADIUS_M)
-        || within(focus, ALAMO_SQUARE_CENTER_RAW, ALAMO_SQUARE_RADIUS_M)
-        || within(focus, NORTH_BEACH_CENTER_RAW, NORTH_BEACH_RADIUS_M)
-        || within(focus, NOB_HILL_CENTER_RAW, NOB_HILL_RADIUS_M)
-        || within(focus, UNION_SQUARE_CENTER_RAW, UNION_SQUARE_RADIUS_M)
-        || within(focus, FILLMORE_GEARY_CENTER_RAW, FILLMORE_GEARY_RADIUS_M)
+
+    fn approaching(&self, eye: DVec2, travel: DVec2, turn: Option<DVec2>) -> bool {
+        let to = DVec2::from(plan(self.centre)) - eye;
+        let r = self.radius * eo_data::groundscale::scale().max(0.5);
+        let along = to.dot(travel);
+        if along <= 0.0 || to.length_squared() <= r * r {
+            return false;
+        }
+        let nearest = travel * (along / travel.length_squared()).min(1.0);
+        to.distance_squared(nearest) <= r * r || turn.is_some_and(|end| to.distance_squared(end) <= r * r)
+    }
+
+    fn surfaces(&self) -> eo_street::WarmTiles {
+        // Most offsets from a path fit inside a dog's lead. At the Ferry
+        // Building the paths fan out on the apron around the facade instead.
+        let margin = if self.centre == EMBARCADERO_CENTER_RAW {
+            eo_street::STREET_TILE_M * 0.5
+        } else {
+            // The dog's offset follows the ground plan. The grade probes
+            // have fixed reach even when the drawn people are smaller.
+            f64::from(LEASH_M) * eo_data::groundscale::scale().max(1.0)
+        };
+        let mut tiles = eo_street::WarmTiles::default();
+        for segment in self.walks.iter().flat_map(|p| p.windows(2)) {
+            let a = DVec2::from(plan(segment[0]));
+            let b = DVec2::from(plan(segment[1]));
+            let lo = a.min(b) - margin;
+            let hi = a.max(b) + margin;
+            let (x0, z0) = eo_street::tile_key(lo.x, lo.y);
+            let (x1, z1) = eo_street::tile_key(hi.x, hi.y);
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    if !tiles.surfaces.contains(&(x, z)) {
+                        tiles.surfaces.push((x, z));
+                    }
+                }
+            }
+        }
+        tiles
+    }
+}
+
+/// Anticipate a crossing without doing a cold street tile solve in the
+/// agent pump. The same exact surface lookup still works on a camera cut,
+/// a cache eviction, or if the worker has not caught up.
+pub struct FootingPrefetch {
+    tx: std::sync::mpsc::SyncSender<usize>,
+    last: Option<DVec2>,
+    heading: Option<DVec2>,
+    requested: [Option<std::time::Instant>; CORRIDORS.len()],
+}
+
+impl FootingPrefetch {
+    pub fn start(ground: &Ground) -> Option<Self> {
+        let Ground::Street(world) = ground else { return None };
+        if !enabled() {
+            return None;
+        }
+        let world = std::sync::Arc::downgrade(world);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<usize>(1);
+        std::thread::Builder::new().name("eo-walk-surfaces".into()).spawn(move || {
+            eo_render::hitch::worker_started();
+            for i in rx {
+                let Some(world) = world.upgrade() else { break };
+                world.warm_tiles(&CORRIDORS[i].surfaces(), 2);
+            }
+        }).ok()?;
+        Some(Self { tx, last: None, heading: None, requested: [None; CORRIDORS.len()] })
+    }
+
+    pub fn update(&mut self, focus: [f64; 3], dt: f64) {
+        let eye = DVec2::new(focus[0], focus[1]);
+        let Some(last) = self.last.replace(eye) else { return };
+        let step = eye - last;
+        let distance = step.length();
+        if !(dt > 0.0 && distance > 0.0 && distance < eo_street::STREET_TILE_M) {
+            self.heading = None;
+            return;
+        }
+        // Up to two seconds for the cold builds. Bound speculation even
+        // on fast flights and refresh before the cache's 30 s idle expiry.
+        let steps = (2.0 / dt).min(2.0 * crate::agents::SIM_RADIUS_M / distance);
+        let travel = step * steps;
+        // A bend can carry the camera into a corridor before the tangent
+        // points at it. Estimate the mean heading over the next steps from
+        // the last two directions. Ignore sharp turns and check only the
+        // projected endpoint at the same distance, keeping the straight path.
+        let heading = step / distance;
+        let turn = self.heading.replace(heading).and_then(|previous| {
+            let bend = (heading - previous) * (0.5 * (steps + 1.0));
+            (bend.length_squared() <= 0.25).then(|| (heading + bend).normalize() * (distance * steps))
+        });
+        for (i, corridor) in CORRIDORS.iter().enumerate() {
+            if corridor.approaching(eye, travel, turn)
+                && self.requested[i].is_none_or(|t| t.elapsed().as_secs() >= 15)
+                && self.tx.try_send(i).is_ok()
+            {
+                self.requested[i] = Some(std::time::Instant::now());
+            }
+        }
+    }
+}
+
+/// Skip street-life work outside the surveyed corridors or under `--no-corridor-life`.
+pub fn active_near(focus: [f64; 3]) -> bool {
+    enabled() && CORRIDORS.iter().any(|c| c.active(focus))
 }
 
 /// True when 1:1 surveyed coordinate `raw` lies inside the depressed Geary Blvd
@@ -652,10 +804,25 @@ fn emit_leashed_dog(
     prefer_deck: bool,
     out: &mut Vec<GpuAgent>,
 ) {
-    let Some(dog) = lib.creature(eo_agents::creatures::BULLDOG.name) else { return };
     let Some(dog_raw_pos) = clear_dog_pos(ground, focus, owner_raw, fwd, right, lateral_m, prefer_deck) else { return };
     let [dx, dz] = plan(dog_raw_pos);
     let dy = surface_y(ground, decks, dx, dz, prefer_deck);
+    // Pitch dog subtly along local slope so all four paws stay planted on hills.
+    let (sy, cy) = (dog_yaw as f64).sin_cos();
+    let y_front = surface_y(ground, decks, dx + 0.25 * sy, dz + 0.25 * cy, prefer_deck);
+    let y_back = surface_y(ground, decks, dx - 0.25 * sy, dz - 0.25 * cy, prefer_deck);
+    let pitch = (((y_front - y_back) / 0.50).atan() as f32).clamp(-0.35, 0.35);
+    let dog_rot = (Quat::from_rotation_y(dog_yaw) * Quat::from_rotation_x(-pitch)).normalize();
+    let dog_pos = Vec3::new(dx as f32, dy as f32, dz as f32);
+
+    append_leashed_dog(lib, owner_idx, dog_pos, dog_rot, speed_m_s, travel_m, travel_m, out);
+}
+
+pub(super) fn append_leashed_dog(
+    lib: &Library, owner_idx: usize, dog_pos: Vec3, dog_rot: Quat,
+    speed_m_s: f64, travel_m: f64, idle_clock: f64, out: &mut Vec<GpuAgent>,
+) {
+    let Some(dog) = lib.creature(eo_agents::creatures::BULLDOG.name) else { return };
     let scale = dog.game_scale * eo_data::groundscale::people() as f32;
     let walk_idx = dog.find("Walk").unwrap_or(0);
     let run_idx = dog.find("Run").unwrap_or(walk_idx);
@@ -665,16 +832,8 @@ fn emit_leashed_dog(
     let stride = (dog.loops[active_lp].stride_m * scale).max(0.20) as f64;
     let anim = dog.phase(active_lp, fract(travel_m / stride), true);
     let idle_clip = dog.loops[idle_idx].slot;
-    let idle_phase = dog.phase(idle_idx, fract(travel_m * 0.15), true);
+    let idle_phase = dog.phase(idle_idx, fract(idle_clock * 0.15), true);
     let walk_weight = if speed_m_s > 0.08 { 1.0f32 } else { 0.0f32 };
-    // Pitch dog subtly along local slope so all four paws stay planted on hills.
-    let (sy, cy) = (dog_yaw as f64).sin_cos();
-    let y_front = surface_y(ground, decks, dx + 0.25 * sy, dz + 0.25 * cy, prefer_deck);
-    let y_back = surface_y(ground, decks, dx - 0.25 * sy, dz - 0.25 * cy, prefer_deck);
-    let pitch = (((y_front - y_back) / 0.50).atan() as f32).clamp(-0.35, 0.35);
-    let dog_rot = (Quat::from_rotation_y(dog_yaw) * Quat::from_rotation_x(-pitch)).normalize();
-    let dog_pos = Vec3::new(dx as f32, dy as f32, dz as f32);
-
     out.push(GpuAgent {
         pos: dog_pos.to_array(),
         model: dog.model,
@@ -702,7 +861,7 @@ fn emit_leashed_dog(
         .collar_at(anim, idle_clip, idle_phase, walk_weight)
         .unwrap_or(Vec3::new(0.0, 0.32, 0.22));
     let collar = dog_pos + dog_rot * (collar_local * scale);
-    let floor = dy.min(owner.pos[1] as f64) as f32 + 0.02;
+    let floor = dog_pos.y.min(owner.pos[1]) + 0.02;
     let pts = leash_points(hand, collar, LEASH_M * eo_data::groundscale::people() as f32, floor);
     leash_instances(leash_model, &pts, LEASH_RADIUS_M, 0, out);
 }
@@ -2434,17 +2593,9 @@ pub fn append_people(
     if !enabled() || lib.meta.people_models.is_empty() {
         return;
     }
-    let in_emb = within(focus, EMBARCADERO_CENTER_RAW, EMBARCADERO_RADIUS_M);
-    let in_mkt = within(focus, MARKET_CENTER_RAW, MARKET_RADIUS_M);
-    let in_rh = within(focus, RUSSIAN_HILL_CENTER_RAW, RUSSIAN_HILL_RADIUS_M);
-    let in_fs = within(focus, FILBERT_STEPS_CENTER_RAW, FILBERT_STEPS_RADIUS_M);
-    let in_val = within(focus, VALENCIA_CENTER_RAW, VALENCIA_RADIUS_M);
-    let in_alamo = within(focus, ALAMO_SQUARE_CENTER_RAW, ALAMO_SQUARE_RADIUS_M);
-    let in_nb = within(focus, NORTH_BEACH_CENTER_RAW, NORTH_BEACH_RADIUS_M);
-    let in_nob = within(focus, NOB_HILL_CENTER_RAW, NOB_HILL_RADIUS_M);
-    let in_usq = within(focus, UNION_SQUARE_CENTER_RAW, UNION_SQUARE_RADIUS_M);
-    let in_fg = within(focus, FILLMORE_GEARY_CENTER_RAW, FILLMORE_GEARY_RADIUS_M);
-    if !(in_emb || in_mkt || in_rh || in_fs || in_val || in_alamo || in_nb || in_nob || in_usq || in_fg) {
+
+    let mut active = CORRIDORS.iter().filter(|c| c.active(focus)).peekable();
+    if active.peek().is_none() {
         return;
     }
 
@@ -2455,35 +2606,8 @@ pub fn append_people(
         .map(|a| [a.pos[0], a.pos[2]])
         .collect();
 
-    if in_emb {
-        append_embarcadero(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_mkt {
-        append_market_street(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_rh {
-        append_russian_hill(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_fs {
-        append_filbert_steps(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_val {
-        append_valencia(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_alamo {
-        append_alamo_square(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_nb {
-        append_north_beach(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_nob {
-        append_nob_hill(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_usq {
-        append_union_square(lib, ground, decks, focus, time_s, &mut placed, out);
-    }
-    if in_fg {
-        append_fillmore_geary(lib, ground, decks, focus, time_s, &mut placed, out);
+    for corridor in active {
+        (corridor.append)(lib, ground, decks, focus, time_s, &mut placed, out);
     }
 }
 
@@ -2491,6 +2615,64 @@ pub fn append_people(
 mod tests {
     use super::*;
     use eo_agents::corridor_life::{clear_override, set_enabled};
+
+    #[test]
+    fn approaching_walkers_warm_their_footing_before_they_appear() {
+        let hill = CORRIDORS.iter().find(|c| c.centre == RUSSIAN_HILL_CENTER_RAW).unwrap();
+        let centre = DVec2::from(plan(hill.centre));
+        let r = hill.radius * eo_data::groundscale::scale().max(0.5);
+        let eye = centre + DVec2::X * (r + 10.0);
+        assert!(!hill.active([eye.x, eye.y, 0.0]));
+        assert!(hill.approaching(eye, -DVec2::X * 20.0, None));
+        assert!(!hill.approaching(eye, DVec2::X * 20.0, None));
+        assert!(!hill.approaching(eye, DVec2::Y * 20.0, None));
+        assert!(!hill.approaching(eye, -DVec2::X * 5.0, None));
+        assert!(!hill.approaching(centre, DVec2::X * 20.0, None));
+
+        // Include the two grade probes and both ends of each walk at
+        // arbitrary motion phases, even when they cross a tile boundary.
+        let tiles = hill.surfaces().surfaces;
+        for path in [HYDE_WEST_LOWER, HYDE_EAST_LOWER, HYDE_EAST_UPPER, HYDE_WEST_UPPER] {
+            for &end in [path.first().unwrap(), path.last().unwrap()] {
+                let [x, z] = plan(end);
+                assert!(tiles.contains(&eo_street::tile_key(x, z)));
+            }
+            for i in 0..=100 {
+                let (p, fwd, _) = sample_polyline(path, polyline_len(path) * i as f64 / 100., false);
+                let [x, z] = plan(p);
+                for d in [-0.75, 0.0, 0.75] {
+                    assert!(tiles.contains(&eo_street::tile_key(x + d * fwd[0], z + d * fwd[1])));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn footing_prefetch_anticipates_a_bend_without_extending_its_reach() {
+        let hill = CORRIDORS.iter().position(|c| c.centre == RUSSIAN_HILL_CENTER_RAW).unwrap();
+        let centre = DVec2::from(plan(CORRIDORS[hill].centre));
+        let r = CORRIDORS[hill].radius * eo_data::groundscale::scale().max(0.5);
+        // The last step runs parallel to the edge, 40 m outside. A
+        // continuing gentle turn reaches the hill within two seconds.
+        let requested = |offset: f64, previous: DVec2| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(CORRIDORS.len());
+            let mut prefetch = FootingPrefetch { tx, last: None, heading: None, requested: [None; CORRIDORS.len()] };
+            let eye = centre + DVec2::new(-offset, r + 40.0);
+            let last = eye - DVec2::X * 4.0;
+            for p in [last - previous, last, eye] {
+                let focus = [p.x, p.y, 0.0];
+                assert!(!CORRIDORS[hill].active(focus));
+                prefetch.update(focus, 0.02);
+            }
+            rx.try_iter().any(|i| i == hill)
+        };
+        let turning = DVec2::new(4.0, 0.024);
+        assert!(requested(400.0, turning));
+        assert!(!requested(400.0, DVec2::X * 4.0));
+        assert!(!requested(400.0, DVec2::new(4.0, -0.024)));
+        assert!(!requested(400.0, turning * eo_street::STREET_TILE_M));
+        assert!(!requested(400.0 + r, turning));
+    }
 
     #[test]
     fn active_near_gates_all_four_corridors_and_respects_kill_switch() {

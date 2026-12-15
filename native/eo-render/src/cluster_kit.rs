@@ -16,6 +16,13 @@ pub(super) const BANKS: usize = 16;
 pub(super) const CLUSTERS: usize = 128;
 pub(super) const WORDS: usize = CLUSTERS * CLUSTER_TRIANGLES * 3;
 pub(super) const PAGES: usize = CLUSTERS.div_ceil(PAGE_INDICES / (3 * CLUSTER_TRIANGLES));
+// At most one group per four leaves and one per pair of groups.
+// Each group can require at most one new page. Physical slots stay fixed.
+const GROUPS: usize = CLUSTERS / 4 + CLUSTERS / 8;
+pub(super) fn capacity(virtual_geometry: bool) -> (usize, usize) {
+    let extra = if virtual_geometry { GROUPS } else { 0 };
+    (CLUSTERS + extra, PAGES + extra)
+}
 const PER_TILE: usize = 4;
 const OFFERS: usize = BANKS * 4;
 
@@ -101,12 +108,14 @@ pub(crate) fn prepare(
                 .get(b.index_start as usize..)?
                 .get(..size.0 as usize)?;
             let parent = GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, size.0, 0);
-            let mesh = cook_kit_cached(v, i, parent, config.cache_dir.as_deref()).ok()?;
+            let mesh = cook_kit_cached(v, i, parent, config).ok()?;
+            let (nodes, pages) =
+                capacity(config.storage != crate::cluster_geometry::Storage::Indices);
             if mesh.object_ids != [0]
                 || mesh.clusters.is_empty()
-                || mesh.clusters.len() > CLUSTERS
+                || mesh.clusters.len() > nodes
                 || mesh.coarse_indices.len() > WORDS
-                || mesh.pages.len() > PAGES
+                || mesh.pages.len() > pages
                 || mesh.extra_vertices.len() > 2048
                 || mesh.clusters.iter().any(|c| c.coarse_count == 0)
             {
@@ -133,9 +142,22 @@ pub(crate) fn pack_corners(a: &mut PackArrival, candidates: &mut [Candidate]) {
             continue;
         }
         let offset = a.nv - candidate.vertex_start - candidate.vertex_count;
-        for index in &mut mesh.coarse_indices {
-            if *index >= candidate.vertex_count {
-                *index += offset;
+        // Only simplified ranges can reference a new corner. Exact face
+        // offsets may also exceed the vertex count and must stay untouched.
+        for c in &mesh.clusters {
+            if c.page == MISSING {
+                continue;
+            }
+            let src = if c.parent == 0 {
+                &mut mesh.coarse_indices
+            } else {
+                let parent = mesh.clusters[c.parent as usize - 1];
+                &mut mesh.pages[parent.page as usize]
+            };
+            for index in &mut src[c.coarse_first as usize..][..c.coarse_count as usize] {
+                if *index >= candidate.vertex_count {
+                    *index += offset;
+                }
             }
         }
         a.vbytes
@@ -210,6 +232,7 @@ impl ClusterDraw {
             "static_pages": self.static_pages, "static_cache": self.static_cache,
             "banks": if self.kit_config.is_some() { BANKS } else { 0 },
             "active": active, "sample_stride": self.sample_stride,
+            "bank_clusters": self.bank_clusters, "bank_pages": self.bank_pages,
             "cluster_capacity": self.cluster_count, "page_capacity": self.page_count,
         })
     }
@@ -270,24 +293,31 @@ impl ClusterDraw {
             return;
         };
         let mesh = &s.kit.candidates[&id].1.mesh;
-        let page = self.static_pages + bank * PAGES;
-        let cluster = self.static_clusters + bank * CLUSTERS;
+        let page = self.static_pages + bank * self.bank_pages;
+        let cluster = self.static_clusters + bank * self.bank_clusters;
         // Clear metadata too: the object arena may recycle this ID before
         // another building is assigned to this particular bank.
         queue.write_buffer(&self.routes, u64::from(id) * 4, bytemuck::bytes_of(&0u32));
         queue.write_buffer(
             &self.metadata,
             (cluster * size_of::<Cluster>()) as u64,
-            bytemuck::cast_slice(&[Cluster::zeroed(); CLUSTERS]),
+            bytemuck::cast_slice(&[Cluster::zeroed(); CLUSTERS + GROUPS][..self.bank_clusters]),
         );
-        let removed = s.residency.invalidate(page..page + PAGES);
+        let removed = s.residency.invalidate(page..page + self.bank_pages);
         queue.write_buffer(
             &self.slots,
             (page * 4) as u64,
-            bytemuck::cast_slice(&[MISSING; PAGES]),
+            bytemuck::cast_slice(&[MISSING; PAGES + GROUPS][..self.bank_pages]),
         );
-        for p in &mut s.pages[page..page + PAGES] {
+        for p in &mut s.pages[page..page + self.bank_pages] {
             p.clear();
+        }
+        if !mesh.packets.is_empty() {
+            s.stats.pinned_vertex_bytes -=
+                (mesh.packets[0].vertices.len() * size_of::<Vertex>()) as u64;
+            for v in &mut s.vertices[page..page + self.bank_pages] {
+                v.clear();
+            }
         }
         s.stats.resident_pages -= removed;
         s.stats.evicted_pages += u64::from(removed);
@@ -314,14 +344,18 @@ impl ClusterDraw {
         };
         self.detach(queue, &mut s, bank);
         let mesh = s.kit.candidates[&id].1.mesh.clone();
-        let cluster = self.static_clusters + bank * CLUSTERS;
-        let page = self.static_pages + bank * PAGES;
+        let cluster = self.static_clusters + bank * self.bank_clusters;
+        let page = self.static_pages + bank * self.bank_pages;
         let first = self.static_indices + bank * WORDS;
-        let mut data = [Cluster::zeroed(); CLUSTERS];
+        let mut data = [Cluster::zeroed(); CLUSTERS + GROUPS];
         for (i, &c) in mesh.clusters.iter().enumerate() {
             let mut patch = c;
             patch.object_id = id;
-            patch.coarse_first += first as u32;
+            if patch.parent == 0 {
+                patch.coarse_first += first as u32;
+            } else {
+                patch.parent += cluster as u32;
+            }
             if patch.page != MISSING {
                 patch.page += page as u32;
             }
@@ -334,23 +368,49 @@ impl ClusterDraw {
                 sample.max = patch.max;
             }
         }
-        for (i, src) in mesh.pages.iter().enumerate() {
-            s.pages[page + i].clone_from(src);
+        // Publish the route only after the entire fallback is available.
+        if let Some(a) = &self.arena
+            && !a.shared()
+        {
+            let root = &mesh.packets[0];
+            for (i, src) in mesh.packets[1..].iter().enumerate() {
+                s.pages[page + i].clone_from(&src.indices);
+                s.vertices[page + i].clone_from(&src.vertices);
+            }
+            s.stats.pinned_vertex_bytes += a.upload(
+                queue,
+                &self.indices,
+                (first * 4) as u64,
+                a.bank(bank),
+                &root.vertices,
+                &root.indices,
+            );
+        } else {
+            for (i, src) in mesh.pages.iter().enumerate() {
+                s.pages[page + i].clone_from(src);
+            }
+            queue.write_buffer(
+                &self.indices,
+                (first * 4) as u64,
+                bytemuck::cast_slice(&mesh.coarse_indices),
+            );
         }
-        // At most one bounded fallback per frame. Admission is atomic from
-        // the next submitted camera pass. The old full draw remains active
-        // until all pinned triangles have been uploaded.
-        let bytes = bytemuck::cast_slice(&mesh.coarse_indices);
-        queue.write_buffer(&self.indices, (first * 4) as u64, bytes);
+        if let Some(a) = &self.arena {
+            queue.write_buffer(
+                &self.routes,
+                (self.object_count + u64::from(id)) * 4,
+                bytemuck::bytes_of(&a.kit_output(bank)),
+            );
+        }
         queue.write_buffer(
             &self.metadata,
             (cluster * size_of::<Cluster>()) as u64,
-            bytemuck::cast_slice(&data),
+            bytemuck::cast_slice(&data[..self.bank_clusters]),
         );
         queue.write_buffer(&self.routes, u64::from(id) * 4, bytemuck::bytes_of(&1u32));
         s.kit.active[bank] = Some(id);
         s.kit.born[bank] = s.stats.submitted_serial + 1;
-        s.stats.kit_coarse_bytes += bytes.len() as u64;
+        s.stats.kit_coarse_bytes += (mesh.coarse_indices.len() * 4) as u64;
         s.stats.kit_cache_hits += u64::from(mesh.cache_hit);
         s.stats.kit_switches += 1;
         s.stats.objects += 1;
@@ -427,6 +487,17 @@ fn view_prioritizes_a_small_visible_frontage_and_keeps_it_stable() {
 #[cfg(test)]
 #[test]
 fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
+    check_dense_blocks(false);
+}
+
+#[cfg(test)]
+#[test]
+fn virtual_geometry_keeps_dense_tile_boundaries_and_rebases_streamed_corners() {
+    check_dense_blocks(true);
+}
+
+#[cfg(test)]
+fn check_dense_blocks(virtual_geometry: bool) {
     use crate::{
         authored::MaterialTable,
         kit::{CookContext, KitSet, load_pack},
@@ -475,6 +546,11 @@ fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
     ));
     let config = KitConfig {
         cache_dir: Some(cache.clone()),
+        storage: if virtual_geometry {
+            crate::cluster_geometry::Storage::Packets
+        } else {
+            crate::cluster_geometry::Storage::Indices
+        },
     };
     for (name, lat, lon) in [
         ("Sacramento", 37.794584, -122.397095),
@@ -482,6 +558,7 @@ fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
     ] {
         let [x, z] = geo.plan_xz(lat, lon);
         let pos = Vec3::new(x as f32, 0., z as f32);
+        let mut groups = 0;
         let mut tiles = (0..set.tiles.len()).collect::<Vec<_>>();
         tiles.sort_unstable_by_key(|&i| (set.tile_distance(i, pos).to_bits(), i));
         let (mut parents, mut patches, mut pages, mut before, mut after) = (0, 0, 0, 0, 0);
@@ -572,8 +649,13 @@ fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
                 }
                 let mut restored: Vec<[u32; 3]> = Vec::new();
                 for c in &mesh.clusters {
-                    let coarse =
-                        &mesh.coarse_indices[c.coarse_first as usize..][..c.coarse_count as usize];
+                    let base = if c.parent == 0 {
+                        &mesh.coarse_indices
+                    } else {
+                        let parent = &mesh.clusters[c.parent as usize - 1];
+                        &mesh.pages[parent.page as usize]
+                    };
+                    let coarse = &base[c.coarse_first as usize..][..c.coarse_count as usize];
                     let fine = if c.page == MISSING {
                         coarse
                     } else {
@@ -591,7 +673,12 @@ fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
                         }
                         fine
                     };
-                    restored.extend(fine.chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
+                    if c.children == 0 {
+                        restored.extend(fine.chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
+                    } else {
+                        groups += 1;
+                        assert!(virtual_geometry && coarse.len() < fine.len());
+                    }
                 }
                 let mut full: Vec<_> = original
                     .chunks_exact(3)
@@ -606,6 +693,24 @@ fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
                 before += original.len() / 3;
                 after += mesh.coarse_indices.len() / 3;
             }
+            let mut shared = if virtual_geometry {
+                let cfg = KitConfig {
+                    storage: crate::cluster_geometry::Storage::Shared,
+                    cache_dir: config.cache_dir.clone(),
+                };
+                let built = prepare(&a, &cfg, None);
+                let cached = prepare(&a, &cfg, None);
+                assert_eq!(built.len(), cold.len());
+                assert_eq!(cached.len(), cold.len());
+                assert!(cached.iter().all(|c| c.mesh.cache_hit && c.mesh.shared));
+                cached
+            } else {
+                Vec::new()
+            };
+            let exact: BTreeMap<_, _> = shared
+                .iter()
+                .map(|c| (c.object, sources[&c.object].1.to_vec()))
+                .collect();
             let old = a.vbytes.clone();
             let old_indices = a.ibytes.clone();
             pack_corners(&mut a, &mut warm);
@@ -616,14 +721,23 @@ fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
             assert!(a.vbytes.len() - old.len() <= PER_TILE * 2048 * size_of::<Vertex>());
             for (original, live) in cold.iter().zip(&warm) {
                 assert!(live.mesh.extra_vertices.is_empty());
-                assert_eq!(original.mesh.pages, live.mesh.pages);
+                if !virtual_geometry {
+                    assert_eq!(original.mesh.pages, live.mesh.pages);
+                }
+                assert_eq!(original.mesh.pages.len(), live.mesh.pages.len());
                 let n = original.vertex_count;
                 let base = original.vertex_start as usize;
                 for (&from, &to) in original
                     .mesh
                     .coarse_indices
                     .iter()
-                    .zip(&live.mesh.coarse_indices)
+                    .chain(original.mesh.pages.iter().flatten())
+                    .zip(
+                        live.mesh
+                            .coarse_indices
+                            .iter()
+                            .chain(live.mesh.pages.iter().flatten()),
+                    )
                 {
                     if from < n {
                         assert_eq!(from, to);
@@ -636,11 +750,62 @@ fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
                     }
                 }
             }
+            // Upload the shared cook at a different vertex offset. Its
+            // simplified vertices must match and its face offsets must not move.
+            pack_corners(&mut a, &mut shared);
+            assert_eq!(old_indices, a.ibytes);
+            let arena: &[Vertex] = bytemuck::cast_slice(&a.vbytes);
+            for (packet, live) in warm.iter().zip(&shared) {
+                let source = &exact[&live.object];
+                assert_eq!(packet.object, live.object);
+                assert_eq!(packet.mesh.clusters.len(), live.mesh.clusters.len());
+                let base = live.vertex_start as usize;
+                let coarse = |mesh: &Cooked, c: &Cluster| {
+                    let words = if c.parent == 0 {
+                        &mesh.coarse_indices
+                    } else {
+                        &mesh.pages[mesh.clusters[c.parent as usize - 1].page as usize]
+                    };
+                    words[c.coarse_first as usize..][..c.coarse_count as usize]
+                        .iter()
+                        .map(|&v| arena[base + v as usize])
+                        .collect::<Vec<_>>()
+                };
+                for (p, c) in packet.mesh.clusters.iter().zip(&live.mesh.clusters) {
+                    if c.page != MISSING {
+                        assert_eq!(coarse(&packet.mesh, p), coarse(&live.mesh, c));
+                    }
+                    if c.children == 0 {
+                        let faces = crate::cluster_geometry::shared::faces(&live.mesh, c);
+                        let restored: Vec<_> = faces
+                            .iter()
+                            .flat_map(|&i| {
+                                source[i as usize..][..3]
+                                    .iter()
+                                    .map(|&v| arena[base + v as usize])
+                            })
+                            .collect();
+                        let reference = if p.page == MISSING {
+                            coarse(&packet.mesh, p)
+                        } else {
+                            packet.mesh.pages[p.page as usize][p.fine_first as usize..]
+                                [..p.fine_count as usize]
+                                .iter()
+                                .map(|&v| arena[base + v as usize])
+                                .collect()
+                        };
+                        assert_eq!(restored, reference);
+                    }
+                }
+            }
         }
         eprintln!(
             "{name} {parents} buildings, {patches} patches, {pages} faultable pages, {before} -> {after} triangles"
         );
         assert!(parents >= 2 && patches > parents);
+        if virtual_geometry {
+            assert!(groups > 0);
+        }
         assert!(
             pages > 32 && before > after,
             "each district must exercise detail pressure"

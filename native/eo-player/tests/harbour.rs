@@ -195,6 +195,30 @@ fn off_a_wall_a_boat_rides_the_basins_chop() {
 }
 
 #[test]
+fn cached_mooring_heights_match_direct_poses() {
+    use eo_water::sea::Inverse;
+    let mut samples = harbour::MooringSamples::default();
+    let mut boat = Moored { hull: YACHT, pos: [380., 18.], heading: -0.7, motor: None };
+    let direct = |sea: &Arc<Sea>, t: f64, m: &Moored, level, how, cache: &mut harbour::MooringSamples| {
+        // Ensure both grids are ready, then use the renderer's nonblocking read.
+        sea.sample(m.pos[0], m.pos[1], t);
+        let at = sea.try_at(t).unwrap();
+        let expected = harbour::float_pose_with(m, level, |x, z| Some(at.sample_with(x, z, how).height)).unwrap();
+        let got = cache.pose(&at, m, level, how);
+        assert_eq!(got.0.to_array().map(f64::to_bits), expected.0.to_array().map(f64::to_bits));
+        assert_eq!(got.1.to_array().map(f64::to_bits), expected.1.to_array().map(f64::to_bits));
+    };
+    let water = sea();
+    for t in [0., 0.03, 0.19, 0.2, 0.23, 0.47, 0.21, 1.7] {
+        direct(&water, t, &boat, 2. - t, Inverse::FirstOrder, &mut samples);
+        direct(&water, t, &boat, 2. - t, Inverse::Steps(3), &mut samples);
+    }
+    boat.pos = [24., 104.];
+    direct(&water, 1.7, &boat, 1., Inverse::FirstOrder, &mut samples);
+    direct(&sea_with_basin(false), 1.7, &boat, 1., Inverse::FirstOrder, &mut samples);
+}
+
+#[test]
 fn float_pose_is_the_still_water_rest() {
     let sea = sea_with_basin(false);
     let m = Moored { hull: YACHT, pos: [20.0, 0.0], heading: 0.0, motor: None };

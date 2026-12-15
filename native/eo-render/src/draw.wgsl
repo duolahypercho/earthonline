@@ -58,10 +58,21 @@ const F_STOOP_LIGHT: u32 = 262144u;
 // (`--supermarket`, `--park-aaa-assets`, `--gas-station`) direct UV0-mapped maps (authored.rs F_UV0_MAPS): vertex colour packs f16 x 2 UV0.
 const F_UV0_MAPS: u32 = 524288u;
 const F_UV0_EMISSIVE: u32 = 2097152u;
+const F_UV0_SIGN: u32 = 131072u;
 // sf:end
 // sf:PARK_AAA+
 // (`--park-aaa-assets`) alpha-cutout discard (authored.rs F_ALPHA_MASK); base.a holds alpha_cutoff.
 const F_ALPHA_MASK: u32 = 1048576u;
+// sf:UV0_MAPS+
+fn city_uses_uv0(flags: u32) -> bool {
+    if (CITY_CLASS == CITY_STREET || (flags & F_UV0_MAPS) == 0u) { return false; }
+// sf:PARK_AAA+
+    // Opaque cutouts move to the special list to keep discard out of
+    // the other classes. They still need both the UVs and alpha sample.
+    if ((flags & F_ALPHA_MASK) != 0u) { return true; }
+// sf:UV0_MAPS+
+    return CITY_CLASS != CITY_SPECIAL;
+}
 // sf:end
 const F_JOINERY_LIGHT: u32 = 128u;
 const WALL_DAYLIGHT_BIT: u32 = 0x80000000u;
@@ -176,6 +187,9 @@ struct VOut {
     @location(6) rel: vec3<f32>,
     // (bays along the wall, storeys up it) on an envelope wall, else 0.
     @location(7) ft: vec2<f32>,
+// sf:PBR_MAPS+
+    @location(14) material_uv1: vec2f,
+// sf:end
     // HOUSE_VARYINGS (look.rs `draw_wgsl`: the playable house's enclosure and
     // table light, interpolated only with SF_HOUSE; read through `vo_house_z`,
     // `vo_table_fixture`, `vo_table_reverse`, written through `vo_set_house`)
@@ -344,10 +358,27 @@ fn vs(
     }
 // sf:UV0_MAPS+
     // (`--uv0-maps`, `--supermarket`, `--park-aaa-assets`) a hand-built model's or landmark hero's UV0-mapped material: the colour bytes are its UV0, the tint white.
-    if (CITY_CLASS != CITY_STREET && CITY_CLASS != CITY_SPECIAL && (kind == 4u || kind == 9u || kind == 10u) && (materials[out.material].flags & F_UV0_MAPS) != 0u) {
+    if ((kind == 4u || kind == 9u || kind == 10u) && city_uses_uv0(materials[out.material].flags)) {
         out.ft = unpack2x16float(pack4x8unorm(color));
         out.color = vec3<f32>(1.0);
         out.aux.x = 255.0;
+    }
+// sf:PBR_MAPS+
+    if (kind == 4u || kind == 9u || kind == 10u) {
+        let parent = materials[out.material];
+        let record = u32(max(0., -parent.emissive.w));
+        if (record != 0u && materials[record].layer < -1 && materials[record + 1u].emissive.w != 21.) {
+            let packed = pack4x8unorm(color);
+            if ((packed & 0xfc000000u) == 0x7c000000u) {
+                let pair = pbr_uv_pair(packed & 0x03ffffffu);
+                out.ft = pair.xy;
+                out.material_uv1 = pair.zw;
+            } else {
+                out.ft = unpack2x16float(packed);
+            }
+            out.color = vec3f(1.);
+            out.aux.x = 255.;
+        }
     }
 // sf:end
 // sf:STATION+
@@ -3487,7 +3518,12 @@ fn st_baked_light(
     }
     // Grounded floor-contact AO, baseboard grime, and ceiling-cove darkening at the true dynamic level heights.
     let is_vertical = abs(n_geom.y) < 0.78;
-    if (is_vertical && s.alpha > 0.95) {
+// sf:STATION&PHYSICAL_MATERIALS+
+    let wall_contact = s.metal < 0.20;
+// sf:STATION&!PHYSICAL_MATERIALS+
+    let wall_contact = true;
+// sf:STATION+
+    if (wall_contact && is_vertical && s.alpha > 0.95) {
         let contact_tight = 0.36 + 0.64 * smoothstep(0.0, 0.20, dy_lvl);
         let contact_soft = 0.86 + 0.14 * smoothstep(0.0, 0.65, dy_lvl);
         let ceil_cove = 0.80 + 0.20 * smoothstep(0.0, 0.38, dy_ceil);
@@ -3832,6 +3868,20 @@ fn shade(in: VOut) -> vec4<f32> {
     let dpy = dpdy(in.world);
     let scan_dx = dpdx(in.ft);
     let scan_dy = dpdy(in.ft);
+// sf:PBR_SPECULAR_AA+
+    pbr_normal_variance = pbr_variance(dpdx(in.normal), dpdy(in.normal));
+// sf:PBR_MAPS+
+    pbr_second_uv(in.material_uv1, dpdx(in.material_uv1), dpdy(in.material_uv1));
+// sf:PBR_MATERIALS+
+    if (m.emissive.w < 0.) {
+        pbr_record = u32(-m.emissive.w);
+        pbr_grain = dpx * scan_dy.y - dpy * scan_dx.y;
+// sf:PBR_MAPS+
+        pbr_coordinates(in.ft, scan_dx, scan_dy, dpx, dpy);
+// sf:PBR_MATERIALS+
+        m.emissive.w = f32(-1 - materials[pbr_record - 1u].layer) / 65535.;
+    }
+// sf:end
 // sf:INTERIOR_PBR+
     // (`--interior-pbr`) the normal's azimuthal curvature: a bottle's or a jar's round side, not a flat pane.
     let n_xz_dir = in.normal.xz / max(length(in.normal.xz), 1e-4);
@@ -3911,10 +3961,8 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:HYBRID_ROOMS+
     var hybrid_tier_a_glass = false;
 // sf:end
-// sf:PARK_AAA+
-    var park_aaa_discard = false;
-// sf:end
     if (street_class) {
+        // material:street begin
         if (SF_NIGHT_PHOTOMETRY && look.fog.z > 0.0 && n.y > 0.7) {
             sky_headlamp_pavement_n = n;
         }
@@ -3941,6 +3989,7 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
             }
         }
+        // material:street end
     } else if (CITY_CLASS == CITY_STREET) {
         return vec4<f32>(0.0); // (never reached: the street class draws only street & street-paint objects)
     } else if (SF_STRUCTURES && (objects[in.object].kind & 255u) == 12u) {
@@ -4167,6 +4216,7 @@ fn shade(in: VOut) -> vec4<f32> {
     var lm_is_marking = false;
     let lm_is_surf = lm_kind(m.flags) != 0u;
     if ((CITY_CLASS == CITY_ALL || CITY_CLASS == CITY_LANDMARK) && lm_is_surf) { // (the landmark class's own pipeline, or the one pipeline)
+        // material:landmark begin
         let gate_deck = LM_GG_APPROACH && lm_kind(m.flags) == 2u && lm_is_gg(in.world);
         if (gate_deck && n.y > 0.8 && distance(in.color, LM_GG_PAVEMENT) < 0.0001) {
             lm_road_or_marking = true;
@@ -4279,6 +4329,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 s.metal = 0.32 * (1.-stripe);
             }
         }
+        // material:landmark end
     } else if ((m.flags & LM_F_WET_GROUND) != 0u && (objects[in.object].kind & 255u) == 1u) {
         if (in.aux.x < 253.5) {
             // beach sand (its vertex alpha carries the shore distance): beach-surface.js's sand.
@@ -4502,6 +4553,7 @@ fn shade(in: VOut) -> vec4<f32> {
     }
 // sf:end
     // a kit finish with a CC0 set draws the scan in place of its bake (the per-building paint, tint and ageing as before).
+    // material:kit begin
     let cc0_done = CITY_CLASS != CITY_GLASS && (m.flags & F_TEXTURED) != 0u && (m.flags & F_GLASS) == 0u && cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, vcol, in.object, false);
     if (cc0_done) {
 // sf:CONTINUOUS_SURFACES+
@@ -4586,8 +4638,21 @@ fn shade(in: VOut) -> vec4<f32> {
         if (w.z > 0.0) {
             orm = orm + textureSampleGrad(kit_orm, kit_sampler, uvz, layer, gx.xy, gy.xy) * w.z;
         }
+// sf:PHYSICAL_MATERIALS+
+        let planar_rm = finish_streamed(orm, m.params.xy, m.rough_flatten, false);
+        s.rough = planar_rm.x;
+        let kit_opaque = (m.flags & F_GLASS) == 0u;
+        if (kit_opaque) {
+            // Keep the authored tint, geometric normal and finish until
+            // the layer lands. Empty normal texels decode to (-1, -1, -1).
+            s.albedo = m.base.rgb * vcol;
+            s.metal = planar_rm.y;
+        }
+        if (kit_opaque && orm.a > 0.5) {
+// sf:PHYSICAL_MATERIALS-
         s.rough = mix(orm.g, m.params.x, m.rough_flatten);
         if ((m.flags & F_GLASS) == 0u) {
+// sf:end
             var alb = vec3<f32>(0.0);
             var tx = vec3<f32>(0.0, 0.0, 1.0);
             var ty = vec3<f32>(0.0, 0.0, 1.0);
@@ -4606,7 +4671,9 @@ fn shade(in: VOut) -> vec4<f32> {
             }
             // The vertex colour is the paint multiply (white on models).
             s.albedo = alb * m.base.rgb * select(vcol, vec3<f32>(0.74) + 0.85 * vcol, mineral);
+// sf:PHYSICAL_MATERIALS-
             s.metal = orm.b;
+// sf:end
             s.ao = orm.r * 0.85 + 0.15;
             // Whiteout blend of the three tangent-space normals.
             let str = m.params.z;
@@ -4615,10 +4682,11 @@ fn shade(in: VOut) -> vec4<f32> {
             tz = vec3<f32>(tz.xy * str + n.xy, abs(tz.z) * n.z);
             s.n = normalize(tx.zyx * w.x + ty.xzy * w.y + tz.xyz * w.z);
         }
+    // material:kit end
 // sf:UV0_MAPS-
     }
 // sf:UV0_MAPS+
-    } else if (CITY_CLASS != CITY_STREET && CITY_CLASS != CITY_SPECIAL && (m.flags & F_UV0_MAPS) != 0u && m.layer >= 0) {
+    } else if (city_uses_uv0(m.flags) && m.layer >= 0) {
         // (`--supermarket`, `--park-aaa-assets`, `--gas-station`) direct UV0-mapped PBR maps:
         // 512x512 in `kit_*` by default, or native 4096x4096 BC7/BC5 in `cc0_*` (16x aniso)
         // when `cc0_mats[in.material * 4u].w > 0.5` (`--gas-station` 4K hero assets).
@@ -4650,11 +4718,26 @@ fn shade(in: VOut) -> vec4<f32> {
         if (max(m.emissive.r, max(m.emissive.g, m.emissive.b)) > 0.001) {
             m.emissive = vec4<f32>(m.emissive.rgb * alb.rgb, m.emissive.w);
         }
+// sf:UV0_MAPS&!HOUSE_CYCLES_PBR+
         s.ao = orm.r * 0.85 + 0.15;
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
+        let hc_uv4k = LK_HOUSE_CYCLES_PBR && cc0_on(CC0_RUN_ON) && uv4k.w > 0.5 && uv4k.x >= 0.0;
+        s.ao = select(orm.r * 0.85 + 0.15, orm.r * 0.94 + 0.06, hc_uv4k);
+// sf:UV0_MAPS&PHYSICAL_MATERIALS+
+        let surface_rm = finish_streamed(orm, m.params.xy, m.rough_flatten, true);
+        s.rough = surface_rm.x;
+        s.metal = surface_rm.y;
+// sf:UV0_MAPS&!PHYSICAL_MATERIALS+
         s.rough = mix(orm.g, m.params.x, m.rough_flatten);
         s.metal = orm.b;
+// sf:UV0_MAPS+
         var aged_emit_tint = vec3<f32>(1.0);
-        if (SF_COASTAL_AGED_SIGNS && abs(n.y) < 0.55) {
+// sf:UV0_MAPS&PHYSICAL_MATERIALS+
+        let sign_face = (m.flags & F_UV0_SIGN) != 0u;
+// sf:UV0_MAPS&!PHYSICAL_MATERIALS+
+        let sign_face = true;
+// sf:UV0_MAPS+
+        if (SF_COASTAL_AGED_SIGNS && sign_face && abs(n.y) < 0.55) {
             // (`--aged-signs`, kill-switched by `--no-aged-signs`) directional San Francisco coastal
             // weathering for vertical UV0 signs: sun-orientation UV chalking, north-side damp runoff,
             // grazing-angle salt/mineral roughness contrast, and aged backlit acrylic tube falloff.
@@ -4704,42 +4787,102 @@ fn shade(in: VOut) -> vec4<f32> {
             m.emissive = vec4<f32>(m.emissive.rgb * s.albedo * aged_emit_tint * uv_emit_k, m.emissive.w);
         }
         // the tangent frame from the UV0's screen derivatives
-// sf:UV0_MAPS&!CONTINUOUS_SURFACES+
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!PHYSICAL_MATERIALS+
         let det = scan_dx.x * scan_dy.y - scan_dy.x * scan_dx.y;
         if (abs(det) > 1e-12) {
             let inv_det = 1.0 / det;
             let t_vec = (dpx * scan_dy.y - dpy * scan_dx.y) * inv_det;
             let b_vec = (dpy * scan_dx.x - dpx * scan_dy.x) * inv_det;
             if (dot(t_vec, t_vec) > 1e-12 && dot(b_vec, b_vec) > 1e-12) {
-// sf:UV0_MAPS&!CONTINUOUS_SURFACES&SMOOTH_UV+
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!PHYSICAL_MATERIALS&SMOOTH_UV+
                 // MikkTSpace-style Gram-Schmidt orthonormal tangent frame (prevents skewed/pinched normal maps).
                 let t_proj = t_vec - n * dot(n, t_vec);
                 let along = select(normalize(t_vec), normalize(t_proj), dot(t_proj, t_proj) > 1e-12);
                 let handed = select(1.0, -1.0, dot(cross(n, along), b_vec) < 0.0);
                 let across = cross(n, along) * handed;
-// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!SMOOTH_UV+
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!PHYSICAL_MATERIALS&!SMOOTH_UV+
                 let along = normalize(t_vec);
                 let across = normalize(b_vec);
-// sf:UV0_MAPS&!CONTINUOUS_SURFACES+
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!PHYSICAL_MATERIALS+
                 let bump_n = n * max(bump.z, 0.05) + m.params.z * (along * bump.x - across * bump.y);
                 if (dot(bump_n, bump_n) > 1e-12) {
                     s.n = normalize(bump_n);
                 }
             }
         }
-// sf:UV0_MAPS&CONTINUOUS_SURFACES+
+// sf:UV0_MAPS&CONTINUOUS_SURFACES|UV0_MAPS&PHYSICAL_MATERIALS+
         s.n = uv_relief(n, cc0_drx, cc0_dry, scan_dx, scan_dy, bump, m.params.z);
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
+        // (`--house-cycles-pbr`) Close-up world-space triplanar micro-detail normals & roughness
+        // on 4K UV0-mapped interior furniture (smoothly faded out by 9 m so distant surfaces never
+        // shimmer): boucle/linen weave, walnut/oak wood pores, and handmade glazed ceramic/zellige.
+        if (hc_uv4k && (m.flags & F_GLASS) == 0u) {
+            let hc_dist = length(in.world - look.cam_pos.xyz);
+            if (hc_dist < 9.0) {
+                let hc_fade = 1.0 - smoothstep(3.5, 9.0, hc_dist);
+                let hc_an = abs(s.n);
+                var hc_uv: vec2<f32>;
+                var hc_t: vec3<f32>;
+                if (hc_an.y >= hc_an.x && hc_an.y >= hc_an.z) {
+                    hc_uv = in.world.xz;
+                    hc_t = vec3<f32>(1.0, 0.0, 0.0);
+                } else if (hc_an.x >= hc_an.z) {
+                    hc_uv = in.world.zy;
+                    hc_t = vec3<f32>(0.0, 0.0, 1.0);
+                } else {
+                    hc_uv = in.world.xy;
+                    hc_t = vec3<f32>(1.0, 0.0, 0.0);
+                }
+                hc_t = normalize(hc_t - s.n * dot(hc_t, s.n));
+                let hc_b = cross(s.n, hc_t);
+                if (s.rough >= 0.72 && s.metal < 0.05) {
+                    // Boucle / linen upholstery & drapery weave (~260 cycles/m) + yarn slub
+                    let w_k = 260.0 * 6.2831853;
+                    let w_u = sin(hc_uv.x * w_k);
+                    let w_v = sin(hc_uv.y * w_k);
+                    let slub_u = st_noise(hc_uv * 95.0) - 0.5;
+                    let slub_v = st_noise(hc_uv * 95.0 + vec2<f32>(13.7, 5.3)) - 0.5;
+                    let du = (cos(hc_uv.x * w_k) * (0.65 + 0.35 * w_v) + slub_u * 0.70) * (0.16 * hc_fade);
+                    let dv = (cos(hc_uv.y * w_k) * (0.65 + 0.35 * w_u) + slub_v * 0.70) * (0.16 * hc_fade);
+                    s.n = normalize(s.n + hc_t * du + hc_b * dv);
+                    s.rough = clamp(s.rough + (w_u * w_v * 0.04 + slub_u * 0.04) * hc_fade, 0.55, 0.98);
+                } else if (s.rough < 0.28 && s.metal < 0.10) {
+                    // Handmade glazed ceramic / zellige kiln-glaze undulation (~18 cycles/m)
+                    let z_uv = hc_uv * 18.0;
+                    let z0 = st_noise(z_uv);
+                    let zx = st_noise(z_uv + vec2<f32>(0.30, 0.0)) - z0;
+                    let zy = st_noise(z_uv + vec2<f32>(0.0, 0.30)) - z0;
+                    s.n = normalize(s.n + (hc_t * zx + hc_b * zy) * (0.035 * hc_fade));
+                } else if (s.rough >= 0.28 && s.rough < 0.72 && s.metal < 0.10) {
+                    // Walnut / oak millwork stretched wood-pore fiber relief (~140 cycles/m)
+                    let g_uv = vec2<f32>(hc_uv.x * 22.0, hc_uv.y * 140.0);
+                    let g0 = st_noise(g_uv);
+                    let gx = st_noise(g_uv + vec2<f32>(0.25, 0.0)) - g0;
+                    let gy = st_noise(g_uv + vec2<f32>(0.0, 0.25)) - g0;
+                    let pore = smoothstep(0.58, 0.88, g0);
+                    s.n = normalize(s.n + (hc_t * gx * 0.08 + hc_b * gy * 0.14) * hc_fade);
+                    s.rough = clamp(s.rough + (pore * 0.07 - 0.025) * hc_fade, 0.14, 0.82);
+                }
+            }
+        }
 // sf:UV0_MAPS+
         // Tokuyoshi & Kaplanyan projected-space NDF specular AA: fold fine normal variance
         // into GGX roughness so brushed metal keypads, chrome bezels, and beveled decals stay shimmer-free.
         let uv0_dnx = dpdx(s.n);
         let uv0_dny = dpdy(s.n);
+// sf:UV0_MAPS&!HOUSE_CYCLES_PBR+
         let uv0_sig2 = min(0.5 * (dot(uv0_dnx, uv0_dnx) + dot(uv0_dny, uv0_dny)), 0.16);
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
+        let uv0_sig2 = min(0.5 * (dot(uv0_dnx, uv0_dnx) + dot(uv0_dny, uv0_dny)), select(0.16, 0.04, hc_uv4k && s.rough < 0.35));
+// sf:UV0_MAPS+
         s.rough = sqrt(clamp(s.rough * s.rough + uv0_sig2, 0.0016, 1.0));
 // sf:PARK_AAA+
         if ((m.flags & F_ALPHA_MASK) != 0u) {
-            if (alb.a < m.base.a) {
-                park_aaa_discard = true;
+            // Reject holes as soon as the texture and its derivatives
+            // have been sampled, before the full lighting pass.
+            let park_aaa_discard = alb.a < m.base.a;
+            if (park_aaa_discard) {
+                discard;
             }
             s.alpha = 1.0;
         } else if ((m.flags & F_BLEND) != 0u) {
@@ -6620,7 +6763,14 @@ fn shade(in: VOut) -> vec4<f32> {
             }
             // Vertical station walls, columns & precast surfaces (`--station-patina`): grounded floor-contact
             // AO, baseboard mop/boot grime, ceiling-cove & pier-soffit darkening, human hand-rub sheen & weathering.
-            if (SF_STATION_PATINA && abs(n.y) < 0.78 && st_s.alpha > 0.95) {
+// sf:STATION&PHYSICAL_MATERIALS+
+            // Deck heights approximate the foot of a wall. Continuous metal
+            // surfaces crossing levels have no contact at those planes.
+            let st_wall_finish = st_s.metal < 0.20;
+// sf:STATION&!PHYSICAL_MATERIALS+
+            let st_wall_finish = true;
+// sf:STATION+
+            if (SF_STATION_PATINA && st_wall_finish && abs(n.y) < 0.78 && st_s.alpha > 0.95) {
                 let is_conc_vert_granite = st_on_conc && st_s.metal < 0.20 && st_s.albedo.r > 0.08 && st_s.albedo.r < 0.35 && st_s.albedo.r > st_s.albedo.b * 1.06;
                 let clean_corr_wall = is_conc_vert_granite && st_v_rel > 12.2;
                 let c_tight = 0.38 + 0.62 * smoothstep(0.0, select(0.22, 0.15, clean_corr_wall), st_dy_lvl);
@@ -6786,7 +6936,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 // Carnelian granite corridor bounce (`Y ~ 111`) and deeply sculpted dark granite piers/beams.
                 let bake_l = dot(in.color, vec3<f32>(0.2126, 0.7152, 0.0722));
                 let contrast_k = clamp(pow(clamp(bake_l * 0.78, 0.0, 1.5), 1.20) / max(bake_l, 0.08), 0.36, 1.25);
-                if (st_on_conc) {
+                if (st_on_conc && st_wall_finish) {
                     let in_marble_hall = 1.0 - smoothstep(7.75, 8.25, st_v_ceil);
                     let pale_surf = smoothstep(0.38, 0.55, st_s.albedo.r);
                     let is_conc_ceil_white = in_marble_hall * pale_surf * smoothstep(-0.08, 0.52, -n.y);
@@ -6988,6 +7138,35 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:EDGE_ROUND|ORGANIC_WARP+
     }
 // sf:end
+// sf:PBR_MAPS+
+    if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { discard; }
+// sf:end
+// sf:BRUSHED_METAL+
+    if (brushed_tag(m.thin_absorption) && s.metal > 0.5 && (m.flags & (F_GLASS | F_BLEND)) == 0u) {
+// sf:BRUSHED_METAL&UV0_MAPS+
+        if ((m.flags & F_UV0_MAPS) != 0u) {
+            // Pick the vertical axis of the packed island. Use only the
+            // stored UVs for phase so perspective and moving doors cannot slide it.
+            let du = cc0_drx * scan_dy.y - cc0_dry * scan_dx.y;
+            let dv = cc0_dry * scan_dx.x - cc0_drx * scan_dy.x;
+            let vertical_u = abs(du.y) > abs(dv.y);
+            let axis = select(dv, du, vertical_u);
+            let scale = max(m.params.w, 0.001);
+            let footprint = scale * max(length(scan_dx), length(scan_dy));
+            if (dot(axis, axis) > 1e-24) {
+                // Identical UV layouts recur on paired leaves. The object ID
+                // stays with the panel during animation and across views.
+                let origin = vec2f(sky_hash1(in.object), sky_hash1(in.object + 817u));
+                brushed_finish(&s, select(in.ft.yx, in.ft, vertical_u) * scale + origin, footprint, normalize(axis));
+            }
+        } else
+// sf:BRUSHED_METAL+
+        {
+            brushed_local(&s, in.world, max(length(cc0_drx), length(cc0_dry)), n_light,
+                          vec3f(0., 1., 0.), vec3f(1., 0., 0.));
+        }
+    }
+// sf:end
     let lit = look_light(s, m, v, in.world, n_light, in.object);
 // sf:HYBRID_ROOMS+
     if (SF_HYBRID_ROOMS && hybrid_tier_a_glass && !SF_GLASS_RT) {
@@ -6998,11 +7177,6 @@ fn shade(in: VOut) -> vec4<f32> {
     if (bore_mix >= 0.0) {
         return mix(bore_interior, lit, bore_mix);
     }
-// sf:PARK_AAA+
-    if (park_aaa_discard) {
-        discard;
-    }
-// sf:end
 // sf:SUPERMARKET+
     if ((m.flags & F_BLEND) == 0u && any(m.emissive.rgb > vec3<f32>(0.004))) {
         // Mark opaque emissive station/market luminaires & lightboxes (`0.25`) so `surfaces_ao.wgsl`

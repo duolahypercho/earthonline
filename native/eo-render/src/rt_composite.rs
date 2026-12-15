@@ -127,7 +127,11 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
             rg_keep = rg_keep * (1.0 - m.emissive.w * rg_fv);
         }
         if (coat_on) {
+// sf:PHYSICAL_MATERIALS+
+            rg_keep *= 1. - sky_coat * finish_coat_fresnel;
+// sf:PHYSICAL_MATERIALS-
             rg_keep = rg_keep * (1.0 - sky_coat * rg_fv);
+// sf:end
         }
         var rg_keep_s = rg_keep;
         let rg_thin = glass && (m.flags & F_THIN_GLASS) != 0u;
@@ -137,7 +141,12 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
         }
         let rg_cc_ind = select(lk_cc_ind * (1.0 - fog), vec3<f32>(0.0), rg_thin);
         let rg_cc_w = select(lk_cc_w * (1.0 - fog), vec3<f32>(0.0), rg_thin);
+// sf:PHYSICAL_MATERIALS+
+        if (finish_trace_coat) { rg_keep_s = 0.; }
+        let rg_rough = select(lk_rt_rough, min(lk_rt_rough, lk_cc_r), finish_trace_coat || (!rg_thin && glass && m.emissive.w > 0.));
+// sf:PHYSICAL_MATERIALS-
         let rg_rough = select(min(lk_rt_rough, lk_cc_r), lk_rt_rough, rg_thin || !(glass && m.emissive.w > 0.0));
+// sf:end
         var rg_gl_skip = false;
 // sf:GARAGE_LIGHTS+
         // (`--garage-enclosure`) covered garage interiors are not sealed in the simplified far RT
@@ -158,13 +167,28 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
         rtg_b = vec4<f32>(select(diffuse / LK_PI * diffuse_share * s.ao * rg_keep, vec3<f32>(0.0), rg_gl_skip), ao4.a);
 // sf:end
         rtg_n = vec4<f32>(normalize(lk_rt_n) * 0.5 + 0.5, select(0.67, 1.0, lk_rt_is_glass));
+// sf:PHYSICAL_MATERIALS+
+        // D.rgb is the reflection response. A zero response keeps the existing
+        // environment without altering the lobe width used by other passes.
+        rtg_c = vec4f(select(indirect_s * rg_keep_s + rg_cc_ind, vec3f(0.), rg_gl_skip), rg_rough);
+// sf:PHYSICAL_MATERIALS-
         rtg_c = vec4<f32>(select(indirect_s * rg_keep_s + rg_cc_ind, vec3<f32>(0.0), rg_gl_skip), select(rg_rough, 1.0, rg_gl_skip));
+// sf:end
 // sf:LAKE_REFLECTIONS+
         // C is RGBA16F. Its roughness magnitude still drives the lobe, and
         // the sign lets the resolve distinguish lake water from a wet bank.
         if (lake && !rg_gl_skip) { rtg_c.a = -rg_rough; }
 // sf:end
         rtg_d = vec4<f32>(select(lk_rt_fss * rg_keep_s + rg_cc_w, vec3<f32>(0.0), rg_gl_skip), clamp(env_i * 0.25, 0.0, 1.0));
+// sf:PHYSICAL_MATERIALS+
+        // Match the subtracted environment and added response, including
+        // partially metallic texels. Never attenuate roughness or intensity.
+        if (!lk_rt_is_glass) {
+            let coverage = select(finish_ray_weight, 0., finish_skip_ray);
+            rtg_c = vec4f(rtg_c.rgb * coverage, rtg_c.a);
+            rtg_d = vec4f(rtg_d.rgb * coverage, rtg_d.a);
+        }
+// sf:end
 // sf:WAVE_OPTICS&LAKE_REFLECTIONS+
         // A 10-bit normal step moves the reflected bank by several pixels.
         // Freshwater Fresnel is scalar. Keep it in D.r and the environment
@@ -212,6 +236,65 @@ pub fn use_wgsl(gi: bool, refl: bool, shadows: bool) -> String {
 
 /// Same as [`use_wgsl`], activating `rtg_di_active` in `fs_rtg` when `--pt-restir-di` is compiled in.
 pub fn use_wgsl_with_local(gi: bool, refl: bool, shadows: bool, pt_restir_di: bool) -> String {
+    output_wgsl(gi, refl, shadows, pt_restir_di, "VOut", "shade(in)")
+}
+
+/// Opaque secondary draw lists can write the city's buffers in the same pass.
+/// The layout belongs to the view, even when a particular shader omits a lobe.
+pub(crate) fn receivers_enabled() -> bool {
+    let f = crate::look::shader_features();
+    f.physical_materials && (f.rt_reflect || f.glass_rt || f.path_trace)
+}
+
+pub(crate) fn receiver_targets() -> Vec<Option<wgpu::ColorTargetState>> {
+    let f = crate::look::shader_features();
+    let (gi, refl) = receiver_lobes(f);
+    let cache = f.radiance_cache || f.restir_di;
+    let layout = gbuffer_layout_full(gi || cache, refl, f.rt_shadows, compact_diffuse_gbuf(gi, refl, f), f.pt_restir_di);
+    std::iter::once(crate::look::HDR_FORMAT)
+        .chain(layout.into_iter().map(|(_, format)| format))
+        .map(|format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }))
+        .collect()
+}
+
+pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
+    // Keep the original forward shadow on props and vehicles. Their shaders
+    // do not include the city-only direct sun, transmission or lake outputs.
+    let mask = crate::look::ShaderFeatures {
+        supermarket: false,
+        rt_shadows: false,
+        clear_water: false,
+        water_waves: false,
+        ..crate::look::shader_features()
+    };
+    let hook = crate::look::with_shader_features(mask, || crate::look::sf_select(HOOK));
+    assert!(src.contains(HOOK_MARKER), "receiver is missing the shared lighting hook");
+    let mut src = src.replace(HOOK_MARKER, &hook).replacen(
+        "const LK_RT_OPAQUE_REFL: bool = false;",
+        "const LK_RT_OPAQUE_REFL: bool = true;",
+        1,
+    );
+    // As on city geometry, the shared trace owns these opaque reflections.
+    // Drop the duplicate fragment ray marches before compiling the MRT shader.
+    src = src
+        .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
+        .replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
+    src.push_str(&crate::look::sf_select(&receiver_wgsl(input, shade)));
+    src
+}
+
+fn receiver_lobes(f: crate::look::ShaderFeatures) -> (bool, bool) {
+    let traced = f.path_trace || f.pt_restir_di;
+    (f.rt_gi || traced, ((f.rt_reflect || f.glass_rt) && !f.pt_specular) || traced)
+}
+
+fn receiver_wgsl(input: &str, shade: &str) -> String {
+    let f = crate::look::shader_features();
+    let (gi, refl) = receiver_lobes(f);
+    output_wgsl(gi, refl, f.rt_shadows, f.pt_restir_di, input, shade)
+}
+
+fn output_wgsl(gi: bool, refl: bool, shadows: bool, pt_restir_di: bool, input: &str, shade: &str) -> String {
     let sf = crate::look::shader_features();
     let compact_ab = compact_diffuse_gbuf(gi, refl || pt_restir_di, sf);
     let gi_eff = gi || sf.radiance_cache || sf.restir_di;
@@ -225,11 +308,11 @@ pub fn use_wgsl_with_local(gi: bool, refl: bool, shadows: bool, pt_restir_di: bo
     for (k, (slot, _)) in layout.iter().enumerate() {
         s += &format!("    @location({}) {}: vec4<f32>,\n", k + 1, slot.name());
     }
-    s += "};\n\n@fragment\nfn fs_rtg(in: VOut) -> RtgOut {\n    rtg_a = vec4<f32>(0.0);\n    rtg_b = vec4<f32>(0.0);\n    rtg_n = vec4<f32>(0.0);\n    rtg_c = vec4<f32>(0.0);\n    rtg_d = vec4<f32>(0.0);\n    rtg_k = vec4<f32>(0.0);\n";
+    s += "};\n\nfn rtg_init() {\n    rtg_a = vec4f(0.);\n    rtg_b = vec4f(0.);\n    rtg_n = vec4f(0.);\n    rtg_c = vec4f(0.);\n    rtg_d = vec4f(0.);\n    rtg_k = vec4f(0.);\n";
     if pt_restir_di {
         s += "    rtg_di_active = true;\n";
     }
-    s += "    var out: RtgOut;\n    out.color = shade(in);\n";
+    s += "}\n\nfn rtg_pack(color: vec4f) -> RtgOut {\n    var out: RtgOut;\n    out.color = color;\n";
     for (slot, _) in &layout {
         if *slot == GSlot::A && compact_ab {
             s += "    out.a = rc_encode_diffuse(rtg_a.rgb, look.key.w);\n";
@@ -243,6 +326,7 @@ pub fn use_wgsl_with_local(gi: bool, refl: bool, shadows: bool, pt_restir_di: bo
         }
     }
     s += "    return out;\n}\n";
+    s += &format!("\n@fragment\nfn fs_rtg(in: {input}) -> RtgOut {{\n    rtg_init();\n    let shaded = {shade};\n    return rtg_pack(shaded);\n}}\n");
     s
 }
 
@@ -1368,6 +1452,41 @@ fn check_lake(@builtin(global_invocation_id) id: vec3u) {
         let middle = [0.5, 0.0, 0.5, 1.0];
         let none = [0.0; 4];
         assert_eq!(got, [red, red, none, middle, middle, none, blue, blue, none]);
+    }
+
+    #[test]
+    fn restir_gpu_keeps_single_dim_taps_and_ignores_inactive_texels() {
+        // Inject one lit texel into an otherwise black, valid DI buffer. The
+        // last row/column of a larger allocation can still hold stale light.
+        let shader = crate::wgsl!("rt_composite.wgsl");
+        let start = shader.find("fn rc_di_has_light(").unwrap();
+        let end = start + shader[start..].find("\n}").unwrap() + 2;
+        let body = shader[start..end].replace("textureLoad(rc_restir_di, ", "read_di(");
+        let mut src = String::from(r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+var<private> lit: vec2i;
+fn read_di(q: vec2i, level: i32) -> vec4f {
+    return vec4f(0., 0., select(0., 0.0001, all(q == lit)), 1.);
+}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    lit = vec2i(i32(id.x % 3u), i32(id.x / 3u));
+    let size = vec2i(2);
+    results[2u * id.x] = select(vec4f(0.), vec4f(1.), vec4<bool>(
+        rc_di_has_light(vec2i(1, 1), size), rc_di_has_light(vec2i(2, 1), size),
+        rc_di_has_light(vec2i(1, 2), size), rc_di_has_light(vec2i(2, 2), size)));
+    results[2u * id.x + 1u] = vec4f(0.);
+}
+"#);
+        src.push_str(&body);
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 9, 1) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            for (j, &got) in row[..4].iter().enumerate() {
+                let inside = (j % 2..2).contains(&(i % 3)) && (j / 2..2).contains(&(i / 3));
+                assert_eq!(got, u8::from(inside) as f32, "light {i}, pixel {j}");
+            }
+        }
     }
 
     /// (`--path-trace`) The path tracer's composite (`// sf:PATH_TRACE`) is compiled in only with

@@ -123,6 +123,8 @@ pub use road_support::traffic_axle_heights;
 mod route;
 mod section;
 mod solve;
+pub mod stockton_tunnel;
+pub use stockton_tunnel::{StocktonPortalAnchor, StocktonRampAnchor};
 mod sweep;
 mod tiles;
 mod tunnel;
@@ -1555,6 +1557,17 @@ impl StructureWorld {
     /// Every bore (the tunnels' covered stretches; stage A8, none without `--tunnels`), by chain then station.
     pub fn bores(&self) -> &[Bore] {
         &self.bores
+    }
+
+    /// Exact solved south portal anchor of Stockton Street Tunnel (`OSM 417099350`),
+    /// if the tunnel sweep is built.
+    pub fn stockton_south_portal(&self) -> Option<StocktonPortalAnchor> {
+        stockton_tunnel::extract_south_portal(&self.chains, &self.tiles.sweeps)
+    }
+
+    /// Solved centerline stations of the Sutter-Stockton Garage exit ramp (`OSM 28843606`).
+    pub fn stockton_garage_ramp(&self) -> Option<StocktonRampAnchor> {
+        stockton_tunnel::extract_garage_ramp(&self.chains, &self.tiles.sweeps)
     }
 
     /// The bores whose bounds meet the rectangle `min..max` (plan, world metres).

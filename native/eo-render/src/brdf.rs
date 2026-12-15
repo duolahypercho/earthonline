@@ -8,6 +8,81 @@
 //! When both `SF_MS_GGX` and `SF_ONE_BRDF` are `false`, `lk_ms_comp` returns `1.0`
 //! and isotropic GGX matches the baseline lobe identically.
 
+/// The optional material lobes. A disabled group is removed at shader assembly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PbrFeatures(pub u16);
+
+impl PbrFeatures {
+    pub const SPECULAR: u16 = 1;
+    pub const ANISOTROPY: u16 = 2;
+    pub const COAT: u16 = 4;
+    pub const SHEEN: u16 = 8;
+    pub const TRANSMISSION: u16 = 16;
+    pub const DISPERSION: u16 = 32;
+    pub const IRIDESCENCE: u16 = 64;
+    pub const DIFFUSE_TRANSMISSION: u16 = 128;
+    pub const ROUGH_DIFFUSE: u16 = 256;
+    /// Shader specialization set only by a draw group that has a map atlas.
+    pub const MAPS: u16 = 512;
+    /// Compare imported factors alone against their mapped counterparts.
+    pub const SKIP_MAPS: u16 = 1024;
+    /// The draw group's glass has no optical path inside a solid.
+    pub const THIN_ONLY: u16 = 2048;
+    pub const SPECULAR_AA: u16 = 4096;
+    pub const SUBSURFACE: u16 = 8192;
+    pub const SKIP_COMPRESSION: u16 = 16384;
+    pub const LIGHTING: u16 = 32768;
+    pub const GLTF: u16 = Self::SPECULAR | Self::ANISOTROPY | Self::COAT | Self::SHEEN
+        | Self::TRANSMISSION | Self::DISPERSION | Self::IRIDESCENCE | Self::DIFFUSE_TRANSMISSION | Self::SUBSURFACE;
+    pub const ALL: u16 = Self::GLTF | Self::ROUGH_DIFFUSE | Self::SPECULAR_AA;
+
+    pub fn has(self, bits: u16) -> bool { self.0 & bits != 0 }
+    pub fn materials(self) -> bool { self.has(Self::GLTF) }
+    pub fn maps(self) -> bool { self.materials() && !self.has(Self::SKIP_MAPS) }
+
+    /// Specialize once at pipeline creation. The city and fleet can have
+    /// different finishes. Texture samples multiply factors, so a zero
+    /// factor cannot activate an absent lobe later in the frame.
+    pub(crate) fn for_table(self, table: &[crate::authored::GpuMaterial]) -> Self {
+        if !self.materials() { return self; }
+        let mut lobes = 0;
+        let mut volume = false;
+        for (index, m) in table.iter().enumerate() {
+            let link = -m.emissive[3];
+            if !(link >= 1. && link < index as f32 && link.fract() == 0.) { continue; }
+            let i = link as usize;
+            let a = &table[i - 1];
+            let b = &table[i];
+            // A rotation can also be negative. Only count parent records,
+            // whose two factor rows and optional descriptors precede them.
+            if b.layer >= 0 || i + b.layer.unsigned_abs() as usize != index { continue; }
+            lobes |= Self::SPECULAR;
+            if b.layer < -1 && table[index - 1].emissive[3] == 21. {
+                lobes |= Self::SUBSURFACE;
+            }
+            if a.emissive[0] > 0. { lobes |= Self::COAT; }
+            if a.emissive[2] > 0. { lobes |= Self::ANISOTROPY; }
+            if a.params[..3].iter().any(|c| *c > 0.) { lobes |= Self::SHEEN; }
+            if b.params[0] > 0. { lobes |= Self::IRIDESCENCE; }
+            if b.thin_absorption > 0. { lobes |= Self::DIFFUSE_TRANSMISSION; }
+            if b.emissive[1] > 0. {
+                lobes |= Self::TRANSMISSION;
+                if b.emissive[2] > 0. {
+                    volume = true;
+                    if b.emissive[3] > 0. { lobes |= Self::DISPERSION; }
+                }
+            }
+        }
+        let mut features = Self(self.0 & (!Self::GLTF | lobes));
+        if lobes != 0 && !features.materials() {
+            // Keep the parent link decoder even if only inactive lobes were requested.
+            features = self;
+        }
+        if !volume && features.has(Self::TRANSMISSION) { features.0 |= Self::THIN_ONLY; }
+        features
+    }
+}
+
 /// `E(mu, r)` coefficients: `sum_i sum_j C[i][j] x^i y^j`, `x = 2r - 1`, `y = 2 sqrt(mu) - 1`.
 pub const ESS_COEF: [[f32; 5]; 6] = [
     [0.844746446, -0.031876894, 0.183953389, -0.038857360, -0.047754887],

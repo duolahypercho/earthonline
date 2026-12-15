@@ -194,23 +194,32 @@ pub(crate) fn apply_feature_overrides_with(
     {
         args.look.sky.render_scale = effective_render_scale(s, args.height);
     }
-    if !cli_has_any(raw, &["--tsr", "--no-tsr", "--taa", "--no-taa", "--cmaa2", "--no-cmaa2", "--no-sky"]) {
+    if !cli_has_any(raw, &["--metalfx", "--no-metalfx", "--tsr", "--no-tsr", "--taa", "--no-taa", "--cmaa2", "--no-cmaa2", "--no-sky"]) {
         match s.performance.antialiasing.as_str() {
             "off" => {
                 args.look.sky.taa = false;
                 args.look.sky.tsr = false;
                 args.look.sky.cmaa2 = false;
+                args.look.sky.metalfx = false;
             }
             "cmaa2" => {
                 args.look.sky.taa = false;
                 args.look.sky.tsr = false;
                 args.look.sky.cmaa2 = true;
+                args.look.sky.metalfx = false;
+            }
+            "metalfx" => {
+                args.look.sky.taa = true;
+                args.look.sky.tsr = false;
+                args.look.sky.cmaa2 = false;
+                args.look.sky.metalfx = true;
             }
             "tsr" => {
                 if s.features.preset.is_some() || !cli_has_any(raw, &["--quality"]) {
                     args.look.sky.taa = true;
                     args.look.sky.tsr = true;
                     args.look.sky.cmaa2 = false;
+                    args.look.sky.metalfx = false;
                 }
             }
             "taa" => {
@@ -222,6 +231,7 @@ pub(crate) fn apply_feature_overrides_with(
                     args.look.sky.taa = true;
                     args.look.sky.tsr = false;
                     args.look.sky.cmaa2 = false;
+                    args.look.sky.metalfx = false;
                 }
             }
             _ => {}
@@ -233,7 +243,14 @@ pub(crate) fn apply_feature_overrides_with(
             args.look.sky.drs_target_fps = fps;
         }
     }
-    let f = &s.features;
+    let mut play_settings;
+    let f = if play_defaults {
+        play_settings = s.clone();
+        play_settings.keep_play_map();
+        &play_settings.features
+    } else {
+        &s.features
+    };
     if f.is_empty() {
         return;
     }
@@ -602,10 +619,16 @@ pub(crate) fn apply_feature_overrides_with(
     }
 }
 
-/// Apply stored player settings to interactive `--play` startup args, preserving
-/// `--play`'s full Metal-safe AAA defaults on a fresh install (when no preset or
-/// explicit overrides have been saved) and letting any explicit CLI switch win.
+fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
+    // A saved tier knows nothing about the stations selected at startup.
+    let interiors = (a.look.interior_volumes, a.look.station_patina, a.look.station_gi);
+    sw.apply(a);
+    (a.look.interior_volumes, a.look.station_patina, a.look.station_gi) = interiors;
+}
+
+/// Apply saved graphics options without replacing the map selected at startup.
 pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String], args: &mut Args) {
+    crate::display::apply_settings(args, raw, &s.player);
     let has_saved_preset = s.features.preset.is_some();
     if (has_saved_preset || s.performance.lighting != eo_ui::settings::DEFAULT_LIGHTING_LEVEL)
         && !cli_has_any(raw, &["--quality"])
@@ -624,7 +647,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
                 args.look.unified_reflect,
                 args.look.window_sunlight,
             );
-            sw.apply(args);
+            apply_play_tier(&sw, args);
             args.structures = saved_structures;
             (args.npc, args.player_dna) = saved_npc;
             args.look.sky.cam_bits = saved_cam_bits;
@@ -638,15 +661,6 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
                 args.look.window_sunlight,
             ) = saved_rt;
         }
-    }
-    if (has_saved_preset || s.world.structures != "off")
-        && !cli_has_any(raw, &["--structures", "--no-structures", "--tunnels", "--no-tunnels"])
-    {
-        args.structures = match s.world.structures.as_str() {
-            "on" => Some(eo_structures::StructureOptions { tunnels: false }),
-            "tunnels" => Some(eo_structures::StructureOptions { tunnels: true }),
-            _ => None,
-        };
     }
     if s.performance.shadows == "off" && !cli_has_any(raw, &["--no-shadows"]) {
         args.look.shadows = false;
@@ -690,7 +704,7 @@ pub(crate) fn apply_live_settings(
                     a.look.unified_reflect,
                     a.look.window_sunlight,
                 );
-                sw.apply(&mut a);
+                apply_play_tier(&sw, &mut a);
                 a.structures = saved_structures;
                 (a.npc, a.player_dna) = saved_npc;
                 // Keep live-runtime sky weather and play-mode extras intact when stepping tier.
@@ -705,6 +719,7 @@ pub(crate) fn apply_live_settings(
                 a.look.sky.drs_target_fps = saved_sky.drs_target_fps;
                 a.look.sky.drs_min_scale = saved_sky.drs_min_scale;
                 a.look.sky.cmaa2 = saved_sky.cmaa2;
+                a.look.sky.metalfx = saved_sky.metalfx;
                 a.look.nature = saved_nature;
                 (a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish, a.look.car_lamps, a.look.car_wet) = saved_cars;
                 (
@@ -743,6 +758,12 @@ pub(crate) fn apply_live_settings(
         wanted.look.sky.weather = renderer.look.sky.options().weather;
     } else {
         *last_weather_pref = cur_weather_pref;
+    }
+
+    if wanted.look.sky.metalfx && !eo_render::metalfx::supports_device(device) {
+        wanted.look.sky.metalfx = false;
+        wanted.look.sky.tsr = true;
+        wanted.look.sky.taa = true;
     }
 
     let look = live_look(&start.look, &wanted.look);
@@ -866,6 +887,7 @@ impl Flags {
                 "--liquid-physics" | "--no-liquid-physics" => args.look.liquid_physics = s == "--liquid-physics",
                 "--water-profiles" | "--no-water-profiles" => args.look.water_profiles = s == "--water-profiles",
                 "--water-life" | "--no-water-life" => args.water_life = s == "--water-life",
+                "--beach-life" | "--no-beach-life" => args.beach_life = s == "--beach-life",
                 "--clear-water" | "--no-clear-water" => args.look.clear_water = s == "--clear-water",
                 "--water-waves" | "--no-water-waves" => args.look.water_waves = s == "--water-waves",
                 "--wave-optics" | "--no-wave-optics" => args.look.wave_optics = s == "--wave-optics",
@@ -931,6 +953,8 @@ impl Flags {
                 "--no-photo-tonemap" => args.look.photo_tonemap = false,
                 "--hyper-tonemap" => args.look.hyper_tonemap = true,
                 "--no-hyper-tonemap" => args.look.hyper_tonemap = false,
+                "--natural-grade" | "--no-natural-grade" => args.look.natural_grade = s == "--natural-grade",
+                "--scene-tonemap" | "--no-scene-tonemap" => args.look.scene_tonemap = s == "--scene-tonemap",
                 "--lawn-mix" | "--no-lawn-mix" => {}
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
@@ -1010,6 +1034,8 @@ impl Flags {
                 | "--npc-hero-gait" | "--no-npc-hero-gait"
                 | "--far-facades" | "--no-far-facades" => {}
                 "--no-vsync" => args.vsync = false,
+                "--hdr" => args.hdr = true,
+                "--no-hdr" => args.hdr = false,
                 "--no-props" => args.props = false, // props in the UI's street
                 "--no-landmark-access" => args.landmark_access = false, // the landmark decks
                 "--no-audio" | "--audio-null" => {} // read by audio::AudioRuntime::start
@@ -1044,6 +1070,7 @@ impl Flags {
                 | "--ferry-architecture" | "--no-ferry-architecture" | "--ferry-interior" | "--no-ferry-interior"
                 | "--corridor-plaza-arch" | "--no-corridor-plaza-arch" | "--shop-depth" | "--no-shop-depth" => {}
                 "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // Market Street 1:1 corridor
+                "--stockton-tunnel" | "--no-stockton-tunnel" => {} // Stockton Tunnel South Portal 1:1 corridor
                 "--fillmore-geary-detail" | "--no-fillmore-geary-detail" | "--no-fillmore-geary-detail-cache" => {} // Fillmore St Bridge & Geary Blvd Underpass 1:1
                 "--underpass-bridge-fix" | "--no-underpass-bridge-fix" => {} // grade-separated bridge/underpass geometry fix
                 "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
@@ -1069,6 +1096,12 @@ impl Flags {
         let apply = Self::settings_apply(&mode, raw);
         if let Some(s) = stored {
             apply_feature_overrides(s, raw, &mut args, false);
+        }
+        if matches!(mode, Mode::Window) {
+            match stored {
+                Some(s) => crate::display::apply_settings(&mut args, raw, &s.player),
+                None => crate::display::apply_settings(&mut args, raw, &Default::default()),
+            }
         }
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
@@ -1122,23 +1155,25 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let street_pbr = start.street_pbr && wanted.street_pbr;
     let tsr = start.sky.tsr && wanted.sky.tsr;
     let cmaa2 = wanted.sky.cmaa2;
+    let metalfx_compiled = start.sky.metalfx || (start.sky.tsr && start.sky.taa) || start.sky.taa_polish;
+    let metalfx = metalfx_compiled && wanted.sky.metalfx;
     let aniso_16x = start.aniso_16x;
     let procedural_aa = start.procedural_aa && wanted.procedural_aa;
     let z_stabilize = start.z_stabilize && wanted.z_stabilize;
-    let taa_polish = start.sky.taa_polish && wanted.sky.taa_polish;
+    let taa_polish = (start.sky.taa_polish || start.sky.metalfx) && wanted.sky.taa_polish;
     let rcas = start.sky.rcas && wanted.sky.rcas;
     let auto_exposure_v2 = start.sky.auto_exposure_v2 && wanted.sky.auto_exposure_v2;
     let dof = start.sky.dof && wanted.sky.dof;
     let motion_blur = start.sky.motion_blur && wanted.sky.motion_blur;
     let bloom_karis = start.sky.bloom_karis && wanted.sky.bloom_karis;
-    let motion_vectors = start.sky.motion_vectors && wanted.sky.motion_vectors;
+    let motion_vectors = (start.sky.motion_vectors || start.sky.metalfx) && wanted.sky.motion_vectors;
     let photo_tonemap = start.photo_tonemap && wanted.photo_tonemap;
     let hyper_tonemap = start.hyper_tonemap && wanted.hyper_tonemap;
-    let drs_compiled = (start.sky.drs_target_fps > 0.0 || (start.sky.tsr && start.sky.taa)) && start.sky.taa;
+    let drs_compiled = (start.sky.drs_target_fps > 0.0 || (start.sky.tsr && start.sky.taa) || start.sky.metalfx) && (start.sky.taa || start.sky.metalfx);
     let drs_target_fps = if drs_compiled { wanted.sky.drs_target_fps } else { 0.0 };
     let drs_min_scale = wanted.sky.drs_min_scale.clamp(0.5, 1.0);
-    let ssaa_compiled = start.sky.render_scale > 1.001 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.cmaa2;
-    let taau_compiled = start.sky.render_scale < 0.999 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.drs_target_fps > 0.0 || start.sky.cmaa2;
+    let ssaa_compiled = start.sky.render_scale > 1.001 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.cmaa2 || start.sky.metalfx;
+    let taau_compiled = start.sky.render_scale < 0.999 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.drs_target_fps > 0.0 || start.sky.cmaa2 || start.sky.metalfx;
     let render_scale = if wanted.sky.render_scale > 1.001 {
         if ssaa_compiled { wanted.sky.render_scale.clamp(1.0, 2.0) } else { 1.0 }
     } else if wanted.sky.render_scale < 0.999 {
@@ -1157,6 +1192,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.street_pbr = street_pbr;
     out.sky.tsr = tsr;
     out.sky.cmaa2 = cmaa2;
+    out.sky.metalfx = metalfx;
     out.aniso_16x = aniso_16x;
     out.procedural_aa = procedural_aa;
     out.z_stabilize = z_stabilize;
@@ -1169,6 +1205,8 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.sky.motion_vectors = motion_vectors;
     out.photo_tonemap = photo_tonemap;
     out.hyper_tonemap = hyper_tonemap;
+    out.natural_grade = hyper_tonemap && start.natural_grade;
+    out.scene_tonemap = hyper_tonemap && start.scene_tonemap;
     out.sky.drs_target_fps = drs_target_fps;
     out.sky.drs_min_scale = drs_min_scale;
     out.sky.render_scale = render_scale;
@@ -1235,6 +1273,7 @@ fn default_args() -> Args {
         park_bank_flowers: false,
         park_birds: false,
         water_life: false,
+        beach_life: false,
         park_trails: false,
         park_lake_optics: false,
         park_widths: false,
@@ -1264,6 +1303,8 @@ fn default_args() -> Args {
         shader_lab: false,
         lab_smoke: false,
         vsync: true,
+        hdr: false,
+        window_hdr: Default::default(),
         out_dir: None,
         label: None,
         capture: false,
@@ -1275,6 +1316,7 @@ fn default_args() -> Args {
         terrain_lod: true,
         cache_dir: None,
         no_cache: false,
+        no_pbr_maps_cache: false,
         no_street_world_cache: false,
         shop_light_cache: true,
         no_structures_cache: false,
@@ -1321,6 +1363,7 @@ fn default_args() -> Args {
         landmark_access: true,
         car_detail: 0, // `--car-detail` (quality::Switches)
         play_globals: None,
+        geometry: Default::default(),
         npc: crate::quality::NpcLifeOptions::OFF,
         pigeons: false,
         crows: false,
@@ -1405,27 +1448,28 @@ fn demo_hud(player: [f32; 2], heading: f32) -> HudState {
 
 struct Offscreen {
     color: wgpu::Texture,
-    /// sRGB view for the 3D renderer.
-    srgb: wgpu::TextureView,
-    /// Unorm view of the same texture for the UI: blending happens on the
-    /// stored sRGB values, as a browser composites CSS.
-    unorm: wgpu::TextureView,
+    scene: wgpu::TextureView,
+    /// SDR blends over stored sRGB values. HDR blends in linear light.
+    ui: wgpu::TextureView,
+    ui_format: wgpu::TextureFormat,
 }
 
-fn offscreen(ctx: &GpuContext, w: u32, h: u32) -> Offscreen {
+fn offscreen(ctx: &GpuContext, w: u32, h: u32, hdr: bool) -> Offscreen {
+    let format = crate::display::capture_format(hdr);
+    let ui_format = format.remove_srgb_suffix();
     let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("ui offscreen"),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+        view_formats: crate::display::ui_views(format),
     });
-    let srgb = color.create_view(&Default::default());
-    let unorm = color.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
-    Offscreen { color, srgb, unorm }
+    let scene = color.create_view(&Default::default());
+    let ui = color.create_view(&wgpu::TextureViewDescriptor { format: Some(ui_format), ..Default::default() });
+    Offscreen { color, scene, ui, ui_format }
 }
 
 /// (game_lane.rs test) The game lane's switches as the `--ui` line's parser reads them.
@@ -1448,6 +1492,30 @@ struct HudBackdrop {
 }
 
 impl HudBackdrop {
+    fn upload(&self, queue: &wgpu::Queue, target: &wgpu::Texture) {
+        let linear;
+        let (pixels, pixel_bytes) = if target.format() == crate::display::HDR_FORMAT {
+            // The supplied PNG is SDR. Decode its RGB once and leave alpha linear.
+            let mut bytes = Vec::with_capacity(self.rgba.len() * 2);
+            for px in self.rgba.chunks_exact(4) {
+                let [r, g, b] = eo_data::roof_colours::rgb8_linear([px[0], px[1], px[2]]);
+                for v in [r, g, b, px[3] as f32 / 255.0] {
+                    bytes.extend_from_slice(&eo_farshore::half::f16::from_f32(v).to_bits().to_le_bytes());
+                }
+            }
+            linear = bytes;
+            (linear.as_slice(), 8)
+        } else {
+            (self.rgba.as_slice(), 4)
+        };
+        queue.write_texture(
+            target.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.w * pixel_bytes), rows_per_image: Some(self.h) },
+            wgpu::Extent3d { width: self.w, height: self.h, depth_or_array_layers: 1 },
+        );
+    }
+
     fn from_env() -> Result<Option<Self>> {
         let raw: Vec<String> = std::env::args().collect();
         let after = |f: &str| raw.iter().position(|s| s == f).and_then(|i| raw.get(i + 1)).cloned();
@@ -1496,43 +1564,11 @@ fn clear_ts(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, ts: Option
     });
 }
 
-/// (play's `--tap-script`) A presented surface as a PNG: BGRA surfaces swapped to RGBA.
+/// (play's `--tap-script`) Save the presented surface with the same preview and HDR data as a shot.
 pub(crate) fn save_surface_png(ctx: &GpuContext, tex: &wgpu::Texture, format: wgpu::TextureFormat, path: &std::path::Path) -> Result<()> {
     anyhow::ensure!(tex.usage().contains(wgpu::TextureUsages::COPY_SRC), "the surface cannot be copied");
-    let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-    anyhow::ensure!(bgra || matches!(format, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb), "surface format {format:?}");
-    save_png_swapped(ctx, tex, path, bgra)
-}
-
-fn save_png(ctx: &GpuContext, tex: &wgpu::Texture, path: &std::path::Path) -> Result<()> {
-    save_png_swapped(ctx, tex, path, false)
-}
-
-fn save_png_swapped(ctx: &GpuContext, tex: &wgpu::Texture, path: &std::path::Path, bgra: bool) -> Result<()> {
-    let (w, h) = (tex.width(), tex.height());
-    let row = (w * 4).div_ceil(256) * 256;
-    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ui capture"), size: row as u64 * h as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    let mut enc = ctx.device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        tex.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-    );
-    ctx.queue.submit([enc.finish()]);
-    let bytes = read_mapped(ctx, &buf)?;
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h as usize {
-        rgba.extend_from_slice(&bytes[y * row as usize..y * row as usize + w as usize * 4]);
-    }
-    if bgra {
-        rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-    }
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut e = png::Encoder::new(file, w, h);
-    e.set_color(png::ColorType::Rgba);
-    e.set_depth(png::BitDepth::Eight);
-    e.write_header()?.write_image_data(&rgba)?;
-    Ok(())
+    anyhow::ensure!(matches!(format.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm | crate::display::HDR_FORMAT), "surface format {format:?}");
+    crate::bench::write_capture(ctx, tex, path)
 }
 
 /// Stream around `cam` until everything it wants is resident (or `timeout_s`).
@@ -1568,8 +1604,9 @@ struct Street {
 impl Street {
     fn new(ctx: &GpuContext, args: &Args, w: u32, h: u32, process_start: Instant) -> Result<Street> {
         let mut world = load_world(args)?;
-        let (renderer, bases) = make_renderer(ctx, &mut world, args, wgpu::TextureFormat::Rgba8UnormSrgb, false)?;
-        let targets = Targets::new(&ctx.device, w, h, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+        let format = crate::display::capture_format(args.hdr);
+        let (renderer, bases) = make_renderer(ctx, &mut world, args, format, false)?;
+        let targets = Targets::new(&ctx.device, w, h, format, 1);
         let heading = folsom_heading(&world);
         let start = Vec3::new(crate::bench::spawn()[0], 0.0, crate::bench::spawn()[1]);
         let models = ModelRuntime::start(&mut world, args, bases, start, process_start);
@@ -1672,7 +1709,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
     let dir = out_dir(args);
     std::fs::create_dir_all(&dir)?;
     let (cw, ch) = (args.width.max(320), args.height.max(240));
-    let off = offscreen(&ctx, cw, ch);
+    let off = offscreen(&ctx, cw, ch, args.hdr);
     // (`hud-play --hud-backdrop`) the frame given is the 3D: no world to load for it
     let backdrop_given = std::env::args().any(|a| a == "--hud-backdrop");
     let want_3d = list.iter().any(|s| {
@@ -1701,12 +1738,12 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
     let land = eo_data::LandCover::load(&paths).ok();
     // Captures never touch the player's settings file.
     let mut ui = make_ui(&ctx, city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
+    crate::display::capture_ui(&mut ui, args.hdr);
     if let Some(s) = &street {
         ui.set_map_places(crate::map_pois::places_for_run(&s.world, args)); // the places built this run (`--no-map-places`)
     }
     let gf = eo_data::geo::GeoFrame::of_city(&city_meta);
     let heading = street.as_ref().map(|s| yaw_of(s.heading)).unwrap_or(1.2);
-    let format = wgpu::TextureFormat::Rgba8Unorm;
     // the map's layers as the run starts them: each map screen starts from these (the
     // player's choice otherwise holds across the screens of one capture)
     let map_layers_start = ui.map_layers();
@@ -1773,7 +1810,13 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     _ => "high",
                 };
                 ui.settings.apply_feature_preset(preset);
+                if args.look.sky.metalfx && eo_render::metalfx::supports_device(&ctx.device) {
+                    ui.settings.performance.antialiasing = "metalfx".into();
+                }
                 ui.capture_startup();
+                if let Some(snap) = ui.startup.as_mut() {
+                    snap.metalfx_supported = eo_render::metalfx::supports_device(&ctx.device);
+                }
                 let tab = match name.as_str() {
                     "settings-display" => eo_ui::PlayerSettingsTab::Display,
                     "settings-audio" => eo_ui::PlayerSettingsTab::Audio,
@@ -1803,7 +1846,13 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             | "pause-settings-life"
             | "pause-settings-experimental" => {
                 ui.settings.apply_feature_preset("high");
+                if args.look.sky.metalfx && eo_render::metalfx::supports_device(&ctx.device) {
+                    ui.settings.performance.antialiasing = "metalfx".into();
+                }
                 ui.capture_startup();
+                if let Some(snap) = ui.startup.as_mut() {
+                    snap.metalfx_supported = eo_render::metalfx::supports_device(&ctx.device);
+                }
                 let tab = match name.as_str() {
                     "pause-settings-display" => eo_ui::PlayerSettingsTab::Display,
                     "pause-settings-audio" => eo_ui::PlayerSettingsTab::Audio,
@@ -2038,7 +2087,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             for _ in 0..if photo.is_some() { 64 } else { 2 } {
                 s.renderer.update(&ctx.queue, &cam);
                 let mut e = ctx.device.create_command_encoder(&Default::default());
-                s.renderer.encode(&mut e, &off.srgb, None, &s.targets.depth, None);
+                s.renderer.encode(&mut e, &off.scene, None, &s.targets.depth, None);
                 ctx.queue.submit([e.finish()]);
             }
             s.renderer.photo_mode.set(None);
@@ -2057,30 +2106,25 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             ui.set_time(t_draw);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &cap_input);
             if ui.needs_backdrop_blur() {
-                ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, Some(&off.unorm));
+                ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, Some(&off.ui));
             }
         } else if let (Some(b), true) = (&backdrop, name == "hud-play") {
-            ctx.queue.write_texture(
-                off.color.as_image_copy(),
-                &b.rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(b.w * 4), rows_per_image: Some(b.h) },
-                wgpu::Extent3d { width: b.w, height: b.h, depth_or_array_layers: 1 },
-            );
+            b.upload(&ctx.queue, &off.color);
             ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
             ui.set_time(age_t0 + 0.6);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &Input::default());
         } else {
             ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
-            clear(&mut enc, &off.unorm);
+            clear(&mut enc, &off.ui);
             ui.set_time(age_t0 + 3.0 / 60.0);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &Input::default());
         }
-        ui.draw(&ctx.device, &mut enc, &off.unorm, format, None);
+        ui.draw(&ctx.device, &mut enc, &off.ui, off.ui_format, None);
         ctx.queue.submit([enc.finish()]);
         ui.photo = None;
         ui.close_clipper_kiosk();
         let path = dir.join(format!("capture-ui-{name}.png"));
-        save_png(&ctx, &off.color, &path)?;
+        crate::bench::write_capture(&ctx, &off.color, &path)?;
         println!("wrote {}", path.display());
         if name == "hud-play" {
             // where `contrast::measure_text` (or rounds' measure-text.py) reads the clock
@@ -2153,14 +2197,14 @@ fn measure(
             st.props.pump(ctx, &st.renderer, &mut st.models.uploads, cam.eye, None, 1.0 / 60.0);
             let _ = st.models.uploads.pump(&st.renderer, &ctx.queue);
             st.renderer.update(&ctx.queue, &cam);
-            st.renderer.encode(&mut enc, &off.srgb, None, &st.targets.depth, qs.as_ref().map(|q| (q, per * i as u32)));
+            st.renderer.encode(&mut enc, &off.scene, None, &st.targets.depth, qs.as_ref().map(|q| (q, per * i as u32)));
         } else {
-            clear_ts(&mut enc, &off.unorm, qs.as_ref().map(|q| (q, per * i as u32)));
+            clear_ts(&mut enc, &off.ui, qs.as_ref().map(|q| (q, per * i as u32)));
         }
         let t1 = Instant::now();
         ui.prepare(&ctx.device, &ctx.queue, &mut enc, W, H, &input);
         let t2 = Instant::now();
-        ui.draw(&ctx.device, &mut enc, &off.unorm, wgpu::TextureFormat::Rgba8Unorm, qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME)));
+        ui.draw(&ctx.device, &mut enc, &off.ui, off.ui_format, qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME)));
         let t3 = Instant::now();
         subs.push(ctx.queue.submit([enc.finish()]));
         if i >= warmup {
@@ -2237,11 +2281,12 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     if !ctx.timestamps {
         eprintln!("warning: no timestamp queries on this adapter; GPU UI cost cannot be measured");
     }
-    let off = offscreen(&ctx, W, H);
+    let off = offscreen(&ctx, W, H, args.hdr);
     let mut street = Street::new(&ctx, args, W, H, process_start)?;
     let paths = eo_data::DataPaths::discover()?;
     let land = eo_data::LandCover::load(&paths).ok();
     let mut ui = make_ui(&ctx, &street.world.city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
+    crate::display::capture_ui(&mut ui, args.hdr);
     let heading = yaw_of(street.heading);
     ui.hud = demo_hud(crate::bench::spawn(), heading);
     if args.game.play_hud {
@@ -2250,7 +2295,7 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
         ui.settings.player = Default::default(); // a player who never set the interface
         crate::game_lane::apply_play_hud(&mut ui, true);
     }
-    ui.warm(&ctx.device, wgpu::TextureFormat::Rgba8Unorm);
+    ui.warm(&ctx.device, off.ui_format);
     let cam = street.camera(0.0, 0.0, args.far, W as f32 / H as f32);
     settle(&ctx, &street.renderer, &street.world, &mut street.models, &cam, 600.0)?;
     street.settle_props(&ctx, cam.eye, 600.0)?;
@@ -2388,6 +2433,7 @@ mod window {
         window: Arc<Window>,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
+        display: crate::display::Display,
         ctx: GpuContext,
         renderer: Renderer,
         targets: Targets,
@@ -2485,20 +2531,8 @@ mod window {
             let surface = instance.create_surface(window.clone())?;
             let ctx = GpuContext::new(instance, Some(&surface), opts)?;
             let size = window.inner_size();
-            let caps = surface.get_capabilities(&ctx.adapter);
-            let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-            let mut config = surface.get_default_config(&ctx.adapter, size.width.max(1), size.height.max(1)).ok_or_else(|| anyhow!("surface unsupported"))?;
-            config.format = format;
-            if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-                config.usage |= wgpu::TextureUsages::COPY_SRC;
-            }
-            // The UI blends on the stored sRGB values through a non-sRGB view when the surface allows one.
-            let plain = format.remove_srgb_suffix();
-            if plain != format {
-                config.view_formats = vec![plain];
-            }
-            config.present_mode = if self.args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-            surface.configure(&ctx.device, &config);
+            let (config, display) = crate::display::Display::configure(&ctx, &surface, size, &self.args, crate::display::Overlay::Backdrop)?;
+            let format = config.format;
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
             crate::perf_log::log_config("ui", &ctx, &self.args, &renderer);
             crate::perf_log::log_window("init", config.width, config.height, window.scale_factor(), 1, config.present_mode);
@@ -2512,7 +2546,7 @@ mod window {
                 &ctx.device,
                 &ctx.queue,
                 Some(&self.world.paths.repo_root),
-                eo_ui::settings::default_path(),
+                self.settings_apply.then(eo_ui::settings::default_path).flatten(),
                 Some(eo_ui::MapInputs { city: &self.world.city, tunnels: self.args.structures.is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: crate::bench::spawn() }),
             );
             ui.set_map_places(crate::map_pois::places_for_run(&self.world, &self.args)); // the places built this run (`--no-map-places`)
@@ -2521,6 +2555,8 @@ mod window {
             snap.tsr_compiled = sf.tsr;
             snap.drs_compiled = sf.drs;
             snap.ssaa_compiled = sf.ssaa;
+            snap.metalfx_compiled = sf.metalfx || sf.tsr || sf.taa_polish;
+            snap.metalfx_supported = eo_render::metalfx::supports_device(&ctx.device);
             ui.set_startup_snapshot(snap);
             crate::devlog::apply_stored_setting(&mut ui);
             self.last_time_pref = (ui.settings.features.time_of_day, ui.settings.features.live_sf_time);
@@ -2528,7 +2564,7 @@ mod window {
             let props = crate::props::PropsRuntime::start(&self.world, &self.args);
             let mut audio = crate::audio::AudioRuntime::start(&self.world, eo_audio::Output::Device, &self.args); // audio
             audio.set_volume(&ui.settings);
-            self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, ui, props, audio, perf, devlogs_seq: 0 });
+            self.gfx = Some(Gfx { window, surface, config, display, ctx, renderer, targets, models, ui, props, audio, perf, devlogs_seq: 0 });
             eo_render::devlog_msg!(eo_render::devlog::Channel::Ui, eo_render::devlog::Level::Info, "ui window ready screen=Title");
             Ok(())
         }
@@ -2592,6 +2628,7 @@ mod window {
             if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
                 g.renderer.observe_drs_gpu_ms(gpu_ms);
             }
+            g.display.update(&g.ctx, &g.surface, &mut g.renderer, Some(&mut g.ui));
             let t_acq = Instant::now();
             let frame = match g.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -2680,6 +2717,7 @@ mod window {
                 g.ctx.queue.submit([cb]);
             });
             g.window.pre_present_notify();
+            g.perf.record_render_work(&g.renderer, &fg);
             g.ctx.queue.present(frame);
             g.perf.frame_end(&g.renderer, eye_for_perf, fg);
             self.input.mouse = input.mouse;
@@ -3053,6 +3091,18 @@ mod tests {
     }
 
     #[test]
+    fn scene_tonemap_in_the_ui_respects_the_last_switch() {
+        assert!(args(&["--ui", "--scene-tonemap"], None).look.scene_tonemap);
+        assert!(!args(&["--ui", "--scene-tonemap", "--no-scene-tonemap"], None).look.scene_tonemap);
+    }
+
+    #[test]
+    fn natural_grade_in_the_ui_respects_the_last_switch() {
+        assert!(args(&["--ui", "--natural-grade"], None).look.natural_grade);
+        assert!(!args(&["--ui", "--natural-grade", "--no-natural-grade"], None).look.natural_grade);
+    }
+
+    #[test]
     fn the_kit_look_switches_parse_with_ui() {
         // `--stucco-variety` / `--wall-palette-v2` / `--stucco-storey-heights` / `--real-doors` /
         // `--front-walk-floor` / `--row-front-floor` / `--front-yards` (main.rs kit_look_switch);
@@ -3204,6 +3254,20 @@ mod tests {
         assert!((live_med_cmaa.sky.render_scale - 1.0).abs() < 1e-6, "SSAA stays 1.0 when started on medium");
         let live_hi_cmaa = live_look(&hi, &cmaa_args.look);
         assert!(live_hi_cmaa.sky.cmaa2 && (live_hi_cmaa.sky.render_scale - 1.5).abs() < 1e-6);
+
+        // Settings Anti-Aliasing `metalfx` wires cleanly with CLI precedence & `live_look` rules.
+        let mut mfx_s = Settings::default();
+        mfx_s.performance.lighting = "high".into();
+        mfx_s.features.preset = Some("custom".into());
+        mfx_s.performance.antialiasing = "metalfx".into();
+        let mfx_args = args(&["--ui"], Some(&mfx_s));
+        assert!(mfx_args.look.sky.metalfx && mfx_args.look.sky.taa && !mfx_args.look.sky.tsr && !mfx_args.look.sky.cmaa2);
+        let cli_no_mfx = args(&["--ui", "--no-metalfx"], Some(&mfx_s));
+        assert!(!cli_no_mfx.look.sky.metalfx);
+        // `live_look`: live when started on `high` (TSR/taa_polish compiled) or `--metalfx`, off when started on `medium`.
+        assert!(live_look(&hi, &mfx_args.look).sky.metalfx);
+        assert!(!live_look(&med, &mfx_args.look).sky.metalfx);
+        assert!(live_look(&mfx_args.look, &mfx_args.look).sky.metalfx);
     }
 
     /// (`--stable-car-shadows`) on by default in `--ui`; `--no-stable-car-shadows` restores off.

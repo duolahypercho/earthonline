@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 38;
+pub const QUERIES_PER_FRAME: u32 = 42;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -56,8 +56,12 @@ pub const Q_RT_SHARC: u32 = 32;
 pub const Q_RT_RESTIR_DI: u32 = 34;
 /// Pre-composite moving-agent velocity pass (`sky.encode_pre_velocity`, `--path-trace` / `--pt-restir-di`).
 pub const Q_RT_PRE_VEL: u32 = 36;
+/// Architectural mirror compute only. Transparent panes trace inline in the blend pass.
+pub const Q_RT_GLASS: u32 = 38;
+/// Native Apple MetalFX Temporal Scaler (`metalfx`, `--metalfx`).
+pub const Q_METALFX: u32 = 40;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 19] = [
+pub const PASSES: [(&str, u32); 21] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -77,6 +81,8 @@ pub const PASSES: [(&str, u32); 19] = [
     ("rt_sharc", Q_RT_SHARC),
     ("rt_restir_di", Q_RT_RESTIR_DI),
     ("rt_pre_vel", Q_RT_PRE_VEL),
+    ("rt_glass", Q_RT_GLASS),
+    ("metalfx", Q_METALFX),
 ];
 
 /// This frame's lighting timestamps: the set and its first slot for this frame.
@@ -637,10 +643,32 @@ mod tests {
         }
     }
 
+    // NONE is also used to exercise shader variants with physical materials disabled.
+    // The default frame includes the material model and its three dependent features.
+    const DEFAULT_FRAME: look::ShaderFeatures = look::ShaderFeatures {
+        surface_lighting: true,
+        physical_materials: true,
+        stable_reflections: true,
+        brushed_metal: true,
+        ..look::ShaderFeatures::NONE
+    };
+
+    fn without_materials(o: look::LookOptions) -> look::LookOptions {
+        look::LookOptions {
+            surface_lighting: Some(false),
+            physical_materials: false,
+            stable_reflections: false,
+            brushed_metal: false,
+            ..o
+        }
+    }
+
     #[test]
     fn shader_features_follow_the_options_and_limit_them() {
         let o = look::LookOptions::default();
-        assert_eq!(look::ShaderFeatures::of(&o, false, false, false), look::ShaderFeatures::NONE, "the default options compile nothing in");
+        assert_eq!(look::ShaderFeatures::of(&o, false, false, false), DEFAULT_FRAME, "the default options compile only the default features");
+        let legacy = look::LookOptions { physical_materials: false, ..o };
+        assert_eq!(look::ShaderFeatures::of(&legacy, false, false, false), look::ShaderFeatures::NONE, "disabling physical materials restores the baseline");
         assert!(!look::ShaderFeatures::of(&o, false, true, false).tunnels, "no tunnels without the structures");
         let on = look::LookOptions {
             lighting: LightingOptions { cascade_blend: true, far_shadows: 2, ambient_volume: 2, probe_grid: 2, light_shadows: 3, light_shadow_moving: true, headlight_shadows: 8, lit_fog: 2, smooth_time: true, ground_bounce: true, ..LightingOptions::OFF },
@@ -710,7 +738,9 @@ mod tests {
         assert!(!none.sky.office_floors && !none.sky.room_depth, "(`--office-floors`, `--room-depth`) compiled out, off");
         assert!(!none.sky.lamp_units && !none.sky.luminaires && !none.sky.rear_lamps && !none.sky.signal_spill && !none.sky.lit_rooms, "(`--lamp-units`, `--luminaires`, `--rear-lamps`, `--signal-spill`, `--lit-rooms`) compiled out, off");
         assert!(!none.sky.wire_light, "(`--wire-light`) compiled out, off");
-        assert!(same(&none, &look::LookOptions { lighting: LightingOptions::OFF, grime: 0, street_life: 0, sky: o.sky, ..on }), "nothing else changes");
+        let limited = look::LookOptions { lighting: LightingOptions::OFF, grime: 0, street_life: 0, sky: o.sky, ..on };
+        assert!(same(&DEFAULT_FRAME.limit(&on), &limited), "default materials stay on");
+        assert!(same(&none, &without_materials(limited)), "nothing else changes");
         // each lighting bit keeps only its own option.
         let blend_only = look::ShaderFeatures { lx_bits: look::LX_BIT_CASCADE_BLEND, ..look::ShaderFeatures::NONE }.limit(&on);
         assert_eq!(blend_only.lighting, LightingOptions { cascade_blend: true, ..LightingOptions::OFF });
@@ -773,9 +803,10 @@ mod tests {
         for (wet, sr, ps, wr, ls) in [(true, false, false, false, false), (false, true, false, false, false), (false, false, true, false, false), (true, false, false, true, false), (false, false, false, false, true), (true, true, true, true, true)] {
             let on = look::LookOptions { sky: crate::sky::SkyOptions { wet_surfaces: wet, screen_reflect: sr, probe_sky: ps, wet_relief: wr, lamp_streaks: ls, ..o.sky }, ..o };
             let f = look::ShaderFeatures::of(&on, false, false, false);
-            assert_eq!(f, look::ShaderFeatures { wet_surfaces: wet, screen_reflect: sr, probe_sky: ps, wet_relief: wr, lamp_streaks: ls, ..look::ShaderFeatures::NONE }, "each alone compiles in nothing else");
+            assert_eq!(f, look::ShaderFeatures { wet_surfaces: wet, screen_reflect: sr, probe_sky: ps, wet_relief: wr, lamp_streaks: ls, ..DEFAULT_FRAME }, "each alone compiles in nothing else");
             assert!(same(&f.limit(&on), &on), "compiled in, it stays as asked");
-            assert!(same(&look::ShaderFeatures::NONE.limit(&on), &o), "compiled out, it stays off (the default frame)");
+            assert!(same(&DEFAULT_FRAME.limit(&on), &o), "compiled out, it stays off (the default frame)");
+            assert!(same(&look::ShaderFeatures::NONE.limit(&on), &without_materials(o)), "compiled out, it stays off without physical materials");
         }
     }
 
@@ -788,9 +819,10 @@ mod tests {
         assert!(look::ShaderFeatures::ALL.wgsl().contains("const SF_CINEMATIC: bool = true;"));
         let on = look::LookOptions { look: eo_look::cinematic::LookProfile::Cinematic, sky: crate::sky::SkyOptions { cinematic: true, ..o.sky }, ..o };
         let f = look::ShaderFeatures::of(&on, false, false, false);
-        assert_eq!(f, look::ShaderFeatures { cinematic: true, ..look::ShaderFeatures::NONE }, "the profile alone compiles in nothing else");
+        assert_eq!(f, look::ShaderFeatures { cinematic: true, ..DEFAULT_FRAME }, "the profile alone compiles in nothing else");
         let same = |a: &look::LookOptions, b: &look::LookOptions| format!("{a:?}") == format!("{b:?}");
         assert!(same(&f.limit(&on), &on), "compiled in, it stays as asked");
-        assert!(same(&look::ShaderFeatures::NONE.limit(&on), &o), "compiled out, it stays off (the default frame)");
+        assert!(same(&DEFAULT_FRAME.limit(&on), &o), "compiled out, it stays off (the default frame)");
+        assert!(same(&look::ShaderFeatures::NONE.limit(&on), &without_materials(o)), "compiled out, it stays off without physical materials");
     }
 }

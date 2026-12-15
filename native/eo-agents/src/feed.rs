@@ -3443,7 +3443,7 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
         anim,
         steer: 0.0,
         speed: speed as f32,
-        scale: if dna.is_some() { eo_data::groundscale::people() as f32 * dna_scale } else if lib.generator.is_some() { lib.meta.model_scale(model) as f32 } else { lib.meta.person_scale(0) as f32 },
+        scale: if dna.is_some() { lib.meta.model_scale(model) as f32 * dna_scale } else if lib.generator.is_some() { lib.meta.model_scale(model) as f32 } else { lib.meta.person_scale(0) as f32 },
         clip_phase,
         clip,
     })

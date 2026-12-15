@@ -153,7 +153,12 @@ fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n
     let z_tol = 0.04 * vd + min(0.15, 0.025 * vd + 0.010);
 // sf:end
     let hd = vec2<i32>(rc_view.size.xy);
+// sf:STABLE_REFLECTIONS+
+    // Only the reflection trace uses the first pixel in each 2x2 block.
+    let f = vec2f(p) * 0.5 - select(0., 0.25, project_lobe);
+// sf:STABLE_REFLECTIONS-
     let f = (vec2<f32>(p) + 0.5) * 0.5 - 0.5;
+// sf:end
     let base = vec2<i32>(floor(f));
     let fr = f - floor(f);
     var s = vec4<f32>(0.0);
@@ -350,7 +355,26 @@ fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd:
     }
     return rc_value(s / wsum, 1.0);
 }
+fn rc_debug() -> bool {
+// sf:RADIANCE_CACHE-
+    return rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5;
+// sf:RADIANCE_CACHE+
+    return rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5 || rc_view.shadow_dbg.w > 0.5;
+// sf:end
+}
+
 // sf:RESTIR_DI+
+
+// All accepted taps, including the nearest fallback, are within this footprint.
+// Clamp to the active rectangle, which can be smaller than the allocated texture.
+fn rc_di_has_light(p: vec2i, size: vec2i) -> bool {
+    let hi = size - 1;
+    let q = min(p / 2, hi);
+    let q1 = min(q + 1, hi);
+    let top = max(textureLoad(rc_restir_di, q, 0).rgb, textureLoad(rc_restir_di, vec2i(q1.x, q.y), 0).rgb);
+    let bottom = max(textureLoad(rc_restir_di, q1, 0).rgb, textureLoad(rc_restir_di, vec2i(q.x, q1.y), 0).rgb);
+    return any(max(top, bottom) > vec3f(0.));
+}
 
 // Joint-bilateral depth + normal upsample for half-resolution ReSTIR DI shadowed local-light
 // diffuse irradiance (`rc_restir_di`). Matches `restir_di.wgsl`'s `fp = q * 2` sample grid and
@@ -365,6 +389,19 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
     var s = vec4<f32>(0.0);
     var wsum = 0.0;
     var best_q = clamp(base, vec2<i32>(0), hd - 1);
+    // The filter stores nonnegative irradiance. Four black taps also
+    // guarantee a black nearest fallback. Debug views still need coverage.
+    let corner = min(base, hd - 1);
+    let end = min(base + vec2<i32>(1), hd - 1);
+    let taps = array<vec4f, 4>(
+        textureLoad(rc_restir_di, corner, 0),
+        textureLoad(rc_restir_di, vec2i(end.x, corner.y), 0),
+        textureLoad(rc_restir_di, vec2i(corner.x, end.y), 0),
+        textureLoad(rc_restir_di, end, 0),
+    );
+    if (!rc_debug() && all((taps[0].rgb + taps[1].rgb + taps[2].rgb + taps[3].rgb) == vec3f(0.))) {
+        return rc_value(vec4f(0.), 0.);
+    }
     var best_score = 1e30;
     var any_fb = false;
     for (var k = 0; k < 4; k++) {
@@ -402,7 +439,7 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
         let nw = pow(nd, 16.0);
         let zw = exp(-dz / max(0.025 * vd + 0.04, 1e-4));
         let bw = (select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1) + 1e-4) * nw * zw;
-        s = s + textureLoad(rc_restir_di, q, 0) * bw;
+        s = s + taps[k] * bw;
         wsum = wsum + bw;
     }
     if (wsum <= 1e-6) {
@@ -485,6 +522,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:end
     var add = vec3<f32>(0.0);
     var dbg = vec3<f32>(0.0);
+    // The regular pass adds RGB with zero alpha. Only the replacing debug
+    // pipeline needs coverage even for a term whose contribution is zero.
+    let debug_view = rc_debug();
     var any_term = false;
     var rt_gi_applied = false;
 // sf:SURFACE_LIGHTING+
@@ -494,10 +534,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:PATH_TRACE+
     if (rc_view.misc.x > 1.5) {
         let fade = (1.0 - lk_smooth(rc_view.gi.z, rc_view.gi.w, vd)) * rc_view.gi.y;
-        let n_pt = normalize(gn.xyz * 2.0 - 1.0);
-        let p0_pt = w4.xyz / w4.w;
-        let s = rc_upsample_pt(rc_gi, rc_gi_z, p, vd, p0_pt, n_pt);
-        if (fade > 0.0 && s.w > 0.0) {
+        var s = rc_value(vec4f(0.), 0.);
+        if (fade > 0.0) {
+            s = rc_upsample_pt(rc_gi, rc_gi_z, p, vd, w4.xyz / w4.w, n_up);
+        }
+        if (s.w > 0.0) {
             // Drive indirect diffuse from traced multi-bounce irradiance `s.v.rgb` plus
             // sky-occluded SH fill (no unoccluded `look.ambient` floor washing out deep
             // recesses), and preserve full-res 1080p contact AO for photorealistic grounding.
@@ -508,9 +549,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let gb_rgb = gb.rgb * select(1.0, 1.0 / 3.0, pt_compact);
             let env_i_pt = select(ga.a, textureLoad(rc_gb_d, p, 0).a * 4.0, pt_compact);
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
-            var e = s.v.rgb + rc_sh(n_pt) * env_i_pt * (sky_vis * 0.65);
+            var e = s.v.rgb + rc_sh(n_up) * env_i_pt * (sky_vis * 0.65);
 // sf:PATH_TRACE&UNDERWATER_GI_ATTEN+
-            e = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_pt, e, in_box);
+            e = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_up, e, in_box);
 // sf:PATH_TRACE&SURFACE_LIGHTING+
             broad = vec4f(e / LK_PI, s.w);
 // sf:PATH_TRACE+
@@ -548,7 +589,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         if (s.w > 0.0) {
             let ga = textureLoad(rc_gb_a, p, 0);
             let gb = textureLoad(rc_gb_b, p, 0);
-            let n = normalize(gn.xyz * 2.0 - 1.0);
+            let n = n_up;
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
 // sf:SURFACE_LIGHTING+
             // The unresolved sky remains hemispherical. The second depth channel
@@ -561,7 +602,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
             // Inside a sealed interior cut outdoor sky ambient so shelves, benches & niches stay rich.
             let inside = smoothstep(0.05, 0.35, in_box);
-            let amb_scale = mix(1.0, mix(0.18, 0.85, sky_vis), inside);
+            var amb_scale = mix(1.0, mix(0.18, 0.85, sky_vis), inside);
+// sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+            // (`--house-cycles-pbr`) Tighten residual fake ambient floor in deep interior recesses
+            // (down to 0.06) so room shading is sculpted by real traced GI bounce + contact AO.
+            amb_scale = mix(1.0, mix(0.06, 0.55, sky_vis), inside);
 // sf:end
 // sf:DYNAMIC_LIGHTING|ENCLOSED_LIGHT|SOURCE_LIGHTING+
             // An opaque miss through the portal can see sky. A confirmed hit
@@ -656,7 +701,10 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         let blend_w = ddgi.a * dist_fade;
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let inside_rc = smoothstep(0.05, 0.35, in_box);
-                        let amb_scale = mix(1.0, 0.22, inside_rc);
+                        var amb_scale = mix(1.0, 0.22, inside_rc);
+// sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING&HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+                        amb_scale = mix(1.0, 0.06, inside_rc);
+// sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let ddgi_e = ddgi.rgb + look.ambient.xyz * amb_scale;
                         let blend_w = mix(0.65, 0.45, inside_rc) * ddgi.a * dist_fade;
 // sf:RADIANCE_CACHE+
@@ -679,12 +727,22 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         let fade = (1.0 - lk_smooth(rc_view.refl.z, rc_view.refl.w, vd)) * rc_view.refl.y;
         let is_glass = rc_view.refl.x > 0.5 && gn.a >= RC_GLASS_ALPHA;
         var rc_skip_refl = false;
-// sf:INTERIOR_VOLUMES_ALL+
+// sf:PHYSICAL_MATERIALS+
+        rc_skip_refl = !is_glass && all(textureLoad(rc_gb_d, p, 0).rgb == vec3f(0.));
+// sf:INTERIOR_VOLUMES_ALL&!HOUSE_CYCLES_PBR_ALL&!PHYSICAL_MATERIALS+
         // Prevent half-res floor reflections from bleeding across perpendicular seams onto
         // vertical/sloped brushed stainless doors, portals & walls inside sky-sealed interiors.
         if (!is_glass && in_box > 0.5 && n_up.y < 0.70) {
             rc_skip_refl = textureLoad(rc_gb_c, p, 0).a >= 0.10;
         }
+// sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
+        // Prevent half-res floor reflections from bleeding onto rough vertical indoor walls,
+        // while keeping smooth mirrors (`< 0.10`) and above-grade glazed ceramic/porcelain (`< 0.18`) traced.
+        if (!is_glass && in_box > 0.5 && n_up.y < 0.70) {
+            let hc_r_lim = select(0.10, 0.18, (rel.y + look.cam_pos.y) >= 0.0);
+            rc_skip_refl = textureLoad(rc_gb_c, p, 0).a >= hc_r_lim;
+        }
+// sf:INTERIOR_VOLUMES_ALL+
         // Let underground honed station floors (`SF_STATION_PATINA`, `world.y < 0.0`) keep
         // full-res textured SSR + local parallax corridor cubemap probes (`gc.rgb`) unless
         // `--hybrid-reflect` drives unified SSR-first + RT-fallback reflections directly.
@@ -693,7 +751,15 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         }
 // sf:end
         var s = rc_value(vec4<f32>(0.0), 0.0);
-        if (fade > 0.0 && !rc_skip_refl) {
+        var read_trace = fade > 0.0 && !rc_skip_refl;
+// sf:SURFACE_LIGHTING+
+        // At the fully broad end of the lobe the trace has exactly zero
+        // weight. Keep the hemisphere replacement below and all debug views.
+        if (read_trace && !is_glass && rc_view.misc.y > 1.0 && !debug_view) {
+            read_trace = textureLoad(rc_gb_c, p, 0).a < max(1e-5, rc_view.misc.y - 1.);
+        }
+// sf:end
+        if (read_trace) {
             if (is_glass) {
                 let gv = textureLoad(rc_glass_refl, p, 0);
                 s = rc_value(gv, select(0.0, 1.0, gv.a >= 0.0));
@@ -743,14 +809,30 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                 let wax_f = 0.09 + 0.32 * pow(1.0 - nv_c, 3.2);
                 gd_eff = mix(gd.rgb, max(gd.rgb, vec3<f32>(wax_f)), floor_coat);
             }
+// sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
+            // (`--house-cycles-pbr`) Keep crisp glazed porcelain/tile Fresnel response on vertical/curved
+            // indoor surfaces (`gc.a < 0.18`) while preserving full-strength silvered mirror RT reflections.
+            let hc_in = smoothstep(0.05, 0.30, in_box);
+            if (!is_glass && hc_in > 0.001 && gc.a >= 0.0 && gc.a < 0.18) {
+                let nv_hc = clamp(dot(n_c, normalize(-rel)), 0.0, 1.0);
+                let hc_glaze_f = 0.04 + 0.96 * pow(1.0 - nv_hc, 5.0);
+                let hc_glaze_w = hc_in * (1.0 - smoothstep(0.08, 0.18, gc.a)) * (1.0 - floor_coat);
+                gd_eff = mix(gd_eff, max(gd_eff, vec3<f32>(hc_glaze_f)), hc_glaze_w * 0.65);
+            }
+// sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
             let traced = gd_eff * s.v.rgb;
 // sf:end
             // `gc.rgb` carries only `indirect_s` (env IBL + SSR + glass coat) from `look_light.wgsl`
             // — never `local_lit` / `sky_cine_streaks` — so swapping `gc.rgb` for `traced` replaces
             // SSR cleanly without double-counting while leaving wet-asphalt GGX streaks 100% additive.
-// sf:SURFACE_LIGHTING+
+// sf:SURFACE_LIGHTING&!HOUSE_CYCLES_PBR_ALL+
             let limit = rc_view.misc.y - 1.;
             let trace_fraction = select(rc_ray_weight(gc.a, limit), 1., is_glass || gc.a < 0. || limit <= 0.);
+            add += fade * trace_fraction * (traced - gc.rgb);
+// sf:SURFACE_LIGHTING&HOUSE_CYCLES_PBR_ALL+
+            let limit = rc_view.misc.y - 1.;
+            let hc_mirror_full = !is_glass && in_box > 0.05 && gc.a >= 0.0 && gc.a < 0.10;
+            let trace_fraction = select(rc_ray_weight(gc.a, limit), 1., is_glass || gc.a < 0. || limit <= 0. || hc_mirror_full);
             add += fade * trace_fraction * (traced - gc.rgb);
 // sf:SURFACE_LIGHTING-
             add = add + fade * (traced - gc.rgb);
@@ -771,10 +853,12 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
     if (rc_view.shadow.x > 0.5) {
         let fade = (1.0 - lk_smooth(rc_view.shadow.z, rc_view.shadow.w, vd)) * rc_view.shadow.y;
-        if (fade > 0.0) {
-        let s = rc_upsample_shadow(rc_shadow, rc_shadow_z, p, vd, n_up);
+        let gk = textureLoad(rc_gb_k, p, 0);
+        var s = rc_value(vec4f(0.), 0.);
+        if (fade > 0.0 && (debug_view || any(gk.rgb > vec3f(0.)))) {
+            s = rc_upsample_shadow(rc_shadow, rc_shadow_z, p, vd, n_up);
+        }
         if (s.w > 0.0) {
-            let gk = textureLoad(rc_gb_k, p, 0);
             let vis_raw = clamp(s.v.r, 0.0, 1.0);
             let vis_rt_opaque = mix(1.0, vis_raw, clamp(look.key_dir.w, 0.0, 1.0));
             let vis_csm = clamp(gk.a, 0.0, 1.0);
@@ -813,7 +897,6 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             }
             any_term = true;
         }
-        }
     }
 // sf:PT_RESTIR_DI+
     if (rc_view.di.x > 0.5) {
@@ -831,7 +914,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
 // sf:end
 // sf:RESTIR_DI+
-    if (rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA) {
+    var sample_di = rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA;
+    if (sample_di && !debug_view) {
+        sample_di = rc_view.restir.y != 0. && rc_di_has_light(p, vec2i(rc_view.size.xy));
+    }
+    if (sample_di) {
         let rdi_s = rc_upsample_restir(p, vd, n_up);
         if (rdi_s.w > 0.0) {
             let gb_rdi = textureLoad(rc_gb_b, p, 0);
@@ -848,11 +935,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         discard;
     }
     var out: RcOut;
-// sf:RADIANCE_CACHE-
-    if (rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5) {
-// sf:RADIANCE_CACHE+
-    if (rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5 || rc_view.shadow_dbg.w > 0.5) {
-// sf:end
+    if (debug_view) {
         // the debug views (the replacing pipeline).
         out.color = vec4<f32>(dbg, 1.0);
         return out;

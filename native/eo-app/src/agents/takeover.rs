@@ -73,14 +73,10 @@ impl Choice {
         access: Option<&mut CarAccess>,
     ) -> bool {
         let body = &lib.meta.model_names[self.car.model as usize];
-        let spec = if body == "sedanLuxe" {
-            VehicleConfig {
-                model: VehicleModel::EmeraldLuxe,
-                ..Default::default()
-            }
-            .spec()
-        } else {
-            TrafficModel::from_body(body).reference()
+        let spec = match body.as_str() {
+            "sedanLuxe" => VehicleConfig { model: VehicleModel::EmeraldLuxe, ..Default::default() }.spec(),
+            "compactHatchSport" => VehicleConfig { model: VehicleModel::MetroSport, ..Default::default() }.spec(),
+            _ => TrafficModel::from_body(body).reference(),
         };
         let datum = Vec3::from_array(self.car.pos).as_dvec3();
         let forward = Quat::from_array(self.car.rot) * Vec3::Z;
@@ -251,6 +247,9 @@ mod tests {
                     complete(access.boarding.take().unwrap(), &mut player, &mut world);
                 }
                 assert_eq!(player.mode, Mode::Driving(0), "enter {name}");
+                if matches!(name.as_str(), "compactHatchSport" | "sedanLuxe") {
+                    assert_eq!(player.vehicles[0].spec.config.model.body(), name);
+                }
                 let mut drawn = Vec::new();
                 visual.instances(&lib, &player, &world, false, 0.0, &mut drawn);
                 let owned: Vec<_> = drawn.iter().filter(|a| a.model == model).collect();

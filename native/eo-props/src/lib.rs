@@ -36,6 +36,7 @@ pub mod data;
 pub mod embarcadero_props; // Embarcadero teal double-globe lamps, Ferry café patios, circular grates & plaza exclusion
 pub mod fillmore_geary_props; // Fillmore St Bridge & Geary Blvd native DataSF trees, grates, SFMTA meters, bike racks, L4 lamps & catenary
 pub mod market_street_props; // Market Street Path of Gold lamps, cast-iron tree grates & furnishing line (`--no-market-street-detail`)
+pub mod stockton_tunnel_props; // Stockton Tunnel South Portal clean curbside, bus bulb shelter & hardscape (`--no-stockton-tunnel`)
 pub mod eztree;
 pub mod furniture;
 pub mod inventory; // PR1: per model, where positions come from and what draws it; stand-ins counted
@@ -1666,11 +1667,12 @@ impl PropsWorld {
         entries.sort_unstable();
         entries.dedup();
         let table = ground_plants::table();
+        let halo = if ground_plants::native_grass() { ground_plants::spacing::diameter() } else { 0.0 };
         let mut taken = std::collections::HashSet::new();
         let mut out = vec![];
         for ei in entries {
             for p in self.entry_ground_plants(ei).iter() {
-                if p.pos[0] < x0 || p.pos[0] >= x1 || p.pos[2] < z0 || p.pos[2] >= z1 {
+                if p.pos[0] < x0 - halo || p.pos[0] >= x1 + halo || p.pos[2] < z0 - halo || p.pos[2] >= z1 + halo {
                     continue;
                 }
                 let c = ground_plants::cell_of(&table[p.species as usize], p.pos[0], p.pos[2]);
@@ -1678,6 +1680,10 @@ impl PropsWorld {
                     out.push(*p);
                 }
             }
+        }
+        if halo > 0.0 {
+            ground_plants::spacing::separate(&mut out, halo);
+            out.retain(|p| p.pos[0] >= x0 && p.pos[0] < x1 && p.pos[2] >= z0 && p.pos[2] < z1);
         }
         out
     }

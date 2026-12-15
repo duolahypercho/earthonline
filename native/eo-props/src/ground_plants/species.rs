@@ -126,6 +126,10 @@ pub const BED_MULCH_SRGB: [[u8; 3]; 5] = [
 ];
 
 impl Species {
+    pub fn native_grass(&self) -> bool {
+        matches!(self.id.as_str(), "red-fescue" | "california-oatgrass")
+    }
+
     /// Whether the plant is drawn with flowers at some time of year.
     pub fn flowers(&self) -> bool {
         self.flower.as_ref().is_some_and(|f| !f.bloom_months.is_empty())

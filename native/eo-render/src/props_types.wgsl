@@ -110,9 +110,13 @@ const PR_TAG_RUSTED_METAL: u32 = 12u;
 const PR_TAG_BRICK: u32 = 13u;
 const PR_TAG_STUCCO_PLASTER: u32 = 14u;
 const PR_TAG_RUBBER_PLASTIC: u32 = 15u;
+// Bare metal with the unused lens index 3 carries a brushed finish.
+const PR_BRUSHED_FINISH: u32 = 3u << 24u;
+const PR_TAG_BRUSHED_METAL: u32 = PR_TAG_BARE_METAL | 0x10u;
 
 fn pr_surface_tag(flags: u32) -> u32 {
-    return (flags >> PR_SURFACE_TAG_SHIFT) & 0xfu;
+    let tag = (flags >> PR_SURFACE_TAG_SHIFT) & 0xfu;
+    return select(tag, PR_TAG_BRUSHED_METAL, tag == PR_TAG_BARE_METAL && (flags & PR_BRUSHED_FINISH) == PR_BRUSHED_FINISH);
 }
 // a visible word: instance index (17 bits) | fade (8 bits) << 17.
 const PR_INDEX_MASK: u32 = 0x1ffffu;

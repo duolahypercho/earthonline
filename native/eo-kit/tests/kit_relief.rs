@@ -1,6 +1,5 @@
 //! `--kit-relief`: opt-in, keyed, byte-identical off, deterministic on, and it
 //! dresses the roofs it should without pushing vertices into the clamp.
-//! One test in its own binary: the switch is a process-wide static.
 
 use eo_kit::city::KitCity;
 use eo_kit::pipeline::{Planned, build_rung, plan_building, rung_parts};
@@ -35,6 +34,7 @@ fn bytes(p: &Planned) -> Vec<u8> {
 fn kit_relief_is_opt_in_keyed_identical_off_and_dresses_the_roofs() {
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = KitCity::load(&root).expect("city");
+    let _settings = crate::facade_settings();
     // the play look's kit: facade clutter at level 1, typology detail on
     eo_kit::clutter::set_level(1);
     eo_kit::typology::set_detail(true);

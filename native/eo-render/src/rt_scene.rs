@@ -992,6 +992,7 @@ pub struct RtScene {
     dyn_buf: wgpu::Buffer,
     albedo_samp: wgpu::Sampler,
     kit_albedo_view: wgpu::TextureView,
+    kit_finish_views: Option<[wgpu::TextureView; 2]>,
     cloud_refl_view: wgpu::TextureView,
     water_field_tex: wgpu::Texture,
     water_field_view: wgpu::TextureView,
@@ -1036,6 +1037,9 @@ pub struct RtSceneInit<'a> {
     /// The kit texture array's albedo (`D2Array`, sRGB) for textured facade & UV0 hits
     /// (rt_scene.wgsl binding 9; falls back to `rt_layer_mean` when `None`).
     pub kit_albedo_view: Option<&'a wgpu::TextureView>,
+    /// The linear ORM array sharing the albedo layer indices and mip hierarchy.
+    pub kit_orm_view: Option<&'a wgpu::TextureView>,
+    pub kit_normal_view: Option<&'a wgpu::TextureView>,
     /// Kit map layers (the mean albedo table's length).
     pub kit_layers: u32,
 }
@@ -1600,6 +1604,12 @@ impl RtScene {
             contents: &[0u8; 32],
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let kit_finish_views = features.physical_materials.then(|| {
+            layout_entries.extend([e(19, tex_arr), e(20, tex_arr)]);
+            [init.kit_orm_view, init.kit_normal_view].map(|view| {
+                view.cloned().unwrap_or_else(|| make_dummy_2d_array(device, queue, "rt-finish-dummy"))
+            })
+        });
         let kit_albedo_view = match init.kit_albedo_view {
             Some(v) => v.clone(),
             None => make_dummy_2d_array(device, queue, "rt-kit-albedo-dummy"),
@@ -1631,6 +1641,7 @@ impl RtScene {
             &layer_mean_buf,
             interior_bufs.as_ref(),
             &kit_albedo_view,
+            kit_finish_views.as_ref(),
             &albedo_samp,
             &cloud_refl_view,
             &dyn_buf,
@@ -1653,6 +1664,7 @@ impl RtScene {
             &layer_mean_buf,
             interior_bufs.as_ref(),
             &kit_albedo_view,
+            kit_finish_views.as_ref(),
             &albedo_samp,
             &cloud_refl_view,
             &dyn_buf,
@@ -1678,6 +1690,7 @@ impl RtScene {
             dyn_buf,
             albedo_samp,
             kit_albedo_view,
+            kit_finish_views,
             cloud_refl_view,
             water_field_tex,
             water_field_view,
@@ -1744,6 +1757,7 @@ impl RtScene {
         layer_mean_buf: &wgpu::Buffer,
         interior_bufs: Option<&(wgpu::Buffer, wgpu::Buffer)>,
         kit_albedo_view: &wgpu::TextureView,
+        kit_finish_views: Option<&[wgpu::TextureView; 2]>,
         albedo_samp: &wgpu::Sampler,
         cloud_refl_view: &wgpu::TextureView,
         dyn_buf: &wgpu::Buffer,
@@ -1780,6 +1794,10 @@ impl RtScene {
             wgpu::BindGroupEntry { binding: 16, resource: local_lights_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 17, resource: local_count_buf.as_entire_binding() },
         ]);
+        if let Some([view, normal]) = kit_finish_views {
+            entries.push(wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(normal) });
+            entries.push(wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(view) });
+        }
         if let Some(iv_buf) = interior_volumes_buf {
             entries.push(wgpu::BindGroupEntry { binding: 18, resource: iv_buf.as_entire_binding() });
         }
@@ -1800,6 +1818,7 @@ impl RtScene {
             &self.layer_mean_buf,
             self.interior_bufs.as_ref(),
             &self.kit_albedo_view,
+            self.kit_finish_views.as_ref(),
             &self.albedo_samp,
             &self.cloud_refl_view,
             &self.dyn_buf,
@@ -1822,6 +1841,7 @@ impl RtScene {
             &self.layer_mean_buf,
             self.interior_bufs.as_ref(),
             &self.kit_albedo_view,
+            self.kit_finish_views.as_ref(),
             &self.albedo_samp,
             &self.cloud_refl_view,
             &self.dyn_buf,

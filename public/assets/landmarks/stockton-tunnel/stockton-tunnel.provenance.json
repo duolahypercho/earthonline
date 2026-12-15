@@ -1,0 +1,308 @@
+{
+  "version": "stockton-tunnel-v2",
+  "note": "High-detail 4K-CC0-baked 1914 Stockton Street Tunnel South Portal (4 PBR materials: tiled ashlar limestone, carved fluted stone, oxidized bronze hardware, aged backlit signage) & Sutter-Stockton Garage NW English ivy hero GLBs.",
+  "assets": {
+    "stockton_tunnel_portal_hero": {
+      "path": "public/assets/landmarks/stockton-tunnel/stockton_tunnel_portal_hero.glb",
+      "url": "/assets/landmarks/stockton-tunnel/stockton_tunnel_portal_hero.glb",
+      "landmark": "Stockton Street Tunnel South Portal (1914)",
+      "slot": "portal_facade",
+      "pivotAnchor": "road_center_south_face",
+      "sha256": "b037316a88577e428f5c32364a581ac45a8f4fc2af2375c09d1e04110ee21101",
+      "bytes": 1806616,
+      "triangles": 11132,
+      "dimensionsM": [
+        25.72,
+        9.36,
+        2.56
+      ],
+      "boundsM": {
+        "min": [
+          -12.86,
+          -0.9,
+          -1.4
+        ],
+        "max": [
+          12.86,
+          8.46,
+          1.16
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "limestone_ashlar",
+        "limestone_carved",
+        "aged_bronze_hardware",
+        "portal_signage"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 173080
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 61976
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 174144
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 155396
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 70295
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 173916
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            512,
+            512
+          ],
+          "bytes": 25794
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            512,
+            512
+          ],
+          "bytes": 15070
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            512,
+            512
+          ],
+          "bytes": 15772
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 47876
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 203671
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 113346
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 95284
+        }
+      ],
+      "cc0Sources": [
+        {
+          "id": "white_sandstone_blocks_02",
+          "source": "polyhaven",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "polyhaven/white_sandstone_blocks_02/white_sandstone_blocks_02_diff_4k.jpg",
+          "normalRel": "polyhaven/white_sandstone_blocks_02/white_sandstone_blocks_02_nor_gl_4k.jpg"
+        },
+        {
+          "id": "Concrete042A",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_NormalGL.jpg"
+        },
+        {
+          "id": "Metal009",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Metal009/x/Metal009_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Metal009/x/Metal009_4K-JPG_NormalGL.jpg"
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 1914 Beaux-Arts portal (fluted columns, rusticated ashlar, 4-mat 4K CC0 PBR + aged signage) (scripts/blender-landmarks/build_stockton_portal_hero.py)",
+        "script": "scripts/blender-landmarks/build_stockton_portal_hero.py",
+        "scriptSha256": "4a28c8ea8b99b386446f1f78a7626383d2b8c84dec1c275f3d60d047cde7ffff",
+        "blender": "5.3.0",
+        "license": "CC0-1.0 textures / authored geometry for this repository"
+      }
+    },
+    "sutter_stockton_ivy_hero": {
+      "path": "public/assets/landmarks/stockton-tunnel/sutter_stockton_ivy_hero.glb",
+      "url": "/assets/landmarks/stockton-tunnel/sutter_stockton_ivy_hero.glb",
+      "landmark": "Sutter-Stockton Garage NW Bush St Ivy Cascade",
+      "slot": "facade_ivy",
+      "pivotAnchor": "spandrel_top_center",
+      "thinSheet": true,
+      "sha256": "a375781f615d4d1852de1487bd2c44b3fc96c492d3d363564d777981e740c959",
+      "bytes": 673276,
+      "triangles": 4084,
+      "dimensionsM": [
+        9.5213,
+        2.8832,
+        0.7297
+      ],
+      "boundsM": {
+        "min": [
+          -4.6933,
+          -2.5537,
+          0.0716
+        ],
+        "max": [
+          4.828,
+          0.3295,
+          0.8013
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "ivy_woody_stems",
+        "ivy_leaves_glossy"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            512,
+            512
+          ],
+          "bytes": 27754
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            512,
+            512
+          ],
+          "bytes": 14163
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            512,
+            512
+          ],
+          "bytes": 13288
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 235392
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 110493
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 70542
+        }
+      ],
+      "cc0Sources": [
+        {
+          "id": "Concrete042A",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_NormalGL.jpg"
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender English ivy cascade (bark + glossy veined leaves PBR) (scripts/blender-landmarks/build_stockton_portal_hero.py)",
+        "script": "scripts/blender-landmarks/build_stockton_portal_hero.py",
+        "scriptSha256": "4a28c8ea8b99b386446f1f78a7626383d2b8c84dec1c275f3d60d047cde7ffff",
+        "blender": "5.3.0",
+        "license": "CC0-1.0 textures / authored geometry for this repository"
+      }
+    }
+  }
+}

@@ -31,6 +31,21 @@ pub struct Camera {
     pub roll: f32,
 }
 
+/// Histories are valid across ordinary panning, lens motion and subpixel jitter.
+/// A teleport, a turn through a right angle, a flipped image or a jump of more
+/// than two in focal length should start a new sample. In a perspective VP
+/// matrix row 3 gives the view direction and row 1 gives the scaled up axis.
+pub(crate) fn history_continues(old: Mat4, old_eye: Vec3, new: Mat4, eye: Vec3) -> bool {
+    let old_up = old.row(1).truncate();
+    let new_up = new.row(1).truncate();
+    let a = old_up.length_squared();
+    let b = new_up.length_squared();
+    old_eye.distance_squared(eye) <= 25.0 * 25.0
+        && old.row(3).truncate().dot(new.row(3).truncate()) > 0.
+        && old_up.dot(new_up) > 0.
+        && a <= 4. * b && b <= 4. * a
+}
+
 impl Camera {
     pub fn new(eye: Vec3, yaw: f32, pitch: f32, aspect: f32) -> Self {
         Self { eye, yaw, pitch, fov_y_deg: GAME_FOV_Y_DEG, near: GAME_NEAR_M, far: GAME_FAR_M, aspect, jitter: [0.0; 2], roll: 0.0 }
@@ -158,6 +173,34 @@ pub fn aabb_visible(planes: &[Vec4; 6], min: Vec3, max: Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporal_history_keeps_smooth_motion_and_breaks_on_camera_cuts() {
+        let first = Camera::new(Vec3::new(-1840., 25., 170.), 0.3, -0.15, 16. / 9.);
+        let follows = |next: &Camera| history_continues(first.view_proj(), first.eye, next.view_proj(), next.eye);
+        let mut pan = first;
+        pan.eye.x += 2.;
+        pan.yaw += 0.19;
+        pan.fov_y_deg -= 3.;
+        pan.jitter = [0.5 / 1920., -0.5 / 1080.];
+        assert!(follows(&pan));
+        let mut jump = first;
+        jump.eye.z += 25.;
+        assert!(follows(&jump));
+        jump.eye.z += 0.1;
+        assert!(!follows(&jump));
+        let mut reverse = first;
+        reverse.yaw += std::f32::consts::PI;
+        assert!(!follows(&reverse));
+        let mut flip = first;
+        flip.roll = std::f32::consts::PI;
+        assert!(!follows(&flip));
+        let mut zoom = first;
+        zoom.fov_y_deg *= 0.35;
+        assert!(!follows(&zoom));
+        assert!(!history_continues(zoom.view_proj(), zoom.eye, first.view_proj(), first.eye));
+        assert!(history_continues(zoom.view_proj(), zoom.eye, zoom.view_proj(), zoom.eye));
+    }
 
     fn clip(c: &Camera, p: Vec3) -> glam::Vec2 {
         let q = c.view_proj() * p.extend(1.0);

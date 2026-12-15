@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 115,
+  "sites": 122,
   "timed": 16,
-  "conditional": 67,
+  "conditional": 74,
   "untimed": 31,
   "unknown": 1
  },
@@ -30,7 +30,7 @@
   },
   "native/eo-render/src/sky.rs": {
    "timed": 4,
-   "conditional": 8,
+   "conditional": 9,
    "untimed": 2,
    "unknown": 0
   },
@@ -226,6 +226,12 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/metalfx.rs": {
+   "timed": 0,
+   "conditional": 5,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/motion_blur.rs": {
    "timed": 0,
    "conditional": 1,
@@ -282,7 +288,7 @@
   },
   "native/eo-render/src/rt_reflect.rs": {
    "timed": 0,
-   "conditional": 1,
+   "conditional": 2,
    "untimed": 0,
    "unknown": 0
   },
@@ -670,6 +676,41 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/metalfx.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "metalfx (off)",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/metalfx.rs",
+   "n": 2,
+   "kind": "render",
+   "label": "metalfx-init-out",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/metalfx.rs",
+   "n": 3,
+   "kind": "compute",
+   "label": "metalfx-end",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/metalfx.rs",
+   "n": 4,
+   "kind": "render",
+   "label": "metalfx-prep",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/metalfx.rs",
+   "n": 5,
+   "kind": "compute",
+   "label": "metalfx-raw-begin",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/motion_blur.rs",
    "n": 1,
    "kind": "compute",
@@ -929,6 +970,13 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/rt_reflect.rs",
+   "n": 2,
+   "kind": "compute",
+   "label": "rt-glass",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/rt_restir_di.rs",
    "n": 1,
    "kind": "compute",
@@ -1029,9 +1077,9 @@
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 12,
-   "kind": "compute",
-   "label": "sky-bloom (off)",
-   "timer": "timed"
+   "kind": "render",
+   "label": "sky-resolve",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/sky.rs",
@@ -1043,6 +1091,13 @@
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 14,
+   "kind": "compute",
+   "label": "sky-bloom (off)",
+   "timer": "timed"
+  },
+  {
+   "file": "native/eo-render/src/sky.rs",
+   "n": 15,
    "kind": "compute",
    "label": "sky-bloom",
    "timer": "conditional"

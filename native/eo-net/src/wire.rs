@@ -495,7 +495,16 @@ mod tests {
 
     #[test]
     fn emerald_luxe_checkpoint_preserves_the_body_and_payload() {
-        let config = VehicleConfig { model: VehicleModel::EmeraldLuxe, occupants_kg: 75, cargo_kg: 80 };
+        check_studio_checkpoint(VehicleModel::EmeraldLuxe);
+    }
+
+    #[test]
+    fn metro_sport_checkpoint_preserves_the_body_and_payload() {
+        check_studio_checkpoint(VehicleModel::MetroSport);
+    }
+
+    fn check_studio_checkpoint(model: VehicleModel) {
+        let config = VehicleConfig { model, occupants_kg: 75, cargo_kg: 80 };
         let mut bytes = vec![];
         put_vehicle_config(&mut bytes, config);
         assert_eq!(get_vehicle_config(&mut ByteReader::new(&bytes)).unwrap(), config);

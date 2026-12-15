@@ -146,8 +146,12 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
         eo_street::options::set_real_switchbacks_from_args(&raw);
         Ok((args, o))
-    }).and_then(|(args, o)| match o.mode {
-        Mode2::Window => window::run(&args, &o, process_start),
+    }).and_then(|(mut args, o)| match o.mode {
+        Mode2::Window => {
+            let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
+            crate::display::apply_settings(&mut args, &raw, &stored.player);
+            window::run(&args, &o, process_start)
+        }
         Mode2::Bench => bench(&args, &o, process_start),
         Mode2::Capture => capture(&args, &o, process_start),
         Mode2::Shots => net_shots::run(&args, &o, process_start),
@@ -213,6 +217,7 @@ fn base_args() -> Args {
         park_bank_flowers: false,
         park_birds: false,
         water_life: false,
+        beach_life: false,
         park_trails: false,
         park_lake_optics: false,
         park_widths: false,
@@ -242,6 +247,8 @@ fn base_args() -> Args {
         shader_lab: false,
         lab_smoke: false,
         vsync: true,
+        hdr: false,
+        window_hdr: Default::default(),
         out_dir: None,
         label: None,
         capture: false,
@@ -253,6 +260,7 @@ fn base_args() -> Args {
         terrain_lod: true,
         cache_dir: None,
         no_cache: false,
+        no_pbr_maps_cache: false,
         no_street_world_cache: false,
         shop_light_cache: true,
         no_structures_cache: false,
@@ -298,6 +306,7 @@ fn base_args() -> Args {
         landmark_access: true,
         car_detail: 0, // `--car-detail` (quality::Switches)
         play_globals: None,
+        geometry: Default::default(),
         npc: crate::quality::NpcLifeOptions::OFF, // the server runs the simulation: no residents online
         pigeons: false,
         crows: false,
@@ -447,6 +456,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--hyper-tonemap" => a.look.hyper_tonemap = true,
             "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
+            "--natural-grade" | "--no-natural-grade" => a.look.natural_grade = s == "--natural-grade",
+            "--scene-tonemap" | "--no-scene-tonemap" => a.look.scene_tonemap = s == "--scene-tonemap",
             "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--cine-camera" | "--no-cine-camera" => {
@@ -495,6 +506,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--liquid-physics" | "--no-liquid-physics" => a.look.liquid_physics = s == "--liquid-physics",
             "--water-profiles" | "--no-water-profiles" => a.look.water_profiles = s == "--water-profiles",
             "--water-life" | "--no-water-life" => a.water_life = s == "--water-life",
+            "--beach-life" | "--no-beach-life" => a.beach_life = s == "--beach-life",
             "--clear-water" | "--no-clear-water" => a.look.clear_water = s == "--clear-water",
             "--water-waves" | "--no-water-waves" => a.look.water_waves = s == "--water-waves",
             "--wave-optics" | "--no-wave-optics" => a.look.wave_optics = s == "--wave-optics",
@@ -507,10 +519,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--traced-windows" | "--no-traced-windows" => {} // read by eo-render `rt_reflect::traced_windows_from_args`
             "--pane-reflectance" | "--no-pane-reflectance" => {} // read by eo-render `rooms::RoomFixes`
             "--window-daylight" | "--no-window-daylight" => {} // read by eo-render `rooms::RoomFixes`
+            "--adaptive-glass" | "--no-adaptive-glass" => {}
             "--glass-reproject" | "--no-glass-reproject" => {} // read by eo-render `rt_reflect::glass_reproject_from_args`
             // (`--car-rt-maps`, render-only) the near cars' traced maps (eo-render `agents::set_car_rt_maps`)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
             "--no-vsync" => a.vsync = false,
+            "--hdr" => a.hdr = true,
+            "--no-hdr" => a.hdr = false,
             "--out" => a.out_dir = Some(val()?.into()),
             "--cache" => a.cache_dir = Some(val()?.into()),
             "--no-cache" => a.no_cache = true,
@@ -586,6 +601,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             | "--ferry-architecture" | "--no-ferry-architecture" | "--ferry-interior" | "--no-ferry-interior"
             | "--corridor-plaza-arch" | "--no-corridor-plaza-arch" | "--shop-depth" | "--no-shop-depth" => {}
             "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // Market Street 1:1 corridor
+            "--stockton-tunnel" | "--no-stockton-tunnel" => {} // Stockton Tunnel South Portal 1:1 corridor
             "--fillmore-geary-detail" | "--no-fillmore-geary-detail" | "--no-fillmore-geary-detail-cache" => {} // Fillmore St Bridge & Geary Blvd Underpass 1:1
             "--underpass-bridge-fix" | "--no-underpass-bridge-fix" => {} // grade-separated bridge/underpass geometry fix
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
@@ -599,7 +615,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
                 val()?;
             }
             // the ground plants' parts (eo-props `ground_plants`), as the line gives them.
-            s if eo_props::ground_plants::FLAGS.contains(&s) => {
+            s if matches!(s, "--native-street-grass" | "--no-native-street-grass") || eo_props::ground_plants::FLAGS.contains(&s) => {
                 a.props2.parse_flag(s);
             }
             "--traffic-street-plan" | "--no-traffic-street-plan" | "--no-traffic-passing" | "--no-traffic-model-footprints" | "--no-traffic-recycle-spread"
@@ -625,6 +641,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
+            "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--civic-entrance" | "--no-civic-entrance"
             | "--coit-openings" | "--no-coit-openings"
@@ -634,6 +651,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             | "--physical-portal-sky" | "--no-physical-portal-sky"
             | "--tunnel-portal-exposure" | "--no-tunnel-portal-exposure"
             | "--tunnel-mouth-lighting" | "--no-tunnel-mouth-lighting"
+            | "--no-tunnel-curb-alignment"
             | "--stockton-side-lighting" | "--no-stockton-side-lighting"
             | "--light-samples" | "--no-light-samples" => {}
             "--enclosed-light" | "--no-enclosed-light" => {}
@@ -651,7 +669,6 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--shade-tone" | "--no-shade-tone" => {}
             "--continuous-surfaces" | "--no-continuous-surfaces" => {}
             "--cladding-finish" | "--no-cladding-finish" | "--cladding-flood" | "--no-cladding-flood" => {}
-            "--surface-lighting" | "--no-surface-lighting" => {}
             s if eo_render::water::WATER_REPROJECTION_SWITCHES.contains(&s) => {}
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {}
             "--no-real-stature" => {} // read by eo-data (stature.rs): drawn people only
@@ -667,6 +684,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--one-ground" | "--no-one-ground" => { crate::street_geometry_switch(&s); }
             // the map's marks over its cartography (map_pois.rs): on by default, `--no-map-pois` leaves the map as before
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
+            flag if eo_render::transport::is_switch(flag) => {}
             other => anyhow::bail!("--connect: unknown argument {other} (see native/eo-app/src/net.rs)"),
         }
     }
@@ -691,9 +709,12 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         anyhow::bail!("--connect ADDR|local");
     }
     a.bench = o.mode != Mode2::Window;
+    a.geometry = crate::cluster_scene::Geometry::from_args(raw, o.mode == Mode2::Window);
     o.vehicle.validated()?;
-    if o.vehicle.model == eo_player::vehicle::VehicleModel::EmeraldLuxe
-        && !raw.iter().any(|arg| matches!(arg.as_str(), "--no-fleet-v4" | "--no-studio-cars"))
+    if matches!(
+        o.vehicle.model,
+        eo_player::vehicle::VehicleModel::EmeraldLuxe | eo_player::vehicle::VehicleModel::MetroSport
+    ) && !raw.iter().any(|arg| matches!(arg.as_str(), "--no-fleet-v4" | "--no-studio-cars"))
     {
         a.studio_cars = true;
     }
@@ -1757,7 +1778,7 @@ struct Offscreen {
     renderer: Renderer,
     color: wgpu::Texture,
     view: wgpu::TextureView,
-    unorm: wgpu::TextureView,
+    ui_view: wgpu::TextureView,
     targets: Targets,
     models: ModelRuntime,
 }
@@ -1765,7 +1786,7 @@ struct Offscreen {
 fn offscreen(world: &mut World, args: &Args, eye: Vec3, process_start: Instant) -> Result<Offscreen> {
     let opts = GpuOptions { indirect_validation: args.indirect_validation, force_no_indirect_count: args.no_indirect_count, force_no_count_emulation: args.no_count_emulation, bounded_draws: args.bounded_draws, ..Default::default() };
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let format = crate::display::capture_format(args.hdr);
     let (renderer, bases) = make_renderer(&ctx, world, args, format, false)?;
     let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("net-offscreen"),
@@ -1775,32 +1796,17 @@ fn offscreen(world: &mut World, args: &Args, eye: Vec3, process_start: Instant) 
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+        view_formats: crate::display::ui_views(format),
     });
     let view = color.create_view(&Default::default());
-    let unorm = color.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
+    let ui_view = color.create_view(&wgpu::TextureViewDescriptor { format: Some(format.remove_srgb_suffix()), ..Default::default() });
     let targets = Targets::new(&ctx.device, args.width, args.height, format, 1);
     let models = ModelRuntime::start(world, args, bases, eye, process_start);
-    Ok(Offscreen { ctx, renderer, color, view, unorm, targets, models })
+    Ok(Offscreen { ctx, renderer, color, view, ui_view, targets, models })
 }
 
 fn save_png(ctx: &GpuContext, tex: &wgpu::Texture, path: &std::path::Path) -> Result<()> {
-    let (w, h) = (tex.width(), tex.height());
-    let row = (w * 4).div_ceil(256) * 256;
-    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("net capture"), size: row as u64 * h as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    let mut enc = ctx.device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(tex.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
-    ctx.queue.submit([enc.finish()]);
-    let bytes = read_mapped(ctx, &buf)?;
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h as usize {
-        rgba.extend_from_slice(&bytes[y * row as usize..y * row as usize + w as usize * 4]);
-    }
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut e = png::Encoder::new(file, w, h);
-    e.set_color(png::ColorType::Rgba);
-    e.set_depth(png::BitDepth::Eight);
-    e.write_header()?.write_image_data(&rgba)?;
+    crate::bench::write_capture(ctx, tex, path)?;
     println!("wrote {}", path.display());
     Ok(())
 }
@@ -2120,6 +2126,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
     let land = eo_data::LandCover::load(&world.paths).ok();
     let pois = crate::map_pois::build(&world.paths, &world.city);
     let mut ui = eo_ui::Ui::new(&g.ctx.device, &g.ctx.queue, Some(&world.paths.repo_root), None, Some(eo_ui::MapInputs { city: &world.city, tunnels: crate::structures::options(&world).is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: [sa[0] as f32, sa[1] as f32] }));
+    crate::display::capture_ui(&mut ui, args.hdr);
     ui.set_screen(eo_ui::Screen::Hud);
     // Both stand still, facing each other, while the street fills (10 s).
     let t0 = Instant::now();
@@ -2183,7 +2190,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             g.renderer.update(&g.ctx.queue, &cam);
             g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, None);
             ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, args.width, args.height, &eo_ui::Input::default());
-            ui.draw(&g.ctx.device, &mut enc, &g.unorm, wgpu::TextureFormat::Rgba8Unorm, None);
+            ui.draw(&g.ctx.device, &mut enc, &g.ui_view, g.color.format().remove_srgb_suffix(), None);
             g.ctx.queue.submit([enc.finish()]);
         }
         let path = dir.join(format!("capture-net-{name}.png"));
@@ -2231,6 +2238,7 @@ mod window {
         window: Arc<Window>,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
+        display: crate::display::Display,
         ctx: GpuContext,
         renderer: Renderer,
         targets: Targets,
@@ -2314,16 +2322,8 @@ mod window {
             let surface = instance.create_surface(window.clone())?;
             let ctx = GpuContext::new(instance, Some(&surface), opts)?;
             let size = window.inner_size();
-            let caps = surface.get_capabilities(&ctx.adapter);
-            let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-            let mut config = surface.get_default_config(&ctx.adapter, size.width.max(1), size.height.max(1)).ok_or_else(|| anyhow!("surface unsupported by adapter"))?;
-            config.format = format;
-            let plain = format.remove_srgb_suffix();
-            if plain != format {
-                config.view_formats = vec![plain];
-            }
-            config.present_mode = if self.args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-            surface.configure(&ctx.device, &config);
+            let (config, display) = crate::display::Display::configure(&ctx, &surface, size, &self.args, crate::display::Overlay::Hud)?;
+            let format = config.format;
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
             let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
             perf.set_drs_active(renderer.look.drs_active());
@@ -2339,7 +2339,7 @@ mod window {
             let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
             let probe = TagProbe::new(&ctx.device);
             let fade = crate::fade::Fade::new(&ctx.device, format);
-            self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, agents, props, ui, pacer, probe, fade, radio: None, perf });
+            self.gfx = Some(Gfx { window, surface, config, display, ctx, renderer, targets, models, agents, props, ui, pacer, probe, fade, radio: None, perf });
             Ok(())
         }
 
@@ -2408,11 +2408,14 @@ mod window {
             g.ui.tags = s.name_tags(&cam, g.config.width, g.config.height, dt);
             g.ui.tag_avoid.clone_from(&s.tag_avoid);
             self.net_ms_max = self.net_ms_max.max(s.net_ms);
-            let fg = g.perf.frame_begin(&g.ctx.device);
+            let mut fg = g.perf.frame_begin(&g.ctx.device);
             if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
                 g.renderer.observe_drs_gpu_ms(gpu_ms);
             }
+            g.display.update(&g.ctx, &g.surface, &mut g.renderer, Some(&mut g.ui));
+            let acquire_start = std::time::Instant::now();
             let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
+            g.perf.note_present_wait(&mut fg, acquire_start.elapsed().as_secs_f64() * 1e3);
             let surf = match acquired {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
                 _ => {
@@ -2502,6 +2505,7 @@ mod window {
             eo_render::pace::submit(&g.ctx.queue, [enc.finish()]); // counted
             g.probe.submitted(probed);
             g.window.pre_present_notify();
+            g.perf.record_render_work(&g.renderer, &fg);
             g.ctx.queue.present(surf);
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             if let Some(ph) = self.photo.as_mut() {
@@ -2957,6 +2961,7 @@ mod net_shots {
                 let land = eo_data::LandCover::load(&world.paths).ok();
                 let pois = crate::map_pois::build(&world.paths, &world.city);
                 let mut ui = eo_ui::Ui::new(&g.ctx.device, &g.ctx.queue, Some(&world.paths.repo_root), None, Some(eo_ui::MapInputs { city: &world.city, tunnels: crate::structures::options(&world).is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: [sc.frame.o[0] as f32, sc.frame.o[1] as f32] }));
+                crate::display::capture_ui(&mut ui, args.hdr);
                 ui.set_screen(eo_ui::Screen::Hud);
                 ui.hud_chrome = false;
                 if let Some(w) = g.renderer.water.get() {
@@ -3176,7 +3181,7 @@ mod net_shots {
             ui.set_time(100.0);
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
             ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, args.width, args.height, &eo_ui::Input::default());
-            ui.draw(&g.ctx.device, &mut enc, &g.unorm, wgpu::TextureFormat::Rgba8Unorm, None);
+            ui.draw(&g.ctx.device, &mut enc, &g.ui_view, g.color.format().remove_srgb_suffix(), None);
             g.ctx.queue.submit([enc.finish()]);
         }
         save_png(&g.ctx, &g.color, file)
@@ -3189,13 +3194,22 @@ mod tests {
 
     #[test]
     fn emerald_luxe_keeps_its_model_and_paint_in_vehicle_snapshots() {
-        let mut raw = ["--connect", "local", "--vehicle", "emerald-luxe"].map(String::from).to_vec();
+        check_studio_snapshot("emerald-luxe", "sedanLuxe", "#105540");
+    }
+
+    #[test]
+    fn metro_sport_keeps_its_model_and_paint_in_vehicle_snapshots() {
+        check_studio_snapshot("metro-sport", "compactHatchSport", "#ef580b");
+    }
+
+    fn check_studio_snapshot(selector: &str, body: &str, paint: &str) {
+        let mut raw = ["--connect", "local", "--vehicle", selector].map(String::from).to_vec();
         let (args, opts) = parse(&raw).unwrap();
         assert!(args.studio_cars);
         for bits in 0..4 {
             let model = super::remote_vehicle_model((opts.vehicle.model as u16) << 2 | bits);
-            assert_eq!(model.body(), "sedanLuxe");
-            assert_eq!(crate::agents::player_car_paint(model, "#abcdff"), "#105540");
+            assert_eq!(model.body(), body);
+            assert_eq!(crate::agents::player_car_paint(model, "#abcdff"), paint);
         }
         raw.push("--no-studio-cars".into());
         assert!(!parse(&raw).unwrap().0.studio_cars);

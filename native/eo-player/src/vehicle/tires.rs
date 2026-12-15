@@ -403,8 +403,14 @@ impl Vehicle {
                 let abs_cap = grip_x * (1.0 - ABS_MAX_LONG_REDUCTION * steer_frac * speed_blend);
                 brake_imp = brake_imp.min(abs_cap);
             }
-            if i >= 2 && c.handbrake {
-                brake_imp += grip_x;
+            if c.handbrake {
+                // The coupe's electronic parking brake also requests modest front
+                // braking while moving. Rear lock still allows a handbrake turn.
+                if i >= 2 {
+                    brake_imp += grip_x;
+                } else if s.config.model == super::VehicleModel::LocalCoupe {
+                    brake_imp = brake_imp.max(0.23 * grip_x);
+                }
             }
             let drive_j = force as f32 * dt * wheel_share as f32;
             let side_cap = if (c.brake > 0.0 || c.handbrake) && patch_vel.length_squared() < 1.0 {

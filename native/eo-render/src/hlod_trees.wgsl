@@ -892,6 +892,9 @@ fn ft_shade(in: FtOut) -> vec4<f32> {
     if (FT_LATE_DISCARD && cut) {
         discard;
     }
+// sf:TREE_TONE+
+    lit = tree_tone(lit, look.key.w, look.sun.y, lk_fog_out);
+// sf:end
     return lit;
 }
 // sf:FOLIAGE+
@@ -1342,6 +1345,11 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
     if (faded_out) {
         discard;
     }
+// sf:end
+// sf:TREE_TONE&CROWN|TREE_TONE&FAR_PALMS+
+    lit = tree_tone(lit, look.key.w, look.sun.y, lk_fog_out);
+// sf:end
+// sf:CROWN|FAR_PALMS+
     return lit;
 }
 // sf:end

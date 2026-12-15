@@ -136,7 +136,7 @@ fn side(normal: V, forward: V) -> V {
 
 // Tile order follows survey-sprays-v1.provenance.json, rows top first.
 // Keep the geometry's lower-left origin and a six-texel guard for filtering.
-fn tile(index: u8) -> AtlasRect {
+pub(super) fn tile(index: u8) -> AtlasRect {
     let x = (index % 4) as f64 * 0.25;
     let y = (3 - index / 4) as f64 * 0.25;
     let margin = 6.0 / 2048.0;
@@ -326,6 +326,13 @@ impl Shoot {
 }
 
 impl Crown {
+    pub(super) fn replace_sprigs(&mut self, row: usize, sprigs: Vec<[i16; 12]>) -> Result<()> {
+        ensure!(self.row == row && sprigs.iter().all(|s| (s[9] as usize) < self.variants.len()),
+                "incompatible foliage frames for row {row}");
+        self.sprigs = sprigs;
+        Ok(())
+    }
+
     pub(super) fn transmission(&self, key: &str) -> u8 {
         match family(key, &self.kind) {
             12..=14 => 1,

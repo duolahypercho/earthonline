@@ -2582,11 +2582,16 @@ mod tests {
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{label}: {e:?}"));
-            let mut msl_opts = wgpu::naga::back::msl::Options::default();
-            msl_opts.lang_version = (2, 4);
-            let pipe_opts = wgpu::naga::back::msl::PipelineOptions::default();
-            wgpu::naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
-                .unwrap_or_else(|e| panic!("{label} MSL 2.4: {e:?}"));
+            #[cfg(target_os = "macos")]
+            {
+                let mut msl_opts = wgpu::naga::back::msl::Options::default();
+                msl_opts.lang_version = (2, 4);
+                let pipe_opts = wgpu::naga::back::msl::PipelineOptions::default();
+                wgpu::naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
+                    .unwrap_or_else(|e| panic!("{label} MSL 2.4: {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
         };
         crate::optics_pbr::with_enabled(true, || {
             for (lbl, f) in [

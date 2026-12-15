@@ -84,6 +84,16 @@ fn build_room(
     finishes: Option<(f32, f32)>,
     path: &[f32],
 ) -> (Renderer, [Plane; 3], Vec<Plane>) {
+    panel_room(ctx, secondary, finishes, path, true)
+}
+
+fn panel_room(
+    ctx: &GpuContext,
+    secondary: bool,
+    finishes: Option<(f32, f32)>,
+    path: &[f32],
+    back_wall: bool,
+) -> (Renderer, [Plane; 3], Vec<Plane>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let mut objects = Vec::new();
@@ -154,11 +164,14 @@ fn build_room(
             Some((_, surround)) if i.abs_diff(NEAR_LOW) == 1 => surround,
             _ => rough,
         };
-        let m = GpuMaterial {
+        let mut m = GpuMaterial {
             base: [r, g, b, 1.0],
             params: [rough, metal, 0.0, 0.0],
             ..black
         };
+        if i == BRUSHED && !secondary && eo_render::look::shader_features().brushed_metal_active() {
+            eo_render::finish::mark_brushed(&mut m);
+        }
         let colour = vertex_colour([r, g, b]);
         let face = [
             p(-10.0, y(i + 1), -5.0),
@@ -169,7 +182,7 @@ fn build_room(
         quad(face, materials.len() as u32, colour, true);
         materials.push(m);
     }
-    // Black enclosure intercepts rays missing the source, including grazing GGX rays.
+    // The closed room intercepts rays missing the source, including grazing GGX rays.
     let front_z = if secondary { -5.1 } else { -5.0 };
     let corners: [_; 8] = std::array::from_fn(|i| {
         Vec3::new(
@@ -178,14 +191,11 @@ fn build_room(
             if i & 4 == 0 { front_z } else { 4.0 },
         )
     });
-    for face in [
-        [0, 4, 5, 1],
-        [2, 3, 7, 6],
-        [0, 2, 6, 4],
-        [1, 5, 7, 3],
-        [4, 6, 7, 5],
-    ] {
+    for face in [[0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
         quad(face.map(|i| corners[i]), 0, 0xff00_0000, true);
+    }
+    if back_wall {
+        quad([4, 6, 7, 5].map(|i| corners[i]), 0, 0xff00_0000, true);
     }
     let mut sweep = Vec::new();
     let panels = if secondary {
@@ -403,6 +413,11 @@ impl Image {
                 [0, 2, 4, 6]
                     .map(|j| f16_value(u16::from_le_bytes([l[x * 8 + j], l[x * 8 + j + 1]]))),
             ),
+            Rgb10a2Unorm => {
+                let bits = u32::from_le_bytes(l[x * 4..x * 4 + 4].try_into().unwrap());
+                let channel = |shift: u32| ((bits >> shift) & 1023) as f32 / 1023.;
+                Vec4::new(channel(0), channel(10), channel(20), (bits >> 30) as f32 / 3.)
+            }
             Rgba8Unorm => Vec4::from_array([0, 1, 2, 3].map(|j| l[x * 4 + j] as f32 / 255.0)),
             R32Float => Vec4::splat(f32::from_le_bytes(l[x * 4..x * 4 + 4].try_into().unwrap())),
             _ => panic!("unexpected attachment format {:?}", self.fmt),
@@ -868,6 +883,187 @@ fn panel_features(enclosed_light: bool) -> ShaderFeatures {
     }
 }
 
+/// Toggle each class in front of a stationary wall. Opaque instances must
+/// supply their own roughness and reflection response at the same pixels
+/// before the shared trace, including with two-phase occlusion culling.
+#[test]
+fn physical_materials_receive_on_instanced_geometry() {
+    use eo_agents::library::{CookOptions, Library, PeopleSource};
+    use eo_render::props::GpuPropInstance;
+    use eo_render::props_lib::{
+        P_GLB_MAPS, P_TEX, PropLibrary, SURFACE_TAG_BARE_METAL, surface_tag_flags,
+    };
+    use eo_render::upload::Target;
+
+    let ctx = gpu();
+    if !ctx.ray_query {
+        eprintln!("SKIP: {} has no inline ray queries", ctx.info.name);
+        return;
+    }
+    let features = ShaderFeatures {
+        physical_materials: true,
+        stable_reflections: true,
+        photoreal: true,
+        aaa_buildings: eo_render::look::AAA_DETAIL,
+        car_materials: true,
+        car_finish: true,
+        ..panel_features(false)
+    };
+    with_shader_features(features, || {
+        let (mut r, [left, _, _]) = room(&ctx, false, None);
+        left.insert(&r, PANEL);
+        let options = LookOptions {
+            physical_materials: true,
+            stable_reflections: true,
+            photoreal: true,
+            aaa_buildings: eo_render::look::AAA_DETAIL,
+            car_materials: 1,
+            car_finish: 1,
+            ..r.look.options
+        };
+        r.look.set_options(&ctx.device, options);
+
+        let paths = eo_data::DataPaths::discover().expect("repo data");
+        let js = eo_props::JsProps::load().unwrap();
+        let ca = eo_data::CaStandards::load(&paths).unwrap();
+        let lens = ca
+            .metric_key("signal-lens-size", "circularNewFaces")
+            .unwrap();
+        use eo_render::props_lib2::{BOAT_BASE, LibExtras, dome_standards};
+        let boats = eo_props::boats::load_bodies(&paths.repo_root).unwrap();
+        let extras = LibExtras {
+            boats: Some(&boats),
+            ..Default::default()
+        };
+        let mut props = PropLibrary::cook_full(
+            &paths.repo_root,
+            &js,
+            lens,
+            &extras,
+            dome_standards(&ca).unwrap(),
+        )
+        .unwrap();
+        // A single tagged shaft with two finishes. The polished and oxidized
+        // halves use the same mesh, material, light, normal and view angle.
+        let model = eo_props::Model::SignPost as usize;
+        let mesh = props.meshes[props.models[model].meshes[0] as usize];
+        let vertex = mesh.base_vertex as usize + props.indices[mesh.first as usize] as usize;
+        let mat = &mut props.materials[props.vertices[vertex].material as usize];
+        mat.flags |= P_TEX | P_GLB_MAPS | surface_tag_flags(SURFACE_TAG_BARE_METAL);
+        mat.params = [1., 1., 1., 0.];
+        mat.layer = props.layers.len() as i32;
+        let mut layer = props.layers[0].clone();
+        let half = layer[2].len() / 8;
+        for (i, texel) in layer[2].chunks_exact_mut(4).enumerate() {
+            texel.copy_from_slice(if i < half {
+                &[255, 84, 255, 255]
+            } else {
+                &[255, 210, 0, 255]
+            });
+        }
+        props.layers.push(layer);
+        r.attach_props(&ctx, &props).unwrap();
+        let pole = GpuPropInstance {
+            pos: [0., 8., -3.2],
+            scale: [4., 4., 4.],
+            model: model as u32,
+            yaw: 0.,
+            variant: 0,
+            lamp: 0,
+            slope: 0.,
+            pad: 0,
+        };
+        let boat = GpuPropInstance {
+            model: BOAT_BASE + 2,
+            yaw: std::f32::consts::FRAC_PI_2,
+            pos: [0., 9.45, -3.2],
+            scale: [0.35; 3],
+            ..pole
+        };
+        let p = r.props.get().unwrap();
+        p.set_high_water(1);
+
+        let cars = Library::load_opts(
+            &paths.repo_root,
+            Some(&eo_assets::default_cache_dir()),
+            &PeopleSource::Off,
+            CookOptions {
+                car_materials: true,
+                ..Default::default()
+            },
+        )
+        .expect("vehicle library");
+        r.attach_agents(&ctx, &cars).unwrap();
+        let a = r.agents.get().unwrap();
+        a.upload(
+            &ctx.queue,
+            &[eo_agents::GpuAgent {
+                pos: [0., 9.2, -3.3],
+                model: cars.model("sedan").unwrap(),
+                rot: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
+                color: 0xff2b33a8,
+                scale: 1.,
+                ..Default::default()
+            }],
+        );
+        let render = render_frame(&ctx, &r);
+        let sample = |prop: Option<&GpuPropInstance>, car| {
+            if let Some(instance) = prop {
+                r.write(
+                    &ctx.queue,
+                    Target::PropInstances,
+                    0,
+                    bytemuck::bytes_of(instance),
+                );
+            }
+            p.set_enabled(prop.is_some());
+            a.set_enabled(car);
+            render();
+            render();
+            [GSlot::C, GSlot::D]
+                .map(|slot| Image::read(&ctx, r.rt_composite().unwrap().view(slot).unwrap()))
+        };
+        let limit = eo_render::rt_reflect::RtReflectConfig::default().max_rough;
+        for occlusion in [false, true] {
+            r.set_occlusion(occlusion);
+            let [empty, _] = sample(None, false);
+            for (kind, [surface, weight]) in [
+                ("pole", sample(Some(&pole), false)),
+                ("car", sample(None, true)),
+                ("boat", sample(Some(&boat), false)),
+            ] {
+                if kind == "pole" {
+                    let x = W as usize / 2;
+                    let mut samples = [H as usize / 3, 2 * H as usize / 3]
+                        .map(|y| (surface.pixel(x, y).w, weight.pixel(x, y).x));
+                    samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let [(metal_r, metal_w), (oxide_r, oxide_w)] = samples;
+                    assert!((metal_r - 84. / 255.).abs() < 0.04, "{samples:?}");
+                    assert!((oxide_r - 210. / 255.).abs() < 0.04, "{samples:?}");
+                    assert!(metal_w > 2. * oxide_w, "metallic map ignored: {samples:?}");
+                }
+                let mut count = 0;
+                for y in 0..H as usize {
+                    for x in 0..W as usize {
+                        let roughness = surface.pixel(x, y).w;
+                        if (roughness - empty.pixel(x, y).w).abs() > 0.01
+                            && (0.01..=limit).contains(&roughness)
+                            && weight.pixel(x, y).truncate().max_element() >= 1e-3
+                        {
+                            count += 1;
+                        }
+                    }
+                }
+                eprintln!("{kind} (occlusion={occlusion}): {count} reflection pixels");
+                assert!(
+                    count > 50,
+                    "{kind} missing from the shared reflection inputs"
+                );
+            }
+        }
+    });
+}
+
 #[test]
 fn coplanar_finish_cannot_relight_the_receiver() {
     let ctx = gpu();
@@ -995,6 +1191,147 @@ fn reflection_follows_a_moving_panel() {
             assert!(blocked < 0.01, "{name} residual {blocked}");
         });
     }
+}
+
+// Hold a source still behind the camera, then move it across a brushed
+// conductor. The interior is sealed, but the secondary mesh lacks its back
+// wall. A ray missing the emitter must fall back to indoor light.
+#[test]
+fn physical_reflection_stability_preserves_motion() {
+    check_reflection_motion(false);
+}
+
+#[test]
+fn brushed_reflection_stability_preserves_motion() {
+    check_reflection_motion(true);
+}
+
+fn check_reflection_motion(brushed_metal: bool) {
+    use eo_render::interior_volumes::{IV_SEAL_SKY, IV_SEAL_SUN, InteriorVolume};
+
+    let ctx = gpu();
+    if !ctx.ray_query {
+        eprintln!("SKIP: {} has no inline ray queries", ctx.info.name);
+        return;
+    }
+    let [(before, old_strip), (after, new_strip)] = [false, true].map(|stable_reflections| {
+        let features = ShaderFeatures {
+            physical_materials: true,
+            stable_reflections,
+            brushed_metal,
+            interior_volumes: true,
+            ..panel_features(true)
+        };
+        with_shader_features(features, || {
+            let (mut r, [left, right, _], _) = panel_room(&ctx, false, None, &[], false);
+            let options = LookOptions {
+                interior_volumes: true,
+                physical_materials: true,
+                stable_reflections,
+                brushed_metal,
+                ..r.look.options
+            };
+            r.look.set_options(&ctx.device, options);
+            let room = InteriorVolume::from_basis(
+                [-11., -6.],
+                [1., 0.],
+                [0., 1.],
+                [22., 11.],
+                -4.,
+                24.,
+                IV_SEAL_SKY | IV_SEAL_SUN,
+            )
+            .unwrap();
+            r.set_interior_volumes(&ctx.queue, &[room]);
+            let render = render_frame(&ctx, &r);
+            left.insert(&r, PANEL);
+            for _ in 0..16 {
+                render();
+            }
+            if brushed_metal && stable_reflections {
+                // A flat panel has the same macro normal from either side.
+                // A view-dependent bend here also steers GI and shadow rays.
+                let normals = Image::read(&ctx, r.rt_composite().unwrap().view(GSlot::N).unwrap());
+                for side in [false, true] {
+                    let pixel = normals.patch(BRUSHED, side);
+                    let normal = pixel.truncate() * 2. - Vec3::ONE;
+                    assert!(pixel.w > 0.5 && normal.distance(Vec3::Z) < 0.01,
+                        "flat brushed receiver changed orientation across the frame {normal:?}");
+                }
+            }
+            // Linear HDR before tone mapping, with TAA off. Measure temporal
+            // variance per pixel so opposite errors cannot cancel spatially.
+            let capture = || {
+                render();
+                Image::read(&ctx, r.look.hdr_target(W, H))
+            };
+            let frames: Vec<_> = (0..12).map(|_| capture()).collect();
+            if capture_dir().is_some() {
+                let mode = if stable_reflections {
+                    "stable"
+                } else {
+                    "original"
+                };
+                for (i, image) in frames.iter().enumerate() {
+                    image.save(&format!("brushed-{mode}-{i:02}"));
+                }
+            }
+            let (cx, cy) = frames[0].center(BRUSHED, false);
+            let variance = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+                let count = xs.len() * ys.len() * frames.len();
+                let mut sum = 0.;
+                for y in ys {
+                    for x in xs.clone() {
+                        let red = |img: &Image| img.pixel(x, y).x;
+                        let mean = frames.iter().map(red).sum::<f32>() / frames.len() as f32;
+                        sum += frames
+                            .iter()
+                            .map(|img| (red(img) - mean).powi(2))
+                            .sum::<f32>();
+                    }
+                }
+                sum / count as f32
+            };
+            let highlight = variance(cx - 12..cx + 12, cy - 6..cy + 6);
+            // Include the dark tails of the lobe, excluding the seams between finishes.
+            let strip = variance(12..frames[0].w - 12, cy - 10..cy + 10);
+            if stable_reflections {
+                // Balance comes from opposite patches of the same receiver.
+                // A flat, frozen or heavily delayed result cannot pass.
+                let balance =
+                    |img: &Image| img.patch(BRUSHED, true).x - img.patch(BRUSHED, false).x;
+                let still = frames.iter().map(balance).sum::<f32>() / frames.len() as f32;
+                right.insert(&r, PANEL);
+                for _ in 0..4 {
+                    render();
+                }
+                let moved = (5..=8)
+                    .map(|frame| {
+                        let image = capture();
+                        image.save(&format!("brushed-moved-{frame:02}"));
+                        balance(&image)
+                    })
+                    .sum::<f32>()
+                    / 4.;
+                eprintln!("brushed right minus left, stationary {still}, moved {moved}");
+                assert!(
+                    still < -0.05 && moved > -0.5 * still,
+                    "stale or missing reflection"
+                );
+            }
+            (highlight, strip)
+        })
+    });
+    eprintln!("brushed strip variance, off {old_strip}, on {new_strip}");
+    assert!(
+        new_strip < 0.5 * old_strip,
+        "unstable reflection across the brushed strip"
+    );
+    eprintln!("brushed temporal variance, off {before}, on {after}");
+    assert!(
+        after < 0.5 * before,
+        "expected at least a halving of temporal variance"
+    );
 }
 
 #[test]

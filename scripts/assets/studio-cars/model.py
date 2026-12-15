@@ -2,9 +2,11 @@
 
 import json
 from collections import defaultdict
+from itertools import pairwise
 
 import lagoon
 import meshoptimizer as opt
+import metro
 import numpy as np
 
 CAPS = (147000, 22000, 6000)
@@ -152,6 +154,7 @@ def parts(key, file, fleet):
             axis = frame(entry["axis"])
             entry["axis"] = (axis / np.linalg.norm(axis)).tolist()
     out = []
+    charts = {}
     for i, (name, parent, mats) in enumerate(objects):
         if (
             name.startswith(
@@ -213,6 +216,11 @@ def parts(key, file, fleet):
                         }
                         continue
                 node = part
+                if key == "sedanLuxe":
+                    if part == "Hood" and name != "HoodSkin":
+                        node = "Hood_Trim"
+                    elif name.startswith(("Hood shut line", "Hood front seal", "Grille surround", "Front bay inside ")):
+                        node = "Front_Trim"
                 if material == "VehiclePlate":
                     node = "PlateRear" if xyz[:, 1].mean() > 0 else "PlateFront"
                 if part == "Door_FL" and name.startswith(
@@ -222,17 +230,21 @@ def parts(key, file, fleet):
                 vertices, flat = np.unique(tris.ravel(), return_inverse=True)
                 p = np.ascontiguousarray(pos[vertices])
                 faces = flat.astype(np.uint32)
+                n = normal[vertices]
+                if key == "compactHatchSport" and len(p) == 21 * 41:
+                    p, n, faces = metro.weld_ellipsoid(p, n, faces)
                 span = np.ptp(p, axis=0)
                 size = float(np.linalg.norm(span))
                 if size < 0.004:
                     continue
-                normals = normal[vertices]
-                if key == "compactHatch" and material == "VehicleHeadlamp":
-                    p, normals, faces = lagoon.projector(p, normals, faces)
                 if key == "compactHatch" and name in ("Front wing L", "Front wing R"):
-                    p, normals, faces = lagoon.front_wing(p, faces)
-                out.append((node, material, name, p, normals, faces, size))
-    return rig, out
+                    p, n, faces = lagoon.front_wing(p, faces)
+                if "uv" + str(i) in data:
+                    if name.startswith("Fender "):
+                        node = name.replace(" ", "_")
+                    charts[node, material] = data["uv" + str(i)][vertices]
+                out.append((node, material, name, p, n, faces, size))
+    return rig, out, charts
 
 
 def distant_wheels(rig, key, batches):
@@ -356,47 +368,143 @@ def luxe_lamp(name, mat, p, n, level):
     return p[ids], n[ids], tris.astype(np.uint32).ravel()
 
 
-def simplify(meshes, level, budget, rig, key):
+def panel_grid(name, p, level):
+    """Keep continuous rails and the perimeter instead of collapsing across a seam."""
+    if name.startswith("Panel_"):
+        shape = (89, 97 if name.startswith("Panel_F") else 93)
+        rows, cols = ((40, 25), (19, 12), (11, 9))[level]
+    elif name in ("Windscreen", "RearWindow"):
+        shape = (51, 95)
+        rows, cols = ((22, 36), (8, 14), (5, 9))[level]
+    elif name.startswith("Window_"):
+        shape = (28, 49)
+        rows, cols = ((16, 24), (8, 7), (5, 4))[level]
+    elif name == "HoodSkin":
+        shape = (99, 155)
+        rows, cols = ((38, 36), (11, 16), (7, 10))[level]
+    else:
+        shape = (86, 63)
+        rows, cols = ((40, 18), (17, 8), (10, 5))[level]
+    # Follow the actual (nonuniform) spacing on the hood and lamp brows.
+    grid = p.reshape(*shape, 3)
+
+    def stations(line, count):
+        distance = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
+        ids = np.rint(np.interp(np.linspace(0, distance[-1], count + 1),
+                                distance, np.arange(len(line)))).astype(int)
+        assert np.all(np.diff(ids) > 0)
+        return ids
+
+    def curve_stations(lines, count):
+        # Retain the sharpest bends, including the glass corners and the
+        # shoulder line where a smooth door skin turns toward the sill.
+        keep = [0, len(lines) - 1]
+        while len(keep) <= count:
+            errors = np.zeros(len(lines))
+            for a, b in pairwise(keep):
+                if b == a + 1:
+                    continue
+                chord = lines[b] - lines[a]
+                delta = lines[a + 1:b] - lines[a]
+                t = np.sum(delta * chord, axis=2) / np.sum(chord**2, axis=1)
+                error = delta - t[..., None] * chord
+                errors[a + 1:b] = np.max(np.sum(error**2, axis=2), axis=1)
+            keep.append(int(errors.argmax()))
+            keep.sort()
+        return np.array(keep)
+
+    if name.startswith(("Window_", "Panel_")):
+        i = curve_stations(grid, rows)
+    else:
+        i = stations(grid[:, 0], rows)
+    if name.startswith("Panel_"):
+        j = curve_stations(grid.transpose(1, 0, 2), cols)
+    else:
+        j = stations(grid[len(grid) // 2], cols)
+    ids = np.arange(len(p)).reshape(shape)[np.ix_(i, j)].ravel()
+    a = np.arange(len(ids)).reshape(rows + 1, cols + 1)
+    tl, tr, bl, br = a[:-1, :-1], a[:-1, 1:], a[1:, :-1], a[1:, 1:]
+    faces = np.stack((tl, tr, bl, tr, br, bl), axis=-1).reshape(-1, 3)
+    if name in ("Fender R", "RearWindow", "Window_FR", "Window_RR", "Panel_FR", "Panel_RR"):
+        faces = faces[:, ::-1]
+    return ids, faces.ravel()
+
+
+def simplify(meshes, level, budget, rig, key, charts):
     selected = []
     batches = defaultdict(list)
     if level == 2:
         distant_wheels(rig, key, batches)
     count = sum(len(idx) // 3 for batch in batches.values() for _, _, idx in batch)
     for node, mat, name, p, n, idx, size in meshes:
+        if key == "compactHatch" and name.startswith(
+            (
+                "Daylight blade ",
+                "Running reflector ",
+                "Silver reflector ",
+                "Fresnel ring ",
+                "Internal baffle ",
+                "Optical rib ",
+                "Inner facet",
+            )
+        ):
+            # The guide pair and projector bezels replace the original trim.
+            continue
+        if key == "compactHatch" and name.startswith("Crossbar "):
+            mat = "VehicleDRL"
+        if key == "compactHatch" and name.startswith("Front cover "):
+            for label, mesh in lagoon.running_lights(p, level):
+                batches[node, label].append(mesh)
+                count += len(mesh[2]) // 3
+        if key == "compactHatch" and mat == "VehicleHeadlamp":
+            for label, mesh in lagoon.projector(p, level):
+                batches[node, label].append(mesh)
+                count += len(mesh[2]) // 3
+            continue
         if level == 2 and node.startswith("Wheel_"):
             continue
+        if key == "compactHatchSport" and name.startswith("Panel_"):
+            # Keep the door rails independent of the remaining triangle budget.
+            # Collapsing three points onto one curved edge kinks the reflection.
+            ids, local = panel_grid(name, p, level)
+            batches[node, mat].append((p[ids], n[ids], local))
+            count += len(local) // 3
+            continue
+        if key == "compactHatchSport" and name.startswith("Metro optic "):
+            # The cover and the light guides have matching authored tiers.
+            # Collapsing their edges independently can bury a guide in its bed.
+            if name.startswith(f"Metro optic {level} "):
+                batches[node, mat].append((p, n, idx))
+                count += len(idx) // 3
+            continue
+        if key == "compactHatchSport" and name.startswith("Honeycomb "):
+            if level == 0:
+                grille = metro.grille(p)
+                batches[node, mat].append(grille)
+                count += len(grille[2]) // 3
+            continue
+        if key in ("sedanLuxe", "compactHatchSport") and name == "Fuel door":
+            # A thin tube reduced by unconstrained edge collapse punctures
+            # the right quarter. Keep a continuous loop around the filler.
+            if level < 2:
+                assert len(p) == 52 * 8
+                rings = np.arange(0, 52, 1 + level)
+                ids = (8 * rings[:, None] + np.arange(0, 8, 2)).ravel()
+                a = np.arange(len(ids)).reshape(-1, 4)
+                b = np.roll(a, -1, axis=1)
+                c = np.roll(a, -1, axis=0)
+                d = np.roll(b, -1, axis=0)
+                tris = np.stack((a, b, d, a, d, c), axis=-1)
+                pos = p[ids].copy()
+                pos[:, 0] -= (0.0006, 0.0015)[level]
+                batches[node, mat].append((pos, n[ids], tris.ravel()))
+                count += tris.size // 3
+            continue
         if key == "sedanLuxe":
-            if name == "Fuel door":
-                # A thin tube reduced by unconstrained edge collapse punctures
-                # the right quarter. Keep a continuous loop around the filler.
-                if level < 2:
-                    assert len(p) == 52 * 8
-                    rings = np.arange(0, 52, 1 + level)
-                    ids = (8 * rings[:, None] + np.arange(0, 8, 2)).ravel()
-                    a = np.arange(len(ids)).reshape(-1, 4)
-                    b = np.roll(a, -1, axis=1)
-                    c = np.roll(a, -1, axis=0)
-                    d = np.roll(b, -1, axis=0)
-                    tris = np.stack((a, b, d, a, d, c), axis=-1)
-                    pos = p[ids].copy()
-                    pos[:, 0] -= (0.0006, 0.0015)[level]
-                    batches[node, mat].append((pos, n[ids], tris.ravel()))
-                    count += tris.size // 3
-                continue
-            if node == "Hood" and mat == "VehiclePaint":
-                # Retain the validated hood tessellation independently of lamp detail.
-                faces = np.empty_like(idx)
-                length = opt.simplify(
-                    faces,
-                    idx,
-                    p,
-                    target_index_count=3 * (2796, 364, 138)[level],
-                    target_error=1.0,
-                )
-                assert length >= 3
-                ids, local = np.unique(faces[:length], return_inverse=True)
-                batches[node, mat].append((p[ids], n[ids], local))
-                count += length // 3
+            if (node, mat) in charts:
+                ids, local = panel_grid(name, p, level)
+                batches[node, mat].append((p[ids], n[ids], local, charts[node, mat][ids]))
+                count += len(local) // 3
                 continue
             if name.endswith(("Inner L", "Inner R", "Outer L", "Outer R")):
                 # A simplified housing can fold across the emitter. The continuous
@@ -412,10 +520,17 @@ def simplify(meshes, level, budget, rig, key):
                 batches[node, mat].append(optics)
                 count += len(optics[2]) // 3
                 continue
+        # The small painted returns beside and above each lamp close the gap
+        # between the lens, hatch and C pillar even on the distant body.
+        lamp_surround = key == "compactHatchSport" and name.startswith(
+            ("Rear crown", "Rear wrap", "Deck shoulder")
+        )
         important = (
-            mat in LIGHTS
+            lamp_surround
+            or mat in LIGHTS
             or mat == "VehiclePlate"
             or node in ("SteeringWheel_Rim", "Handle_FL")
+            or (key == "compactHatchSport" and level == 2 and name.startswith(("Mirror L", "Mirror R", "Mirror foot ")))
         )
         if not important and size < (0.014, 0.13, 0.34)[level]:
             continue
@@ -448,6 +563,9 @@ def simplify(meshes, level, budget, rig, key):
         ):
             continue
         floor = min(len(idx) // 3, 12 if mat == "VehiclePlate" else (6, 4, 2)[level])
+        if key == "compactHatchSport" and level == 2 and name in ("Mirror L", "Mirror R"):
+            # The live indicator needs a solid housing even on the far body.
+            floor = 32
         factor = 2.4 if mat in SHELL else 1.5 if important else 1.0
         if level and name.startswith(("Panel_", "Nose", "Grille surround", "Chin")):
             factor *= 1.75
@@ -466,8 +584,6 @@ def simplify(meshes, level, budget, rig, key):
         ):
             # Preserve the compound curve from arch crown to shoulder.
             factor *= 1.7
-        if key == "compactHatch" and mat == "VehicleHeadlamp":
-            floor = (96, 32, 12)[level]
         # Retain the compact hood's roll-off where the crown meets the nose.
         if key == "compactHatch" and name == "HoodSkin" and level == 2:
             floor = 210
@@ -506,13 +622,26 @@ def simplify(meshes, level, budget, rig, key):
     return count, batches
 
 
-def tiers(meshes, rig, key):
+def tiers(meshes, rig, key, charts):
     for level, cap in enumerate(CAPS):
         budget = cap
         for attempt in range(9):
-            count, batches = simplify(meshes, level, budget, rig, key)
+            count, batches = simplify(meshes, level, budget, rig, key, charts)
             if count <= cap:
                 break
             budget = int(budget * cap / count * 0.94)
         assert 0 < count <= cap, (level, budget, count)
+        if key == "compactHatchSport":
+            count, batches = metro.unwrap(batches)
+        elif key == "sedanLuxe":
+            # Unwrap the returns and seals independently of the continuous
+            # paint chart. Simplification may have changed their topology.
+            trim = {
+                k: v for k, v in batches.items()
+                if k[0] in ("Hood_Trim", "Front_Trim") or k[1] == "VehicleTrimGloss"
+            }
+            count -= sum(len(t) // 3 for parts in trim.values() for _, _, t in parts)
+            triangles, mapped = metro.unwrap(trim)
+            count += triangles
+            batches.update(mapped)
         yield level, count, batches

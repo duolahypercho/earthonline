@@ -1626,6 +1626,27 @@ pub(crate) fn column_diameter(class: RoadClass, depth: f64) -> f64 {
 /// stretches over something crossed, where nothing may hang below the
 /// soffit), and nothing where the superstructure sits on its approach fill.
 fn supports(c: &Chain, chains: &[Chain], rooms: &[Room], over: &[[f64; 2]], sites: &Sites, streets: &StreetWorld, limits: &Limits) -> Vec<Bent> {
+    if crate::stockton_tunnel::is_garage_ramp(c) {
+        // Real-world Sutter-Stockton Garage exit ramp (OSM 28843606) cantilevers
+        // cleanly out of the garage's structural piers over a column-free east sidewalk.
+        return c
+            .bents
+            .iter()
+            .zip(rooms)
+            .enumerate()
+            .map(|(k, (&s, room))| Bent {
+                s,
+                rule: room.rule,
+                cap: CapKind::Integral,
+                columns: vec![],
+                cap_width: 0.0,
+                cap_depth: 0.0,
+                joint: (k + 1) % JOINT_SPANS == 0,
+                downspout: false,
+                twin: None,
+            })
+            .collect();
+    }
     let mut out = vec![];
     for (k, (&s, room)) in c.bents.iter().zip(rooms).enumerate() {
         let joint = (k + 1) % JOINT_SPANS == 0;

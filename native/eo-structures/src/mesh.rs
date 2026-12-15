@@ -679,7 +679,14 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
     if lod == 0 {
         joints(b, sw, c, idx, last);
     }
-    strip(b, sw, idx, StructureClass::Concrete, sw.tint, &|st| outline(sw, st, dims, lod));
+    if crate::stockton_tunnel::is_garage_ramp(c) {
+        strip(b, sw, idx, StructureClass::Concrete, crate::stockton_tunnel::RAMP_CONCRETE_RGB, &|st| {
+            crate::stockton_tunnel::cantilever_outline(sw, st, lod)
+        });
+        crate::stockton_tunnel::cantilever_top_rail(b, sw, idx, lod);
+    } else {
+        strip(b, sw, idx, StructureClass::Concrete, sw.tint, &|st| outline(sw, st, dims, lod));
+    }
 }
 
 pub(crate) fn piece_index(c: &Chain, s: f64) -> usize {
@@ -688,8 +695,14 @@ pub(crate) fn piece_index(c: &Chain, s: f64) -> usize {
 
 /// A closed face across the chain at a station (an end), as a fan from a
 /// point just under the deck top; `out` is the side it faces.
-fn end_face(b: &mut Builder, sw: &Sweep, st: &Station, dims: &Dims, lod: u8, out: V3) {
-    let mut ring = outline(sw, st, dims, lod);
+fn end_face(b: &mut Builder, sw: &Sweep, c: &Chain, st: &Station, dims: &Dims, lod: u8, out: V3) {
+    let cantilever = crate::stockton_tunnel::is_garage_ramp(c);
+    let mut ring = if cantilever {
+        crate::stockton_tunnel::cantilever_outline(sw, st, lod)
+    } else {
+        outline(sw, st, dims, lod)
+    };
+    let tint = if cantilever { crate::stockton_tunnel::RAMP_CONCRETE_RGB } else { sw.tint };
     // the body without the barriers (their end faces follow): from the +n
     // deck edge round to the -n deck edge, then back along the deck top.
     let h = st.half;
@@ -710,8 +723,8 @@ fn end_face(b: &mut Builder, sw: &Sweep, st: &Station, dims: &Dims, lod: u8, out
         poly.extend(deck.iter().filter(|q| q.u > off - h && q.u < off + h).copied());
     }
     let centre = p(off, lowest - 0.1_f64.min(st.depth * 0.5).max(0.05), 0.3);
-    let vc = b.v(st.at(centre.u, centre.y), out, sw.tint, 0.35, [off, centre.y - st.y], StructureClass::Concrete);
-    let vs: Vec<u32> = poly.iter().map(|q| b.v(st.at(q.u, q.y), out, sw.tint, q.wear.max(0.35), [q.u, q.y - st.y], StructureClass::Concrete)).collect();
+    let vc = b.v(st.at(centre.u, centre.y), out, tint, 0.35, [off, centre.y - st.y], StructureClass::Concrete);
+    let vs: Vec<u32> = poly.iter().map(|q| b.v(st.at(q.u, q.y), out, tint, q.wear.max(0.35), [q.u, q.y - st.y], StructureClass::Concrete)).collect();
     for i in 0..vs.len() {
         let j = (i + 1) % vs.len();
         b.tri([vc, vs[i], vs[j]], out);
@@ -723,23 +736,28 @@ fn end_face(b: &mut Builder, sw: &Sweep, st: &Station, dims: &Dims, lod: u8, out
                 continue;
             }
             let ye = sw.top(st, off + sgn * h);
-            let lean = if lod == 0 { bw - dims.barrier_top } else { 0.0 };
-            let pts = [p(h, ye, 0.4), p(h + lean, ye + dims.barrier_h, 0.2), p(h + bw, ye + dims.barrier_h, 0.2), p(h + bw, ye, 0.3)];
-            let vs: Vec<u32> = pts.iter().map(|q| b.v(st.at(off + sgn * q.u, q.y), out, sw.tint, q.wear, [off + sgn * q.u, q.y - st.y], StructureClass::Concrete)).collect();
+            let (bw_s, hb_s, lean_s) = if cantilever {
+                let is_east = (sgn * st.nx) >= 0.0;
+                (if is_east { 0.34 } else { 0.24 }, if is_east { 0.58 } else { 0.72 }, 0.04)
+            } else {
+                (bw, dims.barrier_h, if lod == 0 { bw - dims.barrier_top } else { 0.0 })
+            };
+            let pts = [p(h, ye, 0.4), p(h + lean_s, ye + hb_s, 0.2), p(h + bw_s, ye + hb_s, 0.2), p(h + bw_s, ye, 0.3)];
+            let vs: Vec<u32> = pts.iter().map(|q| b.v(st.at(off + sgn * q.u, q.y), out, tint, q.wear, [off + sgn * q.u, q.y - st.y], StructureClass::Concrete)).collect();
             b.quad([vs[0], vs[1], vs[2], vs[3]], out);
         }
     }
 }
 
 /// The face closing a chain's end (Free, Landmark and Paved ends).
-pub(crate) fn end(b: &mut Builder, sw: &Sweep, e: usize, lod: u8, dims: &Dims) {
+pub(crate) fn end(b: &mut Builder, sw: &Sweep, c: &Chain, e: usize, lod: u8, dims: &Dims) {
     if sw.ends[e] == EndKind::Shared || sw.bridge_tunnel_handoff[e] || sw.draw == Draw::Landmark {
         return;
     }
     let st = if e == 0 { sw.st[0] } else { *sw.st.last().unwrap() };
     let t = norm([st.tx, 0.0, st.tz]);
     let out = if e == 0 { scale(t, -1.0) } else { t };
-    end_face(b, sw, &st, dims, lod, out);
+    end_face(b, sw, c, &st, dims, lod, out);
 }
 
 /// A prism along the chain from station `s0` to `s1`: a closed outline in

@@ -365,3 +365,47 @@ fn the_cascade_blend_changes_only_the_bands_before_the_splits() {
     assert!(differ > 20, "the blend changes the wall's shadow edge in the bands ({differ} pixels)");
     assert!(outside.is_empty(), "{} pixels changed outside the blend bands, e.g. {:?}", outside.len(), &outside[..outside.len().min(10)]);
 }
+
+// A cold draw list fits the virtually empty first tile. Place the
+// casters entirely in tile 1 so the count readback arrives while the map
+// is still being drawn. No camera movement can rescue a missed redraw.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_crowded_second_tile_recovers_with_a_stationary_camera() {
+    use eo_look::shadow::{far_ring_radius, fit_far_ring};
+    use eo_render::far_shadow::{FAR_MAP_SIZE, SLICES, TILES};
+    let ctx = ctx();
+    let empty = renderer(&ctx, &[], 4000., LightingOptions::OFF);
+    let (cam, _, _) = layout(&empty, &[500.], 60.);
+    let radius = far_ring_radius(0, cam.eye.y as f64 + 1., cam.far as f64, None);
+    let fit = fit_far_ring(cam.eye.to_array().map(f64::from), radius, empty.look.frame().key_dir, FAR_MAP_SIZE, (-1., 12.));
+    drop(empty);
+    let planes = fit.tile(1, TILES).1;
+    let centre = (-8..=8).flat_map(|z| (-8..=8).map(move |x| Vec3::new(x as f32 * 100., 0., z as f32 * 100.)))
+        .find(|p| planes.iter().all(|&[x, y, z, w]| Vec3::new(x, y, z).dot(*p) + w > 60.))
+        .expect("room inside the second tile");
+    let boxes: Vec<_> = (0..400).map(|i| {
+        let min = centre + Vec3::new((i % 20) as f32 * 2., 0., (i / 20) as f32 * 2.);
+        (min, min + Vec3::new(1., 12., 1.))
+    }).collect();
+    let r = renderer(&ctx, &boxes, 4000., LightingOptions { far_shadows: 1, ..LightingOptions::OFF });
+    r.attach_far_shadows(&ctx, 1);
+    let frames = Frames::new(&ctx);
+    for _ in 0..(4 * SLICES) {
+        frames.draw(&ctx, &r, &cam, 1);
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+    let stats = r.far_shadow.stats();
+    if let Some(counts) = r.counts.as_ref() {
+        let ring = counts.stats().into_iter().find(|s| s.label == "far-shadow-0").unwrap();
+        eprintln!("second tile: {stats:?}, {} overflows, peak {:?}", ring.overflows, ring.peak_counts);
+        assert!(ring.peak_counts[0] >= boxes.len() as u32);
+        if ring.overflows > 0 {
+            assert_eq!(ring.overflows, 1, "the retry must cover the crowded tile");
+            assert_eq!(stats.for_overflow, 1, "the incomplete tile must trigger one retry");
+        }
+    }
+    assert!(r.far_shadow.settled(1) && stats.maps_completed >= 1, "{stats:?}");
+    frames.draw(&ctx, &r, &cam, SLICES);
+    assert_eq!(r.far_shadow.stats(), stats, "recovery must stop once the map is complete");
+}
