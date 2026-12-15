@@ -4785,6 +4785,7 @@ mod window {
                 }
             }
             let mut cam = to_camera(&view, aspect as f32, self.args.far);
+            crate::ocean_habitat::swim_lens(&mut cam, self.player.swim_options.waves && self.player.is_swimming(&self.cw));
             if self.player.aboard_boat(&self.cw).is_some()
                 || self.player.lift.is_some()
                 || self.player.in_lift_cab(&self.cw)

@@ -4,6 +4,16 @@ use eo_render::ocean_life::field::{SEA, Sampler, Site};
 use glam::Vec2;
 use std::sync::Arc;
 
+const WATER_NEAR_M: f32 = 0.045;
+
+/// Waves can lift the camera above the static dive threshold while the
+/// surface in front of the swimmer is still within the city near plane.
+pub fn swim_lens(cam: &mut eo_render::camera::Camera, swimming_in_waves: bool) {
+    if swimming_in_waves {
+        cam.near = cam.near.min(WATER_NEAR_M);
+    }
+}
+
 /// The city lens clips at half a metre. A diver can inspect objects within arm's reach.
 pub fn dive_lens(world: &crate::World, cam: &mut eo_render::camera::Camera) {
     if cam.eye.y <= SEA + 0.3
@@ -11,8 +21,28 @@ pub fn dive_lens(world: &crate::World, cam: &mut eo_render::camera::Camera) {
         && sample(Vec2::new(cam.eye.x, cam.eye.z))
             .is_some_and(|s| s.shore > 0. && s.floor < cam.eye.y)
     {
-        cam.near = cam.near.min(0.045);
+        cam.near = cam.near.min(WATER_NEAR_M);
     }
+}
+
+#[test]
+fn surface_swim_keeps_a_close_crest_inside_the_frame() {
+    use eo_render::camera::Camera;
+    use glam::Vec3;
+    // A floating eye can be above the dive threshold with a crest only
+    // 10 cm below it, 30 cm forward. Project the crest at the swim FOV.
+    let mut camera = Camera::new(Vec3::Y * (SEA + 0.65), 0.0, 0.0, 16.0 / 9.0);
+    camera.fov_y_deg = 50.0;
+    let crest = camera.eye + camera.forward() * 0.3 - Vec3::Y * 0.1;
+    let city = camera.proj();
+    swim_lens(&mut camera, false);
+    assert_eq!(city, camera.proj());
+    swim_lens(&mut camera, true);
+    let p = camera.view_proj().project_point3(crest);
+    assert!(p.x.abs() < 1.0 && p.y.abs() < 1.0 && (0.0..=1.0).contains(&p.z), "{p:?}");
+    camera.near = 0.02;
+    swim_lens(&mut camera, true);
+    assert_eq!(camera.near, 0.02);
 }
 
 pub fn sampler(world: &crate::World, cinematic: bool) -> Result<Sampler> {

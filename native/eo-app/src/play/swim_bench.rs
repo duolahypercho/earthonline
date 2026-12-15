@@ -609,6 +609,7 @@ pub(super) fn run(
         }
         last_eye = Some(view.eye);
         let mut cam = to_camera(&view, aspect, args.far);
+        crate::ocean_habitat::swim_lens(&mut cam, swimming && player.swim_options.waves);
         crate::ocean_habitat::dive_lens(world, &mut cam);
         // the drawn sea at the eye (the probe's sea, the water's clock)
         let mut eye_over_water = None;
