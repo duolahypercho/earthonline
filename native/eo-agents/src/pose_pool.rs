@@ -486,7 +486,7 @@ fn hand_local_basis(pose: &BipPose, right: bool) -> (Vec3, Vec3, Vec3) {
 /// Orient the wrist (`J_L_HAND` / `J_R_HAND`) so fingers point along `want_fdir` and palm faces
 /// `want_palm`, distributing 48% of longitudinal forearm pronation/supination twist onto the
 /// forearm bone (`J_L_FARM` / `J_R_FARM`) so the wrist skin never candy-wrapper pinches.
-fn orient_hand_frame(pose: &mut BipPose, right: bool, want_fdir: Vec3, want_palm: Vec3) {
+pub(crate) fn orient_hand_frame(pose: &mut BipPose, right: bool, want_fdir: Vec3, want_palm: Vec3) {
     let (farm, hand) = if right { (J_R_FARM, J_R_HAND) } else { (J_L_FARM, J_L_HAND) };
     let tu = want_fdir.normalize_or(Vec3::Z);
     let tv_raw = want_palm - tu * want_palm.dot(tu);
