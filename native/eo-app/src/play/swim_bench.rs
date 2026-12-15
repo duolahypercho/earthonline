@@ -114,7 +114,7 @@ fn waterline(world: &World, from: Vec2, dir: Vec2, max_m: usize) -> Option<Vec2>
 
 fn route(name: &str, world: &World) -> Result<Route> {
     let sampler = world.marine_floor.as_ref().context("swim routes need the coastal habitats (--underwater-habitats or --dive-site)")?;
-    let sea = eo_water::SEA_LEVEL_Y;
+    let sea = eo_water::tide::sea_y();
     Ok(match name {
         "swim_cove" => {
             // the cove's beach: the dive sites' shore-normal transect (dive_sites.rs), first water going north
@@ -306,7 +306,145 @@ impl Pilot {
     }
 }
 
-/// One scripted swim: its report (the bench's JSON) and whether its checks held.
+// Time every rendered swim frame, including long routes. Resolve complete
+// chunks in submission order before reusing the queries. Map once at the end.
+struct SwimTimer {
+    queries: [eo_render::wgpu::QuerySet; 2],
+    resolved: eo_render::wgpu::Buffer,
+    written: usize,
+}
+
+impl SwimTimer {
+    const COUNT: u32 = eo_render::QUERIES_PER_FRAME;
+    const CHUNK: usize = (4096 / Self::COUNT) as usize;
+
+    fn new(ctx: &eo_render::GpuContext, frames: usize) -> Option<Self> {
+        use eo_render::wgpu;
+        if !ctx.timestamps || frames == 0 { return None; }
+        let queries = std::array::from_fn(|_| ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("swim-frame-times"), ty: wgpu::QueryType::Timestamp,
+            count: Self::CHUNK as u32 * Self::COUNT,
+        }));
+        let resolved = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("resolved-swim-times"),
+            size: frames.div_ceil(Self::CHUNK) as u64 * crate::bench::ts_chunk_stride(Self::COUNT),
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        Some(Self { queries, resolved, written: 0 })
+    }
+
+    fn slot(&self, frame: usize) -> (&eo_render::wgpu::QuerySet, u32) {
+        (&self.queries[(frame / Self::CHUNK) % 2], (frame % Self::CHUNK) as u32 * Self::COUNT)
+    }
+
+    // Metal may still be writing the last end-of-pass timestamp when the
+    // resolve is encoded in the same submission. As in the main bench, the
+    // pacer has finished frame i - 2. Only resolve complete sets through it.
+    fn resolve_completed(&mut self, enc: &mut eo_render::wgpu::CommandEncoder, completed: usize) {
+        while self.written < completed {
+            let n = (completed - self.written).min(Self::CHUNK);
+            let offset = (self.written / Self::CHUNK) as u64 * crate::bench::ts_chunk_stride(Self::COUNT);
+            enc.resolve_query_set(self.slot(self.written).0, 0..n as u32 * Self::COUNT, &self.resolved, offset);
+            self.written += n;
+        }
+    }
+
+    fn resolve_ready(&mut self, enc: &mut eo_render::wgpu::CommandEncoder, frame: usize) {
+        let complete = frame.saturating_sub(1) / Self::CHUNK;
+        self.resolve_completed(enc, complete * Self::CHUNK);
+    }
+
+    // The caller has waited for all submitted frames, including the last
+    // partial set and any full set still awaiting its second frame of delay.
+    fn read(&mut self, ctx: &eo_render::GpuContext, frames: usize) -> Result<Vec<u64>> {
+        if self.written < frames {
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            self.resolve_completed(&mut enc, frames);
+            eo_render::pace::submit(&ctx.queue, [enc.finish()]);
+        }
+        crate::bench::read_resolved(ctx, &self.resolved, frames.div_ceil(Self::CHUNK), Self::COUNT, crate::bench::ts_chunk_stride(Self::COUNT))
+    }
+}
+
+// Match the standard benchmark's conservative CPU + GPU definition. Never
+// silently drop a missing GPU sample or align it with another frame.
+fn frame_times(cpu: &[f64], stamps: &[u64], period_ns: f64) -> Option<(Vec<f64>, Vec<f64>)> {
+    let mut gpu = Vec::with_capacity(cpu.len());
+    let mut total = Vec::with_capacity(cpu.len());
+    for (i, &ms) in cpu.iter().enumerate() {
+        let offset = i * SwimTimer::COUNT as usize;
+        let q = stamps.get(offset..offset + 10)?;
+        if q[0] == 0 || q[9] <= q[0] { return None; }
+        let gpu_ms = (q[9] - q[0]) as f64 * period_ns * 1e-6;
+        gpu.push(gpu_ms);
+        total.push(ms + gpu_ms);
+    }
+    Some((gpu, total))
+}
+
+#[cfg(test)]
+#[test]
+fn swim_frame_times_pair_every_gpu_frame_with_its_own_cpu_time() {
+    let count = SwimTimer::CHUNK + 1;
+    let mut timestamps = vec![0; count * SwimTimer::COUNT as usize];
+    for frame in timestamps.chunks_mut(SwimTimer::COUNT as usize) {
+        frame[0] = 1;
+        frame[9] = 3_000_001;
+    }
+    let mut cpu = vec![1.; count];
+    cpu[count - 1] = 7.;
+    let (_, total) = frame_times(&cpu, &timestamps, 1.).unwrap();
+    assert_eq!(total[0], 4.);
+    assert_eq!(total[count - 1], crate::bench::FRAME_BUDGET_MS);
+    timestamps[SwimTimer::COUNT as usize] = 0;
+    assert!(frame_times(&cpu, &timestamps, 1.).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn swim_timer_reads_every_end_timestamp_across_set_reuse() {
+    use eo_render::{GpuContext, GpuOptions, wgpu};
+    let opts = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
+    let frames = SwimTimer::CHUNK * 3 + 1;
+    let mut timer = SwimTimer::new(&ctx, frames).expect("a GPU adapter with timestamps is required");
+    let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("swim-timer-test"),
+        size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+    });
+    let view = color.create_view(&Default::default());
+    let mut submitted: Vec<wgpu::SubmissionIndex> = vec![];
+    for i in 0..frames {
+        if i >= 2 {
+            ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted[i - 2].clone()), timeout: None }).unwrap();
+        }
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let (query_set, first) = timer.slot(i);
+        drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view, depth_slice: None, resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            timestamp_writes: Some(wgpu::RenderPassTimestampWrites {
+                query_set, beginning_of_pass_write_index: Some(first), end_of_pass_write_index: Some(first + 9),
+            }),
+            ..Default::default()
+        }));
+        timer.resolve_ready(&mut enc, i);
+        submitted.push(ctx.queue.submit([enc.finish()]));
+    }
+    ctx.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let stamps = timer.read(&ctx, frames).unwrap();
+    let (gpu, _) = frame_times(&vec![0.; frames], &stamps, ctx.queue.get_timestamp_period().into()).expect("lost a GPU frame");
+    assert_eq!(gpu.len(), frames);
+    let starts = stamps.chunks_exact(SwimTimer::COUNT as usize).take(frames).map(|q| q[0]).collect::<Vec<_>>();
+    assert!(starts.windows(2).all(|pair| pair[0] < pair[1]), "stale query after reuse");
+}
+
+/// Run one scripted swim and return its report and verdict.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     name: &str,
@@ -323,6 +461,7 @@ pub(super) fn run(
     let dt = eo_player::tuning::FIXED_STEP_S;
     // the tide and the sun on the game's fixed date (the shots' day): the same every run
     eo_look::sun::set_day_of_year(eo_look::sun::DAY_OF_YEAR);
+    eo_water::tide::set_clock(eo_look::sun::DAY_OF_YEAR, args.time_of_day);
     let r = route(name, world)?;
     let (mut cw, _door) = super::collision_world(world, opts.collision_threads, args.landmark_access)?;
     cw.lockstep = true; // every tile a step touches is there before it: the same route every run
@@ -345,14 +484,14 @@ pub(super) fn run(
     let first = to_camera(&player_view(&mut player, &cw, world, false, dt, aspect as f64), aspect, args.far);
     let world_t0 = args.look.sky.world_time_s;
     let mut rock_probe: Option<super::swim_water::HabitatRocks> = None;
-    let mut settle_ms = 0.0;
+    let setup = Instant::now();
     if let Some((_, renderer, ..)) = gpu_state.as_mut() {
         renderer.look.sky.set_clock(world_t0, 0.0); // held while the route settles
         renderer.look.set_time_of_day(args.time_of_day);
     }
     if let Some((ctx, renderer, _c, _view, _targets, models)) = gpu_state.as_mut() {
         let g = super::Gpu { ctx, renderer };
-        settle_ms = super::settle(&g, world, models, &first, 600.0)?;
+        super::settle(&g, world, models, &first, 600.0)?;
         if let Some(p) = props_rt.as_mut() {
             let t = Instant::now();
             while !p.settled() && t.elapsed().as_secs_f64() < 600.0 {
@@ -361,7 +500,6 @@ pub(super) fn run(
                 ctx.queue.submit([]);
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
-            settle_ms += t.elapsed().as_secs_f64() * 1e3;
         }
         if let Some(rt) = agents_rt.as_mut() {
             rt.restart_sim(world, [first.eye.x as f64, first.eye.z as f64, 0.0], args.agent_density);
@@ -376,7 +514,23 @@ pub(super) fn run(
             pf.wait_ready(&mut probe_player, renderer, || None, 120.0);
         }
         renderer.look.sky.set_clock(world_t0, dt); // the clock runs from the route's start
+    } else {
+        // Mirror the rendered route's settle phase. Build the static plan
+        // and initial grid pair once, and account for this cost separately.
+        if opts.swim.current || opts.swim.rigid_bodies {
+            player.tide_mps = super::swim_water::tide(args.time_of_day);
+        }
+        if opts.swim.waves || opts.swim.surge || opts.swim.rigid_bodies {
+            let wx = eo_render::sky::weather_of(&args.look.sky, world_t0);
+            player.swim_storm = super::swim_surge::storm_for(wx.wind);
+            if let Some(sea) = cpu_sea(args, world) {
+                let _ = sea.sample(start.x, start.z, world_t0);
+                player.set_swim_water(sea, world_t0);
+            }
+            player.swim_surge = (opts.swim.surge || opts.swim.rigid_bodies).then(|| super::swim_surge::SurfPush::new(world)).flatten().map(|s| std::sync::Arc::new(s) as std::sync::Arc<dyn eo_player::swim::Surge>);
+        }
     }
+    let settle_ms = setup.elapsed().as_secs_f64() * 1e3;
     let mut rock_tiles: std::collections::HashMap<(i32, i32), Vec<eo_player::swim::Rock>> = Default::default();
     // the smallest scaled distance (1 on the surface, under 1 inside) of a point to the drawn stones near it
     let mut rock_r = |p: DVec3| -> Option<f64> {
@@ -403,6 +557,8 @@ pub(super) fn run(
     let mut subs: Vec<eo_render::wgpu::SubmissionIndex> = vec![];
     let mut pacer = eo_render::pace::WaitPacer::new(args.perf.submit_pacing);
     let mut player_ms = vec![];
+    let mut timer = gpu_state.as_ref().and_then(|g| SwimTimer::new(&g.0, frames));
+    let mut local_steps = 0usize;
     let mut frame_cpu_ms = vec![];
     let mut log = vec![];
     let mut legs_at = vec![];
@@ -429,18 +585,6 @@ pub(super) fn run(
         if let Some((_, renderer, ..)) = gpu_state.as_ref() {
             let boats = props_rt.as_ref().and_then(|p| p.boat_sea());
             feed.feed(&mut player, renderer, boats);
-        } else {
-            // (--no-render) the sea, the surf and the tide for the run's hour on the CPU
-            player.swim_options = opts.swim;
-            if opts.swim.current {
-                player.tide_mps = super::swim_water::tide(args.time_of_day);
-            }
-            if (opts.swim.waves || opts.swim.surge) && player.swim_water.is_none() {
-                if let Some(sea) = cpu_sea(args, world) {
-                    player.set_swim_water(sea, world_t0);
-                }
-                player.swim_surge = (opts.swim.surge).then(|| super::swim_surge::SurfPush::new(world)).flatten().map(|s| std::sync::Arc::new(s) as std::sync::Arc<dyn eo_player::swim::Surge>);
-            }
         }
         let input = pilot.input(&mut player, &cw, dt);
         if pilot.leg != last_leg {
@@ -450,6 +594,7 @@ pub(super) fn run(
             }
         }
         player.advance(&mut cw, &input, dt);
+        if cw.water_motion.as_ref().is_some_and(|w| w.window.is_some()) { local_steps += 1; }
         let pos = player.position(&cw);
         cw.pump(pos);
         let view = player_view(&mut player, &cw, world, false, dt, aspect as f64);
@@ -474,7 +619,7 @@ pub(super) fn run(
                 let h = w.sea.sample(view.eye.x, view.eye.z, clock).height;
                 // and the beaches' drawn surf there (eo-water beach_surf, the water's analytic surf)
                 let surf = world.water.as_ref().and_then(|wd| eo_water::beach_surf::at(&wd.field, view.eye.x, view.eye.z, clock, super::swim_surge::storm(renderer), f64::from(eo_render::water::BAY_SWELL))).map_or(0.0, |(p, _)| p.height);
-                eye_over_water = Some(view.eye.y - (eo_water::SEA_LEVEL_Y + h + surf));
+                eye_over_water = Some(view.eye.y - (eo_water::tide::sea_y() + h + surf));
             }
         } else if args.capture && gpu_state.is_none() {
             // (--no-render) the CPU sea of the run's hour at the route's clock (a clear day: no storm)
@@ -485,7 +630,7 @@ pub(super) fn run(
                 let clock = world_t0 + i as f64 * dt;
                 let h = sea.sample(view.eye.x, view.eye.z, clock).height;
                 let surf = world.water.as_ref().and_then(|wd| eo_water::beach_surf::at(&wd.field, view.eye.x, view.eye.z, clock, 0.0, f64::from(eo_render::water::BAY_SWELL))).map_or(0.0, |(p, _)| p.height);
-                eye_over_water = Some(view.eye.y - (eo_water::SEA_LEVEL_Y + h + surf));
+                eye_over_water = Some(view.eye.y - (eo_water::tide::sea_y() + h + surf));
             }
         }
         let feet = player.character.feet();
@@ -502,7 +647,8 @@ pub(super) fn run(
             "floor": cw.ground.water_column(feet.x, feet.z).map(|c| c.0),
             "wave": rd.wave_m, "level": rd.level_y, "drift": rd.drift, "surge": rd.surge,
             "eye_over_water": eye_over_water,
-            "tide": player.tide_mps,
+            "tide": player.tide_mps, "still": eo_water::tide::sea_y(),
+            "stroke": player.swim.stroke.to_array(), "phase": player.swim.phase, "effort": player.swim.effort,
             "step_ms": player_ms.last().copied(),
             "surf": rd.surf_m,
             "eye_rock_r": eye_rock.filter(|r| r.is_finite()),
@@ -521,13 +667,20 @@ pub(super) fn run(
                 let d = cam.forward();
                 rt.pump(ctx, renderer, [pos.x, pos.z, f64::from(d.x.atan2(d.z))], dt);
             }
+            if let Some(water) = renderer.water.get() {
+                water.set_transport(cw.water_motion.as_ref().and_then(|m| m.window.as_deref()), cam.eye);
+            }
             renderer.update(&ctx.queue, &cam);
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             let (attach, resolve) = match &targets.msaa {
                 Some(m) => (m, Some(&*tv)),
                 None => (&*tv, None),
             };
-            renderer.encode(&mut enc, attach, resolve, &targets.depth, None);
+            let queries = timer.as_ref().map(|t| t.slot(i));
+            renderer.encode(&mut enc, attach, resolve, &targets.depth, queries);
+            if let Some(t) = &mut timer {
+                t.resolve_ready(&mut enc, i);
+            }
             subs.push(eo_render::pace::submit(&ctx.queue, [enc.finish()]));
             frame_cpu_ms.push(t0.elapsed().as_secs_f64() * 1e3 + charged_ms);
             if args.capture && i % opts.capture_every.unwrap_or(6) == 0 {
@@ -556,7 +709,7 @@ pub(super) fn run(
     let eye_water: Vec<f64> = log.iter().filter(|r| r["mode"] == "swim").filter_map(|r| r["eye_over_water"].as_f64()).collect();
     let under = eye_water.iter().filter(|h| **h < 0.0).count();
     println!(
-        "\n[{name}] {steps} steps ({:.1} s), route {}; swimming {swim_steps} steps, floating {float_steps}; swim/walk changes {toggles}; largest eye move in a frame {eye_jump_max:.3} m\n  PLAYER STEP ms: median {:.3}  p95 {:.3}  max {:.3}   frame CPU ms: median {:.3}  p95 {:.3}  max {:.3}; render settle {settle_ms:.0} ms",
+        "\n[{name}] {steps} steps ({:.1} s), route {}; swimming {swim_steps} steps, floating {float_steps}; swim/walk changes {toggles}; largest eye move in a frame {eye_jump_max:.3} m\n  PLAYER STEP ms: median {:.3}  p95 {:.3}  max {:.3}   frame CPU ms: median {:.3}  p95 {:.3}  max {:.3}; setup {settle_ms:.0} ms",
         steps as f64 * dt,
         if finished { "finished" } else { "NOT finished (frame limit)" },
         percentile(&player_ms, 50.0), percentile(&player_ms, 95.0), percentile(&player_ms, 100.0),
@@ -566,12 +719,49 @@ pub(super) fn run(
     if !eye_water.is_empty() {
         println!("  eye over the drawn sea while swimming (m): min {:.3} median {:.3}; {under} steps under it", percentile(&eye_water, 0.0), percentile(&eye_water, 50.0));
     }
+    use eo_water::transport as tr;
+    let flags = tr::enabled();
+    let transport = json!({
+        "depth": flags & tr::DEPTH != 0, "wave_action": flags & tr::ACTION != 0,
+        "wind_history": flags & tr::WIND != 0, "coastal_waves": flags & tr::COAST != 0,
+        "drift": flags & tr::DRIFT != 0, "wake_feedback": flags & tr::WAKES != 0,
+        "sediment": flags & tr::SEDIMENT != 0, "local_window_steps": local_steps,
+    });
+    let timings = if let (Some(t), Some((ctx, ..))) = (&mut timer, gpu_state.as_ref()) {
+        let stamps = t.read(ctx, steps)?;
+        frame_times(&frame_cpu_ms, &stamps, ctx.queue.get_timestamp_period().into())
+    } else { None };
+    let limit = args.budget_ms.unwrap_or(crate::bench::FRAME_BUDGET_MS);
+    let mut budget_ok = !opts.render;
+    let mut budget = serde_json::Value::Null;
+    if let Some((gpu, total)) = timings {
+        let warmup = args.warmup.min(steps.saturating_sub(1));
+        let measured = &total[warmup..];
+        let misses = measured.iter().filter(|&&ms| ms >= limit).count();
+        budget_ok = !measured.is_empty() && misses == 0;
+        budget = json!({
+            "budget_ms": limit, "warmup_frames": warmup, "frames_at_or_above_budget": misses,
+            "frame_total_ms": summary(measured), "gpu_ms": summary(&gpu[warmup..]),
+            "frame_cpu_ms": summary(&frame_cpu_ms[warmup..]), "all_frames_ms": summary(&total),
+            "max_verdict": if budget_ok { "PASS" } else { "FAIL" }
+        });
+        println!("  SWIM FRAME CPU + GPU {budget}");
+        for (i, row) in log.iter_mut().enumerate() {
+            row["gpu_ms"] = json!(gpu[i]);
+            row["frame_total_ms"] = json!(total[i]);
+        }
+    } else if opts.render {
+        println!("  SWIM FRAME missing GPU timestamps, budget unverified");
+    }
     let out_log = capture_dir.join(format!("{name}.swim.json"));
     std::fs::create_dir_all(capture_dir)?;
     std::fs::write(&out_log, serde_json::to_vec(&json!({ "route": name, "switches": opts.swim, "legs": legs_at, "steps": log }))?)?;
     println!("  log {}", out_log.display());
     let report = json!({
         "name": name,
+        "transport": transport,
+        "setup_ms": settle_ms,
+        "budget": budget,
         "frames": steps,
         "rendered": opts.render,
         "finished": finished,
@@ -590,5 +780,5 @@ pub(super) fn run(
         "legs": legs_at,
         "log": out_log,
     });
-    Ok((report, finished && under_bed == 0))
+    Ok((report, finished && under_bed == 0 && (!args.perf.check_max || budget_ok)))
 }
