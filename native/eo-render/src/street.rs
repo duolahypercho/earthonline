@@ -962,6 +962,7 @@ struct Alloc {
 enum Slot {
     Requested,
     Ready,
+    Preparing,
     Uploading(Alloc),
     Resident(Alloc),
     /// arrived while the arena was full; asked for again once it frees space.
@@ -980,6 +981,8 @@ pub struct StreetStats {
     pub ready_peak: usize,
     pub install_budget_stops: u64,
     pub max_pack_install_ms: f64,
+    pub overlay_packs: usize,
+    pub max_overlay_worker_ms: f64,
     pub resident: usize,
     pub resident_triangles: u64,
     /// (`--walk-chroma`'s count) of `resident_triangles`, those the walk tint reaches.
@@ -1013,6 +1016,7 @@ pub struct StreetRuntime {
     outbox: crate::hitch::Outbox<u32>,
     camera: Arc<Mutex<Vec3>>,
     arrivals: Arrivals,
+    overlay: Option<OverlayWorker>,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -1071,6 +1075,50 @@ struct Arrivals {
     rx: Receiver<StreetPack>,
     ready: Vec<StreetPack>,
     limit: usize,
+}
+
+// A single writer preserves the order of height lifts and paving masks.
+// Keep the tile with it, outside the GPU arenas, until all its changes are
+// ready. A result owns the only outstanding pack, including during shutdown.
+struct OverlayWorker {
+    tx: std::sync::mpsc::SyncSender<(StreetPack, Arc<crate::lawn_blades::LawnRaster>)>,
+    rx: Receiver<(StreetPack, crate::lawn_blades::StreetPackDirty, f64)>,
+    busy: bool,
+}
+
+impl OverlayWorker {
+    fn start(threads: &mut Vec<std::thread::JoinHandle<()>>) -> Self {
+        let (tx, work) = std::sync::mpsc::sync_channel::<(StreetPack, Arc<crate::lawn_blades::LawnRaster>)>(1);
+        let (done, rx) = std::sync::mpsc::sync_channel(1);
+        threads.push(std::thread::spawn(move || {
+            while let Ok((pack, raster)) = work.recv() {
+                let start = Instant::now();
+                let dirty = raster.prepare(pack.min, pack.max, bytemuck::cast_slice(&pack.vbytes), &pack.ground, &pack.tex);
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                if done.send((pack, dirty, ms)).is_err() {
+                    break;
+                }
+            }
+        }));
+        Self { tx, rx, busy: false }
+    }
+
+    fn submit(&mut self, pack: StreetPack, raster: Arc<crate::lawn_blades::LawnRaster>) {
+        assert!(!self.busy);
+        self.tx.try_send((pack, raster)).expect("idle street overlay worker");
+        self.busy = true;
+    }
+
+    fn take_ready(&mut self) -> Option<(StreetPack, crate::lawn_blades::StreetPackDirty, f64)> {
+        match self.rx.try_recv() {
+            Ok(result) => {
+                self.busy = false;
+                Some(result)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => panic!("street overlay worker stopped"),
+        }
+    }
 }
 
 impl Arrivals {
@@ -1230,6 +1278,7 @@ impl StreetRuntime {
             outbox: Default::default(),
             camera: cam,
             arrivals,
+            overlay: None,
             stop,
             in_flight,
             threads: handles,
@@ -1368,17 +1417,39 @@ impl StreetRuntime {
         }
         self.outbox.flush(&self.pending); // try_lock only
         self.arrivals.stage(&mut self.slots, &mut self.stats);
-        if self.arrivals.ready.is_empty() {
-            return;
-        }
         let start = Instant::now();
         let mut bytes = 0;
-        while let Some(mut pack) = self.arrivals.next(|t| street_rank(&self.set, t, cam, cone.as_ref())) {
+        loop {
             let install = Instant::now();
-            if !pack.vbytes.is_empty() && (!pack.ground.is_empty() || !pack.tex.is_empty()) {
-                let verts: &[Vertex] = bytemuck::cast_slice(&pack.vbytes);
-                renderer.groundcover.apply_street_pack(queue, pack.min, pack.max, verts, &pack.ground, &pack.tex);
-            }
+            let mut pack = if let Some(worker) = self.overlay.as_mut().filter(|w| w.busy) {
+                let Some((pack, dirty, ms)) = worker.take_ready() else { break };
+                self.stats.overlay_packs += 1;
+                self.stats.max_overlay_worker_ms = self.stats.max_overlay_worker_ms.max(ms);
+                // The lawn keeps admitted tiles' ground changes even on eviction,
+                // as it does for a tile cancelled during a partial GPU upload.
+                renderer.groundcover.street_lawn().expect("admitted lawn").publish_street_pack(queue, dirty);
+                if !matches!(self.slots.get(&pack.tile), Some(Slot::Preparing)) {
+                    self.stats.packs_dropped_unneeded += 1;
+                    continue;
+                }
+                pack
+            } else {
+                let Some(pack) = self.arrivals.next(|t| street_rank(&self.set, t, cam, cone.as_ref())) else { break };
+                if !pack.vbytes.is_empty() && (!pack.ground.is_empty() || !pack.tex.is_empty()) {
+                    if let Some(lawn) = renderer.groundcover.street_lawn() {
+                        if lawn.raster.overlaps(pack.min, pack.max) {
+                            let worker = self.overlay.get_or_insert_with(|| OverlayWorker::start(&mut self.threads));
+                            self.slots.insert(pack.tile, Slot::Preparing);
+                            worker.submit(pack, lawn.raster.clone());
+                            break;
+                        }
+                    } else {
+                        let verts = bytemuck::cast_slice(&pack.vbytes);
+                        renderer.groundcover.apply_street_pack(queue, pack.min, pack.max, verts, &pack.ground, &pack.tex);
+                    }
+                }
+                pack
+            };
             let rt = renderer.rt_scene_live() && crate::street_render::rt_near_streets();
             match self.make_job(&mut pack, rt) {
                 Some((job, a)) => {
@@ -1572,6 +1643,7 @@ impl StreetRuntime {
     pub fn settled(&self) -> bool {
         self.updates > 0
             && self.arrivals.ready.is_empty()
+            && !self.overlay.as_ref().is_some_and(|w| w.busy)
             && self.outbox.is_empty() // hitch
             && self.pending.lock().unwrap().is_empty()
             && self.in_flight.load(Ordering::SeqCst) == 0
@@ -1605,6 +1677,7 @@ impl Drop for StreetRuntime {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.arrivals.disconnect();
+        drop(self.overlay.take());
         for h in self.threads.drain(..) {
             let _ = h.join();
         }
@@ -1631,6 +1704,43 @@ mod tests {
             min: [0.; 3], max: [0.; 3], ms: 1., triangles: 0, walk_triangles: 0,
             brick_triangles: 0, decals: None, sem_bytes: None,
         }
+    }
+
+    #[test]
+    fn street_overlay_worker_preserves_the_tile_and_finishes_before_shutdown() {
+        use crate::lawn_blades::{LawnBladesData, LawnRaster, LbVert};
+        let map = || LawnRaster::new(LawnBladesData {
+            origin_x: 0., origin_z: 0., chunk_m: 64., step_m: 2., grid_w: 1, grid_h: 1,
+            grid: vec![0], verts: vec![LbVert { y: 20., packed: 0 }; 33 * 33],
+            mask_side: 256, mask: vec![0; 256 * 256 / 32], wall_mask: vec![],
+            ov_slots: vec![], ov_data: vec![], trees: vec![], chunk_count: 1,
+        });
+        let raster = Arc::new(map());
+        let mut pack = cooked_tile(73);
+        pack.min = [0., 20., 0.];
+        pack.max = [32., 21., 32.];
+        pack.tex = vec![0, 1, 2];
+        let v = [[0., 20., 0.], [32., 20., 0.], [0., 20., 32.]].map(|pos| Vertex { pos, normal: 0, color: 0 });
+        pack.vbytes = bytemuck::cast_slice(&v).to_vec();
+        let allocation = pack.vbytes.as_ptr();
+        assert!(raster.overlaps(pack.min, pack.max));
+        assert!(!raster.overlaps([99.; 3], [103.; 3]));
+        let reference = map();
+        let first = reference.prepare(pack.min, pack.max, &v, &[], &pack.tex);
+        let repeat = reference.prepare(pack.min, pack.max, &v, &[], &pack.tex);
+        assert_ne!(first, repeat, "the first tile must actually mask a lawn");
+        let mut threads = Vec::new();
+        let mut worker = OverlayWorker::start(&mut threads);
+        assert!(worker.take_ready().is_none());
+        worker.submit(pack, raster.clone());
+        assert!(worker.busy);
+        drop(worker.tx);
+        for handle in threads { handle.join().unwrap(); }
+        let (pack, dirty, _) = worker.rx.try_recv().unwrap();
+        assert_eq!(pack.tile, 73);
+        assert_eq!(pack.vbytes.as_ptr(), allocation, "move the mesh without copying it");
+        assert_eq!(dirty, first);
+        assert_eq!(raster.prepare(pack.min, pack.max, &v, &[], &pack.tex), repeat);
     }
 
     #[test]

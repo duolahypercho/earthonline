@@ -50,7 +50,7 @@ use crate::scene::{
 use crate::{DEPTH_FORMAT, IDS_FORMAT};
 use bytemuck::{Pod, Zeroable};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
@@ -694,7 +694,8 @@ fn tri_face_normal_up(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     if len > 1e-5 { [n[0] / len, n[1] / len, n[2] / len] } else { [0.0, 1.0, 0.0] }
 }
 
-struct StreetPackDirty {
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct StreetPackDirty {
     verts: Vec<u32>,
     mask: Vec<u32>,
     wall: Vec<u32>,
@@ -2467,8 +2468,9 @@ fn grid_with_tree_ranges(data: &LawnBladesData) -> (Vec<u32>, Vec<[f32; 4]>) {
     (grid, trees)
 }
 
-pub struct LawnBladesGpu {
-    pub bytes: u64,
+/// Only CPU state crosses to the street worker. The render thread reads
+/// changed chunks after receiving the result and before sending another pack.
+pub(crate) struct LawnRaster {
     origin_x: f32,
     origin_z: f32,
     chunk_m: f32,
@@ -2478,6 +2480,124 @@ pub struct LawnBladesGpu {
     mask_side: usize,
     grid_cpu: Vec<u32>,
     state: Mutex<LawnMutableState>,
+}
+
+impl LawnRaster {
+    pub(crate) fn new(data: LawnBladesData) -> Self {
+        Self {
+            origin_x: data.origin_x,
+            origin_z: data.origin_z,
+            chunk_m: data.chunk_m,
+            step_m: data.step_m,
+            grid_w: data.grid_w,
+            grid_h: data.grid_h,
+            mask_side: data.mask_side,
+            grid_cpu: data.grid,
+            state: Mutex::new(LawnMutableState {
+                verts: data.verts,
+                mask: data.mask,
+                wall_mask: data.wall_mask,
+                ov_slots: data.ov_slots,
+                ov_data: data.ov_data,
+            }),
+        }
+    }
+
+    pub(crate) fn overlaps(&self, pack_min: [f32; 3], pack_max: [f32; 3]) -> bool {
+        if !pack_min[0].is_finite() || !pack_max[0].is_finite() || !pack_min[2].is_finite() || !pack_max[2].is_finite() {
+            return false;
+        }
+        let grid_max_x = self.origin_x + self.grid_w as f32 * self.chunk_m;
+        let grid_max_z = self.origin_z + self.grid_h as f32 * self.chunk_m;
+        let pad = 0.5f32;
+        if pack_max[0] + pad < self.origin_x || pack_min[0] - pad > grid_max_x || pack_max[2] + pad < self.origin_z || pack_min[2] - pad > grid_max_z {
+            return false;
+        }
+        let gx0 = (((pack_min[0] - pad - self.origin_x) / self.chunk_m).floor() as i32).clamp(0, self.grid_w as i32 - 1) as u32;
+        let gx1 = (((pack_max[0] + pad - self.origin_x) / self.chunk_m).floor() as i32).clamp(0, self.grid_w as i32 - 1) as u32;
+        let gz0 = (((pack_min[2] - pad - self.origin_z) / self.chunk_m).floor() as i32).clamp(0, self.grid_h as i32 - 1) as u32;
+        let gz1 = (((pack_max[2] + pad - self.origin_z) / self.chunk_m).floor() as i32).clamp(0, self.grid_h as i32 - 1) as u32;
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if self.grid_cpu[(gz * self.grid_w + gx) as usize] != u32::MAX {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        pack_min: [f32; 3],
+        pack_max: [f32; 3],
+        verts: &[Vertex],
+        ground_indices: &[u32],
+        street_indices: &[u32],
+    ) -> StreetPackDirty {
+        let mut st = self.state.lock().unwrap();
+        let LawnMutableState {
+            verts: chunk_verts,
+            mask: chunk_mask,
+            wall_mask,
+            ov_slots,
+            ov_data,
+        } = &mut *st;
+        let photoreal = self.mask_side == LB_PHOTOREAL_MASK_SIDE;
+        apply_street_pack_into(
+            self.origin_x,
+            self.origin_z,
+            self.chunk_m,
+            self.step_m,
+            self.grid_w,
+            self.grid_h,
+            &self.grid_cpu,
+            chunk_verts,
+            chunk_mask,
+            wall_mask,
+            ov_slots,
+            ov_data,
+            self.mask_side,
+            photoreal,
+            pack_min,
+            pack_max,
+            verts,
+            ground_indices,
+            street_indices,
+        )
+    }
+
+    fn has_lawn_near(&self, x: f32, z: f32) -> bool {
+        if !x.is_finite() || !z.is_finite() {
+            return false;
+        }
+        let min_x = x - R1_MAX_M;
+        let max_x = x + R1_MAX_M;
+        let min_z = z - R1_MAX_M;
+        let max_z = z + R1_MAX_M;
+        let grid_max_x = self.origin_x + self.grid_w as f32 * self.chunk_m;
+        let grid_max_z = self.origin_z + self.grid_h as f32 * self.chunk_m;
+        if max_x < self.origin_x || min_x > grid_max_x || max_z < self.origin_z || min_z > grid_max_z {
+            return false;
+        }
+        let gx0 = (((min_x - self.origin_x) / self.chunk_m).floor() as i32).clamp(0, self.grid_w as i32 - 1) as u32;
+        let gx1 = (((max_x - self.origin_x) / self.chunk_m).floor() as i32).clamp(0, self.grid_w as i32 - 1) as u32;
+        let gz0 = (((min_z - self.origin_z) / self.chunk_m).floor() as i32).clamp(0, self.grid_h as i32 - 1) as u32;
+        let gz1 = (((max_z - self.origin_z) / self.chunk_m).floor() as i32).clamp(0, self.grid_h as i32 - 1) as u32;
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                if self.grid_cpu[(gz * self.grid_w + gx) as usize] != u32::MAX {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+pub struct LawnBladesGpu {
+    pub bytes: u64,
+    pub(crate) raster: Arc<LawnRaster>,
     grid_buf: wgpu::Buffer,
     verts_buf: wgpu::Buffer,
     mask_buf: wgpu::Buffer,
@@ -2797,21 +2917,7 @@ impl LawnBladesGpu {
 
         Self {
             bytes,
-            origin_x: data.origin_x,
-            origin_z: data.origin_z,
-            chunk_m: data.chunk_m,
-            step_m: data.step_m,
-            grid_w: data.grid_w,
-            grid_h: data.grid_h,
-            mask_side: data.mask_side,
-            grid_cpu: data.grid,
-            state: Mutex::new(LawnMutableState {
-                verts: data.verts,
-                mask: data.mask,
-                wall_mask: data.wall_mask,
-                ov_slots: data.ov_slots,
-                ov_data: data.ov_data,
-            }),
+            raster: Arc::new(LawnRaster::new(data)),
             grid_buf,
             verts_buf,
             mask_buf,
@@ -2856,62 +2962,16 @@ impl LawnBladesGpu {
         ground_indices: &[u32],
         street_indices: &[u32],
     ) {
-        if !pack_min[0].is_finite() || !pack_max[0].is_finite() || !pack_min[2].is_finite() || !pack_max[2].is_finite() {
-            return;
+        if self.raster.overlaps(pack_min, pack_max) {
+            let dirty = self.raster.prepare(pack_min, pack_max, verts, ground_indices, street_indices);
+            self.publish_street_pack(queue, dirty);
         }
-        let grid_max_x = self.origin_x + self.grid_w as f32 * self.chunk_m;
-        let grid_max_z = self.origin_z + self.grid_h as f32 * self.chunk_m;
-        let pad = 0.5f32;
-        if pack_max[0] + pad < self.origin_x || pack_min[0] - pad > grid_max_x || pack_max[2] + pad < self.origin_z || pack_min[2] - pad > grid_max_z {
-            return;
-        }
-        let gx0 = (((pack_min[0] - pad - self.origin_x) / self.chunk_m).floor() as i32).clamp(0, self.grid_w as i32 - 1) as u32;
-        let gx1 = (((pack_max[0] + pad - self.origin_x) / self.chunk_m).floor() as i32).clamp(0, self.grid_w as i32 - 1) as u32;
-        let gz0 = (((pack_min[2] - pad - self.origin_z) / self.chunk_m).floor() as i32).clamp(0, self.grid_h as i32 - 1) as u32;
-        let gz1 = (((pack_max[2] + pad - self.origin_z) / self.chunk_m).floor() as i32).clamp(0, self.grid_h as i32 - 1) as u32;
-        let mut overlaps = false;
-        'scan: for gz in gz0..=gz1 {
-            for gx in gx0..=gx1 {
-                if self.grid_cpu[(gz * self.grid_w + gx) as usize] != u32::MAX {
-                    overlaps = true;
-                    break 'scan;
-                }
-            }
-        }
-        if !overlaps {
-            return;
-        }
+    }
 
-        let mut st = self.state.lock().unwrap();
-        let LawnMutableState {
-            verts: chunk_verts,
-            mask: chunk_mask,
-            wall_mask,
-            ov_slots,
-            ov_data,
-        } = &mut *st;
-        let photoreal = self.mask_side == LB_PHOTOREAL_MASK_SIDE;
-        let dirty = apply_street_pack_into(
-            self.origin_x,
-            self.origin_z,
-            self.chunk_m,
-            self.step_m,
-            self.grid_w,
-            self.grid_h,
-            &self.grid_cpu,
-            chunk_verts,
-            chunk_mask,
-            wall_mask,
-            ov_slots,
-            ov_data,
-            self.mask_side,
-            photoreal,
-            pack_min,
-            pack_max,
-            verts,
-            ground_indices,
-            street_indices,
-        );
+    pub(crate) fn publish_street_pack(&self, queue: &wgpu::Queue, dirty: StreetPackDirty) {
+        let st = self.raster.state.lock().unwrap();
+        let LawnMutableState { verts: chunk_verts, mask: chunk_mask, wall_mask, ov_slots, ov_data } = &*st;
+        let photoreal = self.raster.mask_side == LB_PHOTOREAL_MASK_SIDE;
         for ci in dirty.verts {
             let base = ci as usize * CHUNK_VERTS;
             queue.write_buffer(
@@ -2920,7 +2980,7 @@ impl LawnBladesGpu {
                 bytemuck::cast_slice(&chunk_verts[base..base + CHUNK_VERTS]),
             );
         }
-        let mask_words = (self.mask_side * self.mask_side) / 32;
+        let mask_words = (self.raster.mask_side * self.raster.mask_side) / 32;
         for ci in dirty.mask {
             let base = ci as usize * mask_words;
             queue.write_buffer(
@@ -2954,33 +3014,6 @@ impl LawnBladesGpu {
                 );
             }
         }
-    }
-
-    fn has_lawn_near(&self, x: f32, z: f32) -> bool {
-        if !x.is_finite() || !z.is_finite() {
-            return false;
-        }
-        let min_x = x - R1_MAX_M;
-        let max_x = x + R1_MAX_M;
-        let min_z = z - R1_MAX_M;
-        let max_z = z + R1_MAX_M;
-        let grid_max_x = self.origin_x + self.grid_w as f32 * self.chunk_m;
-        let grid_max_z = self.origin_z + self.grid_h as f32 * self.chunk_m;
-        if max_x < self.origin_x || min_x > grid_max_x || max_z < self.origin_z || min_z > grid_max_z {
-            return false;
-        }
-        let gx0 = (((min_x - self.origin_x) / self.chunk_m).floor() as i32).clamp(0, self.grid_w as i32 - 1) as u32;
-        let gx1 = (((max_x - self.origin_x) / self.chunk_m).floor() as i32).clamp(0, self.grid_w as i32 - 1) as u32;
-        let gz0 = (((min_z - self.origin_z) / self.chunk_m).floor() as i32).clamp(0, self.grid_h as i32 - 1) as u32;
-        let gz1 = (((max_z - self.origin_z) / self.chunk_m).floor() as i32).clamp(0, self.grid_h as i32 - 1) as u32;
-        for gz in gz0..=gz1 {
-            for gx in gx0..=gx1 {
-                if self.grid_cpu[(gz * self.grid_w + gx) as usize] != u32::MAX {
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     /// (`--clump-sward`) Bind the resident 4K CC0 albedo & RHM arrays into the lawn cull pass
@@ -3026,7 +3059,7 @@ impl LawnBladesGpu {
     }
 
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool, impulses: &[crate::liquid::LiquidImpulse]) {
-        if !self.has_lawn_near(cam.eye.x, cam.eye.z) {
+        if !self.raster.has_lawn_near(cam.eye.x, cam.eye.z) {
             self.active.store(false, Ordering::Relaxed);
             return;
         }
@@ -3076,8 +3109,8 @@ impl LawnBladesGpu {
             planes: frustum_planes(vp).map(|v| v.to_array()),
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
             view_proj: vp.to_cols_array_2d(),
-            grid_origin: [self.origin_x, self.origin_z, self.chunk_m, self.step_m],
-            grid_dims: [self.grid_w, self.grid_h, MAX_VISIBLE, TOTAL_CANDIDATES],
+            grid_origin: [self.raster.origin_x, self.raster.origin_z, self.raster.chunk_m, self.raster.step_m],
+            grid_dims: [self.raster.grid_w, self.raster.grid_h, MAX_VISIBLE, TOTAL_CANDIDATES],
             ring0: [r0_cx as f32, r0_cz as f32, RING0_PITCH_M, RING0_SIDE as f32],
             ring1: [r1_cx as f32, r1_cz as f32, RING1_PITCH_M, RING1_SIDE as f32],
             radii: [R0_FADE_START_M, R0_MAX_M, R1_FADE_START_M, R1_MAX_M],
