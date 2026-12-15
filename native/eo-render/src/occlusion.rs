@@ -66,6 +66,9 @@ struct Hzb {
     depth: wgpu::TextureView,
     view: wgpu::TextureView,
     dims: Vec<(u32, u32)>,
+    info: wgpu::Buffer,
+    alloc: (u32, u32),
+    active: (u32, u32),
     first_bg: wgpu::BindGroup,
     down_bgs: Vec<wgpu::BindGroup>,
     late_bg: wgpu::BindGroup,
@@ -111,6 +114,12 @@ impl OcclusionGpu {
             ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
             count: None,
         };
+        let first_info_entry = wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: cs,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
         let first_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hzb-first-bgl"),
             entries: &[
@@ -121,6 +130,7 @@ impl OcclusionGpu {
                     count: None,
                 },
                 storage_out,
+                first_info_entry,
             ],
         });
         let down_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("hzb-down-bgl"), entries: &[float_tex(3), storage_out] });
@@ -176,12 +186,22 @@ impl OcclusionGpu {
         let level = |m: u32| tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() });
         let levels: Vec<wgpu::TextureView> = (0..mips).map(level).collect();
         let dims: Vec<(u32, u32)> = (0..mips).map(|m| ((w0 >> m).max(1), (h0 >> m).max(1))).collect();
+        // The active depth size (defaults to full target size; updated in-place via `set_active_size` under DRS).
+        let info = wgpu::util::DeviceExt::create_buffer_init(
+            d,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("hzb-info"),
+                contents: bytemuck::cast_slice(&[w as f32, h as f32, w0 as f32, h0 as f32]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            },
+        );
         let first_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("hzb-first-bg"),
             layout: &self.first_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: if self.msaa { 2 } else { 0 }, resource: wgpu::BindingResource::TextureView(depth) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&levels[0]) },
+                wgpu::BindGroupEntry { binding: 4, resource: info.as_entire_binding() },
             ],
         });
         let down_bgs = (1..mips as usize)
@@ -197,15 +217,6 @@ impl OcclusionGpu {
             })
             .collect();
         let view = tex.create_view(&Default::default());
-        // The depth target's size, fixed for this pyramid (no per-frame write).
-        let info = wgpu::util::DeviceExt::create_buffer_init(
-            d,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("hzb-info"),
-                contents: bytemuck::cast_slice(&[w as f32, h as f32, w0 as f32, h0 as f32]),
-                usage: wgpu::BufferUsages::UNIFORM,
-            },
-        );
         let late_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("hzb-test-bg"),
             layout: &self.late_bgl,
@@ -215,7 +226,21 @@ impl OcclusionGpu {
             ],
         });
         let bytes = dims.iter().map(|(x, y)| *x as u64 * *y as u64 * 4).sum::<u64>() + 16;
-        *g = Some(Hzb { depth: depth.clone(), view, dims, first_bg, down_bgs, late_bg, bytes });
+        *g = Some(Hzb { depth: depth.clone(), view, dims, info, alloc: (w, h), active: (w, h), first_bg, down_bgs, late_bg, bytes });
+    }
+
+    /// Update the active DRS sub-rectangle for `depth` without reallocating the pyramid or any bind group.
+    pub fn set_active_size(&self, queue: &wgpu::Queue, depth: &wgpu::TextureView, active: (u32, u32)) {
+        self.ensure(depth);
+        let mut g = self.hzb.lock().unwrap();
+        let h = g.as_mut().unwrap();
+        let aw = active.0.clamp(1, h.alloc.0.max(1));
+        let ah = active.1.clamp(1, h.alloc.1.max(1));
+        if h.active != (aw, ah) {
+            let (w0, h0) = h.dims[0];
+            queue.write_buffer(&h.info, 0, bytemuck::cast_slice(&[aw as f32, ah as f32, w0 as f32, h0 as f32]));
+            h.active = (aw, ah);
+        }
     }
 
     /// Build the pyramid from `depth` (inside an open compute pass), then run
@@ -256,5 +281,35 @@ impl OcclusionGpu {
     /// Times the flags were forgotten so far.
     pub fn resets(&self) -> u64 {
         self.resets.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga;
+
+    fn validate_wgsl_msl(label: &str, src: &str) {
+        let m = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{label}: WGSL parse error:\n{}", e.emit_to_string(src)));
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&m)
+        .unwrap_or_else(|e| panic!("{label}: WGSL validation error:\n{}", e.emit_to_string(src)));
+        #[cfg(target_os = "macos")]
+        {
+            let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+            naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                .unwrap_or_else(|e| panic!("{label}: MSL 2.4 failed: {e}"));
+        }
+        let _ = info;
+    }
+
+    #[test]
+    fn hzb_shader_validates_both_paths_in_wgsl_and_msl() {
+        validate_wgsl_msl("occlusion_hzb-single", &hzb_source(false));
+        validate_wgsl_msl("occlusion_hzb-msaa", &hzb_source(true));
     }
 }

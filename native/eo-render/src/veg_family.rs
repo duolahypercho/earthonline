@@ -25,8 +25,9 @@ use crate::props_lib2::vegetation_models as vm;
 use crate::props_lib2::{
     BEDDING_BASE, BOAT_BASE, CHAIN_LINK_BASE, CUT_TURF, EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BISTRO_SET,
     FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO, FERRY_DEPARTURES_SIGN, FERRY_GOURMET_COUNTER, FERRY_GREAT_SEAL,
-    FERRY_MARKET_STALL, GRANT_LAMP, HUMMINGBIRD, LAMP_EMBARCADERO, MALLARD_BASE, MONKEYFLOWER_BASE,
-    OH_BASE, SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_POLE_BASE, SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE,
+    FERRY_MARKET_STALL, GRANT_LAMP, HUMMINGBIRD, LAMP_EMBARCADERO, MALLARD_BASE, MONKEYFLOWER_BASE, OH_BASE,
+    RECOLOGY_CART_CLUSTER, SF_AWSS_HYDRANT, SF_BIGBELLY_BIN, SF_CAFE_PARKLET, SF_GAMEWELL_BOX, SF_KIOSK_JCDECAUX,
+    SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_POLE_BASE, SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE,
     VERGE_LIFE_BASE, WALL_METER_RECESSED, WORN_TURF_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
 };
 use eo_landmarks::flora;
@@ -223,6 +224,12 @@ pub const ROWS: &[Row] = &[
     one(LAMP_EMBARCADERO, None, "the Embarcadero streetlamp"),
     one(FERRY_CAFE_PATIO, None, "the Ferry Building cafe patio"),
     one(EMBARCADERO_TREE_GRATE, None, "the Embarcadero tree grate"),
+    one(RECOLOGY_CART_CLUSTER, None, "the SF residential Recology 3-bin wheeled cart cluster"),
+    one(SF_GAMEWELL_BOX, None, "the SF red cast-iron Gamewell fire-alarm call box"),
+    one(SF_KIOSK_JCDECAUX, None, "the SF hunter-green domed JCDecaux street kiosk"),
+    one(SF_CAFE_PARKLET, None, "the SF Shared Spaces redwood cafe parklet"),
+    one(SF_AWSS_HYDRANT, None, "the SF high-pressure white AWSS fire hydrant"),
+    one(SF_BIGBELLY_BIN, None, "the SF Bigbelly solar compactor trash/recycling duo"),
     one(YARD_FENCE, None, "the rear-yard fence"),
     row(YARD_ITEM_BASE, YARD_BACK_BASE, None, "the rear yards' objects: carts, patio sets, grills, pots, raised beds, sheds"),
     row(YARD_BACK_BASE, GROUND_PLANT_BASE, None, "the backs of the yards' houses"),
@@ -242,7 +249,7 @@ pub const ROWS: &[Row] = &[
     row(verge(Form::Cock), CHAIN_LINK_BASE, None, "Brewer's blackbirds, the park's benches, lampposts and bollards"),
     row(CHAIN_LINK_BASE, SWITCHBACK_PLANT_BASE, None, "the chain-link fence"),
     row(SWITCHBACK_PLANT_BASE, GRANT_LAMP, Some(Shrub), "the switchback terraces' hedges, hydrangeas and hillside shrubs"),
-    one(GRANT_LAMP, None, "the decorative Grant Avenue column light"),
+    one(GRANT_LAMP, None, "Grant Avenue historic column light"),
     one(FERRY_GREAT_SEAL, None, "the Ferry Building 2F Great Seal marble mosaic medallion"),
     one(FERRY_MARKET_STALL, None, "the Ferry Building 1F artisan marketplace stall"),
     one(FERRY_DEPARTURES_SIGN, None, "the Ferry Building Central Crossing overhead departures signboard"),

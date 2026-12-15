@@ -188,7 +188,7 @@ pub fn people_depth_frames() -> (u64, u64) {
 /// `people_contact_wgsl()` and agents_contact.wgsl; empty without it.
 pub fn people_depth_contact_wgsl() -> String {
     if people_depth_contact() {
-        crate::wgsl!("people_contact_depth.wgsl").to_string()
+        crate::look::sf_select(crate::wgsl!("people_contact_depth.wgsl"))
     } else {
         String::new()
     }
@@ -338,6 +338,7 @@ mod car_rt_maps;
 const CAR_RT_TRACE_AT: &str = "    // AG_CAR_RT_TRACE (`--car-rt`: agents.rs `car_rt_source` splices the cars' traced reflections in here, in their own pipelines only)\n";
 const CAR_RT_BASE_AT: &str = "    var indirect_s = sky_sr_spec(rad_e, ssr, fss, spec_occ); // (`--screen-reflect`) the occlusion on what the trace did not find\n";
 const CAR_RT_COAT_AT: &str = "        rad_c = mix(rad_ce, ssr.rgb, ssr.a); // the street it stands on, where the reflection finds it\n";
+const CAR_RT_COAT_OCC_AT: &str = "        let coat_occ = select(ao, mix(mix(0.32, 1.0, spec_occ), 1.0, ssr.a), SF_REF_LOOKDEV);\n        lit = lit * (1.0 - sky_coat * fcc) + sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l);\n";
 const CAR_RT_ENV_AT: &str = "    var rad_e = rad;\n";
 const CAR_RT_SSR_AT: &str = "    if (!kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {\n";
 const CAR_RT_SSR_IV_AT: &str = "    if (!iv_thin_glass_ssr && !kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {\n";
@@ -355,7 +356,7 @@ pub fn car_rt_source(cars: &str) -> Option<String> {
     } else {
         return None;
     };
-    if [CAR_RT_TRACE_AT, CAR_RT_BASE_AT, CAR_RT_COAT_AT, CAR_RT_ENV_AT].iter().any(|at| cars.matches(at).count() != 1) {
+    if [CAR_RT_TRACE_AT, CAR_RT_BASE_AT, CAR_RT_COAT_AT, CAR_RT_COAT_OCC_AT, CAR_RT_ENV_AT].iter().any(|at| cars.matches(at).count() != 1) {
         return None;
     }
     let ssr_repl = ssr_at
@@ -366,7 +367,8 @@ pub fn car_rt_source(cars: &str) -> Option<String> {
         .replacen(ssr_at, &ssr_repl, 1)
         .replacen(CAR_RT_ENV_AT, &format!("    rad = ag_rt_base_env(rad, r, rough); // (`--car-rt`)\n{CAR_RT_ENV_AT}"), 1)
         .replacen(CAR_RT_BASE_AT, &format!("{CAR_RT_BASE_AT}    indirect_s = ag_rt_base(indirect_s, rad * env_s, rad_e, fss, spec_occ); // (`--car-rt`)\n"), 1)
-        .replacen(CAR_RT_COAT_AT, "        rad_c = ag_rt_coat(mix(rad_ce, ssr.rgb, ssr.a), rad_c * env_s); // (`--car-rt`) the street it stands on as the trace finds it\n", 1);
+        .replacen(CAR_RT_COAT_AT, "        rad_c = ag_rt_coat(mix(rad_ce, ssr.rgb, ssr.a), rad_c * env_s); // (`--car-rt`) the street it stands on as the trace finds it\n", 1)
+        .replacen(CAR_RT_COAT_OCC_AT, "        let coat_occ = ag_rt_coat_occ(select(ao, mix(mix(0.32, 1.0, spec_occ), 1.0, ssr.a), SF_REF_LOOKDEV), spec_occ);\n        let f0_c = ag_rt_coat_f0();\n        let fcc_rt = f0_c + (1.0 - f0_c) * pow(1.0 - nvc, 5.0);\n        lit = lit * (1.0 - sky_coat * fcc_rt) + sky_coat * (rad_c * (f0_c * dfg_c.x + dfg_c.y) * coat_occ + cc_dir * (f0_c / 0.04) + coat_l);\n", 1);
     Some(format!(
         "enable wgpu_ray_query;\n{s}\nconst RT_PASS_GI: bool = false;\n{}\n{}",
         crate::rt_scene::blend_trace_wgsl(3),
@@ -382,18 +384,17 @@ pub fn car_rt_source(cars: &str) -> Option<String> {
 /// `CAR_RT_ENV_AT` and `CAR_RT_SSR_AT` are left as they are. None when a splice point is
 /// not found: the cars then keep their pipelines.
 pub fn car_rt_maps_source(cars: &str) -> Option<String> {
-    if [CAR_RT_TRACE_AT, CAR_RT_BASE_AT, CAR_RT_COAT_AT].iter().any(|at| cars.matches(at).count() != 1) {
+    if [CAR_RT_TRACE_AT, CAR_RT_BASE_AT, CAR_RT_COAT_AT, CAR_RT_COAT_OCC_AT].iter().any(|at| cars.matches(at).count() != 1) {
         return None;
     }
     let s = cars
         .replacen(CAR_RT_TRACE_AT, "    if (car_on && ag_is_car) {\n        ag_rt_prepare(in, g, car, (g.m.flags & AG_M_PAINT) != 0u || car.role == AG_ROLE_LIVERY); // (`--car-rt-maps`)\n    }\n", 1)
         .replacen(CAR_RT_BASE_AT, &format!("{CAR_RT_BASE_AT}    indirect_s = ag_rt_base(indirect_s, rad * env_s, rough, fss, spec_occ); // (`--car-rt-maps`)\n"), 1)
-        .replacen(CAR_RT_COAT_AT, "        rad_c = ag_rt_coat(mix(rad_ce, ssr.rgb, ssr.a), rad_c * env_s); // (`--car-rt-maps`) the street it stands on as the map finds it\n", 1);
+        .replacen(CAR_RT_COAT_AT, "        rad_c = ag_rt_coat(mix(rad_ce, ssr.rgb, ssr.a), rad_c * env_s); // (`--car-rt-maps`) the street it stands on as the map finds it\n", 1)
+        .replacen(CAR_RT_COAT_OCC_AT, "        let coat_occ = ag_rt_coat_occ(select(ao, mix(mix(0.32, 1.0, spec_occ), 1.0, ssr.a), SF_REF_LOOKDEV), spec_occ);\n        let f0_c = ag_rt_coat_f0();\n        let fcc_rt = f0_c + (1.0 - f0_c) * pow(1.0 - nvc, 5.0);\n        lit = lit * (1.0 - sky_coat * fcc_rt) + sky_coat * (rad_c * (f0_c * dfg_c.x + dfg_c.y) * coat_occ + cc_dir * (f0_c / 0.04) + coat_l);\n", 1);
     Some(format!(
-        "enable wgpu_ray_query;\n{s}\nconst RT_PASS_GI: bool = false;\n{}\n{}\n{}\n{}",
-        crate::rt_scene::blend_trace_wgsl(3),
+        "{s}\n{}\n{}",
         car_rt_maps::probe_constants_wgsl(),
-        crate::look::sf_select(crate::wgsl!("agents_rt_common.wgsl")),
         crate::look::sf_select(crate::wgsl!("agents_rt_maps.wgsl"))
     ))
 }
@@ -2241,7 +2242,7 @@ impl AgentsGpu {
             crate::wgsl!("agents_common.wgsl"),
             rail_variant(draw_source(lib.generator.is_some()), has_rail),
             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
-            if contact_on { format!("\n{}", crate::wgsl!("agents_contact.wgsl")) } else { String::new() }, // (`--car-contact`) only with it
+            if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
             people_contact_wgsl(), // (`--people-contact`) only with it
             people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
         );
@@ -2646,6 +2647,15 @@ impl AgentsGpu {
         self.rt_person_lib.clone()
     }
 
+    /// Zero-allocation read-only visitor over the current frame's RT vehicle instances.
+    pub fn visit_rt_vehicles<R>(&self, f: impl FnOnce(&[crate::rt_scene::RtAgentInstance]) -> R) -> R {
+        if self.rt_lib.is_none() {
+            return f(&[]);
+        }
+        let guard = self.rt_vehicles.lock().unwrap();
+        f(&guard)
+    }
+
     /// Snapshot the nearest moving and parked vehicles within `radius_m` of `eye` for `RtScene`.
     pub fn rt_vehicles_snapshot(&self, eye: glam::Vec3, radius_m: f32, max_count: usize, out: &mut Vec<crate::rt_scene::RtAgentInstance>) {
         out.clear();
@@ -2907,7 +2917,15 @@ impl AgentsGpu {
         self.hero.as_ref().and_then(|h| h.nearest_hero_eye_dist(cam_eye))
     }
 
-    /// (`--npc-hero`) The nearest hero's eye-height point within 24 m (the hero probe's place).
+    /// (`--npc-hero`) Set the runtime hero draw radius and maximum visible hero slot cap
+    /// (`eo-app` uses 16 m / 12 slots on non-hyper and 22 m / 64 slots on hyper).
+    pub fn set_hero_draw_budget(&self, radius_m: f32, max_slots: usize) {
+        if let Some(h) = &self.hero {
+            h.set_draw_budget(radius_m, max_slots);
+        }
+    }
+
+    /// (`--npc-hero`) The nearest hero's eye-height point within close-up eye range (the hero probe's place).
     pub fn hero_probe_anchor(&self, cam_eye: glam::Vec3) -> Option<glam::Vec3> {
         self.hero.as_ref().and_then(|h| h.hero_probe_anchor(cam_eye))
     }
@@ -2941,9 +2959,14 @@ impl AgentsGpu {
             let validation = d.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = d.push_error_scope(wgpu::ErrorFilter::Internal);
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()) });
+            let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> = if init.maps.is_some() {
+                vec![Some(draw_bgl), Some(look_bgl), Some(data_bgl)]
+            } else {
+                vec![Some(draw_bgl), Some(look_bgl), Some(data_bgl), Some(rt_bgl)]
+            };
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("agent-car-rt-layout"),
-                bind_group_layouts: &[Some(draw_bgl), Some(look_bgl), Some(data_bgl), Some(rt_bgl)],
+                bind_group_layouts: &bind_group_layouts,
                 immediate_size: 0,
             });
             let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
@@ -2970,7 +2993,7 @@ impl AgentsGpu {
             crate::perf_log::log_shader("agent-car-rt", &src, t0.elapsed().as_secs_f64() * 1e3);
             if maps.is_some() {
                 eprintln!(
-                    "car-rt: on (the near cars' paint from their traced maps, {} at most (`--car-rt-maps`); glass and bare metal traced; pipelines made in {:.0} ms)",
+                    "car-rt: on (the near cars' paint, glass and bare metal from their traced maps, {} at most (`--car-rt-maps`), zero fragment rays; pipelines made in {:.0} ms)",
                     car_rt_maps::SLOTS,
                     t0.elapsed().as_secs_f64() * 1e3
                 );
@@ -2989,10 +3012,12 @@ impl AgentsGpu {
     /// (`--car-rt`) The cars' traced pipelines, their group 2 (the agents' own, or with
     /// `--car-rt-maps` the one with the maps) and the traced scene's group, when the pipelines
     /// exist and the traced scene is bound this frame.
-    fn car_rt_pipes<'a>(&'a self, rt_bg: Option<&'a wgpu::BindGroup>) -> Option<(&'a [wgpu::RenderPipeline; 2], &'a wgpu::BindGroup, &'a wgpu::BindGroup)> {
+    fn car_rt_pipes<'a>(&'a self, rt_bg: Option<&'a wgpu::BindGroup>) -> Option<(&'a [wgpu::RenderPipeline; 2], &'a wgpu::BindGroup, Option<&'a wgpu::BindGroup>)> {
         let init = self.car_rt_init.as_ref()?;
+        let bg = rt_bg?;
         let data = init.maps.as_ref().map_or(&self.data_bg, |m| &m.data_bg);
-        Some((&self.car_rt.get()?.as_ref()?.draw, data, rt_bg?))
+        let group3 = init.maps.is_none().then_some(bg);
+        Some((&self.car_rt.get()?.as_ref()?.draw, data, group3))
     }
 
     /// (`--car-rt-maps`) This frame's cars' traced maps, before the city pass (`rt_bg`: the
@@ -3093,9 +3118,9 @@ impl AgentsGpu {
         let n = self.count();
         let on = self.enabled() && n > 0;
         self.active.store(on, Ordering::Relaxed);
-        // (`--npc-hero`) the heroes' morphed and skinned vertices for this frame.
+        // (`--npc-hero`) the heroes' morphed and skinned vertices and hoisted per-hero ground bounce.
         if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
-            h.encode_morph(enc);
+            h.encode_morph_and_ground_bounce(enc, Some(look));
         }
         if !on {
             return;
@@ -3140,7 +3165,7 @@ impl AgentsGpu {
             }
             return;
         }
-        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows { &self.shadow_sloped } else { &self.shadow };
+        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows || look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow };
         for (k, &c) in list.iter().enumerate() {
             let tw = ts.as_ref().and_then(|(q, b)| {
                 let begin = (k == 0).then_some(*b + 2);
@@ -3167,7 +3192,7 @@ impl AgentsGpu {
             pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
             // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
             if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
-                h.draw_shadow(&mut pass, &self.view_bg);
+                h.draw_shadow(&mut pass, &self.view_bg, look.options.z_stabilize);
             }
         }
     }
@@ -3212,7 +3237,7 @@ impl AgentsGpu {
             pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
             look.bind_main(pass);
             pass.set_bind_group(2, rt.map_or(&self.data_bg, |(_, data, _)| data), &[]);
-            if let Some((_, _, bg)) = rt {
+            if let Some((_, _, Some(bg))) = rt {
                 pass.set_bind_group(3, bg, &[]);
             }
             // (`--car-rt-maps`) the cars' group 2 differs from the agents' own: bound back after their draw
@@ -3267,6 +3292,13 @@ impl AgentsGpu {
         }
     }
 
+    /// DRS-aware variant of [`Self::encode_hero_ssss`].
+    pub fn encode_hero_ssss_active(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, active_size: (u32, u32)) {
+        if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
+            h.encode_ssss_active(enc, look, hdr, depth, active_size);
+        }
+    }
+
     /// (`--car-contact`) After the city pass: the street round each car near
     /// the eye multiplied by what its body leaves of the light (agents_contact.wgsl).
     /// Nothing without the switch or without agents this frame.
@@ -3276,6 +3308,15 @@ impl AgentsGpu {
             return;
         }
         c.encode(&self.pipes.device, enc, &self.draw_bg, &self.data_bg, look, hdr, depth, self.count());
+    }
+
+    /// DRS-aware variant of [`Self::encode_contact`].
+    pub fn encode_contact_active(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, active_size: (u32, u32)) {
+        let Some(c) = &self.contact else { return };
+        if !self.active.load(Ordering::Relaxed) {
+            return;
+        }
+        c.encode_active(&self.pipes.device, enc, &self.draw_bg, &self.data_bg, look, hdr, depth, self.count(), active_size);
     }
 
     /// the agent instances, the model table and how many agents are live (the lights' gather reads them).
@@ -3321,7 +3362,7 @@ impl AgentsGpu {
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, rt.map_or(&self.data_bg, |(_, data, _)| data), &[]);
-        if let Some((_, _, bg)) = rt {
+        if let Some((_, _, Some(bg))) = rt {
             pass.set_bind_group(3, bg, &[]);
         }
         // (`--car-rt-maps`) the cars' group 2 differs from the agents' own: bound back after their draw
@@ -3597,7 +3638,7 @@ mod tests {
                         crate::wgsl!("agents_common.wgsl"),
                         crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
                         crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                        crate::wgsl!("agents_contact.wgsl"),
+                        crate::look::sf_select(crate::wgsl!("agents_contact.wgsl")),
                         super::people_contact_wgsl(),
                         super::people_depth_contact_wgsl(),
                     );
@@ -3770,6 +3811,7 @@ mod tests {
                     assert_eq!(maps_src.matches(call).count(), 1, "maps: {call}");
                 }
                 assert!(!maps_src.contains("ag_rt_base_env("), "maps: the base coat reads its map, not the lobe's sky taps");
+                assert!(!maps_src.contains("enable wgpu_ray_query") && !maps_src.contains("rayQuery"), "maps: fragment shader reads pre-traced maps with zero inline ray queries");
                 let module = wgpu::naga::front::wgsl::parse_str(&maps_src).unwrap_or_else(|e| panic!("car-rt maps variant (refine {refine}): {}", e.emit_to_string(&maps_src)));
                 wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                     .validate(&module)
@@ -4403,7 +4445,7 @@ mod tests {
                     crate::wgsl!("agents_common.wgsl"),
                     crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
                     crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                    crate::wgsl!("agents_contact.wgsl"),
+                    crate::look::sf_select(crate::wgsl!("agents_contact.wgsl")),
                 );
                 validate(&format!("agents-draw-contact-soft-{soft}"), &draw_contact_src);
             });

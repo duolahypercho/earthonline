@@ -28,6 +28,13 @@ const RT_PASS_GI: bool = false;
 const RC_MAX_RAYS: u32 = 64u;
 const RC_IRR_PIXELS: u32 = 64u;   // 8 * 8
 const RC_VIS_PIXELS: u32 = 144u;  // 12 * 12
+// sf:UNDERWATER_GI_ATTEN+
+// Beer-Lambert RGB depth extinction (1/m) for underwater DDGI probe rays:
+// red absorbs fastest, green second, blue deepest (coastal/SF-Bay optical profile).
+const RC_UW_SIGMA: vec3<f32> = vec3<f32>(0.45, 0.15, 0.09);
+const RC_UW_SCATTER_TINT: vec3<f32> = vec3<f32>(0.04, 0.16, 0.24);
+const RC_UW_SCATTER_SIGMA: vec3<f32> = vec3<f32>(0.32, 0.13, 0.08);
+// sf:end
 
 // Stage-specific bindings at `@group(2)` (each pipeline's BindGroupLayout includes only the
 // bindings its entry point actually references).
@@ -123,6 +130,81 @@ fn rc_sanitize_rgb(c: vec3<f32>) -> vec3<f32> {
     let rz = select(0.0, c.z, c.z >= 0.0 && c.z <= 60000.0);
     return vec3<f32>(rx, ry, rz);
 }
+
+// sf:SOURCE_LIGHTING-
+// Sample interior practical tubes (`li.kind == 4u && li.cos_outer < 0.0`, e.g. station ceiling
+// fluorescent bays, booth lights, and motivated BART train-doorway spill) that
+// `rt_eval_local_lights` skips when `SF_SOURCE_LIGHTING` is off, so DDGI probes inside
+// underground stations and covered interiors get genuine multi-bounce indirect light from
+// practicals with BVH wall-occlusion testing and strict Lambert energy conservation.
+fn rc_eval_interior_practicals(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+    if (rt_water.lights.x <= 0.5) {
+        return vec3<f32>(0.0);
+    }
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING+
+    // Bay Market's dedicated `rt_int_lights` loop already evaluated inside `rt_hit_light_ex`.
+    if (rt_in_interior_lights(p) > 0.001) {
+        return vec3<f32>(0.0);
+    }
+// sf:SOURCE_LIGHTING-
+    let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);
+    let frame_count = min(rt_local_count[0], max_l);
+    if (frame_count == 0u) {
+        return vec3<f32>(0.0);
+    }
+    var sum = vec3<f32>(0.0);
+    var dom_rgb = vec3<f32>(0.0);
+    var dom_score = 0.0;
+    var dom_dir = vec3<f32>(0.0, 1.0, 0.0);
+    var dom_t = 0.0;
+    for (var i = 0u; i < frame_count; i = i + 1u) {
+        let li = rt_fetch_local_light(i);
+        if (li.kind != 4u || li.cos_outer >= 0.0) {
+            continue;
+        }
+        let rng = li.range;
+        let dv = li.pos - p;
+        let d2 = dot(dv, dv);
+        if (d2 >= rng * rng || rng <= 0.1 || li.intensity <= 0.0) {
+            continue;
+        }
+        let d2c = max(d2, 0.12);
+        let dist = sqrt(d2c);
+        let l = dv / dist;
+        let nl = max(dot(n, l), 0.0);
+        if (nl <= 0.0) {
+            continue;
+        }
+        let ca = dot(-l, li.dir);
+        let shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+        if (shape <= 0.001) {
+            continue;
+        }
+        let u = dist / rng;
+        let u2 = u * u;
+        let win = clamp(1.0 - u2 * u2, 0.0, 1.0);
+        let atten = li.intensity * shape * win * win / d2c * nl;
+        let contrib = li.color * atten;
+        sum = sum + contrib;
+        let score = lk_luma(contrib);
+        if (score > dom_score) {
+            dom_score = score;
+            dom_rgb = contrib;
+            dom_dir = l;
+            dom_t = dist - 0.25;
+        }
+    }
+    if (dom_score > 0.001 && dom_t > 0.20) {
+        let vis = rt_sun_visible(p, dom_dir, dom_t);
+        if (vis < 0.5) {
+            // Drop occluded dominant fixture and damp residual sum so probes behind solid
+            // walls/slabs never leak practical light across rooms or station levels.
+            sum = max(sum - dom_rgb, vec3<f32>(0.0)) * 0.35;
+        }
+    }
+    return (clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)) / LK_PI) * sum;
+}
+// sf:end
 
 // Exact octahedral 1px gutter border-copy map: maps tile-local `(lx, ly) in 0..(oct_res + 2)`
 // to interior source coordinate `(sx, sy) in 0..oct_res`.
@@ -220,12 +302,34 @@ fn rc_trace(
         return;
     }
 
+// sf:UNDERWATER_GI_ATTEN+
+    // Shore-masked underwater probe check: `rt_water_shore(o.xz).x > -0.5` is strictly over
+    // SF Bay / Pacific Ocean water, leaving dry inland underground stations untouched.
+    let uw_shore = select(-400.0, rt_water_shore(o.xz).x, rt_water.sea.y > 0.5);
+    let uw_probe_depth = max(rt_water.sea.x - o.y, 0.0);
+    let uw_probe_w = select(
+        0.0,
+        smoothstep(-0.5, 0.5, uw_shore) * smoothstep(0.0, 0.25, uw_probe_depth),
+        rt_water.sea.y > 0.5,
+    );
+// sf:end
     if (!h.hit) {
         // Miss: physical sky / night dome matching `rt_rig_irradiance` units.
         var sky_rad = rt_open_radiance(d);
 // sf:ENCLOSED_LIGHT+
         let escape = rt_escape(o);
         sky_rad = escape.rgb + sky_rad * escape.a;
+// sf:end
+// sf:UNDERWATER_GI_ATTEN+
+        if (uw_probe_w > 0.001) {
+            let t_surf = select(40.0, min(uw_probe_depth / max(d.y, 0.05), 40.0), d.y > 0.05);
+            let trans = exp(-RC_UW_SIGMA * t_surf);
+            let sky_luma = lk_luma(max(sky_rad, vec3<f32>(0.0)));
+            let scatter = RC_UW_SCATTER_TINT * (sky_luma * 0.35)
+                * exp(-RC_UW_SCATTER_SIGMA * uw_probe_depth)
+                * smoothstep(0.0, 1.5, uw_probe_depth);
+            sky_rad = mix(sky_rad, sky_rad * trans + scatter, uw_probe_w);
+        }
 // sf:end
         rc_ray_scratch[out_idx] = vec4<f32>(rc_sanitize_rgb(sky_rad), max_reach);
         return;
@@ -247,9 +351,14 @@ fn rc_trace(
     rt_lamp_sequence = rt_pcg(pidx ^ rt_pcg(ray_idx ^ rt_pcg(rc.update_counts.z)));
 // sf:end
 // sf:RT_REFINE-
-    let direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, false);
+    // Includes firefly-clamped HDR emissive mesh bounce via `rt_hit_emissive(h, true)` when `RT_EMISSIVE_BOUNCE` is on.
+    var direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, false);
 // sf:RT_REFINE+
-    let direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, 0.65, false);
+    var direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, 0.65, false);
+// sf:SOURCE_LIGHTING-
+    if ((h.flags & RT_HF_WATER) == 0u) {
+        direct = direct + rc_eval_interior_practicals(hit_p + h.n * 0.03, h.n, h.albedo);
+    }
 // sf:end
 // sf:DYNAMIC_LIGHTING+
     let bounce = rc_diffuse_return(prev_irr, h.albedo, rc.params.w);
@@ -257,6 +366,22 @@ fn rc_trace(
     let bounce = prev_irr.rgb * (h.albedo / LK_PI) * rc.params.w;
 // sf:end
     var rad = rc_sanitize_rgb(direct + bounce);
+// sf:UNDERWATER_GI_ATTEN+
+    if (uw_probe_w > 0.001) {
+        var t_water = h.t;
+        if (hit_p.y > rt_water.sea.x && d.y > 1e-4) {
+            t_water = min(h.t, max(rt_water.sea.x - o.y, 0.0) / d.y);
+        }
+        let hit_depth = max(rt_water.sea.x - hit_p.y, 0.0);
+        let total_depth = min(t_water + hit_depth * 0.5, 40.0);
+        let trans = exp(-RC_UW_SIGMA * total_depth);
+        let rad_luma = lk_luma(max(rad, vec3<f32>(0.0)));
+        let scatter = RC_UW_SCATTER_TINT * (rad_luma * 0.25)
+            * exp(-RC_UW_SCATTER_SIGMA * uw_probe_depth)
+            * smoothstep(0.0, 1.5, total_depth);
+        rad = mix(rad, rad * trans + scatter, uw_probe_w);
+    }
+// sf:end
 
     rad = rc_limit_hit(rad, look.key);
 

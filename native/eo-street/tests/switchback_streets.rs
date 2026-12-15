@@ -780,3 +780,131 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
         "non-switchback tiles must have near-zero switchback overhead (ON={on_ms:.1} ms vs OFF={off_ms:.1} ms)"
     );
 }
+
+#[test]
+fn localized_real_switchbacks_activates_lombard_hyde_and_leavenworth_only() {
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let elev = Arc::new(ElevationGrid::load(&paths).unwrap());
+    let rings: Vec<Vec<[f64; 2]>> = city
+        .buildings
+        .iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect();
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.streetscape = false;
+    o.real_switchbacks = true;
+    let lift = o.open_ground_lift;
+    let w = StreetWorld::build(
+        o,
+        StreetCity::load().unwrap(),
+        Terrain { grid: elev, carpet_lift: lift },
+        BuildingIndex::new(rings),
+    );
+    for key in [(-1, -21), (0, -21), (1, -21)] {
+        let uses = w.uses_streetscape_for_tile(key);
+        let mesh = w.tile_mesh(key);
+        let has_sem = !mesh.semantics.is_empty();
+        println!(
+            "tile {key:?}: uses_streetscape={uses}, verts={}, sem={}, tris={}",
+            mesh.positions.len(),
+            mesh.semantics.len(),
+            mesh.indices.len() / 3
+        );
+        assert!(uses, "Lombard tile {key:?} must activate localized streetscape under --real-switchbacks");
+        assert!(has_sem, "Lombard tile {key:?} must emit VertexSemantics under --real-switchbacks");
+    }
+    let hyde_y = w.paved_at(-13.20, -2650.46);
+    let hyde_layer = w.paved_layer_at(-13.20, -2650.46);
+    println!("Hyde/Lombard SE (-13.20, -2650.46): paved_at={hyde_y:?}, layer={hyde_layer:?}");
+    for normal in [(8, -10), (5, -4), (2, 12), (-12, -20)] {
+        assert!(
+            !w.uses_streetscape_for_tile(normal),
+            "non-switchback tile {normal:?} must stay legacy under --real-switchbacks"
+        );
+    }
+
+    // NW corner of Lombard & Leavenworth invariants (`(0, -21)` & `(0, -22)` straddling z = -2688):
+    // 1. Sidewalk cross-slope stays clamped (no +1.38 m ski-ramp bulge at back of walk).
+    // 2. Zero degenerate hairpin needle spikes in `sidewalk_inner_loop`.
+    // 3. Continuous uphill `RetainingWall` across z = -2685.5..-2704.0 with upward coping cap
+    //    normals (`n.y > 0.8`) and zero `Layer::Verge` cutout gap in z = -2689..-2696.5.
+    // 4. Zero unpainted grey `CurbFace` along the red-curb zone z = -2688.0..-2690.5 and zero
+    //    `CurbFace` walling off the yellow ADA `Layer::Ramp` mouth.
+    let curb_y = w.paved_at(119.5, -2692.5).expect("Leavenworth west kerb paved");
+    let back_y = w.paved_at(113.8, -2692.5).expect("Leavenworth west back-of-walk paved");
+    assert!(
+        (back_y - curb_y).abs() <= 0.65,
+        "Leavenworth NW sidewalk must stay level without hillside ski-ramp bulge: curb={curb_y:.2}m, back={back_y:.2}m"
+    );
+
+    let mut nw_wall_z_bins = [false; 4]; // [-2688..-2685.5], [-2692..-2688], [-2696..-2692], [-2700..-2696]
+    let mut nw_coping_caps = 0usize;
+    let mut nw_verge_gap_tris = 0usize;
+    let mut nw_unpainted_red_curb_faces = 0usize;
+    for key in [(0, -21), (0, -22)] {
+        let sw = w.streetscape_tile(key).expect("switchback streetscape tile");
+        for b in &sw.blocks.blocks {
+            if let Some(ir) = &b.sidewalk_inner_loop {
+                let n = ir.len();
+                for i in 0..n {
+                    let prev = ir[(i + n - 1) % n];
+                    let curr = ir[i];
+                    let next = ir[(i + 1) % n];
+                    if curr[0] >= 105.0 && curr[0] <= 125.0 && curr[1] >= -2708.0 && curr[1] <= -2680.0 {
+                        let d_pn = (next[0] - prev[0]).hypot(next[1] - prev[1]);
+                        let d_pc = (curr[0] - prev[0]).hypot(curr[1] - prev[1]);
+                        assert!(
+                            !(d_pn <= 0.10 && d_pc >= 0.50),
+                            "degenerate hairpin spike at {curr:?} in {key:?} sidewalk_inner_loop"
+                        );
+                    }
+                }
+            }
+        }
+        let mesh = w.tile_mesh(key);
+        for (t, &lay) in mesh.layers.iter().enumerate() {
+            let i0 = mesh.indices[3 * t] as usize;
+            let i1 = mesh.indices[3 * t + 1] as usize;
+            let i2 = mesh.indices[3 * t + 2] as usize;
+            let ps = [mesh.positions[i0], mesh.positions[i1], mesh.positions[i2]];
+            let cx = (ps[0][0] + ps[1][0] + ps[2][0]) / 3.0;
+            let cz = (ps[0][2] + ps[1][2] + ps[2][2]) / 3.0;
+            let sem = mesh.semantics[i0];
+            if (110.0..=115.5).contains(&cx) && (-2700.5..=-2685.5).contains(&cz) {
+                if lay == Layer::Verge {
+                    nw_verge_gap_tris += 1;
+                }
+                if sem.surface_kind == SurfaceKind::RetainingWall as u8 {
+                    let n = mesh.normals[i0];
+                    if n[1] > 0.8 {
+                        nw_coping_caps += 1;
+                    } else if n[0] > 0.5 {
+                        if cz >= -2688.0 { nw_wall_z_bins[0] = true; }
+                        else if cz >= -2692.0 { nw_wall_z_bins[1] = true; }
+                        else if cz >= -2696.0 { nw_wall_z_bins[2] = true; }
+                        else { nw_wall_z_bins[3] = true; }
+                    }
+                }
+            }
+            if lay == Layer::CurbFace
+                && sem.surface_kind == SurfaceKind::CurbFace as u8
+                && (119.3..=120.2).contains(&cx)
+                && (-2690.5..=-2688.0).contains(&cz)
+                && (sem.flags & eo_streetscape::sem_flags::RED_CURB) == 0
+            {
+                nw_unpainted_red_curb_faces += 1;
+            }
+        }
+    }
+    assert_eq!(nw_verge_gap_tris, 0, "NW corner retaining wall must not be broken by Layer::Verge");
+    assert!(
+        nw_wall_z_bins.iter().all(|&b| b),
+        "NW retaining wall must span continuously across z = -2700..-2685.5: bins={nw_wall_z_bins:?}"
+    );
+    assert!(nw_coping_caps >= 4, "NW retaining wall must carry upward concrete coping caps, got {nw_coping_caps}");
+    assert_eq!(
+        nw_unpainted_red_curb_faces, 0,
+        "red-curb zone z = -2690.5..-2688.0 must have zero unpainted grey CurbFace patches"
+    );
+}

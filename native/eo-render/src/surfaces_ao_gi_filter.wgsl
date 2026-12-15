@@ -10,6 +10,9 @@
 @group(0) @binding(0) var gf_in: texture_2d<f32>;
 @group(0) @binding(1) var gf_z: texture_2d<f32>;
 @group(0) @binding(2) var gf_out: texture_storage_2d<rgba16float, write>;
+// sf:DRS+
+@group(0) @binding(3) var<uniform> look: Look;
+// sf:end
 
 fn gf_inv_depth(p: vec2<i32>, dims: vec2<i32>) -> f32 {
     let z = textureLoad(gf_z, clamp(p, vec2<i32>(0), dims - 1), 0).r;
@@ -51,7 +54,12 @@ fn gf_gi_kernel(i: i32) -> f32 {
 
 @compute @workgroup_size(8, 8)
 fn ao_gi_filter(@builtin(global_invocation_id) gid: vec3<u32>) {
+// sf:DRS-
     let dims = vec2<i32>(textureDimensions(gf_in));
+// sf:DRS+
+    let dims_alloc = vec2<i32>(textureDimensions(gf_in));
+    let dims = min(max(drs_active_dims(textureDimensions(gf_in) * 2u) / 2, vec2<i32>(1)), dims_alloc);
+// sf:end
     let hp = vec2<i32>(gid.xy);
     if (hp.x >= dims.x || hp.y >= dims.y) {
         return;

@@ -691,3 +691,35 @@ fn the_shoots_are_drawn_along_the_way_they_grew() {
         }
     }
 }
+
+/// Young (`SizeClass::Small`) grown street trees keep their leaf clusters tightly attached to
+/// drawn twigs (no floating leaf cards hanging 35 cm off bare sticks) and carry cohesive
+/// inner-and-outer crown cover within budget.
+#[test]
+fn young_street_trees_keep_cards_snug_and_cohesive() {
+    for t in TAXA {
+        let mut all_small_gaps: Vec<f64> = vec![];
+        for v in 0..VARIANTS {
+            if size_class(v) != SizeClass::Small {
+                continue;
+            }
+            let sk = skeleton(t, v);
+            let (gaps, _) = card_gaps(&sk, Level::Near);
+            let worst = gaps.iter().copied().fold(0.0, f64::max);
+            assert!(
+                worst <= 0.26,
+                "{t:?} small v{v}: card hangs {worst:.3} m from drawn bark (expected <= 0.26 m)"
+            );
+            all_small_gaps.extend(gaps);
+            let near = &build_forms_with(t, v, &ARBOR2).unwrap()[0];
+            assert!(
+                near.cards >= 120,
+                "{t:?} small v{v}: expected cohesive young crown (>= 120 cards), got {}",
+                near.cards
+            );
+        }
+        all_small_gaps.sort_by(f64::total_cmp);
+        let p90 = all_small_gaps[((all_small_gaps.len() - 1) as f64 * 0.90) as usize];
+        assert!(p90 <= 0.20, "{t:?} small trees: p90 card-to-bark gap {p90:.3} m > 0.20 m");
+    }
+}

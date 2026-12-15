@@ -144,9 +144,9 @@ fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
             let e = max(look.key.w, 1e-6);
             let ex_hal_y = dot(ex_hal, lw) * e;
-            let hal_gate = smoothstep(0.10, 0.42, ex_hal_y);
-            let dark_edge = 1.0 - smoothstep(0.18, 0.95, dot(c, lw) * e);
-            let hal = vec3<f32>(1.0, 0.28, 0.06) * (min(ex_hal_y * 0.14 * hal_gate * dark_edge, 0.12) / e);
+            let hal_gate = smoothstep(0.12, 0.46, ex_hal_y);
+            let dark_edge = 1.0 - smoothstep(0.18, 0.92, dot(c, lw) * e);
+            let hal = vec3<f32>(1.0, 0.28, 0.06) * (min(ex_hal_y * 0.11 * hal_gate * dark_edge, 0.095) / e);
             c = max(c - skyu.bloom.w * part, vec3<f32>(0.0)) + skyu.bloom.w * (b + hal);
 // sf:PHOTOREAL|OPTICS_PBR_ALL-
             let excess = max(b - part, vec3<f32>(0.0));

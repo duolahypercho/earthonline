@@ -154,6 +154,8 @@ pub struct RockGpu {
     clipped: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     shadow_clip: wgpu::RenderPipeline,
+    shadow_sloped: wgpu::RenderPipeline,
+    shadow_clip_sloped: wgpu::RenderPipeline,
     camera_late: AtomicBool,
     pub stats_on: bool,
     frames: AtomicU32,
@@ -419,7 +421,7 @@ impl RockGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
+            anisotropy_clamp: crate::facade::aniso_clamp(8),
             ..Default::default()
         });
 
@@ -584,21 +586,24 @@ impl RockGpu {
         let shadow_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rock_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_src.into()) });
         let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-shadow"), bind_group_layouts: &[Some(&view_bgl), None, Some(&data_bgl)], immediate_size: 0 });
         let shadow_attrs = [attrs[0], attrs[1]];
-        let shadow_pipe = |label: &str, clip: bool| {
+        let shadow_pipe = |label: &str, clip: bool, bias: wgpu::DepthBiasState| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&shadow_layout),
                 vertex: wgpu::VertexState { module: &shadow_mod, entry_point: Some("rock_shadow_vs"), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &shadow_attrs })] },
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState { format: crate::look::SHADOW_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
+                depth_stencil: Some(wgpu::DepthStencilState { format: crate::look::SHADOW_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias }),
                 multisample: Default::default(),
                 fragment: clip.then(|| wgpu::FragmentState { module: &shadow_mod, entry_point: Some("rock_shadow_clip_fs"), compilation_options: Default::default(), targets: &[] }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let shadow = shadow_pipe("gc-rock-shadow", false);
-        let shadow_clip = shadow_pipe("gc-rock-shadow-clip", true);
+        let sloped_bias = wgpu::DepthBiasState { constant: 1, slope_scale: crate::look::SLOPE_BIAS_SCALE, clamp: crate::look::SLOPE_BIAS_CLAMP };
+        let shadow = shadow_pipe("gc-rock-shadow", false, Default::default());
+        let shadow_clip = shadow_pipe("gc-rock-shadow-clip", true, Default::default());
+        let shadow_sloped = shadow_pipe("gc-rock-shadow (slope bias)", false, sloped_bias);
+        let shadow_clip_sloped = shadow_pipe("gc-rock-shadow-clip (slope bias)", true, sloped_bias);
         let bytes = [&vbuf, &ibuf, &rocks_buf, &visible, &args, &args_template, &stats, &tris_buf, &kinds_buf, &params_s, &params_c, &frame].iter().map(|b| b.size()).sum::<u64>() + tex_bytes;
         let stats_on = false;
         let build_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -635,6 +640,8 @@ impl RockGpu {
             clipped,
             shadow,
             shadow_clip,
+            shadow_sloped,
+            shadow_clip_sloped,
             camera_late: AtomicBool::new(false),
             stats_on,
             frames: AtomicU32::new(0),
@@ -740,11 +747,12 @@ impl RockGpu {
         self.draws(pass, 0, &self.opaque, &self.clipped);
     }
 
-    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize) {
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, sloped: bool) {
         pass.set_bind_group(0, &self.view_bg, &[(cascade as u64 * 256) as u32]);
         pass.set_bind_group(2, &self.data_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        self.draws(pass, 1 + cascade as u64, &self.shadow, &self.shadow_clip);
+        let (s, sc) = if sloped { (&self.shadow_sloped, &self.shadow_clip_sloped) } else { (&self.shadow, &self.shadow_clip) };
+        self.draws(pass, 1 + cascade as u64, s, sc);
     }
 }

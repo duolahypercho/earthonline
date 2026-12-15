@@ -86,6 +86,49 @@ pub struct Cc0Runtime {
     pub stats: Cc0Stats,
 }
 
+/// Load the three verified 4K (4096x4096) patchy-sward PBR sets (`clump-sward/lush`,
+/// `clump-sward/worn`, `clump-sward/mulch`) from `public/assets/ground/clump-sward/`
+/// using its SHA-256 provenance manifest. Returns an empty list if absent.
+pub fn clump_sward_uv4k_specs(repo_root: &std::path::Path) -> Vec<crate::gas_station::GasUv4kSpec> {
+    let prov_path = repo_root.join("public/assets/ground/clump-sward/clump-sward-4k.provenance.json");
+    let Ok(text) = std::fs::read_to_string(&prov_path) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        eprintln!("clump-sward: failed to parse {}", prov_path.display());
+        return Vec::new();
+    };
+    let Some(outputs) = v.get("outputs").and_then(|o| o.as_object()) else {
+        return Vec::new();
+    };
+    let asset_ref = |key: &str| -> Option<eo_assets::AssetRef> {
+        let row = outputs.get(key)?;
+        Some(eo_assets::AssetRef {
+            url: format!("/assets/ground/clump-sward/{}", row.get("path")?.as_str()?),
+            sha256: row.get("sha256")?.as_str()?.to_string(),
+            bytes: row.get("bytes")?.as_u64()?,
+            storey: None,
+        })
+    };
+    let mut specs = Vec::new();
+    for (tag, fallback_rough) in [("lush", 218u8), ("worn", 228u8), ("mulch", 226u8)] {
+        let Some(albedo) = asset_ref(&format!("{tag}_albedo")) else { continue };
+        let normal = asset_ref(&format!("{tag}_normal"));
+        let orm = asset_ref(&format!("{tag}_orm"));
+        specs.push(crate::gas_station::GasUv4kSpec {
+            material_key: format!("clump-sward/{tag}"),
+            root: repo_root.to_path_buf(),
+            albedo,
+            normal,
+            orm,
+            fallback_rough_u8: fallback_rough,
+            fallback_metal_u8: 0,
+            has_alpha: false,
+        });
+    }
+    specs
+}
+
 impl Cc0Runtime {
     pub fn start(
         cache: Option<std::path::PathBuf>,
@@ -302,5 +345,32 @@ impl Cc0Runtime {
             "process_start_to_on_ms": s.ready_at_ms, "failed": s.failed, "gpu_block_bytes": s.gpu_block_bytes,
             "materials_mapped": s.materials_mapped, "coverage": s.coverage, "on": self.finished,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clump_sward_uv4k_specs_loads_and_verifies_4k_provenance() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root")
+            .to_path_buf();
+        let specs = clump_sward_uv4k_specs(&root);
+        let keys: Vec<&str> = specs.iter().map(|s| s.material_key.as_str()).collect();
+        assert_eq!(keys, ["clump-sward/lush", "clump-sward/worn", "clump-sward/mulch"]);
+        for spec in &specs {
+            assert!(!spec.has_alpha, "{} must be opaque", spec.material_key);
+            let normal = spec.normal.as_ref().expect("normal map");
+            let orm = spec.orm.as_ref().expect("orm map");
+            for asset in [&spec.albedo, normal, orm] {
+                let bytes = eo_assets::glb::read_verified(&asset.path(&spec.root), asset)
+                    .unwrap_or_else(|e| panic!("verify {} failed: {e:#}", asset.url));
+                assert!(bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8, "{} must be JPEG", asset.url);
+            }
+        }
     }
 }

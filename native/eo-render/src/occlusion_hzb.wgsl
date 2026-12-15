@@ -7,7 +7,12 @@
 // the minimum ignores, so the padding never makes a texel nearer than the
 // pixels it covers.
 
+struct HzbInfo {
+    screen: vec4<f32>,
+};
+
 @group(0) @binding(1) var hzb_out: texture_storage_2d<r32float, write>;
+@group(0) @binding(4) var<uniform> hzb_info: HzbInfo;
 
 #ifdef_single
 @group(0) @binding(0) var hzb_depth: texture_depth_2d;
@@ -18,7 +23,7 @@ fn hzb_first(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= dims.x || gid.y >= dims.y) {
         return;
     }
-    let sd = textureDimensions(hzb_depth);
+    let sd = min(textureDimensions(hzb_depth), vec2<u32>(max(hzb_info.screen.xy, vec2<f32>(1.0))));
     var m = 1.0;
     for (var k = 0u; k < 4u; k = k + 1u) {
         let q = gid.xy * 2u + vec2<u32>(k & 1u, k >> 1u);
@@ -39,7 +44,7 @@ fn hzb_first(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= dims.x || gid.y >= dims.y) {
         return;
     }
-    let sd = textureDimensions(hzb_depth_ms);
+    let sd = min(textureDimensions(hzb_depth_ms), vec2<u32>(max(hzb_info.screen.xy, vec2<f32>(1.0))));
     let n = textureNumSamples(hzb_depth_ms);
     var m = 1.0;
     for (var k = 0u; k < 4u; k = k + 1u) {

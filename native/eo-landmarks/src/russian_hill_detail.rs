@@ -74,7 +74,7 @@ pub const CACHE_SWITCH: &str = "--no-russian-hill-detail-cache";
 /// Subdirectory under the native cache folder (`<cache>/russian-hill-detail/`).
 pub const CACHE_DIR: &str = "russian-hill-detail";
 const CACHE_MAGIC: &[u8; 8] = b"EORHDT01";
-const CACHE_FORMAT: u32 = 4;
+const CACHE_FORMAT: u32 = 5;
 const SOURCE_BYTES: &[u8] = include_bytes!("russian_hill_detail.rs");
 
 /// Burial depth (m) matching `eo_props::switchback_plants::ROOT_BURIAL_M` so GPU-sheared
@@ -1244,7 +1244,8 @@ fn build_vallejo_balustrade(
     let nx = tz;
     let nz = -tx;
 
-    let wall_plaster = srgb_hex(0xd6d2c7);
+    let wall_panel_top = srgb_hex(0xb2aea4);
+    let wall_panel_grime = srgb_hex(0x848078);
     let wall_frame = srgb_hex(0x98948a);
     let stone_baluster = srgb_hex(0xa8a397);
     let bronze_dark = srgb_hex(0x3a3731);
@@ -1298,27 +1299,68 @@ fn build_vallejo_balustrade(
             None,
         );
 
-        // Recessed pale plaster bay panel on the street-facing wall face (matches 1085 Vallejo St!)
+        // Recessed weathered 4K concrete bay panel on the street-facing wall face (matches 1085 Vallejo St!)
+        // Split into a lower damp splash-grime plinth band + upper weathered stone-grey concrete panel
+        // with subtle per-bay tonal variation and a dark under-cornice shadow reveal seam.
         let ps0 = s0 + 0.42;
         let ps1 = s1 - 0.42;
         let q0 = [a[0] + tx * ps0 + nx * (lateral - half_t - 0.025), a[1] + tz * ps0 + nz * (lateral - half_t - 0.025)];
         let q1 = [a[0] + tx * ps1 + nx * (lateral - half_t - 0.025), a[1] + tz * ps1 + nz * (lateral - half_t - 0.025)];
         let qy0 = surface_at(q0[0], q0[1]);
         let qy1 = surface_at(q1[0], q1[1]);
+        let bay_var = 0.95 + 0.04 * (i % 3) as f64;
+        let top_col = shade_rgb(wall_panel_top, bay_var);
+        let grime_col = shade_rgb(wall_panel_grime, bay_var);
+        let grime_h = 0.52;
+        // Lower damp splash-grime concrete band
         push_sloped_block(
-            &mut b.stucco,
+            &mut b.concrete,
             q0,
             [q0[0] + nx * 0.04, q0[1] + nz * 0.04],
             q1,
             [q1[0] + nx * 0.04, q1[1] + nz * 0.04],
             qy0.min(y0_g) - 0.25,
             qy1.min(y1_g) - 0.25,
-            qy0 + wall_h_base - 0.22,
-            qy0 + wall_h_base - 0.22,
-            qy1 + wall_h_base - 0.22,
-            qy1 + wall_h_base - 0.22,
-            wall_plaster,
-            wall_plaster,
+            qy0 + grime_h,
+            qy0 + grime_h,
+            qy1 + grime_h,
+            qy1 + grime_h,
+            shade_rgb(grime_col, 1.04),
+            grime_col,
+            None,
+        );
+        // Upper weathered stone-grey concrete recessed panel
+        push_sloped_block(
+            &mut b.concrete,
+            q0,
+            [q0[0] + nx * 0.04, q0[1] + nz * 0.04],
+            q1,
+            [q1[0] + nx * 0.04, q1[1] + nz * 0.04],
+            qy0 + grime_h,
+            qy1 + grime_h,
+            qy0 + wall_h_base - 0.24,
+            qy0 + wall_h_base - 0.24,
+            qy1 + wall_h_base - 0.24,
+            qy1 + wall_h_base - 0.24,
+            top_col,
+            shade_rgb(top_col, 0.94),
+            None,
+        );
+        // Shadow reveal seam directly beneath the carved stone cornice
+        push_sloped_block(
+            &mut b.concrete,
+            [q0[0] + nx * 0.01, q0[1] + nz * 0.01],
+            [q0[0] + nx * 0.04, q0[1] + nz * 0.04],
+            [q1[0] + nx * 0.01, q1[1] + nz * 0.01],
+            [q1[0] + nx * 0.04, q1[1] + nz * 0.04],
+            qy0 + wall_h_base - 0.24,
+            qy1 + wall_h_base - 0.24,
+            qy0 + wall_h_base - 0.16,
+            qy0 + wall_h_base - 0.16,
+            qy1 + wall_h_base - 0.16,
+            qy1 + wall_h_base - 0.16,
+            shade_rgb(grime_col, 0.92),
+            shade_rgb(grime_col, 0.88),
             None,
         );
 
@@ -1869,9 +1911,141 @@ fn add_hyde_cafe_bay(
         None,
     );
 
+    let awn_y_wall = ys_mid.max(ys_a).max(ys_b) + 3.22;
+
+    // 1b) Recessed storefront transom bar, vertical mullions, commercial fascia signboard & blade sign
+    let trim_bronze = srgb_hex(0x23262b);
+    let sign_field = match cafe_idx % 4 {
+        0 => srgb_hex(0x222830),
+        1 => srgb_hex(0x1f3a2c),
+        2 => srgb_hex(0x522126),
+        _ => srgb_hex(0x202e3e),
+    };
+    let sign_letter = srgb_hex(0xe2d8c0);
+    let y_win_lo = ys_mid + plinth_h;
+    let y_transom = awn_y_wall - 0.14;
+    if y_transom - y_win_lo > 1.2 {
+        // Horizontal storefront sill cap & transom bar anchored to `back_lat` (protrudes <= 0.14 m)
+        push_oriented_box(
+            &mut b.steel,
+            fx + out_nx * 0.03,
+            fz + out_nz * 0.03,
+            t[0],
+            t[1],
+            out_nx,
+            out_nz,
+            cafe_hw,
+            0.09,
+            y_transom - 0.08,
+            y_transom + 0.02,
+            trim_bronze,
+            trim_bronze,
+            None,
+        );
+        for mu in [-0.96, -0.34, 0.34, 0.96] {
+            let mx = fx + t[0] * (cafe_hw * mu) + out_nx * 0.02;
+            let mz = fz + t[1] * (cafe_hw * mu) + out_nz * 0.02;
+            push_oriented_box(
+                &mut b.steel,
+                mx,
+                mz,
+                t[0],
+                t[1],
+                out_nx,
+                out_nz,
+                0.045,
+                0.07,
+                y_win_lo - 0.04,
+                y_transom,
+                trim_bronze,
+                trim_bronze,
+                None,
+            );
+        }
+    }
+    // Framed matte commercial fascia signboard tucked cleanly above the awning header
+    let fascia_y0 = awn_y_wall + 0.05;
+    let fascia_y1 = fascia_y0 + 0.46;
+    push_oriented_box(
+        &mut b.steel,
+        fx + out_nx * 0.03,
+        fz + out_nz * 0.03,
+        t[0],
+        t[1],
+        out_nx,
+        out_nz,
+        cafe_hw * 0.94,
+        0.075,
+        fascia_y0,
+        fascia_y1,
+        trim_bronze,
+        trim_bronze,
+        None,
+    );
+    push_oriented_box(
+        &mut b.stucco,
+        fx + out_nx * 0.08,
+        fz + out_nz * 0.08,
+        t[0],
+        t[1],
+        out_nx,
+        out_nz,
+        cafe_hw * 0.89,
+        0.045,
+        fascia_y0 + 0.045,
+        fascia_y1 - 0.045,
+        sign_field,
+        sign_field,
+        None,
+    );
+    for li in 0..3 {
+        let u = (-0.52 + li as f64 * 0.52) * cafe_hw;
+        let hw = cafe_hw * if li == 1 { 0.24 } else { 0.16 };
+        push_oriented_box(
+            &mut b.stucco,
+            fx + t[0] * u + out_nx * 0.125,
+            fz + t[1] * u + out_nz * 0.125,
+            t[0],
+            t[1],
+            out_nx,
+            out_nz,
+            hw,
+            0.014,
+            fascia_y0 + 0.16,
+            fascia_y1 - 0.16,
+            sign_letter,
+            sign_letter,
+            None,
+        );
+    }
+    // Projecting wrought-iron bracketed corner cafe blade sign (clears >= 3.1 m above walk, inside frontage)
+    let bl_u = cafe_hw * if cafe_idx % 2 == 0 { -0.88 } else { 0.88 };
+    let bl_proj = 0.58;
+    let bl_x = fx + t[0] * bl_u;
+    let bl_z = fz + t[1] * bl_u;
+    let bl_y0 = awn_y_wall - 0.04;
+    let bl_y1 = awn_y_wall + 0.42;
+    b.wires.wire_segment([bl_x, bl_y1 + 0.04, bl_z], [bl_x + out_nx * (bl_proj + 0.06), bl_y1 + 0.04, bl_z + out_nz * (bl_proj + 0.06)], 0.018, iron_dark);
+    b.wires.wire_segment([bl_x, bl_y0 - 0.06, bl_z], [bl_x + out_nx * (bl_proj * 0.72), bl_y1 + 0.04, bl_z + out_nz * (bl_proj * 0.72)], 0.014, iron_dark);
+    push_oriented_box(
+        &mut b.steel,
+        bl_x + out_nx * (bl_proj * 0.54),
+        bl_z + out_nz * (bl_proj * 0.54),
+        t[0],
+        t[1],
+        out_nx,
+        out_nz,
+        0.028,
+        bl_proj * 0.40,
+        bl_y0,
+        bl_y1,
+        sign_field,
+        sign_field,
+        None,
+    );
+
     // 2) Sloped storefront cafe awning strictly inside the sidewalk frontage zone
     //    (street edge stays >= half_width + walk_w - 1.38 m >= half_width + 1.2 m!)
-    let awn_y_wall = ys_mid.max(ys_a).max(ys_b) + 3.22;
     let awn_y_edge = awn_y_wall - 0.50;
     let awn_proj = (walk_w * 0.32).clamp(0.95, 1.38).min((walk_w - 1.10).max(0.80));
     let striped = cafe_idx % 2 == 1;
@@ -2062,7 +2236,7 @@ fn build_steep_street_span(
 
     let granite_col = srgb_hex(0xa29d93);
     let groove_dark = srgb_hex(0x6d6a64);
-    let red_curb = srgb_hex(0xa82a26);
+    let red_curb = srgb_hex(0x642b26); // deeply sun-weathered SF iron-oxide red zone paint (blends with street_pbr)
     let stair_conc = srgb_hex(0xb2aea4);
     let stair_nosing = srgb_hex(0x6f6c66);
     let pipe_galv = srgb_hex(0x90969a);
@@ -2434,6 +2608,190 @@ fn build_steep_street_span(
                             srgb_hex(0x282b2e),
                             None,
                         );
+                        // Leveled stepped hillside garage portal grounded to `y_low - WALL_EMBED_M` with zero slope gaps
+                        let door_hw = (cut_half * 0.88).clamp(1.12, 1.38);
+                        let pier_hw = 0.22;
+                        let ys_gl = surface_at(fx - t[0] * (door_hw + pier_hw), fz - t[1] * (door_hw + pier_hw));
+                        let ys_gr = surface_at(fx + t[0] * (door_hw + pier_hw), fz + t[1] * (door_hw + pier_hw));
+                        let y_portal_bot = y_low.min(ys_gl).min(ys_gr) - WALL_EMBED_M;
+                        let y_door_sill = ys_c + 0.016;
+                        let door_h = 2.24;
+                        let y_door_top = y_door_sill + door_h;
+                        let portal_wall_col = match (h >> 3) % 4 {
+                            0 => stucco_pier,
+                            1 => sage_wall,
+                            2 => srgb_hex(0xc8bfb0),
+                            _ => srgb_hex(0x9a948a),
+                        };
+                        let door_col = match (h >> 5) % 4 {
+                            0 => srgb_hex(0xd6cfc0), // muted SF coastal cream
+                            1 => cedar_gate,          // weathered carriage cedar
+                            2 => srgb_hex(0x52626f), // muted coastal slate-blue
+                            _ => srgb_hex(0x3b4046), // charcoal carriage steel
+                        };
+                        let lintel_col = srgb_hex(0xbdb7aa);
+                        let jamb_dark = srgb_hex(0x202327);
+                        let lite_dark = srgb_hex(0x13171d);
+
+                        // Grounded masonry threshold skirt under the leveled garage sill (seals steep hillside cross-slopes)
+                        push_oriented_box(
+                            &mut b.concrete,
+                            fx - out_nx * 0.02,
+                            fz - out_nz * 0.02,
+                            t[0],
+                            t[1],
+                            out_nx,
+                            out_nz,
+                            door_hw + pier_hw * 1.9,
+                            0.14,
+                            y_portal_bot,
+                            y_door_sill,
+                            srgb_hex(0x949088),
+                            srgb_hex(0x7c7870),
+                            None,
+                        );
+                        // Flanking dressed cheek piers with stone plinth bases & capitals
+                        for ps in [-1.0, 1.0] {
+                            let px = fx + t[0] * ps * (door_hw + pier_hw);
+                            let pz = fz + t[1] * ps * (door_hw + pier_hw);
+                            push_oriented_box(
+                                &mut b.stucco,
+                                px - out_nx * 0.01,
+                                pz - out_nz * 0.01,
+                                t[0],
+                                t[1],
+                                out_nx,
+                                out_nz,
+                                pier_hw,
+                                0.17,
+                                y_portal_bot,
+                                y_door_top + 0.04,
+                                portal_wall_col,
+                                shade_rgb(portal_wall_col, 0.90),
+                                None,
+                            );
+                            // Dressed granite base block at sidewalk level
+                            push_oriented_box(
+                                &mut b.granite,
+                                px + out_nx * 0.01,
+                                pz + out_nz * 0.01,
+                                t[0],
+                                t[1],
+                                out_nx,
+                                out_nz,
+                                pier_hw + 0.025,
+                                0.18,
+                                y_portal_bot,
+                                y_door_sill + 0.34,
+                                srgb_hex(0x8c8a84),
+                                srgb_hex(0x76746f),
+                                None,
+                            );
+                        }
+                        // Projecting carved stone lintel & cornice header
+                        push_oriented_box(
+                            &mut b.stone,
+                            fx + out_nx * 0.02,
+                            fz + out_nz * 0.02,
+                            t[0],
+                            t[1],
+                            out_nx,
+                            out_nz,
+                            door_hw + pier_hw * 2.0 + 0.06,
+                            0.20,
+                            y_door_top + 0.02,
+                            y_door_top + 0.24,
+                            lintel_col,
+                            shade_rgb(lintel_col, 0.88),
+                            None,
+                        );
+                        push_oriented_box(
+                            &mut b.stone,
+                            fx + out_nx * 0.04,
+                            fz + out_nz * 0.04,
+                            t[0],
+                            t[1],
+                            out_nx,
+                            out_nz,
+                            door_hw + pier_hw * 2.0 + 0.11,
+                            0.22,
+                            y_door_top + 0.24,
+                            y_door_top + 0.32,
+                            srgb_hex(0xc8c3b7),
+                            shade_rgb(lintel_col, 0.92),
+                            None,
+                        );
+                        // Recessed dark steel portal jamb & head casing
+                        push_oriented_box(
+                            &mut b.steel,
+                            fx - out_nx * 0.03,
+                            fz - out_nz * 0.03,
+                            t[0],
+                            t[1],
+                            out_nx,
+                            out_nz,
+                            door_hw + 0.04,
+                            0.11,
+                            y_door_sill,
+                            y_door_top + 0.03,
+                            jamb_dark,
+                            jamb_dark,
+                            None,
+                        );
+                        // Recessed 4-section sectional carriage garage door leaf (sits recessed behind pier faces)
+                        let use_wood_door = (h >> 5) % 4 == 1;
+                        let door_mesh = if use_wood_door { &mut b.wood } else { &mut b.stucco };
+                        let sec_h = door_h / 4.0;
+                        for si in 0..4 {
+                            let sy0 = y_door_sill + si as f64 * sec_h + 0.014;
+                            let sy1 = y_door_sill + (si + 1) as f64 * sec_h - 0.014;
+                            push_oriented_box(
+                                door_mesh,
+                                fx + out_nx * 0.045,
+                                fz + out_nz * 0.045,
+                                t[0],
+                                t[1],
+                                out_nx,
+                                out_nz,
+                                door_hw - 0.03,
+                                0.032,
+                                sy0,
+                                sy1,
+                                door_col,
+                                shade_rgb(door_col, 0.94),
+                                None,
+                            );
+                        }
+                        // Upper transom row of 4 dark-recessed carriage door lite panels
+                        let lite_y0 = y_door_sill + 3.0 * sec_h + 0.09;
+                        let lite_y1 = y_door_top - 0.10;
+                        let lite_pitch = (door_hw * 1.84) / 4.0;
+                        for li in 0..4 {
+                            let lu = -(door_hw * 0.92) + (li as f64 + 0.5) * lite_pitch;
+                            push_oriented_box(
+                                &mut b.steel,
+                                fx + t[0] * lu + out_nx * 0.078,
+                                fz + t[1] * lu + out_nz * 0.078,
+                                t[0],
+                                t[1],
+                                out_nx,
+                                out_nz,
+                                lite_pitch * 0.38,
+                                0.014,
+                                lite_y0,
+                                lite_y1,
+                                lite_dark,
+                                lite_dark,
+                                None,
+                            );
+                        }
+                        // Wrought-iron carriage pull handles on mid panel
+                        let handle_y = y_door_sill + 1.12;
+                        for hs in [-0.14, 0.14] {
+                            let hx = fx + t[0] * hs + out_nx * 0.095;
+                            let hz = fz + t[1] * hs + out_nz * 0.095;
+                            b.wires.wire_segment([hx, handle_y - 0.11, hz], [hx, handle_y + 0.11, hz], 0.012, iron_black);
+                        }
                         intervals.driveways.push([lot_s - half_drive, lot_s + half_drive]);
                         intervals.reserve_frontage(lot_s - half_drive - 0.35, lot_s + half_drive + 0.35);
                         intervals.reserve_curb(lot_s - half_drive - 0.35, lot_s + half_drive + 0.35);
@@ -2631,12 +2989,13 @@ fn build_steep_street_span(
                         }
 
                         if (h & 32) != 0 {
-                            let fe_proj = 0.82;
-                            let fe_hw = 1.25;
+                            let fe_proj = 0.86;
+                            let fe_hw = 1.32;
                             for level in 0..2 {
                                 let fy = ys_c + 4.3 + level as f64 * 3.25;
                                 let cx = fx + out_nx * (fe_proj * 0.5);
                                 let cz = fz + out_nz * (fe_proj * 0.5);
+                                // Slatted perimeter iron balcony frame
                                 push_oriented_box(
                                     &mut b.steel,
                                     cx,
@@ -2647,33 +3006,96 @@ fn build_steep_street_span(
                                     out_nz,
                                     fe_hw,
                                     fe_proj * 0.5,
-                                    fy - 0.07,
+                                    fy - 0.065,
                                     fy,
                                     iron_black,
                                     iron_black,
                                     None,
                                 );
-                                let fl = [fx - t[0] * fe_hw + out_nx * fe_proj, fy + 0.96, fz - t[1] * fe_hw + out_nz * fe_proj];
-                                let fr = [fx + t[0] * fe_hw + out_nx * fe_proj, fy + 0.96, fz + t[1] * fe_hw + out_nz * fe_proj];
-                                let bl = [fx - t[0] * fe_hw, fy + 0.96, fz - t[1] * fe_hw];
-                                let br = [fx + t[0] * fe_hw, fy + 0.96, fz + t[1] * fe_hw];
-                                b.wires.wire_segment(fl, fr, 0.024, iron_black);
-                                b.wires.wire_segment(bl, fl, 0.024, iron_black);
-                                b.wires.wire_segment(br, fr, 0.024, iron_black);
-                                for pk in 0..=8 {
-                                    let pf = pk as f64 / 8.0;
-                                    let px = fl[0] + (fr[0] - fl[0]) * pf;
-                                    let pz = fl[2] + (fr[2] - fl[2]) * pf;
-                                    b.wires.wire_segment([px, fy, pz], [px, fy + 0.96, pz], 0.014, iron_black);
-                                }
-                                if level == 0 {
-                                    let top_y = fy + 3.25;
+                                // Three angled iron knee-brackets anchoring balcony into the facade wall
+                                for bs in [-0.82, 0.0, 0.82] {
+                                    let bx = fx + t[0] * (fe_hw * bs);
+                                    let bz = fz + t[1] * (fe_hw * bs);
                                     b.wires.wire_segment(
-                                        [fx - t[0] * (fe_hw * 0.55) + out_nx * (fe_proj * 0.55), fy + 0.1, fz - t[1] * (fe_hw * 0.55) + out_nz * (fe_proj * 0.55)],
-                                        [fx + t[0] * (fe_hw * 0.55) + out_nx * (fe_proj * 0.55), top_y, fz + t[1] * (fe_hw * 0.55) + out_nz * (fe_proj * 0.55)],
-                                        0.032,
+                                        [bx, fy - 0.58, bz],
+                                        [bx + out_nx * (fe_proj - 0.04), fy - 0.05, bz + out_nz * (fe_proj - 0.04)],
+                                        0.022,
                                         iron_black,
                                     );
+                                }
+                                // Top, mid, and toe horizontal wrought-iron guard rails (front + both end returns)
+                                for (rh, r_rad) in [(0.98, 0.025), (0.52, 0.016), (0.09, 0.016)] {
+                                    let fl = [fx - t[0] * fe_hw + out_nx * fe_proj, fy + rh, fz - t[1] * fe_hw + out_nz * fe_proj];
+                                    let fr = [fx + t[0] * fe_hw + out_nx * fe_proj, fy + rh, fz + t[1] * fe_hw + out_nz * fe_proj];
+                                    let bl = [fx - t[0] * fe_hw, fy + rh, fz - t[1] * fe_hw];
+                                    let br = [fx + t[0] * fe_hw, fy + rh, fz + t[1] * fe_hw];
+                                    b.wires.wire_segment(fl, fr, r_rad, iron_black);
+                                    b.wires.wire_segment(bl, fl, r_rad, iron_black);
+                                    b.wires.wire_segment(br, fr, r_rad, iron_black);
+                                }
+                                // Front & side-return vertical iron pickets
+                                let fl0 = [fx - t[0] * fe_hw + out_nx * fe_proj, fy, fz - t[1] * fe_hw + out_nz * fe_proj];
+                                let fr0 = [fx + t[0] * fe_hw + out_nx * fe_proj, fy, fz + t[1] * fe_hw + out_nz * fe_proj];
+                                for pk in 0..=10 {
+                                    let pf = pk as f64 / 10.0;
+                                    let px = fl0[0] + (fr0[0] - fl0[0]) * pf;
+                                    let pz = fl0[2] + (fr0[2] - fl0[2]) * pf;
+                                    b.wires.wire_segment([px, fy, pz], [px, fy + 0.98, pz], 0.014, iron_black);
+                                }
+                                for end_s in [-1.0, 1.0] {
+                                    for sk in 1..=3 {
+                                        let sf = sk as f64 / 4.0;
+                                        let px = fx + t[0] * (fe_hw * end_s) + out_nx * (fe_proj * sf);
+                                        let pz = fz + t[1] * (fe_hw * end_s) + out_nz * (fe_proj * sf);
+                                        b.wires.wire_segment([px, fy, pz], [px, fy + 0.98, pz], 0.014, iron_black);
+                                    }
+                                }
+                                if level == 0 {
+                                    // Dual angled stair stringers + 7 horizontal tread rungs between landings
+                                    let top_y = fy + 3.25;
+                                    let p_lo = [fx - t[0] * (fe_hw * 0.56), fy + 0.08, fz - t[1] * (fe_hw * 0.56)];
+                                    let p_hi = [fx + t[0] * (fe_hw * 0.56), top_y, fz + t[1] * (fe_hw * 0.56)];
+                                    for off in [fe_proj * 0.30, fe_proj * 0.72] {
+                                        b.wires.wire_segment(
+                                            [p_lo[0] + out_nx * off, p_lo[1], p_lo[2] + out_nz * off],
+                                            [p_hi[0] + out_nx * off, p_hi[1], p_hi[2] + out_nz * off],
+                                            0.026,
+                                            iron_black,
+                                        );
+                                    }
+                                    for ri in 1..=7 {
+                                        let rf = ri as f64 / 8.0;
+                                        let rx = p_lo[0] + (p_hi[0] - p_lo[0]) * rf;
+                                        let ry = p_lo[1] + (p_hi[1] - p_lo[1]) * rf;
+                                        let rz = p_lo[2] + (p_hi[2] - p_lo[2]) * rf;
+                                        b.wires.wire_segment(
+                                            [rx + out_nx * (fe_proj * 0.30), ry, rz + out_nz * (fe_proj * 0.30)],
+                                            [rx + out_nx * (fe_proj * 0.72), ry, rz + out_nz * (fe_proj * 0.72)],
+                                            0.016,
+                                            iron_black,
+                                        );
+                                    }
+                                    // Raised counterweighted drop-ladder suspended >= 2.95 m above sidewalk
+                                    let lad_s0 = fe_hw * 0.68;
+                                    let lad_s1 = fe_hw * 0.92;
+                                    let lad_bot = fy - 1.32;
+                                    let lad_top = fy + 1.08;
+                                    for ls in [lad_s0, lad_s1] {
+                                        let lx = fx + t[0] * ls + out_nx * (fe_proj + 0.04);
+                                        let lz = fz + t[1] * ls + out_nz * (fe_proj + 0.04);
+                                        b.wires.wire_segment([lx, lad_bot, lz], [lx, lad_top, lz], 0.016, iron_black);
+                                    }
+                                    for li in 0..8 {
+                                        let ly = lad_bot + 0.14 + li as f64 * 0.30;
+                                        if ly < lad_top - 0.06 {
+                                            b.wires.wire_segment(
+                                                [fx + t[0] * lad_s0 + out_nx * (fe_proj + 0.04), ly, fz + t[1] * lad_s0 + out_nz * (fe_proj + 0.04)],
+                                                [fx + t[0] * lad_s1 + out_nx * (fe_proj + 0.04), ly, fz + t[1] * lad_s1 + out_nz * (fe_proj + 0.04)],
+                                                0.012,
+                                                iron_black,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2783,99 +3205,112 @@ fn build_steep_street_span(
         //    Note: Real high-detail Arbor street trees in brick basins already line Russian Hill,
         //    so we emit zero faceted procedural tree crowns here.
         // -----------------------------------------------------------------
-        if is_hyde || avg_grade >= std.steep_rough_grade * 0.75 {
-            let step = 1.5;
-            let n_curb = (usable / step).ceil().max(1.0) as usize;
-            let ds = usable / n_curb as f64;
-            let curb_face_inset = 0.016;
-            for ci in 0..n_curb {
-                let cs0 = s0 + ci as f64 * ds;
-                let cs1 = cs0 + ds;
-                if intervals_overlap(&intervals.driveways, cs0, cs1) || intervals_overlap(&intervals.ramps, cs0, cs1) {
-                    continue;
-                }
-                let cs_mid = 0.5 * (cs0 + cs1);
-                let (pa, _, na) = sample_poly(&span.points, &cum, cs0);
-                let (pb, _, nb) = sample_poly(&span.points, &cum, cs1);
-                let lat_in = curb_lat + side_sign * curb_face_inset;
-                let lat_out = curb_lat + side_sign * (curb_w + curb_face_inset);
-                let inner_a = [pa[0] + na[0] * lat_in, pa[1] + na[1] * lat_in];
-                let outer_a = [pa[0] + na[0] * lat_out, pa[1] + na[1] * lat_out];
-                let inner_b = [pb[0] + nb[0] * lat_in, pb[1] + nb[1] * lat_in];
-                let outer_b = [pb[0] + nb[0] * lat_out, pb[1] + nb[1] * lat_out];
-                if in_building(outer_a[0], outer_a[1]) || in_building(outer_b[0], outer_b[1]) {
-                    continue;
-                }
-                let ya = surface_at(outer_a[0], outer_a[1]);
-                let yb = surface_at(outer_b[0], outer_b[1]);
-                let y_bot_a = ya.min(ground_at(inner_a[0], inner_a[1])) - PROP_EMBED_M;
-                let y_bot_b = yb.min(ground_at(inner_b[0], inner_b[1])) - PROP_EMBED_M;
+        if !is_lombard && (is_hyde || avg_grade >= std.steep_rough_grade * 0.75) {
+            // Pull straight granite curb caps cleanly back from curved intersection corner returns
+            // (and pad kerb-ramp clearances) so zero red/granite cap ever protrudes onto cross-street asphalt.
+            let corner_setback = 4.2;
+            let cap_s0 = s0 + corner_setback;
+            let cap_s1 = s1 - corner_setback;
+            let cap_usable = cap_s1 - cap_s0;
+            if cap_usable >= 1.5 {
+                let step = 1.5;
+                let n_curb = (cap_usable / step).ceil().max(1.0) as usize;
+                let ds = cap_usable / n_curb as f64;
+                let curb_face_inset = 0.016;
+                for ci in 0..n_curb {
+                    let cs0 = cap_s0 + ci as f64 * ds;
+                    let cs1 = cs0 + ds;
+                    if intervals_overlap(&intervals.driveways, cs0 - 0.15, cs1 + 0.15)
+                        || intervals_overlap(&intervals.ramps, cs0 - 0.45, cs1 + 0.45)
+                    {
+                        continue;
+                    }
+                    let cs_mid = 0.5 * (cs0 + cs1);
+                    let (pa, _, na) = sample_poly(&span.points, &cum, cs0);
+                    let (pb, _, nb) = sample_poly(&span.points, &cum, cs1);
+                    let lat_in = curb_lat + side_sign * curb_face_inset;
+                    let lat_out = curb_lat + side_sign * (curb_w + curb_face_inset);
+                    let inner_a = [pa[0] + na[0] * lat_in, pa[1] + na[1] * lat_in];
+                    let outer_a = [pa[0] + na[0] * lat_out, pa[1] + na[1] * lat_out];
+                    let inner_b = [pb[0] + nb[0] * lat_in, pb[1] + nb[1] * lat_in];
+                    let outer_b = [pb[0] + nb[0] * lat_out, pb[1] + nb[1] * lat_out];
+                    if in_building(outer_a[0], outer_a[1]) || in_building(outer_b[0], outer_b[1]) {
+                        continue;
+                    }
+                    let ya = surface_at(outer_a[0], outer_a[1]);
+                    let yb = surface_at(outer_b[0], outer_b[1]);
+                    let y_bot_a = ya.min(ground_at(inner_a[0], inner_a[1])) - PROP_EMBED_M;
+                    let y_bot_b = yb.min(ground_at(inner_b[0], inner_b[1])) - PROP_EMBED_M;
 
-                let dist_end = (cs0 - s0).min(s1 - cs1);
-                let near_hyd = intervals.hydrants_s.iter().any(|&hs| (cs_mid - hs).abs() <= std.no_parking_hydrant_m * 0.5);
-                let is_red_zone = dist_end < std.no_parking_hydrant_m || near_hyd;
-                let top_c = if is_red_zone { red_curb } else { granite_col };
-                let side_c = if is_red_zone { shade_rgb(red_curb, 0.88) } else { shade_rgb(granite_col, 0.86) };
+                    let dist_end = (cs0 - cap_s0).min(cap_s1 - cs1);
+                    let near_hyd = intervals.hydrants_s.iter().any(|&hs| (cs_mid - hs).abs() <= std.no_parking_hydrant_m * 0.5);
+                    let is_red_zone = dist_end < (std.no_parking_hydrant_m * 0.55) || near_hyd;
+                    let top_c = if is_red_zone { red_curb } else { granite_col };
+                    let side_c = if is_red_zone { shade_rgb(red_curb, 0.85) } else { shade_rgb(granite_col, 0.86) };
 
-                push_sloped_block(
-                    &mut b.granite,
-                    inner_a,
-                    outer_a,
-                    inner_b,
-                    outer_b,
-                    y_bot_a,
-                    y_bot_b,
-                    ya + 0.020,
-                    ya + 0.020,
-                    yb + 0.020,
-                    yb + 0.020,
-                    top_c,
-                    side_c,
-                    None,
-                );
-                intervals.curb_caps.push([cs0, cs1]);
+                    push_sloped_block(
+                        &mut b.granite,
+                        inner_a,
+                        outer_a,
+                        inner_b,
+                        outer_b,
+                        y_bot_a,
+                        y_bot_b,
+                        ya + 0.012,
+                        ya + 0.012,
+                        yb + 0.012,
+                        yb + 0.012,
+                        top_c,
+                        side_c,
+                        None,
+                    );
+                    intervals.curb_caps.push([cs0, cs1]);
+                }
             }
         }
 
         // -----------------------------------------------------------------
         // 10. Steep-Grade Grooved Concrete Sidewalk Traction Bands (grade >= 10%)
-        //     (skips driveways and stepped sidewalk stair flights cleanly!)
+        //     (skips driveways, stepped sidewalk stair flights, and Lombard's
+        //     brick switchback block cleanly!)
         // -----------------------------------------------------------------
-        let groove_pitch = std.scoring_grid_m; // 3 ft = 0.914 m (`sidewalk-scoring-grid-sf`)
-        let mut s_cur = s0 + 1.2;
-        let mut idx_g = 0usize;
-        while s_cur < s1 - 1.2 {
-            if !intervals_overlap(&intervals.driveways, s_cur - 0.2, s_cur + 0.2)
-                && !intervals_overlap(&intervals.stairs, s_cur - 0.2, s_cur + 0.2)
-            {
-                let (p0, t0, n0) = sample_poly(&span.points, &cum, s_cur);
-                let (p1, _, _) = sample_poly(&span.points, &cum, (s_cur + groove_pitch).min(s1));
-                let local_grade = ((surface_at(p1[0], p1[1]) - surface_at(p0[0], p0[1])) / groove_pitch).abs();
+        if !is_lombard {
+            let groove_pitch = std.scoring_grid_m; // 3 ft = 0.914 m (`sidewalk-scoring-grid-sf`)
+            let mut s_cur = s0 + 1.2;
+            let mut idx_g = 0usize;
+            while s_cur < s1 - 1.2 {
+                if !intervals_overlap(&intervals.driveways, s_cur - 0.2, s_cur + 0.2)
+                    && !intervals_overlap(&intervals.stairs, s_cur - 0.2, s_cur + 0.2)
+                {
+                    let (p0, t0, n0) = sample_poly(&span.points, &cum, s_cur);
+                    let (p1, _, _) = sample_poly(&span.points, &cum, (s_cur + groove_pitch).min(s1));
+                    let local_grade = ((surface_at(p1[0], p1[1]) - surface_at(p0[0], p0[1])) / groove_pitch).abs();
 
-                if local_grade >= std.steep_rough_grade {
-                    let lat_in = curb_lat + side_sign * 0.20;
-                    let lat_out = back_lat - side_sign * 0.25;
-                    let q0 = [p0[0] + n0[0] * lat_in, p0[1] + n0[1] * lat_in];
-                    let q1 = [p0[0] + n0[0] * lat_out, p0[1] + n0[1] * lat_out];
-                    if !in_building(q1[0], q1[1]) {
-                        let is_exp = idx_g % 10 == 0; // ~9.144 m (`sidewalk-transverse-joint-sf`)
-                        let gw = if is_exp { 0.042 } else { 0.022 };
-                        let y_in = surface_at(q0[0], q0[1]) + 0.014;
-                        let y_out = surface_at(q1[0], q1[1]) + 0.014;
-                        let col = if is_exp { shade_rgb(groove_dark, 0.72) } else { groove_dark };
-                        push_flat_strip(
-                            &mut b.precast,
-                            [q0[0] - t0[0] * gw, y_in, q0[1] - t0[1] * gw],
-                            [q1[0] - t0[0] * gw, y_out, q1[1] - t0[1] * gw],
-                            [q0[0] + t0[0] * gw, y_in, q0[1] + t0[1] * gw],
-                            [q1[0] + t0[0] * gw, y_out, q1[1] + t0[1] * gw],
-                            col,
-                        );
+                    if local_grade >= std.steep_rough_grade {
+                        let lat_in = curb_lat + side_sign * 0.20;
+                        let lat_out = back_lat - side_sign * 0.25;
+                        let q0 = [p0[0] + n0[0] * lat_in, p0[1] + n0[1] * lat_in];
+                        let q1 = [p0[0] + n0[0] * lat_out, p0[1] + n0[1] * lat_out];
+                        if !in_building(q1[0], q1[1]) {
+                            let is_exp = idx_g % 10 == 0; // ~9.144 m (`sidewalk-transverse-joint-sf`)
+                            let gw = if is_exp { 0.042 } else { 0.022 };
+                            let y_in = surface_at(q0[0], q0[1]) + 0.014;
+                            let y_out = surface_at(q1[0], q1[1]) + 0.014;
+                            let col = if is_exp { shade_rgb(groove_dark, 0.72) } else { groove_dark };
+                            push_flat_strip(
+                                &mut b.precast,
+                                [q0[0] - t0[0] * gw, y_in, q0[1] - t0[1] * gw],
+                                [q1[0] - t0[0] * gw, y_out, q1[1] - t0[1] * gw],
+                                [q0[0] + t0[0] * gw, y_in, q0[1] + t0[1] * gw],
+                                [q1[0] + t0[0] * gw, y_out, q1[1] + t0[1] * gw],
+                                col,
+                            );
+                        }
                     }
                 }
+                s_cur += groove_pitch;
+                idx_g += 1;
             }
-            s_cur += groove_pitch;
-            idx_g += 1;
         }
 
         out_intervals[side_idx] = Some(intervals);
@@ -3772,8 +4207,15 @@ mod tests {
                 let Some(iv) = side_opt else { continue };
                 checked_sides += 1;
 
-                // a) ZERO granite curb cap overlapping any driveway or kerb ramp
+                // a) ZERO granite curb cap overlapping any driveway, kerb ramp, or curved corner return
                 for &[c0, c1] in &iv.curb_caps {
+                    assert!(
+                        c0 >= sp.s0 + 4.0 && c1 <= sp.s1 - 4.0,
+                        "{} side {side_idx}: granite curb [{c0:.2},{c1:.2}] enters curved corner return [{:.2},{:.2}]",
+                        sp.street_name,
+                        sp.s0 + 4.0,
+                        sp.s1 - 4.0
+                    );
                     assert!(
                         !intervals_overlap(&iv.driveways, c0, c1),
                         "{} side {side_idx}: granite curb [{c0:.2},{c1:.2}] overlaps driveway",

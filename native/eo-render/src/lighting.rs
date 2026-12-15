@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 28;
+pub const QUERIES_PER_FRAME: u32 = 32;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -46,8 +46,12 @@ pub const Q_CINE_CAMERA: u32 = 22;
 pub const Q_DOF: u32 = 24;
 /// Per-pixel camera & object motion blur (`motion_blur`, `--motion-blur`).
 pub const Q_MOTION_BLUR: u32 = 26;
+/// Pure-WGSL compute CMAA2 spatial anti-aliasing (`cmaa2`, `--cmaa2`).
+pub const Q_CMAA2: u32 = 28;
+/// Half-resolution ReSTIR DI / MegaLights stochastic many-light shadowing (`restir_di`, `--restir-di`).
+pub const Q_RESTIR_DI: u32 = 30;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 14] = [
+pub const PASSES: [(&str, u32); 16] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -62,6 +66,8 @@ pub const PASSES: [(&str, u32); 14] = [
     ("cine_camera", Q_CINE_CAMERA),
     ("dof", Q_DOF),
     ("motion_blur", Q_MOTION_BLUR),
+    ("cmaa2", Q_CMAA2),
+    ("restir_di", Q_RESTIR_DI),
 ];
 
 /// This frame's lighting timestamps: the set and its first slot for this frame.
@@ -445,7 +451,7 @@ mod tests {
                 assert_eq!(city.contains("fn nt_bare("), bare, "{name}: the bare ground's block follows its bit");
                 assert_eq!(city.contains("nt_bare(&s, nb_w"), bare, "{name}: the bare ground's hook follows its bit");
                 assert_eq!(city.contains("nb_w.x < 0.999"), bare, "{name}: the scans' skip follows its bit");
-                assert_eq!(city.matches("cc0_ground(&s, in.world, n, dpx, dpy);").count(), 1, "{name}: one ground-scan call either way");
+                assert_eq!(city.matches("cc0_ground(&s, in.world, n, g_dpx, g_dpy);").count(), 1, "{name}: one ground-scan call either way");
                 assert_eq!(city.contains("nt_w = nt_w * (1.0 - nb_w.x);"), bare && f.nature & look::NATURE_TURF != 0, "{name}: the turf's share joins both bits");
                 assert_eq!(city.contains("nc_w.x = nc_w.x * (1.0 - nb_w.x);"), bare && f.nature & look::NATURE_COVER != 0, "{name}: the cover's share joins both bits");
                 assert!(!city.contains("// sf:"), "{name}: no marker is left in the city shader");

@@ -194,6 +194,7 @@ pub fn plan_entry_alone(w: &PropsWorld, ei: usize) -> Vec<Prop> {
                     }
                     if w.roadway.hit(x, z, depth).is_some()
                         || w.street.streetscape_in_switchback_roadway_at(x, z, depth)
+                        || w.street.streetscape_in_switchback_terrace_at(x, z, 0.35)
                     {
                         return false;
                     }

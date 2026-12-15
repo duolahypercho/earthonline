@@ -83,6 +83,43 @@ impl Camera {
     pub fn view_proj(&self) -> Mat4 {
         self.proj() * self.view()
     }
+
+    /// Camera-relative (Relative-To-Eye) reversed-Z view-projection matrix:
+    /// rotation-only view at the origin times perspective projection + jitter,
+    /// computed in `f64` and cast to `Mat4` so shaders can project
+    /// `view_proj_rel * vec4(world - cam_pos, 1.0)` without city-scale `f32`
+    /// translation cancellation.
+    pub fn view_proj_rel(&self) -> Mat4 {
+        let f = glam::DVec3::from(self.forward()).normalize();
+        let up = if self.roll == 0.0 { glam::DVec3::Y } else { glam::DVec3::from(self.up()).normalize() };
+        let s = f.cross(up).normalize();
+        let u = s.cross(f);
+        // Right-handed look-to matrix at the origin (matching glam's look_to_rh).
+        let view = glam::DMat4::from_cols(
+            glam::DVec4::new(s.x, u.x, -f.x, 0.0),
+            glam::DVec4::new(s.y, u.y, -f.y, 0.0),
+            glam::DVec4::new(s.z, u.z, -f.z, 0.0),
+            glam::DVec4::new(0.0, 0.0, 0.0, 1.0),
+        );
+        // Right-handed DirectX reversed-Z perspective: near -> 1, far -> 0.
+        let fov = (self.fov_y_deg as f64).to_radians();
+        let h = 1.0 / (0.5 * fov).tan();
+        let w = h / (self.aspect as f64);
+        let near = self.near as f64;
+        let far = self.far as f64;
+        let r = near / (far - near);
+        let mut proj = glam::DMat4::from_cols(
+            glam::DVec4::new(w, 0.0, 0.0, 0.0),
+            glam::DVec4::new(0.0, h, 0.0, 0.0),
+            glam::DVec4::new(0.0, 0.0, r, -1.0),
+            glam::DVec4::new(0.0, 0.0, far * r, 0.0),
+        );
+        if self.jitter != [0.0; 2] {
+            let j = glam::DMat4::from_translation(glam::DVec3::new(self.jitter[0] as f64, self.jitter[1] as f64, 0.0));
+            proj = j * proj;
+        }
+        (proj * view).as_mat4()
+    }
 }
 
 /// Six normalised planes (n.xyz, d) with inside where n.p + d >= 0, extracted
@@ -150,5 +187,43 @@ mod tests {
         assert!((rolled.forward() - level.forward()).length() < 1e-6);
         assert!(rolled.right().dot(rolled.up()).abs() < 1e-6 && rolled.right().dot(rolled.forward()).abs() < 1e-6);
         assert!((rolled.right().length() - 1.0).abs() < 1e-5 && (rolled.up().length() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn view_proj_rel_matches_view_proj_and_keeps_city_scale_depth_precision() {
+        let mut c = Camera::new(Vec3::new(4850.37, 42.19, -3920.81), 0.73, -0.18, 16.0 / 9.0);
+        c.jitter = [0.0004, -0.0003];
+        let vpr = c.view_proj_rel();
+        let vp = c.view_proj();
+        // Close to origin: both paths agree to f32 precision.
+        let near_cam = Camera { eye: Vec3::new(1.5, 2.0, -3.0), ..c };
+        let p0 = Vec3::new(4.2, 1.8, -11.5);
+        let q_world = near_cam.view_proj() * p0.extend(1.0);
+        let q_rel = near_cam.view_proj_rel() * (p0 - near_cam.eye).extend(1.0);
+        assert!((q_world - q_rel).length() < 1e-4, "world={q_world} rel={q_rel}");
+
+        // Far from world origin (SF scale): evaluate against the exact f64 projection of
+        // the actual f32 vertices (Sterbenz's lemma makes `p - eye` exact when close to the
+        // camera, whereas `vp * p` loses mantissa bits cancelling ~5 km translations).
+        let fwd = c.forward();
+        let a = c.eye + fwd * 8.0;
+        let b = c.eye + fwd * 8.001;
+        let ca = vpr * (a - c.eye).extend(1.0);
+        let cb = vpr * (b - c.eye).extend(1.0);
+        let za = ca.z / ca.w;
+        let zb = cb.z / cb.w;
+        let d_f64 = |p: Vec3| -> f64 {
+            let f64_fwd = glam::DVec3::from(fwd).normalize();
+            (glam::DVec3::from(p) - glam::DVec3::from(c.eye)).dot(f64_fwd)
+        };
+        let exact = |d: f64| -> f64 { (c.near as f64) * ((c.far as f64) / d - 1.0) / ((c.far - c.near) as f64) };
+        let exact_za = exact(d_f64(a)) as f32;
+        let exact_zb = exact(d_f64(b)) as f32;
+        assert!(za > zb, "closer point must have strictly greater reversed-Z: za={za} zb={zb}");
+        let rel_err = (za - exact_za).abs().max((zb - exact_zb).abs());
+        let wa = vp * a.extend(1.0);
+        let wb = vp * b.extend(1.0);
+        let world_err = ((wa.z / wa.w) - exact_za).abs().max(((wb.z / wb.w) - exact_zb).abs());
+        assert!(rel_err < 1e-6 && rel_err < world_err, "RTE must beat world-space f32 projection: rel_err={rel_err} world_err={world_err}");
     }
 }

@@ -120,7 +120,7 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
     let grow = 1.03 * inverseSqrt(max(1.0 - (rc / md) * (rc / md), 0.25));
     let half = vec2<f32>(r, 0.5 * h * abs(up.y) + r * sqrt(max(1.0 - up.y * up.y, 0.0))) * grow;
     let p = mid + right * (c.x * half.x) + up * (c.y * half.y);
-    out.clip = frame.view_proj * vec4<f32>(p, 1.0);
+    out.clip = zstab_project(p, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
     out.world = p;
     out.centre = centre;
     out.scale = sc;
@@ -239,7 +239,11 @@ fn ti_shade(in: TiOut) -> TiLit {
     // the views' level: the pixel's footprint over a view texel
     let px = max(length(dpdx(in.world)), length(dpdy(in.world)));
     let texel = 2.0 * rr * max(max(in.scale.x, in.scale.y), in.scale.z) / TI_FRAME;
+// sf:MIP_BIAS-
     let footprint = log2(max(px / texel, 1e-4));
+// sf:MIP_BIAS+
+    let footprint = log2(max(px / texel, 1e-4)) + look.cam_fwd.w;
+// sf:end
     var lod = clamp(footprint, 0.0, f32(TI_LEVELS - 1u));
     // a pixel well outside the crown leaves before the views' reads: the heaviest view's coverage
     // where the ray meets its plane, two levels coarser (a texel there spans the parallax step's
@@ -336,11 +340,26 @@ fn ti_shade(in: TiOut) -> TiLit {
         albedo = mix(albedo, mix(albedo, TI_LEAF_CHROMA * lum, 0.5), leaf);
     }
 // sf:end
+// sf:CLUMP_SWARD+
+    // (`--clump-sward`) Harmonize distant tree impostors (woodland backdrops & hill crests)
+    // with the DSLR California olive-cypress palette and grounded inner-crown shadow depth
+    // so far trees never pop bright neon lime above the park turf.
+    var cs_ti_ao = 1.0;
+    if (leaf > 0.01) {
+        let cs_ti_l = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cs_ti_k = mix(vec3<f32>(0.76, 0.78, 0.94), vec3<f32>(0.54, 0.58, 0.82), smoothstep(0.04, 0.14, cs_ti_l));
+        albedo = mix(albedo, albedo * cs_ti_k, leaf);
+        cs_ti_ao = mix(1.0, mix(0.56, 1.0, clamp(nw.y * 0.5 + 0.5, 0.0, 1.0)), leaf);
+    }
+// sf:end
     var s: Surface;
     s.albedo = albedo;
     s.rough = mix(TI_BARK_ROUGH, select(TI_LEAF_ROUGH, TI_ARBOR_ROUGH, (flags & TI_FLAG_ARBOR) != 0u), leaf);
     s.metal = 0.0;
     s.ao = 1.0;
+// sf:CLUMP_SWARD+
+    s.ao = cs_ti_ao;
+// sf:end
     s.n = nw;
     s.alpha = 1.0;
     s.env = -1;
@@ -384,6 +403,11 @@ fn ti_shade(in: TiOut) -> TiLit {
         let irr = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, b.y * 0.5 + 0.5) + look.ambient.xyz + lk_sh(b) * env_i;
         through = tr * (e + irr) / LK_PI;
     }
+// sf:CLUMP_SWARD+
+    if (look.sun.y > 0.04) {
+        through = through * vec3<f32>(0.64, 0.60, 0.88);
+    }
+// sf:end
     var m: Material;
     m.base = vec4<f32>(1.0);
     m.emissive = vec4<f32>(through / lk_practical_gain(), 0.0);

@@ -1331,7 +1331,7 @@ impl Ui {
                 }
                 Some((Action::ResScale, _)) => {
                     self.cues |= cue::TOGGLE;
-                    let s = ((self.settings.performance.resolution_scale + dir * 0.05).clamp(0.5, 1.0) * 100.0).round() / 100.0;
+                    let s = ((self.settings.performance.resolution_scale + dir * 0.05).clamp(0.5, 2.0) * 100.0).round() / 100.0;
                     self.settings.performance.resolution_scale = s;
                     if self.settings.features.preset.is_some() {
                         self.settings.features.preset = Some("custom".into());
@@ -1511,8 +1511,8 @@ impl Ui {
             Action::ResScale => {
                 if let Some(m) = mouse {
                     let f = ((m[0] - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0) as f64;
-                    let v = 0.5 + f * 0.5;
-                    let snapped = ((v / 0.05).round() * 0.05).clamp(0.5, 1.0);
+                    let v = 0.5 + f * 1.5;
+                    let snapped = ((v / 0.05).round() * 0.05).clamp(0.5, 2.0);
                     self.settings.performance.resolution_scale = (snapped * 100.0).round() / 100.0;
                     if self.settings.features.preset.is_some() {
                         self.settings.features.preset = Some("custom".into());
@@ -1596,7 +1596,14 @@ impl Ui {
             "foliage" => self.settings.step_foliage_detail(dir, self.play_defaults),
             "fpsCap" => cycle_str(&mut self.settings.player.fps_cap, settings::FPS_CAPS),
             "antialiasing" => {
-                cycle_str(&mut self.settings.performance.antialiasing, settings::ANTIALIAS_LEVELS);
+                let cur = self.settings.effective_antialiasing(self.play_defaults);
+                let i = settings::ANTIALIAS_LEVELS.iter().position(|v| *v == cur).unwrap_or(0) as i32;
+                let next = (i + dir).rem_euclid(settings::ANTIALIAS_LEVELS.len() as i32) as usize;
+                self.settings.performance.antialiasing = settings::ANTIALIAS_LEVELS[next].to_string();
+                self.settings.features.preset = Some("custom".into());
+            }
+            "dynamicRes" => {
+                cycle_str(&mut self.settings.performance.dynamic_res, settings::DYNAMIC_RES_LEVELS);
                 if self.settings.features.preset.is_some() {
                     self.settings.features.preset = Some("custom".into());
                 }

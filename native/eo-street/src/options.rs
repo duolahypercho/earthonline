@@ -230,6 +230,12 @@ pub struct StreetOptions {
     /// retaining walls, and watertight teardrop planter terraces in `eo-streetscape`.
     /// Off by default so existing output is 100% preserved when disabled.
     pub switchback_streets: bool,
+    /// (`--real-switchbacks` / `--no-real-switchbacks`) Localized 1:1 real-world
+    /// serpentine brick/concrete switchbacks, flanking stairs, curved architectural
+    /// retaining walls, and terraced gardens activated ONLY on switchback tiles
+    /// without enabling full citywide `--streetscape`. Off by default (`medium`
+    /// pays 0.000 ms); enabled in `--play-look`.
+    pub real_switchbacks: bool,
     /// (`--urban-curb-edges`) Paved sidewalk outer edges close onto lower ground
     /// with a crisp vertical concrete `Layer::CurbFace` retaining edge instead of
     /// projecting a sloped `Layer::Verge` ramp wedge outward. Uncurbed / no-walk
@@ -386,6 +392,35 @@ pub fn set_switchback_streets(on: bool) {
 
 pub fn switchback_streets() -> bool {
     SWITCHBACK_STREETS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--real-switchbacks` / `--no-real-switchbacks` for every street world this process builds (default: false).
+static REAL_SWITCHBACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub const REAL_SWITCHBACKS_SWITCHES: &[&str] = &["--real-switchbacks", "--no-real-switchbacks"];
+
+pub fn set_real_switchbacks(on: bool) {
+    REAL_SWITCHBACKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn real_switchbacks() -> bool {
+    REAL_SWITCHBACKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn real_switchbacks_last_given(args: &[String]) -> Option<bool> {
+    let mut state = None;
+    for a in args {
+        if a == "--real-switchbacks" {
+            state = Some(true);
+        } else if a == "--no-real-switchbacks" {
+            state = Some(false);
+        }
+    }
+    state
+}
+
+pub fn set_real_switchbacks_from_args(args: &[String]) {
+    set_real_switchbacks(real_switchbacks_last_given(args).unwrap_or(false));
 }
 
 /// `--survey-parking` for every street world this process builds (as `set_tapers`).
@@ -693,8 +728,15 @@ impl StreetOptions {
                 _ => {}
             }
         }
+        if let Ok(v) = std::env::var("EO_REAL_SWITCHBACKS") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => options.real_switchbacks = true,
+                "0" | "false" | "off" | "no" => options.real_switchbacks = false,
+                _ => {}
+            }
+        }
         // Honor explicit CLI kill switches `--streetscape`, `--sidewalk-blend`,
-        // `--driveway-cuts`, `--real-paving`, and `--switchback-streets` (last flag wins).
+        // `--driveway-cuts`, `--real-paving`, `--switchback-streets`, and `--real-switchbacks` (last flag wins).
         for arg in std::env::args_os() {
             if arg == "--streetscape" {
                 options.streetscape = true;
@@ -724,6 +766,10 @@ impl StreetOptions {
                 options.switchback_streets = true;
             } else if arg == "--no-switchback-streets" {
                 options.switchback_streets = false;
+            } else if arg == "--real-switchbacks" {
+                options.real_switchbacks = true;
+            } else if arg == "--no-real-switchbacks" {
+                options.real_switchbacks = false;
             }
         }
         Ok(options)
@@ -875,6 +921,7 @@ impl StreetOptions {
             driveway_cuts: driveway_cuts(),
             real_paving: real_paving(),
             switchback_streets: switchback_streets(),
+            real_switchbacks: real_switchbacks(),
             urban_curb_edges: urban_curb_edges(),
         };
         if gutter_pan() { built.with_gutter_pan() } else { Ok(built) }
@@ -936,6 +983,7 @@ impl StreetOptions {
             (self.driveway_cuts, "driveway-cuts-v1"),
             (self.real_paving, "real-paving-v1"),
             (self.switchback_streets, "switchback-streets-v1"),
+            (self.real_switchbacks && !self.streetscape, "real-switchbacks-v1"),
             (self.urban_curb_edges, "urban-curb-edges-v1"),
         ] {
             if on {

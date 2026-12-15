@@ -247,6 +247,30 @@ pub(crate) fn night_sky_common(src: &str) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(src)
     }
 }
+/// (`--dynamic-res`) sky_common.wgsl with the uniform's `drs: vec4<f32>` (`[cur_rw, cur_rh,
+/// prev_rw, prev_rh]` at the tail of `SkyUniform`, after `glow_l`). Idempotent, and returns
+/// `Cow::Borrowed(src)` when `ShaderFeatures::drs` is false so `medium` stays byte-identical.
+pub(crate) fn drs_sky_common(src: &str) -> std::borrow::Cow<'_, str> {
+    if !crate::look::shader_features().drs || src.contains("    drs: vec4<f32>,") {
+        return std::borrow::Cow::Borrowed(src);
+    }
+    const NIGHT_TAIL: &str = "    glow_l: vec4<f32>,\n};";
+    if src.contains(NIGHT_TAIL) {
+        std::borrow::Cow::Owned(src.replacen(
+            NIGHT_TAIL,
+            "    glow_l: vec4<f32>,\n    // (`--dynamic-res`) active scene sub-rect: cur_rw, cur_rh, prev_rw, prev_rh\n    drs: vec4<f32>,\n};",
+            1,
+        ))
+    } else if src.contains(NIGHT_SKY_STRUCT_ANCHOR) {
+        std::borrow::Cow::Owned(src.replacen(
+            NIGHT_SKY_STRUCT_ANCHOR,
+            "    atmo_g: vec4<f32>,\n    glow_c: vec4<f32>,\n    glow_l: vec4<f32>,\n    // (`--dynamic-res`) active scene sub-rect: cur_rw, cur_rh, prev_rw, prev_rh\n    drs: vec4<f32>,\n};",
+            1,
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    }
+}
 /// sky_volume.wgsl's line that adds the hand-placed city glow (sky_common.wgsl `sky_city_glow`).
 pub(crate) const NIGHT_SKY_VOLUME_GLOW: &str = "        L = L + sky_city_glow(dir, eye, skyu.amb_top.w) * veil * glow_k * mix(1.0, T, 0.5);";
 /// sky_volume.wgsl's `--photoreal` deep-night darkening of the clear dome (to 6 %).
@@ -617,8 +641,9 @@ pub struct SkyOptions {
     /// clipping, anti-flicker stability, per-agent previous-frame motion, non-history wire overlays,
     /// and Tokuyoshi-Kaplanyan specular AA on curbs/walls/windows. Off by default (`medium` unchanged).
     pub taa_polish: bool,
-    /// (`--render-scale <0.5..=1.0>`) TAAU internal scene render scale (`1.0` = native / OFF;
-    /// `< 0.999` enables scaled scene render + temporal upsampling to native output). Default `1.0`.
+    /// (`--render-scale <0.5..=2.0>` / `--ssaa [1.0..=2.0]`) Internal scene render scale
+    /// (`1.0` = native / OFF; `< 0.999` enables TAAU upscaling; `> 1.001` enables gameplay SSAA
+    /// supersampling with Mitchell-Netravali downsample). Default `1.0`.
     pub render_scale: f32,
     /// (`--rcas` / `--no-rcas`) Standalone post-TAA Robust Contrast-Adaptive Sharpening in post.
     /// Off by default (`medium` unchanged).
@@ -636,6 +661,10 @@ pub struct SkyOptions {
     /// (`--bloom-karis` / `--no-bloom-karis`) Karis average firefly suppression on bloom prefilter.
     /// Off by default (`medium` unchanged).
     pub bloom_karis: bool,
+    /// (`--motion-vectors` / `--no-motion-vectors`) Analytical screen-space motion vectors for
+    /// wind-swaying foliage, falling leaves, lawn blades and sward, plus reactive TAA masks for
+    /// water waves and rain streaks. Off by default (`medium` unchanged).
+    pub motion_vectors: bool,
     /// (`--deck-sun` / `--no-deck-sun`) Beer-Lambert direct solar beam attenuation under
     /// continuous overcast cloud decks (Stephens 1978, Kasten & Czeplak 1980, CIE S 011:2003),
     /// eliminating hard direct sun shadows on overcast lawns/streets while leaving fair, clear,
@@ -651,6 +680,32 @@ pub struct SkyOptions {
     /// ~2.5 okta fair-cumulus cover, and neutral cool silvery-grey overcast stratus).
     /// Off by default (`medium` unchanged).
     pub cloud_fringe: bool,
+    /// (`--cloud-sculpt` / `--no-cloud-sculpt`) Sculpted convective cloud macro-forms with
+    /// entrained dry-air clefts, signed multi-octave cauliflower boundary relief, a world-snapped
+    /// 96x40x96 4-mip 3D radiance/multi-bounce cache (`cl_light3d`), tightened surface-shell
+    /// stepping, and 3D clear-air crepuscular cloud-shadow shafts. On by default across all modes
+    /// when `volumetric_clouds` and `clouds` are active (`--no-cloud-sculpt` / `--no-sky` disables).
+    pub cloud_sculpt: bool,
+    /// (`--spectral-sky` / `--no-spectral-sky`) 12-band broadband spectral physical sky atmosphere
+    /// (380..710 nm -> CIE 1931 XYZ -> linear sRGB), continuous civil/nautical twilight Earth
+    /// shadow and Belt of Venus with refracted solar-limb visibility, and Hillaire section 5.3
+    /// curved-horizon sky-view LUT parameterization. On by default across all modes when
+    /// `atmosphere` is active (`--no-spectral-sky` / `--no-sky` disables).
+    pub spectral_sky: bool,
+    /// (`--tsr` / `--no-tsr`) Pure-WGSL temporal super resolution / reconstruction: single-loop
+    /// jitter-aligned Blackman-Harris accumulation, per-pixel confidence & thin-detail lock, and
+    /// clean disocclusion/reactive resets. Off by default (`medium` unchanged).
+    pub tsr: bool,
+    /// (`--dynamic-res [fps]` / `--no-dynamic-res`) Zero-allocation closed-loop GPU-timed
+    /// dynamic resolution scaling target FPS (`0.0` = OFF, `20.0..=240.0` = active).
+    /// Strictly off by default everywhere.
+    pub drs_target_fps: f32,
+    /// (`--drs-min <0.5..=1.0>`) Minimum internal scale floor for dynamic resolution scaling.
+    /// Default `0.50`.
+    pub drs_min_scale: f32,
+    /// (`--cmaa2` / `--no-cmaa2`) Pure-WGSL compute CMAA2 non-temporal spatial anti-aliasing
+    /// (`cmaa2.rs` / `cmaa2.wgsl`). Strictly off by default everywhere (`0` bytes / `0` ms).
+    pub cmaa2: bool,
 }
 
 impl Default for SkyOptions {
@@ -725,9 +780,16 @@ impl Default for SkyOptions {
             dof: false,
             motion_blur: false,
             bloom_karis: false,
+            motion_vectors: false,
             deck_sun: false,
             ground_light: false,
             cloud_fringe: false,
+            cloud_sculpt: true,
+            spectral_sky: true,
+            tsr: false,
+            drs_target_fps: 0.0,
+            drs_min_scale: 0.50,
+            cmaa2: false,
         }
     }
 }
@@ -771,6 +833,8 @@ impl SkyOptions {
             weather_fx: false,
             god_rays: false,
             marine_fog: false,
+            cloud_sculpt: false,
+            spectral_sky: false,
             ..Self::default()
         }
     }
@@ -783,14 +847,17 @@ impl SkyOptions {
             || self.bloom
             || self.rain
             || self.sprites
-            || self.render_scale < 0.999
+            || (self.render_scale - 1.0).abs() > 0.001
+            || self.cmaa2
+            || self.tsr
+            || self.drs_target_fps > 0.0
             || self.dof
             || self.motion_blur
     }
     /// Whether a separate non-history post-resolve HDR target (`post_hdr`) is needed so wire overlays,
-    /// DoF, or Motion Blur operate cleanly before bloom without contaminating next frame's TAA history.
+    /// CMAA2, DoF, or Motion Blur operate cleanly before bloom without contaminating next frame's TAA history.
     pub(crate) fn needs_post_hdr(&self) -> bool {
-        self.taa_polish || self.dof || self.motion_blur || self.render_scale < 0.999
+        self.taa_polish || self.tsr || self.drs_target_fps > 0.0 || self.dof || self.motion_blur || (self.render_scale - 1.0).abs() > 0.001 || self.cmaa2
     }
     pub fn needs_volume(&self) -> bool {
         self.clouds || self.fog || self.shafts
@@ -924,7 +991,11 @@ pub struct SkyUniform {
     glow_c: [f32; 4],
     // (`--night-sky`) rgb the zenith glow over that centre in the lamps' units, w unused
     glow_l: [f32; 4],
+    // (`--dynamic-res`) active scene sub-rect: cur_rw, cur_rh, prev_rw, prev_rh; zero without DRS
+    drs: [f32; 4],
 }
+const _: () = assert!(std::mem::offset_of!(SkyUniform, drs) == std::mem::offset_of!(SkyUniform, glow_l) + 16);
+const _: () = assert!(std::mem::size_of::<SkyUniform>() == std::mem::offset_of!(SkyUniform, drs) + 16);
 
 impl SkyUniform {
     #[cfg(test)]
@@ -979,10 +1050,63 @@ pub(crate) fn resolve_source(common: &str) -> String {
     format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")))
 }
 
+/// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when
+/// `ShaderFeatures::drs` is enabled, keeping `sky_volume.wgsl` raw-valid and byte-identical when off.
+const DRS_VOLUME_DIMS_ANCHOR: &str = "    let od = vec2<i32>(textureDimensions(vol_out));\n    let hp = vec2<i32>(gid.xy);\n    if (hp.x >= od.x || hp.y >= od.y) {\n        return;\n    }\n    let dd = vec2<i32>(textureDimensions(vol_depth));\n    // the depth texel this volume texel stands for (full or half resolution)\n    let sc = max(dd.x / max(od.x, 1), 1);";
+const DRS_VOLUME_DIMS_PATCH: &str = "    let od_alloc = vec2<i32>(textureDimensions(vol_out));\n    let dd_alloc = vec2<i32>(textureDimensions(vol_depth));\n    let sc_alloc = max(dd_alloc.x / max(od_alloc.x, 1), 1);\n    let dd = select(dd_alloc, clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), dd_alloc), skyu.drs.x > 0.5);\n    let od = select(od_alloc, clamp(max(dd / sc_alloc, vec2<i32>(1)), vec2<i32>(1), od_alloc), skyu.drs.x > 0.5);\n    let hp = vec2<i32>(gid.xy);\n    if (hp.x >= od.x || hp.y >= od.y) {\n        return;\n    }\n    // the depth texel this volume texel stands for (full or half resolution)\n    let sc = max(dd.x / max(od.x, 1), 1);";
+const DRS_VOLUME_PREV_ANCHOR: &str = "                let pd = vec2<i32>(textureDimensions(vol_prevz));\n                let hz = textureLoad(vol_prevz, clamp(vec2<i32>(puv * vec2<f32>(pd)), vec2<i32>(0), pd - 1), 0).r;\n                let same = select(hz >= 0.0 && abs(hz - dist) < 0.05 * dist + 1.0, hz < 0.0, d <= 0.0);\n                if (same) {\n                    let h = textureSampleLevel(vol_prev, vol_lin, puv, 0.0);";
+const DRS_VOLUME_PREV_PATCH: &str = "                let pd_alloc = vec2<i32>(textureDimensions(vol_prevz));\n                let pd = select(pd_alloc, clamp(max(vec2<i32>(skyu.drs.zw) / sc_alloc, vec2<i32>(1)), vec2<i32>(1), pd_alloc), skyu.drs.z > 0.5);\n                let hz = textureLoad(vol_prevz, clamp(vec2<i32>(puv * vec2<f32>(pd)), vec2<i32>(0), pd - 1), 0).r;\n                let same = select(hz >= 0.0 && abs(hz - dist) < 0.05 * dist + 1.0, hz < 0.0, d <= 0.0);\n                if (same) {\n                    let h = textureSampleLevel(vol_prev, vol_lin, drs_clamp_uv(puv, vec2<f32>(pd), vec2<f32>(pd_alloc)), 0.0);";
+
+pub(crate) fn drs_volume(vol_src: &str) -> std::borrow::Cow<'_, str> {
+    if !crate::look::shader_features().drs {
+        return std::borrow::Cow::Borrowed(vol_src);
+    }
+    debug_assert!(vol_src.contains(DRS_VOLUME_DIMS_ANCHOR), "sky_volume.wgsl missing DRS dims anchor");
+    debug_assert!(vol_src.contains(DRS_VOLUME_PREV_ANCHOR), "sky_volume.wgsl missing DRS prev anchor");
+    std::borrow::Cow::Owned(
+        vol_src
+            .replacen(DRS_VOLUME_DIMS_ANCHOR, DRS_VOLUME_DIMS_PATCH, 1)
+            .replacen(DRS_VOLUME_PREV_ANCHOR, DRS_VOLUME_PREV_PATCH, 1),
+    )
+}
+
+/// (`--motion-vectors`) Reactive mask for falling rain streaks in `sky-velocity`.
+/// Appended to `sky_fx.wgsl` only when `ShaderFeatures::motion_vectors` is enabled so
+/// `sky_fx.wgsl` keeps `--lamp-ownership` as its sole `// sf:` switch block.
+const RAIN_VEL_FS_WGSL: &str = r#"
+/// (`--motion-vectors`) Reactive mask for falling rain streaks in `sky-velocity`.
+/// Reuses `rain_vs` and writes `2000.0 + reactive * 1000.0` so TAA drops stale history on
+/// streaks while `motion_blur.wgsl` (`abs(v.x) < 1000.0`) ignores them.
+@fragment
+fn rain_vel_fs(in: FxOut) -> @location(0) vec4<f32> {
+    if (skyu.taa.w <= 0.0005 && (u32(look.fog_color.w + 0.5) & 256u) == 0u) {
+        discard;
+    }
+    let e = max(1.0 - abs(in.uv.x), 0.0);
+    let vc_on = sky_vol_clouds_on(skyu.cirrus);
+    let edge = select(e, e * e, vc_on);
+    let tip = max(1.0 - in.uv.y * in.uv.y, 0.0);
+    let along = select(0.6 + 0.4 * (1.0 - abs(in.uv.y)), tip * (0.65 + 0.35 * clamp(-in.uv.y, 0.0, 1.0)), vc_on);
+    let a = in.color.w * edge * along;
+    if (a < 0.015) {
+        discard;
+    }
+    let reactive = clamp(a * 4.5, 0.25, 0.95);
+    return vec4<f32>(2000.0 + reactive * 1000.0, 0.0, 0.0, 1.0);
+}
+"#;
+
+pub(crate) fn fx_source(common: &str) -> String {
+    let mv = if crate::look::shader_features().motion_vectors { RAIN_VEL_FS_WGSL } else { "" };
+    format!("{common}\n{}{mv}", crate::look::sf_select(crate::wgsl!("sky_fx.wgsl")))
+}
+
 /// The volume's source after the common look source: sky_volume.wgsl up to its noise module,
 /// the clouds (sky_clouds.wgsl), and (`--night-sky`) the switch's glow and night_sky.wgsl.
 pub(crate) fn volume_source(common: &str, vol_src: &str) -> String {
-    format!("{common}\n{}\n{}{}", night_sky_volume(vol_src), crate::wgsl!("sky_clouds.wgsl"), night_sky_wgsl())
+    let vol = night_sky_volume(vol_src);
+    let vol = drs_volume(&vol);
+    format!("{common}\n{vol}\n{}{}", crate::wgsl!("sky_clouds.wgsl"), night_sky_wgsl())
 }
 
 /// The aerial-perspective volume: texels (azimuth about the sun, elevation, distance) and reach.
@@ -1120,8 +1244,11 @@ struct Targets {
     full: [wgpu::TextureView; 2],
     fullz: [wgpu::TextureView; 2],
     hist: [wgpu::TextureView; 2],
+    /// (`--tsr`) Per-pixel temporal confidence (R) and thin-detail lock (G) ping-pong targets
+    /// (`Rg8Unorm`, native `out_size`). `None` when `!tsr_compiled` (zero VRAM on `medium`).
+    tsr_conf: Option<[wgpu::TextureView; 2]>,
     /// Non-history native-res resolved HDR output (copied from `hist[parity]` after `sky-resolve`
-    /// when `taa_polish`/`dof`/`motion_blur`/TAAU is active; `None` on `medium` for zero VRAM cost).
+    /// when `taa_polish`/`tsr`/`drs`/`dof`/`motion_blur`/TAAU is active; `None` on `medium` for zero VRAM cost).
     post_hdr: Option<wgpu::TextureView>,
     vel: wgpu::TextureView,
     _mips: Vec<wgpu::TextureView>,
@@ -1237,6 +1364,10 @@ struct State {
     history_valid: bool,
     /// Which history texture the coming resolve writes.
     parity: usize,
+    /// (`--dynamic-res`) Current and previous frame active scene sub-rect `(rw, rh)` inside the
+    /// fixed `out_size` scene targets (`(0, 0)` when unset -> falls back to `out_size`).
+    cur_render_size: (u32, u32),
+    prev_render_size: (u32, u32),
     adapt: eo_sky::night::Adaptation,
     /// the forward the meter last metered (a turn of more than ~30 deg snaps the adaptation, as a cut does).
     meter_fwd: Option<glam::Vec3>,
@@ -1339,6 +1470,10 @@ struct State {
     /// Sun direction when `cl_refl` last did a full refresh (~1.5 deg threshold).
     prev_refl_sun: Option<[f32; 3]>,
     refl_full_refresh: bool,
+    /// 2 km snapped XZ origin and sun direction for the 3D cloud radiance cache (`--cloud-sculpt`).
+    prev_rad_origin: Option<[f32; 2]>,
+    prev_rad_sun: Option<[f32; 3]>,
+    rad_full_refresh: bool,
     /// (lighting, `--light-shadows`) the street lamps in SF's 3000 K LED colour
     /// (`eo_sky::lights::led_street_lamp_color`): the gather's lamps, their
     /// luminaires and the city's glow. Off: the JS role's 0xffc46a, as before.
@@ -1411,6 +1546,10 @@ pub struct SkyGpu {
     atmo_pipes: [wgpu::ComputePipeline; 3],
     atmo_bgs: [wgpu::BindGroup; 3],
     atmo_sizes: [(u32, u32); 3],
+    // (`--spectral-sky`) 12-band column airmass (256x64) and ping-pong packed spectral multi-scattering (96x32)
+    atmo_spec_pipes: [wgpu::ComputePipeline; 3],
+    atmo_spec_bgs: [wgpu::BindGroup; 6],
+    ap_spec_bg: wgpu::BindGroup,
     /// the aerial-perspective volume (in-scattered light, transmittance) and its pass
     ap_views: [wgpu::TextureView; 2],
     ap_pipe: wgpu::ComputePipeline,
@@ -1483,6 +1622,8 @@ pub struct SkyGpu {
     /// (`--look cinematic`, stage L1) the lamp glare (sky_fx.wgsl `glare_vs`), with SF_CINEMATIC compiled in.
     glare_pipe: Option<wgpu::RenderPipeline>,
     rain_pipe: wgpu::RenderPipeline,
+    /// (`--motion-vectors`) rain reactive-mask pipeline into `sky-velocity` (`sky_fx.wgsl::rain_vel_fs`).
+    rain_vel_pipe: Option<wgpu::RenderPipeline>,
     /// A 1 x 1 stand-in for the previous frame before there is one.
     pub(crate) dummy_hist: wgpu::TextureView,
     /// (lighting, `--lit-fog`) the resolve's lit fog bindings 10 and 11 while
@@ -1509,6 +1650,10 @@ pub struct SkyGpu {
     pub bytes: u64,
     /// (`--screen-reflect`) the histories' mip chain's pipelines (sky_reflect.rs), with SF_SCREEN_REFLECT compiled in.
     reflect: Option<crate::sky_reflect::ReflectPyramid>,
+    /// Whether `SF_TSR` was compiled into `resolve_pipe` / `resolve_bgl` at construction.
+    tsr_compiled: bool,
+    /// Whether `SF_DRS` was compiled into this `SkyGpu`'s shaders at construction.
+    drs_compiled: bool,
 }
 
 fn tex(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureView {
@@ -1538,7 +1683,7 @@ fn make_post_hdr(device: &wgpu::Device, size: (u32, u32), format: wgpu::TextureF
 }
 
 /// Halton jitter cycle length scaled for TAAU (`ceil(8 / scale^2)`, clamped `8..=32`;
-/// exact `8` when `render_scale >= 0.999` so native / `medium` is bit-identical).
+/// exact `8` when `render_scale >= 0.999` so native / SSAA / `medium` keeps standard phase count).
 pub(crate) fn taau_halton_phases(render_scale: f32) -> u32 {
     let s = render_scale.clamp(0.5, 1.0);
     if s < 0.999 {
@@ -1860,6 +2005,8 @@ impl SkyGpu {
                 // (`--volumetric-clouds`) high-definition detail 3D noise and meteorological weather map
                 entry(23, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
                 entry(24, cs, t2(true)),
+                // (`--cloud-sculpt`) world-snapped 96x40x96 4-mip 3D cloud radiance & multi-bounce cache
+                entry(28, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
             ],
         });
         let atmo_src = crate::wgsl!("sky_atmo.wgsl");
@@ -1916,6 +2063,54 @@ impl SkyGpu {
             })
         };
         let atmo_bgs = [atmo_bg(0, &dummy_view, &dummy_view), atmo_bg(1, &atmo_views[0], &dummy_view), atmo_bg(2, &atmo_views[0], &atmo_views[1])];
+        // (`--spectral-sky`) Three internal 2D LUTs reusing `atmo_bgl` / `ap_bgl` (176 KB total):
+        // 0: 256x64 Rayleigh/Mie/Ozone column airmass; 1 & 2: 96x32 ping-pong packed 3x32 12-band multi-scattering.
+        let atmo_spec_tex: Vec<wgpu::Texture> = [
+            ("sky-atmo-airmass", (256u32, 64u32)),
+            ("sky-atmo-ms-spec", (96u32, 32u32)),
+            ("sky-atmo-ms-spec-tmp", (96u32, 32u32)),
+        ]
+            .iter()
+            .map(|(l, s)| {
+                d.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(l),
+                    size: wgpu::Extent3d { width: s.0, height: s.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            })
+            .collect();
+        let atmo_spec_views: [wgpu::TextureView; 3] = std::array::from_fn(|i| atmo_spec_tex[i].create_view(&Default::default()));
+        let atmo_spec_pipes = [
+            compute("sky_atmo_airmass", &al, &am, "at_airmass_main"),
+            compute("sky_atmo_ms_spec", &al, &am, "at_ms_spec_main"),
+            compute("sky_atmo_ms_spec_bounce", &al, &am, "at_ms_spec_bounce_main"),
+        ];
+        let atmo_spec_bg = |out_view: &wgpu::TextureView, tr: &wgpu::TextureView, ms: &wgpu::TextureView| {
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sky-atmo-spec-bg"),
+                layout: &atmo_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(out_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(tr) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(ms) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&lin) },
+                ],
+            })
+        };
+        let atmo_spec_bgs = [
+            atmo_spec_bg(&atmo_spec_views[0], &dummy_view, &dummy_view),          // 0: airmass out
+            atmo_spec_bg(&atmo_views[0], &atmo_spec_views[0], &dummy_view),       // 1: RGB transmittance out
+            atmo_spec_bg(&atmo_spec_views[2], &atmo_spec_views[0], &dummy_view),  // 2: pass 1 L_2 -> ms_tmp
+            atmo_spec_bg(&atmo_spec_views[1], &atmo_spec_views[0], &atmo_spec_views[2]), // 3: bounce ms_tmp -> ms
+            atmo_spec_bg(&atmo_spec_views[2], &atmo_spec_views[0], &atmo_spec_views[1]), // 4: bounce ms -> ms_tmp
+            atmo_spec_bg(&atmo_views[2], &atmo_spec_views[0], &atmo_spec_views[1]),      // 5: sky-view out
+        ];
         // the aerial-perspective volume (sky_atmo_luts.wgsl `at_ap_main`): two 3D tables, written
         // after the sky view from the same transmittance and multiple-scattering tables.
         let ap_tex: Vec<wgpu::Texture> = ["sky-ap-inscatter", "sky-ap-transmittance"]
@@ -1951,6 +2146,18 @@ impl SkyGpu {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&ap_views[1]) },
             ],
         });
+        let ap_spec_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky-ap-spec-bg"),
+            layout: &ap_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&atmo_spec_views[0]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&atmo_spec_views[1]) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&lin) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&ap_views[0]) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&ap_views[1]) },
+            ],
+        });
         let ap_pipe = compute("sky_atmo_ap", &layout("sky-ap-layout", &ap_bgl), &am, "at_ap_main");
         let volume_pipe = compute("sky_volume", &layout("sky-volume-layout", &volume_bgl), &vm, "vol_main");
         // the cloud noise, blue noise and cloud-shadow map (the shadow pass is the volume module's `cl_shadow_main`)
@@ -1971,36 +2178,50 @@ impl SkyGpu {
                 entry(9, cs, samp),
             ],
         });
-        let rcm = module("sky_recon.wgsl", format!("{common}\n{}", crate::wgsl!("sky_recon.wgsl")));
+        let rcm = module("sky_recon.wgsl", format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_recon.wgsl"))));
         let recon_pipe = compute("sky_recon", &layout("sky-recon-layout", &recon_bgl), &rcm, "rc_main");
 
         // Resolve.
+        let tsr_compiled = sf_init.tsr;
+        let drs_compiled = sf_init.drs;
+        let mut resolve_entries = vec![
+            entry(0, fs, ubuf),
+            entry(1, fs, ubuf),
+            entry(2, fs, t2(false)),
+            entry(3, fs, depth2),
+            entry(4, fs, t2(false)),
+            entry(5, fs, t2(false)),
+            entry(6, fs, t2(true)),
+            entry(7, fs, t2(false)),
+            entry(8, fs, samp),
+            // the atmosphere's transmittance table (the sun's disc colour)
+            entry(9, fs, t2(true)),
+            // (lighting, `--lit-fog`) the lit fog's integrated volume and its state word
+            entry(10, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
+            entry(11, fs, sbuf(true)),
+            // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection
+            // (`set_glass_reproject`; 1 x 1 stand-ins without them, unread without the feature)
+            entry(12, fs, t2(false)),
+            entry(13, fs, t2(false)),
+            // (`--glass-reproject`) the transparent panes' mirror-image distances (lib.rs `GlassHit`)
+            entry(14, fs, t2(false)),
+        ];
+        if tsr_compiled {
+            // (`--tsr`) previous frame's per-pixel temporal confidence (R) & thin-detail lock (G)
+            resolve_entries.push(entry(15, fs, t2(true)));
+        }
         let resolve_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky-resolve-bgl"),
-            entries: &[
-                entry(0, fs, ubuf),
-                entry(1, fs, ubuf),
-                entry(2, fs, t2(false)),
-                entry(3, fs, depth2),
-                entry(4, fs, t2(false)),
-                entry(5, fs, t2(false)),
-                entry(6, fs, t2(true)),
-                entry(7, fs, t2(false)),
-                entry(8, fs, samp),
-                // the atmosphere's transmittance table (the sun's disc colour)
-                entry(9, fs, t2(true)),
-                // (lighting, `--lit-fog`) the lit fog's integrated volume and its state word
-                entry(10, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
-                entry(11, fs, sbuf(true)),
-                // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection
-                // (`set_glass_reproject`; 1 x 1 stand-ins without them, unread without the feature)
-                entry(12, fs, t2(false)),
-                entry(13, fs, t2(false)),
-                // (`--glass-reproject`) the transparent panes' mirror-image distances (lib.rs `GlassHit`)
-                entry(14, fs, t2(false)),
-            ],
+            entries: &resolve_entries,
         });
         let rm = module("sky_resolve.wgsl", resolve_source(&common));
+        let resolve_targets_tsr = [
+            Some(wgpu::ColorTargetState { format: init.hdr_format, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+            Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rg8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+        ];
+        let resolve_targets_std = [
+            Some(wgpu::ColorTargetState { format: init.hdr_format, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+        ];
         let resolve_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky-resolve"),
             layout: Some(&layout("sky-resolve-layout", &resolve_bgl)),
@@ -2010,9 +2231,9 @@ impl SkyGpu {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &rm,
-                entry_point: Some("resolve_fs"),
+                entry_point: Some(if tsr_compiled { "resolve_fs_tsr" } else { "resolve_fs" }),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: init.hdr_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: if tsr_compiled { &resolve_targets_tsr } else { &resolve_targets_std },
             }),
             multiview_mask: None,
             cache: None,
@@ -2061,7 +2282,7 @@ impl SkyGpu {
             ],
         });
         // (`--lamp-ownership` is the file's one switch block: cut out, the text is as it was.)
-        let fm = module("sky_fx.wgsl", format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_fx.wgsl"))));
+        let fm = module("sky_fx.wgsl", fx_source(&common));
         let fl = layout("sky-fx-layout", &fx_bgl);
         let fx_pipe = |label: &str, vs: &str, fsn: &str, blend: wgpu::BlendState| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2092,6 +2313,30 @@ impl SkyGpu {
         let glitter_pipe = fx_pipe("sky-glitter", "glitter_vs", "glitter_fs", wgpu::BlendState { color: add, alpha: add });
         let pre = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let rain_pipe = fx_pipe("sky-rain", "rain_vs", "rain_fs", wgpu::BlendState { color: pre, alpha: pre });
+        let rain_vel_pipe = crate::look::shader_features().motion_vectors.then(|| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sky-rain-vel"),
+                layout: Some(&fl),
+                vertex: wgpu::VertexState { module: &fm, entry_point: Some("rain_vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: init.depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &fm,
+                    entry_point: Some("rain_vel_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: VEL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         // (`--look cinematic`, stage L1) the lamp glare, only with the look compiled in.
         let glare_pipe = crate::look::shader_features().cinematic.then(|| fx_pipe("sky-glare", "glare_vs", "glare_fs", wgpu::BlendState { color: add, alpha: add }));
         let dummy_hist = tex(d, "sky-hist-stand-in", (1, 1), init.hdr_format, wgpu::TextureUsages::TEXTURE_BINDING);
@@ -2172,6 +2417,9 @@ impl SkyGpu {
             atmo_pipes,
             atmo_bgs,
             atmo_sizes,
+            atmo_spec_pipes,
+            atmo_spec_bgs,
+            ap_spec_bg,
             ap_views,
             ap_pipe,
             ap_bg,
@@ -2186,6 +2434,7 @@ impl SkyGpu {
             glitter_pipe,
             glare_pipe,
             rain_pipe,
+            rain_vel_pipe,
             dummy_hist,
             lit_fog_stand_in,
             lit_fog_bind: Mutex::new((0, None)),
@@ -2205,6 +2454,8 @@ impl SkyGpu {
                 prev_jitter: [0.0; 2],
                 history_valid: false,
                 parity: 0,
+                cur_render_size: (0, 0),
+                prev_render_size: (0, 0),
                 adapt: Default::default(),
                 meter_fwd: None,
                 meter_snap_after: None,
@@ -2257,6 +2508,9 @@ impl SkyGpu {
                 shadow_full_refresh: false,
                 prev_refl_sun: None,
                 refl_full_refresh: false,
+                prev_rad_origin: None,
+                prev_rad_sun: None,
+                rad_full_refresh: false,
                 led: false,
                 photo: 0,
                 shops: None,
@@ -2266,6 +2520,8 @@ impl SkyGpu {
             }),
             bytes,
             reflect: crate::look::shader_features().screen_reflect.then(|| crate::sky_reflect::ReflectPyramid::new(d)),
+            tsr_compiled,
+            drs_compiled,
         }
     }
 
@@ -2510,6 +2766,7 @@ impl SkyGpu {
         if prev.no_sky_portal && !cur.no_sky_portal {
             s.shadow_full_refresh = true;
             s.refl_full_refresh = true;
+            s.rad_full_refresh = true;
         }
         s.ug_frame = cur;
         (prev, cur)
@@ -2935,14 +3192,43 @@ impl SkyGpu {
         if s.opts.taa && s.depth_ok { s.jitter } else { [0.0; 2] }
     }
 
+    /// (`--dynamic-res`) Record the active scene sub-rect `(rw, rh)` for the current frame.
+    /// Quantized even; call before `begin_frame` / `update` so jitter, `skyu.drs`, and scene
+    /// dispatches/viewports match frame N synchronously.
+    pub fn set_active_render_size(&self, active: (u32, u32)) {
+        let mut s = self.state.lock().unwrap();
+        s.cur_render_size = if active.0 > 0 && active.1 > 0 {
+            ((active.0 & !1).max(2), (active.1 & !1).max(2))
+        } else {
+            (0, 0)
+        };
+    }
+
+    /// (`--tsr`) Per-pixel temporal confidence (R) & thin-detail lock (G) texture view for
+    /// parity `p` (`None` when `SF_TSR` was not compiled in or before targets exist).
+    pub fn tsr_conf_view(&self, p: usize) -> Option<wgpu::TextureView> {
+        self.targets.lock().unwrap().as_ref().and_then(|t| t.tsr_conf.as_ref().map(|c| c[p].clone()))
+    }
+
     /// Advance the frame: the jitter for the coming frame (call before the camera is used).
-    /// Pass the scaled render resolution `(rw, rh)` when TAAU (`render_scale < 0.999`) is active.
+    /// Pass the scaled render resolution `(rw, rh)` when TAAU (`render_scale < 0.999`) or DRS is active.
     pub(crate) fn begin_frame(&self, render_size: (u32, u32)) {
         let mut s = self.state.lock().unwrap();
         s.prev_jitter = s.jitter;
-        let phases = taau_halton_phases(s.opts.render_scale);
+        let active = if self.drs_compiled && s.opts.drs_target_fps > 0.0 && s.cur_render_size.0 > 0 && s.cur_render_size.1 > 0 {
+            s.cur_render_size
+        } else {
+            render_size
+        };
+        let phases = if self.drs_compiled && s.opts.drs_target_fps > 0.0 {
+            taau_halton_phases(s.opts.drs_min_scale.clamp(0.5, 1.0)).max(16)
+        } else if self.tsr_compiled && s.opts.tsr && s.opts.render_scale >= 0.999 {
+            16
+        } else {
+            taau_halton_phases(s.opts.render_scale)
+        };
         let i = s.frame % phases + 1;
-        let (w, h) = (render_size.0.max(1) as f32, render_size.1.max(1) as f32);
+        let (w, h) = (active.0.max(1) as f32, active.1.max(1) as f32);
         s.jitter = [(halton(i, 2) - 0.5) * 2.0 / w, (halton(i, 3) - 0.5) * 2.0 / h];
     }
 
@@ -3330,7 +3616,19 @@ impl SkyGpu {
                 let c = eo_look::atmosphere::Atmosphere::coastal_clear();
                 let dens = eo_sky::frame::daylight_density(w);
                 let c = eo_look::atmosphere::Atmosphere { aerosol_scat: c.aerosol_scat * dens, aerosol_abs: c.aerosol_abs * dens, ..c };
-                eo_look::atmosphere::Atmosphere::lerp(&legacy, &c, d.weight.clamp(0.0, 1.0))
+                let w_air = if o.spectral_sky {
+                    d.weight.clamp(0.0, 1.0).max(eo_look::math::smoothstep(-10.0, -6.0, m.sun.altitude_deg))
+                } else {
+                    d.weight.clamp(0.0, 1.0)
+                };
+                eo_look::atmosphere::Atmosphere::lerp(&legacy, &c, w_air)
+            }
+            None if o.spectral_sky && o.phys_sky && m.sun.altitude_deg > -10.0 => {
+                let c = eo_look::atmosphere::Atmosphere::coastal_clear();
+                let dens = eo_sky::frame::daylight_density(w);
+                let c = eo_look::atmosphere::Atmosphere { aerosol_scat: c.aerosol_scat * dens, aerosol_abs: c.aerosol_abs * dens, ..c };
+                let w_air = eo_look::math::smoothstep(-10.0, -6.0, m.sun.altitude_deg);
+                eo_look::atmosphere::Atmosphere::lerp(&legacy, &c, w_air)
             }
             None => legacy,
         };
@@ -3388,7 +3686,14 @@ impl SkyGpu {
         } else {
             atmo_g
         };
-        s.atmo_medium =[[atmo_m[0], atmo_m[1], atmo_m[2], 0.0], atmo_s, atmo_r, atmo_o, atmo_g];
+        // (`--spectral-sky`) w's bit 32: 12-band spectral LUTs + curved-horizon + twilight optics.
+        let atmo_g = if o.spectral_sky && o.atmosphere {
+            [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + 32.0]
+        } else {
+            atmo_g
+        };
+        let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
+        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key], atmo_s, atmo_r, atmo_o, atmo_g];
         let atmo_r0 = 6360.0_f32 + cam.eye.y.max(1.0) * 0.001_f32;
         s.atmo_view_key = Some((s.atmo_medium, [(m.sun.x as f32).to_bits(), (m.sun.y as f32).to_bits(), (m.sun.z as f32).to_bits()], atmo_r0.to_bits()));
         // (`--haze-medium`) how much the cinematic haze is the tables' medium: the physical
@@ -3402,10 +3707,11 @@ impl SkyGpu {
         let right = cam.right();
         let up = right.cross(fwd);
         let haze_sigma = if o.shafts { (3.912 / 30000.0) * (1.0 + 8.0 * w.profile.haze) } else { 0.0 };
+        let is_snow = w.kind == eo_sky::Kind::Snow;
         let rate = w.rain_mm_h;
-        let fall = (3.5 + 1.9 * (1.0 + rate).ln()).clamp(3.5, 9.5);
-        let live_near = 0.1 + 0.9 * (rate / 25.0).sqrt();
-        let live_far = ((rate - 1.5) / 18.0).clamp(0.0, 1.0);
+        let fall = if is_snow { 1.35 } else { (3.5 + 1.9 * (1.0 + rate).ln()).clamp(3.5, 9.5) };
+        let live_near = if is_snow { 0.86 } else { 0.1 + 0.9 * (rate / 25.0).sqrt() };
+        let live_far = if is_snow { 0.72 } else { ((rate - 1.5) / 18.0).clamp(0.0, 1.0) };
         // (`--look cinematic`, stage L1) the look's bloom (eo-look `cinematic::grade`): a lower,
         // softer threshold, a higher ceiling, the levels' weights summing to the share the
         // cinematic post pass takes off each pixel (energy kept); over the photo finish's too
@@ -3494,6 +3800,20 @@ impl SkyGpu {
             s.refl_full_refresh = true;
             s.prev_refl_sun = Some(sun_d);
         }
+        if o.cloud_sculpt && o.volumetric_clouds {
+            let rad_origin = [((cam.eye.x / 2000.0 + 0.5).floor()) * 2000.0, ((cam.eye.z / 2000.0 + 0.5).floor()) * 2000.0];
+            let rad_moved = s.prev_rad_origin != Some(rad_origin)
+                || s.prev_rad_sun.is_none_or(|p| p[0] * sun_d[0] + p[1] * sun_d[1] + p[2] * sun_d[2] < 0.999_85);
+            if cut || rad_moved {
+                s.rad_full_refresh = true;
+                s.prev_rad_origin = Some(rad_origin);
+                s.prev_rad_sun = Some(sun_d);
+            }
+        } else {
+            s.prev_rad_origin = None;
+            s.prev_rad_sun = None;
+            s.rad_full_refresh = false;
+        }
         let (eff_wetness, eff_puddle) = match o.wet_override {
             Some(v) => {
                 let v = (v as f64).clamp(0.0, 1.0);
@@ -3520,6 +3840,21 @@ impl SkyGpu {
             }
             None => ([0.0; 4], [0.0; 4]),
         };
+        let drs = if self.drs_compiled && o.drs_target_fps > 0.0 {
+            let cur = if s.cur_render_size.0 > 0 && s.cur_render_size.1 > 0 {
+                (s.cur_render_size.0.min(out_size.0).max(1), s.cur_render_size.1.min(out_size.1).max(1))
+            } else {
+                out_size
+            };
+            let prev = if cut || !s.history_valid || s.prev_render_size.0 == 0 || s.prev_render_size.1 == 0 {
+                cur
+            } else {
+                (s.prev_render_size.0.min(out_size.0).max(1), s.prev_render_size.1.min(out_size.1).max(1))
+            };
+            [cur.0 as f32, cur.1 as f32, prev.0 as f32, prev.1 as f32]
+        } else {
+            [0.0; 4]
+        };
         let mut u = SkyUniform {
             vp: vp.to_cols_array_2d(),
             prev_vp: prev_vp.to_cols_array_2d(),
@@ -3543,7 +3878,7 @@ impl SkyGpu {
             amb_top: v4(amb_top, glow),
             amb_base: v4(amb_base, o.cloud_steps() as f64),
             wet: [if o.wet { eff_wetness as f32 } else { 0.0 }, eff_puddle as f32, if o.rain || o.wet { rate as f32 } else { 0.0 }, (world_s % 3600.0) as f32],
-            rain: [live_near as f32, live_far as f32, fall as f32, 0.3], // streak strength 0.62 -> 0.3 (opaque white rods)
+            rain: [live_near as f32, live_far as f32, fall as f32, if is_snow { -0.3 } else { 0.3 }], // negative w signals explicit `--weather snow` without colliding with `flags.x` bits
             wind: {
                 // what runs on the clock takes the sustained wind (`clock_wind`)
                 let (wind, gust) = clock_wind(&o, w);
@@ -3555,7 +3890,20 @@ impl SkyGpu {
             cam_right: right.extend(if !o.marine_fog { 0.0 } else if w.kind == eo_sky::Kind::Marine { 2.0 } else { 1.0 }).to_array(),
             cam_up: up.extend(porch_lens).to_array(),
             night: [lamps_on as f32, terms.dusk as f32, terms.nightness as f32, veh as f32],
-            moon: v4(moon.dir, if o.moon_stars { terms.moon_disc } else { 0.0 }),
+            moon: v4(
+                moon.dir,
+                if o.moon_stars {
+                    if o.spectral_sky {
+                        eo_sky::moon::FULL_RADIANCE
+                            * eo_sky::moon::disc_factor(moon.phase_angle_deg)
+                            * eo_look::math::smoothstep(-1.1, -0.2, moon.altitude_deg)
+                    } else {
+                        terms.moon_disc
+                    }
+                } else {
+                    0.0
+                },
+            ),
             // (`--night-sky`) x the scale at which a star's drawn core carries its own flux
             stars: [if o.moon_stars { if ns_on { (terms.star_level * eo_sky::night_sky::star_flux_scale(lamp_k)) as f32 } else { terms.star_level as f32 } } else { 0.0 }, (f.hour * 15.041 * std::f64::consts::PI / 180.0) as f32, moon.illuminated as f32, if moon.waxing { 1.0 } else { 0.0 }],
             // (`--look cinematic`: z the lamp glare's angle, rad; the default's z 1 is read by nothing)
@@ -3614,14 +3962,17 @@ impl SkyGpu {
             atmo_g,
             cirrus: {
                 let c = decks.cirrus();
-                // (`--cloud-fringe`, `--ground-light`) z encodes (volumetric_clouds, cloud_fringe)
-                // and w encodes (weather_fx, ground_light) preserving `> 0.5` for existing checks:
-                // 0.0/1.0 when off, -1.0/2.0 when on.
-                let z_flag = match (o.volumetric_clouds, o.cloud_fringe) {
-                    (false, false) => 0.0,
-                    (true, false) => 1.0,
-                    (false, true) => -1.0,
-                    (true, true) => 2.0,
+                // (`--cloud-fringe`, `--cloud-sculpt`, `--ground-light`) z encodes
+                // (volumetric_clouds, cloud_fringe, cloud_sculpt) and w encodes
+                // (weather_fx, ground_light), preserving `> 0.5` for `sky_vol_clouds_on`:
+                // 0/1/-1/2 when cloud_sculpt is off, 3/4 when cloud_sculpt is on.
+                let z_flag = match (o.volumetric_clouds, o.cloud_fringe, o.cloud_sculpt) {
+                    (false, false, _) => 0.0,
+                    (false, true, _) => -1.0,
+                    (true, false, false) => 1.0,
+                    (true, true, false) => 2.0,
+                    (true, false, true) => 3.0,
+                    (true, true, true) => 4.0,
                 };
                 let w_flag = match (o.weather_fx, o.ground_light) {
                     (false, false) => 0.0,
@@ -3638,6 +3989,7 @@ impl SkyGpu {
             spare: lamp_map_spare(lamp_k, lamps_on, s.led, o.deck_sun),
             glow_c,
             glow_l,
+            drs,
         };
         if bore_open_loop.is_some() || s.portal_meter.lift_ev > 0.0 {
             if camera_on(&o) && crate::structures::portal_exposure_enabled() {
@@ -3753,6 +4105,14 @@ impl SkyGpu {
         }
         s.prev_vp = Some(vp);
         s.prev_eye = cam.eye;
+        if self.drs_compiled && o.drs_target_fps > 0.0 {
+            let cur = if s.cur_render_size.0 > 0 && s.cur_render_size.1 > 0 {
+                (s.cur_render_size.0.min(out_size.0).max(1), s.cur_render_size.1.min(out_size.1).max(1))
+            } else {
+                out_size
+            };
+            s.prev_render_size = cur;
+        }
         exposure
     }
 
@@ -3901,12 +4261,25 @@ impl SkyGpu {
         self.ensure_targets_scaled(size, size, hdr_format)
     }
 
-    /// Size-dependent targets for TAAU (`render_size <= out_size`): volume, recon, and velocity
-    /// live at `render_size` while history, non-history `post_hdr`, reflect pyramid, and bloom
-    /// live at native `out_size`. Returns whether targets were (re)created.
+    /// Size-dependent targets for TAAU (`render_size < out_size`) and gameplay SSAA
+    /// (`render_size > out_size`): volume, recon, and velocity live at `render_size` while
+    /// history, non-history `post_hdr`, reflect pyramid, and bloom live at native `out_size`.
+    /// Returns whether targets were (re)created.
     pub(crate) fn ensure_targets_scaled(&self, render_size: (u32, u32), out_size: (u32, u32), hdr_format: wgpu::TextureFormat) -> bool {
+        // When DRS is active (`drs_compiled && drs_target_fps > 0 && taa`), keep volume/recon/vel
+        // at `out_size` so dynamic sub-rect scale changes (`<= 1.0`) never reallocate textures;
+        // when DRS is off, match `hdr_target_scaled`'s exact `render_size` (fixed `< 1.0` or SSAA `> 1.0`).
+        let drs_on = {
+            let o = &self.state.lock().unwrap().opts;
+            self.drs_compiled && o.drs_target_fps > 0.0 && o.taa
+        };
+        let alloc_render_size = if drs_on && render_size.0 <= out_size.0 && render_size.1 <= out_size.1 {
+            out_size
+        } else {
+            render_size
+        };
         let mut t = self.targets.lock().unwrap();
-        if t.as_ref().is_some_and(|t| t.render_size == render_size && t.size == out_size && t.hdr_format == hdr_format) {
+        if t.as_ref().is_some_and(|t| t.render_size == alloc_render_size && t.size == out_size && t.hdr_format == hdr_format) {
             return false;
         }
         let need_post_hdr = self.state.lock().unwrap().opts.needs_post_hdr();
@@ -3916,14 +4289,14 @@ impl SkyGpu {
         // (0.69-1.55 ms against 0.18-0.40 ms), so it stays at 2.
         // the trace stays a quarter of the pixels (one of each 2 x 2 block a
         // frame, in turn); sky_recon.wgsl rebuilds the full resolution from it.
-        let half = ((render_size.0 / VOL_DIV).max(1), (render_size.1 / VOL_DIV).max(1));
+        let half = ((alloc_render_size.0 / VOL_DIV).max(1), (alloc_render_size.1 / VOL_DIV).max(1));
         let su = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
         let ru = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let ru_hist = ru | wgpu::TextureUsages::COPY_SRC;
         let vol = [0, 1].map(|_| tex(d, "sky-volume", half, wgpu::TextureFormat::Rgba16Float, su));
         let volz = [0, 1].map(|_| tex(d, "sky-volume-z", half, wgpu::TextureFormat::R32Float, su));
-        let full = [0, 1].map(|_| tex(d, "sky-volume-full", render_size, wgpu::TextureFormat::Rgba16Float, su));
-        let fullz = [0, 1].map(|_| tex(d, "sky-volume-full-z", render_size, wgpu::TextureFormat::R32Float, su));
+        let full = [0, 1].map(|_| tex(d, "sky-volume-full", alloc_render_size, wgpu::TextureFormat::Rgba16Float, su));
+        let fullz = [0, 1].map(|_| tex(d, "sky-volume-full-z", alloc_render_size, wgpu::TextureFormat::R32Float, su));
         // (`--screen-reflect`) with their mip chain (level-0 views as without it)
         let (hist, pyr) = match self.reflect.as_ref().filter(|_| hdr_format == wgpu::TextureFormat::Rgba16Float) {
             Some(r) => {
@@ -3932,13 +4305,18 @@ impl SkyGpu {
             }
             None => ([tex(d, "sky-history-0", out_size, hdr_format, ru_hist), tex(d, "sky-history-1", out_size, hdr_format, ru_hist)], None),
         };
+        let tsr_conf = self.tsr_compiled.then(|| [
+            tex(d, "sky-tsr-conf-0", out_size, wgpu::TextureFormat::Rg8Unorm, ru | wgpu::TextureUsages::COPY_SRC),
+            tex(d, "sky-tsr-conf-1", out_size, wgpu::TextureFormat::Rg8Unorm, ru | wgpu::TextureUsages::COPY_SRC),
+        ]);
         let post_hdr = need_post_hdr.then(|| make_post_hdr(d, out_size, hdr_format));
-        let vel = tex(d, "sky-velocity", render_size, VEL_FORMAT, ru);
+        let vel = tex(d, "sky-velocity", alloc_render_size, VEL_FORMAT, ru);
         let mut mips = vec![];
         let mut ups = vec![];
         let mut bytes = half.0 as u64 * half.1 as u64 * (8 + 4) * 2
             + out_size.0 as u64 * out_size.1 as u64 * (8 * 2)
-            + render_size.0 as u64 * render_size.1 as u64 * (4 + (8 + 4) * 2)
+            + alloc_render_size.0 as u64 * alloc_render_size.1 as u64 * (4 + (8 + 4) * 2)
+            + if tsr_conf.is_some() { out_size.0 as u64 * out_size.1 as u64 * 4 } else { 0 }
             + if post_hdr.is_some() { out_size.0 as u64 * out_size.1 as u64 * 8 } else { 0 };
         // (`--cine-camera`: `CAM_BLOOM_LEVELS`, else `BLOOM_LEVELS`)
         let levels = bloom_level_count();
@@ -3981,7 +4359,7 @@ impl SkyGpu {
         }
         bytes += pyr.as_ref().map(|p| p.bytes).unwrap_or(0);
         *t = Some(Targets {
-            render_size,
+            render_size: alloc_render_size,
             size: out_size,
             hdr_format,
             vol,
@@ -3989,6 +4367,7 @@ impl SkyGpu {
             full,
             fullz,
             hist,
+            tsr_conf,
             post_hdr,
             vel,
             _mips: mips,
@@ -4067,7 +4446,7 @@ impl SkyGpu {
         depth_now: bool,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
     ) -> Option<usize> {
-        let parity = self.encode_after_no_bloom(enc, look_buf, shadow_array, cmp, depth, hdr, agents, look, ts, depth_now, mid);
+        let parity = self.encode_after_no_bloom(enc, look_buf, shadow_array, cmp, depth, hdr, agents, look, ts, depth_now, mid, &mut |_| {});
         self.encode_bloom(enc, parity, None, None, ts);
         parity
     }
@@ -4091,6 +4470,7 @@ impl SkyGpu {
         ts: Option<(&wgpu::QuerySet, u32)>,
         depth_now: bool,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
+        vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>),
     ) -> Option<usize> {
         let tw = |slot: u32| ts.map(|(q, b)| (q, b + slot));
         let empty = |enc: &mut wgpu::CommandEncoder, slot: u32| {
@@ -4101,11 +4481,12 @@ impl SkyGpu {
                 });
             }
         };
-        let (o, parity, history_valid, frame_bloom, sprites_live, rain_live, refl_refresh, no_sky_portal) = {
+        let (o, parity, history_valid, frame_bloom, sprites_live, rain_live, refl_refresh, rad_refresh, no_sky_portal, cur_render_size) = {
             let mut s = self.state.lock().unwrap();
             let no_sky = s.ug_frame.no_sky_portal;
             let refl = if no_sky { false } else { std::mem::take(&mut s.refl_full_refresh) };
-            (s.opts, s.parity, s.history_valid, s.frame_bloom, s.sprites_live, s.rain_live, refl, no_sky)
+            let rad = if no_sky { false } else { std::mem::take(&mut s.rad_full_refresh) };
+            (s.opts, s.parity, s.history_valid, s.frame_bloom, s.sprites_live, s.rain_live, refl, rad, no_sky, s.cur_render_size)
         };
         let depth_ok = depth_now;
         if !o.any_post() || !depth_ok {
@@ -4118,6 +4499,12 @@ impl SkyGpu {
         }
         let mut tg = self.targets.lock().unwrap();
         let t = tg.as_mut().expect("ensure_targets before encode_after");
+        let active_render_size = if self.drs_compiled && o.drs_target_fps > 0.0 && cur_render_size.0 > 0 && cur_render_size.1 > 0 {
+            (cur_render_size.0.min(t.render_size.0).max(1), cur_render_size.1.min(t.render_size.1).max(1))
+        } else {
+            t.render_size
+        };
+        let drs_subrect = active_render_size != t.render_size;
         // FX: luminaires (additive) and rain (premultiplied) over the scene.
         // Skip the full-screen HDR + depth TBDR pass altogether when neither sprites nor rain are live.
         let draw_sprites = o.sprites && o.lights && sprites_live;
@@ -4134,6 +4521,10 @@ impl SkyGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if drs_subrect {
+                pass.set_viewport(0.0, 0.0, active_render_size.0 as f32, active_render_size.1 as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, active_render_size.0, active_render_size.1);
+            }
             pass.set_bind_group(0, &self.fx_bg, &[]);
             if draw_sprites {
                 // Luminaires and far pools (12 vertices an instance, from the gather).
@@ -4175,9 +4566,23 @@ impl SkyGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if drs_subrect {
+                pass.set_viewport(0.0, 0.0, active_render_size.0 as f32, active_render_size.1 as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, active_render_size.0, active_render_size.1);
+            }
             if o.taa || o.motion_blur {
                 if let Some(a) = agents {
                     a.draw_velocity(&mut pass, look);
+                }
+                if o.motion_vectors && crate::look::shader_features().motion_vectors {
+                    vel_extra(&mut pass);
+                    if draw_rain {
+                        if let Some(p) = &self.rain_vel_pipe {
+                            pass.set_pipeline(p);
+                            pass.set_bind_group(0, &self.fx_bg, &[]);
+                            pass.draw(0..6, 0..11_000);
+                        }
+                    }
                 }
             }
         }
@@ -4239,6 +4644,7 @@ impl SkyGpu {
                         wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(far_view) }, // (stage L4)
                         wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&self.clouds.vol_detail_view) },
                         wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&self.clouds.vol_weather_view) },
+                        wgpu::BindGroupEntry { binding: 28, resource: wgpu::BindingResource::TextureView(&self.clouds.rad_view) },
                     ],
                 })
             };
@@ -4262,27 +4668,31 @@ impl SkyGpu {
             };
             let resolve = |p: usize| {
                 let prev = 1 - p;
+                let mut entries = vec![
+                    wgpu::BindGroupEntry { binding: 0, resource: look_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: self.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(hdr) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth) },
+                    // the reconstructed full-resolution volume
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&t.full[p]) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&t.fullz[p]) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&t.hist[prev]) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&t.vel) },
+                    wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.lin) },
+                    wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.atmo_views[0]) },
+                    wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(fog_view) },
+                    wgpu::BindGroupEntry { binding: 11, resource: fog_state.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(glass_bind.0.as_ref().map_or(&self.glass_reproject_stand_in, |b| &b.0)) },
+                    wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(glass_bind.0.as_ref().map_or(&self.glass_reproject_stand_in, |b| &b.1)) },
+                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(glass_bind.1.as_ref().unwrap_or(&self.glass_reproject_stand_in)) },
+                ];
+                if let Some(conf) = &t.tsr_conf {
+                    entries.push(wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&conf[prev]) });
+                }
                 d.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("sky-resolve-bg"),
                     layout: &self.resolve_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: look_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: self.uniform.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(hdr) },
-                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth) },
-                        // the reconstructed full-resolution volume
-                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&t.full[p]) },
-                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&t.fullz[p]) },
-                        wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&t.hist[prev]) },
-                        wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&t.vel) },
-                        wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.lin) },
-                        wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.atmo_views[0]) },
-                        wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(fog_view) },
-                        wgpu::BindGroupEntry { binding: 11, resource: fog_state.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(glass_bind.0.as_ref().map_or(&self.glass_reproject_stand_in, |b| &b.0)) },
-                        wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(glass_bind.0.as_ref().map_or(&self.glass_reproject_stand_in, |b| &b.1)) },
-                        wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(glass_bind.1.as_ref().unwrap_or(&self.glass_reproject_stand_in)) },
-                    ],
+                    entries: &entries,
                 })
             };
             // resolve[p] writes history p and reads history 1 - p and volume p.
@@ -4317,22 +4727,55 @@ impl SkyGpu {
             // (`--photo-finish`'s measured air reaches these passes through the medium: `update`'s `atmo_m`.)
             if rebuild_base || rebuild_view || rebuild_ap {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-atmosphere"), timestamp_writes: None });
-                if rebuild_base {
-                    for k in 0..2 {
-                        pass.set_pipeline(&self.atmo_pipes[k]);
-                        pass.set_bind_group(0, &self.atmo_bgs[k], &[]);
-                        pass.dispatch_workgroups(self.atmo_sizes[k].0.div_ceil(8), self.atmo_sizes[k].1.div_ceil(8), 1);
+                if o.spectral_sky {
+                    if rebuild_base {
+                        // 0: 256x64 Rayleigh/Mie/Ozone column airmass LUT
+                        pass.set_pipeline(&self.atmo_spec_pipes[0]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[0], &[]);
+                        pass.dispatch_workgroups(self.atmo_sizes[0].0.div_ceil(8), self.atmo_sizes[0].1.div_ceil(8), 1);
+                        // 1: 256x64 12-band CIE transmittance LUT (for clouds, water, direct sun)
+                        pass.set_pipeline(&self.atmo_pipes[0]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[1], &[]);
+                        pass.dispatch_workgroups(self.atmo_sizes[0].0.div_ceil(8), self.atmo_sizes[0].1.div_ceil(8), 1);
+                        // 2: 4-pass coupled 12-band multi-scattering (L_2 -> L_2+L_3 -> L_2..L_4 -> L_2..L_5 -> ms_spec)
+                        let (ms_gx, ms_gy) = (self.atmo_sizes[1].0.div_ceil(8), self.atmo_sizes[1].1.div_ceil(8));
+                        pass.set_pipeline(&self.atmo_spec_pipes[1]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[2], &[]);
+                        pass.dispatch_workgroups(ms_gx, ms_gy, 1);
+                        pass.set_pipeline(&self.atmo_spec_pipes[2]);
+                        for &bg_i in &[3usize, 4usize, 3usize] {
+                            pass.set_bind_group(0, &self.atmo_spec_bgs[bg_i], &[]);
+                            pass.dispatch_workgroups(ms_gx, ms_gy, 1);
+                        }
                     }
-                }
-                if rebuild_view {
-                    pass.set_pipeline(&self.atmo_pipes[2]);
-                    pass.set_bind_group(0, &self.atmo_bgs[2], &[]);
-                    pass.dispatch_workgroups(self.atmo_sizes[2].0.div_ceil(8), self.atmo_sizes[2].1.div_ceil(8), 1);
-                }
-                if rebuild_ap {
-                    pass.set_pipeline(&self.ap_pipe);
-                    pass.set_bind_group(0, &self.ap_bg, &[]);
-                    pass.dispatch_workgroups(AP_SIZE[0].div_ceil(8), AP_SIZE[1].div_ceil(8), 1);
+                    if rebuild_view {
+                        pass.set_pipeline(&self.atmo_pipes[2]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[5], &[]);
+                        pass.dispatch_workgroups(self.atmo_sizes[2].0.div_ceil(8), self.atmo_sizes[2].1.div_ceil(8), 1);
+                    }
+                    if rebuild_ap {
+                        pass.set_pipeline(&self.ap_pipe);
+                        pass.set_bind_group(0, &self.ap_spec_bg, &[]);
+                        pass.dispatch_workgroups(AP_SIZE[0].div_ceil(8), AP_SIZE[1].div_ceil(8), 1);
+                    }
+                } else {
+                    if rebuild_base {
+                        for k in 0..2 {
+                            pass.set_pipeline(&self.atmo_pipes[k]);
+                            pass.set_bind_group(0, &self.atmo_bgs[k], &[]);
+                            pass.dispatch_workgroups(self.atmo_sizes[k].0.div_ceil(8), self.atmo_sizes[k].1.div_ceil(8), 1);
+                        }
+                    }
+                    if rebuild_view {
+                        pass.set_pipeline(&self.atmo_pipes[2]);
+                        pass.set_bind_group(0, &self.atmo_bgs[2], &[]);
+                        pass.dispatch_workgroups(self.atmo_sizes[2].0.div_ceil(8), self.atmo_sizes[2].1.div_ceil(8), 1);
+                    }
+                    if rebuild_ap {
+                        pass.set_pipeline(&self.ap_pipe);
+                        pass.set_bind_group(0, &self.ap_bg, &[]);
+                        pass.dispatch_workgroups(AP_SIZE[0].div_ceil(8), AP_SIZE[1].div_ceil(8), 1);
+                    }
                 }
             }
         }
@@ -4343,14 +4786,17 @@ impl SkyGpu {
                 timestamp_writes: tw(Q_SKY_VOLUME).map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) }),
             });
             if o.needs_volume() && !no_sky_portal {
-                let half = ((t.render_size.0 / VOL_DIV).max(1), (t.render_size.1 / VOL_DIV).max(1));
+                if o.cloud_sculpt && o.volumetric_clouds && o.clouds {
+                    self.clouds.encode_rad(&mut pass, rad_refresh);
+                }
+                let half = ((active_render_size.0 / VOL_DIV).max(1), (active_render_size.1 / VOL_DIV).max(1));
                 pass.set_pipeline(&self.volume_pipe);
                 pass.set_bind_group(0, &sb.volume[parity], &[]);
                 pass.dispatch_workgroups(half.0.div_ceil(8), half.1.div_ceil(8), 1);
                 // every full-resolution pixel from its quarter's trace and its history.
                 pass.set_pipeline(&self.recon_pipe);
                 pass.set_bind_group(0, &sb.recon[parity], &[]);
-                pass.dispatch_workgroups(t.render_size.0.div_ceil(8), t.render_size.1.div_ceil(8), 1);
+                pass.dispatch_workgroups(active_render_size.0.div_ceil(8), active_render_size.1.div_ceil(8), 1);
                 if o.volumetric_clouds && (o.clouds || (o.fog && o.marine_fog)) {
                     self.clouds.encode_refl(&mut pass, refl_refresh);
                 }
@@ -4358,11 +4804,22 @@ impl SkyGpu {
         }
         // the lit fog hook, between the volume and the resolve.
         mid(enc, true);
-        // Resolve into history[parity].
+        // Resolve into history[parity] (plus MRT confidence/lock when TSR is compiled in).
         {
+            let color_tsr = t.tsr_conf.as_ref().map(|c| [
+                Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }),
+                Some(wgpu::RenderPassColorAttachment { view: &c[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
+            ]);
+            let color_std = [
+                Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }),
+            ];
+            let color_attachments: &[Option<wgpu::RenderPassColorAttachment>] = match &color_tsr {
+                Some(a) => a,
+                None => &color_std,
+            };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sky-resolve"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                color_attachments,
                 depth_stencil_attachment: None,
                 timestamp_writes: tw(Q_SKY_RESOLVE).map(|(q, b)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) }),
                 occlusion_query_set: None,
@@ -4998,17 +5455,22 @@ mod tests {
                 let common = crate::look::look_common_source();
                 let vm_src = format!("{common}\n{vol_src}\n{}", crate::wgsl!("sky_clouds.wgsl"));
                 let (vm, vinfo) = validate_wgsl(&format!("sky_volume+clouds ({name})"), &vm_src);
-                for ep in ["vol_main", "cl_shadow_main", "cl_shadow_full_main", "cl_refl_main", "cl_refl_full_main", "cl_refl_down_main"] {
+                for ep in ["vol_main", "cl_shadow_main", "cl_shadow_full_main", "cl_refl_main", "cl_refl_full_main", "cl_refl_down_main", "cl_light3d_main", "cl_light3d_full_main", "cl_light3d_down_main"] {
                     assert!(vm.entry_points.iter().any(|e| e.name == ep), "missing entry point {ep}");
                 }
-                // Verify `cl_shadow_full_main` and `cl_refl_full_main` only touch bindings present in their BGLs.
+                // Verify compute entry points only touch bindings present in their BGLs.
                 let allowed_shadow: &[u32] = &[0, 1, 3, 5, 12, 14, 15, 17, 21, 23, 24];
-                let allowed_refl: &[u32] = &[0, 1, 5, 12, 13, 14, 15, 17, 18, 23, 24, 25];
+                let allowed_refl: &[u32] = &[0, 1, 5, 12, 13, 14, 15, 17, 18, 23, 24, 25, 28];
+                let allowed_rad: &[u32] = &[0, 1, 5, 15, 17, 23, 24, 29];
+                let allowed_rad_down: &[u32] = &[28, 29];
                 for (ep_name, allowed) in [
                     ("cl_shadow_main", allowed_shadow),
                     ("cl_shadow_full_main", allowed_shadow),
                     ("cl_refl_main", allowed_refl),
                     ("cl_refl_full_main", allowed_refl),
+                    ("cl_light3d_main", allowed_rad),
+                    ("cl_light3d_full_main", allowed_rad),
+                    ("cl_light3d_down_main", allowed_rad_down),
                 ] {
                     let idx = vm.entry_points.iter().position(|e| e.name == ep_name).unwrap();
                     let ep_info = vinfo.get_entry_point(idx);
@@ -5025,6 +5487,9 @@ mod tests {
                         }
                     }
                 }
+                let rc_src = format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_recon.wgsl")));
+                let (rcm, _) = validate_wgsl(&format!("sky_recon ({name})"), &rc_src);
+                assert!(rcm.entry_points.iter().any(|e| e.name == "rc_main"));
                 let rs_src = resolve_source(&common);
                 let (rm, _) = validate_wgsl(&format!("sky_resolve ({name})"), &rs_src);
                 assert!(rm.entry_points.iter().any(|e| e.name == "resolve_fs"));
@@ -5064,9 +5529,10 @@ mod tests {
     fn pillar5_taa_polish_and_taau_validate_and_default_off() {
         let def = SkyOptions::default();
         assert!(!def.taa_polish && (def.render_scale - 1.0).abs() < 1e-6 && !def.rcas && !def.auto_exposure_v2 && !def.dof && !def.motion_blur && !def.bloom_karis && !def.deck_sun && !def.ground_light && !def.cloud_fringe);
+        assert!(def.cloud_sculpt && def.spectral_sky, "cloud_sculpt and spectral_sky are active by default across modes");
         assert!(!def.needs_post_hdr(), "medium default must not allocate post_hdr");
         let off = SkyOptions::off();
-        assert!(!off.taa_polish && (off.render_scale - 1.0).abs() < 1e-6 && !off.needs_post_hdr() && !off.deck_sun && !off.ground_light && !off.cloud_fringe);
+        assert!(!off.taa_polish && (off.render_scale - 1.0).abs() < 1e-6 && !off.needs_post_hdr() && !off.deck_sun && !off.ground_light && !off.cloud_fringe && !off.cloud_sculpt && !off.spectral_sky);
 
         assert_eq!(taau_halton_phases(1.0), 8);
         assert_eq!(taau_halton_phases(0.75), 15);
@@ -5102,6 +5568,103 @@ mod tests {
                 validate_wgsl(label, &src);
             });
         }
+    }
+
+    #[test]
+    fn motion_vectors_reactive_taa_suppresses_specular_fireflies_and_validates() {
+        use crate::look::ShaderFeatures as F;
+        // Medium & --no-motion-vectors must strip every reactive/debug helper completely.
+        for (label, f) in [
+            ("medium/none", F::NONE),
+            ("medium/all", F::ALL),
+            ("taa_polish_no_mv", F { taa_polish: true, taau: true, camera: true, camera_bits: crate::cine_post::CAM_BIT_RESOLVE, ..F::ALL }),
+        ] {
+            let selected = crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")));
+            assert!(
+                !selected.contains("rs_vel_debug") && !selected.contains("rs_reactive_alpha") && !selected.contains("rs_reactive_gamma"),
+                "{label}: motion-vector reactive code must be absent when off"
+            );
+        }
+        // Validate WGSL + macOS MSL across legacy, taa_polish, and taa_polish+taau+camera permutations.
+        for (label, f) in [
+            ("legacy+mv", F { motion_vectors: true, ..F::ALL }),
+            ("polish+mv", F { taa_polish: true, motion_vectors: true, ..F::ALL }),
+            ("polish+taau+cam+mv", F { taa_polish: true, taau: true, camera: true, camera_bits: crate::cine_post::CAM_BIT_RESOLVE, motion_vectors: true, ..F::ALL }),
+        ] {
+            crate::look::with_shader_features(f, || {
+                let common = crate::look::look_common_source();
+                let src = resolve_source(&common);
+                assert!(src.contains("fn rs_reactive_alpha(") && src.contains("fn rs_reactive_gamma("), "{label}");
+                let (m, _) = validate_wgsl(&format!("sky_resolve {label}"), &src);
+                assert!(m.entry_points.iter().any(|e| e.name == "resolve_fs"), "{label}");
+            });
+        }
+
+        // Execute the production WGSL helpers on the GPU to verify specular fireflies vs coherent motion.
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP reactive TAA GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let resolve = crate::wgsl!("sky_resolve.wgsl");
+        let helpers = &resolve[resolve.find("fn rs_reactive_gamma(").unwrap()..resolve.find("// sf:end\n\n@vertex").unwrap()];
+        let src = format!(
+            "@group(0) @binding(0) var<storage, read_write> out: array<f32, 6>;\n{helpers}\n\
+            @compute @workgroup_size(1)\n\
+            fn check_reactive_taa() {{\n\
+                out[0] = rs_reactive_gamma(2.0, 0.05);\n\
+                out[1] = rs_reactive_gamma(2.0, 0.85);\n\
+                // 1-px white specular firefly (cur=0.67, 8 neighbors=0.20 -> m1=0.2522, sig9=0.1477)\n\
+                out[2] = rs_reactive_alpha(0.06, 0.06, 0.45, 0.32, 0.67, 0.252222, 0.147692);\n\
+                // 2-px grazing specular glint pair (2 px=0.67, 7 px=0.20 -> m1=0.3044, sig9=0.1955)\n\
+                out[3] = rs_reactive_alpha(0.06, 0.06, 0.45, 0.25, 0.67, 0.304444, 0.195506);\n\
+                // 3-px coherent rain streak at any angle (3 px=0.55, 6 px=0.20 -> m1=0.3167, sig9=0.1650)\n\
+                out[4] = rs_reactive_alpha(0.06, 0.06, 0.45, 0.85, 0.55, 0.316667, 0.164992);\n\
+                // 4-px coherent foreground foam patch (4 px=0.55, 5 px=0.20 -> m1=0.3556, sig9=0.1739)\n\
+                out[5] = rs_reactive_alpha(0.06, 0.06, 0.45, 0.24, 0.55, 0.355556, 0.173916);\n\
+            }}\n"
+        );
+        let d = &ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky_resolve_reactive_taa_test"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("check_reactive_taa"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let size = 6 * 4;
+        let out = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        let got: Vec<f32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        let [gamma_water, gamma_rain, a_firefly1, a_glint2, a_rain3, a_foam4] = [got[0], got[1], got[2], got[3], got[4], got[5]];
+        assert!(gamma_water > 1.98, "low-reactive grazing water must keep wide variance box ({gamma_water})");
+        assert!(gamma_rain < 1.30, "high-reactive rain streak must tighten variance box ({gamma_rain})");
+        assert!(a_firefly1 <= 0.061, "1-px specular firefly must stay damped to baseline alpha ({a_firefly1})");
+        assert!(a_glint2 < 0.085, "2-px specular glint pair must be strongly damped ({a_glint2})");
+        assert!(a_rain3 > 0.34, "3-px coherent rain streak must stay responsive ({a_rain3})");
+        assert!(a_foam4 > 0.11 && a_foam4 < 0.18, "4-px coherent foreground foam stays mildly crisper ({a_foam4})");
     }
 
     /// (`--far-haze`) the skyline aerial's day pull-back toward the sun only: the resolve

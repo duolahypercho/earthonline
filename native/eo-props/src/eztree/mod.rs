@@ -38,7 +38,7 @@ pub use coastal::{COASTAL_SHRUBS, COASTAL_TREES};
 pub use garden::{GARDEN_SHRUBS, GARDEN_TREES};
 pub use cook::{EzLibrary, StreetForm, cook_all, cook_all_with};
 pub use crown::{PART_CORE, crown_core, set_species_lod_enabled, species_lod_enabled, tree_crowns_enabled};
-pub use geometry::build_ez_tree;
+pub use geometry::{build_ez_tree, build_ez_tree_with_leaves};
 pub use street::{
     StreetTreeMesh, StreetTreeMode, build_street_tree_geometry, street_tree_silhouette_for, street_tree_species,
     street_tree_species_id, street_tree_trunk_radius, street_tree_variant_count, street_tree_variant_for,

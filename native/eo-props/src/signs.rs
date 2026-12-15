@@ -317,22 +317,23 @@ pub fn snap_with(w: &PropsWorld, x: f64, z: f64, edge_m: f64, post_r: f64, paved
         r
     };
     let on_planned_sidewalk = |x: f64, z: f64| -> bool {
-        if !w.street.o.streetscape {
+        if !w.street.uses_streetscape_for_tile(eo_street::tile_key(x, z)) {
             return w.street.paved_at(x, z).is_some();
         }
-        // Under `--streetscape`, require actual `eo-streetscape` sidewalk paving strictly
-        // outside curb ramps, tactile detectable-warning pads, and crosswalk aprons
-        // (`embarcadero_mission` Pin ⑥), and never `Layer::Verge` slopes or deep building aprons.
+        // Under `--streetscape` (or localized `--real-switchbacks`), require actual `eo-streetscape`
+        // sidewalk paving strictly outside curb ramps, tactile detectable-warning pads, and
+        // crosswalk aprons (`embarcadero_mission` Pin ⑥), and never `Layer::Verge` slopes or deep building aprons.
         w.street.streetscape_is_walk_surface_at(x, z)
     };
     let clear = |x: f64, z: f64, clear_m: f64| {
         w.roadway.hit(x, z, clear_m).is_none()
             && !w.roadway.ramp_hit(x, z, ramp_r)
-            && (!w.street.o.streetscape
+            && (!w.street.uses_streetscape_for_tile(eo_street::tile_key(x, z))
                 || !w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, ramp_r))
             && (!paved || on_planned_sidewalk(x, z))
             && !w.street.streetscape_in_stairway_at(x, z, r.max(0.15))
             && !w.street.streetscape_in_switchback_roadway_at(x, z, clear_m)
+            && !w.street.streetscape_in_switchback_terrace_at(x, z, 0.25)
             && free(x, z)
     };
     let clear_m = edge + limited;
@@ -485,6 +486,14 @@ pub struct PlacedPost {
     pub props: Vec<Prop>,
 }
 
+fn is_one_way_face(face: &str) -> bool {
+    matches!(face, "oneWayRight" | "oneWayLeft")
+}
+
+fn is_do_not_enter_face(face: &str) -> bool {
+    face == "doNotEnter"
+}
+
 /// Hang the plates of a post seated on `host`'s spot (`merge_posts`) on `host`.
 #[allow(clippy::too_many_arguments)]
 fn mount_on(
@@ -500,6 +509,10 @@ fn mount_on(
 ) {
     let max_yaw = MERGE_YAW_DEG.to_radians();
     let back = BACK_TO_BACK_DEG.to_radians();
+    let host_has_dne = host
+        .plates
+        .iter()
+        .any(|q| faces.get(q.0 as usize).is_some_and(|f| is_do_not_enter_face(f)));
     // Follow the host post's actual packed lean so merged plates stay 100% flush with the pole shaft,
     // EXCEPT if any newly mounted plate is a safety-critical regulatory/crossing sign (`STOP`, `YIELD`,
     // `ONE WAY`, `DO NOT ENTER`, `PED XING`, `SCHOOL`): straighten the host post and its existing
@@ -548,6 +561,10 @@ fn mount_on(
         let is_crit = faces.get(pl.0 as usize).is_some_and(|f| is_critical_sign_face(f));
         let mut bottom = cursor - h;
         cursor = if clean { bottom - CLEAN_STACK_GAP_M } else { bottom };
+        // CA MUTCD Fig. 2B-12: when `ONE WAY` (R6-1) shares a corner pole with `DO NOT ENTER`
+        // (R5-1), mount `ONE WAY` cleanly above `DO NOT ENTER` rather than tucking it underneath.
+        let mount_above_dne =
+            host_has_dne && faces.get(pl.0 as usize).is_some_and(|f| is_one_way_face(f));
         if clean {
             // 1. Never duplicate an existing sign face category on the same curb pole (at any yaw).
             if host.plates.iter().any(|q| q.0 == pl.0) {
@@ -569,7 +586,10 @@ fn mount_on(
             let overlaps = |b: f64, spans: &[(f64, f64, f64)]| {
                 spans.iter().any(|s| b < s.2 + gap - 1e-4 && b + h > s.1 - gap + 1e-4)
             };
-            if overlaps(bottom, &host.spans) {
+            if mount_above_dne {
+                let high = host.spans.iter().map(|s| s.2).fold(host.top, f64::max);
+                bottom = high + gap;
+            } else if overlaps(bottom, &host.spans) {
                 let low = host.spans.iter().map(|s| s.1).fold(f64::INFINITY, f64::min);
                 let high = host.spans.iter().map(|s| s.2).fold(host.top, f64::max);
                 let cand_below = low - gap - h;
@@ -593,7 +613,9 @@ fn mount_on(
                 continue;
             }
             let crosses = |b: f64, spans: &[(f64, f64, f64)]| spans.iter().any(|s| yaw_gap(s.0, yaw) < back && b < s.2 - 0.01 && b + h > s.1 + 0.01);
-            if crosses(bottom, &host.spans) {
+            if mount_above_dne {
+                bottom = host.spans.iter().map(|s| s.2).fold(host.top, f64::max) + 0.02;
+            } else if crosses(bottom, &host.spans) {
                 let low = host.spans.iter().filter(|s| yaw_gap(s.0, yaw) < back).map(|s| s.1).fold(f64::INFINITY, f64::min);
                 bottom = low - h;
                 if bottom < secondary_min || crosses(bottom, &host.spans) {
@@ -737,6 +759,50 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
                         };
                         if eligible && host.is_none_or(|h| d < h.0) {
                             host = Some((d, p));
+                        }
+                    }
+                }
+            }
+            // CA MUTCD 2B.40 / Fig. 2B-12 wrong-way corner assembly pairing: when streetscape /
+            // switchback geometry causes curb-snap to push a co-located `ONE WAY` (R6-1) or
+            // `DO NOT ENTER` (R5-1) record onto a separate nearby kerb spot (while their listed
+            // inventory points sit within 3.0 m on the same corner), stack both on one pole.
+            if host.is_none() && (w.street.o.streetscape || w.street.o.real_switchbacks) {
+                let all_ww = stack.iter().all(|pl| {
+                    inv.faces
+                        .get(pl.0 as usize)
+                        .is_some_and(|f| is_one_way_face(f) || is_do_not_enter_face(f))
+                });
+                let has_ow = stack
+                    .iter()
+                    .any(|pl| inv.faces.get(pl.0 as usize).is_some_and(|f| is_one_way_face(f)));
+                let has_dne = stack
+                    .iter()
+                    .any(|pl| inv.faces.get(pl.0 as usize).is_some_and(|f| is_do_not_enter_face(f)));
+                if all_ww && (has_ow ^ has_dne) {
+                    for (p, other) in placed.iter().enumerate() {
+                        if moved <= 0.5 && other.moved_m <= 0.5 {
+                            continue;
+                        }
+                        let d_listed = (other.listed[0] - lx).hypot(other.listed[1] - lz);
+                        if d_listed > 3.0 {
+                            continue;
+                        }
+                        let d_seat = (other.seat[0] - x).hypot(other.seat[1] - z);
+                        if d_seat > 6.0 {
+                            continue;
+                        }
+                        let other_complements = if has_ow {
+                            other.plates.iter().any(|q| {
+                                inv.faces.get(q.0 as usize).is_some_and(|f| is_do_not_enter_face(f))
+                            })
+                        } else {
+                            other.plates.iter().any(|q| {
+                                inv.faces.get(q.0 as usize).is_some_and(|f| is_one_way_face(f))
+                            })
+                        };
+                        if other_complements && host.is_none_or(|h| d_listed < h.0) {
+                            host = Some((d_listed, p));
                         }
                     }
                 }

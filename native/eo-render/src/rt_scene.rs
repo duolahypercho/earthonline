@@ -45,6 +45,7 @@
 use crate::kit::RangeAlloc;
 use crate::scene::{BLEND_BIT, GpuObject, LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_STREET_FAR, Vertex};
 use glam::{Mat3, Quat, Vec3};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,18 +73,156 @@ const STATIC_MODEL_MAX_TRIS: u64 = 180_000;
 /// (`--interior-pbr`) The market's practicals each traced hit reads at most (rt_scene.wgsl).
 pub const MAX_INTERIOR_LIGHTS: usize = 64;
 
-/// (`--supermarket`) The initial table's objects that are static hand-built models to trace
-/// (the market's: eo-app sets them before it makes the renderer); empty, none (as before).
-static TRACED_MODELS: Mutex<std::ops::Range<usize>> = Mutex::new(0..0);
+/// (`--rt-canopy` / `--no-rt-canopy`) Lightweight tree-crown canopy proxy coverage for park
+/// specimen trees, forked grove trees, and tea-tree hedges in `RtScene` (default off; enabled
+/// automatically with `--radiance-cache` unless `--no-rt-canopy` is passed).
+pub const RT_CANOPY_SWITCH: &str = "--rt-canopy";
+pub const NO_RT_CANOPY_SWITCH: &str = "--no-rt-canopy";
+pub const RT_CANOPY_SWITCHES: [&str; 2] = [RT_CANOPY_SWITCH, NO_RT_CANOPY_SWITCH];
 
-/// (`--supermarket`) The objects of the initial table whose opaque meshes join the traced scene
-/// (`static_cells`'s `RtKey::StaticModel` chunks): the walkable market's, so its walls, shelves
-/// and goods shade and occlude its traced light. Set before the renderer is made; `0..0` none.
+static RT_CANOPY_ENABLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static RT_CANOPY_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub fn set_rt_canopy(on: bool) {
+    RT_CANOPY_ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub fn rt_canopy() -> bool {
+    RT_CANOPY_SCOPED.with(|s| s.get()).unwrap_or_else(|| RT_CANOPY_ENABLED.load(Ordering::Relaxed))
+}
+
+pub fn rt_canopy_last_given<S: AsRef<str>>(args: &[S]) -> Option<bool> {
+    args.iter().rev().map(|a| a.as_ref()).find(|a| *a == RT_CANOPY_SWITCH || *a == NO_RT_CANOPY_SWITCH).map(|a| a == RT_CANOPY_SWITCH)
+}
+
+pub fn with_rt_canopy<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = RT_CANOPY_SCOPED.with(|s| s.replace(Some(on)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RT_CANOPY_SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
+/// (`--rt-underground` / `--no-rt-underground`) Trace underground station shells (`--subway-art`)
+/// and playable interior static models (`--gas-station`, `--beaver-house`) in `RtScene` so DDGI
+/// probes inside stations and interiors never leak exterior sky light (default off; enabled
+/// automatically with `--radiance-cache` unless `--no-rt-underground` is passed).
+pub const RT_UNDERGROUND_SWITCH: &str = "--rt-underground";
+pub const NO_RT_UNDERGROUND_SWITCH: &str = "--no-rt-underground";
+pub const RT_UNDERGROUND_SWITCHES: [&str; 2] = [RT_UNDERGROUND_SWITCH, NO_RT_UNDERGROUND_SWITCH];
+
+static RT_UNDERGROUND_ENABLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static RT_UNDERGROUND_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub fn set_rt_underground(on: bool) {
+    RT_UNDERGROUND_ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub fn rt_underground() -> bool {
+    RT_UNDERGROUND_SCOPED.with(|s| s.get()).unwrap_or_else(|| RT_UNDERGROUND_ENABLED.load(Ordering::Relaxed))
+}
+
+pub fn rt_underground_last_given<S: AsRef<str>>(args: &[S]) -> Option<bool> {
+    args.iter().rev().map(|a| a.as_ref()).find(|a| *a == RT_UNDERGROUND_SWITCH || *a == NO_RT_UNDERGROUND_SWITCH).map(|a| a == RT_UNDERGROUND_SWITCH)
+}
+
+pub fn with_rt_underground<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = RT_UNDERGROUND_SCOPED.with(|s| s.replace(Some(on)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RT_UNDERGROUND_SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
+/// (`--rt-emissive-bounce` / `--no-rt-emissive-bounce`) Lumen-style arbitrary emissive mesh
+/// bounce in `RtScene` and DDGI (`radiance_cache` / `rt_gi`): any glowing emissive material
+/// (neon signs, lit storefront displays, BART digital LED signs, glowing ceiling strip fixtures,
+/// landmark beacons, glowing dynamic props) contributes firefly-clamped HDR radiance to bounced
+/// GI rays (default off; auto-on with `--radiance-cache` / `--realtime-gi` unless
+/// `--no-rt-emissive-bounce` is passed).
+pub const RT_EMISSIVE_BOUNCE_SWITCH: &str = "--rt-emissive-bounce";
+pub const NO_RT_EMISSIVE_BOUNCE_SWITCH: &str = "--no-rt-emissive-bounce";
+pub const RT_EMISSIVE_BOUNCE_SWITCHES: [&str; 2] = [RT_EMISSIVE_BOUNCE_SWITCH, NO_RT_EMISSIVE_BOUNCE_SWITCH];
+
+static RT_EMISSIVE_BOUNCE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static RT_EMISSIVE_BOUNCE_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub fn set_rt_emissive_bounce(on: bool) {
+    RT_EMISSIVE_BOUNCE_ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub fn rt_emissive_bounce() -> bool {
+    RT_EMISSIVE_BOUNCE_SCOPED.with(|s| s.get()).unwrap_or_else(|| RT_EMISSIVE_BOUNCE_ENABLED.load(Ordering::Relaxed))
+}
+
+pub fn rt_emissive_bounce_last_given<S: AsRef<str>>(args: &[S]) -> Option<bool> {
+    args.iter()
+        .rev()
+        .map(|a| a.as_ref())
+        .find(|a| *a == RT_EMISSIVE_BOUNCE_SWITCH || *a == NO_RT_EMISSIVE_BOUNCE_SWITCH)
+        .map(|a| a == RT_EMISSIVE_BOUNCE_SWITCH)
+}
+
+/// Resolve `--rt-emissive-bounce` / `--no-rt-emissive-bounce` with last-flag-wins precedence,
+/// falling back to `default_on` (e.g. `radiance_cache || realtime_gi`).
+pub fn rt_emissive_bounce_resolved<S: AsRef<str>>(args: &[S], default_on: bool) -> bool {
+    rt_emissive_bounce_last_given(args).unwrap_or(default_on)
+}
+
+pub fn with_rt_emissive_bounce<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = RT_EMISSIVE_BOUNCE_SCOPED.with(|s| s.replace(Some(on)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RT_EMISSIVE_BOUNCE_SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
+/// (`--supermarket`, `--rt-underground`) The initial table's objects that are static hand-built
+/// models to trace (the market's, and when `--rt-underground` is active, the underground subway
+/// station's, gas station's, and playable house's: eo-app sets them before it makes the renderer);
+/// empty, none (as before).
+static TRACED_MODELS: Mutex<Vec<std::ops::Range<usize>>> = Mutex::new(Vec::new());
+
+/// (`--supermarket`) Set a single range of initial-table objects whose opaque `ObjectKind::Model`
+/// meshes join the traced scene (`static_cells`'s `RtKey::StaticModel` chunks). Set before the
+/// renderer is made; `0..0` none.
 pub fn set_traced_models(objects: std::ops::Range<usize>) {
-    *TRACED_MODELS.lock().unwrap() = objects;
+    set_traced_model_ranges(if objects.is_empty() { Vec::new() } else { vec![objects] });
+}
+
+/// (`--supermarket`, `--rt-underground`) Set one or more non-overlapping ranges of initial-table
+/// `ObjectKind::Model` objects whose opaque meshes join `RtScene` as `RtKey::StaticModel` chunks
+/// (market, underground subway station, gas station, playable house). Empty ranges are dropped.
+pub fn set_traced_model_ranges(ranges: Vec<std::ops::Range<usize>>) {
+    *TRACED_MODELS.lock().unwrap() = ranges.into_iter().filter(|r| !r.is_empty()).collect();
 }
 
 pub fn traced_models() -> std::ops::Range<usize> {
+    TRACED_MODELS.lock().unwrap().first().cloned().unwrap_or(0..0)
+}
+
+pub fn traced_model_ranges() -> Vec<std::ops::Range<usize>> {
     TRACED_MODELS.lock().unwrap().clone()
 }
 
@@ -198,6 +337,114 @@ pub const RT_DYN_VTAG_HEADLIGHT: u8 = 4;
 pub const RT_DYN_VTAG_TAILLIGHT: u8 = 5;
 pub const RT_DYN_VTAG_LAMP_GLOW: u8 = 6;
 pub const RT_DYN_VTAG_PERSON: u8 = 7;
+/// Emissive dynamic prop surface (glowing kiosk screen, digital shelter ad, fixture).
+/// Sits above `opaque_material_tag`'s `8..=247` range so it never aliases opaque roughness/metal tags.
+pub const RT_DYN_VTAG_EMISSIVE: u8 = 248;
+
+/// (`--rt-emissive-bounce`) Shared emissive bounce clamp & gain constants (mirrored verbatim in `rt_scene.wgsl`).
+pub const RT_EMISSIVE_DIFFUSE_KNEE: f32 = 2.5;
+pub const RT_EMISSIVE_DIFFUSE_CAP: f32 = 6.0;
+pub const RT_EMISSIVE_SPEC_KNEE: f32 = 8.0;
+pub const RT_EMISSIVE_SPEC_CAP: f32 = 16.0;
+pub const RT_EMISSIVE_BOUNCE_GAIN: f32 = 0.85;
+pub const RT_EMISSIVE_LOCAL_WHITE_GAIN: f32 = 0.55;
+
+#[inline]
+fn rt_luma_cpu(rgb: [f32; 3]) -> f32 {
+    0.2126 * rgb[0].max(0.0) + 0.7152 * rgb[1].max(0.0) + 0.0722 * rgb[2].max(0.0)
+}
+
+#[inline]
+fn rt_smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CPU mirror of `rt_scene.wgsl::rt_extract_material_emissive`: extracts physical linear HDR
+/// emissive radiance from a `GpuMaterial`, modulating backlit textured displays/posters by
+/// `albedo / max(base, 0.04)` (matching `draw.wgsl`) and applying gentle AgX rolloff on
+/// vertical backlit panels.
+pub fn extract_material_emissive_rgb(
+    base_rgb: [f32; 3],
+    emissive_rgb: [f32; 3],
+    albedo_rgb: [f32; 3],
+    metallic: f32,
+    normal_y: f32,
+    is_textured: bool,
+) -> [f32; 3] {
+    let raw = [
+        if emissive_rgb[0].is_finite() { emissive_rgb[0].max(0.0) } else { 0.0 },
+        if emissive_rgb[1].is_finite() { emissive_rgb[1].max(0.0) } else { 0.0 },
+        if emissive_rgb[2].is_finite() { emissive_rgb[2].max(0.0) } else { 0.0 },
+    ];
+    let max_e = raw[0].max(raw[1]).max(raw[2]);
+    if max_e <= 0.001 {
+        return [0.0; 3];
+    }
+    let mut em = raw;
+    if is_textured
+        && ((albedo_rgb[0] - base_rgb[0]).abs() > 0.005
+            || (albedo_rgb[1] - base_rgb[1]).abs() > 0.005
+            || (albedo_rgb[2] - base_rgb[2]).abs() > 0.005)
+    {
+        for c in 0..3 {
+            let ratio = (albedo_rgb[c] / base_rgb[c].max(0.04)).clamp(0.0, 2.4);
+            em[c] *= ratio;
+        }
+    }
+    if max_e < 2.4 && normal_y.abs() < 0.35 && metallic < 0.2 {
+        let e_luma = rt_luma_cpu(em);
+        let k = 1.0 / (1.0 + 0.22 * e_luma);
+        em = [em[0] * k, em[1] * k, em[2] * k];
+    }
+    em
+}
+
+/// CPU mirror of `rt_scene.wgsl::rt_emissive_soft_clamp`: C1-continuous, hue-preserving
+/// soft-knee firefly clamp. Linear below `knee`, smoothly compressing toward `cap` above `knee`.
+pub fn clamp_emissive_bounce_rgb(rgb: [f32; 3], knee: f32, cap: f32) -> [f32; 3] {
+    let clean = [
+        if rgb[0].is_finite() { rgb[0].max(0.0) } else { 0.0 },
+        if rgb[1].is_finite() { rgb[1].max(0.0) } else { 0.0 },
+        if rgb[2].is_finite() { rgb[2].max(0.0) } else { 0.0 },
+    ];
+    let luma = rt_luma_cpu(clean);
+    if luma <= knee || cap <= knee {
+        return clean;
+    }
+    let excess = luma - knee;
+    let headroom = cap - knee;
+    let compressed = knee + headroom * excess / (excess + headroom);
+    let scale = compressed / luma.max(1e-5);
+    [clean[0] * scale, clean[1] * scale, clean[2] * scale]
+}
+
+/// CPU mirror of `rt_scene.wgsl::rt_hit_emissive`: evaluates firefly-clamped HDR emissive
+/// mesh bounce radiance with saturation-aware double-count guarding against explicit
+/// `rt_local_lights` ceiling practicals.
+pub fn eval_emissive_bounce_rgb(emissive_rgb: [f32; 3], diffuse_bounce: bool, local_lights_active: bool) -> [f32; 3] {
+    let em = [
+        if emissive_rgb[0].is_finite() { emissive_rgb[0].max(0.0) } else { 0.0 },
+        if emissive_rgb[1].is_finite() { emissive_rgb[1].max(0.0) } else { 0.0 },
+        if emissive_rgb[2].is_finite() { emissive_rgb[2].max(0.0) } else { 0.0 },
+    ];
+    let max_c = em[0].max(em[1]).max(em[2]);
+    if max_c <= 0.001 {
+        return [0.0; 3];
+    }
+    if diffuse_bounce {
+        let mut gain = RT_EMISSIVE_BOUNCE_GAIN;
+        if local_lights_active {
+            let min_c = em[0].min(em[1]).min(em[2]);
+            let sat = (max_c - min_c) / max_c.max(1e-4);
+            let bright_white = (1.0 - rt_smoothstep_cpu(0.18, 0.45, sat)) * rt_smoothstep_cpu(2.0, 4.0, rt_luma_cpu(em));
+            gain = RT_EMISSIVE_BOUNCE_GAIN + (RT_EMISSIVE_LOCAL_WHITE_GAIN - RT_EMISSIVE_BOUNCE_GAIN) * bright_white;
+        }
+        clamp_emissive_bounce_rgb([em[0] * gain, em[1] * gain, em[2] * gain], RT_EMISSIVE_DIFFUSE_KNEE, RT_EMISSIVE_DIFFUSE_CAP)
+    } else {
+        clamp_emissive_bounce_rgb(em, RT_EMISSIVE_SPEC_KNEE, RT_EMISSIVE_SPEC_CAP)
+    }
+}
 
 /// Opaque surfaces only. Reserve 0..=7 for unclassified and special hits.
 /// The proxy has one byte after RGB. The remaining 248 codes fit 15 metallic
@@ -756,6 +1003,12 @@ pub struct RtScene {
     /// Read-only `SkyGpu::light_count_buffer()` (`array<u32>`, binding 17, compute + fragment;
     /// 32 B zeroed dummy buffer until `bind_local_lights` is called).
     local_count_buf: wgpu::Buffer,
+    /// Unmodified `SkyGpu::light_count_buffer()` for `city_blend_bg` (which reads Group 1's `sky_lights`).
+    sky_count_buf: wgpu::Buffer,
+    /// (`--rt-dynamic-lights`) GPU merge pass and dynamic vehicle emitter buffers (None when off).
+    dyn_lights_gpu: Option<crate::rt_dynamic_lights::RtDynamicLightsGpu>,
+    /// (`--rt-dynamic-lights`) Pre-allocated zero-allocation per-frame vehicle emitter extractor.
+    dyn_lights_extractor: Mutex<crate::rt_dynamic_lights::RtDynamicLightsExtractor>,
     /// (`--interior-pbr`) rt_scene.wgsl bindings 7 and 8 (made only with its code compiled in).
     interior_bufs: Option<(wgpu::Buffer, wgpu::Buffer)>,
     source_lighting: bool,
@@ -792,6 +1045,8 @@ pub const SCENE_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(||
 
 pub(crate) fn selected_scene() -> String {
     let mut source = crate::look::sf_select(&SCENE_WGSL);
+    let eb = rt_emissive_bounce();
+    source.push_str(&format!("\nconst RT_EMISSIVE_BOUNCE: bool = {eb};\n"));
     if source.contains("fn rt_gilt_finish(") {
         let gc = &eo_landmarks::LandmarksJs::get().surfaces.kinds["gilded-cladding"];
         let n = |key| eo_landmarks::data::num(gc, key);
@@ -922,11 +1177,18 @@ fn is_street_far_strip(o: &GpuObject) -> bool {
 /// can stop tracing them where the tile's near pack is built; off, they join the
 /// cells as before.
 pub fn static_cells_split(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: std::ops::Range<usize>, split_street_far: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    let slice = if models.is_empty() { &[][..] } else { std::slice::from_ref(&models) };
+    static_cells_ranges(objects, indices, vertex_capacity, slice, split_street_far)
+}
+
+/// `static_cells_split` accepting multiple disjoint `ObjectKind::Model` ranges (e.g. supermarket,
+/// gas station, underground subway station, playable house) without spanning unrelated models.
+pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut street_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut model_buckets: BTreeMap<(i32, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     for (i, o) in objects.iter().enumerate() {
-        let model = models.contains(&i) && o.kind & 255 == 4 && o.lod_role == LOD_ALWAYS && o.kind & BLEND_BIT == 0;
+        let model = models.iter().any(|r| r.contains(&i)) && o.kind & 255 == 4 && o.lod_role == LOD_ALWAYS && o.kind & BLEND_BIT == 0;
         if o.index_count < 3 || o.copy != 0 || !(model || static_object_traced(o)) || o.base_vertex < 0 {
             continue;
         }
@@ -1421,8 +1683,11 @@ impl RtScene {
             water_field_view,
             water_samp,
             water_buf,
+            sky_count_buf: local_count_buf.clone(),
             local_lights_buf,
             local_count_buf,
+            dyn_lights_gpu: None,
+            dyn_lights_extractor: Mutex::new(crate::rt_dynamic_lights::RtDynamicLightsExtractor::new()),
             interior_bufs,
             source_lighting: features.source_lighting,
             interior_volumes_buf,
@@ -1564,7 +1829,7 @@ impl RtScene {
             &self.water_samp,
             &self.water_buf,
             &self.local_lights_buf,
-            &self.local_count_buf,
+            &self.sky_count_buf,
             self.interior_volumes_buf.as_ref(),
         );
     }
@@ -1594,8 +1859,24 @@ impl RtScene {
     /// (`light_count_buffer`) before storing `RtScene`, replacing the legacy 28 m streetlamp
     /// grid on night RT hits when `enabled` is true (`--rt-local-lights`).
     pub fn bind_local_lights(&mut self, lights: &wgpu::Buffer, count: &wgpu::Buffer, enabled: bool) {
-        self.local_lights_buf = lights.clone();
-        self.local_count_buf = count.clone();
+        self.bind_local_lights_with_dynamic(lights, count, enabled, false);
+    }
+
+    /// Bind `SkyGpu`'s frame light list with optional `--rt-dynamic-lights` moving-vehicle
+    /// emitter merging into an RT-owned `rt_local_lights` buffer (when `dynamic_enabled` is
+    /// false, binds `SkyGpu`'s buffers directly with zero extra allocation or passes).
+    pub fn bind_local_lights_with_dynamic(&mut self, lights: &wgpu::Buffer, count: &wgpu::Buffer, enabled: bool, dynamic_enabled: bool) {
+        self.sky_count_buf = count.clone();
+        if enabled && dynamic_enabled {
+            let gpu = crate::rt_dynamic_lights::RtDynamicLightsGpu::new(&self.device, lights, count);
+            self.local_lights_buf = gpu.merged_lights.clone();
+            self.local_count_buf = gpu.merged_count.clone();
+            self.dyn_lights_gpu = Some(gpu);
+        } else {
+            self.local_lights_buf = lights.clone();
+            self.local_count_buf = count.clone();
+            self.dyn_lights_gpu = None;
+        }
         self.rebuild_bg();
         self.set_local_lights_enabled(enabled);
     }
@@ -1603,14 +1884,53 @@ impl RtScene {
     /// Runtime switch for real night local lights in `RtScene` (`--rt-local-lights` /
     /// `--no-rt-local-lights`): `false` restores the legacy `rt_night_streetlamps` fallback.
     pub fn set_local_lights_enabled(&self, enabled: bool) {
+        self.set_local_lights_mode(if enabled { 1.0 } else { 0.0 });
+    }
+
+    fn set_local_lights_mode(&self, next: f32) {
         let mut st = self.state.lock().unwrap();
-        let next = if enabled { 1.0 } else { 0.0 };
         if st.water_params.lights[0] != next {
             st.water_params.lights[0] = next;
             let wp = st.water_params;
             drop(st);
             self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&wp));
         }
+    }
+
+    /// (`--rt-dynamic-lights`) Extract up to 32 nearest moving vehicle headlights + taillights
+    /// (zero per-frame heap allocation) and merge them into `rt_local_lights` ahead of RTGI/DDGI.
+    pub fn sync_dynamic_lights(&self, enc: &mut wgpu::CommandEncoder, agents: Option<&crate::agents::AgentsGpu>, eye: Vec3, look: &crate::look::LookGpu) {
+        self.sync_dynamic_lights_with_ts(enc, agents, eye, look, None);
+    }
+
+    /// Timestamped variant of [`Self::sync_dynamic_lights`] writing a begin/end pair at `ts`.
+    pub fn sync_dynamic_lights_with_ts(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        agents: Option<&crate::agents::AgentsGpu>,
+        eye: Vec3,
+        look: &crate::look::LookGpu,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+    ) {
+        let Some(gpu) = &self.dyn_lights_gpu else { return };
+        if !look.options.rt_local_lights {
+            self.set_local_lights_mode(0.0);
+            return;
+        }
+        let ctx = crate::rt_dynamic_lights::DynamicLightContext::from_sky_terms(look.sky_terms(), look.sky.options().lights);
+        let mut ext = self.dyn_lights_extractor.lock().unwrap();
+        let emitters_len = if eye.y <= RT_OVERVIEW_SKIP_ALT_M {
+            match agents {
+                Some(a) => a.visit_rt_vehicles(|vehicles| ext.extract(eye, vehicles, ctx).len()),
+                None => ext.extract(eye, &[], ctx).len(),
+            }
+        } else {
+            ext.extract(eye, &[], ctx).len()
+        };
+        gpu.encode(&self.queue, enc, &ext.emitters()[..emitters_len], ts);
+        drop(ext);
+        // `2.0` signals active dynamic vehicle emitters so daytime tunnels also evaluate `rt_eval_local_lights`.
+        self.set_local_lights_mode(if emitters_len > 0 { 2.0 } else { 1.0 });
     }
 
     /// Group 0 of every tracing pipeline (rt_scene.wgsl).
@@ -2906,5 +3226,165 @@ mod tests {
         assert_eq!(dst.len(), 4 * 4 * 2);
         assert!(f16_to_f32(dst[0]) < -100.0, "west edge stays land: {}", f16_to_f32(dst[0]));
         assert!(f16_to_f32(dst[6]) > 200.0, "east edge stays water: {}", f16_to_f32(dst[6]));
+    }
+
+    #[test]
+    fn rt_canopy_and_underground_switches_parse_last_wins_and_scope_per_thread() {
+        assert_eq!(rt_canopy_last_given::<&str>(&[]), None);
+        assert_eq!(rt_canopy_last_given(&["--radiance-cache", "--rt-canopy"]), Some(true));
+        assert_eq!(rt_canopy_last_given(&["--rt-canopy", "--no-rt-canopy"]), Some(false));
+        assert_eq!(rt_canopy_last_given(&["--no-rt-canopy", "--rt-canopy"]), Some(true));
+
+        assert_eq!(rt_underground_last_given::<&str>(&[]), None);
+        assert_eq!(rt_underground_last_given(&["--radiance-cache", "--rt-underground"]), Some(true));
+        assert_eq!(rt_underground_last_given(&["--rt-underground", "--no-rt-underground"]), Some(false));
+        assert_eq!(rt_underground_last_given(&["--no-rt-underground", "--rt-underground"]), Some(true));
+
+        with_rt_canopy(true, || {
+            assert!(rt_canopy());
+            let other = std::thread::spawn(rt_canopy).join().unwrap();
+            assert!(!other, "other thread sees process default (off)");
+            with_rt_canopy(false, || assert!(!rt_canopy()));
+            assert!(rt_canopy());
+        });
+        with_rt_underground(true, || {
+            assert!(rt_underground());
+            let other = std::thread::spawn(rt_underground).join().unwrap();
+            assert!(!other, "other thread sees process default (off)");
+            with_rt_underground(false, || assert!(!rt_underground()));
+            assert!(rt_underground());
+        });
+    }
+
+    #[test]
+    fn static_cells_ranges_admits_disjoint_underground_and_interior_models_without_spanning_gaps() {
+        let indices = [0u32, 1, 2, 2, 3, 0];
+        let house = GpuObject::new(ObjectKind::Model, [0.0, 0.0, 0.0], [12.0, 8.0, 12.0], 0, 6, 0);
+        let unrelated = GpuObject::new(ObjectKind::Model, [40.0, 0.0, 40.0], [45.0, 4.0, 45.0], 0, 6, 4);
+        let station_shell = GpuObject::new(ObjectKind::Model, [100.0, -14.0, 100.0], [160.0, -4.0, 120.0], 0, 6, 8);
+        let mut station_glass = GpuObject::new(ObjectKind::Model, [110.0, -10.0, 105.0], [115.0, -6.0, 106.0], 0, 6, 12);
+        station_glass.kind |= BLEND_BIT;
+        let objs = vec![house, unrelated, station_shell, station_glass];
+
+        // Empty ranges: none of the Model objects are traced (baseline behavior).
+        assert!(static_cells_ranges(&objs, &indices, 64, &[], false).is_empty());
+
+        // Disjoint house (0..1) and underground station (2..4) skip the unrelated model at index 1
+        // and exclude blended glass at index 3.
+        let cells = static_cells_ranges(&objs, &indices, 64, &[0..1, 2..4], false);
+        let bases: Vec<u32> = cells.iter().flat_map(|(_, gs, _, _)| gs.iter().map(|g| g.base_vertex)).collect();
+        assert_eq!(bases, vec![0, 8], "expected house (base 0) and opaque station shell (base 8) only");
+    }
+
+    #[test]
+    fn rt_emissive_bounce_switch_parses_last_wins_auto_resolves_and_scopes_per_thread() {
+        assert!(!rt_emissive_bounce(), "process default must be off for baseline parity");
+        assert_eq!(rt_emissive_bounce_last_given::<&str>(&[]), None);
+        assert_eq!(rt_emissive_bounce_last_given(&["--radiance-cache", "--rt-emissive-bounce"]), Some(true));
+        assert_eq!(rt_emissive_bounce_last_given(&["--rt-emissive-bounce", "--no-rt-emissive-bounce"]), Some(false));
+        assert_eq!(rt_emissive_bounce_last_given(&["--no-rt-emissive-bounce", "--rt-emissive-bounce"]), Some(true));
+
+        // Auto-on with --radiance-cache / --realtime-gi unless kill-switched; off by default otherwise.
+        assert!(!rt_emissive_bounce_resolved::<&str>(&[], false));
+        assert!(rt_emissive_bounce_resolved::<&str>(&[], true));
+        assert!(!rt_emissive_bounce_resolved(&["--no-rt-emissive-bounce"], true));
+        assert!(rt_emissive_bounce_resolved(&["--rt-emissive-bounce"], false));
+        assert!(rt_emissive_bounce_resolved(&["--no-rt-emissive-bounce", "--rt-emissive-bounce"], false));
+
+        with_rt_emissive_bounce(true, || {
+            assert!(rt_emissive_bounce());
+            let other = std::thread::spawn(rt_emissive_bounce).join().unwrap();
+            assert!(!other, "other thread sees process default (off)");
+            with_rt_emissive_bounce(false, || assert!(!rt_emissive_bounce()));
+            assert!(rt_emissive_bounce());
+        });
+        assert!(!rt_emissive_bounce());
+    }
+
+    #[test]
+    fn emissive_material_extraction_and_firefly_clamp_preserve_hue_and_guard_double_counting() {
+        // Non-emissive and malformed inputs produce zero radiance.
+        assert_eq!(extract_material_emissive_rgb([0.5; 3], [0.0; 3], [0.5; 3], 0.0, 0.0, false), [0.0; 3]);
+        assert_eq!(extract_material_emissive_rgb([0.5; 3], [-1.0, f32::NAN, f32::INFINITY], [0.5; 3], 0.0, 0.0, false), [0.0; 3]);
+
+        // Flat bright ceiling strip / LED fixture preserves exact linear HDR emissive.
+        let led = extract_material_emissive_rgb([1.0; 3], [4.5, 0.8, 0.2], [1.0; 3], 0.0, -1.0, false);
+        assert_eq!(led, [4.5, 0.8, 0.2]);
+
+        // Textured vertical backlit display modulates backlight by sampled texture albedo and keeps hue.
+        let poster = extract_material_emissive_rgb([0.5; 3], [1.2, 1.2, 1.2], [0.10, 0.80, 0.20], 0.0, 0.0, true);
+        assert!(poster[1] > poster[2] && poster[2] > poster[0] && poster[0] > 0.0, "expected green-dominant backlit poster, got {poster:?}");
+
+        // Firefly clamp: linear below knee, strictly bounded below cap above knee, exact hue ratio.
+        let below = clamp_emissive_bounce_rgb([1.2, 0.4, 0.2], RT_EMISSIVE_DIFFUSE_KNEE, RT_EMISSIVE_DIFFUSE_CAP);
+        assert_eq!(below, [1.2, 0.4, 0.2]);
+        let hot = [40.0, 8.0, 4.0];
+        let clamped = clamp_emissive_bounce_rgb(hot, RT_EMISSIVE_DIFFUSE_KNEE, RT_EMISSIVE_DIFFUSE_CAP);
+        let luma = rt_luma_cpu(clamped);
+        assert!(luma > RT_EMISSIVE_DIFFUSE_KNEE && luma < RT_EMISSIVE_DIFFUSE_CAP, "clamped luma = {luma}");
+        assert!(((clamped[0] / clamped[1]) - (hot[0] / hot[1])).abs() < 1e-4, "hue ratio drifted: {clamped:?}");
+        assert!(((clamped[1] / clamped[2]) - (hot[1] / hot[2])).abs() < 1e-4, "hue ratio drifted: {clamped:?}");
+
+        // Double-count guard: bright neutral-white ceiling luminaire is damped when local lights are active,
+        // while saturated colored neon/LED retains full bounce gain.
+        let white_no_local = eval_emissive_bounce_rgb([5.0, 5.0, 5.0], true, false);
+        let white_with_local = eval_emissive_bounce_rgb([5.0, 5.0, 5.0], true, true);
+        assert!(rt_luma_cpu(white_with_local) < rt_luma_cpu(white_no_local) * 0.9, "white ceiling strip should damp under local lights: {white_with_local:?} vs {white_no_local:?}");
+
+        let cyan_no_local = eval_emissive_bounce_rgb([0.1, 4.0, 4.0], true, false);
+        let cyan_with_local = eval_emissive_bounce_rgb([0.1, 4.0, 4.0], true, true);
+        assert!((rt_luma_cpu(cyan_with_local) - rt_luma_cpu(cyan_no_local)).abs() < 1e-4, "saturated cyan LED should keep full bounce gain: {cyan_with_local:?} vs {cyan_no_local:?}");
+
+        // Specular reflection path preserves higher headroom than diffuse bounce.
+        let spec_hot = eval_emissive_bounce_rgb([25.0, 25.0, 25.0], false, true);
+        let diff_hot = eval_emissive_bounce_rgb([25.0, 25.0, 25.0], true, true);
+        assert!(rt_luma_cpu(spec_hot) > rt_luma_cpu(diff_hot) && rt_luma_cpu(spec_hot) < RT_EMISSIVE_SPEC_CAP);
+
+        // Dynamic emissive vtag sits strictly above opaque_material_tag range (8..=247).
+        assert!(RT_DYN_VTAG_EMISSIVE > opaque_material_tag(1.0, 1.0));
+    }
+
+    #[test]
+    fn rt_emissive_bounce_wgsl_validates_on_and_off_across_permutations_with_off_parity() {
+        assert!(SCENE_WGSL.contains(&format!("const RT_DYN_VTAG_EMISSIVE: u32 = {RT_DYN_VTAG_EMISSIVE}u;")));
+        assert!(SCENE_WGSL.contains("fn rt_extract_material_emissive("));
+        assert!(SCENE_WGSL.contains("fn rt_emissive_soft_clamp("));
+        assert!(SCENE_WGSL.contains("fn rt_hit_emissive("));
+
+        let perms = [
+            crate::look::ShaderFeatures::NONE,
+            crate::look::ShaderFeatures::ALL,
+            crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, rt_refine: true, uv0_maps: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, dynamic_lighting: true, source_lighting: true, ..crate::look::ShaderFeatures::NONE },
+        ];
+        for eb in [false, true] {
+            with_rt_emissive_bounce(eb, || {
+                for f in perms {
+                    crate::look::with_shader_features(f, || {
+                        let expected_const = format!("const RT_EMISSIVE_BOUNCE: bool = {eb};");
+                        for (name, src) in [
+                            ("rt_gi", crate::rt_gi::shader_source()),
+                            ("rt_reflect", crate::rt_reflect::shader_source()),
+                            ("rt_path_trace", crate::rt_path_trace::shader_source()),
+                        ] {
+                            assert!(src.contains(&expected_const), "{name} missing `{expected_const}`");
+                            let m = wgpu::naga::front::wgsl::parse_str(&src)
+                                .unwrap_or_else(|e| panic!("{name} (eb={eb}, {f:?}): {}", e.emit_to_string(&src)));
+                            wgpu::naga::valid::Validator::new(
+                                wgpu::naga::valid::ValidationFlags::all(),
+                                wgpu::naga::valid::Capabilities::all(),
+                            )
+                            .validate(&m)
+                            .unwrap_or_else(|e| panic!("{name} validate (eb={eb}, {f:?}): {e:#}"));
+                        }
+                        let blend = blend_trace_wgsl(2);
+                        assert!(blend.contains(&expected_const));
+                        let city_blend = city_blend_trace_wgsl(2);
+                        assert!(city_blend.contains(&expected_const));
+                    });
+                }
+            });
+        }
     }
 }

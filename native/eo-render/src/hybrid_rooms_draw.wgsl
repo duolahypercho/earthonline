@@ -111,7 +111,7 @@ fn hr_vs(
     );
 
     var out: HrOut;
-    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 5u, idx & 31u);
     out.world = world;
     out.world_n = world_n;
     out.local_pos = local_pos;
@@ -183,6 +183,10 @@ struct HrMat {
     n: vec3<f32>,
 };
 
+// sf:PROCEDURAL_AA_ALL+
+var<private> hr_fw_lp: vec3<f32> = vec3<f32>(1e-4);
+// sf:end
+
 // Procedural physical-meter architectural shell finishes (zero UV stretching).
 fn hr_shell_material(
     inst: HrInstance,
@@ -227,10 +231,18 @@ fn hr_shell_material(
             let grid = fp / 0.60;
             let cell = floor(grid);
             let f = fract(grid);
-            let seam = smoothstep(0.0, 0.012, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
-            let tv = st_hash(cell + ph);
-            let vein = st_noise(fp * 2.4 + vec2<f32>(tv * 7.0, 0.0)) * 0.5
+            var seam = smoothstep(0.0, 0.012, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
+            var tv = st_hash(cell + ph);
+            var vein = st_noise(fp * 2.4 + vec2<f32>(tv * 7.0, 0.0)) * 0.5
                      + st_noise(fp * 7.5 + vec2<f32>(0.0, tv * 11.0)) * 0.5;
+// sf:PROCEDURAL_AA_ALL+
+            let fw_fp = vec2<f32>(hr_fw_lp.x, hr_fw_lp.z);
+            seam = 1.0 - aa_filtered_grid(grid, vec2<f32>(0.012), fw_fp / 0.60);
+            let tile_keep = 1.0 - smoothstep(0.30, 0.90, max(fw_fp.x, fw_fp.y) / 0.60);
+            let vein_keep = 1.0 - smoothstep(0.08, 0.30, max(fw_fp.x, fw_fp.y));
+            tv = mix(0.5, tv, tile_keep);
+            vein = mix(0.5, vein, vein_keep);
+// sf:end
             let tile_col = floor_rgb * (0.86 + 0.22 * tv + 0.10 * (vein - 0.5));
             m.albedo = mix(floor_rgb * 0.48, tile_col, seam);
             m.rough = mix(0.72, 0.22 + 0.12 * vein, seam);
@@ -239,10 +251,18 @@ fn hr_shell_material(
             let grid = fp / 0.50;
             let cell = floor(grid);
             let f = fract(grid);
-            let seam = smoothstep(0.0, 0.016, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
+            var seam = smoothstep(0.0, 0.016, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
             let checker = ((i32(cell.x) + i32(cell.y)) & 1);
-            let weave = st_noise(fp * select(vec2<f32>(28.0, 8.0), vec2<f32>(8.0, 28.0), checker != 0));
-            let nap = select(0.95, 1.05, checker != 0);
+            var weave = st_noise(fp * select(vec2<f32>(28.0, 8.0), vec2<f32>(8.0, 28.0), checker != 0));
+            var nap = select(0.95, 1.05, checker != 0);
+// sf:PROCEDURAL_AA_ALL+
+            let fw_fp = vec2<f32>(hr_fw_lp.x, hr_fw_lp.z);
+            seam = 1.0 - aa_filtered_grid(grid, vec2<f32>(0.016), fw_fp / 0.50);
+            let tile_keep = 1.0 - smoothstep(0.25, 0.85, max(fw_fp.x, fw_fp.y) / 0.50);
+            let weave_keep = 1.0 - smoothstep(0.012, 0.05, max(fw_fp.x, fw_fp.y));
+            nap = mix(1.0, nap, tile_keep);
+            weave = mix(0.5, weave, weave_keep);
+// sf:end
             m.albedo = floor_rgb * nap * (0.90 + 0.16 * weave) * mix(0.82, 1.0, seam);
             m.rough = 0.88;
         } else {
@@ -252,11 +272,21 @@ fn hr_shell_material(
             let col = floor((fp.y + stagger) / 1.35);
             let fx = fract(fp.x / 0.11);
             let fy = fract((fp.y + stagger) / 1.35);
-            let plank_h = st_hash(vec2<f32>(row * 1.31 + col * 3.7, seed * 13.0));
-            let grain = st_noise(vec2<f32>(fp.x * 46.0 + plank_h * 9.0, fp.y * 4.5 + plank_h * 5.0));
+            var plank_h = st_hash(vec2<f32>(row * 1.31 + col * 3.7, seed * 13.0));
+            var grain = st_noise(vec2<f32>(fp.x * 46.0 + plank_h * 9.0, fp.y * 4.5 + plank_h * 5.0));
             let seam_x = smoothstep(0.0, 0.055, min(fx, 1.0 - fx));
             let seam_y = smoothstep(0.0, 0.012, min(fy, 1.0 - fy));
-            let seam = seam_x * seam_y;
+            var seam = seam_x * seam_y;
+// sf:PROCEDURAL_AA_ALL+
+            let fw_fp = vec2<f32>(hr_fw_lp.x, hr_fw_lp.z);
+            let aa_sx = 1.0 - aa_filtered_line(fp.x / 0.11, 0.055, fw_fp.x / 0.11);
+            let aa_sy = 1.0 - aa_filtered_line((fp.y + stagger) / 1.35, 0.012, fw_fp.y / 1.35);
+            seam = aa_sx * aa_sy;
+            let plank_keep = 1.0 - smoothstep(0.25, 0.85, fw_fp.x / 0.11);
+            let grain_keep = 1.0 - smoothstep(0.008, 0.032, fw_fp.x);
+            plank_h = mix(0.5, plank_h, plank_keep);
+            grain = mix(0.5, grain, grain_keep);
+// sf:end
             let wood = floor_rgb * (0.80 + 0.30 * plank_h) * (0.88 + 0.22 * grain);
             m.albedo = mix(floor_rgb * 0.36, wood, seam);
             m.rough = mix(0.75, 0.32 + 0.16 * grain, seam);
@@ -273,8 +303,15 @@ fn hr_shell_material(
         if (lp.y < 0.90 && kind != HR_KIND_OFFICE) {
             let panel_u = fract((wp.x + 0.5) / 0.85);
             let panel_v = clamp((lp.y - 0.16) / 0.68, 0.0, 1.0);
-            let in_recess = smoothstep(0.08, 0.12, panel_u) * (1.0 - smoothstep(0.88, 0.92, panel_u))
+            var in_recess = smoothstep(0.08, 0.12, panel_u) * (1.0 - smoothstep(0.88, 0.92, panel_u))
                           * smoothstep(0.08, 0.14, panel_v) * (1.0 - smoothstep(0.86, 0.92, panel_v));
+// sf:PROCEDURAL_AA_ALL+
+            let fw_wu = select(hr_fw_lp.x, hr_fw_lp.z, is_side) / 0.85;
+            let fw_wv = max(hr_fw_lp.y / 0.68, 0.04);
+            let rec_u = aa_filtered_stripe((wp.x + 0.5) / 0.85 - 0.10, 0.80, max(fw_wu, 0.04));
+            let rec_v = clamp(aa_smooth_step(0.11, panel_v, fw_wv) - aa_smooth_step(0.89, panel_v, fw_wv), 0.0, 1.0);
+            in_recess = rec_u * rec_v;
+// sf:end
             let dado_col = mix(wall_rgb * 0.86, vec3<f32>(0.80, 0.77, 0.71), select(0.32, 0.12, kind == HR_KIND_SHOP));
             col = mix(dado_col * 0.94, dado_col * 1.03, in_recess);
             m.rough = mix(0.46, 0.54, in_recess);
@@ -295,10 +332,15 @@ fn hr_shell_material(
     } else if (part_id == 3u) {
         // Ceiling & architectural coffer beams.
         let cp = vec2<f32>(lp.x, -lp.z);
-        let grain = st_noise(cp * 8.0 + ph);
+        var grain = st_noise(cp * 8.0 + ph);
         if (kind == HR_KIND_OFFICE) {
             let g = fract(cp / 0.60);
-            let grid = smoothstep(0.0, 0.03, min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y)));
+            var grid = smoothstep(0.0, 0.03, min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y)));
+// sf:PROCEDURAL_AA_ALL+
+            let fw_cp = vec2<f32>(hr_fw_lp.x, hr_fw_lp.z);
+            grid = 1.0 - aa_filtered_grid(cp / 0.60, vec2<f32>(0.03), fw_cp / 0.60);
+            grain = mix(0.5, grain, 1.0 - smoothstep(0.04, 0.18, max(fw_cp.x, fw_cp.y)));
+// sf:end
             m.albedo = mix(vec3<f32>(0.58, 0.59, 0.60), vec3<f32>(0.82, 0.82, 0.80) * (0.96 + 0.06 * grain), grid);
             m.rough = mix(0.45, 0.90, grid);
         } else {
@@ -323,6 +365,9 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
     let dp2 = dpdy(in.world);
     let duv1 = dpdx(in.uv);
     let duv2 = dpdy(in.uv);
+// sf:PROCEDURAL_AA_ALL+
+    hr_fw_lp = max(abs(dpdx(in.local_pos)) + abs(dpdy(in.local_pos)), vec3<f32>(1e-4));
+// sf:end
 
     let inst = hr_instances[in.inst];
     let rw = inst.origin_rw.w;

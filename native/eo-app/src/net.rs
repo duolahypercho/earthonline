@@ -100,6 +100,8 @@ struct NetOpts {
     weather_physics: bool,
     day_rate: f64,
     people_gait: Option<bool>,
+    hero_locomotion: Option<bool>,
+    npc_hero_gait: Option<bool>,
 }
 
 /// What the client draws of the other players (each a kill switch).
@@ -130,8 +132,18 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         if let Some(v) = o.people_gait {
             eo_agents::motion::set_realistic_gait(v);
         }
+        if let Some(v) = o.hero_locomotion {
+            eo_agents::hero_locomotion::set_enabled(v);
+        }
+        if let Some(v) = o.npc_hero_gait {
+            eo_agents::npc_gait::set_enabled(v);
+        }
         crate::props::ground_plants::apply(&args);
         eo_render::optics_pbr::set_from_args(&raw);
+        eo_props::vlog_street_props::set_from_args(&raw);
+        eo_assets::street_props_4k::set_from_args(&raw);
+        eo_render::front_yard::set_frontage_paths_from_args(&raw);
+        eo_street::options::set_real_switchbacks_from_args(&raw);
         Ok((args, o))
     }).and_then(|(args, o)| match o.mode {
         Mode2::Window => window::run(&args, &o, process_start),
@@ -318,7 +330,7 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
 
 fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     let mut a = base_args();
-    let mut o = NetOpts { vehicle: eo_player::vehicle::VehicleConfig { model: eo_player::vehicle::VehicleModel::Sedan, ..Default::default() }, mode: Mode2::Window, connect: String::new(), name: "player".into(), spawn: None, subway_spawn: false, cond: Conditions::NONE, frames: 16_000, seconds: 40.0, bots: 0, hud: true, presence: Presence::default(), shots: None, only: None, pair_before: None, weather: 0, weather_seed: a.look.sky.seed, weather_start_tick: 0, weather_physics: true, day_rate: 1.0, people_gait: None };
+    let mut o = NetOpts { vehicle: eo_player::vehicle::VehicleConfig { model: eo_player::vehicle::VehicleModel::Sedan, ..Default::default() }, mode: Mode2::Window, connect: String::new(), name: "player".into(), spawn: None, subway_spawn: false, cond: Conditions::NONE, frames: 16_000, seconds: 40.0, bots: 0, hud: true, presence: Presence::default(), shots: None, only: None, pair_before: None, weather: 0, weather_seed: a.look.sky.seed, weather_start_tick: 0, weather_physics: true, day_rate: 1.0, people_gait: None, hero_locomotion: None, npc_hero_gait: None };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     let mut it = raw.iter();
     while let Some(s) = it.next() {
@@ -414,21 +426,34 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--shop-luminance" | "--no-shop-luminance" => a.look.shop_luminance = s == "--shop-luminance",
             "--lit-windows" | "--no-lit-windows" => a.look.lit_windows = s == "--lit-windows",
             "--natural-grass" | "--no-natural-grass" => a.look.natural_grass = s == "--natural-grass",
+            "--clump-sward" | "--no-clump-sward" => a.look.clump_sward = s == "--clump-sward",
             "--deck-sun" => a.look.sky.deck_sun = true,
             "--no-deck-sun" => a.look.sky.deck_sun = false,
             "--ground-light" => a.look.sky.ground_light = true,
             "--no-ground-light" => a.look.sky.ground_light = false,
             "--cloud-fringe" => a.look.sky.cloud_fringe = true,
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
+            "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
+            "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--spectral-sky" => a.look.sky.spectral_sky = true,
+            "--no-spectral-sky" => a.look.sky.spectral_sky = false,
+            "--market-corridor-look" | "--no-market-corridor-look" => {
+                let on = s == "--market-corridor-look";
+                eo_landmarks::features::set_market_corridor_look(on);
+                eo_render::street_pbr::set_market_corridor_look(on);
+            }
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
+            "--hyper-tonemap" => a.look.hyper_tonemap = true,
+            "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--cine-camera" | "--no-cine-camera" => {
                 let on = s == "--cine-camera";
                 a.look.sky.cine_camera = on;
-                let shade = a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
-                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | shade } else { 0 };
+                let keep = a.look.sky.cam_bits
+                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
+                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
             }
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
             "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
@@ -436,9 +461,16 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--lawn-kinds" | "--no-lawn-kinds" => {}
             "--lawn-photoreal" | "--no-lawn-photoreal" => {}
             "--foliage-photoreal" | "--no-foliage-photoreal" => {}
+            "--corridor-grass" | "--no-corridor-grass" => {}
+            "--vlog-street-assets" | "--no-vlog-street-assets" => {}
+            "--street-props-4k" | "--no-street-props-4k" => {}
+            "--frontage-paths" | "--no-frontage-paths" => {}
+            "--real-switchbacks" | "--no-real-switchbacks" => {}
             "--optics-pbr" | "--no-optics-pbr" => {} // applied at startup in net::intercept
             "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
             "--no-anamorphic-lens" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+            "--adapt-glare" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
+            "--no-adapt-glare" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
             "--volumetric-clouds" => a.look.sky.volumetric_clouds = true,
             "--no-volumetric-clouds" => a.look.sky.volumetric_clouds = false,
             "--weather-fx" => a.look.sky.weather_fx = true,
@@ -524,6 +556,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-agents" => a.agents = false,
             "--no-rocketbox" => a.rocketbox = false, // people
             "--people-gait" | "--no-people-gait" => o.people_gait = Some(s == "--people-gait"),
+            "--hero-locomotion" | "--no-hero-locomotion" => o.hero_locomotion = Some(s == "--hero-locomotion"),
+            "--npc-hero-gait" | "--no-npc-hero-gait" => o.npc_hero_gait = Some(s == "--npc-hero-gait"),
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
@@ -1129,6 +1163,7 @@ impl NetSession {
             None => self.client.view(Instant::now()),
         };
         agents.extras.clear();
+        agents.hero_rows.clear();
         let Some(v) = view else {
             self.net_ms += t0.elapsed().as_secs_f64() * 1e3;
             return;
@@ -1293,13 +1328,23 @@ impl NetSession {
         if let (Some(p), Some(lib), true) = (self.pred.as_ref(), lib.as_ref(), self.draw_self) {
             let n0 = agents.extras.len();
             self.visual.instances(lib, &p.player, &p.cw, body_visible, dt, &mut agents.extras);
+            if self.visual.last_hero_pose.is_none() && self.visual.hero_loco_active {
+                self.visual.hero_loco.reset();
+                self.visual.hero_loco_active = false;
+            }
+            if !self.visual.hero_rows.is_empty() {
+                agents.hero_rows.extend_from_slice(&self.visual.hero_rows);
+            }
             // The look the server gives this player (its account's), as the others see it.
             let look = self.shown.iter().find(|e| class_of(e.id) == CLASS_PLAYER && e.id & 0x3FFF_FFFF == mine).map(|e| e.kind as u32).unwrap_or(mine % 251);
+            let hero_model = lib.hero_locomotion.as_ref().map(|hl| hl.model);
             for e in &mut agents.extras[n0..] {
                 e.pos[0] += offset.x as f32;
                 e.pos[1] += offset.y as f32;
                 e.pos[2] += offset.z as f32;
-                if (e.model == lib.meta.player_model || (lib.generator.is_some() && lib.meta.people_models.contains(&e.model))) && !lib.meta.people_models.is_empty() {
+                if hero_model == Some(e.model) {
+                    if let Some(g) = lib.generator { e.color = g.online(mine); }
+                } else if (e.model == lib.meta.player_model || (lib.generator.is_some() && lib.meta.people_models.contains(&e.model))) && !lib.meta.people_models.is_empty() {
                     if let Some(g) = lib.generator { e.color = g.online(mine); }
                     e.model = lib.meta.people_models[look as usize % lib.meta.people_models.len()];
                     e.scale = lib.meta.model_scale(e.model) as f32;
@@ -2192,6 +2237,7 @@ mod window {
         probe: TagProbe,
         fade: crate::fade::Fade, // the landmark lift's fade
         radio: Option<crate::audio::RadioOutput>,
+        perf: crate::perf_log::LivePerfTracker,
     }
 
     struct App {
@@ -2274,6 +2320,8 @@ mod window {
             config.present_mode = if self.args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
             surface.configure(&ctx.device, &config);
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
+            let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
+            perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, 1);
             let eye = Vec3::new(self.spawn[0] as f32, 0.0, self.spawn[1] as f32);
             let models = ModelRuntime::start(&mut self.world, &self.args, base, eye, self.process_start);
@@ -2286,7 +2334,7 @@ mod window {
             let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
             let probe = TagProbe::new(&ctx.device);
             let fade = crate::fade::Fade::new(&ctx.device, format);
-            self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, agents, props, ui, pacer, probe, fade, radio: None });
+            self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, agents, props, ui, pacer, probe, fade, radio: None, perf });
             Ok(())
         }
 
@@ -2355,6 +2403,10 @@ mod window {
             g.ui.tags = s.name_tags(&cam, g.config.width, g.config.height, dt);
             g.ui.tag_avoid.clone_from(&s.tag_avoid);
             self.net_ms_max = self.net_ms_max.max(s.net_ms);
+            let fg = g.perf.frame_begin(&g.ctx.device);
+            if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
+                g.renderer.observe_drs_gpu_ms(gpu_ms);
+            }
             let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
             let surf = match acquired {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -2394,7 +2446,11 @@ mod window {
             }
             g.renderer.update(&g.ctx.queue, &cam);
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-            g.renderer.encode(&mut enc, &view, None, &g.targets.depth, None);
+            {
+                let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
+                g.renderer.encode(&mut enc, &view, None, &g.targets.depth, ts);
+            }
+            g.perf.gpu_ts_resolve(&mut enc, &g.renderer);
             // The heads under the name tags, tested against this frame's depth.
             let probed = if s.presence.tags { g.probe.encode(&g.ctx.device, &g.ctx.queue, &mut enc, &g.targets.depth, &s.probe_asks) } else { None };
             // a landmark lift ride: the predicted player's fade (the server runs the same ride);
@@ -2442,6 +2498,7 @@ mod window {
             g.probe.submitted(probed);
             g.window.pre_present_notify();
             g.ctx.queue.present(surf);
+            g.perf.frame_end(&g.renderer, cam.eye, fg);
             if let Some(ph) = self.photo.as_mut() {
                 if let Some(scale) = ph.request.take() {
                     match crate::photo::capture(&g.ctx, &g.renderer, &cam, (g.config.width, g.config.height), g.config.format, scale, ph.describe(&cam)) {
@@ -2988,6 +3045,7 @@ mod net_shots {
             if let Some((name, gate, fps, seconds, sh)) = &sc.sequence {
                 let cam = camera(sh, aspect, far);
                 agents.extras.clear();
+                agents.hero_rows.clear();
                 settle(g, &world, props, agents, &cam, 600.0)?;
                 // Recorded at wall time with the world running (the client draws every
                 // 4 ms, as a fast frame loop would), every 1/fps s the instant kept;

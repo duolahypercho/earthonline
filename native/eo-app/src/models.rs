@@ -499,11 +499,62 @@ fn collect_interior_probes(world: &World) -> Vec<eo_render::probe_grid::Interior
     probes
 }
 
+/// (`--rail-lighting` / `--train-platform-light`, auto-enabled by `--unified-gi`)
+/// Motivated warm-neutral cabin light spilling out of open BART train doorways onto both
+/// yellow tactile warning strips and adjacent platform concrete along the Embarcadero BART
+/// island platform (`level == -3`, 10.0 m wide centered in the 18.0 m volume).
+/// Strictly gated behind `rail_lighting` so default `medium` and `--play-look` without
+/// `--unified-gi` stay byte-for-byte identical.
+fn bart_doorway_spill_lights(ls: &crate::station::StationLights) -> Vec<eo_render::shop_lights::GpuShopLight> {
+    use eo_render::shop_lights::{INTERIOR_TUBE_Z_KIND, interior_practical};
+    let Some(v) = ls.volumes.iter().find(|v| v.level == -3) else {
+        return Vec::new();
+    };
+    let u_mid = 0.5 * v.extent_xz[0];
+    // 10.0 m island platform => boarding edges at u_mid +/- 5.0 m; threshold sits 0.35 m
+    // on the train side at doorway lintel height (floor_y + 1.85 m), aimed down and inward.
+    let sides = [(u_mid - 5.35, 1.0_f64), (u_mid + 5.35, -1.0_f64)];
+    let y = (v.floor_y + 1.85) as f32;
+    let w_start = 24.0_f64;
+    let w_end = (v.extent_xz[1] - 24.0).max(w_start);
+    let door_step = 7.1_f64; // 3 doorways per 21.3 m BART Fleet of the Future car
+    let mut out = Vec::new();
+    for (u, inward) in sides {
+        let dir = [
+            (inward * v.across_xz[0] * 0.52) as f32,
+            -0.85,
+            (inward * v.across_xz[1] * 0.52) as f32,
+        ];
+        let mut w = w_start;
+        while w <= w_end + 1e-3 {
+            let x = (v.origin_xz[0] + v.across_xz[0] * u + v.back_xz[0] * w) as f32;
+            let z = (v.origin_xz[1] + v.across_xz[1] * u + v.back_xz[1] * w) as f32;
+            out.push(interior_practical(
+                [x, y, z],
+                dir,
+                [1.06, 0.99, 0.88],
+                340.0,
+                5.4,
+                0.65,
+                INTERIOR_TUBE_Z_KIND,
+                false,
+            ));
+            w += door_step;
+        }
+    }
+    out
+}
+
 /// Collect all 24/7 interior and covered-canopy practical lights (`GpuShopLight`) that ride
 /// `sky-shop-lights` ahead of outdoor storefront windows and garage luminaires:
 /// Bay Market practicals, Embarcadero Station curated ~6 m practical tubes (with 8 hero shadow
-/// casters), and covered landmark canopy downlights (Golden Gate Toll Plaza, 2 hero shadow tiles).
-fn collect_interior_shop_lights(world: &World, interior_volumes: bool) -> Vec<eo_render::shop_lights::GpuShopLight> {
+/// casters), motivated BART doorway spill lights when `rail_lighting` is enabled, and covered
+/// landmark canopy downlights (Golden Gate Toll Plaza, 2 hero shadow tiles).
+fn collect_interior_shop_lights(
+    world: &World,
+    interior_volumes: bool,
+    rail_lighting: bool,
+) -> Vec<eo_render::shop_lights::GpuShopLight> {
     let mut out = Vec::new();
     if let Some(sm) = &world.supermarket {
         out.extend(supermarket_shop_lights(sm));
@@ -513,6 +564,9 @@ fn collect_interior_shop_lights(world: &World, interior_volumes: bool) -> Vec<eo
             && let Some(ls) = st.lights_spec()
         {
             out.extend(ls.shop_lights());
+            if rail_lighting {
+                out.extend(bart_doorway_spill_lights(ls));
+            }
         }
         if world.landmarks.is_some() {
             let mut covered_idx = 0usize;
@@ -684,10 +738,17 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         interior_volumes: args.look.interior_volumes,
         ..features
     };
-    // The ray scene admits opaque objects in this contiguous block only.
-    // static_cells subdivides it spatially and enforces its BLAS budgets.
-    let traced_models = traced_shop_models(world.supermarket_handles.map(|h| h.objects), world.gas_station_objects, args.look.dynamic_lighting);
-    eo_render::rt_scene::set_traced_models(traced_models);
+    // The ray scene admits opaque static `ObjectKind::Model` objects in these ranges only.
+    // static_cells_ranges subdivides them spatially and enforces its BLAS budgets.
+    let traced_models = traced_static_model_ranges(
+        world.supermarket_handles.map(|h| h.objects),
+        world.gas_station_objects,
+        world.station_objects,
+        world.house_objects,
+        args.look.dynamic_lighting,
+        eo_render::rt_scene::rt_underground(),
+    );
+    eo_render::rt_scene::set_traced_model_ranges(traced_models);
     // other players' ground contact: in an online session that draws it (net.rs, `--no-player-contact`).
     let features = eo_render::look::ShaderFeatures { player_contact: args.player_contact, ..features };
     // photo mode's term in a shared pass (the cinematic look's bloom), unless `--no-photo-mode`.
@@ -752,6 +813,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--radiance-cache`) 3-cascade toroidal world-space DDGI cache requires hardware ray queries;
     // gracefully falls back to screen-space GI + ambient volume / probe grid when unavailable.
     features.radiance_cache = args.look.radiance_cache && ctx.ray_query;
+    // (`--restir-di` / `--megalights`) stochastic many-light ReSTIR DI shadowing requires hardware ray queries;
+    // gracefully falls back to raster local lighting when unavailable.
+    features.restir_di = args.look.restir_di && ctx.ray_query;
     let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace;
     features.cache_precision = compact_cache && crate::last_switch("cache-precision").unwrap_or(false);
     features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
@@ -760,7 +824,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // reflections make one). Elsewhere off, the frame as before, so the sidecar reports what ran.
     features.contact_visibility = light.has(light_sw::CONTACT_VISIBILITY)
         && ctx.ray_query
-        && (features.rt_gi || features.rt_reflect || features.path_trace || features.radiance_cache || features.glass_rt || features.rt_shadows);
+        && (features.rt_gi || features.rt_reflect || features.path_trace || features.radiance_cache || features.glass_rt || features.rt_shadows || features.restir_di);
     // (`--night-sky`) the clear night sky from its sources: the natural sky, the moonlight, the
     // street lamps' glow (eo-sky night_sky.rs); set here, before the lamps are placed below, which
     // measure the glow (eo-render sky.rs `set_lamps_with_registered_prefix`).
@@ -768,6 +832,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if args.look.radiance_cache && !ctx.ray_query {
         eprintln!(
             "radiance-cache: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); falling back to screen-space GI and ambient volume",
+            ctx.info.name, ctx.info.backend
+        );
+    }
+    if args.look.restir_di && !ctx.ray_query {
+        eprintln!(
+            "restir-di: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); falling back to raster local lighting",
             ctx.info.name, ctx.info.backend
         );
     }
@@ -829,6 +899,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--brick-tone`, SU1; opt-in in every mode and the play look) the brick pavers' measured colour
     let brick_tone = opt_street_switch("brick-tone", false);
     eo_render::street_pbr::set_brick_tone(brick_tone);
+    let market_corridor_look = opt_street_switch("market-corridor-look", eo_landmarks::features::market_corridor_look());
+    eo_landmarks::features::set_market_corridor_look(market_corridor_look);
+    eo_render::street_pbr::set_market_corridor_look(market_corridor_look);
+    if market_corridor_look {
+        eprintln!("market-corridor-look: on: Market Street 1:1 vlog-referenced brick, granite plazas, kiosk, weed exclusion & tower frame alignment");
+    }
     if brick_tone {
         let (t, x) = (eo_render::street_pbr::plaza_brick_linear(), eo_render::street_pbr::brick_tone_fix());
         let (r, o) = (eo_render::street_pbr::BRICK_OVER_CONCRETE_REAL, eo_render::street_pbr::BRICK_OVER_KERB_OURS);
@@ -845,6 +921,14 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     eo_render::street::set_streetscape_look(streetscape_look);
     if streetscape_look {
         features.street |= eo_render::look::STREETSCAPE_LOOK;
+    }
+    let real_switchbacks = opt_street_switch(
+        "real-switchbacks",
+        crate::real_switchbacks() || eo_street::options::real_switchbacks(),
+    );
+    eo_render::street::set_real_switchbacks(real_switchbacks);
+    if real_switchbacks {
+        features.street |= eo_render::look::REAL_SWITCHBACKS;
     }
     let aged_signs = opt_street_switch(
         "aged-signs",
@@ -879,13 +963,19 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     eo_render::cc0::set_kit_scan_gaps(args.look.kit_scan_gaps); // (`--kit-scan-gaps`) before the material table
     eo_render::cc0::set_cladding_grain(features.continuous_surfaces);
     eo_render::look::set_aged_signs(args.aged_signs && world.gas_station.is_some());
-    eo_render::cc0::set_uv4k_materials(
-        world
-            .gas_station
-            .as_ref()
-            .map(|g| g.uv4k_specs().iter().map(|s| s.material_key.clone()).collect())
-            .unwrap_or_default(),
-    );
+    let mut uv4k_keys: Vec<String> = world
+        .gas_station
+        .as_ref()
+        .map(|g| g.uv4k_specs().iter().map(|s| s.material_key.clone()).collect())
+        .unwrap_or_default();
+    if args.look.clump_sward {
+        uv4k_keys.extend(
+            crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root)
+                .into_iter()
+                .map(|s| s.material_key),
+        );
+    }
+    eo_render::cc0::set_uv4k_materials(uv4k_keys);
     if let Some(t) = &world.station_textures {
         let (axis, table) = t.resolve(|set| eo_render::cc0::layer_of(set));
         eprintln!("subway: {} of {} station materials textured from the CC0 sets", table.len(), t.sets().count());
@@ -904,6 +994,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         if !args.landmarks2 || world.landmarks.is_none() { return None; }
         world.street.as_ref().and_then(|s| crate::palace_walk_width(&s.world))
     });
+    eo_render::facade::set_aniso_16x(args.look.aniso_16x);
     eo_render::look::set_shader_features(features);
     let cluster_set = crate::cluster_scene::prepare(world, args)?;
     let mut r = Renderer::from_init_with_clusters(
@@ -953,7 +1044,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if let Some(c) = &r.cluster_draw {
         c.set_diagnostics(crate::last_switch("cluster-view") == Some(true));
     }
-    if streetscape_look && street.vertex_capacity > 0 {
+    if (streetscape_look || real_switchbacks) && street.vertex_capacity > 0 {
         r.bytes.vertex += r.attach_street_semantics(ctx, street);
     }
     // the house's first layer in the texture array: after the kit's bake, shore rock, market, park AAA, Phase 3 hero, and gas-station maps (main.rs `load_world`).
@@ -1076,7 +1167,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     let market = world.supermarket.as_ref().and(r.look.interior_enclosure);
     let mut gas_shop = None;
-    let mut initial_interior_lights = collect_interior_shop_lights(world, args.look.interior_volumes);
+    let mut initial_interior_lights = collect_interior_shop_lights(world, args.look.interior_volumes, args.look.rail_lighting);
     if let Some(gs) = &world.gas_station {
         // (`--gas-station`) its canopy downlights and shop troffers in the light gather, beside
         // the market's (and the other interiors') when those are on.
@@ -1091,6 +1182,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         r.look.sky.set_shop_lights(&ctx.queue, &initial_interior_lights);
     }
     r.look.set_options(&ctx.device, args.look);
+    r.set_drs_config(eo_render::drs::DrsConfig {
+        target_fps: args.look.sky.drs_target_fps,
+        min_scale: args.look.sky.drs_min_scale,
+        ..Default::default()
+    });
     // surface weathering (`--grime`): its street decals (kerb paint, building-line dirt) placed from the first tile on.
     eo_render::cc0_decals::set_weathering(args.look.grime > 0);
     // (`--road-wear`, `--pavement-age`) the lanes' wear and the pavement's age, placed from the first tile on.
@@ -1576,6 +1672,7 @@ pub struct ModelRuntime {
     /// city is there (None without the switch or once handed over).
     garage_rx: Option<std::sync::mpsc::Receiver<Vec<GpuShopLight>>>,
     interior_volumes: bool,
+    rail_lighting: bool,
     kit_ready: bool,
     kit_queued: bool,
     pub uploads: UploadQueue,
@@ -1838,6 +1935,7 @@ impl ModelRuntime {
             shop_rx,
             garage_rx,
             interior_volumes: args.look.interior_volumes,
+            rail_lighting: args.look.rail_lighting,
             kit_ready: false,
             kit_queued: false,
             // The kit's group and eviction writes (bounded per frame) come out of the same budget.
@@ -1875,7 +1973,7 @@ impl ModelRuntime {
         if let Some(rx) = &self.shop_rx {
             if let Ok((lights, fronts)) = rx.try_recv() {
                 self.bases.shop_lights.set_windows(lights, |windows| {
-                    let interior = collect_interior_shop_lights(world, self.interior_volumes);
+                    let interior = collect_interior_shop_lights(world, self.interior_volumes, self.rail_lighting);
                     if !interior.is_empty() {
                         windows.splice(0..0, interior);
                     }
@@ -1898,7 +1996,7 @@ impl ModelRuntime {
         }
         if lights_changed {
             let all = self.bases.shop_lights.snapshot(|| {
-                let mut lights = collect_interior_shop_lights(world, self.interior_volumes);
+                let mut lights = collect_interior_shop_lights(world, self.interior_volumes, self.rail_lighting);
                 if self.interior_volumes && eo_render::look::shader_features().enclosed_light
                     && let Some(gs) = &world.gas_station
                 {
@@ -2104,11 +2202,14 @@ impl ModelRuntime {
         }
         // cooked sets into the queue (two at a time), the tables once every layer is on the GPU.
         if self.cc0.is_none() && renderer.cc0.attached() {
-            let uv4k = world
+            let mut uv4k = world
                 .gas_station
                 .as_ref()
                 .map(|g| g.uv4k_specs().to_vec())
                 .unwrap_or_default();
+            if eo_render::look::shader_features().clump_sward {
+                uv4k.extend(crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root));
+            }
             self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k));
         }
         if let Some(c) = &mut self.cc0 {
@@ -2431,6 +2532,43 @@ fn traced_shop_models(market: Option<(usize, usize)>, station: Option<(usize, us
     }
 }
 
+/// Static `ObjectKind::Model` object ranges admitted into `RtScene::static_cells_ranges`.
+/// When `rt_underground` is off, matches `traced_shop_models` byte-for-byte; when on
+/// (`--radiance-cache` unless `--no-rt-underground`, or explicit `--rt-underground`), also
+/// traces the underground subway station GLB shell (`--subway-art`), fuel station (`--gas-station`),
+/// and playable house (`--beaver-house`) as disjoint ranges without spanning unrelated models.
+fn traced_static_model_ranges(
+    market: Option<(usize, usize)>,
+    gas_station: Option<(usize, usize)>,
+    subway_station: Option<(usize, usize)>,
+    house: Option<(usize, usize)>,
+    dynamic: bool,
+    rt_underground: bool,
+) -> Vec<std::ops::Range<usize>> {
+    if !rt_underground {
+        let r = traced_shop_models(market, gas_station, dynamic);
+        return if r.is_empty() { Vec::new() } else { vec![r] };
+    }
+    let mut raw: Vec<std::ops::Range<usize>> = [house, market, gas_station, subway_station]
+        .into_iter()
+        .flatten()
+        .filter(|(a, b)| a < b)
+        .map(|(a, b)| a..b)
+        .collect();
+    raw.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(raw.len());
+    for r in raw {
+        if let Some(last) = merged.last_mut() {
+            if r.start <= last.end {
+                last.end = last.end.max(r.end);
+                continue;
+            }
+        }
+        merged.push(r);
+    }
+    merged
+}
+
 #[cfg(test)]
 mod supermarket_light_tests {
     #[test]
@@ -2442,6 +2580,24 @@ mod supermarket_light_tests {
         assert_eq!(range(None, shop, true), 20..38);
         assert_eq!(range(market, shop, true), 3..38);
         assert_eq!(range(Some((3, 14)), shop, true), 3..14);
+    }
+
+    #[test]
+    fn rt_underground_registers_disjoint_station_house_and_shop_ranges_and_off_matches_baseline() {
+        use super::traced_static_model_ranges as ranges;
+        let house = Some((10, 25));
+        let market = Some((30, 50));
+        let gas = Some((50, 62));
+        let subway = Some((62, 140));
+
+        // Off: byte-for-byte identical to baseline `traced_shop_models`.
+        assert_eq!(ranges(None, gas, subway, house, false, false), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(ranges(market, gas, subway, house, false, false), vec![30..50]);
+        assert_eq!(ranges(market, gas, subway, house, true, false), vec![30..62]);
+
+        // On: includes house, market, gas, and subway station, merging adjacent ranges without spanning gaps.
+        assert_eq!(ranges(market, gas, subway, house, false, true), vec![10..25, 30..140]);
+        assert_eq!(ranges(None, None, subway, None, false, true), vec![62..140]);
     }
 
     use super::supermarket_shop_lights_from;
@@ -2698,5 +2854,29 @@ mod supermarket_light_tests {
         assert!(covered.len() >= 8, "expected 8 Toll Plaza under-canopy downlights, got {}", covered.len());
         assert!(covered.iter().all(is_interior));
         assert_eq!(covered.iter().filter(|l| is_shadowed_interior(l)).count(), 2);
+    }
+
+    #[test]
+    fn bart_doorway_spill_lights_sit_at_tactile_edges_and_gather_as_interior() {
+        use super::bart_doorway_spill_lights;
+        use eo_render::shop_lights::{is_interior, is_shadowed_interior};
+        use std::path::Path;
+
+        let lights_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/assets/stations/embarcadero/embarcadero-lights.json");
+        if !lights_path.exists() {
+            return;
+        }
+        let ls: crate::station::StationLights =
+            serde_json::from_slice(&std::fs::read(&lights_path).expect("read embarcadero-lights.json"))
+                .expect("parse embarcadero-lights.json");
+        let bart_vol = ls.volumes.iter().find(|v| v.level == -3).expect("BART level -3 volume");
+        let spills = bart_doorway_spill_lights(&ls);
+        assert!(spills.len() >= 40 && spills.len() % 2 == 0, "expected paired boarding-edge doorway lights, got {}", spills.len());
+        for l in &spills {
+            assert!(is_interior(l), "doorway spill must gather as a 24h interior practical");
+            assert!(!is_shadowed_interior(l), "doorway spills must not consume hero shadow tiles");
+            assert!(l.dir[1] < -0.5, "doorway spill must aim downward enough for lt_interior_shop: {:?}", l.dir);
+            assert!((l.pos[1] - (bart_vol.floor_y as f32 + 1.85)).abs() < 1e-3, "doorway height mismatch: {}", l.pos[1]);
+        }
     }
 }

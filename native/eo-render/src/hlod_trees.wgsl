@@ -124,7 +124,7 @@ fn far_tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         let e = clamp(asin(clamp(sight.y, 0.0, 1.0)) / 0.7853981634, 0.0, 2.0);
         let ring = min(u32(e), 1u);
         let base = FT_PARK_FIRST + (slot * 3u + ring) * views;
-        out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+        out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
         out.world = world;
         out.uv = c;
         let h0 = fract(sin(dot(t.pos.xz, vec2<f32>(12.9898, 78.233))) * 43758.5453);
@@ -191,7 +191,7 @@ fn far_tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         card_right = k.right;
         card_rise = k.rise;
     }
-    out.clip = frame.view_proj * vec4<f32>(p, 1.0);
+    out.clip = zstab_project(p, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
     out.world = p;
     out.uv = card_uv;
     out.tint = srgb_decode(raw_tint);
@@ -1290,6 +1290,20 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
     s.rough = 0.92;
     s.metal = 0.0;
     s.ao = ao;
+// sf:end
+// sf:CROWN&CLUMP_SWARD|FAR_PALMS&CLUMP_SWARD+
+    // (`--clump-sward`) Match distant hill trees, surveyed park woodland & far palms to the
+    // grounded DSLR olive-cypress palette so horizon trees never pop neon lime above far turf.
+    if (crown || baked || palm) {
+        let cs_ft_l = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cs_ft_k = mix(vec3<f32>(0.74, 0.76, 0.92), vec3<f32>(0.54, 0.58, 0.82), smoothstep(0.04, 0.14, cs_ft_l));
+        s.albedo = s.albedo * cs_ft_k;
+        albedo = s.albedo;
+        sun = sun * cs_ft_k * 0.72;
+        s.ao = pow(clamp(s.ao, 0.06, 1.0), 1.32);
+    }
+// sf:end
+// sf:CROWN|FAR_PALMS+
     s.n = n;
     s.alpha = 1.0;
     s.env = -1;

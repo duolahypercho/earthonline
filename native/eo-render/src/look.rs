@@ -33,6 +33,9 @@ pub mod camera_look;
 pub use camera_look::CameraSwitches;
 /// the scene meter (`--no-scene-meter`).
 pub mod scene_meter;
+/// Pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2` / `--no-cmaa2`).
+#[path = "cmaa2.rs"]
+pub mod cmaa2;
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// 16-bit is enough along the light (900 m range: 1.4 cm steps against
@@ -145,6 +148,8 @@ struct LookUniform {
     lift_cars: [[f32; 4]; crate::lift_car::SLOTS],
     // each car's light scale (lift_car.rs `light_scales`: 1, or in a station's zone the station's)
     lift_light: [[f32; 4]; crate::lift_car::SLOTS / 4],
+    // (`--z-stabilize`) camera-relative reversed-Z view-projection matrix (camera.rs `view_proj_rel`)
+    view_proj_rel: [[f32; 4]; 4],
     // the lighting additions (`LightingOptions`), all zero while every one is off.
     // Rows (`LX_*`; mirrored in look_common.wgsl):
     //   0      flags: x the feature bits (`LightingOptions::flags_word`, read with
@@ -724,6 +729,12 @@ pub struct LookOptions {
     pub natural_ground: bool,
     /// The mapped lawns and their blades share one filtered field of growth and wear.
     pub natural_grass: bool,
+    /// (`--clump-sward` / `--no-clump-sward`; off by default) Unified multi-scale
+    /// clumped sward system: fine multi-species radial tufts, shared macro wear/soil/straw
+    /// field across blades and terrain, continuous multi-octave ground anti-tiling, deep
+    /// root-cavity micro-AO with directional clump shadowing, traveling 2D wind gusts, and
+    /// live entity bending.
+    pub clump_sward: bool,
     /// (`--rt-local-lights` / `--no-rt-local-lights`; default on when RT is active) Evaluate
     /// `SkyGpu`'s real per-frame `lt_frame` local lights (streetlamps, storefronts, neon signs,
     /// vehicle headlights/taillights) on night `RtScene` hits instead of the legacy 28 m
@@ -814,6 +825,12 @@ pub struct LookOptions {
     /// hue-preserving highlight roll-off, and sky-suppressed ground-weighted overcast exposure
     /// metering (`ShaderFeatures::photo_tonemap`, `SF_PHOTO_TONEMAP`). Off: previous output bit for bit.
     pub photo_tonemap: bool,
+    /// (`--hyper-tonemap` / `--no-hyper-tonemap`; on in `--play` / `--play-look`, off by default in
+    /// plain runs and every quality tier) Unified global physical exposure, strict `f(0) = 0` black
+    /// anchor, single C1 sensitometric AgX inset/outset tone mapper with high luminous highlight
+    /// headroom, neutral-safe bimodal Oklab color rendering, and ISO-coupled luminance sensor noise
+    /// (`ShaderFeatures::hyper_tonemap`, `// sf:HYPER_TONEMAP+`). Off: compiles out completely.
+    pub hyper_tonemap: bool,
     /// Realistic station wear, scratches of time, worn multi-walk stairs, damp reflective recesses,
     /// and directional non-flat real-world station lighting (`--station-patina` / `--no-station-patina`;
     /// auto-enabled with `--subway`; off in outdoor `medium` so default city frames stay bit-identical).
@@ -836,6 +853,15 @@ pub struct LookOptions {
     /// 3-cascade toroidal probe volume feeding `rt_gi`, `rt_reflect`, and `rt_composite`. Requires
     /// hardware ray queries (falls back gracefully when unavailable). Opt-in only.
     pub radiance_cache: bool,
+    /// ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di` /
+    /// `--no-restir-di`; `SF_RESTIR_DI`, `// sf:RESTIR_DI+`): half-resolution RIS + hardware RT
+    /// shadow ray + spatiotemporal reservoir reuse over `rt_local_lights`. Opt-in only.
+    pub restir_di: bool,
+    /// Beer-Lambert RGB underwater medium attenuation for deferred GI (`--underwater-gi-atten` /
+    /// `--no-underwater-gi-atten`; `// sf:UNDERWATER_GI_ATTEN+`): attenuates dry-air indirect
+    /// irradiance and DDGI probe rays below `sea_level_y` (excluding sealed interior volumes) and
+    /// blends smoothly across the waterline with underwater scattering. Opt-in only.
+    pub underwater_gi_atten: bool,
     pub dynamic_lighting: bool,
     /// Global material-class surface patina (`--global-patina` / `--no-global-patina`;
     /// `SF_GLOBAL_PATINA`, `// sf:GLOBAL_PATINA+`): honed stone micro-scratches and wear, worn
@@ -848,6 +874,19 @@ pub struct LookOptions {
     /// (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2; cc0.rs `set_kit_scan_gaps`) kit finishes with
     /// no scan take the scan class of their kind. Opt-in.
     pub kit_scan_gaps: bool,
+    /// (`--aniso-16x` / `--no-aniso-16x`) Upgrade remaining 4x/8x texture samplers to 16x
+    /// anisotropic filtering. Off in `low`/`medium`; on in `high`/`hyper`/`--play`.
+    pub aniso_16x: bool,
+    /// (`--procedural-aa` / `--no-procedural-aa`, `SF_PROCEDURAL_AA`) Analytic `fwidth`
+    /// box-filtered procedural anti-aliasing for mullions, stripes, joints, and louvres.
+    /// Off in `low`/`medium`; on in `high`/`hyper`/`--play`.
+    pub procedural_aa: bool,
+    /// (`--z-stabilize` / `--no-z-stabilize`, `SF_Z_STABILIZE`) Engine-level Z-fighting & shadow
+    /// stabilization: camera-relative (RTE) vertex projection, deterministic reversed-Z layer
+    /// priority + per-object spatial tie-breaking, sloped shadow bias across all casters
+    /// (including props, groundcover rocks & hero NPCs), and Depth16Unorm grazing quantization guard.
+    /// ON by default across all modes and every quality tier; `--no-z-stabilize` restores prior output.
+    pub z_stabilize: bool,
 }
 
 /// (`--interior-pbr`) An oriented ground-floor enclosure (the walkable market's):
@@ -1082,6 +1121,10 @@ pub const REAL_PAVING: u32 = 1024;
 /// weathered posts). Auto-enabled under `--streetscape` (with `--streetscape-look`) unless
 /// `--no-aged-signs` is passed; off by default (`medium` compiles `SF_AGED_SIGNS` completely out).
 pub const AGED_SIGNS: u32 = 2048;
+/// `--real-switchbacks` (`SF_REAL_SWITCHBACKS`): localized 1:1 curve-aligned 4K brick
+/// switchbacks, light-grey curved retaining walls, and flanking stairs active strictly on
+/// switchback tiles (zero overhead on default `medium`, untouched outside switchback tiles).
+pub const REAL_SWITCHBACKS: u32 = 4096;
 /// Every natural-detail bit.
 pub const NATURE_ALL: u32 = NATURE_FOLIAGE | NATURE_LOD_FADE | NATURE_TURF | NATURE_PALM | NATURE_HILLS | NATURE_COVER | NATURE_BARE | NATURE_PALM_VARIETY | NATURE_CROWN | NATURE_FAR_PALMS | NATURE_PROP_FAR | NATURE_HILL_RELIEF | NATURE_LEAF_SHADE | NATURE_WET_FOLIAGE | NATURE_LAWN_ALBEDO | NATURE_LAWN_PATTERN | NATURE_LAWN_TONE | NATURE_LAWN_KEEP;
 
@@ -1162,6 +1205,7 @@ impl Default for LookOptions {
             turf_sward: false,
             natural_ground: false,
             natural_grass: false,
+            clump_sward: false,
             rt_local_lights: true,
             street_pbr: false,
             air_lens: false,
@@ -1177,15 +1221,21 @@ impl Default for LookOptions {
             liquid_micro: true,
             photoreal: false,
             photo_tonemap: false,
+            hyper_tonemap: false,
             station_patina: false,
             station_gi: false,
             global_gi: false,
             hybrid_reflect: false,
             radiance_cache: false,
+            restir_di: false,
+            underwater_gi_atten: false,
             dynamic_lighting: false,
             global_patina: false,
             ms_ggx: false,
             kit_scan_gaps: false,
+            aniso_16x: false,
+            procedural_aa: false,
+            z_stabilize: true,
         } // + rooms, agent pyramid test, probe deferral // water // sky
     }
 }
@@ -1405,12 +1455,26 @@ pub const P5_BIT_AUTO_EXP_V2: u32 = 1 << 3;
 pub const P5_BIT_DOF: u32 = 1 << 4;
 pub const P5_BIT_MOTION_BLUR: u32 = 1 << 5;
 pub const P5_BIT_BLOOM_KARIS: u32 = 1 << 6;
+pub const P5_BIT_MOTION_VECTORS: u32 = 1 << 7;
+pub const P5_BIT_VEL_DEBUG: u32 = 1 << 8;
+pub const P5_BIT_TSR: u32 = 1 << 9;
+pub const P5_BIT_DRS: u32 = 1 << 10;
+pub const P5_BIT_CMAA2: u32 = 1 << 11;
 
-/// (`--render-scale < 1.0`) Depth-only fullscreen triangle pass upsampling scaled scene depth
-/// (`render_size`) into the caller's native output depth (`out_size`) right after `sky-resolve`
-/// so post-resolve wire overlays, DoF, Motion Blur, and Photo Mode all run at native resolution.
-const TAAU_DEPTH_UPSAMPLE_WGSL: &str = r#"
+/// Whether `EO_VEL_DEBUG` is enabled (cached once per process; non-empty and not `"0"`).
+pub(crate) fn vel_debug_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("EO_VEL_DEBUG").ok().is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// (`--render-scale < 1.0` / `--dynamic-res`) Edge-aware depth-only fullscreen triangle pass
+/// upsampling active scaled scene depth (`du.xy`) into the caller's native output depth (`du.zw`)
+/// right after `sky-resolve` so post-resolve wire overlays, DoF, Motion Blur, and Photo Mode all
+/// run at native resolution. Uses closest reverse-Z depth (`max`) on silhouette jumps and bilinear
+/// interpolation on smooth interiors, with an exact 1:1 bypass when `active == out`.
+pub(crate) const TAAU_DEPTH_UPSAMPLE_WGSL: &str = r#"
 @group(0) @binding(0) var src_depth: texture_depth_2d;
+@group(0) @binding(1) var<uniform> du: vec4<u32>;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -1432,10 +1496,63 @@ struct FOut {
 
 @fragment
 fn fs_main(in: VOut) -> FOut {
-    let sdims = vec2<f32>(textureDimensions(src_depth));
-    let p = vec2<i32>(clamp(in.uv * sdims, vec2<f32>(0.0), sdims - vec2<f32>(1.0)));
+    let alloc = max(vec2<i32>(textureDimensions(src_depth)), vec2<i32>(1));
+    let act_u = select(vec2<u32>(alloc), du.xy, du.x > 0u && du.y > 0u);
+    let act = clamp(vec2<i32>(act_u), vec2<i32>(1), alloc);
     var out: FOut;
-    out.depth = textureLoad(src_depth, p, 0);
+    // Exact 1:1 native bypass (DRS at scale == 1.0): preserve depth without 1-px silhouette dilation.
+    if (du.z > 0u && du.w > 0u && u32(act.x) == du.z && u32(act.y) == du.w) {
+        let p = clamp(vec2<i32>(floor(in.pos.xy)), vec2<i32>(0), act - 1);
+        out.depth = textureLoad(src_depth, p, 0);
+        return out;
+    }
+    // SSAA downsample (`active > out`): reverse-Z closest foreground depth (`max`) over the
+    // full supersampled pixel footprint (`<= 3x3` bounded loop for scale <= 2.0) so post-resolve
+    // wires, DoF, Motion Blur, and Photo Mode match foreground silhouettes at native resolution.
+    if (du.z > 0u && du.w > 0u && (u32(act.x) > du.z || u32(act.y) > du.w)) {
+        let hi = act - 1;
+        let scale = vec2<f32>(act) / vec2<f32>(du.zw);
+        let p_out = vec2<f32>(floor(in.pos.xy));
+        let lo = clamp(vec2<i32>(floor(p_out * scale)), vec2<i32>(0), hi);
+        let hi_fp = clamp(vec2<i32>(ceil((p_out + vec2<f32>(1.0)) * scale)) - vec2<i32>(1), lo, min(lo + vec2<i32>(2), hi));
+        var z_max = 0.0;
+        for (var oy = 0; oy <= 2; oy = oy + 1) {
+            let sy = lo.y + oy;
+            if (sy <= hi_fp.y) {
+                for (var ox = 0; ox <= 2; ox = ox + 1) {
+                    let sx = lo.x + ox;
+                    if (sx <= hi_fp.x) {
+                        z_max = max(z_max, textureLoad(src_depth, vec2<i32>(sx, sy), 0));
+                    }
+                }
+            }
+        }
+        out.depth = z_max;
+        return out;
+    }
+    let hi = act - 1;
+    let coord = in.uv * vec2<f32>(act) - vec2<f32>(0.5);
+    let p0 = vec2<i32>(floor(coord));
+    let f = clamp(coord - vec2<f32>(p0), vec2<f32>(0.0), vec2<f32>(1.0));
+    let p00 = clamp(p0, vec2<i32>(0), hi);
+    let p10 = clamp(p0 + vec2<i32>(1, 0), vec2<i32>(0), hi);
+    let p01 = clamp(p0 + vec2<i32>(0, 1), vec2<i32>(0), hi);
+    let p11 = clamp(p0 + vec2<i32>(1, 1), vec2<i32>(0), hi);
+    let z00 = textureLoad(src_depth, p00, 0);
+    let z10 = textureLoad(src_depth, p10, 0);
+    let z01 = textureLoad(src_depth, p01, 0);
+    let z11 = textureLoad(src_depth, p11, 0);
+    let z_max = max(max(z00, z10), max(z01, z11));
+    let z_min = min(min(z00, z10), min(z01, z11));
+    // Reverse-Z: larger depth is closer to camera. On silhouette jumps pick closest foreground depth;
+    // on smooth interiors output bilinear depth.
+    if ((z_max - z_min) > z_max * 0.08) {
+        out.depth = z_max;
+    } else {
+        let z0 = mix(z00, z10, f.x);
+        let z1 = mix(z01, z11, f.x);
+        out.depth = mix(z0, z1, f.y);
+    }
     return out;
 }
 "#;
@@ -1443,23 +1560,36 @@ fn fs_main(in: VOut) -> FOut {
 struct TaauDepthUpsample {
     bgl: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    fallback_buf: Option<wgpu::Buffer>,
     cached: Option<(wgpu::Texture, wgpu::BindGroup)>,
 }
 
 impl TaauDepthUpsample {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, has_shared_buf: bool) -> Self {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("taau-depth-upsample-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(16),
+                    },
+                    count: None,
+                },
+            ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("taau-depth-upsample.wgsl"),
@@ -1492,20 +1622,57 @@ impl TaauDepthUpsample {
             multiview_mask: None,
             cache: None,
         });
-        Self { bgl, pipeline, cached: None }
+        let fallback_buf = (!has_shared_buf).then(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("taau-depth-upsample-u"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        Self { bgl, pipeline, fallback_buf, cached: None }
     }
 }
 
-/// Compute scaled internal TAAU scene dimensions for `(out_w, out_h)` and `scale`.
-/// Keeps even dimensions >= 2 so half-res passes align cleanly; returns `out_size` verbatim when `scale >= 0.999`.
-pub fn scaled_render_size(out_size: (u32, u32), scale: f32) -> (u32, u32) {
-    if scale >= 0.999 {
+/// Minimum and maximum supported internal scene render scale (`--render-scale`, `--ssaa`).
+pub const RENDER_SCALE_MIN: f32 = 0.5;
+pub const RENDER_SCALE_MAX: f32 = 2.0;
+
+/// Compute scaled internal TAAU/SSAA scene dimensions for `(out_w, out_h)` and `scale`,
+/// preserving aspect ratio under `max_dim` (`device.limits().max_texture_dimension_2d`) so
+/// supersampling on 4K/5K outputs never exceeds GPU texture limits.
+/// Keeps even dimensions >= 2 so half-res passes align cleanly; returns `out_size` verbatim
+/// when `!scale.is_finite() || (scale - 1.0).abs() < 0.001`.
+pub fn scaled_render_size_clamped(out_size: (u32, u32), scale: f32, max_dim: u32) -> (u32, u32) {
+    if !scale.is_finite() || (scale - 1.0).abs() < 0.001 {
         return out_size;
     }
-    let s = scale.clamp(0.5, 1.0);
+    let max_d = (max_dim & !1).max(2);
+    let mut s = scale.clamp(RENDER_SCALE_MIN, RENDER_SCALE_MAX);
+    if s > 1.0 {
+        let peak = out_size.0.max(out_size.1).max(1) as f32;
+        if peak >= max_d as f32 {
+            return out_size;
+        }
+        if peak * s > max_d as f32 {
+            s = max_d as f32 / peak;
+        }
+        if (s - 1.0).abs() < 0.001 {
+            return out_size;
+        }
+        let rw = ((out_size.0 as f32 * s).round() as u32).clamp(2, max_d);
+        let rh = ((out_size.1 as f32 * s).round() as u32).clamp(2, max_d);
+        return ((rw & !1).max(2), (rh & !1).max(2));
+    }
     let rw = ((out_size.0 as f32 * s).round() as u32).clamp(2, out_size.0.max(2));
     let rh = ((out_size.1 as f32 * s).round() as u32).clamp(2, out_size.1.max(2));
     ((rw & !1).max(2), (rh & !1).max(2))
+}
+
+/// Compute scaled internal TAAU/SSAA scene dimensions for `(out_w, out_h)` and `scale`
+/// using the portable 8192 px texture dimension ceiling.
+pub fn scaled_render_size(out_size: (u32, u32), scale: f32) -> (u32, u32) {
+    scaled_render_size_clamped(out_size, scale, 8192)
 }
 
 /// (photo mode) post's bind groups over photo mode's output, its bloom
@@ -1798,8 +1965,16 @@ pub struct LookGpu {
     bore_depth_m: Mutex<Option<f64>>,
     /// Covered parking-garage indoor share (`0.0..=1.0`) for `--garage-enclosure` daytime exposure.
     garage_indoor: Mutex<f32>,
-    /// Lazy depth-only upsample pipeline created only when TAAU (`render_scale < 1.0`) runs.
+    /// Lazy depth-only upsample pipeline created only when TAAU (`render_scale < 1.0`) or DRS runs.
     taau_depth: Mutex<Option<TaauDepthUpsample>>,
+    /// (`--render-scale < 1.0` / `--dynamic-res`) 16-byte `[active_w, active_h, out_w, out_h]`
+    /// uniform buffer for `TAAU_DEPTH_UPSAMPLE_WGSL` (`None` when `!compiled.taau && !compiled.drs`).
+    taau_depth_buf: Option<wgpu::Buffer>,
+    /// Last `[active_w, active_h, out_w, out_h]` written into `taau_depth_buf` (avoids redundant copies).
+    taau_depth_written: Mutex<[u32; 4]>,
+    /// (`--dynamic-res`) Current active scene sub-rect `(cur_rw, cur_rh)` and previous frame's
+    /// half-res AO sub-rect `(prev_ao_w, prev_ao_h)` matching `look.ao_vp`.
+    drs_sizes: Mutex<((u32, u32), (u32, u32))>,
     /// Cached live post bind groups when reading non-history HDR targets (`post_hdr` / DoF / Motion Blur).
     post_binds_live: Mutex<Option<(wgpu::Texture, wgpu::Texture, u8, PostBinds)>>,
     /// Per-frame override returned by `post_source_view` when post-resolve wires/DoF/MB wrote a non-history HDR target.
@@ -1860,6 +2035,7 @@ pub fn city_shader_source_far() -> String {
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_MATERIALS",
             "SF_CAR_REFLECTIONS",
@@ -1919,6 +2095,7 @@ pub fn city_shader_source_wire() -> String {
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_MATERIALS",
             "SF_CAR_REFLECTIONS",
@@ -2323,6 +2500,10 @@ pub struct ShaderFeatures {
     pub natural_ground: bool,
     /// The mapped lawns and their blades share one filtered field of growth and wear.
     pub natural_grass: bool,
+    /// (`--clump-sward`) Unified multi-scale clumped sward shading, fine multi-species
+    /// tufts, ground micro-shadowing, and continuous anti-tiling (`clump_sward.wgsl`,
+    /// `// sf:CLUMP_SWARD+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub clump_sward: bool,
     /// Pillar 5 TAA polish + wire/curb/window anti-shimmer (`--taa-polish`; `SF_TAA_POLISH`,
     /// `// sf:TAA_POLISH+`). Opt-in (`ALL` and `NONE` leave it false so `medium` stays bit-identical).
     pub taa_polish: bool,
@@ -2344,6 +2525,16 @@ pub struct ShaderFeatures {
     /// Pillar 5 Karis-averaged firefly-free bloom prefilter (`--bloom-karis`; `SF_BLOOM_KARIS`,
     /// `// sf:BLOOM_KARIS+`). Opt-in (`ALL` and `NONE` leave it false).
     pub bloom_karis: bool,
+    /// Dynamic motion vectors & reactive TAA masks for wind-swaying foliage, grass, falling
+    /// leaves, water, and rain (`--motion-vectors` / `--no-motion-vectors`; `SF_MOTION_VECTORS`,
+    /// `// sf:MOTION_VECTORS+`). Opt-in (`ALL` and `NONE` leave it false; inert on `medium`).
+    pub motion_vectors: bool,
+    /// Pure-WGSL temporal super resolution / reconstruction (`--tsr` / `--no-tsr`; `SF_TSR`,
+    /// `// sf:TSR+`). Opt-in (`ALL` and `NONE` leave it false so `medium` stays bit-identical).
+    pub tsr: bool,
+    /// Zero-allocation dynamic resolution scaling (`--dynamic-res`; `SF_DRS`,
+    /// `// sf:DRS+`). Opt-in (`ALL` and `NONE` leave it false so `medium` stays bit-identical).
+    pub drs: bool,
     /// The subway station's baked light (eo-app `--subway-art`; `// sf:STATION`, draw.wgsl
     /// `st_baked_light`): a model vertex with normal w byte 24 carries its Cycles light pass
     /// in its colour and is lit by it alone. The world's, as `supermarket` (`of`, `ALL` and
@@ -2527,6 +2718,9 @@ pub struct ShaderFeatures {
     /// Photographic filmic tone mapping and ground-weighted exposure metering (`--photo-tonemap`;
     /// `SF_PHOTO_TONEMAP`). Opt-in (`ALL` and `NONE` leave it false; inert on `medium`).
     pub photo_tonemap: bool,
+    /// Unified global physical exposure and sensitometric AgX tone mapping (`--hyper-tonemap`;
+    /// `// sf:HYPER_TONEMAP+`). Opt-in (`ALL` and `NONE` leave it false; 0 bytes when off).
+    pub hyper_tonemap: bool,
     /// Lived-in station wear, multi-walk stairs, damp reflective recesses, deep recessed micro-AO,
     /// and directional real-world lighting without flat room-filling ambient wash (`--station-patina`;
     /// `SF_STATION_PATINA`, `// sf:STATION_PATINA+`). Opt-in (`ALL` and `NONE` leave it false).
@@ -2540,12 +2734,29 @@ pub struct ShaderFeatures {
     /// Real-time world-space cascaded DDGI multi-bounce radiance cache (`--radiance-cache`;
     /// `SF_RADIANCE_CACHE`, `// sf:RADIANCE_CACHE+`). Opt-in (`ALL` and `NONE` leave it false).
     pub radiance_cache: bool,
+    /// ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di`;
+    /// `SF_RESTIR_DI`, `// sf:RESTIR_DI+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub restir_di: bool,
+    /// Beer-Lambert RGB underwater medium attenuation for deferred GI (`--underwater-gi-atten`;
+    /// `// sf:UNDERWATER_GI_ATTEN+`). Opt-in (`ALL` and `NONE` leave it false; inert when off).
+    pub underwater_gi_atten: bool,
     pub dynamic_lighting: bool,
     /// Global material-class surface patina & stair wear (`--global-patina`; `SF_GLOBAL_PATINA`,
     /// `// sf:GLOBAL_PATINA+`, `// sf:GLOBAL_PATINA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub global_patina: bool,
     /// (`--ms-ggx`) the GGX multiple-scattering term (`SF_MS_GGX`, brdf.rs). Opt-in (`ALL` and `NONE` leave it false).
     pub ms_ggx: bool,
+    /// (`--aniso-16x`) Upgrade remaining 4x/8x samplers to 16x anisotropic filtering. Opt-in (`ALL` and `NONE` leave it false).
+    pub aniso_16x: bool,
+    /// (`--ssaa` / `--render-scale > 1.0`) Gameplay SSAA Mitchell-Netravali downsample in
+    /// `sky_resolve.wgsl` (`SF_SSAA`, `// sf:SSAA+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub ssaa: bool,
+    /// (`--procedural-aa`) Analytic `fwidth` box-filtered procedural AA (`SF_PROCEDURAL_AA`,
+    /// `// sf:PROCEDURAL_AA+`, `// sf:PROCEDURAL_AA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub procedural_aa: bool,
+    /// (`--z-stabilize`) Engine-level Z-fighting & shadow stabilization (`SF_Z_STABILIZE`).
+    /// On by default across all modes and quality tiers (`ALL` and `NONE` keep it true; `--no-z-stabilize` compiles it out).
+    pub z_stabilize: bool,
 }
 
 impl ShaderFeatures {
@@ -2586,6 +2797,7 @@ impl ShaderFeatures {
         turf_sward: false,
         natural_ground: false,
         natural_grass: false,
+        clump_sward: false,
         taa_polish: false,
         taau: false,
         rcas: false,
@@ -2593,6 +2805,9 @@ impl ShaderFeatures {
         dof: false,
         motion_blur: false,
         bloom_karis: false,
+        motion_vectors: false,
+        tsr: false,
+        drs: false,
         station: false,
         escalators: false,
         lift_car: false,
@@ -2621,7 +2836,7 @@ impl ShaderFeatures {
         clear_water: false,
         water_waves: false,
         wave_optics: false,
-        lake_gusts: true,
+        lake_gusts: false, // (gated by `wave_optics`, which `ALL` leaves out)
         cinematic_reflections: false,
         anamorphic: false,
         enclosed_light: false,
@@ -2651,13 +2866,20 @@ impl ShaderFeatures {
         skip_cladding_flood: false,
         photoreal: false,
         photo_tonemap: false,
+        hyper_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
         radiance_cache: false,
+        restir_di: false,
+        underwater_gi_atten: false,
         dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
+        aniso_16x: false,
+        ssaa: false,
+        procedural_aa: false,
+        z_stabilize: true,
     };
     /// No opt-in feature compiled in (the default frame's pipelines: the
     /// features on by default, `phys_sky`, `ap_lut`, `far_facade`, `volumetric_clouds` and `weather_fx`, stay in).
@@ -2694,6 +2916,7 @@ impl ShaderFeatures {
         turf_sward: false,
         natural_ground: false,
         natural_grass: false,
+        clump_sward: false,
         taa_polish: false,
         taau: false,
         rcas: false,
@@ -2701,6 +2924,9 @@ impl ShaderFeatures {
         dof: false,
         motion_blur: false,
         bloom_karis: false,
+        motion_vectors: false,
+        tsr: false,
+        drs: false,
         station: false,
         escalators: false,
         lift_car: false,
@@ -2759,13 +2985,20 @@ impl ShaderFeatures {
         skip_cladding_flood: false,
         photoreal: false,
         photo_tonemap: false,
+        hyper_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
         radiance_cache: false,
+        restir_di: false,
+        underwater_gi_atten: false,
         dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
+        aniso_16x: false,
+        ssaa: false,
+        procedural_aa: false,
+        z_stabilize: true,
     };
 
     /// The features the look's options ask for, with the world's (`structures`,
@@ -2816,7 +3049,11 @@ impl ShaderFeatures {
             wet_relief: o.sky.wet_relief,
             lamp_streaks: o.sky.lamp_streaks,
             camera: o.look.is_cinematic() && o.sky.cine_camera,
-            camera_bits: if o.look.is_cinematic() && o.sky.cine_camera { o.sky.cam_bits & (crate::cine_post::CAM_BITS_ALL | crate::cine_post::CAM_BIT_SHADE_EXPOSURE) } else { 0 },
+            camera_bits: if o.look.is_cinematic() && o.sky.cine_camera {
+                o.sky.cam_bits & (crate::cine_post::CAM_BITS_ALL | crate::cine_post::CAM_BIT_SHADE_EXPOSURE | crate::cine_post::CAM_BIT_ADAPT_GLARE)
+            } else {
+                0
+            },
             car_materials: o.car_materials > 0,
             car_reflections: o.car_materials > 0 && o.car_reflections > 0,
             car_lamps: o.car_materials > 0 && o.car_lamps > 0,
@@ -2857,13 +3094,17 @@ impl ShaderFeatures {
             turf_sward: o.turf_sward,
             natural_ground: o.natural_ground,
             natural_grass: o.natural_grass,
+            clump_sward: o.clump_sward,
             taa_polish: o.sky.taa_polish,
-            taau: o.sky.render_scale < 0.999 || o.sky.taa_polish,
+            taau: o.sky.render_scale < 0.999 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || (o.sky.drs_target_fps > 0.0 && o.sky.taa) || o.sky.cmaa2,
             rcas: o.sky.rcas,
             auto_exposure_v2: o.sky.auto_exposure_v2,
             dof: o.sky.dof,
             motion_blur: o.sky.motion_blur,
             bloom_karis: o.sky.bloom_karis,
+            motion_vectors: o.sky.motion_vectors,
+            tsr: o.sky.tsr && o.sky.taa,
+            drs: (o.sky.drs_target_fps > 0.0 || (o.sky.tsr && o.sky.taa)) && o.sky.taa,
             station: false,
             escalators: false,
             lift_car: false,
@@ -2923,13 +3164,20 @@ impl ShaderFeatures {
             skip_cladding_flood: false,
             photoreal: o.photoreal,
             photo_tonemap: o.photo_tonemap,
+            hyper_tonemap: o.hyper_tonemap,
             station_patina: o.station_patina,
             global_gi: o.global_gi,
             hybrid_reflect: o.hybrid_reflect,
             radiance_cache: o.radiance_cache,
+            restir_di: o.restir_di,
+            underwater_gi_atten: o.underwater_gi_atten,
             dynamic_lighting: o.dynamic_lighting,
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
+            aniso_16x: o.aniso_16x,
+            ssaa: o.sky.render_scale > 1.001 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || o.sky.cmaa2,
+            procedural_aa: o.procedural_aa,
+            z_stabilize: o.z_stabilize,
         }
     }
 
@@ -3089,9 +3337,13 @@ impl ShaderFeatures {
         l.rt_shadows &= self.rt_shadows;
         l.natural_ground &= self.natural_ground;
         l.natural_grass &= self.natural_grass;
+        l.clump_sward &= self.clump_sward;
         l.street_pbr &= self.street_pbr;
         l.sky.taa_polish &= self.taa_polish;
-        if !self.taau {
+        if !self.taau && l.sky.render_scale < 1.0 {
+            l.sky.render_scale = 1.0;
+        }
+        if !self.ssaa && l.sky.render_scale > 1.0 {
             l.sky.render_scale = 1.0;
         }
         l.sky.rcas &= self.rcas;
@@ -3099,6 +3351,11 @@ impl ShaderFeatures {
         l.sky.dof &= self.dof;
         l.sky.motion_blur &= self.motion_blur;
         l.sky.bloom_karis &= self.bloom_karis;
+        l.sky.motion_vectors &= self.motion_vectors;
+        l.sky.tsr &= self.tsr;
+        if !self.drs {
+            l.sky.drs_target_fps = 0.0;
+        }
         l.air_lens &= self.air_lens;
         l.cinematic_shaders &= self.cinematic_shaders;
         l.game_cinematic &= self.game_cinematic;
@@ -3113,8 +3370,12 @@ impl ShaderFeatures {
         l.water_profiles &= self.water_profiles;
         l.clear_water &= self.clear_water;
         l.water_waves &= self.water_waves;
+        // (`--lake-gusts`) a sub-switch of `--wave-optics`: limited only where wave optics are asked,
+        // left as asked otherwise (its default is on, its parent's off).
+        if l.wave_optics {
+            l.lake_gusts &= self.wave_optics && self.lake_gusts;
+        }
         l.wave_optics &= self.wave_optics;
-        l.lake_gusts &= l.wave_optics && self.lake_gusts;
         l.cinematic_reflections &= self.cinematic_reflections;
         l.anamorphic &= self.anamorphic;
         if !self.aerial_ocean {
@@ -3122,12 +3383,18 @@ impl ShaderFeatures {
         }
         l.photoreal &= self.photoreal;
         l.photo_tonemap &= self.photo_tonemap;
+        l.hyper_tonemap &= self.hyper_tonemap;
         l.station_patina &= self.station_patina;
         l.global_gi &= self.global_gi;
         l.hybrid_reflect &= self.hybrid_reflect;
         l.radiance_cache &= self.radiance_cache;
+        l.restir_di &= self.restir_di;
+        l.underwater_gi_atten &= self.underwater_gi_atten;
         l.global_patina &= self.global_patina;
         l.ms_ggx &= self.ms_ggx;
+        l.aniso_16x &= self.aniso_16x;
+        l.procedural_aa &= self.procedural_aa;
+        l.z_stabilize &= self.z_stabilize;
         l
     }
 
@@ -3182,6 +3449,7 @@ impl ShaderFeatures {
                 ("SF_STREETSCAPE_LOOK", self.street & STREETSCAPE_LOOK != 0),
                 ("SF_STREETSCAPE_SEAMS", self.street & STREETSCAPE_LOOK != 0),
                 ("SF_AGED_SIGNS", self.street & AGED_SIGNS != 0),
+                ("SF_REAL_SWITCHBACKS", self.street & REAL_SWITCHBACKS != 0),
                 ("SF_STRUCTURE_WEATHER", self.structure_weather),
                 ("SF_CAR_SIGNALS", self.car_signals),
                 // the light track
@@ -3244,6 +3512,9 @@ impl ShaderFeatures {
                 ("SF_DOF", self.dof),
                 ("SF_MOTION_BLUR", self.motion_blur),
                 ("SF_BLOOM_KARIS", self.bloom_karis),
+                ("SF_MOTION_VECTORS", self.motion_vectors),
+                ("SF_TSR", self.tsr),
+                ("SF_DRS", self.drs),
                 ("SF_FAR_CITY", self.far_city),
                 ("SF_AIR_LENS", self.air_lens),
                 ("SF_CINEMATIC_SHADERS", self.cinematic_shaders),
@@ -3263,8 +3534,12 @@ impl ShaderFeatures {
                 ("SF_GLOBAL_GI", self.global_gi),
                 ("SF_HYBRID_REFLECT", self.hybrid_reflect),
                 ("SF_RADIANCE_CACHE", self.radiance_cache),
+                ("SF_RESTIR_DI", self.restir_di),
                 ("SF_GLOBAL_PATINA", self.global_patina),
                 ("SF_MS_GGX", self.ms_ggx),
+                ("SF_SSAA", self.ssaa),
+                ("SF_PROCEDURAL_AA", self.procedural_aa),
+                ("SF_Z_STABILIZE", self.z_stabilize),
             ]
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
@@ -3384,7 +3659,7 @@ fn sf_select_full(
         // (`--road-wear`, `--pavement-age`) their code out of every pipeline without them: the shader as before
         "ROAD_WEAR" => f.street & ROAD_WEAR != 0,
         "PAVEMENT_AGE" => f.street & PAVEMENT_AGE != 0,
-        "STREETSCAPE_LOOK" => f.street & STREETSCAPE_LOOK != 0 && weather_fx_floor,
+        "STREETSCAPE_LOOK" => (f.street & (STREETSCAPE_LOOK | REAL_SWITCHBACKS)) != 0 && weather_fx_floor,
         "STREETSCAPE_SEAMS" => f.street & STREETSCAPE_LOOK != 0 && weather_fx_floor,
         "STREETSCAPE_PROPS" => f.street & STREETSCAPE_LOOK != 0,
         "AGED_SIGNS" => f.street & AGED_SIGNS != 0,
@@ -3447,6 +3722,7 @@ fn sf_select_full(
         "NATURAL_GROUND" => f.natural_ground && weather_fx_floor,
         // Only terrain draws keep the field here. Blade passes select their own blocks.
         "NATURAL_GRASS" => f.natural_grass && aaa_buildings,
+        "CLUMP_SWARD" => f.clump_sward && f.nature & NATURE_TURF != 0 && aaa_buildings,
         // Pillar 5 camera & post-processing polish (opt-in; compiled out when off so `medium` stays bit-identical).
         // `TAA_POLISH` and `TAAU` stay out of `props_city_base_source()` (`prop-opaque`/`prop-cutout`),
         // `agents`, and `hlod-draw` (`weather_fx_floor == false`), keeping those shaders well under
@@ -3454,11 +3730,19 @@ fn sf_select_full(
         // `street_pbr.wgsl`) and all post/wire/resolve/velocity passes (`sf_select` -> `true`).
         "TAA_POLISH" => f.taa_polish && weather_fx_floor,
         "TAAU" => f.taau && weather_fx_floor,
+        "TAAU_ALL" => f.taau,
+        "TSR" => f.tsr,
+        "DRS" => f.drs,
+        "SSAA" => f.ssaa,
+        "PROCEDURAL_AA" => f.procedural_aa && weather_fx_floor,
+        "PROCEDURAL_AA_ALL" => f.procedural_aa,
+        "MIP_BIAS" => f.taau || f.tsr,
         "RCAS" => f.rcas,
         "AUTO_EXP_V2" => f.auto_exposure_v2,
         "DOF" => f.dof,
         "MOTION_BLUR" => f.motion_blur,
         "BLOOM_KARIS" => f.bloom_karis,
+        "MOTION_VECTORS" => f.motion_vectors && weather_fx_floor,
         // (`--subway-art`) the station's baked light: the city's near pipelines only (the far
         // layer, props and agents never draw the station: their shaders as before)
         "STATION" => f.station && weather_fx_floor,
@@ -3555,6 +3839,7 @@ fn sf_select_full(
         "OPTICS_PBR" => crate::optics_pbr::enabled() && weather_fx_floor,
         "OPTICS_PBR_ALL" => crate::optics_pbr::enabled(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
+        "HYPER_TONEMAP" => f.hyper_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
         "STATION_PATINA_ALL" => f.station_patina,
         // (`--global-gi`, `--hybrid-reflect`, `--radiance-cache`, `--global-patina`)
@@ -3563,6 +3848,8 @@ fn sf_select_full(
         "GLOBAL_GI" => f.global_gi,
         "HYBRID_REFLECT" => f.hybrid_reflect,
         "RADIANCE_CACHE" => f.radiance_cache,
+        "RESTIR_DI" => f.restir_di,
+        "UNDERWATER_GI_ATTEN" => f.underwater_gi_atten,
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
@@ -3850,7 +4137,11 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
     let src = crate::wgsl!("draw.wgsl");
     debug_assert_eq!(src.matches(HOUSE_VARYINGS_MARK).count(), 1);
     debug_assert_eq!(src.matches(STREETSCAPE_VARYINGS_MARK).count(), 1);
+    // `taau_grad_scale()` moved to `look_common.wgsl` under `// sf:MIP_BIAS+`; strip the legacy
+    // `// sf:TAAU+` copy if still present in `draw.wgsl` so city shaders never see a duplicate symbol.
+    const LEGACY_TAAU_GRAD: &str = "// sf:TAAU+\n/// (`--render-scale < 1.0`) Texture gradient scale `exp2(look.cam_fwd.w) == render_scale`\n/// applying negative MIP bias `-log2(1/scale)` to explicit `textureSampleGrad` fetches.\nfn taau_grad_scale() -> f32 {\n    return select(1.0, exp2(look.cam_fwd.w), look.cam_fwd.w < -1e-4);\n}\n// sf:end\n";
     let body = src
+        .replacen(LEGACY_TAAU_GRAD, "", 1)
         .replacen(HOUSE_VARYINGS_MARK, &format!("{fields}    //"), 1)
         .replacen(STREETSCAPE_VARYINGS_MARK, &format!("{ss_fields}    //"), 1);
     format!("{body}\n// generated by look.rs draw_wgsl_with (SF_HOUSE = {house}, SF_STREETSCAPE_LOOK = {streetscape})\n{access}\n{ss_access}")
@@ -3924,6 +4215,7 @@ fn landmark_class_folds() -> Vec<&'static str> {
         "SF_STREETSCAPE_LOOK",
         "SF_AGED_SIGNS",
         "SF_REAL_PAVING",
+        "SF_REAL_SWITCHBACKS",
         "SF_STRUCTURE_WEATHER",
         "SF_PALM",
         "SF_AAA_LEAF_TINT",
@@ -3991,7 +4283,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
     };
     let streetscape_v = match class {
         CITY_GENERAL | CITY_LANDMARK | CITY_SPECIAL | CITY_GLASS => false,
-        _ => f.street & STREETSCAPE_LOOK != 0,
+        _ => (f.street & (STREETSCAPE_LOOK | REAL_SWITCHBACKS)) != 0,
     };
     // Route alpha-cutout `F_ALPHA_MASK` (`discard;`) exclusively to `CITY_SPECIAL` (plus `CITY_ALL`),
     // keeping `CITY_GENERAL`, `CITY_LANDMARK`, and `CITY_STREET` strictly discard-free for TBDR Early-Z.
@@ -4071,6 +4363,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // street paint, structure decks, playable house, structures, tunnels, seabed,
                 // clearcoat (`sky_coat`) and wet-street light streaks (`sky_streak_w`) never run.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -4082,6 +4375,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_PAVEMENT_AGE",
                 "SF_STREETSCAPE_LOOK",
                 "SF_REAL_PAVING",
+                "SF_REAL_SWITCHBACKS",
                 "SF_PALM",
                 "SF_AAA_LEAF_TINT",
                 "SF_AAA_LEAF_SKY_WRAP",
@@ -4131,6 +4425,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // reflections while compiling out streets, CC0 wall PBR, patina, far boxes,
                 // structures, tunnels, seabed, house, foliage, vehicles, and clearcoat.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -4143,6 +4438,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_STREETSCAPE_LOOK",
                 "SF_STREETSCAPE_SEAMS",
                 "SF_AGED_SIGNS",
+                "SF_REAL_SWITCHBACKS",
                 "SF_FACADE_WEATHER",
                 "SF_FACADE_CLUTTER",
                 "SF_FACADE_PATINA",
@@ -4182,6 +4478,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 // underwater seabed habitats, the playable Beaver House, and opaque Embarcadero
                 // Station geometry (`F_STATION_SPECIAL`); never kit/street/landmark/far-box.
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -4195,6 +4492,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
                 "SF_STREETSCAPE_SEAMS",
                 "SF_AGED_SIGNS",
                 "SF_REAL_PAVING",
+                "SF_REAL_SWITCHBACKS",
                 "SF_FACADE_GLASS",
                 "SF_FACADE_WEATHER",
                 "SF_CANYON_GLASS",
@@ -4264,6 +4562,7 @@ pub fn city_shader_source_blend() -> String {
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_PALM",
             "SF_AAA_LEAF_TINT",
@@ -4324,6 +4623,7 @@ pub fn city_shader_source_probe() -> String {
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_CAR_SIGNALS",
             "SF_CAMERA",
             "SF_CAM_RESOLVE",
@@ -4376,6 +4676,29 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
 // sf:RT_REFINE+
                 b_rad = rt_hit_light(b_hit, b_orig, b_dir, 0.72, 760.0, 1.0);
 // sf:end
+// sf:OPTICS_PBR+
+                // (`--optics-pbr`) Porous leafy-canopy sky transmission & cool-olive scatter floor
+                // for inline glass-reflected tree crowns (`RT_HF_FOLIAGE`): closed low-poly BVH
+                // tree hulls otherwise shade downward/back faces to pitch black (`~0.002`) against
+                // bright sky, producing binary cow-spot cutouts on bay windows (`r2_08`). Real
+                // leafy canopies filter overhead coastal sky & canopy bounce through leaf gaps
+                // while staying dark at night (`b_day_fol == 0`).
+                if ((b_hit.flags & RT_HF_FOLIAGE) != 0u) {
+                    let b_day_fol = smoothstep(-0.02, 0.14, look.sun.y);
+                    if (b_day_fol > 0.001) {
+                        let b_sky_up = normalize(vec3<f32>(b_dir.x, max(b_dir.y, 0.12), b_dir.z) + vec3<f32>(1e-5, 0.0, 0.0));
+                        let b_sky_ref = aaa_building_env(b_sky_up, 0.18, world, ng, false) * env_s;
+                        let b_hit_p = b_orig + b_dir * b_hit.t;
+                        let b_gap = rt_vnoise3(b_hit_p * 4.2) * 0.65 + rt_vnoise3(b_hit_p * 11.5 + vec3<f32>(7.3, 19.1, 3.7)) * 0.35;
+                        let b_fol_alb = max(b_hit.albedo, vec3<f32>(0.042, 0.068, 0.030));
+                        let b_canopy_amb = rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * vec3<f32>(0.84, 0.98, 1.06) * (b_fol_alb * (0.72 / LK_PI));
+                        let b_fol_base = max(b_rad, b_canopy_amb * (0.85 + 0.35 * b_gap) * b_day_fol) + b_canopy_amb * (0.28 * b_day_fol);
+                        let b_edge_open = clamp(0.18 + 0.28 * (1.0 - abs(dot(b_hit.n, b_dir))) + 0.20 * smoothstep(0.35, 0.78, b_gap), 0.0, 0.56);
+                        let b_sky_filt = b_sky_ref * mix(vec3<f32>(0.34, 0.44, 0.36), vec3<f32>(0.56, 0.64, 0.58), b_gap);
+                        b_rad = mix(b_fol_base, max(b_fol_base, b_sky_filt), b_edge_open * b_day_fol);
+                    }
+                }
+// sf:end
             } else {
                 // BVH already traced 380 m of real 3D buildings/FarBoxes/near water; check shore-masked
                 // far Bay/Pacific water past 380 m before falling back to physical sky + live clouds.
@@ -4408,14 +4731,23 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             textureStore(lk_glass_hit, b_px, vec4<f32>(b_vd + b_img, 0.0, 0.0, 0.0));
 // sf:end
             // Double-pane IGU Fresnel (`2R / (1 + R)`); real 3D rays already resolve geometric occlusion.
-            let b_r1 = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(n, v), 1e-3), 4.0);
-            var b_igu = (2.0 * b_r1) / (vec3<f32>(1.0) + b_r1);
+// sf:OPTICS_PBR-
+            let b_r1 = glass_schlick3(f0, max(dot(n, v), 1e-3), 4.0);
+// sf:OPTICS_PBR+
+            let b_r1 = glass_schlick3(f0, max(dot(n, v), 1e-3), 5.0);
+// sf:end
+            var b_igu = glass_igu3(b_r1);
+// sf:WINDOW_GLASS&OPTICS_PBR+
+            let b_wg_r1 = glass_schlick(0.04, max(dot(n, v), 1e-3), 5.0);
+            let b_wg_sg = min(glass_igu(b_wg_r1), 0.72);
+            b_igu = mix(b_igu, min(b_igu, vec3<f32>(b_wg_sg)), wg_single);
+// sf:end
             if (RM_PANE_PHYS && lk_pane_clear) {
                 // (`--pane-reflectance`) a clear pane: the clear unit's reflectance from its glass (rooms.wgsl `rm_pane_igu`)
                 b_igu = vec3<f32>(rm_pane_igu(max(dot(n, v), 1e-3)));
             }
             let b_fade = 1.0 - smoothstep(180.0, 220.0, b_vd);
-            indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * mix(0.86, 1.0, spec_occ), b_fade);
+            indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * glass_trace_occ(spec_occ), b_fade);
         }
     }"#;
 
@@ -4449,6 +4781,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
             "SF_PAVEMENT_AGE",
             "SF_STREETSCAPE_LOOK",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_PALM",
             "SF_CAR_MATERIALS",
@@ -4559,6 +4892,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_WALK_RELIEF",
             "SF_STREETSCAPE_SEAMS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
             "SF_FACADE_GLASS",
@@ -4629,8 +4963,30 @@ pub fn props_city_source(src: String) -> String {
             "SF_DOF",
             "SF_MOTION_BLUR",
             "SF_BLOOM_KARIS",
+            "SF_MOTION_VECTORS",
+            "SF_TSR",
             "SF_INTERIOR_VOLUMES",
             "SF_OPTICS_PBR",
+            // Underground station patina, sealed-interior global GI, hybrid floor reflections,
+            // deferred radiance cache, enclosed interiors, parking garages, far-city HLOD,
+            // ocean/liquid micro ripples, and post/camera-only flags never execute on outdoor
+            // street props. Folding them out removes dead IR from `look_light` and the per-light
+            // loop in `sky_light` so `prop-cutout` / `prop-cutout-fade` keep ample Apple Metal headroom.
+            "SF_AAA_BUILDINGS",
+            "SF_STATION_PATINA",
+            "SF_GLOBAL_GI",
+            "SF_HYBRID_REFLECT",
+            "SF_RADIANCE_CACHE",
+            "SF_RESTIR_DI",
+            "SF_ENCLOSED_LIGHT",
+            "SF_GARAGE_CINEMATIC",
+            "SF_GARAGE_GRIME",
+            "SF_FAR_CITY",
+            "SF_AERIAL_OCEAN",
+            "SF_AIR_LENS",
+            "SF_BLENDER_CAMERA",
+            "SF_PHOTO_MODE",
+            "SF_LIQUID_MICRO",
         ],
     )
 }
@@ -4877,7 +5233,7 @@ pub fn props_city_base_source() -> String {
 
 pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool) -> String {
     let f = shader_features();
-    let streetscape_on = single_probe && shadow != ShadowLevels::Far && (f.street & STREETSCAPE_LOOK != 0);
+    let streetscape_on = single_probe && shadow != ShadowLevels::Far && (f.street & (STREETSCAPE_LOOK | REAL_SWITCHBACKS) != 0);
     let terrain = single_probe && shadow != ShadowLevels::Far;
     let wd_mask = if terrain { WD_ALL } else { 0 };
     city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && terrain, streetscape_on, single_probe, terrain, wd_mask, terrain)
@@ -4896,6 +5252,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     // Metal can exhaust its compiler budget before pruning this path.
     let mut features = shader_features();
     features.natural_grass &= terrain && features.nature & NATURE_TURF != 0;
+    features.clump_sward &= terrain && features.nature & NATURE_TURF != 0;
     let mut s = with_shader_features(features, || {
         sf_select_full(
             &city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings, park_pbr4k),
@@ -4932,6 +5289,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             &[
                 "SF_HOUSE",
                 "SF_STREET_PBR",
+                "SF_MARKET_CORRIDOR_LOOK",
                 "SF_STREET_WEAR",
                 "SF_STREET_GLARE",
                 "SF_STREET_AGGREGATE",
@@ -4971,6 +5329,8 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
                 "SF_DOF",
                 "SF_MOTION_BLUR",
                 "SF_BLOOM_KARIS",
+                "SF_MOTION_VECTORS",
+                "SF_TSR",
                 "SF_GLOBAL_PATINA",
                 "SF_OPTICS_PBR",
                 "CC0_WORLD_DECALS",
@@ -4998,6 +5358,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_STREETSCAPE_SEAMS",
             "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
+            "SF_REAL_SWITCHBACKS",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
             "SF_FACADE_GLASS",
@@ -5033,6 +5394,8 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_DOF",
             "SF_MOTION_BLUR",
             "SF_BLOOM_KARIS",
+            "SF_MOTION_VECTORS",
+            "SF_TSR",
             "SF_INTERIOR_VOLUMES",
             "SF_GLOBAL_PATINA",
             "SF_OPTICS_PBR",
@@ -5090,6 +5453,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + &if shader_features().natural_ground { crate::farshore::terrain_cover::city_wgsl() } else { String::new() } // (`--natural-ground`) the natural ground's canopy model
         + "\n" + crate::wgsl!("far_box.wgsl") // the far box's facade
         + if f.natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
+        + if f.clump_sward { crate::wgsl!("clump_sward.wgsl") } else { "" }
         + &crate::lawn_blades::sward::wgsl() // (`--turf-sward`) the lawn sward's material and presets: nothing without it
         + if shader_features().park_margins { crate::wgsl!("park_margins.wgsl") } else { "\nfn park_margin_sample(p:vec2<f32>) -> vec4<f32> {return vec4<f32>(3.0,9.0,-128.0,0.0); }\n" }
         + if shader_features().park_aerial_ground { crate::wgsl!("park_aerial.wgsl") } else { "\nfn park_observation(p:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>) -> vec4<f32> {return vec4<f32>(0.0); }\n" }
@@ -5199,7 +5563,17 @@ fn gi_constants() -> String {
 
 /// (`--screen-gi`) the occlusion pass's spatial filter (its own module).
 pub fn ao_gi_filter_source() -> String {
-    format!("{}\n{}", gi_constants(), crate::wgsl!("surfaces_ao_gi_filter.wgsl"))
+    let body = sf_select(crate::wgsl!("surfaces_ao_gi_filter.wgsl"));
+    if shader_features().drs {
+        let decl = if body.contains("var<uniform> look:") {
+            ""
+        } else {
+            "@group(0) @binding(3) var<uniform> look: Look;\n"
+        };
+        format!("{}\n{decl}{}\n{body}", look_common_source(), gi_constants())
+    } else {
+        format!("{}\n{body}", gi_constants())
+    }
 }
 
 /// look_common.wgsl with (surfaces) the street field's constants (GF_*), from
@@ -5232,12 +5606,13 @@ pub fn look_common_source() -> String {
         ("GF_POOL_COLOR", "vec3<f32>", v3(g.pool_color)),
         ("GF_SPILL_COLOR", "vec3<f32>", v3(g.spill_color)),
     ];
-    let mut s = String::from(crate::wgsl!("look_common.wgsl"));
+    let mut s = sf_select(crate::wgsl!("look_common.wgsl"));
     s.push_str("\n// generated by look.rs look_common_source (eo-look GroundField)\n");
     for (n, t, v) in consts {
         s.push_str(&format!("const {n}: {t} = {v};\n"));
     }
-    s.push_str(&crate::sky::night_sky_common(crate::wgsl!("sky_common.wgsl"))); // sky (`--night-sky`: + the uniform's glow_c, glow_l)
+    let sky_common = crate::sky::night_sky_common(crate::wgsl!("sky_common.wgsl")); // sky (`--night-sky`: + the uniform's glow_c, glow_l)
+    s.push_str(&crate::sky::drs_sky_common(&sky_common)); // (`--dynamic-res`: + the uniform's drs)
     let dolores_optics = dolores_optics_enabled();
     if dolores_optics {
         // (`--dolores-optics`) luminous daytime California sky & coastal 2-4 km aerial perspective
@@ -5502,20 +5877,20 @@ impl LookGpu {
         let main_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("look-bgl"),
             entries: &[
-                entry(0, vf, ubuf),
+                entry(0, vf | cs, ubuf),
                 entry(1, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
                 entry(2, far_map_stages(), wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
                 // occlusion + bounce result, its depth, a clamped linear sampler.
                 entry(3, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                entry(4, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                entry(5, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(4, fs | cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(5, fs | cs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 // the sky uniform (the agents' velocity vertex shader reads it too), the
                 // cloud sheet, the frame's lights and clusters, the previous resolved frame, a repeat sampler.
-                entry(6, vf, ubuf),
+                entry(6, vf | cs, ubuf),
                 entry(7, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(8, fs, sbuf(true)),
                 entry(9, fs, sbuf(true)),
-                entry(10, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(10, fs | cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(11, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 // the lighting additions (look_ext.wgsl), fragment only: far shadow
                 // map, ambient volume and plane, probe grid and its table, light
@@ -5620,13 +5995,17 @@ impl LookGpu {
                 cache: None,
             });
             let filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("surfaces_ao_gi_filter.wgsl"), source: wgpu::ShaderSource::Wgsl(ao_gi_filter_source().into()) });
+            let mut filter_entries = vec![
+                entry(0, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(1, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(2, cs, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: AO_FORMAT, view_dimension: wgpu::TextureViewDimension::D2 }),
+            ];
+            if shader_features().drs {
+                filter_entries.push(entry(3, cs, ubuf));
+            }
             let filter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("ao-gi-filter-bgl"),
-                entries: &[
-                    entry(0, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                    entry(1, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                    entry(2, cs, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: AO_FORMAT, view_dimension: wgpu::TextureViewDimension::D2 }),
-                ],
+                entries: &filter_entries,
             });
             let filter_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ao-gi-filter-layout"), bind_group_layouts: &[Some(&filter_bgl)], immediate_size: 0 });
             let filter = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -5797,16 +6176,21 @@ impl LookGpu {
         let cam_lut = camera_look::CameraLut::new(device);
         let cam_switches = CameraSwitches::from_env();
         let meter = scene_meter::SceneMeter::new(device);
-        let bytes = meter.bytes + shadow_bytes + draws_bytes + (SHADOW_COUNTER_WORDS * 4) as u64 + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
+        let compiled = shader_features();
+        let taau_depth_buf = (compiled.taau || compiled.drs || compiled.ssaa).then(|| buffer("taau-depth-upsample-u", 16, uni));
+        let bytes = meter.bytes + shadow_bytes + draws_bytes + (SHADOW_COUNTER_WORDS * 4) as u64 + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16) + taau_depth_buf.as_ref().map_or(0, |b| b.size()); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
         Self {
             guard_move: std::sync::atomic::AtomicU32::new(SHADOW_GUARD_MOVE_M.to_bits()),
             sky, // sky
             sky_depth_ok: std::sync::atomic::AtomicBool::new(false), // sky
             post_source: std::sync::atomic::AtomicU32::new(0),       // sky
-            compiled: shader_features(),
+            compiled,
             bore_depth_m: Mutex::new(None),
             garage_indoor: Mutex::new(0.0),
             taau_depth: Mutex::new(None),
+            taau_depth_buf,
+            taau_depth_written: Mutex::new([0; 4]),
+            drs_sizes: Mutex::new(((0, 0), (0, 0))),
             post_binds_live: Mutex::new(None),
             post_hdr_override: Mutex::new(None),
             lighting_bound: Mutex::new(lighting_stand_ins.clone()),
@@ -6164,32 +6548,46 @@ impl LookGpu {
             enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao (off)"), timestamp_writes: tw });
             return;
         }
-        let size = ((dt.width() / 2).max(1), (dt.height() / 2).max(1));
+        let alloc_size = ((dt.width() / 2).max(1), (dt.height() / 2).max(1));
+        let dispatch_size = if self.compiled.drs && self.sky.options().drs_target_fps > 0.0 {
+            let cur = self.drs_sizes.lock().unwrap().0;
+            if cur.0 > 0 && cur.1 > 0 {
+                ((cur.0.min(dt.width()) / 2).max(1), (cur.1.min(dt.height()) / 2).max(1))
+            } else {
+                alloc_size
+            }
+        } else {
+            alloc_size
+        };
         let mut created = false;
         let mut ao = self.ao.lock().unwrap();
-        if ao.as_ref().map(|t| t.size) != Some(size) {
+        if ao.as_ref().map(|t| t.size) != Some(alloc_size) {
             // (`--screen-gi`) the view depth is copied into the history: its target can be a copy's source.
             let z_extra = if self.ao_gi.is_some() { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
             // (`--rt-contact`, `--contact-visibility`) rt_contact.rs copies the occlusion before it folds the traced term in.
             let ao_extra = if self.options.rt_contact || self.compiled.contact_visibility { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
-            let ao_view = ao_texture_with(&self.device, AO_FORMAT, size, ao_extra);
-            let z_view = ao_texture_with(&self.device, AO_Z_FORMAT, size, z_extra);
+            let ao_view = ao_texture_with(&self.device, AO_FORMAT, alloc_size, ao_extra);
+            let z_view = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, z_extra);
             let gi = self.ao_gi.as_ref().map(|p| {
-                let tmp = ao_texture_with(&self.device, AO_FORMAT, size, wgpu::TextureUsages::COPY_SRC);
-                let hist = ao_texture_with(&self.device, AO_FORMAT, size, wgpu::TextureUsages::COPY_DST);
-                let hist_z = ao_texture_with(&self.device, AO_Z_FORMAT, size, wgpu::TextureUsages::COPY_DST);
+                let tmp = ao_texture_with(&self.device, AO_FORMAT, alloc_size, wgpu::TextureUsages::COPY_SRC);
+                let hist = ao_texture_with(&self.device, AO_FORMAT, alloc_size, wgpu::TextureUsages::COPY_DST);
+                let hist_z = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, wgpu::TextureUsages::COPY_DST);
+                let mut fentries = vec![
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tmp) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&z_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&ao_view) },
+                ];
+                if self.compiled.drs {
+                    fentries.push(wgpu::BindGroupEntry { binding: 3, resource: self.look_buf.as_entire_binding() });
+                }
                 let filter_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ao-gi-filter-bg"),
                     layout: &p.filter_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tmp) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&z_view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&ao_view) },
-                    ],
+                    entries: &fentries,
                 });
                 AoGiTarget { tmp, hist, hist_z, filter_bind, bind: None }
             });
-            *ao = Some(AoTarget { size, ao_view, z_view, bind: None, gi });
+            *ao = Some(AoTarget { size: alloc_size, ao_view, z_view, bind: None, gi });
             created = true;
         }
         let t = ao.as_mut().unwrap();
@@ -6236,20 +6634,23 @@ impl LookGpu {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao gi"), timestamp_writes: tw0 });
                 pass.set_pipeline(&p.gather);
                 pass.set_bind_group(0, &g.bind.as_ref().unwrap().2, &[]);
-                pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                pass.dispatch_workgroups(dispatch_size.0.div_ceil(8), dispatch_size.1.div_ceil(8), 1);
             }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao gi filter"), timestamp_writes: tw1 });
                 pass.set_pipeline(&p.filter);
                 pass.set_bind_group(0, &g.filter_bind, &[]);
-                pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                pass.dispatch_workgroups(dispatch_size.0.div_ceil(8), dispatch_size.1.div_ceil(8), 1);
             }
-            let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
+            let extent = wgpu::Extent3d { width: dispatch_size.0, height: dispatch_size.1, depth_or_array_layers: 1 };
             enc.copy_texture_to_texture(g.tmp.texture().as_image_copy(), g.hist.texture().as_image_copy(), extent);
             enc.copy_texture_to_texture(t.z_view.texture().as_image_copy(), g.hist_z.texture().as_image_copy(), extent);
             drop(ao);
             if created {
                 self.rebuild_main_bg();
+            }
+            if self.compiled.drs {
+                self.drs_sizes.lock().unwrap().1 = dispatch_size;
             }
             let mut st = self.state.lock().unwrap();
             st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd));
@@ -6283,11 +6684,14 @@ impl LookGpu {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao"), timestamp_writes: tw });
             pass.set_pipeline(&self.ao_pipeline);
             pass.set_bind_group(0, &t.bind.as_ref().unwrap().2, &[]);
-            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            pass.dispatch_workgroups(dispatch_size.0.div_ceil(8), dispatch_size.1.div_ceil(8), 1);
         }
         drop(ao);
         if created {
             self.rebuild_main_bg();
+        }
+        if self.compiled.drs {
+            self.drs_sizes.lock().unwrap().1 = dispatch_size;
         }
         let mut st = self.state.lock().unwrap();
         st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd));
@@ -6342,7 +6746,10 @@ impl LookGpu {
         if !options.ao {
             self.state.lock().unwrap().ao_made = None;
         }
-        if options.shadow_slope_bias != self.options.shadow_slope_bias || options.stable_car_shadows != self.options.stable_car_shadows {
+        if options.shadow_slope_bias != self.options.shadow_slope_bias
+            || options.stable_car_shadows != self.options.stable_car_shadows
+            || options.z_stabilize != self.options.z_stabilize
+        {
             self.state.lock().unwrap().force_all = true; // the maps were drawn with the other bias or schedule
         }
         // the stages and the weather; a new weather rebuilds the frame.
@@ -6391,11 +6798,55 @@ impl LookGpu {
         self.post.lock().unwrap().as_ref().map(|t| t.size).unwrap_or((1920, 1080))
     }
 
-    /// Effective TAAU internal render scale (`1.0` when TAAU is compiled out, TAA is off, or scale >= 0.999).
+    /// (`--dynamic-res`) Set this frame's active scene sub-rect `(cur_rw, cur_rh)` and the previous
+    /// frame's half-res AO sub-rect `(ao_w, ao_h)` matching `look.ao_vp`. Passing `(0, 0)` for `ao`
+    /// keeps the last half-res AO sub-rect recorded by `encode_ao`.
+    pub fn set_drs_active_size(&self, cur: (u32, u32), ao: (u32, u32)) {
+        let mut g = self.drs_sizes.lock().unwrap();
+        g.0 = if cur.0 > 0 && cur.1 > 0 {
+            ((cur.0 & !1).max(2), (cur.1 & !1).max(2))
+        } else {
+            (0, 0)
+        };
+        if ao.0 > 0 && ao.1 > 0 {
+            g.1 = ao;
+        }
+    }
+
+    /// (`--dynamic-res`) Active scene sub-rect `(rw, rh)` for the current frame, or `out_size()` if unset.
+    pub fn drs_active_size(&self) -> (u32, u32) {
+        let out = self.out_size();
+        let cur = self.drs_sizes.lock().unwrap().0;
+        if cur.0 > 0 && cur.1 > 0 {
+            (cur.0.min(out.0).max(1), cur.1.min(out.1).max(1))
+        } else {
+            out
+        }
+    }
+
+    /// (`--dynamic-res`) Half-res AO sub-rect recorded by the previous `encode_ao`.
+    pub fn drs_ao_size(&self) -> (u32, u32) {
+        self.drs_sizes.lock().unwrap().1
+    }
+
+    /// Effective internal render scale (`1.0` when TAAU/DRS/SSAA is compiled out or inactive).
+    /// DRS (`<= 1.0`, requires TAA) -> SSAA (`1.0..=2.0`, works with TSR, TAA, CMAA2, and Off) ->
+    /// Upscale (`0.5..=1.0`, temporal TSR/TAAU with TAA or clamped Lanczos2 with CMAA2/Off) -> `1.0`.
     pub fn effective_render_scale(&self) -> f32 {
         let o = self.sky.options();
-        if self.compiled.taau && o.taa && o.render_scale < 0.999 {
-            o.render_scale.clamp(0.5, 1.0)
+        if self.compiled.drs && o.taa && o.drs_target_fps > 0.0 {
+            let out = self.out_size();
+            let cur = self.drs_sizes.lock().unwrap().0;
+            if cur.0 > 0 && out.0 > 0 {
+                return (cur.0 as f32 / out.0 as f32).clamp(RENDER_SCALE_MIN, 1.0);
+            }
+            return 1.0;
+        }
+        if self.compiled.ssaa && o.render_scale > 1.001 {
+            return o.render_scale.clamp(1.0, RENDER_SCALE_MAX);
+        }
+        if self.compiled.taau && o.render_scale < 0.999 {
+            o.render_scale.clamp(RENDER_SCALE_MIN, 1.0)
         } else {
             1.0
         }
@@ -6403,12 +6854,54 @@ impl LookGpu {
 
     /// Internal scene render size `(rw, rh)` for geometry, AO, velocity, and volumetrics (`== out_size()` when scale == 1.0).
     pub fn render_size(&self) -> (u32, u32) {
-        scaled_render_size(self.out_size(), self.effective_render_scale())
+        let out = self.out_size();
+        let o = self.sky.options();
+        if self.compiled.drs && o.taa && o.drs_target_fps > 0.0 {
+            let cur = self.drs_sizes.lock().unwrap().0;
+            if cur.0 > 0 && cur.1 > 0 {
+                return (cur.0.min(out.0).max(1), cur.1.min(out.1).max(1));
+            }
+            return out;
+        }
+        scaled_render_size_clamped(out, self.effective_render_scale(), self.device.limits().max_texture_dimension_2d)
+    }
+
+    /// Whether pure-WGSL compute CMAA2 (`--cmaa2`) is active at runtime.
+    pub fn cmaa2_active(&self) -> bool {
+        self.sky.options().cmaa2
+    }
+
+    /// Current frame exposure for post-resolve passes (`cmaa2` perceptual HDR transform).
+    pub fn current_exposure(&self) -> f32 {
+        if let Some(e) = self.sky.drawn_exposure() {
+            if e.is_finite() && e > 1e-4 {
+                return e as f32;
+            }
+        }
+        let st = self.state.lock().unwrap();
+        if let Some(f) = &st.frame {
+            if f.exposure.is_finite() && f.exposure > 1e-4 {
+                return f.exposure as f32;
+            }
+        }
+        1.0
     }
 
     /// Whether Pillar 5 TAA polish (`--taa-polish`) is both compiled in and active at runtime.
     pub fn taa_polish_active(&self) -> bool {
         self.compiled.taa_polish && self.sky.options().taa_polish
+    }
+
+    /// Whether pure-WGSL TSR (`--tsr`) is both compiled in and active at runtime.
+    pub fn tsr_active(&self) -> bool {
+        let o = self.sky.options();
+        self.compiled.tsr && o.tsr && o.taa
+    }
+
+    /// Whether dynamic resolution scaling (`--dynamic-res`) is both compiled in and active at runtime.
+    pub fn drs_active(&self) -> bool {
+        let o = self.sky.options();
+        self.compiled.drs && o.drs_target_fps > 0.0 && o.taa
     }
 
     /// Runtime Pillar 5 bitmask written to `LookUniform::fog_color.w` (strictly `0` on `medium` default).
@@ -6435,6 +6928,21 @@ impl LookGpu {
         }
         if self.compiled.bloom_karis && o.bloom_karis {
             m |= P5_BIT_BLOOM_KARIS;
+        }
+        if self.compiled.motion_vectors && o.motion_vectors {
+            m |= P5_BIT_MOTION_VECTORS;
+            if vel_debug_enabled() {
+                m |= P5_BIT_VEL_DEBUG;
+            }
+        }
+        if self.compiled.tsr && o.tsr && o.taa {
+            m |= P5_BIT_TSR;
+        }
+        if self.compiled.drs && o.drs_target_fps > 0.0 && o.taa {
+            m |= P5_BIT_DRS;
+        }
+        if o.cmaa2 {
+            m |= P5_BIT_CMAA2;
         }
         m
     }
@@ -6523,18 +7031,19 @@ impl LookGpu {
         agents: Option<&crate::agents::AgentsGpu>,
         ts: Option<(&wgpu::QuerySet, u32)>,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
+        vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>),
     ) -> Option<usize> {
         let dt = depth.texture();
         let depth_now = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         self.set_sky_depth_ok(depth_now);
-        let r = self.sky.encode_after_no_bloom(enc, &self.look_buf, &self.shadow_array, &self.cmp_sampler, depth, hdr, agents, self, ts, depth_now, mid);
+        let r = self.sky.encode_after_no_bloom(enc, &self.look_buf, &self.shadow_array, &self.cmp_sampler, depth, hdr, agents, self, ts, depth_now, mid, vel_extra);
         self.post_source.store(r.map(|p| p as u32 + 1).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
         r
     }
 
-    /// (`--render-scale < 1.0`) Depth-only upsample from scaled internal scene depth (`render_size`)
-    /// into caller's native output depth (`out_size`) so post-resolve wires, DoF, Motion Blur, and
-    /// Photo Mode run seamlessly at native resolution.
+    /// (`--render-scale < 1.0` / `--dynamic-res`) Edge-aware depth-only upsample from scaled
+    /// internal scene depth (`active_size`) into caller's native output depth (`out_size`) so
+    /// post-resolve wires, DoF, Motion Blur, and Photo Mode run seamlessly at native resolution.
     pub(crate) fn encode_taau_depth_upsample(
         &self,
         enc: &mut wgpu::CommandEncoder,
@@ -6542,13 +7051,43 @@ impl LookGpu {
         native_depth: &wgpu::TextureView,
     ) {
         let mut g = self.taau_depth.lock().unwrap();
-        let up = g.get_or_insert_with(|| TaauDepthUpsample::new(&self.device));
+        let up = g.get_or_insert_with(|| TaauDepthUpsample::new(&self.device, self.taau_depth_buf.is_some()));
+        let buf = self.taau_depth_buf.as_ref().unwrap_or_else(|| up.fallback_buf.as_ref().expect("fallback buffer"));
         let st = scaled_depth.texture();
+        let nt = native_depth.texture();
+        let active = if self.drs_active() {
+            let cur = self.drs_sizes.lock().unwrap().0;
+            if cur.0 > 0 && cur.1 > 0 {
+                (cur.0.min(st.width()).max(1), cur.1.min(st.height()).max(1))
+            } else {
+                (st.width(), st.height())
+            }
+        } else {
+            (st.width(), st.height())
+        };
+        let wanted = [active.0, active.1, nt.width(), nt.height()];
+        {
+            let mut written = self.taau_depth_written.lock().unwrap();
+            if *written != wanted {
+                use wgpu::util::DeviceExt;
+                let staging = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("taau-depth-upsample-u-stage"),
+                    contents: bytemuck::cast_slice(&wanted),
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                });
+                enc.copy_buffer_to_buffer(&staging, 0, buf, 0, 16);
+                *written = wanted;
+            }
+        }
         if up.cached.as_ref().is_none_or(|(t, _)| t != st) {
+            crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("taau-depth-upsample-bg"),
                 layout: &up.bgl,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(scaled_depth) }],
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(scaled_depth) },
+                    wgpu::BindGroupEntry { binding: 1, resource: buf.as_entire_binding() },
+                ],
             });
             up.cached = Some((st.clone(), bg));
         }
@@ -7118,9 +7657,41 @@ impl LookGpu {
         let out_h = render_size.1 as f32;
         let focal_px = 0.5 * out_h / (0.5 * cam.fov_y_deg.to_radians()).tan();
         let eff_scale = self.effective_render_scale();
-        let taau_mip_bias = if eff_scale < 0.999 { eff_scale.log2() } else { 0.0 };
+        let tsr_on = self.tsr_active();
+        let drs_on = self.drs_active();
+        let taau_mip_bias = if eff_scale > 1.001 {
+            0.0
+        } else if self.compiled.taau && eff_scale < 0.999 {
+            if self.sky.options().taa {
+                (eff_scale.clamp(0.5, 1.0).log2() - 0.15).max(-1.25)
+            } else {
+                // Non-temporal spatial upscale (`CMAA2` / `Off`): half-strength MIP bias keeps
+                // oblique textures crisp without introducing unjittered sub-pixel shimmer.
+                (eff_scale.clamp(0.5, 1.0).log2() * 0.5).max(-0.5)
+            }
+        } else if tsr_on {
+            -0.25
+        } else {
+            0.0
+        };
         let taau_scale_lane = if eff_scale < 0.999 { eff_scale } else { 0.0 };
         let p5_mask_lane = self.pillar5_mask() as f32;
+        let (drs_rw, drs_rh, drs_ao_w, drs_ao_h) = if drs_on {
+            let ao = self.drs_sizes.lock().unwrap().1;
+            let ao = if ao.0 > 0 && ao.1 > 0 {
+                (ao.0.min((out_size.0 / 2).max(1)), ao.1.min((out_size.1 / 2).max(1)))
+            } else {
+                ((render_size.0 / 2).max(1), (render_size.1 / 2).max(1))
+            };
+            (render_size.0 as f32, render_size.1 as f32, ao.0 as f32, ao.1 as f32)
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+        if let Some(buf) = &self.taau_depth_buf {
+            let du = [render_size.0, render_size.1, out_size.0, out_size.1];
+            queue.write_buffer(buf, 0, bytemuck::cast_slice(&du));
+            *self.taau_depth_written.lock().unwrap() = du;
+        }
         let m = &f.model;
         let fld = &m.field;
         let fog = f.fog_color(fwd.x as f64, fwd.z as f64);
@@ -7213,7 +7784,7 @@ impl LookGpu {
             // w: (`--interior-pbr`) the enclosure's ceiling (m; 0 without it).
             fog: { let g = night_gain(self.sky.options().night_photometry && terms.is_some(), &f); if atmo_ap { [1.0e7, 2.0e7, g, enc_lanes[4]] } else { [f.aerial.near as f32, f.aerial.far as f32, g, enc_lanes[4]] } },
             fog_color: v4(fog, p5_mask_lane as f64),
-            cam_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
+            cam_pos: [cam.eye.x, cam.eye.y, cam.eye.z, eff_scale],
             cam_fwd: [fwd.x, fwd.y, fwd.z, taau_mip_bias],
             inv_view_proj: inv.to_cols_array_2d(),
             cascade_vp: [cascades[0].view_proj, cascades[1].view_proj, cascades[2].view_proj],
@@ -7283,7 +7854,7 @@ impl LookGpu {
                 // zw: (`--interior-pbr`) the enclosure's inverse across
                 [(gf.lamp_pool * lamps) as f32, (gf.shop_spill * (1.0 - ss(2.0, 16.0, alt))) as f32, enc_lanes[5], enc_lanes[6]]
             },
-            dome_zenith: v4(m.zenith_radiance, 0.0),
+            dome_zenith: v4(m.zenith_radiance, drs_ao_h as f64),
             // (`--look cinematic`, stage L2: more lit homes, the screens' share and flicker; rooms.rs `drive_look`)
             // (`--lit-windows`: the occupancy as lit rooms, rooms.rs `lit_windows_env`; off, the drive's own)
             rooms_env: crate::rooms::lit_windows_env(crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).0, self.options.lit_windows),
@@ -7296,7 +7867,11 @@ impl LookGpu {
                 let (b, c) = tone::filmic_coefficients(tone::FILMIC_CONTRAST, tone::FILMIC_SHOULDER, tone::FILMIC_WHITE, tone::FILMIC_MID_IN, tone::FILMIC_MID_OUT);
                 [tone::FILMIC_CONTRAST as f32, tone::FILMIC_SHOULDER as f32, b as f32, c as f32]
             },
-            wb: tone::filmic_white_balance().map(|r| [r[0] as f32, r[1] as f32, r[2] as f32, 0.0]),
+            wb: {
+                let m_wb = tone::filmic_white_balance();
+                let w_lanes = [drs_rw, drs_rh, drs_ao_w];
+                std::array::from_fn(|i| [m_wb[i][0] as f32, m_wb[i][1] as f32, m_wb[i][2] as f32, w_lanes[i]])
+            },
             // z: the camera look (it takes the filmic stage's place; `--no-filmic` keeps the old chain)
             tone2: [if self.sky.options().filmic { 1.0 } else { 0.0 }, tone::FILMIC_CHROMA as f32, if self.camera_look_active() { 1.0 } else { 0.0 }, eo_look::season::current()],
             enclosure_frame: self.enclosure_frame.to_cols_array_2d(),
@@ -7326,6 +7901,7 @@ impl LookGpu {
             deck_player: deck.2,
             lift_cars: crate::lift_car::uniform(),
             lift_light: crate::lift_car::light_scales(),
+            view_proj_rel: cam.view_proj_rel().to_cols_array_2d(),
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
@@ -7683,7 +8259,7 @@ impl LookGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(if self.options.shadow_slope_bias { &self.depth_pipeline_sloped } else { &self.depth_pipeline });
+            pass.set_pipeline(if self.options.shadow_slope_bias || self.options.z_stabilize { &self.depth_pipeline_sloped } else { &self.depth_pipeline });
             pass.set_bind_group(0, &self.depth_bg, &[(c as u64 * VIEW_STRIDE) as u32]);
             pass.set_vertex_buffer(0, vertex.slice(..));
             pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
@@ -7720,6 +8296,12 @@ impl LookGpu {
         pass.set_bind_group(1, &bg, &[]);
     }
 
+    /// Bind group 1 of `LookGpu` for compute passes reading `look`, `lk_ao_z`, `lk_ao_samp`, `skyu`, `sky_prev`.
+    pub fn bind_main_compute(&self, pass: &mut wgpu::ComputePass<'_>) {
+        let bg = self.main_bg.lock().unwrap()[self.sky.parity()].clone();
+        pass.set_bind_group(1, &bg, &[]);
+    }
+
     /// `bind_main` for a pass drawing into `resolved_view` after the resolve
     /// (which flipped the parity): the bind group this frame's city pass took,
     /// which reads the history before the one being drawn into.
@@ -7746,15 +8328,21 @@ impl LookGpu {
     }
 
     /// The HDR scene target and optional scaled depth target (`Some` when TAAU `render_scale < 1.0`
-    /// is active and `allow_scale` is true). Volume/recon/vel live at `render_size`, while resolved
-    /// histories, non-history `post_hdr`, and bloom live at native `(out_w, out_h)`.
+    /// or DRS is active and `allow_scale` is true). Under DRS (`compiled.drs`), targets are
+    /// pre-allocated once at fixed `out_size` so dynamic scale changes incur zero reallocations.
     pub(crate) fn hdr_target_scaled(&self, out_w: u32, out_h: u32, allow_scale: bool) -> (wgpu::TextureView, Option<wgpu::TextureView>) {
         let device = &self.device;
         let out_size = (out_w, out_h);
-        let scale = if allow_scale { self.effective_render_scale() } else { 1.0 };
-        let render_size = scaled_render_size(out_size, scale);
+        let drs_alloc = self.compiled.drs && self.drs_active() && allow_scale;
+        let scale = if allow_scale && !drs_alloc { self.effective_render_scale() } else { 1.0 };
+        let render_size = if drs_alloc {
+            out_size
+        } else {
+            scaled_render_size_clamped(out_size, scale, device.limits().max_texture_dimension_2d)
+        };
+        let need_scaled_depth = drs_alloc || render_size != out_size;
         let mut p = self.post.lock().unwrap();
-        if p.as_ref().map(|t| (t.size, t.render_size)) != Some((out_size, render_size)) {
+        if p.as_ref().map(|t| (t.size, t.render_size, t.scaled_depth.is_some())) != Some((out_size, render_size, need_scaled_depth)) {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("hdr-scene"),
                 size: wgpu::Extent3d { width: render_size.0, height: render_size.1, depth_or_array_layers: 1 },
@@ -7766,7 +8354,7 @@ impl LookGpu {
                 view_formats: &[],
             });
             let view = tex.create_view(&Default::default());
-            let scaled_depth = (render_size != out_size).then(|| {
+            let scaled_depth = need_scaled_depth.then(|| {
                 device
                     .create_texture(&wgpu::TextureDescriptor {
                         label: Some("taau-scaled-depth"),
@@ -8199,6 +8787,76 @@ fn natural_grass_leaves_non_terrain_city_shaders_identical() {
     };
     for (i, (off, on)) in sources(false).into_iter().zip(sources(true)).enumerate() {
         assert!(off == on, "non-terrain variant {i} changed with natural grass");
+    }
+}
+
+#[test]
+fn clump_sward_ground_is_opt_in_and_valid_across_combinations() {
+    use wgpu::naga;
+    assert!(!LookOptions::default().clump_sward);
+    assert!(!ShaderFeatures::ALL.clump_sward && !ShaderFeatures::NONE.clump_sward);
+    let options = LookOptions { clump_sward: true, nature: NATURE_TURF, ..LookOptions::default() };
+    let f = ShaderFeatures::of(&options, false, false, false);
+    assert!(f.clump_sward && f.limit(&options).clump_sward);
+    assert!(!ShaderFeatures::NONE.limit(&options).clump_sward);
+    for (on, natural_grass, sward, photoreal) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, false, false, true),
+        (true, false, true, true),
+        (true, true, true, true),
+    ] {
+        let features = ShaderFeatures { clump_sward: on, natural_grass, turf_sward: sward, ..f };
+        crate::lawn_blades::sward::with_lawn_photoreal(photoreal, || with_shader_features(features, || {
+            for (label, source, active) in [
+                ("opaque", city_shader_source(), on),
+                ("terrain", city_shader_source_class(CITY_GENERAL), on),
+                ("far buildings", city_shader_source_far(), false),
+            ] {
+                assert_eq!(source.contains("cs_apply_ground("), active, "{label}");
+                assert_eq!(source.contains("cc0_clump_sward_apply("), active, "{label}");
+                assert_eq!(source.matches("fn cs_field(").count(), usize::from(active), "{label}");
+                assert_eq!(source.contains("palace_layered_ground(&s,"), !active, "{label}");
+                let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
+                if label == "terrain" && source.contains(crate::yards::YD_STUB_WGSL) {
+                    let yards_live = format!(
+                        "\nconst YD_ON: bool = true;\nconst YD_CANOPY: bool = true;\nconst YD_TONES: array<vec3<f32>, 4> = array<vec3<f32>, 4>(vec3<f32>(0.1), vec3<f32>(0.1), vec3<f32>(0.3), vec3<f32>(0.2));\nconst YD_LITTER: vec3<f32> = vec3<f32>(0.06);\nconst YD_RATIO_MAX: f32 = 2.0;\nconst YD_PLANTS_M: vec2<f32> = vec2<f32>(35.0, 65.0);\n{}\n",
+                        crate::wgsl!("yards.wgsl"),
+                    );
+                    let with_yards = source.replacen(crate::yards::YD_STUB_WGSL, &yards_live, 1);
+                    assert!(with_yards.contains("cc0_yard_lawn_override("));
+                    let ym = naga::front::wgsl::parse_str(&with_yards).unwrap_or_else(|e| panic!("terrain+yards: {}", e.emit_to_string(&with_yards)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&ym)
+                        .unwrap_or_else(|e| panic!("terrain+yards: {}", e.emit_to_string(&with_yards)));
+                }
+            }
+        }));
+    }
+}
+
+#[test]
+fn clump_sward_leaves_non_terrain_city_shaders_identical() {
+    let sources = |clump_sward| {
+        let f = ShaderFeatures { clump_sward, nature: NATURE_TURF, glass_rt: true, ..ShaderFeatures::ALL };
+        with_shader_features(f, || [
+            city_shader_source_blend_rt(&crate::rt_scene::blend_trace_wgsl(2)),
+            city_shader_source_blend(),
+            city_shader_source_class(CITY_GLASS),
+            city_shader_source_class(CITY_STREET),
+            city_shader_source_class(CITY_SPECIAL),
+            city_shader_source_class(CITY_LANDMARK),
+            city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
+            city_shader_source_far(),
+            city_shader_source_wire(),
+            city_shader_source_probe(),
+        ])
+    };
+    for (i, (off, on)) in sources(false).into_iter().zip(sources(true)).enumerate() {
+        assert!(off == on, "non-terrain variant {i} changed with clump sward");
     }
 }
 
@@ -9365,6 +10023,88 @@ mod rt_shadows_tests {
             });
         }
     }
+
+    #[test]
+    fn motion_vectors_guard_contract_and_shader_validation() {
+        assert!(!crate::sky::SkyOptions::default().motion_vectors, "motion_vectors must default off");
+        assert!(!crate::sky::SkyOptions::off().motion_vectors, "motion_vectors must be off in SkyOptions::off");
+        assert!(!ShaderFeatures::NONE.motion_vectors && !ShaderFeatures::ALL.motion_vectors, "motion_vectors opt-in in NONE and ALL");
+        assert!(!ShaderFeatures::of(&LookOptions::default(), false, false, false).motion_vectors);
+        assert_eq!(P5_BIT_MOTION_VECTORS, 1 << 7);
+        assert_eq!(P5_BIT_VEL_DEBUG, 1 << 8);
+        assert_eq!(
+            (P5_BIT_TAA_POLISH | P5_BIT_TAAU | P5_BIT_RCAS | P5_BIT_AUTO_EXP_V2 | P5_BIT_DOF | P5_BIT_MOTION_BLUR | P5_BIT_BLOOM_KARIS)
+                & (P5_BIT_MOTION_VECTORS | P5_BIT_VEL_DEBUG),
+            0,
+            "P5 motion-vector bits must not collide with existing Pillar 5 bits"
+        );
+
+        let mut on_o = LookOptions::default();
+        on_o.sky.motion_vectors = true;
+        let f_on = ShaderFeatures::of(&on_o, false, false, false);
+        assert!(f_on.motion_vectors && f_on.limit(&on_o).sky.motion_vectors);
+        assert!(!ShaderFeatures::NONE.limit(&on_o).sky.motion_vectors);
+
+        let sample = "// sf:MOTION_VECTORS+\nMV_ON\n// sf:MOTION_VECTORS-\nMV_OFF\n// sf:end\n";
+        with_shader_features(ShaderFeatures::NONE, || {
+            let s = sf_select(sample);
+            assert!(!s.contains("MV_ON") && s.contains("MV_OFF"), "off: {s}");
+        });
+        let f_mv = ShaderFeatures { motion_vectors: true, ..ShaderFeatures::NONE };
+        with_shader_features(f_mv, || {
+            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL);
+            assert!(full.contains("MV_ON") && !full.contains("MV_OFF"), "on: {full}");
+            let lean = sf_select_full(sample, false, false, true, false, false, 0);
+            assert!(!lean.contains("MV_ON") && lean.contains("MV_OFF"), "props/agents/far strip MOTION_VECTORS: {lean}");
+            for (label, src) in [
+                ("props base", props_city_base_source()),
+                ("agents", city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false)),
+                ("far", city_shader_source_far()),
+            ] {
+                assert!(src.contains("const SF_MOTION_VECTORS: bool = false;"), "{label} must fold SF_MOTION_VECTORS false");
+            }
+        });
+
+        let validate_msl = |label: &str, src: &str| {
+            let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            #[cfg(target_os = "macos")]
+            {
+                let mut opts = naga::back::msl::Options::default();
+                opts.lang_version = (2, 3);
+                let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                    .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        };
+
+        for taa_polish in [false, true] {
+            for motion_vectors in [false, true] {
+                let f = ShaderFeatures { taa_polish, motion_vectors, camera: true, glass_reproject: taa_polish, escalators: taa_polish, taau: taa_polish, ..ShaderFeatures::NONE };
+                with_shader_features(f, || {
+                    let common = look_common_source();
+                    let resolve = crate::sky::resolve_source(&common);
+                    assert_eq!(resolve.contains("fn rs_vel_debug("), motion_vectors, "resolve taa_polish={taa_polish} mv={motion_vectors}");
+                    validate_msl(&format!("sky_resolve(taa_polish={taa_polish}, mv={motion_vectors})"), &resolve);
+
+                    let fx = crate::sky::fx_source(&common);
+                    assert_eq!(fx.contains("fn rain_vel_fs("), motion_vectors, "sky_fx mv={motion_vectors}");
+                    validate_msl(&format!("sky_fx(mv={motion_vectors})"), &fx);
+                });
+            }
+        }
+
+        with_shader_features(ShaderFeatures { motion_vectors: true, ..ShaderFeatures::NONE }, || {
+            let bits = crate::water::ShaderBits { features: crate::water::FEAT_ALL, parts: eo_water::switches::ALL, debug: 0.0, optics: false };
+            let wcommon = crate::water::common_source(false, bits);
+            let wvel = crate::water::velocity_source(&wcommon);
+            assert!(wvel.contains("fn vs_vel(") && wvel.contains("fn fs_vel("));
+            validate_msl("water_velocity", &wvel);
+        });
+    }
 }
 
 #[cfg(test)]
@@ -10072,6 +10812,622 @@ mod stable_shadows_coverage {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tsr_tests {
+    use super::*;
+    use wgpu::naga;
+
+    fn validate_msl(label: &str, src: &str) -> naga::Module {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        #[cfg(target_os = "macos")]
+        {
+            let mut opts = naga::back::msl::Options::default();
+            opts.lang_version = (2, 3);
+            let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = info;
+        m
+    }
+
+    #[test]
+    fn tsr_and_drs_features_and_medium_parity() {
+        let sky_def = crate::sky::SkyOptions::default();
+        assert!(!sky_def.tsr && sky_def.drs_target_fps == 0.0 && (sky_def.drs_min_scale - 0.50).abs() < 1e-6);
+        assert!(!ShaderFeatures::ALL.tsr && !ShaderFeatures::ALL.drs);
+        assert!(!ShaderFeatures::NONE.tsr && !ShaderFeatures::NONE.drs);
+
+        let med = ShaderFeatures::of(&LookOptions::default(), false, false, false);
+        assert!(!med.tsr && !med.drs && !med.taau && !med.taa_polish);
+
+        let tsr_f = ShaderFeatures::of(
+            &LookOptions { sky: crate::sky::SkyOptions { tsr: true, ..sky_def }, ..LookOptions::default() },
+            false,
+            false,
+            false,
+        );
+        // TSR pre-compiles `drs` so toggling Dynamic Resolution live in Settings works without restart
+        // (`drs_active()` stays false with 0 ms overhead while `drs_target_fps == 0.0`).
+        assert!(tsr_f.tsr && tsr_f.taau && tsr_f.drs);
+        let tsr_no_taa = ShaderFeatures::of(
+            &LookOptions { sky: crate::sky::SkyOptions { tsr: true, taa: false, ..sky_def }, ..LookOptions::default() },
+            false,
+            false,
+            false,
+        );
+        assert!(!tsr_no_taa.tsr && !tsr_no_taa.taau);
+
+        let drs_f = ShaderFeatures::of(
+            &LookOptions { sky: crate::sky::SkyOptions { drs_target_fps: 60.0, ..sky_def }, ..LookOptions::default() },
+            false,
+            false,
+            false,
+        );
+        assert!(drs_f.drs && drs_f.taau && !drs_f.tsr);
+
+        // `limit` clears tsr and drs_target_fps when compiled out.
+        let lim = ShaderFeatures::NONE.limit(&LookOptions {
+            sky: crate::sky::SkyOptions { tsr: true, drs_target_fps: 60.0, render_scale: 0.75, ..sky_def },
+            ..LookOptions::default()
+        });
+        assert!(!lim.sky.tsr && lim.sky.drs_target_fps == 0.0 && (lim.sky.render_scale - 1.0).abs() < 1e-6);
+
+        // Medium (`NONE`) shader sources omit all TSR/DRS/MIP_BIAS helpers and binding 15.
+        with_shader_features(ShaderFeatures::NONE, || {
+            let common = look_common_source();
+            assert!(!common.contains("fn taau_grad_scale("));
+            assert!(!common.contains("fn drs_active_dims("));
+            assert!(!common.contains("drs: vec4<f32>"));
+            assert!(common.contains("const SF_TSR: bool = false;"));
+            assert!(common.contains("const SF_DRS: bool = false;"));
+            let resolve = crate::sky::resolve_source(&common);
+            assert!(!resolve.contains("rs_conf_prev"));
+            assert!(!resolve.contains("fn resolve_fs_tsr("));
+            assert!(resolve.contains("fn resolve_fs("));
+        });
+    }
+
+    #[test]
+    fn tsr_drs_resolve_volume_recon_depth_upsample_validate_wgsl_and_msl() {
+        // 1. Edge-aware TAAU/DRS depth upsample shader validates in Naga + MSL.
+        validate_msl("taau_depth_upsample", TAAU_DEPTH_UPSAMPLE_WGSL);
+
+        // 2. Raw un-selected `sky_resolve.wgsl` (as validated by `cine_post.rs`) still validates cleanly.
+        with_shader_features(ShaderFeatures::NONE, || {
+            let raw = format!(
+                "{}\n{}\n{}",
+                look_common_source(),
+                crate::escalators::wgsl_motion(),
+                crate::wgsl!("sky_resolve.wgsl"),
+            );
+            validate_msl("sky_resolve(raw)", &raw);
+        });
+
+        // 3. `Sky.drs` byte offset in WGSL matches Rust `SkyUniform::drs` with night_sky both off and on.
+        let rust_drs_off = std::mem::size_of::<crate::sky::SkyUniform>() - 16;
+        for night_sky in [false, true] {
+            let f = ShaderFeatures { drs: true, night_sky, ..ShaderFeatures::NONE };
+            with_shader_features(f, || {
+                let common = look_common_source();
+                let resolve = crate::sky::resolve_source(&common);
+                let m = validate_msl(&format!("sky_drs_layout(night_sky={night_sky})"), &resolve);
+                let mut found_off = None;
+                for (_, ty) in m.types.iter() {
+                    if ty.name.as_deref() == Some("Sky") {
+                        if let naga::TypeInner::Struct { members, .. } = &ty.inner {
+                            for mem in members {
+                                if mem.name.as_deref() == Some("drs") {
+                                    found_off = Some(mem.offset as usize);
+                                }
+                            }
+                        }
+                    }
+                }
+                assert_eq!(
+                    found_off,
+                    Some(rust_drs_off),
+                    "WGSL Sky.drs offset must match Rust SkyUniform::drs ({rust_drs_off}) for night_sky={night_sky}"
+                );
+            });
+        }
+
+        // 4. All TSR / DRS / TAAU / TAA-polish / motion-vectors / glass-reproject / escalators permutations.
+        let (vol_src, _) = crate::wgsl!("sky_volume.wgsl").split_once("// ---- noise module").expect("noise marker");
+        for tsr in [false, true] {
+            for drs in [false, true] {
+                for mv in [false, true] {
+                    for extra in [false, true] {
+                        let f = ShaderFeatures {
+                            tsr,
+                            drs,
+                            taau: tsr || drs || extra,
+                            taa_polish: extra,
+                            motion_vectors: mv,
+                            glass_reproject: extra,
+                            escalators: extra,
+                            camera: extra,
+                            screen_gi: true,
+                            ..ShaderFeatures::NONE
+                        };
+                        with_shader_features(f, || {
+                            let common = look_common_source();
+                            let resolve = crate::sky::resolve_source(&common);
+                            assert_eq!(resolve.contains("rs_conf_prev"), tsr);
+                            assert_eq!(resolve.contains("fn resolve_fs_tsr("), tsr);
+                            validate_msl(
+                                &format!("sky_resolve(tsr={tsr},drs={drs},mv={mv},extra={extra})"),
+                                &resolve,
+                            );
+                            if !mv && !extra {
+                                validate_msl(&format!("sky_volume(tsr={tsr},drs={drs})"), &crate::sky::volume_source(&common, vol_src));
+                                let recon = format!("{common}\n{}", sf_select(crate::wgsl!("sky_recon.wgsl")));
+                                validate_msl(&format!("sky_recon(tsr={tsr},drs={drs})"), &recon);
+                                validate_msl(&format!("ao(tsr={tsr},drs={drs})"), &ao_shader_source());
+                                validate_msl(&format!("ao_gi_filter(tsr={tsr},drs={drs})"), &ao_gi_filter_source());
+                                validate_msl(&format!("city(tsr={tsr},drs={drs})"), &city_shader_source());
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tsr_gpu_confidence_convergence_cut_reset_and_drs_zero_alloc() {
+        let opts = crate::GpuOptions::default();
+        let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
+            return;
+        };
+        let d = &ctx.device;
+        let (w, h) = (192u32, 108u32);
+        let quad_box = |min: glam::Vec3, max: glam::Vec3, kind: crate::scene::ObjectKind, color: u32, verts: &mut Vec<crate::scene::Vertex>, idx: &mut Vec<u32>, objs: &mut Vec<crate::scene::GpuObject>| {
+            let base = verts.len() as i32;
+            let first = idx.len() as u32;
+            for i in 0..8 {
+                let p = glam::Vec3::new(if i & 1 != 0 { max.x } else { min.x }, if i & 2 != 0 { max.y } else { min.y }, if i & 4 != 0 { max.z } else { min.z });
+                verts.push(crate::scene::Vertex { pos: p.to_array(), normal: 0, color });
+            }
+            for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+                idx.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
+            }
+            objs.push(crate::scene::GpuObject::new(kind, min.to_array(), max.to_array(), first, 36, base));
+        };
+        let build = |features: ShaderFeatures, look_opts: LookOptions| {
+            with_shader_features(features, || {
+                let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+                quad_box(glam::vec3(-80.0, -1.0, -80.0), glam::vec3(80.0, 0.0, 80.0), crate::scene::ObjectKind::Terrain, 0xff70_7872, &mut v, &mut i, &mut o);
+                quad_box(glam::vec3(-6.0, 0.0, -4.0), glam::vec3(-1.0, 14.0, 2.0), crate::scene::ObjectKind::Building, 0xffd8_d0c4, &mut v, &mut i, &mut o);
+                quad_box(glam::vec3(2.0, 0.0, -6.0), glam::vec3(3.2, 16.0, -4.8), crate::scene::ObjectKind::Building, 0xff28_2c34, &mut v, &mut i, &mut o);
+                quad_box(glam::vec3(4.5, 0.0, -5.0), glam::vec3(5.3, 12.0, -4.2), crate::scene::ObjectKind::Building, 0xffe4_e0d8, &mut v, &mut i, &mut o);
+                let mut r = crate::Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                r.look.set_options(d, look_opts);
+                r.look.set_time_of_day(14.5);
+                r
+            })
+        };
+        let read_tex = |tex: &wgpu::Texture, bpp: u32| -> Vec<u8> {
+            let (tw, th) = (tex.width(), tex.height());
+            let row = (tw * bpp).div_ceil(256) * 256;
+            let buf = d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tsr-lib-readback"),
+                size: (row * th) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                tex.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(th) },
+                },
+                wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+            );
+            ctx.queue.submit([enc.finish()]);
+            let raw = crate::read_mapped(&ctx, &buf).unwrap();
+            raw.chunks(row as usize).flat_map(|r| r[..(tw * bpp) as usize].to_vec()).collect()
+        };
+        let make_out = || {
+            let out = d.create_texture(&wgpu::TextureDescriptor {
+                label: Some("tsr-lib-out"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = out.create_view(&Default::default());
+            (out, view)
+        };
+
+        // 1. Medium (`NONE`): zero TSR confidence targets, zero validation errors, non-black frame.
+        {
+            let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
+            let med_opts = LookOptions { ao: false, lighting: LightingOptions::OFF, ..LookOptions::default() };
+            let r_none = build(ShaderFeatures::NONE, med_opts);
+            with_shader_features(ShaderFeatures::NONE, || {
+                let (out, ov) = make_out();
+                let targets = crate::Targets::new(d, w, h, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+                let cam = Camera::new(glam::vec3(0.0, 12.0, 22.0), 0.0, -0.35, w as f32 / h as f32);
+                for _ in 0..2 {
+                    r_none.update(&ctx.queue, &cam);
+                    let mut enc = d.create_command_encoder(&Default::default());
+                    r_none.encode(&mut enc, &ov, None, &targets.depth, None);
+                    ctx.queue.submit([enc.finish()]);
+                }
+                assert!(r_none.look.sky.tsr_conf_view(0).is_none());
+                assert!(r_none.look.sky.tsr_conf_view(1).is_none());
+                assert!(!r_none.look.tsr_active() && !r_none.look.drs_active());
+                let rgba = read_tex(&out, 4);
+                assert!(rgba.chunks(4).any(|p| p[0] > 4 || p[1] > 4 || p[2] > 4));
+            });
+            if let Some(e) = pollster::block_on(scope.pop()) {
+                panic!("medium parity validation error: {e}");
+            }
+        }
+
+        // 2. TSR at native 1.0 and upscaled 0.67 (reusing one TSR-compiled Renderer):
+        //    confidence convergence > 0.5 + thin-detail lock + cut reset == 0 + `--no-tsr`.
+        {
+            let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
+            let mut look_opts = LookOptions {
+                ao: false,
+                lighting: LightingOptions::OFF,
+                sky: crate::sky::SkyOptions {
+                    tsr: true,
+                    taa: true,
+                    taa_polish: true,
+                    motion_vectors: true,
+                    render_scale: 1.0,
+                    ..crate::sky::SkyOptions::default()
+                },
+                ..LookOptions::default()
+            };
+            let f = ShaderFeatures::of(&look_opts, false, false, false);
+            let mut r = build(f, look_opts);
+            let stats = |raw: &[u8]| -> (f32, f32) {
+                let n = (raw.len() / 2).max(1) as f32;
+                let mr = raw.chunks_exact(2).map(|p| p[0] as f32 / 255.0).sum::<f32>() / n;
+                let mg = raw.chunks_exact(2).map(|p| p[1] as f32 / 255.0).fold(0.0_f32, f32::max);
+                (mr, mg)
+            };
+            with_shader_features(f, || {
+                let (out, ov) = make_out();
+                let targets = crate::Targets::new(d, w, h, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+                let cam = Camera::new(glam::vec3(0.0, 12.0, 22.0), 0.0, -0.35, w as f32 / h as f32);
+                for (label, render_scale) in [("tsr-1.0", 1.0_f32), ("tsr-0.67", 0.67_f32)] {
+                    look_opts.sky.tsr = true;
+                    look_opts.sky.render_scale = render_scale;
+                    r.look.set_options(d, look_opts);
+                    for _ in 0..10 {
+                        r.update(&ctx.queue, &cam);
+                        let mut enc = d.create_command_encoder(&Default::default());
+                        r.encode(&mut enc, &ov, None, &targets.depth, None);
+                        ctx.queue.submit([enc.finish()]);
+                    }
+                    let rgba = read_tex(&out, 4);
+                    assert!(rgba.chunks(4).any(|p| p[0] > 4 || p[1] > 4 || p[2] > 4), "{label}: non-black output");
+                    let (m0, g0) = stats(&read_tex(r.look.sky.tsr_conf_view(0).unwrap().texture(), 2));
+                    let (m1, g1) = stats(&read_tex(r.look.sky.tsr_conf_view(1).unwrap().texture(), 2));
+                    assert!(m0.max(m1) > 0.5, "{label}: confidence must converge > 0.5 (p0={m0:.3}, p1={m1:.3})");
+                    assert!(g0.max(g1) > 0.05, "{label}: thin-detail lock must engage on high-contrast edges");
+
+                    // Camera cut (> 25 m teleport): confidence must reset cleanly to 0.
+                    let cam_cut = Camera::new(glam::vec3(60.0, 14.0, -35.0), 1.4, -0.30, w as f32 / h as f32);
+                    r.update(&ctx.queue, &cam_cut);
+                    let mut enc = d.create_command_encoder(&Default::default());
+                    r.encode(&mut enc, &ov, None, &targets.depth, None);
+                    ctx.queue.submit([enc.finish()]);
+                    let k0 = stats(&read_tex(r.look.sky.tsr_conf_view(0).unwrap().texture(), 2)).0;
+                    let k1 = stats(&read_tex(r.look.sky.tsr_conf_view(1).unwrap().texture(), 2)).0;
+                    assert!(k0.min(k1) < 0.02, "{label}: cut must reset written confidence target to 0 (p0={k0:.3}, p1={k1:.3})");
+                }
+                // `--no-tsr` runtime toggle restores prior resolve cleanly.
+                look_opts.sky.tsr = false;
+                r.look.set_options(d, look_opts);
+                let cam_off = Camera::new(glam::vec3(60.0, 14.0, -35.0), 1.4, -0.30, w as f32 / h as f32);
+                for _ in 0..2 {
+                    r.update(&ctx.queue, &cam_off);
+                    let mut enc = d.create_command_encoder(&Default::default());
+                    r.encode(&mut enc, &ov, None, &targets.depth, None);
+                    ctx.queue.submit([enc.finish()]);
+                }
+            });
+            if let Some(e) = pollster::block_on(scope.pop()) {
+                panic!("TSR GPU validation error: {e}");
+            }
+        }
+
+        // 3. DRS sub-rect stepping: zero BindGroupCreated after warmup and zero validation errors.
+        {
+            let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
+            let look_opts = LookOptions {
+                ao: true,
+                lighting: LightingOptions::OFF,
+                sky: crate::sky::SkyOptions {
+                    tsr: true,
+                    taa: true,
+                    drs_target_fps: 60.0,
+                    drs_min_scale: 0.50,
+                    ..crate::sky::SkyOptions::default()
+                },
+                ..LookOptions::default()
+            };
+            let f = ShaderFeatures::of(&look_opts, false, false, false);
+            let r = build(f, look_opts);
+            with_shader_features(f, || {
+                let (out, ov) = make_out();
+                let targets = crate::Targets::new(d, w, h, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+                let cam = Camera::new(glam::vec3(0.0, 12.0, 22.0), 0.0, -0.35, w as f32 / h as f32);
+                for _ in 0..2 {
+                    r.look.sky.set_active_render_size((w, h));
+                    r.look.set_drs_active_size((w, h), (0, 0));
+                    r.update(&ctx.queue, &cam);
+                    let mut enc = d.create_command_encoder(&Default::default());
+                    r.encode(&mut enc, &ov, None, &targets.depth, None);
+                    ctx.queue.submit([enc.finish()]);
+                }
+                let _ = crate::hitch::take();
+                for scale in [0.75_f32, 0.50, 0.85, 1.0] {
+                    let aw = (((w as f32 * scale).round() as u32) & !1).clamp(64, w);
+                    let ah = (((h as f32 * scale).round() as u32) & !1).clamp(64, h);
+                    r.look.sky.set_active_render_size((aw, ah));
+                    r.look.set_drs_active_size((aw, ah), (0, 0));
+                    r.update(&ctx.queue, &cam);
+                    let mut enc = d.create_command_encoder(&Default::default());
+                    r.encode(&mut enc, &ov, None, &targets.depth, None);
+                    ctx.queue.submit([enc.finish()]);
+                }
+                let snap = crate::hitch::take();
+                assert_eq!(snap.marks[crate::hitch::Mark::BindGroupCreated as usize], 0, "DRS stepping must create 0 bind groups");
+                let rgba = read_tex(&out, 4);
+                assert!(rgba.chunks(4).any(|p| p[0] > 4 || p[1] > 4 || p[2] > 4), "DRS frame must be non-black");
+            });
+            if let Some(e) = pollster::block_on(scope.pop()) {
+                panic!("DRS sub-rect validation error: {e}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod ssaa_tests {
+    use super::*;
+    use wgpu::naga;
+
+    fn validate_msl(label: &str, src: &str) -> naga::Module {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        #[cfg(target_os = "macos")]
+        {
+            let mut opts = naga::back::msl::Options::default();
+            opts.lang_version = (2, 3);
+            let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = info;
+        m
+    }
+
+    #[test]
+    fn ssaa_render_scale_clamping_and_aspect_preservation() {
+        assert_eq!(RENDER_SCALE_MIN, 0.5);
+        assert_eq!(RENDER_SCALE_MAX, 2.0);
+        // Native 1.0 (and non-finite) return out_size verbatim even when odd.
+        assert_eq!(scaled_render_size((1920, 1080), 1.0), (1920, 1080));
+        assert_eq!(scaled_render_size((1919, 1079), 1.0), (1919, 1079));
+        assert_eq!(scaled_render_size((1920, 1080), f32::NAN), (1920, 1080));
+        // Downscale TAAU preserved identically.
+        assert_eq!(scaled_render_size((1920, 1080), 0.75), (1440, 810));
+        assert_eq!(scaled_render_size((1920, 1080), 0.20), (960, 540));
+        // Gameplay SSAA 1.5x and 2.0x.
+        assert_eq!(scaled_render_size((1920, 1080), 1.5), (2880, 1620));
+        assert_eq!(scaled_render_size((1920, 1080), 2.0), (3840, 2160));
+        assert_eq!(scaled_render_size((1920, 1080), 3.0), (3840, 2160));
+        // 4K x 2.0 fits inside 8192; 5K x 2.0 caps cleanly preserving 16:9 aspect ratio and even dims.
+        assert_eq!(scaled_render_size_clamped((3840, 2160), 2.0, 8192), (7680, 4320));
+        let (w5k, h5k) = scaled_render_size_clamped((5120, 2880), 2.0, 8192);
+        assert_eq!((w5k, h5k), (8192, 4608));
+        assert!(w5k <= 8192 && h5k <= 8192 && w5k % 2 == 0 && h5k % 2 == 0);
+        let (w4k_cap, h4k_cap) = scaled_render_size_clamped((3840, 2160), 2.0, 4096);
+        assert_eq!((w4k_cap, h4k_cap), (4096, 2304));
+        // Already at or above max_dim never shrinks when supersampling.
+        assert_eq!(scaled_render_size_clamped((8192, 4320), 2.0, 8192), (8192, 4320));
+    }
+
+    #[test]
+    fn ssaa_cmaa2_aniso_procaa_features_and_medium_parity() {
+        let sky_def = crate::sky::SkyOptions::default();
+        let sky_off = crate::sky::SkyOptions::off();
+        let look_def = LookOptions::default();
+        assert!(!sky_def.cmaa2 && !sky_off.cmaa2);
+        assert!((sky_def.render_scale - 1.0).abs() < 1e-6);
+        assert!(!look_def.aniso_16x && !look_def.procedural_aa);
+        assert!(!sky_def.needs_post_hdr() && !sky_off.needs_post_hdr());
+        assert!(crate::sky::SkyOptions { cmaa2: true, ..sky_off }.any_post());
+        assert!(crate::sky::SkyOptions { cmaa2: true, ..sky_off }.needs_post_hdr());
+        assert!(crate::sky::SkyOptions { render_scale: 1.5, ..sky_off }.any_post());
+        assert!(crate::sky::SkyOptions { render_scale: 1.5, ..sky_off }.needs_post_hdr());
+
+        for f in [ShaderFeatures::ALL, ShaderFeatures::NONE] {
+            assert!(!f.aniso_16x && !f.ssaa && !f.procedural_aa);
+        }
+        let med = ShaderFeatures::of(&look_def, false, false, false);
+        assert!(!med.aniso_16x && !med.ssaa && !med.procedural_aa);
+
+        // SSAA activates even with TAA off (CMAA2 / Off + SSAA).
+        let ssaa_off_taa = ShaderFeatures::of(
+            &LookOptions {
+                sky: crate::sky::SkyOptions { render_scale: 1.5, taa: false, ..sky_def },
+                ..look_def
+            },
+            false,
+            false,
+            false,
+        );
+        assert!(ssaa_off_taa.ssaa && !ssaa_off_taa.taau && !ssaa_off_taa.tsr);
+
+        // CMAA2 compiles both SSAA and spatial upscale (`taau`) hooks so live `render_scale`
+        // across the full 50%..200% range works without restart.
+        let cmaa2_f = ShaderFeatures::of(
+            &LookOptions {
+                sky: crate::sky::SkyOptions { cmaa2: true, taa: false, ..sky_def },
+                ..look_def
+            },
+            false,
+            false,
+            false,
+        );
+        assert!(cmaa2_f.ssaa && cmaa2_f.taau && !cmaa2_f.tsr && !cmaa2_f.drs);
+
+        // `limit` clamps > 1.0 on `!ssaa` and < 1.0 on `!taau` independently, leaving `cmaa2` live.
+        let req_hi = LookOptions {
+            aniso_16x: true,
+            procedural_aa: true,
+            sky: crate::sky::SkyOptions { render_scale: 1.5, cmaa2: true, ..sky_def },
+            ..look_def
+        };
+        let lim_none = ShaderFeatures::NONE.limit(&req_hi);
+        assert!(!lim_none.aniso_16x && !lim_none.procedural_aa);
+        assert!((lim_none.sky.render_scale - 1.0).abs() < 1e-6);
+        assert!(lim_none.sky.cmaa2, "cmaa2 is lazy-initialized and always live");
+
+        let only_ssaa = ShaderFeatures { ssaa: true, ..ShaderFeatures::NONE };
+        assert!((only_ssaa.limit(&req_hi).sky.render_scale - 1.5).abs() < 1e-6);
+        let req_lo = LookOptions { sky: crate::sky::SkyOptions { render_scale: 0.75, ..sky_def }, ..look_def };
+        assert!((only_ssaa.limit(&req_lo).sky.render_scale - 1.0).abs() < 1e-6);
+
+        let only_taau = ShaderFeatures { taau: true, ..ShaderFeatures::NONE };
+        assert!((only_taau.limit(&req_lo).sky.render_scale - 0.75).abs() < 1e-6);
+        assert!((only_taau.limit(&req_hi).sky.render_scale - 1.0).abs() < 1e-6);
+
+        // Medium (`NONE`) shader sources omit all SSAA helpers completely.
+        with_shader_features(ShaderFeatures::NONE, || {
+            let common = look_common_source();
+            assert!(common.contains("const SF_SSAA: bool = false;"));
+            assert!(common.contains("const SF_PROCEDURAL_AA: bool = false;"));
+            let resolve = crate::sky::resolve_source(&common);
+            assert!(!resolve.contains("fn rs_mitchell("));
+            assert!(!resolve.contains("let ssaa_on ="));
+        });
+    }
+
+    #[test]
+    fn ssaa_resolve_and_depth_downsample_validate_wgsl_and_msl() {
+        validate_msl("taau_depth_upsample(ssaa)", TAAU_DEPTH_UPSAMPLE_WGSL);
+        validate_msl("cmaa2", &cmaa2::shader_source());
+
+        // Validate every SSAA resolve permutation in Naga + macOS MSL.
+        let perms = [
+            ("ssaa_only", ShaderFeatures { ssaa: true, ..ShaderFeatures::NONE }),
+            ("ssaa+taa_polish", ShaderFeatures { ssaa: true, taa_polish: true, ..ShaderFeatures::NONE }),
+            (
+                "ssaa+tsr+mv",
+                ShaderFeatures { ssaa: true, tsr: true, taau: true, taa_polish: true, motion_vectors: true, ..ShaderFeatures::NONE },
+            ),
+            (
+                "ssaa+tsr+drs+cam+glass+esc",
+                ShaderFeatures {
+                    ssaa: true,
+                    tsr: true,
+                    drs: true,
+                    taau: true,
+                    taa_polish: true,
+                    motion_vectors: true,
+                    camera: true,
+                    camera_bits: crate::cine_post::CAM_BIT_RESOLVE,
+                    glass_reproject: true,
+                    escalators: true,
+                    ..ShaderFeatures::NONE
+                },
+            ),
+            (
+                "ssaa+photo+air+haze",
+                ShaderFeatures {
+                    ssaa: true,
+                    photo_tonemap: true,
+                    cinematic: true,
+                    air_lens: true,
+                    far_haze: true,
+                    ..ShaderFeatures::ALL
+                },
+            ),
+        ];
+        for (label, f) in perms {
+            with_shader_features(f, || {
+                let common = look_common_source();
+                let resolve = crate::sky::resolve_source(&common);
+                assert!(resolve.contains("fn rs_mitchell("), "{label}: must include Mitchell kernel");
+                assert!(resolve.contains("let ssaa_on ="), "{label}: must include ssaa_on");
+                validate_msl(&format!("sky_resolve({label})"), &resolve);
+            });
+        }
+    }
+
+    #[test]
+    fn z_stabilize_rank_hierarchy_and_shaders_validate_in_naga_and_msl() {
+        // Default `LookOptions`, `ShaderFeatures::NONE`, and `ShaderFeatures::ALL` keep `z_stabilize` ON
+        // across every quality tier; `--no-z-stabilize` compiles it out cleanly.
+        let def = LookOptions::default();
+        assert!(def.z_stabilize);
+        assert!(ShaderFeatures::NONE.z_stabilize && ShaderFeatures::ALL.z_stabilize);
+        let f_off = ShaderFeatures::of(&LookOptions { z_stabilize: false, ..def }, false, false, false);
+        assert!(!f_off.z_stabilize);
+        assert!(!f_off.limit(&LookOptions { z_stabilize: true, ..def }).z_stabilize);
+        assert!(ShaderFeatures::NONE.limit(&LookOptions { z_stabilize: true, ..def }).z_stabilize);
+        assert!(!ShaderFeatures::NONE.limit(&LookOptions { z_stabilize: false, ..def }).z_stabilize);
+
+        // Mathematical contract matching `look_common.wgsl` (`ZSTAB_MAX_RANK = 8`, `ZSTAB_RANK_STEP = 4.5e-5`,
+        // `ZSTAB_SLOT_STEP = 1.2e-6`): higher rank strictly beats lower rank across all 32 slots,
+        // every distinct slot within a rank separates by >= 10 Depth32Float ULPs, and reversed-Z
+        // depths stay strictly inside [0, 1] (zero near/far plane clipping).
+        const MAX_RANK: u32 = 8;
+        const RANK_STEP: f32 = 4.5e-5;
+        const SLOT_STEP: f32 = 1.2e-6;
+        let back_eps = |rank: u32, slot: u32| -> f32 {
+            (MAX_RANK - rank.min(MAX_RANK)) as f32 * RANK_STEP + (slot & 31) as f32 * SLOT_STEP
+        };
+        for r in 0..MAX_RANK {
+            let best_lower = 1.0 - back_eps(r, 0);
+            let worst_higher = 1.0 - back_eps(r + 1, 31);
+            assert!(worst_higher > best_lower, "rank {} slot 31 must strictly beat rank {} slot 0", r + 1, r);
+        }
+        for s in 0..31u32 {
+            let z0 = 1.0 - back_eps(5, s);
+            let z1 = 1.0 - back_eps(5, s + 1);
+            assert!(z0 > z1 && (z0 - z1) >= 1.0e-6, "adjacent slots must separate cleanly: s={s}");
+        }
+        assert!(back_eps(0, 31) < 5.0e-4 && back_eps(MAX_RANK, 0) == 0.0);
+
+        // Validate every shader touched by `SF_Z_STABILIZE` in Naga + macOS MSL both OFF and ON.
+        for (label, f) in [
+            ("z_stabilize_off", ShaderFeatures { z_stabilize: false, ..ShaderFeatures::NONE }),
+            ("z_stabilize_on", ShaderFeatures::NONE),
+            ("z_stabilize_on_soft", ShaderFeatures { z_stabilize: true, soft_shadows: true, ..ShaderFeatures::ALL }),
+        ] {
+            with_shader_features(f, || {
+                let common = look_common_source();
+                let want = format!("const SF_Z_STABILIZE: bool = {};", f.z_stabilize);
+                assert!(common.contains(&want), "{label}: missing {want}");
+                let city = city_shader_source();
+                validate_msl(&format!("city({label})"), &city);
+                let far = city_shader_source_far();
+                validate_msl(&format!("city_far({label})"), &far);
+            });
         }
     }
 }

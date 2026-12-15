@@ -203,5 +203,26 @@ class BenchAb(unittest.TestCase):
                     bench_ab.run_ab(bench_ab.Path(d), "eo-app --bench --no-x", "eo-app --bench", 1)
         self.assertIn("base-1 wrote no result (exit 1)", str(e.exception))
 
+    def test_warns_when_wrapper_unset_and_reports_phase_timing(self):
+        with tempfile.TemporaryDirectory() as d:
+            def write(cmd):
+                rec = run("x", [seg("p", {"city": 1.0}, 1.0)])
+                rec["load_ms"] = {"gpu_turn_wait": 12500.0}
+                with open(os.path.join(cmd[cmd.index("--out") + 1], "bench-x-1.json"), "w") as f:
+                    json.dump(rec, f)
+            buf = io.StringIO()
+            FakePopen.alive, FakePopen.most, FakePopen.log = 0, 0, []
+            orig, orig_poll = bench_ab.subprocess.Popen, bench_ab.POLL_S
+            bench_ab.subprocess.Popen = lambda cmd, stdout, stderr: FakePopen(cmd, stdout, stderr, write, 0)
+            bench_ab.POLL_S = 0
+            try:
+                with contextlib.redirect_stderr(buf):
+                    bench_ab.run_ab(bench_ab.Path(d), "eo-app --bench --no-x", "eo-app --bench", 1)
+            finally:
+                bench_ab.subprocess.Popen, bench_ab.POLL_S = orig, orig_poll
+        err = buf.getvalue()
+        self.assertIn("EO_RUN_WRAPPER is unset", err)
+        self.assertIn("max gpu_turn_wait 12.5 s", err)
+
 if __name__ == "__main__":
     unittest.main()

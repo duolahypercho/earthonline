@@ -38,6 +38,10 @@ struct RtCompositeView {
     // (`--rt-shadows`) x EO_RT_SHADOW_DEBUG (1 vis_rt, 2 vis_csm, 3 diff, 4 blocker dist),
     // y shadow ray reach (m), z (`--radiance-cache`) 1 when DDGI active, w EO_RC_DEBUG
     shadow_dbg: vec4<f32>,
+    // (`--underwater-gi-atten`) x sea_level_y (m), y active (1/0), z waterline blend half-width (m), w scatter gain
+    water_gi: vec4<f32>,
+    // (`--restir-di`) x restir_on (0 off, 1 full gb_b, 2 compact 3x-packed gb_b), y weight, zw spare
+    restir: vec4<f32>,
 // sf:INTERIOR_PBR+
     // (`--interior-pbr`) the market's enclosure (rt_scene.wgsl `RtInteriorParams`): xy origin_xz,
     // zw extent_xz; the inverse basis (xy inv_x, zw inv_z); x floor_y, y ceiling_y, z 1 when set
@@ -63,6 +67,9 @@ struct RtCompositeView {
 @group(0) @binding(13) var rc_gb_k: texture_2d<f32>;
 @group(0) @binding(14) var rc_shadow: texture_2d<f32>;
 @group(0) @binding(15) var rc_shadow_z: texture_2d<f32>;
+// sf:RESTIR_DI+
+@group(0) @binding(17) var rc_restir_di: texture_2d<f32>;
+// sf:end
 
 // Architectural glass alpha threshold in `rc_gb_n.a` (Rgb10a2Unorm: 0 sky, 0.67 non-glass, 1.0 glass).
 const RC_GLASS_ALPHA: f32 = 0.85;
@@ -335,6 +342,70 @@ fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd:
     }
     return rc_value(s / wsum, 1.0);
 }
+// sf:RESTIR_DI+
+
+// Joint-bilateral depth + normal upsample for half-resolution ReSTIR DI shadowed local-light
+// diffuse irradiance (`rc_restir_di`). Matches `restir_di.wgsl`'s `fp = q * 2` sample grid and
+// rejects depth/normal discontinuities so shadowed light never leaks across walls or corners.
+fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
+    let fd = vec2<i32>(rc_view.size.zw);
+    let hd = vec2<i32>(rc_view.size.xy);
+    let z_tol = 0.05 * vd + 0.08;
+    let f = vec2<f32>(p) * 0.5;
+    let base = vec2<i32>(floor(f));
+    let fr = f - floor(f);
+    var s = vec4<f32>(0.0);
+    var wsum = 0.0;
+    var best_q = clamp(base, vec2<i32>(0), hd - 1);
+    var best_score = 1e30;
+    var any_fb = false;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let q = clamp(base + o, vec2<i32>(0), hd - 1);
+        let fp = min(q * 2, fd - 1);
+        let gnq = textureLoad(rc_gb_n, fp, 0);
+        if (gnq.a < 0.5) {
+            continue;
+        }
+        let dq = textureLoad(rc_depth, fp, 0);
+        if (dq <= 0.0) {
+            continue;
+        }
+        let uvq = (vec2<f32>(fp) + 0.5) / rc_view.size.zw;
+        let w4q = look.inv_view_proj * vec4<f32>(uvq.x * 2.0 - 1.0, 1.0 - uvq.y * 2.0, dq, 1.0);
+        let zq = dot(w4q.xyz / w4q.w, look.cam_fwd.xyz);
+        let dz = abs(zq - vd);
+        if (zq <= 0.0) {
+            continue;
+        }
+        let nq = normalize(gnq.xyz * 2.0 - 1.0);
+        let nd = dot(n_full, nq);
+        if (nd > 0.5 && dz <= z_tol * 2.0) {
+            let score = dz / max(z_tol, 1e-4) + (1.0 - nd) * 4.0;
+            if (score < best_score) {
+                best_score = score;
+                best_q = q;
+                any_fb = true;
+            }
+        }
+        if (dz > z_tol || nd < 0.80) {
+            continue;
+        }
+        let nw = pow(nd, 16.0);
+        let zw = exp(-dz / max(0.025 * vd + 0.04, 1e-4));
+        let bw = (select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1) + 1e-4) * nw * zw;
+        s = s + textureLoad(rc_restir_di, q, 0) * bw;
+        wsum = wsum + bw;
+    }
+    if (wsum <= 1e-6) {
+        if (any_fb) {
+            return rc_value(textureLoad(rc_restir_di, best_q, 0), 1.0);
+        }
+        return rc_value(vec4<f32>(0.0), 0.0);
+    }
+    return rc_value(s / wsum, 1.0);
+}
+// sf:end
 
 // sf:SURFACE_LIGHTING+
 // As a reflected lobe broadens the filtered environment becomes its estimate.
@@ -342,6 +413,37 @@ fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd:
 // ray always leaves the full raster reflection in place.
 fn rc_ray_weight(rough: f32, limit: f32) -> f32 {
     return 1.0 - smoothstep(max(limit - 0.10, 0.0), max(limit, 1e-5), rough);
+}
+// sf:end
+// sf:UNDERWATER_GI_ATTEN+
+// (`--underwater-gi-atten`) Beer-Lambert RGB depth extinction and smooth waterline scattering
+// for deferred GI composite: red absorbs fastest, green second, blue deepest. Sealed interior
+// volumes (`in_box`, e.g. underground stations below sea level) are excluded.
+const RC_UW_SIGMA: vec3<f32> = vec3<f32>(0.45, 0.15, 0.09);
+const RC_UW_SCATTER_TINT: vec3<f32> = vec3<f32>(0.04, 0.16, 0.24);
+const RC_UW_SCATTER_SIGMA: vec3<f32> = vec3<f32>(0.32, 0.13, 0.08);
+
+fn rc_underwater_gi_atten(world: vec3<f32>, n: vec3<f32>, dry_irr: vec3<f32>, in_box: f32) -> vec3<f32> {
+    let uw_mask = 1.0 - smoothstep(0.05, 0.35, in_box);
+    if (rc_view.water_gi.y < 0.5 || uw_mask <= 0.001) {
+        return dry_irr;
+    }
+    let wl_half = max(rc_view.water_gi.z, 0.05);
+    let raw_depth = rc_view.water_gi.x - world.y;
+    if (raw_depth <= -wl_half) {
+        return dry_irr;
+    }
+    let submerge_w = smoothstep(-wl_half, wl_half, raw_depth) * uw_mask;
+    let depth = max(raw_depth, 0.0);
+    let trans = exp(-RC_UW_SIGMA * depth);
+    let dry_luma = lk_luma(max(dry_irr, vec3<f32>(0.0)));
+    let up_w = mix(0.28, 1.0, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+    let scatter_gain = rc_view.water_gi.w;
+    let scatter = RC_UW_SCATTER_TINT * (dry_luma * scatter_gain * up_w)
+        * exp(-RC_UW_SCATTER_SIGMA * depth)
+        * smoothstep(0.0, 1.5, depth);
+    let uw_irr = dry_irr * trans + scatter;
+    return mix(dry_irr, uw_irr, submerge_w);
 }
 // sf:end
 
@@ -362,7 +464,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     let w4 = look.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let vd = dot(w4.xyz / w4.w, look.cam_fwd.xyz);
     let n_up = normalize(gn.xyz * 2.0 - 1.0);
-// sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL|RADIANCE_CACHE+
+// sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL|RADIANCE_CACHE|UNDERWATER_GI_ATTEN+
     let rel = w4.xyz / w4.w;
     var in_box = 0.0;
 // sf:end
@@ -376,6 +478,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     var add = vec3<f32>(0.0);
     var dbg = vec3<f32>(0.0);
     var any_term = false;
+    var rt_gi_applied = false;
 // sf:SURFACE_LIGHTING+
     // Cosine-filtered incident light. A valid black field replaces a bright probe.
     var broad = vec4f(0.);
@@ -393,7 +496,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let ga = textureLoad(rc_gb_a, p, 0);
             let gb = textureLoad(rc_gb_b, p, 0);
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
-            let e = s.v.rgb + rc_sh(n_pt) * ga.a * (sky_vis * 0.65);
+            var e = s.v.rgb + rc_sh(n_pt) * ga.a * (sky_vis * 0.65);
+// sf:PATH_TRACE&UNDERWATER_GI_ATTEN+
+            e = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_pt, e, in_box);
 // sf:PATH_TRACE&SURFACE_LIGHTING+
             broad = vec4f(e / LK_PI, s.w);
 // sf:PATH_TRACE+
@@ -402,6 +507,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             add = fade * s.w * (traced - ga.rgb);
             dbg = traced;
             any_term = true;
+            rt_gi_applied = true;
         }
     } else
 // sf:end
@@ -453,11 +559,16 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let e = s.v.rgb + look.ambient.xyz * amb_scale + rc_sh(n) * ga.a * mix(0.08 * (1.0 - inside), 1.0, sky_vis);
 // sf:RT_REFINE&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING+
             // (`--rt-refine`) the sky floor in the traced shade outdoors, none inside sealed interiors.
+            // When the 3-cascade DDGI radiance cache is live, `s.v.rgb` already carries true
+            // multi-bounce indirect light at 1st-bounce hits: drop the 1-bounce synthetic sky
+            // floor so alleys and underpasses are not double-counted or washed out.
+            let rc_live = rc_view.shadow_dbg.z > 0.5;
             let day_out = smoothstep(0.02, 0.16, look.sun.y) * (1.0 - inside);
             let cool_sh = mix(vec3<f32>(1.0), mix(vec3<f32>(0.90, 0.97, 1.12), vec3<f32>(1.0), sky_vis), day_out);
             let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
-            let hemi_floor = hemi * cool_sh * (select(0.24, 0.0, SF_PHOTOREAL) * (1.0 - sky_vis) * (1.0 - inside));
-            let e = s.v.rgb + hemi_floor + look.ambient.xyz * amb_scale + rc_sh(n) * cool_sh * ga.a * mix(select(0.26, 0.08, SF_PHOTOREAL) * (1.0 - inside), 1.0, sky_vis);
+            let hemi_floor = hemi * cool_sh * (select(0.24, 0.0, SF_PHOTOREAL || rc_live) * (1.0 - sky_vis) * (1.0 - inside));
+            let sh_floor = select(select(0.26, 0.08, SF_PHOTOREAL), 0.06, rc_live);
+            let e = s.v.rgb + hemi_floor + look.ambient.xyz * amb_scale + rc_sh(n) * cool_sh * ga.a * mix(sh_floor * (1.0 - inside), 1.0, sky_vis);
 // sf:end
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
             let ao = rc_multi_bounce(mix(gb.a, 1.0, 1.0 - rc_view.gi.x));
@@ -465,15 +576,20 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // Near the eye (< 12 m) inside an interior volume preserve close-range contact occlusion.
             let ao = rc_multi_bounce(mix(gb.a, 1.0, 1.0 - max(rc_view.gi.x, mix(rc_view.gi.x, 0.78, inside * (1.0 - lk_smooth(2.5, 12.0, vd))))));
 // sf:end
-            let traced = gb.rgb * e * ao;
+            var e_eff = e;
+// sf:UNDERWATER_GI_ATTEN+
+            e_eff = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n, e_eff, in_box);
+// sf:end
+            let traced = gb.rgb * e_eff * ao;
             add = add + fade * (traced - ga.rgb);
             dbg = select(select(s.v.rgb, vec3<f32>(s.v.a), rc_view.misc.z < 2.5), traced, rc_view.misc.z < 1.5);
             any_term = true;
+            rt_gi_applied = true;
         }
         }
     }
 // sf:RADIANCE_CACHE+
-    if (rc_view.shadow_dbg.z > 0.5 && (rc_view.misc.x <= 0.5 || rc_view.shadow_dbg.w > 0.5)) {
+    if (rc_view.shadow_dbg.z > 0.5 && ((!rt_gi_applied && rc_view.misc.x <= 1.5 && rc_view.misc.z <= 0.5) || rc_view.shadow_dbg.w > 0.5)) {
         let rc_dbg = rc_view.shadow_dbg.w;
         if (rc_dbg > 0.5) {
             let world_rc = rel + look.cam_pos.xyz;
@@ -532,10 +648,13 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         let ddgi_e = ddgi.rgb + look.ambient.xyz * amb_scale;
                         let blend_w = mix(0.65, 0.45, inside_rc) * ddgi.a * dist_fade;
 // sf:RADIANCE_CACHE+
+                        var ddgi_e_eff = ddgi_e;
+// sf:RADIANCE_CACHE&UNDERWATER_GI_ATTEN+
+                        ddgi_e_eff = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_up, ddgi_e_eff, in_box);
 // sf:RADIANCE_CACHE&SURFACE_LIGHTING+
-                        broad = vec4f(ddgi.rgb / LK_PI, clamp(ddgi.a * dist_fade, 0., 1.));
+                        broad = vec4f(ddgi_e_eff / LK_PI, clamp(ddgi.a * dist_fade, 0., 1.));
 // sf:RADIANCE_CACHE+
-                        let traced_rc = gb_rgb * ddgi_e * ao_rc;
+                        let traced_rc = gb_rgb * ddgi_e_eff * ao_rc;
                         add = add + blend_w * (traced_rc - ga_rgb);
                         any_term = true;
                     }
@@ -684,6 +803,20 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         }
         }
     }
+// sf:RESTIR_DI+
+    if (rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA) {
+        let rdi_s = rc_upsample_restir(p, vd, n_up);
+        if (rdi_s.w > 0.0) {
+            let gb_rdi = textureLoad(rc_gb_b, p, 0);
+            // `gb_rdi.rgb` carries `albedo / PI * diffuse_share * s.ao * rg_keep`
+            // (scaled by 3.0 when compact `Rgba8Unorm` G-buffer is active: `rc_view.restir.x > 1.5`).
+            let gb_rdi_rgb = gb_rdi.rgb * select(1.0, 1.0 / 3.0, rc_view.restir.x > 1.5);
+            let ao_rdi = rc_multi_bounce(mix(gb_rdi.a, 1.0, 0.35));
+            add = add + max(rdi_s.v.rgb, vec3<f32>(0.0)) * gb_rdi_rgb * ao_rdi * rc_view.restir.y;
+            any_term = true;
+        }
+    }
+// sf:end
     if (!any_term) {
         discard;
     }

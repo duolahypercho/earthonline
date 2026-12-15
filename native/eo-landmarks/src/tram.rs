@@ -395,19 +395,26 @@ pub fn build_polished(ways: &[Vec<[f64; 2]>], surface_at: &dyn Fn(f64, f64) -> f
     let mut bed = MeshArrays::new("tram:bed");
     let mut metres = 0.0;
     let half = GAUGE_M / 2.0;
+    let (bed_col, bed_hdr_col) = if crate::features::market_corridor_look() {
+        // (`--market-corridor-look`, 04_market_spear_main_roadway.png & 02_market_drumm_sw_sunny_a.png):
+        // Pale light-grey poured concrete F-Market streetcar trackway slab with crisp dark header seams.
+        ([0.420, 0.435, 0.460], [0.145, 0.150, 0.160])
+    } else {
+        (BED_LINEAR, BED_HEADER_LINEAR)
+    };
     let bed_strips: Vec<(f64, f64, Rgb)> = if finish {
         let m = BED_MARGIN_M;
         let h = BED_HEADER_M;
         // Split across the rail gauge offsets so a laterally sloped/crowned sidewalk chord
         // never rises above either rail head between `-half - m` and `+half + m`.
         vec![
-            (-half - m - h, -half - m, BED_HEADER_LINEAR),
-            (-half - m, -half - HEAD_M, BED_LINEAR),
-            (-half - HEAD_M, -half + GROOVE_M, BED_LINEAR),
-            (-half + GROOVE_M, half - GROOVE_M, BED_LINEAR),
-            (half - GROOVE_M, half + HEAD_M, BED_LINEAR),
-            (half + HEAD_M, half + m, BED_LINEAR),
-            (half + m, half + m + h, BED_HEADER_LINEAR),
+            (-half - m - h, -half - m, bed_hdr_col),
+            (-half - m, -half - HEAD_M, bed_col),
+            (-half - HEAD_M, -half + GROOVE_M, bed_col),
+            (-half + GROOVE_M, half - GROOVE_M, bed_col),
+            (half - GROOVE_M, half + HEAD_M, bed_col),
+            (half + HEAD_M, half + m, bed_col),
+            (half + m, half + m + h, bed_hdr_col),
         ]
     } else {
         vec![]

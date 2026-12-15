@@ -152,6 +152,8 @@ struct HeroStrandDomUniform {
 @group(0) @binding(26) var h_strand_dom_depth: texture_depth_2d;
 @group(0) @binding(27) var h_strand_dom_slab: texture_2d<f32>;
 @group(0) @binding(28) var<uniform> h_strand_dom_u: HeroStrandDomUniform;
+// Per-hero hoisted 6-tap street ground-bounce irradiance (computed once per active hero in `people_hero_ground_bounce.wgsl`).
+@group(0) @binding(29) var<storage, read> h_ground_bounce: array<vec4<f32>>;
 
 // Group 1: Subset of LookGpu::main_bind_group_layout() bindings actually read by hero shaders.
 @group(1) @binding(0) var<uniform> look: Look;
@@ -346,11 +348,11 @@ fn hero_sh(n: vec3<f32>) -> vec3<f32> {
 }
 
 // 3-cascade hardware PCF shadow visibility:
-// - Cascade 0 (close-up LOD0 heroes, exact live-pose caster): 9-tap rotated Golden-Angle
+// - Cascade 0 close-up (`dist < 8.5 m`, exact live-pose caster): 9-tap rotated Golden-Angle
 //   Vogel-disk PCF with tight normal-offset bias -> silky soft facial/neck penumbrae with
 //   ZERO pixelated stair-stepping or detached collar/nose seams!
-// - Cascades 1 & 2 (mid/far): lean 2x2 bilinear tent with crowd-proxy safety margin.
-fn hero_shadow_cascade(c: i32, world: vec3<f32>, ng: vec3<f32>) -> f32 {
+// - Cascade 0 mid-distance (`>= 8.5 m`) & Cascades 1 & 2: lean 2x2 bilinear tent.
+fn hero_shadow_cascade_dist(c: i32, world: vec3<f32>, ng: vec3<f32>, dist: f32) -> f32 {
     let b = look.cascade_bias[c];
     let nl = clamp(dot(ng, look.key_dir.xyz), 0.0, 1.0);
     let graz = 1.0 - smoothstep(0.02, 0.42, nl);
@@ -364,13 +366,14 @@ fn hero_shadow_cascade(c: i32, world: vec3<f32>, ng: vec3<f32>) -> f32 {
     let p = world + ng * nb + look.key_dir.xyz * key_off;
     let clip = look.cascade_vp[c] * vec4<f32>(p, 1.0);
     let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-    let z = clip.z + b.y * (1.0 + select(1.8, 1.45, c == 0) * graz);
+    let z_lsb = select(0.0, -1.5 / 65535.0, SF_Z_STABILIZE);
+    let z = clip.z + b.y * (1.0 + select(1.8, 1.45, c == 0) * graz) + z_lsb;
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || z < 0.0 || z > 1.0) {
         return 1.0;
     }
     let dim = max(f32(textureDimensions(lk_shadow_map).x), 1.0);
     let texel = 1.0 / dim;
-    if (c == 0) {
+    if (c == 0 && dist < 8.5) {
         // 9-tap deterministic Golden-Angle Vogel disk (Gaussian-weighted, 9 x 2x2 hardware PCF = 36 taps;
         // zero per-pixel white-noise rotation -> silky noise-free penumbra on static stills & 30 fps video!).
         let r_disk = (1.95 + 0.95 * graz) * texel;
@@ -387,13 +390,17 @@ fn hero_shadow_cascade(c: i32, world: vec3<f32>, ng: vec3<f32>) -> f32 {
         }
         return acc / max(wsum, 1e-4);
     }
-    let h = (0.5 + 0.35 * graz) * texel;
+    let h = select((0.5 + 0.35 * graz) * texel, (0.95 + 0.45 * graz) * texel, c == 0);
     return 0.25 * (
         textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + vec2<f32>(-h, -h), c, z)
       + textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + vec2<f32>( h, -h), c, z)
       + textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + vec2<f32>(-h,  h), c, z)
       + textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + vec2<f32>( h,  h), c, z)
     );
+}
+
+fn hero_shadow_cascade(c: i32, world: vec3<f32>, ng: vec3<f32>) -> f32 {
+    return hero_shadow_cascade_dist(c, world, ng, 0.0);
 }
 
 // Legacy 24x24 m Bay Market enclosure fallback strictly for `--no-interior-volumes` kill-switch parity.
@@ -426,15 +433,27 @@ fn hero_legacy_sm_enclosure(world: vec3<f32>) -> f32 {
     return in_y * in_box * mix(0.35, 1.0, depth_z * depth_x);
 }
 
+// Evaluate `InteriorVolume` ONCE per fragment so `hero_sm_enclosure_iv`, `hero_sun_vis_iv`,
+// `hero_indirect_irradiance_iv`, `hero_env_radiance_at_iv`, and `hero_apply_fog_iv` never repeat it.
+fn hero_eval_iv(world: vec3<f32>) -> IvEval {
+    if (SF_INTERIOR_VOLUMES && iv_enabled()) {
+        return iv_eval(world);
+    }
+    return iv_empty();
+}
+
 // Unified multi-volume interior enclosure mask (`iv_eval(world)` across Embarcadero, Bay Market,
 // Conservatory, Toll Plaza, Bay Bridge lower deck, and Ferry Arcade), falling back to the legacy
 // 24x24 m Bay Market box only when `--no-interior-volumes` is active.
-fn hero_sm_enclosure(world: vec3<f32>) -> f32 {
+fn hero_sm_enclosure_iv(world: vec3<f32>, iv: IvEval) -> f32 {
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
-        let iv = iv_eval(world);
         return max(iv.seal_sky, iv.seal_sun);
     }
     return hero_legacy_sm_enclosure(world);
+}
+
+fn hero_sm_enclosure(world: vec3<f32>) -> f32 {
+    return hero_sm_enclosure_iv(world, hero_eval_iv(world));
 }
 
 // Legacy analytical interior environment gradient (used only when `--no-interior-volumes` is active).
@@ -568,11 +587,11 @@ fn hero_pg_sample_interior(
     return vec4<f32>(max(rad, vec3<f32>(0.0)), clamp(cov, 0.0, 1.0));
 }
 
-fn hero_sun_vis(world: vec3<f32>, ng: vec3<f32>) -> f32 {
+fn hero_sun_vis_iv(world: vec3<f32>, ng: vec3<f32>, dist: f32, iv: IvEval) -> f32 {
     var seal_sun = 0.0;
     var use_iv = false;
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
-        seal_sun = iv_eval(world).seal_sun;
+        seal_sun = iv.seal_sun;
         use_iv = true;
     } else {
         seal_sun = hero_legacy_sm_enclosure(world);
@@ -590,7 +609,7 @@ fn hero_sun_vis(world: vec3<f32>, ng: vec3<f32>) -> f32 {
     } else if (vd > look.cascade_split.x) {
         c = 1;
     }
-    var s = hero_shadow_cascade(c, world, ng);
+    var s = hero_shadow_cascade_dist(c, world, ng, dist);
     // Cloud deck shadow transmittance matching sky_light_core.wgsl
     var cloud_t = 1.0;
     if (sky_on(skyu.flags.x, SKY_CLOUD_SHADOWS) && look.key_dir.y > 0.02) {
@@ -604,6 +623,10 @@ fn hero_sun_vis(world: vec3<f32>, ng: vec3<f32>) -> f32 {
     let fade = 1.0 - smoothstep(look.cascade_split.w, look.cascade_split.z, vd);
     let sun_keep = select(1.0 - seal_sun * 0.96, 1.0 - seal_sun, use_iv);
     return mix(1.0, s, look.key_dir.w * fade) * cloud_t * sun_keep;
+}
+
+fn hero_sun_vis(world: vec3<f32>, ng: vec3<f32>) -> f32 {
+    return hero_sun_vis_iv(world, ng, length(world - hframe.cam_pos.xyz), hero_eval_iv(world));
 }
 
 // Analytic split-sum DFG approximation (Karis 2014, matching look_light.wgsl).
@@ -685,9 +708,8 @@ fn hero_env_occluded(env: vec3<f32>, irr: vec3<f32>) -> vec3<f32> {
 // World-aware environment reflection unified with `look_light.wgsl` across all registered
 // `InteriorVolume`s (parallax-corrected local cubemap probes + `iv_env_fallback`), keeping the
 // legacy Bay Market gradient strictly behind `--no-interior-volumes`.
-fn hero_env_radiance_at(world: vec3<f32>, r: vec3<f32>, rough: f32) -> vec3<f32> {
+fn hero_env_radiance_at_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval) -> vec3<f32> {
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
-        let iv = iv_eval(world);
         if (iv.seal_sky > 0.001 || (iv.weight > 0.05 && (iv.flags & IV_PARALLAX_PROBE) != 0u)) {
             var iv_base = iv.ambient_floor.w;
             if (iv_base <= 0.0) {
@@ -720,6 +742,10 @@ fn hero_env_radiance_at(world: vec3<f32>, r: vec3<f32>, rough: f32) -> vec3<f32>
     return max(env, vec3<f32>(0.0));
 }
 
+fn hero_env_radiance_at(world: vec3<f32>, r: vec3<f32>, rough: f32) -> vec3<f32> {
+    return hero_env_radiance_at_iv(world, r, rough, hero_eval_iv(world));
+}
+
 // The screen-space bounce (the AO pass's rgb, previous frame) as irradiance: the city adds it as
 // outgoing radiance `bounce x albedo` (look_light.wgsl), so pi times it here, its peak channel
 // capped at dusk and night as there. (At 0.12 of it, a hero took a 26th of the light the crowd
@@ -740,12 +766,12 @@ fn hero_ssgi_bounce(b: vec3<f32>) -> vec3<f32> {
 }
 
 // Indirect diffuse irradiance at `n` (warm-ground / cool-sky hemisphere + ambient + SH9),
-// unified with `look_light.wgsl` across all registered `InteriorVolume`s, and 5-tap denoised SSAO.
-fn hero_indirect_irradiance(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// unified with `look_light.wgsl` across all registered `InteriorVolume`s, and denoised SSAO
+// (5-tap close-up `< 8.5 m` for silky smooth cheeks; 1-tap mid-distance matching crowd shading).
+fn hero_indirect_irradiance_iv(world: vec3<f32>, n: vec3<f32>, dist: f32, iv: IvEval) -> vec3<f32> {
     var sky_seal = 0.0;
     var irr = vec3<f32>(0.0);
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
-        let iv = iv_eval(world);
         sky_seal = iv.seal_sky;
         let iv_has_floor = sky_seal >= 0.999 && iv.ambient_floor.w > 0.0;
         if (!iv_has_floor) {
@@ -787,8 +813,8 @@ fn hero_indirect_irradiance(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     // the sky's, cooled and dimmed heroes in daylight shade against the crowd, which has no such
     // term (round 4, Castro: R/B 1.34 with it, 1.38 without, the crowd 1.48). The eyes still
     // reflect the probe.)
-    // 5-tap denoised screen-space AO fetch (softened so raw GTAO noise never mottles smooth cheeks;
-    // damp indoor bright-floor SSGI bleed `ao_s.rgb` cleanly by `out_w`!)
+    // 5-tap denoised screen-space AO fetch close-up (`< 8.5 m`, softened so raw GTAO noise never
+    // mottles smooth cheeks); 1-tap beyond `8.5 m`; damp indoor bright-floor SSGI bleed by `out_w`.
     if (look.ao_params.x > 0.5) {
         let clip = look.ao_vp * vec4<f32>(world, 1.0);
         if (clip.w > 1e-3) {
@@ -800,19 +826,25 @@ fn hero_indirect_irradiance(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
             let z_here = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
             let z_ok = z_prev >= 0.0 && abs(z_prev - z_here) <= 0.04 * z_here + 0.12;
             if (z_ok && all(uv >= vec2<f32>(0.01)) && all(uv <= vec2<f32>(0.99))) {
-                let ao_dims = max(vec2<f32>(textureDimensions(lk_ao)), vec2<f32>(1.0));
-                let st = vec2<f32>(2.0) / ao_dims;
-                let a0 = textureSampleLevel(lk_ao, lk_ao_samp, uv, 0.0);
-                let a1 = textureSampleLevel(lk_ao, lk_ao_samp, uv + vec2<f32>(st.x, 0.0), 0.0);
-                let a2 = textureSampleLevel(lk_ao, lk_ao_samp, uv - vec2<f32>(st.x, 0.0), 0.0);
-                let a3 = textureSampleLevel(lk_ao, lk_ao_samp, uv + vec2<f32>(0.0, st.y), 0.0);
-                let a4 = textureSampleLevel(lk_ao, lk_ao_samp, uv - vec2<f32>(0.0, st.y), 0.0);
-                let ao_s = (a0 * 2.0 + a1 + a2 + a3 + a4) / 6.0;
+                var ao_s = textureSampleLevel(lk_ao, lk_ao_samp, uv, 0.0);
+                if (dist < 8.5) {
+                    let ao_dims = max(vec2<f32>(textureDimensions(lk_ao)), vec2<f32>(1.0));
+                    let st = vec2<f32>(2.0) / ao_dims;
+                    let a1 = textureSampleLevel(lk_ao, lk_ao_samp, uv + vec2<f32>(st.x, 0.0), 0.0);
+                    let a2 = textureSampleLevel(lk_ao, lk_ao_samp, uv - vec2<f32>(st.x, 0.0), 0.0);
+                    let a3 = textureSampleLevel(lk_ao, lk_ao_samp, uv + vec2<f32>(0.0, st.y), 0.0);
+                    let a4 = textureSampleLevel(lk_ao, lk_ao_samp, uv - vec2<f32>(0.0, st.y), 0.0);
+                    ao_s = (ao_s * 2.0 + a1 + a2 + a3 + a4) / 6.0;
+                }
                 irr = irr * mix(1.0, clamp(ao_s.a, 0.65, 1.0), mix(0.24, 0.52, sky_seal)) + hero_ssgi_bounce(ao_s.rgb) * out_w;
             }
         }
     }
     return max(irr, vec3<f32>(0.0));
+}
+
+fn hero_indirect_irradiance(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return hero_indirect_irradiance_iv(world, n, length(world - hframe.cam_pos.xyz), hero_eval_iv(world));
 }
 
 // Clustered local light lookup (streetlamps, headlamps, shop windows, supermarket LEDs).
@@ -941,12 +973,11 @@ fn hero_local_light_e(li: HeroSkyLight, l: vec3<f32>, dist: f32) -> f32 {
 
 // Range + aerial fog factor [0..1] (0 = clear, 1 = full fog/haze) matching `look_light.wgsl`,
 // sealing outdoor marine fog and folding `IV_DEPTH_HAZE` transmittance inside `InteriorVolume`s.
-fn hero_fog_factor(world: vec3<f32>) -> f32 {
+fn hero_fog_factor_iv(world: vec3<f32>, iv: IvEval) -> f32 {
     let vd = length(world - look.cam_pos.xyz);
     let dh = world.y - look.cam_pos.y;
     let fd = select(vd, vd * sky_path_density(dh), skyu.flags.x != 0u);
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
-        let iv = iv_eval(world);
         let out_fog = smoothstep(look.fog.x, look.fog.y, fd) * (1.0 - iv.seal_sky);
         var iv_h = 0.0;
         if ((iv.flags & IV_DEPTH_HAZE) != 0u && iv.haze_params.w > 0.0 && iv.weight > 0.01) {
@@ -961,10 +992,13 @@ fn hero_fog_factor(world: vec3<f32>) -> f32 {
     return smoothstep(look.fog.x, look.fog.y, fd) * (1.0 - sm_enc);
 }
 
+fn hero_fog_factor(world: vec3<f32>) -> f32 {
+    return hero_fog_factor_iv(world, hero_eval_iv(world));
+}
+
 // Range + aerial fog + `IV_DEPTH_HAZE` subterranean/conservatory distance haze matching `look_light.wgsl`.
-fn hero_apply_fog(world: vec3<f32>, col: vec3<f32>) -> vec3<f32> {
+fn hero_apply_fog_iv(world: vec3<f32>, col: vec3<f32>, iv: IvEval) -> vec3<f32> {
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
-        let iv = iv_eval(world);
         let vd = length(world - look.cam_pos.xyz);
         let dh = world.y - look.cam_pos.y;
         let fd = select(vd, vd * sky_path_density(dh), skyu.flags.x != 0u);
@@ -976,7 +1010,11 @@ fn hero_apply_fog(world: vec3<f32>, col: vec3<f32>) -> vec3<f32> {
         }
         return out_col;
     }
-    return mix(col, look.fog_color.xyz, hero_fog_factor(world));
+    return mix(col, look.fog_color.xyz, hero_fog_factor_iv(world, iv));
+}
+
+fn hero_apply_fog(world: vec3<f32>, col: vec3<f32>) -> vec3<f32> {
+    return hero_apply_fog_iv(world, col, hero_eval_iv(world));
 }
 
 // Scene EV100 proxy derived from look exposure + key luminance (used by live pupil dilation).

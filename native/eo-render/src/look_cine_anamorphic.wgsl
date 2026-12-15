@@ -31,7 +31,10 @@ fn cam_anamorphic_stars(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         }
         let across = across_px / max(px, 1e-4);
         let w = ANAM_STAR_WIDTH.x + ANAM_STAR_WIDTH.y * along;
-        let v_prof = exp(-(across * across) / (w * w)) / w;
+        let w_veil = w * ANAM_STAR_VEIL.x;
+        let vw = ANAM_STAR_VEIL.y;
+        let v_prof = (1.0 - vw) * exp(-(across * across) / (w * w)) / w
+            + vw * exp(-(across * across) / (w_veil * w_veil)) / w_veil;
         let taper = 1.0 - smoothstep(0.32, 1.0, along / len_1080);
         let r = vec3<f32>(along) / ANAM_DISPERSION;
         let fall = pow(vec3<f32>(r0) / (vec3<f32>(r0) + r), vec3<f32>(p)) / ANAM_DISPERSION;
@@ -44,7 +47,9 @@ fn cam_anamorphic_stars(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         let tint = mix(src, ANAM_COAT_TINT, coat_w);
         acc = acc + tint * fall * (a.z * ANAM_STAR_GAIN * v_prof * taper);
     }
-    return select(min(acc, vec3<f32>(ANAM_MAX_ADD)), vec3<f32>(0.0), any(acc != acc));
+    let cap = vec3<f32>(ANAM_MAX_ADD);
+    let soft = acc / (vec3<f32>(1.0) + acc / cap);
+    return select(min(soft, cap), vec3<f32>(0.0), any(acc != acc));
 }
 
 /// Continuous horizontal cylindrical glare streak across intense over-white speculars,
@@ -147,5 +152,9 @@ fn cam_anamorphic(pos: vec2<f32>, uv: vec2<f32>, dims: vec2<f32>, e_exp: f32) ->
     let stars = cam_anamorphic_stars(pos, dims);
     let spec = cam_anamorphic_bloom(uv, dims, e_exp);
     let sun = cam_anamorphic_sun(pos, dims);
-    return min(stars + spec + sun, vec3<f32>(ANAM_MAX_ADD));
+    let sum = stars + spec + sun;
+    let cap = vec3<f32>(ANAM_MAX_ADD);
+    // Smooth C1 soft-shoulder so overlapping Ferry Building floodlights, Great Nave glow, and
+    // Embarcadero streetlamp clusters roll off into AgX cleanly without blown horizontal bars.
+    return min(sum / (vec3<f32>(1.0) + sum / cap), cap);
 }

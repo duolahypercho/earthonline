@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 107,
+  "sites": 111,
   "timed": 16,
-  "conditional": 59,
+  "conditional": 63,
   "untimed": 31,
   "unknown": 1
  },
@@ -166,6 +166,12 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/cmaa2.rs": {
+   "timed": 0,
+   "conditional": 2,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/dof.rs": {
    "timed": 0,
    "conditional": 1,
@@ -244,9 +250,21 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/restir_di.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/rt_composite.rs": {
    "timed": 0,
    "conditional": 2,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_dynamic_lights.rs": {
+   "timed": 0,
+   "conditional": 1,
    "untimed": 0,
    "unknown": 0
   },
@@ -371,6 +389,20 @@
    "n": 1,
    "kind": "compute",
    "label": "clouds-shadow",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/cmaa2.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "cmaa2 (off)",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/cmaa2.rs",
+   "n": 2,
+   "kind": "compute",
+   "label": "cmaa2",
    "timer": "conditional"
   },
   {
@@ -822,6 +854,13 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/restir_di.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "restir-di",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/rt_composite.rs",
    "n": 1,
    "kind": "compute",
@@ -841,6 +880,13 @@
    "kind": "compute",
    "label": "rt-contact",
    "timer": "untimed"
+  },
+  {
+   "file": "native/eo-render/src/rt_dynamic_lights.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "rt-dynamic-lights-merge",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/rt_gi.rs",

@@ -523,6 +523,8 @@ struct State {
     /// work but the clock): the FFT step template, the uniform's four vec4, the
     /// spectrum parameters.
     plan_gpu: Option<PlanGpu>,
+    /// Active DRS sub-rectangle inside the output-sized HDR/depth targets (`None` when DRS is off).
+    active_size: Option<(u32, u32)>,
     /// (sea ease) the plan's numbers as drawn this frame (`plan_gpu` once eased in),
     /// the seconds of easing left, the drawn spectrum not yet the plan's, and
     /// this frame's share for `spectrum_ease` (None: no dispatch).
@@ -641,6 +643,8 @@ pub struct WaterGpu {
     fallback_dive: std::sync::atomic::AtomicBool,
     /// the spray pass (water_spray.wgsl).
     spray: wgpu::RenderPipeline,
+    /// (`--motion-vectors`) reactive-mask pass into `sky-velocity` (`water_velocity.wgsl`).
+    vel_pipe: Option<wgpu::RenderPipeline>,
     draw_bgl: wgpu::BindGroupLayout,
     /// (dry hulls) the hulls the fragments test (`HullsUniform`; none until `set_hulls`).
     hulls_buf: wgpu::Buffer,
@@ -727,6 +731,19 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
         + &format!("\nconst UW_INLAND: bool = {};\n", o.wave_optics && uw_fx_on(UW_FX_INLAND_DIVE))
         + &crate::look::sf_select(crate::wgsl!("lake_waves.wgsl"))
         + crate::wgsl!("underwater_meter.wgsl") + crate::wgsl!("underwater.wgsl") + crate::wgsl!("underwater_inland.wgsl")
+}
+
+/// Standalone lightweight reactive-mask shader for the sea surface in `sky-velocity`
+/// (`--motion-vectors`, `SF_MOTION_VECTORS`). Reuses `water_common.wgsl` + `look_common_source()`
+/// + `sky_light_core.wgsl` + `LOOK_EXT_WGSL` without SSR, lighting, or refraction.
+pub(crate) fn velocity_source(common: &str) -> String {
+    format!(
+        "{common}\n{}\n{}\n{}\n{}",
+        crate::look::look_common_source(),
+        crate::wgsl!("sky_light_core.wgsl"),
+        crate::look::LOOK_EXT_WGSL,
+        crate::look::sf_select(crate::wgsl!("water_velocity.wgsl")),
+    )
 }
 
 /// The water shaders' shared WGSL (constants generated from eo-water, the
@@ -1258,7 +1275,25 @@ impl WaterGpu {
                 entry(2, cs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None }),
             ],
         });
-        let ppr_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water_ppr.wgsl"), source: wgpu::ShaderSource::Wgsl(format!("{common}\n{}", crate::wgsl!("water_ppr.wgsl")).into()) });
+        let ppr_src = {
+            let raw = crate::wgsl!("water_ppr.wgsl");
+            let body: std::borrow::Cow<'_, str> = if crate::look::shader_features().drs {
+                const DIMS_ANCHOR: &str = "    let dims = vec2<i32>(textureDimensions(p_depth));";
+                const DIMS_PATCH: &str = "    let alloc = vec2<i32>(textureDimensions(p_depth));\n    let dims = select(alloc, clamp(max(vec2<i32>(wu.wv_misc.zw), vec2<i32>(1)), vec2<i32>(1), alloc), wu.wv_misc.z > 0.5);";
+                const BUF_ANCHOR: &str = "    atomicMax(&p_buf[u32(q.y) * u32(dims.x) + u32(q.x)], v);";
+                const BUF_PATCH: &str = "    atomicMax(&p_buf[u32(q.y) * u32(alloc.x) + u32(q.x)], v);";
+                debug_assert!(raw.contains(DIMS_ANCHOR), "water_ppr.wgsl missing DRS dims anchor");
+                debug_assert!(raw.contains(BUF_ANCHOR), "water_ppr.wgsl missing DRS buf anchor");
+                std::borrow::Cow::Owned(raw.replacen(DIMS_ANCHOR, DIMS_PATCH, 1).replacen(BUF_ANCHOR, BUF_PATCH, 1))
+            } else {
+                std::borrow::Cow::Borrowed(raw)
+            };
+            format!("{common}\n{body}")
+        };
+        let ppr_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water_ppr.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(ppr_src.into()),
+        });
         let ppr_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-ppr"), bind_group_layouts: &[Some(&ppr_bgl)], immediate_size: 0 });
         let ppr_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ppr_project"), layout: Some(&ppr_layout), module: &ppr_module, entry_point: Some("ppr_project"), compilation_options: Default::default(), cache: None });
         let draw_src = draw_source(&common, &look.options);
@@ -1338,6 +1373,35 @@ impl WaterGpu {
             multiview_mask: None,
             cache: None,
         });
+        let vel_pipe = crate::look::shader_features().motion_vectors.then(|| {
+            let vel_src = velocity_source(&common);
+            let vel_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("water_velocity.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(vel_src.into()),
+            });
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("water-velocity"),
+                layout: Some(&draw_layout),
+                vertex: wgpu::VertexState { module: &vel_module, entry_point: Some("vs_vel"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &vel_module,
+                    entry_point: Some("fs_vel"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: crate::sky::VEL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         let sampler = |label: &str, mode: wgpu::AddressMode| {
             d.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(label),
@@ -1393,6 +1457,7 @@ impl WaterGpu {
             inland_source: std::sync::OnceLock::new(),
             fallback_dive: std::sync::atomic::AtomicBool::new(false),
             spray,
+            vel_pipe,
             draw_bgl,
             hulls_buf,
             repeat: sampler("water-repeat", wgpu::AddressMode::Repeat),
@@ -1420,6 +1485,7 @@ impl WaterGpu {
                 south_m: 0.0,
                 active: false,
                 always: false,
+                active_size: None,
                 stats: Default::default(),
                 slot: None,
                 sea_in: SeaInput::Weather { hour: 16.0, wind: [0.0, 0.0], severity: 0.0 },
@@ -1742,6 +1808,21 @@ impl WaterGpu {
         self.state.lock().unwrap().fogged
     }
 
+    /// (`--motion-vectors`) Write water reactive masks into `sky-velocity` using the same culled
+    /// patch list and group-0 bind group built by `encode_draw`.
+    pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &crate::look::LookGpu, probe_front: usize) {
+        let Some(pipe) = &self.vel_pipe else { return };
+        if !self.on.load(Ordering::Relaxed) || self.surf_fogged() {
+            return;
+        }
+        let Some(bg) = self.surf_bind_group(probe_front) else { return };
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &bg, &[]);
+        look.bind_main(pass);
+        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed_indirect(&self.count_buf, DRAW_ARGS_OFFSET);
+    }
+
     /// Bytes of the frame copy, once it exists.
     pub fn copy_bytes(&self) -> u64 {
         self.scene.lock().unwrap().as_ref().map(|(w, h, _, _)| *w as u64 * *h as u64 * 8).unwrap_or(0)
@@ -1926,7 +2007,14 @@ impl WaterGpu {
             wv_bay: pg.wv[0],
             wv_pac: pg.wv[1],
             wv_sea: pg.wv[2],
-            wv_misc: pg.wv[3],
+            wv_misc: {
+                let mut m = pg.wv[3];
+                if let Some((aw, ah)) = st.active_size {
+                    m[2] = aw as f32;
+                    m[3] = ah as f32;
+                }
+                m
+            },
             wv_mss: pg.wv[4],
             wv_expo: self.expo_frame,
             wv_gg2: [current as f32, self.gg2 as f32, self.expo_on as u32 as f32, self.slopes_on as u32 as f32],
@@ -2052,6 +2140,13 @@ impl WaterGpu {
     }
 
     /// The frame copy (when water was seen lately) and the water pass; `then`
+    /// Set the active DRS render sub-rectangle (`None` when DRS is off or at full scale).
+    /// Call before [`Self::update`] so `WaterUniform.wv_misc.zw` matches the copy, PPR dispatch,
+    /// and draw viewport without reallocating `water-frame-copy` or `water-ppr`.
+    pub fn set_active_size(&self, active: Option<(u32, u32)>) {
+        self.state.lock().unwrap().active_size = active;
+    }
+
     /// draws more into the same pass after the water (the city's and the
     /// agents' glass: their pipelines test depth without writing it, so they
     /// share the pass's read-only depth).
@@ -2069,12 +2164,13 @@ impl WaterGpu {
         then: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
         let ppr_tw = ts_ppr.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) });
-        let (copy, slot, fogged, spray, sea_copy) = {
+        let (copy, slot, fogged, spray, sea_copy, active_size) = {
             let st = self.state.lock().unwrap();
-            (st.copy, st.slot, st.fogged, st.spray, st.fft)
+            (st.copy, st.slot, st.fogged, st.spray, st.fft, st.active_size)
         };
         let ht = hdr.texture();
         let (w, h) = (ht.width(), ht.height());
+        let (aw, ah) = active_size.map_or((w, h), |(x, y)| (x.clamp(1, w.max(1)), y.clamp(1, h.max(1))));
         let scene_view = {
             let mut sc = self.scene.lock().unwrap();
             if sc.as_ref().is_none_or(|s| s.0 != w || s.1 != h) {
@@ -2093,13 +2189,14 @@ impl WaterGpu {
             }
             let s = sc.as_ref().unwrap();
             if copy {
-                enc.copy_texture_to_texture(ht.as_image_copy(), s.2.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+                enc.copy_texture_to_texture(ht.as_image_copy(), s.2.as_image_copy(), wgpu::Extent3d { width: aw, height: ah, depth_or_array_layers: 1 });
             }
             (s.2.clone(), s.3.clone())
         };
         // (ppr) the target buffer at the depth's size (16 bytes while the feature is off)
         let ppr_on = self.features & FEAT_PPR != 0;
         let (dw, dh) = (depth.texture().width(), depth.texture().height());
+        let (adw, adh) = active_size.map_or((dw, dh), |(x, y)| (x.clamp(1, dw.max(1)), y.clamp(1, dh.max(1))));
         let ppr_buf = {
             let mut pb = self.ppr.lock().unwrap();
             if pb.as_ref().is_none_or(|p| p.0 != dw || p.1 != dh) {
@@ -2132,7 +2229,7 @@ impl WaterGpu {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("water-ppr"), timestamp_writes: ppr_tw });
             pass.set_pipeline(&self.ppr_pipe);
             pass.set_bind_group(0, &pbg, &[]);
-            pass.dispatch_workgroups(dw.div_ceil(8), dh.div_ceil(8), 1);
+            pass.dispatch_workgroups(adw.div_ceil(8), adh.div_ceil(8), 1);
         } else if ppr_tw.is_some() {
             enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("water-ppr (none)"), timestamp_writes: ppr_tw });
         }
@@ -2196,6 +2293,10 @@ impl WaterGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if (aw, ah) != (w, h) {
+                pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, aw, ah);
+            }
             if !fogged {
                 pass.set_pipeline(if sea_copy { &self.draw_copy } else { &self.draw_blend });
                 pass.set_bind_group(0, &bg, &[]);
@@ -3024,6 +3125,94 @@ fn check_mirror() {
         assert!(stern.pos_r[0] < moving1.pos[0] - 4.0, "stern impulse sits aft along -X ({})", stern.pos_r[0]);
         assert!(moored.vel_s[0].abs() < 1e-4 && moored.vel_s[2].abs() < 1e-4, "moored boat stays horizontally stationary");
         assert!(moored.vel_s[1] < -0.05, "moored boat carries downward heave ({})", moored.vel_s[1]);
+    }
+
+    #[test]
+    fn water_velocity_reactive_tapers_grazing_waves_and_validates() {
+        use wgpu::naga;
+        let bits = ShaderBits { features: FEAT_ALL, parts: eo_water::switches::ALL, debug: 0.0, optics: false };
+        for (label, features) in [
+            ("mv_min", ShaderFeatures { motion_vectors: true, ..ShaderFeatures::NONE }),
+            ("mv_all", ShaderFeatures { motion_vectors: true, ..ShaderFeatures::ALL }),
+        ] {
+            let src = look::with_shader_features(features, || {
+                let common = common_source(false, bits);
+                velocity_source(&common)
+            });
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("water_velocity {label}: {}", e.emit_to_string(&src)));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("water_velocity {label}: {}", e.emit_to_string(&src)));
+            assert!(module.entry_points.iter().any(|e| e.name == "vs_vel"), "{label}: missing vs_vel");
+            assert!(module.entry_points.iter().any(|e| e.name == "fs_vel"), "{label}: missing fs_vel");
+            #[cfg(target_os = "macos")]
+            {
+                let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                    .unwrap_or_else(|e| panic!("water_velocity {label} MSL: {e:?}"));
+            }
+            let _ = info;
+        }
+
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP water velocity GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let wvel = crate::wgsl!("water_velocity.wgsl");
+        let helper = &wvel[wvel.find("fn w_vel_reactive(").unwrap()..wvel.find("@fragment").unwrap()];
+        let src = format!(
+            "@group(0) @binding(0) var<storage, read_write> out: array<f32, 5>;\n{helper}\n\
+            @compute @workgroup_size(1)\n\
+            fn check_reactive() {{\n\
+                out[0] = w_vel_reactive(vec3<f32>(45.0, 2.68, 0.0), 35.0, 0.0);\n\
+                out[1] = w_vel_reactive(vec3<f32>(200.0, 80.0, 0.0), 150.0, 0.0);\n\
+                out[2] = w_vel_reactive(vec3<f32>(11.5, 2.68, 0.0), 6.0, 0.0);\n\
+                out[3] = w_vel_reactive(vec3<f32>(12.0, 3.0, 0.0), 5.0, 1.0);\n\
+                out[4] = w_vel_reactive(vec3<f32>(0.0, 0.0, 0.0), 0.0, 0.0);\n\
+            }}\n"
+        );
+        let d = &ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water_velocity_reactive_test"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("check_reactive"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let size = 5 * 4;
+        let out = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        let got: Vec<f32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        let [grazing_mid, aerial_far, fg_bay, close_surf, zero_dist] = [got[0], got[1], got[2], got[3], got[4]];
+        assert!((0.04..=0.08).contains(&grazing_mid), "grazing mid-Bay must stay gently reactive ({grazing_mid})");
+        assert!((0.04..=0.08).contains(&aerial_far), "distant aerial Bay must stay gently reactive ({aerial_far})");
+        assert!((0.16..=0.30).contains(&fg_bay) && fg_bay > grazing_mid + 0.10, "foreground Bay ripples stay mildly reactive ({fg_bay} vs {grazing_mid})");
+        assert!(close_surf > fg_bay && close_surf <= 0.35, "close beach surf carries slightly stronger reactivity ({close_surf} vs {fg_bay})");
+        assert!(zero_dist.is_finite() && (0.04..=0.35).contains(&zero_dist), "zero-distance guard stays finite ({zero_dist})");
     }
 }
 

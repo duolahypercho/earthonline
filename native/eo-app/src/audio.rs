@@ -239,7 +239,7 @@ fn spawn_probe(street: Option<Arc<eo_street::StreetWorld>>, paths: eo_data::Data
 /// The weather and the hour as the director reads them.
 pub fn weather_of(w: &eo_sky::WeatherState) -> Weather {
     Weather {
-        rain_mm_h: w.rain_mm_h as f32,
+        rain_mm_h: if w.kind == eo_sky::Kind::Snow { 0.0 } else { w.rain_mm_h as f32 },
         wind_mps: w.wind[0].hypot(w.wind[1]) as f32,
         wetness: w.wetness as f32,
         flash: w.flash as f32,

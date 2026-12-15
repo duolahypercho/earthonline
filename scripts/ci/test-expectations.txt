@@ -123,6 +123,10 @@ fails      eo-structures  test:integration  real_data::the_city_meshes_clear_the
 # (AGENTS.md, Tests in CI). Each must fail naming the adapter.
 needs-gpu  eo-render  lib  lab_smoke::tests::lab_smoke_pipelines
 needs-gpu  eo-render  lib  draw_ranges::tests::every_slot_the_gpu_cull_fills_is_in_a_range
+needs-gpu  eo-render  lib  light_shadow::tests::source_lighting_cluster_pressure
+needs-gpu  eo-render  lib  light_shadow::tests::source_lighting_cluster_rear_reach
+needs-gpu  eo-render  lib  rt_head_tests::lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault
+needs-gpu  eo-render  lib  sky::district_test::source_lighting_district_ownership_gpu
 needs-gpu  eo-render  test:integration  aaa_wave3_combo::all_wave3_switches_compile_and_draw_on_metal_gpu_without_ir_abort
 needs-gpu  eo-render  test:integration  aaa_wave3_combo::play_embarcadero_no_tunnels_compiles_agents_on_metal_gpu
 needs-gpu  eo-render  test:integration  agents::a_car_casts_a_sun_shadow_and_people_draw
@@ -140,6 +144,7 @@ needs-gpu  eo-render  test:integration  ambient::the_sunlit_ground_bounces_onto_
 needs-gpu  eo-render  test:integration  authored::each_pixel_resolves_its_own_objects_material_and_a_planted_swap_is_caught
 needs-gpu  eo-render  test:integration  authored::model_and_footprint_are_exclusive_and_lod_follows_the_js_radii
 needs-gpu  eo-render  test:integration  car_rt::the_cars_traced_pipelines_are_made_only_with_the_switch_and_draw_cleanly
+needs-gpu  eo-render  test:integration  cinematic_post::anamorphic_lens_kill_switch_restores_cinematic_post_bit_for_bit
 needs-gpu  eo-render  test:integration  cinematic_post::gpu_cinematic_post_equals_the_cpu_display_by_day_and_at_night
 needs-gpu  eo-render  test:integration  cinematic_post::the_cinematic_post_is_deterministic_and_bakes_its_table_once_for_a_held_hour
 needs-gpu  eo-render  test:integration  cinematic_post::the_look_off_draws_the_default_frame_with_the_look_compiled_in
@@ -147,6 +152,8 @@ needs-gpu  eo-render  test:integration  city_classes::the_special_class_draws_ho
 needs-gpu  eo-render  test:integration  city_classes::the_split_classes_draw_the_frame_the_one_pipeline_draws
 needs-gpu  eo-render  test:integration  clouds::the_cloud_noise_fills_its_range_tiles_and_has_no_layers
 needs-gpu  eo-render  test:integration  clouds::the_volumetric_cloud_noise_fills_its_range_tiles_and_is_isotropic
+needs-gpu  eo-render  test:integration  cmaa2_ssaa::gpu_cmaa2_smooths_diagonals_preserves_flat_1px_strokes_and_alpha
+needs-gpu  eo-render  test:integration  cmaa2_ssaa::gpu_ssaa_renders_1_5x_and_2_0x_across_tsr_taa_and_off_cleanly
 needs-gpu  eo-render  test:integration  count_cuts::a_cut_starts_the_read_back_window_afresh
 needs-gpu  eo-render  test:integration  count_cuts::turning_the_occlusion_off_is_a_cut
 needs-gpu  eo-render  test:integration  count_overflow_window::an_overflow_outside_a_cut_waits_for_no_recovery_cull
@@ -159,6 +166,8 @@ needs-gpu  eo-render  test:integration  culling::planted_offscreen_objects_are_c
 needs-gpu  eo-render  test:integration  culling::planted_offscreen_objects_are_culled_emulated_path
 needs-gpu  eo-render  test:integration  culling::planted_offscreen_objects_are_culled_fallback_path
 needs-gpu  eo-render  test:integration  culling::real_city_gpu_cull_matches_cpu_reference
+needs-gpu  eo-render  test:integration  daytime_shadow::noon_interior_source_alone_shadows_the_blocked_receiver
+needs-gpu  eo-render  test:integration  drs::gpu_drs_scale_steps_allocate_zero_bind_groups_and_render_cleanly
 needs-gpu  eo-render  test:integration  far_shadow::a_far_box_shadows_the_ground_with_the_far_map_and_not_without
 needs-gpu  eo-render  test:integration  far_shadow::from_the_street_ring_1_ends_softly_and_ring_2_reaches_on
 needs-gpu  eo-render  test:integration  far_shadow::the_cascade_blend_changes_only_the_bands_before_the_splits
@@ -215,9 +224,17 @@ needs-gpu  eo-render  test:integration  props::props2_kinds_fade_wires_lights
 needs-gpu  eo-render  test:integration  props::props2_kinds_fade_wires_lights_with_stand_ins
 needs-gpu  eo-render  test:integration  props::props_cull_lod_occlusion_shadow_and_lamps
 needs-gpu  eo-render  test:integration  dynamic_light::offscreen_bounce_tracks_lamp_and_blocker
+needs-gpu  eo-render  test:integration  dynamic_light::source_canopy_sun_gpu
+needs-gpu  eo-render  test:integration  dynamic_light::source_practical_gpu
+needs-gpu  eo-render  test:integration  dynamic_light::source_solar_gpu_deck_at_secondary_hit
 needs-gpu  eo-render  test:integration  dynamic_light::traced_gi_shadows_the_lamp_not_the_receiver
 needs-gpu  eo-render  test:integration  enclosed_light::closed_room_blocks_daylight_but_accepts_local_light
+needs-gpu  eo-render  test:integration  enclosed_light::enclosed_light_roof_sides_gpu_near_wall
+needs-gpu  eo-render  test:integration  enclosed_light::source_lighting_gpu_tagged_lights_add_dim_and_respect_range
+needs-gpu  eo-render  test:integration  metal_panel::coplanar_finish_cannot_relight_the_receiver
 needs-gpu  eo-render  test:integration  metal_panel::materials_follow_an_offscreen_panel
+needs-gpu  eo-render  test:integration  metal_panel::reflection_follows_a_moving_panel
+needs-gpu  eo-render  test:integration  metal_panel::same_receiver_across_ray_cutoff
 needs-gpu  eo-render  test:integration  metal_panel::secondary_copper_preserves_directional_light
 needs-gpu  eo-render  test:integration  rt_gi::traced_light_runs_and_sees_the_canopy
 needs-gpu  eo-render  test:integration  shader_features::a_feature_compiled_in_alone_draws_as_with_every_feature_in
@@ -248,6 +265,8 @@ needs-gpu  eo-render  test:integration  split_finish::arm_drops_a_frame_left_beh
 needs-gpu  eo-render  test:integration  split_finish::parts_run_in_their_order
 needs-gpu  eo-render  test:integration  structures::real_city_structures_draw_each_tile_at_one_level_while_streaming
 needs-gpu  eo-render  test:integration  structures::the_concrete_casts_at_the_level_its_group_shows
+needs-gpu  eo-render  test:integration  tsr::tsr_camera_walk_retains_confidence_on_parked_agent_and_adapts_on_moving_agent
+needs-gpu  eo-render  test:integration  tsr::tsr_gpu_renders_cleanly_converges_confidence_resets_on_cut_and_keeps_medium_parity
 needs-gpu  eo-render  test:integration  upload::cc0_bc_mips_go_in_block_row_bands_within_the_budget
 needs-gpu  eo-render  test:integration  upload::empty_mesh_ranges_cannot_block_later_jobs_or_their_finish_writes
 needs-gpu  eo-render  test:integration  upload::staged_uploads_equal_direct_writes_and_cancellation_never_lands

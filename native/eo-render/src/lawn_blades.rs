@@ -50,8 +50,8 @@ use crate::scene::{
 use crate::{DEPTH_FORMAT, IDS_FORMAT};
 use bytemuck::{Pod, Zeroable};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -98,6 +98,14 @@ fn tuft_indices(photoreal: bool) -> [u16; 60] {
 
 const MAX_VISIBLE: u32 = 114_688;
 const TUFT_BYTES: u64 = 80; // LbTuft in lawn_blades_shared.wgsl
+const MAX_BEND_IMPULSES: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LbBendU {
+    meta: [f32; 4],
+    impulses: [[f32; 4]; MAX_BEND_IMPULSES],
+}
 
 // Dual-ring world-snapped candidate grids around the camera.
 const RING0_PITCH_M: f32 = 0.105;
@@ -135,8 +143,9 @@ struct LbParams {
     ring0: [f32; 4],
     ring1: [f32; 4],
     radii: [f32; 4],
+    pbr_layers: [i32; 4],
 }
-const _: () = assert!(std::mem::size_of::<LbParams>() == 256);
+const _: () = assert!(std::mem::size_of::<LbParams>() == 272);
 
 /// Minimal `draw.wgsl` `Frame` uniform for `look_light`.
 #[repr(C)]
@@ -196,7 +205,13 @@ fn unpack_normal(packed: u32) -> Option<[f32; 3]> {
 fn pack_vert(y: f32, n: [f32; 3], lawn_w: f32, moist: f32) -> LbVert {
     let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-5);
     let ny = n[1] / len;
-    let min_ny = if sward::lawn_photoreal_enabled() { 0.40 } else { 0.65 };
+    let min_ny = if eo_landmarks::ground_cover::corridor_grass() {
+        0.28
+    } else if sward::lawn_photoreal_enabled() {
+        0.40
+    } else {
+        0.65
+    };
     let eff_lw = if ny < min_ny { 0.0 } else { lawn_w };
     let sn = |v: f32| -> u32 { ((v / len).clamp(-1.0, 1.0) * 127.0).round() as i8 as u8 as u32 };
     let mo = (moist.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -252,6 +267,82 @@ fn set_wall_bit_shared(wall_mask: &[AtomicU32], ci: usize, wx: usize, wz: usize)
     }
     let bit = wz * LB_WALL_SIDE + wx;
     wall_mask[ci * LB_WALL_WORDS + (bit >> 5)].fetch_or(1u32 << (bit & 31), Ordering::Relaxed);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mask_opening_rings(
+    rings: &[Vec<[f64; 2]>],
+    pad_m: f64,
+    origin_x: f32,
+    origin_z: f32,
+    chunk_m: f32,
+    grid_w: u32,
+    grid_h: u32,
+    grid: &[u32],
+    mask_side: usize,
+    mask: &mut [u32],
+    wall_mask: &mut [u32],
+) {
+    let mask_words = (mask_side * mask_side) / 32;
+    let mask_step = chunk_m / mask_side as f32;
+    let wall_scale = (mask_side / LB_WALL_SIDE).max(1);
+    let grid_max_x = origin_x + grid_w as f32 * chunk_m;
+    let grid_max_z = origin_z + grid_h as f32 * chunk_m;
+    for ring in rings {
+        if ring.len() < 3 {
+            continue;
+        }
+        let (mut rmin_x, mut rmax_x) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut rmin_z, mut rmax_z) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in ring {
+            rmin_x = rmin_x.min(p[0]);
+            rmax_x = rmax_x.max(p[0]);
+            rmin_z = rmin_z.min(p[1]);
+            rmax_z = rmax_z.max(p[1]);
+        }
+        let min_x = (rmin_x - pad_m) as f32;
+        let max_x = (rmax_x + pad_m) as f32;
+        let min_z = (rmin_z - pad_m) as f32;
+        let max_z = (rmax_z + pad_m) as f32;
+        if max_x < origin_x || min_x > grid_max_x || max_z < origin_z || min_z > grid_max_z {
+            continue;
+        }
+        let cx0 = (((min_x - origin_x) / chunk_m).floor() as i32).clamp(0, grid_w as i32 - 1) as u32;
+        let cx1 = (((max_x - origin_x) / chunk_m).floor() as i32).clamp(0, grid_w as i32 - 1) as u32;
+        let cz0 = (((min_z - origin_z) / chunk_m).floor() as i32).clamp(0, grid_h as i32 - 1) as u32;
+        let cz1 = (((max_z - origin_z) / chunk_m).floor() as i32).clamp(0, grid_h as i32 - 1) as u32;
+        for gz in cz0..=cz1 {
+            let cz_world = origin_z + gz as f32 * chunk_m;
+            for gx in cx0..=cx1 {
+                let ci = grid[(gz * grid_w + gx) as usize];
+                if ci == u32::MAX {
+                    continue;
+                }
+                let cx_world = origin_x + gx as f32 * chunk_m;
+                let mx0 = (((min_x - cx_world) / mask_step).floor() as i32).clamp(0, mask_side as i32 - 1) as usize;
+                let mx1 = (((max_x - cx_world) / mask_step).floor() as i32).clamp(0, mask_side as i32 - 1) as usize;
+                let mz0 = (((min_z - cz_world) / mask_step).floor() as i32).clamp(0, mask_side as i32 - 1) as usize;
+                let mz1 = (((max_z - cz_world) / mask_step).floor() as i32).clamp(0, mask_side as i32 - 1) as usize;
+                let m_base = ci as usize * mask_words;
+                for mz in mz0..=mz1 {
+                    let pz = (cz_world + (mz as f32 + 0.5) * mask_step) as f64;
+                    for mx in mx0..=mx1 {
+                        let px = (cx_world + (mx as f32 + 0.5) * mask_step) as f64;
+                        if eo_landmarks::waterfront::point_in_ring(ring, px, pz)
+                            || eo_landmarks::waterfront::ring_distance(ring, px, pz) <= pad_m
+                        {
+                            let bit = mz * mask_side + mx;
+                            mask[m_base + (bit >> 5)] |= 1u32 << (bit & 31);
+                            if !wall_mask.is_empty() {
+                                let wbit = (mz / wall_scale) * LB_WALL_SIDE + (mx / wall_scale);
+                                wall_mask[ci as usize * LB_WALL_WORDS + (wbit >> 5)] |= 1u32 << (wbit & 31);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Objects a hardscape thread takes at a time (`build_with` pass C).
@@ -569,12 +660,17 @@ fn apply_street_pack_into(
     let ov_step = chunk_m / LB_OV_SIDE as f32;
     let ov_pad = 0.08f32;
     let ov_pad_sq = ov_pad * ov_pad;
+    let corridor_grass = eo_landmarks::ground_cover::corridor_grass();
+    let park_cover = if corridor_grass { eo_landmarks::ground_cover::installed() } else { None };
 
     // 1. Lift chunk vertices (and under photoreal, fine 0.25 m `ground_overlay` height/grass slots)
     // from streamed `ground_overlay` terrain triangles so narrow sloped curb shoulders never bury blades.
     // Under photoreal, split flat/sloped lawn triangles (Pass 1a) from near-vertical `Ground` curb-skirt
     // triangles (`face_n[1] < 0.45`, Pass 1b) so curb skirts smoothly ramp grass right up to the paving
     // lip without smearing flat-lawn height or falsely triggering `wall_mask`.
+    // Under `--corridor-grass`, tall/steep unpaved hillside `ground_overlay` banks inside Russian Hill
+    // & Telegraph Hill (`dy > 0.75` or `face_n[1] >= 0.24`) also enter Pass 1a with `cell_grass = true`
+    // so 2–4 m sloped hillside banks lift `ov_y` and never bury 3D grass blades beneath tan/green slopes.
     let v_pad = 0.15f32;
     let mut steep_skirts: Vec<([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32)> = Vec::new();
     for tri in ground_indices.chunks_exact(3) {
@@ -604,12 +700,35 @@ fn apply_street_pack_into(
             (0.0, 0.0, 0.0)
         };
         let tri_max_lw = la.max(lb_w).max(lc);
+        let tri_cx = (a[0] + b[0] + c[0]) * (1.0 / 3.0);
+        let tri_cy = (a[1] + b[1] + c[1]) * (1.0 / 3.0);
+        let tri_cz = (a[2] + b[2] + c[2]) * (1.0 / 3.0);
+        let in_core_corridor = eo_landmarks::ground_cover::in_corridor_turf_zone(tri_cx as f64, tri_cz as f64);
+        let in_city_verge = in_core_corridor
+            || eo_landmarks::ground_cover::in_citywide_hillside_verge_zone(tri_cx as f64, tri_cz as f64);
+        let corridor_hill_tri = corridor_grass
+            && tri_cy > eo_data::SEA_LEVEL_Y as f32 + 0.5
+            && in_city_verge
+            && (tri_max_lw > 0.04 || face_n[1] < if in_core_corridor { 0.97 } else { 0.92 })
+            && !park_cover
+                .as_ref()
+                .is_some_and(|cov| cov.tone_name_at(tri_cx as f64, tri_cz as f64).is_some_and(|t| t != "grass"));
+        let dy = a[1].max(b[1]).max(c[1]) - a[1].min(b[1]).min(c[1]);
+        let is_steep_corridor_bank =
+            corridor_hill_tri && face_n[1] < 0.45 && ((dy > 0.75 && face_n[1] >= 0.18) || face_n[1] >= 0.24);
         if ov_enabled && face_n[1] < 0.45 {
-            let dy = a[1].max(b[1]).max(c[1]) - a[1].min(b[1]).min(c[1]);
             if (0.05..=0.75).contains(&dy) {
-                steep_skirts.push((a, b, c, face_n, tri_max_lw));
+                steep_skirts.push((
+                    a,
+                    b,
+                    c,
+                    face_n,
+                    if corridor_hill_tri { tri_max_lw.max(0.85) } else { tri_max_lw },
+                ));
             }
-            continue;
+            if !is_steep_corridor_bank {
+                continue;
+            }
         }
         let area2 = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
         if area2.abs() < 1e-5 {
@@ -658,17 +777,30 @@ fn apply_street_pack_into(
                             let idx = v_base + lz * CHUNK_SIDE + lx;
                             let cur = chunk_verts[idx];
                             let old_lw = ((cur.packed >> 24) & 0xff) as f32 / 255.0;
-                            let target_lw = if photoreal && tri_max_lw > 0.04 {
-                                old_lw.max((bw0 * la + bw1 * lb_w + bw2 * lc).max(tri_max_lw * 0.85).min(0.90))
+                            let target_lw = if photoreal && (tri_max_lw > 0.04 || corridor_hill_tri) {
+                                let base_tri_lw = if corridor_hill_tri {
+                                    (bw0 * la + bw1 * lb_w + bw2 * lc).max(0.88)
+                                } else {
+                                    (bw0 * la + bw1 * lb_w + bw2 * lc).max(tri_max_lw * 0.85).min(0.90)
+                                };
+                                old_lw.max(base_tri_lw)
                             } else {
                                 old_lw
                             };
-                            if tri_y > cur.y + 0.002 || (photoreal && tri_y >= cur.y - 0.06 && target_lw > old_lw + 0.05) {
+                            let lw_lift_tol = if corridor_hill_tri { 0.20 } else { 0.06 };
+                            if tri_y > cur.y + 0.002 || (photoreal && tri_y >= cur.y - lw_lift_tol && target_lw > old_lw + 0.05) {
                                 let old_moist = ((cur.packed >> 8) & 0xff) as f32 / 255.0;
                                 let ny_y = cur.y.max(tri_y);
+                                let min_tn_y = if corridor_hill_tri {
+                                    0.34
+                                } else if photoreal && tri_max_lw > 0.04 {
+                                    0.45
+                                } else {
+                                    0.05
+                                };
                                 let tn = [
                                     bw0 * na[0] + bw1 * nb[0] + bw2 * nc[0],
-                                    (bw0 * na[1] + bw1 * nb[1] + bw2 * nc[1]).max(if photoreal && tri_max_lw > 0.04 { 0.45 } else { 0.05 }),
+                                    (bw0 * na[1] + bw1 * nb[1] + bw2 * nc[1]).max(min_tn_y),
                                     bw0 * na[2] + bw1 * nb[2] + bw2 * nc[2],
                                 ];
                                 chunk_verts[idx] = pack_vert(ny_y, tn, target_lw, old_moist);
@@ -680,10 +812,12 @@ fn apply_street_pack_into(
 
                 // Fine 0.25 m `ground_overlay` height & grass rasterization under `--lawn-photoreal`.
                 if ov_enabled && (ci as usize) < ov_slots.len() {
-                    let ox_min_w = a[0].min(b[0]).min(c[0]) - ov_pad;
-                    let ox_max_w = a[0].max(b[0]).max(c[0]) + ov_pad;
-                    let oz_min_w = a[2].min(b[2]).min(c[2]) - ov_pad;
-                    let oz_max_w = a[2].max(b[2]).max(c[2]) + ov_pad;
+                    let tri_ov_pad = if is_steep_corridor_bank { 0.01f32 } else { ov_pad };
+                    let tri_ov_pad_sq = if is_steep_corridor_bank { tri_ov_pad * tri_ov_pad } else { ov_pad_sq };
+                    let ox_min_w = a[0].min(b[0]).min(c[0]) - tri_ov_pad;
+                    let ox_max_w = a[0].max(b[0]).max(c[0]) + tri_ov_pad;
+                    let oz_min_w = a[2].min(b[2]).min(c[2]) - tri_ov_pad;
+                    let oz_max_w = a[2].max(b[2]).max(c[2]) + tri_ov_pad;
                     let ox0 = (((ox_min_w - cx_world) / ov_step).floor() as i32).clamp(0, LB_OV_SIDE as i32 - 1) as usize;
                     let ox1 = (((ox_max_w - cx_world) / ov_step).floor() as i32).clamp(0, LB_OV_SIDE as i32 - 1) as usize;
                     let oz0 = (((oz_min_w - cz_world) / ov_step).floor() as i32).clamp(0, LB_OV_SIDE as i32 - 1) as usize;
@@ -694,11 +828,21 @@ fn apply_street_pack_into(
                             let used = ov_data.len() / LB_OV_SLOT_WORDS;
                             if used < LB_OV_MAX_SLOTS {
                                 slot = used as u32;
-                                let mut sum_y = 0.0f64;
-                                for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
-                                    sum_y += v.y as f64;
-                                }
-                                let base_y = (sum_y / CHUNK_VERTS as f64) as f32;
+                                let base_y = if corridor_grass {
+                                    let mut min_y = f32::INFINITY;
+                                    let mut max_y = f32::NEG_INFINITY;
+                                    for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
+                                        min_y = min_y.min(v.y);
+                                        max_y = max_y.max(v.y);
+                                    }
+                                    0.5 * (min_y + max_y)
+                                } else {
+                                    let mut sum_y = 0.0f64;
+                                    for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
+                                        sum_y += v.y as f64;
+                                    }
+                                    (sum_y / CHUNK_VERTS as f64) as f32
+                                };
                                 let start = ov_data.len();
                                 ov_data.resize(start + LB_OV_SLOT_WORDS, 0);
                                 ov_data[start] = base_y.to_bits();
@@ -716,14 +860,14 @@ fn apply_street_pack_into(
                                     let w0 = ((b[0] - px) * (c[2] - pz) - (b[2] - pz) * (c[0] - px)) * inv_area2;
                                     let w1 = ((c[0] - px) * (a[2] - pz) - (c[2] - pz) * (a[0] - px)) * inv_area2;
                                     let w2 = 1.0 - w0 - w1;
-                                    if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) && !point_in_or_near_tri_2d(px, pz, a, b, c, ov_pad_sq) {
+                                    if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) && !point_in_or_near_tri_2d(px, pz, a, b, c, tri_ov_pad_sq) {
                                         continue;
                                     }
                                     let (cw0, cw1, cw2) = (w0.max(0.0), w1.max(0.0), w2.max(0.0));
                                     let sum = (cw0 + cw1 + cw2).max(1e-5);
                                     let (bw0, bw1, bw2) = (cw0 / sum, cw1 / sum, cw2 / sum);
                                     let tri_y = bw0 * a[1] + bw1 * b[1] + bw2 * c[1];
-                                    let cell_grass = (bw0 * la + bw1 * lb_w + bw2 * lc) > 0.02 || tri_max_lw > 0.08;
+                                    let cell_grass = (bw0 * la + bw1 * lb_w + bw2 * lc) > 0.02 || tri_max_lw > 0.08 || corridor_hill_tri;
                                     let old_raw = read_ov_u16(ov_data, slot, ox, oz);
                                     let update = match unpack_ov_cell(old_raw, base_y) {
                                         None => Some((tri_y, cell_grass)),
@@ -888,11 +1032,21 @@ fn apply_street_pack_into(
                         let used = ov_data.len() / LB_OV_SLOT_WORDS;
                         if used < LB_OV_MAX_SLOTS {
                             slot = used as u32;
-                            let mut sum_y = 0.0f64;
-                            for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
-                                sum_y += v.y as f64;
-                            }
-                            let base_y = (sum_y / CHUNK_VERTS as f64) as f32;
+                            let base_y = if corridor_grass {
+                                let mut min_y = f32::INFINITY;
+                                let mut max_y = f32::NEG_INFINITY;
+                                for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
+                                    min_y = min_y.min(v.y);
+                                    max_y = max_y.max(v.y);
+                                }
+                                0.5 * (min_y + max_y)
+                            } else {
+                                let mut sum_y = 0.0f64;
+                                for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
+                                    sum_y += v.y as f64;
+                                }
+                                (sum_y / CHUNK_VERTS as f64) as f32
+                            };
                             let start = ov_data.len();
                             ov_data.resize(start + LB_OV_SLOT_WORDS, 0);
                             ov_data[start] = base_y.to_bits();
@@ -1247,15 +1401,36 @@ impl LawnBladesData {
             (ps * 4.0, ps, cm)
         };
 
-        // (the tufts beside the sward) the grass the sward leaves
+        // (the tufts beside the sward) the grass the sward leaves; with `--clump-sward`,
+        // Golden Gate Park's surveyed open lawn joins the unified 3D clump sward directly.
         let beside_sward = !tended && tufts_beside_sward();
+        let corridor_grass = eo_landmarks::ground_cover::corridor_grass();
+        let clump_park_map = !tended && clump_sward_enabled() && eo_landmarks::park_verge_life::sward_park_map();
         let is_mapped_park_lawn = |wx: f32, wz: f32| -> bool {
             match &park_cover {
                 // (the sward) the tended lawns and the park's surveyed open lawn (`--no-sward-park-map`: the tended only)
                 Some(c) if tended => c.sward_lawn_at(wx as f64, wz as f64),
+                Some(c) if clump_park_map => c.tone_name_at(wx as f64, wz as f64) == Some("grass") || c.sward_lawn_at(wx as f64, wz as f64),
                 Some(c) => c.tone_name_at(wx as f64, wz as f64) == Some("grass") && !(beside_sward && c.sward_lawn_at(wx as f64, wz as f64)),
                 None => true,
             }
+        };
+        // (`--corridor-grass`) Unmapped hillside turf across surveyed SF hillside corridors
+        // (Russian Hill, Telegraph Hill / Filbert Steps) and citywide neighborhood hillside
+        // verges (Alamo Square slopes, Nob Hill, Pacific Heights, Corona/Twin Peaks, Bernal/Potrero):
+        // activates genuinely green vertices (`lw > 0.14`) AND steep unpaved hillside banks
+        // (`ny < 0.94` in core corridors, `ny < 0.90` on wider residential hills; `mask` cuts all
+        // buildings, sidewalks, curbs, stairs & walls to 0.125 m). Never overrides a mapped non-grass tone.
+        let is_corridor_hill_turf = |wx: f32, wz: f32, lw: f32, ny: f32, y: f32| -> bool {
+            if !corridor_grass || ny < 0.28 || y <= eo_data::SEA_LEVEL_Y as f32 + 0.5 {
+                return false;
+            }
+            let in_core = eo_landmarks::ground_cover::in_corridor_turf_zone(wx as f64, wz as f64);
+            let in_verge = in_core
+                || eo_landmarks::ground_cover::in_citywide_hillside_verge_zone(wx as f64, wz as f64);
+            in_verge
+                && (lw > 0.14 || ny < if in_core { 0.94 } else { 0.90 })
+                && !park_cover.is_some_and(|c| c.tone_name_at(wx as f64, wz as f64).is_some_and(|t| t != "grass"))
         };
         // (`tended`) the mask at a chunk's 33 x 33 vertices from (x0, z0) by `step`: corners first
         let mask_table = |x0: f32, z0: f32, step: f32| -> Vec<bool> {
@@ -1312,12 +1487,31 @@ impl LawnBladesData {
                     'scan: for j in 0..=8 {
                         for i in 0..=8 {
                             let v = tv[(gz0 + j) * CHUNK_SIDE + (gx0 + i)];
-                            if vertex_lawn_weight(v.color, v.pos[1]) > 0.12 {
+                            let v_lw = vertex_lawn_weight(v.color, v.pos[1]);
+                            let coarse_ny = unpack_normal(v.normal).map_or_else(
+                                || {
+                                    let xm = (gx0 + i).saturating_sub(1);
+                                    let xp = (gx0 + i + 1).min(CHUNK_SIDE - 1);
+                                    let zm = (gz0 + j).saturating_sub(1);
+                                    let zp = (gz0 + j + 1).min(CHUNK_SIDE - 1);
+                                    let dyx = (tv[(gz0 + j) * CHUNK_SIDE + xp].pos[1] - tv[(gz0 + j) * CHUNK_SIDE + xm].pos[1])
+                                        / (((xp - xm).max(1)) as f32 * tile_step);
+                                    let dyz = (tv[zp * CHUNK_SIDE + (gx0 + i)].pos[1] - tv[zm * CHUNK_SIDE + (gx0 + i)].pos[1])
+                                        / (((zp - zm).max(1)) as f32 * tile_step);
+                                    (dyx * dyx + 1.0 + dyz * dyz).sqrt().recip()
+                                },
+                                |n| n[1],
+                            );
+                            if v_lw > 0.12 {
                                 has_green = true;
-                                if has_park_lawn || is_mapped_park_lawn(v.pos[0], v.pos[2]) {
+                                if has_park_lawn || is_mapped_park_lawn(v.pos[0], v.pos[2]) || is_corridor_hill_turf(v.pos[0], v.pos[2], v_lw, coarse_ny, v.pos[1]) {
                                     has_park_lawn = true;
                                     break 'scan;
                                 }
+                            } else if is_corridor_hill_turf(v.pos[0], v.pos[2], v_lw, coarse_ny, v.pos[1]) {
+                                has_green = true;
+                                has_park_lawn = true;
+                                break 'scan;
                             }
                         }
                     }
@@ -1365,13 +1559,29 @@ impl LawnBladesData {
                     let sub_x0 = tv[gz0 * CHUNK_SIDE + gx0].pos[0];
                     let sub_z0 = tv[gz0 * CHUNK_SIDE + gx0].pos[2];
                     let table = if tended { mask_table(sub_x0, sub_z0, patch_step) } else { Vec::new() };
-                    let mapped_pr = if photoreal && park_cover.is_some() {
-                        let mut m = vec![false; CHUNK_VERTS];
+                    let mapped_pr = if (photoreal || corridor_grass) && park_cover.is_some() {
+                        let mut m = vec![0u8; CHUNK_VERTS]; // 0 none, 1 mapped park lawn, 2 corridor unmapped green hill
                         for lz in 0..CHUNK_SIDE {
+                            let cz = (lz / 4).min(7);
+                            let fv = (lz - cz * 4) as f32 * 0.25;
                             let wz = sub_z0 + lz as f32 * patch_step;
                             for lx in 0..CHUNK_SIDE {
+                                let cx = (lx / 4).min(7);
+                                let fu = (lx - cx * 4) as f32 * 0.25;
                                 let wx = sub_x0 + lx as f32 * patch_step;
-                                m[lz * CHUNK_SIDE + lx] = is_mapped_park_lawn(wx, wz);
+                                if is_mapped_park_lawn(wx, wz) {
+                                    m[lz * CHUNK_SIDE + lx] = 1;
+                                } else if corridor_grass {
+                                    let y = cell_tri(c_y[cz][cx], c_y[cz][cx + 1], c_y[cz + 1][cx], c_y[cz + 1][cx + 1], fu, fv);
+                                    let lw = cell_tri(c_lw[cz][cx], c_lw[cz][cx + 1], c_lw[cz + 1][cx], c_lw[cz + 1][cx + 1], fu, fv);
+                                    let nx = cell_tri(c_n[cz][cx][0], c_n[cz][cx + 1][0], c_n[cz + 1][cx][0], c_n[cz + 1][cx + 1][0], fu, fv);
+                                    let ny_raw = cell_tri(c_n[cz][cx][1], c_n[cz][cx + 1][1], c_n[cz + 1][cx][1], c_n[cz + 1][cx + 1][1], fu, fv);
+                                    let nz = cell_tri(c_n[cz][cx][2], c_n[cz][cx + 1][2], c_n[cz + 1][cx][2], c_n[cz + 1][cx + 1][2], fu, fv);
+                                    let ny = ny_raw / (nx * nx + ny_raw * ny_raw + nz * nz).sqrt().max(1e-5);
+                                    if is_corridor_hill_turf(wx, wz, lw, ny, y) {
+                                        m[lz * CHUNK_SIDE + lx] = 2;
+                                    }
+                                }
                             }
                         }
                         m
@@ -1389,36 +1599,47 @@ impl LawnBladesData {
                             let wx = sub_x0 + lx as f32 * patch_step;
                             let y = cell_tri(c_y[cz][cx], c_y[cz][cx + 1], c_y[cz + 1][cx], c_y[cz + 1][cx + 1], fu, fv);
                             let mut lw = cell_tri(c_lw[cz][cx], c_lw[cz][cx + 1], c_lw[cz + 1][cx], c_lw[cz + 1][cx + 1], fu, fv);
-                            let mapped = if tended {
-                                table[lz * CHUNK_SIDE + lx]
+                            let nx = cell_tri(c_n[cz][cx][0], c_n[cz][cx + 1][0], c_n[cz + 1][cx][0], c_n[cz + 1][cx + 1][0], fu, fv);
+                            let ny = cell_tri(c_n[cz][cx][1], c_n[cz][cx + 1][1], c_n[cz + 1][cx][1], c_n[cz + 1][cx + 1][1], fu, fv);
+                            let nz = cell_tri(c_n[cz][cx][2], c_n[cz][cx + 1][2], c_n[cz + 1][cx][2], c_n[cz + 1][cx + 1][2], fu, fv);
+                            let ny_unit = ny / (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
+                            let kind = if tended {
+                                if table[lz * CHUNK_SIDE + lx] {
+                                    1u8
+                                } else if !mapped_pr.is_empty() && mapped_pr[lz * CHUNK_SIDE + lx] == 2 {
+                                    2u8
+                                } else if is_corridor_hill_turf(wx, wz, lw, ny_unit, y) {
+                                    2u8
+                                } else {
+                                    0u8
+                                }
                             } else if !mapped_pr.is_empty() {
                                 mapped_pr[lz * CHUNK_SIDE + lx]
                             } else {
-                                is_mapped_park_lawn(wx, wz)
+                                u8::from(is_mapped_park_lawn(wx, wz))
                             };
-                            if !mapped {
-                                // Under photoreal, keep green perimeter vertices within 1 fine step (2 m)
-                                // of mapped park lawn active (e.g. narrow median curbs where the park
-                                // polygon stops ~1.3 m short of the street curb; `mask` cuts the exact curb).
+                            if kind == 0 {
+                                // Under photoreal or corridor-grass, keep green perimeter vertices within 1 fine step (2 m)
+                                // of active lawn active (e.g. narrow median curbs or hillside borders; `mask` cuts the exact curb).
                                 let keep_border = !mapped_pr.is_empty()
                                     && lw > 0.06
                                     && y > eo_data::SEA_LEVEL_Y as f32 + 0.5
-                                    && ((lx > 0 && mapped_pr[lz * CHUNK_SIDE + (lx - 1)])
-                                        || (lx + 1 < CHUNK_SIDE && mapped_pr[lz * CHUNK_SIDE + (lx + 1)])
-                                        || (lz > 0 && mapped_pr[(lz - 1) * CHUNK_SIDE + lx])
-                                        || (lz + 1 < CHUNK_SIDE && mapped_pr[(lz + 1) * CHUNK_SIDE + lx]));
+                                    && ((lx > 0 && mapped_pr[lz * CHUNK_SIDE + (lx - 1)] != 0)
+                                        || (lx + 1 < CHUNK_SIDE && mapped_pr[lz * CHUNK_SIDE + (lx + 1)] != 0)
+                                        || (lz > 0 && mapped_pr[(lz - 1) * CHUNK_SIDE + lx] != 0)
+                                        || (lz + 1 < CHUNK_SIDE && mapped_pr[(lz + 1) * CHUNK_SIDE + lx] != 0));
                                 if keep_border {
                                     lw = lw.max(0.75);
                                 } else {
                                     lw = 0.0;
                                 }
+                            } else if kind == 2 {
+                                // Unmapped corridor hillside: lift genuine green vertices and steep unpaved hillside banks.
+                                lw = if lw > 0.14 { (lw * 1.45).min(0.95) } else { 0.85 };
                             } else if park_cover.is_some() && y > eo_data::SEA_LEVEL_Y as f32 + 0.5 {
                                 // Keep mapped park lawn vertices active even right beside a darkened perimeter edge.
                                 lw = lw.max(0.85);
                             }
-                            let nx = cell_tri(c_n[cz][cx][0], c_n[cz][cx + 1][0], c_n[cz + 1][cx][0], c_n[cz + 1][cx + 1][0], fu, fv);
-                            let ny = cell_tri(c_n[cz][cx][1], c_n[cz][cx + 1][1], c_n[cz + 1][cx][1], c_n[cz + 1][cx + 1][1], fu, fv);
-                            let nz = cell_tri(c_n[cz][cx][2], c_n[cz][cx + 1][2], c_n[cz + 1][cx][2], c_n[cz + 1][cx + 1][2], fu, fv);
                             out.push(pack_vert(y, [nx, ny, nz], lw, 0.0));
                         }
                     }
@@ -1434,57 +1655,94 @@ impl LawnBladesData {
             let pv = &vertices[bv..bv + CHUNK_VERTS];
             let cx = ((pv[0].pos[0] - anchor_x) / chunk_m).round() as i32;
             let cz = ((pv[0].pos[2] - anchor_z) / chunk_m).round() as i32;
-            let table = if tended && (chunks_map.contains_key(&(cx, cz)) || pv.iter().any(|v| vertex_lawn_weight(v.color, v.pos[1]) > 0.12)) {
+            let mut raw = [RawVert { y: 0.0, n: [0.0, 1.0, 0.0], has_n: false, lw: 0.0 }; CHUNK_VERTS];
+            for (k, v) in pv.iter().enumerate() {
+                let n_opt = unpack_normal(v.normal);
+                raw[k] = RawVert { y: v.pos[1], n: n_opt.unwrap_or([0.0, 1.0, 0.0]), has_n: n_opt.is_some(), lw: vertex_lawn_weight(v.color, v.pos[1]) };
+            }
+            fill_missing_normals(&mut raw, patch_step);
+
+            let patch_in_corridor = corridor_grass
+                && (eo_landmarks::ground_cover::in_corridor_turf_zone(pv[0].pos[0] as f64, pv[0].pos[2] as f64)
+                    || eo_landmarks::ground_cover::in_corridor_turf_zone(pv[CHUNK_VERTS - 1].pos[0] as f64, pv[CHUNK_VERTS - 1].pos[2] as f64));
+            let table = if tended && (chunks_map.contains_key(&(cx, cz)) || patch_in_corridor || raw.iter().any(|r| r.lw > 0.12)) {
                 mask_table(pv[0].pos[0], pv[0].pos[2], patch_step)
             } else {
                 Vec::new()
             };
             let has_lawn = if tended {
-                chunks_map.contains_key(&(cx, cz)) || pv.iter().zip(&table).any(|(v, &m)| m && vertex_lawn_weight(v.color, v.pos[1]) > 0.12)
+                chunks_map.contains_key(&(cx, cz))
+                    || pv.iter().zip(&raw).enumerate().any(|(k, (v, r))| {
+                        (table.get(k).copied().unwrap_or(false) && r.lw > 0.12)
+                            || is_corridor_hill_turf(v.pos[0], v.pos[2], r.lw, r.n[1], v.pos[1])
+                    })
             } else {
                 chunks_map.contains_key(&(cx, cz))
-                    || pv.iter().any(|v| vertex_lawn_weight(v.color, v.pos[1]) > 0.12 && is_mapped_park_lawn(v.pos[0], v.pos[2]))
+                    || pv.iter().zip(&raw).any(|(v, r)| {
+                        (r.lw > 0.12 && is_mapped_park_lawn(v.pos[0], v.pos[2]))
+                            || is_corridor_hill_turf(v.pos[0], v.pos[2], r.lw, r.n[1], v.pos[1])
+                    })
             };
             if !has_lawn {
                 continue;
             }
-            let mapped_pr = if photoreal && park_cover.is_some() {
-                pv.iter().map(|v| is_mapped_park_lawn(v.pos[0], v.pos[2])).collect::<Vec<bool>>()
+            let mapped_pr = if (photoreal || corridor_grass) && park_cover.is_some() {
+                pv.iter()
+                    .zip(&raw)
+                    .enumerate()
+                    .map(|(k, (v, r))| {
+                        let mapped = if tended { table.get(k).copied().unwrap_or(false) } else { is_mapped_park_lawn(v.pos[0], v.pos[2]) };
+                        if mapped {
+                            1u8
+                        } else if is_corridor_hill_turf(v.pos[0], v.pos[2], r.lw, r.n[1], v.pos[1]) {
+                            2u8
+                        } else {
+                            0u8
+                        }
+                    })
+                    .collect::<Vec<u8>>()
             } else {
                 Vec::new()
             };
-            let mut raw = [RawVert { y: 0.0, n: [0.0, 1.0, 0.0], has_n: false, lw: 0.0 }; CHUNK_VERTS];
             for (k, v) in pv.iter().enumerate() {
-                let mut lw = vertex_lawn_weight(v.color, v.pos[1]);
-                let mapped = if tended {
-                    table[k]
+                let mut lw = raw[k].lw;
+                let kind = if tended {
+                    if table.get(k).copied().unwrap_or(false) {
+                        1u8
+                    } else if !mapped_pr.is_empty() && mapped_pr[k] == 2 {
+                        2u8
+                    } else if is_corridor_hill_turf(v.pos[0], v.pos[2], lw, raw[k].n[1], v.pos[1]) {
+                        2u8
+                    } else {
+                        0u8
+                    }
                 } else if !mapped_pr.is_empty() {
                     mapped_pr[k]
                 } else {
-                    is_mapped_park_lawn(v.pos[0], v.pos[2])
+                    u8::from(is_mapped_park_lawn(v.pos[0], v.pos[2]))
                 };
-                if !mapped {
+                if kind == 0 {
                     let lx = k % CHUNK_SIDE;
                     let lz = k / CHUNK_SIDE;
                     let keep_border = !mapped_pr.is_empty()
                         && lw > 0.06
                         && v.pos[1] > eo_data::SEA_LEVEL_Y as f32 + 0.5
-                        && ((lx > 0 && mapped_pr[lz * CHUNK_SIDE + (lx - 1)])
-                            || (lx + 1 < CHUNK_SIDE && mapped_pr[lz * CHUNK_SIDE + (lx + 1)])
-                            || (lz > 0 && mapped_pr[(lz - 1) * CHUNK_SIDE + lx])
-                            || (lz + 1 < CHUNK_SIDE && mapped_pr[(lz + 1) * CHUNK_SIDE + lx]));
+                        && ((lx > 0 && mapped_pr[lz * CHUNK_SIDE + (lx - 1)] != 0)
+                            || (lx + 1 < CHUNK_SIDE && mapped_pr[lz * CHUNK_SIDE + (lx + 1)] != 0)
+                            || (lz > 0 && mapped_pr[(lz - 1) * CHUNK_SIDE + lx] != 0)
+                            || (lz + 1 < CHUNK_SIDE && mapped_pr[(lz + 1) * CHUNK_SIDE + lx] != 0));
                     if keep_border {
                         lw = lw.max(0.75);
                     } else {
                         lw = 0.0;
                     }
+                } else if kind == 2 {
+                    lw = if lw > 0.14 { (lw * 1.45).min(0.95) } else { 0.85 };
                 } else if park_cover.is_some() && v.pos[1] > eo_data::SEA_LEVEL_Y as f32 + 0.5 {
                     lw = lw.max(0.85);
                 }
-                let n_opt = unpack_normal(v.normal);
-                raw[k] = RawVert { y: v.pos[1], n: n_opt.unwrap_or([0.0, 1.0, 0.0]), has_n: n_opt.is_some(), lw };
+                raw[k].lw = lw;
             }
-            fill_missing_normals(&mut raw, patch_step);
             let out: Vec<LbVert> = raw.iter().map(|r| pack_vert(r.y, r.n, r.lw, 0.0)).collect();
             chunks_map.insert((cx, cz), out);
         }
@@ -1721,6 +1979,26 @@ impl LawnBladesData {
         mask = mask_at.into_iter().map(AtomicU32::into_inner).collect();
         wall_mask = wall_at.into_iter().map(AtomicU32::into_inner).collect();
 
+        // (`--corridor-grass`) Never allow grass blades inside BART/Muni subway stairwell or
+        // elevator openings even when an opening lies adjacent to a mapped or corridor lawn chunk.
+        if corridor_grass && eo_landmarks::features::subway() {
+            if let Ok(rings) = eo_landmarks::subway_deck::all_opening_rings() {
+                mask_opening_rings(
+                    &rings,
+                    0.55,
+                    origin_x,
+                    origin_z,
+                    chunk_m,
+                    grid_w,
+                    grid_h,
+                    &grid,
+                    mask_side,
+                    &mut mask,
+                    &mut wall_mask,
+                );
+            }
+        }
+
         let t_c = t0.elapsed().as_secs_f64() * 1e3;
         // Pass D: extract curated park palms/trees/shrubs for darker lush trunk-base & canopy moisture rings.
         let mut trees: Vec<[f32; 4]> = Vec::new();
@@ -1898,16 +2176,33 @@ fn photoreal_blades() -> bool {
     sward::lawn_photoreal_enabled() && (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0
 }
 
+fn corridor_grass_blades() -> bool {
+    eo_landmarks::ground_cover::corridor_grass() && (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0
+}
+
+pub fn clump_sward_enabled() -> bool {
+    let f = crate::look::shader_features();
+    f.clump_sward && (f.nature & crate::look::NATURE_TURF) != 0
+}
+
 // Culling computes root tint. Only the sward floor also samples this field while drawing.
-fn grass_compute_source() -> &'static str {
-    if crate::look::shader_features().natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
+fn grass_compute_source() -> String {
+    let mut s = String::new();
+    if crate::look::shader_features().natural_grass {
+        s.push_str(crate::wgsl!("grass_field.wgsl"));
+    }
+    if clump_sward_enabled() {
+        s.push_str(crate::wgsl!("clump_sward.wgsl"));
+    }
+    s
 }
 
 fn cull_feature_consts() -> String {
     let photoreal = photoreal_blades();
+    let corridor_grass = corridor_grass_blades();
     let grass = grass_compute_source();
     let shared = crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl"));
-    format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\n{grass}{shared}")
+    format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{grass}{shared}")
 }
 
 pub fn cull_plain_wgsl() -> String {
@@ -1947,11 +2242,13 @@ fn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
 pub fn draw_wgsl() -> String {
     // Park lawn blades sit outdoors and `lb-draw` stands near Apple's Metal compiler limit:
     // strip `GARAGE_LIGHTS` blocks completely before WGSL/MSL compilation and fold `SF_REF_LOOKDEV` off.
+    let clump = clump_sward_enabled();
     let mut sf = crate::look::shader_features();
     sf.garage_lights = false;
     // No terrain shading in this pass. Only the sward floor needs the
     // grass field, supplied separately from the lighting module.
     sf.natural_grass = false;
+    sf.clump_sward = false;
     let lighting = crate::look::with_shader_features(sf, || {
         crate::look::city_shader_source_variant_probes(
             crate::ambient::ShaderLevels::Plane,
@@ -1960,7 +2257,53 @@ pub fn draw_wgsl() -> String {
         )
     })
     .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1);
-    format!("{lighting}\n{}{}", crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")), crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl")))
+    let corridor_grass = corridor_grass_blades();
+    if clump {
+        format!(
+            "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}\n{}{}",
+            crate::wgsl!("clump_sward.wgsl"),
+            crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
+            crate::look::sf_select(crate::wgsl!("lawn_blades_clump_draw.wgsl")),
+        )
+    } else {
+        format!(
+            "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}{}",
+            crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
+            crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl")),
+        )
+    }
+}
+
+/// Extract the Palace of Fine Arts lawn helper functions and edge distance table from
+/// `landmarks::city_wgsl()` without pulling in `look_light` or full city surface shading.
+fn palace_lawn_vel_wgsl() -> String {
+    let city = crate::landmarks::city_wgsl();
+    let start = city.find("const PALACE_GARDEN_INV:").expect("city_wgsl has PALACE_GARDEN_INV");
+    let end_turf = city[start..].find("fn palace_soil_share(").map(|i| start + i).expect("city_wgsl has palace_soil_share");
+    let edge_start = city[end_turf..].find("fn palace_edge_distance(").map(|i| end_turf + i).expect("city_wgsl has palace_edge_distance");
+    let edge_close = "    return sqrt(d2);\n}\n";
+    let edge_end_rel = city[edge_start..].find(edge_close).expect("palace_edge_distance closes cleanly");
+    let edge_end = edge_start + edge_end_rel + edge_close.len();
+    format!("{}\n{}", &city[start..end_turf], &city[edge_start..edge_end])
+}
+
+/// Standalone dynamic motion-vector shader source for near-field 3D manicured lawn grass blades.
+pub fn velocity_wgsl() -> String {
+    let f = crate::look::shader_features();
+    let turf = f.nature & crate::look::NATURE_TURF != 0;
+    let lb_consts = format!(
+        "const LB_LAWN_MIX: bool = {};\nconst LB_LAWN_KINDS: bool = {};\nconst LB_LAWN_PHOTOREAL: bool = {};\n",
+        sward::lawn_mix_enabled() && turf,
+        sward::lawn_kinds_enabled() && turf,
+        sward::lawn_photoreal_enabled() && turf,
+    );
+    format!(
+        "{}\n{lb_consts}\n{}\n{}\n{}",
+        crate::look::look_common_source(),
+        palace_lawn_vel_wgsl(),
+        crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
+        crate::look::sf_select(crate::wgsl!("lawn_blades_velocity.wgsl")),
+    )
 }
 
 struct LawnMutableState {
@@ -2015,21 +2358,34 @@ pub struct LawnBladesGpu {
     mask_side: usize,
     grid_cpu: Vec<u32>,
     state: Mutex<LawnMutableState>,
+    grid_buf: wgpu::Buffer,
     verts_buf: wgpu::Buffer,
     mask_buf: wgpu::Buffer,
     ov_slots_buf: wgpu::Buffer,
     ov_data_buf: wgpu::Buffer,
     wall_mask_buf: wgpu::Buffer,
+    trees_buf: wgpu::Buffer,
+    tufts_buf: wgpu::Buffer,
     params: wgpu::Buffer,
     frame: wgpu::Buffer,
+    bend_buf: wgpu::Buffer,
+    clump_sward: bool,
+    pbr_layers: [AtomicI32; 4],
     args: wgpu::Buffer,
     indices: wgpu::Buffer,
+    cull_bgl: wgpu::BindGroupLayout,
     cull_bg: wgpu::BindGroup,
+    cull_bg_cc0: OnceLock<wgpu::BindGroup>,
     cull_plain: wgpu::ComputePipeline,
     cull_hzb: wgpu::ComputePipeline,
     draw_bg: wgpu::BindGroup,
     data_bg: wgpu::BindGroup,
     draw_pipe: wgpu::RenderPipeline,
+    device: wgpu::Device,
+    draw_layout: wgpu::PipelineLayout,
+    sample_count: u32,
+    debug_ids: bool,
+    vel: std::sync::OnceLock<Option<wgpu::RenderPipeline>>,
     camera_late: AtomicBool,
     active: AtomicBool,
 }
@@ -2095,6 +2451,9 @@ impl LawnBladesGpu {
         let args = init("lb-args", draw.as_bytes(), U::STORAGE | U::INDIRECT | U::COPY_DST);
         let params = empty("lb-params", std::mem::size_of::<LbParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("lb-frame", std::mem::size_of::<LbFrame>() as u64, U::UNIFORM | U::COPY_DST);
+        let clump_sward = clump_sward_enabled();
+        let bend_init = LbBendU { meta: [0.0, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
+        let bend_buf = init("lb-bend", bytemuck::bytes_of(&bend_init), U::UNIFORM | U::COPY_DST);
 
         // Stand-in objects[0] has kind = ObjectKind::Terrain so look_light never treats blades as a building roof.
         let stand_in_obj = GpuObject::new(ObjectKind::Terrain, [0.0; 3], [0.0; 3], 0, 0, 0);
@@ -2132,20 +2491,31 @@ impl LawnBladesGpu {
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
 
+        let mut cull_entries = vec![
+            entry(0, cs, ubuf),
+            entry(1, cs, sbuf(true)),
+            entry(2, cs, sbuf(true)),
+            entry(3, cs, sbuf(true)),
+            entry(4, cs, sbuf(false)),
+            entry(5, cs, sbuf(false)),
+            entry(6, cs, sbuf(true)),
+            entry(7, cs, sbuf(true)),
+            entry(8, cs, sbuf(true)),
+            entry(9, cs, sbuf(true)),
+        ];
+        if clump_sward {
+            let cs_tex = |binding| entry(binding, cs, wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            });
+            cull_entries.push(cs_tex(10));
+            cull_entries.push(cs_tex(11));
+            cull_entries.push(entry(12, cs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)));
+        }
         let cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lb-cull-bgl"),
-            entries: &[
-                entry(0, cs, ubuf),
-                entry(1, cs, sbuf(true)),
-                entry(2, cs, sbuf(true)),
-                entry(3, cs, sbuf(true)),
-                entry(4, cs, sbuf(false)),
-                entry(5, cs, sbuf(false)),
-                entry(6, cs, sbuf(true)),
-                entry(7, cs, sbuf(true)),
-                entry(8, cs, sbuf(true)),
-                entry(9, cs, sbuf(true)),
-            ],
+            entries: &cull_entries,
         });
         let hzb_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lb-hzb-bgl"),
@@ -2154,21 +2524,27 @@ impl LawnBladesGpu {
                 entry(1, cs, ubuf),
             ],
         });
+        let mut cull_bg_entries = vec![
+            bge(0, &params),
+            bge(1, &grid_buf),
+            bge(2, &verts_buf),
+            bge(3, &mask_buf),
+            bge(4, &args),
+            bge(5, &tufts_buf),
+            bge(6, &trees_buf),
+            bge(7, &ov_slots_buf),
+            bge(8, &ov_data_buf),
+            bge(9, &wall_mask_buf),
+        ];
+        if clump_sward {
+            cull_bg_entries.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&probe_view) });
+            cull_bg_entries.push(wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&probe_view) });
+            cull_bg_entries.push(wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(&probe_sampler) });
+        }
         let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("lb-cull-bg"),
             layout: &cull_bgl,
-            entries: &[
-                bge(0, &params),
-                bge(1, &grid_buf),
-                bge(2, &verts_buf),
-                bge(3, &mask_buf),
-                bge(4, &args),
-                bge(5, &tufts_buf),
-                bge(6, &trees_buf),
-                bge(7, &ov_slots_buf),
-                bge(8, &ov_data_buf),
-                bge(9, &wall_mask_buf),
-            ],
+            entries: &cull_bg_entries,
         });
         let plain_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lawn_blades_cull.wgsl"),
@@ -2235,14 +2611,21 @@ impl LawnBladesGpu {
                 bge(16, &probe_sh),
             ],
         });
+        let data_entries_clump = [
+            entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)),
+            entry(1, wgpu::ShaderStages::VERTEX, ubuf),
+        ];
+        let data_entries_legacy = [entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))];
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lb-data-bgl"),
-            entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))],
+            entries: if clump_sward { &data_entries_clump } else { &data_entries_legacy },
         });
+        let data_bg_entries_clump = [bge(0, &tufts_buf), bge(1, &bend_buf)];
+        let data_bg_entries_legacy = [bge(0, &tufts_buf)];
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("lb-data-bg"),
             layout: &data_bgl,
-            entries: &[bge(0, &tufts_buf)],
+            entries: if clump_sward { &data_bg_entries_clump } else { &data_bg_entries_legacy },
         });
 
         let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2287,7 +2670,7 @@ impl LawnBladesGpu {
             cache: None,
         });
 
-        let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &objects_buf, &materials_buf, &probe_sh]
+        let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &bend_buf, &objects_buf, &materials_buf, &probe_sh]
             .iter()
             .map(|b| b.size())
             .sum::<u64>();
@@ -2309,21 +2692,34 @@ impl LawnBladesGpu {
                 ov_slots: data.ov_slots,
                 ov_data: data.ov_data,
             }),
+            grid_buf,
             verts_buf,
             mask_buf,
             ov_slots_buf,
             ov_data_buf,
             wall_mask_buf,
+            trees_buf,
+            tufts_buf,
             params,
             frame,
+            bend_buf,
+            clump_sward,
+            pbr_layers: [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(0)],
             args,
             indices,
+            cull_bgl,
             cull_bg,
+            cull_bg_cc0: OnceLock::new(),
             cull_plain,
             cull_hzb,
             draw_bg,
             data_bg,
             draw_pipe,
+            device: d.clone(),
+            draw_layout,
+            sample_count,
+            debug_ids,
+            vel: std::sync::OnceLock::new(),
             camera_late: AtomicBool::new(false),
             active: AtomicBool::new(false),
         }
@@ -2467,7 +2863,49 @@ impl LawnBladesGpu {
         false
     }
 
-    pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool) {
+    /// (`--clump-sward`) Bind the resident 4K CC0 albedo & RHM arrays into the lawn cull pass
+    /// once CC0 upload completes so 3D blade culling and coloring volumetize the 4K PBR 1:1.
+    pub fn bind_cc0(&self, d: &wgpu::Device, mat: &[wgpu::TextureView; 3], sampler: &wgpu::Sampler) {
+        if !self.clump_sward || self.cull_bg_cc0.get().is_some() {
+            return;
+        }
+        let lush = crate::cc0::uv4k_layer_of("clump-sward/lush").map_or(-1, |i| i as i32);
+        let worn = crate::cc0::uv4k_layer_of("clump-sward/worn").map_or(-1, |i| i as i32);
+        let mulch = crate::cc0::uv4k_layer_of("clump-sward/mulch").map_or(-1, |i| i as i32);
+        if lush < 0 || worn < 0 {
+            return;
+        }
+        fn bge(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }
+        }
+        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("lb-cull-bg-cc0"),
+            layout: &self.cull_bgl,
+            entries: &[
+                bge(0, &self.params),
+                bge(1, &self.grid_buf),
+                bge(2, &self.verts_buf),
+                bge(3, &self.mask_buf),
+                bge(4, &self.args),
+                bge(5, &self.tufts_buf),
+                bge(6, &self.trees_buf),
+                bge(7, &self.ov_slots_buf),
+                bge(8, &self.ov_data_buf),
+                bge(9, &self.wall_mask_buf),
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&mat[0]) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&mat[2]) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        });
+        if self.cull_bg_cc0.set(bg).is_ok() {
+            self.pbr_layers[0].store(lush, Ordering::Relaxed);
+            self.pbr_layers[1].store(worn, Ordering::Relaxed);
+            self.pbr_layers[2].store(mulch, Ordering::Relaxed);
+            self.pbr_layers[3].store(1, Ordering::Release);
+        }
+    }
+
+    pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool, impulses: &[crate::liquid::LiquidImpulse]) {
         if !self.has_lawn_near(cam.eye.x, cam.eye.z) {
             self.active.store(false, Ordering::Relaxed);
             return;
@@ -2475,12 +2913,45 @@ impl LawnBladesGpu {
         self.active.store(true, Ordering::Relaxed);
         self.camera_late.store(occlusion, Ordering::Relaxed);
 
+        if self.clump_sward {
+            let mut near: Vec<(f32, [f32; 4])> = impulses
+                .iter()
+                .filter(|imp| imp.vel_s[3] > 0.01 && imp.pos_r[3] > 0.02)
+                .filter_map(|imp| {
+                    let dx = imp.pos_r[0] - cam.eye.x;
+                    let dz = imp.pos_r[2] - cam.eye.z;
+                    let d2 = dx * dx + dz * dz;
+                    (d2 <= R1_MAX_M * R1_MAX_M).then_some((d2, [imp.pos_r[0], imp.pos_r[1], imp.pos_r[2], imp.pos_r[3].clamp(0.12, 2.5)]))
+                })
+                .collect();
+            if near.len() > MAX_BEND_IMPULSES {
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                near.truncate(MAX_BEND_IMPULSES);
+            }
+            let mut bend = LbBendU { meta: [near.len() as f32, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
+            for (slot, (_, v)) in bend.impulses.iter_mut().zip(near.into_iter()) {
+                *slot = v;
+            }
+            queue.write_buffer(&self.bend_buf, 0, bytemuck::bytes_of(&bend));
+        }
+
         let vp = cam.view_proj();
         let r0_cx = (cam.eye.x / RING0_PITCH_M).floor() as i32 - RING0_HALF_CELLS;
         let r0_cz = (cam.eye.z / RING0_PITCH_M).floor() as i32 - RING0_HALF_CELLS;
         let r1_cx = (cam.eye.x / RING1_PITCH_M).floor() as i32 - RING1_HALF_CELLS;
         let r1_cz = (cam.eye.z / RING1_PITCH_M).floor() as i32 - RING1_HALF_CELLS;
 
+        let pbr_ready = self.pbr_layers[3].load(Ordering::Acquire);
+        let pbr_layers = if pbr_ready != 0 {
+            [
+                self.pbr_layers[0].load(Ordering::Relaxed),
+                self.pbr_layers[1].load(Ordering::Relaxed),
+                self.pbr_layers[2].load(Ordering::Relaxed),
+                1,
+            ]
+        } else {
+            [-1, -1, -1, 0]
+        };
         let p = LbParams {
             planes: frustum_planes(vp).map(|v| v.to_array()),
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
@@ -2490,6 +2961,7 @@ impl LawnBladesGpu {
             ring0: [r0_cx as f32, r0_cz as f32, RING0_PITCH_M, RING0_SIDE as f32],
             ring1: [r1_cx as f32, r1_cz as f32, RING1_PITCH_M, RING1_SIDE as f32],
             radii: [R0_FADE_START_M, R0_MAX_M, R1_FADE_START_M, R1_MAX_M],
+            pbr_layers,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
 
@@ -2516,7 +2988,8 @@ impl LawnBladesGpu {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.cull_plain);
-            pass.set_bind_group(0, &self.cull_bg, &[]);
+            let bg = self.cull_bg_cc0.get().unwrap_or(&self.cull_bg);
+            pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(TOTAL_CANDIDATES.div_ceil(64), 1, 1);
         }
     }
@@ -2526,7 +2999,8 @@ impl LawnBladesGpu {
             return;
         }
         pass.set_pipeline(&self.cull_hzb);
-        pass.set_bind_group(0, &self.cull_bg, &[]);
+        let bg = self.cull_bg_cc0.get().unwrap_or(&self.cull_bg);
+        pass.set_bind_group(0, bg, &[]);
         pass.set_bind_group(1, hzb_bg, &[]);
         pass.dispatch_workgroups(TOTAL_CANDIDATES.div_ceil(64), 1, 1);
     }
@@ -2542,6 +3016,66 @@ impl LawnBladesGpu {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed_indirect(&self.args, 0);
         true
+    }
+
+    fn init_velocity(&self) -> Option<wgpu::RenderPipeline> {
+        if self.sample_count != 1 || self.debug_ids {
+            return None;
+        }
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lawn_blades_velocity.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(velocity_wgsl().into()),
+        });
+        let targets = [Some(wgpu::ColorTargetState {
+            format: crate::sky::VEL_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let fs_entry = if photoreal_blades() { "lawn_vel_pr_fs" } else { "lawn_vel_fs" };
+        Some(self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lb-velocity"),
+            layout: Some(&self.draw_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("lawn_vel_vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 4, slope_scale: 1.0, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(fs_entry),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        }))
+    }
+
+    /// Inside the `sky-velocity` pass (Rg16Float, read-only city depth): emit screen-space motion
+    /// vectors for wind-animated 3D manicured lawn grass blades.
+    pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        if self.clump_sward || !self.active.load(Ordering::Relaxed) || self.sample_count != 1 || self.debug_ids {
+            return;
+        }
+        let Some(pipe) = self.vel.get_or_init(|| self.init_velocity()).as_ref() else {
+            return;
+        };
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &self.draw_bg, &[]);
+        look.bind_main(pass);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed_indirect(&self.args, 0);
     }
 }
 
@@ -3146,9 +3680,14 @@ fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
             ("NONE", crate::look::ShaderFeatures::NONE),
             ("NATURE_TURF", crate::look::ShaderFeatures { nature: crate::look::NATURE_TURF, ..crate::look::ShaderFeatures::NONE }),
             ("ALL + NATURE_ALL", crate::look::ShaderFeatures { nature: crate::look::NATURE_ALL, ..crate::look::ShaderFeatures::ALL }),
+            ("CLUMP_SWARD + NATURE_TURF", crate::look::ShaderFeatures { clump_sward: true, nature: crate::look::NATURE_TURF, ..crate::look::ShaderFeatures::NONE }),
+            ("CLUMP_SWARD + ALL + NATURE_ALL", crate::look::ShaderFeatures { clump_sward: true, nature: crate::look::NATURE_ALL, ..crate::look::ShaderFeatures::ALL }),
+            ("CLUMP_SWARD + NATURAL_GRASS", crate::look::ShaderFeatures { clump_sward: true, natural_grass: true, nature: crate::look::NATURE_ALL, ..crate::look::ShaderFeatures::ALL }),
         ] {
             crate::look::with_shader_features(features, || {
-                validate(&format!("lawn_blades_draw ({label})"), &draw_wgsl());
+                let d = draw_wgsl();
+                assert_eq!(d.contains("struct LbBendU"), features.clump_sward, "{label}: LbBendU presence");
+                validate(&format!("lawn_blades_draw ({label})"), &d);
                 for photoreal in [false, true] {
                     sward::with_lawn_photoreal(photoreal, || {
                         validate(&format!("lawn_blades_cull plain ({label}, photoreal={photoreal})"), &cull_plain_wgsl());
@@ -3274,5 +3813,297 @@ fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
         // Case 2 (x = 24.20, z = 12.0): true retaining wall with no steep Ground skirt MUST trigger wall_mask!
         let (m_wall, w_wall, _) = sample(24.20, 12.0);
         assert!(m_wall && w_wall, "elevated retaining wall without Ground skirt must set mask and wall_mask");
+    }
+
+    #[test]
+    fn lawn_velocity_shader_validates_across_feature_variants() {
+        use crate::look::{NATURE_ALL, NATURE_TURF, ShaderFeatures, with_shader_features};
+        let validate = |label: &str, src: &str| {
+            let module = wgpu::naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            // Verify LbTuft storage struct layout stride matches TUFT_BYTES (80 B).
+            let mut found_tuft = false;
+            for (_, ty) in module.types.iter() {
+                if ty.name.as_deref() == Some("LbTuft") {
+                    if let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner {
+                        assert_eq!(u64::from(span), TUFT_BYTES, "{label}: LbTuft stride mismatch");
+                        found_tuft = true;
+                    }
+                }
+            }
+            assert!(found_tuft, "{label}: LbTuft struct not found");
+            #[cfg(target_os = "macos")]
+            {
+                let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                wgpu::naga::back::msl::write_string(
+                    &module,
+                    &info,
+                    &opts,
+                    &wgpu::naga::back::msl::PipelineOptions::default(),
+                )
+                .unwrap_or_else(|e| panic!("{label} (msl): {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        };
+
+        let cases = [
+            ("none", ShaderFeatures::NONE, false, false, false),
+            ("turf-classic", ShaderFeatures { nature: NATURE_TURF, natural_grass: false, ..ShaderFeatures::NONE }, false, false, false),
+            ("turf-kinds-nat", ShaderFeatures { nature: NATURE_ALL, natural_grass: true, ..ShaderFeatures::ALL }, true, true, false),
+            ("turf-photoreal-classic", ShaderFeatures { nature: NATURE_ALL, natural_grass: false, ..ShaderFeatures::ALL }, true, true, true),
+            ("turf-photoreal-nat", ShaderFeatures { nature: NATURE_ALL, natural_grass: true, ..ShaderFeatures::ALL }, true, true, true),
+        ];
+        for (label, sf, mix, kinds, photoreal) in cases {
+            with_shader_features(sf, || {
+                sward::with_lawn_mix(mix, || {
+                    sward::with_lawn_kinds(kinds, || {
+                        sward::with_lawn_photoreal(photoreal, || {
+                            let src = velocity_wgsl();
+                            assert!(!src.contains("fn look_light("), "{label}: velocity shader must not pull in look_light");
+                            assert!(!src.contains("// sf:"), "{label}: stray sf marker");
+                            for ep in ["lawn_vel_vs", "lawn_vel_fs", "lawn_vel_pr_fs"] {
+                                assert!(src.contains(&format!("fn {ep}(")), "{label}: missing {ep}");
+                            }
+                            validate(label, &src);
+                        });
+                    });
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn lawn_wind_velocity_math_sanity() {
+        let wave = |t: f32, px: f32, pz: f32, s0: f32| (t * 2.1 + px * 0.42 + pz * 0.29 + s0 * 2.0).sin() * 0.015;
+        let t = 5.25f32;
+        let dt = 1.0 / 60.0f32;
+        assert_eq!(wave(t, 12.0, -8.0, 0.37) - wave(t, 12.0, -8.0, 0.37), 0.0, "zero dt => zero delta");
+        let dw = (wave(t, 12.0, -8.0, 0.37) - wave(t - dt, 12.0, -8.0, 0.37)).abs();
+        let max_dw = 0.015 * 2.1 * dt + 1e-6;
+        assert!(dw.is_finite() && dw > 1e-6 && dw <= max_dw, "unexpected lawn sway delta {dw} (max {max_dw})");
+    }
+
+    #[test]
+    fn corridor_grass_extracts_unmapped_russian_hill_turf_and_respects_kill_switch() {
+        let s = eo_data::groundscale::scale() as f32;
+        // Surveyed Russian Hill slope north of Lombard (unmapped in GroundCover):
+        // left third green hillside turf, middle third steep tan-grey hillside mound (ny ~ 0.80 < 0.94),
+        // right third flat grey concrete paving (ny == 1.0).
+        let x0 = 60.0 * s;
+        let z0 = -2720.0 * s;
+        let green = pack_rgba(74, 92, 56, 255);
+        let grey = pack_rgba(122, 122, 117, 255);
+        let mut verts = Vec::with_capacity(CHUNK_VERTS);
+        for z in 0..CHUNK_SIDE {
+            for x in 0..CHUNK_SIDE {
+                let wx = x0 + x as f32 * 8.0;
+                let wz = z0 + z as f32 * 8.0;
+                let (y, n, col) = if x < 10 {
+                    (45.0 + (x as f32) * 0.4, glam::Vec3::new(-0.22, 0.975, 0.0).normalize(), green)
+                } else if x < 20 {
+                    (49.0 + ((x - 10) as f32) * 5.0, glam::Vec3::new(-0.58, 0.81, 0.0).normalize(), grey)
+                } else {
+                    (99.0, glam::Vec3::Y, grey)
+                };
+                verts.push(Vertex {
+                    pos: [wx, y, wz],
+                    normal: eo_assets::glb::pack_normal(n),
+                    color: col,
+                });
+            }
+        }
+        let tile = GpuObject::new(ObjectKind::Terrain, [x0, 45.0, z0], [x0 + 256.0, 100.0, z0 + 256.0], 0, 0, 0);
+        let cover = eo_landmarks::ground_cover::GroundCover::new(&[], &[], &[]);
+
+        // Kill switch OFF: unmapped terrain yields zero chunks when a GroundCover is installed.
+        let off = eo_landmarks::ground_cover::with_corridor_grass(false, || {
+            sward::with_lawn_photoreal(true, || LawnBladesData::build_with(&[tile], &verts, &[], false, Some(&cover)))
+        });
+        assert!(off.is_none(), "corridor_grass OFF must leave unmapped Russian Hill terrain unchanged");
+
+        // Kill switch ON (both tended=false and tended=true): green hillside AND steep tan-grey
+        // hillside mound activate, while flat grey paving stays lw == 0.
+        for tended in [false, true] {
+            let on = eo_landmarks::ground_cover::with_corridor_grass(true, || {
+                sward::with_lawn_photoreal(true, || LawnBladesData::build_with(&[tile], &verts, &[], tended, Some(&cover)))
+            })
+            .unwrap_or_else(|| panic!("corridor_grass ON (tended={tended}) must extract unmapped Russian Hill hillside"));
+            let active_verts = on.verts.iter().filter(|v| ((v.packed >> 24) & 0xff) > 40).count();
+            let zero_verts = on.verts.iter().filter(|v| ((v.packed >> 24) & 0xff) == 0).count();
+            assert!(active_verts > 400, "tended={tended}: expected active green + steep mound vertices, got {active_verts}");
+            assert!(zero_verts > 200, "tended={tended}: flat grey paving must stay lw == 0, got {zero_verts}");
+        }
+
+        // Subway opening ring helper strictly masks out stairwell pit cells.
+        let ring = vec![[10.0, 10.0], [18.0, 10.0], [18.0, 16.0], [10.0, 16.0]];
+        let mut mask = vec![0u32; (LB_PHOTOREAL_MASK_SIDE * LB_PHOTOREAL_MASK_SIDE) / 32];
+        let mut wall_mask = vec![0u32; LB_WALL_WORDS];
+        mask_opening_rings(&[ring], 0.55, 0.0, 0.0, 64.0, 1, 1, &[0], LB_PHOTOREAL_MASK_SIDE, &mut mask, &mut wall_mask);
+        let bit_at = |x: f32, z: f32| {
+            let mx = ((x / 64.0) * LB_PHOTOREAL_MASK_SIDE as f32).floor() as usize;
+            let mz = ((z / 64.0) * LB_PHOTOREAL_MASK_SIDE as f32).floor() as usize;
+            let bit = mz * LB_PHOTOREAL_MASK_SIDE + mx;
+            (mask[bit >> 5] & (1u32 << (bit & 31))) != 0
+        };
+        assert!(bit_at(14.0, 13.0), "pit center must be masked");
+        assert!(bit_at(9.7, 13.0), "pit lip within 0.55 m pad must be masked");
+        assert!(!bit_at(4.0, 4.0), "grass well outside pit must remain unmasked");
+
+        // Cache key changes when corridor_grass toggles.
+        let k_off = eo_landmarks::ground_cover::with_corridor_grass(false, || cache::key(&[tile], &verts, &[], false, Some(&cover)));
+        let k_on = eo_landmarks::ground_cover::with_corridor_grass(true, || cache::key(&[tile], &verts, &[], false, Some(&cover)));
+        assert_ne!(k_off, k_on, "cache key must isolate corridor_grass ON vs OFF");
+
+        // Citywide neighborhood hillside verges (e.g. Nob Hill / Alamo Square slopes) also extract
+        // unmapped green and steep banks under --corridor-grass while keeping flat grey paving zero.
+        let ax0 = -1340.0 * s;
+        let az0 = 160.0 * s;
+        let mut averts = Vec::with_capacity(CHUNK_VERTS);
+        for z in 0..CHUNK_SIDE {
+            for x in 0..CHUNK_SIDE {
+                let wx = ax0 + x as f32 * 8.0;
+                let wz = az0 + z as f32 * 8.0;
+                let (y, n, col) = if x < 10 {
+                    (55.0 + (x as f32) * 0.4, glam::Vec3::new(-0.20, 0.98, 0.0).normalize(), green)
+                } else if x < 20 {
+                    (59.0 + ((x - 10) as f32) * 4.5, glam::Vec3::new(-0.55, 0.83, 0.0).normalize(), grey)
+                } else {
+                    (104.0, glam::Vec3::Y, grey)
+                };
+                averts.push(Vertex { pos: [wx, y, wz], normal: eo_assets::glb::pack_normal(n), color: col });
+            }
+        }
+        let atile = GpuObject::new(ObjectKind::Terrain, [ax0, 55.0, az0], [ax0 + 256.0, 105.0, az0 + 256.0], 0, 0, 0);
+        let a_off = eo_landmarks::ground_cover::with_corridor_grass(false, || {
+            sward::with_lawn_photoreal(true, || LawnBladesData::build_with(&[atile], &averts, &[], false, Some(&cover)))
+        });
+        assert!(a_off.is_none(), "Alamo Square verge stays untouched when corridor_grass is OFF");
+        let a_on = eo_landmarks::ground_cover::with_corridor_grass(true, || {
+            sward::with_lawn_photoreal(true, || LawnBladesData::build_with(&[atile], &averts, &[], false, Some(&cover)))
+        })
+        .expect("Alamo Square hillside verge extracts under corridor_grass ON");
+        assert!(a_on.verts.iter().filter(|v| ((v.packed >> 24) & 0xff) > 40).count() > 400);
+        assert!(a_on.verts.iter().filter(|v| ((v.packed >> 24) & 0xff) == 0).count() > 200);
+    }
+
+    #[test]
+    fn corridor_grass_lifts_steep_tan_ground_overlay_banks_and_masks_adjacent_sidewalk() {
+        let sc = eo_data::groundscale::scale() as f32;
+        let x0 = (40.0 * sc / 80.0).floor() * 80.0;
+        let z0 = (-2720.0 * sc / 80.0).floor() * 80.0;
+        let grass_col = pack_rgba(88, 124, 62, 255);
+        let tan_col = pack_rgba(162, 152, 134, 255);
+        let verts = make_grid(x0, z0, 10.0, |_, _| 40.0, grass_col);
+        let tile = GpuObject::new(ObjectKind::Terrain, [x0, 40.0, z0], [x0 + 320.0, 40.0, z0 + 320.0], 0, 0, 0);
+
+        // Steep 2.5 m tall tan-grey `ground_overlay` bank inside Russian Hill (`dy = 2.5 m`,
+        // `face_n.y ~ 0.37 < 0.45`, `tri_max_lw == 0.0`) rising from x0+20 (y=40.0) to x0+21 (y=42.5),
+        // with an adjacent flat concrete sidewalk at x0+17..x0+20 (y=40.0).
+        let n_bank = eo_assets::glb::pack_normal(glam::Vec3::new(-2.5, 1.0, 0.0).normalize());
+        let n_up = eo_assets::glb::pack_normal(glam::Vec3::Y);
+        let pverts = vec![
+            // Steep tan ground_overlay bank (0..4)
+            Vertex { pos: [x0 + 20.0, 40.0, z0 + 10.0], normal: n_bank, color: tan_col },
+            Vertex { pos: [x0 + 21.0, 42.5, z0 + 10.0], normal: n_bank, color: tan_col },
+            Vertex { pos: [x0 + 21.0, 42.5, z0 + 30.0], normal: n_bank, color: tan_col },
+            Vertex { pos: [x0 + 20.0, 40.0, z0 + 30.0], normal: n_bank, color: tan_col },
+            // Adjacent sidewalk strip (4..8)
+            Vertex { pos: [x0 + 17.0, 40.0, z0 + 10.0], normal: n_up, color: pack_rgba(195, 193, 188, 255) },
+            Vertex { pos: [x0 + 20.0, 40.0, z0 + 10.0], normal: n_up, color: pack_rgba(195, 193, 188, 255) },
+            Vertex { pos: [x0 + 20.0, 40.0, z0 + 30.0], normal: n_up, color: pack_rgba(195, 193, 188, 255) },
+            Vertex { pos: [x0 + 17.0, 40.0, z0 + 30.0], normal: n_up, color: pack_rgba(195, 193, 188, 255) },
+        ];
+        let ground_idx = [0u32, 1, 2, 0, 2, 3];
+        let street_idx = [4u32, 5, 6, 4, 6, 7];
+
+        let run_case = |corridor: bool| {
+            eo_landmarks::ground_cover::with_corridor_grass(corridor, || {
+                sward::with_lawn_photoreal(true, || {
+                    let mut data = LawnBladesData::from_scene(&[tile], &verts, &[]).expect("lawn data");
+                    data.apply_street_pack_cpu([x0 + 17.0, 40.0, z0 + 10.0], [x0 + 21.0, 42.5, z0 + 30.0], &pverts, &ground_idx, &street_idx);
+                    let c0 = data.grid[0] as usize;
+                    let ov_step = data.chunk_m / LB_OV_SIDE as f32;
+                    let ox = (20.5 / ov_step).floor() as usize;
+                    let oz = (20.0 / ov_step).floor() as usize;
+                    let ov_cell = if data.ov_slots[c0] != u32::MAX {
+                        let slot = data.ov_slots[c0];
+                        let base_y = f32::from_bits(data.ov_data[slot as usize * LB_OV_SLOT_WORDS]);
+                        unpack_ov_cell(read_ov_u16(&data.ov_data, slot, ox, oz), base_y)
+                    } else {
+                        None
+                    };
+                    let mask_scale = data.mask_side as f32 / data.chunk_m;
+                    let is_masked = |lx: f32, lz: f32| {
+                        let mx = (lx * mask_scale).floor() as usize;
+                        let mz = (lz * mask_scale).floor() as usize;
+                        let bit = mz * data.mask_side + mx;
+                        let words = (data.mask_side * data.mask_side) / 32;
+                        (data.mask[c0 * words + (bit >> 5)] & (1u32 << (bit & 31))) != 0
+                    };
+                    (ov_cell, is_masked(18.5, 20.0), is_masked(20.6, 20.0))
+                })
+            })
+        };
+
+        let (off_cell, off_sw_masked, _) = run_case(false);
+        assert!(off_cell.is_none(), "corridor_grass OFF must keep steep dy>0.75 m ground_overlay behavior unchanged");
+        assert!(off_sw_masked, "OFF sidewalk must be masked");
+
+        let (on_cell, on_sw_masked, on_bank_masked) = run_case(true);
+        let (ov_y, ov_grass) = on_cell.expect("corridor_grass ON must rasterize steep 2.5 m Russian Hill ground_overlay bank");
+        assert!(ov_y > 40.8 && ov_y < 42.6, "bank midpoint ov_y must lift onto the 2.5 m bank, got {ov_y}");
+        assert!(ov_grass, "steep tan hillside bank in corridor must set ov_grass=true");
+        assert!(on_sw_masked, "adjacent sidewalk beside steep bank must remain strictly masked");
+        assert!(!on_bank_masked, "steep raised grass bank must remain unmasked");
+    }
+
+    #[test]
+    fn corridor_grass_shaders_validate_in_wgsl_and_msl() {
+        let mut features = crate::look::ShaderFeatures::NONE;
+        features.nature |= crate::look::NATURE_TURF;
+        for corridor in [false, true] {
+            for photoreal in [false, true] {
+                eo_landmarks::ground_cover::with_corridor_grass(corridor, || {
+                    sward::with_lawn_photoreal(photoreal, || {
+                        crate::look::with_shader_features(features, || {
+                            for (label, src) in [
+                                ("cull_plain", cull_plain_wgsl()),
+                                ("cull_hzb", cull_hzb_wgsl()),
+                                ("draw", draw_wgsl()),
+                            ] {
+                                let module = wgpu::naga::front::wgsl::parse_str(&src)
+                                    .unwrap_or_else(|e| panic!("{label} (corridor={corridor}, pr={photoreal}) WGSL parse: {}", e.emit_to_string(&src)));
+                                let info = wgpu::naga::valid::Validator::new(
+                                    wgpu::naga::valid::ValidationFlags::all(),
+                                    wgpu::naga::valid::Capabilities::all(),
+                                )
+                                .validate(&module)
+                                .unwrap_or_else(|e| panic!("{label} (corridor={corridor}, pr={photoreal}) WGSL validate: {e}"));
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                                    wgpu::naga::back::msl::write_string(
+                                        &module,
+                                        &info,
+                                        &opts,
+                                        &wgpu::naga::back::msl::PipelineOptions::default(),
+                                    )
+                                    .unwrap_or_else(|e| panic!("{label} (corridor={corridor}, pr={photoreal}) MSL 2.4 translate: {e}"));
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                let _ = info;
+                            }
+                        })
+                    })
+                });
+            }
+        }
     }
 }

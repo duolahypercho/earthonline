@@ -173,6 +173,15 @@ pub fn key(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], tended: 
         h.update(b"tufts-beside-sward-v1");
         h.update(eo_landmarks::park_verge_life::sward_map().map_or(0, |m| m.digest()).to_le_bytes());
     }
+    // (`--corridor-grass`: citywide hillside verges, steep banks & subway pit masks)
+    if eo_landmarks::ground_cover::corridor_grass() {
+        h.update(b"corridor-grass-v4");
+    }
+    // (`--clump-sward`, unless `--no-sward-park-map`: Golden Gate Park's surveyed open lawn joins the 3D clump sward)
+    if !tended && cover.is_some() && super::clump_sward_enabled() && eo_landmarks::park_verge_life::sward_park_map() {
+        h.update(b"clump-sward-park-map-v1");
+        h.update(eo_landmarks::park_verge_life::sward_map().map_or(0, |m| m.digest()).to_le_bytes());
+    }
     h.update(eo_data::groundscale::scale().to_le_bytes());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }

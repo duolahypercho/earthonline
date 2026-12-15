@@ -1849,6 +1849,30 @@ impl MotionMeta {
         self.sprint_style.unwrap_or_else(|| self.pick_run_style(key))
     }
 
+    /// Default everyday walk style for the main player character's baked fallback path:
+    /// prefers HOLD Vicon `HoldWalkEveryday` when `--npc-hero-gait` is active, else style `0`.
+    pub fn player_walk_style(&self) -> usize {
+        if self.npc_hero_gait && !self.npc_walk_styles.is_empty() {
+            return self.npc_walk_styles.get(1).or(self.npc_walk_styles.first()).copied().unwrap_or(0);
+        }
+        0
+    }
+
+    /// Default jog style for the main player character's baked locomotion fallback path.
+    pub fn player_jog_style(&self) -> Option<usize> {
+        self.jog_styles.first().copied().or(self.jog_style)
+    }
+
+    /// Default run style for the main player character's baked locomotion fallback path.
+    pub fn player_run_style(&self) -> Option<usize> {
+        self.run_styles.first().copied().or(self.run_style)
+    }
+
+    /// Default sprint style for the main player character's baked locomotion fallback path.
+    pub fn player_sprint_style(&self) -> Option<usize> {
+        self.sprint_styles.first().copied().or(self.sprint_style)
+    }
+
     /// The walk style of a walker keyed `key` at `pace` m/s, drawn per walker
     /// among the styles whose natural pace on this body is close to it (the
     /// cadence then stays close to the style's own): within -22 / +32 %, else

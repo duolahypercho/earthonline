@@ -2716,6 +2716,27 @@ impl NativeSource {
         before - self.roads.len()
     }
 
+    /// Replace the centerline polyline of any road for which `remap` returns `Some(new_pts)`
+    /// (e.g. smoothed serpentine switchback roadways) and refresh the lane spatial indices.
+    pub fn remap_road_points(&mut self, mut remap: impl FnMut(&SimRoad) -> Option<Vec<P2>>) -> usize {
+        let mut changed = 0usize;
+        for r in &mut self.roads {
+            if let Some(pts) = remap(r) {
+                if pts.len() >= 2 {
+                    r.points = pts;
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.index_lane_roads();
+            if !self.traffic_sections.is_empty() {
+                self.walk_lane_clearance = walk_gaps::WalkLaneClearance::from_plan(&self.roads, &self.traffic_sections);
+            }
+        }
+        changed
+    }
+
     /// The directed runs of the vehicle ways named in `names`: every way split
     /// into its directions of travel (one-way tags respected), joined end to
     /// start where they share a vertex, the straightest continuation first;

@@ -492,7 +492,7 @@ fn build_continuous_corner_apron(
     let lb = &j.leg_mouths[fillet.leg_b];
     let ca = &net.corridors[la.corridor_idx];
     let cb = &net.corridors[lb.corridor_idx];
-    if (is_freeway(ca) && is_freeway(cb)) || ca.is_switchback || cb.is_switchback {
+    if (is_freeway(ca) && is_freeway(cb)) || (ca.is_switchback && cb.is_switchback) {
         return None;
     }
     let sa_sec = &sections[la.corridor_idx];
@@ -512,7 +512,7 @@ fn build_continuous_corner_apron(
 
     let walk_cutoff = if surveyed_frontages { 0.0 } else { 0.1 };
     // Outward-right of leg A -> corridor-right if `at_start`, corridor-left if `!at_start`.
-    let walk_a = if is_freeway(ca) || ca.rural_verge_ditch {
+    let walk_a = if is_freeway(ca) || ca.rural_verge_ditch || ca.is_switchback {
         0.0
     } else if la.at_start {
         let w = sa_sec.walk_right_at(s_a);
@@ -532,7 +532,7 @@ fn build_continuous_corner_apron(
     };
 
     // Outward-left of leg B -> corridor-left if `at_start`, corridor-right if `!at_start`.
-    let walk_b = if is_freeway(cb) || cb.rural_verge_ditch {
+    let walk_b = if is_freeway(cb) || cb.rural_verge_ditch || cb.is_switchback {
         0.0
     } else if lb.at_start {
         let w = sb_sec.walk_left_at(s_b);
@@ -758,11 +758,15 @@ fn build_continuous_corner_apron(
         mx[0] = mx[0].max(b[0]);
         mx[1] = mx[1].max(b[1]);
     }
-    let side_a = if la.at_start { 1 } else { -1 };
+    let (owner_corridor_idx, side_a) = if ca.is_switchback {
+        (lb.corridor_idx, if lb.at_start { -1 } else { 1 })
+    } else {
+        (la.corridor_idx, if la.at_start { 1 } else { -1 })
+    };
     Some(CornerApron {
         cluster_id: j.cluster_id,
         fillet_idx,
-        corridor_idx: la.corridor_idx,
+        corridor_idx: owner_corridor_idx,
         side_a,
         kind,
         polys,
@@ -777,7 +781,7 @@ pub fn build_blocks_and_sidewalks(
     jlayout: &JunctionLayout,
     rb: &Rulebook,
 ) -> Result<BlockLayout> {
-    build_blocks_full(net, sections, jlayout, rb, None, false)
+    build_blocks_full(net, sections, jlayout, rb, None, false, false)
 }
 
 /// Run S4 City Block extraction & continuous block-perimeter sidewalk generation, optionally
@@ -794,7 +798,7 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
     rb: &Rulebook,
     corridor_enclosed_sides: Option<&[[Option<u64>; 2]]>,
 ) -> Result<BlockLayout> {
-    build_blocks_full(net, sections, jlayout, rb, corridor_enclosed_sides, false)
+    build_blocks_full(net, sections, jlayout, rb, corridor_enclosed_sides, false, false)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -805,7 +809,7 @@ pub(crate) fn build_blocks_with_frontages(
     rb: &Rulebook,
     surveyed_frontages: bool,
 ) -> Result<BlockLayout> {
-    build_blocks_full(net, sections, jlayout, rb, None, surveyed_frontages)
+    build_blocks_full(net, sections, jlayout, rb, None, surveyed_frontages, false)
 }
 
 pub(crate) fn build_blocks_full(
@@ -815,6 +819,7 @@ pub(crate) fn build_blocks_full(
     rb: &Rulebook,
     corridor_enclosed_sides: Option<&[[Option<u64>; 2]]>,
     surveyed_frontages: bool,
+    clamp_full_walk_span: bool,
 ) -> Result<BlockLayout> {
     let curb_h = rb.curb_height()?;
     let edge_z = rb.sidewalk_edge_zone()?;
@@ -1111,7 +1116,7 @@ pub(crate) fn build_blocks_full(
                     let base_core = inset_polygon(k_in, 0.02).unwrap_or_else(|| k_in.clone());
                     poly_difference(&base_core, &block_walk_cutters)
                         .into_iter()
-                        .map(|s| s.outer)
+                        .map(|s| strip_hairpin_spikes(s.outer))
                         .filter(|r| r.len() >= 3 && polygon_area(r) >= 0.5)
                         .max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)))
                 } else if touches_curbed_walk {
@@ -1297,13 +1302,63 @@ pub(crate) fn build_blocks_full(
         }
     }
 
-    let surveyed_walk_span_m = surveyed_frontages.then(|| {
-        sections.iter().filter(|s| s.has_kerb).fold(0.0_f64, |span, s| {
+    let surveyed_walk_span_m = (surveyed_frontages || clamp_full_walk_span).then(|| {
+        let mut span = sections.iter().filter(|s| s.has_kerb).fold(0.0_f64, |span, s| {
             span.max(s.kerb_width_left_m + s.walk_left_m)
                 .max(s.kerb_width_right_m + s.walk_right_m)
-        })
+        });
+        // At street corners, the diagonal back-of-walk corner sits up to sqrt(2) times the
+        // perpendicular walk width from the rounded kerb edge; keep the full hillside corner
+        // inside the flat cross-slope clamp so retaining walls rise cleanly without sidewalk bulges.
+        if !surveyed_frontages && span > 0.0 {
+            span *= std::f64::consts::SQRT_2;
+        }
+        span
     });
     Ok(BlockLayout { blocks, exterior_strips, plazas, kerb_loops, surveyed_walk_span_m })
+}
+
+/// Remove zero-width degenerate hairpin needle spikes (`A -> B -> A`) left by polygon subtraction
+/// between narrow walk cutters and kerb rings so sidewalk blends never emit stray crease lines.
+fn strip_hairpin_spikes(mut ring: Vec<P2>) -> Vec<P2> {
+    loop {
+        let n = ring.len();
+        if n < 4 {
+            break;
+        }
+        let mut removed = false;
+        for i in 0..n {
+            let prev = ring[(i + n - 1) % n];
+            let curr = ring[i];
+            let next = ring[(i + 1) % n];
+            let d_pc = crate::geom2d::dist(prev, curr);
+            let d_cn = crate::geom2d::dist(curr, next);
+            let d_pn = crate::geom2d::dist(prev, next);
+            if d_pc < 1e-4 {
+                ring.remove(i);
+                removed = true;
+                break;
+            }
+            if d_pn <= 0.10 && d_pc.max(d_cn) >= 0.25 {
+                ring.remove(i);
+                removed = true;
+                break;
+            }
+            if d_pc >= 0.25 && d_cn >= 0.25 {
+                let u1 = [(curr[0] - prev[0]) / d_pc, (curr[1] - prev[1]) / d_pc];
+                let u2 = [(next[0] - curr[0]) / d_cn, (next[1] - curr[1]) / d_cn];
+                if u1[0] * u2[0] + u1[1] * u2[1] < -0.996 {
+                    ring.remove(i);
+                    removed = true;
+                    break;
+                }
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
+    ring
 }
 
 /// True when `poly` is a pinched interior gore sliver trapped between converging ground roads:
