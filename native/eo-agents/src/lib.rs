@@ -41,6 +41,7 @@ pub mod occupants;
 pub mod packed_glb; // people
 pub mod people;
 pub mod pose_edit; // the players' emotes, edited at the bake
+pub mod swim;
 pub mod pose_pool; // (`--npc-hero`) the near-field live pose pool: IK, upper-body layers, car entry and exit, seated drivers
 pub mod props; // (`--npc-life`) socketed handheld props (bag, basket, cart, coffee, briefcase, phone, umbrella) and the companion dog
 pub mod rail;

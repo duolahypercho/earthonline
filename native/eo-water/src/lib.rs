@@ -27,6 +27,8 @@ pub mod grid;
 pub mod obstacles; // rocks and piers in the surf, for foam (nobody registers any yet)
 pub mod optics;
 pub mod profiles; // optical properties shared by marine and inland water
+pub mod transport;
+pub mod near_water;
 pub mod sea; // the drawn sea's surface for the physics (floating bodies)
 pub mod shoreline;
 pub mod spectrum;

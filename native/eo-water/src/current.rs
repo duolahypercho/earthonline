@@ -29,7 +29,21 @@
 //!   eases onto the shore's shoals instead of running at full speed up to the
 //!   waterline.
 
-/// The bridge's mid-span (game metres): the jet's origin (water.wgsl `w_tidal` `o`).
+/// The jet was fitted on the former 1.25:1 plan. Transform plan coordinates,
+/// never depths or velocities. The GPU uses the same chart conversion.
+pub fn chart_scale() -> f64 {
+    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let old_chart = *LEGACY.get_or_init(|| {
+        std::env::args().fold(false, |old, arg| match arg.as_str() {
+            "--no-water-physics" => true,
+            "--water-physics" | "--water-forces" | "--swim-current" => false,
+            _ => old,
+        })
+    });
+    if old_chart { 1.0 } else { 1.25 / crate::ground_scale() }
+}
+
+/// Bridge mid-span in the original chart coordinates.
 pub const JET_ORIGIN: [f64; 2] = [-6478.0, -5791.0];
 /// The strait's seaward axis (x east, z south; heading 255 deg; `w_tidal` `ax`).
 pub const JET_SEAWARD: [f64; 2] = [-0.966, 0.259];
@@ -48,6 +62,11 @@ fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
 
 /// The jet's share at a world point (0 outside it, 1 on its axis).
 pub fn jet(x: f64, z: f64) -> f64 {
+    let k = chart_scale();
+    chart_jet(x * k, z * k)
+}
+
+fn chart_jet(x: f64, z: f64) -> f64 {
     let (dx, dz) = (x - JET_ORIGIN[0], z - JET_ORIGIN[1]);
     let along = dx * JET_SEAWARD[0] + dz * JET_SEAWARD[1];
     let across = -dx * JET_SEAWARD[1] + dz * JET_SEAWARD[0];
@@ -92,7 +111,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_channel_bookmark_and_the_old_map_sample_the_same_current() {
+        let scale = crate::ground_scale();
+        assert_eq!(jet(-5310.3664 * scale, -4556.6784 * scale), 1.0);
+        assert_eq!(jet(-312.3512 * scale, -3311.1768 * scale), 0.0);
+        assert_eq!(jet(-8513.0784 * scale, 866.3344 * scale), 0.0);
+    }
+
+    #[test]
     fn the_jet_is_full_under_the_bridge_and_gone_off_the_strait() {
+        // These reference distances are expressed on the original 1.25:1 chart.
+        use super::chart_jet as jet;
         assert!((jet(JET_ORIGIN[0], JET_ORIGIN[1]) - 1.0).abs() < 1e-12);
         // 2 km out along the axis: still full; 1.2 km across it: gone
         assert!((jet(JET_ORIGIN[0] + 2000.0 * JET_SEAWARD[0], JET_ORIGIN[1] + 2000.0 * JET_SEAWARD[1]) - 1.0).abs() < 1e-12);
@@ -134,12 +163,12 @@ mod tests {
 
     #[test]
     fn the_velocity_is_the_stations_on_the_axis_near_the_surface() {
-        let v = velocity(JET_ORIGIN[0], JET_ORIGIN[1], 1.2, 90.0, 89.0);
+        let v = velocity(JET_ORIGIN[0] / chart_scale(), JET_ORIGIN[1] / chart_scale(), 1.2, 90.0, 89.0);
         assert!(((v[0] * v[0] + v[1] * v[1]).sqrt() - 1.2).abs() < 1e-9);
-        let ebb = velocity(JET_ORIGIN[0], JET_ORIGIN[1], -1.0, 90.0, 89.0);
+        let ebb = velocity(JET_ORIGIN[0] / chart_scale(), JET_ORIGIN[1] / chart_scale(), -1.0, 90.0, 89.0);
         assert!(ebb[0] < -0.9);
         // in 2.5 m of water it eases to (0.25)^(2/3) of it
-        let s = velocity(JET_ORIGIN[0], JET_ORIGIN[1], 1.0, 2.5, 2.0);
+        let s = velocity(JET_ORIGIN[0] / chart_scale(), JET_ORIGIN[1] / chart_scale(), 1.0, 2.5, 2.0);
         assert!(((s[0] * s[0] + s[1] * s[1]).sqrt() - 0.25f64.powf(2.0 / 3.0)).abs() < 1e-9);
         // nothing at Aquatic Park
         assert_eq!(velocity(-390.0, -4139.0, 1.5, 4.0, 3.0), [0.0, 0.0]);

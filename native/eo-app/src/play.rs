@@ -106,6 +106,7 @@ struct PlayOpts {
     collision_threads: usize,
     /// The swimming switches (`--swim-waves`, `--swim-current`, `--swim-surge`, `--swim-entry`; eo-player swim.rs).
     swim: eo_player::swim::SwimOptions,
+    real_tide: bool,
     /// Explicit frame interval for a play capture. Each route supplies its usual shots by default.
     capture_every: Option<usize>,
     /// (`--smooth-curb-step` / `--no-smooth-curb-step`) Smooth angled curb traversal without jumping.
@@ -385,6 +386,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
         eo_street::options::set_real_switchbacks_from_args(&raw);
         globals.apply();
+        eo_water::tide::set_on(opts.real_tide);
+        eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);
         if settings_apply {
             if let Some(p) = eo_ui::settings::default_path() {
                 let stored = eo_ui::settings::Settings::load(&p);
@@ -615,7 +618,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         && !raw.iter().any(|s| s == "--no-boat-interiors");
     let mut g = PlayGlobals::default();
     let mut test_character = crate::test_characters::Options::default();
-    let mut o = PlayOpts { vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: Default::default(), capture_every: None, smooth_curb_step: false, real_time_clock: true };
+    let mut o = PlayOpts { vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, real_time_clock: true };
     let interactive_play = raw.iter().any(|s| s == "--play") && !raw.iter().any(|s| s == "--bench");
     // The play look: interactive play always, `--play --bench` only when `--play-look` asks
     // (so the walk/drive bench can time the frame the player sees).
@@ -875,10 +878,20 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--water-waves" | "--no-water-waves" => a.look.water_waves = s == "--water-waves",
             "--wave-optics" | "--no-wave-optics" => a.look.wave_optics = s == "--wave-optics",
             "--liquid-micro" | "--no-liquid-micro" => a.look.liquid_micro = s == "--liquid-micro",
+            "--water-bubbles" => a.look.water_features |= eo_render::water::FEAT_BUBBLES,
+            "--no-water-bubbles" => a.look.water_features &= !eo_render::water::FEAT_BUBBLES,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
             "--no-aerial-ocean" => a.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
             "--dive-site" => o.dive = Some(val()?.to_string()),
-            // the swimmer (eo-player swim.rs): each off by default, its `--no-` form wins when last
+            // Local play and its scripted routes share one set of defaults. Last switch wins.
+            arg if eo_water::transport::is_switch(arg) => {}
+            "--water-physics" | "--no-water-physics" => {
+                o.real_tide = s == "--water-physics";
+                o.swim = if o.real_tide { eo_player::swim::SwimOptions::local_play() } else { Default::default() };
+            }
+            "--real-tide" | "--no-real-tide" => o.real_tide = s == "--real-tide",
+            "--water-forces" | "--no-water-forces" => o.swim.rigid_bodies = s == "--water-forces",
+            "--swim-motion" | "--no-swim-motion" => o.swim.motion = s == "--swim-motion",
             "--swim-waves" | "--no-swim-waves" => o.swim.waves = s == "--swim-waves",
             "--swim-current" | "--no-swim-current" => o.swim.current = s == "--swim-current",
             "--swim-surge" | "--no-swim-surge" => o.swim.surge = s == "--swim-surge",
@@ -2324,6 +2337,9 @@ fn player_view_ext(
     let forced_eye = world.park.as_ref().is_some_and(|p| p.contains(feet.x, feet.z))
         || (eye_camera && (world.house.as_ref().is_some_and(|h| h.contains_feet(feet)) || player.aboard_boat(cw).is_some()))
         || kit_room;
+    if (forced_eye || first_person) && player.is_swimming(cw) {
+        return eo_player::swim::view(player);
+    }
     if player.mode == Mode::OnFoot && (forced_eye || first_person) {
         let crouch_drop = 2. * (eo_player::tuning::capsule::CENTER_FROM_FEET_M - player.character.half_extent_y());
         CameraView {
@@ -2719,6 +2735,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let spawn_load_ms = t_spawn.elapsed().as_secs_f64() * 1e3;
         start.y = cw.arrival_y(start.x, start.z);
         let mut player = Player::new(start, yaw0);
+        player.swim_options = opts.swim;
         player.character.smooth_curb_step = opts.smooth_curb_step;
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         player.spawn_config = replay.as_ref().map_or(config, |r| r.vehicle);
@@ -3820,7 +3837,6 @@ mod window {
             if opts.dive.is_none() && !opts.gate_drive && start_boat.is_none() { feet.y = cw.arrival_y(feet.x, feet.z); }
             let mut player = Player::new(feet, yaw);
             player.spawn_config = opts.vehicle;
-            player.swim_options = opts.swim;
             if opts.dive.as_deref() == Some("kelp") { player.pitch = -12_f64.to_radians(); }
             if args.bicycle {
                 crate::bicycle::spawn_beside(&mut player, &mut cw, opts.bicycle_paint)?;
@@ -3833,6 +3849,7 @@ mod window {
             }
             player
         };
+        player.swim_options = opts.swim;
         player.character.smooth_curb_step = opts.smooth_curb_step;
         player.latch_taps = args.game.latch_taps; // (`--latch-taps`, game_lane.rs)
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
@@ -4768,6 +4785,7 @@ mod window {
                 }
             }
             let mut cam = to_camera(&view, aspect as f32, self.args.far);
+            crate::ocean_habitat::swim_lens(&mut cam, self.player.swim_options.waves && self.player.is_swimming(&self.cw));
             if self.player.aboard_boat(&self.cw).is_some()
                 || self.player.lift.is_some()
                 || self.player.in_lift_cab(&self.cw)
@@ -4886,6 +4904,25 @@ mod window {
                     let right = glam::Vec2::new(-fwd.y, fwd.x);
                     let v3 = [vel.x as f32, vel.y as f32, vel.z as f32];
                     match self.player.mode {
+                        eo_player::Mode::OnFoot if self.player.swim_options.motion && self.player.is_swimming(&self.cw) => {
+                            // Place sculling and alternating pull impulses at the arms.
+                            // A submerged diver does not leave footprints at the surface.
+                            let s = self.player.swim;
+                            if s.floating {
+                                let f = glam::Vec2::new(self.player.facing_yaw.sin() as f32, self.player.facing_yaw.cos() as f32);
+                                let l = glam::Vec2::new(f.y, -f.x);
+                                for side in [-1.0_f32, 1.0] {
+                                    let phase = s.phase as f32;
+                                    let pull = (side * phase.sin()).max(0.0);
+                                    let strength = 0.15 + s.effort as f32 * pull;
+                                    let off = l * (side * 0.36) + f * (0.32 + side * 0.45 * phase.cos());
+                                    self.liquid_impulses.push(eo_render::liquid::LiquidImpulse::new(
+                                        [p_now.x as f32 + off.x, (p_now.y + eo_player::swim::DRAFT_M) as f32, p_now.z as f32 + off.y],
+                                        0.32, [v3[0] - f.x * strength, v3[1], v3[2] - f.y * strength], strength,
+                                    ));
+                                }
+                            }
+                        }
                         eo_player::Mode::OnFoot => {
                             let step_l = 0.55 + 0.45 * self.liquid_stride.sin().max(0.0);
                             let step_r = 0.55 + 0.45 * (-self.liquid_stride.sin()).max(0.0);
@@ -4973,6 +5010,9 @@ mod window {
                 g.renderer.write_vertices(&g.ctx.queue, at, &v);
             }
             eo_render::hitch::timed(eo_render::hitch::Phase::CameraUpdate, || {
+                if let Some(water) = g.renderer.water.get() {
+                    water.set_transport(self.cw.water_motion.as_ref().and_then(|m| m.window.as_deref()), cam.eye);
+                }
                 g.renderer.update(&g.ctx.queue, &cam);
             });
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
@@ -7340,6 +7380,21 @@ mod play_defaults_tests {
         assert!(!parse(&raw(&["--play", "--no-bicycle", "--ride-bicycle"])).unwrap().0.bicycle);
         assert!(!parse(&raw(&["--play", "--ride-bicycle", "--no-ride-bicycle"])).unwrap().0.bicycle);
         assert!(parse(&raw(&["--ride-bicycle", "--play", "--bicycle-color", "unknown"])).is_err());
+    }
+
+    #[test]
+    fn local_water_defaults_and_overrides() {
+        let (_, opts) = parse(&raw(&["--play"])).unwrap();
+        assert_eq!(opts.swim, eo_player::swim::SwimOptions::local_play());
+        let (_, preview) = parse(&raw(&["--play", "--water-bubbles"])).unwrap();
+        assert_eq!(preview.swim, opts.swim);
+        assert_eq!(preview.real_tide, opts.real_tide);
+        assert!(opts.real_tide && opts.swim.current && opts.swim.rigid_bodies && opts.swim.motion);
+        let (_, off) = parse(&raw(&["--play", "--no-water-physics"])).unwrap();
+        assert_eq!(off.swim, Default::default());
+        assert!(!off.real_tide);
+        let (_, mixed) = parse(&raw(&["--play", "--no-swim-waves", "--no-real-tide", "--no-water-forces", "--swim-waves"])).unwrap();
+        assert!(mixed.swim.waves && mixed.swim.surge && !mixed.swim.rigid_bodies && !mixed.real_tide);
     }
 
     #[test]

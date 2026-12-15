@@ -225,7 +225,7 @@ impl BoatMotion {
             return;
         }
         let t = renderer.water_clock();
-        let sea_y = self.fleet.sea_y;
+        let sea_y = self.fleet.sea_y + eo_water::tide::offset_m();
         if let Some(tr) = self.trace.as_mut() {
             if let Some(plan) = renderer.water.get().and_then(|w| w.plan()).filter(|p| tr.places != Some(p.state)) {
                 tr.places(&self.fleet, &self.water, &plan);
