@@ -176,6 +176,47 @@
    "status": []
   },
   {
+   "feature": "adapt-glare",
+   "on": "--adapt-glare",
+   "off": "--no-adapt-glare",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/adapt_glare.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-14",
+   "added_commit": "249c6ae7",
+   "parser": {
+    "--adapt-glare": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-adapt-glare": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "aerial-ground",
    "on": null,
    "off": "--no-aerial-ground",
@@ -29238,6 +29279,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,

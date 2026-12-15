@@ -1262,8 +1262,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--cine-camera" | "--no-cine-camera" => {
                 let on = s == "--cine-camera";
                 a.look.sky.cine_camera = on;
-                let shade = a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
-                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | shade } else { 0 };
+                let keep = a.look.sky.cam_bits
+                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
+                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
             }
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
             "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
@@ -1281,6 +1282,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-shade-balance" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_BAL,
             "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
             "--no-anamorphic-lens" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+            "--adapt-glare" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
+            "--no-adapt-glare" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
             "--no-contact-shadows" => a.look.sky.contact = false,
             // canonical group 7: physical atmosphere (`--phys-sky` / `--no-phys-sky`)
             "--phys-sky" | "--no-phys-sky" => {
@@ -1912,6 +1915,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --anamorphic         Add horizontal streaks and oval bokeh with the cinematic camera (--play or --play-look)\n\
     --no-anamorphic      Restore the standard lens (default)\n\
     --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (on in --play / --play-look; --no-hyper-tonemap: off)\n\
+    --adapt-glare        Transient dark-to-light eye-adaptation glare burst & decaying streak on bright lights (on in --play / --play-look; --no-adapt-glare: off)\n\
     --cinematic-reflections    Match reflected light to the sky's radiance\n\
     --no-cinematic-reflections Restore the standard reflection lighting (default)\n\
   Experimental (Metal caution — off in all presets):\n\
@@ -1955,7 +1959,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\
     --rt-local-lights    Evaluate real per-frame lt_frame local lights inside RtScene at night (on when RT is active; --no-rt-local-lights restores legacy grid)\n\
-    --restir-di          ReSTIR DI / MegaLights stochastic many-light RT shadowing (alias --megalights; opt-in, off in all presets; --no-restir-di / --no-megalights: off)\n\
+    --restir-di          ReSTIR DI / MegaLights stochastic many-light RT shadowing (alias --megalights; on in --play/--play-look, off in medium/--bench; --no-restir-di / --no-megalights: off)\n\
     --hybrid-rooms       Hybrid 3D interiors: Tier A instanced 3D rooms (<56 m) + Tier B dual-BC7 parallax interiors (off in all presets)\n\
     --window-glass       Windows: coherent pane reflections, aged glass, tenant-run office floors, varied night window light (off in all presets)\n\
     --traced-windows     With --glass-rt: a window the traced glass reflection meets shows its own reflection over its room (off in all presets and the play look)\n\

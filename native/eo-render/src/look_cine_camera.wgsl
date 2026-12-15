@@ -1276,6 +1276,10 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             let g_anam = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
             xo = xo + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
         }
+        if (SF_CAM_ADAPT_GLARE) {
+            let g_glare = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
+            xo = xo + cam_adapt_glare(pos, pos / dims, dims, e0 * g_glare) * (wbg * vig);
+        }
         if (SF_SENSOR_NOISE) {
             // (`--sensor-noise`) the sensor records the light the lens forms, with its noise.
             xo = cam_sensor_noise(xo, pos, u32(max(look.post2.w, 0.0)) % 4096u, e0 * cam_state.gain);
@@ -1327,6 +1331,11 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         if (SF_CAM_ANAMORPHIC) {
             let g_anam = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
             x = x + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
+        }
+        // (`--adapt-glare`, post-TAA scene-linear HDR pre-tonemap) transient dark-to-light eye-adaptation glare.
+        if (SF_CAM_ADAPT_GLARE) {
+            let g_glare = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
+            x = x + cam_adapt_glare(pos, pos / dims, dims, e0 * g_glare) * (wbg * vig);
         }
         if (SF_CINEMATIC_SHADERS || SF_GAME_CINEMATIC) {
 // sf:PALACE_LAGOON+

@@ -23,7 +23,27 @@ fn post_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 
 /// (`--rcas`, `SF_RCAS`) standalone robust contrast-adaptive sharpen on range-compressed
 /// exposed luminance before bloom & tone-map (compiled out when `SF_RCAS == false`).
+/// Scale-adaptive & AA-mode-aware: boosts cleanly under upscaling (`< 1.0x`), keeps the
+/// calibrated `0.707` at native `1.0x` TSR/TAA, moderates under crisp spatial `CMAA2`, and
+/// tapers smoothly toward `0.0` under supersampled SSAA (`1.0x..2.0x`) to prevent over-sharpening.
 fn post_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
+    let rscale = clamp(look.cam_pos.w, 0.5, 2.0);
+    let cmaa2_on = (u32(look.fog_color.w + 0.5) & 2048u) != 0u;
+    var sharp_gain: f32;
+    if (cmaa2_on) {
+        if (rscale <= 1.0) {
+            sharp_gain = mix(0.75, 0.42, smoothstep(0.60, 1.0, rscale));
+        } else {
+            sharp_gain = 0.42 * (1.0 - smoothstep(1.02, 1.65, rscale));
+        }
+    } else if (rscale <= 1.0) {
+        sharp_gain = mix(0.90, 0.70710678, smoothstep(0.60, 1.0, rscale));
+    } else {
+        sharp_gain = 0.70710678 * (1.0 - smoothstep(1.02, 1.85, rscale));
+    }
+    if (sharp_gain <= 1e-4) {
+        return c;
+    }
     let dims = vec2<i32>(textureDimensions(hdr));
     let lc0 = lk_luma(c) * e;
     let ec = lc0 / (1.0 + lc0);
@@ -45,7 +65,7 @@ fn post_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
     let hit_max = (1.0 - mx) / min(4.0 * mn4 - 4.0, -1e-6);
     let nz = 1.0 - 0.5 * clamp(abs(0.25 * sum - ec) / max(mx - mn, 1e-6), 0.0, 1.0);
     let gate = smoothstep(0.012, 0.05, (mx - mn) / max(mx, 1e-5));
-    let lobe = max(-0.1875, min(max(-hit_min, hit_max), 0.0)) * 0.70710678 * nz * gate;
+    let lobe = max(-0.1875, min(max(-hit_min, hit_max), 0.0)) * sharp_gain * nz * gate;
     let ls = clamp((lobe * sum + ec) / (4.0 * lobe + 1.0), 0.0, 0.999);
     let ratio = (ls / (1.0 - ls)) / max(lc0, 1e-9);
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
