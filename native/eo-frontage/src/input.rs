@@ -533,6 +533,11 @@ pub fn from_kit(building: u32, planned: &eo_kit::pipeline::Planned, meta: Typolo
     }
     if planned.classified.archetype == eo_kit::classify::PARKING_STRUCTURE {
         typology.excluded = Some(Exclusion::ParkingStructure);
+    } else if eo_kit::fillmore_geary_buildings::is_authored_plan(plan) {
+        // Bespoke Fillmore-Geary corridor storefronts & the elevated Webster St skybridge
+        // author their own grounded plinths/piers; skip generic frontage base bands so
+        // there is zero coplanar Z-fighting and zero base band blocking Webster Street.
+        typology.excluded = Some(Exclusion::Authored);
     }
     typology.osm_shop_or_amenity |= planned.classified.has_retail_ground;
     let bays = plan
@@ -553,5 +558,29 @@ pub fn from_kit(building: u32, planned: &eo_kit::pipeline::Planned, meta: Typolo
         lot: None,
         areas: vec![],
         bays,
+    }
+}
+
+#[cfg(test)]
+mod fillmore_geary_frontage_tests {
+    use super::*;
+
+    #[test]
+    fn authored_fillmore_geary_buildings_exclude_generic_frontage_and_restore_when_off() {
+        let root = eo_kit::repo_root().expect("repo root");
+        let (_, kc) = eo_kit::city::KitCity::load(&root).expect("city");
+        for key in ["32964237", "118481248", "148481441", "256763516", "ds8411"] {
+            let (idx, rec) = kc.records.iter().enumerate().find(|(_, r)| r.key == key).unwrap();
+            eo_kit::fillmore_geary_buildings::with_enabled_override(true, || {
+                let p = eo_kit::pipeline::plan_building(rec, &kc.world, idx as u32, 0.0).unwrap();
+                let fi = from_kit(idx as u32, &p, TypologyIn::default());
+                assert_eq!(fi.typology.excluded, Some(Exclusion::Authored), "{key} must exclude generic frontage when authored");
+            });
+            eo_kit::fillmore_geary_buildings::with_enabled_override(false, || {
+                let p = eo_kit::pipeline::plan_building(rec, &kc.world, idx as u32, 0.0).unwrap();
+                let fi = from_kit(idx as u32, &p, TypologyIn::default());
+                assert_ne!(fi.typology.excluded, Some(Exclusion::Authored), "{key} must restore frontage when kill switch off");
+            });
+        }
     }
 }
