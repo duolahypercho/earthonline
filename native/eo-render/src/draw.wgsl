@@ -4777,16 +4777,16 @@ fn shade(in: VOut) -> vec4<f32> {
             let t_vec = (dpx * scan_dy.y - dpy * scan_dx.y) * inv_det;
             let b_vec = (dpy * scan_dx.x - dpx * scan_dy.x) * inv_det;
             if (dot(t_vec, t_vec) > 1e-12 && dot(b_vec, b_vec) > 1e-12) {
-// sf:UV0_MAPS&!CONTINUOUS_SURFACES&SMOOTH_UV+
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!PHYSICAL_MATERIALS&SMOOTH_UV+
                 // MikkTSpace-style Gram-Schmidt orthonormal tangent frame (prevents skewed/pinched normal maps).
                 let t_proj = t_vec - n * dot(n, t_vec);
                 let along = select(normalize(t_vec), normalize(t_proj), dot(t_proj, t_proj) > 1e-12);
                 let handed = select(1.0, -1.0, dot(cross(n, along), b_vec) < 0.0);
                 let across = cross(n, along) * handed;
-// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!SMOOTH_UV+
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!PHYSICAL_MATERIALS&!SMOOTH_UV+
                 let along = normalize(t_vec);
                 let across = normalize(b_vec);
-// sf:UV0_MAPS&!CONTINUOUS_SURFACES+
+// sf:UV0_MAPS&!CONTINUOUS_SURFACES&!PHYSICAL_MATERIALS+
                 let bump_n = n * max(bump.z, 0.05) + m.params.z * (along * bump.x - across * bump.y);
                 if (dot(bump_n, bump_n) > 1e-12) {
                     s.n = normalize(bump_n);

@@ -1343,6 +1343,7 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(rr_out_a, px, vec4<f32>(0.0, 0.0, 0.0, RR_NONE));
         return;
     }
+    let gc = textureLoad(rr_gb_c, px, 0);
     textureStore(rr_out_a, px, rr_glass_mirror(gn, c, gc, gd, vd));
 // sf:end
 }
@@ -1405,8 +1406,7 @@ fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f 
         }
 // sf:end
     } else {
-        let rough = textureLoad(rr_gb_c, px, 0).a;
-        let miss = rr_eval_miss(world, n, o, l, min(rough, 0.06), gd.a * 4.0);
+        let miss = rr_eval_miss(world, n, o, l, min(gc.a, 0.06), gd.a * 4.0);
         rad = miss.rgb;
         t = miss.a;
     }
