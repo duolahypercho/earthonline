@@ -731,6 +731,13 @@ pub(crate) struct ShaderBits {
 pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String {
     let draw_src = format!("{common}\n{}\n{}\n{}\n{}\n{}", crate::look::look_common_source(), crate::wgsl!("sky_light_core.wgsl"), crate::look::LOOK_EXT_WGSL, crate::look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl")) + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true); // + the spray, the cloud shadow and the fog depth; + group 1 bindings 12-18; + the far sun shadow map's lookup and the probe grid's (lighting)
     let opt = o.water_optics;
+    let response = if crate::look::shader_features().scene_tonemap {
+        crate::hyper_tonemap::wgsl(true)
+            + "const CAM_LW = vec3f(0.2126, 0.7152, 0.0722);\n"
+            + crate::wgsl!("scene_response.wgsl")
+    } else {
+        String::new()
+    };
     // + baseline vs full underwater optics constants, display transforms (look.rs `DISPLAY_SHADER`, camera look at group 0 bindings 16, 17)
     draw_src + &format!("\nconst UW_CLEAR_WATER: bool = {};\nconst UW_WAVE_OPTICS: bool = {};\n", o.clear_water, o.wave_optics)
         + &format!("const UW_OPTICS: bool = {};\nconst UW_DEPTH_EXPOSURE: bool = {};\nconst UW_DIVE_DETAIL: bool = {};\nconst UW_COASTAL_HABITAT: bool = {};\nconst UW_DIVE_DAYLIGHT: bool = {};\n", opt, opt && o.dive_exposure, opt && o.dive_detail, opt && o.coastal_habitat, opt && o.dive_daylight)
@@ -740,7 +747,8 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
         + &crate::look::DISPLAY_SHADER + &crate::look::camera_wgsl_at(0, 16, 17) + if opt && o.reef_canopy_light { crate::wgsl!("ocean_life/canopy.wgsl") } else { "\nfn reef_transmission(p:vec3f, sun:vec3f) -> vec2f { return vec2f(1.); }\n" }
         + &format!("\nconst UW_INLAND: bool = {};\n", o.wave_optics && uw_fx_on(UW_FX_INLAND_DIVE))
         + &crate::look::sf_select(crate::wgsl!("lake_waves.wgsl"))
-        + crate::wgsl!("underwater_meter.wgsl") + crate::wgsl!("underwater.wgsl") + crate::wgsl!("underwater_inland.wgsl")
+        + &response + crate::wgsl!("underwater_meter.wgsl")
+        + &crate::look::sf_select(crate::wgsl!("underwater.wgsl")) + crate::wgsl!("underwater_inland.wgsl")
 }
 
 /// Standalone lightweight reactive-mask shader for the sea surface in `sky-velocity`
@@ -3097,6 +3105,39 @@ fn check_mirror() {
         // Check seamless wrap across edges (mean adjacent wrap difference stays small).
         let wrap_diff: f32 = (0..512).map(|y| (base[y * 512][0] as f32 - base[y * 512 + 511][0] as f32).abs()).sum::<f32>() / 512.0;
         assert!(wrap_diff < 25.0, "foam atlas horizontal wrap seam too large ({wrap_diff:.2})");
+    }
+
+    #[test]
+    fn scene_tonemap_validates_over_the_ocean_and_inland_water() {
+        use wgpu::naga;
+        for optics in [false, true] {
+            let mut o = look::LookOptions {
+                water_optics: optics,
+                wave_optics: optics,
+                look: look::LookProfile::Cinematic,
+                hyper_tonemap: true,
+                scene_tonemap: true,
+                ..Default::default()
+            };
+            o.sky.cine_camera = true;
+            let features = look::ShaderFeatures::of(&o, false, false, false);
+            assert!(features.scene_tonemap);
+            look::with_shader_features(features, || {
+                let common = common_source(false, ShaderBits { features: FEAT_ALL, parts: eo_water::switches::ALL, debug: 0.0, optics });
+                let src = draw_source(&common, &o);
+                let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                #[cfg(target_os = "macos")]
+                {
+                    let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                    naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default()).unwrap();
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = info;
+            });
+        }
     }
 
     #[test]

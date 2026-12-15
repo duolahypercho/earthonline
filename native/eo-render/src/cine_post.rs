@@ -2782,6 +2782,7 @@ pub fn shader_source() -> String {
                 camera.push_str(&crate::look::sf_select(crate::wgsl!("look_cine_camera.wgsl")));
                 if features.hyper_tonemap {
                     camera.push_str("\n");
+                    camera.push_str(crate::wgsl!("scene_response.wgsl"));
                     camera.push_str(crate::wgsl!("hyper_tonemap.wgsl"));
                 }
                 camera
@@ -4955,10 +4956,13 @@ mod tests {
                 f.cinematic_shaders = true;
                 f.auto_exposure_v2 = true;
                 f.hyper_tonemap = true;
-                crate::look::with_shader_features(f, || {
-                    validate("cine_camera.wgsl (hyper_tonemap)", &camera_compute_source());
-                    validate("look_cine.wgsl (hyper_tonemap)", &shader_source());
-                });
+                for scene in [false, true] {
+                    f.scene_tonemap = scene;
+                    crate::look::with_shader_features(f, || {
+                        validate("cine_camera.wgsl (hyper_tonemap)", &camera_compute_source());
+                        validate("look_cine.wgsl (hyper_tonemap)", &shader_source());
+                    });
+                }
             }
         }
     }

@@ -832,6 +832,10 @@ pub struct LookOptions {
     /// headroom, neutral-safe bimodal Oklab color rendering, and ISO-coupled luminance sensor noise
     /// (`ShaderFeatures::hyper_tonemap`, `// sf:HYPER_TONEMAP+`). Off: compiles out completely.
     pub hyper_tonemap: bool,
+    /// Opt-in milder chroma with no extra blue gain in the cinematic tone mapper.
+    pub natural_grade: bool,
+    /// Use one hue-preserving response and highlight meter for the entire HDR scene.
+    pub scene_tonemap: bool,
     /// Realistic station wear, scratches of time, worn multi-walk stairs, damp reflective recesses,
     /// and directional non-flat real-world station lighting (`--station-patina` / `--no-station-patina`;
     /// auto-enabled with `--subway`; off in outdoor `medium` so default city frames stay bit-identical).
@@ -1223,6 +1227,8 @@ impl Default for LookOptions {
             photoreal: false,
             photo_tonemap: false,
             hyper_tonemap: false,
+            natural_grade: false,
+            scene_tonemap: false,
             station_patina: false,
             station_gi: false,
             global_gi: false,
@@ -2778,6 +2784,10 @@ pub struct ShaderFeatures {
     /// Unified global physical exposure and sensitometric AgX tone mapping (`--hyper-tonemap`;
     /// `// sf:HYPER_TONEMAP+`). Opt-in (`ALL` and `NONE` leave it false; 0 bytes when off).
     pub hyper_tonemap: bool,
+    /// Opt-in milder chroma with no extra blue gain in the cinematic tone mapper.
+    pub natural_grade: bool,
+    /// Use one hue-preserving response and highlight meter for the entire HDR scene.
+    pub scene_tonemap: bool,
     /// Lived-in station wear, multi-walk stairs, damp reflective recesses, deep recessed micro-AO,
     /// and directional real-world lighting without flat room-filling ambient wash (`--station-patina`;
     /// `SF_STATION_PATINA`, `// sf:STATION_PATINA+`). Opt-in (`ALL` and `NONE` leave it false).
@@ -2930,6 +2940,8 @@ impl ShaderFeatures {
         photoreal: false,
         photo_tonemap: false,
         hyper_tonemap: false,
+        natural_grade: false,
+        scene_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
@@ -3055,6 +3067,8 @@ impl ShaderFeatures {
         photoreal: false,
         photo_tonemap: false,
         hyper_tonemap: false,
+        natural_grade: false,
+        scene_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
@@ -3240,6 +3254,8 @@ impl ShaderFeatures {
             photoreal: o.photoreal,
             photo_tonemap: o.photo_tonemap,
             hyper_tonemap: o.hyper_tonemap,
+            natural_grade: o.natural_grade && o.hyper_tonemap && o.look.is_cinematic() && o.sky.cine_camera,
+            scene_tonemap: o.scene_tonemap && o.hyper_tonemap && o.look.is_cinematic() && o.sky.cine_camera && !crate::one_camera::enabled(),
             station_patina: o.station_patina,
             global_gi: o.global_gi,
             hybrid_reflect: o.hybrid_reflect,
@@ -3464,6 +3480,8 @@ impl ShaderFeatures {
         l.photoreal &= self.photoreal;
         l.photo_tonemap &= self.photo_tonemap;
         l.hyper_tonemap &= self.hyper_tonemap;
+        l.natural_grade &= self.natural_grade && l.hyper_tonemap;
+        l.scene_tonemap &= self.scene_tonemap && l.hyper_tonemap;
         l.station_patina &= self.station_patina;
         l.global_gi &= self.global_gi;
         l.hybrid_reflect &= self.hybrid_reflect;
@@ -3960,6 +3978,7 @@ fn sf_select_full(
         "TAG_MATERIALS_ALL" => crate::pbr_pipeline::tag_materials(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
         "HYPER_TONEMAP" => f.hyper_tonemap,
+        "SCENE_TONEMAP" => f.scene_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
         "STATION_PATINA_ALL" => f.station_patina,
         // (`--global-gi`, `--hybrid-reflect`, `--radiance-cache`, `--global-patina`)

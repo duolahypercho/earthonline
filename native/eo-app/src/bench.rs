@@ -706,6 +706,8 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
             "daylight_highlights": f.daylight_highlights,
             "shade_tone": f.shade_tone,
             "hyper_tonemap": f.hyper_tonemap,
+            "natural_grade": f.natural_grade,
+            "scene_tonemap": f.scene_tonemap,
             "radiance_cache": f.radiance_cache,
             "dynamic_lighting": f.dynamic_lighting && f.radiance_cache,
             "global_patina": f.global_patina,

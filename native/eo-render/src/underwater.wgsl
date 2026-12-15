@@ -751,6 +751,23 @@ fn uw_caustic_web(p: vec2<f32>, t: f32) -> f32 {
     return web - 0.24;
 }
 
+// The submerged pass composites over the finished air view. The dive meter
+// has already adjusted radiance for depth, so apply the hour's exposure once.
+fn uw_display(shown: vec3f, pos: vec4f, dims: vec2f) -> vec4f {
+// sf:SCENE_TONEMAP+
+    if (look.ao_params.z <= 9.5 && !finish_blender_camera()) {
+        let c = finish_mesopic(shown);
+        let balanced = vec3f(dot(look.wb[0].xyz, c), dot(look.wb[1].xyz, c), dot(look.wb[2].xyz, c));
+        let display = cam_luminance_curve(balanced * look.key.w, cam_daylight(look.sun.y));
+        return finish_dither(to_srgb(display), pos);
+    }
+// sf:end
+    if (look.tone2.z > 0.5 && !finish_blender_camera()) {
+        return finish_camera(shown, pos);
+    }
+    return finish_color(shown, pos, dims);
+}
+
 @fragment
 fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(w_depth));
@@ -1007,12 +1024,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
             }
             shown_b = shown_b * (1.0 - film) + foot * (ambient + open_sun * max(sun.y, 0.0)) / WG_PI * i.exposure;
         }
-        var disp_b: vec4<f32>;
-        if (look.tone2.z > 0.5 && !finish_blender_camera()) {
-            disp_b = finish_camera(shown_b, i.clip);
-        } else {
-            disp_b = finish_color(shown_b, i.clip, dims);
-        }
+        let disp_b = uw_display(shown_b, i.clip, dims);
         if UW_MENISCUS {
             let sub_t = select(
                 min(smoothstep(0.0, 0.85, uw_mx), mix(smoothstep(0.0, 0.05, d_near), 1.0, smoothstep(2e-5, 8e-5, uw_grad))),
@@ -1421,13 +1433,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         // the meniscus' foot mirrors the surface's mean radiance (the sky's irradiance over pi)
         shown = shown * (1.0 - film) + foot * (ambient + open_sun * max(sun.y, 0.0)) / WG_PI * exposure;
     }
-    var disp_out: vec4<f32>;
-    if (look.tone2.z > 0.5 && !finish_blender_camera()) {
-        // the camera look (look_camera.wgsl), as the post pass finishes the drawn frame
-        disp_out = finish_camera(shown, i.clip);
-    } else {
-        disp_out = finish_color(shown, i.clip, dims);
-    }
+    let disp_out = uw_display(shown, i.clip, dims);
     if UW_MENISCUS {
         if UW_WAVE_OPTICS {
             // The close dive camera and the surface camera have different

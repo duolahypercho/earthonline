@@ -2,38 +2,6 @@
 // Unified, razor-sharp global camera & sensitometric AgX tone mapper compiled
 // into `look_cine_camera.wgsl` ONLY when `ShaderFeatures::hyper_tonemap` is on.
 
-fn cam_hyper_softplus(x: f32) -> f32 {
-    return max(x, 0.0) + log(1.0 + exp(-abs(x)));
-}
-
-/// C1 monotonic sensitometric log-EV curve (grounded mid-tone snap, anchored H&D shadow
-/// toe with deep-brick readability cushion, smooth night specular lift, and high luminous
-/// power-rational highlight shoulder). Exact `f(0) = 0`, `f(0.18) = HYPER_MID_GREY`.
-fn cam_hyper_curve_1d(x: f32, day: f32) -> f32 {
-    if (!(x > 0.0)) {
-        return 0.0;
-    }
-    let night = 1.0 - day;
-    let u0 = log2(max(x, 1e-10) / 0.18);
-    let sp_nu = cam_hyper_softplus((u0 - HYPER_NIGHT_SPEC_KNEE) / HYPER_NIGHT_SPEC_WIDTH);
-    let u = u0 + HYPER_NIGHT_SPEC_BOOST * night * HYPER_NIGHT_SPEC_WIDTH * (sp_nu - HYPER_NIGHT_SPEC_SP0);
-
-    let mid = mix(HYPER_MID_SLOPE.x, HYPER_MID_SLOPE.y, day);
-    let deep = mix(HYPER_DEEP_SLOPE.x, HYPER_DEEP_SLOPE.y, day);
-    let sp_tu = cam_hyper_softplus((u - HYPER_TOE_PIVOT) / HYPER_TOE_WIDTH);
-    let sp_du = cam_hyper_softplus((u - HYPER_DEEP_PIVOT) / HYPER_DEEP_WIDTH);
-    let u_s = deep * u
-        + (HYPER_TOE_SLOPE - deep) * HYPER_DEEP_WIDTH * (sp_du - HYPER_DEEP_SP0)
-        + (mid - HYPER_TOE_SLOPE) * HYPER_TOE_WIDTH * (sp_tu - HYPER_TOE_SP0);
-    let y = HYPER_MID_GREY * exp2(u_s);
-    if (y <= HYPER_SHOULDER_KNEE) {
-        return clamp(y, 0.0, 1.0);
-    }
-    let d = (y - HYPER_SHOULDER_KNEE) / (1.0 - HYPER_SHOULDER_KNEE);
-    let rolled = HYPER_SHOULDER_KNEE + (1.0 - HYPER_SHOULDER_KNEE) * (1.0 - pow(1.0 + d / HYPER_SHOULDER_POWER, -HYPER_SHOULDER_POWER));
-    return clamp(rolled, 0.0, 1.0);
-}
-
 /// Soft Rec. 709 display gamut fit: preserves full `[0, 1]` luminous headroom untouched and
 /// desaturates any channel above `1.0` smoothly toward its own luminance without single-channel clipping.
 fn cam_hyper_fit_gamut(rgb: vec3<f32>) -> vec3<f32> {
@@ -84,6 +52,9 @@ fn cam_hyper_color_render(rgb: vec3<f32>, day: f32) -> vec3<f32> {
 /// Unified Rec. 709 inset -> sensitometric C1 curve -> outset -> soft gamut ->
 /// neutral-safe bimodal Oklab color rendering. Returns display-linear Rec. 709 in `[0, 1]`.
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
+    if (SF_SCENE_TONEMAP) {
+        return cam_luminance_curve(x0, day);
+    }
     // Column-major Rec. 709 -> inset working space (rows sum to 1.0 exactly).
     let m_in = mat3x3<f32>(
         vec3<f32>(0.870, 0.038, 0.036),
@@ -251,10 +222,8 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let seed = u32(max(look.post2.w, 0.0)) % 4096u;
     x = cam_hyper_sensor_noise(x, pos, seed, e_exp);
 
-    // 8. Unified C1 sensitometric AgX inset/outset + neutral-safe bimodal Oklab color rendering.
-    let alt_deg = degrees(asin(clamp(look.sun.y, -1.0, 1.0)));
-    let dt_day = clamp((alt_deg + 9.0) / 11.0, 0.0, 1.0);
-    let day = dt_day * dt_day * (3.0 - 2.0 * dt_day);
+    // 8. One display transform for the resolved HDR scene and optical effects.
+    let day = cam_daylight(look.sun.y);
     var d = to_srgb(cam_hyper_tonemap(x, day));
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.
