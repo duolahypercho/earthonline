@@ -180,6 +180,12 @@ fn uw_water(ocean: f32) -> UwWater {
             w.nadir = max(mass.rrs / (0.52 + 1.7 * mass.rrs), lo);
         }
     }
+    // Added extinction per metre from suspended fines and entrained bubbles.
+    let extra = wu.particles.x * vec3f(0.26, 0.33, 0.43) + wu.particles.y * vec3f(0.18);
+    w.c += extra;
+    w.b += 0.82 * extra;
+    w.bb += 0.035 * extra;
+    w.kd += 0.46 * extra;
     return w;
 }
 

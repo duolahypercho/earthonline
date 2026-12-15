@@ -139,6 +139,9 @@ pub const FEAT_FOAM_LACE: u32 = 8192;
 pub const FEAT_AERIAL_OCEAN: u32 = 16384;
 // Opt-in. Both the surf strip and the sea compile this bit into their pipelines.
 const FEAT_PROFILES: u32 = 32768;
+/// Close-up bubble caps, opt-in until the visual review.
+pub const FEAT_BUBBLES: u32 = 65536;
+mod foam_cells;
 pub const FEAT_ALL: u32 = FEAT_BRDF | FEAT_BODY | FEAT_FOAM | FEAT_INSTANCED | FEAT_GLINT | FEAT_TURBID | FEAT_SHORE | FEAT_FOAM_LIT | FEAT_PPR | FEAT_WIND | FEAT_GRAZE | FEAT_BASIN | FEAT_HULLS | FEAT_FOAM_LACE | FEAT_AERIAL_OCEAN;
 
 /// (dry hulls) The most floating hulls the sea knows each frame (the nearest the camera).
@@ -398,6 +401,9 @@ struct WaterUniform {
     dive: [[f32; 4]; 6],
     inland: [f32; 4],
     inland_bed: [f32; 4],
+    transport: [f32; 4],
+    particles: [f32; 4],
+    near_water: [[f32; 4]; eo_water::near_water::COUNT],
 }
 
 #[repr(C)]
@@ -500,6 +506,9 @@ struct State {
     // the sea in force, its plan, and this frame's work
     sea_in: SeaInput,
     sea_key: Option<[i64; 4]>,
+    wind_history: eo_water::transport::WindHistory,
+    near_water: Option<Box<eo_water::near_water::Surface>>,
+    particles: [f32; 4],
     /// (iteration 2) the day of the year the plan was made for (the station's wind by month).
     sea_day: f64,
     /// (water-look) the open Pacific's water for the submerged camera, and the
@@ -781,37 +790,7 @@ fn common_source_with_reprojection(cove_detail: bool, bits: ShaderBits, reprojec
         + "\n" + crate::wgsl!("water_roller.wgsl")
 }
 
-/// (iteration 2, current) the wind sea's amplitude gain per cascade on the
-/// Golden Gate's tidal jet for a current (m/s, + flood): wave action conserved
-/// on a current along the waves (Longuet-Higgins and Stewart 1961, J. Fluid
-/// Mech. 10(4), 529: a/a0 = c0 / sqrt(c (c + 2U)), c = c0 (1 + sqrt(1 + 4U/c0)) / 2,
-/// deep water), for each cascade's middle wavelength and the bay's wind sea
-/// (`waves::BAY_DIR`) against the flood's axis (`climate::current_axis_deg`).
-/// Against the ebb the short waves steepen toward blocking and break: the gain
-/// is held to `DOPPLER_MAX` (INFERRED: past it the crests spill). Cascade 0
-/// (the swell) and 3 (the ripples, which the wind remakes in seconds) keep 1.
-pub fn doppler_gain(current: f64) -> [f64; 4] {
-    use eo_water::waves::{BAY_DIR, CUT_M};
-    let a = eo_water::climate::current_axis_deg().to_radians();
-    let flood = (a.sin(), -a.cos()); // compass to (x east, z south)
-    let u = current * (flood.0 * BAY_DIR.cos() + flood.1 * BAY_DIR.sin());
-    let mut g = [1.0; 4];
-    for (c, gc) in g.iter_mut().enumerate().take(3).skip(1) {
-        let lam = (CUT_M[c] * CUT_M[c + 1]).sqrt();
-        let c0 = (9.81 * lam / std::f64::consts::TAU).sqrt();
-        let q = 1.0 + 4.0 * u / c0;
-        *gc = if q <= 0.0 {
-            DOPPLER_MAX
-        } else {
-            let cc = 0.5 * c0 * (1.0 + q.sqrt());
-            (c0 / (cc * (cc + 2.0 * u)).max(1e-6).sqrt()).clamp(0.5, DOPPLER_MAX)
-        };
-    }
-    g
-}
-
-/// (current) the most the ebb steepens the wind sea (INFERRED: see `doppler_gain`).
-pub const DOPPLER_MAX: f64 = 2.0;
+pub use eo_water::transport::{doppler_gain, DOPPLER_MAX};
 
 struct InlandSource {
     basins: std::sync::Arc<eo_landmarks::InlandWater>,
@@ -1052,9 +1031,10 @@ impl WaterGpu {
         let (foam_tex, foam_bytes) = if look.options.water_features & FEAT_FOAM_LACE != 0 {
             let mips = foam_atlas_mips();
             let base_side = mips[0].0;
+            let bubbles = (look.options.water_features & FEAT_BUBBLES != 0).then(foam_cells::mips);
             let tex = d.create_texture(&wgpu::TextureDescriptor {
                 label: Some("water-foam-atlas"),
-                size: wgpu::Extent3d { width: base_side, height: base_side, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: base_side, height: base_side, depth_or_array_layers: 1 + u32::from(bubbles.is_some()) },
                 mip_level_count: mips.len() as u32,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -1063,14 +1043,16 @@ impl WaterGpu {
                 view_formats: &[],
             });
             let mut tb = 0u64;
-            for (level, (side, data)) in mips.iter().enumerate() {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                    bytemuck::cast_slice(data),
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*side * 4), rows_per_image: Some(*side) },
-                    wgpu::Extent3d { width: *side, height: *side, depth_or_array_layers: 1 },
-                );
-                tb += (*side as u64) * (*side as u64) * 4;
+            for (layer, pixels) in std::iter::once(mips).chain(bubbles).enumerate() {
+                for (level, (side, data)) in pixels.iter().enumerate() {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: level as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
+                        bytemuck::cast_slice(data),
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*side * 4), rows_per_image: Some(*side) },
+                        wgpu::Extent3d { width: *side, height: *side, depth_or_array_layers: 1 },
+                    );
+                    tb += (*side as u64) * (*side as u64) * 4;
+                }
             }
             (tex, tb)
         } else {
@@ -1093,7 +1075,10 @@ impl WaterGpu {
             (tex, 4)
         };
         bytes += foam_bytes;
-        let foam_view = foam_tex.create_view(&Default::default());
+        let foam_view = foam_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         // (iteration 2, exposure) the sea's exposure (eo-water exposure.rs), RGBA8,
         // clamp-sampled; a 1 x 1 stand-in without one (the shader then keeps the ramp)
         // the parts the command line keeps, less those the quality tier leaves out (`LookOptions::water_parts_off`).
@@ -1243,7 +1228,7 @@ impl WaterGpu {
                 // (`--volumetric-clouds`) hemispherical off-screen cloud reflection dome
                 entry(21, fs, tex(filt, wgpu::TextureViewDimension::D2)),
                 // (`FEAT_FOAM_LACE`, `--no-water-foam-lace`) mipmapped procedural ocean foam atlas
-                entry(22, fs, tex(filt, wgpu::TextureViewDimension::D2)),
+                entry(22, fs, tex(filt, wgpu::TextureViewDimension::D2Array)),
                 // (dry hulls) the floating hulls near the camera (water.wgsl `w_hulls`)
                 entry(30, fs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
         ];
@@ -1490,6 +1475,9 @@ impl WaterGpu {
                 slot: None,
                 sea_in: SeaInput::Weather { hour: 16.0, wind: [0.0, 0.0], severity: 0.0 },
                 sea_key: None,
+                wind_history: Default::default(),
+                near_water: None,
+                particles: [0.; 4],
                 sea_day: f64::NAN,
                 dive_rows: [[0.0; 4]; 6],
                 dive_key: None,
@@ -1561,6 +1549,25 @@ impl WaterGpu {
     /// default, `CINEMATIC_SOUTH_REACH_M` under the cinematic look).
     pub fn set_south_reach(&self, m: f32) {
         self.state.lock().unwrap().south_m = m;
+    }
+
+    /// Small fixed-step surface shared with the bodies. Reuse the allocation
+    /// while the player stays in the water. No readback or new pass.
+    pub fn set_transport(&self, window: Option<&eo_water::near_water::Window>, eye: glam::Vec3) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(window) = window {
+            let local = window.read([eye.x.into(), eye.z.into()], 0.);
+            st.particles = [local.silt as f32, local.turbulence as f32, 0., 0.];
+            let surface = &window.surface;
+            let target = st.near_water.get_or_insert_with(|| Box::new(eo_water::near_water::Surface {
+                origin: surface.origin, cells: [[0.; 4]; eo_water::near_water::COUNT],
+            }));
+            target.origin = surface.origin;
+            target.cells = surface.cells;
+        } else {
+            st.near_water = None;
+            st.particles = [0.; 4];
+        }
     }
 
     /// The water clock (seconds), the time the spectrum and the collar run on.
@@ -1644,7 +1651,7 @@ impl WaterGpu {
     /// the render thread once a plan is in force, outside captures: the old
     /// plan stays until the new one is ready; nothing per frame but a key
     /// compare.)
-    fn refresh_plan(st: &mut State) {
+    fn refresh_plan(st: &mut State, time: f64) {
         use eo_water::waves;
         if st.plan_job.as_ref().is_some_and(|j| j.is_finished()) {
             if let Ok((key, plan)) = st.plan_job.take().unwrap().join() {
@@ -1656,15 +1663,19 @@ impl WaterGpu {
                 let key = waves::quantise(hour, wind, severity);
                 // (iteration 2) the station's wind by the day of the year
                 let day = eo_look::sun::day_of_year().round();
-                if st.sea_key == Some(key) && st.plan.is_some() && st.sea_day == day {
+                let history = eo_water::transport::enabled() & eo_water::transport::WIND != 0;
+                if st.sea_key == Some(key) && st.plan.is_some() && st.sea_day == day && !(history && st.wind_history.due(time)) {
                     return;
                 }
+                if st.plan_job.is_some() || (history && !st.wind_history.ready(time)) { return; }
                 st.sea_day = day;
                 let (h, w, sev) = waves::unquantise(key);
                 let on = eo_water::switches::on();
-                (waves::sea_state_on(day, h, w, sev, on & eo_water::switches::EXPOSURE != 0, on & eo_water::switches::STREAK_CAPS != 0), key)
+                let target = waves::sea_state_on(day, h, w, sev, on & eo_water::switches::EXPOSURE != 0, on & eo_water::switches::STREAK_CAPS != 0);
+                (if history { st.wind_history.evolve(time, target) } else { target }, key)
             }
             SeaInput::Fixed(s) => {
+                st.wind_history.reset();
                 if st.plan.as_ref().is_some_and(|p| p.state == s) {
                     return;
                 }
@@ -1911,7 +1922,7 @@ impl WaterGpu {
         let dt = st.last_time.map(|l| (time - l).clamp(0.0, 0.1)).unwrap_or(1.0 / 60.0);
         // a clock jump (or none yet); the plan for this frame's sea.
         let jumped = st.last_time.is_none_or(|l| time < l || time - l > 0.25);
-        Self::refresh_plan(&mut st);
+        Self::refresh_plan(&mut st, time);
         if st.fft {
             st.last_time = Some(time);
         }
@@ -2002,7 +2013,7 @@ impl WaterGpu {
             flags: [st.fft as u32 as f32, probe.is_some() as u32 as f32, MASK_M, st.fft_ever as u32 as f32],
             sizes: [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32],
             probe: { let p = probe.unwrap_or_default(); [p.x, p.y, p.z, BEACH_MASK_M] },
-            bay: [BAY_SWELL, 1.0, 1.0, 1.0],
+            bay: [BAY_SWELL, 1.0, 1.0, eo_water::current::chart_scale() as f32],
             planes,
             wv_bay: pg.wv[0],
             wv_pac: pg.wv[1],
@@ -2018,13 +2029,25 @@ impl WaterGpu {
             wv_mss: pg.wv[4],
             wv_expo: self.expo_frame,
             wv_gg2: [current as f32, self.gg2 as f32, self.expo_on as u32 as f32, self.slopes_on as u32 as f32],
-            wv_dop: doppler_gain(current).map(|g| g as f32),
+            wv_dop: {
+                let direction = if eo_water::transport::enabled() & eo_water::transport::ACTION != 0 {
+                    st.plan.as_ref().map(|plan| plan.state.bay.dir)
+                } else { None };
+                eo_water::transport::wave_action(current, direction.unwrap_or(eo_water::waves::BAY_DIR)).map(|g| g as f32)
+            },
             wv_xn: { let n = eo_water::waves::EXPO_FETCH_NODES.map(|v| v as f32); [[n[0], n[1], n[2], n[3]], [n[4], n[5], n[6], n[7]]] },
             wv_gn: { let n = eo_water::waves::EXPO_WIND_NODES.map(|v| v as f32); [[n[0], n[1], n[2], n[3]], [n[4], n[5], n[6], n[7]]] },
             wv_xa: pg.xa,
             wv_extra: self.extra_frame,
             reach: [st.south_m, mapped_ocean.map_or(0., |v| f32::from(v.canopy_bands)), mapped_ocean.map_or(0., |v| v.canopy_origin.x), mapped_ocean.map_or(0., |v| v.canopy_origin.y)],
             dive,
+            transport: {
+                let mut tr = st.near_water.as_ref().map_or([0.; 4], |w| [w.origin[0], w.origin[1], 0.5, 0.]);
+                tr[3] = (eo_water::transport::enabled() & eo_water::transport::ACTION != 0) as u32 as f32;
+                tr
+            },
+            particles: st.particles,
+            near_water: st.near_water.as_ref().map_or([[0.; 4]; eo_water::near_water::COUNT], |w| w.cells),
             inland: inland.map_or([0.0; 4], |v| [v.level, v.bank, v.openness, v.floor]),
             inland_bed: inland.map_or([0.0; 4], |v| [v.albedo[0], v.albedo[1], v.albedo[2], InlandView::lens_fraction(cam)]),
         };
@@ -2745,32 +2768,36 @@ fn foam_atlas_mips() -> &'static [(u32, Vec<[u8; 4]>)] {
             ];
         }
 
-        // Full periodic 2x2 box-filtered mip chain (512 -> 1) for hardware trilinear anti-aliasing.
-        let mut mips = vec![(N as u32, base)];
-        while mips.last().unwrap().0 > 1 {
-            let (ps, prev) = mips.last().unwrap();
-            let ps = *ps as usize;
-            let ns = ps / 2;
-            let mut next = vec![[0u8; 4]; ns * ns];
-            for y in 0..ns {
-                let (y0, y1) = (y * 2, y * 2 + 1);
-                for x in 0..ns {
-                    let (x0, x1) = (x * 2, x * 2 + 1);
-                    let a = prev[y0 * ps + x0];
-                    let b = prev[y0 * ps + x1];
-                    let c = prev[y1 * ps + x0];
-                    let d = prev[y1 * ps + x1];
-                    let mut out = [0u8; 4];
-                    for ch in 0..4 {
-                        out[ch] = ((a[ch] as u16 + b[ch] as u16 + c[ch] as u16 + d[ch] as u16 + 2) / 4) as u8;
-                    }
-                    next[y * ns + x] = out;
-                }
-            }
-            mips.push((ns as u32, next));
-        }
-        mips
+        foam_mips(N, base)
     })
+}
+
+fn foam_mips(side: usize, base: Vec<[u8; 4]>) -> Vec<(u32, Vec<[u8; 4]>)> {
+    // Full periodic 2x2 box-filtered mip chain (512 -> 1) for hardware trilinear anti-aliasing.
+    let mut mips = vec![(side as u32, base)];
+    while mips.last().unwrap().0 > 1 {
+        let (ps, prev) = mips.last().unwrap();
+        let ps = *ps as usize;
+        let ns = ps / 2;
+        let mut next = vec![[0u8; 4]; ns * ns];
+        for y in 0..ns {
+            let (y0, y1) = (y * 2, y * 2 + 1);
+            for x in 0..ns {
+                let (x0, x1) = (x * 2, x * 2 + 1);
+                let a = prev[y0 * ps + x0];
+                let b = prev[y0 * ps + x1];
+                let c = prev[y1 * ps + x0];
+                let d = prev[y1 * ps + x1];
+                let mut out = [0u8; 4];
+                for ch in 0..4 {
+                    out[ch] = ((a[ch] as u16 + b[ch] as u16 + c[ch] as u16 + d[ch] as u16 + 2) / 4) as u8;
+                }
+                next[y * ns + x] = out;
+            }
+        }
+        mips.push((ns as u32, next));
+    }
+    mips
 }
 
 #[cfg(test)]
@@ -3023,6 +3050,7 @@ fn check_mirror() {
         // Validate both water.wgsl and surf.wgsl with FEAT_FOAM_LACE and FEAT_AERIAL_OCEAN on and off.
         for (label, features) in [
             ("foam_lace_on", FEAT_ALL),
+            ("foam_bubbles_on", FEAT_ALL | FEAT_BUBBLES),
             ("foam_lace_off", FEAT_ALL & !FEAT_FOAM_LACE),
             ("aerial_ocean_off", FEAT_ALL & !FEAT_AERIAL_OCEAN),
         ] {
