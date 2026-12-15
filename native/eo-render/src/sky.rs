@@ -3093,6 +3093,20 @@ impl SkyGpu {
         self.lamp_count.load(Ordering::Relaxed)
     }
 
+    /// Replace only the editor's suffix in the existing gather buffer.
+    /// The caller supplies the count captured after city load, and calls
+    /// this before the props pump publishes the current signal lenses.
+    pub fn set_editor_lights(&self, queue: &wgpu::Queue, city: u32, lights: &[LampLight]) {
+        let n = lights.len() as u32;
+        assert!(city <= self.lamp_count() && n <= LAMP_CAP.saturating_sub(city + SIGNAL_LIGHT_CAP));
+        if n > 0 {
+            let gpu: Vec<_> = lights.iter().map(GpuLight::registered).collect();
+            queue.write_buffer(&self.lamps, u64::from(city) * std::mem::size_of::<GpuLight>() as u64, bytemuck::cast_slice(&gpu));
+        }
+        self.lamp_count.store(city + n, Ordering::Relaxed);
+        self.signal_count.store(0, Ordering::Relaxed);
+    }
+
     /// (`--signal-spill`) This frame's lit signal lenses near the eye, after the
     /// static lamps in their buffer (at most `SIGNAL_LIGHT_CAP`): (lens centre,
     /// its axis, aspect 0 red / 1 yellow / 2 green). The gather takes each as a

@@ -103,6 +103,7 @@ jobs:
           python3 native/tools/step_ledger.py check
           python3 scripts/world-data/layer_manifest.py check "${base[@]}"
           python3 -I -m unittest discover -s native/tools/tests -p 'test_proof_tools.py'
+          python3 -I -m unittest discover -s native/tools/tests -p 'test_earth_perf.py'
           python3 -I -m unittest discover -s native/tools/critic/tests -p 'test_capture_check.py'
 
       - name: What to test

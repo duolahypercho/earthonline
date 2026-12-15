@@ -1,0 +1,294 @@
+use super::*;
+
+#[test]
+fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+    let dir = std::path::Path::new("/tmp").join(format!(
+        "eo-ipc-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (server, inbox) = bridge::Server::bind(&dir).unwrap();
+    assert!(bridge::Server::bind(&dir).is_err());
+    let socket = dir.join("game.sock");
+    std::thread::scope(|s| {
+        for i in 0..30 {
+            let path = &socket;
+            s.spawn(move || {
+                let actor = format!("{i:032x}");
+                let mut stream = UnixStream::connect(path).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                writeln!(stream, "{}", json!({"op":"status","actor":actor})).unwrap();
+                let mut line = String::new();
+                BufReader::new(stream).read_line(&mut line).unwrap();
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(reply["result"]["actor"], actor);
+            });
+        }
+        let mut requests = (0..30)
+            .map(|_| inbox.recv_timeout(Duration::from_secs(3)).unwrap())
+            .collect::<Vec<_>>();
+        for req in requests.drain(..).rev() {
+            let Command::Status { actor } = req.command else {
+                panic!("unexpected command")
+            };
+            assert!(
+                req.reply
+                    .send(Ok(Reply {
+                        data: json!({"actor":actor}),
+                        image: None
+                    }))
+                    .is_ok()
+            );
+        }
+    });
+    drop(server);
+    assert!(!socket.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn game_frame_preview_preserves_colour_across_padded_rows() {
+    use eo_render::{GpuContext, GpuOptions};
+    let opts = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)
+        .expect("a GPU adapter is required");
+    let device = &ctx.device;
+    let size = wgpu::Extent3d {
+        width: 65,
+        height: 3,
+        depth_or_array_layers: 1,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let rows = [[32, 67, 123, 255], [33, 68, 124, 255], [34, 69, 125, 255]];
+    let bytes: Vec<u8> = rows.iter().flat_map(|row| row.repeat(65)).collect();
+    ctx.queue.write_texture(
+        tex.as_image_copy(),
+        &bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(260),
+            rows_per_image: None,
+        },
+        size,
+    );
+    let mut enc = device.create_command_encoder(&Default::default());
+    let capture = frame::Readback::record(device, &mut enc, &tex).unwrap();
+    ctx.queue.submit([enc.finish()]);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let png = capture.png().unwrap();
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut rgb = vec![0; decoder.output_buffer_size().unwrap()];
+    let info = decoder.next_frame(&mut rgb).unwrap();
+    assert_eq!((info.width, info.height), (65, 3));
+    for (data, [b, g, r, _]) in rgb.chunks_exact(65 * 3).zip(rows) {
+        assert_eq!(data, [r, g, b].repeat(65));
+    }
+}
+
+#[test]
+fn animation_scrubs_and_resumes_using_the_simulation_clock() {
+    let mut s = scene();
+    s.catalog.models.insert("person/example".into(), 7);
+    s.catalog.duration = [2.; 4];
+    let key = "object.loop";
+    let mut obj = json!({"asset":"person/example","position":[0,0,0],"clip":"talk","phase":0.25});
+    s.apply("a", &s.revision(), &set(key, obj.clone())).unwrap();
+    let still = s.objects[key].instance(&s.catalog, 3.);
+    assert_eq!(still.clip, eo_agents::CLIP_TALK);
+    assert_eq!(still.clip_phase, 0.25);
+    obj["phase"] = Value::Null;
+    s.apply("a", &s.revision(), &set(key, obj)).unwrap();
+    assert_eq!(s.objects[key].instance(&s.catalog, 3.).clip_phase, 0.5);
+}
+
+#[test]
+fn editor_pause_and_audio_use_validated_state_and_undo() {
+    let mut s = scene();
+    s.values.insert("paused".into(), json!(false));
+    s.values.insert("master".into(), json!(0.9));
+    let changes = Patch::from([
+        ("paused".to_owned(), json!(true)),
+        ("master".to_owned(), json!(0.5)),
+    ]);
+    s.apply("a", &s.revision(), &changes).unwrap();
+    assert_eq!(s.values["paused"], true);
+    assert_eq!(s.values["master"], 0.5);
+    assert!(
+        s.apply("b", &s.revision(), &set("music", json!(-1.0)))
+            .is_err()
+    );
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values["paused"], false);
+    assert_eq!(s.values["master"], 0.9);
+}
+
+#[test]
+fn point_lights_validate_and_revert_independently() {
+    let mut s = scene();
+    s.light_limit = 2;
+    let rev = s.revision();
+    let lamp = json!({"position":[0.,2.,0.],"candela":800.,"kelvin":3200.,"range":12.});
+    s.apply("a", &rev, &set("light.left", lamp.clone()))
+        .unwrap();
+    s.apply("b", &rev, &set("light.right", lamp.clone()))
+        .unwrap();
+    assert!(
+        s.apply("c", &rev, &set("light.middle", lamp.clone()))
+            .is_err()
+    );
+    assert!(s.lights_dirty);
+    let light = s.lights["light.left"].lamp();
+    assert_eq!(light.kind, eo_sky::lights::LampKind::Point);
+    assert_eq!(light.candela, 800.);
+    assert!(light.color[0] > light.color[2]);
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.lights.len(), 1);
+    assert!(s.lights.contains_key("light.right"));
+    let mut invalid = lamp;
+    invalid["kelvin"] = json!(-1);
+    assert!(
+        s.apply("c", &s.revision(), &set("light.middle", invalid))
+            .is_err()
+    );
+}
+
+#[test]
+fn editor_switch_is_accepted_in_play() {
+    super::super::parse_args(&["--play".to_owned(), "--no-live-editor".to_owned()]).unwrap();
+}
+
+#[test]
+fn vehicle_transfer_removes_visual_and_cannot_be_duplicated_by_undo() {
+    let mut s = scene();
+    let key = "object.example";
+    s.apply(
+        "a",
+        &s.revision(),
+        &set(key, json!({"asset":"vehicle/test","position":[0,0,1]})),
+    )
+    .unwrap();
+    s.transfer("a", &set(key, Value::Null));
+    assert!(s.objects.is_empty());
+    assert!(s.revert("a", &s.revision(), false, None).is_err());
+    assert!(control::driveable("sedan").is_some());
+    assert!(control::driveable("test").is_none());
+}
+
+fn scene() -> Scene {
+    let mut s = Scene::new("fixture".into());
+    s.values.insert("hour".into(), json!(10));
+    s.values.insert("fog".into(), json!(false));
+    s.catalog.models.insert("vehicle/test".into(), 9);
+    s
+}
+
+fn set(name: &str, v: Value) -> Patch {
+    Patch::from([(name.to_owned(), v)])
+}
+
+#[test]
+fn simultaneous_sessions_may_place_independent_assets() {
+    let mut s = scene();
+    let rev = s.revision();
+    let obj = json!({"asset":"vehicle/test","position":[1,3,5],"color":"664422"});
+    for n in 0..30 {
+        s.apply(
+            &format!("agent-{n}"),
+            &rev,
+            &set(&format!("object.unit{n}"), obj.clone()),
+        )
+        .unwrap();
+    }
+    assert_eq!(s.objects.len(), 30);
+    let instance = s.objects["object.unit4"].instance(&s.catalog, 0.);
+    assert_eq!(instance.model, 9);
+    assert_eq!(instance.pos, [1., 3., 5.]);
+    assert_eq!(instance.color, 0xff224466);
+    let conflict = s
+        .apply("other", &rev, &set("object.unit4", Value::Null))
+        .unwrap_err();
+    assert!(conflict.to_string().contains("conflict"));
+    s.revert("agent-4", &s.revision(), false, None).unwrap();
+    assert!(!s.objects.contains_key("object.unit4"));
+    assert_eq!(s.objects.len(), 29);
+    s.revert("agent-4", &s.revision(), true, None).unwrap();
+    assert_eq!(s.objects.len(), 30);
+}
+
+#[test]
+fn stale_edit_and_undo_never_overwrite_a_newer_value() {
+    let mut s = scene();
+    let rev = s.revision();
+    s.apply("first", &rev, &set("hour", json!(15))).unwrap();
+    let mut both = set("fog", json!(true));
+    both.insert("hour".into(), json!(17));
+    assert!(s.apply("second", &rev, &both).is_err());
+    assert_eq!(s.values["fog"], false);
+    assert!(s.revert("second", &s.revision(), false, Some(1)).is_err());
+    s.apply("second", &s.revision(), &both).unwrap();
+    assert!(s.revert("first", &s.revision(), false, None).is_err());
+    assert_eq!(s.values["hour"], 17);
+    assert!(s.apply("first", "oldgame-2", &both).is_err());
+}
+
+#[test]
+fn reject_invalid_transforms_unknown_fields_and_expired_revisions() {
+    let mut s = scene();
+    let rev = s.revision();
+    for value in [
+        json!({"asset":"unknown","position":[0,0,0]}),
+        json!({"asset":"vehicle/test","position":[0,0,0],"scale":-1}),
+        json!({"asset":"vehicle/test","position":[0,1,2],"color":"00000!"}),
+        json!({"asset":"vehicle/test","position":[0,0,0],"other":true}),
+    ] {
+        assert!(s.apply("a", &rev, &set("object.a", value)).is_err());
+    }
+    for (name, value) in [
+        ("hour", json!(24)),
+        ("fog", json!("true")),
+        ("panel", json!("unknown")),
+        ("foo", json!(22)),
+    ] {
+        assert!(s.apply("a", &rev, &set(name, value)).is_err());
+    }
+    assert_eq!(s.revision(), rev);
+    for i in 0..130 {
+        s.apply("a", &s.revision(), &set("fog", json!(i % 2 == 0)))
+            .unwrap();
+    }
+    assert!(s.apply("b", &rev, &set("hour", json!(12))).is_err());
+    assert_eq!(s.events.len(), 128);
+}
+
+#[test]
+fn keyboard_editor_leaves_play_and_photo_controls_available() {
+    use winit::keyboard::KeyCode::*;
+    let mut d = panel::Drawer::default();
+    assert!(d.key(false, F2, false));
+    assert!(!d.key(false, ArrowLeft, false));
+    assert!(d.key(true, ArrowLeft, false));
+    for key in [KeyW, KeyA, KeyS, KeyD, KeyF, KeyP, Space] {
+        assert!(!d.key(true, key, false));
+    }
+    assert!(d.key(true, Escape, false));
+    assert_eq!(d.keys, [F2, ArrowLeft, Escape]);
+}

@@ -677,6 +677,7 @@ impl PhotoMode {
         let rows: Vec<PhotoRow> = self.rows().into_iter().map(row).collect();
         let selected = self.row.min(rows.len().saturating_sub(1));
         PhotoPanel {
+            title: None,
             summary: format!("{:.0} mm \u{b7} {} \u{b7} {} \u{b7} {:+.1} EV", self.focal_mm, if self.stop.is_some() { stop.clone() } else { "all sharp".into() }, fmt_m(self.focus_now), ev),
             tabs: TABS.iter().map(|t| t.to_string()).collect(),
             tab: self.tab,

@@ -51,6 +51,8 @@ pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitche
 
 mod trace;
 mod walk_lens;
+#[cfg(unix)]
+mod live;
 mod train_view; // (--ride-train) on board, follow and nearest platform
 mod boarding_bench;
 mod bicycle_bench;
@@ -1147,6 +1149,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--streetscape-traffic-laws" | "--no-streetscape-traffic-laws" => g.streetscape_traffic_laws = Some(s == "--streetscape-traffic-laws"),
             "--smooth-curb-step" | "--no-smooth-curb-step" => o.smooth_curb_step = s == "--smooth-curb-step",
             "--real-time-clock" | "--no-real-time-clock" => o.real_time_clock = s == "--real-time-clock",
+            "--no-live-editor" => {} // checked before opening the local play socket
             "--sidewalk-blend" | "--no-sidewalk-blend" => g.sidewalk_blend = Some(s == "--sidewalk-blend"),
             "--surveyed-frontages" | "--no-surveyed-frontages" => g.surveyed_frontages = Some(s == "--surveyed-frontages"),
             "--bike-separators" | "--no-bike-separators" => g.bike_separators = Some(s == "--bike-separators"),
@@ -3908,6 +3911,8 @@ mod window {
     }
 
     struct App {
+        #[cfg(unix)]
+        live: Option<live::Session>,
         contact_physics: bool,
         pedestrian_physics: bool,
         dog_physics: bool,
@@ -3989,6 +3994,12 @@ mod window {
     }
 
     pub fn run(args: &Args, opts: &PlayOpts, cli_raw: &[String], settings_apply: bool, process_start: Instant) -> Result<()> {
+        #[cfg(unix)]
+        let live = if cli_raw.iter().any(|arg| arg == "--no-live-editor") {
+            None
+        } else {
+            live::Session::from_env()?
+        };
         let saved = opts.physics_location.as_deref().map(trace::Location::load).transpose()?;
         let mut resolved = args.clone();
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
@@ -4099,6 +4110,8 @@ mod window {
             kd
         });
         let mut app = App {
+            #[cfg(unix)]
+            live,
             contact_physics: opts.contact_physics,
             pedestrian_physics: opts.pedestrian_physics,
             dog_physics: opts.dog_physics,
@@ -4169,11 +4182,14 @@ mod window {
         fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
             let attrs = Window::default_attributes().with_title("Earth Online native - play").with_inner_size(PhysicalSize::new(self.args.width, self.args.height));
             let window = Arc::new(el.create_window(attrs)?);
-            if self.tap_script.is_some() {
+            let scripted = self.tap_script.is_some();
+            #[cfg(unix)]
+            let scripted = scripted || self.live.as_ref().is_some_and(live::Session::timed_test);
+            if scripted {
                 // (`--tap-script`) a covered window presents nothing (wgpu Occluded): the scripted
                 // run keeps its window above the others
                 window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
-                window.focus_window();
+                if self.tap_script.is_some() { window.focus_window(); }
             }
             let opts = GpuOptions { indirect_validation: self.args.indirect_validation, force_no_indirect_count: self.args.no_indirect_count, force_no_count_emulation: self.args.no_count_emulation, bounded_draws: self.args.bounded_draws, ..Default::default() };
             let instance = GpuContext::create_instance(&opts);
@@ -4345,6 +4361,9 @@ mod window {
         /// One key of the play window, as winit delivers it (`window_event`) and as the scripted
         /// taps of `--tap-script` feed it (play/tap_script.rs): the same handler for both.
         fn key_input(&mut self, code: KeyCode, state: ElementState, repeat: bool) {
+            #[cfg(unix)]
+            if state == ElementState::Pressed && !self.paused && !self.photo.as_ref().is_some_and(|p| p.on)
+                && self.live.as_mut().is_some_and(|live| live.key(code, repeat)) { return; }
             let name = format!("{code:?}");
             if self.paused || self.clipper_kiosk_open {
                 if state == ElementState::Pressed {
@@ -4709,6 +4728,8 @@ mod window {
             let t0 = Instant::now();
             // photo mode and Pause menu freeze the player's input and the local world.
             let frozen = photo_on || self.paused;
+            #[cfg(unix)]
+            let frozen = frozen || self.live.as_ref().is_some_and(live::Session::paused);
             // fly mode: the world runs on, the player gets no input (the keys and mouse fly the camera).
             let wdt = if frozen { 0.0 } else { dt };
             self.counters.frame(dt, !frozen && !fly_on); // (play/counters.rs)
@@ -4730,6 +4751,11 @@ mod window {
             }
             if !frozen {
                 let frame = if fly_on || self.clipper_kiosk_open { Default::default() } else { self.map.resolve(&mut self.raw, dt, false) };
+                #[cfg(unix)]
+                let frame = match &mut self.live {
+                    Some(live) => live.input(frame, dt, fly_on || self.clipper_kiosk_open),
+                    None => frame,
+                };
                 let mut interact = if self.clipper_kiosk_open {
                     self.interact_requested = false;
                     self.click_requested = false;
@@ -5125,6 +5151,19 @@ mod window {
                 }
             };
             self.counters.presented_frames += 1;
+            #[cfg(unix)]
+            if let Some(live) = &mut self.live {
+                // A loaded library alone cannot draw. Avoid advertising assets
+                // if their GPU pipelines failed to attach.
+                let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
+                live.begin(&g.renderer.look, &mut cam, &self.cw, &self.player, &mut g.audio, available, photo_on || self.paused);
+                live.transfer(&mut self.player, &mut self.cw, &mut g.visual);
+                live.upload(&g.renderer.look, &g.ctx.queue);
+            }
+            #[cfg(unix)]
+            let editor_panel = self.live.as_ref().and_then(live::Session::panel);
+            #[cfg(not(unix))]
+            let editor_panel: Option<eo_ui::photo::PhotoPanel> = None;
             let tv = surf.texture.create_view(&Default::default());
             g.models.set_camera(cam.eye);
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, cam.eye) {
@@ -5149,6 +5188,8 @@ mod window {
             let transfer = g.agents.lib.as_ref().and_then(|lib| lib.test_player.as_ref())
                 .and_then(|body| self.car_access.frame(&self.player, &self.cw, body));
             g.agents.set_player_entry(&mut g.visual, &self.player, &self.cw, view.body_visible, wdt, transfer.as_ref(), boarding.as_ref()); // agents
+            #[cfg(unix)]
+            if let Some(live) = &self.live { live.append(&mut g.agents.extras, g.agents.sim_time); }
             g.agents.set_traffic_obstacle(&self.player, &self.cw);
             let direction = cam.forward();
             g.agents.driver_eye = Some(cam.eye);
@@ -5415,7 +5456,7 @@ mod window {
                     clipper_events = [tick_ev, prep_ev];
                     kiosk_still_open = ui.is_clipper_kiosk_open();
                 }
-            } else if let (Some(ph), true) = (self.photo.as_ref(), photo_on) {
+            } else if photo_on || editor_panel.is_some() {
                 // the photo panel over the picture (never in a saved photo).
                 let ui = g.ui.get_or_insert_with(|| {
                     let mut u = eo_ui::Ui::new(&g.ctx.device, &g.ctx.queue, Some(&self.world.paths.repo_root), None, None);
@@ -5423,7 +5464,7 @@ mod window {
                     u
                 });
                 ui.set_screen(eo_ui::Screen::Hud);
-                ui.photo = Some(ph.panel(aspect));
+                ui.photo = if photo_on { self.photo.as_ref().map(|ph| ph.panel(aspect)) } else { editor_panel };
                 ui.set_time(self.process_start.elapsed().as_secs_f64());
                 let ui_view = if use_plain {
                     surf.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
@@ -5500,6 +5541,8 @@ mod window {
             }
             audio_in.radio_audible = !frozen && !self.car_access.is_active() && matches!(self.player.mode, Mode::Driving(_));
             g.audio.frame(audio_in); // audio
+            #[cfg(unix)]
+            if let Some(live) = &mut self.live { live.capture(&g.ctx.device, &mut enc, &surf.texture); }
             let cbs = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || g.renderer.finish_frame(enc)); // (and the parts' workers)
             eo_render::hitch::timed(eo_render::hitch::Phase::Submit, || {
                 eo_render::pace::submit(&g.ctx.queue, cbs); // counted
@@ -5521,6 +5564,10 @@ mod window {
             g.perf.record_render_work(&g.renderer, &fg);
             g.ctx.queue.present(surf);
             g.perf.frame_end(&g.renderer, cam.eye, fg);
+            #[cfg(unix)]
+            if self.live.as_mut().is_some_and(|s| s.presented(self.counters.presented_frames, &cam, &g.config, &g.perf)) {
+                el.exit();
+            }
             if let Some(ph) = self.photo.as_mut() {
                 if let Some(scale) = ph.request.take() {
                     let r = crate::photo::capture(&g.ctx, &g.renderer, &cam, (g.config.width, g.config.height), g.config.format, scale, ph.describe(&cam));
@@ -5954,6 +6001,11 @@ mod window {
         }
 
         fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+            #[cfg(unix)]
+            if self.live.as_ref().is_some_and(live::Session::test_finished) {
+                _el.exit();
+                return;
+            }
             if let Some(g) = &self.gfx {
                 g.window.request_redraw();
             }

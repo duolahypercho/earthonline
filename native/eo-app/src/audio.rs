@@ -672,6 +672,15 @@ impl AudioRuntime {
         }
     }
 
+    #[cfg(unix)]
+    pub(crate) fn live_mix(&mut self, levels: Option<[f32; 2]>) -> [f32; 2] {
+        if let Some([master, music]) = levels {
+            self.volume = master;
+            self.music_volume = music;
+        }
+        [self.volume, self.music_volume]
+    }
+
     pub fn radio_label(&self) -> Option<&str> {
         self.radio.as_ref().map(|radio| radio.label(&self.engine))
     }

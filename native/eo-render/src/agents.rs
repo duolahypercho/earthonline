@@ -907,6 +907,31 @@ fn agents_city_source() -> String {
     agents_city_source_for(crate::look::shader_features().interior_volumes, false)
 }
 
+/// A smaller specialization of the same agent and city shaders. Keep
+/// geometry, rigging, the material buffers and the lighting bind layout.
+/// The city and the rest of the frame keep their selected features.
+fn compact_agent_source(generated: bool, cars_only: bool) -> String {
+    use crate::look::{ShaderFeatures, ShadowLevels, with_shader_features};
+    with_shader_features(ShaderFeatures::NONE, || {
+        let mut src = [
+            crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
+            "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;".to_owned(),
+            car_wgsl(),
+            crate::wgsl!("agents_types.wgsl").to_string(),
+            crate::wgsl!("agents_common.wgsl").to_string(),
+            // A play library includes the rail network even far from a station.
+            // Keep its geometry and rigging, but use ordinary agent materials
+            // so the platform, saloon and display branches stay out of Metal IR.
+            rail_variant(draw_source(generated && !cars_only), false),
+            crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+        ].join("\n");
+        if cars_only {
+            src = src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+        }
+        src
+    })
+}
+
 fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool) -> String {
     let f = crate::look::shader_features();
     // Building-only `// sf:AAA_BUILDINGS+` blocks in `look_light.wgsl` (roof roughness,
@@ -2422,11 +2447,32 @@ impl AgentsGpu {
             let src = src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1);
             d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.into()) })
         };
-        let (opaque, glass) = if let Some(car_src) = &cars_draw_src {
-            let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(car_src.as_str().into()) });
-            (pipes.make_with_module(&m, "agent-opaque", fs, false), pipes.make_with_module(&m, "agent-glass", fs, true))
-        } else {
-            (pipes.make("agent-opaque", fs, false), pipes.make("agent-glass", fs, true))
+        // An interrupted Metal compiler can return a pipeline handle that
+        // invalidates every later submit. Detect it before publishing the
+        // pipeline. Propagate unrelated errors and any failed recovery.
+        let build = |compact: bool| -> Result<_> {
+            let validation = d.push_error_scope(wgpu::ErrorFilter::Validation);
+            let internal = d.push_error_scope(wgpu::ErrorFilter::Internal);
+            let reduced = compact.then(|| compact_agent_source(lib.generator.is_some(), cars == 1 || !has_atlas_side(lib)));
+            let module = reduced.as_ref().or(cars_draw_src.as_ref()).map(|src| d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
+            }));
+            let module = module.as_ref().unwrap_or(&draw_module);
+            let result = (pipes.make_with_module(module, "agent-opaque", fs, false), pipes.make_with_module(module, "agent-glass", fs, true));
+            let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
+            if let Some(err) = errors.into_iter().flatten().next() {
+                return Err(anyhow!("agent pipeline: {err}"));
+            }
+            Ok(result)
+        };
+        let mut compact = std::env::var("EO_COMPACT_AGENT_PIPELINES").as_deref() == Ok("1");
+        let (opaque, glass) = match build(compact) {
+            Err(e) if !compact && e.to_string().contains("XPC_ERROR_CONNECTION_INTERRUPTED") => {
+                compact = true;
+                eprintln!("gpu: Metal interrupted agent pipeline compilation, retrying with compact agent lighting");
+                build(true)?
+            }
+            result => result?,
         };
         let people_pipes = split.map(|k| {
             let m = make_people_module();
@@ -2434,7 +2480,7 @@ impl AgentsGpu {
         });
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
-        let car_rt_init = (sf.car_rt && cars == 1).then(|| {
+        let car_rt_init = (!compact && sf.car_rt && cars == 1).then(|| {
             // (the car-only module above: no `InteriorVolume` or people code, below the Apple AGX IR limit)
             let cars_src = cars_draw_src.expect("cars == 1 builds the car-only module");
             if !car_rt_maps() {

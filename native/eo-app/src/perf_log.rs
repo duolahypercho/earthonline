@@ -197,6 +197,21 @@ struct TrackerInner {
 }
 
 impl LivePerfTracker {
+    /// Keep delayed timestamps associated with the frame that encoded them.
+    #[cfg(unix)]
+    pub(crate) fn live_sample(&self) -> serde_json::Value {
+        use serde_json::json;
+        let Some(t) = &self.inner else { return serde_json::Value::Null };
+        let gpu = t.last_gpu.as_ref().map(|sample| {
+            let passes: std::collections::BTreeMap<_, _> = perf_log::SERIAL_PASSES.iter()
+                .map(|(name, _)| *name).zip(sample.serial_ms).collect();
+            json!({"frame": sample.frame_id, "total_ms": sample.total_ms,
+                   "serial_ms": sample.serial_sum_ms, "passes_ms": passes})
+        });
+        json!({"frame": self.frame_id, "cpu_work_ms": t.cpu_ms.last(),
+               "wall_ms": t.wall_ms.last(), "present_wait_ms": t.present_ms.last(), "gpu": gpu})
+    }
+
     fn build_inner() -> TrackerInner {
         let _ = hitch::cycles_per_ms(); // calibrate once upfront
         let now = Instant::now();
@@ -451,6 +466,9 @@ impl TrackerInner {
         }
         if perf_log::tag_on(Tag::Cpu) {
             let (w_min, w_med, w_max) = stats(&self.wall_ms);
+            let mut ordered = self.wall_ms.clone();
+            let p95 = (ordered.len() * 95).div_ceil(100) - 1;
+            let w_p95 = *ordered.select_nth_unstable_by(p95, f64::total_cmp).1;
             let (_, p_med, p_max) = stats(&self.present_ms);
             let (_, c_med, c_max) = stats(&self.cpu_ms);
             let (_, o_med, o_max) = stats(&self.off_cpu_ms);
@@ -475,7 +493,7 @@ impl TrackerInner {
                 &format!(
                     "n={n} fps={fps:.1} wall_ms(min/med/max)={w_min:.2}/{w_med:.2}/{w_max:.2} \
                      present_wait(med/max)={p_med:.2}/{p_max:.2} cpu_work(med/max)={c_med:.2}/{c_max:.2} \
-                     off_cpu(med/max)={o_med:.2}/{o_max:.2} hitches={} writes={}KB/s avg_phases=[{phase_str}] marks=[{marks_str}]",
+                     off_cpu(med/max)={o_med:.2}/{o_max:.2} hitches={} writes={}KB/s avg_phases=[{phase_str}] marks=[{marks_str}] wall_p95_ms={w_p95:.2}",
                     self.hitch_frames,
                     self.write_bytes_sum / 1024
                 ),
