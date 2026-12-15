@@ -41,6 +41,7 @@ struct MeshRuleMetrics {
     dotted_line_m: f64,
     dotted_gap_m: f64,
     conflict_zone_m: f64,
+    crosswalk_min_width_m: f64,
 }
 
 fn mesh_rule_metrics(rulebook_id: &str) -> MeshRuleMetrics {
@@ -60,12 +61,14 @@ fn mesh_rule_metrics(rulebook_id: &str) -> MeshRuleMetrics {
     let conflict_zone_m = rb
         .no_park_crosswalk_daylighting()
         .expect("no-parking-crosswalk-daylighting");
+    let crosswalk_min_width_m = rb.crosswalk_min_width().expect("crosswalk-min-width");
     let m = MeshRuleMetrics {
         broken_line_m,
         broken_gap_m,
         dotted_line_m,
         dotted_gap_m,
         conflict_zone_m,
+        crosswalk_min_width_m,
     };
     if let Ok(mut guard) = cache.lock() {
         guard.insert(rulebook_id.to_string(), m);
@@ -3643,6 +3646,61 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             }
         }
 
+        // Flared bell-mouth switchback aprons inside multi-leg ground junctions: pave the
+        // throat west/inside of the straight crosswalk seam seamlessly in the switchback's own
+        // surface material (e.g. 4K `BrickRunningBond`) with continuous course-aligned UVs and
+        // exact 0.000 mm edge welds to both `sb.carriageway_polygon` and `JunctionPad`!
+        struct SwitchbackApronEmit {
+            polygon: Vec<P2>,
+            paving: Option<ResolvedPaving>,
+            mouth_center: P2,
+            s_mouth: f64,
+            t_along: P2,
+            n_lat: P2,
+            wear_seed: u32,
+        }
+        let mut sb_aprons: Vec<SwitchbackApronEmit> = Vec::new();
+        if j.level_id == 0 && j.leg_mouths.len() >= 3 && !switchbacks.corridors.is_empty() {
+            for (mi, m) in j.leg_mouths.iter().enumerate() {
+                let Some(sb) = switchbacks.for_corridor(m.corridor_idx) else {
+                    continue;
+                };
+                let Some(flare) = crate::junction::compute_switchback_mouth_flare(
+                    j,
+                    mi,
+                    rule_metrics.crosswalk_min_width_m,
+                ) else {
+                    continue;
+                };
+                let mouth_center = [
+                    0.5 * (m.left_pt[0] + m.right_pt[0]),
+                    0.5 * (m.left_pt[1] + m.right_pt[1]),
+                ];
+                // Align brick UV longitudinal axis `(s, u)` seamlessly with `sb.station_and_offset`
+                // across the mouth boundary (forward along corridor direction).
+                let s_mouth = if m.at_start {
+                    sb.stations_s.first().copied().unwrap_or(0.0)
+                } else {
+                    sb.stations_s.last().copied().unwrap_or(0.0)
+                };
+                let t_along = if m.at_start {
+                    m.out_dir
+                } else {
+                    [-m.out_dir[0], -m.out_dir[1]]
+                };
+                let n_lat = right_normal(t_along);
+                sb_aprons.push(SwitchbackApronEmit {
+                    polygon: flare.apron_polygon,
+                    paving: corridor_paving(m.corridor_idx),
+                    mouth_center,
+                    s_mouth,
+                    t_along,
+                    n_lat,
+                    wear_seed: (net.corridors[m.corridor_idx].id & 0xFFFF_FFFF) as u32,
+                });
+            }
+        }
+
         // Reuse the precomputed curbed exterior corner fillet polylines for this junction
         // (guaranteed identical to Step 1's seam-pinned heights!) and build matching gutter ribbons.
         let curbed_fillet_polylines = &curbed_fillet_polylines_by_j[ji];
@@ -3661,8 +3719,11 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                     ));
                 }
                 if !gutter_quads.is_empty() {
-                    let existing_bridged: Vec<Vec<P2>> =
+                    let mut existing_bridged: Vec<Vec<P2>> =
                         bridged_strips.iter().map(|(_, p)| p.clone()).collect();
+                    for ap in &sb_aprons {
+                        existing_bridged.push(ap.polygon.clone());
+                    }
                     for u_shape in crate::geom2d::poly_union(&gutter_quads) {
                         for clipped in crate::geom2d::poly_intersection(&u_shape.outer, &j.polygon) {
                             let pieces = if existing_bridged.is_empty() {
@@ -3918,7 +3979,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             }
         };
 
-        if bridged_strips.is_empty() {
+        if bridged_strips.is_empty() && sb_aprons.is_empty() {
             emit_j_surface(&j.polygon, &j.holes, SurfaceKind::JunctionPad, &[]);
         } else {
             // For `Gutter` ribbons, subtract their unclipped outward-padded union (extended 2 cm
@@ -3929,6 +3990,9 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                 .filter(|(sk, _)| *sk != SurfaceKind::Gutter)
                 .map(|(_, p)| p.clone())
                 .collect();
+            for ap in &sb_aprons {
+                sub_polys.push(ap.polygon.clone());
+            }
             if !curbed_fillet_polylines.is_empty() {
                 let mut cut_quads: Vec<Vec<P2>> = Vec::new();
                 for fpts in curbed_fillet_polylines {
@@ -3954,6 +4018,9 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             for (_, bpoly) in &bridged_strips {
                 j_shared_pins.extend_from_slice(bpoly);
             }
+            for ap in &sb_aprons {
+                j_shared_pins.extend_from_slice(&ap.polygon);
+            }
             for shape in pad_shapes {
                 let mut all_holes = shape.holes;
                 all_holes.extend(j.holes.iter().cloned());
@@ -3964,6 +4031,54 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                     median_polys.push((j.level_id, crate::geom2d::bbox(bpoly), bpoly.clone()));
                 }
                 emit_j_surface(bpoly, &[], *skind, &j_shared_pins);
+            }
+            if !sb_aprons.is_empty() {
+                let ap_rgba = color_for_surface(SurfaceKind::Asphalt);
+                let ap_flags = j_lvl_flag | sem_flags::NO_PARK_ZONE;
+                for ap in &sb_aprons {
+                    for (tkey, poly_outer, poly_holes) in clip_poly_per_tile(&ap.polygon, &[]) {
+                        let dense_outer = subdivide_j_ring(&poly_outer, true, &j_shared_pins);
+                        let dense_holes: Vec<Vec<P2>> = poly_holes
+                            .iter()
+                            .map(|h| subdivide_j_ring(h, false, &j_shared_pins))
+                            .collect();
+                        let (verts, mut tris) = triangulate_polygon(&dense_outer, &dense_holes);
+                        crate::geom2d::delaunay_flip_tris(&verts, &mut tris);
+                        let vert_pts: Vec<[f64; 3]> = verts
+                            .iter()
+                            .map(|&p2| [p2[0], eval_junction_raw_y(ji, p2), p2[1]])
+                            .collect();
+                        let b = builders.entry(tkey).or_insert_with(|| TileBuilder::new(tkey));
+                        for tri in tris {
+                            let pts = tri.map(|vi| vert_pts[vi]);
+                            let sems = tri.map(|vi| {
+                                let p2 = verts[vi];
+                                let rel = sub(p2, ap.mouth_center);
+                                let s_v = ap.s_mouth + crate::geom2d::dot(rel, ap.t_along);
+                                let u_v = crate::geom2d::dot(rel, ap.n_lat);
+                                let g_dist = if !curbed_fillet_polylines.is_empty() {
+                                    min_dist_to_curbed_fillets(p2).min(4.0) as f32
+                                } else {
+                                    -1.0
+                                };
+                                let mut sem = VertexSemantics {
+                                    surface_kind: SurfaceKind::Asphalt as u8,
+                                    material_id: material_id_for(SurfaceKind::Asphalt),
+                                    lane_id: 1,
+                                    uv: [s_v as f32, u_v as f32],
+                                    wheel_path_coord: -2.0,
+                                    stop_line_dist_m: 0.0,
+                                    gutter_dist_m: g_dist,
+                                    wear_seed: ap.wear_seed,
+                                    flags: ap_flags,
+                                };
+                                stamp_paving(&mut sem, SurfaceKind::Asphalt, ap.paving);
+                                sem
+                            });
+                            b.push_tri(pts, ap_rgba, SurfaceKind::Asphalt, sems);
+                        }
+                    }
+                }
             }
         }
 

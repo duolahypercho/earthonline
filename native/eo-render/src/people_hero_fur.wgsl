@@ -133,7 +133,7 @@ fn hero_fur_vs(
     let drape = comb_dir - nrm * dot(comb_dir, nrm);
     let world_s = world + nrm * (fur_len * shell_t) + drape * (fur_len * shell_t * shell_t * 0.85);
 
-    out.clip = hframe.view_proj * vec4<f32>(world_s, 1.0);
+    out.clip = zstab_project(world_s, hframe.view_proj, look.view_proj_rel, hframe.cam_pos.xyz, false, 8u, 0u);
     out.world_shell = vec4<f32>(world_s, shell_t);
     out.normal_pad = vec4<f32>(nrm, 0.0);
     out.fur_w = vec4<f32>(peach_w, 0.0, wool_w, fine_w);

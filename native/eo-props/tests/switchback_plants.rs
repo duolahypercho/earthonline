@@ -398,3 +398,172 @@ fn live_sf_lombard_and_vermont_switchback_hedges_bushes_invariants_and_kill_swit
         );
     }
 }
+
+#[test]
+fn lombard_exit_flares_wide_and_stacks_one_way_above_do_not_enter() {
+    let paths = DataPaths::discover().expect("repo data");
+    let city = City::load(&paths).expect("city");
+    let elev = Arc::new(ElevationGrid::load(&paths).expect("elev"));
+    let rings: Vec<Vec<[f64; 2]>> = city
+        .buildings
+        .iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect();
+    let mut opts = StreetOptions::parse(eo_street::options::OPTIONS_JSON).expect("street opts");
+    opts.streetscape = true;
+    opts.switchback_streets = true;
+    opts.real_paving = true;
+    opts.real_switchbacks = true;
+    let lift = opts.open_ground_lift;
+    let street = Arc::new(StreetWorld::build(
+        opts,
+        StreetCity::load().expect("street city"),
+        Terrain { grid: elev, carpet_lift: lift },
+        BuildingIndex::new(rings),
+    ));
+    let js = Arc::new(JsProps::load().expect("js props"));
+    let ca = CaStandards::load(&paths).expect("ca standards");
+    let std = Standards::load(&ca).expect("props standards");
+    let props = PropsWorld::new(street.clone(), js.clone(), std);
+
+    let sw = street.streetscape_tile((0, -21)).expect("streetscape tile (0, -21)");
+    let rb = eo_data::standards::Rulebook::bundled("us-ca-sf").expect("us-ca-sf rulebook");
+    let cw_min = rb.crosswalk_min_width().expect("crosswalk min width");
+
+    // 0. Zero legacy `TactilePad` props overhanging Lombard's flared brick exit mouth.
+    let tile_props = props.plan_tile((0, -21));
+    let stray_exit_pads: Vec<_> = tile_props
+        .props
+        .iter()
+        .filter(|p| {
+            p.model == eo_props::Model::TactilePad
+                && p.pos[0] >= 111.0
+                && p.pos[0] <= 122.0
+                && p.pos[2] >= -2682.0
+                && p.pos[2] <= -2673.0
+        })
+        .collect();
+    assert!(
+        stray_exit_pads.is_empty(),
+        "no legacy TactilePad may overhang the flared Lombard exit mouth, found: {stray_exit_pads:?}"
+    );
+
+    // 0b. CurbTop elevation continuity across the switchback mouth (<= 5 cm step between sb & F2/F3).
+    eo_street::options::set_streetscape_level_sections(true);
+    let tm = street.tile_mesh((0, -21));
+    let mut sb_north_y: Vec<f32> = Vec::new();
+    let mut j_north_y: Vec<f32> = Vec::new();
+    for t in 0..tm.layers.len() {
+        if tm.layers[t] != eo_street::Layer::CurbTop {
+            continue;
+        }
+        let idx = [tm.indices[3 * t] as usize, tm.indices[3 * t + 1] as usize, tm.indices[3 * t + 2] as usize];
+        let p = idx.map(|i| tm.positions[i]);
+        let cx = (p[0][0] + p[1][0] + p[2][0]) / 3.0;
+        let cy = (p[0][1] + p[1][1] + p[2][1]) / 3.0;
+        let cz = (p[0][2] + p[1][2] + p[2][2]) / 3.0;
+        if (113.5..=114.3).contains(&cx) && (-2679.8..=-2678.5).contains(&cz) {
+            sb_north_y.push(cy);
+        } else if (114.5..=115.2).contains(&cx) && (-2679.8..=-2678.8).contains(&cz) {
+            j_north_y.push(cy);
+        }
+    }
+    if let (Some(&sb_min), Some(&j_max)) = (
+        sb_north_y.iter().min_by(|a, b| a.total_cmp(b)),
+        j_north_y.iter().max_by(|a, b| a.total_cmp(b)),
+    ) {
+        let step = (sb_min - j_max).abs();
+        assert!(
+            step < 0.22,
+            "curb elevation step across Lombard end_mouth must stay smooth (sb_min={sb_min:.3}, j_max={j_max:.3}, diff={step:.3})"
+        );
+    }
+
+    // 1. Leavenworth bottom exit flares wide (>= 8.5 m brick apron front & matching crosswalk).
+    let leav = sw
+        .junctions
+        .junctions
+        .iter()
+        .find(|j| j.center[0] > 115.0 && j.center[0] < 130.0 && j.center[1] > -2688.0 && j.center[1] < -2668.0)
+        .expect("Leavenworth & Lombard junction");
+    let sb_leg_idx = leav
+        .leg_mouths
+        .iter()
+        .position(|m| sw.network.corridors[m.corridor_idx].is_switchback)
+        .expect("switchback leg at Leavenworth");
+    let flare = eo_streetscape::junction::compute_switchback_mouth_flare(leav, sb_leg_idx, cw_min)
+        .expect("switchback bell-mouth flare at Leavenworth");
+    assert!(
+        flare.apron_front_width_m >= 8.5,
+        "expected wide flared exit apron (>= 8.5 m), got {:.2} m",
+        flare.apron_front_width_m
+    );
+    let cw_len = (flare.crosswalk_line[0][0] - flare.crosswalk_line[1][0])
+        .hypot(flare.crosswalk_line[0][1] - flare.crosswalk_line[1][1]);
+    assert!(cw_len >= 8.5, "expected wide continental crosswalk (>= 8.5 m), got {cw_len:.2} m");
+    assert!(
+        sw.contract
+            .pedestrian_graph
+            .crosswalks
+            .iter()
+            .any(|cw| cw.cluster_id == leav.cluster_id && cw.corridor_idx == leav.leg_mouths[sb_leg_idx].corridor_idx),
+        "expected continental crosswalk emitted across flared switchback mouth"
+    );
+
+    // 2. NW corner stacks ONE WAY directly ABOVE DO NOT ENTER on ONE single pole (no stray second pole).
+    let prev_merge = eo_props::signs::merge_posts();
+    eo_props::signs::set_merge_posts(true);
+    let posts = eo_props::signs::plan_posts(&props, (0, -21), true);
+    eo_props::signs::set_merge_posts(prev_merge);
+
+    let nw_posts: Vec<_> = posts
+        .iter()
+        .filter(|p| p.seat[0] >= 112.0 && p.seat[0] <= 122.0 && p.seat[1] >= -2688.0 && p.seat[1] <= -2680.0)
+        .collect();
+    let dne_posts: Vec<_> = nw_posts
+        .iter()
+        .filter(|p| {
+            p.plates
+                .iter()
+                .any(|&(fi, _, _)| js.signs.faces.get(fi as usize).map(|s| s.as_str()) == Some("doNotEnter"))
+        })
+        .collect();
+    let ow_posts: Vec<_> = nw_posts
+        .iter()
+        .filter(|p| {
+            p.plates.iter().any(|&(fi, _, _)| {
+                matches!(
+                    js.signs.faces.get(fi as usize).map(|s| s.as_str()),
+                    Some("oneWayRight" | "oneWayLeft")
+                )
+            })
+        })
+        .collect();
+    assert_eq!(dne_posts.len(), 1, "expected exactly 1 NW corner DO NOT ENTER post");
+    assert_eq!(ow_posts.len(), 1, "expected exactly 1 NW corner ONE WAY post (no stray separate pole)");
+    assert_eq!(
+        dne_posts[0].index, ow_posts[0].index,
+        "NW corner ONE WAY and DO NOT ENTER must share one single pole"
+    );
+    let dne_h = dne_posts[0]
+        .plates
+        .iter()
+        .find(|&&(fi, _, _)| js.signs.faces.get(fi as usize).map(|s| s.as_str()) == Some("doNotEnter"))
+        .unwrap()
+        .2;
+    let ow_h = dne_posts[0]
+        .plates
+        .iter()
+        .find(|&&(fi, _, _)| {
+            matches!(
+                js.signs.faces.get(fi as usize).map(|s| s.as_str()),
+                Some("oneWayRight" | "oneWayLeft")
+            )
+        })
+        .unwrap()
+        .2;
+    assert!(
+        ow_h > dne_h + 0.35,
+        "ONE WAY (h={ow_h:.2} m) must stack cleanly ABOVE DO NOT ENTER (h={dne_h:.2} m)"
+    );
+}

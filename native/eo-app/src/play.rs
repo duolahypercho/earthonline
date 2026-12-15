@@ -1921,6 +1921,7 @@ fn play_look_defaults_with(
     a.look.sky.motion_vectors = query("--motion-vectors", "--no-motion-vectors", None);
     a.look.aniso_16x = query("--aniso-16x", "--no-aniso-16x", None);
     a.look.procedural_aa = query("--procedural-aa", "--no-procedural-aa", None);
+    a.look.z_stabilize = query("--z-stabilize", "--no-z-stabilize", None);
     // 10c. Hardware RT glass reflections and Stage 2 Hybrid 3D rooms
     // (on in --play / --play-look; off in plain/tier runs; every switch individually toggleable).
     let glass_rt = query("--glass-rt", "--no-glass-rt", None);

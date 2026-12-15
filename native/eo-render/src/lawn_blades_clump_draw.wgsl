@@ -433,7 +433,7 @@ fn lawn_vs(
     let sun_lean_dot = dot(lean_dir, sun_l);
 
     var out: LbOut;
-    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
     out.world = world;
     out.n_terr = n_terr;
     out.n_blade = n_face;

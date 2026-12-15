@@ -63,7 +63,7 @@ fn agent_vs(
     // GENERATED_EXPRESSION
     let pose = ag_pose(ag_visible[inst], bind_pos, nrm, joints, weights, tag);
     var out: AgOut;
-    out.clip = frame.view_proj * vec4<f32>(pose.world, 1.0);
+    out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
     out.world = pose.world;
     out.normal = pose.normal;
     out.uv = uv;

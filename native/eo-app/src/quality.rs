@@ -658,6 +658,7 @@ pub struct Switches {
     motion_vectors: Option<bool>,
     aniso_16x: Option<bool>,
     procedural_aa: Option<bool>,
+    z_stabilize: Option<bool>,
     // a shadow switch a tier sets (each wins over the tier).
     shadow_slope_bias: Option<bool>,
     // surface weathering (`--grime [1|2]`, `--no-grime`; wins over the tier).
@@ -1277,6 +1278,10 @@ impl Switches {
                 self.procedural_aa = Some(flag == "--procedural-aa");
                 0
             }
+            "--z-stabilize" | "--no-z-stabilize" => {
+                self.z_stabilize = Some(flag == "--z-stabilize");
+                0
+            }
             "--taa-polish" | "--no-taa-polish" => {
                 self.taa_polish = Some(flag == "--taa-polish");
                 0
@@ -1806,6 +1811,9 @@ impl Switches {
         if let Some(v) = self.procedural_aa.or(t.procedural_aa) {
             a.look.procedural_aa = v;
         }
+        if let Some(v) = self.z_stabilize {
+            a.look.z_stabilize = v;
+        }
         if let Some(v) = self.taa_polish.or(sky_t(t.taa_polish)) {
             a.look.sky.taa_polish = v;
         }
@@ -1984,6 +1992,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("cmaa2".into(), args.look.sky.cmaa2.into());
         m.insert("aniso_16x".into(), args.look.aniso_16x.into());
         m.insert("procedural_aa".into(), args.look.procedural_aa.into());
+        m.insert("z_stabilize".into(), args.look.z_stabilize.into());
         m.insert("taa_polish".into(), args.look.sky.taa_polish.into());
         m.insert("render_scale".into(), args.look.sky.render_scale.into());
         m.insert("drs_target_fps".into(), args.look.sky.drs_target_fps.into());
@@ -3794,6 +3803,7 @@ mod tests {
             "--connect", "local", "--taa", "--no-taa", "--tsr", "--no-tsr",
             "--cmaa2", "--no-cmaa2", "--aniso-16x", "--no-aniso-16x",
             "--procedural-aa", "--no-procedural-aa",
+            "--z-stabilize", "--no-z-stabilize",
             "--taa-polish", "--no-taa-polish",
             "--render-scale", "1.5", "--taau", "--no-taau", "--ssaa", "1.5", "--no-ssaa",
             "--dynamic-res", "90", "--no-dynamic-res", "--drs-min", "0.60",
@@ -3858,6 +3868,23 @@ mod tests {
         assert!(paa.look.procedural_aa);
         paa.look.procedural_aa = false;
         assert!(same(&paa, &parse(&["--bench"])));
+
+        // --z-stabilize is ON by default across every mode and every quality tier (never turned off by any quality);
+        // --no-z-stabilize kills it cleanly anywhere.
+        for line in [&[][..], &["--bench"], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
+            let a = parse(line);
+            assert!(a.look.z_stabilize, "{line:?}");
+            assert_eq!(lighting_json(&a)["z_stabilize"].as_bool(), Some(true));
+        }
+        for line in [&["--no-z-stabilize"][..], &["--no-z-stabilize", "--quality", "low"], &["--no-z-stabilize", "--quality", "hyper"], &["--play-look", "--no-z-stabilize"]] {
+            let a = parse(line);
+            assert!(!a.look.z_stabilize, "{line:?}");
+            assert_eq!(lighting_json(&a)["z_stabilize"].as_bool(), Some(false));
+        }
+        let mut zs_off = parse(&["--bench", "--no-z-stabilize"]);
+        assert!(!zs_off.look.z_stabilize);
+        zs_off.look.z_stabilize = true;
+        assert!(same(&zs_off, &parse(&["--bench"])));
     }
 
     #[test]
