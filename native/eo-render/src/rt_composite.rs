@@ -1370,6 +1370,41 @@ fn check_lake(@builtin(global_invocation_id) id: vec3u) {
         assert_eq!(got, [red, red, none, middle, middle, none, blue, blue, none]);
     }
 
+    #[test]
+    fn restir_gpu_keeps_single_dim_taps_and_ignores_inactive_texels() {
+        // Inject one lit texel into an otherwise black, valid DI buffer. The
+        // last row/column of a larger allocation can still hold stale light.
+        let shader = crate::wgsl!("rt_composite.wgsl");
+        let start = shader.find("fn rc_di_has_light(").unwrap();
+        let end = shader.find("fn rc_upsample_restir(").unwrap();
+        let body = shader[start..end].replace("textureLoad(rc_restir_di, ", "read_di(");
+        let mut src = String::from(r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+var<private> lit: vec2i;
+fn read_di(q: vec2i, level: i32) -> vec4f {
+    return vec4f(0., 0., select(0., 0.0001, all(q == lit)), 1.);
+}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    lit = vec2i(i32(id.x % 3u), i32(id.x / 3u));
+    let size = vec2i(2);
+    results[2u * id.x] = select(vec4f(0.), vec4f(1.), vec4<bool>(
+        rc_di_has_light(vec2i(1, 1), size), rc_di_has_light(vec2i(2, 1), size),
+        rc_di_has_light(vec2i(1, 2), size), rc_di_has_light(vec2i(2, 2), size)));
+    results[2u * id.x + 1u] = vec4f(0.);
+}
+"#);
+        src.push_str(&body);
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 9, 1) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            for (j, &got) in row[..4].iter().enumerate() {
+                let inside = (j % 2..2).contains(&(i % 3)) && (j / 2..2).contains(&(i / 3));
+                assert_eq!(got, u8::from(inside) as f32, "light {i}, pixel {j}");
+            }
+        }
+    }
+
     /// (`--path-trace`) The path tracer's composite (`// sf:PATH_TRACE`) is compiled in only with
     /// its switch: without it the composite is the one-bounce GI's; with it (alone or beside
     /// `--rt-gi`) the composite and the city's G-buffer validate.

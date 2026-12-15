@@ -1839,23 +1839,23 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
                 sn_rgb = rs_photo_sky(sn_rgb, ray);
             }
             // Jitter-aligned Blackman-Harris kernel weight in render-pixel coordinates.
-            let q_pos = vec2<f32>(q) + 0.5 - jit_px;
-            let delta = q_pos - scene_f;
-            let w_bh = exp(-2.29 * dot(delta, delta));
-            var dw = 1.0;
-            if ((dn > 0.0) != (d > 0.0)) {
-                dw = 0.08;
-            } else if (d > 0.0 && dn > 0.0) {
-                let rel_d = abs(dn - d) / max(max(dn, d), 1e-5);
-                dw = exp(-rel_d * 6.0);
-            }
+            // Native TSR needs the neighborhood moments below, but only
+            // upscaling consumes the spatial/depth weights and confidence.
             if (taau_on) {
+                let q_pos = vec2<f32>(q) + 0.5 - jit_px;
+                let delta = q_pos - scene_f;
+                let w_bh = exp(-2.29 * dot(delta, delta));
+                var dw = 1.0;
+                if ((dn > 0.0) != (d > 0.0)) {
+                    dw = 0.08;
+                } else if (d > 0.0 && dn > 0.0) {
+                    let rel_d = abs(dn - d) / max(max(dn, d), 1e-5);
+                    dw = exp(-rel_d * 6.0);
+                }
                 let w_k = w_bh * dw / (1.0 + max(lk_luma(sn_rgb), 0.0));
                 u_acc = u_acc + sn_rgb * w_k;
                 u_w = u_w + w_k;
                 w_center = max(w_center, w_bh * select(0.25, 1.0, dw > 0.5));
-            } else if (ox == 0 && oy == 0) {
-                w_center = w_bh;
             }
             let s = rs_ycocg(rs_tm(sn_rgb + lit));
             m1 = m1 + s;

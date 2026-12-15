@@ -352,6 +352,17 @@ fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd:
 }
 // sf:RESTIR_DI+
 
+// All accepted taps, including the nearest fallback, are within this footprint.
+// Clamp to the active rectangle, which can be smaller than the allocated texture.
+fn rc_di_has_light(p: vec2i, size: vec2i) -> bool {
+    let hi = size - 1;
+    let q = min(p / 2, hi);
+    let q1 = min(q + 1, hi);
+    let top = max(textureLoad(rc_restir_di, q, 0).rgb, textureLoad(rc_restir_di, vec2i(q1.x, q.y), 0).rgb);
+    let bottom = max(textureLoad(rc_restir_di, q1, 0).rgb, textureLoad(rc_restir_di, vec2i(q.x, q1.y), 0).rgb);
+    return any(max(top, bottom) > vec3f(0.));
+}
+
 // Joint-bilateral depth + normal upsample for half-resolution ReSTIR DI shadowed local-light
 // diffuse irradiance (`rc_restir_di`). Matches `restir_di.wgsl`'s `fp = q * 2` sample grid and
 // rejects depth/normal discontinuities so shadowed light never leaks across walls or corners.
@@ -485,6 +496,12 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:end
     var add = vec3<f32>(0.0);
     var dbg = vec3<f32>(0.0);
+    // The regular pass adds RGB with zero alpha. Only the replacing debug
+    // pipeline needs coverage even for a term whose contribution is zero.
+    var debug_view = rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5;
+// sf:RADIANCE_CACHE+
+    debug_view = debug_view || rc_view.shadow_dbg.w > 0.5;
+// sf:end
     var any_term = false;
     var rt_gi_applied = false;
 // sf:SURFACE_LIGHTING+
@@ -494,10 +511,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:PATH_TRACE+
     if (rc_view.misc.x > 1.5) {
         let fade = (1.0 - lk_smooth(rc_view.gi.z, rc_view.gi.w, vd)) * rc_view.gi.y;
-        let n_pt = normalize(gn.xyz * 2.0 - 1.0);
-        let p0_pt = w4.xyz / w4.w;
-        let s = rc_upsample_pt(rc_gi, rc_gi_z, p, vd, p0_pt, n_pt);
-        if (fade > 0.0 && s.w > 0.0) {
+        var s = rc_value(vec4f(0.), 0.);
+        if (fade > 0.0) {
+            s = rc_upsample_pt(rc_gi, rc_gi_z, p, vd, w4.xyz / w4.w, n_up);
+        }
+        if (s.w > 0.0) {
             // Drive indirect diffuse from traced multi-bounce irradiance `s.v.rgb` plus
             // sky-occluded SH fill (no unoccluded `look.ambient` floor washing out deep
             // recesses), and preserve full-res 1080p contact AO for photorealistic grounding.
@@ -508,9 +526,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let gb_rgb = gb.rgb * select(1.0, 1.0 / 3.0, pt_compact);
             let env_i_pt = select(ga.a, textureLoad(rc_gb_d, p, 0).a * 4.0, pt_compact);
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
-            var e = s.v.rgb + rc_sh(n_pt) * env_i_pt * (sky_vis * 0.65);
+            var e = s.v.rgb + rc_sh(n_up) * env_i_pt * (sky_vis * 0.65);
 // sf:PATH_TRACE&UNDERWATER_GI_ATTEN+
-            e = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_pt, e, in_box);
+            e = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_up, e, in_box);
 // sf:PATH_TRACE&SURFACE_LIGHTING+
             broad = vec4f(e / LK_PI, s.w);
 // sf:PATH_TRACE+
@@ -548,7 +566,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         if (s.w > 0.0) {
             let ga = textureLoad(rc_gb_a, p, 0);
             let gb = textureLoad(rc_gb_b, p, 0);
-            let n = normalize(gn.xyz * 2.0 - 1.0);
+            let n = n_up;
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
 // sf:SURFACE_LIGHTING+
             // The unresolved sky remains hemispherical. The second depth channel
@@ -693,7 +711,15 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         }
 // sf:end
         var s = rc_value(vec4<f32>(0.0), 0.0);
-        if (fade > 0.0 && !rc_skip_refl) {
+        var read_trace = fade > 0.0 && !rc_skip_refl;
+// sf:SURFACE_LIGHTING+
+        // At the fully broad end of the lobe the trace has exactly zero
+        // weight. Keep the hemisphere replacement below and all debug views.
+        if (read_trace && !is_glass && rc_view.misc.y > 1.0 && !debug_view) {
+            read_trace = textureLoad(rc_gb_c, p, 0).a < max(1e-5, rc_view.misc.y - 1.);
+        }
+// sf:end
+        if (read_trace) {
             if (is_glass) {
                 let gv = textureLoad(rc_glass_refl, p, 0);
                 s = rc_value(gv, select(0.0, 1.0, gv.a >= 0.0));
@@ -771,10 +797,13 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
     if (rc_view.shadow.x > 0.5) {
         let fade = (1.0 - lk_smooth(rc_view.shadow.z, rc_view.shadow.w, vd)) * rc_view.shadow.y;
-        if (fade > 0.0) {
-        let s = rc_upsample_shadow(rc_shadow, rc_shadow_z, p, vd, n_up);
+        let gk = textureLoad(rc_gb_k, p, 0);
+        let sun_unshad = max(gk.rgb, vec3<f32>(0.0));
+        var s = rc_value(vec4f(0.), 0.);
+        if (fade > 0.0 && (debug_view || any(sun_unshad > vec3f(0.)))) {
+            s = rc_upsample_shadow(rc_shadow, rc_shadow_z, p, vd, n_up);
+        }
         if (s.w > 0.0) {
-            let gk = textureLoad(rc_gb_k, p, 0);
             let vis_raw = clamp(s.v.r, 0.0, 1.0);
             let vis_rt_opaque = mix(1.0, vis_raw, clamp(look.key_dir.w, 0.0, 1.0));
             let vis_csm = clamp(gk.a, 0.0, 1.0);
@@ -798,7 +827,6 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // its stand-in) would otherwise lose its leaf shadow to full sun.
             vis_rt = min(vis_rt, vis_csm);
 // sf:end
-            let sun_unshad = max(gk.rgb, vec3<f32>(0.0));
             add = add + fade * sun_unshad * (vis_rt - vis_csm);
             if (rc_view.shadow_dbg.x > 0.5) {
                 if (rc_view.shadow_dbg.x > 3.5) {
@@ -812,7 +840,6 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                 }
             }
             any_term = true;
-        }
         }
     }
 // sf:PT_RESTIR_DI+
@@ -831,7 +858,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
 // sf:end
 // sf:RESTIR_DI+
-    if (rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA) {
+    var sample_di = rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA;
+    if (sample_di && !debug_view) {
+        sample_di = rc_view.restir.y != 0. && rc_di_has_light(p, vec2i(rc_view.size.xy));
+    }
+    if (sample_di) {
         let rdi_s = rc_upsample_restir(p, vd, n_up);
         if (rdi_s.w > 0.0) {
             let gb_rdi = textureLoad(rc_gb_b, p, 0);
@@ -848,11 +879,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         discard;
     }
     var out: RcOut;
-// sf:RADIANCE_CACHE-
-    if (rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5) {
-// sf:RADIANCE_CACHE+
-    if (rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5 || rc_view.shadow_dbg.w > 0.5) {
-// sf:end
+    if (debug_view) {
         // the debug views (the replacing pipeline).
         out.color = vec4<f32>(dbg, 1.0);
         return out;
