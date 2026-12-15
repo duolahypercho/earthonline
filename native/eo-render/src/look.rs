@@ -1316,7 +1316,8 @@ pub const LX_BIT_SMOOTH_TIME: u32 = 1 << 7;
 /// Rows 16..24 carry frame-constant ambient occluder/soffit/lobe terms precomputed
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
 /// Rows 24..26 carry the unified camera-local liquid simulation window and parameters.
-pub const LX_LEN: usize = 26;
+/// Rows 26..32 carry conservative world bounds for the active interior volumes.
+pub const LX_LEN: usize = 32;
 /// row 24: unified liquid simulation window `(origin_x, origin_z, inv_size_m, sea_level_y)`.
 pub const LX_LIQUID_0: usize = 24;
 /// row 25: unified liquid simulation params `(grid_cells, cell_m, coastal_mode, active)`.
@@ -1868,7 +1869,7 @@ pub struct LookGpu {
     interior_volumes: Mutex<Vec<crate::interior_volumes::InteriorVolume>>,
     /// Bitmask of explicit `interior_volumes` currently compacted in `interior_volumes_buf`
     /// (`None` until first update or after `set_interior_volumes`).
-    interior_volumes_active_mask: Mutex<Option<u64>>,
+    interior_volumes_active_mask: Mutex<Option<(u64, crate::interior_volumes::InteriorBounds)>>,
     /// Tracks whether `interior_enclosure` was auto-mirrored into `interior_volumes_buf[0]`.
     interior_enclosure_synced: Mutex<Option<InteriorEnclosure>>,
     /// World position and emitting radius of the furnished house pendant.
@@ -8166,7 +8167,6 @@ impl LookGpu {
                 let planes = crate::frustum_planes(cam.view_proj());
                 let eye = cam.eye;
                 let mut mask: u64 = 0;
-                let mut active: Vec<crate::interior_volumes::InteriorVolume> = Vec::with_capacity(explicit.len());
                 for (i, v) in explicit.iter().enumerate() {
                     let [ox, oz, w, d] = v.origin_extent;
                     let [ax, az, bx, bz] = v.inv_basis;
@@ -8206,17 +8206,20 @@ impl LookGpu {
                     });
                     if in_frustum {
                         mask |= 1u64 << i;
-                        active.push(*v);
                     }
                 }
                 let mut prev = self.interior_volumes_active_mask.lock().unwrap();
-                if *prev != Some(mask) {
+                if prev.as_ref().map(|p| p.0) != Some(mask) {
+                    let active: Vec<_> = explicit.iter().enumerate()
+                        .filter_map(|(i, v)| (mask & (1u64 << i) != 0).then_some(*v))
+                        .collect();
                     if !active.is_empty() {
                         queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(&active));
                     }
-                    *prev = Some(mask);
+                    *prev = Some((mask, crate::interior_volumes::interior_bounds(&active)));
                 }
-                active.len().min(crate::interior_volumes::MAX_INTERIOR_VOLUMES)
+                u.lx[26..32].copy_from_slice(&prev.as_ref().unwrap().1);
+                mask.count_ones() as usize
             } else if let Some(enc) = self.interior_enclosure {
                 let mut synced = self.interior_enclosure_synced.lock().unwrap();
                 if *synced != Some(enc) {

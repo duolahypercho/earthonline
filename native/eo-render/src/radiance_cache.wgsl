@@ -295,7 +295,7 @@ fn rc_trace(
     let out_idx = slot * rays_per_probe + ray_idx;
 
     // Single BVH traversal with early backface exit for zero-leak probe relocation.
-    let h = rt_hit_ex(o, d, 0.0, max_reach, true);
+    let h = rt_hit_ex(o, d, 0.0, max_reach, true, 0.0);
     if (h.hit && (h.flags & RT_HF_BACKFACE) != 0u) {
         // Backface hit: write zero radiance and negative distance for probe relocation.
         rc_ray_scratch[out_idx] = vec4<f32>(0.0, 0.0, 0.0, -max(h.t, 1e-4));

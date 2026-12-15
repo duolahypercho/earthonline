@@ -747,6 +747,68 @@ mod tests {
         assert!(c.max_rough > 0.0 && c.max_rough <= 1.0 && c.clamp > 0.0);
     }
 
+    // Exercise the production retry loop with deterministic intersections. The
+    // query returns no surface data for distance-only hits, just as rt_hit_ex does.
+    #[test]
+    fn glass_retry_gpu_preserves_the_first_accepted_surface_and_shades_the_final_hit() {
+        let shader = crate::look::with_shader_features(crate::look::ShaderFeatures::NONE, shader_source);
+        let mut src = String::new();
+        for name in ["struct RtHit {", "fn rr_glass_hit("] {
+            let body = &shader[shader.find(name).unwrap()..];
+            src.push_str(&body[..body.find("\n}").unwrap() + 2]);
+            src.push('\n');
+        }
+        src += r#"
+var<private> distances: vec4f;
+var<private> normal: vec3f;
+var<private> starts: vec4f;
+var<private> queries: u32;
+fn rt_hit_ex(o: vec3f, d: vec3f, tmin: f32, tmax: f32, stop_on_bf: bool, cutoff: f32) -> RtHit {
+    var h: RtHit;
+    starts[queries] = tmin;
+    h.t = distances[queries];
+    queries++;
+    h.hit = h.t < tmax;
+    if (h.hit && h.t >= cutoff) {
+        h.n = normal;
+        h.albedo = vec3f(1.);
+    }
+    return h;
+}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let n = vec3f(0., 0., 1.);
+    normal = n;
+    distances = vec4f(0.10, 0.20, 0.30, 0.40);
+    var reach = 100.;
+    if (id.x >= 1u && id.x <= 3u) {
+        distances = vec4f(0.24, 0.45, 0.60, 0.75);
+        if (id.x == 1u) { normal = vec3f(0., 1., 0.); }
+        if (id.x == 2u) { normal = vec3f(1., 0., 0.); }
+    }
+    if (id.x == 4u) { reach = 0.13; }
+    if (id.x == 5u) { reach = 0.08; }
+    let h = rr_glass_hit(vec3f(0.), n, vec3f(0.), n, select(3., 40., id.x == 0u), reach);
+    results[id.x * 2u] = vec4f(select(0., 1., h.hit), h.t, h.albedo.r, f32(queries));
+    results[id.x * 2u + 1u] = starts;
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 6, 1) else { return };
+        // Four nearby hits still shade the fourth. A lintel at its exact cutoff
+        // survives, while a side jamb or parallel pane there needs another ray.
+        for (i, (distance, count)) in [(0.40, 4.), (0.24, 1.), (0.45, 2.), (0.45, 2.)].into_iter().enumerate() {
+            assert_eq!(rows[i][..4], [1., distance, 1., count], "case {i}");
+        }
+        for (got, expected) in rows[0][4..].iter().zip([0.05, 0.16, 0.26, 0.36]) {
+            assert!((got - expected).abs() < 1e-6, "retry origins {:?}", rows[0]);
+        }
+        // Exhaustion after a rejected hit and an immediate miss each end the trace.
+        for row in &rows[4..] {
+            assert_eq!([row[0], row[3]], [0., 1.]);
+        }
+    }
+
     #[test]
     fn glass_trace_and_skyline_handoff_validate_across_feature_variants() {
         for (rt_refine, cinematic_reflections, wave_optics, photoreal) in [
