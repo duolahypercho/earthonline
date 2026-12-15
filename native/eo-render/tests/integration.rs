@@ -48,6 +48,8 @@ mod props;
 mod props_mesh_budget;
 mod dynamic_light;
 mod enclosed_light;
+#[cfg(target_os = "macos")]
+mod metal_bindings;
 mod metal_panel;
 mod rt_gi;
 mod rt_spike;

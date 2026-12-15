@@ -1278,6 +1278,9 @@ impl crate::Device for super::Device {
                 }
             }
 
+            if bg.counters.iter().any(|stage| stage.buffers > 1) {
+                bg.buffer_batch = super::BufferBatch::new(&bg.buffers);
+            }
             self.counters.bind_groups.add(1);
 
             Ok(bg)

@@ -1084,10 +1084,44 @@ impl Default for UseResourceInfo {
     }
 }
 
+/// The range setters in Metal take parallel arrays of buffer pointers and
+/// offsets. Prepare them once for immutable bindings, in the same stage
+/// order as `BindGroup::buffers`. The bind group owns the resources as usual.
+#[derive(Debug)]
+struct BufferBatch {
+    buffers: Vec<NonNull<ProtocolObject<dyn MTLBuffer>>>,
+    offsets: Vec<usize>,
+}
+
+impl BufferBatch {
+    fn new(bindings: &[BufferLikeResource]) -> Option<Self> {
+        let mut buffers = Vec::with_capacity(bindings.len());
+        let mut offsets = Vec::with_capacity(bindings.len());
+        for resource in bindings {
+            let (buffer, offset) = match *resource {
+                BufferLikeResource::Buffer {
+                    ptr,
+                    offset,
+                    dynamic_index: None,
+                    ..
+                } => (ptr, offset as usize),
+                BufferLikeResource::StorageBindingArray { ptr, .. } => (ptr, 0),
+                // Keep per-binding encoding for dynamic offsets and acceleration
+                // structures. The latter share slots but need a different setter.
+                _ => return None,
+            };
+            buffers.push(buffer);
+            offsets.push(offset);
+        }
+        Some(Self { buffers, offsets })
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct BindGroup {
     counters: MultiStageResourceCounters,
     buffers: Vec<BufferLikeResource>,
+    buffer_batch: Option<BufferBatch>,
     samplers: Vec<NonNull<ProtocolObject<dyn MTLSamplerState>>>,
     textures: Vec<NonNull<ProtocolObject<dyn MTLTexture>>>,
 
