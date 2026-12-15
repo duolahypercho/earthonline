@@ -481,6 +481,7 @@ mod gpu {
             eprintln!("metalfx {label}: mean_luma={mean_luma:.4}, max_r={max_r:.3}, non_finite=0, gpu={gpu_ms:.3}ms");
         }
 
+        assert_eq!(pass.cmd_errors(), 0, "unexpected Metal command buffer error during resolution test");
         let err = pollster::block_on(scope.pop());
         assert!(err.is_none(), "wgpu validation error during resolution test: {err:?}");
     }
@@ -579,6 +580,7 @@ mod gpu {
                     }
                 }
             }
+            assert_eq!(pass.cmd_errors(), 0, "unexpected Metal command buffer error during raw MV test");
             ((sq_all / cnt_all as f64).sqrt(), (sq_wake / cnt_wake as f64).sqrt())
         };
 
@@ -681,6 +683,7 @@ mod gpu {
                     }
                 }
             }
+            assert_eq!(pass.cmd_errors(), 0, "unexpected Metal command buffer error during raw MV test");
             ((sq_all / cnt_all as f64).sqrt(), (sq_wake / cnt_wake as f64).sqrt())
         };
 
@@ -819,6 +822,7 @@ mod gpu {
                     cnt += 1;
                 }
             }
+            assert_eq!(pass.cmd_errors(), 0, "unexpected Metal command buffer error during jitter test");
             (sq / cnt as f64).sqrt()
         };
 
@@ -912,6 +916,7 @@ mod gpu {
         let mean_r: f64 = out_px.iter().map(|p| p[0] as f64).sum::<f64>() / out_px.len() as f64;
         assert!(mean_r > 0.4 && mean_r < 0.9, "unexpected DRS output mean_r={mean_r:.4}");
 
+        assert_eq!(pass.cmd_errors(), 0, "unexpected Metal command buffer error during DRS test");
         let err = pollster::block_on(scope.pop());
         assert!(err.is_none(), "wgpu validation error during DRS test: {err:?}");
     }
@@ -951,5 +956,101 @@ mod gpu {
 
         let err = pollster::block_on(scope.pop());
         assert!(err.is_none(), "wgpu validation error during SSAA guard test: {err:?}");
+    }
+
+    #[test]
+    fn metalfx_gpu_150_frame_burst_4k67_and_drs() {
+        let ctx = ctx();
+        if !metalfx::supports_device(&ctx.device) {
+            eprintln!("skipping: adapter does not support MTLFXTemporalScaler");
+            return;
+        }
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let dw = DepthWriter::new(&ctx.device);
+
+        // Regression test for defect #123: sustained >= 150-frame unpaced bursts across 1080p
+        // native, 1080p DRS (via `encode_buffered`), and 4K 67% (`2572x1448 -> 3840x2160`)
+        // exceeding Apple Silicon's 128-slot ANE ring with zero `(0,0,0,0)` frames and zero
+        // `ANERegion.mm` / `MTLCommandBufferStatusError` faults.
+        for &(label, alloc, out_sz, drs, buffered) in &[
+            ("1080p-native-160", (1920u32, 1080u32), (1920u32, 1080u32), false, false),
+            ("1080p-drs-buffered-160", (1920u32, 1080u32), (1920u32, 1080u32), true, true),
+            ("4k67-unpaced-160", (2572u32, 1448u32), (3840u32, 2160u32), false, false),
+        ] {
+            let pass = MetalFxPass::new(&ctx.device);
+            let (look_buf, sky_buf) = make_look_sky_bufs(&ctx.device);
+            let cam = Camera::new(Vec3::new(0.0, 20.0, 0.0), 0.0, 0.0, out_sz.0 as f32 / out_sz.1 as f32);
+            write_look_sky(&ctx.queue, &look_buf, &sky_buf, &cam, &cam);
+
+            let in_u = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            let out_u = wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC;
+            let (col_t, col_v) = make_tex(&ctx.device, "b-col", alloc, wgpu::TextureFormat::Rgba16Float, in_u);
+            let (_dep_t, dep_v) = make_depth_tex(&ctx.device, "b-dep", alloc);
+            let (vel_t, vel_v) = make_tex(&ctx.device, "b-vel", alloc, wgpu::TextureFormat::Rg16Float, in_u);
+            let (out_t, out_v) = make_tex(&ctx.device, "b-out", out_sz, wgpu::TextureFormat::Rgba16Float, out_u);
+
+            let n = (alloc.0 * alloc.1) as usize;
+            write_rgba16f(&ctx.queue, &col_t, &vec![[0.5f32, 0.6, 0.7, 1.0]; n]);
+            write_rg16f(&ctx.queue, &vel_t, &vec![[65000.0f32, 0.0]; n]);
+
+            for f in 0..160u32 {
+                let mut cbs = Vec::with_capacity(3);
+                if buffered && f == 0 {
+                    // Exercise non-empty `out_cbs` (like `--split-finish` prior CBs) draining in order.
+                    let mut pre_split = ctx.device.create_command_encoder(&Default::default());
+                    dw.fill(&mut pre_split, &ctx.queue, &dep_v, 0.40, None);
+                    cbs.push(pre_split.finish());
+                }
+                let mut enc = ctx.device.create_command_encoder(&Default::default());
+                if !buffered && f == 0 {
+                    dw.fill(&mut enc, &ctx.queue, &dep_v, 0.40, None);
+                }
+                let active = if drs {
+                    let s = 0.65 + 0.35 * ((f % 10) as f32 / 9.0);
+                    (((alloc.0 as f32 * s) as u32) & !1, ((alloc.1 as f32 * s) as u32) & !1)
+                } else {
+                    alloc
+                };
+                let params = MetalFxParams {
+                    active_size: active,
+                    out_size: out_sz,
+                    jitter_ndc: [0.0, 0.0],
+                    reset: f == 0 || (f % 48 == 0 && !drs),
+                    drs_enabled: drs,
+                    drs_min_scale: 0.50,
+                };
+                if buffered {
+                    assert!(
+                        pass.encode_buffered(&mut enc, &ctx.queue, &col_v, &dep_v, &vel_v, &out_v, &look_buf, &sky_buf, params, None, &mut cbs),
+                        "{label}: encode_buffered returned false on frame {f}"
+                    );
+                    cbs.push(enc.finish());
+                    ctx.queue.submit(cbs);
+                } else {
+                    assert!(
+                        pass.encode(&mut enc, &ctx.queue, &col_v, &dep_v, &vel_v, &out_v, &look_buf, &sky_buf, params, None),
+                        "{label}: encode returned false on frame {f}"
+                    );
+                    ctx.queue.submit([enc.finish()]);
+                }
+                if f == 0 || f == 47 || f == 95 || f == 135 || f == 159 {
+                    let out_px = read_rgba16f(&ctx, &out_t);
+                    let c = out_px[(out_sz.1 as usize / 2) * out_sz.0 as usize + (out_sz.0 as usize / 2)];
+                    assert!(
+                        c[0] > 0.3 && c[1] > 0.3 && c[2] > 0.3 && c[3] > 0.5 && c.iter().all(|v| v.is_finite()),
+                        "{label} frame {f}: black/alpha-zero/non-finite center pixel {c:?}"
+                    );
+                    eprintln!("  {label} frame {f}: center={c:?} scalers={} errs={}", pass.scaler_creations(), pass.cmd_errors());
+                }
+            }
+            assert_eq!(pass.scaler_creations(), 1, "{label}: scaler unexpectedly reallocated");
+            assert_eq!(pass.cmd_errors(), 0, "{label}: observed Metal command buffer errors");
+        }
+
+        let err = pollster::block_on(scope.pop());
+        assert!(err.is_none(), "wgpu validation error during 150-frame burst test: {err:?}");
     }
 }

@@ -116,10 +116,22 @@ fn write_off_span(enc: &mut wgpu::CommandEncoder, ts: Option<(&wgpu::QuerySet, u
 mod imp {
     use super::{MetalFxParams, clamp_content_size, drs_scale_bounds, jitter_offset_px, shader_source, write_off_span};
     use bytemuck::{Pod, Zeroable};
+    use std::collections::VecDeque;
     use std::ffi::{CStr, c_void};
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
+
+    /// Maximum MetalFX command buffers allowed in flight concurrently on Apple Silicon.
+    /// Keeps ANE inference queue depth at <= 3 (well below Apple Silicon's 128-slot ANE
+    /// ring limit) while keeping GPU+ANE fully pipelined in windowed play and `--bench`.
+    const MAX_IN_FLIGHT: usize = 3;
+
+    // `MTLCommandBufferStatus` enum values (`MTLCommandBuffer.h`).
+    const MTL_CMD_BUF_STATUS_COMMITTED: usize = 2;
+    const MTL_CMD_BUF_STATUS_SCHEDULED: usize = 3;
+    const MTL_CMD_BUF_STATUS_COMPLETED: usize = 4;
+    const MTL_CMD_BUF_STATUS_ERROR: usize = 5;
 
     const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
     const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -162,6 +174,7 @@ mod imp {
     struct Selectors {
         alloc: *mut c_void,
         init: *mut c_void,
+        retain: *mut c_void,
         release: *mut c_void,
         responds_to_selector: *mut c_void,
         supports_device: *mut c_void,
@@ -176,6 +189,7 @@ mod imp {
         set_output_w: *mut c_void,
         set_output_h: *mut c_void,
         set_auto_exposure: *mut c_void,
+        set_sync_init: *mut c_void,
         set_input_content_props: *mut c_void,
         set_input_content_min_scale: *mut c_void,
         set_input_content_max_scale: *mut c_void,
@@ -183,6 +197,12 @@ mod imp {
         set_reactive_fmt: *mut c_void,
         set_jittered_mv: *mut c_void,
         new_temporal_scaler: *mut c_void,
+        color_tex_usage: *mut c_void,
+        depth_tex_usage: *mut c_void,
+        motion_tex_usage: *mut c_void,
+        reactive_tex_usage: *mut c_void,
+        output_tex_usage: *mut c_void,
+        tex_usage: *mut c_void,
         set_color_tex: *mut c_void,
         set_depth_tex: *mut c_void,
         set_motion_tex: *mut c_void,
@@ -197,6 +217,12 @@ mod imp {
         set_depth_reversed: *mut c_void,
         set_reset: *mut c_void,
         encode_to_cmd_buf: *mut c_void,
+        enqueue: *mut c_void,
+        status: *mut c_void,
+        wait_until_completed: *mut c_void,
+        error: *mut c_void,
+        localized_description: *mut c_void,
+        utf8_string: *mut c_void,
     }
 
     // SAFETY: Objective-C `SEL` pointers are process-wide immutable interned handles.
@@ -212,6 +238,7 @@ mod imp {
         SELS.get_or_init(|| Selectors {
             alloc: sel(c"alloc"),
             init: sel(c"init"),
+            retain: sel(c"retain"),
             release: sel(c"release"),
             responds_to_selector: sel(c"respondsToSelector:"),
             supports_device: sel(c"supportsDevice:"),
@@ -226,6 +253,7 @@ mod imp {
             set_output_w: sel(c"setOutputWidth:"),
             set_output_h: sel(c"setOutputHeight:"),
             set_auto_exposure: sel(c"setAutoExposureEnabled:"),
+            set_sync_init: sel(c"setRequiresSynchronousInitialization:"),
             set_input_content_props: sel(c"setInputContentPropertiesEnabled:"),
             set_input_content_min_scale: sel(c"setInputContentMinScale:"),
             set_input_content_max_scale: sel(c"setInputContentMaxScale:"),
@@ -233,6 +261,12 @@ mod imp {
             set_reactive_fmt: sel(c"setReactiveMaskTextureFormat:"),
             set_jittered_mv: sel(c"setJitteredMotionVectorsEnabled:"),
             new_temporal_scaler: sel(c"newTemporalScalerWithDevice:"),
+            color_tex_usage: sel(c"colorTextureUsage"),
+            depth_tex_usage: sel(c"depthTextureUsage"),
+            motion_tex_usage: sel(c"motionTextureUsage"),
+            reactive_tex_usage: sel(c"reactiveMaskTextureUsage"),
+            output_tex_usage: sel(c"outputTextureUsage"),
+            tex_usage: sel(c"usage"),
             set_color_tex: sel(c"setColorTexture:"),
             set_depth_tex: sel(c"setDepthTexture:"),
             set_motion_tex: sel(c"setMotionTexture:"),
@@ -247,6 +281,12 @@ mod imp {
             set_depth_reversed: sel(c"setDepthReversed:"),
             set_reset: sel(c"setReset:"),
             encode_to_cmd_buf: sel(c"encodeToCommandBuffer:"),
+            enqueue: sel(c"enqueue"),
+            status: sel(c"status"),
+            wait_until_completed: sel(c"waitUntilCompleted"),
+            error: sel(c"error"),
+            localized_description: sel(c"localizedDescription"),
+            utf8_string: sel(c"UTF8String"),
         })
     }
 
@@ -311,6 +351,84 @@ mod imp {
         let f: unsafe extern "C" fn(*mut c_void, *mut c_void, f32) =
             unsafe { std::mem::transmute(objc_msgSend as *const ()) };
         unsafe { f(obj, s, a) }
+    }
+
+    #[inline]
+    unsafe fn msg_usize(obj: *mut c_void, s: *mut c_void) -> usize {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s) }
+    }
+
+    #[inline]
+    unsafe fn msg_cstr(obj: *mut c_void, s: *mut c_void) -> *const libc::c_char {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *const libc::c_char =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s) }
+    }
+
+    /// Retained handle to a submitted `id<MTLCommandBuffer>` for bounded ANE queue pacing
+    /// and GPU/ANE fault detection.
+    struct RetainedCmdBuf(*mut c_void);
+
+    // SAFETY: Exclusively accessed under `MetalFxPass::state` Mutex.
+    unsafe impl Send for RetainedCmdBuf {}
+
+    impl RetainedCmdBuf {
+        unsafe fn retain(raw: *mut c_void) -> Self {
+            let p = unsafe { msg_ptr(raw, selectors().retain) };
+            Self(p)
+        }
+
+        fn status(&self) -> usize {
+            if self.0.is_null() {
+                MTL_CMD_BUF_STATUS_COMPLETED
+            } else {
+                unsafe { msg_usize(self.0, selectors().status) }
+            }
+        }
+
+        /// Wait for this command buffer if it has already been committed; returns `Err(msg)`
+        /// when Metal reported `MTLCommandBufferStatusError`.
+        fn wait_and_check(&self) -> Result<(), String> {
+            if self.0.is_null() {
+                return Ok(());
+            }
+            let sels = selectors();
+            unsafe {
+                let mut st = msg_usize(self.0, sels.status);
+                if st == MTL_CMD_BUF_STATUS_COMMITTED || st == MTL_CMD_BUF_STATUS_SCHEDULED {
+                    msg_void(self.0, sels.wait_until_completed);
+                    st = msg_usize(self.0, sels.status);
+                }
+                if st == MTL_CMD_BUF_STATUS_ERROR {
+                    let _pool = AutoreleasePool::push();
+                    let err = msg_ptr(self.0, sels.error);
+                    let desc = if !err.is_null() {
+                        let ns = msg_ptr(err, sels.localized_description);
+                        let c = if !ns.is_null() { msg_cstr(ns, sels.utf8_string) } else { std::ptr::null() };
+                        if !c.is_null() {
+                            CStr::from_ptr(c).to_string_lossy().into_owned()
+                        } else {
+                            "unknown NSError".to_string()
+                        }
+                    } else {
+                        "status == MTLCommandBufferStatusError".to_string()
+                    };
+                    return Err(desc);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for RetainedCmdBuf {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { msg_void(self.0, selectors().release) };
+                self.0 = null_mut();
+            }
+        }
     }
 
     #[inline]
@@ -383,6 +501,11 @@ mod imp {
         dynamic_enabled: bool,
         min_scale: f32,
         max_scale: f32,
+        color_usage: usize,
+        depth_usage: usize,
+        motion_usage: usize,
+        reactive_usage: usize,
+        output_usage: usize,
     }
 
     // SAFETY: `NativeScaler` is exclusively accessed while holding `MetalFxPass::state` Mutex.
@@ -441,6 +564,11 @@ mod imp {
                 msg_void_usize(desc, sels.set_output_w, key.out.0 as usize);
                 msg_void_usize(desc, sels.set_output_h, key.out.1 as usize);
                 msg_void_bool(desc, sels.set_auto_exposure, true);
+                // Compile the production ANE/GPU temporal upscaler synchronously up front so
+                // frame 0 never races background MPSGraph compilation or skews `--bench` runs.
+                if responds(desc, sels.set_sync_init) {
+                    msg_void_bool(desc, sels.set_sync_init, true);
+                }
 
                 // Unjittered MVs from `sky-velocity` and `metalfx_prep.wgsl`.
                 if responds(desc, sels.set_jittered_mv) {
@@ -492,8 +620,57 @@ mod imp {
                     reactive_enabled = false;
                 }
 
-                Some(Self { ptr: scaler, reactive_enabled, dynamic_enabled, min_scale, max_scale })
+                let color_usage = if responds(scaler, sels.color_tex_usage) { msg_usize(scaler, sels.color_tex_usage) } else { 0 };
+                let depth_usage = if responds(scaler, sels.depth_tex_usage) { msg_usize(scaler, sels.depth_tex_usage) } else { 0 };
+                let motion_usage = if responds(scaler, sels.motion_tex_usage) { msg_usize(scaler, sels.motion_tex_usage) } else { 0 };
+                let reactive_usage = if reactive_enabled && responds(scaler, sels.reactive_tex_usage) {
+                    msg_usize(scaler, sels.reactive_tex_usage)
+                } else {
+                    0
+                };
+                let output_usage = if responds(scaler, sels.output_tex_usage) { msg_usize(scaler, sels.output_tex_usage) } else { 0 };
+
+                Some(Self {
+                    ptr: scaler,
+                    reactive_enabled,
+                    dynamic_enabled,
+                    min_scale,
+                    max_scale,
+                    color_usage,
+                    depth_usage,
+                    motion_usage,
+                    reactive_usage,
+                    output_usage,
+                })
             }
+        }
+
+        fn check_usages(
+            &self,
+            color: *mut c_void,
+            depth: *mut c_void,
+            motion: *mut c_void,
+            reactive: Option<*mut c_void>,
+            out: *mut c_void,
+        ) -> bool {
+            let sels = selectors();
+            let ok = |tex: *mut c_void, req: usize, label: &str| -> bool {
+                if req == 0 || tex.is_null() {
+                    return true;
+                }
+                let got = unsafe { msg_usize(tex, sels.tex_usage) };
+                if (got & req) != req {
+                    eprintln!("metalfx: {label} MTLTextureUsage 0x{got:x} missing required bits 0x{req:x}");
+                    false
+                } else {
+                    true
+                }
+            };
+            ok(color, self.color_usage, "color")
+                && ok(depth, self.depth_usage, "depth")
+                && ok(motion, self.motion_usage, "motion")
+                && ok(reactive.unwrap_or(null_mut()), self.reactive_usage, "reactive")
+                && ok(out, self.output_usage, "output")
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -530,6 +707,11 @@ mod imp {
                 msg_void_f32(s, sels.set_mv_scale_y, 1.0);
                 msg_void_bool(s, sels.set_depth_reversed, true);
                 msg_void_bool(s, sels.set_reset, reset);
+
+                // Reserve `cmd_buf`'s FIFO slot on `MTLCommandQueue` BEFORE `encodeToCommandBuffer:`
+                // so MetalFX's internal `MPSGraphExecutable::runAsyncWithMTLCommandQueue:` work is
+                // always queued AFTER `cmd_buf` (preventing head-of-line `MTLSharedEvent` deadlock).
+                msg_void(cmd_buf, sels.enqueue);
 
                 msg_void_ptr(s, sels.encode_to_cmd_buf, cmd_buf);
 
@@ -573,6 +755,17 @@ mod imp {
         scaler: Option<(ScalerKey, NativeScaler)>,
         inited_out_size: (u32, u32),
         inited_outs: Vec<OutCache>,
+        in_flight: VecDeque<RetainedCmdBuf>,
+    }
+
+    impl Drop for State {
+        fn drop(&mut self) {
+            // Drain every in-flight MetalFX command buffer before dropping `NativeScaler` so
+            // ANE/MPSGraph never loses live scaler state mid-inference.
+            while let Some(cb) = self.in_flight.pop_front() {
+                let _ = cb.wait_and_check();
+            }
+        }
     }
 
     const TS_BEGIN_WGSL: &str = r#"
@@ -609,6 +802,7 @@ fn mfx_ts_end() {
         state: Mutex<State>,
         scaler_creations: AtomicU64,
         prep_allocations: AtomicU64,
+        cmd_errors: AtomicU64,
     }
 
     fn tv(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
@@ -794,9 +988,11 @@ fn mfx_ts_end() {
                     scaler: None,
                     inited_out_size: (0, 0),
                     inited_outs: Vec::new(),
+                    in_flight: VecDeque::with_capacity(MAX_IN_FLIGHT + 1),
                 }),
                 scaler_creations: AtomicU64::new(0),
                 prep_allocations: AtomicU64::new(0),
+                cmd_errors: AtomicU64::new(0),
             }
         }
 
@@ -815,6 +1011,43 @@ fn mfx_ts_end() {
         /// Number of `metalfx-prep` target allocations over this pass's lifetime.
         pub fn prep_allocations(&self) -> u64 {
             self.prep_allocations.load(Ordering::Relaxed)
+        }
+
+        /// Number of Metal command buffer errors observed on MetalFX submissions (`0` in healthy runs).
+        pub fn cmd_errors(&self) -> u64 {
+            self.cmd_errors.load(Ordering::Relaxed)
+        }
+
+        /// Drain completed MetalFX command buffers and bound in-flight ANE depth to `< max_keep`.
+        /// Returns `false` if a Metal/ANE command buffer fault was observed.
+        fn pace_in_flight(&self, state: &mut State, max_keep: usize) -> bool {
+            // Reap already-completed buffers without blocking.
+            while let Some(front) = state.in_flight.front() {
+                let st = front.status();
+                if st == MTL_CMD_BUF_STATUS_COMPLETED || st == MTL_CMD_BUF_STATUS_ERROR {
+                    let cb = state.in_flight.pop_front().unwrap();
+                    if let Err(msg) = cb.wait_and_check() {
+                        let prev = self.cmd_errors.fetch_add(1, Ordering::Relaxed);
+                        if prev < 3 {
+                            eprintln!("metalfx: Metal command buffer failed: {msg}");
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+            // Apply bounded backpressure so unpaced `--shots`/`--bench` bursts never overflow
+            // Apple Silicon's 128-slot ANE inference ring.
+            while state.in_flight.len() > max_keep {
+                let cb = state.in_flight.pop_front().unwrap();
+                if let Err(msg) = cb.wait_and_check() {
+                    let prev = self.cmd_errors.fetch_add(1, Ordering::Relaxed);
+                    if prev < 3 {
+                        eprintln!("metalfx: Metal command buffer failed: {msg}");
+                    }
+                }
+            }
+            self.cmd_errors.load(Ordering::Relaxed) == 0
         }
 
         fn ensure_prep(&self, state: &mut State, alloc_size: (u32, u32)) {
@@ -848,6 +1081,8 @@ fn mfx_ts_end() {
             if state.scaler.as_ref().is_some_and(|(k, _)| *k == key) {
                 return Some(false);
             }
+            // Drain all in-flight ANE inferences before destroying the previous scaler instance.
+            let _ = self.pace_in_flight(state, 0);
             state.scaler = None;
             let scaler = NativeScaler::new(&self.device, key, drs_min_scale)?;
             state.scaler = Some((key, scaler));
@@ -1019,18 +1254,15 @@ fn mfx_ts_end() {
             params: MetalFxParams,
             ts: Option<(&wgpu::QuerySet, u32)>,
         ) -> bool {
-            let mut cbs = Vec::with_capacity(2);
-            let ok = self.encode_buffered(enc, queue, color, depth, vel, out, look_buf, sky_buf, params, ts, &mut cbs);
-            if !cbs.is_empty() {
-                queue.submit(cbs);
-            }
-            ok
+            self.encode_inner(enc, queue, color, depth, vel, out, look_buf, sky_buf, params, ts, None)
         }
 
         /// Deferred-submission variant of [`Self::encode`] for frame-level command-buffer
-        /// batching (`--split-finish` / single `queue.submit` per frame): appends `[pre_cb, mfx_cb]`
-        /// to `out_cbs` in submission order instead of calling `queue.submit` mid-frame, leaving a
-        /// fresh post-MetalFX encoder in `*enc`.
+        /// batching (`--split-finish`): flushes any prior command buffers in `out_cbs` together
+        /// with `pre_cb` BEFORE invoking `MTLFXTemporalScaler::encodeToCommandBuffer:`, then
+        /// submits `mfx_cb` immediately so MetalFX's internal ANE/MPSGraph command buffer never
+        /// jumps ahead of `pre_cb` or `mfx_cb` in Metal's FIFO queue. Leaves `out_cbs` empty and
+        /// replaces `*enc` with a fresh post-MetalFX encoder.
         #[allow(clippy::too_many_arguments)]
         pub fn encode_buffered(
             &self,
@@ -1046,7 +1278,25 @@ fn mfx_ts_end() {
             ts: Option<(&wgpu::QuerySet, u32)>,
             out_cbs: &mut Vec<wgpu::CommandBuffer>,
         ) -> bool {
-            if !self.supported {
+            self.encode_inner(enc, queue, color, depth, vel, out, look_buf, sky_buf, params, ts, Some(out_cbs))
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn encode_inner(
+            &self,
+            enc: &mut wgpu::CommandEncoder,
+            queue: &wgpu::Queue,
+            color: &wgpu::TextureView,
+            depth: &wgpu::TextureView,
+            vel: &wgpu::TextureView,
+            out: &wgpu::TextureView,
+            look_buf: &wgpu::Buffer,
+            sky_buf: &wgpu::Buffer,
+            params: MetalFxParams,
+            ts: Option<(&wgpu::QuerySet, u32)>,
+            mut out_cbs: Option<&mut Vec<wgpu::CommandBuffer>>,
+        ) -> bool {
+            if !self.supported || self.cmd_errors.load(Ordering::Relaxed) > 0 {
                 write_off_span(enc, ts);
                 return false;
             }
@@ -1081,6 +1331,10 @@ fn mfx_ts_end() {
 
             let key = Self::make_key(alloc_in, active, out_size, params, true);
             let mut state = self.state.lock().unwrap();
+            if !self.pace_in_flight(&mut state, MAX_IN_FLIGHT.saturating_sub(1)) {
+                write_off_span(enc, ts);
+                return false;
+            }
             let Some(scaler_just_created) = self.ensure_scaler(&mut state, key, params.drs_min_scale) else {
                 write_off_span(enc, ts);
                 return false;
@@ -1108,6 +1362,21 @@ fn mfx_ts_end() {
                 cfg: [if effective_reset { 1 } else { 0 }, if reactive_enabled { 1 } else { 0 }, alloc_in.0, alloc_in.1],
             };
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+
+            let raw_motion = raw_mtl_texture(&state.prep.as_ref().unwrap().motion);
+            let raw_reactive = if reactive_enabled {
+                raw_mtl_texture(&state.prep.as_ref().unwrap().reactive)
+            } else {
+                None
+            };
+            let Some(raw_motion) = raw_motion else {
+                write_off_span(enc, ts);
+                return false;
+            };
+            if !state.scaler.as_ref().unwrap().1.check_usages(raw_color, raw_depth, raw_motion, raw_reactive, raw_out) {
+                write_off_span(enc, ts);
+                return false;
+            }
 
             let (need_init_out, out_idx) = Self::check_init_out(&mut state, out, out_size);
             Self::maybe_init_out(enc, out, need_init_out, ts);
@@ -1148,15 +1417,8 @@ fn mfx_ts_end() {
                     prep.binds.len() - 1
                 });
 
-            let raw_motion = raw_mtl_texture(&prep.motion);
-            let raw_reactive = if reactive_enabled { raw_mtl_texture(&prep.reactive) } else { None };
-            let Some(raw_motion) = raw_motion else {
-                self.write_end_ts(&mut state, out_idx, out, enc, ts);
-                return false;
-            };
-
             // Fullscreen RenderPass (`metalfx-prep`) writes pixel-space MVs + reactive mask for
-            // `0..content_w x 0..content_h` and closes any open wgpu-hal blit/AS encoder on drop.
+            // `0..content_w x 0..content_h`.
             {
                 let prep_tw = (!need_init_out).then_some(()).and(ts).map(|(q, b)| wgpu::RenderPassTimestampWrites {
                     query_set: q,
@@ -1192,45 +1454,56 @@ fn mfx_ts_end() {
             }
 
             let jitter_px = jitter_offset_px(params.jitter_ndc, content_size);
-            let scaler = &state.scaler.as_ref().unwrap().1;
 
             // `wgpu 30` enforces one `EncodingApi` (`Wgpu` vs `Raw`) per `CommandEncoder`.
-            // Finish the wgpu encoder containing `metalfx-prep`, encode `MTLFXTemporalScaler`
-            // into its own dedicated raw Metal command encoder, and replace `*enc` with a fresh
-            // post-MetalFX encoder for downstream passes.
+            // Finish and submit ALL pre-MetalFX work (`PendingWrites`, any prior `--split-finish`
+            // buffers in `out_cbs`, and `pre_cb` containing `metalfx-prep`) onto Metal's queue
+            // BEFORE calling `MTLFXTemporalScaler::encodeToCommandBuffer:`. Apple's MetalFX
+            // runtime synchronously commits an internal ANE/MPSGraph command buffer onto
+            // `cmd_buf.commandQueue` inside `encodeToCommandBuffer:`; deferring `pre_cb` or
+            // `mfx_cb` behind it would cause head-of-line `MTLSharedEvent` deadlock.
             let pre_enc = std::mem::replace(
                 enc,
                 self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("post-metalfx") }),
             );
             let pre_cb = pre_enc.finish();
+            if let Some(cbs) = out_cbs.as_deref_mut() {
+                cbs.push(pre_cb);
+                queue.submit(cbs.drain(..));
+            } else {
+                queue.submit([pre_cb]);
+            }
 
             let mut mfx_enc =
                 self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("metalfx-raw") });
-            let encoded = unsafe {
-                mfx_enc.as_hal_mut::<wgpu::hal::api::Metal, _, _>(|hal_enc| {
-                    let Some(cmd_buf) = hal_enc.and_then(|e| e.raw_command_buffer()).map(|cb| cb as *const _ as *mut c_void) else {
-                        return false;
-                    };
-                    scaler.encode(
-                        cmd_buf,
-                        raw_color,
-                        raw_depth,
-                        raw_motion,
-                        raw_reactive,
-                        raw_out,
-                        content_size,
-                        jitter_px,
-                        effective_reset,
-                    );
-                    true
-                })
+            let retained_cb = {
+                let scaler = &state.scaler.as_ref().unwrap().1;
+                unsafe {
+                    mfx_enc.as_hal_mut::<wgpu::hal::api::Metal, _, _>(|hal_enc| {
+                        let cmd_buf = hal_enc.and_then(|e| e.raw_command_buffer()).map(|cb| cb as *const _ as *mut c_void)?;
+                        scaler.encode(
+                            cmd_buf,
+                            raw_color,
+                            raw_depth,
+                            raw_motion,
+                            raw_reactive,
+                            raw_out,
+                            content_size,
+                            jitter_px,
+                            effective_reset,
+                        );
+                        Some(RetainedCmdBuf::retain(cmd_buf))
+                    })
+                }
             };
             let mfx_cb = mfx_enc.finish();
-
-            out_cbs.push(pre_cb);
-            if encoded {
-                out_cbs.push(mfx_cb);
-            }
+            let encoded = if let Some(rcb) = retained_cb {
+                queue.submit([mfx_cb]);
+                state.in_flight.push_back(rcb);
+                true
+            } else {
+                false
+            };
 
             self.write_end_ts(&mut state, out_idx, out, enc, ts);
             encoded
@@ -1252,7 +1525,7 @@ fn mfx_ts_end() {
             params: MetalFxParams,
             ts: Option<(&wgpu::QuerySet, u32)>,
         ) -> bool {
-            if !self.supported {
+            if !self.supported || self.cmd_errors.load(Ordering::Relaxed) > 0 {
                 write_off_span(enc, ts);
                 return false;
             }
@@ -1303,10 +1576,18 @@ fn mfx_ts_end() {
 
             let key = Self::make_key(alloc_in, active, out_size, params, reactive.is_some());
             let mut state = self.state.lock().unwrap();
+            if !self.pace_in_flight(&mut state, MAX_IN_FLIGHT.saturating_sub(1)) {
+                write_off_span(enc, ts);
+                return false;
+            }
             let Some(scaler_just_created) = self.ensure_scaler(&mut state, key, params.drs_min_scale) else {
                 write_off_span(enc, ts);
                 return false;
             };
+            if !state.scaler.as_ref().unwrap().1.check_usages(raw_color, raw_depth, raw_motion, raw_reactive, raw_out) {
+                write_off_span(enc, ts);
+                return false;
+            }
 
             let (need_init_out, out_idx) = Self::check_init_out(&mut state, out, out_size);
             Self::maybe_init_out(enc, out, need_init_out, ts);
@@ -1335,9 +1616,12 @@ fn mfx_ts_end() {
                 pass.dispatch_workgroups(1, 1, 1);
             }
 
-            let scaler = &state.scaler.as_ref().unwrap().1;
-            let content_size = if scaler.dynamic_enabled {
-                clamp_content_size(active, alloc_in, out_size, scaler.min_scale, scaler.max_scale)
+            let (dynamic_enabled, min_scale, max_scale, reactive_enabled) = {
+                let s = &state.scaler.as_ref().unwrap().1;
+                (s.dynamic_enabled, s.min_scale, s.max_scale, s.reactive_enabled)
+            };
+            let content_size = if dynamic_enabled {
+                clamp_content_size(active, alloc_in, out_size, min_scale, max_scale)
             } else {
                 alloc_in
             };
@@ -1349,35 +1633,39 @@ fn mfx_ts_end() {
                 self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("post-metalfx-raw") }),
             );
             let pre_cb = pre_enc.finish();
+            queue.submit([pre_cb]);
 
             let mut mfx_enc =
                 self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("metalfx-raw") });
-            let encoded = unsafe {
-                mfx_enc.as_hal_mut::<wgpu::hal::api::Metal, _, _>(|hal_enc| {
-                    let Some(cmd_buf) = hal_enc.and_then(|e| e.raw_command_buffer()).map(|cb| cb as *const _ as *mut c_void) else {
-                        return false;
-                    };
-                    scaler.encode(
-                        cmd_buf,
-                        raw_color,
-                        raw_depth,
-                        raw_motion,
-                        if scaler.reactive_enabled { raw_reactive } else { None },
-                        raw_out,
-                        content_size,
-                        jitter_px,
-                        effective_reset,
-                    );
-                    true
-                })
+            let retained_cb = {
+                let scaler = &state.scaler.as_ref().unwrap().1;
+                unsafe {
+                    mfx_enc.as_hal_mut::<wgpu::hal::api::Metal, _, _>(|hal_enc| {
+                        let cmd_buf = hal_enc.and_then(|e| e.raw_command_buffer()).map(|cb| cb as *const _ as *mut c_void)?;
+                        scaler.encode(
+                            cmd_buf,
+                            raw_color,
+                            raw_depth,
+                            raw_motion,
+                            if reactive_enabled { raw_reactive } else { None },
+                            raw_out,
+                            content_size,
+                            jitter_px,
+                            effective_reset,
+                        );
+                        Some(RetainedCmdBuf::retain(cmd_buf))
+                    })
+                }
             };
             let mfx_cb = mfx_enc.finish();
 
-            if encoded {
-                queue.submit([pre_cb, mfx_cb]);
+            let encoded = if let Some(rcb) = retained_cb {
+                queue.submit([mfx_cb]);
+                state.in_flight.push_back(rcb);
+                true
             } else {
-                queue.submit([pre_cb]);
-            }
+                false
+            };
 
             self.write_end_ts(&mut state, out_idx, out, enc, ts);
             encoded
@@ -1415,6 +1703,10 @@ mod imp {
         }
 
         pub fn prep_allocations(&self) -> u64 {
+            0
+        }
+
+        pub fn cmd_errors(&self) -> u64 {
             0
         }
 
