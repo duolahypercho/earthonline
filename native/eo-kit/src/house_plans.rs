@@ -298,8 +298,8 @@ pub fn candidates_for<'a>(
 ) -> Vec<&'a HousePlan> {
     let within = |r: Option<[f64; 2]>, v: f64| r.is_none_or(|[lo, hi]| v >= lo * 0.9 && v <= hi * 1.1);
     let off = |r: Option<[f64; 2]>, v: f64| r.map_or(0.0, |[lo, hi]| (lo * 0.9 - v).max(v - hi * 1.1).max(0.0) / v.max(1.0));
-    let allow_doelger = doelger_blueprint();
-    let boost_doelger = doelger_active() && archetype == "stucco-row" && storeys == 2;
+    let allow_doelger = doelger_active();
+    let boost_doelger = allow_doelger && archetype == "stucco-row" && storeys == 2;
     let tier = |p: &HousePlan| -> u8 {
         if !boost_doelger {
             return 0;

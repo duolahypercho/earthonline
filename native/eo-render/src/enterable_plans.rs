@@ -403,10 +403,10 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     let seed = eo_kit::rng::hash_seed(&format!("house-plan {building}"));
     let archetype = planned.classified.archetype;
     let prefer_tunnel = if archetype == "stucco-row" && ys.len() == 2 {
-        let is_featured = planned.classified.record_id == "sf-building-ds91422";
         let has_tunnel_shell = eo_kit::doors::entry_gate(&planned.plan).is_some()
             || planned.plan.parts.iter().any(|p| p.kind == "gate-picket" || p.meta.get("gate_aperture").is_some())
             || door.recess_depth() >= 4.9;
+        let is_featured = planned.classified.record_id == "sf-building-ds91422" && has_tunnel_shell;
         Some(is_featured || has_tunnel_shell)
     } else {
         None
@@ -433,6 +433,15 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     let (ys, entry) = storey_floors(plan, door, floor);
     let (smin, smax, wrear) = inner_box(ring, &|p| s_of(p), &|p| w_of(p)).ok_or_else(|| format!("{}: no inner box in the outline", hp.id))?;
     let (xc0, xc1, y_leaf) = entry_column(hp, entry).ok_or_else(|| format!("{}: no entry column on level {entry}", hp.id))?;
+    // A tunnel-entry template (where upper L1 living spans over the street-front vestibule ahead of
+    // the stair lightwell) requires an exterior shell whose steps actually start behind a flat
+    // vestibule; fitting it onto an open sidewalk stair would place the L1 floor across the risers.
+    if tunnel_void_front_y(hp, entry).is_some() {
+        let first_step_w = door.steps.iter().map(|st| st.w1).fold(f64::NEG_INFINITY, f64::max);
+        if first_step_w > -1.2 {
+            return Err(format!("{}: tunnel plan needs flat vestibule before first step (w1={first_step_w:.2})", hp.id));
+        }
+    }
     let (pw, pd) = (hp.front_width_m, hp.depth_m);
     // the template mirrored so its entry column is on the door's side of the house
     let (rs0, rs1) = (door.recess_s0, door.recess_s1);
