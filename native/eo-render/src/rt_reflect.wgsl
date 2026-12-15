@@ -961,6 +961,14 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let v = normalize(-c.xyz);
     var n = normalize(gn.xyz * 2.0 - 1.0);
+    // Outdoor damp porous vertical concrete/masonry walls (`abs(n.y) < 0.82`, low dielectric
+    // reflectance, wide GGX lobe `rough >= 0.34`): keep clean full-res physical sky + SSR + analytic
+    // local-light specular instead of noisy 1-spp half-res wide-lobe BVH reflection rays.
+    if (gc.a >= 0.34 && abs(n.y) < 0.82 && max(gd.r, max(gd.g, gd.b)) < 0.14) {
+        textureStore(rr_out_a, hp, vec4<f32>(0.0));
+        textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
+        return;
+    }
 // sf:WAVE_OPTICS&LAKE_REFLECTIONS+
     if (gc.a < 0.0) {
         // Recover the XZ slope before reflecting. The Y component of a

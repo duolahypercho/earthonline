@@ -4196,21 +4196,90 @@ fn shade(in: VOut) -> vec4<f32> {
         fg_opt = i32(round(cc0_mats[in.material * 4u].y));
     }
     if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking) {
+        var vc_hit = false;
 // sf:PALACE_LAGOON+
         let palace_part = m.rough_flatten <= -61.0 && m.rough_flatten >= -66.0;
         if (PALACE_VERGE && m.rough_flatten == -64.0 && palace_east(in.world.xz) > 0.5 && cc0_on(CC0_RUN_WALLS)) {
             palace_coping(&s, in.world, n, dpx, dpy);
+            vc_hit = true;
         } else if (palace_part && m.rough_flatten >= -63.0) {
             palace_skin(&s, m, in.material, in.world, n, dpx, dpy, in.aux.y);
+            vc_hit = true;
         } else {
-            let vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
+            vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
         }
         if (palace_part) {
             palace_finish(&s, m, in.world, n, dpx, dpy, in.aux.y);
         }
 // sf:PALACE_LAGOON-
-        let vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
+        vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
 // sf:end
+        if (!vc_hit && m.rough_flatten <= -70.5 && m.rough_flatten >= -73.5) {
+            // Procedural PBR detail fallback when `external/cc0` sets are unavailable:
+            // `-71` dark shredded bark-mulch/loam planter soil, `-72` weathered running-bond clay
+            // brick masonry/pavers, `-73` calm board-formed architectural concrete.
+            let fw_fb = max(length(dpx), length(dpy));
+            let keep_fb = 1.0 - smoothstep(0.012, 0.22, fw_fb);
+            let fr_fb = fa_frame(n);
+            let fu = dot(in.world, fr_fb.t);
+            let fv = dot(in.world, fr_fb.b);
+            if (m.rough_flatten > -71.5) {
+                // `-71`: shredded bark-mulch chips + rich dark humus loam (never flat brown plastic)
+                let ca = vec2<f32>(in.world.x * 16.0 + in.world.z * 6.5, -in.world.x * 6.5 + in.world.z * 16.0);
+                let cb = vec2<f32>(in.world.x * 9.0 - in.world.z * 14.5, in.world.x * 14.5 + in.world.z * 9.0);
+                let ch1 = st_noise(ca * vec2<f32>(1.0, 2.8) + vec2<f32>(3.1, 7.7));
+                let ch2 = st_noise(cb * vec2<f32>(2.6, 1.0) + vec2<f32>(8.9, 1.4));
+                let chips = clamp(0.55 * ch1 + 0.45 * ch2, 0.0, 1.0);
+                let clod = st_noise(in.world.xz * 2.4 + vec2<f32>(4.7, 9.1));
+                let fine = st_noise(in.world.xz * 28.0 + vec2<f32>(1.3, 6.2));
+                let dark_h = s.albedo * vec3<f32>(0.42, 0.39, 0.35);
+                let bark_c = s.albedo * vec3<f32>(1.28, 1.08, 0.86);
+                let soil_c = mix(dark_h, bark_c, smoothstep(0.26, 0.78, chips));
+                s.albedo = mix(s.albedo * (0.82 + 0.28 * clod), soil_c * (0.84 + 0.24 * clod) * (0.90 + 0.20 * fine), keep_fb);
+                s.ao = s.ao * mix(1.0, mix(0.54, 1.0, smoothstep(0.18, 0.76, chips)), keep_fb);
+                s.rough = clamp(mix(0.88, 0.98, 1.0 - chips * 0.65), 0.86, 0.98);
+                let gx_m = (st_noise(ca * vec2<f32>(1.0, 2.8) + vec2<f32>(3.45, 7.7)) - ch1) * 1.4;
+                let gz_m = (st_noise(cb * vec2<f32>(2.6, 1.0) + vec2<f32>(8.9, 1.75)) - ch2) * 1.4;
+                s.n = normalize(s.n + (fr_fb.t * gx_m + fr_fb.b * gz_m) * (0.34 * keep_fb));
+            } else if (m.rough_flatten > -72.5) {
+                // `-72`: weathered kiln-fired running-bond clay brick with recessed matte mortar joints
+                let luma_b = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+                let cal_b = mix(vec3<f32>(luma_b), s.albedo, 0.68) * vec3<f32>(0.88, 0.86, 0.84);
+                let row_h = select(0.072, 0.105, abs(n.y) > 0.7);
+                let brk_l = 0.215;
+                let row_i = floor(fv / row_h);
+                let row_f = fract(fv / row_h);
+                let stag = select(0.0, 0.5, (i32(row_i) & 1) != 0);
+                let col_u = fu / brk_l + stag;
+                let col_i = floor(col_u);
+                let col_f = fract(col_u);
+                let m_w = 0.011;
+                let j_v = 1.0 - smoothstep(0.0, m_w / row_h + fw_fb / row_h, min(row_f, 1.0 - row_f));
+                let j_u = 1.0 - smoothstep(0.0, m_w / brk_l + fw_fb / brk_l, min(col_f, 1.0 - col_f));
+                let mortar = clamp(max(j_v, j_u), 0.0, 1.0) * keep_fb;
+                let b_h = st_hash(vec2<f32>(col_i, row_i) + vec2<f32>(3.1, 7.7));
+                let b_pat = st_noise(in.world.xz * 1.1 + vec2<f32>(in.world.y * 0.7, 5.2));
+                let b_grit = st_noise(vec2<f32>(fu * 26.0, fv * 26.0));
+                let b_tone = mix(vec3<f32>(0.76, 0.70, 0.66), vec3<f32>(1.14, 1.02, 0.94), b_h);
+                let m_col = vec3<f32>(0.18, 0.17, 0.155) * (0.86 + 0.24 * b_pat);
+                let face_c = cal_b * b_tone * (0.86 + 0.22 * b_pat) * (0.94 + 0.12 * b_grit * keep_fb);
+                s.albedo = mix(face_c, m_col, mortar * 0.72);
+                s.ao = s.ao * (1.0 - 0.38 * mortar);
+                s.rough = mix(clamp(0.70 + 0.14 * b_h + 0.08 * (1.0 - b_pat), 0.66, 0.90), 0.95, mortar);
+                let bn_u = select(-1.0, 1.0, col_f < 0.5) * j_u;
+                let bn_v = select(-1.0, 1.0, row_f < 0.5) * j_v;
+                s.n = normalize(s.n + (fr_fb.t * bn_u + fr_fb.b * bn_v) * (0.18 * keep_fb));
+            } else {
+                // `-73`: calm board-formed architectural concrete (subtle formwork lifts + mineral tone)
+                let seam_d = abs(fract(in.world.y / 1.22 + 0.5) - 0.5) * 1.22;
+                let seam = (1.0 - smoothstep(0.005, 0.018 + fw_fb, seam_d)) * keep_fb * (1.0 - abs(n.y));
+                let macro_c = st_noise(vec2<f32>(fu * 0.24, in.world.y * 0.36) + vec2<f32>(2.3, 6.1));
+                let grain_c = st_noise(vec2<f32>(fu * 2.8, in.world.y * 3.4) + vec2<f32>(7.1, 1.9));
+                s.albedo = s.albedo * (0.93 + 0.12 * macro_c) * (0.97 + 0.06 * grain_c * keep_fb) * (1.0 - 0.10 * seam);
+                s.ao = s.ao * (1.0 - 0.14 * seam);
+                s.rough = clamp(0.80 + 0.10 * (1.0 - macro_c), 0.76, 0.94);
+            }
+        }
         if (fg_opt == -14 && n.y > 0.70 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02) {
             sky_wet_street(&s, in.world, n, -1.0, false);
         }

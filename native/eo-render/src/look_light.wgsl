@@ -2375,9 +2375,14 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // sloped/vertical porous concrete walls (`abs(ng.y) < 0.82`) on full-res SSR + unified physical
     // sky + real specular occlusion rather than half-res blurry RT sky-miss wash (mirror puddles
     // `rough <= 0.22` and architectural glass stay traced).
-    let gc_wet_film = (SF_GAME_CINEMATIC || SF_OPTICS_PBR) && !glass && !kitchen && (
-        (ng.y > 0.6 && (sky_w2_water > 0.01 || sky_streak_w > 0.01) && rough > select(0.10, 0.22, SF_OPTICS_PBR && !SF_GAME_CINEMATIC))
-        || (SF_OPTICS_PBR && s.metal < 0.25 && abs(ng.y) < 0.82 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02)
+    let gc_wet_film = !glass && !kitchen && (
+        ((SF_GAME_CINEMATIC || SF_OPTICS_PBR) && (
+            (ng.y > 0.6 && (sky_w2_water > 0.01 || sky_streak_w > 0.01) && rough > select(0.10, 0.22, SF_OPTICS_PBR && !SF_GAME_CINEMATIC))
+            || (SF_OPTICS_PBR && s.metal < 0.25 && abs(ng.y) < 0.82 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02)
+        ))
+        // Matches `rt_reflect.wgsl`: keep damp vertical porous concrete/masonry walls on full-res
+        // physical sky + SSR + analytic local-light sheen instead of noisy 1-spp half-res RT.
+        || (s.metal < 0.25 && abs(ng.y) < 0.82 && rough >= 0.34 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02)
     );
     // Inside sky-sealed interiors (`iv.seal_sky > 0.05` / `sm_enc > 0.5`), stacked `F_BLEND` glass
     // skips inline BVH traces (`lk_blend_rt_skip`) and vertical/sloped brushed or rough opaque

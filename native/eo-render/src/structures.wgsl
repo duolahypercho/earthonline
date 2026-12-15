@@ -567,8 +567,9 @@ fn sx_concrete(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f3
     contrast = contrast * select(1.0, 0.6, finish == SX_FINISH_CLEAN);
     if (fade > 0.0 && cc0_on(CC0_RUN_WALLS)) {
         if (CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu) {
-            // True 4K weathered cast-in-place retaining concrete (`geary-concrete`) with dual-scale
-            // world UV breakup so 100 m Geary retaining walls show zero tile repeat.
+            // True 4K poured architectural board-formed concrete (`geary-concrete`) with dual-scale
+            // world UV breakup so 100 m Geary retaining walls show calm formwork seams & fine mineral
+            // grain with zero tile repeat and zero wet-night pebble/gravel static.
             let la = i32(CC0_L_GEARY_CONCRETE);
             let inv1 = vec2<f32>(1.0 / 3.6, 1.0 / 3.6);
             let q1 = vec2<f32>(along, -across) * inv1;
@@ -583,19 +584,22 @@ fn sx_concrete(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f3
             let gx2 = vec2<f32>(d_al.x * 0.94 - d_ac.x * 0.34, -(d_al.x * 0.34 + d_ac.x * 0.94)) * inv2;
             let gy2 = vec2<f32>(d_al.y * 0.94 - d_ac.y * 0.34, -(d_al.y * 0.34 + d_ac.y * 0.94)) * inv2;
             let t2 = cc0_tap(q2, gx2, gy2, la);
-            let w2 = 0.24 + 0.16 * st_noise(in.world.xz * 0.085 + vec2<f32>(in.world.y * 0.065, 4.1));
+            let w2 = 0.28 + 0.16 * st_noise(in.world.xz * 0.085 + vec2<f32>(in.world.y * 0.065, 4.1));
             let alb_mix = mix(t1.alb.rgb, t2.alb.rgb, w2);
             let mean = cc0_lmean(la).rgb;
             let rel_rgb = alb_mix / max(mean, vec3<f32>(1e-3));
             let rel_l = dot(alb_mix, CC0_LUMA) / max(dot(mean, CC0_LUMA), 1e-3);
-            let detail = clamp(mix(vec3<f32>(rel_l), rel_rgb, 0.50), vec3<f32>(0.52), vec3<f32>(1.32));
-            let k = clamp(contrast * 1.60, 0.22, 0.92) * fade;
+            let detail = clamp(mix(vec3<f32>(rel_l), rel_rgb, 0.35), vec3<f32>(0.76), vec3<f32>(1.18));
+            let k = clamp(contrast * 0.95, 0.16, 0.58) * fade;
             albedo = albedo * mix(vec3<f32>(1.0), detail, k);
             let r_scan = mix(t1.rough, t2.rough, w2 * 0.6);
-            rough = mix(rough, clamp(r_scan, 0.60, 0.96), k * 0.88);
-            ao = mix(1.0, clamp(mix(t1.ao, t2.ao, w2 * 0.35), 0.42, 1.0), k);
+            rough = mix(rough, clamp(r_scan, 0.72, 0.96), k * 0.80);
+            ao = mix(1.0, clamp(mix(t1.ao, t2.ao, w2 * 0.35), 0.64, 1.0), k * 0.85);
             // `sx_frame` maps `tn.x` along `across` (+V_up of texture) and `tn.y` along `along` (+U of texture).
-            tn = tn + vec2<f32>(t1.n.y, t1.n.x) * (1.35 * k) + vec2<f32>(t2.n.y, t2.n.x) * (0.26 * k);
+            // Restrained, footprint-attenuated normal relief keeps poured concrete calm at grazing angles.
+            let n_aa = 1.0 - smoothstep(0.015, 0.085, max(f_al, f_ac));
+            let n_wet_calm = select(1.0, mix(1.0, 0.52, smoothstep(0.05, 0.45, skyu.wet.x)), sky_on(skyu.flags.x, SKY_WET));
+            tn = tn + (vec2<f32>(t1.n.y, t1.n.x) * (0.48 * k) + vec2<f32>(t2.n.y, t2.n.x) * (0.12 * k)) * (0.35 + 0.65 * n_aa) * n_wet_calm;
         } else {
             let la = CC0_L_WOOD_TEXTURED_CONCRETE;
             let inv = cc0_linv(la);

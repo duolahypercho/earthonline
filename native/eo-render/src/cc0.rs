@@ -887,6 +887,21 @@ pub fn structure_optic_tag(name: &str) -> f32 {
         if name.contains(":median-concrete:") || name.contains(":tactile-yellow:") {
             return -14.0;
         }
+        if name.contains(":planter-soil:") || name.ends_with(":planting") {
+            return -15.0;
+        }
+        if name.contains(":courtyard-brick:") || name.ends_with(":brick") {
+            return -16.0;
+        }
+        if name.contains(":bridge-concrete:") {
+            return -17.0;
+        }
+    }
+    if name.ends_with(":planting") || name.contains(":planting:") {
+        return -15.0;
+    }
+    if name.ends_with(":brick") || name.contains(":brick:") {
+        return -16.0;
     }
     if !crate::look::dolores_optics_enabled() {
         return -1.0;
@@ -1856,6 +1871,11 @@ mod tests {
         assert_eq!(structure_optic_tag("structure:fillmore-geary:webster-courtyard:grass"), -1.0);
         assert_eq!(structure_optic_tag("structure:fillmore-geary:median-concrete:concrete"), -14.0);
         assert_eq!(structure_optic_tag("structure:fillmore-geary:tactile-yellow:precast"), -14.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:planter-soil:planting"), -15.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:courtyard-brick:brick"), -16.0);
+        assert_eq!(structure_optic_tag("structure:fillmore-geary:bridge-concrete:precast"), -17.0);
+        assert_eq!(structure_optic_tag("structure:ocean-beach-seawall:planting"), -15.0);
+        assert_eq!(structure_optic_tag("structure:wall:brick"), -16.0);
         check("structure:wall:brick", 0, "red_bricks_04", MODE_DETAIL);
         check("structure:wall:stucco", 0, "white_stucco", MODE_PAINTED);
         check("structure:wall:granite", 0, "granite_wall", MODE_DETAIL);

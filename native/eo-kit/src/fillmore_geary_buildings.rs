@@ -222,7 +222,7 @@ pub fn keep_at_lod(kind: &str, slot: &str) -> bool {
     slot.starts_with("fg-")
         && matches!(
             kind,
-            "blade-sign" | "blade-bracket" | "signband" | "sign-text" | "mural-frame" | "mural-tone" | "roof-crown" | "roof-monitor"
+            "blade-sign" | "blade-bracket" | "signband" | "sign-text" | "mural-frame" | "mural-tone" | "roof-crown" | "roof-monitor" | "roller-door"
         )
 }
 
@@ -1376,11 +1376,15 @@ fn build_kinokuniya_mall(plan: &mut Plan, frame: &Frame) -> bool {
             ("parapet", "concrete-precast@eee6d8"),
             ("fg-column", "concrete-precast@e4dbc9"),
             ("fg-mullion", "anodized-aluminium"),
-            ("fg-garage-door", "sectional-garage-door@b2b6ba"),
-            ("fg-garage-shadow", "painted-steel"),
-            ("fg-park-body", "painted-steel"),
-            ("fg-park-face", "painted-steel-light@385d82"),
-            ("fg-park-text", "painted-white@ece9e1"),
+            ("fg-garage-door", "sectional-garage-door@bcc2c8"),
+            ("fg-garage-rib", "anodized-aluminium"),
+            ("fg-garage-shadow", "painted-concrete@40444a"),
+            ("fg-garage-bumper", "painted-steel-light@c99a2e"),
+            ("fg-park-body", "painted-steel-light@243c59"),
+            ("fg-park-trim", "anodized-aluminium"),
+            ("fg-park-face", "painted-steel-light@244973"),
+            ("fg-park-halo", "painted-white@eeeae0"),
+            ("fg-park-text", "lamp-lens"),
             ("fg-louver", "perforated-metal"),
             ("roof", "asphalt-roof"),
             ("glass-shop", "glass-storefront"),
@@ -1443,18 +1447,57 @@ fn build_kinokuniya_mall(plan: &mut Plan, frame: &Frame) -> bool {
             add_punched_window(plan, e, b0 + 0.12, b1 - 0.12, 5.55, 8.75, "glass-upper", "fg-mullion", "fg-column", 3);
         }
 
-        // Japan Center underground garage entrance (`sectional-garage-door`) + vertical `PARK` blade sign.
+        // Japan Center underground garage entrance (articulated dual ribbed/paneled sectional doors
+        // + `PARK` entrance header + mid-century vertical steel `PARK` blade sign).
         if let Some((g0, g1, sign_s)) = garage_range {
-            // Dark recessed ramp throat + overhead sectional garage door shutter.
-            plan.add_box(&e.basis, PartArgs::new("recess", "fg-garage-shadow", g0, g1, 0.02, 2.75, 0.01, 0.06).edge(e.index));
-            plan.add_box(
-                &e.basis,
-                PartArgs::new("roller-door", "fg-garage-door", g0, g1, 2.75, 4.28, 0.02, 0.10).edge(e.index),
-            );
-            plan.add_box(
-                &e.basis,
-                PartArgs::new("window-head", "fg-mullion", g0 - 0.15, g1 + 0.15, 4.22, 4.40, 0.02, 0.24).edge(e.index),
-            );
+            let g_mid = 0.5 * (g0 + g1);
+            // Outer anodized portal jambs & structural lintel header housing.
+            plan.add_box(&e.basis, PartArgs::new("frame", "fg-mullion", g0 - 0.16, g0 + 0.04, 0.02, 4.35, 0.02, 0.24).edge(e.index));
+            plan.add_box(&e.basis, PartArgs::new("frame", "fg-mullion", g1 - 0.04, g1 + 0.16, 0.02, 4.35, 0.02, 0.24).edge(e.index));
+            plan.add_box(&e.basis, PartArgs::new("window-head", "fg-mullion", g0 - 0.18, g1 + 0.18, 4.18, 4.40, 0.02, 0.28).edge(e.index));
+            // Center entry/exit divider pier with safety-yellow concrete bumper guard.
+            plan.add_box(&e.basis, PartArgs::new("pier", "fg-column", g_mid - 0.24, g_mid + 0.24, 0.02, 4.20, 0.02, 0.28).edge(e.index));
+            plan.add_box(&e.basis, PartArgs::new("base", "fg-garage-bumper", g_mid - 0.26, g_mid + 0.26, 0.06, 1.05, 0.24, 0.32).edge(e.index));
+
+            // Dual articulated garage bays (entry & exit): recessed concrete throat below + multi-panel
+            // ribbed overhead `sectional-garage-door` shutter with crisp horizontal anodized slat rails.
+            for (bay0, bay1) in [(g0 + 0.05, g_mid - 0.25), (g_mid + 0.25, g1 - 0.05)] {
+                // Realistic shadowed concrete drive-in throat (never pitch-black steel slab).
+                plan.add_box(&e.basis, PartArgs::new("recess", "fg-garage-shadow", bay0, bay1, 0.02, 2.38, 0.015, 0.055).edge(e.index));
+                // Articulated overhead sectional shutter panels descending to standard 2.38 m clearance.
+                plan.add_box(&e.basis, PartArgs::new("roller-door", "fg-garage-door", bay0, bay1, 2.38, 4.18, 0.045, 0.115).edge(e.index));
+                // Horizontal raised metallic panel stiles & slat grooves creating unmistakable ribbed relief.
+                let slat_count = 5usize;
+                let slat_h = (4.16 - 2.40) / slat_count as f64;
+                for k in 0..=slat_count {
+                    let sy = 2.40 + k as f64 * slat_h;
+                    plan.add_box(
+                        &e.basis,
+                        PartArgs::new("roller-door", "fg-garage-rib", bay0 + 0.02, bay1 - 0.02, sy - 0.022, sy + 0.022, 0.112, 0.145).edge(e.index),
+                    );
+                }
+                // Vertical end-stile channels & bottom aluminum weather-seal astragal bar.
+                for sx in [bay0 + 0.02, bay1 - 0.08] {
+                    plan.add_box(&e.basis, PartArgs::new("roller-door", "fg-garage-rib", sx, sx + 0.06, 2.38, 4.18, 0.112, 0.140).edge(e.index));
+                }
+                // Subtle mid-bay horizontal louver/vision-panel shadow accent for tactile garage-door realism.
+                plan.add_box(
+                    &e.basis,
+                    PartArgs::new("roller-door", "fg-park-body", bay0 + 0.28, bay1 - 0.28, 2.84, 3.06, 0.112, 0.128).edge(e.index),
+                );
+            }
+
+            // Crisp Geary-facing mid-century `PARK` entrance header signband centered above the garage portal
+            // (deep navy backing + brushed aluminum bezel + bright off-white/warm-lit `PARK` block letters).
+            let hb0 = g_mid - 2.05;
+            let hb1 = g_mid + 2.05;
+            let hy0 = 4.44;
+            let hy1 = 5.02;
+            plan.add_box(&e.basis, PartArgs::new("signband", "fg-park-trim", hb0 - 0.06, hb1 + 0.06, hy0 - 0.05, hy1 + 0.05, 0.34, 0.42).edge(e.index));
+            plan.add_box(&e.basis, PartArgs::new("signband", "fg-park-face", hb0, hb1, hy0, hy1, 0.42, 0.46).edge(e.index));
+            add_block_text(plan, &e.basis, Some(e.index), "PARK", g_mid, 0.5 * (hy0 + hy1), 0.38, 0.56, 0.46, 0.495, "fg-park-halo", false);
+            add_block_text(plan, &e.basis, Some(e.index), "PARK", g_mid, 0.5 * (hy0 + hy1), 0.38, 0.56, 0.495, 0.515, "fg-park-text", false);
+
             if !park_sign_placed {
                 park_sign_placed = true;
                 add_vertical_park_blade(plan, e, sign_s, 4.65, 9.55);
@@ -1480,46 +1523,104 @@ fn build_kinokuniya_mall(plan: &mut Plan, frame: &Frame) -> bool {
     true
 }
 
-/// Vertical double-sided `PARK` blade sign beside the Japan Center underground garage portal.
+/// Mid-century double-sided vertical steel `PARK` blade sign beside the Japan Center
+/// underground garage portal: brushed anodized-aluminum perimeter frame & spine, deep
+/// navy/slate enamel backing panels, and high-contrast bright off-white / warm-lit
+/// `P A R K` raised channel letters readable in daylight and illuminated at night.
 fn add_vertical_park_blade(plan: &mut Plan, edge: &Edge, at_s: f64, y0: f64, y1: f64) {
     let w_inner = 0.28;
-    let w_outer = 1.32;
-    for y in [y0 + 0.35, y1 - 0.35] {
+    let w_outer = 1.48;
+    let half_t = 0.14;
+    // Brushed metallic steel wall-mount brackets.
+    for y in [y0 + 0.42, 0.5 * (y0 + y1), y1 - 0.42] {
         if let Some(i) = plan.add_box(
             &edge.basis,
-            PartArgs::new("blade-bracket", "fg-park-body", at_s - 0.04, at_s + 0.04, y - 0.05, y + 0.05, 0.0, w_inner)
+            PartArgs::new("blade-bracket", "fg-park-trim", at_s - 0.045, at_s + 0.045, y - 0.055, y + 0.055, 0.0, w_inner + 0.02)
                 .edge(edge.index),
         ) {
             plan.parts[i].fitting = true;
         }
     }
-    // Sign cabinet + double-sided illuminated blue-steel faces.
+    // Deep navy-slate structural steel sign cabinet core.
     if let Some(i) = plan.add_box(
         &edge.basis,
-        PartArgs::new("blade-sign", "fg-park-body", at_s - 0.11, at_s + 0.11, y0, y1, w_inner, w_outer).edge(edge.index),
+        PartArgs::new("blade-sign", "fg-park-body", at_s - half_t, at_s + half_t, y0, y1, w_inner, w_outer).edge(edge.index),
     ) {
         plan.parts[i].fitting = true;
     }
-    let centre_w = 0.5 * (w_inner + w_outer);
-    let half_w = 0.5 * (w_outer - w_inner) - 0.08;
-    let word = b"PARK";
-    let pitch = (y1 - y0 - 0.42) / word.len() as f64;
-    for side in [-1.0_f64, 1.0_f64] {
-        let (ox, oz) = edge.basis.at(at_s + side * 0.11, centre_w);
-        // Side face normal points along +/- edge.u.
-        let n = [side * edge.basis.u[0], side * edge.basis.u[1]];
-        let u = [n[1], -n[0]];
-        let face = Basis { origin: [ox, oz], u, n };
+    // Brushed metallic perimeter bezel rails (top/bottom caps + front/rear edge spines so the blade
+    // reads as crisp mid-century aluminum hardware even from near-edge-on views along Geary).
+    let rail = 0.065;
+    for (ry0, ry1) in [(y0 - 0.02, y0 + rail), (y1 - rail, y1 + 0.02)] {
         if let Some(i) = plan.add_box(
-            &face,
-            PartArgs::new("blade-sign", "fg-park-face", -half_w, half_w, y0 + 0.10, y1 - 0.10, 0.0, 0.025).edge(edge.index),
+            &edge.basis,
+            PartArgs::new("blade-sign", "fg-park-trim", at_s - half_t - 0.015, at_s + half_t + 0.015, ry0, ry1, w_inner - 0.01, w_outer + 0.02)
+                .edge(edge.index),
         ) {
             plan.parts[i].fitting = true;
         }
+    }
+    for (rw0, rw1) in [(w_inner - 0.01, w_inner + rail), (w_outer - rail, w_outer + 0.02)] {
+        if let Some(i) = plan.add_box(
+            &edge.basis,
+            PartArgs::new("blade-sign", "fg-park-trim", at_s - half_t - 0.015, at_s + half_t + 0.015, y0, y1, rw0, rw1)
+                .edge(edge.index),
+        ) {
+            plan.parts[i].fitting = true;
+        }
+    }
+    // Luminous vertical nose accent strip along the outer South-facing spine so edge-on views along
+    // Geary read a clean illuminated mid-century blade marquee rather than a dark bar.
+    if let Some(i) = plan.add_box(
+        &edge.basis,
+        PartArgs::new("blade-sign", "fg-park-halo", at_s - 0.075, at_s + 0.075, y0 + 0.16, y1 - 0.16, w_outer + 0.015, w_outer + 0.032)
+            .edge(edge.index),
+    ) {
+        plan.parts[i].fitting = true;
+    }
+    if let Some(i) = plan.add_box(
+        &edge.basis,
+        PartArgs::new("blade-sign", "fg-park-text", at_s - 0.055, at_s + 0.055, y0 + 0.22, y1 - 0.22, w_outer + 0.032, w_outer + 0.044)
+            .edge(edge.index),
+    ) {
+        plan.parts[i].fitting = true;
+    }
+
+    let centre_w = 0.5 * (w_inner + w_outer);
+    let half_w = 0.5 * (w_outer - w_inner) - 0.09;
+    let word = b"PARK";
+    let pitch = (y1 - y0 - 0.44) / word.len() as f64;
+    for side in [-1.0_f64, 1.0_f64] {
+        let (ox, oz) = edge.basis.at(at_s + side * half_t, centre_w);
+        // Side face normal points along +/- edge.u (facing East & West along Geary/Webster).
+        let n = [side * edge.basis.u[0], side * edge.basis.u[1]];
+        let u = [n[1], -n[0]];
+        let face = Basis { origin: [ox, oz], u, n };
+        // Deep mid-century navy enamel backing panel.
+        if let Some(i) = plan.add_box(
+            &face,
+            PartArgs::new("blade-sign", "fg-park-face", -half_w, half_w, y0 + 0.11, y1 - 0.11, 0.0, 0.025).edge(edge.index),
+        ) {
+            plan.parts[i].fitting = true;
+        }
+        // Subtle metallic horizontal divider rules framing each stacked letter.
+        for idx in 1..word.len() {
+            let dy = y1 - 0.22 - pitch * idx as f64;
+            if let Some(i) = plan.add_box(
+                &face,
+                PartArgs::new("blade-sign", "fg-park-trim", -half_w + 0.06, half_w - 0.06, dy - 0.015, dy + 0.015, 0.024, 0.036)
+                    .edge(edge.index),
+            ) {
+                plan.parts[i].fitting = true;
+            }
+        }
         let lr = viewer_lr_sign(&face);
         for (idx, &ch) in word.iter().enumerate() {
-            let cy = y1 - 0.21 - pitch * (idx as f64 + 0.5);
-            add_block_letter(plan, &face, Some(edge.index), ch, 0.0, cy, pitch * 0.78, lr, 0.025, 0.055, "fg-park-text", true);
+            let cy = y1 - 0.22 - pitch * (idx as f64 + 0.5);
+            // High-contrast raised off-white channel letter return + warm-lit translucent front face
+            // (crisp daylight legibility + warm luminous glow at night).
+            add_block_letter(plan, &face, Some(edge.index), ch, 0.0, cy, pitch * 0.78, lr, 0.025, 0.052, "fg-park-halo", true);
+            add_block_letter(plan, &face, Some(edge.index), ch, 0.0, cy, pitch * 0.78, lr, 0.052, 0.068, "fg-park-text", true);
         }
     }
 }
@@ -2030,8 +2131,28 @@ fn build_nw_retail_geary(plan: &mut Plan, frame: &Frame) -> bool {
         }
     }
 
-    // R6 Stepped warm tan-gravel roof + low stucco parapet + compact commercial AC units & exhaust hoods.
-    add_perimeter_parapet(plan, frame, "parapet", "fg-teal", height, 0.62, 0.28);
+    // R6 Stepped warm tan-gravel roof + low stucco parapet on exposed S/E/W edges (skipping North
+    // party-wall edge abutting 2-story `263227360` so parapet coping never pokes through its wall)
+    // + compact commercial AC units & exhaust hoods.
+    let par_y0 = height - 0.02;
+    let par_y1 = height + 0.62;
+    for e in &frame.edges {
+        if e.length < 0.8 || edge_dir(e) == Dir::North {
+            continue;
+        }
+        plan.add_box(
+            &e.basis,
+            PartArgs::new("parapet", "parapet", 0.0, e.length, par_y0, par_y1, -0.28, 0.0)
+                .edge(e.index)
+                .meta(json!({"roof": true})),
+        );
+        plan.add_box(
+            &e.basis,
+            PartArgs::new("coping", "fg-teal", -0.02, e.length + 0.02, par_y1 - 0.01, par_y1 + 0.09, -0.32, 0.05)
+                .edge(e.index)
+                .meta(json!({"roof": true})),
+        );
+    }
     for &fx in &[0.22, 0.48, 0.76] {
         if let Some((x0, x1, z0, z1)) = find_safe_roof_rect(frame, fx, 0.50, 1.05, 0.75, 0.65) {
             add_hvac_unit(plan, frame, x0, x1, z0, z1, height, 0.85, "plant", "fg-mullion", None);
@@ -2047,101 +2168,160 @@ fn build_nw_retail_geary(plan: &mut Plan, frame: &Frame) -> bool {
     true
 }
 
-/// Architectural framed monochrome B&W Fillmore portrait mural panel (`A5`, Photo 11)
-/// mounted on the Fillmore-facing NW corner flank using calibrated greyscale 4K kit materials.
+/// Architectural framed monochrome B&W Fillmore Jazz Heritage mural panel (`A5`, Photo 11)
+/// mounted on the Fillmore-facing NW corner flank using calibrated greyscale 4K kit materials
+/// with strictly non-coplanar depth layers (zero Z-fighting, zero stretched UVs):
+/// - Charcoal steel frame + matte alabaster stucco canvas & chiaroscuro tonal triptych blocks
+/// - Archival top typography header bar (`FILLMORE`) in crisp off-white block lettering
+/// - Stylized monochrome tenor saxophone silhouette (neck, body, U-bow, flared bell highlight)
+/// - Crisp 5-line horizontal musical staff with architectural notes & beamed flags
+/// - Concentric geometric sound-wave arc segments & rhythmic lower halftone bars
 fn add_fillmore_bw_portrait_mural(plan: &mut Plan, edge: &Edge, s0: f64, s1: f64, y0: f64, y1: f64) {
     let w = s1 - s0;
     let h = y1 - y0;
     if w < 2.4 || h < 2.0 {
         return;
     }
-    // Outer charcoal steel border frame + light alabaster monochrome mural canvas.
-    plan.add_box(&edge.basis, PartArgs::new("mural-frame", "fg-mural-frame", s0, s1, y0, y1, 0.01, 0.055).edge(edge.index));
+    let proj_meta = json!({"projection": 0.22});
+    let add_mural_box = |plan: &mut Plan, kind: &str, slot: &str, x0: f64, x1: f64, by0: f64, by1: f64, w0: f64, w1: f64| {
+        if (x1 - x0) > 0.015 && (by1 - by0) > 0.015 {
+            plan.add_box(
+                &edge.basis,
+                PartArgs::new(kind, slot, x0, x1, by0, by1, w0, w1)
+                    .edge(edge.index)
+                    .shadow(false)
+                    .meta(proj_meta.clone()),
+            );
+        }
+    };
+    let add_mural_plate = |plan: &mut Plan, slot: &str, profile: Vec<[f64; 2]>, w0: f64, w1: f64| {
+        plan.add_plate(
+            &edge.basis,
+            PartArgs {
+                kind: "mural-tone".into(),
+                slot: slot.into(),
+                profile,
+                edge: Some(edge.index),
+                w0,
+                w1,
+                cast_shadow: Some(false),
+                meta: Some(proj_meta.clone()),
+                ..Default::default()
+            },
+        );
+    };
+
+    // Layer 0 (`0.012..0.056`): Outer charcoal steel architectural border frame.
+    add_mural_box(plan, "mural-frame", "fg-mural-frame", s0, s1, y0, y1, 0.012, 0.056);
+
+    // Layer 1 (`0.056..0.070`): Matte alabaster stucco mural canvas.
     let m = 0.14;
     let (a0, a1, b0, b1) = (s0 + m, s1 - m, y0 + m, y1 - m);
-    plan.add_box(&edge.basis, PartArgs::new("mural-tone", "fg-mural-light", a0, a1, b0, b1, 0.055, 0.072).edge(edge.index));
+    add_mural_box(plan, "mural-tone", "fg-mural-light", a0, a1, b0, b1, 0.056, 0.070);
 
-    // Split into 2 side-by-side monochrome portrait bays (jazz heritage chiaroscuro composition).
     let cw = a1 - a0;
     let ch = b1 - b0;
-    // Deep ink vertical framing strip on edges + mid-grey tonal background wash.
-    plan.add_box(&edge.basis, PartArgs::new("mural-tone", "fg-mural-mid", a0, a0 + cw * 0.42, b0, b1, 0.072, 0.082).edge(edge.index));
-    plan.add_box(&edge.basis, PartArgs::new("mural-tone", "fg-mural-shadow", a0 + cw * 0.66, a1, b0, b1, 0.072, 0.082).edge(edge.index));
-
-    // Sculpted monochrome B&W portrait silhouette (shoulders + neck + oval head + backlit cheek highlight + rim profile).
-    let cx = a0 + cw * 0.48;
-    let sh_y0 = b0;
-    let sh_y1 = b0 + ch * 0.38;
-    // Shoulders & coat silhouette (deep charcoal ink).
-    let shoulders = vec![
-        [cx - cw * 0.34, sh_y0],
-        [cx + cw * 0.34, sh_y0],
-        [cx + cw * 0.28, sh_y0 + ch * 0.24],
-        [cx + cw * 0.12, sh_y1],
-        [cx - cw * 0.12, sh_y1],
-        [cx - cw * 0.28, sh_y0 + ch * 0.24],
-    ];
-    plan.add_plate(
-        &edge.basis,
-        PartArgs { kind: "mural-tone".into(), slot: "fg-mural-ink".into(), profile: shoulders, edge: Some(edge.index), w0: 0.082, w1: 0.094, ..Default::default() },
-    );
-    // Head oval (mid-shadow base + crisp bright key-light facial highlight + dark hair crown).
-    let head_cy = b0 + ch * 0.62;
-    let rx = (cw * 0.17).min(ch * 0.22);
-    let ry = (ch * 0.24).min(cw * 0.22);
-    let ellipse = |ox: f64, oy: f64, ex: f64, ey: f64| -> Vec<[f64; 2]> {
-        (0..20)
-            .map(|k| {
-                let a = TAU * k as f64 / 20.0;
-                [ox + ex * a.cos(), oy + ey * a.sin()]
-            })
-            .collect()
+    let lr = viewer_lr_sign(&edge.basis);
+    // Map normalized visual left-to-right `u ∈ [0, 1]` and bottom-to-top `v ∈ [0, 1]` into canvas `(s, y)`.
+    let su = |u: f64| -> f64 {
+        if lr >= 0.0 { a0 + u * cw } else { a1 - u * cw }
     };
-    plan.add_plate(
+    let sy = |v: f64| -> f64 { b0 + v * ch };
+    let rect_uv = |plan: &mut Plan, slot: &str, u0: f64, u1: f64, v0: f64, v1: f64, w0: f64, w1: f64| {
+        let xa = su(u0);
+        let xb = su(u1);
+        add_mural_box(plan, "mural-tone", slot, xa.min(xb), xa.max(xb), sy(v0), sy(v1), w0, w1);
+    };
+
+    // Layer 2 (`0.070..0.080`): Balanced archival B&W chiaroscuro background composition:
+    // dark charcoal archival header strip + left slate column + mid-grey center acoustic field.
+    rect_uv(plan, "fg-mural-ink", 0.0, 1.0, 0.80, 1.0, 0.070, 0.080);
+    rect_uv(plan, "fg-mural-shadow", 0.0, 0.36, 0.14, 0.80, 0.070, 0.080);
+    rect_uv(plan, "fg-mural-mid", 0.36, 0.68, 0.14, 0.80, 0.070, 0.080);
+    rect_uv(plan, "fg-mural-ink", 0.0, 1.0, 0.0, 0.14, 0.070, 0.080);
+
+    // Layer 3 (`0.080..0.090`): Crisp thin white architectural divider rules framing header & plinth.
+    rect_uv(plan, "fg-mural-light", 0.02, 0.98, 0.785, 0.805, 0.080, 0.090);
+    rect_uv(plan, "fg-mural-light", 0.02, 0.98, 0.135, 0.152, 0.080, 0.090);
+
+    // Archival top typography strip (`FILLMORE` raised crisp monochrome block letters centered in header).
+    let header_h = (ch * 0.12).clamp(0.24, 0.42);
+    let header_pitch = (cw * 0.088).clamp(header_h * 0.78, 0.56);
+    add_block_text(
+        plan,
         &edge.basis,
-        PartArgs {
-            kind: "mural-tone".into(),
-            slot: "fg-mural-ink".into(),
-            profile: ellipse(cx, head_cy + ry * 0.10, rx * 1.12, ry * 1.12),
-            edge: Some(edge.index),
-            w0: 0.082,
-            w1: 0.092,
-            ..Default::default()
-        },
+        Some(edge.index),
+        "FILLMORE",
+        0.5 * (a0 + a1),
+        sy(0.90),
+        header_h,
+        header_pitch,
+        0.080,
+        0.096,
+        "fg-mural-light",
+        false,
     );
-    plan.add_plate(
-        &edge.basis,
-        PartArgs {
-            kind: "mural-tone".into(),
-            slot: "fg-mural-mid".into(),
-            profile: ellipse(cx, head_cy - ry * 0.04, rx * 0.92, ry * 0.94),
-            edge: Some(edge.index),
-            w0: 0.092,
-            w1: 0.100,
-            ..Default::default()
-        },
-    );
-    plan.add_plate(
-        &edge.basis,
-        PartArgs {
-            kind: "mural-tone".into(),
-            slot: "fg-mural-light".into(),
-            profile: ellipse(cx - rx * 0.22, head_cy - ry * 0.02, rx * 0.56, ry * 0.72),
-            edge: Some(edge.index),
-            w0: 0.100,
-            w1: 0.108,
-            ..Default::default()
-        },
-    );
-    // High-contrast halftone horizontal graphic accent bars across lower left/right edges.
+
+    // Layer 3 (`0.080..0.092`): Stylized monochrome tenor saxophone / brass horn silhouette on left-center bay
+    // (clean convex polygonal segments: mouthpiece neck, angled body tube, curved lower U-bow, flared bell).
+    let quad_uv = |pts: [(f64, f64); 4]| -> Vec<[f64; 2]> { pts.iter().map(|&(u, v)| [su(u), sy(v)]).collect() };
+    // Neck + mouthpiece angled toward top-left.
+    add_mural_plate(plan, "fg-mural-light", quad_uv([(0.09, 0.72), (0.17, 0.75), (0.21, 0.69), (0.14, 0.67)]), 0.080, 0.092);
+    // Main diagonal saxophone body column.
+    add_mural_plate(plan, "fg-mural-light", quad_uv([(0.14, 0.68), (0.21, 0.69), (0.29, 0.27), (0.21, 0.25)]), 0.080, 0.092);
+    // Sweeping lower U-bow turning up toward the bell.
+    add_mural_plate(plan, "fg-mural-light", quad_uv([(0.21, 0.25), (0.29, 0.27), (0.37, 0.30), (0.31, 0.20)]), 0.080, 0.092);
+    // Ascending flared brass bell cone.
+    add_mural_plate(plan, "fg-mural-light", quad_uv([(0.30, 0.24), (0.37, 0.29), (0.47, 0.53), (0.33, 0.48)]), 0.080, 0.092);
+    // Layer 4 (`0.092..0.102`): Crisp dark interior bell aperture & metallic keywork tone accents.
+    add_mural_plate(plan, "fg-mural-ink", quad_uv([(0.35, 0.47), (0.45, 0.51), (0.42, 0.44), (0.35, 0.42)]), 0.092, 0.102);
     for k in 0..4 {
-        let by = b0 + 0.18 + k as f64 * 0.22;
-        plan.add_box(
-            &edge.basis,
-            PartArgs::new("mural-tone", "fg-mural-light", a0 + 0.12, a0 + cw * 0.18, by, by + 0.08, 0.088, 0.098)
-                .edge(edge.index)
-                .shadow(false),
-        );
+        let f = k as f64 / 3.0;
+        let ku = 0.19 + 0.06 * f;
+        let kv = 0.60 - 0.24 * f;
+        rect_uv(plan, "fg-mural-ink", ku - 0.014, ku + 0.014, kv - 0.018, kv + 0.018, 0.092, 0.102);
+    }
+
+    // Layer 3 (`0.080..0.090`): Expanding concentric geometric sound-wave arc segments radiating from horn bell.
+    for &(rad_u, rad_v, slot) in &[(0.09, 0.12, "fg-mural-light"), (0.15, 0.19, "fg-mural-ink"), (0.21, 0.26, "fg-mural-shadow")] {
+        let steps = 5usize;
+        let a_start = -0.35_f64;
+        let a_end = 0.95_f64;
+        for s in 0..steps {
+            let t0 = a_start + (a_end - a_start) * (s as f64 / steps as f64);
+            let t1 = a_start + (a_end - a_start) * ((s + 1) as f64 / steps as f64);
+            let thick = 0.011;
+            let (cu, cv) = (0.43, 0.50);
+            let poly = quad_uv([
+                (cu + (rad_u - thick) * t0.cos(), cv + (rad_v - thick) * t0.sin()),
+                (cu + (rad_u + thick) * t0.cos(), cv + (rad_v + thick) * t0.sin()),
+                (cu + (rad_u + thick) * t1.cos(), cv + (rad_v + thick) * t1.sin()),
+                (cu + (rad_u - thick) * t1.cos(), cv + (rad_v - thick) * t1.sin()),
+            ]);
+            add_mural_plate(plan, slot, poly, 0.080, 0.090);
+        }
+    }
+
+    // Layer 3 (`0.080..0.090`): Crisp 5-line horizontal musical staff spanning right acoustic bay.
+    for line in 0..5 {
+        let lv = 0.30 + line as f64 * 0.055;
+        rect_uv(plan, "fg-mural-ink", 0.50, 0.96, lv - 0.007, lv + 0.007, 0.080, 0.090);
+    }
+    // Layer 4 (`0.090..0.102`): Architectural musical notes (heads, stems & diagonal beamed eighth-note pair).
+    let notes: [(f64, f64); 4] = [(0.58, 0.355), (0.68, 0.41), (0.79, 0.465), (0.89, 0.355)];
+    for &(nu, nv) in &notes {
+        rect_uv(plan, "fg-mural-ink", nu - 0.022, nu + 0.022, nv - 0.024, nv + 0.024, 0.090, 0.102);
+        rect_uv(plan, "fg-mural-ink", nu + 0.012, nu + 0.024, nv, nv + 0.20, 0.090, 0.102);
+    }
+    // Connecting eighth-note beams across the two note pairs.
+    add_mural_plate(plan, "fg-mural-ink", quad_uv([(0.592, 0.54), (0.704, 0.595), (0.704, 0.625), (0.592, 0.57)]), 0.090, 0.102);
+    add_mural_plate(plan, "fg-mural-ink", quad_uv([(0.802, 0.65), (0.914, 0.545), (0.914, 0.575), (0.802, 0.68)]), 0.090, 0.102);
+
+    // Layer 3 (`0.080..0.090`): Rhythmic archival halftone cadence bars inside the dark lower plinth.
+    for k in 0..10 {
+        let ku0 = 0.05 + k as f64 * 0.092;
+        let bar_h = if k % 3 == 0 { 0.075 } else if k % 2 == 0 { 0.052 } else { 0.036 };
+        rect_uv(plan, "fg-mural-light", ku0, ku0 + 0.055, 0.03, 0.03 + bar_h, 0.080, 0.090);
     }
 }
 
@@ -2182,12 +2362,38 @@ fn build_nw_retail_upper(plan: &mut Plan, frame: &Frame, is_south_1633: bool) ->
             add_punched_window(plan, e, 0.85, mid - 0.35, 4.55, 6.20, "glass-upper", "fg-mullion", "trim", 2);
             add_punched_window(plan, e, mid + 0.35, e.length - 0.85, 4.55, 6.20, "glass-upper", "fg-mullion", "trim", 2);
         } else if dir == Dir::South && is_south_1633 && e.length > 20.0 {
-            // Upper south wall rising visibly above 1-story `ds8411` (`y = 4.6..7.0 m`): clean clerestory bays.
+            // Upper south frieze rising cleanly above 1-story `ds8411` (`y = 5.25..7.0 m`):
+            // explicit `projection: 0.22` overrides `PARTY_PROJECTION_ALLOWANCE` on this upper
+            // exposed clerestory plane so `Clamp::apply` never flattens sills, mullions, or glass
+            // coplanar with the wall prism (eliminating diagonal Z-fighting streaks in `04d`).
+            let pmeta = json!({"projection": 0.22});
+            plan.add_box(
+                &e.basis,
+                PartArgs::new("cornice", "fg-teal", -0.02, e.length + 0.02, height - 0.30, height, 0.01, 0.18)
+                    .edge(e.index)
+                    .meta(pmeta.clone()),
+            );
+            plan.add_box(
+                &e.basis,
+                PartArgs::new("belt-course", "trim", -0.02, e.length + 0.02, 5.20, 5.36, 0.01, 0.12)
+                    .edge(e.index)
+                    .meta(pmeta.clone()),
+            );
             let bays = ((e.length / 5.5).round() as usize).clamp(4, 12);
-            let pitch = (e.length - 1.6) / bays as f64;
+            let pitch = (e.length - 2.0) / bays as f64;
             for i in 0..bays {
-                let cx = 0.8 + (i as f64 + 0.5) * pitch;
-                add_punched_window(plan, e, cx - 1.0, cx + 1.0, 5.10, 6.45, "glass-upper", "fg-mullion", "trim", 2);
+                let cx = 1.0 + (i as f64 + 0.5) * pitch;
+                let (ws0, ws1, wy0, wy1) = (cx - 0.95, cx + 0.95, 5.48, 6.52);
+                plan.add_box(&e.basis, PartArgs::new("glass", "glass-upper", ws0, ws1, wy0, wy1, 0.025, 0.055).edge(e.index).meta(pmeta.clone()));
+                plan.add_box(&e.basis, PartArgs::new("sill", "trim", ws0 - 0.08, ws1 + 0.08, wy0 - 0.10, wy0, 0.01, 0.15).edge(e.index).meta(pmeta.clone()));
+                plan.add_box(&e.basis, PartArgs::new("window-head", "trim", ws0 - 0.07, ws1 + 0.07, wy1, wy1 + 0.10, 0.01, 0.14).edge(e.index).meta(pmeta.clone()));
+                for k in 0..=2 {
+                    let s = ws0 + (ws1 - ws0) * (k as f64 / 2.0);
+                    let hw = if k == 0 || k == 2 { 0.045 } else { 0.028 };
+                    plan.add_box(&e.basis, PartArgs::new("mullion", "fg-mullion", s - hw, s + hw, wy0, wy1, 0.055, 0.105).edge(e.index).meta(pmeta.clone()));
+                }
+                let ym = wy0 + (wy1 - wy0) * 0.52;
+                plan.add_box(&e.basis, PartArgs::new("transom", "fg-mullion", ws0, ws1, ym - 0.024, ym + 0.024, 0.055, 0.095).edge(e.index).meta(pmeta.clone()));
             }
         }
     }
@@ -2574,6 +2780,21 @@ mod tests {
                 }
                 if key == "148481438" {
                     assert_eq!(base_material_name(&drawn.materials["fg-garage-door"]), "sectional-garage-door");
+                    assert_eq!(base_material_name(&drawn.materials["fg-park-trim"]), "anodized-aluminium");
+                    assert_eq!(base_material_name(&drawn.materials["fg-park-text"]), "lamp-lens");
+                    assert_ne!(
+                        base_material_name(&drawn.materials["fg-garage-shadow"]),
+                        "painted-steel",
+                        "Kinokuniya garage bay must not use a flat pitch-black painted-steel slab"
+                    );
+                    assert!(
+                        b1.plan.parts.iter().filter(|p| p.kind == "roller-door").count() >= 12,
+                        "Kinokuniya garage entrance must have articulated ribbed/paneled sectional door slats"
+                    );
+                    assert!(
+                        b1.plan.parts.iter().any(|p| p.kind == "signband" && p.slot == "fg-park-face"),
+                        "Kinokuniya Mall missing PARK entrance header signband"
+                    );
                     assert!(b1.plan.parts.iter().any(|p| p.kind == "sign-text"), "Kinokuniya Mall missing PARK vertical blade lettering");
                 }
                 if key == "256763516" {
@@ -2583,8 +2804,34 @@ mod tests {
                     assert!(max_y > 39.2 + 43.0, "Webster Tower crown+penthouse must reach ~44 m, got {:.1}", max_y - 39.2);
                 }
                 if key == "ds8411" {
-                    assert!(b1.plan.parts.iter().any(|p| p.kind == "mural-frame"), "NW corner strip missing B&W portrait mural frame");
+                    assert!(b1.plan.parts.iter().any(|p| p.kind == "mural-frame"), "NW corner strip missing B&W jazz mural frame");
+                    assert!(
+                        b1.plan.parts.iter().filter(|p| p.kind == "mural-tone").count() >= 25,
+                        "NW corner jazz heritage mural must emit layered architectural motif (sax, staff, arcs, plinth)"
+                    );
+                    assert!(
+                        b1.plan.parts.iter().any(|p| p.kind == "sign-text" && p.slot == "fg-mural-light"),
+                        "NW corner jazz mural missing archival FILLMORE header lettering"
+                    );
                     assert!(b1.plan.parts.iter().any(|p| p.kind == "roller-door"), "NW corner strip missing roll-up retail shutters");
+                }
+                if key == "263227360" {
+                    // South clerestory windows above ds8411 must carry explicit projection clearance so
+                    // party-wall allowance never flattens glass/mullions coplanar with the wall prism.
+                    let south_glass: Vec<_> = b1
+                        .plan
+                        .parts
+                        .iter()
+                        .filter(|p| p.kind == "glass" && p.y0 > 39.2 + 5.3)
+                        .collect();
+                    assert!(!south_glass.is_empty(), "263227360 missing upper south clerestory windows");
+                    for g in south_glass {
+                        assert!(g.w0 >= 0.02 && g.w1 > g.w0 + 0.02, "263227360 clerestory glass must stay proud of wall");
+                        assert!(
+                            g.meta.get("projection").and_then(|v| v.as_f64()).unwrap_or(0.0) >= 0.18,
+                            "263227360 clerestory glass must carry explicit projection meta"
+                        );
+                    }
                 }
 
                 // Cook rungs 0, 1, 2 with facade clutter enabled: zero clamped vertices, valid materials, non-degenerate triangles & unit normals.
