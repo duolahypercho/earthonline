@@ -1160,10 +1160,55 @@ fn tree_impostors_off_leaves_the_cull_as_it_was() {
 /// `--legacy-leaf-hue`'s block): every shader that composes props_types.wgsl
 /// takes it from here (light_shadow.rs's props variant too).
 pub(crate) fn pr_types_src() -> String {
-    pr_types_src_with(true, true, true)
+    pr_types_src_with(None)
 }
 
-pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: bool) -> String {
+// A library may contain leaf cards only in the alpha-cutout index list.
+// Identify the flags reachable from opaque triangles before Metal compiles
+// the material shader, using the same index ranges and base vertices as the draw.
+fn opaque_material_flags(lib: &PropLibrary) -> Option<(u32, bool)> {
+    use crate::props_lib::{P_CUT, P_PARK_BOTANICAL};
+    let mut flags = 0;
+    let mut park_leaf = false;
+    for mesh in &lib.meshes {
+        if mesh.count == 0 {
+            continue;
+        }
+        let first = mesh.first as usize;
+        let end = first.checked_add(mesh.count as usize)?;
+        for &index in lib.indices.get(first..end)? {
+            let vertex = usize::try_from(i64::from(mesh.base_vertex) + i64::from(index)).ok()?;
+            let material = lib.vertices.get(vertex)?.material;
+            let f = lib.materials.get(material as usize)?.flags;
+            flags |= f;
+            park_leaf |= (f & (P_CUT | P_PARK_BOTANICAL)) == (P_CUT | P_PARK_BOTANICAL);
+        }
+    }
+    Some((flags, park_leaf))
+}
+
+fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
+    let has_model = |id: u32| library.is_none_or(|lib| {
+        lib.models.get(id as usize).is_some_and(|model| model.meshes[0] != crate::props_lib::NONE)
+    });
+    // Keep all paths for generic modules and incomplete mesh data.
+    let (opaque_flags, park_leaf) = library.and_then(opaque_material_flags).unwrap_or((u32::MAX, true));
+    let sign_atlas = library.is_none_or(|lib| {
+        lib.face_count > 0 && lib.faces.len() > 2 * lib.face_count as usize
+    });
+    let birds = has_model(crate::props_lib2::HUMMINGBIRD);
+    let bank_flowers = has_model(crate::props_lib2::MONKEYFLOWER_BASE);
+    let verge_life = has_model(crate::props_lib2::VERGE_LIFE_BASE);
+    // The cooker retains material records for optional meadow mats even when
+    // it emits no mat vertices. Only compile straw and soil for libraries
+    // that can draw them, including libraries loaded from cache.
+    let mats = library.is_none_or(|lib| {
+        use crate::props_lib2::vegetation_models::{P_MEADOW, P_MEADOW_MAT};
+        let mask = P_MEADOW | P_MEADOW_MAT;
+        lib.vertices.iter().any(|v| {
+            lib.materials.get(v.material as usize).is_none_or(|m| m.flags & mask == mask)
+        })
+    });
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
     let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
@@ -1195,7 +1240,15 @@ pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: boo
     } else { u32::MAX };
     let zoom = crate::impostor_bake::box_zoom();
     let growth = eo_props::survey_models::box_growth();
-    let chain = chain + &format!("const PR_BOX_MODEL: u32 = {box_model}u;\nconst PR_BOX_ZOOM: bool = {zoom};\nconst PR_BOX_GROWTH: bool = {growth};\n")
+    let chain = chain + &format!(
+        "const PR_OPAQUE_FLAGS: u32 = {opaque_flags}u;\n\
+         const PR_OPAQUE_PARK_LEAF: bool = {park_leaf};\n\
+         const PR_SIGN_ATLAS: bool = {sign_atlas};\n\
+         const PR_HAS_MEADOW_MATS: bool = {mats};\n\
+         const PR_BOX_MODEL: u32 = {box_model}u;\n\
+         const PR_BOX_ZOOM: bool = {zoom};\n\
+         const PR_BOX_GROWTH: bool = {growth};\n"
+    )
         + crate::wgsl!("box_detail.wgsl");
     let chain = if crate::look::shader_features().tree_tone {
         use crate::props_lib2::{TEA_TREE_BASE, WORN_TURF_BASE, arbor_models::ARBOR_BASE, vegetation_models::*};
@@ -2472,8 +2525,7 @@ impl PropsGpu {
         let ti = lib.models.iter().any(|m| m.cast[2] != 0);
         let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
         let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
-        let has_model = |id: u32| lib.models.get(id as usize).is_some_and(|model| model.meshes[0] != crate::props_lib::NONE);
-        let prop_types = pr_types_src_with(has_model(crate::props_lib2::HUMMINGBIRD), has_model(crate::props_lib2::MONKEYFLOWER_BASE), has_model(crate::props_lib2::VERGE_LIFE_BASE));
+        let prop_types = pr_types_src_with(Some(lib));
         let cull_src = offsets_source(lp_first, ti, glass_commands > 0, capacity);
         let plain_src = format!("{prop_types}\n{cull_src}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
         let hzb_tail = format!(

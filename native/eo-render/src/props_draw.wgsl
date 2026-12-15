@@ -320,7 +320,7 @@ fn pr_fade_test(in: PrOut) {
 fn pr_face_tile(variant: u32) -> vec4<f32> {
     let f = u32(pr.lens.w);
     let n = arrayLength(&pr_faces);
-    if ((pr.mode.z & PR_F_SIGNS) == 0u || f == 0u || n < 2u * f + 1u) {
+    if (!PR_SIGN_ATLAS || (pr.mode.z & PR_F_SIGNS) == 0u || f == 0u || n < 2u * f + 1u) {
         return vec4<f32>(0.0);
     }
     return pr_faces[f + 1u + min(variant, f - 1u)];
@@ -2765,6 +2765,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     lk_far_vertex = in.far_sun; // (`--prop-far-shadow`)
 // sf:end
     var m = materials[in.material];
+    // Every flag used by an opaque triangle is in the library's union.
+    // Give the compiler that fact before it inlines the material branches.
+    if (!allow_cut) {
+        m.flags &= PR_OPAQUE_FLAGS;
+    }
     let inst = pr_instances[in.inst];
     var pr_stag = pr_surface_tag(m.flags);
 // sf:BRUSHED_METAL-
@@ -2785,7 +2790,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     let gc_pny = dpdy(in.normal);
     let gc_prop_s2 = select(0.0, min(0.5 * (dot(gc_pnx, gc_pnx) + dot(gc_pny, gc_pny)), 0.18), SF_GAME_CINEMATIC);
     let is_park_bot = (m.flags & PR_PARK_BOT) != 0u;
-    let is_park_leaf = is_park_bot && (m.flags & PR_CUT) != 0u;
+    let is_park_leaf = (allow_cut || PR_OPAQUE_PARK_LEAF) && is_park_bot && (m.flags & PR_CUT) != 0u;
     let is_park_bark = is_park_bot && !is_park_leaf;
     var uv_s = in.uv;
     var dux = duvx;
@@ -3317,7 +3322,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             // the patch's cure (eo_landmarks::vegetation::meadow_patch_tint), sRGB x 4.
             live = live * srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
         }
-        if ((m.flags & PR_MEADOW_MAT) != 0u) {
+        if (PR_HAS_MEADOW_MATS && (m.flags & PR_MEADOW_MAT) != 0u) {
             if (allow_cut && PR_MEADOW_BREAKUP) {
                 // a lobed rim (`--no-meadow-breakup`): runs only in `prop_fs_cut` (`allow_cut == true`,
                 // with `P_CUT` set on `P_MEADOW_MAT`), keeping `prop_fs` (`prop-opaque`) 100% discard-free
