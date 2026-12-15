@@ -504,6 +504,168 @@ struct SsssParams {
     rect: [f32; 4],
 }
 
+/// Previous-frame per-hero transform & rig state for `people_hero_velocity.wgsl` (64 bytes, 16-byte aligned).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct HeroPrevInstance {
+    /// Previous world position (xyz) + scale (w).
+    pos_scale: [f32; 4],
+    /// Previous orientation quaternion (xyzw).
+    rot: [f32; 4],
+    /// x = prev_live_slot (0..63 or HERO_NO_INDEX), y = prev_morph_slot (0..63 or HERO_NO_INDEX),
+    /// z = prev_flags (`rig_info[3]`), w = valid (1 = valid prev pose, 0 = first frame / spawn / teleport).
+    prev_rig: [u32; 4],
+    /// xyz = prev hair_dynamics inertia (m/s), w = prev_time_sec.
+    prev_dyn: [f32; 4],
+}
+const _: () = assert!(std::mem::size_of::<HeroPrevInstance>() == 64);
+
+impl HeroPrevInstance {
+    const fn invalid() -> Self {
+        Self {
+            pos_scale: [0.0; 4],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            prev_rig: [HERO_NO_INDEX, HERO_NO_INDEX, 0, 0],
+            prev_dyn: [0.0; 4],
+        }
+    }
+}
+
+/// Uniform block for `people_hero_velocity.wgsl` (96 bytes, 16-byte aligned).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct HeroVelParams {
+    /// Jittered camera view-projection matching `city_pass` depth.
+    view_proj: [[f32; 4]; 4],
+    /// `[active_heroes, active_verts, morph_headers_len, hero_extra_len]`.
+    counts: [u32; 4],
+    /// `[prev_wind_x, 0.0, prev_wind_z, prev_time_sec]` for DNA secondary cloth sway parity.
+    prev_wind_time: [f32; 4],
+}
+const _: () = assert!(std::mem::size_of::<HeroVelParams>() == 96);
+
+/// Maximum single-frame world displacement (metres) before a hero is treated as teleported/respawned
+/// and emits zero object motion (`valid = 0`) to prevent first-frame/teleport temporal smear.
+const HERO_PREV_MAX_STEP_M: f32 = 6.0;
+
+#[derive(Default)]
+struct PrevHeroState {
+    /// Compacted hero instances currently sitting in `instances_buf` (index == `job.hero_slot`).
+    cur_instances: Vec<HeroInstanceData>,
+    /// Mirror of `live_bones_buf` for `cur_instances`.
+    cur_live_bones: Vec<[f32; 4]>,
+    /// Mirror of `morph_weights_buf` for `cur_instances`.
+    cur_morph_weights: Vec<f32>,
+    /// `[wind_x, 0.0, wind_z, t_mod]` evaluated by `people_skin_morph.wgsl` on the previous frame.
+    prev_wind_time: [f32; 4],
+    /// `[wind_x, 0.0, wind_z, t_mod]` written to `dispatch_buf` on the latest `update_inner`.
+    cur_wind_time: [f32; 4],
+    /// Whether `upload_frame` ran since the last `update_inner`.
+    uploaded_this_frame: bool,
+    /// Whether `prev_*` GPU buffers already hold an exact identity copy of `cur_*` (held-frame fast path).
+    prev_synced_to_cur: bool,
+}
+
+/// Dedicated single-sample hero velocity pipeline & previous-frame pose buffers (~405 KiB total;
+/// constructed ONLY when `PeopleHeroGpu` is enabled AND `sample_count == 1 && !debug_ids`).
+struct HeroVelocityGpu {
+    bgl: wgpu::BindGroupLayout,
+    bg: Mutex<wgpu::BindGroup>,
+    pipe: wgpu::RenderPipeline,
+    params_buf: wgpu::Buffer,
+    prev_instances_buf: wgpu::Buffer,
+    prev_morph_weights_buf: wgpu::Buffer,
+    prev_live_bones_buf: wgpu::Buffer,
+    state: Mutex<PrevHeroState>,
+}
+
+/// Match compacted current-frame hero instances against compacted previous-frame hero instances
+/// for `people_hero_velocity.wgsl`. Unmatched heroes (frame 0, newly spawned, or teleported > 6 m)
+/// receive `valid = 0` so the velocity shader sets `prev_world = cur_world` (zero spawn smear).
+fn match_hero_prev_instances(cur: &[HeroInstanceData], prev: &[HeroInstanceData], prev_time_sec: f32) -> Vec<HeroPrevInstance> {
+    let n = cur.len();
+    let mut out = vec![HeroPrevInstance::invalid(); n];
+    if n == 0 || prev.is_empty() {
+        return out;
+    }
+    let max_d2 = HERO_PREV_MAX_STEP_M * HERO_PREV_MAX_STEP_M;
+    let dist_sq = |a: [f32; 4], b: [f32; 4]| {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        let dz = a[2] - b[2];
+        dx * dx + dy * dy + dz * dz
+    };
+    let make_valid = |prev_slot: usize, p: &HeroInstanceData| HeroPrevInstance {
+        pos_scale: p.pos_scale,
+        rot: p.rot,
+        prev_rig: [p.rig_info[0], prev_slot as u32, p.rig_info[3], 1],
+        prev_dyn: [p.hair_dynamics[0], p.hair_dynamics[1], p.hair_dynamics[2], prev_time_sec],
+    };
+    let mut claimed = vec![false; prev.len()];
+
+    // Pass 1: primary key match on crowd `ag_agent_index` (`mesh_slice[3] != HERO_NO_INDEX`) +
+    // same mesh `base_vertex` (`mesh_slice[0]`) within `HERO_PREV_MAX_STEP_M`.
+    for (ci, c) in cur.iter().enumerate() {
+        if c.mesh_slice[3] == HERO_NO_INDEX {
+            continue;
+        }
+        for (pi, p) in prev.iter().enumerate() {
+            if claimed[pi] {
+                continue;
+            }
+            if p.mesh_slice[3] == c.mesh_slice[3]
+                && p.mesh_slice[0] == c.mesh_slice[0]
+                && dist_sq(c.pos_scale, p.pos_scale) <= max_d2
+            {
+                claimed[pi] = true;
+                out[ci] = make_valid(pi, p);
+                break;
+            }
+        }
+    }
+
+    // Pass 2: standalone fallback (`mesh_slice[3] == HERO_NO_INDEX`) matching unclaimed standalone
+    // prev instances with identical `mesh_slice[0]` and `rig_info[2]`, nearest within `HERO_PREV_MAX_STEP_M`.
+    for (ci, c) in cur.iter().enumerate() {
+        if c.mesh_slice[3] != HERO_NO_INDEX || out[ci].prev_rig[3] != 0 {
+            continue;
+        }
+        let mut best: Option<(f32, usize)> = None;
+        for (pi, p) in prev.iter().enumerate() {
+            if claimed[pi] || p.mesh_slice[3] != HERO_NO_INDEX {
+                continue;
+            }
+            if p.mesh_slice[0] != c.mesh_slice[0] || p.rig_info[2] != c.rig_info[2] {
+                continue;
+            }
+            let d2 = dist_sq(c.pos_scale, p.pos_scale);
+            if d2 <= max_d2 && best.is_none_or(|(bd, _)| d2 < bd) {
+                best = Some((d2, pi));
+            }
+        }
+        if let Some((_, pi)) = best {
+            claimed[pi] = true;
+            out[ci] = make_valid(pi, &prev[pi]);
+        }
+    }
+
+    out
+}
+
+/// Build an identity `cur -> prev` table for held frames (`upload_keeping_heroes`), so held heroes
+/// emit zero residual object motion instead of repeating their previous frame's velocity delta.
+fn identity_hero_prev_instances(cur: &[HeroInstanceData], prev_time_sec: f32) -> Vec<HeroPrevInstance> {
+    cur.iter()
+        .enumerate()
+        .map(|(slot, p)| HeroPrevInstance {
+            pos_scale: p.pos_scale,
+            rot: p.rot,
+            prev_rig: [p.rig_info[0], slot as u32, p.rig_info[3], 1],
+            prev_dyn: [p.hair_dynamics[0], p.hair_dynamics[1], p.hair_dynamics[2], prev_time_sec],
+        })
+        .collect()
+}
+
 /// Pre-split index ranges in `hero_ibuf` for one person mesh (relative to mesh base_vertex = 0).
 #[derive(Clone, Copy, Debug, Default)]
 struct MeshSplit {
@@ -634,6 +796,8 @@ pub struct PeopleHeroGpu {
     ssss_h_pipe: Option<wgpu::ComputePipeline>,
     ssss_v_pipe: Option<wgpu::RenderPipeline>,
     ssss_targets: Mutex<Option<SsssTargets>>,
+    /// Dedicated single-sample dynamic velocity pass (`people_hero_velocity.wgsl`, `None` on MSAA / debug_ids).
+    velocity: Option<HeroVelocityGpu>,
     /// Per-frame active state.
     active_draws: Mutex<Vec<ActiveHeroDraw>>,
     last_instances: Mutex<Vec<HeroInstanceData>>,
@@ -797,7 +961,13 @@ pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> Her
         fur: format!("{header}{}\n{fur_ids_wrap}", crate::wgsl!("people_hero_fur.wgsl")),
         ssss_h: preprocess_ifdef(ssss_raw, "h"),
         ssss_v: preprocess_ifdef(ssss_raw, "v"),
+        velocity: hero_velocity_shader_source(),
     }
+}
+
+/// Composed WGSL source for `people_hero_velocity.wgsl` (shared by runtime pipeline & tests).
+pub fn hero_velocity_shader_source() -> String {
+    format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("people_hero_velocity.wgsl"))
 }
 
 /// The city's ambient volume (ambient.wgsl, its plane and both levels), multi-volume interior
@@ -823,6 +993,7 @@ pub struct HeroShaderSources {
     pub fur: String,
     pub ssss_h: String,
     pub ssss_v: String,
+    pub velocity: String,
 }
 
 // ---- Hero Detail Pack Loading & Procedural Fallbacks ----
@@ -1800,6 +1971,11 @@ impl PeopleHeroGpu {
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 76, shader_location: 6 },
     ];
 
+    const VEL_VERT_ATTRS: [wgpu::VertexAttribute; 2] = [
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 76, shader_location: 6 },
+    ];
+
     /// Construct the dedicated LOD0 hero renderer. Only called by `AgentsGpu::new` when
     /// `hero_features().any_enabled()` is true (so `medium` pays +0.00 ms and 0 bytes).
     #[allow(clippy::too_many_arguments)]
@@ -2475,11 +2651,108 @@ impl PeopleHeroGpu {
             (None, None, None, None)
         };
 
+        // 7. Dedicated Single-Sample Hero Dynamic Velocity Pipeline (`people_hero_velocity.wgsl`, ~405 KiB VRAM;
+        // skipped on MSAA / debug_ids and never built on `medium` since `PeopleHeroGpu` itself is `None`).
+        let velocity = (sample_count == 1 && !debug_ids).then(|| {
+            let params_buf = empty("hero-vel-params", std::mem::size_of::<HeroVelParams>() as u64, U::UNIFORM | U::COPY_DST);
+            let prev_instances_buf = empty("hero-prev-instances", (HERO_MAX_INSTANCES * std::mem::size_of::<HeroPrevInstance>()) as u64, U::STORAGE | U::COPY_DST);
+            let prev_morph_weights_buf = empty("hero-prev-morph-weights", (HERO_MAX_INSTANCES * HERO_MORPH_WEIGHTS * 4) as u64, U::STORAGE | U::COPY_DST);
+            let prev_live_bones_buf = empty("hero-prev-live-bones", (HERO_MAX_INSTANCES * HERO_MAX_JOINTS * 48) as u64, U::STORAGE | U::COPY_DST);
+            let vs = wgpu::ShaderStages::VERTEX;
+            let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("hero-vel-bgl"),
+                entries: &[
+                    entry(0, vs, ubuf),
+                    entry(1, vs, sbuf(true)),
+                    entry(2, vs, sbuf(true)),
+                    entry(3, vs, sbuf(true)),
+                    entry(4, vs, sbuf(true)),
+                    entry(5, vs, sbuf(true)),
+                    entry(6, vs, sbuf(true)),
+                    entry(7, vs, sbuf(true)),
+                    entry(8, vs, sbuf(true)),
+                    entry(9, vs, sbuf(true)),
+                ],
+            });
+            let bg = Self::make_vel_bg(
+                d,
+                &bgl,
+                &params_buf,
+                base_vbuf,
+                &extra_buf,
+                &morph_headers_buf,
+                &morph_deltas_buf,
+                &jobs_buf,
+                base_bones,
+                &prev_instances_buf,
+                &prev_morph_weights_buf,
+                &prev_live_bones_buf,
+            );
+            let vel_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("people_hero_velocity.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(sources.velocity.into()),
+            });
+            let vel_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hero-vel-layout"),
+                bind_group_layouts: &[Some(&bgl), Some(look.main_bind_group_layout())],
+                immediate_size: 0,
+            });
+            let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("hero-velocity"),
+                layout: Some(&vel_layout),
+                vertex: wgpu::VertexState {
+                    module: &vel_mod,
+                    entry_point: Some("hero_vel_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &Self::VEL_VERT_ATTRS,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState { constant: 4, slope_scale: 1.0, clamp: 0.0 },
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &vel_mod,
+                    entry_point: Some("hero_vel_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::sky::VEL_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            HeroVelocityGpu {
+                bgl,
+                bg: Mutex::new(bg),
+                pipe,
+                params_buf,
+                prev_instances_buf,
+                prev_morph_weights_buf,
+                prev_live_bones_buf,
+                state: Mutex::new(PrevHeroState::default()),
+            }
+        });
+
         let strand_bytes = strands.as_ref().map_or(0, |s| s.bytes);
+        let vel_bytes = velocity.as_ref().map_or(0, |v| {
+            v.params_buf.size() + v.prev_instances_buf.size() + v.prev_morph_weights_buf.size() + v.prev_live_bones_buf.size()
+        });
         let buf_bytes = [&hero_ibuf, &extra_buf, &morph_headers_buf, &morph_deltas_buf, &dispatch_buf, &instances_buf, &morph_weights_buf, &live_bones_buf, &jobs_buf, &skinned_vb, &frame_buf, &ssss_params_buf, &ground_bounce_buf]
             .iter()
             .map(|b| b.size())
-            .sum::<u64>();
+            .sum::<u64>()
+            + vel_bytes;
 
         Ok(Self {
             features,
@@ -2539,6 +2812,7 @@ impl PeopleHeroGpu {
             ssss_h_pipe,
             ssss_v_pipe,
             ssss_targets: Mutex::new(None),
+            velocity,
             active_draws: Mutex::new(Vec::new()),
             last_instances: Mutex::new(Vec::new()),
             last_dst_bases: Mutex::new(Vec::new()),
@@ -2591,6 +2865,42 @@ impl PeopleHeroGpu {
                 bge(8, base_bones),
                 bge(9, jobs_buf),
                 bge(10, skinned_vb),
+            ],
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_vel_bg(
+        d: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        params_buf: &wgpu::Buffer,
+        base_vbuf: &wgpu::Buffer,
+        extra_buf: &wgpu::Buffer,
+        morph_headers_buf: &wgpu::Buffer,
+        morph_deltas_buf: &wgpu::Buffer,
+        jobs_buf: &wgpu::Buffer,
+        base_bones: &wgpu::Buffer,
+        prev_instances_buf: &wgpu::Buffer,
+        prev_morph_weights_buf: &wgpu::Buffer,
+        prev_live_bones_buf: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        fn bge(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }
+        }
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hero-vel-bg"),
+            layout,
+            entries: &[
+                bge(0, params_buf),
+                bge(1, base_vbuf),
+                bge(2, extra_buf),
+                bge(3, morph_headers_buf),
+                bge(4, morph_deltas_buf),
+                bge(5, jobs_buf),
+                bge(6, base_bones),
+                bge(7, prev_instances_buf),
+                bge(8, prev_morph_weights_buf),
+                bge(9, prev_live_bones_buf),
             ],
         })
     }
@@ -2778,6 +3088,23 @@ impl PeopleHeroGpu {
             &self.jobs_buf,
             &self.skinned_vb,
         );
+        if let Some(vel) = &self.velocity {
+            let vel_bg = Self::make_vel_bg(
+                d,
+                &vel.bgl,
+                &vel.params_buf,
+                &self.base_vbuf,
+                &extra_b,
+                &mh_b,
+                &md_b,
+                &self.jobs_buf,
+                &self.base_bones,
+                &vel.prev_instances_buf,
+                &vel.prev_morph_weights_buf,
+                &vel.prev_live_bones_buf,
+            );
+            *vel.bg.lock().unwrap() = vel_bg;
+        }
         *self.extra_buf.lock().unwrap() = extra_b;
         *self.morph_headers_buf.lock().unwrap() = mh_b;
         *self.morph_deltas_buf.lock().unwrap() = md_b;
@@ -2921,6 +3248,8 @@ impl PeopleHeroGpu {
         }
 
         let n = instances.len();
+        let mh_len = self.morph_headers_len.load(Ordering::Relaxed);
+        let ex_len = self.extra_len.load(Ordering::Relaxed);
         if n > 0 {
             queue.write_buffer(&self.instances_buf, 0, bytemuck::cast_slice(&instances));
             queue.write_buffer(&self.jobs_buf, 0, bytemuck::cast_slice(&jobs));
@@ -2935,7 +3264,7 @@ impl PeopleHeroGpu {
                 queue.write_buffer(&self.live_bones_buf, 0, bytemuck::cast_slice(&frame.live_bones[..blen]));
             }
             let disp = HeroMorphDispatch {
-                counts: [n as u32, cursor, self.morph_headers_len.load(Ordering::Relaxed), self.extra_len.load(Ordering::Relaxed)],
+                counts: [n as u32, cursor, mh_len, ex_len],
                 baked: [
                     self.hd_body_layer_count.load(Ordering::Relaxed),
                     self.hd_layer_count.load(Ordering::Relaxed),
@@ -2945,6 +3274,50 @@ impl PeopleHeroGpu {
                 wind_time: [0.0; 4],
             };
             queue.write_buffer(&self.dispatch_buf, 0, bytemuck::bytes_of(&disp));
+        }
+
+        if let Some(vel) = &self.velocity {
+            let mut state = vel.state.lock().unwrap();
+            if n > 0 {
+                let prev_insts = match_hero_prev_instances(&instances, &state.cur_instances, state.cur_wind_time[3]);
+                queue.write_buffer(&vel.prev_instances_buf, 0, bytemuck::cast_slice(&prev_insts));
+                if !state.cur_live_bones.is_empty() {
+                    queue.write_buffer(&vel.prev_live_bones_buf, 0, bytemuck::cast_slice(&state.cur_live_bones));
+                }
+                if !state.cur_morph_weights.is_empty() {
+                    queue.write_buffer(&vel.prev_morph_weights_buf, 0, bytemuck::cast_slice(&state.cur_morph_weights));
+                }
+                state.prev_wind_time = state.cur_wind_time;
+                state.cur_instances.clear();
+                state.cur_instances.extend_from_slice(&instances);
+                if !frame.live_bones.is_empty() {
+                    let cap = HERO_MAX_INSTANCES * HERO_MAX_JOINTS * 3;
+                    let blen = frame.live_bones.len().min(cap);
+                    if state.cur_live_bones.len() < blen {
+                        state.cur_live_bones.resize(blen, [0.0; 4]);
+                    }
+                    state.cur_live_bones[..blen].copy_from_slice(&frame.live_bones[..blen]);
+                }
+                if !frame.morph_weights.is_empty() {
+                    let cap = HERO_MAX_INSTANCES * HERO_MORPH_WEIGHTS;
+                    let wlen = frame.morph_weights.len().min(cap);
+                    if state.cur_morph_weights.len() < wlen {
+                        state.cur_morph_weights.resize(wlen, 0.0);
+                    }
+                    state.cur_morph_weights[..wlen].copy_from_slice(&frame.morph_weights[..wlen]);
+                }
+                state.uploaded_this_frame = true;
+                state.prev_synced_to_cur = false;
+                let counts = [n as u32, cursor, mh_len, ex_len];
+                queue.write_buffer(&vel.params_buf, 64, bytemuck::bytes_of(&counts));
+                queue.write_buffer(&vel.params_buf, 80, bytemuck::bytes_of(&state.prev_wind_time));
+            } else {
+                state.cur_instances.clear();
+                state.uploaded_this_frame = true;
+                state.prev_synced_to_cur = true;
+                let counts = [0u32, 0, mh_len, ex_len];
+                queue.write_buffer(&vel.params_buf, 64, bytemuck::bytes_of(&counts));
+            }
         }
 
         let dst_bases: Vec<u32> = jobs.iter().map(|j| j.dst_base).collect();
@@ -2994,9 +3367,41 @@ impl PeopleHeroGpu {
             misc: [fidx as f32, t_mod, self.sample_count as f32, 1.0],
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&hf));
+        let wind_time = [wind_xy_gust[0], 0.0, wind_xy_gust[1], t_mod];
         if self.active_verts.load(Ordering::Relaxed) > 0 {
-            let wind_time = [wind_xy_gust[0], 0.0, wind_xy_gust[1], t_mod];
             queue.write_buffer(&self.dispatch_buf, 32, bytemuck::bytes_of(&wind_time));
+        }
+        if let Some(vel) = &self.velocity {
+            let mut state = vel.state.lock().unwrap();
+            if !state.uploaded_this_frame {
+                // Held-frame parity (`upload_keeping_heroes`): promote `cur -> prev` once so static/held
+                // heroes emit 0 object motion instead of replaying the previous frame's displacement.
+                if !state.prev_synced_to_cur && !state.cur_instances.is_empty() {
+                    let prev_insts = identity_hero_prev_instances(&state.cur_instances, state.cur_wind_time[3]);
+                    queue.write_buffer(&vel.prev_instances_buf, 0, bytemuck::cast_slice(&prev_insts));
+                    if !state.cur_live_bones.is_empty() {
+                        queue.write_buffer(&vel.prev_live_bones_buf, 0, bytemuck::cast_slice(&state.cur_live_bones));
+                    }
+                    if !state.cur_morph_weights.is_empty() {
+                        queue.write_buffer(&vel.prev_morph_weights_buf, 0, bytemuck::cast_slice(&state.cur_morph_weights));
+                    }
+                    state.prev_synced_to_cur = true;
+                }
+                state.prev_wind_time = state.cur_wind_time;
+            }
+            let vp = HeroVelParams {
+                view_proj: hf.view_proj,
+                counts: [
+                    self.active_heroes.load(Ordering::Relaxed),
+                    self.active_verts.load(Ordering::Relaxed),
+                    self.morph_headers_len.load(Ordering::Relaxed),
+                    self.extra_len.load(Ordering::Relaxed),
+                ],
+                prev_wind_time: state.prev_wind_time,
+            };
+            queue.write_buffer(&vel.params_buf, 0, bytemuck::bytes_of(&vp));
+            state.cur_wind_time = wind_time;
+            state.uploaded_this_frame = false;
         }
         if let Some(strands) = &self.strands {
             let insts = self.last_instances.lock().unwrap();
@@ -3264,6 +3669,41 @@ impl PeopleHeroGpu {
             && let Some(strands) = &self.strands
         {
             strands.draw_fringe(pass, &*draw_bg, look, self.debug_ids);
+        }
+    }
+
+    /// Inside the `sky-velocity` pass (`Rg16Float`, read-only city depth): emit exact screen-space
+    /// `(cur_uv - prev_uv)` motion vectors for active LOD0 hero solid/depth-writing ranges
+    /// (`skin`, `eye_opaque`, and solid `hair_card`; skips alpha-blended fringe/cornea/micro-groom
+    /// and hidden Unified DNA hair-card proxies `< 14.5 m` when `--strand-hair` is active).
+    pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let Some(vel) = &self.velocity else { return };
+        let draws = self.active_draws.lock().unwrap();
+        if draws.is_empty() {
+            return;
+        }
+        let cam_eye = *self.cam_eye.lock().unwrap();
+        let vel_bg = vel.bg.lock().unwrap();
+        let ibuf = self.hero_ibuf.lock().unwrap();
+        pass.set_pipeline(&vel.pipe);
+        pass.set_bind_group(0, &*vel_bg, &[]);
+        look.bind_main(pass);
+        pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
+        pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        let dna_card_min_sq = 14.5_f32 * 14.5_f32;
+        for d in draws.iter() {
+            if d.split.skin_count > 0 {
+                pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
+            }
+            if self.eye_opaque_pipe.is_some() && d.split.eye_opaque_count > 0 {
+                pass.draw_indexed(d.split.eye_opaque_first..d.split.eye_opaque_first + d.split.eye_opaque_count, d.dst_base, 0..1);
+            }
+            if self.hair_core_pipe.is_some()
+                && d.split.hair_card_count > 0
+                && !(d.is_dna && self.features.strand_hair && d.world_pos.distance_squared(cam_eye) < dna_card_min_sq)
+            {
+                pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
+            }
         }
     }
 
@@ -3583,6 +4023,469 @@ impl PeopleHeroGpu {
             if draw_strands && let Some(strands) = &self.strands {
                 strands.draw_fringe(&mut pass, &*draw_bg, look, false);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod velocity_tests {
+    use super::*;
+
+    #[test]
+    fn hero_velocity_shader_validates_and_matches_struct_layouts() {
+        use wgpu::naga;
+        assert_eq!(std::mem::size_of::<HeroPrevInstance>(), 64);
+        assert_eq!(std::mem::size_of::<HeroVelParams>(), 96);
+        assert_eq!(std::mem::size_of::<HeroJob>(), 48);
+
+        let src = hero_velocity_shader_source();
+        let module = naga::front::wgsl::parse_str(&src)
+            .unwrap_or_else(|e| panic!("people_hero_velocity.wgsl parse: {}", e.emit_to_string(&src)));
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("people_hero_velocity.wgsl validate: {e:?}"));
+
+        for (name, want_size) in [
+            ("HeroVelParams", std::mem::size_of::<HeroVelParams>()),
+            ("HeroPrevInstance", std::mem::size_of::<HeroPrevInstance>()),
+            ("HeroJob", std::mem::size_of::<HeroJob>()),
+            ("RawAgentVertex", std::mem::size_of::<eo_agents::AgentVertex>()),
+            ("HeroVertexExtra", std::mem::size_of::<HeroVertexExtra>()),
+            ("HeroMorphHeader", std::mem::size_of::<HeroMorphHeader>()),
+            ("HeroMorphDelta", std::mem::size_of::<HeroMorphDelta>()),
+        ] {
+            let (_, ty) = module
+                .types
+                .iter()
+                .find(|(_, t)| t.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing WGSL struct {name}"));
+            let naga::TypeInner::Struct { span, .. } = ty.inner else { panic!("{name} is not a struct") };
+            assert_eq!(span as usize, want_size, "WGSL struct {name} span mismatch");
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let msl_opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+            let pipe_opts = naga::back::msl::PipelineOptions::default();
+            let (msl, _) = naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
+                .expect("people_hero_velocity.wgsl must translate cleanly to MSL");
+            assert!(msl.contains("hero_vel_vs") && msl.contains("hero_vel_fs"));
+        }
+        let _ = info;
+    }
+
+    #[test]
+    fn match_hero_prev_instances_handles_reorders_teleports_spawns_and_held_frames() {
+        let mk = |pos: [f32; 3], base_v: u32, agent_idx: u32, live_slot: u32, hd_layer: u32, flags: u32| HeroInstanceData {
+            pos_scale: [pos[0], pos[1], pos[2], 1.0],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            mesh_slice: [base_v, 48, 0, agent_idx],
+            rig_info: [live_slot, 2, hd_layer, flags],
+            physiology: [0.0; 4],
+            eye_target: [0.0; 4],
+            hair_dynamics: [0.1, 0.0, -0.05, 0.0],
+            hair_tint: [0.0; 4],
+        };
+
+        // Frame 0: no prior instances -> every hero invalid (`valid == 0`, zero spawn smear).
+        let h0_f0 = mk([1.0, 0.0, -4.0], 100, 10, 0, 1, HERO_IFLAG_MORPHS);
+        let h1_f0 = mk([-2.0, 0.0, -4.0], 100, 20, 1, 2, HERO_IFLAG_MORPHS);
+        let s0_f0 = mk([4.0, 0.0, -5.0], 200, HERO_NO_INDEX, 2, 7, HERO_IFLAG_HUMAN_DNA);
+        let prev0 = match_hero_prev_instances(&[h0_f0, h1_f0, s0_f0], &[], 1.0);
+        assert!(prev0.iter().all(|p| p.prev_rig[3] == 0 && p.prev_rig[0] == HERO_NO_INDEX));
+
+        // Frame 1:
+        // - h1 and h0 swap compacted slot order (testing prev_morph_slot tracking!)
+        // - h0 moves +0.3 m (within 6 m -> valid)
+        // - h1 teleports +8.0 m (> 6 m -> invalid, zero teleport smear!)
+        // - s0 moves +0.2 m (standalone fallback by mesh_slice[0] + rig_info[2] -> valid)
+        // - h_new spawns with unseen agent_idx=30 (invalid -> zero spawn smear)
+        let h1_f1 = mk([-2.0, 0.0, -12.5], 100, 20, 4, 2, HERO_IFLAG_MORPHS);
+        let h0_f1 = mk([1.3, 0.0, -4.0], 100, 10, 5, 1, HERO_IFLAG_MORPHS);
+        let s0_f1 = mk([4.2, 0.0, -5.0], 200, HERO_NO_INDEX, 6, 7, HERO_IFLAG_HUMAN_DNA);
+        let h_new = mk([1.5, 0.0, -4.0], 100, 30, 7, 1, HERO_IFLAG_MORPHS);
+        let prev1 = match_hero_prev_instances(&[h1_f1, h0_f1, s0_f1, h_new], &[h0_f0, h1_f0, s0_f0], 2.5);
+        assert_eq!(prev1[0].prev_rig[3], 0, "teleported hero > 6 m must reset valid=0");
+        assert_eq!(prev1[1].prev_rig[3], 1, "reordered moving hero must match");
+        assert_eq!(prev1[1].pos_scale, h0_f0.pos_scale);
+        assert_eq!(prev1[1].prev_rig[0], 0, "prev_live_slot from Frame 0");
+        assert_eq!(prev1[1].prev_rig[1], 0, "prev_morph_slot = Frame 0 compacted slot 0");
+        assert_eq!(prev1[1].prev_dyn[3], 2.5);
+        assert_eq!(prev1[2].prev_rig[3], 1, "standalone hero must match by mesh+hd_layer");
+        assert_eq!(prev1[2].pos_scale, s0_f0.pos_scale);
+        assert_eq!(prev1[2].prev_rig[0], 2);
+        assert_eq!(prev1[2].prev_rig[1], 2);
+        assert_eq!(prev1[3].prev_rig[3], 0, "newly spawned hero must not match claimed prev");
+
+        // Held-frame identity promotion (`upload_keeping_heroes`).
+        let held = identity_hero_prev_instances(&[h0_f1, s0_f1], 3.0);
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0].pos_scale, h0_f1.pos_scale);
+        assert_eq!(held[0].prev_rig, [5, 0, HERO_IFLAG_MORPHS, 1]);
+        assert_eq!(held[1].pos_scale, s0_f1.pos_scale);
+        assert_eq!(held[1].prev_rig, [6, 1, HERO_IFLAG_HUMAN_DNA, 1]);
+    }
+
+    #[test]
+    fn hero_velocity_gpu_emits_exact_motion_vectors_and_guards_spawn_and_held_frames() {
+        use crate::look::{LookOptions, ShaderFeatures, with_shader_features};
+        use crate::scene::{GpuObject, ObjectKind, Vertex};
+        use crate::{GpuContext, GpuOptions, Renderer, Targets, read_mapped};
+        use eo_agents::people::Atlas;
+        use eo_agents::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, GpuMesh, GpuModel, M_ATLAS, NO_MESH};
+
+        let opts = GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP hero velocity GPU test: {e}");
+                return;
+            }
+            Err(e) => panic!("GPU context: {e}"),
+        };
+
+        const W: u32 = 160;
+        const H: u32 = 120;
+
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let sf = ShaderFeatures { taa_polish: true, motion_vectors: true, ..ShaderFeatures::NONE };
+        with_shader_features(sf, || {
+            with_hero_features(
+                HeroPeopleFeatures {
+                    morphs: true,
+                    eyes: true,
+                    hair_hq: true,
+                    live_pose: true,
+                    ..HeroPeopleFeatures::NONE
+                },
+                || {
+                    // Build minimal terrain slab + synthetic hero library (1 vehicle + 1 hero with morphed face quad).
+                    let mut verts = Vec::new();
+                    let mut idx = Vec::new();
+                    let mut objs = Vec::new();
+                    for i in 0..8 {
+                        let p = [
+                            if i & 1 != 0 { 40.0 } else { -40.0 },
+                            if i & 2 != 0 { 0.0 } else { -1.0 },
+                            if i & 4 != 0 { 40.0 } else { -40.0 },
+                        ];
+                        verts.push(Vertex { pos: p, normal: 0, color: 0xff80_8080 });
+                    }
+                    for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+                        idx.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
+                    }
+                    objs.push(GpuObject::new(ObjectKind::Terrain, [-40.0, -1.0, -40.0], [40.0, 0.0, 40.0], 0, 36, 0));
+
+                    let mut lib = Library::default();
+                    let mut atlas = Atlas { res: 4, ..Default::default() };
+                    for k in 0..3 {
+                        atlas.maps[k] = [200u8, 150, 130, 255].repeat(16);
+                    }
+                    lib.atlases.push(atlas);
+                    lib.meta.atlas_res = 4;
+                    lib.meta.clip_frames = [1, 1, 1, 1];
+                    lib.meta.clip_base = [0, 1, 2, 3];
+                    lib.materials.push(AgentMaterial { base: [0.3, 0.4, 0.7, 1.0], flags: eo_agents::M_PAINT, ..Default::default() });
+                    lib.materials.push(AgentMaterial { base: [0.78, 0.56, 0.46, 1.0], layer: 0, flags: M_ATLAS, ..Default::default() });
+                    for _ in 0..8 {
+                        lib.bones.push([1.0, 0.0, 0.0, 0.0]);
+                        lib.bones.push([0.0, 1.0, 0.0, 0.0]);
+                        lib.bones.push([0.0, 0.0, 1.0, 0.0]);
+                    }
+                    // Mesh 0: tiny vehicle quad
+                    for p in [[-0.5, 0.5, 0.0], [0.5, 0.5, 0.0], [0.5, 1.0, 0.0], [-0.5, 1.0, 0.0]] {
+                        lib.vertices.push(AgentVertex { pos: p, normal: [0, 0, 127, 0], tag: 0, ..Default::default() });
+                    }
+                    lib.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                    lib.meshes.push(GpuMesh { first_index: 0, index_count: 6, glass_first: 6, glass_count: 0, base_vertex: 0, pad: [0; 3] });
+                    lib.models.push(GpuModel { meshes: [0; 4], radius: 1.5, class: CLASS_VEHICLE, ..Default::default() });
+
+                    // Mesh 1: Hero face skin quad (4 verts, skinned to joint 0, morph shape 5 = +0.10 y)
+                    let hero_base = lib.vertices.len() as u32;
+                    let hero_first = lib.indices.len() as u32;
+                    let mut extras = vec![HeroVertexExtra::default(); lib.vertices.len()];
+                    let mut mh = Vec::new();
+                    let mut md = Vec::new();
+                    let corners = [
+                        ([-0.35, 1.25, 0.0], [0u16, 65535]),
+                        ([0.35, 1.25, 0.0], [65535, 65535]),
+                        ([0.35, 1.95, 0.0], [65535, 0]),
+                        ([-0.35, 1.95, 0.0], [0, 0]),
+                    ];
+                    for (p, uv) in corners {
+                        let id = mh.len() as u32;
+                        let off = md.len() as u32;
+                        md.push(make_morph_delta(5, [0.0, 0.10, 0.0], [0.0, 0.0, 0.0]));
+                        mh.push(HeroMorphHeader { delta_offset: off, delta_count: 1 });
+                        lib.vertices.push(AgentVertex {
+                            pos: p,
+                            normal: [0, 0, 127, 0],
+                            uv,
+                            joints: [0, 0, 0, 0],
+                            weights: [255, 0, 0, 0],
+                            tag: 1 | (HERO_ROLE_FACE_SKIN << HERO_ROLE_SHIFT),
+                        });
+                        extras.push(HeroVertexExtra {
+                            tangent: [127, 0, 0, 127],
+                            attrs: [120, 128, 200, HERO_ROLE_FACE_SKIN as u8],
+                            hd_uv: uv,
+                            morph_vertex: id,
+                        });
+                    }
+                    lib.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                    lib.meshes.push(GpuMesh {
+                        first_index: hero_first,
+                        index_count: 6,
+                        glass_first: lib.indices.len() as u32,
+                        glass_count: 0,
+                        base_vertex: hero_base as i32,
+                        pad: [0, 2, 0],
+                    });
+                    lib.models.push(GpuModel {
+                        meshes: [1, 1, 1, NO_MESH],
+                        center: [0.0, 1.6, 0.0],
+                        radius: 1.0,
+                        class: CLASS_PERSON,
+                        skeleton: 0,
+                        joints: 2,
+                        ..Default::default()
+                    });
+                    lib.meta.people_models = vec![1];
+                    lib.hero_extra = extras;
+                    lib.morph_headers = mh;
+                    lib.morph_deltas = md;
+
+                    let mut r = Renderer::from_parts(&ctx, &verts, &idx, &objs, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                    let mut lopts = LookOptions::default();
+                    lopts.sky.taa = true;
+                    lopts.sky.taa_polish = true;
+                    lopts.sky.motion_vectors = true;
+                    r.look.set_options(&ctx.device, lopts);
+                    r.attach_agents(&ctx, &lib).unwrap();
+                    let ag = r.agents.get().unwrap();
+                    assert!(ag.hero().is_some());
+
+                    let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                        label: None,
+                        size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &[],
+                    });
+                    let ov = out.create_view(&Default::default());
+                    let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+
+                    // Dedicated COPY_SRC Rg16Float velocity probe rendered with the exact same depth & LookGpu.
+                    let vel_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("hero-vel-test-tex"),
+                        size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: crate::sky::VEL_FORMAT,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &[],
+                    });
+                    let vel_view = vel_tex.create_view(&Default::default());
+                    let row = (W * 4).div_ceil(256) * 256;
+                    let vel_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("hero-vel-readback"),
+                        size: (row * H) as u64,
+                        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+
+                    let f16_to_f32 = |h: u16| -> f32 {
+                        let s = if h >> 15 != 0 { -1.0 } else { 1.0 };
+                        let e = ((h >> 10) & 31) as i32;
+                        let m = (h & 1023) as f32;
+                        s * if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
+                    };
+
+                    let cam = Camera::new(Vec3::new(0.0, 1.6, 0.0), 0.0, 0.0, W as f32 / H as f32);
+                    let unjittered_vp = cam.view_proj();
+                    let project_uv = |p: Vec3| -> [f32; 2] {
+                        let c = unjittered_vp * p.extend(1.0);
+                        [c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5]
+                    };
+
+                    let step_and_read_vel = |r: &Renderer, ag: &crate::agents::AgentsGpu| -> Vec<[f32; 2]> {
+                        r.update(&ctx.queue, &cam);
+                        let mut enc = ctx.device.create_command_encoder(&Default::default());
+                        r.encode(&mut enc, &ov, None, &targets.depth, None);
+                        {
+                            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("hero-vel-test-pass"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &vel_view,
+                                    depth_slice: None,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                                            r: crate::sky::VEL_NONE,
+                                            g: crate::sky::VEL_NONE,
+                                            b: 0.0,
+                                            a: 0.0,
+                                        }),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                    view: &targets.depth,
+                                    depth_ops: None,
+                                    stencil_ops: None,
+                                }),
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                            ag.draw_velocity(&mut pass, &r.look);
+                        }
+                        enc.copy_texture_to_buffer(
+                            vel_tex.as_image_copy(),
+                            wgpu::TexelCopyBufferInfo {
+                                buffer: &vel_buf,
+                                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(H) },
+                            },
+                            wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                        );
+                        ctx.queue.submit([enc.finish()]);
+                        let raw = read_mapped(&ctx, &vel_buf).unwrap();
+                        let mut out_v = Vec::with_capacity((W * H) as usize);
+                        for y in 0..H as usize {
+                            for x in 0..W as usize {
+                                let o = y * row as usize + x * 4;
+                                out_v.push([
+                                    f16_to_f32(u16::from_le_bytes([raw[o], raw[o + 1]])),
+                                    f16_to_f32(u16::from_le_bytes([raw[o + 2], raw[o + 3]])),
+                                ]);
+                            }
+                        }
+                        out_v
+                    };
+
+                    let sample_at = |vel: &[[f32; 2]], p: Vec3| -> [f32; 2] {
+                        let uv = project_uv(p);
+                        let px = ((uv[0] * W as f32).floor() as u32).min(W - 1);
+                        let py = ((uv[1] * H as f32).floor() as u32).min(H - 1);
+                        vel[(py * W + px) as usize]
+                    };
+
+                    let make_bones = |tx0: f32, tx1: f32| -> Vec<[f32; 4]> {
+                        let mut bones = vec![[0.0f32; 4]; 2 * HERO_MAX_JOINTS * 3];
+                        for slot in 0..2usize {
+                            let tx = if slot == 0 { tx0 } else { tx1 };
+                            for j in 0..HERO_MAX_JOINTS {
+                                let at = (slot * HERO_MAX_JOINTS + j) * 3;
+                                bones[at] = [1.0, 0.0, 0.0, if j == 0 { tx } else { 0.0 }];
+                                bones[at + 1] = [0.0, 1.0, 0.0, 0.0];
+                                bones[at + 2] = [0.0, 0.0, 1.0, 0.0];
+                            }
+                        }
+                        bones
+                    };
+
+                    let mk_inst = |pos: [f32; 3], agent_idx: u32, live_slot: u32| HeroInstanceData {
+                        pos_scale: [pos[0], pos[1], pos[2], 1.0],
+                        rot: [0.0, 0.0, 0.0, 1.0],
+                        mesh_slice: [hero_base, 4, 0, agent_idx],
+                        rig_info: [live_slot, 2, HERO_NO_INDEX, HERO_IFLAG_MORPHS],
+                        physiology: [0.0; 4],
+                        eye_target: [pos[0], 1.6, 0.0, 0.0],
+                        hair_dynamics: [0.0; 4],
+                        hair_tint: [0.0; 4],
+                    };
+
+                    // Frame 0 (spawn): two heroes side-by-side (`dst_base = 0` and `dst_base = 4`).
+                    let h0_f0 = mk_inst([-0.9, 0.0, -3.5], 10, 0);
+                    let h1_f0 = mk_inst([0.9, 0.0, -3.5], 20, 1);
+                    let w_f0 = vec![0.0f32; 2 * HERO_MORPH_WEIGHTS];
+                    let b_f0 = make_bones(0.0, 0.0);
+                    assert_eq!(
+                        ag.upload_heroes(&ctx.queue, HeroFrameUpload { instances: &[h0_f0, h1_f0], morph_weights: &w_f0, live_bones: &b_f0, strand_instances: &[] }),
+                        2
+                    );
+                    let v0 = step_and_read_vel(&r, ag);
+                    let p0_f0 = Vec3::new(-0.9, 1.6, -3.5);
+                    let p1_f0 = Vec3::new(0.9, 1.6, -3.5);
+                    let s0 = sample_at(&v0, p0_f0);
+                    let s1 = sample_at(&v0, p1_f0);
+                    assert!(s0[0].abs() < 1e-3 && s0[1].abs() < 1e-3, "Frame 0 hero 0 must emit 0 spawn velocity, got {s0:?}");
+                    assert!(s1[0].abs() < 1e-3 && s1[1].abs() < 1e-3, "Frame 0 hero 1 must emit 0 spawn velocity, got {s1:?}");
+                    // Background sky pixel at top-left corner stays untouched at VEL_NONE.
+                    assert!(v0[0][0] > 60_000.0, "background must remain VEL_NONE, got {:?}", v0[0]);
+
+                    // Frame 1: reorder heroes (`h1` now at slot 0 `dst_base=0`, `h0` at slot 1 `dst_base=4`!),
+                    // move `h0` by +0.25 X + bone +0.10 X + morph shape 5 (+0.10 Y); move `h1` by -0.20 X.
+                    let h1_f1 = mk_inst([0.70, 0.0, -3.5], 20, 0);
+                    let h0_f1 = mk_inst([-0.65, 0.0, -3.5], 10, 1);
+                    let mut w_f1 = vec![0.0f32; 2 * HERO_MORPH_WEIGHTS];
+                    w_f1[HERO_MORPH_WEIGHTS + 5] = 1.0; // slot 1 (h0) morph shape 5 = +0.10 Y
+                    let b_f1 = make_bones(0.0, 0.10); // slot 1 (h0) joint 0 = +0.10 X
+                    assert_eq!(
+                        ag.upload_heroes(&ctx.queue, HeroFrameUpload { instances: &[h1_f1, h0_f1], morph_weights: &w_f1, live_bones: &b_f1, strand_instances: &[] }),
+                        2
+                    );
+                    let v1 = step_and_read_vel(&r, ag);
+                    let p0_f1 = Vec3::new(-0.65 + 0.10, 1.6 + 0.10, -3.5);
+                    let p1_f1 = Vec3::new(0.70, 1.6, -3.5);
+                    let uv0_prev = project_uv(p0_f0);
+                    let uv0_cur = project_uv(p0_f1);
+                    let want0 = [uv0_cur[0] - uv0_prev[0], uv0_cur[1] - uv0_prev[1]];
+                    let uv1_prev = project_uv(p1_f0);
+                    let uv1_cur = project_uv(p1_f1);
+                    let want1 = [uv1_cur[0] - uv1_prev[0], uv1_cur[1] - uv1_prev[1]];
+                    let got0 = sample_at(&v1, p0_f1);
+                    let got1 = sample_at(&v1, p1_f1);
+                    assert!(
+                        (got0[0] - want0[0]).abs() < 2e-3 && (got0[1] - want0[1]).abs() < 2e-3,
+                        "Hero 0 (non-zero dst_base + rigid + bone + morph) MV mismatch: got {got0:?}, want {want0:?}"
+                    );
+                    assert!(
+                        (got1[0] - want1[0]).abs() < 2e-3 && (got1[1] - want1[1]).abs() < 2e-3,
+                        "Hero 1 (reordered slot 0) MV mismatch: got {got1:?}, want {want1:?}"
+                    );
+                    // Sign check: +X world -> +u (> 0), +Y world -> -v (< 0); -X world -> -u (< 0).
+                    assert!(got0[0] > 0.02 && got0[1] < -0.01, "expected +u/-v on hero 0, got {got0:?}");
+                    assert!(got1[0] < -0.01, "expected -u on hero 1, got {got1:?}");
+
+                    // Frame 2 (held frame: `upload_heroes` NOT called, simulating `upload_keeping_heroes`):
+                    // Both heroes MUST emit (0, 0) instead of replaying Frame 1's velocity!
+                    let v2 = step_and_read_vel(&r, ag);
+                    let held0 = sample_at(&v2, p0_f1);
+                    let held1 = sample_at(&v2, p1_f1);
+                    assert!(
+                        held0[0].abs() < 1e-3 && held0[1].abs() < 1e-3,
+                        "Held frame hero 0 must emit 0 velocity, got {held0:?}"
+                    );
+                    assert!(
+                        held1[0].abs() < 1e-3 && held1[1].abs() < 1e-3,
+                        "Held frame hero 1 must emit 0 velocity, got {held1:?}"
+                    );
+
+                    // Frame 3 (teleport > 6 m guard): move hero 0 by +7.0 m in -Z -> valid=0 -> 0 velocity!
+                    let h0_tele = mk_inst([-0.65, 0.0, -10.5], 10, 0);
+                    assert_eq!(
+                        ag.upload_heroes(&ctx.queue, HeroFrameUpload { instances: &[h0_tele], morph_weights: &w_f0, live_bones: &b_f0, strand_instances: &[] }),
+                        1
+                    );
+                    let v3 = step_and_read_vel(&r, ag);
+                    let tele = sample_at(&v3, Vec3::new(-0.65, 1.6, -10.5));
+                    assert!(
+                        tele[0].abs() < 1e-3 && tele[1].abs() < 1e-3,
+                        "Teleported hero (> 6 m) must emit 0 velocity, got {tele:?}"
+                    );
+                },
+            );
+        });
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            panic!("Hero velocity GPU validation error: {e}");
         }
     }
 }

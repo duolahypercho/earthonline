@@ -19,11 +19,12 @@ struct AgPrevAgent {
     clip: u32,
     speed: f32,
     scale: f32,
-    pad0: u32,
+    prev_live_base: u32,
     pad1: u32,
 };
 
 @group(3) @binding(0) var<storage, read> ag_prev: array<AgPrevAgent>;
+@group(3) @binding(1) var<storage, read> ag_prev_live_bones: array<vec4<f32>>;
 
 fn ag_prev_world(
     entry: u32,
@@ -50,6 +51,28 @@ fn ag_prev_world(
     if (m.model_class == AG_PERSON) {
         let mesh = ag_meshes[m.meshes[lod]];
         if (mesh.live_palette != 0u) {
+            if (pa.prev_live_base != 0xffffffffu) {
+                var sp = vec3<f32>(0.0);
+                let p4 = vec4<f32>(pos, 1.0);
+                let bone_len = arrayLength(&ag_prev_live_bones);
+                var w_sum = 0.0;
+                for (var i = 0u; i < 4u; i = i + 1u) {
+                    let w = weights[i];
+                    if (w > 0.0) {
+                        let at = (pa.prev_live_base + joints[i]) * 3u;
+                        if (at + 2u < bone_len) {
+                            let r0 = ag_prev_live_bones[at];
+                            let r1 = ag_prev_live_bones[at + 1u];
+                            let r2 = ag_prev_live_bones[at + 2u];
+                            sp = sp + w * vec3<f32>(dot(r0, p4), dot(r1, p4), dot(r2, p4));
+                            w_sum = w_sum + w;
+                        }
+                    }
+                }
+                if (w_sum > 1e-4) {
+                    return pa.pos + ag_rotate(pa.rot, sp * pa.scale);
+                }
+            }
             let inv = vec4<f32>(-a.rot.xyz, a.rot.w);
             let local_cur = ag_rotate(inv, cur_world - a.pos);
             let sratio = pa.scale / max(a.scale, 1e-4);
