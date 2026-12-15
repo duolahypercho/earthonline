@@ -2431,17 +2431,22 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:UNIFIED_REFLECT&INTERIOR_VOLUMES+
     ur_outdoor = ur_outdoor && iv.seal_sky < 0.999;
 // sf:UNIFIED_REFLECT+
-    if (ur_outdoor && !lk_rt_opaque_cov && !lk_rt_blend_cov) {
-        let has_p = fa_probe_on() || (pg && pgs.cover > 0.0);
+    // Rough metal and wet films can still be classified as glossy after the
+    // environment blend has faded out. Resolve only the lobes with weight.
+    let u_blend = select(1.0 - lk_smooth(0.20, 0.36, rough), 1.0, ur_cls == REFL_MIRROR);
+    if (ur_outdoor && !lk_rt_opaque_cov && !lk_rt_blend_cov && u_blend > 0.0) {
         var u_gain = 1.;
 // sf:UNIFIED_REFLECT&ENCLOSED_LIGHT+
         // When the base already contains captured radiance, correct
         // only the outdoor estimates introduced by this second blend.
         u_gain = amb_before_probe(av, r, select(0., 0.45, glass), lk_closed_ground - lk_base_closed);
 // sf:UNIFIED_REFLECT+
-        let u_env = lk_unified_env(r, rough, world, ng, rad, select(0., 1., has_p), glass, u_gain);
-        let u_blur = mix((lk_sh(r) / LK_PI) * u_gain, u_env, sharp);
-        let u_blend = select(1.0 - lk_smooth(0.20, 0.36, rough), 1.0, ur_cls == REFL_MIRROR);
+        var u_blur = (lk_sh(r) / LK_PI) * u_gain;
+        if (sharp > 0.0) {
+            let has_p = fa_probe_on() || (pg && pgs.cover > 0.0);
+            let u_env = lk_unified_env(r, rough, world, ng, rad, select(0., 1., has_p), glass, u_gain);
+            u_blur = mix(u_blur, u_env, sharp);
+        }
         rad = mix(rad, u_blur, u_blend);
     }
 // sf:end

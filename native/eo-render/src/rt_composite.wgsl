@@ -350,6 +350,14 @@ fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd:
     }
     return rc_value(s / wsum, 1.0);
 }
+fn rc_debug() -> bool {
+// sf:RADIANCE_CACHE-
+    return rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5;
+// sf:RADIANCE_CACHE+
+    return rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5 || rc_view.shadow_dbg.w > 0.5;
+// sf:end
+}
+
 // sf:RESTIR_DI+
 
 // Joint-bilateral depth + normal upsample for half-resolution ReSTIR DI shadowed local-light
@@ -365,6 +373,19 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
     var s = vec4<f32>(0.0);
     var wsum = 0.0;
     var best_q = clamp(base, vec2<i32>(0), hd - 1);
+    // The filter stores nonnegative irradiance. Four black taps also
+    // guarantee a black nearest fallback. Debug views still need coverage.
+    let corner = min(base, hd - 1);
+    let end = min(base + vec2<i32>(1), hd - 1);
+    let taps = array<vec4f, 4>(
+        textureLoad(rc_restir_di, corner, 0),
+        textureLoad(rc_restir_di, vec2i(end.x, corner.y), 0),
+        textureLoad(rc_restir_di, vec2i(corner.x, end.y), 0),
+        textureLoad(rc_restir_di, end, 0),
+    );
+    if (!rc_debug() && all((taps[0].rgb + taps[1].rgb + taps[2].rgb + taps[3].rgb) == vec3f(0.))) {
+        return rc_value(vec4f(0.), 0.);
+    }
     var best_score = 1e30;
     var any_fb = false;
     for (var k = 0; k < 4; k++) {
@@ -402,7 +423,7 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
         let nw = pow(nd, 16.0);
         let zw = exp(-dz / max(0.025 * vd + 0.04, 1e-4));
         let bw = (select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1) + 1e-4) * nw * zw;
-        s = s + textureLoad(rc_restir_di, q, 0) * bw;
+        s = s + taps[k] * bw;
         wsum = wsum + bw;
     }
     if (wsum <= 1e-6) {
@@ -848,11 +869,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         discard;
     }
     var out: RcOut;
-// sf:RADIANCE_CACHE-
-    if (rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5) {
-// sf:RADIANCE_CACHE+
-    if (rc_view.misc.z > 0.5 || rc_view.misc.w > 0.5 || rc_view.shadow_dbg.x > 0.5 || rc_view.shadow_dbg.w > 0.5) {
-// sf:end
+    if (rc_debug()) {
         // the debug views (the replacing pipeline).
         out.color = vec4<f32>(dbg, 1.0);
         return out;
