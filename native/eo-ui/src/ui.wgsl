@@ -12,7 +12,7 @@
 // Colours arrive premultiplied in sRGB space.
 
 struct Globals {
-    // w, h, 1 when target encodes sRGB itself (then we output linear), 1 when backdrop blur is bound
+    // w, h, reserved, 1 when backdrop blur is bound
     screen: vec4<f32>,
     // player x, z, forward x, forward z (world metres, x east, z south)
     radar0: vec4<f32>,
@@ -105,8 +105,7 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
-@fragment
-fn fs(i: VOut) -> @location(0) vec4<f32> {
+fn ui_color(i: VOut) -> vec4<f32> {
     var c = vec4<f32>(0.0);
     switch i.mode {
         case 1u: {
@@ -254,8 +253,19 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
             c = col;
         }
     }
-    if (g.screen.z > 0.5 && c.a > 0.0) {
-        c = vec4<f32>(to_linear(c.rgb / c.a) * c.a, c.a);
-    }
     return c;
+}
+
+@fragment
+fn fs(i: VOut) -> @location(0) vec4<f32> {
+    return ui_color(i);
+}
+
+// Decode the straight color, then premultiply again for linear blending.
+// UI white stays at reference white even when the scene has extra range.
+@fragment
+fn fs_linear(i: VOut) -> @location(0) vec4<f32> {
+    let c = ui_color(i);
+    if (c.a <= 0.0) { return vec4<f32>(0.0); }
+    return vec4<f32>(to_linear(clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0))) * c.a, c.a);
 }

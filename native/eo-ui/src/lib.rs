@@ -949,7 +949,6 @@ impl Ui {
         if self.format != Some(format) {
             self.format = Some(format);
         }
-        self.gpu.globals.screen[2] = if format.is_srgb() { 1.0 } else { 0.0 };
         self.gpu.encode(device, enc, view, format, None, timestamps);
     }
 

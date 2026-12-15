@@ -25,6 +25,14 @@ fn vs_tri(@builtin(vertex_index) i: u32) -> VsOut {
     return o;
 }
 
+// The preview and subsequent blur levels hold encoded SDR. Only the first
+// read of a linear window or capture needs to cross that boundary.
+fn preview_color(rgb: vec3<f32>) -> vec3<f32> {
+    if (u.step.z < 0.5) { return rgb; }
+    let c = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
 @fragment
 fn fs_down(i: VsOut) -> @location(0) vec4<f32> {
     let d = u.step.xy;
@@ -33,7 +41,7 @@ fn fs_down(i: VsOut) -> @location(0) vec4<f32> {
     sum += textureSampleLevel(src_tex, samp, i.uv + d, 0.0).rgb;
     sum += textureSampleLevel(src_tex, samp, i.uv + vec2<f32>(d.x, -d.y), 0.0).rgb;
     sum += textureSampleLevel(src_tex, samp, i.uv + vec2<f32>(-d.x, d.y), 0.0).rgb;
-    return vec4<f32>(sum * 0.125, 1.0);
+    return vec4<f32>(preview_color(sum * 0.125), 1.0);
 }
 
 @fragment
@@ -52,5 +60,5 @@ fn fs_up(i: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(textureSampleLevel(src_tex, samp, i.uv, 0.0).rgb, 1.0);
+    return vec4<f32>(preview_color(textureSampleLevel(src_tex, samp, i.uv, 0.0).rgb), 1.0);
 }
