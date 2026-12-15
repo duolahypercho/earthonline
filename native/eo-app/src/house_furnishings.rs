@@ -573,6 +573,82 @@ fn basis_vec(bs: &eo_kit::frame::Basis, ds: f64, dw: f64) -> [f64; 2] {
     [bs.u[0] * ds + bs.n[0] * dw, bs.u[1] * ds + bs.n[1] * dw]
 }
 
+/// True when the active house plan is a 1940s SF Henry Doelger / Outer Sunset master blueprint
+/// and `--doelger-blueprint` is enabled (`--no-doelger-blueprint` restores `sunset-classic` 1:1).
+fn is_doelger_plan(entry: &KitEntry) -> bool {
+    eo_kit::house_plans::doelger_active()
+        && entry
+            .interior
+            .template
+            .is_some_and(|t| t.starts_with("sunset-doelger") || t.starts_with("sunset-terrazzo"))
+}
+
+/// Combined `[s0, s1, w0, w1]` bounding rect across all `garage` room parts (`tandem_garage` +
+/// `tandem_garage_wing_1`) plus floor/ceiling heights and storey.
+fn doelger_garage_bounds(entry: &KitEntry) -> Option<([f64; 4], f64, f64, usize)> {
+    let mut lo_s = f64::INFINITY;
+    let mut hi_s = f64::NEG_INFINITY;
+    let mut lo_w = f64::INFINITY;
+    let mut hi_w = f64::NEG_INFINITY;
+    let mut floor_y = 0.0;
+    let mut ceil_y = 0.0;
+    let mut storey = 0usize;
+    let mut found = false;
+    for r in entry.interior.rooms.iter().filter(|r| r.kind == "garage") {
+        lo_s = lo_s.min(r.rect[0]);
+        hi_s = hi_s.max(r.rect[1]);
+        lo_w = lo_w.min(r.rect[2]);
+        hi_w = hi_w.max(r.rect[3]);
+        if !found {
+            floor_y = r.floor_y;
+            ceil_y = r.ceiling_y;
+            storey = r.storey;
+            found = true;
+        }
+    }
+    found.then_some(([lo_s, hi_s, lo_w, hi_w], floor_y, ceil_y, storey))
+}
+
+/// Compute the deterministic basis `(s, w)` positions of the 3 structural `6"×6"` Douglas fir
+/// garage posts on concrete pedestals inside the tandem garage (matching `1576 27th Ave` /
+/// blueprint Sheet A-02), guaranteed clear of the front garage door lane and parked coupe.
+fn doelger_garage_post_positions(entry: &KitEntry) -> Vec<(f64, f64)> {
+    let Some((r, _floor_y, _ceil_y, storey)) = doelger_garage_bounds(entry) else {
+        return Vec::new();
+    };
+    let span_s = r[1] - r[0];
+    let span_w = r[3] - r[2];
+    if span_s < 4.2 || span_w < 5.0 {
+        return Vec::new();
+    }
+    let door_mid_s = entry
+        .interior
+        .garage_opening
+        .as_ref()
+        .map_or((r[0] + r[1]) * 0.5, |g| (g.s0 + g.s1) * 0.5);
+    // Place the structural column line on the wider side of the garage door lane (~4.06 m clear from outer wall)
+    let post_s = if (r[1] - door_mid_s) >= (door_mid_s - r[0]) {
+        (r[0] + 4.06).clamp(door_mid_s + 1.52, r[1] - 0.95)
+    } else {
+        (r[1] - 4.06).clamp(r[0] + 0.95, door_mid_s - 1.52)
+    };
+    // Avoid blocking any interior garage doorway along the column line
+    let mut out = Vec::new();
+    for depth_from_front in [3.20_f64, 6.20_f64, 9.20_f64] {
+        let pw = r[3] - depth_from_front;
+        if pw <= r[2] + 0.55 || pw >= r[3] - 1.20 {
+            continue;
+        }
+        let blocks_door = entry.interior.doors.iter().any(|d| {
+            d.storey == storey && (d.at[0] - post_s).abs() < 0.75 && (d.at[1] - pw).abs() < 0.75
+        });
+        if !blocks_door {
+            out.push((post_s, pw));
+        }
+    }
+    out
+}
+
 fn rect_clear(
     rect: [f64; 4],
     room: [f64; 4],
@@ -879,12 +955,72 @@ impl StuccoHouseInterior {
         let doors = &entry.interior.doors;
         let flights = &entry.interior.flights;
         let mut placed_kinds: HashSet<String> = HashSet::new();
+        let is_doelger = is_doelger_plan(entry);
+
+        // Precompute key Doelger architectural anchors so mirror-flipped Sunset lots stay exact:
+        let patio_room = rooms.iter().find(|rm| rm.kind == "patio" || rm.id == "center_patio");
+        let entry_void_room = rooms.iter().find(|rm| rm.id == "entry_void" || (rm.storey == 1 && rm.kind == "lightwell"));
+        let entry_s_mid = entry_void_room
+            .map(|rm| (rm.rect[0] + rm.rect[1]) * 0.5)
+            .unwrap_or((entry.door.s0 + entry.door.s1) * 0.5);
+        let mut doelger_bed_idx = 0usize;
+        let mut laundry_bench_placed = false;
+
+        // Pre-add Rapier colliders for tandem garage 6"x6" Douglas fir structural posts when Doelger is active.
+        if is_doelger {
+            if let Some(gr) = rooms.iter().find(|rm| rm.kind == "garage") {
+                let gy = gr.floor_y + 0.033;
+                let gh = (gr.ceiling_y - gy).max(2.10);
+                for (ps, pw) in doelger_garage_post_positions(entry) {
+                    let wp = to_world(ps, gy + gh * 0.5, pw);
+                    stage.colliders.push(SolidBox {
+                        center: [wp.x as f64, wp.y as f64, wp.z as f64],
+                        half: [0.12, gh * 0.5, 0.12],
+                        yaw: world_yaw_for_local_x(bs.u) as f64,
+                        support: false,
+                    });
+                }
+            }
+            // Warm brass ceiling lantern under the arched tunnel vestibule portal (lights iron gate & tile!).
+            if let Some(gate) = &entry.entry_gate {
+                let gs = (gate.s0 + gate.s1) * 0.5;
+                let gw = ((gate.w0 + gate.w1) * 0.5) - 0.85;
+                let gy = (gate.y1 - 0.14).max(gate.y0 + 2.25);
+                let (lx, lz) = gate.basis.at(gs, gw);
+                extra_lights.push(interior_practical(
+                    [lx as f32, gy as f32, lz as f32],
+                    [0.0, -1.0, 0.0],
+                    [1.0, 0.82, 0.52],
+                    440.0,
+                    6.8,
+                    0.16,
+                    INTERIOR_TUBE_Y_KIND,
+                    false,
+                ));
+            }
+        }
 
         for room in rooms {
             let r = room.rect;
             let span_s = r[1] - r[0];
             let span_w = r[3] - r[2];
-            if span_s < 1.3 || span_w < 1.3 || room.kind == "stair" {
+            if room.kind == "stair"
+                || room.kind == "closet"
+                || room.kind == "lightwell"
+                || room.id.contains("_wing_")
+                || room.id.ends_with("_bay_floor")
+            {
+                continue;
+            }
+            if is_doelger && ((room.kind == "living" && placed_kinds.contains("living")) || (room.kind == "garage" && placed_kinds.contains("garage"))) {
+                continue;
+            }
+            let min_dim = if is_doelger && (room.id == "bath_wc" || room.kind == "bath" || room.kind == "patio" || room.kind == "nook") {
+                0.78
+            } else {
+                1.30
+            };
+            if span_s < min_dim || span_w < min_dim {
                 continue;
             }
             let ms = (r[0] + r[1]) * 0.5;
@@ -895,6 +1031,444 @@ impl StuccoHouseInterior {
             let s_left_in = if (r[0] - ring_smin).abs() < 0.8 { r[0].max(ring_smin + 0.295) + 0.02 } else { r[0] + 0.02 };
             let s_right_in = if (ring_smax - r[1]).abs() < 0.8 { r[1].min(ring_smax - 0.295) - 0.02 } else { r[1] - 0.02 };
             let w_front_in = if r[3] > mouth_w - 1.5 { r[3].min(mouth_w - 0.295) - 0.02 } else { r[3] - 0.02 };
+
+            // =====================================================================
+            // 1940s SF Henry Doelger Master Blueprint Room Furnishing (26 4K Heroes)
+            // =====================================================================
+            if is_doelger {
+                let id = room.id.as_str();
+                let kind = room.kind.as_str();
+                let is_garden_family = id == "garden_family"
+                    || (room.storey == 0 && matches!(kind, "family" | "living" | "recreation" | "bonus" | "den"));
+                let is_laundry = id == "laundry_mech" || (room.storey == 0 && matches!(kind, "laundry" | "utility"));
+                let is_lower_bath = id == "lower_bath" || (room.storey == 0 && kind == "bath");
+                let is_patio = id == "center_patio" || kind == "patio";
+                let is_nook = id == "nook" || kind == "nook";
+                let is_bath_wc = id == "bath_wc" || (room.storey == 1 && kind == "bath" && span_w < 1.45);
+                let is_bath_main = id == "bath_main" || (room.storey == 1 && kind == "bath" && !is_bath_wc);
+
+                if is_patio {
+                    // Open-Air Center Patio (1.92 x 1.60 m): Meyer lemon tree in terracotta pot + bistro café set!
+                    let sx = ((span_s - 0.14) / 1.723).clamp(0.82, 1.0) as f32;
+                    let sz = ((span_w - 0.14) / 1.257).clamp(0.84, 1.0) as f32;
+                    stage.add_hero(
+                        "patio_lemon_cafe_hero",
+                        ms,
+                        y,
+                        mw,
+                        0.0,
+                        1.0,
+                        Vec3::new(sx, 1.0, sz),
+                        [1.72, 1.77, 1.26],
+                        true,
+                        &mut occupied,
+                    );
+                    placed_kinds.insert("patio".into());
+                    continue;
+                } else if is_nook {
+                    // Pullman Breakfast Nook (1.96 x 1.72 m): 1941 Doelger L-booth + scalloped valance + pedestal table!
+                    let sx = ((span_s - 0.06) / 1.90).clamp(0.82, 1.0) as f32;
+                    let sz = ((span_w - 0.06) / 1.655).clamp(0.82, 1.0) as f32;
+                    // Back bench against street/dining wall (+w), open walk-in facing kitchen (-w)!
+                    stage.add_hero(
+                        "pullman_banquette_nook_hero",
+                        ms,
+                        y,
+                        mw,
+                        0.0,
+                        -1.0,
+                        Vec3::new(sx, 1.0, sz),
+                        [1.90, 2.26, 1.66],
+                        true,
+                        &mut occupied,
+                    );
+                    let np = to_world(ms, (room.ceiling_y - 0.42).max(y + 1.95), mw);
+                    extra_lights.push(interior_practical(
+                        np.to_array(),
+                        [0.0, -1.0, 0.0],
+                        [1.0, 0.84, 0.56],
+                        260.0,
+                        4.8,
+                        0.14,
+                        INTERIOR_TUBE_Y_KIND,
+                        false,
+                    ));
+                    placed_kinds.insert("nook".into());
+                    continue;
+                } else if kind == "kitchen" {
+                    // Daylight U-Kitchen (4.00 x 1.73 m): U-counters w/ stainless sink directly under Center Patio
+                    // window + 30" gas range & stainless canopy hood + counter-depth vintage-modern fridge!
+                    let patio_on_low_s = patio_room
+                        .map(|pr| (pr.rect[0] + pr.rect[1]) * 0.5 < ms)
+                        .unwrap_or(entry_s_mid > ms);
+                    let u_want_w = (span_s - 1.66).clamp(2.15, 2.86);
+                    let u_sx = (u_want_w / 2.905).clamp(0.74, 1.0) as f32;
+                    let u_sz = ((span_w - 0.06) / 1.68).clamp(0.86, 1.0) as f32;
+                    let u_half_s = (2.905 * u_sx as f64) * 0.5;
+                    let u_s = if patio_on_low_s {
+                        (r[0] + u_half_s + 0.02).min(r[1] - u_half_s - 0.02)
+                    } else {
+                        (r[1] - u_half_s - 0.02).max(r[0] + u_half_s + 0.02)
+                    };
+                    // Back sink wall (`z = -0.83`) flush against Center Patio window wall (`r[3]`), faces `-w` into kitchen!
+                    let u_w = r[3] - (1.68 * u_sz as f64) * 0.5 - 0.01;
+                    stage.add_hero(
+                        "doelger_kitchen_u_counters_hero",
+                        u_s,
+                        y,
+                        u_w,
+                        0.0,
+                        -1.0,
+                        Vec3::new(u_sx, 1.0, u_sz),
+                        [2.90, 2.24, 1.68],
+                        true,
+                        &mut occupied,
+                    );
+                    // 30" Gas Range + Stainless Vent Hood & Counter-Depth Fridge along rear kitchen wall (`r[2]`)
+                    // cleanly beside the U-counter with >1.0 m clear cooking aisle in front!
+                    let app_w_range = r[2] + 0.36;
+                    let app_w_fridge = r[2] + 0.37;
+                    let (range_s, fridge_s) = if patio_on_low_s {
+                        let start = (u_s + u_half_s + 0.42).min(r[1] - 1.24);
+                        (start, (start + 0.84).min(r[1] - 0.44))
+                    } else {
+                        let start = (u_s - u_half_s - 0.42).max(r[0] + 1.24);
+                        (start, (start - 0.84).max(r[0] + 0.44))
+                    };
+                    stage.add_hero(
+                        "doelger_gas_range_hood_hero",
+                        range_s,
+                        y,
+                        app_w_range,
+                        0.0,
+                        1.0,
+                        Vec3::ONE,
+                        [0.76, 2.24, 0.70],
+                        true,
+                        &mut occupied,
+                    );
+                    stage.add_hero(
+                        "doelger_fridge_hero",
+                        fridge_s,
+                        y,
+                        app_w_fridge,
+                        0.0,
+                        1.0,
+                        Vec3::ONE,
+                        [0.80, 1.81, 0.74],
+                        true,
+                        &mut occupied,
+                    );
+                    // Motivated warm 3200K under-cabinet & sink daylight kitchen task lights
+                    let kp1 = to_world(u_s, y + 1.38, r[3] - 0.45);
+                    extra_lights.push(interior_practical(
+                        kp1.to_array(),
+                        [0.0, -1.0, 0.0],
+                        [1.0, 0.90, 0.74],
+                        240.0,
+                        4.8,
+                        0.28,
+                        INTERIOR_TUBE_Y_KIND,
+                        false,
+                    ));
+                    let kp2 = to_world(range_s, y + 1.62, app_w_range + 0.14);
+                    extra_lights.push(interior_practical(
+                        kp2.to_array(),
+                        [0.0, -1.0, 0.0],
+                        [1.0, 0.88, 0.68],
+                        180.0,
+                        3.6,
+                        0.18,
+                        INTERIOR_TUBE_Y_KIND,
+                        false,
+                    ));
+                    placed_kinds.insert("kitchen".into());
+                    continue;
+                } else if is_bath_main {
+                    // Iconic SF Split Bath Main (2.18 x 2.38 m): 5'0" soaking tub + separate 0.90 m glass shower +
+                    // Art Deco pedestal vanity & oval mirror w/ warm milk-glass sconces!
+                    let outer_high_s = (ring_smax - r[1]).abs() <= (r[0] - ring_smin).abs();
+                    let tub_sx = ((span_s - 0.14).min(1.52) / 1.522).clamp(0.86, 1.0) as f32;
+                    let tub_s = if outer_high_s { r[1] - 0.76 * tub_sx as f64 - 0.03 } else { r[0] + 0.76 * tub_sx as f64 + 0.03 };
+                    let tub_w = r[3] - 0.40;
+                    stage.add_hero(
+                        "split_bath_tub_alcove_hero",
+                        tub_s,
+                        y,
+                        tub_w,
+                        0.0,
+                        -1.0,
+                        Vec3::new(tub_sx, 1.0, 1.0),
+                        [1.52, 1.34, 0.78],
+                        true,
+                        &mut occupied,
+                    );
+                    // Separate 0.90 x 0.90 x 2.15 m frameless clear-glass walk-in shower tucked in rear-outer corner
+                    let (sh_s, sh_ds, sh_dw) = if outer_high_s {
+                        (r[1] - 0.46, -1.0, 0.0)
+                    } else {
+                        (r[0] + 0.46, 0.0, 1.0)
+                    };
+                    let sh_w = r[2] + 0.46;
+                    stage.add_hero(
+                        "split_bath_glass_shower_hero",
+                        sh_s,
+                        y,
+                        sh_w,
+                        sh_ds,
+                        sh_dw,
+                        Vec3::ONE,
+                        [0.90, 2.15, 0.92],
+                        true,
+                        &mut occupied,
+                    );
+                    // Art Deco pedestal vanity & oval mirror along opposite clear wall (facing into bath)
+                    let van_s = if outer_high_s { r[0] + 0.56 } else { r[1] - 0.56 };
+                    let van_w = r[2] + 0.26;
+                    stage.add_hero(
+                        "split_bath_vanity_mirror_hero",
+                        van_s,
+                        y,
+                        van_w,
+                        0.0,
+                        1.0,
+                        Vec3::ONE,
+                        [0.99, 1.88, 0.49],
+                        true,
+                        &mut occupied,
+                    );
+                    // Warm 3000K milk-glass vanity sconce illumination
+                    let vp = to_world(van_s, y + 1.56, van_w + 0.16);
+                    extra_lights.push(interior_practical(
+                        vp.to_array(),
+                        [0.0, -0.4, 0.9],
+                        [1.0, 0.86, 0.64],
+                        210.0,
+                        3.8,
+                        0.20,
+                        INTERIOR_TUBE_Y_KIND,
+                        false,
+                    ));
+                    placed_kinds.insert("bath_main".into());
+                    continue;
+                } else if is_bath_wc {
+                    // Separate SF Split Bath W.C. (2.18 x 0.93 m): porcelain toilet + petite handwash basin
+                    let wc_sz = ((span_w - 0.20) / 0.661).clamp(0.84, 1.0) as f32;
+                    let wc_sx = ((span_s - 0.24) / 1.27).clamp(0.86, 1.0) as f32;
+                    let (wc_w, wc_dw) = if free[2] { (r[2] + 0.34 * wc_sz as f64, 1.0) } else { (r[3] - 0.34 * wc_sz as f64, -1.0) };
+                    let outer_high_s = (ring_smax - r[1]).abs() <= (r[0] - ring_smin).abs();
+                    let wc_s = if outer_high_s { r[1] - 0.72 * wc_sx as f64 } else { r[0] + 0.72 * wc_sx as f64 };
+                    stage.add_hero(
+                        "split_bath_wc_hero",
+                        wc_s,
+                        y,
+                        wc_w,
+                        0.0,
+                        wc_dw,
+                        Vec3::new(wc_sx, 1.0, wc_sz),
+                        [1.27, 1.00, 0.66],
+                        true,
+                        &mut occupied,
+                    );
+                    placed_kinds.insert("bath_wc".into());
+                    continue;
+                } else if is_lower_bath {
+                    // Ground-Floor 3/4 Garden Bath (2.18 x 1.66 m): frameless glass walk-in shower + WC/basin
+                    let outer_high_s = (ring_smax - r[1]).abs() <= (r[0] - ring_smin).abs();
+                    let sh_sy = ((room.ceiling_y - y - 0.08) / 2.15).clamp(0.92, 1.0) as f32;
+                    let (sh_s, sh_ds, sh_dw) = if outer_high_s { (r[1] - 0.46, -1.0, 0.0) } else { (r[0] + 0.46, 0.0, 1.0) };
+                    stage.add_hero(
+                        "split_bath_glass_shower_hero",
+                        sh_s,
+                        y,
+                        r[2] + 0.46,
+                        sh_ds,
+                        sh_dw,
+                        Vec3::new(1.0, sh_sy, 1.0),
+                        [0.90, 2.15, 0.92],
+                        true,
+                        &mut occupied,
+                    );
+                    let wc_s = if outer_high_s { r[0] + 0.68 } else { r[1] - 0.68 };
+                    let wc_sx = ((span_s - 1.02).max(1.05) / 1.27).clamp(0.84, 1.0) as f32;
+                    stage.add_hero(
+                        "split_bath_wc_hero",
+                        wc_s,
+                        y,
+                        r[3] - 0.36,
+                        0.0,
+                        -1.0,
+                        Vec3::new(wc_sx, 1.0, 1.0),
+                        [1.27, 1.00, 0.66],
+                        true,
+                        &mut occupied,
+                    );
+                    placed_kinds.insert("lower_bath".into());
+                    continue;
+                } else if is_laundry {
+                    // Laundry & Mechanical Room (3.32 x 2.78 m): side-by-side W/D + folding counter + utility sink + workbench!
+                    let along_s = span_s >= span_w;
+                    let wall_span = if along_s { span_s } else { span_w };
+                    let lb_sx = ((wall_span - 0.16) / 2.98).clamp(0.78, 1.0) as f32;
+                    let (ls, lw, lds, ldw) = if along_s {
+                        if free[2] { (ms, r[2] + 0.42, 0.0, 1.0) } else { (ms, r[3] - 0.42, 0.0, -1.0) }
+                    } else if free[1] {
+                        (r[1] - 0.42, mw, -1.0, 0.0)
+                    } else {
+                        (r[0] + 0.42, mw, 1.0, 0.0)
+                    };
+                    if stage.add_hero(
+                        "tandem_garage_laundry_bench_hero",
+                        ls,
+                        y,
+                        lw,
+                        lds,
+                        ldw,
+                        Vec3::new(lb_sx, 1.0, 1.0),
+                        [2.98, 1.67, 0.83],
+                        true,
+                        &mut occupied,
+                    ) {
+                        laundry_bench_placed = true;
+                        let lp = to_world(ls, (room.ceiling_y - 0.24).max(y + 1.95), lw + ldw * 0.25);
+                        extra_lights.push(interior_practical(
+                            lp.to_array(),
+                            [0.0, -1.0, 0.0],
+                            [0.98, 0.95, 0.88],
+                            260.0,
+                            5.2,
+                            0.32,
+                            INTERIOR_TUBE_Y_KIND,
+                            false,
+                        ));
+                    }
+                    placed_kinds.insert("laundry".into());
+                    continue;
+                } else if is_garden_family {
+                    // Rear Garden Family Suite (4.82 x 3.52 m): walnut/emerald-tile Wet Bar + lounge sofa, rug & coffee table!
+                    let wb_sx = ((span_s - 0.60).min(2.22) / 2.22).clamp(0.84, 1.0) as f32;
+                    let wb_s = (ms - 0.35).clamp(r[0] + 1.18, r[1] - 1.18);
+                    let wb_w = r[3] - 0.60;
+                    stage.add_hero(
+                        "rear_wet_bar_hero",
+                        wb_s,
+                        y,
+                        wb_w,
+                        0.0,
+                        -1.0,
+                        Vec3::new(wb_sx, 1.0, 1.0),
+                        [2.22, 2.16, 1.14],
+                        true,
+                        &mut occupied,
+                    );
+                    // Warm 2700K under-shelf wet-bar accent light glowing across emerald zellige tile & brass sink
+                    let wlp = to_world(wb_s, y + 1.78, wb_w + 0.14);
+                    extra_lights.push(interior_practical(
+                        wlp.to_array(),
+                        [0.0, -1.0, 0.0],
+                        [1.0, 0.76, 0.42],
+                        240.0,
+                        4.8,
+                        0.32,
+                        INTERIOR_TUBE_Y_KIND,
+                        false,
+                    ));
+                    // Cozy garden lounge seating facing backyard French doors (`-w`)
+                    let lg_s = (r[0] + span_s * 0.58).clamp(r[0] + 1.25, r[1] - 1.25);
+                    let lg_w = (r[2] + 1.38).min(wb_w - 1.18);
+                    stage.add_hero("woven_rug_hero", lg_s, y + 0.002, lg_w, 0.0, -1.0, Vec3::new(0.82, 1.0, 0.78), [2.30, 0.02, 1.64], false, &mut occupied);
+                    let sofa_w = (lg_w + 0.38).min(wb_w - 1.02);
+                    if stage.add_hero("boucle_sofa_hero", lg_s, y, sofa_w, 0.0, -1.0, Vec3::new(0.92, 1.0, 1.0), [2.08, 0.86, 0.88], true, &mut occupied) {
+                        let face_v = basis_vec(&bs, 0.0, -1.0);
+                        let seat_yaw = face_v[0].atan2(face_v[1]);
+                        for off in [-0.48_f64, 0.48_f64] {
+                            let (fx, fz) = bs.at(lg_s + off, sofa_w - 0.14);
+                            let (tx, tz) = bs.at(lg_s + off, sofa_w - 0.68);
+                            interactive_meta.seats.push(InteractiveSeat {
+                                label: "Garden Lounge Sofa".into(),
+                                seat_feet: [fx, y, fz],
+                                stand_feet: [tx, y, tz],
+                                yaw: seat_yaw,
+                                pick_min: [fx - 0.44, y + 0.18, fz - 0.44],
+                                pick_max: [fx + 0.44, y + 0.88, fz + 0.44],
+                            });
+                        }
+                        let ct_w = sofa_w - 0.94;
+                        if ct_w > r[2] + 0.45 {
+                            stage.add_hero("walnut_coffee_table_hero", lg_s, y, ct_w, 0.0, -1.0, Vec3::new(0.92, 1.0, 0.92), [1.14, 0.58, 0.62], true, &mut occupied);
+                        }
+                    }
+                    placed_kinds.insert("garden_family".into());
+                    continue;
+                } else if kind == "bedroom" {
+                    // Twin Rear Garden Bedrooms (3.66 x 3.52 m): double bed + bedside table/lamp +
+                    // walnut 6-drawer dresser & mirror (`bedroom_wardrobe_dresser_hero`) + coastal print + desk/chair in bed_left!
+                    let is_left_bed = id == "bed_left" || (id != "bed_right" && doelger_bed_idx == 0);
+                    doelger_bed_idx += 1;
+                    let outer_low_s = (r[0] - ring_smin).abs() <= (ring_smax - r[1]).abs();
+                    let bed_scale = if span_s.min(span_w) < 3.1 { 0.82 } else { 0.88 };
+                    let b_w = 2.33 * bed_scale as f64;
+                    let b_d = 2.27 * bed_scale as f64;
+                    // Headboard against exterior side wall so bed looks across room & out rear garden bay window!
+                    let (bx, bw, ds, dw) = if outer_low_s {
+                        (s_left_in + b_d * 0.5 + 0.04, mw - 0.06, 0.0, 1.0)
+                    } else {
+                        (s_right_in - b_d * 0.5 - 0.04, mw - 0.06, 0.0, -1.0)
+                    };
+                    let brect = [bx - b_d * 0.5, bx + b_d * 0.5, bw - b_w * 0.5, bw + b_w * 0.5];
+                    if rect_clear(brect, r, room.storey, doors, flights, &occupied, 0.02, 0.52) {
+                        stage.add_piece("double-bed", bx, y, bw, ds, dw, Vec3::splat(bed_scale), true, &mut occupied);
+                        // Bedside table + glowing bedside lamp + framed coastal print over headboard
+                        let ts = if outer_low_s { s_left_in + 0.28 } else { s_right_in - 0.28 };
+                        let tw = (bw + b_w * 0.5 + 0.34).min(r[3] - 0.34);
+                        if rect_clear([ts - 0.24, ts + 0.24, tw - 0.24, tw + 0.24], r, room.storey, doors, flights, &occupied, 0.02, 0.45) {
+                            stage.add_piece("bedside-table", ts, y, tw, ds, dw, Vec3::splat(0.92), true, &mut occupied);
+                            stage.add_piece("bedside-lamp", ts, y + 0.54, tw, ds, dw, Vec3::splat(0.94), false, &mut occupied);
+                            let lp = to_world(ts, y + 0.88, tw);
+                            extra_lights.push(interior_practical(
+                                lp.to_array(),
+                                [0.0, -1.0, 0.0],
+                                [1.0, 0.76, 0.44],
+                                185.0,
+                                3.8,
+                                0.10,
+                                INTERIOR_TUBE_Y_KIND,
+                                false,
+                            ));
+                        }
+                        let art_s = if outer_low_s { s_left_in + 0.04 } else { s_right_in - 0.04 };
+                        stage.add_piece("framed-coastal-print", art_s, y + 1.54, bw, 0.0, if outer_low_s { 1.0 } else { -1.0 }, Vec3::splat(0.92), false, &mut occupied);
+                    }
+                    // Mid-century solid walnut 6-drawer dresser + framed wall mirror on opposite wall!
+                    let (dr_s, dr_ds) = if outer_low_s { (r[1] - 0.26, -1.0) } else { (r[0] + 0.26, 1.0) };
+                    let dr_w = (mw - 0.10).clamp(r[2] + 0.82, r[3] - 0.82);
+                    if rect_clear([dr_s - 0.25, dr_s + 0.25, dr_w - 0.74, dr_w + 0.74], r, room.storey, doors, flights, &occupied, 0.0, 0.44) {
+                        stage.add_hero("bedroom_wardrobe_dresser_hero", dr_s, y, dr_w, dr_ds, 0.0, Vec3::ONE, [1.46, 1.85, 0.49], true, &mut occupied);
+                        let dlp = to_world(dr_s + dr_ds * 0.08, y + 1.24, dr_w - dr_ds * 0.52);
+                        extra_lights.push(interior_practical(
+                            dlp.to_array(),
+                            [0.0, -1.0, 0.0],
+                            [1.0, 0.75, 0.42],
+                            170.0,
+                            3.6,
+                            0.10,
+                            INTERIOR_TUBE_Y_KIND,
+                            false,
+                        ));
+                    }
+                    // Sunlit study desk & chair near rear garden bay window in Bedroom 2 (`bed_left`)
+                    if is_left_bed {
+                        let dk_s = if outer_low_s { r[1] - 0.92 } else { r[0] + 0.92 };
+                        let dk_w = r[2] + 0.36;
+                        if rect_clear([dk_s - 0.62, dk_s + 0.62, dk_w - 0.34, dk_w + 0.34], r, room.storey, doors, flights, &occupied, 0.02, 0.48) {
+                            stage.add_piece("workroom-desk", dk_s, y, dk_w, 1.0, 0.0, Vec3::new(0.88, 1.0, 0.88), true, &mut occupied);
+                            stage.add_piece("workroom-chair", dk_s, y, dk_w + 0.56, 0.0, -1.0, Vec3::splat(0.94), false, &mut occupied);
+                        }
+                    }
+                    placed_kinds.insert("bedroom".into());
+                    continue;
+                }
+            }
 
             match room.kind.as_str() {
                 "living" => {
@@ -930,29 +1504,24 @@ impl StuccoHouseInterior {
                     }
 
                     // 2. Classic 1940s SF Sunset plaster & zellige-tile fireplace + arched brass mirror
-                    //    flush on the solid front-right wall (well clear of the rear-right front entry door!).
+                    //    flush on the solid front-right wall (or outer party wall opposite entry on Doelger!).
                     let ceil_h = (room.ceiling_y - y).max(2.30);
-                    let fp_sy = ((ceil_h + 0.01) / 2.49).clamp(0.96, 1.12) as f32;
+                    let fp_sy = ((ceil_h + 0.01) / 2.49).clamp(0.96, if is_doelger { 1.16 } else { 1.12 }) as f32;
                     let fp_w = (w_front_in - 2.02).max(r[2] + 1.75);
                     let mut fp_on_right = false;
-                    for (is_right, fs, fw, ds, dw, rect) in [
-                        (
-                            true,
-                            s_right_in - 0.22,
-                            fp_w,
-                            -1.0,
-                            0.0,
-                            [s_right_in - 0.58, s_right_in, fp_w - 0.84, fp_w + 0.84],
-                        ),
-                        (
-                            false,
-                            s_left_in + 0.28,
-                            fp_w,
-                            1.0,
-                            0.0,
-                            [s_left_in + 0.06, s_left_in + 0.64, fp_w - 0.84, fp_w + 0.84],
-                        ),
-                    ] {
+                    let doelger_fp_left = is_doelger && entry_s_mid > ms;
+                    let fp_order = if doelger_fp_left {
+                        [
+                            (false, s_left_in + 0.24, fp_w, 1.0, 0.0, [s_left_in + 0.02, s_left_in + 0.62, fp_w - 0.84, fp_w + 0.84]),
+                            (true, s_right_in - 0.22, fp_w, -1.0, 0.0, [s_right_in - 0.58, s_right_in, fp_w - 0.84, fp_w + 0.84]),
+                        ]
+                    } else {
+                        [
+                            (true, s_right_in - 0.22, fp_w, -1.0, 0.0, [s_right_in - 0.58, s_right_in, fp_w - 0.84, fp_w + 0.84]),
+                            (false, s_left_in + 0.28, fp_w, 1.0, 0.0, [s_left_in + 0.06, s_left_in + 0.64, fp_w - 0.84, fp_w + 0.84]),
+                        ]
+                    };
+                    for (is_right, fs, fw, ds, dw, rect) in fp_order {
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.45)
                             && stage.add_hero("sunset_fireplace_hero", fs, y, fw, ds, dw, Vec3::new(1.0, fp_sy, 1.0), [1.66, 2.49, 0.56], true, &mut occupied)
                         {
@@ -979,6 +1548,18 @@ impl StuccoHouseInterior {
                                 dw,
                                 light_index: fp_light_idx,
                             });
+                            // Doelger master blueprint: twin built-in flanking bookcases beside the fireplace!
+                            if is_doelger {
+                                let bc_s = if is_right { s_right_in - 0.22 } else { s_left_in + 0.22 };
+                                let bc_ds = if is_right { -1.0 } else { 1.0 };
+                                for off_w in [-1.30_f64, 1.30_f64] {
+                                    let bw = fw + off_w;
+                                    let brect = [bc_s - 0.22, bc_s + 0.22, bw - 0.44, bw + 0.44];
+                                    if rect_clear(brect, r, room.storey, doors, flights, &occupied, 0.0, 0.42) {
+                                        stage.add_piece("stocked-bookcase", bc_s, y, bw, bc_ds, 0.0, Vec3::new(0.88, 1.0, 0.88), true, &mut occupied);
+                                    }
+                                }
+                            }
                             break;
                         }
                     }
@@ -1143,12 +1724,21 @@ impl StuccoHouseInterior {
                     }
 
                     // 6. Towering 2.23 m (7.3 ft) sculptural indoor olive tree in the sunny front bay corner
-                    //    beside the fluted credenza (rising cleanly above the standing avatar, matching 1575 43rd Ave!).
-                    for (px, pw) in [
-                        (s_left_in + 0.50, w_front_in - 0.58),
-                        (s_right_in - 0.52, w_front_in - 0.58),
-                        (s_left_in + 0.52, r[2] + 0.68),
-                    ] {
+                    //    (front-right sunlit corner on Doelger, matching Sheet A-03 & 1575 43rd Ave!).
+                    let tree_spots = if is_doelger {
+                        [
+                            (s_right_in - 0.52, w_front_in - 0.58),
+                            (s_left_in + 0.50, w_front_in - 0.58),
+                            (s_right_in - 0.52, r[2] + 0.68),
+                        ]
+                    } else {
+                        [
+                            (s_left_in + 0.50, w_front_in - 0.58),
+                            (s_right_in - 0.52, w_front_in - 0.58),
+                            (s_left_in + 0.52, r[2] + 0.68),
+                        ]
+                    };
+                    for (px, pw) in tree_spots {
                         let rect = [px - 0.28, px + 0.28, pw - 0.28, pw + 0.28];
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.40) {
                             if !stage.add_hero("olive_tree_hero", px, y, pw, 0.5, -0.86, Vec3::ONE, [0.56, 2.23, 0.56], true, &mut occupied) {
@@ -1290,10 +1880,11 @@ impl StuccoHouseInterior {
                                 false,
                             ));
                         }
-                        // Place 4 dining chairs at true 1.0 Y-scale cleanly tucked along both long sides!
+                        // Place 4 side chairs (+ 2 head chairs = 6 total on Doelger!) at true 1.0 Y-scale!
                         let no_table: &[[f64; 4]] = &[];
                         let side_off = (if dw != 0.0 { fw } else { fs }) * 0.5 + 0.16;
                         let along_off = (if dw != 0.0 { fs } else { fw }) * 0.27;
+                        let mut dining_chair_spots: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(6);
                         for side in [-1.0_f64, 1.0_f64] {
                             for slot in [-1.0_f64, 1.0_f64] {
                                 let (cs, cw, cds, cdw) = if dw != 0.0 {
@@ -1301,33 +1892,47 @@ impl StuccoHouseInterior {
                                 } else {
                                     (dt_s + side * side_off, dt_w + slot * along_off, -side, 0.0)
                                 };
-                                let crect = [cs - 0.24, cs + 0.24, cw - 0.24, cw + 0.24];
-                                if rect_clear(crect, r, room.storey, doors, flights, no_table, 0.06, 0.54) {
-                                    let ok = stage.add_hero("sculpted_dining_chair_hero", cs, y, cw, cds, cdw, Vec3::ONE, [0.51, 0.81, 0.49], false, &mut occupied);
-                                    if !ok {
-                                        stage.add_piece("dining-chair", cs, y, cw, cds, cdw, Vec3::new(0.94, 1.0, 0.94), false, &mut occupied);
-                                    }
-                                    let face_v = basis_vec(&bs, cds, cdw);
-                                    let cyaw = face_v[0].atan2(face_v[1]);
-                                    let (fx, fz) = bs.at(cs, cw);
-                                    let (tx, tz) = bs.at(cs - cds * 0.52, cw - cdw * 0.52);
-                                    interactive_meta.seats.push(InteractiveSeat {
-                                        label: "Walnut Dining Chair".into(),
-                                        seat_feet: [fx, y, fz],
-                                        stand_feet: [tx, y, tz],
-                                        yaw: cyaw,
-                                        pick_min: [fx - 0.30, y + 0.20, fz - 0.30],
-                                        pick_max: [fx + 0.30, y + 0.85, fz + 0.30],
-                                    });
+                                dining_chair_spots.push((cs, cw, cds, cdw));
+                            }
+                        }
+                        if is_doelger {
+                            let head_off = (if dw != 0.0 { fs } else { fw }) * 0.5 + 0.18;
+                            for end in [-1.0_f64, 1.0_f64] {
+                                let (cs, cw, cds, cdw) = if dw != 0.0 {
+                                    (dt_s + end * head_off, dt_w, -end, 0.0)
+                                } else {
+                                    (dt_s, dt_w + end * head_off, 0.0, -end)
+                                };
+                                dining_chair_spots.push((cs, cw, cds, cdw));
+                            }
+                        }
+                        for (cs, cw, cds, cdw) in dining_chair_spots {
+                            let crect = [cs - 0.24, cs + 0.24, cw - 0.24, cw + 0.24];
+                            if rect_clear(crect, r, room.storey, doors, flights, no_table, 0.06, 0.54) {
+                                let ok = stage.add_hero("sculpted_dining_chair_hero", cs, y, cw, cds, cdw, Vec3::ONE, [0.51, 0.81, 0.49], false, &mut occupied);
+                                if !ok {
+                                    stage.add_piece("dining-chair", cs, y, cw, cds, cdw, Vec3::new(0.94, 1.0, 0.94), false, &mut occupied);
                                 }
+                                let face_v = basis_vec(&bs, cds, cdw);
+                                let cyaw = face_v[0].atan2(face_v[1]);
+                                let (fx, fz) = bs.at(cs, cw);
+                                let (tx, tz) = bs.at(cs - cds * 0.52, cw - cdw * 0.52);
+                                interactive_meta.seats.push(InteractiveSeat {
+                                    label: "Walnut Dining Chair".into(),
+                                    seat_feet: [fx, y, fz],
+                                    stand_feet: [tx, y, tz],
+                                    yaw: cyaw,
+                                    pick_min: [fx - 0.30, y + 0.20, fz - 0.30],
+                                    pick_max: [fx + 0.30, y + 0.85, fz + 0.30],
+                                });
                             }
                         }
                     }
-                    // Fluted oak buffet credenza + warm linen table lamp ONLY along a side wall
-                    // far from the rear-left dining camera corner (never photobombing foreground!).
+                    // Fluted oak buffet credenza + warm linen table lamp (+ framed coastal print on Doelger!)
                     for (bx, bw, ds, dw, hs, hw) in [
                         (s_right_in - 0.24, mw, -1.0, 0.0, 0.24, 0.76),
                         (s_right_in - 0.24, r[3] - 0.86, -1.0, 0.0, 0.24, 0.76),
+                        (s_left_in + 0.24, mw, 1.0, 0.0, 0.24, 0.76),
                     ] {
                         let rect = [bx - hs, bx + hs, bw - hw, bw + hw];
                         if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.0, 0.44)
@@ -1354,6 +1959,10 @@ impl StuccoHouseInterior {
                                 pick_max: [lp.x as f64 + 0.24, y + 1.48, lp.z as f64 + 0.24],
                                 light_index: lamp_idx,
                             });
+                            if is_doelger {
+                                let (ax, aw) = (bx - ds * 0.20, bw - dw * 0.20);
+                                stage.add_piece("framed-coastal-print", ax, y + 1.62, aw, -dw, ds, Vec3::splat(0.95), false, &mut occupied);
+                            }
                             break;
                         }
                     }
@@ -1474,6 +2083,12 @@ impl StuccoHouseInterior {
                             false,
                         ));
                     }
+                    // Reserve 6"x6" Douglas fir structural posts in occupied rects so racks/buttons stay clear
+                    if is_doelger {
+                        for (ps, pw) in doelger_garage_post_positions(entry) {
+                            occupied.push([ps - 0.18, ps + 0.18, pw - 0.18, pw + 0.18]);
+                        }
+                    }
                     // Authentic 4-tier steel & plywood garage storage rack stocked with totes, boxes & red toolbox!
                     for (ok, gx, gw, ds, dw, hs, hw) in [
                         (free[1], s_right_in - 0.26, r[2] + 1.12, -1.0, 0.0, 0.24, 0.75),
@@ -1489,6 +2104,22 @@ impl StuccoHouseInterior {
                                 stage.add_piece("oak-sideboard", gx, y, gw, ds, dw, Vec3::splat(0.88), true, &mut occupied);
                             }
                             break;
+                        }
+                    }
+                    // Fallback: if no separate `laundry_mech` room exists in this Doelger plan, place the
+                    // W/D + utility sink + Douglas fir workbench along a clear side/rear wall in the tandem bay!
+                    if is_doelger && !laundry_bench_placed && !rooms.iter().any(|rm| rm.id == "laundry_mech" || (rm.storey == 0 && matches!(rm.kind.as_str(), "laundry" | "utility"))) {
+                        for (ls, lw, ds, dw, hs, hw) in [
+                            (s_left_in + 0.44, r[2] + 1.85, 1.0, 0.0, 0.44, 1.50),
+                            (s_right_in - 0.44, r[2] + 1.85, -1.0, 0.0, 0.44, 1.50),
+                        ] {
+                            let rect = [ls - hs, ls + hs, lw - hw, lw + hw];
+                            if rect_clear(rect, r, room.storey, doors, flights, &occupied, 0.02, 0.55)
+                                && stage.add_hero("tandem_garage_laundry_bench_hero", ls, y, lw, ds, dw, Vec3::ONE, [2.98, 1.67, 0.83], true, &mut occupied)
+                            {
+                                laundry_bench_placed = true;
+                                break;
+                            }
                         }
                     }
                     interactive_meta.garage_occupied = occupied.clone();
@@ -1569,9 +2200,18 @@ impl StuccoHouseInterior {
 
     /// Append the 4K CC0 PBR architectural interior shell, transparent window glazing, Cycles-baked
     /// `F_UV0_MAPS` interior heroes, placed Blender furniture meshes, and closed dynamic doors /
-    /// garage wall button / switches / hearth flames into `scene`, returning `(objects_added, dynamic_handles)`.
+    /// wrought-iron tunnel gate / garage wall button / switches / hearth flames into `scene`,
+    /// returning `(objects_added, dynamic_handles)`.
     pub fn append(&self, scene: &mut Scene, materials: &MaterialTable, hero_lib: Option<&Uv0HeroLibrary>) -> (usize, StuccoHouseDynamic) {
-        let (mut objects_added, dyn_handles) = self.append_architecture(scene);
+        let is_doelger = is_doelger_plan(&self.entry);
+        let use_speakeasy_hero = is_doelger && hero_lib.is_some_and(|l| l.get("doelger_speakeasy_door_hero").is_some());
+        let (mut objects_added, mut dyn_handles) = self.append_architecture(scene, !use_speakeasy_hero);
+        if use_speakeasy_hero && let Some(lib) = hero_lib {
+            objects_added += emit_dynamic_doelger_front_door(scene, materials, lib, &self.entry, &mut dyn_handles);
+        }
+        if is_doelger && self.entry.entry_gate.is_some() {
+            objects_added += emit_dynamic_entry_gate(scene, materials, hero_lib, &self.entry, self.shell_mats, &mut dyn_handles);
+        }
         if let Some(lib) = hero_lib {
             let mut stats = Uv0HeroStats::default();
             for &(key, placement) in &self.hero_placements {
@@ -1655,7 +2295,7 @@ impl StuccoHouseInterior {
     /// Emit the 4K CC0 PBR interior architectural surfaces, dynamic closed doors (front interior liner,
     /// hinged interior doors, 4-panel sectional garage door), physical garage wall button, room light
     /// switches, and fireplace hearth flames.
-    fn append_architecture(&self, scene: &mut Scene) -> (usize, StuccoHouseDynamic) {
+    fn append_architecture(&self, scene: &mut Scene, emit_legacy_front_door: bool) -> (usize, StuccoHouseDynamic) {
         let inner = &self.entry.interior;
         let bs = self.entry.door.basis;
         let sm = self.shell_mats;
@@ -1865,7 +2505,14 @@ impl StuccoHouseInterior {
             if y1 - y0 < 0.5 || r[1] - r[0] < 0.3 || r[3] - r[2] < 0.3 {
                 continue;
             }
-            if room.kind == "landing" || (room.kind == "stair" && room.storey == 0 && room.id == "entry_stair") {
+            if room.kind == "landing"
+                || room.kind == "patio"
+                || room.kind == "lightwell"
+                || room.id == "center_patio"
+                || room.id == "entry_void"
+                || room.id.ends_with("_bay_floor")
+                || (room.kind == "stair" && room.storey == 0 && room.id == "entry_stair")
+            {
                 continue;
             }
             let (mat, rgb) = if room.storey == 0 {
@@ -2043,6 +2690,28 @@ impl StuccoHouseInterior {
                 glass_buf.idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
             }
         }
+        // 6b. (`--doelger-blueprint`) Harvested curved/canted projecting bay-window glass facets (`F_GLASS`)
+        //     so walk-in 5-part barrel bays & 3-part canted bays render crystal-clear two-way glazing!
+        for facet in &inner.bay_glass_facets {
+            let n_out = Vec3::new(facet.outward_xz[0] as f32, 0.0, facet.outward_xz[1] as f32).normalize_or(Vec3::Z);
+            let e_h = Vec3::new((facet.p1[0] - facet.p0[0]) as f32, 0.0, (facet.p1[1] - facet.p0[1]) as f32);
+            if e_h.length_squared() < 1e-6 || facet.y1 <= facet.y0 + 1e-3 {
+                continue;
+            }
+            let (pa, pb) = if e_h.cross(Vec3::Y).dot(n_out) >= 0.0 {
+                (facet.p0, facet.p1)
+            } else {
+                (facet.p1, facet.p0)
+            };
+            let n = eo_assets::glb::pack_normal(n_out);
+            let o = glass_buf.verts.len() as u32;
+            let (y0, y1) = (facet.y0 as f32, facet.y1 as f32);
+            glass_buf.verts.push(Vertex { pos: [pa[0] as f32, y0, pa[1] as f32], normal: n, color: 0xffff_ffff });
+            glass_buf.verts.push(Vertex { pos: [pb[0] as f32, y0, pb[1] as f32], normal: n, color: 0xffff_ffff });
+            glass_buf.verts.push(Vertex { pos: [pb[0] as f32, y1, pb[1] as f32], normal: n, color: 0xffff_ffff });
+            glass_buf.verts.push(Vertex { pos: [pa[0] as f32, y1, pa[1] as f32], normal: n, color: 0xffff_ffff });
+            glass_buf.idx.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+        }
 
         // 7. Crafted staircase: honey-oak bullnose treads, white enamel risers, continuous sloped oiled-oak handrail.
         for sr in &inner.stair_risers {
@@ -2169,6 +2838,71 @@ impl StuccoHouseInterior {
             );
         }
 
+        // 10b. (`--doelger-blueprint`) Authentic 1940s SF Tandem Garage 6"x6" Douglas fir structural posts
+        //      on concrete pedestals, central timber girder beam, and exposed ceiling joists (matching 1576 27th Ave!).
+        if is_doelger_plan(&self.entry)
+            && let Some((gr_rect, gr_floor_y, ceil_y, _storey)) = doelger_garage_bounds(&self.entry)
+        {
+            let posts = doelger_garage_post_positions(&self.entry);
+            let floor_y = gr_floor_y + 0.032;
+            let beam_y0 = (ceil_y - 0.22).max(floor_y + 2.15);
+            if !posts.is_empty() {
+                let post_s = posts[0].0;
+                for &(_ps, pw) in &posts {
+                    // Chamfered concrete footing pedestal (`0.24 x 0.24 x 0.11 m`)
+                    push_box(
+                        sm.concrete,
+                        &BasisBox { basis: bs, s0: post_s - 0.12, s1: post_s + 0.12, y0: floor_y, y1: floor_y + 0.11, w0: pw - 0.12, w1: pw + 0.12 },
+                        0x9a968e,
+                        &mut by_mat,
+                    );
+                    // Heavy `6"x6"` (`0.15 x 0.15 m`) oiled Douglas fir structural post
+                    push_box(
+                        sm.furniture_oak,
+                        &BasisBox { basis: bs, s0: post_s - 0.075, s1: post_s + 0.075, y0: floor_y + 0.11, y1: beam_y0, w0: pw - 0.075, w1: pw + 0.075 },
+                        0x966b40,
+                        &mut by_mat,
+                    );
+                    // Diagonal Douglas fir knee-brace collars supporting the girder beam
+                    push_box(
+                        sm.furniture_oak,
+                        &BasisBox { basis: bs, s0: post_s - 0.06, s1: post_s + 0.06, y0: beam_y0 - 0.18, y1: beam_y0, w0: pw - 0.18, w1: pw + 0.18 },
+                        0x8b623a,
+                        &mut by_mat,
+                    );
+                }
+                // Continuous longitudinal Douglas fir girder beam spanning all posts across full tandem depth
+                push_box(
+                    sm.furniture_oak,
+                    &BasisBox { basis: bs, s0: post_s - 0.08, s1: post_s + 0.08, y0: beam_y0, y1: ceil_y - 0.01, w0: gr_rect[2] + 0.08, w1: gr_rect[3] - 0.14 },
+                    0x8c633c,
+                    &mut by_mat,
+                );
+            }
+            // Exposed transverse Douglas fir floor joists (`0.05 x 0.14 m`, 0.48 m OC) across tandem garage ceiling
+            let joist_y0 = (ceil_y - 0.14).max(beam_y0 + 0.02);
+            for gr_part in inner.rooms.iter().filter(|r| r.kind == "garage") {
+                let mut jw = gr_part.rect[2] + 0.36;
+                while jw < gr_part.rect[3] - 0.42 {
+                    push_box(
+                        sm.furniture_oak,
+                        &BasisBox {
+                            basis: bs,
+                            s0: gr_part.rect[0] + 0.08,
+                            s1: gr_part.rect[1] - 0.08,
+                            y0: joist_y0,
+                            y1: ceil_y - 0.005,
+                            w0: jw - 0.024,
+                            w1: jw + 0.024,
+                        },
+                        0x7e5a37,
+                        &mut by_mat,
+                    );
+                    jw += 0.48;
+                }
+            }
+        }
+
         // 11. Fireplace cast-iron grate & seasoned charred oak logs inside `sunset_fireplace_hero`.
         if let Some(fp) = &self.interactive_meta.fireplace {
             let (s0, s1) = (fp.s - 0.10, fp.s + 0.10);
@@ -2260,7 +2994,9 @@ impl StuccoHouseInterior {
 
         // 12. Dynamic interactive elements (each committed with expanded motion-envelope AABBs
         //     so GPU frustum culling never culls a moving door, garage panel, switch, or flame!).
-        objects_added += emit_dynamic_front_door_liner(scene, &self.entry, sm, &mut dyn_handles);
+        if emit_legacy_front_door {
+            objects_added += emit_dynamic_front_door_liner(scene, &self.entry, sm, &mut dyn_handles);
+        }
         objects_added += emit_dynamic_interior_doors(scene, &self.entry, sm, &mut dyn_handles);
         objects_added += emit_dynamic_garage_door_and_button(
             scene,
@@ -2499,27 +3235,46 @@ fn build_house_probes(entry: &KitEntry) -> Vec<InteriorProbe> {
     let bs = entry.door.basis;
     let mut out = Vec::new();
     for want in ["living", "garage"] {
-        let Some(r) = entry.interior.rooms.iter().find(|r| r.kind == want) else { continue };
-        let corners = [
-            bs.at(r.rect[0], r.rect[2]),
-            bs.at(r.rect[1], r.rect[2]),
-            bs.at(r.rect[1], r.rect[3]),
-            bs.at(r.rect[0], r.rect[3]),
-        ];
+        let matching: Vec<&PlanRoom> = entry
+            .interior
+            .rooms
+            .iter()
+            .filter(|r| r.kind == want && (want != "living" || r.storey == 1))
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
         let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
         let (mut min_z, mut max_z) = (f64::INFINITY, f64::NEG_INFINITY);
-        for (x, z) in corners {
-            min_x = min_x.min(x);
-            max_x = max_x.max(x);
-            min_z = min_z.min(z);
-            max_z = max_z.max(z);
+        let mut min_s = f64::INFINITY;
+        let mut max_s = f64::NEG_INFINITY;
+        let mut min_w = f64::INFINITY;
+        let mut max_w = f64::NEG_INFINITY;
+        let floor_y = matching[0].floor_y;
+        let ceiling_y = matching[0].ceiling_y;
+        for r in &matching {
+            min_s = min_s.min(r.rect[0]);
+            max_s = max_s.max(r.rect[1]);
+            min_w = min_w.min(r.rect[2]);
+            max_w = max_w.max(r.rect[3]);
+            for (x, z) in [
+                bs.at(r.rect[0], r.rect[2]),
+                bs.at(r.rect[1], r.rect[2]),
+                bs.at(r.rect[1], r.rect[3]),
+                bs.at(r.rect[0], r.rect[3]),
+            ] {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_z = min_z.min(z);
+                max_z = max_z.max(z);
+            }
         }
-        let (cx, cz) = bs.at((r.rect[0] + r.rect[1]) * 0.5, (r.rect[2] + r.rect[3]) * 0.5);
-        let cy = (r.floor_y + 1.45).min(r.ceiling_y - 0.35);
+        let (cx, cz) = bs.at((min_s + max_s) * 0.5, (min_w + max_w) * 0.5);
+        let cy = (floor_y + 1.45).min(ceiling_y - 0.35);
         out.push(InteriorProbe {
             pos: [cx as f32, cy as f32, cz as f32],
-            box_min: [min_x as f32, r.floor_y as f32, min_z as f32],
-            box_max: [max_x as f32, r.ceiling_y as f32, max_z as f32],
+            box_min: [min_x as f32, floor_y as f32, min_z as f32],
+            box_max: [max_x as f32, ceiling_y as f32, max_z as f32],
             radius_m: 12.0,
         });
     }
@@ -3560,4 +4315,268 @@ fn emit_dynamic_fireplace(
         light_index: fp.light_index,
     });
     added
+}
+
+/// Build a right-handed (`det > 0`) world affine `(Mat3, Vec3)` mapping a hinge-origin hero GLB
+/// (`x in [0, glb_w]`, `y in [0, glb_h]`, exterior face `+Z`) across `[s0..s1, y0..y1]` at `w_mid`
+/// so its exterior `+Z` face ALWAYS points outward along `+bs.n` without mirroring text or normals.
+fn hinge_hero_transform(
+    bs: eo_kit::frame::Basis,
+    s0: f64,
+    s1: f64,
+    y0: f64,
+    y1: f64,
+    w_mid: f64,
+    hinge_near_s0: bool,
+    glb_w: f64,
+    glb_h: f64,
+) -> (Mat3, Vec3) {
+    let width = (s1 - s0).max(0.4);
+    let height = (y1 - y0).max(1.5);
+    let sx = (width / glb_w) as f32;
+    let sy = (height / glb_h) as f32;
+    let u = Vec3::new(bs.u[0] as f32, 0.0, bs.u[1] as f32).normalize_or(Vec3::X);
+    let n_out = Vec3::new(bs.n[0] as f32, 0.0, bs.n[1] as f32).normalize_or(Vec3::Z);
+    // In right-handed coordinates `(x_axis × Y) · z_axis > 0`.
+    let want_leaf_dir = if hinge_near_s0 { u } else { -u };
+    let (x_axis, origin_s) = if want_leaf_dir.cross(Vec3::Y).dot(n_out) >= 0.0 {
+        (want_leaf_dir, if hinge_near_s0 { s0 } else { s1 })
+    } else {
+        (-want_leaf_dir, if hinge_near_s0 { s1 } else { s0 })
+    };
+    let (ox, oz) = bs.at(origin_s, w_mid);
+    let linear = Mat3::from_cols(x_axis * sx, Vec3::Y * sy, n_out);
+    (linear, Vec3::new(ox as f32, y0 as f32, oz as f32))
+}
+
+/// (`--doelger-blueprint`) Emit the Cycles-baked 4K PBR 1941 Henry Doelger 4-panel mahogany front
+/// door with ornate cast-brass speakeasy peephole grille (`doelger_speakeasy_door_hero.glb`),
+/// hinged at `entry.hinge` and rotating smoothly in lockstep with `KitDoors`.
+fn emit_dynamic_doelger_front_door(
+    scene: &mut Scene,
+    materials: &MaterialTable,
+    hero_lib: &Uv0HeroLibrary,
+    entry: &KitEntry,
+    out: &mut StuccoHouseDynamic,
+) -> usize {
+    let d = &entry.door;
+    let bs = d.basis;
+    let hinge_s = (entry.hinge[0] - bs.origin[0]) * bs.u[0] + (entry.hinge[2] - bs.origin[1]) * bs.u[1];
+    let near_s0 = (hinge_s - d.s0).abs() < (d.s1 - hinge_s).abs();
+    let handle_s = if near_s0 { d.s1 - 0.08 } else { d.s0 + 0.08 };
+    let y0 = d.y0 + 0.004;
+    let y1 = d.y1 - 0.004;
+    let w_mid = (d.w0 + d.w1) * 0.5;
+
+    let (linear, origin) = hinge_hero_transform(bs, d.s0, d.s1, y0, y1, w_mid, near_s0, 0.91, 2.03);
+    let v_first = scene.vertices.len() as u32;
+    let obj_first = scene.objects.len();
+    let mut stats = Uv0HeroStats::default();
+    if !hero_lib.append_instance_transform(
+        scene,
+        materials,
+        "doelger_speakeasy_door_hero",
+        linear,
+        origin,
+        ObjectKind::Model,
+        &mut stats,
+    ) {
+        return 0;
+    }
+    let rest = scene.vertices[v_first as usize..].to_vec();
+    let pivot = Vec3::new(entry.hinge[0] as f32, entry.hinge[1] as f32, entry.hinge[2] as f32);
+    let swing = (std::f64::consts::FRAC_PI_2 * entry.swing) as f32;
+    let (lo, hi) = rotated_bounds(&rest, pivot, &[0.0, swing * 0.5, swing]);
+    for obj in &mut scene.objects[obj_first..] {
+        for k in 0..3 {
+            obj.min[k] = obj.min[k].min(lo[k]);
+            obj.max[k] = obj.max[k].max(hi[k]);
+        }
+    }
+    let added = scene.objects.len() - obj_first;
+    let (hx, hz) = bs.at(handle_s, w_mid);
+    let hy = y0 + 0.94;
+    let mut pmin = [f64::INFINITY; 3];
+    let mut pmax = [f64::NEG_INFINITY; 3];
+    for &(s, w) in &[(d.s0, d.w0 - 0.06), (d.s1, d.w1 + 0.06), (d.s0, d.w1 + 0.06), (d.s1, d.w0 - 0.06)] {
+        let (x, z) = bs.at(s, w);
+        pmin[0] = pmin[0].min(x);
+        pmax[0] = pmax[0].max(x);
+        pmin[2] = pmin[2].min(z);
+        pmax[2] = pmax[2].max(z);
+    }
+    out.front_door = Some(DynamicFrontDoorLiner {
+        hinge: entry.hinge,
+        handle_world: [hx, hy, hz],
+        pick_min: [pmin[0] - 0.08, y0, pmin[2] - 0.08],
+        pick_max: [pmax[0] + 0.08, y1, pmax[2] + 0.08],
+        spans: vec![DynamicVertSpan { vertex_at: v_first, rest }],
+    });
+    added
+}
+
+/// (`--doelger-blueprint`) Emit the Cycles-baked 4K PBR scrolled arched wrought-iron tunnel security
+/// gate (`doelger_wrought_iron_gate_hero.glb`, hinged at `EntryGate::hinge_xz()`, `"1849"` plaque
+/// facing the street, swinging smoothly INWARD into the sheltered vestibule!).
+fn emit_dynamic_entry_gate(
+    scene: &mut Scene,
+    materials: &MaterialTable,
+    hero_lib: Option<&Uv0HeroLibrary>,
+    entry: &KitEntry,
+    sm: ShellMaterials,
+    out: &mut StuccoHouseDynamic,
+) -> usize {
+    let Some(gate) = &entry.entry_gate else {
+        return 0;
+    };
+    let bs = gate.basis;
+    let (hx, hz) = gate.hinge_xz();
+    let y0 = gate.y0;
+    let y1 = gate.y1;
+    let width = (gate.s1 - gate.s0).max(0.75);
+    let height = (y1 - y0).max(1.80);
+    let w_mid = (gate.w0 + gate.w1) * 0.5;
+    let near_s0 = (gate.hinge_s - gate.s0).abs() <= (gate.s1 - gate.hinge_s).abs();
+    let latch_s = if near_s0 { gate.s1 - 0.08 } else { gate.s0 + 0.08 };
+    let (lx, lz) = bs.at(latch_s, w_mid);
+
+    // Algebraically select the inward swing sign so the gate ALWAYS swings cleanly INTO the vestibule
+    // (`-bs.n`) rather than out across the public sidewalk!
+    let leaf_vec = Vec3::new((lx - hx) as f32, 0.0, (lz - hz) as f32).normalize_or(Vec3::X);
+    let inward_dir = Vec3::new(-bs.n[0] as f32, 0.0, -bs.n[1] as f32).normalize_or(-Vec3::Z);
+    let swing_sign = if glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+        .mul_vec3(leaf_vec)
+        .dot(inward_dir)
+        >= 0.0
+    {
+        1.0_f64
+    } else {
+        -1.0_f64
+    };
+    let swing_rad = swing_sign * 1.48; // ~85 deg clean inward swing into the 1.87 m vestibule
+
+    let pivot = Vec3::new(hx as f32, y0 as f32, hz as f32);
+    let angles = [0.0, (swing_rad * 0.5) as f32, swing_rad as f32];
+    let mut spans = Vec::new();
+    let mut added = 0usize;
+
+    if let Some(lib) = hero_lib
+        && lib.get("doelger_wrought_iron_gate_hero").is_some()
+    {
+        let (linear, origin) = hinge_hero_transform(bs, gate.s0, gate.s1, y0, y1, w_mid, near_s0, 1.65, 2.55);
+        let v_first = scene.vertices.len() as u32;
+        let obj_first = scene.objects.len();
+        let mut stats = Uv0HeroStats::default();
+        if lib.append_instance_transform(
+            scene,
+            materials,
+            "doelger_wrought_iron_gate_hero",
+            linear,
+            origin,
+            ObjectKind::Model,
+            &mut stats,
+        ) {
+            let rest = scene.vertices[v_first as usize..].to_vec();
+            let (lo, hi) = rotated_bounds(&rest, pivot, &angles);
+            for obj in &mut scene.objects[obj_first..] {
+                for k in 0..3 {
+                    obj.min[k] = obj.min[k].min(lo[k]);
+                    obj.max[k] = obj.max[k].max(hi[k]);
+                }
+            }
+            added = scene.objects.len() - obj_first;
+            spans.push(DynamicVertSpan { vertex_at: v_first, rest });
+        }
+    }
+
+    // Fallback forged wrought-iron bar gate when `--no-uv0-maps` disables hero GLBs.
+    if spans.is_empty() {
+        let mut iron_buf = MeshBuf { verts: vec![], idx: vec![] };
+        push_box_buf(&mut iron_buf, &BasisBox { basis: bs, s0: gate.s0, s1: gate.s0 + 0.04, y0, y1, w0: w_mid - 0.02, w1: w_mid + 0.02 }, 0x2c3035);
+        push_box_buf(&mut iron_buf, &BasisBox { basis: bs, s0: gate.s1 - 0.04, s1: gate.s1, y0, y1, w0: w_mid - 0.02, w1: w_mid + 0.02 }, 0x2c3035);
+        for ry in [y0 + 0.10, y0 + 1.00, y1 - 0.06] {
+            push_box_buf(&mut iron_buf, &BasisBox { basis: bs, s0: gate.s0, s1: gate.s1, y0: ry - 0.02, y1: ry + 0.02, w0: w_mid - 0.02, w1: w_mid + 0.02 }, 0x2c3035);
+        }
+        let n_pickets = 8usize;
+        for i in 1..n_pickets {
+            let ps = gate.s0 + width * (i as f64 / n_pickets as f64);
+            push_box_buf(&mut iron_buf, &BasisBox { basis: bs, s0: ps - 0.01, s1: ps + 0.01, y0: y0 + 0.10, y1: y1 - 0.06, w0: w_mid - 0.01, w1: w_mid + 0.01 }, 0x2c3035);
+        }
+        let (lo, hi) = rotated_bounds(&iron_buf.verts, pivot, &angles);
+        if let Some(sp) = commit_dynamic_mesh(scene, sm.dark_metal, false, iron_buf, lo, hi, None) {
+            spans.push(sp);
+            added += 1;
+        }
+    }
+
+    let (cx, cz) = bs.at((gate.s0 + gate.s1) * 0.5, w_mid);
+    let closed_yaw = (-bs.u[1]).atan2(bs.u[0]);
+    out.entry_gate = Some(DynamicEntryGate {
+        hinge: [hx, y0, hz],
+        closed_centre: [cx, y0 + height * 0.5, cz],
+        half: [width * 0.5, height * 0.5, 0.045],
+        closed_yaw,
+        swing_rad,
+        handle_world: [lx, y0 + 1.02, lz],
+        spans,
+    });
+    added
+}
+
+#[cfg(test)]
+mod doelger_hero_tests {
+    use super::*;
+
+    #[test]
+    fn sunset_interior_provenance_loads_all_26_heroes_with_glass_and_metal_tags() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut table = MaterialTable::new();
+        let lib = Uv0HeroLibrary::load_provenance(
+            &repo_root,
+            SUNSET_HEROES_PROVENANCE_REL,
+            SUNSET_HEROES_MATERIAL_PREFIX,
+            &mut table,
+        );
+        assert_eq!(lib.len(), 26, "expected 12 original + 14 Doelger hero GLBs");
+        let new14 = [
+            "doelger_kitchen_u_counters_hero",
+            "doelger_gas_range_hood_hero",
+            "doelger_fridge_hero",
+            "pullman_banquette_nook_hero",
+            "split_bath_tub_alcove_hero",
+            "split_bath_glass_shower_hero",
+            "split_bath_vanity_mirror_hero",
+            "split_bath_wc_hero",
+            "doelger_speakeasy_door_hero",
+            "doelger_wrought_iron_gate_hero",
+            "patio_lemon_cafe_hero",
+            "tandem_garage_laundry_bench_hero",
+            "rear_wet_bar_hero",
+            "bedroom_wardrobe_dresser_hero",
+        ];
+        for key in new14 {
+            let asset = lib.get(key).unwrap_or_else(|| panic!("missing hero asset '{key}'"));
+            assert_eq!(asset.mesh.missing_uv_primitives, 0, "{key} has primitives missing TEXCOORD_0");
+            assert!(!asset.mesh.positions.is_empty(), "{key} has empty geometry");
+            assert!(asset.materials.len() >= 2, "{key} should have multi-material dielectric + metal/glass slots");
+        }
+        // Verify frameless glass shower binds global F_GLASS | F_BLEND Fresnel reflections!
+        let shower = lib.get("split_bath_glass_shower_hero").expect("shower hero");
+        let has_glass_flag = shower.materials.iter().any(|&mid| {
+            let g = table.gpu[mid as usize];
+            (g.flags & (F_GLASS | F_BLEND)) == (F_GLASS | F_BLEND) && g.params[0] <= 0.14
+        });
+        assert!(has_glass_flag, "split_bath_glass_shower_hero must bind F_GLASS | F_BLEND with clear roughness");
+    }
+
+    #[test]
+    fn hinge_hero_transform_is_always_right_handed() {
+        for (u, n) in [([1.0, 0.0], [0.0, 1.0]), ([0.0, 1.0], [-1.0, 0.0]), ([-1.0, 0.0], [0.0, -1.0])] {
+            let bs = eo_kit::frame::Basis { origin: [0.0, 0.0], u, n };
+            for near_s0 in [true, false] {
+                let (lin, _) = hinge_hero_transform(bs, 0.0, 1.65, 0.0, 2.55, 0.0, near_s0, 1.65, 2.55);
+                assert!(lin.determinant() > 0.5, "non-right-handed transform det={}", lin.determinant());
+            }
+        }
+    }
 }
