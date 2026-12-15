@@ -884,8 +884,8 @@ pub struct LookOptions {
     /// (`--z-stabilize` / `--no-z-stabilize`, `SF_Z_STABILIZE`) Engine-level Z-fighting & shadow
     /// stabilization: camera-relative (RTE) vertex projection, deterministic reversed-Z layer
     /// priority + per-object spatial tie-breaking, sloped shadow bias across all casters
-    /// (including props & groundcover rocks), and Depth16Unorm grazing quantization guard.
-    /// Off in `low`/`medium`; on in `high`/`hyper`/`--play`.
+    /// (including props, groundcover rocks & hero NPCs), and Depth16Unorm grazing quantization guard.
+    /// ON by default across all modes and every quality tier; `--no-z-stabilize` restores prior output.
     pub z_stabilize: bool,
 }
 
@@ -1235,7 +1235,7 @@ impl Default for LookOptions {
             kit_scan_gaps: false,
             aniso_16x: false,
             procedural_aa: false,
-            z_stabilize: false,
+            z_stabilize: true,
         } // + rooms, agent pyramid test, probe deferral // water // sky
     }
 }
@@ -2754,7 +2754,7 @@ pub struct ShaderFeatures {
     /// `// sf:PROCEDURAL_AA+`, `// sf:PROCEDURAL_AA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub procedural_aa: bool,
     /// (`--z-stabilize`) Engine-level Z-fighting & shadow stabilization (`SF_Z_STABILIZE`).
-    /// Opt-in (`ALL` and `NONE` leave it false).
+    /// On by default across all modes and quality tiers (`ALL` and `NONE` keep it true; `--no-z-stabilize` compiles it out).
     pub z_stabilize: bool,
 }
 
@@ -2878,7 +2878,7 @@ impl ShaderFeatures {
         aniso_16x: false,
         ssaa: false,
         procedural_aa: false,
-        z_stabilize: false,
+        z_stabilize: true,
     };
     /// No opt-in feature compiled in (the default frame's pipelines: the
     /// features on by default, `phys_sky`, `ap_lut`, `far_facade`, `volumetric_clouds` and `weather_fx`, stay in).
@@ -2997,7 +2997,7 @@ impl ShaderFeatures {
         aniso_16x: false,
         ssaa: false,
         procedural_aa: false,
-        z_stabilize: false,
+        z_stabilize: true,
     };
 
     /// The features the look's options ask for, with the world's (`structures`,
@@ -11363,14 +11363,16 @@ mod ssaa_tests {
 
     #[test]
     fn z_stabilize_rank_hierarchy_and_shaders_validate_in_naga_and_msl() {
-        // Default `LookOptions`, `ShaderFeatures::NONE`, and `ShaderFeatures::ALL` keep `z_stabilize` false.
+        // Default `LookOptions`, `ShaderFeatures::NONE`, and `ShaderFeatures::ALL` keep `z_stabilize` ON
+        // across every quality tier; `--no-z-stabilize` compiles it out cleanly.
         let def = LookOptions::default();
-        assert!(!def.z_stabilize);
-        assert!(!ShaderFeatures::NONE.z_stabilize && !ShaderFeatures::ALL.z_stabilize);
-        let f_on = ShaderFeatures::of(&LookOptions { z_stabilize: true, ..def }, false, false, false);
-        assert!(f_on.z_stabilize);
-        assert!(!ShaderFeatures::NONE.limit(&LookOptions { z_stabilize: true, ..def }).z_stabilize);
-        assert!(f_on.limit(&LookOptions { z_stabilize: true, ..def }).z_stabilize);
+        assert!(def.z_stabilize);
+        assert!(ShaderFeatures::NONE.z_stabilize && ShaderFeatures::ALL.z_stabilize);
+        let f_off = ShaderFeatures::of(&LookOptions { z_stabilize: false, ..def }, false, false, false);
+        assert!(!f_off.z_stabilize);
+        assert!(!f_off.limit(&LookOptions { z_stabilize: true, ..def }).z_stabilize);
+        assert!(ShaderFeatures::NONE.limit(&LookOptions { z_stabilize: true, ..def }).z_stabilize);
+        assert!(!ShaderFeatures::NONE.limit(&LookOptions { z_stabilize: false, ..def }).z_stabilize);
 
         // Mathematical contract matching `look_common.wgsl` (`ZSTAB_MAX_RANK = 8`, `ZSTAB_RANK_STEP = 4.5e-5`,
         // `ZSTAB_SLOT_STEP = 1.2e-6`): higher rank strictly beats lower rank across all 32 slots,
@@ -11396,8 +11398,8 @@ mod ssaa_tests {
 
         // Validate every shader touched by `SF_Z_STABILIZE` in Naga + macOS MSL both OFF and ON.
         for (label, f) in [
-            ("z_stabilize_off", ShaderFeatures::NONE),
-            ("z_stabilize_on", ShaderFeatures { z_stabilize: true, ..ShaderFeatures::NONE }),
+            ("z_stabilize_off", ShaderFeatures { z_stabilize: false, ..ShaderFeatures::NONE }),
+            ("z_stabilize_on", ShaderFeatures::NONE),
             ("z_stabilize_on_soft", ShaderFeatures { z_stabilize: true, soft_shadows: true, ..ShaderFeatures::ALL }),
         ] {
             with_shader_features(f, || {

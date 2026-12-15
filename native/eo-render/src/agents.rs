@@ -3192,7 +3192,7 @@ impl AgentsGpu {
             pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
             // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
             if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
-                h.draw_shadow(&mut pass, &self.view_bg);
+                h.draw_shadow(&mut pass, &self.view_bg, look.options.z_stabilize);
             }
         }
     }

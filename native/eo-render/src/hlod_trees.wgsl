@@ -124,7 +124,7 @@ fn far_tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         let e = clamp(asin(clamp(sight.y, 0.0, 1.0)) / 0.7853981634, 0.0, 2.0);
         let ring = min(u32(e), 1u);
         let base = FT_PARK_FIRST + (slot * 3u + ring) * views;
-        out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+        out.clip = zstab_project(world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
         out.world = world;
         out.uv = c;
         let h0 = fract(sin(dot(t.pos.xz, vec2<f32>(12.9898, 78.233))) * 43758.5453);
@@ -191,7 +191,7 @@ fn far_tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         card_right = k.right;
         card_rise = k.rise;
     }
-    out.clip = frame.view_proj * vec4<f32>(p, 1.0);
+    out.clip = zstab_project(p, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
     out.world = p;
     out.uv = card_uv;
     out.tint = srgb_decode(raw_tint);
