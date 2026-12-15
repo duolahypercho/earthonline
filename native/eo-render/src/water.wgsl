@@ -974,6 +974,10 @@ fn w_tidal(p: vec2<f32>, t: f32) -> vec2<f32> {
     let ax = vec2<f32>(-0.966, 0.259);
     let d = p * wu.bay.w - o;
     let along = dot(d, ax);
+    // Outside the jet, or at slack water, its cross-stream position is immaterial.
+    if (along <= -5000.0 || along >= 7000.0 || (wg_gg2(2u) && abs(wu.wv_gg2.x) <= 0.15)) {
+        return vec2<f32>(0.0);
+    }
     let across = dot(d, vec2<f32>(-ax.y, ax.x));
     let wob = mx_noise(vec3<f32>(along / 1400.0, 0.3, t * 0.002)) * 260.0;
     var m = wg_smooth(1000.0, 450.0, abs(across + wob)) * wg_smooth(-5000.0, -2500.0, along) * wg_smooth(7000.0, 3000.0, along);
@@ -1606,26 +1610,56 @@ fn w_rip2(p: vec2<f32>) -> f32 {
                mix(w_rh2(i + vec2<f32>(0.0, 1.0)), w_rh2(i + vec2<f32>(1.0, 1.0)), u.x), u.y) * 2.0 - 1.0;
 }
 // sf:end
-fn mx_noise(p: vec3<f32>) -> f32 {
-    let fl = floor(p);
-    let i = vec3<i32>(fl);
-    let f = p - fl;
+// The three finite-difference samples of an octave usually share a
+// lattice cell. Reuse its eight gradient choices, never the interpolated value.
+struct MxCell {
+    lo: vec4u,
+    hi: vec4u,
+}
+
+fn mx_cell(i: vec3i) -> MxCell {
+    return MxCell(
+        vec4u(mx_hash3(i.x, i.y, i.z),
+              mx_hash3(i.x + 1, i.y, i.z),
+              mx_hash3(i.x, i.y + 1, i.z),
+              mx_hash3(i.x + 1, i.y + 1, i.z)),
+        vec4u(mx_hash3(i.x, i.y, i.z + 1),
+              mx_hash3(i.x + 1, i.y, i.z + 1),
+              mx_hash3(i.x, i.y + 1, i.z + 1),
+              mx_hash3(i.x + 1, i.y + 1, i.z + 1)));
+}
+
+fn mx_sample(cell: MxCell, f: vec3f) -> f32 {
     let u = mx_fade(f.x);
     let v = mx_fade(f.y);
     let w = mx_fade(f.z);
-    let g000 = mx_grad(mx_hash3(i.x, i.y, i.z), f.x, f.y, f.z);
-    let g100 = mx_grad(mx_hash3(i.x + 1, i.y, i.z), f.x - 1.0, f.y, f.z);
-    let g010 = mx_grad(mx_hash3(i.x, i.y + 1, i.z), f.x, f.y - 1.0, f.z);
-    let g110 = mx_grad(mx_hash3(i.x + 1, i.y + 1, i.z), f.x - 1.0, f.y - 1.0, f.z);
-    let g001 = mx_grad(mx_hash3(i.x, i.y, i.z + 1), f.x, f.y, f.z - 1.0);
-    let g101 = mx_grad(mx_hash3(i.x + 1, i.y, i.z + 1), f.x - 1.0, f.y, f.z - 1.0);
-    let g011 = mx_grad(mx_hash3(i.x, i.y + 1, i.z + 1), f.x, f.y - 1.0, f.z - 1.0);
-    let g111 = mx_grad(mx_hash3(i.x + 1, i.y + 1, i.z + 1), f.x - 1.0, f.y - 1.0, f.z - 1.0);
+    let g000 = mx_grad(cell.lo.x, f.x, f.y, f.z);
+    let g100 = mx_grad(cell.lo.y, f.x - 1.0, f.y, f.z);
+    let g010 = mx_grad(cell.lo.z, f.x, f.y - 1.0, f.z);
+    let g110 = mx_grad(cell.lo.w, f.x - 1.0, f.y - 1.0, f.z);
+    let g001 = mx_grad(cell.hi.x, f.x, f.y, f.z - 1.0);
+    let g101 = mx_grad(cell.hi.y, f.x - 1.0, f.y, f.z - 1.0);
+    let g011 = mx_grad(cell.hi.z, f.x, f.y - 1.0, f.z - 1.0);
+    let g111 = mx_grad(cell.hi.w, f.x - 1.0, f.y - 1.0, f.z - 1.0);
     let s1 = 1.0 - u;
     let t1 = 1.0 - v;
     let r1 = 1.0 - w;
     let res = r1 * (t1 * (g000 * s1 + g100 * u) + v * (g010 * s1 + g110 * u)) + w * (t1 * (g001 * s1 + g101 * u) + v * (g011 * s1 + g111 * u));
     return 0.982 * res;
+}
+
+fn mx_noise(p: vec3f) -> f32 {
+    let fl = floor(p);
+    return mx_sample(mx_cell(vec3i(fl)), p - fl);
+}
+
+fn mx_nearby(p: vec3f, origin: vec3f, cell: MxCell) -> f32 {
+    let fl = floor(p);
+    var gradients = cell;
+    if (any(fl != origin)) {
+        gradients = mx_cell(vec3i(fl));
+    }
+    return mx_sample(gradients, p - fl);
 }
 
 // ---- tidewater's optics (ocean-water-optics.js) ----
@@ -2357,11 +2391,16 @@ fn w_chop(p: vec2<f32>, t: f32, footprint: f32, fine_fade: f32, rough: f32) -> v
             let dz0 = p.y - t * az * drift_v;
             let nt = t * 0.55 * sqrt(o.x) + f32(i) * 17.3;
             let step = WS_CHOP_STEP / o.x;
-            let n0 = mx_noise(vec3<f32>((dx0 * ax + dz0 * az) * WS_CHOP_ALONG * o.x, (-dx0 * az + dz0 * ax) * WS_CHOP_CROSS * o.x, nt));
+            let p0 = vec3<f32>((dx0 * ax + dz0 * az) * WS_CHOP_ALONG * o.x, (-dx0 * az + dz0 * ax) * WS_CHOP_CROSS * o.x, nt);
             let xs = dx0 + step;
-            let n1 = mx_noise(vec3<f32>((xs * ax + dz0 * az) * WS_CHOP_ALONG * o.x, (-xs * az + dz0 * ax) * WS_CHOP_CROSS * o.x, nt));
+            let p1 = vec3<f32>((xs * ax + dz0 * az) * WS_CHOP_ALONG * o.x, (-xs * az + dz0 * ax) * WS_CHOP_CROSS * o.x, nt);
             let zs = dz0 + step;
-            let n2 = mx_noise(vec3<f32>((dx0 * ax + zs * az) * WS_CHOP_ALONG * o.x, (-dx0 * az + zs * ax) * WS_CHOP_CROSS * o.x, nt));
+            let p2 = vec3<f32>((dx0 * ax + zs * az) * WS_CHOP_ALONG * o.x, (-dx0 * az + zs * ax) * WS_CHOP_CROSS * o.x, nt);
+            let origin = floor(p0);
+            let cell = mx_cell(vec3i(origin));
+            let n0 = mx_sample(cell, p0 - origin);
+            let n1 = mx_nearby(p1, origin, cell);
+            let n2 = mx_nearby(p2, origin, cell);
             let gain = fade * (WS_CHOP_GAIN * sqrt(o.z) * WS_CHOP_UNDER_FFT / o.x) * ruffle;
             sx = sx + (n1 - n0) / step * gain;
             sz = sz + (n2 - n0) / step * gain;
@@ -2536,13 +2575,15 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         ae_blend = wg_smooth(0.22, 0.78, sq_a);
         ae_sq = clamp(det.y * 0.58 + (sq_a * 0.45 + sq_b * 0.55) * 0.62 - 0.11, 0.0, 1.0);
         det.y = mix(det.y, ae_sq, 0.48);
-        // Wind-elongated non-periodic cluster envelope (~240 m x 90 m) so aerial breaking crests
-        // form organic patchy wind squalls rather than isolated repeating lattice ticks.
-        let wa_al = dot(pae, wd_ae);
-        let wa_ac = dot(pae, vec2<f32>(-wd_ae.y, wd_ae.x));
-        let cl_a = textureSampleLevel(w_detail, w_repeat, vec2<f32>(wa_al / 290.0, wa_ac / 105.0) + vec2<f32>(0.33, 0.81), 0.0).z;
-        let cl_b = textureSampleLevel(w_detail, w_repeat, rp_ae / 175.0 + vec2<f32>(0.47, 0.13), 0.0).w;
-        ae_cluster = wg_smooth(0.28, 0.78, cl_a * 0.58 + cl_b * 0.42) * wg_smooth(0.18, 0.76, ae_sq);
+        if (ae_alt > 0.0) {
+            // Wind-elongated non-periodic cluster envelope (~240 m x 90 m) so aerial breaking crests
+            // form organic patchy wind squalls rather than isolated repeating lattice ticks.
+            let wa_al = dot(pae, wd_ae);
+            let wa_ac = dot(pae, vec2<f32>(-wd_ae.y, wd_ae.x));
+            let cl_a = textureSampleLevel(w_detail, w_repeat, vec2<f32>(wa_al / 290.0, wa_ac / 105.0) + vec2<f32>(0.33, 0.81), 0.0).z;
+            let cl_b = textureSampleLevel(w_detail, w_repeat, rp_ae / 175.0 + vec2<f32>(0.47, 0.13), 0.0).w;
+            ae_cluster = wg_smooth(0.28, 0.78, cl_a * 0.58 + cl_b * 0.42) * wg_smooth(0.18, 0.76, ae_sq);
+        }
     }
     // the sun-keyed westerly, the swell banding and the storm's noise caps are
     // retired: the waves simulation carries the wind, the swell and the whitecaps
@@ -2578,11 +2619,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     // above-water wall/fender (`open_bay_no_wall`), eliminating phantom 90-deg L-lines & tint splits.
     let in_land = wg_smooth(1.5, -2.5, signed) * (1.0 - beach);
     let exposed_coast_pre = wg_smooth(0.18, 0.42, max(wg_ocean(p.x), clamp(wb.kr, 0.0, 1.0)));
-    let ob_pre = wb_obstacle(p);
+    let ob = wb_obstacle(p);
     let open_bay_no_wall = (1.0 - exposed_coast_pre)
         * (1.0 - beach)
         * (1.0 - wg_smooth(0.05, 0.25, wall_near))
-        * wg_smooth(12.0, 22.0, ob_pre.x)
+        * wg_smooth(12.0, 22.0, ob.x)
         * wg_smooth(1.5, 4.0, signed);
     if (open_bay_no_wall > 0.005 && column < 4.2) {
         // Prevent submerged Ferry Plaza apron DEM shelves in open sheltered Bay water from
@@ -2592,15 +2633,23 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
 
     // --- the shore collar (water-surface.js): a wandering break line, grain
     // scrolling shoreward on the shore distance, dissolve, spindrift.
-    let surge_a = sin(p.x * 0.085 - p.y * 0.062 + t * 0.62) * 0.5;
-    let surge_b = sin(p.x * 0.031 + p.y * 0.043 - t * 0.37) * 0.5;
-    let surge_n = mx_noise(vec3<f32>(p.x * 0.021, p.y * 0.021, t * 0.13)) * 0.5;
-    let surge = clamp(surge_a * 0.62 + surge_b * 0.5 + surge_n * 0.55 + 0.5, 0.0, 1.0);
-    let break_line = surge * (WS_RUNUP * WS_HS) + WS_RUNUP * WS_HS * 0.5;
     var relief = 0.0;
     var collar = 0.0;
     var drift = 0.0;
     let collar_land_ok = (1.0 - in_land) * (1.0 - open_bay_no_wall) * select(1.0, mix(wg_smooth(0.55, 0.12, column), 1.0, max(beach, wg_smooth(0.05, 0.25, wall_near))), shore_feat);
+    let wall = max(1.0 - beach, emergent) * (1.0 - in_land) * (1.0 - open_bay_no_wall);
+    let wall_contact = shore_feat && ((wall > 0.01 && column < 1.2) || wall_near > 0.0);
+    // The surge is clamped to [0, 1]. Even at its peak the drift ends here.
+    let runup = WS_RUNUP * WS_HS;
+    let max_break = runup + runup * 0.5;
+    var surge = 0.0;
+    if (wall_contact || (collar_land_ok > 0.002 && shore < max_break + 8.0 * WS_DRIFT_CARRY)) {
+        let surge_a = sin(p.x * 0.085 - p.y * 0.062 + t * 0.62) * 0.5;
+        let surge_b = sin(p.x * 0.031 + p.y * 0.043 - t * 0.37) * 0.5;
+        let surge_n = mx_noise(vec3<f32>(p.x * 0.021, p.y * 0.021, t * 0.13)) * 0.5;
+        surge = clamp(surge_a * 0.62 + surge_b * 0.5 + surge_n * 0.55 + 0.5, 0.0, 1.0);
+    }
+    let break_line = surge * runup + runup * 0.5;
     if (shore < break_line + 8.0 * WS_DRIFT_CARRY && collar_land_ok > 0.002) {
         relief = mx_noise(vec3<f32>(p.x * WS_GRAIN_FREQ, p.y * WS_GRAIN_FREQ, shore * 0.9 - t * 1.2));
         let grain = (mx_noise(vec3<f32>(p.x * 0.115, p.y * 0.115, shore * 0.42 - t * 1.05)) * 0.5 + 0.5) * 0.62 + (relief * 0.5 + 0.5) * 0.38;
@@ -2614,8 +2663,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         drift = torn * shore_foam * exp(-max(shore - break_line, 0.0) / WS_DRIFT_CARRY) * WS_DRIFT_TAKE * collar_land_ok;
     }
 
-    if (shore_feat && ((max(1.0 - beach, emergent) * (1.0 - in_land) * (1.0 - open_bay_no_wall) > 0.01 && column < 1.2) || wall_near > 0.0)) {
-        let wall = max(1.0 - beach, emergent) * (1.0 - in_land) * (1.0 - open_bay_no_wall);
+    if (wall_contact) {
         let reach = 0.28 + 0.24 * surge;
         let cov = max(wg_smooth(reach, 0.0, column) * wall * select(1.0, 0.0, column >= 1.2), wall_near * mix(0.35, 0.72, surge));
         if (cov > 0.002) {
@@ -2640,7 +2688,6 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     let over_ground = wg_smooth(0.3, 1.0, column) * wg_smooth(-0.6, 0.0, wb.depth) * pier_clear;
     if (wg_gg3(2048u) && wb.on > 0.0 && on_beach < 0.6 && view_dist < 3000.0 && over_ground > 0.0) {
         let cur = wu.wv_gg2.x;
-        let ob = wb_obstacle(p);
         var wake = 0.0;
         if (wg_gg2(2u) && abs(cur) > 0.3) {
             wake = select(ob.z, ob.y, cur > 0.0) * wg_smooth(0.3, 1.5, abs(cur));
