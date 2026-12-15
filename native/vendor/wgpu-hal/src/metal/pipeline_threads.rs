@@ -34,6 +34,43 @@ use std::{
     time::Instant,
 };
 
+// Earth Online change: pipelines from one module often differ only in
+// their fragment stage. A module fixes the device, MSL version and math
+// mode. The exact generated vertex source includes any differences from
+// vertex layouts, entry points, binding maps or pipeline constants.
+// Keep one entry per live module and release it with the module.
+pub(super) type VertexLibrary<T> = OnceLock<(String, OnceLock<Option<T>>)>;
+
+pub(super) fn vertex_library<T: Clone, E>(
+    cache: &VertexLibrary<T>,
+    source: &str,
+    compile: impl Fn() -> Result<T, E>,
+) -> Result<T, E> {
+    if QUEUED.with(|q| q.get()).is_none() {
+        return compile();
+    }
+    // Pick a key before compiling. A different variant can immediately
+    // compile in parallel. Only identical requests wait for each other.
+    let (key, slot) = cache.get_or_init(|| (source.into(), OnceLock::new()));
+    if key != source {
+        return compile();
+    }
+    let mut error = None;
+    let value = slot.get_or_init(|| match compile() {
+        Ok(library) => Some(library),
+        Err(e) => {
+            error = Some(e);
+            None
+        }
+    });
+    match (value, error) {
+        (Some(library), _) => Ok(library.clone()),
+        (_, Some(e)) => Err(e),
+        // Preserve the first caller's error and let subsequent callers retry.
+        (None, None) => compile(),
+    }
+}
+
 /// Worker threads for deferred builds (0: none, every pipeline is built
 /// where it is created, as upstream).
 static THREADS: AtomicUsize = AtomicUsize::new(0);

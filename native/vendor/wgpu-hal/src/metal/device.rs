@@ -290,17 +290,27 @@ impl super::Device {
                     options.setPreserveInvariance(true);
                 }
 
-                let library = self
-                    .shared
-                    .device
-                    .newLibraryWithSource_options_error(
-                        &NSString::from_str(&source),
-                        Some(&options),
-                    )
-                    .map_err(|err| {
-                        log::debug!("Naga generated shader:\n{source}");
-                        crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
-                    })?;
+                let compile = || {
+                    self.shared
+                        .device
+                        .newLibraryWithSource_options_error(
+                            &NSString::from_str(&source),
+                            Some(&options),
+                        )
+                        .map_err(|err| {
+                            log::debug!("Naga generated shader:\n{source}");
+                            crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
+                        })
+                };
+                let library = if naga_stage == naga::ShaderStage::Vertex {
+                    super::pipeline_threads::vertex_library(
+                        &stage.module.vertex_library,
+                        &source,
+                        compile,
+                    )?
+                } else {
+                    compile()?
+                };
 
                 let ep_index = module
                     .entry_points
@@ -1290,6 +1300,7 @@ impl crate::Device for super::Device {
         match shader {
             crate::ShaderInput::Naga(naga) => Ok(super::ShaderModule {
                 source: Arc::new(ShaderModuleSource::Naga(naga)),
+                vertex_library: Default::default(),
                 runtime_checks: desc.runtime_checks,
                 relaxed_math,
             }),
@@ -1308,6 +1319,7 @@ impl crate::Device for super::Device {
                         library,
                         num_workgroups,
                     })),
+                    vertex_library: Default::default(),
                     // This goes unused for passthrough shaders
                     runtime_checks: wgt::ShaderRuntimeChecks::unchecked(),
                     relaxed_math,
@@ -1329,6 +1341,7 @@ impl crate::Device for super::Device {
                         library,
                         num_workgroups,
                     })),
+                    vertex_library: Default::default(),
                     runtime_checks: desc.runtime_checks,
                     relaxed_math,
                 })

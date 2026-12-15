@@ -1120,6 +1120,7 @@ pub struct ShaderModule {
     /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): shared, so a
     /// pipeline built on a worker thread holds the module it was created with.
     source: Arc<ShaderModuleSource>,
+    vertex_library: Arc<pipeline_threads::VertexLibrary<Retained<ProtocolObject<dyn MTLLibrary>>>>,
     runtime_checks: wgt::ShaderRuntimeChecks,
     /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether the
     /// MSL of this module is compiled in Metal's relaxed math mode instead of

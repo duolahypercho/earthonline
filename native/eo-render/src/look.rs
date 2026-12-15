@@ -4363,11 +4363,53 @@ fn landmark_class_source(s: String, trim: bool) -> String {
 
 /// Fold a list of compile-time `const SF_*: bool = true;` flags to `false` inside a
 /// specialized pipeline variant whose objects can never reach those branches.
-fn fold_const_false(mut s: String, flags: &[&str]) -> String {
-    for name in flags {
-        s = s.replacen(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"), 1);
+fn fold_const_false(s: String, flags: &[&str]) -> String {
+    // A city variant can exceed a megabyte. Scan once, copying only the
+    // spans between matches. Each flag folds one declaration, as before.
+    const ON: &str = ": bool = true;";
+    let mut pending = flags.to_vec();
+    let mut out = String::new();
+    let mut start = 0;
+    for (end, _) in s.match_indices(ON) {
+        let Some((prefix, name)) = s[..end].rsplit_once(' ') else { continue };
+        if !prefix.ends_with("const") {
+            continue;
+        }
+        let Some(i) = pending.iter().position(|&flag| flag == name) else { continue };
+        pending.swap_remove(i);
+        if start == 0 {
+            out.reserve(s.len() + flags.len());
+        }
+        out.push_str(&s[start..end]);
+        out.push_str(": bool = false;");
+        start = end + ON.len();
+        if pending.is_empty() {
+            break;
+        }
     }
-    s
+    if start == 0 {
+        return s;
+    }
+    out.push_str(&s[start..]);
+    out
+}
+
+#[test]
+fn shader_specialization_matches_ordered_folds() {
+    let check = |source: String, flags: &[&str]| {
+        let mut expected = source.clone();
+        for name in flags {
+            expected = expected.replacen(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"), 1);
+        }
+        assert_eq!(fold_const_false(source, flags), expected);
+    };
+    for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        check(features.wgsl(), &landmark_class_folds());
+    }
+    let source = "// façade\nconst A: bool = false; const A: bool = true; const AB: bool = true;\nconst A: bool = true; let A: bool = true;";
+    for flags in [&[][..], &["B"], &["A"], &["A", "AB", "A"]] {
+        check(source.into(), flags);
+    }
 }
 
 /// The city shader for one opaque class of the split city pass (lib.rs
@@ -5522,7 +5564,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
         // kit facades, houses, viaducts, seabed, cascades or screen reflections; folding those
         // dead near-city branches out keeps `hlod-draw` well inside Apple Metal's compiler limit
         // when every round-2 track is enabled together in `--play`.
-        for name in [
+        s = fold_const_false(s, &[
             "SF_HOUSE",
             "SF_STREET_PBR",
             "SF_STREET_WEAR",
@@ -5595,9 +5637,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "GL_ENCLOSURE",
             "GL_DECK_ON",
             "CC0_WORLD_DECALS",
-        ] {
-            s = s.replacen(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"), 1);
-        }
+        ]);
     }
     s
 }
