@@ -1,0 +1,82 @@
+{
+  "title": "Earth Online camera and scene tone mapping",
+  "base": "853c8a8da \u00b7 switch off",
+  "after": "853c8a8da \u00b7 switch on",
+  "createdAt": "2026-12-15T09:31:35.986071+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "walking-camera",
+      "name": "Walking camera",
+      "note": "The same standing player fills more of the frame with --close-camera. The background falls out of focus.",
+      "before": "before/walking-camera.png",
+      "after": "after/walking-camera.png",
+      "beforeSHA256": "5f9fe46b6c115a895b27a454d16ee8cd0db6dbb98cf0a919810c653806b90e0b",
+      "afterSHA256": "b5ecfed8a013012dee25acf6253d04985237ad009a8fde6bb5bdeaa84227a4d0",
+      "identical": false,
+      "changedPercent": 26.6,
+      "diff": "diff/walking-camera.png"
+    },
+    {
+      "id": "anamorphic-aperture",
+      "name": "Anamorphic aperture",
+      "note": "With --anamorphic the blur on distant wheel rims and the bus windows changes slightly. Framing stays fixed.",
+      "before": "before/anamorphic-aperture.png",
+      "after": "after/anamorphic-aperture.png",
+      "beforeSHA256": "6a0b0ec3d34dc5da5511dbcf44f5993f966081c1fd662081b21448c3897218bd",
+      "afterSHA256": "d3c74309a5a341adb665a56960c2a091bd1bbbea3d320c74fe28e72e6c15d9fb",
+      "identical": false,
+      "changedPercent": 0.04,
+      "diff": "diff/anamorphic-aperture.png"
+    },
+    {
+      "id": "midday-street",
+      "name": "Midday street",
+      "note": "With --scene-tonemap the facade retains more color, the shirt is less saturated and the shaded street darkens.",
+      "before": "before/midday-street.png",
+      "after": "after/midday-street.png",
+      "beforeSHA256": "7936bffa254505b66d24a22bc518791dd4e94dfc57024263382bdf1a616fa2a8",
+      "afterSHA256": "23cd2cbf17ba5f41c6c572347ecd51b17a7aa73f973a3508b2fa67f94ce89d31",
+      "identical": false,
+      "changedPercent": 7.3,
+      "diff": "diff/midday-street.png"
+    },
+    {
+      "id": "low-sun-on-water",
+      "name": "Low sun on water",
+      "note": "With --scene-tonemap the bright reflection stays warm, the cloud edges remain visible and the surrounding water darkens.",
+      "before": "before/low-sun-on-water.png",
+      "after": "after/low-sun-on-water.png",
+      "beforeSHA256": "656d723645ff3a0eca3102e0978869f3707f6406b200eb49449f086bd8ecbc6d",
+      "afterSHA256": "1a85329226c457d70ff0f49f0615162d85a7578f82e0c8a738de627e8f784fab",
+      "identical": false,
+      "changedPercent": 35.63,
+      "diff": "diff/low-sun-on-water.png"
+    },
+    {
+      "id": "underwater",
+      "name": "Underwater",
+      "note": "With --scene-tonemap the surface seen from below darkens. The boundary between blue and green remains visible.",
+      "before": "before/underwater.png",
+      "after": "after/underwater.png",
+      "beforeSHA256": "8d47de9f6899fb086f1d7f94c27407206e00c8ae58ca54910db060db1a26b84e",
+      "afterSHA256": "8514ca6285de68fc5652c3ce93b1e989ea03cb227ae87c9f0e20c865d08c981a",
+      "identical": false,
+      "changedPercent": 18.83,
+      "diff": "diff/underwater.png"
+    },
+    {
+      "id": "night",
+      "name": "Night",
+      "note": "With --scene-tonemap the car and bus outlines are more visible. Faces remain dark.",
+      "before": "before/night.png",
+      "after": "after/night.png",
+      "beforeSHA256": "7b39e472911370822182d7d384fc892e1f908b0e81ee2566f1589ee129d746c5",
+      "afterSHA256": "f0d7f19561671836afce6c5f4dac388c31a1ab4b0ab446508c5a5b8b7a0e7f8a",
+      "identical": false,
+      "changedPercent": 0.07,
+      "diff": "diff/night.png"
+    }
+  ]
+}
