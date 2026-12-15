@@ -5249,12 +5249,43 @@ fn emit_dynamic_entry_gate(
     added
 }
 
+/// House plans and window cuts are process-wide. A concurrent change can
+/// give the same building a different layout during a walkthrough.
+#[cfg(test)]
+pub(crate) fn house_plan_guard() -> impl Drop {
+    use eo_kit::{archetypes::stucco_row, house_plans};
+    use eo_render::enterable;
+    use std::sync::{Mutex, MutexGuard};
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    struct Guard {
+        _lock: MutexGuard<'static, ()>,
+        plans: bool,
+        detail: bool,
+        doelger: bool,
+        bays: bool,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            enterable::set_house_plans(self.plans);
+            enterable::set_house_interior_detail(self.detail);
+            house_plans::set_doelger_blueprint(self.doelger);
+            // Setting interior detail also changes the bay-window switch.
+            stucco_row::set_open_bay_windows(self.bays);
+        }
+    }
+    Guard {
+        _lock: LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+        plans: enterable::house_plans(),
+        detail: enterable::house_interior_detail(),
+        doelger: house_plans::doelger_blueprint(),
+        bays: stucco_row::open_bay_windows(),
+    }
+}
+
 #[cfg(test)]
 mod doelger_hero_tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static DOELGER_FLAG_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn sunset_interior_provenance_loads_all_26_heroes_with_glass_and_metal_tags() {
@@ -5382,18 +5413,14 @@ mod doelger_hero_tests {
             interior: inner,
         };
 
-        let _flag_guard = DOELGER_FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_doelger = eo_kit::house_plans::doelger_blueprint();
-        let prev_bays = eo_kit::archetypes::stucco_row::open_bay_windows();
+        let flag_guard = house_plan_guard();
         eo_kit::archetypes::stucco_row::set_open_bay_windows(true);
         eo_kit::house_plans::set_doelger_blueprint(false);
         assert!(!has_doelger_portal(&entry), "has_doelger_portal must be false under --no-doelger-blueprint");
         eo_kit::house_plans::set_doelger_blueprint(true);
         assert!(!is_doelger_plan(&entry), "sunset-short-lot is a non-doelger fallback template");
         assert!(has_doelger_portal(&entry), "has_doelger_portal must be true whenever EntryGate is present");
-        eo_kit::house_plans::set_doelger_blueprint(prev_doelger);
-        eo_kit::archetypes::stucco_row::set_open_bay_windows(prev_bays);
-        drop(_flag_guard);
+        drop(flag_guard);
 
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut materials = MaterialTable::new();
@@ -5692,17 +5719,13 @@ mod doelger_hero_tests {
             interior: inner,
         };
 
-        let _flag_guard = DOELGER_FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_doelger = eo_kit::house_plans::doelger_blueprint();
-        let prev_bays = eo_kit::archetypes::stucco_row::open_bay_windows();
+        let flag_guard = house_plan_guard();
         eo_kit::archetypes::stucco_row::set_open_bay_windows(true);
         eo_kit::house_plans::set_doelger_blueprint(true);
         let kit = KitLibrary::load().expect("load KitLibrary");
         let mut materials = MaterialTable::new();
         let build_res = StuccoHouseInterior::build_for_entry(&repo_root, &entry, &kit, &mut materials);
-        eo_kit::house_plans::set_doelger_blueprint(prev_doelger);
-        eo_kit::archetypes::stucco_row::set_open_bay_windows(prev_bays);
-        drop(_flag_guard);
+        drop(flag_guard);
         let (interior, hero_lib) = build_res.expect("build_for_entry for ds91422");
         assert!(hero_lib.is_some(), "expected Sunset Uv0HeroLibrary to load");
 

@@ -527,14 +527,16 @@ fn route_within_room(
         waypoints.push(to);
         return;
     }
-    let m = 0.50f64.min((r[1] - r[0]) * 0.32).min((r[3] - r[2]) * 0.32);
+    // The narrow aisle behind a sofa can be only slightly wider than
+    // the capsule. Allow the same 0.40 m clearance as the perimeter route.
+    let m = 0.40f64.min((r[1] - r[0]) * 0.32).min((r[3] - r[2]) * 0.32);
     let (s0, s1, ms) = (r[0] + m, r[1] - m, (r[0] + r[1]) * 0.5);
     let (w0, w1, mw) = (r[2] + m, r[3] - m, (r[2] + r[3]) * 0.5);
     let to_xz = |s: f64, w: f64| {
         let (x, z) = bs.at(s, w);
         [x, z]
     };
-    let cands = [
+    let mut cands = vec![
         to_xz(s0, w0),
         to_xz(s1, w0),
         to_xz(s0, w1),
@@ -544,6 +546,14 @@ fn route_within_room(
         to_xz(s0, mw),
         to_xz(s1, mw),
     ];
+    // Furniture can block both the corners and the midpoint of a wall.
+    // Fill in the gaps at sixths along each edge.
+    for i in [1, 2, 4, 5] {
+        let t = i as f64 / 6.0;
+        let s = s0 + (s1 - s0) * t;
+        let w = w0 + (w1 - w0) * t;
+        cands.extend([to_xz(s, w0), to_xz(s, w1), to_xz(s0, w), to_xz(s1, w)]);
+    }
     let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     // 1-hop detour around coffee/dining table
     let mut best_1: Option<([f64; 2], f64)> = None;
@@ -629,16 +639,36 @@ fn templated_tour_route(e: &KitEntry, obstacles: &[eo_player::solids::SolidBox])
         if !rooms.contains_key(&a) || !rooms.contains_key(&b) || in_recess(dr.at[0], dr.at[1], dr.storey) {
             continue;
         }
+        let pm = to_xz(dr.at[0], dr.at[1]);
         let approach = |key: &Node| {
             let r = rooms[key].1;
-            let side = if dr.along_s { (r[0] + r[1]) * 0.5 - dr.at[0] } else { (r[2] + r[3]) * 0.5 - dr.at[1] }.signum();
-            let g = side * 0.85;
-            let (s, w) = if dr.along_s { (dr.at[0] + g, dr.at[1]) } else { (dr.at[0], dr.at[1] + g) };
-            let (cs, cw) = clamp(key, s, w);
-            to_xz(cs, cw)
+            let [s, w] = dr.at;
+            let side = if dr.along_s { (r[0] + r[1]) * 0.5 - s } else { (r[2] + r[3]) * 0.5 - w };
+            let g = side.signum() * 0.85;
+            let lane = |offset: f64| {
+                let (cs, cw) = if dr.along_s { clamp(key, s + g, w + offset) } else { clamp(key, s + offset, w + g) };
+                to_xz(cs, cw)
+            };
+            let centre = lane(0.0);
+            // Tables and sofas can leave different sides of a wide arch free
+            // in the adjoining rooms. Check each approach separately.
+            let reach = dr.width * 0.5 - RADIUS;
+            if reach > 0.10 && !segment_clear(centre, pm, floors[dr.storey], obstacles, RADIUS) {
+                for pad in [0.52, RADIUS] {
+                    for i in 1..=8 {
+                        let offset = reach * i as f64 / 8.0;
+                        for shift in [offset, -offset] {
+                            let candidate = lane(shift);
+                            if segment_clear(candidate, pm, floors[dr.storey], obstacles, pad) {
+                                return candidate;
+                            }
+                        }
+                    }
+                }
+            }
+            centre
         };
         let pa = approach(&a);
-        let pm = to_xz(dr.at[0], dr.at[1]);
         let pb = approach(&b);
         adj.entry(a.clone()).or_default().push((b.clone(), vec![pa, pm, pb]));
         adj.entry(b).or_default().push((a, vec![pb, pm, pa]));
@@ -1100,6 +1130,7 @@ mod tests {
         let city = Arc::new(eo_data::City::load(&paths).unwrap());
         let elev = eo_data::ElevationGrid::load(&paths).unwrap();
         let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
+        let _flags = crate::house_furnishings::house_plan_guard();
         let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
         let o = eo_street::StreetOptions::load().unwrap();
         let lift = o.open_ground_lift;
@@ -1221,6 +1252,7 @@ mod tests {
         let city = Arc::new(eo_data::City::load(&paths).unwrap());
         let elev = eo_data::ElevationGrid::load(&paths).unwrap();
         let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
+        let _flags = crate::house_furnishings::house_plan_guard();
         let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
         let o = eo_street::StreetOptions::load().unwrap();
         let lift = o.open_ground_lift;

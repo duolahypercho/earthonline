@@ -1451,6 +1451,7 @@ mod tests {
         use eo_player::StepInput;
         use std::sync::Arc;
 
+        let _flags = crate::house_furnishings::house_plan_guard();
         eo_render::enterable::set_house_plans(true);
         eo_render::enterable::set_house_interior_detail(true);
         eo_kit::archetypes::stucco_row::set_open_bay_windows(true);
