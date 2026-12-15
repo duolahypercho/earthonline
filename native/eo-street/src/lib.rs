@@ -2413,6 +2413,18 @@ impl StreetWorld {
             if n < 2 || e.structure_leg.is_some() {
                 continue;
             }
+            // Two residential carriageways can sit at different heights on a hill
+            // (Carolina Street). Keep both surveyed walks unless the run is
+            // grade-separated or tied to an actual structure.
+            if e.highway == "residential"
+                && e.walks.iter().all(|&width| width >= min_walk)
+                && e.structure_ends.iter().all(Option::is_none)
+                && e.structure_ramps.is_empty()
+                && e.landings.is_empty()
+                && e.pieces.iter().all(|&i| !self.city.segments[i].separated)
+            {
+                continue;
+            }
             let mut ww = g.walk_w.clone();
             let mut wy = g.walk_y.clone();
             let mut changed = false;
@@ -3491,6 +3503,36 @@ pub struct GroundAt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underpass_trench_preserves_carolina_street_sidewalks() {
+        // The two hillside carriageways flanking DataSF tree 188582 both have sidewalks.
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let grid = Arc::new(ElevationGrid::load(&paths).unwrap());
+        let mut city = StreetCity::load().unwrap();
+        city.segments.retain(|s| matches!(s.street_id.as_deref(), Some("sf-street-28715903" | "sf-street-47108328")));
+        let mut o = StreetOptions::load().unwrap();
+        o.streetscape = false;
+        o.underpass_bridge_fix = false;
+        let terrain = Terrain { grid, carpet_lift: o.open_ground_lift };
+        let mut w = StreetWorld::build(o, StreetCity { segments: city.segments, ..Default::default() }, terrain, BuildingIndex::new(vec![]));
+        let widths = |w: &StreetWorld| {
+            let mut widths = Vec::new();
+            for (e, g) in w.plan.entries.iter().zip(&w.geoms) {
+                for i in 0..g.stations.len() {
+                    widths.push([g.walk_at(0, i, e.walks[0]), g.walk_at(1, i, e.walks[1])]);
+                }
+            }
+            widths
+        };
+        let before = widths(&w);
+        assert!(before.iter().any(|pair| pair.iter().all(|&width| width >= w.o.min_sidewalk_width)));
+        w.o.underpass_bridge_fix = true;
+        w.clip_trench_walks();
+        for (i, (after, original)) in widths(&w).into_iter().zip(before).enumerate() {
+            assert_eq!(after, original, "Carolina Street sidewalk widths at station {i}");
+        }
+    }
 
     #[test]
     fn building_index_push_outside_handles_interior_margin_and_party_wall() {
