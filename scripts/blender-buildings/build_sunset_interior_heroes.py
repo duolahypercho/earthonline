@@ -4,20 +4,37 @@ Usage (headless):
   /Applications/Blender.app/Contents/MacOS/Blender --background --factory-startup \\
       --python scripts/blender-buildings/build_sunset_interior_heroes.py -- [name ...] [--renders DIR]
 
-Generates 12 deterministic, sculpted, smooth-shaded, Cycles-AO-baked hero GLBs for
-the enterable Outer Sunset stucco-row house (`--enterable-houses` + `--house-interior-detail`):
-  * sunset_fireplace_hero.glb     - 1940s SF Sunset plaster fireplace, tiled surround, hearth, logs & wavy brass mirror
-  * boucle_sofa_hero.glb          - Sculpted 3-seat cream bouclé sofa with creased cushions, knit throw & accent pillows
-  * boucle_accent_chair_hero.glb  - Curved barrel bouclé accent armchair with oak swivel base & lumbar pillow
-  * woven_rug_hero.glb            - Hand-knotted patterned oatmeal/cream wool area rug with woven relief & fringe
-  * walnut_coffee_table_hero.glb  - Rounded-edge solid walnut coffee table with lower shelf, tray, art books & candle
-  * fluted_credenza_hero.glb      - Mid-century fluted-oak credenza with brass pulls, stoneware vases & linen table lamp
-  * olive_tree_hero.glb           - Tall 2.15 m (7 ft) sculptural indoor olive tree in matte charcoal pot on oak stand
-  * bay_curtains_hero.glb         - Full-height pleated flax linen drapery panels on slim brushed-brass rod with rings
-  * walnut_dining_table_hero.glb  - True 0.75 m tall beveled walnut dining table with ceramic fruit bowl centerpiece
-  * sculpted_dining_chair_hero.glb - True 0.82 m tall steam-bent walnut & bouclé upholstered dining chair
-  * garage_opener_hero.glb        - Ceiling-mounted garage door opener motor, slotted hangers & galvanized T-rail
-  * garage_utility_rack_hero.glb  - 4-tier steel/plywood garage storage rack with bins, boxes & red metal toolbox
+Generates 26 deterministic, sculpted, smooth-shaded, Cycles-AO-baked hero GLBs for
+the enterable Outer Sunset / 1940s Henry Doelger stucco-row house (`--enterable-houses` +
+`--house-interior-detail` + `--doelger-blueprint`):
+  Original 12 Sunset interior heroes:
+  * sunset_fireplace_hero.glb           - 1940s SF Sunset plaster fireplace, tiled surround, hearth, logs & wavy brass mirror
+  * boucle_sofa_hero.glb                - Sculpted 3-seat cream bouclé sofa with creased cushions, knit throw & accent pillows
+  * boucle_accent_chair_hero.glb        - Curved barrel bouclé accent armchair with oak swivel base & lumbar pillow
+  * woven_rug_hero.glb                  - Hand-knotted patterned oatmeal/cream wool area rug with woven relief & fringe
+  * walnut_coffee_table_hero.glb        - Rounded-edge solid walnut coffee table with lower shelf, tray, art books & candle
+  * fluted_credenza_hero.glb            - Mid-century fluted-oak credenza with brass pulls, stoneware vases & linen table lamp
+  * olive_tree_hero.glb                 - Tall 2.15 m (7 ft) sculptural indoor olive tree in matte charcoal pot on oak stand
+  * bay_curtains_hero.glb               - Full-height pleated flax linen drapery panels on slim brushed-brass rod with rings
+  * walnut_dining_table_hero.glb        - True 0.75 m tall beveled walnut dining table with ceramic fruit bowl centerpiece
+  * sculpted_dining_chair_hero.glb      - True 0.82 m tall steam-bent walnut & bouclé upholstered dining chair
+  * garage_opener_hero.glb              - Ceiling-mounted garage door opener motor, slotted hangers & galvanized T-rail
+  * garage_utility_rack_hero.glb        - 4-tier steel/plywood garage storage rack with bins, boxes & red metal toolbox
+  14 Doelger Master Blueprint multi-material PBR heroes (`:brass`/`:chrome`/`:stainless`/`:metallic` + `:clear-glass`/`:frosted-glass`):
+  * doelger_kitchen_u_counters_hero.glb - U-counters, 4" glazed cream tile backsplash, undermount `:stainless` sink & `:chrome` faucet, DW panel
+  * doelger_gas_range_hood_hero.glb     - 30" 4-burner gas range `:stainless` + cast-iron grates + matching stainless canopy vent hood
+  * doelger_fridge_hero.glb             - Counter-depth 1940s Streamline-Moderne cream-enamel fridge w/ `:chrome` pulls
+  * pullman_banquette_nook_hero.glb     - 1941 Doelger L-shaped built-in booth + scalloped wood valance + chrome-rimmed pedestal table
+  * split_bath_tub_alcove_hero.glb      - 5'0" soaking tub, 4" tile apron/wainscot w/ blush bullnose cap, `:chrome` fixtures & ceramic towel bars
+  * split_bath_glass_shower_hero.glb    - 0.90 x 0.90 x 2.15 m mosaic tiled shower, `:chrome` rainfall head & frameless `shower_glass:clear-glass`
+  * split_bath_vanity_mirror_hero.glb   - Art Deco pedestal vanity, `:chrome` faucet, beveled oval `mirror:chrome` & milk-glass sconces
+  * split_bath_wc_hero.glb              - Separate SF Split Bath two-piece porcelain toilet + petite wall-hung handwash basin
+  * doelger_speakeasy_door_hero.glb     - 4-panel mahogany door (0.91 x 2.03 m, hinge-origin) w/ cast-brass `speakeasy:brass` grille & double deadbolts
+  * doelger_wrought_iron_gate_hero.glb  - Arched tunnel scrolled wrought-iron security gate (1.65 x 2.55 m, hinge-origin) `iron:metallic` + 1849 plaque
+  * patio_lemon_cafe_hero.glb           - Terracotta-potted Meyer lemon tree w/ golden lemons + wrought-iron bistro table & 2 chairs
+  * tandem_garage_laundry_bench_hero.glb - Side-by-side W/D w/ `porthole_glass:clear-glass`, utility sink, folding counter & Douglas fir workbench
+  * rear_wet_bar_hero.glb               - Walnut/granite/emerald-zellige wet bar, `:brass` prep sink, crystal glassware & 2 cognac bar stools
+  * bedroom_wardrobe_dresser_hero.glb   - Mid-century walnut 6-drawer double dresser w/ `:brass` pulls, linen lamp & framed `mirror:chrome`
 
 Material pipeline:
   * Loads verified 4K CC0-1.0 PBR texture sets from `<repo>/external/cc0` (or `EO_CC0_ROOT`,
@@ -137,6 +154,45 @@ CC0_SETS = {
         'albedo': 'polyhaven/leafy_grass/leafy_grass_diff_4k.jpg',
         'normal': 'polyhaven/leafy_grass/leafy_grass_nor_gl_4k.jpg',
         'arm': 'polyhaven/leafy_grass/leafy_grass_arm_4k.jpg',
+    },
+    'metal029': {
+        'id': 'Metal029',
+        'source': 'ambientcg',
+        'licence': 'CC0-1.0',
+        'resolution': '4k',
+        'albedo': 'ambientcg/Metal029/x/Metal029_4K-JPG_Color.jpg',
+        'normal': 'ambientcg/Metal029/x/Metal029_4K-JPG_NormalGL.jpg',
+        'roughness': 'ambientcg/Metal029/x/Metal029_4K-JPG_Roughness.jpg',
+        'ao': None,
+    },
+    'metal049a': {
+        'id': 'Metal049A',
+        'source': 'ambientcg',
+        'licence': 'CC0-1.0',
+        'resolution': '4k',
+        'albedo': 'ambientcg/Metal049A/x/Metal049A_4K-JPG_Color.jpg',
+        'normal': 'ambientcg/Metal049A/x/Metal049A_4K-JPG_NormalGL.jpg',
+        'roughness': 'ambientcg/Metal049A/x/Metal049A_4K-JPG_Roughness.jpg',
+        'ao': None,
+    },
+    'granite001b': {
+        'id': 'Granite001B',
+        'source': 'ambientcg',
+        'licence': 'CC0-1.0',
+        'resolution': '4k',
+        'albedo': 'ambientcg/Granite001B/x/Granite001B_4K-JPG_Color.jpg',
+        'normal': 'ambientcg/Granite001B/x/Granite001B_4K-JPG_NormalGL.jpg',
+        'roughness': 'ambientcg/Granite001B/x/Granite001B_4K-JPG_Roughness.jpg',
+        'ao': None,
+    },
+    'clay_tiles': {
+        'id': 'clay_roof_tiles_02',
+        'source': 'polyhaven',
+        'licence': 'CC0-1.0',
+        'resolution': '4k',
+        'albedo': 'polyhaven/clay_roof_tiles_02/clay_roof_tiles_02_diff_4k.jpg',
+        'normal': 'polyhaven/clay_roof_tiles_02/clay_roof_tiles_02_nor_gl_4k.jpg',
+        'arm': 'polyhaven/clay_roof_tiles_02/clay_roof_tiles_02_arm_4k.jpg',
     },
 }
 
@@ -432,6 +488,165 @@ PAINTS = {
     'toolbox_red': P(
         c='#942922', r=0.34, m=0.48, cc0='metal009', tile=0.42, cc0_str=0.22,
         bump=0.22, wear=0.28, wear_col='#c8665e', wear_metal=0.78,
+    ),
+
+    # ---- 1940s SF Henry Doelger Master Blueprint Hero PBR Paints ----
+    # Dielectrics (all linear albedos calibrated strictly inside 0.03..0.85, metallicFactor = 0.0 on `body`)
+    'doelger_cabinet_oak': P(
+        c='#8c5f38', r=0.38, m=0.0, cc0='planks010', tile=0.68, cc0_str=0.44,
+        linear_axis='y', bump=0.46, wear=0.16, wear_col='#ad7d52',
+    ),
+    'doelger_door_mahogany': P(
+        c='#4e2e18', r=0.36, m=0.0, cc0='planks010', tile=0.92, cc0_str=0.30,
+        linear_axis='y', bump=0.40, wear=0.14, wear_col='#724829', wood_panel=1.0,
+    ),
+    'douglas_fir_bench': P(
+        c='#b88650', r=0.52, m=0.0, cc0='planks010', tile=0.80, cc0_str=0.44,
+        linear_axis='x', bump=0.48, wear=0.14, wear_col='#d4a672',
+    ),
+    'painted_cream_wood': P(
+        c='#e2dacb', r=0.42, m=0.0, cc0='plaster02', tile=0.72, cc0_str=0.16,
+        bump=0.20, wear=0.10, wear_col='#ece6da',
+    ),
+    'enamel_appliance_cream': P(
+        c='#e3ddd0', r=0.24, m=0.0, cc0='plaster02', tile=0.70, cc0_str=0.10,
+        bump=0.10,
+    ),
+    'enamel_white_porcelain': P(
+        c='#e5e1d8', r=0.18, m=0.0, cc0='marble012', tile=0.85, cc0_str=0.12,
+        bump=0.10,
+    ),
+    'vintage_tile_cream': P(
+        c='#dfd6c4', r=0.20, m=0.0, cc0='tiles', tile=0.54, cc0_str=0.24,
+        bump=0.48, bath_tile_4in=1.0,
+    ),
+    'vintage_tile_blush': P(
+        c='#cca3a6', r=0.20, m=0.0, cc0='tiles', tile=0.42, cc0_str=0.18,
+        bump=0.26,
+    ),
+    'mosaic_shower_floor': P(
+        c='#d4cdc0', r=0.30, m=0.0, cc0='tiles', tile=0.36, cc0_str=0.28,
+        bump=0.56, mosaic_hex=1.0,
+    ),
+    'emerald_zellige_tile': P(
+        c='#2e5e50', r=0.22, m=0.0, cc0='tiles', tile=0.48, cc0_str=0.32,
+        bump=0.50, zellige=1.0,
+    ),
+    'granite_counter_dark': P(
+        c='#46484b', r=0.26, m=0.0, cc0='granite001b', tile=0.68, cc0_str=0.46,
+        bump=0.22,
+    ),
+    'pullman_olive_vinyl': P(
+        c='#8c8e54', r=0.56, m=0.0, cc0='fabric030', tile=0.30, cc0_str=0.26,
+        bump=0.36, fabric_soft=0.35,
+    ),
+    'cognac_leather': P(
+        c='#8b5130', r=0.46, m=0.0, cc0='fabric030', tile=0.34, cc0_str=0.30,
+        bump=0.38, wear=0.20, wear_col='#a96b45',
+    ),
+    'cast_iron_grate': P(
+        c='#2c2d30', r=0.68, m=0.0, cc0='concrete042a', tile=0.32, cc0_str=0.32,
+        bump=0.62,
+    ),
+    'oven_dark_cavity': P(
+        c='#25272b', r=0.34, m=0.0, cc0='metal009', tile=0.50, cc0_str=0.14,
+        bump=0.14,
+    ),
+    'terracotta_pot': P(
+        c='#a85c3d', r=0.72, m=0.0, cc0='clay_tiles', tile=0.46, cc0_str=0.38,
+        bump=0.58, terracotta=1.0,
+    ),
+    'citrus_bark': P(
+        c='#62503e', r=0.82, m=0.0, cc0='planks010', tile=0.36, cc0_str=0.44,
+        linear_axis='y', bump=0.66,
+    ),
+    'citrus_leaf': P(
+        c='#3e6432', r=0.36, m=0.0, cc0='leafy_grass', tile=0.38, cc0_str=0.38,
+        bump=0.42, citrus_leaf=1.0,
+    ),
+    'meyer_lemon': P(
+        c='#d5ae32', r=0.40, m=0.0, cc0='plaster02', tile=0.18, cc0_str=0.22,
+        bump=0.54, lemon_peel=1.0,
+    ),
+    'plaque_enamel_mint': P(
+        c='#6c9c8c', r=0.38, m=0.0, cc0='plaster02', tile=0.40, cc0_str=0.20,
+        bump=0.34, plaque_1849=1.0,
+    ),
+    'pegboard_tan': P(
+        c='#9f7d54', r=0.74, m=0.0, cc0='planks010', tile=0.45, cc0_str=0.30,
+        bump=0.45, pegboard=1.0,
+    ),
+    'wine_bottle_green': P(
+        c='#223b29', r=0.14, m=0.0, cc0='marble012', tile=0.40, cc0_str=0.10,
+        bump=0.08,
+    ),
+    'detergent_teal': P(
+        c='#3c7484', r=0.36, m=0.0, cc0='plaster02', tile=0.40, cc0_str=0.14,
+        bump=0.14,
+    ),
+    'laundry_basket_weave': P(
+        c='#c4ae8c', r=0.84, m=0.0, cc0='fabric030', tile=0.22, cc0_str=0.42,
+        bump=0.74,
+    ),
+
+    # Bare Metals (tagged into dedicated `:brass`/`:chrome`/`:stainless`/`:metallic` glTF slots with metallicFactor = 1.0!)
+    'cast_brass': P(
+        c='#c69c4b', r=0.26, m=0.94, cc0='metal029', tile=0.34, cc0_str=0.28,
+        bump=0.30, wear=0.34, wear_col='#e2c074', wear_metal=0.98, mat_slot='speakeasy:brass',
+    ),
+    'bar_brass': P(
+        c='#c49848', r=0.24, m=0.94, cc0='metal029', tile=0.34, cc0_str=0.26,
+        bump=0.26, wear=0.30, wear_col='#e0be72', wear_metal=0.98, mat_slot='bar_sink:brass',
+    ),
+    'pulls_brass': P(
+        c='#c49a4e', r=0.26, m=0.94, cc0='metal029', tile=0.32, cc0_str=0.24,
+        bump=0.24, wear=0.28, wear_col='#e0be74', wear_metal=0.98, mat_slot='pulls:brass',
+    ),
+    'plaque_brass': P(
+        c='#be964a', r=0.28, m=0.92, cc0='metal029', tile=0.34, cc0_str=0.26,
+        bump=0.28, wear=0.30, wear_col='#dcc076', wear_metal=0.96, mat_slot='plaque:brass',
+    ),
+    'polished_chrome': P(
+        c='#cfd4d8', r=0.19, m=0.96, cc0='metal049a', tile=0.40, cc0_str=0.16,
+        bump=0.14, wear=0.22, wear_col='#e2e6ea', wear_metal=0.98, mat_slot='fixtures:chrome',
+    ),
+    'mirror_chrome': P(
+        c='#ccd4da', r=0.06, m=0.96, cc0='metal049a', tile=0.60, cc0_str=0.05,
+        bump=0.03, mirror_grad=1.0, mat_slot='mirror:chrome',
+    ),
+    'brushed_stainless': P(
+        c='#bfc5ca', r=0.25, m=0.94, cc0='metal049a', tile=0.42, cc0_str=0.24,
+        bump=0.24, brushed_x=1.0, wear=0.24, wear_col='#d8dde2', wear_metal=0.98, mat_slot='sink:stainless',
+    ),
+    'range_stainless': P(
+        c='#bec4c9', r=0.24, m=0.94, cc0='metal049a', tile=0.44, cc0_str=0.24,
+        bump=0.24, brushed_x=1.0, wear=0.24, wear_col='#d8dde2', wear_metal=0.98, mat_slot='range:stainless',
+    ),
+    'wrought_iron_dark': P(
+        c='#34383d', r=0.34, m=0.90, cc0='metal009', tile=0.38, cc0_str=0.30,
+        bump=0.42, wear=0.32, wear_col='#6a7078', wear_metal=0.95, mat_slot='iron:metallic',
+    ),
+    'garage_vise_metal': P(
+        c='#4a525a', r=0.36, m=0.90, cc0='metal009', tile=0.38, cc0_str=0.30,
+        bump=0.38, wear=0.30, wear_col='#808a94', wear_metal=0.95, mat_slot='vise:metallic',
+    ),
+
+    # Transparent / Frosted Glass (separate AlphaMode::Blend glTF materials activating `F_GLASS` Fresnel!)
+    'shower_clear_glass': P(
+        c='#d8eef0', r=0.06, m=0.0, mat_slot='shower_glass:clear-glass',
+        glass=dict(rgba=(0.84, 0.93, 0.94, 0.22), roughness=0.06, double_sided=True),
+    ),
+    'sconce_milk_glass': P(
+        c='#ede6d6', r=0.34, m=0.0, mat_slot='sconce_glass:frosted-glass',
+        glass=dict(rgba=(0.90, 0.86, 0.78, 0.84), roughness=0.34, double_sided=False),
+    ),
+    'porthole_clear_glass': P(
+        c='#94a8b0', r=0.06, m=0.0, mat_slot='porthole_glass:clear-glass',
+        glass=dict(rgba=(0.42, 0.48, 0.52, 0.36), roughness=0.06, double_sided=False),
+    ),
+    'bar_crystal_glass': P(
+        c='#e0eff2', r=0.05, m=0.0, mat_slot='bar_glass:clear-glass',
+        glass=dict(rgba=(0.86, 0.94, 0.95, 0.26), roughness=0.05, double_sided=True),
     ),
 }
 
@@ -1300,6 +1515,1121 @@ def build_garage_utility_rack(m):
     box(m, (0.36, 1.84, 0.0), (0.38, 0.24, 0.32), 'cardboard')
 
 
+# ============================================================================ Architectural sculpting helpers (Doelger 14)
+
+def beveled_panel_door(m, center, width, height, thick, paint, rail=0.055, recess=0.009, face_z=1):
+    """Raised/recessed paneled wood cabinet or entry door front (outer frame rails + recessed inner panel)."""
+    cx, cy, cz = center
+    # Solid backing slab slightly thinner so front recess reads cleanly with Cycles AO
+    core_t = max(thick - recess, 0.008)
+    z_core = cz - face_z * (recess * 0.5)
+    box(m, (cx, cy, z_core), (width, height, core_t), paint)
+    # Four perimeter stiles & rails standing proud on `face_z`
+    z_fr = cz + face_z * (thick * 0.5 - recess * 0.5)
+    rw = min(rail, width * 0.28, height * 0.28)
+    box(m, (cx - width * 0.5 + rw * 0.5, cy, z_fr), (rw, height, recess), paint)
+    box(m, (cx + width * 0.5 - rw * 0.5, cy, z_fr), (rw, height, recess), paint)
+    in_w = max(width - 2.0 * rw, 0.02)
+    box(m, (cx, cy + height * 0.5 - rw * 0.5, z_fr), (in_w, rw, recess), paint)
+    box(m, (cx, cy - height * 0.5 + rw * 0.5, z_fr), (in_w, rw, recess), paint)
+    # Beveled inner raised panel floating subtly inside the recess
+    in_h = max(height - 2.0 * rw, 0.02)
+    if in_w > 0.06 and in_h > 0.06:
+        z_in = cz + face_z * (thick * 0.5 - recess * 0.72)
+        box(m, (cx, cy, z_in), (in_w - 0.024, in_h - 0.024, recess * 0.52), paint)
+
+
+def hollow_rect_basin(m, center, sx, sz, depth, wall_t, paint, divider=False):
+    """Genuinely recessed hollow rectangular sink basin with top rim flange & sloped floor."""
+    cx, y_top, cz = center
+    wt = wall_t
+    # Outer skirt walls + interior basin walls as 4 solid surrounding strips + floor
+    box(m, (cx, y_top - depth * 0.5, cz - sz * 0.5 + wt * 0.5), (sx, depth, wt), paint)
+    box(m, (cx, y_top - depth * 0.5, cz + sz * 0.5 - wt * 0.5), (sx, depth, wt), paint)
+    box(m, (cx - sx * 0.5 + wt * 0.5, y_top - depth * 0.5, cz), (wt, depth, sz - 2 * wt), paint)
+    box(m, (cx + sx * 0.5 - wt * 0.5, y_top - depth * 0.5, cz), (wt, depth, sz - 2 * wt), paint)
+    box(m, (cx, y_top - depth + wt * 0.5, cz), (sx - 2 * wt, wt, sz - 2 * wt), paint)
+    if divider:
+        box(m, (cx, y_top - depth * 0.52, cz), (wt * 1.4, depth * 0.88, sz - 2 * wt), paint)
+
+
+def hollow_oval_basin(m, center, rx_out, rz_out, depth, rim_w, paint, segs=20, slope_left=0.0):
+    """Smooth lofted concave oval/stadium porcelain sink or soaking tub basin with rolled rim."""
+    cx, y_top, cz = center
+    rx_in = max(rx_out - rim_w, 0.04)
+    rz_in = max(rz_out - rim_w, 0.04)
+    # 7 cross-section rings from outer bottom -> outer rim -> rolled lip -> inner curved bowl -> flat floor center
+    prof = [
+        (rx_out * 0.92, rz_out * 0.92, -depth, 0.0),
+        (rx_out,        rz_out,        -0.028, 0.0),
+        (rx_out * 0.99, rz_out * 0.99,  0.000, 0.0),
+        (rx_in * 1.03,  rz_in * 1.03,   0.002, 0.0),
+        (rx_in,         rz_in,         -0.032, 0.0),
+        (rx_in * 0.84,  rz_in * 0.80,  -depth * 0.78, slope_left),
+        (rx_in * 0.68,  rz_in * 0.62,  -depth + 0.022, slope_left * 1.25),
+    ]
+    rings, centres = [], []
+    for (ax, az, dy, sl) in prof:
+        ring = []
+        for s in range(segs):
+            a = TAU * s / segs
+            ca, sa = math.cos(a), math.sin(a)
+            # Superellipse (0.72) gives authentic oval-stadium basin shape!
+            px = math.copysign(abs(ca) ** 0.74, ca) * ax
+            pz = math.copysign(abs(sa) ** 0.74, sa) * az
+            if sl > 0.0 and px < 0.0:
+                px += sl * abs(px / max(ax, 1e-4))
+            ring.append(m.vert((cx + px, y_top + dy, cz + pz)))
+        rings.append(ring)
+        centres.append((cx, y_top + dy, cz))
+    _bridge(m, rings, centres, paint)
+    fi_b = len(m.f)
+    m.face(rings[0], paint)
+    m.orient_cap(fi_b, (0, -1, 0))
+    fi_in = len(m.f)
+    m.face(rings[-1], paint)
+    m.orient_cap(fi_in, (0, 1, 0))
+
+
+def curved_faucet(m, base_pos, height, reach, paint, dir_z=1.0, radius=0.011, cross_handles=True):
+    """High-arc swept gooseneck faucet with escutcheon base, aerator tip & twin cross handles."""
+    bx, by, bz = base_pos
+    # Deck escutcheon collar
+    lathe(m, [(radius * 2.1, 0.0), (radius * 1.9, 0.012), (radius * 1.3, 0.028)], 10, paint, at=(bx, by, bz))
+    pts = []
+    n = 11
+    for i in range(n + 1):
+        t = i / n
+        if t < 0.45:
+            u = t / 0.45
+            pts.append((bx, by + 0.015 + u * (height - reach * 0.55), bz))
+        else:
+            u = (t - 0.45) / 0.55
+            ang = PI * u
+            yy = by + (height - reach * 0.55) + reach * 0.52 * math.sin(ang)
+            zz = bz + dir_z * reach * 0.5 * (1.0 - math.cos(ang))
+            pts.append((bx, yy, zz))
+    tube_path(m, pts, [radius] * len(pts), 8, paint)
+    # Aerator collar at tip
+    tip = pts[-1]
+    cyl(m, tip, (tip[0], tip[1] - 0.018, tip[2]), radius * 1.25, radius * 1.15, 8, paint)
+    if cross_handles:
+        for sx in (-0.095, 0.095):
+            hx = bx + sx
+            lathe(m, [(0.022, 0.0), (0.018, 0.018), (0.011, 0.048)], 8, paint, at=(hx, by, bz))
+            cyl(m, (hx - 0.032, by + 0.044, bz), (hx + 0.032, by + 0.044, bz), 0.006, 0.006, 6, paint)
+            cyl(m, (hx, by + 0.044, bz - 0.028), (hx, by + 0.044, bz + 0.028), 0.006, 0.006, 6, paint)
+
+
+def scroll_volute(m, cx, cy, cz, rx, ry, a0, a1, r_tube, paint, segs=12, spiral=0.0):
+    """Smooth forged wrought-iron C-scroll or spiral volute in the XY plane at z = cz."""
+    pts = []
+    for i in range(segs + 1):
+        t = i / segs
+        a = a0 + (a1 - a0) * t
+        s = 1.0 - spiral * t
+        pts.append((cx + rx * s * math.cos(a), cy + ry * s * math.sin(a), cz))
+    tube_path(m, pts, [r_tube] * len(pts), 6, paint)
+
+
+def scalloped_valance_strip(m, p0, p1, y_top, h_min, h_max, thick, n_scallops, paint, normal_axis='z'):
+    """1940s Doelger scalloped wooden soffit valance board along a line from p0 to p1."""
+    x0, z0 = p0
+    x1, z1 = p1
+    segs = max(n_scallops * 6, 12)
+    ht = thick * 0.5
+    dx, dz = (0.0, ht) if normal_axis == 'z' else (ht, 0.0)
+    rings, centres = [], []
+    for i in range(segs + 1):
+        t = i / segs
+        xx = x0 + (x1 - x0) * t
+        zz = z0 + (z1 - z0) * t
+        wave = abs(math.sin(t * n_scallops * PI))
+        yb = y_top - (h_min + (h_max - h_min) * (wave ** 0.72))
+        ring = [
+            m.vert((xx - dx, yb, zz - dz)),
+            m.vert((xx + dx, yb, zz + dz)),
+            m.vert((xx + dx, y_top, zz + dz)),
+            m.vert((xx - dx, y_top, zz - dz)),
+        ]
+        rings.append(ring)
+        centres.append((xx, 0.5 * (yb + y_top), zz))
+    _bridge(m, rings, centres, paint)
+    fi0 = len(m.f)
+    m.face(rings[0], paint)
+    m.orient_cap(fi0, (x0 - x1, 0, z0 - z1))
+    fi1 = len(m.f)
+    m.face(rings[-1], paint)
+    m.orient_cap(fi1, (x1 - x0, 0, z1 - z0))
+
+
+# ============================================================================ 14 New 1940s SF Doelger Blueprint Heroes
+
+def build_doelger_kitchen_u_counters(m):
+    """1940s SF Doelger Daylight U-Kitchen counter assembly (2.90 x 2.24 x 1.66 m, fits 4.00 x 1.73 m kitchen):
+    4\" glazed cream tile counters & backsplash, recessed double-basin undermount `:stainless` sink & `:chrome`
+    gooseneck faucet centered under Center Patio window, paneled warm-oak Doelger cabinets w/ `:brass` pulls,
+    dishwasher panel, and upper wall cabinets leaving the window open to sunlight.
+    Floor center (0, 0, 0); sink/patio-window wall flush at z = -0.83; faces +Z into kitchen aisle."""
+    y_cnt = 0.91
+    # 1. Main Back Run (z = -0.83..-0.31, x = -1.45..+1.45): toe-kick + oak carcass + paneled doors/drawers
+    box(m, (0.0, 0.045, -0.59), (2.88, 0.09, 0.44), 'doelger_cabinet_oak')
+    # Split base carcass cleanly around sink recess (x = -0.86..-0.04) so sink bowls never clip!
+    box(m, (-1.155, 0.48, -0.57), (0.59, 0.78, 0.50), 'doelger_cabinet_oak')
+    box(m, (-0.45, 0.36, -0.57), (0.82, 0.54, 0.50), 'doelger_cabinet_oak')  # lower cabinet under sink bowls
+    box(m, (-0.45, 0.78, -0.335), (0.82, 0.24, 0.03), 'doelger_cabinet_oak')  # false sink-front apron
+    box(m, (0.705, 0.48, -0.57), (1.49, 0.78, 0.50), 'doelger_cabinet_oak')
+    # Under-sink double paneled doors (x = -0.84..-0.06)
+    for sx in (-0.64, -0.26):
+        beveled_panel_door(m, (sx, 0.43, -0.312), 0.36, 0.62, 0.022, 'doelger_cabinet_oak', rail=0.045)
+        px = sx + (0.12 if sx < -0.45 else -0.12)
+        cyl(m, (px, 0.62, -0.292), (px, 0.70, -0.292), 0.005, 0.005, 6, 'pulls_brass')
+    # 4-drawer bank at left-back corner (x = -1.16)
+    for dy in (0.20, 0.38, 0.56, 0.74):
+        rounded_slab(m, (-1.16, dy, -0.312), (0.48, 0.155, 0.022), 0.006, 'doelger_cabinet_oak', segs_corner=1, bevel_y=0.004)
+        cyl(m, (-1.21, dy, -0.292), (-1.11, dy, -0.292), 0.005, 0.005, 6, 'pulls_brass')
+    # Integrated Dishwasher Front Panel right of sink (x = +0.28, matching int_07!)
+    rounded_slab(m, (0.28, 0.49, -0.312), (0.58, 0.76, 0.026), 0.008, 'enamel_appliance_cream', segs_corner=2, bevel_y=0.005)
+    box(m, (0.28, 0.815, -0.296), (0.54, 0.075, 0.012), 'brushed_stainless')
+    cyl(m, (0.08, 0.75, -0.282), (0.48, 0.75, -0.282), 0.008, 0.008, 6, 'brushed_stainless')
+    # Right-back base cabinet doors (x = +0.76)
+    beveled_panel_door(m, (0.76, 0.43, -0.312), 0.34, 0.62, 0.022, 'doelger_cabinet_oak', rail=0.045)
+    cyl(m, (0.64, 0.62, -0.292), (0.64, 0.70, -0.292), 0.005, 0.005, 6, 'pulls_brass')
+
+    # 2. Glazed 4" Square Tile Countertop framing the Recessed Undermount Double-Basin Sink (zero overlap!)
+    # Left of sink (x = -1.45..-0.85), Right of sink (x = -0.05..+1.45), Rear strip & Front lip of sink
+    rounded_slab(m, (-1.15, y_cnt - 0.02, -0.57), (0.60, 0.042, 0.54), 0.010, 'vintage_tile_cream', segs_corner=2, bevel_y=0.007)
+    rounded_slab(m, (0.70, y_cnt - 0.02, -0.57), (1.50, 0.042, 0.54), 0.010, 'vintage_tile_cream', segs_corner=2, bevel_y=0.007)
+    box(m, (-0.45, y_cnt - 0.02, -0.795), (0.82, 0.042, 0.09), 'vintage_tile_cream')
+    box(m, (-0.45, y_cnt - 0.02, -0.345), (0.82, 0.042, 0.09), 'vintage_tile_cream')
+    # Undermount Double-Basin Brushed Stainless Sink + Drains + High-Arc Chrome Gooseneck Faucet
+    hollow_rect_basin(m, (-0.45, y_cnt - 0.015, -0.57), 0.78, 0.39, 0.21, 0.014, 'brushed_stainless', divider=True)
+    for dx in (-0.64, -0.26):
+        lathe(m, [(0.042, 0.0), (0.042, 0.006), (0.026, 0.008)], 10, 'polished_chrome', at=(dx, y_cnt - 0.215, -0.57))
+    curved_faucet(m, (-0.45, y_cnt + 0.001, -0.78), height=0.31, reach=0.21, paint='polished_chrome', dir_z=1.0, radius=0.010)
+    # Chrome side sprayer & soap dispenser
+    cyl(m, (-0.24, y_cnt, -0.78), (-0.24, y_cnt + 0.06, -0.78), 0.012, 0.010, 8, 'polished_chrome')
+    lathe(m, [(0.014, 0.0), (0.012, 0.055), (0.008, 0.070)], 8, 'polished_chrome', at=(-0.66, y_cnt, -0.78))
+
+    # 3. Left Continuous L-Wing (x = -1.45..-0.93, z = -0.30..+0.83)
+    box(m, (-1.21, 0.045, 0.26), (0.44, 0.09, 1.12), 'doelger_cabinet_oak')
+    box(m, (-1.19, 0.48, 0.265), (0.50, 0.78, 1.13), 'doelger_cabinet_oak')
+    rounded_slab(m, (-1.18, y_cnt - 0.02, 0.27), (0.54, 0.042, 1.14), 0.010, 'vintage_tile_cream', segs_corner=2, bevel_y=0.007)
+    for dz in (0.04, 0.54):
+        mk = m.mark()
+        beveled_panel_door(m, (0.0, 0.43, 0.0), 0.44, 0.62, 0.022, 'doelger_cabinet_oak', rail=0.045)
+        cyl(m, (-0.16, 0.62, 0.020), (-0.16, 0.70, 0.020), 0.005, 0.005, 6, 'pulls_brass')
+        m.place(mk, at=(-0.932, 0.0, dz), q=Quaternion((0, 1, 0), PI * 0.5))
+
+    # 4. Right Short Nook-Divider Return Wing (x = +0.93..+1.45, z = -0.30..+0.26)
+    box(m, (1.19, 0.045, -0.02), (0.48, 0.09, 0.54), 'doelger_cabinet_oak')
+    box(m, (1.19, 0.48, -0.02), (0.50, 0.78, 0.56), 'doelger_cabinet_oak')
+    rounded_slab(m, (1.18, y_cnt - 0.02, -0.01), (0.54, 0.042, 0.58), 0.010, 'vintage_tile_cream', segs_corner=2, bevel_y=0.007)
+    mk_r = m.mark()
+    beveled_panel_door(m, (0.0, 0.43, 0.0), 0.44, 0.62, 0.022, 'doelger_cabinet_oak', rail=0.045)
+    cyl(m, (0.16, 0.62, 0.020), (0.16, 0.70, 0.020), 0.005, 0.005, 6, 'pulls_brass')
+    m.place(mk_r, at=(0.932, 0.0, -0.02), q=Quaternion((0, 1, 0), -PI * 0.5))
+
+    # 5. Glazed 4" Square Tile Backsplash (low curb under Center Patio window, full height under upper cabinets!)
+    box(m, (-0.20, 1.00, -0.818), (1.55, 0.18, 0.024), 'vintage_tile_cream')  # low sill backsplash under window
+    box(m, (-1.21, 1.155, -0.818), (0.48, 0.49, 0.024), 'vintage_tile_cream')
+    box(m, (1.01, 1.155, -0.818), (0.88, 0.49, 0.024), 'vintage_tile_cream')
+    box(m, (-1.438, 1.155, 0.0), (0.024, 0.49, 1.66), 'vintage_tile_cream')
+
+    # 6. Paneled Warm-Oak Upper Wall Cabinets + Crown Molding (left wall + right back wall; window center OPEN!)
+    # Left upper cabinet bank (x = -1.45..-1.12, z = -0.82..+0.80, y = 1.40..2.22)
+    box(m, (-1.285, 1.81, -0.01), (0.32, 0.80, 1.60), 'doelger_cabinet_oak')
+    rounded_slab(m, (-1.275, 2.222, -0.01), (0.35, 0.036, 1.64), 0.008, 'doelger_cabinet_oak', segs_corner=1, bevel_y=0.006)
+    for uz in (-0.54, -0.14, 0.26, 0.62):
+        mk_u = m.mark()
+        beveled_panel_door(m, (0.0, 1.81, 0.0), 0.36, 0.74, 0.022, 'doelger_cabinet_oak', rail=0.042)
+        cyl(m, (0.12, 1.54, 0.020), (0.12, 1.62, 0.020), 0.005, 0.005, 6, 'pulls_brass')
+        m.place(mk_u, at=(-1.118, 0.0, uz), q=Quaternion((0, 1, 0), PI * 0.5))
+    # Right back upper cabinet bank (x = +0.58..+1.45, z = -0.82..-0.49, y = 1.40..2.22)
+    box(m, (1.015, 1.81, -0.66), (0.86, 0.80, 0.32), 'doelger_cabinet_oak')
+    rounded_slab(m, (1.015, 2.222, -0.65), (0.88, 0.036, 0.35), 0.008, 'doelger_cabinet_oak', segs_corner=1, bevel_y=0.006)
+    for ux in (0.79, 1.24):
+        beveled_panel_door(m, (ux, 1.81, -0.492), 0.40, 0.74, 0.022, 'doelger_cabinet_oak', rail=0.042)
+        px = ux + (0.14 if ux < 1.0 else -0.14)
+        cyl(m, (px, 1.54, -0.472), (px, 1.62, -0.472), 0.005, 0.005, 6, 'pulls_brass')
+
+    # 7. Countertop culinary accents (stoneware canisters + cutting board)
+    lathe(m, [(0.055, 0.0), (0.062, 0.015), (0.062, 0.16), (0.052, 0.17), (0.056, 0.195), (0.0, 0.198)], 12, 'ceramic_cream', at=(-1.28, y_cnt, 0.42))
+    lathe(m, [(0.048, 0.0), (0.052, 0.012), (0.052, 0.12), (0.044, 0.13), (0.048, 0.15), (0.0, 0.152)], 12, 'ceramic_sage', at=(-1.24, y_cnt, 0.56))
+    rounded_slab(m, (-1.18, y_cnt + 0.012, 0.05), (0.28, 0.022, 0.38), 0.016, 'warm_oak', segs_corner=2, bevel_y=0.004)
+
+
+def build_doelger_gas_range_hood(m):
+    """30\" 4-burner brushed stainless gas range with cast-iron grates, knurled chrome knobs,
+    oven window, broiler drawer, ceramic tile splash & matching wall-mounted stainless vent hood.
+    Floor center (0, 0, 0); back flush at z = -0.33; front faces +Z."""
+    # 1. Leveling feet & brushed stainless range chassis (0.76 x 0.91 x 0.64 m)
+    for sx in (-0.33, 0.33):
+        for sz in (-0.26, 0.24):
+            cyl(m, (sx, 0.0, sz), (sx, 0.045, sz), 0.022, 0.022, 8, 'cast_iron_grate')
+    box(m, (0.0, 0.475, -0.02), (0.76, 0.86, 0.62), 'range_stainless')
+    # Lower broiler drawer + stainless tubular handle
+    rounded_slab(m, (0.0, 0.155, 0.302), (0.72, 0.165, 0.028), 0.008, 'range_stainless', segs_corner=2, bevel_y=0.005)
+    cyl(m, (-0.28, 0.20, 0.342), (0.28, 0.20, 0.342), 0.009, 0.009, 8, 'range_stainless')
+    for sx in (-0.26, 0.26):
+        cyl(m, (sx, 0.20, 0.312), (sx, 0.20, 0.342), 0.007, 0.007, 6, 'polished_chrome')
+    # Oven door with recessed dark viewing window + heavy pro tubular handle
+    rounded_slab(m, (0.0, 0.505, 0.302), (0.72, 0.48, 0.032), 0.010, 'range_stainless', segs_corner=2, bevel_y=0.006)
+    box(m, (0.0, 0.495, 0.316), (0.50, 0.27, 0.012), 'oven_dark_cavity')
+    # Oven window brushed trim bezel
+    for sy in (0.355, 0.635):
+        box(m, (0.0, sy, 0.320), (0.52, 0.016, 0.012), 'polished_chrome')
+    cyl(m, (-0.30, 0.69, 0.356), (0.30, 0.69, 0.356), 0.012, 0.012, 10, 'range_stainless')
+    for sx in (-0.27, 0.27):
+        cyl(m, (sx, 0.69, 0.315), (sx, 0.69, 0.356), 0.010, 0.010, 8, 'polished_chrome')
+    # Beveled front control bullnose fascia + 5 knurled chrome burner/oven knobs
+    rounded_slab(m, (0.0, 0.835, 0.308), (0.756, 0.135, 0.044), 0.010, 'range_stainless', segs_corner=2, bevel_y=0.006)
+    for kx in (-0.27, -0.14, 0.0, 0.14, 0.27):
+        lathe(m, [(0.026, 0.0), (0.024, 0.008), (0.020, 0.012), (0.021, 0.036), (0.017, 0.040)], 10, 'polished_chrome', at=(kx, 0.835, 0.328), axis=(0, 0, 1))
+        box(m, (kx, 0.835, 0.366), (0.008, 0.032, 0.008), 'cast_iron_grate')
+    # 2. Recessed dark enameled cooktop deck + 4 sealed gas burners + cast-iron continuous grates
+    box(m, (0.0, 0.908, -0.02), (0.72, 0.016, 0.56), 'oven_dark_cavity')
+    for bx in (-0.19, 0.19):
+        for bz in (-0.14, 0.13):
+            # Burner base & brass/iron cap
+            lathe(m, [(0.048, 0.0), (0.044, 0.016), (0.052, 0.020), (0.048, 0.026)], 12, 'cast_iron_grate', at=(bx, 0.916, bz))
+        # Continuous heavy cast-iron grate frame per side (left & right pair)
+        for gz in (-0.25, 0.0, 0.25):
+            box(m, (bx, 0.946, gz), (0.31, 0.014, 0.014), 'cast_iron_grate')
+        for gx in (bx - 0.15, bx, bx + 0.15):
+            box(m, (gx, 0.946, 0.0), (0.014, 0.014, 0.51), 'cast_iron_grate')
+        for bz in (-0.14, 0.13):
+            for ang in (0.785, -0.785):
+                q_g = Quaternion((0, 1, 0), ang)
+                box(m, (bx, 0.948, bz), (0.19, 0.012, 0.010), 'cast_iron_grate', q=q_g)
+    # Stainless rear riser
+    box(m, (0.0, 0.985, -0.305), (0.76, 0.15, 0.05), 'range_stainless')
+    # 3. Glazed ceramic tile backsplash behind range (y = 1.05..1.68)
+    box(m, (0.0, 1.365, -0.318), (0.76, 0.64, 0.024), 'vintage_tile_cream')
+    # 4. Matching wall-mounted tapered brushed-stainless range vent hood (y = 1.66..2.24)
+    # Lower canopy skirt
+    box(m, (0.0, 1.71, -0.08), (0.76, 0.10, 0.50), 'range_stainless')
+    # Tapered pyramid hood loft (y = 1.76 -> 1.94)
+    r_bot = [m.vert(p) for p in [(-0.38, 1.76, -0.33), (0.38, 1.76, -0.33), (0.38, 1.76, 0.17), (-0.38, 1.76, 0.17)]]
+    r_top = [m.vert(p) for p in [(-0.15, 1.95, -0.33), (0.15, 1.95, -0.33), (0.15, 1.95, -0.05), (-0.15, 1.95, -0.05)]]
+    _bridge(m, [r_bot, r_top], [(0.0, 1.76, -0.08), (0.0, 1.95, -0.19)], 'range_stainless')
+    # Upper chimney duct rising cleanly to ceiling/cabinet line (y = 1.95..2.24)
+    box(m, (0.0, 2.095, -0.19), (0.30, 0.29, 0.28), 'range_stainless')
+    # Angled stainless grease baffle louvers underneath canopy
+    for bx in (-0.22, 0.0, 0.22):
+        box(m, (bx, 1.675, -0.10), (0.20, 0.014, 0.34), 'polished_chrome', q=Quaternion((1, 0, 0), math.radians(-12)))
+
+
+def build_doelger_fridge(m):
+    """Counter-depth 1940s Streamline-Moderne cream-enamel refrigerator with softly crowned shoulders,
+    upper fridge door, lower freezer drawer, sculpted arched `:chrome` pulls & chrome emblem crest.
+    Floor center (0, 0, 0); back flush at z = -0.34; doors face +Z."""
+    # 1. Recessed matte charcoal louvered base grille (y = 0..0.085)
+    box(m, (0.0, 0.042, -0.02), (0.76, 0.084, 0.60), 'cast_iron_grate')
+    for gx in (-0.28, -0.14, 0.0, 0.14, 0.28):
+        box(m, (gx, 0.045, 0.285), (0.10, 0.010, 0.012), 'polished_chrome')
+    # 2. Main insulated cabinet shell (0.80 x 1.72 x 0.60 m, soft crowned top!)
+    rounded_slab(m, (0.0, 0.945, -0.04), (0.80, 1.72, 0.60), 0.045, 'enamel_appliance_cream', segs_corner=3, bevel_y=0.028)
+    # 3. Gently domed vintage-modern upper fridge door (y = 0.64..1.79) + lower freezer drawer (y = 0.09..0.62)
+    rounded_slab(m, (0.0, 1.215, 0.295), (0.785, 1.14, 0.072), 0.038, 'enamel_appliance_cream', segs_corner=3, bevel_y=0.020)
+    rounded_slab(m, (0.0, 0.355, 0.295), (0.785, 0.52, 0.072), 0.036, 'enamel_appliance_cream', segs_corner=3, bevel_y=0.018)
+    # Subtle dark rubber door gasket reveal strip
+    box(m, (0.0, 0.94, 0.258), (0.76, 1.66, 0.016), 'cast_iron_grate')
+    # 4. Sculpted retro Streamline `:chrome` handles (vertical left-side fridge pull + horizontal freezer pull)
+    # Upper vertical swept handle on left edge (x = -0.31, y = 0.88..1.28)
+    tube_path(m, [
+        (-0.31, 0.88, 0.328), (-0.31, 0.91, 0.376), (-0.31, 1.08, 0.386),
+        (-0.31, 1.25, 0.376), (-0.31, 1.28, 0.328),
+    ], [0.012, 0.011, 0.013, 0.011, 0.012], 8, 'polished_chrome')
+    # Lower horizontal swept freezer drawer pull (y = 0.52, x = -0.22..+0.22)
+    tube_path(m, [
+        (-0.22, 0.52, 0.328), (-0.19, 0.52, 0.374), (0.0, 0.52, 0.384),
+        (0.19, 0.52, 0.374), (0.22, 0.52, 0.328),
+    ], [0.011, 0.010, 0.012, 0.010, 0.011], 8, 'polished_chrome')
+    # Classic horizontal Streamline chrome badge crest on upper door (y = 1.54)
+    rounded_slab(m, (0.0, 1.54, 0.334), (0.28, 0.028, 0.012), 0.012, 'polished_chrome', segs_corner=2, bevel_y=0.004)
+    box(m, (0.0, 1.54, 0.339), (0.14, 0.010, 0.006), 'polished_chrome')
+    # Top/bottom right chrome pivot hinge caps
+    for hy in (0.635, 1.785):
+        box(m, (0.37, hy, 0.28), (0.036, 0.022, 0.044), 'polished_chrome')
+
+
+def build_pullman_banquette_nook(m):
+    """1941 Henry Doelger L-shaped built-in Pullman Breakfast Nook (1.88 x 2.26 x 1.64 m, fits 1.96 x 1.72 m):
+    satin-white paneled wood booth base, plump olive-sage tufted cushions, overhead 1940s scalloped wood valance,
+    and matching chrome-rimmed oak pedestal breakfast table with coffee service.
+    Floor center (0, 0, 0); back bench flush at z = -0.82, right bench at x = +0.94, walk-in open at -X/+Z."""
+    # 1. L-shaped Satin-White Paneled Wood Booth Base (y = 0..0.43 m) + recessed toe-kick
+    # Back bench base (x = -0.94..+0.94, z = -0.82..-0.30)
+    box(m, (0.0, 0.045, -0.59), (1.86, 0.09, 0.44), 'painted_cream_wood')
+    box(m, (0.0, 0.255, -0.56), (1.88, 0.33, 0.52), 'painted_cream_wood')
+    # Right bench base (x = +0.42..+0.94, z = -0.30..+0.82)
+    box(m, (0.71, 0.045, 0.26), (0.44, 0.09, 1.10), 'painted_cream_wood')
+    box(m, (0.68, 0.255, 0.26), (0.52, 0.33, 1.12), 'painted_cream_wood')
+    # End trim pilasters & molded wood wainscoting cap rail around booth ends
+    box(m, (-0.925, 0.49, -0.56), (0.036, 0.98, 0.54), 'painted_cream_wood')
+    box(m, (0.68, 0.49, 0.805), (0.54, 0.98, 0.036), 'painted_cream_wood')
+    # Top white wood cap rail behind backrests (y = 0.95)
+    box(m, (0.0, 0.955, -0.785), (1.88, 0.045, 0.075), 'painted_cream_wood')
+    box(m, (0.905, 0.955, 0.26), (0.075, 0.045, 1.12), 'painted_cream_wood')
+
+    # 2. Plump Olive-Sage Vintage Upholstered Seat & Reclined Backrest Cushions (matching int_07!)
+    cushion(m, (-0.25, 0.465, -0.54), (1.32, 0.095, 0.50), 'pullman_olive_vinyl', crown=0.016, pinch=0.14, seed=31)
+    cushion(m, (0.66, 0.465, -0.54), (0.50, 0.095, 0.50), 'pullman_olive_vinyl', crown=0.014, pinch=0.14, seed=32)
+    cushion(m, (0.66, 0.465, 0.25), (0.50, 0.095, 1.08), 'pullman_olive_vinyl', crown=0.016, pinch=0.14, seed=33)
+    # Angled backrest cushions
+    q_b1 = Quaternion((1, 0, 0), math.radians(-8.0))
+    cushion(m, (-0.02, 0.72, -0.73), (1.80, 0.44, 0.11), 'pullman_olive_vinyl', crown=0.018, pinch=0.14, q=q_b1, seed=34)
+    q_b2 = Quaternion((0, 0, 1), math.radians(-8.0))
+    cushion(m, (0.85, 0.72, 0.22), (0.11, 0.44, 1.12), 'pullman_olive_vinyl', crown=0.018, pinch=0.14, q=q_b2, seed=35)
+
+    # 3. Classic 1940s Doelger Scalloped Overhead Wooden Valance Cornice (y = 2.08..2.26 m, ample headroom!)
+    scalloped_valance_strip(m, (-0.94, 0.80), (0.94, 0.80), 2.26, 0.10, 0.18, 0.032, 7, 'painted_cream_wood', normal_axis='z')
+    scalloped_valance_strip(m, (-0.92, -0.82), (-0.92, 0.80), 2.26, 0.10, 0.18, 0.032, 6, 'painted_cream_wood', normal_axis='x')
+    # Top crown fillet above valance
+    box(m, (0.0, 2.248, 0.80), (1.90, 0.024, 0.050), 'painted_cream_wood')
+    box(m, (-0.92, 2.248, -0.01), (0.050, 0.024, 1.64), 'painted_cream_wood')
+
+    # 4. Chrome-Rimmed Warm Oak Pedestal Breakfast Table tucked cleanly inside the L-nook
+    tx, tz = -0.24, 0.20
+    # Rounded oak tabletop (1.02 x 0.74 x 0.68 m) + chrome edge band!
+    rounded_slab(m, (tx, 0.722, tz), (1.02, 0.036, 0.68), 0.12, 'warm_oak', segs_corner=4, bevel_y=0.008)
+    # Diner-style grooved chrome edge molding band around tabletop perimeter
+    rim_pts = rounded_rect_pts(1.028, 0.688, 0.124, segs_corner=4)
+    r_lo = [m.vert((tx + px, 0.710, tz + pz)) for (px, pz) in rim_pts]
+    r_hi = [m.vert((tx + px, 0.734, tz + pz)) for (px, pz) in rim_pts]
+    _bridge(m, [r_lo, r_hi], [(tx, 0.710, tz), (tx, 0.734, tz)], 'polished_chrome')
+    # Sculpted chrome & painted wood pedestal base
+    lathe(m, [
+        (0.24, 0.0), (0.25, 0.018), (0.21, 0.042), (0.065, 0.075),
+        (0.055, 0.66), (0.14, 0.70),
+    ], 18, 'polished_chrome', at=(tx, 0.0, tz))
+    # Styled ceramic breakfast carafe & two stoneware mugs
+    lathe(m, [(0.048, 0.0), (0.064, 0.045), (0.058, 0.12), (0.038, 0.165), (0.044, 0.185), (0.032, 0.185)], 14, 'ceramic_cream', at=(tx + 0.14, 0.740, tz - 0.08))
+    for mx, mz, mp in [(tx - 0.18, tz - 0.06, 'ceramic_terracotta'), (tx + 0.04, tz + 0.14, 'ceramic_sage')]:
+        lathe(m, [(0.034, 0.0), (0.038, 0.012), (0.038, 0.088), (0.034, 0.092), (0.030, 0.086)], 12, mp, at=(mx, 0.740, mz))
+
+
+def build_split_bath_tub_alcove(m):
+    """Iconic 1941 Henry Doelger SF Split Bath 5'0\" Soaking Tub & Tile Alcove (1.52 x 1.34 x 0.78 m):
+    sculpted concave enameled cast-iron soaking tub, 4\" cream square tile apron & 3-sided wainscot walls
+    capped with dusty-blush bullnose trim, built-in ceramic towel bars & soap dish, plus `:chrome` tub spout,
+    cross-handle valves, overflow, drain & grab bar (matching int_08!).
+    Floor center (0, 0, 0); back tile wall flush at z = -0.39; open apron faces +Z."""
+    # 1. Three-sided 4" glazed cream square tile wainscot surround + dusty-blush bullnose cap (y = 0..1.34 m)
+    box(m, (0.0, 0.64, -0.375), (1.52, 1.28, 0.030), 'vintage_tile_cream')       # back tile wall
+    box(m, (-0.745, 0.64, 0.0), (0.030, 1.28, 0.78), 'vintage_tile_cream')       # left tile wall
+    box(m, (0.745, 0.64, 0.0), (0.030, 1.28, 0.78), 'vintage_tile_cream')        # right tile wall
+    # Iconic 1940s dusty-blush ceramic bullnose top rail (matching int_08!)
+    rounded_slab(m, (0.0, 1.31, -0.372), (1.52, 0.062, 0.038), 0.008, 'vintage_tile_blush', segs_corner=1, bevel_y=0.008)
+    rounded_slab(m, (-0.742, 1.31, 0.0), (0.038, 0.062, 0.78), 0.008, 'vintage_tile_blush', segs_corner=1, bevel_y=0.008)
+    rounded_slab(m, (0.742, 1.31, 0.0), (0.038, 0.062, 0.78), 0.008, 'vintage_tile_blush', segs_corner=1, bevel_y=0.008)
+    # Dual built-in blush ceramic towel bars along back wall (matching int_08!)
+    for cx in (-0.34, 0.34):
+        cyl(m, (cx - 0.24, 1.12, -0.32), (cx + 0.24, 1.12, -0.32), 0.011, 0.011, 8, 'vintage_tile_blush')
+        for bx in (cx - 0.25, cx + 0.25):
+            rounded_slab(m, (bx, 1.12, -0.342), (0.055, 0.065, 0.048), 0.010, 'vintage_tile_blush', segs_corner=2, bevel_y=0.006)
+    # Recessed blush ceramic soap dish + polished chrome safety grab bar
+    rounded_slab(m, (0.0, 0.78, -0.335), (0.14, 0.042, 0.072), 0.012, 'vintage_tile_blush', segs_corner=2, bevel_y=0.006)
+    tube_path(m, [
+        (-0.20, 0.72, -0.36), (-0.20, 0.72, -0.30), (0.20, 0.72, -0.30), (0.20, 0.72, -0.36),
+    ], [0.012, 0.011, 0.011, 0.012], 8, 'polished_chrome')
+
+    # 2. Glazed tile front tub apron skirt (z = +0.35..+0.39, y = 0..0.44 m)
+    box(m, (0.0, 0.215, 0.368), (1.48, 0.43, 0.044), 'vintage_tile_cream')
+    rounded_slab(m, (0.0, 0.44, 0.366), (1.48, 0.026, 0.052), 0.008, 'vintage_tile_blush', segs_corner=1, bevel_y=0.005)
+    # Solid lower sub-apron casing enclosing outer tub flanks cleanly
+    box(m, (0.0, 0.05, 0.0), (1.46, 0.10, 0.72), 'enamel_white_porcelain')
+
+    # 3. Sculpted Concave Enameled Cast-Iron 5'0" Soaking Tub Basin (reclined backrest left, drain right)
+    hollow_oval_basin(m, (0.0, 0.46, 0.0), rx_out=0.725, rz_out=0.355, depth=0.36, rim_w=0.065, paint='enamel_white_porcelain', segs=24, slope_left=0.08)
+
+    # 4. Chrome Tub Spout, Hot/Cold Art Deco Cross Valves, Overflow & Floor Drain (right end wall x = +0.73)
+    cyl(m, (0.73, 0.60, 0.0), (0.59, 0.59, 0.0), 0.020, 0.016, 10, 'polished_chrome')
+    cyl(m, (0.60, 0.59, 0.0), (0.60, 0.555, 0.0), 0.014, 0.013, 8, 'polished_chrome')
+    for vz in (-0.11, 0.11):
+        lathe(m, [(0.028, 0.0), (0.022, 0.022), (0.013, 0.052)], 10, 'polished_chrome', at=(0.73, 0.74, vz), axis=(-1, 0, 0))
+        cyl(m, (0.68, 0.71, vz), (0.68, 0.77, vz), 0.006, 0.006, 6, 'polished_chrome')
+        cyl(m, (0.68, 0.74, vz - 0.030), (0.68, 0.74, vz + 0.030), 0.006, 0.006, 6, 'polished_chrome')
+    # Overflow disc & drain ring inside tub
+    lathe(m, [(0.032, 0.0), (0.030, 0.010), (0.012, 0.014)], 12, 'polished_chrome', at=(0.64, 0.34, 0.0), axis=(-1, 0, 0))
+    lathe(m, [(0.034, 0.0), (0.034, 0.006), (0.022, 0.008)], 12, 'polished_chrome', at=(0.48, 0.122, 0.0))
+
+
+def build_split_bath_glass_shower(m):
+    """Separate SF Split Bath Walk-In Glass Shower (0.90 x 2.15 x 0.90 m):
+    1\" mosaic tiled shower pan w/ central chrome drain, honed marble curb, 4\" glazed cream tile walls
+    with blush bullnose band & recessed shampoo niche, `:chrome` rainfall showerhead & thermostatic valve,
+    and frameless 10mm tempered `shower_glass:clear-glass` door & return panel (`AlphaMode::Blend`, r=0.06).
+    Floor center (0, 0, 0); tiled back walls at z = -0.45 and x = -0.45; clear glass door faces +Z."""
+    # 1. Mosaic-tiled shower pan (y = 0..0.065) + honed marble shower curbs on +Z and +X edges
+    box(m, (0.0, 0.032, 0.0), (0.88, 0.064, 0.88), 'mosaic_shower_floor')
+    box(m, (0.0, 0.066, 0.0), (0.10, 0.006, 0.10), 'polished_chrome')  # square chrome floor drain
+    rounded_slab(m, (0.0, 0.062, 0.415), (0.90, 0.124, 0.070), 0.008, 'hearth_marble', segs_corner=1, bevel_y=0.006)
+    rounded_slab(m, (0.415, 0.062, 0.0), (0.070, 0.124, 0.90), 0.008, 'hearth_marble', segs_corner=1, bevel_y=0.006)
+
+    # 2. Glazed 4" square tile back walls (x = -0.45 and z = -0.45, y = 0..2.15 m) + blush band
+    box(m, (-0.435, 1.075, 0.0), (0.030, 2.15, 0.90), 'vintage_tile_cream')
+    # Back wall z = -0.45 split cleanly around recessed shampoo niche (x = -0.14..+0.18, y = 1.16..1.50)!
+    box(m, (0.0, 0.58, -0.435), (0.90, 1.16, 0.030), 'vintage_tile_cream')
+    box(m, (0.0, 1.825, -0.435), (0.90, 0.65, 0.030), 'vintage_tile_cream')
+    box(m, (-0.295, 1.33, -0.435), (0.31, 0.34, 0.030), 'vintage_tile_cream')
+    box(m, (0.315, 1.33, -0.435), (0.27, 0.34, 0.030), 'vintage_tile_cream')
+    # Recessed tiled shampoo niche backing & marble sill shelf + 2 spa bottles
+    box(m, (0.02, 1.33, -0.448), (0.32, 0.34, 0.010), 'vintage_tile_cream')
+    rounded_slab(m, (0.02, 1.168, -0.415), (0.34, 0.018, 0.065), 0.004, 'hearth_marble', segs_corner=1, bevel_y=0.003)
+    lathe(m, [(0.022, 0.0), (0.026, 0.012), (0.026, 0.13), (0.010, 0.155), (0.012, 0.175)], 10, 'amber_candle', at=(-0.05, 1.178, -0.415))
+    lathe(m, [(0.020, 0.0), (0.024, 0.012), (0.024, 0.11), (0.009, 0.135), (0.011, 0.150)], 10, 'ceramic_sage', at=(0.07, 1.178, -0.415))
+    # Blush ceramic horizontal accent trim band at y = 2.11 m
+    box(m, (-0.430, 2.125, 0.0), (0.034, 0.050, 0.90), 'vintage_tile_blush')
+    box(m, (0.0, 2.125, -0.430), (0.90, 0.050, 0.034), 'vintage_tile_blush')
+
+    # 3. Chrome Rainfall Showerhead, Sweeping Gooseneck Arm & Thermostatic Mixer Valve (on left wall x = -0.42)
+    lathe(m, [(0.068, 0.0), (0.066, 0.014), (0.024, 0.032), (0.020, 0.055)], 14, 'polished_chrome', at=(-0.42, 1.12, 0.0), axis=(1, 0, 0))
+    cyl(m, (-0.365, 1.12, 0.0), (-0.365, 1.03, 0.0), 0.008, 0.006, 6, 'polished_chrome')  # mixer lever
+    # Sweeping overhead shower arm + wide rainfall disc (y = 2.02 m)
+    tube_path(m, [
+        (-0.42, 1.98, 0.0), (-0.28, 2.04, 0.0), (-0.12, 2.04, 0.0), (-0.04, 1.97, 0.0),
+    ], [0.011, 0.011, 0.011, 0.010], 8, 'polished_chrome')
+    lathe(m, [(0.022, 0.032), (0.105, 0.014), (0.112, 0.006), (0.108, 0.0)], 18, 'polished_chrome', at=(-0.04, 1.945, 0.0))
+
+    # 4. Frameless 10mm Tempered Clear Glass Enclosure (`shower_glass:clear-glass` -> F_BLEND | F_GLASS!)
+    # Front swinging shower door (z = +0.415, x = -0.41..+0.40, y = 0.13..2.06)
+    box(m, (-0.005, 1.095, 0.415), (0.81, 1.93, 0.010), 'shower_clear_glass')
+    # Right fixed glass return panel (x = +0.415, z = -0.41..+0.41, y = 0.13..2.06)
+    box(m, (0.415, 1.095, 0.0), (0.010, 1.93, 0.82), 'shower_clear_glass')
+
+    # 5. Precision Chrome Glass Hinges, Clamps, Overhead Stabilizer Bar & Tubular C-Pull Handle
+    # Two wall-to-glass pivot hinges on left door edge (x = -0.415, z = +0.415)
+    for hy in (0.42, 1.78):
+        box(m, (-0.415, hy, 0.415), (0.044, 0.072, 0.032), 'polished_chrome')
+    # Two wall-to-glass clamps on right fixed panel back edge (x = +0.415, z = -0.415) + floor curb clamp
+    for hy in (0.42, 1.78):
+        box(m, (0.415, hy, -0.415), (0.032, 0.055, 0.044), 'polished_chrome')
+    box(m, (0.415, 0.138, 0.0), (0.032, 0.038, 0.048), 'polished_chrome')
+    # Top chrome header stabilizer bar linking back wall to corner post & left wall
+    cyl(m, (-0.42, 2.065, 0.415), (0.42, 2.065, 0.415), 0.011, 0.011, 8, 'polished_chrome')
+    cyl(m, (0.415, 2.065, -0.42), (0.415, 2.065, 0.42), 0.011, 0.011, 8, 'polished_chrome')
+    # Tubular chrome C-pull handle on both faces of glass shower door (x = +0.30, y = 0.92..1.18)
+    for sz in (0.456, 0.374):
+        cyl(m, (0.30, 0.92, sz), (0.30, 1.18, sz), 0.009, 0.009, 8, 'polished_chrome')
+    for py in (0.93, 1.17):
+        cyl(m, (0.30, py, 0.374), (0.30, py, 0.456), 0.007, 0.007, 6, 'polished_chrome')
+
+
+def build_split_bath_vanity_mirror(m):
+    """1940s SF Split Bath Art Deco Pedestal Lavatory Vanity, Oval Beveled Mirror (`mirror:chrome`) &
+    Twin Milk-Glass Tulip Wall Sconces (`sconce_glass:frosted-glass`, matching int_08!).
+    Floor center (0, 0, 0); back flush at z = -0.25; faces +Z."""
+    # 1. Sculpted Fluted Art Deco Porcelain Pedestal Column & Foot (y = 0..0.74 m)
+    lathe(m, [
+        (0.155, 0.0), (0.158, 0.025), (0.132, 0.065), (0.095, 0.12),
+        (0.082, 0.56), (0.110, 0.68), (0.145, 0.74),
+    ], 12, 'enamel_white_porcelain', at=(0.0, 0.0, -0.02))
+    # Exposed chrome P-trap & wall drain tailpiece behind pedestal
+    cyl(m, (0.0, 0.56, -0.11), (0.0, 0.74, -0.11), 0.015, 0.015, 8, 'polished_chrome')
+    tube_path(m, [(0.0, 0.58, -0.11), (0.0, 0.52, -0.15), (0.0, 0.56, -0.24)], [0.015, 0.015, 0.015], 8, 'polished_chrome')
+    # 2. Cantilevered Molded Vitreous Porcelain Sink Deck (0.68 x 0.13 x 0.48 m, top y = 0.86) + Concave Oval Basin
+    # Outer beveled porcelain apron ring merged smoothly flush with the concave oval basin rim (zero boxy seams!)
+    rounded_slab(m, (0.0, 0.795, -0.180), (0.68, 0.122, 0.140), 0.022, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.010)
+    rounded_slab(m, (-0.280, 0.795, 0.040), (0.120, 0.122, 0.360), 0.022, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.010)
+    rounded_slab(m, (0.280, 0.795, 0.040), (0.120, 0.122, 0.360), 0.022, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.010)
+    rounded_slab(m, (0.0, 0.795, 0.195), (0.66, 0.122, 0.088), 0.024, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.010)
+    rounded_slab(m, (0.0, 0.885, -0.232), (0.66, 0.068, 0.030), 0.012, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.006)
+    hollow_oval_basin(m, (0.0, 0.862, 0.02), rx_out=0.265, rz_out=0.175, depth=0.15, rim_w=0.032, paint='enamel_white_porcelain', segs=24)
+    lathe(m, [(0.026, 0.0), (0.026, 0.005), (0.016, 0.007)], 10, 'polished_chrome', at=(0.0, 0.730, 0.02))
+    # Chrome Art Deco bridge faucet + cross handles
+    curved_faucet(m, (0.0, 0.856, -0.175), height=0.15, reach=0.13, paint='polished_chrome', dir_z=1.0, radius=0.009)
+    # 3. Iconic 1941 Doelger Frameless Beveled Oval Medicine-Cabinet Mirror (`mirror:chrome`, y = 1.12..1.88!)
+    n_ov = 28
+    rx_m, ry_m, ym_c, zm0 = 0.275, 0.375, 1.50, -0.245
+    r_back = [m.vert((rx_m * 0.96 * math.cos(TAU * i / n_ov), ym_c + ry_m * 0.96 * math.sin(TAU * i / n_ov), zm0)) for i in range(n_ov)]
+    r_rim  = [m.vert((rx_m * math.cos(TAU * i / n_ov), ym_c + ry_m * math.sin(TAU * i / n_ov), zm0 + 0.042)) for i in range(n_ov)]
+    r_bev  = [m.vert((rx_m * 0.93 * math.cos(TAU * i / n_ov), ym_c + ry_m * 0.93 * math.sin(TAU * i / n_ov), zm0 + 0.049)) for i in range(n_ov)]
+    _bridge(m, [r_back, r_rim], [(0.0, ym_c, zm0), (0.0, ym_c, zm0 + 0.042)], 'enamel_white_porcelain')
+    _bridge(m, [r_rim, r_bev], [(0.0, ym_c, zm0 + 0.042), (0.0, ym_c, zm0 + 0.049)], 'mirror_chrome')
+    fi_m = len(m.f)
+    m.face(r_bev, 'mirror_chrome')
+    m.orient_cap(fi_m, (0, 0, 1))
+    # Chrome perimeter mirror clips
+    for ang in (0.35, PI - 0.35, PI + 0.35, TAU - 0.35):
+        box(m, (rx_m * 0.99 * math.cos(ang), ym_c + ry_m * 0.99 * math.sin(ang), zm0 + 0.044), (0.022, 0.022, 0.018), 'polished_chrome')
+
+    # 4. Twin 1940s Chrome & Frosted Milk-Glass Tulip Wall Sconces (`sconce_glass:frosted-glass`, x = ±0.40, y = 1.54)
+    for sx in (-0.40, 0.40):
+        lathe(m, [(0.056, 0.0), (0.052, 0.016), (0.022, 0.032)], 12, 'polished_chrome', at=(sx, 1.52, -0.248), axis=(0, 0, 1))
+        tube_path(m, [(sx, 1.52, -0.22), (sx, 1.50, -0.15), (sx, 1.54, -0.13)], [0.008, 0.008, 0.008], 8, 'polished_chrome')
+        lathe(m, [(0.022, 0.0), (0.026, 0.018), (0.020, 0.024)], 10, 'polished_chrome', at=(sx, 1.53, -0.13))
+        # Flared tulip milk-glass globe (frosted-glass AlphaMode::Blend!)
+        lathe(m, [
+            (0.024, 0.0), (0.052, 0.035), (0.064, 0.095), (0.072, 0.145),
+            (0.066, 0.148), (0.058, 0.095), (0.046, 0.035), (0.020, 0.006),
+        ], 16, 'sconce_milk_glass', at=(sx, 1.55, -0.13), caps=(False, False))
+
+    # 5. Chrome hand-towel ring on right wall flank
+    lathe(m, [(0.026, 0.0), (0.022, 0.016)], 10, 'polished_chrome', at=(0.43, 0.96, -0.245), axis=(0, 0, 1))
+    scroll_volute(m, 0.43, 0.87, -0.215, 0.078, 0.078, 0.0, TAU, 0.006, 'polished_chrome', segs=18)
+
+
+def build_split_bath_wc(m):
+    """Separate SF Split Bath W.C. Ensemble (1.28 x 1.08 x 0.70 m, for `bath_wc` 2.18 x 0.93 m):
+    two-piece Art Deco vitreous porcelain toilet w/ chrome flush lever & TP holder + petite wall-hung
+    handwash basin w/ chrome faucet, exposed P-trap & hand-towel bar.
+    Floor center (0, 0, 0); back flush at z = -0.35; faces +Z."""
+    # 1. Two-Piece Vintage Art Deco Vitreous Porcelain Toilet (at x = -0.28)
+    tx = -0.28
+    # Sculpted pedestal foot & smooth trapway column
+    lathe(m, [
+        (0.14, 0.0), (0.145, 0.022), (0.115, 0.07), (0.105, 0.18), (0.135, 0.28),
+    ], 14, 'enamel_white_porcelain', at=(tx, 0.0, 0.04), shape=lambda a: 1.0 + 0.24 * math.sin(a) ** 2)
+    # Contoured oval toilet bowl (y = 0.24..0.41, extending to z = +0.32)
+    lathe(m, [
+        (0.115, 0.0), (0.165, 0.06), (0.185, 0.14), (0.178, 0.175),
+    ], 18, 'enamel_white_porcelain', at=(tx, 0.235, 0.08), shape=lambda a: 1.0 + 0.26 * math.sin(a) ** 2)
+    # Hinged seat rim + closed contoured porcelain lid (y = 0.41..0.455)
+    rounded_slab(m, (tx, 0.422, 0.08), (0.37, 0.024, 0.44), 0.17, 'enamel_white_porcelain', segs_corner=4, bevel_y=0.006)
+    rounded_slab(m, (tx, 0.446, 0.07), (0.36, 0.022, 0.42), 0.165, 'enamel_white_porcelain', segs_corner=4, bevel_y=0.007)
+    for hx in (tx - 0.075, tx + 0.075):
+        cyl(m, (hx, 0.435, -0.135), (hx, 0.452, -0.135), 0.010, 0.010, 8, 'polished_chrome')
+    # Rear Art Deco stepped cistern tank (z = -0.34..-0.14, y = 0.41..0.82) + beveled tank lid
+    rounded_slab(m, (tx, 0.615, -0.24), (0.45, 0.39, 0.20), 0.032, 'enamel_white_porcelain', segs_corner=3, bevel_y=0.010)
+    rounded_slab(m, (tx, 0.825, -0.24), (0.48, 0.036, 0.225), 0.036, 'enamel_white_porcelain', segs_corner=3, bevel_y=0.010)
+    # Chrome Art Deco side flush lever + water supply valve
+    cyl(m, (tx - 0.225, 0.75, -0.18), (tx - 0.265, 0.75, -0.18), 0.010, 0.008, 8, 'polished_chrome')
+    box(m, (tx - 0.258, 0.75, -0.145), (0.012, 0.014, 0.075), 'polished_chrome')
+    cyl(m, (tx - 0.16, 0.18, -0.345), (tx - 0.16, 0.18, -0.27), 0.014, 0.010, 8, 'polished_chrome')
+    cyl(m, (tx - 0.16, 0.18, -0.28), (tx - 0.14, 0.43, -0.24), 0.006, 0.006, 6, 'polished_chrome')
+    # Wall-mounted Chrome Toilet Paper Holder & Roll (at x = -0.57, y = 0.68)
+    for px in (-0.62, -0.50):
+        cyl(m, (px, 0.68, -0.348), (px, 0.68, -0.27), 0.010, 0.008, 6, 'polished_chrome')
+    cyl(m, (-0.62, 0.68, -0.275), (-0.50, 0.68, -0.275), 0.006, 0.006, 6, 'polished_chrome')
+    lathe(m, [(0.052, 0.0), (0.052, 0.105)], 14, 'painted_cream_wood', at=(-0.612, 0.68, -0.275), axis=(1, 0, 0))
+
+    # 2. Petite Wall-Hung Molded Porcelain Handwash Basin (at x = +0.42, y = 0.74..0.88)
+    bx = 0.42
+    rounded_slab(m, (bx, 0.812, -0.295), (0.44, 0.106, 0.112), 0.018, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.008)
+    rounded_slab(m, (bx - 0.180, 0.812, -0.135), (0.080, 0.106, 0.245), 0.018, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.008)
+    rounded_slab(m, (bx + 0.180, 0.812, -0.135), (0.080, 0.106, 0.245), 0.018, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.008)
+    rounded_slab(m, (bx, 0.812, -0.042), (0.42, 0.106, 0.068), 0.020, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.008)
+    rounded_slab(m, (bx, 0.892, -0.335), (0.42, 0.060, 0.026), 0.010, 'enamel_white_porcelain', segs_corner=2, bevel_y=0.005)
+    hollow_oval_basin(m, (bx, 0.868, -0.14), rx_out=0.175, rz_out=0.120, depth=0.125, rim_w=0.025, paint='enamel_white_porcelain', segs=20)
+    curved_faucet(m, (bx, 0.865, -0.29), height=0.135, reach=0.11, paint='polished_chrome', dir_z=1.0, radius=0.008, cross_handles=False)
+    # Compact side lever & exposed chrome bottle P-trap + hand towel bar
+    cyl(m, (bx + 0.055, 0.865, -0.29), (bx + 0.055, 0.905, -0.29), 0.011, 0.009, 8, 'polished_chrome')
+    cyl(m, (bx, 0.60, -0.16), (bx, 0.75, -0.16), 0.014, 0.014, 8, 'polished_chrome')
+    lathe(m, [(0.026, 0.0), (0.028, 0.012), (0.028, 0.075), (0.018, 0.085)], 10, 'polished_chrome', at=(bx, 0.56, -0.16))
+    cyl(m, (bx, 0.62, -0.16), (bx, 0.62, -0.348), 0.014, 0.014, 8, 'polished_chrome')
+    # Petite chrome towel bar below basin
+    cyl(m, (bx - 0.16, 0.52, -0.28), (bx + 0.16, 0.52, -0.28), 0.007, 0.007, 6, 'polished_chrome')
+    for sx in (bx - 0.16, bx + 0.16):
+        cyl(m, (sx, 0.52, -0.348), (sx, 0.52, -0.28), 0.009, 0.007, 6, 'polished_chrome')
+
+
+def build_doelger_speakeasy_door(m):
+    """1940s Henry Doelger Solid 4-Panel Mahogany Entry Door (0.91 x 2.03 m) with Signature Ornate
+    Cast-Brass Speakeasy Peephole Grille (`speakeasy:brass`, matching ent_09!), Double Deadbolts,
+    Thumb-Latch Entry Grip (matching ent_10!), 3 Brass Butt Hinges & Brass Kickplate.
+    EXACT HINGE AT ORIGIN: hinge axis (0, y, 0), leaf extends along +X [0.00..0.91], Y [0.00..2.03],
+    exterior street face +Z, interior foyer face -Z."""
+    W, H, T = 0.91, 2.03, 0.048
+    # 1. Solid outer stiles & horizontal rails (genuine 4-panel rail-and-stile door joinery!)
+    stile = 0.115
+    box(m, (stile * 0.5, H * 0.5, 0.0), (stile, H, T), 'doelger_door_mahogany')               # hinge stile
+    box(m, (W - stile * 0.5, H * 0.5, 0.0), (stile, H, T), 'doelger_door_mahogany')           # latch stile
+    in_w = W - 2.0 * stile
+    box(m, (W * 0.5, 0.115, 0.0), (in_w, 0.23, T), 'doelger_door_mahogany')                   # bottom kick rail
+    box(m, (W * 0.5, 0.94, 0.0), (in_w, 0.16, T), 'doelger_door_mahogany')                    # lock mid-rail
+    box(m, (W * 0.5, H - 0.070, 0.0), (in_w, 0.14, T), 'doelger_door_mahogany')               # top rail
+    # Central vertical mullion dividing lower 2 panels & upper 2 panels (around speakeasy crest)
+    box(m, (W * 0.5, 0.545, 0.0), (0.095, 0.63, T), 'doelger_door_mahogany')                  # lower muntin
+    box(m, (W * 0.5, 1.455, 0.0), (0.145, 0.87, T), 'doelger_door_mahogany')                  # wide center speakeasy stile
+    # Four recessed beveled wood raised panels (visible on BOTH exterior +Z and interior -Z!)
+    panel_specs = [
+        (0.260, 0.545, 0.295, 0.63), (0.650, 0.545, 0.295, 0.63),  # lower left & right panels
+        (0.248, 1.455, 0.270, 0.87), (0.662, 1.455, 0.270, 0.87),  # upper left & right panels
+    ]
+    for (px, py, pw, ph) in panel_specs:
+        # Thin recessed panel tongue
+        box(m, (px, py, 0.0), (pw, ph, 0.020), 'doelger_door_mahogany')
+        # Beveled raised inner field on both faces
+        rounded_slab(m, (px, py, 0.0), (pw - 0.050, ph - 0.050, 0.036), 0.008, 'doelger_door_mahogany', segs_corner=1, bevel_y=0.004)
+        # Subtle mitered bolection trim moldings around panel recess
+        for fz in (-1.0, 1.0):
+            z_tr = fz * (T * 0.5 + 0.003)
+            box(m, (px, py + ph * 0.5 - 0.010, z_tr), (pw, 0.020, 0.008), 'doelger_door_mahogany')
+            box(m, (px, py - ph * 0.5 + 0.010, z_tr), (pw, 0.020, 0.008), 'doelger_door_mahogany')
+            box(m, (px - pw * 0.5 + 0.010, py, z_tr), (0.020, ph, 0.008), 'doelger_door_mahogany')
+            box(m, (px + pw * 0.5 - 0.010, py, z_tr), (0.020, ph, 0.008), 'doelger_door_mahogany')
+
+    # 2. Three Cast-Brass Butt Hinges along Exact Hinge Axis (x = 0.0, z = 0.0)
+    for hy in (0.24, 1.02, 1.80):
+        cyl(m, (0.0, hy - 0.048, -0.026), (0.0, hy + 0.048, -0.026), 0.008, 0.008, 8, 'cast_brass')
+        lathe(m, [(0.002, -0.010), (0.010, 0.0), (0.002, 0.010)], 8, 'cast_brass', at=(0.0, hy + 0.052, -0.026))
+        lathe(m, [(0.002, -0.010), (0.010, 0.0), (0.002, 0.010)], 8, 'cast_brass', at=(0.0, hy - 0.052, -0.026))
+        box(m, (0.018, hy, -0.024), (0.036, 0.092, 0.006), 'cast_brass')
+
+    # 3. Signature 1941 Henry Doelger Ornate Cast-Brass Speakeasy Peephole Grille (x = 0.455, y = 1.48 m!)
+    sx, sy = W * 0.5, 1.48
+    for fz in (1.0, -1.0):
+        zb = fz * (T * 0.5 + 0.004)
+        # Ornate baroque escutcheon backplate + scrolled top finial crest + scalloped lower apron (ent_09!)
+        rounded_slab(m, (sx, sy, zb), (0.118, 0.175, 0.008), 0.014, 'cast_brass', segs_corner=2, bevel_y=0.002)
+        # Baroque scrolled crown crest above peephole
+        lathe(m, [(0.018, 0.0), (0.022, 0.015), (0.012, 0.036), (0.003, 0.048)], 8, 'cast_brass', at=(sx, sy + 0.088, zb))
+        for ear in (-1.0, 1.0):
+            scroll_volute(m, sx + ear * 0.036, sy + 0.098, zb + fz * 0.003, 0.024, 0.022,
+                          0.2 if ear > 0 else PI - 0.2, PI * 1.45 if ear > 0 else -PI * 0.45, 0.006, 'cast_brass', segs=10)
+            # Scalloped bottom ear flourishes
+            lathe(m, [(0.020, 0.0), (0.020, 0.008)], 8, 'cast_brass', at=(sx + ear * 0.034, sy - 0.092, zb), axis=(0, 0, 1))
+        lathe(m, [(0.024, 0.0), (0.024, 0.008)], 8, 'cast_brass', at=(sx, sy - 0.098, zb), axis=(0, 0, 1))
+        if fz > 0:
+            # Exterior (+Z): recessed peephole cavity behind 3 vertical wrought-brass grille bars & crossbar!
+            box(m, (sx, sy, zb + 0.004), (0.072, 0.106, 0.006), 'oven_dark_cavity')
+            for bx in (-0.022, 0.0, 0.022):
+                cyl(m, (sx + bx, sy - 0.055, zb + 0.011), (sx + bx, sy + 0.055, zb + 0.011), 0.0045, 0.0045, 6, 'cast_brass')
+            cyl(m, (sx - 0.042, sy, zb + 0.011), (sx + 0.042, sy, zb + 0.011), 0.0045, 0.0045, 6, 'cast_brass')
+            # Outer beaded brass frame molding
+            for by in (sy - 0.058, sy + 0.058):
+                box(m, (sx, by, zb + 0.010), (0.092, 0.014, 0.012), 'cast_brass')
+            for bx in (sx - 0.041, sx + 0.041):
+                box(m, (bx, sy, zb + 0.010), (0.014, 0.128, 0.012), 'cast_brass')
+        else:
+            # Interior (-Z): hinged miniature brass flap door w/ raised wreath medallion & thumb-turn (ent_09!)
+            rounded_slab(m, (sx, sy, zb - 0.007), (0.078, 0.114, 0.010), 0.006, 'cast_brass', segs_corner=2, bevel_y=0.002)
+            scroll_volute(m, sx, sy - 0.012, zb - 0.013, 0.022, 0.022, 0.0, TAU, 0.004, 'cast_brass', segs=12)
+            # Twin side knuckle hinges + left thumb pull knob
+            for ky in (sy - 0.032, sy + 0.032):
+                cyl(m, (sx + 0.042, ky - 0.010, zb - 0.008), (sx + 0.042, ky + 0.010, zb - 0.008), 0.005, 0.005, 6, 'cast_brass')
+            lathe(m, [(0.008, 0.0), (0.005, 0.008), (0.009, 0.016), (0.004, 0.020)], 8, 'cast_brass', at=(sx - 0.028, sy, zb - 0.012), axis=(0, 0, -1))
+
+    # 4. Double Brass Deadbolt Cylinders & Sculpted Thumb-Latch Entry Grip (x = 0.835, matching ent_10!)
+    lx = W - 0.075
+    # Upper round deadbolt cylinder (y = 1.18) + interior thumb-turn
+    lathe(m, [(0.032, 0.0), (0.030, 0.014), (0.022, 0.020)], 12, 'cast_brass', at=(lx, 1.18, T * 0.5), axis=(0, 0, 1))
+    lathe(m, [(0.030, 0.0), (0.028, 0.012)], 12, 'cast_brass', at=(lx, 1.18, -T * 0.5), axis=(0, 0, -1))
+    box(m, (lx, 1.18, -T * 0.5 - 0.020), (0.010, 0.036, 0.016), 'cast_brass')
+    # Middle oval escutcheon deadbolt (y = 1.05, iconic 1941 Doelger twin-bolt look!)
+    lathe(m, [(0.028, 0.0), (0.026, 0.012), (0.020, 0.018)], 12, 'cast_brass', at=(lx, 1.05, T * 0.5), axis=(0, 0, 1), shape=lambda a: 1.0 + 0.25 * math.sin(a) ** 2)
+    lathe(m, [(0.028, 0.0), (0.026, 0.012)], 12, 'cast_brass', at=(lx, 1.05, -T * 0.5), axis=(0, 0, -1))
+    # Exterior vertical arched thumb-latch entry grip handle (y = 0.78..0.98)
+    rounded_slab(m, (lx, 0.90, T * 0.5 + 0.004), (0.058, 0.22, 0.008), 0.018, 'cast_brass', segs_corner=2, bevel_y=0.002)
+    tube_path(m, [
+        (lx, 0.81, T * 0.5 + 0.006), (lx, 0.83, T * 0.5 + 0.056), (lx, 0.90, T * 0.5 + 0.062),
+        (lx, 0.96, T * 0.5 + 0.052), (lx, 0.97, T * 0.5 + 0.006),
+    ], [0.009, 0.009, 0.011, 0.009, 0.009], 8, 'cast_brass')
+    # Interior lever handle (-Z, y = 0.92)
+    lathe(m, [(0.030, 0.0), (0.028, 0.012), (0.012, 0.038)], 10, 'cast_brass', at=(lx, 0.92, -T * 0.5), axis=(0, 0, -1))
+    tube_path(m, [(lx, 0.92, -T * 0.5 - 0.038), (lx - 0.06, 0.92, -T * 0.5 - 0.044), (lx - 0.115, 0.91, -T * 0.5 - 0.038)], [0.009, 0.009, 0.007], 8, 'cast_brass')
+    # Satin brass bottom kickplate on exterior street face (+Z)
+    box(m, (W * 0.5, 0.095, T * 0.5 + 0.003), (W - 0.04, 0.16, 0.005), 'cast_brass')
+
+
+def build_doelger_wrought_iron_gate(m):
+    """1940s SF Henry Doelger Arched Tunnel Wrought-Iron Security Gate (1.65 x 2.55 m):
+    forged perimeter & segmental arch crest, twin central meeting stiles, vertical pickets,
+    ornate C-scroll & S-scroll volutes, spear-tip finials (`iron:metallic`, r=0.34), brass deadbolt
+    & handle (`plaque:brass`), plus riveted vintage \"1849\" enameled house-number plaque (matching ent_02!).
+    EXACT HINGE AT ORIGIN: hinge axis (0, y, 0), extends along +X [0.00..1.65], Y [0.00..2.55], faces +Z."""
+    W = 1.65
+    Y_SPRING = 2.28
+    ARCH_RISE = 0.27  # peaks at exact 2.55 m at x = 0.825!
+
+    def arch_y(x):
+        u = max(0.0, min(1.0, x / W))
+        return Y_SPRING + ARCH_RISE * math.sin(u * PI)
+
+    # 1. Heavy Forged Outer Frame Stiles, Twin Center Meeting Stiles & Horizontal Cross-Rails
+    box(m, (0.022, Y_SPRING * 0.5, 0.0), (0.044, Y_SPRING, 0.042), 'wrought_iron_dark')      # hinge stile
+    box(m, (W - 0.022, Y_SPRING * 0.5, 0.0), (0.044, Y_SPRING, 0.042), 'wrought_iron_dark')  # latch stile
+    # Twin central meeting stiles (gives authentic 1941 Doelger double-panel gate look while rotating as 1 dynamic unit!)
+    box(m, (W * 0.5 - 0.020, (Y_SPRING + ARCH_RISE - 0.02) * 0.5, 0.0), (0.030, Y_SPRING + ARCH_RISE - 0.02, 0.036), 'wrought_iron_dark')
+    box(m, (W * 0.5 + 0.020, (Y_SPRING + ARCH_RISE - 0.02) * 0.5, 0.0), (0.030, Y_SPRING + ARCH_RISE - 0.02, 0.036), 'wrought_iron_dark')
+    # Bottom, mid-lock & upper transom horizontal forged rails
+    for ry in (0.10, 0.98, 2.02):
+        box(m, (W * 0.5, ry, 0.0), (W - 0.02, 0.034, 0.034), 'wrought_iron_dark')
+    # Solid lower kick panel bands (y = 0.02..0.10)
+    box(m, (W * 0.5, 0.05, 0.0), (W - 0.04, 0.07, 0.014), 'wrought_iron_dark')
+    # Graceful Segmental Arched Top Frame Bar following `arch_y(x)` from x = 0.01 to W - 0.01
+    arch_pts = [(0.02 + (W - 0.04) * i / 20.0, arch_y(0.02 + (W - 0.04) * i / 20.0), 0.0) for i in range(21)]
+    tube_path(m, arch_pts, [0.018] * len(arch_pts), 8, 'wrought_iron_dark')
+
+    # 2. Three Heavy Barrel Hinges along Exact Hinge Axis (x = 0.0, z = 0.0)
+    for hy in (0.28, 1.16, 2.04):
+        cyl(m, (0.0, hy - 0.055, 0.0), (0.0, hy + 0.055, 0.0), 0.014, 0.014, 8, 'wrought_iron_dark')
+
+    # 3. Vertical Wrought-Iron Pickets & Forged Spear-Tip Finials across Both Bays
+    picket_xs = [0.16, 0.30, 0.44, 0.58, 0.72, 0.93, 1.07, 1.21, 1.35, 1.49]
+    for idx, px in enumerate(picket_xs):
+        y_top = arch_y(px) - 0.012
+        cyl(m, (px, 0.10, 0.0), (px, y_top, 0.0), 0.0085, 0.0085, 6, 'wrought_iron_dark')
+        # Forged spear-tip crest ornaments rising gracefully inside the arched transom zone
+        if idx % 2 == 0:
+            lathe(m, [(0.007, 0.0), (0.019, 0.032), (0.004, 0.095)], 6, 'wrought_iron_dark', at=(px, 2.03, 0.0))
+
+    # 4. Ornate 1941 Henry Doelger C-Scroll & S-Scroll Wrought-Iron Volutes (matching ent_02!)
+    for bay_cx in (0.42, 1.23):
+        # Upper arched lunette paired facing C-scrolls (y = 2.04..2.38)
+        scroll_volute(m, bay_cx - 0.15, 2.18, 0.0, 0.125, 0.115, -0.3, PI * 1.45, 0.0075, 'wrought_iron_dark', segs=12, spiral=0.22)
+        scroll_volute(m, bay_cx + 0.15, 2.18, 0.0, 0.125, 0.115, PI + 0.3, -PI * 0.45, 0.0075, 'wrought_iron_dark', segs=12, spiral=0.22)
+        # Main upper panel sculpted diamond & opposing C-scroll filigree cartouche (y = 1.15..1.88)
+        scroll_volute(m, bay_cx - 0.14, 1.50, 0.0, 0.12, 0.18, -PI * 0.45, PI * 0.85, 0.0075, 'wrought_iron_dark', segs=12, spiral=0.18)
+        scroll_volute(m, bay_cx + 0.14, 1.50, 0.0, 0.12, 0.18, PI * 0.15, PI * 1.45, 0.0075, 'wrought_iron_dark', segs=12, spiral=0.18)
+        # Central elongated wrought-iron diamond medallion in each panel
+        diam = [(bay_cx, 1.24, 0.0), (bay_cx + 0.12, 1.50, 0.0), (bay_cx, 1.76, 0.0), (bay_cx - 0.12, 1.50, 0.0), (bay_cx, 1.24, 0.0)]
+        tube_path(m, diam, [0.0075] * len(diam), 6, 'wrought_iron_dark')
+        # Lower bay decorative opposing scrollwork (y = 0.24..0.82)
+        scroll_volute(m, bay_cx - 0.14, 0.54, 0.0, 0.12, 0.16, -PI * 0.35, PI * 1.05, 0.0075, 'wrought_iron_dark', segs=11, spiral=0.20)
+        scroll_volute(m, bay_cx + 0.14, 0.54, 0.0, 0.12, 0.16, PI * 0.0, PI * 1.35, 0.0075, 'wrought_iron_dark', segs=11, spiral=0.20)
+        # Small decorative central ring medallions
+        scroll_volute(m, bay_cx, 0.54, 0.0, 0.055, 0.055, 0.0, TAU, 0.007, 'wrought_iron_dark', segs=12)
+
+    # 5. Solid Forged Lockbox Plate, Brass Deadbolt Cylinders & Pull Handles (at latch edge x = 1.54 & center)
+    box(m, (W - 0.085, 1.02, 0.0), (0.12, 0.24, 0.044), 'wrought_iron_dark')
+    box(m, (W * 0.5, 1.02, 0.0), (0.09, 0.20, 0.040), 'wrought_iron_dark')
+    for fz in (1.0, -1.0):
+        lathe(m, [(0.024, 0.0), (0.022, 0.012)], 10, 'plaque_brass', at=(W - 0.085, 1.08, fz * 0.022), axis=(0, 0, fz))
+        tube_path(m, [
+            (W - 0.085, 0.93, fz * 0.022), (W - 0.085, 0.94, fz * 0.068),
+            (W - 0.085, 1.01, fz * 0.072), (W - 0.085, 1.02, fz * 0.022),
+        ], [0.0075, 0.0075, 0.0085, 0.0075], 6, 'plaque_brass')
+
+    # 6. Riveted Vintage "1849" House-Number Plaque mounted on right upper frieze (x = 1.23, y = 1.88, z = +0.022)
+    px_q, py_q = 1.23, 1.88
+    # Decorative cast-brass framed backing + clean non-overlapping brass crown crest + pastel-mint enameled "1849" plate
+    box(m, (px_q, py_q, 0.020), (0.31, 0.145, 0.016), 'plaque_brass')
+    box(m, (px_q, py_q + 0.082, 0.020), (0.115, 0.020, 0.014), 'plaque_brass')
+    box(m, (px_q, py_q, 0.029), (0.268, 0.106, 0.008), 'plaque_enamel_mint')
+
+
+def build_patio_lemon_cafe(m):
+    """Open-Air Center Patio Ensemble (1.56 x 1.72 x 1.24 m, fits 1.92 x 1.60 m `center_patio`):
+    California Meyer lemon tree w/ glossy foliage & 10 golden lemons in fired terracotta pot +
+    wrought-iron & honed-marble bistro café table w/ espresso cups and 2 scrolled bistro chairs.
+    Floor center (0, 0, 0); faces +Z."""
+    # 1. Fired California Terracotta Pot & Saucer with Meyer Lemon Tree (at x = -0.44, z = -0.22)
+    lx, lz = -0.44, -0.22
+    lathe(m, [(0.165, 0.0), (0.185, 0.014), (0.190, 0.042), (0.178, 0.045), (0.168, 0.018)], 18, 'terracotta_pot', at=(lx, 0.0, lz))
+    lathe(m, [
+        (0.145, 0.018), (0.162, 0.09), (0.195, 0.34), (0.214, 0.365),
+        (0.216, 0.430), (0.200, 0.438), (0.182, 0.425), (0.172, 0.365),
+    ], 18, 'terracotta_pot', at=(lx, 0.0, lz))
+    lathe(m, [(0.176, 0.0), (0.140, 0.024), (0.0, 0.036)], 12, 'soil_dark', at=(lx, 0.378, lz))
+
+    # Gnarled curving citrus trunk & 6 ascending branches
+    tube_path(m, [
+        (lx, 0.39, lz), (lx + 0.02, 0.66, lz + 0.015), (lx - 0.015, 0.94, lz - 0.015),
+        (lx + 0.01, 1.22, lz + 0.01), (lx - 0.005, 1.46, lz),
+    ], [0.030, 0.025, 0.021, 0.016, 0.010], 8, 'citrus_bark')
+    c_branches = [
+        [(lx + 0.01, 0.80, lz), (lx - 0.16, 1.04, lz + 0.12), (lx - 0.24, 1.22, lz + 0.18)],
+        [(lx - 0.01, 0.88, lz), (lx + 0.18, 1.12, lz - 0.10), (lx + 0.28, 1.28, lz - 0.16)],
+        [(lx + 0.01, 0.98, lz), (lx + 0.16, 1.24, lz + 0.18), (lx + 0.24, 1.42, lz + 0.24)],
+        [(lx - 0.01, 1.06, lz), (lx - 0.18, 1.32, lz - 0.15), (lx - 0.26, 1.50, lz - 0.20)],
+        [(lx + 0.01, 1.20, lz), (lx + 0.15, 1.46, lz + 0.04), (lx + 0.22, 1.62, lz + 0.06)],
+        [(lx, 1.34, lz), (lx - 0.08, 1.56, lz + 0.10), (lx + 0.04, 1.68, lz - 0.04)],
+    ]
+    for br in c_branches:
+        tube_path(m, br, [0.012, 0.008, 0.005], 6, 'citrus_bark')
+
+    # Airy glossy Meyer lemon leaf rosettes (double-sided 3mm manifold elliptical leaves!)
+    def add_citrus_spray(center, radius, seed_i):
+        cx, cy, cz = center
+        n_l = 8
+        for k in range(n_l):
+            ang = TAU * k / n_l + seed_i * 0.618 * TAU
+            elev = -0.28 + 0.90 * ((k * 5 + seed_i * 3) % 9) / 8.0
+            dv = Vector((math.cos(ang) * math.cos(elev), math.sin(elev), math.sin(ang) * math.cos(elev))).normalized()
+            sv = dv.cross(Vector((0, 1, 0)))
+            if sv.length < 0.05:
+                sv = Vector((1, 0, 0))
+            sv.normalize()
+            uv = sv.cross(dv).normalized()
+            L = radius * (0.85 + 0.30 * ((k + seed_i) % 3) / 2.0)
+            W_l = L * 0.44
+            p0 = Vector((cx, cy, cz)) + dv * (radius * 0.12)
+            p1 = p0 + dv * (L * 0.45) + sv * W_l + uv * (L * 0.07)
+            p2 = p0 + dv * L - uv * (L * 0.05)
+            p3 = p0 + dv * (L * 0.45) - sv * W_l + uv * (L * 0.07)
+            toff = uv * 0.0025
+            va, vb, vc, vd = m.vert(p0 + toff), m.vert(p1 + toff), m.vert(p2 + toff), m.vert(p3 + toff)
+            ba, bb, bc, bd = m.vert(p0 - toff), m.vert(p1 - toff), m.vert(p2 - toff), m.vert(p3 - toff)
+            m.face((va, vb, vc, vd), 'citrus_leaf')
+            m.face((bd, bc, bb, ba), 'citrus_leaf')
+
+    spray_sites = [
+        ((lx - 0.24, 1.22, lz + 0.18), 0.16), ((lx + 0.28, 1.28, lz - 0.16), 0.16),
+        ((lx + 0.24, 1.42, lz + 0.24), 0.16), ((lx - 0.26, 1.50, lz - 0.20), 0.16),
+        ((lx + 0.22, 1.62, lz + 0.06), 0.16), ((lx + 0.04, 1.66, lz - 0.04), 0.17),
+        ((lx - 0.14, 1.12, lz + 0.12), 0.15), ((lx + 0.14, 1.20, lz - 0.08), 0.15),
+        ((lx + 0.10, 1.38, lz + 0.16), 0.16), ((lx - 0.16, 1.42, lz - 0.12), 0.15),
+        ((lx - 0.04, 1.54, lz + 0.12), 0.16), ((lx + 0.08, 1.52, lz - 0.14), 0.15),
+        ((lx - 0.22, 1.38, lz + 0.02), 0.15), ((lx + 0.24, 1.46, lz - 0.02), 0.15),
+    ]
+    for idx, (pos, rad) in enumerate(spray_sites):
+        add_citrus_spray(pos, rad, idx + 1)
+
+    # 10 Bright Sculpted California Meyer Lemons hanging visibly from the citrus canopy!
+    lemon_sites = [
+        (lx - 0.21, 1.14, lz + 0.20), (lx + 0.25, 1.20, lz - 0.15),
+        (lx + 0.21, 1.35, lz + 0.25), (lx - 0.23, 1.42, lz - 0.19),
+        (lx + 0.18, 1.55, lz + 0.09), (lx - 0.06, 1.58, lz + 0.16),
+        (lx + 0.09, 1.45, lz - 0.18), (lx - 0.18, 1.30, lz - 0.05),
+        (lx + 0.14, 1.24, lz + 0.14), (lx - 0.02, 1.34, lz + 0.22),
+    ]
+    for (fx, fy, fz) in lemon_sites:
+        # Authentic pointed lemon ellipsoid profile (height 0.072 m, diameter 0.054 m)
+        lathe(m, [
+            (0.001, -0.036), (0.014, -0.028), (0.027, -0.010),
+            (0.028, 0.008), (0.018, 0.026), (0.005, 0.034), (0.001, 0.038),
+        ], 10, 'meyer_lemon', at=(fx, fy, fz))
+
+    # 2. Round Honed-Marble & Scrolled Wrought-Iron Bistro Café Table (at x = +0.26, z = +0.08)
+    tx, tz = 0.26, 0.08
+    lathe(m, [(0.315, 0.706), (0.322, 0.712), (0.322, 0.732), (0.312, 0.738)], 22, 'hearth_marble', at=(tx, 0.0, tz))
+    # Thin wrought-iron edge apron ring under marble top
+    lathe(m, [(0.324, 0.702), (0.324, 0.720)], 22, 'wrought_iron_dark', at=(tx, 0.0, tz), caps=(False, False))
+    # Central iron stem + 3 gracefully scrolled tripod legs
+    cyl(m, (tx, 0.14, tz), (tx, 0.706, tz), 0.018, 0.015, 10, 'wrought_iron_dark')
+    for k in range(3):
+        a = TAU * k / 3.0 + 0.3
+        ca, sa = math.cos(a), math.sin(a)
+        tube_path(m, [
+            (tx + 0.015 * ca, 0.28, tz + 0.015 * sa),
+            (tx + 0.14 * ca, 0.18, tz + 0.14 * sa),
+            (tx + 0.26 * ca, 0.05, tz + 0.26 * sa),
+            (tx + 0.29 * ca, 0.008, tz + 0.29 * sa),
+        ], [0.011, 0.010, 0.009, 0.009], 6, 'wrought_iron_dark')
+        # Upper brace strut under tabletop
+        cyl(m, (tx + 0.015 * ca, 0.56, tz + 0.015 * sa), (tx + 0.24 * ca, 0.702, tz + 0.24 * sa), 0.007, 0.007, 6, 'wrought_iron_dark')
+    # Two ceramic espresso cups & saucers on table
+    for (ex, ez) in [(tx - 0.12, tz + 0.10), (tx + 0.13, tz - 0.08)]:
+        lathe(m, [(0.048, 0.0), (0.062, 0.008), (0.054, 0.010), (0.0, 0.006)], 12, 'ceramic_cream', at=(ex, 0.738, ez))
+        lathe(m, [(0.024, 0.006), (0.032, 0.052), (0.028, 0.054), (0.022, 0.012)], 12, 'ceramic_terracotta', at=(ex, 0.738, ez))
+
+    # 3. Two Scrolled Wrought-Iron Bistro Chairs angled naturally toward the table
+    def add_bistro_chair(cx, cz, yaw_deg):
+        mk = m.mark()
+        # Four slender slightly splayed iron legs + circular seat ring + cross stretchers
+        for sx in (-0.17, 0.17):
+            cyl(m, (sx * 1.08, 0.0, 0.17), (sx, 0.43, 0.15), 0.008, 0.008, 6, 'wrought_iron_dark')
+            tube_path(m, [
+                (sx * 1.08, 0.0, -0.18), (sx, 0.43, -0.15), (sx * 1.02, 0.66, -0.18), (sx * 0.96, 0.84, -0.20),
+            ], [0.008, 0.008, 0.008, 0.0075], 6, 'wrought_iron_dark')
+        # Curved iron backrest top rail + central heart/C-scroll volutes
+        tube_path(m, [
+            (-0.165, 0.835, -0.20), (-0.08, 0.865, -0.21), (0.0, 0.875, -0.212),
+            (0.08, 0.865, -0.21), (0.165, 0.835, -0.20),
+        ], [0.0075] * 5, 6, 'wrought_iron_dark')
+        cyl(m, (-0.17, 0.56, -0.165), (0.17, 0.56, -0.165), 0.006, 0.006, 6, 'wrought_iron_dark')
+        scroll_volute(m, -0.065, 0.71, -0.19, 0.062, 0.095, -0.4, PI * 1.4, 0.006, 'wrought_iron_dark', segs=10, spiral=0.18)
+        scroll_volute(m,  0.065, 0.71, -0.19, 0.062, 0.095, PI + 0.4, -PI * 0.4, 0.006, 'wrought_iron_dark', segs=10, spiral=0.18)
+        # Round iron seat frame & plump flax-linen tie-on seat cushion
+        lathe(m, [(0.195, 0.422), (0.198, 0.436)], 16, 'wrought_iron_dark', at=(0.0, 0.0, 0.0))
+        cushion(m, (0.0, 0.452, 0.0), (0.37, 0.044, 0.36), 'linen_flax', crown=0.010, pinch=0.14, seed=41)
+        m.place(mk, at=(cx, 0.0, cz), q=Quaternion((0, 1, 0), math.radians(yaw_deg)))
+
+    add_bistro_chair(-0.08, 0.42, 132.0)
+    add_bistro_chair(0.58, -0.16, -62.0)
+
+
+def build_tandem_garage_laundry_bench(m):
+    """Tandem Garage Laundry & Woodworker's Bench Station (3.00 x 1.68 x 0.74 m):
+    side-by-side front-load Washer & Dryer w/ `porthole_glass:clear-glass` doors & `:chrome` rings under
+    solid Douglas fir folding counter + deep porcelain utility sink w/ `:chrome` faucet + heavy Douglas fir
+    workbench w/ cast-iron `vise:metallic`, tool pegboard & hanging chrome tools.
+    Floor center (0, 0, 0); back flush at z = -0.37; faces +Z."""
+    # 1. Side-by-Side Front-Load Washer (x = -1.14) & Dryer (x = -0.46), each 0.62 x 0.85 x 0.66 m
+    for idx, wx in enumerate((-1.14, -0.46)):
+        rounded_slab(m, (wx, 0.43, -0.02), (0.62, 0.85, 0.66), 0.020, 'enamel_appliance_cream', segs_corner=2, bevel_y=0.008)
+        # Control panel fascia band at top front (y = 0.72..0.84)
+        box(m, (wx, 0.78, 0.312), (0.58, 0.11, 0.014), 'enamel_appliance_cream')
+        # Chrome central cycle dial + status knob
+        lathe(m, [(0.028, 0.0), (0.026, 0.018), (0.022, 0.024)], 12, 'polished_chrome', at=(wx, 0.78, 0.318), axis=(0, 0, 1))
+        if idx == 0:
+            # Washer detergent pull drawer on top-left
+            rounded_slab(m, (wx - 0.18, 0.78, 0.318), (0.16, 0.075, 0.012), 0.006, 'enamel_appliance_cream', segs_corner=1, bevel_y=0.003)
+        # Sculpted Chrome Porthole Door Ring + Recessed Inner Drum + Transparent Curved Clear Glass (`porthole_glass:clear-glass`)
+        py = 0.44
+        lathe(m, [
+            (0.205, 0.0), (0.212, 0.016), (0.195, 0.032), (0.155, 0.032), (0.148, 0.012),
+        ], 20, 'polished_chrome', at=(wx, py, 0.310), axis=(0, 0, 1), caps=(False, False))
+        # Dark recessed stainless drum interior behind glass
+        lathe(m, [(0.146, 0.0), (0.146, 0.010)], 18, 'oven_dark_cavity', at=(wx, py, 0.304), axis=(0, 0, 1))
+        # Clear tinted glass porthole dome (`AlphaMode::Blend`, `F_GLASS`)
+        lathe(m, [(0.152, 0.0), (0.125, 0.020), (0.070, 0.032), (0.002, 0.035)], 16, 'porthole_clear_glass', at=(wx, py, 0.315), axis=(0, 0, 1), caps=(False, True))
+
+    # Continuous Douglas Fir Butcher-Block Folding Counter over W/D (x = -1.48..-0.12, y = 0.87..0.91)
+    rounded_slab(m, (-0.80, 0.892, -0.01), (1.36, 0.042, 0.70), 0.012, 'douglas_fir_bench', segs_corner=2, bevel_y=0.006)
+    # Woven laundry basket + detergent bottle on folding counter
+    lathe(m, [(0.14, 0.0), (0.185, 0.24), (0.192, 0.26), (0.175, 0.26), (0.132, 0.02)], 16, 'laundry_basket_weave', at=(-1.12, 0.913, 0.02))
+    rounded_slab(m, (-0.42, 1.035, -0.14), (0.14, 0.24, 0.10), 0.020, 'detergent_teal', segs_corner=2, bevel_y=0.008)
+    cyl(m, (-0.42, 1.155, -0.14), (-0.42, 1.195, -0.14), 0.022, 0.020, 8, 'enamel_appliance_cream')
+
+    # 2. Deep Utility Laundry Sink on Steel Legs (x = +0.18, width = 0.56 m)
+    ux = 0.18
+    for sx in (ux - 0.24, ux + 0.24):
+        for sz in (-0.28, 0.22):
+            cyl(m, (sx, 0.0, sz), (sx, 0.56, sz), 0.015, 0.015, 8, 'garage_vise_metal')
+    box(m, (ux, 0.22, -0.03), (0.50, 0.022, 0.50), 'plywood_shelf')
+    # Deep hollow rectangular laundry tub (`y = 0.56..0.89`) + high-arc chrome utility faucet
+    hollow_rect_basin(m, (ux, 0.89, -0.03), 0.56, 0.54, 0.33, 0.036, 'enamel_white_porcelain', divider=False)
+    curved_faucet(m, (ux, 0.89, -0.275), height=0.25, reach=0.18, paint='polished_chrome', dir_z=1.0, radius=0.009)
+    lathe(m, [(0.028, 0.0), (0.028, 0.005)], 10, 'polished_chrome', at=(ux, 0.598, -0.03))
+
+    # 3. Heavy 1940s Douglas Fir Garage Woodworker's Bench (x = +0.99, width = 1.02 m) + Pegboard & Vise!
+    bx = 0.99
+    # Four sturdy 4x4 Douglas fir timber legs + lower stretcher frame + plywood lower shelf
+    for sx in (bx - 0.45, bx + 0.45):
+        for sz in (-0.30, 0.28):
+            box(m, (sx, 0.43, sz), (0.075, 0.86, 0.075), 'douglas_fir_bench')
+    box(m, (bx, 0.22, -0.01), (0.94, 0.030, 0.60), 'plywood_shelf')
+    # Thick laminated butcher-block Douglas fir worktop (y = 0.85..0.915 m)
+    rounded_slab(m, (bx, 0.885, 0.0), (1.02, 0.064, 0.68), 0.012, 'douglas_fir_bench', segs_corner=2, bevel_y=0.008)
+    # Heavy Cast-Iron Bench Vise mounted at front-left corner (`vise:metallic`) + Chrome T-bar screw handle
+    vx, vz = bx - 0.36, 0.34
+    box(m, (vx, 0.925, vz - 0.04), (0.14, 0.095, 0.14), 'garage_vise_metal')
+    box(m, (vx, 0.94, vz + 0.04), (0.14, 0.085, 0.042), 'garage_vise_metal')
+    cyl(m, (vx, 0.92, vz + 0.05), (vx, 0.92, vz + 0.12), 0.014, 0.014, 8, 'polished_chrome')
+    cyl(m, (vx - 0.10, 0.92, vz + 0.115), (vx + 0.10, 0.92, vz + 0.115), 0.007, 0.007, 6, 'polished_chrome')
+    # Perforated Rear Tool Pegboard Backpanel (y = 0.91..1.66 m, z = -0.355) with Wooden Frame & Hanging Tools
+    box(m, (bx, 1.29, -0.355), (1.00, 0.74, 0.024), 'pegboard_tan')
+    for fy in (0.93, 1.655):
+        box(m, (bx, fy, -0.342), (1.02, 0.036, 0.042), 'douglas_fir_bench')
+    for fx in (bx - 0.49, bx + 0.49):
+        box(m, (fx, 1.29, -0.342), (0.036, 0.74, 0.042), 'douglas_fir_bench')
+    # Hanging Chrome Combination Wrenches (graduated set of 4)
+    for k, (wx_t, wlen) in enumerate([(bx - 0.32, 0.28), (bx - 0.24, 0.24), (bx - 0.16, 0.20), (bx - 0.09, 0.16)]):
+        box(m, (wx_t, 1.46 - wlen * 0.5, -0.328), (0.016, wlen, 0.007), 'polished_chrome')
+        lathe(m, [(0.018, 0.0), (0.018, 0.008)], 8, 'polished_chrome', at=(wx_t, 1.46, -0.328), axis=(0, 0, 1))
+    # Hanging Claw Hammer + Handsaw on right pegboard
+    cyl(m, (bx + 0.08, 1.18, -0.326), (bx + 0.08, 1.48, -0.326), 0.012, 0.014, 8, 'warm_oak')
+    box(m, (bx + 0.08, 1.49, -0.324), (0.11, 0.028, 0.024), 'garage_vise_metal')
+    box(m, (bx + 0.28, 1.26, -0.330), (0.08, 0.38, 0.005), 'polished_chrome')
+    rounded_slab(m, (bx + 0.29, 1.48, -0.326), (0.11, 0.10, 0.022), 0.016, 'warm_oak', segs_corner=2, bevel_y=0.004)
+    # Red steel hardware bin on benchtop
+    rounded_slab(m, (bx + 0.30, 0.985, -0.14), (0.28, 0.14, 0.18), 0.014, 'toolbox_red', segs_corner=2, bevel_y=0.004)
+
+
+def build_rear_wet_bar(m):
+    """Rear Garden Family Suite Mid-Century Walnut & Emerald-Zellige Wet Bar (2.20 x 2.16 x 1.18 m):
+    fluted walnut base cabinets w/ `:brass` pulls, cantilevered honed dark-granite bar top, recessed
+    hammered `:brass` prep bar sink & gooseneck faucet, emerald-sage zellige tile backsplash, two floating
+    walnut liquor shelves w/ wine bottles, brass shaker & `bar_glass:clear-glass` glassware, plus 2 walnut &
+    cognac-leather bar stools with `:brass` footrest rings.
+    Floor center (0, 0, 0); back flush at z = -0.59; stools extend to z = +0.59; faces +Z."""
+    # 1. Walnut Wet Bar Base Cabinet (x = -1.10..+1.10, z = -0.58..-0.02, y = 0..0.98 m)
+    box(m, (0.0, 0.045, -0.32), (2.14, 0.09, 0.48), 'walnut_wood')
+    # Split base cleanly under brass prep bar sink (x = -0.84..-0.36, z = -0.48..-0.14)
+    box(m, (-0.97, 0.52, -0.30), (0.26, 0.88, 0.54), 'walnut_wood')
+    box(m, (-0.60, 0.42, -0.30), (0.48, 0.68, 0.54), 'walnut_wood')
+    box(m, (0.37, 0.52, -0.30), (1.46, 0.88, 0.54), 'walnut_wood')
+    # Fluted walnut front paneling across the bar guest side (+Z = -0.02) with vertical brass accent pulls
+    for bx in (-0.82, -0.28, 0.28, 0.82):
+        box(m, (bx, 0.53, -0.018), (0.50, 0.84, 0.022), 'fluted_oak')
+    for px in (-0.54, 0.54):
+        cyl(m, (px, 0.62, 0.002), (px, 0.78, 0.002), 0.006, 0.006, 6, 'bar_brass')
+    # 2. Cantilevered Honed Dark-Granite Bar Countertop (y = 0.98..1.02 m, overhangs to z = +0.10!)
+    # Framed cleanly around recessed brass bar sink cutout (x = -0.80..-0.40, z = -0.46..-0.14)
+    rounded_slab(m, (-0.95, 1.00, -0.24), (0.30, 0.042, 0.68), 0.012, 'granite_counter_dark', segs_corner=2, bevel_y=0.006)
+    rounded_slab(m, (0.35, 1.00, -0.24), (1.50, 0.042, 0.68), 0.012, 'granite_counter_dark', segs_corner=2, bevel_y=0.006)
+    box(m, (-0.60, 1.00, -0.52), (0.42, 0.042, 0.12), 'granite_counter_dark')
+    box(m, (-0.60, 1.00, -0.02), (0.42, 0.042, 0.24), 'granite_counter_dark')
+    # Recessed Hammered Brass Prep Bar Sink (`bar_sink:brass`) + Slim Brass Gooseneck Faucet
+    hollow_rect_basin(m, (-0.60, 0.992, -0.30), 0.39, 0.31, 0.18, 0.012, 'bar_brass', divider=False)
+    lathe(m, [(0.026, 0.0), (0.026, 0.005)], 10, 'bar_brass', at=(-0.60, 0.826, -0.30))
+    curved_faucet(m, (-0.60, 1.020, -0.50), height=0.26, reach=0.16, paint='bar_brass', dir_z=1.0, radius=0.0085, cross_handles=False)
+    cyl(m, (-0.53, 1.020, -0.50), (-0.53, 1.065, -0.50), 0.010, 0.008, 8, 'bar_brass')
+
+    # 3. Glazed Emerald-Sage Zellige Backsplash Wall + Walnut Framing + Floating Glassware Shelves (y = 1.02..2.14)
+    box(m, (0.0, 1.58, -0.572), (2.16, 1.12, 0.032), 'emerald_zellige_tile')
+    for sx in (-1.09, 1.09):
+        box(m, (sx, 1.58, -0.555), (0.040, 1.14, 0.062), 'walnut_wood')
+    box(m, (0.0, 2.145, -0.555), (2.20, 0.036, 0.062), 'walnut_wood')
+    for sy in (1.44, 1.82):
+        rounded_slab(m, (0.0, sy, -0.43), (2.06, 0.034, 0.26), 0.008, 'walnut_wood', segs_corner=2, bevel_y=0.005)
+        for bx in (-0.82, 0.0, 0.82):
+            box(m, (bx, sy - 0.04, -0.52), (0.014, 0.055, 0.09), 'bar_brass')
+    # Stocked Upper Shelves: Emerald Wine Bottles, Brass Cocktail Shaker & Clear Crystal Glassware (`bar_glass:clear-glass`)
+    for (bx, by, bz) in [(-0.84, 1.457, -0.44), (-0.72, 1.457, -0.46), (-0.60, 1.457, -0.43), (0.68, 1.837, -0.45), (0.80, 1.837, -0.44)]:
+        lathe(m, [(0.036, 0.0), (0.038, 0.17), (0.015, 0.22), (0.014, 0.29), (0.016, 0.30)], 12, 'wine_bottle_green', at=(bx, by, bz))
+    # Brushed brass cocktail shaker on lower shelf
+    lathe(m, [(0.032, 0.0), (0.044, 0.14), (0.036, 0.18), (0.022, 0.21), (0.020, 0.235)], 12, 'bar_brass', at=(0.14, 1.457, -0.41))
+    # Clear crystal whiskey decanter & 4 stemmed coupe/rocks glasses (`AlphaMode::Blend`, `F_GLASS`!)
+    lathe(m, [(0.052, 0.0), (0.056, 0.13), (0.022, 0.16), (0.022, 0.21), (0.030, 0.23), (0.024, 0.25)], 14, 'bar_crystal_glass', at=(-0.10, 1.457, -0.42))
+    for gx in (0.36, 0.50, 0.64):
+        lathe(m, [(0.032, 0.0), (0.006, 0.010), (0.006, 0.085), (0.046, 0.108), (0.048, 0.142), (0.044, 0.142), (0.040, 0.106)], 12, 'bar_crystal_glass', at=(gx, 1.457, -0.40))
+    for gx in (-0.36, -0.22, -0.08):
+        lathe(m, [(0.032, 0.0), (0.036, 0.095), (0.033, 0.095), (0.029, 0.010)], 12, 'bar_crystal_glass', at=(gx, 1.837, -0.40))
+
+    # 4. Two Mid-Century Walnut & Cognac-Leather Counter Bar Stools tucked in front (`z = +0.34`)
+    for sx in (-0.42, 0.42):
+        mk = m.mark()
+        for lx in (-0.16, 0.16):
+            for lz in (-0.16, 0.16):
+                cyl(m, (lx * 1.24, 0.0, lz * 1.24), (lx * 0.92, 0.68, lz * 0.92), 0.013, 0.020, 8, 'walnut_wood')
+        # Circular brass footrest ring at y = 0.25 m
+        n_fr = 16
+        fr_pts = [(0.195 * math.cos(TAU * i / n_fr), 0.25, 0.195 * math.sin(TAU * i / n_fr)) for i in range(n_fr + 1)]
+        tube_path(m, fr_pts, [0.007] * len(fr_pts), 6, 'bar_brass')
+        # Plump cognac-leather bar seat + curved low lumbar backrest (facing bar `-Z`)
+        cushion(m, (0.0, 0.71, 0.0), (0.40, 0.075, 0.38), 'cognac_leather', crown=0.014, pinch=0.14, seed=55)
+        cushion(m, (0.0, 0.87, 0.16), (0.39, 0.16, 0.065), 'cognac_leather', crown=0.012, pinch=0.12, seed=56)
+        # Rear walnut backrest uprights
+        for lx in (-0.14, 0.14):
+            cyl(m, (lx, 0.68, 0.15), (lx, 0.87, 0.17), 0.012, 0.010, 6, 'walnut_wood')
+        m.place(mk, at=(sx, 0.0, 0.34))
+
+
+def build_bedroom_wardrobe_dresser(m):
+    """Mid-Century Solid Walnut 6-Drawer Double Dresser & Matching Walnut-Framed Beveled Wall Mirror
+    (`1.46 x 1.86 x 0.48 m`, for rear garden bedrooms `bed_left` & `bed_right`):
+    splayed tapered legs, 6 beveled drawers w/ `:brass` pulls, linen table lamp, travertine jewelry dish &
+    books, plus rounded-corner walnut-framed `mirror:chrome` wall mirror centered above.
+    Floor center (0, 0, 0); back flush at z = -0.24; faces +Z."""
+    # 1. Splayed Tapered Walnut Legs & Base Plinth Frame (0.16 m floor clearance)
+    for sx in (-0.62, 0.62):
+        for sz in (-0.17, 0.17):
+            cyl(m, (sx * 1.05, 0.0, sz * 1.12), (sx, 0.175, sz), 0.016, 0.025, 9, 'walnut_wood')
+    rounded_slab(m, (0.0, 0.185, 0.0), (1.44, 0.036, 0.46), 0.016, 'walnut_wood', segs_corner=2, bevel_y=0.006)
+    # 2. Chamfered Walnut 6-Drawer Carcass (y = 0.20..0.82 m)
+    box(m, (0.0, 0.505, -0.012), (1.42, 0.61, 0.44), 'walnut_wood')
+    rounded_slab(m, (0.0, 0.805, 0.0), (1.46, 0.032, 0.48), 0.018, 'walnut_wood', segs_corner=2, bevel_y=0.006)
+    # Six Individually Beveled Walnut Drawer Fronts (2 columns x 3 rows) w/ Sculpted Brass Bar Pulls (`pulls:brass`)
+    for col_x in (-0.345, 0.345):
+        for row_y in (0.315, 0.505, 0.695):
+            rounded_slab(m, (col_x, row_y, 0.220), (0.67, 0.172, 0.024), 0.008, 'walnut_wood', segs_corner=2, bevel_y=0.005)
+            # Twin slim mid-century brass bar pulls
+            cyl(m, (col_x - 0.10, row_y, 0.246), (col_x + 0.10, row_y, 0.246), 0.006, 0.006, 6, 'pulls_brass')
+            for px in (col_x - 0.08, col_x + 0.08):
+                cyl(m, (px, row_y, 0.228), (px, row_y, 0.246), 0.005, 0.005, 6, 'pulls_brass')
+
+    # 3. Styled Dresser Top: Ceramic & Linen Lamp + Travertine Catch-All Dish + Stacked Linen Books
+    lx, lz = 0.52, -0.02
+    lathe(m, [(0.062, 0.0), (0.095, 0.05), (0.102, 0.14), (0.072, 0.22), (0.032, 0.26)], 14, 'ceramic_cream', at=(lx, 0.821, lz))
+    cyl(m, (lx, 1.075, lz), (lx, 1.135, lz), 0.012, 0.012, 8, 'pulls_brass')
+    lathe(m, [
+        (0.160, 0.0), (0.162, 0.008), (0.138, 0.225), (0.132, 0.230), (0.128, 0.222), (0.152, 0.008),
+    ], 18, 'lamp_linen_shade', at=(lx, 1.08, lz), caps=(False, False))
+    lathe(m, [(0.085, 0.0), (0.105, 0.008), (0.108, 0.022), (0.098, 0.024), (0.092, 0.010), (0.0, 0.010)], 16, 'hearth_marble', at=(-0.10, 0.821, 0.04))
+    q_bk = Quaternion((0, 1, 0), math.radians(7.0))
+    box(m, (-0.48, 0.836, 0.02), (0.28, 0.028, 0.21), 'book_navy', q=q_bk)
+    box(m, (-0.47, 0.862, 0.02), (0.23, 0.024, 0.17), 'book_olive', q=Quaternion((0, 1, 0), math.radians(-5.0)))
+
+    # 4. Matching Rounded-Corner Walnut-Framed Beveled Wall Mirror (`mirror:chrome`, y = 0.98..1.86 m)
+    ym_c, zm0 = 1.42, -0.235
+    outer_pts = rounded_rect_pts(0.88, 0.86, 0.08, segs_corner=4)
+    inner_pts = rounded_rect_pts(0.79, 0.77, 0.055, segs_corner=4)
+    r_ob = [m.vert((px, ym_c + pz, zm0)) for (px, pz) in outer_pts]
+    r_of = [m.vert((px, ym_c + pz, zm0 + 0.040)) for (px, pz) in outer_pts]
+    r_if = [m.vert((px, ym_c + pz, zm0 + 0.040)) for (px, pz) in inner_pts]
+    r_ib = [m.vert((px, ym_c + pz, zm0 + 0.018)) for (px, pz) in inner_pts]
+    cm = (0.0, ym_c, zm0 + 0.02)
+    _bridge(m, [r_ob, r_of, r_if, r_ib], [cm] * 4, 'walnut_wood')
+    fi_gm = len(m.f)
+    m.face(r_ib, 'mirror_chrome')
+    m.orient_cap(fi_gm, (0, 0, 1))
+
+
 SPECS = {
     'sunset_fireplace_hero': dict(
         build=build_sunset_fireplace,
@@ -1398,6 +2728,148 @@ SPECS = {
         cc0_keys=['metal009', 'planks010', 'concrete042a', 'plaster02'],
         bevel=(0.003, 1),
         ao=0.34,
+    ),
+
+    # ---- 14 New 1940s SF Henry Doelger Master Blueprint Hero GLBs (Multi-Material 4K CC0 PBR) ----
+    'doelger_kitchen_u_counters_hero': dict(
+        build=build_doelger_kitchen_u_counters,
+        slot='kitchen_u_counters_sink_and_cabinets',
+        pivot='floor center (0, 0, 0); 2.90 x 2.24 x 1.66 m, patio-window sink wall flush at z=-0.83, faces +Z',
+        cc0_keys=['planks010', 'tiles', 'metal049a', 'metal029', 'plaster02'],
+        bevel=(0.003, 1),
+        ao=0.36,
+        multi_material=True,
+        max_tris=9500,
+    ),
+    'doelger_gas_range_hood_hero': dict(
+        build=build_doelger_gas_range_hood,
+        slot='kitchen_30in_gas_range_and_hood',
+        pivot='floor center (0, 0, 0); 0.76 x 2.24 x 0.66 m, back flush at z=-0.33, faces +Z',
+        cc0_keys=['metal049a', 'metal009', 'concrete042a', 'tiles'],
+        bevel=(0.003, 1),
+        ao=0.34,
+        multi_material=True,
+        max_tris=7500,
+    ),
+    'doelger_fridge_hero': dict(
+        build=build_doelger_fridge,
+        slot='kitchen_vintage_modern_refrigerator',
+        pivot='floor center (0, 0, 0); 0.80 x 1.82 x 0.68 m, back flush at z=-0.34, doors face +Z',
+        cc0_keys=['plaster02', 'metal049a', 'concrete042a'],
+        bevel=None,
+        ao=0.32,
+        multi_material=True,
+        max_tris=5500,
+    ),
+    'pullman_banquette_nook_hero': dict(
+        build=build_pullman_banquette_nook,
+        slot='nook_pullman_l_banquette_and_table',
+        pivot='floor center (0, 0, 0); 1.88 x 2.26 x 1.64 m (fits 1.96x1.72 m nook), back at z=-0.82, right at x=+0.94, open -X/+Z',
+        cc0_keys=['plaster02', 'fabric030', 'planks010', 'metal049a'],
+        bevel=None,
+        ao=0.36,
+        multi_material=True,
+        max_tris=7500,
+    ),
+    'split_bath_tub_alcove_hero': dict(
+        build=build_split_bath_tub_alcove,
+        slot='bath_main_5ft_tub_and_tile_alcove',
+        pivot='floor center (0, 0, 0); 1.52 x 1.34 x 0.78 m, back tile wall flush at z=-0.39, open tub apron faces +Z',
+        cc0_keys=['tiles', 'marble012', 'metal049a'],
+        bevel=(0.003, 1),
+        ao=0.36,
+        multi_material=True,
+        max_tris=7500,
+    ),
+    'split_bath_glass_shower_hero': dict(
+        build=build_split_bath_glass_shower,
+        slot='bath_main_walkin_glass_shower',
+        pivot='floor center (0, 0, 0); 0.90 x 2.15 x 0.90 m, tiled walls at z=-0.45 and x=-0.45, clear glass door faces +Z',
+        cc0_keys=['tiles', 'marble012', 'metal049a', 'plaster02'],
+        bevel=(0.003, 1),
+        ao=0.34,
+        multi_material=True,
+        max_tris=6500,
+    ),
+    'split_bath_vanity_mirror_hero': dict(
+        build=build_split_bath_vanity_mirror,
+        slot='bath_main_pedestal_vanity_oval_mirror',
+        pivot='floor center (0, 0, 0); 0.96 x 1.94 x 0.50 m, back flush at z=-0.25, faces +Z',
+        cc0_keys=['marble012', 'metal049a'],
+        bevel=None,
+        ao=0.32,
+        multi_material=True,
+        max_tris=6500,
+    ),
+    'split_bath_wc_hero': dict(
+        build=build_split_bath_wc,
+        slot='bath_wc_toilet_and_petite_basin',
+        pivot='floor center (0, 0, 0); 1.28 x 1.08 x 0.70 m, back flush at z=-0.35, faces +Z',
+        cc0_keys=['marble012', 'metal049a', 'plaster02'],
+        bevel=None,
+        ao=0.32,
+        multi_material=True,
+        max_tris=6500,
+    ),
+    'doelger_speakeasy_door_hero': dict(
+        build=build_doelger_speakeasy_door,
+        slot='entry_doelger_4panel_speakeasy_door',
+        pivot='hinge at origin (0, y, 0); leaf spans +X [0.00..0.91], Y [0.00..2.03], exterior speakeasy grille faces +Z',
+        cc0_keys=['planks010', 'metal029', 'metal009'],
+        bevel=(0.002, 1),
+        ao=0.28,
+        multi_material=True,
+        max_tris=9500,
+    ),
+    'doelger_wrought_iron_gate_hero': dict(
+        build=build_doelger_wrought_iron_gate,
+        slot='tunnel_arched_wrought_iron_security_gate',
+        pivot='hinge at origin (0, y, 0); arched double-panel leaf spans +X [0.00..1.65], Y [0.00..2.55], street face & 1849 plaque face +Z',
+        cc0_keys=['metal009', 'metal029', 'plaster02'],
+        bevel=None,
+        ao=0.26,
+        multi_material=True,
+        max_tris=12000,
+    ),
+    'patio_lemon_cafe_hero': dict(
+        build=build_patio_lemon_cafe,
+        slot='center_patio_meyer_lemon_and_bistro_set',
+        pivot='floor center (0, 0, 0); 1.56 x 1.72 x 1.24 m (fits 1.92x1.60 m center patio), faces +Z',
+        cc0_keys=['clay_tiles', 'planks010', 'leafy_grass', 'plaster02', 'marble012', 'metal009', 'fabric030', 'concrete042a'],
+        bevel=None,
+        ao=0.34,
+        multi_material=True,
+        max_tris=9500,
+    ),
+    'tandem_garage_laundry_bench_hero': dict(
+        build=build_tandem_garage_laundry_bench,
+        slot='garage_laundry_wd_sink_and_workbench',
+        pivot='floor center (0, 0, 0); 3.00 x 1.68 x 0.74 m, back wall flush at z=-0.37, faces +Z',
+        cc0_keys=['plaster02', 'planks010', 'marble012', 'metal049a', 'metal009', 'fabric030'],
+        bevel=(0.003, 1),
+        ao=0.34,
+        multi_material=True,
+        max_tris=10000,
+    ),
+    'rear_wet_bar_hero': dict(
+        build=build_rear_wet_bar,
+        slot='garden_family_walnut_wet_bar_and_stools',
+        pivot='floor center (0, 0, 0); 2.20 x 2.16 x 1.18 m, back tile wall flush at z=-0.59, stools extend to z=+0.59, faces +Z',
+        cc0_keys=['planks010', 'granite001b', 'tiles', 'metal029', 'fabric030', 'marble012'],
+        bevel=(0.003, 1),
+        ao=0.34,
+        multi_material=True,
+        max_tris=10000,
+    ),
+    'bedroom_wardrobe_dresser_hero': dict(
+        build=build_bedroom_wardrobe_dresser,
+        slot='bedroom_walnut_6drawer_dresser_and_mirror',
+        pivot='floor center (0, 0, 0); 1.46 x 1.86 x 0.48 m, back flush at z=-0.24, faces +Z',
+        cc0_keys=['planks010', 'metal029', 'metal049a', 'marble012', 'fabric030', 'plaster02'],
+        bevel=None,
+        ao=0.32,
+        multi_material=True,
+        max_tris=6500,
     ),
 }
 
@@ -1575,8 +3047,11 @@ def bake(obj, res, overhead, ao_dist):
 # ============================================================================ 4K CC0 PBR synthesis
 
 def _hash(ix, iy, iz, seed):
-    h = (ix.astype(np.uint64) * np.uint64(0x9E3779B1)) ^ (iy.astype(np.uint64) * np.uint64(0x85EBCA77)) \
-        ^ (iz.astype(np.uint64) * np.uint64(0xC2B2AE3D)) ^ np.uint64(seed)
+    ux = np.asarray(ix, dtype=np.int64).view(np.uint64)
+    uy = np.asarray(iy, dtype=np.int64).view(np.uint64)
+    uz = np.asarray(iz, dtype=np.int64).view(np.uint64)
+    h = (ux * np.uint64(0x9E3779B1)) ^ (uy * np.uint64(0x85EBCA77)) \
+        ^ (uz * np.uint64(0xC2B2AE3D)) ^ np.uint64(seed)
     h ^= h >> np.uint64(15)
     h *= np.uint64(0x2C1B3C6D)
     h ^= h >> np.uint64(12)
@@ -1709,12 +3184,124 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
             t_v = ss(0.25, 0.78, n1[s] * 0.65 + n2[s] * 0.35)
             c = dark_l * (1.0 - t_v)[:, None] + silver * t_v[:, None]
 
-        # 8. Soft architectural reflection gradient on brass-framed mantel mirror
+        # 8. Soft architectural reflection gradient on brass-framed mantel mirror & oval vanity mirror
         if p.get('mirror_grad'):
-            grad = ss(1.42, 2.30, y[s])
+            ymn = float(y[s].min()) if cnt > 0 else 1.0
+            ymx = float(y[s].max()) if cnt > 0 else 2.0
+            grad = ss(ymn, max(ymx, ymn + 0.05), y[s])
             warm_low = lin('#b9ae9c')
             sky_hi = lin('#d7dfe6')
             c = warm_low * (1.0 - grad)[:, None] + sky_hi * grad[:, None]
+
+        # 8b. Classic 1940s SF 4-inch (0.102 m) square glazed ceramic bath/kitchen wall & counter tile
+        if p.get('bath_tile_4in'):
+            px, py, pz = P_pos[s, 0], P_pos[s, 1], P_pos[s, 2]
+            nn_a = np.abs(Nn[s])
+            # Project onto dominant planar face (XZ on countertops, XY on back wall, YZ on side walls)
+            u_t = np.where(nn_a[:, 1] > 0.65, px, np.where(nn_a[:, 0] > 0.65, pz, px))
+            v_t = np.where(nn_a[:, 1] > 0.65, pz, py)
+            pitch = 0.102
+            tx = np.floor(u_t / pitch)
+            ty = np.floor(v_t / pitch)
+            fx = (u_t / pitch) - tx
+            fy = (v_t / pitch) - ty
+            grout = (fx < 0.036) | (fx > 0.964) | (fy < 0.036) | (fy > 0.964)
+            tile_h = _hash(tx, ty, np.zeros_like(tx), seed + 131)
+            c *= (0.94 + 0.11 * tile_h)[:, None]
+            c = np.where(grout[:, None], lin('#9a9285'), c)
+            r = np.where(grout, 0.86, np.clip(r + (tile_h - 0.5) * 0.06, 0.14, 0.30))
+            h += np.where(grout, -0.62, 0.14 * (n2[s] - 0.5))
+
+        # 8c. Classic 1940s SF 1-inch mosaic shower pan floor tile
+        if p.get('mosaic_hex'):
+            px, pz = P_pos[s, 0], P_pos[s, 2]
+            pitch = 0.032
+            tx = np.floor(px / pitch)
+            tz = np.floor(pz / pitch)
+            fx = (px / pitch) - tx
+            fz = (pz / pitch) - tz
+            grout = (fx < 0.09) | (fx > 0.91) | (fz < 0.09) | (fz > 0.91)
+            th = _hash(tx, tz, np.ones_like(tx), seed + 149)
+            c *= (0.90 + 0.18 * th)[:, None]
+            c = np.where(grout[:, None], lin('#74706a'), c)
+            r = np.where(grout, 0.88, 0.28 + 0.08 * th)
+            h += np.where(grout, -0.58, 0.10)
+
+        # 8d. Vintage 1941 Doelger enameled "1849" street-number plaque (matches ent_02!)
+        if p.get('plaque_1849'):
+            px, py = P_pos[s, 0], P_pos[s, 1]
+            u = (px - 1.0975) / 0.265
+            v = (py - 1.8275) / 0.105
+            in_inset = (u > 0.08) & (u < 0.92) & (v > 0.15) & (v < 0.85)
+            # Dark border frame around white porcelain numeral field
+            in_field = (u > 0.11) & (u < 0.89) & (v > 0.20) & (v < 0.80)
+            c = np.where(in_inset[:, None], lin('#262b2f'), c)
+            c = np.where(in_field[:, None], lin('#dcd8ce'), c)
+            # Crisp 5x7 bitmap digits for "1849"
+            glyphs = {
+                '1': ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+                '8': ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+                '4': ["10010", "10010", "10010", "11111", "00010", "00010", "00010"],
+                '9': ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+            }
+            ink = np.zeros(cnt, dtype=bool)
+            for idx_d, ch in enumerate("1849"):
+                du = (u - (0.15 + idx_d * 0.185)) / 0.145
+                dv = 1.0 - (v - 0.26) / 0.48
+                inside = (du >= 0.0) & (du < 1.0) & (dv >= 0.0) & (dv < 1.0)
+                if inside.any():
+                    gx = np.clip((du * 5.0).astype(np.int64), 0, 4)
+                    gy = np.clip((dv * 7.0).astype(np.int64), 0, 6)
+                    bm = np.array([[1 if ch_b == '1' else 0 for ch_b in row] for row in glyphs[ch]], dtype=np.int64)
+                    hit = np.zeros(cnt, dtype=bool)
+                    hit[inside] = bm[gy[inside], gx[inside]] == 1
+                    ink |= hit
+            c = np.where(ink[:, None], lin('#1d2024'), c)
+            r = np.where(in_field, 0.24, r)
+            h += np.where(ink, 0.35, np.where(in_field, 0.12, 0.0))
+
+        # 8e. Glossy deep-green California Meyer lemon foliage & dimpled citrus peel
+        if p.get('citrus_leaf'):
+            bright_l = lin('#57843d')
+            deep_l = lin('#25421f')
+            tv = ss(0.20, 0.80, n1[s] * 0.65 + n2[s] * 0.35)
+            c = deep_l * (1.0 - tv)[:, None] + bright_l * tv[:, None]
+            r = np.clip(0.32 + 0.12 * (1.0 - tv), 0.28, 0.48)
+
+        if p.get('lemon_peel'):
+            gold = lin('#ddb732')
+            warm = lin('#be9124')
+            tv = ss(0.20, 0.82, n1[s] * 0.55 + n2[s] * 0.45)
+            c = warm * (1.0 - tv)[:, None] + gold * tv[:, None]
+            h += 0.42 * (n2[s] - 0.5)
+
+        if p.get('terracotta'):
+            # Natural subtle mineral rim efflorescence near pot lip + clay warmth variation
+            clay_hi = lin('#bf724e')
+            clay_lo = lin('#8f492d')
+            tv = ss(0.25, 0.78, n1[s])
+            c = clay_lo * (1.0 - tv)[:, None] + clay_hi * tv[:, None]
+            rim_salt = ss(0.35, 0.43, y[s]) * ss(0.45, 0.80, n2[s]) * 0.22
+            c = c + (lin('#d4c4b2') - c) * rim_salt[:, None]
+
+        if p.get('brushed_x'):
+            streak = fbm(np.stack([P_pos[s, 0] * 6.0, P_pos[s, 1] * 85.0, P_pos[s, 2] * 6.0], axis=1), seed + 211, 2)
+            c *= (0.93 + 0.14 * streak)[:, None]
+            r = np.clip(r + (streak - 0.5) * 0.08, 0.18, 0.38)
+            h += 0.22 * (streak - 0.5)
+
+        if p.get('pegboard'):
+            px, py = P_pos[s, 0], P_pos[s, 1]
+            pitch = 0.032
+            fx = ((px / pitch) - np.floor(px / pitch)) - 0.5
+            fy = ((py / pitch) - np.floor(py / pitch)) - 0.5
+            hole = (fx * fx + fy * fy) < 0.028
+            c = np.where(hole[:, None], lin('#2b241c'), c)
+            h += np.where(hole, -0.75, 0.0)
+
+        if p.get('wood_panel'):
+            # Rich warm hand-rubbed mahogany/walnut sheen variation across door panels
+            c *= (0.90 + 0.20 * n1[s])[:, None]
 
         # 9. Gentle convex edge highlight (polished wood/brass edges)
         if p.get('wear'):
@@ -1725,6 +3312,9 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
 
         # 10. Rich Cycles baked AO crevice shading (gives genuine Cycles depth inside every seam!)
         c *= (0.54 + 0.46 * ao_local)[:, None]
+        # Keep dielectric linear albedos within natural measured physical bounds [0.03, 0.85]
+        if p['m'] < 0.1 and p.get('mat_slot') is None and pname not in ('firebox_soot',):
+            c = np.clip(c, 0.03, 0.85)
         col[s] = c
         rough[s] = r
         metal[s] = mt
@@ -1774,6 +3364,67 @@ def make_image(name, rgb8, res, colorspace):
     return img
 
 
+def _ensure_gltf_occlusion_group():
+    ng = bpy.data.node_groups.get('glTF Material Output')
+    if ng is None:
+        ng = bpy.data.node_groups.new('glTF Material Output', 'ShaderNodeTree')
+    if 'Occlusion' not in [s.name for s in ng.interface.items_tree]:
+        ng.interface.new_socket(name='Occlusion', in_out='INPUT', socket_type='NodeSocketFloat')
+    return ng
+
+
+def _build_pbr_material(mat_name, albedo_img, nrm_img, mr_img, is_metal):
+    mat = bpy.data.materials.new(mat_name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+
+    t0 = nt.nodes.new('ShaderNodeTexImage')
+    t0.image = albedo_img
+    nt.links.new(t0.outputs['Color'], bsdf.inputs['Base Color'])
+
+    t1 = nt.nodes.new('ShaderNodeTexImage')
+    t1.image = nrm_img
+    nm = nt.nodes.new('ShaderNodeNormalMap')
+    nm.inputs['Strength'].default_value = 0.85
+    nt.links.new(t1.outputs['Color'], nm.inputs['Color'])
+    nt.links.new(nm.outputs['Normal'], bsdf.inputs['Normal'])
+
+    t2 = nt.nodes.new('ShaderNodeTexImage')
+    t2.image = mr_img
+    sep = nt.nodes.new('ShaderNodeSeparateColor')
+    nt.links.new(t2.outputs['Color'], sep.inputs['Color'])
+    nt.links.new(sep.outputs['Green'], bsdf.inputs['Roughness'])
+    if is_metal:
+        nt.links.new(sep.outputs['Blue'], bsdf.inputs['Metallic'])
+    else:
+        bsdf.inputs['Metallic'].default_value = 0.0
+
+    # Wire ORM.Red -> glTF Material Output.Occlusion so Blender preserves Cycles AO in ORM.R!
+    gn = nt.nodes.new('ShaderNodeGroup')
+    gn.node_tree = _ensure_gltf_occlusion_group()
+    nt.links.new(sep.outputs['Red'], gn.inputs['Occlusion'])
+    return mat
+
+
+def _build_glass_material(mat_name, glass_spec):
+    mat = bpy.data.materials.new(mat_name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+    r, g, b, a = glass_spec['rgba']
+    bsdf.inputs['Base Color'].default_value = (r, g, b, 1.0)
+    bsdf.inputs['Roughness'].default_value = glass_spec['roughness']
+    bsdf.inputs['Metallic'].default_value = 0.0
+    bsdf.inputs['Alpha'].default_value = a
+    if hasattr(mat, 'surface_render_method'):
+        mat.surface_render_method = 'BLENDED'
+    if hasattr(mat, 'blend_method'):
+        mat.blend_method = 'BLEND'
+    mat.use_backface_culling = not glass_spec.get('double_sided', False)
+    return mat
+
+
 def assign_body_material(obj, albedo_img, nrm_img, mr_img):
     me = obj.data
     me.materials.clear()
@@ -1803,6 +3454,89 @@ def assign_body_material(obj, albedo_img, nrm_img, mr_img):
     me.materials.append(mat)
     if 'paint' in me.attributes:
         me.attributes.remove(me.attributes['paint'])
+
+
+def assign_multi_materials(obj, paints, albedo_img, nrm_img, mr_img):
+    """Split opaque object faces cleanly across dielectric `body` (metallicFactor=0.0) and
+    explicit bare-metal tagged glTF materials (`:brass`, `:chrome`, `:stainless`, `:metallic`,
+    metallicFactor=1.0), all sharing the same Cycles-baked 4K-CC0 PBR maps."""
+    me = obj.data
+    me.materials.clear()
+    attr = me.attributes['paint']
+    p_vals = [int(round(d.value)) for d in attr.data]
+
+    # Collect unique material slot names, keeping 'body' first whenever present
+    slot_for_p = []
+    for pname in paints:
+        slot_for_p.append(PAINTS[pname].get('mat_slot', 'body'))
+    used_slots = []
+    if 'body' in slot_for_p:
+        used_slots.append('body')
+    for sname in slot_for_p:
+        if sname not in used_slots:
+            used_slots.append(sname)
+
+    slot_idx = {}
+    for idx, sname in enumerate(used_slots):
+        is_metal = sname != 'body'
+        me.materials.append(_build_pbr_material(sname, albedo_img, nrm_img, mr_img, is_metal=is_metal))
+        slot_idx[sname] = idx
+
+    for poly, pi in zip(me.polygons, p_vals):
+        pi_clamped = max(0, min(len(slot_for_p) - 1, pi))
+        poly.material_index = slot_idx[slot_for_p[pi_clamped]]
+
+    if 'paint' in me.attributes:
+        me.attributes.remove(me.attributes['paint'])
+
+
+def split_glass_mesh(m):
+    """Separate glass faces (`PAINTS[p].get('glass')`) from opaque faces so Cycles AO bakes
+    zero dark shadow from transparent panes and 100% of UV0 texels serve opaque + metal surfaces."""
+    m_op = Mesh()
+    m_gl = Mesh()
+    vmap_op, vmap_gl = {}, {}
+
+    def copy_face(dst, vmap, fidx, paint):
+        new_f = []
+        for vi in fidx:
+            if vi not in vmap:
+                vmap[vi] = dst.vert(m.v[vi])
+            new_f.append(vmap[vi])
+        dst.face(new_f, paint)
+
+    for fidx, paint in zip(m.f, m.p):
+        if PAINTS[paint].get('glass'):
+            copy_face(m_gl, vmap_gl, fidx, paint)
+        else:
+            copy_face(m_op, vmap_op, fidx, paint)
+    return m_op, m_gl
+
+
+def append_glass_object(obj_main, m_glass, name):
+    """Build smooth-shaded, UV0-unwrapped `AlphaMode::Blend` glass mesh and join into `obj_main`."""
+    if not m_glass.f:
+        return
+    obj_g, g_paints = to_object(m_glass, f'{name}_glass')
+    unwrap(obj_g)
+    me_g = obj_g.data
+    me_g.materials.clear()
+    g_slots = []
+    for pname in g_paints:
+        sname = PAINTS[pname]['mat_slot']
+        if sname not in g_slots:
+            g_slots.append(sname)
+            me_g.materials.append(_build_glass_material(sname, PAINTS[pname]['glass']))
+    for poly, paint in zip(me_g.polygons, m_glass.p):
+        poly.material_index = g_slots.index(PAINTS[paint]['mat_slot'])
+    if 'paint' in me_g.attributes:
+        me_g.attributes.remove(me_g.attributes['paint'])
+
+    bpy.ops.object.select_all(action='DESELECT')
+    obj_main.select_set(True)
+    obj_g.select_set(True)
+    bpy.context.view_layer.objects.active = obj_main
+    bpy.ops.object.join()
 
 
 def export_glb(obj, path):
@@ -1873,16 +3607,189 @@ def read_glb(path):
             h, w = struct.unpack_from('>HH', b, i + 5)
         images.append({'mime': img.get('mimeType'), 'baseline': baseline, 'size': [w, h], 'bytes': len(b)})
     mats = [mt.get('name') for mt in js.get('materials', [])]
+    mat_details = []
+    for mt in js.get('materials', []):
+        pbr = mt.get('pbrMetallicRoughness', {})
+        mat_details.append({
+            'name': mt.get('name'),
+            'alphaMode': mt.get('alphaMode', 'OPAQUE'),
+            'metallicFactor': round(float(pbr.get('metallicFactor', 1.0)), 4),
+            'roughnessFactor': round(float(pbr.get('roughnessFactor', 1.0)), 4),
+            'hasBaseColor': 'baseColorTexture' in pbr,
+            'hasNormal': 'normalTexture' in mt,
+            'hasMetallicRoughness': 'metallicRoughnessTexture' in pbr,
+            'hasOcclusion': 'occlusionTexture' in mt,
+        })
     mat0 = js['materials'][0]
     has_maps = {
         'baseColor': 'baseColorTexture' in mat0.get('pbrMetallicRoughness', {}),
         'normal': 'normalTexture' in mat0,
         'metallicRoughness': 'metallicRoughnessTexture' in mat0.get('pbrMetallicRoughness', {}),
     }
+    assert all(math.isfinite(x) for x in mn + mx), f'{path}: non-finite bounds'
     return {
         'min': mn, 'max': mx, 'dims': [mx[i] - mn[i] for i in range(3)],
-        'triangles': tris, 'materials': mats, 'images': images, 'hasMaps': has_maps,
+        'triangles': tris, 'materials': mats, 'materialDetails': mat_details,
+        'images': images, 'hasMaps': has_maps,
     }
+
+
+DOELGER_14_NAMES = [
+    'doelger_kitchen_u_counters_hero',
+    'doelger_gas_range_hood_hero',
+    'doelger_fridge_hero',
+    'pullman_banquette_nook_hero',
+    'split_bath_tub_alcove_hero',
+    'split_bath_glass_shower_hero',
+    'split_bath_vanity_mirror_hero',
+    'split_bath_wc_hero',
+    'doelger_speakeasy_door_hero',
+    'doelger_wrought_iron_gate_hero',
+    'patio_lemon_cafe_hero',
+    'tandem_garage_laundry_bench_hero',
+    'rear_wet_bar_hero',
+    'bedroom_wardrobe_dresser_hero',
+]
+
+
+def _render_single_tile(glb_path, out_png, tile_w=600, tile_h=450, yaw_deg=-26.0, elev_deg=18.0,
+                        crop_box=None, samples=20):
+    """Render one hero GLB tightly framed in a bright Cycles studio bay for contact-sheet audit."""
+    reset()
+    sc = bpy.context.scene
+    sc.render.engine = 'CYCLES'
+    sc.cycles.device = 'CPU'
+    sc.cycles.samples = samples
+    sc.cycles.use_denoising = True
+    sc.render.resolution_x = tile_w
+    sc.render.resolution_y = tile_h
+    sc.view_settings.view_transform = 'AgX'
+
+    # Bright studio daylight environment + warm key + cool fill so glass, brass, chrome & tiles shine
+    w = bpy.data.worlds.new('studio')
+    sc.world = w
+    w.use_nodes = True
+    bg = w.node_tree.nodes['Background']
+    bg.inputs['Color'].default_value = (0.86, 0.89, 0.94, 1.0)
+    bg.inputs['Strength'].default_value = 0.85
+
+    before = set(bpy.context.scene.objects)
+    bpy.ops.import_scene.gltf(filepath=glb_path)
+    added = [o for o in bpy.context.scene.objects if o not in before and o.type == 'MESH']
+    pts = []
+    for o in added:
+        for co in o.bound_box:
+            pts.append(o.matrix_world @ Vector(co))
+    mn = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+    mx = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+
+    # Neutral warm studio cyclorama floor placed flush at asset's minimum Z (Blender Z-up)
+    bpy.ops.mesh.primitive_plane_add(size=18, location=(0.5 * (mn.x + mx.x), 0.5 * (mn.y + mx.y), mn.z - 0.002))
+    fl = bpy.context.active_object
+    mf = bpy.data.materials.new('studio_floor')
+    mf.use_nodes = True
+    mf.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (0.58, 0.54, 0.48, 1.0)
+    mf.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value = 0.45
+    fl.data.materials.append(mf)
+
+    if crop_box is not None:
+        center = Vector(crop_box[0])
+        radius = float(crop_box[1])
+    else:
+        center = (mn + mx) * 0.5
+        ext = mx - mn
+        radius = max(ext.x, ext.y, ext.z) * 0.62
+
+    # Key area light (warm sun front-right) + rim fill (cool sky front-left)
+    bpy.ops.object.light_add(type='AREA', location=(center.x + radius * 2.2, center.y - radius * 2.4, center.z + radius * 2.1))
+    key = bpy.context.active_object
+    key.data.energy = 320.0 * max(radius, 0.6) ** 2
+    key.data.size = max(radius * 1.4, 1.0)
+    key.data.color = (1.0, 0.94, 0.85)
+    key.rotation_euler = (center - key.location).to_track_quat('-Z', 'Y').to_euler()
+
+    bpy.ops.object.light_add(type='AREA', location=(center.x - radius * 2.4, center.y - radius * 1.6, center.z + radius * 1.4))
+    fill = bpy.context.active_object
+    fill.data.energy = 140.0 * max(radius, 0.6) ** 2
+    fill.data.size = max(radius * 1.6, 1.0)
+    fill.data.color = (0.84, 0.92, 1.0)
+    fill.rotation_euler = (center - fill.location).to_track_quat('-Z', 'Y').to_euler()
+
+    # glTF +Z front becomes Blender -Y after glTF import; yaw_deg=0 views straight from -Y!
+    dist = radius * 2.65
+    az = math.radians(yaw_deg)
+    el = math.radians(elev_deg)
+    cam_pos = center + Vector((
+        dist * math.cos(el) * math.sin(az),
+        -dist * math.cos(el) * math.cos(az),
+        dist * math.sin(el),
+    ))
+    bpy.ops.object.camera_add(location=cam_pos)
+    cam = bpy.context.active_object
+    cam.data.lens = 45.0
+    cam.rotation_euler = (center - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    sc.camera = cam
+    sc.render.filepath = out_png
+    bpy.ops.render.render(write_still=True)
+
+
+def render_doelger_studio_sheet(out_png):
+    """Render a crisp 4x4 (2400x1800) Cycles studio contact sheet of all 14 new Doelger hero GLBs
+    plus 2 close-up macro detail tiles (cast-brass speakeasy grille & scrolled iron 1849 plaque)."""
+    tile_w, tile_h = 600, 450
+    cols, rows = 4, 4
+    tmp_dir = bpy.app.tempdir
+
+    # Optimal 3/4 camera angles per hero (glTF +Z -> Blender -Y; +yaw looks from front-right, -yaw front-left)
+    tile_specs = [
+        ('doelger_kitchen_u_counters_hero',   26.0, 22.0, None),
+        ('doelger_gas_range_hood_hero',      -22.0, 14.0, None),
+        ('doelger_fridge_hero',               26.0, 14.0, None),
+        ('pullman_banquette_nook_hero',      -34.0, 22.0, None),
+        ('split_bath_tub_alcove_hero',       -24.0, 24.0, None),
+        ('split_bath_glass_shower_hero',      32.0, 18.0, None),
+        ('split_bath_vanity_mirror_hero',    -20.0, 14.0, None),
+        ('split_bath_wc_hero',                20.0, 18.0, None),
+        ('doelger_speakeasy_door_hero',       18.0, 10.0, None),
+        ('doelger_wrought_iron_gate_hero',   -16.0, 10.0, None),
+        ('patio_lemon_cafe_hero',            -28.0, 20.0, None),
+        ('tandem_garage_laundry_bench_hero', -20.0, 18.0, None),
+        ('rear_wet_bar_hero',                 24.0, 18.0, None),
+        ('bedroom_wardrobe_dresser_hero',    -22.0, 14.0, None),
+        # Macro close-ups (Blender Z-up: glTF (x,y,z) -> Blender (x, -z, y))
+        ('doelger_speakeasy_door_hero',       14.0,  6.0, ((0.52, -0.02, 1.38), 0.34)),
+        ('doelger_wrought_iron_gate_hero',    10.0,  4.0, ((1.15, -0.02, 1.88), 0.42)),
+    ]
+
+    canvas = np.full((rows * tile_h, cols * tile_w, 4), 1.0, dtype=np.float32)
+    # Subtle studio grid separator color
+    canvas[:, :, :3] = 0.14
+    for idx, (name, yaw_d, el_d, crop) in enumerate(tile_specs):
+        glb = os.path.join(OUT_DIR, f'{name}.glb')
+        if not os.path.isfile(glb):
+            continue
+        t_png = os.path.join(tmp_dir, f'tile_{idx:02d}.png')
+        _render_single_tile(glb, t_png, tile_w=tile_w, tile_h=tile_h, yaw_deg=yaw_d, elev_deg=el_d, crop_box=crop)
+        im = bpy.data.images.load(t_png, check_existing=False)
+        px = np.empty(tile_w * tile_h * 4, dtype=np.float32)
+        im.pixels.foreach_get(px)
+        bpy.data.images.remove(im)
+        arr = px.reshape(tile_h, tile_w, 4)  # Blender image bottom-up!
+        r = idx // cols
+        c = idx % cols
+        # Place top row at highest Y in Blender bottom-up image coordinates
+        y0 = (rows - 1 - r) * tile_h
+        x0 = c * tile_w
+        # 2px dark frame border between tiles
+        canvas[y0 + 2:y0 + tile_h - 2, x0 + 2:x0 + tile_w - 2, :] = arr[2:tile_h - 2, 2:tile_w - 2, :]
+
+    reset()
+    out_im = bpy.data.images.new('doelger_sheet', cols * tile_w, rows * tile_h, alpha=False)
+    out_im.pixels.foreach_set(canvas.ravel())
+    out_im.filepath_raw = out_png
+    out_im.file_format = 'PNG'
+    out_im.save()
+    bpy.data.images.remove(out_im)
 
 
 def render_studio_sheet(names, out_png):
@@ -1965,7 +3872,14 @@ def build_hero(name, spec, cc0_root):
     m = Mesh()
     spec['build'](m)
     res = spec.get('atlas', ATLAS_PX)
-    obj, paints = to_object(m, name)
+    multi = bool(spec.get('multi_material', False))
+
+    if multi:
+        m_op, m_gl = split_glass_mesh(m)
+        obj, paints = to_object(m_op, name)
+    else:
+        m_gl = Mesh()
+        obj, paints = to_object(m, name)
 
     if spec.get('bevel'):
         w, seg = spec['bevel']
@@ -1992,16 +3906,40 @@ def build_hero(name, spec, cc0_root):
     ], axis=1).astype(np.uint8)
     mr_img = make_image(f'{name}-orm', mr8, res, 'Non-Color')
 
-    assign_body_material(obj, albedo_img, nrm_img, mr_img)
+    if multi:
+        assign_multi_materials(obj, paints, albedo_img, nrm_img, mr_img)
+        append_glass_object(obj, m_gl, name)
+    else:
+        assign_body_material(obj, albedo_img, nrm_img, mr_img)
+
     out_path = os.path.join(OUT_DIR, f'{name}.glb')
     export_glb(obj, out_path)
 
     info = read_glb(out_path)
     raw = open(out_path, 'rb').read()
-    assert info['materials'][0] == 'body', f'{name}: first material {info["materials"][0]}'
     assert all(im['baseline'] and im['mime'] == 'image/jpeg' for im in info['images']), f'{name}: images {info["images"]}'
     assert all(info['hasMaps'].values()), f'{name}: missing PBR maps {info["hasMaps"]}'
-    assert info['triangles'] <= 4500, f'{name}: {info["triangles"]} tris exceeds interior hero budget'
+    max_tris = spec.get('max_tris', 4500)
+    assert info['triangles'] <= max_tris, f'{name}: {info["triangles"]} tris exceeds budget {max_tris}'
+    if multi:
+        for md in info['materialDetails']:
+            mn_s = md['name']
+            if mn_s == 'body':
+                assert md['metallicFactor'] == 0.0, f'{name}: dielectric body metallicFactor={md["metallicFactor"]}'
+                assert md['hasBaseColor'] and md['hasNormal'] and md['hasMetallicRoughness'], f'{name}: body missing maps'
+            elif mn_s.endswith(':clear-glass'):
+                assert md['alphaMode'] == 'BLEND', f'{name}: {mn_s} must be AlphaMode::Blend'
+                assert 0.04 <= md['roughnessFactor'] <= 0.14, f'{name}: {mn_s} roughness={md["roughnessFactor"]}'
+                assert md['metallicFactor'] == 0.0, f'{name}: {mn_s} metallicFactor={md["metallicFactor"]}'
+            elif mn_s.endswith(':frosted-glass'):
+                assert md['alphaMode'] == 'BLEND', f'{name}: {mn_s} must be AlphaMode::Blend'
+                assert 0.25 <= md['roughnessFactor'] <= 0.55, f'{name}: {mn_s} roughness={md["roughnessFactor"]}'
+                assert md['metallicFactor'] == 0.0, f'{name}: {mn_s} metallicFactor={md["metallicFactor"]}'
+            elif any(mn_s.endswith(sfx) for sfx in (':brass', ':chrome', ':stainless', ':metallic')):
+                assert md['metallicFactor'] == 1.0, f'{name}: bare metal {mn_s} metallicFactor={md["metallicFactor"]}'
+                assert md['hasBaseColor'] and md['hasNormal'] and md['hasMetallicRoughness'], f'{name}: {mn_s} missing maps'
+    else:
+        assert info['materials'][0] == 'body', f'{name}: first material {info["materials"][0]}'
 
     cc0_sources = [get_cc0_set(cc0_root, k)['meta'] for k in spec['cc0_keys']]
     row = {
@@ -2027,19 +3965,23 @@ def build_hero(name, spec, cc0_root):
             'license': 'CC0-1.0 textures / authored geometry for this repository',
         },
     }
-    print(f'BUILT {name}: {info["triangles"]} tris, {len(raw)//1024} KB, dims={[round(d,2) for d in info["dims"]]}', flush=True)
+    print(f'BUILT {name}: {info["triangles"]} tris, {len(raw)//1024} KB, dims={[round(d,2) for d in info["dims"]]}, mats={info["materials"]}', flush=True)
     return row
 
 
 def main():
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     renders_dir = None
+    doelger_sheet = False
     want = []
     i = 0
     while i < len(argv):
         if argv[i] == '--renders' and i + 1 < len(argv):
             renders_dir = argv[i + 1]
             i += 2
+        elif argv[i] == '--doelger-sheet':
+            doelger_sheet = True
+            i += 1
         else:
             want.append(argv[i])
             i += 1
@@ -2061,9 +4003,10 @@ def main():
         'note': (
             'San Francisco Outer Sunset stucco-row house F_UV0_MAPS interior hero GLBs built '
             'deterministically by scripts/blender-buildings/build_sunset_interior_heroes.py from '
-            'verified 4K CC0-1.0 PBR sources and Cycles AO/bevel bakes. Frame: glTF Y-up, single '
-            '`body` material carrying 1024x1024 baseline-JPEG albedo, tangent-space normal, and '
-            'ORM (R=AO, G=roughness, B=metalness) maps.'
+            'verified 4K CC0-1.0 PBR sources and Cycles AO/bevel bakes. Frame: glTF Y-up, dielectric '
+            '`body` + tagged bare-metal (`:brass`, `:chrome`, `:stainless`, `:metallic`) 1024x1024 '
+            'baseline-JPEG PBR atlases (albedo, tangent-space normal, ORM [R=AO, G=roughness, B=metalness]) '
+            'and AlphaMode::Blend glazing (`:clear-glass`, `:frosted-glass`) for global F_GLASS Fresnel.'
         ),
         'assets': dict(sorted(existing.items())),
     }
@@ -2074,9 +4017,14 @@ def main():
 
     if renders_dir:
         os.makedirs(renders_dir, exist_ok=True)
-        sheet_path = os.path.join(renders_dir, 'sunset_interior_heroes_studio.png')
-        render_studio_sheet(list(SPECS.keys()), sheet_path)
-        print(f'RENDERED {sheet_path}', flush=True)
+        if doelger_sheet or any(n in DOELGER_14_NAMES for n in names):
+            sheet_path = os.path.join(renders_dir, 'doelger_14_heroes_studio.png')
+            render_doelger_studio_sheet(sheet_path)
+            print(f'RENDERED {sheet_path}', flush=True)
+        else:
+            sheet_path = os.path.join(renders_dir, 'sunset_interior_heroes_studio.png')
+            render_studio_sheet(list(SPECS.keys()), sheet_path)
+            print(f'RENDERED {sheet_path}', flush=True)
 
 
 if __name__ == '__main__':
