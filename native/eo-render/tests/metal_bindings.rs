@@ -21,7 +21,7 @@ fn resource_order_offsets_and_sizes_reach_all_three_stages() {
 @group(1) @binding(3) var t2: texture_2d<f32>;
 @group(1) @binding(4) var s2: sampler;
 @group(1) @binding(5) var<storage, read> b: array<u32>;
-@group(1) @binding(6) var<storage, read_write> result: vec4<u32>;
+@group(1) @binding(6) var<storage, read_write> result: array<vec4<u32>>;
 
 fn pick(t: texture_2d<f32>, s: sampler) -> u32 {
     return u32(round(textureSampleLevel(t, s, vec2(1.25, 0.5), 0.0).r * 255.0));
@@ -39,7 +39,7 @@ struct VOut {
     return VOut(vec4(p[i], 0.0, 1.0), values());
 }
 @fragment fn fs(v: VOut) -> @location(0) vec4<u32> { return v.signal + values(); }
-@compute @workgroup_size(1) fn cs() { result = values(); }
+@compute @workgroup_size(1) fn cs() { result[arrayLength(&a) - 2u] = values(); }
 "#.into()),
     });
     let format = wgpu::TextureFormat::Rgba8Uint;
@@ -61,7 +61,7 @@ struct VOut {
         label: None, contents: bytemuck::cast_slice(&numbers), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM,
     });
     let result = d.create_buffer(&wgpu::BufferDescriptor {
-        label: None, size: 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        label: None, size: 32, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
     });
     let desc = wgpu::TextureDescriptor {
         label: None, size: wgpu::Extent3d { width: 2, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
@@ -72,7 +72,7 @@ struct VOut {
     });
     let clamp = d.create_sampler(&Default::default());
     let repeat = d.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: wgpu::AddressMode::Repeat, ..Default::default() });
-    let groups = |g0, g1, writes| {
+    let groups = |g0, g1, writes, a_bytes| {
         use wgpu::{BindGroupEntry as Entry, BindingResource::{Buffer, Sampler, TextureView}, BufferBinding};
         let slice = |offset, size| Buffer(BufferBinding { buffer: &data, offset, size: wgpu::BufferSize::new(size) });
         let first = [
@@ -81,7 +81,7 @@ struct VOut {
             Entry { binding: 2, resource: Sampler(&clamp) },
         ];
         let second = [
-            Entry { binding: 0, resource: slice(256, 8) },
+            Entry { binding: 0, resource: slice(256, a_bytes) },
             Entry { binding: 1, resource: TextureView(&views[1]) },
             Entry { binding: 2, resource: Sampler(&repeat) },
             Entry { binding: 3, resource: TextureView(&views[2]) },
@@ -92,8 +92,12 @@ struct VOut {
         (d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &g0, entries: &first }),
          d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &g1, entries: &second[..if writes { 7 } else { 6 }] }))
     };
-    let (r0, r1) = groups(render.get_bind_group_layout(0), render.get_bind_group_layout(1), false);
-    let (c0, c1) = groups(compute.get_bind_group_layout(0), compute.get_bind_group_layout(1), true);
+    let (r0, r1) = groups(render.get_bind_group_layout(0), render.get_bind_group_layout(1), false, 8);
+    let (c0, c1) = groups(compute.get_bind_group_layout(0), compute.get_bind_group_layout(1), true, 8);
+    let (_, longer) = groups(compute.get_bind_group_layout(0), compute.get_bind_group_layout(1), true, 12);
+    let dispatch = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, contents: bytemuck::cast_slice(&[1u32; 3]), usage: wgpu::BufferUsages::INDIRECT,
+    });
     let target = d.create_texture(&wgpu::TextureDescriptor { format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, ..desc });
     let view = target.create_view(&Default::default());
     // The native Metal blit uses the supplied row pitch directly. Give the
@@ -102,7 +106,7 @@ struct VOut {
     let staging = |size| d.create_buffer(&wgpu::BufferDescriptor {
         label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
     });
-    let read = staging(16);
+    let read = staging(32);
     let pixels = staging(u64::from(row));
     let mut enc = d.create_command_encoder(&Default::default());
     {
@@ -121,8 +125,12 @@ struct VOut {
         pass.set_bind_group(0, &c0, &[]);
         pass.set_bind_group(1, &c1, &[]);
         pass.dispatch_workgroups(1, 1, 1);
+        // Only the bound range changes. The very next indirect dispatch
+        // must observe the new length and write to the second result.
+        pass.set_bind_group(1, &longer, &[]);
+        pass.dispatch_workgroups_indirect(&dispatch, 0);
     }
-    enc.copy_buffer_to_buffer(&result, 0, &read, 0, 16);
+    enc.copy_buffer_to_buffer(&result, 0, &read, 0, 32);
     enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
         buffer: &pixels, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(1) }
     }, target.size());
@@ -132,6 +140,8 @@ struct VOut {
     // stage reads the same word offsets and sees lengths two and three.
     let expected = [7 + 11, 19 + 29 + 2 + 3, 37, 47];
     assert_eq!(&bytes[..16], bytemuck::cast_slice::<u32, u8>(&expected));
+    let second = [7 + 11, 19 + 29 + 3 + 3, 37, 47];
+    assert_eq!(&bytes[16..32], bytemuck::cast_slice::<u32, u8>(&second));
     let rendered = read_mapped(&ctx, &pixels).unwrap();
     for pixel in rendered[..8].chunks_exact(4) {
         assert_eq!(pixel, expected.map(|v| (v * 2) as u8));

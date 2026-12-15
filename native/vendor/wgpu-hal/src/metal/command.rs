@@ -39,6 +39,7 @@ impl Default for super::CommandState {
             raw_primitive_type: MTLPrimitiveType::Point,
             index: None,
             stage_infos: Default::default(),
+            sizes_dirty: Default::default(),
             storage_buffer_length_map: Default::default(),
             vertex_buffer_size_map: Default::default(),
             immediates: Vec::new(),
@@ -463,15 +464,14 @@ impl super::CommandEncoder {
                 }
             }
         }
-        if changes_sizes_buffer {
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(encoder.stage(), &mut self.temp.binding_sizes)
-            {
-                let bytes_ptr = NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap();
-                let length = sizes.len() * WORD_SIZE;
-                let index = index as _;
-                encoder.set_bytes(bytes_ptr, length, index);
+        if changes_sizes_buffer && self.state.stage_infos[stage].sizes_slot.is_some() {
+            let dirty = &mut self.state.sizes_dirty;
+            match encoder {
+                Encoder::Vertex(_) => dirty.vs = true,
+                Encoder::Fragment(_) => dirty.fs = true,
+                Encoder::Task(_) => dirty.ts = true,
+                Encoder::Mesh(_) => dirty.ms = true,
+                Encoder::Compute(_) => dirty.cs = true,
             }
         }
         let first = index_base.samplers as usize;
@@ -485,11 +485,45 @@ impl super::CommandEncoder {
             resource_indices.textures as usize,
         );
     }
+
+    // A pipeline switch, several bind groups and vertex stream changes
+    // can all precede one draw. Only the final table for each stage is
+    // visible to the GPU. Never carry pending writes across a pipeline
+    // change, which can change both the slot and the layout of the table.
+    fn flush_render_sizes(&mut self) {
+        let dirty = core::mem::take(&mut self.state.sizes_dirty);
+        if !(dirty.vs || dirty.fs || dirty.ts || dirty.ms) {
+            return;
+        }
+        let render = self.state.render.as_ref().unwrap();
+        let mut write = |encoder| self.state.write_sizes(encoder, &mut self.temp.binding_sizes);
+        if dirty.vs {
+            write(Encoder::Vertex(render));
+        }
+        if dirty.fs {
+            write(Encoder::Fragment(render));
+        }
+        if dirty.ts {
+            write(Encoder::Task(render));
+        }
+        if dirty.ms {
+            write(Encoder::Mesh(render));
+        }
+    }
+
+    fn flush_compute_sizes(&mut self) {
+        if core::mem::take(&mut self.state.sizes_dirty.cs) {
+            let compute = self.state.compute.as_ref().unwrap();
+            self.state.write_sizes(Encoder::Compute(compute), &mut self.temp.binding_sizes);
+        }
+    }
+
 }
 
 impl super::CommandState {
     fn reset(&mut self) {
         self.storage_buffer_length_map.clear();
+        self.sizes_dirty = Default::default();
         self.vertex_buffer_size_map.clear();
         self.stage_infos.vs.clear();
         self.stage_infos.fs.clear();
@@ -499,13 +533,9 @@ impl super::CommandState {
         self.immediates.clear();
     }
 
-    fn make_sizes_buffer_update<'a>(
-        &self,
-        stage: naga::ShaderStage,
-        result_sizes: &'a mut Vec<u32>,
-    ) -> Option<(u32, &'a [u32])> {
-        let stage_info = &self.stage_infos[stage];
-        let slot = stage_info.sizes_slot?;
+    fn write_sizes(&self, encoder: Encoder<'_>, result_sizes: &mut Vec<u32>) {
+        let stage_info = &self.stage_infos[encoder.stage()];
+        let Some(slot) = stage_info.sizes_slot else { return };
 
         result_sizes.clear();
         result_sizes.extend(stage_info.sized_bindings.iter().map(|(br, array_idx)| {
@@ -525,9 +555,8 @@ impl super::CommandState {
         }));
 
         if !result_sizes.is_empty() {
-            Some((slot as _, result_sizes))
-        } else {
-            None
+            let bytes = NonNull::new(result_sizes.as_ptr().cast_mut().cast()).unwrap();
+            encoder.set_bytes(bytes, result_sizes.len() * WORD_SIZE, slot as _);
         }
     }
 }
@@ -1367,34 +1396,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             );
         }
 
-        if pipeline.vs_info.is_some() {
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(naga::ShaderStage::Vertex, &mut self.temp.binding_sizes)
-            {
-                unsafe {
-                    encoder.setVertexBytes_length_atIndex(
-                        NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                        sizes.len() * WORD_SIZE,
-                        index as _,
-                    )
-                };
-            }
-        }
-        if pipeline.fs_info.is_some() {
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(naga::ShaderStage::Fragment, &mut self.temp.binding_sizes)
-            {
-                unsafe {
-                    encoder.setFragmentBytes_length_atIndex(
-                        NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                        sizes.len() * WORD_SIZE,
-                        index as _,
-                    )
-                };
-            }
-        }
+        self.state.sizes_dirty = self.state.stage_infos.map_ref(|info| info.sizes_slot.is_some());
         if let Some(ts_info) = &pipeline.ts_info {
             // update the threadgroup memory sizes
             while self.state.stage_infos.ms.work_group_memory_sizes.len()
@@ -1416,37 +1418,6 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     *cur_size = size;
                     unsafe { encoder.setObjectThreadgroupMemoryLength_atIndex(size as _, index) };
                 }
-            }
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(naga::ShaderStage::Task, &mut self.temp.binding_sizes)
-            {
-                unsafe {
-                    encoder.setObjectBytes_length_atIndex(
-                        NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                        sizes.len() * WORD_SIZE,
-                        index as _,
-                    )
-                };
-            }
-        }
-        if let Some(_ms_info) = &pipeline.ms_info {
-            // So there isn't an equivalent to
-            // https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setthreadgroupmemorylength(_:offset:index:)
-            // for mesh shaders. This is probably because the CPU has less control over the dispatch sizes and such. Interestingly
-            // it also affects mesh shaders without task/object shaders, even though none of compute, task or fragment shaders
-            // behave this way.
-            if let Some((index, sizes)) = self
-                .state
-                .make_sizes_buffer_update(naga::ShaderStage::Mesh, &mut self.temp.binding_sizes)
-            {
-                unsafe {
-                    encoder.setMeshBytes_length_atIndex(
-                        NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                        sizes.len() * WORD_SIZE,
-                        index as _,
-                    )
-                };
             }
         }
     }
@@ -1490,18 +1461,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             self.state.vertex_buffer_size_map.remove(&buffer_index);
         }
 
-        if let Some((index, sizes)) = self
-            .state
-            .make_sizes_buffer_update(naga::ShaderStage::Vertex, &mut self.temp.binding_sizes)
-        {
-            unsafe {
-                encoder.setVertexBytes_length_atIndex(
-                    NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                    sizes.len() * WORD_SIZE,
-                    index as _,
-                )
-            };
-        }
+        self.state.sizes_dirty.vs = self.state.stage_infos.vs.sizes_slot.is_some();
     }
 
     unsafe fn set_viewport(&mut self, rect: &crate::Rect<f32>, depth_range: Range<f32>) {
@@ -1547,6 +1507,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         first_instance: u32,
         instance_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         if first_instance != 0 {
             unsafe {
@@ -1586,6 +1547,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         first_instance: u32,
         instance_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
         let offset = (index.offset + index.stride * first_index as wgt::BufferAddress) as usize;
@@ -1632,6 +1594,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         group_count_y: u32,
         group_count_z: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let size = MTLSize {
             width: group_count_x as usize,
@@ -1651,6 +1614,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         mut offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         for _ in 0..draw_count {
             unsafe {
@@ -1670,6 +1634,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         mut offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
         for _ in 0..draw_count {
@@ -1693,6 +1658,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         mut offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
+        self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         for _ in 0..draw_count {
             unsafe {
@@ -1826,18 +1792,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let encoder = self.state.compute.as_ref().unwrap();
         encoder.setComputePipelineState(&pipeline.raw);
 
-        if let Some((index, sizes)) = self
-            .state
-            .make_sizes_buffer_update(naga::ShaderStage::Compute, &mut self.temp.binding_sizes)
-        {
-            unsafe {
-                encoder.setBytes_length_atIndex(
-                    NonNull::new(sizes.as_ptr().cast_mut().cast()).unwrap(),
-                    sizes.len() * WORD_SIZE,
-                    index as _,
-                )
-            };
-        }
+        self.state.sizes_dirty.cs = self.state.stage_infos.cs.sizes_slot.is_some();
 
         // update the threadgroup memory sizes
         for (i, current_size) in self
@@ -1862,6 +1817,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 
     unsafe fn dispatch_workgroups(&mut self, count: [u32; 3]) {
+        self.flush_compute_sizes();
         if count[0] > 0 && count[1] > 0 && count[2] > 0 {
             let encoder = self.state.compute.as_ref().unwrap();
             let raw_count = MTLSize {
@@ -1881,6 +1837,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         buffer: &super::Buffer,
         offset: wgt::BufferAddress,
     ) {
+        self.flush_compute_sizes();
         let encoder = self.state.compute.as_ref().unwrap();
         unsafe {
             encoder
