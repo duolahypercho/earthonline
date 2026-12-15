@@ -8,10 +8,11 @@ Each span must descend, stay below 20 degrees, and turn by less than
 6 degrees into the next 100 mm span. Positions are in metres.
 """
 
-import numpy as np
 import json
 import struct
 from pathlib import Path
+
+import numpy as np
 
 rows = []
 turns = []
@@ -22,14 +23,14 @@ paths = [
     for vehicle in catalog["vehicles"].values()
     for item in vehicle["lods"]
 ]
-assert len(set(paths)) == 12
+assert len(paths) == len(set(paths)) == 15
 for f in sorted(paths):
     b = f.read_bytes()
     end = 20 + struct.unpack_from("<I", b, 12)[0]
     d = json.loads(b[20:end])
     buf = b[end + 8 :]
 
-    def load(i):
+    def load(i, d=d, buf=buf):
         a = d["accessors"][i]
         v = d["bufferViews"][a["bufferView"]]
         return np.frombuffer(
