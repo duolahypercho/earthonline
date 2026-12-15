@@ -205,7 +205,7 @@ const rt_in_var = 5;
 fn lk_smooth(a: f32, b: f32, x: f32) -> f32 { return smoothstep(a,b,x); }
 fn lk_lobe_support(a: f32,b: f32) -> f32 { return 1.-abs(a-b); }
 fn rt_direction_ratio(a: vec2f) -> f32 { return a.x/max(1.e-6,a.y); }
-fn rt_guide(c: vec4f, n: vec3f) -> f32 { return c.y + n.y * c.w; }
+fn rt_guide(c: vec4f, sky_luma: f32) -> f32 { return c.y + sky_luma * c.w; }
 fn load_input(slot:i32, q:vec2i, level:i32) -> vec4f {
     let t = f32((q.x * 17 + q.y * 31) % 113) / 113.;
     let n = normalize(vec3f((t - 0.5) * 0.3, 0., 1.));

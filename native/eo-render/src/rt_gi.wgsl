@@ -62,13 +62,16 @@ struct RtTrace {
 
 // The stage's own targets (group 2; rt_gi.rs makes one layout a stage with
 // only the bindings its entry point reads): trace 4 5; temporal 0 1 2 3 8, 4 5;
-// a-trous 0 1 2, 4 6 7.
+// a-trous 0 1 2, 4 6 7. Temporal writes the per-frame sky term at 11,
+// and the filter reads it at 12 in every pass.
 @group(2) @binding(0) var rt_in_a: texture_2d<f32>;
 @group(2) @binding(1) var rt_in_b: texture_2d<f32>;
 @group(2) @binding(2) var rt_in_c: texture_2d<f32>;
 @group(2) @binding(3) var rt_in_d: texture_2d<f32>;
 @group(2) @binding(4) var rt_out_a: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(5) var rt_out_b: texture_storage_2d<rgba32float, write>;
+@group(2) @binding(11) var rt_out_sky: texture_storage_2d<r32float, write>;
+@group(2) @binding(12) var rt_in_sky: texture_2d<f32>;
 // sf:SURFACE_LIGHTING-
 @group(2) @binding(6) var rt_out_c: texture_storage_2d<r32float, write>;
 // sf:SURFACE_LIGHTING+
@@ -279,10 +282,10 @@ fn rt_sample_guided(n: vec3<f32>, g_alpha: vec4<f32>, u: vec2<f32>, u_sel: f32) 
 }
 // st:end
 
-// The filter's guide: the irradiance a texel's (irradiance, open share) stands
-// for at normal n, the environment's share at the painted-facade class.
-fn rt_guide(v: vec4<f32>, n: vec3<f32>) -> f32 {
-    return lk_luma(v.rgb) + v.a * lk_luma(rt_sh(n) * (look.ambient.w * look.env_class.x));
+// The irradiance and open share change with each pass. The normal and
+// painted-facade sky term stay fixed for the entire frame.
+fn rt_guide(v: vec4<f32>, sky_luma: f32) -> f32 {
+    return lk_luma(v.rgb) + v.a * sky_luma;
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +440,7 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (g.w < 0.0) {
         textureStore(rt_out_a, hp, vec4<f32>(0.0));
         textureStore(rt_out_b, hp, vec4<f32>(0.0));
+        textureStore(rt_out_sky, hp, vec4f(0.));
         return;
     }
 // sf:SURFACE_LIGHTING+
@@ -591,7 +595,9 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(rt_out_c, hp, vec4f(moment, 0., 0.));
     empty_frames += 0.5 * finish;
 // sf:end
-    let gs = rt_guide(cur, g.xyz);
+    let sky_luma = lk_luma(rt_sh(g.xyz) * (look.ambient.w * look.env_class.x));
+    textureStore(rt_out_sky, hp, vec4f(sky_luma));
+    let gs = rt_guide(cur, sky_luma);
     textureStore(rt_out_a, hp, mix(hist, cur, 1.0 / n));
     textureStore(rt_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / n), empty_frames));
 }
@@ -627,7 +633,7 @@ var<workgroup> rt_filter_tile: array<RtFilterSample, 144>;
 fn rt_filter_sample(q: vec2i) -> RtFilterSample {
     let g = textureLoad(rt_in_b, q, 0);
     let c = textureLoad(rt_in_a, q, 0);
-    return RtFilterSample(g, c, vec4f(rt_ray_rel(q, g.w), rt_guide(c, g.xyz)));
+    return RtFilterSample(g, c, vec4f(rt_ray_rel(q, g.w), rt_guide(c, textureLoad(rt_in_sky, q, 0).x)));
 }
 
 fn rt_filter_origin(group: vec2u, stride: u32) -> vec2i {
@@ -708,7 +714,7 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             n0 = m.x;
         }
     }
-    let i0 = rt_guide(c0, g0.xyz);
+    let i0 = rt_guide(c0, textureLoad(rt_in_sky, hp, 0).x);
     let sd = sqrt(var3 / 9.0) / (1.0 + f32(rt_step.z));
     let young = 1.0 - lk_smooth(1.0, 6.0, n0);
 // st:SCREEN_TRACE+
@@ -767,7 +773,7 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:TRANSPORT_FAST-
             let pq = rt_ray_rel(q, gq.w);
             let cq = textureLoad(rt_in_a, q, 0);
-            let iq = rt_guide(cq, gq.xyz);
+            let iq = rt_guide(cq, textureLoad(rt_in_sky, q, 0).x);
 // sf:end
             let dist = abs(dot(pq - p0, g0.xyz));
             let wp = exp(-dist / tol_eff);
