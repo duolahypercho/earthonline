@@ -925,9 +925,9 @@ impl Palette {
             vault_tan: srgb_hex(0xbfa282),
             plaster_putty: srgb_hex(0xa89c92),
             fanlight_cream: srgb_hex(0xcfc5b2),
-            bridge_soffit: srgb_hex(0xd6c3a4),
-            // Delicate industrial silver-grey steel roof trusses matching Real 4K Vlog #02 (`#7d7973`)
-            truss_steel: srgb_hex(0x7d7973),
+            bridge_soffit: srgb_hex(0xdab888),
+            // Matte-satin painted architectural silver-grey structural roof steel (`#9b9892`, matching Real Vlog #02/#04)
+            truss_steel: srgb_hex(0x9b9892),
             gate_gunmetal: srgb_hex(0x2a2521),
             gate_lattice: srgb_hex(0x1f1b18),
             frame_gunmetal: srgb_hex(0x24251b),
@@ -938,7 +938,8 @@ impl Palette {
             sign_bronze: srgb_hex(0x322c27),
             handrail_oak: srgb_hex(0xcfa576),
             honey_oak: srgb_hex(0x8c5420),
-            oak_door_2f: srgb_hex(0x96673a),
+            // Rich desaturated dark heritage walnut-bronze for 2F portico doors & vestibules (ZERO orange slats!)
+            oak_door_2f: srgb_hex(0x523b29),
             light_oak_slat: srgb_hex(0xbd7a40),
             walnut: srgb_hex(0x643818),
             barrel_oak: srgb_hex(0x825026),
@@ -1262,7 +1263,7 @@ fn build_1f_nave_arcades(b: &mut Buckets, f: &Frame, p: &Palette) {
                     let collar_c = f.at(upier, v_globe, 3.32);
                     let collar_prof = [[0.056, collar_c[1]], [0.068, collar_c[1] + 0.035], [0.052, collar_c[1] + 0.055]];
                     smooth_lathe(&mut b.brass, collar_c[0], collar_c[2], &collar_prof, 8, p.brass);
-                    smooth_milk_dome(&mut b.pendant, f.at(upier, v_globe, 3.49), 0.125, 0.135, 10, 5, p.milk_glass_core, p.milk_glass_surround);
+                    smooth_milk_dome(&mut b.pendant, f.at(upier, v_globe, 3.49), 0.125, 0.135, 8, 4, p.milk_glass_core, p.milk_glass_surround);
                 }
             }
         }
@@ -1685,41 +1686,27 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         f.dir(-1.0, 0.0, 0.0),
     );
 
-    // Unified wall-to-wall warm architectural bronze-pewter structural ceiling beams + recessed plaster
-    // coffer trim across the Central Crossing (refined lighter profile avoiding harsh black grid stripes!).
-    let cross_girder_col = scale_rgb(p.truss_steel, 1.48);
-    let cross_stiff_col = scale_rgb(p.truss_steel, 1.28);
+    // Warm sculpted Beaux-Arts coffered plaster ceiling beams across the Central Crossing (matching Real
+    // Vlog #11's warm golden-buff painted concrete/plaster coffered ceiling instead of harsh black steel stripes!).
+    let cross_beam_col = scale_rgb(p.bridge_soffit, 0.85);
+    let cross_trim_col = scale_rgb(p.bridge_soffit, 0.94);
     for gi in (CROSS_BAY_START + 1)..CROSS_BAY_END {
         let ug = bay_u0(gi);
         let v_beam_end = if arch_v2 && gi == CROSS_BAY_END - 1 { -2.20 } else { v_west_portal_in };
-        steel_i_beam_v(
-            &mut b.steel,
+        fbox(
+            &mut b.plaster,
             f,
-            ug,
+            [ug - 0.16, ug + 0.16],
             [v_east_gallery_back, v_beam_end],
-            [Y_CEIL_1F - 0.28, Y_CEIL_1F],
-            0.22,
-            cross_girder_col,
+            [Y_CEIL_1F - 0.30, Y_CEIL_1F],
+            cross_beam_col,
+            false,
+            true,
         );
-        // Subtle cream plaster ceiling cove flank trim softening each ceiling bay coffer
+        // Stepped cream plaster coffer crown molding along both sides of each ceiling beam
         for &c_sgn in &[-1.0_f64, 1.0_f64] {
-            let cu = ug + c_sgn * 0.16;
-            fbox(&mut b.plaster, f, [cu - 0.04, cu + 0.04], [v_east_gallery_back, v_beam_end], [Y_CEIL_1F - 0.08, Y_CEIL_1F], scale_rgb(p.bridge_soffit, 0.94), false, true);
-        }
-        // Vertical riveted web stiffener ribs spaced every ~2.6 m along each crossing I-beam
-        let stiff_n = (((v_beam_end - v_east_gallery_back) / 2.65).round().max(4.0)) as usize;
-        for sk in 1..stiff_n {
-            let sv = v_east_gallery_back + (v_beam_end - v_east_gallery_back) * sk as f64 / stiff_n as f64;
-            fbox(
-                &mut b.steel,
-                f,
-                [ug - 0.105, ug + 0.105],
-                [sv - 0.020, sv + 0.020],
-                [Y_CEIL_1F - 0.24, Y_CEIL_1F - 0.04],
-                cross_stiff_col,
-                false,
-                false,
-            );
+            let cu = ug + c_sgn * 0.21;
+            fbox(&mut b.plaster, f, [cu - 0.05, cu + 0.05], [v_east_gallery_back, v_beam_end], [Y_CEIL_1F - 0.10, Y_CEIL_1F], cross_trim_col, false, true);
         }
     }
     for &(tu0, tu1, tv) in &[
@@ -1728,14 +1715,7 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         (east_cu0, cu1, V_EAST_NAVE),
         (east_cu0, cu1, -34.0),
     ] {
-        steel_i_beam_u(&mut b.steel, f, [tu0, tu1], tv, [Y_CEIL_1F - 0.26, Y_CEIL_1F], 0.20, cross_girder_col);
-        // Riveted splice gusset plates at girder junctions
-        for gi in (CROSS_BAY_START + 1)..CROSS_BAY_END {
-            let ug = bay_u0(gi);
-            if ug > tu0 + 0.4 && ug < tu1 - 0.4 {
-                fbox(&mut b.steel, f, [ug - 0.17, ug + 0.17], [tv - 0.15, tv + 0.15], [Y_CEIL_1F - 0.295, Y_CEIL_1F - 0.25], cross_stiff_col, true, true);
-            }
-        }
+        fbox(&mut b.plaster, f, [tu0, tu1], [tv - 0.15, tv + 0.15], [Y_CEIL_1F - 0.28, Y_CEIL_1F], cross_beam_col, false, true);
     }
 
     // Inward-facing interior brick surround wall behind the 3 West Central Portals (`v = v_west_portal_in`,
@@ -1823,21 +1803,26 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
     fbox(&mut b.brass, f, [93.1, 107.7], [v_rb + 0.08, v_rb + 0.11], [3.80, 3.84], p.brass, true, true);
     fbox(&mut b.plaster, f, [93.0, 107.8], [v_rb - 0.06, v_rb + 0.10], [4.02, 4.14], p.fanlight_cream, true, true);
 
-    // Flanking Beaux-Arts buff-brick portal piers + molded stone plinths framing the East crossing passage
-    for &(pu0, pu1) in &[(92.65_f64, 93.40_f64), (107.35_f64, 108.10_f64)] {
+    // Monumental Beaux-Arts buff-brick crossing archway flank piers (`u = 84.15..85.30` North & `u = 113.90..115.10`
+    // South at `v = -26.2..-27.4`) framing the East cross-passage cleanly WITHOUT clipping East Portal 1 (`86.99 ± 1.60`)
+    // or the SE Marketplace Showcase (`108.60..113.80`) and WITHOUT occluding `INFO` (`91.2`) or `MARKET` (`111.5`),
+    // topped with a warm buff-brick architrave lintel spanning above `FERRY DEPARTURES`!
+    for &(pu0, pu1) in &[(84.15_f64, 85.30_f64), (113.90_f64, 115.10_f64)] {
         beveled_top_box(&mut b.floor_marble, f, [pu0 - 0.05, pu1 + 0.05], [-27.45, -26.15], [Y_FLOOR_1F, 0.76], 0.035, p.pier_plinth, false);
         fbox(&mut b.brick, f, [pu0, pu1], [-27.40, -26.20], [0.76, Y_CEIL_1F], p.brick_1f, false, false);
-        fbox(&mut b.brick, f, [pu0 - 0.04, pu1 + 0.04], [-27.45, -26.15], [3.42, 3.60], scale_rgb(p.brick_1f, 1.04), true, true);
-        // Dark-bronze architectural crossing wall sconce on West face of each portal pier (`v = -26.05`)
+        fbox(&mut b.brick, f, [pu0 - 0.04, pu1 + 0.04], [-27.45, -26.15], [3.55, 3.74], scale_rgb(p.brick_1f, 1.04), true, true);
+        // Dark-bronze architectural crossing wall sconce on West face of each monumental portal pier
         fbox(&mut b.steel, f, [0.5 * (pu0 + pu1) - 0.09, 0.5 * (pu0 + pu1) + 0.09], [-26.20, -26.14], [3.10, 3.46], p.sign_bronze, true, true);
         smooth_milk_dome(&mut b.pendant, f.at(0.5 * (pu0 + pu1), -25.98, 3.36), 0.13, 0.13, 12, 6, p.milk_glass_core, p.milk_glass_surround);
     }
+    // Warm buff-brick crossing portal architrave lintel tying the flanking brick piers cleanly behind the board
+    fbox(&mut b.brick, f, [85.30, 113.90], [-26.72, -26.20], [4.54, Y_CEIL_1F], p.brick_1f, false, true);
 
     // South-East Central Crossing Warm Honey-Oak & Glass Marketplace / Wine Display Showcase & Directory
-    // (`u = 108.8..114.2`, flush against `v_east_portal_wall`, strictly clear of East portal 3 at `104.84 ± 1.60`!)
+    // (`u = 108.6..113.8`, flush against `v_east_portal_wall`, 100% unobstructed from Central Crossing!)
     {
-        let su0 = 108.80;
-        let su1 = 114.20;
+        let su0 = 108.60;
+        let su1 = 113.80;
         let sv0 = v_east_portal_wall + 0.02;
         let sv1 = sv0 + 0.96;
         // Recessed walnut toe-kick + fluted honey-oak lower cabinet + Carrara marble counter ledge
@@ -1848,23 +1833,23 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
             fbox(&mut b.wood, f, [sx - 0.04, sx + 0.04], [sv1 - 0.02, sv1 + 0.025], [0.14, 0.94], p.honey_oak, false, false);
         }
         beveled_top_box(&mut b.floor_marble, f, [su0 - 0.04, su1 + 0.04], [sv0, sv1 + 0.08], [0.96, 1.04], 0.02, p.carrara_marble, true);
-        // Illuminated upper oak & brass framed marketplace showcase (`y = 1.04..2.98 m`) with emerald tile back
-        fbox(&mut b.tile, f, [su0 + 0.08, su1 - 0.08], [sv0, sv0 + 0.08], [1.04, 2.94], p.emerald_tile, false, false);
-        for &sy in &[1.56_f64, 2.08, 2.58] {
+        // Illuminated upper oak & brass framed marketplace showcase (`y = 1.04..2.66 m`) with warm cream tile back
+        fbox(&mut b.tile, f, [su0 + 0.08, su1 - 0.08], [sv0, sv0 + 0.08], [1.04, 2.66], p.subway_white, false, false);
+        for &sy in &[1.50_f64, 1.98, 2.42] {
             fbox(&mut b.wood, f, [su0 + 0.12, su1 - 0.12], [sv0 + 0.08, sv0 + 0.56], [sy, sy + 0.05], p.handrail_oak, true, true);
             for jk in 0..5 {
-                let ju = su0 + 0.65 + jk as f64 * 1.02;
+                let ju = su0 + 0.62 + jk as f64 * 0.98;
                 let jc = f.at(ju, sv0 + 0.34, sy + 0.05);
-                let col_j = match jk % 3 { 0 => p.mosaic_gold, 1 => p.gotts_crimson, _ => p.subway_white };
-                smooth_lathe(&mut b.tile, jc[0], jc[2], &[[0.052, jc[1]], [0.062, jc[1] + 0.14], [0.030, jc[1] + 0.26], [0.0, jc[1] + 0.26]], 4, col_j);
+                let col_j = match jk % 3 { 0 => p.mosaic_gold, 1 => p.gotts_crimson, _ => p.emerald_tile };
+                smooth_lathe(&mut b.tile, jc[0], jc[2], &[[0.052, jc[1]], [0.062, jc[1] + 0.14], [0.030, jc[1] + 0.24], [0.0, jc[1] + 0.24]], 4, col_j);
             }
         }
-        for &pu in &[su0, su0 + 1.80, su0 + 3.60, su1] {
-            fbox(&mut b.steel, f, [pu - 0.045, pu + 0.045], [sv0, sv1], [1.04, 3.04], p.sign_bronze, false, false);
+        for &pu in &[su0, su0 + 1.73, su0 + 3.46, su1] {
+            fbox(&mut b.steel, f, [pu - 0.045, pu + 0.045], [sv0, sv1], [1.04, 2.98], p.sign_bronze, false, false);
         }
-        fbox(&mut b.steel, f, [su0 - 0.04, su1 + 0.04], [sv0, sv1 + 0.06], [2.94, 3.24], p.sign_bronze, true, true);
-        emit_frieze_text_u(&mut b.plaster, f, "MARKET", 0.5 * (su0 + su1), 2.25, sv1 + 0.06, 1.0, 3.01, 0.16, p.fanlight_cream);
-        double_glass_quad(&mut b.glass, f.at(su0 + 0.06, sv1 - 0.02, 1.06), f.at(su1 - 0.06, sv1 - 0.02, 1.06), f.at(su1 - 0.06, sv1 - 0.02, 2.92), f.at(su0 + 0.06, sv1 - 0.02, 2.92), f.dir(0.0, 1.0, 0.0), 0.012, p.clear_glass);
+        fbox(&mut b.steel, f, [su0 - 0.04, su1 + 0.04], [sv0, sv1 + 0.06], [2.64, 3.00], p.sign_bronze, true, true);
+        emit_frieze_text_u(&mut b.plaster, f, "MARKET", 0.5 * (su0 + su1), 2.30, sv1 + 0.06, 1.0, 2.72, 0.20, p.fanlight_cream);
+        double_glass_quad(&mut b.glass, f.at(su0 + 0.06, sv1 - 0.02, 1.06), f.at(su1 - 0.06, sv1 - 0.02, 1.06), f.at(su1 - 0.06, sv1 - 0.02, 2.62), f.at(su0 + 0.06, sv1 - 0.02, 2.62), f.dir(0.0, 1.0, 0.0), 0.012, p.clear_glass);
     }
 
     // Two classic warm slatted-oak & dark-bronze waiting benches + framed Ferry Plaza wall posters along
@@ -2348,14 +2333,18 @@ fn build_2f_mezzanine_and_mosaic(b: &mut Buckets, f: &Frame, p: &Palette) {
         // Exposed dark riveted steel structural I-beam girders crossing underneath (`y = 4.56..4.92 m`).
         // On the central crossing, the 3 interior girders (`g = 1..n_girders-1`) are emitted unbroken wall-to-wall
         // in `build_central_crossing_and_stairs`, so emit only the 2 outer edge girders here!
-        let bridge_beam_col = scale_rgb(p.truss_steel, 1.48);
+        let bridge_beam_col = scale_rgb(p.bridge_soffit, 0.85);
         let n_girders = (((u1 - u0) / bay_pitch()).round().max(1.0)) as usize;
         for g in 0..=n_girders {
             if is_central_cross && g > 0 && g < n_girders {
                 continue;
             }
             let ug = u0 + (u1 - u0) * g as f64 / n_girders as f64;
-            steel_i_beam_v(&mut b.steel, f, ug, [V_EAST_NAVE, V_WEST_NAVE], [Y_CEIL_1F - 0.28, Y_CEIL_1F], 0.22, bridge_beam_col);
+            if is_central_cross {
+                fbox(&mut b.plaster, f, [ug - 0.16, ug + 0.16], [V_EAST_NAVE, V_WEST_NAVE], [Y_CEIL_1F - 0.30, Y_CEIL_1F], bridge_beam_col, false, true);
+            } else {
+                steel_i_beam_v(&mut b.steel, f, ug, [V_EAST_NAVE, V_WEST_NAVE], [Y_CEIL_1F - 0.28, Y_CEIL_1F], 0.22, p.truss_steel);
+            }
         }
         // Dark-bronze bridge edge fascia spandrel (`y = 4.86..5.24 m`)
         if rail_n {
@@ -2673,10 +2662,14 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
                 );
             }
 
-            // Fine cream-painted diamond-lattice fanlight tracery (`sheet_11` `44`) — crisp 3-face bars
+            // Fine cream-painted full-window muntin grid & diamond-lattice fanlight tracery (`sheet_11` `44`)
             let v_tr = vw - inward_sign * 0.02;
-            // Springline transom bar + 3 vertical casement mullions
+            // Springline transom bar + 2 horizontal lower casement muntin rails + 3 vertical mullions
             front_mullion_bar(&mut b.plaster, f.at(fl, v_tr, fan_spring), f.at(fr, v_tr, fan_spring), 0.12, 0.09, n_in, p.fanlight_cream);
+            for hfrac in [0.34, 0.68] {
+                let my = fan_sill + (fan_spring - fan_sill) * hfrac;
+                front_mullion_bar(&mut b.plaster, f.at(fl, v_tr, my), f.at(fr, v_tr, my), 0.055, 0.075, n_in, p.fanlight_cream);
+            }
             for frac in [0.25, 0.50, 0.75] {
                 let mu = fl + fan_w * frac;
                 front_mullion_bar(&mut b.plaster, f.at(mu, v_tr, fan_sill), f.at(mu, v_tr, fan_spring), 0.072, 0.09, n_in, p.fanlight_cream);
@@ -2732,13 +2725,14 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
         let v_rec = vw - inward_sign * 1.15;
         let v_door = vw - inward_sign * 0.56;
         let oak_portico = p.oak_door_2f;
-        let vest_back = scale_rgb(p.plaster_putty, 0.12);
+        let vest_back = scale_rgb(p.plaster_putty, 0.10);
 
-        // Deep warm recessed honey-walnut vestibule backdrop, paneled wood side jambs & oak soffit (`sheet_05 #04`)
+        // Deep warm recessed dark heritage walnut vestibule backdrop, smooth paneled side jambs & soffit (`sheet_05 #04`,
+        // emitted into `b.plaster` so `WoodSiding009` never stamps bright orange horizontal siding slats across 2F doors!)
         quad_f(&mut b.plaster, f.at(p_l, v_rec, Y_FLOOR_2F), f.at(p_r, v_rec, Y_FLOOR_2F), f.at(p_r, v_rec, p_yh), f.at(p_l, v_rec, p_yh), vest_back, n_in);
-        quad_f(&mut b.wood, f.at(p_l, v_rec.min(vw), p_yh), f.at(p_r, v_rec.min(vw), p_yh), f.at(p_r, v_rec.max(vw), p_yh), f.at(p_l, v_rec.max(vw), p_yh), oak_portico, [0.0, -1.0, 0.0]);
-        quad_f(&mut b.wood, f.at(p_l, v_rec, Y_FLOOR_2F), f.at(p_l, vw, Y_FLOOR_2F), f.at(p_l, vw, p_yh), f.at(p_l, v_rec, p_yh), oak_portico, f.dir(1.0, 0.0, 0.0));
-        quad_f(&mut b.wood, f.at(p_r, vw, Y_FLOOR_2F), f.at(p_r, v_rec, Y_FLOOR_2F), f.at(p_r, v_rec, p_yh), f.at(p_r, vw, p_yh), oak_portico, f.dir(-1.0, 0.0, 0.0));
+        quad_f(&mut b.plaster, f.at(p_l, v_rec.min(vw), p_yh), f.at(p_r, v_rec.min(vw), p_yh), f.at(p_r, v_rec.max(vw), p_yh), f.at(p_l, v_rec.max(vw), p_yh), scale_rgb(oak_portico, 0.72), [0.0, -1.0, 0.0]);
+        quad_f(&mut b.plaster, f.at(p_l, v_rec, Y_FLOOR_2F), f.at(p_l, vw, Y_FLOOR_2F), f.at(p_l, vw, p_yh), f.at(p_l, v_rec, p_yh), scale_rgb(oak_portico, 0.85), f.dir(1.0, 0.0, 0.0));
+        quad_f(&mut b.plaster, f.at(p_r, vw, Y_FLOOR_2F), f.at(p_r, v_rec, Y_FLOOR_2F), f.at(p_r, v_rec, p_yh), f.at(p_r, vw, p_yh), scale_rgb(oak_portico, 0.85), f.dir(-1.0, 0.0, 0.0));
         // Molded classical cream-limestone outer portico pilasters (plinth base + fluted relief + capital)
         let v_pil_cap = vw + inward_sign * 0.25;
         let (vpc_lo, vpc_hi) = (vw.min(v_pil_cap), vw.max(v_pil_cap));
@@ -2752,15 +2746,15 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
             }
             fbox(&mut b.plaster, f, [pu - 0.38, pu + 0.38], [vpc_lo, vpc_hi], [7.60, 7.76], scale_rgb(p.fanlight_cream, 1.05), true, true);
         }
-        // Recessed tripartite glazed honey-oak double doors + sidelights + vertical transom lites (`sheet_05` `04`, `05`)
+        // Recessed tripartite full-height glazed heritage walnut-bronze double doors + sidelights + transoms (`sheet_05 #04`)
         let (vd0, vd1) = ((v_door - 0.04).min(v_door + 0.04), (v_door - 0.04).max(v_door + 0.04));
-        fbox(&mut b.wood, f, [p_l, p_r], [vd0, vd1], [Y_FLOOR_2F, 6.06], oak_portico, true, false);
-        fbox(&mut b.wood, f, [p_l, p_r], [vd0, vd1], [7.06, 7.18], oak_portico, true, true);
-        fbox(&mut b.wood, f, [p_l, p_r], [vd0, vd1], [p_yh - 0.10, p_yh], oak_portico, true, true);
+        fbox(&mut b.plaster, f, [p_l, p_r], [vd0, vd1], [Y_FLOOR_2F, Y_FLOOR_2F + 0.28], oak_portico, true, false);
+        fbox(&mut b.plaster, f, [p_l, p_r], [vd0, vd1], [7.06, 7.18], oak_portico, true, true);
+        fbox(&mut b.plaster, f, [p_l, p_r], [vd0, vd1], [p_yh - 0.10, p_yh], oak_portico, true, true);
         for &su in &[p_l + 0.08, pf_u - 1.50, pf_u, pf_u + 1.50, p_r - 0.08] {
-            fbox(&mut b.wood, f, [su - 0.075, su + 0.075], [vd0, vd1], [6.06, p_yh - 0.10], oak_portico, false, false);
+            fbox(&mut b.plaster, f, [su - 0.075, su + 0.075], [vd0, vd1], [Y_FLOOR_2F + 0.28, p_yh - 0.10], oak_portico, false, false);
         }
-        // Slim dark-bronze vertical transom muntins & door lite glazing (`b.glass`)
+        // Slim dark-bronze vertical transom muntins & full-height door lite glazing (`b.glass`)
         for &mu in &[pf_u - 2.38, pf_u - 0.75, pf_u + 0.75, pf_u + 2.38] {
             fbox(&mut b.steel, f, [mu - 0.022, mu + 0.022], [vd0, vd1], [7.18, p_yh - 0.10], p.sign_bronze, false, false);
         }
@@ -2770,7 +2764,7 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
             (pf_u + 0.075, pf_u + 1.425),
             (pf_u + 1.575, p_r - 0.155),
         ] {
-            quad_f(&mut b.glass, f.at(ga, v_door, 6.06), f.at(gb, v_door, 6.06), f.at(gb, v_door, 7.06), f.at(ga, v_door, 7.06), p.clear_glass, n_in);
+            quad_f(&mut b.glass, f.at(ga, v_door, Y_FLOOR_2F + 0.28), f.at(gb, v_door, Y_FLOOR_2F + 0.28), f.at(gb, v_door, 7.06), f.at(ga, v_door, 7.06), p.clear_glass, n_in);
             quad_f(&mut b.glass, f.at(ga, v_door, 7.18), f.at(gb, v_door, 7.18), f.at(gb, v_door, p_yh - 0.10), f.at(ga, v_door, p_yh - 0.10), p.clear_glass, n_in);
         }
         for &du in &[-0.14_f64, 0.14_f64] {
@@ -2835,13 +2829,13 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
                 p.vault_tan,
                 want_in,
             );
-            // Longitudinal dark-steel purlin running full length at each vault facet joint
+            // Longitudinal painted silver-grey steel purlin running full length at each vault facet joint
             if k > 0 {
-                steel_i_beam_u(&mut b.steel, f, [NAVE_U0, NAVE_U1], va, [ya - 0.16, ya + 0.02], 0.14, p.truss_steel);
+                steel_i_beam_u(&mut b.plaster, f, [NAVE_U0, NAVE_U1], va, [ya - 0.14, ya + 0.02], 0.12, p.truss_steel);
             }
         }
-        // Skylight curb beam along `v_sky`
-        steel_i_beam_u(&mut b.steel, f, [NAVE_U0, NAVE_U1], v_sky, [Y_SKYLIGHT_EAVE - 0.22, Y_SKYLIGHT_EAVE + 0.06], 0.22, p.truss_steel);
+        // Skylight curb beam along `v_sky` (matte-satin painted silver-grey steel so trusses never silhouette black!)
+        steel_i_beam_u(&mut b.plaster, f, [NAVE_U0, NAVE_U1], v_sky, [Y_SKYLIGHT_EAVE - 0.20, Y_SKYLIGHT_EAVE + 0.05], 0.18, p.truss_steel);
     }
 
     // Continuous pitched-ridge vaulted glass skylight (`u = 18.0 .. 182.8 m`, strictly inside exterior
@@ -2875,11 +2869,12 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
             );
         }
     }
-    // Central dark-steel skylight ridge beam running the full 192 m Great Nave
-    steel_i_beam_u(&mut b.steel, f, [NAVE_U0, NAVE_U1], V_CENTER, [Y_SKYLIGHT_RIDGE - 0.24, Y_SKYLIGHT_RIDGE + 0.04], 0.24, p.truss_steel);
+    // Central painted silver-grey steel skylight ridge beam running the full 192 m Great Nave
+    steel_i_beam_u(&mut b.plaster, f, [NAVE_U0, NAVE_U1], V_CENTER, [Y_SKYLIGHT_RIDGE - 0.20, Y_SKYLIGHT_RIDGE + 0.04], 0.20, p.truss_steel);
 
-    // 27 Exposed Curved Dark Bronze-Charcoal Riveted Steel Arch Trusses (`sheet_05` `01`–`04`)
-    // Spaced every `7.37 m` bay across the full `13.8 m` span (`V_EAST_UPPER .. V_WEST_UPPER`)!
+    // 27 Exposed Curved Painted Silver-Grey Open-Web Steel Lattice Arch Trusses (`sheet_05` `01`–`04`)
+    // Emitted into matte-satin `b.plaster` (`#9b9892`) with slender open-web X-lattice struts so the soaring
+    // roof trusses read delicate, airy & industrial silver-grey like Real Vlogs 02 & 04 instead of black I-beams!
     let span_v = V_WEST_UPPER - V_EAST_UPPER; // 13.8 m
     let half_span = span_v * 0.5; // 6.9 m
     let truss_segs = 6usize;
@@ -2906,25 +2901,25 @@ fn build_upper_nave_trusses_and_skylight(b: &mut Buckets, f: &Frame, p: &Palette
             let vb = V_EAST_UPPER + span_v * (k + 1) as f64 / truss_segs as f64;
             let (la, lb) = (f.at(ut, va, lower_chord_y(va)), f.at(ut, vb, lower_chord_y(vb)));
             let (ua, ub) = (f.at(ut, va, upper_chord_y(va) - 0.06), f.at(ut, vb, upper_chord_y(vb) - 0.06));
-            // Bold curved lower arch chord + upper pitched chord
-            truss_member(&mut b.steel, la, lb, 0.22, 0.16, p.truss_steel);
-            truss_member(&mut b.steel, ua, ub, 0.18, 0.14, p.truss_steel);
-            // Triangular Pratt/Warren web strut between lower & upper chords
-            truss_member(&mut b.steel, la, ub, 0.075, 0.075, p.truss_steel);
+            // Slender curved lower arch chord + upper pitched chord + open-web X-lattice bracing!
+            truss_member(&mut b.plaster, la, lb, 0.16, 0.13, p.truss_steel);
+            truss_member(&mut b.plaster, ua, ub, 0.14, 0.12, p.truss_steel);
+            truss_member(&mut b.plaster, la, ub, 0.055, 0.055, p.truss_steel);
+            truss_member(&mut b.plaster, lb, ua, 0.055, 0.055, p.truss_steel);
             if k > 0 {
-                truss_member(&mut b.steel, la, ua, 0.075, 0.075, p.truss_steel);
+                truss_member(&mut b.plaster, la, ua, 0.060, 0.060, p.truss_steel);
             }
         }
-        // Horizontal cylindrical steel tension tie-rod spanning across the nave at `y = 15.15 m`
-        smooth_tube(&mut b.steel, f.at(ut, V_EAST_UPPER + 0.15, 15.15), f.at(ut, V_WEST_UPPER - 0.15, 15.15), 0.028, 6, p.truss_steel, false);
+        // Horizontal cylindrical painted-steel tension tie-rod spanning across the nave at `y = 15.15 m`
+        smooth_tube(&mut b.plaster, f.at(ut, V_EAST_UPPER + 0.15, 15.15), f.at(ut, V_WEST_UPPER - 0.15, 15.15), 0.026, 6, p.truss_steel, false);
 
         // Intermediate delicate skylight glazing bar rafters (`2` per bay between trusses, `cast: true` -> crisp sun stripes!)
         if i < NAVE_BAYS {
             for sub_k in [1, 2] {
                 let us = ut + pitch * (sub_k as f64 / 3.0);
                 if us > sky_u0 + 0.3 && us < sky_u1 - 0.3 {
-                    truss_member(&mut b.steel, f.at(us, V_SKY_WEST, Y_SKYLIGHT_EAVE), f.at(us, V_CENTER, Y_SKYLIGHT_RIDGE), 0.05, 0.08, p.truss_steel);
-                    truss_member(&mut b.steel, f.at(us, V_SKY_EAST, Y_SKYLIGHT_EAVE), f.at(us, V_CENTER, Y_SKYLIGHT_RIDGE), 0.05, 0.08, p.truss_steel);
+                    truss_member(&mut b.plaster, f.at(us, V_SKY_WEST, Y_SKYLIGHT_EAVE), f.at(us, V_CENTER, Y_SKYLIGHT_RIDGE), 0.045, 0.070, p.truss_steel);
+                    truss_member(&mut b.plaster, f.at(us, V_SKY_EAST, Y_SKYLIGHT_EAVE), f.at(us, V_CENTER, Y_SKYLIGHT_RIDGE), 0.045, 0.070, p.truss_steel);
                 }
             }
         }
@@ -3699,7 +3694,9 @@ pub fn interior_volumes(base_y: f64) -> Vec<InteriorVolumeSpec> {
             "ferry_building_nave_center",
             cu0,
             cu1,
-            v_east_back,
+            // Extend 3.0 m past `v_east_back` so `portal_fade_m = 1.6` stays strictly inside the East wall
+            // rather than bleeding outdoor blue sky across the interior crossing floor in front of solid walls!
+            v_east_back - 3.0,
             -0.5,
             0.30, // seal_sun: shadier under covered 2F crossing so ~2700K pendants & warm buff brick read richly
             0.44, // seal_sky
