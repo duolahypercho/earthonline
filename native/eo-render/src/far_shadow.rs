@@ -33,6 +33,17 @@
 //! counts, delayed feedback can report an incomplete tile while another
 //! tile is being drawn. Retry that ring with the updated draw bounds.
 //! The far map passes are timed in `lighting::Q_FAR_SHADOW`.
+//!
+//! (`--bounce-color`, `ShaderFeatures::bounce_color`) Ring 1 is also a
+//! reflective shadow map's flux layer (Dachsbacher and Stamminger, I3D 2005):
+//! an `ALBEDO_FORMAT` layer beside each of its two depth layers, written in
+//! the same tile passes by colour variants of its casters' pipelines
+//! (far_shadow_albedo.wgsl, hlod_far_shadow.wgsl's and
+//! tree_impostors_shadow.wgsl's albedo entry points), each texel the diffuse
+//! albedo of the surface the sun meets there. The sun bounce's gather reads it
+//! (look.rs `set_far_albedo_map`, surfaces_ao_sun.wgsl) in place of the walls'
+//! constant. Ring 2 stays depth only. Without the feature compiled in nothing
+//! of it is made and ring 1 draws as before.
 
 use crate::camera::Camera;
 use crate::lighting::{self, Ts};
@@ -47,10 +58,51 @@ pub const WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate
 const CULL_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("far_shadow_cull.wgsl"));
 const CELL_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("hlod_far_shadow.wgsl"));
 const OBJECT_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("look_shadow_draw.wgsl"));
+/// (`--bounce-color`) the objects' albedo entry points, appended to `OBJECT_WGSL`.
+const ALBEDO_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("far_shadow_albedo.wgsl"));
 
 /// The maps' depth format (the cascades', 16-bit: 8 km of light-space depth in
 /// steps under 0.2 m against texels of 0.2-2 m and their bias).
 pub const FORMAT: wgpu::TextureFormat = crate::look::SHADOW_FORMAT;
+/// (`--bounce-color`) Ring 1's albedo layer: linear albedo stored as sRGB bytes
+/// (the hardware encodes on write and decodes on read: steps under 1 % of the
+/// value from 0.05 up), alpha 1 where the caster knew its albedo, 0 cleared.
+pub const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// (`--bounce-color`) Whether ring 1's albedo layer is compiled in (`// sf:BOUNCE_COLOR+`:
+/// the feature with the sun bounce that reads it).
+pub fn albedo_compiled() -> bool {
+    let f = crate::look::shader_features();
+    f.bounce_color && f.sun_bounce
+}
+
+/// (`--bounce-color`) The constants the casters' albedo shaders read (eo-look `sun_bounce`).
+pub fn albedo_constants() -> String {
+    let p = eo_look::sun_bounce::PANE_ALBEDO;
+    format!("\nconst FA_PANE_ALBEDO: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n", p[0], p[1], p[2])
+}
+
+/// (`--bounce-color`) The objects' module with its albedo entry points (`shadow_albedo_vs`, `shadow_albedo_fs`).
+pub fn object_albedo_source() -> String {
+    format!("{OBJECT_WGSL}\n{}{ALBEDO_WGSL}", albedo_constants())
+}
+
+/// The far layer's cells' module: with `--bounce-color` compiled in its albedo
+/// entry points too (`// sf:BOUNCE_COLOR+`); without, the file as it was.
+pub fn cell_source() -> String {
+    let src = crate::look::sf_select(&CELL_WGSL);
+    if albedo_compiled() { format!("{}{src}", albedo_constants()) } else { src }
+}
+
+/// (`--bounce-color`) Ring 1's albedo layers and the casters' colour pipelines.
+struct Albedo {
+    map: wgpu::Texture,
+    /// One view a layer of ring 1 (its depth layers' indices, 0 and 1).
+    layers: Vec<wgpu::TextureView>,
+    objects: wgpu::RenderPipeline,
+    objects_bg: wgpu::BindGroup,
+    cells: wgpu::RenderPipeline,
+}
 /// A redraw's tiles a side: `SLICES` frames a map.
 pub const TILES: u32 = 2;
 pub const SLICES: u32 = TILES * TILES;
@@ -200,6 +252,8 @@ struct Res {
     depth_bg: wgpu::BindGroup,
     cell_bgl: wgpu::BindGroupLayout,
     depth_cells: wgpu::RenderPipeline,
+    /// (`--bounce-color`) ring 1's albedo layers and the casters' colour pipelines.
+    albedo: Option<Albedo>,
     dummy: wgpu::Buffer,
     /// The cull's bind group and the cells' depth bind group, made for the far layer as it is (attached or not).
     binds: Mutex<Option<(bool, wgpu::BindGroup, Option<wgpu::BindGroup>)>>,
@@ -386,14 +440,70 @@ impl FarShadowGpu {
         };
         let depth_objects = depth_pipeline("far-shadow-depth", &obj_layout, &obj_module, "shadow_vs", std::mem::size_of::<crate::scene::Vertex>() as u64, &pos_only);
         let cell_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("far-shadow-cells-bgl"), entries: &[e(0, vs, ubuf_dyn), e(1, vs, sbuf(true)), e(2, vs, sbuf(true)), e(3, vs, sbuf(true))] });
-        let cell_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hlod_far_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(CELL_WGSL.into()) });
+        let cell_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hlod_far_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(cell_source().into()) });
         let cell_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-cells-layout"), bind_group_layouts: &[Some(&cell_bgl)], immediate_size: 0 });
         let cell_attrs = [
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, group) as u64, shader_location: 1 },
         ];
         let depth_cells = depth_pipeline("far-shadow-cells", &cell_layout, &cell_module, "far_cell_vs", std::mem::size_of::<crate::hlod_bake::HlodVertex>() as u64, &cell_attrs);
-        let bytes = size as u64 * size as u64 * 2 * 2 * rings as u64 + cull_buf.size() + view_buf.size() + draws.size() + cell_draws.size() + counts.size() + dummy.size();
+        // (`--bounce-color`) ring 1's albedo layers and the casters' colour variants (the same
+        // positions, bias and depth test; a fragment stage writing the albedo).
+        let albedo = albedo_compiled().then(|| {
+            let map = d.create_texture(&wgpu::TextureDescriptor {
+                label: Some("far-sun-albedo"),
+                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 2 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: ALBEDO_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let layers: Vec<wgpu::TextureView> = (0..2)
+                .map(|l| map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: l, array_layer_count: Some(1), ..Default::default() }))
+                .collect();
+            let target = [Some(wgpu::ColorTargetState { format: ALBEDO_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+            let colour_pipeline = |label: &str, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, vs_entry: &str, fs_entry: &str, stride: u64, attrs: &[wgpu::VertexAttribute]| {
+                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState { module, entry_point: Some(vs_entry), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs })] },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                    depth_stencil: Some(depth_state.clone()),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs_entry), compilation_options: Default::default(), targets: &target }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            // the objects: their position, normal word and colour (draw.wgsl's layout), the material table.
+            let a_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("far-shadow-albedo-bgl"), entries: &[e(0, vs, ubuf_dyn), e(1, vs, sbuf(true)), e(2, vs, sbuf(true))] });
+            let objects_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("far-shadow-albedo-bg"),
+                layout: &a_bgl,
+                entries: &[view_entry(0), wgpu::BindGroupEntry { binding: 1, resource: r.object_buf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: r._material_buf.as_entire_binding() }],
+            });
+            let a_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("far_shadow_albedo.wgsl"), source: wgpu::ShaderSource::Wgsl(object_albedo_source().into()) });
+            let a_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-albedo-layout"), bind_group_layouts: &[Some(&a_bgl)], immediate_size: 0 });
+            let obj_attrs = [
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: std::mem::offset_of!(crate::scene::Vertex, normal) as u64, shader_location: 1 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: std::mem::offset_of!(crate::scene::Vertex, color) as u64, shader_location: 2 },
+            ];
+            let objects = colour_pipeline("far-shadow-albedo", &a_layout, &a_module, "shadow_albedo_vs", "shadow_albedo_fs", std::mem::size_of::<crate::scene::Vertex>() as u64, &obj_attrs);
+            // the cells: their position and group as the depth pass's, and their colour and uv words.
+            let cell_colour_attrs = [
+                cell_attrs[0],
+                cell_attrs[1],
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, color) as u64, shader_location: 2 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, uv) as u64, shader_location: 3 },
+            ];
+            let cells = colour_pipeline("far-shadow-cells-albedo", &cell_layout, &cell_module, "far_cell_albedo_vs", "far_cell_albedo_fs", std::mem::size_of::<crate::hlod_bake::HlodVertex>() as u64, &cell_colour_attrs);
+            Albedo { map, layers, objects, objects_bg, cells }
+        });
+        let albedo_bytes = if albedo.is_some() { size as u64 * size as u64 * 4 * 2 } else { 0 };
+        let bytes = size as u64 * size as u64 * 2 * 2 * rings as u64 + albedo_bytes + cull_buf.size() + view_buf.size() + draws.size() + cell_draws.size() + counts.size() + dummy.size();
         let res = Res {
             rings,
             _map: map,
@@ -411,6 +521,7 @@ impl FarShadowGpu {
             depth_bg,
             cell_bgl,
             depth_cells,
+            albedo,
             dummy,
             binds: Mutex::new(None),
             object_count: r.object_count,
@@ -421,6 +532,10 @@ impl FarShadowGpu {
             return 0;
         }
         r.look.set_far_shadow_map(Some(&array));
+        // (`--bounce-color`) the occlusion pass's gather reads ring 1's albedo layer.
+        if let Some(a) = self.res.get().and_then(|res| res.albedo.as_ref()) {
+            r.look.set_far_albedo_map(Some(&a.map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })));
+        }
         bytes
     }
 
@@ -606,10 +721,19 @@ impl FarShadowGpu {
         let rtw = begin.map(|(q, b)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(b + 1) });
         let (_, cell_bg) = self.binds(res, r);
         let ring_lists = res.lists.get(p.ring);
+        // (`--bounce-color`) ring 1's tile writes its albedo layer too (the first tile clears it, alpha 0: unknown).
+        let albedo = res.albedo.as_ref().filter(|_| p.ring == 0);
+        let albedo_target = albedo.map(|a| wgpu::RenderPassColorAttachment {
+            view: &a.layers[p.layer as usize],
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: if p.tile == 0 { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
+        });
+        let colour_attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = albedo_target.into_iter().map(Some).collect();
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("far-shadow-depth"),
-                color_attachments: &[],
+                color_attachments: &colour_attachments,
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &res.layers[p.layer as usize],
                     // the first tile clears the whole back layer (nothing samples it until it is whole).
@@ -623,8 +747,16 @@ impl FarShadowGpu {
             pass.set_scissor_rect(p.rect[0], p.rect[1], p.rect[2], p.rect[3]);
             let k = p.ring as u64;
             let n = res.object_count.max(1);
-            pass.set_pipeline(&res.depth_objects);
-            pass.set_bind_group(0, &res.depth_bg, &[(k * SLOT) as u32]);
+            match albedo {
+                Some(a) => {
+                    pass.set_pipeline(&a.objects);
+                    pass.set_bind_group(0, &a.objects_bg, &[(k * SLOT) as u32]);
+                }
+                None => {
+                    pass.set_pipeline(&res.depth_objects);
+                    pass.set_bind_group(0, &res.depth_bg, &[(k * SLOT) as u32]);
+                }
+            }
             pass.set_vertex_buffer(0, r.vertex_buf.slice(..));
             pass.set_index_buffer(r.index_buf.slice(..), wgpu::IndexFormat::Uint32);
             let offset = k * n as u64 * crate::DRAW_ARGS_BYTES;
@@ -634,7 +766,7 @@ impl FarShadowGpu {
                 pass.multi_draw_indexed_indirect(&res.draws, offset, n);
             }
             if let (Some(h), Some(bg)) = (r.hlod.get(), cell_bg.as_ref()) {
-                pass.set_pipeline(&res.depth_cells);
+                pass.set_pipeline(albedo.map_or(&res.depth_cells, |a| &a.cells));
                 pass.set_bind_group(0, bg, &[(k * SLOT) as u32]);
                 pass.set_vertex_buffer(0, h.vertex_buf.slice(..));
                 pass.set_index_buffer(h.index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -643,7 +775,7 @@ impl FarShadowGpu {
             }
             // (`--tree-impostors`) the far trees' impostors cast too
             if let Some(t) = r.hlod_trees.get() {
-                t.encode_far_shadow(&self.device, &mut pass, &res.view_buf, std::mem::size_of::<View>() as u64, (k * SLOT) as u32);
+                t.encode_far_shadow(&self.device, &mut pass, &res.view_buf, std::mem::size_of::<View>() as u64, (k * SLOT) as u32, albedo.is_some());
             }
         }
         let mut st = self.state.lock().unwrap();
@@ -738,5 +870,70 @@ mod tests {
         assert_eq!(scene_heights(&[]), (0.0, 1.0));
         let empty = GpuObject::new(ObjectKind::Terrain, [0.0, -900.0, 0.0], [1.0, 0.0, 1.0], 0, 0, 0);
         assert_eq!(scene_heights(&[empty, stage[0], stage[1]]), (-0.5, 40.0), "an object with nothing to draw counts for nothing");
+    }
+
+    fn validate(label: &str, src: &str) {
+        use wgpu::naga;
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+    }
+
+    /// (`--bounce-color`) Ring 1's casters with the albedo layer (objects, cells, tree
+    /// impostors) and the sun bounce's gather reading it validate with the feature;
+    /// without it, none of the new code is in and the gather is the one before.
+    #[test]
+    fn the_bounce_colour_casters_and_gather_validate_and_off_is_the_old_code() {
+        use crate::look::{self, ShaderFeatures};
+        let none = ShaderFeatures::NONE;
+        let on = ShaderFeatures { sun_bounce: true, bounce_color: true, ..none };
+        let old = "e = e + max(wall - stand_in / cs, vec3<f32>(0.0)) * w;";
+        for (name, f) in [
+            ("bounce colour", on),
+            ("bounce colour, every lighting part", ShaderFeatures { screen_gi: true, ao_albedo: true, occluder_light: true, lx_bits: u32::MAX, ..on }),
+            ("sun bounce alone", ShaderFeatures { sun_bounce: true, ..none }),
+            ("bounce colour without the sun bounce", ShaderFeatures { bounce_color: true, ..none }),
+            ("all", ShaderFeatures::ALL),
+        ] {
+            look::with_shader_features(f, || {
+                let compiled = f.bounce_color && f.sun_bounce;
+                assert_eq!(super::albedo_compiled(), compiled, "{name}");
+                let ao = look::ao_shader_source();
+                validate(&format!("{name}: occlusion pass"), &ao);
+                assert!(!ao.contains("// sf:"), "{name}: no marker is left");
+                assert_eq!(ao.contains("var ao_far_albedo"), compiled, "{name}: the layer's binding with the feature only");
+                assert_eq!(ao.contains(&format!("@group(0) @binding({}) var ao_far_albedo", look::B_AO_FAR_ALBEDO)), compiled, "{name}: at B_AO_FAR_ALBEDO");
+                assert_eq!(ao.contains(old), f.sun_bounce && !compiled, "{name}: the old constant wall without it");
+                assert_eq!(ao.contains("lit = rho.rgb * look.key.xyz;"), compiled, "{name}: the wall's own albedo with it");
+                let cells = super::cell_source();
+                validate(&format!("{name}: far cells"), &cells);
+                assert!(!cells.contains("// sf:"), "{name}");
+                assert_eq!(cells.contains("fn far_cell_albedo_vs("), compiled, "{name}: the cells' albedo entry with the feature only");
+                if !compiled {
+                    // the block closes the file: without the feature, the file before it, line for line
+                    assert_eq!(cells, super::CELL_WGSL.split("// sf:BOUNCE_COLOR+").next().unwrap(), "{name}: without it the file before the block");
+                }
+                let trees = crate::tree_impostors::shadow_source();
+                validate(&format!("{name}: tree impostor casters"), &trees);
+                assert_eq!(trees.contains("fn ti_shadow_albedo_fs("), compiled, "{name}: the trees' albedo entry with the feature only");
+                assert!(!trees.contains("// sf:"), "{name}");
+                if compiled {
+                    validate(&format!("{name}: object casters"), &super::object_albedo_source());
+                }
+            });
+        }
+    }
+
+    /// (`--bounce-color`) The pane eo-look's sun bounce mixes into a facade's glazed share
+    /// is far_box.wgsl's dark room and blind, at its home blind share once a window is far.
+    #[test]
+    fn the_pane_albedo_is_the_far_boxes_room_and_blind() {
+        use eo_look::sun_bounce as sb;
+        let wgsl = crate::wgsl!("far_box.wgsl");
+        let v = |c: [f64; 3], p: usize| format!("vec3<f32>({:.p$}, {:.p$}, {:.p$})", c[0], c[1], c[2]);
+        assert!(wgsl.contains(&format!("const FB_ROOM: vec3<f32> = {};", v(sb::ROOM_ALBEDO, 3))), "the room");
+        assert!(wgsl.contains(&format!("const FB_BLIND_ALBEDO: vec3<f32> = {};", v(sb::BLIND_ALBEDO, 2))), "the blind");
+        assert!(wgsl.contains("const FB_BLIND_SHARE_HOME: f32 = 0.45;") && wgsl.contains("share * 0.675"), "the share drawn far");
+        assert!((sb::BLIND_SHARE - 0.45 * 0.675).abs() < 1e-12);
+        assert!(super::albedo_constants().contains(&format!("{:.6}", sb::PANE_ALBEDO[0])), "the shaders read eo-look's pane");
     }
 }

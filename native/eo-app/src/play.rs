@@ -1185,6 +1185,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--soft-shadows" | "--no-soft-shadows" => a.look.soft_shadows = s == "--soft-shadows",
             "--screen-gi" | "--no-screen-gi" => screen_gi = Some(s == "--screen-gi"),
             "--sun-bounce-reach" | "--no-sun-bounce-reach" => a.look.sun_bounce_reach = s == "--sun-bounce-reach",
+            // (`--bounce-color`, eo-render far_shadow.rs) the sun bounce in each sunlit wall's own colour; off by default everywhere
+            "--bounce-color" | "--no-bounce-color" => a.look.bounce_color = s == "--bounce-color",
             // (`--canopy-light`, eo-render canopy.rs) the trees' crowns over the ground; off by default everywhere
             "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light",
             // (`--no-canopy-shade` anywhere on the line keeps the frame before: eo-look light_truth reads the same)

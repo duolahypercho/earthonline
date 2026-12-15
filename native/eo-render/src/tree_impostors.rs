@@ -115,7 +115,8 @@ fn shared_consts() -> String {
 
 /// The far shadow casters' module (its own: no city shader, no fragment output).
 pub fn shadow_source() -> String {
-    format!("{}const TI_SHADOW_LOD: f32 = {SHADOW_LOD:?};\n{COMMON_WGSL}\n{SHADOW_WGSL}", shared_consts())
+    // (`--bounce-color`, `// sf:BOUNCE_COLOR+`) the casters' albedo entry point; without it the file as it was
+    format!("{}const TI_SHADOW_LOD: f32 = {SHADOW_LOD:?};\n{COMMON_WGSL}\n{}", shared_consts(), crate::look::sf_select(&SHADOW_WGSL))
 }
 
 #[repr(C)]
@@ -137,6 +138,8 @@ struct Atlas {
 /// The far shadow casters' pipeline and (once the set and the far map are both there) group.
 struct Shadow {
     pipeline: wgpu::RenderPipeline,
+    /// (`--bounce-color`) the same casters into ring 1 with its albedo layer (far_shadow.rs `ALBEDO_FORMAT`).
+    albedo_pipeline: Option<wgpu::RenderPipeline>,
     bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     bg: OnceLock<wgpu::BindGroup>,
@@ -241,8 +244,27 @@ impl TreeImpostors {
             multiview_mask: None,
             cache: None,
         });
+        // (`--bounce-color`) ring 1's tiles draw with the albedo layer: the casters' albedo too.
+        let albedo_pipeline = crate::far_shadow::albedo_compiled().then(|| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("tree-impostor-far-shadow-albedo"),
+                layout: Some(&slay),
+                vertex: wgpu::VertexState { module: &smod, entry_point: Some("ti_shadow_vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState { format: crate::far_shadow::FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &smod,
+                    entry_point: Some("ti_shadow_albedo_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: crate::far_shadow::ALBEDO_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("tree-impostor-shadow-sampler"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default() });
-        let shadow = Shadow { pipeline: spipe, bgl: sbgl, sampler, bg: OnceLock::new() };
+        let shadow = Shadow { pipeline: spipe, albedo_pipeline, bgl: sbgl, sampler, bg: OnceLock::new() };
         Some(Self { pipeline, bgl, params, fallback: i.fallback, atlas: OnceLock::new(), pending: Default::default(), ready: AtomicBool::new(false), layout: OnceLock::new(), shadow, bytes: std::mem::size_of::<Params>() as u64 })
     }
 
@@ -355,8 +377,12 @@ impl TreeImpostors {
 
     /// (far_shadow.rs, in a ring tile's depth pass) The `count` far trees of `trees` as the far
     /// map's casters, the ring's view at `offset` of `views`; nothing until the layers are up.
-    pub fn encode_far_shadow(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'_>, views: &wgpu::Buffer, view_size: u64, offset: u32, trees: &wgpu::Buffer, count: u32) {
+    /// `albedo`: (`--bounce-color`) the pass writes ring 1's albedo layer too.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_far_shadow(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'_>, views: &wgpu::Buffer, view_size: u64, offset: u32, trees: &wgpu::Buffer, count: u32, albedo: bool) {
         let Some(a) = self.atlas.get().filter(|_| self.ready() && count > 0 && shadows()) else { return };
+        let pipeline = if albedo { self.shadow.albedo_pipeline.as_ref() } else { Some(&self.shadow.pipeline) };
+        let Some(pipeline) = pipeline else { return };
         let bg = self.shadow.bg.get_or_init(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("tree-impostor-shadow-bg"),
@@ -370,7 +396,7 @@ impl TreeImpostors {
                 ],
             })
         });
-        pass.set_pipeline(&self.shadow.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bg, &[offset]);
         pass.draw(0..6, 0..count);
     }

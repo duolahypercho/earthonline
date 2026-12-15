@@ -495,6 +495,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--grade-retune" | "--no-grade-retune" => a.look.grade_retune = s == "--grade-retune",
             // the trees' crowns over the ground (render-only, opt-in; eo-render canopy.rs)
             "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light",
+            // the sun bounce in each sunlit wall's own colour (render-only, opt-in; eo-render far_shadow.rs)
+            "--bounce-color" | "--no-bounce-color" => a.look.bounce_color = s == "--bounce-color",
             // (`--no-canopy-shade` anywhere on the line keeps the frame before: eo-look light_truth reads the same)
             "--canopy-shade" => a.look.canopy_light |= !raw.iter().any(|s| s == "--no-canopy-shade"),
             "--no-canopy-shade" => {}

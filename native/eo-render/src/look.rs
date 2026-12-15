@@ -568,6 +568,16 @@ pub struct LookOptions {
     /// On by default; `--no-sun-bounce-reach` keeps the 32 m disc (the frame
     /// as before).
     pub sun_bounce_reach: bool,
+    /// (`--bounce-color`, with `--sun-bounce`; eo-look `sun_bounce::contribution_of`,
+    /// far_shadow.rs `ALBEDO_FORMAT`) the sun bounce carries each sunlit
+    /// wall's own colour: ring 1 of the far sun map keeps an albedo layer
+    /// beside its depth (a reflective shadow map's flux layer, Dachsbacher and
+    /// Stamminger 2005), each caster's diffuse albedo, and the gather reads
+    /// it in place of the walls' one constant albedo. A run bit
+    /// (look.ao_params.w bit 6) over code compiled in only with it
+    /// (`ShaderFeatures::bounce_color`). Off by default everywhere: the frame
+    /// as before.
+    pub bounce_color: bool,
     /// (`--canopy-light`; canopy.rs, surfaces_ao.wgsl `ao_canopy`) the trees'
     /// crowns over the ground in a map round the eye: the occlusion pass takes
     /// the sky they hide off a surface under them and adds the sun's beam their
@@ -1203,6 +1213,7 @@ impl Default for LookOptions {
             look: eo_look::cinematic::LookProfile::Default,
             sun_bounce: false,
             sun_bounce_reach: true,
+            bounce_color: false,
             canopy_light: false,
             ao_albedo: false,
             soft_shadows: false,
@@ -1750,6 +1761,10 @@ struct PostTarget {
     cine_bind: Option<[wgpu::BindGroup; 3]>,
 }
 
+/// (`--bounce-color`) the occlusion pass's binding (its group 0) of the far
+/// map's albedo layer (surfaces_ao_sun.wgsl `ao_far_albedo`, far_shadow.rs).
+pub const B_AO_FAR_ALBEDO: u32 = 12;
+
 /// Group 1 bindings of the lighting additions (declared in look_ext.wgsl).
 pub const B_FAR_SHADOW_MAP: u32 = 12;
 pub const B_AMBIENT_VOLUME: u32 = 13;
@@ -1974,6 +1989,10 @@ pub struct LookGpu {
     ao_sun: bool,
     /// (`--interior-volumes`) the occlusion pass has multi-volume micro-GTAO compiled in: binding 9 is `lx_interiors`.
     ao_iv: bool,
+    /// (`--bounce-color`) the far map's albedo layer bound at `B_AO_FAR_ALBEDO` (None: not
+    /// compiled in), and its 1 x 1 stand-in until far_shadow.rs attaches the layer
+    /// (`set_far_albedo_map`); whether it is attached.
+    ao_far_albedo: Option<(wgpu::TextureView, Mutex<Option<wgpu::TextureView>>)>,
     /// (`--canopy-light`, canopy.rs) the crowns' map round the eye, bound at 10 and 11 when compiled in.
     canopy: Option<crate::canopy::CanopyGpu>,
     /// (`--screen-gi`) the gather and its filter, when compiled in.
@@ -2462,6 +2481,11 @@ pub struct ShaderFeatures {
     /// The sun bounce (`--sun-bounce`; `SF_SUN_BOUNCE`): the occlusion pass's
     /// gather (surfaces_ao_sun.wgsl, its binding 5; `ao_shader_source`).
     pub sun_bounce: bool,
+    /// (`--bounce-color`, with `sun_bounce`; `// sf:BOUNCE_COLOR+`) the far map's
+    /// albedo layer: far_shadow.rs makes it and its casters' pipelines, the
+    /// gather reads it at binding `B_AO_FAR_ALBEDO`. Opt-in (`ALL` and `NONE`
+    /// leave it false).
+    pub bounce_color: bool,
     /// The crowns over the ground (`--canopy-light`; canopy.rs, `// sf:CANOPY_LIGHT+`):
     /// the occlusion pass's `ao_canopy` and its map's bindings (`canopy::BIND_MAP`,
     /// `BIND_PARAMS`; `ao_shader_source`). Opt-in (`ALL` and `NONE` leave it false).
@@ -2927,6 +2951,7 @@ impl ShaderFeatures {
         facade_glass: true, far_facades: true, facade_weather: true, canyon_glass: true, far_relief: false, facade_patina: false, window_depth: false, // the facades track
         street_pbr: false, street: 0, // the street track
         sun_bounce: true, ao_albedo: true, soft_shadows: true, screen_gi: true, occluder_light: true, // the light track
+        bounce_color: false, // (opt-in: its albedo layer is made only with the switch)
         wet_surfaces: true, screen_reflect: true, probe_sky: true, wet_relief: true, lamp_streaks: true, // the reflect track
         camera: true, camera_bits: 0, // the camera track
         car_materials: true, car_reflections: true, car_lamps: false, car_wet: false, car_finish: false, // the vehicles track
@@ -3061,6 +3086,7 @@ impl ShaderFeatures {
         facade_glass: false, far_facades: false, facade_weather: false, canyon_glass: false, far_relief: false, facade_patina: false, window_depth: false, // the facades track
         street_pbr: false, street: 0, // the street track
         sun_bounce: false, ao_albedo: false, soft_shadows: false, screen_gi: false, occluder_light: false, // the light track
+        bounce_color: false,
         wet_surfaces: false, screen_reflect: false, probe_sky: false, wet_relief: false, lamp_streaks: false, // the reflect track
         camera: false, camera_bits: 0, // the camera track
         car_materials: false, car_reflections: false, car_lamps: false, car_wet: false, car_finish: false, // the vehicles track
@@ -3226,6 +3252,7 @@ impl ShaderFeatures {
             street_pbr: o.street_pbr,
             street: 0,
             sun_bounce: o.sun_bounce,
+            bounce_color: o.ao && o.sun_bounce && o.bounce_color && o.lighting.far_shadows > 0,
             ao_albedo: o.ao_albedo,
             soft_shadows: o.soft_shadows,
             screen_gi: o.screen_gi,
@@ -3489,6 +3516,7 @@ impl ShaderFeatures {
         l.blender_camera &= self.blender_camera;
         l.cove_sediment &= self.cove_sediment;
         l.sun_bounce &= self.sun_bounce;
+        l.bounce_color &= self.bounce_color && self.sun_bounce;
         l.canopy_light &= self.canopy_light;
         l.ao_albedo &= self.ao_albedo;
         l.soft_shadows &= self.soft_shadows;
@@ -4009,6 +4037,8 @@ fn sf_select_full(
         "LIGHT_BALANCE" => f.light_balance,
         // (`--canopy-light`) the crowns over the ground at the occlusion pass's stores (canopy.rs)
         "CANOPY_LIGHT" => f.canopy_light,
+        // (`--bounce-color`) the sun bounce's albedo layer (far_shadow.rs, surfaces_ao_sun.wgsl, the casters' shaders)
+        "BOUNCE_COLOR" => f.bounce_color && f.sun_bounce,
         "GAME_CINEMATIC" => f.game_cinematic,
         // (`--palm-leaf-light`) the corridor's date palm leaflets lit as a measured leaf (draw.wgsl)
         "PALM_LEAF_LIGHT" => f.palm_leaf_light,
@@ -5950,7 +5980,8 @@ pub fn ao_shader_source() -> String {
             s.push_str(&format!("const {n}: f32 = {};\n", f(v)));
         }
         s.push_str(&format!("const SB_WALL_ALBEDO: vec3<f32> = {};\n", v3(sb::WALL_ALBEDO)));
-        s.push_str(crate::wgsl!("surfaces_ao_sun.wgsl"));
+        // (`--bounce-color`, `// sf:BOUNCE_COLOR+`) ring 1's albedo layer at `B_AO_FAR_ALBEDO`; without it the file as it was
+        s.push_str(&sf_select(crate::wgsl!("surfaces_ao_sun.wgsl")));
     } else {
         s.push_str("\nfn ao_sun_bounce(world: vec3<f32>, n: vec3<f32>, rot: f32, jit: f32, near: bool) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n");
         if ao_gi_compiled {
@@ -6423,6 +6454,21 @@ impl LookGpu {
             // (`--sun-bounce`) the far sun map (ring 1's layer read with textureLoad).
             ao_entries.push(entry(5, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }));
         }
+        // (`--bounce-color`) ring 1's albedo layer (far_shadow.rs), read with textureLoad; a 1 x 1 stand-in until it is attached.
+        let ao_far_albedo = (ao_sun && crate::far_shadow::albedo_compiled()).then(|| {
+            ao_entries.push(entry(B_AO_FAR_ALBEDO, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }));
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("far-sun-albedo-stand-in"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::far_shadow::ALBEDO_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            (t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }), Mutex::new(None))
+        });
         if ao_iv {
             // (`--interior-volumes`) multi-volume descriptors for underground/interior micro-GTAO.
             ao_entries.push(entry(9, cs, sbuf(true)));
@@ -6706,6 +6752,7 @@ impl LookGpu {
             ao_bgl,
             ao_sun,
             ao_iv,
+            ao_far_albedo,
             canopy,
             ao_gi,
             ao_sampler,
@@ -6962,6 +7009,30 @@ impl LookGpu {
         self.sky.set_far_shadow_map(map); // (stage L4) the golden haze's shade past the cascades
     }
 
+    /// (`--bounce-color`) The far map's albedo layer (far_shadow.rs: ring 1's two
+    /// layers, a 2D array), bound to the occlusion pass at `B_AO_FAR_ALBEDO`;
+    /// None the stand-in (the gather's run bit off). Nothing without the feature compiled in.
+    pub fn set_far_albedo_map(&self, map: Option<&wgpu::TextureView>) {
+        let Some((_, slot)) = self.ao_far_albedo.as_ref() else { return };
+        *slot.lock().unwrap() = map.cloned();
+        if let Some(t) = self.ao.lock().unwrap().as_mut() {
+            t.bind = None;
+            if let Some(g) = t.gi.as_mut() {
+                g.bind = None;
+            }
+        }
+    }
+
+    /// (`--bounce-color`) What the occlusion pass binds at `B_AO_FAR_ALBEDO`: the layer, or its stand-in (None: not compiled in).
+    fn far_albedo_view(&self) -> Option<wgpu::TextureView> {
+        self.ao_far_albedo.as_ref().map(|(stand_in, s)| s.lock().unwrap().clone().unwrap_or_else(|| stand_in.clone()))
+    }
+
+    /// (`--bounce-color`) Whether the far map's albedo layer is attached (the gather reads it).
+    pub fn far_albedo_attached(&self) -> bool {
+        self.ao_far_albedo.as_ref().is_some_and(|(_, s)| s.lock().unwrap().is_some())
+    }
+
     /// Bindings 13 and 14: the ambient volume (3D) and the citywide plane (2D); None the stand-ins.
     pub fn set_ambient_volume(&self, volume: Option<&wgpu::TextureView>, plane: Option<&wgpu::TextureView>) {
         self.edit_lighting(|b, s| {
@@ -7125,6 +7196,10 @@ impl LookGpu {
                 if let Some(f) = far.as_ref() {
                     entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(f) });
                 }
+                let albedo = self.far_albedo_view(); // (`--bounce-color`) ring 1's albedo layer or its stand-in
+                if let Some(a) = albedo.as_ref() {
+                    entries.push(wgpu::BindGroupEntry { binding: B_AO_FAR_ALBEDO, resource: wgpu::BindingResource::TextureView(a) });
+                }
                 if let Some(c) = self.canopy.as_ref() {
                     c.bind_entries(&mut entries); // (`--canopy-light`) the crowns' map
                 }
@@ -7179,6 +7254,10 @@ impl LookGpu {
             ];
             if let Some(f) = far.as_ref() {
                 entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(f) });
+            }
+            let albedo = self.far_albedo_view(); // (`--bounce-color`) ring 1's albedo layer or its stand-in
+            if let Some(a) = albedo.as_ref() {
+                entries.push(wgpu::BindGroupEntry { binding: B_AO_FAR_ALBEDO, resource: wgpu::BindingResource::TextureView(a) });
             }
             if self.ao_iv {
                 entries.push(wgpu::BindGroupEntry { binding: 9, resource: self.interior_volumes_buf.as_entire_binding() });
@@ -8367,13 +8446,15 @@ impl LookGpu {
                 // ring 1 of the far sun map, in the occlusion pass), bit 1 (`--ao-albedo`) the albedo's multi-bounce,
                 // bit 2 (`--occluder-light`) the light of what hides the sky, bit 3 (`--sky-vis`) the canyon-scale sky visibility,
                 // bit 4 (`--sun-bounce-reach`) the sun bounce's disc out to its reach,
-                // bit 5 (`--no-underground-cull`) z-only fast path inside enclosed baked stations (`sky_ssr` keeps exact `lk_ao_z`).
+                // bit 5 (`--no-underground-cull`) z-only fast path inside enclosed baked stations (`sky_ssr` keeps exact `lk_ao_z`),
+                // bit 6 (`--bounce-color`) the sun bounce reads ring 1's albedo layer (compiled in and attached).
                 (if self.ao_sun && self.options.sun_bounce && self.options.ao && self.options.lighting.far_shadows > 0 { 1.0 } else { 0.0 })
                     + if self.options.ao_albedo { 2.0 } else { 0.0 }
                     + if self.options.occluder_light { 4.0 } else { 0.0 }
                     + if self.sky.options().sky_vis { 8.0 } else { 0.0 }
                     + if self.options.sun_bounce_reach { 16.0 } else { 0.0 }
-                    + if self.sky.underground_frame().deep_enclosed && !self.options.interior_volumes { 32.0 } else { 0.0 },
+                    + if self.sky.underground_frame().deep_enclosed && !self.options.interior_volumes { 32.0 } else { 0.0 }
+                    + if self.options.bounce_color && self.far_albedo_attached() { 64.0 } else { 0.0 },
             ],
             field: {
                 // makeGroundField's practicals ramps on the sun's altitude (dry, model exposure 1).

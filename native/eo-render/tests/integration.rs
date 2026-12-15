@@ -3,6 +3,7 @@ mod agents;
 mod agents_relaxed_math;
 mod ambient;
 mod authored;
+mod bounce_color;
 mod car_rt;
 mod cc0_set_a;
 mod cine_lamps;
