@@ -2882,6 +2882,24 @@ speckle on hillside foundation walls, plainest in shade. Its tag joins the kit
 tile cache key (`tile_cache_key`), not the far layer's (which reads only the
 skirts' positions). Test: `scene::tests::skirt_normals_point_out_of_the_ring`.
 
+`--skirt-panels` (off in every run, tier and `--play`; `--no-skirt-panels`
+keeps the skirts as before) draws the bays of a tall foundation skirt
+(cc0.wgsl `kit_skirt`, with the skyline detail on) as the open references
+show them: the Russian Hill Vallejo crest City retaining walls (pilasters
+framing flat panels, no openings) and San Francisco base storeys, whose
+openings are doors and windows standing on the sidewalk. Each 3.6 m bay
+becomes a flat panel cast a few centimetres in: framed 0.30 m from its
+pilasters and 0.60 m under the floor, running down to the sidewalk (no
+bottom edge, so nothing follows the ambient ground plane's estimate of the
+walk), on skirts at least 1.6 m from floor to foot. Its face is the wall's
+concrete 4 % lighter; its reveal a strip read from the normal (tilted about
+35 degrees into the panel, a quarter darker in its corner), 4 cm wide from
+about 8 m out and narrower nearer, down to 1 cm at arm's length.
+The 2.2 m pour lifts become thin joints. It drops the dark recessed rectangles
+(1.9 x 2.0 m, 65 % of bays, 1.5 m under the floor whatever the sidewalk does)
+and the broad 2.2 m bands. A shader constant (`CC0_SKIRT_PANELS`), with no
+kit tile tag. Test: `cc0::tests::city_shader_with_cc0_parses_and_validates`.
+
 **Far city.** Past the near bands, buildings are drawn from merged meshes
 prepared ahead of time: 256 m neighbourhood cells with a facade atlas, then
 2,048 m districts with flat facade colours, with distant lit windows and

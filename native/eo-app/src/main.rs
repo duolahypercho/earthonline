@@ -2291,6 +2291,9 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--doelger-blueprint" | "--no-doelger-blueprint" => eo_kit::house_plans::set_doelger_blueprint(flag == "--doelger-blueprint"),
         // (off by default everywhere) foundation skirts with their sides' outward normals (eo-render scene.rs)
         "--skirt-normals" | "--no-skirt-normals" => eo_render::scene::set_skirt_normals(flag == "--skirt-normals"),
+        // (off by default everywhere) the skirts' bays as flat inset panels, no dark recesses
+        // (eo-render cc0.rs `set_skirt_panels`; a shader constant, no tile tag)
+        "--skirt-panels" | "--no-skirt-panels" => eo_render::cc0::set_skirt_panels(flag == "--skirt-panels"),
         _ => return false,
     }
     true
