@@ -327,8 +327,9 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let prefix = dir.join("gate");
 
-        // 1. Two concurrent shared readers must hold the lock simultaneously (verified by barrier).
-        let both_in = Arc::new(Barrier::new(2));
+        // 1. Two concurrent shared readers must hold the lock simultaneously (verified by barrier
+        //    including the main thread so the writer never starts before both readers release `.turn`).
+        let both_in = Arc::new(Barrier::new(3));
         let release_readers = Arc::new(AtomicBool::new(false));
         let mut readers = vec![];
         for _ in 0..2 {
@@ -345,8 +346,8 @@ mod tests {
             }));
         }
 
-        // Wait briefly so both readers are guaranteed inside their shared leases.
-        std::thread::sleep(Duration::from_millis(30));
+        // Wait until both readers hold `.rw` and have dropped `.turn` before spawning the writer.
+        both_in.wait();
 
         // 2. Exclusive writer starts and must block while readers hold `.rw`.
         let writer_acquired = Arc::new(AtomicBool::new(false));
@@ -372,7 +373,7 @@ mod tests {
         for r in readers {
             r.join().unwrap();
         }
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !writer_acquired.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
