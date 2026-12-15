@@ -933,6 +933,7 @@ fn dress_blanket_props(
     gear: &mut MeshArrays,
     metal: &mut MeshArrays,
     rubber: &mut MeshArrays,
+    beach: bool,
     site: &BlanketSite,
     ground: &dyn Fn(f64, f64) -> f64,
 ) {
@@ -989,9 +990,13 @@ fn dress_blanket_props(
         emit_folded_jacket(gear, &j_f, 0.0, 0.0, jacket_colors[(s as usize) % jacket_colors.len()]);
     }
 
-    // 4. Compact soft-sided cooler on just 4 larger hillside groups
-    if s == 203 || s == 204 || s == 206 || s == 210 {
-        let k_xz = local_xz(-bp_side * (site.hw + 0.30), -site.hd * 0.25);
+    // At the beach, keep the left and right edges clear for companions.
+    if matches!(s, 203 | 204 | 206 | 210) || (beach && hash01(s, 27) < 0.37) {
+        let k_xz = if beach {
+            local_xz(-bp_side * 0.76, site.hd + 0.37)
+        } else {
+            local_xz(-bp_side * (site.hw + 0.30), -site.hd * 0.25)
+        };
         let k_yaw = site.yaw + (hash01(s, 19) - 0.5) * 0.6;
         let k_f = SlopeFrame::at(k_xz[0], k_xz[1], k_yaw, 0.010, ground);
         let cooler_col = if s % 2 == 0 { srgb_hex(0x4c686a) } else { srgb_hex(0x525b63) };
@@ -1133,19 +1138,36 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> DoloresLife {
         return DoloresLife::default();
     }
 
+    build_sites(BLANKET_SITES, ground, true)
+}
+
+/// Reuse the draped cloth, shade and gear on a short stretch of sand.
+/// Each stretch has its own bounds, independent of the park's visibility.
+pub fn beach_picnics(sites: &[BlanketSite], ground: &dyn Fn(f64, f64) -> f64) -> Vec<Structure> {
+    let mut structures = build_sites(sites, ground, false).structures;
+    for s in &mut structures {
+        s.name = s.name.replace("dolores-life:", "beach-life:");
+    }
+    structures
+}
+
+fn build_sites(sites: &[BlanketSite], ground: &dyn Fn(f64, f64) -> f64, park: bool) -> DoloresLife {
     let mut blankets = MeshArrays::new("dolores-life:blankets");
     let mut tents = MeshArrays::new("dolores-life:tents");
     let mut gear = MeshArrays::new("dolores-life:gear");
     let mut metal = MeshArrays::new("dolores-life:metal");
     let mut rubber = MeshArrays::new("dolores-life:rubber");
 
-    for site in BLANKET_SITES {
+    for site in sites {
         emit_picnic_blanket(&mut blankets, site, ground);
-        dress_blanket_props(&mut gear, &mut metal, &mut rubber, site, ground);
+        dress_blanket_props(&mut gear, &mut metal, &mut rubber, !park, site, ground);
 
         if site.shade != 0 {
-            // Place sun-shade right beside the uphill/right edge of its cluster, opening NE toward skyline
-            let (ox, oz, tent_yaw) = if site.shade == 1 {
+            let (ox, oz, tent_yaw) = if !park {
+                // Keep the arch outside the cloth, its open (+Z) side facing the water.
+                let r = (site.hw + 1.11) / GEAR_LAYOUT_PLAN;
+                (site.yaw.cos() * r, site.yaw.sin() * r, site.yaw + PI)
+            } else if site.shade == 1 {
                 (1.65, -0.75, 0.92) // B3-sw-tent-dome: charcoal + burnt-orange arch angled gracefully toward view
             } else {
                 (1.30, -0.55, 0.55) // B9-sw-tent-small: compact downslope terracotta shade
@@ -1176,16 +1198,10 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> DoloresLife {
         }
     }
 
-    // One upright commuter bicycle parked cleanly next to the playground west-rim walkway
-    emit_bicycle(
-        &mut metal,
-        &mut rubber,
-        [-689.2, 2124.5],
-        -1.22,
-        srgb_hex(0x6e2c2a), // oxblood steel hybrid
-        false,
-        ground,
-    );
+    if park {
+        // The upright commuter bicycle next to the playground west-rim walkway.
+        emit_bicycle(&mut metal, &mut rubber, [-689.2, 2124.5], -1.22, srgb_hex(0x6e2c2a), false, ground);
+    }
 
     let mut structures = Vec::new();
     let mut push = |name: &str, cast: bool, mat: Material, m: MeshArrays| {
