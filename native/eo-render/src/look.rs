@@ -748,6 +748,8 @@ pub struct LookOptions {
     pub rt_shadows: bool,
     /// Trace alpha-tested leaf cards in primary sun rays.
     pub rt_leaf_shadows: bool,
+    /// Mark wind motion for temporal reuse without smearing it in motion blur.
+    pub foliage_velocity: bool,
     /// (`--turf-sward` / `--no-turf-sward`; off by default, in every tier and the play look)
     /// the mapped lawns as a mown sward: clumped narrow blades lit as a canopy (eo-render
     /// lawn_blades_sward.rs) and the lawn material past them (turf_sward.wgsl, `sf:TURF_SWARD`).
@@ -1252,6 +1254,7 @@ impl Default for LookOptions {
             hybrid_rooms: false,
             rt_shadows: false,
             rt_leaf_shadows: false,
+            foliage_velocity: false,
             turf_sward: false,
             natural_ground: false,
             natural_grass: false,
@@ -2657,6 +2660,8 @@ pub struct ShaderFeatures {
     pub rt_shadows: bool,
     /// Trace alpha-tested leaf cards in primary sun rays.
     pub rt_leaf_shadows: bool,
+    /// Mark wind motion for temporal reuse without smearing it in motion blur.
+    pub foliage_velocity: bool,
     /// (`--turf-sward`) the lawn sward's material (turf_sward.wgsl, `// sf:TURF_SWARD+`, with
     /// `NATURE_TURF`). Opt-in (`ALL` and `NONE` leave it false: the shader text as before).
     pub turf_sward: bool,
@@ -2994,6 +2999,7 @@ impl ShaderFeatures {
         hybrid_rooms: false,
         rt_shadows: false,
         rt_leaf_shadows: false,
+        foliage_velocity: false,
         turf_sward: false,
         natural_ground: false,
         natural_grass: false,
@@ -3131,6 +3137,7 @@ impl ShaderFeatures {
         hybrid_rooms: false,
         rt_shadows: false,
         rt_leaf_shadows: false,
+        foliage_velocity: false,
         turf_sward: false,
         natural_ground: false,
         natural_grass: false,
@@ -3327,6 +3334,7 @@ impl ShaderFeatures {
             hybrid_rooms: o.hybrid_rooms,
             rt_shadows: o.rt_shadows,
             rt_leaf_shadows: o.rt_shadows && o.rt_leaf_shadows,
+            foliage_velocity: o.foliage_velocity,
             turf_sward: o.turf_sward,
             natural_ground: o.natural_ground,
             natural_grass: o.natural_grass,
@@ -3599,6 +3607,7 @@ impl ShaderFeatures {
         l.hybrid_rooms &= self.hybrid_rooms;
         l.rt_shadows &= self.rt_shadows;
         l.rt_leaf_shadows &= self.rt_leaf_shadows && l.rt_shadows;
+        l.foliage_velocity &= self.foliage_velocity;
         l.natural_ground &= self.natural_ground;
         l.natural_grass &= self.natural_grass;
         l.clump_sward &= self.clump_sward;
@@ -4013,6 +4022,7 @@ fn sf_select_full(
         "RT_SHADOWS" => f.rt_shadows && weather_fx_floor,
         "RT_SHADOWS_ALL" => f.rt_shadows,
         "RT_LEAF_SHADOWS" => f.rt_shadows && f.rt_leaf_shadows,
+        "FOLIAGE_VEL" => f.foliage_velocity,
         // (`--shade-fix`) the traced sun shadow only darkens (rt_composite.wgsl; shade_fix.rs)
         "SHADE_FIX" => crate::shade_fix::enabled(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
@@ -7656,7 +7666,7 @@ impl LookGpu {
         agents: Option<&crate::agents::AgentsGpu>,
         ts: Option<(&wgpu::QuerySet, u32)>,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
-        vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>),
+        vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>, bool),
     ) -> (Option<usize>, Option<crate::sky::MetalFxJob>) {
         let dt = depth.texture();
         let depth_now = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;

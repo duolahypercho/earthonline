@@ -2732,7 +2732,7 @@ impl PeopleHeroGpu {
                     entry_point: Some("hero_vel_fs"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: crate::sky::VEL_FORMAT,
+                        format: crate::sky::vel_format(),
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -4297,7 +4297,7 @@ mod velocity_tests {
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
-                        format: crate::sky::VEL_FORMAT,
+                        format: crate::sky::vel_format(),
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
                     });

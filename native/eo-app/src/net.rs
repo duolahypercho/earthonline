@@ -435,6 +435,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
             "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
             "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => a.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
+            "--foliage-velocity" | "--no-foliage-velocity" => a.look.foliage_velocity = s == "--foliage-velocity",
             // the night's windows (off unless asked; eo-render `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
             "--shop-luminance" | "--no-shop-luminance" => a.look.shop_luminance = s == "--shop-luminance",
             "--lit-windows" | "--no-lit-windows" => a.look.lit_windows = s == "--lit-windows",

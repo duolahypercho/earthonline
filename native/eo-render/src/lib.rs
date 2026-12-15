@@ -5281,9 +5281,12 @@ impl Renderer {
             self.agents.get(),
             ts,
             &mut |enc, chain| self.lit_fog.encode(enc, &self.look, active_depth, chain, lts),
-            &mut |pass| {
+            &mut |pass, all_motion| {
                 if let Some(p) = self.props.get() {
                     p.draw_velocity(pass, &self.look);
+                }
+                if !all_motion {
+                    return;
                 }
                 if !ug.no_sky_portal {
                     self.groundcover.draw_velocity(pass, &self.look);

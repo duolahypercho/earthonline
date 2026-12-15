@@ -1162,6 +1162,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
             "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
             "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => a.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
+            "--foliage-velocity" | "--no-foliage-velocity" => a.look.foliage_velocity = s == "--foliage-velocity",
             // the night's windows: a lit shop's room at its window's own luminance, and homes lit
             // by the room near and far (off unless asked, the play look included; eo-render
             // `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
@@ -2034,6 +2035,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --adaptive-glass     Share rays on flat, distant windows with --glass-rt (--no-adaptive-glass to disable)\n\
     --rt-shadows         Primary hardware RT sun shadows (full-scene contact shadows & soft penumbrae; off in all presets)\n\
     --rt-leaf-shadows    With --rt-shadows, trace leaf cards at the alpha cutoff (--no-rt-leaf-shadows restores proxies)\n\
+    --foliage-velocity   Reproject swaying foliage in TAA while keeping camera-only blur (--no-foliage-velocity restores the default)\n\
     --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (on in --play/--play-look with --car-rt-maps; opt-in in quality tiers; --no-car-rt: off)\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
@@ -5424,6 +5426,19 @@ mod tests {
         assert_eq!(super::last_switch_in(&line(&["--play-look", "--night-sky"]), "night-sky"), Some(true));
         assert_eq!(super::last_switch_in(&line(&["--night-sky", "--no-night-sky"]), "night-sky"), Some(false));
         assert_eq!(super::last_switch_in(&line(&["--no-night-sky", "--night-sky"]), "night-sky"), Some(true));
+    }
+
+    #[test]
+    fn recovered_render_options_are_opt_in_and_last_flag_wins() {
+        let parse = |line: &[&str]| super::parse_args_from(&line.iter().map(|&s| s.into()).collect::<Vec<_>>()).unwrap().look;
+        let bits = |a: eo_render::look::LookOptions| [a.pane_grid, a.bounce_color, a.foliage_velocity, a.rt_leaf_shadows];
+        for base in [&[][..], &["--play-look"][..]] {
+            let on = ["--pane-grid", "--bounce-color", "--foliage-velocity", "--rt-leaf-shadows"];
+            let off = ["--no-pane-grid", "--no-bounce-color", "--no-foliage-velocity", "--no-rt-leaf-shadows"];
+            assert_eq!(bits(parse(base)), [false; 4]);
+            assert_eq!(bits(parse(&[base, &off, &on].concat())), [true; 4]);
+            assert_eq!(bits(parse(&[base, &on, &off].concat())), [false; 4]);
+        }
     }
 
     #[test]

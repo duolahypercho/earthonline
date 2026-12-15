@@ -222,7 +222,7 @@ impl PrVelState {
             None => true,
             Some((prev_eye, prev)) => {
                 eye.distance(prev_eye) > 25.0
-                    || (cur.t - prev.t).abs() > 0.5
+                    || (cur.t - prev.t).abs() > if crate::look::shader_features().foliage_velocity { 0.25 } else { 0.5 }
                     || cur.t < prev.t
                     || cur.wind_enabled != prev.wind_enabled
             }
@@ -3682,7 +3682,7 @@ impl PropsGpu {
         ];
         let stride = std::mem::size_of::<crate::props_lib::PropVertex>() as u64;
         let targets = [Some(wgpu::ColorTargetState {
-            format: crate::sky::VEL_FORMAT,
+            format: crate::sky::vel_format(),
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         })];
@@ -4345,6 +4345,7 @@ mod velocity_tests {
             ("none", ShaderFeatures::NONE),
             ("all", ShaderFeatures::ALL),
             ("nature_all", ShaderFeatures { nature: NATURE_ALL, ..ShaderFeatures::ALL }),
+            ("wind", ShaderFeatures { foliage_velocity: true, nature: NATURE_ALL, ..ShaderFeatures::ALL }),
         ];
         for (sf_name, sf) in sets {
             with_shader_features(sf, || {

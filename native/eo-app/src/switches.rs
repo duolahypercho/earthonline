@@ -281,6 +281,12 @@ pub const SWITCHES: &[Switch] = &[
     row("--grown-trees", "--no-grown-trees", C::Args, L::Leaves, false, false, "eo-app props.rs (the library's `heroes`, with --arbor --arbor2; eo-props arbor::hero3::cook_heroes)", "the pollarded London planes' hero level to 20 m: welded wood, this year's shoots, every leaf on its shoot (eo-render props_lib2/arbor_hero.rs)")
         .probe(|a, _| Some(a.props2.grown_trees))
         .calls(&["hero3::cook_heroes("]),
+    row("--foliage-velocity", "--no-foliage-velocity", C::Args, L::Leaves, false, false, "eo-render props_velocity.wgsl, sky_resolve.wgsl and motion_blur.wgsl", "wind motion for temporal reprojection and camera-only blur on swaying leaves")
+        .probe(|a, _| Some(a.look.foliage_velocity))
+        .calls(&["vel_format("]),
+    row("--rt-leaf-shadows", "--no-rt-leaf-shadows", C::Args, L::Leaves, false, false, "eo-render rt_leaf.rs and rt_scene.wgsl", "alpha-tested crown shadows with --rt-shadows")
+        .probe(|a, _| Some(a.look.rt_leaf_shadows))
+        .calls(&["set_leaf_library("]),
     row("--leaf-fall", "--no-leaf-fall", C::Args, L::Query, false, true, "eo-render props::set_leaf_fall (main.rs)", "a leaf now and then falls from a street tree near the camera (props_leaf_fall.wgsl)")
         .probe(|a, _| Some(a.props2.leaf_fall))
         .calls(&["set_leaf_fall(", "leaf_fall("]),

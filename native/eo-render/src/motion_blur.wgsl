@@ -84,7 +84,12 @@ fn mb_vel_tile(
             let vdims_alloc = vec2<i32>(textureDimensions(mb_vel));
             let vdims = select(vdims_alloc, clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), vdims_alloc), skyu.drs.x > 0.5);
 // sf:end
+// sf:FOLIAGE_VEL+
+            let raw_t = textureLoad(mb_vel, mb_map_coord(p, vdims), 0);
+            let raw_v = select(raw_t.xy, vec2<f32>(2.0 * MB_VEL_NONE), raw_t.z > 0.5);
+// sf:FOLIAGE_VEL-
             let raw_v = textureLoad(mb_vel, mb_map_coord(p, vdims), 0).xy;
+// sf:end
             if (abs(raw_v.x) < MB_VEL_NONE && raw_v.x == raw_v.x && raw_v.y == raw_v.y) {
                 // Moving agent/object screen velocity (already unjittered cur_uv - prev_uv).
                 v_px = raw_v * mb.size.xy * mb.tiles.z;

@@ -1292,7 +1292,7 @@ impl SwardGpu {
             source: wgpu::ShaderSource::Wgsl(velocity_wgsl().into()),
         });
         let targets = [Some(wgpu::ColorTargetState {
-            format: crate::sky::VEL_FORMAT,
+            format: crate::sky::vel_format(),
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         })];
