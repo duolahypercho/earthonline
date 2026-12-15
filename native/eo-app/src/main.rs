@@ -1361,6 +1361,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cc0" => a.look.cc0 = 0, // disable CC0 scanned texture sets
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(true); },
+            "--no-rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(false); },
             "--cc0-res" => {
                 let v = val()?;
                 let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
@@ -1670,6 +1672,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::front_yard::SWITCHES.contains(&s) => {} // read by its crate (`--frontage-paths`; play look sets it via PlayGlobals)
             s if eo_street::options::REAL_SWITCHBACKS_SWITCHES.contains(&s) => {} // read by its crate (`--real-switchbacks`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
+            s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8 PBR & geometry pipeline)
+            s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
@@ -1843,6 +1847,12 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --hybrid-reflect     Unified hybrid reflections: textured Hi-Z SSR first with hardware RT fallback (opt-in; off in all presets; --no-hybrid-reflect: off)\n\
     --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (on in --play/--play-look; opt-in in quality tiers; --no-radiance-cache: off)\n\
     --realtime-gi        Lumen-style hybrid real-time GI: --unified-gi + half-res per-pixel 1st-bounce --rt-gi with DDGI multi-bounce (on in --play/--play-look; opt-in in quality tiers; --no-realtime-gi: off)\n\
+    --realtime-pt        NVIDIA-style unified real-time path tracing: --path-trace + --pt-restir-di + --restir-gi + --sharc + --pt-specular + --rt-shadows + --rt-local-lights (opt-in everywhere; --no-realtime-pt: off)\n\
+    --pt-restir-di       NVIDIA ReSTIR DI full-BRDF cluster-guided spatiotemporal direct illumination across all local lights & interior fixtures (--no-pt-restir-di: off)\n\
+    --restir-gi          NVIDIA ReSTIR GI spatiotemporal path reservoir resampling with Jacobian + visibility check (--no-restir-gi: off)\n\
+    --sharc              NVIDIA SHaRC world-space Spatial Hash Radiance Cache for infinite multi-bounce terminal closure (--no-sharc: off)\n\
+    --pt-specular        Unified multi-bounce GGX VNDF specular path tracer with ReBLUR virtual-motion denoiser (--no-pt-specular: off)\n\
+    --pt-reference       Unbiased 4-bounce stationary Monte Carlo reference mode up to 1,024 spp (--no-pt-reference: off)\n\
     --rt-dynamic-lights  Feed dynamic moving vehicle headlights/taillights into real-time GI local-light bounce (auto with --realtime-gi / --radiance-cache + --rt-local-lights unless --no-rt-dynamic-lights)\n\
     --rt-canopy          Add lightweight tree-crown canopy proxies for park specimens, forked grove trees & tea trees to RtScene (on with --radiance-cache unless --no-rt-canopy)\n\
     --rt-underground     Trace underground station art (--subway-art) & playable interiors (--gas-station, --beaver-house) in RtScene (on with --radiance-cache unless --no-rt-underground)\n\
@@ -1979,7 +1989,7 @@ Display, world, capture, streaming & hardware:\n\
   --width W --height H --msaa 1|4 --no-vsync --far M --time-of-day H --weather KIND --weather-seed N --world-time S --moon-day D\n\
   --frames N --warmup N --drive-frames N --segments LIST (veg: the seven vegetation paths) --one-cascade 0|1|2 --out DIR --label NAME --capture --pace realtime|60hz|all-60hz|none --worst-frames N\n\
   --cache DIR --no-cache --no-street-world-cache --no-structures-cache --no-lawn-blades-cache --no-external --stream-threads N --stream-radius M --kit-threads N --upload-budget-mb MB --agent-density N\n\
-  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --no-cc0\n\
+  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --rough-mips --no-rough-mips --no-cc0\n\
   --no-rt-near-streets --no-street-asphalt-4k --no-street-sharp --no-street-bank-pbr --no-street-near-zone --no-smooth-carriageway\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
   --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --no-audio --audio-null\n\
@@ -2067,12 +2077,13 @@ Display, world, capture, streaming & hardware:\n\
         }
     }
     crate::quality::apply_dynamic_lighting(raw, &mut a);
-    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
-    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || a.look.lighting.path_trace || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
-    // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI unless kill-switched; off by default.
-    eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache));
-    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache));
-    eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(raw, a.look.radiance_cache || a.look.lighting.rt_gi));
+    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
+    let rt_pt_any = a.look.lighting.path_trace || a.look.lighting.pt_restir_di || a.look.lighting.sharc || a.look.lighting.restir_gi || a.look.lighting.pt_specular || a.look.lighting.pt_reference;
+    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || rt_pt_any || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
+    // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI/PT unless kill-switched; off by default.
+    eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
+    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
+    eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(raw, a.look.radiance_cache || a.look.lighting.rt_gi || rt_pt_any));
     // (`--shade-fix`, off by default; bundled with `--photoreal` unless `--no-shade-fix`) before any pipeline or the traced prop library is made.
     eo_render::shade_fix::set_enabled(quality::photoreal_shade_fix(raw, a.look.photoreal));
     // (`--lawn-mix`, `--lawn-kinds`, `--lawn-photoreal`, `--foliage-photoreal`; off by default on medium, enabled by `--play-look` via PlayGlobals)
@@ -2086,6 +2097,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::front_yard::set_frontage_paths_from_args(raw);
     eo_street::options::set_real_switchbacks_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
+    eo_render::pbr_pipeline::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
     // (`--light-balance`, off by default; bundled with `--photoreal` unless `--no-light-balance`) indirect light of the right amount and kind.
@@ -4677,6 +4689,8 @@ fn cc0_res_flags() -> Result<()> {
         match a[i].as_str() {
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--rough-mips" => eo_assets::cc0::set_rough_mips(true),
+            "--no-rough-mips" => eo_assets::cc0::set_rough_mips(false),
             "--cc0-res" => {
                 i += 1;
                 let v = a.get(i).ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;

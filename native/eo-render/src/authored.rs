@@ -73,10 +73,7 @@ pub const F_STATION_SPECIAL: u32 = F_HOUSE_SPECIAL;
 /// Extract the trailing semantic `:tag` suffix from a glTF material name
 /// (stripping any `@rrggbb` tint suffix, e.g. `window:glass@d8ecf4` -> `"glass"`).
 pub fn semantic_material_tag(name: &str) -> Option<&str> {
-    let base = name.split('@').next().unwrap_or(name);
-    let (_, tag) = base.rsplit_once(':')?;
-    let tag = tag.trim();
-    (!tag.is_empty()).then_some(tag)
+    eo_assets::material_tags::trailing_tag(name)
 }
 
 /// True when a glTF material should bind the global glass shader (`F_GLASS`):
@@ -85,45 +82,15 @@ pub fn semantic_material_tag(name: &str) -> Option<&str> {
 /// `AlphaMode::Blend` with a glazing name (`glass`, `polycarb`, `acrylic`,
 /// `globe`, `dome`, `lens`).
 pub fn is_glass_material_name(name: &str, alpha_mode: AlphaMode) -> bool {
-    if let Some(tag) = semantic_material_tag(name)
-        && matches!(
-            tag.to_ascii_lowercase().as_str(),
-            "glass" | "clear-glass" | "frosted-glass" | "emissive-glass" | "lamp-glass" | "glass-block"
-        )
-    {
-        return true;
-    }
-    let name_lc = name.to_ascii_lowercase();
-    alpha_mode == AlphaMode::Blend
-        && (name_lc.contains("glass")
-            || name_lc.contains("polycarb")
-            || name_lc.contains("acrylic")
-            || name_lc.contains("globe")
-            || name_lc.contains("dome")
-            || name_lc.contains("lens"))
+    eo_assets::material_tags::is_glass_material_name(name, alpha_mode)
 }
 
 /// True when a glTF material carries an explicit bare-metallic semantic tag
 /// (`:metallic`, `:metal`, `:bare-metal`, `:chrome`, `:stainless`, `:brass`,
 /// `:copper`, `:bronze`, `:zinc`, `:aluminum`, `:aluminium`).
-/// Excludes `:painted-metal`, whose paint coat is dielectric.
+/// Excludes `:painted-metal` and `:rusted-metal`, whose outer layer is dielectric.
 pub fn is_bare_metallic_tag(name: &str) -> bool {
-    semantic_material_tag(name).is_some_and(|tag| {
-        matches!(
-            tag.to_ascii_lowercase().as_str(),
-            "metallic"
-                | "metal"
-                | "bare-metal"
-                | "chrome"
-                | "stainless"
-                | "brass"
-                | "copper"
-                | "bronze"
-                | "zinc"
-                | "aluminum"
-                | "aluminium"
-        )
-    })
+    eo_assets::material_tags::is_bare_metallic_tag(name)
 }
 
 /// One material (64 bytes, std430).
@@ -584,18 +551,21 @@ impl AuthoredSet {
                 level: 0,
             });
             set.group_of_record.insert(rec.id.clone(), group);
+            let subdiv = eo_assets::mesh_polish::subdivide_curved_enabled();
+            let slot_v = if subdiv { c.vertices.saturating_add(c.indices) } else { c.vertices };
+            let slot_i = if subdiv { c.indices.saturating_mul(4) } else { c.indices };
             let slot = ModelSlot {
                 vertex_offset: set.vertex_capacity,
-                vertex_count: c.vertices,
+                vertex_count: slot_v,
                 index_offset: set.index_capacity,
-                index_count: c.indices,
+                index_count: slot_i,
                 object_offset: set.object_capacity,
                 object_count: c.parts,
             };
-            set.vertex_capacity += c.vertices;
-            set.index_capacity += c.indices;
+            set.vertex_capacity += slot_v;
+            set.index_capacity += slot_i;
             set.object_capacity += c.parts;
-            set.triangles_reserved += c.indices as u64 / 3;
+            set.triangles_reserved += slot_i as u64 / 3;
             if b.report.as_ref().and_then(|r| r.ground.as_deref()) == Some("pavilion") {
                 set.closed_pavilions.push(rec.ring.iter().map(|p| p.map(f64::from)).collect());
             }
@@ -687,7 +657,7 @@ fn mark_smooth_walls(vertices: &mut [Vertex], indices: &[u32]) {
     for tri in indices.chunks_exact(3) {
         if smooth_upright(vertices, tri) {
             for &i in tri {
-                vertices[i as usize].normal |= CURVED_FINISH;
+                vertices[i as usize].normal = (vertices[i as usize].normal & 0x00ff_ffff) | CURVED_FINISH;
             }
         }
     }
@@ -704,10 +674,17 @@ pub fn model_upload(
     materials: &[GpuMaterial],
 ) -> Result<ModelUpload> {
     let b = &set.buildings[building];
-    if model.positions.len() as u32 != b.slot.vertex_count
-        || model.indices.len() as u32 != b.slot.index_count
-        || model.parts.len() as u32 != b.slot.object_count
-    {
+    let subdiv = eo_assets::mesh_polish::subdivide_curved_enabled();
+    let bad_counts = if subdiv {
+        model.positions.len() as u32 > b.slot.vertex_count
+            || model.indices.len() as u32 > b.slot.index_count
+            || model.parts.len() as u32 != b.slot.object_count
+    } else {
+        model.positions.len() as u32 != b.slot.vertex_count
+            || model.indices.len() as u32 != b.slot.index_count
+            || model.parts.len() as u32 != b.slot.object_count
+    };
+    if bad_counts {
         anyhow::bail!(
             "{}: cooked model ({} v, {} i, {} parts) does not fit its reserved slot ({} v, {} i, {} parts)",
             b.id,
@@ -728,7 +705,12 @@ pub fn model_upload(
         .zip(&model.normals)
         .map(|(p, &n)| Vertex {
             pos: m.transform_point3(Vec3::from(*p)).to_array(),
-            normal: if n == 0 { 0 } else { eo_assets::glb::pack_normal(nm * eo_assets::glb::unpack_normal(n)) },
+            normal: if n == 0 {
+                0
+            } else {
+                let curv = eo_assets::glb::unpack_normal_curv(n).clamp(-118, 118);
+                eo_assets::glb::pack_normal_with_curv((nm * eo_assets::glb::unpack_normal(n)).to_array(), curv)
+            },
             color: white,
         })
         .collect();
@@ -1042,6 +1024,93 @@ pub fn mip_chain(rgba: &[u8], res: usize, srgb: bool) -> Vec<Vec<u8>> {
         r = n;
     }
     levels
+}
+
+/// Paired normal + ORM (`[R=AO, G=roughness, B=metalness]`) mip chains for GLB, kit, vehicle,
+/// prop, and rock RGBA8 textures. When `--rough-mips` is enabled, folds lost normal-map mip
+/// variance (`2 * (1 - |N_avg|) / |N_avg|`) into `ORM.g` (Toksvig 2005) while renormalizing
+/// tangent normals; when off, preserves exact baseline `mip_chain` output.
+pub fn mip_chain_normal_orm(normal_rgba: &[u8], orm_rgba: &[u8], res: usize) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    if !eo_assets::cc0::rough_mips() || normal_rgba.len() != res * res * 4 || orm_rgba.len() != res * res * 4 {
+        return (mip_chain(normal_rgba, res, false), mip_chain(orm_rgba, res, false));
+    }
+    let mut avg_n: Vec<[f32; 3]> = normal_rgba
+        .chunks_exact(4)
+        .map(|p| {
+            let nx = (p[0] as f32 / 255.0) * 2.0 - 1.0;
+            let ny = (p[1] as f32 / 255.0) * 2.0 - 1.0;
+            let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+            [nx / len, ny / len, nz / len]
+        })
+        .collect();
+    let mut avg_a2: Vec<f32> = orm_rgba
+        .chunks_exact(4)
+        .map(|p| {
+            let r = p[1] as f32 / 255.0;
+            let a = r * r;
+            a * a
+        })
+        .collect();
+    let mut n_levels = vec![normal_rgba.to_vec()];
+    let mut o_levels = vec![orm_rgba.to_vec()];
+    let mut r = res;
+    while r > 1 {
+        let prev_o = o_levels.last().unwrap();
+        let n = r / 2;
+        let mut next_avg_n = vec![[0f32; 3]; n * n];
+        let mut next_avg_a2 = vec![0f32; n * n];
+        let mut next_n = vec![0u8; n * n * 4];
+        let mut next_o = vec![0u8; n * n * 4];
+        for y in 0..n {
+            for x in 0..n {
+                let mut sn = [0f32; 3];
+                let mut sa2 = 0f32;
+                let mut so = [0u32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let idx = (2 * y + dy) * r + (2 * x + dx);
+                    let nv = avg_n[idx];
+                    sn[0] += nv[0];
+                    sn[1] += nv[1];
+                    sn[2] += nv[2];
+                    sa2 += avg_a2[idx];
+                    let po = idx * 4;
+                    for c in 0..4 {
+                        so[c] += prev_o[po + c] as u32;
+                    }
+                }
+                let an = [sn[0] * 0.25, sn[1] * 0.25, sn[2] * 0.25];
+                let len = (an[0] * an[0] + an[1] * an[1] + an[2] * an[2]).sqrt();
+                let inv_len = 1.0 / len.max(1e-6);
+                let ux = (an[0] * inv_len).clamp(-1.0, 1.0);
+                let uy = (an[1] * inv_len).clamp(-1.0, 1.0);
+                let uz = (an[2] * inv_len).clamp(0.0, 1.0);
+                let base_a2 = sa2 * 0.25;
+                let r_len = len.clamp(0.05, 1.0);
+                let toksvig_a2 = if r_len >= 0.99999 { 0.0 } else { 2.0 * (1.0 - r_len) / r_len };
+                let rough_out = (base_a2 + toksvig_a2).clamp(0.0, 1.0).powf(0.25);
+
+                let dst = y * n + x;
+                next_avg_n[dst] = an;
+                next_avg_a2[dst] = base_a2;
+                let d4 = dst * 4;
+                next_n[d4] = ((ux * 0.5 + 0.5) * 255.0).round() as u8;
+                next_n[d4 + 1] = ((uy * 0.5 + 0.5) * 255.0).round() as u8;
+                next_n[d4 + 2] = ((uz * 0.5 + 0.5) * 255.0).round() as u8;
+                next_n[d4 + 3] = 255;
+                next_o[d4] = ((so[0] + 2) / 4) as u8;
+                next_o[d4 + 1] = (rough_out * 255.0).round() as u8;
+                next_o[d4 + 2] = ((so[2] + 2) / 4) as u8;
+                next_o[d4 + 3] = ((so[3] + 2) / 4) as u8;
+            }
+        }
+        avg_n = next_avg_n;
+        avg_a2 = next_avg_a2;
+        n_levels.push(next_n);
+        o_levels.push(next_o);
+        r = n;
+    }
+    (n_levels, o_levels)
 }
 
 /// Pack UV0 `[u, v]` into two IEEE-754 f16 lanes inside `Vertex::color` for `F_UV0_MAPS`.
@@ -1689,5 +1758,48 @@ mod kit_repeat_tests {
 
         let m_paint = table.resolve(&kit, &mat_with("pole:painted-metal", AlphaMode::Opaque, 1.0, 0.0, 0.45)) as usize;
         assert!(table.gpu[m_paint].params[1] < 0.01, ":painted-metal keeps dielectric metallicFactor");
+    }
+
+    #[test]
+    fn mip_chain_normal_orm_applies_toksvig_only_when_enabled() {
+        let res = 16usize;
+        let orm: Vec<u8> = [255u8, 64, 0, 255].repeat(res * res); // base roughness ~0.251
+        let flat_nrm: Vec<u8> = [128u8, 128, 255, 255].repeat(res * res);
+        let mut bumpy_nrm = Vec::with_capacity(res * res * 4);
+        for y in 0..res {
+            for x in 0..res {
+                let sign = if (x + y) & 1 == 0 { 1.0f32 } else { -1.0f32 };
+                let nx = 0.5736 * sign; // +/-35 deg tilt
+                let nz = (1.0 - nx * nx).sqrt();
+                bumpy_nrm.extend_from_slice(&[
+                    ((nx * 0.5 + 0.5) * 255.0).round() as u8,
+                    128,
+                    ((nz * 0.5 + 0.5) * 255.0).round() as u8,
+                    255,
+                ]);
+            }
+        }
+
+        let prev = eo_assets::cc0::rough_mips();
+
+        eo_assets::cc0::set_rough_mips(false);
+        let (off_n, off_o) = mip_chain_normal_orm(&bumpy_nrm, &orm, res);
+        assert_eq!(off_n, mip_chain(&bumpy_nrm, res, false));
+        assert_eq!(off_o, mip_chain(&orm, res, false));
+
+        eo_assets::cc0::set_rough_mips(true);
+        let (_, flat_o) = mip_chain_normal_orm(&flat_nrm, &orm, res);
+        let (_, bumpy_o) = mip_chain_normal_orm(&bumpy_nrm, &orm, res);
+        eo_assets::cc0::set_rough_mips(prev);
+
+        // Flat normals keep roughness unchanged at coarse mips.
+        assert!((flat_o[2][1] as i32 - 64).abs() <= 2, "flat normal mip2 rough={}", flat_o[2][1]);
+        // Bumpy checkerboard normals must widen ORM.g significantly at coarse mips.
+        assert!(
+            bumpy_o[2][1] > flat_o[2][1] + 40,
+            "Toksvig should widen bumpy ORM.g (bumpy={}, flat={})",
+            bumpy_o[2][1],
+            flat_o[2][1]
+        );
     }
 }

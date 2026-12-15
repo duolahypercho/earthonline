@@ -1209,15 +1209,9 @@ impl Io<'_> {
         // frames as loading took, and a phase carried from it made two builds' (or two
         // runs') captures of one shot differ by a sub-pixel shift along every edge.
         self.renderer.look.align_frame_phase(super::CAPTURE_PHASE_PERIOD);
-        let mut frames = 0;
-        let mut prev: Option<Vec<u8>> = None;
-        let mut last = (f64::NAN, f64::NAN);
-        let mut trace = vec![];
-        let mut converged = None;
         // (`--one-camera`, CA1) a still waits for the meter to reach its reading as well
         // (`eo_render::one_camera::SETTLED_EV`), within `ONE_CAMERA_MAX_FRAMES`.
         let one_camera = eo_render::one_camera::enabled();
-        let mut meter_gap: Option<f64> = None;
         // (`EO_SHOT_FRAMES=<n>`) the two sides of a matched pair must draw the same number of
         // frames: the frame-seeded grain and the history follow the count, and a switch that
         // changes what is left every frame can end the rule a step earlier on one side. With it
@@ -1225,58 +1219,73 @@ impl Io<'_> {
         // rule only reports whether the last comparison held.
         let fixed = std::env::var("EO_SHOT_FRAMES").ok().and_then(|v| v.parse::<usize>().ok())
             .map(|n| n.clamp(TAA_MIN_FRAMES + 3 * TAA_STEP, TAA_MAX_FRAMES) / TAA_STEP * TAA_STEP);
-        let smoke = (self.args.shader_lab && self.args.lab_smoke).then(||
-            eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
-        let img = loop {
-            for _ in 0..TAA_STEP {
-                draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
-                frames += 1;
-            }
-            if frames < TAA_MIN_FRAMES {
-                continue;
-            }
-            if let Some(smoke) = &smoke {
-                let mut enc = self.ctx.device.create_command_encoder(&Default::default());
-                smoke.encode(self.ctx, &mut enc, self.resolve.unwrap_or(self.attach), cam,
-                    &self.renderer.look.frame(), crate::shader_lab::center(), 0., 1.2, None);
-                self.ctx.queue.submit([enc.finish()]);
-            }
-            let img = read_color(self.ctx, self.color)?;
-            if let Some(p) = &prev {
-                last = difference(p, &img);
-                trace.push((frames, last.0, last.1));
-                converged = None;
-                let mut pix = None;
-                if last.0 <= TAA_RMS {
-                    pix = Some("under the RMS");
-                } else if let [.., a, b, c] = trace.as_slice() {
-                    let spread = |x: [f64; 3]| (x.iter().fold(f64::MIN, |m, v| m.max(*v)) - x.iter().fold(f64::MAX, |m, v| m.min(*v)), (x[0] + x[1] + x[2]) / 3.0);
-                    let (rs, rm) = spread([a.1, b.1, c.1]);
-                    let (ss, sm) = spread([a.2, b.2, c.2]);
-                    if rs <= TAA_STATIONARY * rm && ss <= 0.5 * sm.max(1e-5) {
-                        pix = Some("stationary: what is left changes every frame");
+        // Shared GPU lease only around the shot's GPU render/convergence frames (zero lock
+        // during CPU world load and streaming settle; multiple captures still run in parallel).
+        eo_render::gpu_turn::take_shared()?;
+        let res = (|| -> Result<(Vec<u8>, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
+            let mut frames = 0;
+            let mut prev: Option<Vec<u8>> = None;
+            let mut last = (f64::NAN, f64::NAN);
+            let mut trace = vec![];
+            let mut converged = None;
+            let mut meter_gap: Option<f64> = None;
+            let smoke = (self.args.shader_lab && self.args.lab_smoke).then(||
+                eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
+            let img = loop {
+                for _ in 0..TAA_STEP {
+                    draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                    frames += 1;
+                }
+                if frames < TAA_MIN_FRAMES {
+                    continue;
+                }
+                if let Some(smoke) = &smoke {
+                    let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+                    smoke.encode(self.ctx, &mut enc, self.resolve.unwrap_or(self.attach), cam,
+                        &self.renderer.look.frame(), crate::shader_lab::center(), 0., 1.2, None);
+                    self.ctx.queue.submit([enc.finish()]);
+                }
+                let img = read_color(self.ctx, self.color)?;
+                if let Some(p) = &prev {
+                    last = difference(p, &img);
+                    trace.push((frames, last.0, last.1));
+                    converged = None;
+                    let mut pix = None;
+                    if last.0 <= TAA_RMS {
+                        pix = Some("under the RMS");
+                    } else if let [.., a, b, c] = trace.as_slice() {
+                        let spread = |x: [f64; 3]| (x.iter().fold(f64::MIN, |m, v| m.max(*v)) - x.iter().fold(f64::MAX, |m, v| m.min(*v)), (x[0] + x[1] + x[2]) / 3.0);
+                        let (rs, rm) = spread([a.1, b.1, c.1]);
+                        let (ss, sm) = spread([a.2, b.2, c.2]);
+                        if rs <= TAA_STATIONARY * rm && ss <= 0.5 * sm.max(1e-5) {
+                            pix = Some("stationary: what is left changes every frame");
+                        }
+                    }
+                    let meter_ok = !one_camera || {
+                        meter_gap = eo_render::one_camera::meter_gap_ev(self.ctx, self.renderer)?;
+                        meter_gap.is_none_or(|g| g.abs() <= eo_render::one_camera::SETTLED_EV)
+                    };
+                    if let Some(by) = pix.filter(|_| meter_ok) {
+                        converged = Some(by);
+                        if fixed.is_none() {
+                            break img;
+                        }
                     }
                 }
-                let meter_ok = !one_camera || {
-                    meter_gap = eo_render::one_camera::meter_gap_ev(self.ctx, self.renderer)?;
-                    meter_gap.is_none_or(|g| g.abs() <= eo_render::one_camera::SETTLED_EV)
-                };
-                if let Some(by) = pix.filter(|_| meter_ok) {
-                    converged = Some(by);
-                    if fixed.is_none() {
-                        break img;
-                    }
+                if frames >= fixed.unwrap_or(if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES }) {
+                    break img;
                 }
-            }
-            if frames >= fixed.unwrap_or(if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES }) {
-                break img;
-            }
-            prev = Some(img);
-        };
+                prev = Some(img);
+            };
+            // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
+            let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
+            Ok((img, frames, converged, last, trace, meter_gap, scene_light))
+        })();
+        let rel = eo_render::gpu_turn::release_shared(&self.ctx.device);
+        let (img, frames, converged, last, trace, meter_gap, scene_light) = res?;
+        rel?;
         let (w, h) = (self.color.width(), self.color.height());
         write_png(png, w, h, &img)?;
-        // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
-        let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
         Ok(json!({
             "scene_light": scene_light,
             "meter_gap_ev": meter_gap,
@@ -1455,6 +1464,12 @@ fn capture_stats(io: &Io, m: &mut Map<String, Value>) {
     }
     if let Some(p) = io.renderer.rt_path_trace() {
         m.insert("rt_path_trace".into(), p.stats().json());
+    }
+    if let Some(sh) = io.renderer.rt_sharc() {
+        m.insert("rt_sharc".into(), sh.stats().json());
+    }
+    if let Some(di) = io.renderer.rt_restir_di() {
+        m.insert("rt_restir_di".into(), di.stats().json());
     }
 }
 

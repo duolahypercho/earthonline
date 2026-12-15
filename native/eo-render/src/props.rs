@@ -89,6 +89,8 @@ pub const F_SIGN_BACK_AGED: u32 = 256;
 /// once its drawn height reaches `props_lib2::plant_cast_h0` (props_cull.wgsl `pr_plant_casts`,
 /// the height in `PrParams.mode.w`).
 pub const F_PLANT_CAST: u32 = 512;
+/// Priority 7 (`--screen-cull`): reject camera-view props projecting below ~1.5 px.
+pub const F_SCREEN_CULL: u32 = 1024;
 pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
@@ -1725,8 +1727,8 @@ pub struct PropsGpu {
 }
 
 /// Upload cached 4K (or 2K with `--no-cc0-4k`) BC7 hero-prop PBR texture arrays (`pr_hero_albedo`,
-/// `pr_hero_normal`, `pr_hero_orm`) when `SF_PHOTOREAL` is active and BC compression is supported.
-/// Returns `(views[3], hero_layer_count, vram_bytes)`.
+/// `pr_hero_normal`, `pr_hero_orm`) when `SF_PHOTOREAL` or `--tag-materials` is active and BC
+/// compression is supported. Returns `(views[3], hero_layer_count, vram_bytes)`.
 fn hero_bc7_arrays(d: &wgpu::Device, q: &wgpu::Queue, lib: &PropLibrary) -> ([wgpu::TextureView; 3], u32, u64) {
     let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
     let stand_in = || {
@@ -1743,7 +1745,10 @@ fn hero_bc7_arrays(d: &wgpu::Device, q: &wgpu::Queue, lib: &PropLibrary) -> ([wg
         let v = view(&t);
         ([v.clone(), v.clone(), v], 0u32, 0u64)
     };
-    if !crate::look::shader_features().photoreal || !d.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) || lib.hero_pbr.is_empty() {
+    if !(crate::look::shader_features().photoreal || crate::pbr_pipeline::tag_materials())
+        || !d.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        || lib.hero_pbr.is_empty()
+    {
         return stand_in();
     }
     let Some(repo) = lib.hero_repo.clone().or_else(|| eo_data::DataPaths::discover().ok().map(|p| p.repo_root)) else {
@@ -1811,6 +1816,53 @@ fn hero_bc7_arrays(d: &wgpu::Device, q: &wgpu::Queue, lib: &PropLibrary) -> ([wg
     });
     let bytes = 3 * crate::props_lib::hero_bc7_chain_bytes(res) as u64 * layers as u64;
     ([view(&textures[0]), view(&textures[1]), view(&textures[2])], layers, bytes)
+}
+
+fn texture_array_normal_orm(
+    d: &wgpu::Device,
+    q: &wgpu::Queue,
+    res: u32,
+    normals: &[&[u8]],
+    orms: &[&[u8]],
+) -> (wgpu::Texture, u64, wgpu::Texture, u64) {
+    let mips = res.ilog2() + 1;
+    let n = normals.len().max(1) as u32;
+    let make_tex = |label: &str| {
+        d.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: res, height: res, depth_or_array_layers: n },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    };
+    let t_nor = make_tex("prop-normal");
+    let t_orm = make_tex("prop-orm");
+    for (layer, (n_data, o_data)) in normals.iter().zip(orms.iter()).enumerate() {
+        let (n_chain, o_chain) = crate::authored::mip_chain_normal_orm(n_data, o_data, res as usize);
+        for mip in 0..(mips as usize).min(n_chain.len()).min(o_chain.len()) {
+            let r = (res >> mip).max(1);
+            let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r * 4), rows_per_image: Some(r) };
+            let extent = wgpu::Extent3d { width: r, height: r, depth_or_array_layers: 1 };
+            q.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &t_nor, mip_level: mip as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
+                &n_chain[mip],
+                layout,
+                extent,
+            );
+            q.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &t_orm, mip_level: mip as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
+                &o_chain[mip],
+                layout,
+                extent,
+            );
+        }
+    }
+    let bytes = (0..mips).map(|m| ((res >> m).max(1) as u64).pow(2) * 4).sum::<u64>() * n as u64;
+    (t_nor, bytes, t_orm, bytes)
 }
 
 fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, format: wgpu::TextureFormat, res: u32, layers: &[&[u8]], keep_alpha_coverage: Option<(&[usize], f32)>) -> (wgpu::Texture, u64) {
@@ -1918,6 +1970,46 @@ impl DrawParts {
                 tv(19, mat[2]),
                 wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(samp) },
                 wgpu::BindGroupEntry { binding: 22, resource: layers.as_entire_binding() },
+            ],
+        })
+    }
+
+    /// Props group 0 bind group: includes the 1K CC0 decal & micro-detail arrays at bindings 23..25.
+    pub(super) fn bind_with_decals(
+        &self,
+        d: &wgpu::Device,
+        label: &str,
+        cc0: Option<(&[wgpu::TextureView; 3], &[wgpu::TextureView; 3], &wgpu::Sampler, &wgpu::Buffer)>,
+    ) -> wgpu::BindGroup {
+        fn tv(binding: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
+        }
+        let (mat, dec, samp, layers) = match cc0 {
+            Some((m, dc, s, l)) => ([&m[0], &m[1], &m[2]], [&dc[0], &dc[1], &dc[2]], s, l),
+            None => ([&self.cc0_tex, &self.cc0_tex, &self.cc0_tex], [&self.cc0_tex, &self.cc0_tex, &self.cc0_tex], &self.sampler, &self.cc0_layers),
+        };
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.objects.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.materials.as_entire_binding() },
+                tv(3, &self.kit[0]),
+                tv(4, &self.kit[1]),
+                tv(5, &self.kit[2]),
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                tv(14, &self.probe),
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 16, resource: self.probe_sh.as_entire_binding() },
+                tv(17, mat[0]),
+                tv(18, mat[1]),
+                tv(19, mat[2]),
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(samp) },
+                wgpu::BindGroupEntry { binding: 22, resource: layers.as_entire_binding() },
+                tv(23, dec[0]),
+                tv(24, dec[1]),
+                tv(25, dec[2]),
             ],
         })
     }
@@ -2082,8 +2174,7 @@ impl PropsGpu {
             }
         }
         let (t_alb, b0) = texture_array(d, q, "prop-albedo", wgpu::TextureFormat::Rgba8UnormSrgb, crate::props_lib::ALBEDO_RES, &alb, (!cov_layers.is_empty()).then_some((cov_layers.as_slice(), lib.alpha_test)));
-        let (t_nor, b1) = texture_array(d, q, "prop-normal", wgpu::TextureFormat::Rgba8Unorm, crate::props_lib::AUX_RES, &nor, None);
-        let (t_orm, b2) = texture_array(d, q, "prop-orm", wgpu::TextureFormat::Rgba8Unorm, crate::props_lib::AUX_RES, &orm, None);
+        let (t_nor, b1, t_orm, b2) = texture_array_normal_orm(d, q, crate::props_lib::AUX_RES, &nor, &orm);
         // Restore coverage only for the vegetation atlases, including on a warm library load.
         let big: Vec<&[u8]> = lib.big_layers.iter().map(|l| l.as_slice()).collect();
         let fallback = crate::props_lib::flat_layer([255; 4], 4);
@@ -2244,13 +2335,17 @@ impl PropsGpu {
                 tex(14, fs),
                 entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 entry(16, fs, sbuf(true)),
-                // the CC0 material sets and their layer table (cc0.wgsl bindings 17-20, 22): the
-                // tree basins' soil scan; stand-ins until `bind_cc0`.
+                // the CC0 material sets, layer table, and 1K decal/micro-detail arrays
+                // (cc0.wgsl bindings 17-20, 22, 23-25): tree basins' soil scan & scanned
+                // triplanar prop micro-detail; stand-ins until `bind_cc0`.
                 tex(17, fs),
                 tex(18, fs),
                 tex(19, fs),
                 entry(20, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 entry(22, fs, sbuf(true)),
+                tex(23, fs),
+                tex(24, fs),
+                tex(25, fs),
             ],
         });
         let probe_stand_in = d.create_texture(&wgpu::TextureDescriptor {
@@ -2287,7 +2382,7 @@ impl PropsGpu {
             cc0_tex: view(&cc0_stand_in),
             cc0_layers: empty("prop-cc0-layers-stand-in", 64, U::STORAGE),
         };
-        let draw_bg = draw_parts.bind(d, "prop-draw-bg", None);
+        let draw_bg = draw_parts.bind_with_decals(d, "prop-draw-bg", None);
         let opaque_src = prop_draw_source_split(&prop_types, true);
         let cutout_src = prop_draw_source_split(&prop_types, false);
         let opaque_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_opaque.wgsl"), source: wgpu::ShaderSource::Wgsl(opaque_src.as_str().into()) });
@@ -2708,10 +2803,17 @@ impl PropsGpu {
         let _ = self.counted.set(counts.register_with("props", &self.list_counts, lists, opts));
     }
 
-    /// Bind the CC0 material sets (once they are all on the GPU; later calls are ignored).
-    pub fn bind_cc0(&self, d: &wgpu::Device, mat: &[wgpu::TextureView; 3], sampler: &wgpu::Sampler, layers: &wgpu::Buffer) {
+    /// Bind the CC0 material & 1K decal/micro-detail arrays (once they are all on the GPU; later calls are ignored).
+    pub fn bind_cc0(
+        &self,
+        d: &wgpu::Device,
+        mat: &[wgpu::TextureView; 3],
+        decal: &[wgpu::TextureView; 3],
+        sampler: &wgpu::Sampler,
+        layers: &wgpu::Buffer,
+    ) {
         if self.draw_bg_cc0.get().is_none() {
-            let _ = self.draw_bg_cc0.set(self.draw_parts.bind(d, "prop-draw-bg-cc0", Some((mat, sampler, layers))));
+            let _ = self.draw_bg_cc0.set(self.draw_parts.bind_with_decals(d, "prop-draw-bg-cc0", Some((mat, decal, sampler, layers))));
         }
     }
 
@@ -2932,6 +3034,9 @@ impl PropsGpu {
         } else {
             ([0.94f32, 0.34], 0.06, 0.0, 0)
         };
+        if crate::pbr_pipeline::screen_cull() {
+            feat |= F_SCREEN_CULL;
+        }
         let base = PrParams {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],

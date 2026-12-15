@@ -112,7 +112,11 @@ fn wx_walk(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u32
     // The aged concrete's fold on the walks' and kerbs' concrete; a plaza's pavers (the footway
     // layer with no kerb line) keep their own tone and take only the soiling below.
     if (cls != SC_FOOTWAY || kd >= 0.0) {
-        if (SF_PHOTO_TONEMAP && WX_WALK_CHROMA) {
+        if (SF_SCAN_COLOUR) {
+            // (`--scan-colour`, SU8) Retire guessed warm buff-sandstone look tints keyed to
+            // `--photo-tonemap`; keep measured linear concrete reflectance directly from the scan.
+            (*s).albedo = (*s).albedo * WX_WALK_FOLD;
+        } else if (SF_PHOTO_TONEMAP && WX_WALK_CHROMA) {
             // (`--walk-chroma`) the walk concrete's colour measured against white paint on SF
             // photographs (weathering.rs `walk_chroma_tint`), one colour in every weather.
             (*s).albedo = (*s).albedo * WX_WALK_TINT;

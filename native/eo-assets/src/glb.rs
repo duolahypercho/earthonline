@@ -119,6 +119,103 @@ impl CookedModel {
     pub fn triangles(&self) -> u64 {
         self.indices.len() as u64 / 3
     }
+
+    /// Priority 8: run the cook-time AAA asset quality validator (finite positions,
+    /// unit normals, physical PBR albedo/roughness bounds) on this cooked GLB model.
+    pub fn validate_quality(&self) -> crate::validate::AssetValidationReport {
+        crate::validate::validate_cooked_model(self)
+    }
+}
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static WEIGHTED_NORMALS: AtomicBool = AtomicBool::new(false);
+
+/// (`--edge-bevel` / `--no-edge-bevel`) Enable face-area-weighted vertex normals
+/// with crease-angle preservation during GLB cooking for all current & future assets.
+pub fn set_weighted_normals(on: bool) {
+    WEIGHTED_NORMALS.store(on, Ordering::Relaxed);
+}
+
+/// Whether cook-time face-area-weighted vertex normals are enabled.
+pub fn weighted_normals_enabled() -> bool {
+    WEIGHTED_NORMALS.load(Ordering::Relaxed)
+}
+
+/// Recompute face-area-weighted vertex normals with crease-angle preservation
+/// (`crease_cos = cos(max_angle)`, e.g. `0.615` for 52 degrees).
+///
+/// Adjacent faces sharing a vertex position (within 0.5 mm, bridging UV seams)
+/// contribute their unnormalized cross-product (`2 * area * n`) when their angle
+/// is within the crease threshold, so large planar faces dominate adjacent micro-bevels
+/// (eliminating shading pillowing) while faceted curved surfaces smooth cleanly.
+pub fn compute_area_weighted_normals(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    existing: &[u32],
+    crease_cos: f32,
+) -> Vec<u32> {
+    let n_verts = positions.len();
+    let mut tri_data: Vec<(Vec3, Vec3)> = Vec::with_capacity(indices.len() / 3);
+    let mut pos_tris: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
+    let quant = |p: [f32; 3]| -> [i64; 3] {
+        [(p[0] * 2000.0).round() as i64, (p[1] * 2000.0).round() as i64, (p[2] * 2000.0).round() as i64]
+    };
+    let mut vert_tri: Vec<usize> = vec![usize::MAX; n_verts];
+    for (ti, tri) in indices.chunks_exact(3).enumerate() {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= n_verts || i1 >= n_verts || i2 >= n_verts {
+            tri_data.push((Vec3::ZERO, Vec3::ZERO));
+            continue;
+        }
+        let p0 = Vec3::from(positions[i0]);
+        let p1 = Vec3::from(positions[i1]);
+        let p2 = Vec3::from(positions[i2]);
+        let area_n = (p1 - p0).cross(p2 - p0);
+        let unit_n = area_n.normalize_or_zero();
+        tri_data.push((area_n, unit_n));
+        if unit_n.length_squared() > 0.5 {
+            for &vi in &[i0, i1, i2] {
+                if vert_tri[vi] == usize::MAX {
+                    vert_tri[vi] = ti;
+                }
+                pos_tris.entry(quant(positions[vi])).or_default().push(ti);
+            }
+        }
+    }
+    let mut out = existing.to_vec();
+    out.resize(n_verts, 0);
+    for vi in 0..n_verts {
+        let base_ti = vert_tri[vi];
+        if base_ti == usize::MAX {
+            continue;
+        }
+        let (_, base_u) = tri_data[base_ti];
+        if base_u.length_squared() < 0.5 {
+            continue;
+        }
+        let ref_n = if out[vi] != 0 {
+            let un = unpack_normal(out[vi]).normalize_or_zero();
+            if un.dot(base_u) > 0.2 { un } else { base_u }
+        } else {
+            base_u
+        };
+        let mut acc = Vec3::ZERO;
+        if let Some(tris) = pos_tris.get(&quant(positions[vi])) {
+            for &ti in tris {
+                let (aw, u) = tri_data[ti];
+                if u.dot(ref_n) >= crease_cos {
+                    acc += aw;
+                }
+            }
+        }
+        if acc.length_squared() > 1e-12 {
+            out[vi] = pack_normal(acc.normalize());
+        } else if out[vi] == 0 {
+            out[vi] = pack_normal(base_u);
+        }
+    }
+    out
 }
 
 pub fn pack_normal(n: Vec3) -> u32 {
@@ -130,6 +227,105 @@ pub fn pack_normal(n: Vec3) -> u32 {
 pub fn unpack_normal(p: u32) -> Vec3 {
     let c = |s: u32| (((p >> s) & 255) as u8 as i8) as f32 / 127.0;
     Vec3::new(c(0), c(8), c(16))
+}
+
+/// Pack a unit normal `(x, y, z)` and signed curvature `curv` (`-127..=+127`)
+/// into `snorm8x4` (`[nx, ny, nz, curv]`), matching [`pack_normal`] when `curv == 0`.
+pub fn pack_normal_with_curv(n: [f32; 3], curv: i8) -> u32 {
+    let base = pack_normal(Vec3::from(n));
+    let c = curv.clamp(-127, 127) as u8 as u32;
+    (base & 0x00ff_ffff) | (c << 24)
+}
+
+/// Extract the signed curvature byte (`-127..=+127`) stored in `normal[3]`.
+pub fn unpack_normal_curv(p: u32) -> i8 {
+    ((p >> 24) & 0xff) as u8 as i8
+}
+
+/// Subdivide smooth curved triangles in `model` 1->4 using Vlachos Curved
+/// PN-Triangles while preserving material parts, watertight seams, flat
+/// architectural planes, and sharp creases (`dot <= crease_cos`).
+///
+/// Returns the number of curved triangles subdivided.
+pub fn polish_cooked_model_subdivide(model: &mut CookedModel, crease_cos: f32) -> usize {
+    polish_cooked_model_subdivide_with_uv(model, None, crease_cos)
+}
+
+/// Like [`polish_cooked_model_subdivide`], also linearly interpolating `uvs`
+/// onto newly created curved edge midpoints when provided.
+pub fn polish_cooked_model_subdivide_with_uv(
+    model: &mut CookedModel,
+    uvs: Option<&mut Vec<[f32; 2]>>,
+    crease_cos: f32,
+) -> usize {
+    if model.positions.is_empty() || model.indices.len() < 3 {
+        return 0;
+    }
+    let old_v = model.positions.len();
+    let normals_f32: Vec<[f32; 3]> = model
+        .normals
+        .iter()
+        .map(|&p| if p & 0x00ff_ffff == 0 { [0.0, 0.0, 0.0] } else { unpack_normal(p).to_array() })
+        .collect();
+    let uv_slice: &[[f32; 2]] = uvs.as_deref().map(Vec::as_slice).unwrap_or(&[]);
+    let part_ranges: Vec<(u32, u32)> = model
+        .parts
+        .iter()
+        .map(|p| (p.first_index, p.index_count))
+        .collect();
+    let (sub, new_ranges) = crate::mesh_polish::subdivide_curved_triangles_by_parts(
+        &model.positions,
+        &normals_f32,
+        uv_slice,
+        &model.indices,
+        &part_ranges,
+        crease_cos,
+    );
+    if sub.curved_triangles == 0 {
+        return 0;
+    }
+    let mut packed_normals = Vec::with_capacity(sub.normals.len());
+    packed_normals.extend_from_slice(&model.normals[..old_v.min(model.normals.len())]);
+    for &n in &sub.normals[packed_normals.len()..] {
+        let v = Vec3::from(n);
+        packed_normals.push(if v.length_squared() < 1e-6 { 0 } else { pack_normal(v) });
+    }
+    model.positions = sub.positions;
+    model.normals = packed_normals;
+    model.indices = sub.indices;
+    for (part, (first, count)) in model.parts.iter_mut().zip(new_ranges) {
+        part.first_index = first;
+        part.index_count = count;
+        let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let start = first as usize;
+        let end = (first + count) as usize;
+        for &i in &model.indices[start..end] {
+            let v = model.positions[i as usize];
+            for k in 0..3 {
+                mn[k] = mn[k].min(v[k]);
+                mx[k] = mx[k].max(v[k]);
+            }
+        }
+        if count > 0 {
+            part.min = mn;
+            part.max = mx;
+        }
+    }
+    let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for v in &model.positions {
+        for k in 0..3 {
+            mn[k] = mn[k].min(v[k]);
+            mx[k] = mx[k].max(v[k]);
+        }
+    }
+    if !model.positions.is_empty() {
+        model.min = mn;
+        model.max = mx;
+    }
+    if let Some(uv_vec) = uvs {
+        *uv_vec = sub.uvs;
+    }
+    sub.curved_triangles
 }
 
 fn is_shadow_proxy(name: Option<&str>) -> bool {
@@ -401,9 +597,16 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
                 }
             }
             if let Some(uv) = uv.as_deref_mut() {
-                for coord in reader.read_tex_coords(0).context("primitive without readable TEXCOORD_0")?.into_f32() {
-                    anyhow::ensure!(coord.iter().all(|v| v.is_finite()), "non-finite TEXCOORD_0");
-                    uv.push(coord);
+                let allow_auto_uv = crate::mesh_polish::auto_uv_enabled() && visibility.is_none() && cut.is_none();
+                if allow_auto_uv && p.get(&gltf::Semantic::TexCoords(0)).is_none() {
+                    uv.resize(end as usize, [0.0, 0.0]);
+                } else {
+                    for coord in reader.read_tex_coords(0).context("primitive without readable TEXCOORD_0")?.into_f32() {
+                        if !allow_auto_uv {
+                            anyhow::ensure!(coord.iter().all(|v| v.is_finite()), "non-finite TEXCOORD_0");
+                        }
+                        uv.push(coord);
+                    }
                 }
             }
             if let Some(values) = visibility.as_deref_mut() {
@@ -489,6 +692,52 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
     model.min = mn;
     model.max = mx;
     model.materials = materials;
+    if weighted_normals_enabled() && !model.positions.is_empty() && !model.indices.is_empty() {
+        model.normals = compute_area_weighted_normals(&model.positions, &model.indices, &model.normals, 0.615);
+    }
+    if crate::mesh_polish::subdivide_curved_enabled()
+        && visibility.is_none()
+        && cut.is_none()
+        && colors.is_none()
+        && !model.positions.is_empty()
+        && model.positions.len() <= 250_000
+        && !model.indices.is_empty()
+    {
+        polish_cooked_model_subdivide_with_uv(
+            &mut model,
+            uv.as_deref_mut(),
+            crate::mesh_polish::DEFAULT_CREASE_COS,
+        );
+    }
+    if crate::mesh_polish::auto_uv_enabled()
+        && visibility.is_none()
+        && cut.is_none()
+        && let Some(uv) = uv.as_deref_mut()
+        && !model.positions.is_empty()
+        && !model.indices.is_empty()
+    {
+        let normals_f32: Vec<[f32; 3]> = model
+            .normals
+            .iter()
+            .map(|&p| if p & 0x00ff_ffff == 0 { [0.0, 0.0, 0.0] } else { unpack_normal(p).to_array() })
+            .collect();
+        crate::mesh_polish::auto_unwrap_missing_uvs(&model.positions, &normals_f32, &model.indices, uv);
+    }
+    if crate::mesh_polish::bake_curvature_enabled()
+        && !model.positions.is_empty()
+        && !model.indices.is_empty()
+    {
+        let normals_f32: Vec<[f32; 3]> = model
+            .normals
+            .iter()
+            .map(|&p| if p & 0x00ff_ffff == 0 { [0.0, 0.0, 0.0] } else { unpack_normal(p).to_array() })
+            .collect();
+        let curv = crate::mesh_polish::bake_vertex_curvature_ao(&model.positions, &normals_f32, &model.indices);
+        for (packed, c) in model.normals.iter_mut().zip(curv) {
+            let c_byte = c.clamp(-127, 127) as u8 as u32;
+            *packed = (*packed & 0x00ff_ffff) | (c_byte << 24);
+        }
+    }
     Ok(model)
 }
 
@@ -617,6 +866,7 @@ mod geometry_tests {
 
     #[test]
     fn preserves_tiling_uvs_and_missing_normal_fallback() {
+        let _lock = crate::mesh_polish::POLISH_SWITCH_TEST_LOCK.lock().unwrap();
         let bytes = fixture(|_, _| {});
         let (model, uv) = cook_glb_with_uv0(&bytes).unwrap();
         assert_eq!(model.indices, [0, 1, 2, 3, 4, 5]);
@@ -638,6 +888,7 @@ mod geometry_tests {
 
     #[test]
     fn rejects_malformed_or_nonfinite_attributes() {
+        let _lock = crate::mesh_polish::POLISH_SWITCH_TEST_LOCK.lock().unwrap();
         for attr in [1, 2] {
             let bytes = fixture(|doc, _| doc["accessors"][attr]["count"] = json!(2));
             assert!(cook_glb_with_uv0(&bytes).is_err());
@@ -648,5 +899,283 @@ mod geometry_tests {
         }
         let unreadable = fixture(|doc, _| doc["accessors"][1]["byteOffset"] = json!(100));
         assert!(cook_glb(&unreadable).is_err());
+    }
+
+    #[test]
+    fn compute_area_weighted_normals_keeps_large_faces_flat_and_preserves_hard_creases() {
+        let positions = vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 0.0, 2.0],
+            [0.0, 0.0, 2.0],
+            [0.0, -0.01, -0.02],
+            [2.0, -0.01, -0.02],
+            [0.0, -1.0, 0.0],
+            [0.0, -1.0, 2.0],
+        ];
+        let indices = vec![
+            0, 2, 1, 0, 3, 2, // large +Y face (area = 4.0)
+            0, 1, 5, 0, 5, 4, // tiny 26.6 deg bevel strip (dot with +Y = 0.894 >= 0.615)
+            0, 6, 7, 0, 7, 3, // hard -X wall (dot with +Y = 0.0 < 0.615)
+        ];
+        let existing = vec![0u32; positions.len()];
+        let wn = compute_area_weighted_normals(&positions, &indices, &existing, 0.615);
+        let n0 = unpack_normal(wn[0]);
+        assert!(n0.y > 0.99, "large face must dominate shared bevel vertex, got {n0:?}");
+        let n6 = unpack_normal(wn[6]);
+        assert!(n6.x < -0.95 && n6.y.abs() < 0.05, "hard 90-deg crease must stay crisp, got {n6:?}");
+    }
+
+    struct PolishSwitchReset<'a> {
+        _guard: std::sync::MutexGuard<'a, ()>,
+    }
+
+    impl<'a> PolishSwitchReset<'a> {
+        fn lock() -> Self {
+            let guard = crate::mesh_polish::POLISH_SWITCH_TEST_LOCK.lock().unwrap();
+            crate::mesh_polish::set_subdivide_curved(false);
+            crate::mesh_polish::set_auto_uv(false);
+            crate::mesh_polish::set_bake_curvature(false);
+            Self { _guard: guard }
+        }
+    }
+
+    impl Drop for PolishSwitchReset<'_> {
+        fn drop(&mut self) {
+            crate::mesh_polish::set_subdivide_curved(false);
+            crate::mesh_polish::set_auto_uv(false);
+            crate::mesh_polish::set_bake_curvature(false);
+        }
+    }
+
+    fn build_glb(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: Option<&[[f32; 2]]>, indices: &[u32]) -> Vec<u8> {
+        let mut bin = Vec::new();
+        let pos_off = bin.len();
+        for p in positions {
+            for f in p {
+                bin.extend(f.to_le_bytes());
+            }
+        }
+        let nrm_off = bin.len();
+        for n in normals {
+            for f in n {
+                bin.extend(f.to_le_bytes());
+            }
+        }
+        let uv_off = bin.len();
+        if let Some(uvs) = uvs {
+            for uv in uvs {
+                for f in uv {
+                    bin.extend(f.to_le_bytes());
+                }
+            }
+        }
+        let idx_off = bin.len();
+        for &i in indices {
+            bin.extend(i.to_le_bytes());
+        }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+
+        let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in positions {
+            for k in 0..3 {
+                mn[k] = mn[k].min(p[k]);
+                mx[k] = mx[k].max(p[k]);
+            }
+        }
+        let mut accessors = vec![
+            json!({"bufferView":0,"byteOffset":pos_off,"componentType":5126,"count":positions.len(),"type":"VEC3","min":mn,"max":mx}),
+            json!({"bufferView":0,"byteOffset":nrm_off,"componentType":5126,"count":normals.len(),"type":"VEC3"}),
+        ];
+        let mut attrs = json!({"POSITION": 0, "NORMAL": 1});
+        if let Some(uvs) = uvs {
+            let uv_acc = accessors.len();
+            accessors.push(json!({"bufferView":0,"byteOffset":uv_off,"componentType":5126,"count":uvs.len(),"type":"VEC2"}));
+            attrs["TEXCOORD_0"] = json!(uv_acc);
+        }
+        let idx_acc = accessors.len();
+        accessors.push(json!({"bufferView":0,"byteOffset":idx_off,"componentType":5125,"count":indices.len(),"type":"SCALAR"}));
+
+        let doc = json!({
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [{"buffer": 0, "byteLength": bin.len()}],
+            "accessors": accessors,
+            "meshes": [{"primitives": [{"attributes": attrs, "indices": idx_acc}]}]
+        });
+        gltf::binary::Glb {
+            header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+            json: serde_json::to_vec(&doc).unwrap().into(),
+            bin: Some(bin.into()),
+        }.to_vec().unwrap()
+    }
+
+    fn make_cube_and_cylinder_glbs() -> (Vec<u8>, Vec<u8>) {
+        // Hard-split 90-deg unit cube with all-zero UVs.
+        let faces: [([[f32; 3]; 4], [f32; 3]); 6] = [
+            ([[1., 0., 1.], [1., 0., 0.], [1., 1., 0.], [1., 1., 1.]], [1., 0., 0.]),
+            ([[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]], [-1., 0., 0.]),
+            ([[0., 1., 1.], [1., 1., 1.], [1., 1., 0.], [0., 1., 0.]], [0., 1., 0.]),
+            ([[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]], [0., -1., 0.]),
+            ([[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]], [0., 0., 1.]),
+            ([[1., 0., 0.], [0., 0., 0.], [0., 1., 0.], [1., 1., 0.]], [0., 0., -1.]),
+        ];
+        let mut cpos = Vec::new();
+        let mut cnrm = Vec::new();
+        let mut cidx = Vec::new();
+        for (quad, n) in faces {
+            let base = cpos.len() as u32;
+            for p in quad {
+                cpos.push(p);
+                cnrm.push(n);
+            }
+            cidx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        let cuvs = vec![[0.0, 0.0]; cpos.len()];
+        let cube_glb = build_glb(&cpos, &cnrm, Some(&cuvs), &cidx);
+
+        // 8-sided cylinder side wall with smooth radial normals and all-zero UVs.
+        let segs = 8usize;
+        let mut ypos = Vec::new();
+        let mut ynrm = Vec::new();
+        let mut yidx = Vec::new();
+        for i in 0..segs {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let (ca, sa) = (a.cos(), a.sin());
+            ypos.push([ca, 0.0, sa]);
+            ynrm.push([ca, 0.0, sa]);
+            ypos.push([ca, 2.0, sa]);
+            ynrm.push([ca, 0.0, sa]);
+        }
+        for i in 0..segs {
+            let j = (i + 1) % segs;
+            let b0 = (i * 2) as u32;
+            let t0 = b0 + 1;
+            let b1 = (j * 2) as u32;
+            let t1 = b1 + 1;
+            yidx.extend_from_slice(&[b0, t0, t1, b0, t1, b1]);
+        }
+        let yuvs = vec![[0.0, 0.0]; ypos.len()];
+        let cyl_glb = build_glb(&ypos, &ynrm, Some(&yuvs), &yidx);
+
+        (cube_glb, cyl_glb)
+    }
+
+    #[test]
+    fn pack_normal_with_curv_preserves_xyz_and_roundtrips_signed_curvature() {
+        let n = [0.0, 1.0, 0.0];
+        assert_eq!(pack_normal_with_curv(n, 0), pack_normal(Vec3::from(n)));
+        for c in [-127i8, -64, -1, 0, 1, 64, 127] {
+            let p = pack_normal_with_curv([0.3, 0.6, -0.74], c);
+            assert_eq!(unpack_normal_curv(p), c);
+            assert_eq!(p & 0x00ff_ffff, pack_normal(Vec3::new(0.3, 0.6, -0.74)));
+        }
+        assert_eq!(unpack_normal_curv(pack_normal_with_curv(n, i8::MIN)), -127);
+    }
+
+    #[test]
+    fn default_cook_glb_with_polish_off_is_identical_and_zero_w() {
+        let _reset = PolishSwitchReset::lock();
+        assert!(!crate::mesh_polish::subdivide_curved_enabled());
+        assert!(!crate::mesh_polish::auto_uv_enabled());
+        assert!(!crate::mesh_polish::bake_curvature_enabled());
+
+        let (cube_glb, cyl_glb) = make_cube_and_cylinder_glbs();
+        let (cube1, cuv1) = cook_glb_with_uv0(&cube_glb).unwrap();
+        let cube2 = cook_glb(&cube_glb).unwrap();
+        assert_eq!(cube1, cube2);
+        assert!(cube1.normals.iter().all(|&n| unpack_normal_curv(n) == 0));
+        assert!(cuv1.iter().all(|&uv| uv == [0.0, 0.0]));
+
+        let cyl1 = cook_glb(&cyl_glb).unwrap();
+        let cyl2 = cook_glb(&cyl_glb).unwrap();
+        assert_eq!(cyl1, cyl2);
+        assert_eq!(cyl1.indices.len(), 16 * 3);
+        assert!(cyl1.normals.iter().all(|&n| unpack_normal_curv(n) == 0));
+
+        let p = crate::cache::model_path(Path::new("/tmp/c"), "abcdef");
+        assert!(p.ends_with("models/abcdef.eomc"), "unexpected baseline cache path: {}", p.display());
+    }
+
+    #[test]
+    fn cook_glb_opt_in_polish_hooks_and_cache_keys_work_cleanly() {
+        let _reset = PolishSwitchReset::lock();
+        let (cube_glb, cyl_glb) = make_cube_and_cylinder_glbs();
+        let cube_base = cook_glb(&cube_glb).unwrap();
+        let cyl_base = cook_glb(&cyl_glb).unwrap();
+
+        // 1. Auto-UV repairs all zero UVs into finite, non-collapsed metric UVs.
+        crate::mesh_polish::set_auto_uv(true);
+        let (cube_uv_model, cube_uvs) = cook_glb_with_uv0(&cube_glb).unwrap();
+        assert_eq!(cube_uv_model, cube_base, "auto_uv must not alter CookedModel geometry");
+        for tri in cube_uv_model.indices.chunks_exact(3) {
+            let a = cube_uvs[tri[0] as usize];
+            let b = cube_uvs[tri[1] as usize];
+            let c = cube_uvs[tri[2] as usize];
+            let area = 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+            assert!(area > 0.4, "expected metric 0.5 UV area on cube triangle, got {area}");
+        }
+        let p_uv = crate::cache::model_path(Path::new("/tmp/c"), "abcdef");
+        assert!(p_uv.ends_with("models/abcdef-uv.eomc"), "got {}", p_uv.display());
+        crate::mesh_polish::set_auto_uv(false);
+
+        // 2. Curvature bake populates signed curvature in normal[3] without altering xyz.
+        crate::mesh_polish::set_bake_curvature(true);
+        let cube_curv = cook_glb(&cube_glb).unwrap();
+        assert_eq!(cube_curv.positions, cube_base.positions);
+        assert_eq!(cube_curv.indices, cube_base.indices);
+        for (&p_new, &p_old) in cube_curv.normals.iter().zip(&cube_base.normals) {
+            assert_eq!(p_new & 0x00ff_ffff, p_old & 0x00ff_ffff, "xyz normal must stay bit-identical");
+            assert!(unpack_normal_curv(p_new) > 20, "convex cube corner expected > +20, got {}", unpack_normal_curv(p_new));
+        }
+        let p_cv = crate::cache::model_path(Path::new("/tmp/c"), "abcdef");
+        assert!(p_cv.ends_with("models/abcdef-cv.eomc"), "got {}", p_cv.display());
+        crate::mesh_polish::set_bake_curvature(false);
+
+        // 3. Curved subdivision rounds the 8-sided cylinder GLB while leaving cube bit-identical.
+        crate::mesh_polish::set_subdivide_curved(true);
+        let cube_sub = cook_glb(&cube_glb).unwrap();
+        assert_eq!(cube_sub, cube_base, "90-deg cube GLB must stay bit-identical under curved subdivision");
+        let cyl_sub = cook_glb(&cyl_glb).unwrap();
+        assert_eq!(cyl_sub.indices.len(), cyl_base.indices.len() * 4);
+        assert_eq!(cyl_sub.parts[0].index_count as usize, cyl_sub.indices.len());
+        let p_sc = crate::cache::model_path(Path::new("/tmp/c"), "abcdef");
+        assert!(p_sc.ends_with("models/abcdef-sc.eomc"), "got {}", p_sc.display());
+
+        // Also test polish_cooked_model_subdivide directly on a baseline model.
+        let mut manual = cyl_base.clone();
+        let subdivided = polish_cooked_model_subdivide(&mut manual, crate::mesh_polish::DEFAULT_CREASE_COS);
+        assert_eq!(subdivided, 16);
+        assert_eq!(manual, cyl_sub);
+
+        // 4. All three polish flags together produce distinct cache suffix & consistent cook_glb/uv0.
+        crate::mesh_polish::set_auto_uv(true);
+        crate::mesh_polish::set_bake_curvature(true);
+        let p_all = crate::cache::model_path(Path::new("/tmp/c"), "abcdef");
+        assert!(p_all.ends_with("models/abcdef-sc-uv-cv.eomc"), "got {}", p_all.display());
+        let (cyl_all_uv_model, cyl_all_uvs) = cook_glb_with_uv0(&cyl_glb).unwrap();
+        let cyl_all_model = cook_glb(&cyl_glb).unwrap();
+        assert_eq!(cyl_all_uv_model, cyl_all_model);
+        assert_eq!(cyl_all_uvs.len(), cyl_all_uv_model.positions.len());
+        assert!(cyl_all_model.normals.iter().all(|&n| unpack_normal_curv(n) > 0));
+
+        // 5. Primitive completely omitting TEXCOORD_0: fails when auto_uv is OFF, succeeds with metric UVs when ON.
+        let no_uv_glb = build_glb(
+            &[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]],
+            &[[0.0, 0.0, 1.0]; 3],
+            None,
+            &[0, 1, 2],
+        );
+        crate::mesh_polish::set_subdivide_curved(false);
+        crate::mesh_polish::set_bake_curvature(false);
+        crate::mesh_polish::set_auto_uv(false);
+        assert!(cook_glb_with_uv0(&no_uv_glb).is_err());
+        crate::mesh_polish::set_auto_uv(true);
+        let (_, auto_uvs) = cook_glb_with_uv0(&no_uv_glb).unwrap();
+        assert_eq!(auto_uvs, vec![[0.0, 0.0], [2.0, 0.0], [0.0, 3.0]]);
     }
 }

@@ -23,7 +23,20 @@ pub const VERSION: u32 = 6;
 const HEADER: usize = 4 + 4 + 32 + 8 + 32;
 
 pub fn model_path(cache_dir: &Path, sha256: &str) -> PathBuf {
-    cache_dir.join("models").join(format!("{}.eomc", sha256.to_ascii_lowercase()))
+    let mut suffix = String::new();
+    if crate::glb::weighted_normals_enabled() {
+        suffix.push_str("-wn");
+    }
+    if crate::mesh_polish::subdivide_curved_enabled() {
+        suffix.push_str("-sc");
+    }
+    if crate::mesh_polish::auto_uv_enabled() {
+        suffix.push_str("-uv");
+    }
+    if crate::mesh_polish::bake_curvature_enabled() {
+        suffix.push_str("-cv");
+    }
+    cache_dir.join("models").join(format!("{}{}.eomc", sha256.to_ascii_lowercase(), suffix))
 }
 
 fn hex_to_bytes(h: &str) -> Result<[u8; 32]> {

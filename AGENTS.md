@@ -405,12 +405,19 @@ landmark, prop, or street:
   - **Streets, sidewalks, plazas, park paths, and bridge decks**: reuse
     `materials.street()` (`Structure::footway = true`,
     `StructureClass::DeckSurface`, or `eo-street` surface classes).
-  - **Bridges, landmarks, and custom structures** (`eo-landmarks`,
-    `eo-structures`): assign a standard `surface` kind (`painted-steel`,
-    `concrete`, `seawall`, `precast`) or standard tag suffix (`:steel`,
-    `:metal`, `:metallic`, `:concrete`, `:stone`, `:granite`, `:brick`,
-    `:stucco`, `:wood`, `:plaza`, `:sand`, `:planting`, `:park`, `:asphalt`) so
-    `eo_render::cc0::structure_class_for()` binds the matching 4K CC0 set.
+  - **Bridges, landmarks, GLBs, street props, and custom structures**
+    (`eo-assets::material_tags`, `eo-render::cc0`, `eo-render::props_lib`):
+    tag every material once with `<part>:<substrate>[:<wear>][@rrggbb]`
+    (substrates: `:painted-metal`, `:cast-iron`, `:rusted-metal` / `:corten`,
+    `:bronze` / `:brass` / `:copper`, `:bare-metal` / `:metal` / `:metallic` /
+    `:stainless` / `:chrome` / `:aluminum`, `:wood`, `:concrete`, `:stone`,
+    `:granite`, `:brick`, `:stucco`, `:plaster`, `:fabric`, `:rubber`,
+    `:plastic`, `:soil`, `:plaza`, `:sand`, `:planting`, `:park`, `:asphalt`;
+    optional wear: `:clean` / `:new`, default outdoor, `:aged` / `:weathered`,
+    `:rusty` / `:heavy`) so the engine automatically binds the matching 4K CC0
+    scanned PBR set / triplanar detail slot and substrate-accurate aging,
+    rust/verdigris patina, and weathered roughness under `--tag-materials`
+    without per-asset texture rework ([Docs/ASSET-PBR-UV-SHADERS.md](Docs/ASSET-PBR-UV-SHADERS.md)).
   - **Grass, lawns, parks, medians, verges, and residential yards**: always
     route every grass/turf surface through the shared `--clump-sward` 4K PBR
     (`public/assets/ground/clump-sward/{lush,worn,mulch}`) and `lawn_blades`
