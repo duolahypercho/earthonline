@@ -121,6 +121,7 @@ pub mod probe_grid; // the reflection probes on the streets round the camera (li
 pub mod front_daylight; // the playable house's measured garden daylight (`--house-front-daylight`)
 pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: driveways, entry paths, beds, lawns
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
+pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
 pub mod rooms;
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture

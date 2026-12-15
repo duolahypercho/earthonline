@@ -1803,6 +1803,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
     --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
     --ground-level       Houses that meet their street: the frontage stops at the outline, front yards drawn from the house's planned front (the walk's concrete before doors, a lawn or bed elsewhere, nothing before shops), stucco storeys in a real band (off by default; yards need --front-walk-floor and --front-yards)\n\
+    --low-frontage-floor A building that also fronts a street a storey or more below its chosen front, where its address or the lidar ground puts it on that street, stands on the lower street: front, floor and shop ground there (off by default; --no-low-frontage-floor: as before)\n\
     --street-dress       A kerb cut and driveway apron at every kit garage or loading door facing a street; parked cars keep off them (off in all presets)\n\
     --street-pbr         Physically based street surfaces, aggregate, setts, walk relief & wear (--road-wear, --pavement-age, --grime, --street-life)\n\
     --street-survey      Surveyed street geometry: tapers, bikeways, parking & midblock crossings (--street-tapers, --bikeways, --survey-parking, --midblock-crossings)\n\
@@ -2282,6 +2283,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--row-front-floor" | "--no-row-front-floor" => eo_kit::pipeline::set_row_front_floor(flag == "--row-front-floor"),
         "--front-yards" | "--no-front-yards" => eo_street::grounding::set_front_yards(flag == "--front-yards"),
         "--ground-level" | "--no-ground-level" => eo_render::ground_level::set(flag == "--ground-level"),
+        "--low-frontage-floor" | "--no-low-frontage-floor" => eo_render::low_frontage::set(flag == "--low-frontage-floor"),
         "--kit-relief" | "--no-kit-relief" => eo_kit::relief::set_enabled(flag == "--kit-relief"),
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
@@ -3142,6 +3144,11 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     };
     if let Some(sw) = &street_world {
         startup::hold_street_tiles(sw);
+        // (`--low-frontage-floor`) the planner's grade-aware front pick over this street world,
+        // before anything plans a kit building (off: none installed, the fronts as before)
+        if eo_render::low_frontage::on() {
+            eo_render::low_frontage::install(sw.clone(), &city);
+        }
     }
     laps.lap("load: waiting for the structures' joined street");
     // the paved plazas, planned and laid at the street world's

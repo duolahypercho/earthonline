@@ -1691,6 +1691,7 @@ online, and crate-level kill switches.
 | Victorian raised basement in the wall finish (on by default) | `EO_VICTORIAN_CLAD_BASEMENT=off` (eo-kit `victorian_row::set_clad_basement`; the `--no-victorian-clad-basement` flag comes with the frontage switches): the plinth under a Victorian's street fronts, from the ground up to the main floor, in the bare cast-stone base, as before. On: the raised basement is clad in the house's own wall finish and paint, as in open photographs of SF Victorians (1239-1245 Scott St, Noe Valley, HABS CA-2218-1); only the slot changes (frontage before frames, defect 2) |
 | Houses on their walks (on by default) | `--no-row-front-floor` (a stucco row's front looked up by the chooser's outline index, as before), `--no-front-walk-floor` (kit floors as before PR #54), `--no-front-yards` (the frontage stops at the property line again; no driveways, paths, beds or lawns) |
 | Houses that meet their street (`--ground-level`, off by default) | `--no-ground-level` (the 1:1 base as it was: the frontage run on into the outlines, the kit's yard slabs, kerb boxes and lawns, stucco storeys stretched to the record). On: the frontage stops at the outline; a house's own yard (past its property line) is drawn from its planned front, the walk's concrete before its garage doors, entrances and stoops and planted ground (a lawn and a bed, or a strip planter) elsewhere at the walk's level, drawn by the terrain's grass and understorey scans; nothing before a shop; the foundation slab in smooth cast stone just under the floor; stucco rows' upper storeys within 2.44-3.05 m and window heads a header under the next floor. The yards need `--front-walk-floor` and `--front-yards` |
+| Buildings on their lower street (`--low-frontage-floor`, off by default) | `--no-low-frontage-floor` (each kit building fronts and floors where the plan-only chooser puts it, as before). On: a building that also meets a street a storey or more below its chosen front's floor stands on that lower street (front, floor, shop ground and entrance) where its OSM address names that street, or, with no address on the upper street, where the lidar's lowest ground lies within half a storey of it. 189 kit buildings in play; see "Buildings on their lower street" below |
 | Street dress (off everywhere) | `--street-dress` / `--no-street-dress` (eo-street `street_dress`, eo-render `kerb_cuts`): a kerb cut and driveway apron at every storey-0 roller door the building kit plans on a wall facing a street (a garage, or a loading door on a commercial or industrial archetype), on the kerb the door's normal reaches within the walk plus the front-yard reach: the kerb lowered to the gutter flow line plus the 1 in lip, the apron 36 in across the walk in the walk's own tint, 18 in flares, 7 ft lowered for a one-car door (`driveway-width-sf-bsp`, `driveway-apron-sf`; a two-car door keeps its width to 18 ft, INFERRED), cuts whose flares meet within 6 in merged; parked cars keep off every cut (eo-props `parking::kerb_mouths`). The doors come from planning every kit record once, cached in `<cache>/street-dress/` (about 11 s cold on 8 threads, 12 ms warm). Off by default, in every tier, `--play` and `--play-look`; off, no table is built or read, the street plan, the kit tile key and the frame are as before |
 | The Ferry Building frontage (on by default) | `--no-ferry-photo-frontage` (eo-landmarks `features::ferry_photo_frontage`): the sandstone and the clock tower in #94's tints again (a slate blue-grey body under an off-white tower) and the forecourt apron 10 mm under the walk where it meets it. By default both are one warm beige, fitted to two open-licence photographs of the west front (ferry-building.json sources `commons-ferry-2024`, `commons-ferry-2022`), and the apron meets the walk flush, inside CBC 11B-303.2's 1/4 in (`level-change-vertical-max`) |
 | The foot-of-Market plaza's granite slabs (on by default) | `--no-plaza-surveys` (the plaza paved in the stone style its OSM id hashes to, drawn as setts, as before; the slabs are measured from a Commons photograph, eo-landmarks `data/plaza-surveys.json`) |
@@ -2802,6 +2803,57 @@ and with `--front-walk-floor` on also on stacked paving (8,752 against
 4,869 down to 4,693). Of the yard fronts dressed, 81 % of the garage doors
 get a driveway and 78 % of the entrances a path; beds run along 32 % of
 the front, lawns along 14 %.
+
+**Buildings on their lower street (`--low-frontage-floor`, off by default;
+`--no-low-frontage-floor` the fronts as before).** The kit chooses a
+building's front from the plan alone (eo-kit `choose_archetype_front_edge`),
+and its floor is read off that front. Where the front is the upper of two
+streets the building meets, the floor stood at the upper walk on a blank
+skirt wall a storey or more tall above the lower street, where the real
+building has its shopfronts, doors and garages. Example: the corner of Bush
+and Stockton over the Stockton Street Tunnel's portal (OSM way 260175878,
+assessor parcel 0285001, three storeys, four ground-floor units) stood at
+36.87 m on Bush, on a skirt 5.2 to 9.2 m tall above the Stockton walk.
+
+With the switch, eo-render `low_frontage` installs a front pick
+(eo-kit `pipeline::set_front_pick`) over the street world. It plans a
+building with another edge as its front when all of these hold:
+- the edge is a street return: not a party wall, at least
+  `MIN_STREET_RETURN_M` long, facing a street (not a service lane) within
+  `STREET_RETURN_REACH_M`, no footprint between, not on the front's line;
+- most floor probe stations in front of it meet paving;
+- the floor it would give (`street_front_floor` off the edge the planned
+  frame stands on, eo-kit `planned_front_edge`) lies at least one storey
+  (recorded height over recorded storeys) below the chooser's floor;
+- a record puts the building's ground there, checked in this order:
+  1. its OSM address names the street the edge faces;
+  2. if the address names the upper street instead, the front stays (The
+     Masonic, 1111 California Street, keeps California above Taylor);
+  3. otherwise, the lidar's lowest ground under the footprint
+     (sf-building-record `lidar.groundM`, DataSF `gnd_min_m`, whole-footprint
+     join, no deck over it) lies within half a storey of that floor.
+
+The lowest such floor wins. Collision, the far layer, the shop lights and the
+yards all plan from the same front. The kit tile key carries a tag with
+digests of `low_frontage.rs` and the building record.
+
+On play's street (the structures' joins, tunnels too), 194 buildings move.
+Five of them are drawn by the landmarks or the skyline, not the kit; the
+other 189 change in play:
+- median floor drop 4.01 m (2.69 to 21.76 m), none rise;
+- median skirt (floor to lowest support) 5.59 m, now 1.18 m;
+- skirts of 6 m or more: 80, now none;
+- skirts of 4 m or more: 176, now 2.
+
+The Bush and Stockton corner drops to 28.87 m (29.61 m on the street without
+the joins), its shopfront on the Stockton walk; `eo-render/tests/low_frontage.rs`
+holds it, with The Masonic.
+
+Cost: per frame, none (the pick only plans). At launch it adds a street
+probe per planned building: within the noise of matched cold launches
+(1,147 buildings planned at the first path). The kerb-cut garage table is
+planned before the street world exists, so a moved building's driveway cuts
+stay on its old front.
 
 `--enterable-houses` (on in play at every tier; `--no-enterable-houses` restores
 the frame; with `--front-walk-floor`, on by default, for the floors) lets the player walk into

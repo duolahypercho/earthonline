@@ -38,6 +38,7 @@ mod lighting;
 mod liquid;
 mod lit_fog;
 mod look;
+mod low_frontage;
 mod metalfx;
 mod night_light;
 mod occlusion;

@@ -231,17 +231,80 @@ pub fn row_front_cache_tag() -> &'static str {
     if row_front_floor() { "row-front-floor-v1" } else { "" }
 }
 
+static LOW_FRONTAGE_FLOOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--low-frontage-floor` (off by default; `--no-low-frontage-floor`: the
+/// fronts as before): a building that also fronts a street whose edge would
+/// stand its floor at least a storey below the floor its chosen front gives,
+/// with recorded evidence that it
+/// opens onto that street, is planned with that street's edge as its front, so
+/// its floor (and shop ground, entrance) stands on the lower street, not on a
+/// skirt wall under the upper one. The heights come from the host's street world
+/// through the pick it installs (`set_front_pick`; eo-render `low_frontage`);
+/// without one the switch changes nothing.
+pub fn set_low_frontage_floor(on: bool) {
+    LOW_FRONTAGE_FLOOR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--low-frontage-floor` is on.
+pub fn low_frontage_floor() -> bool {
+    LOW_FRONTAGE_FLOOR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What a front pick reads: the record, its class, the probe frame (edges
+/// numbered as the source outline), the planner's world and the chooser's front.
+pub struct FrontPickInput<'a> {
+    pub rec: &'a LoadedRecord,
+    pub classified: &'a Classified,
+    pub frame: &'a Frame,
+    pub world: &'a KitWorld,
+    pub front: &'a FrontChoice,
+    pub self_id: u32,
+}
+
+/// (`--low-frontage-floor`) A host's pick of a building's front: Some(front)
+/// to plan with instead of the chooser's, None to keep it. Called for every
+/// planned frame with the switch on, so it caches its own answers.
+pub type FrontPick = std::sync::Arc<dyn Fn(&FrontPickInput) -> Option<FrontChoice> + Send + Sync>;
+
+static FRONT_PICK: std::sync::RwLock<Option<(FrontPick, String)>> = std::sync::RwLock::new(None);
+
+/// Install the front pick (`--low-frontage-floor`), replacing any before it.
+/// `tag` names the pick's code and the data it reads beyond the kit's own
+/// inputs (a digest of each), for the kit tile cache key
+/// (`low_frontage_cache_tag`): this crate's source hash does not cover them.
+pub fn set_front_pick(pick: FrontPick, tag: String) {
+    if let Ok(mut p) = FRONT_PICK.write() {
+        *p = Some((pick, tag));
+    }
+}
+
+fn front_pick() -> Option<FrontPick> {
+    if !low_frontage_floor() {
+        return None;
+    }
+    FRONT_PICK.read().ok().and_then(|p| p.as_ref().map(|(pick, _)| pick.clone()))
+}
+
+/// `--low-frontage-floor`'s tag for the kit tile cache key (`rules_cache_tag`;
+/// empty off, or with no pick installed: the fronts are as before).
+pub fn low_frontage_cache_tag() -> String {
+    if !low_frontage_floor() {
+        return String::new();
+    }
+    FRONT_PICK.read().ok().and_then(|p| p.as_ref().map(|(_, tag)| format!("low-frontage-floor-v1-{tag}"))).unwrap_or_default()
+}
+
 /// The `Edge::index` of a planned frame's archetype front (`--row-front-floor`:
 /// the frame's own; off, the chooser's index into the source outline, as before).
 pub fn front_edge_index(frame: &Frame, front: &FrontChoice) -> usize {
     if row_front_floor() { frame.front_edge_index } else { front.index }
 }
 
-/// `resolveArchetypeFrame` + `markLotLineWalls`.
-pub fn resolve_frame(rec: &LoadedRecord, c: &Classified, world: &KitWorld, self_id: u32) -> Option<(Frame, FrontChoice, Vec<usize>)> {
+/// The frame `resolve_frame` plans with for `front` over its probe frame: the
+/// outline framed from the front's edge, a stucco row's front rebuilt.
+fn plan_frame(rec: &LoadedRecord, c: &Classified, probe: Frame, front: &FrontChoice) -> Option<Frame> {
     let opts = FrameOptions { allowance: Some(ARCHETYPE_FRAME_ALLOWANCE_M), ..Default::default() };
-    let probe = footprint_frame(&rec.polygon, 0, &opts)?;
-    let front = choose_archetype_front_edge(&probe, Some(&world.streets), Some(&world.occlusion), self_id);
     let mut frame = if front.index == probe.front_edge_index { probe } else { footprint_frame(&rec.polygon, front.index, &opts)? };
     if c.archetype == classify::STUCCO_ROW && front.source == "street" {
         if let Some((f, bays, notch)) = crate::row_house::row_house_front(&frame, ARCHETYPE_FRAME_ALLOWANCE_M) {
@@ -249,6 +312,30 @@ pub fn resolve_frame(rec: &LoadedRecord, c: &Classified, world: &KitWorld, self_
             frame.row_house = Some(crate::frame::RowHouseInfo { bays, notch });
         }
     }
+    Some(frame)
+}
+
+/// (`--low-frontage-floor`) The edge a building planned with `front` over the
+/// probe frame stands its floor on, as eo-render `kit_floor` reads it (the
+/// planned frame's `front_edge_index`): a stucco row's rebuilt front, not the
+/// probe's edge.
+pub fn planned_front_edge(rec: &LoadedRecord, c: &Classified, probe: &Frame, front: &FrontChoice) -> Option<crate::frame::Edge> {
+    let frame = plan_frame(rec, c, probe.clone(), front)?;
+    let fi = front_edge_index(&frame, front);
+    frame.edges.into_iter().find(|e| e.index == fi)
+}
+
+/// `resolveArchetypeFrame` + `markLotLineWalls`.
+pub fn resolve_frame(rec: &LoadedRecord, c: &Classified, world: &KitWorld, self_id: u32) -> Option<(Frame, FrontChoice, Vec<usize>)> {
+    let opts = FrameOptions { allowance: Some(ARCHETYPE_FRAME_ALLOWANCE_M), ..Default::default() };
+    let probe = footprint_frame(&rec.polygon, 0, &opts)?;
+    let front = choose_archetype_front_edge(&probe, Some(&world.streets), Some(&world.occlusion), self_id);
+    // (`--low-frontage-floor`) the host's pick: a lower street the building opens onto
+    let front = match front_pick() {
+        Some(pick) => pick(&FrontPickInput { rec, classified: c, frame: &probe, world, front: &front, self_id }).unwrap_or(front),
+        None => front,
+    };
+    let mut frame = plan_frame(rec, c, probe, &front)?;
     frame.front_source = front.source;
     frame.front_distance = front.distance;
     frame.front_occluded = front.occluded;

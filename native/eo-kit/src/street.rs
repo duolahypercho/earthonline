@@ -6,9 +6,11 @@ use std::collections::HashMap;
 
 pub const STREET_FRONT_REACH_M: f64 = 45.0;
 const SERVICE_PENALTY_M: f64 = 30.0;
-const MIN_FRONT_EDGE_M: f64 = 2.5;
+/// The shortest edge the chooser takes for a front.
+pub const MIN_FRONT_EDGE_M: f64 = 2.5;
 const MIN_BAY_FRONT_EDGE_M: f64 = 1.2;
-const MIN_PARALLEL: f64 = 0.8;
+/// The least |cos| between an edge and a centreline piece that runs along it.
+pub const MIN_PARALLEL: f64 = 0.8;
 const CELL_M: f64 = 60.0;
 const STREET_CLASSES: &[&str] =
     &["primary", "primary_link", "secondary", "secondary_link", "tertiary", "tertiary_link", "residential", "unclassified", "living_street", "trunk", "trunk_link"];
@@ -122,6 +124,30 @@ pub struct StreetScore {
     pub local: bool,
 }
 
+/// How far the centreline piece from (`ax`, `az`) along the unit (`ux`, `uz`)
+/// for `len` metres lies out in front of `edge`, as `edge_street_score` reads
+/// it: None when the piece does not run along the edge, stands behind it or to
+/// one side, or lies beyond `STREET_FRONT_REACH_M`.
+pub fn facing_distance(edge: &Edge, ax: f64, az: f64, ux: f64, uz: f64, len: f64) -> Option<f64> {
+    let (mx, mz) = (edge.midpoint.x, edge.midpoint.z);
+    let parallel = (ux * edge.u.x + uz * edge.u.z).abs();
+    if parallel < MIN_PARALLEL {
+        return None;
+    }
+    let t = ((mx - ax) * ux + (mz - az) * uz).clamp(0.0, len);
+    let (px, pz) = (ax + ux * t, az + uz * t);
+    let (dx, dz) = (px - mx, pz - mz);
+    let outward = dx * edge.n.x + dz * edge.n.z;
+    if outward <= 0.5 {
+        return None;
+    }
+    let distance = dx.hypot(dz);
+    if distance > STREET_FRONT_REACH_M || outward < 0.7 * distance {
+        return None;
+    }
+    Some(distance)
+}
+
 /// `edgeStreetScore(edge, index, minLength)`.
 pub fn edge_street_score(edge: &Edge, index: &StreetIndex, min_length: f64) -> Option<StreetScore> {
     if edge.length < min_length {
@@ -131,24 +157,7 @@ pub fn edge_street_score(edge: &Edge, index: &StreetIndex, min_length: f64) -> O
     let mut best: Option<StreetScore> = None;
     for s in index.nearby(mx, mz, STREET_FRONT_REACH_M) {
         let seg = &index.segs[s as usize];
-        let parallel = (seg.ux * edge.u.x + seg.uz * edge.u.z).abs();
-        if parallel < MIN_PARALLEL {
-            continue;
-        }
-        let t = ((mx - seg.ax) * seg.ux + (mz - seg.az) * seg.uz).clamp(0.0, seg.len);
-        let (px, pz) = (seg.ax + seg.ux * t, seg.az + seg.uz * t);
-        let (dx, dz) = (px - mx, pz - mz);
-        let outward = dx * edge.n.x + dz * edge.n.z;
-        if outward <= 0.5 {
-            continue;
-        }
-        let distance = dx.hypot(dz);
-        if distance > STREET_FRONT_REACH_M {
-            continue;
-        }
-        if outward < 0.7 * distance {
-            continue;
-        }
+        let Some(distance) = facing_distance(edge, seg.ax, seg.az, seg.ux, seg.uz, seg.len) else { continue };
         let score = distance + seg.rank as f64 * SERVICE_PENALTY_M;
         if best.map(|b| score < b.score).unwrap_or(true) {
             best = Some(StreetScore { score, distance, rank: seg.rank, local: seg.local });
@@ -303,7 +312,9 @@ impl OcclusionIndex {
     }
 }
 
-fn return_occluded(edge: &Edge, distance: f64, occ: &OcclusionIndex, self_id: u32) -> bool {
+/// Whether another footprint stands between `edge` and the street `distance`
+/// out in front of it (`promote_street_returns` skips such an edge).
+pub fn return_occluded(edge: &Edge, distance: f64, occ: &OcclusionIndex, self_id: u32) -> bool {
     let reach = (distance - 6.0).max(1.5);
     for t in [0.25, 0.5, 0.75] {
         for d in [1.0, reach * 0.5, reach] {
