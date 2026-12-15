@@ -69,6 +69,7 @@ mod structures; // grade-separated roads (`--structures`): build and attach
 mod solids; // play's drawn solids for collision: landmark meshes, kit prisms and parts, props (eo-player solids.rs)
 mod cluster_scene;
 mod shader_lab;
+mod display;
 mod window;
 mod game_lane; // the game lane's switches (GA): one table, read by every parser into `Args::game`
 mod audio; // the sound (eo-audio), see audio.rs
@@ -187,6 +188,7 @@ pub struct Args {
     pub shader_lab: bool,
     pub lab_smoke: bool,
     pub vsync: bool,
+    pub hdr: bool,
     pub out_dir: Option<std::path::PathBuf>,
     pub label: Option<String>,
     pub capture: bool,
@@ -691,6 +693,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         shader_lab: false,
         lab_smoke: false,
         vsync: true,
+        hdr: false,
         out_dir: None,
         label: None,
         capture: false,
@@ -851,6 +854,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--shader-lab" | "--no-shader-lab" => a.shader_lab = s == "--shader-lab",
             "--lab-smoke" | "--no-lab-smoke" => a.lab_smoke = s == "--lab-smoke",
             "--no-vsync" => a.vsync = false,
+            "--hdr" => a.hdr = true,
+            "--no-hdr" => a.hdr = false,
             "--out" => a.out_dir = Some(val()?.into()),
             "--label" => a.label = Some(val()?),
             "--capture" => a.capture = true,
@@ -1981,6 +1986,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --perf-tags CSV      Filter [PERF:*] tags (config, shader, window, gpu, cpu, draws, hitch, sync)\n\
 \n\
 Display, world, capture, streaming & hardware:\n\
+  --hdr / --no-hdr     Extended linear output on supported displays (SDR by default), 4x white in offscreen shots\n\
   --width W --height H --msaa 1|4 --no-vsync --far M --time-of-day H --weather KIND --weather-seed N --world-time S --moon-day D\n\
   --frames N --warmup N --drive-frames N --segments LIST (veg: the seven vegetation paths) --one-cascade 0|1|2 --out DIR --label NAME --capture --pace realtime|60hz|all-60hz|none --worst-frames N\n\
   --cache DIR --no-cache --no-street-world-cache --no-structures-cache --no-lawn-blades-cache --no-external --stream-threads N --stream-radius M --kit-threads N --upload-budget-mb MB --agent-density N\n\

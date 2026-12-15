@@ -74,7 +74,7 @@
 //! `--no-photo-mode` the lens's field of view is kept and nothing else of it
 //! (no depth of field, grade, finish or roll): the shot as before photo mode.
 
-use super::{CAPTURE_WALL_WARN_M, blocked_view, draw, read_color, settle_p, write_png};
+use super::{CAPTURE_WALL_WARN_M, blocked_view, draw, settle_p};
 use crate::agents::AgentRuntime;
 use crate::models::ModelRuntime;
 use crate::props::PropsRuntime;
@@ -1215,7 +1215,7 @@ impl Io<'_> {
         // Shared GPU lease only around the shot's GPU render/convergence frames (zero lock
         // during CPU world load and streaming settle; multiple captures still run in parallel).
         eo_render::gpu_turn::take_shared()?;
-        let res = (|| -> Result<(Vec<u8>, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
+        let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
             let mut frames = 0;
             let mut prev: Option<Vec<u8>> = None;
             let mut last = (f64::NAN, f64::NAN);
@@ -1238,9 +1238,9 @@ impl Io<'_> {
                         &self.renderer.look.frame(), crate::shader_lab::center(), 0., 1.2, None);
                     self.ctx.queue.submit([enc.finish()]);
                 }
-                let img = read_color(self.ctx, self.color)?;
+                let img = crate::display::Frame::read(self.ctx, self.color)?;
                 if let Some(p) = &prev {
-                    last = difference(p, &img);
+                    last = difference(p, &img.rgba);
                     trace.push((frames, last.0, last.1));
                     converged = None;
                     let mut pix = None;
@@ -1268,7 +1268,7 @@ impl Io<'_> {
                 if frames >= fixed.unwrap_or(if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES }) {
                     break img;
                 }
-                prev = Some(img);
+                prev = Some(img.rgba);
             };
             // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
             let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
@@ -1277,8 +1277,7 @@ impl Io<'_> {
         let rel = eo_render::gpu_turn::release_shared(&self.ctx.device);
         let (img, frames, converged, last, trace, meter_gap, scene_light) = res?;
         rel?;
-        let (w, h) = (self.color.width(), self.color.height());
-        write_png(png, w, h, &img)?;
+        img.write(png)?;
         Ok(json!({
             "scene_light": scene_light,
             "meter_gap_ev": meter_gap,

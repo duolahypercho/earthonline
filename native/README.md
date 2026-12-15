@@ -839,6 +839,7 @@ Core world, view, and quality switches:
 | `--width W --height H` | Frame size (default 1920 x 1080) |
 | `--msaa 1\|4` | Multisampling |
 | `--no-vsync` | Present without vertical sync |
+| `--hdr` / `--no-hdr` | Opt into [HDR output](#hdr-output) for play, the interface, multiplayer, the viewer and captures. SDR is the default. |
 | `--far M` | Camera far plane in metres (default 4200) |
 | `--shadow-map N` | Sun shadow map size (default 3072) |
 | `--quality low\|medium\|high\|hyper` | Quality tier (default `medium`, the street look: `--grime 1`, `--stand-ins`, `--surveyed-furniture`, `--tree-basins`); see [Quality tiers](#quality-tiers). Any explicit feature switch wins over the tier |
@@ -1467,6 +1468,25 @@ root, then rebuild the game mesh and its digest with the following command:
 blender -b artifacts/ocean/sf-habitats.blend --python-exit-code 1 --python scripts/blender-ocean/export_habitat.py
 ```
 
+### HDR output
+
+Run `./target/release/eo-app --play --hdr` on an HDR display. The window
+requests linear extended sRGB on a 16-bit floating-point surface. An
+unsupported format or color space falls back to SDR. The log reports the
+selected output and the available brightness relative to SDR white.
+
+The camera uses exposed scene light to distinguish bright reflections and
+light sources even when their SDR values match. It checks the display's
+current headroom four times per second. If the system reports no extra
+range or gives no reading, the camera stays within SDR white. The HUD
+and menus stay within that white level while highlights can exceed it.
+
+Offscreen `--hdr` runs use a fixed peak of four times SDR white so results
+do not depend on monitor settings. Stills from `--shots`, `--capture-ui`
+and photo mode include a linear RGB `.pfm` next to the SDR preview PNG.
+In that float map, 1.0 means SDR white. The PNG compresses the brightest
+quarter of the SDR range and the highlights into its top quarter.
+
 ### Kill switches
 
 Every visual feature has a `--no-<feature>` kill switch that restores the
@@ -1477,6 +1497,7 @@ online, and crate-level kill switches.
 
 | Area | Switches |
 | --- | --- |
+| Display | `--no-hdr` restores the original SDR surface, camera output and capture format. |
 | Buffered cycle tracks | `--bike-separators` / `--no-bike-separators` (off by default). With `--streetscape --surveyed-frontages --bikeways`, add tubular markers and diagonal paint to surveyed Class IV buffers where the SFMTA network records posts. The survey identifies the barrier type. California MUTCD §§3I.02, 3B.16 and 9E.07 supply dimensions and spacing. The mesh follows the asphalt slope and leaves openings at mapped driveways and crossings. Ambiguous merged roads, tapers and compressed buffers are excluded. |
 | Continuous finishes | `--continuous-surfaces` anchors curved plaster, metal, cast concrete and sloped cladding in world space. It keeps unpanelled precast free of artificial joints, closes seams on round props and pipes, and corrects normal mapping on mirrored or stretched UVs for buildings, props, people and vehicles. `--no-continuous-surfaces` restores the original meshes, projections and normals (default). |
 | Coit Tower openings | `--coit-openings` follows the concrete facets with the gallery and lantern panels. `--no-coit-openings` retains the original panels (default). |

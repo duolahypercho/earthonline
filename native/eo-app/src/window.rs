@@ -24,6 +24,7 @@ struct Gfx {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    display: crate::display::Display,
     ctx: GpuContext,
     smoke: Option<eo_render::lab_smoke::Smoke>,
     renderer: Renderer,
@@ -38,7 +39,6 @@ struct Gfx {
 struct App {
     world: World,
     args: Args,
-    vsync: bool,
     msaa: u32,
     opts: GpuOptions,
     gfx: Option<Gfx>,
@@ -83,7 +83,6 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let mut app = App {
         world,
         args: args.clone(),
-        vsync: args.vsync,
         msaa: args.msaa,
         opts: GpuOptions {
             indirect_validation: args.indirect_validation,
@@ -117,14 +116,8 @@ impl App {
         let surface = instance.create_surface(window.clone())?;
         let ctx = GpuContext::new(instance, Some(&surface), self.opts)?;
         let size = window.inner_size();
-        let caps = surface.get_capabilities(&ctx.adapter);
-        let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-        let mut config = surface
-            .get_default_config(&ctx.adapter, size.width.max(1), size.height.max(1))
-            .ok_or_else(|| anyhow::anyhow!("surface unsupported by adapter"))?;
-        config.format = format;
-        config.present_mode = if self.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        surface.configure(&ctx.device, &config);
+        let (config, display) = crate::display::Display::configure(&ctx, &surface, size, &self.args, crate::display::Overlay::None)?;
+        let format = config.format;
         let (renderer, base): (Renderer, _) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
         crate::perf_log::log_config("window", &ctx, &self.args, &renderer);
         crate::perf_log::log_window("init", config.width, config.height, window.scale_factor(), self.msaa, config.present_mode);
@@ -146,7 +139,7 @@ impl App {
         let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
         let audio = crate::audio::AudioRuntime::start(&self.world, eo_audio::Output::Device, &self.args); // audio
         let smoke = self.lab.as_ref().map(|_| eo_render::lab_smoke::Smoke::new(&ctx.device, format, &targets.depth, self.msaa));
-        self.gfx = Some(Gfx { smoke, window, surface, config, ctx, renderer, targets, models, agents, audio, pacer, perf });
+        self.gfx = Some(Gfx { smoke, window, surface, config, display, ctx, renderer, targets, models, agents, audio, pacer, perf });
         Ok(())
     }
 
@@ -235,6 +228,7 @@ impl App {
         if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
             g.renderer.observe_drs_gpu_ms(gpu_ms);
         }
+        g.display.update(&g.ctx, &g.surface, &mut g.renderer);
         let t_acq = Instant::now();
         let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
         g.perf.note_present_wait(&mut fg, t_acq.elapsed().as_secs_f64() * 1e3);

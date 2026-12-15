@@ -810,7 +810,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
     crate::startup::phase("gpu: device", t_ctx);
     let (w, h) = (args.width, args.height);
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let format = crate::display::capture_format(args.hdr && !args.perf.occlusion_check);
     let t_r = Instant::now();
     // the check renders object ids (ground truth).
     let (renderer, bases) = make_renderer(&ctx, &mut world, args, format, args.perf.occlusion_check)?;
@@ -3060,10 +3060,9 @@ pub(crate) fn write_scene_light(ctx: &GpuContext, renderer: &Renderer, png: &std
     Ok(rec)
 }
 
-/// The offscreen colour target written to `path` as a PNG.
+/// Write a PNG preview and, for HDR, a linear RGB float map beside it.
 pub(crate) fn write_capture(ctx: &GpuContext, color: &wgpu::Texture, path: &std::path::Path) -> Result<()> {
-    let rgba = read_color(ctx, color)?;
-    write_png(path, color.width(), color.height(), &rgba)
+    crate::display::Frame::read(ctx, color)?.write(path)
 }
 
 /// Draw `cam` once into the offscreen target.
@@ -3077,27 +3076,7 @@ fn draw(ctx: &GpuContext, renderer: &Renderer, attach: &wgpu::TextureView, resol
 
 /// The offscreen colour target read back, tightly packed RGBA8 rows.
 pub(crate) fn read_color(ctx: &GpuContext, color: &wgpu::Texture) -> Result<Vec<u8>> {
-    let (w, h) = (color.width(), color.height());
-    let row = (w * 4).div_ceil(256) * 256;
-    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("capture"),
-        size: row as u64 * h as u64,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut enc = ctx.device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        color.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-    );
-    eo_render::pace::submit(&ctx.queue, [enc.finish()]); // counted
-    let bytes = read_mapped(ctx, &buf)?;
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h as usize {
-        rgba.extend_from_slice(&bytes[y * row as usize..y * row as usize + w as usize * 4]);
-    }
-    Ok(rgba)
+    Ok(crate::display::Frame::read(ctx, color)?.rgba)
 }
 
 /// Write tightly packed RGBA8 rows as a PNG.
