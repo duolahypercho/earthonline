@@ -16898,59 +16898,59 @@
             "kind": "garage",
             "rect": [0.28, 0.28, 5.88, 7.4],
             "extra_rects": [
-              [0.28, 7.4, 4.28, 9.52]
+              [0.28, 7.4, 4.28, 9.26]
             ]
           },
           {
             "id": "laundry_mech",
             "name": "Laundry and mechanical",
             "kind": "utility",
-            "rect": [4.4, 7.52, 7.72, 9.52]
+            "rect": [4.4, 7.52, 7.72, 9.26]
           },
           {
             "id": "service_hall",
             "name": "Lower stair hall",
             "kind": "hall",
-            "rect": [0.28, 9.64, 5.88, 10.68],
+            "rect": [0.28, 9.38, 5.88, 10.56],
             "extra_rects": [
-              [4.88, 10.68, 5.88, 12.64]
+              [4.88, 10.56, 5.88, 12.8]
             ]
           },
           {
             "id": "service_bottom",
             "name": "Interior stair bottom landing",
             "kind": "landing",
-            "rect": [0.28, 10.68, 1.2, 11.6]
+            "rect": [0.28, 10.56, 1.2, 11.62]
           },
           {
             "id": "service_stair",
             "name": "Enclosed interior stair",
             "kind": "stair",
-            "rect": [1.2, 10.68, 4.76, 11.6]
+            "rect": [1.2, 10.56, 4.76, 11.62]
           },
           {
             "id": "lower_bath",
             "name": "Three-quarter garden bath",
             "kind": "bath",
-            "rect": [6.0, 9.64, 7.72, 11.6]
+            "rect": [6.0, 9.38, 7.72, 11.62]
           },
           {
             "id": "garden_family",
             "name": "Rear garden family room",
             "kind": "living",
-            "rect": [0.28, 11.72, 4.76, 15.72]
+            "rect": [0.28, 11.74, 4.76, 15.72]
           },
           {
             "id": "mud_closet",
             "name": "Garden storage closet",
             "kind": "storage",
-            "rect": [6.0, 11.72, 7.72, 12.64]
+            "rect": [6.0, 11.74, 7.72, 12.8]
           },
           {
             "id": "garden_mudroom",
             "name": "Garden mudroom",
             "kind": "entry",
-            "rect": [4.88, 12.76, 7.72, 15.72]
+            "rect": [4.88, 12.92, 7.72, 15.72]
           }
         ],
         "doors": [
@@ -17014,7 +17014,7 @@
             "id": "d06",
             "from": "tandem_garage",
             "to": "laundry_mech",
-            "at": [4.34, 8.52],
+            "at": [4.34, 8.39],
             "width_m": 1.3,
             "type": "open_passage",
             "axis": "x",
@@ -17024,11 +17024,11 @@
             "id": "d07",
             "from": "tandem_garage",
             "to": "service_hall",
-            "at": [2.5, 9.58],
+            "at": [2.5, 9.32],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [9.52, 9.64],
+            "wall_faces_m": [9.26, 9.38],
             "height_m": 2.03,
             "swing_into": "tandem_garage"
           },
@@ -17036,18 +17036,18 @@
             "id": "d08",
             "from": "service_hall",
             "to": "service_bottom",
-            "at": [0.74, 10.68],
+            "at": [0.74, 10.56],
             "width_m": 0.92,
             "type": "open_passage",
             "axis": "y",
-            "wall_faces_m": [10.68, 10.68]
+            "wall_faces_m": [10.56, 10.56]
           },
           {
             "id": "d09",
             "from": "service_bottom",
             "to": "service_stair",
-            "at": [1.2, 11.14],
-            "width_m": 0.92,
+            "at": [1.2, 11.09],
+            "width_m": 1.06,
             "type": "open_passage",
             "axis": "x",
             "wall_faces_m": [1.2, 1.2]
@@ -17056,7 +17056,7 @@
             "id": "d10",
             "from": "service_hall",
             "to": "lower_bath",
-            "at": [5.94, 10.2],
+            "at": [5.94, 9.97],
             "width_m": 0.86,
             "type": "interior",
             "axis": "x",
@@ -17068,8 +17068,8 @@
             "id": "d11",
             "from": "service_hall",
             "to": "garden_family",
-            "at": [4.82, 12.18],
-            "width_m": 0.82,
+            "at": [4.82, 12.27],
+            "width_m": 0.91,
             "type": "interior",
             "axis": "x",
             "wall_faces_m": [4.76, 4.88],
@@ -17080,11 +17080,11 @@
             "id": "d12",
             "from": "service_hall",
             "to": "garden_mudroom",
-            "at": [5.38, 12.7],
+            "at": [5.38, 12.86],
             "width_m": 0.9,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "garden_mudroom"
           },
@@ -17092,11 +17092,11 @@
             "id": "d13",
             "from": "garden_mudroom",
             "to": "mud_closet",
-            "at": [6.86, 12.7],
+            "at": [6.86, 12.86],
             "width_m": 0.81,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "garden_mudroom"
           },
@@ -17170,13 +17170,13 @@
           },
           {
             "id": "s02",
-            "rect": [1.2, 10.68, 4.76, 11.6],
+            "rect": [1.2, 10.56, 4.76, 11.62],
             "rises_from_level": 0,
             "run": "+x",
             "risers": 15,
             "riser_m": 0.18533333333333332,
             "tread_m": 0.254,
-            "width_m": 0.92,
+            "width_m": 1.06,
             "headroom_m": 2.5,
             "handrail": "right",
             "guards": "enclosed stairwell walls and top door",
@@ -17214,7 +17214,7 @@
             "id": "entry_porch_top",
             "name": "Top terrazzo porch",
             "kind": "landing",
-            "rect": [6.0, 5.75, 7.72, 7.2]
+            "rect": [6.0, 5.75, 7.72, 7.12]
           },
           {
             "id": "coat",
@@ -17226,101 +17226,101 @@
             "id": "foyer",
             "name": "Formal entry foyer",
             "kind": "entry",
-            "rect": [4.4, 5.75, 5.88, 7.2],
+            "rect": [4.4, 5.75, 5.88, 7.12],
             "ceiling_cove_m": 0.1
           },
           {
             "id": "dining",
             "name": "Formal dining room",
             "kind": "dining",
-            "rect": [0.28, 4.6, 4.28, 7.2],
+            "rect": [0.28, 4.6, 4.28, 7.12],
             "ceiling_cove_m": 0.14
           },
           {
             "id": "center_patio",
             "name": "Open-air center patio",
             "kind": "patio",
-            "rect": [0.28, 7.32, 2.2, 8.82],
+            "rect": [0.28, 7.24, 2.2, 8.74],
             "open_to_sky": true
           },
           {
             "id": "nook",
             "name": "Pullman breakfast nook",
             "kind": "kitchen",
-            "rect": [2.32, 7.32, 4.76, 8.94]
+            "rect": [2.32, 7.24, 4.76, 8.86]
           },
           {
             "id": "kitchen",
             "name": "Daylight U-kitchen",
             "kind": "kitchen",
-            "rect": [0.28, 8.94, 4.76, 10.56]
+            "rect": [0.28, 8.86, 4.76, 10.44]
           },
           {
             "id": "center_hall",
             "name": "Skylit central hall",
             "kind": "hall",
-            "rect": [4.88, 7.2, 5.88, 11.72]
+            "rect": [4.88, 7.12, 5.88, 11.74]
           },
           {
             "id": "bath_main",
             "name": "SF split bath main",
             "kind": "bath",
-            "rect": [6.0, 7.32, 7.72, 9.45]
+            "rect": [6.0, 7.24, 7.72, 9.36]
           },
           {
             "id": "bath_wc",
             "name": "SF split bath W.C.",
             "kind": "bath",
-            "rect": [6.0, 9.57, 7.72, 10.5]
+            "rect": [6.0, 9.48, 7.72, 10.44]
           },
           {
             "id": "pantry",
             "name": "Kitchen pantry",
             "kind": "storage",
-            "rect": [0.28, 10.68, 1.08, 11.6]
+            "rect": [0.28, 10.56, 1.08, 11.62]
           },
           {
             "id": "service_void",
             "name": "Enclosed stairwell",
             "kind": "stair",
-            "rect": [1.2, 10.68, 4.76, 11.6],
+            "rect": [1.2, 10.56, 4.76, 11.62],
             "floor": false
           },
           {
             "id": "linen",
             "name": "Hall linen closet",
             "kind": "storage",
-            "rect": [6.0, 10.62, 7.72, 11.6]
+            "rect": [6.0, 10.56, 7.72, 11.62]
           },
           {
             "id": "bed_left_closet",
             "name": "Bedroom 2 closet",
             "kind": "storage",
-            "rect": [0.28, 11.72, 2.68, 12.64]
+            "rect": [0.28, 11.74, 2.68, 12.8]
           },
           {
             "id": "rear_hall",
             "name": "Rear bedroom hall",
             "kind": "hall",
-            "rect": [2.8, 11.72, 5.88, 12.64]
+            "rect": [2.8, 11.74, 5.88, 12.8]
           },
           {
             "id": "bed_right_closet",
             "name": "Primary bedroom wardrobe",
             "kind": "storage",
-            "rect": [6.0, 11.72, 7.72, 12.64]
+            "rect": [6.0, 11.74, 7.72, 12.8]
           },
           {
             "id": "bed_left",
             "name": "Rear garden bedroom 2",
             "kind": "bedroom",
-            "rect": [0.28, 12.76, 3.94, 15.72]
+            "rect": [0.28, 12.92, 3.94, 15.72]
           },
           {
             "id": "bed_right",
             "name": "Primary rear bedroom",
             "kind": "bedroom",
-            "rect": [4.06, 12.76, 7.72, 15.72]
+            "rect": [4.06, 12.92, 7.72, 15.72]
           }
         ],
         "doors": [
@@ -17384,22 +17384,22 @@
             "id": "d06",
             "from": "foyer",
             "to": "center_hall",
-            "at": [5.38, 7.2],
+            "at": [5.38, 7.12],
             "width_m": 1.0,
             "type": "open_passage",
             "style": "arched",
             "axis": "y",
-            "wall_faces_m": [7.2, 7.2]
+            "wall_faces_m": [7.12, 7.12]
           },
           {
             "id": "d07",
             "from": "dining",
             "to": "center_patio",
-            "at": [0.78, 7.26],
+            "at": [0.78, 7.18],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [7.2, 7.32],
+            "wall_faces_m": [7.12, 7.24],
             "height_m": 2.1,
             "swing_into": "dining"
           },
@@ -17407,27 +17407,27 @@
             "id": "d08",
             "from": "dining",
             "to": "nook",
-            "at": [3.3, 7.26],
+            "at": [3.3, 7.18],
             "width_m": 1.45,
             "type": "open_passage",
             "axis": "y",
-            "wall_faces_m": [7.2, 7.32]
+            "wall_faces_m": [7.12, 7.24]
           },
           {
             "id": "d09",
             "from": "nook",
             "to": "kitchen",
-            "at": [3.54, 8.94],
+            "at": [3.54, 8.86],
             "width_m": 2.1,
             "type": "open_passage",
             "axis": "y",
-            "wall_faces_m": [8.94, 8.94]
+            "wall_faces_m": [8.86, 8.86]
           },
           {
             "id": "d10",
             "from": "kitchen",
             "to": "center_hall",
-            "at": [4.82, 9.75],
+            "at": [4.82, 9.65],
             "width_m": 1.05,
             "type": "open_passage",
             "axis": "x",
@@ -17437,11 +17437,11 @@
             "id": "d11",
             "from": "kitchen",
             "to": "pantry",
-            "at": [0.68, 10.62],
+            "at": [0.68, 10.5],
             "width_m": 0.7,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [10.56, 10.68],
+            "wall_faces_m": [10.44, 10.56],
             "height_m": 2.03,
             "swing_into": "kitchen"
           },
@@ -17449,7 +17449,7 @@
             "id": "d12",
             "from": "center_hall",
             "to": "bath_main",
-            "at": [5.94, 8.38],
+            "at": [5.94, 8.3],
             "width_m": 0.86,
             "type": "interior",
             "axis": "x",
@@ -17461,8 +17461,8 @@
             "id": "d13",
             "from": "center_hall",
             "to": "bath_wc",
-            "at": [5.94, 10.03],
-            "width_m": 0.81,
+            "at": [5.94, 9.96],
+            "width_m": 0.86,
             "type": "interior",
             "axis": "x",
             "wall_faces_m": [5.88, 6.0],
@@ -17473,7 +17473,7 @@
             "id": "d14",
             "from": "center_hall",
             "to": "linen",
-            "at": [5.94, 11.11],
+            "at": [5.94, 11.09],
             "width_m": 0.76,
             "type": "interior",
             "axis": "x",
@@ -17485,8 +17485,8 @@
             "id": "d15",
             "from": "center_hall",
             "to": "service_void",
-            "at": [4.82, 11.14],
-            "width_m": 0.81,
+            "at": [4.82, 11.09],
+            "width_m": 0.91,
             "type": "interior",
             "axis": "x",
             "wall_faces_m": [4.76, 4.88],
@@ -17497,21 +17497,21 @@
             "id": "d16",
             "from": "center_hall",
             "to": "rear_hall",
-            "at": [5.38, 11.72],
+            "at": [5.38, 11.74],
             "width_m": 1.0,
             "type": "open_passage",
             "axis": "y",
-            "wall_faces_m": [11.72, 11.72]
+            "wall_faces_m": [11.74, 11.74]
           },
           {
             "id": "d17",
             "from": "rear_hall",
             "to": "bed_left",
-            "at": [3.37, 12.7],
+            "at": [3.37, 12.86],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "bed_left"
           },
@@ -17519,11 +17519,11 @@
             "id": "d18",
             "from": "rear_hall",
             "to": "bed_right",
-            "at": [4.65, 12.7],
+            "at": [4.65, 12.86],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "bed_right"
           },
@@ -17531,11 +17531,11 @@
             "id": "d19",
             "from": "bed_left",
             "to": "bed_left_closet",
-            "at": [1.48, 12.7],
+            "at": [1.48, 12.86],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "bed_left"
           },
@@ -17543,11 +17543,11 @@
             "id": "d20",
             "from": "bed_right",
             "to": "bed_right_closet",
-            "at": [6.86, 12.7],
+            "at": [6.86, 12.86],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "bed_right"
           }
@@ -17599,13 +17599,13 @@
             "head_m": 2.2,
             "style": "courtyard",
             "faces": "center_patio",
-            "wall_faces_m": [7.2, 7.32]
+            "wall_faces_m": [7.12, 7.24]
           },
           {
             "id": "w05",
             "room": "nook",
             "wall": "left",
-            "at": [8.07],
+            "at": [7.99],
             "width_m": 1.15,
             "sill_m": 0.8,
             "head_m": 2.2,
@@ -17623,7 +17623,7 @@
             "head_m": 2.2,
             "style": "courtyard",
             "faces": "center_patio",
-            "wall_faces_m": [8.82, 8.94]
+            "wall_faces_m": [8.74, 8.86]
           },
           {
             "id": "w07",
@@ -17654,19 +17654,19 @@
           {
             "id": "sk01",
             "room": "center_hall",
-            "rect": [5.03, 7.55, 5.73, 9.65],
+            "rect": [5.03, 7.5, 5.73, 9.6],
             "frosted": true
           },
           {
             "id": "sk02",
             "room": "bath_main",
-            "rect": [6.4, 7.9, 7.3, 8.8],
+            "rect": [6.4, 7.85, 7.3, 8.75],
             "frosted": true
           },
           {
             "id": "sk03",
             "room": "bath_wc",
-            "rect": [6.55, 9.75, 7.15, 10.3],
+            "rect": [6.55, 9.65, 7.15, 10.25],
             "frosted": true
           }
         ],
@@ -17862,59 +17862,59 @@
             "kind": "garage",
             "rect": [0.28, 0.28, 5.88, 7.4],
             "extra_rects": [
-              [0.28, 7.4, 4.28, 9.52]
+              [0.28, 7.4, 4.28, 9.26]
             ]
           },
           {
             "id": "laundry_mech",
             "name": "Laundry and mechanical",
             "kind": "utility",
-            "rect": [4.4, 7.52, 7.72, 9.52]
+            "rect": [4.4, 7.52, 7.72, 9.26]
           },
           {
             "id": "service_hall",
             "name": "Lower stair hall",
             "kind": "hall",
-            "rect": [0.28, 9.64, 5.88, 10.68],
+            "rect": [0.28, 9.38, 5.88, 10.56],
             "extra_rects": [
-              [4.88, 10.68, 5.88, 12.64]
+              [4.88, 10.56, 5.88, 12.8]
             ]
           },
           {
             "id": "service_bottom",
             "name": "Interior stair bottom landing",
             "kind": "landing",
-            "rect": [0.28, 10.68, 1.2, 11.6]
+            "rect": [0.28, 10.56, 1.2, 11.62]
           },
           {
             "id": "service_stair",
             "name": "Enclosed interior stair",
             "kind": "stair",
-            "rect": [1.2, 10.68, 4.76, 11.6]
+            "rect": [1.2, 10.56, 4.76, 11.62]
           },
           {
             "id": "lower_bath",
             "name": "Three-quarter garden bath",
             "kind": "bath",
-            "rect": [6.0, 9.64, 7.72, 11.6]
+            "rect": [6.0, 9.38, 7.72, 11.62]
           },
           {
             "id": "garden_family",
             "name": "Rear garden family room",
             "kind": "living",
-            "rect": [0.28, 11.72, 4.76, 15.72]
+            "rect": [0.28, 11.74, 4.76, 15.72]
           },
           {
             "id": "mud_closet",
             "name": "Garden storage closet",
             "kind": "storage",
-            "rect": [6.0, 11.72, 7.72, 12.64]
+            "rect": [6.0, 11.74, 7.72, 12.8]
           },
           {
             "id": "garden_mudroom",
             "name": "Garden mudroom",
             "kind": "entry",
-            "rect": [4.88, 12.76, 7.72, 15.72]
+            "rect": [4.88, 12.92, 7.72, 15.72]
           }
         ],
         "doors": [
@@ -17955,7 +17955,7 @@
             "id": "d06",
             "from": "tandem_garage",
             "to": "laundry_mech",
-            "at": [4.34, 8.52],
+            "at": [4.34, 8.39],
             "width_m": 1.3,
             "type": "open_passage",
             "axis": "x",
@@ -17965,11 +17965,11 @@
             "id": "d07",
             "from": "tandem_garage",
             "to": "service_hall",
-            "at": [2.5, 9.58],
+            "at": [2.5, 9.32],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [9.52, 9.64],
+            "wall_faces_m": [9.26, 9.38],
             "height_m": 2.03,
             "swing_into": "tandem_garage"
           },
@@ -17977,18 +17977,18 @@
             "id": "d08",
             "from": "service_hall",
             "to": "service_bottom",
-            "at": [0.74, 10.68],
+            "at": [0.74, 10.56],
             "width_m": 0.92,
             "type": "open_passage",
             "axis": "y",
-            "wall_faces_m": [10.68, 10.68]
+            "wall_faces_m": [10.56, 10.56]
           },
           {
             "id": "d09",
             "from": "service_bottom",
             "to": "service_stair",
-            "at": [1.2, 11.14],
-            "width_m": 0.92,
+            "at": [1.2, 11.09],
+            "width_m": 1.06,
             "type": "open_passage",
             "axis": "x",
             "wall_faces_m": [1.2, 1.2]
@@ -17997,7 +17997,7 @@
             "id": "d10",
             "from": "service_hall",
             "to": "lower_bath",
-            "at": [5.94, 10.2],
+            "at": [5.94, 9.97],
             "width_m": 0.86,
             "type": "interior",
             "axis": "x",
@@ -18009,8 +18009,8 @@
             "id": "d11",
             "from": "service_hall",
             "to": "garden_family",
-            "at": [4.82, 12.18],
-            "width_m": 0.82,
+            "at": [4.82, 12.27],
+            "width_m": 0.91,
             "type": "interior",
             "axis": "x",
             "wall_faces_m": [4.76, 4.88],
@@ -18021,11 +18021,11 @@
             "id": "d12",
             "from": "service_hall",
             "to": "garden_mudroom",
-            "at": [5.38, 12.7],
+            "at": [5.38, 12.86],
             "width_m": 0.9,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "garden_mudroom"
           },
@@ -18033,11 +18033,11 @@
             "id": "d13",
             "from": "garden_mudroom",
             "to": "mud_closet",
-            "at": [6.86, 12.7],
+            "at": [6.86, 12.86],
             "width_m": 0.81,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "garden_mudroom"
           },
@@ -18110,13 +18110,13 @@
           },
           {
             "id": "s02",
-            "rect": [1.2, 10.68, 4.76, 11.6],
+            "rect": [1.2, 10.56, 4.76, 11.62],
             "rises_from_level": 0,
             "run": "+x",
             "risers": 15,
             "riser_m": 0.18533333333333332,
             "tread_m": 0.254,
-            "width_m": 0.92,
+            "width_m": 1.06,
             "headroom_m": 2.5,
             "handrail": "right",
             "guards": "enclosed stairwell walls and top door",
@@ -18157,107 +18157,107 @@
             "id": "foyer",
             "name": "Formal entry foyer",
             "kind": "entry",
-            "rect": [4.4, 4.6, 5.88, 7.2],
+            "rect": [4.4, 4.6, 5.88, 7.12],
             "ceiling_cove_m": 0.1
           },
           {
             "id": "coat",
             "name": "Walk-in coat closet",
             "kind": "storage",
-            "rect": [6.0, 5.75, 7.72, 7.2]
+            "rect": [6.0, 5.75, 7.72, 7.12]
           },
           {
             "id": "dining",
             "name": "Formal dining room",
             "kind": "dining",
-            "rect": [0.28, 4.6, 4.28, 7.2],
+            "rect": [0.28, 4.6, 4.28, 7.12],
             "ceiling_cove_m": 0.14
           },
           {
             "id": "center_patio",
             "name": "Open-air center patio",
             "kind": "patio",
-            "rect": [0.28, 7.32, 2.2, 8.82],
+            "rect": [0.28, 7.24, 2.2, 8.74],
             "open_to_sky": true
           },
           {
             "id": "nook",
             "name": "Pullman breakfast nook",
             "kind": "kitchen",
-            "rect": [2.32, 7.32, 4.76, 8.94]
+            "rect": [2.32, 7.24, 4.76, 8.86]
           },
           {
             "id": "kitchen",
             "name": "Daylight U-kitchen",
             "kind": "kitchen",
-            "rect": [0.28, 8.94, 4.76, 10.56]
+            "rect": [0.28, 8.86, 4.76, 10.44]
           },
           {
             "id": "center_hall",
             "name": "Skylit central hall",
             "kind": "hall",
-            "rect": [4.88, 7.2, 5.88, 11.72]
+            "rect": [4.88, 7.12, 5.88, 11.74]
           },
           {
             "id": "bath_main",
             "name": "SF split bath main",
             "kind": "bath",
-            "rect": [6.0, 7.32, 7.72, 9.45]
+            "rect": [6.0, 7.24, 7.72, 9.36]
           },
           {
             "id": "bath_wc",
             "name": "SF split bath W.C.",
             "kind": "bath",
-            "rect": [6.0, 9.57, 7.72, 10.5]
+            "rect": [6.0, 9.48, 7.72, 10.44]
           },
           {
             "id": "pantry",
             "name": "Kitchen pantry",
             "kind": "storage",
-            "rect": [0.28, 10.68, 1.08, 11.6]
+            "rect": [0.28, 10.56, 1.08, 11.62]
           },
           {
             "id": "service_void",
             "name": "Enclosed stairwell",
             "kind": "stair",
-            "rect": [1.2, 10.68, 4.76, 11.6],
+            "rect": [1.2, 10.56, 4.76, 11.62],
             "floor": false
           },
           {
             "id": "linen",
             "name": "Hall linen closet",
             "kind": "storage",
-            "rect": [6.0, 10.62, 7.72, 11.6]
+            "rect": [6.0, 10.56, 7.72, 11.62]
           },
           {
             "id": "bed_left_closet",
             "name": "Bedroom 2 closet",
             "kind": "storage",
-            "rect": [0.28, 11.72, 2.68, 12.64]
+            "rect": [0.28, 11.74, 2.68, 12.8]
           },
           {
             "id": "rear_hall",
             "name": "Rear bedroom hall",
             "kind": "hall",
-            "rect": [2.8, 11.72, 5.88, 12.64]
+            "rect": [2.8, 11.74, 5.88, 12.8]
           },
           {
             "id": "bed_right_closet",
             "name": "Primary bedroom wardrobe",
             "kind": "storage",
-            "rect": [6.0, 11.72, 7.72, 12.64]
+            "rect": [6.0, 11.74, 7.72, 12.8]
           },
           {
             "id": "bed_left",
             "name": "Rear garden bedroom 2",
             "kind": "bedroom",
-            "rect": [0.28, 12.76, 3.94, 15.72]
+            "rect": [0.28, 12.92, 3.94, 15.72]
           },
           {
             "id": "bed_right",
             "name": "Primary rear bedroom",
             "kind": "bedroom",
-            "rect": [4.06, 12.76, 7.72, 15.72]
+            "rect": [4.06, 12.92, 7.72, 15.72]
           }
         ],
         "doors": [
@@ -18332,22 +18332,22 @@
             "id": "d06",
             "from": "foyer",
             "to": "center_hall",
-            "at": [5.38, 7.2],
+            "at": [5.38, 7.12],
             "width_m": 1.0,
             "type": "open_passage",
             "style": "arched",
             "axis": "y",
-            "wall_faces_m": [7.2, 7.2]
+            "wall_faces_m": [7.12, 7.12]
           },
           {
             "id": "d07",
             "from": "dining",
             "to": "center_patio",
-            "at": [0.78, 7.26],
+            "at": [0.78, 7.18],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [7.2, 7.32],
+            "wall_faces_m": [7.12, 7.24],
             "height_m": 2.1,
             "swing_into": "dining"
           },
@@ -18355,27 +18355,27 @@
             "id": "d08",
             "from": "dining",
             "to": "nook",
-            "at": [3.3, 7.26],
+            "at": [3.3, 7.18],
             "width_m": 1.45,
             "type": "open_passage",
             "axis": "y",
-            "wall_faces_m": [7.2, 7.32]
+            "wall_faces_m": [7.12, 7.24]
           },
           {
             "id": "d09",
             "from": "nook",
             "to": "kitchen",
-            "at": [3.54, 8.94],
+            "at": [3.54, 8.86],
             "width_m": 2.1,
             "type": "open_passage",
             "axis": "y",
-            "wall_faces_m": [8.94, 8.94]
+            "wall_faces_m": [8.86, 8.86]
           },
           {
             "id": "d10",
             "from": "kitchen",
             "to": "center_hall",
-            "at": [4.82, 9.75],
+            "at": [4.82, 9.65],
             "width_m": 1.05,
             "type": "open_passage",
             "axis": "x",
@@ -18385,11 +18385,11 @@
             "id": "d11",
             "from": "kitchen",
             "to": "pantry",
-            "at": [0.68, 10.62],
+            "at": [0.68, 10.5],
             "width_m": 0.7,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [10.56, 10.68],
+            "wall_faces_m": [10.44, 10.56],
             "height_m": 2.03,
             "swing_into": "kitchen"
           },
@@ -18397,7 +18397,7 @@
             "id": "d12",
             "from": "center_hall",
             "to": "bath_main",
-            "at": [5.94, 8.38],
+            "at": [5.94, 8.3],
             "width_m": 0.86,
             "type": "interior",
             "axis": "x",
@@ -18409,8 +18409,8 @@
             "id": "d13",
             "from": "center_hall",
             "to": "bath_wc",
-            "at": [5.94, 10.03],
-            "width_m": 0.81,
+            "at": [5.94, 9.96],
+            "width_m": 0.86,
             "type": "interior",
             "axis": "x",
             "wall_faces_m": [5.88, 6.0],
@@ -18421,7 +18421,7 @@
             "id": "d14",
             "from": "center_hall",
             "to": "linen",
-            "at": [5.94, 11.11],
+            "at": [5.94, 11.09],
             "width_m": 0.76,
             "type": "interior",
             "axis": "x",
@@ -18433,8 +18433,8 @@
             "id": "d15",
             "from": "center_hall",
             "to": "service_void",
-            "at": [4.82, 11.14],
-            "width_m": 0.81,
+            "at": [4.82, 11.09],
+            "width_m": 0.91,
             "type": "interior",
             "axis": "x",
             "wall_faces_m": [4.76, 4.88],
@@ -18445,21 +18445,21 @@
             "id": "d16",
             "from": "center_hall",
             "to": "rear_hall",
-            "at": [5.38, 11.72],
+            "at": [5.38, 11.74],
             "width_m": 1.0,
             "type": "open_passage",
             "axis": "y",
-            "wall_faces_m": [11.72, 11.72]
+            "wall_faces_m": [11.74, 11.74]
           },
           {
             "id": "d17",
             "from": "rear_hall",
             "to": "bed_left",
-            "at": [3.37, 12.7],
+            "at": [3.37, 12.86],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "bed_left"
           },
@@ -18467,11 +18467,11 @@
             "id": "d18",
             "from": "rear_hall",
             "to": "bed_right",
-            "at": [4.65, 12.7],
+            "at": [4.65, 12.86],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "bed_right"
           },
@@ -18479,11 +18479,11 @@
             "id": "d19",
             "from": "bed_left",
             "to": "bed_left_closet",
-            "at": [1.48, 12.7],
+            "at": [1.48, 12.86],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "bed_left"
           },
@@ -18491,11 +18491,11 @@
             "id": "d20",
             "from": "bed_right",
             "to": "bed_right_closet",
-            "at": [6.86, 12.7],
+            "at": [6.86, 12.86],
             "width_m": 0.91,
             "type": "interior",
             "axis": "y",
-            "wall_faces_m": [12.64, 12.76],
+            "wall_faces_m": [12.8, 12.92],
             "height_m": 2.03,
             "swing_into": "bed_right"
           }
@@ -18535,13 +18535,13 @@
             "head_m": 2.2,
             "style": "courtyard",
             "faces": "center_patio",
-            "wall_faces_m": [7.2, 7.32]
+            "wall_faces_m": [7.12, 7.24]
           },
           {
             "id": "w05",
             "room": "nook",
             "wall": "left",
-            "at": [8.07],
+            "at": [7.99],
             "width_m": 1.15,
             "sill_m": 0.8,
             "head_m": 2.2,
@@ -18559,7 +18559,7 @@
             "head_m": 2.2,
             "style": "courtyard",
             "faces": "center_patio",
-            "wall_faces_m": [8.82, 8.94]
+            "wall_faces_m": [8.74, 8.86]
           },
           {
             "id": "w07",
@@ -18590,19 +18590,19 @@
           {
             "id": "sk01",
             "room": "center_hall",
-            "rect": [5.03, 7.55, 5.73, 9.65],
+            "rect": [5.03, 7.5, 5.73, 9.6],
             "frosted": true
           },
           {
             "id": "sk02",
             "room": "bath_main",
-            "rect": [6.4, 7.9, 7.3, 8.8],
+            "rect": [6.4, 7.85, 7.3, 8.75],
             "frosted": true
           },
           {
             "id": "sk03",
             "room": "bath_wc",
-            "rect": [6.55, 9.75, 7.15, 10.3],
+            "rect": [6.55, 9.65, 7.15, 10.25],
             "frosted": true
           }
         ],

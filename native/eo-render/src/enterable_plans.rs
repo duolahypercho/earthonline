@@ -673,10 +673,38 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         parts
     };
     let centre_in = |r: [f64; 4]| inside((r[0] + r[1]) / 2.0, (r[2] + r[3]) / 2.0);
+    // (`--doelger-blueprint`) If `stucco_row.rs` cut a recessed garage-side vestibule door in the
+    // tunnel cheek wall (`kind == "vestibule-door"`), snap the template's `tunnel_vestibule <-> garage`
+    // doorway onto that exact opening so the interactive closed door leaf & trim sit 100% flush.
+    let vestibule_door_box: Option<[f64; 6]> = plan
+        .parts
+        .iter()
+        .find(|p| p.kind == "vestibule-door" && p.is_box())
+        .and_then(|part| {
+            let (mut s0, mut s1, mut w0, mut w1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            for &(ps, pw) in &[(part.s0, part.w0), (part.s1, part.w0), (part.s1, part.w1), (part.s0, part.w1)] {
+                let (x, z) = part.basis.at(ps, pw);
+                s0 = s0.min(s_of([x, z]));
+                s1 = s1.max(s_of([x, z]));
+                w0 = w0.min(w_of([x, z]));
+                w1 = w1.max(w_of([x, z]));
+            }
+            (s1.is_finite() && w1.is_finite() && w1 - w0 >= 0.55).then_some([s0, s1, w0, w1, part.y0, part.y1])
+        });
     // a doorway in the basis at its real width (the fit may squeeze a wall, never a door below
     // its drafted width): (s0, s1, w0, w1) through its wall, its middle, and whether it is passed along s
     let opening = |d: &eo_kit::house_plans::Door| -> ([f64; 4], [f64; 2], bool) {
         let along_s = d.axis == "x";
+        if along_s
+            && (d.from == "tunnel_vestibule" || d.to == "tunnel_vestibule")
+            && let Some([vs0, vs1, vw0, vw1, _, _]) = vestibule_door_box
+        {
+            let s_mid = (vs0 + vs1) * 0.5;
+            let w_lo = vw0 - 0.03;
+            let w_hi = vw1 + 0.03;
+            let w_mid = (w_lo + w_hi) * 0.5;
+            return ([s_mid - 0.06 - DOOR_CUT_M, s_mid + 0.06 + DOOR_CUT_M, w_lo, w_hi], [s_mid, w_mid], true);
+        }
         let c = [across.at(mx(d.at[0])), back.at(d.at[1])];
         let (f0, f1) = (d.wall_faces_m[0].min(d.wall_faces_m[1]), d.wall_faces_m[0].max(d.wall_faces_m[1]));
         let mid = if along_s { d.at[0] } else { d.at[1] };
@@ -1036,10 +1064,10 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                         }
                     }
                     // Iconic 1940s SF Split Bath: barrel-vaulted tub alcove + tiled walk-in shower curb.
-                    if ri == 0 && (r.id == "bath_main" || (is_doelger && r.kind == "bath" && area >= 3.0)) && ceil_y - y > 2.2 {
+                    if ri == 0 && (r.id == "bath_main" || (is_doelger && r.kind == "bath" && area >= 2.2)) && ceil_y - y > 2.2 {
                         let span_s = rect[1] - rect[0];
                         let span_w = rect[3] - rect[2];
-                        if span_s >= 1.40 && span_w >= 1.80 {
+                        if span_s >= 1.25 && span_w >= 1.50 {
                             let door_low_s = lv.doors.iter().find(|d| d.from == r.id || d.to == r.id).is_some_and(|d| {
                                 let (_, dc, _) = opening(d);
                                 dc[0] < (rect[0] + rect[1]) * 0.5
@@ -1259,7 +1287,12 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                         }
                     }
                 } else {
-                    let head_y = (y + DOOR_HEAD_M).min(top - 0.10);
+                    let is_vest_door = k == 0 && along_s && (d.from == "tunnel_vestibule" || d.to == "tunnel_vestibule");
+                    let head_y = if is_vest_door && let Some([_, _, _, _, _, vy1]) = vestibule_door_box {
+                        (vy1 + 0.03).min(top - 0.05)
+                    } else {
+                        (y + DOOR_HEAD_M).min(top - 0.10)
+                    };
                     if head_y > y + 1.8 {
                         let cw = 0.085;
                         let proud = 0.022;
@@ -1284,7 +1317,8 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                         };
                         for (ci, cb) in casing_boxes.into_iter().enumerate() {
                             let (y0, y1) = if ci < 2 { (y, head_y + cw) } else { (head_y, head_y + cw) };
-                            for piece in less_recess(cb, y0) {
+                            let pieces = if is_vest_door { vec![cb] } else { less_recess(cb, y0) };
+                            for piece in pieces {
                                 if centre_in(piece) {
                                     out.trim_boxes.push(ColoredBox { bx: boxed(piece, y0, y1), rgb: trim_rgb });
                                 }
@@ -1297,7 +1331,8 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                             [l_lo, l_hi, hole[2] + DOOR_CUT_M, hole[3] - DOOR_CUT_M]
                         };
                         if head_y + 0.02 < top {
-                            for piece in less_recess(wall_span, head_y) {
+                            let pieces = if is_vest_door { vec![wall_span] } else { less_recess(wall_span, head_y) };
+                            for piece in pieces {
                                 if centre_in(piece) {
                                     out.trim_boxes.push(ColoredBox { bx: boxed(piece, head_y, top), rgb: out.wall_rgb });
                                 }
@@ -1369,14 +1404,19 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                 tries.push(leaf_box(hole, c, along_s, rb, Some(lat < mid)));
             }
             let Some(b) = tries.into_iter().find(|b| clear(b)) else { continue };
-            let h = (DOOR_HEAD_M - 0.02).min(top - y - 0.1);
-            if less_recess(b, y).len() == 1 && centre_in(b) {
+            let is_vest_door = k == 0 && along_s && (d.from == "tunnel_vestibule" || d.to == "tunnel_vestibule");
+            let h = if is_vest_door && let Some([_, _, _, _, _, vy1]) = vestibule_door_box {
+                (vy1 - y + 0.03).clamp(1.85, top - y - 0.05)
+            } else {
+                (DOOR_HEAD_M - 0.02).min(top - y - 0.1)
+            };
+            if (is_vest_door || less_recess(b, y).len() == 1) && centre_in(b) {
                 if detail {
                     // (`--house-interior-detail`) Build every interior room door CLOSED in its frame
                     // with exact hinge pivot & clear swing direction so `HouseInteraction` animates
                     // it smoothly open/closed with real blocking collision and brass lever handles!
                     let half_t = LEAF_M * 0.5;
-                    let pad = 0.012;
+                    let pad = if is_vest_door { 0.004 } else { 0.012 };
                     let (closed_rect, hinge_sw, latch_sw, open_far_sw, leaf_w) = if along_s {
                         let w0 = hole[2] + pad;
                         let w1 = hole[3] - pad;
@@ -1681,11 +1721,20 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             }
         }
     }
-    // floors: the outline, less the recess below its head (respecting tunnel overhangs), less the wells
+    // floors: the outline (clipped flush to the straightened front wall `w <= -0.02` when
+    // `doelger_active()` so raw surveyed front-bay jogs never poke floor/ceiling wedges through
+    // the underside of a curved Doelger barrel bay; walk-in bay polygons are appended cleanly
+    // below), less the recess below its head (respecting tunnel overhangs), less the wells.
     let s_of2 = |p: [f64; 2]| s_of(p);
     let w_of2 = |p: [f64; 2]| w_of(p);
+    let base_poly: Vec<[f64; 2]> = if eo_kit::house_plans::doelger_active() || is_doelger {
+        let clipped = crate::enterable::clip(ring, &|p| -0.02 - w_of(p));
+        if clipped.len() >= 3 && crate::enterable::area(&clipped) > 4.0 { clipped } else { ring.to_vec() }
+    } else {
+        ring.to_vec()
+    };
     for (k, y) in ys.iter().enumerate() {
-        let mut polys = vec![ring.to_vec()];
+        let mut polys = vec![base_poly.clone()];
         if *y < head {
             polys = polys.iter().flat_map(|p| subtract_rect(p, &s_of2, &w_of2, recess_at(*y))).collect();
         }
@@ -1695,7 +1744,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         out.floors.push((*y, polys));
         if detail {
             let ceil_y = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] - 0.02 };
-            let mut cpolys = vec![ring.to_vec()];
+            let mut cpolys = vec![base_poly.clone()];
             if ceil_y < head + 0.05 {
                 // On tunnel-entry ground floor (`k == 0`), keep the covered tunnel vestibule ceiling
                 // intact under L1 living room while opening the entry stair lightwell (`recess_upper`).
@@ -1847,10 +1896,10 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                     continue; // no projecting exterior bay shell on this facade
                 }
                 if ext_s1 > ext_s0 + 0.8 {
-                    bs0 = ext_s0 + 0.05;
-                    bs1 = ext_s1 - 0.05;
+                    bs0 = ext_s0 + 0.06;
+                    bs1 = ext_s1 - 0.06;
                 }
-                let depth = (ext_w_max - 0.04).min(bay.depth_m).max(0.10);
+                let depth = (ext_w_max - 0.06).min(bay.depth_m).max(0.10);
                 let span = bs1 - bs0;
                 if span < 0.8 {
                     continue;
@@ -1860,9 +1909,9 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                     [x, z]
                 };
                 let bay_poly: Vec<[f64; 2]> = if bay.kind == "curved-5" {
-                    let mut p = vec![pt(bs0, -0.28), pt(bs0, 0.0)];
+                    let mut p = vec![pt(bs0, -0.28), pt(bs0, -0.02)];
                     let segs = 5usize;
-                    let r_corner = (depth * 0.92).min(span * 0.25);
+                    let r_corner = (depth * 0.90).min(span * 0.25);
                     for si in 0..=segs {
                         let ang = std::f64::consts::PI * (1.0 - si as f64 / segs as f64);
                         let s_pos = if si as f64 / segs as f64 <= 0.5 {
@@ -1870,20 +1919,20 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                         } else {
                             bs1 - r_corner + r_corner * ang.cos()
                         };
-                        let w_pos = depth * ang.sin().powf(0.75);
+                        let w_pos = depth * ang.sin().powf(0.85);
                         p.push(pt(s_pos.clamp(bs0, bs1), w_pos));
                     }
-                    p.push(pt(bs1, 0.0));
+                    p.push(pt(bs1, -0.02));
                     p.push(pt(bs1, -0.28));
                     p
                 } else {
                     let cant = (depth * 0.85).min(span * 0.22);
                     vec![
                         pt(bs0, -0.28),
-                        pt(bs0, 0.0),
+                        pt(bs0, -0.02),
                         pt(bs0 + cant, depth),
                         pt(bs1 - cant, depth),
-                        pt(bs1, 0.0),
+                        pt(bs1, -0.02),
                         pt(bs1, -0.28),
                     ]
                 };
@@ -1997,5 +2046,190 @@ mod tests {
         let open = plans.iter().find(|p| p.id == "sunset-terrazzo-open").unwrap();
         assert_eq!(entry_column(open, 1), Some((6.00, 7.72, 3.88)));
         assert_eq!(tunnel_void_front_y(open, 1), None);
+    }
+
+    #[test]
+    fn ds91422_doelger_blueprint_fits_master_plan_with_daylight_craft_and_vestibule_door() {
+        let prev_bp = eo_kit::house_plans::doelger_blueprint();
+        let prev_ent = crate::kit::enterable_houses();
+        let prev_detail = crate::enterable::house_interior_detail();
+        let prev_bay = eo_kit::archetypes::stucco_row::open_bay_windows();
+        eo_kit::house_plans::set_doelger_blueprint(true);
+        crate::kit::set_enterable_houses(true);
+        crate::enterable::set_house_interior_detail(true);
+        assert!(eo_kit::house_plans::doelger_active(), "doelger_active must be true");
+
+        // Synthetic sf-building-ds91422 envelope matching its real surveyed lot
+        // (width = 7.62 m, wrear = -13.90 m, raw +1.10 m front bay jog in `ring`,
+        // w_leaf = -5.75 m, flat 1.85 m tunnel vestibule, 15 sunlit risers starting at w = -1.85 m,
+        // 5-part curved barrel bay & recessed vestibule door).
+        let bs = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let ring = vec![[0.0, 1.10], [5.40, 1.10], [5.40, 0.0], [7.62, 0.0], [7.62, -13.90], [0.0, -13.90]];
+        let floor = 10.0;
+        let mut plan = eo_kit::elevation::Plan::empty();
+        plan.base_y = floor;
+        plan.storeys = vec![
+            eo_kit::elevation::Storey { index: 0, height: 2.78, y0: 0.0, y1: 2.78, use_: "garage".into(), extra: eo_kit::js::J::Null },
+            eo_kit::elevation::Storey { index: 1, height: 3.02, y0: 2.78, y1: 5.80, use_: "upper".into(), extra: eo_kit::js::J::Null },
+        ];
+        // Flat roof slab over straightened footprint
+        let rect_ring = vec![[0.0, 0.0], [7.62, 0.0], [7.62, -13.90], [0.0, -13.90]];
+        plan.add_prism(eo_kit::elevation::PartArgs {
+            kind: "roof-slab".into(),
+            slot: "roof".into(),
+            points: rect_ring.iter().map(|p| eo_kit::frame::P2::new(p[0], p[1])).collect(),
+            y0: floor + 5.50,
+            y1: floor + 5.80,
+            side_faces: Some(false),
+            ..Default::default()
+        });
+        // 5-part curved barrel bay glass panes projecting +0.75 m past front wall
+        let bay_pts: [[f64; 2]; 6] = [
+            [0.65, 0.0],
+            [1.15, 0.56],
+            [2.05, 0.75],
+            [3.65, 0.75],
+            [4.55, 0.56],
+            [5.05, 0.0],
+        ];
+        for pair in bay_pts.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+            let pb = eo_kit::frame::Basis { origin: a, u, n: [-u[1], u[0]] };
+            plan.add_box(
+                &pb,
+                eo_kit::elevation::PartArgs::new("glass", "glass", 0.05, len - 0.05, floor + 3.33, floor + 5.13, 0.0, 0.02)
+                    .meta(serde_json::json!({ "part": "barrel-bay-glass" })),
+            );
+        }
+        // Recessed tunnel vestibule-to-garage cheek door at w = -1.45..-0.61
+        plan.add_box(
+            &bs,
+            eo_kit::elevation::PartArgs::new("vestibule-door", "door", 5.855, 5.895, floor + 0.035, floor + 2.05, -1.426, -0.646)
+                .meta(serde_json::json!({ "part": "vestibule-garage-door" })),
+        );
+        // Wrought-iron tunnel gate marker so prefer_tunnel selects Option A
+        plan.add_box(
+            &bs,
+            eo_kit::elevation::PartArgs::new("gate-picket", "iron", 5.95, 7.45, floor + 0.04, floor + 2.55, -0.14, -0.10)
+                .meta(serde_json::json!({ "gate_aperture": "front-entry", "hinge": { "s": 7.45, "w": -0.12 } })),
+        );
+        // 15 sunlit risers starting behind the 1.85 m flat vestibule up to w_leaf = -5.75 m
+        let mut steps = Vec::new();
+        for i in 1..=15 {
+            let w1 = -1.85 - (i - 1) as f64 * 0.250;
+            let y1 = floor + i as f64 * (2.78 / 15.0);
+            let idx = plan
+                .add_box(&bs, eo_kit::elevation::PartArgs::new("stoop-step", "base", 5.93, 7.42, floor, y1, -5.75, w1))
+                .unwrap();
+            steps.push(plan.parts[idx].clone());
+        }
+        let door = FrontDoor {
+            aperture: "front-entry".into(),
+            edge: Some(0),
+            basis: bs,
+            s0: 6.18,
+            s1: 7.12,
+            y0: floor + 2.80,
+            y1: floor + 4.85,
+            w0: -5.77,
+            w1: -5.73,
+            hinge_s: 6.18,
+            hinge_w: -5.75,
+            recess_s0: 5.93,
+            recess_s1: 7.42,
+            steps,
+        };
+        let mut classified = eo_kit::classify::Classified::default();
+        classified.archetype = eo_kit::classify::STUCCO_ROW;
+        classified.record_id = "sf-building-ds91422".into();
+        let frame = eo_kit::frame::footprint_frame(
+            &ring.iter().map(|p| eo_kit::frame::P2::new(p[0], p[1])).collect::<Vec<_>>(),
+            0,
+            &eo_kit::frame::FrameOptions::default(),
+        )
+        .unwrap();
+        let planned = eo_kit::pipeline::Planned {
+            classified,
+            frame,
+            front: eo_kit::street::FrontChoice { index: 0, source: "street", distance: Some(4.0), occluded: Some(false) },
+            street_returns: vec![],
+            spec: eo_kit::js::J::Null,
+            plan,
+        };
+
+        let master = eo_kit::house_plans::all().iter().find(|p| p.id == "sunset-doelger-master").expect("sunset-doelger-master");
+        let direct = fit_template(master, &planned, &door, floor, &ring, 161917);
+        assert!(direct.is_ok(), "direct fit_template(sunset-doelger-master) failed: {:?}", direct.err());
+
+        let res = fit(&planned, &door, floor, &ring, 161917);
+        let inner = res.expect("ds91422 with w_leaf=-5.75 and wrear=-13.90 must fit sunset-doelger-master");
+        assert_eq!(inner.template, Some("sunset-doelger-master"));
+
+        // Verify all key rooms exist and are non-degenerate (including walkable entry_porch_top)
+        for req_id in [
+            "living",
+            "entry_porch_top",
+            "dining",
+            "center_patio",
+            "nook",
+            "kitchen",
+            "bath_main",
+            "bath_wc",
+            "bed_left",
+            "bed_right",
+            "tandem_garage",
+            "laundry_mech",
+            "lower_bath",
+            "garden_family",
+        ] {
+            let rm = inner.rooms.iter().find(|r| r.id == req_id).unwrap_or_else(|| panic!("missing room {req_id}"));
+            assert!(rm.rect[1] - rm.rect[0] > 0.5 && rm.rect[3] - rm.rect[2] > 0.5, "degenerate room {req_id}: {:?}", rm.rect);
+        }
+
+        // Verify all Doelger daylight & architectural craft vectors are populated
+        assert!(inner.sky_cutouts.len() >= 5, "expected >=5 sky_cutouts (patio + lightwell + 3 skylights), got {}", inner.sky_cutouts.len());
+        assert!(inner.bay_glass_facets.len() >= 5, "expected 5 barrel bay facets, got {}", inner.bay_glass_facets.len());
+        assert!(inner.arched_passages.len() >= 2, "expected scalloped dining + foyer arches, got {}", inner.arched_passages.len());
+        assert!(inner.coved_rooms.len() >= 2, "expected coved living & dining ceilings, got {}", inner.coved_rooms.len());
+        assert!(!inner.bath_vaults.is_empty(), "expected split-bath barrel vault in bath_main");
+
+        // Verify tunnel vestibule-to-garage side door is emitted as a closed interactive door snapped
+        // to the stucco cheek cutout (preventing any bright white void gap from the tunnel arch!)
+        let vest_door = inner
+            .interactive_doors
+            .iter()
+            .find(|d| (d.from == "tunnel_vestibule" && d.to == "tandem_garage") || (d.from == "tandem_garage" && d.to == "tunnel_vestibule"))
+            .expect("missing interactive tunnel_vestibule <-> tandem_garage door");
+        assert!((vest_door.closed_box.w0 - (-1.456)).abs() < 0.04 && (vest_door.closed_box.w1 - (-0.616)).abs() < 0.04, "vestibule door misaligned: {:?}", vest_door.closed_box);
+
+        // Verify NO floor or ceiling vertex protrudes into the raw +1.10 m front-bay jog past the +0.75 m barrel bay!
+        for (_, polys) in &inner.floors {
+            for poly in polys {
+                for p in poly {
+                    assert!(p[1] <= 0.72, "floor slab pokes past barrel bay shell: y={}", p[1]);
+                }
+            }
+        }
+        for (_, _, polys) in &inner.ceilings {
+            for poly in polys {
+                for p in poly {
+                    assert!(p[1] <= 0.72, "ceiling slab pokes past barrel bay shell: y={}", p[1]);
+                }
+            }
+        }
+
+        // Verify roof-slab openings cut cleanly around every sky_cutout
+        let mut roof_plan = planned.plan.clone();
+        let sky_rects: Vec<[f64; 4]> = inner.sky_cutouts.iter().map(|c| c.rect).collect();
+        eo_kit::elevation::cut_roof_slab_openings(&mut roof_plan, &bs, &sky_rects);
+        let slab_count = roof_plan.parts.iter().filter(|p| p.kind == "roof-slab").count();
+        assert!(slab_count >= 5, "expected subdivided roof-slab pieces around cutouts, got {slab_count}");
+
+        eo_kit::house_plans::set_doelger_blueprint(prev_bp);
+        crate::kit::set_enterable_houses(prev_ent);
+        crate::enterable::set_house_interior_detail(prev_detail);
+        eo_kit::archetypes::stucco_row::set_open_bay_windows(prev_bay);
     }
 }
