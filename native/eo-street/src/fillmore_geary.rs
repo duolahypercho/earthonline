@@ -75,12 +75,14 @@ pub(crate) const DARK_ASPHALT_RGB: [u8; 3] = [58, 62, 68];
 /// SFMTA terracotta-red Geary Rapid `38/38R` bus lane tint (`#a8443e`).
 /// Satisfies `r > g * 1.65 && r > b * 1.65` for `eo-render` transit-red wear PBR.
 pub(crate) const BUS_LANE_RED_RGB: [u8; 3] = [168, 68, 62];
-/// Pale poured-concrete bus boarding pad tint (`#c4c2ba`).
-pub(crate) const BUS_PAD_CONCRETE_RGB: [u8; 3] = [196, 194, 186];
+/// Pale poured-concrete bus boarding pad tint (`#b2b0a8`).
+pub(crate) const BUS_PAD_CONCRETE_RGB: [u8; 3] = [178, 176, 168];
 /// Dark-charcoal Fillmore Bridge running-bond interlocking brick paver tint (`#5c5d5a`).
 pub(crate) const DARK_BRICK_PAVER_RGB: [u8; 3] = [92, 93, 90];
-/// Pale scored-concrete 4-corner bridge apron tint (`#c8c6be`).
-const CORNER_APRON_CONCRETE_RGB: [u8; 3] = [200, 198, 190];
+/// Pale scored-concrete 4-corner bridge apron tint (`#b8b6ae`).
+const CORNER_APRON_CONCRETE_RGB: [u8; 3] = [184, 182, 174];
+/// Dressed concrete/granite coping header framing bridge brick pavers into corner aprons.
+const BRIDGE_HEADER_CONCRETE_RGB: [u8; 3] = [156, 154, 148];
 /// Federal Yellow ADA truncated-dome detectable warning pad (`#e0b820`).
 const ADA_TACTILE_YELLOW_RGB: [u8; 3] = [224, 184, 32];
 
@@ -705,6 +707,83 @@ impl<'a> BridgeHeights<'a> {
             Some((lo_z, lo_y))
         }
     }
+
+    /// Seam-safe fallback height probe along a verified carriageway centerline (used when a tile
+    /// boundary splits a bus pad or bus lane strip so zero strips drop out mid-pad).
+    fn road_y_seam_safe(&self, lx: f64, lz: f64, z_inside: f64) -> Option<(f64, f64)> {
+        if let Some(hit) = self.clamp_road_z(lx, z_inside, lz) {
+            return Some(hit);
+        }
+        // Probe tiny longitudinal offsets across a tile seam (`±0.45 m`, `±0.95 m`) and interpolate height.
+        for &dx in &[0.45_f64, -0.45, 0.95, -0.95, 1.60, -1.60] {
+            if let Some((zc, yc)) = self.clamp_road_z(lx + dx, z_inside, lz) {
+                let [wx, wz] = world_of(lx, zc);
+                let [wxn, wzn] = world_of(lx + dx, zc);
+                let dy_g = self.world.ground(wx, wz) - self.world.ground(wxn, wzn);
+                return Some((zc, yc + dy_g));
+            }
+        }
+        let [wx, wz] = world_of(lx, lz);
+        let gy = self.world.ground(wx, wz) + self.world.o.road_lift;
+        if gy.is_finite() && gy >= 34.2 {
+            Some((lz, gy))
+        } else {
+            None
+        }
+    }
+
+    /// Probe actual surveyed North-South street carriageway curb-to-curb `[x_west, x_east]` bounds
+    /// at local `lz` around nominal street center `x_nom` (e.g. Steiner `-146.9`, Webster `+146.4/+158.4`),
+    /// strictly rejecting sidewalks & curbs so green Class II bike lanes NEVER bleed onto sidewalks!
+    fn ns_carriageway_x_bounds(&self, x_nom: f64, lz: f64, max_half: f64) -> Option<(f64, f64)> {
+        // Find a guaranteed carriageway seed near `x_nom`.
+        let mut x_seed = None;
+        for &dx in &[0.0_f64, 0.5, -0.5, 1.0, -1.0, 1.8, -1.8, 2.5, -2.5] {
+            if self.upper_road_y(x_nom + dx, lz).is_some() {
+                x_seed = Some(x_nom + dx);
+                break;
+            }
+        }
+        let seed = x_seed?;
+        // Walk outward West & East in 0.40 m steps until leaving `Layer::Carriageway`, then refine via bisection.
+        let find_edge = |dir: f64| -> f64 {
+            let mut in_x = seed;
+            let mut out_x = seed + dir * max_half;
+            let mut hit_out = false;
+            let mut step = 0.40_f64;
+            while step <= max_half {
+                let test_x = seed + dir * step;
+                if self.upper_road_y(test_x, lz).is_some() {
+                    in_x = test_x;
+                } else {
+                    out_x = test_x;
+                    hit_out = true;
+                    break;
+                }
+                step += 0.40;
+            }
+            if !hit_out {
+                return in_x;
+            }
+            let (mut lo, mut hi) = (in_x, out_x);
+            for _ in 0..8 {
+                let mid = 0.5 * (lo + hi);
+                if self.upper_road_y(mid, lz).is_some() {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let xw = find_edge(-1.0);
+        let xe = find_edge(1.0);
+        if xe - xw >= 4.2 {
+            Some((xw, xe))
+        } else {
+            None
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -891,44 +970,77 @@ fn emit_road_strip(
     let mut sem = VertexSemantics::default();
     sem.surface_kind = surface_kind as u8;
     sem.flags = flags;
+    let is_concrete_pad = surface_kind == SurfaceKind::Sidewalk;
+    if is_concrete_pad {
+        sem.material_id = packed_paving(PavingMaterial::ConcreteBroom);
+    }
+    let layer = if is_concrete_pad { Layer::Sidewalk } else { Layer::Marking };
+    let kd_vals = if is_concrete_pad { [0.5, 0.5, 0.5, 0.5] } else { [0.0, 1.0, 1.0, 0.0] };
     for ix in 0..nx {
         let x0 = xa + (xb - xa) * ix as f64 / nx as f64;
         let x1 = xa + (xb - xa) * (ix + 1) as f64 / nx as f64;
         let (Some((zi0, za0, zb0)), Some((zi1, za1, zb1))) = (bounds(x0), bounds(x1)) else {
             continue;
         };
-        let Some((z00, y00)) = bh.clamp_road_z(x0, zi0, za0) else { continue };
-        let Some((z01, y01)) = bh.clamp_road_z(x0, zi0, zb0) else { continue };
-        let Some((z10, y10)) = bh.clamp_road_z(x1, zi1, za1) else { continue };
-        let Some((z11, y11)) = bh.clamp_road_z(x1, zi1, zb1) else { continue };
+        let Some((z00, y00)) = bh.road_y_seam_safe(x0, za0, zi0) else { continue };
+        let Some((z01, y01)) = bh.road_y_seam_safe(x0, zb0, zi0) else { continue };
+        let Some((z10, y10)) = bh.road_y_seam_safe(x1, za1, zi1) else { continue };
+        let Some((z11, y11)) = bh.road_y_seam_safe(x1, zb1, zi1) else { continue };
         if (z01 - z00).abs() < 0.04 || (z11 - z10).abs() < 0.04 {
             continue;
         }
-        let p00 = world_of(x0, z00);
-        let p10 = world_of(x1, z10);
-        let p11 = world_of(x1, z11);
-        let p01 = world_of(x0, z01);
-        push_sem_quad(
-            m,
-            key,
-            Layer::Marking,
-            [
-                [p00[0], y00 + lift, p00[1]],
-                [p10[0], y10 + lift, p10[1]],
-                [p11[0], y11 + lift, p11[1]],
-                [p01[0], y01 + lift, p01[1]],
-            ],
-            rgb,
-            [0.0, 1.0, 1.0, 0.0],
-            [
-                [x0 as f32, z00 as f32],
-                [x1 as f32, z10 as f32],
-                [x1 as f32, z11 as f32],
-                [x0 as f32, z01 as f32],
-            ],
-            sem,
-            None,
-        );
+        // Split wide strips (bus pads / bus lanes) into 2 transverse sub-strips and guard every
+        // sub-quad against convex carriageway triangle ridges (e.g. NW Geary `lx = -33` hill crest)
+        // so ZERO black asphalt triangles can poke through concrete bus pads or transit markings!
+        let nz_sub: usize = if (z01 - z00).abs().max((z11 - z10).abs()) > 1.2 { 2 } else { 1 };
+        for iz in 0..nz_sub {
+            let t0 = iz as f64 / nz_sub as f64;
+            let t1 = (iz + 1) as f64 / nz_sub as f64;
+            let sz00 = z00 + (z01 - z00) * t0;
+            let sz01 = z00 + (z01 - z00) * t1;
+            let sz10 = z10 + (z11 - z10) * t0;
+            let sz11 = z10 + (z11 - z10) * t1;
+            let sy00 = bh.upper_road_y(x0, sz00).unwrap_or(y00 + (y01 - y00) * t0);
+            let sy01 = bh.upper_road_y(x0, sz01).unwrap_or(y00 + (y01 - y00) * t1);
+            let sy10 = bh.upper_road_y(x1, sz10).unwrap_or(y10 + (y11 - y10) * t0);
+            let sy11 = bh.upper_road_y(x1, sz11).unwrap_or(y10 + (y11 - y10) * t1);
+            // Measure any convex road crown/ridge inside the quad and clear it cleanly.
+            let mut ridge_dh = 0.0_f64;
+            for &(u, v) in &[(0.5_f64, 0.5_f64), (0.5, 0.0), (0.5, 1.0), (0.0, 0.5), (1.0, 0.5)] {
+                let lx_p = x0 + (x1 - x0) * u;
+                let lz_p = (sz00 * (1.0 - u) + sz10 * u) * (1.0 - v) + (sz01 * (1.0 - u) + sz11 * u) * v;
+                let y_bi = (sy00 * (1.0 - u) + sy10 * u) * (1.0 - v) + (sy01 * (1.0 - u) + sy11 * u) * v;
+                if let Some(y_r) = bh.upper_road_y(lx_p, lz_p) {
+                    ridge_dh = ridge_dh.max(y_r - y_bi);
+                }
+            }
+            let extra = lift + ridge_dh.clamp(0.0, 0.08) + if ridge_dh > 0.001 { 0.005 } else { 0.0 };
+            let p00 = world_of(x0, sz00);
+            let p10 = world_of(x1, sz10);
+            let p11 = world_of(x1, sz11);
+            let p01 = world_of(x0, sz01);
+            push_sem_quad(
+                m,
+                key,
+                layer,
+                [
+                    [p00[0], sy00 + extra, p00[1]],
+                    [p10[0], sy10 + extra, p10[1]],
+                    [p11[0], sy11 + extra, p11[1]],
+                    [p01[0], sy01 + extra, p01[1]],
+                ],
+                rgb,
+                kd_vals,
+                [
+                    [x0 as f32, sz00 as f32],
+                    [x1 as f32, sz10 as f32],
+                    [x1 as f32, sz11 as f32],
+                    [x0 as f32, sz01 as f32],
+                ],
+                sem,
+                None,
+            );
+        }
     }
 }
 
@@ -952,11 +1064,24 @@ fn emit_local_marking_quad(
     }
     let mut pts = [[0.0; 3]; 4];
     let mut uvs = [[0.0f32; 2]; 4];
+    let mut ys = [0.0_f64; 4];
     for (k, &(lx, lz)) in corners.iter().enumerate() {
         let Some(y) = bh.upper_road_y(lx, lz) else { return };
+        ys[k] = y;
         let w = world_of(lx, lz);
         pts[k] = [w[0], y + lift, w[1]];
         uvs[k] = [lx as f32, lz as f32];
+    }
+    let mx = 0.25 * (corners[0].0 + corners[1].0 + corners[2].0 + corners[3].0);
+    let mz = 0.25 * (corners[0].1 + corners[1].1 + corners[2].1 + corners[3].1);
+    let y_avg = 0.25 * (ys[0] + ys[1] + ys[2] + ys[3]);
+    if let Some(y_mid) = bh.upper_road_y(mx, mz) {
+        let dh = (y_mid - y_avg).clamp(0.0, 0.08);
+        if dh > 0.001 {
+            for p in &mut pts {
+                p[1] += dh + 0.004;
+            }
+        }
     }
     let mut sem = VertexSemantics::default();
     sem.surface_kind = surface_kind as u8;
@@ -1110,17 +1235,26 @@ fn emit_bridge_mouth_transitions(m: &mut TileMesh, key: (i32, i32), bh: &BridgeH
             + m.positions[tri[2] as usize][2]) as f64
             / 3.0;
         let [lx, lz] = local_of(cx, cz);
-        if (BRIDGE_WEST_CURB_X - 2.2..=BRIDGE_EAST_CURB_X + 2.2).contains(&lx)
+        let in_bridge_walk_legacy = lz.abs() <= 14.20
+            && (((BRIDGE_WEST_WALK_OUTER_X - 0.85..=BRIDGE_WEST_CURB_X + 0.35).contains(&lx))
+                || ((BRIDGE_EAST_CURB_X - 0.35..=BRIDGE_EAST_WALK_OUTER_X + 0.85).contains(&lx)));
+        let in_mouth_tab = (BRIDGE_WEST_CURB_X - 2.2..=BRIDGE_EAST_CURB_X + 2.2).contains(&lx)
             && (12.70..=14.45).contains(&lz.abs())
-            && !inside_bridge_corner_apron(lx, lz)
-        {
+            && !inside_bridge_corner_apron(lx, lz);
+        if in_bridge_walk_legacy || in_mouth_tab {
             for &vi in tri {
                 let p = m.positions[vi as usize];
+                if (p[1] as f64) < 35.0 {
+                    continue;
+                }
                 let [vlx, vlz] = local_of(p[0] as f64, p[2] as f64);
-                if (BRIDGE_WEST_CURB_X - 2.4..=BRIDGE_EAST_CURB_X + 2.4).contains(&vlx)
+                let v_walk = vlz.abs() <= 14.30
+                    && (((BRIDGE_WEST_WALK_OUTER_X - 1.0..=BRIDGE_WEST_CURB_X + 0.45).contains(&vlx))
+                        || ((BRIDGE_EAST_CURB_X - 0.45..=BRIDGE_EAST_WALK_OUTER_X + 1.0).contains(&vlx)));
+                let v_mouth = (BRIDGE_WEST_CURB_X - 2.4..=BRIDGE_EAST_CURB_X + 2.4).contains(&vlx)
                     && (12.65..=14.55).contains(&vlz.abs())
-                    && !inside_bridge_corner_apron(vlx, vlz)
-                {
+                    && !inside_bridge_corner_apron(vlx, vlz);
+                if v_walk || v_mouth {
                     suppress_vert[vi as usize] = true;
                 }
             }
@@ -1428,7 +1562,7 @@ fn emit_four_corners_and_crosswalks(
                 Layer::Sidewalk,
                 [anchor_pt, pa, pb],
                 CORNER_APRON_CONCRETE_RGB,
-                [1.0, 0.2, 0.2],
+                [0.5, 0.5, 0.5],
                 [
                     [z_brick as f32, x_out as f32],
                     [a.1 as f32, a.0 as f32],
@@ -1467,6 +1601,36 @@ fn emit_four_corners_and_crosswalks(
                 Some(out_w),
             );
         }
+
+        // Dressed 0.26 m concrete/granite header coping framing the brick pavers cleanly into the apron!
+        let hdr_in = z_brick - sz * 0.26;
+        let (hx0, hx1) = (x_out.min(x_in), x_out.max(x_in));
+        let (hz0, hz1) = (hdr_in.min(z_brick), hdr_in.max(z_brick));
+        let hw0 = world_of(hx0, hz0);
+        let hw1 = world_of(hx1, hz0);
+        let hw2 = world_of(hx1, hz1);
+        let hw3 = world_of(hx0, hz1);
+        push_sem_quad(
+            m,
+            key,
+            Layer::Sidewalk,
+            [
+                [hw0[0], y_walk + 0.002, hw0[1]],
+                [hw1[0], y_walk + 0.002, hw1[1]],
+                [hw2[0], y_walk + 0.002, hw2[1]],
+                [hw3[0], y_walk + 0.002, hw3[1]],
+            ],
+            BRIDGE_HEADER_CONCRETE_RGB,
+            [0.5, 0.5, 0.5, 0.5],
+            [
+                [hz0 as f32, hx0 as f32],
+                [hz0 as f32, hx1 as f32],
+                [hz1 as f32, hx1 as f32],
+                [hz1 as f32, hx0 as f32],
+            ],
+            apron_sem,
+            None,
+        );
 
         // Flush Federal Yellow truncated-dome ADA detectable-warning pad seated STRICTLY inside
         // this bridge-head apron (`z_lip` 6 cm behind `z_front`, extending `tactile_d = 0.914 m`
@@ -1663,8 +1827,8 @@ fn emit_geary_rapid_transit(
             bh,
             x0,
             x1,
-            3.5,
-            lift,
+            1.4,
+            lift + 0.004,
             BUS_LANE_RED_RGB,
             SurfaceKind::Marking,
             sem_flags::BUS_STOP | sem_flags::NO_PARK_ZONE,
@@ -1676,8 +1840,8 @@ fn emit_geary_rapid_transit(
             bh,
             x0,
             x1,
-            3.5,
-            lift + 0.002,
+            1.4,
+            lift + 0.006,
             white,
             SurfaceKind::Marking,
             0,
@@ -1723,15 +1887,16 @@ fn emit_geary_rapid_transit(
         }
     }
 
-    // NW pale poured-concrete bus boarding pad (`lx ∈ [-44.0, -19.0]`, `#c4c2ba`).
+    // NW pale poured-concrete bus boarding pad (`lx ∈ [-44.0, -19.0]`, finely subdivided at `0.75 m`
+    // + ridge-guarded so convex Geary grade crests like `lx = -33` never poke through!).
     emit_road_strip(
         m,
         key,
         bh,
         -44.0,
         -19.0,
-        2.5,
-        lift,
+        0.75,
+        lift + 0.008,
         BUS_PAD_CONCRETE_RGB,
         SurfaceKind::Sidewalk,
         sem_flags::BUS_STOP | sem_flags::NO_PARK_ZONE,
@@ -1743,8 +1908,8 @@ fn emit_geary_rapid_transit(
         bh,
         -44.0,
         -19.0,
-        3.5,
-        lift + 0.002,
+        1.0,
+        lift + 0.011,
         white,
         SurfaceKind::Marking,
         0,
@@ -1756,8 +1921,9 @@ fn emit_geary_rapid_transit(
     for &xc in &[-106.0_f64, -84.0, -31.5, 54.0, 92.0, 120.0] {
         let Some((_, z_lo, z_hi)) = north_bus_bounds(xc) else { continue };
         let z_mid = 0.5 * (z_lo + z_hi);
-        emit_horizontal_word(m, key, bh, "BUS", xc + 2.1, z_mid, word_h, true, lift + 0.003, white);
-        emit_horizontal_word(m, key, bh, "ONLY", xc - 2.1, z_mid, word_h, true, lift + 0.003, white);
+        let w_lift = if (-45.0..=-18.0).contains(&xc) { lift + 0.018 } else { lift + 0.008 };
+        emit_horizontal_word(m, key, bh, "BUS", xc + 2.1, z_mid, word_h, true, w_lift, white);
+        emit_horizontal_word(m, key, bh, "ONLY", xc - 2.1, z_mid, word_h, true, w_lift, white);
     }
 
     // --- B. SE EB Geary Rapid `38/38R` Bus Stop (`lx ∈ [+28.0, +64.0]`) ---
@@ -1844,8 +2010,8 @@ fn emit_geary_rapid_transit(
             bh,
             xa,
             xb,
-            3.5,
-            lift,
+            1.25,
+            lift + 0.006,
             white,
             SurfaceKind::Marking,
             0,
@@ -1986,48 +2152,142 @@ fn emit_corridor_bikeways(
     let line_w = dims.wide_line_w; // 0.152 m
     let sym_len = dims.bike_symbol_len; // 1.829 m (`bike-lane-symbol-size`)
 
-    // 1. Webster St (`lx_center = +150.0`, crossing Geary around `lz ∈ [-22, +22]`)
-    //    & Steiner St (`lx_center = -147.0`, crossing Geary around `lz ∈ [-22, +22]`):
-    //    Green Class II NB (East side) & SB (West side) bike lanes + green intersection bike boxes!
-    for &(cx, road_half) in &[(-147.0_f64, 5.8_f64), (150.0_f64, 6.2_f64)] {
-        let sb_u0 = cx - road_half + 0.15;
-        let sb_u1 = sb_u0 + lane_w;
-        let nb_u1 = cx + road_half - 0.15;
-        let nb_u0 = nb_u1 - lane_w;
-
-        // North leg (`lz ∈ [-56.0, -24.0]`) & South leg (`lz ∈ [+24.0, +56.0]`):
-        for &(za, zb) in &[(-56.0_f64, -24.5_f64), (24.5_f64, 56.0_f64)] {
-            for &(u0, u1) in &[(sb_u0, sb_u1), (nb_u0, nb_u1)] {
-                emit_road_rect(m, key, bh, u0, u1, za, zb, 4.0, lift, green, SurfaceKind::BikeLane, 0);
-                // Crisp solid white bike-lane edge lines:
-                emit_road_rect(m, key, bh, u0 - 0.5 * line_w, u0 + 0.5 * line_w, za, zb, 4.0, lift + 0.002, white, SurfaceKind::Marking, 0);
-                emit_road_rect(m, key, bh, u1 - 0.5 * line_w, u1 + 0.5 * line_w, za, zb, 4.0, lift + 0.002, white, SurfaceKind::Marking, 0);
+    // 1. Steiner St (`x_nom ≈ -146.9`) & Webster St (`x_nom ≈ +146.4` SB / `+158.4` NB):
+    //    Probe ACTUAL surveyed carriageway curb-to-curb `[x_west(lz), x_east(lz)]` every 2.0 m so
+    //    green Class II bike lanes, white stripes, and bike boxes sit STRICTLY inside the real street
+    //    curbs with ZERO sidewalk overlap or diagonal curb-ramp spikes!
+    let emit_ns_strip = |m: &mut TileMesh,
+                         z0: f64,
+                         z1: f64,
+                         step_m: f64,
+                         y_lift: f64,
+                         rgb: [u8; 3],
+                         sk: SurfaceKind,
+                         flags: u32,
+                         x_bounds: &dyn Fn(f64) -> Option<(f64, f64)>| {
+        let (za, zb) = (z0.min(z1), z0.max(z1));
+        let nz = (((zb - za) / step_m).ceil() as usize).max(1);
+        let mut sem = VertexSemantics::default();
+        sem.surface_kind = sk as u8;
+        sem.flags = flags;
+        for iz in 0..nz {
+            let s0 = za + (zb - za) * iz as f64 / nz as f64;
+            let s1 = za + (zb - za) * (iz + 1) as f64 / nz as f64;
+            let (Some((xa0, xb0)), Some((xa1, xb1))) = (x_bounds(s0), x_bounds(s1)) else { continue };
+            if (xb0 - xa0).abs() < 0.04 || (xb1 - xa1).abs() < 0.04 {
+                continue;
             }
-            // White bicycle symbols in both Class II lanes:
+            let Some(y00) = bh.upper_road_y(xa0, s0) else { continue };
+            let Some(y10) = bh.upper_road_y(xb0, s0) else { continue };
+            let Some(y11) = bh.upper_road_y(xb1, s1) else { continue };
+            let Some(y01) = bh.upper_road_y(xa1, s1) else { continue };
+            let p00 = world_of(xa0, s0);
+            let p10 = world_of(xb0, s0);
+            let p11 = world_of(xb1, s1);
+            let p01 = world_of(xa1, s1);
+            push_sem_quad(
+                m,
+                key,
+                Layer::Marking,
+                [
+                    [p00[0], y00 + y_lift, p00[1]],
+                    [p10[0], y10 + y_lift, p10[1]],
+                    [p11[0], y11 + y_lift, p11[1]],
+                    [p01[0], y01 + y_lift, p01[1]],
+                ],
+                rgb,
+                [0.0, 1.0, 1.0, 0.0],
+                [
+                    [s0 as f32, xa0 as f32],
+                    [s0 as f32, xb0 as f32],
+                    [s1 as f32, xb1 as f32],
+                    [s1 as f32, xa1 as f32],
+                ],
+                sem,
+                None,
+            );
+        }
+    };
+
+    // (sb_seed_x, nb_seed_x, max_half, curb_margin):
+    // Steiner is undivided (`-146.9`); Webster has split SB (`+146.4`) and NB (`+158.4`) carriageways
+    // around its raised center median, so probing each carriageway independently keeps bike lanes &
+    // boxes strictly inside real curbs and completely off both sidewalks and the median!
+    for &(sb_seed, nb_seed, max_half, margin) in &[
+        (-146.9_f64, -146.9_f64, 7.2_f64, 0.22_f64),
+        (146.4_f64, 158.4_f64, 7.2_f64, 0.22_f64),
+    ] {
+        let divided = (nb_seed - sb_seed).abs() > 1.0;
+        let sb_lane = |lz: f64| -> Option<(f64, f64)> {
+            let (xw, xe) = bh.ns_carriageway_x_bounds(sb_seed, lz, max_half)?;
+            let u0 = xw + margin;
+            let limit = if divided { xe - margin } else { 0.5 * (xw + xe) - 0.35 };
+            let u1 = (u0 + lane_w).min(limit);
+            (u1 - u0 >= 0.85).then_some((u0, u1))
+        };
+        let nb_lane = |lz: f64| -> Option<(f64, f64)> {
+            let (xw, xe) = bh.ns_carriageway_x_bounds(nb_seed, lz, max_half)?;
+            let u1 = xe - margin;
+            let limit = if divided { xw + margin } else { 0.5 * (xw + xe) + 0.35 };
+            let u0 = (u1 - lane_w).max(limit);
+            (u1 - u0 >= 0.85).then_some((u0, u1))
+        };
+        let sb_inner_line = |lz: f64| -> Option<(f64, f64)> {
+            let (_, u1) = sb_lane(lz)?;
+            Some((u1 - 0.5 * line_w, u1 + 0.5 * line_w))
+        };
+        let nb_inner_line = |lz: f64| -> Option<(f64, f64)> {
+            let (u0, _) = nb_lane(lz)?;
+            Some((u0 - 0.5 * line_w, u0 + 0.5 * line_w))
+        };
+
+        // North leg (`lz ∈ [-56.0, -25.2]`) & South leg (`lz ∈ [+25.2, +56.0]`):
+        for &(za, zb) in &[(-56.0_f64, -25.2_f64), (25.2_f64, 56.0_f64)] {
+            emit_ns_strip(m, za, zb, 2.0, lift, green, SurfaceKind::BikeLane, 0, &sb_lane);
+            emit_ns_strip(m, za, zb, 2.0, lift + 0.002, white, SurfaceKind::Marking, 0, &sb_inner_line);
+            emit_ns_strip(m, za, zb, 2.0, lift, green, SurfaceKind::BikeLane, 0, &nb_lane);
+            emit_ns_strip(m, za, zb, 2.0, lift + 0.002, white, SurfaceKind::Marking, 0, &nb_inner_line);
             let z_sym = 0.5 * (za + zb);
-            emit_bike_symbol(m, key, bh, 0.5 * (sb_u0 + sb_u1), z_sym, sym_len, false, false, lift + 0.003, white);
-            emit_bike_symbol(m, key, bh, 0.5 * (nb_u0 + nb_u1), z_sym, sym_len, true, false, lift + 0.003, white);
+            if let Some((u0, u1)) = sb_lane(z_sym) {
+                emit_bike_symbol(m, key, bh, 0.5 * (u0 + u1), z_sym, sym_len, false, false, lift + 0.003, white);
+            }
+            if let Some((u0, u1)) = nb_lane(z_sym) {
+                emit_bike_symbol(m, key, bh, 0.5 * (u0 + u1), z_sym, sym_len, true, false, lift + 0.003, white);
+            }
         }
 
-        // Green intersection Bike Boxes (4.2 m deep right upstream of North & South Geary crosswalks):
-        // North approach (SB cyclists waiting for Geary): `lz ∈ [-24.5, -20.3]`, full SB half `cx - road_half .. cx`.
-        emit_road_rect(m, key, bh, cx - road_half + 0.15, cx - 0.15, -24.5, -20.3, 2.0, jlift, green, SurfaceKind::BikeLane, sem_flags::JUNCTION);
-        emit_road_rect(m, key, bh, cx - road_half + 0.15, cx - 0.15, -20.45, -20.25, 2.0, jlift + 0.002, white, SurfaceKind::Marking, sem_flags::JUNCTION);
-        emit_bike_symbol(m, key, bh, cx - 0.5 * road_half, -22.4, sym_len, false, false, jlift + 0.003, white);
+        // Green intersection Bike Boxes strictly clamped inside surveyed carriageway curbs:
+        let sb_box = |lz: f64| -> Option<(f64, f64)> {
+            let (xw, xe) = bh.ns_carriageway_x_bounds(sb_seed, lz, max_half)?;
+            let hi = if divided { xe - margin } else { 0.5 * (xw + xe) - 0.15 };
+            (hi - (xw + margin) >= 1.5).then_some((xw + margin, hi))
+        };
+        let nb_box = |lz: f64| -> Option<(f64, f64)> {
+            let (xw, xe) = bh.ns_carriageway_x_bounds(nb_seed, lz, max_half)?;
+            let lo = if divided { xw + margin } else { 0.5 * (xw + xe) + 0.15 };
+            ((xe - margin) - lo >= 1.5).then_some((lo, xe - margin))
+        };
+        emit_ns_strip(m, -25.2, -21.2, 1.5, jlift, green, SurfaceKind::BikeLane, sem_flags::JUNCTION, &sb_box);
+        emit_ns_strip(m, -21.35, -21.15, 1.5, jlift + 0.002, white, SurfaceKind::Marking, sem_flags::JUNCTION, &sb_box);
+        if let Some((u0, u1)) = sb_box(-23.2) {
+            emit_bike_symbol(m, key, bh, 0.5 * (u0 + u1), -23.2, sym_len, false, false, jlift + 0.003, white);
+        }
+        emit_ns_strip(m, 21.2, 25.2, 1.5, jlift, green, SurfaceKind::BikeLane, sem_flags::JUNCTION, &nb_box);
+        emit_ns_strip(m, 21.15, 21.35, 1.5, jlift + 0.002, white, SurfaceKind::Marking, sem_flags::JUNCTION, &nb_box);
+        if let Some((u0, u1)) = nb_box(23.2) {
+            emit_bike_symbol(m, key, bh, 0.5 * (u0 + u1), 23.2, sym_len, true, false, jlift + 0.003, white);
+        }
 
-        // South approach (NB cyclists waiting for Geary): `lz ∈ [+20.3, +24.5]`, full NB half `cx .. cx + road_half`.
-        emit_road_rect(m, key, bh, cx + 0.15, cx + road_half - 0.15, 20.3, 24.5, 2.0, jlift, green, SurfaceKind::BikeLane, sem_flags::JUNCTION);
-        emit_road_rect(m, key, bh, cx + 0.15, cx + road_half - 0.15, 20.25, 20.45, 2.0, jlift + 0.002, white, SurfaceKind::Marking, sem_flags::JUNCTION);
-        emit_bike_symbol(m, key, bh, cx + 0.5 * road_half, 22.4, sym_len, true, false, jlift + 0.003, white);
-
-        // Dashed green conflict-zone lane extensions across the Geary intersection (`lz ∈ [-19.5, +19.5]`):
-        let mut z = -18.5_f64;
-        while z < 17.5 {
-            let ze = (z + 1.4).min(18.5);
-            for &(u0, u1) in &[(sb_u0, sb_u1), (nb_u0, nb_u1)] {
-                emit_road_rect(m, key, bh, u0, u1, z, ze, 1.5, jlift, green, SurfaceKind::BikeLane, sem_flags::JUNCTION);
+        // Dashed green conflict-zone crossing markers across Geary (`lz ∈ [-18.5, +18.5]`):
+        // Use the approach lane centerlines so dashes run straight across the intersection!
+        if let (Some(sb_n), Some(nb_s)) = (sb_lane(-26.0), nb_lane(26.0)) {
+            let mut z = -18.0_f64;
+            while z < 17.0 {
+                let ze = (z + 1.35).min(18.0);
+                emit_road_rect(m, key, bh, sb_n.0, sb_n.1, z, ze, 1.5, jlift, green, SurfaceKind::BikeLane, sem_flags::JUNCTION);
+                emit_road_rect(m, key, bh, nb_s.0, nb_s.1, z, ze, 1.5, jlift, green, SurfaceKind::BikeLane, sem_flags::JUNCTION);
+                z += 2.75;
             }
-            z += 2.8;
         }
     }
 
@@ -2379,13 +2639,12 @@ mod tests {
                             se_red += 1;
                         }
                     }
-                    if c == rgba(BUS_PAD_CONCRETE_RGB) {
-                        if (-44.5..=-18.5).contains(&lx) && (-21.0..=-16.0).contains(&lz) {
-                            nw_pad += 1;
-                        }
-                        if (37.5..=58.5).contains(&lx) && (16.5..=21.0).contains(&lz) {
-                            se_pad += 1;
-                        }
+                } else if m.layers[ti] == Layer::Sidewalk && c == rgba(BUS_PAD_CONCRETE_RGB) {
+                    if (-44.5..=-18.5).contains(&lx) && (-21.0..=-16.0).contains(&lz) {
+                        nw_pad += 1;
+                    }
+                    if (37.5..=58.5).contains(&lx) && (16.5..=21.0).contains(&lz) {
+                        se_pad += 1;
                     }
                 } else if m.layers[ti] == Layer::Ramp && c == rgba(ADA_TACTILE_YELLOW_RGB) {
                     // Every Fillmore-Geary authored yellow ramp must sit strictly inside one of the

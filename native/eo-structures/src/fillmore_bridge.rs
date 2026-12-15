@@ -38,7 +38,7 @@ pub(crate) const EAST_FASCIA_X: f64 = 11.55;
 
 /// Surveyed Fillmore Bridge architectural concrete deck RGB (`#92918a`), coordinated
 /// with `eo-render` (`CONCRETE_DECK_PAVING_ALPHA = 252`).
-pub(crate) const CONCRETE_DECK_RGB: [u8; 3] = [146, 145, 138];
+pub(crate) const CONCRETE_DECK_RGB: [u8; 3] = [126, 128, 127];
 /// Unified dark-charcoal weathered `asphalt_04` RGB (`#3a3e44`) for the North & South
 /// intersection approach mouths (`|lz| > 12.80 m`) meeting the `±12.80 m` expansion joints
 /// with 0.000 mm vertical step.

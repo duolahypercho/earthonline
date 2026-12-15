@@ -500,17 +500,16 @@ pub fn in_market_vacant_parcel(x: f64, z: f64) -> bool {
         || ((1782.0..=1890.0).contains(&rx) && (-1384.0..=-1242.0).contains(&rz))
 }
 
-/// Surveyed Webster Tower & Terrace SE landscaped courtyard lawn beds (1489 Webster St,
-/// south of Geary Blvd & east of Webster Tower `sf-building-256763516`),
-/// in local Fillmore–Geary corridor coordinates (`+X = East along Geary`, `+Z = South along Fillmore`).
-/// Strictly outside buildings, sidewalks, service driveways (`lz >= 56.16`), Fillmore Bridge,
-/// and the Geary street/trench.
+/// Surveyed real-life Fillmore–Geary landscaped turf polygons (matched 1:1 to USGS NAIP):
+///   1. Webster Tower & Terrace NE corner garden bed (`[112.0, 132.5] × [27.5, 38.8]`, strictly north
+///      of the real Safeway / Webster Plaza surface parking lot at `lz >= 41.5`);
+///   2. Raymond Kimbell Playground north park lawn (`[-202.0, -157.5] × [27.0, 73.5]`, SW Steiner & Geary).
+/// Strictly ZERO grass on Fillmore Bridge, inside Geary trench, or over the SE Steiner & Safeway parking lots!
 pub const WEBSTER_COURTYARD_LAWN_BEDS_LOCAL: [&[[f64; 2]]; 2] = [
-    // North courtyard garden lawn beside Geary & Webster corner (`23.5 m × 11.2 m`)
-    &[[108.0, 28.0], [131.5, 28.0], [131.5, 39.2], [108.0, 39.2]],
-    // South terraced courtyard lawn (`23.5 m × 8.4 m`, separated by a 3 m red-brick promenade,
-    // strictly north of OSM service driveway `563358759` at `lz = 56.17`)
-    &[[108.0, 42.2], [131.5, 42.2], [131.5, 50.6], [108.0, 50.6]],
+    // Webster Tower NE corner landscaped garden bed (north of diagonal walkway & parking lot)
+    &[[112.0, 27.5], [132.5, 27.5], [132.5, 38.8], [112.0, 38.8]],
+    // Raymond Kimbell Playground lush park lawn (SW Steiner & Geary)
+    &[[-202.0, 27.0], [-157.5, 27.0], [-157.5, 73.5], [-202.0, 73.5]],
 ];
 
 /// Convert drawn world `(x, z)` metres into surveyed 1:1 Fillmore–Geary local `(lx, lz)` metres
@@ -537,7 +536,9 @@ fn fillmore_geary_local_xz(x: f64, z: f64) -> (f64, f64) {
 #[inline]
 pub fn in_webster_courtyard_lawn(x: f64, z: f64) -> bool {
     let (lx, lz) = fillmore_geary_local_xz(x, z);
-    if !(107.5..=132.0).contains(&lx) || !(27.5..=51.0).contains(&lz) {
+    let in_webster = (111.5..=133.0).contains(&lx) && (27.0..=39.2).contains(&lz);
+    let in_kimbell = (-202.5..=-157.0).contains(&lx) && (26.5..=74.0).contains(&lz);
+    if !in_webster && !in_kimbell {
         return false;
     }
     WEBSTER_COURTYARD_LAWN_BEDS_LOCAL
@@ -1277,10 +1278,10 @@ mod mown_grass_tests {
         };
 
         let c = GroundCover::new(&[], &[], &[]);
-        // Webster Tower SE courtyard north & south lawn beds activate when enabled
+        // Webster Tower corner garden + Raymond Kimbell Playground park lawn activate when enabled
         let (nx, nz) = world_pt(118.0, 34.0);
-        let (tx, tz) = world_pt(118.0, 46.5);
-        // Fillmore Bridge center, Geary trench, slim retaining wall, NW frontage & SE service driveway stay strictly grass-free
+        let (tx, tz) = world_pt(-180.0, 45.0);
+        // Fillmore Bridge center, Geary trench, slim retaining wall, NW frontage, Safeway parking lot & SE Steiner lot stay grass-free
         let (bx, bz) = world_pt(0.0, 0.0);
         let (gx, gz) = world_pt(40.0, -6.0);
         let (wx, wz) = world_pt(40.0, 11.0);
