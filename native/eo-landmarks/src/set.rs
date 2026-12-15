@@ -99,6 +99,9 @@ pub struct LandmarkSet {
     pub promenade_surfaces: Vec<crate::promenade::Surfaces>,
     /// GPU-instanced Russian Hill botanicals (`eo_render::props_lib2::switchback_plants`; empty when `--no-russian-hill-detail`).
     pub russian_hill_plants: Vec<crate::russian_hill_detail::CorridorPlant>,
+    /// GPU-instanced Fillmore–Geary retaining-wall planter & Webster courtyard shrubs
+    /// (`eo_render::props_lib2::switchback_plants`; empty when `--no-fillmore-geary-detail`).
+    pub fillmore_geary_plants: Vec<crate::russian_hill_detail::CorridorPlant>,
     pub build_ms: f64,
     pub walls_ms: f64,
     /// the terrain press of the built waterfront (None with the waterfront off).
@@ -1124,6 +1127,7 @@ impl LandmarkSet {
             inland_water,
             ferry_pier_deck_y,
             russian_hill_plants: Vec::new(),
+            fillmore_geary_plants: Vec::new(),
         })
     }
 
@@ -2043,6 +2047,39 @@ impl LandmarkSet {
         if !built.walk_faces.is_empty() || !built.barrier_faces.is_empty() {
             self.promenade_surfaces.push(crate::promenade::Surfaces {
                 name: "Market Street Boarding Islands",
+                walk: built.walk_faces,
+                barrier: built.barrier_faces,
+            });
+        }
+        Ok(Some(built.report))
+    }
+
+    /// Fillmore Street Bridge & Geary Boulevard Underpass 1:1 architecture
+    /// (`fillmore_geary_detail.rs`: walkable Fillmore Bridge sidewalks with red
+    /// transit curbs & chamfered concrete fascia girders, 3D `F I L L M O R E`
+    /// fascia lettering, Mildred Howard 3-tier laminated blue glass windscreens
+    /// & cantilevered canopies with navy steel columns & overhead trolley masts,
+    /// recessed underpass soffit luminaires, Geary center median with fluted
+    /// double-arm cobra lamps & twin street banners, retaining-wall dark-green
+    /// picket guardrails / coping / ivy / alcove / medallions, and Muni 22/38
+    /// bus stop furniture). Nothing when `--no-fillmore-geary-detail`.
+    pub fn add_fillmore_geary_detail<'a>(
+        &mut self,
+        ca: &eo_data::CaStandards,
+        cache_dir: Option<&std::path::Path>,
+        cache_tag: &str,
+        build_query: impl FnOnce() -> crate::fillmore_geary_detail::StreetQuery<'a>,
+    ) -> Result<Option<crate::fillmore_geary_detail::Report>> {
+        if !crate::fillmore_geary_detail::enabled() {
+            return Ok(None);
+        }
+        let built = crate::fillmore_geary_detail::build_cached(ca, cache_dir, cache_tag, build_query)?;
+        self.structures.extend(built.structures);
+        self.lights.extend(built.lights);
+        self.fillmore_geary_plants.extend(built.plants);
+        if !built.walk_faces.is_empty() || !built.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Fillmore Street Bridge",
                 walk: built.walk_faces,
                 barrier: built.barrier_faces,
             });

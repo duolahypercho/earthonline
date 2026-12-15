@@ -91,19 +91,20 @@ pub fn reduce_plan_to_lod(plan: &Plan, frame: &Frame, rung: u32) -> Vec<Part> {
     // Keep their mounts and lettering with the case when a mid pack draws
     // while the near tile loads. Fine surface wear remains near-only.
     let grant_sign = |p: &Part| matches!(p.kind.as_str(), "blade-sign" | "blade-bracket") && p.slot.starts_with("grant-");
+    let fg_keep = |p: &Part| crate::fillmore_geary_buildings::keep_at_lod(&p.kind, &p.slot);
     match rung {
         0 => plan.parts.clone(),
         1 => collapse_wall_bands(
             plan.parts
                 .iter()
-                .filter(|p| (!lod1_drops(&p.kind) && !drops_by_meta_lod(p, 1)) || grant_sign(p))
+                .filter(|p| (!lod1_drops(&p.kind) && !drops_by_meta_lod(p, 1)) || grant_sign(p) || fg_keep(p))
                 .cloned()
                 .collect(),
         ),
         2 => collapse_wall_bands(
             plan.parts
                 .iter()
-                .filter(|p| (!lod2_drops(&p.kind) && !drops_by_meta_lod(p, 2)) || grant_sign(p))
+                .filter(|p| (!lod2_drops(&p.kind) && !drops_by_meta_lod(p, 2)) || grant_sign(p) || fg_keep(p))
                 .cloned()
                 .collect(),
         ),
@@ -198,10 +199,11 @@ pub fn envelope_parts(plan: &Plan, frame: &Frame) -> Vec<Part> {
         .iter()
         .filter(|p| {
             p.kind == "bay"
+                || p.kind == "roof-crown"
                 || (detail
                     && matches!(
                         p.kind.as_str(),
-                        "oriel" | "roof-penthouse" | "roof-water-tank" | "roof-screen" | "roof-gable" | "gable" | "cooling-tower" | "roof-deck" | "roof-solar" | "roof-skylight" | "chimney" | "cornice"
+                        "oriel" | "roof-penthouse" | "roof-water-tank" | "roof-screen" | "roof-gable" | "gable" | "cooling-tower" | "roof-deck" | "roof-solar" | "roof-skylight" | "roof-monitor" | "chimney" | "cornice"
                     ))
         })
         .cloned()

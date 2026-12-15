@@ -151,17 +151,37 @@ pub(crate) fn deck_over_tunnel_openings(
     dims: &crate::section::Dims,
 ) -> RoadOpenings {
     let mut spaces = RoadOpenings::default();
-    let has_tunnels = sweeps.iter().any(|sw| sw.as_ref().is_some_and(|s| s.draw == Draw::Tunnel));
-    if !has_tunnels {
+    let tunnels: Vec<&Chain> = chains
+        .iter()
+        .zip(sweeps)
+        .filter_map(|(c, sw)| sw.as_ref().is_some_and(|s| s.draw == Draw::Tunnel).then_some(c))
+        .collect();
+    if tunnels.is_empty() {
         return spaces;
     }
+    let fix_on = crate::underpass_bridge_fix_enabled();
     for (chain, sweep) in chains.iter().zip(sweeps) {
         let Some(sw) = sweep.as_ref().filter(|sw| sw.draw == Draw::Deck) else {
             continue;
         };
-        let crosses_tunnel = chain.crossings.iter().any(|x| {
+        let mut crosses_tunnel = chain.crossings.iter().any(|x| {
             x.chain.and_then(|id| chains.get(id as usize)).is_some_and(|c| c.kind == ChainKind::Tunnel)
         });
+        if !crosses_tunnel && fix_on {
+            // Also detect shallow urban overpasses whose solved deck crosses over a
+            // tunnel bore (even when bare-earth clearance is tighter than highway table
+            // minimums so `solve.rs` did not push the bridge upward).
+            crosses_tunnel = sw.st.iter().any(|st| {
+                let reach = st.half + dims.barrier_base + crate::tunnel::WALKWAY_M + crate::tunnel::WALL_M + crate::tunnel::WING_M;
+                tunnels.iter().any(|t| {
+                    if t.level >= chain.level {
+                        return false;
+                    }
+                    let (sd, dist) = t.project(st.x, st.z);
+                    sd >= -1.0 && sd <= t.length() + 1.0 && dist <= t.half_at(sd) + reach && t.y_at(sd) < st.y - 0.5
+                })
+            });
+        }
         if !crosses_tunnel {
             continue;
         }
@@ -170,11 +190,12 @@ pub(crate) fn deck_over_tunnel_openings(
         } else {
             dims.clearance_local
         };
+        let pad = if fix_on { dims.barrier_base } else { 0.0 };
         for pair in sw.st.windows(2) {
             let section = |st: &sweep::Station| {
-                [-st.half, st.half].map(|u| {
-                    let u = sw.clamp_u(st, u);
-                    st.at(u, sw.top(st, u))
+                [-(st.half + pad), st.half + pad].map(|u| {
+                    let uc = sw.clamp_u(st, u.clamp(-st.half, st.half));
+                    st.at(u, sw.top(st, uc))
                 })
             };
             spaces.add(chain.id, section(&pair[0]), section(&pair[1]), crate::section::EDGE_THICK_M, above);

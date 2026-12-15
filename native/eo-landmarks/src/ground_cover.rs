@@ -500,6 +500,51 @@ pub fn in_market_vacant_parcel(x: f64, z: f64) -> bool {
         || ((1782.0..=1890.0).contains(&rx) && (-1384.0..=-1242.0).contains(&rz))
 }
 
+/// Surveyed Webster Tower & Terrace SE landscaped courtyard lawn beds (1489 Webster St,
+/// south of Geary Blvd & east of Webster Tower `sf-building-256763516`),
+/// in local Fillmore–Geary corridor coordinates (`+X = East along Geary`, `+Z = South along Fillmore`).
+/// Strictly outside buildings, sidewalks, service driveways (`lz >= 56.16`), Fillmore Bridge,
+/// and the Geary street/trench.
+pub const WEBSTER_COURTYARD_LAWN_BEDS_LOCAL: [&[[f64; 2]]; 2] = [
+    // North courtyard garden lawn beside Geary & Webster corner (`23.5 m × 11.2 m`)
+    &[[108.0, 28.0], [131.5, 28.0], [131.5, 39.2], [108.0, 39.2]],
+    // South terraced courtyard lawn (`23.5 m × 8.4 m`, separated by a 3 m red-brick promenade,
+    // strictly north of OSM service driveway `563358759` at `lz = 56.17`)
+    &[[108.0, 42.2], [131.5, 42.2], [131.5, 50.6], [108.0, 50.6]],
+];
+
+/// Convert drawn world `(x, z)` metres into surveyed 1:1 Fillmore–Geary local `(lx, lz)` metres
+/// (`+X = East along Geary`, `+Z = South along Fillmore`, origin at Fillmore Bridge center).
+#[inline]
+fn fillmore_geary_local_xz(x: f64, z: f64) -> (f64, f64) {
+    let (rx, rz) = surveyed_xz(x, z);
+    let s_end = crate::fillmore_geary_detail::FILLMORE_BRIDGE_S_SURVEYED;
+    let n_end = crate::fillmore_geary_detail::FILLMORE_BRIDGE_N_SURVEYED;
+    let ox = 0.5 * (s_end[0] + n_end[0]);
+    let oz = 0.5 * (s_end[1] + n_end[1]);
+    let sx = s_end[0] - n_end[0];
+    let sz = s_end[1] - n_end[1];
+    let span = sx.hypot(sz).max(1.0);
+    let (vx, vz) = (sx / span, sz / span);
+    let (ux, uz) = (vz, -vx);
+    let (dx, dz) = (rx - ox, rz - oz);
+    (dx * ux + dz * uz, dx * vx + dz * vz)
+}
+
+/// Whether drawn world `(x, z)` lies inside the landscaped turf lawn beds of the
+/// Webster Tower & Terrace SE courtyard (strictly zero grass on Fillmore Bridge or
+/// inside the Geary Blvd street/trench).
+#[inline]
+pub fn in_webster_courtyard_lawn(x: f64, z: f64) -> bool {
+    let (lx, lz) = fillmore_geary_local_xz(x, z);
+    if !(107.5..=132.0).contains(&lx) || !(27.5..=51.0).contains(&lz) {
+        return false;
+    }
+    WEBSTER_COURTYARD_LAWN_BEDS_LOCAL
+        .iter()
+        .any(|ring| in_ring(ring, lx, lz))
+}
+
 fn green_id_is(id: &str, raw: &str) -> bool {
     id == raw || id.strip_prefix("osm-green-") == Some(raw)
 }
@@ -614,6 +659,13 @@ impl GroundCover {
             pts(&mut h, &[*a, *b]);
         }
         dolores_park.hash(&mut h);
+        let fg_on = crate::fillmore_geary_detail::enabled();
+        fg_on.hash(&mut h);
+        if fg_on {
+            for bed in WEBSTER_COURTYARD_LAWN_BEDS_LOCAL {
+                pts(&mut h, bed);
+            }
+        }
         h.finish()
     }
 
@@ -765,6 +817,8 @@ impl GroundCover {
             }
         } else if corridor_grass_on && in_market_vacant_parcel(x, z) {
             Some("urbanLot")
+        } else if crate::fillmore_geary_detail::enabled() && in_webster_courtyard_lawn(x, z) {
+            Some("grass")
         } else {
             None
         }
@@ -800,7 +854,10 @@ impl GroundCover {
     /// Mission Dolores Park). Never carries wild annual oats or coyote-brush scrub.
     pub fn tended_lawn_at(&self, x: f64, z: f64) -> bool {
         let dp = crate::dolores_park::enabled();
-        self.top(x, z).is_some_and(|g| (g.tended_lawn || (dp && g.dolores_playground)) && !g.meadow)
+        if self.top(x, z).is_some_and(|g| (g.tended_lawn || (dp && g.dolores_playground)) && !g.meadow) {
+            return true;
+        }
+        crate::fillmore_geary_detail::enabled() && in_webster_courtyard_lawn(x, z)
     }
 
     /// (`--turf-sward`) Whether the mown sward grows at (x, z): a tended lawn
@@ -1201,5 +1258,65 @@ mod mown_grass_tests {
         assert!(!in_citywide_hillside_verge_zone(1539.0 * s, -366.0 * s), "Folsom bench stays clear");
         assert!(!in_citywide_hillside_verge_zone(-1348.0 * s, 2246.0 * s), "Castro bench stays clear");
         assert!(!in_citywide_hillside_verge_zone(-900.0 * s, -980.0 * s), "Geary flat corridor stays clear");
+    }
+
+    #[test]
+    fn webster_courtyard_lawn_registers_se_turf_only_and_respects_kill_switch() {
+        let s_end = crate::fillmore_geary_detail::FILLMORE_BRIDGE_S_SURVEYED;
+        let n_end = crate::fillmore_geary_detail::FILLMORE_BRIDGE_N_SURVEYED;
+        let ox = 0.5 * (s_end[0] + n_end[0]);
+        let oz = 0.5 * (s_end[1] + n_end[1]);
+        let sx = s_end[0] - n_end[0];
+        let sz = s_end[1] - n_end[1];
+        let span = sx.hypot(sz);
+        let (vx, vz) = (sx / span, sz / span);
+        let (ux, uz) = (vz, -vx);
+        let world_pt = |lx: f64, lz: f64| {
+            let p = eo_data::groundscale::plan([ox + ux * lx + vx * lz, oz + uz * lx + vz * lz]);
+            (p[0], p[1])
+        };
+
+        let c = GroundCover::new(&[], &[], &[]);
+        // Webster Tower SE courtyard north & south lawn beds activate when enabled
+        let (nx, nz) = world_pt(118.0, 34.0);
+        let (tx, tz) = world_pt(118.0, 46.5);
+        // Fillmore Bridge center, Geary trench, slim retaining wall, NW frontage & SE service driveway stay strictly grass-free
+        let (bx, bz) = world_pt(0.0, 0.0);
+        let (gx, gz) = world_pt(40.0, -6.0);
+        let (wx, wz) = world_pt(40.0, 11.0);
+        let (fx, fz) = world_pt(-30.0, -17.0);
+        let (dx, dz) = world_pt(120.0, 56.2);
+
+        crate::fillmore_geary_detail::with_enabled(true, || {
+            assert!(in_webster_courtyard_lawn(nx, nz));
+            assert!(in_webster_courtyard_lawn(tx, tz));
+            assert_eq!(c.tone_name_at(nx, nz), Some("grass"));
+            assert_eq!(c.tone_name_at(tx, tz), Some("grass"));
+            assert!(c.tended_lawn_at(nx, nz));
+            assert!(c.tended_lawn_at(tx, tz));
+            assert!(c.sward_lawn_at_with(None, nx, nz));
+            assert!(c.sward_lawn_at_with(None, tx, tz));
+
+            for (label, x, z) in [
+                ("fillmore_bridge", bx, bz),
+                ("geary_trench", gx, gz),
+                ("retaining_wall", wx, wz),
+                ("nw_frontage", fx, fz),
+                ("se_service_driveway", dx, dz),
+            ] {
+                assert!(!in_webster_courtyard_lawn(x, z), "{label} must not be courtyard lawn");
+                assert_eq!(c.tone_name_at(x, z), None, "{label} must have zero grass tone");
+                assert!(!c.tended_lawn_at(x, z), "{label} must not be tended lawn");
+            }
+        });
+
+        let digest_on = crate::fillmore_geary_detail::with_enabled(true, || c.digest());
+        let digest_off = crate::fillmore_geary_detail::with_enabled(false, || {
+            assert_eq!(c.tone_name_at(nx, nz), None);
+            assert!(!c.tended_lawn_at(nx, nz));
+            assert!(!c.sward_lawn_at_with(None, nx, nz));
+            c.digest()
+        });
+        assert_ne!(digest_on, digest_off, "GroundCover digest must distinguish Fillmore-Geary kill switch");
     }
 }

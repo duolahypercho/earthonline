@@ -99,6 +99,7 @@ pub mod class {
     pub const PAINT: u8 = 7;
     pub const VERGE: u8 = 8;
     pub const EAST_SPAN_ROAD: u8 = 9;
+    pub const CONCRETE_DECK: u8 = 10;
 }
 
 /// Per-vertex layout semantics emitted by `eo-streetscape` (`--streetscape-look`).
@@ -160,6 +161,19 @@ pub mod sem_flags {
     pub const STAIR_TREAD: u32 = 1 << 10;
     pub const STAIR_RISER: u32 = 1 << 11;
     pub const STAIR_LANDING: u32 = 1 << 12;
+    /// Optional explicit SFMTA CVC 21458 curb-color code packed in bits `13..=15`:
+    /// `0 = auto/unpainted`, `1 = Red`, `2 = Yellow`, `3 = Green`, `4 = Blue`, `5 = White`.
+    pub const CURB_COLOR_SHIFT: u32 = 13;
+    pub const CURB_COLOR_MASK: u32 = 0x7 << 13;
+    pub const CURB_COLOR_RED: u32 = 1 << 13;
+    pub const CURB_COLOR_YELLOW: u32 = 2 << 13;
+    pub const CURB_COLOR_GREEN: u32 = 3 << 13;
+    pub const CURB_COLOR_BLUE: u32 = 4 << 13;
+    pub const CURB_COLOR_WHITE: u32 = 5 << 13;
+    /// Dark-charcoal architectural running-bond brick pavers (`#5c5d5a`, e.g. Fillmore Bridge
+    /// sidewalks) routed through PR #154 anisotropic per-axis brick AA while leaving Lombard
+    /// rose-burgundy clay brick unchanged (bits 8..=9 are reserved for `ELEVATED` / `UNDERGROUND`).
+    pub const DARK_PAVER: u32 = 1 << 16;
     /// Internal validity bit set automatically by `to_gpu_with_semantics` so
     /// zero-initialized GPU arena slots unambiguously fall back to legacy `eo-street`.
     pub const VALID: u32 = 1 << 31;

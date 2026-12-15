@@ -642,7 +642,7 @@ impl RtReflect {
         // alone cannot reconstruct it. Legacy misses used an unobscured sun.
         let beam = look.sky.source_transport().map_or(1.0, |frame| frame.sun_transmission);
         // Exact top-of-atmosphere solar spectral scale matching `sky.rs::atmo4` & `look_light.wgsl::lk_phys_sky`.
-        let [atmo_gain, sky_weather] = if look.options.cinematic_reflections {
+        let [atmo_gain, sky_weather] = if look.options.cinematic_reflections || crate::optics_pbr::enabled() {
             look.sky.reflection_daylight()
         } else if sky_o.phys_sky {
             let gain = eo_look::phys::last_daylight().map_or([0.0; 4], |d| [d.sun_toa[0] as f32, d.sun_toa[1] as f32, d.sun_toa[2] as f32, d.weight.clamp(0.0, 1.0) as f32]);
@@ -994,6 +994,12 @@ fn furnace() {
                     .unwrap_or_else(|e| panic!("rt_refine={rt_refine} interior_pbr={interior_pbr}: {e:?}"));
                 let has_entry = m.entry_points.iter().any(|ep| ep.name == "rr_trace_glass");
                 assert!(has_entry, "naga module missing rr_trace_glass entry point");
+                // Also verify with `--optics-pbr` enabled (overcast-accurate RT sky miss path).
+                let src_op = crate::optics_pbr::with_enabled(true, || crate::look::with_shader_features(f, shader_source));
+                let m_op = wgpu::naga::front::wgsl::parse_str(&src_op).unwrap_or_else(|e| panic!("optics_pbr rt_refine={rt_refine} interior_pbr={interior_pbr}: {}", e.emit_to_string(&src_op)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&m_op)
+                    .unwrap_or_else(|e| panic!("optics_pbr rt_refine={rt_refine} interior_pbr={interior_pbr}: {e:?}"));
             }
         }
     }

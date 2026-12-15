@@ -430,6 +430,11 @@ impl Lane {
     /// physical `VehicleEnvelope` admit a vehicle of `(kind, length, width)`.
     #[inline]
     pub fn allows_vehicle(&self, kind: u16, length: f64, width: f64) -> bool {
+        if crate::stalls::is_fillmore_geary_north_red_bus_lane(&self.pts)
+            && kind != crate::output::KIND_BUS
+        {
+            return false;
+        }
         self.role.allows_vehicle_kind(kind) && self.fits_vehicle(length, width)
     }
 
@@ -1150,6 +1155,13 @@ impl Network {
                 }
                 other => other,
             };
+            let role = if !matches!(lb.role, LaneRole::BikeOnly | LaneRole::TramOnly)
+                && crate::stalls::is_fillmore_geary_north_red_bus_lane(&lb.points)
+            {
+                LaneRole::BusOnly
+            } else {
+                lb.role
+            };
             let lane = Lane {
                 alive: true,
                 key: lb.key.clone(),
@@ -1158,7 +1170,7 @@ impl Network {
                 street,
                 highway: lb.highway.clone(),
                 priority: geom::highway_priority(&lb.highway),
-                role: lb.role,
+                role,
                 painted_through_mapped: lb.painted_through_mapped,
                 width: lb.width,
                 pts: lb.points.clone(),

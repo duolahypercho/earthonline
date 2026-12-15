@@ -566,6 +566,9 @@ fn collect_interior_shop_lights(
     if let Some(sh) = &world.stucco_house {
         out.extend(sh.lights.iter().copied());
     }
+    if let Some(lm) = &world.landmarks {
+        out.extend(crate::fillmore_geary::architectural_shop_lights(&lm.lights));
+    }
     if interior_volumes {
         if let Some(st) = &world.station
             && let Some(ls) = st.lights_spec()
@@ -1016,6 +1019,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         uv4k_keys.extend(sh.uv4k_specs().iter().map(|s| s.material_key.clone()));
     }
     eo_render::cc0::set_uv4k_materials(uv4k_keys);
+    if eo_landmarks::fillmore_geary_detail::enabled() {
+        eo_render::cc0::append_uv4k_materials(
+            eo_render::cc0::FILLMORE_GEARY_UV4K_KEYS.iter().map(|s| (*s).to_string()),
+        );
+    }
     if let Some(t) = &world.station_textures {
         let (axis, table) = t.resolve(|set| eo_render::cc0::layer_of(set));
         eprintln!("subway: {} of {} station materials textured from the CC0 sets", table.len(), t.sets().count());
@@ -1495,7 +1503,13 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         // the landmarks' lights in the same gather, first so the cap
         // keeps them (none: the JS bridges and pier carry no lights).
         if let Some(l) = &world.landmarks {
-            lamps.splice(0..0, eo_render::landmarks::sky_lamps(&l.lights));
+            let sky_eligible: Vec<eo_landmarks::LandmarkLight> = l
+                .lights
+                .iter()
+                .copied()
+                .filter(|ll| !crate::fillmore_geary::is_recessed_bridge_downlight(ll))
+                .collect();
+            lamps.splice(0..0, eo_render::landmarks::sky_lamps(&sky_eligible));
             if args.look.interior_volumes {
                 let dusk_interior: Vec<eo_landmarks::LandmarkLight> = eo_landmarks::lights::all_landmark_interior_lights()
                     .into_iter()

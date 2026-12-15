@@ -2981,20 +2981,32 @@ fn sky_w2_generic(s: ptr<function, Surface>, ng: vec3<f32>, world: vec3<f32>, al
     }
     // a wall: the rain's runs down it
     let t = normalize(vec2<f32>(-ng.z, ng.x) + vec2<f32>(1e-5, 0.0));
-    let run = st_noise(vec2<f32>(dot(world.xz, t) * SKY_W2_RUNS.x, world.y * SKY_W2_RUNS.y + 5.3));
+    let u_wall = dot(world.xz, t);
+    let run_broad = st_noise(vec2<f32>(u_wall * SKY_W2_RUNS.x, world.y * SKY_W2_RUNS.y + 5.3));
+    let run_fine = st_noise(vec2<f32>(u_wall * 6.4 + 2.1, world.y * 0.28 + 1.7));
+    let drip_streak = smoothstep(0.46, 0.82, 0.68 * run_broad + 0.32 * run_fine);
     // (an hour after the rain, `--weather damp`, the walls have half dried)
     let w_wall = select(w, clamp(smoothstep(0.05, 0.46, w), w, 1.0), SF_PHOTOREAL);
-    let ww = w_wall * mix(SKY_W2_WALL.x, SKY_W2_WALL.y, smoothstep(0.5, 0.8, run)) * select(1.0, 0.5, sky_on(skyu.flags.x, SKY_DAMP));
+    let ww = w_wall * mix(SKY_W2_WALL.x, SKY_W2_WALL.y, drip_streak) * select(1.0, 0.5, sky_on(skyu.flags.x, SKY_DAMP));
     let wl_dk = select(SKY_W2_WALL.z, 0.28, SF_PHOTOREAL);
-    let wl_rg = select(SKY_W2_WALL.w, 0.34, SF_PHOTOREAL);
+    // Calibrated damp concrete/masonry wall roughness: subtle vertical rain-drip sheen (`>= 0.36` in
+    // streaks, `0.56..0.72` on damp porous wall faces) while relaxing normal micro-grit so grazing
+    // night streetlights never explode into high-contrast gravel sparkles.
+    let wl_rg_base = select(max(SKY_W2_WALL.w, 0.46), 0.38, SF_PHOTOREAL);
+    let wl_rg = mix(max(wl_rg_base + 0.14, 0.60), wl_rg_base, drip_streak);
     (*s).albedo = (*s).albedo * mix(1.0, mix(1.0, wl_dk, porosity), ww);
     if (SF_PHOTOREAL && ww > 0.02) {
         // Rain-splash capillary darkening along masonry plinths & lower ashlar (card5 Pins 7 & 8)
-        let splash_n = st_noise(vec2<f32>(dot(world.xz, t) * 1.8, world.y * 2.4 + 3.7));
-        let wall_grit = 0.82 + 0.30 * st_noise(vec2<f32>(dot(world.xz, t) * 9.5, world.y * 9.5));
-        (*s).albedo = (*s).albedo * mix(1.0, (0.76 + 0.24 * splash_n) * wall_grit, clamp(w_wall * 0.65, 0.0, 0.65));
+        let splash_n = st_noise(vec2<f32>(u_wall * 1.8, world.y * 2.4 + 3.7));
+        let wall_grit = 0.90 + 0.16 * st_noise(vec2<f32>(u_wall * 6.5, world.y * 6.5));
+        (*s).albedo = (*s).albedo * mix(1.0, (0.80 + 0.20 * splash_n) * wall_grit, clamp(w_wall * 0.55, 0.0, 0.55));
     }
-    (*s).rough = mix((*s).rough, min((*s).rough, wl_rg), ww);
+    let wall_r_floor = select(0.32, 0.56, porosity > 0.35 && (*s).metal < 0.20 && drip_streak < 0.45);
+    (*s).rough = max(mix((*s).rough, min((*s).rough, wl_rg), ww), min((*s).rough, wall_r_floor));
+    if (porosity > 0.30 && (*s).metal < 0.20 && ww > 0.02) {
+        // Rain film partially fills porous concrete/masonry micro-pits, calming grazing specular noise.
+        (*s).n = normalize(mix((*s).n, ng, clamp(ww * 0.48, 0.0, 0.48)));
+    }
     sky_w2_water = ww * 0.5;
 }
 

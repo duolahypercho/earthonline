@@ -1310,12 +1310,13 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
         sky_coat = 1.0;
         sky_coat_rough = mix(AG_CINE_COAT_ROUGH, AG_CINE_COAT_GRIME_ROUGH, grime);
         if (SF_AAA_BRDF && !SF_REF_LOOKDEV) {
-            // Tokuyoshi-Kaplanyan specular AA + grazing broadening on vehicle paint clearcoat
-            // so curved fenders/panels never throw sub-pixel night streetlight fireflies.
+            // Crisp polished automotive lacquer clearcoat (`0.028..0.065`) with tight
+            // Tokuyoshi-Kaplanyan specular AA so vehicle bodies reflect bridges, sky,
+            // blue glass canopies, and streetlights crisply without night fireflies.
             let graz = pow(1.0 - max(dot(g.n, g.v), 0.0), 3.0);
-            let cr_base = max(sky_coat_rough, mix(0.085, 0.16, graz));
-            sky_coat_rough = sqrt(min(cr_base * cr_base + min(0.5 * aaa_dn, 0.18), 1.0));
-            g.s.rough = sqrt(min(g.s.rough * g.s.rough + min(0.5 * aaa_dn, 0.18), 1.0));
+            let cr_base = max(sky_coat_rough, mix(0.028, 0.065, graz));
+            sky_coat_rough = sqrt(min(cr_base * cr_base + min(0.30 * aaa_dn, 0.07), 1.0));
+            g.s.rough = sqrt(min(g.s.rough * g.s.rough + min(0.36 * aaa_dn, 0.11), 1.0));
         } else if (SF_AAA_BRDF && SF_REF_LOOKDEV) {
             // (`--ref-lookdev`) Keep true mirror-gloss automotive clearcoat with tight normal-variance AA.
             let cr_base = max(sky_coat_rough, 0.032);
@@ -1410,9 +1411,9 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     lk_no_contact_shadow = false;
     if (rail && ag_rail_layered() && (rail_agent.clip & 255u) == 1u && (g.m.flags & F_GLASS) != 0u) {
         // The thin glass branch of look_light already corrects for the
-        // framebuffer blend on traced glass. Do it once on raster too.
+        // framebuffer blend on traced/conserved glass. Do it once on plain raster too.
         let fog = look.fog_color.xyz*lk_fog_out;
-        let spec = max(c.rgb-fog,vec3f(0.))*select(1.,c.a,SF_GLASS_RT);
+        let spec = max(c.rgb-fog,vec3f(0.))*select(1.,c.a,(SF_GLASS_RT || SF_AAA_BRDF) && (g.m.flags & F_BLEND) != 0u);
         let r = reflect(-g.v,g.n);
         let sky = ag_aaa_glass_env(r,g.s.rough);
         let day = smoothstep(-0.03,0.18,look.sun.y);
@@ -1455,7 +1456,7 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
             let fog_w = lk_fog_out;
             let ff_g = look.fog_color.xyz * fog_w;
             if (!car_on) {
-                let base_spec = max(c.rgb - ff_g, vec3<f32>(0.0));
+                let base_spec = max(c.rgb - ff_g, vec3<f32>(0.0)) * select(1.0, c.a, (g.m.flags & F_BLEND) != 0u);
 // sf:ENCLOSED_LIGHT+
                 // The dome already includes sky visibility. Keep the local reflection in the
                 // covered fraction, and add the actual lamp glint once, even in a sealed room.
@@ -2212,8 +2213,8 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         sky_coat = 1.0 - select(AG_CAR_FILM_COVER, 0.42, SF_REF_LOOKDEV) * grime;
         let coat = select(
             mix(mix(AG_CAR_COAT_NEW, AG_CAR_COAT_OLD, age), AG_CAR_COAT_FILMED, grime),
-            mix(mix(0.022, 0.056, age), 0.10, grime),
-            SF_REF_LOOKDEV,
+            mix(mix(0.026, 0.062, age), 0.11, grime),
+            SF_REF_LOOKDEV || SF_AAA_BRDF,
         );
         sky_coat_rough = ag_car_aa(mix(coat, AG_CAR_GLASS_COAT_ROUGH, wet * smoothstep(0.3, 0.8, nb.y)), d.dn);
         k.far = 1u;
@@ -2599,7 +2600,10 @@ fn ag_car_finish(c_in: vec4<f32>, k: AgCar, world: vec3<f32>, g: AgSurf, local: 
         let a = max(c.a, 0.02);
         let f = ag_car_fog(world, g.m);
         let ff = look.fog_color.xyz * f;
-        return vec4<f32>((c.rgb - ff + (1.0 - f) * (sky_coat_lights + k.emit + far)) / a + ff, a);
+        // `look_light` already divided `(indirect_s + direct_s)` by `alpha` on conserved blended
+        // `F_THIN_GLASS`; avoid double-dividing `c.rgb - ff` while still dividing the added coat/lamp terms.
+        let base_div = select(1.0 / a, 1.0, (SF_GLASS_RT || SF_AAA_BRDF) && (g.m.flags & F_BLEND) != 0u);
+        return vec4<f32>((c.rgb - ff) * base_div + ((1.0 - f) * (sky_coat_lights + k.emit + far)) / a + ff, a);
     }
     if (SF_CAR_REFLECTIONS && k.far != 0u) {
         let over = select(1.0, 1.0 / max(c.a, 0.02), (g.m.flags & F_GLASS) != 0u);
@@ -2993,7 +2997,7 @@ fn ag_cf_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, local: vec3<f3
         sky_coat = sky_coat * (1.0 - 0.9 * failed);
     }
     // orange peel (a 4 mm ripple: under a pixel at the cards' distances) as the lacquer's wider lobe
-    sky_coat_rough = sky_coat_rough + select(AG_CF_PEEL_ROUGH, AG_CF_PEEL_ROUGH * 0.35, SF_REF_LOOKDEV);
+    sky_coat_rough = sky_coat_rough + select(AG_CF_PEEL_ROUGH, AG_CF_PEEL_ROUGH * 0.40, SF_REF_LOOKDEV || SF_AAA_BRDF);
     if (rain > 0.0) {
         // beads: their lenses where a pixel resolves them; a wider lobe and the lamps' speckle where not
         let unres = 1.0 - ag_cf_keep(AG_CF_BEAD_M, d.px);

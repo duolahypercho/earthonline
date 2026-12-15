@@ -226,12 +226,27 @@ pub(crate) fn portal_sky_enabled() -> bool {
 }
 
 pub(crate) fn physical_portal_sky_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        portal_sky_enabled()
-            && std::env::args().any(|s| s == "--physical-portal-sky")
-            && !std::env::args().any(|s| s == "--no-physical-portal-sky")
-    })
+    if !portal_sky_enabled() {
+        return false;
+    }
+    static CLI: std::sync::OnceLock<(Option<bool>, bool)> = std::sync::OnceLock::new();
+    let (explicit, play_flag) = *CLI.get_or_init(|| {
+        let mut explicit = None;
+        let mut play_flag = false;
+        for arg in std::env::args() {
+            match arg.as_str() {
+                "--physical-portal-sky" => explicit = Some(true),
+                "--no-physical-portal-sky" => explicit = Some(false),
+                "--play-look" | "--play" => play_flag = true,
+                _ => {}
+            }
+        }
+        (explicit, play_flag)
+    });
+    match explicit {
+        Some(v) => v,
+        None => play_flag || crate::optics_pbr::enabled(),
+    }
 }
 
 pub(crate) fn mouth_light_enabled() -> bool {
@@ -568,6 +583,23 @@ pub fn decode_concrete(v: &Vertex) -> (f64, f64, u8) {
     (u, vv, (c >> 24) as u8)
 }
 
+/// Alpha sentinel on `StructureClass::DeckSurface` marking a concrete-paved road bridge deck
+/// (e.g. Fillmore Bridge `254466689`, `#92918a` unified light-warm concrete deck), mirroring
+/// `eo_structures::EAST_SPAN_PAVING_ALPHA = 254` and clearing `SHARED_PAVEMENT_ALPHA = 253`.
+pub const CONCRETE_DECK_PAVING_ALPHA: u8 = 252;
+
+/// True when a `DeckSurface` vertex carries a light-warm weathered concrete deck RGB
+/// (such as `#92918a` `[146, 145, 138]`) rather than dark roadway asphalt (`[56..98]`).
+#[inline]
+fn is_light_concrete_deck_rgb(color: u32) -> bool {
+    let r = (color & 0xff) as u8;
+    let g = ((color >> 8) & 0xff) as u8;
+    let b = ((color >> 16) & 0xff) as u8;
+    let hi = r.max(g).max(b);
+    let lo = r.min(g).min(b);
+    r >= 125 && g >= 125 && b >= 118 && (hi - lo) <= 22
+}
+
 /// A street-encoded vertex (street.rs `to_gpu`): the sRGB tint and the street
 /// class in the colour, the distance to the kerb line in the normal's w
 /// (/ 6.35 m, -127 none).
@@ -733,8 +765,12 @@ pub fn to_gpu_reach(m: &StructureMesh, tints: &Tints, lod: u8, bore: &dyn Fn([f6
             let i = i as usize;
             if remap[i] == u32::MAX {
                 remap[i] = verts.len() as u32;
+                let alpha = (m.colors[i] >> 24) as u8;
+                let is_concrete_deck = alpha == CONCRETE_DECK_PAVING_ALPHA
+                    || (band.is_none() && is_light_concrete_deck_rgb(m.colors[i]));
                 let (class, k) = match StructureClass::of(m.classes[i]) {
-                    Some(StructureClass::DeckSurface) if (m.colors[i] >> 24) as u8 == eo_structures::EAST_SPAN_PAVING_ALPHA => (sc::EAST_SPAN_ROAD, kerb[i]),
+                    Some(StructureClass::DeckSurface) if alpha == eo_structures::EAST_SPAN_PAVING_ALPHA => (sc::EAST_SPAN_ROAD, kerb[i]),
+                    Some(StructureClass::DeckSurface) if is_concrete_deck => (sc::CONCRETE_DECK, kerb[i]),
                     Some(StructureClass::DeckSurface) => (sc::ASPHALT, kerb[i]),
                     Some(StructureClass::Paint) => (sc::PAINT, -1.0),
                     // joints (steel armour) and downspouts: the paint object's
@@ -794,17 +830,18 @@ pub const TUNNEL_POOL_OVERLAP: f64 = 1.43;
 /// camera exposed for the street shows it, and the interior within reach of
 /// the exposure's adaptation). INFERRED (a mapping of the rig's scale, not a
 /// measurement).
-pub const TUNNEL_DAY_STOPS: f64 = 7.0;
-/// The even interreflection in a bore lined in light glazed tile (about 0.6
-/// reflectance over three quarters of its surface, the asphalt's 0.07-0.1 over
-/// the rest): the light it returns of the lamps' is about a third of the
-/// roadway's level. INFERRED (an even-room estimate, not a measurement).
-pub const BORE_BOUNCE: f64 = 0.35;
+pub const TUNNEL_DAY_STOPS: f64 = 6.45;
+/// The even interreflection in a bore lined in light glazed tile and concrete
+/// walls/soffits (about 0.6 reflectance over three quarters of its surface,
+/// the asphalt's 0.07-0.1 over the rest): warm sunlit portal & luminaire bounce
+/// lifting the underpass shade floor while preserving rich tunnel contrast.
+/// INFERRED (an even-room estimate, not a measurement).
+pub const BORE_BOUNCE: f64 = 0.48;
 /// The linear luminaire's diffuser luminance over the interior's roadway
 /// illuminance (cd/m2 per lux): an LED tunnel luminaire behind an opal cover,
-/// about 10,000 cd/m2 over the interior's 100 lux. INFERRED (no measured
-/// luminaire is sourced; of the order of lit LED panels).
-pub const LUMINAIRE_OVER_INTERIOR: f64 = 10_000.0 / TUNNEL_INTERIOR_LUX;
+/// about 13,500 cd/m2 over the interior's 100 lux so soffit fixtures read as
+/// crisp bright emitters in daytime and night underpass views. INFERRED.
+pub const LUMINAIRE_OVER_INTERIOR: f64 = 13_500.0 / TUNNEL_INTERIOR_LUX;
 /// Where the luminaire's image falls in the glaze (structures.wgsl
 /// `sx_tile`): across the bore from a wall to the crown (half the inside of
 /// a bore of two 3.66 m lanes and a 0.9 m walkway: `travel-lane-width-state-
@@ -2268,5 +2305,37 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn concrete_bridge_deck_routes_to_concrete_deck_class_without_affecting_asphalt() {
+        let tints = Tints { rgb: vec![[176, 170, 159]] };
+        let quad_for = |color: u32| {
+            let mut m = StructureMesh::default();
+            for (s, u) in [(0.0f32, -6.9f32), (0.0, 6.9), (12.8, 6.9), (12.8, -6.9)] {
+                m.positions.push([s, 8.0, u]);
+                m.normals.push([0.0, 1.0, 0.0]);
+                m.colors.push(color);
+                m.classes.push(StructureClass::DeckSurface as u8);
+                m.uv.push([s, u]);
+            }
+            m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            to_gpu(&m, &tints, 0)
+        };
+        // Fillmore Bridge unified light-warm concrete deck (`#92918a` + `CONCRETE_DECK_PAVING_ALPHA = 252`).
+        let alpha_concrete = u32::from_le_bytes([146, 145, 138, CONCRETE_DECK_PAVING_ALPHA]);
+        let g_alpha = quad_for(alpha_concrete);
+        assert!(g_alpha.vertices.iter().all(|v| (v.color >> 24) as u8 == sc::CONCRETE_DECK));
+        // Even with alpha 255, outdoor `#92918a` neutral light concrete routes to `CONCRETE_DECK`.
+        let rgb_concrete = u32::from_le_bytes([146, 145, 138, 255]);
+        let g_rgb = quad_for(rgb_concrete);
+        assert!(g_rgb.vertices.iter().all(|v| (v.color >> 24) as u8 == sc::CONCRETE_DECK));
+        // Shared-pavement asphalt (`SHARED_PAVEMENT_ALPHA = 253`) and standard dark roadway asphalt (`#3a3e44`) stay `ASPHALT`.
+        let shared_asphalt = u32::from_le_bytes([58, 62, 68, 253]);
+        let g_shared = quad_for(shared_asphalt);
+        assert!(g_shared.vertices.iter().all(|v| (v.color >> 24) as u8 == sc::ASPHALT));
+        let dark_asphalt = u32::from_le_bytes([58, 62, 68, 255]);
+        let g_asph = quad_for(dark_asphalt);
+        assert!(g_asph.vertices.iter().all(|v| (v.color >> 24) as u8 == sc::ASPHALT));
     }
 }

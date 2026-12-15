@@ -284,22 +284,63 @@ pub(crate) fn prop_draw_source() -> String {
 
 #[cfg(test)]
 fn prop_draw_source_with(prop_types: &str) -> String {
+    let draw = marker_select(&marker_select(&crate::props_yards::draw_wgsl(), "po", true), "pc", true);
     format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types,
-        signal_light_select(&crate::look::sf_select(&crate::props_yards::draw_wgsl())))
+        signal_light_select(&crate::look::sf_select(&draw)))
 }
 
-/// Lean split prop shader source (`opaque = true` for `prop-opaque`/`prop-opaque-fade`/`marine-glass`,
-/// `opaque = false` for `prop-cutout`/`prop-cutout-fade`). Strips opaque-only code (including
-/// `--signal-light` helpers, yards, chain-link, tactile pads, rocks) from cutout pipelines and
-/// cutout-only code (`--leaf-shapes`, `--tree-crowns`) from opaque pipelines.
-fn prop_draw_source_split(prop_types: &str, opaque: bool) -> String {
-    let draw = crate::look::sf_select(&crate::props_yards::draw_wgsl_split(opaque));
-    let draw = if opaque {
-        signal_light_select(&draw)
-    } else {
-        marker_select(&draw, "sl", false)
-    };
-    format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types, draw)
+/// Opaque prop shader (`prop-opaque`, `prop-opaque-fade`, `marine-glass`): keeps all opaque-only
+/// branches (`po:on+`, signal lights, `--aged-signs`, `--streetscape-look`, `--yard-detail`,
+/// `--underpass-dressing`) while stripping cutout-only foliage/crown/leaf-shape paths (`pc:on+`,
+/// `cr:on+`, `lsh:on+`) to preserve Apple Metal AGX compiler headroom.
+fn prop_opaque_source_with(prop_types: &str) -> String {
+    let chain = if eo_props::underpass::enabled() { eo_props::underpass::ChainLink::bundled().ok() } else { None };
+    let raw = crate::props_yards::draw_wgsl_with(
+        eo_props::yards::enabled(),
+        eo_props::yards::plants_enabled(),
+        eo_props::yards::wood_enabled(),
+        false, // crown cores render exclusively in prop-cutout
+        chain.as_ref(),
+        false, // survey leaf shapes render exclusively in prop-cutout
+    );
+    let draw = marker_select(&marker_select(&raw, "po", true), "pc", false);
+    format!(
+        "{}\n{}\n{}",
+        crate::look::props_city_base_source(),
+        prop_types,
+        signal_light_select(&crate::look::sf_select(&draw))
+    )
+}
+
+/// Lean alpha-cutout prop shader (`prop-cutout`, `prop-cutout-fade`): folds `SF_AGED_SIGNS = false`
+/// and `SF_STREETSCAPE_LOOK = false` and strips opaque-only branches (`po:on+` signal heads,
+/// luminaires, tactile pads, yards, chain-link, poles, hydrants, rocks, specimen bark; `sl:on+`
+/// signal optics) so `prop-cutout` compiles cleanly on Apple Metal even with full `--play-look
+/// --aged-signs --leaf-shapes`.
+fn prop_cutout_source_with(prop_types: &str) -> String {
+    let mut cut_features = crate::look::shader_features();
+    cut_features.street &= !(crate::look::AGED_SIGNS | crate::look::STREETSCAPE_LOOK);
+    crate::look::with_shader_features(cut_features, || {
+        let raw = crate::props_yards::draw_wgsl_with(
+            false, // rear-yard fences & items are opaque-only
+            false,
+            false,
+            eo_props::eztree::tree_crowns_enabled(),
+            None, // chain-link fabric & windscreen are opaque-only
+            eo_props::survey_models::leaf_shapes::enabled(),
+        );
+        let draw = marker_select(
+            &marker_select(&marker_select(&raw, "po", false), "pc", true),
+            "sl",
+            false,
+        );
+        format!(
+            "{}\n{}\n{}",
+            crate::look::props_city_base_source(),
+            prop_types,
+            crate::look::sf_select(&draw)
+        )
+    })
 }
 
 #[test]
@@ -452,6 +493,25 @@ fn aged_signs_and_streetscape_props_shaders_validate_on_and_off() {
         assert!(p.contains("const SF_AGED_SIGNS: bool = true;"));
         assert!(p.contains("fn pr_aged_sign_front"));
         validate_msl("props-streetscape-aged-full", &p);
+        let types = pr_types_src();
+        let op = prop_opaque_source_with(&types);
+        assert!(op.contains("const SF_AGED_SIGNS: bool = true;"));
+        assert!(op.contains("fn pr_aged_sign_front"));
+        assert!(op.contains("inst.model == PR_PARKING_METER"), "opaque props shader must include SFMTA parking meter cap tinting");
+        assert!(op.contains("fn prop_fs("));
+        assert!(!op.contains("fn pr_cut("), "opaque module strips cutout-only pr_cut");
+        assert!(!op.contains("fn prop_fs_cut("), "opaque module strips prop_fs_cut");
+        validate_msl("props-opaque-aged-full", &op);
+        let cu = prop_cutout_source_with(&types);
+        assert!(cu.contains("const SF_AGED_SIGNS: bool = false;"), "cutout folds SF_AGED_SIGNS = false");
+        assert!(cu.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "cutout folds SF_STREETSCAPE_LOOK = false");
+        assert!(!cu.contains("fn pr_aged_sign_front"), "cutout strips aged-sign helpers");
+        assert!(!cu.contains("inst.model == PR_PARKING_METER"), "cutout strips opaque parking meter cap tinting");
+        assert!(!cu.contains("fn pr_sl_vertex"), "cutout strips opaque signal-light vertex");
+        assert!(!cu.contains("fn pr_lamp_glass"), "cutout strips opaque lamp glass");
+        assert!(!cu.contains("fn prop_fs("), "cutout strips opaque entry point");
+        assert!(cu.contains("fn pr_cut(") && cu.contains("fn prop_fs_cut("), "cutout keeps cutout entry points");
+        validate_msl("props-cutout-aged-full", &cu);
         validate_msl("leaf-streetscape-aged-full", &leaf_pbr_source());
         for (lbl, cls) in [
             ("street", CITY_STREET),
@@ -553,8 +613,28 @@ fn leaf_shapes_prop_pipelines_build_on_the_gpu() {
     eo_props::survey_models::set_leaf_geometry(true);
     eo_props::survey_models::set_botanical_box(true);
     eo_props::survey_models::set_box_growth(true);
-    // on first (the one in question), then off: the same build without the leaves
-    for on in [true, false] {
+    // on first (the one in question), then off: the same build without the leaves;
+    // also verify full `--play-look --aged-signs --streetscape-look --photoreal --photo-tonemap`
+    // builds prop-opaque, prop-cutout, and prop-cutout-fade on Apple Metal with zero XPC errors.
+    let play_aged = ShaderFeatures {
+        street_pbr: true,
+        street: crate::look::AGED_SIGNS | crate::look::STREETSCAPE_LOOK | crate::look::REAL_PAVING,
+        photoreal: true,
+        photo_tonemap: true,
+        source_lighting: true,
+        surface_lighting: true,
+        continuous_surfaces: true,
+        global_patina: true,
+        ms_ggx: true,
+        ..play
+    };
+    for (label, features, on, aged) in [
+        ("leaf-on-aged-on", play_aged, true, true),
+        ("leaf-on", play, true, false),
+        ("leaf-off", play, false, false),
+    ] {
+        crate::look::set_shader_features(features);
+        set_aged_signs(aged);
         eo_props::survey_models::leaf_shapes::set(on);
         assert_eq!(eo_props::survey_models::leaf_shapes::enabled(), on);
         assert_eq!(prop_draw_source().contains("fn pr_lsh_draw("), on);
@@ -564,12 +644,13 @@ fn leaf_shapes_prop_pipelines_build_on_the_gpu() {
         let built = PropsGpu::new(&r.props_init(&ctx), &lib);
         ctx.device.poll(wgpu::PollType::wait_indefinitely()).ok();
         let errors = [pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
-        eprintln!("leaf shapes gpu: switch {on}: every prop pipeline built in {:.1} s", t.elapsed().as_secs_f64());
-        assert!(built.is_ok(), "switch {on}: {:?}", built.err());
+        eprintln!("leaf shapes gpu: {label} (leaf={on}, aged={aged}): every prop pipeline built in {:.1} s", t.elapsed().as_secs_f64());
+        assert!(built.is_ok(), "{label}: {:?}", built.err());
         for e in errors.into_iter().flatten() {
-            panic!("switch {on}: GPU error building the prop pipelines: {e}");
+            panic!("{label}: GPU error building the prop pipelines: {e}");
         }
     }
+    set_aged_signs(false);
     eo_props::survey_models::leaf_shapes::set(false);
 }
 
@@ -1421,10 +1502,16 @@ pub(crate) fn leaf_pbr_source() -> String {
 }
 
 pub(crate) fn leaf_pbr_source_for(diag: u32) -> String {
-    let leaf = marker_select(crate::wgsl!("props_leaf_pbr.wgsl"), "ld", diag != 0);
-    let leaf = if diag != 0 { format!("// generated by props.rs leaf_pbr_source (`--leaf-diag {diag}`)\nconst LP_DIAG: u32 = {diag}u;\n{leaf}") } else { leaf };
-    let draw = format!("{}\n{}", crate::props_yards::draw_wgsl(), leaf);
-    format!("{}\n{}\n{}", crate::look::props_city_base_source(), pr_types_src(), signal_light_select(&crate::look::sf_select(&draw)))
+    let mut leaf_features = crate::look::shader_features();
+    leaf_features.street &= !(crate::look::AGED_SIGNS | crate::look::STREETSCAPE_LOOK);
+    crate::look::with_shader_features(leaf_features, || {
+        let leaf = marker_select(crate::wgsl!("props_leaf_pbr.wgsl"), "ld", diag != 0);
+        let leaf = if diag != 0 { format!("// generated by props.rs leaf_pbr_source (`--leaf-diag {diag}`)\nconst LP_DIAG: u32 = {diag}u;\n{leaf}") } else { leaf };
+        let raw = crate::props_yards::draw_wgsl_with(false, false, false, false, None, false);
+        let stripped = marker_select(&marker_select(&marker_select(&raw, "po", false), "pc", false), "sl", false);
+        let draw = format!("{stripped}\n{leaf}");
+        format!("{}\n{}\n{}", crate::look::props_city_base_source(), pr_types_src(), crate::look::sf_select(&draw))
+    })
 }
 
 /// (`--signal-light`) The occlusion pass's constants (look.rs `ao_shader_source`): the marked
@@ -2383,10 +2470,14 @@ impl PropsGpu {
             cc0_layers: empty("prop-cc0-layers-stand-in", 64, U::STORAGE),
         };
         let draw_bg = draw_parts.bind_with_decals(d, "prop-draw-bg", None);
-        let opaque_src = prop_draw_source_split(&prop_types, true);
-        let cutout_src = prop_draw_source_split(&prop_types, false);
+        // Split opaque and alpha-cutout prop pipelines into dedicated shader modules: opaque keeps
+        // signal optics, `--aged-signs`, yards, chain-link, and street furniture while stripping
+        // cutout-only foliage/crown/leaf-shape paths; cutout strips all opaque-only branches and
+        // folds `SF_AGED_SIGNS = false` so Apple Metal's AGX compiler stays well within IR limits.
+        let opaque_src = prop_opaque_source_with(&prop_types);
         let opaque_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_opaque.wgsl"), source: wgpu::ShaderSource::Wgsl(opaque_src.as_str().into()) });
-        let cutout_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_cutout.wgsl"), source: wgpu::ShaderSource::Wgsl(cutout_src.into()) });
+        let cutout_src = prop_cutout_source_with(&prop_types);
+        let cutout_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_cutout.wgsl"), source: wgpu::ShaderSource::Wgsl(cutout_src.as_str().into()) });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("prop-draw-layout"),
             bind_group_layouts: &[Some(&draw_bgl), Some(&pi.main_bgl), Some(&data_bgl)],
@@ -2445,7 +2536,11 @@ impl PropsGpu {
         if crate::perf_log::tag_on(crate::perf_log::Tag::Shader) {
             crate::perf_log::log_shader("prop-opaque", &opaque_src, prop_t0.elapsed().as_secs_f64() * 1e3);
         }
+        let cut_t0 = std::time::Instant::now();
         let cutout = make_in(&cutout_mod, "prop-cutout", "prop_fs_cut", false);
+        if crate::perf_log::tag_on(crate::perf_log::Tag::Shader) {
+            crate::perf_log::log_shader("prop-cutout", &cutout_src, cut_t0.elapsed().as_secs_f64() * 1e3);
+        }
         let opaque_fade = make_in(&opaque_mod, "prop-opaque-fade", "prop_fs_fade", false);
         let cutout_fade = make_in(&cutout_mod, "prop-cutout-fade", "prop_fs_cut_fade", false);
         // (`--leaf-pbr`) the leaf pipeline and its fade pair, in a module of their own

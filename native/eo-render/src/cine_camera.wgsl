@@ -85,6 +85,17 @@ fn cam_meter_weight(uv: vec2<f32>) -> f32 {
     return v * h;
 }
 
+/// (`--anamorphic-lens`) Chroma-aware point-source luminance: neutral sunlit concrete,
+/// walls, and skies (`sat < 0.32`) keep exact Rec.709 luminance (zero false triggers),
+/// while saturated ruby brake lights and warm amber lamps recover their optical red-channel peak.
+fn cam_anam_luma(rgb: vec3<f32>) -> f32 {
+    let y = lk_luma(rgb);
+    let mx = max(rgb.r, max(rgb.g, rgb.b));
+    let mn = min(rgb.r, min(rgb.g, rgb.b));
+    let sat = (mx - mn) / max(mx, 1e-5);
+    return max(y, mx * mix(0.42, 0.78, smoothstep(0.32, 0.74, sat)));
+}
+
 fn cam_columns(dims: vec2<u32>) -> vec2<u32> {
     return (dims + vec2<u32>(CAM_CELL_PX - 1u)) / CAM_CELL_PX;
 }
@@ -113,8 +124,9 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     }
     workgroupBarrier();
     let dims = textureDimensions(cam_src);
-    // (`--lens-flare`) the block's mean exposed luminance at the last frame's exposure.
+    // (`--lens-flare` / `--anamorphic-lens`) the block's mean and (when anamorphic) peak exposed luminance.
     var blk = 0.0;
+    var blk_peak = 0.0;
     let p0 = wid.xy * CAM_CELL_PX + lid.xy * 4u;
     if (all(p0 < dims)) {
         // the block's mean: four bilinear taps, each the mean of 2 x 2 pixels.
@@ -127,6 +139,19 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
         let c = t0.rgb + t1.rgb + t2.rgb + t3.rgb;
         let y = lk_luma(max(c * 0.25, vec3<f32>(0.0))) * look.key.w;
         blk = select(0.0, y * cam_state.gain, y == y);
+        if (SF_CAM_ANAMORPHIC) {
+            let e_tap = look.key.w * cam_state.gain;
+            let r0 = max(t0.rgb, vec3<f32>(0.0));
+            let r1 = max(t1.rgb, vec3<f32>(0.0));
+            let r2 = max(t2.rgb, vec3<f32>(0.0));
+            let r3 = max(t3.rgb, vec3<f32>(0.0));
+            let p0_y = cam_anam_luma(r0);
+            let p1_y = cam_anam_luma(r1);
+            let p2_y = cam_anam_luma(r2);
+            let p3_y = cam_anam_luma(r3);
+            let pm = max(max(p0_y, p1_y), max(p2_y, p3_y)) * e_tap;
+            blk_peak = select(0.0, pm, pm == pm);
+        }
         let l = log2(max(y, 1e-12));
         if (l == l) {
             let uv = (b + vec2<f32>(2.0)) * inv;
@@ -269,12 +294,14 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     // (`--lens-flare` / `--anamorphic-lens` / `--adapt-glare`) the cell's point source: its brightest block over the threshold, the
     // first thread holding it refines and tests it.
     if (SF_CAM_FLARE || SF_CAM_ANAMORPHIC || SF_CAM_ADAPT_GLARE) {
-        if (blk > CAM_FLARE_DETECT) {
-            atomicMax(&wg_star, bitcast<u32>(blk));
+        let star_score = select(blk, max(blk, blk_peak), SF_CAM_ANAMORPHIC);
+        let star_thresh = select(CAM_FLARE_DETECT, ANAM_DETECT_PEAK, SF_CAM_ANAMORPHIC);
+        if (star_score > star_thresh) {
+            atomicMax(&wg_star, bitcast<u32>(star_score));
         }
         workgroupBarrier();
         let top = atomicLoad(&wg_star);
-        if (top != 0u && bitcast<u32>(blk) == top) {
+        if (top != 0u && bitcast<u32>(star_score) == top) {
             atomicMin(&wg_star_li, li);
         }
         workgroupBarrier();
@@ -284,17 +311,15 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     }
 }
 
-/// (`--lens-flare`) a cell's point source from its brightest block `p0`: the block's
+/// (`--lens-flare` / `--anamorphic-lens`) a cell's point source from its brightest block `p0`: the block's
 /// brightest pixel, kept only if no pixel within 5 px is brighter (an equal one only
 /// in a cell further along: one cell keeps a flat core), it stands `CAM_FLARE_POINT`
 /// over the mean of a ring `CAM_FLARE_RING_PX` round it (a lamp or its globe, not a
 /// lit window), or `CAM_FLARE_ORB` x that over a ring twice as wide (a near lamp's
-/// globe inside its own glow), and it is not on the sun's disc (its own glare draws
-/// the sun's); its flux (the 11 x 11 pixels' exposed luminance over
-/// `CAM_FLARE_FLUX_FLOOR`, logarithmic past `CAM_FLARE_FLUX_CAP`) sets its spikes'
-/// intensity and the length they are drawn to (a 1/r^2 spike's visible length: the
-/// square root of the flux, within `CAM_FLARE_SPIKE_MIN_PX` .. `_MAX_PX`; under the
-/// floor nothing is drawn); appended with its colour.
+/// globe inside its own glow), or (under `--anamorphic-lens`) exceeds `ANAM_PIXEL_PEAK`
+/// with high local peak-to-surround contrast (`ANAM_CONTRAST_MIN`, rejecting flat sunlit
+/// concrete/sky while capturing headlights, ruby brake lights, tunnel luminaires, and
+/// crisp chrome/glass glints); and it is not on the sun's disc.
 fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
     let e = look.key.w * cam_state.gain;
     let di = dims - vec2<i32>(1);
@@ -305,13 +330,15 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
         if (any(q > di)) {
             continue;
         }
-        let l = lk_luma(max(textureLoad(cam_src, q, 0).rgb, vec3<f32>(0.0))) * e;
+        let rgb = max(textureLoad(cam_src, q, 0).rgb, vec3<f32>(0.0));
+        let l_raw = select(lk_luma(rgb), cam_anam_luma(rgb), SF_CAM_ANAMORPHIC);
+        let l = l_raw * e;
         if (l > best) {
             best = l;
             bp = q;
         }
     }
-    if (!(best > 0.0)) {
+    if (!(best > select(0.0, ANAM_PIXEL_PEAK, SF_CAM_ANAMORPHIC))) {
         return;
     }
     let px = f32(dims.y) / 1080.0;
@@ -325,18 +352,33 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
         }
     }
     // a point: its ring's mean well under it (or, a globe in its glow, the wider ring's well
-    // under that).
+    // under that). Skip out-of-frame ring samples instead of clamping them onto a border-edge
+    // luminaire core (e.g. streetlamps near the top edge of the frame).
     var ring = 0.0;
+    var ring_n = 0.0;
     var ring2 = 0.0;
+    var ring2_n = 0.0;
     for (var k = 0; k < 16; k = k + 1) {
         let a = f32(k) * 0.3926991;
         let dir = vec2<f32>(cos(a), sin(a)) * CAM_FLARE_RING_PX * px;
-        let q = clamp(bp + vec2<i32>(round(dir)), vec2<i32>(0), di);
-        ring = ring + lk_luma(max(textureLoad(cam_src, q, 0).rgb, vec3<f32>(0.0)));
-        let q2 = clamp(bp + vec2<i32>(round(2.0 * dir)), vec2<i32>(0), di);
-        ring2 = ring2 + lk_luma(max(textureLoad(cam_src, q2, 0).rgb, vec3<f32>(0.0)));
+        let p1 = bp + vec2<i32>(round(dir));
+        if (all(p1 >= vec2<i32>(0)) && all(p1 <= di)) {
+            ring = ring + lk_luma(max(textureLoad(cam_src, p1, 0).rgb, vec3<f32>(0.0)));
+            ring_n = ring_n + 1.0;
+        }
+        let p2 = bp + vec2<i32>(round(2.0 * dir));
+        if (all(p2 >= vec2<i32>(0)) && all(p2 <= di)) {
+            ring2 = ring2 + lk_luma(max(textureLoad(cam_src, p2, 0).rgb, vec3<f32>(0.0)));
+            ring2_n = ring2_n + 1.0;
+        }
     }
-    if (!(best >= CAM_FLARE_POINT * ring * e / 16.0) && !(best >= CAM_FLARE_ORB * CAM_FLARE_POINT * ring2 * e / 16.0)) {
+    let ring_m = ring * e / max(ring_n, 1.0);
+    let ring2_m = ring2 * e / max(ring2_n, 1.0);
+    let anam_surr = min(ring_m, ring2_m);
+    let std_point = (best >= CAM_FLARE_POINT * ring_m) || (best >= CAM_FLARE_ORB * CAM_FLARE_POINT * ring2_m);
+    let anam_contrast = best / max(anam_surr, 0.35);
+    let anam_point = SF_CAM_ANAMORPHIC && (anam_contrast >= ANAM_CONTRAST_MIN);
+    if (!std_point && !anam_point) {
         return;
     }
     let cell = vec2<i32>(i32(CAM_CELL_PX));
@@ -346,6 +388,9 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
 // sf:ANAMORPHIC_FLARE+
     var centre_weight = 0.0;
     var moment = vec2<f32>(0.0);
+// sf:ANAMORPHIC_FLARE-
+    var anam_cw = 0.0;
+    var anam_moment = vec2<f32>(0.0);
 // sf:end
     var col = vec3<f32>(0.0);
     for (var k = 0; k < 121; k = k + 1) {
@@ -354,7 +399,7 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
             continue;
         }
         let c = max(textureLoad(cam_src, q, 0).rgb, vec3<f32>(0.0)) * e;
-        let l = lk_luma(c);
+        let l = select(lk_luma(c), cam_anam_luma(c), SF_CAM_ANAMORPHIC);
         if (!(l == l)) {
             continue;
         }
@@ -371,6 +416,13 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
         let weight = over / (1.0 + 0.16 * dot(offset, offset));
         moment += offset * weight;
         centre_weight += weight;
+// sf:ANAMORPHIC_FLARE-
+        if (SF_CAM_ANAMORPHIC) {
+            let offset_a = vec2<f32>(q - bp);
+            let weight_a = over / (1.0 + 0.16 * dot(offset_a, offset_a));
+            anam_moment = anam_moment + offset_a * weight_a;
+            anam_cw = anam_cw + weight_a;
+        }
 // sf:end
         col = col + c * (over / max(l, 1e-6));
     }
@@ -385,12 +437,25 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
     let spread = smoothstep(7.0, 50.0, area);
     let day = smoothstep(-0.06, 0.20, look.sun.y);
     // Sun glitter lights up both rings around a peak, unlike a
-    // point light. Feed that energy to ordinary bloom alone when
-    // the darker of the two surrounds already exceeds diffuse white.
+    // point light. Under `--anamorphic-lens`, preserve high-contrast compact glints
+    // off car chrome/glass while still suppressing broad low-contrast glare patches.
     let surround = min(ring, ring2) * (e / 16.0);
     let isolated = 1.0 - smoothstep(0.28, 1.0, surround);
-    flux *= mix(1.0, 0.33 * isolated, day) * (1.0 - 0.86 * spread);
+    let day_keep = select(0.33 * isolated, mix(0.33 * isolated, 1.0, smoothstep(ANAM_CONTRAST_MIN, ANAM_CONTRAST_MIN * 2.4, anam_contrast)), SF_CAM_ANAMORPHIC);
+    flux *= mix(1.0, day_keep, day) * (1.0 - 0.86 * spread);
     if (flux <= 0.0) { return; }
+// sf:ANAMORPHIC_FLARE-
+    if (SF_CAM_ANAMORPHIC) {
+        // Gate broad flat bright patches (e.g. sunlit facades, sky edges) by peak-normalized
+        // area and local peak-to-surround contrast so only compact point emitters & crisp glints streak.
+        let area_a = flux / max(best - CAM_FLARE_FLUX_FLOOR, 1e-5);
+        let spread_a = smoothstep(14.0, 58.0, area_a);
+        let contrast_k = smoothstep(ANAM_CONTRAST_MIN * 0.85, ANAM_CONTRAST_MIN * 1.9, anam_contrast);
+        flux = flux * (1.0 - 0.85 * spread_a) * mix(0.35, 1.0, contrast_k);
+        if (flux <= 0.0) {
+            return;
+        }
+    }
 // sf:end
     let fc = select(flux, CAM_FLARE_FLUX_CAP * (1.0 + log(flux / CAM_FLARE_FLUX_CAP)), flux > CAM_FLARE_FLUX_CAP);
     let a = CAM_FLARE_SPIKE.x * fc;
@@ -400,15 +465,21 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
     // drawn out to where the longest (red) spike falls under `CAM_FLARE_SPIKE.w`; a source
     // whose spikes would be shorter than the floor draws none.
     let len0 = CAM_FLARE_SPIKE.z * (pow(a / CAM_FLARE_SPIKE.w, 1.0 / CAM_FLARE_SPIKE.y) - 1.0) * CAM_FLARE_DISPERSION.x;
-    if (len0 < CAM_FLARE_SPIKE_MIN_PX) {
+    let min_px = select(CAM_FLARE_SPIKE_MIN_PX, ANAM_SPIKE_MIN_PX, SF_CAM_ANAMORPHIC);
+    if (len0 < min_px) {
         return;
     }
     let len = min(len0, CAM_FLARE_SPIKE_MAX_PX) * px;
     var centre = vec2<f32>(bp) + 0.5;
 // sf:ANAMORPHIC_FLARE+
     centre += moment / max(centre_weight, 1e-6);
+// sf:ANAMORPHIC_FLARE-
+    if (SF_CAM_ANAMORPHIC) {
+        centre = centre + anam_moment / max(anam_cw, 1e-6);
+    }
 // sf:end
-    cam_star_push(vec4<f32>(centre, a, len), vec4<f32>(col / max(lk_luma(col), 1e-6), 0.0));
+    let col_den = select(lk_luma(col), cam_anam_luma(col), SF_CAM_ANAMORPHIC);
+    cam_star_push(vec4<f32>(centre, a, len), vec4<f32>(col / max(col_den, 1e-6), 0.0));
 }
 
 var<workgroup> wa_cum: array<f32, CAM_HIST_BINS>;

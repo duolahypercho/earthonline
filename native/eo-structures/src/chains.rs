@@ -130,11 +130,14 @@ pub(crate) fn gather(streets: &StreetWorld, roads: &HashMap<String, RoadTags>, l
             continue;
         };
         let points = dedupe_points(&seg.points);
-        let half = if seg.width.is_finite() && seg.width > 0.2 {
+        let mut half = if seg.width.is_finite() && seg.width > 0.2 {
             seg.width / 2.0
         } else {
             seg.lane_layout.as_ref().map(|l| l.iter().map(|x| x.width).sum::<f64>() / 2.0).unwrap_or(0.0)
         };
+        if crate::fillmore_bridge::active() && crate::fillmore_bridge::is_fillmore_bridge_way(&way) {
+            half = crate::fillmore_bridge::DECK_HALF_W * eo_data::groundscale::scale();
+        }
         if points.len() < 2 || half <= 0.1 || arc_table(&points).last().copied().unwrap_or(0.0) < 1e-3 {
             g.degenerate += 1;
             continue;

@@ -606,6 +606,7 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     plan.extra.insert("streetReturnEdges".into(), json!(returns));
     plan.id = rec.id.clone();
     let chinatown = crate::chinatown_enabled();
+    let fg_custom = crate::fillmore_geary_buildings::enabled() && crate::fillmore_geary_buildings::is_corridor_building(&plan.id);
     let fen = if garage {
         vec![]
     } else {
@@ -613,7 +614,7 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
         if chinatown {
             crate::grant_fronts::add(&mut plan, &frame);
         }
-        if !pavilion {
+        if !pavilion && !fg_custom {
             crate::roof_plant::add(&mut plan, &frame, &c);
         }
         fenestrate_blind_walls(&mut plan, &frame, &world.occlusion, self_id, c.height)
@@ -626,6 +627,9 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
         crate::old_st_mary::apply(&mut plan, &frame);
         crate::portsmouth::add(&mut plan, &frame);
         crate::grant_shops::add(&mut plan, &frame);
+    }
+    if fg_custom {
+        crate::fillmore_geary_buildings::apply(&mut plan, &frame);
     }
     Some(Planned { classified: c, frame, front, street_returns, spec: spec0, plan })
 }
@@ -789,7 +793,8 @@ pub fn drawn_materials(planned: &Planned, rung: u32) -> DrawnMaterials {
     }
     // the Presidio and GGNRA rule (presidio.rs): off-white paint, red tile on the low roofs
     let tiled = crate::presidio::apply(c.presidio, &plan.id, c.archetype, c.storeys, c.seed, &mut materials, &mut tints);
-    let skip = skip || tiled;
+    let fg_authored = crate::fillmore_geary_buildings::is_authored_plan(plan);
+    let skip = skip || tiled || fg_authored;
     let mut finish = None;
     if !skip {
         if let Some(id) = roof_finish_id_for(c.archetype, c.seed) {
@@ -802,8 +807,10 @@ pub fn drawn_materials(planned: &Planned, rung: u32) -> DrawnMaterials {
         }
     }
     // the roof colour measured from aerial imagery, when a table is installed (none: as before).
-    if let Some(m) = eo_data::roof_colours::table().and_then(|t| t.get(plan.id.strip_prefix("sf-building-").unwrap_or(&plan.id))) {
-        crate::roof_measured::apply(&mut materials, &mut tints, &m, !skip && finish.is_some());
+    if !fg_authored {
+        if let Some(m) = eo_data::roof_colours::table().and_then(|t| t.get(plan.id.strip_prefix("sf-building-").unwrap_or(&plan.id))) {
+            crate::roof_measured::apply(&mut materials, &mut tints, &m, !skip && finish.is_some());
+        }
     }
     DrawnMaterials { materials, tints, roof_finish: finish }
 }

@@ -523,6 +523,141 @@ pub fn pick_kind(roll: f64) -> u8 {
     (TRAFFIC_KIND_MIX.len() - 1) as u8
 }
 
+/// Transit-arterial vehicle mixes for major SF Muni bus corridors (vs default 2% bus citywide):
+/// - Route 22 Fillmore St & Route 38/38R Geary Blvd surface frontage/local stops (`tertiary`):
+///   sedan 82%, taxi 2%, truck 6%, bus 10% (in real SF, Muni 38/38R exits the Geary expressway
+///   trench onto the surface frontage lanes to serve the Fillmore St transfer stops).
+/// - Depressed Geary Blvd expressway (`primary`): keeps default 2% bus share so through-traffic
+///   cars dominate the underpass bore as surveyed.
+const FILLMORE_BUS_CORRIDOR_KIND_MIX: [f64; 4] = [0.82, 0.02, 0.06, 0.10];
+const GEARY_FRONTAGE_BUS_KIND_MIX: [f64; 4] = [0.82, 0.02, 0.06, 0.10];
+
+/// Surveyed 1:1 SF Muni arterial bus corridor centerlines (`[start_xz, end_xz]`):
+/// Geary Blvd (38/38R, Gough/Laguna -> Fillmore -> Masonic -> Presidio) and Fillmore St (22).
+const GEARY_BUS_CORRIDOR_SEGS: [([f64; 2], [f64; 2]); 2] = [
+    ([-520.0, -810.0], [-1500.0, -654.5]),
+    ([-1500.0, -654.5], [-2200.0, -514.0]),
+];
+const FILLMORE_BUS_CORRIDOR_SEG: ([f64; 2], [f64; 2]) = ([-1285.0, -1290.0], [-1085.0, -45.0]);
+
+#[inline]
+fn lane_aligns_corridor(
+    mid_raw: [f64; 2],
+    dir: [f64; 2],
+    seg: ([f64; 2], [f64; 2]),
+    max_perp_m: f64,
+    min_align: f64,
+) -> bool {
+    let (a, b) = seg;
+    let sdx = b[0] - a[0];
+    let sdz = b[1] - a[1];
+    let sl = sdx.hypot(sdz);
+    if sl <= 1e-6 {
+        return false;
+    }
+    let sux = sdx / sl;
+    let suz = sdz / sl;
+    let vx = mid_raw[0] - a[0];
+    let vz = mid_raw[1] - a[1];
+    let along = vx * sux + vz * suz;
+    if along < -5.0 || along > sl + 5.0 {
+        return false;
+    }
+    let perp = (vx * -suz + vz * sux).abs();
+    let align = (dir[0] * sux + dir[1] * suz).abs();
+    perp <= max_perp_m && align >= min_align
+}
+
+/// Returns the corridor-specific Muni transit mix when `lane` lies along a surveyed SF Muni
+/// arterial bus corridor (Geary Boulevard 38/38R -> 5% bus, Fillmore Street 22 -> 10% bus)
+/// and physically accepts buses. Leaves all other SF streets and synthetic test networks unchanged.
+fn muni_transit_corridor_mix(lane: &Lane) -> Option<&'static [f64; 4]> {
+    if lane.pts.len() < 2
+        || !lane.allows_vehicle(
+            crate::output::KIND_BUS,
+            PRESENTED_LENGTH[3] as f64,
+            PRESENTED_WIDTH[3] as f64,
+        )
+    {
+        return None;
+    }
+    let is_geary_class = matches!(
+        lane.highway.as_str(),
+        "primary" | "secondary" | "tertiary" | "primary_link" | "secondary_link"
+    );
+    let is_fillmore_class = is_geary_class || lane.highway == "residential";
+    if !is_fillmore_class {
+        return None;
+    }
+    let inv_s = 1.0 / eo_data::groundscale::scale().max(0.5);
+    let n = lane.pts.len() as f64;
+    let (mut sx, mut sz) = (0.0, 0.0);
+    for p in &lane.pts {
+        sx += p[0];
+        sz += p[1];
+    }
+    let mid_raw = [(sx / n) * inv_s, (sz / n) * inv_s];
+    let first = lane.pts[0];
+    let last = *lane.pts.last().unwrap();
+    let dx = last[0] - first[0];
+    let dz = last[1] - first[1];
+    let len = dx.hypot(dz);
+    if len <= 1e-3 {
+        return None;
+    }
+    let dir = [dx / len, dz / len];
+
+    if is_geary_class
+        && lane.highway != "primary"
+        && GEARY_BUS_CORRIDOR_SEGS
+            .iter()
+            .any(|&seg| lane_aligns_corridor(mid_raw, dir, seg, 24.0, 0.93))
+    {
+        return Some(&GEARY_FRONTAGE_BUS_KIND_MIX);
+    }
+    if lane_aligns_corridor(mid_raw, dir, FILLMORE_BUS_CORRIDOR_SEG, 13.0, 0.94) {
+        return Some(&FILLMORE_BUS_CORRIDOR_KIND_MIX);
+    }
+    None
+}
+
+/// True when `lane` lies along a surveyed SF Muni bus arterial corridor
+/// (Geary Boulevard 38/38R or Fillmore Street 22) and physically accepts buses.
+/// Leaves all other SF streets and synthetic test networks completely unchanged.
+#[cfg(test)]
+pub(crate) fn is_muni_transit_corridor_lane(lane: &Lane) -> bool {
+    muni_transit_corridor_mix(lane).is_some()
+}
+
+/// Select a traffic vehicle kind for `lane` from uniform `roll` in `[0, 1)`.
+/// Dedicated `LaneRole::BusOnly` transit lanes (e.g. Geary Rapid `38/38R` red lanes
+/// and Fillmore `22` bus-only boarding lanes) spawn `KIND_BUS` directly; mixed Muni
+/// arterial corridors use `GEARY_FRONTAGE_BUS_KIND_MIX` / `FILLMORE_BUS_CORRIDOR_KIND_MIX`
+/// (10% Muni bus); all other SF streets use exact default `pick_kind(roll)`.
+pub(crate) fn pick_kind_for_lane(lane: &Lane, roll: f64) -> u8 {
+    if (lane.role == geom::LaneRole::BusOnly
+        || crate::stalls::is_fillmore_geary_north_red_bus_lane(&lane.pts))
+        && lane.allows_vehicle(
+            crate::output::KIND_BUS,
+            PRESENTED_LENGTH[3] as f64,
+            PRESENTED_WIDTH[3] as f64,
+        )
+    {
+        return crate::output::KIND_BUS as u8;
+    }
+    if let Some(mix) = muni_transit_corridor_mix(lane) {
+        let mut c = 0.0;
+        for (i, share) in mix.iter().enumerate() {
+            c += share;
+            if roll < c {
+                return i as u8;
+            }
+        }
+        return (mix.len() - 1) as u8;
+    }
+    pick_kind(roll)
+}
+
 /// `crossLookahead(speed)`.
 #[inline]
 fn cross_lookahead(speed: f64) -> f64 {
@@ -1123,7 +1258,7 @@ impl Fleet {
         let id = self.next_id; // was `self.cars.len()`, the same number while no car is handed off
         let first = lanes[(rng.next_f64() * lanes.len() as f64) as usize];
         let _paint = rng.next_f64();
-        let kind = pick_kind(rng.next_f64());
+        let kind = pick_kind_for_lane(&net.lanes[first as usize], rng.next_f64());
         let (len, wid) = model_dimensions(net, seed_int, id, kind);
         let any_non_terminus = lanes.iter().any(|&l| !net.lanes[l as usize].terminus);
         let any_non_twltl = lanes.iter().any(|&l| net.lanes[l as usize].role != geom::LaneRole::TwoWayLeftTurn);
@@ -6051,5 +6186,234 @@ mod level_tests {
         assert!(fleet.cross_gap[0].is_infinite());
         fleet.act(&ctx, FIXED_STEP_S, &mut rng, 2);
         assert!(fleet.cars[0].arc > start);
+    }
+}
+
+#[cfg(test)]
+mod transit_corridor_tests {
+    use super::*;
+    use crate::network::{LaneBuild, NetworkBuild};
+    use crate::standards::{SignalTiming, Standards};
+
+    fn make_lane(key: &str, highway: &str, role: geom::LaneRole, raw_pts: [[f64; 2]; 2], level: i8) -> Network {
+        let pts: Vec<P2> = raw_pts.into_iter().map(eo_data::groundscale::plan).collect();
+        let standards = Standards::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+        let mut net = Network::new(SignalTiming::from_standards(&standards).unwrap());
+        net.add(NetworkBuild {
+            lanes: vec![LaneBuild {
+                key: key.into(),
+                segment: key.into(),
+                street: key.into(),
+                highway: highway.into(),
+                role,
+                painted_through_mapped: false,
+                width: 3.4,
+                start_node: pts[0],
+                end_node: pts[1],
+                points: pts,
+                max_speed: 13.4,
+                control: ControlKind::None,
+                outgoing: None,
+                legal: None,
+                tile: None,
+                level,
+            }],
+            ..Default::default()
+        });
+        net
+    }
+
+    #[test]
+    fn geary_and_fillmore_lanes_boost_muni_bus_share_deterministically() {
+        let fillmore_bridge = make_lane(
+            "n254466689:0-forward-1",
+            "tertiary",
+            geom::LaneRole::Through,
+            [[-1188.4, -687.5], [-1193.7, -721.3]],
+            1,
+        );
+        let geary_eb = make_lane(
+            "n398846303:0-forward-1",
+            "primary",
+            geom::LaneRole::Through,
+            [[-1202.8, -695.4], [-1177.4, -699.4]],
+            0,
+        );
+        let geary_wb_frontage = make_lane(
+            "n254466692:0-forward-1",
+            "tertiary",
+            geom::LaneRole::Through,
+            [[-1193.7, -721.3], [-1338.6, -697.9]],
+            0,
+        );
+
+        for (label, net, expected_buses) in [
+            ("fillmore_bridge", &fillmore_bridge, 100usize),
+            ("geary_wb_frontage", &geary_wb_frontage, 100usize),
+        ] {
+            let lane = &net.lanes[0];
+            assert!(is_muni_transit_corridor_lane(lane), "{label} must qualify as Muni transit corridor");
+            let mut buses = 0usize;
+            let samples = 1000usize;
+            for k in 0..samples {
+                let roll = (k as f64 + 0.5) / samples as f64;
+                if u16::from(pick_kind_for_lane(lane, roll)) == crate::output::KIND_BUS {
+                    buses += 1;
+                }
+            }
+            assert_eq!(
+                buses, expected_buses,
+                "{label}: expected {expected_buses}/1000 Muni bus share, got {buses}"
+            );
+        }
+        // Depressed Geary expressway (`primary`) keeps the standard 2% bus share (38/38R serves the surface frontages).
+        assert!(!is_muni_transit_corridor_lane(&geary_eb.lanes[0]));
+
+        // Dedicated BusOnly lanes (e.g. North Geary Rapid terracotta-red 38/38R bus lane & Fillmore Bridge
+        // outer Muni 22 boarding lanes) always spawn KIND_BUS deterministically.
+        let geary_red_bus_lane = make_lane(
+            "n84733312:0-forward-bus",
+            "tertiary",
+            geom::LaneRole::BusOnly,
+            [[-1048.0, -743.0], [-1193.7, -721.3]],
+            0,
+        );
+        let fillmore_outer_bus_lane = make_lane(
+            "n254466689:0-forward-bus",
+            "tertiary",
+            geom::LaneRole::BusOnly,
+            [[-1182.0, -688.5], [-1187.3, -722.3]],
+            1,
+        );
+        for (label, net) in [
+            ("geary_red_bus_lane", &geary_red_bus_lane),
+            ("fillmore_outer_bus_lane", &fillmore_outer_bus_lane),
+        ] {
+            let lane = &net.lanes[0];
+            for k in 0..20 {
+                let roll = (k as f64 + 0.5) / 20.0;
+                assert_eq!(
+                    u16::from(pick_kind_for_lane(lane, roll)),
+                    crate::output::KIND_BUS,
+                    "{label}: BusOnly lane must spawn KIND_BUS"
+                );
+            }
+        }
+
+        // NE & NW Geary North-curb red `38/38R` transit-only lanes (`lx ∈ [-136, +135], lz ∈ [-20.5, -17.0]`)
+        // strictly reject private cars/taxis/vans/trucks and admit/spawn ONLY `KIND_BUS`, even if
+        // constructed as `Through` by upstream OSM road ingest.
+        let world_fg = |lx: f64, lz: f64| -> [f64; 2] {
+            const S_END: [f64; 2] = [-1188.4, -687.5];
+            const N_END: [f64; 2] = [-1193.7, -721.3];
+            let ox = 0.5 * (S_END[0] + N_END[0]);
+            let oz = 0.5 * (S_END[1] + N_END[1]);
+            let sx = S_END[0] - N_END[0];
+            let sz = S_END[1] - N_END[1];
+            let span = sx.hypot(sz);
+            let (vx, vz) = (sx / span, sz / span);
+            let (ux, uz) = (vz, -vx);
+            eo_data::groundscale::plan([ox + ux * lx + vx * lz, oz + uz * lx + vz * lz])
+        };
+        let ne_red_bus = make_lane(
+            "n84733312:0-forward-curb",
+            "tertiary",
+            geom::LaneRole::Through,
+            [world_fg(130.0, -18.7), world_fg(18.0, -18.7)],
+            0,
+        );
+        let nw_red_bus = make_lane(
+            "n254466692:0-forward-curb",
+            "tertiary",
+            geom::LaneRole::Through,
+            [world_fg(-18.0, -18.6), world_fg(-130.0, -18.3)],
+            0,
+        );
+        let ne_mixed_south = make_lane(
+            "n84733312:0-forward-inner",
+            "tertiary",
+            geom::LaneRole::Through,
+            [world_fg(130.0, -15.6), world_fg(18.0, -15.6)],
+            0,
+        );
+        for (label, net) in [("ne_red_bus", &ne_red_bus), ("nw_red_bus", &nw_red_bus)] {
+            let lane = &net.lanes[0];
+            assert_eq!(lane.role, geom::LaneRole::BusOnly, "{label} must promote to BusOnly");
+            assert!(lane.allows_vehicle(crate::output::KIND_BUS, 11.5, 2.55), "{label} must allow KIND_BUS");
+            for private_kind in [
+                crate::output::KIND_SEDAN,
+                crate::output::KIND_TAXI,
+                crate::output::KIND_TRUCK,
+                crate::output::KIND_MOTORCYCLE,
+            ] {
+                assert!(
+                    !lane.allows_vehicle(private_kind, 4.6, 1.9),
+                    "{label} must exclude private/non-bus vehicle kind {private_kind}"
+                );
+            }
+            for k in 0..20 {
+                let roll = (k as f64 + 0.5) / 20.0;
+                assert_eq!(
+                    u16::from(pick_kind_for_lane(lane, roll)),
+                    crate::output::KIND_BUS,
+                    "{label}: North Geary red bus lane must spawn strictly KIND_BUS"
+                );
+            }
+        }
+        assert!(
+            ne_mixed_south.lanes[0].allows_vehicle(crate::output::KIND_SEDAN, 4.6, 1.9),
+            "adjacent southern mixed WB frontage lane (lz=-15.6) must still allow private cars"
+        );
+    }
+
+    #[test]
+    fn non_transit_streets_bike_lanes_and_cross_streets_keep_exact_default_mix() {
+        let soma_street = make_lane(
+            "soma",
+            "primary",
+            geom::LaneRole::Through,
+            [[1500.0, -366.0], [1580.0, -366.0]],
+            0,
+        );
+        let origin_test = make_lane(
+            "origin",
+            "primary",
+            geom::LaneRole::Through,
+            [[0.0, 0.0], [100.0, 0.0]],
+            0,
+        );
+        let geary_bike_lane = make_lane(
+            "geary_bike",
+            "primary",
+            geom::LaneRole::BikeOnly,
+            [[-1202.8, -695.4], [-1177.4, -699.4]],
+            0,
+        );
+        // Perpendicular street crossing Geary away from Fillmore (e.g., Steiner St).
+        let steiner_cross = make_lane(
+            "steiner",
+            "tertiary",
+            geom::LaneRole::Through,
+            [[-1325.0, -760.0], [-1315.0, -640.0]],
+            0,
+        );
+
+        for (label, net) in [
+            ("soma", &soma_street),
+            ("origin", &origin_test),
+            ("geary_bike", &geary_bike_lane),
+            ("steiner_cross", &steiner_cross),
+        ] {
+            let lane = &net.lanes[0];
+            assert!(!is_muni_transit_corridor_lane(lane), "{label} must not get Muni bus boost");
+            for k in 0..100 {
+                let roll = (k as f64 + 0.5) / 100.0;
+                assert_eq!(
+                    pick_kind_for_lane(lane, roll),
+                    pick_kind(roll),
+                    "{label}: roll={roll} must match exact default pick_kind"
+                );
+            }
+        }
     }
 }

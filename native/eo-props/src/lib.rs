@@ -34,6 +34,7 @@ pub mod boats; // moored boats at the floating docks' berths (eo-app `--no-boats
 pub mod clearance;
 pub mod data;
 pub mod embarcadero_props; // Embarcadero teal double-globe lamps, Ferry café patios, circular grates & plaza exclusion
+pub mod fillmore_geary_props; // Fillmore St Bridge & Geary Blvd native DataSF trees, grates, SFMTA meters, bike racks, L4 lamps & catenary
 pub mod market_street_props; // Market Street Path of Gold lamps, cast-iron tree grates & furnishing line (`--no-market-street-detail`)
 pub mod stockton_tunnel_props; // Stockton Tunnel South Portal clean curbside, bus bulb shelter & hardscape (`--no-stockton-tunnel`)
 pub mod eztree;
@@ -781,9 +782,18 @@ impl PropsWorld {
                 }
                 None => out.props.extend(signs::plan_tile(self, key)),
             }
+            // Emit Fillmore St Bridge / Geary Blvd underpass CA MUTCD `14'-0"` low-clearance
+            // diamonds & expressway gore signs in standard `--play-look` too (honoring
+            // `--no-fillmore-geary-detail` cleanly when `--streetscape` is off).
+            if fillmore_geary_props::enabled() {
+                self.plan_streetscape_corridor_hardware(key, clear, &mut out);
+            }
         }
         // (`--vlog-street-assets`) citywide SF street-vlog hero props & maximized shipped prop reuse.
         vlog_street_props::plan_tile(self, key, clear, &mut out);
+        // Fillmore St Bridge & Geary Blvd (Steiner to Webster) native DataSF trees, grates,
+        // SFMTA color-capped meters, bike racks, 4K transit furniture & L4 streetlights.
+        fillmore_geary_props::plan_tile(self, key, clear, &mut out);
         if self.street.switchbacks_active() && self.street.has_switchback_candidate_tile(key) {
             out.props.retain(|p| {
                 let clear_r = match p.model {
@@ -816,9 +826,10 @@ impl PropsWorld {
         (out, stats)
     }
 
-    /// (`--streetscape`) Corridor-specific median lamps, twin-arm highway poles, Octavia
-    /// median twin-acorn lamps & bollards, and US-101 / Cesar Chavez underpass guide &
-    /// low-clearance signs (`octavia_fell` Pins ④, ⑤; `bayshore_hairball` Pin ⑥).
+    /// (`--streetscape`, plus Fillmore/Geary underpass signage whenever `--streetscape` OR
+    /// `eo_landmarks::fillmore_geary_detail::enabled()`) Corridor-specific median lamps, twin-arm
+    /// highway poles, Octavia median twin-acorn lamps & bollards, US-101 / Cesar Chavez underpass
+    /// guide & low-clearance signs, and Fillmore/Geary `CLR:14'-0"` / `HWY:GEARY EXPRESSWAY` signs.
     /// Zero hardcoded coordinates or street dimensions: every position and size derives from
     /// surveyed plan corridors, `CaStandards`, and `street-lights.json`.
     fn plan_streetscape_corridor_hardware(
@@ -827,6 +838,38 @@ impl PropsWorld {
         clear: Option<&eo_structures::StructureWorld>,
         out: &mut TilePlacement,
     ) {
+        let streetscape = self.street.o.streetscape;
+        let fillmore_geary_signs = streetscape || fillmore_geary_props::enabled();
+        if !streetscape && !fillmore_geary_signs {
+            return;
+        }
+        let x0 = key.0 as f64 * eo_street::STREET_TILE_M;
+        let z0 = key.1 as f64 * eo_street::STREET_TILE_M;
+        let (x1, z1) = (x0 + eo_street::STREET_TILE_M, z0 + eo_street::STREET_TILE_M);
+        let fillmore_bridges: Vec<&eo_street::city::Segment> = if fillmore_geary_signs {
+            self.street
+                .city
+                .segments
+                .iter()
+                .filter(|seg| {
+                    seg.separated
+                        && seg.street_name == "Fillmore Street"
+                        && seg.points.len() >= 2
+                        && seg.points.iter().any(|p| {
+                            p[0] >= x0 - 160.0
+                                && p[0] <= x1 + 160.0
+                                && p[1] >= z0 - 160.0
+                                && p[1] <= z1 + 160.0
+                        })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !streetscape && fillmore_bridges.is_empty() {
+            return;
+        }
+
         let mut entry_ids: Vec<u32> = Vec::new();
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -850,24 +893,30 @@ impl PropsWorld {
         let mut clr_diamond_placed = false;
 
         // Collect elevated motorway/ramp segments near this tile for US-101 underpass detection.
-        let x0 = key.0 as f64 * eo_street::STREET_TILE_M;
-        let z0 = key.1 as f64 * eo_street::STREET_TILE_M;
-        let (x1, z1) = (x0 + eo_street::STREET_TILE_M, z0 + eo_street::STREET_TILE_M);
         let pad = 96.0;
-        let elevated_hwy: Vec<&eo_street::city::Segment> = self
-            .street
-            .city
-            .segments
-            .iter()
-            .filter(|seg| {
-                seg.separated
-                    && matches!(seg.highway.as_str(), "motorway" | "motorway_link")
-                    && seg.points.len() >= 2
-                    && seg.points.iter().any(|p| {
-                        p[0] >= x0 - pad && p[0] <= x1 + pad && p[1] >= z0 - pad && p[1] <= z1 + pad
-                    })
-            })
-            .collect();
+        let elevated_hwy: Vec<&eo_street::city::Segment> = if streetscape {
+            self.street
+                .city
+                .segments
+                .iter()
+                .filter(|seg| {
+                    seg.separated
+                        && matches!(seg.highway.as_str(), "motorway" | "motorway_link")
+                        && seg.points.len() >= 2
+                        && seg.points.iter().any(|p| {
+                            p[0] >= x0 - pad && p[0] <= x1 + pad && p[1] >= z0 - pad && p[1] <= z1 + pad
+                        })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut geary_clr_portal_dirs: [bool; 2] = [false; 2];
+        let mut geary_clr_advance_dirs: [bool; 2] = [false; 2];
+        let mut geary_guide_dirs: [bool; 2] = [false; 2];
+        let mut geary_gore_dirs: [bool; 2] = [false; 2];
+        let mut geary_nostop_dirs: [bool; 2] = [false; 2];
 
         for &ei in &entry_ids {
             let e = &self.street.plan.entries[ei as usize];
@@ -876,17 +925,24 @@ impl PropsWorld {
             }
             let seg = self.segment_of(e);
             let name = seg.street_name.as_str();
-            let is_octavia = name == "Octavia Boulevard";
-            let is_hairball_hwy = matches!(name, "Cesar Chavez Street" | "Bayshore Boulevard");
-            if !is_octavia && !is_hairball_hwy {
+            let is_octavia = streetscape && name == "Octavia Boulevard";
+            let is_hairball_hwy = streetscape && matches!(name, "Cesar Chavez Street" | "Bayshore Boulevard");
+            let is_geary_underpass = fillmore_geary_signs && name == "Geary Boulevard" && !fillmore_bridges.is_empty();
+            if !is_octavia && !is_hairball_hwy && !is_geary_underpass {
                 continue;
             }
 
             // 1. Divided median twin-arm cobra-head poles (Cesar Chavez / Bayshore) and
             //    median double-globe twin-acorn lamp standards (Octavia Boulevard).
+            //    (Geary Blvd / Fillmore underpass median fluted double-arm banner lamps are
+            //    authored 1:1 in `eo_landmarks::fillmore_geary_detail`.)
             let spacing = f.lamp_spacing(self, ei as usize).unwrap_or(self.std.signal_view_min * 2.5);
             let step = if is_octavia { (spacing * 0.85).max(16.0) } else { spacing };
-            let mut s = e.s0() + step * 0.4;
+            let mut s = if is_octavia || is_hairball_hwy {
+                e.s0() + step * 0.4
+            } else {
+                e.s1() + 1.0
+            };
             while s <= e.s1() - step * 0.25 {
                 let st = station_at(e, s, false);
                 // Look for an opposing parallel carriageway of the same boulevard 4..20 m across.
@@ -1140,6 +1196,360 @@ impl PropsWorld {
                                     clr_diamond_placed = true;
                                     break;
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Geary Boulevard / Fillmore Street underpass signage (both EB & WB approaches):
+            //    CA MUTCD W12-2 `CLR:14'-0"` yellow low-clearance diamonds (portal fascia + advance
+            //    roadside post), `HWY:GEARY EXPRESSWAY` green guide signs, `NO LEFT TURN` (R3-2)
+            //    gore nose regulatory plates, and `NO STOPPING ANY TIME` (`towAway`/`noParking`)
+            //    frontage edge signs — derived dynamically from the surveyed Fillmore Bridge segment
+            //    and `CaStandards`, automatically inheriting `--aged-signs` lean & weathering.
+            if is_geary_underpass && seg.highway == "primary" {
+                let dist_to_fillmore = |px: f64, pz: f64| -> f64 {
+                    fillmore_bridges
+                        .iter()
+                        .flat_map(|b| b.points.windows(2))
+                        .map(|w| roadway::seg_distance(px, pz, w[0], w[1]))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                let st_start = station_at(e, e.s0().min(e.length * 0.1), false);
+                let st_end = station_at(e, e.length, false);
+                let d_start = dist_to_fillmore(st_start.x, st_start.z);
+                let d_end = dist_to_fillmore(st_end.x, st_end.z);
+
+                // Approach entry whose terminal end meets the Fillmore Bridge portal (< 24 m away).
+                if d_end < 24.0 && d_start > d_end + 15.0 {
+                    let dir_idx = if st_end.tx >= 0.0 { 0usize } else { 1usize }; // 0 = EB, 1 = WB
+                    let facing_oncoming = |st: &eo_street::plan::Frame| (-st.tx).atan2(-st.tz);
+                    let cap = self.std.overhead_name_cap;
+                    let post_bottom = self.std.sign_mount_min;
+                    let post_r = self.js.consts["signPostRadiusM"].as_f64().unwrap_or(0.03);
+                    let face_idx = |fname: &str| -> u16 {
+                        self.js
+                            .signs
+                            .faces
+                            .iter()
+                            .position(|s| s == fname)
+                            .or_else(|| self.js.signs.faces.iter().position(|s| s == "regulatory"))
+                            .unwrap_or(0) as u16
+                    };
+
+                    // (a) Overhead portal-fascia CA MUTCD W12-2 `14'-0"` yellow low-clearance diamond
+                    //     mounted cleanly above the approach lanes on the Fillmore Bridge fascia.
+                    if !geary_clr_portal_dirs[dir_idx] {
+                        let ps = (e.length - 0.6).max(e.s0());
+                        let st = station_at(e, ps, false);
+                        if eo_street::tile_key(st.x, st.z) == key {
+                            let dia = cap * 3.0; // ~0.914 m (36-in W12-2 diamond)
+                            let py = self.ground(st.x, st.z);
+                            let yaw = facing_oncoming(&st);
+                            let (sy, cy) = yaw.sin_cos();
+                            // Centered cleanly over the approach portal at ~4.85 m above roadbed
+                            // (sits directly on the Fillmore Bridge concrete fascia above the 14'-0" clearance).
+                            out.fittings.push(signals::Fitting::NameSign {
+                                arm: [st.x + sy * 0.12, py + 4.88, st.z + cy * 0.12],
+                                yaw: 0.0,
+                                gap: [dia, dia],
+                                facing: yaw,
+                                legend: signals::CLR_14_0_LEGEND.into(),
+                            });
+                            geary_clr_portal_dirs[dir_idx] = true;
+                        }
+                    }
+
+                    // (b) Roadside advance CA MUTCD W12-2 `14'-0"` yellow low-clearance diamond
+                    //     upstream of the portal on a galvanized sign post.
+                    if !geary_clr_advance_dirs[dir_idx] {
+                        let ds = (e.length - 20.0).max(e.s0() + 8.0);
+                        if ds < e.length - 4.0 {
+                            let st = station_at(e, ds, false);
+                            let dia = cap * 3.0;
+                            let base_lat = e.half + self.std.sign_lateral_typical + dia * 0.35;
+                            let candidates = [
+                                (st.x + st.nx * base_lat, st.z + st.nz * base_lat),
+                                (st.x + st.nx * (base_lat + 1.2), st.z + st.nz * (base_lat + 1.2)),
+                                (st.x - st.nx * base_lat, st.z - st.nz * base_lat),
+                                (st.x - st.nx * (base_lat + 1.2), st.z - st.nz * (base_lat + 1.2)),
+                            ];
+                            for (dx, dz) in candidates {
+                                if eo_street::tile_key(dx, dz) != key {
+                                    continue;
+                                }
+                                if self.roadway.hit(dx, dz, 0.12).is_some()
+                                    || self.street.buildings.contains(dx, dz)
+                                {
+                                    continue;
+                                }
+                                let dy = self.ground(dx, dz);
+                                let top = post_bottom + dia;
+                                if clear.is_some_and(|sw| {
+                                    clearance::blocked(
+                                        sw,
+                                        &clearance::Extent {
+                                            x: dx,
+                                            z: dz,
+                                            r: dia * 0.45,
+                                            y0: dy,
+                                            y1: dy + top,
+                                        },
+                                        None,
+                                    )
+                                }) {
+                                    continue;
+                                }
+                                let yaw = facing_oncoming(&st);
+                                let (sy, cy) = yaw.sin_cos();
+                                let lean = signs::post_lean_xz(dx, dz);
+                                let h_mid = post_bottom + dia * 0.5;
+                                out.props.push(Prop {
+                                    model: Model::SignPost,
+                                    pos: [dx, dy, dz],
+                                    yaw,
+                                    scale: [1.05, (top - 0.10) as f32, 1.05],
+                                    variant: signs::pack_post_lean_variant(lean),
+                                    live: Live::None,
+                                });
+                                out.fittings.push(signals::Fitting::NameSign {
+                                    arm: [
+                                        dx + lean[0] * h_mid + sy * 0.05,
+                                        dy + h_mid,
+                                        dz + lean[1] * h_mid + cy * 0.05,
+                                    ],
+                                    yaw: 0.0,
+                                    gap: [dia, dia],
+                                    facing: yaw,
+                                    legend: signals::CLR_14_0_LEGEND.into(),
+                                });
+                                geary_clr_advance_dirs[dir_idx] = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    // (c) Green `HWY:GEARY EXPRESSWAY` Caltrans guide panel on twin galvanized posts
+                    //     upstream along the approach descent, centered cleanly on the raised
+                    //     concrete center median when Fillmore-Geary detail is active (never in asphalt
+                    //     and clear of the median cobra streetlamp poles at ±22 m / ±51.5 m).
+                    if !geary_guide_dirs[dir_idx] {
+                        let fg_on = eo_landmarks::fillmore_geary_detail::enabled();
+                        let upstream_m = if fg_on {
+                            if dir_idx == 0 { 24.0 } else { 82.0 }
+                        } else {
+                            44.0
+                        };
+                        let gs = (e.length - upstream_m).max(e.s0() + 14.0);
+                        if gs < e.length - 12.0 {
+                            let st = station_at(e, gs, false);
+                            let guide_w = cap * 7.0; // ~2.13 m
+                            let guide_h = cap * 4.8; // ~1.46 m
+                            let road_y = self.street.surface_at(st.x, st.z, None);
+                            let mut candidates = Vec::new();
+                            if fg_on {
+                                // Center squarely on the 1.90 m raised Geary concrete median (`lz = 0`):
+                                // EB carriageway sits at `lz ≈ +7.05 m` (`st.nz > 0`), WB at `lz ≈ -5.95 m` (`st.nz < 0`).
+                                // Both twin legs (`±0.68 m`) stay 100% inside the `[-0.95, +0.95]` concrete island.
+                                let mid_lat = if st.nz > 0.0 { 7.05_f64 } else { 5.95_f64 };
+                                for l in [mid_lat, mid_lat + 0.35, mid_lat - 0.35] {
+                                    candidates.push((st.x - st.nx * l, st.z - st.nz * l));
+                                }
+                            } else {
+                                let base_lat = e.half + self.std.sign_lateral_typical + guide_w * 0.52 + 0.95;
+                                for extra in [0.0_f64, 1.4, 2.8] {
+                                    let l = base_lat + extra;
+                                    candidates.push((st.x + st.nx * l, st.z + st.nz * l));
+                                    candidates.push((st.x - st.nx * l, st.z - st.nz * l));
+                                }
+                            }
+                            for (gx, gz) in candidates {
+                                if eo_street::tile_key(gx, gz) != key {
+                                    continue;
+                                }
+                                if self.roadway.hit(gx, gz, 0.15).is_some()
+                                    || self.street.buildings.contains(gx, gz)
+                                {
+                                    continue;
+                                }
+                                let gy = if fg_on {
+                                    self.ground(gx, gz).max(road_y + 0.165)
+                                } else {
+                                    self.ground(gx, gz)
+                                };
+                                let guide_bottom = post_bottom + 0.45;
+                                let top = guide_bottom + guide_h;
+                                if clear.is_some_and(|sw| {
+                                    clearance::blocked(
+                                        sw,
+                                        &clearance::Extent {
+                                            x: gx,
+                                            z: gz,
+                                            r: guide_w * 0.5,
+                                            y0: gy,
+                                            y1: gy + top,
+                                        },
+                                        None,
+                                    )
+                                }) {
+                                    continue;
+                                }
+                                let yaw = facing_oncoming(&st);
+                                let (sy, cy) = yaw.sin_cos();
+                                for leg_x in [-guide_w * 0.32, guide_w * 0.32] {
+                                    let px = gx + cy * leg_x;
+                                    let pz = gz - sy * leg_x;
+                                    let py = if fg_on {
+                                        self.ground(px, pz).max(road_y + 0.165)
+                                    } else {
+                                        self.ground(px, pz)
+                                    };
+                                    out.props.push(Prop {
+                                        model: Model::SignPost,
+                                        pos: [px, py, pz],
+                                        yaw,
+                                        scale: [1.25, (top - 0.15) as f32, 1.25],
+                                        variant: 0,
+                                        live: Live::None,
+                                    });
+                                }
+                                out.fittings.push(signals::Fitting::NameSign {
+                                    arm: [gx + sy * 0.05, gy + guide_bottom + guide_h * 0.5, gz + cy * 0.05],
+                                    yaw: 0.0,
+                                    gap: [guide_w, guide_h],
+                                    facing: yaw,
+                                    legend: signals::HWY_GEARY_EXPRESSWAY_LEGEND.into(),
+                                });
+                                geary_guide_dirs[dir_idx] = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    // (d) Gore nose `NO LEFT TURN` (R3-2) regulatory plate at the expressway/frontage
+                    //     split (matching Photo 07 at Steiner/Geary & Photo 01 at Webster/Geary).
+                    if !geary_gore_dirs[dir_idx] {
+                        let ns = (e.length - 74.0).max(e.s0() + 10.0);
+                        if ns < e.length - 24.0 {
+                            let st = station_at(e, ns, false);
+                            let pw = 0.61_f64; // CA MUTCD R3-2 24x24 in
+                            let ph = 0.61_f64;
+                            let fg_on = eo_landmarks::fillmore_geary_detail::enabled();
+                            let road_y = self.street.surface_at(st.x, st.z, None);
+                            let candidates = if fg_on {
+                                // Plant cleanly on the raised concrete center median island (`lz = 0`),
+                                // 100% clear of the flush inner asphalt lane.
+                                let mid_lat = if st.nz > 0.0 { 7.05_f64 } else { 5.95_f64 };
+                                [
+                                    (st.x - st.nx * mid_lat, st.z - st.nz * mid_lat),
+                                    (st.x - st.nx * (mid_lat + 0.35), st.z - st.nz * (mid_lat + 0.35)),
+                                    (st.x - st.nx * (mid_lat - 0.35), st.z - st.nz * (mid_lat - 0.35)),
+                                ]
+                            } else {
+                                let base_lat = e.half + self.std.sign_lateral_limited + 0.35;
+                                [
+                                    (st.x - st.nx * base_lat, st.z - st.nz * base_lat),
+                                    (st.x - st.nx * (base_lat + 1.0), st.z - st.nz * (base_lat + 1.0)),
+                                    (st.x + st.nx * base_lat, st.z + st.nz * base_lat),
+                                ]
+                            };
+                            for (nx, nz) in candidates {
+                                if eo_street::tile_key(nx, nz) != key {
+                                    continue;
+                                }
+                                if self.roadway.hit(nx, nz, 0.12).is_some()
+                                    || self.street.buildings.contains(nx, nz)
+                                {
+                                    continue;
+                                }
+                                let ny = if fg_on {
+                                    self.ground(nx, nz).max(road_y + 0.165)
+                                } else {
+                                    self.ground(nx, nz)
+                                };
+                                let bottom = post_bottom;
+                                let top = bottom + ph;
+                                let yaw = facing_oncoming(&st);
+                                let lean = signs::post_lean_xz(nx, nz);
+                                let h_mid = bottom + ph * 0.5;
+                                out.props.push(Prop {
+                                    model: Model::SignPost,
+                                    pos: [nx, ny, nz],
+                                    yaw,
+                                    scale: [1.0, top as f32, 1.0],
+                                    variant: signs::pack_post_lean_variant(lean),
+                                    live: Live::None,
+                                });
+                                out.props.push(Prop {
+                                    model: Model::SignPlate,
+                                    pos: [
+                                        nx + lean[0] * h_mid + yaw.sin() * post_r,
+                                        ny + h_mid,
+                                        nz + lean[1] * h_mid + yaw.cos() * post_r,
+                                    ],
+                                    yaw,
+                                    scale: [pw as f32, ph as f32, 1.0],
+                                    variant: face_idx("noLeftTurn"),
+                                    live: Live::None,
+                                });
+                                geary_gore_dirs[dir_idx] = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    // (e) `NO STOPPING ANY TIME` (`towAway`) curb regulation sign along the Geary
+                    //     approach edge clear of the expressway travel lanes.
+                    if !geary_nostop_dirs[dir_idx] {
+                        let ts = (e.length - 30.0).max(e.s0() + 12.0);
+                        if ts < e.length - 8.0 {
+                            let st = station_at(e, ts, false);
+                            let pw = 0.36_f64; // 12x18 in vertical regulatory plate (scaled slightly for legibility)
+                            let ph = 0.54_f64;
+                            let base_lat = e.half + self.std.sign_lateral_typical + 0.35;
+                            let candidates = [
+                                (st.x + st.nx * base_lat, st.z + st.nz * base_lat),
+                                (st.x + st.nx * (base_lat + 1.2), st.z + st.nz * (base_lat + 1.2)),
+                                (st.x - st.nx * base_lat, st.z - st.nz * base_lat),
+                            ];
+                            for (tx, tz) in candidates {
+                                if eo_street::tile_key(tx, tz) != key {
+                                    continue;
+                                }
+                                if self.roadway.hit(tx, tz, 0.12).is_some()
+                                    || self.street.buildings.contains(tx, tz)
+                                {
+                                    continue;
+                                }
+                                let ty = self.ground(tx, tz);
+                                let bottom = post_bottom;
+                                let top = bottom + ph;
+                                let yaw = facing_oncoming(&st);
+                                let lean = signs::post_lean_xz(tx, tz);
+                                let h_mid = bottom + ph * 0.5;
+                                out.props.push(Prop {
+                                    model: Model::SignPost,
+                                    pos: [tx, ty, tz],
+                                    yaw,
+                                    scale: [1.0, top as f32, 1.0],
+                                    variant: signs::pack_post_lean_variant(lean),
+                                    live: Live::None,
+                                });
+                                out.props.push(Prop {
+                                    model: Model::SignPlate,
+                                    pos: [
+                                        tx + lean[0] * h_mid + yaw.sin() * post_r,
+                                        ty + h_mid,
+                                        tz + lean[1] * h_mid + yaw.cos() * post_r,
+                                    ],
+                                    yaw,
+                                    scale: [pw as f32, ph as f32, 1.0],
+                                    variant: face_idx("towAway"),
+                                    live: Live::None,
+                                });
+                                geary_nostop_dirs[dir_idx] = true;
+                                break;
                             }
                         }
                     }
@@ -2468,5 +2878,160 @@ mod streetscape_hook_tests {
         }
         assert!(distinct.len() > 100, "neighboring posts must vary deterministically");
         assert!(max_tan > 0.015, "aged posts should reach subtle visible lean up to 1.5 deg");
+    }
+
+    #[test]
+    fn fillmore_geary_underpass_signs_and_clearance_preserved() {
+        sign_atlas::art::set_fallback(true);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = eo_data::City::load(&paths).unwrap();
+        let grid = Arc::new(eo_data::ElevationGrid::load(&paths).unwrap());
+        let rings: Vec<Vec<[f64; 2]>> = city
+            .buildings
+            .iter()
+            .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+            .collect();
+        let ca = CaStandards::load(&paths).unwrap();
+        let std = Standards::load(&ca).unwrap();
+        let js = Arc::new(JsProps::load().unwrap());
+
+        let mut o = eo_street::StreetOptions::load().unwrap();
+        o.streetscape = true;
+        o.procedural_signs = true;
+        let lift = o.open_ground_lift;
+        let sw = Arc::new(StreetWorld::build(
+            o,
+            eo_street::StreetCity::load().unwrap(),
+            eo_street::Terrain { grid, carpet_lift: lift },
+            eo_street::BuildingIndex::new(rings),
+        ));
+        sw.prebuild_streetscape_topology(Some(&city));
+        let pw = PropsWorld::new(sw.clone(), js.clone(), std.clone());
+
+        // 1. Registered legends include Fillmore/Geary clearance, expressway guide, and street blades.
+        let legends = signals::name_sign_legends(&sw);
+        assert!(legends.binary_search(&signals::CLR_14_0_LEGEND.to_string()).is_ok());
+        assert!(legends.binary_search(&signals::HWY_GEARY_EXPRESSWAY_LEGEND.to_string()).is_ok());
+        assert!(legends.binary_search(&"FILLMORE ST".to_string()).is_ok());
+        assert!(legends.binary_search(&"GEARY BLVD".to_string()).is_ok());
+
+        // Verify arm_name_signs cooks both new legends into the special strip cleanly.
+        let art = sign_atlas::art::SignArt::load_default().unwrap();
+        let arm_atlas = sign_atlas::arm_name_signs(&legends, &art, js.signs.faces.len(), std.overhead_name_cap)
+            .expect("arm_name_signs must include Fillmore/Geary legends");
+        assert!(arm_atlas.legends.iter().any(|l| l == signals::CLR_14_0_LEGEND));
+        assert!(arm_atlas.legends.iter().any(|l| l == signals::HWY_GEARY_EXPRESSWAY_LEGEND));
+
+        // 2. Grade-separated (`level_id = -1`) ClearanceMaxHeight sign on Geary Blvd is NOT dropped
+        //    AND keeps `"warning"` face instead of being overwritten to `"regulatory"`.
+        let warn_face = js.signs.faces.iter().position(|f| f == "warning").unwrap() as u16;
+        let clr_spec = eo_data::street_contract::SignSpec {
+            id: 4242,
+            kind: eo_data::street_contract::SignKind::ClearanceMaxHeight { height_m: 4.27 },
+            style: eo_data::street_contract::SignStyleFamily::UsMutcd,
+            mount: eo_data::street_contract::SignMountKind::OverheadGantry,
+            pos_3d: [-1202.8, 4.27, -695.4],
+            face_yaw_rad: -std::f64::consts::FRAC_PI_2,
+            bottom_height_m: 4.27,
+            plate_width_m: 0.914,
+            plate_height_m: 0.914,
+            level_id: -1,
+            corridor_id: 1,
+            junction_id: None,
+            lane_ids: vec![],
+        };
+        assert!(signs::is_major_arterial_at(&pw, -1202.8, -695.4), "Geary portal must classify as major arterial");
+        let emitted = signs::plan_streetscape_sign_specs(&pw, &[clr_spec], &[]);
+        assert_eq!(emitted.len(), 1, "level_id=-1 ClearanceMaxHeight must NOT be dropped");
+        assert_eq!(emitted[0].model, Model::SignPlate);
+        assert_eq!(
+            emitted[0].variant, warn_face,
+            "ClearanceMaxHeight on Geary Blvd must keep 'warning' face (not overwritten to 'regulatory')"
+        );
+
+        // 3. Corridor hardware across Fillmore/Geary tiles emits CLR:14'-0", HWY:GEARY EXPRESSWAY,
+        //    NO LEFT TURN (R3-2), and NO STOPPING / TOW-AWAY signs across EB & WB approaches.
+        let mut clr_count = 0usize;
+        let mut guide_count = 0usize;
+        let mut no_left_count = 0usize;
+        let mut tow_count = 0usize;
+        let no_left_face = js.signs.faces.iter().position(|f| f == "noLeftTurn").unwrap() as u16;
+        let tow_face = js.signs.faces.iter().position(|f| f == "towAway").unwrap() as u16;
+        for tk in [(-11, -6), (-10, -6), (-9, -6)] {
+            let tile = pw.plan_tile(tk);
+            clr_count += tile.fittings.iter().filter(|f| {
+                matches!(f, signals::Fitting::NameSign { legend, .. } if legend == signals::CLR_14_0_LEGEND)
+            }).count();
+            guide_count += tile.fittings.iter().filter(|f| {
+                matches!(f, signals::Fitting::NameSign { legend, .. } if legend == signals::HWY_GEARY_EXPRESSWAY_LEGEND)
+            }).count();
+            no_left_count += tile.props.iter().filter(|p| p.model == Model::SignPlate && p.variant == no_left_face).count();
+            tow_count += tile.props.iter().filter(|p| p.model == Model::SignPlate && p.variant == tow_face).count();
+        }
+        assert!(clr_count >= 2, "expected >= 2 Fillmore/Geary CLR:14'-0\" diamonds (EB & WB), got {clr_count}");
+        assert!(guide_count >= 1, "expected >= 1 HWY:GEARY EXPRESSWAY guide sign, got {guide_count}");
+        assert!(no_left_count >= 1, "expected >= 1 NO LEFT TURN (R3-2) gore sign, got {no_left_count}");
+        assert!(tow_count >= 1, "expected >= 1 NO STOPPING / TOW-AWAY sign, got {tow_count}");
+
+        // 4. Standard `--play-look` (`streetscape = false`) ALSO emits Fillmore/Geary underpass
+        //    clearance & gore signs when `fillmore_geary_detail::enabled()` is on, and cleanly
+        //    restores 0 when `--no-fillmore-geary-detail` disables it.
+        let mut o_play = eo_street::StreetOptions::load().unwrap();
+        o_play.streetscape = false;
+        let sw_play = Arc::new(StreetWorld::build(
+            o_play,
+            eo_street::StreetCity::load().unwrap(),
+            eo_street::Terrain {
+                grid: Arc::new(eo_data::ElevationGrid::load(&paths).unwrap()),
+                carpet_lift: lift,
+            },
+            eo_street::BuildingIndex::new(
+                city.buildings
+                    .iter()
+                    .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+                    .collect(),
+            ),
+        ));
+        let pw_play = PropsWorld::new(sw_play, js.clone(), std.clone());
+
+        eo_landmarks::fillmore_geary_detail::set_enabled(true);
+        let (mut play_clr, mut play_guide) = (0usize, 0usize);
+        for tk in [(-11, -6), (-10, -6), (-9, -6)] {
+            let tile = pw_play.plan_tile(tk);
+            play_clr += tile.fittings.iter().filter(|f| {
+                matches!(f, signals::Fitting::NameSign { legend, .. } if legend == signals::CLR_14_0_LEGEND)
+            }).count();
+            play_guide += tile.fittings.iter().filter(|f| {
+                matches!(f, signals::Fitting::NameSign { legend, .. } if legend == signals::HWY_GEARY_EXPRESSWAY_LEGEND)
+            }).count();
+        }
+        assert!(play_clr >= 2, "expected >= 2 CLR:14'-0\" diamonds in standard --play-look, got {play_clr}");
+        assert!(play_guide >= 1, "expected >= 1 HWY:GEARY EXPRESSWAY sign in standard --play-look, got {play_guide}");
+
+        eo_landmarks::fillmore_geary_detail::set_enabled(false);
+        let (mut off_clr, mut off_guide) = (0usize, 0usize);
+        for tk in [(-11, -6), (-10, -6), (-9, -6)] {
+            let tile = pw_play.plan_tile(tk);
+            off_clr += tile.fittings.iter().filter(|f| {
+                matches!(f, signals::Fitting::NameSign { legend, .. } if legend == signals::CLR_14_0_LEGEND)
+            }).count();
+            off_guide += tile.fittings.iter().filter(|f| {
+                matches!(f, signals::Fitting::NameSign { legend, .. } if legend == signals::HWY_GEARY_EXPRESSWAY_LEGEND)
+            }).count();
+        }
+        eo_landmarks::fillmore_geary_detail::clear_override();
+        assert_eq!(off_clr, 0, "--no-fillmore-geary-detail must disable CLR:14'-0\" when streetscape is off");
+        assert_eq!(off_guide, 0, "--no-fillmore-geary-detail must disable HWY:GEARY EXPRESSWAY when streetscape is off");
+
+        // Print exact drawn elevations at Fillmore & Geary for verification.
+        eprintln!(
+            "Fillmore-Geary StreetWorld surface_at: S_end={:.2}, N_end={:.2}, S_6m={:.2}, N_10m={:.2}, under_EB={:.2}, under_WB={:.2}",
+            sw.surface_at(-1188.4, -687.5, None),
+            sw.surface_at(-1193.7, -721.3, None),
+            sw.surface_at(-1187.5, -681.6, None),
+            sw.surface_at(-1195.2, -731.2, None),
+            sw.surface_at(-1190.1, -697.4, None),
+            sw.surface_at(-1192.0, -710.3, None),
+        );
     }
 }

@@ -71,6 +71,42 @@ pub struct Rise {
     pub grade: f64,
 }
 
+/// Sampled deck-edge elevation profile of Fillmore St Bridge (`254466689`) from
+/// `eo-structures`, so `eo-street` docks its dark-brick bridge sidewalks and
+/// North/South intersection mouths with 0 mm vertical gap.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BridgeDeckProfile {
+    /// Sorted ascending by local `lz` (North `-12.80 m` to South `+12.80 m`):
+    /// `[lz_m, y_west_curb, y_east_curb, y_center]`.
+    pub samples: Vec<[f64; 4]>,
+}
+
+impl BridgeDeckProfile {
+    /// Linearly interpolate `(y_west_curb, y_east_curb, y_center)` at local `lz`.
+    pub fn sample(&self, lz: f64) -> Option<[f64; 3]> {
+        let n = self.samples.len();
+        if n == 0 {
+            return None;
+        }
+        if n == 1 || lz <= self.samples[0][0] {
+            let s = self.samples[0];
+            return Some([s[1], s[2], s[3]]);
+        }
+        if lz >= self.samples[n - 1][0] {
+            let s = self.samples[n - 1];
+            return Some([s[1], s[2], s[3]]);
+        }
+        let i = self.samples.partition_point(|s| s[0] < lz).saturating_sub(1).min(n - 2);
+        let (a, b) = (self.samples[i], self.samples[i + 1]);
+        let t = ((lz - a[0]) / (b[0] - a[0]).max(1e-9)).clamp(0.0, 1.0);
+        Some([
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+            a[3] + (b[3] - a[3]) * t,
+        ])
+    }
+}
+
 impl StructureJoins {
     pub fn is_empty(&self) -> bool {
         self.ends.is_empty()

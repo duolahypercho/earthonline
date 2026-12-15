@@ -1886,12 +1886,17 @@ impl NativeSource {
                             build.lane_outer_side.push((index, 1));
                         }
                     }
+                    let role = if crate::stalls::is_fillmore_geary_north_red_bus_lane(&points) {
+                        LaneRole::BusOnly
+                    } else {
+                        LaneRole::Through
+                    };
                     build.lanes.push(LaneBuild {
                         key: format!("{}-{}-{}", s.key, if dir_decreasing { "reverse" } else { "forward" }, k + 1),
                         segment: s.key.clone(),
                         street: road.name.clone(),
                         highway: road.highway.clone(),
-                        role: LaneRole::Through,
+                        role,
                         painted_through_mapped: false,
                         width,
                         points,

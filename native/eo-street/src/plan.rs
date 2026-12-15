@@ -678,7 +678,11 @@ fn prepare(city: &StreetCity, o: &StreetOptions) -> Vec<Entry> {
         if !o.pave_grade_separated && seg.separated && !measured_span {
             continue;
         }
-        let Some((points, half, walks, lanes)) = contract(seg) else { continue };
+        let Some((points, mut half, walks, mut lanes)) = contract(seg) else { continue };
+        if crate::fillmore_geary::active(o) && crate::fillmore_geary::is_ne_geary_frontage_seg(seg) {
+            half = crate::fillmore_geary::ne_geary_half_width(o);
+            lanes = lanes.max(2);
+        }
         let cum = arc_table(&points);
         let length = *cum.last().unwrap();
         if !(length > 0.2) {
@@ -1471,6 +1475,13 @@ fn plan_junction(node: &mut Node, entries: &mut [Entry], o: &StreetOptions) {
         let no_kerb_return = !(e.walks[0] > 0.0) && !(e.walks[1] > 0.0);
         let cap = (if far_is_junction && !no_kerb_return { 0.45 } else { 0.85 }) * app.mouth_length;
         app.trim = clamp(want[i], 0.05, cap.max(0.05));
+        if crate::fillmore_geary::active(o)
+            && e.structure_leg.is_some()
+            && crate::fillmore_geary::is_fillmore_bridge_leg(node.position, app.u)
+        {
+            app.trim = crate::fillmore_geary::fillmore_bridge_leg_trim(e.length)
+                .clamp(0.5, cap.max(0.5));
+        }
         if app.at_start {
             e.trim_start = e.trim_start.max(app.trim);
         } else {
@@ -2376,6 +2387,7 @@ fn chord_ray_enters_road(position: P2, app: &Approach, st: &CurbStation) -> f64 
 }
 
 fn chord_path(position: P2, a: &Approach, b: &Approach, o: &StreetOptions, start: &mut CurbStation, end: &mut CurbStation) -> Vec<CurbStation> {
+    let has_walk = start.walk > 0.0 || end.walk > 0.0;
     let max_walk = start.walk.max(end.walk) + CORNER_CLOSE_MARGIN;
     if !(max_walk > 0.0) {
         return vec![];
@@ -2457,18 +2469,24 @@ fn chord_path(position: P2, a: &Approach, b: &Approach, o: &StreetOptions, start
             ox /= ol;
             oz /= ol;
             let mut st = CurbStation { x: ka.x + (kb.x - ka.x) * t, z: ka.z + (kb.z - ka.z) * t, out: [ox, oz], scale: 1.0, walk: max_walk, ang: None, mouth: None };
-            st.walk = cap.min(max_walk.max(corner_reach(position, a, true, &st, cap)).max(corner_reach(position, b, false, &st, cap)));
-            let blocked_a = chord_ray_enters_road(position, a, &st);
-            let blocked_b = chord_ray_enters_road(position, b, &st);
-            let blocked = blocked_a.min(blocked_b);
-            if st.walk > max_walk && blocked < st.walk {
-                st.walk = max_walk.max(blocked - CORNER_CLOSE_MARGIN);
-            }
-            if flipped_a && blocked_a < st.walk {
-                st.walk = (blocked_a - CORNER_CLOSE_MARGIN).max(0.0);
-            }
-            if flipped_b && blocked_b < st.walk {
-                st.walk = (blocked_b - CORNER_CLOSE_MARGIN).max(0.0);
+            if o.underpass_bridge_fix && !has_walk {
+                // Neither approach carries a sidewalk on this corner: keep `pad_ring` knots intact
+                // without fabricating a phantom concrete sidewalk slab across a width-step T-junction.
+                st.walk = 0.0;
+            } else {
+                st.walk = cap.min(max_walk.max(corner_reach(position, a, true, &st, cap)).max(corner_reach(position, b, false, &st, cap)));
+                let blocked_a = chord_ray_enters_road(position, a, &st);
+                let blocked_b = chord_ray_enters_road(position, b, &st);
+                let blocked = blocked_a.min(blocked_b);
+                if st.walk > max_walk && blocked < st.walk {
+                    st.walk = max_walk.max(blocked - CORNER_CLOSE_MARGIN);
+                }
+                if flipped_a && blocked_a < st.walk {
+                    st.walk = (blocked_a - CORNER_CLOSE_MARGIN).max(0.0);
+                }
+                if flipped_b && blocked_b < st.walk {
+                    st.walk = (blocked_b - CORNER_CLOSE_MARGIN).max(0.0);
+                }
             }
             stations.push(st);
         }

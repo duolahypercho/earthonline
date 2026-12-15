@@ -556,7 +556,7 @@ fn sx_concrete(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f3
         albedo = mix(albedo, SX_BLOOM, bloom * 0.42);
     }
 
-    // The board-formed scan (with the CC0 sets), else a procedural board grain.
+    // The board-formed / 4K Geary weathered concrete scan (with the CC0 sets), else procedural board grain.
     let fade = 1.0 - smoothstep(SX_SCAN_NEAR, SX_SCAN_FAR, dist);
     // how much of the boards shows: most on the formed faces, little on the
     // slip-formed band and the steel-formed columns.
@@ -566,22 +566,58 @@ fn sx_concrete(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f3
     }
     contrast = contrast * select(1.0, 0.6, finish == SX_FINISH_CLEAN);
     if (fade > 0.0 && cc0_on(CC0_RUN_WALLS)) {
-        let la = CC0_L_WOOD_TEXTURED_CONCRETE;
-        let inv = cc0_linv(la);
-        // scan x across the boards, y along them (its boards run up the image).
-        let q = vec2<f32>(across, along) * inv;
-        let gx = vec2<f32>(d_ac.x, d_al.x) * inv;
-        let gy = vec2<f32>(d_ac.y, d_al.y) * inv;
-        let t = cc0_tap(q, gx, gy, la);
-        let mean = cc0_lmean(la).rgb;
-        // its luminance only (the scan is browner than SF's grey concrete), its bright flecks held in.
-        let rl = dot(t.alb.rgb, CC0_LUMA) / max(dot(mean, CC0_LUMA), 1e-3);
-        let detail = vec3<f32>(clamp(rl, 0.7, 1.2));
-        let k = contrast * fade;
-        albedo = albedo * mix(vec3<f32>(1.0), detail, k);
-        rough = rough * mix(1.0, clamp(t.rough / max(cc0_lmisc(la).x, 0.05), 0.75, 1.25), k);
-        ao = mix(1.0, clamp(t.ao / max(cc0_lmisc(la).y, 0.05), 0.5, 1.0), k);
-        tn = tn + vec2<f32>(t.n.x, -t.n.y) * (0.8 * k);
+        if (CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu) {
+            // True 4K poured architectural board-formed concrete (`geary-concrete`) with dual-scale
+            // world UV breakup so 100 m Geary retaining walls show calm formwork seams & fine mineral
+            // grain with zero tile repeat and zero wet-night pebble/gravel static.
+            let la = i32(CC0_L_GEARY_CONCRETE);
+            let inv1 = vec2<f32>(1.0 / 3.6, 1.0 / 3.6);
+            let q1 = vec2<f32>(along, -across) * inv1;
+            let gx1 = vec2<f32>(d_al.x, -d_ac.x) * inv1;
+            let gy1 = vec2<f32>(d_al.y, -d_ac.y) * inv1;
+            let t1 = cc0_tap(q1, gx1, gy1, la);
+            // Rotated macro anti-tiling tap (11.7 m pitch) breaks up large-span tonal repeats.
+            let inv2 = vec2<f32>(1.0 / 11.7, 1.0 / 11.7);
+            let u2 = along * 0.94 - across * 0.34;
+            let v2 = along * 0.34 + across * 0.94;
+            let q2 = vec2<f32>(u2, -v2) * inv2 + vec2<f32>(0.37, 0.61);
+            let gx2 = vec2<f32>(d_al.x * 0.94 - d_ac.x * 0.34, -(d_al.x * 0.34 + d_ac.x * 0.94)) * inv2;
+            let gy2 = vec2<f32>(d_al.y * 0.94 - d_ac.y * 0.34, -(d_al.y * 0.34 + d_ac.y * 0.94)) * inv2;
+            let t2 = cc0_tap(q2, gx2, gy2, la);
+            let w2 = 0.28 + 0.16 * st_noise(in.world.xz * 0.085 + vec2<f32>(in.world.y * 0.065, 4.1));
+            let alb_mix = mix(t1.alb.rgb, t2.alb.rgb, w2);
+            let mean = cc0_lmean(la).rgb;
+            let rel_rgb = alb_mix / max(mean, vec3<f32>(1e-3));
+            let rel_l = dot(alb_mix, CC0_LUMA) / max(dot(mean, CC0_LUMA), 1e-3);
+            let detail = clamp(mix(vec3<f32>(rel_l), rel_rgb, 0.35), vec3<f32>(0.76), vec3<f32>(1.18));
+            let k = clamp(contrast * 0.95, 0.16, 0.58) * fade;
+            albedo = albedo * mix(vec3<f32>(1.0), detail, k);
+            let r_scan = mix(t1.rough, t2.rough, w2 * 0.6);
+            rough = mix(rough, clamp(r_scan, 0.72, 0.96), k * 0.80);
+            ao = mix(1.0, clamp(mix(t1.ao, t2.ao, w2 * 0.35), 0.64, 1.0), k * 0.85);
+            // `sx_frame` maps `tn.x` along `across` (+V_up of texture) and `tn.y` along `along` (+U of texture).
+            // Restrained, footprint-attenuated normal relief keeps poured concrete calm at grazing angles.
+            let n_aa = 1.0 - smoothstep(0.015, 0.085, max(f_al, f_ac));
+            let n_wet_calm = select(1.0, mix(1.0, 0.52, smoothstep(0.05, 0.45, skyu.wet.x)), sky_on(skyu.flags.x, SKY_WET));
+            tn = tn + (vec2<f32>(t1.n.y, t1.n.x) * (0.48 * k) + vec2<f32>(t2.n.y, t2.n.x) * (0.12 * k)) * (0.35 + 0.65 * n_aa) * n_wet_calm;
+        } else {
+            let la = CC0_L_WOOD_TEXTURED_CONCRETE;
+            let inv = cc0_linv(la);
+            // scan x across the boards, y along them (its boards run up the image).
+            let q = vec2<f32>(across, along) * inv;
+            let gx = vec2<f32>(d_ac.x, d_al.x) * inv;
+            let gy = vec2<f32>(d_ac.y, d_al.y) * inv;
+            let t = cc0_tap(q, gx, gy, la);
+            let mean = cc0_lmean(la).rgb;
+            // its luminance only (the scan is browner than SF's grey concrete), its bright flecks held in.
+            let rl = dot(t.alb.rgb, CC0_LUMA) / max(dot(mean, CC0_LUMA), 1e-3);
+            let detail = vec3<f32>(clamp(rl, 0.7, 1.2));
+            let k = contrast * fade;
+            albedo = albedo * mix(vec3<f32>(1.0), detail, k);
+            rough = rough * mix(1.0, clamp(t.rough / max(cc0_lmisc(la).x, 0.05), 0.75, 1.25), k);
+            ao = mix(1.0, clamp(t.ao / max(cc0_lmisc(la).y, 0.05), 0.5, 1.0), k);
+            tn = tn + vec2<f32>(t.n.x, -t.n.y) * (0.8 * k);
+        }
     } else if (fade > 0.0) {
         // boards: their seams, each board's tone, a grain along it.
         let bi = floor(across / SX_BOARD_W);
@@ -685,12 +721,82 @@ fn sx_concrete(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f3
             albedo = albedo * (1.0 - 0.28 * splash);
         }
 
+        // 5. Multi-scale hairline shrinkage & structural crack network + roughness-first urban patina
+        //    (modulating albedo, roughness contrast, micro-cavity AO, and tangent-space normal relief).
+        let ck_fw = max(f_al, f_ac);
+        let ck_fade = (1.0 - smoothstep(32.0, 72.0, dist)) * (1.0 - smoothstep(0.012, 0.075, ck_fw));
+        if (ck_fade > 0.005) {
+            // Vertical/diagonal structural shrinkage cracks (2.6 m pitch) with domain-warped meandering path
+            let c_warp = (st_noise(vec2<f32>(along * 0.65, across * 1.15) + vec2<f32>(3.1, 7.7)) - 0.5) * 0.75
+                + (st_noise(vec2<f32>(along * 2.4, across * 3.8) + vec2<f32>(11.3, 2.9)) - 0.5) * 0.22;
+            let cx = along / 2.6 + c_warp;
+            let c_id = floor(cx);
+            let c_prob = smoothstep(0.32, 0.72, st_hash(vec2<f32>(c_id, floor(in.world.y * 0.12) + 5.3)));
+            let c_signed = (fract(cx) - 0.5) * 2.6;
+            let c_w = max(0.009 + 0.008 * wear, ck_fw * 0.9);
+            let c_span = smoothstep(0.28, 0.62, st_noise(vec2<f32>(c_id * 3.7, across * 0.35 + 1.9)));
+            let crack_v = (1.0 - smoothstep(c_w * 0.35, c_w * 1.65, abs(c_signed))) * c_prob * c_span;
+            // Secondary fine branching crazing hairlines (0.85 m scale)
+            let b_warp = (st_noise(vec2<f32>(along * 2.8 + 4.7, across * 2.8 + 9.1)) - 0.5) * 0.45;
+            let b_s = abs(fract((along * 0.72 + across * 0.68) / 0.85 + b_warp) - 0.5) * 0.85;
+            let b_zone = smoothstep(0.45, 0.82, sx_fbm(vec2<f32>(along, across) * 0.42 + vec2<f32>(8.3, 2.1)));
+            let crack_b = (1.0 - smoothstep(0.004, max(0.011, ck_fw * 0.95), b_s)) * b_zone * 0.65;
+            let crack = clamp(max(crack_v, crack_b) * ck_fade * (0.65 + 0.35 * sw_k), 0.0, 1.0);
+            albedo = albedo * (1.0 - 0.44 * crack);
+            ao = ao * (1.0 - 0.48 * crack);
+            rough = mix(rough, 0.95, crack * 0.85);
+            // Crisp fracture-edge normal bevel so raking sun carves the crack lips
+            let c_lip = smoothstep(c_w * 0.2, c_w * 1.0, abs(c_signed))
+                * (1.0 - smoothstep(c_w * 1.0, c_w * 2.8, abs(c_signed)))
+                * c_prob * c_span * ck_fade;
+            tn = tn + vec2<f32>(0.0, sign(c_signed) * c_lip * 0.34);
+            // Subtle aggregate micro-roughness breakup & sub-cm sand-cement normal relief
+            let agg_n = st_noise(vec2<f32>(along * 18.0, across * 18.0) + in.world.xz * 0.25);
+            let agg_n2 = st_noise(vec2<f32>(along * 46.0 + 3.7, across * 46.0 + 9.2));
+            let agg_keep = (1.0 - smoothstep(0.004, 0.032, ck_fw)) * fade;
+            rough = clamp(rough + (agg_n - 0.5) * 0.14 * ck_fade + (agg_n2 - 0.5) * 0.08 * agg_keep, 0.48, 0.97);
+            tn = tn + vec2<f32>(agg_n2 - 0.5, agg_n - 0.5) * (0.14 * agg_keep);
+        }
+
+        // 6. Capillary damp base darkening + subtle slick runoff sheen + exhaust soot near underpass mouths
+        //    + calibrated warm/cool urban concrete mineral breakup (avoiding dead flat chalk).
+        let mineral_var = sx_fbm(in.world.xz * 0.065 + vec2<f32>(in.world.y * 0.09, 2.7));
+        let urban_tint = mix(vec3<f32>(0.94, 0.95, 0.97), vec3<f32>(1.04, 1.01, 0.96), mineral_var);
+        albedo = albedo * urban_tint;
+        if (wall && v >= 0.0) {
+            // Capillary dampness & curb-splash darkening along the lower 1.1 m of retaining walls
+            let cap_h = 0.72 + 0.38 * st_noise(vec2<f32>(along * 0.55, 6.3));
+            let cap = (1.0 - smoothstep(0.05, cap_h, v)) * (0.58 + 0.42 * st_noise(vec2<f32>(along * 3.1, v * 5.4)));
+            let cap_w = clamp(cap * (0.48 + 0.32 * sw_k + 0.30 * wet_k), 0.0, 0.85);
+            albedo = albedo * mix(vec3<f32>(1.0), vec3<f32>(0.64, 0.62, 0.59), cap_w * 0.58);
+            // Damp mineral-slick lower concrete lowers roughness relative to dry chalky upper wall
+            rough = mix(rough, mix(0.64, 0.46, wet_k), cap_w * 0.52);
+            // Vertical rainwater runoff mineral streaks down retaining walls (roughness-first contrast)
+            let w_st = sx_streaks(along, max(3.6 - v, 0.0), 3.4, (0.32 + 0.48 * wear) * sw_k, f_al, 27.1);
+            let run_k = clamp(w_st.x, 0.0, 1.0);
+            albedo = albedo * mix(vec3<f32>(1.0), vec3<f32>(0.70, 0.67, 0.62), run_k * 0.92);
+            rough = mix(rough, 0.54, run_k * 0.52);
+        }
+        if (under || web || (wall && v >= 0.0 && v < 2.6)) {
+            // Vehicle exhaust soot patina along recessed bridge soffits & lower underpass portals
+            let soot_n = 0.55 + 0.45 * sx_fbm(vec2<f32>(along * 0.28, across * 0.55) + vec2<f32>(1.9, 8.4));
+            let soot_h = select(1.0 - smoothstep(0.2, 2.4, v), 0.72, under || web);
+            let soot = clamp(soot_n * soot_h * (0.14 + 0.24 * wear) * sw_k, 0.0, 0.38);
+            albedo = albedo * mix(vec3<f32>(1.0), vec3<f32>(0.68, 0.66, 0.63), soot);
+            rough = mix(rough, 0.92, soot * 0.45);
+        }
+
         // Wet darkened concrete surfaces when raining.
         if (wet_k > 0.01 && !under) {
             let exp_wet = select(0.45, 1.0, top || (band && n.y > 0.08));
             albedo = albedo * mix(1.0, 0.72, wet_k * exp_wet);
             rough = mix(rough, 0.44, wet_k * exp_wet * 0.65);
         }
+
+        // NDF specular anti-aliasing using precomputed geometric curvature (`cc0_n_curv`)
+        // plus micro-normal slope variance (`tn`) so grazed concrete never sparkles.
+        let sx_nv = cc0_n_curv * cc0_n_curv + dot(tn, tn) * smoothstep(0.008, 0.06, max(f_al, f_ac));
+        rough = sqrt(min(rough * rough + min(0.38 * sx_nv, 0.14), 0.96));
     }
 // sf:end
     s.albedo = clamp(albedo, vec3<f32>(0.02), vec3<f32>(0.85));
@@ -736,10 +842,17 @@ fn sx_portal_sky(object: u32, world: vec3<f32>) -> f32 {
 // phys::apply fades the rig's hemisphere and ambient to black as the
 // physical sky takes over. Its diffuse irradiance resides in the SH field.
 // The aperture below already accounts for the visible share of the sky.
+// For downward-facing bridge soffits (`n.y < 0`) and lower vertical portal walls
+// (`1 - |n.y|`) near open portals, add warm sunlit exterior concrete/asphalt ground
+// bounce reflected upward (strictly zero on upward faces `n = (0, 1, 0)`).
 fn sx_portal_fill(n: vec3f, physical: bool) -> vec3f {
     let rig = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5) + look.ambient.xyz;
     if (physical && lk_phys() > 0.) {
-        return rig + lk_sh(n) * lk_phys();
+        let sky_sh = lk_sh(n) * lk_phys();
+        let up_hemi = look.hemi_sky.xyz + lk_sh(vec3f(0., 1., 0.)) * lk_phys();
+        let soffit_bounce = max(-n.y, 0.0) * up_hemi * vec3f(0.46, 0.38, 0.29);
+        let wall_bounce = (1.0 - abs(n.y)) * up_hemi * vec3f(0.11, 0.095, 0.075);
+        return rig + sky_sh + soffit_bounce + wall_bounce;
     }
     return rig;
 }
@@ -824,13 +937,58 @@ fn sx_bore_light_at(s: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, kin
     let bore_lamps = lit;
 // sf:end
     // the daylight through the portal: the sky's share of the open fill.
+    // Always include physical SH irradiance when physical daylight is active (`lk_phys() > 0`).
     let day = select(0.0, sx_portal_sky_at(d), SX_BORE_DAYLIGHT);
     var bore_sky = vec3f(0.);
     if (day > 0.0) {
-        let hemi = sx_portal_fill(n, SX_PHYSICAL_PORTAL_SKY);
+        let hemi = sx_portal_fill(n, SX_PHYSICAL_PORTAL_SKY || lk_phys() > 0.);
         bore_sky = day * hemi * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * s.ao;
         lit = lit + bore_sky;
     }
+// sf:STRUCTURE_WEATHER+
+    if (SF_STRUCTURE_WEATHER) {
+        let wet_b = select(0.0, smoothstep(0.02, 0.45, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
+        // 1. Directional warm sunlit exterior pavement bounce illuminating downward-facing
+        //    concrete bridge soffits (`max(-n.y, 0.0)`) and lower portal retaining walls during
+        //    clear daylight & golden hour (smoothly decaying into the dark bore interior).
+        if (day > 0.0 && d >= 0.0 && n.y < 0.45) {
+            let clear_k = 1.0 - 0.72 * clamp(look.wx.x, 0.0, 1.0);
+            let sun_elev = pow(max(look.sun.y, 0.0), 0.55) * smoothstep(-0.02, 0.10, look.sun.y);
+            let sun_ext = look.key.xyz * (sun_elev * clear_k);
+            let soffit_w = max(-n.y, 0.0) * exp(-d / 16.5);
+            let wall_w = (1.0 - smoothstep(0.12, 0.45, abs(n.y))) * exp(-d / 12.5) * 0.48;
+            let bounce_w = soffit_w + wall_w;
+            if (bounce_w > 0.001) {
+                let ext_bounce = (sun_ext * vec3<f32>(0.42, 0.33, 0.24) + look.hemi_ground.xyz * vec3<f32>(0.48, 0.42, 0.34)) * bounce_w;
+                lit = lit + ext_bounce * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * s.ao;
+            }
+        }
+        // 2. Real specular reflections from ceiling luminaires AND portal daylight onto the
+        //    underpass asphalt roadway (`n.y > 0.55`: polished wheel tracks and wet pavement).
+        if (n.y > 0.55) {
+            let road_w = smoothstep(0.55, 0.88, n.y);
+            let r_refl = reflect(-v, n);
+            let a_r = max(rough * rough, 0.015);
+            let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - nv, 5.0);
+            let gloss_k = smoothstep(0.92, 0.18, rough);
+            if (e_int > 0.0 && r_refl.y > 0.02) {
+                // Overhead continuous luminaire strip specular reflection on polished/wet roadway
+                let up_align = pow(clamp(r_refl.y, 0.0, 1.0), mix(2.2, 6.0, gloss_k));
+                let strip_lobe = up_align / (a_r * 3.8 + 0.18);
+                let bay_mod = 0.88 + 0.12 * smoothstep(0.08, 0.35, sx_dist(world.x * 0.71 + world.z * 0.70, 2.4));
+                let lum_spec = SX_LAMP_RGB * (e_int * th * (0.28 + 0.52 * wet_b) * strip_lobe * bay_mod * road_w) * fres * s.ao;
+                lit = lit + lum_spec;
+            }
+            if (day > 0.0) {
+                // Grazing portal daylight sky reflection on underpass wheel tracks & wet road
+                let portal_sky = sx_portal_fill(normalize(vec3<f32>(r_refl.x, max(r_refl.y, 0.12), r_refl.z)), SX_PHYSICAL_PORTAL_SKY || lk_phys() > 0.);
+                let graze = pow(1.0 - nv, 2.6) * (0.35 + 0.65 * gloss_k) * (0.38 + 0.62 * wet_b);
+                let portal_spec = portal_sky * (day * graze * road_w / LK_PI) * fres * s.ao;
+                lit = lit + portal_spec;
+            }
+        }
+    }
+// sf:end
     var diffuser = vec3f(0.);
     // the luminaire's diffuser.
     if ((kind & SX_LUMINAIRE_BIT) != 0u) {
@@ -899,6 +1057,7 @@ fn sx_deck_weather(
     dpx: vec3<f32>,
     dpy: vec3<f32>,
     in_bore: bool,
+    is_concrete_deck: bool,
 ) {
     let fw = wx_fw(dpx, dpy);
     let dist = length(frame.cam_pos.xyz - world);
@@ -918,6 +1077,123 @@ fn sx_deck_weather(
     var lean = vec2<f32>(0.0);
     var dip = 0.0;
 
+    // 0. Unified 4K bridge deck PBR:
+    //    - Concrete-paved bridge decks (`is_concrete_deck`, e.g. Fillmore Bridge `#92918a`):
+    //      dual-scale 4K weathered concrete (`CC0_L_GEARY_CONCRETE` / `CC0_L_CONCRETE_FLOOR_WORN_001`)
+    //      + subtle transverse tined concrete deck texture & mineral aggregate breakup (zero 2-tone
+    //      asphalt seam, matte concrete dry roughness 0.74..0.90).
+    //    - Asphalt bridge decks & underpass bores (`!is_concrete_deck`):
+    //      4K Geary expressway asphalt scan & sealed rubberized tar-crack network + aggregate breakup.
+    let deck_fade = 1.0 - smoothstep(65.0, 125.0, dist);
+    if (deck_fade > 0.005) {
+        if (is_concrete_deck) {
+            if (cc0_on(CC0_RUN_ON)) {
+                let has_gc = CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu;
+                let la = select(CC0_L_CONCRETE_FLOOR_WORN_001, i32(CC0_L_GEARY_CONCRETE), has_gc);
+                if (la >= 0) {
+                    let inv1 = select(cc0_linv(la).x, 1.0 / 3.8, has_gc);
+                    let t1 = cc0_tap(world.xz * inv1, dpx.xz * inv1, dpy.xz * inv1, la);
+                    let inv2 = inv1 * 0.34;
+                    let r2 = vec2<f32>(world.x * 0.866 - world.z * 0.5, world.x * 0.5 + world.z * 0.866);
+                    let gx2 = vec2<f32>(dpx.x * 0.866 - dpx.z * 0.5, dpx.x * 0.5 + dpx.z * 0.866) * inv2;
+                    let gy2 = vec2<f32>(dpy.x * 0.866 - dpy.z * 0.5, dpy.x * 0.5 + dpy.z * 0.866) * inv2;
+                    let t2 = cc0_tap(r2 * inv2 + vec2<f32>(0.37, 0.61), gx2, gy2, la);
+                    let w2 = 0.28 + 0.16 * st_noise(world.xz * 0.09 + vec2<f32>(3.1, 6.7));
+                    let alb_s = mix(t1.alb.rgb, t2.alb.rgb, w2);
+                    let mean = cc0_lmean(la).rgb;
+                    let rel = dot(alb_s, CC0_LUMA) / max(dot(mean, CC0_LUMA), 1e-3);
+                    let k_c = 0.72 * deck_fade;
+                    a = a * mix(1.0, clamp(rel, 0.72, 1.24), k_c);
+                    let r_s = mix(t1.rough, t2.rough, w2 * 0.5);
+                    rough = mix(rough, clamp(r_s, 0.70, 0.92), k_c * 0.80);
+                    ao = ao * mix(1.0, clamp(t1.ao, 0.58, 1.0), k_c * 0.72);
+                    lean = lean + vec2<f32>(t1.n.x, -t1.n.y) * (0.36 * k_c) + vec2<f32>(t2.n.x, -t2.n.y) * (0.10 * k_c);
+                }
+            }
+            // Subtle transverse bridge-deck tining grooves & brushed concrete micro-grain.
+            let tine_k = (1.0 - smoothstep(0.008, 0.055, fw)) * deck_fade;
+            if (tine_k > 0.005) {
+                let tine = sin(along * 6.2831853 / 0.022) * 0.5 + 0.5;
+                let sand_c = st_noise(world.xz * 24.0 + vec2<f32>(3.7, 8.1));
+                let macro_c = st_noise(world.xz * 0.42 + vec2<f32>(1.9, 5.4));
+                a = a * (0.94 + 0.12 * macro_c) * mix(1.0, 0.96 + 0.06 * sand_c + 0.025 * (tine - 0.5), tine_k);
+                rough = clamp(rough + (0.5 - sand_c) * 0.10 * tine_k, 0.68, 0.94);
+                lean = lean + tan * ((tine - 0.5) * 0.09 * tine_k);
+            }
+        } else if (CC0_L_GEARY_ASPHALT != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
+            let la = i32(CC0_L_GEARY_ASPHALT);
+            let inv1 = 1.0 / 3.8;
+            let q1 = world.xz * inv1;
+            let t1 = cc0_tap(q1, dpx.xz * inv1, dpy.xz * inv1, la);
+            // Secondary rotated macro anti-tiling tap (11.3 m) eliminates visual repeat along expressways.
+            let inv2 = 1.0 / 11.3;
+            let r2 = vec2<f32>(world.x * 0.866 - world.z * 0.5, world.x * 0.5 + world.z * 0.866);
+            let gx2 = vec2<f32>(dpx.x * 0.866 - dpx.z * 0.5, dpx.x * 0.5 + dpx.z * 0.866) * inv2;
+            let gy2 = vec2<f32>(dpy.x * 0.866 - dpy.z * 0.5, dpy.x * 0.5 + dpy.z * 0.866) * inv2;
+            let t2 = cc0_tap(r2 * inv2 + vec2<f32>(0.41, 0.73), gx2, gy2, la);
+            let w2 = 0.25 + 0.15 * st_noise(world.xz * 0.08 + vec2<f32>(2.3, 5.1));
+            let alb_s = mix(t1.alb.rgb, t2.alb.rgb, w2);
+            let mean = cc0_lmean(la).rgb;
+            let rel = dot(alb_s, CC0_LUMA) / max(dot(mean, CC0_LUMA), 1e-3);
+            let k_a = 0.78 * deck_fade;
+            a = a * mix(1.0, clamp(rel, 0.42, 1.32), k_a);
+            let r_s = mix(t1.rough, t2.rough, w2 * 0.55);
+            rough = mix(rough, clamp(r_s, 0.44, 0.94), k_a * 0.85);
+            ao = ao * mix(1.0, clamp(t1.ao, 0.40, 1.0), k_a);
+            lean = lean + vec2<f32>(t1.n.x, -t1.n.y) * (0.48 * k_a) + vec2<f32>(t2.n.x, -t2.n.y) * (0.12 * k_a);
+        } else {
+// sf:STRUCTURE_WEATHER&ASPHALT_CRACKS+
+            // Optional 4K CC0 asphalt_04 scan blend when present, plus crisp procedural sealed tar cracks
+            if (CC0_L_ASPHALT_04 >= 0 && cc0_on(CC0_RUN_STREET)) {
+                let la = CC0_L_ASPHALT_04;
+                let inv = cc0_linv(la);
+                let t = cc0_tap(world.xz * inv, dpx.xz * inv, dpy.xz * inv, la);
+                let rel = dot(t.alb.rgb, CC0_LUMA) / max(dot(cc0_lmean(la).rgb, CC0_LUMA), 1e-3);
+                let k_s = 0.55 * deck_fade;
+                a = a * mix(1.0, clamp(rel, 0.58, 1.25), k_s);
+                rough = mix(rough, clamp(t.rough, 0.50, 0.94), k_s * 0.65);
+                ao = ao * mix(1.0, clamp(t.ao, 0.55, 1.0), k_s);
+                lean = lean + vec2<f32>(t.n.x, -t.n.y) * (0.34 * k_s);
+            }
+// sf:STRUCTURE_WEATHER+
+            // Longitudinal & branching rubberized sealed tar cracks (matching Geary Blvd expressway asphalt)
+            let cr_keep = wx_keep(0.035, fw) * deck_fade;
+            if (cr_keep > 0.005) {
+                let warp1 = (st_noise(world.xz * 0.55 + vec2<f32>(4.1, 8.7)) - 0.5) * 0.85
+                    + (st_noise(world.xz * 2.1 + vec2<f32>(1.3, 6.9)) - 0.5) * 0.22;
+                let p_long = dot(world.xz, nrm) / 2.2 + warp1;
+                let l_id = floor(p_long);
+                let l_on = smoothstep(0.28, 0.68, st_hash(vec2<f32>(l_id, floor(along * 0.08) + 3.1)));
+                let l_dist = (fract(p_long) - 0.5) * 2.2;
+                let c_hw = max(0.016, fw * 0.9);
+                let tar_long = (1.0 - smoothstep(c_hw * 0.4, c_hw * 1.7, abs(l_dist))) * l_on;
+                let warp2 = (st_noise(world.xz * 0.95 + vec2<f32>(11.7, 2.3)) - 0.5) * 0.65;
+                let p_cross = (along * 0.82 + dot(world.xz, nrm) * 0.57) / 3.4 + warp2;
+                let c_dist = (fract(p_cross) - 0.5) * 3.4;
+                let c_on = smoothstep(0.42, 0.78, st_noise(world.xz * 0.16 + vec2<f32>(7.4, 1.8)));
+                let tar_cross = (1.0 - smoothstep(c_hw * 0.35, c_hw * 1.5, abs(c_dist))) * c_on * 0.82;
+                let tar = clamp(max(tar_long, tar_cross) * cr_keep, 0.0, 1.0);
+                // Dark rubberized bitumen sealant ribbon: smooth slightly glossy roughness (~0.45) + groove AO
+                a = mix(a, vec3<f32>(0.026, 0.027, 0.029), tar * 0.78);
+                rough = mix(rough, 0.46, tar * 0.76 * (1.0 - wet * 0.5));
+                ao = ao * (1.0 - 0.34 * tar);
+                let lip = smoothstep(c_hw * 0.3, c_hw * 1.2, abs(l_dist))
+                    * (1.0 - smoothstep(c_hw * 1.2, c_hw * 2.6, abs(l_dist))) * l_on * cr_keep;
+                lean = lean + nrm * (sign(l_dist) * lip * 0.28);
+            }
+            // Fine crushed stone aggregate micro-roughness & grain breakup (visible inside bores too!)
+            let agg_k = (1.0 - smoothstep(0.005, 0.045, fw)) * deck_fade;
+            if (agg_k > 0.005) {
+                let ag1 = st_noise(world.xz * 26.0 + vec2<f32>(2.1, 9.3));
+                let ag2 = st_noise(world.xz * 74.0 + vec2<f32>(7.7, 3.4));
+                let fleck = smoothstep(0.72, 0.94, ag2);
+                a = a * mix(1.0, 0.90 + 0.18 * ag1 + 0.14 * fleck, agg_k * 0.65);
+                rough = clamp(rough + (0.5 - ag1) * 0.14 * agg_k - 0.08 * fleck * agg_k, 0.44, 0.96);
+                lean = lean + vec2<f32>(ag2 - 0.5, ag1 - 0.5) * (0.18 * agg_k);
+            }
+        }
+    }
+
     // 1. Deck lane wheel-path polish & barrier-toe grime along elevated decks and tunnel bores.
     if (framed && kd >= 0.0) {
         let shoulder = 1.0 - smoothstep(0.0, 0.85, kd);
@@ -932,10 +1208,16 @@ fn sx_deck_weather(
                 let dt = abs(abs(lx) - 0.5 * SP_TRACK_M);
                 let wp = exp(-0.5 * (dt / 0.32) * (dt / 0.32)) * smoothstep(0.0, 0.45, x);
                 let p_k = select(1.0, 0.45, SF_STREET_PBR);
-                a = a * mix(vec3<f32>(1.0), vec3<f32>(1.07, 1.07, 1.08), wp * p_k);
-                // Inside bores the tyre polish picks up overhead crown luminaires crisply.
-                let target_r = select(sp_wheel_polish(), 0.32, in_bore);
-                rough = mix(rough, target_r, 0.62 * wp * p_k * (1.0 - wet));
+                if (is_concrete_deck) {
+                    // Traffic rubber deposits darken light concrete decks softly in dual wheel tracks.
+                    a = a * mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.875, 0.86), wp * 0.65);
+                    rough = mix(rough, 0.64, 0.45 * wp * (1.0 - wet));
+                } else {
+                    a = a * mix(vec3<f32>(1.0), vec3<f32>(1.07, 1.07, 1.08), wp * p_k);
+                    // Inside bores the tyre polish picks up overhead crown luminaires crisply.
+                    let target_r = select(sp_wheel_polish(), 0.32, in_bore);
+                    rough = mix(rough, target_r, 0.62 * wp * p_k * (1.0 - wet));
+                }
                 dip = max(dip, SP_RUT_M * 0.65 * wp * (0.5 + 0.5 * st_noise(vec2<f32>(along / 4.2, kd * 0.4))));
             }
         }
@@ -1030,8 +1312,8 @@ fn sx_deck_weather(
     if (!in_bore && wet > 0.01) {
         let drain_dip = SP_GUTTER_DIP_M * 0.75 * (1.0 - smoothstep(0.0, 0.85, max(kd, 0.0)));
         dip = max(dip, drain_dip);
-        sp_wet_relief(&a, &rough, world.xz, dip, fw, select(SP_WET_DARKEN, 1.0, SF_STREET_PBR));
-        rough = mix(rough, min(rough, 0.30), wet * 0.75);
+        sp_wet_relief(&a, &rough, world.xz, dip, fw, select(select(SP_WET_DARKEN, 1.0, SF_STREET_PBR), SP_CONCRETE_WET_DARKEN, is_concrete_deck));
+        rough = mix(rough, min(rough, select(0.30, 0.40, is_concrete_deck)), wet * 0.75);
     }
 
     (*s).albedo = a;

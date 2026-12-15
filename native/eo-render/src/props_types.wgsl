@@ -66,6 +66,7 @@ const PR_SIGN_PLATE: u32 = 5u;
 const PR_TREE: u32 = 6u;
 const PR_PALM: u32 = 7u;
 const PR_TACTILE_PAD: u32 = 8u;
+const PR_PARKING_METER: u32 = 10u;
 // eo-props `Model::TreeBasin` (`--tree-basins`): tilted along the kerb (its local +Z) as the pad is along its depth.
 const PR_TREE_BASIN: u32 = 35u;
 // ez-tree species range (props_lib2.rs `TREE_BASE..OH_BASE`).

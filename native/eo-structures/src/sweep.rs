@@ -68,12 +68,17 @@ pub(crate) const PRESIDIO_TINT: [u8; 3] = [200, 197, 190];
 /// The deck top's lateral points across a roadway `half` wide with gutters
 /// `gutter` wide (the near level's: edges, gutter lips, centreline).
 pub(crate) fn deck_offsets(half: f64, gutter: f64) -> impl Iterator<Item = f64> {
+    deck_offsets_at(half, gutter, 0.0)
+}
+
+/// Like [`deck_offsets`], shifted laterally by `u_offset` (0.0 for centered decks).
+pub(crate) fn deck_offsets_at(half: f64, gutter: f64, u_offset: f64) -> impl Iterator<Item = f64> {
     let (offsets, count) = if half > 2.0 * gutter {
         ([-half, -(half - gutter), 0.0, half - gutter, half], 5)
     } else {
         ([-half, 0.0, half, 0.0, 0.0], 3)
     };
-    offsets.into_iter().take(count)
+    offsets.into_iter().take(count).map(move |u| u + u_offset)
 }
 
 /// What a chain's meshes are.
@@ -158,6 +163,12 @@ pub(crate) struct Sweep {
     pub asphalt: Vec<[u8; 3]>,
     pub east_pavement: bool,
     pub gate_south_landing: bool,
+    /// Lateral offset (`m`) of the swept roadway centerline relative to `Chain::points`
+    /// (`0.0` for standard decks; `-0.50` for Fillmore Bridge `254466689` spanning `[-7.40, +6.40]`).
+    pub u_offset: f64,
+    /// Architectural weathered concrete deck surface (Fillmore Bridge `254466689`):
+    /// RGB `#92918a`, alpha `CONCRETE_DECK_PAVING_ALPHA`, custom bridge markings.
+    pub concrete_deck: bool,
     /// True at `[start, end]` when this chain hands off directly between a
     /// bridge deck and a tunnel bore at a shared portal threshold.
     pub bridge_tunnel_handoff: [bool; 2],
@@ -189,7 +200,7 @@ impl Sweep {
             }
             // the end's profile, scaled to this station's half width.
             let half_end = sf.last().map(|q| q[0]).unwrap_or(st.half).max(1e-6);
-            let ue = u * half_end / st.half.max(1e-6);
+            let ue = (u - self.u_offset) * half_end / st.half.max(1e-6);
             let mut y = sf[0][1];
             for q in sf.windows(2) {
                 if ue >= q[0][0] && ue <= q[1][0] {
@@ -242,7 +253,7 @@ impl Sweep {
     }
 
     pub(crate) fn carriageway_row<'a>(&'a self, station: &'a Station) -> impl Iterator<Item = [f64; 3]> + 'a {
-        deck_offsets(station.half, self.cross[1]).map(move |u| {
+        deck_offsets_at(station.half, self.cross[1], self.u_offset).map(move |u| {
             let u = self.clamp_u(station, u);
             station.at(u, self.top(station, u))
         })
@@ -312,7 +323,7 @@ impl Sweep {
                 let [lo, hi] = row.clip;
                 let y0 = self.top(row, lo);
                 let y1 = self.top(row, hi);
-                hi > lo && deck_offsets(row.half, self.cross[1]).any(|u| {
+                hi > lo && deck_offsets_at(row.half, self.cross[1], self.u_offset).any(|u| {
                     let u = self.clamp_u(row, u);
                     let linear = y0 + (y1 - y0) * (u - lo) / (hi - lo);
                     (self.top(row, u) - linear).abs() > FAR_DECK_ERROR_M
@@ -481,6 +492,14 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
             keys.push((if e == 0 { CROWN_BLEND_M } else { len - CROWN_BLEND_M }, false));
         }
     }
+    let concrete_deck_early = draw == Draw::Deck
+        && crate::fillmore_bridge::active()
+        && crate::fillmore_bridge::is_fillmore_bridge(c);
+    let concrete_joints = concrete_deck_early.then(|| crate::fillmore_bridge::concrete_span(len));
+    if let Some((s_c0, s_c1)) = concrete_joints {
+        keys.push((s_c0, false));
+        keys.push((s_c1, false));
+    }
     keys.retain(|k| k.0 >= -1e-9 && k.0 <= len + 1e-9);
     keys.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
     let mut ks: Vec<(f64, bool)> = vec![];
@@ -564,6 +583,12 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
     let drains: Vec<f64> = c.supports.iter().filter(|b| b.downspout).map(|b| b.s + b.cap_width / 2.0 + DRAIN_PAST_CAP_M).collect();
     let b = dims.barrier_base;
     let island_viaduct = draw == Draw::Deck && dims.island.is_some() && crate::island_section::east_transition(c);
+    let concrete_deck = draw == Draw::Deck && crate::fillmore_bridge::active() && crate::fillmore_bridge::is_fillmore_bridge(c);
+    let u_offset = if concrete_deck {
+        crate::fillmore_bridge::DECK_U_OFFSET * ctx.scale
+    } else {
+        0.0
+    };
     let mut st: Vec<Station> = keys
         .iter()
         .map(|&(s, vertex)| {
@@ -582,7 +607,7 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
             let depth = depth_at(s);
             let edge = half + b;
             let g = |u: f64| ctx.streets.ground(f.x + f.nx * f.miter * u, f.z + f.nz * f.miter * u);
-            let ground = [g(-edge), g(0.0), g(edge)];
+            let ground = [g(u_offset - edge), g(u_offset), g(u_offset + edge)];
             let ground_min = ground.iter().copied().fold(f64::INFINITY, f64::min);
             let ground_max = ground.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             // The terrain grid can climb a bank beside a lower traffic lane.
@@ -657,8 +682,25 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
             } else {
                 [false; 2]
             };
+            // Urban street bridges (non-motorway/non-trunk decks whose street segment carries
+            // surveyed sidewalks, e.g. Fillmore Street Bridge 254466689) meet raised urban
+            // sidewalk curbs flush at the roadway edge instead of carrying 0.81 m Caltrans
+            // Type 60 freeway jersey barriers. Keep `merge_inside` strictly for gore/merged
+            // roadways so edge paint and flush deck soffit/fascia stay intact.
+            if draw == Draw::Deck
+                && crate::underpass_bridge_fix_enabled()
+                && c.class == crate::RoadClass::Other
+            {
+                let piece = &c.pieces[crate::mesh::piece_index(c, s)];
+                let seg = &ctx.streets.city.segments[piece.segment];
+                let wl = seg.sidewalk_left.or(seg.sidewalk_w).unwrap_or(0.0);
+                let wr = seg.sidewalk_right.or(seg.sidewalk_w).unwrap_or(0.0);
+                if wl > 0.0 || wr > 0.0 {
+                    barrier = [false, false];
+                }
+            }
             // the part of the deck top a major covers (to its fascia), and its surface at the cut.
-            let (mut clip, mut meet) = ([-half, half], [f64::NAN; 2]);
+            let (mut clip, mut meet) = ([u_offset - half, u_offset + half], [f64::NAN; 2]);
             for d in &majors {
                 let fascia = |u: f64| -> Option<f64> {
                     let p = [f.x + f.nx * f.miter * u, f.z + f.nz * f.miter * u];
@@ -753,6 +795,60 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
             }
         }
     }
+    if draw == Draw::Deck && crate::underpass_bridge_fix_enabled() {
+        // Keep bridge decks spanning over lower tunnel bores open (full fascia/soffit,
+        // no solid fill walls dropping into the underpass or its center median).
+        let tunnels: Vec<&Chain> = ctx
+            .chains
+            .iter()
+            .filter(|d| {
+                d.id != c.id
+                    && d.kind == ChainKind::Tunnel
+                    && d.level < c.level
+                    && d.is_built()
+                    && d.heights.len() == d.stations.len()
+            })
+            .collect();
+        if !tunnels.is_empty() {
+            let mut over_tunnel: Vec<bool> = st
+                .iter()
+                .map(|row| {
+                    let edge = row.half + b;
+                    let soffit = row.y - row.depth;
+                    [-edge, -row.half * 0.5, 0.0, row.half * 0.5, edge].into_iter().any(|u| {
+                        let (qx, qz) = (row.x + row.ox * u, row.z + row.oz * u);
+                        tunnels.iter().any(|t| {
+                            let (sd, dist) = t.project(qx, qz);
+                            let pad = t.half_at(sd) + crate::tunnel::WALKWAY_M + crate::tunnel::WALL_M;
+                            sd >= -1.0 && sd <= t.length() + 1.0 && dist <= pad && t.y_at(sd) < soffit - 0.5
+                        })
+                    })
+                })
+                .collect();
+            let mut i = 0;
+            while i < over_tunnel.len() {
+                if !over_tunnel[i] {
+                    i += 1;
+                    continue;
+                }
+                let mut j = i + 1;
+                while j < over_tunnel.len() && !over_tunnel[j] {
+                    j += 1;
+                }
+                if j < over_tunnel.len() && j > i + 1 && st[j].s - st[i].s <= 18.0 {
+                    for flag in &mut over_tunnel[i + 1..j] {
+                        *flag = true;
+                    }
+                }
+                i = j;
+            }
+            for (i, row) in st.iter_mut().enumerate() {
+                if over_tunnel[i.saturating_sub(1)..=(i + 1).min(over_tunnel.len() - 1)].contains(&true) {
+                    row.fill = false;
+                }
+            }
+        }
+    }
     // (a drain inlet is at the +n barrier, the side of the column its
     // downspout runs down; the streak runs down that fascia.)
     // the abutment: where the superstructure leaves its fill, the station is
@@ -767,7 +863,7 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
             let t = if (mb - ma).abs() > 1e-12 { (-ma / (mb - ma)).clamp(0.0, 1.0) } else { 0.5 };
             let s = a.s + (bq.s - a.s) * t;
             if s > a.s + 1e-3 && s < bq.s - 1e-3 {
-                let tmp = Sweep { draw, st: vec![*a, *bq], levels: [vec![], vec![], vec![]], far_crossfall: false, sections: vec![], asphalt: vec![], east_pavement: false, gate_south_landing: false, bridge_tunnel_handoff: [false; 2], tint: [0; 3], cross: [0.0; 3], surfaces: [vec![], vec![]], ends: [EndKind::Free; 2], tunnel: None, era: 0 };
+                let tmp = Sweep { draw, st: vec![*a, *bq], levels: [vec![], vec![], vec![]], far_crossfall: false, sections: vec![], asphalt: vec![], east_pavement: false, gate_south_landing: false, u_offset, concrete_deck, bridge_tunnel_handoff: [false; 2], tint: [0; 3], cross: [0.0; 3], surfaces: [vec![], vec![]], ends: [EndKind::Free; 2], tunnel: None, era: 0 };
                 let mut p = tmp.lerp(s);
                 p.fill = a.fill;
                 out.push(p);
@@ -786,10 +882,11 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
     // a tunnel's covered and open stations, on the ground as drawn.
     let paved = [c.ends[0].kind == EndKind::Paved, c.ends[1].kind == EndKind::Paved];
     let twins: Vec<&Chain> = ctx.chains.iter().filter(|d| d.id != c.id && d.kind == ChainKind::Tunnel && d.is_built() && d.heights.len() == d.stations.len()).collect();
+    let decks: Vec<&Chain> = ctx.chains.iter().filter(|d| d.id != c.id && d.kind == ChainKind::Deck && d.level > c.level && d.is_built() && d.heights.len() == d.stations.len()).collect();
     let island = ctx.dims.island.and_then(|dims| dims.section(c).map(|shape| (dims, shape)));
     let plaza_soffit = ctx.dims.plaza_soffit.filter(|_| c.pieces.iter().any(|p| p.way == "1525327158"));
     let tunnel = (draw == Draw::Tunnel).then(|| {
-        crate::tunnel::info(&st, ctx.streets, o.curb_face_height, paved, bridge_tunnel_handoff, &twins, island, plaza_soffit)
+        crate::tunnel::info(&st, ctx.streets, o.curb_face_height, paved, bridge_tunnel_handoff, &twins, &decks, island, plaza_soffit)
     });
     // ---- levels -------------------------------------------------------------------
     let n = st.len();
@@ -800,7 +897,8 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
             (i > 0 && info.covered[i - 1] != info.covered[i])
                 || (i + 1 < n && info.covered[i] != info.covered[i + 1])
         });
-        i == 0 || i + 1 == n || portal || (i > 0 && (st[i].s - st[i - 1].s).abs() < 1e-6) || (i + 1 < n && (st[i + 1].s - st[i].s).abs() < 1e-6) || c.bents.iter().any(|&b| (b - st[i].s).abs() < 1e-6)
+        let joint_station = concrete_joints.is_some_and(|(s0, s1)| (st[i].s - s0).abs() < 1e-4 || (st[i].s - s1).abs() < 1e-4);
+        i == 0 || i + 1 == n || portal || joint_station || (i > 0 && (st[i].s - st[i - 1].s).abs() < 1e-6) || (i + 1 < n && (st[i + 1].s - st[i].s).abs() < 1e-6) || c.bents.iter().any(|&b| (b - st[i].s).abs() < 1e-6)
     };
     let level = |every: usize| -> Vec<usize> { (0..n).filter(|&i| i % every == 0 || forced(i)).collect() };
     let distant_surface = distant_road_surfaces();
@@ -827,6 +925,8 @@ pub(crate) fn sweep(ctx: &Ctx, c: &Chain, draw: Draw) -> Sweep {
         asphalt,
         east_pavement,
         gate_south_landing,
+        u_offset,
+        concrete_deck,
         bridge_tunnel_handoff,
         tint: tint_of(c),
         cross,

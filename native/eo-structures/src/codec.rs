@@ -307,7 +307,7 @@ codec_struct!(Crossing { over, chain, freeway, s0, s1, clearance, achieved });
 codec_struct!(StructureSurface { street, barrier });
 codec_struct!(StructureMesh { positions, normals, colors, classes, uv, indices, eras });
 codec_struct!(crate::sweep::Sweep {
-    draw, st, levels, far_crossfall, sections, asphalt, east_pavement, gate_south_landing, bridge_tunnel_handoff, tint, cross, surfaces, ends, tunnel,
+    draw, st, levels, far_crossfall, sections, asphalt, east_pavement, gate_south_landing, u_offset, concrete_deck, bridge_tunnel_handoff, tint, cross, surfaces, ends, tunnel,
     era
 });
 codec_struct!(crate::sweep::Station {
