@@ -1,0 +1,174 @@
+{
+  "schema": "eo-fillmore-geary-pbr4k-provenance-v1",
+  "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+  "licence": "CC0-1.0 / project-original",
+  "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py",
+  "width": 4096,
+  "height": 4096,
+  "sets": [
+    {
+      "name": "geary-concrete",
+      "material_key": "fillmore-geary-uv/geary-concrete",
+      "tile_x": true,
+      "tile_y": true,
+      "fallback_rough_u8": 209,
+      "fallback_metal_u8": 0,
+      "albedo": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-concrete_albedo.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-concrete_albedo.jpg",
+        "sha256": "9dfd93f5764742483f8404c922d18846dc60cc34bd524f317f14a34f147af8d6",
+        "bytes": 2936502,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "normal": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-concrete_normal.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-concrete_normal.jpg",
+        "sha256": "c31e6687f849aa5cd4c3adde5f06511181fd15c4d793e0beec2e09381a90cba2",
+        "bytes": 5516554,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "orm": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-concrete_orm.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-concrete_orm.jpg",
+        "sha256": "631c20b2a1b2b916994b2a7cffe1ceebfceb2039e0f947b76da74f481a9ba685",
+        "bytes": 5715802,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      }
+    },
+    {
+      "name": "geary-asphalt",
+      "material_key": "fillmore-geary-uv/geary-asphalt",
+      "tile_x": true,
+      "tile_y": true,
+      "fallback_rough_u8": 198,
+      "fallback_metal_u8": 0,
+      "albedo": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-asphalt_albedo.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-asphalt_albedo.jpg",
+        "sha256": "e5319002f9040f7cd20cb6fee9f1e1bcb5f81f12bbb68bf353f50d66b69c01f6",
+        "bytes": 3783460,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "normal": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-asphalt_normal.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-asphalt_normal.jpg",
+        "sha256": "d2cb2db55590c869e63fca6c46f7aea4f4cff6abce7a4e84c886a0b1a1564d18",
+        "bytes": 11956709,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "orm": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-asphalt_orm.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-asphalt_orm.jpg",
+        "sha256": "7634b8226659cf9d8c2f67bcfc10dcb7653a0c6bb23419facf825e42e2e1e88b",
+        "bytes": 13814921,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      }
+    },
+    {
+      "name": "fillmore-blue-glass",
+      "material_key": "fillmore-geary-uv/fillmore-blue-glass",
+      "tile_x": true,
+      "tile_y": false,
+      "fallback_rough_u8": 28,
+      "fallback_metal_u8": 0,
+      "albedo": {
+        "url": "/assets/landmarks/fillmore-geary/textures/fillmore-blue-glass_albedo.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/fillmore-blue-glass_albedo.jpg",
+        "sha256": "ba3d7fdf8848819d4717da4698ea0ece794a0e9d558e176e12dbe05045587f0f",
+        "bytes": 1506171,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "normal": {
+        "url": "/assets/landmarks/fillmore-geary/textures/fillmore-blue-glass_normal.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/fillmore-blue-glass_normal.jpg",
+        "sha256": "93785b19bad526cf047792b64c8ae242bea2bd82546c0e0e2d07e943df4c5d0c",
+        "bytes": 905364,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "orm": {
+        "url": "/assets/landmarks/fillmore-geary/textures/fillmore-blue-glass_orm.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/fillmore-blue-glass_orm.jpg",
+        "sha256": "d3751ea103f73dd0a89bb3d3023832c29e7b9333f66512af122149c6b0162aa4",
+        "bytes": 1841377,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      }
+    },
+    {
+      "name": "geary-aged-sign",
+      "material_key": "fillmore-geary-uv/geary-aged-sign",
+      "tile_x": false,
+      "tile_y": false,
+      "fallback_rough_u8": 102,
+      "fallback_metal_u8": 0,
+      "albedo": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-aged-sign_albedo.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-aged-sign_albedo.jpg",
+        "sha256": "65452eb024bb50384d716850b9296ad35846e2f0dbb2f5457e145dc48fb37dbd",
+        "bytes": 2435732,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "normal": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-aged-sign_normal.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-aged-sign_normal.jpg",
+        "sha256": "658bf78ce6c211c05fd0e2adc4e2d5e85f7c1d37c64f0572c1d145d4b8fbd611",
+        "bytes": 4971148,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "orm": {
+        "url": "/assets/landmarks/fillmore-geary/textures/geary-aged-sign_orm.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/geary-aged-sign_orm.jpg",
+        "sha256": "c078dfa0b922021771aa4d67450efea1e2201d7ee18fd49ea07924bfb88842a8",
+        "bytes": 3697646,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      }
+    }
+  ]
+}
