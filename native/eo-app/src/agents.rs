@@ -3240,7 +3240,7 @@ impl AgentRuntime {
             } else {
                 None
             },
-            water_life: (opts.on && args.water_life && args.look.water).then(|| crate::water_life::WaterLife::new(world)),
+            water_life: (opts.on && (args.water_life || args.beach_life) && args.look.water).then(|| crate::water_life::WaterLife::new(world, args.water_life, args.beach_life, !opts.npc.no_dogs)),
             bridge_walk: world.bridge_walk.clone(),
             places: world.places.clone(),
             paths: opts.npc.any_sim().then(|| world.paths.clone()),
@@ -3305,7 +3305,7 @@ impl AgentRuntime {
             npc_hero_gait: eo_agents::npc_gait::enabled(),
             lounge_motions: args.lounge_motions,
             // (`--npc-life` dogs, `--pigeons`, `--crows`) the animals' models, appended after loading.
-            creatures: opts.npc.dogs() || opts.pigeons || opts.crows,
+            creatures: opts.npc.dogs() || opts.pigeons || opts.crows || (args.beach_life && args.look.water && !opts.npc.no_dogs),
             // (`--no-corridor-life`) SF outdoor human atlas calibration, slope/stair/carry gaits, and corridor props/dogs.
             corridor_life: eo_agents::corridor_life::enabled(),
         };

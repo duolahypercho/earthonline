@@ -689,6 +689,20 @@ walkable decks. For park views include `--golden-gate-park --park-trails`.
 The `water_visitors` field in a capture lists the nearby actors submitted to
 the renderer. They may be behind the camera or hidden behind scenery.
 
+For a daytime walk from West Bluff at Crissy Field, run
+
+```sh
+./target/release/eo-app --play --beach-life --spawn -4102,-3022,-2.13 --time 15.75
+```
+
+`--beach-life` adds walking pairs, joggers and leashed dogs on dry sand.
+At Crissy Field, Baker Beach and Aquatic Park, small groups sit or lie on
+draped blankets above the wash. Visitors need the people models and motion
+library. Use `--no-npc-dogs` to leave dogs out. With boats enabled, visiting
+boats ride at anchor off Crissy Field and sailboats sit in Aquatic Park Cove.
+These boats use the same waves and player interactions as the marina fleet.
+Add `--water-life` for visitors on inland trails and waterfront decks.
+
 In `--play` and `--play-look`, the cinematic camera uses `--anamorphic`
 by default. It shapes defocused highlights into vertical ovals with a 1.6×
 squeeze. The field of view stays fixed.
@@ -1646,6 +1660,7 @@ online, and crate-level kill switches.
 | Reflected daylight (opt-in) | `--cinematic-reflections` matches reflected light to the sky’s spectral scale. `--no-cinematic-reflections` restores the previous reflection grading. |
 | Wave optics (opt-in) | `--wave-optics` filters ocean glints and the submerged light field. With `--water-waves` it also adjusts ripple energy, suspended sediment and reflection filtering. `--no-wave-optics` restores the previous shading. |
 | Surface and seabed filtering (with `--wave-optics`) | `--no-capillary-filter` restores the shared cutoff for the two fine ripple bands and the previous minimum glint roughness. `--no-sediment-blend` restores the patchy transition from sand to terrain at 7–15 m. `--no-inland-dive` disables the submerged camera at mapped inland waters. |
+| Beach gatherings and anchorages (opt-in) | `--beach-life` / `--no-beach-life` adds or removes beach groups, picnic gear and visiting boats. The separate `--water-life` setting still applies. |
 | Shoreline visitors (opt-in) | `--water-life` adds animated visitors on nearby supported shore surfaces during the day. `--no-water-life` removes them without changing the simulated crowd. |
 | Lake wind response (with `--wave-optics`) | `--no-lake-gusts` restores the earlier ripple pattern. `--lake-gusts` re-enables the scale-dependent response. The ocean spectrum is independent. |
 | Inland wind waves (opt-in) | `--water-waves` adds wind-driven lake ripples with shelter, refraction and sediment. `--no-water-waves` restores the surface selected by the other water switches. |
