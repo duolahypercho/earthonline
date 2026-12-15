@@ -432,6 +432,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-haze-medium" => a.look.sky.haze_medium = false,
             "--far-haze" | "--no-far-haze" => a.look.far_haze = s == "--far-haze",
             "--far-filter" | "--no-far-filter" => a.look.far_filter = s == "--far-filter",
+            // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
+            "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
             // the night's windows (off unless asked; eo-render `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
             "--shop-luminance" | "--no-shop-luminance" => a.look.shop_luminance = s == "--shop-luminance",
             "--lit-windows" | "--no-lit-windows" => a.look.lit_windows = s == "--lit-windows",

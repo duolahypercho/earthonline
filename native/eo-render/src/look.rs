@@ -818,6 +818,13 @@ pub struct LookOptions {
     /// comes back as the glass's roughness, so a far tower face reflects as its many panes do,
     /// not as one mirror. Off: its code compiled out, the frame as before.
     pub far_filter: bool,
+    /// (`--pane-grid` / `--no-pane-grid`; off everywhere) every glass path on one pane model
+    /// (`ShaderFeatures::pane_grid`, look_common.wgsl `glass_pane_slope`, `// sf:PANE_GRID`): the
+    /// kit's, the authored buildings' (on their own storeys and bays, rooms.wgsl
+    /// `rm_authored_pane`), the landmarks', the far layer's and the far box's panes tilt as glazing
+    /// is set (~0.13 degree), so a facade reflects its street as one picture broken at the joints.
+    /// Off: its code compiled out, the frame as before.
+    pub pane_grid: bool,
     /// (`--shop-luminance` / `--no-shop-luminance`; off everywhere) a lit shop's room at its
     /// window's own luminance (`ShaderFeatures::shop_luminance`, rooms.wgsl
     /// `// sf:HYBRID_ROOMS&SHOP_LUMINANCE`): the hybrid shop room's surfaces take the light that
@@ -1255,6 +1262,7 @@ impl Default for LookOptions {
             interior_volumes: false,
             far_haze: false,
             far_filter: false,
+            pane_grid: false,
             shop_luminance: false,
             lit_windows: false,
             liquid_physics: true,
@@ -2767,6 +2775,9 @@ pub struct ShaderFeatures {
     /// Far glass filtered by its pixel footprint (`--far-filter`; far_box.wgsl, hlod_draw.wgsl
     /// `// sf:FAR_FILTER+`): compiled in only with the switch (`ALL` and `NONE` leave it false).
     pub far_filter: bool,
+    /// Every glass path on one pane model (`--pane-grid`; look_common.wgsl `glass_pane_slope`,
+    /// `// sf:PANE_GRID`): compiled in only with the switch (`ALL` and `NONE` leave it false).
+    pub pane_grid: bool,
     /// Multi-bounce path tracer (`--path-trace`, rt_path_trace.rs, `// sf:PATH_TRACE`). Opt-in (`ALL` and `NONE` leave it false).
     pub path_trace: bool,
     /// Path-traced full-BRDF cluster-guided ReSTIR DI (`--pt-restir-di`, `// sf:PT_RESTIR_DI`). Opt-in (`ALL` and `NONE` leave it false).
@@ -3012,6 +3023,7 @@ impl ShaderFeatures {
         interior_volumes: false,
         far_haze: false,
         far_filter: false,
+        pane_grid: false,
         path_trace: false,
         pt_restir_di: false,
         sharc: false,
@@ -3147,6 +3159,7 @@ impl ShaderFeatures {
         interior_volumes: false,
         far_haze: false,
         far_filter: false,
+        pane_grid: false,
         path_trace: false,
         pt_restir_di: false,
         sharc: false,
@@ -3341,6 +3354,7 @@ impl ShaderFeatures {
             interior_volumes: o.interior_volumes,
             far_haze: o.far_haze,
             far_filter: o.far_filter,
+            pane_grid: o.pane_grid,
             path_trace: o.lighting.path_trace,
             pt_restir_di: o.lighting.pt_restir_di,
             sharc: o.lighting.sharc,
@@ -3605,6 +3619,7 @@ impl ShaderFeatures {
         l.interior_volumes &= self.interior_volumes_active();
         l.far_haze &= self.far_haze;
         l.far_filter &= self.far_filter;
+        l.pane_grid &= self.pane_grid;
         l.shop_luminance &= self.shop_luminance;
         l.lit_windows &= self.lit_windows;
         l.liquid_physics &= self.liquid_physics;
@@ -4050,6 +4065,8 @@ fn sf_select_full(
         "FAR_HAZE" => f.far_haze,
         // (`--far-filter`) far glass filtered by its pixel footprint (far_box.wgsl, hlod_draw.wgsl)
         "FAR_FILTER" => f.far_filter,
+        // (`--pane-grid`) every glass path on one pane model (look_common.wgsl `glass_pane_slope`)
+        "PANE_GRID" => f.pane_grid,
         // (`--night-light`) the lamps' pools, glare and low beams: their code out of every pipeline without it
         "NIGHT_LIGHT" => f.night_light,
         // (`--window-glass`) the windows' glass, rooms and night light: `WINDOW_GLASS` the city's

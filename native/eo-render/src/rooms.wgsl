@@ -2769,6 +2769,80 @@ fn rm_shop_pane(f: SrFront, pos: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, distan
     return o;
 }
 
+// sf:PANE_GRID+
+// (`--pane-grid`) the pane of an authored (Blender) building's glazing at `world`, on the face whose
+// horizontal tangent is `tf`: its storeys from the building's weathering record (facade.rs
+// `weather_record`: the ground and first upper floor, the storey height), each storey's glazing
+// split at its transom (0.52 of the storey up), and each structural bay (`column_m`) cut into lites
+// of about 1.5 m. With no record: 1.5 x 1.8 m lites anchored in the world (as a kit ribbon's).
+struct RmGlassPane {
+    cell: vec2<f32>,
+    q: vec2<f32>,
+    ly: f32,
+    size: vec2<f32>,
+}
+
+fn rm_authored_pane(world: vec3<f32>, tf: vec3<f32>, group: u32) -> RmGlassPane {
+    var origin = vec2<f32>(0.0);
+    var base_y = 0.0;
+    var first_upper = 1.8;
+    var storey_h = 3.6;
+    var column = 1.5;
+    if (group < arrayLength(&fa_weather_recs) / 13u) {
+        let rec = group * 13u;
+        if ((u32(fa_weather_recs[rec + 9u].y) & 32u) != 0u) {
+            let v0 = fa_weather_recs[rec];
+            base_y = v0.x;
+            origin = vec2<f32>(v0.y, -v0.z);
+            first_upper = 3.6;
+            storey_h = 3.0;
+            let b0 = fa_weather_recs[rec + 9u].z;
+            let b1 = fa_weather_recs[rec + 9u].w;
+            if (b0 > base_y + 1.5 && b0 < base_y + 8.0) {
+                first_upper = b0 - base_y;
+            }
+            if (b1 > b0 + 2.0 && b1 < b0 + 5.5) {
+                storey_h = b1 - b0;
+            }
+            let col = fa_weather_recs[rec + 1u].x;
+            if (col >= 1.0 && col <= 12.0) {
+                column = col;
+            }
+        }
+    }
+    var fl = 0.0;
+    var ly = max(world.y - base_y, 0.0);
+    var sh = first_upper;
+    if (ly >= first_upper) {
+        let dy = ly - first_upper;
+        fl = 1.0 + floor(dy / storey_h);
+        ly = dy - (fl - 1.0) * storey_h;
+        sh = storey_h;
+    }
+    let sub = step(sh * 0.52, ly);
+    let row_h = select(sh * 0.52, sh * 0.48, sub > 0.5);
+    let ly_row = ly - sub * sh * 0.52;
+    let pw = column / max(1.0, round(column / 1.5));
+    let along = dot(world.xz - origin, tf.xz) / pw;
+    var p: RmGlassPane;
+    p.cell = vec2<f32>(floor(along), fl * 2.0 + sub);
+    p.q = vec2<f32>(fract(along) * 2.0 - 1.0, clamp(ly_row / row_h * 2.0 - 1.0, -1.0, 1.0));
+    p.ly = ly_row;
+    p.size = vec2<f32>(pw, row_h);
+    return p;
+}
+
+// (`--pane-grid`) the shared pane model's slope on that pane, faded by the pixel's footprint `fp` (metres).
+fn rm_authored_pane_slope(world: vec3<f32>, tf: vec3<f32>, group: u32, fp: f32) -> vec2<f32> {
+    let gp = rm_authored_pane(world, tf, group);
+    let s = min(gp.size.x, gp.size.y);
+    let keep = 1.0 - rm_ss(0.25 * s, 0.9 * s, fp);
+    let wave_keep = 1.0 - rm_ss(0.25 * GLASS_WAVE_M, 0.8 * GLASS_WAVE_M, fp);
+    let h = glass_pane_hash(vec3<f32>(gp.cell, f32(group % 4093u) * 0.37 + 1.3));
+    return glass_pane_slope(h, gp.q, gp.ly, keep, wave_keep);
+}
+// sf:end
+
 // Per-pane architectural float-glass bow and tilt for exterior Blender GLB glazing (`kind == 4u`).
 fn rm_blender_pane_normal(pos: vec3<f32>, ng: vec3<f32>, group: u32) -> vec3<f32> {
     let n = normalize(ng + vec3<f32>(0.0, 0.0, 1e-5));
@@ -2787,7 +2861,14 @@ fn rm_blender_pane_normal(pos: vec3<f32>, ng: vec3<f32>, group: u32) -> vec3<f32
     let fp_b = length(pos - frame.cam_pos.xyz) * look.rooms_work.y;
     wg_dirt = wg_film(a, pos.y, q * 0.5 + 0.5, vec2<f32>(pw, ph), seed, 0.6 + 0.3 * rm_h(seed, 55.0), fp_b);
 // sf:end
+// sf:PANE_GRID+
+    // (`--pane-grid`) the building's own lites and the shared pane model, not a fixed world grid
+    let d_pg = rm_authored_pane_slope(pos, t, group, length(pos - frame.cam_pos.xyz) * look.rooms_work.y);
+    return normalize(n + t * d_pg.x + u * d_pg.y);
+// sf:end
+// sf:!PANE_GRID+
     return normalize(n + t * tx + u * ty);
+// sf:end
 }
 
 // 3D parallax interior room + night lamps for all exterior Blender GLB glazing (`kind == 4u`,
@@ -3153,25 +3234,21 @@ fn rm_pane_normal(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
     // fade pane-to-pane tilt/bow smoothly as a pane shrinks under a pixel so grazing/far glass stays clean
     let fp = length(pos - frame.cam_pos.xyz) * look.rooms_work.y;
     let keep = 1.0 - rm_ss(0.25 * min(cs.x, cs.y), 0.9 * min(cs.x, cs.y), fp);
-// sf:WINDOW_GLASS-
+// sf:!WINDOW_GLASS&!PANE_GRID+
     let tilt = (vec2<f32>(h1, h2) - 0.5) * (2.0 * FG_TILT);
     let bow = (h3 - 0.5) * (2.0 * FG_BOW);
     let d = (tilt + q * bow) * keep;
     fg_pane_var = vec2<f32>(mix(FG_ROUGH, mix(0.032, 0.072, h4 * h4), keep), (h5 * 2.0 - 1.0) * keep);
 // sf:end
-// sf:WINDOW_GLASS+
-    // (`--window-glass`) the pane's small tilt, its pillow (a sealed unit bulges outward more
-    // often than in: the slope grows from its centre to its edges, less along an edge's middle
-    // than at its corners' diagonals), and its roller wave across the sheet (crests along the
-    // rollers, horizontal as most sheets are hung), fading as the wave shrinks under a pixel.
-    let tilt = (vec2<f32>(h1, h2) - 0.5) * (2.0 * FG_TILT);
-    let bow = (h3 * 1.3 - 0.3) * FG_BOW;
-    let pillow = vec2<f32>(q.x * (1.0 - 0.45 * q.y * q.y), q.y * (1.0 - 0.45 * q.x * q.x)) * bow;
+// sf:WINDOW_GLASS|PANE_GRID+
+    // (`--window-glass`, `--pane-grid`) the shared pane model (look_common.wgsl
+    // `glass_pane_slope`: tilt, pillow, roller wave), the wave fading as it shrinks under a pixel.
     let ly = local.y - ci.y * cs.y;
-    let wave_keep = 1.0 - rm_ss(0.25 * WG_WAVE_M, 0.8 * WG_WAVE_M, fp);
-    let wave = WG_WAVE_SLOPE * sin(6.2831853 * (ly / WG_WAVE_M + h4)) * wave_keep;
-    let d = (tilt + pillow + vec2<f32>(0.0, wave)) * keep;
+    let wave_keep = 1.0 - rm_ss(0.25 * GLASS_WAVE_M, 0.8 * GLASS_WAVE_M, fp);
+    let d = glass_pane_slope(vec4<f32>(h1, h2, h3, h4), q, ly, keep, wave_keep);
     fg_pane_var = vec2<f32>(mix(FG_ROUGH, mix(0.024, 0.058, h4 * h4), keep), (h5 * 2.0 - 1.0) * keep);
+// sf:end
+// sf:WINDOW_GLASS+
     // the film: the building's wear from the nearest kit wear we hold (none here: the pane's own roll
     // stands in, most glass in the city is not new)
     wg_dirt = wg_film(dot(pos, tangent), pos.y, q * 0.5 + 0.5, cs, h1, 0.35 + 0.5 * h5, fp);
@@ -3247,7 +3324,13 @@ fn rm_authored_glass(s: ptr<function, Surface>, m: ptr<function, Material>, worl
     let tilt_k = select(select(1.65, 0.85, mirror), 0.65, blended);
     let tilt = (vec2<f32>(h1, h2) - 0.5) * (2.0 * FG_TILT * tilt_k);
     let bow = (h3 - 0.5) * (2.0 * FG_BOW * tilt_k);
+// sf:!PANE_GRID+
     let d_n = (tilt + vec2<f32>(qx, qy) * bow) * keep;
+// sf:end
+// sf:PANE_GRID+
+    // (`--pane-grid`) the building's own lites (`rm_authored_pane`) and the shared pane model
+    let d_n = rm_authored_pane_slope(world, tf, ob.lod_group, fw);
+// sf:end
     var n_pane = normalize(nf + tf * d_n.x + vec3<f32>(0.0, d_n.y, 0.0));
     if (dot(n_pane, v) < 0.0) {
         n_pane = -n_pane;

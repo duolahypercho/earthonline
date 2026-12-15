@@ -1159,6 +1159,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // play look; eo-render `LookOptions::far_haze`, `LookOptions::far_filter`)
             "--far-haze" | "--no-far-haze" => a.look.far_haze = s == "--far-haze",
             "--far-filter" | "--no-far-filter" => a.look.far_filter = s == "--far-filter",
+            // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
+            "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
             // the night's windows: a lit shop's room at its window's own luminance, and homes lit
             // by the room near and far (off unless asked, the play look included; eo-render
             // `LookOptions::shop_luminance`, `LookOptions::lit_windows`)

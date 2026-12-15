@@ -5630,21 +5630,21 @@ fn lm_pulse(x: f32, w: f32, duty: f32) -> f32 {
 // smooth wave over the wall, radians. Off: at least 0.8-1.26 degree a pane (and 0.23-0.57 of
 // wave), so the per-pixel traced mirror broke a tower's picture into pane-sized pieces (60 % of
 // Millennium Tower's joints showed a different piece on each side).
-// sf:WINDOW_GLASS-
+// sf:!WINDOW_GLASS&!PANE_GRID+
 const LM_PANE_TILT_LO: f32 = 0.014;
 const LM_PANE_TILT_HI: f32 = 0.022;
 const LM_PANE_WAVE_LO: f32 = 0.004;
 const LM_PANE_WAVE_HI: f32 = 0.010;
 const LM_PANE_DATA_TILT: bool = true;
 // sf:end
-// sf:WINDOW_GLASS+
-// (`--window-glass`) set as kit glazing is (rooms.wgsl FG_TILT, WG_WAVE_SLOPE): a pane within
+// sf:WINDOW_GLASS|PANE_GRID+
+// (`--window-glass`, `--pane-grid`) set as kit glazing is (look_common.wgsl `GLASS_PANE_TILT`): a pane within
 // ~0.13 degree of its neighbours' plane and a ~0.06 degree roller wave, whatever the facade's
 // data jitter, so a tower reflects its street as one picture broken at the joints.
-const LM_PANE_TILT_LO: f32 = 0.0022;
-const LM_PANE_TILT_HI: f32 = 0.0022;
-const LM_PANE_WAVE_LO: f32 = 0.0011;
-const LM_PANE_WAVE_HI: f32 = 0.0011;
+const LM_PANE_TILT_LO: f32 = GLASS_PANE_TILT;
+const LM_PANE_TILT_HI: f32 = GLASS_PANE_TILT;
+const LM_PANE_WAVE_LO: f32 = GLASS_WAVE_SLOPE;
+const LM_PANE_WAVE_HI: f32 = GLASS_WAVE_SLOPE;
 const LM_PANE_DATA_TILT: bool = false;
 // sf:end
 const LM_ZONE_M: f32 = 6.0;

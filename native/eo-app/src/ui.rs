@@ -939,6 +939,7 @@ impl Flags {
                 "--no-haze-medium" => args.look.sky.haze_medium = false,
                 "--far-haze" | "--no-far-haze" => args.look.far_haze = s == "--far-haze",
                 "--far-filter" | "--no-far-filter" => args.look.far_filter = s == "--far-filter",
+                "--pane-grid" | "--no-pane-grid" => args.look.pane_grid = s == "--pane-grid",
                 "--deck-sun" => args.look.sky.deck_sun = true,
                 "--no-deck-sun" => args.look.sky.deck_sun = false,
                 "--ground-light" => args.look.sky.ground_light = true,

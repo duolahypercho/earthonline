@@ -1009,6 +1009,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-haze-medium" => a.look.sky.haze_medium = false,
             "--far-haze" | "--no-far-haze" => a.look.far_haze = s == "--far-haze",
             "--far-filter" | "--no-far-filter" => a.look.far_filter = s == "--far-filter",
+            // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
+            "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
             // the night's windows (off unless asked, not in the play look; eo-render
             // `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
             "--shop-luminance" | "--no-shop-luminance" => a.look.shop_luminance = s == "--shop-luminance",
@@ -1877,6 +1879,8 @@ fn play_look_defaults_with(
     // (`--far-filter`); each `--no-` form draws the far city as before
     a.look.far_haze = query("--far-haze", "--no-far-haze", None);
     a.look.far_filter = query("--far-filter", "--no-far-filter", None);
+    // every glass path on one pane model (`--pane-grid`; off unless asked)
+    a.look.pane_grid = query("--pane-grid", "--no-pane-grid", None);
     a.look.sky.sky_ground_light = query("--sky-ground-light", "--no-sky-ground-light", None);
     a.look.sky.deck_sun = query("--deck-sun", "--no-deck-sun", None);
     a.look.sky.ground_light = query("--ground-light", "--no-ground-light", None);
