@@ -560,6 +560,22 @@ pub(crate) fn read_resolved(ctx: &GpuContext, target: &wgpu::Buffer, chunks: usi
 
 /// The whole-frame target at 1920x1080 on the reference desktop GPU.
 pub const FRAME_BUDGET_MS: f64 = 10.0;
+
+// The native play target is stricter than the High tier's standalone test.
+// A lower tier may already have a tighter budget. Keep explicit diagnostic
+// limits and other resolutions independent of the 1080p play target.
+fn frame_budget(quality: crate::quality::Quality, play_1080: bool, requested: Option<f64>) -> (f64, &'static str) {
+    match requested {
+        Some(ms) => (ms, "--budget-ms"),
+        None if play_1080 && quality.budget_ms() > FRAME_BUDGET_MS => (FRAME_BUDGET_MS, "1080p play"),
+        None => (quality.budget_ms(), "quality tier"),
+    }
+}
+
+fn complete_gpu_timings(gpu: &[f64], frames: usize) -> bool {
+    frames > 0 && gpu.len() == frames && gpu.iter().all(|ms| ms.is_finite() && *ms > 0.)
+}
+
 /// set by the device-lost callback (`run`).
 static DEVICE_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1134,9 +1150,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let mut seg_reports = vec![];
     let mut budget_failures: Vec<String> = vec![];
     let mut max_failures: Vec<String> = vec![]; // hitch
-    // the tier's budget (medium: FRAME_BUDGET_MS), unless `--budget-ms` says otherwise.
-    let budget_ms = args.budget_ms.unwrap_or(args.quality.budget_ms());
-    let budget_note = format!("[quality {}, budget {budget_ms} ms{}]", args.quality.name(), if args.budget_ms.is_some() { " from --budget-ms" } else { "" });
+    let play_1080 = args.play_globals.is_some() && (w, h) == (1920, 1080);
+    let (budget_ms, budget_source) = frame_budget(args.quality, play_1080, args.budget_ms);
+    let budget_note = format!("[quality {}, budget {budget_ms} ms from {budget_source}]", args.quality.name());
     // the standard segments that ran (the budget line says "not run" when none did).
     let mut standard_ran: Vec<&str> = vec![];
     let cw = COUNTER_WORDS as u64 * 4;
@@ -1698,7 +1714,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let frame_total: Vec<f64> =
             if gpu_total_ms.is_empty() { interval_ms.clone() } else { cpu_meas.iter().zip(&gpu_total_ms).zip(&interval_ms).map(|((c, g), w)| if g.is_finite() { c + g } else { *w }).collect() };
         let (tot_med, tot_p95, tot_max) = (percentile(&frame_total, 50.0), percentile(&frame_total, 95.0), percentile(&frame_total, 100.0));
-        let verdict = |v: f64| if v < budget_ms { "PASS" } else { "FAIL" };
+        let fully_timed = complete_gpu_timings(&gpu_total_ms, cpu_meas.len());
+        let unverified = play_1080 && !fully_timed;
+        let verdict = |v: f64| if unverified || !v.is_finite() || v >= budget_ms { "FAIL" } else { "PASS" };
         let enc_m = &encode_ms[args.warmup..];
         let sub_m = &submit_ms[args.warmup..];
         let pump_m = &pump_ms[args.warmup..];
@@ -1706,6 +1724,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let worst = frame_total.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(k, _)| k).unwrap_or(0);
         let budget = json!({
             "budget_ms": budget_ms,
+            "budget_source": budget_source,
+            "complete_gpu_timings": fully_timed,
             "frame_total_definition": if gpu_total_ms.is_empty() { "wall interval (no timestamps)" } else { "CPU (streaming pump + encode + submit) + GPU cull-begin..draw-end, summed per frame" },
             "frame_total_ms": summary(&frame_total),
             "median_verdict": verdict(tot_med),
@@ -2016,8 +2036,14 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 continue;
             }
         }
+        if unverified {
+            max_failures.push(format!("{} incomplete GPU timings", seg.name));
+        }
         if STANDARD_SEGMENTS.contains(&seg.name) {
             standard_ran.push(seg.name);
+            if unverified {
+                budget_failures.push(format!("{} incomplete GPU timings", seg.name));
+            }
             if tot_med >= budget_ms {
                 budget_failures.push(format!("{} median {tot_med:.3} ms", seg.name));
             }
@@ -3140,6 +3166,43 @@ fn anamorphic_diagnostics_distinguish_camera_flare_aperture_and_ray_queries() {
 #[cfg(test)]
 mod budget_tests {
     use super::budget_verdict;
+
+    #[test]
+    fn play_budget_caps_high_at_ten_and_keeps_tighter_tiers_and_diagnostics() {
+        use super::frame_budget;
+        use crate::quality::Quality::*;
+        assert_eq!(frame_budget(High, true, None), (10., "1080p play"));
+        assert_eq!(frame_budget(Hyper, true, None).0, 10.);
+        assert_eq!(frame_budget(Low, true, None).0, 8.);
+        assert_eq!(frame_budget(Medium, true, None).0, 10.);
+        assert_eq!(frame_budget(High, false, None).0, 16.6);
+        assert_eq!(frame_budget(Hyper, false, None).0, 33.3);
+        assert_eq!(frame_budget(High, true, Some(7.)).0, 7.);
+        assert_eq!(frame_budget(High, true, Some(12.)).0, 12.);
+    }
+
+    #[test]
+    fn play_budget_rejects_non_finite_and_non_positive_overrides() {
+        let parse = |ms: &str| crate::parse_args_from(&["--bench".into(), "--play-look".into(), "--budget-ms".into(), ms.into()]);
+        for invalid in ["NaN", "inf", "-1", "0"] {
+            assert!(parse(invalid).is_err(), "accepted {invalid}");
+        }
+        let args = parse("9.5").unwrap();
+        assert!(args.play_globals.is_some());
+        assert_eq!(args.budget_ms, Some(9.5));
+    }
+
+    #[test]
+    fn wall_intervals_cannot_certify_a_whole_frame_without_gpu_times() {
+        use super::complete_gpu_timings;
+        assert!(complete_gpu_timings(&[3., 6.], 2));
+        assert!(!complete_gpu_timings(&[], 0));
+        assert!(!complete_gpu_timings(&[], 2));
+        assert!(!complete_gpu_timings(&[2.], 2));
+        for bad in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(!complete_gpu_timings(&[bad, 5.], 2));
+        }
+    }
 
     #[test]
     fn the_budget_line_has_no_verdict_when_no_standard_segment_ran() {

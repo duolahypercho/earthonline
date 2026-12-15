@@ -1753,7 +1753,11 @@ With `--light-samples`, read diagnostic channels from the **linear raster** in t
 below; a switch it sets that is also given on the line (`--shadow-map`,
 `--no-ssr`, `--sky-quality`, a lighting switch or its `--no-` form) keeps
 its own value. Each tier has its own frame budget for `--check-budget` and
-`--check-max` at 1920 x 1080; `--budget-ms` overrides it. The bench JSON
+`--check-max` at 1920 x 1080. At that size `--play-look` uses the stricter
+of the tier limit and the 10 ms whole-frame target. An explicit `--budget-ms`
+overrides the limit. The 1080p play checks require valid GPU timestamps for
+every measured frame. Missing timings still produce a diagnostic report.
+The bench JSON
 records the tier and budget under `settings` and every lighting option under
 `lighting`. Every lighting addition draws (none is plumbing only any more).
 A feature that is off at start has its shader code compiled out of every

@@ -865,7 +865,11 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--far" => a.far = val()?.parse()?,
             "--multiply" => a.multiply = val()?.parse::<u32>()?.max(1),
             "--check-budget" => a.check_budget = true,
-            "--budget-ms" => a.budget_ms = Some(val()?.parse()?),
+            "--budget-ms" => {
+                let ms: f64 = val()?.parse()?;
+                anyhow::ensure!(ms.is_finite() && ms > 0., "--budget-ms requires a finite positive duration");
+                a.budget_ms = Some(ms);
+            }
             "--capture-golden-gate-park" => { a.capture_park = true; a.bench = true; }
             "--golden-gate-park-all" => a.set_golden_gate_park_all(true),
             "--no-golden-gate-park-all" => a.set_golden_gate_park_all(false),
