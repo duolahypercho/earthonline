@@ -759,8 +759,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let end = city[start..].find("// glossy (wet) ground reflects").unwrap();
     src += &city[start..start + end];
     if unified {
-        let start = city.find("let has_p = fa_probe_on()").unwrap();
-        let end = city[start..].find("\n    }").unwrap();
+        src += "    let ur_outdoor = true; let lk_rt_opaque_cov = false; let lk_rt_blend_cov = false;\n";
+        let start = city.find("let u_blend = select(").unwrap();
+        let end = city[start..].find("\n    }").unwrap() + "\n    }".len();
         src += &city[start..start + end];
     }
     src += r#"

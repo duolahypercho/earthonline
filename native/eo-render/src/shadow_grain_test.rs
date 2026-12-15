@@ -44,7 +44,12 @@ fn camera_grain_switch_preserves_grade_dither_and_water_precedence() {
         let (a, grain, dither) = stages(&off);
         let (b, limited, final_dither) = stages(&on);
         assert!(a == b && dither == final_dither);
-        assert!(dither.contains("hash(pos, look.post2.w)"));
+        assert!(dither.contains("display_dither(d, pos)"));
+        for shader in [&off, &on] {
+            let body = shader.split_once("fn display_dither(").unwrap().1.split_once("\n}").unwrap().0;
+            assert!(body.contains("hash(pos, look.post2.w)"));
+            assert!(body.contains("hash(pos.yx * 1.31, look.post2.w + 3.7)"));
+        }
         assert_eq!(limited.is_empty(), water);
         if water || photo {
             assert!(off == on);
@@ -281,7 +286,7 @@ var<private> cam_state: Sensor;
         let decl = on[start..].split_once(';').unwrap().0;
         writeln!(src, "{decl};").unwrap();
     }
-    for name in ["hash", "ph_pcg", "ph_rand", "ph_grain", "cam_grain_4k", "cam_grain_octave", "cam_grain_filmic"] {
+    for name in ["hash", "display_dither", "ph_pcg", "ph_rand", "ph_grain", "cam_grain_4k", "cam_grain_octave", "cam_grain_filmic"] {
         let start = on.find(&format!("fn {name}(")).unwrap();
         let end = start + on[start..].find("\n}").unwrap() + 2;
         writeln!(src, "{}", &on[start..end]).unwrap();

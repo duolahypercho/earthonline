@@ -196,7 +196,7 @@ mod tests {
         assert!(p.iter().all(|&(a, b, w)| a < b && w != 0));
         let ivy = crate::props_lib2::VERGE_LIFE_BASE + Verge::WoodlandIvy as u32;
         assert!(p.iter().any(|&(a, _, w)| a == ivy && w == program_word(Venation::Palmate)));
-        assert_eq!(p.len(), 4 + 3 + 13, "4 bank plants, 3 verge forms, 13 ground-plant rows");
+        assert_eq!(p.len(), 4 + 3 + 15, "4 bank plants, 3 verge forms, 15 ground-plant rows");
         let src = prog_wgsl();
         assert_eq!(src.matches("return ").count(), p.len() + 1);
     }

@@ -759,7 +759,7 @@ fn uw_display(shown: vec3f, pos: vec4f, dims: vec2f) -> vec4f {
         let c = finish_mesopic(shown);
         let balanced = vec3f(dot(look.wb[0].xyz, c), dot(look.wb[1].xyz, c), dot(look.wb[2].xyz, c));
         let display = cam_luminance_curve(balanced * look.key.w, cam_daylight(look.sun.y));
-        return finish_dither(to_srgb(display), pos);
+        return finish_dither(to_srgb(display), pos, balanced * look.key.w);
     }
 // sf:end
     if (look.tone2.z > 0.5 && !finish_blender_camera()) {

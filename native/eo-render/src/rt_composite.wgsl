@@ -854,9 +854,8 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     if (rc_view.shadow.x > 0.5) {
         let fade = (1.0 - lk_smooth(rc_view.shadow.z, rc_view.shadow.w, vd)) * rc_view.shadow.y;
         let gk = textureLoad(rc_gb_k, p, 0);
-        let sun_unshad = max(gk.rgb, vec3<f32>(0.0));
         var s = rc_value(vec4f(0.), 0.);
-        if (fade > 0.0 && (debug_view || any(sun_unshad > vec3f(0.)))) {
+        if (fade > 0.0 && (debug_view || any(gk.rgb > vec3f(0.)))) {
             s = rc_upsample_shadow(rc_shadow, rc_shadow_z, p, vd, n_up);
         }
         if (s.w > 0.0) {
@@ -883,6 +882,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // its stand-in) would otherwise lose its leaf shadow to full sun.
             vis_rt = min(vis_rt, vis_csm);
 // sf:end
+            let sun_unshad = max(gk.rgb, vec3<f32>(0.0));
             add = add + fade * sun_unshad * (vis_rt - vis_csm);
             if (rc_view.shadow_dbg.x > 0.5) {
                 if (rc_view.shadow_dbg.x > 3.5) {
