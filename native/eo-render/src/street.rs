@@ -27,7 +27,7 @@ use eo_street::{Layer, StreetWorld, TileMesh};
 use glam::Vec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -961,6 +961,7 @@ struct Alloc {
 
 enum Slot {
     Requested,
+    Ready,
     Uploading(Alloc),
     Resident(Alloc),
     /// arrived while the arena was full; asked for again once it frees space.
@@ -976,6 +977,9 @@ pub struct StreetStats {
     pub packs_skipped_arena_full: usize,
     pub worker_ms: f64,
     pub max_cook_ms: f64,
+    pub ready_peak: usize,
+    pub install_budget_stops: u64,
+    pub max_pack_install_ms: f64,
     pub resident: usize,
     pub resident_triangles: u64,
     /// (`--walk-chroma`'s count) of `resident_triangles`, those the walk tint reaches.
@@ -1008,7 +1012,7 @@ pub struct StreetRuntime {
     /// requests and cancellations not yet applied to `pending`.
     outbox: crate::hitch::Outbox<u32>,
     camera: Arc<Mutex<Vec3>>,
-    rx: Receiver<StreetPack>,
+    arrivals: Arrivals,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -1048,6 +1052,76 @@ fn tag_of(tile: u32) -> u64 {
 /// most `1e6` plus a tile's distance), nearest first: an f32 step at 2e6 is 0.25 m,
 /// so the zone's distances (under `NEAR_ZONE_M`) keep their order.
 const NEAR_ZONE_RANK: f32 = 2.0e6;
+
+// One burst can finish several large tiles together. Queue only a bounded
+// number of complete packs and rank them again after camera motion. Keep a
+// pack atomic so grass masking and street geometry always use the same data.
+const STREET_INSTALL_SLICE: std::time::Duration = std::time::Duration::from_micros(400);
+
+fn street_rank(set: &StreetSet, tile: u32, cam: Vec3, cone: Option<&crate::view_detail::ViewCone>) -> f32 {
+    let d = set.tile_distance(tile as usize, cam);
+    if crate::street_render::near_zone() && d <= crate::street_render::NEAR_ZONE_M {
+        return d - NEAR_ZONE_RANK;
+    }
+    let (mn, mx) = set.tile_box(tile as usize);
+    crate::view_detail::rank(cone, mn, mx, d)
+}
+
+struct Arrivals {
+    rx: Receiver<StreetPack>,
+    ready: Vec<StreetPack>,
+    limit: usize,
+}
+
+impl Arrivals {
+    fn new(workers: usize) -> (Self, std::sync::mpsc::SyncSender<StreetPack>) {
+        let limit = workers.max(1) * 2;
+        let (tx, rx) = std::sync::mpsc::sync_channel(limit);
+        (Self { rx, ready: Vec::with_capacity(limit), limit }, tx)
+    }
+
+    fn stage(&mut self, slots: &mut HashMap<u32, Slot>, stats: &mut StreetStats) {
+        // A cancelled tile may have been cooked twice during a rapid turn.
+        // An older result is valid only while the tile is still requested.
+        self.ready.retain(|p| {
+            let keep = matches!(slots.get(&p.tile), Some(Slot::Ready));
+            stats.packs_dropped_unneeded += usize::from(!keep);
+            keep
+        });
+        for _ in self.ready.len()..self.limit {
+            let Ok(pack) = self.rx.try_recv() else { break };
+            crate::hitch::count(crate::hitch::Event::Arrival, 1);
+            stats.worker_ms += pack.ms;
+            stats.max_cook_ms = stats.max_cook_ms.max(pack.ms);
+            stats.packs_cooked += 1;
+            if let Some(s @ Slot::Requested) = slots.get_mut(&pack.tile) {
+                *s = Slot::Ready;
+                self.ready.push(pack);
+            } else {
+                stats.packs_dropped_unneeded += 1;
+            }
+        }
+        stats.ready_peak = stats.ready_peak.max(self.ready.len());
+    }
+
+    fn next(&mut self, rank: impl Fn(u32) -> f32) -> Option<StreetPack> {
+        let i = self.ready.iter().enumerate()
+            .map(|(i, p)| (i, rank(p.tile), p.tile))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)))?.0;
+        Some(self.ready.swap_remove(i))
+    }
+
+    /// Check between installs only. Always admit the first tile, even if
+    /// its upload alone fills this frame's byte allowance.
+    fn should_yield(&self, elapsed: std::time::Duration, bytes: u64, budget: u64) -> bool {
+        !self.ready.is_empty() && (elapsed >= STREET_INSTALL_SLICE || bytes >= budget)
+    }
+
+    fn disconnect(&mut self) {
+        // A worker blocked on a full channel must wake before we join it.
+        self.rx = std::sync::mpsc::channel().1;
+    }
+}
 
 /// (`--rt-near-streets`) A near pack's objects as the traced scene's geometries: the
 /// pack's whole vertex range (`vertex_base`, `nv`: each part's indices point into it)
@@ -1104,7 +1178,7 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
 
 impl StreetRuntime {
     pub fn start(set: Arc<StreetSet>, arena: StreetArena, radii: StreetRadii, threads: usize, camera: Vec3) -> Self {
-        let (tx, rx): (Sender<StreetPack>, Receiver<StreetPack>) = std::sync::mpsc::channel();
+        let (arrivals, tx) = Arrivals::new(threads);
         let pending: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
         let cam = Arc::new(Mutex::new(camera));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1125,15 +1199,7 @@ impl StreetRuntime {
                         let best = p
                             .iter()
                             .enumerate()
-                            .map(|(k, &t)| {
-                                let (mn, mx) = set.tile_box(t as usize);
-                                let d = set.tile_distance(t as usize, c);
-                                // (`--no-street-near-zone` off) the tiles round the player first, nearest first
-                                if crate::street_render::near_zone() && d <= crate::street_render::NEAR_ZONE_M {
-                                    return (k, d - NEAR_ZONE_RANK);
-                                }
-                                (k, crate::view_detail::rank(v.as_ref(), mn, mx, d))
-                            })
+                            .map(|(k, &t)| (k, street_rank(&set, t, c, v.as_ref())))
                             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
                         best.map(|(k, _)| {
                             in_flight.fetch_add(1, Ordering::SeqCst);
@@ -1163,7 +1229,7 @@ impl StreetRuntime {
             pending,
             outbox: Default::default(),
             camera: cam,
-            rx,
+            arrivals,
             stop,
             in_flight,
             threads: handles,
@@ -1301,15 +1367,14 @@ impl StreetRuntime {
             }
         }
         self.outbox.flush(&self.pending); // try_lock only
-        while let Ok(mut pack) = self.rx.try_recv() {
-            crate::hitch::count(crate::hitch::Event::Arrival, 1); // hitch
-            self.stats.worker_ms += pack.ms;
-            self.stats.max_cook_ms = self.stats.max_cook_ms.max(pack.ms);
-            self.stats.packs_cooked += 1;
-            if !matches!(self.slots.get(&pack.tile), Some(Slot::Requested)) {
-                self.stats.packs_dropped_unneeded += 1;
-                continue;
-            }
+        self.arrivals.stage(&mut self.slots, &mut self.stats);
+        if self.arrivals.ready.is_empty() {
+            return;
+        }
+        let start = Instant::now();
+        let mut bytes = 0;
+        while let Some(mut pack) = self.arrivals.next(|t| street_rank(&self.set, t, cam, cone.as_ref())) {
+            let install = Instant::now();
             if !pack.vbytes.is_empty() && (!pack.ground.is_empty() || !pack.tex.is_empty()) {
                 let verts: &[Vertex] = bytemuck::cast_slice(&pack.vbytes);
                 renderer.groundcover.apply_street_pack(queue, pack.min, pack.max, verts, &pack.ground, &pack.tex);
@@ -1317,6 +1382,7 @@ impl StreetRuntime {
             let rt = renderer.rt_scene_live() && crate::street_render::rt_near_streets();
             match self.make_job(&mut pack, rt) {
                 Some((job, a)) => {
+                    bytes += job.bytes();
                     self.slots.insert(pack.tile, Slot::Uploading(a));
                     uploads.push(job);
                 }
@@ -1324,6 +1390,11 @@ impl StreetRuntime {
                     self.slots.insert(pack.tile, Slot::Deferred); // until space frees (was: asked for again every frame)
                     self.stats.packs_skipped_arena_full += 1;
                 }
+            }
+            self.stats.max_pack_install_ms = self.stats.max_pack_install_ms.max(install.elapsed().as_secs_f64() * 1e3);
+            if self.arrivals.should_yield(start.elapsed(), bytes, uploads.budget) {
+                self.stats.install_budget_stops += 1;
+                break;
             }
         }
     }
@@ -1500,6 +1571,7 @@ impl StreetRuntime {
 
     pub fn settled(&self) -> bool {
         self.updates > 0
+            && self.arrivals.ready.is_empty()
             && self.outbox.is_empty() // hitch
             && self.pending.lock().unwrap().is_empty()
             && self.in_flight.load(Ordering::SeqCst) == 0
@@ -1532,6 +1604,7 @@ impl StreetRuntime {
 impl Drop for StreetRuntime {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.arrivals.disconnect();
         for h in self.threads.drain(..) {
             let _ = h.join();
         }
@@ -1551,6 +1624,70 @@ impl GpuObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cooked_tile(tile: u32) -> StreetPack {
+        StreetPack {
+            tile, vbytes: vec![], tex: vec![], plain: vec![], ground: vec![], nv: 0,
+            min: [0.; 3], max: [0.; 3], ms: 1., triangles: 0, walk_triangles: 0,
+            brick_triangles: 0, decals: None, sem_bytes: None,
+        }
+    }
+
+    #[test]
+    fn street_arrivals_follow_the_current_view_and_cancel_stale_work() {
+        let (mut arrivals, tx) = Arrivals::new(2);
+        let mut stats = StreetStats::default();
+        let mut slots: HashMap<_, _> = (1..=3).map(|t| (t, Slot::Requested)).collect();
+        for tile in [1, 2, 2, 3] {
+            tx.send(cooked_tile(tile)).unwrap();
+        }
+        arrivals.stage(&mut slots, &mut stats);
+        assert_eq!(stats.ready_peak, 3);
+        assert_eq!(stats.packs_dropped_unneeded, 1);
+        assert_eq!(arrivals.next(|t| -(t as f32)).unwrap().tile, 3);
+        slots.remove(&1);
+        tx.send(cooked_tile(1)).unwrap();
+        arrivals.stage(&mut slots, &mut stats);
+        assert_eq!(arrivals.next(|t| t as f32).unwrap().tile, 2);
+        assert!(arrivals.ready.is_empty());
+        assert_eq!(stats.packs_dropped_unneeded, 3);
+        assert_eq!(stats.packs_cooked, 5);
+    }
+
+    #[test]
+    fn street_arrivals_carry_over_at_either_budget_and_follow_the_new_camera() {
+        let (mut arrivals, _) = Arrivals::new(2);
+        arrivals.ready.extend([cooked_tile(1), cooked_tile(2), cooked_tile(3)]);
+        let zero = std::time::Duration::ZERO;
+        assert_eq!(arrivals.next(|t| t as f32).unwrap().tile, 1);
+        assert!(!arrivals.should_yield(zero, 99, 100));
+        assert!(arrivals.should_yield(zero, 100, 100));
+        assert!(arrivals.should_yield(STREET_INSTALL_SLICE, 0, 100));
+        assert_eq!(arrivals.next(|t| -(t as f32)).unwrap().tile, 3);
+        assert!(arrivals.should_yield(zero, 150, 100));
+        assert_eq!(arrivals.next(|t| t as f32).unwrap().tile, 2);
+        assert!(!arrivals.should_yield(STREET_INSTALL_SLICE, 150, 100));
+    }
+
+    #[test]
+    fn street_arrivals_bound_backlog_and_release_a_blocked_sender_on_shutdown() {
+        let (mut arrivals, tx) = Arrivals::new(1);
+        let mut stats = StreetStats::default();
+        let mut slots: HashMap<_, _> = (0..16).map(|t| (t, Slot::Requested)).collect();
+        for tile in 0..arrivals.limit as u32 {
+            tx.send(cooked_tile(tile)).unwrap();
+        }
+        arrivals.stage(&mut slots, &mut stats);
+        for tile in 8..8 + arrivals.limit as u32 {
+            tx.send(cooked_tile(tile)).unwrap();
+        }
+        arrivals.stage(&mut slots, &mut stats);
+        assert_eq!(stats.packs_cooked, arrivals.limit);
+        assert!(matches!(tx.try_send(cooked_tile(7)), Err(std::sync::mpsc::TrySendError::Full(_))));
+        let worker = std::thread::spawn(move || tx.send(cooked_tile(7)).is_err());
+        arrivals.disconnect();
+        assert!(worker.join().unwrap());
+    }
 
     /// (`--rt-near-streets`) A near pack's traced geometry: each drawn part's index range over
     /// the pack's vertex range, with its material and kind; an empty part is left out, and a
