@@ -1111,6 +1111,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let cmaa2 = wanted.sky.cmaa2;
     let aniso_16x = start.aniso_16x;
     let procedural_aa = start.procedural_aa && wanted.procedural_aa;
+    let z_stabilize = start.z_stabilize && wanted.z_stabilize;
     let taa_polish = start.sky.taa_polish && wanted.sky.taa_polish;
     let rcas = start.sky.rcas && wanted.sky.rcas;
     let auto_exposure_v2 = start.sky.auto_exposure_v2 && wanted.sky.auto_exposure_v2;
@@ -1144,6 +1145,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.sky.cmaa2 = cmaa2;
     out.aniso_16x = aniso_16x;
     out.procedural_aa = procedural_aa;
+    out.z_stabilize = z_stabilize;
     out.sky.taa_polish = taa_polish;
     out.sky.rcas = rcas;
     out.sky.auto_exposure_v2 = auto_exposure_v2;
