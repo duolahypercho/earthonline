@@ -1193,9 +1193,72 @@ fn rr_glass_hit(world: vec3f, n: vec3f, o: vec3f, l: vec3f, vd: f32, reach: f32)
     }
     return hit;
 }
+// sf:ADAPTIVE_GLASS+
+// Only share a trace once a pixel spans at least 5 cm (about 56 m at
+// 1080p and 52 degrees vertical FOV). Keep zoomed-in and nearby panes sharp.
+// The packed normal must match exactly. Test the plane, not just similar
+// depths: a frame or another pane at a setback must never borrow this ray.
+fn rr_share_glass(base: vec2i, gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> bool {
+    let pixel_m = 2.0 * vd * length(look.inv_view_proj[1].xyz) / f32(rr.size.w);
+    if (vd < 56.0 || pixel_m < 0.05 || any(base + 1 >= vec2i(rr.size.zw))) {
+        return false;
+    }
+    let n = gn.xyz * 2.0 - 1.0;
+    for (var i = 1; i < 4; i++) {
+        let p = base + vec2i(i & 1, i >> 1u);
+        if (any(textureLoad(rr_gb_n, p, 0) != gn)) {
+            return false;
+        }
+        let other = rr_pos(p);
+        let z = dot(other.xyz, rr.fwd.xyz);
+        if (other.w <= 0.0 || z < 56.0 || z >= rr.limits.y || abs(dot(other.xyz - c.xyz, n)) > 0.02) {
+            return false;
+        }
+        let d = textureLoad(rr_gb_d, p, 0);
+        if (max(d.r, max(d.g, d.b)) < 1e-3 || d.a != gd.a || textureLoad(rr_gb_c, p, 0).a != gc.a) {
+            return false;
+        }
+    }
+    return true;
+}
+// sf:end
 
 @compute @workgroup_size(8, 8)
 fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
+// sf:ADAPTIVE_GLASS+
+    // One owner per 2 x 2 block, including odd-sized active rectangles.
+    // Mixed blocks take the original per-pixel path. Neither case needs a
+    // second buffer, another dispatch or cross-workgroup synchronization.
+    let base = vec2i(gid.xy * 2u);
+    if (any(base >= vec2i(rr.size.zw))) { return; }
+    for (var i = 0; i < 4; i++) {
+        let px = base + vec2i(i & 1, i >> 1u);
+        if (any(px >= vec2i(rr.size.zw))) { continue; }
+        let gn = textureLoad(rr_gb_n, px, 0);
+        if (gn.a < RR_GLASS_ALPHA) { continue; }
+        let c = rr_pos(px);
+        let vd = dot(c.xyz, rr.fwd.xyz);
+        let gd = textureLoad(rr_gb_d, px, 0);
+        if (c.w <= 0.0 || vd >= rr.limits.y || max(gd.r, max(gd.g, gd.b)) < 1e-3) {
+            textureStore(rr_out_a, px, vec4f(0.0, 0.0, 0.0, RR_NONE));
+            continue;
+        }
+        let gc = textureLoad(rr_gb_c, px, 0);
+        let share = i == 0 && rr_share_glass(px, gn, c, gc, gd, vd);
+        var origin = c;
+        if (share) {
+            origin = (c + rr_pos(px + 1)) * 0.5;
+        }
+        let result = rr_glass_mirror(gn, origin, gc, gd, dot(origin.xyz, rr.fwd.xyz));
+        textureStore(rr_out_a, px, result);
+        if (share) {
+            textureStore(rr_out_a, px + vec2i(1, 0), result);
+            textureStore(rr_out_a, px + vec2i(0, 1), result);
+            textureStore(rr_out_a, px + 1, result);
+            break;
+        }
+    }
+// sf:ADAPTIVE_GLASS-
     if (gid.x >= rr.size.z || gid.y >= rr.size.w) {
         return;
     }
@@ -1211,6 +1274,11 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(rr_out_a, px, vec4<f32>(0.0, 0.0, 0.0, RR_NONE));
         return;
     }
+    textureStore(rr_out_a, px, rr_glass_mirror(gn, c, gc, gd, vd));
+// sf:end
+}
+
+fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f {
     let v = normalize(-c.xyz);
     var n = normalize(gn.xyz * 2.0 - 1.0);
     if (dot(n, v) < 0.0) {
@@ -1284,7 +1352,7 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (y > glass_cap) {
         rad = rad * (glass_cap / max(y, 1e-6));
     }
-    textureStore(rr_out_a, px, vec4<f32>(rad, t));
+    return vec4f(rad, t);
 }
 
 // ---------------------------------------------------------------------------

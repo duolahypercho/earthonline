@@ -513,6 +513,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--traced-windows" | "--no-traced-windows" => {} // read by eo-render `rt_reflect::traced_windows_from_args`
             "--pane-reflectance" | "--no-pane-reflectance" => {} // read by eo-render `rooms::RoomFixes`
             "--window-daylight" | "--no-window-daylight" => {} // read by eo-render `rooms::RoomFixes`
+            "--adaptive-glass" | "--no-adaptive-glass" => {}
             "--glass-reproject" | "--no-glass-reproject" => {} // read by eo-render `rt_reflect::glass_reproject_from_args`
             // (`--car-rt-maps`, render-only) the near cars' traced maps (eo-render `agents::set_car_rt_maps`)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),

@@ -60,8 +60,9 @@ const CAM_RESOLVE_GAMMA: f32 = 2.0;
 /// point from the eye (only its direction is used); the jitter is compensated as for the
 /// camera's history.
 fn rs_glass_prev_uv(p: vec2<i32>, uv: vec2<f32>, rel: vec3<f32>) -> vec2<f32> {
-    let r = length(rel);
-    if (r < 1e-3) {
+    // Rotation about the eye moves the pane and its mirror image together.
+    // Skip the full-screen texture reads when there is no parallax.
+    if (all(skyu.eye.xyz == skyu.prev_eye.xyz)) {
         return vec2<f32>(-1.0);
     }
     // a transparent pane (drawn over the opaque city, so the one seen), else the opaque glass's trace
@@ -69,15 +70,17 @@ fn rs_glass_prev_uv(p: vec2<i32>, uv: vec2<f32>, rel: vec3<f32>) -> vec2<f32> {
     if (all(vec2<u32>(p) < vec2<u32>(rs_active_dims(textureDimensions(rs_glass_hit))))) {
         dist = textureLoad(rs_glass_hit, p, 0).r;
     }
-    if (!(dist > 0.0) && textureLoad(rs_gb_n, p, 0).a >= 0.85) {
-        let t = textureLoad(rs_glass_refl, p, 0).a;
-        if (t >= 0.0) {
-            dist = r + t;
-        }
-    }
     if (!(dist > 0.0)) {
-        return vec2<f32>(-1.0);
+        // The G-buffer and reflection stand-ins are 1 x 1 on untraced frames.
+        if (any(vec2u(p) >= textureDimensions(rs_gb_n)) || textureLoad(rs_gb_n, p, 0).a < 0.85) {
+            return vec2f(-1.0);
+        }
+        let t = textureLoad(rs_glass_refl, p, 0).a;
+        if (!(t > 0.0)) { return vec2f(-1.0); }
+        dist = length(rel) + t;
     }
+    let r = length(rel);
+    if (!(r >= 1e-3)) { return vec2f(-1.0); }
     let img = skyu.eye.xyz + rel * (min(dist, 20000.0) / r);
     let pc = skyu.prev_vp * vec4<f32>(img, 1.0);
     let cc = skyu.vp * vec4<f32>(img, 1.0);
@@ -89,20 +92,26 @@ fn rs_glass_prev_uv(p: vec2<i32>, uv: vec2<f32>, rel: vec3<f32>) -> vec2<f32> {
     return uv + (puv - cuv);
 }
 
-/// (`--glass-reproject`) A glass pixel's history (YCoCg, range-compressed): the pane's own
-/// (`h`, read at `prev_uv`) and its reflection's (read at `g_uv`), each weighted by the
-/// inverse square of its distance from this frame's sample `cur`, so whichever of the room
-/// behind the pane and the street in it carries the pixel leads the history. The pane's
-/// alone where the two are the same point (a still camera: the frame as before) or the
-/// reflection's left the screen.
+/// Compare the room and mirror histories in the same compressed colour space.
+/// If neither explains the current frame, release the stale colour promptly
+/// (a moving car or a newly revealed edge). Never pull a good room to the
+/// reflection's position or vice versa.
+fn rs_glass_match(h: vec3f, hv: vec3f, cur: vec3f) -> vec3f {
+    let room = dot(h - cur, h - cur);
+    let mirror = dot(hv - cur, hv - cur);
+    let best = mix(h, hv, (room + 1e-6) / (room + mirror + 2e-6));
+    let reject = smoothstep(0.0025, 0.04, min(room, mirror));
+    return mix(best, cur, reject);
+}
+
 fn rs_glass_history(h: vec3<f32>, cur: vec3<f32>, prev_uv: vec2<f32>, g_uv: vec2<f32>, hist_dims: vec2<f32>) -> vec3<f32> {
-    if (any(g_uv < vec2<f32>(0.0)) || any(g_uv > vec2<f32>(1.0)) || length((g_uv - prev_uv) * hist_dims) < 0.01) {
-        return h;
-    }
-    let hv = rs_ycocg(rs_tm(rs_history(g_uv)));
-    let ws = 1.0 / (dot(h - cur, h - cur) + 1e-6);
-    let wv = 1.0 / (dot(hv - cur, hv - cur) + 1e-6);
-    return (h * ws + hv * wv) / (ws + wv);
+    if (any(g_uv < vec2f(0.0)) || any(g_uv > vec2f(1.0))) { return h; }
+    // Keep the regular five-tap reconstruction for the room. One bilinear
+    // sample is enough for the second hypothesis, only when they diverge.
+    let delta = (g_uv - prev_uv) * hist_dims;
+    if (dot(delta, delta) < 0.0625 || dot(h - cur, h - cur) < 1e-5) { return h; }
+    let hv = rs_ycocg(rs_tm(textureSampleLevel(rs_hist, rs_lin, g_uv, 0.0).rgb));
+    return rs_glass_match(h, hv, cur);
 }
 // sf:end
 // sf:TSR+
@@ -1830,23 +1839,23 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
                 sn_rgb = rs_photo_sky(sn_rgb, ray);
             }
             // Jitter-aligned Blackman-Harris kernel weight in render-pixel coordinates.
-            let q_pos = vec2<f32>(q) + 0.5 - jit_px;
-            let delta = q_pos - scene_f;
-            let w_bh = exp(-2.29 * dot(delta, delta));
-            var dw = 1.0;
-            if ((dn > 0.0) != (d > 0.0)) {
-                dw = 0.08;
-            } else if (d > 0.0 && dn > 0.0) {
-                let rel_d = abs(dn - d) / max(max(dn, d), 1e-5);
-                dw = exp(-rel_d * 6.0);
-            }
+            // Native TSR needs the neighborhood moments below, but only
+            // upscaling consumes the spatial/depth weights and confidence.
             if (taau_on) {
+                let q_pos = vec2<f32>(q) + 0.5 - jit_px;
+                let delta = q_pos - scene_f;
+                let w_bh = exp(-2.29 * dot(delta, delta));
+                var dw = 1.0;
+                if ((dn > 0.0) != (d > 0.0)) {
+                    dw = 0.08;
+                } else if (d > 0.0 && dn > 0.0) {
+                    let rel_d = abs(dn - d) / max(max(dn, d), 1e-5);
+                    dw = exp(-rel_d * 6.0);
+                }
                 let w_k = w_bh * dw / (1.0 + max(lk_luma(sn_rgb), 0.0));
                 u_acc = u_acc + sn_rgb * w_k;
                 u_w = u_w + w_k;
                 w_center = max(w_center, w_bh * select(0.25, 1.0, dw > 0.5));
-            } else if (ox == 0 && oy == 0) {
-                w_center = w_bh;
             }
             let s = rs_ycocg(rs_tm(sn_rgb + lit));
             m1 = m1 + s;

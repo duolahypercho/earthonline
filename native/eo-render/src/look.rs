@@ -2632,6 +2632,8 @@ pub struct ShaderFeatures {
     /// `rt_reflect::traced_windows_from_args`). Compiled in only with the switch (no runtime
     /// gate): `ALL` and `NONE` leave it false, and no tier or look turns it on.
     pub traced_windows: bool,
+    /// Share a mirror sample inside flat, distant panes only (`--adaptive-glass`).
+    pub adaptive_glass: bool,
     /// (`--glass-reproject`, opt-in, acts with `--glass-rt`; `--no-glass-reproject`) The resolve's
     /// temporal anti-aliasing reads a glass pixel's history where its traced reflection was
     /// last frame as well as where the pane was (sky_resolve.wgsl `// sf:GLASS_REPROJECT`;
@@ -2877,6 +2879,7 @@ impl ShaderFeatures {
         night_light: false,
         window_glass: false,
         traced_windows: false,
+        adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
         rt_contact: false,
@@ -3001,6 +3004,7 @@ impl ShaderFeatures {
         night_light: false,
         window_glass: false,
         traced_windows: false,
+        adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
         rt_contact: false,
@@ -3184,6 +3188,7 @@ impl ShaderFeatures {
             night_light: eo_sky::night::night_light(),
             window_glass: crate::hybrid_rooms::window_glass_from_args(),
             traced_windows: crate::rt_reflect::traced_windows_from_args(),
+            adaptive_glass: o.glass_rt && crate::rt_reflect::adaptive_glass_from_args(),
             glass_reproject: o.glass_rt && crate::rt_reflect::glass_reproject_from_args(),
             car_rt: crate::agents::car_rt() && o.car_materials > 0,
             rt_contact: o.rt_contact,
@@ -3863,6 +3868,7 @@ fn sf_select_full(
         "WINDOW_GLASS_ALL" => f.window_glass,
         // (`--traced-windows`) the windows the traced glass reflection meets (rt_reflect.wgsl)
         "TRACED_WINDOWS" => f.traced_windows,
+        "ADAPTIVE_GLASS" => f.adaptive_glass,
         // (`--glass-reproject`, opt-in, with `--glass-rt`) the glass's history read where its reflection was (sky_resolve.wgsl)
         "GLASS_REPROJECT" => f.glass_reproject,
         // (`--rt-contact`) the contact-true primary RT sun shadow's refinements (rt_shadow.wgsl)
