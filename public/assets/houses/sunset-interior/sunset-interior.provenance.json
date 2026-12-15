@@ -2,6 +2,122 @@
   "version": "sunset-interior-v1",
   "note": "San Francisco Outer Sunset stucco-row house F_UV0_MAPS interior hero GLBs built deterministically by scripts/blender-buildings/build_sunset_interior_heroes.py from verified 4K CC0-1.0 PBR sources and Cycles AO/bevel bakes. Frame: glTF Y-up, dielectric `body` + tagged bare-metal (`:brass`, `:chrome`, `:stainless`, `:metallic`) 2048x2048 baseline-JPEG PBR atlases (albedo, tangent-space normal, ORM [R=AO, G=roughness, B=metalness]) and AlphaMode::Blend glazing (`:clear-glass`, `:frosted-glass`) for global F_GLASS Fresnel.",
   "assets": {
+    "arched_brass_floor_lamp_hero": {
+      "path": "public/assets/houses/sunset-interior/arched_brass_floor_lamp_hero.glb",
+      "url": "/assets/houses/sunset-interior/arched_brass_floor_lamp_hero.glb",
+      "slot": "living_arched_brass_floor_lamp",
+      "pivotAnchor": "floor center (0, 0, 0) at marble base; 0.95 m reach along +Z, 2.15 m tall",
+      "sha256": "9ecf53840969fd242c8a9557cc5c700a2af60f50e30a1efd5dc304e7196edc16",
+      "bytes": 1143040,
+      "triangles": 2042,
+      "dimensionsM": [
+        0.452,
+        2.1593,
+        1.2632
+      ],
+      "boundsM": {
+        "min": [
+          -0.226,
+          0,
+          -0.176
+        ],
+        "max": [
+          0.226,
+          2.1593,
+          1.0872
+        ]
+      },
+      "atlasPx": 2048,
+      "materials": [
+        "body",
+        "lamp:brass",
+        "lamp_diffuser:emissive"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 302844
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 250664
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 239434
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 276411
+        }
+      ],
+      "cc0Sources": [
+        {
+          "id": "Marble012",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Marble012/x/Marble012_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Marble012/x/Marble012_4K-JPG_NormalGL.jpg"
+        },
+        {
+          "id": "Metal029",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Metal029/x/Metal029_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Metal029/x/Metal029_4K-JPG_NormalGL.jpg"
+        },
+        {
+          "id": "Fabric030",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Fabric030/x/Fabric030_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Fabric030/x/Fabric030_4K-JPG_NormalGL.jpg"
+        },
+        {
+          "id": "plastered_wall_02",
+          "source": "polyhaven",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "polyhaven/plastered_wall_02/plastered_wall_02_diff_4k.jpg",
+          "normalRel": "polyhaven/plastered_wall_02/plastered_wall_02_nor_gl_4k.jpg"
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
+        "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
+        "scriptSha256": "fc4a4adb5d5c4d77a55af923b611e840ae775c8e25dddd1be32f731ae5fc8c70",
+        "blender": "5.3.0",
+        "license": "CC0-1.0 textures / authored geometry for this repository"
+      }
+    },
     "bay_curtains_hero": {
       "path": "public/assets/houses/sunset-interior/bay_curtains_hero.glb",
       "url": "/assets/houses/sunset-interior/bay_curtains_hero.glb",
@@ -317,9 +433,9 @@
       "url": "/assets/houses/sunset-interior/boucle_sofa_hero.glb",
       "slot": "living_sculpted_boucle_sofa",
       "pivotAnchor": "floor center (0, 0, 0); 2.22 m wide along X, seat faces +Z",
-      "sha256": "850befb8f279fce2461aa992925fe4dd962d5de26b27823b2431613efbebe97a",
-      "bytes": 2263640,
-      "triangles": 3424,
+      "sha256": "7581c7a9eff9c5a8bb5e2906b3f4de8e204e993238b8f1931b24cf8a4fbccf3e",
+      "bytes": 2446472,
+      "triangles": 3972,
       "dimensionsM": [
         2.2736,
         0.8572,
@@ -354,7 +470,7 @@
             2048,
             2048
           ],
-          "bytes": 1166758
+          "bytes": 1113182
         },
         {
           "mime": "image/jpeg",
@@ -363,7 +479,7 @@
             2048,
             2048
           ],
-          "bytes": 376324
+          "bytes": 444456
         },
         {
           "mime": "image/jpeg",
@@ -372,7 +488,7 @@
             2048,
             2048
           ],
-          "bytes": 609682
+          "bytes": 750477
         }
       ],
       "cc0Sources": [
@@ -396,7 +512,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
+        "scriptSha256": "fc4a4adb5d5c4d77a55af923b611e840ae775c8e25dddd1be32f731ae5fc8c70",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -1263,6 +1379,137 @@
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
     },
+    "living_built_in_bookshelf_hero": {
+      "path": "public/assets/houses/sunset-interior/living_built_in_bookshelf_hero.glb",
+      "url": "/assets/houses/sunset-interior/living_built_in_bookshelf_hero.glb",
+      "slot": "living_built_in_walnut_bookshelf",
+      "pivotAnchor": "floor center (0, 0, 0); 1.10 x 2.55 x 0.36 m, back flush at z=-0.18, faces +Z",
+      "sha256": "04a4e61cbef00b50fd4d35589d53852d49054211ed0a2e3ea59d8060caaf69e8",
+      "bytes": 1988860,
+      "triangles": 6328,
+      "dimensionsM": [
+        1.144,
+        2.55,
+        0.4187
+      ],
+      "boundsM": {
+        "min": [
+          -0.572,
+          0,
+          -0.186
+        ],
+        "max": [
+          0.572,
+          2.55,
+          0.2327
+        ]
+      },
+      "atlasPx": 2048,
+      "materials": [
+        "body",
+        "pulls:brass"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 457520
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 430832
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 357257
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            2048,
+            2048
+          ],
+          "bytes": 436864
+        }
+      ],
+      "cc0Sources": [
+        {
+          "id": "Planks010",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Planks010/x/Planks010_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Planks010/x/Planks010_4K-JPG_NormalGL.jpg"
+        },
+        {
+          "id": "plastered_wall_02",
+          "source": "polyhaven",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "polyhaven/plastered_wall_02/plastered_wall_02_diff_4k.jpg",
+          "normalRel": "polyhaven/plastered_wall_02/plastered_wall_02_nor_gl_4k.jpg"
+        },
+        {
+          "id": "Fabric030",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Fabric030/x/Fabric030_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Fabric030/x/Fabric030_4K-JPG_NormalGL.jpg"
+        },
+        {
+          "id": "Metal029",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Metal029/x/Metal029_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Metal029/x/Metal029_4K-JPG_NormalGL.jpg"
+        },
+        {
+          "id": "leafy_grass",
+          "source": "polyhaven",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "polyhaven/leafy_grass/leafy_grass_diff_4k.jpg",
+          "normalRel": "polyhaven/leafy_grass/leafy_grass_nor_gl_4k.jpg"
+        },
+        {
+          "id": "Concrete042A",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_NormalGL.jpg"
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
+        "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
+        "scriptSha256": "fc4a4adb5d5c4d77a55af923b611e840ae775c8e25dddd1be32f731ae5fc8c70",
+        "blender": "5.3.0",
+        "license": "CC0-1.0 textures / authored geometry for this repository"
+      }
+    },
     "olive_tree_hero": {
       "path": "public/assets/houses/sunset-interior/olive_tree_hero.glb",
       "url": "/assets/houses/sunset-interior/olive_tree_hero.glb",
@@ -2071,8 +2318,8 @@
       "url": "/assets/houses/sunset-interior/split_bath_vanity_mirror_hero.glb",
       "slot": "bath_main_pedestal_vanity_oval_mirror",
       "pivotAnchor": "floor center (0, 0, 0); 0.96 x 1.94 x 0.50 m, back flush at z=-0.25, faces +Z",
-      "sha256": "12375d657b7e0b03262658a055fa20fcb721bb8bec81498b7c30d950eaf1f1de",
-      "bytes": 973288,
+      "sha256": "02307000c2842f5c5e16e0243e0ea5e5310756ecbac6b8df0c47ecc4d0704cc9",
+      "bytes": 948752,
       "triangles": 2754,
       "dimensionsM": [
         0.9859,
@@ -2111,7 +2358,7 @@
             2048,
             2048
           ],
-          "bytes": 67389
+          "bytes": 66379
         },
         {
           "mime": "image/jpeg",
@@ -2120,7 +2367,7 @@
             2048,
             2048
           ],
-          "bytes": 273785
+          "bytes": 273760
         },
         {
           "mime": "image/jpeg",
@@ -2129,7 +2376,7 @@
             2048,
             2048
           ],
-          "bytes": 212944
+          "bytes": 190634
         },
         {
           "mime": "image/jpeg",
@@ -2138,18 +2385,10 @@
             2048,
             2048
           ],
-          "bytes": 303348
+          "bytes": 302157
         }
       ],
       "cc0Sources": [
-        {
-          "id": "Marble012",
-          "source": "ambientcg",
-          "licence": "CC0-1.0",
-          "resolution": "4k",
-          "albedoRel": "ambientcg/Marble012/x/Marble012_4K-JPG_Color.jpg",
-          "normalRel": "ambientcg/Marble012/x/Marble012_4K-JPG_NormalGL.jpg"
-        },
         {
           "id": "Metal049A",
           "source": "ambientcg",
@@ -2162,7 +2401,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
+        "scriptSha256": "fc4a4adb5d5c4d77a55af923b611e840ae775c8e25dddd1be32f731ae5fc8c70",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2279,19 +2518,19 @@
       "url": "/assets/houses/sunset-interior/sunset_fireplace_hero.glb",
       "slot": "living_fireplace_mantel_mirror",
       "pivotAnchor": "hearth base center (0, 0, 0); back flush at z=-0.22, hearth & mirror face +Z",
-      "sha256": "fee43955085ca938532ef980ef6fcc3978a970edeef29e60b31914b26158cabc",
-      "bytes": 1422288,
-      "triangles": 2887,
+      "sha256": "923d9b46accf27dac7a106e616b7dde00c2b257728f6492af382347e6eaf490c",
+      "bytes": 1639240,
+      "triangles": 4895,
       "dimensionsM": [
         1.66,
         2.49,
-        0.56
+        0.565
       ],
       "boundsM": {
         "min": [
           -0.83,
           0,
-          -0.22
+          -0.225
         ],
         "max": [
           0.83,
@@ -2302,8 +2541,9 @@
       "atlasPx": 2048,
       "materials": [
         "body",
-        "iron:metallic",
         "frame:brass",
+        "iron:metallic",
+        "hearth_embers:emissive",
         "mirror:chrome"
       ],
       "maps": {
@@ -2319,7 +2559,7 @@
             2048,
             2048
           ],
-          "bytes": 355416
+          "bytes": 394207
         },
         {
           "mime": "image/jpeg",
@@ -2328,7 +2568,7 @@
             2048,
             2048
           ],
-          "bytes": 331384
+          "bytes": 339286
         },
         {
           "mime": "image/jpeg",
@@ -2337,7 +2577,7 @@
             2048,
             2048
           ],
-          "bytes": 273930
+          "bytes": 344708
         },
         {
           "mime": "image/jpeg",
@@ -2346,7 +2586,7 @@
             2048,
             2048
           ],
-          "bytes": 344407
+          "bytes": 363583
         }
       ],
       "cc0Sources": [
@@ -2402,7 +2642,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
+        "scriptSha256": "fc4a4adb5d5c4d77a55af923b611e840ae775c8e25dddd1be32f731ae5fc8c70",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }
@@ -2545,12 +2785,12 @@
       "url": "/assets/houses/sunset-interior/walnut_coffee_table_hero.glb",
       "slot": "living_walnut_coffee_table",
       "pivotAnchor": "floor center (0, 0, 0); 1.24 m long along X, 0.42 m top height",
-      "sha256": "2f92c73e581f89afcbcce7147bfd366a000e34a2cdeb2a807cedd5f4a3e92fca",
-      "bytes": 963880,
-      "triangles": 998,
+      "sha256": "f4546b4525b86f5e0295b5fee1fc1ae25a3f1896ebac2c0b1904d8d53f516ee9",
+      "bytes": 1092608,
+      "triangles": 1290,
       "dimensionsM": [
         1.24,
-        0.5847,
+        0.5837,
         0.68
       ],
       "boundsM": {
@@ -2561,7 +2801,7 @@
         ],
         "max": [
           0.62,
-          0.582,
+          0.581,
           0.34
         ]
       },
@@ -2582,7 +2822,7 @@
             2048,
             2048
           ],
-          "bytes": 483061
+          "bytes": 597121
         },
         {
           "mime": "image/jpeg",
@@ -2591,7 +2831,7 @@
             2048,
             2048
           ],
-          "bytes": 235371
+          "bytes": 255188
         },
         {
           "mime": "image/jpeg",
@@ -2600,7 +2840,7 @@
             2048,
             2048
           ],
-          "bytes": 205057
+          "bytes": 188048
         }
       ],
       "cc0Sources": [
@@ -2648,7 +2888,7 @@
       "source": {
         "generator": "procedural Blender model + Cycles-baked 4K CC0 PBR atlas (scripts/blender-buildings/build_sunset_interior_heroes.py)",
         "script": "scripts/blender-buildings/build_sunset_interior_heroes.py",
-        "scriptSha256": "d39ded98c4225e7b645d53a77f56b5e9f6b4c992862de8598c11b20942d7fdfe",
+        "scriptSha256": "fc4a4adb5d5c4d77a55af923b611e840ae775c8e25dddd1be32f731ae5fc8c70",
         "blender": "5.3.0",
         "license": "CC0-1.0 textures / authored geometry for this repository"
       }

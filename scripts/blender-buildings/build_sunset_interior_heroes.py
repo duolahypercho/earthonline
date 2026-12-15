@@ -329,8 +329,12 @@ P = dict
 PAINTS = {
     # Woods (calibrated natural albedos, satin oiled roughness 0.28..0.40)
     'walnut_wood': P(
-        c='#5f3f2a', r=0.34, m=0.0, cc0='planks010', tile=0.72, cc0_str=0.46,
-        linear_axis='x', bump=0.45, wear=0.18, wear_col='#845c3e',
+        c='#4e311f', r=0.28, m=0.0, cc0='planks010', tile=0.62, cc0_str=0.62,
+        linear_axis='x', bump=0.58, wear=0.20, wear_col='#7c5235', walnut_grain=1.0,
+    ),
+    'fluted_walnut': P(
+        c='#4b2f1d', r=0.30, m=0.0, cc0='planks010', tile=0.60, cc0_str=0.52,
+        linear_axis='y', bump=0.56, flute_x=0.85, wear=0.16, wear_col='#744d33', walnut_grain=1.0,
     ),
     'warm_oak': P(
         c='#a87c4f', r=0.36, m=0.0, cc0='planks010', tile=0.70, cc0_str=0.42,
@@ -359,16 +363,28 @@ PAINTS = {
 
     # Fabrics, upholstery, drapery, knit throw & woven rug (matte 0.82..0.92 + tactile weave normal)
     'boucle_cream': P(
-        c='#ded4c3', r=0.88, m=0.0, cc0='fabric030', tile=0.26, cc0_str=0.38,
-        bump=0.82, fabric_soft=0.55,
+        c='#dfd4c1', r=0.89, m=0.0, cc0='fabric030', tile=0.18, cc0_str=0.56,
+        bump=1.18, fabric_soft=0.85, boucle_weave=1.0,
+    ),
+    'boucle_piping': P(
+        c='#c4b69e', r=0.88, m=0.0, cc0='fabric030', tile=0.16, cc0_str=0.45,
+        bump=0.90, fabric_soft=0.55,
     ),
     'linen_flax': P(
         c='#e4dccb', r=0.86, m=0.0, cc0='fabric030', tile=0.30, cc0_str=0.28,
         bump=0.60, fabric_soft=0.38,
     ),
     'throw_terracotta': P(
-        c='#9d5338', r=0.89, m=0.0, cc0='fabric030', tile=0.22, cc0_str=0.40,
-        bump=0.84, fabric_soft=0.48,
+        c='#9d5338', r=0.89, m=0.0, cc0='fabric030', tile=0.20, cc0_str=0.46,
+        bump=0.92, fabric_soft=0.55,
+    ),
+    'pillow_terracotta_geo': P(
+        c='#9e4d32', r=0.88, m=0.0, cc0='fabric030', tile=0.20, cc0_str=0.42,
+        bump=0.86, fabric_soft=0.48, pillow_geo='terracotta',
+    ),
+    'pillow_ochre_stripe': P(
+        c='#b8823c', r=0.87, m=0.0, cc0='fabric030', tile=0.20, cc0_str=0.42,
+        bump=0.82, fabric_soft=0.46, pillow_geo='ochre',
     ),
     'pillow_sage': P(
         c='#6f7e69', r=0.87, m=0.0, cc0='fabric030', tile=0.24, cc0_str=0.36,
@@ -404,9 +420,57 @@ PAINTS = {
         c='#d8cfc0', r=0.26, m=0.0, cc0='marble012', tile=0.90, cc0_str=0.42,
         bump=0.16,
     ),
+    'travertine_stone': P(
+        c='#d8cbb6', r=0.42, m=0.0, cc0='marble012', tile=0.75, cc0_str=0.38,
+        bump=0.34, travertine=1.0,
+    ),
+    'travertine_fluted': P(
+        c='#d4c6b0', r=0.44, m=0.0, cc0='marble012', tile=0.72, cc0_str=0.32,
+        bump=0.42, travertine=1.0, flute_x=0.85,
+    ),
     'zellige_tile': P(
         c='#d2c1a9', r=0.09, m=0.0, cc0='tiles', tile=0.52, cc0_str=0.32,
         bump=0.48, zellige=1.0,
+    ),
+    'emerald_ochre_zellige': P(
+        c='#285c4e', r=0.08, m=0.0, cc0='tiles', tile=0.48, cc0_str=0.30,
+        bump=0.52, zellige_hearth=1.0,
+    ),
+    'hearth_embers': P(
+        c='#e66818', r=0.72, m=0.0, cc0='concrete042a', tile=0.28, cc0_str=0.45,
+        bump=0.82, ember_glow=1.0,
+        mat_slot='hearth_embers:emissive', emissive=(1.0, 0.38, 0.07), emissive_strength=7.5,
+    ),
+    'lamp_emissive_diffuser': P(
+        c='#fff0d4', r=0.22, m=0.0, cc0='plaster02', tile=0.40, cc0_str=0.08,
+        bump=0.06,
+        mat_slot='lamp_diffuser:emissive', emissive=(1.0, 0.78, 0.44), emissive_strength=5.8,
+    ),
+    'lamp_brass': P(
+        c='#c89f52', r=0.16, m=0.98, cc0='metal029', tile=0.34, cc0_str=0.20,
+        bump=0.18, wear=0.26, wear_col='#e4c47a', wear_metal=0.99, mat_slot='lamp:brass',
+    ),
+    'book_terracotta': P(
+        c='#994b34', r=0.74, m=0.0, cc0='fabric030', tile=0.26, cc0_str=0.26, bump=0.30,
+    ),
+    'book_ochre': P(
+        c='#b8843c', r=0.74, m=0.0, cc0='fabric030', tile=0.26, cc0_str=0.24, bump=0.28,
+    ),
+    'book_cream': P(
+        c='#dfd6c4', r=0.76, m=0.0, cc0='fabric030', tile=0.26, cc0_str=0.20, bump=0.26,
+    ),
+    'book_burgundy': P(
+        c='#6a2c32', r=0.72, m=0.0, cc0='fabric030', tile=0.26, cc0_str=0.26, bump=0.30,
+    ),
+    'vinyl_sleeve_teal': P(
+        c='#34606b', r=0.48, m=0.0, cc0='plaster02', tile=0.30, cc0_str=0.14, bump=0.14,
+    ),
+    'vinyl_sleeve_mustard': P(
+        c='#c4943a', r=0.48, m=0.0, cc0='plaster02', tile=0.30, cc0_str=0.14, bump=0.14,
+    ),
+    'pothos_leaf': P(
+        c='#3a6834', r=0.34, m=0.0, cc0='leafy_grass', tile=0.32, cc0_str=0.36,
+        bump=0.38, citrus_leaf=1.0,
     ),
     'firebox_soot': P(
         c='#201e1c', r=0.92, m=0.0, cc0='concrete042a', tile=0.50, cc0_str=0.35,
@@ -513,8 +577,8 @@ PAINTS = {
         bump=0.06,
     ),
     'enamel_white_porcelain': P(
-        c='#e5e1d8', r=0.07, m=0.0, cc0='marble012', tile=0.85, cc0_str=0.08,
-        bump=0.06,
+        c='#ece8df', r=0.06, m=0.0, cc0=None, tile=0.85, cc0_str=0.0,
+        bump=0.0,
     ),
     'vintage_tile_cream': P(
         c='#dfd6c4', r=0.08, m=0.0, cc0='tiles', tile=0.54, cc0_str=0.22,
@@ -975,53 +1039,87 @@ def tube_path(m, pts, radii, sides, paint, caps=(True, True)):
 # ============================================================================ 12 Sculpted Sunset Interior Heroes
 
 def build_sunset_fireplace(m):
-    """1940s SF Sunset living-room plaster fireplace, zellige tile surround, honed marble hearth,
-    firebox with oak logs, stepped mantel & organic wavy brushed-brass mirror + ceramic vases.
+    """1940s SF Sunset living-room sculpted fluted travertine limestone fireplace, handcrafted
+    glazed emerald/ochre 4x4 zellige tile inset, dark forged-iron firebox grate with glowing
+    orange-amber burning oak logs & live HDR embers (`hearth_embers:emissive`), brass fireplace
+    tool set, stepped limestone mantel & organic arched brushed-brass mirror + ceramic vessels.
     Back wall sits at z = -0.22; front hearth projects to z = +0.34; faces +Z into the room."""
-    z_back = -0.22
-    # 1. Beveled honed marble hearth slab (1.66 x 0.08 x 0.56 m)
-    rounded_slab(m, (0.0, 0.04, 0.06), (1.66, 0.08, 0.56), 0.025, 'hearth_marble', segs_corner=2, bevel_y=0.008)
-    # 2. Stepped plaster fireplace surround pillars & header around deep recessed firebox
-    # Left & right plaster cheeks (back z=-0.22 to front z=+0.10, width 0.35 each)
-    box(m, (-0.58, 0.66, -0.06), (0.36, 1.16, 0.32), 'sunset_plaster')
-    box(m, (0.58, 0.66, -0.06), (0.36, 1.16, 0.32), 'sunset_plaster')
-    # Upper plaster breast above firebox (y=0.82 to 1.24)
-    box(m, (0.0, 1.03, -0.06), (0.80, 0.42, 0.32), 'sunset_plaster')
-    # Decorative vertical fluted pilaster strips framing the surround
-    for sx in (-0.64, -0.46, 0.46, 0.64):
-        box(m, (sx, 0.64, 0.112), (0.045, 1.12, 0.024), 'fireplace_trim')
-    # 3. Glazed zellige ceramic tile inner surround (left, right, header) framing firebox — non-overlapping!
-    box(m, (-0.43, 0.43, 0.068), (0.14, 0.70, 0.088), 'zellige_tile')
-    box(m, (0.43, 0.43, 0.068), (0.14, 0.70, 0.088), 'zellige_tile')
-    box(m, (0.0, 0.85, 0.068), (1.00, 0.14, 0.088), 'zellige_tile')
+    # 1. Beveled honed travertine hearth slab (1.66 x 0.08 x 0.56 m)
+    rounded_slab(m, (0.0, 0.04, 0.06), (1.66, 0.08, 0.56), 0.025, 'travertine_stone', segs_corner=2, bevel_y=0.008)
+    # 2. Sculpted fluted travertine limestone surround pillars & stepped header around deep recessed firebox
+    # Left & right fluted travertine cheeks (back z=-0.22 to front z=+0.10, width 0.36 each)
+    box(m, (-0.58, 0.66, -0.06), (0.36, 1.16, 0.32), 'travertine_fluted')
+    box(m, (0.58, 0.66, -0.06), (0.36, 1.16, 0.32), 'travertine_fluted')
+    # Upper honed travertine frieze above firebox (y=0.82 to 1.24)
+    box(m, (0.0, 1.03, -0.06), (0.80, 0.42, 0.32), 'travertine_stone')
+    # Sculpted vertical travertine pilaster ribs framing the fluted cheeks
+    for sx in (-0.72, -0.44, 0.44, 0.72):
+        box(m, (sx, 0.65, 0.114), (0.052, 1.14, 0.028), 'travertine_stone')
+    # Fine horizontal necking molding beneath mantel
+    box(m, (0.0, 1.21, 0.116), (1.52, 0.048, 0.032), 'travertine_stone')
+    # 3. Recessed handcrafted glazed emerald/ochre 4x4 zellige firebrick tile inset (non-overlapping!)
+    box(m, (-0.425, 0.43, 0.068), (0.145, 0.70, 0.088), 'emerald_ochre_zellige')
+    box(m, (0.425, 0.43, 0.068), (0.145, 0.70, 0.088), 'emerald_ochre_zellige')
+    box(m, (0.0, 0.85, 0.068), (0.995, 0.145, 0.088), 'emerald_ochre_zellige')
+    # Thin brass inner surround trim beading framing the zellige opening
+    box(m, (-0.352, 0.43, 0.114), (0.014, 0.70, 0.016), 'brushed_brass')
+    box(m, (0.352, 0.43, 0.114), (0.014, 0.70, 0.016), 'brushed_brass')
+    box(m, (0.0, 0.780, 0.114), (0.718, 0.014, 0.016), 'brushed_brass')
     # 4. Deep recessed dark soot firebox cavity (back, side walls, top — recessed cleanly behind tile face)
     box(m, (0.0, 0.43, -0.19), (0.74, 0.70, 0.05), 'firebox_soot')
     box(m, (-0.355, 0.43, -0.075), (0.035, 0.70, 0.19), 'firebox_soot')
     box(m, (0.355, 0.43, -0.075), (0.035, 0.70, 0.19), 'firebox_soot')
     box(m, (0.0, 0.775, -0.075), (0.74, 0.035, 0.19), 'firebox_soot')
-    # 5. Cast-iron grate & stacked split California oak firewood logs inside firebox
-    for gx in (-0.24, -0.12, 0.0, 0.12, 0.24):
-        box(m, (gx, 0.14, -0.04), (0.018, 0.02, 0.20), 'dark_iron')
+    # 5. Dark forged-iron firebox grate with upturned andiron bars + glowing oak logs & live HDR embers
+    for gx in (-0.24, -0.16, -0.08, 0.0, 0.08, 0.16, 0.24):
+        box(m, (gx, 0.145, -0.04), (0.016, 0.018, 0.21), 'dark_iron')
+        # Upturned forged front retaining tine
+        box(m, (gx, 0.175, 0.065), (0.015, 0.068, 0.016), 'dark_iron')
     for gz in (-0.12, 0.04):
-        box(m, (0.0, 0.12, gz), (0.54, 0.022, 0.02), 'dark_iron')
+        box(m, (0.0, 0.125, gz), (0.54, 0.022, 0.022), 'dark_iron')
     for gx in (-0.24, 0.24):
         for gz in (-0.12, 0.04):
-            box(m, (gx, 0.10, gz), (0.02, 0.045, 0.02), 'dark_iron')
-    # 4 rustic stacked oak logs
-    cyl(m, (-0.24, 0.195, -0.06), (0.24, 0.20, -0.04), 0.042, 0.038, 9, 'firewood_bark')
-    cyl(m, (-0.22, 0.19, 0.02), (0.23, 0.195, 0.03), 0.038, 0.041, 9, 'firewood_split')
-    cyl(m, (-0.20, 0.265, -0.02), (0.21, 0.27, 0.00), 0.036, 0.034, 9, 'firewood_bark')
-    cyl(m, (-0.14, 0.24, -0.09), (0.16, 0.30, 0.02), 0.030, 0.026, 8, 'firewood_split')
-    # 6. Stepped classical plaster & wood mantel shelf (y = 1.24 .. 1.35)
-    rounded_slab(m, (0.0, 1.255, -0.03), (1.56, 0.05, 0.38), 0.018, 'fireplace_trim', segs_corner=2, bevel_y=0.006)
-    rounded_slab(m, (0.0, 1.315, -0.01), (1.64, 0.065, 0.42), 0.022, 'fireplace_trim', segs_corner=2, bevel_y=0.008)
-    # 7. Upper chimney breast rising cleanly above mantel to y = 2.48 m
+            box(m, (gx, 0.10, gz), (0.022, 0.05, 0.022), 'dark_iron')
+    # Bed of live glowing orange-amber HDR embers (`hearth_embers:emissive`) beneath & between logs
+    rounded_slab(m, (0.0, 0.162, -0.035), (0.44, 0.042, 0.17), 0.05, 'hearth_embers', segs_corner=2, bevel_y=0.010)
+    for ex, ey, ez, er in [
+        (-0.15, 0.195, -0.02, 0.034), (-0.05, 0.215, -0.04, 0.040),
+        (0.06, 0.210, -0.02, 0.038), (0.15, 0.190, -0.05, 0.032),
+        (0.0, 0.255, -0.03, 0.032), (-0.09, 0.240, 0.01, 0.028),
+    ]:
+        lathe(m, [(0.001, 0.0), (er, er * 0.45), (er * 0.72, er * 0.95), (0.001, er * 1.15)], 8, 'hearth_embers', at=(ex, ey, ez))
+    # 4 rustic stacked burning oak logs resting on the grate & embers
+    cyl(m, (-0.24, 0.205, -0.06), (0.24, 0.210, -0.04), 0.042, 0.038, 9, 'firewood_bark')
+    cyl(m, (-0.22, 0.200, 0.02), (0.23, 0.205, 0.03), 0.038, 0.041, 9, 'firewood_split')
+    cyl(m, (-0.20, 0.275, -0.02), (0.21, 0.280, 0.00), 0.036, 0.034, 9, 'firewood_bark')
+    cyl(m, (-0.14, 0.250, -0.09), (0.16, 0.310, 0.02), 0.030, 0.026, 8, 'firewood_split')
+    # 5b. Sculpted brushed-brass fireplace tool set standing neatly on the right side of the hearth!
+    tx, tz = 0.64, 0.19
+    # Heavy circular stepped brass base + vertical stand shaft + top finial loop
+    lathe(m, [(0.088, 0.0), (0.088, 0.014), (0.072, 0.026), (0.022, 0.036)], 14, 'brushed_brass', at=(tx, 0.080, tz))
+    cyl(m, (tx, 0.112, tz), (tx, 0.735, tz), 0.0085, 0.0075, 8, 'brushed_brass')
+    lathe(m, [(0.001, 0.0), (0.018, 0.014), (0.014, 0.034), (0.001, 0.046)], 8, 'brushed_brass', at=(tx, 0.735, tz))
+    # Crossbar hanger + 3 hanging tools (poker, shovel, tongs)
+    cyl(m, (tx - 0.058, 0.685, tz), (tx + 0.058, 0.685, tz), 0.0055, 0.0055, 6, 'brushed_brass')
+    # Poker (left)
+    cyl(m, (tx - 0.046, 0.12, tz + 0.015), (tx - 0.046, 0.685, tz + 0.015), 0.0045, 0.0045, 6, 'brushed_brass')
+    lathe(m, [(0.009, 0.0), (0.011, 0.045), (0.008, 0.090)], 8, 'brushed_brass', at=(tx - 0.046, 0.595, tz + 0.015))
+    box(m, (tx - 0.046, 0.135, tz + 0.032), (0.008, 0.008, 0.036), 'dark_iron')
+    # Shovel (center-front)
+    cyl(m, (tx, 0.18, tz + 0.036), (tx, 0.685, tz + 0.036), 0.0045, 0.0045, 6, 'brushed_brass')
+    lathe(m, [(0.009, 0.0), (0.011, 0.045), (0.008, 0.090)], 8, 'brushed_brass', at=(tx, 0.595, tz + 0.036))
+    box(m, (tx, 0.135, tz + 0.036), (0.064, 0.095, 0.008), 'dark_iron')
+    # Tongs (right)
+    cyl(m, (tx + 0.046, 0.12, tz + 0.015), (tx + 0.046, 0.685, tz + 0.015), 0.0045, 0.0045, 6, 'brushed_brass')
+    lathe(m, [(0.009, 0.0), (0.011, 0.045), (0.008, 0.090)], 8, 'brushed_brass', at=(tx + 0.046, 0.595, tz + 0.015))
+    # 6. Stepped sculpted travertine limestone mantel shelf (y = 1.24 .. 1.35)
+    rounded_slab(m, (0.0, 1.255, -0.03), (1.58, 0.05, 0.38), 0.018, 'travertine_stone', segs_corner=2, bevel_y=0.006)
+    rounded_slab(m, (0.0, 1.315, -0.01), (1.66, 0.068, 0.43), 0.022, 'travertine_stone', segs_corner=2, bevel_y=0.008)
+    # 7. Upper chimney breast rising cleanly above mantel to y = 2.48 m (subtle warm limestone plaster)
     box(m, (0.0, 1.92, -0.09), (1.46, 1.14, 0.26), 'sunset_plaster')
     # 8. Sculpted organic arch-top brushed-brass mirror mounted centered above mantel (y = 1.44..2.32)
-    # Build smooth arched brass frame + recessed reflective mirror glass!
     arch_pts = []
     mw, mh_rect, m_rad = 0.40, 0.48, 0.40
-    # Bottom-left -> bottom-right -> up right -> semicircular arch top -> down left
     arch_pts.append((-mw, 0.0))
     arch_pts.append((mw, 0.0))
     for i in range(13):
@@ -1029,7 +1127,6 @@ def build_sunset_fireplace(m):
         arch_pts.append((m_rad * math.cos(a), mh_rect + m_rad * math.sin(a)))
     y_m0 = 1.43
     z_m0 = 0.042
-    # Extrude outer brass rim & inner glass inset
     def make_arch_ring(scale_in, z_val):
         ring = []
         for x, y in arch_pts:
@@ -1055,12 +1152,10 @@ def build_sunset_fireplace(m):
     lathe(m, [
         (0.042, 0.0), (0.060, 0.04), (0.054, 0.11), (0.028, 0.16), (0.034, 0.19), (0.024, 0.19),
     ], 12, 'ceramic_cream', at=(-0.44, 1.348, 0.10))
-    # Small brass candle holder + white taper on right side of mantel
     lathe(m, [
         (0.042, 0.0), (0.044, 0.012), (0.014, 0.026), (0.010, 0.13), (0.022, 0.15), (0.016, 0.155),
     ], 10, 'brushed_brass', at=(0.56, 1.348, 0.07))
     cyl(m, (0.56, 1.498, 0.07), (0.56, 1.65, 0.07), 0.011, 0.010, 8, 'ceramic_cream')
-    # Round olive-ceramic decorative bowl on mantel right
     lathe(m, [
         (0.050, 0.0), (0.088, 0.035), (0.095, 0.085), (0.082, 0.095), (0.072, 0.045),
     ], 14, 'ceramic_sage', at=(0.41, 1.348, 0.09))
@@ -1082,13 +1177,26 @@ def build_boucle_sofa(m):
     # Left & right rounded padded armrests
     cushion(m, (-1.01, 0.44, -0.01), (0.20, 0.44, 0.88), 'boucle_cream', crown=0.025, pinch=0.12, seed=2)
     cushion(m, (1.01, 0.44, -0.01), (0.20, 0.44, 0.88), 'boucle_cream', crown=0.025, pinch=0.12, seed=3)
-    # 3. Three individually crowned deep seat cushions (seat height = 0.44 m!)
+    # 3. Three individually crowned deep seat cushions (seat height = 0.44 m!) + crisp stitched welt piping
     for idx, cx in enumerate((-0.62, 0.0, 0.62)):
         cushion(m, (cx, 0.365, 0.06), (0.615, 0.165, 0.72), 'boucle_cream', crown=0.024, pinch=0.16, seed=10 + idx)
-    # 4. Three softly reclined plush back cushions
+        # Top-front & side stitched welt piping seam outlining each seat cushion
+        hx_p, hz_p, yp = 0.292, 0.342, 0.442
+        tube_path(m, [
+            (cx - hx_p, yp, 0.06 - hz_p), (cx - hx_p, yp, 0.06 + hz_p),
+            (cx + hx_p, yp, 0.06 + hz_p), (cx + hx_p, yp, 0.06 - hz_p),
+        ], [0.0065] * 4, 6, 'boucle_piping')
+        tube_path(m, [
+            (cx - hx_p, 0.292, 0.06 + hz_p), (cx + hx_p, 0.292, 0.06 + hz_p),
+        ], [0.0065, 0.0065], 6, 'boucle_piping')
+    # 4. Three softly reclined plush back cushions + stitched perimeter piping
     q_back = Quaternion((1, 0, 0), math.radians(-14.0))
     for idx, cx in enumerate((-0.61, 0.0, 0.61)):
         cushion(m, (cx, 0.62, -0.18), (0.61, 0.42, 0.20), 'boucle_cream', crown=0.030, pinch=0.18, q=q_back, seed=20 + idx)
+        tube_path(m, [
+            (cx - 0.290, 0.45, -0.095), (cx - 0.290, 0.805, -0.185),
+            (cx + 0.290, 0.805, -0.185), (cx + 0.290, 0.45, -0.095),
+        ], [0.0065] * 4, 6, 'boucle_piping')
     # 5. Draped terracotta knit throw blanket folded smoothly OVER left arm & seat edge (zero arm clipping!)
     blanket_profile = [
         (-1.148, 0.24), (-1.146, 0.50), (-1.105, 0.688), (-0.995, 0.712),
@@ -1114,13 +1222,15 @@ def build_boucle_sofa(m):
     fi1 = len(m.f)
     m.face(rings_b[-1], 'throw_terracotta')
     m.orient_cap(fi1, (0, 0, 1))
-    # 6. Three angled organic throw pillows tucked into the corners
+    # 6. Four angled organic throw pillows (patterned terracotta geometric & ochre woven stripe!)
     q_p1 = Euler((math.radians(-16), math.radians(26), math.radians(-8)), 'XYZ').to_quaternion()
-    throw_pillow(m, (-0.76, 0.58, -0.05), (0.42, 0.40, 0.16), 'pillow_sage', q=q_p1, seed=1)
+    throw_pillow(m, (-0.76, 0.58, -0.05), (0.43, 0.41, 0.16), 'pillow_terracotta_geo', q=q_p1, seed=1)
+    q_p1b = Euler((math.radians(-12), math.radians(14), math.radians(-5)), 'XYZ').to_quaternion()
+    throw_pillow(m, (-0.48, 0.54, 0.02), (0.35, 0.31, 0.13), 'pillow_ochre_stripe', q=q_p1b, seed=4)
     q_p2 = Euler((math.radians(-18), math.radians(-28), math.radians(6)), 'XYZ').to_quaternion()
-    throw_pillow(m, (0.76, 0.58, -0.04), (0.42, 0.40, 0.16), 'throw_terracotta', q=q_p2, seed=2)
+    throw_pillow(m, (0.76, 0.58, -0.04), (0.43, 0.41, 0.16), 'pillow_ochre_stripe', q=q_p2, seed=2)
     q_p3 = Euler((math.radians(-12), math.radians(-14), math.radians(4)), 'XYZ').to_quaternion()
-    throw_pillow(m, (0.50, 0.54, 0.02), (0.36, 0.32, 0.14), 'pillow_cream', q=q_p3, seed=3)
+    throw_pillow(m, (0.50, 0.54, 0.02), (0.37, 0.33, 0.14), 'pillow_terracotta_geo', q=q_p3, seed=3)
 
 
 def build_boucle_accent_chair(m):
@@ -1193,28 +1303,35 @@ def build_walnut_coffee_table(m):
     for sx in (-0.48, 0.48):
         for sz in (-0.23, 0.23):
             cyl(m, (sx * 1.07, 0.0, sz * 1.12), (sx * 0.96, 0.395, sz * 0.94), 0.016, 0.026, 9, 'walnut_wood')
-    # 4. Styled tabletop vignette: round travertine tray + 2 stacked art books + ribbed ceramic vessel + amber candle
+    # 4. Styled tabletop vignette: honed travertine espresso tray + espresso cup & saucer + candle + 3 stacked art books
     lathe(m, [
-        (0.14, 0.0), (0.165, 0.006), (0.170, 0.026), (0.156, 0.028), (0.150, 0.012), (0.0, 0.012),
-    ], 18, 'hearth_marble', at=(-0.28, 0.420, 0.04))
+        (0.155, 0.0), (0.180, 0.007), (0.184, 0.028), (0.168, 0.030), (0.162, 0.013), (0.0, 0.013),
+    ], 18, 'travertine_stone', at=(-0.27, 0.420, 0.03))
+    # Espresso saucer & ceramic demitasse cup inside travertine tray
+    lathe(m, [(0.044, 0.0), (0.062, 0.010), (0.058, 0.013), (0.036, 0.005), (0.0, 0.005)], 14, 'ceramic_cream', at=(-0.20, 0.433, 0.08))
+    lathe(m, [(0.024, 0.0), (0.031, 0.020), (0.034, 0.058), (0.029, 0.060), (0.026, 0.024), (0.0, 0.024)], 14, 'ceramic_charcoal', at=(-0.20, 0.438, 0.08))
+    cyl(m, (-0.165, 0.443, 0.095), (-0.130, 0.445, 0.112), 0.003, 0.005, 6, 'brushed_brass')
     # Amber glass candle inside tray
     lathe(m, [
         (0.036, 0.0), (0.040, 0.008), (0.040, 0.095), (0.034, 0.098), (0.030, 0.082),
-    ], 12, 'amber_candle', at=(-0.33, 0.432, 0.01))
-    # Ribbed cream ceramic cup/vessel inside tray
+    ], 12, 'amber_candle', at=(-0.34, 0.433, -0.02))
+    # Ribbed terracotta ceramic bud vase inside tray
     lathe(m, [
-        (0.038, 0.0), (0.056, 0.035), (0.060, 0.095), (0.042, 0.135), (0.046, 0.150), (0.034, 0.150),
-    ], 14, 'ceramic_cream', at=(-0.22, 0.432, 0.07))
-    # Stacked linen hardcover art books on right half (slight natural rotation!)
+        (0.034, 0.0), (0.052, 0.035), (0.056, 0.095), (0.038, 0.135), (0.042, 0.148), (0.030, 0.148),
+    ], 14, 'ceramic_terracotta', at=(-0.24, 0.433, -0.05))
+    # Three stacked linen hardcover art books on right half (slight natural rotation!)
     q_b1 = Quaternion((0, 1, 0), math.radians(-8.0))
-    box(m, (0.24, 0.436, -0.02), (0.31, 0.030, 0.23), 'book_navy', q=q_b1)
-    box(m, (0.242, 0.436, -0.018), (0.296, 0.024, 0.218), 'book_pages', q=q_b1)
+    box(m, (0.24, 0.436, -0.01), (0.33, 0.032, 0.25), 'book_navy', q=q_b1)
+    box(m, (0.242, 0.436, -0.008), (0.316, 0.024, 0.236), 'book_pages', q=q_b1)
     q_b2 = Quaternion((0, 1, 0), math.radians(5.0))
-    box(m, (0.23, 0.464, -0.01), (0.25, 0.026, 0.19), 'book_olive', q=q_b2)
+    box(m, (0.23, 0.466, -0.01), (0.28, 0.028, 0.21), 'book_terracotta', q=q_b2)
+    box(m, (0.232, 0.466, -0.008), (0.266, 0.021, 0.196), 'book_pages', q=q_b2)
+    q_b3 = Quaternion((0, 1, 0), math.radians(-3.0))
+    box(m, (0.24, 0.492, 0.00), (0.22, 0.024, 0.17), 'book_olive', q=q_b3)
     # Small brass decorative sphere on top of books
     lathe(m, [
         (0.001, 0.0), (0.026, 0.012), (0.034, 0.032), (0.026, 0.052), (0.001, 0.064),
-    ], 10, 'brushed_brass', at=(0.24, 0.477, 0.0))
+    ], 10, 'brushed_brass', at=(0.24, 0.504, 0.0))
 
 
 def build_fluted_credenza(m):
@@ -2630,6 +2747,211 @@ def build_bedroom_wardrobe_dresser(m):
     m.orient_cap(fi_gm, (0, 0, 1))
 
 
+def build_living_built_in_bookshelf(m):
+    """Mid-century SF Sunset built-in fluted walnut bookcase (1.10 m wide x 2.55 m tall x 0.36 m deep):
+    warm cream recessed back panel, fluted walnut lower cabinet doors w/ brass pulls, 6 thick walnut
+    shelves on brass pins, varied colorful linen hardcover book stacks (vertical + horizontal),
+    vinyl LP sleeves, matte terracotta & sage ceramic vessels, and a sculpted trailing pothos plant
+    cascading from the upper shelf.
+    Floor center (0, 0, 0); back flush at z = -0.18; faces +Z."""
+    w, h, d = 1.10, 2.55, 0.36
+    hw, hd = w * 0.5, d * 0.5
+    # 1. Recessed toe-kick plinth (y = 0..0.08) + solid walnut outer carcass & fluted side pilasters
+    box(m, (0.0, 0.04, -0.02), (w - 0.06, 0.08, d - 0.04), 'walnut_wood')
+    # Left & right thick walnut cheeks (0.036 m thick)
+    box(m, (-hw + 0.018, h * 0.5, 0.0), (0.036, h, d), 'walnut_wood')
+    box(m, (hw - 0.018, h * 0.5, 0.0), (0.036, h, d), 'walnut_wood')
+    # Sculpted vertical fluted walnut front pilaster trims along outer stiles
+    box(m, (-hw + 0.028, h * 0.5, hd - 0.008), (0.048, h - 0.08, 0.022), 'fluted_walnut')
+    box(m, (hw - 0.028, h * 0.5, hd - 0.008), (0.048, h - 0.08, 0.022), 'fluted_walnut')
+    # Warm cream recessed plaster/painted back panel (z = -0.168) for high contrast behind books
+    box(m, (0.0, h * 0.5, -hd + 0.012), (w - 0.072, h - 0.12, 0.018), 'painted_cream_wood')
+    # Stepped walnut crown cornice at top (y = 2.48..2.55)
+    rounded_slab(m, (0.0, h - 0.045, 0.005), (w + 0.016, 0.036, d + 0.018), 0.010, 'walnut_wood', segs_corner=2, bevel_y=0.005)
+    rounded_slab(m, (0.0, h - 0.015, 0.012), (w + 0.044, 0.030, d + 0.036), 0.012, 'walnut_wood', segs_corner=2, bevel_y=0.005)
+
+    # 2. Lower fluted walnut cabinet doors (y = 0.08..0.64) + brushed-brass vertical pulls
+    box(m, (0.0, 0.095, 0.0), (w - 0.072, 0.028, d - 0.02), 'walnut_wood')
+    for dx in (-0.255, 0.255):
+        box(m, (dx, 0.365, hd - 0.016), (0.495, 0.535, 0.024), 'fluted_walnut')
+    for px in (-0.032, 0.032):
+        cyl(m, (px, 0.43, hd + 0.008), (px, 0.57, hd + 0.008), 0.006, 0.006, 6, 'pulls_brass')
+        cyl(m, (px, 0.45, hd - 0.008), (px, 0.45, hd + 0.008), 0.004, 0.004, 6, 'pulls_brass')
+        cyl(m, (px, 0.55, hd - 0.008), (px, 0.55, hd + 0.008), 0.004, 0.004, 6, 'pulls_brass')
+
+    # 3. Six thick walnut shelves (y = 0.65, 1.03, 1.38, 1.72, 2.06, 2.38) resting on brass shelf pins
+    shelf_ys = [0.655, 1.035, 1.380, 1.720, 2.060, 2.385]
+    for sy in shelf_ys:
+        rounded_slab(m, (0.0, sy, 0.004), (w - 0.074, 0.030, d - 0.034), 0.008, 'walnut_wood', segs_corner=2, bevel_y=0.004)
+        # 4 brass shelf pins tucked underneath each shelf
+        for px in (-hw + 0.044, hw - 0.044):
+            for pz in (-0.10, 0.11):
+                cyl(m, (px, sy - 0.019, pz), (px + (0.012 if px < 0 else -0.012), sy - 0.019, pz), 0.0055, 0.0055, 6, 'pulls_brass')
+
+    # Helper to place a crisp hardcover book (spine faces +Z)
+    def add_book(cx, y_bot, cz, bw, bh, bd, paint, tilt_deg=0.0):
+        q = Quaternion((0, 0, 1), math.radians(tilt_deg)) if abs(tilt_deg) > 0.1 else None
+        box(m, (cx, y_bot + bh * 0.5, cz), (bw, bh, bd), paint, q=q)
+        box(m, (cx, y_bot + bh * 0.5, cz - 0.004), (bw * 0.84, bh * 0.94, bd * 0.94), 'book_pages', q=q)
+
+    # 4. Shelf 1 (y_top = 0.670): Vinyl LP record sleeves leaning in walnut rack + matte terracotta vase
+    y1 = 0.670
+    box(m, (-0.02, y1 + 0.14, 0.01), (0.018, 0.28, 0.28), 'walnut_wood')
+    lp_paints = ['vinyl_sleeve_teal', 'book_cream', 'book_terracotta', 'vinyl_sleeve_mustard',
+                 'book_navy', 'book_olive', 'book_cream', 'book_burgundy', 'vinyl_sleeve_teal', 'book_ochre']
+    for k, lp in enumerate(lp_paints):
+        lx = -0.46 + k * 0.034
+        q_lp = Quaternion((0, 0, 1), math.radians(-6.0 + k * 0.5))
+        box(m, (lx, y1 + 0.158, 0.005), (0.010, 0.315, 0.315), lp, q=q_lp)
+    # Horizontal coffee-table book stack + sage ceramic bowl on right half of Shelf 1
+    box(m, (0.24, y1 + 0.018, 0.02), (0.30, 0.034, 0.22), 'book_navy')
+    box(m, (0.23, y1 + 0.048, 0.02), (0.25, 0.026, 0.19), 'book_cream')
+    lathe(m, [(0.048, 0.0), (0.088, 0.035), (0.092, 0.085), (0.078, 0.095), (0.068, 0.045)], 14, 'ceramic_sage', at=(0.24, y1 + 0.061, 0.02))
+
+    # 5. Shelf 2 (y_top = 1.050): Varied vertical hardcover books + brass bookend + sculpted terracotta vessel
+    y2 = 1.050
+    row2 = [
+        (-0.45, 0.034, 0.24, 'book_navy'), (-0.41, 0.028, 0.22, 'book_cream'),
+        (-0.375, 0.036, 0.25, 'book_terracotta'), (-0.335, 0.026, 0.21, 'book_olive'),
+        (-0.30, 0.038, 0.26, 'book_ochre'), (-0.255, 0.030, 0.23, 'book_burgundy'),
+        (-0.22, 0.032, 0.24, 'book_cream'), (-0.175, 0.030, 0.22, 'book_navy'),
+    ]
+    for bx, bw, bh, bp in row2:
+        add_book(bx, y2, 0.015, bw, bh, 0.185, bp)
+    # Leaning book + brass arch bookend
+    add_book(-0.105, y2, 0.015, 0.032, 0.23, 0.185, 'book_terracotta', tilt_deg=-16.0)
+    # Sculpted terracotta amphora & cream bud vase on right side
+    lathe(m, [(0.046, 0.0), (0.078, 0.055), (0.084, 0.135), (0.062, 0.21), (0.034, 0.255), (0.042, 0.28), (0.030, 0.28)], 14, 'ceramic_terracotta', at=(0.22, y2, 0.02))
+    lathe(m, [(0.036, 0.0), (0.052, 0.035), (0.046, 0.10), (0.024, 0.145), (0.030, 0.165), (0.020, 0.165)], 12, 'ceramic_cream', at=(0.38, y2, 0.04))
+
+    # 6. Shelf 3 (y_top = 1.395): Horizontal art-book stack + sage ceramic cylinder + right vertical book row
+    y3 = 1.395
+    box(m, (-0.32, y3 + 0.016, 0.015), (0.28, 0.032, 0.20), 'book_olive')
+    box(m, (-0.31, y3 + 0.044, 0.015), (0.24, 0.024, 0.18), 'book_ochre')
+    box(m, (-0.32, y3 + 0.068, 0.015), (0.21, 0.024, 0.16), 'book_cream')
+    lathe(m, [(0.042, 0.0), (0.066, 0.04), (0.070, 0.12), (0.056, 0.19), (0.040, 0.22), (0.044, 0.24), (0.034, 0.24)], 14, 'ceramic_sage', at=(-0.02, y3, 0.02))
+    row3 = [
+        (0.15, 0.034, 0.25, 'book_burgundy'), (0.19, 0.030, 0.23, 'book_cream'),
+        (0.225, 0.036, 0.24, 'book_navy'), (0.265, 0.028, 0.21, 'book_terracotta'),
+        (0.30, 0.034, 0.25, 'book_ochre'), (0.34, 0.032, 0.22, 'book_olive'),
+        (0.38, 0.036, 0.24, 'book_cream'), (0.425, 0.034, 0.25, 'book_navy'),
+    ]
+    for bx, bw, bh, bp in row3:
+        add_book(bx, y3, 0.015, bw, bh, 0.185, bp)
+
+    # 7. Shelf 4 (y_top = 1.735): Left books + brass decorative object + horizontal stack
+    y4 = 1.735
+    row4 = [
+        (-0.44, 0.034, 0.24, 'book_terracotta'), (-0.40, 0.032, 0.22, 'book_cream'),
+        (-0.36, 0.036, 0.25, 'book_navy'), (-0.32, 0.028, 0.21, 'book_ochre'),
+        (-0.285, 0.034, 0.24, 'book_olive'), (-0.245, 0.030, 0.22, 'book_burgundy'),
+    ]
+    for bx, bw, bh, bp in row4:
+        add_book(bx, y4, 0.015, bw, bh, 0.185, bp)
+    # Matte charcoal stoneware vessel + horizontal book pair on right
+    lathe(m, [(0.044, 0.0), (0.072, 0.045), (0.074, 0.115), (0.046, 0.175), (0.052, 0.195), (0.038, 0.195)], 14, 'ceramic_charcoal', at=(-0.03, y4, 0.02))
+    box(m, (0.27, y4 + 0.017, 0.015), (0.28, 0.034, 0.20), 'book_navy')
+    box(m, (0.26, y4 + 0.047, 0.015), (0.24, 0.026, 0.18), 'book_terracotta')
+    lathe(m, [(0.001, 0.0), (0.030, 0.016), (0.038, 0.038), (0.030, 0.060), (0.001, 0.074)], 10, 'pulls_brass', at=(0.27, y4 + 0.060, 0.02))
+
+    # 8. Shelf 5 (y_top = 2.075): Sculpted trailing pothos plant in matte terracotta pot + art books!
+    y5 = 2.075
+    px, pz = 0.28, 0.03
+    lathe(m, [(0.068, 0.0), (0.088, 0.06), (0.098, 0.145), (0.104, 0.160), (0.086, 0.160), (0.080, 0.125)], 14, 'ceramic_terracotta', at=(px, y5, pz))
+    lathe(m, [(0.082, 0.130), (0.0, 0.135)], 10, 'soil_dark', at=(px, y5, pz))
+    # Trailing pothos vines cascading gracefully over the front & right shelf edge down to y=1.55!
+    vine_paths = [
+        [(px + 0.04, y5 + 0.15, pz + 0.05), (px + 0.10, y5 + 0.12, pz + 0.14), (px + 0.14, y5 - 0.06, pz + 0.17), (px + 0.16, y5 - 0.28, pz + 0.16), (px + 0.14, y5 - 0.46, pz + 0.15)],
+        [(px - 0.02, y5 + 0.15, pz + 0.06), (px - 0.05, y5 + 0.10, pz + 0.15), (px - 0.08, y5 - 0.10, pz + 0.16), (px - 0.07, y5 - 0.32, pz + 0.15)],
+        [(px - 0.06, y5 + 0.15, pz + 0.02), (px - 0.14, y5 + 0.19, pz + 0.06), (px - 0.20, y5 + 0.13, pz + 0.12)],
+        [(px + 0.06, y5 + 0.16, pz - 0.02), (px + 0.13, y5 + 0.21, pz + 0.04), (px + 0.16, y5 + 0.15, pz + 0.12)],
+    ]
+    for vi, vpts in enumerate(vine_paths):
+        tube_path(m, vpts, [0.0045] * len(vpts), 5, 'pothos_leaf')
+        for k in range(len(vpts) - 1):
+            p0, p1 = Vector(vpts[k]), Vector(vpts[k + 1])
+            for t in (0.35, 0.78):
+                lp = p0.lerp(p1, t)
+                ang = (vi * 1.7 + k * 1.1 + t * 2.3)
+                q_lf = Euler((math.radians(32 + 18 * math.sin(ang)), ang, math.radians(20 * math.cos(ang))), 'XYZ').to_quaternion()
+                rounded_slab(m, tuple(lp + Vector((0.02 * math.cos(ang), -0.01, 0.02 * math.sin(ang)))), (0.068, 0.007, 0.052), 0.022, 'pothos_leaf', segs_corner=2, bevel_y=0.002, q=q_lf)
+    # Crown foliage cluster atop the pot
+    for k in range(8):
+        a = TAU * k / 8.0
+        q_lf = Euler((math.radians(-22), a, math.radians(14)), 'XYZ').to_quaternion()
+        rounded_slab(m, (px + 0.065 * math.cos(a), y5 + 0.175 + 0.018 * (k % 2), pz + 0.065 * math.sin(a)), (0.072, 0.008, 0.054), 0.022, 'pothos_leaf', segs_corner=2, bevel_y=0.002, q=q_lf)
+    # Books on left half of Shelf 5
+    for bx, bw, bh, bp in [
+        (-0.44, 0.036, 0.23, 'book_cream'), (-0.40, 0.032, 0.21, 'book_olive'),
+        (-0.36, 0.034, 0.24, 'book_navy'), (-0.32, 0.030, 0.20, 'book_ochre'),
+        (-0.28, 0.034, 0.23, 'book_terracotta'),
+    ]:
+        add_book(bx, y5, 0.015, bw, bh, 0.185, bp)
+
+
+def build_arched_brass_floor_lamp(m):
+    """Mid-century arched brushed-brass floor lamp (0.95 m reach along +Z x 2.15 m tall):
+    heavy cylindrical honed travertine marble base, graceful sweeping brushed-brass (`lamp:brass`)
+    arched stem, flared cream-linen/opal dome shade, and warm glowing emissive inner diffuser
+    (`lamp_diffuser:emissive`) casting real warm GI over the reading nook.
+    Floor center (0, 0, 0) at marble base center; arches forward toward +Z."""
+    # 1. Heavy cylindrical honed travertine marble base (r = 0.175 m, h = 0.36 m) with beveled rims
+    lathe(m, [
+        (0.170, 0.0), (0.176, 0.010), (0.176, 0.348), (0.168, 0.360), (0.045, 0.362), (0.0, 0.362),
+    ], 24, 'travertine_stone')
+    # Turned brushed-brass base collar rising out of travertine block
+    lathe(m, [(0.044, 0.360), (0.044, 0.376), (0.026, 0.392), (0.020, 0.435)], 14, 'lamp_brass')
+
+    # 2. Graceful sweeping brushed-brass arched stem (y = 0.42 -> peak y = 2.15 at z = 0.46 -> drop y = 1.94 at z = 0.86)
+    n_arc = 22
+    arc_pts = []
+    arc_rads = []
+    for i in range(n_arc + 1):
+        t = i / n_arc
+        if t < 0.42:
+            # Smooth vertical rise with gentle forward curve
+            u = t / 0.42
+            yy = 0.42 + 1.24 * u
+            zz = 0.08 * (u ** 2.1)
+            rr = 0.0145 - 0.002 * u
+        else:
+            # Graceful elliptical over-arch to peak (y=2.15, z=0.48) and down to shade stem (y=1.95, z=0.86)
+            u = (t - 0.42) / 0.58
+            ang = math.radians(172.0) - u * math.radians(164.0)
+            cz, cy = 0.47, 1.66
+            rz, ry = 0.395, 0.49
+            zz = cz + rz * math.cos(ang)
+            yy = cy + ry * math.sin(ang)
+            rr = 0.0125 - 0.0025 * u
+        arc_pts.append((0.0, yy, zz))
+        arc_rads.append(rr)
+    tube_path(m, arc_pts, arc_rads, 12, 'lamp_brass')
+
+    # 3. Brass swivel knuckle, finial cap & pendant socket at end of arch
+    sx, sy, sz = arc_pts[-1]
+    lathe(m, [(0.018, -0.020), (0.022, 0.0), (0.018, 0.020), (0.001, 0.032)], 12, 'lamp_brass', at=(sx, sy, sz))
+    cyl(m, (sx, sy - 0.065, sz), (sx, sy, sz), 0.011, 0.011, 10, 'lamp_brass')
+
+    # 4. Warm glowing flared cream-linen & brass-rimmed dome shade (y = 1.66..1.90, r_top=0.125, r_bot=0.225)
+    y_shade_bot = sy - 0.285
+    # Brass top cap ring on shade
+    lathe(m, [(0.024, 0.220), (0.082, 0.222), (0.128, 0.214), (0.132, 0.204)], 22, 'lamp_brass', at=(sx, y_shade_bot, sz))
+    # Outer cream-linen drum/dome shade (thick walled, open bottom)
+    lathe(m, [
+        (0.126, 0.212), (0.172, 0.165), (0.205, 0.095), (0.224, 0.006),
+        (0.220, 0.0), (0.212, 0.006), (0.194, 0.095), (0.162, 0.165), (0.118, 0.206),
+    ], 24, 'lamp_linen_shade', at=(sx, y_shade_bot, sz), caps=(False, False))
+    # Slim brass bottom rim trim around shade lip
+    lathe(m, [(0.225, 0.000), (0.226, 0.010), (0.215, 0.010), (0.215, 0.000)], 24, 'lamp_brass', at=(sx, y_shade_bot, sz))
+
+    # 5. Recessed warm glowing emissive opal-glass inner diffuser (`lamp_diffuser:emissive`)
+    #    Visible from below and radiating warm 2700K HDR GI via `rt_emissive_bounce`!
+    lathe(m, [
+        (0.001, 0.028), (0.095, 0.032), (0.165, 0.050), (0.198, 0.088),
+        (0.160, 0.155), (0.100, 0.195), (0.001, 0.202),
+    ], 20, 'lamp_emissive_diffuser', at=(sx, y_shade_bot, sz))
+
+
 SPECS = {
     'sunset_fireplace_hero': dict(
         build=build_sunset_fireplace,
@@ -2639,6 +2961,27 @@ SPECS = {
         bevel=(0.004, 1),
         ao=0.38,
         multi_material=True,
+        max_tris=8500,
+    ),
+    'living_built_in_bookshelf_hero': dict(
+        build=build_living_built_in_bookshelf,
+        slot='living_built_in_walnut_bookshelf',
+        pivot='floor center (0, 0, 0); 1.10 x 2.55 x 0.36 m, back flush at z=-0.18, faces +Z',
+        cc0_keys=['planks010', 'plaster02', 'fabric030', 'metal029', 'leafy_grass', 'concrete042a'],
+        bevel=None,
+        ao=0.36,
+        multi_material=True,
+        max_tris=9500,
+    ),
+    'arched_brass_floor_lamp_hero': dict(
+        build=build_arched_brass_floor_lamp,
+        slot='living_arched_brass_floor_lamp',
+        pivot='floor center (0, 0, 0) at marble base; 0.95 m reach along +Z, 2.15 m tall',
+        cc0_keys=['marble012', 'metal029', 'fabric030', 'plaster02'],
+        bevel=None,
+        ao=0.28,
+        multi_material=True,
+        max_tris=6000,
     ),
     'boucle_sofa_hero': dict(
         build=build_boucle_sofa,
@@ -2647,6 +2990,7 @@ SPECS = {
         cc0_keys=['fabric030', 'planks010'],
         bevel=None,
         ao=0.34,
+        max_tris=6500,
     ),
     'boucle_accent_chair_hero': dict(
         build=build_boucle_accent_chair,
@@ -2671,6 +3015,7 @@ SPECS = {
         cc0_keys=['planks010', 'marble012', 'plaster02', 'fabric030', 'metal009'],
         bevel=None,
         ao=0.28,
+        max_tris=6000,
     ),
     'fluted_credenza_hero': dict(
         build=build_fluted_credenza,
@@ -2796,7 +3141,7 @@ SPECS = {
         build=build_split_bath_vanity_mirror,
         slot='bath_main_pedestal_vanity_oval_mirror',
         pivot='floor center (0, 0, 0); 0.96 x 1.94 x 0.50 m, back flush at z=-0.25, faces +Z',
-        cc0_keys=['marble012', 'metal049a'],
+        cc0_keys=['metal049a'],
         bevel=None,
         ao=0.32,
         multi_material=True,
@@ -3170,8 +3515,96 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
 
         # 5. Soft upholstery sheen & natural linen weave variation
         if p.get('fabric_soft'):
-            c *= (0.94 + 0.12 * n1[s])[:, None]
-            h += 0.22 * (n2[s] - 0.5)
+            c *= (0.92 + 0.16 * n1[s])[:, None]
+            h += 0.28 * (n2[s] - 0.5)
+
+        # 5b. Deep tactile looped bouclé yarn nubs & micro-shadow relief
+        if p.get('boucle_weave'):
+            nub = fbm(P_pos[s] * 46.0, seed + 53, 2)
+            slub = fbm(P_pos[s] * 115.0, seed + 59, 2)
+            c *= (0.86 + 0.26 * nub)[:, None]
+            r = np.clip(r + (0.5 - nub) * 0.12, 0.80, 0.96)
+            h += 0.55 * (nub - 0.5) + 0.42 * (slub - 0.5)
+            ao_local *= (0.84 + 0.16 * nub)
+
+        # 5c. Patterned woven terracotta geometric & ochre striped throw pillows
+        if p.get('pillow_geo'):
+            px, py, pz = P_pos[s, 0], P_pos[s, 1], P_pos[s, 2]
+            u_p = (px + pz) * 9.5
+            v_p = py * 11.0
+            if p['pillow_geo'] == 'terracotta':
+                d1 = np.abs(np.sin(u_p + v_p))
+                d2 = np.abs(np.sin(u_p - v_p))
+                motif = (d1 < 0.14) | (d2 < 0.14)
+                accent = lin('#dfd3bd')
+                c = np.where(motif[:, None], c * 0.35 + accent * 0.65, c)
+                h += np.where(motif, 0.35, -0.05)
+            else:
+                band = np.sin(v_p * 1.45)
+                stripe = band > 0.58
+                thin = np.abs(band + 0.2) < 0.14
+                cream_st = lin('#e2d7c2')
+                rust_st = lin('#7a3e28')
+                c = np.where(stripe[:, None], c * 0.40 + cream_st * 0.60, c)
+                c = np.where(thin[:, None], c * 0.45 + rust_st * 0.55, c)
+                h += np.where(stripe | thin, 0.28, 0.0)
+
+        # 5d. Rich high-contrast quarter-sawn walnut ribbon grain & fine wood pores
+        if p.get('walnut_grain'):
+            px, py, pz = P_pos[s, 0], P_pos[s, 1], P_pos[s, 2]
+            warp = 0.22 * n1[s]
+            ring = 0.5 + 0.5 * np.sin((pz * 24.0 + py * 18.0 + px * 2.5 + warp * 14.0))
+            pore = fbm(np.stack([px * 12.0, py * 60.0, pz * 60.0], axis=1), seed + 71, 2)
+            dark_w = lin('#2c190e')
+            warm_w = lin('#784c2e')
+            c = c * (0.78 + 0.44 * ring)[:, None]
+            c = c * 0.72 + (dark_w * (1.0 - ring)[:, None] + warm_w * ring[:, None]) * 0.28
+            r = np.clip(r + (0.5 - ring) * 0.10 + (0.5 - pore) * 0.06, 0.20, 0.44)
+            h += 0.34 * (ring - 0.5) - 0.24 * ss(0.62, 0.85, pore)
+
+        # 5e. Honed natural travertine limestone horizontal mineral strata & subtle pitting
+        if p.get('travertine'):
+            px, py, pz = P_pos[s, 0], P_pos[s, 1], P_pos[s, 2]
+            strata = 0.5 + 0.5 * np.sin(py * 28.0 + 3.2 * n1[s] + 0.8 * (px + pz))
+            pit = ss(0.74, 0.90, n2[s])
+            vein_lo = lin('#b9a78e')
+            vein_hi = lin('#e7dcc9')
+            c = c * 0.70 + (vein_lo * (1.0 - strata)[:, None] + vein_hi * strata[:, None]) * 0.30
+            c *= (1.0 - 0.18 * pit)[:, None]
+            r = np.clip(r + 0.20 * pit + (0.5 - strata) * 0.08, 0.30, 0.74)
+            h += 0.22 * (strata - 0.5) - 0.45 * pit
+
+        # 5f. Handcrafted glazed emerald & ochre 4x4 zellige firebrick hearth tiles (r=0.08, grout=0.72)
+        if p.get('zellige_hearth'):
+            px, py = P_pos[s, 0], P_pos[s, 1]
+            pitch = 0.102
+            tx = np.floor(px / pitch)
+            ty = np.floor(py / pitch)
+            fx = (px / pitch) - tx
+            fy = (py / pitch) - ty
+            grout = (fx < 0.042) | (fx > 0.958) | (fy < 0.042) | (fy > 0.958)
+            tile_h = _hash(tx, ty, np.zeros_like(tx), seed + 97)
+            # Rich emerald-teal field with handcrafted warm ochre/amber 4x4 accent tiles (~28%)
+            is_ochre = tile_h > 0.72
+            em_lo, em_hi = lin('#1c4a3e'), lin('#367260')
+            oc_lo, oc_hi = lin('#94622c'), lin('#c48b44')
+            sub_t = np.clip((tile_h / 0.72), 0.0, 1.0)
+            em_col = em_lo * (1.0 - sub_t)[:, None] + em_hi * sub_t[:, None]
+            oc_t = np.clip((tile_h - 0.72) / 0.28, 0.0, 1.0)
+            oc_col = oc_lo * (1.0 - oc_t)[:, None] + oc_hi * oc_t[:, None]
+            c = np.where(is_ochre[:, None], oc_col, em_col) * (0.90 + 0.20 * n2[s])[:, None]
+            grout_col = lin('#8a8072')
+            c = np.where(grout[:, None], grout_col, c)
+            r = np.where(grout, 0.72, np.clip(0.08 + (tile_h - 0.5) * 0.03, 0.06, 0.11))
+            h += np.where(grout, -0.68, 0.20 * (n2[s] - 0.5))
+
+        # 5g. Live glowing orange-amber hearth embers (charred coal crust + incandescent core)
+        if p.get('ember_glow'):
+            hot = ss(0.28, 0.78, n1[s] * 0.55 + n2[s] * 0.45)
+            char_c = lin('#26140c')
+            glow_c = lin('#ff7c1a')
+            c = char_c * (1.0 - hot)[:, None] + glow_c * hot[:, None]
+            h += 0.48 * (n2[s] - 0.5)
 
         # 6. Warm subtle top-to-bottom luminance gradient on linen lamp shade
         if p.get('warm_shade'):
@@ -3320,7 +3753,7 @@ def synthesize_pbr(name, cc0_root, paints, pid, P_pos, Nn, ao, edge, mask, res):
             c *= (0.48 + 0.52 * ao_crevice)[:, None]
             ao_local = ao_crevice
         # Keep dielectric linear albedos within natural measured physical bounds [0.03, 0.85]
-        if p['m'] < 0.1 and p.get('mat_slot') is None and pname not in ('firebox_soot',):
+        if p['m'] < 0.1 and p.get('mat_slot') is None and not p.get('emissive') and pname not in ('firebox_soot',):
             c = np.clip(c, 0.03, 0.85)
         col[s] = c
         rough[s] = r
@@ -3380,7 +3813,7 @@ def _ensure_gltf_occlusion_group():
     return ng
 
 
-def _build_pbr_material(mat_name, albedo_img, nrm_img, mr_img, is_metal):
+def _build_pbr_material(mat_name, albedo_img, nrm_img, mr_img, is_metal, emissive=None, emissive_strength=0.0):
     mat = bpy.data.materials.new(mat_name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -3406,6 +3839,15 @@ def _build_pbr_material(mat_name, albedo_img, nrm_img, mr_img, is_metal):
         nt.links.new(sep.outputs['Blue'], bsdf.inputs['Metallic'])
     else:
         bsdf.inputs['Metallic'].default_value = 0.0
+
+    if emissive is not None and emissive_strength > 0.0:
+        er, eg, eb = emissive
+        if 'Emission Color' in bsdf.inputs:
+            bsdf.inputs['Emission Color'].default_value = (er, eg, eb, 1.0)
+        elif 'Emission' in bsdf.inputs:
+            bsdf.inputs['Emission'].default_value = (er, eg, eb, 1.0)
+        if 'Emission Strength' in bsdf.inputs:
+            bsdf.inputs['Emission Strength'].default_value = float(emissive_strength)
 
     # Wire ORM.Red -> glTF Material Output.Occlusion so Blender preserves Cycles AO in ORM.R!
     gn = nt.nodes.new('ShaderNodeGroup')
@@ -3488,10 +3930,21 @@ def assign_multi_materials(obj, paints, albedo_img, nrm_img, mr_img):
         if sname not in used_slots:
             used_slots.append(sname)
 
+    slot_emissive = {}
+    for pname in paints:
+        pinfo = PAINTS[pname]
+        sname = pinfo.get('mat_slot', 'body')
+        if pinfo.get('emissive') and sname not in slot_emissive:
+            slot_emissive[sname] = (pinfo['emissive'], pinfo.get('emissive_strength', 1.0))
+
     slot_idx = {}
     for idx, sname in enumerate(used_slots):
-        is_metal = sname != 'body'
-        me.materials.append(_build_pbr_material(sname, albedo_img, nrm_img, mr_img, is_metal=is_metal))
+        em_col, em_str = slot_emissive.get(sname, (None, 0.0))
+        is_metal = sname != 'body' and not sname.endswith(':emissive')
+        me.materials.append(_build_pbr_material(
+            sname, albedo_img, nrm_img, mr_img, is_metal=is_metal,
+            emissive=em_col, emissive_strength=em_str,
+        ))
         slot_idx[sname] = idx
 
     for poly, pi in zip(me.polygons, p_vals):
@@ -3947,6 +4400,9 @@ def build_hero(name, spec, cc0_root):
                 assert md['alphaMode'] == 'BLEND', f'{name}: {mn_s} must be AlphaMode::Blend'
                 assert 0.25 <= md['roughnessFactor'] <= 0.55, f'{name}: {mn_s} roughness={md["roughnessFactor"]}'
                 assert md['metallicFactor'] == 0.0, f'{name}: {mn_s} metallicFactor={md["metallicFactor"]}'
+            elif mn_s.endswith(':emissive'):
+                assert md['metallicFactor'] == 0.0, f'{name}: emissive {mn_s} metallicFactor={md["metallicFactor"]}'
+                assert md['hasBaseColor'] and md['hasNormal'] and md['hasMetallicRoughness'], f'{name}: {mn_s} missing maps'
             elif any(mn_s.endswith(sfx) for sfx in (':brass', ':chrome', ':stainless', ':metallic')):
                 assert md['metallicFactor'] == 1.0, f'{name}: bare metal {mn_s} metallicFactor={md["metallicFactor"]}'
                 assert md['hasBaseColor'] and md['hasNormal'] and md['hasMetallicRoughness'], f'{name}: {mn_s} missing maps'
@@ -3993,6 +4449,18 @@ def main():
             i += 2
         elif argv[i] == '--doelger-sheet':
             doelger_sheet = True
+            i += 1
+        elif argv[i] == '--only' and i + 1 < len(argv):
+            for tok in argv[i + 1].split(','):
+                tok = tok.strip()
+                if tok:
+                    want.append(tok)
+            i += 2
+        elif argv[i].startswith('--only='):
+            for tok in argv[i].split('=', 1)[1].split(','):
+                tok = tok.strip()
+                if tok:
+                    want.append(tok)
             i += 1
         else:
             want.append(argv[i])
