@@ -739,6 +739,7 @@ pub fn volumetric_cover(kind: Kind) -> f64 {
         Kind::Rain => 0.94,
         Kind::HeavyRain => 0.96,
         Kind::Storm => 0.98,
+        Kind::Snow => 0.84,
     }
 }
 
@@ -818,6 +819,8 @@ pub fn volumetric_decks_with(w: &WeatherState, fair: bool) -> Decks {
         h = [520.0, 5200.0];
     } else if w.kind == Kind::Marine {
         h = VOL_HEIGHTS[0];
+    } else if w.kind == Kind::Snow {
+        h = [720.0, 3200.0];
     }
     let p = &w.profile;
     let stratus = (p.overcast - 0.5).max(0.0) * 2.0;
@@ -848,6 +851,7 @@ pub fn volumetric_decks_with(w: &WeatherState, fair: bool) -> Decks {
         Kind::Damp => 0.24,
         Kind::Fog => 0.10,
         Kind::Overcast => 0.30,
+        Kind::Snow => 0.24,
         _ => (p.deck_high * 0.42).max(0.14),
     };
     d

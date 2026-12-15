@@ -72,3 +72,38 @@ fn lb_warp(p: vec2<f32>) -> vec2<f32> {
     let wp = lb_turn(p / 29.0, 0.4);
     return p + (vec2<f32>(lb_noise2(wp + vec2<f32>(1.7, 9.2)), lb_noise2(wp + vec2<f32>(6.3, 2.8))) - 0.5) * 14.0;
 }
+
+// sf:NATURAL_GRASS-
+fn lb_pack_pbr(t: ptr<function, LbTuft>, col_rgb: vec3<f32>, yellow_k: f32, grass_cover: f32, broadleaf_k: f32, valid: f32) {
+    let c_bits = pack4x8unorm(vec4<f32>(clamp(col_rgb * 5.0, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(valid, 0.0, 1.0)));
+    let m_bits = pack4x8unorm(vec4<f32>(clamp(yellow_k, 0.0, 1.0), clamp(grass_cover, 0.0, 1.0), clamp(broadleaf_k, 0.0, 1.0), 0.0));
+    (*t).dry_k = bitcast<f32>(c_bits);
+    (*t).straw_f = bitcast<f32>(m_bits);
+}
+
+fn lb_unpack_pbr_col(t: LbTuft) -> vec4<f32> {
+    let u = unpack4x8unorm(bitcast<u32>(t.dry_k));
+    return vec4<f32>(u.rgb * 0.2, u.a);
+}
+
+fn lb_unpack_pbr_meta(t: LbTuft) -> vec3<f32> {
+    return unpack4x8unorm(bitcast<u32>(t.straw_f)).xyz;
+}
+// sf:end
+// sf:NATURAL_GRASS+
+fn lb_pack_pbr(t: ptr<function, LbTuft>, col_rgb: vec3<f32>, yellow_k: f32, grass_cover: f32, broadleaf_k: f32, valid: f32) {
+    let c_bits = pack4x8unorm(vec4<f32>(clamp(col_rgb * 5.0, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(valid, 0.0, 1.0)));
+    let m_bits = pack4x8unorm(vec4<f32>(clamp(yellow_k, 0.0, 1.0), clamp(grass_cover, 0.0, 1.0), clamp(broadleaf_k, 0.0, 1.0), 0.0));
+    (*t).pigment = c_bits;
+    (*t).growth = m_bits;
+}
+
+fn lb_unpack_pbr_col(t: LbTuft) -> vec4<f32> {
+    let u = unpack4x8unorm(t.pigment);
+    return vec4<f32>(u.rgb * 0.2, u.a);
+}
+
+fn lb_unpack_pbr_meta(t: LbTuft) -> vec3<f32> {
+    return unpack4x8unorm(t.growth).xyz;
+}
+// sf:end

@@ -313,7 +313,10 @@ fn sx_tile(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, 
     // the grout: lines SX_GROUT_M wide between the tiles, box-filtered over the pixel.
     let gu = sx_line(sx_dist(u, SX_TILE_M), SX_GROUT_M, f_u);
     let gv = sx_line(sx_dist(v, SX_TILE_M), SX_GROUT_M, f_v);
-    let grout = max(gu, gv);
+    var grout = max(gu, gv);
+// sf:PROCEDURAL_AA+
+    grout = aa_filtered_grid(vec2<f32>(u, v) / SX_TILE_M, vec2<f32>(SX_GROUT_M / SX_TILE_M), vec2<f32>(f_u, f_v) / SX_TILE_M);
+// sf:end
     // a tile's own glaze tone and tilt (resolved only while its tiles are a few pixels across).
     let cell = vec2<f32>(floor(u / SX_TILE_M), floor(v / SX_TILE_M));
     let resolved = clamp(2.0 - 6.0 * max(f_u, f_v) / SX_TILE_M, 0.0, 1.0);
@@ -477,6 +480,9 @@ fn sx_concrete(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f3
         let stagger = select(0.0, 0.5 * SX_PANEL_L, (i32(row) & 1) == 1);
         let pa = along + stagger;
         joint = max(sx_line(sx_dist(across, SX_PANEL_W), SX_JOINT_W, f_ac), sx_line(sx_dist(pa, SX_PANEL_L), SX_JOINT_W, f_al));
+// sf:PROCEDURAL_AA+
+        joint = aa_filtered_grid(vec2<f32>(across / SX_PANEL_W, pa / SX_PANEL_L), vec2<f32>(SX_JOINT_W / SX_PANEL_W, SX_JOINT_W / SX_PANEL_L), vec2<f32>(f_ac / SX_PANEL_W, f_al / SX_PANEL_L));
+// sf:end
         let cell = vec2<f32>(floor(pa / SX_PANEL_L), row);
         let resolved = clamp(2.0 - 4.0 * max(f_al / SX_PANEL_L, f_ac / SX_PANEL_W), 0.0, 1.0);
         tone = tone * (1.0 + (st_hash(cell * vec2<f32>(1.7, 3.1) + vec2<f32>(11.3, 4.9)) - 0.5) * 0.09 * resolved);
@@ -487,19 +493,31 @@ fn sx_concrete(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f3
         let h = along;
         tone = tone * 1.07;
         rough = rough * 0.9;
-        let seam = sx_line(sx_dist(across, SX_SEAM_PITCH), 0.008, f_ac);
-        let lift = sx_line(sx_dist(h - 0.5, SX_LIFT_M), 0.015, f_al);
+        var seam = sx_line(sx_dist(across, SX_SEAM_PITCH), 0.008, f_ac);
+        var lift = sx_line(sx_dist(h - 0.5, SX_LIFT_M), 0.015, f_al);
+// sf:PROCEDURAL_AA+
+        seam = aa_filtered_line(across / SX_SEAM_PITCH, 0.008 / SX_SEAM_PITCH, f_ac / SX_SEAM_PITCH);
+        lift = aa_filtered_line((h - 0.5) / SX_LIFT_M, 0.015 / SX_LIFT_M, f_al / SX_LIFT_M);
+// sf:end
         let pour = st_hash(vec2<f32>(floor((h - 0.5) / SX_LIFT_M), 7.0) + in.world.xz * 0.01) - 0.5;
         tone = tone * (1.0 - 0.07 * seam - 0.12 * lift) * (1.0 + 0.05 * pour * clamp(2.0 - 2.0 * f_al, 0.0, 1.0));
         if (finish == SX_FINISH_BANDED) {
             // the Central Viaduct's bands: rough (fractured-fin) bands between smooth ones.
             let b = fract((h - 0.5) / SX_BAND_M);
             let cover = clamp(f_al / (0.25 * SX_BAND_M), 0.0, 1.0);
-            let rough_band = mix(smoothstep(0.46, 0.5, b) * (1.0 - smoothstep(0.96, 1.0, b)), 0.5, cover);
-            let flute = mix(0.5 + 0.5 * sin(across * 6.2831853 / 0.05), 0.5, clamp(f_ac / 0.03, 0.0, 1.0));
+            var rough_band = mix(smoothstep(0.46, 0.5, b) * (1.0 - smoothstep(0.96, 1.0, b)), 0.5, cover);
+            var flute = mix(0.5 + 0.5 * sin(across * 6.2831853 / 0.05), 0.5, clamp(f_ac / 0.03, 0.0, 1.0));
+            var flute_n = cos(across * 6.2831853 / 0.05) * 0.35 * rough_band * (1.0 - clamp(f_ac / 0.03, 0.0, 1.0));
+// sf:PROCEDURAL_AA+
+            rough_band = aa_filtered_stripe((h - 0.5) / SX_BAND_M - 0.48, 0.5, f_al / SX_BAND_M);
+            let fl_phase = across * (6.2831853 / 0.05);
+            let fl_fw = f_ac * (6.2831853 / 0.05);
+            flute = 0.5 + 0.5 * aa_filtered_sin(fl_phase, fl_fw);
+            flute_n = aa_filtered_sin(fl_phase + 1.5707963, fl_fw) * 0.35 * rough_band;
+// sf:end
             tone = tone * (1.0 - rough_band * (0.07 + 0.06 * flute));
             rough = mix(rough, 0.96, rough_band);
-            tn = tn + vec2<f32>(cos(across * 6.2831853 / 0.05) * 0.35 * rough_band * (1.0 - clamp(f_ac / 0.03, 0.0, 1.0)), 0.0);
+            tn = tn + vec2<f32>(flute_n, 0.0);
         }
         // the splash zone just above the ground (the base is 0.5 m under it).
         let splash = (1.0 - smoothstep(0.5, 1.4, h)) * (0.6 + 0.4 * st_noise(vec2<f32>(across * 3.1, h * 5.0)));
@@ -944,7 +962,10 @@ fn sx_deck_weather(
             let plate = (1.0 - smoothstep(SX_SW_EXP_HALF - 0.01, SX_SW_EXP_HALF + 0.01 + fw, adx)) * far_j;
             if (plate > 0.01) {
                 let teeth_k = wx_keep(0.05, fw);
-                let tooth = sin(kd * 6.2831853 / 0.14) * 0.018 * teeth_k;
+                var tooth = sin(kd * 6.2831853 / 0.14) * 0.018 * teeth_k;
+// sf:STRUCTURE_WEATHER&PROCEDURAL_AA+
+                tooth = aa_filtered_sin(kd * (6.2831853 / 0.14), fw * (6.2831853 / 0.14)) * 0.018;
+// sf:STRUCTURE_WEATHER+
                 let seal_d = abs(dx - tooth);
                 let seal = (1.0 - smoothstep(0.020, 0.028 + 0.5 * fw, seal_d)) * plate;
                 let steel_wear = 0.78 + 0.28 * st_noise(vec2<f32>(kd * 0.9, along * 0.2));
@@ -993,7 +1014,10 @@ fn sx_deck_weather(
             let bar_p = 0.042;
             let bar_f = abs(fract(s_along / bar_p) - 0.5);
             let slot_k = wx_keep(bar_p, fw);
-            let slot = mix(0.45, smoothstep(0.18, 0.30, bar_f), slot_k) * (1.0 - rim);
+            var slot = mix(0.45, smoothstep(0.18, 0.30, bar_f), slot_k) * (1.0 - rim);
+// sf:STRUCTURE_WEATHER&PROCEDURAL_AA+
+            slot = aa_filtered_line(s_along / bar_p, 0.52, fw / bar_p) * (1.0 - rim);
+// sf:STRUCTURE_WEATHER+
             let iron_col = mix(vec3<f32>(0.095, 0.09, 0.085), vec3<f32>(0.16, 0.095, 0.065), st_noise(world.xz * 7.0) * 0.55);
             a = mix(a, mix(iron_col, vec3<f32>(0.015, 0.015, 0.016), slot), in_grate);
             metal = mix(metal, mix(0.68, 0.05, slot), in_grate);

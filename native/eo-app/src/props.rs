@@ -1367,7 +1367,7 @@ impl PropsRuntime {
                         heroes: heroes.as_deref().map(|h| h.as_slice()),
                         leaf_pbr: p2.leaf_pbr && arbor.is_some(),
                         tree_impostors: ti_on,
-                        switchback_plants: (street.o.switchback_streets && street.o.streetscape) || !russian_hill_plants.is_empty(),
+                        switchback_plants: street.switchbacks_active() || !russian_hill_plants.is_empty(),
                         vlog_street_assets: eo_props::vlog_street_props::enabled(),
                         street_props_4k: eo_assets::street_props_4k::enabled(),
                     };
@@ -3097,11 +3097,14 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     );
     vegetation::instances(&plants, &mut instances, &mut extra_counts);
     instances.extend(filbert_garden);
-    // (`--switchback-streets`) Universal trimmed evergreen border hedges & lush flowering terrace
-    // bushes rooted on every solved `SwitchbackTerrace` (O(1) no-op on non-switchback tiles and
-    // when `--switchback-streets` is off).
-    if world.street.o.switchback_streets && world.street.o.streetscape {
-        for sp in eo_props::switchback_plants::plan_tile(world, key) {
+    // (`--switchback-streets` / `--real-switchbacks`) Universal trimmed evergreen border hedges,
+    // lush flowering terrace bushes, and uphill hillside flank evergreens + Arbor 2 canopy trees
+    // (O(1) no-op on non-switchback tiles and when switchbacks are off).
+    if world.street.switchbacks_active() {
+        for sp in eo_props::switchback_plants::plan_tile(world, key)
+            .into_iter()
+            .chain(eo_props::switchback_plants::plan_flank_bank_tile(world, key))
+        {
             let name = if sp.is_hedge {
                 "switchback border hedge"
             } else {
@@ -3118,6 +3121,61 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 slope: 0.0,
                 pad: vegetation::pack_grad(sp.grad),
             });
+        }
+        let existing_trees: Vec<[f64; 2]> = props
+            .iter()
+            .filter(|p| p.model == Model::Tree)
+            .map(|p| [p.pos[0], p.pos[2]])
+            .collect();
+        let flank_trees = eo_props::switchback_plants::plan_flank_trees(world, key, &existing_trees);
+        if !flank_trees.is_empty() {
+            let species = eo_props::eztree::street_tree_species().ok();
+            let sp_idx = |name: &str| {
+                species
+                    .and_then(|s| s.iter().position(|v| v == name))
+                    .unwrap_or(0)
+            };
+            let idx_oak = sp_idx("street-oak");
+            let idx_round = sp_idx("street-round");
+            let idx_ash = sp_idx("street-ash");
+            let has_arbor = facts.arbor.is_some();
+            for ft in flank_trees {
+                use eo_props::arbor::Taxon;
+                let base_idx = match ft.taxon {
+                    Taxon::SouthernMagnolia => idx_round,
+                    Taxon::WaterGum => idx_ash,
+                    _ => idx_oak,
+                };
+                let [sh, sr] = facts
+                    .tree_dims
+                    .get(base_idx)
+                    .copied()
+                    .filter(|d| d[0] > 0.5 && d[1] > 0.2)
+                    .unwrap_or([8.5, 3.0]);
+                let sy = (ft.height_m / sh).clamp(0.55, 1.40);
+                let sx = (ft.crown_r_m / sr).clamp(0.70 * sy, 1.35 * sy);
+                let variant = if has_arbor {
+                    eo_props::arbor::tag_variant(
+                        base_idx as u16,
+                        ft.taxon,
+                        (ft.seed as usize) % eo_props::arbor::VARIANTS,
+                    )
+                } else {
+                    base_idx as u16
+                };
+                let tree = eo_props::Prop {
+                    model: Model::Tree,
+                    pos: ft.pos,
+                    yaw: ft.yaw,
+                    scale: [sx, sy, sx],
+                    variant,
+                    live: Live::None,
+                };
+                if let Some(tree) = world.clear_prop(tree) {
+                    props.push(tree);
+                    *extra_counts.entry("switchback flank tree").or_insert(0) += 1;
+                }
+            }
         }
     }
     // Russian Hill botanicals (Lombard 1000-block boxwood hedges & 4-color hydrangeas + hillside

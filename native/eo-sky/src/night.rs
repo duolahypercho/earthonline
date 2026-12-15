@@ -87,6 +87,7 @@ pub fn vehicle_lamps(sun_alt_deg: f64, w: &WeatherState) -> f64 {
         crate::weather::Kind::HeavyRain => 0.78,
         crate::weather::Kind::Storm => 0.8,
         crate::weather::Kind::Fog => 0.7,
+        crate::weather::Kind::Snow => 0.65,
         _ => 0.0,
     };
     let f = night.max(floor);

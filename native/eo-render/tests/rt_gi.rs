@@ -278,7 +278,7 @@ fn realtime_pt_and_reference_run_on_gpu() {
         let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let features = ShaderFeatures {
             path_trace: true,
-            restir_di: true,
+            pt_restir_di: true,
             sharc: !pt_reference,
             restir_gi: !pt_reference,
             pt_specular: true,

@@ -2666,6 +2666,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         out["cine_camera"]["shade_balance"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_BAL));
         out["cine_camera"]["anamorphic_lens"] = json!(bit(eo_render::cine_post::CAM_BIT_ANAMORPHIC));
         out["cine_camera"]["shade_exposure"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE));
+        out["cine_camera"]["adapt_glare"] = json!(bit(eo_render::cine_post::CAM_BIT_ADAPT_GLARE));
     }
     if renderer.far_shadow.attached() {
         // the far sun shadow maps (`--far-shadows`): rings, bytes, what they drew over the run.

@@ -2523,6 +2523,7 @@ impl<'a> Walk<'a> {
             let (qx, qz) = (x + ax * t, z + az * t);
             self.f.roadway.hit(qx, qz, depth)
                 || self.w.street.streetscape_in_switchback_roadway_at(qx, qz, depth)
+                || self.w.street.streetscape_in_switchback_terrace_at(qx, qz, 0.25)
         })
     }
 

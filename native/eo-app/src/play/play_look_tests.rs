@@ -484,6 +484,15 @@ fn play_look_draws_the_sky_tracks_features() {
     assert_eq!(g_no_fp.frontage_paths, Some(false));
     let (_, g_re_fp) = play(&["--no-frontage-paths", "--frontage-paths"]);
     assert_eq!(g_re_fp.frontage_paths, Some(true));
+    assert_eq!(g_on.real_switchbacks, Some(true));
+    let (_, g_no_rsb) = play(&["--no-real-switchbacks"]);
+    assert_eq!(g_no_rsb.real_switchbacks, Some(false));
+    let (_, g_re_rsb) = play(&["--no-real-switchbacks", "--real-switchbacks"]);
+    assert_eq!(g_re_rsb.real_switchbacks, Some(true));
+    assert!(on.look.clump_sward && m.look.clump_sward && !plain.look.clump_sward);
+    assert!(!play(&["--no-clump-sward"]).0.look.clump_sward);
+    assert!(!main_parse(&["--play-look", "--no-clump-sward"]).look.clump_sward);
+    assert!(play(&["--no-clump-sward", "--clump-sward"]).0.look.clump_sward);
     assert!(plain.play_globals.is_none());
 }
 
@@ -844,6 +853,83 @@ fn play_look_enables_realtime_gi_by_default_with_kill_switches() {
     let _ = main_parse(&[]);
 }
 
+/// Near-field hero people (`--npc-hero`) is ON by default in interactive `--play` and
+/// `--play-look`, while plain runs (`medium`), `--quality` tiers, `--bench`, `--play --bench`
+/// (without `--play-look`), `--ui`, and `--connect` stay 100% unchanged. Both `--no-npc-hero`
+/// and every granular `--no-people-*` / `--no-hero-probe` kill switch override cleanly.
+#[test]
+fn play_look_enables_npc_hero_by_default_with_kill_switches() {
+    use crate::quality::{
+        NPC_EYES, NPC_FUR, NPC_HAIR_HQ, NPC_HD_HEAD, NPC_HERO_CAST, NPC_HERO_MASK, NPC_HERO_PROBE,
+        NPC_LIVE_POSE, NPC_MORPHS, NPC_PORTRAIT_DOF, NPC_SSS, NPC_WRINKLES, NpcLifeOptions,
+    };
+    let (p, g) = play(&[]);
+    assert_eq!(p.npc.mask(), NPC_HERO_MASK, "--play enables full --npc-hero bundle");
+    assert!(p.player_dna.is_none() && !p.npc.portrait_dof && !p.npc.any_sim());
+    let m = main_parse(&["--play-look"]);
+    assert_eq!(m.npc.mask(), NPC_HERO_MASK, "--play-look enables full --npc-hero bundle");
+    assert_same_frame(&p, &g, &m, "--play vs --play-look with default --npc-hero");
+
+    // `--no-npc-hero` cleanly restores the previous `--play-look` without hero passes.
+    let (p_off, g_off) = play(&["--no-npc-hero"]);
+    let m_off = main_parse(&["--play-look", "--no-npc-hero"]);
+    assert_same_frame(&p_off, &g_off, &m_off, "--no-npc-hero restores pre-hero play-look");
+    assert_eq!(p_off.npc, NpcLifeOptions::OFF);
+    assert_eq!(m_off.npc, NpcLifeOptions::OFF);
+    assert!(p_off.look.lighting.rt_gi && p_off.look.glass_rt, "rest of play-look stays intact");
+
+    // Every granular kill switch disables only its own bit on both `--play` and `--play-look`,
+    // and the positive switch turns it back on.
+    for (on, off, bit) in [
+        ("--people-live-pose", "--no-people-live-pose", NPC_LIVE_POSE),
+        ("--people-hd-head", "--no-people-hd-head", NPC_HD_HEAD),
+        ("--people-morphs", "--no-people-morphs", NPC_MORPHS),
+        ("--people-sss", "--no-people-sss", NPC_SSS),
+        ("--people-eyes", "--no-people-eyes", NPC_EYES),
+        ("--people-hair-hq", "--no-people-hair-hq", NPC_HAIR_HQ),
+        ("--people-hero-cast", "--no-people-hero-cast", NPC_HERO_CAST),
+        ("--people-wrinkles", "--no-people-wrinkles", NPC_WRINKLES),
+        ("--people-fur", "--no-people-fur", NPC_FUR),
+        ("--hero-probe", "--no-hero-probe", NPC_HERO_PROBE),
+    ] {
+        let (po, go) = play(&[off]);
+        let mo = main_parse(&["--play-look", off]);
+        assert_eq!(po.npc.mask(), NPC_HERO_MASK & !bit, "--play {off}");
+        assert_eq!(mo.npc.mask(), NPC_HERO_MASK & !bit, "--play-look {off}");
+        assert_same_frame(&po, &go, &mo, off);
+        assert_eq!(play(&[off, on]).0.npc.mask(), NPC_HERO_MASK, "last word wins for {on}");
+        assert_eq!(main_parse(&["--play-look", off, on]).npc.mask(), NPC_HERO_MASK, "last word wins for --play-look {on}");
+    }
+
+    // `--portrait-dof` stays opt-in alongside `--play`'s hero.
+    assert_eq!(play(&["--portrait-dof"]).0.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
+    assert_eq!(main_parse(&["--play-look", "--portrait-dof"]).npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
+
+    // Stored play settings (including a saved lighting tier) do not wipe `--play`'s hero default.
+    let mut a_set = play(&[]).0;
+    let mut saved = eo_ui::settings::Settings::default();
+    saved.performance.lighting = "medium".to_string();
+    crate::ui::apply_play_settings(&saved, &raw(&["--play"]), &mut a_set);
+    assert_eq!(a_set.npc.mask(), NPC_HERO_MASK, "apply_play_settings preserves --npc-hero");
+
+    // Plain `eo-app` (`medium`), `--quality` tiers, `--bench`, `--play --bench`, and `--connect` stay 100% unchanged.
+    for line in [
+        &[][..],
+        &["--quality", "low"],
+        &["--quality", "medium"],
+        &["--quality", "high"],
+        &["--quality", "hyper"],
+        &["--bench"],
+    ] {
+        let a = main_parse(line);
+        assert_eq!(a.npc, NpcLifeOptions::OFF, "non-play-look line must stay unchanged: {line:?}");
+    }
+    let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert_eq!(pb.npc, NpcLifeOptions::OFF, "--play --bench without --play-look stays unchanged");
+    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local"])).is_ok());
+    let _ = main_parse(&[]);
+}
+
 /// (`--far-haze`, `--far-filter`) on in the play look (`--play`, and `--play-look` on any
 /// line), off in a plain run and every `--quality` tier; each `--no-` form takes its own out
 /// (compiled out: the far city as before), and the last of a switch and its `--no-` form wins.
@@ -1035,4 +1121,118 @@ fn hero_locomotion_and_npc_hero_gait_wire_into_play_and_kill_switches() {
         .is_ok(),
         "--ui accepts both forms"
     );
+}
+
+/// ReSTIR DI / MegaLights (`--restir-di` / `--megalights`) is ON by default in
+/// `--play` and `--play-look`, strictly OFF by default in `--play --bench`, `--connect`,
+/// and `--ui`, auto-enables `rt_local_lights` (unless `--no-rt-local-lights`), and honors `--no-*`.
+#[test]
+fn restir_di_is_default_in_play_and_opt_in_elsewhere() {
+    let (p, g) = play(&[]);
+    assert!(p.look.restir_di && p.look.rt_local_lights, "--play defaults restir_di on");
+    let m = main_parse(&["--play-look"]);
+    assert!(m.look.restir_di && m.look.rt_local_lights, "--play-look defaults restir_di on");
+    assert_same_frame(&p, &g, &m, "--play vs --play-look restir_di default on");
+
+    let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert!(!pb.look.restir_di, "--play --bench defaults restir_di off");
+
+    assert!(
+        crate::net::parse_connect_for_test(&raw(&["--connect", "local"])).is_ok(),
+        "--connect parses cleanly"
+    );
+
+    let ui_default = crate::ui::parse_args(&raw(&["--ui"])).unwrap();
+    assert!(!ui_default.look.restir_di, "--ui defaults restir_di off");
+
+    for flag in ["--restir-di", "--megalights"] {
+        let (p_on, g_on) = play(&[flag]);
+        assert!(p_on.look.restir_di && p_on.look.rt_local_lights, "--play {flag}");
+        let m_on = main_parse(&["--play-look", flag]);
+        assert!(m_on.look.restir_di && m_on.look.rt_local_lights, "--play-look {flag}");
+        assert_same_frame(&p_on, &g_on, &m_on, "--play vs --play-look with restir_di");
+
+        let (p_no_ll, _) = play(&[flag, "--no-rt-local-lights"]);
+        assert!(p_no_ll.look.restir_di && !p_no_ll.look.rt_local_lights, "--play {flag} --no-rt-local-lights");
+    }
+
+    let (p_off, g_off) = play(&["--no-restir-di"]);
+    let m_off = main_parse(&["--play-look", "--no-restir-di"]);
+    assert!(!p_off.look.restir_di && !m_off.look.restir_di, "--no-restir-di disables default");
+    assert_same_frame(&p_off, &g_off, &m_off, "--play vs --play-look --no-restir-di");
+    let (p_off_alias, _) = play(&["--no-megalights"]);
+    assert!(!p_off_alias.look.restir_di, "--play --no-megalights disables default");
+    let (p_cross_off, _) = play(&["--restir-di", "--no-megalights"]);
+    assert!(!p_cross_off.look.restir_di, "--play --restir-di --no-megalights");
+
+    assert!(
+        crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--restir-di", "--no-restir-di", "--megalights", "--no-megalights"])).is_ok(),
+        "--connect accepts restir-di / megalights and --no-* forms"
+    );
+
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--restir-di"])).unwrap();
+    assert!(ui_on.look.restir_di && ui_on.look.rt_local_lights, "--ui --restir-di");
+    let ui_off = crate::ui::parse_args(&raw(&["--ui", "--restir-di", "--no-megalights"])).unwrap();
+    assert!(!ui_off.look.restir_di, "--ui --restir-di --no-megalights");
+}
+
+/// Transient dark-to-light eye-adaptation glare (`--adapt-glare` / `--no-adapt-glare`) is
+/// ON by default in interactive `--play` and `--play-look`, OFF in plain `medium`, every
+/// `--quality` tier, `--bench`, `--play --bench`, `--ui`, and `--connect` unless requested,
+/// preserved across `apply_play_settings`, and cleanly overridden by `--no-adapt-glare`.
+#[test]
+fn play_look_enables_adapt_glare_by_default_with_kill_switch() {
+    let glare = eo_render::cine_post::CAM_BIT_ADAPT_GLARE;
+    let (p, g) = play(&[]);
+    let m = main_parse(&["--play-look"]);
+    assert_ne!(p.look.sky.cam_bits & glare, 0, "--play enables CAM_BIT_ADAPT_GLARE by default");
+    assert_ne!(m.look.sky.cam_bits & glare, 0, "--play-look enables CAM_BIT_ADAPT_GLARE by default");
+    assert_same_frame(&p, &g, &m, "--play vs --play-look with default --adapt-glare");
+    assert!(play_look_switches().iter().any(|s| s == "--adapt-glare"));
+    assert!(play_look_switches().iter().any(|s| s == "--no-adapt-glare"));
+
+    // `--no-adapt-glare` clears only `CAM_BIT_ADAPT_GLARE`; last switch wins.
+    let (p_off, g_off) = play(&["--no-adapt-glare"]);
+    let m_off = main_parse(&["--play-look", "--no-adapt-glare"]);
+    assert_same_frame(&p_off, &g_off, &m_off, "--no-adapt-glare");
+    assert_eq!(p_off.look.sky.cam_bits & glare, 0);
+    assert_eq!(m_off.look.sky.cam_bits & glare, 0);
+    assert_eq!(p_off.look.sky.cam_bits | glare, p.look.sky.cam_bits, "only CAM_BIT_ADAPT_GLARE moves");
+    assert_ne!(play(&["--no-adapt-glare", "--adapt-glare"]).0.look.sky.cam_bits & glare, 0);
+    assert_ne!(main_parse(&["--play-look", "--no-adapt-glare", "--adapt-glare"]).look.sky.cam_bits & glare, 0);
+
+    // Preserved across stored play settings (both default and saved lighting/cine_camera overrides).
+    let mut a_def = play(&[]).0;
+    crate::ui::apply_play_settings(&eo_ui::settings::Settings::default(), &raw(&["--play"]), &mut a_def);
+    assert_ne!(a_def.look.sky.cam_bits & glare, 0, "default settings preserve CAM_BIT_ADAPT_GLARE");
+    let mut a_saved = play(&[]).0;
+    let mut saved = eo_ui::settings::Settings::default();
+    saved.performance.lighting = "medium".to_string();
+    saved.features.cine_camera = Some(true);
+    crate::ui::apply_play_settings(&saved, &raw(&["--play"]), &mut a_saved);
+    assert_ne!(a_saved.look.sky.cam_bits & glare, 0, "saved lighting + cine_camera preserve CAM_BIT_ADAPT_GLARE");
+
+    // Plain `medium`, `--quality` tiers, `--bench`, `--play --bench`, `--ui`, and `--connect` stay untouched.
+    for line in [
+        &[][..],
+        &["--quality", "low"],
+        &["--quality", "medium"],
+        &["--quality", "high"],
+        &["--quality", "hyper"],
+        &["--bench"],
+    ] {
+        assert_eq!(main_parse(line).look.sky.cam_bits & glare, 0, "non-play-look line stays off: {line:?}");
+    }
+    let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert_eq!(pb.look.sky.cam_bits & glare, 0, "--play --bench stays off");
+
+    // Explicit toggles work in `--connect` and `--ui`.
+    let net_on = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--adapt-glare"])).unwrap();
+    assert_ne!(net_on.look.sky.cam_bits & glare, 0);
+    let net_off = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--adapt-glare", "--no-adapt-glare"])).unwrap();
+    assert_eq!(net_off.look.sky.cam_bits & glare, 0);
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--adapt-glare"])).unwrap();
+    assert_ne!(ui_on.look.sky.cam_bits & glare, 0);
+    let ui_off = crate::ui::parse_args(&raw(&["--ui", "--adapt-glare", "--no-adapt-glare"])).unwrap();
+    assert_eq!(ui_off.look.sky.cam_bits & glare, 0);
 }

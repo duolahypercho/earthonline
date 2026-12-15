@@ -797,7 +797,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.rt_gi = args.look.lighting.rt_gi && ctx.ray_query;
     features.rt_reflect = args.look.lighting.rt_reflect && ctx.ray_query;
     features.path_trace = args.look.lighting.path_trace && ctx.ray_query;
-    features.restir_di = args.look.lighting.restir_di && args.look.rt_local_lights && ctx.ray_query;
+    features.pt_restir_di = args.look.lighting.pt_restir_di && args.look.rt_local_lights && ctx.ray_query;
     features.sharc = args.look.lighting.sharc && ctx.ray_query;
     features.restir_gi = args.look.lighting.restir_gi && ctx.ray_query;
     features.pt_specular = args.look.lighting.pt_specular && ctx.ray_query;
@@ -805,7 +805,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if (args.look.lighting.rt_gi
         || args.look.lighting.rt_reflect
         || args.look.lighting.path_trace
-        || args.look.lighting.restir_di
+        || args.look.lighting.pt_restir_di
         || args.look.lighting.sharc
         || args.look.lighting.restir_gi
         || args.look.lighting.pt_specular
@@ -817,7 +817,10 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--radiance-cache`) 3-cascade toroidal world-space DDGI cache requires hardware ray queries;
     // gracefully falls back to screen-space GI + ambient volume / probe grid when unavailable.
     features.radiance_cache = args.look.radiance_cache && ctx.ray_query;
-    let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.restir_di;
+    // (`--restir-di` / `--megalights`) stochastic many-light ReSTIR DI shadowing requires hardware ray queries;
+    // suppressed when `--pt-restir-di` runs full-BRDF direct local lighting so neither double-counts.
+    features.restir_di = args.look.restir_di && ctx.ray_query && !features.pt_restir_di;
+    let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.pt_restir_di;
     features.cache_precision = (compact_cache && crate::last_switch("cache-precision").unwrap_or(false)) || features.path_trace;
     features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
     // (`--contact-visibility`) live only where its traced pass can be made (eo-render
@@ -825,7 +828,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // reflections make one). Elsewhere off, the frame as before, so the sidecar reports what ran.
     features.contact_visibility = light.has(light_sw::CONTACT_VISIBILITY)
         && ctx.ray_query
-        && (features.rt_gi || features.rt_reflect || features.path_trace || features.radiance_cache || features.glass_rt || features.rt_shadows);
+        && (features.rt_gi || features.rt_reflect || features.path_trace || features.radiance_cache || features.glass_rt || features.rt_shadows || features.pt_restir_di || features.restir_di);
     // (`--night-sky`) the clear night sky from its sources: the natural sky, the moonlight, the
     // street lamps' glow (eo-sky night_sky.rs); set here, before the lamps are placed below, which
     // measure the glow (eo-render sky.rs `set_lamps_with_registered_prefix`).
@@ -833,6 +836,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if args.look.radiance_cache && !ctx.ray_query {
         eprintln!(
             "radiance-cache: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); falling back to screen-space GI and ambient volume",
+            ctx.info.name, ctx.info.backend
+        );
+    }
+    if args.look.restir_di && !ctx.ray_query {
+        eprintln!(
+            "restir-di: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); falling back to raster local lighting",
             ctx.info.name, ctx.info.backend
         );
     }
@@ -894,6 +903,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--brick-tone`, SU1; opt-in in every mode and the play look) the brick pavers' measured colour
     let brick_tone = opt_street_switch("brick-tone", false);
     eo_render::street_pbr::set_brick_tone(brick_tone);
+    let market_corridor_look = opt_street_switch("market-corridor-look", eo_landmarks::features::market_corridor_look());
+    eo_landmarks::features::set_market_corridor_look(market_corridor_look);
+    eo_render::street_pbr::set_market_corridor_look(market_corridor_look);
+    if market_corridor_look {
+        eprintln!("market-corridor-look: on: Market Street 1:1 vlog-referenced brick, granite plazas, kiosk, weed exclusion & tower frame alignment");
+    }
     if brick_tone {
         let (t, x) = (eo_render::street_pbr::plaza_brick_linear(), eo_render::street_pbr::brick_tone_fix());
         let (r, o) = (eo_render::street_pbr::BRICK_OVER_CONCRETE_REAL, eo_render::street_pbr::BRICK_OVER_KERB_OURS);
@@ -910,6 +925,14 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     eo_render::street::set_streetscape_look(streetscape_look);
     if streetscape_look {
         features.street |= eo_render::look::STREETSCAPE_LOOK;
+    }
+    let real_switchbacks = opt_street_switch(
+        "real-switchbacks",
+        crate::real_switchbacks() || eo_street::options::real_switchbacks(),
+    );
+    eo_render::street::set_real_switchbacks(real_switchbacks);
+    if real_switchbacks {
+        features.street |= eo_render::look::REAL_SWITCHBACKS;
     }
     let aged_signs = opt_street_switch(
         "aged-signs",
@@ -944,13 +967,19 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     eo_render::cc0::set_kit_scan_gaps(args.look.kit_scan_gaps); // (`--kit-scan-gaps`) before the material table
     eo_render::cc0::set_cladding_grain(features.continuous_surfaces);
     eo_render::look::set_aged_signs(args.aged_signs && world.gas_station.is_some());
-    eo_render::cc0::set_uv4k_materials(
-        world
-            .gas_station
-            .as_ref()
-            .map(|g| g.uv4k_specs().iter().map(|s| s.material_key.clone()).collect())
-            .unwrap_or_default(),
-    );
+    let mut uv4k_keys: Vec<String> = world
+        .gas_station
+        .as_ref()
+        .map(|g| g.uv4k_specs().iter().map(|s| s.material_key.clone()).collect())
+        .unwrap_or_default();
+    if args.look.clump_sward {
+        uv4k_keys.extend(
+            crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root)
+                .into_iter()
+                .map(|s| s.material_key),
+        );
+    }
+    eo_render::cc0::set_uv4k_materials(uv4k_keys);
     if let Some(t) = &world.station_textures {
         let (axis, table) = t.resolve(|set| eo_render::cc0::layer_of(set));
         eprintln!("subway: {} of {} station materials textured from the CC0 sets", table.len(), t.sets().count());
@@ -969,6 +998,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         if !args.landmarks2 || world.landmarks.is_none() { return None; }
         world.street.as_ref().and_then(|s| crate::palace_walk_width(&s.world))
     });
+    eo_render::facade::set_aniso_16x(args.look.aniso_16x);
     eo_render::look::set_shader_features(features);
     let cluster_set = crate::cluster_scene::prepare(world, args)?;
     let mut r = Renderer::from_init_with_clusters(
@@ -1018,7 +1048,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if let Some(c) = &r.cluster_draw {
         c.set_diagnostics(crate::last_switch("cluster-view") == Some(true));
     }
-    if streetscape_look && street.vertex_capacity > 0 {
+    if (streetscape_look || real_switchbacks) && street.vertex_capacity > 0 {
         r.bytes.vertex += r.attach_street_semantics(ctx, street);
     }
     // the house's first layer in the texture array: after the kit's bake, shore rock, market, park AAA, Phase 3 hero, and gas-station maps (main.rs `load_world`).
@@ -2176,11 +2206,14 @@ impl ModelRuntime {
         }
         // cooked sets into the queue (two at a time), the tables once every layer is on the GPU.
         if self.cc0.is_none() && renderer.cc0.attached() {
-            let uv4k = world
+            let mut uv4k = world
                 .gas_station
                 .as_ref()
                 .map(|g| g.uv4k_specs().to_vec())
                 .unwrap_or_default();
+            if eo_render::look::shader_features().clump_sward {
+                uv4k.extend(crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root));
+            }
             self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k));
         }
         if let Some(c) = &mut self.cc0 {

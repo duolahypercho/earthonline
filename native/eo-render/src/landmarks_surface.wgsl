@@ -5593,8 +5593,10 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     let nh = normalize(n.xz + vec2<f32>(1e-5, 0.0));
     let vn = max(dot(view.xz, nh), 0.08);
     let depth = r2.w;
-    let gx = max(r0.z - depth * abs(dot(view.xz, t)) / vn / module_m, 0.0);
-    let gy = max(r0.w - depth * abs(view.y) / vn / storey_m, 0.0);
+    let gx_raw = r0.z - depth * abs(dot(view.xz, t)) / vn / module_m;
+    let gy_raw = r0.w - depth * abs(view.y) / vn / storey_m;
+    let gx = max(gx_raw, 0.0);
+    let gy = max(gy_raw, 0.0);
     let pu = mix(lm_pulse(u, fu, gx), gx, lm_ss(0.5, 1.0, fu));
     let pv = mix(lm_pulse(v, fv, gy), gy, lm_ss(0.5, 1.0, fv));
     let glass = pu * pv * vertical;
@@ -5670,6 +5672,22 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             (*s).rough = mix((*s).rough, 0.22, curtain_w * 0.85);
             (*s).metal = mix((*s).metal, 0.78, curtain_w * 0.85);
         }
+        // (`--market-corridor-look`) Preserve deep shadowed punched window reveals on grazing
+        // masonry/precast facades (e.g. Southern Pacific 1 Market) without promoting occluded
+        // stone jambs into RT-traced mirror glass (`rough >= 0.72` stays above `rt_reflect`'s 0.60 cutoff).
+        if (SF_MARKET_CORRIDOR_LOOK && curtain_w < 0.58 && (gx < r0.z * 0.66 || gy < r0.w * 0.66)) {
+            let gx_o = max(gx, r0.z * 0.66);
+            let gy_o = max(gy, r0.w * 0.66);
+            let pu_o = mix(lm_pulse(u, fu, gx_o), gx_o, lm_ss(0.5, 1.0, fu));
+            let pv_o = mix(lm_pulse(v, fv, gy_o), gy_o, lm_ss(0.5, 1.0, fv));
+            let cavity = clamp(pu_o * pv_o * vertical - glass, 0.0, 1.0);
+            if (cavity > 0.01) {
+                let jamb_c = mix((*s).albedo * 0.18, r1.xyz * 0.35 + vec3<f32>(0.014, 0.018, 0.024), 0.55);
+                (*s).albedo = mix((*s).albedo, jamb_c, cavity);
+                (*s).rough = max((*s).rough, mix(0.0, 0.74, cavity));
+                (*s).ao = clamp((*s).ao * mix(1.0, 0.34, cavity), 0.18, 1.0);
+            }
+        }
         // Recessed 3D window reveal jambs, top shadowed soffit & sunlit bottom sill normal catches
         // (breaks flat 2D painted rectangles on stone/precast/Beaux-Arts landmark towers!).
         let far_k = lm_ss(0.40, 1.35, max(fu, fv));
@@ -5691,7 +5709,8 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             let rev_w = clamp(near_side * (0.45 + 0.55 * side_rev) + near_vert * (0.45 + 0.55 * vert_rev), 0.0, 1.0) * (1.0 - far_k);
             if (rev_w > 0.01) {
                 (*s).n = normalize((*s).n + tt * (jamb_s * 0.62 * near_side * (1.0 - far_k)) + vec3<f32>(0.0, sill_s * 0.58 * near_vert * (1.0 - far_k), 0.0));
-                (*s).ao = clamp((*s).ao * mix(1.0, select(0.52, 0.82, view.y > 0.0), rev_w * 0.65), 0.18, 1.0);
+                let rev_ao_lo = select(0.52, 0.40, SF_MARKET_CORRIDOR_LOOK);
+                (*s).ao = clamp((*s).ao * mix(1.0, select(rev_ao_lo, 0.82, view.y > 0.0), rev_w * select(0.65, 0.82, SF_MARKET_CORRIDOR_LOOK)), 0.18, 1.0);
             }
         }
         let tilt_amp = max(select(0.0, r3.y, LM_PANE_DATA_TILT), mix(LM_PANE_TILT_LO, LM_PANE_TILT_HI, curtain_w));

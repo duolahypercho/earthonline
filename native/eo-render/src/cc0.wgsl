@@ -495,6 +495,17 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             return false;
         }
     }
+// sf:CLUMP_SWARD+
+    // Global 4K patchy park/yard turf on residential front lawns (`front_yard::Finish::Lawn`,
+    // `0x7a9050` linear g ~ 0.278 > 0.20) and any `:grass` / `:park` surface drawn in `CITY_GENERAL`.
+    let is_front_yard_lawn = !vertex_colour && n.y > 0.90 && layer == CC0_L_CONCRETE_FLOOR_WORN_001
+        && vcol.g > 0.20 && vcol.g > vcol.r * 1.25 && vcol.g > vcol.b * 2.2;
+    if (CC0_L_CLUMP_SWARD_LUSH >= 0 && (is_front_yard_lawn || (cc0_is_grass(layer) && n.y > 0.35))) {
+        cc0_clump_sward_apply(s, world, n, dpx, dpy, vfade, 1.0, select(0.0, -0.18, is_front_yard_lawn));
+        cc0_wall_hit = true;
+        return true;
+    }
+// sf:end
     if (SF_STREET_PBR && mode == CC0_MODE_PLAZA && n.y > 0.9) {
         // (`--street-pbr`, street_pbr.wgsl) the paving's scan stochastically tiled (the random setts), in relief, self-shadowed
         let pv = sp_pave(layer, world.xz, dpx.xz, dpy.xz, world, layer == CC0_L_COBBLESTONE_FLOOR_08);
@@ -2130,9 +2141,21 @@ fn cc0_grass_cascade(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, o
     var ta = cc0_grass_oct(world, dpx, dpy, l, sc_a, ang_a, off_a);
     // Close range (0-10 m, octave 0): break the 1.6 m base repeat with a second rotated
     // phase at near-1x scale, fading cleanly to 0 as octave 1 blends in.
-    if (k < 0.5 && f < 0.35 && cc0_on(CC0_RUN_TILING)) {
-        let t_anti = cc0_grass_oct(world, dpx, dpy, l, 1.08, ang_a + 0.62, off_a + vec2<f32>(0.37, 0.71));
-        let aw = clamp((st_noise(world.xz / 7.3 + off * 13.0) - 0.5) * 3.0 + (t_anti.h - ta.h) * 1.6 + 0.5, 0.0, 1.0) * (1.0 - smoothstep(0.0, 0.35, f));
+// sf:CLUMP_SWARD-
+    let anti_ok = k < 0.5 && f < 0.35 && cc0_on(CC0_RUN_TILING);
+    let anti_fade = 1.0 - smoothstep(0.0, 0.35, f);
+    let anti_sc = 1.08;
+// sf:end
+// sf:CLUMP_SWARD+
+    // Continuous dual-phase rotated anti-tiling across every octave band (0..350 m)
+    // so expansive mid- and far-field lawns never display a repeating tile grid.
+    let anti_ok = cc0_on(CC0_RUN_TILING);
+    let anti_fade = 1.0 - smoothstep(0.35, 0.92, f) * 0.55;
+    let anti_sc = sc_a * 1.13;
+// sf:end
+    if (anti_ok) {
+        let t_anti = cc0_grass_oct(world, dpx, dpy, l, anti_sc, ang_a + 0.62, off_a + vec2<f32>(0.37, 0.71));
+        let aw = clamp((st_noise(world.xz / (7.3 * sc_a) + off * 13.0) - 0.5) * 3.0 + (t_anti.h - ta.h) * 1.6 + 0.5, 0.0, 1.0) * anti_fade;
         let anorm = inverseSqrt(max((1.0 - aw) * (1.0 - aw) + aw * aw, 0.5));
         ta.alb = vec4<f32>(max(vec3<f32>(1.0) + (mix(ta.alb.rgb, t_anti.alb.rgb, aw) - vec3<f32>(1.0)) * anorm, vec3<f32>(0.14)), ta.alb.a);
         ta.n = mix(ta.n, t_anti.n, aw) * anorm;
@@ -2186,6 +2209,144 @@ fn cc0_grass_cascade(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, o
     out.metal = 0.0;
     return out;
 }
+
+// sf:CLUMP_SWARD+
+// Direct raw 4K PBR sampler for the patchy-sward UV4K layers (`clump-sward/{lush,worn,mulch}`):
+// preserves per-pixel patchy albedo (live green tufts vs dry straw vs bare sandy-loam soil vs
+// shredded wood-chip bark mulch), OpenGL +Y tangent normals, root/chip AO, and true per-substrate
+// roughness (0.56-0.70 satin tufts vs 0.92-0.97 matte soil/mulch) across 0..350 m without tiling.
+fn cc0_clump_sward_oct(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, tile_m: f32, ang: f32, off: vec2<f32>) -> Cc0Tap {
+    let inv = 1.0 / tile_m;
+    let c = cos(ang);
+    let sn = sin(ang);
+    let uv = cs_pbr_oct_uv(world.xz, tile_m, ang, off);
+    let gx0 = dpx.xz * inv;
+    let gy0 = dpy.xz * inv;
+    let gx = vec2<f32>(gx0.x * c - gx0.y * sn, gx0.x * sn + gx0.y * c);
+    let gy = vec2<f32>(gy0.x * c - gy0.y * sn, gy0.x * sn + gy0.y * c);
+    var t = cc0_tap(uv, gx, gy, l);
+    // Rotate OpenGL tangent normal back into world-aligned (+X, +Z) tangent frame.
+    t.n = vec2<f32>(t.n.x * c + t.n.y * sn, -t.n.x * sn + t.n.y * c);
+    return t;
+}
+
+// Lightweight isotropic 4K cover-only lookup (albedo + RHM.x at lod 1.0, skipping normal &
+// anisotropic fetches) for fast sun-aligned clump cast shadows on exposed bare-dirt pockets.
+fn cc0_clump_sward_cover(world: vec3<f32>, l: i32, tile_m: f32, ang: f32, off: vec2<f32>) -> f32 {
+    let uv = cs_pbr_oct_uv(world.xz, tile_m, ang, off);
+    let alb = textureSampleLevel(cc0_albedo, cc0_samp, uv, l, 1.0).rgb;
+    let rough = textureSampleLevel(cc0_rhm, cc0_samp, uv, l, 1.0).x;
+    return cs_classify_pbr(alb, rough).grass_cover;
+}
+
+fn cc0_clump_sward_tap(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, tile_m: f32, off: f32) -> Cc0Tap {
+    let dist = distance(frame.cam_pos.xyz, world);
+    var t: Cc0Tap;
+    if (cc0_on(CC0_RUN_TILING)) {
+        // Shared bit-for-bit dual-phase patch weight (`smoothstep(0.41, 0.59, n)`): skip the
+        // zero-weight octave on ~84% of pixels for ~2x lower 4K texture bandwidth with identical output.
+        let w = cs_pbr_blend_w(world.xz, tile_m, off);
+        if (w <= 0.001) {
+            t = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
+        } else if (w >= 0.999) {
+            t = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m * 1.23, off * 1.31 + 0.68, vec2<f32>(off * 0.37 + 0.43, off * 0.71 + 0.29));
+        } else {
+            t = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
+            let t2 = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m * 1.23, off * 1.31 + 0.68, vec2<f32>(off * 0.37 + 0.43, off * 0.71 + 0.29));
+            let an = inverseSqrt(max((1.0 - w) * (1.0 - w) + w * w, 0.5));
+            t.alb = vec4<f32>(mix(t.alb.rgb, t2.alb.rgb, w), 1.0);
+            t.n = clamp(mix(t.n, t2.n, w) * an, vec2<f32>(-0.88), vec2<f32>(0.88));
+            t.rough = clamp(mix(t.rough, t2.rough, w), 0.50, 0.98);
+            t.ao = clamp(mix(t.ao, t2.ao, w), 0.28, 1.0);
+        }
+    } else {
+        t = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
+    }
+    // Progressive far macro octave (2.85x tile) past 16 m breaks up large open hillsides.
+    let far_w = smoothstep(16.0, 78.0, dist) * 0.48;
+    if (far_w > 0.005) {
+        let tf = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m * 2.85, off * 1.31 + 1.41, vec2<f32>(0.61 + off, 0.19));
+        t.alb = vec4<f32>(mix(t.alb.rgb, tf.alb.rgb, far_w), 1.0);
+        t.n = clamp(mix(t.n, tf.n, far_w * 0.82), vec2<f32>(-0.88), vec2<f32>(0.88));
+        t.rough = clamp(mix(t.rough, tf.rough, far_w), 0.50, 0.98);
+        t.ao = clamp(mix(t.ao, tf.ao, far_w), 0.32, 1.0);
+    }
+    return t;
+}
+
+// Global calibrated 4K clumped-turf application shared by residential front yards
+// (`front_yard::Finish::Lawn`), rear yards (`yards.wgsl`), and `:grass` / `:park` surfaces
+// drawn in `CITY_GENERAL` so every lawn across the city matches park turf 1:1.
+fn cc0_clump_sward_apply(
+    s: ptr<function, Surface>,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    blend: f32,
+    tone_luma: f32,
+    wear_bias: f32,
+) {
+    if (blend <= 0.001 || CC0_L_CLUMP_SWARD_LUSH < 0) {
+        return;
+    }
+    let p = world.xz;
+    let dist = distance(frame.cam_pos.xyz, world);
+    let fw = max(length(dpx), length(dpy));
+    let f = cs_field(p);
+    let worn_w = clamp(cs_worn_weight(f) + wear_bias, 0.0, 1.0);
+    let far_mip = smoothstep(0.012, 0.075, fw);
+    let vig_tint = mix(vec3<f32>(1.03, 0.99, 0.95), vec3<f32>(0.92, 1.04, 0.96), f.moisture);
+    let mow_k = 0.97 + 0.06 * f.mow;
+    let t_lush = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_LUSH, CS_PBR_TILE_M, 0.0);
+    let lush_cls = cs_classify_pbr(t_lush.alb.rgb, t_lush.rough);
+    var p_alb = cs_calibrate_pbr(t_lush.alb.rgb, lush_cls, false, far_mip, vig_tint, worn_w) * mow_k;
+    var p_n = t_lush.n;
+    var p_rough = t_lush.rough;
+    var p_ao = t_lush.ao;
+    if (worn_w > 0.02 && CC0_L_CLUMP_SWARD_WORN >= 0) {
+        let t_worn = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_WORN, CS_PBR_TILE_M, 1.7);
+        let worn_cls = cs_classify_pbr(t_worn.alb.rgb, t_worn.rough);
+        let w_alb = cs_calibrate_pbr(t_worn.alb.rgb, worn_cls, true, far_mip, vig_tint, worn_w);
+        p_alb = mix(p_alb, w_alb, worn_w);
+        p_n = mix(p_n, t_worn.n, worn_w);
+        p_rough = mix(p_rough, t_worn.rough, worn_w);
+        p_ao = mix(p_ao, t_worn.ao, worn_w);
+    }
+    let far_d_w = smoothstep(10.0, 28.0, dist);
+    let fw_horiz = min(length(dpx.xz), length(dpy.xz));
+    let far_det = cs_far_turf_detail(p, fw_horiz, f);
+    let far_hue_tint = mix(vec3<f32>(0.85, 1.06, 0.92), vec3<f32>(1.14, 1.02, 0.85), far_det.y * 0.5 + 0.5);
+    let far_mac = mix(0.93, 1.07, f.moisture)
+        * mix(1.0, far_det.x, far_d_w)
+        * mix(1.0, 0.84, smoothstep(14.0, 30.0, dist) * (1.0 - f.bare * 0.72));
+    let luma_mod = clamp(tone_luma, 0.74, 1.24);
+    let col = p_alb * far_mac * mix(vec3<f32>(1.0), far_hue_tint, far_d_w * 0.65) * luma_mod;
+    let scan_ao = clamp(p_ao, 0.28, 1.02);
+    let scan_rough = clamp(0.78 + (p_rough - 0.78) * 1.45, 0.44, 0.97);
+    let fr = fa_frame(n);
+    let n_boost = mix(1.38, 1.0, smoothstep(4.0, 22.0, dist));
+    let far_nt = far_det.zw * (0.85 * far_d_w * (1.0 - smoothstep(180.0, 340.0, dist)));
+    let tn = clamp(p_n * n_boost * (1.0 - smoothstep(180.0, 340.0, dist)) + far_nt, vec2<f32>(-0.92), vec2<f32>(0.92));
+    let z = sqrt(max(0.0, 1.0 - dot(tn, tn)));
+    let n_scan = normalize(fr.t * tn.x + fr.b * tn.y + n * z);
+    (*s).albedo = mix((*s).albedo, col, blend);
+    (*s).rough = mix((*s).rough, scan_rough, blend);
+    (*s).ao = mix((*s).ao, min((*s).ao, scan_ao), blend * 0.85);
+    (*s).n = normalize(mix((*s).n, n_scan, blend * 0.92));
+}
+
+fn cc0_yard_lawn_override(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, rl: f32, near: f32, edge_keep: f32) {
+    if (CC0_L_CLUMP_SWARD_LUSH < 0) {
+        return;
+    }
+    cc0_clump_sward_apply(s, world, n, dpx, dpy, edge_keep * mix(0.85, 1.0, near), rl, -0.14);
+}
+// sf:end
+// sf:CLUMP_SWARD-
+fn cc0_yard_lawn_override(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, rl: f32, near: f32, edge_keep: f32) {
+}
+// sf:end
 
 // Keep the separate relative scan colours until the garden has shaded
 // the ground under the blades. The fourth channel marks a valid sample.
@@ -2927,7 +3088,12 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
         let pv = sp_pave(la, p, gx, gy, world, la == CC0_L_COBBLESTONE_FLOOR_08);
         // at its material's albedo: the post's 0.92 share of the pattern carries the scale over the tint's concrete base
         var cal = vec3<f32>(max((sp_pave_cal(la) / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, 0.05));
-        if (SF_BRICK_TONE && la == CC0_L_HERRINGBONE_PAVEMENT) {
+        if (SF_MARKET_CORRIDOR_LOOK && la == CC0_L_HERRINGBONE_PAVEMENT) {
+            // (`--market-corridor-look`) Real Market St dusty rose-terracotta herringbone brick calibrated
+            // to eye-level shade & sun vlogs (01_market_spear_sw_1to1.png & 07_market_embarcadero_sunny_bricks.png).
+            let mcl_brick = vec3<f32>(0.455, 0.335, 0.330) / max(CC0_PLAZA_BRICK, vec3<f32>(0.02));
+            cal = max((mcl_brick / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, vec3<f32>(0.05));
+        } else if (SF_BRICK_TONE && la == CC0_L_HERRINGBONE_PAVEMENT) {
             // (`--brick-tone`) the brick's colour as measured against its concrete (street_pbr.rs BRICK_OVER_*)
             cal = max((sp_pave_cal(la) * SP_BRICK_TONE_FIX / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, vec3<f32>(0.05));
         }

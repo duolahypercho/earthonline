@@ -11,9 +11,9 @@
 //!
 //! | Tier | Sets |
 //! | --- | --- |
-//! | low | `--shadow-map 2048`, `--no-ssr`, `--no-contact-shadows`, `--sky-quality low`, `--no-ao`, `--no-shafts`, `--no-bloom`, `--surveyed-furniture`, `--tree-basins` |
+//! | low | `--shadow-map 2048`, `--no-ssr`, `--no-contact-shadows`, `--sky-quality low`, `--no-ao`, `--no-shafts`, `--no-bloom`, `--surveyed-furniture`, `--tree-basins`, `--tsr`, `--rcas`, `--motion-vectors`, `--aniso-16x`, `--procedural-aa` |
 //! | medium | `--grime 1`, `--stand-ins`, `--surveyed-furniture`, `--tree-basins` (the street look, made the default with the owner's approval of 2026-11-20) |
-//! | high | `--cascade-blend`, `--far-shadows 1`, `--ambient-volume 1` (with `--ground-bounce`), `--light-shadows 16`, `--headlight-shadows 2`, `--lit-fog 1`, `--god-rays`, `--marine-fog`, `--smooth-time`, `--shadow-slope-bias`, `--grime 1`, `--street-life 1`, `--stand-ins`, `--photo-finish 1`, `--facade-clutter 1`, `--shop-light 1`, `--neon-lights`, `--car-detail 1`, `--surveyed-furniture`, `--tree-basins`, `--look cinematic`, `--water-wind-texture`, `--water-lean`, `--aaa-buildings`, `--street-pbr`, `--wet-surfaces`, `--wet-relief`, `--screen-reflect`, `--lamp-streaks`, `--rear-lamps`, `--signal-spill`, `--vehicle-signal-lights`, `--night-photometry`, `--lit-rooms`, `--room-depth`, `--office-floors`, `--lamp-bounce`, `--lamp-units`, `--luminaires`, `--taa-polish`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom-karis` |
+//! | high | `--cascade-blend`, `--far-shadows 1`, `--ambient-volume 1` (with `--ground-bounce`), `--light-shadows 16`, `--headlight-shadows 2`, `--lit-fog 1`, `--god-rays`, `--marine-fog`, `--smooth-time`, `--shadow-slope-bias`, `--grime 1`, `--street-life 1`, `--stand-ins`, `--photo-finish 1`, `--facade-clutter 1`, `--shop-light 1`, `--neon-lights`, `--car-detail 1`, `--surveyed-furniture`, `--tree-basins`, `--look cinematic`, `--water-wind-texture`, `--water-lean`, `--aaa-buildings`, `--street-pbr`, `--wet-surfaces`, `--wet-relief`, `--screen-reflect`, `--lamp-streaks`, `--rear-lamps`, `--signal-spill`, `--vehicle-signal-lights`, `--night-photometry`, `--lit-rooms`, `--room-depth`, `--office-floors`, `--lamp-bounce`, `--lamp-units`, `--luminaires`, `--tsr`, `--taa-polish`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom-karis`, `--motion-vectors` |
 //! | hyper | high, then `--shadow-map 4096`, `--sky-quality high`, `--far-shadows 2`, `--ambient-volume 2`, `--probe-grid 2`, `--light-shadows 48`, `--light-shadow-moving`, `--headlight-shadows 8`, `--lit-fog 2`, `--grime 2`, `--street-life 2`, `--photo-finish 2`, `--facade-clutter 2`, `--shop-light 2`, `--car-detail 2`, `--surveyed-furniture`, `--tree-basins`, `--look cinematic` |
 //!
 //! Each tier has its own frame budget for the bench's checks (`budget_ms`).
@@ -117,7 +117,9 @@ pub const NPC_PROPS: u32 = 1 << 5;
 pub const NPC_LIFE_SIM_MASK: u32 = NPC_ROUTINES | NPC_VEHICLES | NPC_SOCIAL | NPC_PROPS;
 
 /// (`--npc-hero`) The near-field hero's parts (bit 3 stays the supermarket's).
-/// No tier, `--play` or `--play-look` sets them.
+/// Off on plain runs and every `--quality` tier; on by default in `--play` and
+/// `--play-look` via `play::play_tier` (`--no-npc-hero` or granular `--no-people-*`
+/// / `--no-hero-probe` switches override cleanly).
 pub const NPC_LIVE_POSE: u32 = 1 << 4;
 pub const NPC_HD_HEAD: u32 = 1 << 6;
 pub const NPC_MORPHS: u32 = 1 << 7;
@@ -387,6 +389,9 @@ pub struct Tier {
     pub motion_blur: Option<bool>,
     pub bloom_karis: Option<bool>,
     pub motion_vectors: Option<bool>,
+    /// Native AA upgrades (#3 `16×` anisotropy, #6 analytic procedural AA; `high`/`hyper` only so `medium` stays bit-identical).
+    pub aniso_16x: Option<bool>,
+    pub procedural_aa: Option<bool>,
     pub lighting: LightingOptions,
 }
 
@@ -444,11 +449,17 @@ impl Quality {
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
             tsr: None, taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
+            aniso_16x: None, procedural_aa: None,
             lighting: LightingOptions::OFF,
         };
         let high = LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, ..LightingOptions::OFF };
         match self {
-            Quality::Low => Tier { shadow_map: Some(2048), ssr: Some(false), contact_shadows: Some(false), sky_quality: Some(0), ao: Some(false), shafts: Some(false), bloom: Some(false), surveyed_furniture: Some(true), tree_basins: Some(true), ..none },
+            Quality::Low => Tier {
+                shadow_map: Some(2048), ssr: Some(false), contact_shadows: Some(false), sky_quality: Some(0),
+                ao: Some(false), shafts: Some(false), bloom: Some(false), surveyed_furniture: Some(true),
+                tree_basins: Some(true), tsr: Some(true), rcas: Some(true), motion_vectors: Some(true),
+                aniso_16x: Some(true), procedural_aa: Some(true), ..none
+            },
             // the street look, the default since the owner's approval of 2026-11-20 (citywide street audit).
             Quality::Medium => Tier { grime: Some(1), stand_ins: Some(true), surveyed_furniture: Some(true), tree_basins: Some(true), ..none },
             Quality::High => Tier {
@@ -465,7 +476,7 @@ impl Quality {
                 luminaires: Some(true), god_rays: Some(true), marine_fog: Some(true),
                 tsr: Some(true), taa_polish: Some(true), rcas: Some(true), auto_exposure_v2: Some(true),
                 dof: Some(true), motion_blur: Some(true), bloom_karis: Some(true),
-                motion_vectors: Some(true),
+                motion_vectors: Some(true), aniso_16x: Some(true), procedural_aa: Some(true),
                 lighting: high, ..none
             },
             Quality::Hyper => Tier {
@@ -511,6 +522,8 @@ impl Quality {
                 motion_blur: Some(true),
                 bloom_karis: Some(true),
                 motion_vectors: Some(true),
+                aniso_16x: Some(true),
+                procedural_aa: Some(true),
                 lighting: LightingOptions { far_shadows: 2, ambient_volume: 2, probe_grid: 2, light_shadows: 3, light_shadow_moving: true, headlight_shadows: 8, lit_fog: 2, ..high },
                 ..none
             },
@@ -542,8 +555,8 @@ pub struct Switches {
     path_trace: Option<bool>,
     // NVIDIA-style unified real-time path tracing preset (`--realtime-pt`, `--no-realtime-pt`; opt-in everywhere).
     realtime_pt: Option<bool>,
-    // NVIDIA ReSTIR DI direct local-light resampling (`--restir-di`, `--no-restir-di`; opt-in).
-    restir_di: Option<bool>,
+    // NVIDIA ReSTIR DI full-BRDF cluster-guided direct local-light resampling (`--pt-restir-di`, `--no-pt-restir-di`; opt-in).
+    pt_restir_di: Option<bool>,
     // NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc`, `--no-sharc`; opt-in).
     sharc: Option<bool>,
     // NVIDIA ReSTIR GI spatiotemporal path resampling (`--restir-gi`, `--no-restir-gi`; opt-in).
@@ -560,6 +573,8 @@ pub struct Switches {
     rt_shadows: Option<bool>,
     // real per-frame `lt_frame` local lights inside `RtScene` (`--rt-local-lights`, `--no-rt-local-lights`; default true when RT is active).
     rt_local_lights: Option<bool>,
+    // ReSTIR DI / MegaLights stochastic many-light shadowing (`--restir-di` / `--no-restir-di`, aliases `--megalights` / `--no-megalights`; opt-in everywhere).
+    restir_di: Option<bool>,
     // Stage 2 Hybrid Interiors: Tier A real 3D rooms + Tier B dual-BC7 Cycles atlas (`--hybrid-rooms`, `--no-hybrid-rooms`; no tier sets it).
     hybrid_rooms: Option<bool>,
     // the walkable market's interior shading (`--interior-pbr`, `--no-interior-pbr`; no tier sets it).
@@ -626,9 +641,10 @@ pub struct Switches {
     shafts: Option<bool>,
     god_rays: Option<bool>,
     marine_fog: Option<bool>,
-    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--taa-polish`, `--render-scale`/`--taau`, `--dynamic-res`/`--drs-min`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
+    // Pillar 5 camera & post-processing switches (`--taa`, `--tsr`, `--cmaa2`, `--taa-polish`, `--render-scale`/`--taau`/`--ssaa`, `--dynamic-res`/`--drs-min`, `--aniso-16x`, `--procedural-aa`, `--rcas`, `--auto-exposure-v2`, `--dof`, `--motion-blur`, `--bloom`, `--bloom-karis` and `--no-*` forms).
     taa: Option<bool>,
     tsr: Option<bool>,
+    cmaa2: Option<bool>,
     taa_polish: Option<bool>,
     render_scale: Option<f32>,
     drs_target_fps: Option<f32>,
@@ -640,6 +656,8 @@ pub struct Switches {
     bloom: Option<bool>,
     bloom_karis: Option<bool>,
     motion_vectors: Option<bool>,
+    aniso_16x: Option<bool>,
+    procedural_aa: Option<bool>,
     // a shadow switch a tier sets (each wins over the tier).
     shadow_slope_bias: Option<bool>,
     // surface weathering (`--grime [1|2]`, `--no-grime`; wins over the tier).
@@ -676,9 +694,11 @@ pub struct Switches {
     // the world switches (no tier sets them).
     structures: Option<bool>,
     tunnels: Option<bool>,
-    // (`--npc-hero`, `--player-dna [preset|seed]`, `--portrait-dof`; no tier sets them) the
-    // near-field hero, the playable character's digital-human identity, the portrait focus.
+    // (`--npc-hero`, `--player-dna [preset|seed]`, `--portrait-dof`, granular `--people-*` / `--hero-probe`;
+    // no quality tier sets them; `--play` / `--play-look` enables `--npc-hero` via `play::play_tier`).
     npc_hero: Option<bool>,
+    hero_set: u32,
+    hero_clr: u32,
     portrait_dof: Option<bool>,
     player_dna: Option<(bool, Option<String>)>,
     human_generator: Option<u64>,
@@ -718,7 +738,7 @@ fn unit_float(flag: &str, next: Option<&str>, default: f32) -> Result<(f32, usiz
     }
 }
 
-/// `--render-scale <0.5..=1.0>`, `--drs-min <0.5..=1.0>`, or optional `--taau [0.5..=1.0]`.
+/// `--drs-min <0.5..=1.0>`, or optional `--taau [0.5..=1.0]`.
 fn scale_float(flag: &str, next: Option<&str>, default: Option<f32>) -> Result<(f32, usize)> {
     match next {
         Some(s) if !s.starts_with("--") => match s.parse::<f32>() {
@@ -730,6 +750,30 @@ fn scale_float(flag: &str, next: Option<&str>, default: Option<f32>) -> Result<(
             Some(d) => Ok((d, 0)),
             None => bail!("{flag} needs a value in 0.5..=1.0"),
         },
+    }
+}
+
+/// `--render-scale <0.5..=2.0>`: internal render scale (TAAU `< 1.0` or gameplay SSAA `> 1.0`).
+fn render_scale_float(flag: &str, next: Option<&str>) -> Result<(f32, usize)> {
+    match next {
+        Some(s) if !s.starts_with("--") => match s.parse::<f32>() {
+            Ok(v) if v.is_finite() && (0.5..=2.0).contains(&v) => Ok((v, 1)),
+            Ok(v) => bail!("{flag} takes a value in 0.5..=2.0, not {v}"),
+            Err(_) => bail!("{flag} takes a value in 0.5..=2.0, not {s}"),
+        },
+        _ => bail!("{flag} needs a value in 0.5..=2.0"),
+    }
+}
+
+/// `--ssaa [1.0..=2.0]`: optional gameplay SSAA supersampling scale (bare `--ssaa` defaults to `1.5`).
+fn ssaa_float(flag: &str, next: Option<&str>, default: f32) -> Result<(f32, usize)> {
+    match next {
+        Some(s) if !s.starts_with("--") => match s.parse::<f32>() {
+            Ok(v) if v.is_finite() && (1.0..=2.0).contains(&v) => Ok((v, 1)),
+            Ok(v) => bail!("{flag} takes a value in 1.0..=2.0, not {v}"),
+            Err(_) => bail!("{flag} takes a value in 1.0..=2.0, not {s}"),
+        },
+        _ => Ok((default, 0)),
     }
 }
 
@@ -845,8 +889,8 @@ impl Switches {
                 self.realtime_pt = Some(flag == "--realtime-pt");
                 0
             }
-            "--restir-di" | "--no-restir-di" => {
-                self.restir_di = Some(flag == "--restir-di");
+            "--pt-restir-di" | "--no-pt-restir-di" => {
+                self.pt_restir_di = Some(flag == "--pt-restir-di");
                 0
             }
             "--sharc" | "--no-sharc" => {
@@ -883,6 +927,12 @@ impl Switches {
             // (`--rt-local-lights` / `--no-rt-local-lights`; default on when RT is active) real `lt_frame` local lights inside `RtScene`.
             "--rt-local-lights" | "--no-rt-local-lights" => {
                 self.rt_local_lights = Some(flag == "--rt-local-lights");
+                0
+            }
+            // (`--restir-di` / `--no-restir-di`, aliases `--megalights` / `--no-megalights`; opt-in everywhere)
+            // ReSTIR DI / MegaLights stochastic many-light RT shadowing over `RtScene`.
+            "--restir-di" | "--no-restir-di" | "--megalights" | "--no-megalights" => {
+                self.restir_di = Some(flag == "--restir-di" || flag == "--megalights");
                 0
             }
             // (`--neon-lights` / `--no-neon-lights`; high and hyper) analytical neon sign local lights & wet streaks.
@@ -1215,14 +1265,35 @@ impl Switches {
                 self.tsr = Some(flag == "--tsr");
                 0
             }
+            "--cmaa2" | "--no-cmaa2" => {
+                self.cmaa2 = Some(flag == "--cmaa2");
+                0
+            }
+            "--aniso-16x" | "--no-aniso-16x" => {
+                self.aniso_16x = Some(flag == "--aniso-16x");
+                0
+            }
+            "--procedural-aa" | "--no-procedural-aa" => {
+                self.procedural_aa = Some(flag == "--procedural-aa");
+                0
+            }
             "--taa-polish" | "--no-taa-polish" => {
                 self.taa_polish = Some(flag == "--taa-polish");
                 0
             }
             "--render-scale" => {
-                let (v, n) = scale_float(flag, next, None)?;
+                let (v, n) = render_scale_float(flag, next)?;
                 self.render_scale = Some(v);
                 n
+            }
+            "--ssaa" => {
+                let (v, n) = ssaa_float(flag, next, 1.5)?;
+                self.render_scale = Some(v);
+                n
+            }
+            "--no-ssaa" => {
+                self.render_scale = Some(1.0);
+                0
             }
             "--taau" => {
                 let (v, n) = scale_float(flag, next, Some(0.75))?;
@@ -1418,6 +1489,49 @@ impl Switches {
             }
             "--npc-hero" | "--no-npc-hero" => {
                 self.npc_hero = Some(flag == "--npc-hero");
+                self.hero_set = 0;
+                self.hero_clr = 0;
+                0
+            }
+            "--people-live-pose" | "--no-people-live-pose"
+            | "--people-hd-head" | "--no-people-hd-head"
+            | "--people-morphs" | "--no-people-morphs"
+            | "--people-sss" | "--no-people-sss"
+            | "--people-eyes" | "--no-people-eyes"
+            | "--people-hair-hq" | "--no-people-hair-hq"
+            | "--people-hero-cast" | "--no-people-hero-cast"
+            | "--people-wrinkles" | "--no-people-wrinkles"
+            | "--people-fur" | "--no-people-fur"
+            | "--hero-probe" | "--no-hero-probe" => {
+                let (bit, on) = match flag {
+                    "--people-live-pose" => (NPC_LIVE_POSE, true),
+                    "--no-people-live-pose" => (NPC_LIVE_POSE, false),
+                    "--people-hd-head" => (NPC_HD_HEAD, true),
+                    "--no-people-hd-head" => (NPC_HD_HEAD, false),
+                    "--people-morphs" => (NPC_MORPHS, true),
+                    "--no-people-morphs" => (NPC_MORPHS, false),
+                    "--people-sss" => (NPC_SSS, true),
+                    "--no-people-sss" => (NPC_SSS, false),
+                    "--people-eyes" => (NPC_EYES, true),
+                    "--no-people-eyes" => (NPC_EYES, false),
+                    "--people-hair-hq" => (NPC_HAIR_HQ, true),
+                    "--no-people-hair-hq" => (NPC_HAIR_HQ, false),
+                    "--people-hero-cast" => (NPC_HERO_CAST, true),
+                    "--no-people-hero-cast" => (NPC_HERO_CAST, false),
+                    "--people-wrinkles" => (NPC_WRINKLES, true),
+                    "--no-people-wrinkles" => (NPC_WRINKLES, false),
+                    "--people-fur" => (NPC_FUR, true),
+                    "--no-people-fur" => (NPC_FUR, false),
+                    "--hero-probe" => (NPC_HERO_PROBE, true),
+                    _ => (NPC_HERO_PROBE, false),
+                };
+                if on {
+                    self.hero_set |= bit;
+                    self.hero_clr &= !bit;
+                } else {
+                    self.hero_clr |= bit;
+                    self.hero_set &= !bit;
+                }
                 0
             }
             "--portrait-dof" | "--no-portrait-dof" => {
@@ -1463,8 +1577,8 @@ impl Switches {
             "--no-sky" => {
                 (self.ssr_given, self.contact_given, self.sky_quality_given, self.no_sky_given) = (true, true, true, true);
                 (self.fog, self.shafts, self.god_rays, self.marine_fog) = (None, None, None, None);
-                (self.taa, self.tsr, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
-                    (None, None, None, None, None, None, None, None, None, None, None, None, None);
+                (self.taa, self.tsr, self.cmaa2, self.taa_polish, self.render_scale, self.drs_target_fps, self.drs_min_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
+                    (None, None, None, None, None, None, None, None, None, None, None, None, None, None);
                 return Ok(None);
             }
             _ => return Ok(None),
@@ -1567,7 +1681,7 @@ impl Switches {
         given_b(&mut l.rt_gi, self.rt_gi.or(realtime_gi.then_some(true)));
         given_b(&mut l.rt_reflect, self.rt_reflect);
         given_b(&mut l.path_trace, self.path_trace.or(pt_bundle.then_some(true)));
-        given_b(&mut l.restir_di, self.restir_di.or(pt_bundle.then_some(true)));
+        given_b(&mut l.pt_restir_di, self.pt_restir_di.or(pt_bundle.then_some(true)));
         given_b(&mut l.sharc, self.sharc.or(realtime_pt.then_some(true)));
         given_b(&mut l.restir_gi, self.restir_gi.or(realtime_pt.then_some(true)));
         given_b(&mut l.pt_specular, self.pt_specular.or(pt_bundle.then_some(true)));
@@ -1597,6 +1711,12 @@ impl Switches {
         }
         if let Some(v) = self.rt_local_lights.or(pt_bundle.then_some(true)) {
             a.look.rt_local_lights = v;
+        }
+        if let Some(v) = self.restir_di {
+            a.look.restir_di = v;
+            if v && self.rt_local_lights.is_none() {
+                a.look.rt_local_lights = true;
+            }
         }
         if let Some(v) = self.street_pbr.or(t.street_pbr) {
             a.look.street_pbr = v;
@@ -1673,6 +1793,19 @@ impl Switches {
         if let Some(v) = self.tsr.or(sky_t(t.tsr)) {
             a.look.sky.tsr = v;
         }
+        if let Some(v) = self.cmaa2 {
+            a.look.sky.cmaa2 = v;
+        }
+        if a.look.sky.cmaa2 && self.taa.is_none() && self.tsr.is_none() {
+            a.look.sky.taa = false;
+            a.look.sky.tsr = false;
+        }
+        if let Some(v) = self.aniso_16x.or(t.aniso_16x) {
+            a.look.aniso_16x = v;
+        }
+        if let Some(v) = self.procedural_aa.or(t.procedural_aa) {
+            a.look.procedural_aa = v;
+        }
         if let Some(v) = self.taa_polish.or(sky_t(t.taa_polish)) {
             a.look.sky.taa_polish = v;
         }
@@ -1743,10 +1876,12 @@ impl Switches {
         a.look.ms_ggx = self.ms_ggx.unwrap_or(false); // (`--ms-ggx`) opt-in on every tier and the play look
         a.look.kit_scan_gaps = self.kit_scan_gaps.unwrap_or(false); // (`--kit-scan-gaps`) opt-in on every tier and the play look
         a.structures = self.structures.unwrap_or(false).then(|| eo_structures::StructureOptions { tunnels: self.tunnels.unwrap_or(false) });
-        // (`--npc-hero`, `--player-dna`, `--portrait-dof`) over whatever `--npc-life` set; no
-        // tier sets them. The portrait focus needs a hero to focus on: nothing without one.
+        // (`--npc-hero`, `--player-dna`, `--portrait-dof`, granular `--people-*` / `--hero-probe`)
+        // over whatever `--npc-life` set; no quality tier sets them (`--play` / `--play-look`
+        // enables `--npc-hero` via `play::play_tier`). Portrait focus needs a hero to focus on.
         let dna = self.player_dna.as_ref().is_some_and(|(on, _)| *on);
-        let hero = if self.npc_hero.unwrap_or(false) { NPC_HERO_MASK } else { 0 } | if dna { NPC_PLAYER_DNA_MASK } else { 0 };
+        let base_hero = if self.npc_hero.unwrap_or(false) { NPC_HERO_MASK } else { 0 };
+        let hero = ((base_hero | self.hero_set) & !self.hero_clr) | if dna { NPC_PLAYER_DNA_MASK } else { 0 };
         let hero = hero | if hero != 0 && self.portrait_dof.unwrap_or(false) { NPC_PORTRAIT_DOF } else { 0 };
         // (`--no-npc-dogs` is no bit of the mask: kept as it was given, or the residents' dogs come back)
         let no_dogs = a.npc.no_dogs;
@@ -1828,7 +1963,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
     });
     if let Some(m) = v.as_object_mut() {
         m.insert("path_trace".into(), l.path_trace.into());
-        m.insert("restir_di".into(), l.restir_di.into());
+        m.insert("pt_restir_di".into(), l.pt_restir_di.into());
         m.insert("sharc".into(), l.sharc.into());
         m.insert("restir_gi".into(), l.restir_gi.into());
         m.insert("pt_specular".into(), l.pt_specular.into());
@@ -1839,12 +1974,16 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("global_gi".into(), args.look.global_gi.into());
         m.insert("hybrid_reflect".into(), args.look.hybrid_reflect.into());
         m.insert("radiance_cache".into(), args.look.radiance_cache.into());
+        m.insert("restir_di".into(), args.look.restir_di.into());
         m.insert("underwater_gi_atten".into(), args.look.underwater_gi_atten.into());
         m.insert("global_patina".into(), args.look.global_patina.into());
         m.insert("ms_ggx".into(), args.look.ms_ggx.into());
         m.insert("kit_scan_gaps".into(), args.look.kit_scan_gaps.into());
         m.insert("taa".into(), args.look.sky.taa.into());
         m.insert("tsr".into(), args.look.sky.tsr.into());
+        m.insert("cmaa2".into(), args.look.sky.cmaa2.into());
+        m.insert("aniso_16x".into(), args.look.aniso_16x.into());
+        m.insert("procedural_aa".into(), args.look.procedural_aa.into());
         m.insert("taa_polish".into(), args.look.sky.taa_polish.into());
         m.insert("render_scale".into(), args.look.sky.render_scale.into());
         m.insert("drs_target_fps".into(), args.look.sky.drs_target_fps.into());
@@ -1966,8 +2105,8 @@ pub fn rt_json(args: &Args, renderer: &eo_render::Renderer) -> serde_json::Value
             "stats": renderer.rt_sharc().map(|r| r.stats().json()),
             "target_bytes": renderer.rt_sharc().map(|r| r.target_bytes()),
         },
-        "restir_di": {
-            "asked": args.look.lighting.restir_di,
+        "pt_restir_di": {
+            "asked": args.look.lighting.pt_restir_di,
             "live": renderer.rt_restir_di().is_some(),
             "config": renderer.rt_restir_di().map(|r| r.config.json()),
             "stats": renderer.rt_restir_di().map(|r| r.stats().json()),
@@ -2513,7 +2652,7 @@ mod tests {
         let _ = parse(&[]);
     }
 
-    /// (`--realtime-pt`, `--restir-di`, `--restir-gi`, `--sharc`, `--pt-specular`, `--pt-reference`)
+    /// (`--realtime-pt`, `--pt-restir-di`, `--restir-gi`, `--sharc`, `--pt-specular`, `--pt-reference`)
     /// strictly opt-in on every tier and `--play-look`; honors every individual kill switch.
     #[test]
     fn realtime_pt_is_opt_in_and_honors_kill_switches() {
@@ -2521,14 +2660,14 @@ mod tests {
             let a = parse(line);
             let l = a.look.lighting;
             assert!(
-                !l.path_trace && !l.restir_di && !l.sharc && !l.restir_gi && !l.pt_specular && !l.pt_reference,
+                !l.path_trace && !l.pt_restir_di && !l.sharc && !l.restir_gi && !l.pt_specular && !l.pt_reference,
                 "baseline must keep realtime-pt off: {line:?}"
             );
         }
         let pt = parse(&["--realtime-pt"]);
         assert!(
             pt.look.lighting.path_trace
-                && pt.look.lighting.restir_di
+                && pt.look.lighting.pt_restir_di
                 && pt.look.lighting.sharc
                 && pt.look.lighting.restir_gi
                 && pt.look.lighting.pt_specular
@@ -2537,19 +2676,19 @@ mod tests {
                 && pt.look.rt_local_lights
                 && pt.look.rt_refine
         );
-        assert_eq!(lighting_json(&pt)["restir_di"], true);
+        assert_eq!(lighting_json(&pt)["pt_restir_di"], true);
         assert_eq!(lighting_json(&pt)["sharc"], true);
         assert_eq!(lighting_json(&pt)["restir_gi"], true);
         assert_eq!(lighting_json(&pt)["pt_specular"], true);
-        assert!(!parse(&["--realtime-pt", "--no-restir-di"]).look.lighting.restir_di);
-        assert!(!parse(&["--no-restir-di", "--realtime-pt"]).look.lighting.restir_di);
+        assert!(!parse(&["--realtime-pt", "--no-pt-restir-di"]).look.lighting.pt_restir_di);
+        assert!(!parse(&["--no-pt-restir-di", "--realtime-pt"]).look.lighting.pt_restir_di);
         assert!(!parse(&["--realtime-pt", "--no-sharc"]).look.lighting.sharc);
         assert!(!parse(&["--realtime-pt", "--no-restir-gi"]).look.lighting.restir_gi);
         assert!(!parse(&["--realtime-pt", "--no-pt-specular"]).look.lighting.pt_specular);
         let pt_off = parse(&["--realtime-pt", "--no-realtime-pt"]);
         assert!(
             !pt_off.look.lighting.path_trace
-                && !pt_off.look.lighting.restir_di
+                && !pt_off.look.lighting.pt_restir_di
                 && !pt_off.look.lighting.sharc
                 && !pt_off.look.lighting.restir_gi
                 && !pt_off.look.lighting.pt_specular
@@ -2558,12 +2697,61 @@ mod tests {
         assert!(
             pt_ref.look.lighting.pt_reference
                 && pt_ref.look.lighting.path_trace
-                && pt_ref.look.lighting.restir_di
+                && pt_ref.look.lighting.pt_restir_di
                 && pt_ref.look.lighting.pt_specular
                 && !pt_ref.look.lighting.sharc
                 && !pt_ref.look.lighting.restir_gi
         );
         assert!(!parse(&["--pt-reference", "--no-pt-reference"]).look.lighting.pt_reference);
+    }
+
+    /// (`--restir-di` / `--megalights`) on by default in `--play` / `--play-look`, opt-in in
+    /// plain tiers & `--bench`; auto-enables `rt_local_lights` unless `--no-rt-local-lights` is
+    /// given; last switch wins across both aliases.
+    #[test]
+    fn restir_di_and_megalights_are_opt_in() {
+        for line in [
+            &[][..],
+            &["--quality", "low"],
+            &["--quality", "medium"],
+            &["--quality", "high"],
+            &["--quality", "hyper"],
+            &["--bench"],
+        ] {
+            let a = parse(line);
+            assert!(!a.look.restir_di, "restir_di must default off outside play-look: {line:?}");
+            assert_eq!(lighting_json(&a)["restir_di"], false, "{line:?}");
+        }
+        for line in [&["--play-look"][..], &["--play-look", "--quality", "hyper"]] {
+            let a = parse(line);
+            assert!(a.look.restir_di, "restir_di defaults on in play-look: {line:?}");
+            assert_eq!(lighting_json(&a)["restir_di"], true, "{line:?}");
+        }
+        for flag in ["--restir-di", "--megalights"] {
+            let a = parse(&[flag]);
+            assert!(a.look.restir_di, "{flag} enables restir_di");
+            assert!(a.look.rt_local_lights, "{flag} auto-enables rt_local_lights");
+            assert_eq!(lighting_json(&a)["restir_di"], true);
+            let no_ll = parse(&[flag, "--no-rt-local-lights"]);
+            assert!(no_ll.look.restir_di && !no_ll.look.rt_local_lights, "{flag} honors --no-rt-local-lights");
+            let no_ll_first = parse(&["--no-rt-local-lights", flag]);
+            assert!(no_ll_first.look.restir_di && !no_ll_first.look.rt_local_lights, "--no-rt-local-lights before {flag}");
+        }
+        // Last switch wins across `--restir-di`, `--no-restir-di`, `--megalights`, `--no-megalights`.
+        assert!(!parse(&["--restir-di", "--no-restir-di"]).look.restir_di);
+        assert!(!parse(&["--megalights", "--no-megalights"]).look.restir_di);
+        assert!(!parse(&["--restir-di", "--no-megalights"]).look.restir_di);
+        assert!(!parse(&["--megalights", "--no-restir-di"]).look.restir_di);
+        assert!(parse(&["--no-restir-di", "--restir-di"]).look.restir_di);
+        assert!(parse(&["--no-megalights", "--megalights"]).look.restir_di);
+        assert!(parse(&["--no-restir-di", "--megalights"]).look.restir_di);
+        assert!(parse(&["--no-megalights", "--restir-di"]).look.restir_di);
+        assert_eq!(lighting_json(&parse(&["--restir-di", "--no-restir-di"]))["restir_di"], false);
+        assert!(parse(&["--play-look", "--restir-di"]).look.restir_di);
+        assert!(!parse(&["--play-look", "--no-restir-di"]).look.restir_di);
+        assert!(!parse(&["--play-look", "--no-megalights"]).look.restir_di);
+        // Reset global rt_scene wanted state after test.
+        let _ = parse(&[]);
     }
 
     /// (`--ms-ggx`, SU1) off on every tier and the play look; the switch and its `--no-` form parse, the last wins.
@@ -2601,13 +2789,23 @@ mod tests {
 
     #[test]
     fn npc_life_is_off_on_every_tier_and_the_play_look_until_round3() {
-        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"], &["--play-look", "--quality", "hyper"], &["--play-look", "--play-round3", "--no-npc-life"]] {
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"]] {
             assert_eq!(parse(line).npc, NpcLifeOptions::OFF, "{line:?}");
         }
-        // (the blind review's round 3) the residents come with `--play-round3`
-        for line in [&["--play-look", "--play-round3"][..], &["--play-look", "--quality", "hyper", "--play-round3"]] {
-            assert_eq!(parse(line).npc, NpcLifeOptions::life(true), "{line:?}");
+        // `--play-look` promotes `--npc-hero` (not `--npc-life`); `--no-npc-hero` restores OFF.
+        for line in [&["--play-look"][..], &["--play-look", "--quality", "hyper"], &["--play-look", "--play-round3", "--no-npc-life"]] {
+            let npc = parse(line).npc;
+            assert!(!npc.any_sim() && !npc.props && !npc.dogs(), "residents off on {line:?}");
+            assert_eq!(npc.mask(), NPC_HERO_MASK, "hero on by default in play-look {line:?}");
         }
+        assert_eq!(parse(&["--play-look", "--no-npc-hero"]).npc, NpcLifeOptions::OFF);
+        // (the blind review's round 3) the residents come with `--play-round3` alongside the hero renderer.
+        for line in [&["--play-look", "--play-round3"][..], &["--play-look", "--quality", "hyper", "--play-round3"]] {
+            let npc = parse(line).npc;
+            assert_eq!(npc.mask(), NPC_LIFE_SIM_MASK | NPC_HERO_MASK, "{line:?}");
+            assert!(npc.dogs(), "{line:?}");
+        }
+        assert_eq!(parse(&["--play-look", "--play-round3", "--no-npc-hero"]).npc, NpcLifeOptions::life(true));
         let a = parse(&["--play-look", "--play-round3", "--npc-hero", "--no-npc-dogs"]);
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_LIFE_SIM_MASK, "the play look keeps the hero renderer");
         assert!(!a.npc.dogs(), "and --no-npc-dogs");
@@ -2692,12 +2890,23 @@ mod tests {
     }
 
     #[test]
-    fn npc_hero_and_player_dna_are_off_on_every_tier_and_the_play_look() {
-        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"], &["--play-look", "--quality", "hyper"], &["--npc-life"]] {
+    fn npc_hero_is_on_in_play_look_and_off_on_every_tier() {
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--npc-life"]] {
             let a = parse(line);
             assert!(!a.npc.any_hero(), "{line:?}");
             assert_eq!(a.player_dna, None, "{line:?}");
         }
+        for line in [&["--play-look"][..], &["--play-look", "--quality", "hyper"]] {
+            let a = parse(line);
+            assert_eq!(a.npc.mask(), NPC_HERO_MASK, "{line:?}");
+            assert_eq!(a.player_dna, None, "{line:?}");
+        }
+        assert_eq!(parse(&["--play-look", "--no-npc-hero"]).npc, NpcLifeOptions::OFF);
+        // Granular hero kill switches work on `--play-look` and `--npc-hero`.
+        assert_eq!(parse(&["--play-look", "--no-people-sss"]).npc.mask(), NPC_HERO_MASK & !NPC_SSS);
+        assert_eq!(parse(&["--play-look", "--no-hero-probe"]).npc.mask(), NPC_HERO_MASK & !NPC_HERO_PROBE);
+        assert_eq!(parse(&["--play-look", "--no-people-fur", "--no-people-wrinkles"]).npc.mask(), NPC_HERO_MASK & !(NPC_FUR | NPC_WRINKLES));
+        assert_eq!(parse(&["--play-look", "--no-people-sss", "--people-sss"]).npc.mask(), NPC_HERO_MASK);
         let a = parse(&["--quality", "hyper", "--npc-hero"]);
         assert_eq!(a.npc.mask(), NPC_HERO_MASK);
         assert!(a.npc.live_pose && a.npc.sss && a.npc.eyes && !a.npc.portrait_dof && !a.npc.human_dna && !a.npc.any_sim());
@@ -2746,6 +2955,7 @@ mod tests {
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
             tsr: None, taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
+            aniso_16x: None, procedural_aa: None,
             lighting: LightingOptions::OFF,
         });
         assert_eq!((none.look.grime, none.props2.stand_ins, none.props2.surveyed_furniture), (1, true, true), "no flag is the street look");
@@ -2814,6 +3024,8 @@ mod tests {
             assert!(t.dof != Some(d.look.sky.dof), "{q:?}");
             assert!(t.motion_blur != Some(d.look.sky.motion_blur), "{q:?}");
             assert!(t.bloom_karis != Some(d.look.sky.bloom_karis), "{q:?}");
+            assert!(t.aniso_16x != Some(d.look.aniso_16x), "{q:?}");
+            assert!(t.procedural_aa != Some(d.look.procedural_aa), "{q:?}");
         }
         let budgets: Vec<f64> = Quality::ALL.iter().map(|q| q.budget_ms()).collect();
         assert_eq!(budgets, vec![8.0, 10.0, 16.6, 33.3]);
@@ -3482,9 +3694,10 @@ mod tests {
 
         let low = parse(&["--quality", "low"]);
         assert!(low.look.sky.taa && !low.look.sky.bloom);
-        assert!(!low.look.sky.tsr && low.look.sky.drs_target_fps == 0.0);
-        assert!(!low.look.sky.taa_polish && !low.look.sky.rcas && !low.look.sky.auto_exposure_v2);
-        assert!(!low.look.sky.dof && !low.look.sky.motion_blur && !low.look.sky.bloom_karis && !low.look.sky.motion_vectors);
+        assert!(low.look.sky.tsr && low.look.sky.rcas && low.look.sky.motion_vectors);
+        assert!(low.look.aniso_16x && low.look.procedural_aa && low.look.sky.drs_target_fps == 0.0);
+        assert!(!low.look.sky.taa_polish && !low.look.sky.auto_exposure_v2);
+        assert!(!low.look.sky.dof && !low.look.sky.motion_blur && !low.look.sky.bloom_karis);
         assert!((low.look.sky.render_scale - 1.0).abs() < 1e-6);
         let med = parse(&["--quality", "medium"]);
         assert!(!med.look.sky.motion_vectors && !med.look.sky.tsr && med.look.sky.drs_target_fps == 0.0);
@@ -3536,8 +3749,15 @@ mod tests {
         assert_eq!(parse(&["--dynamic-res", "90", "--no-dynamic-res"]).look.sky.drs_target_fps, 0.0);
         assert!((parse(&["--dynamic-res", "120", "--drs-min", "0.65"]).look.sky.drs_min_scale - 0.65).abs() < 1e-6);
 
-        // `--render-scale <0.5..=1.0>`, `--taau [0.5..=1.0]`, and `--no-taau`.
+        // `--render-scale <0.5..=2.0>`, `--taau [0.5..=1.0]`, `--no-taau`, `--ssaa [1.0..=2.0]`, and `--no-ssaa`.
         assert!((parse(&["--render-scale", "0.75"]).look.sky.render_scale - 0.75).abs() < 1e-6);
+        assert!((parse(&["--render-scale", "1.05"]).look.sky.render_scale - 1.05).abs() < 1e-6);
+        assert!((parse(&["--render-scale", "2.0"]).look.sky.render_scale - 2.0).abs() < 1e-6);
+        assert!((parse(&["--ssaa"]).look.sky.render_scale - 1.5).abs() < 1e-6);
+        assert!((parse(&["--ssaa", "1.75"]).look.sky.render_scale - 1.75).abs() < 1e-6);
+        assert!((parse(&["--ssaa", "--bench"]).look.sky.render_scale - 1.5).abs() < 1e-6);
+        assert!(parse(&["--ssaa", "--bench"]).bench);
+        assert!((parse(&["--ssaa", "1.75", "--no-ssaa"]).look.sky.render_scale - 1.0).abs() < 1e-6);
         assert!((parse(&["--taau"]).look.sky.render_scale - 0.75).abs() < 1e-6);
         assert!((parse(&["--taau", "0.65"]).look.sky.render_scale - 0.65).abs() < 1e-6);
         assert!((parse(&["--taau", "--bench"]).look.sky.render_scale - 0.75).abs() < 1e-6);
@@ -3546,13 +3766,17 @@ mod tests {
         let raw = |line: &[&str]| crate::parse_args_from(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(raw(&["--render-scale"]).is_err());
         assert!(raw(&["--render-scale", "0.49"]).is_err());
-        assert!(raw(&["--render-scale", "1.05"]).is_err());
+        assert!(raw(&["--render-scale", "2.05"]).is_err());
+        assert!(raw(&["--ssaa", "0.9"]).is_err());
+        assert!(raw(&["--ssaa", "2.1"]).is_err());
         assert!(raw(&["--taau", "0.4"]).is_err());
+        assert!(raw(&["--taau", "1.1"]).is_err());
         assert!(raw(&["--dynamic-res", "10"]).is_err());
         assert!(raw(&["--dynamic-res", "300"]).is_err());
         assert!(raw(&["--drs-min"]).is_err());
         assert!(raw(&["--drs-min", "0.49"]).is_err());
         assert!(raw(&["--drs-min", "1.01"]).is_err());
+        assert!(raw(&["--drs-min", "1.1"]).is_err());
 
         // Opting into each Pillar 5 feature on `medium` moves only its own field.
         let mut s = parse(&["--bench", "--dof"]);
@@ -3565,17 +3789,75 @@ mod tests {
         assert!(!ns.look.sky.taa && !ns.look.sky.tsr && !ns.look.sky.taa_polish && !ns.look.sky.dof && !ns.look.sky.motion_blur && !ns.look.sky.bloom && !ns.look.sky.motion_vectors);
         assert_eq!(ns.look.sky.drs_target_fps, 0.0);
 
-        // `--connect` accepts all Pillar 5 switches symmetrically.
+        // `--connect` accepts all Pillar 5 + AA2 switches symmetrically.
         assert!(crate::net::parse_connect_for_test(&[
             "--connect", "local", "--taa", "--no-taa", "--tsr", "--no-tsr",
+            "--cmaa2", "--no-cmaa2", "--aniso-16x", "--no-aniso-16x",
+            "--procedural-aa", "--no-procedural-aa",
             "--taa-polish", "--no-taa-polish",
-            "--render-scale", "0.75", "--taau", "--no-taau",
+            "--render-scale", "1.5", "--taau", "--no-taau", "--ssaa", "1.5", "--no-ssaa",
             "--dynamic-res", "90", "--no-dynamic-res", "--drs-min", "0.60",
             "--rcas", "--no-rcas",
             "--auto-exposure-v2", "--no-auto-exposure-v2", "--dof", "--no-dof",
             "--motion-blur", "--no-motion-blur", "--bloom", "--no-bloom",
             "--bloom-karis", "--no-bloom-karis", "--motion-vectors", "--no-motion-vectors",
         ].map(String::from)).is_ok());
+    }
+
+    #[test]
+    fn aa2_aniso16x_cmaa2_ssaa_and_procedural_aa_switches_and_tiers() {
+        // Default and medium keep all 4 upgrades OFF / 1.0 so medium remains 100% bit-identical.
+        for line in [&[][..], &["--quality", "medium"]] {
+            let a = parse(line);
+            assert!(!a.look.aniso_16x && !a.look.sky.cmaa2 && !a.look.procedural_aa, "{line:?}");
+            assert!((a.look.sky.render_scale - 1.0).abs() < 1e-6, "{line:?}");
+            assert_eq!(a.look.sky.drs_target_fps, 0.0, "{line:?}");
+            let j = lighting_json(&a);
+            assert_eq!((j["aniso_16x"].as_bool(), j["cmaa2"].as_bool(), j["procedural_aa"].as_bool()), (Some(false), Some(false), Some(false)));
+        }
+
+        // Low, high, hyper, and --play-look turn on aniso_16x and procedural_aa while keeping cmaa2 OFF and render_scale == 1.0.
+        for line in [&["--quality", "low"][..], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
+            let a = parse(line);
+            assert!(a.look.aniso_16x && a.look.procedural_aa, "{line:?}");
+            assert!(!a.look.sky.cmaa2 && (a.look.sky.render_scale - 1.0).abs() < 1e-6 && a.look.sky.drs_target_fps == 0.0, "{line:?}");
+            let j = lighting_json(&a);
+            assert_eq!((j["aniso_16x"].as_bool(), j["cmaa2"].as_bool(), j["procedural_aa"].as_bool()), (Some(true), Some(false), Some(true)));
+        }
+
+        // Kill switches win over high/hyper/--play-look regardless of position.
+        let killed = parse(&["--no-aniso-16x", "--no-procedural-aa", "--quality", "hyper"]);
+        assert!(!killed.look.aniso_16x && !killed.look.procedural_aa);
+        let killed_play = parse(&["--play-look", "--no-aniso-16x", "--no-procedural-aa"]);
+        assert!(!killed_play.look.aniso_16x && !killed_play.look.procedural_aa);
+
+        // --cmaa2 disables TAA and TSR when neither is explicitly passed (on medium, high, and --play-look).
+        for line in [&["--cmaa2"][..], &["--quality", "high", "--cmaa2"], &["--play-look", "--cmaa2"]] {
+            let a = parse(line);
+            assert!(a.look.sky.cmaa2 && !a.look.sky.taa && !a.look.sky.tsr, "{line:?}");
+            assert_eq!(lighting_json(&a)["cmaa2"], true);
+        }
+        // Explicit --taa or --tsr always wins alongside --cmaa2.
+        let cmaa_taa = parse(&["--cmaa2", "--taa"]);
+        assert!(cmaa_taa.look.sky.cmaa2 && cmaa_taa.look.sky.taa && !cmaa_taa.look.sky.tsr);
+        let cmaa_tsr = parse(&["--cmaa2", "--tsr"]);
+        assert!(cmaa_tsr.look.sky.cmaa2 && cmaa_tsr.look.sky.taa && cmaa_tsr.look.sky.tsr);
+        let cmaa_play_tsr = parse(&["--play-look", "--cmaa2", "--tsr"]);
+        assert!(cmaa_play_tsr.look.sky.cmaa2 && cmaa_play_tsr.look.sky.taa && cmaa_play_tsr.look.sky.tsr);
+        // --no-cmaa2 restores defaults cleanly.
+        let cmaa_off = parse(&["--quality", "high", "--cmaa2", "--no-cmaa2"]);
+        assert!(!cmaa_off.look.sky.cmaa2 && cmaa_off.look.sky.taa && cmaa_off.look.sky.tsr);
+
+        // Opting in on medium moves only the toggled field.
+        let mut a16 = parse(&["--bench", "--aniso-16x"]);
+        assert!(a16.look.aniso_16x);
+        a16.look.aniso_16x = false;
+        assert!(same(&a16, &parse(&["--bench"])));
+
+        let mut paa = parse(&["--bench", "--procedural-aa"]);
+        assert!(paa.look.procedural_aa);
+        paa.look.procedural_aa = false;
+        assert!(same(&paa, &parse(&["--bench"])));
     }
 
     #[test]

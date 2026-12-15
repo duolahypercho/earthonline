@@ -677,6 +677,267 @@ fn natural_grass_ground(s: ptr<function, Surface>, p: vec2<f32>, tone: vec3<f32>
     (*s).n = normalize((*s).n + vec3<f32>(g.grain.x, 0.0, g.grain.y) * lay);
 }
 // sf:end
+// sf:TURF&CLUMP_SWARD+
+// (`--clump-sward`) Unified ground turf material sharing the exact ecological field,
+// sun-baked olive/straw/soil palette, and clump heightfield of the near 3D blades so
+// near tufts dissolve seamlessly into non-tiling mid- and far-field park lawns.
+fn cs_apply_ground(
+    s: ptr<function, Surface>,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    tone: vec3<f32>,
+    canopy: f32,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    is_park: bool,
+    pre_lw: f32,
+) {
+    let lawn_w = select(pre_lw, max(pre_lw, nt_turf_weight((*s).albedo).x), is_park);
+    let has_pbr4k = CC0_L_CLUMP_SWARD_LUSH >= 0 && CC0_L_CLUMP_SWARD_WORN >= 0 && cc0_on(CC0_RUN_GROUND);
+    let has_mulch4k = CC0_L_CLUMP_SWARD_MULCH >= 0 && cc0_on(CC0_RUN_GROUND);
+    let cover = smoothstep(0.14, 0.44, lawn_w);
+    let slope_k = smoothstep(0.40, 0.74, n.y);
+    // Keep clump-sward shading active all the way under park tree canopies so grass under
+    // and around near/far trees never drops back to flat untoned base terrain green.
+    let can_k = select(
+        1.0 - smoothstep(0.45, 0.85, canopy),
+        1.0,
+        has_pbr4k && is_park,
+    );
+    let mask = max(cover, select(0.0, smoothstep(0.14, 0.44, canopy), has_mulch4k && is_park)) * slope_k * can_k;
+    if (mask <= 0.002) {
+        return;
+    }
+
+    let p = world.xz;
+    let fw = max(length(dpx.xz), length(dpy.xz));
+    let f = cs_field_filtered(p, fw);
+    let dist = distance(frame.cam_pos.xyz, world);
+
+    // Location-driven American park ground composition:
+    // - Open healthy park lawns: 4K patchy lush olive-green turf + broadleaf weeds + small soil gaps.
+    // - Trampled, sun-baked, or sparse zones: 4K patchy worn turf revealing gritty sandy-loam earth.
+    // - Under tree canopies & vegetation margins: 4K shredded redwood bark mulch / wood chips.
+    var col = vec3<f32>(0.0);
+    var scan_ao = 1.0;
+    var scan_rough = 0.86;
+    var mulch_w = 0.0;
+    var self_cover = 1.0;
+    let worn_w = cs_worn_weight(f);
+
+    if (has_pbr4k) {
+        let t_lush = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_LUSH, CS_PBR_TILE_M, 0.0);
+        // Three-substrate mip-invariant exposure calibration (live olive grass, sunlit yellowish
+        // dry grass, and neutral dusty bare dirt) shared bit-for-bit with `lawn_blades_cull.wgsl`.
+        let far_mip = smoothstep(0.012, 0.075, fw);
+        let vig_tint = mix(vec3<f32>(1.03, 0.99, 0.95), vec3<f32>(0.92, 1.04, 0.96), f.moisture);
+        let mow_k = 0.97 + 0.06 * f.mow;
+        let lush_cls = cs_classify_pbr(t_lush.alb.rgb, t_lush.rough);
+        var p_alb = cs_calibrate_pbr(t_lush.alb.rgb, lush_cls, false, far_mip, vig_tint, worn_w) * mow_k;
+        var p_n = t_lush.n;
+        var p_rough = t_lush.rough;
+        var p_ao = t_lush.ao;
+        self_cover = lush_cls.grass_cover;
+
+        if (worn_w > 0.02) {
+            let t_worn = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_WORN, CS_PBR_TILE_M, 1.7);
+            let worn_cls = cs_classify_pbr(t_worn.alb.rgb, t_worn.rough);
+            let w_alb = cs_calibrate_pbr(t_worn.alb.rgb, worn_cls, true, far_mip, vig_tint, worn_w);
+            p_alb = mix(p_alb, w_alb, worn_w);
+            p_n = mix(p_n, t_worn.n, worn_w);
+            p_rough = mix(p_rough, t_worn.rough, worn_w);
+            p_ao = mix(p_ao, t_worn.ao, worn_w);
+            self_cover = mix(self_cover, worn_cls.grass_cover, worn_w);
+        }
+
+        // Organic tree-canopy ground transition (near AND far):
+        // - Drip-line canopy edge (`canopy = 0.06..0.55`): deeper cool-moist shade-adapted grass
+        //   harmonized with the dark tree canopies overhead (zero bright pastel grass halos!).
+        // - Inner trunk & grove bed (`canopy > 0.34`): dark weathered redwood bark mulch & fallen
+        //   leaf litter grounding trunks organically into the park floor.
+        let drip_shade = smoothstep(0.05, 0.48, canopy);
+        p_alb = p_alb * mix(vec3<f32>(1.0), vec3<f32>(0.76, 0.84, 0.85), drip_shade * 0.85);
+        if (has_mulch4k) {
+            let can_mulch = smoothstep(0.28, 0.68, canopy + 0.14 * (f.thin - 0.30) + 0.12 * (1.0 - f.clump));
+            let bed_edge = select(0.0, smoothstep(0.14, 0.42, canopy) * (1.0 - cover * 0.72), is_park);
+            mulch_w = clamp(max(can_mulch, bed_edge), 0.0, 0.94);
+            if (mulch_w > 0.01) {
+                let t_mulch = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_MULCH, 1.9, 3.3);
+                // Cool-dark weathered California bark mulch & leaf litter (never bright orange-brown).
+                let m_alb = t_mulch.alb.rgb * vec3<f32>(0.36, 0.38, 0.42);
+                p_alb = mix(p_alb, m_alb, mulch_w);
+                p_n = mix(p_n, t_mulch.n, mulch_w);
+                p_rough = mix(p_rough, max(t_mulch.rough, 0.92), mulch_w);
+                p_ao = mix(p_ao, t_mulch.ao, mulch_w);
+            }
+        }
+
+        // Seamless near-to-far exposure & granular hillside detail (`14..240 m`):
+        // - `far_depth_match` absorbs the 3D-blade root-cavity drop past 20 m so near and far
+        //   lawns match within ~3% luminance across both irrigated meadows and sunlit slopes.
+        // - `cs_far_turf_detail` injects crisp footprint-filtered sub-meter tuft grain + organic
+        //   cool-green/sun-cured patch dappling + macro normal relief so distant grass and turf
+        //   around/behind far trees stays tactile and photographic (never smooth airbrushed paint).
+        let far_d_w = smoothstep(10.0, 28.0, dist);
+        let fw_horiz = min(length(dpx.xz), length(dpy.xz));
+        let far_det = cs_far_turf_detail(p, fw_horiz, f);
+        let far_hue_tint = mix(vec3<f32>(0.85, 1.06, 0.92), vec3<f32>(1.14, 1.02, 0.85), far_det.y * 0.5 + 0.5);
+        let far_mac = mix(0.93, 1.07, f.moisture)
+            * mix(1.0, far_det.x, far_d_w * (1.0 - mulch_w * 0.65))
+            * mix(1.0, 0.82, smoothstep(14.0, 30.0, dist) * (1.0 - f.bare * 0.72) * (1.0 - mulch_w));
+        col = p_alb * far_mac * mix(vec3<f32>(1.0), far_hue_tint, far_d_w * (1.0 - mulch_w) * 0.72);
+        scan_ao = clamp(p_ao, 0.26, 1.02);
+        // Wide per-substrate roughness contrast (0.44-0.66 satin live tufts vs 0.94-0.97 matte dirt/mulch).
+        scan_rough = clamp(0.78 + (p_rough - 0.78) * 1.45, 0.44, 0.97);
+        let fr = fa_frame(n);
+        let n_boost = mix(1.42, 1.0, smoothstep(4.0, 22.0, dist));
+        let far_nt = far_det.zw * (0.95 * far_d_w * (1.0 - smoothstep(180.0, 340.0, dist)) * (1.0 - mulch_w * 0.5));
+        let tn = clamp(p_n * n_boost * (1.0 - smoothstep(180.0, 340.0, dist)) + far_nt, vec2<f32>(-0.92), vec2<f32>(0.92));
+        let z = sqrt(max(0.0, 1.0 - dot(tn, tn)));
+        let n_scan = normalize(fr.t * tn.x + fr.b * tn.y + n * z);
+        (*s).n = normalize(mix((*s).n, n_scan, mask * 0.94));
+    } else {
+        // Fallback when CC0 arrays are off: procedural field + existing scan detail.
+        var scan_det = 1.0;
+        var soil_grain = 0.5;
+        if (is_park && cc0_on(CC0_RUN_GROUND)) {
+            let tap = cc0_grass_cascade(world, dpx, dpy, CC0_L_LEAFY_GRASS, 0.0);
+            scan_det = clamp(dot(tap.alb.rgb, CC0_LUMA), 0.56, 1.48);
+            scan_ao = clamp(tap.ao, 0.76, 1.05);
+            scan_rough = clamp(tap.rough, 0.76, 0.98);
+            let fr = fa_frame(n);
+            let tn = tap.n * (1.0 - smoothstep(220.0, 380.0, dist));
+            let z = sqrt(max(0.0, 1.0 - dot(tn, tn)));
+            let n_scan = normalize(fr.t * tn.x + fr.b * tn.y + n * z);
+            (*s).n = normalize(mix((*s).n, n_scan, mask * 0.72));
+        } else {
+            let cur_l = dot((*s).albedo, CC0_LUMA);
+            let base_l = max(dot(tone, CC0_LUMA), 0.025);
+            scan_det = clamp(cur_l / base_l, 0.56, 1.48);
+            scan_ao = clamp((*s).ao, 0.76, 1.02);
+            scan_rough = clamp((*s).rough, 0.76, 0.98);
+        }
+        soil_grain = clamp(0.5 + (scan_det - 1.0) * 0.55, 0.0, 1.0);
+        col = cs_canopy_albedo(f, soil_grain) * mix(1.0, scan_det, mix(0.58, 0.42, smoothstep(8.0, 90.0, dist)));
+    }
+
+    // Close-range floor beneath 3D blades (0..14.5 m): with 4K patchy PBR, keep the real scanned
+    // soil/thatch/mulch texture sharp and only add subtle root-bed shadow depth in clump crevices.
+    let close_k = (1.0 - smoothstep(4.5, 14.5, dist)) * smoothstep(0.55, 0.85, n.y);
+    let crev = 1.0 - f.clump;
+    if (!has_pbr4k && close_k > 0.005) {
+        let mossy_base = mix(cs_live_albedo(f) * 0.56, cs_thatch_albedo(0.5), 0.60);
+        let floor_soil = cs_soil_albedo(f.moisture, 0.5);
+        let floor_bed = mix(mossy_base, floor_soil, clamp(0.08 + 0.74 * f.bare + 0.24 * f.thin, 0.0, 0.94));
+        let floor_w = close_k * clamp(0.28 + 0.44 * crev + 0.24 * f.thin + 0.34 * f.bare, 0.0, 0.86);
+        col = mix(col, floor_bed, floor_w);
+    }
+
+    // Directional micro-clump self-shadowing, sunlit grazing scatter, and shaded canopy multi-scatter:
+    // - In direct sun (`sh_vis > 0`), carve crisp directional inter-clump shadow crevices directly
+    //   into `col` since `s.ao` attenuates indirect sky ambient only.
+    // - In cloud/tree shadow (`sh_vis == 0`), lift grazing grass reflectance smoothly (~1.45x)
+    //   for realistic canopy multi-bounce sky scatter (~1.6-1.9 stops below sun).
+    let sun_l = look.key_dir.xyz;
+    let v = normalize(frame.cam_pos.xyz - world);
+    var sh_vis = 0.0;
+    if (sun_l.y > 0.03) {
+        sh_vis = lk_shadow_tent(world, n) * sky_cloud_transmittance(world);
+    }
+    var micro_sh = 1.0;
+    let sh_k = (1.0 - smoothstep(0.035, 0.24, fw)) * (1.0 - f.bare * 0.65) * (1.0 - mulch_w * 0.50);
+    if (sh_vis > 0.01) {
+        // 1. Crisp zero-mean 4K PBR cavity contrast in direct sun: deep dark root crevices (`0.18`)
+        //    paired with sunlit tufts (`1.30`) centered on mip mean (`scan_ao ~0.74`) and fading
+        //    cleanly to `1.0` past 14..38 m so near-to-far exposure never drifts upward.
+        let ao_dev = (scan_ao - 0.74) * 2.35;
+        let pbr_cav = select(1.0, clamp(1.0 + ao_dev, 0.18, 1.30), has_pbr4k);
+        var occ = 0.0;
+        var sun_crev = 0.0;
+        var cast_sh = 1.0;
+        let s_xz = sun_l.xz;
+        let s_dir = select(vec2<f32>(1.0, 0.0), normalize(s_xz), length(s_xz) > 1e-4);
+        if (sh_k > 0.01) {
+            let h0 = cs_clump_height(p);
+            let h_sun = cs_clump_height(p + s_dir * 0.095);
+            occ = clamp(max(h_sun - h0, 0.0) * 2.15, 0.0, 0.48);
+            sun_crev = (1.0 - smoothstep(0.05, 0.72, f.clump)) * select(0.38, 0.24, has_pbr4k) * close_k;
+        }
+        // 2. Fast sun-aligned grass-clump & weed cast shadows onto adjacent bare dirt/thatch:
+        //    gated strictly to exposed dirt/gap pixels (`self_cover < 0.74`) within 20 m using
+        //    lightweight cover-only lookups (`cc0_clump_sward_cover`, zero normal/aniso fetches).
+        let cast_fade = (1.0 - smoothstep(10.0, 20.0, dist)) * (1.0 - mulch_w * 0.80);
+        if (has_pbr4k && cast_fade > 0.01 && self_cover < 0.74) {
+            let cast_l = select(CC0_L_CLUMP_SWARD_LUSH, CC0_L_CLUMP_SWARD_WORN, worn_w > 0.45);
+            let cast_off = select(0.0, 1.7, worn_w > 0.45);
+            let b_w = cs_pbr_blend_w(p, CS_PBR_TILE_M, cast_off);
+            let use_oct2 = cc0_on(CC0_RUN_TILING) && b_w > 0.5;
+            let o_tile = select(CS_PBR_TILE_M, CS_PBR_TILE_M * 1.23, use_oct2);
+            let o_ang = cast_off * 1.31 + select(0.0, 0.68, use_oct2);
+            let o_off = vec2<f32>(cast_off * 0.37, cast_off * 0.71) + select(vec2<f32>(0.0), vec2<f32>(0.43, 0.29), use_oct2);
+            let step3 = vec3<f32>(s_dir.x, 0.0, s_dir.y);
+            let c_s1 = cc0_clump_sward_cover(world + step3 * 0.045, cast_l, o_tile, o_ang, o_off);
+            let c_s2 = cc0_clump_sward_cover(world + step3 * 0.115, cast_l, o_tile, o_ang, o_off);
+            let blocker = max(c_s1, c_s2 * 0.86);
+            let shadow_occ = smoothstep(0.08, 0.52, blocker - self_cover * 0.62)
+                * smoothstep(0.16, 0.58, blocker);
+            cast_sh = mix(1.0, 0.20, shadow_occ * cast_fade * sh_vis);
+        }
+        let geom_sh = clamp(1.0 - (occ + sun_crev) * sh_k * sh_vis, 0.34, 1.0);
+        let cav_sh = mix(1.0, pbr_cav, sh_vis * (1.0 - smoothstep(14.0, 38.0, dist)));
+        micro_sh = clamp(geom_sh * cav_sh * cast_sh, 0.14, 1.24);
+    }
+
+    let graz = 1.0 - clamp(dot(n, v), 0.15, 1.0);
+    let fwd = smoothstep(-0.15, 0.85, dot(-v, sun_l));
+    let sun_scatter = mix(
+        vec3<f32>(1.0),
+        vec3<f32>(1.04, 1.06, 1.02),
+        sh_vis * (0.09 * graz + 0.08 * fwd) * (1.0 - f.bare * 0.82) * (1.0 - mulch_w) * (1.0 - close_k * 0.45),
+    );
+    // Cool sky-lit bounce in cloud/tree shadows keeps shadows crisp DSLR pine-olive (never warm mud).
+    let shade_bounce = (1.0 - sh_vis) * (1.0 - f.bare * 0.68) * (1.0 - mulch_w * 0.55) * smoothstep(0.04, 0.22, sun_l.y);
+    let shade_lift = mix(vec3<f32>(1.0), vec3<f32>(1.10, 1.24, 1.46), shade_bounce * (0.68 + 0.32 * graz));
+
+    // Phase-locked traveling wind-wave ripple across mid/far hillsides (`skyu.wet.w > 0` only):
+    // tilts turf normals & modulates grazing sheen in sync with foreground 3D blade gusts.
+    var wind_sheen = 1.0;
+    if (skyu.wet.w > 1e-5) {
+        let w_grass = self_cover * (1.0 - mulch_w) * smoothstep(4.5, 16.0, dist) * (1.0 - smoothstep(160.0, 320.0, dist));
+        if (w_grass > 0.005) {
+            let ww = cs_wind_wave(p, skyu.wet.w, skyu.wind);
+            (*s).n = normalize((*s).n + vec3<f32>(ww.x, 0.0, ww.y) * (0.16 * w_grass * mask));
+            wind_sheen = 1.0 + ww.z * (0.11 * w_grass * (0.35 + 0.65 * graz));
+        }
+    }
+    col = col * sun_scatter * micro_sh * shade_lift * wind_sheen;
+
+    // Subtle dark soil/thatch trim crease where lawn meets concrete curbs or paths.
+    let edge_crease = smoothstep(0.06, 0.24, lawn_w) * (1.0 - smoothstep(0.32, 0.62, lawn_w)) * (1.0 - smoothstep(10.0, 26.0, dist));
+    col = mix(col, vec3<f32>(0.024, 0.022, 0.018), edge_crease * 0.36);
+
+    // Preserve deep 4K PBR cavity AO in sun while keeping sky-ambient AO clean in cloud/tree shadow.
+    let cav_sun = mix(0.52, 1.04, smoothstep(0.06, 0.72, f.clump));
+    let cav_sh = mix(0.84, 1.02, f.clump);
+    let cav_near = mix(cav_sh, cav_sun, sh_vis);
+    let cav_far = mix(0.88, 1.02, f.clump);
+    let cav_ao = mix(cav_far, cav_near, close_k);
+    let target_ao = clamp(scan_ao * cav_ao * (1.0 - 0.14 * edge_crease), mix(0.60, 0.26, sh_vis), 1.04);
+    // Keep true per-substrate 4K roughness contrast (0.44-0.64 satin tufts vs 0.93-0.97 bare soil/mulch)!
+    let target_rough = select(
+        clamp(mix(max(scan_rough, 0.82), 0.95, max(f.stress * 0.40, max(f.thin * 0.65, f.bare))), 0.78, 0.97),
+        clamp(scan_rough, 0.44, 0.97),
+        has_pbr4k,
+    );
+
+    // Subtle mower-pass normal tilt on lush mid-range turf.
+    let lay = 0.040 * (2.0 * f.mow - 1.0) * mask * (1.0 - f.thin) * (1.0 - mulch_w) * (1.0 - close_k * 0.6);
+    (*s).n = normalize((*s).n + vec3<f32>(f.grain.x, 0.0, f.grain.y) * lay);
+    (*s).albedo = mix((*s).albedo, col, mask);
+    (*s).rough = mix((*s).rough, target_rough, mask);
+    (*s).ao = mix((*s).ao, target_ao, mask);
+}
+// sf:end
 // The scan under the clipped lawn is visible between the tufts. Recover
 // the two physical materials before the average canopy takes over at distance.
 fn palace_layered_ground(s: ptr<function, Surface>, world: vec3<f32>, tone: vec3<f32>,
@@ -1077,13 +1338,13 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     }
     var ssl_no_slabs = false;
 // sf:STREETSCAPE_LOOK+
-    if (SF_STREETSCAPE_LOOK && cls == SC_FOOTWAY) {
+    if ((SF_STREETSCAPE_LOOK || SF_REAL_SWITCHBACKS) && cls == SC_FOOTWAY) {
         let sm_pre = vo_ss_meta(in);
         let gw_pre = vo_ss_gut_w(in);
         if (sm_pre.w != 0u && gw_pre.w > 0.5) {
             let sk_pre = sm_pre.x & 255u;
             let mid_pre = (sm_pre.x >> 8u) & 255u;
-            let rp_laid_pre = SF_REAL_PAVING && (mid_pre & RP_PACKED_BIT) != 0u && !rp_is_scored_concrete(mid_pre & 15u);
+            let rp_laid_pre = (SF_REAL_PAVING || SF_REAL_SWITCHBACKS) && (mid_pre & RP_PACKED_BIT) != 0u && !rp_is_scored_concrete(mid_pre & 15u);
             ssl_no_slabs = sk_pre == SSL_KIND_DRIVEWAY || rp_laid_pre;
         }
     }
@@ -1142,7 +1403,12 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         let dj_p = min(min(fuv_p.x, 1.0 - fuv_p.x), min(fuv_p.y, 1.0 - fuv_p.y)) * pitch_p;
         let ww_p = smoothstep(0.08, 0.45, skyu.wet.x);
         let j_var = 0.45 + 0.55 * st_noise(in.world.xz * 1.15 + vec2<f32>(9.3, 4.7));
-        let j_soak = (1.0 - smoothstep(0.004, 0.020 + fw_p * 0.65, dj_p)) * (1.0 - smoothstep(0.05, 0.24, fw_p)) * j_var;
+        var j_soak = (1.0 - smoothstep(0.004, 0.020 + fw_p * 0.65, dj_p)) * (1.0 - smoothstep(0.05, 0.24, fw_p)) * j_var;
+// sf:PHOTOREAL_CITY&PROCEDURAL_AA+
+        let fw_p2 = (abs(dpx.xz) + abs(dpy.xz)) / pitch_p;
+        j_soak = aa_filtered_grid((in.world.xz + vec2<f32>(j_warp, -j_warp)) / pitch_p, vec2<f32>(0.024 / pitch_p), fw_p2)
+            * mix(0.725, j_var, 1.0 - smoothstep(0.20, 0.80, fw_p));
+// sf:PHOTOREAL_CITY+
         let slab_cell = floor(in.world.xz / pitch_p);
         let slab_tone = (st_hash(slab_cell + vec2<f32>(7.3, 19.1)) - 0.5) * 0.14;
         s.albedo = s.albedo * (1.0 + slab_tone * (1.0 - smoothstep(0.08, 0.45, fw_p))) * (1.0 - 0.24 * j_soak * ww_p);
@@ -1151,8 +1417,9 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     }
 // sf:end
 // sf:STREETSCAPE_LOOK+
-    if (SF_STREETSCAPE_LOOK && (objects[in.object].kind & 255u) != 11u) {
-        ssl_street(&s, in, cls, in.aux.y * 6.35, n_geom, dpx, dpy, in.color); // layout-driven PBR & weathering (`--streetscape-look`, street_pbr.wgsl)
+    let ssl_sem_on = vo_ss_meta(in).w != 0u && vo_ss_gut_w(in).w > 0.5;
+    if ((SF_STREETSCAPE_LOOK || (SF_REAL_SWITCHBACKS && ssl_sem_on)) && (objects[in.object].kind & 255u) != 11u) {
+        ssl_street(&s, in, cls, in.aux.y * 6.35, n_geom, dpx, dpy, in.color); // layout-driven PBR & weathering (`--streetscape-look` / `--real-switchbacks`, street_pbr.wgsl)
     }
 // sf:end
 // sf:STRUCTURE_WEATHER+
@@ -1177,7 +1444,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
 // sf:STREETSCAPE_LOOK+
     var ssl_skip_street_wet = false;
     var ssl_retaining_wet = false;
-    if (SF_GAME_CINEMATIC && SF_STREETSCAPE_LOOK && (objects[in.object].kind & 255u) != 11u) {
+    if (SF_GAME_CINEMATIC && (SF_STREETSCAPE_LOOK || SF_REAL_SWITCHBACKS) && (objects[in.object].kind & 255u) != 11u) {
         let sm_w = vo_ss_meta(in);
         let gw_w = vo_ss_gut_w(in);
         if (sm_w.w != 0u && gw_w.w > 0.5) {
@@ -1414,8 +1681,21 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx_raw: vec3<f32>,
                 sp_paint_wet(&s);
             }
 // sf:STREETSCAPE_LOOK+
-            if (SF_STREETSCAPE_LOOK && paint_kind == 7u && !post) {
+            if ((SF_STREETSCAPE_LOOK || (SF_REAL_SWITCHBACKS && vo_ss_meta(in).w != 0u && vo_ss_gut_w(in).w > 0.5)) && paint_kind == 7u && !post) {
                 ssl_paint(&s, in, in.aux.y * 6.35, dpx, dpy);
+            }
+// sf:end
+// sf:PROCEDURAL_AA+
+            if (paint_kind == 7u && !post && !area && gg > 0.0025) {
+                let an_p = in.aux.y * 6.35;
+                if (an_p >= 0.0 && an_p <= 1.0) {
+                    let fw_an = (abs(cc0_daux.x) + abs(cc0_daux.y)) * 6.35 * street_grad_scale();
+                    let stripe_cov = clamp(aa_smooth_step(0.0, an_p, fw_an) - aa_smooth_step(1.0, an_p, fw_an), 0.0, 1.0);
+                    let wet_pa = select(0.0, clamp(skyu.wet.x, 0.0, 1.0), sky_on(skyu.flags.x, SKY_WET));
+                    let road_base = CC0_ASPHALT_TINT * CC0_ASPHALT_ALBEDO * mix(1.0, 0.58, wet_pa);
+                    s.albedo = mix(road_base, s.albedo, stripe_cov);
+                    s.rough = clamp(sqrt(s.rough * s.rough + (1.0 - stripe_cov) * 0.25), 0.04, 1.0);
+                }
             }
 // sf:end
         } else {
@@ -1587,19 +1867,23 @@ fn ft_facade(s: ptr<function, Surface>, m: ptr<function, Material>, world: vec3<
                 let sdg = ft_rect(hit, c, half - vec2<f32>(fr));
                 var pane = ft_cov(sdg, fwm);
                 if (kind == 0) {
-// sf:TAA_POLISH-
-                    pane = pane * (1.0 - ft_cov(abs(hit.y - c.y) - 0.022, fw.y));
-// sf:end
+                    var bar = ft_cov(abs(hit.y - c.y) - 0.022, fw.y);
 // sf:TAA_POLISH+
-                    pane = pane * (1.0 - select(ft_cov(abs(hit.y - c.y) - 0.022, fw.y), ft_bar_cov(hit.y - c.y, 0.022, fw.y), (u32(look.fog_color.w + 0.5) & 1u) != 0u));
+                    bar = select(bar, ft_bar_cov(hit.y - c.y, 0.022, fw.y), (u32(look.fog_color.w + 0.5) & 1u) != 0u);
 // sf:end
+// sf:PROCEDURAL_AA+
+                    bar = clamp(aa_smooth_step(-0.022, hit.y - c.y, fw.y) - aa_smooth_step(0.022, hit.y - c.y, fw.y), 0.0, 1.0);
+// sf:end
+                    pane = pane * (1.0 - bar);
                 } else if (kind == 1) {
-// sf:TAA_POLISH-
-                    pane = pane * (1.0 - ft_cov(abs(hit.x) - 0.025, fw.x));
-// sf:end
+                    var bar = ft_cov(abs(hit.x) - 0.025, fw.x);
 // sf:TAA_POLISH+
-                    pane = pane * (1.0 - select(ft_cov(abs(hit.x) - 0.025, fw.x), ft_bar_cov(hit.x, 0.025, fw.x), (u32(look.fog_color.w + 0.5) & 1u) != 0u));
+                    bar = select(bar, ft_bar_cov(hit.x, 0.025, fw.x), (u32(look.fog_color.w + 0.5) & 1u) != 0u);
 // sf:end
+// sf:PROCEDURAL_AA+
+                    bar = clamp(aa_smooth_step(-0.025, hit.x, fw.x) - aa_smooth_step(0.025, hit.x, fw.x), 0.0, 1.0);
+// sf:end
+                    pane = pane * (1.0 - bar);
                 }
                 col = trim * 0.96;
                 rough = 0.5;
@@ -1617,7 +1901,11 @@ fn ft_facade(s: ptr<function, Surface>, m: ptr<function, Material>, world: vec3<
                     let pa = ft_rect(hit, vec2<f32>(0.0, y0 + 0.55), vec2<f32>(hw - 0.2, 0.36));
                     let pb = ft_rect(hit, vec2<f32>(0.0, y0 + 1.5), vec2<f32>(hw - 0.2, 0.42));
                     let sunk = max(ft_cov(pa, fwm), ft_cov(pb, fwm));
-                    let rim = smoothstep(0.03, 0.0, abs(min(pa, pb)));
+                    var rim = smoothstep(0.03, 0.0, abs(min(pa, pb)));
+// sf:PROCEDURAL_AA+
+                    let rim_d = min(pa, pb);
+                    rim = clamp(aa_smooth_step(-0.015, rim_d, fwm) - aa_smooth_step(0.015, rim_d, fwm), 0.0, 1.0);
+// sf:end
                     col = mix(trim * 0.96, paint * mix(1.0, 0.8, sunk) * mix(1.0, 0.6, rim), pane);
                     rough = mix(0.5, 0.35, pane);
                 } else if (pane > 0.0) {
@@ -1735,7 +2023,10 @@ fn ft_facade(s: ptr<function, Surface>, m: ptr<function, Material>, world: vec3<
             cn = normalize(n + up * (0.8 * smoothstep(0.37, 0.34, dt)));
         } else if (dt >= 0.46) {
             let gcell = abs(fract(along / 0.26) - 0.5) * 0.26;
-            let block = ft_cov(gcell - 0.07, fw.x);
+            var block = ft_cov(gcell - 0.07, fw.x);
+// sf:PROCEDURAL_AA+
+            block = aa_filtered_line(along / 0.26 + 0.5, 0.14 / 0.26, fw.x / 0.26);
+// sf:end
             cc = mix(trim * 0.3, trim, block);
             co = mix(0.8, 1.0, block);
         }
@@ -2660,6 +2951,10 @@ fn st_ceiling_env(
     let in_v = 1.0 - smoothstep(max(0.61 - cone_v, 0.0), 0.61 + cone_v * 1.45, dv);
     let norm_u = 0.16 / (0.16 + cone_u);
     let norm_v = 0.61 / (0.61 + cone_v);
+    var trough_u = in_u * norm_u;
+// sf:STATION&PROCEDURAL_AA+
+    trough_u = aa_filtered_line(hit_u / 3.0 + 0.5, 0.18 / 3.0, max(2.0 * cone_u, 0.18) / 3.0);
+// sf:STATION+
     let in_box = 1.0 - smoothstep(half_w * 0.92, half_w * 1.08, abs(hit_v));
     let dist_fade = 1.0 - smoothstep(26.0, 40.0, t_ceil);
     let rough_fade = 1.0 - smoothstep(0.46, 0.72, rough);
@@ -2667,10 +2962,13 @@ fn st_ceiling_env(
     let light_luma = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
     // Smoothly compressed overhead trough gate prevents abrupt reflection jumps across soft floor shadows.
     let lit_gate = mix(0.32, 1.12, smoothstep(0.25, 3.2, light_luma));
-    let trough_w = in_u * in_v * norm_u * norm_v * in_box * dist_fade * rough_fade * up_fade * lit_gate;
+    let trough_w = trough_u * in_v * norm_v * in_box * dist_fade * rough_fade * up_fade * lit_gate;
     // Coffered concrete ceiling beams between luminaire bays darken the reflected ceiling rhythm.
     let du_beam = abs(fract(hit_u / 3.0 + 0.5) - 0.5) * 3.0;
-    let beam_mask = (1.0 - smoothstep(0.16, 0.18 + cone_u, du_beam)) * in_box * up_fade * dist_fade;
+    var beam_mask = (1.0 - smoothstep(0.16, 0.18 + cone_u, du_beam)) * in_box * up_fade * dist_fade;
+// sf:STATION&PROCEDURAL_AA+
+    beam_mask = aa_filtered_line(hit_u / 3.0, 0.34 / 3.0, max(2.0 * cone_u, 0.10) / 3.0) * in_box * up_fade * dist_fade;
+// sf:STATION+
     let ceil_coffer = mix(1.0, 0.52, beam_mask * (1.0 - smoothstep(0.25, 0.65, rough)));
     let bay_tint = mix(vec3<f32>(0.96, 1.00, 0.95), vec3<f32>(1.04, 0.99, 0.90), st_hash(vec2<f32>(floor(hit_u / 3.0), 3.7)));
     let trough_rad = bay_tint * (15.0 * trough_w);
@@ -2914,7 +3212,10 @@ fn st_baked_light(
         let tile_f = fract(tile_u);
         let seam_d = min(tile_f, 1.0 - tile_f) * 0.60;
         let keep_seam = 1.0 - smoothstep(0.004, 0.024, fw);
-        let seam_m = (1.0 - smoothstep(0.0020, 0.0050 + fw * 0.5, seam_d)) * keep_seam;
+        var seam_m = (1.0 - smoothstep(0.0020, 0.0050 + fw * 0.5, seam_d)) * keep_seam;
+// sf:STATION&PROCEDURAL_AA+
+        seam_m = aa_filtered_line(tile_u, 0.007 / 0.60, fw / 0.60);
+// sf:STATION+
         let scuff_lane = st_noise(p * vec2<f32>(0.75, 2.8) + vec2<f32>(2.3, 6.1));
         let scuff_fine = st_noise(p * vec2<f32>(5.2, 8.6) + vec2<f32>(8.7, 1.4));
         let wear_scuff = 0.65 * scuff_lane + 0.35 * scuff_fine;
@@ -2945,7 +3246,11 @@ fn st_baked_light(
             let keep = 1.0 - smoothstep(0.012, 0.048, fw);
             let e = max(fw * 0.72, 0.0012);
             let dome_mask = (1.0 - seam_m) * (1.0 - clamp(bolt_head + bolt_ring, 0.0, 1.0));
-            let dome = (1.0 - smoothstep(0.0115 - e, 0.0155 + e, d)) * dome_mask;
+            var dome = (1.0 - smoothstep(0.0115 - e, 0.0155 + e, d)) * dome_mask;
+// sf:STATION&PROCEDURAL_AA+
+            let dome_near = (1.0 - aa_smooth_step(0.0135, d, max(fw, 0.004))) * dome_mask;
+            dome = mix(dome_near, 0.159 * dome_mask, smoothstep(0.018, 0.055, fw));
+// sf:STATION+
             let crown = (1.0 - smoothstep(0.0085 - e, 0.012 + e, d)) * dome_mask;
             let shoulder = smoothstep(0.0085, 0.0125, d) * (1.0 - smoothstep(0.0125, 0.017 + e, d)) * dome_mask;
             // Multi-scale commuter wear: brake-dust / rubber-heel scuffs settled in valleys + burnished crowns.
@@ -3162,6 +3467,10 @@ fn st_textured(s: ptr<function, Surface>, mi: u32, world: vec3<f32>, n: vec3<f32
         let fw = max(abs(gp) + abs(gq), vec2<f32>(1e-4));
         let k = vec2<f32>(1.0) - smoothstep(-fw, fw, e - vec2<f32>(hw));
         joint_m = max(k.x, k.y);
+// sf:STATION&PROCEDURAL_AA+
+        let j_inv = vec2<f32>(1.0) / max(t.joints.xy, vec2<f32>(1e-4));
+        joint_m = aa_filtered_grid(p * j_inv, vec2<f32>(t.joints.z) * j_inv, fw * j_inv);
+// sf:STATION+
         let g_var = 0.88 + 0.20 * st_noise(p * 3.2 + vec2<f32>(1.9, 5.4));
         c = mix(c, t.joint_colour * g_var, joint_m);
         // Physical bevel / grout valley normal perturbation (tilts toward joint centreline along edges).
@@ -3535,9 +3844,16 @@ fn shade(in: VOut) -> vec4<f32> {
         cc0_ground(&s, in.world, n, g_dpx, g_dpy); // (`--bare-ground`) not under the bare ground and the rock: they draw their own
     }
 // sf:end
-// sf:TURF+
+// sf:TURF&!CLUMP_SWARD+
     if (cc0_plain) {
         nt_turf(&s, nt_w, in.world, n, dpx, dpy); // (`--turf`) the grass as a canopy (landmarks_surface.wgsl)
+    }
+// sf:end
+// sf:TURF&CLUMP_SWARD+
+    if (cc0_plain) {
+        // Keep unirrigated wild hill grass on its existing RPV canopy; mapped lawns
+        // (`nt_w.x`) are shaded below by `cs_apply_ground` using the unified clump field.
+        nt_turf(&s, vec2<f32>(0.0, nt_w.y * (1.0 - nt_w.x)), in.world, n, dpx, dpy);
     }
 // sf:end
 // sf:COVER+
@@ -3657,12 +3973,19 @@ fn shade(in: VOut) -> vec4<f32> {
                 let station = c / LM_GG_MEDIAN_PITCH;
                 let px = max(abs(dot(dpx.xz, LM_GG_AXIS)), abs(dot(dpy.xz, LM_GG_AXIS))) / LM_GG_MEDIAN_PITCH;
                 let edge = abs(fract(station + 0.5) - 0.5);
-                let joint = (1. - smoothstep(0.0, 0.012 + px, edge)) * (1. - smoothstep(0.12, 0.5, px));
+                var joint = (1. - smoothstep(0.0, 0.012 + px, edge)) * (1. - smoothstep(0.12, 0.5, px));
+// sf:PROCEDURAL_AA+
+                joint = aa_filtered_line(station, 0.012, px);
+// sf:end
                 // The District's street-level photo shows the yellow side strip
                 // below the formed steel lip. Its proportions are photo estimates.
                 let height = (in.world.y - lm_gg_deck_top(c)) / LM_GG_MEDIAN_HEIGHT;
                 let blur = max(0.015, max(abs(dpx.y), abs(dpy.y)) / LM_GG_MEDIAN_HEIGHT);
-                let stripe = smoothstep(0.13-blur, 0.13+blur, height) * (1.-smoothstep(0.35-blur, 0.35+blur, height));
+                var stripe = smoothstep(0.13-blur, 0.13+blur, height) * (1.-smoothstep(0.35-blur, 0.35+blur, height));
+// sf:PROCEDURAL_AA+
+                let fw_h = max((abs(dpx.y) + abs(dpy.y)) / LM_GG_MEDIAN_HEIGHT, 0.015);
+                stripe = clamp(aa_smooth_step(0.13, height, fw_h) - aa_smooth_step(0.35, height, fw_h), 0.0, 1.0);
+// sf:end
                 let steel = vec3<f32>(dot(LM_GG_MEDIAN, vec3<f32>(0.2126,0.7152,0.0722)));
                 s.albedo = mix(steel, LM_GG_STRIPE, stripe * (1.-abs(n.y))) * (1.-0.38*joint);
                 s.rough = mix(0.62, ST_PAINT_ROUGHNESS, stripe);
@@ -3705,6 +4028,14 @@ fn shade(in: VOut) -> vec4<f32> {
         natural_grass_ground(&s, in.world.xz, in.color, n.y, canopy, max(length(dpx.xz), length(dpy.xz)));
     }
 // sf:end
+// sf:TURF&CLUMP_SWARD+
+    if ((cc0_plain || park_ground || surveyed_park_ground) && in.aux.x > 254.5 && in.world.y > LM_SEA_LEVEL_Y + 0.5) {
+        let canopy = select(select(0.0, in.aux.y, park_ground), clamp((-127.0 * in.aux.y - 1.0) / 126.0, 0.0, 1.0), surveyed_park_ground);
+        let is_park = park_ground || surveyed_park_ground;
+        let pre_lw = select(nt_w.x, nt_turf_weight(in.color).x, is_park);
+        cs_apply_ground(&s, in.world, n, in.color, canopy, dpx, dpy, is_park, pre_lw);
+    }
+// sf:end
     if (SF_PARK_MARGINS && cc0_terrain && !cc0_sand) {
         let margin = park_margin_sample(in.world.xz);
         if (abs(margin.x)<2.25 || margin.y<6.75) {
@@ -3714,6 +4045,7 @@ fn shade(in: VOut) -> vec4<f32> {
             park_upper_track(&s,in.world,n,dpx,dpy,margin);
         }
     }
+// sf:CLUMP_SWARD-
     if (PALACE_GARDEN_INV > 0.0 && cc0_terrain && !cc0_sand && !surveyed_landing && n.y > 0.68) {
         var east = 0.0;
         // The non-cinematic garden palette also tints city lawns outside
@@ -3750,6 +4082,7 @@ fn shade(in: VOut) -> vec4<f32> {
             s.n = normalize(s.n + vec3<f32>(turf.n.x, 0.0, -turf.n.y) * (0.42 * east));
         }
     }
+// sf:end
     if (cc0_sand) {
         cc0_beach(&s, in.world, n, dpx, dpy, in.aux.x / 1.5 - 64.0); // the dry and damp sand scans under lm_beach's bands
 // sf:WAVE_OPTICS+
@@ -5062,7 +5395,10 @@ fn shade(in: VOut) -> vec4<f32> {
                         let v_p = -in.world.x * 0.7071068 + in.world.z * 0.7071068;
                         let d1 = abs(fract(u_p / 0.028) - 0.5);
                         let d2 = abs(fract(v_p / 0.028) - 0.5);
-                        let lug = (1.0 - smoothstep(0.09, 0.24, min(d1, d2))) * keep_p;
+                        var lug = (1.0 - smoothstep(0.09, 0.24, min(d1, d2))) * keep_p;
+// sf:PROCEDURAL_AA+
+                        lug = aa_filtered_grid(vec2<f32>(u_p, v_p) / 0.028 + vec2<f32>(0.5), vec2<f32>(0.33), vec2<f32>(acc_fw / 0.028));
+// sf:end
                         let scuff = st_noise(in.world.xz * 1.9 + vec2<f32>(3.1, 7.4));
                         s.albedo = mix(s.albedo, silver_base, 0.78) * (0.82 + 0.14 * scuff + 0.22 * lug);
                         s.rough = clamp(0.36 - 0.14 * lug + 0.10 * (scuff - 0.5), 0.18, 0.52);
@@ -5118,7 +5454,11 @@ fn shade(in: VOut) -> vec4<f32> {
                         let js = abs(fract((s_w + 0.55) / 1.15) - 0.5) * 1.15;
                         let jx = abs(fract((x_w + 0.55) / 1.15) - 0.5) * 1.15;
                         let joint_d = min(js, jx);
-                        let joint = (1.0 - smoothstep(0.0025, 0.0065 + acc_fw * 0.5, joint_d)) * keep_j * select(1.0, 0.25, (SF_STATION_PATINA || SF_GLOBAL_PATINA) && on_flight);
+                        var joint = (1.0 - smoothstep(0.0025, 0.0065 + acc_fw * 0.5, joint_d)) * keep_j * select(1.0, 0.25, (SF_STATION_PATINA || SF_GLOBAL_PATINA) && on_flight);
+// sf:PROCEDURAL_AA+
+                        joint = aa_filtered_grid((vec2<f32>(s_w, x_w) + vec2<f32>(0.55)) / 1.15 + vec2<f32>(0.5), vec2<f32>(0.009 / 1.15), vec2<f32>(acc_fw / 1.15))
+                            * select(1.0, 0.25, (SF_STATION_PATINA || SF_GLOBAL_PATINA) && on_flight);
+// sf:end
                         let slab_id = floor((s_w + 0.55) / 1.15) * 13.7 + floor((x_w + 0.55) / 1.15) * 29.3;
                         let slab_var = 0.96 + 0.07 * st_noise(vec2<f32>(slab_id, 4.1));
                         let broom = (st_noise(vec2<f32>(s_w * 42.0, x_w * 6.0)) - 0.5) * (1.0 - smoothstep(0.003, 0.016, acc_fw));

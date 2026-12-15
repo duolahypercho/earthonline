@@ -629,12 +629,15 @@ fn spot_clear_sidewalk(
     if w.roadway.hit(x, z, fp.half_z + 0.08).is_some() || w.roadway.ramp_hit(x, z, ramp_r) {
         return false;
     }
-    if w.street.o.streetscape && w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, ramp_r) {
+    if w.street.uses_streetscape_for_tile(eo_street::tile_key(x, z))
+        && w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, ramp_r)
+    {
         return false;
     }
-    if w.street.o.switchback_streets
+    if w.street.switchbacks_active()
         && (w.street.streetscape_in_switchback_roadway_at(x, z, foot_r + 0.35)
-            || w.street.streetscape_in_stairway_at(x, z, foot_r + 0.25))
+            || w.street.streetscape_in_stairway_at(x, z, foot_r + 0.25)
+            || w.street.streetscape_in_switchback_terrace_at(x, z, 0.25))
     {
         return false;
     }

@@ -324,8 +324,26 @@ fn lm_led_bands(p: vec3<f32>, along: f32, t: f32) -> f32 {
 /// (`lm_atmo_sky`): the tables' zenith luminance against the geometric mean
 /// of the look's dome and its own zenith, clamped. It depends on the frame
 /// alone, so the vertex stage reads it (`LmWire2Out::atmo_gain`).
+fn at_spectral_sky_on(atmo_g_w: f32) -> bool {
+    return (u32(max(atmo_g_w, 0.0) + 0.5) & 32u) != 0u;
+}
+
+fn at_horizon_dip_eye(eye_y_m: f32, atmo_g_w: f32) -> f32 {
+    let r = AT_R + max(eye_y_m, 1.0) * 0.001;
+    return select(0.0, -acos(clamp(AT_R / max(r, AT_R), 0.0, 1.0)), at_spectral_sky_on(atmo_g_w));
+}
+
+fn at_view_uv_r(d: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec2<f32> {
+    let de = asin(clamp(d.y, -1.0, 1.0)) - el_h;
+    let span = select(0.5 * AT_PI + el_h, 0.5 * AT_PI - el_h, de >= 0.0);
+    let v = 0.5 + 0.5 * sign(de) * sqrt(min(abs(de) / max(span, 1e-4), 1.0));
+    let u = fract((atan2(d.z, d.x) - atan2(sun.z, sun.x)) / (2.0 * AT_PI) + 0.5);
+    return vec2<f32>(u, v);
+}
+
 fn lm_atmo_gain() -> f32 {
-    let z = textureSampleLevel(lm_at_view, lm_at_lin, at_view_uv(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz), 0.0).rgb;
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
+    let z = textureSampleLevel(lm_at_view, lm_at_lin, at_view_uv_r(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz, el_h), 0.0).rgb;
     let lz = dot(z, vec3<f32>(0.2126, 0.7152, 0.0722));
     let tgt = sqrt(lk_luma(lk_sky_dome(vec3<f32>(0.0, 1.0, 0.0))) * dot(look.dome_zenith.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)));
     return clamp(tgt / max(lz, 1e-9), 0.2 * skyu.atmo.w, 400.0 * skyu.atmo.w);
@@ -337,16 +355,23 @@ fn lm_atmo_gain() -> f32 {
 /// near-sun and twilight corrections are left out: the members' in-scatter
 /// looks toward the horizon, not at the sun).
 fn lm_atmo_sky(d: vec3<f32>, g_look: f32) -> vec3<f32> {
-    var c = textureSampleLevel(lm_at_view, lm_at_lin, at_view_uv(d, skyu.atmo.xyz), 0.0).rgb * g_look;
-    if (d.y > -0.02 && d.y < 0.0698) {
-        let hd4 = sqrt(max(1.0 - d.y * d.y, 1e-6));
-        let d4 = vec3<f32>(d.x / hd4 * 0.99756, 0.0698, d.z / hd4 * 0.99756);
-        let l4 = dot(textureSampleLevel(lm_at_view, lm_at_lin, at_view_uv(d4, skyu.atmo.xyz), 0.0).rgb * g_look, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let spec_sky = at_spectral_sky_on(skyu.atmo_g.w);
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
+    var c = textureSampleLevel(lm_at_view, lm_at_lin, at_view_uv_r(d, skyu.atmo.xyz, el_h), 0.0).rgb * g_look;
+    let el_rel = asin(clamp(d.y, -1.0, 1.0)) - el_h;
+    if (el_rel > -0.02 && el_rel < 0.0698) {
+        let el4 = el_h + 0.0698;
+        let hd4 = max(length(d.xz), 1e-6);
+        let d4 = vec3<f32>(d.x / hd4 * cos(el4), sin(el4), d.z / hd4 * cos(el4));
+        let l4 = dot(textureSampleLevel(lm_at_view, lm_at_lin, at_view_uv_r(d4, skyu.atmo.xyz, el_h), 0.0).rgb * g_look, vec3<f32>(0.2126, 0.7152, 0.0722));
         let lh = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
         let cap = 1.25 * l4;
         if (lh > cap) {
-            c = c * mix(cap / lh, 1.0, smoothstep(0.035, 0.0698, d.y));
+            c = c * mix(cap / lh, 1.0, smoothstep(0.035, 0.0698, el_rel));
         }
+    }
+    if (spec_sky) {
+        return c;
     }
     let lc = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     let gex = clamp((c.g - max(c.r, c.b)) / max(c.g, 1e-6) * 12.0, 0.0, 0.9);

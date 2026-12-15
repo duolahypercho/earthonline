@@ -2880,6 +2880,13 @@ impl AgentRuntime {
                 let r = (|| -> Result<(SimWorld, Arc<eo_sim::native::NativeSource>)> {
                     let mut source = eo_server::configure_traffic_previews(eo_sim::native::load(&paths)?.with_levels(levels))?;
                     let streetscape_on = street.as_ref().is_some_and(|sw| sw.o.streetscape);
+                    if let Some(sw) = street.as_ref() {
+                        if sw.switchbacks_active() {
+                            source.remap_road_points(|r| {
+                                sw.smooth_switchback_road_points(&r.points, &r.highway)
+                            });
+                        }
+                    }
                     if let Some(sw) = street.as_ref().filter(|_| traffic_street_plan_on() || streetscape_on) {
                         source = source.with_traffic_plan(sw.traffic_plan()).with_passing(traffic_passing_on());
                         if sw.o.streetscape && sw.o.streetscape_traffic_laws {
@@ -3138,12 +3145,18 @@ impl AgentRuntime {
         feeder.life.npc_fade = eo_render::agents::npc_fade(); // (`--npc-fade`)
         feeder.corridor_life = eo_agents::corridor_life::enabled(); // (`--no-corridor-life`)
         if self.opts.npc.any_hero() {
-            // (`--npc-hero`, `--player-dna`) the live poses near the camera, 24 at once (64 on hyper).
+            // (`--npc-hero`, `--player-dna`) live poses near the camera: 12 slots within 16 m on
+            // non-hyper (keeps every foreground face < 15 m 100% hero while trimming mid-distance
+            // crowd cost), 64 slots within 22 m on hyper.
             let n = &self.opts.npc;
             feeder.hero = eo_agents::feed::FeedHeroConfig {
                 live_pose: true,
-                max_live_slots: if self.opts.hero_hyper { 64 } else { 24 },
-                live_radius_m: eo_agents::pose_pool::LIVE_POSE_RADIUS_M,
+                max_live_slots: if self.opts.hero_hyper { 64 } else { eo_render::people_hero::HERO_PLAY_MAX_SLOTS },
+                live_radius_m: if self.opts.hero_hyper {
+                    eo_agents::pose_pool::LIVE_POSE_RADIUS_M
+                } else {
+                    eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M
+                },
                 hero_cast: n.hero_cast,
                 seated_drivers: n.vehicles,
                 human_dna: n.human_dna,
@@ -3500,9 +3513,19 @@ impl AgentRuntime {
                                 self.errors.push(format!("agent renderer: {e:#}"));
                                 eprintln!("agents: renderer failed: {e:#}");
                             }
-                            // (`--tunnels`) the cars in a tunnel's bore lit by the bore: their pipelines
-                            if let (Some(a), true) = (renderer.agents.get(), self.structures.as_ref().is_some_and(|s| !s.bores().is_empty())) {
-                                a.enable_bores();
+                            if let Some(a) = renderer.agents.get() {
+                                if self.opts.npc.any_hero() {
+                                    let (radius_m, max_slots) = if self.opts.hero_hyper {
+                                        (eo_render::people_hero::HERO_DRAW_RADIUS_M, eo_render::people_hero::HERO_MAX_INSTANCES)
+                                    } else {
+                                        (eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M, eo_render::people_hero::HERO_PLAY_MAX_SLOTS)
+                                    };
+                                    a.set_hero_draw_budget(radius_m, max_slots);
+                                }
+                                // (`--tunnels`) the cars in a tunnel's bore lit by the bore: their pipelines
+                                if self.structures.as_ref().is_some_and(|s| !s.bores().is_empty()) {
+                                    a.enable_bores();
+                                }
                             }
                             self.lib_ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
                             self.traffic_models = Some(traffic_models);

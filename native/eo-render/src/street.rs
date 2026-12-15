@@ -236,6 +236,22 @@ pub fn streetscape_look() -> bool {
     STREETSCAPE_LOOK.load(Ordering::Relaxed)
 }
 
+/// (`--real-switchbacks`) whether localized 1:1 switchback street semantics are active.
+static REAL_SWITCHBACKS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_real_switchbacks(on: bool) {
+    REAL_SWITCHBACKS.store(on, Ordering::Relaxed);
+}
+
+pub fn real_switchbacks() -> bool {
+    REAL_SWITCHBACKS.load(Ordering::Relaxed)
+}
+
+#[inline]
+fn street_semantics_active() -> bool {
+    streetscape_look() || real_switchbacks()
+}
+
 /// Optional provider of explicit per-vertex `StreetVertexSemantics` for a cooked tile
 /// (wired by `eo-streetscape` integration; unset on legacy `eo-street`, which cleanly
 /// falls back in shader).
@@ -576,7 +592,7 @@ pub fn to_gpu_with_semantics(
     semantics: Option<&[StreetVertexSemantics]>,
     pal: Option<&StreetPalette>,
 ) -> (Vec<Vertex>, Vec<u32>, Vec<u32>, Vec<u32>, Option<Vec<StreetVertexSemantics>>) {
-    let smooth = if SMOOTH_CARRIAGEWAY.load(Ordering::Relaxed) || STREETSCAPE_LOOK.load(Ordering::Relaxed) { smooth_carriageway(m) } else { None };
+    let smooth = if SMOOTH_CARRIAGEWAY.load(Ordering::Relaxed) || street_semantics_active() { smooth_carriageway(m) } else { None };
     let normals = smooth.as_deref().unwrap_or(&m.normals);
     let valid_sem = semantics.filter(|s| s.len() == m.positions.len());
     let mut vcls: Vec<(u8, bool)> = vec![(class::PAINT, false); m.positions.len()];
@@ -1058,7 +1074,7 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
     let t0 = Instant::now();
     let key = set.tiles[tile as usize].key;
     let mesh = set.world.drawn_mesh(key);
-    let explicit_sem = streetscape_look().then(|| tile_semantics(key, &mesh)).flatten();
+    let explicit_sem = street_semantics_active().then(|| tile_semantics(key, &mesh)).flatten();
     let (verts, tex, plain, ground, sem) = to_gpu_with_semantics(&mesh, explicit_sem.as_deref(), set.palette.as_ref());
     let (min, max) = if verts.is_empty() { ([0.0; 3], [0.0; 3]) } else { bounds(&verts) };
     // the tile's wear decals, placed on the plan of it and its neighbours.
@@ -1371,7 +1387,7 @@ impl StreetRuntime {
         if let Some(sem_bytes) = p.sem_bytes.take() {
             self.sem_ever_written = true;
             bulk.push(Write { target: Target::StreetSemantics, offset: (1 + v as u64) * ss, data: Data::Bytes(sem_bytes) });
-        } else if self.sem_ever_written && streetscape_look() && p.nv > 0 {
+        } else if self.sem_ever_written && street_semantics_active() && p.nv > 0 {
             bulk.push(Write {
                 target: Target::StreetSemantics,
                 offset: (1 + v as u64) * ss,

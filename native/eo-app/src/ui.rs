@@ -121,10 +121,10 @@ fn stored_switches(s: &eo_ui::settings::Settings) -> Vec<(&'static str, Option<&
     v
 }
 
-/// Compute effective TAAU internal render scale from `Settings` (`resolution_scale`
+/// Compute effective TAAU/SSAA internal render scale from `Settings` (`resolution_scale`
 /// and `internal_resolution` / `player.resolution` cap) for a target output height.
 pub(crate) fn effective_render_scale(s: &eo_ui::settings::Settings, out_h: u32) -> f32 {
-    let mut scale = (s.performance.resolution_scale as f32).clamp(0.5, 1.0);
+    let mut scale = (s.performance.resolution_scale as f32).clamp(0.5, 2.0);
     let cap_h: Option<u32> = match s.player.resolution.as_str() {
         "1280x720" => Some(720),
         "1920x1080" => Some(1080),
@@ -140,8 +140,8 @@ pub(crate) fn effective_render_scale(s: &eo_ui::settings::Settings, out_h: u32) 
             scale *= (ch as f32 / out_h as f32).min(1.0);
         }
     }
-    let clamped = scale.clamp(0.5, 1.0);
-    if clamped >= 0.999 { 1.0 } else { clamped }
+    let clamped = scale.clamp(0.5, 2.0);
+    if (clamped - 1.0).abs() < 0.001 { 1.0 } else { clamped }
 }
 
 fn parse_dynamic_res_fps(v: &str) -> f32 {
@@ -186,31 +186,42 @@ pub(crate) fn apply_feature_overrides_with(
             args.look.sky.shafts = false;
         }
     }
-    if !cli_has_any(raw, &["--render-scale", "--taau", "--no-taau", "--no-sky"])
-        && (s.performance.preset_name() == "custom" || !s.features.is_empty())
+    if !cli_has_any(raw, &["--render-scale", "--taau", "--no-taau", "--ssaa", "--no-ssaa", "--no-sky"])
+        && (s.performance.preset_name() == "custom"
+            || !s.features.is_empty()
+            || (!cli_has_any(raw, &["--quality"])
+                && (s.performance.resolution_scale - 1.0).abs() > 1e-4))
     {
         args.look.sky.render_scale = effective_render_scale(s, args.height);
     }
-    if !cli_has_any(raw, &["--tsr", "--no-tsr", "--taa", "--no-taa", "--no-sky"]) {
+    if !cli_has_any(raw, &["--tsr", "--no-tsr", "--taa", "--no-taa", "--cmaa2", "--no-cmaa2", "--no-sky"]) {
         match s.performance.antialiasing.as_str() {
             "off" => {
                 args.look.sky.taa = false;
                 args.look.sky.tsr = false;
+                args.look.sky.cmaa2 = false;
+            }
+            "cmaa2" => {
+                args.look.sky.taa = false;
+                args.look.sky.tsr = false;
+                args.look.sky.cmaa2 = true;
             }
             "tsr" => {
                 if s.features.preset.is_some() || !cli_has_any(raw, &["--quality"]) {
                     args.look.sky.taa = true;
                     args.look.sky.tsr = true;
+                    args.look.sky.cmaa2 = false;
                 }
             }
             "taa" => {
                 if s.features.preset.is_some()
                     || (!play_defaults
                         && !cli_has_any(raw, &["--quality"])
-                        && matches!(s.performance.lighting.as_str(), "low" | "medium"))
+                        && s.performance.lighting == "medium")
                 {
                     args.look.sky.taa = true;
                     args.look.sky.tsr = false;
+                    args.look.sky.cmaa2 = false;
                 }
             }
             _ => {}
@@ -535,7 +546,9 @@ pub(crate) fn apply_feature_overrides_with(
                 args.look.sky.cinematic = true;
                 args.look.sky.cine_camera = true;
                 let keep_opt_in = args.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_ANAMORPHIC | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE);
+                    & (eo_render::cine_post::CAM_BIT_ANAMORPHIC
+                        | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE
+                        | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
                 args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
                 if args.look.photo_finish == 0 {
                     args.look.photo_finish = 1;
@@ -600,6 +613,8 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
         let mut sw = crate::quality::Switches::default();
         if sw.take("--quality", Some(s.performance.lighting.as_str())).is_ok() {
             let saved_structures = args.structures;
+            let saved_npc = (args.npc, args.player_dna.clone());
+            let saved_cam_bits = args.look.sky.cam_bits;
             let saved_rt = (
                 args.look.glass_rt,
                 args.look.rt_shadows,
@@ -611,6 +626,8 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
             );
             sw.apply(args);
             args.structures = saved_structures;
+            (args.npc, args.player_dna) = saved_npc;
+            args.look.sky.cam_bits = saved_cam_bits;
             (
                 args.look.glass_rt,
                 args.look.rt_shadows,
@@ -660,6 +677,7 @@ pub(crate) fn apply_live_settings(
             let mut sw = crate::quality::Switches::default();
             if sw.take("--quality", Some(s.performance.lighting.as_str())).is_ok() {
                 let saved_structures = a.structures;
+                let saved_npc = (a.npc, a.player_dna.clone());
                 let saved_sky = a.look.sky;
                 let saved_nature = a.look.nature;
                 let saved_cars = (a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish, a.look.car_lamps, a.look.car_wet);
@@ -674,15 +692,19 @@ pub(crate) fn apply_live_settings(
                 );
                 sw.apply(&mut a);
                 a.structures = saved_structures;
+                (a.npc, a.player_dna) = saved_npc;
                 // Keep live-runtime sky weather and play-mode extras intact when stepping tier.
                 a.look.sky.weather = saved_sky.weather;
                 a.look.sky.volumetric_clouds = saved_sky.volumetric_clouds;
                 a.look.sky.weather_fx = saved_sky.weather_fx;
+                a.look.sky.cloud_sculpt = saved_sky.cloud_sculpt;
+                a.look.sky.spectral_sky = saved_sky.spectral_sky;
                 a.look.sky.cine_camera = saved_sky.cine_camera;
                 a.look.sky.cam_bits = saved_sky.cam_bits;
                 a.look.sky.render_scale = saved_sky.render_scale;
                 a.look.sky.drs_target_fps = saved_sky.drs_target_fps;
                 a.look.sky.drs_min_scale = saved_sky.drs_min_scale;
+                a.look.sky.cmaa2 = saved_sky.cmaa2;
                 a.look.nature = saved_nature;
                 (a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish, a.look.car_lamps, a.look.car_wet) = saved_cars;
                 (
@@ -711,9 +733,7 @@ pub(crate) fn apply_live_settings(
         }
     };
 
-    if !cli_has_any(raw, &["--render-scale", "--taau", "--no-taau", "--no-sky"])
-        && (s.performance.preset_name() == "custom" || !s.features.is_empty())
-    {
+    if !cli_has_any(raw, &["--render-scale", "--taau", "--no-taau", "--ssaa", "--no-ssaa", "--no-sky"]) {
         wanted.look.sky.render_scale = effective_render_scale(s, renderer.look.out_size().1);
     }
 
@@ -901,6 +921,10 @@ impl Flags {
                 "--no-ground-light" => args.look.sky.ground_light = false,
                 "--cloud-fringe" => args.look.sky.cloud_fringe = true,
                 "--no-cloud-fringe" => args.look.sky.cloud_fringe = false,
+                "--cloud-sculpt" => args.look.sky.cloud_sculpt = true,
+                "--no-cloud-sculpt" => args.look.sky.cloud_sculpt = false,
+                "--spectral-sky" => args.look.sky.spectral_sky = true,
+                "--no-spectral-sky" => args.look.sky.spectral_sky = false,
                 "--photo-tonemap" => args.look.photo_tonemap = true,
                 "--no-photo-tonemap" => args.look.photo_tonemap = false,
                 "--hyper-tonemap" => args.look.hyper_tonemap = true,
@@ -908,11 +932,13 @@ impl Flags {
                 "--lawn-mix" | "--no-lawn-mix" => {}
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
+                "--clump-sward" | "--no-clump-sward" => args.look.clump_sward = s == "--clump-sward",
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
                 "--corridor-grass" | "--no-corridor-grass" => {}
                 "--vlog-street-assets" | "--no-vlog-street-assets" => {}
                 "--street-props-4k" | "--no-street-props-4k" => {}
                 "--frontage-paths" | "--no-frontage-paths" => {}
+                "--real-switchbacks" | "--no-real-switchbacks" => {}
                 "--optics-pbr" | "--no-optics-pbr" => {}
                 "--volumetric-clouds" => args.look.sky.volumetric_clouds = true,
                 "--no-volumetric-clouds" => args.look.sky.volumetric_clouds = false,
@@ -934,6 +960,8 @@ impl Flags {
                 "--no-camera-hue" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_HUE,
                 "--anamorphic-lens" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
                 "--no-anamorphic-lens" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+                "--adapt-glare" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
+                "--no-adapt-glare" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
                 "--shade-exposure" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
                 "--no-shade-exposure" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
                 "--car-finish" => args.look.car_finish = 1,
@@ -1087,6 +1115,9 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let window_sunlight = start.window_sunlight && wanted.window_sunlight;
     let street_pbr = start.street_pbr && wanted.street_pbr;
     let tsr = start.sky.tsr && wanted.sky.tsr;
+    let cmaa2 = wanted.sky.cmaa2;
+    let aniso_16x = start.aniso_16x;
+    let procedural_aa = start.procedural_aa && wanted.procedural_aa;
     let taa_polish = start.sky.taa_polish && wanted.sky.taa_polish;
     let rcas = start.sky.rcas && wanted.sky.rcas;
     let auto_exposure_v2 = start.sky.auto_exposure_v2 && wanted.sky.auto_exposure_v2;
@@ -1096,10 +1127,15 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     let motion_vectors = start.sky.motion_vectors && wanted.sky.motion_vectors;
     let photo_tonemap = start.photo_tonemap && wanted.photo_tonemap;
     let hyper_tonemap = start.hyper_tonemap && wanted.hyper_tonemap;
-    let drs_target_fps = if start.sky.drs_target_fps > 0.0 { wanted.sky.drs_target_fps } else { 0.0 };
+    let drs_compiled = (start.sky.drs_target_fps > 0.0 || (start.sky.tsr && start.sky.taa)) && start.sky.taa;
+    let drs_target_fps = if drs_compiled { wanted.sky.drs_target_fps } else { 0.0 };
     let drs_min_scale = wanted.sky.drs_min_scale.clamp(0.5, 1.0);
-    let render_scale = if start.sky.render_scale < 0.999 || start.sky.taa_polish || start.sky.tsr || start.sky.drs_target_fps > 0.0 {
-        wanted.sky.render_scale.clamp(0.5, 1.0)
+    let ssaa_compiled = start.sky.render_scale > 1.001 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.cmaa2;
+    let taau_compiled = start.sky.render_scale < 0.999 || start.sky.taa_polish || (start.sky.tsr && start.sky.taa) || start.sky.drs_target_fps > 0.0 || start.sky.cmaa2;
+    let render_scale = if wanted.sky.render_scale > 1.001 {
+        if ssaa_compiled { wanted.sky.render_scale.clamp(1.0, 2.0) } else { 1.0 }
+    } else if wanted.sky.render_scale < 0.999 {
+        if taau_compiled { wanted.sky.render_scale.clamp(0.5, 1.0) } else { 1.0 }
     } else {
         1.0
     };
@@ -1113,6 +1149,9 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.window_sunlight = window_sunlight;
     out.street_pbr = street_pbr;
     out.sky.tsr = tsr;
+    out.sky.cmaa2 = cmaa2;
+    out.aniso_16x = aniso_16x;
+    out.procedural_aa = procedural_aa;
     out.sky.taa_polish = taa_polish;
     out.sky.rcas = rcas;
     out.sky.auto_exposure_v2 = auto_exposure_v2;
@@ -1295,6 +1334,7 @@ pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     eo_props::vlog_street_props::set_from_args(&flags.raw);
     eo_assets::street_props_4k::set_from_args(&flags.raw);
     eo_render::front_yard::set_frontage_paths_from_args(&flags.raw);
+    eo_street::options::set_real_switchbacks_from_args(&flags.raw);
     match flags.mode.clone() {
         Mode::Window => window::run(&flags, process_start),
         Mode::Capture(list) => capture(&flags.args, &list, process_start),
@@ -2471,6 +2511,7 @@ mod window {
             let sf = eo_render::look::shader_features();
             snap.tsr_compiled = sf.tsr;
             snap.drs_compiled = sf.drs;
+            snap.ssaa_compiled = sf.ssaa;
             ui.set_startup_snapshot(snap);
             crate::devlog::apply_stored_setting(&mut ui);
             self.last_time_pref = (ui.settings.features.time_of_day, ui.settings.features.live_sf_time);
@@ -2863,15 +2904,24 @@ mod tests {
             assert_eq!(a.quality, q);
             assert!(same(&a, &args(&["--ui", "--quality", q.name()], None)), "{q:?}");
         }
-        // each preset: its tier, and Low's "Sun shadows" off as `--no-shadows`.
+        // each preset: its tier, its render scale when < 1.0, its AA override over CLI `medium`,
+        // and Low's "Sun shadows" off as `--no-shadows`.
         for p in eo_ui::settings::presets() {
             let mut s = Settings::default();
             s.performance.apply_preset(p.key);
-            let mut want = vec!["--ui", "--quality", p.fields.lighting.as_str()];
+            let mut want: Vec<String> = vec!["--ui".into(), "--quality".into(), p.fields.lighting.clone()];
             if p.fields.shadows == "off" {
-                want.push("--no-shadows");
+                want.push("--no-shadows".into());
             }
-            assert!(same(&args(&["--ui"], Some(&s)), &args(&want, None)), "{}", p.key);
+            if (p.fields.resolution_scale - 1.0).abs() > 1e-4 {
+                want.push("--render-scale".into());
+                want.push(format!("{:.2}", p.fields.resolution_scale));
+            }
+            if p.fields.lighting == "medium" && p.fields.antialiasing == "tsr" {
+                want.push("--tsr".into());
+            }
+            let refs: Vec<&str> = want.iter().map(String::as_str).collect();
+            assert!(same(&args(&["--ui"], Some(&s)), &args(&refs, None)), "{}", p.key);
         }
         let off = args(&["--ui"], Some(&stored("medium", "off", "off")));
         assert!(!off.look.shadows);
@@ -2939,11 +2989,11 @@ mod tests {
         assert_eq!((l.grime, l.street_life, l.sky.shop_light), (m.grime, 0, 0));
         assert_eq!(m.grime, 1);
         assert_eq!((g.far_shadows, g.ambient_volume, g.probe_grid, g.ground_bounce), (0, 0, 0, false));
-        // started at hyper, medium chosen: medium's frame but for what is placed at start; the attached go off.
+        // started at hyper, medium chosen: medium's frame but for what is placed/created at start; the attached go off.
         let l = live_look(&h, &m);
-        assert_eq!((l.grime, l.street_life, l.sky.shop_light), (2, 2, 2));
+        assert_eq!((l.grime, l.street_life, l.sky.shop_light, l.aniso_16x), (2, 2, 2, true));
         let mut rest = l;
-        (rest.grime, rest.street_life, rest.sky.shop_light) = (m.grime, m.street_life, m.sky.shop_light);
+        (rest.grime, rest.street_life, rest.sky.shop_light, rest.aniso_16x) = (m.grime, m.street_life, m.sky.shop_light, m.aniso_16x);
         assert_eq!(dbg(&rest), dbg(&m));
         // started at high, Hyper real chosen: the attached keep the level they were attached at
         // (the probe grid is hyper's alone, stage T2: not attached at high, it stays off).
@@ -3096,12 +3146,55 @@ mod tests {
         // Explicit CLI `--no-tsr` & `--no-dynamic-res` beat stored Settings.
         let cli_off = args(&["--ui", "--no-tsr", "--no-dynamic-res"], Some(&aa));
         assert!(!cli_off.look.sky.tsr && cli_off.look.sky.drs_target_fps == 0.0);
-        // `live_look` toggles TSR live when started on `high` and DRS live when started with `--dynamic-res`.
+        // `live_look` toggles TSR and DRS live when started on `high` (TSR pre-compiles DRS) while keeping `medium` compiled-out.
         assert!(!live_look(&hi, &aa_taa.look).sky.tsr && live_look(&hi, &aa_taa.look).sky.taa);
-        assert!(live_look(&hi, &aa_tsr_drs.look).sky.tsr && live_look(&hi, &aa_tsr_drs.look).sky.drs_target_fps == 0.0);
+        assert!(live_look(&hi, &aa_tsr_drs.look).sky.tsr && (live_look(&hi, &aa_tsr_drs.look).sky.drs_target_fps - 90.0).abs() < 1e-6);
+        assert_eq!(live_look(&med, &aa_tsr_drs.look).sky.drs_target_fps, 0.0, "medium does not pre-compile DRS");
         let drs_start = args(&["--ui", "--quality", "high", "--dynamic-res", "60"], None).look;
         assert!((live_look(&drs_start, &aa_tsr_drs.look).sky.drs_target_fps - 90.0).abs() < 1e-6);
         assert_eq!(live_look(&drs_start, &hi).sky.drs_target_fps, 0.0);
+
+        // Built-in `low` (65%) and `medium` (85%) UI presets must actually apply their Render Scale and TSR at startup!
+        let mut low_preset = Settings::default();
+        low_preset.performance.apply_preset("low");
+        let low_args = args(&["--ui"], Some(&low_preset));
+        assert!((low_args.look.sky.render_scale - 0.65).abs() < 1e-4, "Low preset must apply 65% scale, got {}", low_args.look.sky.render_scale);
+        assert!(low_args.look.sky.tsr && low_args.look.sky.taa, "Low preset must use TSR");
+        let mut med_preset = Settings::default();
+        med_preset.performance.apply_preset("medium");
+        let med_preset_args = args(&["--ui"], Some(&med_preset));
+        assert!((med_preset_args.look.sky.render_scale - 0.85).abs() < 1e-4, "Medium preset must apply 85% scale, got {}", med_preset_args.look.sky.render_scale);
+        assert!(med_preset_args.look.sky.tsr && med_preset_args.look.sky.taa, "Medium UI preset must use TSR");
+
+        // CMAA2 + sub-100% spatial render scale works both at startup and live without clamping back to 1.0.
+        let mut cmaa_lo = Settings::default();
+        cmaa_lo.performance.lighting = "high".into();
+        cmaa_lo.features.preset = Some("custom".into());
+        cmaa_lo.performance.antialiasing = "cmaa2".into();
+        cmaa_lo.performance.resolution_scale = 0.75;
+        let cmaa_lo_args = args(&["--ui"], Some(&cmaa_lo));
+        assert!(cmaa_lo_args.look.sky.cmaa2 && !cmaa_lo_args.look.sky.taa && (cmaa_lo_args.look.sky.render_scale - 0.75).abs() < 1e-4);
+        assert!((live_look(&cmaa_lo_args.look, &cmaa_lo_args.look).sky.render_scale - 0.75).abs() < 1e-4);
+
+        // Settings Anti-Aliasing `cmaa2` and SSAA Render Scale > 100% wire cleanly with CLI precedence & live_look rules.
+        let mut cmaa_s = Settings::default();
+        cmaa_s.performance.lighting = "high".into();
+        cmaa_s.features.preset = Some("custom".into());
+        cmaa_s.performance.antialiasing = "cmaa2".into();
+        cmaa_s.performance.resolution_scale = 1.5;
+        let cmaa_args = args(&["--ui"], Some(&cmaa_s));
+        assert!(!cmaa_args.look.sky.taa && !cmaa_args.look.sky.tsr && cmaa_args.look.sky.cmaa2);
+        assert!((cmaa_args.look.sky.render_scale - 1.5).abs() < 1e-6);
+        assert!((effective_render_scale(&cmaa_s, 1080) - 1.5).abs() < 1e-6);
+        // Explicit CLI `--no-cmaa2` and `--no-ssaa` beat stored Settings.
+        let cli_override = args(&["--ui", "--no-cmaa2", "--no-ssaa"], Some(&cmaa_s));
+        assert!(!cli_override.look.sky.cmaa2 && (cli_override.look.sky.render_scale - 1.0).abs() < 1e-6);
+        // `live_look`: CMAA2 is ALWAYS live (even when started on `medium`); SSAA > 1.0 is live on `high` / `--cmaa2` / `--ssaa` startups, clamped to 1.0 on `medium`.
+        let live_med_cmaa = live_look(&med, &cmaa_args.look);
+        assert!(live_med_cmaa.sky.cmaa2 && !live_med_cmaa.sky.taa && !live_med_cmaa.sky.tsr);
+        assert!((live_med_cmaa.sky.render_scale - 1.0).abs() < 1e-6, "SSAA stays 1.0 when started on medium");
+        let live_hi_cmaa = live_look(&hi, &cmaa_args.look);
+        assert!(live_hi_cmaa.sky.cmaa2 && (live_hi_cmaa.sky.render_scale - 1.5).abs() < 1e-6);
     }
 
     /// (`--stable-car-shadows`) on by default in `--ui`; `--no-stable-car-shadows` restores off.

@@ -751,7 +751,17 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     if (s <= 0.0) {
         return vec3<f32>(0.0);
     }
-    let sc = skyu.vp * vec4<f32>(skyu.atmo.xyz, 0.0);
+    let spec_sky_flare = (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 32u) != 0u;
+    var sun_dir = skyu.atmo.xyz;
+    if (spec_sky_flare) {
+        // Align flare core & diffraction starburst sub-pixel to the Bennett-refracted solar disc.
+        let el_t = asin(clamp(sun_dir.y, -1.0, 1.0)) * 57.29578;
+        let refr = 1.0 / tan((max(el_t, -1.5) + 7.31 / (max(el_t, -1.5) + 4.4)) * 0.0174533) / 60.0;
+        let el_s = (el_t + refr) * 0.0174533;
+        let sh = max(length(sun_dir.xz), 1e-6);
+        sun_dir = vec3<f32>(sun_dir.x / sh * cos(el_s), sin(el_s), sun_dir.z / sh * cos(el_s));
+    }
+    let sc = skyu.vp * vec4<f32>(sun_dir, 0.0);
     if (sc.w <= 1e-6) {
         return vec3<f32>(0.0);
     }
@@ -769,6 +779,44 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     var out = (mix(col, vec3<f32>(1.0), 0.3 * core) * (1.2 * core) + col * (0.55 * skirt)) * cine.cam4.z;
     // the starburst: subtle three-blade diffraction rays, kept compact.
     let ss = smoothstep(CAM_FLARE_EV.x + 1.5, CAM_FLARE_EV.y + 1.0, le);
+    if (spec_sky_flare) {
+        // (`--spectral-sky`) Radiant character/street-level solar glare, backlit building-edge
+        // light wrap, and fine aperture diffraction starburst + delicate ciliary shimmer, strictly
+        // driven by unobstructed `sun_e` (auto-zeroes smoothly behind skyscrapers and thick clouds).
+        let hi_fl = smoothstep(0.05, 0.26, look.sun.y);
+        let blaze_core = pow(1.0 + (r / 11.5) * (r / 11.5), -1.55);
+        let inner_wrap = 1.0 / (1.0 + (r / 38.0) * (r / 38.0));
+        let wide_wrap = 1.0 / (1.0 + (r / 145.0) * (r / 145.0));
+        let wrap_col = mix(col, vec3<f32>(1.0, 0.99, 0.96), 0.42 * hi_fl);
+        out = (
+            mix(wrap_col, vec3<f32>(1.0), 0.65 * blaze_core) * (2.6 * blaze_core)
+            + wrap_col * (0.72 * inner_wrap + 0.22 * wide_wrap * (0.45 + 0.55 * hi_fl))
+        ) * cine.cam4.z;
+        let ss_spec = smoothstep(CAM_FLARE_EV.x + 0.7, CAM_FLARE_EV.y + 0.2, le);
+        var star_maj = 0.0;
+        var star_min = 0.0;
+        for (var k = 0; k < 3; k = k + 1) {
+            let ang = 0.29 + f32(k) * 1.0471976;
+            let across = abs(dot(d, vec2<f32>(-sin(ang), cos(ang)))) / px;
+            let w_m = 1.35 + 0.011 * r;
+            star_maj = star_maj + exp(-(across * across) / (w_m * w_m));
+            let ang2 = ang + 0.5235988;
+            let across2 = abs(dot(d, vec2<f32>(-sin(ang2), cos(ang2)))) / px;
+            let w_n = 1.15 + 0.014 * r;
+            star_min = star_min + exp(-(across2 * across2) / (w_n * w_n));
+        }
+        let len_s = mix(155.0, 265.0, hi_fl) * (0.55 + 0.45 * ss_spec);
+        let fall_maj = pow(1.0 + r / 18.0, -1.42) * (1.0 - smoothstep(0.28 * len_s, len_s, r));
+        let fall_min = pow(1.0 + r / 14.0, -1.68) * (1.0 - smoothstep(0.22 * len_s, 0.72 * len_s, r));
+        // Subtle wavelength shift along the diffraction ray tips (pure white core -> warm gold edge).
+        let ray_col = mix(vec3<f32>(1.0), col * vec3<f32>(1.06, 0.98, 0.88), smoothstep(14.0, 120.0, r));
+        let star_s = (star_maj * fall_maj * 1.35 + star_min * fall_min * 0.48) * (0.45 + 0.55 * hi_fl) * ss_spec;
+        // Delicate ciliary corona micro-spokes (subtle radial sunlit shimmer around the blazing disc).
+        let phi = atan2(d.y, d.x);
+        let cil = 0.5 + 0.5 * sin(phi * 18.0 + 0.4) * cos(phi * 11.0 - 0.9);
+        let cil_env = smoothstep(6.0, 18.0, r) * (1.0 - smoothstep(42.0, 118.0, r)) * pow(1.0 + r / 20.0, -1.35);
+        out = out + ray_col * star_s + wrap_col * (cil * cil_env * 0.34 * hi_fl * ss_spec);
+    } else {
 // sf:ANAMORPHIC_FLARE+
     // sun_e measures the unobstructed fraction of the solar disc in HDR.
     out += anamorphic_streak(d / px, mix(270.0, 930.0, ss), col, 1.1 * ss);
@@ -784,6 +832,7 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     let fall = pow(1.0 + r / 6.0, -1.8) * (1.0 - smoothstep(0.3 * len, len, r));
     out = out + col * (star * fall * 0.65 * ss);
 // sf:end
+    }
     // coated-prime ghosts kept very faint so artificial colored hexagon rings do not clutter the view.
     let axis = vec2<f32>(0.5) - suv;
     let rot = vec2<f32>(cos(0.2618), sin(0.2618));
@@ -1227,6 +1276,10 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             let g_anam = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
             xo = xo + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
         }
+        if (SF_CAM_ADAPT_GLARE) {
+            let g_glare = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
+            xo = xo + cam_adapt_glare(pos, pos / dims, dims, e0 * g_glare) * (wbg * vig);
+        }
         if (SF_SENSOR_NOISE) {
             // (`--sensor-noise`) the sensor records the light the lens forms, with its noise.
             xo = cam_sensor_noise(xo, pos, u32(max(look.post2.w, 0.0)) % 4096u, e0 * cam_state.gain);
@@ -1278,6 +1331,11 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         if (SF_CAM_ANAMORPHIC) {
             let g_anam = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
             x = x + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
+        }
+        // (`--adapt-glare`, post-TAA scene-linear HDR pre-tonemap) transient dark-to-light eye-adaptation glare.
+        if (SF_CAM_ADAPT_GLARE) {
+            let g_glare = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
+            x = x + cam_adapt_glare(pos, pos / dims, dims, e0 * g_glare) * (wbg * vig);
         }
         if (SF_CINEMATIC_SHADERS || SF_GAME_CINEMATIC) {
 // sf:PALACE_LAGOON+

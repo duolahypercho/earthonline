@@ -676,7 +676,7 @@ var<private> sky_headlamp_pavement_n: vec3<f32>;
 // sf:SOURCE_LIGHTING+
 var<private> sky_street_pool: vec4f;
 // sf:end
-// sf:RESTIR_DI+
+// sf:PT_RESTIR_DI+
 var<private> rtg_di_active: bool = false;
 var<private> sky_restir_direct_scale: f32 = 1.0;
 // sf:end
@@ -729,10 +729,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
 // sf:GARAGE_LIGHTS+
     var gl_deck = 0.0; // (`--garage-lights`) the deck fill's light here (the most of its pieces')
 // sf:end
-// sf:RESTIR_DI+
+// sf:PT_RESTIR_DI+
     let di_loop_count = select(count, 0u, sky_restir_direct_scale <= 0.001);
     for (var k = 0u; k < di_loop_count; k = k + 1u) {
-// sf:RESTIR_DI-
+// sf:PT_RESTIR_DI-
     for (var k = 0u; k < count; k = k + 1u) {
 // sf:end
         let li = sky_lights[sky_clusters[base + k]];
@@ -1411,8 +1411,8 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         out = out + int_out;
     }
 // sf:end
-// sf:RESTIR_DI+
-    // Cross-fade direct clustered local lights smoothly to 0 inside ReSTIR DI's coverage
+// sf:PT_RESTIR_DI+
+    // Cross-fade direct clustered local lights smoothly to 0 inside PT ReSTIR DI's coverage
     // (140..200 m) without writing an extra G-buffer MRT (`GSlot::L`), while keeping
     // garage deck fills and wet-asphalt `sky_cine_streaks` ribbons 100% intact.
     out = out * sky_restir_direct_scale;

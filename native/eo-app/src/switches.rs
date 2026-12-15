@@ -420,6 +420,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--frontage-paths", "--no-frontage-paths", C::PlayGlobals, L::Query, false, true, "eo-render front_yard::frontage_paths (eo-render front_yard, eo-render kit)", "4K CC0 masonry/stone residential entry paths, beveled path curbing, recessed storefront entry vestibules, and narrow between-building side passages")
         .probe(|a, r| pg(a, crate::play::PlayGlobals::frontage_paths).or(Some(eo_render::front_yard::frontage_paths_last_given(r).unwrap_or(false))))
         .calls(&["front_yard::set_frontage_paths(", "front_yard::frontage_paths("]),
+    row("--real-switchbacks", "--no-real-switchbacks", C::PlayGlobals, L::Query, false, true, "eo-street options::real_switchbacks (eo-street streetscape_adapter, eo-render street_pbr, eo-props switchback_plants)", "localized 1:1 curve-aligned 4K brick switchbacks, light-grey curved retaining walls, flanking brick stairs, and terraced gardens activated strictly on switchback tiles")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::real_switchbacks).or(Some(eo_street::options::real_switchbacks_last_given(r).unwrap_or(false))))
+        .calls(&["options::set_real_switchbacks(", "options::real_switchbacks("]),
     // (`--no-turf` is this row's group because eo-render lawn_blades.rs `enabled` reads it too)
     row("", "--no-lawn-blades", C::CommandLine, L::Leaves, true, true, "eo-render lawn_blades::enabled", "the near 3D lawn blades (drawn only with --turf)")
         .group("--no-turf"),
@@ -429,6 +432,8 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["set_lawn_mask_threads(", "lawn_mask_threads("]),
     row("--turf-sward", "--no-turf-sward", C::Args, L::Leaves, false, false, "eo-render look turf_sward (turf_sward.wgsl, lawn_blades_sward.rs)", "the mapped lawns as a mown sward (opt-in in every mode)")
         .probe(|a, _| Some(a.look.turf_sward)),
+    row("--clump-sward", "--no-clump-sward", C::Args, L::Query, false, true, "eo-render look clump_sward (clump_sward.wgsl, lawn_blades_clump_draw.wgsl, draw.wgsl cs_apply_ground, cc0.wgsl cc0_clump_sward_apply, yards.wgsl)", "global 4K patchy park/yard turf PBR, 1:1 3D multi-species blades, traveling 2D wind, live trampling, and olive-cypress foliage harmony (on in --play and --play-look; off on default medium)")
+        .probe(|a, _| Some(a.look.clump_sward)),
     row("", "--no-sward-park-map", C::CommandLine, L::Leaves, true, true, "eo-landmarks park_verge_life::sward_park_map (with --turf-sward; ground_cover.rs sward_lawn_at, eo-render lawn_blades.rs tufts_beside_sward, groundcover.rs init_lawn)", "with --turf-sward, Golden Gate Park's surveyed open lawn on the sward (in place of the park's lawn mats) and today's tufts on the grass the sward leaves")
         .calls(&["set_turf_sward(", "sward_park_map(", "sward_lawn_at(", "tufts_beside_sward("]),
     row("--canopy-light", "--no-canopy-light", C::Args, L::Leaves, false, false, "eo-render canopy.rs (ShaderFeatures::canopy_light)", "the trees' crowns over the ground in the occlusion pass (opt-in in every mode)")
@@ -906,6 +911,7 @@ mod tests {
         vlog_street_assets: bool,
         street_props_4k: bool,
         frontage_paths: bool,
+        real_switchbacks: bool,
         tree_impostors: [bool; 2],
         survey_models: [bool; 7],
         impostor_bake: [bool; 3],
@@ -927,6 +933,7 @@ mod tests {
                 vlog_street_assets: eo_props::vlog_street_props::enabled(),
                 street_props_4k: eo_assets::street_props_4k::enabled(),
                 frontage_paths: eo_render::front_yard::frontage_paths(),
+                real_switchbacks: eo_street::options::real_switchbacks(),
                 tree_impostors: [ti::requested(), ti::shadows()],
                 survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
@@ -960,6 +967,7 @@ mod tests {
             eo_props::vlog_street_props::set_enabled(self.vlog_street_assets);
             eo_assets::street_props_4k::set_enabled(self.street_props_4k);
             eo_render::front_yard::set_frontage_paths(self.frontage_paths);
+            eo_street::options::set_real_switchbacks(self.real_switchbacks);
             ti::set_enabled(self.tree_impostors[0]);
             ti::set_shadows(self.tree_impostors[1]);
             sm::set_natural_leaves(self.survey_models[0]);

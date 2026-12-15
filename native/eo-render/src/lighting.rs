@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 34;
+pub const QUERIES_PER_FRAME: u32 = 38;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -46,14 +46,18 @@ pub const Q_CINE_CAMERA: u32 = 22;
 pub const Q_DOF: u32 = 24;
 /// Per-pixel camera & object motion blur (`motion_blur`, `--motion-blur`).
 pub const Q_MOTION_BLUR: u32 = 26;
+/// Pure-WGSL compute CMAA2 spatial anti-aliasing (`cmaa2`, `--cmaa2`).
+pub const Q_CMAA2: u32 = 28;
+/// Half-resolution ReSTIR DI / MegaLights stochastic many-light shadowing (`restir_di`, `--restir-di`).
+pub const Q_RESTIR_DI: u32 = 30;
 /// Spatial Hash Radiance Cache update & resolve (`rt_sharc`, `--sharc` / `--realtime-pt`).
-pub const Q_RT_SHARC: u32 = 28;
-/// ReSTIR DI direct local-light resampling (`rt_restir_di`, `--restir-di` / `--realtime-pt`).
-pub const Q_RT_RESTIR_DI: u32 = 30;
-/// Pre-composite moving-agent velocity pass (`sky.encode_pre_velocity`, `--path-trace` / `--restir-di`).
-pub const Q_RT_PRE_VEL: u32 = 32;
+pub const Q_RT_SHARC: u32 = 32;
+/// Path-traced full-BRDF ReSTIR DI direct local-light resampling (`rt_restir_di`, `--pt-restir-di` / `--realtime-pt`).
+pub const Q_RT_RESTIR_DI: u32 = 34;
+/// Pre-composite moving-agent velocity pass (`sky.encode_pre_velocity`, `--path-trace` / `--pt-restir-di`).
+pub const Q_RT_PRE_VEL: u32 = 36;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 17] = [
+pub const PASSES: [(&str, u32); 19] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -68,6 +72,8 @@ pub const PASSES: [(&str, u32); 17] = [
     ("cine_camera", Q_CINE_CAMERA),
     ("dof", Q_DOF),
     ("motion_blur", Q_MOTION_BLUR),
+    ("cmaa2", Q_CMAA2),
+    ("restir_di", Q_RESTIR_DI),
     ("rt_sharc", Q_RT_SHARC),
     ("rt_restir_di", Q_RT_RESTIR_DI),
     ("rt_pre_vel", Q_RT_PRE_VEL),

@@ -176,21 +176,15 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
     let hd_layer = hero_hd_layer(in.hero_aux);
 
     let l_key = look.key_dir.xyz;
-    let vis_key = hero_sun_vis(world, ng);
-    let e_key = look.key.xyz * vis_key; // no sun in shadow (the 22 % floor lit shaded fuzz)
-    let ind_irr = hero_indirect_irradiance(world, ng);
-
-    // Backlit forward-scatter & soft diffuse wrap common to fine volumetric fibers
-    let back_tt = pow(clamp(dot(v, -l_key), 0.0, 1.0), 2.4);
-    let wrap_key = 0.28 + 0.72 * clamp(dot(ng, l_key) * 0.5 + 0.5, 0.0, 1.0);
-
+    // Evaluate `iv_eval`, shadow PCF, and indirect irradiance STRICTLY AFTER all geometry/fade/
+    // rim/fiber/strand discards so the 85-95% discarded shell fragments pay zero lighting cost!
     var lit = vec3<f32>(0.0);
     var alpha = 0.0;
+    var iv = iv_empty();
 
     if (peach_w >= cloth_w) {
         // ---- Ultra-Fine Sunlit Grazing Vellus Peach-Fuzz ONLY (strictly shadow-gated, ZERO ear stencils!) ----
         let face_fade = 1.0 - smoothstep(2.0, 4.0, dist);
-        let back_gate = smoothstep(0.22, 0.65, dot(v, -l_key));
         let rim = pow(1.0 - nv, 3.0);
         if (face_fade <= 0.01 || rim < 0.04) {
             discard;
@@ -202,28 +196,53 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
         if (fiber < 0.02) {
             discard;
         }
+        let back_gate = smoothstep(0.22, 0.65, dot(v, -l_key));
+        let pre_alpha = fiber * rim * peach_w * face_fade * (1.0 - shell_t * 0.38) * mix(0.16, 0.22, back_gate);
+        if (pre_alpha < 0.008) {
+            discard;
+        }
+        let key_day = smoothstep(0.08, 0.45, lk_luma(look.key.xyz));
+        if (key_day <= 0.01) {
+            discard;
+        }
+        iv = hero_eval_iv(world);
+        let vis_key = hero_sun_vis_iv(world, ng, dist, iv);
+        let sun_vis_w = smoothstep(0.06, 0.42, vis_key) * key_day;
+        if (sun_vis_w <= 0.01) {
+            discard;
+        }
+        alpha = clamp(pre_alpha * sun_vis_w, 0.0, 0.78);
+        if (alpha < 0.008) {
+            discard;
+        }
         var skin_tone = vec3<f32>(0.62, 0.44, 0.35);
         if ((HF_HD_HEAD || HF_HUMAN_DNA) && (vflags & HERO_VF_HD_UV) != 0u && hd_layer < textureNumLayers(h_hd_albedo) && textureDimensions(h_hd_albedo).x > 1u) {
             skin_tone = textureSampleGrad(h_hd_albedo, h_samp_clamp, uv, i32(hd_layer), duvx, duvy).rgb;
         }
         let fuzz_col = mix(skin_tone, vec3<f32>(1.0, 0.88, 0.72), 0.72);
         let root_ao = mix(0.64, 1.0, shell_t) * mix(0.76, 1.0, fur.b);
-        // Translucent vellus peach-fuzz is ONLY visible when catching direct sunlight (zero dark
-        // premultiplied-alpha silhouette arc over sunlit neck/background behind a shadowed jawline!).
-        let sun_vis_w = smoothstep(0.06, 0.42, vis_key) * smoothstep(0.08, 0.45, lk_luma(look.key.xyz));
-        if (sun_vis_w <= 0.01) {
-            discard;
-        }
+        let back_tt = pow(clamp(dot(v, -l_key), 0.0, 1.0), 2.4);
+        let wrap_key = 0.28 + 0.72 * clamp(dot(ng, l_key) * 0.5 + 0.5, 0.0, 1.0);
         let e_vellus = look.key.xyz * vis_key;
+        let ind_irr = hero_indirect_irradiance_iv(world, ng, dist, iv);
         let sun_halo = 0.34 * wrap_key + back_tt * mix(1.25, 2.20, back_gate);
         lit = (e_vellus * sun_halo + ind_irr * 0.44) * (fuzz_col / HERO_PI) * root_ao;
-        alpha = fiber * rim * peach_w * face_fade * sun_vis_w * (1.0 - shell_t * 0.38) * mix(0.16, 0.22, back_gate);
     } else {
         // ---- Cloth: Delicate 3D Fuzzy Wool / Tweed / Knit Sweater Halo (+ subtle close-up cotton lint) ----
         let is_wool_knit = wool_w >= fine_w;
         let c_w = select(fine_w, wool_w, is_wool_knit);
         let cloth_fade = select(1.0 - smoothstep(1.5, 3.1, dist), 1.0 - smoothstep(4.2, 7.2, dist), is_wool_knit) * c_w;
         if (cloth_fade <= 0.01) {
+            discard;
+        }
+
+        let slot = hero_slot(in.hero_aux);
+        let inst = h_instances[slot];
+        let is_dna = HF_HUMAN_DNA && (inst.rig_info.w & HERO_IFLAG_HUMAN_DNA) != 0u;
+        let rim = pow(1.0 - nv, select(select(2.6, 1.85, is_wool_knit), 2.6, is_dna));
+        let angle_w = select(select(rim * 0.20, 0.14 + 0.86 * rim, is_wool_knit), rim * 0.55, is_dna);
+        let max_a = angle_w * cloth_fade * mix(0.42, 0.20, shell_t);
+        if (max_a < 0.008) {
             discard;
         }
 
@@ -243,11 +262,6 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
             base_col = alb.rgb;
         }
 
-        let slot = hero_slot(in.hero_aux);
-        let inst = h_instances[slot];
-        let is_dna = HF_HUMAN_DNA && (inst.rig_info.w & HERO_IFLAG_HUMAN_DNA) != 0u;
-        let sm_enc = hero_sm_enclosure(world);
-
         // Calibrated to `fur-fiber-shells.png`'s 128x128 strand density:
         // on Unified DNA chunky knits use micro-fine `w_scale = 32.0` + rim-only silhouette so
         // garments NEVER show giant leopard-spot polka dots!
@@ -258,11 +272,19 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
         let strand_h = fur.r * mix(0.74, 1.05, fur.g);
         let w_cut = select(0.36 + shell_t * 0.56, 0.24 + shell_t * 0.68, is_wool_knit);
         let strand = smoothstep(w_cut - 0.06, w_cut + 0.08, strand_h);
-        if (strand < 0.02) {
+        alpha = clamp(strand * max_a, 0.0, 0.78);
+        if (strand < 0.02 || alpha < 0.008) {
             discard;
         }
 
-        let rim = pow(1.0 - nv, select(select(2.6, 1.85, is_wool_knit), 2.6, is_dna));
+        iv = hero_eval_iv(world);
+        let sm_enc = hero_sm_enclosure_iv(world, iv);
+        let vis_key = hero_sun_vis_iv(world, ng, dist, iv);
+        let e_key = look.key.xyz * vis_key;
+        let ind_irr = hero_indirect_irradiance_iv(world, ng, dist, iv);
+        let back_tt = pow(clamp(dot(v, -l_key), 0.0, 1.0), 2.4);
+        let wrap_key = 0.28 + 0.72 * clamp(dot(ng, l_key) * 0.5 + 0.5, 0.0, 1.0);
+
         let root_ao = mix(0.48, 1.0, shell_t * 0.65 + 0.35) * mix(0.72, 1.0, fur.b);
         let fiber_col = mix(base_col, min(base_col * 1.24 + vec3<f32>(0.045), vec3<f32>(0.93)), shell_t * 0.48);
         let rim_lit = e_key * (wrap_key + 0.85 * back_tt * (0.35 + 0.65 * rim)) * (1.0 - sm_enc * 0.90);
@@ -284,17 +306,10 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
             let rad = select(rad_raw, rad_raw * (4.0 / max(rl, 1e-4)), rl > 4.0);
             lit = lit + rad * wl * (fiber_col / HERO_PI) * root_ao;
         }
-
-        let angle_w = select(select(rim * 0.20, 0.14 + 0.86 * rim, is_wool_knit), rim * 0.55, is_dna);
-        alpha = strand * angle_w * cloth_fade * mix(0.42, 0.20, shell_t);
     }
 
-    alpha = clamp(alpha, 0.0, 0.78);
-    if (alpha < 0.008) {
-        discard;
-    }
     let lit_safe = min(select(vec3<f32>(0.0), max(lit, vec3<f32>(0.0)), all(lit == lit)), vec3<f32>(12.0));
-    let final_rgb = hero_apply_fog(world, lit_safe);
+    let final_rgb = hero_apply_fog_iv(world, lit_safe, iv);
     // Premultiplied alpha output matching PREMULTIPLIED_ALPHA_BLENDING
     return vec4<f32>(final_rgb * alpha, alpha);
 }

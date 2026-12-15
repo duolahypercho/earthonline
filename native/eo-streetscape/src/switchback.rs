@@ -1575,15 +1575,29 @@ pub fn build_switchback_layout(
             })
             .collect();
 
-        // Build local Z-envelope clipped strictly clear of overlapping other roads and ONLY
-        // adjacent buildings within this switchback's tight bbox (never buffering the whole tile!).
+        // Build local Z-envelope clipped strictly clear of overlapping other roads, cross-street
+        // sidewalks (`cross_env_walk_buf`, preserving continuous concrete sidewalks at Hyde &
+        // Leavenworth corners while letting `outer_rim_polygon` join the cross-street roadway
+        // flush), and adjacent buildings within this switchback's tight bbox.
         let raw_envelope = build_local_envelope_from_rim(&outer_rim_polygon, &smoothed_centerline);
         let ebb = bbox(&raw_envelope);
-        let mut env_clips: Vec<Vec<P2>> = other_road_polys
-            .iter()
-            .filter(|&&(mn, mx, _)| bboxes_overlap(ebb, (mn, mx), cfg.flank_width_m + 1.0))
-            .map(|&(_, _, rp)| rp.to_vec())
-            .collect();
+        let cross_env_walk_buf = cfg.flank_width_m.clamp(1.20, 2.00);
+        let mut env_clips: Vec<Vec<P2>> = Vec::new();
+        for &(mn, mx, rp) in &other_road_polys {
+            if !bboxes_overlap(ebb, (mn, mx), cfg.flank_width_m + 2.5) || rp.len() < 3 {
+                continue;
+            }
+            let off = poly_offset_round(rp, cross_env_walk_buf, 0.25);
+            if off.is_empty() {
+                env_clips.push(rp.to_vec());
+            } else {
+                for sh in off {
+                    if sh.outer.len() >= 3 {
+                        env_clips.push(sh.outer);
+                    }
+                }
+            }
+        }
         let bldg_pad = cfg.flank_width_m + 1.5;
         for b in &source.buildings {
             if b.len() < 3 || !bboxes_overlap(ebb, bbox(b), bldg_pad) {
@@ -1598,7 +1612,7 @@ pub fn build_switchback_layout(
                 }
             }
         }
-        let envelope_polygon = if env_clips.is_empty() {
+        let env_clipped = if env_clips.is_empty() {
             raw_envelope
         } else {
             poly_difference(&raw_envelope, &env_clips)
@@ -1607,6 +1621,11 @@ pub fn build_switchback_layout(
                 .map(|s| s.outer)
                 .unwrap_or_else(|| outer_rim_polygon.clone())
         };
+        let envelope_polygon = poly_union(&[env_clipped, outer_rim_polygon.clone()])
+            .into_iter()
+            .max_by(|a, b| polygon_area(&a.outer).total_cmp(&polygon_area(&b.outer)))
+            .map(|s| s.outer)
+            .unwrap_or_else(|| outer_rim_polygon.clone());
 
         // Precompute station-coherent `s` & mouth-blended `curb_top_y` around both
         // `carriageway_polygon` and `outer_rim_polygon` so `CurbTop`, `RetainingWall`,
@@ -2141,17 +2160,20 @@ fn build_outer_flank_corridors(
 
     let nom_total_w = flank_width_m + 2.0 * cheek_w;
     let min_total_w = (min_clear_w * 0.78).max(0.95) + 2.0 * cheek_w;
-    let cross_walk_clear = flank_width_m.clamp(1.20, 2.05);
+    let cross_walk_clear = flank_width_m.clamp(1.20, 2.00);
+    let cross_walk_protect = (cross_walk_clear + 1.65).max(3.55);
     let walk_slope_cap_m = heights.curb_height_m * 10.0;
 
-    // Expand cross-street carriageways by `cross_walk_clear` so `flank_clip_polygon` never
-    // removes cross-street sidewalks at Hyde/Leavenworth/Montclair or any side street worldwide.
+    // Expand cross-street carriageways by full sidewalk width (`cross_walk_protect`) so
+    // `flank_clip_polygon` never carves chunks out of cross-street concrete sidewalks at
+    // Hyde/Leavenworth/Montclair or any side street worldwide, letting flank stair landings
+    // meet continuous cross-street sidewalks flush with zero grass moat.
     let mut other_road_walk_zones: Vec<Vec<P2>> = Vec::with_capacity(other_roads.len());
     for rp in other_roads {
         if rp.len() < 3 {
             continue;
         }
-        let off = poly_offset_round(rp, cross_walk_clear + 0.15, 0.25);
+        let off = poly_offset_round(rp, cross_walk_protect, 0.25);
         if off.is_empty() {
             other_road_walk_zones.push(rp.clone());
         } else {
@@ -2437,12 +2459,13 @@ fn build_outer_flank_corridors(
                 widths_m.push((d_out[idx] - d_in[idx]).max(0.85));
 
                 // Steep hillside flank-clip strip extending from the inner edge across the stairway
-                // out to the building frontage (capped at +7.5 m behind the outer cheek-wall).
+                // out to the building frontage (capped at +3.4 m behind the outer cheek-wall so
+                // wide vacant corner lots never lose cross-street sidewalks).
                 let d_clip_in = (d_in[idx] - 0.15).max(d_rim[idx]);
                 let d_clip_out = if d_bldg[idx].is_finite() {
-                    (d_bldg[idx] + 0.40).min(d_out[idx] + 7.5).max(d_out[idx] + 0.35)
+                    (d_bldg[idx] + 0.40).min(d_out[idx] + 3.4).max(d_out[idx] + 0.35)
                 } else {
-                    d_out[idx] + 7.5
+                    d_out[idx] + 3.4
                 };
                 clip_in_2d.push(add(add(p_start, scale(axis_u, t_k)), scale(axis_v, s_sign * d_clip_in)));
                 clip_out_2d.push(add(add(p_start, scale(axis_u, t_k)), scale(axis_v, s_sign * d_clip_out)));

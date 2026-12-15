@@ -122,7 +122,9 @@ fn tsr_and_drs_default_off_and_medium_shader_text_unchanged() {
         false,
         false,
     );
-    assert!(tsr_on.tsr && tsr_on.taau && !tsr_on.drs);
+    // TSR pre-compiles `drs` so toggling Dynamic Resolution live in Settings works without restart
+    // (`drs_active()` remains false with 0 ms overhead while `drs_target_fps == 0.0`).
+    assert!(tsr_on.tsr && tsr_on.taau && tsr_on.drs);
 
     let tsr_no_taa = ShaderFeatures::of(
         &LookOptions { sky: SkyOptions { tsr: true, taa: false, ..SkyOptions::default() }, ..LookOptions::default() },

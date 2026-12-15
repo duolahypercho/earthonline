@@ -54,6 +54,9 @@ struct SsssParams {
     // x = depth_falloff_m (default 0.018 m), y = normal_power (default 4.0),
     // z = spec_guard_strength (default 1.0), w = sss_mix (default 1.0)
     bilateral: vec4<f32>,
+    // Conservative screen-space bounding rect of active close-up SSSS heroes (pixels, padded):
+    // x = min_x, y = min_y, z = max_x, w = max_y
+    rect: vec4<f32>,
 };
 
 fn ssss_oct_decode(e: vec2<f32>) -> vec3<f32> {
@@ -128,8 +131,10 @@ fn ssss_h_cs(
     workgroupBarrier();
 
     let dims = vec2<i32>(i32(ssss_p.screen.x), i32(ssss_p.screen.y));
-    let px = vec2<i32>(gid.xy);
-    let in_bounds = px.x < dims.x && px.y < dims.y;
+    let r_min = vec2<i32>(i32(ssss_p.rect.x), i32(ssss_p.rect.y));
+    let r_max = vec2<i32>(i32(ssss_p.rect.z), i32(ssss_p.rect.w));
+    let px = r_min + vec2<i32>(gid.xy);
+    let in_bounds = px.x < r_max.x && px.y < r_max.y && px.x < dims.x && px.y < dims.y;
     var mask_c = vec4<f32>(0.0);
     if (in_bounds) {
         mask_c = textureLoad(ssss_mask, px, 0);
@@ -207,8 +212,15 @@ struct SsssVertOut {
 
 @vertex
 fn ssss_v_vs(@builtin(vertex_index) vi: u32) -> SsssVertOut {
-    let x = select(-1.0, 3.0, vi == 1u);
-    let y = select(-1.0, 3.0, vi == 2u);
+    // Bounded 2-triangle quad tightly covering `[rect.xy .. rect.zw]` in pixel space.
+    let x0 = ssss_p.rect.x * ssss_p.screen.z * 2.0 - 1.0;
+    let x1 = ssss_p.rect.z * ssss_p.screen.z * 2.0 - 1.0;
+    let y0 = 1.0 - ssss_p.rect.y * ssss_p.screen.w * 2.0;
+    let y1 = 1.0 - ssss_p.rect.w * ssss_p.screen.w * 2.0;
+    let right = vi == 1u || vi == 2u || vi == 4u;
+    let bottom = vi == 2u || vi == 4u || vi == 5u;
+    let x = select(x0, x1, right);
+    let y = select(y0, y1, bottom);
     var out: SsssVertOut;
     out.clip = vec4<f32>(x, y, 0.0, 1.0);
     return out;

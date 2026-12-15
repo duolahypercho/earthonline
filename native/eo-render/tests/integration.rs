@@ -10,6 +10,7 @@ mod cine_wet;
 mod cinematic_post;
 mod city_classes;
 mod clouds;
+mod cmaa2_ssaa;
 mod cluster_cook_city;
 mod cluster_gameplay;
 mod count_cuts;

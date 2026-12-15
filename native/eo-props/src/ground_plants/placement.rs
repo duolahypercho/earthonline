@@ -788,7 +788,9 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                         _ => lat - off,
                     };
                     let (x, z, f) = at(e, ss, side * u);
-                    if crate::embarcadero_props::in_ferry_plaza_exclusion(x, z) {
+                    if crate::embarcadero_props::in_ferry_plaza_exclusion(x, z)
+                        || crate::market_street_props::in_market_hardscape_exclusion(x, z)
+                    {
                         continue;
                     }
                     if basins.iter().any(|bs| in_basin(bs, x, z, 0.05)) || w.street.buildings.contains(x, z) {
@@ -848,7 +850,10 @@ fn verge_clump(x: f64, z: f64, period: f64) -> f64 {
 /// Whether `(x, z)` lies on unpaved verge soil (never hardscape paving, inside a building,
 /// or on the paved Ferry Building plaza / Embarcadero promenade apron).
 fn is_verge_soil(w: &PropsWorld, x: f64, z: f64) -> bool {
-    if w.street.buildings.contains(x, z) || crate::embarcadero_props::in_ferry_plaza_exclusion(x, z) {
+    if w.street.buildings.contains(x, z)
+        || crate::embarcadero_props::in_ferry_plaza_exclusion(x, z)
+        || crate::market_street_props::in_market_hardscape_exclusion(x, z)
+    {
         return false;
     }
     match w.street.paved_layer_at(x, z) {

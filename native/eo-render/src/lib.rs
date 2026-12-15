@@ -92,9 +92,11 @@ pub mod photo; // the photographic finish's post pass (`--photo-finish`, stage W
 pub mod photo_mode; // photo mode: depth of field and its finish
 pub mod cine_post; // the cinematic look's post pass (`--look cinematic`, stage L1)
 pub mod anamorphic; // (`--anamorphic-lens`) cylindrical-element anamorphic lens optics (post-TAA, pre-tonemap)
+pub mod adapt_glare; // (`--adapt-glare`) transient dark-to-light eye-adaptation glare (post-TAA, pre-tonemap)
 pub mod optics_pbr; // (`--optics-pbr`) roughness-first PBR, reflection purity, contact grounding & 4K micro-detail
 pub mod dof; // subtle real-time gameplay depth of field (`--dof`, Pillar 5)
 pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, Pillar 5)
+pub use look::cmaa2; // pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`)
 pub mod props; // props
 pub mod props_lib; // props
 pub mod props_lib2;
@@ -123,6 +125,7 @@ pub mod cluster_draw;
 pub mod light_samples;
 pub mod cluster_geometry;
 pub mod radiance_cache; // cascaded world-space multi-bounce DDGI radiance cache (`--radiance-cache`)
+pub mod restir_di; // ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di`)
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_dynamic_lights; // dynamic moving-vehicle headlights & taillights for RTGI/DDGI (`--rt-dynamic-lights`)
 pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
@@ -833,6 +836,13 @@ struct ClassPipelines {
     street_near: Option<wgpu::RenderPipeline>,
 }
 
+struct RestirState {
+    pass: restir_di::RestirDi,
+    device: wgpu::Device,
+    prev_vp: [[f32; 4]; 4],
+    frame_idx: u32,
+}
+
 pub struct Renderer {
     pub object_count: u32,
     /// Objects of one copy (the real table) when multiplied.
@@ -1030,6 +1040,7 @@ pub struct Renderer {
     rt_scene: Option<rt_scene::RtScene>,
     radiance_cache: Option<radiance_cache::RadianceCache>,
     rc_frame: std::sync::atomic::AtomicU32,
+    restir_di: Option<std::sync::Mutex<RestirState>>,
     rt_composite: Option<rt_composite::RtComposite>,
     rt_gi: Option<rt_gi::RtGi>,
     rt_reflect: Option<rt_reflect::RtReflect>,
@@ -1061,6 +1072,8 @@ pub struct Renderer {
     pub dof: Option<dof::DofPass>,
     /// Pillar 5 per-pixel camera & object motion blur (`--motion-blur`; `None` when compiled out for 0 VRAM on `medium`).
     pub motion_blur: Option<motion_blur::MotionBlurPass>,
+    /// Pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`; lazy-initialized on first live use for 0 VRAM when off).
+    pub cmaa2: std::sync::OnceLock<cmaa2::Cmaa2Pass>,
     /// (`--dynamic-res`) Closed-loop dynamic resolution controller (zero allocations on scale changes).
     drs: std::sync::Mutex<drs::DrsController>,
 }
@@ -1476,15 +1489,16 @@ impl Renderer {
         // (`--rt-gi`) the arena is the acceleration structures' input too, with the pass only.
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) the traced passes: a device with ray queries and a
         // single-sample target without the debug ids (the city's opaque pass writes their G-buffer).
-        let rt_gi_or_rc = rt_features.rt_gi || rt_features.radiance_cache;
+        let rt_restir_on = rt_features.restir_di && !rt_features.pt_restir_di;
+        let rt_gi_or_rc = rt_features.rt_gi || rt_features.radiance_cache || rt_restir_on;
         let rt_refl_on = (rt_features.rt_reflect || rt_features.glass_rt) && !rt_features.pt_specular;
         let rt_shad_on = rt_features.rt_shadows;
-        let rt_gi_flag = rt_features.rt_gi || rt_features.path_trace || rt_features.restir_di;
-        let rt_refl_flag = rt_refl_on || rt_features.path_trace || rt_features.restir_di;
-        // Compact 4 B/px `GSlot::A` + `GSlot::B` for standalone `--radiance-cache` AND `--path-trace` / `--realtime-pt`
-        // (keeps `--realtime-pt` strictly at 40 B/px across 7 attachments, identical to `--play-look`).
+        let rt_gi_flag = rt_features.rt_gi || rt_features.path_trace || rt_features.pt_restir_di;
+        let rt_refl_flag = rt_refl_on || rt_features.path_trace || rt_features.pt_restir_di;
+        // Compact 4 B/px `GSlot::A` + `GSlot::B` for standalone `--radiance-cache` / `--restir-di`
+        // AND `--path-trace` / `--realtime-pt` (keeps `--realtime-pt` strictly at 40 B/px across 7 attachments).
         let compact_ab = rt_composite::compact_diffuse_gbuf(rt_gi_flag, rt_refl_flag, rt_features);
-        let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.path_trace || rt_features.restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
+        let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.path_trace || rt_features.pt_restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
         let blas_input = if rt_live { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertex_buf = buffer("vertices", vb_bytes, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
         ctx.queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(init.vertices));
@@ -1854,9 +1868,9 @@ impl Renderer {
                 write_mask: if blend { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
             };
             let targets_ids = [Some(color.clone()), Some(ids)];
-            // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--restir-di`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`) the traced passes' G-buffer beside the colour (rt_composite.rs `use_wgsl`).
+            // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--pt-restir-di`, `--restir-di`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`) the traced passes' G-buffer beside the colour (rt_composite.rs `use_wgsl`).
             let targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
-                .chain(rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.restir_di).into_iter().map(|(_, format)| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
+                .chain(rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
                 .collect();
             let targets = [Some(color)];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1916,8 +1930,9 @@ impl Renderer {
                 },
                 Some(look_gpu.sky.cloud_refl_view()),
             );
-            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache || rt_features.restir_di || rt_features.sharc || rt_features.path_trace, look_gpu.options.rt_local_lights);
-            s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights, dyn_lights_on);
+            let rt_local_on = look_gpu.options.rt_local_lights || rt_restir_on || rt_features.pt_restir_di;
+            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache || rt_restir_on || rt_features.pt_restir_di || rt_features.sharc || rt_features.path_trace, rt_local_on);
+            s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), rt_local_on, dyn_lights_on);
             s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
             if rt_shad_on {
                 // Every-frame dynamic TLAS rebuild so primary RT shadows track rolling wheels and walking feet with zero lag.
@@ -2251,6 +2266,16 @@ impl Renderer {
             eprintln!("radiance-cache: on ({:.1} MB, {:?})", rc.target_bytes() as f64 / 1e6, rc.config);
             rc
         });
+        let restir_di = rt_scene.as_ref().filter(|_| rt_restir_on && ctx.ray_query).map(|s| {
+            let r = restir_di::RestirDi::new(d, 1, 1, s, look_gpu.main_bind_group_layout());
+            eprintln!("restir-di: on (half-res stochastic many-light shadowing)");
+            std::sync::Mutex::new(RestirState {
+                pass: r,
+                device: d.clone(),
+                prev_vp: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                frame_idx: 0,
+            })
+        });
         let rc_bgl = radiance_cache.as_ref().map(|rc| rc.sample_bind_group_layout());
         let rt_sharc = rt_scene.as_ref().filter(|_| rt_features.sharc).map(|s| {
             let sh = rt_sharc::RtSharc::new(d, &ctx.queue, s);
@@ -2259,7 +2284,7 @@ impl Renderer {
             sh
         });
         let sharc_bgl = rt_sharc.as_ref().map(|sh| sh.sample_bind_group_layout());
-        let rt_restir_di = rt_scene.as_ref().filter(|_| rt_features.restir_di).map(|s| {
+        let rt_restir_di = rt_scene.as_ref().filter(|_| rt_features.pt_restir_di).map(|s| {
             let di = rt_restir_di::RtRestirDi::new(d, &ctx.queue, s, rt_features.pt_reference);
             eprintln!("rt-restir-di: on ({:?})", di.config);
             di
@@ -2271,8 +2296,8 @@ impl Renderer {
                 look_gpu.look_buffer(),
                 Some(look_gpu.interior_volumes_buffer()),
                 rc_bgl,
-                rt_features.rt_gi || rt_features.path_trace || rt_features.restir_di,
-                rt_refl_on || rt_features.path_trace || rt_features.restir_di,
+                rt_features.rt_gi || rt_features.path_trace || rt_features.pt_restir_di,
+                rt_refl_on || rt_features.path_trace || rt_features.pt_restir_di,
                 rt_shad_on,
             )
         });
@@ -2457,6 +2482,7 @@ impl Renderer {
             rt_scene,
             radiance_cache,
             rc_frame: std::sync::atomic::AtomicU32::new(0),
+            restir_di,
             rt_composite,
             rt_gi,
             rt_reflect,
@@ -2472,6 +2498,7 @@ impl Renderer {
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
             dof: look::shader_features().dof.then(|| dof::DofPass::new(&ctx.device)),
             motion_blur: look::shader_features().motion_blur.then(|| motion_blur::MotionBlurPass::new(&ctx.device)),
+            cmaa2: std::sync::OnceLock::new(),
             drs: std::sync::Mutex::new(drs::DrsController::new(drs::DrsConfig::default())),
         })
     }
@@ -2496,6 +2523,11 @@ impl Renderer {
     /// Bytes allocated by Pillar 5 per-pixel Motion Blur (`0` when compiled out / off).
     pub fn motion_blur_bytes(&self) -> u64 {
         self.motion_blur.as_ref().map_or(0, |m| m.bytes())
+    }
+
+    /// Bytes allocated by CMAA2 spatial anti-aliasing (`0` until enabled).
+    pub fn cmaa2_bytes(&self) -> u64 {
+        self.cmaa2.get().map_or(0, |c| c.bytes())
     }
 
     /// Configure the closed-loop Dynamic Resolution Scaling (`--dynamic-res`) controller.
@@ -2586,6 +2618,11 @@ impl Renderer {
     /// (`--radiance-cache`) The 3-cascade toroidal world-space DDGI radiance cache, when active.
     pub fn radiance_cache(&self) -> Option<&radiance_cache::RadianceCache> {
         self.radiance_cache.as_ref()
+    }
+
+    /// (`--restir-di`) Whether the half-resolution ReSTIR DI stochastic many-light shadowing pass is active.
+    pub fn restir_di_active(&self) -> bool {
+        self.restir_di.is_some()
     }
 
     /// (`--rt-gi`) The diffuse light's pass, when it runs.
@@ -2900,9 +2937,10 @@ impl Renderer {
     }
 
     /// Provide per-frame dynamic fluid impulses (wading player feet/shoes, floating boat hulls,
-    /// moving vehicle tires) to the unified liquid solver.
+    /// moving vehicle tires) to the unified liquid solver and near-field grass parting.
     pub fn set_liquid_impulses(&self, impulses: &[liquid::LiquidImpulse]) {
         self.liquid.set_impulses(impulses);
+        self.groundcover.set_bend_impulses(impulses);
     }
 
     /// each LOD group's far cell (`hlod_bake::NO_CELL`: none), written once.
@@ -3558,6 +3596,7 @@ impl Renderer {
         if let Some(a) = self.agents.get() {
             a.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
         }
+        self.groundcover.bind_lawn_cc0(&self.look.device, &b.mat, &self.cc0.sampler);
     }
 
     /// the runtime switches (`facade::RUN_*`).
@@ -3862,6 +3901,17 @@ impl Renderer {
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();
         self.photo_mode.update(queue, cam, out_size, self.look.post_bloom(), self.look.sky.drawn_exposure().unwrap_or(1.0));
+        // Pure-WGSL compute CMAA2 spatial anti-aliasing (lazy-initialized on first live use).
+        if self.look.cmaa2_active() {
+            let pass = self.cmaa2.get_or_init(|| cmaa2::Cmaa2Pass::new(&self.look.device));
+            pass.update(
+                queue,
+                out_size,
+                cmaa2::Cmaa2Params { enabled: true, exposure: self.look.current_exposure(), ..Default::default() },
+            );
+        } else if let Some(pass) = self.cmaa2.get() {
+            pass.update(queue, out_size, cmaa2::Cmaa2Params { enabled: false, ..Default::default() });
+        }
         // Pillar 5 subtle real-time gameplay DoF & per-pixel Motion Blur (suppressed while Photo Mode is active;
         // also suppressed inside moving finished lift cars so static-world reprojection never smears the cab, and
         // when standing right in front of an open lift doorway so half-res near-DoF never blurs the doorway frame).
@@ -3894,7 +3944,9 @@ impl Renderer {
         let uploaded = self.frame_upload_bytes.swap(0, std::sync::atomic::Ordering::Relaxed);
         let fx = self.facade_flags.load(std::sync::atomic::Ordering::Relaxed);
         // (and none on a frame that draws a tile of the far sun shadow map, lighting)
-        if fx & facade::RUN_PROBE_DEFER != 0 && (self.look.encoded_shadow_mask() & 0b110 != 0 || uploaded >= PROBE_DEFER_UPLOAD_BYTES || self.far_shadow.draws_this_frame()) {
+        let defer_probes = fx & facade::RUN_PROBE_DEFER != 0
+            && (self.look.encoded_shadow_mask() & 0b110 != 0 || uploaded >= PROBE_DEFER_UPLOAD_BYTES || self.far_shadow.draws_this_frame());
+        if defer_probes {
             if self.look.options.lighting.smooth_time {
                 // the hour moving: never more than PROBE_DEFER_MAX frames in a row.
                 self.probe.defer_this_frame_within(smooth_time::PROBE_DEFER_MAX);
@@ -3903,6 +3955,12 @@ impl Renderer {
             }
             // the probe grid's face by the same rules (lighting; nothing to move while it is off).
             self.probe_grid.defer(self.look.options.lighting.smooth_time.then_some(smooth_time::PROBE_DEFER_MAX));
+        }
+        // Defer hero-probe re-captures on heavy cascade/probe frames (cold start is never deferred).
+        if let Some(hp) = &self.hero_probe
+            && (defer_probes || self.probe.job().is_some() || self.probe_grid.draws_this_frame())
+        {
+            hp.defer_this_frame();
         }
         if self.bounded {
             self.plan_bounds(queue, cam, occlusion, ring_margin);
@@ -4335,7 +4393,7 @@ impl Renderer {
         if rt_eligible {
             if let Some(scene) = &self.rt_scene {
                 scene.sync_interior_scale(&self.look); // (`--interior-pbr`) the practicals at the hour (nothing without them)
-                scene.set_local_lights_enabled(self.look.options.rt_local_lights); // (`--rt-local-lights` / `--no-rt-local-lights`)
+                scene.set_local_lights_enabled(self.look.options.rt_local_lights || self.restir_di.is_some()); // (`--rt-local-lights` / `--no-rt-local-lights`, always on with `--restir-di`)
                 if let Some(w) = self.water.get() {
                     let wind_rough = w.plan().map(|p| (p.state.bay.u10 as f32 / 14.0).clamp(0.12, 1.0)).unwrap_or(0.35);
                     scene.sync_water(self.water_active(), self.water_clock() as f32, wind_rough);
@@ -4825,6 +4883,37 @@ impl Renderer {
             if crate::look::shader_features().glass_reproject {
                 glass_reproject = gb(rt_composite::GSlot::N).zip(glass_view.clone());
             }
+            let restir_view = self.restir_di.as_ref().and_then(|rdi_m| {
+                let (vp, eye, _, _) = self.look.current_camera()?;
+                let (gb_a, gb_b, gb_n) = (gb(rt_composite::GSlot::A)?, gb(rt_composite::GSlot::B)?, gb(rt_composite::GSlot::N)?);
+                let mut st = rdi_m.lock().unwrap();
+                let cur_vp = vp.to_cols_array_2d();
+                let prev_vp = st.prev_vp;
+                let frame_idx = st.frame_idx;
+                st.frame_idx = frame_idx.wrapping_add(1);
+                let dev = st.device.clone();
+                st.pass.encode(
+                    &dev,
+                    &self.queue,
+                    enc,
+                    scene,
+                    scene.bind_group(),
+                    active_depth,
+                    &gb_a,
+                    &gb_b,
+                    &gb_n,
+                    cur_vp,
+                    prev_vp,
+                    eye.to_array(),
+                    frame_idx,
+                    lts,
+                );
+                st.prev_vp = cur_vp;
+                Some(st.pass.view().clone())
+            });
+            if restir_view.is_none() {
+                lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
+            }
             match (&self.rt_path_trace, &pt) {
                 (Some(p), Some(pt_opt)) => {
                     let pt_in = pt_opt.as_ref().map(|o| p.composite_input(&o.gi.0, &o.gi.1));
@@ -4833,9 +4922,9 @@ impl Renderer {
                             refl_in = Some(p.specular_composite_input(sr, sz));
                         }
                     }
-                    comp.encode_path_trace_full(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, scene.interior_box_gpu(), lts);
+                    comp.encode_path_trace_full(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
                 }
-                _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, scene.interior_box_gpu(), lts),
+                _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
             }
             if let Some(m) = samples {
                 m.capture(enc, "composite", &hdr);
@@ -4851,6 +4940,7 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_SHADOW, "rt-shadow (off)");
+            lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_COMPOSITE, "rt-composite (off)");
             lighting::empty_span(enc, lts, lighting::Q_CITY_REST, "city rest (in the city pass)");
         }
@@ -5029,7 +5119,17 @@ impl Renderer {
             }
         }
         let resolved_fallback = self.look.resolved_view();
-        // Pillar 5 subtle gameplay DoF (after wire overlay, before Motion Blur & bloom).
+        // Pure-WGSL compute CMAA2 spatial anti-aliasing (after post-resolve wires, before DoF, Motion Blur & bloom).
+        if self.look.cmaa2_active() {
+            let src = cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr);
+            let pass = self.cmaa2.get_or_init(|| cmaa2::Cmaa2Pass::new(&self.look.device));
+            if let Some(out) = pass.encode(enc, src, out_size, lts.map(|(q, b)| (q, b + lighting::Q_CMAA2))) {
+                cur_hdr = Some(out);
+            }
+        } else {
+            lighting::empty_span(enc, lts, lighting::Q_CMAA2, "cmaa2 (off)");
+        }
+        // Pillar 5 subtle gameplay DoF (after wire overlay & CMAA2, before Motion Blur & bloom).
         if let Some(dof) = &self.dof {
             let src = cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr);
             if let Some(out) = dof.encode(enc, src, depth, &self.look.sky.uniform, out_size, lts) {

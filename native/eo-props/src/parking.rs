@@ -777,6 +777,15 @@ fn plan_kerbs_inner(w: &PropsWorld, ei: usize, key: &str, ctx: &mut PlanCtx, mut
                 }
                 continue;
             }
+            if w.street.switchbacks_active()
+                && (w.street.streetscape_in_switchback_envelope_at(x, z, 2.2)
+                    || w.street.streetscape_in_stairway_at(x, z, 1.5))
+            {
+                if !is_empty {
+                    ctx.reject("stall-in-switchback");
+                }
+                continue;
+            }
             let sid = stall_id(key, side, guard);
             let y = w.street.paved_at(x, z).unwrap_or_else(|| w.ground(x, z));
             if let Some(legal) = legal_out.as_deref_mut() {
