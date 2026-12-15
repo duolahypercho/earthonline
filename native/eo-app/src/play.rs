@@ -933,6 +933,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--hyper-tonemap" => a.look.hyper_tonemap = true,
             "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
+            "--natural-grade" | "--no-natural-grade" => a.look.natural_grade = s == "--natural-grade",
+            "--scene-tonemap" | "--no-scene-tonemap" => a.look.scene_tonemap = s == "--scene-tonemap",
             "--weather" => {
                 let v = val()?;
                 a.look.sky.weather = match v.as_str() {

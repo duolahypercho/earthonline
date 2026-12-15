@@ -132,8 +132,5 @@ fn uw_inland_light(i: UwView, ray: vec3f, pixel_cone: f32, hit: f32,
     let light = uw_inland_transport(water, ed, boundary, ray.y, path, max(depth, 0.));
     let radiance = max(uw_finite3(light, ed * water.horizon), vec3f(0.));
     let shown = (radiance * (1. - film) + foot * ed / WG_PI) * i.exposure;
-    if look.tone2.z > 0.5 && !finish_blender_camera() {
-        return finish_camera(shown, i.clip);
-    }
-    return finish_color(shown, i.clip, dims);
+    return uw_display(shown, i.clip, dims);
 }

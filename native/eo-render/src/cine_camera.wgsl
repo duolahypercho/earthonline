@@ -609,6 +609,16 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 }
             }
             corr = clamp(raw, -meter_limit, lift_limit);
+// sf:SCENE_TONEMAP+
+            // The unweighted 99th percentile excludes isolated glints.
+            // Limit the cut at night so bright windows leave the street legible.
+            if (!SF_ONE_CAMERA && total2 > 0.0) {
+                let excess = max(wa_range[1] + corr, 0.0);
+                let cut_ev = excess * excess / (1.0 + excess * excess);
+                let limit = mix(0.125, 0.85, smoothstep(-0.15, 0.04, look.sun.y));
+                corr = max(-meter_limit, corr - cut_ev * limit);
+            }
+// sf:end
             held_t = max(clamp(raw0, -cut_limit, lift_limit) - corr, 0.0);
         }
         let target_ev = ev_hour + corr;

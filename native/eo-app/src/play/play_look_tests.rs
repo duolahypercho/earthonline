@@ -34,6 +34,58 @@ fn main_parse(flags: &[&str]) -> Args {
 }
 
 #[test]
+fn scene_tonemap_matches_play_captures_and_respects_the_camera_switches() {
+    let active = |a: &Args| eo_render::look::ShaderFeatures::of(&a.look, false, false, false).scene_tonemap;
+    for (flags, enabled) in [
+        (&[][..], false),
+        (&["--scene-tonemap"], true),
+        (&["--scene-tonemap", "--no-scene-tonemap"], false),
+        (&["--no-scene-tonemap", "--scene-tonemap"], true),
+        (&["--scene-tonemap", "--no-cine-camera"], false),
+        (&["--scene-tonemap", "--no-hyper-tonemap"], false),
+        (&["--scene-tonemap", "--no-anamorphic"], true),
+    ] {
+        let (a, globals) = play(flags);
+        let capture = main_parse(&[&["--play-look"], flags].concat());
+        assert_same_frame(&a, &globals, &capture, &format!("{flags:?}"));
+        assert_eq!(active(&a), enabled, "{flags:?}");
+    }
+    let (a, globals) = play(&["--natural-grade", "--scene-tonemap", "--no-scene-tonemap"]);
+    let baseline = main_parse(&["--play-look", "--natural-grade"]);
+    assert_same_frame(&a, &globals, &baseline, "restore the requested grade");
+    assert!(!active(&main_parse(&["--quality", "medium", "--scene-tonemap"])));
+    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--scene-tonemap", "--no-scene-tonemap"])).is_ok());
+}
+
+#[test]
+fn natural_grade_is_an_opt_in_for_the_play_camera_and_matched_captures() {
+    use eo_render::look::ShaderFeatures;
+    let active = |a: &Args| ShaderFeatures::of(&a.look, false, false, false).natural_grade;
+    let original = play(&[]).0.look;
+    for (flags, enabled) in [
+        (&[][..], false),
+        (&["--natural-grade"], true),
+        (&["--natural-grade", "--no-natural-grade"], false),
+        (&["--no-natural-grade", "--natural-grade"], true),
+        (&["--natural-grade", "--no-cine-camera"], false),
+        (&["--natural-grade", "--no-hyper-tonemap"], false),
+        (&["--natural-grade", "--no-anamorphic"], true),
+    ] {
+        let (a, globals) = play(flags);
+        let capture = main_parse(&[&["--play-look"], flags].concat());
+        assert_same_frame(&a, &globals, &capture, &format!("{flags:?}"));
+        assert_eq!(active(&a), enabled, "{flags:?}");
+        if flags.last() == Some(&"--no-natural-grade") || flags == ["--natural-grade"] {
+            let mut restored = a.look;
+            restored.natural_grade = false;
+            assert_eq!(format!("{restored:?}"), format!("{original:?}"));
+        }
+    }
+    assert!(!active(&main_parse(&["--quality", "medium", "--natural-grade"])));
+    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--natural-grade", "--no-natural-grade"])).is_ok());
+}
+
+#[test]
 fn anamorphic_matches_between_play_and_captures_and_leaves_camera_flags_alone() {
     let default = play(&[]).0.look;
     let active = |a: &Args| eo_render::look::ShaderFeatures::of(&a.look, false, false, false).anamorphic;

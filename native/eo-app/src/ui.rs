@@ -929,6 +929,8 @@ impl Flags {
                 "--no-photo-tonemap" => args.look.photo_tonemap = false,
                 "--hyper-tonemap" => args.look.hyper_tonemap = true,
                 "--no-hyper-tonemap" => args.look.hyper_tonemap = false,
+                "--natural-grade" | "--no-natural-grade" => args.look.natural_grade = s == "--natural-grade",
+                "--scene-tonemap" | "--no-scene-tonemap" => args.look.scene_tonemap = s == "--scene-tonemap",
                 "--lawn-mix" | "--no-lawn-mix" => {}
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
@@ -1165,6 +1167,8 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.sky.motion_vectors = motion_vectors;
     out.photo_tonemap = photo_tonemap;
     out.hyper_tonemap = hyper_tonemap;
+    out.natural_grade = hyper_tonemap && start.natural_grade;
+    out.scene_tonemap = hyper_tonemap && start.scene_tonemap;
     out.sky.drs_target_fps = drs_target_fps;
     out.sky.drs_min_scale = drs_min_scale;
     out.sky.render_scale = render_scale;
@@ -3046,6 +3050,18 @@ mod tests {
     #[test]
     fn chinatown_switch_parses_in_ui() {
         args(&["--ui", "--no-chinatown"], None);
+    }
+
+    #[test]
+    fn scene_tonemap_in_the_ui_respects_the_last_switch() {
+        assert!(args(&["--ui", "--scene-tonemap"], None).look.scene_tonemap);
+        assert!(!args(&["--ui", "--scene-tonemap", "--no-scene-tonemap"], None).look.scene_tonemap);
+    }
+
+    #[test]
+    fn natural_grade_in_the_ui_respects_the_last_switch() {
+        assert!(args(&["--ui", "--natural-grade"], None).look.natural_grade);
+        assert!(!args(&["--ui", "--natural-grade", "--no-natural-grade"], None).look.natural_grade);
     }
 
     #[test]
