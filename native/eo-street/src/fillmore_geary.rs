@@ -746,6 +746,10 @@ fn ensure_semantics(m: &mut TileMesh) {
             sem.uv = [p[0], p[2]];
             if m.layers[ti] == Layer::Sidewalk {
                 sem.material_id = packed_paving(PavingMaterial::ConcreteBroom);
+            } else if m.layers[ti] == Layer::Ramp {
+                // Preserve the native storefront ramps' warning pads when this
+                // corridor supplies the semantics instead of streetscape_adapter.
+                sem.flags |= sem_flags::TACTILE_DOME | sem_flags::NO_PARK_ZONE;
             }
             m.semantics[idx] = sem;
         }
