@@ -267,14 +267,12 @@ pub fn build(
     let mut red_lane = MeshBuilder::new("stockton-tunnel:red-lane");
     let mut bus_pad = MeshBuilder::new("stockton-tunnel:bus-pad");
     let mut crosswalk = MeshBuilder::new("stockton-tunnel:crosswalk");
-    let mut curb_granite = MeshBuilder::new("stockton-tunnel:curb-granite");
     let mut coping = MeshBuilder::new("stockton-tunnel:coping");
-    let mut tactile = MeshBuilder::new("stockton-tunnel:tactile");
     let mut steel = MeshBuilder::new("stockton-tunnel:steel");
     let mut court = MeshBuilder::new("stockton-tunnel:court");
     let mut emissive = MeshBuilder::new("stockton-tunnel:emissive");
     let mut lights: Vec<LandmarkLight> = Vec::new();
-    let mut walk_faces: Vec<[[f32; 3]; 3]> = Vec::new();
+    let walk_faces: Vec<[[f32; 3]; 3]> = Vec::new();
 
     // Scale surveyed Stockton St corridor coordinates via groundscale.
     let sutter = eo_data::groundscale::plan(SUTTER_STOCKTON_SURVEYED);
@@ -481,94 +479,13 @@ pub fn build(
     }
 
     // -----------------------------------------------------------------------
-    // 2. 22 m Weathered Poured-Concrete Bus Pad (`429 Stockton St`, s = 35.5 .. 57.5 m)
-    //    Strictly flat inside the carriageway (`[u_gutter + 0.05, -1.78]`) at clamped
-    //    carriageway elevation `y_road + 0.016` — ZERO curb-bevel ramp or overlap!
+    // 2. 3D Cast-Iron SF Gutter Storm-Drain Grates & Street Sewer Manholes
+    //    `eo-street` natively draws Stockton St's real asphalt, stop bar, curbs,
+    //    and sidewalks (weathered in-shader via `cc0_decals` world decals), so we
+    //    deliberately avoid floating concrete/curb/tactile sticker quads over the
+    //    street surface and add only genuine 3D cast-iron drainage hardware!
     // -----------------------------------------------------------------------
-    let pad_col = rgb(144, 142, 134);
-    let pad_oil = rgb(118, 115, 108);
-    let joint_col = rgb(58, 60, 64);
-    let pad_u1 = -1.78;
-    let n_slabs = 5usize;
-    let slab_len = (BUS_BULB_S_END + 1.0 - BUS_BULB_S_START) / (n_slabs as f64);
-    for k in 0..n_slabs {
-        let sa = BUS_BULB_S_START + (k as f64) * slab_len;
-        let sb = sa + slab_len - 0.06;
-        let (ug_a, _, yr_a, _) = measure_curb(sa, -1.0);
-        let (ug_b, _, yr_b, _) = measure_curb(sb, -1.0);
-        // Keep bus pad's west edge straight and strictly inside the flat carriageway (never pulling into driveway cuts!)
-        let ua0 = (ug_a + 0.06).clamp(-4.52, -4.15);
-        let ub0 = (ug_b + 0.06).clamp(-4.52, -4.15);
-        let fracs = [
-            (0.00_f64, 0.28, pad_col),
-            (0.28, 0.72, if k == 1 || k == 2 || k == 3 { pad_oil } else { pad_col }),
-            (0.72, 1.00, pad_col),
-        ];
-        for (f0, f1, col) in fracs {
-            let p0 = st_pt(sa, ua0 + (pad_u1 - ua0) * f0);
-            let p1 = st_pt(sa, ua0 + (pad_u1 - ua0) * f1);
-            let p2 = st_pt(sb, ub0 + (pad_u1 - ub0) * f1);
-            let p3 = st_pt(sb, ub0 + (pad_u1 - ub0) * f0);
-            bus_pad.add_quad(
-                [
-                    [p0[0], yr_a + 0.016, p0[1]],
-                    [p3[0], yr_b + 0.016, p3[1]],
-                    [p2[0], yr_b + 0.016, p2[1]],
-                    [p1[0], yr_a + 0.016, p1[1]],
-                ],
-                col,
-                false,
-                false,
-            );
-        }
-        // Dark saw-cut concrete joint strip between slabs
-        let j0 = st_pt(sb, ub0);
-        let j1 = st_pt(sb, pad_u1);
-        let j2 = st_pt(sb + 0.06, pad_u1);
-        let j3 = st_pt(sb + 0.06, ub0);
-        bus_pad.add_quad(
-            [
-                [j0[0], yr_b + 0.018, j0[1]],
-                [j3[0], yr_b + 0.018, j3[1]],
-                [j2[0], yr_b + 0.018, j2[1]],
-                [j1[0], yr_b + 0.018, j1[1]],
-            ],
-            joint_col,
-            false,
-            false,
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // 3. Flush Scuffed Red Towaway Curbs, ADA Tactile Warning Mats & SF Gutter Grates
-    //    Hugs `eo-street`'s real unbroken west & east curb stones via `measure_curb`
-    //    and cleanly skips recessed driveway cuts / curb ramps (ZERO overlapping slabs,
-    //    ZERO floating red blades across driveways!).
-    // -----------------------------------------------------------------------
-    let red_curb_col = rgb(148, 44, 40);
-    let ada_yellow = rgb(216, 174, 34);
-    let (_, ut_sw, _, yw_sw) = measure_curb(8.6, -1.0);
-    let (_, ut_se, _, yw_se) = measure_curb(8.6, 1.0);
-    let (ug_bulb, ut_bulb, _, yw_bulb) = measure_curb(46.0, -1.0);
-    for &(s_c, u_c, ds, du, y_t) in &[
-        (8.6_f64, ut_sw.clamp(-5.25, -4.60) - 0.55, 0.72_f64, 0.38_f64, yw_sw + 0.012),
-        (8.6_f64, ut_se.clamp(4.60, 5.25) + 0.55, 0.72_f64, 0.38_f64, yw_se + 0.012),
-        (46.0_f64, ut_bulb.clamp(-5.15, -4.65) - 0.42, 1.35_f64, 0.28_f64, yw_bulb + 0.012),
-    ] {
-        let p0 = st_pt(s_c - ds, u_c - du);
-        let p1 = st_pt(s_c - ds, u_c + du);
-        let p2 = st_pt(s_c + ds, u_c + du);
-        let p3 = st_pt(s_c + ds, u_c - du);
-        tactile.add_quad(
-            [[p0[0], y_t, p0[1]], [p3[0], y_t, p3[1]], [p2[0], y_t, p2[1]], [p1[0], y_t, p1[1]]],
-            ada_yellow,
-            false,
-            false,
-        );
-    }
-
-    // 3C. 3D Cast-Iron SF Gutter Storm-Drain Grates (strictly inside the flat west gutter pan!)
-    //     & Cast-Iron Street Sewer Manhole Frames along Stockton St!
+    let (ug_bulb, _, _, _) = measure_curb(46.0, -1.0);
     let cast_iron_col = rgb(58, 60, 64);
     let cast_slot_col = rgb(22, 24, 26);
     for &s_grate in &[BUS_BULB_S_START - 0.6, BUS_BULB_S_END + 1.4] {
@@ -592,67 +509,6 @@ pub fn build(
         let my = surface_at(mc[0], mc[1]);
         steel.add_oriented_box([mc[0], my, mc[1]], north, east, -0.38, 0.38, -0.01, 0.020, -0.38, 0.38, cast_iron_col, false);
         steel.add_oriented_box([mc[0], my, mc[1]], north, east, -0.31, 0.31, 0.018, 0.025, -0.31, 0.31, rgb(74, 76, 80), false);
-    }
-
-    // Continuous scuffed red towaway curb paint strictly along UNBROKEN west & east curb stones
-    // (automatically breaks at driveway cuts / depressed aprons where curb height drops or shifts!)
-    for &(side, s_lo, s_hi) in &[
-        (-1.0_f64, BUS_BULB_S_START + 3.0, corridor_len - 5.0),
-        (1.0_f64, 12.0, corridor_len - 5.0),
-    ] {
-        let mut sc = s_lo;
-        while sc < s_hi {
-            let sn = (sc + 2.0).min(s_hi);
-            let (ug_a, ut_a, yr_a, yw_a) = measure_curb(sc, side);
-            let (ug_b, ut_b, yr_b, yw_b) = measure_curb(sn, side);
-            // Only paint real unbroken raised curb stones (`|ut| in [4.35, 5.15]` and step >= 0.07 m);
-            // skip recessed driveway aprons / curb cuts so red paint never cuts across a driveway!
-            let is_real_curb = |ug: f64, ut: f64, yr: f64, yw: f64| -> bool {
-                (yw - yr) >= 0.07 && ut.abs() >= 4.35 && ut.abs() <= 5.15 && (ut - ug).abs() <= 0.45
-            };
-            if is_real_curb(ug_a, ut_a, yr_a, yw_a) && is_real_curb(ug_b, ut_b, yr_b, yw_b) {
-                let u_in_a = ut_a + side * 0.15;
-                let u_in_b = ut_b + side * 0.15;
-                let a_in = st_pt(sc, u_in_a);
-                let a_out = st_pt(sc, ut_a);
-                let b_out = st_pt(sn, ut_b);
-                let b_in = st_pt(sn, u_in_b);
-                let ya_t = yw_a + 0.007;
-                let yb_t = yw_b + 0.007;
-                let ya_r = yr_a + 0.012;
-                let yb_r = yr_b + 0.012;
-                let a_g = st_pt(sc, ug_a);
-                let b_g = st_pt(sn, ug_b);
-                if side < 0.0 {
-                    curb_granite.add_quad(
-                        [[a_in[0], ya_t, a_in[1]], [b_in[0], yb_t, b_in[1]], [b_out[0], yb_t, b_out[1]], [a_out[0], ya_t, a_out[1]]],
-                        red_curb_col,
-                        false,
-                        false,
-                    );
-                    curb_granite.add_quad(
-                        [[a_out[0], ya_t, a_out[1]], [b_out[0], yb_t, b_out[1]], [b_g[0], yb_r, b_g[1]], [a_g[0], ya_r, a_g[1]]],
-                        red_curb_col,
-                        false,
-                        false,
-                    );
-                } else {
-                    curb_granite.add_quad(
-                        [[a_out[0], ya_t, a_out[1]], [b_out[0], yb_t, b_out[1]], [b_in[0], yb_t, b_in[1]], [a_in[0], ya_t, a_in[1]]],
-                        red_curb_col,
-                        false,
-                        false,
-                    );
-                    curb_granite.add_quad(
-                        [[a_g[0], ya_r, a_g[1]], [b_g[0], yb_r, b_g[1]], [b_out[0], yb_t, b_out[1]], [a_out[0], ya_t, a_out[1]]],
-                        red_curb_col,
-                        false,
-                        false,
-                    );
-                }
-            }
-            sc = sn;
-        }
     }
 
     // -----------------------------------------------------------------------
@@ -943,9 +799,7 @@ pub fn build(
     push(red_lane, false, plain_material(0.68, 0.0, "asphalt"));
     push(bus_pad, false, plain_material(0.84, 0.0, "concrete"));
     push(crosswalk, false, plain_material(0.72, 0.0, "asphalt"));
-    push(curb_granite, true, plain_material(0.80, 0.0, "granite"));
     push(coping, true, plain_material(0.76, 0.0, "concrete"));
-    push(tactile, false, plain_material(0.72, 0.0, "asphalt"));
     push(steel, true, plain_material(0.34, 0.86, "facade-metal"));
     push(court, false, plain_material(0.74, 0.0, "asphalt"));
     push(emissive, false, plain_material(0.16, 0.0, "painted-metal"));
@@ -1004,8 +858,8 @@ mod tests {
         );
         set_enabled(None);
 
-        assert_eq!(on.report.structures, 9, "9 substrate-calibrated 4K CC0 PBR batches");
-        assert!(on.report.triangles > 600, "rich corridor civil geometry + BUS ONLY stencils + storm grates + ADA mats");
+        assert_eq!(on.report.structures, 7, "7 substrate-calibrated 4K CC0 PBR batches");
+        assert!(on.report.triangles > 500, "rich corridor civil geometry + BUS ONLY stencils + storm grates");
         assert!(on.report.lights >= 6, "portal L5 + ramp L3 + shelter L4 lights");
         let _ = on.report.walk_faces;
     }
