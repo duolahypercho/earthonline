@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1219,
-  "names": 1991,
+  "features": 1220,
+  "names": 1993,
   "kill_only": 305,
   "opt_in_only": 142,
-  "both_forms": 772,
+  "both_forms": 773,
   "play_look_on": 260,
   "refused": 39,
   "other_program": 14,
@@ -18,7 +18,7 @@
  },
  "by_stream": {
   "AU": 4,
-  "BU": 161,
+  "BU": 162,
   "CA": 59,
   "CH": 45,
   "DA": 2,
@@ -212,6 +212,46 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "adaptive-glass",
+   "on": "--adaptive-glass",
+   "off": "--no-adaptive-glass",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-render/src/rt_reflect.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "6bb32ce2",
+   "parser": {
+    "--adaptive-glass": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-adaptive-glass": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
     }
    },
    "status": []
