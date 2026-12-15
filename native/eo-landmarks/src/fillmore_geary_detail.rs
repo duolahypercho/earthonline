@@ -76,7 +76,7 @@ pub const NO_CACHE_SWITCH: &str = "--no-fillmore-geary-detail-cache";
 
 const CACHE_DIR: &str = "fillmore-geary-detail";
 const CACHE_MAGIC: &[u8; 8] = b"EOFGDT01";
-const CACHE_FORMAT: u32 = 3;
+const CACHE_FORMAT: u32 = 5;
 const SOURCE_SELF: &[u8] = include_bytes!("fillmore_geary_detail.rs");
 
 /// Whether the build-once startup disk cache is enabled (`--no-fillmore-geary-detail-cache` disables reads).
@@ -1019,6 +1019,9 @@ struct Batches {
     planter_soil: MeshArrays,
     courtyard_brick: MeshArrays,
     courtyard_lawn: MeshArrays,
+    parking_asphalt: MeshArrays,
+    sf_sidewalk: MeshArrays,
+    parking_paint: MeshArrays,
     banners_fabric: MeshArrays,
     soffit_lenses: MeshArrays,
     blue_glass_wall: MeshArrays,
@@ -1042,6 +1045,9 @@ impl Batches {
             planter_soil: MeshArrays::new("fillmore-geary:planter-soil:planting"),
             courtyard_brick: MeshArrays::new("fillmore-geary:courtyard-brick:brick"),
             courtyard_lawn: MeshArrays::new("fillmore-geary:webster-courtyard-lawn:grass"),
+            parking_asphalt: MeshArrays::new("fillmore-geary:parking-asphalt:asphalt"),
+            sf_sidewalk: MeshArrays::new("fillmore-geary:sf-sidewalk:concrete"),
+            parking_paint: MeshArrays::new("fillmore-geary:parking-paint:precast"),
             banners_fabric: MeshArrays::new("fillmore-geary:banners-fabric:stucco"),
             soffit_lenses: MeshArrays::new("fillmore-geary:soffit-lenses:precast"),
             blue_glass_wall: MeshArrays::new("fillmore-geary:blue-glass-wall:glass"),
@@ -1089,6 +1095,9 @@ impl Batches {
         push(self.planter_soil, false, false, plain_material(0.92, 0.0, "ground"));
         push(self.courtyard_brick, false, false, plain_material(0.84, 0.0, "sidewalk"));
         push(self.courtyard_lawn, false, false, plain_material(0.88, 0.0, "ground"));
+        push(self.parking_asphalt, false, false, plain_material(0.84, 0.0, "asphalt"));
+        push(self.sf_sidewalk, true, false, plain_material(0.86, 0.0, "sidewalk"));
+        push(self.parking_paint, false, false, plain_material(0.76, 0.0, "sidewalk"));
         push(self.banners_fabric, true, false, plain_material(0.86, 0.0, "fabric"));
         push(self.soffit_lenses, false, false, plain_material(0.24, 0.0, "facade-glass"));
 
@@ -3102,24 +3111,27 @@ fn build_retaining_wall_details(
         let rise = (y_full - y_tr).max(0.0);
         let end_blend = ((rise - 0.08) / 0.32).clamp(0.0, 1.0);
         let mut y_top = (y_slab + 0.005) + (y_full - (y_slab + 0.005)) * end_blend;
-        // Over the final 6 m approaching Fillmore Bridge, smoothly weld wall crown into bridge deck height.
+        // Over the final 5 m approaching Fillmore Bridge, smoothly weld wall cap height flush into
+        // the bridge sidewalk elevation (`deck_y + curb_h`, 0 mm step against the curved bridge apron!).
         let (br_side, br_x) = if sx < 0.0 { (-1.0, p.west_outer_x) } else { (1.0, p.east_outer_x) };
         let d_br = (sx - br_x).abs();
-        if d_br < 6.0 {
-            let br_y = p.deck_y_side(br_side, 0.5 * (fz + cz));
-            let k_br = (1.0 - d_br / 6.0).clamp(0.0, 1.0);
-            y_top = (y_top + (br_y - y_top) * k_br).max(y_slab + 0.014);
+        if d_br < 5.0 {
+            let br_walk_y = p.deck_y_side(br_side, side_z * 12.80) + curb_h;
+            let k_br = (1.0 - d_br / 5.0).clamp(0.0, 1.0);
+            let k_smooth = k_br * k_br * (3.0 - 2.0 * k_br);
+            y_top = y_top + (br_walk_y - y_top) * k_smooth;
         }
         (y_gut, y_tr, y_top, rise)
     };
 
     // 4 full-length slim retaining wall dividers: Steiner (-130 m) -> Fillmore -> Webster (+132 m),
-    // docking flush into Fillmore Bridge's outer fascia edges (`west_outer_x = -12.55`, `east_outer_x = +11.55`).
+    // tucking `0.35 m` beneath Fillmore Bridge's dark-brick sidewalk outer edges (`-12.20` / `+11.20`)
+    // so zero recessed dark seam gap appears behind the blue canopy columns!
     let wings: [(f64, f64, f64); 4] = [
-        (-130.0, p.west_outer_x + 0.05, -1.0), // West approach, North wall (Steiner -> Fillmore)
-        (-130.0, p.west_outer_x + 0.05, 1.0),  // West approach, South wall (Steiner -> Fillmore, Photo 07!)
-        (p.east_outer_x - 0.05, 132.0, -1.0),  // East approach, North wall (Fillmore -> Webster, below AMC Kabuki)
-        (p.east_outer_x - 0.05, 132.0, 1.0),   // East approach, South wall (Fillmore -> Webster, Photo 01!)
+        (-130.0, p.west_outer_x + 0.38, -1.0), // West approach, North wall (Steiner -> Fillmore)
+        (-130.0, p.west_outer_x + 0.38, 1.0),  // West approach, South wall (Steiner -> Fillmore, Photo 07!)
+        (p.east_outer_x - 0.38, 132.0, -1.0),  // East approach, North wall (Fillmore -> Webster, below AMC Kabuki)
+        (p.east_outer_x - 0.38, 132.0, 1.0),   // East approach, South wall (Fillmore -> Webster, Photo 01!)
     ];
 
     let bay_pitch = 2.0_f64;
@@ -3257,12 +3269,11 @@ fn build_retaining_wall_details(
                     cap_x1,
                 );
 
-                // 2. Slim concrete divider base & frontage curb cap (total divider width `1.56–1.68 m`,
-                //    NO oversized walkable promenade pavers and NO `walk_faces`!).
+                // 2. Slim concrete divider base & frontage curb cap routed to 4K `sf_sidewalk` broom concrete!
                 let slab_bot_a = y_fa.min(y_wa - curb_h) - 0.18;
                 let slab_bot_b = y_fb.min(y_wb - curb_h) - 0.18;
                 f.add_sloped_xz_box(
-                    &mut b.bridge_concrete,
+                    &mut b.sf_sidewalk,
                     x,
                     x1,
                     slab_bot_a,
@@ -3815,12 +3826,12 @@ fn build_nw_bus_bulb_brick_border(f: &LocalFrame, q: &StreetQuery<'_>, b: &mut B
     let brick_b = srgb_hex(0x5e3830);
     let brick_c = srgb_hex(0x72493e);
     let header_stone = srgb_hex(0x8c887e);
-    let curb_cap_w = 0.14_f64;
+    let curb_cap_w = 0.18_f64;
     let border_w = 0.58_f64;
     let header_w = 0.07_f64;
     let x_start = -44.5_f64;
     let x_end = -16.5_f64;
-    let steps = 36usize;
+    let steps = 48usize;
 
     // Probe the actual NW Geary carriageway outer edge `z_curb(lx)` via `q.is_carriageway`,
     // falling back cleanly to the surveyed NW curb line (`-20.25`) in synthetic no-carriageway tests.
@@ -3852,8 +3863,8 @@ fn build_nw_bus_bulb_brick_border(f: &LocalFrame, q: &StreetQuery<'_>, b: &mut B
         hi.clamp(-22.2, -19.2)
     };
 
-    // Sample & smooth the probed curb profile across stations so the border tracks the curb flush
-    // without stair-stepping.
+    // Sample & smooth the probed curb profile (3 smoothing passes) so the red-brick coping stays
+    // 100% continuous across Geary's `lx = -33` grade inflection with zero dip or split.
     let mut xs = Vec::with_capacity(steps + 1);
     let mut raw_z = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
@@ -3861,9 +3872,12 @@ fn build_nw_bus_bulb_brick_border(f: &LocalFrame, q: &StreetQuery<'_>, b: &mut B
         xs.push(lx);
         raw_z.push(probe_curb_z(lx));
     }
-    let mut curb_z = raw_z.clone();
-    for i in 1..steps {
-        curb_z[i] = 0.25 * raw_z[i - 1] + 0.50 * raw_z[i] + 0.25 * raw_z[i + 1];
+    let mut curb_z = raw_z;
+    for _ in 0..3 {
+        let prev = curb_z.clone();
+        for i in 1..steps {
+            curb_z[i] = 0.25 * prev[i - 1] + 0.50 * prev[i] + 0.25 * prev[i + 1];
+        }
     }
 
     for i in 0..steps {
@@ -3874,25 +3888,25 @@ fn build_nw_bus_bulb_brick_border(f: &LocalFrame, q: &StreetQuery<'_>, b: &mut B
         let z_ba = z_fa - border_w;
         let z_bb = z_fb - border_w;
         let mid = f.xz(0.5 * (xa + xb), 0.5 * (z_fa + z_ba));
-        if (q.is_carriageway)(mid[0], mid[1]) || (q.is_building)(mid[0], mid[1]) || (q.is_ramp)(mid[0], mid[1]) {
+        if (q.is_building)(mid[0], mid[1]) || (q.is_ramp)(mid[0], mid[1]) {
             continue;
         }
         let p0 = f.xz(xa, z_ba);
         let p1 = f.xz(xb, z_bb);
         let p2 = f.xz(xb, z_fb);
         let p3 = f.xz(xa, z_fa);
-        if (q.is_carriageway)(p2[0], p2[1])
-            || (q.is_carriageway)(p3[0], p3[1])
-            || (q.is_ramp)(p2[0], p2[1])
-            || (q.is_ramp)(p3[0], p3[1])
-        {
-            continue;
-        }
-        let lift = 0.008;
-        let y0 = (q.surface_at)(p0[0], p0[1]) + lift;
-        let y1 = (q.surface_at)(p1[0], p1[1]) + lift;
-        let y2 = (q.surface_at)(p2[0], p2[1]) + lift;
-        let y3 = (q.surface_at)(p3[0], p3[1]) + lift;
+        let y_mid = (q.surface_at)(mid[0], mid[1]);
+        let y0_r = (q.surface_at)(p0[0], p0[1]);
+        let y1_r = (q.surface_at)(p1[0], p1[1]);
+        let y2_r = (q.surface_at)(p2[0], p2[1]);
+        let y3_r = (q.surface_at)(p3[0], p3[1]);
+        let y_avg = 0.25 * (y0_r + y1_r + y2_r + y3_r);
+        let ridge = (y_mid - y_avg).clamp(0.0, 0.06);
+        let lift = 0.022 + ridge;
+        let y0 = y0_r + lift;
+        let y1 = y1_r + lift;
+        let y2 = y2_r + lift;
+        let y3 = y3_r + lift;
         let base_c = match i % 3 {
             0 => brick_a,
             1 => brick_b,
@@ -4123,335 +4137,98 @@ fn build_sw_steiner_baywheels_station(
     rep.l5_lights += 1;
 }
 
-/// Webster Tower & Terrace SE Landscaped Courtyard (1489 Webster St):
-/// - Red-brick paved courtyard plaza (`:brick`, walkable `walk_faces`!) surrounding Webster Tower's
-///   SE diagonal entrance facade;
-/// - Two real green landscaped turf lawn beds (`:grass` -> `Grass004` + automatic `cc0_clump_sward_apply()`
-///   4K PBR, matching `eo_landmarks::ground_cover::WEBSTER_COURTYARD_LAWN_BEDS_LOCAL` so `lawn_blades.rs`
-///   spawns lush 3D blades strictly inside this courtyard — ZERO grass on Fillmore Bridge or Geary trench!);
-/// - Dressed concrete garden edging curbs (`:precast`) + perimeter ornamental courtyard shrubs (`CorridorPlant`).
+/// Real-life USGS NAIP ground-truth parcels along Fillmore–Geary (Steiner to Webster):
+///   A. Webster Tower & Terrace SE Corner Garden + Safeway / Webster Plaza Surface Parking Lot
+///      (`1335–1489 Webster St`, matching `naip_webster_se_courtyard.png`: real diagonal walkway
+///      `546016849`, tree-shaded mulch/lawn corner garden with ZERO checkerboard squares, and real
+///      4K weathered-asphalt commercial surface parking lot `b.parking_asphalt` with white stalls,
+///      wheel stops, and planted shade-tree islands!)
+///   B. SE Steiner & Geary Surface Parking Lot (`1875 Geary / 1585 Steiner`, matching
+///      `naip_steiner_geary.png`: real paved 4K asphalt commercial lot covering OSM driveway
+///      `547188389`/`563358765`, white stalls, wheel stops, flush perimeter curbs, zero dirt drop!)
+///   C. SW Steiner & Geary Raymond Kimbell Playground (`naip_steiner_geary.png`: flush broom-concrete
+///      park entrance & curbs, curved park paths tracing OSM `494952601`, circular rubber playground
+///      plaza with benches, lush continuous `--clump-sward` lawn, dense border shrubs & park fence!)
 fn build_webster_tower_se_courtyard(
     f: &LocalFrame,
     q: &StreetQuery<'_>,
     b: &mut Batches,
     rep: &mut Report,
 ) {
-    // Calibrated weathered dark-terracotta architectural brick (matching Webster Tower masonry)
-    // and natural SF park turf (`ground_cover::LAWN_PAIR`), shaded via 4K `:brick` (`red_bricks_04`)
-    // and `:grass` (`Grass004` + `--clump-sward`) world-space meter-scale planar UVs.
-    let brick_a = srgb_hex(0x6e4138);
-    let brick_b = srgb_hex(0x623830);
-    let lawn_a = srgb_hex(0x4d6b38);
-    let lawn_b = srgb_hex(0x5c7744);
-    let curb_col = srgb_hex(0x9a968c);
+    let asph_col = srgb_hex(0x474b52);
+    let walk_col = srgb_hex(0xb2afa7);
+    let brick_col = srgb_hex(0x6b4138);
+    let lawn_col = srgb_hex(0x4f6d3a); // uniform natural SF turf (ZERO checkerboard!)
+    let mulch_col = srgb_hex(0x2d241c);
+    let curb_col = srgb_hex(0xa4a096);
     let skirt_col = srgb_hex(0x88847a);
-    let skirt_top = srgb_hex(0xa29e94);
+    let paint_w = srgb_hex(0xdcdad2);
 
-    // Check point-in-polygon for the 2 registered Webster Tower courtyard lawn beds.
-    let in_lawn_bed = |lx: f64, lz: f64| -> bool {
-        crate::ground_cover::WEBSTER_COURTYARD_LAWN_BEDS_LOCAL
-            .iter()
-            .any(|ring| crate::waterfront::point_in_ring(ring, lx, lz))
-    };
-
-    // Exact grid breakpoints aligned cleanly to `WEBSTER_COURTYARD_LAWN_BEDS_LOCAL`
-    // (`[108.0, 131.5] × [28.0, 39.2]` North & `[108.0, 131.5] × [42.2, 50.6]` South)
-    // inside surveyed courtyard bounds (`lx ∈ [106.0, 134.0]`, `lz ∈ [26.0, 52.0]`).
-    let xs: [f64; 11] = [106.0, 108.0, 111.0, 114.0, 117.0, 120.0, 123.0, 126.0, 129.0, 131.5, 134.0];
-    let zs: [f64; 11] = [26.0, 28.0, 31.0, 34.0, 37.0, 39.2, 42.2, 45.0, 48.0, 50.6, 52.0];
-    let nx = xs.len() - 1;
-    let nz = zs.len() - 1;
-
-    // 1. Sample underlying terrain height across a fine 1.0 m grid inside the courtyard
-    //    and construct a coherent raised/levelled architectural courtyard podium slab
-    //    with >= 0.18 m clearance above every terrain sample (ZERO Z-fighting!).
-    let mut samples: Vec<(f64, f64, f64)> = Vec::new();
-    let mut h_min = f64::INFINITY;
-    let mut h_max = f64::NEG_INFINITY;
-    let cx_ref = 120.0_f64;
-    let cz_ref = 39.0_f64;
-    for ix in 0..=28 {
-        let lx = 106.0 + ix as f64;
-        for iz in 0..=26 {
-            let lz = 26.0 + iz as f64;
-            let wp = f.xz(lx, lz);
-            if (q.is_building)(wp[0], wp[1]) || (q.is_carriageway)(wp[0], wp[1]) {
-                continue;
-            }
-            let hy = (q.surface_at)(wp[0], wp[1]);
-            if hy.is_finite() {
-                h_min = h_min.min(hy);
-                h_max = h_max.max(hy);
-                samples.push((lx, lz, hy));
-            }
-        }
-    }
-    if samples.is_empty() {
-        return;
-    }
-
-    // Use a dead-level architectural podium when natural relief across the courtyard is gentle
-    // (<= 0.65 m), or a gently pitched architectural podium plane (<= 3.5% grade) shifted above the
-    // upper terrain hull when on a steeper hill slope — always guaranteeing >= 0.18 m clearance!
-    let (slope_x, slope_z) = if (h_max - h_min) <= 0.65 {
-        (0.0_f64, 0.0_f64)
-    } else {
-        let n = samples.len() as f64;
-        let mx = samples.iter().map(|s| s.0 - cx_ref).sum::<f64>() / n;
-        let mz = samples.iter().map(|s| s.1 - cz_ref).sum::<f64>() / n;
-        let my = samples.iter().map(|s| s.2).sum::<f64>() / n;
-        let mut sxx = 0.0_f64;
-        let mut szz = 0.0_f64;
-        let mut sxz = 0.0_f64;
-        let mut sxy = 0.0_f64;
-        let mut szy = 0.0_f64;
-        for &(lx, lz, hy) in &samples {
-            let dx = (lx - cx_ref) - mx;
-            let dz = (lz - cz_ref) - mz;
-            let dy = hy - my;
-            sxx += dx * dx;
-            szz += dz * dz;
-            sxz += dx * dz;
-            sxy += dx * dy;
-            szy += dz * dy;
-        }
-        let det = (sxx * szz - sxz * sxz).max(1e-6);
-        let gx = ((szz * sxy - sxz * szy) / det).clamp(-0.035, 0.035);
-        let gz = ((sxx * szy - sxz * sxy) / det).clamp(-0.035, 0.035);
-        (gx, gz)
-    };
-    let mut base_y = f64::NEG_INFINITY;
-    for &(lx, lz, hy) in &samples {
-        let p_rel = slope_x * (lx - cx_ref) + slope_z * (lz - cz_ref);
-        base_y = base_y.max(hy - p_rel);
-    }
-    let podium_clearance = 0.18_f64;
-    let podium_y = |lx: f64, lz: f64| -> f64 {
-        base_y + podium_clearance + slope_x * (lx - cx_ref) + slope_z * (lz - cz_ref)
-    };
-
-    // 2. Classify valid courtyard cells (clear of buildings & carriageways at center + all 4 corners).
-    let mut valid = vec![vec![false; nx]; nz];
-    for iz in 0..nz {
-        let (z0, z1) = (zs[iz], zs[iz + 1]);
-        let zm = 0.5 * (z0 + z1);
-        for ix in 0..nx {
-            let (x0, x1) = (xs[ix], xs[ix + 1]);
-            let xm = 0.5 * (x0 + x1);
-            let pts = [[xm, zm], [x0, z0], [x1, z0], [x1, z1], [x0, z1]];
-            let ok = pts.iter().all(|&[px, pz]| {
-                let wp = f.xz(px, pz);
-                !(q.is_building)(wp[0], wp[1]) && !(q.is_carriageway)(wp[0], wp[1])
-            });
-            valid[iz][ix] = ok;
-        }
-    }
-
-    // 3. Emit coherent brick courtyard podium deck (`:brick`, walkable `walk_faces`) AND
-    //    `+0.04 m`-elevated turf lawn bed pads (`:grass`) sitting cleanly ON TOP of the brick plaza.
-    let lawn_pad_lift = 0.04_f64;
-    for iz in 0..nz {
-        let (z0, z1) = (zs[iz], zs[iz + 1]);
-        let zm = 0.5 * (z0 + z1);
-        for ix in 0..nx {
-            if !valid[iz][ix] {
-                continue;
-            }
-            let (x0, x1) = (xs[ix], xs[ix + 1]);
-            let xm = 0.5 * (x0 + x1);
-            let y00 = podium_y(x0, z0);
-            let y10 = podium_y(x1, z0);
-            let y11 = podium_y(x1, z1);
-            let y01 = podium_y(x0, z1);
-            let h = hash_f64((ix as u64).wrapping_mul(73) ^ (iz as u64).wrapping_mul(193));
-
-            if in_lawn_bed(xm, zm) {
-                let col = [
-                    lawn_a[0] + (lawn_b[0] - lawn_a[0]) * h,
-                    lawn_a[1] + (lawn_b[1] - lawn_a[1]) * h,
-                    lawn_a[2] + (lawn_b[2] - lawn_a[2]) * h,
-                ];
-                f.add_up_quad(
-                    &mut b.courtyard_lawn,
-                    None,
-                    [x0, y00 + lawn_pad_lift, z0],
-                    [x1, y10 + lawn_pad_lift, z0],
-                    [x1, y11 + lawn_pad_lift, z1],
-                    [x0, y01 + lawn_pad_lift, z1],
-                    col,
-                );
-            } else {
-                let col = if (ix + iz) % 2 == 0 {
-                    shade(brick_a, 0.95 + 0.10 * h)
-                } else {
-                    shade(brick_b, 0.95 + 0.10 * h)
-                };
-                f.add_up_quad(
-                    &mut b.courtyard_brick,
-                    Some(&mut b.walk_faces),
-                    [x0, y00, z0],
-                    [x1, y10, z0],
-                    [x1, y11, z1],
-                    [x0, y01, z1],
-                    col,
-                );
-            }
-
-            // 4. Crisp vertical concrete retaining skirts dropping >= -0.60 m into terrain
-            //    around all exposed perimeter edges of the courtyard podium slab.
-            let skirt_thick = 0.16_f64;
-            let skirt_lip = 0.020_f64;
-            let skirt_bot_at = |px: f64, pz: f64, py_top: f64| -> f64 {
-                let wp = f.xz(px, pz);
-                let g = (q.surface_at)(wp[0], wp[1]);
-                g.min(py_top) - 0.65
-            };
-            // North exposed edge (-Z)
-            if iz == 0 || !valid[iz - 1][ix] {
-                let ba = skirt_bot_at(x0, z0, y00);
-                let bb = skirt_bot_at(x1, z0, y10);
-                f.add_sloped_beveled_x_strip(
-                    &mut b.bridge_concrete,
-                    x0,
-                    x1,
-                    z0 - skirt_thick,
-                    z0 + 0.02,
-                    z0 - skirt_thick,
-                    z0 + 0.02,
-                    ba,
-                    y00 + skirt_lip,
-                    bb,
-                    y10 + skirt_lip,
-                    0.022,
-                    skirt_col,
-                    skirt_top,
-                    false,
-                    ix == 0 || !valid[iz][ix - 1],
-                    ix + 1 == nx || !valid[iz][ix + 1],
-                );
-            }
-            // South exposed edge (+Z)
-            if iz + 1 == nz || !valid[iz + 1][ix] {
-                let ba = skirt_bot_at(x0, z1, y01);
-                let bb = skirt_bot_at(x1, z1, y11);
-                f.add_sloped_beveled_x_strip(
-                    &mut b.bridge_concrete,
-                    x0,
-                    x1,
-                    z1 - 0.02,
-                    z1 + skirt_thick,
-                    z1 - 0.02,
-                    z1 + skirt_thick,
-                    ba,
-                    y01 + skirt_lip,
-                    bb,
-                    y11 + skirt_lip,
-                    0.022,
-                    skirt_col,
-                    skirt_top,
-                    false,
-                    ix == 0 || !valid[iz][ix - 1],
-                    ix + 1 == nx || !valid[iz][ix + 1],
-                );
-            }
-            // West exposed edge (-X)
-            if ix == 0 || !valid[iz][ix - 1] {
-                let ba = skirt_bot_at(x0, z0, y00);
-                let bb = skirt_bot_at(x0, z1, y01);
-                f.add_sloped_beveled_z_strip(
-                    &mut b.bridge_concrete,
-                    x0 - skirt_thick,
-                    x0 + 0.02,
-                    ba,
-                    y00 + skirt_lip,
-                    bb,
-                    y01 + skirt_lip,
-                    z0,
-                    z1,
-                    0.022,
-                    skirt_col,
-                    skirt_top,
-                    false,
-                    iz == 0 || !valid[iz - 1][ix],
-                    iz + 1 == nz || !valid[iz + 1][ix],
-                );
-            }
-            // East exposed edge (+X)
-            if ix + 1 == nx || !valid[iz][ix + 1] {
-                let ba = skirt_bot_at(x1, z0, y10);
-                let bb = skirt_bot_at(x1, z1, y11);
-                f.add_sloped_beveled_z_strip(
-                    &mut b.bridge_concrete,
-                    x1 - 0.02,
-                    x1 + skirt_thick,
-                    ba,
-                    y10 + skirt_lip,
-                    bb,
-                    y11 + skirt_lip,
-                    z0,
-                    z1,
-                    0.022,
-                    skirt_col,
-                    skirt_top,
-                    false,
-                    iz == 0 || !valid[iz - 1][ix],
-                    iz + 1 == nz || !valid[iz + 1][ix],
-                );
-            }
-        }
-    }
-
-    // 5. Dressed concrete garden edging curbs (`0.16 m` wide × `0.12 m` tall) seated cleanly
-    //    ON TOP of the brick courtyard podium framing both elevated lawn beds.
-    for ring in crate::ground_cover::WEBSTER_COURTYARD_LAWN_BEDS_LOCAL {
-        for i in 0..ring.len() {
-            let a = ring[i];
-            let c = ring[(i + 1) % ring.len()];
-            let seg_len = (c[0] - a[0]).hypot(c[1] - a[1]);
-            let sub = (seg_len / 4.0).ceil().max(1.0) as usize;
-            for s in 0..sub {
-                let t0 = s as f64 / sub as f64;
-                let t1 = (s + 1) as f64 / sub as f64;
-                let p0 = [a[0] + (c[0] - a[0]) * t0, a[1] + (c[1] - a[1]) * t0];
-                let p1 = [a[0] + (c[0] - a[0]) * t1, a[1] + (c[1] - a[1]) * t1];
-                let w0 = f.xz(p0[0], p0[1]);
-                let w1 = f.xz(p1[0], p1[1]);
-                if (q.is_building)(w0[0], w0[1]) || (q.is_building)(w1[0], w1[1]) {
-                    continue;
+    // Helper: fit a clean gently-pitched architectural grade plane (`<= 3.8%`) guaranteed `>= clearance`
+    // above sampled terrain points inside `[x0..x1] × [z0..z1]`.
+    let fit_grade_plane = |x0: f64, x1: f64, z0: f64, z1: f64, step: f64, clearance: f64| -> Option<(f64, f64, f64, f64, f64)> {
+        let cx = 0.5 * (x0 + x1);
+        let cz = 0.5 * (z0 + z1);
+        let mut pts = Vec::new();
+        let mut hmin = f64::INFINITY;
+        let mut hmax = f64::NEG_INFINITY;
+        let mut x = x0;
+        while x <= x1 + 0.01 {
+            let mut z = z0;
+            while z <= z1 + 0.01 {
+                let wp = f.xz(x, z);
+                if !(q.is_building)(wp[0], wp[1]) && !(q.is_carriageway)(wp[0], wp[1]) {
+                    let hy = (q.surface_at)(wp[0], wp[1]);
+                    if hy.is_finite() {
+                        hmin = hmin.min(hy);
+                        hmax = hmax.max(hy);
+                        pts.push((x, z, hy));
+                    }
                 }
-                let y0 = podium_y(p0[0], p0[1]);
-                let y1 = podium_y(p1[0], p1[1]);
-                f.add_beam(
-                    &mut b.bridge_concrete,
-                    [p0[0], y0 + 0.055, p0[1]],
-                    [p1[0], y1 + 0.055, p1[1]],
-                    0.16,
-                    0.13,
-                    curb_col,
-                );
+                z += step;
             }
+            x += step;
         }
-    }
+        if pts.is_empty() {
+            return None;
+        }
+        let (gx, gz) = if (hmax - hmin) <= 0.50 {
+            (0.0, 0.0)
+        } else {
+            let n = pts.len() as f64;
+            let mx = pts.iter().map(|s| s.0 - cx).sum::<f64>() / n;
+            let mz = pts.iter().map(|s| s.1 - cz).sum::<f64>() / n;
+            let my = pts.iter().map(|s| s.2).sum::<f64>() / n;
+            let (mut sxx, mut szz, mut sxz, mut sxy, mut szy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for &(px, pz, hy) in &pts {
+                let dx = (px - cx) - mx;
+                let dz = (pz - cz) - mz;
+                let dy = hy - my;
+                sxx += dx * dx;
+                szz += dz * dz;
+                sxz += dx * dz;
+                sxy += dx * dy;
+                szy += dz * dy;
+            }
+            let det = (sxx * szz - sxz * sxz).max(1e-6);
+            (
+                ((szz * sxy - sxz * szy) / det).clamp(-0.038, 0.038),
+                ((sxx * szy - sxz * sxy) / det).clamp(-0.038, 0.038),
+            )
+        };
+        let mut base = f64::NEG_INFINITY;
+        for &(px, pz, hy) in &pts {
+            base = base.max(hy - (gx * (px - cx) + gz * (pz - cz)));
+        }
+        Some((cx, cz, base + clearance, gx, gz))
+    };
 
-    // 6. Ornamental evergreen & flowering courtyard shrubs tucked cleanly inside the raised
-    //    lawn bed margins along the brick promenade walkways (GPU-instanced via `switchback_plants`).
-    let courtyard_shrub_pts: [(f64, f64); 24] = [
-        // North lawn bed perimeter (`[108.0..131.5] × [28.0..39.2]`)
-        (109.2, 29.1), (113.0, 29.1), (117.0, 29.1), (121.0, 29.1), (125.0, 29.1), (129.6, 29.1),
-        (109.2, 33.6), (130.2, 33.6),
-        (109.2, 38.0), (114.5, 38.0), (120.0, 38.0), (125.5, 38.0), (130.2, 38.0),
-        // South lawn bed perimeter (`[108.0..131.5] × [42.2..50.6]`)
-        (109.2, 43.3), (114.5, 43.3), (120.0, 43.3), (125.5, 43.3), (130.2, 43.3),
-        (109.2, 46.5), (130.2, 46.5),
-        (110.5, 49.5), (116.5, 49.5), (123.0, 49.5), (129.2, 49.5),
-    ];
-    for (si, &(sx, sz)) in courtyard_shrub_pts.iter().enumerate() {
+    let push_shrub = |b: &mut Batches, rep: &mut Report, sx: f64, sy: f64, sz: f64, gx: f64, gz: f64, si: usize, salt: u64, scale_mul: f64| {
         let wp = f.xz(sx, sz);
         if (q.is_building)(wp[0], wp[1]) || (q.is_carriageway)(wp[0], wp[1]) {
-            continue;
+            return;
         }
-        let wy = podium_y(sx, sz) + lawn_pad_lift;
-        let seed = hash_u32(0x7765_6273u64 ^ (si as u64).wrapping_mul(1664525));
+        let seed = hash_u32(salt ^ (si as u64).wrapping_mul(1664525));
         let h = (seed as f64) / (u32::MAX as f64);
         let h2 = hash_f64(seed as u64 ^ 0xa5a5_1234);
         let kind = match si % 4 {
@@ -4462,15 +4239,455 @@ fn build_webster_tower_se_courtyard(
         };
         b.plants.push(CorridorPlant {
             kind,
-            pos: [wp[0], wy - 0.03, wp[1]],
+            pos: [wp[0], sy - 0.03, wp[1]],
             yaw: (h * TAU) as f32,
-            scale: [(0.52 + 0.18 * h) as f32, (0.54 + 0.22 * h2) as f32, (0.52 + 0.18 * h) as f32],
+            scale: [
+                ((0.68 + 0.28 * h) * scale_mul) as f32,
+                ((0.62 + 0.26 * h2) * scale_mul) as f32,
+                ((0.68 + 0.28 * h) * scale_mul) as f32,
+            ],
             tint: [(0.86 + 0.12 * h) as f32, (0.94 + 0.08 * h2) as f32, (0.84 + 0.10 * h) as f32],
-            grad: [slope_x as f32, slope_z as f32],
+            grad: [gx as f32, gz as f32],
             seed: seed & 255,
             is_hedge: kind == PLANT_HEDGE_BOXWOOD_SEG,
         });
         rep.planter_shrubs += 1;
+    };
+
+    // =========================================================================
+    // A. WEBSTER TOWER NE CORNER GARDEN + SAFEWAY / WEBSTER PLAZA PARKING LOT
+    //    (Real USGS NAIP: `naip_webster_se_courtyard.png`)
+    // =========================================================================
+    // Fit the NE corner garden (`z < 41.5`) cleanly on its own architectural terrace plane, AND
+    // conform the Safeway / Webster Plaza 4K weathered-asphalt commercial parking lot (`z >= 41.5`,
+    // `x ∈ [98.0, 137.5]`) smoothly to terrain WITHOUT rejecting internal OSM parking-aisle
+    // `is_carriageway` driveways (`546016849`/`546016850`) so ZERO asphalt cells drop out!
+    if let Some((cx, cz, base, gx, gz)) = fit_grade_plane(106.0, 137.5, 26.0, 41.5, 2.0, 0.16) {
+        let py_g = |lx: f64, lz: f64| base + gx * (lx - cx) + gz * (lz - cz);
+        let xs_g = [106.0, 112.0, 118.0, 124.0, 130.0, 132.5, 137.5];
+        let zs_g = [26.0, 27.5, 33.0, 38.8, 41.5];
+        let nxg = xs_g.len() - 1;
+        let nzg = zs_g.len() - 1;
+        let mut valid_g = vec![vec![false; nxg]; nzg];
+        for iz in 0..nzg {
+            for ix in 0..nxg {
+                let (x0, x1) = (xs_g[ix], xs_g[ix + 1]);
+                let (z0, z1) = (zs_g[iz], zs_g[iz + 1]);
+                let ok = [[0.5 * (x0 + x1), 0.5 * (z0 + z1)], [x0, z0], [x1, z0], [x1, z1], [x0, z1]]
+                    .iter()
+                    .all(|&[px, pz]| {
+                        let wp = f.xz(px, pz);
+                        !(q.is_building)(wp[0], wp[1]) && !(q.is_carriageway)(wp[0], wp[1])
+                    });
+                valid_g[iz][ix] = ok;
+            }
+        }
+        for iz in 0..nzg {
+            let (z0, z1) = (zs_g[iz], zs_g[iz + 1]);
+            let zm = 0.5 * (z0 + z1);
+            for ix in 0..nxg {
+                if !valid_g[iz][ix] {
+                    continue;
+                }
+                let (x0, x1) = (xs_g[ix], xs_g[ix + 1]);
+                let xm = 0.5 * (x0 + x1);
+                let (y00, y10, y11, y01) = (py_g(x0, z0), py_g(x1, z0), py_g(x1, z1), py_g(x0, z1));
+                let in_garden = (112.0..=132.5).contains(&xm) && (27.5..=38.8).contains(&zm);
+                if in_garden {
+                    let lift = 0.035;
+                    f.add_up_quad(
+                        &mut b.courtyard_lawn,
+                        None,
+                        [x0, y00 + lift, z0],
+                        [x1, y10 + lift, z0],
+                        [x1, y11 + lift, z1],
+                        [x0, y01 + lift, z1],
+                        lawn_col,
+                    );
+                } else {
+                    f.add_up_quad(
+                        &mut b.courtyard_brick,
+                        Some(&mut b.walk_faces),
+                        [x0, y00, z0],
+                        [x1, y10, z0],
+                        [x1, y11, z1],
+                        [x0, y01, z1],
+                        brick_col,
+                    );
+                }
+                let skirt_bot = |px: f64, pz: f64, yt: f64| {
+                    let wp = f.xz(px, pz);
+                    (q.surface_at)(wp[0], wp[1]).min(yt) - 0.65
+                };
+                if iz == 0 || !valid_g[iz - 1][ix] {
+                    f.add_sloped_beveled_x_strip(&mut b.sf_sidewalk, x0, x1, z0 - 0.16, z0 + 0.02, z0 - 0.16, z0 + 0.02, skirt_bot(x0, z0, y00), y00 + 0.02, skirt_bot(x1, z0, y10), y10 + 0.02, 0.02, skirt_col, curb_col, false, false, false);
+                }
+                if iz + 1 == nzg || !valid_g[iz + 1][ix] {
+                    f.add_sloped_beveled_x_strip(&mut b.sf_sidewalk, x0, x1, z1 - 0.02, z1 + 0.16, z1 - 0.02, z1 + 0.16, skirt_bot(x0, z1, y01), y01 + 0.02, skirt_bot(x1, z1, y11), y11 + 0.02, 0.02, skirt_col, curb_col, false, false, false);
+                }
+                if ix == 0 || !valid_g[iz][ix - 1] {
+                    f.add_sloped_beveled_z_strip(&mut b.sf_sidewalk, x0 - 0.16, x0 + 0.02, skirt_bot(x0, z0, y00), y00 + 0.02, skirt_bot(x0, z1, y01), y01 + 0.02, z0, z1, 0.02, skirt_col, curb_col, false, false, false);
+                }
+                if ix + 1 == nxg || !valid_g[iz][ix + 1] {
+                    f.add_sloped_beveled_z_strip(&mut b.sf_sidewalk, x1 - 0.02, x1 + 0.16, skirt_bot(x1, z0, y10), y10 + 0.02, skirt_bot(x1, z1, y11), y11 + 0.02, z0, z1, 0.02, skirt_col, curb_col, false, false, false);
+                }
+            }
+        }
+        // Corner garden edging curb + dense organic shrub clusters framing Webster Tower's NE garden
+        let g_ring = crate::ground_cover::WEBSTER_COURTYARD_LAWN_BEDS_LOCAL[0];
+        for i in 0..g_ring.len() {
+            let a = g_ring[i];
+            let c = g_ring[(i + 1) % g_ring.len()];
+            f.add_beam(&mut b.sf_sidewalk, [a[0], py_g(a[0], a[1]) + 0.055, a[1]], [c[0], py_g(c[0], c[1]) + 0.055, c[1]], 0.16, 0.12, curb_col);
+        }
+        for si in 0..28 {
+            let t = si as f64 / 27.0;
+            let (sx, sz) = if si < 10 {
+                (113.0 + (si as f64) * 2.05, 28.4)
+            } else if si < 20 {
+                (113.0 + ((si - 10) as f64) * 2.05, 37.8)
+            } else {
+                (113.0 + if si % 2 == 0 { 0.3 } else { 18.4 }, 29.8 + t * 7.5)
+            };
+            push_shrub(b, rep, sx, py_g(sx, sz) + 0.04, sz, gx, gz, si, 0x7765_6273, 1.15);
+        }
+    }
+
+    // Real Safeway / Webster Plaza 4K weathered-asphalt commercial parking lot (`x ∈ [98..137.5]`, `z ∈ [41.5..90.0]`):
+    // Conform smoothly to terrain (`+0.14 m` clearance over local hillside) while NEVER rejecting internal
+    // parking aisles (`is_carriageway`), so the full 4K weathered asphalt lot renders unbroken like `06c`!
+    {
+        let xs_p = [98.0, 103.5, 109.0, 114.5, 120.0, 125.5, 131.5, 137.5];
+        let zs_p = [41.5, 47.0, 52.5, 58.0, 64.0, 70.0, 76.5, 83.0, 90.0];
+        let nxp = xs_p.len();
+        let nzp = zs_p.len();
+        let mut yg = vec![vec![0.0_f64; nxp]; nzp];
+        for iz in 0..nzp {
+            for ix in 0..nxp {
+                let wp = f.xz(xs_p[ix], zs_p[iz]);
+                yg[iz][ix] = (q.surface_at)(wp[0], wp[1]) + 0.14;
+            }
+        }
+        // Smooth vertex heights slightly while guaranteeing every vertex stays `>= ground + 0.13`
+        for _ in 0..2 {
+            let prev = yg.clone();
+            for iz in 1..nzp - 1 {
+                for ix in 1..nxp - 1 {
+                    let avg = 0.25 * (prev[iz - 1][ix] + prev[iz + 1][ix] + prev[iz][ix - 1] + prev[iz][ix + 1]);
+                    yg[iz][ix] = yg[iz][ix].max(avg);
+                }
+            }
+        }
+        let lot_y = |lx: f64, lz: f64| -> f64 {
+            let mut ix = 0usize;
+            while ix + 2 < nxp && lx > xs_p[ix + 1] {
+                ix += 1;
+            }
+            let mut iz = 0usize;
+            while iz + 2 < nzp && lz > zs_p[iz + 1] {
+                iz += 1;
+            }
+            let tx = ((lx - xs_p[ix]) / (xs_p[ix + 1] - xs_p[ix]).max(1e-6)).clamp(0.0, 1.0);
+            let tz = ((lz - zs_p[iz]) / (zs_p[iz + 1] - zs_p[iz]).max(1e-6)).clamp(0.0, 1.0);
+            let y0 = yg[iz][ix] * (1.0 - tx) + yg[iz][ix + 1] * tx;
+            let y1 = yg[iz + 1][ix] * (1.0 - tx) + yg[iz + 1][ix + 1] * tx;
+            y0 * (1.0 - tz) + y1 * tz
+        };
+        let mut valid_p = vec![vec![false; nxp - 1]; nzp - 1];
+        for iz in 0..nzp - 1 {
+            for ix in 0..nxp - 1 {
+                let (x0, x1) = (xs_p[ix], xs_p[ix + 1]);
+                let (z0, z1) = (zs_p[iz], zs_p[iz + 1]);
+                let ok = [[0.5 * (x0 + x1), 0.5 * (z0 + z1)], [x0, z0], [x1, z0], [x1, z1], [x0, z1]]
+                    .iter()
+                    .all(|&[px, pz]| !(q.is_building)(f.xz(px, pz)[0], f.xz(px, pz)[1]));
+                valid_p[iz][ix] = ok;
+            }
+        }
+        for iz in 0..nzp - 1 {
+            let (z0, z1) = (zs_p[iz], zs_p[iz + 1]);
+            for ix in 0..nxp - 1 {
+                if !valid_p[iz][ix] {
+                    continue;
+                }
+                let (x0, x1) = (xs_p[ix], xs_p[ix + 1]);
+                let (y00, y10, y11, y01) = (yg[iz][ix], yg[iz][ix + 1], yg[iz + 1][ix + 1], yg[iz + 1][ix]);
+                f.add_up_quad(
+                    &mut b.parking_asphalt,
+                    Some(&mut b.walk_faces),
+                    [x0, y00, z0],
+                    [x1, y10, z0],
+                    [x1, y11, z1],
+                    [x0, y01, z1],
+                    asph_col,
+                );
+                let sb = |px: f64, pz: f64, yt: f64| (q.surface_at)(f.xz(px, pz)[0], f.xz(px, pz)[1]).min(yt) - 0.65;
+                if iz == 0 || !valid_p[iz - 1][ix] {
+                    f.add_sloped_beveled_x_strip(&mut b.sf_sidewalk, x0, x1, z0 - 0.14, z0 + 0.04, z0 - 0.14, z0 + 0.04, sb(x0, z0, y00), y00 + 0.04, sb(x1, z0, y10), y10 + 0.04, 0.02, skirt_col, curb_col, false, false, false);
+                }
+                if iz + 1 == nzp - 1 || !valid_p[iz + 1][ix] {
+                    f.add_sloped_beveled_x_strip(&mut b.sf_sidewalk, x0, x1, z1 - 0.04, z1 + 0.14, z1 - 0.04, z1 + 0.14, sb(x0, z1, y01), y01 + 0.04, sb(x1, z1, y11), y11 + 0.04, 0.02, skirt_col, curb_col, false, false, false);
+                }
+                if ix == 0 || !valid_p[iz][ix - 1] {
+                    f.add_sloped_beveled_z_strip(&mut b.sf_sidewalk, x0 - 0.14, x0 + 0.04, sb(x0, z0, y00), y00 + 0.04, sb(x0, z1, y01), y01 + 0.04, z0, z1, 0.02, skirt_col, curb_col, false, false, false);
+                }
+                if ix + 1 == nxp - 1 || !valid_p[iz][ix + 1] {
+                    let zm = 0.5 * (z0 + z1);
+                    if (zm - 56.2).abs() > 3.6 {
+                        f.add_sloped_beveled_z_strip(&mut b.sf_sidewalk, x1 - 0.04, x1 + 0.14, sb(x1, z0, y10), y10 + 0.04, sb(x1, z1, y11), y11 + 0.04, z0, z1, 0.02, skirt_col, curb_col, false, false, false);
+                    }
+                }
+            }
+        }
+        // Crisp white painted parking stalls + concrete wheel stops across Safeway / Webster Plaza lot!
+        let mut stall_z = 44.5_f64;
+        while stall_z <= 87.5 {
+            if (stall_z - 56.2).abs() > 3.6 {
+                let p_mid = f.xz(133.5, stall_z);
+                if !(q.is_building)(p_mid[0], p_mid[1]) {
+                    let y0 = lot_y(131.0, stall_z) + 0.018;
+                    let y1 = lot_y(136.2, stall_z) + 0.018;
+                    f.add_up_quad(&mut b.parking_paint, None, [131.0, y0, stall_z - 0.06], [136.2, y1, stall_z - 0.06], [136.2, y1, stall_z + 0.06], [131.0, y0, stall_z + 0.06], paint_w);
+                    if stall_z + 2.7 <= 88.0 && ((stall_z + 1.35) - 56.2).abs() > 3.2 {
+                        let wz = stall_z + 1.35;
+                        let wy = lot_y(135.4, wz);
+                        f.add_box(&mut b.sf_sidewalk, 135.30, 135.48, wy, wy + 0.13, wz - 0.85, wz + 0.85, curb_col, NO_BOTTOM);
+                    }
+                }
+            }
+            stall_z += 2.75;
+        }
+        // Center double parking bays (`x ∈ [109.0, 121.0]`, `z = 60..88`) + spine stripe + 2 shade-tree islands!
+        let mut cz_s = 61.0_f64;
+        while cz_s <= 87.5 {
+            let y0 = lot_y(109.5, cz_s) + 0.018;
+            let y1 = lot_y(120.5, cz_s) + 0.018;
+            f.add_up_quad(&mut b.parking_paint, None, [109.5, y0, cz_s - 0.06], [120.5, y1, cz_s - 0.06], [120.5, y1, cz_s + 0.06], [109.5, y0, cz_s + 0.06], paint_w);
+            if cz_s + 2.75 <= 87.5 {
+                let sz0 = cz_s;
+                let sz1 = cz_s + 2.75;
+                f.add_up_quad(&mut b.parking_paint, None, [114.92, lot_y(115.0, sz0) + 0.018, sz0], [115.08, lot_y(115.0, sz0) + 0.018, sz0], [115.08, lot_y(115.0, sz1) + 0.018, sz1], [114.92, lot_y(115.0, sz1) + 0.018, sz1], paint_w);
+            }
+            cz_s += 2.75;
+        }
+        for (ii, &(ix0, ix1, iz0, iz1)) in [(109.5, 120.5, 44.0, 48.0), (109.5, 120.5, 72.0, 75.5)].iter().enumerate() {
+            let (iy00, iy10, iy11, iy01) = (lot_y(ix0, iz0), lot_y(ix1, iz0), lot_y(ix1, iz1), lot_y(ix0, iz1));
+            f.add_up_quad(&mut b.planter_soil, None, [ix0 + 0.15, iy00 + 0.15, iz0 + 0.15], [ix1 - 0.15, iy10 + 0.15, iz0 + 0.15], [ix1 - 0.15, iy11 + 0.15, iz1 - 0.15], [ix0 + 0.15, iy01 + 0.15, iz1 - 0.15], mulch_col);
+            for (pa, pb) in [([ix0, iz0], [ix1, iz0]), ([ix1, iz0], [ix1, iz1]), ([ix1, iz1], [ix0, iz1]), ([ix0, iz1], [ix0, iz0])] {
+                f.add_beam(&mut b.sf_sidewalk, [pa[0], lot_y(pa[0], pa[1]) + 0.09, pa[1]], [pb[0], lot_y(pb[0], pb[1]) + 0.09, pb[1]], 0.18, 0.18, curb_col);
+            }
+            for k in 0..8 {
+                let sx = ix0 + 1.0 + (k as f64) * ((ix1 - ix0 - 2.0) / 7.0);
+                let sz = 0.5 * (iz0 + iz1) + if k % 2 == 0 { -0.55 } else { 0.55 };
+                push_shrub(b, rep, sx, lot_y(sx, sz) + 0.16, sz, 0.0, 0.0, ii * 16 + k, 0x5745_4250, 1.25);
+            }
+        }
+    }
+
+    // =========================================================================
+    // B. SE STEINER & GEARY SURFACE PARKING LOT (`1875 Geary / 1585 Steiner`)
+    //    (Real USGS NAIP: `naip_steiner_geary.png` — fixes Image 6!)
+    // =========================================================================
+    if let Some((cx, cz, base, gx, gz)) = fit_grade_plane(-137.4, -108.6, 24.4, 56.2, 2.0, 0.10) {
+        let py = |lx: f64, lz: f64| base + gx * (lx - cx) + gz * (lz - cz);
+        let xs = [-137.4, -132.0, -126.0, -120.0, -114.0, -108.6];
+        let zs = [24.4, 26.8, 32.0, 38.5, 44.5, 50.5, 56.2];
+        let nx = xs.len() - 1;
+        let nz = zs.len() - 1;
+        for iz in 0..nz {
+            let (z0, z1) = (zs[iz], zs[iz + 1]);
+            let zm = 0.5 * (z0 + z1);
+            for ix in 0..nx {
+                let (x0, x1) = (xs[ix], xs[ix + 1]);
+                let xm = 0.5 * (x0 + x1);
+                let wp = f.xz(xm, zm);
+                if (q.is_building)(wp[0], wp[1]) {
+                    continue;
+                }
+                let (y00, y10, y11, y01) = (py(x0, z0), py(x1, z0), py(x1, z1), py(x0, z1));
+                if zm < 26.8 {
+                    // Slim curbed bark-mulch landscape strip buffering Geary sidewalk from parking lot
+                    f.add_up_quad(&mut b.planter_soil, None, [x0, y00 + 0.10, z0], [x1, y10 + 0.10, z0], [x1, y11 + 0.10, z1], [x0, y01 + 0.10, z1], mulch_col);
+                } else {
+                    f.add_up_quad(&mut b.parking_asphalt, Some(&mut b.walk_faces), [x0, y00, z0], [x1, y10, z0], [x1, y11, z1], [x0, y01, z1], asph_col);
+                }
+                let sb = |px: f64, pz: f64, yt: f64| (q.surface_at)(f.xz(px, pz)[0], f.xz(px, pz)[1]).min(yt) - 0.65;
+                if iz == 0 {
+                    f.add_sloped_beveled_x_strip(&mut b.sf_sidewalk, x0, x1, z0 - 0.16, z0 + 0.04, z0 - 0.16, z0 + 0.04, sb(x0, z0, y00), y00 + 0.12, sb(x1, z0, y10), y10 + 0.12, 0.02, skirt_col, curb_col, false, false, false);
+                }
+                if ix == 0 && (zm < 31.5 || zm > 38.0) {
+                    f.add_sloped_beveled_z_strip(&mut b.sf_sidewalk, x0 - 0.16, x0 + 0.04, sb(x0, z0, y00), y00 + 0.10, sb(x0, z1, y01), y01 + 0.10, z0, z1, 0.02, skirt_col, curb_col, false, false, false);
+                }
+            }
+        }
+        // Curb separating Geary mulch strip from parking stalls + dense evergreen shrubs
+        f.add_beam(&mut b.sf_sidewalk, [-137.2, py(-137.2, 26.8) + 0.08, 26.8], [-112.5, py(-112.5, 26.8) + 0.08, 26.8], 0.18, 0.18, curb_col);
+        for k in 0..14 {
+            let sx = -136.0 + (k as f64) * 1.85;
+            push_shrub(b, rep, sx, py(sx, 25.6) + 0.11, 25.6, gx, gz, k, 0x5345_504b, 1.05);
+        }
+        // Crisp white perpendicular parking stall stripes & concrete wheel stops (North & South rows!)
+        let mut px = -135.2_f64;
+        while px <= -113.5 {
+            // North row (`z ∈ [27.0, 32.0]`)
+            let y0 = py(px, 27.0) + 0.012;
+            let y1 = py(px, 32.0) + 0.012;
+            f.add_up_quad(&mut b.parking_paint, None, [px - 0.06, y0, 27.0], [px + 0.06, y0, 27.0], [px + 0.06, y1, 32.0], [px - 0.06, y1, 32.0], paint_w);
+            // South row (`z ∈ [39.0, 44.2]`)
+            let ys0 = py(px, 39.0) + 0.012;
+            let ys1 = py(px, 44.2) + 0.012;
+            f.add_up_quad(&mut b.parking_paint, None, [px - 0.06, ys0, 39.0], [px + 0.06, ys0, 39.0], [px + 0.06, ys1, 44.2], [px - 0.06, ys1, 44.2], paint_w);
+            if px + 2.7 <= -113.0 {
+                let wx = px + 1.35;
+                let wn = py(wx, 27.7);
+                f.add_box(&mut b.sf_sidewalk, wx - 0.85, wx + 0.85, wn, wn + 0.13, 27.62, 27.80, curb_col, NO_BOTTOM);
+                let ws = py(wx, 43.4);
+                f.add_box(&mut b.sf_sidewalk, wx - 0.85, wx + 0.85, ws, ws + 0.13, 43.32, 43.50, curb_col, NO_BOTTOM);
+            }
+            px += 2.70;
+        }
+    }
+
+    // =========================================================================
+    // C. SW STEINER & GEARY — RAYMOND KIMBELL PLAYGROUND (Real USGS NAIP: `naip_steiner_geary.png`)
+    //    Flush perimeter concrete park curbs/apron, curved paths (`494952601`), circular rubber
+    //    playground plaza, lush continuous `--clump-sward` lawn, dense border shrubs & park fence!
+    // =========================================================================
+    let sample_g = |lx: f64, lz: f64| -> f64 {
+        let wp = f.xz(lx, lz);
+        (q.surface_at)(wp[0], wp[1])
+    };
+    // 1. Continuous flush broom-concrete perimeter park aprons along Geary (`z = 21.8..27.0`) and
+    //    Steiner (`x = -157.5..-154.5`) using shared corner station heights (ZERO stair-steps, ZERO gap!).
+    let mut kx = -202.0_f64;
+    let g_h = |lx: f64, lz: f64| sample_g(lx, lz) + 0.06;
+    while kx < -154.6 {
+        let kx1 = (kx + 2.5).min(-154.5);
+        let (y00, y10, y11, y01) = (g_h(kx, 21.8), g_h(kx1, 21.8), g_h(kx1, 27.0), g_h(kx, 27.0));
+        let y_mid = g_h(0.5 * (kx + kx1), 24.4);
+        let dh = (y_mid - 0.25 * (y00 + y10 + y11 + y01)).max(0.0);
+        f.add_up_quad(&mut b.sf_sidewalk, Some(&mut b.walk_faces), [kx, y00 + dh, 21.8], [kx1, y10 + dh, 21.8], [kx1, y11 + dh, 27.0], [kx, y01 + dh, 27.0], walk_col);
+        f.add_sloped_beveled_x_strip(&mut b.sf_sidewalk, kx, kx1, 26.86, 27.14, 26.86, 27.14, y01 - 0.65, y01 + dh + 0.05, y11 - 0.65, y11 + dh + 0.05, 0.02, skirt_col, curb_col, false, false, false);
+        kx = kx1;
+    }
+    let mut kz = 27.0_f64;
+    while kz < 74.0 {
+        let kz1 = (kz + 2.5).min(74.0);
+        let (y00, y10, y11, y01) = (g_h(-157.5, kz), g_h(-154.5, kz), g_h(-154.5, kz1), g_h(-157.5, kz1));
+        let y_mid = g_h(-156.0, 0.5 * (kz + kz1));
+        let dh = (y_mid - 0.25 * (y00 + y10 + y11 + y01)).max(0.0);
+        f.add_up_quad(&mut b.sf_sidewalk, Some(&mut b.walk_faces), [-157.5, y00 + dh, kz], [-154.5, y10 + dh, kz], [-154.5, y11 + dh, kz1], [-157.5, y01 + dh, kz1], walk_col);
+        f.add_sloped_beveled_z_strip(&mut b.sf_sidewalk, -157.64, -157.36, y00 - 0.65, y00 + dh + 0.05, y01 - 0.65, y01 + dh + 0.05, kz, kz1, 0.02, skirt_col, curb_col, false, false, false);
+        kz = kz1;
+    }
+
+    // 2. Smoothly terrain-conformed curved broom-concrete park pathways (`1.0 m` step, ridge-guarded
+    //    so grass mounds NEVER clip through!) connecting Steiner & Geary cleanly to the circular plaza rim.
+    let (pcx, pcz, prad) = (-176.5_f64, 54.0_f64, 10.5_f64);
+    let path_chains: [&[[f64; 2]]; 3] = [
+        // East entrance path from Steiner/Geary corner cleanly to East rim of circular plaza (`-166.1, 53.5`)
+        &[[-156.8, 26.8], [-162.0, 31.5], [-166.2, 39.0], [-166.1, 46.5], [-166.1, 53.5]],
+        // South path leaving circular plaza South rim (`-171.0, 62.9`) to athletic field gate (`-174.6, 74.0`)
+        &[[-171.0, 62.9], [-172.6, 68.2], [-174.6, 74.0]],
+        // North-West park promenade from plaza North rim (`-179.0, 43.8`) toward Geary West (`-196.0, 27.0`)
+        &[[-179.0, 43.8], [-184.5, 37.5], [-190.5, 32.0], [-196.0, 26.8]],
+    ];
+    let path_half_w = 1.35_f64;
+    for chain in path_chains {
+        for seg in chain.windows(2) {
+            let (a, c) = (seg[0], seg[1]);
+            let dx = c[0] - a[0];
+            let dz = c[1] - a[1];
+            let len = dx.hypot(dz).max(1e-3);
+            let nx = -dz / len;
+            let nz = dx / len;
+            let steps = (len / 1.0).ceil().max(1.0) as usize;
+            for s in 0..steps {
+                let t0 = s as f64 / steps as f64;
+                let t1 = (s + 1) as f64 / steps as f64;
+                let p0 = [a[0] + dx * t0, a[1] + dz * t0];
+                let p1 = [a[0] + dx * t1, a[1] + dz * t1];
+                let q0 = [p0[0] - nx * path_half_w, p0[1] - nz * path_half_w];
+                let q1 = [p0[0] + nx * path_half_w, p0[1] + nz * path_half_w];
+                let q2 = [p1[0] + nx * path_half_w, p1[1] + nz * path_half_w];
+                let q3 = [p1[0] - nx * path_half_w, p1[1] - nz * path_half_w];
+                let lift = 0.14;
+                let y0 = sample_g(q0[0], q0[1]).max(sample_g(p0[0], p0[1])) + lift;
+                let y1 = sample_g(q1[0], q1[1]).max(sample_g(p0[0], p0[1])) + lift;
+                let y2 = sample_g(q2[0], q2[1]).max(sample_g(p1[0], p1[1])) + lift;
+                let y3 = sample_g(q3[0], q3[1]).max(sample_g(p1[0], p1[1])) + lift;
+                f.add_up_quad(
+                    &mut b.sf_sidewalk,
+                    Some(&mut b.walk_faces),
+                    [q0[0], y0, q0[1]],
+                    [q1[0], y1, q1[1]],
+                    [q2[0], y2, q2[1]],
+                    [q3[0], y3, q3[1]],
+                    walk_col,
+                );
+                // Flush buried curb bevels along both path edges so path never floats above sloping lawn
+                f.add_beam(&mut b.sf_sidewalk, [q0[0], y0 - 0.08, q0[1]], [q3[0], y3 - 0.08, q3[1]], 0.14, 0.22, curb_col);
+                f.add_beam(&mut b.sf_sidewalk, [q1[0], y1 - 0.08, q1[1]], [q2[0], y2 - 0.08, q2[1]], 0.14, 0.22, curb_col);
+            }
+        }
+    }
+
+    // 3. Circular children's playground plaza (`cx = -176.5, cz = 54.0, R = 10.5 m`, `naip_steiner_geary.png`):
+    //    Poured EPDM safety rubber surfacing (warm terracotta-tan outer ring + slate-blue inner play zone,
+    //    using fine granular rubber texture instead of sidewalk concrete slabs!), concrete ring curb, and
+    //    4 timber/steel park benches around the rim!
+    let mut play_y = sample_g(pcx, pcz) + 0.16;
+    for i in 0..16 {
+        let a = TAU * i as f64 / 16.0;
+        play_y = play_y.max(sample_g(pcx + prad * a.cos(), pcz + prad * a.sin()) + 0.16);
+    }
+    let play_outer = srgb_hex(0xa87654); // poured terracotta-tan EPDM safety rubber
+    let play_inner = srgb_hex(0x4e6678); // poured slate-blue inner play mat
+    let play_segs = 28usize;
+    let r_inner = 5.4_f64;
+    for i in 0..play_segs {
+        let a0 = TAU * i as f64 / play_segs as f64;
+        let a1 = TAU * (i + 1) as f64 / play_segs as f64;
+        let o0 = [pcx + prad * a0.cos(), pcz + prad * a0.sin()];
+        let o1 = [pcx + prad * a1.cos(), pcz + prad * a1.sin()];
+        let i0 = [pcx + r_inner * a0.cos(), pcz + r_inner * a0.sin()];
+        let i1 = [pcx + r_inner * a1.cos(), pcz + r_inner * a1.sin()];
+        // Inner slate-blue EPDM play mat
+        f.add_up_quad(&mut b.parking_asphalt, Some(&mut b.walk_faces), [pcx, play_y + 0.008, pcz], [i0[0], play_y + 0.008, i0[1]], [i1[0], play_y + 0.008, i1[1]], [pcx, play_y + 0.008, pcz], play_inner);
+        // Outer terracotta-tan EPDM rubber ring
+        f.add_up_quad(&mut b.parking_asphalt, Some(&mut b.walk_faces), [i0[0], play_y, i0[1]], [o0[0], play_y, o0[1]], [o1[0], play_y, o1[1]], [i1[0], play_y, i1[1]], play_outer);
+        // Concrete ring coping & buried skirt so circular plaza sits grounded on sloping park lawn
+        f.add_beam(&mut b.sf_sidewalk, [o0[0], play_y - 0.12, o0[1]], [o1[0], play_y - 0.12, o1[1]], 0.26, 0.42, curb_col);
+    }
+    // 4 park benches seated around the circular playground curb
+    let wood_bench = srgb_hex(0x7c5334);
+    for &ang in &[0.55_f64, 2.35, 3.85, 5.40] {
+        let bx = pcx + (prad - 0.85) * ang.cos();
+        let bz = pcz + (prad - 0.85) * ang.sin();
+        f.add_box(&mut b.canopy_steel, bx - 0.72, bx + 0.72, play_y, play_y + 0.42, bz - 0.24, bz + 0.24, srgb_hex(0x222628), NO_BOTTOM);
+        f.add_box(&mut b.courtyard_brick, bx - 0.82, bx + 0.82, play_y + 0.40, play_y + 0.48, bz - 0.28, bz + 0.28, wood_bench, ALL);
+    }
+
+    // 4. Black park perimeter fence along the south athletic field edge (`z = 74.2 m`) + lush border shrubs
+    let fence_col = srgb_hex(0x222628);
+    let mut fx = -202.0_f64;
+    while fx < -157.5 {
+        let fx1 = (fx + 3.0).min(-157.5);
+        let y0 = sample_g(fx, 74.2);
+        let y1 = sample_g(fx1, 74.2);
+        f.add_beam(&mut b.canopy_steel, [fx, y0 + 1.35, 74.2], [fx1, y1 + 1.35, 74.2], 0.05, 0.05, fence_col);
+        f.add_beam(&mut b.canopy_steel, [fx, y0 + 0.12, 74.2], [fx1, y1 + 0.12, 74.2], 0.05, 0.05, fence_col);
+        f.add_box(&mut b.canopy_steel, fx - 0.03, fx + 0.03, y0, y0 + 1.40, 74.17, 74.23, fence_col, NO_BOTTOM);
+        fx = fx1;
+    }
+    // Dense park border shrubs along Geary (`z = 28.2`) & Steiner (`x = -158.8`) park margins
+    for si in 0..36 {
+        let (sx, sz) = if si < 18 {
+            (-200.0 + (si as f64) * 2.35, 28.2 + if si % 2 == 0 { 0.4 } else { 1.4 })
+        } else {
+            (-158.8 - if si % 2 == 0 { 0.4 } else { 1.5 }, 30.0 + ((si - 18) as f64) * 2.45)
+        };
+        push_shrub(b, rep, sx, sample_g(sx, sz) + 0.02, sz, 0.0, 0.0, si, 0x4b49_4d42, 1.30);
     }
 }
 
@@ -5233,7 +5450,7 @@ mod tests {
         let built = build(&ca, &q).expect("build adversarial fillmore-geary detail");
         clear_override();
 
-        assert_eq!(CACHE_FORMAT, 3, "CACHE_FORMAT must be bumped to v3");
+        assert_eq!(CACHE_FORMAT, 5, "CACHE_FORMAT must be bumped to v5");
         assert!(
             built.report.planter_shrubs >= 400,
             "expected >= 3x denser continuous planter shrubs, got {}",

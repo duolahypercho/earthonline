@@ -2126,7 +2126,19 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             var bc_ao = 1.0;
             var bc_tn = micro_tn * 0.40;
             var bc_r = 0.84;
-            if (CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu) {
+            if (abs(n.y) > 0.72 && CC0_L_SF_SIDEWALK != 0xFFFFFFFFu) {
+                // Horizontal retaining-wall coping ledges & concrete caps use 4K broom-finished concrete!
+                let ls = i32(CC0_L_SF_SIDEWALK);
+                let isw = vec2<f32>(1.0 / 4.8, 1.0 / 4.8);
+                let uvsw = world.xz * isw;
+                let ta = cc0_tap(uvsw, dpx.xz * isw, dpy.xz * isw, ls);
+                let lms = cc0_lmean(ls);
+                let rl = dot(ta.alb.rgb, CC0_LUMA) / max(dot(lms.rgb, CC0_LUMA), 1e-3);
+                bc_rel = clamp(mix(vec3<f32>(rl), ta.alb.rgb / max(lms.rgb, vec3<f32>(1e-3)), 0.45), vec3<f32>(0.72), vec3<f32>(1.20));
+                bc_ao = clamp(ta.ao, 0.55, 1.0);
+                bc_tn = ta.n * (0.52 * (0.30 + 0.70 * keep_c));
+                bc_r = clamp(ta.rough, 0.76, 0.96);
+            } else if (CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu) {
                 let lg = i32(CC0_L_GEARY_CONCRETE);
                 let ig = vec2<f32>(1.0 / 3.6, 1.0 / 3.6);
                 let uvg = vec2<f32>(cu * ig.x, -cv * ig.y);
@@ -2148,10 +2160,63 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             let seam_d = abs(fract(world.y / 1.22 + 0.5) - 0.5) * 1.22;
             let seam = (1.0 - smoothstep(0.005, 0.018 + fw_c, seam_d)) * keep_c * (1.0 - abs(n.y));
             let macro_c = st_noise(vec2<f32>(cu * 0.22, world.y * 0.35) + vec2<f32>(2.3, 6.1));
-            alb = vcol * mix(vec3<f32>(1.0), bc_rel, 0.70 * vfade) * (0.93 + 0.12 * macro_c) * (1.0 - 0.10 * seam);
-            micro_ao = micro_ao * mix(1.0, bc_ao, 0.65 * vfade) * (1.0 - 0.14 * seam);
+            alb = vcol * mix(vec3<f32>(1.0), bc_rel, 0.78 * vfade) * (0.93 + 0.12 * macro_c) * (1.0 - 0.10 * seam);
+            micro_ao = micro_ao * mix(1.0, bc_ao, 0.72 * vfade) * (1.0 - 0.14 * seam);
             micro_tn = bc_tn;
             vc_rough_override = bc_r;
+        } else if ((kind == 9u || kind == 10u) && opt_tag == -18) {
+            // Weathered SF commercial surface parking-lot asphalt (`:parking-asphalt:`, `-18`):
+            // dual rotated 4K `CC0_L_PARKING_ASPHALT` with sealed tar cracks, crushed stone, oil patina.
+            let fw_a = max(length(dpx), length(dpy));
+            let keep_a = 1.0 - smoothstep(0.012, 0.20, fw_a);
+            var pa_alb = vcol;
+            var pa_ao = 1.0;
+            var pa_tn = micro_tn * 0.55;
+            var pa_r = 0.80;
+            if (CC0_L_PARKING_ASPHALT != 0xFFFFFFFFu) {
+                let la = i32(CC0_L_PARKING_ASPHALT);
+                let ia1 = 1.0 / 4.2;
+                let ta = cc0_tap(world.xz * ia1, dpx.xz * ia1, dpy.xz * ia1, la);
+                let ia2 = 1.0 / 11.4;
+                let r2 = vec2<f32>(world.x * 0.866 - world.z * 0.5, world.x * 0.5 + world.z * 0.866);
+                let gx2 = vec2<f32>(dpx.x * 0.866 - dpx.z * 0.5, dpx.x * 0.5 + dpx.z * 0.866) * ia2;
+                let gy2 = vec2<f32>(dpy.x * 0.866 - dpy.z * 0.5, dpy.x * 0.5 + dpy.z * 0.866) * ia2;
+                let tb = cc0_tap2(r2 * ia2 + vec2<f32>(0.29, 0.67), gx2, gy2, la);
+                let bw = 0.25 + 0.18 * st_noise(world.xz * 0.08 + vec2<f32>(1.7, 5.9));
+                let alb_s = mix(ta.alb.rgb, tb.alb.rgb, bw);
+                pa_alb = mix(vcol, alb_s * 0.92, 0.82 * vfade);
+                pa_ao = clamp(mix(ta.ao, tb.ao, bw * 0.4), 0.42, 1.0);
+                pa_tn = mix(ta.n, vec2<f32>(tb.n.y, -tb.n.x), bw * 0.35) * (0.58 * (0.35 + 0.65 * keep_a));
+                pa_r = clamp(mix(ta.rough, tb.rough, bw * 0.5), 0.46, 0.92);
+            }
+            let oil = st_noise(world.xz * 0.55 + vec2<f32>(8.1, 2.4));
+            alb = pa_alb * (0.86 + 0.22 * oil);
+            micro_ao = micro_ao * pa_ao;
+            micro_tn = pa_tn;
+            vc_rough_override = pa_r;
+        } else if ((kind == 9u || kind == 10u) && opt_tag == -19) {
+            // San Francisco broom-finished 4x4 scored concrete walkway / coping / park path (`-19`).
+            let fw_w = max(length(dpx), length(dpy));
+            let keep_w = 1.0 - smoothstep(0.012, 0.20, fw_w);
+            var sw_alb = vcol;
+            var sw_ao = 1.0;
+            var sw_tn = micro_tn * 0.45;
+            var sw_r = 0.84;
+            if (CC0_L_SF_SIDEWALK != 0xFFFFFFFFu) {
+                let ls = i32(CC0_L_SF_SIDEWALK);
+                let isw = 1.0 / 4.8;
+                let ta = cc0_tap(world.xz * isw, dpx.xz * isw, dpy.xz * isw, ls);
+                let lms = cc0_lmean(ls);
+                let rl = dot(ta.alb.rgb, CC0_LUMA) / max(dot(lms.rgb, CC0_LUMA), 1e-3);
+                sw_alb = vcol * mix(vec3<f32>(1.0), clamp(mix(vec3<f32>(rl), ta.alb.rgb / max(lms.rgb, vec3<f32>(1e-3)), 0.55), vec3<f32>(0.68), vec3<f32>(1.24)), 0.86 * vfade);
+                sw_ao = clamp(ta.ao, 0.48, 1.0);
+                sw_tn = ta.n * (0.58 * (0.32 + 0.68 * keep_w));
+                sw_r = clamp(ta.rough, 0.74, 0.96);
+            }
+            alb = sw_alb;
+            micro_ao = micro_ao * sw_ao;
+            micro_tn = sw_tn;
+            vc_rough_override = sw_r;
         }
         (*s).albedo = mix((*s).albedo, alb, vfade);
         let r_ratio = t.rough / max(lx.x, 0.05);

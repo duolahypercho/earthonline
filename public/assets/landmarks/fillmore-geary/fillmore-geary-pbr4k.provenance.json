@@ -169,6 +169,170 @@
         "licence": "CC0-1.0 / project-original",
         "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
       }
+    },
+    {
+      "name": "fillmore-bridge-deck",
+      "material_key": "fillmore-geary-uv/fillmore-bridge-deck",
+      "tile_x": true,
+      "tile_y": true,
+      "fallback_rough_u8": 204,
+      "fallback_metal_u8": 0,
+      "albedo": {
+        "url": "/assets/landmarks/fillmore-geary/textures/fillmore-bridge-deck_albedo.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/fillmore-bridge-deck_albedo.jpg",
+        "sha256": "f7403a3fa58c6a8aae5954196193906032c6f618d239f7547a8d67ea843bc4ed",
+        "bytes": 3322214,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "normal": {
+        "url": "/assets/landmarks/fillmore-geary/textures/fillmore-bridge-deck_normal.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/fillmore-bridge-deck_normal.jpg",
+        "sha256": "c3290a22bb08ab763f36bfec4a88f35b00cdfdf4bf6739313d8a80500174f46b",
+        "bytes": 6667210,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "orm": {
+        "url": "/assets/landmarks/fillmore-geary/textures/fillmore-bridge-deck_orm.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/fillmore-bridge-deck_orm.jpg",
+        "sha256": "4df82edccb1243fc205cec9f6063ee959e6adf1e26a12a8900aab57284e77e51",
+        "bytes": 2476353,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      }
+    },
+    {
+      "name": "sf-sidewalk-concrete",
+      "material_key": "fillmore-geary-uv/sf-sidewalk-concrete",
+      "tile_x": true,
+      "tile_y": true,
+      "fallback_rough_u8": 212,
+      "fallback_metal_u8": 0,
+      "albedo": {
+        "url": "/assets/landmarks/fillmore-geary/textures/sf-sidewalk-concrete_albedo.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/sf-sidewalk-concrete_albedo.jpg",
+        "sha256": "330f407052559474d7c15063d08c42e05fb2a4f32346c239648e7188b3247302",
+        "bytes": 3420398,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "normal": {
+        "url": "/assets/landmarks/fillmore-geary/textures/sf-sidewalk-concrete_normal.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/sf-sidewalk-concrete_normal.jpg",
+        "sha256": "1d68640c931ea5ff1205e41ed98949b9aa7c04c8b9dc1f2c6c742edea49a7873",
+        "bytes": 7125892,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "orm": {
+        "url": "/assets/landmarks/fillmore-geary/textures/sf-sidewalk-concrete_orm.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/sf-sidewalk-concrete_orm.jpg",
+        "sha256": "6af5c98900a8f4514ac38aa33de97e01121735e4034c1f07dd41f00cf3c0c3e3",
+        "bytes": 2858022,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      }
+    },
+    {
+      "name": "ada-tactile-dome",
+      "material_key": "fillmore-geary-uv/ada-tactile-dome",
+      "tile_x": true,
+      "tile_y": true,
+      "fallback_rough_u8": 138,
+      "fallback_metal_u8": 0,
+      "albedo": {
+        "url": "/assets/landmarks/fillmore-geary/textures/ada-tactile-dome_albedo.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/ada-tactile-dome_albedo.jpg",
+        "sha256": "d1f994b844d14f567ab99e3285e4ab857a490b6889816c5609474c402b05c479",
+        "bytes": 2789931,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "normal": {
+        "url": "/assets/landmarks/fillmore-geary/textures/ada-tactile-dome_normal.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/ada-tactile-dome_normal.jpg",
+        "sha256": "05afb4e73335d1b4f874e9a648ae9775406fb83e81c8468d067bb8e7225e34e8",
+        "bytes": 2944512,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "orm": {
+        "url": "/assets/landmarks/fillmore-geary/textures/ada-tactile-dome_orm.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/ada-tactile-dome_orm.jpg",
+        "sha256": "82d82b8d5ceb317f24d54438d0e4ac11207780bae1405d8600432692852ce35a",
+        "bytes": 1050340,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      }
+    },
+    {
+      "name": "sf-parking-asphalt",
+      "material_key": "fillmore-geary-uv/sf-parking-asphalt",
+      "tile_x": true,
+      "tile_y": true,
+      "fallback_rough_u8": 200,
+      "fallback_metal_u8": 0,
+      "albedo": {
+        "url": "/assets/landmarks/fillmore-geary/textures/sf-parking-asphalt_albedo.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/sf-parking-asphalt_albedo.jpg",
+        "sha256": "b146147b813899361d8d462b256eac98fd78addec16abbfc9208e95c961d3717",
+        "bytes": 3683110,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "normal": {
+        "url": "/assets/landmarks/fillmore-geary/textures/sf-parking-asphalt_normal.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/sf-parking-asphalt_normal.jpg",
+        "sha256": "d77c0a73faeed2ad3e6845e15047b544484666325a419742fda79ec7fff624c5",
+        "bytes": 11740056,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      },
+      "orm": {
+        "url": "/assets/landmarks/fillmore-geary/textures/sf-parking-asphalt_orm.jpg",
+        "path": "public/assets/landmarks/fillmore-geary/textures/sf-parking-asphalt_orm.jpg",
+        "sha256": "7c1fe0f0a446c48caf11a9c49b8126fcad40f53633ee1346a0f81f8206d21b76",
+        "bytes": 13499637,
+        "width": 4096,
+        "height": 4096,
+        "source": "Nano Banana orthographic plate + deterministic Sobel/multi-scale PBR baker",
+        "licence": "CC0-1.0 / project-original",
+        "generatedBy": "scripts/assets/bake_fillmore_geary_pbr4k.py"
+      }
     }
   ]
 }

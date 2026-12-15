@@ -364,11 +364,19 @@ pub const UV4K_GEARY_CONCRETE: &str = "fillmore-geary-uv/geary-concrete";
 pub const UV4K_GEARY_ASPHALT: &str = "fillmore-geary-uv/geary-asphalt";
 pub const UV4K_FILLMORE_GLASS: &str = "fillmore-geary-uv/fillmore-blue-glass";
 pub const UV4K_AGED_SIGN_DETAIL: &str = "fillmore-geary-uv/geary-aged-sign";
-pub const FILLMORE_GEARY_UV4K_KEYS: [&str; 4] = [
+pub const UV4K_BRIDGE_DECK: &str = "fillmore-geary-uv/fillmore-bridge-deck";
+pub const UV4K_SF_SIDEWALK: &str = "fillmore-geary-uv/sf-sidewalk-concrete";
+pub const UV4K_ADA_DOME: &str = "fillmore-geary-uv/ada-tactile-dome";
+pub const UV4K_PARKING_ASPHALT: &str = "fillmore-geary-uv/sf-parking-asphalt";
+pub const FILLMORE_GEARY_UV4K_KEYS: [&str; 8] = [
     UV4K_GEARY_CONCRETE,
     UV4K_GEARY_ASPHALT,
     UV4K_FILLMORE_GLASS,
     UV4K_AGED_SIGN_DETAIL,
+    UV4K_BRIDGE_DECK,
+    UV4K_SF_SIDEWALK,
+    UV4K_ADA_DOME,
+    UV4K_PARKING_ASPHALT,
 ];
 
 /// Register opt-in 4K UV0 PBR material keys (e.g. `gas-station-uv/...`, `fillmore-geary-uv/...`)
@@ -1203,6 +1211,12 @@ pub fn structure_optic_tag(name: &str) -> f32 {
         if name.contains(":bridge-concrete:") {
             return -17.0;
         }
+        if name.contains(":parking-asphalt:") || name.contains(":parking-lot:") {
+            return -18.0;
+        }
+        if name.contains(":sf-sidewalk:") || name.contains(":park-path:") {
+            return -19.0;
+        }
     }
     if name.ends_with(":planting") || name.contains(":planting:") {
         return -15.0;
@@ -1556,6 +1570,10 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ("CC0_L_GEARY_ASPHALT", UV4K_GEARY_ASPHALT),
         ("CC0_L_FILLMORE_GLASS", UV4K_FILLMORE_GLASS),
         ("CC0_L_AGED_SIGN_DETAIL", UV4K_AGED_SIGN_DETAIL),
+        ("CC0_L_BRIDGE_DECK", UV4K_BRIDGE_DECK),
+        ("CC0_L_SF_SIDEWALK", UV4K_SF_SIDEWALK),
+        ("CC0_L_ADA_DOME", UV4K_ADA_DOME),
+        ("CC0_L_PARKING_ASPHALT", UV4K_PARKING_ASPHALT),
     ] {
         match uv4k_layer_of(key) {
             Some(l) => s.push_str(&format!("const {const_name}: u32 = {l}u;\n")),
@@ -2517,6 +2535,10 @@ mod tests {
             "CC0_L_GEARY_ASPHALT",
             "CC0_L_FILLMORE_GLASS",
             "CC0_L_AGED_SIGN_DETAIL",
+            "CC0_L_BRIDGE_DECK",
+            "CC0_L_SF_SIDEWALK",
+            "CC0_L_ADA_DOME",
+            "CC0_L_PARKING_ASPHALT",
         ] {
             assert!(off.contains(&format!("const {name}: u32 = 0xFFFFFFFFu;")), "{name} must default to 0xFFFFFFFFu");
         }
@@ -2525,7 +2547,7 @@ mod tests {
         set_uv4k_materials(vec!["gas-station-uv/gas-uv-props-litter".into()]);
         append_uv4k_materials(FILLMORE_GEARY_UV4K_KEYS.iter().map(|s| (*s).to_string()));
         append_uv4k_materials(vec![UV4K_GEARY_CONCRETE.to_string()]);
-        assert_eq!(material_layers(), base_layers + 5);
+        assert_eq!(material_layers(), base_layers + 1 + FILLMORE_GEARY_UV4K_KEYS.len());
 
         let on = wgsl_constants(0.914);
         for (const_name, key) in [
@@ -2533,6 +2555,10 @@ mod tests {
             ("CC0_L_GEARY_ASPHALT", UV4K_GEARY_ASPHALT),
             ("CC0_L_FILLMORE_GLASS", UV4K_FILLMORE_GLASS),
             ("CC0_L_AGED_SIGN_DETAIL", UV4K_AGED_SIGN_DETAIL),
+            ("CC0_L_BRIDGE_DECK", UV4K_BRIDGE_DECK),
+            ("CC0_L_SF_SIDEWALK", UV4K_SF_SIDEWALK),
+            ("CC0_L_ADA_DOME", UV4K_ADA_DOME),
+            ("CC0_L_PARKING_ASPHALT", UV4K_PARKING_ASPHALT),
         ] {
             let l = uv4k_layer_of(key).expect(key);
             assert!((l as usize) < material_layers());

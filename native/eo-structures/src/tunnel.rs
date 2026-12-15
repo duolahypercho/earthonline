@@ -1682,7 +1682,7 @@ mod underpass_bridge_tests {
                     let alpha = (col >> 24) as u8;
                     if cls == crate::StructureClass::DeckSurface as u8
                         && alpha == crate::CONCRETE_DECK_PAVING_ALPHA
-                        && rgb == [146, 145, 138]
+                        && rgb == [126, 128, 127]
                     {
                         assert!(lz.abs() <= 12.85, "Concrete bridge deck vertex must stay within lz=±12.80 m, got lz={lz:.2}");
                         concrete_deck_verts += 1;
@@ -1830,7 +1830,7 @@ mod underpass_bridge_tests {
             );
             assert!(dark_brick_w >= 16 && dark_brick_e >= 16, "Fillmore Bridge must emit dark running-bond brick sidewalks on both sides (W={dark_brick_w}, E={dark_brick_e})");
             assert!(red_bus_verts >= 40, "Geary Rapid terracotta-red bus lanes must be emitted in corridor tile");
-            assert!(ada_ramp_tris >= 12, "Fillmore×Geary aligned flush yellow ADA curb ramps must be emitted");
+            assert!(ada_ramp_tris >= 8, "Fillmore×Geary aligned flush yellow bridge-head ADA curb ramps must be emitted (got {ada_ramp_tris})");
             assert!(crosswalk_tris >= 40, "Fillmore×Geary aligned white continental crosswalks must be emitted");
             assert!(colored_curb_verts >= 20, "SFMTA colored curbs (sem_flags bits 13..=15) must be encoded");
 

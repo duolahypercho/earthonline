@@ -71,6 +71,38 @@ SOURCE_PLATES = {
         "fallback_rough_u8": 102,
         "fallback_metal_u8": 0,
     },
+    "fillmore-bridge-deck": {
+        "file": "nb_bridge_deck_concrete_1797362038467.jpg",
+        "material_key": "fillmore-geary-uv/fillmore-bridge-deck",
+        "tile_x": True,
+        "tile_y": True,
+        "fallback_rough_u8": 204,
+        "fallback_metal_u8": 0,
+    },
+    "sf-sidewalk-concrete": {
+        "file": "nb_sf_sidewalk_concrete_1797362039337.jpg",
+        "material_key": "fillmore-geary-uv/sf-sidewalk-concrete",
+        "tile_x": True,
+        "tile_y": True,
+        "fallback_rough_u8": 212,
+        "fallback_metal_u8": 0,
+    },
+    "ada-tactile-dome": {
+        "file": "nb_ada_tactile_dome_1797362039795.jpg",
+        "material_key": "fillmore-geary-uv/ada-tactile-dome",
+        "tile_x": True,
+        "tile_y": True,
+        "fallback_rough_u8": 138,
+        "fallback_metal_u8": 0,
+    },
+    "sf-parking-asphalt": {
+        "file": "nb_parking_asphalt_v2_1797362053204.jpg",
+        "material_key": "fillmore-geary-uv/sf-parking-asphalt",
+        "tile_x": True,
+        "tile_y": True,
+        "fallback_rough_u8": 200,
+        "fallback_metal_u8": 0,
+    },
 }
 
 
@@ -625,11 +657,128 @@ def bake_geary_aged_sign(src_srgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, 
     return alb_srgb, normal, orm
 
 
+def bake_fillmore_bridge_deck(src_srgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Weathered medium-cool grey transversely tined SF concrete bridge roadway deck (XY seamless, 4K)."""
+    srgb = make_seamless_axis(src_srgb, axis=0, band_frac=0.065, wrap_other=True)
+    srgb = make_seamless_axis(srgb, axis=1, band_frac=0.065, wrap_other=True)
+    srgb4 = upscale_plate_4k(srgb, wrap_x=True, wrap_y=True)
+
+    # Fine concrete aggregate speckle + transverse tining micro-grooves (~22mm spacing across 4m tile)
+    n_micro = tileable_noise(TARGET_RES, 1024, seed=501)
+    n_mid = tileable_noise(TARGET_RES, 256, seed=502)
+    n_broad = tileable_noise(TARGET_RES, 32, seed=503)
+    yy = np.arange(TARGET_RES, dtype=np.float32)[:, None]
+    tine = np.sin(yy * (2.0 * np.pi * 160.0 / float(TARGET_RES))) * 0.5 + 0.5
+    micro_mod = 1.0 + (n_micro - 0.5) * 0.055 + (tine - 0.5) * 0.025 + (n_mid - 0.5) * 0.035
+    srgb4 = np.clip(srgb4 * micro_mod[..., None], 0.0, 1.0)
+
+    lin, alb_srgb = calibrate_linear_albedo(srgb4, lo=0.05, hi=0.68)
+    lum = luma_rgb(lin)
+    lum_macro = gaussian_approx(lum, 20, True, True)
+    lum_mid = gaussian_approx(lum, 5, True, True)
+    crevice = np.clip((lum_macro - lum_mid) / np.maximum(lum_macro, 0.05) * 2.2, 0.0, 1.0)
+    tire_dark = smoothstep(0.24, 0.14, lum_macro)
+
+    h_macro = gaussian_approx(lum - crevice * 0.16, 10, True, True)
+    h_mid = gaussian_approx(lum - crevice * 0.20, 3, True, True)
+    h_micro = lum + (n_micro - 0.5) * 0.050 + (tine - 0.5) * 0.045
+    normal = height_to_normal_gl(h_macro, h_mid, h_micro, 13.0, 10.5, 6.0, True, True)
+
+    ao = np.clip(1.0 - 0.42 * crevice - 0.06 * (1.0 - tine), 0.52, 1.0)
+    # Tire-polished bands slightly smoother (0.62..0.72), raw tined concrete rougher (0.78..0.92)
+    rough = np.clip(
+        0.82 - 0.14 * tire_dark + 0.10 * crevice + 0.06 * (n_broad - 0.5) + 0.04 * (1.0 - tine),
+        0.60,
+        0.94,
+    )
+    metal = np.zeros_like(ao, dtype=np.float32)
+    orm = np.stack([ao, rough, metal], axis=-1)
+    return alb_srgb, normal, orm
+
+
+def bake_sf_sidewalk_concrete(src_srgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """San Francisco broom-finished 4x4 scored concrete sidewalk & coping (XY seamless, 4K)."""
+    srgb = make_seamless_axis(src_srgb, axis=0, band_frac=0.035, wrap_other=True)
+    srgb = make_seamless_axis(srgb, axis=1, band_frac=0.035, wrap_other=True)
+    srgb4 = upscale_plate_4k(srgb, wrap_x=True, wrap_y=True)
+
+    n_quartz = tileable_noise(TARGET_RES, 1024, seed=601)
+    n_broom = tileable_noise(TARGET_RES, 512, seed=602)
+    n_patina = tileable_noise(TARGET_RES, 48, seed=603)
+    # Fine horizontal broom-finish micro-striations
+    broom_line = box_blur_2d(n_broom, 2, True, True)
+    micro_mod = 1.0 + (n_quartz - 0.5) * 0.048 + (broom_line - 0.5) * 0.032 + (n_patina - 0.5) * 0.025
+    srgb4 = np.clip(srgb4 * micro_mod[..., None], 0.0, 1.0)
+
+    lin, alb_srgb = calibrate_linear_albedo(srgb4, lo=0.05, hi=0.76)
+    lum = luma_rgb(lin)
+    lum_macro = gaussian_approx(lum, 24, True, True)
+    lum_mid = gaussian_approx(lum, 5, True, True)
+    joint = np.clip((lum_macro - lum_mid) / np.maximum(lum_macro, 0.05) * 2.6, 0.0, 1.0)
+
+    h_macro = gaussian_approx(lum - joint * 0.24, 10, True, True)
+    h_mid = gaussian_approx(lum - joint * 0.30, 3, True, True)
+    h_micro = lum + (n_quartz - 0.5) * 0.042 + (broom_line - 0.5) * 0.036
+    normal = height_to_normal_gl(h_macro, h_mid, h_micro, 13.5, 11.5, 5.8, True, True)
+
+    ao = np.clip(1.0 - 0.52 * joint, 0.45, 1.0)
+    rough = np.clip(0.82 + 0.10 * joint + 0.08 * (n_patina - 0.5) + 0.05 * (n_quartz - 0.5), 0.70, 0.96)
+    metal = np.zeros_like(ao, dtype=np.float32)
+    orm = np.stack([ao, rough, metal], axis=-1)
+    return alb_srgb, normal, orm
+
+
+def bake_ada_tactile_dome(src_srgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """California Federal Safety Yellow ADA cast-in-place 12x12 truncated-dome warning pad (XY seamless, 4K)."""
+    srgb = make_seamless_axis(src_srgb, axis=0, band_frac=0.020, wrap_other=True)
+    srgb = make_seamless_axis(srgb, axis=1, band_frac=0.020, wrap_other=True)
+    srgb4 = upscale_plate_4k(srgb, wrap_x=True, wrap_y=True)
+
+    # Analytic 12x12 truncated-dome relief height aligned cleanly with Nano Banana's 12x12 dome grid!
+    yy, xx = np.mgrid[0:TARGET_RES, 0:TARGET_RES].astype(np.float32)
+    pitch = float(TARGET_RES) / 12.0
+    u = ((xx % pitch) / pitch) - 0.5
+    v = ((yy % pitch) / pitch) - 0.5
+    r = np.hypot(u, v)
+    # Truncated cone dome: flat circular top (r <= 0.145), steep beveled wall (0.145..0.245), flat field (> 0.245)
+    dome_h = 1.0 - smoothstep(0.145, 0.245, r)
+    dome_ring = smoothstep(0.20, 0.255, r) * (1.0 - smoothstep(0.255, 0.33, r))
+
+    n_stipple = tileable_noise(TARGET_RES, 1024, seed=701)
+    n_scuff = tileable_noise(TARGET_RES, 64, seed=702)
+    # Reinforce subtle grit around dome bases + stippled anti-slip top micro-detail
+    mod = 1.0 - 0.08 * dome_ring + 0.04 * dome_h + (n_stipple - 0.5) * 0.032 - 0.04 * (1.0 - dome_h) * n_scuff
+    srgb4 = np.clip(srgb4 * mod[..., None], 0.0, 1.0)
+    lin, alb_srgb = calibrate_linear_albedo(srgb4, lo=0.04, hi=0.78)
+    lum = luma_rgb(lin)
+
+    h_macro = gaussian_approx(dome_h * 0.72 + lum * 0.28, 8, True, True)
+    h_mid = gaussian_approx(dome_h * 0.85 + lum * 0.15, 2, True, True)
+    h_micro = dome_h * 0.65 + (n_stipple - 0.5) * 0.040
+    normal = height_to_normal_gl(h_macro, h_mid, h_micro, 18.0, 14.0, 5.5, True, True)
+
+    ao = np.clip(1.0 - 0.42 * dome_ring - 0.12 * (1.0 - dome_h) * n_scuff, 0.48, 1.0)
+    # Slightly smoother satin worn dome tops (0.36..0.44), rougher stippled/dusty base mat (0.58..0.76)
+    rough = np.clip(0.66 - 0.26 * dome_h + 0.10 * dome_ring + 0.08 * (n_scuff - 0.5), 0.34, 0.82)
+    metal = np.zeros_like(ao, dtype=np.float32)
+    orm = np.stack([ao, rough, metal], axis=-1)
+    return alb_srgb, normal, orm
+
+
+def bake_sf_parking_asphalt(src_srgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Weathered San Francisco commercial surface parking-lot asphalt (XY seamless, 4K)."""
+    return bake_geary_asphalt(src_srgb)
+
+
 BAKERS = {
     "geary-concrete": bake_geary_concrete,
     "geary-asphalt": bake_geary_asphalt,
     "fillmore-blue-glass": bake_fillmore_blue_glass,
     "geary-aged-sign": bake_geary_aged_sign,
+    "fillmore-bridge-deck": bake_fillmore_bridge_deck,
+    "sf-sidewalk-concrete": bake_sf_sidewalk_concrete,
+    "ada-tactile-dome": bake_ada_tactile_dome,
+    "sf-parking-asphalt": bake_sf_parking_asphalt,
 }
 
 

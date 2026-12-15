@@ -1064,8 +1064,11 @@ fn sx_deck_weather(
     let g = wx_kerb_grad();
     let gl = length(g);
     let framed = gl > 0.25;
-    let nrm = select(vec2<f32>(0.0, 1.0), g / gl, framed);
-    let tan = vec2<f32>(-nrm.y, nrm.x);
+    // When `kerb` has zero gradient (e.g. unified Fillmore Bridge concrete deck), orient `nrm`
+    // across Fillmore (`E-W`: `(0.988, -0.155)`) and `tan` along Fillmore (`N-S`: `(0.155, 0.988)`)
+    // so longitudinal tire tracks follow the 4 lanes and transverse expansion joints cross E-W!
+    let nrm = select(vec2<f32>(0.988, -0.155), g / gl, framed);
+    let tan = select(vec2<f32>(0.155, 0.988), vec2<f32>(-nrm.y, nrm.x), framed);
     let tile = floor(world.xz / CC0_TILE_M);
     let along = dot(world.xz - tile * CC0_TILE_M, tan);
     let wet = select(0.0, smoothstep(0.02, 0.35, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
@@ -1078,47 +1081,83 @@ fn sx_deck_weather(
     var dip = 0.0;
 
     // 0. Unified 4K bridge deck PBR:
-    //    - Concrete-paved bridge decks (`is_concrete_deck`, e.g. Fillmore Bridge `#92918a`):
-    //      dual-scale 4K weathered concrete (`CC0_L_GEARY_CONCRETE` / `CC0_L_CONCRETE_FLOOR_WORN_001`)
-    //      + subtle transverse tined concrete deck texture & mineral aggregate breakup (zero 2-tone
-    //      asphalt seam, matte concrete dry roughness 0.74..0.90).
+    //    - Concrete-paved bridge decks (`is_concrete_deck`, e.g. Fillmore Bridge):
+    //      dedicated Nano Banana 4K weathered medium-cool grey transversely tined SF concrete deck
+    //      (`CC0_L_BRIDGE_DECK`, fallback `CC0_L_GEARY_CONCRETE` / `CC0_L_CONCRETE_FLOOR_WORN_001`)
+    //      + 4-lane longitudinal rubber tire-wear tracks, bus-curb oil patina, concrete pour joints
+    //      & calibrated weathered concrete roughness (0.58..0.92, never flat smooth beige!).
     //    - Asphalt bridge decks & underpass bores (`!is_concrete_deck`):
     //      4K Geary expressway asphalt scan & sealed rubberized tar-crack network + aggregate breakup.
     let deck_fade = 1.0 - smoothstep(65.0, 125.0, dist);
     if (deck_fade > 0.005) {
         if (is_concrete_deck) {
+            // Pull bright/warm tints directly into authentic USGS NAIP medium-cool weathered concrete (`#7b7d7c`).
+            let deck_luma = dot(a, CC0_LUMA);
+            let cool_base = mix(vec3<f32>(deck_luma), a, 0.25) * vec3<f32>(0.70, 0.72, 0.74);
+            a = mix(a, cool_base, 0.92 * deck_fade);
             if (cc0_on(CC0_RUN_ON)) {
+                let has_bd = CC0_L_BRIDGE_DECK != 0xFFFFFFFFu;
                 let has_gc = CC0_L_GEARY_CONCRETE != 0xFFFFFFFFu;
-                let la = select(CC0_L_CONCRETE_FLOOR_WORN_001, i32(CC0_L_GEARY_CONCRETE), has_gc);
+                let la = select(
+                    select(CC0_L_CONCRETE_FLOOR_WORN_001, i32(CC0_L_GEARY_CONCRETE), has_gc),
+                    i32(CC0_L_BRIDGE_DECK),
+                    has_bd,
+                );
                 if (la >= 0) {
-                    let inv1 = select(cc0_linv(la).x, 1.0 / 3.8, has_gc);
+                    let inv1 = select(select(cc0_linv(la).x, 1.0 / 3.8, has_gc), 1.0 / 3.4, has_bd);
                     let t1 = cc0_tap(world.xz * inv1, dpx.xz * inv1, dpy.xz * inv1, la);
-                    let inv2 = inv1 * 0.34;
+                    let inv2 = inv1 * 0.37;
                     let r2 = vec2<f32>(world.x * 0.866 - world.z * 0.5, world.x * 0.5 + world.z * 0.866);
                     let gx2 = vec2<f32>(dpx.x * 0.866 - dpx.z * 0.5, dpx.x * 0.5 + dpx.z * 0.866) * inv2;
                     let gy2 = vec2<f32>(dpy.x * 0.866 - dpy.z * 0.5, dpy.x * 0.5 + dpy.z * 0.866) * inv2;
                     let t2 = cc0_tap(r2 * inv2 + vec2<f32>(0.37, 0.61), gx2, gy2, la);
                     let w2 = 0.28 + 0.16 * st_noise(world.xz * 0.09 + vec2<f32>(3.1, 6.7));
-                    let alb_s = mix(t1.alb.rgb, t2.alb.rgb, w2);
+                    let alb_raw = mix(t1.alb.rgb, t2.alb.rgb, w2);
                     let mean = cc0_lmean(la).rgb;
+                    // Amplify 4K mineral aggregate, tire stain & troweling micro-contrast so deck reads hyper-detailed.
+                    let alb_s = clamp(mean + (alb_raw - mean) * 1.90, vec3<f32>(0.03), vec3<f32>(0.82));
                     let rel = dot(alb_s, CC0_LUMA) / max(dot(mean, CC0_LUMA), 1e-3);
-                    let k_c = 0.72 * deck_fade;
-                    a = a * mix(1.0, clamp(rel, 0.72, 1.24), k_c);
+                    let k_c = 0.92 * deck_fade;
+                    let deck_rgb = select(a * clamp(rel, 0.55, 1.32), mix(a * clamp(rel, 0.55, 1.32), alb_s * 0.78, 0.78), has_bd);
+                    a = mix(a, deck_rgb, k_c);
                     let r_s = mix(t1.rough, t2.rough, w2 * 0.5);
-                    rough = mix(rough, clamp(r_s, 0.70, 0.92), k_c * 0.80);
-                    ao = ao * mix(1.0, clamp(t1.ao, 0.58, 1.0), k_c * 0.72);
-                    lean = lean + vec2<f32>(t1.n.x, -t1.n.y) * (0.36 * k_c) + vec2<f32>(t2.n.x, -t2.n.y) * (0.10 * k_c);
+                    rough = mix(rough, clamp(r_s, 0.52, 0.94), k_c * 0.92);
+                    ao = ao * mix(1.0, clamp(t1.ao, 0.42, 1.0), k_c * 0.92);
+                    lean = lean + vec2<f32>(t1.n.x, -t1.n.y) * (0.92 * k_c) + vec2<f32>(t2.n.x, -t2.n.y) * (0.28 * k_c);
                 }
             }
-            // Subtle transverse bridge-deck tining grooves & brushed concrete micro-grain.
-            let tine_k = (1.0 - smoothstep(0.008, 0.055, fw)) * deck_fade;
+            // Longitudinal 4-lane rubber tire-wear darkening, bus-curb diesel patina, transverse slab
+            // construction joints (4.25 m bays), hairline concrete cracks & fine tined aggregate grain!
+            let across_m = dot(world.xz - vec2<f32>(-1191.05, -704.40), nrm);
+            let along_m = dot(world.xz - vec2<f32>(-1191.05, -704.40), tan);
+            let lane_phase = abs(fract((across_m + 0.50) / 3.25) - 0.5) * 3.25;
+            let wheel_a = exp(-pow((lane_phase - 0.78) / 0.34, 2.0));
+            let wheel_b = exp(-pow((lane_phase - 0.14) / 0.26, 2.0));
+            let oil_center = exp(-pow(lane_phase / 0.45, 2.0)) * (0.45 + 0.55 * st_noise(world.xz * 0.42 + vec2<f32>(5.3, 1.7)));
+            let tire_wear = clamp(wheel_a * 0.85 + wheel_b * 0.42 + oil_center * 0.55, 0.0, 1.0) * deck_fade;
+            // Transverse concrete deck pour/contraction joints (`4.25 m` bay spacing) + longitudinal lane seam
+            let j_dist = abs(fract(along_m / 4.25 + 0.5) - 0.5) * 4.25;
+            let pour_j = (1.0 - smoothstep(0.008, 0.028 + fw, j_dist)) * (1.0 - smoothstep(0.030, 0.18, fw)) * deck_fade;
+            let l_dist = abs(fract((across_m + 0.50) / 3.45 + 0.5) - 0.5) * 3.45;
+            let long_j = (1.0 - smoothstep(0.006, 0.022 + fw, l_dist)) * (1.0 - smoothstep(0.025, 0.15, fw)) * deck_fade * 0.75;
+            // Domain-warped fine concrete shrinkage cracks & aggregate mottling
+            let cw = (st_noise(world.xz * 0.55 + vec2<f32>(4.2, 8.7)) - 0.5) * 0.65;
+            let c_d = abs(fract((along_m * 0.42 + across_m * 0.28) / 2.9 + cw) - 0.5) * 2.9;
+            let c_mask = smoothstep(0.42, 0.78, st_noise(world.xz * 0.24 + vec2<f32>(1.7, 6.9)));
+            let deck_crack = (1.0 - smoothstep(0.006, 0.022 + fw, c_d)) * c_mask * (1.0 - smoothstep(0.02, 0.12, fw)) * deck_fade;
+            let macro_c = st_noise(world.xz * 0.26 + vec2<f32>(1.9, 5.4));
+            let mid_c = st_noise(world.xz * 1.65 + vec2<f32>(6.2, 2.8));
+            let joint_k = max(pour_j, max(long_j, deck_crack * 0.85));
+            a = a * (0.82 + 0.26 * macro_c) * (0.90 + 0.18 * mid_c) * (1.0 - 0.34 * tire_wear) * (1.0 - 0.38 * joint_k);
+            ao = ao * (1.0 - 0.42 * joint_k - 0.14 * tire_wear);
+            rough = clamp(rough - 0.20 * tire_wear + 0.10 * joint_k, 0.48, 0.95);
+            let tine_k = (1.0 - smoothstep(0.008, 0.085, fw)) * deck_fade;
             if (tine_k > 0.005) {
-                let tine = sin(along * 6.2831853 / 0.022) * 0.5 + 0.5;
-                let sand_c = st_noise(world.xz * 24.0 + vec2<f32>(3.7, 8.1));
-                let macro_c = st_noise(world.xz * 0.42 + vec2<f32>(1.9, 5.4));
-                a = a * (0.94 + 0.12 * macro_c) * mix(1.0, 0.96 + 0.06 * sand_c + 0.025 * (tine - 0.5), tine_k);
-                rough = clamp(rough + (0.5 - sand_c) * 0.10 * tine_k, 0.68, 0.94);
-                lean = lean + tan * ((tine - 0.5) * 0.09 * tine_k);
+                let tine = sin(along_m * 6.2831853 / 0.024) * 0.5 + 0.5;
+                let sand_c = st_noise(world.xz * 26.0 + vec2<f32>(3.7, 8.1));
+                a = a * mix(1.0, 0.88 + 0.20 * sand_c + 0.065 * (tine - 0.5), tine_k);
+                rough = clamp(rough + (0.5 - sand_c) * 0.16 * tine_k, 0.48, 0.95);
+                lean = lean + tan * ((tine - 0.5) * 0.22 * tine_k);
             }
         } else if (CC0_L_GEARY_ASPHALT != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON)) {
             let la = i32(CC0_L_GEARY_ASPHALT);

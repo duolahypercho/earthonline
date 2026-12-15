@@ -4453,10 +4453,11 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:PALACE_LAGOON-
         vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
 // sf:end
-        if (!vc_hit && m.rough_flatten <= -70.5 && m.rough_flatten >= -73.5) {
+        if (!vc_hit && m.rough_flatten <= -70.5 && m.rough_flatten >= -75.5) {
             // Procedural PBR detail fallback when `external/cc0` sets are unavailable:
             // `-71` dark shredded bark-mulch/loam planter soil, `-72` weathered running-bond clay
-            // brick masonry/pavers, `-73` calm board-formed architectural concrete.
+            // brick masonry/pavers, `-73` calm board-formed architectural concrete, `-74` parking
+            // lot weathered asphalt with stone aggregate, `-75` SF broom-finished scored concrete.
             let fw_fb = max(length(dpx), length(dpy));
             let keep_fb = 1.0 - smoothstep(0.012, 0.22, fw_fb);
             let fr_fb = fa_frame(n);
@@ -4508,7 +4509,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 let bn_u = select(-1.0, 1.0, col_f < 0.5) * j_u;
                 let bn_v = select(-1.0, 1.0, row_f < 0.5) * j_v;
                 s.n = normalize(s.n + (fr_fb.t * bn_u + fr_fb.b * bn_v) * (0.18 * keep_fb));
-            } else {
+            } else if (m.rough_flatten > -73.5) {
                 // `-73`: calm board-formed architectural concrete (subtle formwork lifts + mineral tone)
                 let seam_d = abs(fract(in.world.y / 1.22 + 0.5) - 0.5) * 1.22;
                 let seam = (1.0 - smoothstep(0.005, 0.018 + fw_fb, seam_d)) * keep_fb * (1.0 - abs(n.y));
@@ -4517,6 +4518,22 @@ fn shade(in: VOut) -> vec4<f32> {
                 s.albedo = s.albedo * (0.93 + 0.12 * macro_c) * (0.97 + 0.06 * grain_c * keep_fb) * (1.0 - 0.10 * seam);
                 s.ao = s.ao * (1.0 - 0.14 * seam);
                 s.rough = clamp(0.80 + 0.10 * (1.0 - macro_c), 0.76, 0.94);
+            } else if (m.rough_flatten > -74.5) {
+                // `-74`: weathered commercial parking-lot asphalt with coarse aggregate & oil patches
+                let agg = st_noise(in.world.xz * 22.0 + vec2<f32>(3.7, 9.1));
+                let macro_a = st_noise(in.world.xz * 0.45 + vec2<f32>(1.2, 6.4));
+                s.albedo = s.albedo * (0.85 + 0.24 * macro_a) * (0.90 + 0.20 * agg * keep_fb);
+                s.rough = clamp(0.74 + 0.16 * (1.0 - macro_a) + 0.08 * (agg - 0.5), 0.62, 0.94);
+            } else {
+                // `-75`: SF broom-finished 1.2 m scored concrete flags
+                let jf = fract(in.world.xz / 1.20);
+                let dj = min(min(jf.x, 1.0 - jf.x), min(jf.y, 1.0 - jf.y)) * 1.20;
+                let j_line = (1.0 - smoothstep(0.004, 0.015 + fw_fb, dj)) * keep_fb;
+                let broom = st_noise(vec2<f32>(in.world.x * 24.0, in.world.z * 6.0));
+                let macro_s = st_noise(in.world.xz * 0.65 + vec2<f32>(4.2, 2.7));
+                s.albedo = s.albedo * (0.90 + 0.16 * macro_s) * (0.95 + 0.10 * broom * keep_fb) * (1.0 - 0.24 * j_line);
+                s.ao = s.ao * (1.0 - 0.30 * j_line);
+                s.rough = clamp(0.80 + 0.10 * j_line + 0.08 * (0.5 - macro_s), 0.74, 0.96);
             }
         }
         if (fg_opt == -14 && n.y > 0.70 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x >= 0.02) {
