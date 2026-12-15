@@ -970,6 +970,11 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     ag_f.rt_gi = false;
     ag_f.rt_reflect = false;
     ag_f.path_trace = false;
+    ag_f.restir_di = false;
+    ag_f.sharc = false;
+    ag_f.restir_gi = false;
+    ag_f.pt_specular = false;
+    ag_f.pt_reference = false;
     ag_f.rt_refine = false;
     ag_f.rt_shadows = false;
     ag_f.rt_contact = false;
@@ -3323,6 +3328,11 @@ impl AgentsGpu {
     pub fn sky_buffers(&self) -> (&wgpu::Buffer, &wgpu::Buffer, u32) {
         let n = if self.active.load(Ordering::Relaxed) { self.count.load(Ordering::Relaxed) } else { 0 };
         (&self.agents, &self.models_buf, n)
+    }
+
+    /// True when the velocity pipeline is compiled and at least one moving agent is live.
+    pub fn has_live_velocity(&self) -> bool {
+        self.velocity.is_some() && self.active.load(Ordering::Relaxed) && self.count.load(Ordering::Relaxed) > 0
     }
 
     /// the camera's visible agents again, into the velocity target (after the city pass).

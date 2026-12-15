@@ -452,7 +452,7 @@ impl Quality {
             aniso_16x: None, procedural_aa: None,
             lighting: LightingOptions::OFF,
         };
-        let high = LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, rt_gi: false, rt_reflect: false, path_trace: false };
+        let high = LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, ..LightingOptions::OFF };
         match self {
             Quality::Low => Tier {
                 shadow_map: Some(2048), ssr: Some(false), contact_shadows: Some(false), sky_quality: Some(0),
@@ -553,6 +553,18 @@ pub struct Switches {
     rt_reflect: Option<bool>,
     // the multi-bounce path tracer (`--path-trace`, `--no-path-trace`; no tier sets it).
     path_trace: Option<bool>,
+    // NVIDIA-style unified real-time path tracing preset (`--realtime-pt`, `--no-realtime-pt`; opt-in everywhere).
+    realtime_pt: Option<bool>,
+    // NVIDIA ReSTIR DI full-BRDF cluster-guided direct local-light resampling (`--pt-restir-di`, `--no-pt-restir-di`; opt-in).
+    pt_restir_di: Option<bool>,
+    // NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc`, `--no-sharc`; opt-in).
+    sharc: Option<bool>,
+    // NVIDIA ReSTIR GI spatiotemporal path resampling (`--restir-gi`, `--no-restir-gi`; opt-in).
+    restir_gi: Option<bool>,
+    // Unified multi-bounce GGX specular path tracer + ReBLUR denoiser (`--pt-specular`, `--no-pt-specular`; opt-in).
+    pt_specular: Option<bool>,
+    // Unbiased 4-bounce stationary Monte Carlo reference mode (`--pt-reference`, `--no-pt-reference`; opt-in).
+    pt_reference: Option<bool>,
     // the ray-traced light's refinements (`--rt-refine`, `--no-rt-refine`; no tier sets it).
     rt_refine: Option<bool>,
     // true 3D hardware ray-traced glass reflections (`--glass-rt`, `--no-glass-rt`; no tier sets it).
@@ -872,6 +884,30 @@ impl Switches {
             }
             "--path-trace" | "--no-path-trace" => {
                 self.path_trace = Some(flag == "--path-trace");
+                0
+            }
+            "--realtime-pt" | "--no-realtime-pt" => {
+                self.realtime_pt = Some(flag == "--realtime-pt");
+                0
+            }
+            "--pt-restir-di" | "--no-pt-restir-di" => {
+                self.pt_restir_di = Some(flag == "--pt-restir-di");
+                0
+            }
+            "--sharc" | "--no-sharc" => {
+                self.sharc = Some(flag == "--sharc");
+                0
+            }
+            "--restir-gi" | "--no-restir-gi" => {
+                self.restir_gi = Some(flag == "--restir-gi");
+                0
+            }
+            "--pt-specular" | "--no-pt-specular" => {
+                self.pt_specular = Some(flag == "--pt-specular");
+                0
+            }
+            "--pt-reference" | "--no-pt-reference" => {
+                self.pt_reference = Some(flag == "--pt-reference");
                 0
             }
             // (`--rt-refine`; off by default, in no tier) with `--rt-gi` or `--rt-reflect`.
@@ -1644,14 +1680,22 @@ impl Switches {
         given(&mut l.lit_fog, self.lit_fog);
         given_b(&mut l.smooth_time, self.smooth_time);
         let realtime_gi = self.realtime_gi.unwrap_or(false);
+        let realtime_pt = self.realtime_pt.unwrap_or(false);
+        let pt_ref = self.pt_reference.unwrap_or(false);
+        let pt_bundle = realtime_pt || pt_ref;
         given_b(&mut l.rt_gi, self.rt_gi.or(realtime_gi.then_some(true)));
         given_b(&mut l.rt_reflect, self.rt_reflect);
-        given_b(&mut l.path_trace, self.path_trace);
+        given_b(&mut l.path_trace, self.path_trace.or(pt_bundle.then_some(true)));
+        given_b(&mut l.pt_restir_di, self.pt_restir_di.or(pt_bundle.then_some(true)));
+        given_b(&mut l.sharc, self.sharc.or(realtime_pt.then_some(true)));
+        given_b(&mut l.restir_gi, self.restir_gi.or(realtime_pt.then_some(true)));
+        given_b(&mut l.pt_specular, self.pt_specular.or(pt_bundle.then_some(true)));
+        given_b(&mut l.pt_reference, self.pt_reference);
         // the ground bounce lives in the ambient volume: on with it unless `--no-ground-bounce`, never without it.
         l.ground_bounce = l.ambient_volume > 0 && self.ground_bounce.unwrap_or(true);
         a.look.lighting = l;
         // (`--rt-refine`, `--glass-rt`, `--interior-pbr`) as given: no tier sets them (off by default).
-        if let Some(v) = self.rt_refine {
+        if let Some(v) = self.rt_refine.or(pt_bundle.then_some(true)) {
             a.look.rt_refine = v;
         }
         if let Some(v) = self.glass_rt {
@@ -1667,10 +1711,10 @@ impl Switches {
                 a.look.window_sunlight = true;
             }
         }
-        if let Some(v) = self.rt_shadows {
+        if let Some(v) = self.rt_shadows.or(pt_bundle.then_some(true)) {
             a.look.rt_shadows = v;
         }
-        if let Some(v) = self.rt_local_lights {
+        if let Some(v) = self.rt_local_lights.or(pt_bundle.then_some(true)) {
             a.look.rt_local_lights = v;
         }
         if let Some(v) = self.restir_di {
@@ -1927,6 +1971,11 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
     });
     if let Some(m) = v.as_object_mut() {
         m.insert("path_trace".into(), l.path_trace.into());
+        m.insert("pt_restir_di".into(), l.pt_restir_di.into());
+        m.insert("sharc".into(), l.sharc.into());
+        m.insert("restir_gi".into(), l.restir_gi.into());
+        m.insert("pt_specular".into(), l.pt_specular.into());
+        m.insert("pt_reference".into(), l.pt_reference.into());
         m.insert("interior_volumes".into(), args.look.interior_volumes.into());
         m.insert("station_patina".into(), args.look.station_patina.into());
         m.insert("station_gi".into(), args.look.station_gi.into());
@@ -2057,6 +2106,20 @@ pub fn rt_json(args: &Args, renderer: &eo_render::Renderer) -> serde_json::Value
             "config": renderer.rt_path_trace().map(|r| r.config.json()),
             "stats": renderer.rt_path_trace().map(|r| r.stats().json()),
             "target_bytes": renderer.rt_path_trace().map(|r| r.target_bytes()),
+        },
+        "sharc": {
+            "asked": args.look.lighting.sharc,
+            "live": renderer.rt_sharc().is_some(),
+            "config": renderer.rt_sharc().map(|r| r.config.json()),
+            "stats": renderer.rt_sharc().map(|r| r.stats().json()),
+            "target_bytes": renderer.rt_sharc().map(|r| r.target_bytes()),
+        },
+        "pt_restir_di": {
+            "asked": args.look.lighting.pt_restir_di,
+            "live": renderer.rt_restir_di().is_some(),
+            "config": renderer.rt_restir_di().map(|r| r.config.json()),
+            "stats": renderer.rt_restir_di().map(|r| r.stats().json()),
+            "target_bytes": renderer.rt_restir_di().map(|r| r.target_bytes()),
         },
         "gbuffer_bytes": renderer.rt_composite().map(|c| c.bytes()),
         "scene_config": renderer.rt_scene().map(|s| s.config.json()),
@@ -2598,6 +2661,59 @@ mod tests {
         let _ = parse(&[]);
     }
 
+    /// (`--realtime-pt`, `--pt-restir-di`, `--restir-gi`, `--sharc`, `--pt-specular`, `--pt-reference`)
+    /// strictly opt-in on every tier and `--play-look`; honors every individual kill switch.
+    #[test]
+    fn realtime_pt_is_opt_in_and_honors_kill_switches() {
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
+            let a = parse(line);
+            let l = a.look.lighting;
+            assert!(
+                !l.path_trace && !l.pt_restir_di && !l.sharc && !l.restir_gi && !l.pt_specular && !l.pt_reference,
+                "baseline must keep realtime-pt off: {line:?}"
+            );
+        }
+        let pt = parse(&["--realtime-pt"]);
+        assert!(
+            pt.look.lighting.path_trace
+                && pt.look.lighting.pt_restir_di
+                && pt.look.lighting.sharc
+                && pt.look.lighting.restir_gi
+                && pt.look.lighting.pt_specular
+                && !pt.look.lighting.pt_reference
+                && pt.look.rt_shadows
+                && pt.look.rt_local_lights
+                && pt.look.rt_refine
+        );
+        assert_eq!(lighting_json(&pt)["pt_restir_di"], true);
+        assert_eq!(lighting_json(&pt)["sharc"], true);
+        assert_eq!(lighting_json(&pt)["restir_gi"], true);
+        assert_eq!(lighting_json(&pt)["pt_specular"], true);
+        assert!(!parse(&["--realtime-pt", "--no-pt-restir-di"]).look.lighting.pt_restir_di);
+        assert!(!parse(&["--no-pt-restir-di", "--realtime-pt"]).look.lighting.pt_restir_di);
+        assert!(!parse(&["--realtime-pt", "--no-sharc"]).look.lighting.sharc);
+        assert!(!parse(&["--realtime-pt", "--no-restir-gi"]).look.lighting.restir_gi);
+        assert!(!parse(&["--realtime-pt", "--no-pt-specular"]).look.lighting.pt_specular);
+        let pt_off = parse(&["--realtime-pt", "--no-realtime-pt"]);
+        assert!(
+            !pt_off.look.lighting.path_trace
+                && !pt_off.look.lighting.pt_restir_di
+                && !pt_off.look.lighting.sharc
+                && !pt_off.look.lighting.restir_gi
+                && !pt_off.look.lighting.pt_specular
+        );
+        let pt_ref = parse(&["--pt-reference"]);
+        assert!(
+            pt_ref.look.lighting.pt_reference
+                && pt_ref.look.lighting.path_trace
+                && pt_ref.look.lighting.pt_restir_di
+                && pt_ref.look.lighting.pt_specular
+                && !pt_ref.look.lighting.sharc
+                && !pt_ref.look.lighting.restir_gi
+        );
+        assert!(!parse(&["--pt-reference", "--no-pt-reference"]).look.lighting.pt_reference);
+    }
+
     /// (`--restir-di` / `--megalights`) on by default in `--play` / `--play-look`, opt-in in
     /// plain tiers & `--bench`; auto-enables `rt_local_lights` unless `--no-rt-local-lights` is
     /// given; last switch wins across both aliases.
@@ -2866,13 +2982,13 @@ mod tests {
         assert_eq!((high.look.shadow_map, high.look.sky.ssr, high.look.sky.contact, high.look.sky.quality), (d.look.shadow_map, d.look.sky.ssr, d.look.sky.contact, d.look.sky.quality));
         assert_eq!(
             high.look.lighting,
-            LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, rt_gi: false, rt_reflect: false, path_trace: false }
+            LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, ..LightingOptions::OFF }
         );
         let hyper = parse(&["--quality", "hyper"]);
         assert_eq!((hyper.look.shadow_map, hyper.look.sky.quality), (4096, 2));
         assert_eq!(
             hyper.look.lighting,
-            LightingOptions { cascade_blend: true, far_shadows: 2, ambient_volume: 2, probe_grid: 2, light_shadows: 3, light_shadow_moving: true, headlight_shadows: 8, lit_fog: 2, smooth_time: true, ground_bounce: true, rt_gi: false, rt_reflect: false, path_trace: false }
+            LightingOptions { cascade_blend: true, far_shadows: 2, ambient_volume: 2, probe_grid: 2, light_shadows: 3, light_shadow_moving: true, headlight_shadows: 8, lit_fog: 2, smooth_time: true, ground_bounce: true, ..LightingOptions::OFF }
         );
         assert_eq!(hyper.quality, Quality::Hyper);
         // no tier entry equals a default (it would be a no-op that hides a mistake); the street look's

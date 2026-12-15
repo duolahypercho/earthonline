@@ -1842,6 +1842,12 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --hybrid-reflect     Unified hybrid reflections: textured Hi-Z SSR first with hardware RT fallback (opt-in; off in all presets; --no-hybrid-reflect: off)\n\
     --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (on in --play/--play-look; opt-in in quality tiers; --no-radiance-cache: off)\n\
     --realtime-gi        Lumen-style hybrid real-time GI: --unified-gi + half-res per-pixel 1st-bounce --rt-gi with DDGI multi-bounce (on in --play/--play-look; opt-in in quality tiers; --no-realtime-gi: off)\n\
+    --realtime-pt        NVIDIA-style unified real-time path tracing: --path-trace + --pt-restir-di + --restir-gi + --sharc + --pt-specular + --rt-shadows + --rt-local-lights (opt-in everywhere; --no-realtime-pt: off)\n\
+    --pt-restir-di       NVIDIA ReSTIR DI full-BRDF cluster-guided spatiotemporal direct illumination across all local lights & interior fixtures (--no-pt-restir-di: off)\n\
+    --restir-gi          NVIDIA ReSTIR GI spatiotemporal path reservoir resampling with Jacobian + visibility check (--no-restir-gi: off)\n\
+    --sharc              NVIDIA SHaRC world-space Spatial Hash Radiance Cache for infinite multi-bounce terminal closure (--no-sharc: off)\n\
+    --pt-specular        Unified multi-bounce GGX VNDF specular path tracer with ReBLUR virtual-motion denoiser (--no-pt-specular: off)\n\
+    --pt-reference       Unbiased 4-bounce stationary Monte Carlo reference mode up to 1,024 spp (--no-pt-reference: off)\n\
     --rt-dynamic-lights  Feed dynamic moving vehicle headlights/taillights into real-time GI local-light bounce (auto with --realtime-gi / --radiance-cache + --rt-local-lights unless --no-rt-dynamic-lights)\n\
     --rt-canopy          Add lightweight tree-crown canopy proxies for park specimens, forked grove trees & tea trees to RtScene (on with --radiance-cache unless --no-rt-canopy)\n\
     --rt-underground     Trace underground station art (--subway-art) & playable interiors (--gas-station, --beaver-house) in RtScene (on with --radiance-cache unless --no-rt-underground)\n\
@@ -2066,12 +2072,13 @@ Display, world, capture, streaming & hardware:\n\
         }
     }
     crate::quality::apply_dynamic_lighting(raw, &mut a);
-    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
-    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || a.look.lighting.path_trace || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
-    // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI unless kill-switched; off by default.
-    eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache));
-    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache));
-    eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(raw, a.look.radiance_cache || a.look.lighting.rt_gi));
+    // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
+    let rt_pt_any = a.look.lighting.path_trace || a.look.lighting.pt_restir_di || a.look.lighting.sharc || a.look.lighting.restir_gi || a.look.lighting.pt_specular || a.look.lighting.pt_reference;
+    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || rt_pt_any || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
+    // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI/PT unless kill-switched; off by default.
+    eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
+    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
+    eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(raw, a.look.radiance_cache || a.look.lighting.rt_gi || rt_pt_any));
     // (`--shade-fix`, off by default; bundled with `--photoreal` unless `--no-shade-fix`) before any pipeline or the traced prop library is made.
     eo_render::shade_fix::set_enabled(quality::photoreal_shade_fix(raw, a.look.photoreal));
     // (`--lawn-mix`, `--lawn-kinds`, `--lawn-photoreal`, `--foliage-photoreal`; off by default on medium, enabled by `--play-look` via PlayGlobals)

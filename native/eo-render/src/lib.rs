@@ -129,10 +129,12 @@ pub mod restir_di; // ReSTIR DI / MegaLights-style stochastic many-light shadowi
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_dynamic_lights; // dynamic moving-vehicle headlights & taillights for RTGI/DDGI (`--rt-dynamic-lights`)
 pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
-pub mod rt_path_trace; // opt-in multi-bounce path tracer (`--path-trace`)
+pub mod rt_path_trace; // opt-in multi-bounce path tracer (`--path-trace` / `--realtime-pt`)
 pub mod rt_reflect; // ray-traced reflections (`--rt-reflect`)
+pub mod rt_restir_di; // NVIDIA ReSTIR DI direct local-light resampling (`--restir-di` / `--realtime-pt`)
 pub mod rt_scene; // the traced scene every ray-traced pass shares (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_shadow; // primary hardware ray-traced sun shadows (`--rt-shadows`)
+pub mod rt_sharc; // NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc` / `--realtime-pt`)
 pub mod shade_fix; // (`--shade-fix`) the traced sun shadow only darkens; every drawn park crown traced
 pub mod rt_contact; // ray-traced contact grounding: near-field occlusion (`--rt-contact`)
 pub mod garage_lights;
@@ -428,6 +430,8 @@ pub struct GpuContext {
     /// `rt_gi::wanted()`, on Metal (the one backend tested) where the adapter
     /// has `EXPERIMENTAL_RAY_QUERY`.
     pub ray_query: bool,
+    /// Declared last so `device`/`queue` finish dropping before any shared GPU lease releases.
+    _gpu_lease: Option<gpu_turn::SharedLease>,
 }
 
 impl GpuContext {
@@ -446,7 +450,7 @@ impl GpuContext {
     }
 
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, options: GpuOptions) -> Result<Self> {
-        gpu_turn::on_open()?; // EO_GPU_GATE: wait for this process's turn on the GPU
+        let _gpu_lease = gpu_turn::on_open()?; // EO_GPU_GATE / EO_GPU_LOCK_FILE: wait for this process's turn on the GPU
         pipeline_threads::observe_builds(); // each pipeline's build under the `shader` perf tag
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -550,6 +554,7 @@ impl GpuContext {
             options,
             bc, // cc0
             ray_query,
+            _gpu_lease,
         };
         if devlog::channel_on(devlog::Channel::Gpu) {
             devlog::info(
@@ -1044,6 +1049,10 @@ pub struct Renderer {
     rt_contact: Option<rt_contact::RtContact>,
     /// (`--path-trace`) the multi-bounce path tracer, in `rt_gi`'s place when on.
     rt_path_trace: Option<rt_path_trace::RtPathTrace>,
+    /// (`--sharc` / `--realtime-pt`) NVIDIA-style world-space Spatial Hash Radiance Cache.
+    rt_sharc: Option<rt_sharc::RtSharc>,
+    /// (`--restir-di` / `--realtime-pt`) NVIDIA ReSTIR DI direct local-light resampling pass.
+    rt_restir_di: Option<rt_restir_di::RtRestirDi>,
     /// grade-separated roads, attached once built (`attach_structures`).
     pub structures: std::sync::OnceLock<structures::StructuresGpu>,
     /// (no multi-draw-indirect-count) the CPU copy of the object table and the
@@ -1480,13 +1489,16 @@ impl Renderer {
         // (`--rt-gi`) the arena is the acceleration structures' input too, with the pass only.
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) the traced passes: a device with ray queries and a
         // single-sample target without the debug ids (the city's opaque pass writes their G-buffer).
-        let rt_restir_on = rt_features.restir_di;
+        let rt_restir_on = rt_features.restir_di && !rt_features.pt_restir_di;
         let rt_gi_or_rc = rt_features.rt_gi || rt_features.radiance_cache || rt_restir_on;
-        // (`--radiance-cache` or `--restir-di` without `--rt-gi`) the compact diffuse G-buffer; the path tracer reads the full one
-        let rc_only_compact = (rt_features.radiance_cache || rt_restir_on) && !rt_features.rt_gi && !rt_features.path_trace;
-        let rt_refl_on = rt_features.rt_reflect || rt_features.glass_rt;
+        let rt_refl_on = (rt_features.rt_reflect || rt_features.glass_rt) && !rt_features.pt_specular;
         let rt_shad_on = rt_features.rt_shadows;
-        let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.path_trace) && ctx.ray_query && n == 1 && !init.debug_ids;
+        let rt_gi_flag = rt_features.rt_gi || rt_features.path_trace || rt_features.pt_restir_di;
+        let rt_refl_flag = rt_refl_on || rt_features.path_trace || rt_features.pt_restir_di;
+        // Compact 4 B/px `GSlot::A` + `GSlot::B` for standalone `--radiance-cache` / `--restir-di`
+        // AND `--path-trace` / `--realtime-pt` (keeps `--realtime-pt` strictly at 40 B/px across 7 attachments).
+        let compact_ab = rt_composite::compact_diffuse_gbuf(rt_gi_flag, rt_refl_flag, rt_features);
+        let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.path_trace || rt_features.pt_restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
         let blas_input = if rt_live { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertex_buf = buffer("vertices", vb_bytes, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
         ctx.queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(init.vertices));
@@ -1856,9 +1868,9 @@ impl Renderer {
                 write_mask: if blend { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
             };
             let targets_ids = [Some(color.clone()), Some(ids)];
-            // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`) the traced passes' G-buffer beside the colour (rt_composite.rs `use_wgsl`).
+            // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--pt-restir-di`, `--restir-di`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`) the traced passes' G-buffer beside the colour (rt_composite.rs `use_wgsl`).
             let targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
-                .chain(rt_composite::gbuffer_layout_for(rt_gi_or_rc || rt_features.path_trace, rt_refl_on || rt_features.path_trace, rt_shad_on, rc_only_compact).into_iter().map(|(_, format)| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
+                .chain(rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
                 .collect();
             let targets = [Some(color)];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1918,8 +1930,8 @@ impl Renderer {
                 },
                 Some(look_gpu.sky.cloud_refl_view()),
             );
-            let rt_local_on = look_gpu.options.rt_local_lights || rt_restir_on;
-            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache || rt_restir_on, rt_local_on);
+            let rt_local_on = look_gpu.options.rt_local_lights || rt_restir_on || rt_features.pt_restir_di;
+            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache || rt_restir_on || rt_features.pt_restir_di || rt_features.sharc || rt_features.path_trace, rt_local_on);
             s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), rt_local_on, dyn_lights_on);
             s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
             if rt_shad_on {
@@ -2265,6 +2277,18 @@ impl Renderer {
             })
         });
         let rc_bgl = radiance_cache.as_ref().map(|rc| rc.sample_bind_group_layout());
+        let rt_sharc = rt_scene.as_ref().filter(|_| rt_features.sharc).map(|s| {
+            let sh = rt_sharc::RtSharc::new(d, &ctx.queue, s);
+            bytes.textures += sh.target_bytes();
+            eprintln!("rt-sharc: on ({:.1} MB, {:?})", sh.target_bytes() as f64 / 1e6, sh.config);
+            sh
+        });
+        let sharc_bgl = rt_sharc.as_ref().map(|sh| sh.sample_bind_group_layout());
+        let rt_restir_di = rt_scene.as_ref().filter(|_| rt_features.pt_restir_di).map(|s| {
+            let di = rt_restir_di::RtRestirDi::new(d, &ctx.queue, s, rt_features.pt_reference);
+            eprintln!("rt-restir-di: on ({:?})", di.config);
+            di
+        });
         let rt_composite = rt_scene.as_ref().map(|_| {
             rt_composite::RtComposite::new_with_interiors_and_rc(
                 d,
@@ -2272,8 +2296,8 @@ impl Renderer {
                 look_gpu.look_buffer(),
                 Some(look_gpu.interior_volumes_buffer()),
                 rc_bgl,
-                rt_features.rt_gi || rt_features.path_trace,
-                rt_refl_on || rt_features.path_trace,
+                rt_features.rt_gi || rt_features.path_trace || rt_features.pt_restir_di,
+                rt_refl_on || rt_features.path_trace || rt_features.pt_restir_di,
                 rt_shad_on,
             )
         });
@@ -2296,7 +2320,7 @@ impl Renderer {
             r
         });
         let rt_path_trace = rt_scene.as_ref().filter(|_| rt_features.path_trace).map(|s| {
-            let r = rt_path_trace::RtPathTrace::new(d, &ctx.queue, s);
+            let r = rt_path_trace::RtPathTrace::new_with_sharc(d, &ctx.queue, s, sharc_bgl);
             eprintln!("path-trace: on ({:?})", r.config);
             r
         });
@@ -2465,6 +2489,8 @@ impl Renderer {
             rt_shadow,
             rt_contact,
             rt_path_trace,
+            rt_sharc,
+            rt_restir_di,
             ranges: (!ctx.compaction() && n == 1 && pace::draw_ranges_on()).then(|| std::sync::Mutex::new(draw_ranges::DrawRanges::new(&objects, hlod::HlodOptions::from_env().on))),
             frame_ranges: std::sync::Mutex::new(None),
             last_frustum: std::sync::Mutex::new(None),
@@ -2617,6 +2643,16 @@ impl Renderer {
     /// (`--path-trace`) The opt-in multi-bounce path tracer, if active.
     pub fn rt_path_trace(&self) -> Option<&rt_path_trace::RtPathTrace> {
         self.rt_path_trace.as_ref()
+    }
+
+    /// (`--sharc` / `--realtime-pt`) The NVIDIA-style Spatial Hash Radiance Cache, if active.
+    pub fn rt_sharc(&self) -> Option<&rt_sharc::RtSharc> {
+        self.rt_sharc.as_ref()
+    }
+
+    /// (`--restir-di` / `--realtime-pt`) The NVIDIA ReSTIR DI direct local-light pass, if active.
+    pub fn rt_restir_di(&self) -> Option<&rt_restir_di::RtRestirDi> {
+        self.rt_restir_di.as_ref()
     }
 
     /// (`--rt-contact`) The traced near-field occlusion pass, when it runs.
@@ -4762,15 +4798,46 @@ impl Renderer {
                 comp.set_active_size(drs_active_size);
             }
             let gb = |slot| comp.view(slot);
-            // (`--path-trace`) the multi-bounce path tracer takes the one-bounce GI's place, its timer slot
-            // and its composite term (`rt_gi` is not made with it); without it, the frame as before.
+            // (`--sharc` / `--realtime-pt`) update world-space Spatial Hash Radiance Cache before
+            // the multi-bounce path tracer queries it on terminal bounces this frame.
+            match (&self.rt_sharc, self.look.current_camera(), gb(rt_composite::GSlot::N)) {
+                (Some(sh), Some((_, eye, _, _)), Some(n)) => {
+                    sh.encode(enc, scene, eye, active_depth, &n, drs_active_size, lts);
+                }
+                _ => lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)"),
+            }
+            let sharc_bg = self.rt_sharc.as_ref().map(|sh| sh.sample_bind_group());
+            // (`--restir-di` / `--path-trace` / `--realtime-pt`) pre-composite moving-agent velocity
+            // pass into `t.vel` against read-only static-city depth so RT temporal stages detect
+            // moving vehicles/pedestrians (shadows, GI, reflections, and wakes) with zero extra targets.
+            let pre_vel = if self.rt_restir_di.is_some() || self.rt_path_trace.is_some() {
+                self.look.sky.encode_pre_velocity(enc, &self.look, self.agents.get(), active_depth, render_size, out_size, look::HDR_FORMAT, active_size, drs_subrect, lts)
+            } else {
+                lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
+                None
+            };
+            // (`--restir-di` / `--realtime-pt`) spatiotemporal reservoir resampling for shadowed
+            // direct illumination across all active local lights + interior fixtures.
+            let di = match (&self.rt_restir_di, gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::B), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::D)) {
+                (Some(rdi), Some(n), Some(b), Some(c), Some(d)) => rdi.encode(enc, scene, &self.look, active_depth, &n, &b, &c, &d, pre_vel.as_ref(), comp.compact_ab, drs_active_size, lts),
+                _ => {
+                    lighting::empty_span(enc, lts, lighting::Q_RT_RESTIR_DI, "rt-restir-di (off)");
+                    None
+                }
+            };
+            // (`--path-trace` / `--realtime-pt`) the multi-bounce path tracer takes the one-bounce GI's
+            // place (and when `--pt-specular` is active, also replaces half-res `rt_reflect` under `Q_RT_REFLECT`).
             let pt = self.rt_path_trace.as_ref().map(|p| match (gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::B), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::D)) {
-                (Some(n), Some(b), Some(c), Some(d)) => p.encode(enc, scene, &self.look, active_depth, &n, &b, &c, &d, lts),
+                (Some(n), Some(b), Some(c), Some(d)) => p.encode_full(enc, scene, &self.look, active_depth, &n, &b, &c, &d, pre_vel.as_ref(), sharc_bg, drs_active_size, lts),
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-pt (no gbuf)");
+                    if p.has_pt_specular() {
+                        lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-pt-spec (no gbuf)");
+                    }
                     None
                 }
             });
+            let pt_spec_ran = self.rt_path_trace.as_ref().is_some_and(|p| p.has_pt_specular());
             let gi = match (&self.rt_gi, gb(rt_composite::GSlot::N)) {
                 _ if pt.is_some() => None,
                 (Some(g), Some(n)) => {
@@ -4783,6 +4850,7 @@ impl Renderer {
                 }
             };
             let refl = match (&self.rt_reflect, gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::D)) {
+                _ if pt_spec_ran => None,
                 (Some(r), Some(n), Some(c), Some(d)) => r.encode(enc, scene, &self.look, active_depth, &n, &c, &d, lts),
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
@@ -4808,8 +4876,9 @@ impl Renderer {
                 }
             }
             let gi_in = self.rt_gi.as_ref().zip(gi.as_ref()).map(|(g, (r, z))| g.composite_input(r, z));
-            let refl_in = self.rt_reflect.as_ref().zip(refl.as_ref()).map(|(p, (r, z))| p.composite_input(r, z));
+            let mut refl_in = self.rt_reflect.as_ref().zip(refl.as_ref()).map(|(p, (r, z))| p.composite_input(r, z));
             let shad_in = self.rt_shadow.as_ref().zip(shad.as_ref()).map(|(sh, (r, z))| sh.composite_input(r, z));
+            let di_in = self.rt_restir_di.as_ref().zip(di.as_ref()).map(|(rdi, (r, z))| rdi.composite_input(r, z));
             let glass_view = self.rt_reflect.as_ref().and_then(|r| r.glass_view());
             if crate::look::shader_features().glass_reproject {
                 glass_reproject = gb(rt_composite::GSlot::N).zip(glass_view.clone());
@@ -4845,12 +4914,17 @@ impl Renderer {
             if restir_view.is_none() {
                 lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
             }
-            match (&self.rt_path_trace, pt) {
-                (Some(p), Some(pt)) => {
-                    let pt_in = pt.as_ref().map(|(r, z)| p.composite_input(r, z));
-                    comp.encode_path_trace_with_rc_and_restir(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
+            match (&self.rt_path_trace, &pt) {
+                (Some(p), Some(pt_opt)) => {
+                    let pt_in = pt_opt.as_ref().map(|o| p.composite_input(&o.gi.0, &o.gi.1));
+                    if let Some(o) = pt_opt.as_ref() {
+                        if let Some((sr, sz)) = &o.spec {
+                            refl_in = Some(p.specular_composite_input(sr, sz));
+                        }
+                    }
+                    comp.encode_path_trace_full(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
                 }
-                _ => comp.encode_all_with_rc_and_restir(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
+                _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
             }
             if let Some(m) = samples {
                 m.capture(enc, "composite", &hdr);
@@ -4860,6 +4934,9 @@ impl Renderer {
             }
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)));
         } else {
+            lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)");
+            lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
+            lighting::empty_span(enc, lts, lighting::Q_RT_RESTIR_DI, "rt-restir-di (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_SHADOW, "rt-shadow (off)");
