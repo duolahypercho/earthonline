@@ -267,6 +267,10 @@ fn lift_lamp(p: vec3<f32>, n: vec3<f32>, lamp: vec2<f32>) -> vec4<f32> {
 fn lift_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, t: vec3<f32>, a_t: f32, a_b: f32, alpha_s: f32, f0: vec3<f32>) -> vec3<f32> {
     let ate = sqrt(a_t * a_t + alpha_s * alpha_s);
     let abe = sqrt(a_b * a_b + alpha_s * alpha_s);
+    if (SF_ONE_BRDF) {
+        let r_eq = sqrt(clamp(sqrt(ate * abe), 0.001, 1.0));
+        return brdf_ggx_aniso(n, v, l, t, f0, ate, abe, r_eq);
+    }
     let h = normalize(l + v);
     let b = normalize(cross(n, t));
     let tt = normalize(cross(b, n));

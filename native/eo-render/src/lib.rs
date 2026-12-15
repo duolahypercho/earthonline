@@ -31,6 +31,7 @@ pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
 pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
+pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
 pub mod cc0_decals; // street wear decals
@@ -94,6 +95,11 @@ pub mod cine_post; // the cinematic look's post pass (`--look cinematic`, stage 
 pub mod anamorphic; // (`--anamorphic-lens`) cylindrical-element anamorphic lens optics (post-TAA, pre-tonemap)
 pub mod adapt_glare; // (`--adapt-glare`) transient dark-to-light eye-adaptation glare (post-TAA, pre-tonemap)
 pub mod optics_pbr; // (`--optics-pbr`) roughness-first PBR, reflection purity, contact grounding & 4K micro-detail
+pub mod pbr_pipeline; // (Priorities 2-8) unified BRDF, scan colour, hex-tiling, detail layer, age model, streaming, relief, decals, culling & trim sheets
+pub mod age_model; // (`--age-model`, Priority 4) unified physical weathering, curvature edge-wear & height-based 3-layer blend
+pub mod far_surface; // (`--far-surface`, Priority 5) per-tile baked far-surface ground/street cache ("RVT-lite")
+pub mod mesh_decals; // (`--decals-by-cause`, Priority 6) reversed-Z depth-biased Mesh Decal pass
+pub mod trim_sheet; // (`--trim-sheets`, Priority 8) shared 4K architectural trim sheet shader
 pub mod dof; // subtle real-time gameplay depth of field (`--dof`, Pillar 5)
 pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, Pillar 5)
 pub use look::cmaa2; // pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`)
@@ -767,10 +773,11 @@ impl KitUpload {
         let layers = maps
             .iter()
             .map(|m| {
+                let (normal, orm) = authored::mip_chain_normal_orm(&m.normal, &m.orm, m.res);
                 [
                     authored::mip_chain(&m.albedo, m.res, true),
-                    authored::mip_chain(&m.normal, m.res, false),
-                    authored::mip_chain(&m.orm, m.res, false),
+                    normal,
+                    orm,
                 ]
             })
             .collect();
@@ -997,6 +1004,7 @@ pub struct Renderer {
     pub surf: std::sync::OnceLock<surf::SurfGpu>,
     /// the far terrain (farshore.rs), attached once its cooked heightfield is read.
     pub farshore: std::sync::OnceLock<farshore::FarShoreGpu>,
+    pub mesh_decals: std::sync::OnceLock<mesh_decals::MeshDecalsGpu>,
     /// the bridges' wire members (landmarks.rs); their solids are static objects of the table.
     pub landmarks: std::sync::OnceLock<landmarks::LandmarksGpu>,
     /// the CC0 scanned sets, their tables and the street decal grid (group 0 bindings 17-27).
@@ -2459,6 +2467,7 @@ impl Renderer {
             water: std::sync::OnceLock::new(),  // water
             surf: std::sync::OnceLock::new(), // surf
             farshore: std::sync::OnceLock::new(), // farshore
+            mesh_decals: std::sync::OnceLock::new(), // (`--decals-by-cause`) reversed-Z mesh decal pass
             landmarks: std::sync::OnceLock::new(), // landmarks
             cc0: cc0_gpu, // cc0
             view: std::sync::Mutex::new(view_detail::ViewTracker::new(Default::default())),
@@ -3390,6 +3399,14 @@ impl Renderer {
         }
     }
 
+    /// (`--decals-by-cause`, Priority 6) Attach and populate authored/cause-driven world Mesh Decals.
+    pub fn set_mesh_decals(&self, ctx: &GpuContext, decals: &[mesh_decals::MeshDecal]) {
+        let md = self.mesh_decals.get_or_init(|| {
+            mesh_decals::MeshDecalsGpu::new(&ctx.device, look::HDR_FORMAT, self.sample_count)
+        });
+        md.set_decals(&ctx.queue, decals);
+    }
+
     /// the far terrain is drawn this frame (attached, single sample, no debug ids).
     pub fn farshore_active(&self) -> bool {
         self.sample_count == 1 && !self.debug_ids && self.farshore.get().is_some()
@@ -3584,6 +3601,11 @@ impl Renderer {
         self.bind_instance_cc0();
     }
 
+    /// (`--texture-stream`) Write one material layer's mip-tail cell into the resident 8x8 tail atlas slice.
+    pub fn cc0_write_stream_tail(&self, queue: &wgpu::Queue, layer: usize, set: &eo_assets::cc0::CookedSet) {
+        self.cc0.write_stream_tail(queue, layer, set);
+    }
+
     /// Share the resident arrays with both instance libraries, whichever finishes first.
     fn bind_instance_cc0(&self) {
         if !self.cc0.is_on() {
@@ -3591,7 +3613,7 @@ impl Renderer {
         }
         let b = self.cc0.bind();
         if let Some(p) = self.props.get() {
-            p.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
+            p.bind_cc0(&self.look.device, &b.mat, &b.decal, &self.cc0.sampler, &b.layers);
         }
         if let Some(a) = self.agents.get() {
             a.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
@@ -3644,6 +3666,10 @@ impl Renderer {
             }
             None
         };
+        if let Some(md) = self.mesh_decals.get().filter(|m| m.count() > 0 && pbr_pipeline::decals_by_cause()) {
+            let (sun_dir, sun_col, amb_col) = self.look.decal_light();
+            md.update_frame(queue, cam.view_proj(), cam.eye, sun_dir, sun_col, amb_col);
+        }
         if let Some(c) = &self.cluster_draw {
             c.update(queue, cam, self.look.render_size().1);
         }
@@ -3755,10 +3781,10 @@ impl Renderer {
                 occlusion as u32,
                 2 * self.object_count,
                 (self.water_active() || ug.below_street) as u32,
-                match &self.class_pipelines {
-                    None => 0,
+                (match &self.class_pipelines {
+                    None => 0u32,
                     Some(cp) => 1u32 | (u32::from(cp.special.is_some()) << 1) | (u32::from(cp.glass.is_some()) << 2),
-                },
+                }) | (u32::from(crate::pbr_pipeline::screen_cull()) << 3),
             ], // occlusion; z = the flat sea quad stands down; w = the city's classes bitmask (bit 0 split, bit 1 special, bit 2 glass)
             // (the bounded draws) the guards: the widened frustum, the ring's reach, the near sphere, on.
             // w: underground roof cutoff (0 = disabled; non-zero = reject objects with o.min.y > guard.w).
@@ -4639,6 +4665,12 @@ impl Renderer {
                     {
                         // the far terrain behind the city (its depth past the far plane), before the sky and the sea.
                         f.draw(&mut pass, &self.look);
+                        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    if let Some(md) = self.mesh_decals.get().filter(|m| m.count() > 0 && pbr_pipeline::decals_by_cause()) {
+                        md.draw(&mut pass);
+                        pass.set_bind_group(0, &draw_bg, &[]);
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }

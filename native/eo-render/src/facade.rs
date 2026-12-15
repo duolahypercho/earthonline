@@ -463,7 +463,7 @@ impl FacadeGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: aniso_clamp(4),
+            anisotropy_clamp: if eo_assets::cc0::rough_mips() { 16 } else { aniso_clamp(4) },
             ..Default::default()
         });
         Self { age_buf, weather_buf, weather_capacity, detail: std::sync::Mutex::new(detail), detail_sampler, bytes: age_bytes + weather_capacity as u64 * WEATHER_RECORD_BYTES }

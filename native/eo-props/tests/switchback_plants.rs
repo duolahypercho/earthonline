@@ -566,4 +566,30 @@ fn lombard_exit_flares_wide_and_stacks_one_way_above_do_not_enter() {
         ow_h > dne_h + 0.35,
         "ONE WAY (h={ow_h:.2} m) must stack cleanly ABOVE DO NOT ENTER (h={dne_h:.2} m)"
     );
+
+    // 3. South flanking stairway hugs the corner building wall (`1001 Lombard`, z > -2666.5)
+    //    rather than cutting straight through the middle of the SW garden bed, and zero legacy
+    //    ground plants (crack weeds / verge tufts) poke through any switchback stairway.
+    let sb = sw
+        .switchbacks
+        .corridors
+        .iter()
+        .find(|c| c.corridor_idx == leav.leg_mouths[sb_leg_idx].corridor_idx)
+        .expect("Lombard switchback corridor");
+    let south_flank = sb
+        .flanks
+        .iter()
+        .find(|f| f.side > 0 && f.outer_edge_3d.last().is_some_and(|p| p[0] > 110.0))
+        .expect("Lombard south flanking stairway reaching Leavenworth");
+    let south_end = south_flank.outer_edge_3d.last().unwrap();
+    assert!(
+        south_end[2] > -2666.5,
+        "south flank must hug the corner building frontage at Leavenworth (end_out={south_end:?})"
+    );
+    for gp in props.ground_plants_in(0.0, -2695.0, 130.0, -2655.0) {
+        assert!(
+            !street.streetscape_in_stairway_at(gp.pos[0], gp.pos[2], 0.25),
+            "no ground plant/crack weed may sit on a switchback stairway: {gp:?}"
+        );
+    }
 }

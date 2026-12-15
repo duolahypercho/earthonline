@@ -2288,6 +2288,86 @@ fn build_outer_flank_corridors(
             }
         }
 
+        // 2b. Urban frontage hugging: where abutting building walls sit within corridor frontage
+        //     reach (`<= 4.8 m` outside the nominal hairpin-hull outer edge), anchor the stairway's
+        //     outer edge cleanly against the building line so pedestrians step directly out of
+        //     front entries onto the stairs and the landscaped garden terrace sits *between* the
+        //     winding roadway and the building-hugging stairs. Bridge narrow side-yard/alley gaps
+        //     (`<= 8.0 m`) linearly and carry corner buildings smoothly out onto cross-street
+        //     sidewalks so flights exit flush with corner walls instead of kinking inward.
+        const MAX_BLDG_HUG_REACH_M: f64 = 4.8;
+        let mut hug_out: Vec<Option<f64>> = vec![None; n_st];
+        for k in 0..n_st {
+            let rim_floor = d_rim[k] + 0.03;
+            let ideal_in = (d_hull[k] + 0.04).max(rim_floor);
+            let ideal_out = ideal_in + nom_total_w;
+            let bldg_cap = d_bldg[k] - 0.12;
+            if bldg_cap.is_finite()
+                && bldg_cap > ideal_out
+                && bldg_cap <= ideal_out + MAX_BLDG_HUG_REACH_M
+            {
+                hug_out[k] = Some(bldg_cap);
+            }
+        }
+        // Bridge narrow side-yard / alley gaps (<= 8.0 m) between adjacent abutting buildings.
+        let max_gap_st = (8.0 / dt).round() as usize;
+        let mut last_some: Option<usize> = None;
+        for k in 0..n_st {
+            if hug_out[k].is_some() {
+                if let Some(p_idx) = last_some {
+                    if k > p_idx + 1 && k - p_idx <= max_gap_st {
+                        let a_val = hug_out[p_idx].unwrap();
+                        let b_val = hug_out[k].unwrap();
+                        for m in (p_idx + 1)..k {
+                            let frac = (m - p_idx) as f64 / (k - p_idx) as f64;
+                            let interp = a_val + (b_val - a_val) * frac;
+                            hug_out[m] = Some(interp.min(d_bldg[m] - 0.12));
+                        }
+                    }
+                }
+                last_some = Some(k);
+            }
+        }
+        // Carry corner building frontage straight out across cross-street sidewalk ends (<= 7.0 m).
+        let corner_carry_st = (7.0 / dt).round() as usize;
+        if let Some(first_h) = hug_out.iter().position(|v| v.is_some()) {
+            if ts[first_h] <= t_rim_lo + 7.0 {
+                let carry_v = hug_out[first_h].unwrap();
+                for k in first_h.saturating_sub(corner_carry_st)..first_h {
+                    hug_out[k] = Some(carry_v.min(d_bldg[k] - 0.12));
+                }
+            }
+        }
+        if let Some(last_h) = hug_out.iter().rposition(|v| v.is_some()) {
+            if ts[last_h] >= t_rim_hi - 7.0 {
+                let carry_v = hug_out[last_h].unwrap();
+                let hi_end = (last_h + corner_carry_st + 1).min(n_st);
+                for k in (last_h + 1)..hi_end {
+                    hug_out[k] = Some(carry_v.min(d_bldg[k] - 0.12));
+                }
+            }
+        }
+
+        // Close narrow alley/recess notches (<= 4.0 m) using a `±2.0 m` inward-min envelope
+        // so the stairway never dips into narrow side-yards between adjacent houses while still
+        // wrapping smoothly around full-width building setbacks (e.g. corner apartment buildings).
+        let notch_half_st = (2.0 / dt).round() as usize;
+        let raw_hug = hug_out.clone();
+        for k in 0..n_st {
+            if raw_hug[k].is_none() {
+                continue;
+            }
+            let lo = k.saturating_sub(notch_half_st);
+            let hi = (k + notch_half_st).min(n_st - 1);
+            let mut m = raw_hug[k].unwrap();
+            for j in lo..=hi {
+                if let Some(v) = raw_hug[j] {
+                    m = m.min(v);
+                }
+            }
+            hug_out[k] = Some(m);
+        }
+
         let mut d_in = vec![0.0f64; n_st];
         let mut d_out = vec![0.0f64; n_st];
         let mut width_ok = vec![true; n_st];
@@ -2296,6 +2376,14 @@ fn build_outer_flank_corridors(
             let ideal_in = (d_hull[k] + 0.04).max(rim_floor);
             let ideal_out = ideal_in + nom_total_w;
             let bldg_cap = d_bldg[k] - 0.12;
+            if let Some(target_out) = hug_out[k] {
+                let out_c = target_out.min(bldg_cap).max(ideal_out);
+                if out_c <= bldg_cap {
+                    d_out[k] = out_c;
+                    d_in[k] = (out_c - nom_total_w).max(rim_floor);
+                    continue;
+                }
+            }
             if ideal_out <= bldg_cap {
                 d_in[k] = ideal_in;
                 d_out[k] = ideal_out;
@@ -2320,8 +2408,9 @@ fn build_outer_flank_corridors(
                 }
             }
         }
-        // Smooth lateral alignment (6 passes) while strictly respecting rim & building bounds.
-        for _ in 0..6 {
+        // Smooth lateral alignment (14 passes) while strictly respecting rim & building bounds
+        // so transitions around building setbacks curve gracefully without clipping walls.
+        for _ in 0..14 {
             let prev_in = d_in.clone();
             let prev_out = d_out.clone();
             for k in 1..n_st - 1 {

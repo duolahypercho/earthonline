@@ -53,6 +53,7 @@ mod farshore; // the far terrain's load and attach
 mod ground_tone; // the terrain's vertex tone and the far land (the scene build's closures)
 mod hill_outcrops; // the hills' scanned rock placed again on the drawn ground (`--no-outcrop-cache`)
 mod fade; // the landmark lift's fade and prompt
+mod ferry_clock; // live moving 4-face Ferry Building clock hands (`--ferry-architecture`), moved in scene vertices
 mod lifts; // the lifts' cars on a ride (eo-player lift.rs), moved in the scene's vertices
 mod models;
 mod net; // net
@@ -1365,6 +1366,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cc0" => a.look.cc0 = 0, // disable CC0 scanned texture sets
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(true); },
+            "--no-rough-mips" => if !play_look { eo_assets::cc0::set_rough_mips(false); },
             "--cc0-res" => {
                 let v = val()?;
                 let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
@@ -1674,6 +1677,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::front_yard::SWITCHES.contains(&s) => {} // read by its crate (`--frontage-paths`; play look sets it via PlayGlobals)
             s if eo_street::options::REAL_SWITCHBACKS_SWITCHES.contains(&s) => {} // read by its crate (`--real-switchbacks`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
+            s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8 PBR & geometry pipeline)
+            s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
@@ -1990,7 +1995,7 @@ Display, world, capture, streaming & hardware:\n\
   --width W --height H --msaa 1|4 --no-vsync --far M --time-of-day H --weather KIND --weather-seed N --world-time S --moon-day D\n\
   --frames N --warmup N --drive-frames N --segments LIST (veg: the seven vegetation paths) --one-cascade 0|1|2 --out DIR --label NAME --capture --pace realtime|60hz|all-60hz|none --worst-frames N\n\
   --cache DIR --no-cache --no-street-world-cache --no-structures-cache --no-lawn-blades-cache --no-external --stream-threads N --stream-radius M --kit-threads N --upload-budget-mb MB --agent-density N\n\
-  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --no-cc0\n\
+  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --rough-mips --no-rough-mips --no-cc0\n\
   --no-rt-near-streets --no-street-asphalt-4k --no-street-sharp --no-street-bank-pbr --no-street-near-zone --no-smooth-carriageway\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
   --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --no-audio --audio-null\n\
@@ -2098,6 +2103,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::front_yard::set_frontage_paths_from_args(raw);
     eo_street::options::set_real_switchbacks_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
+    eo_render::pbr_pipeline::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
     // (`--light-balance`, off by default; bundled with `--photoreal` unless `--no-light-balance`) indirect light of the right amount and kind.
@@ -2320,6 +2326,18 @@ impl SubwayFlags {
 fn subway_flags() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     SubwayFlags::from_args(&args).apply();
+}
+
+/// Real surveyed Ferry Building architecture, walkable 200 m Great Nave interior,
+/// and Embarcadero corridor plaza furniture: enabled natively by default across
+/// every launch mode (`--play`, `--ui`, `--connect`, default window, `--shots`, `--bench`),
+/// while `--no-ferry-architecture`, `--no-ferry-interior`, and `--no-corridor-plaza-arch`
+/// cleanly disable each feature for parity and A/B timing.
+fn ferry_corridor_flags() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    eo_landmarks::features::set_ferry_architecture(last_switch_in(&args, "ferry-architecture").unwrap_or(true));
+    eo_landmarks::features::set_ferry_interior(last_switch_in(&args, "ferry-interior").unwrap_or(true));
+    eo_landmarks::features::set_corridor_plaza_arch(last_switch_in(&args, "corridor-plaza-arch").unwrap_or(true));
 }
 
 /// The last of `--<name>` and `--no-<name>` in `args`: on, off or not given.
@@ -2707,6 +2725,8 @@ pub struct World {
     /// the scene's vertices while it holds them: the clip bench's rides (`"ride"`).
     pub lift_defs: Vec<eo_player::LiftDef>,
     pub lift_cars: Option<std::sync::Mutex<lifts::LiftVisuals>>,
+    /// (`--ferry-architecture`) Live 4-face Ferry Building tower clock hands animated to `time_of_day`.
+    pub ferry_clock: Option<std::sync::Mutex<ferry_clock::FerryClockVisuals>>,
     pub house_vertex_base: usize,
     pub house: Option<Arc<house::House>>,
     pub park: Option<Arc<park::Preview>>,
@@ -4231,7 +4251,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut promenades = Vec::new();
     let mut russian_hill_plants = Vec::new();
     let mut landmark_solids = None;
-    let (mut lift_defs, mut lift_cars) = (vec![], None);
+    let (mut lift_defs, mut lift_cars, mut ferry_clock) = (vec![], None, None);
     let landmarks = if let Some(mut set) = landmark_set {
         let _ = landmark_wait_ms;
         // (the park's own structures are its ground's collision: solids.rs)
@@ -4410,6 +4430,17 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 scene.vertices[at as usize..at as usize + v.len()].copy_from_slice(&v);
             }
         }
+        // (`--ferry-architecture`) Live 4-face Ferry Building clock hands synchronized to initial `args.time_of_day`
+        // before GPU upload so every mode (`play`, `net`, `--shots`, `--clip`, `--bench`) starts on exact time.
+        ferry_clock = lm
+            .ferry_clock_hands
+            .and_then(|(at, count)| ferry_clock::FerryClockVisuals::new(&scene.vertices, at, count, lm.ferry_base_y))
+            .map(std::sync::Mutex::new);
+        if let Some(Ok(mut clock)) = ferry_clock.as_ref().map(|c| c.lock())
+            && let Some((at, v)) = clock.update(args.time_of_day)
+        {
+            scene.vertices[at as usize..at as usize + v.len()].copy_from_slice(&v);
+        }
         Some(Arc::new(lm))
     } else {
         None
@@ -4543,7 +4574,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if args.shader_lab {
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
@@ -4664,6 +4695,8 @@ fn cc0_res_flags() -> Result<()> {
         match a[i].as_str() {
             "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
             "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--rough-mips" => eo_assets::cc0::set_rough_mips(true),
+            "--no-rough-mips" => eo_assets::cc0::set_rough_mips(false),
             "--cc0-res" => {
                 i += 1;
                 let v = a.get(i).ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;
@@ -4850,6 +4883,9 @@ fn main() -> Result<()> {
     // initialized before `net::intercept`, `play::intercept`, `ui::run`, and `parse_args()` so every mode
     // opens the street stairwells, builds the station deck/lifts/conveyors, and loads the baked art.
     subway_flags();
+    // Surveyed Ferry Building Beaux-Arts architecture, walkable Great Nave interior, live clock, and
+    // Embarcadero plaza furniture: natively on by default across all modes, with `--no-*` kill switches.
+    ferry_corridor_flags();
     let process_start = Instant::now();
     startup::set_process_start(process_start);
     // `--connect ADDR|local` (online: window, --net-bench, --net-capture), see net.rs.

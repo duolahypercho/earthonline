@@ -423,9 +423,15 @@ fn sky_cine_film(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, t: vec3<f32>, at: f32
     }
     let b = cross(n, t);
     let h = normalize(l + v);
+    let nh = dot(n, h);
+// sf:ONE_BRDF+
+    let d = brdf_d_ggx_aniso(nh, dot(t, h), dot(b, h), at, ab);
+    let vis = brdf_v_smith_aniso(nv, nl, dot(t, v), dot(b, v), dot(t, l), dot(b, l), at, ab);
+    let f = brdf_f_schlick(max(dot(v, h), 0.0), vec3<f32>(SKY_CINE_STREAK_F0)).x;
+    return f * d * vis * nl;
+// sf:ONE_BRDF-
     let th = dot(t, h) / at;
     let bh = dot(b, h) / ab;
-    let nh = dot(n, h);
     let dd = th * th + bh * bh + nh * nh;
     let d = 1.0 / (LK_PI * at * ab * dd * dd);
     let gv = nl * length(vec3<f32>(at * dot(t, v), ab * dot(b, v), nv));
@@ -433,6 +439,7 @@ fn sky_cine_film(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, t: vec3<f32>, at: f32
     let vis = 0.5 / max(gv + gl, 1e-6);
     let f = SKY_CINE_STREAK_F0 + (1.0 - SKY_CINE_STREAK_F0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
     return f * d * vis * nl;
+// sf:end
 }
 
 /// (stage L3) The streak lights' reflections in the wet film at a street

@@ -19,6 +19,13 @@ fn embarcadero_provenance_matches_shipped_glbs() {
         ("lampEmbarcadero", &assets.lamp),
         ("ferryCafePatio", &assets.cafe_patio),
         ("embarcaderoTreeGrate", &assets.tree_grate),
+        ("ferryGreatSeal", &assets.great_seal),
+        ("ferryMarketStall", &assets.market_stall),
+        ("ferryDeparturesSign", &assets.departures_sign),
+        ("ferryBayPatio", &assets.bay_patio),
+        ("ferryBronzePlaque", &assets.bronze_plaque),
+        ("ferryGourmetCounter", &assets.gourmet_counter),
+        ("ferryBistroSet", &assets.bistro_set),
     ] {
         let p = paths.repo_root.join(&prop.path);
         let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{label}: read {} failed: {e}", p.display()));
@@ -75,7 +82,7 @@ fn embarcadero_promenade_clears_weeds_and_places_lamps_cafes_trees_and_grates() 
             let (u, v) = ferry_uv(p.pos[0], p.pos[2]);
             let (us, vs) = (u / s, v / s);
             match p.model {
-                Model::FerryCafePatio => cafes.push((*p, us, vs)),
+                Model::FerryCafePatio if p.variant == 0 => cafes.push((*p, us, vs)),
                 Model::LampEmbarcadero if (-10.0..=210.0).contains(&us) && vs < 25.5 => {
                     teal_lamps.push((*p, us, vs));
                 }
@@ -244,4 +251,197 @@ fn embarcadero_promenade_clears_weeds_and_places_lamps_cafes_trees_and_grates() 
     eo_props::furniture::set_tree_sizes(false);
     eo_props::furniture::set_tree_species(false);
     eo_props::furniture::set_species_table(false);
+}
+
+#[test]
+fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
+    let _switches = crate::furniture_switches();
+    let prev_interior = eo_landmarks::features::ferry_interior();
+    let prev_corridor = eo_landmarks::features::corridor_plaza_arch();
+    embarcadero_props::set_enabled(Some(true));
+
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let street = eo_props::load_street_world(&paths).unwrap();
+    let std = eo_props::Standards::load(&eo_data::CaStandards::load(&paths).unwrap()).unwrap();
+    let w = PropsWorld::new(street, Arc::new(eo_props::JsProps::load().unwrap()), std);
+    let s = eo_data::groundscale::scale();
+
+    // Gather all tiles spanning the Ferry Building interior, west pavilion forecourt, and East Pier.
+    let mut keys: HashSet<(i32, i32)> = HashSet::new();
+    for u in (0..=205).step_by(15) {
+        for v in (-60..=15).step_by(10) {
+            let [x, z] = ferry_xz(u as f64 * s, v as f64 * s);
+            keys.insert(eo_street::tile_key(x, z));
+        }
+    }
+
+    let collect_heroes = || {
+        let mut out = vec![];
+        for &k in &keys {
+            let tp = w.plan_tile(k);
+            for p in tp.props {
+                if p.model == Model::FerryCafePatio && p.variant != 0 {
+                    let (u, v) = ferry_uv(p.pos[0], p.pos[2]);
+                    out.push((p, u / s, v / s));
+                }
+            }
+        }
+        out
+    };
+
+    // 1. Kill switches OFF -> ZERO new Ferry hero props emitted (exact baseline parity!).
+    eo_landmarks::features::set_ferry_interior(false);
+    eo_landmarks::features::set_corridor_plaza_arch(false);
+    assert!(collect_heroes().is_empty(), "both switches OFF must emit 0 Ferry hero props");
+
+    // 2. Only `ferry_interior` ON -> 1 Great Seal + 16 Market Stalls + 1 Departures Sign
+    //    + 8 Gourmet Counters + 8 Bistro Sets (= 34 total); 0 exterior heroes.
+    eo_landmarks::features::set_ferry_interior(true);
+    eo_landmarks::features::set_corridor_plaza_arch(false);
+    let base_y = embarcadero_props::ferry_base_y(&w);
+    let int_heroes = collect_heroes();
+    let seals: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_GREAT_SEAL_VARIANT).collect();
+    let stalls: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_MARKET_STALL_VARIANT).collect();
+    let signs: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_DEPARTURES_SIGN_VARIANT).collect();
+    let gourmets: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_GOURMET_COUNTER_VARIANT).collect();
+    let bistros: Vec<_> = int_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_BISTRO_SET_VARIANT).collect();
+    assert_eq!(seals.len(), 1, "expected 1 Great Seal medallion");
+    assert_eq!(stalls.len(), 16, "expected 16 open-alcove artisan market stalls");
+    assert_eq!(signs.len(), 1, "expected 1 overhead departures signboard");
+    assert_eq!(gourmets.len(), 8, "expected 8 honey-oak & marble gourmet bakery/espresso counters");
+    assert_eq!(bistros.len(), 8, "expected 8 Parisian woven-rattan bistro sets");
+    assert_eq!(int_heroes.len(), 34, "interior-only mode must not emit exterior bay patios or plaques");
+
+    // Verify Great Seal exact position & elevation
+    let (seal_p, seal_u, seal_v) = seals[0];
+    assert!((*seal_u - 100.4).abs() < 0.05 && (*seal_v - (-21.5)).abs() < 0.05);
+    assert!((seal_p.pos[1] - (base_y + 5.204)).abs() < 1e-4);
+
+    // Verify all 16 Market Stalls stay strictly OUTSIDE `v in [-25.6, -17.4]` walkway (front extent <= ±0.675 m)
+    // AND sit dead-center inside their 26-bay Great Nave brick arch alcoves (`NAVE_U0 = 4.6`,
+    // `NAVE_U1 = 196.2`, `NAVE_BAYS = 26`, `pier_hw = 0.62`, folded accordion gate width = `0.60`),
+    // keeping `>= 0.50 m` lateral clearance from every brick pier and accordion gate (`hero4` canopy clearance!).
+    let nave_u0 = 4.6_f64;
+    let bay_pitch = 191.6_f64 / 26.0;
+    for (p, us, vs) in &stalls {
+        assert!((p.pos[1] - (base_y + 0.02)).abs() < 1e-4, "stall at u={us:.2} wrong y");
+        let front_v = if *vs > -21.5 { *vs - 0.675 } else { *vs + 0.675 };
+        assert!(
+            front_v >= -17.4 || front_v <= -25.6,
+            "stall at u={us:.2} v={vs:.2} front_v={front_v:.3} intrudes into [-25.6, -17.4] walkway!"
+        );
+        let bay_f = (*us - nave_u0) / bay_pitch;
+        let bay = bay_f.floor() as usize;
+        let expected_u = nave_u0 + (bay as f64 + 0.5) * bay_pitch;
+        assert!(
+            (*us - expected_u).abs() < 0.05,
+            "stall at u={us:.2} misaligned from 26-bay center {expected_u:.2} (bay {bay})"
+        );
+        // Stall half-width is 1.90 m; pier half-width (0.62) + folded gate (0.62) = 1.24 m from pier centerline.
+        let dist_to_nearest_pier = ((bay_f - bay_f.round()).abs()) * bay_pitch;
+        assert!(
+            dist_to_nearest_pier >= 1.90 + 1.24 + 0.45,
+            "stall at u={us:.2} clips pier/accordion gate (dist={dist_to_nearest_pier:.2} m)"
+        );
+    }
+
+    // Verify overhead Departures Sign exact position & elevation
+    let (dep_p, dep_u, dep_v) = signs[0];
+    assert!((*dep_u - 100.4).abs() < 0.05 && (*dep_v - (-27.0)).abs() < 0.05);
+    assert!((dep_p.pos[1] - (base_y + 3.67)).abs() < 1e-4);
+
+    // Verify all 8 Gourmet Counters (`3.70 m W x 1.40 m D`, front `±0.70 m`) sit dead-center inside
+    // their reserved 26-bay alcoves, disjoint from all 16 Market Stalls, strictly outside `[-25.6, -17.4]`
+    // walkway, and `>= 0.50 m` clear of brick piers & accordion gates (Bay 3 West anchors `hero4`!).
+    let stall_bays: HashSet<(bool, usize)> = stalls
+        .iter()
+        .map(|(_, us, vs)| (*vs > -21.5, ((*us - nave_u0) / bay_pitch).floor() as usize))
+        .collect();
+    let mut gourmet_bays: HashSet<(bool, usize)> = HashSet::new();
+    for (p, us, vs) in &gourmets {
+        assert!((p.pos[1] - (base_y + 0.02)).abs() < 1e-4, "gourmet counter at u={us:.2} wrong y");
+        let is_west = *vs > -21.5;
+        let front_v = if is_west { *vs - 0.70 } else { *vs + 0.70 };
+        assert!(
+            front_v >= -17.4 || front_v <= -25.6,
+            "gourmet counter at u={us:.2} v={vs:.2} front_v={front_v:.3} intrudes into [-25.6, -17.4] walkway!"
+        );
+        let bay_f = (*us - nave_u0) / bay_pitch;
+        let bay = bay_f.floor() as usize;
+        let expected_u = nave_u0 + (bay as f64 + 0.5) * bay_pitch;
+        assert!((*us - expected_u).abs() < 0.05, "gourmet counter at u={us:.2} misaligned from bay {bay} center {expected_u:.2}");
+        assert!(!stall_bays.contains(&(is_west, bay)), "gourmet counter overlaps market stall in bay {bay}");
+        assert!(gourmet_bays.insert((is_west, bay)), "duplicate gourmet counter in bay {bay}");
+        let dist_to_nearest_pier = ((bay_f - bay_f.round()).abs()) * bay_pitch;
+        assert!(dist_to_nearest_pier >= 1.85 + 1.24 + 0.50, "gourmet counter at u={us:.2} clips pier/gate");
+    }
+    assert!(gourmet_bays.contains(&(true, 3)), "expected Bay 3 West gourmet counter in hero4 foreground");
+
+    // Verify all 8 Parisian Bistro Sets sit strictly beside open alcove flanks outside the `5.8 m`
+    // central walking spine (`v in [-24.4, -18.6]`, front extent `0.6472 m`) and disjoint from stall/gourmet bays!
+    for (p, us, vs) in &bistros {
+        assert!((p.pos[1] - (base_y + 0.02)).abs() < 1e-4, "bistro set at u={us:.2} wrong y");
+        let is_west = *vs > -21.5;
+        let expect_v = if is_west {
+            embarcadero_props::BISTRO_SET_WEST_V_SURVEYED
+        } else {
+            embarcadero_props::BISTRO_SET_EAST_V_SURVEYED
+        };
+        assert!((*vs - expect_v).abs() < 0.05, "bistro set at u={us:.2} v={vs:.2} != {expect_v:.2}");
+        let front_v = if is_west { *vs - 0.648 } else { *vs + 0.648 };
+        assert!(
+            front_v >= -18.6 || front_v <= -24.4,
+            "bistro set at u={us:.2} v={vs:.2} front_v={front_v:.3} encroaches on 5.8 m central spine [-24.4, -18.6]!"
+        );
+        let bay = ((*us - nave_u0) / bay_pitch).floor() as usize;
+        assert!(!stall_bays.contains(&(is_west, bay)), "bistro set overlaps market stall in bay {bay}");
+        assert!(!gourmet_bays.contains(&(is_west, bay)), "bistro set overlaps gourmet counter in bay {bay}");
+        assert!(embarcadero_props::has_ferry_hero_tile(eo_street::tile_key(p.pos[0], p.pos[2])));
+    }
+
+    // 3. Only `corridor_plaza_arch` ON -> 5 Bay Patios + 2 Bronze Plaques; 0 interior heroes.
+    eo_landmarks::features::set_ferry_interior(false);
+    eo_landmarks::features::set_corridor_plaza_arch(true);
+    let ext_heroes = collect_heroes();
+    let bay_patios: Vec<_> = ext_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_BAY_PATIO_VARIANT).collect();
+    let mut plaques: Vec<_> = ext_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_BRONZE_PLAQUE_VARIANT).collect();
+    assert_eq!(bay_patios.len(), 5, "expected 5 East Pier waterfront dining patios");
+    assert_eq!(plaques.len(), 2, "expected 2 central west pavilion 1898 bronze plaques");
+    assert_eq!(ext_heroes.len(), 7, "corridor-only mode must not emit interior heroes");
+
+    let bay_y = embarcadero_props::ferry_pier_deck_y(&w);
+    let cam_c5 = [2364.5 * s, -1884.3 * s];
+    for (p, us, vs) in &bay_patios {
+        assert!((*vs - (-48.2)).abs() < 0.05);
+        assert!(!(90.0..=112.0).contains(us), "bay patio u={us:.1} blocks East portals");
+        assert!((p.pos[1] - bay_y).abs() < 1e-4, "bay patio y={:.3} vs pier deck {bay_y:.3}", p.pos[1]);
+        let d_cam = (p.pos[0] - cam_c5[0]).hypot(p.pos[2] - cam_c5[1]);
+        assert!(d_cam > 15.0, "bay patio u={us:.1} too close ({d_cam:.1} m) to corridor5 camera");
+        assert!(embarcadero_props::has_ferry_hero_tile(eo_street::tile_key(p.pos[0], p.pos[2])));
+    }
+    plaques.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let expected_v = embarcadero_props::ferry_pavilion_v_surveyed() + embarcadero_props::BRONZE_PLAQUE_PAVILION_OFFSET_M;
+    for (idx, (p, us, vs)) in plaques.iter().enumerate() {
+        let expect_u = embarcadero_props::BRONZE_PLAQUE_U_SURVEYED[idx];
+        assert!((*us - expect_u).abs() < 0.05, "bronze plaque {idx} u={us:.2} != expected P2/P5 pedestal {expect_u:.2}");
+        assert!((*vs - expected_v).abs() < 0.05, "bronze plaque {idx} v={vs:.2} != expected pd+0.99 ({expected_v:.2})");
+        assert!(*vs > embarcadero_props::ferry_pavilion_v_surveyed() + 0.95, "bronze plaque must sit proud of 0.95 m pedestal face");
+        assert!(
+            (p.pos[1] - (base_y + embarcadero_props::BRONZE_PLAQUE_Y_REL_M)).abs() < 1e-4,
+            "bronze plaque {idx} y={:.3} != base_y+{:.3}",
+            p.pos[1],
+            embarcadero_props::BRONZE_PLAQUE_Y_REL_M
+        );
+        // Verify full 0.85 m plaque height sits strictly inside the 0.38..1.62 m pedestal die panel (center 1.12 m).
+        let rel_bot = p.pos[1] - base_y;
+        let rel_top = rel_bot + 0.85;
+        assert!(rel_bot >= 0.38 && rel_top <= 1.62, "bronze plaque span {rel_bot:.3}..{rel_top:.3} must stay inside 0.38..1.62 m die panel");
+        assert!(((rel_bot + rel_top) * 0.5 - 1.12).abs() < 0.01, "bronze plaque visual center must sit at eye-level 1.12 m");
+        assert!(!w.street.buildings.contains(p.pos[0], p.pos[2]), "bronze plaque at u={us:.2} inside building footprint");
+        assert!(embarcadero_props::has_ferry_hero_tile(eo_street::tile_key(p.pos[0], p.pos[2])));
+    }
+
+    eo_landmarks::features::set_ferry_interior(prev_interior);
+    eo_landmarks::features::set_corridor_plaza_arch(prev_corridor);
+    embarcadero_props::set_enabled(None);
 }

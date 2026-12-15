@@ -75,6 +75,25 @@
           "bytes": 203248
         }
       ]
+    },
+    "compactHatch": {
+      "lods": [
+        {
+          "url": "/assets/vehicles/studio-cars/compactHatch-lod0.glb",
+          "sha256": "bf76b91cedf1df70137fe9f4b9b7b7ffbfe869e7529322284b82fd4108acbb4e",
+          "bytes": 5520472
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/compactHatch-lod1.glb",
+          "sha256": "e52ef6e98120babf4aa233a0d0c34b10f863c01c8c4a06251bbecff359001dfb",
+          "bytes": 1218236
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/compactHatch-lod2.glb",
+          "sha256": "26c64ac8b7d6b7198822be85a272cc64171d2c8f92ac50df373ba9c05354b059",
+          "bytes": 329932
+        }
+      ]
     }
   }
 }

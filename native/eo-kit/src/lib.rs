@@ -69,6 +69,7 @@ pub fn rules_cache_tag() -> String {
         elevation::real_doors_cache_tag(),
         pipeline::row_front_cache_tag().to_string(),
         relief::cache_tag(),
+        mesh::edge_bevel_cache_tag().to_string(),
         garages::cache_tag(),
         archetypes::victorian_row::post_fix_cache_tag().to_string(),
         archetypes::victorian_row::clad_basement_cache_tag().to_string(),

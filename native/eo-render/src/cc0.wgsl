@@ -69,24 +69,358 @@ struct Cc0Tap {
     metal: f32,
 };
 
-fn cc0_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
+fn cc0_tap_raw(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     var t: Cc0Tap;
 // sf:MIP_BIAS-
-    t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, gx, gy);
-    t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, gx, gy).xy * 2.0 - 1.0;
-    let r = textureSampleGrad(cc0_rhm, cc0_samp, uv, layer, gx, gy);
+    let sgx = gx;
+    let sgy = gy;
 // sf:MIP_BIAS+
     let gs = taau_grad_scale();
     let sgx = gx * gs;
     let sgy = gy * gs;
-    t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, sgx, sgy);
-    t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, sgx, sgy).xy * 2.0 - 1.0;
-    let r = textureSampleGrad(cc0_rhm, cc0_samp, uv, layer, sgx, sgy);
 // sf:end
+// sf:TEXTURE_STREAM+
+    let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
+    if (slot_w >= 0.5) {
+        let pl = i32(slot_w + 0.5);
+        t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, pl, sgx, sgy);
+        t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, pl, sgx, sgy).xy * 2.0 - 1.0;
+        let r = textureSampleGrad(cc0_rhm, cc0_samp, uv, pl, sgx, sgy);
+        t.rough = r.x;
+        t.ao = r.y;
+        t.h = r.z;
+        t.metal = r.w;
+        return t;
+    }
+    // Resident 512 px mip-tail cell in the 8x8 atlas slice `layer / 64`.
+    let tail_slice = layer >> 6;
+    let cell = layer & 63;
+    let cx = f32(cell & 7);
+    let cy = f32((cell >> 3) & 7);
+    let fuv = fract(uv);
+    let auv = (vec2<f32>(cx, cy) + (0.008 + fuv * 0.984)) * 0.125;
+    // Clamp gradients so hardware mips stay inside the cell (never crossing cell borders).
+    let agx = clamp(sgx * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    let agy = clamp(sgy * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    t.alb = textureSampleGrad(cc0_albedo, cc0_samp, auv, tail_slice, agx, agy);
+    t.n = textureSampleGrad(cc0_normal, cc0_samp, auv, tail_slice, agx, agy).xy * 2.0 - 1.0;
+    let r = textureSampleGrad(cc0_rhm, cc0_samp, auv, tail_slice, agx, agy);
     t.rough = r.x;
     t.ao = r.y;
     t.h = r.z;
     t.metal = r.w;
+    return t;
+// sf:TEXTURE_STREAM-
+    t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, sgx, sgy);
+    t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, sgx, sgy).xy * 2.0 - 1.0;
+    let r = textureSampleGrad(cc0_rhm, cc0_samp, uv, layer, sgx, sgy);
+    t.rough = r.x;
+    t.ao = r.y;
+    t.h = r.z;
+    t.metal = r.w;
+    return t;
+// sf:end
+}
+
+fn cc0_sample_albedo(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// sf:TEXTURE_STREAM+
+    let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
+    if (slot_w >= 0.5) {
+        return textureSampleGrad(cc0_albedo, cc0_samp, uv, i32(slot_w + 0.5), gx, gy);
+    }
+    let tail_slice = layer >> 6;
+    let cell = layer & 63;
+    let auv = (vec2<f32>(f32(cell & 7), f32((cell >> 3) & 7)) + (0.008 + fract(uv) * 0.984)) * 0.125;
+    let agx = clamp(gx * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    let agy = clamp(gy * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    return textureSampleGrad(cc0_albedo, cc0_samp, auv, tail_slice, agx, agy);
+// sf:TEXTURE_STREAM-
+    return textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, gx, gy);
+// sf:end
+}
+
+fn cc0_sample_normal(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// sf:TEXTURE_STREAM+
+    let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
+    if (slot_w >= 0.5) {
+        return textureSampleGrad(cc0_normal, cc0_samp, uv, i32(slot_w + 0.5), gx, gy);
+    }
+    let tail_slice = layer >> 6;
+    let cell = layer & 63;
+    let auv = (vec2<f32>(f32(cell & 7), f32((cell >> 3) & 7)) + (0.008 + fract(uv) * 0.984)) * 0.125;
+    let agx = clamp(gx * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    let agy = clamp(gy * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    return textureSampleGrad(cc0_normal, cc0_samp, auv, tail_slice, agx, agy);
+// sf:TEXTURE_STREAM-
+    return textureSampleGrad(cc0_normal, cc0_samp, uv, layer, gx, gy);
+// sf:end
+}
+
+fn cc0_sample_rhm(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// sf:TEXTURE_STREAM+
+    let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
+    if (slot_w >= 0.5) {
+        return textureSampleGrad(cc0_rhm, cc0_samp, uv, i32(slot_w + 0.5), gx, gy);
+    }
+    let tail_slice = layer >> 6;
+    let cell = layer & 63;
+    let auv = (vec2<f32>(f32(cell & 7), f32((cell >> 3) & 7)) + (0.008 + fract(uv) * 0.984)) * 0.125;
+    let agx = clamp(gx * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    let agy = clamp(gy * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    return textureSampleGrad(cc0_rhm, cc0_samp, auv, tail_slice, agx, agy);
+// sf:TEXTURE_STREAM-
+    return textureSampleGrad(cc0_rhm, cc0_samp, uv, layer, gx, gy);
+// sf:end
+}
+
+fn cc0_sample_albedo_level(uv: vec2<f32>, layer: i32, level: f32) -> vec4<f32> {
+// sf:TEXTURE_STREAM+
+    let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
+    if (slot_w >= 0.5) {
+        return textureSampleLevel(cc0_albedo, cc0_samp, uv, i32(slot_w + 0.5), level);
+    }
+    let tail_slice = layer >> 6;
+    let cell = layer & 63;
+    let auv = (vec2<f32>(f32(cell & 7), f32((cell >> 3) & 7)) + (0.008 + fract(uv) * 0.984)) * 0.125;
+    return textureSampleLevel(cc0_albedo, cc0_samp, auv, tail_slice, clamp(level - 3.0, 0.0, 6.0));
+// sf:TEXTURE_STREAM-
+    return textureSampleLevel(cc0_albedo, cc0_samp, uv, layer, level);
+// sf:end
+}
+
+fn cc0_sample_rhm_level(uv: vec2<f32>, layer: i32, level: f32) -> vec4<f32> {
+// sf:TEXTURE_STREAM+
+    let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
+    if (slot_w >= 0.5) {
+        return textureSampleLevel(cc0_rhm, cc0_samp, uv, i32(slot_w + 0.5), level);
+    }
+    let tail_slice = layer >> 6;
+    let cell = layer & 63;
+    let auv = (vec2<f32>(f32(cell & 7), f32((cell >> 3) & 7)) + (0.008 + fract(uv) * 0.984)) * 0.125;
+    return textureSampleLevel(cc0_rhm, cc0_samp, auv, tail_slice, clamp(level - 3.0, 0.0, 6.0));
+// sf:TEXTURE_STREAM-
+    return textureSampleLevel(cc0_rhm, cc0_samp, uv, layer, level);
+// sf:end
+}
+
+// sf:HEX_TILING+
+// (`--hex-tiling`, Priority 3 / SU3) Generalized Mikkelsen (2022) / Heitz-Neyret (2018)
+// stochastic triangle-grid hex-tiling with height-based blending for non-directional surfaces
+// (asphalt, concrete, stucco, granite, sand, soil, lawns, cobbles, gravel), plus course-aligned
+// 1D horizontal stochastic tiling for directional masonry/wood courses so mortar lines stay crisp.
+fn cc0_hex_hash2(p: vec2<f32>) -> vec2<f32> {
+    let q = vec2<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)));
+    return fract(sin(q) * 43758.5453);
+}
+
+fn cc0_is_coursed_layer(layer: i32) -> bool {
+    return layer == CC0_L_WOODSIDING009
+        || layer == CC0_L_PLANKS010
+        || layer == CC0_L_WOODSIDING011
+        || layer == CC0_L_RED_BRICKS_04
+        || layer == CC0_L_BRICK_WALL_006
+        || layer == CC0_L_YELLOW_BRICKS
+        || layer == CC0_L_CORRUGATED_IRON_02
+        || layer == CC0_L_BOX_PROFILE_METAL_SHEET
+        || layer == CC0_L_RECTANGULAR_FACADE_TILES
+        || layer == CC0_L_CONCRETE_BLOCK_WALL
+        || layer == CC0_L_PAINTED_METAL_SHUTTER
+        || layer == CC0_L_CLAY_ROOF_TILES_02
+        || layer == CC0_L_HERRINGBONE_PAVEMENT
+        || layer == CC0_L_PATTERNED_CONCRETE_PAVERS
+        || layer == CC0_L_SOLARPANEL001;
+}
+
+fn cc0_rot2(v: vec2<f32>, idx: u32) -> vec2<f32> {
+    // Discrete 0 / 120 / 240 deg rotations preserve texture isotropy and eliminate grid echoes.
+    if (idx == 1u) {
+        return vec2<f32>(-0.5 * v.x - 0.8660254 * v.y, 0.8660254 * v.x - 0.5 * v.y);
+    }
+    if (idx == 2u) {
+        return vec2<f32>(-0.5 * v.x + 0.8660254 * v.y, -0.8660254 * v.x - 0.5 * v.y);
+    }
+    return v;
+}
+
+fn cc0_unrot2(v: vec2<f32>, idx: u32) -> vec2<f32> {
+    if (idx == 1u) {
+        return vec2<f32>(-0.5 * v.x + 0.8660254 * v.y, -0.8660254 * v.x - 0.5 * v.y);
+    }
+    if (idx == 2u) {
+        return vec2<f32>(-0.5 * v.x - 0.8660254 * v.y, 0.8660254 * v.x - 0.5 * v.y);
+    }
+    return v;
+}
+
+fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
+    if (cc0_is_coursed_layer(layer)) {
+        // Course-preserving 1D horizontal stochastic tiling: shifts U per 2-repeat column while
+        // keeping V untouched so brick courses, lap siding, and plank seams stay perfectly level.
+        let cell = floor(uv.x * 0.5);
+        let f = fract(uv.x * 0.5);
+        let o0 = cc0_hex_hash2(vec2<f32>(cell, 7.1)).x;
+        let o1 = cc0_hex_hash2(vec2<f32>(cell + 1.0, 7.1)).x;
+        let t0 = cc0_tap_raw(vec2<f32>(uv.x + o0, uv.y), gx, gy, layer);
+        let blend_edge = smoothstep(0.32, 0.68, f);
+        if (blend_edge <= 0.005) {
+            return t0;
+        }
+        if (blend_edge >= 0.995) {
+            return cc0_tap_raw(vec2<f32>(uv.x + o1, uv.y), gx, gy, layer);
+        }
+        let t1 = cc0_tap_raw(vec2<f32>(uv.x + o1, uv.y), gx, gy, layer);
+        let a0 = t0.h + (1.0 - blend_edge) * 1.4;
+        let a1 = t1.h + blend_edge * 1.4;
+        let top = max(a0, a1) - 0.16;
+        let b0 = max(a0 - top, 0.0);
+        let b1 = max(a1 - top, 0.0);
+        let w1 = b1 / max(b0 + b1, 1e-5);
+        var out: Cc0Tap;
+        out.alb = mix(t0.alb, t1.alb, w1);
+        out.n = mix(t0.n, t1.n, w1);
+        out.rough = mix(t0.rough, t1.rough, w1);
+        out.ao = mix(t0.ao, t1.ao, w1);
+        out.h = mix(t0.h, t1.h, w1);
+        out.metal = mix(t0.metal, t1.metal, w1);
+        return out;
+    }
+    // Triangle-grid stochastic hex-tiling (cell scale = 1.65 repeats).
+    let st = uv * (3.4641016 / 1.65);
+    let sk = vec2<f32>(st.x, -0.57735027 * st.x + 1.15470054 * st.y);
+    let b = floor(sk);
+    let fr = fract(sk);
+    let z = 1.0 - fr.x - fr.y;
+    var v0 = b;
+    var v1 = b + vec2<f32>(0.0, 1.0);
+    var v2 = b + vec2<f32>(1.0, 0.0);
+    var bw = vec3<f32>(z, fr.y, fr.x);
+    if (z <= 0.0) {
+        bw = vec3<f32>(-z, 1.0 - fr.y, 1.0 - fr.x);
+        v0 = b + vec2<f32>(1.0, 1.0);
+        v1 = b + vec2<f32>(1.0, 0.0);
+        v2 = b + vec2<f32>(0.0, 1.0);
+    }
+    let h0 = cc0_hex_hash2(v0);
+    let h1 = cc0_hex_hash2(v1);
+    let h2 = cc0_hex_hash2(v2);
+    let r0 = u32(floor(h0.x * 3.0)) % 3u;
+    let r1 = u32(floor(h1.x * 3.0)) % 3u;
+    let r2 = u32(floor(h2.x * 3.0)) % 3u;
+
+    var t0 = Cc0Tap(vec4<f32>(0.0), vec2<f32>(0.0), 0.5, 1.0, 0.0, 0.0);
+    var t1 = t0;
+    var t2 = t0;
+    if (bw.x > 0.02) {
+        t0 = cc0_tap_raw(cc0_rot2(uv, r0) + h0, cc0_rot2(gx, r0), cc0_rot2(gy, r0), layer);
+        t0.n = cc0_unrot2(t0.n, r0);
+    }
+    if (bw.y > 0.02) {
+        t1 = cc0_tap_raw(cc0_rot2(uv, r1) + h1, cc0_rot2(gx, r1), cc0_rot2(gy, r1), layer);
+        t1.n = cc0_unrot2(t1.n, r1);
+    }
+    if (bw.z > 0.02) {
+        t2 = cc0_tap_raw(cc0_rot2(uv, r2) + h2, cc0_rot2(gx, r2), cc0_rot2(gy, r2), layer);
+        t2.n = cc0_unrot2(t2.n, r2);
+    }
+    let hv = vec3<f32>(t0.h, t1.h, t2.h);
+    let a = select(vec3<f32>(-8.0), hv + bw * 1.45, bw > vec3<f32>(0.02));
+    let top = max(a.x, max(a.y, a.z)) - 0.16;
+    let ww = max(a - vec3<f32>(top), vec3<f32>(0.0));
+    let wn = ww / max(ww.x + ww.y + ww.z, 1e-6);
+    // Natural per-hex-cell mineral/batch tone shift eliminates visible macro repeat grids.
+    let c0 = 1.0 + (h0.y - 0.5) * 0.24;
+    let c1 = 1.0 + (h1.y - 0.5) * 0.24;
+    let c2 = 1.0 + (h2.y - 0.5) * 0.24;
+    let cell_tone = c0 * wn.x + c1 * wn.y + c2 * wn.z;
+    var out: Cc0Tap;
+    out.alb = vec4<f32>((t0.alb.rgb * wn.x + t1.alb.rgb * wn.y + t2.alb.rgb * wn.z) * cell_tone, t0.alb.a * wn.x + t1.alb.a * wn.y + t2.alb.a * wn.z);
+    out.n = t0.n * wn.x + t1.n * wn.y + t2.n * wn.z;
+    out.rough = clamp((t0.rough * wn.x + t1.rough * wn.y + t2.rough * wn.z) * (2.0 - cell_tone), 0.04, 1.0);
+    out.ao = t0.ao * wn.x + t1.ao * wn.y + t2.ao * wn.z;
+    out.h = t0.h * wn.x + t1.h * wn.y + t2.h * wn.z;
+    out.metal = t0.metal * wn.x + t1.metal * wn.y + t2.metal * wn.z;
+    return out;
+}
+// sf:end
+
+// sf:DETAIL_LAYER+
+// (`--detail-layer`, Priority 3 / SU3) Close-range (< 2.8 m) micro-detail normal & roughness layer
+// sampled from the 8 substrate-matched 1K high-pass BC5/BC7 slices in `cc0_dnormal`/`cc0_drhm`,
+// composed with Reoriented Normal Mapping (RNM) so surfaces stay razor-sharp at arm's length.
+fn cc0_detail_slot(layer: i32) -> i32 {
+    if (layer == CC0_L_WORN_ASPHALT || layer == CC0_L_ROAD_DAMAGED || layer == CC0_L_CLEAN_ASPHALT || layer == CC0_L_TARRED_GRAVEL) {
+        return 1; // asphalt mineral grit
+    }
+    if (layer == CC0_L_WHITE_STUCCO) {
+        return 2; // stucco / plaster pores
+    }
+    if (layer == CC0_L_GRANITE_WALL || layer == CC0_L_WHITE_SANDSTONE_BLOCKS_02 || layer == CC0_L_COBBLESTONE_FLOOR_08) {
+        return 3; // granite / stone crystal grain
+    }
+    if (layer == CC0_L_RED_BRICKS_04 || layer == CC0_L_BRICK_WALL_006 || layer == CC0_L_YELLOW_BRICKS || layer == CC0_L_HERRINGBONE_PAVEMENT || layer == CC0_L_CLAY_ROOF_TILES_02) {
+        return 4; // clay brick grain
+    }
+    if (layer == CC0_L_WOODSIDING009 || layer == CC0_L_PLANKS010 || layer == CC0_L_WOODSIDING011) {
+        return 5; // wood fiber grain
+    }
+    if (layer == CC0_L_BLUE_METAL_PLATE || layer == CC0_L_CORRUGATED_IRON_02 || layer == CC0_L_BOX_PROFILE_METAL_SHEET || layer == CC0_L_PAINTED_METAL_SHUTTER) {
+        return 6; // brushed metal micro-grain
+    }
+    if (layer == CC0_L_LEAFY_GRASS || layer == CC0_L_WITHERED_GRASS || layer == CC0_L_PARK_DIRT || layer == CC0_L_FOREST_FLOOR || layer == CC0_L_COAST_SAND_04 || layer == CC0_L_DAMP_BEACH_SAND || layer == CC0_L_GRASS004) {
+        return 7; // organic soil / turf grain
+    }
+    return 0; // concrete micro-pitting
+}
+
+fn cc0_rnm(base_xy: vec2<f32>, det_xy: vec2<f32>, strength: f32) -> vec2<f32> {
+    let b = vec3<f32>(base_xy, sqrt(max(1.0 - dot(base_xy, base_xy), 1e-4))) + vec3<f32>(0.0, 0.0, 1.0);
+    let d_xy = det_xy * strength;
+    let u = vec3<f32>(-d_xy.x, -d_xy.y, sqrt(max(1.0 - dot(d_xy, d_xy), 1e-4)));
+    let r = b * (dot(b, u) / max(b.z, 1e-4)) - u;
+    return clamp(normalize(r).xy, vec2<f32>(-0.98), vec2<f32>(0.98));
+}
+
+fn cc0_apply_detail(t: ptr<function, Cc0Tap>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) {
+    if (CC0_DETAIL_BASE < 0) {
+        return;
+    }
+    let fp = max(length(gx), length(gy));
+    let w = 1.0 - smoothstep(0.0020, 0.024, fp);
+    if (w <= 0.005) {
+        return;
+    }
+    // 37 deg rotation at 5.0x frequency avoids locking onto the base 4K repeat grid.
+    let c = 0.7986355;
+    let s = 0.6018150;
+    let duv = vec2<f32>(uv.x * c - uv.y * s, uv.x * s + uv.y * c) * 5.0;
+    let dgx = vec2<f32>(gx.x * c - gx.y * s, gx.x * s + gx.y * c) * 5.0;
+    let dgy = vec2<f32>(gy.x * c - gy.y * s, gy.x * s + gy.y * c) * 5.0;
+    let dl = CC0_DETAIL_BASE + cc0_detail_slot(layer);
+    let dn_rot = textureSampleGrad(cc0_dnormal, cc0_samp, duv, dl, dgx, dgy).xy * 2.0 - 1.0;
+    let dn = vec2<f32>(dn_rot.x * c + dn_rot.y * s, -dn_rot.x * s + dn_rot.y * c);
+    let drhm = textureSampleGrad(cc0_drhm, cc0_samp, duv, dl, dgx, dgy);
+    (*t).n = cc0_rnm((*t).n, dn, 1.18 * w);
+    (*t).rough = clamp((*t).rough + (drhm.x - 0.5) * 0.42 * w, 0.04, 1.0);
+    (*t).ao = (*t).ao * mix(1.0, drhm.y, 0.84 * w);
+    let micro_grain = 1.0 + (drhm.z - 0.5) * 0.34 * w;
+    (*t).alb = vec4<f32>((*t).alb.rgb * micro_grain, (*t).alb.a);
+}
+// sf:end
+
+fn cc0_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
+// sf:HEX_TILING+
+    var t: Cc0Tap;
+    if (max(length(gx), length(gy)) < 0.095) {
+        t = cc0_hex_tap(uv, gx, gy, layer);
+    } else {
+        t = cc0_tap_raw(uv, gx, gy, layer);
+    }
+// sf:HEX_TILING-
+    var t = cc0_tap_raw(uv, gx, gy, layer);
+// sf:end
+// sf:DETAIL_LAYER+
+    cc0_apply_detail(&t, uv, gx, gy, layer);
+// sf:end
     return t;
 }
 
@@ -106,8 +440,8 @@ fn cc0_sheet_detail(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32) -> Cc0Tap {
     }
     let fine = cc0_tap(uv, gx, gy, grain);
     let level = max(log2(f32(textureDimensions(cc0_albedo, 0).x) / 32.), 0.);
-    let broad = textureSampleLevel(cc0_albedo, cc0_samp, uv, grain, level);
-    let broad_r = textureSampleLevel(cc0_rhm, cc0_samp, uv, grain, level);
+    let broad = cc0_sample_albedo_level(uv, grain, level);
+    let broad_r = cc0_sample_rhm_level(uv, grain, level);
     let variation = dot(fine.alb.rgb - broad.rgb, CC0_LUMA) / max(cc0_lmean(grain).w, 0.01);
     t.alb = vec4f(mean.rgb * (1. + clamp(variation, -0.25, 0.25) * (0.35 * keep)), 1.);
     t.n = fine.n * keep;
@@ -128,7 +462,14 @@ fn cc0_cladding_tap(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, off: vec2<f32>, 
     let y = cc0_sheet_detail(vec2<f32>(p.x, dot(p, top_b)) * k + off, vec2<f32>(dx.x, dot(dx, top_b)) * k, vec2<f32>(dy.x, dot(dy, top_b)) * k, layer);
     let z = cc0_sheet_detail(fa_project(p, c.t) * k + off, fa_project(dx, c.t) * k, fa_project(dy, c.t) * k, layer);
     let n2 = fr.n * fr.n;
+// sf:CONTINUOUS_SURFACES&SMOOTH_UV+
+    let w_raw = n2 * n2 * (vec3<f32>(0.25) + 0.75 * vec3<f32>(x.h, y.h, z.h));
+    let w_pk = max(w_raw.x, max(w_raw.y, w_raw.z));
+    let w_h = max(w_raw - vec3<f32>(w_pk * 0.28), vec3<f32>(0.0));
+    let w = w_h / max(w_h.x + w_h.y + w_h.z, 1e-4);
+// sf:CONTINUOUS_SURFACES&!SMOOTH_UV+
     let w = n2 * n2 / dot(n2, n2);
+// sf:CONTINUOUS_SURFACES+
     let slope = (c.side * x.n.x + up * x.n.y) * w.x
         + (vec3<f32>(y.n.x, 0., 0.) + top_b * y.n.y) * w.y
         + (c.t * z.n.x + up * z.n.y) * w.z;
@@ -143,19 +484,117 @@ fn cc0_cladding_tap(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, off: vec2<f32>, 
 }
 // sf:end
 
+// sf:SMOOTH_UV+
+// Height-weighted seam-free Biplanar UV projection (`--smooth-uv`):
+// Samples the two strongest world axes (Inigo Quilez biplanar, 2 taps instead of 3)
+// and sharpens the corner/slope transition using each tap's 4K height map `t.h`,
+// eliminating triangle UV stretching on slopes/bevels/curves and muddy cross-fade seams.
+fn cc0_biplanar_smooth(
+    world: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    n: vec3<f32>,
+    inv: vec2<f32>,
+    off: vec2<f32>,
+    layer: i32,
+    fr: FaFrame,
+) -> Cc0Tap {
+    let an = abs(n);
+    var ma = 0u;
+    var mb = 1u;
+    var wa_n = an.x;
+    var wb_n = an.y;
+    if (an.y >= an.x && an.y >= an.z) {
+        ma = 1u; wa_n = an.y;
+        if (an.x >= an.z) { mb = 0u; wb_n = an.x; } else { mb = 2u; wb_n = an.z; }
+    } else if (an.z >= an.x && an.z >= an.y) {
+        ma = 2u; wa_n = an.z;
+        if (an.x >= an.y) { mb = 0u; wb_n = an.x; } else { mb = 1u; wb_n = an.y; }
+    } else {
+        ma = 0u; wa_n = an.x;
+        if (an.y >= an.z) { mb = 1u; wb_n = an.y; } else { mb = 2u; wb_n = an.z; }
+    }
+
+    var uva = vec2<f32>(0.0); var gxa = vec2<f32>(0.0); var gya = vec2<f32>(0.0);
+    var ta_w = vec3<f32>(1.0, 0.0, 0.0); var ba_w = vec3<f32>(0.0, 1.0, 0.0);
+    if (ma == 0u) {
+        let sx = select(-1.0, 1.0, n.x >= 0.0);
+        uva = vec2<f32>(world.z * -sx, world.y) * inv + off;
+        gxa = vec2<f32>(dpx.z * -sx, dpx.y) * inv;
+        gya = vec2<f32>(dpy.z * -sx, dpy.y) * inv;
+        ta_w = vec3<f32>(0.0, 0.0, -sx); ba_w = vec3<f32>(0.0, 1.0, 0.0);
+    } else if (ma == 1u) {
+        let sy = select(-1.0, 1.0, n.y >= 0.0);
+        uva = vec2<f32>(world.x, world.z * -sy) * inv + off;
+        gxa = vec2<f32>(dpx.x, dpx.z * -sy) * inv;
+        gya = vec2<f32>(dpy.x, dpy.z * -sy) * inv;
+        ta_w = vec3<f32>(1.0, 0.0, 0.0); ba_w = vec3<f32>(0.0, 0.0, -sy);
+    } else {
+        let sz = select(-1.0, 1.0, n.z >= 0.0);
+        uva = vec2<f32>(world.x * sz, world.y) * inv + off;
+        gxa = vec2<f32>(dpx.x * sz, dpx.y) * inv;
+        gya = vec2<f32>(dpy.x * sz, dpy.y) * inv;
+        ta_w = vec3<f32>(sz, 0.0, 0.0); ba_w = vec3<f32>(0.0, 1.0, 0.0);
+    }
+
+    var uvb = vec2<f32>(0.0); var gxb = vec2<f32>(0.0); var gyb = vec2<f32>(0.0);
+    var tb_w = vec3<f32>(1.0, 0.0, 0.0); var bb_w = vec3<f32>(0.0, 1.0, 0.0);
+    if (mb == 0u) {
+        let sx = select(-1.0, 1.0, n.x >= 0.0);
+        uvb = vec2<f32>(world.z * -sx, world.y) * inv + off;
+        gxb = vec2<f32>(dpx.z * -sx, dpx.y) * inv;
+        gyb = vec2<f32>(dpy.z * -sx, dpy.y) * inv;
+        tb_w = vec3<f32>(0.0, 0.0, -sx); bb_w = vec3<f32>(0.0, 1.0, 0.0);
+    } else if (mb == 1u) {
+        let sy = select(-1.0, 1.0, n.y >= 0.0);
+        uvb = vec2<f32>(world.x, world.z * -sy) * inv + off;
+        gxb = vec2<f32>(dpx.x, dpx.z * -sy) * inv;
+        gyb = vec2<f32>(dpy.x, dpy.z * -sy) * inv;
+        tb_w = vec3<f32>(1.0, 0.0, 0.0); bb_w = vec3<f32>(0.0, 0.0, -sy);
+    } else {
+        let sz = select(-1.0, 1.0, n.z >= 0.0);
+        uvb = vec2<f32>(world.x * sz, world.y) * inv + off;
+        gxb = vec2<f32>(dpx.x * sz, dpx.y) * inv;
+        gyb = vec2<f32>(dpy.x * sz, dpy.y) * inv;
+        tb_w = vec3<f32>(sz, 0.0, 0.0); bb_w = vec3<f32>(0.0, 1.0, 0.0);
+    }
+
+    let ta = cc0_tap(uva, gxa, gya, layer);
+    let tb = cc0_tap(uvb, gxb, gyb, layer);
+    let wa0 = pow(max(wa_n - 0.12, 0.001), 4.0) * (0.28 + 0.72 * ta.h);
+    let wb0 = pow(max(wb_n - 0.12, 0.001), 4.0) * (0.28 + 0.72 * tb.h);
+    let peak = max(wa0, wb0);
+    let fa = max(wa0 - peak * 0.28, 0.0);
+    let fb = max(wb0 - peak * 0.28, 0.0);
+    let w = fb / max(fa + fb, 1e-4);
+
+    let slope_a = ta_w * ta.n.x + ba_w * ta.n.y;
+    let slope_b = tb_w * tb.n.x + bb_w * tb.n.y;
+    let slope = mix(slope_a, slope_b, w);
+    var out: Cc0Tap;
+    out.alb = mix(ta.alb, tb.alb, w);
+    out.n = vec2<f32>(dot(fr.t, slope), dot(fr.b, slope));
+    out.rough = mix(ta.rough, tb.rough, w);
+    out.ao = mix(ta.ao, tb.ao, w);
+    out.h = mix(ta.h, tb.h, w);
+    out.metal = mix(ta.metal, tb.metal, w);
+    return out;
+}
+// sf:end
+
 // Albedo and relief only (two reads): for second layers over a full tap.
 fn cc0_tap2(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     var t: Cc0Tap;
 // sf:MIP_BIAS-
-    t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, gx, gy);
-    t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, gx, gy).xy * 2.0 - 1.0;
+    let sgx = gx;
+    let sgy = gy;
 // sf:MIP_BIAS+
     let gs = taau_grad_scale();
     let sgx = gx * gs;
     let sgy = gy * gs;
-    t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, sgx, sgy);
-    t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, sgx, sgy).xy * 2.0 - 1.0;
 // sf:end
+    t.alb = cc0_sample_albedo(uv, layer, sgx, sgy);
+    t.n = cc0_sample_normal(uv, layer, sgx, sgy).xy * 2.0 - 1.0;
     t.rough = cc0_lmisc(layer).x;
     t.ao = cc0_lmisc(layer).y;
     t.h = cc0_lmisc(layer).z;
@@ -235,7 +674,7 @@ fn cc0_pom(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, vt: vec3<f32
     for (var i = 0; i <= steps; i = i + 1) {
         d = f32(i) * dl;
         let p = uv + full * d;
-        let h = textureSampleGrad(cc0_rhm, cc0_samp, p, layer, gx, gy).z;
+        let h = cc0_sample_rhm(p, layer, gx, gy).z;
         let surf = 1.0 - h;
         if (d >= surf) {
             // Refine between the last step above the surface and this one.
@@ -251,6 +690,45 @@ fn cc0_pom(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, vt: vec3<f32
     }
     return hit;
 }
+
+// sf:SURFACE_RELIEF+
+// (`--surface-relief`, Priority 6 / SU3) 4-step POM contact self-shadowing toward the sun
+// and extended relief depth map across brick facades, sandstone/granite plinths, kerbs & setts.
+fn cc0_relief_depth_override(layer: i32, base_depth: f32) -> f32 {
+    if (base_depth > 0.004) {
+        return base_depth * 2.10;
+    }
+    if (layer == CC0_L_RED_BRICKS_04 || layer == CC0_L_BRICK_WALL_006 || layer == CC0_L_YELLOW_BRICKS || layer == CC0_L_GRANITE_WALL || layer == CC0_L_WHITE_SANDSTONE_BLOCKS_02 || layer == CC0_L_RECTANGULAR_FACADE_TILES) {
+        return 0.052;
+    }
+    if (layer == CC0_L_COBBLESTONE_FLOOR_08 || layer == CC0_L_HERRINGBONE_PAVEMENT || layer == CC0_L_PATTERNED_CONCRETE_PAVERS) {
+        return 0.055;
+    }
+    if (layer == CC0_L_WOODSIDING009 || layer == CC0_L_PLANKS010 || layer == CC0_L_WOODSIDING011 || layer == CC0_L_CONCRETE_BLOCK_WALL) {
+        return 0.036;
+    }
+    if (layer == CC0_L_CONCRETE_WALL_008 || layer == CC0_L_WOOD_TEXTURED_CONCRETE || layer == CC0_L_WHITE_STUCCO || layer == CC0_L_DIRTY_CONCRETE || layer == CC0_L_CONCRETE_FLOOR_WORN_001) {
+        return 0.028;
+    }
+    return base_depth;
+}
+
+fn cc0_pom_self_shadow(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, lt: vec3<f32>, depth: f32, dsc: vec2<f32>, fade: f32) -> f32 {
+    if (lt.z <= 0.03 || fade <= 0.01 || depth <= 0.002) {
+        return 1.0;
+    }
+    let h0 = cc0_tap_raw(uv, gx, gy, layer).h;
+    let step_uv = vec2<f32>(lt.x, -lt.y) / max(lt.z, 0.22) * depth * dsc * fade * 0.24;
+    var occ = 0.0;
+    for (var i = 1; i <= 6; i = i + 1) {
+        let fi = f32(i);
+        let hs = cc0_tap_raw(uv + step_uv * fi, gx, gy, layer).h;
+        let diff = (hs - h0) - fi * 0.065;
+        occ = max(occ, diff * (1.45 - fi * 0.14));
+    }
+    return clamp(1.0 - occ * 2.95 * fade, 0.16, 1.0);
+}
+// sf:end
 
 fn cc0_frame_normal(fr: FaFrame, tn: vec2<f32>, strength: f32) -> vec3<f32> {
     let t = tn * strength;
@@ -419,7 +897,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let code = u32(e1.w + 0.5);
     var mode = code & 15u;
-    let drive = code >> 4u;
+    let drive = (code >> 4u) & 15u;
     var layer = i32(e0.x);
     var mul = e1.rgb;
     var inv = e0.zw;
@@ -492,6 +970,9 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let f_far = select(220.0, 750.0, lm_long);
         vfade = 1.0 - smoothstep(f_near, f_far, dist);
         if (vfade <= 0.0) {
+// sf:FAR_SURFACE+
+            far_surface_apply(s, world, n, dist, mode == CC0_MODE_PLAZA, false);
+// sf:end
             return false;
         }
     }
@@ -517,19 +998,42 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         cc0_wall_hit = true;
         return true;
     }
+    var pom_sh = 1.0;
+// sf:SURFACE_RELIEF+
+    let pom_far_eff = 48.0;
+    let pom_depth_eff = cc0_relief_depth_override(layer, e3.x);
+    if (!fa_curved && cc0_on(CC0_RUN_POM) && pom_depth_eff > 0.0 && dist < pom_far_eff) {
+        let v = to_eye / max(dist, 1e-4);
+        let vt = vec3<f32>(dot(v, fr.t), dot(v, fr.b), dot(v, fr.n));
+        let fade = 1.0 - smoothstep(pom_far_eff * 0.55, pom_far_eff, dist);
+        uv = cc0_pom(uv, gx, gy, layer, vt, pom_depth_eff, inv, fade);
+        let lt = vec3<f32>(dot(look.key_dir.xyz, fr.t), dot(look.key_dir.xyz, fr.b), dot(look.key_dir.xyz, fr.n));
+        pom_sh = cc0_pom_self_shadow(uv, gx, gy, layer, lt, pom_depth_eff, inv, fade);
+    }
+// sf:SURFACE_RELIEF-
     if (!fa_curved && cc0_on(CC0_RUN_POM) && e3.x > 0.0 && dist < CC0_POM_FAR) {
         let v = to_eye / max(dist, 1e-4);
         let vt = vec3<f32>(dot(v, fr.t), dot(v, fr.b), dot(v, fr.n));
         let fade = 1.0 - smoothstep(CC0_POM_FAR * 0.6, CC0_POM_FAR, dist);
         uv = cc0_pom(uv, gx, gy, layer, vt, e3.x, inv, fade);
     }
+// sf:end
     let gl_floor_swap = SF_REF_LOOKDEV && !vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE;
     let tap_layer = select(layer, CC0_L_CONCRETE_FLOOR_WORN_001, gl_floor_swap);
     let tap_uv = select(uv, uv * 0.78, gl_floor_swap);
     let tap_gx = select(gx, gx * 0.78, gl_floor_swap);
     let tap_gy = select(gy, gy * 0.78, gl_floor_swap);
 // sf:CONTINUOUS_SURFACES-
-    var t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
+    var t: Cc0Tap;
+// sf:!CONTINUOUS_SURFACES&SMOOTH_UV+
+    let smooth_slope = (abs(n.y) > 0.08 && abs(n.y) < 0.96) || (cc0_n_curv > 0.015 && !gl_floor_swap);
+    if (smooth_slope) {
+        t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr);
+    } else {
+        t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
+    }
+// sf:!CONTINUOUS_SURFACES&!SMOOTH_UV+
+    t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
 // sf:end
 // sf:CONTINUOUS_SURFACES+
     // Same warm/cool discriminator as lm_surface. Leave the metal
@@ -544,14 +1048,35 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let k = inv * vec2<f32>(1., -1.);
         let a = cc0_tap(fa_project(world, c.t) * k + off, fa_project(dpx, c.t) * k, fa_project(dpy, c.t) * k, layer);
         let b = cc0_tap(fa_project(world, c.side) * k + off, fa_project(dpx, c.side) * k, fa_project(dpy, c.side) * k, layer);
-        t.alb = mix(a.alb, b.alb, c.blend);
+// sf:CONTINUOUS_SURFACES&SMOOTH_UV+
+        // Height-weighted seam-free blend across curved facade chart transitions.
+        let wa_c = max(1.0 - c.blend, 0.001) * (0.28 + 0.72 * a.h);
+        let wb_c = max(c.blend, 0.001) * (0.28 + 0.72 * b.h);
+        let pk_c = max(wa_c, wb_c);
+        let fa_c = max(wa_c - pk_c * 0.30, 0.0);
+        let fb_c = max(wb_c - pk_c * 0.30, 0.0);
+        let blend_h = fb_c / max(fa_c + fb_c, 1e-4);
+// sf:CONTINUOUS_SURFACES&!SMOOTH_UV+
+        let blend_h = c.blend;
+// sf:CONTINUOUS_SURFACES+
+        t.alb = mix(a.alb, b.alb, blend_h);
         t.n = fa_slopes(a.n, b.n, c);
-        t.rough = mix(a.rough, b.rough, c.blend);
-        t.ao = mix(a.ao, b.ao, c.blend);
-        t.h = mix(a.h, b.h, c.blend);
-        t.metal = mix(a.metal, b.metal, c.blend);
+        t.rough = mix(a.rough, b.rough, blend_h);
+        t.ao = mix(a.ao, b.ao, blend_h);
+        t.h = mix(a.h, b.h, blend_h);
+        t.metal = mix(a.metal, b.metal, blend_h);
     } else {
+// sf:CONTINUOUS_SURFACES&SMOOTH_UV+
+        // Seam-free height-weighted biplanar mapping on all slopes, chamfers, arches, and curved corners.
+        let smooth_slope = (abs(n.y) > 0.08 && abs(n.y) < 0.96) || (cc0_n_curv > 0.015 && !gl_floor_swap);
+        if (smooth_slope) {
+            t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr);
+        } else {
+            t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
+        }
+// sf:CONTINUOUS_SURFACES&!SMOOTH_UV+
         t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
+// sf:CONTINUOUS_SURFACES+
     }
 // sf:end
     if (gl_floor_swap) {
@@ -585,6 +1110,13 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let tap_contrast = select(e3.z, 1.48, gl_floor_swap);
     alb = max(mix(mean, alb, tap_contrast), vec3<f32>(0.0));
+// sf:SCAN_COLOUR+
+    // (`--scan-colour`, Priority 2 / SU8) Retire legacy JS-palette washout so calibrated 4K
+    // scan albedos & authentic mineral chroma come through across masonry, stone, concrete & walls.
+    let scan_cal = clamp(t.alb.rgb, vec3<f32>(0.03), vec3<f32>(0.85));
+    let keep_tint = select(select(0.16, 0.34, mode == CC0_MODE_PAINTED), 0.24, vertex_colour);
+    alb = mix(scan_cal, alb, keep_tint);
+// sf:end
     if (cc0_on(CC0_RUN_TILING)) {
         // A slow tone field over the wall (pour, batch and repaint differences).
         var tone_u = fa_finish_u(world, dot(world, fr.t));
@@ -607,6 +1139,41 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let low = 1.0 - smoothstep(lx.z - 0.25, lx.z + 0.02, t.h);
         alb = alb * (1.0 - low * e3.y * (0.35 + 0.45 * wear));
     }
+// sf:SURFACE_RELIEF+
+    alb = alb * mix(1.0, pom_sh, 0.92);
+// sf:end
+// sf:DECALS_BY_CAUSE+
+    // (`--decals-by-cause`, Priority 6 / SU3) Cause-driven architectural wall drips, doorway
+    // plinth splash & real scanned leaking streaks (`CC0_D_LEAKING001` / `CC0_D_SURFACEIMPERFECTIONS008`).
+    // Applies to urban buildings (kit, Blender, procedural & authored downtown towers `lm_kind == 7`),
+    // cleanly excluding hero civic monuments/domes, bridges, and palm trunks.
+    let dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+    if (dc_urban_bldg && dist < 110.0 && cc0_on(CC0_RUN_DECALS)) {
+        let dc_u = dot(world, fr.t);
+        var dc_base_y = ob.min.y;
+        if (amb_on()) {
+            dc_base_y = max(dc_base_y, amb_plane(world.xz + n.xz * 0.45).z);
+        }
+        let dc_ly = max(world.y - dc_base_y, 0.0);
+        let dc_fade = 1.0 - smoothstep(65.0, 110.0, dist);
+        let drip_cell = floor(dc_u / 1.85);
+        let drip_r = fract(sin(drip_cell * 78.233 + seed * 19.1) * 43758.5453);
+        let drip_band = 1.0 - smoothstep(0.0, 1.85, fract((dc_ly + 0.35) / 3.65) * 3.65);
+        if (drip_r > 0.18 && drip_band > 0.02) {
+            let duv = vec2<f32>(fract(dc_u / 1.35 + drip_r), clamp(1.0 - drip_band, 0.02, 0.98));
+            let dl = cc0_dtap(duv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_LEAKING001);
+            let st_w = dl.alb.a * drip_band * smoothstep(0.18, 0.65, drip_r) * 0.85 * dc_fade;
+            alb = alb * mix(vec3<f32>(1.0), vec3<f32>(0.34, 0.31, 0.28), st_w);
+        }
+        if (dc_ly < 1.65) {
+            let base_w = (1.0 - smoothstep(0.04, 1.65, dc_ly)) * dc_fade;
+            let suv = vec2<f32>(dc_u / 1.4, dc_ly / 1.4);
+            let si = cc0_dtap(suv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_SURFACEIMPERFECTIONS008);
+            let grime_k = clamp((1.0 - dot(si.alb.rgb, CC0_LUMA)) * 1.10 + 0.22, 0.0, 1.0) * base_w;
+            alb = alb * (1.0 - grime_k * 0.48);
+        }
+    }
+// sf:end
     var micro_tn = t.n;
     var micro_rough = t.rough / max(lx.x, 0.05);
     var micro_ao = mix(1.0, t.ao / max(lx.y, 0.05), 0.85);
@@ -1703,6 +2270,24 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         && (layer == CC0_L_WOOD_TEXTURED_CONCRETE || layer == CC0_L_CONCRETE_WALL_008 || layer == CC0_L_DIRTY_CONCRETE || layer == CC0_L_CONCRETE_FLOOR_WORN_001)) {
         cc0_promenade_scoring(s, world, n, dpx, dpy);
     }
+    var age_base_y = bldg_base_y;
+    if (amb_on()) {
+        age_base_y = max(age_base_y, amb_plane(world.xz + n.xz * 0.45).z);
+    }
+    let is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+// sf:AGE_MODEL+
+    if (is_urban_bldg) {
+        age_apply(s, world, n, dpx, dpy, t.h, lx.z, age_base_y, seed, mode == CC0_MODE_PAINTED);
+    }
+// sf:end
+// sf:TRIM_SHEETS+
+    if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
+        trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, age_base_y, ob.max.y, dist);
+    }
+// sf:end
+// sf:FAR_SURFACE+
+    far_surface_apply(s, world, n, dist, mode == CC0_MODE_PLAZA, false);
+// sf:end
     cc0_wall_hit = true;
     return true;
 }
@@ -1795,8 +2380,8 @@ fn cc0_ground_tap(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, off:
         // later): albedo and relief only, the scan's luminance standing in for
         // its height, its roughness and occlusion at their means.
         var q: Cc0Tap;
-        q.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, l, gx, gy);
-        q.n = textureSampleGrad(cc0_normal, cc0_samp, uv, l, gx, gy).xy * 2.0 - 1.0;
+        q.alb = cc0_sample_albedo(uv, l, gx, gy);
+        q.n = cc0_sample_normal(uv, l, gx, gy).xy * 2.0 - 1.0;
         let lm = cc0_lmean(l);
         q.alb = vec4<f32>(q.alb.rgb / max(lm.rgb, vec3<f32>(1e-3)), q.alb.a);
         q.h = clamp(dot(q.alb.rgb, CC0_LUMA) * 0.5, 0.0, 1.0);
@@ -1838,8 +2423,8 @@ fn cc0_ground_light2(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, o
         let gx = cc0_turn(dpx.xz * inv);
         let gy = cc0_turn(dpy.xz * inv);
         let lm = cc0_lmean(l);
-        let a2 = textureSampleGrad(cc0_albedo, cc0_samp, uv, l, gx, gy);
-        let r2 = textureSampleGrad(cc0_normal, cc0_samp, uv, l, gx, gy).xy * 2.0 - 1.0;
+        let a2 = cc0_sample_albedo(uv, l, gx, gy);
+        let r2 = cc0_sample_normal(uv, l, gx, gy).xy * 2.0 - 1.0;
         let alb2 = a2.rgb / max(lm.rgb, vec3<f32>(1e-3));
         let h2 = clamp(dot(alb2, CC0_LUMA) * 0.5, 0.0, 1.0);
         let w = clamp((st_noise(world.xz / 7.7 + off * 13.0) - 0.5) * 3.0 + (h2 - t.h) * 1.5 + 0.5, 0.0, 1.0);
@@ -2088,10 +2673,10 @@ fn cc0_grass_oct(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, sc: f
     let gx = cc0_rot(dpx.xz * inv, ang);
     let gy = cc0_rot(dpy.xz * inv, ang);
     var q: Cc0Tap;
-    let raw = textureSampleGrad(cc0_albedo, cc0_samp, uv, l, gx, gy);
+    let raw = cc0_sample_albedo(uv, l, gx, gy);
     let lm = cc0_lmean(l);
     q.alb = vec4<f32>(raw.rgb / max(lm.rgb, vec3<f32>(1e-3)), raw.a);
-    let nr = textureSampleGrad(cc0_normal, cc0_samp, uv, l, gx, gy).xy * 2.0 - 1.0;
+    let nr = cc0_sample_normal(uv, l, gx, gy).xy * 2.0 - 1.0;
     let c = cos(ang);
     let s = sin(ang);
     // Rotate normal from the turned UV frame back into cc0_ground_apply's (+x, -z) tangent frame.
@@ -2102,7 +2687,7 @@ fn cc0_grass_oct(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, sc: f
     q.ao = 1.0;
 // sf:end
 // sf:LAWN_PHOTOREAL+
-    let rhm = textureSampleGrad(cc0_rhm, cc0_samp, uv, l, gx, gy);
+    let rhm = cc0_sample_rhm(uv, l, gx, gy);
     let lx = cc0_lmisc(l);
     q.rough = rhm.x / max(lx.x, 0.05);
     q.ao = rhm.y / max(lx.y, 0.05);
@@ -2725,6 +3310,9 @@ fn cc0_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: ve
         // applied after `cc0_ground_apply` so architectural joint grooves & bevelled normals survive intact.
         cc0_promenade_scoring(s, world, n, dpx, dpy);
     }
+// sf:FAR_SURFACE+
+    far_surface_apply(s, world, n, dist, aaa_paved, !aaa_paved);
+// sf:end
 }
 
 // The terrain surface pass's ground (GG3_MATERIALS; terrain_detail.rs
@@ -2783,10 +3371,10 @@ fn gg3_ground_tap(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, off:
     let uv = cc0_turn(world.xz * inv + off) + vec2<f32>(0.37, 0.71);
     let gx = cc0_turn(dpx.xz * inv);
     let gy = cc0_turn(dpy.xz * inv);
-    var alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, l, gx, gy);
+    var alb = cc0_sample_albedo(uv, l, gx, gy);
     let lm = cc0_lmean(l);
     alb = vec4<f32>(alb.rgb / max(lm.rgb, vec3<f32>(1e-3)), alb.a);
-    let n2r = textureSampleGrad(cc0_normal, cc0_samp, uv, l, gx, gy).xy * 2.0 - 1.0;
+    let n2r = cc0_sample_normal(uv, l, gx, gy).xy * 2.0 - 1.0;
     // its normal back in the first phase's frame
     let n2 = vec2<f32>(n2r.x * 0.8139 - n2r.y * 0.5810, n2r.x * 0.5810 + n2r.y * 0.8139);
     let h2 = clamp(dot(alb.rgb, CC0_LUMA) * 0.5, 0.0, 1.0);
@@ -4993,6 +5581,13 @@ fn cc0_global_patina(
         return;
     }
     if (max(m.emissive.r, max(m.emissive.g, m.emissive.b)) > 1.5) {
+        return;
+    }
+    // Preserve bespoke Ferry Building interior floors, opal pendants & warm interior brick/plaster
+    // (`LM_FERRY_CONCRETE_FLOOR = -26`, `LM_FERRY_MOSAIC_FLOOR = -27`, `LM_FERRY_PENDANT_OPAL = -28`,
+    // `LM_FERRY_INTERIOR_WARM = -29`) without overriding their calibrated roughness or stamping a
+    // world-XY 1.22 m grid across Ferry-aligned joints.
+    if (m.rough_flatten < -25.5 && m.rough_flatten > -29.5) {
         return;
     }
     let dv = frame.cam_pos.xyz - world;

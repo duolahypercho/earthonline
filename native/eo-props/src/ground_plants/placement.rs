@@ -243,6 +243,7 @@ fn ids(names: &[(&str, f64)]) -> Vec<(usize, f64)> {
 /// The ground plants of ribbon `e` (index `ei`), given the props its walk placed
 /// (`props`: its trees, palms and basins), for the switches that are on.
 pub fn plan_entry(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<GroundPlant>) {
+    let start_len = out.len();
     let mut o = Out { plants: out, taken: HashSet::new(), openings: &w.ground_openings };
     let o = &mut o;
     // the trees that stand in a planted strip (their basins are the strip's).
@@ -277,6 +278,21 @@ pub fn plan_entry(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<Groun
     }
     if on(IVY) {
         ivy(w, e, o);
+    }
+    // Keep legacy sidewalk crack weeds and verge tufts strictly off solved switchback stairways
+    // and brick carriageways (O(1) early-out whenever switchbacks are inactive).
+    if w.street.switchbacks_active() && out.len() > start_len {
+        let mut idx = start_len;
+        while idx < out.len() {
+            let p = out[idx].pos;
+            if w.street.streetscape_in_stairway_at(p[0], p[2], 0.35)
+                || w.street.streetscape_in_switchback_roadway_at(p[0], p[2], 0.25)
+            {
+                out.swap_remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
     }
 }
 

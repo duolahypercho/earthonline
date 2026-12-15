@@ -2064,7 +2064,13 @@ impl AgentsGpu {
                     return t;
                 }
                 for (layer, a) in lib.atlases.iter().enumerate() {
-                    let chain = crate::authored::mip_chain(&a.maps[k], res as usize, k == 0);
+                    let chain = if k == 0 {
+                        crate::authored::mip_chain(&a.maps[0], res as usize, true)
+                    } else if k == 1 {
+                        crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize).0
+                    } else {
+                        crate::authored::mip_chain_normal_orm(&a.maps[1], &a.maps[2], res as usize).1
+                    };
                     for (mip, level) in chain.iter().enumerate().take(mips as usize) {
                         let r = (res >> mip).max(1);
                         q.write_texture(

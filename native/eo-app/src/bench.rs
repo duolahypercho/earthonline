@@ -2577,6 +2577,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["streetscape_look"] = serde_json::json!(crate::streetscape_look()); // layout-driven street/sidewalk PBR (`--streetscape-look`)
     out["aged_signs"] = serde_json::json!(eo_render::props::aged_signs()); // physically weathered traffic & storefront signage (`--aged-signs`)
     out["optics_pbr"] = serde_json::json!(eo_render::optics_pbr::enabled()); // roughness-first PBR, reflection purity & 4K micro-detail (`--optics-pbr`)
+    out["pbr_pipeline"] = eo_render::pbr_pipeline::report_json();
     out["smooth_curb_step"] = serde_json::json!(crate::smooth_curb_step()); // smooth angled pedestrian curb traversal (`--smooth-curb-step`)
     out["sidewalk_blend"] = serde_json::json!(eo_street::options::sidewalk_blend()); // walkable sidewalk-to-ground blending (`--sidewalk-blend`)
     out["dynamic_lighting"] = serde_json::json!(args.look.dynamic_lighting);

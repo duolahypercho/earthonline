@@ -488,6 +488,7 @@ fn switches() -> Vec<(&'static str, bool)> {
     vec![
         ("WALL_COPING", mesh::wall_coping()),
         ("JUNCTION_GROUND", mesh::junction_ground()),
+        ("EDGE_BEVEL", mesh::edge_bevel_enabled()),
         ("STREET_DRESS", street_dress::street_dress()),
         ("WALK_YIELD_STRICT", plan::walk_yield_strict()),
         ("ON(ground)", ground::street_ground_on()),

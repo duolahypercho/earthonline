@@ -1053,7 +1053,9 @@ impl Flags {
                 flag if crate::kit_look_switch(flag) => {} // `--stucco-variety`, `--wall-palette-v2`
                 flag if crate::street_geometry_switch(flag) => {} // `--no-road-seams`, `--no-street-ground`, `--one-ground`, ...
                 s if eo_render::street_render::SWITCHES.contains(&s) => {} // read by eo-render (street_render.rs)
-                "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
+                "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
+                s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
+                s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
                 "--cc0-res" => {
                     val()?;
                 }
@@ -1336,6 +1338,7 @@ pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
+    eo_render::pbr_pipeline::set_from_args(&flags.raw);
     eo_props::vlog_street_props::set_from_args(&flags.raw);
     eo_assets::street_props_4k::set_from_args(&flags.raw);
     eo_render::front_yard::set_frontage_paths_from_args(&flags.raw);

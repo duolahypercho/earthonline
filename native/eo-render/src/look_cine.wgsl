@@ -171,6 +171,62 @@ fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         } else {
             c = max(c - skyu.bloom.w * part, vec3<f32>(0.0)) + skyu.bloom.w * b;
         }
+        // (`--anamorphic-lens`, non-camera cinematic path) luminance-thresholded golden-hour &
+        // sunlit skylight warm optical veiling glare + crisp micro-specular glints (zero shadow lift;
+        // compiled out cleanly when `--no-anamorphic-lens` sets `SF_ANAMORPHIC_POST = false`).
+        if (SF_ANAMORPHIC_POST) {
+            let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+            let e = max(look.key.w, 1e-6);
+            let dx_1080 = (dims.y / 1080.0) / max(dims.x, 1.0);
+            let r_veil = vec2<f32>(34.0 * dx_1080, 18.0 / 1080.0);
+            let b_wide = 0.25 * (
+                max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(r_veil.x, r_veil.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+                max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(-r_veil.x, r_veil.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+                max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(r_veil.x, -r_veil.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0)) +
+                max(textureSampleLevel(bloom_tex, ph_lin, clamp(uv + vec2<f32>(-r_veil.x, -r_veil.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0))
+            ) * e;
+            let wide_y = dot(b_wide, lw);
+            var add_e = vec3<f32>(0.0);
+            if (wide_y > 0.11) {
+                let peak_gate = smoothstep(0.11, 0.42, wide_y);
+                let cur_y = dot(max(c, vec3<f32>(0.0)), lw) * e;
+                let sh_guard = smoothstep(0.015, 0.14, cur_y + 0.25 * wide_y);
+                let day_w = smoothstep(-0.04, 0.10, look.sun.y);
+                let golden_w = smoothstep(0.01, 0.12, look.sun.y)
+                    * (1.0 - smoothstep(0.32, 0.56, look.sun.y))
+                    * (1.0 - smoothstep(0.35, 0.80, look.wx.x));
+                let base_tint = mix(vec3<f32>(1.04, 0.99, 0.92), vec3<f32>(1.18, 0.93, 0.64), golden_w);
+                let veil_tint = mix(base_tint, b_wide / max(wide_y, 1e-4), 0.45);
+                let veil_gain = mix(0.055, 0.145 + 0.105 * golden_w, day_w);
+                add_e = add_e + min(veil_tint * (wide_y * veil_gain * peak_gate * sh_guard), vec3<f32>(0.11));
+            }
+            let px = dims.y / 1080.0;
+            let inv_dims = 1.0 / max(dims, vec2<f32>(1.0));
+            let yc = dot(max(c, vec3<f32>(0.0)), lw) * e;
+            let offs = array<vec2<f32>, 4>(
+                vec2<f32>(-2.0 * px, 0.0),
+                vec2<f32>(2.0 * px, 0.0),
+                vec2<f32>(0.0, -1.5 * px),
+                vec2<f32>(0.0, 1.5 * px),
+            );
+            let wts = array<f32, 4>(0.15, 0.15, 0.07, 0.07);
+            var glint = vec3<f32>(0.0);
+            for (var k = 0; k < 4; k = k + 1) {
+                let q_uv = clamp((pos.xy + offs[k]) * inv_dims, vec2<f32>(0.0), vec2<f32>(1.0));
+                let tap = max(textureSampleLevel(hdr, ph_lin, q_uv, 0.0).rgb, vec3<f32>(0.0)) * e;
+                let yt = dot(tap, lw);
+                if (yt > 2.40) {
+                    let g_spec = smoothstep(2.40, 5.20, yt);
+                    let g_pin = smoothstep(0.28, 0.82, (yt - yc) / max(yt, 1e-4));
+                    let ex = max(yt - 2.40, 0.0);
+                    let e_g = min(ex / (1.0 + 0.35 * ex), 1.6);
+                    glint = glint + (tap / max(yt, 1e-4)) * (e_g * g_spec * g_pin * wts[k]);
+                }
+            }
+            add_e = add_e + min(glint, vec3<f32>(0.34));
+            let safe_add = select(add_e, vec3<f32>(0.0), any(add_e != add_e));
+            c = c + skyu.bloom.w * (safe_add / e);
+        }
     }
     if (lens) {
         // the photo finish's residual fall-off (eo-look `tone::vignette_gain`).

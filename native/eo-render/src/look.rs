@@ -2075,6 +2075,20 @@ pub fn city_shader_source_far() -> String {
             "SF_SCREEN_REFLECT",
             "SF_INTERIOR_VOLUMES",
             "SF_OPTICS_PBR",
+            "SF_ONE_BRDF",
+            "SF_SCAN_COLOUR",
+            "SF_HEX_TILING",
+            "SF_DETAIL_LAYER",
+            "SF_AGE_MODEL",
+            "SF_TEXTURE_STREAM",
+            "SF_FAR_SURFACE",
+            "SF_SURFACE_RELIEF",
+            "SF_DECALS_BY_CAUSE",
+            "SF_TRIM_SHEETS",
+            "SF_EDGE_ROUND",
+            "SF_ORGANIC_WARP",
+            "SF_SMOOTH_UV",
+            "SF_TAG_MATERIALS",
             "LK_INTERIOR_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
@@ -2146,6 +2160,20 @@ pub fn city_shader_source_wire() -> String {
             "SF_LAMP_STREAKS",
             "SF_INTERIOR_VOLUMES",
             "SF_OPTICS_PBR",
+            "SF_ONE_BRDF",
+            "SF_SCAN_COLOUR",
+            "SF_HEX_TILING",
+            "SF_DETAIL_LAYER",
+            "SF_AGE_MODEL",
+            "SF_TEXTURE_STREAM",
+            "SF_FAR_SURFACE",
+            "SF_SURFACE_RELIEF",
+            "SF_DECALS_BY_CAUSE",
+            "SF_TRIM_SHEETS",
+            "SF_EDGE_ROUND",
+            "SF_ORGANIC_WARP",
+            "SF_SMOOTH_UV",
+            "SF_TAG_MATERIALS",
             "LK_INTERIOR_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
@@ -3572,6 +3600,20 @@ impl ShaderFeatures {
                 ("SF_AERIAL_OCEAN", self.aerial_ocean),
                 ("SF_PHOTOREAL", self.photoreal),
                 ("SF_OPTICS_PBR", crate::optics_pbr::enabled()),
+                ("SF_ONE_BRDF", crate::pbr_pipeline::one_brdf()),
+                ("SF_SCAN_COLOUR", crate::pbr_pipeline::scan_colour()),
+                ("SF_HEX_TILING", crate::pbr_pipeline::hex_tiling()),
+                ("SF_DETAIL_LAYER", crate::pbr_pipeline::detail_layer()),
+                ("SF_AGE_MODEL", crate::pbr_pipeline::age_model()),
+                ("SF_TEXTURE_STREAM", crate::pbr_pipeline::texture_stream()),
+                ("SF_FAR_SURFACE", crate::pbr_pipeline::far_surface()),
+                ("SF_SURFACE_RELIEF", crate::pbr_pipeline::surface_relief()),
+                ("SF_DECALS_BY_CAUSE", crate::pbr_pipeline::decals_by_cause()),
+                ("SF_TRIM_SHEETS", crate::pbr_pipeline::trim_sheets()),
+                ("SF_EDGE_ROUND", crate::pbr_pipeline::edge_round()),
+                ("SF_ORGANIC_WARP", crate::pbr_pipeline::organic_warp()),
+                ("SF_SMOOTH_UV", crate::pbr_pipeline::smooth_uv()),
+                ("SF_TAG_MATERIALS", crate::pbr_pipeline::tag_materials()),
                 ("SF_PHOTO_TONEMAP", self.photo_tonemap),
                 ("SF_SOURCE_LIGHTING", self.source_lighting),
                 ("SF_ENCLOSED_LIGHT", self.enclosed_light),
@@ -3589,7 +3631,7 @@ impl ShaderFeatures {
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
             .collect::<String>(),
-            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--lamp-units`) the units' functions (LU_ON its compile flag)
+            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + "\n" + &sf_select(crate::geom_polish::wgsl()) + "\n" + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--edge-round`/`--organic-warp`) geom_polish.rs; (`--lamp-units`) the units' functions (LU_ON its compile flag)
             crate::agents::rear_lamp_look_wgsl() // (`--car-lamps`) the rear lamps' kind and field, read only behind SF_CAR_LAMPS
         )
     }
@@ -3888,6 +3930,26 @@ fn sf_select_full(
         // Apple Metal IR headroom); `OPTICS_PBR_ALL` for dedicated AO and post passes.
         "OPTICS_PBR" => crate::optics_pbr::enabled() && weather_fx_floor,
         "OPTICS_PBR_ALL" => crate::optics_pbr::enabled(),
+        "ONE_BRDF" => crate::pbr_pipeline::one_brdf() && weather_fx_floor,
+        "ONE_BRDF_ALL" => crate::pbr_pipeline::one_brdf(),
+        "SCAN_COLOUR" => crate::pbr_pipeline::scan_colour() && weather_fx_floor,
+        "HEX_TILING" => crate::pbr_pipeline::hex_tiling() && weather_fx_floor,
+        "DETAIL_LAYER" => crate::pbr_pipeline::detail_layer() && weather_fx_floor,
+        "AGE_MODEL" => crate::pbr_pipeline::age_model() && weather_fx_floor,
+        "TEXTURE_STREAM" => crate::pbr_pipeline::texture_stream() && weather_fx_floor,
+        "TEXTURE_STREAM_ALL" => crate::pbr_pipeline::texture_stream(),
+        "FAR_SURFACE" => crate::pbr_pipeline::far_surface(),
+        "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
+        "DECALS_BY_CAUSE" => crate::pbr_pipeline::decals_by_cause() && weather_fx_floor,
+        "TRIM_SHEETS" => crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
+        "EDGE_ROUND" => crate::pbr_pipeline::edge_round() && weather_fx_floor,
+        "EDGE_ROUND_ALL" => crate::pbr_pipeline::edge_round(),
+        "ORGANIC_WARP" => crate::pbr_pipeline::organic_warp() && weather_fx_floor,
+        "ORGANIC_WARP_ALL" => crate::pbr_pipeline::organic_warp(),
+        "SMOOTH_UV" => (crate::pbr_pipeline::smooth_uv() || crate::pbr_pipeline::tag_materials()) && weather_fx_floor,
+        "SMOOTH_UV_ALL" => crate::pbr_pipeline::smooth_uv() || crate::pbr_pipeline::tag_materials(),
+        "TAG_MATERIALS" => crate::pbr_pipeline::tag_materials() && weather_fx_floor,
+        "TAG_MATERIALS_ALL" => crate::pbr_pipeline::tag_materials(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
         "HYPER_TONEMAP" => f.hyper_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
@@ -5017,6 +5079,20 @@ pub fn props_city_source(src: String) -> String {
             "SF_TSR",
             "SF_INTERIOR_VOLUMES",
             "SF_OPTICS_PBR",
+            "SF_ONE_BRDF",
+            "SF_SCAN_COLOUR",
+            "SF_HEX_TILING",
+            "SF_DETAIL_LAYER",
+            "SF_AGE_MODEL",
+            "SF_TEXTURE_STREAM",
+            "SF_FAR_SURFACE",
+            "SF_SURFACE_RELIEF",
+            "SF_DECALS_BY_CAUSE",
+            "SF_TRIM_SHEETS",
+            "SF_EDGE_ROUND",
+            "SF_ORGANIC_WARP",
+            "SF_SMOOTH_UV",
+            "SF_TAG_MATERIALS",
             // Underground station patina, sealed-interior global GI, hybrid floor reflections,
             // deferred radiance cache, enclosed interiors, parking garages, far-city HLOD,
             // ocean/liquid micro ripples, and post/camera-only flags never execute on outdoor
@@ -5113,6 +5189,9 @@ const CC0_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 @group(0) @binding(19) var cc0_rhm: texture_2d_array<f32>;
 @group(0) @binding(20) var cc0_samp: sampler;
 @group(0) @binding(22) var<storage, read> cc0_layers: array<vec4<f32>>;
+@group(0) @binding(23) var cc0_dalbedo: texture_2d_array<f32>;
+@group(0) @binding(24) var cc0_dnormal: texture_2d_array<f32>;
+@group(0) @binding(25) var cc0_drhm: texture_2d_array<f32>;
 
 fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
@@ -5164,6 +5243,42 @@ fn cc0_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     t.metal = r.w;
     return t;
 }
+
+// sf:SMOOTH_UV_ALL+
+fn cc0_sample_normal(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// sf:SMOOTH_UV_ALL&TEXTURE_STREAM_ALL+
+    let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
+    if (slot_w >= 0.5) {
+        return textureSampleGrad(cc0_normal, cc0_samp, uv, i32(slot_w + 0.5), gx, gy);
+    }
+    let tail_slice = layer >> 6;
+    let cell = layer & 63;
+    let auv = (vec2<f32>(f32(cell & 7), f32((cell >> 3) & 7)) + (0.008 + fract(uv) * 0.984)) * 0.125;
+    let agx = clamp(gx * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    let agy = clamp(gy * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    return textureSampleGrad(cc0_normal, cc0_samp, auv, tail_slice, agx, agy);
+// sf:SMOOTH_UV_ALL&!TEXTURE_STREAM_ALL+
+    return textureSampleGrad(cc0_normal, cc0_samp, uv, layer, gx, gy);
+// sf:SMOOTH_UV_ALL+
+}
+
+fn cc0_sample_rhm(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// sf:SMOOTH_UV_ALL&TEXTURE_STREAM_ALL+
+    let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
+    if (slot_w >= 0.5) {
+        return textureSampleGrad(cc0_rhm, cc0_samp, uv, i32(slot_w + 0.5), gx, gy);
+    }
+    let tail_slice = layer >> 6;
+    let cell = layer & 63;
+    let auv = (vec2<f32>(f32(cell & 7), f32((cell >> 3) & 7)) + (0.008 + fract(uv) * 0.984)) * 0.125;
+    let agx = clamp(gx * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    let agy = clamp(gy * 0.125, vec2<f32>(-0.014), vec2<f32>(0.014));
+    return textureSampleGrad(cc0_rhm, cc0_samp, auv, tail_slice, agx, agy);
+// sf:SMOOTH_UV_ALL&!TEXTURE_STREAM_ALL+
+    return textureSampleGrad(cc0_rhm, cc0_samp, uv, layer, gx, gy);
+// sf:SMOOTH_UV_ALL+
+}
+// sf:end
 
 fn cc0_lmean(l: i32) -> vec4<f32> {
     return cc0_layers[u32(l) * 3u];
@@ -5383,6 +5498,19 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
                 "SF_TSR",
                 "SF_GLOBAL_PATINA",
                 "SF_OPTICS_PBR",
+                "SF_ONE_BRDF",
+                "SF_SCAN_COLOUR",
+                "SF_HEX_TILING",
+                "SF_DETAIL_LAYER",
+                "SF_AGE_MODEL",
+                "SF_TEXTURE_STREAM",
+                "SF_SURFACE_RELIEF",
+                "SF_DECALS_BY_CAUSE",
+                "SF_TRIM_SHEETS",
+                "SF_EDGE_ROUND",
+                "SF_ORGANIC_WARP",
+                "SF_SMOOTH_UV",
+                "SF_TAG_MATERIALS",
                 "CC0_WORLD_DECALS",
             ],
         );
@@ -5449,6 +5577,19 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_INTERIOR_VOLUMES",
             "SF_GLOBAL_PATINA",
             "SF_OPTICS_PBR",
+            "SF_ONE_BRDF",
+            "SF_SCAN_COLOUR",
+            "SF_HEX_TILING",
+            "SF_DETAIL_LAYER",
+            "SF_AGE_MODEL",
+            "SF_TEXTURE_STREAM",
+            "SF_SURFACE_RELIEF",
+            "SF_DECALS_BY_CAUSE",
+            "SF_TRIM_SHEETS",
+            "SF_EDGE_ROUND",
+            "SF_ORGANIC_WARP",
+            "SF_SMOOTH_UV",
+            "SF_TAG_MATERIALS",
             "GL_ENCLOSURE",
             "GL_DECK_ON",
             "CC0_WORLD_DECALS",
@@ -5494,7 +5635,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + "\n" + &crate::probe_grid::wgsl(shadow != ShadowLevels::Far) // the probe grid's lookups; the far layer lies past its reach (lighting)
         + "\n" + &crate::light_shadow::use_wgsl(shadow != ShadowLevels::Far && shader_features().light_shadows()) // lamp and headlight shadows; the far layer lies past the lights' clusters, and without the option the test is compiled out (lighting, stage P1)
         + &crate::landmarks::city_wgsl() // landmarks
-        + "\n" + crate::wgsl!("cc0.wgsl") + &crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()) // cc0
+        + "\n" + crate::wgsl!("cc0.wgsl") + &crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()) + "\n" + crate::age_model::wgsl() + "\n" + crate::far_surface::wgsl() + "\n" + crate::trim_sheet::wgsl() // cc0 + unified age model (`--age-model`) + far surface cache (`--far-surface`) + 4K trim sheets (`--trim-sheets`)
         + &crate::station::wgsl() // (`--subway-art`) the station's textured materials (`// sf:STATION`: out without it)
         + &crate::escalators::wgsl() // (`--subway`) the running escalators' belts (`// sf:ESCALATORS`: out without one)
         + &crate::lift_car::wgsl() // a lift car's finishes (`// sf:LIFT_CAR`: out without a finished car)
@@ -6479,6 +6620,19 @@ impl LookGpu {
     }
 
     /// The stand-ins group 1 bindings 12-18 hold while no feature binds its own.
+    /// Live sun direction, sun irradiance, and sky ambient irradiance for auxiliary HDR passes
+    /// (e.g., `--decals-by-cause` Mesh Decals) matching `--phys-sky` exposure automatically.
+    pub fn decal_light(&self) -> (glam::Vec3, [f32; 3], [f32; 3]) {
+        let s = self.state.lock().unwrap();
+        let Some(f) = s.frame.as_ref() else {
+            return (glam::Vec3::new(0.45, 0.78, 0.42).normalize(), [2.6, 2.45, 2.2], [0.42, 0.48, 0.58]);
+        };
+        let dir = glam::Vec3::new(f.key_dir[0] as f32, f.key_dir[1] as f32, f.key_dir[2] as f32).normalize_or_zero();
+        let sun = [f.key[0] as f32, f.key[1] as f32, f.key[2] as f32];
+        let amb = [f.hemi_sky[0] as f32, f.hemi_sky[1] as f32, f.hemi_sky[2] as f32];
+        (if dir.length_squared() > 0.1 { dir } else { glam::Vec3::new(0.45, 0.78, 0.42).normalize() }, sun, amb)
+    }
+
     pub fn lighting_stand_ins(&self) -> &LightingBindings {
         &self.lighting_stand_ins
     }

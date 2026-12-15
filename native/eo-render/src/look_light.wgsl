@@ -789,15 +789,10 @@ fn lk_ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32) -
     let nv = max(dot(n, v), 1e-4);
     let nh = max(dot(n, h), 0.0);
     let vh = max(dot(v, h), 0.0);
-    let a = rough * rough;
-    let a2 = a * a;
-    let dd = nh * nh * (a2 - 1.0) + 1.0;
-    let d = a2 / (LK_PI * dd * dd);
-    let gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
-    let gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
-    let vis = 0.5 / max(gv + gl, 1e-6);
-    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
-    // (`--ms-ggx`, brdf.rs) the energy the microfacets pass between them (1 when off)
+    let d = brdf_d_ggx(nh, rough);
+    let vis = brdf_v_smith_ggx(nv, nl, rough);
+    let f = brdf_f_schlick(vh, f0);
+    // (`--ms-ggx` / `--one-brdf`, brdf.rs) the energy the microfacets pass between them (1 when off)
     return f * (vis * d) * lk_ms_comp(f0, nv, rough);
 }
 
@@ -1612,6 +1607,54 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // The traced visibility correction needs the same unshadowed lobe.
     if (sky_retroreflector) {
         lk_sun_u += lk_key_unsh * (source_diffuse - diffuse) / LK_PI;
+    }
+// sf:end
+// sf:ONE_BRDF+
+    // (`--one-brdf`, Priority 2 / SU1) Unified multi-lobe PBR:
+    //  1) Anisotropic brushed-metal GGX for rough/brushed architectural metals & rails,
+    //  2) Charlie sheen for matte fabrics, awnings, umbrellas & grazing dielectric fiber scatter,
+    //  3) Belcour-Barla spectral thin-film interference for road oil slicks & coated low-E glazing.
+    if (any(key > vec3<f32>(0.0))) {
+        let brdf_nl = max(dot(n, l), 0.0);
+        let brdf_h = normalize(l + v);
+        let brdf_vh = max(dot(v, brdf_h), 0.0);
+        if (s.metal > 0.35 && !glass && !is_water && sun_rough > 0.10 && sun_rough < 0.78) {
+            let ref_up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+            let aniso_t = normalize(cross(n, ref_up));
+            let a_iso = sun_rough * sun_rough;
+            let aniso_w = smoothstep(0.35, 0.75, s.metal) * smoothstep(0.10, 0.20, sun_rough) * (1.0 - smoothstep(0.62, 0.78, sun_rough));
+            let aniso_lobe = brdf_ggx_aniso(n, v, l, aniso_t, f0, max(a_iso * 1.85, 0.025), max(a_iso * 0.38, 0.010), sun_rough);
+            direct_s = mix(direct_s, key * aniso_lobe * 1.25, aniso_w * 0.85);
+        }
+        if (s.metal < 0.08 && !glass && !is_water && rough > 0.55) {
+            // Grazing Charlie sheen on matte cloth/awnings/banners/organic fibers.
+            let chroma = max(s.albedo.r, max(s.albedo.g, s.albedo.b)) - min(s.albedo.r, min(s.albedo.g, s.albedo.b));
+            let sheen_w = smoothstep(0.04, 0.20, chroma) * smoothstep(0.55, 0.78, rough) * 0.42;
+            if (sheen_w > 0.002) {
+                let sheen_col = mix(vec3<f32>(0.90), s.albedo * 1.45, 0.55);
+                direct_s = direct_s + key * brdf_sheen(n, v, l, sheen_col, 0.48) * sheen_w;
+            }
+        }
+        if (glass && !is_water) {
+            // Physical low-E coated architectural glazing interference at grazing incidence.
+            let opd_glass = 340.0 + 180.0 * sin(world.x * 0.09 + world.z * 0.08 + world.y * 0.05);
+            let f_tf = brdf_thin_film_fresnel(brdf_vh, f0, opd_glass, 1.54);
+            let tf_ratio = clamp(f_tf / max(brdf_f_schlick(brdf_vh, f0), vec3<f32>(0.02)), vec3<f32>(0.45), vec3<f32>(2.40));
+            direct_s = direct_s * mix(vec3<f32>(1.0), tf_ratio, 0.78);
+        } else if (ng.y > 0.78 && !is_water && s.env == ENV_ASPHALT && (skyu.wet.x > 0.04 || sky_w2_water > 0.01 || sky_streak_w > 0.01)) {
+            // Smooth organic hydrocarbon oil-slick spectral thin-film iridescence on damp/wet asphalt.
+            let oil_w = smoothstep(0.04, 0.22, max(skyu.wet.x, max(sky_w2_water, sky_streak_w)));
+            let op0 = world.xz * 0.34;
+            let oil_warp = vec2<f32>(st_noise(op0 * 1.3 + vec2<f32>(2.1, 7.3)), st_noise(op0 * 1.3 + vec2<f32>(9.4, 3.8))) - 0.5;
+            let oil_f = st_noise(op0 + oil_warp * 1.15) * 0.62 + st_noise(op0 * 2.7 + oil_warp * 1.6 + vec2<f32>(4.2, 8.7)) * 0.38;
+            let oil_mask = smoothstep(0.50, 0.72, oil_f) * oil_w;
+            if (oil_mask > 0.01) {
+                let opd_oil = 270.0 + 780.0 * clamp((oil_f - 0.48) * 2.4, 0.0, 1.0) + 120.0 * sin(world.x * 1.9 + world.z * 1.7 + oil_warp.x * 6.0);
+                let f_oil = brdf_thin_film_fresnel(brdf_vh, vec3<f32>(0.045), opd_oil, 1.50);
+                let oil_spec = brdf_d_ggx(max(dot(n, brdf_h), 0.0), 0.16) * brdf_v_smith_ggx(max(dot(n, v), 1e-4), brdf_nl, 0.16);
+                direct_s = direct_s + key * f_oil * oil_spec * (oil_mask * 1.85);
+            }
+        }
     }
 // sf:end
     // Rim (no shadow).
@@ -2739,6 +2782,36 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     var indirect_s = sky_sr_spec(rad_e, ssr, fss, spec_occ); // (`--screen-reflect`) the occlusion on what the trace did not find
     indirect_s = indirect_s + gl_runway_add;
     // BLEND_GLASS_RT_HOOK
+// sf:ONE_BRDF+
+    // Environment-reflection spectral thin-film (coated low-E architectural glazing & damp/wet road oil slicks)
+    // placed AFTER BLEND_GLASS_RT_HOOK so `--glass-rt` reflections receive physical interference shifts,
+    // plus brushed-metal multi-scatter energy recovery on sky/canyon IBL reflections.
+    if (glass && !is_water) {
+        let opd_eg = 360.0 + 190.0 * sin(world.x * 0.08 + world.z * 0.07 + world.y * 0.04);
+        let f_eg = brdf_thin_film_fresnel(nv, f0, opd_eg, 1.54);
+        let eg_ratio = clamp(f_eg / max(brdf_f_schlick(nv, f0), vec3<f32>(0.02)), vec3<f32>(0.42), vec3<f32>(2.45));
+        indirect_s = indirect_s * mix(vec3<f32>(1.0), eg_ratio, 0.78);
+    } else if (ng.y > 0.78 && !is_water && s.env == ENV_ASPHALT && (skyu.wet.x > 0.04 || sky_w2_water > 0.01 || sky_streak_w > 0.01 || rough < 0.42)) {
+        let oil_ew_wet = smoothstep(0.04, 0.22, max(skyu.wet.x, max(sky_w2_water, max(sky_streak_w, (0.42 - rough) * 0.9))));
+        let op_e = world.xz * 0.28;
+        let oil_ewarp = vec2<f32>(st_noise(op_e * 1.4 + vec2<f32>(2.1, 7.3)), st_noise(op_e * 1.4 + vec2<f32>(9.4, 3.8))) - 0.5;
+        let oil_ef = st_noise(op_e + oil_ewarp * 1.25) * 0.62 + st_noise(op_e * 2.6 + oil_ewarp * 1.6 + vec2<f32>(4.2, 8.7)) * 0.38;
+        let oil_ew = smoothstep(0.46, 0.70, oil_ef) * oil_ew_wet;
+        if (oil_ew > 0.01) {
+            let opd_eo = 320.0 + 980.0 * clamp((oil_ef - 0.44) * 2.2, 0.0, 1.0) + 140.0 * sin(world.x * 1.6 + world.z * 1.5 + oil_ewarp.x * 5.0);
+            let f_eo = brdf_thin_film_fresnel(nv, vec3<f32>(0.045), opd_eo, 1.52);
+            // Physical Airy spectral interference band (cyan / emerald / violet / gold motor-oil sheen on wet bitumen).
+            let cos_t_o = sqrt(max(1.0 - (1.0 - nv * nv) / (1.52 * 1.52), 0.05));
+            let ph_o = vec3<f32>(6.2831853 * opd_eo * cos_t_o) / vec3<f32>(630.0, 532.0, 455.0);
+            let irid_rgb = (vec3<f32>(0.5) + vec3<f32>(0.5) * cos(ph_o)) * exp(-opd_eo / 2600.0);
+            let oil_spec_col = mix(f_eo * 5.0, irid_rgb * 1.65, 0.78);
+            let sky_ref = max(rad_e, look.hemi_sky.xyz * 0.28);
+            indirect_s = indirect_s + sky_ref * oil_spec_col * (oil_ew * (0.28 + 0.42 * pow(1.0 - nv, 2.0)) * spec_occ);
+        }
+    } else if (s.metal > 0.25 && !is_water) {
+        indirect_s = indirect_s * (1.0 + 0.42 * smoothstep(0.16, 0.72, rough) * smoothstep(0.25, 0.75, s.metal));
+    }
+// sf:end
 // sf:OPTICS_PBR+
     if (glass && !kitchen && abs(ng.y) < 0.72 && rough <= 0.20) {
         // (`--optics-pbr`) Subtle architectural low-iron float-glass reflection tint on blended & raster glazing.
