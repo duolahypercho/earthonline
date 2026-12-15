@@ -3303,9 +3303,11 @@ impl SkyGpu {
         s.hist_look = Some(look_now);
         // the recut frames count down per encoded frame (in `encode`), not per update.
         let recut = s.recut > 0;
-        // a camera cut: the first frame, or a move of more than 25 m (a teleport).
-        let camera_cut = s.prev_vp.is_none() || cam.eye.distance(prev_eye) > 25.0;
-        let cut = camera_cut || jumped || recut || s.cut_hold;
+        // Keep exposure adaptation smooth during turns. Reject reprojection
+        // across abrupt view changes even when the eye did not move.
+        let camera_cut = s.prev_vp.is_none() || cam.eye.distance_squared(prev_eye) > 25.0 * 25.0;
+        let cut = camera_cut || jumped || recut || s.cut_hold
+            || !crate::camera::history_continues(prev_vp, prev_eye, vp, cam.eye);
         s.cut_hold = cut;
         // Frames of history since the cut: the volume averages them evenly until its
         // own weight takes over (one frame no longer stands for a dozen).

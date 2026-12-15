@@ -615,7 +615,7 @@ impl RtGi {
             st.frame_bg[bg_slot] = Some((key, bg));
         }
         st.frame = st.frame.wrapping_add(1);
-        let prev = st.made;
+        let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
         let max_frames = st.temporal_resp.step(cfg.max_frames, LightingSnapshot::from_frame(&look.frame()));
         let tr = RtTrace {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
