@@ -120,7 +120,7 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
     let grow = 1.03 * inverseSqrt(max(1.0 - (rc / md) * (rc / md), 0.25));
     let half = vec2<f32>(r, 0.5 * h * abs(up.y) + r * sqrt(max(1.0 - up.y * up.y, 0.0))) * grow;
     let p = mid + right * (c.x * half.x) + up * (c.y * half.y);
-    out.clip = frame.view_proj * vec4<f32>(p, 1.0);
+    out.clip = zstab_project(p, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
     out.world = p;
     out.centre = centre;
     out.scale = sc;

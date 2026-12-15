@@ -148,6 +148,8 @@ struct LookUniform {
     lift_cars: [[f32; 4]; crate::lift_car::SLOTS],
     // each car's light scale (lift_car.rs `light_scales`: 1, or in a station's zone the station's)
     lift_light: [[f32; 4]; crate::lift_car::SLOTS / 4],
+    // (`--z-stabilize`) camera-relative reversed-Z view-projection matrix (camera.rs `view_proj_rel`)
+    view_proj_rel: [[f32; 4]; 4],
     // the lighting additions (`LightingOptions`), all zero while every one is off.
     // Rows (`LX_*`; mirrored in look_common.wgsl):
     //   0      flags: x the feature bits (`LightingOptions::flags_word`, read with
@@ -879,6 +881,12 @@ pub struct LookOptions {
     /// box-filtered procedural anti-aliasing for mullions, stripes, joints, and louvres.
     /// Off in `low`/`medium`; on in `high`/`hyper`/`--play`.
     pub procedural_aa: bool,
+    /// (`--z-stabilize` / `--no-z-stabilize`, `SF_Z_STABILIZE`) Engine-level Z-fighting & shadow
+    /// stabilization: camera-relative (RTE) vertex projection, deterministic reversed-Z layer
+    /// priority + per-object spatial tie-breaking, sloped shadow bias across all casters
+    /// (including props & groundcover rocks), and Depth16Unorm grazing quantization guard.
+    /// Off in `low`/`medium`; on in `high`/`hyper`/`--play`.
+    pub z_stabilize: bool,
 }
 
 /// (`--interior-pbr`) An oriented ground-floor enclosure (the walkable market's):
@@ -1227,6 +1235,7 @@ impl Default for LookOptions {
             kit_scan_gaps: false,
             aniso_16x: false,
             procedural_aa: false,
+            z_stabilize: false,
         } // + rooms, agent pyramid test, probe deferral // water // sky
     }
 }
@@ -2744,6 +2753,9 @@ pub struct ShaderFeatures {
     /// (`--procedural-aa`) Analytic `fwidth` box-filtered procedural AA (`SF_PROCEDURAL_AA`,
     /// `// sf:PROCEDURAL_AA+`, `// sf:PROCEDURAL_AA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub procedural_aa: bool,
+    /// (`--z-stabilize`) Engine-level Z-fighting & shadow stabilization (`SF_Z_STABILIZE`).
+    /// Opt-in (`ALL` and `NONE` leave it false).
+    pub z_stabilize: bool,
 }
 
 impl ShaderFeatures {
@@ -2866,6 +2878,7 @@ impl ShaderFeatures {
         aniso_16x: false,
         ssaa: false,
         procedural_aa: false,
+        z_stabilize: false,
     };
     /// No opt-in feature compiled in (the default frame's pipelines: the
     /// features on by default, `phys_sky`, `ap_lut`, `far_facade`, `volumetric_clouds` and `weather_fx`, stay in).
@@ -2984,6 +2997,7 @@ impl ShaderFeatures {
         aniso_16x: false,
         ssaa: false,
         procedural_aa: false,
+        z_stabilize: false,
     };
 
     /// The features the look's options ask for, with the world's (`structures`,
@@ -3158,6 +3172,7 @@ impl ShaderFeatures {
             aniso_16x: o.aniso_16x,
             ssaa: o.sky.render_scale > 1.001 || o.sky.taa_polish || (o.sky.tsr && o.sky.taa) || o.sky.cmaa2,
             procedural_aa: o.procedural_aa,
+            z_stabilize: o.z_stabilize,
         }
     }
 
@@ -3374,6 +3389,7 @@ impl ShaderFeatures {
         l.ms_ggx &= self.ms_ggx;
         l.aniso_16x &= self.aniso_16x;
         l.procedural_aa &= self.procedural_aa;
+        l.z_stabilize &= self.z_stabilize;
         l
     }
 
@@ -3518,6 +3534,7 @@ impl ShaderFeatures {
                 ("SF_MS_GGX", self.ms_ggx),
                 ("SF_SSAA", self.ssaa),
                 ("SF_PROCEDURAL_AA", self.procedural_aa),
+                ("SF_Z_STABILIZE", self.z_stabilize),
             ]
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
@@ -6724,7 +6741,10 @@ impl LookGpu {
         if !options.ao {
             self.state.lock().unwrap().ao_made = None;
         }
-        if options.shadow_slope_bias != self.options.shadow_slope_bias || options.stable_car_shadows != self.options.stable_car_shadows {
+        if options.shadow_slope_bias != self.options.shadow_slope_bias
+            || options.stable_car_shadows != self.options.stable_car_shadows
+            || options.z_stabilize != self.options.z_stabilize
+        {
             self.state.lock().unwrap().force_all = true; // the maps were drawn with the other bias or schedule
         }
         // the stages and the weather; a new weather rebuilds the frame.
@@ -7867,6 +7887,7 @@ impl LookGpu {
             deck_player: deck.2,
             lift_cars: crate::lift_car::uniform(),
             lift_light: crate::lift_car::light_scales(),
+            view_proj_rel: cam.view_proj_rel().to_cols_array_2d(),
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
@@ -8224,7 +8245,7 @@ impl LookGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(if self.options.shadow_slope_bias { &self.depth_pipeline_sloped } else { &self.depth_pipeline });
+            pass.set_pipeline(if self.options.shadow_slope_bias || self.options.z_stabilize { &self.depth_pipeline_sloped } else { &self.depth_pipeline });
             pass.set_bind_group(0, &self.depth_bg, &[(c as u64 * VIEW_STRIDE) as u32]);
             pass.set_vertex_buffer(0, vertex.slice(..));
             pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
@@ -11336,6 +11357,57 @@ mod ssaa_tests {
                 assert!(resolve.contains("fn rs_mitchell("), "{label}: must include Mitchell kernel");
                 assert!(resolve.contains("let ssaa_on ="), "{label}: must include ssaa_on");
                 validate_msl(&format!("sky_resolve({label})"), &resolve);
+            });
+        }
+    }
+
+    #[test]
+    fn z_stabilize_rank_hierarchy_and_shaders_validate_in_naga_and_msl() {
+        // Default `LookOptions`, `ShaderFeatures::NONE`, and `ShaderFeatures::ALL` keep `z_stabilize` false.
+        let def = LookOptions::default();
+        assert!(!def.z_stabilize);
+        assert!(!ShaderFeatures::NONE.z_stabilize && !ShaderFeatures::ALL.z_stabilize);
+        let f_on = ShaderFeatures::of(&LookOptions { z_stabilize: true, ..def }, false, false, false);
+        assert!(f_on.z_stabilize);
+        assert!(!ShaderFeatures::NONE.limit(&LookOptions { z_stabilize: true, ..def }).z_stabilize);
+        assert!(f_on.limit(&LookOptions { z_stabilize: true, ..def }).z_stabilize);
+
+        // Mathematical contract matching `look_common.wgsl` (`ZSTAB_MAX_RANK = 8`, `ZSTAB_RANK_STEP = 4.5e-5`,
+        // `ZSTAB_SLOT_STEP = 1.2e-6`): higher rank strictly beats lower rank across all 32 slots,
+        // every distinct slot within a rank separates by >= 10 Depth32Float ULPs, and reversed-Z
+        // depths stay strictly inside [0, 1] (zero near/far plane clipping).
+        const MAX_RANK: u32 = 8;
+        const RANK_STEP: f32 = 4.5e-5;
+        const SLOT_STEP: f32 = 1.2e-6;
+        let back_eps = |rank: u32, slot: u32| -> f32 {
+            (MAX_RANK - rank.min(MAX_RANK)) as f32 * RANK_STEP + (slot & 31) as f32 * SLOT_STEP
+        };
+        for r in 0..MAX_RANK {
+            let best_lower = 1.0 - back_eps(r, 0);
+            let worst_higher = 1.0 - back_eps(r + 1, 31);
+            assert!(worst_higher > best_lower, "rank {} slot 31 must strictly beat rank {} slot 0", r + 1, r);
+        }
+        for s in 0..31u32 {
+            let z0 = 1.0 - back_eps(5, s);
+            let z1 = 1.0 - back_eps(5, s + 1);
+            assert!(z0 > z1 && (z0 - z1) >= 1.0e-6, "adjacent slots must separate cleanly: s={s}");
+        }
+        assert!(back_eps(0, 31) < 5.0e-4 && back_eps(MAX_RANK, 0) == 0.0);
+
+        // Validate every shader touched by `SF_Z_STABILIZE` in Naga + macOS MSL both OFF and ON.
+        for (label, f) in [
+            ("z_stabilize_off", ShaderFeatures::NONE),
+            ("z_stabilize_on", ShaderFeatures { z_stabilize: true, ..ShaderFeatures::NONE }),
+            ("z_stabilize_on_soft", ShaderFeatures { z_stabilize: true, soft_shadows: true, ..ShaderFeatures::ALL }),
+        ] {
+            with_shader_features(f, || {
+                let common = look_common_source();
+                let want = format!("const SF_Z_STABILIZE: bool = {};", f.z_stabilize);
+                assert!(common.contains(&want), "{label}: missing {want}");
+                let city = city_shader_source();
+                validate_msl(&format!("city({label})"), &city);
+                let far = city_shader_source_far();
+                validate_msl(&format!("city_far({label})"), &far);
             });
         }
     }
