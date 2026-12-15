@@ -746,6 +746,8 @@ pub struct LookOptions {
     /// 0.5334 deg solar-disc shadow pass with temporal + edge-aware filtering, and applies the
     /// exact shadow delta in `rt_composite`.
     pub rt_shadows: bool,
+    /// Trace alpha-tested leaf cards in primary sun rays.
+    pub rt_leaf_shadows: bool,
     /// (`--turf-sward` / `--no-turf-sward`; off by default, in every tier and the play look)
     /// the mapped lawns as a mown sward: clumped narrow blades lit as a canopy (eo-render
     /// lawn_blades_sward.rs) and the lawn material past them (turf_sward.wgsl, `sf:TURF_SWARD`).
@@ -1249,6 +1251,7 @@ impl Default for LookOptions {
             glass_rt: false,
             hybrid_rooms: false,
             rt_shadows: false,
+            rt_leaf_shadows: false,
             turf_sward: false,
             natural_ground: false,
             natural_grass: false,
@@ -2652,6 +2655,8 @@ pub struct ShaderFeatures {
     /// raster visibility into `GSlot::K` (`rtg_k`) and composites the traced shadow delta.
     /// Opt-in (`ALL` and `NONE` leave it false).
     pub rt_shadows: bool,
+    /// Trace alpha-tested leaf cards in primary sun rays.
+    pub rt_leaf_shadows: bool,
     /// (`--turf-sward`) the lawn sward's material (turf_sward.wgsl, `// sf:TURF_SWARD+`, with
     /// `NATURE_TURF`). Opt-in (`ALL` and `NONE` leave it false: the shader text as before).
     pub turf_sward: bool,
@@ -2988,6 +2993,7 @@ impl ShaderFeatures {
         glass_rt: false,
         hybrid_rooms: false,
         rt_shadows: false,
+        rt_leaf_shadows: false,
         turf_sward: false,
         natural_ground: false,
         natural_grass: false,
@@ -3124,6 +3130,7 @@ impl ShaderFeatures {
         glass_rt: false,
         hybrid_rooms: false,
         rt_shadows: false,
+        rt_leaf_shadows: false,
         turf_sward: false,
         natural_ground: false,
         natural_grass: false,
@@ -3319,6 +3326,7 @@ impl ShaderFeatures {
             glass_rt: o.glass_rt,
             hybrid_rooms: o.hybrid_rooms,
             rt_shadows: o.rt_shadows,
+            rt_leaf_shadows: o.rt_shadows && o.rt_leaf_shadows,
             turf_sward: o.turf_sward,
             natural_ground: o.natural_ground,
             natural_grass: o.natural_grass,
@@ -3590,6 +3598,7 @@ impl ShaderFeatures {
         l.glass_rt &= self.glass_rt;
         l.hybrid_rooms &= self.hybrid_rooms;
         l.rt_shadows &= self.rt_shadows;
+        l.rt_leaf_shadows &= self.rt_leaf_shadows && l.rt_shadows;
         l.natural_ground &= self.natural_ground;
         l.natural_grass &= self.natural_grass;
         l.clump_sward &= self.clump_sward;
@@ -4003,6 +4012,7 @@ fn sf_select_full(
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && weather_fx_floor,
         "RT_SHADOWS_ALL" => f.rt_shadows,
+        "RT_LEAF_SHADOWS" => f.rt_shadows && f.rt_leaf_shadows,
         // (`--shade-fix`) the traced sun shadow only darkens (rt_composite.wgsl; shade_fix.rs)
         "SHADE_FIX" => crate::shade_fix::enabled(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)

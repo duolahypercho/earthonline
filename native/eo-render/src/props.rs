@@ -1969,6 +1969,9 @@ pub struct PropsGpu {
     dome: [f32; 4],
     /// (`--rt-reflect`, `--glass-rt`) cooked prop models for `RtScene::set_prop_library` (None when RT off).
     rt_lib: Option<crate::rt_scene::RtDynLibrary>,
+    /// (`--rt-shadows`, rt_leaf.rs) every drawn crown's leaf cards for `RtScene::set_leaf_library`,
+    /// taken once (None without `--rt-shadows` or RT).
+    rt_leaf: Mutex<Option<crate::rt_leaf::RtLeafLibrary>>,
     /// Number of bound 4K/2K BC7 hero-prop PBR layers (`pr.extra.w`; `0` when `--no-photoreal` or stand-in).
     hero_layers: u32,
     device: wgpu::Device,
@@ -2162,9 +2165,30 @@ fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, filter: MipFilt
     (t, bytes)
 }
 
+/// (`--arbor` & park botanical cards) the albedo array's layers whose alpha keeps its mip 0
+/// coverage at every mip (`texture_array`): every alpha-cutout layer, surviving `.eopl` cache
+/// reload via `lib.materials`. The traced sun shadow's leaf masks read the same set
+/// (rt_leaf.rs), so their cutout is the shadow cascades'.
+pub(crate) fn coverage_layers(lib: &crate::props_lib::PropLibrary) -> Vec<usize> {
+    let mut cov_layers: Vec<usize> = lib.arbor.as_ref().map(|a| a.layers.iter().map(|&l| l as usize).collect()).unwrap_or_default();
+    for m in &lib.materials {
+        if (m.flags & (crate::props_lib::P_TEX | crate::props_lib::P_CUT)) == (crate::props_lib::P_TEX | crate::props_lib::P_CUT)
+            && (m.flags & crate::props_lib::P_BIG) == 0
+            && m.layer > 0
+            && (m.layer as usize) < lib.layers.len()
+        {
+            let l = m.layer as usize;
+            if !cov_layers.contains(&l) {
+                cov_layers.push(l);
+            }
+        }
+    }
+    cov_layers
+}
+
 /// scale each mip's alpha so the fraction of texels passing `test` equals mip 0's
 /// (the standard coverage-preserving alpha mip fix, bisection on the scale).
-fn preserve_coverage(chain: &mut [Vec<u8>], res: usize, test: f32) {
+pub(crate) fn preserve_coverage(chain: &mut [Vec<u8>], res: usize, test: f32) {
     let cov = |m: &[u8], s: f32| m.chunks_exact(4).filter(|p| (p[3] as f32 / 255.0 * s) >= test).count() as f32 / (m.len() / 4).max(1) as f32;
     let target = cov(&chain[0], 1.0);
     for (k, m) in chain.iter_mut().enumerate().skip(1) {
@@ -2393,6 +2417,7 @@ impl PropsGpu {
         let vbuf = init("prop-vertices", bytemuck::cast_slice(&lib.vertices), U::VERTEX | U::STORAGE | blas_input);
         let ibuf = init("prop-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
         let rt_lib = rt_on.then(|| lib.build_rt_library());
+        let rt_leaf = (rt_on && crate::rt_leaf::enabled()).then(|| crate::rt_leaf::build(lib));
         let meshes = init("prop-meshes", bytemuck::cast_slice(&lib.meshes), U::STORAGE);
         let models = init("prop-models", bytemuck::cast_slice(&lib.models), U::STORAGE);
         let materials = init("prop-materials", bytemuck::cast_slice(&lib.materials), U::STORAGE);
@@ -2424,21 +2449,7 @@ impl PropsGpu {
         let alb: Vec<&[u8]> = lib.layers.iter().map(|l| l[0].as_slice()).collect();
         let nor: Vec<&[u8]> = lib.layers.iter().map(|l| l[1].as_slice()).collect();
         let orm: Vec<&[u8]> = lib.layers.iter().map(|l| l[2].as_slice()).collect();
-        // (`--arbor` & park botanical cards) every alpha-cutout layer on the albedo array keeps
-        // its alpha coverage at every mip, surviving `.eopl` cache reload via `lib.materials`.
-        let mut cov_layers: Vec<usize> = lib.arbor.as_ref().map(|a| a.layers.iter().map(|&l| l as usize).collect()).unwrap_or_default();
-        for m in &lib.materials {
-            if (m.flags & (crate::props_lib::P_TEX | crate::props_lib::P_CUT)) == (crate::props_lib::P_TEX | crate::props_lib::P_CUT)
-                && (m.flags & crate::props_lib::P_BIG) == 0
-                && m.layer > 0
-                && (m.layer as usize) < alb.len()
-            {
-                let l = m.layer as usize;
-                if !cov_layers.contains(&l) {
-                    cov_layers.push(l);
-                }
-            }
-        }
+        let cov_layers = coverage_layers(lib);
         let (t_alb, b0) = texture_array(d, q, "prop-albedo", MipFilter::Color, crate::props_lib::ALBEDO_RES, &alb, (!cov_layers.is_empty()).then_some((cov_layers.as_slice(), lib.alpha_test)));
         let (t_nor, b1, t_orm, b2) = texture_array_normal_orm(d, q, crate::props_lib::AUX_RES, &nor, &orm);
         // Restore coverage only for the vegetation atlases, including on a warm library load.
@@ -3047,6 +3058,7 @@ impl PropsGpu {
             face_count: lib.face_count,
             dome: lib.dome,
             rt_lib,
+            rt_leaf: Mutex::new(rt_leaf),
             hero_layers,
             device: d.clone(),
             main_bgl: pi.main_bgl.clone(),
@@ -3063,6 +3075,11 @@ impl PropsGpu {
     /// Cooked dynamic RT prop models for `RtScene::set_prop_library` (`None` when RT is off).
     pub fn rt_library(&self) -> Option<crate::rt_scene::RtDynLibrary> {
         self.rt_lib.clone()
+    }
+
+    /// (`--rt-shadows`) The crowns' leaf cards for `RtScene::set_leaf_library`, once.
+    pub fn take_rt_leaf_library(&self) -> Option<crate::rt_leaf::RtLeafLibrary> {
+        self.rt_leaf.lock().unwrap().take()
     }
 
     /// Put the 12 compacted prop draw lists in the count emulation (no MULTI_DRAW_INDIRECT_COUNT).

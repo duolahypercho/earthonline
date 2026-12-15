@@ -145,6 +145,7 @@ pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
 pub mod rt_path_trace; // opt-in multi-bounce path tracer (`--path-trace` / `--realtime-pt`)
 pub mod rt_reflect; // ray-traced reflections (`--rt-reflect`)
 pub mod rt_restir_di; // NVIDIA ReSTIR DI direct local-light resampling (`--restir-di` / `--realtime-pt`)
+pub mod rt_leaf; // (`--rt-shadows`) every drawn crown's alpha-tested leaf cards for the traced sun shadow
 pub mod rt_scene; // the traced scene every ray-traced pass shares (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_shadow; // primary hardware ray-traced sun shadows (`--rt-shadows`)
 pub mod rt_sharc; // NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc` / `--realtime-pt`)
@@ -3483,6 +3484,9 @@ impl Renderer {
             if let (Some(s), Some(pl)) = (&self.rt_scene, p.rt_library()) {
                 s.set_prop_library(pl);
             }
+            if let (Some(s), Some(ll)) = (&self.rt_scene, p.take_rt_leaf_library()) {
+                s.set_leaf_library(&ll);
+            }
             let _ = self.props.set(p);
             self.bind_instance_cc0();
         }
@@ -3511,6 +3515,9 @@ impl Renderer {
             }
             if let (Some(s), Some(pl)) = (&self.rt_scene, p.rt_library()) {
                 s.set_prop_library(pl);
+            }
+            if let (Some(s), Some(ll)) = (&self.rt_scene, p.take_rt_leaf_library()) {
+                s.set_leaf_library(&ll);
             }
             let _ = self.props.set(p);
         }

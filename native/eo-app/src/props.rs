@@ -2317,7 +2317,8 @@ impl PropsRuntime {
                 let rt_props = if renderer.rt_scene_live() {
                     pack.instances
                         .iter()
-                        .filter(|p| eo_render::props_lib::is_rt_prop_model(p.model))
+                        // (with `--rt-shadows` also the park crowns the traced shadow takes whole, rt_leaf.rs)
+                        .filter(|p| eo_render::rt_leaf::is_traced_instance(p.model))
                         .map(|p| {
                             let color = if eo_render::props_lib::is_rt_tree_model(p.model) {
                                 // Subtle per-tree foliage value/hue variance so rows of street trees

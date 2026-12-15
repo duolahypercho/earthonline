@@ -1161,6 +1161,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--far-filter" | "--no-far-filter" => a.look.far_filter = s == "--far-filter",
             // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
             "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
+            "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => a.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
             // the night's windows: a lit shop's room at its window's own luminance, and homes lit
             // by the room near and far (off unless asked, the play look included; eo-render
             // `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
@@ -2032,6 +2033,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --glass-rt           True 3D hardware RT reflections on building glass (opaque + blended; activates --rt-reflect + glass optics)\n\
     --adaptive-glass     Share rays on flat, distant windows with --glass-rt (--no-adaptive-glass to disable)\n\
     --rt-shadows         Primary hardware RT sun shadows (full-scene contact shadows & soft penumbrae; off in all presets)\n\
+    --rt-leaf-shadows    With --rt-shadows, trace leaf cards at the alpha cutoff (--no-rt-leaf-shadows restores proxies)\n\
     --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (on in --play/--play-look with --car-rt-maps; opt-in in quality tiers; --no-car-rt: off)\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\

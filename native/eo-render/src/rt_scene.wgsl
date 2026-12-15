@@ -347,6 +347,25 @@ const RT_DYN_KIND_PERSON: u32 = 3u;
 const RT_DYN_PART_GLASS: u32 = 1u;
 const RT_DYN_PART_FOLIAGE: u32 = 2u;
 
+// (`--rt-shadows`, rt_leaf.rs) the leaf card twins: their region after the shared pool and the
+// instance masks (mirrored in rt_scene.rs). Every query but the primary sun shadow's asks for
+// `RT_MASK_SCENE`, so it never meets a card.
+const RT_MASK_SCENE: u32 = 127u;
+const RT_MASK_LEAF_CARDS: u32 = 128u;
+const RT_LEAF_BIT: u32 = 4194304u;         // 1 << 22: a twin's custom data, with RT_DYN_BIT and its first part
+const RT_DYN_PART_LEAF_CARDS: u32 = 3u;
+const RT_DYN_INST_HAS_CARDS: u32 = 1u;     // `rt_dyn[ib + 7u]`: the instance's crown is traced as its cards
+const RT_LEAF_GEO_BASE_W: u32 = 10788864u;
+const RT_LEAF_VERT_BASE_W: u32 = 10792960u;
+const RT_LEAF_IDX_BASE_W: u32 = 17084416u;
+const RT_LEAF_MASK_BASE_W: u32 = 20230144u;
+const RT_LEAF_MASK_RES_SHIFT: u32 = 27u;
+const RT_LEAF_MASK_OPAQUE: u32 = 4294967295u;
+// The cascades' leaves sway with the breeze (props_types.wgsl `pr_wind`: 6 cm at the crown in
+// the default bay breeze) while the traced cards stay at rest, so a card this near the ray's
+// start is the receiving leaf's own: skipped.
+const RT_LEAF_SELF_M: f32 = 0.15;
+
 const RT_DYN_VTAG_OPAQUE: u32 = 0u;
 const RT_DYN_VTAG_VEHICLE_PAINT: u32 = 1u;
 const RT_DYN_VTAG_GLASS: u32 = 2u;
@@ -802,7 +821,7 @@ fn rt_crown_transmission(p: vec3f) -> f32 {
 fn rt_key_segment(o: vec3f, l: vec3f, tmin: f32, reach: f32, primary: bool) -> vec3f {
     if (reach <= tmin) { return vec3f(1., reach, 0.); }
     var rq: ray_query;
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, tmin, reach, o, l));
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, reach, o, l));
     while (rayQueryProceed(&rq)) {}
     let first = rayQueryGetCommittedIntersection(&rq);
     if (first.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return vec3f(1., reach, 0.); }
@@ -811,7 +830,7 @@ fn rt_key_segment(o: vec3f, l: vec3f, tmin: f32, reach: f32, primary: bool) -> v
     }
     let start = first.t;
     var next_leaf = reach;
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, 0xFFu, tmin, reach, o, l));
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, RT_MASK_SCENE, tmin, reach, o, l));
     while (rayQueryProceed(&rq)) {
         let face = rayQueryGetCandidateIntersection(&rq);
         if (face.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
@@ -853,7 +872,7 @@ fn rt_sun_visibility(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec2<
         if (cur_t >= reach || vis <= 0.02) {
             break;
         }
-        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, cur_t, reach, o, l));
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, cur_t, reach, o, l));
         while (rayQueryProceed(&rq)) {}
         let h = rayQueryGetCommittedIntersection(&rq);
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
@@ -886,17 +905,59 @@ fn rt_sun_visibility(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec2<
 // sf:end
 }
 
+// (`--rt-shadows`, rt_leaf.rs) one texel of a leaf mask (4 to a word), repeat addressing.
+fn rt_leaf_texel(base: u32, res: u32, x: i32, y: i32) -> f32 {
+    let i = (bitcast<u32>(y) & (res - 1u)) * res + (bitcast<u32>(x) & (res - 1u));
+    let w = rt_dyn[RT_LEAF_MASK_BASE_W + base + (i >> 2u)];
+    return f32((w >> ((i & 3u) * 8u)) & 255u) * (1.0 / 255.0);
+}
+
+// The cascades' alpha at `uv` (props_shadow.wgsl `prop_shadow_cut_fs`: the bilinear sampler with
+// repeat addressing over the mip it reads); rt_leaf.rs `mask_alpha` is its CPU reference.
+fn rt_leaf_alpha(desc: u32, uv: vec2<f32>) -> f32 {
+    let res = 1u << (desc >> RT_LEAF_MASK_RES_SHIFT);
+    let base = desc & ((1u << RT_LEAF_MASK_RES_SHIFT) - 1u);
+    let t = uv * f32(res) - 0.5;
+    let fl = floor(t);
+    let f = t - fl;
+    let x = i32(fl.x);
+    let y = i32(fl.y);
+    let top = mix(rt_leaf_texel(base, res, x, y), rt_leaf_texel(base, res, x + 1, y), f.x);
+    let bot = mix(rt_leaf_texel(base, res, x, y + 1), rt_leaf_texel(base, res, x + 1, y + 1), f.x);
+    return mix(top, bot, f.y);
+}
+
+// Whether a leaf card twin's candidate triangle stops the sun: the texel under the hit (its UV
+// interpolated by the hit's barycentrics) passes the cascades' cutoff (`rt_dyn` leaf header).
+fn rt_leaf_card_blocks(custom: u32, geometry_index: u32, primitive_index: u32, bary: vec2<f32>) -> bool {
+    let gb = RT_LEAF_GEO_BASE_W + ((custom & (RT_LEAF_BIT - 1u)) + geometry_index) * RT_DYN_GEO_WORDS;
+    let desc = rt_dyn[gb + 3u];
+    if (desc == RT_LEAF_MASK_OPAQUE) {
+        return true;
+    }
+    let v_rel = rt_dyn[gb];
+    let ia = RT_LEAF_IDX_BASE_W + rt_dyn[gb + 1u] + 3u * primitive_index;
+    let uv0 = unpack2x16unorm(rt_dyn[RT_LEAF_VERT_BASE_W + (v_rel + rt_dyn[ia]) * 4u + 3u]);
+    let uv1 = unpack2x16unorm(rt_dyn[RT_LEAF_VERT_BASE_W + (v_rel + rt_dyn[ia + 1u]) * 4u + 3u]);
+    let uv2 = unpack2x16unorm(rt_dyn[RT_LEAF_VERT_BASE_W + (v_rel + rt_dyn[ia + 2u]) * 4u + 3u]);
+    let uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
+    return rt_leaf_alpha(desc, uv) >= bitcast<f32>(rt_dyn[RT_LEAF_MASK_BASE_W]);
+}
+
 // Primary `--rt-shadows` visibility helper: returns `vec3(vis_opaque, blocker_dist_m, foliage_hit)`.
 // All static buildings (including `RT_F_GLASS`), vehicles (including glass/cabins), pedestrians,
-// tree trunks, poles, signs and street furniture are 100% opaque (`vis_opaque = 0.0`). Coarse
-// foliage canopy proxies (`RT_DYN_PART_FOLIAGE` / `RT_DYN_VTAG_FOLIAGE`) are stepped past while
-// setting `foliage_hit = 1.0`, so `rt_composite.wgsl` preserves CSM's crisp alpha-tested leaf-card
-// shadows (`min(vis_rt_opaque, vis_csm)`) while still casting crisp opaque RT shadows from trunks,
-// cars, pedestrians, props, and buildings behind or inside the canopy.
+// tree trunks, poles, signs and street furniture are 100% opaque (`vis_opaque = 0.0`).
+// A crown traced as its leaf cards (rt_leaf.rs; its instance carries `RT_DYN_INST_HAS_CARDS`) shades
+// as the cascades draw it: each card the ray meets is a candidate, confirmed where its texel passes
+// the cutoff (the alpha-tested any-hit), and the crown's coarse stand-in is passed over. A crown
+// without cards keeps the stand-in: its proxies (`RT_DYN_PART_FOLIAGE` / `RT_DYN_VTAG_FOLIAGE`) are
+// stepped past while setting `foliage_hit = 1.0`, so `rt_composite.wgsl` hands that texel to the
+// shadow map (`min(vis_rt_opaque, vis_csm)`). Every other candidate blocks, as under
+// `RAY_FLAG_FORCE_OPAQUE`.
 fn rt_sun_visibility_primary(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec3<f32> {
-// sf:SOURCE_LIGHTING+
+// sf:SOURCE_LIGHTING&!RT_LEAF_SHADOWS+
     return rt_key_segment(o, l, tmin, reach, true);
-// sf:SOURCE_LIGHTING-
+// sf:!SOURCE_LIGHTING&!RT_LEAF_SHADOWS+
     if (reach <= tmin) {
         return vec3<f32>(1.0, reach, 0.0);
     }
@@ -907,7 +968,7 @@ fn rt_sun_visibility_primary(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) 
         if (cur_t >= reach) {
             break;
         }
-        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, cur_t, reach, o, l));
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, cur_t, reach, o, l));
         while (rayQueryProceed(&rq)) {}
         let h = rayQueryGetCommittedIntersection(&rq);
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
@@ -925,6 +986,64 @@ fn rt_sun_visibility_primary(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) 
             let i0 = v_rel + rt_dyn[ia];
             let vtag = u32(round(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 4u]).a * 255.0));
             if (part_flags == RT_DYN_PART_FOLIAGE || vtag == RT_DYN_VTAG_FOLIAGE) {
+                foliage_hit = 1.0;
+                cur_t = h.t + 0.08;
+                continue;
+            }
+        }
+        return vec3<f32>(0.0, h.t, foliage_hit);
+    }
+    return vec3<f32>(1.0, reach, foliage_hit);
+// sf:RT_LEAF_SHADOWS+
+    if (reach <= tmin) {
+        return vec3<f32>(1.0, reach, 0.0);
+    }
+    var rq: ray_query;
+    var cur_t = tmin;
+    var foliage_hit = 0.0;
+    for (var step = 0u; step < 6u; step = step + 1u) {
+        if (cur_t >= reach) {
+            break;
+        }
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE | RT_MASK_LEAF_CARDS, cur_t, reach, o, l));
+        while (rayQueryProceed(&rq)) {
+            let c = rayQueryGetCandidateIntersection(&rq);
+            if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+                continue;
+            }
+            if ((c.instance_custom_data & (RT_DYN_BIT | RT_LEAF_BIT)) == (RT_DYN_BIT | RT_LEAF_BIT)) {
+                if (c.t >= RT_LEAF_SELF_M && rt_leaf_card_blocks(c.instance_custom_data, c.geometry_index, c.primitive_index, c.barycentrics)) {
+                    rayQueryConfirmIntersection(&rq);
+                }
+                continue;
+            }
+            if ((c.instance_custom_data & RT_DYN_BIT) != 0u) {
+                let ib = (c.instance_custom_data & 0x7fffffu) * RT_DYN_INST_WORDS;
+                let gb = RT_DYN_GEO_BASE_W + (rt_dyn[ib + 4u] + c.geometry_index) * RT_DYN_GEO_WORDS;
+                if ((rt_dyn[ib + 7u] & RT_DYN_INST_HAS_CARDS) != 0u && rt_dyn[gb + 2u] == RT_DYN_PART_FOLIAGE) {
+                    continue;
+                }
+            }
+            rayQueryConfirmIntersection(&rq);
+        }
+        let h = rayQueryGetCommittedIntersection(&rq);
+        if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+            break;
+        }
+        if ((h.instance_custom_data & (RT_DYN_BIT | RT_LEAF_BIT)) == RT_DYN_BIT) {
+            let slot = h.instance_custom_data & 0x7fffffu;
+            let ib = slot * RT_DYN_INST_WORDS;
+            let geo_base = rt_dyn[ib + 4u];
+            let gb = RT_DYN_GEO_BASE_W + (geo_base + h.geometry_index) * RT_DYN_GEO_WORDS;
+            let v_rel = rt_dyn[gb];
+            let i_rel = rt_dyn[gb + 1u];
+            let part_flags = rt_dyn[gb + 2u];
+            let ia = RT_DYN_IDX_BASE_W + i_rel + 3u * h.primitive_index;
+            let i0 = v_rel + rt_dyn[ia];
+            let vtag = u32(round(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 4u]).a * 255.0));
+            // (a carded crown's wood tagged foliage, a palm's opaque fronds, is wood: the cascades draw it solid)
+            let carded = (rt_dyn[ib + 7u] & RT_DYN_INST_HAS_CARDS) != 0u;
+            if (!carded && (part_flags == RT_DYN_PART_FOLIAGE || vtag == RT_DYN_VTAG_FOLIAGE)) {
                 foliage_hit = 1.0;
                 cur_t = h.t + 0.08;
                 continue;
@@ -1186,7 +1305,7 @@ fn rt_canopy_edge(n: vec3<f32>, d: vec3<f32>) -> f32 {
 fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool, distance_only_before: f32) -> RtHit {
     var rq: ray_query;
 // sf:PHOTOREAL-
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, 0xFFu, tmin, tmax, o, d));
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, tmin, tmax, o, d));
     while (rayQueryProceed(&rq)) {
         // Only non-opaque `RT_DYN_PART_FOLIAGE` dynamic triangles enter here; all static city,
         // buildings, terrain, cars, people, and tree trunks stay hardware-OPAQUE.
@@ -1223,7 +1342,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     // with buildings and sky peeking through instead of a solid smooth olive potato blob.
     // Resolve the first forced-opaque hit before inspecting it. At most four
     // gaps can be skipped, so the fifth traversal always supplies the result.
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, tmin, tmax, o, d));
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, tmax, o, d));
     while (rayQueryProceed(&rq)) {}
     var h = rayQueryGetCommittedIntersection(&rq);
     for (var step_f = 1u; step_f < 5u; step_f = step_f + 1u) {
@@ -1251,7 +1370,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         if (leaf_den >= 0.44 + 0.34 * edge_f || h.t + 0.48 >= tmax) {
             break;
         }
-        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, h.t + 0.48, tmax, o, d));
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, h.t + 0.48, tmax, o, d));
         while (rayQueryProceed(&rq)) {}
         h = rayQueryGetCommittedIntersection(&rq);
     }
@@ -1668,7 +1787,7 @@ fn rt_local_vis(o: vec3<f32>, l: vec3<f32>, max_t: f32) -> f32 {
         return 1.0;
     }
     var rq: ray_query;
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, near_t, max_t, o, l));
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, near_t, max_t, o, l));
     while (rayQueryProceed(&rq)) {}
     let h = rayQueryGetCommittedIntersection(&rq);
     return select(1.0, 0.0, h.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
