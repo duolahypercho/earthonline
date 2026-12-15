@@ -303,7 +303,7 @@ impl Tiles {
         for &(ci, e) in &refs.ends {
             if let Some(sw) = self.sweeps[ci as usize].as_ref() {
                 b.era = sw.era;
-                mesh::end(&mut b, sw, e as usize, lod, dims);
+                mesh::end(&mut b, sw, &chains[ci as usize], e as usize, lod, dims);
             }
         }
         let first_wall = b.m.indices.len();

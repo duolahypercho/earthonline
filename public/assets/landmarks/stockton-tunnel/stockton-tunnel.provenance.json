@@ -1,0 +1,216 @@
+{
+  "version": "stockton-tunnel-v1",
+  "note": "1914 Stockton Street Tunnel South Portal Beaux-Arts facade & Sutter-Stockton Garage NW English ivy hero GLBs built deterministically by scripts/blender-landmarks/build_stockton_portal_hero.py.",
+  "assets": {
+    "stockton_tunnel_portal_hero": {
+      "path": "public/assets/landmarks/stockton-tunnel/stockton_tunnel_portal_hero.glb",
+      "url": "/assets/landmarks/stockton-tunnel/stockton_tunnel_portal_hero.glb",
+      "landmark": "Stockton Street Tunnel South Portal (1914)",
+      "slot": "portal_facade",
+      "pivotAnchor": "road_center_south_face",
+      "sha256": "d6466bde963e44e98bd6624046c9c011246eb2db9aed26f21f2c8dc2d4e63df0",
+      "bytes": 795640,
+      "triangles": 7524,
+      "dimensionsM": [
+        25.64,
+        9.34,
+        2.54
+      ],
+      "boundsM": {
+        "min": [
+          -12.82,
+          -0.9,
+          -1.4
+        ],
+        "max": [
+          12.82,
+          8.44,
+          1.14
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "limestone_body",
+        "portal_signage"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 96868
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 49369
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 153043
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 48033
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 17190
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 23889
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 76895
+        }
+      ],
+      "cc0Sources": [
+        {
+          "id": "white_sandstone_blocks_02",
+          "source": "polyhaven",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "polyhaven/white_sandstone_blocks_02/white_sandstone_blocks_02_diff_4k.jpg",
+          "normalRel": "polyhaven/white_sandstone_blocks_02/white_sandstone_blocks_02_nor_gl_4k.jpg"
+        },
+        {
+          "id": "Concrete042A",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_NormalGL.jpg"
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 1914 Beaux-Arts portal + Cycles-baked 4K CC0 PBR atlas (scripts/blender-landmarks/build_stockton_portal_hero.py)",
+        "script": "scripts/blender-landmarks/build_stockton_portal_hero.py",
+        "scriptSha256": "71a243bdd4ca360c418781b31a1938f5855d0f5d60966d8ff8cb3f310755818e",
+        "blender": "5.3.0",
+        "license": "CC0-1.0 textures / authored geometry for this repository"
+      }
+    },
+    "sutter_stockton_ivy_hero": {
+      "path": "public/assets/landmarks/stockton-tunnel/sutter_stockton_ivy_hero.glb",
+      "url": "/assets/landmarks/stockton-tunnel/sutter_stockton_ivy_hero.glb",
+      "landmark": "Sutter-Stockton Garage NW Bush St Ivy Cascade",
+      "slot": "facade_ivy",
+      "pivotAnchor": "spandrel_top_center",
+      "thinSheet": true,
+      "sha256": "8d1cd59d4c1d6e2a817208647af2470aa170aa44ff6a2d6e594a58459e6f3478",
+      "bytes": 541980,
+      "triangles": 3784,
+      "dimensionsM": [
+        9.6435,
+        2.9695,
+        0.5553
+      ],
+      "boundsM": {
+        "min": [
+          -4.8218,
+          -2.6495,
+          0.0514
+        ],
+        "max": [
+          4.8217,
+          0.32,
+          0.6067
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "ivy_foliage"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 150381
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 138065
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 71045
+        }
+      ],
+      "cc0Sources": [
+        {
+          "id": "Concrete042A",
+          "source": "ambientcg",
+          "licence": "CC0-1.0",
+          "resolution": "4k",
+          "albedoRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_Color.jpg",
+          "normalRel": "ambientcg/Concrete042A/x/Concrete042A_4K-JPG_NormalGL.jpg"
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender English ivy cascade + Cycles-baked PBR (scripts/blender-landmarks/build_stockton_portal_hero.py)",
+        "script": "scripts/blender-landmarks/build_stockton_portal_hero.py",
+        "scriptSha256": "71a243bdd4ca360c418781b31a1938f5855d0f5d60966d8ff8cb3f310755818e",
+        "blender": "5.3.0",
+        "license": "CC0-1.0 textures / authored geometry for this repository"
+      }
+    }
+  }
+}

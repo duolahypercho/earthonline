@@ -29,6 +29,26 @@ pub const VERSION: u32 = 9;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static PINNED: AtomicU8 = AtomicU8::new(0);
+/// Sutter-Stockton Garage (`444 Stockton St`) OSM building key enabled by default
+/// as part of the Stockton Tunnel corridor (`--no-stockton-tunnel` turns it off).
+pub const SUTTER_STOCKTON_KEY: &str = "332238072";
+static STOCKTON_GARAGE: AtomicBool = AtomicBool::new(false);
+
+/// Enable or disable the Sutter-Stockton Garage open-deck concrete parking structure
+/// independently of the city-wide `--garage-structures` switch.
+pub fn set_stockton_garage(on: bool) {
+    STOCKTON_GARAGE.store(on, Ordering::Relaxed);
+}
+
+pub fn stockton_garage() -> bool {
+    STOCKTON_GARAGE.load(Ordering::Relaxed)
+}
+
+/// True when either city-wide `--garage-structures` or the Stockton corridor's
+/// Sutter-Stockton Garage (`332238072`) is active.
+pub fn any_enabled() -> bool {
+    enabled() || stockton_garage()
+}
 
 /// `--garage-structures` for every kit city this process builds.
 pub fn set_enabled(on: bool) {
@@ -51,7 +71,11 @@ pub fn enabled() -> bool {
 /// A tag for the kit tile cache key (empty when off).
 pub fn cache_tag() -> String {
     if !enabled() {
-        return String::new();
+        return if stockton_garage() {
+            format!("stockton-garage-v{VERSION}")
+        } else {
+            String::new()
+        };
     }
     let mut tag = format!("garages-v{VERSION}");
     if lights() {
@@ -112,7 +136,7 @@ pub fn grime_flag() -> bool {
 
 /// Garage grime, aging, and 3D clutter active (only with `--garage-structures`).
 pub fn grime() -> bool {
-    enabled() && grime_flag()
+    any_enabled() && grime_flag()
 }
 
 /// The ceilings' version (`--garage-ceiling`): in the kit cache's key with them.
@@ -136,7 +160,7 @@ pub fn pin_ceiling(on: bool) {
 
 /// The garages' storeys have their built ceiling (only with the garages themselves).
 pub fn ceiling() -> bool {
-    enabled()
+    any_enabled()
         && match CEILING_PINNED.load(Ordering::Relaxed) {
             1 => false,
             2 => true,
@@ -163,7 +187,7 @@ pub fn pin_cores(on: bool) {
 
 /// The garages have their cores (only with the garages themselves).
 pub fn cores() -> bool {
-    enabled()
+    any_enabled()
         && match CORES_PINNED.load(Ordering::Relaxed) {
             1 => false,
             2 => true,
@@ -193,7 +217,7 @@ pub fn pin_recorded_levels(on: bool) {
 
 /// The decks follow the recorded levels (only with the garages themselves).
 pub fn recorded_levels() -> bool {
-    enabled()
+    any_enabled()
         && match LEVELS_PINNED.load(Ordering::Relaxed) {
             1 => false,
             2 => true,
@@ -271,7 +295,7 @@ pub fn pin_pillars(on: bool) {
 
 /// The decks' columns stand where the stalls put them (only with the garages themselves).
 pub fn pillars() -> bool {
-    enabled()
+    any_enabled()
         && match PILLARS_PINNED.load(Ordering::Relaxed) {
             1 => false,
             2 => true,
@@ -433,7 +457,7 @@ pub fn pin_deck_finish(on: bool) {
 
 /// The decks have their finish (only with the garages themselves).
 pub fn deck_finish() -> bool {
-    enabled()
+    any_enabled()
         && match FINISH_PINNED.load(Ordering::Relaxed) {
             1 => false,
             2 => true,
@@ -589,7 +613,7 @@ pub fn registry() -> Option<&'static Registry> {
 
 /// The garage of record `key` (its source key), when the rule is on.
 pub fn garage(key: &str) -> Option<&'static Garage> {
-    if !enabled() {
+    if !enabled() && !(stockton_garage() && key == SUTTER_STOCKTON_KEY) {
         return None;
     }
     registry()?.garages.get(key)

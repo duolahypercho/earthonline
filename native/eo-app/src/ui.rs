@@ -1042,6 +1042,7 @@ impl Flags {
                 | "--ferry-architecture" | "--no-ferry-architecture" | "--ferry-interior" | "--no-ferry-interior"
                 | "--corridor-plaza-arch" | "--no-corridor-plaza-arch" | "--shop-depth" | "--no-shop-depth" => {}
                 "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // Market Street 1:1 corridor
+                "--stockton-tunnel" | "--no-stockton-tunnel" => {} // Stockton Tunnel South Portal 1:1 corridor
                 "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
                 "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
                 "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life

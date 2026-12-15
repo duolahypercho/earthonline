@@ -806,6 +806,7 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                     let (x, z, f) = at(e, ss, side * u);
                     if crate::embarcadero_props::in_ferry_plaza_exclusion(x, z)
                         || crate::market_street_props::in_market_hardscape_exclusion(x, z)
+                        || crate::stockton_tunnel_props::in_stockton_hardscape_exclusion(x, z)
                     {
                         continue;
                     }
@@ -869,6 +870,7 @@ fn is_verge_soil(w: &PropsWorld, x: f64, z: f64) -> bool {
     if w.street.buildings.contains(x, z)
         || crate::embarcadero_props::in_ferry_plaza_exclusion(x, z)
         || crate::market_street_props::in_market_hardscape_exclusion(x, z)
+        || crate::stockton_tunnel_props::in_stockton_hardscape_exclusion(x, z)
     {
         return false;
     }

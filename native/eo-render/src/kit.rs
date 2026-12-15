@@ -1754,8 +1754,8 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
         h.update(f.as_bytes());
         h.update(std::fs::read(repo_root.join(f)).unwrap_or_default());
     }
-    // (`--garage-structures`) the garages and the survey their decks and columns read; off: the key is unchanged
-    if eo_kit::garages::enabled() {
+    // (`--garage-structures` or Stockton corridor's Sutter-Stockton Garage)
+    if eo_kit::garages::any_enabled() {
         for f in ["public/data/sf/sf-garages.json.gz", "public/data/sf/sf-lot-survey.json.gz"] {
             h.update(f.as_bytes());
             h.update(std::fs::read(repo_root.join(f)).unwrap_or_default());

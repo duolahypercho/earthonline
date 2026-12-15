@@ -2087,6 +2087,32 @@ impl LandmarkSet {
         Ok(Some(rh.report))
     }
 
+    /// Stockton Tunnel South Portal & Stockton St corridor 1:1 civil streetscape
+    /// (red Muni bus lane, pale concrete bus pad, curved bus bulb, yellow Bush St
+    /// school crosswalks, stairwell coping/guardrails, ramp bulkheads, and night lights).
+    /// Nothing when `--no-stockton-tunnel`.
+    pub fn add_stockton_tunnel_detail(
+        &mut self,
+        inputs: &crate::stockton_tunnel_detail::PortalInputs,
+        surface_at: &dyn Fn(f64, f64) -> f64,
+        ground_at: &dyn Fn(f64, f64) -> f64,
+    ) -> Option<crate::stockton_tunnel_detail::Report> {
+        if !crate::stockton_tunnel_detail::enabled() {
+            return None;
+        }
+        let st = crate::stockton_tunnel_detail::build(inputs, surface_at, ground_at);
+        self.structures.extend(st.structures);
+        self.lights.extend(st.lights);
+        if !st.walk_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Stockton Tunnel Bus Bulb",
+                walk: st.walk_faces,
+                barrier: Vec::new(),
+            });
+        }
+        Some(st.report)
+    }
+
     pub fn triangles(&self, role: Role) -> usize {
         self.landmarks.iter().flat_map(|l| &l.draws).filter(|d| d.role == role).map(|d| d.mesh.triangles()).sum()
     }

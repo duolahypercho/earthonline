@@ -35,6 +35,7 @@ pub mod clearance;
 pub mod data;
 pub mod embarcadero_props; // Embarcadero teal double-globe lamps, Ferry café patios, circular grates & plaza exclusion
 pub mod market_street_props; // Market Street Path of Gold lamps, cast-iron tree grates & furnishing line (`--no-market-street-detail`)
+pub mod stockton_tunnel_props; // Stockton Tunnel South Portal clean curbside, bus bulb shelter & hardscape (`--no-stockton-tunnel`)
 pub mod eztree;
 pub mod furniture;
 pub mod inventory; // PR1: per model, where positions come from and what draws it; stand-ins counted
