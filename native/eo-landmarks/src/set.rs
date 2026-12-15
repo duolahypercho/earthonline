@@ -99,6 +99,9 @@ pub struct LandmarkSet {
     pub promenade_surfaces: Vec<crate::promenade::Surfaces>,
     /// GPU-instanced Russian Hill botanicals (`eo_render::props_lib2::switchback_plants`; empty when `--no-russian-hill-detail`).
     pub russian_hill_plants: Vec<crate::russian_hill_detail::CorridorPlant>,
+    /// GPU-instanced Fillmore–Geary retaining-wall planter & Webster courtyard shrubs
+    /// (`eo_render::props_lib2::switchback_plants`; empty when `--no-fillmore-geary-detail`).
+    pub fillmore_geary_plants: Vec<crate::russian_hill_detail::CorridorPlant>,
     pub build_ms: f64,
     pub walls_ms: f64,
     /// the terrain press of the built waterfront (None with the waterfront off).
@@ -1124,6 +1127,7 @@ impl LandmarkSet {
             inland_water,
             ferry_pier_deck_y,
             russian_hill_plants: Vec::new(),
+            fillmore_geary_plants: Vec::new(),
         })
     }
 
@@ -2071,6 +2075,7 @@ impl LandmarkSet {
         let built = crate::fillmore_geary_detail::build_cached(ca, cache_dir, cache_tag, build_query)?;
         self.structures.extend(built.structures);
         self.lights.extend(built.lights);
+        self.fillmore_geary_plants.extend(built.plants);
         if !built.walk_faces.is_empty() || !built.barrier_faces.is_empty() {
             self.promenade_surfaces.push(crate::promenade::Surfaces {
                 name: "Fillmore Street Bridge",

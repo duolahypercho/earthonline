@@ -28,13 +28,12 @@ pub(crate) fn add(
     let center = eo_data::groundscale::plan(FILLMORE_BRIDGE_CENTER_SURVEYED);
 
     // Measure Fillmore Bridge `254466689` exact paved half-width directly from `StructureWorld`
-    // (`3.050 m`), NEVER from wider adjoining Fillmore St street segments (`4.27..5.49 m`) which
-    // would open a gap between the bridge roadway and the bridge sidewalks!
+    // (`6.90 m` for the unified `13.80 m` concrete deck, or `3.05 m` under `--no-underpass-bridge-fix`).
     let fillmore_half_width = structures
         .and_then(|st| st.deck_surface_at("254466689", center[0], center[1]))
         .map(|(_, half)| half)
-        .filter(|h| h.is_finite() && *h > 2.4 && *h < 5.5)
-        .unwrap_or(3.05);
+        .filter(|h| h.is_finite() && *h > 2.4 && *h < 9.0)
+        .unwrap_or(6.90);
 
     let geary_entries = sw
         .plan
@@ -117,7 +116,7 @@ pub(crate) fn add(
     match set.add_fillmore_geary_detail(standards, cache_dir, &cache_tag, build_query) {
         Ok(Some(rep)) => {
             eprintln!(
-                "fillmore-geary detail ({}): {} bridge decks, {} fascia letters, {} blue glass panels ({} cols, {} masts), {} soffit luminaires, {} median cobra lamps ({} banners), {} fence posts, {} benches, {} totems, {} hydrants, {} bins, {} lights, {} tris ({:.0} ms)",
+                "fillmore-geary detail ({}): {} bridge fascias, {} fascia letters, {} blue glass panels ({} cols, {} masts), {} soffit luminaires, {} median cobra lamps ({} banners), {} fence posts, {} planter shrubs, {} baywheels docks, {} totems, {} L5 lights, {} total lights, {} tris ({:.0} ms)",
                 if rep.cache_hit { "cache hit" } else { "built" },
                 rep.bridge_sidewalk_decks,
                 rep.fascia_letters,
@@ -128,10 +127,10 @@ pub(crate) fn add(
                 rep.median_cobra_lamps,
                 rep.street_banners,
                 rep.retaining_fence_posts,
-                rep.benches,
+                rep.planter_shrubs,
+                rep.baywheels_docks,
                 rep.totems,
-                rep.hydrants,
-                rep.waste_bins,
+                rep.l5_lights,
                 rep.lights,
                 rep.triangles,
                 rep.ms,

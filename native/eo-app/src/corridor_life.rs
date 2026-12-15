@@ -1794,7 +1794,7 @@ fn emit_bridge_leashed_dog(
 /// Muni 38/38R WB & EB frontage bus stops, 4 signalized Fillmore x Geary corners,
 /// The Fillmore auditorium patrons, and Japantown / Japan Center / Peace Plaza frontage.
 /// Every coordinate is verified clear of buildings, carriageways, and the Geary trench.
-const FILLMORE_GEARY_GROUND_SPOTS: [(&str, [f64; 2], [f64; 2], Family, Option<HeldPropKind>, bool); 43] = [
+const FILLMORE_GEARY_GROUND_SPOTS: [(&str, [f64; 2], [f64; 2], Family, Option<HeldPropKind>, bool); 46] = [
     // --- Muni 38/38R Geary WB frontage bus stop (NW, surveyed 'S' stop (-1221.8, -723.3) — Photo 05!) ---
     ("fg-wb-stop-seat-0", [-1222.4, -723.6], [-1221.0, -716.8], Family::SitBench, None, true),
     ("fg-wb-stop-seat-1", [-1221.2, -723.8], [-1220.0, -716.8], Family::SitBenchPhone, Some(HeldPropKind::Phone), true),
@@ -1836,7 +1836,12 @@ const FILLMORE_GEARY_GROUND_SPOTS: [(&str, [f64; 2], [f64; 2], Family, Option<He
     // --- Muni 38/38R Geary EB frontage bus stop & Fillmore Center SE storefront ---
     ("fg-eb-stop-near-0", [-1168.0, -683.6], [-1188.4, -687.5], Family::Wait, Some(HeldPropKind::Briefcase), true),
     ("fg-eb-stop-near-1", [-1166.5, -683.8], [-1168.0, -690.5], Family::Call, Some(HeldPropKind::Phone), false),
-    ("fg-eb-stop-seat-0", [-1109.8, -693.5], [-1110.8, -700.0], Family::SitBench, None, true),
+    // Exact native `eo-props` SE Geary EB `38/38R` Model::TransitShelter (open North, bench center `(-1140.15, -688.35)`)
+    ("fg-se-shelter-seat-0", [-1140.7, -688.25], [-1141.7, -695.0], Family::SitBench, Some(HeldPropKind::CoffeeCup), true),
+    ("fg-se-shelter-seat-1", [-1139.6, -688.45], [-1140.6, -695.0], Family::SitBenchPhone, Some(HeldPropKind::Phone), true),
+    ("fg-se-shelter-wait-0", [-1137.8, -688.7], [-1155.0, -692.0], Family::Wait, Some(HeldPropKind::Briefcase), true),
+    // Exact native `eo-props` SE Geary Webster Stop Model::Bench (open North, `(-1109.77, -693.46)`)
+    ("fg-eb-stop-seat-0", [-1109.77, -693.46], [-1110.8, -700.0], Family::SitBench, None, true),
     ("fg-eb-stop-wait-0", [-1108.2, -693.8], [-1130.0, -696.5], Family::Wait, Some(HeldPropKind::CoffeeCup), true),
     ("fg-eb-stop-phone-0", [-1111.5, -693.2], [-1112.5, -700.0], Family::PhoneBrowse, Some(HeldPropKind::Phone), false),
     // --- Japantown / Kabuki & Japan Center / Peace Plaza forecourt visitors (NE) ---
@@ -1912,33 +1917,49 @@ fn append_fillmore_geary(
     let yaw_face_road_from_e = yaw_toward(east_inward[0], east_inward[1]);
     let yaw_north = yaw_toward(-0.155, -0.988);
 
+    // West & East Fillmore Bridge native `eo-props` Model::Bench exact world coordinates (#17, #20, #21):
+    // - West North: (-1203.56, -707.70) [local -11.85, -5.20]
+    // - West South Pair: (-1202.04, -697.97) [local -11.85, +4.65] & (-1201.87, -696.88) [local -11.85, +5.75]
+    // - East North: (-1181.13, -711.22) [local +10.85, -5.20]
+    // - East South: (-1179.52, -700.94) [local +10.85, +5.20]
+    // Prefer the exact native bench seat when on the real 4.80 m Fillmore Bridge deck, falling back
+    // gracefully to `probe_bridge_deck_offset` on narrow synthetic test decks.
+    let resolve_bridge_bench = |exact_raw: [f64; 2], walk_pt: [f64; 2], outward: [f64; 2], offsets: &[f64]| -> Option<[f64; 2]> {
+        let [ex, ez] = plan(exact_raw);
+        if fillmore_bridge_deck_y(ground, decks, ex, ez).is_some() {
+            Some(exact_raw)
+        } else {
+            probe_bridge_deck_offset(ground, decks, walk_pt, outward, offsets)
+        }
+    };
+
     // West South bench pair (facing East toward Fillmore St roadway — crisp in 06-fillmore-bridge-ped!)
-    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_bench_s0, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
+    if let Some(p) = resolve_bridge_bench([-1202.04, -697.97], w_bench_s0, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
         emit_bridge_standing(
             lib, ground, decks, focus, &commuters, 0, "fg-br-muni22-seat-0", p,
             yaw_face_road_from_w, Family::SitBench, time_s, Some(HeldPropKind::CoffeeCup), BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
-    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_bench_s1, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
+    if let Some(p) = resolve_bridge_bench([-1201.87, -696.88], w_bench_s1, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
         emit_bridge_standing(
             lib, ground, decks, focus, &commuters, 1, "fg-br-muni22-seat-1", p,
             yaw_face_road_from_w, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
     // West North bench commuter + East North & South bench commuters
-    if let Some(p) = probe_bridge_deck_offset(ground, decks, w_bench_n0, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
+    if let Some(p) = resolve_bridge_bench([-1203.56, -707.70], w_bench_n0, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
         emit_bridge_standing(
             lib, ground, decks, focus, &casual, 10, "fg-br-muni22-seat-wn", p,
             yaw_face_road_from_w, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
-    if let Some(p) = probe_bridge_deck_offset(ground, decks, e_bench_s0, east_outward, &[2.95, 2.35, 1.85, 1.35, 0.90, 0.45]) {
+    if let Some(p) = resolve_bridge_bench([-1179.52, -700.94], e_bench_s0, east_outward, &[2.50, 2.00, 1.50, 1.00, 0.50]) {
         emit_bridge_standing(
             lib, ground, decks, focus, &commuters, 11, "fg-br-muni22-seat-es", p,
             yaw_face_road_from_e, Family::SitBench, time_s, None, BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
-    if let Some(p) = probe_bridge_deck_offset(ground, decks, e_bench_n0, east_outward, &[2.95, 2.35, 1.85, 1.35, 0.90, 0.45]) {
+    if let Some(p) = resolve_bridge_bench([-1181.13, -711.22], e_bench_n0, east_outward, &[2.50, 2.00, 1.50, 1.00, 0.50]) {
         emit_bridge_standing(
             lib, ground, decks, focus, &casual, 12, "fg-br-muni22-seat-en", p,
             yaw_face_road_from_e, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,

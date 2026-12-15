@@ -630,10 +630,20 @@ pub(crate) fn is_muni_transit_corridor_lane(lane: &Lane) -> bool {
 }
 
 /// Select a traffic vehicle kind for `lane` from uniform `roll` in `[0, 1)`.
-/// Uses `GEARY_BUS_CORRIDOR_KIND_MIX` (5% Muni bus) on Geary Blvd (38/38R),
-/// `FILLMORE_BUS_CORRIDOR_KIND_MIX` (10% Muni bus) on Fillmore St (22),
-/// and exact default `pick_kind(roll)` everywhere else.
+/// Dedicated `LaneRole::BusOnly` transit lanes (e.g. Geary Rapid `38/38R` red lanes
+/// and Fillmore `22` bus-only boarding lanes) spawn `KIND_BUS` directly; mixed Muni
+/// arterial corridors use `GEARY_FRONTAGE_BUS_KIND_MIX` / `FILLMORE_BUS_CORRIDOR_KIND_MIX`
+/// (10% Muni bus); all other SF streets use exact default `pick_kind(roll)`.
 pub(crate) fn pick_kind_for_lane(lane: &Lane, roll: f64) -> u8 {
+    if lane.role == geom::LaneRole::BusOnly
+        && lane.allows_vehicle(
+            crate::output::KIND_BUS,
+            PRESENTED_LENGTH[3] as f64,
+            PRESENTED_WIDTH[3] as f64,
+        )
+    {
+        return crate::output::KIND_BUS as u8;
+    }
     if let Some(mix) = muni_transit_corridor_mix(lane) {
         let mut c = 0.0;
         for (i, share) in mix.iter().enumerate() {
@@ -6257,6 +6267,37 @@ mod transit_corridor_tests {
         }
         // Depressed Geary expressway (`primary`) keeps the standard 2% bus share (38/38R serves the surface frontages).
         assert!(!is_muni_transit_corridor_lane(&geary_eb.lanes[0]));
+
+        // Dedicated BusOnly lanes (e.g. North Geary Rapid terracotta-red 38/38R bus lane & Fillmore Bridge
+        // outer Muni 22 boarding lanes) always spawn KIND_BUS deterministically.
+        let geary_red_bus_lane = make_lane(
+            "n84733312:0-forward-bus",
+            "tertiary",
+            geom::LaneRole::BusOnly,
+            [[-1048.0, -743.0], [-1193.7, -721.3]],
+            0,
+        );
+        let fillmore_outer_bus_lane = make_lane(
+            "n254466689:0-forward-bus",
+            "tertiary",
+            geom::LaneRole::BusOnly,
+            [[-1182.0, -688.5], [-1187.3, -722.3]],
+            1,
+        );
+        for (label, net) in [
+            ("geary_red_bus_lane", &geary_red_bus_lane),
+            ("fillmore_outer_bus_lane", &fillmore_outer_bus_lane),
+        ] {
+            let lane = &net.lanes[0];
+            for k in 0..20 {
+                let roll = (k as f64 + 0.5) / 20.0;
+                assert_eq!(
+                    u16::from(pick_kind_for_lane(lane, roll)),
+                    crate::output::KIND_BUS,
+                    "{label}: BusOnly lane must spawn KIND_BUS"
+                );
+            }
+        }
     }
 
     #[test]

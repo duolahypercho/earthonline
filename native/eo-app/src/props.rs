@@ -679,7 +679,10 @@ struct LibFacts {
     vlog_models: [bool; 6],
     /// GPU-instanced Russian Hill botanicals (`eo-landmarks::russian_hill_detail`) partitioned by 128 m tile key.
     russian_hill_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
-    /// Fillmore St Bridge & Geary Blvd median cobra streetlamps + canopy practicals
+    /// GPU-instanced Fillmore–Geary retaining-wall planter & Webster courtyard shrubs
+    /// (`eo-landmarks::fillmore_geary_detail`) partitioned by 128 m tile key.
+    fillmore_geary_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
+    /// Fillmore St Bridge & Geary Blvd median cobra streetlamps + canopy / L5 practicals
     /// (`eo-landmarks::fillmore_geary_detail`), partitioned by 128 m tile key so they illuminate
     /// resident props tiles when `source_lighting` is off (`--play-look`), without duplicating
     /// `lt_lamps` `LT_REGISTERED` when `source_lighting` is on.
@@ -1211,29 +1214,41 @@ impl PropsRuntime {
         for &p in world.russian_hill_plants.iter() {
             russian_hill_plants.entry(eo_street::tile_key(p.pos[0], p.pos[2])).or_default().push(p);
         }
+        let mut fillmore_geary_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>> = HashMap::new();
+        for &p in world.fillmore_geary_plants.iter() {
+            fillmore_geary_plants.entry(eo_street::tile_key(p.pos[0], p.pos[2])).or_default().push(p);
+        }
         let mut fillmore_geary_lights: HashMap<Key, Vec<GpuLampLight>> = HashMap::new();
         if eo_landmarks::fillmore_geary_detail::enabled()
             && let Some(lm) = &world.landmarks
         {
-            let fg_center = eo_data::groundscale::plan(
-                eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_CENTER_SURVEYED,
+            let s_end = eo_data::groundscale::plan(
+                eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_S_SURVEYED,
             );
+            let n_end = eo_data::groundscale::plan(
+                eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_N_SURVEYED,
+            );
+            let fg_center = [0.5 * (s_end[0] + n_end[0]), 0.5 * (s_end[1] + n_end[1])];
+            let sx = s_end[0] - n_end[0];
+            let sz = s_end[1] - n_end[1];
+            let span = sx.hypot(sz).max(1.0);
+            let (vx, vz) = (sx / span, sz / span);
+            let inv_gs = 1.0 / eo_data::groundscale::scale().max(1e-6);
             for l in &lm.lights {
                 if l.covered_road {
                     continue; // underpass bore already lit by `eo-structures` tunnel lights
                 }
                 let dx = l.pos[0] - fg_center[0];
                 let dz = l.pos[2] - fg_center[1];
-                if dx * dx + dz * dz > 150.0 * 150.0 {
+                if dx * dx + dz * dz > 175.0 * 175.0 {
                     continue;
                 }
+                let local_z = (dx * vx + dz * vz) * inv_gs;
                 let head_h = (l.pos[1] - l.base[1]).max(1.5);
-                let gpu_light = if head_h >= 5.0 {
-                    // Geary Blvd median double-arm cobra-head banner streetlamp: run through the
-                    // props banner/cobra luminaire path (`source_lift = 0.57 * h`) for SF RP-8
-                    // roadway pools, Geary corridor axis orientation, warm ground bounce onto the
-                    // fluted pole & twin banners, wet-asphalt reflection streaks, glowing lens
-                    // sprite, glare, and horizontal anamorphic streak.
+                let is_median_cobra = head_h >= 5.0 && local_z.abs() <= 4.0;
+                let gpu_light = if is_median_cobra {
+                    // Geary Blvd median double-arm cobra-head banner streetlamp (L1, H = 9.5 m):
+                    // run through the props banner/cobra luminaire path (`source_lift = 0.57 * h`).
                     let mut seed = lamp_seed(l.base);
                     while eo_sky::lamp_units::factor(seed, 1.0) <= 0.0 {
                         seed = (seed.wrapping_add(2) | 1) & !eo_props::boats::AFLOAT_BIT;
@@ -1251,7 +1266,9 @@ impl PropsRuntime {
                         pad: [0, seed, 0],
                     }
                 } else {
-                    // Recessed Fillmore Bridge canopy LED practical over pedestrian sidewalk.
+                    // Recessed Fillmore Bridge canopy LED practicals (L3) & warm 2700K architectural
+                    // landmark lights (L5: The Fillmore marquee, red AMC sign, Japantown lanterns,
+                    // backlit NextMuni totems, Bay Wheels kiosk).
                     GpuLampLight {
                         pos: [l.pos[0] as f32, l.pos[1] as f32, l.pos[2] as f32],
                         range: l.range_m,
@@ -1432,7 +1449,7 @@ impl PropsRuntime {
                         heroes: heroes.as_deref().map(|h| h.as_slice()),
                         leaf_pbr: p2.leaf_pbr && arbor.is_some(),
                         tree_impostors: ti_on,
-                        switchback_plants: street.switchbacks_active() || !russian_hill_plants.is_empty() || eo_landmarks::fillmore_geary_detail::enabled(),
+                        switchback_plants: street.switchbacks_active() || !russian_hill_plants.is_empty() || !fillmore_geary_plants.is_empty() || eo_landmarks::fillmore_geary_detail::enabled(),
                         vlog_street_assets: eo_props::vlog_street_props::enabled(),
                         street_props_4k: eo_assets::street_props_4k::enabled(),
                     };
@@ -1567,7 +1584,7 @@ impl PropsRuntime {
                         lib2::SF_BIGBELLY_BIN,
                     ]
                     .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
-                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants, fillmore_geary_lights };
+                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants, fillmore_geary_plants, fillmore_geary_lights };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
                     let ti = match (&facts.ti, &ez) {
@@ -3176,134 +3193,14 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
             // depressed Geary trench (`±130 m`) up to and flush against both retaining wall faces.
             !(lx.abs() <= 130.0 && lz.abs() > 2.2 && lz > -9.85 && lz < 10.85)
         });
-        // Keep narrow 1–2 lane Geary upper frontage travel lanes (NW `254466692`, NE `84733312`,
-        // SE `254466693`) clear of static parked cars so moving Muni buses and delivery trucks
-        // never drive through parked vehicles.
-        parked.retain(|c| {
-            let dx = c.pos[0] as f64 - ox;
-            let dz = c.pos[2] as f64 - oz;
-            let lx = dx * ux + dz * uz;
-            let lz = dx * vx + dz * vz;
-            if lx.abs() > 128.0 {
-                return true;
-            }
-            if lz > -20.2 && lz < -13.0 {
-                return false;
-            }
-            if lx > 0.0 && lz > 13.0 && lz < 20.2 {
-                return false;
-            }
-            true
-        });
-        // Plant real photoreal SF street trees (`Model::Tree` + `Model::TreeBasin`) along the wide
-        // North promenade sidewalk (`lz ≈ -11.45 m`, keeping the narrower South promenade 100% clear
-        // for pedestrian walking) and BOTH outer building-side Geary frontage sidewalks (`lz = ±21.4 m`)
-        // across the full Steiner-to-Webster corridor, matching Wikimedia Photos 01, 03 & 07.
-        if p2.furniture || p2.eztree {
-            let species = eo_props::eztree::street_tree_species().ok();
-            let v_of = |name: &str| species.and_then(|s| s.iter().position(|v| v == name)).unwrap_or(0) as u16;
-            let tree_vars = [v_of("street-oak"), v_of("street-ash"), v_of("street-high")];
-            let geary_yaw = uz.atan2(ux);
-            let fg_pt = |lx: f64, lz: f64| [ox + ux * lx + vx * lz, oz + uz * lx + vz * lz];
-            let curb_h = world.street.o.curb_face_height;
-            // Exact surveyed North frontage curb `curb_z(x)` matching `fillmore_geary_detail.rs`
-            let north_curb_z = |sx: f64| -> f64 {
-                if sx < 0.0 {
-                    -13.15 + 0.59 * (-sx / 131.0).clamp(0.0, 1.0)
-                } else {
-                    -14.65 - 0.15 * (sx / 135.0).clamp(0.0, 1.0)
-                }
-            };
-            // (lx, lz, is_promenade, scale_y)
-            let tree_sites: [(f64, f64, bool, f32); 22] = [
-                // Spacious North promenade overlook trees (tucked near frontage curb, leaving >= 2.0 m clear walk)
-                (-92.0, -11.55, true, 0.84),
-                (-64.0, -11.65, true, 0.88),
-                (-38.0, -11.75, true, 0.92),
-                (38.0, -12.60, true, 0.86),
-                (64.0, -12.60, true, 0.88),
-                (92.0, -12.60, true, 0.86),
-                // Outer building-side South frontage sidewalk street trees (Steiner -> Webster, lush canopy framing)
-                (-100.0, 21.6, false, 0.96),
-                (-74.0, 21.4, false, 0.96),
-                (-54.0, 21.4, false, 1.02),
-                (-34.0, 21.4, false, 0.94),
-                (32.0, 21.4, false, 0.98),
-                (54.0, 21.4, false, 1.00),
-                (72.0, 21.4, false, 0.94),
-                (96.0, 21.4, false, 0.96),
-                // Outer building-side North frontage sidewalk street trees (Steiner -> Webster)
-                (-98.0, -21.2, false, 0.94),
-                (-72.0, -21.4, false, 0.96),
-                (-52.0, -21.4, false, 1.00),
-                (-32.0, -21.4, false, 0.94),
-                (30.0, -21.4, false, 1.02),
-                (52.0, -21.4, false, 0.96),
-                (72.0, -21.4, false, 0.92),
-                (96.0, -21.4, false, 0.96),
-            ];
-            for (ti, &(lx, lz, is_prom, sc)) in tree_sites.iter().enumerate() {
-                let p2d = fg_pt(lx, lz);
-                if eo_street::tile_key(p2d[0], p2d[1]) != key {
-                    continue;
-                }
-                if world.street.buildings.contains(p2d[0], p2d[1]) {
-                    continue;
-                }
-                if !is_prom && matches!(world.street.paved_layer_at(p2d[0], p2d[1]), Some(eo_street::Layer::Carriageway | eo_street::Layer::Ramp)) {
-                    continue;
-                }
-                let too_close = props.iter().any(|existing| {
-                    matches!(existing.model, Model::Tree | Model::Palm)
-                        && (existing.pos[0] - p2d[0]).hypot(existing.pos[2] - p2d[1]) < 5.2
-                });
-                if too_close {
-                    continue;
-                }
-                let ty = if is_prom {
-                    // Match `fillmore_geary_detail.rs`'s exact unclamped upper-slab promenade elevation
-                    let cz = north_curb_z(lx);
-                    let p_gut = fg_pt(lx, cz - 0.42);
-                    let y_gut = world.street.surface_at(p_gut[0], p_gut[1], None);
-                    let mut y_slab = y_gut + curb_h;
-                    for si in 0..=4 {
-                        let t = si as f64 / 4.0;
-                        let pz = fg_pt(lx, -9.4 + (cz + 0.15 + 9.4) * t);
-                        let ys = world.street.surface_at(pz[0], pz[1], None);
-                        if ys <= y_gut + 2.4 {
-                            y_slab = y_slab.max(ys);
-                        }
-                    }
-                    (y_gut + curb_h + 0.008).max(y_slab + 0.018)
-                } else {
-                    world.street.surface_at(p2d[0], p2d[1], None)
-                };
-                let yaw = ((lx * 13.7 + lz * 29.3).sin() * 43758.5453).fract().abs() * std::f64::consts::TAU;
-                let var = tree_vars[ti % tree_vars.len()];
-                let sx = sc * (0.92 + 0.14 * ((ti as f32 * 0.618).fract()));
-                let tree = eo_props::Prop {
-                    model: Model::Tree,
-                    pos: [p2d[0], ty - 0.06, p2d[1]],
-                    yaw,
-                    scale: [sx, sc, sx],
-                    variant: var,
-                    live: Live::None,
-                };
-                if let Some(tree) = world.clear_prop(tree) {
-                    props.push(tree);
-                    if p2.tree_basins {
-                        props.push(eo_props::Prop {
-                            model: Model::TreeBasin,
-                            pos: [p2d[0], ty + 0.005, p2d[1]],
-                            yaw: geary_yaw,
-                            scale: [1.10, 1.0, 1.10],
-                            variant: 1000, // zero slope, centered trunk (`eo_props::basins::slope_of(1000) == 0.0`)
-                            live: Live::None,
-                        });
-                    }
-                }
-            }
-        }
+        // Keep sunken Geary trench, Fillmore Bridge, North Geary Rapid terracotta-red bus lane
+        // (`NO PARKING — TOW AWAY`), and SE `38/38R` bus stop clear of static parked cars while
+        // preserving legal SW (The Fillmore) and SE (Webster Tower, `lx >= +62 m`) metered stalls.
+        // Shares exact geometry contract with `eo_sim::stalls::is_fillmore_geary_no_parking`.
+        parked.retain(|c| !eo_sim::stalls::is_fillmore_geary_no_parking([c.pos[0] as f64, c.pos[2] as f64]));
+        // Note: All Fillmore–Geary DataSF street trees (`Platanus`, `Eucalyptus nicholii`, `Podocarpus`,
+        // `Prunus`, `Fraxinus`, `Pyrus`) + flush cast-iron tree grates are placed natively by `eo-props`
+        // strictly on outer storefront sidewalks (`|lz| >= 21.5 m`, zero trees on the slim retaining walls).
     }
     if let Some(sm) = &facts.supermarket {
         // (`--supermarket`) nothing of the street's on the market's floor or in its doorway
@@ -3435,109 +3332,24 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
             });
         }
     }
-    // Lush cascading evergreen retaining-wall shrubs & parapet planter ivy along Fillmore–Geary
-    // (`--no-fillmore-geary-detail` off), matching Wikimedia Photos 01, 03 & 07.
-    if eo_landmarks::fillmore_geary_detail::enabled() {
-        let s_end = eo_data::groundscale::plan(eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_S_SURVEYED);
-        let n_end = eo_data::groundscale::plan(eo_landmarks::fillmore_geary_detail::FILLMORE_BRIDGE_N_SURVEYED);
-        let ox = 0.5 * (s_end[0] + n_end[0]);
-        let oz = 0.5 * (s_end[1] + n_end[1]);
-        let sx = s_end[0] - n_end[0];
-        let sz = s_end[1] - n_end[1];
-        let span = sx.hypot(sz).max(1.0);
-        let (vx, vz) = (sx / span, sz / span);
-        let (ux, uz) = (vz, -vx);
-        let curb_h = world.street.o.curb_face_height;
-        let fg_pt = |lx: f64, lz: f64| [ox + ux * lx + vx * lz, oz + uz * lx + vz * lz];
-        // Match exact surveyed OSM retaining-wall face & frontage curb from `fillmore_geary_detail.rs`
-        let face_z_at = |sx: f64, side_z: f64| -> f64 {
-            if side_z < 0.0 {
-                if sx < 0.0 {
-                    -9.22 + 0.26 * (-sx / 131.0).clamp(0.0, 1.0)
-                } else {
-                    -9.22 - 0.42 * (sx / 135.0).clamp(0.0, 1.0)
-                }
-            } else if sx < 0.0 {
-                10.10 + 0.04 * (-sx / 131.0).clamp(0.0, 1.0)
-            } else {
-                10.18 - 0.16 * (sx / 135.0).clamp(0.0, 1.0)
-            }
-        };
-        let curb_z_at = |sx: f64, side_z: f64| -> f64 {
-            if side_z < 0.0 {
-                if sx < 0.0 {
-                    -13.45 + 0.89 * (-sx / 131.0).clamp(0.0, 1.0)
-                } else {
-                    -14.65 - 0.15 * (sx / 135.0).clamp(0.0, 1.0)
-                }
-            } else if sx < 0.0 {
-                12.48 + 1.10 * (-sx / 131.0).clamp(0.0, 1.0)
-            } else {
-                13.85 - 0.81 * (sx / 135.0).clamp(0.0, 1.0)
-            }
-        };
-        let wing_runs: [(f64, f64, f64); 4] = [
-            (-70.0, -16.0, -1.0),
-            (-70.0, -16.0, 1.0),
-            (16.0, 70.0, -1.0),
-            (16.0, 70.0, 1.0),
-        ];
-        for (wi, &(x0, x1, side_z)) in wing_runs.iter().enumerate() {
-            let mut lx = x0;
-            let mut idx = 0u32;
-            while lx <= x1 {
-                let fz = face_z_at(lx, side_z);
-                let cz = curb_z_at(lx, side_z);
-                // Center strictly inside the 0.37 m inner planter soil channel behind the 0.42 m wall
-                let lz = fz + side_z * 0.62;
-                let p2d = fg_pt(lx, lz);
-                if eo_street::tile_key(p2d[0], p2d[1]) == key {
-                    let p_gut = fg_pt(lx, cz + side_z * 0.42);
-                    let y_gut = world.street.surface_at(p_gut[0], p_gut[1], None);
-                    let mut y_slab = y_gut + curb_h;
-                    for si in 0..=4 {
-                        let t = si as f64 / 4.0;
-                        let z_p = (fz + side_z * 0.08) + ((cz - side_z * 0.08) - (fz + side_z * 0.08)) * t;
-                        let pz = fg_pt(lx, z_p);
-                        let ys = world.street.surface_at(pz[0], pz[1], None);
-                        if ys <= y_gut + 2.4 {
-                            y_slab = y_slab.max(ys);
-                        }
-                    }
-                    let y_walk = (y_gut + curb_h + 0.008).max(y_slab + 0.018);
-                    let h = (((lx * 19.3 + lz * 41.7 + wi as f64 * 7.1).sin() * 43758.5453).fract()).abs();
-                    // Compact coastal SF planter shrubs sized cleanly inside the 0.37 m inner planter
-                    // channel so zero foliage clips through the concrete planter curb or guardrail bars.
-                    let (kind, w_sc, h_sc) = match idx % 5 {
-                        0 | 2 => (7u32, (0.34 + 0.07 * h) as f32, (0.44 + 0.14 * ((h * 1.73).fract())) as f32),
-                        1 => (0u32, (0.32 + 0.06 * h) as f32, (0.46 + 0.12 * ((h * 1.91).fract())) as f32),
-                        3 => (3u32, (0.30 + 0.06 * h) as f32, (0.40 + 0.12 * ((h * 1.47).fract())) as f32),
-                        _ => (4u32, (0.29 + 0.06 * h) as f32, (0.38 + 0.12 * ((h * 1.61).fract())) as f32),
-                    };
-                    let tint = [
-                        (0.86 + 0.14 * h) as f32,
-                        (0.92 + 0.12 * ((h * 2.1).fract())) as f32,
-                        (0.84 + 0.12 * ((h * 3.3).fract())) as f32,
-                    ];
-                    *extra_counts.entry("fillmore-geary parapet shrub").or_insert(0) += 1;
-                    instances.push(GpuPropInstance {
-                        pos: [p2d[0] as f32, (y_walk + 0.18) as f32, p2d[1] as f32],
-                        yaw: if kind == 0 {
-                            uz.atan2(ux) as f32
-                        } else {
-                            (h * std::f64::consts::TAU) as f32
-                        },
-                        scale: [w_sc, h_sc, w_sc],
-                        model: lib2::SWITCHBACK_PLANT_BASE + kind,
-                        variant: ((idx.wrapping_mul(37) ^ (wi as u32 * 53)) & 255),
-                        lamp: vegetation::pack_tint(tint),
-                        slope: 0.0,
-                        pad: vegetation::pack_grad([0.0, 0.0]),
-                    });
-                }
-                lx += 1.65;
-                idx += 1;
-            }
+    // Fillmore–Geary slim retaining-wall 0.5 m planter trough shrubs (*Agapanthus*, pittosporum,
+    // cascading rosemary/ivy) & Webster Tower courtyard shrubs routed directly from
+    // `eo-landmarks::fillmore_geary_detail` through `switchback_plants` GPU instancing
+    // (same `CorridorPlant` pattern as `russian_hill_plants`, empty when `--no-fillmore-geary-detail`).
+    if let Some(fg_plants) = facts.fillmore_geary_plants.get(&key) {
+        for sp in fg_plants {
+            let name = if sp.is_hedge { "fillmore-geary planter hedge" } else { "fillmore-geary parapet shrub" };
+            *extra_counts.entry(name).or_insert(0) += 1;
+            instances.push(GpuPropInstance {
+                pos: [sp.pos[0] as f32, sp.pos[1] as f32, sp.pos[2] as f32],
+                yaw: sp.yaw,
+                scale: sp.scale,
+                model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
+                variant: sp.seed & 255,
+                lamp: vegetation::pack_tint(sp.tint),
+                slope: 0.0,
+                pad: vegetation::pack_grad(sp.grad),
+            });
         }
     }
     // the street overhead of this tile (planned first: a pull box keeps off its cabinets)
