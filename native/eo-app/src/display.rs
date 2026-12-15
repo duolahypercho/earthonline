@@ -165,6 +165,11 @@ impl Frame {
     }
 
     pub fn write(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        // The play window can save its frame before it writes the counters
+        // that normally create the output directory.
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         crate::bench::write_png(path, self.width, self.height, &self.rgba)?;
         if let Some(bytes) = &self.linear {
             let file = std::fs::File::create(path.with_extension("pfm"))?;
@@ -223,6 +228,18 @@ mod tests {
         assert!(supports_hdr(&caps));
         assert_eq!(capture_format(false), Format::Rgba8UnormSrgb);
         assert!(ui_views(capture_format(true)).is_empty());
+    }
+
+    #[test]
+    fn hdr_play_frame_creates_its_capture_folder_on_first_use() {
+        let dir = std::env::temp_dir().join(format!("eo-hdr-frame-{}", std::process::id()));
+        let png = dir.join("play-frame.png");
+        let frame = Frame { width: 1, height: 1, rgba: vec![0, 0, 0, 255], linear: Some(vec![0; 8]) };
+        frame.write(&png).unwrap();
+        assert!(png.is_file() && png.with_extension("pfm").is_file());
+        std::fs::remove_file(png.with_extension("pfm")).unwrap();
+        std::fs::remove_file(png).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
