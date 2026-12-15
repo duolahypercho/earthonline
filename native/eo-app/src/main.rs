@@ -2187,7 +2187,6 @@ Display, world, capture, streaming & hardware:\n\
         }
     }
     a.test_character = test_character.selection(a.agents)?;
-    configure_survey_foliage(&a)?;
     // (`--npc-fade`) smooth screen-space dither fade for live `--npc-life` spawns & building portal transitions
     // (gated on `NPC_LIFE_SIM_MASK` rather than `a.npc.any()` so `--npc-hero` in `--play-look` does not alter crowd shaders).
     eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0));
@@ -5115,6 +5114,8 @@ fn main() -> Result<()> {
     }
     // ---- end eo-ui ----
     let args = parse_args()?;
+    // Validate optional tree assets at startup, after parsing, as in play::intercept.
+    configure_survey_foliage(&args)?;
     // the ground plants' parts (`--basin-plants` .. `--wall-ivy`; on in the play look).
     props::ground_plants::apply(&args);
     // `--play-look`: the play look's statics, before the world loads or any worker starts.

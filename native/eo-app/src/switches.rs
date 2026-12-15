@@ -351,6 +351,8 @@ pub const SWITCHES: &[Switch] = &[
         .roll_up()
         .probe(|a, _| Some(a.props2.veg.baseline)),
     // ---- the street's ground plants (eo-props ground_plants) ----
+    row("--native-street-grass", "--no-native-street-grass", C::Args, L::Query, false, true, "eo-props ground_plants::set_native_grass", "native grass on street planting sites")
+        .probe(|a, _| Some(a.props2.native_street_grass)),
     row("--ground-plants", "--no-ground-plants", C::Args, L::Query, false, true, "eo-props ground_plants::set_switches (eo-app props/ground_plants.rs `apply`)", "roll-up of the four parts below")
         .roll_up()
         .probe(|a, _| Some(a.props2.ground_plants == eo_props::ground_plants::ALL)),
