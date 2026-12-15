@@ -2265,12 +2265,28 @@ fn part_overlaps_cutout(part: &Part, basis: &Basis, cutouts: &[[f64; 4]]) -> boo
                 w1 = w1.max(w_of(p.x, p.z));
             }
         }
-        _ => return false,
+        Shape::Profile(pr) => {
+            let (mut pw0, mut pw1) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &[w, _] in pr {
+                pw0 = pw0.min(w);
+                pw1 = pw1.max(w);
+            }
+            if pw0.is_finite() {
+                for &(ps, pw) in &[(part.s0, pw0), (part.s1, pw0), (part.s1, pw1), (part.s0, pw1)] {
+                    let (x, z) = part.basis.at(ps, pw);
+                    s0 = s0.min(s_of(x, z));
+                    s1 = s1.max(s_of(x, z));
+                    w0 = w0.min(w_of(x, z));
+                    w1 = w1.max(w_of(x, z));
+                }
+            }
+        }
+        Shape::Plate(_) => return false,
     }
     if !s0.is_finite() || !w0.is_finite() {
         return false;
     }
-    let pad = 0.05;
+    let pad = 0.14;
     cutouts.iter().any(|c| s1 > c[0] - pad && s0 < c[1] + pad && w1 > c[2] - pad && w0 < c[3] + pad)
 }
 
@@ -2306,15 +2322,15 @@ pub fn cut_roof_slab_openings(plan: &mut Plan, basis: &Basis, basis_rects: &[[f6
                 continue;
             }
         }
-        // Drop rooftop clutter (mechanical units, generic skylights, vents) that would otherwise
-        // float directly across an open-sky courtyard, entry lightwell, or real interior skylight.
-        if part.meta_flag("roof")
-            && matches!(
-                part.kind.as_str(),
-                "roof-unit" | "roof-hatch" | "roof-duct" | "roof-skylight" | "roof-solar" | "roof-deck" | "roof-deck-rail"
-            )
-            && part_overlaps_cutout(&part, basis, &cutouts)
-        {
+        // Drop ANY rooftop plant/equipment/clutter part (from `elevation.rs`, `roof_plant.rs`,
+        // or `relief.rs`: HVAC units, bulkheads, curbs, hatches, vents, solar racks, decks, etc.)
+        // that would otherwise float across an open-sky courtyard, entry lightwell, or skylight.
+        let is_roof_clutter = part.kind != "roof-slab"
+            && !matches!(part.kind.as_str(), "roof-slope" | "roof-gable" | "gable" | "gable-rake" | "gable-infill")
+            && (part.meta_flag("roof")
+                || part.kind.starts_with("roof-")
+                || matches!(part.kind.as_str(), "chimney" | "cooling-tower" | "antenna" | "solar-rack"));
+        if is_roof_clutter && part_overlaps_cutout(&part, basis, &cutouts) {
             continue;
         }
         new_parts.push(part);
@@ -2385,6 +2401,9 @@ mod roof_cutout_tests {
         });
         // Add rooftop clutter over the patio cutout (must be removed) and a parapet outside (must stay)
         plan.add_box(&basis, PartArgs::new("roof-unit", "plant", 0.6, 1.8, 5.8, 6.6, -8.5, -7.5).meta(json!({ "roof": true })));
+        plan.add_box(&basis, PartArgs::new("roof-plant", "plant", 0.8, 1.9, 5.8, 6.9, -8.6, -7.4).meta(json!({ "roof": true })));
+        plan.add_box(&basis, PartArgs::new("roof-bulkhead", "wall", 0.5, 1.5, 5.8, 7.2, -8.4, -7.6).meta(json!({ "roof": true })));
+        plan.add_box(&basis, PartArgs::new("roof-curb", "plant", 0.4, 2.0, 5.8, 6.0, -8.7, -7.4).meta(json!({ "roof": true })));
         plan.add_box(&basis, PartArgs::new("parapet", "wall", 0.0, 8.0, 5.8, 6.7, -0.3, 0.0));
 
         // Cutouts: center patio, entry stair lightwell, and hall skylight
@@ -2415,7 +2434,10 @@ mod roof_cutout_tests {
             }
         }
         assert_zero_slab_triangles_in_cutouts(&slabs, &basis, &cutouts);
-        assert!(plan.parts.iter().all(|p| p.kind != "roof-unit"), "clutter over cutout must be dropped");
+        assert!(
+            plan.parts.iter().all(|p| !matches!(p.kind.as_str(), "roof-unit" | "roof-plant" | "roof-bulkhead" | "roof-curb")),
+            "rooftop clutter over cutout must be dropped"
+        );
         assert!(plan.parts.iter().any(|p| p.kind == "parapet"), "parapet must be preserved");
     }
 

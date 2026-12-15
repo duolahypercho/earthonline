@@ -2007,7 +2007,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
         }
     }
     if eo_kit::house_plans::doelger_active() {
-        h.update(b"doelger-blueprint-v2");
+        h.update(b"doelger-blueprint-v4");
     }
     if streets {
         // Slice 4: floors and skirts stand on the street surface.

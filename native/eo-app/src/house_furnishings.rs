@@ -2652,6 +2652,7 @@ impl StuccoHouseInterior {
                     o.storey == room.storey
                         && o.id != room.id
                         && o.kind != "stair"
+                        && !o.id.ends_with("_bay_floor")
                         && s_probe >= o.rect[0] - 0.05
                         && s_probe <= o.rect[1] + 0.05
                         && w_probe >= o.rect[2] - 0.05
@@ -2716,6 +2717,27 @@ impl StuccoHouseInterior {
                 for win in &inner.windows {
                     if win.y1 > y0 && win.y0 < y1 && (win.w0 + win.w1) * 0.5 >= w_front_in - 0.65 {
                         panels = subtract_2d(panels, [win.s0 - 0.01, win.s1 + 0.01, win.y0 - 0.01, win.y1 + 0.01]);
+                    }
+                }
+                // Subtract projecting front curved/canted bay-window openings so the warm cream
+                // front wall plaster wraps cleanly around the bay sill, head, and piers without
+                // ever occluding the walk-in bay glazing.
+                if !inner.bay_glass_facets.is_empty() {
+                    let (mut bs0, mut bs1, mut by0, mut by1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+                    for f in &inner.bay_glass_facets {
+                        let wa = (f.p0[0] - bs.origin[0]) * bs.n[0] + (f.p0[1] - bs.origin[1]) * bs.n[1];
+                        let wb = (f.p1[0] - bs.origin[0]) * bs.n[0] + (f.p1[1] - bs.origin[1]) * bs.n[1];
+                        if wa.max(wb) > w_front_in - 0.15 && f.y1 > y0 && f.y0 < y1 {
+                            let sa = (f.p0[0] - bs.origin[0]) * bs.u[0] + (f.p0[1] - bs.origin[1]) * bs.u[1];
+                            let sb = (f.p1[0] - bs.origin[0]) * bs.u[0] + (f.p1[1] - bs.origin[1]) * bs.u[1];
+                            bs0 = bs0.min(sa.min(sb));
+                            bs1 = bs1.max(sa.max(sb));
+                            by0 = by0.min(f.y0);
+                            by1 = by1.max(f.y1);
+                        }
+                    }
+                    if bs1 > bs0 + 0.2 && by1 > by0 + 0.2 {
+                        panels = subtract_2d(panels, [bs0 - 0.02, bs1 + 0.02, by0 - 0.02, by1 + 0.02]);
                     }
                 }
                 if room.kind == "garage" {

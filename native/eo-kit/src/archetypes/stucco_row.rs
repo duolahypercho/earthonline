@@ -161,7 +161,7 @@ pub fn cache_tag() -> String {
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
         (open_bay_windows(), "open-bay-windows-v4"),
-        (crate::house_plans::doelger_active(), "doelger-blueprint-v3"),
+        (crate::house_plans::doelger_active(), "doelger-blueprint-v4"),
     ]
     .into_iter()
     .filter(|t| t.0)
@@ -5088,18 +5088,18 @@ mod tests {
             .filter(|&i| kc.records[i].polygon.iter().all(|p| (p.x - cx).abs() < 120.0 && (p.z - cz).abs() < 120.0))
             .collect();
 
-        // 1. Kill switch OFF: `doelger-blueprint-v3` absent from cache_tag and legacy plans match 1:1.
+        // 1. Kill switch OFF: `doelger-blueprint-v4` absent from cache_tag and legacy plans match 1:1.
         set_open_bay_windows(true);
         crate::house_plans::set_doelger_blueprint(false);
-        assert!(!cache_tag().contains("doelger-blueprint-v3"), "off: cache_tag must omit doelger tag");
+        assert!(!cache_tag().contains("doelger-blueprint-v4"), "off: cache_tag must omit doelger tag");
         let hero_idx = kc.records.iter().position(|r| r.id == "sf-building-ds91422").expect("hero house sf-building-ds91422");
         let legacy_hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("legacy hero plan");
         assert!(legacy_hero.spec["archetype"].get("doelgerVariant").is_none());
         assert!(crate::doors::entry_gate(&legacy_hero.plan).is_none());
 
-        // 2. Kill switch ON: `doelger-blueprint-v3` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
+        // 2. Kill switch ON: `doelger-blueprint-v4` in cache_tag; hero house gets Option A tunnel + barrel bay + swinging gate.
         crate::house_plans::set_doelger_blueprint(true);
-        assert!(cache_tag().contains("doelger-blueprint-v3"), "on: cache_tag must include doelger-blueprint-v3");
+        assert!(cache_tag().contains("doelger-blueprint-v4"), "on: cache_tag must include doelger-blueprint-v4");
         let hero = plan_building(&kc.records[hero_idx], &kc.world, hero_idx as u32, 0.0).expect("doelger hero plan");
         assert_eq!(hero.spec["archetype"]["doelgerVariant"].as_str(), Some("doelger-tunnel"));
         let storeys: Vec<f64> = hero.spec["storeys"].as_array().unwrap().iter().filter_map(|s| s["height"].as_f64()).collect();
