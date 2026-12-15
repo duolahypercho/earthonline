@@ -716,14 +716,19 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
             return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.003, 0.18, 0.72));
         }
         if key.ends_with(":plaster") {
+            // Smooth SF painted lathe-and-plaster walls & ceilings: fine micro-grain only,
+            // never gritty exterior stucco bump or blotching.
             let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "white_stucco" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.30, 0.0, 0.07, 0.28));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.03, 0.06));
         }
         if key.ends_with(":trim") {
             return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.03, 0.15));
         }
         if key.ends_with(":tile") {
-            return Some(cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 0.34, 0.0, 0.08, 0.34));
+            // Smooth glazed 1941 bath/kitchen ceramic tile (Marble012 when resident, else smooth
+            // low-bump glaze — never porous cast concrete).
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.10, 0.0, 0.03, 0.10));
         }
         if key.ends_with(":garage-floor") {
             let set = if layer_of("dirty_concrete").is_some() { "dirty_concrete" } else { "concrete_wall_008" };
@@ -734,7 +739,9 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
             return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.42, 0.0, 0.10, 0.34));
         }
         if key.ends_with(":ceramic") {
-            return Some(cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 0.16, 0.0, 0.04, 0.18));
+            // Ultra-smooth glazed porcelain/ceramic fixtures & surfaces.
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.06, 0.0, 0.02, 0.06));
         }
         if key.ends_with(":foliage") {
             return Some(cu("leafy_grass", None, MODE_PAINTED, DRIVE_NONE, 0.68, 0.0, 0.12, 0.58));
@@ -2278,5 +2285,32 @@ mod tests {
             );
         }
         set_uv4k_materials(saved_uv4k);
+    }
+
+    #[test]
+    fn stucco_house_plaster_tile_and_ceramic_are_smooth_and_glazed() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_station_sets(false);
+
+        let plaster = structure_class("structure:stucco-house:plaster").expect("plaster class");
+        assert!(plaster.normal <= 0.08, "interior plaster bump must stay smooth, got {}", plaster.normal);
+        assert!(plaster.grime <= 0.04, "interior plaster grime must stay subtle, got {}", plaster.grime);
+        assert!(plaster.contrast <= 0.08, "interior plaster contrast must stay clean, got {}", plaster.contrast);
+        assert!(layer_of(plaster.a).is_some(), "plaster fallback set must be resident");
+
+        let tile = structure_class("structure:stucco-house:tile").expect("tile class");
+        assert_ne!(tile.a, "concrete_wall_008", "glazed bath tile must not fall back to porous concrete");
+        assert!(tile.normal <= 0.12 && tile.contrast <= 0.12);
+        assert!(layer_of(tile.a).is_some(), "tile fallback set must be resident");
+
+        let ceramic = structure_class("structure:stucco-house:ceramic").expect("ceramic class");
+        assert_ne!(ceramic.a, "concrete_wall_008", "glazed ceramic must not fall back to porous concrete");
+        assert!(ceramic.normal <= 0.08 && ceramic.contrast <= 0.08);
+        assert!(layer_of(ceramic.a).is_some(), "ceramic fallback set must be resident");
+
+        set_station_sets(true);
+        assert_eq!(structure_class("structure:stucco-house:tile").unwrap().a, "Marble012");
+        assert_eq!(structure_class("structure:stucco-house:ceramic").unwrap().a, "Marble012");
+        set_station_sets(false);
     }
 }

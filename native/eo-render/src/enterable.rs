@@ -305,6 +305,21 @@ pub fn house_interior_detail() -> bool {
     HOUSE_INTERIOR_DETAIL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// (`--house-cycles-pbr` / `--no-house-cycles-pbr`; on by default, active in shaders only when
+/// `eo-app` enables `LookOptions::house_cycles_pbr` for a loaded Sunset stucco house so default
+/// `medium` frames stay bit-identical): Cycles-grade residential interior shading (dielectric
+/// clearcoat glaze, upholstery microfiber sheen, crisp `uv4k` roughness/AO preservation, and
+/// full-strength indoor mirror & glazed RT reflections).
+static HOUSE_CYCLES_PBR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_house_cycles_pbr(on: bool) {
+    HOUSE_CYCLES_PBR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn house_cycles_pbr() -> bool {
+    HOUSE_CYCLES_PBR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Optional building index whose interior finish shell is drawn directly as high-detail
 /// `ObjectKind::Model` meshes (`house_furnishings.rs`), so `kit.rs` omits duplicate interior
 /// geometry for that building while keeping its exterior walls, transparent windows, and swinging door.

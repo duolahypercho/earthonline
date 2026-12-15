@@ -707,6 +707,7 @@ pub fn people_contact_wgsl() -> String {
     f.station = false;
     f.supermarket = false;
     f.interior_pbr = false;
+    f.house_cycles_pbr = false;
     if people_capsules() {
         crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("people_capsules.wgsl")))
     } else if people_contact() {
@@ -954,6 +955,7 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     ag_f.uv0_maps = false;
     ag_f.supermarket = false;
     ag_f.interior_pbr = false;
+    ag_f.house_cycles_pbr = false;
     ag_f.escalators = false;
     ag_f.lift_car = false;
     ag_f.far_city = false;
@@ -2278,6 +2280,7 @@ impl AgentsGpu {
             car_sf.station = false;
             car_sf.supermarket = false;
             car_sf.interior_pbr = false;
+            car_sf.house_cycles_pbr = false;
             let mut src = format!(
                 "{}\nconst SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\n{}\n{}\n{}\n{}\n{}",
                 agents_city_source_for(false, false),

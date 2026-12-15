@@ -4269,7 +4269,12 @@ fn shade(in: VOut) -> vec4<f32> {
         if (max(m.emissive.r, max(m.emissive.g, m.emissive.b)) > 0.001) {
             m.emissive = vec4<f32>(m.emissive.rgb * alb.rgb, m.emissive.w);
         }
+// sf:UV0_MAPS&!HOUSE_CYCLES_PBR+
         s.ao = orm.r * 0.85 + 0.15;
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
+        let hc_uv4k = LK_HOUSE_CYCLES_PBR && cc0_on(CC0_RUN_ON) && uv4k.w > 0.5 && uv4k.x >= 0.0;
+        s.ao = select(orm.r * 0.85 + 0.15, orm.r * 0.94 + 0.06, hc_uv4k);
+// sf:UV0_MAPS+
         s.rough = mix(orm.g, m.params.x, m.rough_flatten);
         s.metal = orm.b;
         var aged_emit_tint = vec3<f32>(1.0);
@@ -4345,7 +4350,11 @@ fn shade(in: VOut) -> vec4<f32> {
         // into GGX roughness so brushed metal keypads, chrome bezels, and beveled decals stay shimmer-free.
         let uv0_dnx = dpdx(s.n);
         let uv0_dny = dpdy(s.n);
+// sf:UV0_MAPS&!HOUSE_CYCLES_PBR+
         let uv0_sig2 = min(0.5 * (dot(uv0_dnx, uv0_dnx) + dot(uv0_dny, uv0_dny)), 0.16);
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
+        let uv0_sig2 = min(0.5 * (dot(uv0_dnx, uv0_dnx) + dot(uv0_dny, uv0_dny)), select(0.16, 0.04, hc_uv4k && s.rough < 0.35));
+// sf:UV0_MAPS+
         s.rough = sqrt(clamp(s.rough * s.rough + uv0_sig2, 0.0016, 1.0));
 // sf:PARK_AAA+
         if ((m.flags & F_ALPHA_MASK) != 0u) {
