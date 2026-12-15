@@ -97,6 +97,9 @@ enum SeaFloor {
 }
 
 impl GroundProvider for SeaGround {
+    fn inland_water(&self, x: f64, z: f64) -> bool {
+        self.land.inland_water(x, z)
+    }
     fn water_column(&self, x: f64, z: f64) -> Option<(f64, f64)> {
         let sea_col = (|| {
             let floor = match &self.sea {
@@ -115,7 +118,8 @@ impl GroundProvider for SeaGround {
                         .unwrap_or_else(|| self.land.ground_y(x, z))
                 }
             };
-            (floor < f64::from(SEA)).then_some((floor, f64::from(SEA)))
+            let level = eo_water::tide::sea_y();
+            (floor < level).then_some((floor, level))
         })();
         sea_col.or_else(|| self.land.water_column(x, z))
     }
@@ -157,6 +161,9 @@ struct InlandWaterGround {
 }
 
 impl GroundProvider for InlandWaterGround {
+    fn inland_water(&self, x: f64, z: f64) -> bool {
+        self.water_column(x, z).is_some()
+    }
     fn ground_y(&self, x: f64, z: f64) -> f64 {
         self.inland.ground_under_water(x, z, self.land.ground_y(x, z))
     }

@@ -26,7 +26,7 @@ pub(super) struct SwimWaterFeed {
 
 impl SwimWaterFeed {
     pub fn new(options: SwimOptions, world: &crate::World) -> Self {
-        let surge = (options.surge && world.water.is_some()).then(|| super::swim_surge::SurfPush::new(world)).flatten().map(|s| Arc::new(s) as Arc<dyn eo_player::swim::Surge>);
+        let surge = ((options.surge || options.rigid_bodies) && world.water.is_some()).then(|| super::swim_surge::SurfPush::new(world)).flatten().map(|s| Arc::new(s) as Arc<dyn eo_player::swim::Surge>);
         Self { options, water: world.water.clone(), sea: None, state: None, building: None, surge, rocks: None, marine: world.marine_floor.is_some() }
     }
 
@@ -60,7 +60,7 @@ impl SwimWaterFeed {
         if self.options.rocks && player.swim_rocks.is_none() && let Some(r) = self.rocks.clone() {
             player.swim_rocks = Some(eo_player::swim::SwimRocks::new(r));
         }
-        if self.options.waves || self.options.surge {
+        if self.options.waves || self.options.surge || self.options.rigid_bodies {
             let sea = match boats {
                 Some(s) => Some(s),
                 None => {
@@ -77,11 +77,11 @@ impl SwimWaterFeed {
                 player.set_swim_water(sea, clock);
             }
             player.swim_surge = self.surge.clone();
-            if self.options.surge {
+            if self.options.surge || self.options.rigid_bodies {
                 player.swim_storm = super::swim_surge::storm(renderer);
             }
         }
-        if self.options.current {
+        if self.options.current || self.options.rigid_bodies {
             player.tide_mps = tide(renderer.look.time_of_day());
         }
     }
@@ -95,7 +95,7 @@ impl SwimWaterFeed {
 
     /// Wait (up to `timeout_s`) until the sea the swimmer needs is built (the bench's start).
     pub fn wait_ready(&mut self, player: &mut Player, renderer: &Renderer, boats: impl Fn() -> Option<Arc<Sea>>, timeout_s: f64) {
-        if !(self.options.waves || self.options.surge) {
+        if !(self.options.waves || self.options.surge || self.options.rigid_bodies) {
             return;
         }
         let t = std::time::Instant::now();

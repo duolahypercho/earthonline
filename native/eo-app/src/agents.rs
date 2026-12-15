@@ -4767,6 +4767,10 @@ impl AgentRuntime {
             }
             if unified {
                 let can_hero_loco = !visual.is_holding_pose() && !player.is_swimming(cw) && lib.hero_locomotion.is_some();
+                let swimming = player.swim_options.motion && player.is_swimming(cw);
+                if swimming && visual.last_hero_pose.is_none() {
+                    visual.swimmer(lib, player);
+                }
                 if visual.last_hero_pose.is_none() && can_hero_loco {
                     let _ = visual.eval_hero_locomotion(lib, player, cw, dt);
                 }
@@ -4783,7 +4787,7 @@ impl AgentRuntime {
                     look_target_world: None,
                     speaking: 0.0,
                     visible: true,
-                    pose_override: if can_hero_loco { visual.last_hero_pose.clone() } else { None },
+                    pose_override: if can_hero_loco || swimming { visual.last_hero_pose.clone() } else { None },
                 });
                 if !draw_body {
                     eo_render::deck_rooms::set_player(Some(([f.x, f.y, f.z], height)));
@@ -5366,6 +5370,42 @@ impl PlayerVisual {
             || self.bench_pose != crate::subway_life::PlayerBenchPose::None
     }
 
+    /// Drive both the local palette and the unified people feed from the fixed
+    /// step, even if the player has a different bind skeleton from the base rig.
+    fn swimmer(&mut self, lib: &Library, player: &eo_player::Player) -> Option<GpuAgent> {
+        let hero = lib.hero_locomotion.as_ref();
+        let model = self.dna.map_or(lib.meta.player_model, |d| d.model);
+        let bind = lib.meta.people_models.iter().position(|&m| m == model)
+            .and_then(|i| lib.meta.motion.person_group.get(i))
+            .and_then(|g| lib.meta.motion.group_bind.get(*g as usize))
+            .or_else(|| hero.map(|h| &h.bind))?;
+        if bind.len() < eo_agents::pose_pool::LIVE_POSE_JOINTS { return None; }
+        let scale = self.dna.map_or_else(|| lib.meta.model_scale(model) as f32,
+            |d| eo_data::groundscale::people() as f32 * d.height_scale);
+        let s = player.swim;
+        let vertical = if s.floating { 0.0 } else { -s.stroke.y };
+        let pose = eo_agents::swim::pose(bind, &eo_agents::swim::Stroke {
+            phase: s.phase as f32,
+            effort: s.effort as f32,
+            pitch: vertical.atan2(s.stroke.x.hypot(s.stroke.z).max(0.2)) as f32,
+            surface: s.floating,
+            waterline: eo_player::swim::DRAFT_M as f32 / scale.max(0.1),
+        });
+        self.last_hero_pose = Some(Arc::new(pose));
+        let hl = hero?;
+        let local = self.last_hero_pose.as_ref()?;
+        self.hero_rows.clear();
+        eo_agents::hero_locomotion::write_skin_rows_exact(local, bind, hl.joints as usize, &mut self.hero_rows);
+        Some(GpuAgent {
+            pos: player.drawn_feet().as_vec3().to_array(),
+            model: hl.model,
+            rot: glam::Quat::from_rotation_y(player.facing_yaw as f32).to_array(),
+            color: lib.generator.map_or(0xffffffff, |g| g.player()),
+            flags: eo_agents::AGENT_PLAYER,
+            anim: 0.0, steer: 0.0, speed: 0.0, scale, clip_phase: 0.0, clip: eo_agents::CLIP_IDLE,
+        })
+    }
+
     /// (`--hero-locomotion`) Evaluate one frame of the 6-layer continuous motion-matching
     /// locomotion controller, writing 55 live skinning rows into `self.hero_rows` and
     /// storing the posed `BipPose` in `self.last_hero_pose`.
@@ -5511,7 +5551,9 @@ impl PlayerVisual {
             let held = self.is_holding_pose();
             let dna_differs = self.dna.is_some_and(|d| d.model != lib.meta.player_model);
             let use_hero_loco = !held && !player.is_swimming(cw) && !dna_differs && lib.hero_locomotion.is_some();
-            let body = if use_hero_loco {
+            let body = if player.swim_options.motion && player.is_swimming(cw) {
+                self.swimmer(lib, player)
+            } else if use_hero_loco {
                 self.eval_hero_locomotion(lib, player, cw, dt)
             } else if (lib.meta.motion.realistic_gait || lib.meta.motion.npc_hero_gait) && lib.meta.motion.styled() {
                 let b = eo_agents::feed::player_body_loco(
