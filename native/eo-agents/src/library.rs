@@ -101,6 +101,9 @@ pub struct Meta {
     pub reserved: BTreeMap<String, Vec<String>>,
     /// pool avatars left out by the mesh budget, and tiers replaced.
     pub people_notes: Vec<String>,
+    /// (CM8) vehicle bodies drawn without something optional, one line each: "masks not
+    /// fetched: ..." for a masked body whose baked masks are not in this checkout.
+    pub vehicle_notes: Vec<String>,
     /// first-run cook of the people, ms (0 when read from the cache).
     pub people_cook_ms: f64,
     /// bytes of the people's joint-matrix tables.
@@ -671,6 +674,23 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     }
     // Registration also runs when material rendering is switched off.
     h.update(include_bytes!("automotive/registration.rs"));
+    // (CM8) a masked body's baked masks: the check, the list, the masks' folder, and each listed
+    // file's presence, size and modification time there (a fetch or a bake changes the key).
+    h.update(include_bytes!("automotive/masks.rs"));
+    h.update(crate::automotive::masks::VEHICLE_MASKS.as_bytes());
+    let masks = crate::automotive::masks::Masks::compiled().unwrap_or_default();
+    let masks_root = crate::automotive::masks::root(repo_root);
+    h.update(masks_root.as_deref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default().as_bytes());
+    for b in js.vehicles.values() {
+        for f in b.lods.first().map(|l| masks.files(&l.url)).unwrap_or_default() {
+            let meta = masks_root.as_deref().and_then(|r| f.at(r)).and_then(|p| std::fs::metadata(p).ok());
+            let stamp = meta.map(|m| {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                (m.len(), t)
+            });
+            h.update(format!("{stamp:?}").as_bytes());
+        }
+    }
     h.update(include_bytes!("automotive.rs"));
     h.update(include_bytes!("automotive/surface.rs"));
     h.update(include_bytes!("vehicles.rs"));
@@ -1173,6 +1193,7 @@ impl Library {
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
                         say_people(&lib, people, &motions);
+                        say_vehicles(&lib);
                         return Ok(lib);
                     }
                     Err(e) => eprintln!("agents: HUM1 cache {} refused ({e:#}); cooking again", p.display()),
@@ -1198,6 +1219,7 @@ impl Library {
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
                         say_people(&lib, people, &motions);
+                        say_vehicles(&lib);
                         return Ok(lib);
                     }
                     Err(e) => eprintln!("agents: cache {} refused ({e:#}); cooking again", p.display()),
@@ -1237,6 +1259,7 @@ impl Library {
         }
         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
         say_people(&lib, people, &motions);
+        say_vehicles(&lib);
         Ok(lib)
     }
 
@@ -1612,6 +1635,13 @@ impl Library {
     }
 }
 
+/// (CM8) One line per vehicle body drawn without something optional (its masks not fetched).
+fn say_vehicles(lib: &Library) {
+    for note in &lib.meta.vehicle_notes {
+        eprintln!("agents: {note}");
+    }
+}
+
 /// One line when the people are drawn: which folders they came from.
 fn say_people(lib: &Library, people: &PeopleSource, motions: &MotionRoots) {
     if lib.meta.people_source == "human-dna" {
@@ -1672,9 +1702,43 @@ pub fn cook_full(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
 /// `cook_full` with the cook options (`--car-detail`: the far bodies).
 pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots, opts: CookOptions) -> Result<Library> {
     let lamps = LampColours::from_js(js);
+    // Registration (CM8): a body of a masked set whose baked masks are present but wrong (or not
+    // listed for its GLB) is not drawn at any level of detail, and the reason joins the missing
+    // list. One whose masks are not fetched is drawn without them, with a note.
+    use crate::automotive::masks::{MaskState, Masks, not_fetched_note};
+    let masks = Masks::compiled()?;
+    let masks_root = crate::automotive::masks::root(repo_root);
+    let mut vehicle_notes = vec![];
+    let unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
+        let hs: Vec<_> = js
+            .vehicles
+            .iter()
+            .filter_map(|(id, b)| b.lods.first().filter(|l| Masks::required(&l.url)).map(|l| (id, l)))
+            .map(|(id, l)| {
+                let (masks, root) = (&masks, masks_root.as_deref());
+                s.spawn(move || (id.clone(), l.url.clone(), masks.verify(root, repo_root, l)))
+            })
+            .collect();
+        let mut refused = BTreeMap::new();
+        for h in hs {
+            match h.join().expect("vehicle mask check thread") {
+                (id, _, Err(e)) => {
+                    refused.insert(id, format!("{e:#}"));
+                }
+                (_, url, Ok(MaskState::NotFetched)) => vehicle_notes.push(not_fetched_note(&url, masks_root.as_deref())),
+                (_, _, Ok(MaskState::Present | MaskState::NotRequired)) => {}
+            }
+        }
+        refused
+    });
+    vehicle_notes.sort();
     // Vehicles: every LOD of every body, on worker threads.
-    let jobs: Vec<(String, usize, crate::catalog::Lod)> =
-        js.vehicles.iter().flat_map(|(id, b)| b.lods.iter().enumerate().map(move |(k, l)| (id.clone(), k, l.clone()))).collect();
+    let jobs: Vec<(String, usize, crate::catalog::Lod)> = js
+        .vehicles
+        .iter()
+        .filter(|(id, _)| !unmasked.contains_key(*id))
+        .flat_map(|(id, b)| b.lods.iter().enumerate().map(move |(k, l)| (id.clone(), k, l.clone())))
+        .collect();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 12);
     let chunk = jobs.len().div_ceil(threads).max(1);
     let cooked: Vec<(String, usize, Result<(CookedBody, Vec<ExternalImage>)>)> = std::thread::scope(|s| {
@@ -1698,6 +1762,11 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
     });
     let mut by_body: BTreeMap<String, [Option<CookedBody>; 3]> = BTreeMap::new();
     let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+    for (id, e) in unmasked {
+        b.lib.meta.missing.push(e);
+        by_body.entry(id).or_default();
+    }
+    b.lib.meta.vehicle_notes = vehicle_notes;
     for (id, k, r) in cooked {
         match r {
             Ok((c, pins)) => {
@@ -3463,5 +3532,32 @@ mod tests {
 
         let k_on = hum1_cache_key("base", "manifest", CookOptions { human_dna: true, npc_hero_gait: true, ..Default::default() });
         assert_ne!(k_off_a, k_on, "enabling --npc-hero-gait must bust stale .hum1 cache");
+    }
+
+    /// (CM8) The cache key changes when a body's masks are fetched, and comes back when they go.
+    #[test]
+    fn cache_key_follows_the_vehicle_masks() {
+        if std::env::var_os(eo_data::external::VEHICLE_MASKS.env).is_some_and(|v| !v.is_empty()) {
+            eprintln!("{} is set; skipped", eo_data::external::VEHICLE_MASKS.env);
+            return;
+        }
+        let js = AgentsJs::load_fleet(true).unwrap();
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        let repo = std::env::temp_dir().join(format!("eo-agents-cm8-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let key = || cache_key(&repo, &js, &PeopleSource::Off, &crate::motion::MotionRoots::default(), opts);
+        let none = key();
+        let masks = crate::automotive::masks::Masks::compiled().unwrap();
+        let file = masks.files("/assets/vehicles/fleet-v4/sedan-lod0.glb")[0];
+        let at = file.at(&repo.join("external/vehicle-masks")).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"fetched").unwrap();
+        let some = key();
+        std::fs::remove_file(&at).unwrap();
+        let gone = key();
+        std::fs::remove_dir_all(&repo).ok();
+        assert_ne!(none, some, "fetching masks must cook again");
+        assert_eq!(none, gone, "the key without masks is stable");
     }
 }
