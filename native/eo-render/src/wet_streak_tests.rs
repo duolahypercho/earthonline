@@ -27,6 +27,7 @@ var<private> sky_lights: array<SkyLight, 1>;
 const SKY_CLUSTER_CAP = 32u;
 const LK_PI = 3.14159265359;
 const SF_PHOTOREAL = true;
+const SF_WET_OPTICS = true;
 const SKY_W2_FULL = false;
 const SKY_WR_FULL = false;
 const SKY_W2_RING_LOBE = vec2f(0.);
@@ -315,4 +316,45 @@ fn source_local_atlas_gpu_unassigned_is_stable_and_mapped_lights_cast_shadows() 
     eprintln!("tube skipped/unassigned legacy={:?} source={:?} garage={:?} blocked={} clear={}",
         &legacy.0[14][..2], &active.0[14][..2], &active.0[14][2..4],
         active.0[14][6], active.0[50][6]);
+}
+
+#[test]
+fn standing_water_gpu_rejects_dry_beds_and_draining_slots() {
+    let sky = crate::wgsl!("sky_light.wgsl");
+    let start = sky.find("fn sky_impact_gain(").unwrap();
+    let end = sky.find("fn sky_pool_gain(").unwrap();
+    let end = end + sky[end..].find("\n}").unwrap() + 2;
+    let mut src = format!(
+        "const SP_POND_DRAIN_M: f32 = {};\nconst ST_INLET_DROP: f32 = {};\n{}",
+        crate::street_pbr::POND_DRAIN_M, crate::street_pbr::GUTTER_DIP_M, &sky[start..end]
+    );
+    src += r#"
+struct Weather { wet: vec4f }
+var<private> skyu: Weather;
+const SF_STANDING_WATER = true;
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let grade = f32(id.x) * 0.05;
+    skyu.wet = vec4f(1., 0., 8., 0.);
+    let empty = sky_pool_gain(0.005);
+    skyu.wet.y = 0.75;
+    results[2u * id.x] = vec4f(empty, sky_pool_gain(-0.002), sky_pool_gain(0.), sky_pool_gain(0.00005));
+    let shallow = sky_pool_gain(0.0005);
+    let deep = sky_pool_gain(0.003);
+    let pan = vec2f(0.3, 0.2);
+    let head = sky_inlet_head(0.004, pan, grade);
+    sky_inlet = vec2f(1., head);
+    let drained = sky_pool_gain(0.003);
+    let rising = head - sky_inlet_head(0.001, pan, grade);
+    results[2u * id.x + 1u] = vec4f(shallow, deep, drained, rising);
+}
+"#;
+    let Some(rows) = read_grid(src, 4, 1) else { return };
+    for row in rows {
+        assert_eq!(row[..4], [0.; 4], "empty, above water, shore, film");
+        assert!(0. < row[4] && row[4] < row[5] && row[5] == 1.);
+        assert_eq!(row[6], 0., "open grate");
+        assert!(row[7] > 0., "more inflow raises the retained head");
+    }
 }

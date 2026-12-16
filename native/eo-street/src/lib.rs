@@ -22,6 +22,7 @@ pub mod driveway_cuts;
 pub mod evidence;
 pub mod ground;
 pub mod grounding;
+pub mod inlets;
 pub mod joins;
 pub mod lots; // (`--lot-surface`) the open-air car parks' paving and stalls
 pub mod kerb_stalls; // (`--kerb-stalls`, parking plan P10) the marked stalls of the metered kerbs

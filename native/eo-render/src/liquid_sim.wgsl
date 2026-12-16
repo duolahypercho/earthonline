@@ -41,15 +41,17 @@ struct LiquidStepU {
     env: vec4<f32>,
     // shift_x, shift_z, reset_init (1/0), substep_idx
     shift: vec4<i32>,
-    // toroidal bed_tex origin mod GRID: bed_mod_x, bed_mod_z, micro_enabled (1/0), reserved
+    // toroidal bed_tex origin mod GRID: bed_mod_x, bed_mod_z, micro_enabled (1/0), active inlet count
     bed_mod: vec4<i32>,
-    // scale-aware Pacific ramp: ocean_x_bay, ocean_x_pacific, ground_scale, reserved
+    // scale-aware Pacific ramp: ocean_x_bay, ocean_x_pacific, ground_scale, available inlet column in m (<0: rain only)
     ocean: vec4<f32>,
     // Cascade 1 micro: origin_x, origin_z, cell_m (0.125), micro_dt
     micro_grid: vec4<f32>,
     // Cascade 1 micro: shift_x, shift_z, micro_reset (1/0), micro_substep_idx
     micro_shift: vec4<i32>,
     impulses: array<LiquidImpulse, 32>,
+    // Per opening: world xz and tangent, then half-extents, grade and gutter drop.
+    inlets: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> u: LiquidStepU;
@@ -908,6 +910,43 @@ fn liquid_micro_step(@builtin(global_invocation_id) id: vec3<u32>) {
         let ring = (r_n * r_n - 0.74) * exp(-r_n * r_n * 1.45) * v_fade;
         v_c = v_c + ring * energy * dt * 8.0;
         h_new = h_new + ring * energy * dt * 0.14;
+    }
+
+    // The micro field is a displacement about the local undisturbed film.
+    // Advect it with the pan current. The open fraction removes water up to
+    // the available head. Retain the normal wave update outside each pan.
+    for (var i = 0; i < u.bed_mod.w; i++) {
+        let pose = u.inlets[2 * i];
+        let pan = u.inlets[2 * i + 1];
+        let q = wxz - pose.xy;
+        if (dot(q, q) > 36.0 * pan.x * pan.x) { continue; }
+        let normal = vec2f(-pose.w, pose.z);
+        let along = dot(q, pose.zw);
+        let across = dot(q, normal);
+        let reach = (1.0 - smoothstep(3.0, 5.0, abs(along) / pan.x))
+            * (1.0 - smoothstep(1.0, 2.3, abs(across) / pan.y))
+            * (1.0 - smoothstep(pan.y, pan.y + dx, across));
+        if (reach <= 0.0) { continue; }
+        // Grade drives longitudinal transport. Crossfall feeds the gutter
+        // from the road side, with no source on the raised pavement.
+        let offset = vec2f(along, across) / pan.xy;
+        let depression = exp(-0.55 * dot(offset, offset));
+        let fall = vec2f(-pan.z, pan.w / (2.0 * pan.y) * (1.0 - smoothstep(-pan.y, pan.y, across)))
+            - offset * (pan.w / pan.xy) * depression;
+        let drift = (pose.zw * fall.x + normal * fall.y) * sqrt(9.81 * pan.y / max(length(fall), 0.01));
+        let upstream = vec2f(select(hr, hl, drift.x >= 0.0), select(hu, hd, drift.y >= 0.0));
+        let courant = min(abs(drift) * dt / dx, vec2f(0.45));
+        h_new += reach * dot(courant, upstream - vec2f(h_c));
+        let aperture = 1.0 - smoothstep(0.65, 1.15, max(abs(offset.x), abs(offset.y)));
+        // Signed wave displacement is relative to the accumulated column.
+        // A newly wet street cannot supply a full gutter on its first frame.
+        let film = pan.w * sqrt(rain);
+        let supply = select(film, min(film, u.ocean.w), u.ocean.w >= 0.0);
+        let head = max(0.0, supply + h_new);
+        let outflow = min(head, dt * 0.32 * sqrt(2.0 * 9.81 * head));
+        h_new -= aperture * outflow;
+        v_c *= exp(-dt * 16.0 * aperture);
+        break;
     }
 
     h_new = clamp(h_new, -0.06, 0.06);

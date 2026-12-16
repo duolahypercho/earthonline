@@ -1376,6 +1376,7 @@ fn shadow_sources_on(lights: bool, ordinary: bool, lamp_maps: bool, interior: Op
 struct State {
     opts: SkyOptions,
     frame: u32,
+    rain_start_s: f64,
     world_s: f64,
     dt: f64,
     prev_vp: Option<glam::Mat4>,
@@ -2513,6 +2514,7 @@ impl SkyGpu {
             state: Mutex::new(State {
                 opts: SkyOptions::off(),
                 frame: 0,
+                rain_start_s: 0.0,
                 world_s: 0.0,
                 dt: 1.0 / 60.0,
                 prev_vp: None,
@@ -2800,6 +2802,9 @@ impl SkyGpu {
             s.weather_cache = None;
             s.weather_now = None;
         }
+        if s.opts.weather != o.weather {
+            s.rain_start_s = s.world_s;
+        }
         if s.opts.world_time_s != o.world_time_s {
             s.world_s = o.world_time_s;
         }
@@ -2977,6 +2982,12 @@ impl SkyGpu {
             return w;
         }
         weather_of(&s.opts, s.world_s)
+    }
+
+    pub(crate) fn inlet_fill(&self, w: &eo_sky::WeatherState) -> f32 {
+        let s = self.state.lock().unwrap();
+        if !s.opts.wet { return 0.0; }
+        surface_water(&s.opts, w, s.world_s - s.rain_start_s).1 as f32
     }
 
     /// The weather at the world clock's whole second (`weather_of` at
@@ -3952,13 +3963,7 @@ impl SkyGpu {
             s.prev_rad_sun = None;
             s.rad_full_refresh = false;
         }
-        let (eff_wetness, eff_puddle) = match o.wet_override {
-            Some(v) => {
-                let v = (v as f64).clamp(0.0, 1.0);
-                (v, if v <= 0.0 { 0.0 } else { (v * 0.72).clamp(0.0, 0.72) })
-            }
-            None => (w.wetness, w.puddle_fill),
-        };
+        let (eff_wetness, eff_puddle) = surface_water(&o, w, world_s - s.rain_start_s);
         let damp_on = match o.wet_override {
             Some(v) => {
                 let v = v.clamp(0.0, 1.0);
@@ -5242,6 +5247,20 @@ impl SkyGpu {
     }
 }
 
+/// One water supply for surface shading and the local drain solver.
+fn surface_water(o: &SkyOptions, w: &eo_sky::WeatherState, elapsed_s: f64) -> (f64, f64) {
+    match o.wet_override {
+        Some(v) => {
+            let v = (v as f64).clamp(0.0, 1.0);
+            (v, if v <= 0.0 { 0.0 } else { (v * 0.72).clamp(0.0, 0.72) })
+        }
+        None if (crate::pbr_pipeline::puddle_shore() || crate::pbr_pipeline::standing_water()) && matches!(o.weather, WeatherMode::Preset(_)) => {
+            (w.wetness, eo_sky::weather::preset_pool(w.puddle_fill, w.rain_mm_h, elapsed_s))
+        }
+        None => (w.wetness, w.puddle_fill),
+    }
+}
+
 /// Apply an explicit `--wet <0..1>` override onto a `WeatherState` without forcing rainfall.
 fn apply_wet_override(o: &SkyOptions, mut w: eo_sky::WeatherState) -> eo_sky::WeatherState {
     if let Some(v) = o.wet_override {
@@ -5658,6 +5677,25 @@ mod night_lights_core_tests {
             assert!(m.entry_points.iter().any(|e| e.name == "lights_rank"), "deterministic lights_rank entry point present");
             assert!(m.entry_points.iter().any(|e| e.name == "lights_cluster"), "lights_cluster entry point present");
         }
+    }
+
+    #[test]
+    fn standing_water_supply_slows_near_capacity_and_honours_dry_overrides() {
+        crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_STANDING_WATER, || {
+            let mut previous = 0.;
+            for kind in [eo_sky::Kind::LightRain, eo_sky::Kind::Rain, eo_sky::Kind::HeavyRain] {
+                let o = SkyOptions { weather: WeatherMode::Preset(kind), ..SkyOptions::default() };
+                let w = weather_of(&o, 0.);
+                let fill = |seconds| surface_water(&o, &w, seconds).1;
+                assert_eq!(fill(0.), 0.);
+                assert!(fill(60.) > previous && fill(60.) < fill(120.));
+                assert!(fill(120.) - fill(60.) < fill(60.));
+                assert!(fill(3600.) <= w.puddle_fill);
+                previous = fill(60.);
+                let dry = SkyOptions { wet_override: Some(0.), ..o };
+                assert_eq!(surface_water(&dry, &w, 3600.), (0., 0.));
+            }
+        });
     }
 
     #[test]

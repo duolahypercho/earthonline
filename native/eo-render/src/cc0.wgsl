@@ -49,6 +49,8 @@ var<private> cc0_p_metal: f32;
 var<private> cc0_p_plaza: vec4<f32>; // (paver albedo over its mean, weight)
 var<private> cc0_p_ao: f32;
 var<private> cc0_p_grate_slot: f32;
+var<private> cc0_inlet_flow: vec3<f32>;
+var<private> cc0_inlet_foam: f32;
 var<private> cc0_p_grate_throat: f32;
 
 fn cc0_run() -> u32 {
@@ -4674,6 +4676,8 @@ fn cc0_reset_post() {
     cc0_p_plaza = vec4<f32>(0.0);
     cc0_p_ao = 1.0;
     cc0_p_grate_slot = 0.0;
+    cc0_inlet_flow = vec3<f32>(0.0);
+    cc0_inlet_foam = 0.0;
     cc0_p_grate_throat = 0.0;
 // sf:STREETSCAPE_LOOK+
     ssl_reset_lane();
@@ -5337,10 +5341,38 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
         let px = vec2<f32>(-ax.y, ax.x);
         let along = dot(q, ax);
         let across = dot(q, px);
+        let kind = u32(d1.z + 0.5);
+        if (SF_WET_OPTICS && kind == CC0_DK_GRATE && (asphalt || gutter) && skyu.wet.z > 0.0 && skyu.wet.x > 0.0) {
+            // Flow travels along the gutter and falls into the upstream
+            // lip. Keep a thin bypass along the road side at higher grades.
+            let uv_flow = vec2f(along, across) / d1.xy;
+            let grade = d1.w;
+            let up = uv_flow.x * sign(grade);
+            let slope = smoothstep(0.003, 0.045, abs(grade));
+            let bypass = smoothstep(0.35, 0.95, -uv_flow.y);
+            let stream = (1.0 - smoothstep(1.65, 3.0, abs(uv_flow.x)))
+                * (1.0 - smoothstep(0.38, 1.45, abs(uv_flow.y)));
+            let capture = smoothstep(-0.52, 0.68, up);
+            let supply = select(1.0, smoothstep(0.0, 0.001, skyu.wet.y * SP_POND_DRAIN_M), SF_STANDING_WATER);
+            let flow = supply * stream * skyu.wet.x * mix(0.55, mix(capture, 0.58, bypass), slope);
+            if (flow > cc0_inlet_flow.z) {
+                // The liquid solver supplies the resolved height gradient.
+                // Advect only sub-cell capillary detail down the pan.
+                let speed = sqrt(9.81 * d1.y * 0.425 * abs(grade));
+                let travel = along + sign(grade) * speed * skyu.wet.w;
+                let lane = across - skyu.wet.w * 0.12 * (1.0 - slope);
+                let p = vec2f(travel * 8.0, lane * 24.0);
+                let wave = st_noise(p) - st_noise(p + vec2f(0.3, 0.1));
+                let chop = st_noise(p * 1.73) - st_noise(p * 1.73 + vec2f(0.0, 0.4));
+                let current = ax * wave + px * chop;
+                cc0_inlet_flow = vec3f(current * flow, flow);
+                cc0_inlet_foam = smoothstep(0.22, 0.55, abs(chop)) * flow
+                    * (1.0 - smoothstep(0.05, 0.33, abs(abs(uv_flow.x) - 0.64)));
+            }
+        }
         if (abs(along) > d1.x || abs(across) > d1.y) {
             continue;
         }
-        let kind = u32(d1.z + 0.5);
         let seed = d1.w;
 // sf:ROAD_WEAR|PAVEMENT_AGE+
         let k8 = kind & 255u;
@@ -5443,9 +5475,38 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
                 }
             } else if (kind == CC0_DK_GRATE) {
                 if (asphalt || gutter) {
-                    let uv = vec2<f32>(along / (2.0 * d1.x) + 0.5, across / (2.0 * d1.y) + 0.5);
+                    var uv = vec2<f32>(along / (2.0 * d1.x) + 0.5, across / (2.0 * d1.y) + 0.5);
+                    // Project the view ray down to the inset frame, feathering
+                    // to zero at the concrete apron. The scan stays in place
+                    // at normal incidence and the kerb never moves.
+                    var relief = vec2f(0.);
+                    if (SF_WET_OPTICS) {
+                        let ray = world - frame.cam_pos.xyz;
+                        let down = max(-ray.y, 0.18 * length(ray));
+                        relief = vec2f(dot(ray.xz, ax), dot(ray.xz, px)) * ST_INLET_DROP / (max(down, 1e-4) * 2.0 * d1.xy);
+                        let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+                        uv += relief * (1.0 - smoothstep(0.32, 0.47, edge));
+                    }
                     let t = cc0_dtap(uv, gxa / (2.0 * d1.x), gya / (2.0 * d1.y), CC0_D_GRATE002);
+                    if (!SF_WET_OPTICS && SF_PUDDLE_SHORE && skyu.wet.z > 0.0 && skyu.wet.x > 0.0) {
+                        // A phase advancing toward the surveyed grate. Fade at the decal boundary.
+                        let radial = length(2.0 * uv - 1.0);
+                        let flow = (1.0 - smoothstep(0.55, 1.0, radial)) * skyu.wet.x;
+                        let pulse = sin(6.2831853 * (radial * 3.0 + skyu.wet.w));
+                        let dir = q / max(length(q), 1e-4);
+                        cc0_inlet_flow = vec3<f32>(dir * pulse * flow, flow);
+                    }
                     let a = t.alb.a;
+                    if (SF_STANDING_WATER) {
+                        // Resolve the drawn iron at its displaced UV, including the slots.
+                        let pan = d1.xy * vec2f(1.48 * 0.425, 0.425);
+                        let offset = abs(2.0 * uv - 1.0) * d1.xy / pan;
+                        let weight = 1.0 - smoothstep(1.0, 1.65, max(offset.x, offset.y));
+                        if (weight > sky_inlet.x) {
+                            let film = min(skyu.wet.y * SP_POND_DRAIN_M, ST_INLET_DROP * sqrt(clamp(skyu.wet.z / 8.0, 0.0, 1.0)));
+                            sky_inlet = vec2f(weight, sky_inlet_head(film, pan, abs(d1.w)));
+                        }
+                    }
                     if (SF_PHOTO_TONEMAP) {
                         // (`--photo-tonemap`) Recessed storm-drain catch-basin cavity: suppress
                         // the bright green seedling baked into the `Grate002` center slot, keep
@@ -5464,7 +5525,14 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
                         let iron_col = mix(t.alb.rgb, vec3<f32>(iron_luma) * vec3<f32>(1.04, 0.98, 0.91), 0.35)
                             * vec3<f32>(0.68, 0.64, 0.59) * (0.88 + 0.24 * grime_n);
                         let cavity_col = vec3<f32>(0.006, 0.0065, 0.0075) * (0.75 + 0.50 * grime_n);
-                        let grate_col = mix(iron_col, cavity_col, slot_void);
+                        var grate_col = mix(iron_col, cavity_col, slot_void);
+                        if (SF_WET_OPTICS && slot_void > 0.01) {
+                            // A second intersection inside the opening exposes
+                            // only the cut side wall that occludes the cavity.
+                            let inside = cc0_dtap(uv + relief, gxa / (2.0 * d1.x), gya / (2.0 * d1.y), CC0_D_GRATE002);
+                            let wall = smoothstep(0.40, 0.65, inside.h) * slot_void;
+                            grate_col = mix(grate_col, iron_col * 0.32, wall);
+                        }
                         let grate_rough = clamp(mix(max(t.rough, 0.56), 0.96, slot_void), 0.45, 0.98);
                         let grate_metal = mix(max(t.metal, 0.48) * 0.72, 0.0, slot_void);
                         let grate_ao = mix(mix(0.62, 0.96, clamp(t.ao, 0.0, 1.0)), 0.06, slot_void);
