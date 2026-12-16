@@ -334,6 +334,11 @@ pub fn car_rt_maps() -> bool {
 #[path = "agents_car_rt.rs"]
 mod car_rt_maps;
 
+/// (`--car-split`) the cars' pipelines compiled for the materials each one draws.
+#[path = "agents_car_split.rs"]
+pub mod car_split;
+pub use car_split::{car_split, set_car_split};
+
 /// (`--car-rt`) Where `car_rt_source` splices the traced reflections into the
 /// cars' module: before the one `look_light` (agents_draw.wgsl `ag_shade`), the
 /// base layer's indirect specular, the lacquer's environment and the base layer's
@@ -1411,6 +1416,8 @@ impl PrevAgentTracker {
 /// carries the cars' maps (bindings 6-8: agents_rt_maps.wgsl), with its bind group and the maps.
 struct CarRtInit {
     cars: String,
+    /// (`--car-split`) the glass list's own module source (`cars` is then the opaque list's).
+    glass: Option<String>,
     layouts: [wgpu::BindGroupLayout; 3],
     maps: Option<CarRtMaps>,
 }
@@ -2535,6 +2542,27 @@ impl AgentsGpu {
         // People (`AG_PIPE = 2u`) never draw vehicle paint/signals/lamps/panels; strip dead car
         // code and ground-contact entry points from `agent-opaque-people` while keeping 100%
         // `InteriorVolume` + `people_shading` + `people_bounce` + `people_lamps` active.
+        // (`--car-split`) the cars' module per list, compiled for the materials that list's
+        // draws hold (agents_car_split.rs): (opaque list, glass list). None: one module as before.
+        let car_split_src = cars_draw_src.as_ref().filter(|_| car_split::car_split()).and_then(|cars| {
+            let (opaque, glass) = car_split::list_kinds(lib, 0..split.unwrap_or(mesh_count));
+            match (car_split::specialise(cars, opaque), car_split::specialise(cars, glass)) {
+                (Some((o, no)), Some((g, ng))) => {
+                    eprintln!(
+                        "car split: on: opaque list ({}; {no} look_light tests read through its kinds; {} KB of WGSL), glass list ({}; {ng} tests; {} KB), one module {} KB before",
+                        opaque.describe(), o.len() / 1024, glass.describe(), g.len() / 1024, cars.len() / 1024
+                    );
+                    Some((o, g))
+                }
+                _ => {
+                    eprintln!("car split: off: a constant or look_light is missing from the cars' shader (one module as before)");
+                    None
+                }
+            }
+        });
+        if car_split::car_split() && cars_draw_src.is_none() {
+            eprintln!("car split: off: no car-only module to split (it needs `--car-finish`, `--car-signals`, a traced receiver or the workshop's `--car-rt`)");
+        }
         let make_people_module = |start| -> wgpu::ShaderModule {
             // AG_HAS_RAIL also controls subway rider lighting, even if the
             // train meshes themselves are all in the vehicle range.
@@ -2573,7 +2601,13 @@ impl AgentsGpu {
                 label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
             }));
             let module = module.as_ref().unwrap_or(&draw_module);
-            let result = (pipes.make_with_module(module, "agent-opaque", fs, false), pipes.make_with_module(module, "agent-glass", fs, true));
+            // (`--car-split`) each list from its own module (the compact retry keeps one)
+            let lists = car_split_src.as_ref().filter(|_| !compact).map(|(o, g)| {
+                let make = |src: &String| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()) });
+                (make(o), make(g))
+            });
+            let (opaque_module, glass_module) = lists.as_ref().map_or((module, module), |(o, g)| (o, g));
+            let result = (pipes.make_with_module(opaque_module, "agent-opaque", fs, false), pipes.make_with_module(glass_module, "agent-glass", fs, true));
             let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
             if let Some(err) = errors.into_iter().flatten().next() {
                 return Err(anyhow!("agent pipeline: {err}"));
@@ -2595,7 +2629,8 @@ impl AgentsGpu {
         // Keep traced cars in the forward pass instead of drawing their
         // opaque surfaces first with the untraced composite receiver.
         let trace_workshop = lib.meta.workshop_id.is_some() && sf.car_rt && !compact && !car_rt_maps();
-        let receiver = cars_draw_src.as_ref().filter(|_| receive && !trace_workshop).map(|cars| {
+        // (`--car-split`) it draws the opaque list: that list's module
+        let receiver = car_split_src.as_ref().map(|(o, _)| o).or(cars_draw_src.as_ref()).filter(|_| receive && !trace_workshop).map(|cars| {
             // The additional G-buffer outputs increase register pressure.
             // Keep station shading out of this pipeline if every train is
             // drawn in the separate range after the first person mesh.
@@ -2619,9 +2654,13 @@ impl AgentsGpu {
         }
         let car_rt_init = (!compact && sf.car_rt && cars == 1).then(|| {
             // (the car-only module above: no `InteriorVolume` or people code, below the Apple AGX IR limit)
-            let cars_src = cars_draw_src.expect("cars == 1 builds the car-only module");
+            // (`--car-split`) the opaque list's module, and the glass list's for the glass
+            let (cars_src, glass) = match car_split_src {
+                Some((o, g)) => (o, Some(g)),
+                None => (cars_draw_src.expect("cars == 1 builds the car-only module"), None),
+            };
             if !car_rt_maps() {
-                return CarRtInit { cars: cars_src, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), data_bgl.clone()], maps: None };
+                return CarRtInit { cars: cars_src, glass, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), data_bgl.clone()], maps: None };
             }
             let probes = car_rt_maps::CarProbes::new(d, &agents, &models, &lib.models);
             let tex = |binding, sample_type| entry(binding, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false });
@@ -2637,7 +2676,7 @@ impl AgentsGpu {
                 layout: &maps_bgl,
                 entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding],
             });
-            CarRtInit { cars: cars_src, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
+            CarRtInit { cars: cars_src, glass, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
         let test_player_model = lib.test_player.as_ref().map(|p| p.model);
         let test_player_joints = lib.test_player.as_ref().map_or(0u32, |p| {
@@ -3327,8 +3366,16 @@ impl AgentsGpu {
         self.car_rt.get_or_init(|| {
             let t0 = std::time::Instant::now();
             let [draw_bgl, look_bgl, data_bgl] = &init.layouts;
-            let src = if init.maps.is_some() { car_rt_maps_source(&init.cars) } else { car_rt_source(&init.cars) };
-            let Some(src) = src else {
+            let traced = |cars: &str| if init.maps.is_some() { car_rt_maps_source(cars) } else { car_rt_source(cars) };
+            // (`--car-split`) the glass list's own module, its splice points as the opaque list's
+            let glass_src = match init.glass.as_deref().map(traced) {
+                Some(None) => {
+                    eprintln!("car-rt: off: a splice point for the traced reflections is missing from the glass list's shader");
+                    return None;
+                }
+                g => g.flatten(),
+            };
+            let Some(src) = traced(&init.cars) else {
                 eprintln!("car-rt: off: a splice point for the traced reflections is missing from the agents' shader");
                 return None;
             };
@@ -3336,6 +3383,7 @@ impl AgentsGpu {
             let validation = d.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = d.push_error_scope(wgpu::ErrorFilter::Internal);
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()) });
+            let glass_module = glass_src.as_ref().map(|g| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(g.as_str().into()) }));
             let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> = if init.maps.is_some() {
                 vec![Some(draw_bgl), Some(look_bgl), Some(data_bgl)]
             } else {
@@ -3347,7 +3395,7 @@ impl AgentsGpu {
                 immediate_size: 0,
             });
             let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
-            let draw = [self.pipes.make_with_layout(&layout, &module, "agent-opaque-car-rt", fs, false), self.pipes.make_with_layout(&layout, &module, "agent-glass-car-rt", fs, true)];
+            let draw = [self.pipes.make_with_layout(&layout, &module, "agent-opaque-car-rt", fs, false), self.pipes.make_with_layout(&layout, glass_module.as_ref().unwrap_or(&module), "agent-glass-car-rt", fs, true)];
             // (`--car-rt-maps`) the maps' compute pipeline: the traced scene at group 0, the maps at 1.
             let maps = init.maps.as_ref().map(|m| {
                 let maps_src = car_rt_maps::probe_module_source();
@@ -3368,6 +3416,9 @@ impl AgentsGpu {
                 return None;
             }
             crate::perf_log::log_shader("agent-car-rt", &src, t0.elapsed().as_secs_f64() * 1e3);
+            if let Some(g) = &glass_src {
+                crate::perf_log::log_shader("agent-glass-car-rt", g, t0.elapsed().as_secs_f64() * 1e3);
+            }
             if maps.is_some() {
                 eprintln!(
                     "car-rt: on (the near cars' paint, glass and bare metal from their traced maps, {} at most (`--car-rt-maps`), zero fragment rays; pipelines made in {:.0} ms)",
