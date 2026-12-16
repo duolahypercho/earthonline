@@ -647,6 +647,9 @@ mod tests {
         eo_landmarks::dolores_life::set_enabled(true);
         let c = plan(PARK_CENTER_RAW);
         assert!(active_near([c[0], c[1], 0.0]), "active inside Dolores Park");
+        let catalog = eo_sim::activities::Catalog::default();
+        register(&catalog, &Ground::Flat, None);
+        assert!(catalog.has("dolores"));
         let ne = plan([-686.4, 2179.2]); // the hero-ne camera, surveyed
         assert!(active_near([ne[0], ne[1], 0.5]), "active at hero-ne camera");
         assert!(!active_near([0.0, 0.0, 0.0]), "inactive downtown far from Dolores Park");
@@ -873,4 +876,57 @@ mod tests {
 
         assert!(violations.is_empty(), "Blanket prop/sibling collisions found:\n{}", violations.join("\n"));
     }
+}
+
+pub(crate) fn pose(family:Family)->eo_sim::activities::Pose {
+    use eo_sim::activities::Pose;
+    match family {
+        Family::LieBack=>Pose::LieBack, Family::LieSide=>Pose::LieSide, Family::LieStomach=>Pose::LieStomach,
+        Family::Wait=>Pose::Wait, Family::SitBench=>Pose::Sit, Family::SitBenchPhone=>Pose::SitPhone,
+        Family::SitLounge=>Pose::Lounge, Family::Talk=>Pose::Talk, Family::Listen=>Pose::Listen,
+        Family::Photo=>Pose::Photo, Family::Call=>Pose::Call, Family::PhoneBrowse | Family::Text=>Pose::Browse,
+        _=>Pose::Idle,
+    }
+}
+
+/// The park supplies the blanket, play area and supported paths. LifeSim
+/// decides when each person walks, rests, watches or talks.
+pub(crate) fn register(catalog:&eo_sim::activities::Catalog,ground:&Ground,decks:Option<&Decks>) {
+    use eo_sim::activities::{Site,Pose};
+    if !enabled() {return;}
+    let mut sites=vec![];
+    for v in plan_blanket_visitors() {
+        let mut s=Site::new(format!("dolores/{}",v.key));
+        let [x,z]=v.pos;
+        let (y,tilt)=if v.is_lounge {
+            let (y,rot)=lounge_pose(ground,x,z,v.yaw,lounge_slope_blend(v.family),v.on_cloth);
+            (y,(Quat::from_array(rot)*Quat::from_rotation_y(-v.yaw)).to_array())
+        } else {(drawn_ground_y(ground,x,z),Quat::IDENTITY.to_array())};
+        let a=s.point([x,y,z]);s.tilt(a,tilt);s.start(a);
+        s.action(a,pose(v.family),v.yaw as f64,16.,[0.,24.]);sites.push(s);
+    }
+    for st in STROLLERS.iter() {
+        let mut s=Site::new(format!("dolores/{}",st.tag));
+        let a=plan(st.a);let b=plan(st.b);
+        let n=((a[0]-b[0]).hypot(a[1]-b[1])).ceil().max(2.) as usize;
+        for i in 0..=n {
+            let [x,z]=[0,1].map(|j|a[j]+(b[j]-a[j])*i as f64/n as f64);
+            let y=if st.use_deck {deck_or_ground_y(ground,decks,x,z,0.08)}else{drawn_ground_y(ground,x,z)};
+            let node=s.point([x,y,z]);
+            if i>0 {s.path(i-1,node,st.speed as f64);}
+            if i==n || i==0 || i==n/2 {
+                let yaw=(a[0]-b[0]).atan2(a[1]-b[1]);
+                s.action(node,if i==n/2 {Pose::Photo} else {Pose::Wait},yaw,3.,[0.,24.]);
+            }
+        }
+        s.start((n as f64*st.t0.rem_euclid(1.)) as usize);
+        sites.push(s);
+    }
+    for pg in PLAYGROUND_SPOTS {
+        let mut s=Site::new(format!("dolores/{}",pg.tag));
+        let [x,z]=plan(pg.raw);
+        let a=s.point([x,deck_or_ground_y(ground,decks,x,z,0.14),z]);
+        s.action(a,pose(pg.family),pg.yaw as f64,8.,[0.,24.]);s.start(a);sites.push(s);
+    }
+    catalog.publish("dolores",sites);
 }

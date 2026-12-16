@@ -135,7 +135,18 @@ fn cell_seed(k: RegionKey) -> u32 {
 
 impl Regions {
     pub fn new(source: Arc<eo_sim::native::NativeSource>, seed: u32, threads: usize) -> Self {
-        let mut world = World::new(source.new_network());
+        // Install the same cuts before the first tile gets its footways.
+        // The authoritative paths must also go around station holes.
+        let mut net = source.new_network();
+        let openings = eo_street::ground_openings();
+        if !openings.is_empty() {
+            let mut map = eo_sim::navigation::WalkMap::default();
+            for ring in openings {
+                map.add_opening(&ring);
+            }
+            net.walk_map = Some(Arc::new(map));
+        }
+        let mut world = World::new(net);
         world.set_threads(threads);
         let (req_tx, req_rx) = channel::<Vec<SimTile>>();
         let (build_tx, build_rx) = channel();

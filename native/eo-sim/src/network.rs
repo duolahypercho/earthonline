@@ -691,6 +691,7 @@ pub struct FootEnd {
 
 #[derive(Clone, Debug)]
 pub struct Footway {
+    pub visits: Box<[crate::navigation::Visit]>,
     pub alive: bool,
     pub tile: TileKey,
     pub pts: Vec<P2>,
@@ -728,6 +729,7 @@ pub struct TileContent {
 }
 
 pub struct Network {
+    pub walk_map: Option<Arc<crate::navigation::WalkMap>>,
     pub timing: SignalTiming,
     turn_restrictions: Arc<[TrafficTurn]>,
     pub lanes: Vec<Lane>,
@@ -803,6 +805,7 @@ impl Network {
 
     pub fn new(timing: SignalTiming) -> Self {
         Network {
+            walk_map: None,
             timing,
             turn_restrictions: Arc::from([]),
             lanes: vec![],
@@ -1322,7 +1325,13 @@ impl Network {
         }
         let mut foot_ids: Vec<FootwayId> = Vec::with_capacity(build.footways.len());
         for (k, fb) in build.footways.iter().enumerate() {
-            let cum = geom::cumulative(&fb.points);
+            let activity = build.footway_activity.get(k).copied().unwrap_or_default();
+            let map = self.walk_map.as_ref().filter(|_| activity.deck_height_m <= 0.05);
+            let path = map.map(|m| m.route(&fb.points));
+            let passable = !matches!(path, Some(None));
+            let pts = path.flatten().unwrap_or_else(|| fb.points.clone());
+            let cum = geom::cumulative(&pts);
+            let visits = map.filter(|_| passable).map_or_else(Vec::new, |m| m.visits(&pts, &cum)).into_boxed_slice();
             let length = *cum.last().unwrap_or(&0.0);
             let mid = fb.points[fb.points.len() / 2];
             let tile = fb.tile.unwrap_or_else(|| TileKey::of(mid[0], mid[1]));
@@ -1339,9 +1348,10 @@ impl Network {
                 }
             }
             let fw = Footway {
-                alive: true,
+                visits,
+                alive: passable,
                 tile,
-                pts: fb.points.clone(),
+                pts,
                 cum,
                 length,
                 weight: crate::consts::sidewalk_class_weight(&fb.highway).max(0.01),
@@ -1352,7 +1362,7 @@ impl Network {
                 original_arc_start: fb.original_arc_start,
                 ends,
                 routable: fb.node_keys.is_some(),
-                activity: build.footway_activity.get(k).copied().unwrap_or_default(),
+                activity,
             };
             let id = if let Some(free) = self.free_footways.pop() {
                 self.footways[free as usize] = fw;

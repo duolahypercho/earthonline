@@ -433,6 +433,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             io.agents.rail_view_time = Some(rail_at(i));
             crate::subway_life::sync_capture_faregates(
                 &io.ctx.queue, io.renderer, &world.hero_faregate_leaves, &world.hero_faregate_beacons, io.agents.rail_view_time,
+            io.agents.daily_walkers(),
             );
         }
         if let Some(flush_t) = c.flush_at_s {
@@ -629,6 +630,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     if c.rail_time.is_some() {
         crate::subway_life::sync_capture_faregates(
             &io.ctx.queue, io.renderer, &world.hero_faregate_leaves, &world.hero_faregate_beacons, None,
+            None,
         );
     }
     if io.renderer.look.options.liquid_physics {

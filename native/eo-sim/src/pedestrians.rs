@@ -120,6 +120,9 @@ pub struct Party {
 
 #[derive(Clone, Debug)]
 pub struct Walker {
+    visit_leg: Option<(FootwayId, u32)>,
+    visit: Option<crate::navigation::Visit>,
+    dwell: f64,
     /// Transient offset from the walking line while passing oncoming people.
     passing_offset: f64,
     /// Seconds spent blocked at zero speed by a vehicle while walking a `Leg` or waiting at a corner.
@@ -247,6 +250,9 @@ impl Walker {
     #[allow(clippy::too_many_arguments)]
     pub fn new(key: u32, footway: FootwayId, s: f64, dir: i8, speed: f64, lateral: f64, road_side: i8, group: bool, gait: f64) -> Self {
         Walker {
+            visit_leg: None,
+            visit: None,
+            dwell: 0.0,
             passing_offset: 0.0,
             leg_blocked: 0.0,
             blocked_s: 0.0,
@@ -332,6 +338,56 @@ impl Walker {
         self.ambulatory_hour = bucket;
         self.ambulatory_draw = drawn;
         drawn
+    }
+
+    // Make a choice once per leg. Approaching someone, stopping and
+    // looking at the destination must not change the next random draw.
+    fn visit_place(&mut self, net: &Network, hour: f64, dt: f64) -> bool {
+        use crate::navigation::Action;
+        use eo_data::places::PlaceKind;
+        let path = &net.footways[self.footway as usize];
+        let leg = (self.footway, self.route_leg);
+        if self.visit_leg != Some(leg) {
+            self.visit_leg = Some(leg);
+            self.dwell = 0.0;
+            self.visit = None;
+            let mut best = 0.0;
+            for (i, &v) in path.visits.iter().enumerate() {
+                let ahead = (v.arc - self.s) * f64::from(self.dir);
+                if ahead < 1.0 || v.arc < path.ends[0].kerb_trim || path.length-v.arc < path.ends[1].kerb_trim
+                    || !PlaceKind::is_open_hours(v.stop.hours, hour) { continue; }
+                let interest = match v.stop.action {
+                    Action::Transit if (7.0..10.0).contains(&hour) || (16.0..19.0).contains(&hour) => 0.65,
+                    Action::Cafe if (6.0..14.0).contains(&hour) => 0.50,
+                    Action::Shop if (15.0..20.0).contains(&hour) => 0.48,
+                    Action::Park if (10.0..17.0).contains(&hour) => 0.42,
+                    _ => 0.22,
+                };
+                let score = interest - walker_draw(self.key, "visit-", self.route_leg.wrapping_mul(31).wrapping_add(i as u32));
+                if score > best {self.visit = Some(v); best = score;}
+            }
+        }
+        let Some(v) = self.visit else { return false };
+        if (v.arc - self.s) * f64::from(self.dir) > self.speed * dt {return false;}
+        let transit = v.stop.action == Action::Transit;
+        if self.dwell == 0.0 {
+            let draw = walker_draw(self.key, "pause-", self.route_leg);
+            self.dwell = if transit { 8.0 + 26.0 * draw } else { 2.0 + 6.0 * draw };
+            self.ambulatory = None;
+            self.activity = if self.group { Activity::Talk } else if transit && draw > 0.46 {Activity::Phone} else {Activity::Stand};
+        }
+        let [x,z] = position_at(net,self,self.s);
+        let yaw = (v.stop.at[0]-x).atan2(v.stop.at[1]-z);
+        let turn = PEDESTRIAN_TURN_RATE*dt;
+        self.yaw = if self.yaw.is_finite() { self.yaw + normalize_angle(yaw-self.yaw).clamp(-turn,turn) } else { yaw };
+        self.ground_speed = 0.0;
+        self.dwell -= dt;
+        if self.dwell <= 0.0 {
+            self.visit = None;
+            self.activity = Activity::Walk;
+            self.activity_timer = 0.0;
+        }
+        true
     }
 
     /// `advancePedestrianActivity`: returns whether the walker moves this step.
@@ -1425,6 +1481,7 @@ impl Crowd {
 /// The drawn ground position: path position, lane offset and crosswalk keep-right.
 pub(crate) fn position_at(net: &Network, w: &Walker, arc: f64) -> P2 {
     let (mut x, mut z, dx, dz) = w.at(net, arc);
+    let centre = [x,z];
     let keep_side = w.leg.filter(|l| l.kind == LegKind::Cross)
         .map_or(0.0, |l| {
             let sign = if l.retreating { -1.0 } else { 1.0 };
@@ -1447,6 +1504,9 @@ pub(crate) fn position_at(net: &Network, w: &Walker, arc: f64) -> P2 {
         // `at` returns the unit direction; the JS offsets along (-dz, dx) of the segment.
         x += -dz * lat;
         z += dx * lat;
+    }
+    if let Some(map) = net.walk_map.as_ref().filter(|_| net.footways[w.footway as usize].activity.deck_height_m <= 0.05) {
+        if !map.clear(centre, [x,z]) {return map.outside(centre);}
     }
     [x, z]
 }
@@ -1784,18 +1844,22 @@ fn continue_along(ctx: &WalkCtx, w: &mut Walker, node_id: u32, from_end: usize, 
     let admitted = |fw: FootwayId, e: u8| {
         !corner_only || (fw != from_way.cross[from_end] && same_corner(net, node, (from, from_end as u8), (fw, e)))
     };
+    let weight = |fw: FootwayId| {
+        let path = &net.footways[fw as usize];
+        let mut w = path.weight;
+        if path.segment == from_segment { w *= 0.05; }
+        if path.visits.iter().any(|v| eo_data::places::PlaceKind::is_open_hours(v.stop.hours, ctx.hour)) {
+            w *= 2.0;
+        }
+        w.max(0.01)
+    };
     let mut total_weight = 0.0;
     let mut count = 0;
     for &(fw, e) in &node.ends {
         if fw == from || !net.footways[fw as usize].alive || !admitted(fw, e) {
             continue;
         }
-        let p = &net.footways[fw as usize];
-        let mut weight = p.weight;
-        if p.segment == from_segment {
-            weight *= 0.05;
-        }
-        total_weight += weight.max(0.01);
+        total_weight += weight(fw);
         count += 1;
     }
     if count == 0 {
@@ -1809,13 +1873,8 @@ fn continue_along(ctx: &WalkCtx, w: &mut Walker, node_id: u32, from_end: usize, 
         if fw == from || !net.footways[fw as usize].alive || !admitted(fw, e) {
             continue;
         }
-        let p = &net.footways[fw as usize];
-        let mut weight = p.weight;
-        if p.segment == from_segment {
-            weight *= 0.05;
-        }
         last = Some((fw, e));
-        roll -= weight.max(0.01);
+        roll -= weight(fw);
         if roll <= 0.0 && chosen.is_none() {
             chosen = Some((fw, e));
         }
@@ -1867,7 +1926,7 @@ fn continue_along(ctx: &WalkCtx, w: &mut Walker, node_id: u32, from_end: usize, 
     };
     let from_elevated = from_way.activity.deck_height_m > 1.5;
     let corner_blocked = |pts: &[P2; 3], n: usize| {
-        !from_elevated && pts[..n].windows(2).any(|e| vehicle_hit_fraction(ctx, e[0], e[1], PERSON_CAPSULE_R_M, false).is_finite())
+        !from_elevated && pts[..n].windows(2).any(|e| net.walk_map.as_ref().is_some_and(|m| !m.clear(e[0], e[1])) || vehicle_hit_fraction(ctx, e[0], e[1], PERSON_CAPSULE_R_M, false).is_finite())
     };
     let (mut lateral_to, mut pts, mut pts_n) = build_corner(to_fw, to_end);
     if corner_blocked(&pts, pts_n) {
@@ -2095,6 +2154,60 @@ mod corner_tests {
             step_walker(&ctx, &mut walker, FIXED_STEP_S, f64::INFINITY, &mut stats);
             assert!(walker.s > before && walker.s < before + 0.01, "the stride should stop short of the chassis");
         }
+    }
+
+    #[test]
+    fn daily_walk_follows_the_detour_waits_at_the_stop_and_walks_on() {
+        use crate::navigation::{Action, Stop, WalkMap};
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let timing = SignalTiming::from_standards(&Standards::load(&paths).unwrap()).unwrap();
+        let mut net = Network::new(timing);
+        let mut map = WalkMap::default();
+        map.add_barrier(&[[-1., 5.], [1., 5.], [1., 8.], [-1., 8.]], 0.8);
+        map.add_stop(Stop { at: [0.5, 15.], action: Action::Transit, hours: [6., 22.] });
+        net.walk_map = Some(std::sync::Arc::new(map));
+        net.add(NetworkBuild {
+            footways: vec![FootwayBuild {
+                points: vec![[0., 0.], [0., 6.], [0., 25.]],
+                highway: "residential".into(), segment: "street".into(),
+                road_side: 1, normal: [1., 0.], cross_index: [None; 2],
+                original_arc_start: None, node_keys: None, tile: None,
+                ends: std::array::from_fn(|_| FootEndBuild {
+                    kerb_trim: 0., crossing_arc: 0., no_crossing: true, zebra_only: false,
+                }),
+            }],
+            ..Default::default()
+        });
+        let make = |id| Walker::new(id, 0, 1., 1, 1.3, 0., 1, false, 0.);
+        let dt = 1. / 30.;
+        let mut w = (0..100).map(make).find_map(|mut w| {
+            w.visit_place(&net, 8., dt);
+            w.visit.is_some().then_some(w)
+        }).unwrap();
+        let mut closed = make(w.key);
+        closed.visit_place(&net, 23., dt);
+        assert!(closed.visit.is_none());
+        let fleet = Fleet::default();
+        let mut ctx = walk_context(&net, &fleet, None);
+        ctx.hour = 8.;
+        let mut stats = CrowdStats::default();
+        let mut waiting = 0.;
+        let mut prev = position_at(&net, &w, w.s);
+        for _ in 0..3000 {
+            ctx.time += dt;
+            step_walker(&ctx, &mut w, dt, f64::INFINITY, &mut stats);
+            let now = position_at(&net, &w, w.s);
+            assert!(net.walk_map.as_ref().unwrap().clear(prev, now));
+            assert!((now[0]-prev[0]).hypot(now[1]-prev[1]) <= w.speed * dt + 1e-6);
+            if w.dwell > 0. {
+                assert_eq!(w.ground_speed, 0.);
+                assert!((now[1]-15.).abs() < 0.3);
+                waiting += dt;
+            }
+            prev = now;
+            if now[1] > 19. { break; }
+        }
+        assert!(waiting >= 7.9 && prev[1] > 19.);
     }
 
     #[test]
@@ -2613,6 +2726,7 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
     }
     let waiting = update_kerb_wait(ctx, w, dt, stats);
     let on_leg = w.leg.is_some();
+    if !waiting && !on_leg && net.walk_map.is_some() && w.visit_place(net, ctx.hour, dt) { return; }
     let scheduled = if waiting || on_leg { false } else { w.advance_activity(net, ctx.hour, dt, ctx.groups, ctx.windows) };
     if on_leg {
         w.activity = Activity::Walk;

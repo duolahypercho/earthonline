@@ -356,6 +356,7 @@ impl Frame {
         self.timing = world.last;
         self.regions.resize_with(world.regions.len(), AgentBuffer::default);
         for (dst, r) in self.regions.iter_mut().zip(&world.regions) {
+            dst.former_drivers.clone_from(&r.out.former_drivers);
             dst.origin = r.out.origin;
             dst.time = r.out.time;
             dst.step = r.out.step;
@@ -529,7 +530,23 @@ impl AsyncSim {
     /// for the simulation thread, applied before its next step.
     pub fn push_command(&self, cmd: SimCommand) {
         let mut m = self.shared.mail.lock().unwrap();
-        m.pending_commands.push((0, cmd));
+        let region = match cmd {
+            SimCommand::DriverLanded { key, .. } if key >> 63 == 0 => (key >> 32) as usize,
+            _ => 0,
+        };
+        m.pending_commands.push((region, cmd));
+        self.shared.wake.notify_one();
+    }
+
+    pub fn take_occupied(&self, key: u64, player_pos: [f64; 3], player_yaw: f64) {
+        let mut m = self.shared.mail.lock().unwrap();
+        let region = if key >> 63 != 0 {
+            m.taken_corridor.push(key as u32);
+            0
+        } else {
+            (key >> 32) as usize
+        };
+        m.pending_commands.push((region, SimCommand::TakeOccupied {key, player_pos, player_yaw}));
         self.shared.wake.notify_one();
     }
 
