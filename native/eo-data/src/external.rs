@@ -60,6 +60,13 @@ pub const HERO_MOTIONS: Set = Set { env: "EO_HERO_MOTIONS_ROOT", dir: "hero-moti
 /// the shipped CC0 sounds only.
 pub const ANIMAL_SFX: Set = Set { env: "EO_ANIMAL_SFX_ROOT", dir: "animal-sfx" };
 
+/// The fleet bodies' baked wear masks (`native/eo-agents/data/vehicle-masks.json`, step CM8
+/// of Docs/CAR-MATERIALS-PLAN.md): built by `scripts/assets/enhance-vehicles/build_masks.py`
+/// and kept in the asset store (`EO_ASSET_REMOTE`), not in the repository, so
+/// `scripts/setup-assets.py` does not fill this folder (not in [`ALL`]); `build_masks.py
+/// --fetch` does. Without them every car is drawn without masks.
+pub const VEHICLE_MASKS: Set = Set { env: "EO_VEHICLE_MASKS_ROOT", dir: "vehicle-masks" };
+
 /// Every set, in the order `scripts/setup-assets.py` fills them.
 pub const ALL: [Set; 9] = [PEOPLE, PEOPLE_MOTIONS, PEOPLE_STYLES, CC0, AUDIO, SIGN_ART, DEM, HUMAN_DNA, HERO_MOTIONS];
 
@@ -180,6 +187,18 @@ mod tests {
         if std::env::var_os(ANIMAL_SFX.env).is_none() {
             assert_eq!(ANIMAL_SFX.root(), Some(repo.join("external").join("animal-sfx")));
         }
+    }
+
+    /// The vehicle masks come from the asset store, not the setup script, in a folder of their own.
+    #[test]
+    fn the_vehicle_masks_are_a_set_of_their_own() {
+        for set in ALL.iter().chain([&ANIMAL_SFX]) {
+            assert_ne!(set.env, VEHICLE_MASKS.env);
+            assert_ne!(set.dir, VEHICLE_MASKS.dir);
+        }
+        let repo = Path::new("repo");
+        assert_eq!(VEHICLE_MASKS.resolve(None, Some(repo)), Some(repo.join("external").join("vehicle-masks")));
+        assert_eq!(VEHICLE_MASKS.resolve(Some("elsewhere".into()), Some(repo)), Some(PathBuf::from("elsewhere")));
     }
 
     /// The setup script fills the same folders the game reads, and names the same variables.
