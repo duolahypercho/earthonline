@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1273,
-  "names": 2086,
+  "features": 1275,
+  "names": 2090,
   "kill_only": 319,
   "opt_in_only": 141,
-  "both_forms": 813,
+  "both_forms": 815,
   "play_look_on": 273,
   "refused": 38,
   "other_program": 14,
@@ -30,7 +30,7 @@
   "PH": 2,
   "PR": 5,
   "SK": 53,
-  "ST": 62,
+  "ST": 64,
   "SU": 20,
   "TE": 48,
   "VG": 112,
@@ -26363,6 +26363,44 @@
    "status": []
   },
   {
+   "feature": "pavement-distress",
+   "on": "--pavement-distress",
+   "off": "--no-pavement-distress",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/props/ground_plants.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "d24446f0",
+   "parser": {
+    "--pavement-distress": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-pavement-distress": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "pavement-repairs",
    "on": null,
    "off": "--no-pavement-repairs",
@@ -33499,6 +33537,46 @@
    "status": []
   },
   {
+   "feature": "sf-street-profiles",
+   "on": "--sf-street-profiles",
+   "off": "--no-sf-street-profiles",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/props/ground_plants.rs",
+    "native/eo-render/src/cc0.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "d24446f0",
+   "parser": {
+    "--sf-street-profiles": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-sf-street-profiles": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "shade-balance",
    "on": "--shade-balance",
    "off": "--no-shade-balance",
@@ -36658,6 +36736,7 @@
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-app/src/props/ground_plants.rs",
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs",
     "native/eo-ui/src/settings.rs"
