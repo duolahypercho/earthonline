@@ -107,6 +107,34 @@ cargo test --release -p <crate> <filter> # the tests your change affects, each r
 For matched vegetation captures, start with the [saved camera poses](native/tools/critic/cards/veg-cards.shots.json)
 and the [capture commands](native/tools/critic/README.md#a-round).
 
+### Iterate in the live game, launch only to prove
+
+Each eo-app launch loads the world, waits in the shared `run-eo.sh` queue
+and competes with other sessions. While you work, use the one shared live
+game over the earth-performance MCP
+([guide](native/tools/earth_perf/README.md)) instead of a launch per edit:
+
+- If `earth_status` answers, a game is already running: use it. Never
+  start a second one. If none answers and you need one, start it once
+  from `native/`: `python3 -I tools/earth_perf_mcp.py --offscreen --play --devlogs --no-audio`.
+- Shaders listed in `earth_features` under `hot_reload.shaders`, GLBs and
+  4K maps: `earth_watch` them from your worktree, save, read
+  `earth_preview_status`, then look with `earth_preview_frame`. No build,
+  no launch.
+- Hour, weather, lights and listed switches: `earth_apply`, then
+  `earth_frame`. Matched poses: `earth_save` / `earth_restore` a checkpoint.
+- Cost while you work: `earth_benchmark_shader`, `_asset`, `_compare`
+  (pin the old version first). These are preview estimates.
+- Take several poses or switch settings in one `--shots` launch, not one
+  launch each.
+
+Previews use compact agent shading and omit water, ray tracing and
+temporal history. Rust changes, GPU interfaces and shaders outside the
+reported list need a normal build. So the final proof is still the
+matched `--shots` capture in the play look and the bench this change's
+[proof size](#proof-sizes) asks for: one launch per side at the end,
+not one per edit.
+
 ### Long runs: start, stop, read the verdict
 
 A test suite, a bench or a capture round can take from minutes to half an
