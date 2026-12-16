@@ -718,7 +718,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     let interactive_play = raw.iter().any(|s| s == "--play") && !raw.iter().any(|s| s == "--bench");
     // The play look: interactive play always, `--play --bench` only when `--play-look` asks
     // (so the walk/drive bench can time the frame the player sees).
-    let look_defaults = interactive_play || raw.iter().any(|s| s == "--play-look");
+    let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
+        || raw.iter().any(|s| s == "--play-look");
     let mut o = PlayOpts { walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, real_time_clock: true };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
@@ -745,7 +746,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
         let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
         match s.as_str() {
-            "--play" | "--play-look" | "--ui" | "--no-settings-apply" => {}
+            "--play" | "--play-look" | "--no-play-look" | "--ui" | "--no-settings-apply" => {}
             "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
             "--vehicle" => o.vehicle.model = match val()?.as_str() {
                 "local-coupe" => VehicleModel::LocalCoupe,
