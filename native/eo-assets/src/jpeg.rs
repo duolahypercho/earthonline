@@ -206,6 +206,18 @@ fn idct(block: &[i32; 64], q: &[u16; 64], out: &mut [u8], stride: usize) {
 
 /// Decode a baseline JPEG to (width, height, RGB8).
 pub fn decode_rgb(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
+    decode(data, usize::MAX)
+}
+
+/// Check dimensions before allocating component planes for an editor input.
+pub fn decode_rgb_limited(data: &[u8], max_edge: usize) -> Result<(usize, usize, Vec<u8>)> {
+    if !data.ends_with(&[0xff, 0xd9]) {
+        bail!("jpeg: incomplete file");
+    }
+    decode(data, max_edge)
+}
+
+fn decode(data: &[u8], max_edge: usize) -> Result<(usize, usize, Vec<u8>)> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
         bail!("jpeg: no SOI");
     }
@@ -231,14 +243,18 @@ pub fn decode_rgb(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
         if m == 0xD9 {
             bail!("jpeg: EOI before SOS");
         }
-        let len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
-        let seg = &data[pos + 2..pos + len];
+        let size = data.get(pos..pos + 2).ok_or_else(|| anyhow!("jpeg: missing segment length"))?;
+        let len = u16::from_be_bytes([size[0], size[1]]) as usize;
+        let seg = data.get(pos + 2..pos + len).ok_or_else(|| anyhow!("jpeg: truncated segment"))?;
         match m {
             0xDB => {
                 let mut i = 0;
                 while i < seg.len() {
                     let (pq, tq) = (seg[i] >> 4, (seg[i] & 15) as usize);
                     i += 1;
+                    if tq >= qt.len() || pq > 1 || seg.len() - i < 64 * (1 + pq as usize) {
+                        bail!("jpeg: invalid quantization table");
+                    }
                     for k in 0..64 {
                         let v = if pq == 0 { seg[i + k] as u16 } else { u16::from_be_bytes([seg[i + 2 * k], seg[i + 2 * k + 1]]) };
                         qt[tq][ZIGZAG[k]] = v;
@@ -250,36 +266,65 @@ pub fn decode_rgb(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
                 let mut i = 0;
                 while i < seg.len() {
                     let (tc, th) = (seg[i] >> 4, (seg[i] & 15) as usize);
+                    if tc > 1 || th >= dc.len() || seg.len() - i < 17 {
+                        bail!("jpeg: invalid huffman table");
+                    }
                     let mut counts = [0u8; 16];
                     counts.copy_from_slice(&seg[i + 1..i + 17]);
                     let n: usize = counts.iter().map(|c| *c as usize).sum();
+                    let mut available = 1i32;
+                    for count in counts {
+                        available = 2 * available - count as i32;
+                        if available < 0 {
+                            bail!("jpeg: invalid huffman lengths");
+                        }
+                    }
+                    if n > 256 || seg.len() - i - 17 < n {
+                        bail!("jpeg: truncated huffman table");
+                    }
                     let values = seg[i + 17..i + 17 + n].to_vec();
                     let t = Huffman::new(&counts, values);
                     if tc == 0 { dc[th] = Some(t) } else { ac[th] = Some(t) }
                     i += 17 + n;
                 }
             }
-            0xDD => restart_interval = u16::from_be_bytes([seg[0], seg[1]]) as usize,
+            0xDD => restart_interval = u16::from_be_bytes(seg.try_into().map_err(|_| anyhow!("jpeg: invalid restart interval"))?) as usize,
             0xC0 => {
+                if seg.len() < 6 {
+                    bail!("jpeg: incomplete frame header");
+                }
                 if seg[0] != 8 {
                     bail!("jpeg: {}-bit samples not supported", seg[0]);
                 }
                 h = u16::from_be_bytes([seg[1], seg[2]]) as usize;
                 w = u16::from_be_bytes([seg[3], seg[4]]) as usize;
                 let n = seg[5] as usize;
+                if w > max_edge || h > max_edge || !comps.is_empty() || !matches!(n, 1 | 3 | 4)
+                    || h == 0 || w == 0 || seg.len() != 6 + 3 * n {
+                    bail!("jpeg: unsupported frame dimensions or components");
+                }
                 for c in 0..n {
                     let b = &seg[6 + 3 * c..9 + 3 * c];
+                    if b[2] as usize >= qt.len() {
+                        bail!("jpeg: invalid quantization table selector");
+                    }
                     comps.push(Comp { id: b[0], h: (b[1] >> 4) as usize, v: (b[1] & 15) as usize, tq: b[2] as usize, td: 0, ta: 0, pred: 0, plane: vec![], stride: 0 });
                 }
             }
             0xC1..=0xCF if m != 0xC4 && m != 0xC8 && m != 0xCC => bail!("jpeg: only baseline (SOF0) is supported, found SOF{}", m - 0xC0),
             0xDA => {
-                let ns = seg[0] as usize;
+                let ns = *seg.first().ok_or_else(|| anyhow!("jpeg: empty scan"))? as usize;
+                if seg.len() != 4 + 2 * ns {
+                    bail!("jpeg: incomplete scan");
+                }
                 for k in 0..ns {
                     let (cid, t) = (seg[1 + 2 * k], seg[2 + 2 * k]);
                     let c = comps.iter_mut().find(|c| c.id == cid).ok_or_else(|| anyhow!("jpeg: scan names unknown component"))?;
                     c.td = (t >> 4) as usize;
                     c.ta = (t & 15) as usize;
+                    if c.ta >= ac.len() || c.td >= dc.len() {
+                        bail!("jpeg: invalid huffman table selector");
+                    }
                 }
                 if ns != comps.len() {
                     bail!("jpeg: non-interleaved scans not supported");
@@ -293,6 +338,9 @@ pub fn decode_rgb(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     }
     if w == 0 || comps.is_empty() {
         bail!("jpeg: no frame header");
+    }
+    if comps.iter().any(|c| !(1..=4).contains(&c.h) || !(1..=4).contains(&c.v)) {
+        bail!("jpeg: invalid component sampling");
     }
     let hmax = comps.iter().map(|c| c.h).max().unwrap();
     let vmax = comps.iter().map(|c| c.v).max().unwrap();
@@ -321,6 +369,9 @@ pub fn decode_rgb(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
                     for bx in 0..c.h {
                         block.fill(0);
                         let t = bits.decode(dct)? as u32;
+                        if t > 11 {
+                            bail!("jpeg: invalid baseline DC length");
+                        }
                         let diff = bits.receive_extend(t);
                         c.pred += diff;
                         block[0] = c.pred;
@@ -369,4 +420,29 @@ pub fn decode_rgb(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
         }
     }
     Ok((w, h, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_jpeg_only_replaces_a_map_with_a_complete_bounded_frame() {
+        // A two-pixel grey image. One DC zero and one end-of-block symbol.
+        let mut jpg = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+        jpg.extend([1; 64]);
+        jpg.extend([0xff, 0xc0, 0, 11, 8, 0, 1, 0, 2, 1, 1, 0x11, 0]);
+        for class in [0, 0x10] {
+            jpg.extend([0xff, 0xc4, 0, 20, class, 1]);
+            jpg.extend([0; 16]);
+        }
+        jpg.extend([0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x3f, 0xff, 0xd9]);
+        assert_eq!(decode_rgb_limited(&jpg, 2).unwrap(), (2, 1, vec![128; 6]));
+        assert!(decode_rgb_limited(&jpg, 1).is_err());
+        for end in 0..jpg.len() {
+            assert!(decode_rgb_limited(&jpg[..end], 4096).is_err());
+        }
+        let truncated = [0xff, 0xd8, 0xff, 0xdb, 0, 67, 0, 0xff, 0xd9];
+        assert!(decode_rgb_limited(&truncated, 4096).is_err());
+    }
 }

@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 122,
-  "timed": 16,
-  "conditional": 74,
+  "sites": 124,
+  "timed": 17,
+  "conditional": 75,
   "untimed": 31,
   "unknown": 1
  },
@@ -96,7 +96,7 @@
   },
   "native/eo-render/src/look.rs": {
    "timed": 1,
-   "conditional": 8,
+   "conditional": 9,
    "untimed": 1,
    "unknown": 0
   },
@@ -253,6 +253,12 @@
   "native/eo-render/src/radiance_cache.rs": {
    "timed": 1,
    "conditional": 2,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/reload/benchmark.rs": {
+   "timed": 1,
+   "conditional": 0,
    "untimed": 0,
    "unknown": 0
   },
@@ -664,13 +670,20 @@
   {
    "file": "native/eo-render/src/look.rs",
    "n": 9,
+   "kind": "render",
+   "label": "worktree post",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/look.rs",
+   "n": 10,
    "kind": "compute",
    "label": "scene-meter (off)",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/look.rs",
-   "n": 10,
+   "n": 11,
    "kind": "render",
    "label": "post",
    "timer": "conditional"
@@ -905,6 +918,13 @@
    "kind": "compute",
    "label": "radiance-cache-commit",
    "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/reload/benchmark.rs",
+   "n": 1,
+   "kind": "render",
+   "label": "isolated model trial",
+   "timer": "timed"
   },
   {
    "file": "native/eo-render/src/restir_di.rs",

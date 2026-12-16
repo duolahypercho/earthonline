@@ -20,6 +20,15 @@ impl Readback {
         encoder: &mut wgpu::CommandEncoder,
         tex: &wgpu::Texture,
     ) -> Result<Self> {
+        Self::copy(device, encoder, tex, None)
+    }
+
+    pub(super) fn copy(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        tex: &wgpu::Texture,
+        reuse: Option<wgpu::Buffer>,
+    ) -> Result<Self> {
         ensure!(
             tex.usage().contains(wgpu::TextureUsages::COPY_SRC),
             "game surface does not support capture"
@@ -36,12 +45,15 @@ impl Readback {
             size <= 64 * 1024 * 1024,
             "surface exceeds the 64 MiB preview limit"
         );
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("live frame readback"),
-            size,
-            mapped_at_creation: false,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        let buffer = reuse.unwrap_or_else(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("live frame readback"),
+                size,
+                mapped_at_creation: false,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            })
         });
+        ensure!(buffer.size() == size, "capture buffer size changed");
         encoder.copy_texture_to_buffer(
             tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -66,6 +78,18 @@ impl Readback {
             stride,
             bgra,
         })
+    }
+
+    /// The encoder consumes the padded rows directly and crops the stride.
+    pub(super) fn stream(self, out: &mut impl std::io::Write, copies: u32) -> Result<wgpu::Buffer> {
+        self.ready.recv_timeout(Duration::from_secs(5))??;
+        let mapped = self.buffer.slice(..).get_mapped_range()?;
+        for _ in 0..copies {
+            out.write_all(&mapped)?;
+        }
+        drop(mapped);
+        self.buffer.unmap();
+        Ok(self.buffer)
     }
 
     pub(super) fn png(self) -> Result<Vec<u8>> {

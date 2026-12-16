@@ -102,6 +102,21 @@ fn game_frame_preview_preserves_colour_across_padded_rows() {
     for (data, [b, g, r, _]) in rgb.chunks_exact(65 * 3).zip(rows) {
         assert_eq!(data, [r, g, b].repeat(65));
     }
+    // The video worker consumes the padded BGRA bytes and returns each
+    // unmapped buffer for reuse, including when a live slot had to repeat.
+    let mut recycled = None;
+    for count in [2, 1] {
+        let mut enc = device.create_command_encoder(&Default::default());
+        let capture = frame::Readback::copy(device, &mut enc, &tex, recycled).unwrap();
+        ctx.queue.submit([enc.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mut raw = vec![];
+        recycled = Some(capture.stream(&mut raw, count).unwrap());
+        assert_eq!(raw.len(), 512 * 3 * count as usize);
+        for (row, expected) in raw.chunks_exact(512).zip(rows.iter().cycle()) {
+            assert_eq!(&row[..260], expected.repeat(65));
+        }
+    }
 }
 
 #[test]
@@ -174,6 +189,7 @@ fn point_lights_validate_and_revert_independently() {
 #[test]
 fn editor_switch_is_accepted_in_play() {
     super::super::parse_args(&["--play".to_owned(), "--no-live-editor".to_owned()]).unwrap();
+    super::super::parse_args(&["--play".to_owned(), "--no-hot-reload".to_owned()]).unwrap();
 }
 
 #[test]

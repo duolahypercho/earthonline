@@ -1259,7 +1259,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--streetscape-traffic-laws" | "--no-streetscape-traffic-laws" => g.streetscape_traffic_laws = Some(s == "--streetscape-traffic-laws"),
             "--smooth-curb-step" | "--no-smooth-curb-step" => o.smooth_curb_step = s == "--smooth-curb-step",
             "--real-time-clock" | "--no-real-time-clock" => o.real_time_clock = s == "--real-time-clock",
-            "--no-live-editor" => {} // checked before opening the local play socket
+            "--no-live-editor" | "--no-hot-reload" => {} // checked before opening the local play socket
             "--sidewalk-blend" | "--no-sidewalk-blend" => g.sidewalk_blend = Some(s == "--sidewalk-blend"),
             "--surveyed-frontages" | "--no-surveyed-frontages" => g.surveyed_frontages = Some(s == "--surveyed-frontages"),
             "--bike-separators" | "--no-bike-separators" => g.bike_separators = Some(s == "--bike-separators"),
@@ -4053,6 +4053,7 @@ mod window {
 
     struct Gfx {
         window: Arc<Window>,
+        offscreen: Option<wgpu::Texture>,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         display: crate::display::Display,
@@ -4163,7 +4164,7 @@ mod window {
         let live = if cli_raw.iter().any(|arg| arg == "--no-live-editor") {
             None
         } else {
-            live::Session::from_env()?
+            live::Session::from_env(!cli_raw.iter().any(|arg| arg == "--no-hot-reload"))?
         };
         let saved = opts.physics_location.as_deref().map(trace::Location::load).transpose()?;
         let mut resolved = args.clone();
@@ -4348,12 +4349,16 @@ mod window {
 
     impl App {
         fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
-            let attrs = Window::default_attributes().with_title("Earth Online native - play").with_inner_size(PhysicalSize::new(self.args.width, self.args.height));
+            #[cfg(unix)]
+            let hidden = self.live.as_ref().is_some_and(|s| s.offscreen);
+            #[cfg(not(unix))]
+            let hidden = false;
+            let attrs = Window::default_attributes().with_visible(!hidden).with_title("Earth Online native - play").with_inner_size(PhysicalSize::new(self.args.width, self.args.height));
             let window = Arc::new(el.create_window(attrs)?);
             let scripted = self.tap_script.is_some();
             #[cfg(unix)]
             let scripted = scripted || self.live.as_ref().is_some_and(live::Session::timed_test);
-            if scripted {
+            if scripted && !hidden {
                 // (`--tap-script`) a covered window presents nothing (wgpu Occluded): the scripted
                 // run keeps its window above the others
                 window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
@@ -4366,6 +4371,17 @@ mod window {
             let size = window.inner_size();
             let (config, display) = crate::display::Display::configure(&ctx, &surface, size, &self.args, crate::display::Overlay::Backdrop)?;
             let format = config.format;
+            let offscreen = if hidden {
+                Some(ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("live game offscreen output"),
+                    size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+                    mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                    format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &config.view_formats,
+                }))
+            } else {
+                None
+            };
             let t_r = Instant::now();
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
             crate::startup::phase("gpu: renderer", t_r);
@@ -4410,7 +4426,7 @@ mod window {
                     "local coupe failed to load: {:?}", agents.errors);
             }
             let fade = crate::fade::Fade::new(&ctx.device, format);
-            self.gfx = Some(Gfx { window, surface, config, display, ctx, renderer, targets, models, agents, visual: Default::default(), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0 });
+            self.gfx = Some(Gfx { window, surface, offscreen, config, display, ctx, renderer, targets, models, agents, visual: Default::default(), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0 });
             eo_render::devlog_msg!(
                 eo_render::devlog::Channel::Sim,
                 eo_render::devlog::Level::Info,
@@ -4915,6 +4931,11 @@ mod window {
             let now = Instant::now();
             let dt = (now - self.last).as_secs_f64().min(0.1);
             self.last = now;
+            #[cfg(unix)]
+            let dt = if let (Some(s), Some(g)) = (&mut self.live, &self.gfx) {
+                let Some(step) = s.recording_dt(&g.ctx.device, dt, photo_on || self.paused) else { return; };
+                step
+            } else { dt };
             let aspect = self.gfx.as_ref().map(|g| g.config.width as f64 / g.config.height.max(1) as f64).unwrap_or(16.0 / 9.0);
             // Player: input, fixed steps, collision streaming, camera.
             let t0 = Instant::now();
@@ -5333,23 +5354,27 @@ mod window {
             crate::ocean_habitat::dive_lens(&self.world, &mut cam);
             g.display.update(&g.ctx, &g.surface, &mut g.renderer, g.ui.as_mut());
             let t_acq = Instant::now();
-            let (acquired, _) = g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture());
+            let acquired = g.offscreen.is_none().then(|| g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture()).0);
             g.perf.note_present_wait(&mut fg, t_acq.elapsed().as_secs_f64() * 1e3);
             let surf = match acquired {
-                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+                Some(wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t)) => Some(t),
+                None => None,
                 _ => {
                     self.counters.unpresented_frames += 1; // (a covered window: wgpu Occluded)
+                    #[cfg(unix)]
+                    if let Some(s) = &mut self.live { s.recording_interrupted(); }
                     g.surface.configure(&g.ctx.device, &g.config);
                     return;
                 }
             };
+            let frame_texture = g.offscreen.as_ref().or_else(|| surf.as_ref().map(|s| &s.texture)).unwrap();
             self.counters.presented_frames += 1;
             #[cfg(unix)]
             if let Some(live) = &mut self.live {
                 // A loaded library alone cannot draw. Avoid advertising assets
                 // if their GPU pipelines failed to attach.
                 let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
-                live.begin(&g.renderer.look, &mut cam, &self.cw, &self.player, &mut g.audio, available, photo_on || self.paused);
+                live.begin(&g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available, photo_on || self.paused);
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual);
                 live.upload(&g.renderer.look, &g.ctx.queue);
             }
@@ -5357,7 +5382,7 @@ mod window {
             let editor_panel = self.live.as_ref().and_then(live::Session::panel);
             #[cfg(not(unix))]
             let editor_panel: Option<eo_ui::photo::PhotoPanel> = None;
-            let tv = surf.texture.create_view(&Default::default());
+            let tv = frame_texture.create_view(&Default::default());
             g.models.set_camera(cam.eye);
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, cam.eye) {
                 eprintln!("model streaming: {e:#}");
@@ -5548,11 +5573,15 @@ mod window {
                 Some(m) => (m, Some(&tv)),
                 None => (&tv, None),
             };
+            #[cfg(unix)]
+            let previews = self.live.as_mut().map(|live|live.outputs(&g.ctx.device, &tv)).unwrap_or_default();
+            #[cfg(not(unix))]
+            let previews = [];
             {
                 let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
                 eo_render::hitch::timed(eo_render::hitch::Phase::Encode, || {
                     g.renderer.arm_split_finish(); // (`--split-finish`; off: nothing) its parts finish on workers
-                    g.renderer.encode(&mut enc, attach, resolve, &g.targets.depth, ts);
+                    g.renderer.encode_with_previews(&mut enc, attach, resolve, &g.targets.depth, None, ts, &previews);
                 });
             }
             g.perf.gpu_ts_resolve(&mut enc, &g.renderer);
@@ -5576,9 +5605,9 @@ mod window {
             if self.paused {
                 if let Some(ui) = g.ui.as_mut() {
                     let ui_view = if use_plain {
-                        surf.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
+                        frame_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
                     } else {
-                        surf.texture.create_view(&Default::default())
+                        frame_texture.create_view(&Default::default())
                     };
                     ui.photo = None;
                     ui.hud_chrome = true;
@@ -5592,7 +5621,7 @@ mod window {
                     ui.set_scene_preview(ui.pause_tab == eo_ui::PauseTab::Settings);
                     ui_event = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &input);
                     self.ui_input.mouse = input.mouse;
-                    ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, &surf.texture, None);
+                    ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
                     ui_cues |= ui.take_cues();
                     if ui_event == Some(eo_ui::Event::SettingsChanged) {
@@ -5624,9 +5653,9 @@ mod window {
                 // Interactive BART / Clipper Ticket Kiosk mini-game modal over blurred station backdrop.
                 if let Some(ui) = g.ui.as_mut() {
                     let ui_view = if use_plain {
-                        surf.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
+                        frame_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
                     } else {
-                        surf.texture.create_view(&Default::default())
+                        frame_texture.create_view(&Default::default())
                     };
                     ui.photo = None;
                     ui.hud.clipper_badge = clipper_badge.clone();
@@ -5643,7 +5672,7 @@ mod window {
                     let tick_ev = ui.tick_clipper_kiosk(dt as f32);
                     let prep_ev = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &input);
                     self.ui_input.mouse = input.mouse;
-                    ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, &surf.texture, None);
+                    ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
                     ui_cues |= ui.take_cues();
                     clipper_events = [tick_ev, prep_ev];
@@ -5660,12 +5689,12 @@ mod window {
                 ui.photo = if photo_on { self.photo.as_ref().map(|ph| ph.panel(aspect)) } else { editor_panel };
                 ui.set_time(self.process_start.elapsed().as_secs_f64());
                 let ui_view = if use_plain {
-                    surf.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
+                    frame_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
                 } else {
-                    surf.texture.create_view(&Default::default())
+                    frame_texture.create_view(&Default::default())
                 };
                 let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
-                ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, &surf.texture, None);
+                ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                 ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
             } else if !fly_on && (self.play_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
                 // (`--play-hud`) on every frame of play, not only with a prompt
@@ -5694,9 +5723,9 @@ mod window {
                         ui.devlogs.visible = false;
                     }
                     let ui_view = if use_plain {
-                        surf.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
+                        frame_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
                     } else {
-                        surf.texture.create_view(&Default::default())
+                        frame_texture.create_view(&Default::default())
                     };
                     let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
@@ -5712,9 +5741,9 @@ mod window {
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
                     crate::devlog::sync_ui(ui, &mut g.devlogs_seq);
                     let ui_view = if use_plain {
-                        surf.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
+                        frame_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
                     } else {
-                        surf.texture.create_view(&Default::default())
+                        frame_texture.create_view(&Default::default())
                     };
                     let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
@@ -5735,16 +5764,16 @@ mod window {
             audio_in.radio_audible = !frozen && !self.car_access.is_active() && matches!(self.player.mode, Mode::Driving(_));
             g.audio.frame(audio_in); // audio
             #[cfg(unix)]
-            if let Some(live) = &mut self.live { live.capture(&g.ctx.device, &mut enc, &surf.texture); }
+            if let Some(live) = &mut self.live { live.capture(&g.ctx.device, &mut enc, frame_texture); }
             let cbs = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || g.renderer.finish_frame(enc)); // (and the parts' workers)
-            eo_render::hitch::timed(eo_render::hitch::Phase::Submit, || {
-                eo_render::pace::submit(&g.ctx.queue, cbs); // counted
+            let submitted = eo_render::hitch::timed(eo_render::hitch::Phase::Submit, || {
+                eo_render::pace::submit(&g.ctx.queue, cbs) // counted
             });
             if std::mem::take(&mut self.grab_frame) {
                 // (`--tap-script`) the frame the player sees, HUD and all, as presented
                 let dir = self.args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
                 let path = dir.join("play-frame.png");
-                match crate::ui::save_surface_png(&g.ctx, &surf.texture, g.config.format, &path) {
+                match crate::ui::save_surface_png(&g.ctx, frame_texture, g.config.format, &path) {
                     Ok(()) => {
                         eprintln!("play frame: {}", path.display());
                         let clock_box = g.ui.as_ref().map_or([0.0; 4], |u| u.hud_readout().clock_box);
@@ -5753,9 +5782,19 @@ mod window {
                     Err(e) => eprintln!("play frame: not saved: {e:#}"),
                 }
             }
-            g.window.pre_present_notify();
             g.perf.record_render_work(&g.renderer, &fg);
-            g.ctx.queue.present(surf);
+            if let Some(surface) = surf {
+                g.window.pre_present_notify();
+                g.ctx.queue.present(surface);
+            } else {
+                // No swapchain to bound queued frames. Retire the submission
+                // before reusing this output and service map callbacks.
+                if let Err(e) = g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None }) {
+                    eprintln!("offscreen GPU submission failed: {e}");
+                    el.exit();
+                    return;
+                }
+            }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             #[cfg(unix)]
             if self.live.as_mut().is_some_and(|s| s.presented(self.counters.presented_frames, &cam, &g.config, &g.perf)) {
@@ -6100,7 +6139,7 @@ mod window {
                 WindowEvent::CloseRequested => el.exit(),
                 WindowEvent::Resized(s) => {
                     if let Some(g) = self.gfx.as_mut() {
-                        if s.width > 0 && s.height > 0 {
+                        if g.offscreen.is_none() && s.width > 0 && s.height > 0 {
                             g.config.width = s.width;
                             g.config.height = s.height;
                             g.surface.configure(&g.ctx.device, &g.config);
@@ -6179,6 +6218,7 @@ mod window {
                     }
                 }
                 WindowEvent::RedrawRequested => {
+                    if self.gfx.as_ref().is_some_and(|g| g.offscreen.is_some()) { return; }
                     self.run_tap_script(el);
                     self.redraw(el);
                 }
@@ -6202,7 +6242,13 @@ mod window {
                 return;
             }
             if let Some(g) = &self.gfx {
-                g.window.request_redraw();
+                if g.offscreen.is_some() {
+                    // Hidden windows are not sent compositor redraw events.
+                    _el.set_control_flow(winit::event_loop::ControlFlow::Poll);
+                    self.redraw(_el);
+                } else {
+                    g.window.request_redraw();
+                }
             }
         }
     }

@@ -6,6 +6,8 @@ import io
 import json
 import os
 import socket
+import shutil
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
@@ -174,6 +176,155 @@ class Performance(unittest.TestCase):
         self.assertEqual(json.loads(content[0]["text"])["revision"], "test-3")
         with self.assertRaisesRegex(ValueError, "arguments"):
             self.call("earth_apply", actor="spoof", request="r", changes={"hour": 8}, revision="s")
+
+    def test_watch_preview_and_disconnect_share_one_session(self):
+        with self.assertRaisesRegex(ValueError, "arguments"):
+            self.call("earth_watch", actor="spoof", sources={"shaders": ["look_sky.wgsl"]})
+        with self.assertRaisesRegex(ValueError, "generation"):
+            self.call("earth_preview_frame", generation=-1)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(self.home / "game.sock"))
+            server.listen(3)
+            server.settimeout(4)
+
+            def host():
+                commands = []
+                for _ in range(3):
+                    with server.accept()[0] as conn, conn.makefile("rb") as stream:
+                        cmd = json.loads(stream.readline())
+                        commands.append(cmd)
+                        image = b"\x89PNG\r\n\x1a\n" if cmd["action"] == "preview_frame" else b""
+                        header = dict(result={"generation": 3}, png_bytes=len(image))
+                        conn.sendall(json.dumps(header).encode() + b"\n" + image)
+                return commands
+
+            sources = dict(shaders=["look_sky.wgsl"], models=[dict(albedo="tmp/a.png")])
+            commands = [("earth_watch", dict(sources=sources)), ("earth_preview_frame", dict(generation=3))]
+            lines = [json.dumps(dict(jsonrpc="2.0", method="tools/call", id=i,
+                                     params=dict(name=name, arguments=args))) for i, (name, args) in enumerate(commands)]
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                work = pool.submit(host)
+                proc = subprocess.run(self.cli, input="\n".join(lines)+"\n", cwd=TOOLS.parent, text=True,
+                                      stdout=subprocess.PIPE, check=True, timeout=10)
+                watch, frame, stop = work.result(timeout=5)
+        replies = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
+        self.assertEqual(replies[1]["content"][1]["mimeType"], "image/png")
+        self.assertEqual(watch["sources"], sources)
+        self.assertEqual(Path(watch["worktree"]), TOOLS.parent.parent)
+        self.assertEqual(frame["generation"], 3)
+        self.assertEqual([c["action"] for c in (watch, frame, stop)], ["watch", "preview_frame", "unwatch"])
+        self.assertEqual({c["op"] for c in (watch, frame, stop)}, {"reload"})
+        self.assertEqual({c["actor"] for c in (watch, frame, stop)}, {watch["actor"]})
+
+    def test_glb_inventory_needs_no_game_and_cannot_escape_checkout(self):
+        import verify_earth_reload
+        (self.home / "tmp").mkdir()
+        path = self.home / "tmp/model.glb"
+        path.write_bytes(verify_earth_reload.glb(1.0))
+        (path.parent / "link.glb").symlink_to(path)
+        with patch.object(mcp.game, "worktree", return_value=str(self.home)):
+            r = self.call("earth_benchmark_inventory", file="tmp/model.glb")
+            self.assertEqual((r["vertices"], r["triangles"], r["primitive_draws"]), (4, 2, 1))
+            self.assertEqual(r["preview_geometry_bytes"], 4*48+2*12)
+            self.assertFalse(r["gpu_measured"])
+            path.write_bytes(b"broken")
+            for name in ("tmp/model.glb", "tmp/../tmp/model.glb", "tmp/link.glb", str(path), "tmp/a.blend"):
+                with self.assertRaises(ValueError):
+                    self.call("earth_benchmark_inventory", file=name)
+
+    def test_preview_benchmark_rejects_ambiguous_or_unbounded_inputs(self):
+        for tool, args in (("stress", {"copies":True}), ("stress", {"copies":1001}),
+                           ("asset", {"pairs":7}), ("asset", {"model":32}),
+                           ("selection", {"models":[1,1]}), ("selection", {"models":[]}),
+                           ("selection", {"models":[True]}), ("selection", {"models":[-1]}),
+                           ("shader", {"actor":"foreign"}), ("status", {"wait_ms":99999})):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.call("earth_benchmark_" + tool, **args)
+
+    def test_preview_benchmark_transport_and_ownership(self):
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(self.home / "game.sock"))
+            server.listen(3)
+            server.settimeout(5)
+
+            def host():
+                commands = []
+                for state in ("running", "ready"):
+                    with server.accept()[0] as conn, conn.makefile("rb") as stream:
+                        commands.append(json.loads(stream.readline()))
+                        result = dict(job=13, generation=2, state=state)
+                        conn.sendall(json.dumps(dict(result=result, png_bytes=0)).encode()+b"\n")
+                return commands
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                work = pool.submit(host)
+                result = self.call("earth_benchmark_selection", generation=2, models=[1,2], pairs=6, wait_ms=500)
+                commands = work.result(timeout=5)
+        self.assertEqual(result["state"], "ready")
+        self.assertEqual(commands, [dict(op="benchmark", actor="alice", action="selection",
+                                         options=dict(generation=2, models=[1,2], pairs=6)),
+                                    dict(op="benchmark", actor="alice", action="status", options={})])
+
+    def test_preview_benchmark_wait_never_returns_a_replacement(self):
+        with patch.object(mcp.game, "request", side_effect=[
+                dict(state="running", job=3, generation=9), dict(state="ready", job=4, generation=10)]):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.call("earth_benchmark_asset", wait_ms=300)
+
+    def test_recorder_controls_are_bound_to_the_adapter(self):
+        for args in (dict(actor="bob"), dict(path="out.mp4"), dict(source="desktop"), dict(mode="bad"),
+                     dict(seconds=0), dict(seconds=True), dict(seconds=31), dict(generation=-1)):
+            with self.assertRaises(ValueError):
+                self.call("earth_record_start", **args)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(self.home / "game.sock"))
+            server.listen(3)
+            server.settimeout(5)
+            def host():
+                commands = []
+                for state in ("queued", "recording", "cancelled"):
+                    with server.accept()[0] as conn, conn.makefile("rb") as stream:
+                        commands.append(json.loads(stream.readline()))
+                        conn.sendall(json.dumps(dict(result=dict(state=state), png_bytes=0)).encode()+b"\n")
+                return commands
+            lines = [json.dumps(dict(jsonrpc="2.0", method="tools/call", id=i,
+                                    params=dict(name=tool, arguments=args)))
+                     for i, (tool, args) in enumerate([("earth_record_start", dict(mode="step", seconds=2, generation=3)),
+                                                       ("earth_record_status", {})])]
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                work = pool.submit(host)
+                subprocess.run(self.cli, input="\n".join(lines)+"\n", text=True, capture_output=True, check=True, timeout=8)
+                commands = work.result(timeout=6)
+            self.assertEqual([c["action"] for c in commands], ["start","status","cancel"])
+            self.assertEqual({c["op"] for c in commands}, {"record"})
+            self.assertEqual(len({c["actor"] for c in commands}), 1)
+            self.assertEqual(commands[0]["generation"], 3)
+
+    def test_record_frame_rejects_missing_clips_indices_and_foreign_paths(self):
+        for status in (dict(state="encoding"), dict(state="ready",frames=1),
+                       dict(state="ready",frames=3,path=str(self.home/"outside.mp4"),id="outside")):
+            with patch.object(mcp.game, "request", return_value=status), self.assertRaises(ValueError):
+                self.call("earth_record_frame",index=1)
+
+    @unittest.skipUnless(shutil.which(mcp.game.ffmpeg()), "local FFmpeg required for MP4 decoding")
+    def test_record_frame_returns_the_requested_mp4_frame(self):
+        dest = self.home / "recordings" / "test.mp4"
+        dest.parent.mkdir()
+        subprocess.run([mcp.game.ffmpeg(), "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                        "-video_size", "64x32", "-framerate", "60", "-i", "pipe:0", "-c:v", "mpeg4", str(dest)],
+                       input=b"\xff\x00\x00"*2048+b"\x00\x00\xff"*2048, check=True, timeout=10)
+        clip = dict(state="ready", path=str(dest), frames=2, id="test")
+        from verify_earth_reload import first_pixel
+        with patch.object(mcp.game, "request", side_effect=lambda *args:clip.copy()):
+            for i, channel in [(0,0),(1,2)]:
+                reply = mcp.dispatch(self.db, self.home, "alice", dict(method="tools/call",
+                    params={"name":"earth_record_frame","arguments":{"index":i}}))["result"]
+                self.assertFalse(reply["isError"], reply["content"][0])
+                image = reply["content"][1]
+                self.assertEqual(image["mimeType"],"image/png")
+                frame = self.home / "frame.png"
+                frame.write_bytes(base64.b64decode(image["data"],validate=True))
+                self.assertGreater(first_pixel(frame)[channel],220)
 
     def test_thirty_independent_mcp_sessions(self):
         signature = self.register()
