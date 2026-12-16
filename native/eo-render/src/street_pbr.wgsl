@@ -1183,14 +1183,7 @@ fn sp_gutter(s: ptr<function, Surface>, world: vec3<f32>, kd: f32, tint: vec3<f3
             sp_lean(s, -g * cut * 0.35);
         }
     }
-    var retained = dip * (1.0 - lid);
-    if (SF_PUDDLE_SHORE && cc0_inlet_flow.z > 0.0) {
-        retained *= 1.0 - cc0_inlet_flow.z;
-        let film = flow * (1.0 - cc0_p_grate_slot) * wx_keep(ST_GUTTER_WIDTH, fw);
-        sp_lean(s, cc0_inlet_flow.xy * (0.08 * film));
-        rough = mix(rough, min(rough, 0.24), film * cc0_inlet_flow.z);
-    }
-    sp_wet_relief(&a, &rough, world.xz, retained, fw, SP_CONCRETE_WET_DARKEN);
+    sp_wet_relief(&a, &rough, world.xz, dip * (1.0 - lid), fw, SP_CONCRETE_WET_DARKEN);
     if (SF_PHOTO_TONEMAP && lid > 0.0) {
         // Keep cast-iron storm-drain grates & lids laid in the gutter pan intact instead of
         // painting pale concrete gutter wash over the back half of the drain opening.
