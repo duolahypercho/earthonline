@@ -314,7 +314,8 @@ pub fn pack_bus_sign(route: &str, long: &str, headsigns: [&str; 2]) -> [u32; 20]
     w
 }
 
-/// `--car-rt-maps` (with `--car-rt`; off by default, in every tier and the play look):
+/// `--car-rt-maps` (needs `--car-rt`; the maps are off by default, in every tier and in the
+/// play look, which turns `--car-rt` itself on with `--no-car-rt-maps`, play.rs):
 /// the near cars' paint reads its reflection from each car's own traced environment map
 /// (agents_car_rt.rs, agents_rt_probe.wgsl, agents_rt_maps.wgsl) instead of `--car-rt`'s
 /// mirror ray per pixel; glass and bare metal trace one ray per pixel as `--car-rt`'s do.
