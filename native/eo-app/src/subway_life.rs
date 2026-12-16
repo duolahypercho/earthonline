@@ -44,6 +44,7 @@
 //!      smoothly plays `StandUp` (`0.65 s`) stepping clear when `W` is pressed
 //!      again (after a `0.25 s` debounce).
 
+pub(crate) mod destinations;
 use anyhow::{Context, Result};
 use eo_agents::library::Library;
 use eo_agents::motion::Family;
@@ -158,6 +159,30 @@ pub fn init_capture_layout(elevation: &ElevationGrid) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct GateSample {
+    pos: DVec3,
+    tap: Option<f32>,
+}
+
+fn gate_sample(slot: &eo_agents::feed::WalkerSlot) -> Option<GateSample> {
+    let action = slot.action?;
+    action.moving.is_none().then_some(GateSample {
+        pos: DVec3::from_array(slot.feet.map(f64::from)),
+        tap: (action.pose==eo_sim::activities::Pose::Tap).then_some(action.phase),
+    })
+}
+
+fn gate_traffic<'a>(roster: &'a SubwayRoster, time: f64, live: Option<&'a [GateSample]>)
+    -> impl Iterator<Item=GateSample> + 'a {
+    live.into_iter().flatten().copied().chain(
+        roster.routes.iter().take(if live.is_none() {roster.routes.len()} else {0})
+            .filter(|r| r.role == CommuterRole::ConcourseFaregate).map(move |route| {
+                let s=route.sample(time);
+                GateSample {pos:s.pos, tap:(s.pose==SubwayPose::FaregateTap).then_some(s.transition_progress.unwrap_or(0.))}
+            }))
+}
+
 /// Upload dynamic hero faregate door-leaf angles & emerald Clipper tap-confirmation beacon pulses
 /// matching the commuter roster at a still's `agent_sim_time_s` or a clip's
 /// `rail_time_s` plus elapsed time. Passing `None` resets the gates.
@@ -167,6 +192,7 @@ pub fn sync_capture_faregates(
     leaves: &[DoorLeaf],
     beacons: &[GateBeacon],
     sim_time_s: Option<f64>,
+    walkers: Option<&[eo_agents::feed::WalkerSlot]>,
 ) {
     if leaves.is_empty() && beacons.is_empty() {
         return;
@@ -181,11 +207,8 @@ pub fn sync_capture_faregates(
     let mut gate_beacon: HashMap<&str, f32> = HashMap::new();
     if let (Some(t), Some(roster)) = (sim_time_s, &roster_opt) {
         let conc_y = roster.concourse.level_y;
-        for route in &roster.routes {
-            if route.role != CommuterRole::ConcourseFaregate {
-                continue;
-            }
-            let s = route.sample(t);
+        let live = walkers.map(|slots| slots.iter().filter_map(gate_sample).collect::<Vec<_>>());
+        for s in gate_traffic(roster, t, live.as_deref()) {
             if (s.pos.y - conc_y).abs() > 1.2 {
                 continue;
             }
@@ -193,8 +216,7 @@ pub fn sync_capture_faregates(
                 for g in &fl.gates {
                     let d = (s.pos.x - g.center[0]).hypot(s.pos.z - g.center[1]);
                     if d <= GATE_NPC_TRIGGER_M {
-                        if s.pose == SubwayPose::FaregateTap {
-                            let prog = s.transition_progress.unwrap_or(0.0);
+                        if let Some(prog) = s.tap {
                             if prog >= 0.35 {
                                 let open = ((prog - 0.35) / 0.35).clamp(0.0, 1.0);
                                 gate_open
@@ -987,6 +1009,7 @@ struct CommuterRoute {
     avatar_slot: usize,
     is_agent: bool,
     phase_offset_s: f64,
+    yielding: bool,
     segments: Vec<Segment>,
     total_s: f64,
     anchor_wall: Option<([f64; 2], [f64; 2])>,
@@ -1011,6 +1034,7 @@ impl CommuterRoute {
             avatar_slot,
             is_agent,
             phase_offset_s: phase_frac.rem_euclid(1.0) * total_s,
+            yielding: false,
             segments,
             total_s,
             anchor_wall: None,
@@ -1424,6 +1448,22 @@ fn emit_commuter_phone(lib: &Library, person: &GpuAgent, pose: SubwayPose) -> Op
 }
 
 impl SubwayRoster {
+    // Pause the actual route clock on approach. Resuming never seeks forward
+    // to the position a commuter would have reached behind the player.
+    fn yield_to_player(&mut self, feet: DVec3, time: f64, dt: f64) {
+        for route in &mut self.routes {
+            let s = route.sample(time);
+            let d = feet - s.pos;
+            route.yielding = false;
+            if s.speed_mps <= 0.1 || d.y.abs() > 0.65 || d.x.hypot(d.z) > 1.15 { continue; }
+            let step = route.sample(time + dt).pos - s.pos;
+            if d.x * step.x + d.z * step.z > 0.0 {
+                route.phase_offset_s = (route.phase_offset_s - dt).rem_euclid(route.total_s);
+                route.yielding = true;
+            }
+        }
+    }
+
     pub fn commuter_count(&self) -> usize {
         self.routes.len()
     }
@@ -1445,7 +1485,11 @@ impl SubwayRoster {
         out.reserve(self.routes.len() + 12);
 
         for (index, route) in self.routes.iter().enumerate() {
-            let s = route.sample(time_s);
+            let mut s = route.sample(time_s);
+            if route.yielding {
+                s.pose = SubwayPose::Wait;
+                s.speed_mps = 0.;
+            }
             let pool = if route.is_agent { &agents } else { &commuters };
             let (pool_idx, model_id) = pool[route.avatar_slot % pool.len()];
             let scale = npc_adult_scale(lib, pool_idx, route.avatar_slot);
@@ -1702,6 +1746,7 @@ fn build_well_routes(
     levels: &BTreeMap<i32, LevelGeo>,
     esc_speed: f64,
     next_slot: &mut usize,
+    all_entrances: bool,
 ) -> Vec<CommuterRoute> {
     if built.wells.is_empty() {
         return Vec::new();
@@ -1743,6 +1788,7 @@ fn build_well_routes(
         }
     }
 
+    if all_entrances { chosen = (0..built.wells.len()).collect(); }
     let conc_y = built.level_y.get(&-1).copied().unwrap_or(built.wells[0].floor_y);
     let mut routes = Vec::new();
     for (wi, &well_idx) in chosen.iter().enumerate() {
@@ -2990,7 +3036,7 @@ pub fn build_roster_from_station(
     let mut next_slot = 0usize;
     let mut routes = Vec::with_capacity(42);
     routes.extend(build_concourse_and_agent_routes(built, &levels, &concourse, &mut next_slot));
-    routes.extend(build_well_routes(built, &levels, esc_speed, &mut next_slot));
+    routes.extend(build_well_routes(built, &levels, esc_speed, &mut next_slot, false));
     routes.extend(build_interior_connector_routes(built, &levels, &conveyors, esc_speed, &mut next_slot));
     routes.extend(build_platform_routes(built, &levels, &concourse, &lift_cores, &mut next_slot));
 
@@ -3510,6 +3556,7 @@ struct WellSoffit {
 /// automatic walk-up ticketed faregates, smooth Hold-W/S bench sitting, Rapier door
 /// colliders, vertex-animated polycarbonate door leaves, and HUD prompts.
 pub struct SubwayLife {
+    live: Option<Vec<GateSample>>,
     roster: SubwayRoster,
     wells: Vec<WellSoffit>,
     gates: Vec<GateRuntime>,
@@ -3637,6 +3684,7 @@ impl SubwayLife {
             wells: Vec::new(),
             gates,
             sim_clock_s: 0.0,
+            live: None,
             has_clipper_card: false,
             clipper_balance_cents: 0,
             has_clipper_ticket: false,
@@ -3797,6 +3845,24 @@ impl SubwayLife {
         out
     }
 
+    pub fn set_walkers(&mut self, slots: Option<&[eo_agents::feed::WalkerSlot]>) {
+        if let Some(slots) = slots {
+            let live = self.live.get_or_insert_with(Vec::new);
+            live.clear();
+            live.extend(slots.iter().filter_map(gate_sample));
+        } else {
+            self.live = None;
+        }
+    }
+
+    pub fn yield_to_player(&mut self, feet: DVec3, dt: f64) {
+        if self.is_near([feet.x, feet.z]) {
+            self.roster.yield_to_player(feet, self.sim_clock_s, dt);
+        } else {
+            for route in &mut self.roster.routes { route.yielding = false; }
+        }
+    }
+
     /// Step commuters, evaluate automatic walk-up faregates & Clipper TVM / Agent Booth
     /// prompts, update Rapier door colliders, and return changed faregate leaf vertex uploads.
     pub fn step(
@@ -3843,19 +3909,14 @@ impl SubwayLife {
         //    and keep the doors cleanly open as they step through the lane!
         let conc_y = self.roster.concourse.level_y;
         if player_near_station {
-            for route in &self.roster.routes {
-                if route.role != CommuterRole::ConcourseFaregate {
-                    continue;
-                }
-                let s = route.sample(self.sim_clock_s);
+            for s in gate_traffic(&self.roster, self.sim_clock_s, self.live.as_deref()) {
                 if (s.pos.y - conc_y).abs() > 1.2 {
                     continue;
                 }
                 for g in &mut self.gates {
                     let d = (s.pos.x - g.layout.center[0]).hypot(s.pos.z - g.layout.center[1]);
                     if d <= GATE_NPC_TRIGGER_M {
-                        if s.pose == SubwayPose::FaregateTap {
-                            let prog = s.transition_progress.unwrap_or(0.0);
+                        if let Some(prog) = s.tap {
                             if prog >= 0.35 {
                                 g.npc_open_timer = g.npc_open_timer.max(GATE_NPC_OPEN_S);
                                 g.beacon_timer = g.beacon_timer.max(0.75);
@@ -4371,6 +4432,21 @@ mod tests {
             }
             assert!(n >= 2, "only {n} usable waiting places at level {level}");
         }
+    }
+
+    #[test]
+    fn daily_walk_station_commuter_yields_and_resumes_on_the_same_floor() {
+        let mut roster = build_embarcadero_roster(&|_, _| 0.).unwrap();
+        let i = roster.routes.iter().position(|r| r.sample(0.).speed_mps > 0.1).unwrap();
+        let a = roster.routes[i].sample(0.).pos;
+        let b = roster.routes[i].sample(0.04).pos;
+        let feet = a + (b - a).normalize() * 0.8;
+        for k in 0..50 {
+            roster.yield_to_player(feet, k as f64 * 0.04, 0.04);
+        }
+        assert!(roster.routes[i].sample(2.).pos.distance(a) < 1e-6);
+        roster.yield_to_player(feet + DVec3::Y * 4., 2., 0.04);
+        assert!(roster.routes[i].sample(2.04).pos.distance(b) < 1e-6);
     }
 
     #[test]

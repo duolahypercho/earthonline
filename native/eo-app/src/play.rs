@@ -437,10 +437,11 @@ fn local_drive_enabled() -> bool {
 
 /// The hook main.rs calls for interactive play and play benchmarks.
 pub fn intercept(process_start: Instant) -> Option<Result<()>> {
-    let raw = startup_args(std::env::args().skip(1).collect(), local_drive_enabled);
+    let mut raw = startup_args(std::env::args().skip(1).collect(), local_drive_enabled);
     if !raw.iter().any(|a| a == "--play") {
         return None;
     }
+    apply_population_default(&mut raw);
     Some(parse_full(&raw).and_then(|(mut args, opts, globals)| {
         let settings_apply = !opts.bench && !raw.iter().any(|a| a == "--no-settings-apply");
         eo_render::lawn_blades::sward::set_lawn_mix_from_args(&raw);
@@ -453,6 +454,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
         eo_street::options::set_real_switchbacks_from_args(&raw);
         globals.apply();
+        if args.npc.daily {eo_render::agents::set_npc_fade(true);}
         eo_water::tide::set_on(opts.real_tide);
         eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);
         if settings_apply {
@@ -646,6 +648,28 @@ fn base_args() -> Args {
 }
 
 /// Whether `on` is active in `raw`: the last occurrence of `on` or `off` wins; neither uses `default`.
+/// Population policy belongs to the game launch, independently of graphics
+/// tiers. Keep the plain timing harness on its reference settings. A play
+/// look benchmark uses the same people as a player or a camera capture.
+pub(crate) fn apply_population_default(raw: &mut Vec<String>) {
+    if raw.iter().any(|s| matches!(s.as_str(), "--npc-daily" | "--no-npc-daily"))
+        || (raw.iter().any(|s| s == "--bench") && !raw.iter().any(|s| s == "--play-look"))
+    {
+        return;
+    }
+    raw.insert(0, "--npc-daily".into());
+}
+
+pub(crate) fn daily_life_options(raw: &[String], a: &mut Args) {
+    a.npc.daily = flag_default(raw, "--npc-daily", "--no-npc-daily", false);
+    if !a.npc.daily { return; }
+    let enabled = flag_default(raw, "--npc-life", "--no-npc-life", true);
+    (a.npc.routines, a.npc.vehicles, a.npc.social, a.npc.props) = (enabled, enabled, enabled, enabled);
+    a.water_life = flag_default(raw, "--water-life", "--no-water-life", enabled);
+    a.vehicle_occupants = flag_default(raw, "--vehicle-occupants", "--no-vehicle-occupants", true);
+    a.vehicle_entry = flag_default(raw, "--vehicle-entry", "--no-vehicle-entry", true);
+}
+
 fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
     raw.iter().rev().find(|a| *a == on || *a == off).map_or(default, |a| a == on)
 }
@@ -694,7 +718,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     let interactive_play = raw.iter().any(|s| s == "--play") && !raw.iter().any(|s| s == "--bench");
     // The play look: interactive play always, `--play --bench` only when `--play-look` asks
     // (so the walk/drive bench can time the frame the player sees).
-    let look_defaults = interactive_play || raw.iter().any(|s| s == "--play-look");
+    let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
+        || raw.iter().any(|s| s == "--play-look");
     let mut o = PlayOpts { walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, real_time_clock: true };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
@@ -721,7 +746,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
         let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
         match s.as_str() {
-            "--play" | "--play-look" | "--ui" | "--no-settings-apply" => {}
+            "--play" | "--play-look" | "--no-play-look" | "--ui" | "--no-settings-apply" => {}
             "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
             "--vehicle" => o.vehicle.model = match val()?.as_str() {
                 "local-coupe" => VehicleModel::LocalCoupe,
@@ -759,6 +784,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-dog-physics" => o.dog_physics = false,
             // (`--npc-interact`; off by default) bumps, shoves and car theft; with the pedestrian
             // physics (a later `--no-pedestrian-physics` still wins).
+            "--npc-daily" | "--no-npc-daily" => {}
             "--npc-interact" => {
                 o.npc_interact = true;
                 o.pedestrian_physics = true;
@@ -1622,6 +1648,11 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         anyhow::ensure!(o.bench || a.agents && o.render, "--ride-bicycle needs the agent renderer in interactive play");
         anyhow::ensure!(o.dive.is_none() && !o.gate_drive && !o.boat_drive && o.physics_location.is_none(),
             "--ride-bicycle starts beside the bicycle on land");
+    }
+    daily_life_options(raw, &mut a);
+    if a.npc.daily {
+        o.npc_interact = flag_default(raw, "--npc-interact", "--no-npc-interact", true);
+        o.pedestrian_physics = flag_default(raw, "--pedestrian-physics", "--no-pedestrian-physics", o.npc_interact);
     }
     a.boat_interiors |= a.vehicle_entry && !raw.iter().any(|s| s == "--no-boat-interiors");
     a.test_character = test_character.selection(a.agents)?;
@@ -4701,6 +4732,9 @@ mod window {
                             }
                             KeyCode::Digit1 => {
                                 g.visual.set_emote(Emote::Wave);
+                                if self.npc_interact {
+                                    g.agents.wave_at(self.player.position(&self.cw),self.player.yaw);
+                                }
                                 return;
                             }
                             KeyCode::Digit2 => {
@@ -5017,6 +5051,7 @@ mod window {
                         && !lift_active
                         && !self.clipper_kiosk_open
                         && subway.bench_sit_phase() == crate::subway_life::BenchSitPhase::Standing;
+                    subway.set_walkers(self.gfx.as_ref().and_then(|g| g.agents.daily_walkers()));
                     let step = subway.step(dt, feet, can_interact, interact && can_interact, &mut self.cw);
                     if step.consumed_interact {
                         interact = false;
@@ -5351,7 +5386,7 @@ mod window {
             g.agents.set_traffic_obstacle(&self.player, &self.cw);
             let direction = cam.forward();
             g.agents.driver_eye = Some(cam.eye);
-            if let Some(subway) = &self.subway_life {
+            if g.agents.daily_walkers().is_none() && let Some(subway) = &self.subway_life {
                 let focus_xz = if fly_on { [cam.eye.x as f64, cam.eye.z as f64] } else { [pos.x, pos.z] };
                 let extra = match g.agents.lib.as_deref() {
                     Some(lib) => subway.commuter_agents(lib, focus_xz),
@@ -8856,6 +8891,53 @@ mod play_defaults_tests {
             assert!(!f.subway && !f.subway_art, "{line:?} leaves the literal subway switches unset");
         }
         assert!(!eo_landmarks::features::subway() && !eo_landmarks::features::subway_art());
+    }
+
+    #[test]
+    fn daily_walk_launch_defaults_and_overrides() {
+        for flags in [&["--play"][..], &["--play", "--embarcadero"], &["--play", "--no-play-look"],
+                      &["--play", "--quality", "hyper"], &["--play", "--bench", "--play-look"]] {
+            let mut args = startup_args(raw(flags), || false);
+            apply_population_default(&mut args);
+            let (a, o, _) = parse_full(&args).unwrap();
+            assert!(a.npc.daily && a.npc.any_sim() && a.npc.social && a.npc.vehicles && a.water_life);
+            assert!(a.vehicle_occupants && a.vehicle_entry && o.npc_interact && o.pedestrian_physics);
+        }
+        for flags in [&[][..], &["--play-look"], &["--bench", "--play-look"]] {
+            let mut args = raw(flags);
+            apply_population_default(&mut args);
+            let a = crate::parse_args_from(&args).unwrap();
+            assert!(a.npc.daily && a.npc.any_sim() && a.vehicle_occupants && a.water_life);
+        }
+        let mut online = raw(&["--connect", "local"]);
+        apply_population_default(&mut online);
+        let connected = crate::net::parse_args_for_test(&online).unwrap();
+        assert!(connected.npc.daily && connected.water_life && connected.vehicle_occupants);
+        assert!(!connected.vehicle_entry);
+        let mut disabled = raw(&["--play", "--no-water-life", "--no-vehicle-occupants"]);
+        apply_population_default(&mut disabled);
+        let (a, _, _) = parse_full(&disabled).unwrap();
+        assert!(a.npc.daily && !a.water_life && !a.vehicle_occupants);
+        for flags in [&["--play", "--no-npc-daily"][..], &["--play", "--bench"]] {
+            let mut args = raw(flags);
+            apply_population_default(&mut args);
+            let (a, o, _) = parse_full(&args).unwrap();
+            assert!(!a.npc.daily && !a.npc.any_sim() && !o.npc_interact);
+        }
+    }
+
+    #[test]
+    fn daily_walk_enables_interactions_without_changing_other_presets() {
+        let args = |flags:&[&str]| parse_full(&flags.iter().map(|s|s.to_string()).collect::<Vec<_>>()).unwrap();
+        let (a,o,_) = args(&["--play","--npc-daily"]);
+        assert!(a.npc.daily && a.npc.routines && a.npc.social && a.npc.vehicles && a.vehicle_occupants);
+        assert!(a.vehicle_entry && o.npc_interact && o.pedestrian_physics);
+        let (off,_,_) = args(&["--play","--npc-daily","--no-npc-daily"]);
+        let (base,_,_) = args(&["--play"]);
+        assert!(!off.npc.daily);
+        assert_eq!(off.npc.mask(),base.npc.mask());
+        let (a,o,_) = args(&["--play","--npc-daily","--no-npc-interact","--no-vehicle-occupants"]);
+        assert!(!o.npc_interact && !a.vehicle_occupants);
     }
 
     #[test]

@@ -128,6 +128,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     if !raw.iter().any(|a| a == "--connect") {
         return None;
     }
+    let mut raw = raw;
+    crate::play::apply_population_default(&mut raw);
     Some(parse(&raw).and_then(|(args, o)| {
         if let Some(v) = o.people_gait {
             eo_agents::motion::set_realistic_gait(v);
@@ -374,7 +376,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-name-tags" => o.presence.tags = false,
             "--no-player-contact" => o.presence.contact = false,
             "--traffic-contact" | "--no-traffic-contact" => {} // read when starting the embedded server
-            // (`--npc-life`) accepted, no effect: the server runs the simulation, and it has no residents yet.
+            "--npc-daily" | "--no-npc-daily" | "--vehicle-occupants" | "--no-vehicle-occupants" => {}
             "--npc-life" | "--no-npc-life" | "--npc-dogs" | "--no-npc-dogs" | "--dog-physics" | "--no-dog-physics" => {}
             // (`--pigeons`, `--crows`) accepted, no effect online: the server runs the simulation, and it has no flocks yet.
             "--pigeons" | "--no-pigeons" | "--crows" | "--no-crows" | "--animal-sounds" | "--no-animal-sounds" => {}
@@ -706,6 +708,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         no_human_cache: a.npc.no_human_cache,
         ..crate::quality::NpcLifeOptions::OFF
     };
+    crate::play::daily_life_options(raw, &mut a);
+    // Vehicle authority remains on the server.
+    a.vehicle_entry = false;
     a.player_dna = None;
     crate::apply_cove_look(&mut a, raw);
     crate::apply_natural_grass(&mut a, raw);
@@ -1341,6 +1346,7 @@ impl NetSession {
             self.remote.retain(|k, _| live.contains(k));
             self.bodies.retain(|k, _| live.contains(k));
         }
+        agents.set_remote_viewer(self.pred.as_ref().map(|_| me.to_array()));
         agents.remote = Some(self.frame.clone());
         agents.remap_people.clear();
         if let (true, Some(lib)) = (self.presence.bodies, lib.as_ref()) {

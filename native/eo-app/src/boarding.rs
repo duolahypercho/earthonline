@@ -10,6 +10,7 @@ const CAR_EXIT_SECONDS: f64 = 2.0;
 
 #[derive(Clone, Copy)]
 pub struct Frame {
+    pub driver: Option<DriverFrame>,
     pub position: DVec3,
     pub orientation: DQuat,
     pub posture: Option<Posture>,
@@ -43,7 +44,22 @@ impl Climb {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct DriverFrame {
+    pub body: eo_agents::GpuAgent,
+    pub posture: Posture,
+}
+
+#[derive(Clone, Copy)]
+struct Removal {
+    body: eo_agents::GpuAgent,
+    landing: DVec3,
+}
+
+const CLEAR_DOOR_S: f64 = 1.65;
+
 pub struct Transfer {
+    driver: Option<Removal>,
     target: Target,
     started: u64,
     duration: f64,
@@ -116,7 +132,7 @@ pub fn pilot(player: &Player, world: &CollisionWorld) -> Option<Frame> {
     let boat = h.deck_boat(&world.physics, i)?;
     let local = h.interior(i).and_then(|d| d.helm);
     let (position, posture) = pilot_position(&boat, local.unwrap_or(DVec3::Y * boat.hull.freeboard()), local.is_some());
-    Some(Frame { position, orientation: boat.rotation, posture: Some(posture), walk_metres: 0.0, walk_speed: 0.0, door: None })
+    Some(Frame { driver: None, position, orientation: boat.rotation, posture: Some(posture), walk_metres: 0.0, walk_speed: 0.0, door: None })
 }
 
 impl Transfer {
@@ -156,7 +172,7 @@ impl Transfer {
             let pace = if leaving { 1.0 } else { 0.85 };
             let duration = (underway + if jet { 0.9 } else { 0.3 }) * pace;
             let travel_time = if taking_helm { underway * pace } else { duration };
-            return Some(Self { target: Target::Boat { index, action, start_on_deck, start, climb, travel_time, jet }, started, duration, yaw });
+            return Some(Self { driver: None, target: Target::Boat { index, action, start_on_deck, start, climb, travel_time, jet }, started, duration, yaw });
         }
         let (index, entering) = match player.mode {
             Mode::OnFoot if player.lift.is_none() && player.aboard_boat(world).is_none() => (player.nearby_vehicle(world)?, true),
@@ -187,15 +203,31 @@ impl Transfer {
         let length: f64 = route.windows(2).map(|p| p[0].distance(p[1])).sum();
         let target = Target::Car { index, entering, seat, seat_height: cabin.seat[1], station, side, route, length };
         let action_time = if entering { CAR_ENTRY_SECONDS } else { CAR_EXIT_SECONDS };
-        Some(Self { target, started, duration: length / WALK_MPS + action_time, yaw })
+        Some(Self { driver: None, target, started, duration: length / WALK_MPS + action_time, yaw })
     }
+
+    /// Check both standing positions before the car changes hands. The player
+    /// steps back from the door while the driver gets both feet on the ground.
+    pub fn with_driver(mut self, body: eo_agents::GpuAgent, player: &Player, world: &CollisionWorld) -> Option<Self> {
+        let Target::Car {index, entering:true, station, side, ..} = self.target else {return None};
+        let rotation = player.vehicles[index].pose(world).1;
+        let landing = [-1.05, 1.05].into_iter().find_map(|along| {
+            let at = station + rotation * DVec3::new(side * 0.20, 0., along);
+            player.vehicle_footing(world,index,at).filter(|&feet| clear_walk(world,station,feet))
+        })?;
+        self.driver = Some(Removal {body, landing});
+        self.duration += CLEAR_DOOR_S;
+        Some(self)
+    }
+
+    pub fn driver_landing(&self) -> Option<DVec3> { self.driver.map(|d| d.landing) }
 
     pub fn expired(&self, player: &Player) -> bool { self.elapsed(player) >= self.duration }
     fn elapsed(&self, player: &Player) -> f64 { (player.ticks - self.started) as f64 * eo_player::tuning::FIXED_STEP_S }
 
     pub fn frame(&self, player: &Player, world: &CollisionWorld) -> Option<Frame> {
         let time = self.elapsed(player).min(self.duration);
-        let mut frame = Frame { position: DVec3::ZERO, orientation: DQuat::from_rotation_y(self.yaw),
+        let mut frame = Frame { driver: None, position: DVec3::ZERO, orientation: DQuat::from_rotation_y(self.yaw),
             posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None };
         match &self.target {
             Target::Car { index, entering, seat, seat_height, station, side, route, length } => {
@@ -216,8 +248,10 @@ impl Transfer {
                     frame.position = position;
                     frame.orientation = approach_facing(time, length - frame.walk_metres, direction);
                 } else {
-                    let t = ((time - walk_time) / (self.duration - walk_time)).clamp(0.0, 1.0) as f32;
-                    let phase = if *entering { t } else { 1.0 - t };
+                    let extra = if self.driver.is_some() { CLEAR_DOOR_S } else { 0.0 };
+                    let t = ((time - walk_time - extra) / (self.duration - walk_time - extra)).clamp(0.0, 1.0) as f32;
+                    // The door stays open between the two people.
+                    let phase = if self.driver.is_some() { 0.32 + 0.68 * t } else if *entering { t } else { 1.0 - t };
                     let sit = f64::from(occupants::settling(phase));
                     frame.posture = Some(Posture::car_entry(phase, *seat_height));
                     frame.walk_speed = 0.0;
@@ -226,6 +260,32 @@ impl Transfer {
                     let last_step = route.iter().rev().nth(1).map_or(DVec3::ZERO, |p| *station - *p);
                     frame.orientation = if *entering { approach_facing(walk_time, 0.0, last_step).slerp(facing, f64::from(occupants::smooth(0.0, 0.16, t))) } else { facing };
                     frame.door = Some((*index, occupants::door_fraction(phase)));
+                }
+                if let Some(driver) = self.driver {
+                    let u = ((time-walk_time)/CLEAR_DOOR_S).clamp(0.0,1.0) as f32;
+                    let ease = |a,b| f64::from(occupants::smooth(a,b,u));
+                    if u < 1.0 {
+                        let phase = 1.0 - occupants::smooth(0.10,0.85,u);
+                        let sit = occupants::settling(phase);
+                        let mut body = driver.body;
+                        let foot = station.lerp(driver.landing, ease(0.36,0.95));
+                        let root = foot.lerp(at, f64::from(sit)) + rotation * occupants::sill_offset(sit).as_dvec3() * f64::from(body.scale);
+                        body.pos = root.as_vec3().to_array();
+                        let look = yaw_of(*station - driver.landing, self.yaw);
+                        body.rot = rotation.slerp(door_facing, 1.0-f64::from(sit))
+                            .slerp(DQuat::from_rotation_y(look),ease(0.70,1.0)).as_quat().to_array();
+                        frame.driver = Some(DriverFrame {body, posture:Posture::car_entry(phase,*seat_height)});
+                        if time >= walk_time {
+                            let reach = occupants::smooth(0.0,0.28,u);
+                            let lean = ease(0.18,0.42)*(1.0-ease(0.42,0.75));
+                            let back = ease(0.33,0.62)*(1.0-ease(0.74,1.0));
+                            frame.position = *station + rotation * DVec3::new(-side*0.15*lean,0.,0.)
+                                + (*station-driver.landing) * (back*0.42);
+                            frame.posture = Some(Posture::car_entry(0.32*reach + 0.055*lean as f32,*seat_height));
+                            frame.door = Some((*index, occupants::door_fraction(0.32*reach)));
+                            frame.orientation = door_facing;
+                        }
+                    }
                 }
             }
             Target::Boat { index, action, start_on_deck, start, climb, travel_time, jet } => {

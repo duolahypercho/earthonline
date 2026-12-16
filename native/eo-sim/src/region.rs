@@ -592,6 +592,22 @@ impl Region {
     /// the residents' social life runs), a walker bumped, a horn sounded.
     pub fn apply_command(&mut self, _net: &Network, cmd: SimCommand, time: f64) {
         match cmd {
+            SimCommand::Greet { walker_id, player_pos } => {
+                if let Some(life) = &mut self.life {
+                    let id = life.citizens.iter().find(|c| c.walker_id == walker_id).map_or(walker_id, |c| c.id);
+                    life.social.greet(id, player_pos, time);
+                }
+            }
+            SimCommand::TakeOccupied {key, player_pos, player_yaw} => {
+                let vehicle_id = if key >> 63 == 0 { key as u32 } else { ID_NONE };
+                let owner = self.life.as_ref().and_then(|life| life.citizens.iter().find(|c|
+                    c.owned_car.as_ref().is_some_and(|car| car.vehicle_id == vehicle_id)).map(|c| c.id));
+                self.apply_command(_net, SimCommand::StealVehicle {vehicle_id, player_pos, player_yaw}, time);
+                if let Some(life) = &mut self.life { life.hold_driver(key, owner); }
+            }
+            SimCommand::DriverLanded {key,feet,player_pos} => {
+                if let Some(life) = &mut self.life {life.land_driver(key,feet,player_pos);}
+            }
             SimCommand::StealVehicle { vehicle_id, player_pos, player_yaw: _ } => {
                 let ambient_witnesses: Vec<u32> = self
                     .crowd
@@ -1881,7 +1897,7 @@ impl Region {
                         ambient_inputs.push(SocialActorInput {
                             citizen_id: w.key,
                             pos: [self.crowd.x[wi], self.crowd.z[wi]],
-                            y: f64::from(deck_h),
+                            y: f64::from(deck_h) + net.walk_map.as_ref().and_then(|m|m.elevation.as_ref()).map_or(0.,|f|f([self.crowd.x[wi],self.crowd.z[wi]])),
                             yaw,
                             busy_in_vehicle: w.leg.is_some() || is_party_follower || deck_h > 1.5,
                             personality: Personality::for_citizen(w.key, self.cfg.seed_int),
@@ -2012,6 +2028,8 @@ impl Region {
                 out.vehicle_incident_fx.push(self.incident_director.vehicle_fx_bits(c.id));
             }
         }
+        out.activities.clear();
+        out.former_drivers.clear();
         out.walkers.clear();
         for (i, w) in self.crowd.walkers.iter().enumerate() {
             let mut flags = 0;
@@ -2142,6 +2160,34 @@ mod tests {
         let mut net = source.new_network();
         net.add(source.build(&crate::native::tiles_around(0.0, 0.0, 600.0)));
         net
+    }
+
+    #[test]
+    fn daily_walk_driver_returns_once_and_reacts_to_the_player() {
+        let net = passing_street();
+        let mut cfg = RegionConfig::js_pool(0,0);
+        cfg.vehicle_pool = 0;
+        cfg.npc_social = true;
+        let mut r = Region::new(&net,0,cfg,Focus {x:0.,z:0.,yaw:0.});
+        r.step(&net,0.,1./60.);
+        let key = 71;
+        let player_pos = [1.,0.,50.];
+        r.apply_command(&net,SimCommand::TakeOccupied {key,player_pos,player_yaw:0.},0.);
+        r.write_output(&net,0.);
+        assert!(r.out.former_drivers.is_empty());
+        let release = SimCommand::DriverLanded {key,feet:[2.,0.,50.],player_pos};
+        r.apply_command(&net,release,1.);
+        r.apply_command(&net,release,1.);
+        r.step(&net,1.,1./60.);
+        assert_eq!(r.out.former_drivers.len(),1);
+        let (walker, source) = r.out.former_drivers[0];
+        assert_eq!(source,key);
+        assert_eq!(r.out.walkers.iter().filter(|w| w.id == walker).count(),1);
+        let c = r.life.as_ref().unwrap().citizens.iter().find(|c| c.walker_id == walker).unwrap();
+        assert!(matches!(c.leg,crate::life::CitizenLeg::ReactingToCrime { .. }));
+        assert!((c.pos[0]-2.).hypot(c.pos[1]-50.) < 0.1);
+        r.apply_command(&net,SimCommand::BumpNpc {walker_id:walker,player_pos,impulse_speed:2.},1.);
+        assert_eq!(r.life.as_ref().unwrap().stats.player_bumps,1);
     }
 
     #[test]

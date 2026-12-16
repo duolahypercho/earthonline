@@ -35,6 +35,8 @@ pub mod import_js;
 pub mod incidents;
 pub mod life; // (`--npc-life`) persistent residents: daily routines, owned cars, social encounters
 pub mod native;
+pub mod activities;
+pub mod navigation;
 pub mod network;
 pub mod output;
 pub mod parking;

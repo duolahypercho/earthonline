@@ -650,6 +650,7 @@ impl Roster {
 
     pub(super) fn frame<'a>(&'a self, lib: &'a Library, focus: [f64; 3], time: f64) -> Frame<'a> {
         Frame {
+            anchors: None,
             roster: self,
             lib,
             focus: [focus[0] as f32, focus[1] as f32],
@@ -659,6 +660,7 @@ impl Roster {
 }
 
 pub(super) struct Frame<'a> {
+    pub(super) anchors: Option<&'a std::cell::RefCell<Vec<eo_sim::activities::Attachment>>>,
     roster: &'a Roster,
     lib: &'a Library,
     focus: [f32; 2],
@@ -726,6 +728,22 @@ impl Frame<'_> {
             _ => Wait,
         };
         let pose = POSES[action as usize];
+        if let Some(anchors) = self.anchors {
+            use eo_sim::activities::{Attachment, Pose};
+            if matches!(action,Sit | SitPhone) && !available(action) { return; }
+            let (pos,rot,speed) = if let Some((speed,_)) = step {
+                (place.pos,place.rot,speed)
+            } else if place.walk>0. {
+                let (z,yaw,speed,_) = stroll(self.time,phase,place.walk);
+                (place.pos + place.rot * Vec3::Z * z,place.rot * Quat::from_rotation_y(yaw),speed)
+            } else { (place.pos,place.rot,0.) };
+            anchors.borrow_mut().push(Attachment {
+                key: u64::from(key), feet: pos.to_array().map(f64::from), rotation: rot.to_array(),
+                lighting: place.light, speed,
+                pose: if speed>0.05 {Pose::Walk} else {crate::dolores_visitors::pose(pose)},
+            });
+            return;
+        }
         let (clip, clip_phase) = if let Some((slot, lp)) = actor.loops[action as usize] {
             // Keep breaths, hand gestures and changes of weight from
             // repeating on the exact same beat in adjacent seats.
@@ -1517,6 +1535,32 @@ mod tests {
                 assert!(draw([50000., 50000., 0.], 137.).0.is_empty());
                 assert_eq!(crossing, draw([x, z, 0.], 137.), "{name} from {dx}");
             }
+        }
+    }
+
+    #[test]
+    fn daily_walk_train_publishes_riders_once_and_never_draws_a_second_cast() {
+        let lib = library();
+        let roster = Roster::cast(&lib).unwrap();
+        let sample = |x| {
+            let seats=std::cell::RefCell::new(vec![]);
+            let mut frame=roster.frame(&lib,[0.;3],5.);
+            frame.anchors=Some(&seats);
+            let mut out=vec![];
+            let car=GpuAgent{pos:[x,-18.,2.],rot:Quat::IDENTITY.to_array(),..Default::default()};
+            frame.onboard(car,0,3,-2,0,&mut out);
+            assert!(out.is_empty());
+            seats.into_inner()
+        };
+        let first=sample(0.);
+        let moved=sample(4.);
+        assert!(first.len()>=3);
+        assert_eq!(first.len(),moved.len());
+        let mut seen=std::collections::HashSet::new();
+        for (a,b) in first.iter().zip(&moved) {
+            assert!(seen.insert(a.key));
+            assert_eq!(a.key,b.key);
+            assert!((b.feet[0]-a.feet[0]-4.).abs()<1e-5);
         }
     }
 
