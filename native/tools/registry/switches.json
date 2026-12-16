@@ -4,17 +4,17 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1278,
-  "names": 2097,
-  "kill_only": 319,
+  "features": 1279,
+  "names": 2098,
+  "kill_only": 320,
   "opt_in_only": 140,
   "both_forms": 819,
   "play_look_on": 273,
-  "refused": 38,
+  "refused": 43,
   "other_program": 14,
   "accepted_unread": 29,
   "read_by_index": 0,
-  "documented_refused": 19
+  "documented_refused": 20
  },
  "by_stream": {
   "AU": 4,
@@ -22,7 +22,7 @@
   "CA": 63,
   "CH": 46,
   "DA": 2,
-  "GA": 342,
+  "GA": 343,
   "LF": 19,
   "LI": 145,
   "ON": 8,
@@ -45,6 +45,7 @@
    "bay-linear-lenses",
    "bay-lower-lighting",
    "bay-upper-lamp-alignment",
+   "clean-puddles",
    "distant-road-surfaces",
    "east-span-optics",
    "east-span-shoulders",
@@ -64,19 +65,23 @@
    "golden-gate-toll-lanes",
    "highway-rock-clearance",
    "joined-road-decks",
+   "npc-daily",
    "pane-transmittance",
    "ped-digits",
    "ped-symbols",
    "printed",
    "prop-sheet",
+   "puddle-shore",
    "room-blind-runs",
    "room-dim",
    "room-frames",
    "room-lit-runs",
    "shared-ramp-joints",
    "stacked-portal-cover",
+   "standing-water",
    "street-names",
-   "structure-edge-lines"
+   "structure-edge-lines",
+   "wet-optics"
   ],
   "accepted_unread": [
    "aged-aggregate",
@@ -121,6 +126,7 @@
    "--no-frontage-plinth",
    "--no-frontage-stoops",
    "--no-frontage-walls",
+   "--no-npc-daily",
    "--no-overlap",
    "--no-victorian-clad-basement",
    "--no-victorian-post-fix",
@@ -6361,21 +6367,23 @@
    "added_commit": "706889bc",
    "parser": {
     "--clean-puddles": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
     },
     "--no-clean-puddles": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
-   "status": []
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "clear-sky-state",
@@ -16281,6 +16289,36 @@
    "status": []
   },
   {
+   "feature": "hot-reload",
+   "on": null,
+   "off": "--no-hot-reload",
+   "form": "kill",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "6553674a",
+   "parser": {
+    "--no-hot-reload": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "house-blender-bedroom",
    "on": "--house-blender-bedroom",
    "off": "--no-house-blender-bedroom",
@@ -23619,21 +23657,23 @@
    "added_commit": "d1ae254b",
    "parser": {
     "--npc-daily": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
      "ui": "unknown"
     },
     "--no-npc-daily": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": []
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "npc-dogs",
@@ -28562,7 +28602,7 @@
     "--no-play-look": {
      "main": "unknown",
      "main_play_look": "unknown",
-     "play": "accepted",
+     "play": "unknown",
      "net": "unknown",
      "ui": "unknown"
     }
@@ -29695,21 +29735,23 @@
    "added_commit": "706889bc",
    "parser": {
     "--puddle-shore": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
     },
     "--no-puddle-shore": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
-   "status": []
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "quality",
@@ -36132,21 +36174,23 @@
    "added_commit": "706889bc",
    "parser": {
     "--standing-water": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
     },
     "--no-standing-water": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
-   "status": []
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "standpipes-from-facades",
@@ -42019,14 +42063,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "accepted",
+     "net": "unknown",
      "ui": "unknown"
     },
     "--no-vehicle-occupants": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "accepted",
+     "net": "unknown",
      "ui": "unknown"
     }
    },
@@ -44044,21 +44088,23 @@
    "added_commit": "706889bc",
    "parser": {
     "--wet-optics": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
     },
     "--no-wet-optics": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
-   "status": []
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "wet-relief",
