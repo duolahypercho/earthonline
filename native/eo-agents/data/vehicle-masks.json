@@ -1,0 +1,227 @@
+{
+ "generated_by": "scripts/assets/enhance-vehicles/build_masks.py",
+ "root": "external/vehicle-masks",
+ "root_env": "EO_VEHICLE_MASKS_ROOT",
+ "store": "Not in the repository. Get the masks from the asset store that EO_ASSET_REMOTE names (a local folder or an rclone remote; Docs/ASSET-STORE.md), where each file is kept by its SHA-256 at sha256/<sha256>: `EO_ASSET_REMOTE=<store> python3 scripts/assets/enhance-vehicles/build_masks.py --fetch` copies and checks them into EO_VEHICLE_MASKS_ROOT (else external/vehicle-masks). Or bake them again with `--blender <Blender 4.5.3>`. Without them every car is drawn without masks",
+ "packing": {
+  "file": "<body>-lod0.masks.png: 4096 x 4096 RGBA, 8 bits per channel, linear (not sRGB), rows top to bottom (glTF: v = 0 is the top row)",
+  "R": "ambient occlusion: the open share of the hemisphere within 1 m, the road plane included; 1 open",
+  "G": "cavity: 1 - the open share within 4 cm; 1 deep in a panel gap, recess or seam",
+  "B": "edge wear: the normal's turn over a 1 cm bevel (Cycles Bevel node), on open surfaces only; 1 on a sharp convex edge",
+  "A": "dirt: road film low on the body (below 0.6 m), surfaces facing the road, creases, sheltered places and dust on open tops; 1 heavy",
+  "empty": "texels no triangle covers: their covered neighbours' mean for 16 texels, then R 255, G B A 0",
+  "coordinates": "<body>-lod0.mask-uv.bin: 48-byte header (b'EOMASKUV', u32 version 1, u32 corner count, the GLB's SHA-256), then a unorm16 (u, v) pair per triangle corner, glTF convention, in the order of the default scene's mesh nodes by node index, each mesh's primitives in order, each primitive's indices in order"
+ },
+ "bodies": {
+  "/assets/vehicles/fleet-v4/compactHatch-lod0.glb": {
+   "glb_sha256": "4effeb2d3cbd8bafa41ddc9da66d14fbcc7b5cf1657a6e7ac1ef3e4fe6d43c49",
+   "maps": {
+    "path": "fleet-v4/compactHatch-lod0.masks.png",
+    "sha256": "dd2e226dfd03b2c92d9f7c949311cdf866a673193fa8834a8e1e0dd83a5d56a1",
+    "bytes": 16694745
+   },
+   "uv": {
+    "path": "fleet-v4/compactHatch-lod0.mask-uv.bin",
+    "sha256": "fb9eed10f45b8cd8802f52750c51dcb910dd2225a30250f2bc819f556d2f117d",
+    "bytes": 1452420
+   },
+   "corners": 363093
+  },
+  "/assets/vehicles/fleet-v4/compactHatchCross-lod0.glb": {
+   "glb_sha256": "d6da80a2ff81589109ba5a4f04d759ce24f5e3c579ab41f7eb6ee97dbf4a2d7c",
+   "maps": {
+    "path": "fleet-v4/compactHatchCross-lod0.masks.png",
+    "sha256": "524970e32ffb9929973a75272a8b14db95c502bb2e4cf2788f8c9570b53607f3",
+    "bytes": 16974734
+   },
+   "uv": {
+    "path": "fleet-v4/compactHatchCross-lod0.mask-uv.bin",
+    "sha256": "40366f47505ebf0c0dd5fed28cc2c9d88d054b1daff2bc993012ec760d9e0e78",
+    "bytes": 1414116
+   },
+   "corners": 353517
+  },
+  "/assets/vehicles/fleet-v4/compactHatchSport-lod0.glb": {
+   "glb_sha256": "713cd7c1a8d25148430bfb2648c5ca33f92257e74c0cffe60ff515679e09da9e",
+   "maps": {
+    "path": "fleet-v4/compactHatchSport-lod0.masks.png",
+    "sha256": "b3d677d350935bc489c8d668d8ce3b89dfee6a7e50f9695f76c840999f7cf895",
+    "bytes": 16849304
+   },
+   "uv": {
+    "path": "fleet-v4/compactHatchSport-lod0.mask-uv.bin",
+    "sha256": "7c7b8ebd0730eba381e9363202e9f3a3b99f1db3fadb748b62842b9b329ff270",
+    "bytes": 1418856
+   },
+   "corners": 354702
+  },
+  "/assets/vehicles/fleet-v4/compactSuv-lod0.glb": {
+   "glb_sha256": "b501a44fad3f85fdc0cb5be89f15fa6f3f2521277e0de51a210fdb1c42c16964",
+   "maps": {
+    "path": "fleet-v4/compactSuv-lod0.masks.png",
+    "sha256": "9b6ac49dcc78979398dea29918b1b9180e0528549b14c613a301c61c3b13aabd",
+    "bytes": 16691917
+   },
+   "uv": {
+    "path": "fleet-v4/compactSuv-lod0.mask-uv.bin",
+    "sha256": "9d7952931af1544ff07125b70bebafd7b09ae31a1850406ea1c0914b73544d78",
+    "bytes": 1502244
+   },
+   "corners": 375549
+  },
+  "/assets/vehicles/fleet-v4/coupe-lod0.glb": {
+   "glb_sha256": "9617b53e0537196af13d1b83fba891a3749d0ba639eca02f7eee4708480ed0d3",
+   "maps": {
+    "path": "fleet-v4/coupe-lod0.masks.png",
+    "sha256": "17c6bc89373e0458f7fd821faca4795f0d55173ac1309014dfeb779e36c9dc82",
+    "bytes": 16532357
+   },
+   "uv": {
+    "path": "fleet-v4/coupe-lod0.mask-uv.bin",
+    "sha256": "dda3a3597d3f2cf177b013c289e853218a514df281f9b14799001c32603d4f24",
+    "bytes": 1506120
+   },
+   "corners": 376518
+  },
+  "/assets/vehicles/fleet-v4/deliveryVan-lod0.glb": {
+   "glb_sha256": "297d59a247d0ae098d8383eceeaa37c8f8a214d653824614ecf10b4e60c6d763",
+   "maps": {
+    "path": "fleet-v4/deliveryVan-lod0.masks.png",
+    "sha256": "0507d7e09ab5751a399a365b2bd5ad8370b0a04c215af95b713236f8d8d1df2d",
+    "bytes": 13981921
+   },
+   "uv": {
+    "path": "fleet-v4/deliveryVan-lod0.mask-uv.bin",
+    "sha256": "23c2f4ecb185b3123b1c83ef2a409a4522076580e2d5ef287c9b347fa105b705",
+    "bytes": 1051692
+   },
+   "corners": 262911
+  },
+  "/assets/vehicles/fleet-v4/patrolSuv-lod0.glb": {
+   "glb_sha256": "a4b0b7cba4d5456af45d0876c573e50d4d76d886c8e496340c9567a3999f979c",
+   "maps": {
+    "path": "fleet-v4/patrolSuv-lod0.masks.png",
+    "sha256": "d42fee27d16baff8fddeb701d2673a0f5ea92bfe2926e1eaed4b1761c7eab714",
+    "bytes": 17543052
+   },
+   "uv": {
+    "path": "fleet-v4/patrolSuv-lod0.mask-uv.bin",
+    "sha256": "4ce9b7210a8e32f933ed8f0e20045a146c08d6653ea06bf2f0fffe8fbad78b2e",
+    "bytes": 1625496
+   },
+   "corners": 406362
+  },
+  "/assets/vehicles/fleet-v4/sedan-lod0.glb": {
+   "glb_sha256": "042cd729d88173570d5042d1d10099240064b3f1f908669a1ba0df5dd6a96be5",
+   "maps": {
+    "path": "fleet-v4/sedan-lod0.masks.png",
+    "sha256": "29c5ce23d9850e51f961589730f8a47c31e0f3351a0adbc204b5026f6943ba76",
+    "bytes": 16437546
+   },
+   "uv": {
+    "path": "fleet-v4/sedan-lod0.mask-uv.bin",
+    "sha256": "6b93cd6e89ad1d97f3ac16ff952954e86cd071e5dd7ba0a33ab88ca2b9a3db5e",
+    "bytes": 1708668
+   },
+   "corners": 427155
+  },
+  "/assets/vehicles/fleet-v4/sedanLuxe-lod0.glb": {
+   "glb_sha256": "07c648f598be6ecab152f082efd052ae77800d1aa643273229385d279622136f",
+   "maps": {
+    "path": "fleet-v4/sedanLuxe-lod0.masks.png",
+    "sha256": "2f7dcc51453027854608a2c701e06463570c28dc89e3afc2eecca1694177319d",
+    "bytes": 16524722
+   },
+   "uv": {
+    "path": "fleet-v4/sedanLuxe-lod0.mask-uv.bin",
+    "sha256": "e1d6d621eece462fb787eb42a8dcce0ce8c46798154c454dcec7a55268a231b2",
+    "bytes": 1702284
+   },
+   "corners": 425559
+  },
+  "/assets/vehicles/fleet-v4/sedanSport-lod0.glb": {
+   "glb_sha256": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
+   "maps": {
+    "path": "fleet-v4/sedanSport-lod0.masks.png",
+    "sha256": "0c359323c4994fd870a0abd16a3669f6c92e6901c16f198481479690da6c82e9",
+    "bytes": 16773415
+   },
+   "uv": {
+    "path": "fleet-v4/sedanSport-lod0.mask-uv.bin",
+    "sha256": "84c51c3336d0a1677e8398a1b4948079eed99ba5a663b354fd561da9e6443840",
+    "bytes": 1691196
+   },
+   "corners": 422787
+  },
+  "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
+   "glb_sha256": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
+   "maps": {
+    "path": "studio-cars/compactHatch-lod0.masks.png",
+    "sha256": "e95ab539e3eda722fa8ff5a9dfb99b5f7da6cb9a797c608f3b3b23e6ded31c0e",
+    "bytes": 18764088
+   },
+   "uv": {
+    "path": "studio-cars/compactHatch-lod0.mask-uv.bin",
+    "sha256": "b40ff6576f7ebcc47acd832a555b2f644c8e9c4886e763999920000b37b8810b",
+    "bytes": 1723620
+   },
+   "corners": 430893
+  },
+  "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb": {
+   "glb_sha256": "7ca9a88178dd03ab88201478d7c628e529e1a966d7a85260735f62b2f99b784c",
+   "maps": {
+    "path": "studio-cars/compactHatchSport-lod0.masks.png",
+    "sha256": "728d8b7e11b046fae56b6250e38b71d1d89471a06325ee7ee41abf147283aaf0",
+    "bytes": 20790075
+   },
+   "uv": {
+    "path": "studio-cars/compactHatchSport-lod0.mask-uv.bin",
+    "sha256": "d63c770a9fdc086d99fe67c85590f790605f2b2e5a85a9dd456c039381a19290",
+    "bytes": 1739664
+   },
+   "corners": 434904
+  },
+  "/assets/vehicles/studio-cars/coupe-lod0.glb": {
+   "glb_sha256": "50820f2f38f2d7da0eb2717c9dcc626361103d69431b358c1641a4a8b56ad848",
+   "maps": {
+    "path": "studio-cars/coupe-lod0.masks.png",
+    "sha256": "39b88814524834db5be2d2e140118635eff00959e0e7a8533949cbc321007492",
+    "bytes": 21285371
+   },
+   "uv": {
+    "path": "studio-cars/coupe-lod0.mask-uv.bin",
+    "sha256": "391a96aa6e5d9f59d8f4baf7b4f90118ef100ee244d58aa0dbfebda73d1e99e1",
+    "bytes": 1723824
+   },
+   "corners": 430944
+  },
+  "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
+   "glb_sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
+   "maps": {
+    "path": "studio-cars/sedanLuxe-lod0.masks.png",
+    "sha256": "600a3f71b07a5790c097817098be45339f73dd6c44a78b95e652e736bbc89033",
+    "bytes": 21432934
+   },
+   "uv": {
+    "path": "studio-cars/sedanLuxe-lod0.mask-uv.bin",
+    "sha256": "dc21ad1484ca603a5cd8e2d676101eb747d62c78c4bff8cf64dad65f52be44a4",
+    "bytes": 1726260
+   },
+   "corners": 431553
+  },
+  "/assets/vehicles/studio-cars/sedanSport-lod0.glb": {
+   "glb_sha256": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
+   "maps": {
+    "path": "studio-cars/sedanSport-lod0.masks.png",
+    "sha256": "aa7c98ea8b490fd9c75a96a324a57d58f3c4d73c7f3adcbef3e579f013211516",
+    "bytes": 20029632
+   },
+   "uv": {
+    "path": "studio-cars/sedanSport-lod0.mask-uv.bin",
+    "sha256": "24a8aadda28d9d17335e5117b833ff780e2546a89f2be65a70f544d7e433ce42",
+    "bytes": 1762548
+   },
+   "corners": 440625
+  }
+ }
+}
