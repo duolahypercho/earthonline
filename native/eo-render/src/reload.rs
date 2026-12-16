@@ -263,6 +263,7 @@ impl Compiler {
                 [
                     look::look_common_source(),
                     live_wgsl!("photo_camera_response.wgsl").to_owned(),
+                    crate::wgsl!("display_output.wgsl").to_owned(),
                     live_wgsl!("look_finish.wgsl").to_owned(),
                     look::camera_wgsl(),
                     live_wgsl!("look_post.wgsl").to_owned(),
