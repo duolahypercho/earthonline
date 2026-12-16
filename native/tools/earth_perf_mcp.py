@@ -19,9 +19,11 @@ ID = {"type": "string", "maxLength": 64, "minLength": 1}
 SEQ = {"type": "integer", "minimum": 0, "maximum": 2**53 - 1}
 FILE = {"type": "string", "minLength": 1, "maxLength": 512}
 SOURCES = {
-    "type": "object", "minProperties": 1, "maxProperties": 2, "additionalProperties": False,
+    "type": "object", "minProperties": 1, "maxProperties": 3, "additionalProperties": False,
     "properties": {
         "shaders": {"type": "array", "items": FILE, "maxItems": 25},
+        "target": {"type": "string", "enum": ["preview", "game"],
+                   "description": "game (game started with EO_LIVE=edit EO_LIVE_GAME=1): swap the play frame's own city, sky and post pipelines so earth_frame shows the change with RT, water and history"},
         "models": {"type": "array", "maxItems": 32, "items": {
             "type": "object", "additionalProperties": False, "properties": {
                 "file": FILE, "albedo": FILE, "normal": FILE, "orm": FILE,

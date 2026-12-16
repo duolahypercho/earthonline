@@ -1,0 +1,274 @@
+//! (`EO_LIVE_GAME=1`, with `EO_LIVE=edit`) shader reload into the real play frame.
+//!
+//! The renderer keeps the recipe it built the city's class pipelines with
+//! (layout, targets, class features, materials, the traced G-buffer). A
+//! watched source rebuilds those same pipelines with the same code path the
+//! start-up build uses, so the swapped frame keeps ray tracing, water, the
+//! temporal history and every pass. A version is installed only complete and
+//! only between frames; a failed compile leaves the last good one drawing.
+//! Off (the default) nothing is kept and the frame reads nothing.
+use crate::{ClassPipelines, look, perf_log, rt_composite};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use wgpu::{PipelineLayout, RenderPipeline, ShaderModule};
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static FROM_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Turn on for this process (tests; eo-app reads `EO_LIVE_GAME`).
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// On with `EO_LIVE=edit EO_LIVE_GAME=1` (the live session's own carriers),
+/// off by default and with `EO_LIVE_GAME=0`.
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+        || *FROM_ENV.get_or_init(|| {
+            std::env::var("EO_LIVE").as_deref() == Ok("edit") && std::env::var("EO_LIVE_GAME").as_deref() == Ok("1")
+        })
+}
+
+/// Everything the start-up build reads to make one city class pipeline.
+pub(crate) struct CityRecipe {
+    pub layout: PipelineLayout,
+    pub sample_count: u32,
+    pub debug_ids: bool,
+    pub rt_targets: Vec<wgpu::TextureFormat>,
+    pub features: look::ShaderFeatures,
+    pub glass_active: bool,
+    pub special_active: bool,
+    pub volume_classes: bool,
+    pub rt_live: bool,
+    pub rt_gi: bool,
+    pub rt_refl_on: bool,
+    pub rt_shad_on: bool,
+    pub strip_frag_ssr_rt: bool,
+}
+
+const ATTRS: [wgpu::VertexAttribute; 3] = [
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 16, shader_location: 2 },
+];
+
+impl CityRecipe {
+    /// One city pipeline (the start-up build's `make_with_layout`).
+    pub fn pipeline(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str, blend: bool, rt: bool) -> RenderPipeline {
+        let color = wgpu::ColorTargetState {
+            format: look::HDR_FORMAT, // the city renders HDR; post writes the output format
+            blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let ids = wgpu::ColorTargetState {
+            format: crate::IDS_FORMAT,
+            blend: None,
+            write_mask: if blend { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
+        };
+        let targets_ids = [Some(color.clone()), Some(ids)];
+        // the traced passes' G-buffer beside the colour (rt_composite.rs `use_wgsl`).
+        let targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
+            .chain(self.rt_targets.iter().map(|&format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
+            .collect();
+        let targets = [Some(color)];
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<crate::Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &ATTRS,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                // Footprint rings come in both windings, the GLBs are double
+                // sided and drawn under a mirror: draw both faces.
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::DEPTH_FORMAT,
+                depth_write_enabled: Some(!blend),
+                depth_compare: Some(if blend { wgpu::CompareFunction::GreaterEqual } else { wgpu::CompareFunction::Greater }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: self.sample_count, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(if rt { "fs_rtg" } else if self.debug_ids { "fs_ids" } else { "fs" }),
+                compilation_options: Default::default(),
+                targets: if rt { &targets_rt } else if self.debug_ids { &targets_ids } else { &targets },
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// One class and (with the traced passes) its G-buffer twin.
+    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool) -> (RenderPipeline, Option<RenderPipeline>) {
+        let ct0 = std::time::Instant::now();
+        let mut class_features = self.features;
+        class_features.brushed_metal = self.features.brushed_metal && crate::finish::city_uses_brushing(materials, class);
+        let raw_csrc = look::with_shader_features(class_features, || look::city_material_source(materials, class, self.glass_active));
+        if class == look::CITY_LANDMARK && look::landmark_trim_on() {
+            let on = raw_csrc.contains("const SF_LANDMARK_TRIM: bool = true;");
+            eprintln!("landmark trim: {label} compiled with SF_LANDMARK_TRIM {} (--landmark-trim)", if on { "on" } else { "off (the look has no AAA detail)" });
+        }
+        // (`VolumeClasses`) the twin for the class's objects no volume reaches
+        let raw_csrc = if free { look::volume_free(raw_csrc) } else { raw_csrc };
+        let csrc = if self.rt_live { rt_composite::ensure_rt_gbuf_wgsl(raw_csrc, self.rt_gi, self.rt_refl_on, self.rt_shad_on) } else { raw_csrc };
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(csrc.as_str().into()) });
+        let pipe = self.pipeline(d, &self.layout, &module, label, false, false);
+        perf_log::log_shader(label, &csrc, ct0.elapsed().as_secs_f64() * 1e3);
+        let rt_pipe = self.rt_live.then(|| {
+            let rt0 = std::time::Instant::now();
+            // When hardware compute `rt_reflect` replaces opaque reflections (`!light_balance`),
+            // strip the unreachable Hi-Z fragment SSR from `fs_rtg` (AGX register pressure),
+            // keeping `CITY_GENERAL` park-lake SSR, `CITY_SPECIAL` interior SSR and the covered
+            // garage decks' SSR (`--garage-lights` with `--ref-lookdev` or an `EO_*` light env).
+            let keep_garage_ssr = class == look::CITY_GENERAL
+                && look::shader_features().garage_lights
+                && (crate::garage_lights::ref_lookdev() || crate::light_env::current().shader_active());
+            if self.strip_frag_ssr_rt && class != look::CITY_SPECIAL && !keep_garage_ssr {
+                let mut rt_csrc = csrc
+                    .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
+                    .replacen("const LK_RT_OPAQUE_REFL: bool = false;", "const LK_RT_OPAQUE_REFL: bool = true;", 1);
+                if class != look::CITY_GENERAL {
+                    rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
+                }
+                let rt_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(rt_label), source: wgpu::ShaderSource::Wgsl(rt_csrc.as_str().into()) });
+                let p = self.pipeline(d, &self.layout, &rt_mod, rt_label, false, true);
+                perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
+                p
+            } else {
+                let p = self.pipeline(d, &self.layout, &module, rt_label, false, true);
+                perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
+                p
+            }
+        });
+        (pipe, rt_pipe)
+    }
+
+    /// The city's class pipelines, ordered longest-compile-first
+    /// (landmark -> special -> glass -> general -> street), and their traced twins.
+    pub fn classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial]) -> (ClassPipelines, Option<ClassPipelines>) {
+        let build = |class, label, rt_label, free| self.class(d, materials, class, label, rt_label, free);
+        let (landmark, rt_landmark) = build(look::CITY_LANDMARK, "draw-opaque-landmark", "draw-opaque-rt-landmark", false);
+        let (special, rt_special) = if self.special_active {
+            let (s, rs) = build(look::CITY_SPECIAL, "draw-opaque-special", "draw-opaque-rt-special", false);
+            (Some(s), rs)
+        } else {
+            (None, None)
+        };
+        let (glass, rt_glass) = if self.glass_active {
+            let (g, rg) = build(look::CITY_GLASS, "draw-opaque-glass", "draw-opaque-rt-glass", false);
+            (Some(g), rg)
+        } else {
+            (None, None)
+        };
+        let (general, rt_general) = build(look::CITY_GENERAL, "draw-opaque-general", "draw-opaque-rt-general", false);
+        // (`VolumeClasses`) general and street as they are for objects a volume can reach,
+        // and their volume-free twins for the rest of each class.
+        let (general, rt_general, general_near, rt_general_near) = if self.volume_classes {
+            let (gf, rgf) = build(look::CITY_GENERAL, "draw-opaque-general-free", "draw-opaque-rt-general-free", true);
+            (gf, rgf, Some(general), rt_general)
+        } else {
+            (general, rt_general, None, None)
+        };
+        let (street, rt_street, street_near, rt_street_near) = if self.volume_classes {
+            let (sf, rsf) = build(look::CITY_STREET, "draw-opaque-street-free", "draw-opaque-rt-street-free", true);
+            let (sn, rsn) = build(look::CITY_STREET, "draw-opaque-street", "draw-opaque-rt-street", false);
+            (sf, rsf, Some(sn), rsn)
+        } else {
+            let (st, rst) = build(look::CITY_STREET, "draw-opaque-street", "draw-opaque-rt-street", false);
+            (st, rst, None, None)
+        };
+        let std_cp = ClassPipelines { general, street, landmark, special, glass, general_near, street_near };
+        let rt_cp = self.rt_live.then(|| ClassPipelines {
+            general: rt_general.expect("rt general"),
+            street: rt_street.expect("rt street"),
+            landmark: rt_landmark.expect("rt landmark"),
+            special: rt_special,
+            glass: rt_glass,
+            general_near: rt_general_near,
+            street_near: rt_street_near,
+        });
+        (std_cp, rt_cp)
+    }
+}
+
+/// What the renderer keeps with `EO_LIVE_GAME=1`.
+pub(crate) struct LiveGame {
+    pub recipe: Arc<CityRecipe>,
+    pub materials: Arc<Vec<crate::GpuMaterial>>,
+    current: Mutex<Option<Arc<GamePipes>>>,
+}
+
+impl LiveGame {
+    pub fn new(recipe: CityRecipe, materials: &[crate::GpuMaterial]) -> Self {
+        Self { recipe: Arc::new(recipe), materials: Arc::new(materials.to_vec()), current: Mutex::new(None) }
+    }
+    pub fn current(&self) -> Option<Arc<GamePipes>> {
+        self.current.lock().unwrap().clone()
+    }
+}
+
+/// One complete set of replacement pipelines for the play frame. A `None`
+/// member keeps the host's pipeline for that pass.
+#[derive(Default)]
+pub struct GamePipes {
+    pub(crate) city: Option<(ClassPipelines, Option<ClassPipelines>)>,
+    pub(crate) sky: Option<RenderPipeline>,
+    pub(crate) post: Option<RenderPipeline>,
+    /// Pass families rebuilt, for the status.
+    pub rebuilt: Vec<&'static str>,
+}
+
+/// The recipe a worker thread can compile the play frame's pipelines with.
+#[derive(Clone)]
+pub struct GameCompiler {
+    pub(crate) recipe: Arc<CityRecipe>,
+    pub(crate) materials: Arc<Vec<crate::GpuMaterial>>,
+    pub(crate) has_classes: bool,
+}
+
+impl GameCompiler {
+    pub(crate) fn city(&self, d: &wgpu::Device) -> Option<(ClassPipelines, Option<ClassPipelines>)> {
+        self.has_classes.then(|| self.recipe.classes(d, &self.materials))
+    }
+}
+
+impl crate::Renderer {
+    /// (`EO_LIVE_GAME=1`) the recipe a reload worker compiles real-frame
+    /// pipelines with; None when the switch is off.
+    pub fn live_game_compiler(&self) -> Option<GameCompiler> {
+        self.live_game.as_ref().map(|l| GameCompiler {
+            recipe: l.recipe.clone(),
+            materials: l.materials.clone(),
+            has_classes: self.class_pipelines.is_some(),
+        })
+    }
+
+    /// Install (Some) or revert to the host's pipelines (None). Call between
+    /// frames: the next `render` reads the version once for the whole frame.
+    pub fn set_live_game(&self, pipes: Option<Arc<GamePipes>>) -> bool {
+        match &self.live_game {
+            Some(l) => {
+                *self.look.live_post.lock().unwrap() = pipes.as_ref().and_then(|p| p.post.clone());
+                *l.current.lock().unwrap() = pipes;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn live_game_active(&self) -> bool {
+        self.live_game.as_ref().is_some_and(|l| l.current.lock().unwrap().is_some())
+    }
+}

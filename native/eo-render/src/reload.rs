@@ -84,6 +84,8 @@ pub struct Compiler {
     material: BindGroupLayout,
     programs: HashMap<Key, Weak<Programs>>,
     assets: model::Assets,
+    /// (`EO_LIVE_GAME=1`) the play frame's own class recipe.
+    game: Option<crate::live_game::GameCompiler>,
 }
 
 #[derive(Default)]
@@ -103,6 +105,8 @@ pub struct Version {
     models: Vec<model::Model>,
     pub triangles: u64,
     pub rebuilt: Vec<&'static str>,
+    /// (`"target":"game"`) the real play frame's replacement pipelines.
+    pub game: Option<Arc<crate::live_game::GamePipes>>,
 }
 
 impl Compiler {
@@ -167,10 +171,26 @@ impl Compiler {
             device,
             programs: HashMap::new(),
             assets: model::Assets::new(r.queue.clone()),
+            game: r.live_game_compiler(),
         })
     }
 
+    /// Whether this game can take `"target":"game"` (`EO_LIVE_GAME=1`).
+    pub fn game_target(&self) -> bool {
+        self.game.is_some()
+    }
+
     pub fn build(&mut self, files: Sources, inputs: &[ModelInput]) -> Result<Version> {
+        self.build_for(files, inputs, false)
+    }
+
+    /// `game`: also compile the real play frame's pipelines (the city's classes
+    /// with their traced G-buffer twins by the start-up recipe; the sky and post,
+    /// whose preview pipelines share the frame's descriptors).
+    pub fn build_for(&mut self, files: Sources, inputs: &[ModelInput], game: bool) -> Result<Version> {
+        ensure!(!game || self.game.is_some(), "start the game with EO_LIVE_GAME=1 for target game");
+        let game_city = game && files.keys().any(|n| dependency(n).is_ok_and(|f| f & CITY != 0));
+        let game_files = files.clone();
         let mut mask = if inputs.is_empty() { 0 } else { MODEL };
         let mut fingerprints = vec![];
         for (name, src) in &files {
@@ -248,11 +268,42 @@ impl Compiler {
                 .collect::<Result<Vec<_>>>()
         })?;
         let triangles = models.iter().map(|m| m.triangles()).sum();
+        let game = if game {
+            let mut pipes = crate::live_game::GamePipes::default();
+            if game_city {
+                let g = self.game.as_ref().unwrap();
+                let overrides = game_files
+                    .into_iter()
+                    .filter(|(n, _)| dependency(n).is_ok_and(|f| f & CITY != 0))
+                    .collect();
+                let t0 = std::time::Instant::now();
+                let city = checked(&self.device, "game city", || {
+                    Ok(crate::shader_src::scoped(overrides, || g.city(&self.device)))
+                })?;
+                ensure!(city.is_some(), "this game draws the city without classes");
+                pipes.city = city;
+                pipes.rebuilt.push("game city");
+                eprintln!("live-game: city classes compiled in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+            }
+            pipes.sky = programs.iter().find_map(|p| p.sky.clone());
+            pipes.post = programs.iter().find_map(|p| p.post.clone());
+            if pipes.sky.is_some() {
+                pipes.rebuilt.push("game sky");
+            }
+            if pipes.post.is_some() {
+                pipes.rebuilt.push("game post");
+            }
+            rebuilt.extend(pipes.rebuilt.iter().copied());
+            Some(Arc::new(pipes))
+        } else {
+            None
+        };
         Ok(Version {
             programs,
             models,
             triangles,
             rebuilt,
+            game,
         })
     }
 

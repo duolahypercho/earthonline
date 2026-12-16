@@ -291,7 +291,12 @@ impl Session {
                 "hot_reload":{"enabled":self.previews.is_some(),"shaders":eo_render::reload::modules(),
                     "sources":{"shaders":["look_post.wgsl"],"models":[{"file":"tmp/item.glb","albedo":"tmp/base.png","normal":"tmp/n.png","orm":"tmp/orm.png","scale":1,"yaw":0}]},
                     "model":"Static GLB or texture swatch. Optional position [x,y,z] in metres. PNG and baseline JPEG. Paths relative to a registered checkout.",
-                    "flow":"earth_watch then earth_preview_status and earth_preview_frame. Private until earth_show_preview. Escape restores play."},
+                    "flow":"earth_watch then earth_preview_status and earth_preview_frame. Private until earth_show_preview. Escape restores play.",
+                    "game_target":{"enabled":eo_render::live_game::enabled() && renderer.live_game_compiler().is_some(),"active":renderer.live_game_active(),
+                        "sources":{"shaders":["look_sky.wgsl"],"target":"game"},
+                        "passes":["city classes (with the traced G-buffer twins)","sky","post (not cinematic or photo finish)"],
+                        "preview_only":["agents","props","preview models"],
+                        "flow":"Start with EO_LIVE=edit EO_LIVE_GAME=1. earth_watch with target game swaps the play frame's own pipelines at a frame boundary once compiled; earth_frame shows it with RT, water and history. Errors keep the last good version; earth_unwatch restores the host."}},
                 "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."})
             }
             Command::Reload {
@@ -432,7 +437,7 @@ impl Session {
     ) {
         let look = &renderer.look;
         if let Some(hot) = &mut self.previews {
-            hot.poll(renderer.gpu_device());
+            hot.poll(renderer);
             if frozen {
                 hot.hide();
             }

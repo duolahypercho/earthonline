@@ -187,6 +187,37 @@ The preview does not replace all instances of a cooked asset. Changes
 to Rust, GPU interfaces, simulation, world generation or shaders outside
 the reported list require a normal build. Use trusted local code only.
 
+#### Reload into the real play frame
+
+Start the game with `EO_LIVE=edit EO_LIVE_GAME=1` (the adapter sets
+`EO_LIVE`; put `EO_LIVE_GAME=1` in its environment). It is off by
+default; `EO_LIVE_GAME=0` or leaving it unset keeps the game exactly as
+before, with nothing kept and nothing read per frame. Check
+`hot_reload.game_target.enabled` in `earth_features`, then add
+`"target":"game"` to the watch list:
+
+```json
+{"sources":{"shaders":["tmp/draw.wgsl","look_sky.wgsl"],"target":"game"}}
+```
+
+The worker compiles the city's class pipelines with the recipe the game
+started with (the same class split, materials, volume twins and the
+traced G-buffer `fs_rtg` twins), plus the sky and post. A complete version
+replaces those pipelines in the play frame itself at a frame boundary,
+so `earth_frame` shows the change with ray tracing, water, the temporal
+history and every other pass. `earth_preview_status` reports
+`"target":"game"`, `in_game` and `read_to_swap_ms`. A compile error
+leaves the last good version drawing; `earth_unwatch` (or the watch
+expiring) puts the host's pipelines back. One session owns the game
+frame at a time: the last ready game version wins.
+
+Covered today: `draw.wgsl`, `cc0.wgsl`, `look_common.wgsl`,
+`look_light.wgsl` and the other city modules (all city classes), the
+sky, and post when the play look draws the plain post pass (not the
+cinematic or photo finish). Agents, props and preview models still
+draw in the preview only. Feature switches compiled as WGSL constants
+cannot flip live yet.
+
 #### Benchmark a worktree preview
 
 Use a single edit-enabled game with hot reload for all sessions. Check

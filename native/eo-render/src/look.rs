@@ -2037,6 +2037,8 @@ pub struct LookGpu {
     pub(crate) sky_pipeline: wgpu::RenderPipeline,
     sky_bg: wgpu::BindGroup,
     pub(crate) post_pipeline: wgpu::RenderPipeline,
+    /// (`EO_LIVE_GAME=1`) a watched look_post.wgsl drawn in the real frame instead of `post_pipeline`.
+    pub(crate) live_post: Mutex<Option<wgpu::RenderPipeline>>,
     post_bgl: wgpu::BindGroupLayout,
     post: Mutex<Option<PostTarget>>,
     /// (`--photo-finish`) the photo pass (photo.rs), made the first time the option is on.
@@ -6824,6 +6826,7 @@ impl LookGpu {
             sky_pipeline,
             sky_bg,
             post_pipeline,
+            live_post: Mutex::new(None),
             post_bgl,
             post: Mutex::new(None),
             photo: None, // (`--photo-finish`) made by `set_options`
@@ -9335,6 +9338,10 @@ impl LookGpu {
                 pass.set_bind_group(0, bind, &[]);
             }
             _ if cine.is_some() => {}
+            _ if crate::live_game::enabled() && self.live_post.lock().unwrap().is_some() => {
+                pass.set_pipeline(self.live_post.lock().unwrap().as_ref().unwrap());
+                pass.set_bind_group(0, post_bind, &[]);
+            }
             _ => {
                 pass.set_pipeline(&self.post_pipeline);
                 pass.set_bind_group(0, post_bind, &[]);
