@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,8 +20,8 @@ OUT = NATIVE / "bench-out/earth-live-check"
 
 
 class Client:
-    def __init__(self, command):
-        self.proc = subprocess.Popen(command, cwd=NATIVE, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    def __init__(self, command, cwd=NATIVE):
+        self.proc = subprocess.Popen(command, cwd=cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.seq = 0
 
     def close(self):
@@ -150,20 +151,48 @@ def check(clients, pool, command):
 
 
 def main():
+    global OUT
+    other = None
+    recording = len(sys.argv) == 3 and sys.argv[1] == "--record"
+    benchmark = len(sys.argv) == 3 and sys.argv[1] == "--benchmark"
+    if len(sys.argv) == 3 and sys.argv[1] in ("--reload", "--record", "--benchmark"):
+        other = Path(sys.argv[2]).resolve()
+        assert other != NATIVE.parent and (other / "native/eo-render").is_dir()
+        OUT = NATIVE / "bench-out/earth-reload-check"
+        sys.path.insert(0, str(NATIVE / "tools"))
+        if benchmark:
+            OUT = NATIVE / "bench-out/earth-benchmark-check"
+            from verify_earth_benchmark import verify
+        elif recording:
+            OUT = NATIVE / "bench-out/earth-record-check"
+            from verify_earth_record import verify
+        else:
+            from verify_earth_reload import verify
+    elif len(sys.argv) != 1:
+        raise SystemExit("usage: verify_earth_live.py [--reload | --record | --benchmark SECOND_WORKTREE]")
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="eo-live-", dir="/tmp") as home, ExitStack() as stack:
         command = [sys.executable, "-I", str(NATIVE / "tools/earth_perf_mcp.py"), "--home", home]
         clients = []
-        for _ in range(30):
-            c = Client(command)
+        for i in range(30):
+            c = Client(command, other if other and i % 2 else NATIVE)
             stack.callback(c.close)
             clients.append(c)
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(clients)))
         list(pool.map(lambda c: c.start(), clients))
         args = ["--compact", "--play", "--width", "1080", "--height", "720", "--quality", "low", "--no-settings-apply",
                 "--no-audio", "--no-external", "--no-kit", "--no-models", "--devlogs"]
+        if benchmark:
+            args.insert(0, "--offscreen")
+            # Trial meshes come from each watch. Avoid cooking an unrelated
+            # crowd and background prop library on a shared test machine.
+            args.extend(["--no-vsync", "--no-agents", "--no-props",
+                         "--no-cc0-4k", "--no-clump-sward", "--no-lawn-blades"])
+        if recording:
+            args.insert(0, "--allow-record-step")
+            args.append("--no-vsync")
         proc = stack.enter_context(subprocess.Popen(command + args, cwd=NATIVE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, env=dict(os.environ, EO_LIVE_TEST_SECONDS="35"),
+                                   stderr=subprocess.STDOUT, env=dict(os.environ, EO_LIVE_TEST_SECONDS="180" if other else "35"),
                                    text=True, errors="replace"))
         ready = threading.Event()
         done = threading.Event()
@@ -180,16 +209,27 @@ def main():
                     started = True
                     print("First game frame presented", flush=True)
                 if started and "[PERF:GPU]" in line:
-                    ready.set()
+                    # One slow first frame during startup cannot sustain
+                    # concurrent preview requests. Wait for a multi-frame interval.
+                    interval = re.search(r"\[PERF:GPU\] n=(\d+)", line)
+                    if not benchmark or (interval and int(interval[1]) >= 4):
+                        ready.set()
             done.set()
             ready.set()
-        with (OUT / "play.log").open("w") as log:
+        with (OUT / "play.log").open("w", buffering=1) as log:
             reader = threading.Thread(target=stream, args=(log,))
             reader.start()
             ready.wait()
             try:
                 assert not done.is_set(), f"Live check did not start. See {OUT}/play.log"
-                check(clients, pool, command)
+                if not (recording or benchmark):
+                    check(clients, pool, command)
+                if other:
+                    verify(clients, pool, NATIVE.parent, other, OUT)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                raise
             finally:
                 reader.join()
         assert proc.wait() == 0, f"Live check did not finish. See {OUT}/play.log"

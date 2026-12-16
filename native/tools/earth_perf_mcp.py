@@ -12,11 +12,25 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from earth_perf import game, store, telemetry  # noqa: E402
+from earth_perf import game, inventory, store, telemetry  # noqa: E402
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ID = {"type": "string", "maxLength": 64, "minLength": 1}
 SEQ = {"type": "integer", "minimum": 0, "maximum": 2**53 - 1}
+FILE = {"type": "string", "minLength": 1, "maxLength": 512}
+SOURCES = {
+    "type": "object", "minProperties": 1, "maxProperties": 2, "additionalProperties": False,
+    "properties": {
+        "shaders": {"type": "array", "items": FILE, "maxItems": 25},
+        "models": {"type": "array", "maxItems": 32, "items": {
+            "type": "object", "additionalProperties": False, "properties": {
+                "file": FILE, "albedo": FILE, "normal": FILE, "orm": FILE,
+                "position": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+                "yaw": {"type": "number"}, "scale": {"type": "number"}
+            }
+        }}
+    }
+}
 
 
 def tool(tool_name, description, optional=(), **props):
@@ -24,7 +38,50 @@ def tool(tool_name, description, optional=(), **props):
         type="object", properties=props, required=[k for k in props if k not in optional], additionalProperties=False))
 
 
+MODEL = {"type": "integer", "minimum": 0, "maximum": 31}
+COPIES = {"type": "integer", "minimum": 1, "maximum": 1000}
+WAIT = {"type": "integer", "minimum": 0, "maximum": 5000}
+
+
+def trial(name, description, **props):
+    props.update(generation=SEQ, pairs={"type": "integer", "enum": list(range(4, 25, 2))}, wait_ms=WAIT)
+    return tool("earth_benchmark_" + name, description +
+                " Requires a ready earth_watch. Default 6 matched GPU pairs. wait_ms defaults to 700, zero returns immediately. Check earth_benchmark_status if pending. Preview estimate only.",
+                tuple(props), **props)
+
+
 TOOLS = {t["name"]: t for t in (
+    tool("earth_benchmark_inventory", "Instant GLB scene counts, material modes and preview buffer estimate. No game or launch slot required. Relative file in the adapter's checkout. Use earth_watch and earth_benchmark_asset for GPU timings.", file=FILE),
+    trial("asset", "Time one watched GLB or texture card against an empty pass in the live game. Zero-based model defaults to 0.", model=MODEL),
+    trial("selection", "Time watched models together against an empty pass. Defaults to all. Shared geometry and maps count once in memory.",
+          models={"type":"array","items":MODEL,"uniqueItems":True,"minItems":1,"maxItems":32}),
+    trial("stress", "Repeat one model in tiled viewports. Defaults to model 0 and 100 copies. Reports the whole batch.", model=MODEL, copies=COPIES),
+    trial("shader", "Compare a shader-only watch to the host in the same frame. Times post or the affected raster replay, including other draws in that pass."),
+    trial("compare", "Compare model (default 0) against a previously pinned asset or a base index in the same watch. Match transforms. Optional tiled copies.", model=MODEL, base=MODEL, copies=COPIES),
+    tool("earth_benchmark_pin", "Keep one ready model as this session's comparison baseline across edits. Unwatch releases it.",
+         ("model","generation"), model=MODEL, generation=SEQ),
+    tool("earth_benchmark_status", "Read this session's latest preview benchmark, samples and noise. Check current and generation before using it.",
+         ("wait_ms",), wait_ms=WAIT),
+    tool("earth_benchmark_cancel", "Withdraw this session's pending trial or clear its last result. Other sessions continue."),
+    tool("earth_record_start", "Queue a silent H.264 MP4 at 60 fps. Default preview pins your ready worktree generation without showing it. Window includes HUD. Live preserves wall time and reports repeats. Step advances shared play by 1/60 per captured frame and requires host opt-in. Defaults to 5 seconds.",
+         ("source", "mode", "seconds", "generation"),
+         source={"type":"string","enum":["preview","window"]}, mode={"type":"string","enum":["live","step"]},
+         seconds={"type":"integer","minimum":1,"maximum":30}, generation=SEQ),
+    tool("earth_record_status", "Get this session's latest recording, queue position, frame counts, repeats or the completed local MP4 path."),
+    tool("earth_record_stop", "Finish this session's clip early or withdraw its queued request. Check earth_record_status until ready."),
+    tool("earth_record_cancel", "Withdraw this session's queued recording or discard a recording still in progress."),
+    tool("earth_record_frame", "Inspect one zero-based frame of this session's completed recording as a PNG. The MP4 path is included.", index=SEQ),
+    tool("earth_watch", "Watch this session's files in an Earth Git worktree. Default root is the adapter's checkout. Use shader basenames from earth_features and relative GLB, PNG or JPEG paths. Omit file for a texture card. Replaces your watch list. Private until explicitly shown.",
+         ("worktree","benchmark"), worktree={"type":"string","minLength":1,"maxLength":2048}, sources=SOURCES,
+         benchmark={"type":"string","enum":["asset","selection","shader"],"description":"Estimate GPU cost for your session after each successful reload. Asset uses model 0."}),
+    tool("earth_reload", "Recheck all watched inputs for this session immediately, retaining the last valid preview on failure."),
+    tool("earth_preview_status", "Read this session's compilation state, diagnostics, active generation and source digest."),
+    tool("earth_preview_frame", "Render your last valid worktree version to a PNG visible only to this session from the live camera. Supply generation to require an exact version.",
+         ("generation",), generation=SEQ),
+    tool("earth_show_preview", "Expose your ready preview in the shared game window until hidden, including subsequent saves. Other sessions will see it. Requires owning the window or a free window.",
+         ("generation",), generation=SEQ),
+    tool("earth_hide_preview", "Return the shared window to play. Only the owner of the visible preview can hide it over MCP."),
+    tool("earth_unwatch", "Release your watch, GPU resources and any window preview you own."),
     tool("earth_status", "Read this session, shared scene, revision, placement point, camera and latest presented CPU and GPU frame."),
     tool("earth_features", "Discover editor panels, field names and allowed values. Read before editing."),
     tool("earth_assets", "Page the loaded model catalog by prefix, e.g. vehicle/ or person/. Each page has up to 128 entries.",
@@ -80,7 +137,13 @@ def call(db, home, actor, name, args):
         raise ValueError("Use only the arguments in the tool schema")
     for key, value in args.items():
         p = props[key]
-        if p["type"] == "integer":
+        if "enum" in p:
+            valid = value in p["enum"] and (p["type"] != "integer" or type(value) is int)
+        elif p["type"] == "array":
+            valid = (isinstance(value, list) and p["minItems"] <= len(value) <= p["maxItems"]
+                     and all(type(x) is int and p["items"]["minimum"] <= x <= p["items"]["maximum"] for x in value)
+                     and len(set(value)) == len(value))
+        elif p["type"] == "integer":
             valid = type(value) is int and p["minimum"] <= value <= p["maximum"]
         elif p["type"] == "object":
             valid = isinstance(value, dict) and p["minProperties"] <= len(value) <= p["maxProperties"]
@@ -88,6 +151,12 @@ def call(db, home, actor, name, args):
             valid = isinstance(value, str) and p["minLength"] <= len(value) <= p["maxLength"]
         if not valid:
             raise ValueError(f"Invalid {key}")
+    if name == "earth_record_frame":
+        return game.recorded_frame(home, actor, args["index"])
+    if name == "earth_benchmark_inventory":
+        return inventory.inspect(game.worktree(), args["file"])
+    if name.startswith("earth_benchmark_"):
+        return game.benchmark(home, actor, name, args)
     if name == "earth_checkpoints":
         return dict(checkpoints=store.checkpoints(db))
     if name in ("earth_save", "earth_restore"):
@@ -130,7 +199,7 @@ def dispatch(db, home, actor, msg):
     if method == "initialize":
         version = params.get("protocolVersion")
         return {"result": dict(protocolVersion=version if version in VERSIONS else VERSIONS[0],
-                               capabilities={"tools": {}}, serverInfo=dict(name="earth-performance", version="0.2.0"))}
+                              capabilities={"tools": {}}, serverInfo=dict(name="earth-performance", version="0.5.0"))}
     if method == "ping":
         return {"result": {}}
     if method == "tools/list":
@@ -139,7 +208,7 @@ def dispatch(db, home, actor, msg):
         return error(-32601, "Method not found")
     try:
         value = call(db, home, actor, params.get("name"), params.get("arguments", {}))
-        image = value.pop("image", None) if params.get("name") == "earth_frame" else None
+        image = value.pop("image", None) if params.get("name") in ("earth_frame", "earth_preview_frame", "earth_record_frame") else None
         content = json.dumps(value, allow_nan=False, separators=(",", ":"))
         parts = [{"type": "text", "text": content}]
         if image:
@@ -154,6 +223,23 @@ def dispatch(db, home, actor, msg):
 
 def serve(db, home):
     actor = secrets.token_hex(16)
+    watched = [False, False]
+    try:
+        return serve_client(db, home, actor, watched)
+    finally:
+        if watched[1]:
+            try:
+                game.request(home, actor, "earth_record_cancel", {})
+            except (ValueError, OSError):
+                pass
+        if watched[0]:
+            try:
+                game.request(home, actor, "earth_unwatch", {})
+            except (ValueError, OSError):
+                pass  # Timed expiry also handles abrupt disconnects.
+
+
+def serve_client(db, home, actor, watched):
     while True:
         line = sys.stdin.buffer.readline(65537)
         if not line:
@@ -178,6 +264,16 @@ def serve(db, home):
                 else:
                     request_id = message["id"]
                     reply = dispatch(db, home, actor, message)
+                    params = message.get("params")
+                    if (message["method"] == "tools/call" and isinstance(params, dict)
+                            and params.get("name") in ("earth_watch", "earth_unwatch")
+                            and reply.get("result", {}).get("isError") is False):
+                        watched[0] = params["name"] == "earth_watch"
+                    if (message["method"] == "tools/call" and isinstance(params, dict)
+                            and params.get("name") in ("earth_record_start", "earth_record_cancel", "earth_record_stop", "earth_record_status")
+                            and reply.get("result", {}).get("isError") is False):
+                        status = json.loads(reply["result"]["content"][0]["text"])
+                        watched[1] = status.get("state") in ("queued", "recording")
         print(json.dumps(dict(jsonrpc="2.0", id=request_id, **reply), separators=(",", ":")), flush=True)
 
 
@@ -188,6 +284,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--play", nargs=argparse.REMAINDER, help="Start a shared game. Place eo-app switches last.")
     parser.add_argument("--read-only", action="store_true", help="Disable remote edits for --play")
+    parser.add_argument("--offscreen", action="store_true", help="Render the shared game into a GPU texture with the play window hidden")
+    parser.add_argument("--allow-record-step", action="store_true", help="Allow 1/60 game-time steps during requested step recordings")
     parser.add_argument("--compact", action="store_true", help="Use smaller agent shaders for Metal play tests")
     mode.add_argument("--register", metavar="CASE", help="Pin prebuilt worktrees for a comparison")
     mode.add_argument("--import-ab", type=Path, metavar="DIR", help="Read completed bench_ab results without running the game")
@@ -205,7 +303,7 @@ def main():
     try:
         if opts.play is not None:
             db.close()
-            game.play(home, opts.play, opts.read_only, opts.compact)
+            game.play(home, opts.play, opts.read_only, opts.compact, opts.allow_record_step, opts.offscreen)
         if not (opts.register or opts.import_ab or opts.drain or opts.watch):
             return serve(db, home)
         from earth_perf import reports, worker
