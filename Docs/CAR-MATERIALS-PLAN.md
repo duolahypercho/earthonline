@@ -491,6 +491,11 @@ and stays out of this plan (decision 9).
 | Built | Nothing |
 | Next | Owner decisions 1, 2 and 7; then CM0 |
 | Stale fact found | The engine plan's 5.14 "Traced paint" row says `--car-rt` is off in the play look; `play.rs:2037-2039` and its test say on. CM0 fixes the row |
+| CM8 branch | `vehicles/car-materials-cm8`, not pushed, not merged |
+| CM8 built (asset half) | Every fleet-v4 body and studio car (15) has a 4096 x 4096 RGBA mask PNG (R occlusion, G cavity, B edge wear, A dirt) and a per-corner coordinate file, baked by `scripts/assets/enhance-vehicles/build_masks.py` in Blender 4.5.3 from the unchanged LOD0 GLB. The masks are off-repo (owner decision): in `external/vehicle-masks/` (or `EO_VEHICLE_MASKS_ROOT`), kept in the asset store by SHA-256, fetched with `build_masks.py --fetch` (`--push` uploads). `native/eo-agents/data/vehicle-masks.json` pins them, with provenance beside it. A clean clone draws every car without masks and logs `masks not fetched`; masks present but wrong fail registration. No shader reads them: the game draws as before |
+| CM8 cost | 291.1 MB in the store (PNG 267.3, coordinates 23.7), nothing in Git; GLBs unchanged |
+| CM8 proof | Matched play-look `--shots` of the parking cards, base vs branch: owed (launches on hold) |
+| CM8 next | The shader half: read the masks in the car shader behind a switch. LOD1 and LOD2 have no masks yet; the far levels need their own coordinates or a projection |
 
 ## References
 

@@ -672,6 +672,30 @@ plate, bus and cargo surfaces. Run
 `cargo test --release -p eo-agents --lib automotive_registration` for the
 registration tests. Keep private workshop models out of the fleet.
 
+Every fleet-v4 body and studio car has baked wear masks, kept out of the
+repository in the asset store ([Docs/ASSET-STORE.md](../Docs/ASSET-STORE.md)).
+`native/eo-agents/data/vehicle-masks.json` pins them per body (the GLB's
+SHA-256, bytes and SHA-256 per file); a body whose masks are not fetched is
+still drawn, without them, and the log says `masks not fetched` once per
+body. Masks that are present but wrong (another build's or another body's,
+a stale digest, the wrong size, bad coordinates) fail registration: the body
+is not drawn. From the repository root,
+`EO_ASSET_REMOTE=<store> python3 scripts/assets/enhance-vehicles/build_masks.py --fetch`
+copies and checks them into `external/vehicle-masks/` (or the folder
+`EO_VEHICLE_MASKS_ROOT` names), and `--push` uploads them. Without the store,
+`--blender <Blender 4.5.3>` bakes them again from each shipped LOD0 GLB
+without changing it (`build_fleet_v4.py` runs it for fleet-v4; run it with
+`--set studio-cars` after rebuilding the studio cars; `--check` verifies
+without baking). Per body, `<set>/<body>-lod0.masks.png` is 4096 × 4096 RGBA
+at 8 bits, linear, rows top to bottom: R ambient occlusion (1 open, the road
+included), G cavity (1 in a panel gap or recess), B edge wear (1 on a sharp
+convex edge), A dirt (1 heavy: low on the body, facing the road, creases,
+dust on open tops). `<set>/<body>-lod0.mask-uv.bin` holds a unorm16 atlas
+coordinate per triangle corner of that GLB, keyed by the GLB's SHA-256.
+`native/eo-agents/data/vehicle-masks.provenance.json` records the Blender
+version, script digests and fixed bake settings. No shader reads the masks
+yet.
+
 ## Command-line switches
 
 `--golden-gate-park-all` enables `--golden-gate-park` (at 1:1 human scale) together with all 26 companion `--park-*` layers in a single switch, in both `--play` and standard/bench modes. Any later `--no-park-*` or `--no-golden-gate-park` flag overrides an individual layer (for example, `--play --golden-gate-park-all --no-park-birds`), and `--no-golden-gate-park-all` clears all 28 switches. `--play` and `--play-look` draw the whole park by default since 2026-12-08 (a place in the map, AGENTS.md Kill switches); plain runs, tiers and `--play --bench` without the play look leave it off, so the layer notes below that say opt-in describe those runs.
