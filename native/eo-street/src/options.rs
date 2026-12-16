@@ -18,6 +18,63 @@ use std::path::Path;
 
 pub const OPTIONS_JSON: &str = include_str!("../data/street-options.json");
 
+static SF_STREET_PROFILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_sf_street_profiles(enabled: bool) {
+    SF_STREET_PROFILES.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn sf_street_profiles() -> bool {
+    SF_STREET_PROFILES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static PAVEMENT_DISTRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set before loading props and compiling the city pipeline.
+pub fn set_pavement_distress(enabled: bool) {
+    PAVEMENT_DISTRESS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn pavement_distress() -> bool {
+    PAVEMENT_DISTRESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Size of a broken piece in a fatigue crack (FHWA LTPP distress manual,
+/// asphalt fatigue cracking, pieces under 0.3 m). Shared with street_pbr.
+pub const FATIGUE_PIECE_M: f64 = 0.2;
+
+/// Interior of a broken gutter edge in street_pbr.wgsl. Use the same f32
+/// coordinates and wrapping integer hash on both sides of tile boundaries.
+/// Stay well inside the chipped lip, including its surface noise.
+pub fn gutter_opening(x: f64, z: f64) -> bool {
+    let cell = FATIGUE_PIECE_M as f32 * 2.0;
+    let (u, v) = (x as f32 / cell, z as f32 / cell);
+    let i = u.floor();
+    let j = v.floor();
+    let h = (i as i32 as u32).wrapping_mul(0x9e37_79b9)
+        ^ (j as i32 as u32).wrapping_mul(0x85eb_ca6b);
+    ((h ^ (h >> 16)) & 7) == 3 && (u - i - 0.5).abs().max((v - j - 0.5).abs()) < 0.31
+}
+
+#[cfg(test)]
+#[test]
+fn gutter_openings_are_sparse_and_do_not_cross_cell_edges() {
+    let step = FATIGUE_PIECE_M * 2.0;
+    let mut openings = 0;
+    for i in -100..100 {
+        for j in -100..100 {
+            let x = i as f64 * step;
+            let z = (j as f64 + 0.5) * step;
+            assert!(!gutter_opening(x, z));
+            if gutter_opening(x + step * 0.5, z) {
+                openings += 1;
+                assert!(gutter_opening(x + step * 0.25, z));
+            }
+        }
+    }
+    assert!((4000..6000).contains(&openings));
+}
+
 static PAVEMENT_REPAIRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Select the street geometry before building the world (matched native captures).
