@@ -112,6 +112,107 @@ fn project(cam: &Camera, p: Vec3) -> (u32, u32) {
 }
 
 #[test]
+fn worktree_previews_keep_pixels_private_and_reject_invalid_replacements() {
+    use eo_render::reload::{Compiler, ModelInput, Output};
+    use std::sync::Arc;
+    let ctx = ctx();
+    let fmt = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let lib = library();
+    let r = renderer(&ctx, &lib);
+    r.agents.get().unwrap().upload(&ctx.queue, &[car(&lib, "sedan", Vec3::new(2., 0., -8.), 0.)]);
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let lens = eo_data::CaStandards::load(&paths).unwrap().metric_key("signal-lens-size", "circularNewFaces").unwrap();
+    let props = eo_render::props_lib::PropLibrary::cook(&paths.repo_root, &eo_props::JsProps::load().unwrap(), lens).unwrap();
+    r.attach_props(&ctx, &props).unwrap();
+    let tree = eo_render::props::GpuPropInstance { pos: [-3.,0.,-12.], yaw: 0., scale: [4.;3],
+        model: eo_props::Model::Tree as u32, variant: 0, lamp: 0, slope: 0., pad: 0 };
+    r.write(&ctx.queue, eo_render::upload::Target::PropInstances, 0, bytemuck::bytes_of(&tree));
+    r.props.get().unwrap().set_high_water(1);
+    let mut compiler = Compiler::new(&r).unwrap();
+    let mut make = |color: &str| {
+        let (bindings_and_vertex, _) = eo_render::wgsl!("../src/look_post.wgsl").split_once("@fragment").unwrap();
+        let shader = format!("{bindings_and_vertex}\n@fragment fn post_fs()->@location(0) vec4f {{return {color};}}");
+        compiler.build([("look_post.wgsl".into(), shader)].into(), &[])
+    };
+    let red = make("vec4f(1.,0.,0.,1.)").unwrap();
+    let blue = make("vec4f(0.,0.,1.,1.)").unwrap();
+    assert!(make("not_a_valid_value").is_err());
+    let card = ModelInput { glb: None, maps: Default::default(), position: [0., 1.7, -3.], scale: 1., yaw: 0. };
+    let model = compiler.build(Default::default(), std::slice::from_ref(&card)).unwrap();
+    let post = eo_render::wgsl!("../src/look_post.wgsl");
+    let combined = compiler.build([("look_post.wgsl".into(), post.into())].into(), std::slice::from_ref(&card)).unwrap();
+    assert_eq!(combined.rebuilt, ["post"]);
+    let reused = compiler.build([("look_post.wgsl".into(), post.into())].into(), &[card]).unwrap();
+    assert!(reused.rebuilt.is_empty());
+    let sky = eo_render::wgsl!("../src/look_sky.wgsl").replace("return sky_color(in.ndc);", "return vec4f(0., 2., 0., 1.);");
+    let common = format!("{}\n// shared edit", eo_render::wgsl!("../src/look_common.wgsl"));
+    let lit = compiler.build([("look_common.wgsl".into(), common), ("look_sky.wgsl".into(), sky)].into(), &[]).unwrap();
+    let d = &ctx.device;
+    let size = wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 };
+    let target = || d.create_texture(&wgpu::TextureDescriptor {
+        label: None, size, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format: fmt,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+    }).create_view(&Default::default());
+    let main = target();
+    let scratch = Arc::default();
+    let outputs = [red, blue, model, lit].map(|v| Output { version: Arc::new(v), view: target(), scratch: Arc::clone(&scratch), measurement: None });
+    let t = Targets::new(d, W, H, fmt, 1);
+    let cam = Camera::new(Vec3::new(0., 1.7, 0.), 0., 0., W as f32 / H as f32);
+    r.update(&ctx.queue, &cam);
+    let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut enc = d.create_command_encoder(&Default::default());
+    r.encode_with_previews(&mut enc, &main, None, &t.depth, None, None, &outputs);
+    let read = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
+        let b = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: (W*H*4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        enc.copy_texture_to_buffer(view.texture().as_image_copy(), wgpu::TexelCopyBufferInfo {
+            buffer: &b, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(W*4), rows_per_image: Some(H) },
+        }, size);
+        b
+    };
+    let buffers = [&main, &outputs[0].view, &outputs[1].view, &outputs[2].view, &outputs[3].view].map(|v| read(&mut enc, v));
+    ctx.queue.submit([enc.finish()]);
+    assert_eq!(pollster::block_on(scope.pop()).map(|e|e.to_string()), None);
+    let [game, a, b, c, sky] = buffers.map(|buf| read_mapped(&ctx, &buf).unwrap());
+    assert!(a.chunks_exact(4).all(|p|p == [255,0,0,255]));
+    assert!(b.chunks_exact(4).all(|p|p == [0,0,255,255]));
+    assert!(game != a && game != b);
+    let mid = (W*(H/2)+W/2) as usize*4;
+    assert_ne!(&game[mid..mid+3], &c[mid..mid+3]);
+    let green = |image: &[u8]| image.chunks_exact(4).take((W*H/4) as usize)
+        .filter(|p| p[1] > p[0].saturating_add(50) && p[1] > p[2].saturating_add(50)).count();
+    assert!(green(&sky) > green(&game) + (W*H/8) as usize, "the live dome changes only the preview");
+    if ctx.timestamps {
+        use eo_render::reload::{Measurement, Work};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let isolated = Work::Models { indices: vec![0], baseline: None, copies: 10 };
+        let mut trials = Vec::new();
+        for (i, work, reverse) in [(2, isolated.clone(), false), (2, isolated, true),
+                                    (0, Work::Shader, false), (3, Work::Shader, true)] {
+            trials.push(Output {
+                version: outputs[i].version.clone(), view: target(), scratch: scratch.clone(),
+                measurement: Some(Measurement::new(work, reverse, tx.clone())),
+            });
+        }
+        let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut enc = d.create_command_encoder(&Default::default());
+        r.encode_with_previews(&mut enc, &main, None, &t.depth, None, None, &trials);
+        ctx.queue.submit([enc.finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mut readback = d.create_command_encoder(&Default::default());
+        scratch.resolve_completed(&mut readback);
+        ctx.queue.submit([readback.finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert_eq!(pollster::block_on(scope.pop()).map(|e|e.to_string()), None);
+        let samples = rx.try_iter().collect::<anyhow::Result<Vec<_>>>().unwrap();
+        assert_eq!(samples.len(), 4);
+        assert_eq!(samples.iter().filter(|s| s.candidate_visible==Some(true) && s.base_visible==Some(false)).count(), 2);
+        assert_eq!(samples.iter().filter(|s| s.candidate_visible.is_none()).count(), 2);
+        assert!(samples.iter().all(|s| s.base_ms>0. && s.candidate_ms>0.));
+    }
+}
+
+#[test]
 fn agent_colour_pipeline_draws_a_sedan_on_the_ground() {
     let ctx = ctx();
     let mut lib = library();

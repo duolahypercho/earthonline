@@ -4,7 +4,9 @@ mod bridge;
 mod control;
 mod editor;
 mod frame;
+mod hot;
 mod panel;
+mod record;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +33,27 @@ enum Command {
         offset: Option<usize>,
     },
     Features {},
+    Benchmark {
+        actor: String,
+        action: hot::bench::Action,
+        options: hot::bench::Options,
+    },
+    Record {
+        actor: String,
+        action: record::Operation,
+        source: Option<record::Source>,
+        mode: Option<record::Mode>,
+        seconds: Option<u32>,
+        generation: Option<u64>,
+    },
+    Reload {
+        actor: String,
+        action: hot::Action,
+        worktree: Option<std::path::PathBuf>,
+        sources: Option<hot::Sources>,
+        benchmark: Option<hot::bench::Auto>,
+        generation: Option<u64>,
+    },
     Frame {
         revision: Option<String>,
     },
@@ -78,6 +101,9 @@ struct Pending {
 }
 
 pub(super) struct Session {
+    pub(super) offscreen: bool,
+    recording: record::Recorder,
+    previews: Option<hot::Previews>,
     _server: bridge::Server,
     inbox: mpsc::Receiver<Request>,
     enabled: bool,
@@ -108,7 +134,7 @@ impl Session {
             .is_some_and(|(t, seconds)| t.elapsed().as_secs() >= seconds)
     }
 
-    pub(super) fn from_env() -> Result<Option<Self>> {
+    pub(super) fn from_env(allow_reload: bool) -> Result<Option<Self>> {
         let enabled = match std::env::var("EO_LIVE").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("off") => return Ok(None),
             Ok("read") => false,
@@ -129,6 +155,12 @@ impl Session {
                 .as_nanos()
         );
         Ok(Some(Self {
+            offscreen: std::env::var("EO_LIVE_OFFSCREEN").as_deref() == Ok("1"),
+            recording: record::Recorder::new(
+                dir,
+                enabled && std::env::var("EO_LIVE_RECORD_STEP").as_deref() == Ok("1"),
+            ),
+            previews: (enabled && allow_reload).then(hot::Previews::default),
             _server: server,
             inbox,
             enabled,
@@ -167,17 +199,58 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn recording_dt(&mut self, d: &wgpu::Device, dt: f64, frozen: bool) -> Option<f64> {
+        self.recording.prepare(d, dt, frozen || self.paused())
+    }
+
+    pub(super) fn recording_interrupted(&mut self) {
+        self.recording.interrupted();
+    }
+
     fn execute(
         &mut self,
         cmd: &Command,
-        look: &LookGpu,
+        renderer: &eo_render::Renderer,
         frozen: bool,
         position: [f32; 3],
+        camera: &Camera,
     ) -> Result<Value> {
+        let look = &renderer.look;
         Ok(match cmd {
+            Command::Benchmark {
+                actor,
+                action,
+                options,
+            } => {
+                self.touch(actor)?;
+                self.previews
+                    .as_mut()
+                    .context("live benchmarks require an edit-enabled hot reload host")?
+                    .benchmark(renderer.gpu_device(), actor, *action, options)?
+            }
+            Command::Record {
+                actor,
+                action,
+                source,
+                mode,
+                seconds,
+                generation,
+            } => {
+                ensure!(self.enabled, "recording requires an edit-enabled host");
+                self.touch(actor)?;
+                self.recording.command(
+                    actor,
+                    *action,
+                    *source,
+                    *mode,
+                    *seconds,
+                    *generation,
+                    self.previews.as_ref(),
+                )?
+            }
             Command::Status { actor } => {
                 self.touch(actor)?;
-                json!({"actor":actor,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
+                json!({"actor":actor,"offscreen":self.offscreen,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
                     "frozen":frozen,"values":self.scene.values,"placement_m":position,"player":self.player,
                     "assets":self.scene.catalog.models.len(),"devlogs":eo_render::devlog::enabled()})
             }
@@ -209,7 +282,49 @@ impl Session {
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":64,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority.",
-                "rebuild":"New Rust, shader source, pipeline layouts and assets outside the loaded library require a build or reload."})
+                "recording":{"enabled":self.enabled,"step_enabled":self.recording.allow_step,
+                "sources":if self.previews.is_some(){vec!["preview","window"]}else{vec!["window"]},
+                "fps":60,"max_seconds":30,"format":"H.264 MP4, no audio","flow":"earth_record_start then earth_record_status, earth_record_frame for review. Step mode affects shared play timing."},
+                "benchmark":{"enabled":self.previews.is_some(),"gpu_timestamps":renderer.gpu_device().features().contains(wgpu::Features::TIMESTAMP_QUERY),
+                    "scope":"Private preview estimates. No full benchmark or game launch. GPU trials wait during recording.",
+                    "flow":"earth_watch with optional benchmark asset, selection or shader. earth_preview_status returns model counts and latest result. earth_benchmark_asset, selection, stress, shader, pin, compare, status, cancel use the same session."},
+                "hot_reload":{"enabled":self.previews.is_some(),"shaders":eo_render::reload::modules(),
+                    "sources":{"shaders":["look_post.wgsl"],"models":[{"file":"tmp/item.glb","albedo":"tmp/base.png","normal":"tmp/n.png","orm":"tmp/orm.png","scale":1,"yaw":0}]},
+                    "model":"Static GLB or texture swatch. Optional position [x,y,z] in metres. PNG and baseline JPEG. Paths relative to a registered checkout.",
+                    "flow":"earth_watch then earth_preview_status and earth_preview_frame. Private until earth_show_preview. Escape restores play."},
+                "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."})
+            }
+            Command::Reload {
+                actor,
+                action,
+                worktree,
+                sources,
+                benchmark,
+                generation,
+            } => {
+                self.touch(actor)?;
+                ensure!(
+                    !frozen
+                        || !matches!(action, hot::Action::ShowPreview | hot::Action::PreviewFrame),
+                    "exit pause or photo mode for live rendering"
+                );
+                let f = camera.forward();
+                let anchor = camera.eye + f * 4.;
+                let angle = (-f.x).atan2(-f.z).to_degrees();
+                self.previews
+                    .as_mut()
+                    .context("hot reload requires edit mode and no --no-hot-reload")?
+                    .command(
+                        renderer,
+                        actor,
+                        *action,
+                        worktree,
+                        sources,
+                        *benchmark,
+                        *generation,
+                        anchor.to_array(),
+                        angle,
+                    )?
             }
             Command::Events { after } => {
                 let n = after.unwrap_or_default();
@@ -307,7 +422,7 @@ impl Session {
 
     pub(super) fn begin(
         &mut self,
-        look: &LookGpu,
+        renderer: &eo_render::Renderer,
         cam: &mut Camera,
         cw: &eo_player::world::CollisionWorld,
         player: &eo_player::Player,
@@ -315,6 +430,13 @@ impl Session {
         lib: Option<&eo_agents::library::Library>,
         frozen: bool,
     ) {
+        let look = &renderer.look;
+        if let Some(hot) = &mut self.previews {
+            hot.poll(renderer.gpu_device());
+            if frozen {
+                hot.hide();
+            }
+        }
         if let Some(lib) = lib {
             self.scene.catalog.load(lib);
         }
@@ -357,7 +479,7 @@ impl Session {
                 if Instant::now() >= request.deadline {
                     continue;
                 }
-                match self.execute(&request.command, look, frozen, position) {
+                match self.execute(&request.command, renderer, frozen, position, cam) {
                     Err(e) => {
                         let _ = request.reply.send(Err(e));
                     }
@@ -365,7 +487,14 @@ impl Session {
                         if data.get("revision").is_none() {
                             data["revision"] = json!(self.scene.revision());
                         }
-                        let capture = matches!(request.command, Command::Frame { .. });
+                        let capture = matches!(
+                            request.command,
+                            Command::Frame { .. }
+                                | Command::Reload {
+                                    action: hot::Action::PreviewFrame,
+                                    ..
+                                }
+                        );
                         self.pending.push(Pending {
                             request,
                             data,
@@ -413,15 +542,49 @@ impl Session {
         );
     }
 
+    pub(super) fn outputs(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> Vec<eo_render::reload::Output> {
+        let mut outputs = self
+            .previews
+            .as_mut()
+            .map(|hot| hot.outputs(device, view, self.recording.busy()))
+            .unwrap_or_default();
+        if let Some(output) = self.recording.output(device, view) {
+            outputs.push(output);
+        }
+        outputs
+    }
+
     pub(super) fn capture(
         &mut self,
         device: &wgpu::Device,
         enc: &mut wgpu::CommandEncoder,
         surface: &wgpu::Texture,
     ) {
+        self.recording.copy(device, enc, surface);
+        if let Some(previews) = &self.previews {
+            previews.resolve(enc);
+        }
         for p in &mut self.pending {
             if matches!(p.request.command, Command::Frame { .. }) {
                 p.image = Some(frame::Readback::record(device, enc, surface));
+            } else if matches!(
+                p.request.command,
+                Command::Reload {
+                    action: hot::Action::PreviewFrame,
+                    ..
+                }
+            ) {
+                p.image = Some(
+                    self.previews
+                        .as_ref()
+                        .context("previews disabled")
+                        .and_then(|h| h.private())
+                        .and_then(|tex| frame::Readback::record(device, enc, tex)),
+                );
             }
         }
     }
@@ -442,7 +605,12 @@ impl Session {
             p.data["presented_revision"] = json!(self.scene.revision());
             if matches!(
                 p.request.command,
-                Command::Status { .. } | Command::Frame { .. }
+                Command::Status { .. }
+                    | Command::Frame { .. }
+                    | Command::Reload {
+                        action: hot::Action::PreviewFrame,
+                        ..
+                    }
             ) {
                 p.data["viewport"] = json!([config.width, config.height]);
                 p.data["camera"] = json!({"eye_m":cam.eye.to_array(),"forward":cam.forward().to_array(),"fov_y_deg":cam.fov_y_deg});
