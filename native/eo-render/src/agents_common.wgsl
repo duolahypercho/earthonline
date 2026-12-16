@@ -197,6 +197,12 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
             let sn = sin(angle);
             p = m.driver_door.xyz + ag_rotate_axis(p - m.driver_door.xyz, axis, cs, sn);
             n = ag_rotate_axis(n, axis, cs, sn);
+        } else if (part >= 17u && part <= 25u) {
+            // Private workshop. Nine rigid transforms immediately before the panel clips.
+            let at = 3u * (m.skeleton - 9u + (part - 17u));
+            let pose = mat3x4f(ag_bones[at], ag_bones[at + 1u], ag_bones[at + 2u]);
+            p = vec4f(p, 1.) * pose;
+            n = vec4f(n, 0.) * pose;
         } else if (part >= 32u) {
             // Local car, rigid Blender clips in the joint palette. The three
             // clip bytes can move independently while the driver gets in.

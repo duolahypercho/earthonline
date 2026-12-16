@@ -46,6 +46,8 @@
 
 mod corridor;
 mod takeover;
+mod paint;
+mod garage;
 
 use crate::{Args, World};
 use anyhow::Result;
@@ -2895,6 +2897,7 @@ pub struct AgentRuntime {
     extra_people: Vec<GpuAgent>,
     pub(super) test_rows: Vec<[f32; 4]>,
     pub(super) hero_rows: Vec<[f32; 4]>,
+    workshop_pose: Option<eo_agents::library::local_coupe::instruments::Pose>,
     /// the parked cars near the camera (static instances, set each frame).
     pub parked: Vec<GpuAgent>,
     pub started: Instant,
@@ -3225,8 +3228,10 @@ impl AgentRuntime {
 
     pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {
         let coupe = (model == eo_player::vehicle::VehicleModel::LocalCoupe)
-            .then(eo_agents::library::local_coupe::LocalCoupe::load).transpose()?
-            .map(|c| c.with_textures(coupe_textures).with_optics(coupe_optics));
+            .then(||eo_agents::library::local_coupe::LocalCoupe::for_play(args.game.vehicle_workshop)).transpose()?
+            .map(|c| c.with_textures(coupe_textures && !(args.game.vehicle_workshop
+                    && args.look.pbr.has(eo_render::brdf::PbrFeatures::SKIP_MAPS))).with_optics(coupe_optics)
+                .with_instruments(args.game.workshop_instruments));
         Ok(Self::start_mode(world, args, focus, false, coupe))
     }
 
@@ -3316,6 +3321,7 @@ impl AgentRuntime {
             extra_people: vec![],
             test_rows: vec![],
             hero_rows: vec![],
+            workshop_pose: None,
             parked: vec![], // props
             hide_near: vec![],
             hide_parked: vec![],
@@ -3408,6 +3414,7 @@ impl AgentRuntime {
             gltf_transmission: args.look.pbr.has(eo_render::brdf::PbrFeatures::TRANSMISSION),
             far_body: opts.car_detail > 0,
             car_materials,
+            vehicle_materials: args.game.vehicle_materials.then_some(args.game.finishes),
             car_panels: car_materials && eo_render::agents::car_panels(),
             steady_heads: eo_agents::motion::steady_heads(),
             more_idles: eo_agents::motion::more_idles(),
@@ -4136,7 +4143,7 @@ impl AgentRuntime {
             && let Some(model_id) = lib.model(body)
             && let Some(geom) = lib.vehicle_chassis_geometry(model_id, eo_data::groundscale::vehicles() as f32)
         {
-            let car = eo_player::vehicle::Vehicle::spawn_with_bounds(
+            let mut car = eo_player::vehicle::Vehicle::spawn_with_bounds(
                 cw,
                 config.spec(),
                 datum,
@@ -4144,6 +4151,10 @@ impl AgentRuntime {
                 glam::Vec3::from_array(geom.min_xyz_m),
                 glam::Vec3::from_array(geom.max_xyz_m),
             );
+            if body == "localCoupe" && lib.meta.workshop_id.is_some() {
+                let m = &lib.models[model_id as usize];
+                car.fit_workshop_wheels(m.wheel, m.wheel_radius);
+            }
             player.vehicles.push(car);
             let idx = player.vehicles.len() - 1;
             visual.mark_fitted_chassis(idx, body.to_string());
@@ -4255,7 +4266,22 @@ impl AgentRuntime {
                             if let Some(body) = &lib.test_player {
                                 eprintln!("agents: loaded test character {} with {} clips", lib.meta.model_names[body.model as usize], body.rig.clip_count());
                             }
-                            if let Err(e) = renderer.attach_agents_with(ctx, &lib, self.opts.car_detail) {
+                            // Workshop maps are embedded in the agent atlas. Specialize
+                            // only this library, leaving the city's quality preset alone.
+                            let mut features = eo_render::look::shader_features();
+                            if let Some(id) = &lib.meta.workshop_id {
+                                use eo_render::brdf::PbrFeatures;
+                                if !lib.gltf_maps.is_empty() && !features.pbr.materials()
+                                    && !features.pbr.has(PbrFeatures::SKIP_MAPS)
+                                {
+                                    features.pbr.0 |= PbrFeatures::GLTF;
+                                }
+                                eprintln!("agents: registered workshop vehicle {id}, texture maps enabled: {}", features.pbr.maps());
+                            }
+                            let attached = eo_render::look::with_shader_features(features, || {
+                                renderer.attach_agents_with(ctx, &lib, self.opts.car_detail)
+                            });
+                            if let Err(e) = attached {
                                 self.errors.push(format!("agent renderer: {e:#}"));
                                 eprintln!("agents: renderer failed: {e:#}");
                             }
@@ -4727,7 +4753,8 @@ impl AgentRuntime {
                 };
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
                     + g.upload_test_player(&ctx.queue, &self.test_rows)
-                    + g.upload_hero_player(&ctx.queue, &self.hero_rows);
+                    + g.upload_hero_player(&ctx.queue, &self.hero_rows)
+                    + self.workshop_pose.as_ref().map_or(0, |pose| g.upload_instruments(&ctx.queue, pose));
             }
         }
         st.cpu_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -4925,6 +4952,7 @@ impl AgentRuntime {
         self.extras.clear();
         self.test_rows.clear();
         self.hero_rows.clear();
+        self.workshop_pose = None;
         self.player_hero_input = None;
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
@@ -4976,6 +5004,15 @@ impl AgentRuntime {
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
+            if let Some(rig) = &lib.meta.instruments {
+                // The private player slot stays visible after the driver gets out.
+                let car = player.vehicles.iter().enumerate()
+                    .filter(|(k, car)| visual.vehicle_body(*k, car) == "localCoupe")
+                    .max_by_key(|(k, _)| player.mode == eo_player::Mode::Driving(*k));
+                if let Some((_, v)) = car {
+                    self.workshop_pose = Some(workshop_pose(rig, v, cw));
+                }
+            }
             if !visual.hero_rows.is_empty() {
                 self.hero_rows.extend_from_slice(&visual.hero_rows);
             }
@@ -5446,6 +5483,7 @@ pub struct PlayerVisual {
     pub phase: f64,
     pub spins: Vec<f64>,
     coupe_panels: Vec<CoupePanels>,
+    pub(crate) paint: paint::PaintEditor,
     /// (`--no-steer-slew`) each car's drawn front-wheel angle, following the physics steering
     /// at a road wheel's rate (`steer_follow`); None until the car is first drawn.
     pub steers: Vec<Option<f64>>,
@@ -5543,6 +5581,15 @@ pub const PLAYER_CAR_BODY: &str = "sedan";
 /// The player's car paint (the civilian set's `red`; the JS hero sedan takes its paint from the presentation draw).
 pub const PLAYER_CAR_PAINT: &str = "#a8332b";
 
+fn workshop_or_factory_paint(model: eo_player::vehicle::VehicleModel, lib: Option<&eo_agents::library::Library>) -> &str {
+    if model == eo_player::vehicle::VehicleModel::LocalCoupe
+        && let Some(paint) = lib.and_then(|l| l.meta.workshop_paint.as_deref())
+    {
+        return paint;
+    }
+    player_car_paint(model, PLAYER_CAR_PAINT)
+}
+
 pub(crate) fn player_car_paint(model: eo_player::vehicle::VehicleModel, fallback: &str) -> &str {
     match model {
         eo_player::vehicle::VehicleModel::EmeraldLuxe => "#105540",
@@ -5583,6 +5630,7 @@ impl PlayerVisual {
         if self.vehicle_overrides.len() <= idx {
             self.vehicle_overrides.resize(idx + 1, None);
         }
+        self.paint.reset(idx);
         self.vehicle_overrides[idx] = Some((body, paint));
         if idx < self.fitted_chassis.len() {
             self.fitted_chassis[idx] = None;
@@ -5651,6 +5699,19 @@ impl PlayerVisual {
     }
 }
 
+fn workshop_pose(
+    rig: &eo_agents::library::local_coupe::instruments::Instruments,
+    v: &eo_player::vehicle::Vehicle,
+    cw: &eo_player::CollisionWorld,
+) -> eo_agents::library::local_coupe::instruments::Pose {
+    let wheels = std::array::from_fn(|i| {
+        let w = &v.controller.wheels()[i];
+        (w.rotation, w.steering)
+    });
+    rig.pose(v.instruments.fractions(v.forward_speed(cw)),
+             (v.controls.steer * v.spec.max_steer_rad) as f32, wheels)
+}
+
 pub fn fit_player_vehicles_with_lib(
     lib: &Library,
     visual: &mut PlayerVisual,
@@ -5671,6 +5732,10 @@ pub fn fit_player_vehicles_with_lib(
             let min = glam::Vec3::from_array(geom.min_xyz_m);
             let max = glam::Vec3::from_array(geom.max_xyz_m);
             if car.fit_chassis_bounds(cw, min, max) {
+                if body == "localCoupe" && lib.meta.workshop_id.is_some() {
+                    let m = &lib.models[model as usize];
+                    car.fit_workshop_wheels(m.wheel, m.wheel_radius);
+                }
                 visual.fitted_chassis[k] = Some(body);
                 fitted += 1;
             }
@@ -6033,12 +6098,14 @@ impl PlayerVisual {
             };
             let braking = v.controls.brake > 0.0 || v.controls.handbrake;
             let model = v.spec.config.model;
+            self.bind_garage_car(player, k, lib.meta.workshop_id.as_deref());
             let (body, paint) = self.vehicle_overrides.get(k).and_then(|o| o.as_ref())
-                .map_or((model.body(), player_car_paint(model, PLAYER_CAR_PAINT)), |(b, p)| (b.as_str(), p.as_str()));
+                .map_or((model.body(), workshop_or_factory_paint(model, Some(lib))), |(b, p)| (b.as_str(), p.as_str()));
             if let Some(mut c) = eo_agents::feed::player_car(lib, body, [datum.x, datum.y, datum.z], [rot.x, rot.y, rot.z, rot.w], self.spins[k], steer, speed, braking, paint) {
                 if body == "localCoupe" && let Some(panels) = self.coupe_panels.get_mut(k) {
                     c.clip = panels.step(coupe_moving(v, cw), dt);
                 }
+                self.paint.apply_vehicle(k, &mut c);
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
@@ -6512,6 +6579,7 @@ mod tests {
             extra_people: vec![],
             test_rows: vec![],
             hero_rows: vec![],
+            workshop_pose: None,
             parked: vec![],
             hide_near: vec![],
             hide_parked: vec![],
@@ -6660,6 +6728,73 @@ mod tests {
         assert_eq!(panels.step(false, 1.2).to_le_bytes(), [0, 255, 255, 0]);
         assert_eq!(panels.step(true, 0.5), 0);
         assert_eq!(panels.step(false, 1.), 0);
+    }
+
+    #[test]
+    fn workshop_instruments_follow_a_driven_vehicle() {
+        use eo_agents::library::{CookOptions, local_coupe::{LocalCoupe, workshop::WORKSHOP}};
+        use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Mode, Player, StepInput};
+        use eo_player::vehicle::VehicleModel;
+        use glam::DVec3;
+
+        if !WORKSHOP.from_env() { return; }
+        let mut lib = Library::default();
+        LocalCoupe::for_play(true).unwrap().with_instruments(true).install(&mut lib, CookOptions {
+            vehicle_poses: false, car_materials: true, vehicle_materials: Some(Default::default()), ..Default::default()
+        }).unwrap();
+        assert!(lib.meta.workshop_id.is_some(), "fell back to the old car");
+        assert!(lib.meta.driver_cabins.contains_key(&lib.model("localCoupe").unwrap()));
+        let rig = lib.meta.instruments.as_ref().expect("expected an instrumented test vehicle");
+        let model = &lib.models[lib.model("localCoupe").unwrap() as usize];
+        assert_eq!(model.skeleton as usize * 3, rig.first_row + 27);
+        for part in 17..=25 {
+            assert!(lib.vertices.iter().any(|v| v.tag >> 16 & 255 == part), "missing live part {part}");
+        }
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+        }
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 90.);
+        let mut player = Player::new(DVec3::new(2.,0.,0.), 0.);
+        player.spawn_config.model = VehicleModel::LocalCoupe;
+        let i = player.spawn_vehicle(&mut world, 0., 0., 0.);
+        let mut visual = PlayerVisual::default();
+        assert_eq!(fit_player_vehicles_with_lib(&lib, &mut visual, &mut player, &mut world), 1);
+        for _ in 0..75 { player.fixed_step(&mut world, &Default::default()); }
+        player.mode = Mode::Driving(i);
+        let first = workshop_pose(rig, &player.vehicles[i], &world);
+        let original = player.vehicles[i].instruments;
+        for tick in 0..140 {
+            player.fixed_step(&mut world, &StepInput {
+                throttle: 0.7, steer: if tick >= 115 {0.23} else {0.}, analog_steer: true, ..Default::default()
+            });
+        }
+        let v = &player.vehicles[i];
+        let speed = v.forward_speed(&world);
+        let d = v.instruments;
+        let wheels = v.controller.wheels();
+        eprintln!("{}: {speed} m/s, {d:?}, wheel (spin, steer) {:?}",
+            lib.meta.workshop_id.as_ref().unwrap(), wheels.iter().map(|w|(w.rotation,w.steering)).collect::<Vec<_>>());
+        assert!(speed > 1. && d.rpm > 780. && d.coolant_c > original.coolant_c && d.fuel_l < original.fuel_l);
+        assert!(wheels[0].steering > wheels[1].steering && wheels[1].steering > 0.);
+        assert!(wheels[2..].iter().all(|w| w.steering == 0.));
+        let pose = workshop_pose(rig, v, &world);
+        for j in 0..9 {
+            assert_ne!(first.rows[3*j..3*j+3], pose.rows[3*j..3*j+3], "joint {j} stayed still");
+        }
+        for (j, wheel) in wheels.iter().enumerate() {
+            let [x,y,z,_]=model.wheel[j];
+            let center=glam::Vec4::new(x,y,z,1.);
+            for a in 0..3 {
+                let row=glam::Vec4::from_array(pose.rows[15+3*j+a]);
+                assert!((row.dot(center)-center[a]).abs()<1e-5);
+            }
+            assert_eq!(wheel.radius, model.wheel_radius);
+        }
+        player.mode = Mode::OnFoot;
+        player.fixed_step(&mut world,&Default::default());
+        assert_eq!(player.vehicles[i].instruments.rpm,0.);
     }
 
     #[test]

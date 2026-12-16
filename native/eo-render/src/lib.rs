@@ -1600,7 +1600,9 @@ impl Renderer {
         // Compact 4 B/px `GSlot::A` + `GSlot::B` for standalone `--radiance-cache` / `--restir-di`
         // AND `--path-trace` / `--realtime-pt` (keeps `--realtime-pt` strictly at 40 B/px across 7 attachments).
         let compact_ab = rt_composite::compact_diffuse_gbuf(rt_gi_flag, rt_refl_flag, rt_features);
-        let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.path_trace || rt_features.pt_restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
+        // Car mirrors can use the scene directly without the city-wide
+        // reflection pass. The device still has to opt into ray queries.
+        let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.car_rt || rt_features.path_trace || rt_features.pt_restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
         let blas_input = if rt_live { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertex_buf = buffer("vertices", vb_bytes, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
         ctx.queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(init.vertices));

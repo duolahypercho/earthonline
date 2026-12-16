@@ -1139,6 +1139,12 @@ var<private> lk_leaf_sun: f32 = 1.0;
 // (`--car-materials`) a car paint's reflection class (agents_draw.wgsl; 0 elsewhere: the surface's own).
 var<private> sky_coat_env: f32;
 var<private> lk_coupe_finish: bool;
+// Narrow brushed wheel faces reflect the environment prefiltered by roughness.
+// A single screen hit cannot represent the reflection across the open spokes.
+var<private> lk_satin_wheel: bool;
+// With a layered finish the caller passes the smooth panel normal in ng.
+// Texture relief belongs to the pigmented layer (s.n) below the lacquer.
+var<private> lk_coupe_lacquer: bool;
 
 // (`--soft-shadows`) the sun's visibility looked up before the shading
 // (LK_SUN_PRE, look.rs `shadow_wgsl`: on only in the agents' module, whose
@@ -1710,7 +1716,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:PBR_MATERIALS+
     var pbr_finish: Material;
 // sf:PBR_MAPS+
-    var pbr_coat_n = select(ng, n, lk_no_contact_shadow);
+    var pbr_coat_n = select(ng, n, lk_no_contact_shadow && !lk_coupe_lacquer);
 // sf:PBR_MATERIALS+
     var pbr_volume: Material;
     let pbr_authored = pbr_record != 0u;
@@ -2988,9 +2994,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     let iv_ssr_vert = iv.weight > 0.05 && n.y < 0.6 && !iv_thin_glass_ssr && (glass || rough <= 0.22);
     iv_ssr_allow = iv_ssr_vert;
     iv_ssr_interior = iv.weight > 0.05 && !is_water; // (the park lake and the indoor pools keep the full march)
-    if (!iv_thin_glass_ssr && !kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {
+    if (!lk_satin_wheel && !iv_thin_glass_ssr && !kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {
 // sf:INTERIOR_VOLUMES-
-    if (!kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {
+    if (!lk_satin_wheel && !kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {
 // sf:end
         sky_sr_glass = glass; // (`--screen-reflect`) panes trace too
         sky_sr_interior = gl_rt_skip;
@@ -3011,7 +3017,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
         sky_sr_interior = false;
         sky_sr_brushed = false;
-    } else if (!kitchen && !lk_rt_opaque_cov && SF_GLASS_RT && gl_garage_skip && !glass && n.y < 0.6) {
+    } else if (!lk_satin_wheel && !kitchen && !lk_rt_opaque_cov && SF_GLASS_RT && gl_garage_skip && !glass && n.y < 0.6) {
         // Covered garage vertical brushed stainless, rolled domes, dark cabinet glass & parked
         // car flanks bypass outdoor Glass-RT skip so indoor reflections run under `--glass-rt`.
         sky_sr_glass = false;
@@ -4408,7 +4414,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // Keep car clearcoat reflections smooth on `n` when `ng` carries the flat geometric
         // triangle normal for shadow bias (`lk_no_contact_shadow`), preserving `ng` for streets.
 // sf:PBR_MAPS-
-        let coat_n = select(ng, n, lk_no_contact_shadow);
+        let coat_n = select(ng, n, lk_no_contact_shadow && !lk_coupe_lacquer);
 // sf:PBR_MAPS+
         let coat_n = pbr_coat_n;
 // sf:end

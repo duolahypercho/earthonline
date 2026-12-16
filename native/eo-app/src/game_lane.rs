@@ -77,12 +77,28 @@ pub struct GameSwitches {
     pub jump_assist: bool,
     /// (`--tap-script N`) the scripted taps of the play window; 0: none.
     pub tap_script: u32,
+    pub vehicle_materials: bool,
+    pub vehicle_workshop: bool,
+    pub workshop_instruments: bool,
+    pub workshop_cockpit: bool,
+    pub finishes: eo_agents::automotive::Bindings,
+    pub vehicle_paint: Option<eo_agents::automotive::PaintChoice>,
 }
 
 impl GameSwitches {
     /// Takes `flag` if it is a game-lane switch: `Ok(Some(n))` with the number of following
     /// arguments it used (0 or 1), `Ok(None)` if it is not one of the lane's.
     pub fn take(&mut self, flag: &str, next: Option<&str>) -> Result<Option<usize>> {
+        if flag == "--vehicle-instance" || flag == "--vehicle-paint" {
+            let value = next.ok_or_else(|| anyhow!("{flag} needs a value"))?;
+            if flag == "--vehicle-paint" {
+                self.vehicle_paint = Some(eo_agents::automotive::PaintChoice::parse(value)?);
+            } else {
+                self.finishes.assign(value)?;
+            }
+            self.vehicle_materials = true;
+            return Ok(Some(1));
+        }
         if flag == TAP_SCRIPT {
             let v = next.ok_or_else(|| anyhow!("{TAP_SCRIPT} needs a number of taps"))?;
             self.tap_script = v.parse().map_err(|e| anyhow!("{TAP_SCRIPT} {v}: {e}"))?;
@@ -97,6 +113,10 @@ impl GameSwitches {
             "latch-taps" => &mut self.latch_taps,
             "play-hud" => &mut self.play_hud,
             "jump-assist" => &mut self.jump_assist,
+            "vehicle-materials" => &mut self.vehicle_materials,
+            "vehicle-workshop" => &mut self.vehicle_workshop,
+            "workshop-instruments" => &mut self.workshop_instruments,
+            "workshop-cockpit" => &mut self.workshop_cockpit,
             _ => return Ok(None),
         };
         *slot = on;
@@ -109,6 +129,10 @@ impl GameSwitches {
             "latch-taps" => Some(self.latch_taps),
             "play-hud" => Some(self.play_hud),
             "jump-assist" => Some(self.jump_assist),
+            "vehicle-materials" => Some(self.vehicle_materials),
+            "vehicle-workshop" => Some(self.vehicle_workshop),
+            "workshop-instruments" => Some(self.workshop_instruments),
+            "workshop-cockpit" => Some(self.workshop_cockpit),
             _ => None,
         }
     }

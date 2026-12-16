@@ -358,6 +358,26 @@ It is not evidence about how a frame looks.
 - Vehicles are hand-built in Blender. Never use a text- or image-to-3D
   generator for a vehicle body, not even as a shape guide.
 
+### Registering cars
+
+Every imported car must pass the engine's vehicle registration check. Use
+`eo-agents/src/automotive.rs` under `native/` for shared roles and presets.
+Assign a role to every visible or moving mesh primitive at every detail level.
+Bake vehicle PBR textures at 4096 × 4096. Check mirror sightlines from the
+driver seat, separate glazing from trim, and build transparent light covers
+and reflector surfaces separately from the emissive meshes.
+Preserve the car's texture maps and authored pigment. Reuse existing roles
+before adding a tested, explicit mapping for a new finish. Never hide an
+unresolved part under an unrelated role or a blanket fallback.
+
+For a Blender workshop export, follow [the vehicle workflow](native/README.md#vehicle-registration).
+Run the engine check on the actual GLB before publishing it. Fix every
+unassigned material, incompatible preset or invalid rig and repeat the check.
+Use the shared hinges, wheel pivots, lamp channels and vehicle physics.
+Verify the intended car loaded in the game, exercise the controls and lights,
+and inspect the cabin and exterior. Report coverage, failures and any
+untested functions. A fallback vehicle does not count as a successful import.
+
 ## Materials, UVs, shader tags and 4K textures
 
 *Applies only when authoring, editing, or importing 3D assets, Blender/GLB

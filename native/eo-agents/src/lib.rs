@@ -51,6 +51,7 @@ pub mod remote; // other players' bodies (online)
 pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's phone)
 pub mod rocketbox; // people
 pub mod test_characters;
+pub mod automotive;
 pub mod vehicles;
 
 use bytemuck::{Pod, Zeroable};

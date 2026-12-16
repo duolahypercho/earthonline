@@ -1092,6 +1092,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-blender-camera" => a.look.blender_camera = false,
             "--no-shadows" => a.look.shadows = false,
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
+            "--wheel-finish" | "--no-wheel-finish" => a.look.wheel_finish = s == "--wheel-finish",
+            "--rotor-pbr" | "--no-rotor-pbr" => a.look.rotor_pbr = s == "--rotor-pbr",
+            "--caliper-pbr" | "--no-caliper-pbr" => a.look.caliper_pbr = s == "--caliper-pbr",
             "--rail-lighting" | "--no-rail-lighting" => a.look.rail_lighting = s == "--rail-lighting",
             "--rail-finish" | "--no-rail-finish" => a.look.rail_finish = s == "--rail-finish",
             "--liquid-physics" | "--no-liquid-physics" => a.look.liquid_physics = s == "--liquid-physics",
@@ -2215,6 +2218,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::agents::set_people_capsules(people_capsules_on);
     eo_render::agents::set_people_depth_contact(people_depth_contact_from_args(raw));
     eo_agents::motion::set_player_stance(player_stance_from_args(raw));
+    if a.game.vehicle_materials { a.look.car_materials = 1; }
     Ok(a)
 }
 

@@ -409,7 +409,8 @@ fn startup_args(mut raw: Vec<String>, installed: impl FnOnce() -> bool) -> Vec<S
     // Prefix the preset so explicit detail, optics and material switches win.
     let preset = [
         "--vehicle", "local-coupe", "--vehicle-entry", "--vehicle-occupants",
-        "--car-finish", "--coupe-optics", "--coupe-reflections", "--car-detail", "1",
+        "--car-finish", "--coupe-optics", "--coupe-reflections", "--coupe-metallic",
+        "--coupe-lens-glass", "--car-detail", "1",
     ];
     let mut args: Vec<_> = preset.into_iter().map(String::from).collect();
     if !raw.iter().any(|s| matches!(s.as_str(),
@@ -422,10 +423,27 @@ fn startup_args(mut raw: Vec<String>, installed: impl FnOnce() -> bool) -> Vec<S
     args
 }
 
+// Some Metal drivers cannot link the combined play shaders. A local
+// installation can select the existing High tier without that extra bundle.
+// Keep explicit choices, scripted runs and the shared play defaults intact.
+fn apply_coupe_tier(raw: &mut Vec<String>) {
+    if !raw.iter().any(|s| s == "--play")
+        || !raw.windows(2).any(|w| w == ["--vehicle", "local-coupe"])
+        || raw.iter().any(|s| matches!(s.as_str(), "--bench" | "--connect" | "--tap-script"
+            | "--quality" | "--play-look" | "--no-local-coupe" | "--no-play-look"))
+    {
+        return;
+    }
+    let defaults = ["--no-play-look", "--quality", "high", "--stable-car-shadows",
+        "--structures", "--tunnels", "--screen-gi", "--wet-surfaces"];
+    raw.splice(0..0, defaults.into_iter().map(String::from));
+}
+
 fn local_drive_enabled() -> bool {
     if std::env::var("EO_AUTO_LOCAL_COUPE").as_deref() != Ok("1") {
         return false;
     }
+    if eo_agents::library::local_coupe::workshop::available() { return true; }
     let installed = eo_agents::library::local_coupe::SET.root().is_some_and(|root| {
         root.join("coupe.glb").is_file() && root.join("coupe.provenance.json").is_file()
     });
@@ -435,9 +453,65 @@ fn local_drive_enabled() -> bool {
     installed
 }
 
+// The saved preference only affects local play. Explicit switches win.
+fn enable_local_finishes(raw: &mut Vec<String>) {
+    if !raw.iter().any(|s| s == "--play")
+        || raw.iter().any(|s| matches!(s.as_str(), "--bench" | "--connect" | "--no-render" | "--no-agents"
+            | "--no-vehicle-materials" | "--tap-script"))
+    {
+        return;
+    }
+    if !raw.iter().any(|s| matches!(s.as_str(), "--vehicle-materials" | "--vehicle-paint" | "--vehicle-instance")) {
+        raw.insert(0, "--vehicle-materials".into());
+    }
+    for (on, off) in [
+        ("--caliper-pbr", "--no-caliper-pbr"),
+        ("--rotor-pbr", "--no-rotor-pbr"),
+        ("--wheel-finish", "--no-wheel-finish"),
+    ] {
+        if !raw.iter().any(|s| s == on || s == off) {
+            raw.insert(0, on.into());
+        }
+    }
+}
+
+fn enable_vehicle_workshop(raw: &mut Vec<String>, available: impl FnOnce() -> bool) {
+    if raw.iter().any(|v| v == "--play")
+        && !raw.iter().any(|v| matches!(v.as_str(), "--vehicle-workshop" | "--no-vehicle-workshop"
+            | "--bench" | "--connect" | "--no-render" | "--no-agents" | "--no-external" | "--no-vehicle-materials"))
+        && available()
+    {
+        raw.insert(0, "--vehicle-workshop".into());
+    }
+    if raw.iter().any(|s| s == "--vehicle-workshop")
+        && !raw.iter().any(|s| matches!(s.as_str(), "--no-workshop-instruments" | "--workshop-instruments"))
+    {
+        raw.insert(0, "--workshop-instruments".into());
+    }
+    // Mirror glass needs a view beyond the screen. Use the existing near-car
+    // scene rays, without sharing the low-resolution probe across the mirrors.
+    if raw.windows(2).any(|pair| pair == ["--vehicle", "local-coupe"])
+        && raw.iter().any(|s| s == "--vehicle-workshop")
+        && raw.iter().any(|s| s == "--play")
+        && !raw.iter().any(|s| matches!(s.as_str(), "--bench" | "--connect" | "--no-vehicle-workshop"
+            | "--no-vehicle-materials" | "--no-car-rt" | "--no-glass-rt" | "--no-render" | "--no-agents"
+            | "--no-car-materials" | "--tap-script"))
+    {
+        raw.splice(0..0, ["--rt-contact", "--car-rt", "--no-car-rt-maps"].map(String::from));
+    }
+}
+
 /// The hook main.rs calls for interactive play and play benchmarks.
 pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     let mut raw = startup_args(std::env::args().skip(1).collect(), local_drive_enabled);
+    let local_finishes = std::env::var("EO_VEHICLE_MATERIALS").as_deref() == Ok("1");
+    if local_finishes || raw.iter().any(|v| v == "--vehicle-workshop") {
+        enable_local_finishes(&mut raw);
+        enable_vehicle_workshop(&mut raw, eo_agents::library::local_coupe::workshop::available);
+    }
+    if std::env::var("EO_LOCAL_COUPE_TIER").as_deref() == Ok("high") {
+        apply_coupe_tier(&mut raw);
+    }
     if !raw.iter().any(|a| a == "--play") {
         return None;
     }
@@ -472,7 +546,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_kit::typology::set_detail(args.kit_detail);
         eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
         let rt_pt_any = args.look.lighting.path_trace || args.look.lighting.pt_restir_di || args.look.lighting.sharc || args.look.lighting.restir_gi || args.look.lighting.pt_specular || args.look.lighting.pt_reference;
-        eo_render::rt_scene::set_wanted(args.look.lighting.rt_gi || args.look.lighting.rt_reflect || rt_pt_any || args.look.glass_rt || args.look.rt_shadows || args.look.radiance_cache || args.look.restir_di);
+        let workshop_rays = args.game.vehicle_workshop && eo_render::agents::car_rt() && args.look.car_materials > 0;
+        eo_render::rt_scene::set_wanted(workshop_rays || args.look.lighting.rt_gi || args.look.lighting.rt_reflect || rt_pt_any || args.look.glass_rt || args.look.rt_shadows || args.look.radiance_cache || args.look.restir_di);
         eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(&raw).unwrap_or(args.look.radiance_cache || rt_pt_any));
         eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(&raw).unwrap_or(args.look.radiance_cache || rt_pt_any));
         eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(&raw, args.look.radiance_cache || args.look.lighting.rt_gi || rt_pt_any));
@@ -757,6 +832,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--coupe-optics" => o.coupe_optics = true,
             "--no-coupe-optics" => o.coupe_optics = false,
             "--coupe-reflections" | "--no-coupe-reflections" => a.look.coupe_reflections = s == "--coupe-reflections",
+            "--coupe-metallic" | "--no-coupe-metallic" => a.look.coupe_metallic = s == "--coupe-metallic",
+            "--coupe-lens-glass" | "--no-coupe-lens-glass" => a.look.coupe_lens_glass = s == "--coupe-lens-glass",
             "--no-coupe-textures" => o.coupe_textures = false,
             "--cargo-kg" => o.vehicle.cargo_kg = val()?.parse()?,
             "--occupants-kg" => o.vehicle.occupants_kg = val()?.parse()?,
@@ -973,10 +1050,15 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--warmup" => a.warmup = val()?.parse()?,
             "--segments" => o.segments = Some(val()?.split(',').map(|s| s.trim().to_string()).collect()),
             "--no-render" => o.render = false,
+            "--no-ssr" => a.look.sky.ssr = false,
+            "--no-contact-shadows" => a.look.sky.contact = false,
             "--collision-threads" => o.collision_threads = val()?.parse::<usize>()?.max(1),
             "--blender-camera" => a.look.blender_camera = true,
             "--no-blender-camera" => a.look.blender_camera = false,
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
+            "--wheel-finish" | "--no-wheel-finish" => a.look.wheel_finish = s == "--wheel-finish",
+            "--rotor-pbr" | "--no-rotor-pbr" => a.look.rotor_pbr = s == "--rotor-pbr",
+            "--caliper-pbr" | "--no-caliper-pbr" => a.look.caliper_pbr = s == "--caliper-pbr",
             "--rail-lighting" | "--no-rail-lighting" => a.look.rail_lighting = s == "--rail-lighting",
             "--rail-finish" | "--no-rail-finish" => a.look.rail_finish = s == "--rail-finish",
             "--liquid-physics" | "--no-liquid-physics" => a.look.liquid_physics = s == "--liquid-physics",
@@ -1677,6 +1759,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             anyhow::ensure!(a.agents || !o.render, "local coupe requires the agent renderer");
         }
     }
+    if a.game.vehicle_materials { a.look.car_materials = 1; }
     o.vehicle.validated()?;
     Ok((a, o, g))
 }
@@ -1952,7 +2035,7 @@ fn play_look_defaults_with(
     g.car_rt = Some(car_rt);
     g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
     g.traffic_street_plan = Some(query("--traffic-street-plan", "--no-traffic-street-plan", None));
-    if a.look.car_lamps > 0 || a.look.car_wet > 0 {
+    if a.game.vehicle_materials || a.look.car_lamps > 0 || a.look.car_wet > 0 {
         a.look.car_materials = 1;
     }
     // 7. People & Crowds track (`--crowd`)
@@ -2545,6 +2628,23 @@ fn starting_hull(world: &World, motor: eo_player::harbour::Motor) -> Option<usiz
         .map(|(i, _)| i)
 }
 
+/// Put the lens above the cooked cushion and follow the interpolated chassis.
+fn workshop_view(view: &mut CameraView, player: &Player, cw: &CollisionWorld, lib: Option<&eo_agents::library::Library>) -> bool {
+    let Mode::Driving(i) = player.mode else { return false };
+    if player.vehicles[i].spec.config.model != VehicleModel::LocalCoupe { return false; }
+    let Some(lib) = lib.filter(|lib| lib.meta.workshop_id.is_some()) else { return false };
+    let Some(seat) = lib.model("localCoupe").and_then(|m| lib.meta.driver_cabins.get(&m)) else { return false };
+    let (_, rotation) = player.drawn_vehicle_pose(i, cw);
+    let eye = Vec3::from_array(seat.seat).as_dvec3() + DVec3::new(0.18, 0.725, 0.);
+    let pitch = player.drive_cam.pitch - eo_player::camera::DriveCamera::default().pitch + 0.30;
+    view.eye = player.drawn_vehicle_datum(i, cw) + rotation * eye;
+    view.forward = rotation * glam::DQuat::from_rotation_y(player.drive_cam.orbit_yaw)
+        * glam::DQuat::from_rotation_x(pitch) * DVec3::Z;
+    view.fov_deg = 77.;
+    view.body_visible = false;
+    true
+}
+
 /// The player's view as the renderer's camera.
 fn to_camera(v: &CameraView, aspect: f32, far: f32) -> Camera {
     let f = v.forward.normalize_or(DVec3::Z);
@@ -2807,7 +2907,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
     }).transpose()?;
     // the street props (furniture, trees, signals, signs, overhead, parked cars) in --play too.
     let mut props_rt = gpu_state.as_ref().map(|_| crate::props::PropsRuntime::start(&world, args));
-    let mut visual = crate::agents::PlayerVisual::default();
+    let mut visual = crate::agents::PlayerVisual::with_paint(&args.game);
     let mut reports = vec![];
     let mut verdicts = vec![];
     let layout = trace::Layout::of(&world, args);
@@ -3060,6 +3160,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     rt.hide_near = vec![(datum, 3.0)];
                 }
                 if player_model == VehicleModel::LocalCoupe {
+                    rt.fit_player_vehicles(&mut visual, &mut player, &mut cw);
                     anyhow::ensure!(rt.lib.as_ref().and_then(|lib| lib.model(player_model.body())).is_some(),
                         "local coupe failed to load: {:?}", rt.errors);
                 }
@@ -3419,7 +3520,9 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             cw.pump(pos);
             let tc = Instant::now();
             let kit_room = opts.interior_eye && kit_doors.as_ref().is_some_and(|d| d.room_at(player.character.feet()));
-            let view = player_view_ext(&mut player, &cw, &world, args.house_finishes && args.house_furniture && opts.interior_eye, false, None, kit_room, dt, aspect as f64);
+            let mut view = player_view_ext(&mut player, &cw, &world, args.house_finishes && args.house_furniture && opts.interior_eye, false, None, kit_room, dt, aspect as f64);
+            let cockpit = args.game.workshop_cockpit && driving
+                && workshop_view(&mut view, &player, &cw, agents_rt.as_ref().and_then(|rt| rt.lib.as_deref()));
             let t1 = Instant::now();
             let ran = eo_render::hitch::on_cpu_ms(c0, eo_render::hitch::thread_cycles()); // hitch
             player_faults.push(eo_render::hitch::process_page_faults().saturating_sub(pf0) as f64);
@@ -3613,6 +3716,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         ..Camera::new(Vec3::new(eye.x as f32, eye.y as f32, eye.z as f32), cyaw, cpitch, aspect)
                     }
                 } else if fixed_view { first.clone() } else { to_camera(&view, aspect, args.far) };
+                let cam = if cockpit { Camera { near: 0.035, ..cam } } else { cam };
                 if walk_in && inside_at.is_some() && kit_doors.as_ref().is_some_and(|d| d.room_at(pos)) {
                     in_room_frames += 1;
                 }
@@ -4087,6 +4191,7 @@ mod window {
         kit_room_eye: bool,
         /// User-toggled first-person camera (`F5`); false = third-person (including underground stations).
         first_person: bool,
+        workshop_cockpit: bool,
         car_door_animation: bool,
         coupe_panels: bool,
         coupe_textures: bool,
@@ -4287,6 +4392,7 @@ mod window {
             walking_lens: opts.walking_lens,
             kit_room_eye: opts.interior_eye,
             first_person: false,
+            workshop_cockpit: args.game.workshop_cockpit,
             car_door_animation: opts.car_door_animation,
             coupe_panels: opts.coupe_panels,
             coupe_textures: opts.coupe_textures,
@@ -4426,7 +4532,7 @@ mod window {
                     "local coupe failed to load: {:?}", agents.errors);
             }
             let fade = crate::fade::Fade::new(&ctx.device, format);
-            self.gfx = Some(Gfx { window, surface, offscreen, config, display, ctx, renderer, targets, models, agents, visual: Default::default(), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0 });
+            self.gfx = Some(Gfx { window, surface, offscreen, config, display, ctx, renderer, targets, models, agents, visual: crate::agents::PlayerVisual::interactive_paint(&self.args.game), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0 });
             eo_render::devlog_msg!(
                 eo_render::devlog::Channel::Sim,
                 eo_render::devlog::Level::Info,
@@ -4558,6 +4664,14 @@ mod window {
         /// One key of the play window, as winit delivers it (`window_event`) and as the scripted
         /// taps of `--tap-script` feed it (play/tap_script.rs): the same handler for both.
         fn key_input(&mut self, code: KeyCode, state: ElementState, repeat: bool) {
+            // Consume preview keys before driving, panels, live commands or interaction.
+            if !self.paused && !self.clipper_kiosk_open && self.args.game.vehicle_materials
+                && let Some(g) = &mut self.gfx
+                && g.visual.paint.active()
+            {
+                if state == ElementState::Pressed && !repeat { g.visual.paint.key(code); }
+                return;
+            }
             #[cfg(unix)]
             if state == ElementState::Pressed && !self.paused && !self.photo.as_ref().is_some_and(|p| p.on)
                 && self.live.as_mut().is_some_and(|live| live.key(code, repeat)) { return; }
@@ -4637,12 +4751,31 @@ mod window {
                         self.toggle_fly();
                         return;
                     }
+                    if code == KeyCode::KeyY && self.args.game.vehicle_materials && !repeat
+                        && !photo_on && !self.car_access.is_active()
+                    {
+                        if self.gfx.as_mut().is_some_and(|g| g.visual.open_paint(&self.player, &self.cw, g.agents.lib.as_deref())) {
+                            self.clear_play_input();
+                            self.ensure_ui();
+                        } else {
+                            self.location_notice = Some((Instant::now(), "Move closer to your car - ".into()));
+                        }
+                        return;
+                    }
                     if self.coupe_panels && !repeat && !photo_on && !self.car_access.is_active()
                         && let Some(panel) = [KeyCode::KeyH, KeyCode::KeyB, KeyCode::KeyJ].iter().position(|&k| k == code)
                         && let Some(g) = &mut self.gfx
                         && let Some(text) = g.visual.toggle_coupe_panel(&self.player, &self.cw, panel)
                     {
                         self.location_notice = Some((Instant::now(), text));
+                        return;
+                    }
+                    if code == KeyCode::F5 && !repeat && !photo_on
+                        && let Mode::Driving(i) = self.player.mode
+                        && self.player.vehicles[i].spec.config.model == VehicleModel::LocalCoupe
+                        && self.args.game.vehicle_workshop
+                    {
+                        self.workshop_cockpit = !self.workshop_cockpit;
                         return;
                     }
                     if code == KeyCode::F5 && !repeat && !photo_on && self.player.mode == Mode::OnFoot {
@@ -5308,7 +5441,10 @@ mod window {
                     view.eye.y = (view.eye.y - g.visual.camera_drop_m()).max(pos.y + 0.38);
                 }
             }
+            let cockpit = self.workshop_cockpit && boarding.is_none()
+                && workshop_view(&mut view, &self.player, &self.cw, g.agents.lib.as_deref());
             let mut cam = to_camera(&view, aspect as f32, self.args.far);
+            if cockpit { cam.near = 0.035; }
             crate::ocean_habitat::swim_lens(&mut cam, self.player.swim_options.waves && self.player.is_swimming(&self.cw));
             if self.player.aboard_boat(&self.cw).is_some()
                 || self.player.lift.is_some()
@@ -5406,6 +5542,9 @@ mod window {
             let transfer = g.agents.lib.as_ref().and_then(|lib| lib.test_player.as_ref())
                 .and_then(|body| self.car_access.frame(&self.player, &self.cw, body));
             g.agents.set_player_entry(&mut g.visual, &self.player, &self.cw, view.body_visible, wdt, transfer.as_ref(), boarding.as_ref()); // agents
+            if let Some(gpu) = g.renderer.agents.get() {
+                g.visual.paint.flush(gpu, &g.ctx.queue);
+            }
             #[cfg(unix)]
             if let Some(live) = &self.live { live.append(&mut g.agents.extras, g.agents.sim_time); }
             g.agents.set_traffic_obstacle(&self.player, &self.cw);
@@ -5596,7 +5735,7 @@ mod window {
             } else {
                 None
             };
-            let hud_prompt = compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), photo_on, fly_on).or(house_prompt);
+            let hud_prompt = g.visual.paint.prompt().or_else(|| compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), photo_on, fly_on).or(house_prompt));
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
@@ -8836,6 +8975,95 @@ mod play_defaults_tests {
     }
 
     #[test]
+    fn automotive_desktop_startup_enables_materials_and_honors_opt_out() {
+        let mut args = startup_args(vec![], || true);
+        enable_local_finishes(&mut args);
+        apply_coupe_tier(&mut args);
+        assert!(parse_game(&args).unwrap().vehicle_materials);
+        for extra in ["--no-vehicle-materials","--bench","--connect","--no-render"] {
+            let mut flags = vec!["--play".to_string(),extra.to_string()];
+            let prior=flags.clone();
+            enable_local_finishes(&mut flags);
+            assert_eq!(flags,prior);
+        }
+    }
+
+    #[test]
+    fn automotive_custom_finishes_keep_other_parts_on_a_sedan() {
+        for choice in [
+            raw(&["--vehicle-paint", "metallic-cobalt"]),
+            raw(&["--vehicle-instance", "VehicleSeatInsert=seat-sand"]),
+            raw(&["--vehicle-materials"]),
+        ] {
+            let mut args = raw(&["--play", "--vehicle", "sedan", "--no-caliper-pbr"]);
+            args.extend(choice);
+            enable_local_finishes(&mut args);
+            let (app, play, _) = parse_full(&args).unwrap();
+            assert!(play.vehicle.model == VehicleModel::Sedan);
+            assert!(app.game.vehicle_materials && app.look.wheel_finish && app.look.rotor_pbr);
+            assert!(!app.look.caliper_pbr);
+        }
+    }
+
+    #[test]
+    fn automotive_wheels_follow_local_finishes_and_respect_explicit_choices() {
+        for (flags, expected) in [
+            (vec![], true),
+            (raw(&["--no-wheel-finish"]), false),
+            (raw(&["--no-wheel-finish", "--wheel-finish"]), true),
+            (raw(&["--no-vehicle-materials"]), false),
+        ] {
+            let mut launch = raw(&["--play"]);
+            launch.extend(flags);
+            let mut args = startup_args(launch, || true);
+            enable_local_finishes(&mut args);
+            apply_coupe_tier(&mut args);
+            assert_eq!(parse_full(&args).unwrap().0.look.wheel_finish, expected);
+        }
+        let bench = crate::parse_args_from(&raw(&["--vehicle-materials", "--wheel-finish"])).unwrap();
+        assert!(bench.look.wheel_finish);
+        let mut desktop = startup_args(vec![], || true);
+        enable_local_finishes(&mut desktop);
+        assert!(parse_full(&desktop).unwrap().0.look.rotor_pbr);
+        desktop.push("--no-rotor-pbr".into());
+        let look = parse_full(&desktop).unwrap().0.look;
+        assert!(!look.rotor_pbr && look.wheel_finish && look.caliper_pbr);
+        let mut opt_out = startup_args(raw(&["--play", "--no-caliper-pbr"]), || true);
+        enable_local_finishes(&mut opt_out);
+        let look = parse_full(&opt_out).unwrap().0.look;
+        assert!(!look.caliper_pbr && look.rotor_pbr && look.wheel_finish);
+        assert!(crate::parse_args_from(&raw(&["--vehicle-materials", "--caliper-pbr"])).unwrap().look.caliper_pbr);
+        assert!(!crate::parse_args_from(&raw(&["--vehicle-materials"])).unwrap().look.wheel_finish);
+    }
+
+    #[test]
+    fn automotive_workshop_startup_selects_only_an_active_local_export() {
+        for active in [false, true] {
+            let mut args = startup_args(vec![], || true);
+            enable_local_finishes(&mut args);
+            enable_vehicle_workshop(&mut args, || active);
+            apply_coupe_tier(&mut args);
+            let (a, opts, _) = parse_full(&args).unwrap();
+            assert_eq!(opts.vehicle.model, VehicleModel::LocalCoupe);
+            assert!(a.game.vehicle_materials);
+            assert_eq!(a.game.vehicle_workshop, active);
+            if active {
+                assert!(a.look.rt_contact && !a.look.glass_rt);
+                assert!(args.iter().any(|s| s == "--car-rt"));
+                args.push("--glass-rt".into());
+                let (a, _, _) = parse_full(&args).unwrap();
+                assert!(a.look.glass_rt);
+            }
+        }
+        for flag in ["--bench", "--connect", "--no-external", "--no-vehicle-materials", "--no-vehicle-workshop"] {
+            let mut args = raw(&["--play", flag]);
+            let initial = args.clone();
+            enable_vehicle_workshop(&mut args, || panic!("must not consult private exports"));
+            assert_eq!(args, initial);
+        }
+    }
+
+    #[test]
     fn local_coupe_auto_start_opens_in_the_finished_car() {
         for flags in [&[][..], &["--play"]] {
             let args = startup_args(raw(flags), || true);
@@ -8845,9 +9073,48 @@ mod play_defaults_tests {
             assert!(opts.gate_drive && !opts.bench && a.agents && a.landmarks);
             assert!(a.vehicle_entry && a.vehicle_occupants && opts.coupe_panels);
             assert!(opts.coupe_textures && opts.coupe_optics && a.look.coupe_reflections);
+            assert!(a.look.coupe_metallic && a.look.coupe_lens_glass);
             assert!(a.car_detail >= 1 && a.look.car_finish > 0);
             assert_eq!(startup_args(raw(flags), || false), raw(flags));
         }
+    }
+
+    #[test]
+    fn local_coupe_high_tier_preserves_the_car_and_explicit_choices() {
+        let mut args = startup_args(raw(&[]), || true);
+        apply_coupe_tier(&mut args);
+        let (a, o, g) = parse_full(&args).unwrap();
+        assert_eq!(o.vehicle.model, VehicleModel::LocalCoupe);
+        assert!(o.gate_drive && o.coupe_optics && o.coupe_textures && o.coupe_panels);
+        assert!(a.look.coupe_metallic && a.look.coupe_lens_glass && a.look.coupe_reflections);
+        assert!(a.look.car_finish > 0 && a.look.car_materials > 0 && g.car_panels == Some(true));
+        assert!(a.play_globals.is_none());
+        for flags in [&["--play", "--quality", "medium"][..], &["--play", "--play-look"],
+            &["--play", "--vehicle", "sedan"], &["--play", "--bench"], &["--play", "--connect", "local"]] {
+            let mut args = startup_args(raw(flags), || true);
+            let before = args.clone();
+            apply_coupe_tier(&mut args);
+            assert_eq!(args, before);
+        }
+    }
+
+    #[test]
+    fn local_coupe_metallic_is_independent_of_reflection_filtering() {
+        for (flag, metallic, reflections) in [
+            ("--no-coupe-metallic", false, true),
+            ("--no-coupe-reflections", true, false),
+        ] {
+            let args = startup_args(raw(&["--play", flag]), || true);
+            let (a, opts, _) = parse_full(&args).unwrap();
+            assert_eq!(a.look.coupe_metallic, metallic);
+            assert_eq!(a.look.coupe_reflections, reflections);
+            assert!(opts.coupe_textures && opts.coupe_optics);
+        }
+        let (a, _, _) = parse_full(&raw(&["--play", "--vehicle", "sedan"])).unwrap();
+        assert!(!a.look.coupe_metallic && !a.look.coupe_lens_glass);
+        let args = startup_args(raw(&["--play", "--no-coupe-lens-glass"]), || true);
+        let (a, opts, _) = parse_full(&args).unwrap();
+        assert!(!a.look.coupe_lens_glass && a.look.coupe_metallic && opts.coupe_optics);
     }
 
     #[test]

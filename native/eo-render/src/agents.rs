@@ -61,6 +61,9 @@ pub const QUERIES_PER_FRAME: u32 = 4;
 pub const DRAW_MODULE_LABEL: &str = "agents_draw.wgsl [relaxed-math]";
 /// The label as before (`eo-app --no-agents-relaxed-math`: Metal's fast math).
 pub const DRAW_MODULE_LABEL_FAST_MATH: &str = "agents_draw.wgsl";
+mod caliper;
+mod rotor;
+
 static RELAXED_MATH: AtomicBool = AtomicBool::new(true);
 
 /// Whether the agents' draw module made after this call is compiled in
@@ -340,8 +343,8 @@ const CAR_RT_BASE_AT: &str = "    var indirect_s = sky_sr_spec(rad_e, ssr, fss, 
 const CAR_RT_COAT_AT: &str = "        rad_c = mix(rad_ce, ssr.rgb, ssr.a); // the street it stands on, where the reflection finds it\n";
 const CAR_RT_COAT_OCC_AT: &str = "        let coat_occ = select(ao, mix(mix(0.32, 1.0, spec_occ), 1.0, ssr.a), SF_REF_LOOKDEV);\n        lit = lit * (1.0 - sky_coat * fcc) + sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l);\n";
 const CAR_RT_ENV_AT: &str = "    var rad_e = rad;\n";
-const CAR_RT_SSR_AT: &str = "    if (!kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {\n";
-const CAR_RT_SSR_IV_AT: &str = "    if (!iv_thin_glass_ssr && !kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {\n";
+const CAR_RT_SSR_AT: &str = "    if (!lk_satin_wheel && !kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {\n";
+const CAR_RT_SSR_IV_AT: &str = "    if (!lk_satin_wheel && !iv_thin_glass_ssr && !kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {\n";
 
 /// (`--car-rt`) The cars' colour module `cars` (the agents' module, `AG_PIPE` 1)
 /// with the traced reflections in: the ray-query extension, the three calls
@@ -1624,6 +1627,10 @@ pub fn person_mesh_split(lib: &Library) -> Option<u32> {
             || Some(i) == lib.meta.phone_model
             || Some(i) == lib.meta.contact_model
             || Some(i) == lib.meta.dog_model
+            // The workshop appends a real vehicle to a cache that also
+            // contains static ground marks stored as vehicle-class props.
+            || (lib.meta.workshop_id.is_some()
+                && (Some(i) == lib.meta.dog_puddle_model || Some(i) == lib.meta.dog_poop_model))
             || lib.meta.handheld_prop_models.contains(&i)
             || lib.meta.model_names.get(i as usize).is_some_and(|n| n == eo_agents::library::PHONE_SLAB_NAME)
     };
@@ -2143,7 +2150,14 @@ impl AgentsGpu {
             init("agent-models", bytemuck::cast_slice(&lib.models), U::STORAGE)
         };
         let bones = init("agent-bones", bytemuck::cast_slice(&lib.bones), U::STORAGE | U::COPY_DST);
-        let materials = init("agent-materials", bytemuck::cast_slice(&lib.materials), U::STORAGE);
+        let materials = if lib.materials.iter().any(|m| eo_agents::automotive::slot_of(m).is_some()) {
+            use eo_agents::automotive::{Profile, PROFILE_COUNT};
+            let mut bytes = bytemuck::cast_slice::<_, u8>(&lib.materials).to_vec();
+            bytes.resize(bytes.len() + PROFILE_COUNT * std::mem::size_of::<Profile>(), 0);
+            init("agent-materials", &bytes, U::STORAGE | U::COPY_DST)
+        } else {
+            init("agent-materials", bytemuck::cast_slice(&lib.materials), U::STORAGE)
+        };
         // One object entry: the look's material class "painted" (draw.wgsl kind 0).
         let objects = init("agent-object", &[0u8; 64], U::STORAGE);
         let n = AGENT_CAPACITY as u64;
@@ -2318,13 +2332,21 @@ impl AgentsGpu {
         };
         let cull_c = [compute_c("assign"), compute_c("offsets"), compute_c("scatter")];
 
-        // The private vehicle uses one full-resolution atlas, independently
-        // of the people atlas tier. With no coupe, reuse a resident view.
-        let coupe_view = if let Some(maps) = &lib.coupe_maps {
+        // The optional three body maps come first, then enamel, then steel.
+        // Each brake layer is shared across the fleet, including vehicles
+        // without an authored body atlas.
+        let caliper_enabled = look.options.caliper_pbr && lib.materials.iter().any(|m| {
+            use eo_agents::vehicles::{ROLE_BRAKE, role_of_flags};
+            m.params[3] == -5. && role_of_flags(m.flags) == ROLE_BRAKE
+        });
+        let rotor_enabled = look.options.rotor_pbr && lib.materials.iter().any(|m| m.params[3] == -4.);
+        let maps = lib.coupe_maps.as_ref().map(|a| a.as_slice()).unwrap_or_default();
+        let layers = maps.len() + usize::from(caliper_enabled) + usize::from(rotor_enabled);
+        let coupe_view = if layers > 0 {
             use crate::authored::{MipFilter, filtered_mips};
             let tex = d.create_texture(&wgpu::TextureDescriptor {
                 label: Some("coupe-base-normal-orm"),
-                size: wgpu::Extent3d { width: 4096, height: 4096, depth_or_array_layers: 3 },
+                size: wgpu::Extent3d { width: 4096, height: 4096, depth_or_array_layers: layers as u32 },
                 mip_level_count: 13,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -2333,10 +2355,17 @@ impl AgentsGpu {
                 view_formats: &[],
             });
             let filters = [MipFilter::Color, MipFilter::Linear, MipFilter::Orm];
-            for (layer, png) in maps.iter().enumerate() {
-                let (w, h, rgba) = eo_agents::packed_glb::decode_png_rgba(png)?;
-                anyhow::ensure!((w, h) == (4096, 4096), "expected a 4K coupe atlas");
-                let chain = filtered_mips(&rgba, w as usize, filters[layer]);
+            for layer in 0..layers {
+                let w = rotor::SIZE as u32;
+                let chain = if let Some(png) = maps.get(layer) {
+                    let (width, height, rgba) = eo_agents::packed_glb::decode_png_rgba(png)?;
+                    anyhow::ensure!((width, height) == (w, w), "expected a 4K coupe atlas");
+                    filtered_mips(&rgba, rotor::SIZE, filters[layer])
+                } else if caliper_enabled && layer == maps.len() {
+                    filtered_mips(&caliper::bake(), rotor::SIZE, MipFilter::Linear)
+                } else {
+                    filtered_mips(&rotor::bake(), rotor::SIZE, MipFilter::Linear)
+                };
                 for (mip, bytes) in chain.iter().enumerate() {
                     let side = w >> mip;
                     let origin = wgpu::Origin3d { x: 0, y: 0, z: layer as u32 };
@@ -2471,7 +2500,7 @@ impl AgentsGpu {
         // AIR lowering and stay well within Apple Metal's compiler IR limits.
         let sf = crate::look::shader_features();
         let receive = ctx.ray_query && !debug_ids && sample_count == 1 && crate::rt_composite::receivers_enabled();
-        let split_pipes = sf.car_finish || sf.car_signals || receive;
+        let split_pipes = sf.car_finish || sf.car_signals || receive || (sf.car_rt && lib.meta.workshop_id.is_some());
         let split = if split_pipes { person_mesh_split(lib) } else { None };
         let fs = if debug_ids { "agent_fs_ids" } else { "agent_fs" };
         let cars = if split_pipes && (split.is_some() || !has_atlas_side(lib)) { 1u32 } else { 0u32 };
@@ -2562,7 +2591,11 @@ impl AgentsGpu {
         };
         // The opaque receiver uses the untraced car module. Tracing here
         // as well as in the composite would count a reflection twice.
-        let receiver = cars_draw_src.as_ref().filter(|_| receive).map(|cars| {
+        // Workshop mirrors need the off-screen ray from each glass sample.
+        // Keep traced cars in the forward pass instead of drawing their
+        // opaque surfaces first with the untraced composite receiver.
+        let trace_workshop = lib.meta.workshop_id.is_some() && sf.car_rt && !compact && !car_rt_maps();
+        let receiver = cars_draw_src.as_ref().filter(|_| receive && !trace_workshop).map(|cars| {
             // The additional G-buffer outputs increase register pressure.
             // Keep station shading out of this pipeline if every train is
             // drawn in the separate range after the first person mesh.
@@ -2580,6 +2613,10 @@ impl AgentsGpu {
         });
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
+        if lib.meta.workshop_id.is_some() {
+            eprintln!("workshop mirrors: requested={}, ray queries={}, car shader={}, maps={}, compact={}, vehicle range={:?}",
+                sf.car_rt, ctx.ray_query, cars, car_rt_maps(), compact, split);
+        }
         let car_rt_init = (!compact && sf.car_rt && cars == 1).then(|| {
             // (the car-only module above: no `InteriorVolume` or people code, below the Apple AGX IR limit)
             let cars_src = cars_draw_src.expect("cars == 1 builds the car-only module");
@@ -2924,6 +2961,17 @@ impl AgentsGpu {
         self.draw_bg_cc0.get_or_init(|| self.draw_parts.bind(d, "agent-draw-bg-cc0", Some((mat, sampler, layers))));
     }
 
+    /// Only an edit or loading a saved finish writes this range. It never
+    /// changes shared model data or the mesh bindings used by traffic.
+    pub fn vehicle_profile(&self, queue: &wgpu::Queue, index: usize, rows: &eo_agents::automotive::Profile) {
+        use eo_agents::automotive::PROFILE_COUNT;
+        let buffer = &self.draw_parts.materials;
+        if index < PROFILE_COUNT && buffer.usage().contains(wgpu::BufferUsages::COPY_DST) {
+            let offset = buffer.size() - ((index + 1) * std::mem::size_of_val(rows)) as u64;
+            queue.write_buffer(buffer, offset, bytemuck::cast_slice(rows));
+        }
+    }
+
     pub(super) fn set_cc0_run(&self, bits: u32) {
         self.cc0_run.store(if self.draw_bg_cc0.get().is_some() { bits } else { 0 }, Ordering::Relaxed);
     }
@@ -3007,6 +3055,12 @@ impl AgentsGpu {
 
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn upload_instruments(&self, queue: &wgpu::Queue, pose: &eo_agents::library::local_coupe::instruments::Pose) -> usize {
+        let bytes = bytemuck::cast_slice(&pose.rows);
+        queue.write_buffer(&self.bones, (pose.first_row * 16) as u64, bytes);
+        bytes.len()
     }
 
     pub fn upload_test_player(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) -> usize {
@@ -3399,7 +3453,7 @@ impl AgentsGpu {
             // without an occlusion pass this frame.
             // y: (`--car-materials`) the cars' materials' level (agents_draw.wgsl `ag_car_on`; 0 as before).
             // z: bit 0 `--car-lamps`, bit 1 `--car-wet`, bit 2 `--car-finish`, bit 3 `--car-signals`, bit 4 `injury_fx` (`!no_injury_fx`), bit 5 `--stable-car-shadows`.
-            // z continued: bit 6 hero, bits 7/8 rail lighting/finish, bit 9 local coupe reflections.
+            // z continued: bit 6 hero, bits 7/8 rail lighting/finish, bit 9 coupe reflections, bit 10 coupe metallic paint, bit 11 lamp covers, bit 12 world shadows, bit 13 wheel finish.
             // w: corridor boxes to the far plane (agents_cull.wgsl).
             misc: [
                 ((look.encoded_shadow_mask() & 0b111) << 1) | if self.camera_late.load(Ordering::Relaxed) { 0 } else { 1 },
@@ -3413,7 +3467,12 @@ impl AgentsGpu {
                     | (self.hero.as_ref().is_some_and(|h| h.active_count() > 0) as u32) << 6
                     | (look.options.rail_lighting as u32) << 7
                     | ((look.options.rail_lighting && look.options.rail_finish) as u32) << 8
-                    | (look.options.coupe_reflections as u32) << 9,
+                    | (look.options.coupe_reflections as u32) << 9
+                    | (look.options.coupe_metallic as u32) << 10
+                    | (look.options.coupe_lens_glass as u32) << 11
+                    | (look.options.wheel_finish as u32) << 13
+                    | (look.options.rotor_pbr as u32) << 14
+                    | (look.options.caliper_pbr as u32) << 15,
                 1,
             ],
             view_proj: vp.to_cols_array_2d(),
@@ -4614,6 +4673,14 @@ mod tests {
         lib.meta.handheld_prop_models = vec![3, 4];
         lib.meta.dog_model = Some(5);
         assert_eq!(super::person_mesh_split(&lib), Some(1));
+        lib.meta.workshop_id = Some("test".into());
+        for k in 6..8 {
+            lib.meshes.push(mesh);
+            lib.models.push(model(k, CLASS_VEHICLE));
+        }
+        lib.meta.dog_puddle_model = Some(6);
+        lib.meta.dog_poop_model = Some(7);
+        assert_eq!(super::person_mesh_split(&lib), Some(1), "ground marks keep the workshop mirror pass");
         // a real vehicle after the people still breaks it
         lib.meta.model_names[2] = "van".into();
         assert_eq!(super::person_mesh_split(&lib), None, "a vehicle after the people");

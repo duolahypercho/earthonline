@@ -623,6 +623,55 @@ The [BART gauge](https://www.bart.gov/about/history/facts) and Caltrain's
 (chapter 2) are modelled separately. Individual fittings, wear, ballast
 shoulder slopes and tie spacing through bends are approximations.
 
+## Vehicle registration
+
+From `native/`, build the same checker the Blender exporter calls.
+
+```sh
+cargo build --release -p eo-agents --example vehicle_presets
+target/release/examples/vehicle_presets > earth_vehicle_presets.json
+target/release/examples/vehicle_presets --check VEHICLE_ID /path/to/body.glb
+```
+
+Keep the checker in that checkout. Install the JSON and
+`scripts/assets/earth_vehicle_export.py` from the repository root together
+in Blender's user `scripts/startup` folder. Restart Blender. The exporter
+uses `EO_REPO_ROOT` from the environment or the desktop configuration.
+Rebuild the checker and regenerate the menu whenever the registry changes.
+
+Assign each surface in Material Properties → Earth Online. Preserve the
+base pigment and texture maps for factory finishes. A compatible explicit
+preset such as `VehicleLeather@tan-leather` can override a finish.
+Use `VehiclePaint`, window glass, `VehicleTyre`, `VehicleHeadlamp` and
+`VehicleTaillamp` on the actual parts. Assign each additional lamp and
+cover separately. Use triangle geometry with unit normals, finite UV0
+and embedded 4096 × 4096 maps. A separate windshield, side glazing, two
+door mirrors and a cabin mirror are required on workshop cars. Use
+`VehicleMirror@silvered-glass` for mirror faces. Give each side a transparent
+`VehicleHeadlampLens`, a `VehicleTaillampLens` and a `VehicleLampReflector`.
+Keep the reverse, indicator and brake emitters distinct. The checker inspects
+indexed surfaces and decoded map dimensions. Inspect the sightlines and lens
+clearances in the game. Local workshop play requests per-pixel car reflections
+with `--car-rt --no-car-rt-maps` and `--rt-contact`. Use `--no-car-rt` to disable the
+vehicle trace, `--no-coupe-lens-glass` to compare the lamp covers, and
+`--no-coupe-metallic` to compare the base paint without the mapped finish.
+Keep four wheel hubs with matching spin children,
+the driver's seat and door hinge, and hinge extras for moving panels.
+
+File → Export → Earth Online Vehicle runs the engine check before replacing
+the active workshop receipt. It reports unresolved materials by node and
+primitive. Fix each problem and export again. A new custom finish needs an
+explicit compatible mapping in the shared registry and a test. Unused
+material entries do not count toward coverage. The game repeats validation
+when loading actual mesh data and can fall back to the private coupe after
+a rejected manual import. Confirm the expected vehicle in the garage.
+
+The workshop checker is for a local car. Fleet registration validates each
+source detail level during cooking, including factory liveries and dedicated
+plate, bus and cargo surfaces. Run
+`cargo test --release -p eo-agents --lib automotive_registration` for the
+registration tests. Keep private workshop models out of the fleet.
+
 ## Command-line switches
 
 `--golden-gate-park-all` enables `--golden-gate-park` (at 1:1 human scale) together with all 26 companion `--park-*` layers in a single switch, in both `--play` and standard/bench modes. Any later `--no-park-*` or `--no-golden-gate-park` flag overrides an individual layer (for example, `--play --golden-gate-park-all --no-park-birds`), and `--no-golden-gate-park-all` clears all 28 switches. `--play` and `--play-look` draw the whole park by default since 2026-12-08 (a place in the map, AGENTS.md Kill switches); plain runs, tiers and `--play --bench` without the play look leave it off, so the layer notes below that say opt-in describe those runs.
@@ -830,8 +879,18 @@ the registry records, not that a switch's code ran.
 | `--bench` | Offscreen timing run over scripted camera paths; prints and writes JSON to `bench-out/` |
 | `--bench --play` | Scripted walk and drive paths with the player |
 | `--vehicle sedan\|emerald-luxe\|hatchback\|metro-sport\|van\|catalogue-sedan` | Vehicle body and handling for `--play` and `--connect`. The default is the sedan. Use `./target/release/eo-app --play --vehicle metro-sport` for the orange Studio 02 hatchback with hatchback handling, or `--vehicle emerald-luxe` for the green Studio 07 sedan with sedan handling. Press V on foot to spawn the selected car ahead. The catalogue keys `compactHatchSport` and `sedanLuxe` also work. `--no-studio-cars` restores the previous mesh. |
+| `--vehicle-materials` / `--no-vehicle-materials` | Opt in to shared vehicle finishes. In local play press **Y** in your car or within 4 m of it. Left/right cycle colors, up/down change metallic, gloss, pearl or satin finish. Type six RGB hex digits for any color. Tab or [ and ] cycle through clear coat, flakes, orange peel, a second color, projected stripes, wear, sun strip, lamps and the parts this model exposes. Use the arrows to adjust, Backspace to reset a control or R on the main paint page to restore the whole car. Esc cancels. Enter saves the car’s color, finish and part choices in `vehicle-finishes.json` next to user settings. Garage cars use model and same-model spawn order, transferred cars use their traffic ID and body. Set `EO_VEHICLE_MATERIALS=1` in the local environment file for automatic interactive play. Benchmarks ignore this preference. `--vehicle-paint pearl-snow` or `--vehicle-paint 235DBA` sets the initial player car. `--vehicle-instance VehicleSeatInsert=seat-sand` assigns a compatible part preset across the fleet. Both options opt in. A final `--no-vehicle-materials` restores normal rendering and input. See `eo-agents/src/automotive.rs` for preset names and compatible slots. |
+| `--caliper-pbr` / `--no-caliper-pbr` | With vehicle materials enabled, apply a shared 4K cast enamel finish to `VehicleCaliper` parts. The desktop vehicle preference enables it. Paint colour follows each vehicle’s material. |
+| `--rotor-pbr` / `--no-rotor-pbr` | With vehicle materials enabled, use a shared 4K polar steel texture for brake discs. Enabled by the desktop vehicle preference. Independent of rim and caliper shading. |
+| `--wheel-finish` / `--no-wheel-finish` | With `--vehicle-materials`, shade turned brake discs, painted calipers and the recess behind the alloy spokes in the wheel frame. Local desktop play with the saved vehicle materials preference enables this automatically. `--no-wheel-finish` retains the other materials. |
+| `--workshop-cockpit` / `--no-workshop-cockpit` | Start in the driver's seat view when driving an offline workshop car. F5 toggles the cockpit and chase views. |
+| `--workshop-instruments` / `--no-workshop-instruments` | Offline workshop only. An active export with DashboardControls uses live MPH, geared RPM, simulated fuel and coolant, rack steering and four independent wheel poses. Disable to restore the fixed dashboard and shared wheel motion. |
+| `--vehicle-workshop` / `--no-vehicle-workshop` | Preview the active Blender export in the local player slot. With the local material and coupe preferences enabled, desktop play discovers `external/vehicle-workshop/active.json` automatically. Install the [vehicle registration](#vehicle-registration) checker and exporter before using File → Export → Earth Online Vehicle. Workshop play loads embedded material maps with the vehicle. `--no-pbr-maps` selects the fallback finishes. Reuse its ID for later exports. The optional preset suffix works on ordinary fleet GLBs too, e.g. `VehicleLeather@tan-leather`. Use the fleet rig in metres with +Z forward in glTF, four wheel hubs and spin children, a driver seat, door hinge extras and UV0 for texture maps. Hood, trunk and passenger door hinge extras drive their own animations. The workshop uses local coupe physics, retains the previous private car and never replaces fleet files. |
 | `--play --vehicle local-coupe` / `--no-local-coupe` | Private, offline player car. From the repository root, run `python3 scripts/assets/prepare-local-coupe.py /path/to/Coupe-Smooth-Glass.glb` once. The car and SHA-256 receipt stay in ignored `external/local-coupe` (or point `EO_LOCAL_COUPE_ROOT` at a prepared copy). From `native/`, run `./target/release/eo-app --play --vehicle local-coupe --vehicle-entry --vehicle-occupants`. V spawns the coupe and F enters or exits. Add `--drive-golden-gate` to start behind the wheel. The coupe runs a fictional 405 hp rear-drive tune with an eight-speed automatic. From the seat or within 4 m on foot, press H for the hood, B for the trunk or J for the passenger door. Press again to close. Pulling away closes all three. Use `--no-coupe-panels` to disable these controls. The local import includes the Blender panel animations and 4K base colour, normal and ORM maps. Rerun the preparation command for older copies. Use `--no-coupe-textures` for the original flat finishes. Add `--coupe-optics` for continuous light guides, individual projector lenses and segmented rear lamps. `--no-coupe-optics` restores the original lamp meshes and shading. The off switch restores the sedan and skips the local files. |
 | `EO_AUTO_LOCAL_COUPE=1` / `--play --no-local-coupe` | After preparing the private car, set `"EO_AUTO_LOCAL_COUPE": "1"` in `environment.json` beside your settings file. Opening `eo-app` without arguments or with `--play` starts you driving the coupe on the Golden Gate Bridge. It includes the 4K maps, lamps, working panels, vehicle entry, occupants and paint reflections. Explicit vehicle choices, multiplayer and benchmarks keep their own settings. Set `EO_AUTO_LOCAL_COUPE=0` to restore ordinary startup. |
+| `--play --no-play-look` | Keep the selected quality tier without the additional play effects. For a Mac where the combined play shaders fail to compile, set `"EO_LOCAL_COUPE_TIER": "high"` in `environment.json` to use High with the coupe’s materials, structures, tunnels, stable car shadows, screen GI and wet surfaces. Pass `--play-look` or an explicit quality tier to override this preference. |
+| `--coupe-lens-glass` / `--no-coupe-lens-glass` | Shade the transparent covers over the private coupe’s `--coupe-optics` lamps as thin glass. Automatic coupe startup enables it. Switch it off to restore the original covers without changing the light guides. |
+| `--coupe-metallic` / `--no-coupe-metallic` | Use the private coupe’s 4K metallic and roughness maps under clear lacquer with `--car-finish`. Automatic coupe startup enables it. The off switch restores the fleet paint treatment. |
 | `--coupe-reflections` / `--no-coupe-reflections` | In `--play`, use smooth normals and filter the reflected horizon on the private coupe’s textured paint. Enabled by the local startup preference. Turn it off to restore the original highlights while keeping the car. |
 | `--occupants-kg N`, `--cargo-kg N` | Occupant and cargo mass on the selected car, in whole kilograms. |
 | `--physics-location FILE` | Reopen an F8 location in local play and restore the saved collision-world settings. |

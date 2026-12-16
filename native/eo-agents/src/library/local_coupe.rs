@@ -10,12 +10,16 @@ pub const SET: Set = Set {
 };
 
 mod optics;
+pub mod workshop;
+pub mod instruments;
 pub(crate) use optics::filtered_layer;
 
 pub struct LocalCoupe {
     bytes: Vec<u8>,
     textures: bool,
     optics: bool,
+    workshop: Option<String>,
+    instruments: bool,
 }
 
 // Each part owns 46 consecutive affine transforms in the existing palette.
@@ -171,6 +175,16 @@ fn maps(g: &gltf::Gltf) -> Result<[Vec<u8>; 3]> {
 }
 
 impl LocalCoupe {
+    pub fn for_play(workshop: bool) -> Result<Self> {
+        if workshop && let Some(root) = workshop::WORKSHOP.root() && root.join("active.json").is_file() {
+            match workshop::read(&root) {
+                Ok(car)=>return Ok(car),
+                Err(e)=>eprintln!("Vehicle export rejected: {e:#}. Loading the local coupe."),
+            }
+        }
+        Self::load()
+    }
+
     pub fn load() -> Result<Self> {
         let root = SET
             .root()
@@ -194,7 +208,14 @@ impl LocalCoupe {
             bytes,
             textures: true,
             optics: false,
+            workshop: None,
+            instruments: false,
         })
+    }
+
+    pub fn with_instruments(mut self, enabled: bool) -> Self {
+        self.instruments = enabled;
+        self
     }
 
     pub fn with_textures(mut self, on: bool) -> Self {
@@ -208,11 +229,30 @@ impl LocalCoupe {
     }
 
     pub fn install(self, lib: &mut Library, opts: CookOptions) -> Result<()> {
+        let fallback = self.workshop.is_some().then_some((self.textures,self.optics));
+        match self.install_checked(lib,opts) {
+            Err(e) if fallback.is_some() && SET.root().is_some_and(|p|p.join("coupe.glb").exists()) => {
+                eprintln!("Cannot use Blender vehicle: {e:#}. Loading the local coupe.");
+                let (textures,optics)=fallback.unwrap();
+                Self::load()?.with_textures(textures).with_optics(optics).install_checked(lib,opts)
+            }
+            result => result,
+        }
+    }
+
+    fn install_checked(self, lib: &mut Library, opts: CookOptions) -> Result<()> {
         let lamps = LampColours::from_js(&crate::catalog::AgentsJs::load()?);
         let g = gltf::Gltf::from_slice(&self.bytes)?;
-        let panels = panels(&g)?;
-        let maps = self.textures.then(|| maps(&g)).transpose()?;
-        let mut body = crate::vehicles::cook_with_parts(
+        let custom = self.workshop.is_some();
+        let mut panels = if custom { workshop::hinges(&g)? } else { panels(&g)? };
+        let rig = if custom && self.instruments {
+            instruments::Instruments::read(&g, &mut panels.tags, lib.bones.len())?
+        } else { None };
+        let maps = (self.textures && !custom).then(|| maps(&g)).transpose()?;
+        let mut body = if let Some(id) = self.workshop.as_deref() {
+            ensure!(opts.vehicle_materials.is_some(), "workshop cars require --vehicle-materials");
+            crate::vehicles::cook_workshop(&self.bytes, &lamps, opts, &panels.tags, id)?
+        } else { crate::vehicles::cook_with_parts(
             &self.bytes,
             &lamps,
             opts.car_materials,
@@ -220,7 +260,15 @@ impl LocalCoupe {
             false,
             opts.gltf_transmission,
             &panels.tags,
-        )?;
+            opts.vehicle_materials.is_some(),
+        )? };
+        if custom {
+            workshop::check_surfaces(&mut body)?;
+        }
+        if custom && !self.textures {
+            body.extension_maps.clear();
+            body.workshop_pigment = false; // use the library pigments without a texture to modulate
+        }
         if !self.textures {
             // The original local import used these approximate linear finishes.
             for (m, name) in body.materials.iter_mut().zip(&body.material_names) {
@@ -239,7 +287,7 @@ impl LocalCoupe {
                 m.params = [rough, metal, 0., 0.];
             }
         }
-        if !opts.gltf_materials {
+        if !opts.gltf_materials && !custom {
             body.extensions.clear();
         }
         crate::vehicles::cabin_windows(&mut body);
@@ -250,9 +298,22 @@ impl LocalCoupe {
                 && !body.glass.is_empty(),
             "incomplete local coupe rig"
         );
+        let paint = if custom {
+            let paint = body.materials.iter().find(|m|m.flags & crate::M_PAINT != 0)
+                .context("vehicle needs an assigned body paint material")?;
+            Some(workshop::pigment(paint.base))
+        } else { None };
+        if let (true, Some(set)) = (custom, opts.vehicle_materials) {
+            for (m, name) in body.materials.iter().zip(&body.material_names) {
+                let mut bound = *m;
+                set.bind_workshop(name, &mut bound, false);
+                ensure!(crate::automotive::slot_of(&bound).is_some(), "unbound workshop material {name:?}");
+            }
+        }
         let radius = body.pivots[0].unwrap()[1];
-        let lamps = self
-            .optics
+        let length = if custom { body.max[2]-body.min[2] } else {4.5};
+        ensure!(length.is_finite() && length > 0. && radius > 0. && radius.is_finite(), "invalid vehicle dimensions");
+        let lamps = (self.optics && !custom)
             .then(|| optics::Lamps::extract(&mut body))
             .transpose()?;
         // Use the fleet's part-aware reduction. Preserve the hinge axis on
@@ -275,7 +336,22 @@ impl LocalCoupe {
             lib: std::mem::take(lib),
             mat_ids: Default::default(),
         };
-        b.vehicle("localCoupe", &levels, 4.5, radius, opts, true);
+        // A workshop cockpit needs the seat anchor even with animated entry disabled.
+        let vehicle_opts = CookOptions { vehicle_poses: custom || opts.vehicle_poses, ..opts };
+        let fleet_meshes = b.lib.meshes.len();
+        b.vehicle("localCoupe", &levels, length, radius, vehicle_opts, true);
+        if custom {
+            workshop::group_vehicle_meshes(&mut b.lib, fleet_meshes);
+        }
+        b.lib.meta.workshop_id = self.workshop;
+        b.lib.meta.workshop_paint = paint;
+        if let Some(rig) = rig {
+            // The nine live matrices immediately precede the opening panel clips.
+            for _ in 0..9 {
+                b.lib.bones.extend_from_slice(&glam::Mat4::IDENTITY.to_cols_array_2d()[..3]);
+            }
+            b.lib.meta.instruments = Some(rig);
+        }
         let model = b.lib.models.last_mut().unwrap();
         model.skeleton = (b.lib.bones.len() / 3) as u32;
         b.lib.bones.extend(panels.rows);
@@ -348,6 +424,17 @@ mod tests {
             let mesh = &lib.meshes[id as usize];
             let mut heights = [Vec::new(), Vec::new(), Vec::new()];
             let mut lenses = [Vec::new(), Vec::new()];
+            let mut covers = [false; 2];
+            for &index in &lib.indices[mesh.glass_first as usize..(mesh.glass_first + mesh.glass_count) as usize] {
+                let v = lib.vertices[mesh.base_vertex as usize + index as usize];
+                let mat = lib.materials[(v.tag & 0xffff) as usize];
+                if mat.layer == super::optics::COVER {
+                    assert_ne!(mat.flags & F_BLEND, 0);
+                    assert!(mat.base[3] > 0. && mat.base[3] < 0.2);
+                    covers[usize::from(v.pos[2] > 0.)] = true;
+                }
+            }
+            assert_eq!(covers, [true, true], "rear and front shells must draw after the emitters");
             let mut running_cells = [0; 2];
             let mut stop = [false; 2];
             for tri in lib.indices

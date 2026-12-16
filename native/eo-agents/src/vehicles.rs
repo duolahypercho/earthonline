@@ -29,6 +29,10 @@ use std::collections::BTreeMap;
 
 /// Selects the continuous diffuser in agents_draw for a lamp with guide UVs.
 pub const LAMP_GUIDE_LAYER: i32 = -3;
+/// Workshop paint with a metallic-roughness map in the shared glTF atlas.
+pub(crate) const WORKSHOP_PAINT: i32 = -6;
+/// Silvered optical surface, distinct from decorative chrome in the ray pass.
+pub(crate) const WORKSHOP_MIRROR: i32 = -7;
 
 /// Cabin seat, steering wheel, and door-hinge metadata extracted per vehicle body
 /// (stored in `Library::meta.vehicle_cabins` for NPC car entry/exit and seated drivers).
@@ -75,6 +79,8 @@ pub struct CookedBody {
     pub max: [f32; 3],
     pub triangles: u32,
     pub material_names: Vec<String>,
+    /// Keep factory texture factors on a workshop body at every detail level.
+    pub workshop_pigment: bool,
     /// glTF factors in local material order, before the library deduplicates rows.
     pub extensions: Vec<eo_assets::material_extensions::MaterialExtensions>,
     pub extension_maps: Vec<Vec<eo_assets::material_extensions::ExtensionMap>>,
@@ -175,9 +181,12 @@ impl LampColours {
 }
 
 fn material_of(m: &gltf::Material, lamps: &LampColours) -> AgentMaterial {
+    material_named(m, lamps, m.name().unwrap_or(""))
+}
+
+fn material_named(m: &gltf::Material, lamps: &LampColours, name: &str) -> AgentMaterial {
     let pbr = m.pbr_metallic_roughness();
     let bc = pbr.base_color_factor();
-    let name = m.name().unwrap_or("");
     let brushed = eo_assets::glb::is_brushed(name);
     // A finish suffix must not override a reserved lamp, paint or glazing role.
     let name = if brushed { name.split(':').next().unwrap_or(name) } else { name };
@@ -205,7 +214,7 @@ fn material_of(m: &gltf::Material, lamps: &LampColours) -> AgentMaterial {
     if blend {
         flags |= F_BLEND;
     }
-    if name == "VehicleGlass" || name == "VehicleGlassTint" {
+    if matches!(name, "VehicleGlass" | "VehicleGlassTint" | "VehicleWindshield" | "VehicleWindshieldInner") {
         flags |= F_GLASS;
     }
     // Only bare, opaque parts can use the reserved finish lane. Keep explicit
@@ -381,7 +390,7 @@ fn badge_disc(name: &str, lo: Vec3, hi: Vec3) -> bool {
 /// The role of a fleet material by its name (0: none of the roles).
 pub fn role_of(name: &str) -> u32 {
     match name {
-        "VehicleGlass" => ROLE_GLASS,
+        "VehicleGlass" | "VehicleWindshield" | "VehicleWindshieldInner" => ROLE_GLASS,
         "VehicleGlassTint" => ROLE_GLASS_TINT,
         "VehicleTyre" => ROLE_TYRE,
         "VehiclePlate" => ROLE_PLATE,
@@ -407,7 +416,7 @@ pub fn role_of_flags(flags: u32) -> u32 {
 /// shader otherwise gives these thin side windows the opacity of architectural glazing.
 pub fn cabin_windows(body: &mut CookedBody) {
     for (m, name) in body.materials.iter_mut().zip(&body.material_names) {
-        if matches!(name.as_str(), "VehicleGlass" | "VehicleGlassTint") {
+        if matches!(name.split('@').next(), Some("VehicleGlass" | "VehicleGlassTint" | "VehicleWindshield" | "VehicleWindshieldInner")) {
             m.flags |= crate::F_THIN_GLASS;
             m.thin_absorption = m.base[3];
             // A clear pane reflects light specularly and has negligible diffuse return.
@@ -445,14 +454,20 @@ pub(crate) fn cook_bicycle(bytes: &[u8], lamps: &LampColours, materials: bool) -
 }
 
 pub(crate) fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: bool, bicycle: bool, transmission: bool) -> Result<CookedBody> {
-    cook_with_parts(bytes, lamps, car_materials, panels, bicycle, transmission, &[])
+    cook_with_parts(bytes, lamps, car_materials, panels, bicycle, transmission, &[], false)
 }
 
-pub(crate) fn cook_with_parts(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: bool, bicycle: bool, transmission: bool, parts: &[u32]) -> Result<CookedBody> {
-    cook_model(bytes, lamps, car_materials, panels, bicycle, transmission, parts, VehicleMaps::Embedded)
+pub(crate) fn cook_with_parts(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: bool, bicycle: bool, transmission: bool, parts: &[u32], finishes: bool) -> Result<CookedBody> {
+    cook_model(bytes, lamps, car_materials, panels, bicycle, transmission, parts, VehicleMaps::Embedded, finishes)
+}
+
+pub(crate) fn cook_workshop(bytes:&[u8], lamps:&LampColours, opts:crate::library::CookOptions, parts:&[u32], id: &str) -> Result<CookedBody> {
+    cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission,
+        parts, VehicleMaps::Workshop(id), opts.vehicle_materials.is_some())
 }
 
 enum VehicleMaps<'a> {
+    Workshop(&'a str),
     Disabled,
     Embedded,
     Verified(&'a std::path::Path, &'a mut Vec<eo_assets::material_extensions::ExternalImage>),
@@ -467,7 +482,7 @@ pub(crate) fn cook_fleet(
     } else {
         VehicleMaps::Disabled
     };
-    let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &[], maps)?;
+    let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &[], maps, opts.vehicle_materials.is_some())?;
     if !opts.gltf_materials { body.extensions.clear(); }
     if opts.cabin_windows { cabin_windows(&mut body); }
     Ok(body)
@@ -475,7 +490,7 @@ pub(crate) fn cook_fleet(
 
 fn cook_model(
     bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: bool,
-    bicycle: bool, transmission: bool, parts: &[u32], maps: VehicleMaps<'_>,
+    bicycle: bool, transmission: bool, parts: &[u32], maps: VehicleMaps<'_>, finishes: bool,
 ) -> Result<CookedBody> {
     let panels = panels && car_materials;
     let gltf = eo_assets::material_extensions::parse_glb(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
@@ -483,12 +498,24 @@ fn cook_model(
     let doc = &gltf.document;
     let mut out = CookedBody::default();
     let reader = || eo_assets::material_extensions::MapReader::new(doc, blob.unwrap_or_default());
+    let private_atlas = !parts.is_empty() && matches!(maps, VehicleMaps::Embedded);
+    use crate::automotive::registration::Source;
+    let registration = match maps {
+        VehicleMaps::Workshop(id) => Some(Source::Workshop(id)),
+        VehicleMaps::Verified(..) | VehicleMaps::Disabled => Some(Source::Fleet),
+        VehicleMaps::Embedded if private_atlas => Some(Source::Coupe),
+        VehicleMaps::Embedded => None,
+    };
+    if let Some(kind) = registration {
+        kind.check(doc)?;
+    }
+    out.workshop_pigment = matches!(maps, VehicleMaps::Workshop(_));
     let mut images = match maps {
         VehicleMaps::Disabled => None,
         VehicleMaps::Verified(directory, pins) => Some(reader().verified(directory, pins)),
         // The local coupe binds its packed paint atlas through a dedicated sampler.
         VehicleMaps::Embedded if !parts.is_empty() => Some(reader().extensions_only()),
-        VehicleMaps::Embedded => Some(reader()),
+        VehicleMaps::Embedded | VehicleMaps::Workshop(_) => Some(reader()),
     };
     let mut mat_index: BTreeMap<usize, u32> = BTreeMap::new();
     let default_mat = AgentMaterial { base: [0.5, 0.5, 0.5, 1.0], params: [0.6, 0.0, 0.0, 0.0], layer: -1, ..Default::default() };
@@ -585,6 +612,18 @@ fn cook_model(
             });
             let positions: Vec<[f32; 3]> = reader.read_positions().ok_or_else(|| anyhow!("primitive without POSITION"))?.collect();
             let normals: Option<Vec<[f32; 3]>> = reader.read_normals().map(|n| n.collect());
+            if out.workshop_pigment {
+                let valid = normals.as_ref().is_some_and(|ns| ns.len() == positions.len()
+                    && ns.iter().all(|n| (Vec3::from(*n).length_squared() - 1.).abs() < 0.02));
+                if !valid || positions.is_empty() || positions.iter().any(|p| !Vec3::from(*p).is_finite()) {
+                    bail!("invalid positions or normals on {name}");
+                }
+                let uv = reader.read_tex_coords(0).ok_or_else(|| anyhow!("missing UV0 on {name}"))?;
+                let mut uv = uv.into_f32();
+                if uv.len() != positions.len() || uv.any(|v| !v[0].is_finite() || !v[1].is_finite()) {
+                    bail!("invalid UV0 on {name}");
+                }
+            }
             // Preserve authored UV islands through the vehicle cook. Plates and
             // badges keep their dedicated local coordinates below.
             let uv0 = reader.read_tex_coords(0).map(|uv| {
@@ -598,7 +637,17 @@ fn cook_model(
                 plo = plo.min(Vec3::from(*q));
                 phi = phi.max(Vec3::from(*q));
             }
-            let badge = panels && p.material().name() == Some("VehicleChrome") && badge_disc(name, plo, phi);
+            let source = p.material().name().unwrap_or("");
+            let (semantic, preset) = match registration {
+                Some(Source::Workshop(id)) => Source::Workshop(id).role(source),
+                _ => crate::automotive::blender_slot(source),
+            };
+            let recognized = finishes && crate::automotive::SLOTS.iter().any(|s| s.0 == semantic);
+            let front = recognized && (matches!(semantic, "VehicleWindshield" | "VehicleWindshieldInner")
+                || (semantic == "VehicleGlass" && matches!(crate::automotive::blender_slot(name).0, "VehicleWindshield")));
+            let slot = if front && semantic != "VehicleWindshieldInner" { "VehicleWindshield" }
+                else if recognized { semantic } else { source };
+            let badge = panels && slot == "VehicleChrome" && badge_disc(name, plo, phi);
             let local = match p.material().index() {
                 Some(i) if badge => *mat_index.entry(usize::MAX - 1 - i).or_insert_with(|| {
                     let mut m = material_of(&p.material(), lamps);
@@ -608,19 +657,27 @@ fn cook_model(
                     out.material_names.push(p.material().name().unwrap_or("").to_string());
                     out.materials.len() as u32 - 1
                 }),
-                Some(i) => *mat_index.entry(i).or_insert_with(|| {
-                    let mut m = material_of(&p.material(), lamps);
+                Some(i) => *mat_index.entry(if front { i | (1 << (usize::BITS-2)) } else { i }).or_insert_with(|| {
+                    let mut m = material_named(&p.material(), lamps, slot);
+                    if recognized && matches!(slot, "VehicleGlass" | "VehicleGlassTint" | "VehicleWindshield" | "VehicleWindshieldInner" | "VehicleHeadlampLens" | "VehicleTaillampLens" | "VehicleIndicatorLens" | "VehicleReverseLens" | "VehicleInstrumentGlass") {
+                        m.flags |= F_BLEND | F_GLASS | crate::F_THIN_GLASS;
+                    }
                     // A tail guide carries its optical ribbon in UV1, independent
                     // of the packed paint atlas. Plain tail lamps keep the LED pattern.
                     if m.flags & M_TAIL != 0 && reader.read_tex_coords(1).is_some() {
                         m.layer = LAMP_GUIDE_LAYER;
                     }
                     if car_materials {
-                        m.flags |= role_of(p.material().name().unwrap_or("")) << M_ROLE_SHIFT;
+                        m.flags |= role_of(slot) << M_ROLE_SHIFT;
                     }
                     out.extensions.push(eo_assets::material_extensions::MaterialExtensions::read(&p.material()));
                     out.materials.push(m);
-                    out.material_names.push(p.material().name().unwrap_or("").to_string());
+                    out.material_names.push(if out.workshop_pigment && preset.is_some() && !source.contains('@') {
+                        // An inferred finish keeps the texture's original pigment.
+                        source.to_owned()
+                    } else if recognized && let Some(preset) = preset {
+                        format!("{slot}@{preset}")
+                    } else { slot.to_owned() });
                     out.materials.len() as u32 - 1
                 }),
                 None => *mat_index.entry(usize::MAX).or_insert_with(|| {
@@ -662,7 +719,7 @@ fn cook_model(
             });
             let mut authored_uv = if out.materials[local as usize].layer == LAMP_GUIDE_LAYER {
                 Some(reader.read_tex_coords(1).ok_or_else(|| anyhow!("missing tail guide UVs"))?.into_f32())
-            } else if !parts.is_empty() && p.material().pbr_metallic_roughness().base_color_texture().is_some() {
+            } else if private_atlas && p.material().pbr_metallic_roughness().base_color_texture().is_some() {
                 let mat = &mut out.materials[local as usize];
                 mat.layer = crate::library::local_coupe::COUPE_ATLAS;
                 mat.params[2] = p.material().normal_texture().map_or(1., |t| t.scale());
@@ -670,6 +727,15 @@ fn cook_model(
             } else {
                 None
             };
+            let pane = front.then(|| {
+                let mut lo = Vec3::splat(f32::MAX);
+                let mut hi = Vec3::splat(f32::MIN);
+                for pos in &positions {
+                    let q = world.transform_point3(Vec3::from(*pos));
+                    lo = lo.min(q); hi = hi.max(q);
+                }
+                (lo,(hi-lo).max(Vec3::splat(1e-4)))
+            });
             let base = out.vertices.len() as u32;
             for (i, p3) in positions.iter().enumerate() {
                 let wp = world.transform_point3(Vec3::from(*p3));
@@ -681,6 +747,10 @@ fn cook_model(
                 }
                 let n = normals.as_ref().map(|n| normal_m * Vec3::from(n[i])).unwrap_or(Vec3::Y);
                 let uv = match plate {
+                    _ if let Some((lo, span)) = pane => {
+                        let q = (wp - lo) / span;
+                        [q.x,q.y].map(|v| (v.clamp(0.,1.) * 65535.).round() as u16)
+                    }
                     _ if authored_uv.is_some() => {
                         let uv = authored_uv.as_mut().and_then(Iterator::next).ok_or_else(|| anyhow!("short vehicle UVs"))?;
                         if !uv.iter().all(|v| v.is_finite()) { bail!("invalid vehicle UV"); }
@@ -1101,7 +1171,7 @@ pub fn far_body(src: &CookedBody, target_triangles: usize, max_error_m: f32) -> 
     let (opaque, glass) = (simplify(&src.opaque), simplify(&src.glass));
     // Keep the vertices still used, in first-use order.
     let mut remap = vec![u32::MAX; src.vertices.len()];
-    let mut b = CookedBody { materials: src.materials.clone(), material_names: src.material_names.clone(), extensions: src.extensions.clone(), extension_maps: src.extension_maps.clone(), pivots: src.pivots, min: src.min, max: src.max, ..Default::default() };
+    let mut b = CookedBody { workshop_pigment: src.workshop_pigment, materials: src.materials.clone(), material_names: src.material_names.clone(), extensions: src.extensions.clone(), extension_maps: src.extension_maps.clone(), pivots: src.pivots, min: src.min, max: src.max, ..Default::default() };
     let mut take = |list: &[u32], vertices: &mut Vec<AgentVertex>| -> Vec<u32> {
         list.iter()
             .map(|&i| {

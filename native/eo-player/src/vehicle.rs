@@ -4,6 +4,8 @@
 //! its original drive envelope, rack steering and Rapier side friction.
 
 mod fleet;
+mod instruments;
+pub use instruments::Instruments;
 mod tires;
 mod water;
 mod peer;
@@ -345,6 +347,8 @@ impl DriveShaper {
 
 /// One car in the world.
 pub struct Vehicle {
+    pub instruments: Instruments,
+    traction_w: f64,
     transmission: Transmission,
     flood_ticks: u16,
     pub spec: VehicleSpec,
@@ -535,7 +539,7 @@ impl Vehicle {
             }
             controller.add_wheel(Vector::new(x as f32, y, z as f32), Vector::new(0.0, -1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), rest as f32, spec.wheel_radius as f32, &axle_tuning);
         }
-        Self { transmission: Transmission::default(), flood_ticks: 0, spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default() }
+        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default() }
     }
 
     pub fn pose(&self, world: &CollisionWorld) -> (DVec3, DQuat) {
@@ -680,6 +684,7 @@ impl Vehicle {
             c.throttle = 0.0;
         }
         if self.spec.powertrain.is_some() {
+            self.traction_w = 0.;
             self.road_step(world, c, weather, speed);
             return;
         }
@@ -766,6 +771,9 @@ impl Vehicle {
 
     /// An unoccupied car receives the road grip and wind of its current world.
     pub fn park_with_weather(&mut self, world: &mut CollisionWorld, weather: &crate::weather::WeatherPhysics) {
+        if self.spec.config.model == VehicleModel::LocalCoupe {
+            self.instruments.step(0., 0., 0.);
+        }
         let at = self.datum(world);
         let margin = 0.5 * self.spec.length.hypot(self.spec.width);
         let resident = [-margin, margin].into_iter().all(|dx| {

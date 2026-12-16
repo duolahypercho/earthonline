@@ -489,6 +489,156 @@ fn car_materials_change_the_car_alone_and_nothing_while_off() {
     assert_eq!(differ(&corner(&base), &corner(&on)), 0, "nothing but the car changes");
 }
 
+/// Compare raw scene radiance from the same frame, before exposure feedback.
+/// Exercise both steered and fixed wheels on a stock car with no private assets.
+#[test]
+fn wheel_finish_changes_both_axles_and_only_the_wheel_areas() {
+    use eo_agents::library::{CookOptions, PeopleSource};
+    let ctx = ctx();
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let lib = Library::load_opts(&root, None, &PeopleSource::Off, CookOptions {
+        car_materials: true, fleet_v4: true, vehicle_materials: Some(Default::default()), ..Default::default()
+    }).unwrap();
+    let origin = Vec3::new(0., 0., -5.5);
+    let heading = std::f32::consts::FRAC_PI_2;
+    let mut sedan = car(&lib, "sedan", origin, heading);
+    sedan.steer = 0.22;
+    sedan.anim = 0.7;
+    let cam = Camera::new(Vec3::new(0., 0.85, 0.), 0., -0.04, W as f32 / H as f32);
+    let shot = |wheel_finish, rotor_pbr, caliper_pbr| {
+        let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+        slab(&mut v, &mut i, &mut o);
+        let mut r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+        r.look.set_options(&ctx.device, eo_render::look::LookOptions { car_materials: 1, wheel_finish, rotor_pbr, caliper_pbr, ..r.look.options });
+        r.attach_agents(&ctx, &lib).unwrap();
+        r.agents.get().unwrap().upload(&ctx.queue, &[sedan]);
+        render(&ctx, &r, &cam, 1)
+    };
+    let off = shot(false, false, false);
+    let on = shot(true, false, false);
+    let rotors = shot(true, true, false);
+    let painted = shot(true, true, true);
+    let model = lib.models[sedan.model as usize];
+    let footprints = model.wheel.map(|[x,y,z,_]| {
+        let p = origin + Quat::from_rotation_y(heading) * Vec3::new(x,y,z);
+        let (cx,cy) = project(&cam, p);
+        let (_,top) = project(&cam, p + Vec3::Y * model.wheel_radius);
+        (cx, cy, (cy.abs_diff(top) as f32 * 1.20 + 2.) as u32)
+    });
+    let mut changed = [0usize; 2];
+    for (i, (&x, &y)) in off.iter().zip(&on).enumerate() {
+        assert!(x.is_finite() && y.is_finite());
+        if (x-y).abs() <= 0.001 * (1. + x.abs()) { continue; }
+        let (col, row) = (i as u32 % W, i as u32 / W);
+        let hit = footprints.iter().position(|&(cx, cy, radius)|
+            col.abs_diff(cx).pow(2) + row.abs_diff(cy).pow(2) <= radius.pow(2));
+        let wheel = hit.unwrap_or_else(|| panic!("unrelated pixel changed at {col},{row} for {footprints:?}"));
+        changed[wheel / 2] += 1;
+    }
+    assert!(changed.iter().all(|&n| n > 10), "wheel pixel counts {changed:?}");
+    for (label, before, after) in [("rotor", &on, &rotors), ("caliper", &rotors, &painted)] {
+        let mut pixels = [0usize; 2];
+        for (i, (&x, &y)) in before.iter().zip(after).enumerate() {
+            assert!(y.is_finite());
+            if (x-y).abs() <= 0.001 * (1. + x.abs()) { continue; }
+            let (col, row) = (i as u32 % W, i as u32 / W);
+            let wheel = footprints.iter().position(|&(cx,cy,r)|
+                col.abs_diff(cx).pow(2) + row.abs_diff(cy).pow(2) <= (r*2/3).pow(2))
+                .unwrap_or_else(|| panic!("{label} edit outside the wheel interior at {col},{row}"));
+            pixels[wheel/2] += 1;
+        }
+        assert!(pixels.iter().all(|&n| n > 0), "{label} pixel counts {pixels:?}");
+    }
+}
+
+/// Optional offline rig test. Read the cluster through the regular agent pass on the GPU.
+#[test]
+fn workshop_instruments_move_independently_on_gpu() {
+    use eo_agents::library::{CookOptions, local_coupe::{LocalCoupe, workshop::WORKSHOP}};
+    if !WORKSHOP.from_env() {return;}
+    let ctx = ctx();
+    let mut lib = Library::default();
+    LocalCoupe::for_play(true).unwrap().with_instruments(true).install(&mut lib, CookOptions {
+        car_materials:true, vehicle_materials:Some(Default::default()), ..Default::default()
+    }).unwrap();
+    let Some(rig) = &lib.meta.instruments else {return};
+    let mut cam = Camera::new(Vec3::new(0.443,0.974,0.42), std::f32::consts::PI, 0., W as f32/H as f32);
+    // Clip the steering column for an unobstructed view of the four needles.
+    cam.near = 0.459;
+    cam.fov_y_deg = 39.;
+    let car = car(&lib, "localCoupe",Vec3::ZERO,0.);
+    let shot = |readings| {
+        let r = renderer(&ctx,&lib);
+        let gpu = r.agents.get().unwrap();
+        gpu.upload(&ctx.queue,&[car]);
+        gpu.upload_instruments(&ctx.queue,&rig.pose(readings,0.,[(0.,0.);4]));
+        render(&ctx,&r,&cam,1)
+    };
+    let first = shot([0.;4]);
+    for i in 0..4 {
+        let mut readings = [0.;4];
+        readings[i] = 0.5;
+        let second = shot(readings);
+        let mut changed=0;
+        for (a,b) in first.iter().zip(second.iter()) {
+            assert!(a.is_finite() && b.is_finite());
+            if (a-b).abs() > 1e-5 {changed+=1;}
+        }
+        assert!(changed>0, "no visible response from instrument {i}");
+    }
+}
+
+#[test]
+fn automotive_profile_is_local_to_one_car() {
+    use eo_agents::automotive::{Bindings, Profile, PROFILE_START, PROFILE_ROWS, SLOTS, part_override};
+    use eo_agents::library::{CookOptions, PeopleSource};
+    let ctx = ctx();
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let lib = Library::load_opts(&root, None, &PeopleSource::Off, CookOptions {
+        car_materials: true, fleet_v4: true, vehicle_materials: Some(Bindings::default()), ..Default::default()
+    }).unwrap();
+    let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+    slab(&mut v, &mut i, &mut o);
+    let cam = Camera::new(Vec3::new(0., 2.2, 0.), 0., -0.16, W as f32/H as f32);
+    let mut cars = [-1.65,1.65].map(|x|car(&lib,"sedan",Vec3::new(x,0.,-7.),0.));
+    cars[0].clip = (PROFILE_START as u32) << 24;
+    let mut profile: Profile = [Default::default(); PROFILE_ROWS];
+    profile[0].flags = 1;
+    profile[0].params = [1., 1., 0.65, 0.12];
+    profile[0].rough_flatten = 1.;
+    let shot = |rows: &Profile| {
+        // Start each side from frame zero, including jitter and shadow history.
+        let mut r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+        r.look.set_options(&ctx.device, eo_render::look::LookOptions { car_materials: 1, ..r.look.options });
+        r.attach_agents(&ctx, &lib).unwrap();
+        let gpu = r.agents.get().unwrap();
+        gpu.vehicle_profile(&ctx.queue, 0, rows);
+        gpu.upload(&ctx.queue, &cars);
+        // Read scene light before the preceding frame can feed exposure and reflections.
+        render(&ctx, &r, &cam, 1)
+    };
+    let before = shot(&profile);
+    let pane = SLOTS.iter().position(|s| s.0=="VehicleGlass").unwrap();
+    profile[pane+1] = part_override(pane,"rear-lens").unwrap();
+    profile[0].base = [0.04,0.83,0.14,1.];
+    profile[0].emissive = [0.85,0.85,0.85,1.];
+    let after = shot(&profile);
+    let mut changed = [0usize;2];
+    let mut right_bounds = [W,H,0,0];
+    for (i, (&x,&y)) in before.iter().zip(&after).enumerate() {
+        assert!(x.is_finite() && y.is_finite());
+        if (x-y).abs()>0.001*(1.+x.abs()) {
+            let (col,row)=(i as u32 % W,i as u32 / W);
+            changed[(col/(W/2)) as usize] += 1;
+            if col>=W/2 {
+                let [l,t,r,b]=right_bounds;
+                right_bounds=[l.min(col),t.min(row),r.max(col),b.max(row)];
+            }
+        }
+    }
+    assert!(changed[0]>20 && changed[1]==0,"expected a local change, got {changed:?}, right bounds {right_bounds:?}");
+}
+
 /// `--car-contact`: the cars' occlusion of the street (agents_contact.wgsl,
 /// a pass of its own) darkens the slab at a car's foot and leaves the slab a
 /// few metres off as it was; without the switch no pass is made. (The

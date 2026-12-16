@@ -165,8 +165,23 @@ fn ag_rt_prepare(in: AgOut, g: AgSurf, k: AgCar, paint: bool) {
     if (dn < 0.02) {
         d = normalize(d + ng * (0.02 - dn));
     }
-    let o = in.world + ng * (AG_RT_BIAS_M + dist * AG_RT_BIAS_PER_M);
-    let tmin = ag_rt_self_exit(o, d, in.agent);
+    var o = in.world + ng * (AG_RT_BIAS_M + dist * AG_RT_BIAS_PER_M);
+    var tmin = ag_rt_self_exit(o, d, in.agent);
+    // WORKSHOP_MIRROR. The cabin mirror looks through the rear pane,
+    // which the vehicle BVH models as opaque. Continue the same ray from
+    // outside the vehicle bounds. Side mirrors retain their close view.
+    if (g.m.layer == -7 && mode == 3u) {
+        let a = ag_agents[in.agent];
+        let md = ag_models[a.model];
+        if (abs(in.local.x - md.center.x) < 0.5 * abs(md.wheel[0].x - md.wheel[1].x)) {
+            let q = o - (a.pos + ag_rotate(a.rot, md.center * a.scale));
+            let r = md.radius * a.scale;
+            let b = dot(q, d);
+            let exit_m = sqrt(max(0., b*b + r*r - dot(q, q))) - b;
+            o += d * max(0., exit_m);
+            tmin = 0.005;
+        }
+    }
     let h = rt_hit(o, d, tmin, AG_RT_REACH_M);
     var rad = vec3<f32>(0.0);
     var sky_share = 1.0;
