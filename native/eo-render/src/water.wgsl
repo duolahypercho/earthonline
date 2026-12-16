@@ -2994,7 +2994,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                         d2_rot = vec2<f32>(ca, sa);
                         d2_inv_s = 1.0 / 0.37;
                         let d2r = vec2<f32>(d2.x * ca + d2.y * sa, -d2.x * sa + d2.y * ca);
-                        dsl = d.xy * mix(1.0, 0.75, fr) + d2r * (0.66 * fr);
+                        dsl = wc_cross_sea(d.xy, d2r, 0.66 * fr);
                     }
                     if (wv_feat(16384u) && !has_d2) {
                         // At high aerial altitudes where 0.37x faded out, take a 0.61x / 37 deg
@@ -3028,7 +3028,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                         d2_rot = vec2<f32>(ca2, sa2);
                         d2_inv_s = 1.0 / 0.63;
                         let d2r = vec2<f32>(d2.x * ca2 + d2.y * sa2, -d2.x * sa2 + d2.y * ca2);
-                        dsl = d.xy * mix(1.0, 0.76, fr2) + d2r * (0.65 * fr2);
+                        dsl = wc_cross_sea(d.xy, d2r, 0.65 * fr2);
                     }
 // sf:end
                 }
@@ -3689,7 +3689,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // 2010 integrate the same product over the slope distribution).
         // The drawn sky's ratio to the dome at the main direction (its clouds,
         // haze and far land) carries over to every tilt.
-        let sig = max(sqrt(0.5 * m2), 1e-3);
+        let spread = wc_reflection_spread(m2, max(wv_var_all - wv_var_res, 0.0), wv_var_lat_un);
         let vh = normalize(v.xz + vec2<f32>(1e-5, 0.0));
 
         let carry = dome / max(dome_main, vec3<f32>(1e-5));
@@ -3728,9 +3728,8 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         }
         let crs = vec2<f32>(-vh.y, vh.x);
         // the unresolved spread across the view: half the isotropic part (under the spectrum's cut, foam, rain) and the cascades' own
-        let sig_l = sqrt(max(0.5 * (m2 - max(wv_var_all - wv_var_res, 0.0)) + wv_var_lat_un, 1e-6));
         for (var k = 0; k < 6; k = k + 1) {
-            let a = nodes[k] * sig;
+            let a = nodes[k] * spread.x;
             let nk = normalize(vec3<f32>(n.x + vh.x * a * n.y, n.y, n.z + vh.y * a * n.y));
             let cv = dot(nk, v);
             if (cv <= 0.0) {
@@ -3754,7 +3753,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             let ppr_rk_min = select(-0.02, -0.06, SF_LIQUID_PHYSICS);
             if (ppr_blur && t0 > 0.0 && rk.y > ppr_rk_min) {
                 // (ppr blur) the sideways turn: + and - the spread across the view on alternate tilts
-                let jl = select(-sig_l, sig_l, (k & 1) == 0);
+                let jl = select(-spread.y, spread.y, (k & 1) == 0);
                 let nj = normalize(vec3<f32>(nk.x + crs.x * jl * nk.y, nk.y, nk.z + crs.y * jl * nk.y));
                 let tap = w_ppr_tap(world, reflect(-v, nj), t0);
                 if (tap.w > 0.0) {

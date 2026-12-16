@@ -299,6 +299,7 @@ needs-gpu  eo-render  test:integration  water::wave_optics_filters_submerged_opt
 needs-gpu  eo-render  test:integration  water::water_draws_where_the_field_says_water
 needs-gpu  eo-render  test:integration  water::whitecaps_form_on_the_gpu
 needs-gpu  eo-render  test:integration  water_profiles::grazing_water_keeps_its_narrow_footprint_off_axis
+needs-gpu  eo-render  test:integration  water_profiles::wind_chop_and_reflection_filter_conserve_slope_power
 needs-gpu  eo-render  test:integration  water_profiles::optical_mixtures_match_cpu
 needs-gpu  eo-render  test:integration  water_profiles::water_waves_respond_to_fetch_wind_time_and_footprint
 needs-gpu  eo-render  test:integration  water_profiles::wave_optics_foam_conserves_drift_and_bounds_aerated_water

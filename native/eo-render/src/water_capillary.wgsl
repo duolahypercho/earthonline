@@ -22,3 +22,18 @@ fn wc_footprint(ray: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
     let depth = max(abs(dot(dx, along)), abs(dot(dy, along)));
     return vec4f(along, clamp(width, 1e-5, 64.0), clamp(depth, 1e-5, 4096.0));
 }
+
+// The two slope samples are decorrelated rotations of the same band.
+// Cross-fade their power so the transition does not flatten the chop.
+fn wc_cross_sea(primary: vec2f, secondary: vec2f, weight: f32) -> vec2f {
+    return primary * sqrt(1.0 - weight * weight) + secondary * weight;
+}
+
+// Unresolved FFT variance has already been split by the ray's footprint.
+// Only the residual (capillaries, rain and the antialiasing floor) is isotropic.
+// Return standard deviations along and across the horizontal view ray.
+fn wc_reflection_spread(total: f32, fft: f32, lateral: f32) -> vec2f {
+    let across = clamp(lateral, 0.0, fft);
+    let residual = 0.5 * max(total - fft, 0.0);
+    return sqrt(max(vec2f(fft - across, across) + residual, vec2f(1e-6)));
+}
