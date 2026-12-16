@@ -1562,9 +1562,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-people-evening" => g.people_evening = Some(false),
             "--people-motion" => g.people_motion = Some(true),
             "--no-people-motion" => g.people_motion = Some(false),
-            // (`--car-rt`; off in the play look too) traced reflections on the near cars (main.rs)
+            // (`--car-rt`; on in the play look, below) traced reflections on the near cars (main.rs)
             "--car-rt" | "--no-car-rt" => eo_render::agents::set_car_rt(s == "--car-rt"),
-            // (`--car-rt-maps`; off in the play look too) the near cars' traced maps (main.rs)
+            // (`--car-rt-maps`; on with `--car-rt` in the play look, below) the near cars' traced maps (main.rs)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
             "--people-idles" => g.people_idles = Some(true),
             "--no-people-idles" => g.people_idles = Some(false),

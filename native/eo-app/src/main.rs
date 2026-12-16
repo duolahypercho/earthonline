@@ -1530,12 +1530,12 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--animal-sounds" | "--no-animal-sounds" => a.animal_sounds = s == "--animal-sounds",
             // (`--npc-fade` / `--no-npc-fade`; on automatically with `--npc-life`, off otherwise)
             "--npc-fade" | "--no-npc-fade" => npc_fade = Some(s == "--npc-fade"),
-            // (`--car-rt`; off by default, in every tier and the play look) traced reflections on the
-            // near cars' lacquer, glass and bare metal (eo-render agents_rt.wgsl; needs the traced scene,
-            // `--glass-rt` or another RT switch, and the cars' own pipelines, `--car-finish`)
+            // (`--car-rt`; off by default and in every tier, on in `--play`/`--play-look` since PR #138)
+            // traced reflections on near cars (agents_rt.wgsl; needs the traced scene and `--car-finish`); in
+            // the play look only glass and lenses: paint and metal take the shared pass (lib.rs `rt_receivers`)
             "--car-rt" | "--no-car-rt" => eo_render::agents::set_car_rt(s == "--car-rt"),
-            // (`--car-rt-maps`; off by default, in every tier and the play look; with `--car-rt`)
-            // the near cars' paint from each car's own traced environment map (eo-render
+            // (`--car-rt-maps`; off by default and in every tier, on with `--car-rt` in `--play`/`--play-look`
+            // since PR #138) near cars read each car's own traced environment map (eo-render
             // agents_car_rt.rs, agents_rt_maps.wgsl) instead of `--car-rt`'s mirror ray per pixel
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
             // (`--supermarket`; off by default) the walkable Bay Market (supermarket.rs).
