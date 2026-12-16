@@ -14,7 +14,11 @@
 //! there: the guard compiles it out and leaves every pixel as it was (the guards
 //! only add `false &&` before a test that was already false for every pixel).
 //! Without the switch the constants keep their defaults (all `true`) and the
-//! module is the one before.
+//! module is the one before. Without a car-only module (a library whose vehicle
+//! meshes do not all come before the people's: the play look's city) the mixed
+//! module's `agent-opaque` and `agent-glass` are specialised the same way over
+//! every agent mesh. Exact guards still let Metal move a few quad-edge pixels of
+//! the mixed opaque list by one f16 step (tests/car_split.rs).
 //!
 //! Kinds read from what a material is once shaded, so a flag the shader adds is
 //! counted: roles 1, 2 and 6 (glass, tinted glass, lens) and the coupe's lamp
@@ -304,6 +308,37 @@ mod tests {
                         .validate(&m)
                         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
                 }
+            }
+        });
+    }
+
+    /// Without a car-only module the mixed module (every agent, `AG_PIPE` 0, rail on)
+    /// is specialised per list the same way, and each list's module validates.
+    #[test]
+    fn specialised_mixed_modules_validate() {
+        let f = crate::look::ShaderFeatures { car_materials: true, car_reflections: true, car_finish: true, car_lamps: true, car_wet: true, ..crate::look::ShaderFeatures::ALL };
+        crate::look::with_shader_features(f, || {
+            let mixed = format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                super::super::agents_city_source(),
+                super::super::people_shading_wgsl(),
+                super::super::car_wgsl(),
+                crate::wgsl!("agents_types.wgsl"),
+                crate::wgsl!("agents_common.wgsl"),
+                super::super::rail_variant(super::super::draw_source(false), true),
+                crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+            );
+            let role = |r: u32| 1u32 << (Kinds::ROLES + r);
+            let opaque = Kinds(Kinds::PAINT | Kinds::LAMP | Kinds::OPAQUE | role(0) | role(3) | role(4) | role(5) | role(7) | role(8) | role(9) | role(12));
+            let glass = Kinds(Kinds::GLASS | Kinds::THIN | Kinds::BLEND | role(0) | role(1) | role(2) | role(6));
+            for (name, kinds) in [("opaque", opaque), ("glass", glass)] {
+                let (src, n) = specialise(&mixed, kinds).expect("every constant and look_light found in the mixed module");
+                assert!(n > 0, "{name}: look_light's flag tests read through the kinds");
+                let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&m)
+                    .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+                eprintln!("car split (mixed module, {name}: {}): {n} look_light tests; WGSL {} KB", kinds.describe(), src.len() / 1024);
             }
         });
     }

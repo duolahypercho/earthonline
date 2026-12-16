@@ -2560,9 +2560,25 @@ impl AgentsGpu {
                 }
             }
         });
-        if car_split::car_split() && cars_draw_src.is_none() {
-            eprintln!("car split: off: no car-only module to split (it needs `--car-finish`, `--car-signals`, a traced receiver or the workshop's `--car-rt`)");
-        }
+        // (`--car-split`) without a car-only module the mixed module draws every agent's two
+        // lists (meshes 0..mesh_count); its colour pipelines are compiled per list the same way.
+        // The velocity, contact and bore pipelines keep the one module.
+        let mixed_split_src = (cars_draw_src.is_none() && car_split::car_split()).then(|| {
+            let (opaque, glass) = car_split::list_kinds(lib, 0..mesh_count);
+            match (car_split::specialise(&draw_src, opaque), car_split::specialise(&draw_src, glass)) {
+                (Some((o, no)), Some((g, ng))) => {
+                    eprintln!(
+                        "car split: on (no car-only module: the mixed module per list): opaque list ({}; {no} look_light tests read through its kinds; {} KB of WGSL), glass list ({}; {ng} tests; {} KB), one module {} KB before",
+                        opaque.describe(), o.len() / 1024, glass.describe(), g.len() / 1024, draw_src.len() / 1024
+                    );
+                    Some((o, g))
+                }
+                _ => {
+                    eprintln!("car split: off: a constant or look_light is missing from the mixed shader (one module as before)");
+                    None
+                }
+            }
+        }).flatten();
         let make_people_module = |start| -> wgpu::ShaderModule {
             // AG_HAS_RAIL also controls subway rider lighting, even if the
             // train meshes themselves are all in the vehicle range.
@@ -2602,7 +2618,7 @@ impl AgentsGpu {
             }));
             let module = module.as_ref().unwrap_or(&draw_module);
             // (`--car-split`) each list from its own module (the compact retry keeps one)
-            let lists = car_split_src.as_ref().filter(|_| !compact).map(|(o, g)| {
+            let lists = car_split_src.as_ref().or(mixed_split_src.as_ref()).filter(|_| !compact).map(|(o, g)| {
                 let make = |src: &String| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()) });
                 (make(o), make(g))
             });
