@@ -133,6 +133,8 @@ needs-gpu  eo-render  test:integration  aaa_wave3_combo::play_embarcadero_no_tun
 needs-gpu  eo-render  test:integration  agents::a_car_casts_a_sun_shadow_and_people_draw
 needs-gpu  eo-render  test:integration  agents::a_car_in_a_bore_is_lit_by_the_bore_not_the_sun
 needs-gpu  eo-render  test:integration  agents::a_creature_is_skinned_from_its_own_clips_and_culled_in_its_own_tiers
+needs-gpu  eo-render  test:integration  agents::automotive_profile_is_local_to_one_car
+needs-gpu  eo-render  test:integration  agents::wheel_finish_changes_both_axles_and_only_the_wheel_areas
 needs-gpu  eo-render  test:integration  agents::car_contact_darkens_the_street_at_the_car_alone
 needs-gpu  eo-render  test:integration  agents::car_detail_draws_a_far_body_and_keeps_more_near_cars_whole
 needs-gpu  eo-render  test:integration  agents::car_finish_changes_the_car_alone_and_nothing_while_off
