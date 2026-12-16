@@ -1166,6 +1166,23 @@ fn sp_gutter(s: ptr<function, Surface>, world: vec3<f32>, kd: f32, tint: vec3<f3
         (*s).ao = (*s).ao * (1.0 - (0.18 * stain_core + 0.22 * grit_k + 0.20 * oil_streak) * mask_g);
     }
 // sf:end
+    // Keep the plantable core in sync with eo_street::options::gutter_opening.
+    if (SP_DISTRESS && SP_DEMO_GUTTERS && kd >= 0.0 && kd < SW_FATIGUE_CELL_M && fw < SW_FATIGUE_CELL_M) {
+        let uv = world.xz / (SW_FATIGUE_CELL_M * 2.0);
+        let cell = bitcast<vec2<u32>>(vec2<i32>(floor(uv)));
+        let h = (cell.x * 0x9e3779b9u) ^ (cell.y * 0x85ebca6bu);
+        if (((h ^ (h >> 16u)) & 7u) == 3u) {
+            let v = abs(fract(uv) - 0.5);
+            let grit = st_noise(world.xz / (SW_MARGIN_M * 2.0));
+            let edge = max(v.x, v.y) + 0.06 * (grit - 0.5);
+            let cut = (1.0 - smoothstep(0.34, 0.48, edge)) * (1.0 - lid)
+                * (1.0 - smoothstep(0.24, 0.80, kd / SW_FATIGUE_CELL_M + 0.18 * grit)) * wx_keep(SW_FATIGUE_CELL_M, fw);
+            a = mix(a, vec3<f32>(0.09, 0.065, 0.043) * (0.65 + grit), cut);
+            rough = mix(rough, 0.94, cut);
+            (*s).ao = (*s).ao * (1.0 - 0.44 * cut);
+            sp_lean(s, -g * cut * 0.35);
+        }
+    }
     sp_wet_relief(&a, &rough, world.xz, dip * (1.0 - lid), fw, SP_CONCRETE_WET_DARKEN);
     if (SF_PHOTO_TONEMAP && lid > 0.0) {
         // Keep cast-iron storm-drain grates & lids laid in the gutter pan intact instead of
@@ -1413,7 +1430,7 @@ fn sp_pour_tone(cell: vec2<f32>, pitch: f32) -> f32 {
 // at its own small tilt (a few heaved by roots), the joints dark recessed
 // grooves, some slabs cracked across, some with a broken corner, a few
 // replaced with asphalt.
-fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32, n_geom: vec3<f32>, fw: f32, dpx: vec3<f32>, dpy: vec3<f32>) {
+fn sp_slabs(s: ptr<function, Surface>, footway: bool, world: vec3<f32>, rel: vec3<f32>, kd: f32, n_geom: vec3<f32>, fw: f32, dpx: vec3<f32>, dpy: vec3<f32>) {
     let pitch = CC0_SCORING_M;
     let g = wx_kerb_grad();
     let gl = length(g);
@@ -1433,6 +1450,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         return;
     }
 // sf:end
+    let physical = SP_DISTRESS && footway;
     let r = wr_run(world, rel, g, pitch); // (`--walk-relief`: anchored on the tile; wx_run without)
     let nrm = g / gl;
     let tan = vec2<f32>(-nrm.y, nrm.x);
@@ -1451,7 +1469,9 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         tilt = tilt * 3.5;
     }
     let seam = wr_seam(r.along, kd, fw); // (`--walk-relief`) the slab's own terms fade at its joints (1 without)
-    sp_lean(s, (tan * tilt.x + nrm * tilt.y) * keep * seam);
+    if (!physical) {
+        sp_lean(s, (tan * tilt.x + nrm * tilt.y) * keep * seam);
+    }
     // Each slab its own pour: the batch's tone and a little of its cement's
     // hue; a few replaced since (a newer, paler, cooler paste), a few darkened
     // by what was spilled or dripped on them. Held while the slab is a pixel
@@ -1527,7 +1547,21 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         }
     }
 // sf:end
-    if (SF_WALK_RELIEF) {
+    if (physical) {
+        // One tooled groove, in the concrete's own frame. The camera sees
+        // the real slab profile. Filter the narrower recess over a pixel.
+        let ds = pl - round(pl / pitch) * pitch;
+        let across = abs(ds.y) < abs(ds.x);
+        let dir = select(tan, nrm, across);
+        let pixel = max(abs(dot(dpx.xz, dir)) + abs(dot(dpy.xz, dir)), 1e-6);
+        let hw = WR_JOINT_HALF_M;
+        let groove = clamp((min(dj + 0.5 * pixel, hw) - max(dj - 0.5 * pixel, -hw)) / pixel, 0.0, 1.0) * keep;
+        let shoulder = (1.0 - smoothstep(0.0, WR_NOSE_M + pixel, abs(dj - hw))) * wx_keep(WR_NOSE_M, pixel);
+        sp_lean(s, -dir * sign(select(ds.x, ds.y, across)) * (0.24 * shoulder));
+        (*s).albedo = (*s).albedo * (1.0 - 0.15 * groove);
+        (*s).ao = (*s).ao * (1.0 - 0.28 * groove);
+        (*s).rough = min(0.96, (*s).rough + 0.08 * groove);
+    } else if (SF_WALK_RELIEF) {
         // (`--walk-relief`) the joints in relief: the slabs' lips, the groove, the noses
         wr_joints(s, world, n_geom, r.along, r.k, kd, tan, nrm, dpx, dpy);
     } else {
@@ -1631,7 +1665,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         return;
     }
     // a repair: the slab replaced with asphalt (kept rare under `--streetscape-look`)
-    if (h5 > select(0.975, 0.992, SF_STREETSCAPE_LOOK)) {
+    if (!physical && h5 > select(0.975, 0.992, SF_STREETSCAPE_LOOK)) {
         let pa = smoothstep(0.004, 0.012 + fw, dj);
         var cold = vec3<f32>(SP_ASPHALT_ALBEDO * 0.8) * vec3<f32>(1.0, 0.98, 0.95);
         if (SF_WALK_RELIEF) {
@@ -1776,11 +1810,12 @@ fn sp_street(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u
                 }
             }
         } else {
-            sp_slabs(s, world, rel, max(kd, 0.0), n_geom, fw, dpx, dpy);
+            sp_slabs(s, false, world, rel, max(kd, 0.0), n_geom, fw, dpx, dpy);
         }
     } else if (cls == SC_FOOTWAY && kd >= 0.0) {
-        sp_slabs(s, world, rel, kd, n_geom, fw, dpx, dpy);
-        if (CC0_L_SF_SIDEWALK != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON) && cc0_p_plaza.w < 0.5) {
+        sp_slabs(s, true, world, rel, kd, n_geom, fw, dpx, dpy);
+        // This second scan contains a whole unrelated grid of slab joints.
+        if (!SP_DISTRESS && CC0_L_SF_SIDEWALK != 0xFFFFFFFFu && cc0_on(CC0_RUN_ON) && cc0_p_plaza.w < 0.5) {
             let sw_fade = 1.0 - smoothstep(32.0, 72.0, length(frame.cam_pos.xyz - world));
             if (sw_fade > 0.005) {
                 let ls = i32(CC0_L_SF_SIDEWALK);
@@ -3452,7 +3487,7 @@ fn wr_kerb(s: ptr<function, Surface>, world: vec3<f32>, cls: u32, kd: f32, n_geo
 // once at each tile edge (an odd slab, as a property line leaves one).
 // `wx_run` itself without `--walk-relief`.
 fn wr_run(world: vec3<f32>, rel: vec3<f32>, g: vec2<f32>, period: f32) -> WxRun {
-    if (!SF_WALK_RELIEF) {
+    if (!SF_WALK_RELIEF && !SP_DISTRESS) {
         return wx_run(rel, g, period);
     }
     var r: WxRun;

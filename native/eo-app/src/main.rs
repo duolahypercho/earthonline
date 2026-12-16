@@ -872,6 +872,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--bounded-draws" => a.bounded_draws = true,
             "--no-bounded-draws" => {} // read after the loop: it wins over `--bounded-draws`
             "--shader-lab" | "--no-shader-lab" => a.shader_lab = s == "--shader-lab",
+            "--pavement-distress" | "--no-pavement-distress" | "--sf-street-profiles" | "--no-sf-street-profiles" => {}
             "--lab-smoke" | "--no-lab-smoke" => a.lab_smoke = s == "--lab-smoke",
             "--no-vsync" => a.vsync = false,
             "--hdr" => a.hdr = true,
@@ -1761,6 +1762,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
 \n\
 Modes:\n\
   eo-app                                 Windowed free-fly camera\n\
+  eo-app --sf-street-profiles --pavement-distress    SF surfaces and report-based wear preview\n\
   eo-app --shader-lab                    Orbit materials, Tab city views, 1/2/3 light, M smoke\n\
   eo-app --play [switches]               Interactive player (on foot + driving, High tier + full AAA stack)\n\
   eo-app --ui [switches]                 Interface shell (title, settings, HUD, pause, map)\n\

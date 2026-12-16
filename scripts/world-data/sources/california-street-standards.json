@@ -1107,6 +1107,40 @@
       "confidence": "primary-source-checked"
     },
     {
+      "id": "asphalt-pothole-ltpp",
+      "topic": "pavement condition",
+      "value": {
+        "minimumDiameter": 150,
+        "moderateMin": 25,
+        "moderateMax": 50
+      },
+      "unit": "mm",
+      "metricValue": {
+        "minimumDiameter": 0.15,
+        "moderateMin": 0.025,
+        "moderateMax": 0.05
+      },
+      "condition": "Asphalt pothole inscribed diameter and moderate severity depth range",
+      "source": "FHWA Distress Identification Manual for the Long-Term Pavement Performance Program, fifth revised edition, FHWA-HRT-13-092, May 2014",
+      "section": "Chapter 1, 8. Potholes, severity levels and measurement",
+      "url": "https://www.fhwa.dot.gov/publications/research/infrastructure/pavements/ltpp/13092/001.cfm",
+      "applicability": "distress classification, not a design tolerance",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sidewalk-offset-sf",
+      "topic": "sidewalk condition",
+      "value": 0.5,
+      "unit": "in",
+      "metricValue": 0.0127,
+      "condition": "Lower limit for uneven pavement in the sidewalk condition survey",
+      "source": "City and County of San Francisco, Public Street and Sidewalk Standards, 2024",
+      "section": "Sidewalk, uneven pavement, p. 7",
+      "url": "https://www.sf.gov/sites/default/files/2024-11/Public_Street_Sidewalk_Standards_2024.pdf#page=7",
+      "applicability": "local condition survey, not a design tolerance",
+      "confidence": "primary-source-checked"
+    },
+    {
       "id": "sidewalk-scoring-grid-sf",
       "topic": "sidewalk paving",
       "value": 3,

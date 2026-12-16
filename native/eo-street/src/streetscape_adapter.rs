@@ -1833,6 +1833,7 @@ impl StreetWorld {
                     let pts = subdivide_polyline_max_step(&e.points, 8.0);
                     let id = format!("e{ei}");
                     let mut sw = SourceWay::simple(&id, &seg.street_name, &seg.highway, pts);
+                    sw.surface = crate::profiles::get(seg).and_then(|p| p.surface.clone());
                     sw.oneway = match seg.oneway.as_str() {
                         "increasing" | "true" | "yes" | "1" => SourceOneway::Forward,
                         "decreasing" | "-1" => SourceOneway::Reverse,
@@ -2094,6 +2095,7 @@ impl StreetWorld {
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("entry-{ei}"));
                 let mut sw = SourceWay::simple(&base_id, &seg.street_name, &seg.highway, e.points.clone());
+                sw.surface = crate::profiles::get(seg).and_then(|p| p.surface.clone());
                 sw.oneway = match seg.oneway.as_str() {
                     "increasing" | "true" | "yes" | "1" => SourceOneway::Forward,
                     "decreasing" | "-1" => SourceOneway::Reverse,
@@ -6031,6 +6033,7 @@ impl StreetWorld {
                 .unwrap_or_else(|| format!("entry-{ei}"));
             let id = format!("{base_id}:e{ei}");
             let mut sw = SourceWay::simple(&id, &seg.street_name, &seg.highway, pts);
+            sw.surface = crate::profiles::get(seg).and_then(|p| p.surface.clone());
             sw.stairway = self.switchbacks_active() && seg.highway == "steps";
             sw.oneway = match seg.oneway.as_str() {
                 "increasing" | "true" | "yes" | "1" => SourceOneway::Forward,
@@ -7139,6 +7142,7 @@ impl StreetWorld {
             kerb,
             semantics,
             edge_paving: Vec::new(),
+            reports: Vec::new(),
         };
         // Conformal edge-length subdivision (<= 8.0 m, matching the 8 m elevation grid) on
         // ground paving triangles so wide ear-cut junction/sidewalk polygons follow steep SF

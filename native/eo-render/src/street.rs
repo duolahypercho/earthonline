@@ -100,6 +100,8 @@ pub mod class {
     pub const VERGE: u8 = 8;
     pub const EAST_SPAN_ROAD: u8 = 9;
     pub const CONCRETE_DECK: u8 = 10;
+    // Base CC0 array only. Reserved street scan ids fit in one vertex byte.
+    pub const SURVEY_SCAN: u8 = 32;
 }
 
 /// Per-vertex layout semantics emitted by `eo-streetscape` (`--streetscape-look`).
@@ -334,11 +336,35 @@ pub struct StreetSet {
 
 /// The street class of a vertex (the JS ground material it belongs to), and
 /// whether it is drawn by the street material (else the paint/bank object).
+fn survey_scan_class(mark: u32) -> Option<u8> {
+    use eo_street::profiles::{FIRST_SCAN_MARK, STREET_SCANS};
+    let index = mark.wrapping_sub(FIRST_SCAN_MARK) as usize;
+    if index >= STREET_SCANS.len() {
+        return None;
+    }
+    static CLASSES: std::sync::OnceLock<[Option<u8>; STREET_SCANS.len()]> = std::sync::OnceLock::new();
+    CLASSES.get_or_init(|| STREET_SCANS.map(|id| {
+        let layer = eo_assets::cc0::MATERIAL_SETS.iter().position(|set| set.id == id)?;
+        class::SURVEY_SCAN.checked_add(layer.try_into().ok()?)
+    }))[index]
+}
+
 fn vertex_class(layer: Layer, color: u32) -> (u8, bool) {
     let rgb = color & 0x00ff_ffff;
     match layer {
         Layer::Carriageway => {
-            (if rgb == eo_street::mesh::gutter_rgb() { class::GUTTER } else if rgb == eo_street::mesh::pad_rgb() { class::PAD } else { class::ASPHALT }, true)
+            let material = if rgb == eo_street::mesh::gutter_rgb() {
+                class::GUTTER
+            } else if rgb == eo_street::mesh::pad_rgb() {
+                class::PAD
+            } else if color >> 24 == eo_street::profiles::CONCRETE_ROAD_MARK {
+                class::CONCRETE_DECK
+            } else if let Some(scan) = survey_scan_class(color >> 24) {
+                scan
+            } else {
+                class::ASPHALT
+            };
+            (material, true)
         }
         Layer::CurbFace => (class::KERB_FACE, true),
         Layer::CurbTop => (class::KERB_TOP, true),
@@ -1893,6 +1919,39 @@ mod tests {
         SMOOTH_CARRIAGEWAY.store(false, Ordering::Relaxed);
         let (v_off, _, _, _) = to_gpu(&m, None);
         assert_eq!(v_off[1].normal & 0x00ff_ffff, eo_assets::glb::pack_normal(Vec3::from(na)) & 0x00ff_ffff, "off: each primitive's own normal, as before");
+    }
+
+    #[test]
+    fn sf_profiles_route_survey_tags_to_resident_material_sets() {
+        use eo_street::profiles::surface_mark;
+        for (tag, asset) in [
+            ("paving_stones", "patterned_concrete_pavers"), ("brick", "red_bricks_04"),
+            ("brick:herringbone", "herringbone_pavement"), ("sett", "cobblestone_floor_08"),
+            ("gravel", "gravel_floor_03"), ("dirt", "park_dirt"), ("sand", "coast_sand_04"),
+            ("wood", "Planks010"),
+        ] {
+            let color = surface_mark(tag).unwrap() << 24;
+            let (class, textured) = vertex_class(Layer::Carriageway, color);
+            assert!(textured);
+            assert_eq!(eo_assets::cc0::MATERIAL_SETS[(class - class::SURVEY_SCAN) as usize].id, asset);
+            assert_eq!(vertex_class(Layer::Sidewalk, color), (class::FOOTWAY, true));
+        }
+        for tag in ["", "paved", "unpaved", "unknown", "concrete;asphalt"] {
+            assert_eq!(surface_mark(tag), None);
+        }
+    }
+
+    #[test]
+    fn sf_profiles_concrete_keeps_the_gutter_and_pad_distinct() {
+        let tag = eo_street::profiles::CONCRETE_ROAD_MARK << 24;
+        for (color, class) in [
+            (tag | 0x8a9192, class::CONCRETE_DECK),
+            (0xff8a9192, class::ASPHALT),
+            (tag | eo_street::mesh::gutter_rgb(), class::GUTTER),
+            (tag | eo_street::mesh::pad_rgb(), class::PAD),
+        ] {
+            assert_eq!(vertex_class(Layer::Carriageway, color), (class, true));
+        }
     }
 
     #[test]

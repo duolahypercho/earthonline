@@ -136,7 +136,8 @@ impl StreetWorld {
         for (ei, e) in self.plan.entries.iter().enumerate() {
             let seg = &self.city.segments[e.road];
             let mid = e.frame((e.s0() + e.s1()) / 2.0, false);
-            let way = SourceWay::simple(&seg.id, &seg.street_name, &seg.highway, vec![[mid.x, mid.z]]);
+            let mut way = SourceWay::simple(&seg.id, &seg.street_name, &seg.highway, vec![[mid.x, mid.z]]);
+            way.surface = crate::profiles::get(seg).and_then(|p| p.surface.clone());
             let role = if e.structure_leg.is_some() {
                 Some(StreetRole::Highway)
             } else {
