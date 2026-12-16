@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1278,
-  "names": 2097,
+  "features": 1288,
+  "names": 2115,
   "kill_only": 319,
-  "opt_in_only": 140,
-  "both_forms": 819,
+  "opt_in_only": 142,
+  "both_forms": 827,
   "play_look_on": 273,
   "refused": 38,
   "other_program": 14,
@@ -19,10 +19,10 @@
  "by_stream": {
   "AU": 4,
   "BU": 167,
-  "CA": 63,
+  "CA": 64,
   "CH": 46,
   "DA": 2,
-  "GA": 342,
+  "GA": 344,
   "LF": 19,
   "LI": 145,
   "ON": 8,
@@ -31,10 +31,10 @@
   "PR": 5,
   "SK": 54,
   "ST": 62,
-  "SU": 20,
+  "SU": 22,
   "TE": 49,
   "VG": 112,
-  "VH": 50,
+  "VH": 55,
   "WA": 75
  },
  "census": {
@@ -377,8 +377,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "cd5ae17d",
+   "added": "2026-12-10",
+   "added_commit": "0419c0e0",
    "parser": {
     "--aged-aggregate": {
      "main": "unknown",
@@ -419,7 +419,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-09",
-   "added_commit": "f4065dfb",
+   "added_commit": "1c9ace2e",
    "parser": {
     "--aged-signs": {
      "main": "accepted",
@@ -842,7 +842,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "a018a7b8",
+   "added_commit": "83c6912d",
    "parser": {
     "--aniso-16x": {
      "main": "accepted",
@@ -3788,8 +3788,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-11-18",
-   "added_commit": "0e2aaaa9",
+   "added": "2026-12-15",
+   "added_commit": "e560cd35",
    "parser": {
     "--budget-ms": {
      "main": "error",
@@ -4051,6 +4051,43 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "caliper-pbr",
+   "on": "--caliper-pbr",
+   "off": "--no-caliper-pbr",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--caliper-pbr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-caliper-pbr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
      "ui": "unknown"
     }
    },
@@ -5453,8 +5490,8 @@
    "read": true,
    "read_by": "carrier",
    "play_look_default": null,
-   "added": "2026-12-02",
-   "added_commit": "5878a89f",
+   "added": "2026-12-13",
+   "added_commit": "d03fba70",
    "parser": {
     "--no-caustic-detile": {
      "main": "accepted",
@@ -6673,7 +6710,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "42331b50",
+   "added_commit": "210cdfd4",
    "parser": {
     "--clump-sward": {
      "main": "accepted",
@@ -6903,7 +6940,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-14",
-   "added_commit": "a018a7b8",
+   "added_commit": "83c6912d",
    "parser": {
     "--cmaa2": {
      "main": "accepted",
@@ -7228,6 +7265,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,
@@ -7239,7 +7277,7 @@
     "--no-contact-shadows": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
@@ -7568,6 +7606,78 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "coupe-lens-glass",
+   "on": "--coupe-lens-glass",
+   "off": "--no-coupe-lens-glass",
+   "form": "both",
+   "stream": "CA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--coupe-lens-glass": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-coupe-lens-glass": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "coupe-metallic",
+   "on": "--coupe-metallic",
+   "off": "--no-coupe-metallic",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--coupe-metallic": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-coupe-metallic": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
@@ -7946,8 +8056,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": "on",
-   "added": "2026-11-25",
-   "added_commit": "b632875e",
+   "added": "2026-11-28",
+   "added_commit": "60b68bb3",
    "parser": {
     "--crowd": {
      "main": "accepted",
@@ -8650,8 +8760,8 @@
    "read": true,
    "read_by": "carrier",
    "play_look_default": null,
-   "added": "2026-12-02",
-   "added_commit": "5878a89f",
+   "added": "2026-12-13",
+   "added_commit": "d03fba70",
    "parser": {
     "--no-dive-cloud-shadow": {
      "main": "accepted",
@@ -8898,8 +9008,8 @@
    "read": true,
    "read_by": "carrier",
    "play_look_default": null,
-   "added": "2026-12-02",
-   "added_commit": "5878a89f",
+   "added": "2026-12-13",
+   "added_commit": "d03fba70",
    "parser": {
     "--no-dive-shade": {
      "main": "accepted",
@@ -10672,8 +10782,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-11-25",
-   "added_commit": "b632875e",
+   "added": "2026-11-28",
+   "added_commit": "60b68bb3",
    "parser": {
     "--far-facades": {
      "main": "accepted",
@@ -15316,7 +15426,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-10",
-   "added_commit": "99d63c1b",
+   "added_commit": "78c9727c",
    "parser": {
     "--grove-trees": {
      "main": "accepted",
@@ -15661,7 +15771,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-13",
-   "added_commit": "26851835",
+   "added_commit": "2208d13b",
    "parser": {
     "--hero-locomotion": {
      "main": "accepted",
@@ -20329,7 +20439,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-10",
-   "added_commit": "8863f1b0",
+   "added_commit": "78c9727c",
    "parser": {
     "--leaf-venation": {
      "main": "accepted",
@@ -20717,7 +20827,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-15",
-   "added_commit": "2faf4b62",
+   "added_commit": "0f6ed0da",
    "parser": {
     "--light-transport": {
      "main": "accepted",
@@ -22206,8 +22316,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "cd5ae17d",
+   "added": "2026-12-10",
+   "added_commit": "0419c0e0",
    "parser": {
     "--matte-wheel-paths": {
      "main": "unknown",
@@ -23129,7 +23239,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-13",
-   "added_commit": "d03fba70",
+   "added_commit": "b8c6059b",
    "parser": {
     "--natural-grass": {
      "main": "accepted",
@@ -23766,7 +23876,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-13",
-   "added_commit": "26851835",
+   "added_commit": "2208d13b",
    "parser": {
     "--npc-hero-gait": {
      "main": "accepted",
@@ -28004,7 +28114,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-13",
-   "added_commit": "d03fba70",
+   "added_commit": "b8c6059b",
    "parser": {
     "--photoreal-trees": {
      "main": "accepted",
@@ -28402,7 +28512,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-10",
-   "added_commit": "5fca38d3",
+   "added_commit": "721f64f2",
    "parser": {
     "--plant-bark": {
      "main": "accepted",
@@ -28797,8 +28907,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "cd5ae17d",
+   "added": "2026-12-10",
+   "added_commit": "0419c0e0",
    "parser": {
     "--plaza-setts": {
      "main": "unknown",
@@ -29310,7 +29420,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "a018a7b8",
+   "added_commit": "83c6912d",
    "parser": {
     "--procedural-aa": {
      "main": "accepted",
@@ -30900,8 +31010,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-12-09",
-   "added_commit": "cd1cb616",
+   "added": "2026-12-14",
+   "added_commit": "3b172db9",
    "parser": {
     "--release": {
      "main": "unknown",
@@ -31050,7 +31160,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-14",
-   "added_commit": "944836a7",
+   "added_commit": "8b453496",
    "parser": {
     "--restir-di": {
      "main": "accepted",
@@ -31845,6 +31955,43 @@
    "status": [
     "refused"
    ]
+  },
+  {
+   "feature": "rotor-pbr",
+   "on": "--rotor-pbr",
+   "off": "--no-rotor-pbr",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--rotor-pbr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-rotor-pbr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
   },
   {
    "feature": "rough-mips",
@@ -35797,8 +35944,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "5f47c958",
+   "added": "2026-12-13",
+   "added_commit": "394ac334",
    "parser": {
     "--spectral-sky": {
      "main": "accepted",
@@ -35872,7 +36019,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-14",
-   "added_commit": "a018a7b8",
+   "added_commit": "042656bf",
    "parser": {
     "--ssaa": {
      "main": "accepted",
@@ -35903,6 +36050,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs"
    ],
@@ -35915,7 +36063,7 @@
     "--no-ssr": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
@@ -36511,8 +36659,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "cd5ae17d",
+   "added": "2026-12-10",
+   "added_commit": "0419c0e0",
    "parser": {
     "--street-aggregate": {
      "main": "unknown",
@@ -36643,8 +36791,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-11-25",
-   "added_commit": "b632875e",
+   "added": "2026-12-13",
+   "added_commit": "b24b6489",
    "parser": {
     "--street-glare": {
      "main": "unknown",
@@ -36818,8 +36966,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": "on",
-   "added": "2026-11-24",
-   "added_commit": "7bcd5f47",
+   "added": "2026-11-28",
+   "added_commit": "60b68bb3",
    "parser": {
     "--street-pbr": {
      "main": "accepted",
@@ -37114,8 +37262,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": null,
-   "added": "2026-11-25",
-   "added_commit": "b632875e",
+   "added": "2026-12-13",
+   "added_commit": "b24b6489",
    "parser": {
     "--street-wear": {
      "main": "unknown",
@@ -37406,7 +37554,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-29",
-   "added_commit": "b1cd9aed",
+   "added_commit": "eb3e0525",
    "parser": {
     "--streetscape-look": {
      "main": "accepted",
@@ -38513,8 +38661,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-11-22",
-   "added_commit": "f71facf5",
+   "added": "2026-12-15",
+   "added_commit": "aa47a59b",
    "parser": {
     "--no-swash-line": {
      "main": "accepted",
@@ -39122,8 +39270,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "5f47c958",
+   "added": "2026-12-14",
+   "added_commit": "e811f96b",
    "parser": {
     "--no-terminator-bias": {
      "main": "accepted",
@@ -40211,8 +40359,8 @@
    "read": true,
    "read_by": "direct",
    "play_look_default": "on",
-   "added": "2026-12-09",
-   "added_commit": "c9e9728e",
+   "added": "2026-12-13",
+   "added_commit": "187227b5",
    "parser": {
     "--transit-stops": {
      "main": "accepted",
@@ -40919,7 +41067,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "c915e45e",
+   "added_commit": "83c6912d",
    "parser": {
     "--tsr": {
      "main": "accepted",
@@ -41995,6 +42143,72 @@
    "status": []
   },
   {
+   "feature": "vehicle-instance",
+   "on": "--vehicle-instance",
+   "off": null,
+   "form": "opt-in",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/game_lane.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--vehicle-instance": {
+     "main": "error",
+     "main_play_look": "error",
+     "play": "error",
+     "net": "unknown",
+     "ui": "error"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "vehicle-materials",
+   "on": "--vehicle-materials",
+   "off": "--no-vehicle-materials",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--vehicle-materials": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-vehicle-materials": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "vehicle-occupants",
    "on": "--vehicle-occupants",
    "off": "--no-vehicle-occupants",
@@ -42028,6 +42242,36 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "vehicle-paint",
+   "on": "--vehicle-paint",
+   "off": null,
+   "form": "opt-in",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/game_lane.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--vehicle-paint": {
+     "main": "error",
+     "main_play_look": "error",
+     "play": "error",
+     "net": "unknown",
+     "ui": "error"
     }
    },
    "status": []
@@ -42096,6 +42340,42 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "vehicle-workshop",
+   "on": "--vehicle-workshop",
+   "off": "--no-vehicle-workshop",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--vehicle-workshop": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-vehicle-workshop": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
      "ui": "accepted"
     }
    },
@@ -42620,8 +42900,8 @@
    "read": false,
    "read_by": null,
    "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "cd5ae17d",
+   "added": "2026-12-10",
+   "added_commit": "0419c0e0",
    "parser": {
     "--walk-relief": {
      "main": "unknown",
@@ -43455,7 +43735,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-13",
-   "added_commit": "d03fba70",
+   "added_commit": "c0a2677f",
    "parser": {
     "--water-reprojection": {
      "main": "accepted",
@@ -43626,8 +43906,8 @@
    "read": true,
    "read_by": "carrier",
    "play_look_default": null,
-   "added": "2026-12-02",
-   "added_commit": "5878a89f",
+   "added": "2026-12-13",
+   "added_commit": "d03fba70",
    "parser": {
     "--no-waterline-meniscus": {
      "main": "accepted",
@@ -44141,6 +44421,43 @@
    "status": []
   },
   {
+   "feature": "wheel-finish",
+   "on": "--wheel-finish",
+   "off": "--no-wheel-finish",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--wheel-finish": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-wheel-finish": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "white-balance",
    "on": "--white-balance",
    "off": "--no-white-balance",
@@ -44538,6 +44855,42 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "workshop-instruments",
+   "on": "--workshop-instruments",
+   "off": "--no-workshop-instruments",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-16",
+   "added_commit": "0b7da95a",
+   "parser": {
+    "--workshop-instruments": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-workshop-instruments": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
      "ui": "accepted"
     }
    },
@@ -45948,6 +46301,19 @@
    }
   },
   {
+   "name": "--no-workshop-cockpit",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": {
+    "main": "accepted",
+    "main_play_look": "accepted",
+    "play": "accepted",
+    "net": "unknown",
+    "ui": "accepted"
+   }
+  },
+  {
    "name": "--offline",
    "docs": [
     "native/README.md"
@@ -46248,6 +46614,19 @@
   },
   {
    "name": "--wall-coping",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": {
+    "main": "accepted",
+    "main_play_look": "accepted",
+    "play": "accepted",
+    "net": "unknown",
+    "ui": "accepted"
+   }
+  },
+  {
+   "name": "--workshop-cockpit",
    "docs": [
     "native/README.md"
    ],
