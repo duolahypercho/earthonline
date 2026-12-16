@@ -104,10 +104,10 @@ Measured on `main` at `50bdb2622`; paths under `native/`.
 | Bodies | fleet-v4 (10 bodies, 3 levels of detail each), fleet-v3, 5 studio cars; glTF factors only, no images. A private workshop car must carry 4K maps | `public/assets/vehicles/`; `eo-agents/src/vehicles.rs:12`; `library/local_coupe/workshop.rs:7-30` |
 | Roles | Material names map to roles and Blender slot names, with `@preset` overrides; 63 named slots | `vehicles.rs:187-219`, `:281-313`; `automotive/surface.rs:20-66`; `automotive.rs:276-340` |
 | Instances | 164 static instances (colour, roughness, metalness, one detail byte); 48 paints; four paint finishes | `automotive.rs:53-229` |
-| Shader | One car shader of 4,788 lines with 129 hard-coded look constants, one marked as an estimate. It sits near Metal's compiler limit: features are stripped to fit, and `--car-lamps` and `--car-wet` crash the compiler in the play set | `eo-render/src/agents_draw.wgsl`; `agents.rs:956`, `:1066`, `:2511`; `eo-app/src/play.rs:2026` |
+| Shader | One car shader of 4,788 lines with 154 module-level constants, 112 of them float or vector look values (CM0 recount; the first draft said 129). A few name a source (skin scattering from Jensen et al. 2001, the bus livery from a photograph); none is marked as an estimate (the one "estimate" in the file is a comment on diffuse irradiance, `:1249`). It sits near Metal's compiler limit: features are stripped to fit, and `--car-lamps` and `--car-wet` crash the compiler in the play set | `eo-render/src/agents_draw.wgsl` (`rg '^const '`); `agents.rs:954-958`, `:1064-1066`, `:2509-2511`; `eo-app/src/play.rs:2023` |
 | Lighting | The shared GGX with a multi-scatter term and a clear coat layer | `look_light.wgsl:964-982`, `:4437-4538` |
-| Reflections | Probes and screen-space reflections; the 32 brightest street lamps mirrored (`--car-reflections`); traced reflections within 46 m (`--car-rt`) and per-car traced maps (`--car-rt-maps`). **Both traced switches are on in the play look** (asserted by a test). The engine plan's 5.14 row and two code comments still say "off everywhere": stale | `play.rs:2037-2039`, `:8102-8112`; `agents_car_rt.rs`; `main.rs:1557-1564` |
-| Cost | `--car-rt` on a busy machine: `street_walk` GPU 4.33 ms off, 7.51 on; a quiet re-bench is owed. No other car switch is benched | Engine plan 5.14; PR #83 |
+| Reflections | Probes and screen-space reflections; the 32 brightest street lamps mirrored (`--car-reflections`); traced reflections (`--car-rt`) and per-car traced maps (`--car-rt-maps`). **Both traced switches are on in the play look** since PR #138 (`4e6fa01c1`, 2026-12-14; asserted by a test), so play draws the maps: the nearest 48 cars within 60 m each get a 64 x 64 octahedral map traced in a compute pass, full within 40 m, none past 60 m, and paint, glass and bare metal read it with no ray per pixel. `--no-car-rt-maps` gives the per-pixel mode: one ray a pixel, full within 30 m, none past 46 m (the first draft's "within 46 m" is this mode only). The traced scene is there because `--glass-rt` is on in play too. **But in the play look the traced pipelines draw only the cars' glass and lenses:** with `--physical-materials` and a traced reflection on (`--rt-reflect` or `--glass-rt`, both on in play) the renderer draws every car's opaque surfaces (paint, bare metal, trim) with the untraced receiver and gives them the shared traced reflection pass, so `draw_rest` skips the cars and only `draw_glass_rt` uses the car-rt pipelines. CM0's card agrees: with `--no-car-rt` the subject car's pixels change no more than between two runs of the same build, except a small change at 5 m in midday sun (mean 0.29 of 255 against 0.09; section 12). So a step that changes the paint's reflection works in the receiver and the shared pass, not in `agents_rt*.wgsl`. Five comments said "off" in the play look (the first draft counted two): CM0 fixed the four in eo-app (`main.rs`, `play.rs`); the fifth, `eo-render/src/agents.rs:317-320`, which also says glass and bare metal still trace a ray per pixel with the maps (`agents_rt_maps.wgsl:1-4`, `:121` say no fragment ray), is left to CM1, which owns that file | `play.rs:2034-2036`, `:2210`, test `:8067-8094`; `agents_car_rt.rs:23-27`; `agents_rt_maps.wgsl:44-45`; `agents_rt.wgsl:26-27`; `main.rs:1533-1540`; `eo-render/src/lib.rs:2618`, `:4867-4875`, `:4954-4968`; `agents.rs:3648-3665`, `:3800-3830`; `rt_composite.rs:244-247` |
+| Cost | `--car-rt` with its maps, as play runs it: CM0's re-bench (2026-12-16; play look, 1920 x 1080, two runs a side, a busy machine) finds no GPU cost above noise on the five standard paths and `drive`. With it on, the GPU serial sums run from 19.2 ms (`elevated_sweep`) to 28.2 ms (`kit_street`); `sidewalk_walk` and `drive` read 1.13 and 0.54 ms lower than with `--no-car-rt`. The first draft's "4.33 ms off, 7.51 on" was PR #83's medium-quality bench of `--glass-rt --car-finish --car-rt` against the defaults, which is not this comparison. No other car switch has a bench | Engine plan 5.14 "Traced paint"; section 12 |
 | Blender | The fleet builders set their own numbers: paint coat roughness 0.025 (the game's new coat 0.04), glass `specular` 0.85-0.90 | `scripts/assets/enhance-vehicles/common_parts.py:23-152` |
 | Tests | Roles, plates, rigs, normals, compatible presets, switch parsing. **No test reads a shaded pixel or a reflectance value** | `eo-agents/tests/car_materials.rs`, `studio_cars.rs`; `automotive.rs:517-653`; `eo-render/tests/car_rt.rs` |
 | Paint colours | 19 colours with no source (white 16 %, silver 10, black 9, mid-grey 9 ...) | `eo-agents/data/agents-js.json` `paint_sets` |
@@ -121,10 +121,11 @@ Ranked by how much it blocks the rest, then by what a player sees.
    competes for room, and lamps and wet roads cannot be turned on in play.
    The reference library splits by master; we draw every master through
    one pipeline.
-2. **The numbers are not records.** 164 instances are compiled in, 129 look
-   constants are written in the shader, Blender uses different values, and
-   almost none name a source. Law 2 needs each to be measured or cited, and
-   the owner's live-editing goal needs them tunable while playing.
+2. **The numbers are not records.** 164 instances are compiled in, 112 look
+   constants (154 constants in all) are written in the shader, Blender
+   uses different values, and almost none name a source. Law 2 needs each
+   to be measured or cited, and the owner's live-editing goal needs them
+   tunable while playing.
 3. **The fleet bodies have no maps.** No ambient occlusion, cavity, wear
    mask or tread. Everything is procedural from position hashes, so dirt
    does not follow the shape of the panel.
@@ -267,6 +268,46 @@ to CM3: it changes assets, not shaders.
 - **Reports** use AGENTS.md's completion report and carry the REJECT
   verdict.
 
+### 8.1 The car card
+
+`native/tools/critic/cards/sf-cars.shots.json` (CM0), 14 shots in eo-app's
+`--shots` format. Every step captures it unchanged, before and after, in
+the play look (`--play-look`), with the same pose list in the same order.
+
+- **Where.** Capp Street between 16th and 17th Street (Mission). The
+  subject is a car the game parks there itself (eo-props `parking.rs`; a
+  `vehicles` pin would draw as a moving car, not a parked one): the east
+  kerb, 23 m south of 16th Street, a `sedan` body in pearl white
+  (`#d4d5cd`, `paint_sets`), nose north, 2.6 m from a planned street lamp.
+  Found from the run's plan with a throwaway eo-props probe (not
+  committed); its listing and the card's generator are in the CM0
+  evidence folder.
+- **Distances.** About 5 m at eye level from the east footway (the kerb
+  side and the nose), 15 m from the west footway (the street side and the
+  nose) and 40 m from the west footway down the block (the tail and the
+  parked row, seen between a street tree and a sign pole; an eye at the
+  kerb's edge was tried and dropped: passing traffic hid the car,
+  differently in each run). Eye 1.7 m above the drawn footway (the
+  gate's), the game's 52 degree field of view.
+- **Light.** Midday sun (13:00, cloudless), open shade (17:00, cloudless:
+  the low sun behind the west-side buildings), night (card 6: 21:00,
+  clear) and wet (card 5: 16:00, drizzle); day 265 throughout. Twelve
+  shots: three distances by four lights.
+- **The player's car.** `car-player-05m-midday`: the play sedan in its red
+  (`#a8332b`, `PLAYER_CAR_BODY`, `PLAYER_CAR_PAINT`) pinned at the west
+  kerb, 5 m from the west footway. Pinned cars draw without the player
+  flag (the flag changes culling and detail level, not shading) and
+  without a paint-shop tuning (`eo-app/src/agents/paint.rs`; none by default).
+- **Driving.** `car-drive-chase-midday`: the drive camera's resting chase
+  pose behind that sedan going south (4.58 m back, 1.81 m up, -4.7
+  degrees, field of view 55: an estimate worked out from eo-player
+  `camera.rs`'s constants, not read from a running drive camera), the
+  parked row ahead on the left.
+- **Not in it yet.** Photographs: each shot's light is the game's, until
+  the owner approves photographs (decision 2); a photographed shot then
+  takes the photograph's pose and METAR in a new card, and this one stays
+  as the regression card.
+
 ## 9. Decisions for the owner
 
 1. **Home of this plan.** Keep it as the detailed plan under VH2 and VH13
@@ -299,8 +340,10 @@ to CM3: it changes assets, not shaders.
 - **SU1 timing.** If SU1 slips, CM4 lands its lobes into SU1 itself.
 - **Shimmer.** Glints and orange peel can flicker under temporal
   upscaling. Every step that adds fine detail shows a moving clip.
-- **Cost.** `--car-rt` is already on in play with a large, unverified cost.
-  CM0's quiet re-bench comes before any step adds more.
+- **Cost.** `--car-rt` is on in play. CM0's re-bench found no cost above
+  noise, but the machine was busy (other sessions' runs set aside two to
+  five paths a side for GPU interference). Sub-millisecond claims, CM3 to
+  CM9's 0.3 ms line included, need a quieter run than CM0 had.
 - **Re-export time.** Ten fleet-v4 bodies and five studio cars at 4K, each
   through the registration check.
 - **Licences.** The reference library's files and the measured paint
@@ -487,10 +530,14 @@ and stays out of this plan (decision 9).
 
 | Item | State |
 | --- | --- |
-| Branch | None yet |
-| Built | Nothing |
-| Next | Owner decisions 1, 2 and 7; then CM0 |
-| Stale fact found | The engine plan's 5.14 "Traced paint" row says `--car-rt` is off in the play look; `play.rs:2037-2039` and its test say on. CM0 fixes the row |
+| Branch | `vehicles/car-materials` (from main `50bdb2622`); CM1 works in its own worktree and merges later |
+| Built | CM0, the in-repo half (2026-12-16): the car card (section 8.1); baseline captures; the `--car-rt` re-bench; the stale rows and comments fixed. CM0's photographs and offline renders are a separate task with no repo change |
+| Baseline captures | Play look (`--play-look`; every manifest records `cine_camera`, `screen_gi`, `car_rt` and `car_rt_maps` on, or the last two off with `--no-car-rt`), 1920 x 1080, binary from `faefb08ec` (code equal to main `50bdb2622`). The car card, all 14 shots in one launch, every shot settled, no panic; the card again in a second launch for the 10 shots outside 40 m (run-to-run noise); the card with `--no-car-rt`, all but the four 40 m shots (that launch used a 40 m eye since dropped, and the re-take was withdrawn to free the shared run slots: owed); engine plan cards 5 and 6. Kept outside the repo in `~/Code/earth/car-materials-evidence/cm0/` with each run's command, binary hash, load and log |
+| What the card shows | `--car-rt` barely shows on a parked car in the play look. Over the subject car at 5 m (an 840 x 460 crop), the mean change with `--no-car-rt` is 0.29 of 255 at midday (0.09 between two runs of one build), and at or near run-to-run noise in shade (0.13 against 0.12), at night (3.0 to 4.1 against 2.5, with one noise pair only) and in the wet (1.5 to 1.9 against 2.8). Section 3 "Reflections" has the reason. Card 5 (wet Embarcadero) shows no car, and card 6 (night) only cars in the middle distance, so the car card carries the wet and night car looks. In the wet shots the road reads wet and the car paint reads dry (`--car-wet` is off in play) |
+| Bench | `tools/bench_ab.py run --rounds 2` on `street_walk`, `elevated_sweep`, `authored_street`, `kit_street`, `sidewalk_walk` and `drive` with `--bench --play-look`. Play against `--no-car-rt`, and play against `--no-car-rt-maps`; numbers in the engine plan's 5.14 "Traced paint" row. A busy machine (one-minute load 8 to 58; each four-run phase took about 90 minutes of GPU-turn queueing): the GPU serial sums are the measure, and frame medians are load-sensitive |
+| Stale facts fixed | Engine plan 5.14 "Traced paint" and "Cost", and the VH2 (3), measured, cost, VHO9 and RK22 notes: `--car-rt` was "off in the play look" with "several GPU ms"; it has been on since PR #138, and CM0 measures no cost above noise. Four eo-app comments (`main.rs:1533-1540`, `play.rs:1565-1567`). Section 3 of this plan (constant count, line references, the 46 m reach, the five comments) |
+| Left for CM1 | `eo-render/src/agents.rs:317-320` still says the maps are off in the play look and that glass and bare metal trace a ray per pixel; CM1 owns that file. `native/README.md:1895` credits the maps with "+0.14 ms against +4.8 to 8.2 ms" per pixel; CM0 measured per-pixel against maps within 0.75 ms on five paths in the play look |
+| Next | Owner decisions 1, 2 and 7; CM0's photographs (the other half); CM1 |
 
 ## References
 
