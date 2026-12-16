@@ -10,6 +10,9 @@ use glam::{Vec2, Vec3, vec3};
 // Negative layers are untextured. The lamp branch in agents_draw uses UV0
 // across a continuous diffuser, a round projector or a short diagonal cell.
 const CELL: i32 = -4;
+// The transparent shells sit over the emitters, including the moving lid.
+// Give them a separate layer so cabin tint and lamp diffusion never mix.
+pub(super) const COVER: i32 = -5;
 pub(crate) fn filtered_layer(layer: i32) -> bool {
     matches!(layer, GUIDE | CELL)
 }
@@ -41,6 +44,9 @@ impl Lamps {
         let bezel = id("Headlamp | Satin bezel:chrome")?;
         let lens = id("Projector | Optical blue:glass")?;
         let backing = id("Lamp | Garnet reflector")?;
+        for i in [id("Lamp | Clear polycarbonate:glass")?, id("Lamp | Ruby polycarbonate:glass")?] {
+            b.materials[i as usize].layer = COVER;
+        }
         let jamb = id("Crimson enamel")?;
         let seal = id("Weather seals")?;
         // The donor has a rounded support pipe molded into the reflector.

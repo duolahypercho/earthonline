@@ -529,6 +529,15 @@ pub struct LookOptions {
     pub stable_car_shadows: bool,
     /// Smooth clearcoat and shadow normals on the private coupe atlas only.
     pub coupe_reflections: bool,
+    /// Use the textured coupe's metallic base coat beneath its clear lacquer.
+    pub coupe_metallic: bool,
+    /// Clear front and ruby rear outer lenses over the coupe optics.
+    pub coupe_lens_glass: bool,
+    /// Recessed barrels, machined brake tracks and cleared alloys on bound vehicles.
+    pub wheel_finish: bool,
+    pub rotor_pbr: bool,
+    /// Shared 4K enamel for the non-rotating caliper casting.
+    pub caliper_pbr: bool,
     /// Platform fixtures, rail finishes and interior reflections (`--rail-lighting`).
     pub rail_lighting: bool,
     /// Layered glazing, exposed metal and scene reflections within rail lighting.
@@ -1216,6 +1225,11 @@ impl Default for LookOptions {
             shadow_slope_bias: false,
             stable_car_shadows: true,
             coupe_reflections: false,
+            coupe_metallic: false,
+            coupe_lens_glass: false,
+            wheel_finish: false,
+            rotor_pbr: false,
+            caliper_pbr: false,
             rail_lighting: false,
             rail_finish: true,
             grime: 0,

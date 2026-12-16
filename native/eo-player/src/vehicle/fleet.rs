@@ -196,6 +196,13 @@ impl Powertrain {
         self.force_in_gear(rpm, radius, gear, reverse)
     }
 
+    pub(super) fn engaged_rpm(&self, speed: f64, radius: f64, transmission: Transmission) -> f64 {
+        let ratio = if transmission.reverse_selected { self.reverse } else {
+            self.gears[usize::from(transmission.gear).min(self.gears.len()-1)]
+        };
+        self.axle_rpm(speed, radius) * ratio
+    }
+
     fn axle_rpm(&self, speed: f64, radius: f64) -> f64 {
         speed.abs() / radius * (60.0 / std::f64::consts::TAU) * self.final_drive
     }

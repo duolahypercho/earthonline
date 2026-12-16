@@ -284,7 +284,7 @@ fn station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
 /// photoreal fuel dispensers and drive-through car-wash machinery: brushed
 /// stainless steel, embossed steel diamond treadplate, powder-coated painted
 /// sheet metal, molded matte black rubber, and woven soft-cloth wash fabric.
-/// Loaded only when `--gas-station` is active (zero cost on default runs).
+/// Shared users request individual layers. The full set follows `--gas-station`.
 pub const GAS_STATION_SETS: [ac::SetDef; 5] = [
     ac::SetDef { id: "Metal049A", kind: ac::SetKind::Material, scale: ac::Scale::Metres([0.8, 0.8]), rough_default: 0.28 },
     ac::SetDef { id: "DiamondPlate008C", kind: ac::SetKind::Material, scale: ac::Scale::Metres([0.6, 0.6]), rough_default: 0.36 },
@@ -350,11 +350,30 @@ fn enterable_fabric_present() -> bool {
         })
 }
 
+// Vehicles share the existing verified BC7/BC5 layers. Missing optional
+// scans leave the analytic vehicle material usable on a clean checkout.
+static VEHICLE_SCANS: AtomicU32 = AtomicU32::new(0);
+pub fn set_vehicle_scans(enabled: bool) {
+    let mut mask = 0;
+    if enabled && let Some(root) = ac::root() {
+        for (i,d) in GAS_STATION_SETS.iter().enumerate() {
+            if matches!(d.id, "Rubber004" | "Fabric030" | "Metal049A")
+                && ac::Cc0Manifest::get().asset(d.id).is_some_and(|a| {
+                    a.files.iter().filter(|f| f.role != "archive").all(|f|
+                        std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes))
+                }) { mask |= 1 << i; }
+        }
+    }
+    VEHICLE_SCANS.store(mask, Ordering::Relaxed);
+}
+
 fn gas_station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
     let station = gas_station_sets_on();
     let grain = CLADDING_GRAIN_ON.load(Ordering::Relaxed);
     let fabric = enterable_fabric_present();
-    GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN) || (fabric && d.id == "Fabric030"))
+    let vehicle = VEHICLE_SCANS.load(Ordering::Relaxed);
+    GAS_STATION_SETS.iter().enumerate().filter_map(move |(i,d)|
+        (station || (grain && d.id == CLADDING_GRAIN) || (fabric && d.id == "Fabric030") || (vehicle & (1<<i) != 0)).then_some(d))
 }
 
 #[test]
@@ -1562,7 +1581,8 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         let layer = layer_of(id).map_or(-1, |i| i as i32);
         s.push_str(&format!("const RAIL_{}: i32 = {layer};\n", id.to_uppercase()));
     }
-    // (`--gas-station`) opt-in wash-cloth layer constant (-1 when gas-station sets are off).
+    s.push_str(&format!("const VEHICLE_BRUSHED: i32 = {};\n", layer_of("Metal049A").map_or(-1, |l| l as i32)));
+    // Cloth can be shared by several consumers.
     s.push_str(&format!("const CC0_L_FABRIC030: i32 = {};\n", layer_of("Fabric030").map_or(-1, |l| l as i32)));
     let grain = if CLADDING_GRAIN_ON.load(Ordering::Relaxed) {
         layer_of(CLADDING_GRAIN).map_or(-1, |l| l as i32)

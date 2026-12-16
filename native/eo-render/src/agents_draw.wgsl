@@ -586,9 +586,64 @@ struct AgSurf {
 // `bore`: whether the pipeline draws the agents in a tunnel's bore (eo_agents
 // AGENT_IN_BORE, `--tunnels`) or every other: the fragments of the others are
 // discarded (each agent is drawn by one of the two).
+// The profile occupies the last 64 material rows per customized vehicle.
+// Preserve the original lamp, rig, atlas, map and blend flags when substituting
+// an instance. Ordinary traffic never indexes the player profile table.
+var<private> ag_treatment: u32;
+var<private> ag_paint_finish: u32;
+var<private> ag_controls: Material;
+var<private> ag_selected: Material;
+var<private> ag_rim_weight: f32;
+var<private> ag_body_dx: vec3f;
+var<private> ag_body_dy: vec3f;
+
+fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
+    var m = src;
+    let code = a.clip >> 24u;
+    ag_paint_finish = max(1u,code);
+    ag_controls.params = vec4f(1.,1.,0.65,0.12);
+    ag_controls.thin_absorption = 0.38;
+    ag_controls.rough_flatten = 1.;
+    let slot = u32(abs(m.rough_flatten)) >> 11u;
+    if (code >= 8u && slot > 0u && slot < 64u) {
+        let start = arrayLength(&materials) - (code-7u)*64u;
+        let controls = materials[start];
+        if (controls.flags > 0u && controls.flags <= 4u) {
+            ag_controls = controls;
+            ag_paint_finish = controls.flags;
+            let alt = materials[start+slot];
+            if (alt.params.w < 0.) {
+                m.params = vec4f(alt.params.xy, m.params.z, alt.params.w);
+                m.rough_flatten = alt.rough_flatten;
+                if (alt.params.w == -7. || alt.params.w == -10.) {
+                    // Emission strength remains relative to the signal source.
+                    let peak = max(m.emissive.r,max(m.emissive.g,m.emissive.b));
+                    m.emissive = vec4f(alt.emissive.rgb * max(peak,0.01), m.emissive.w);
+                } else if (m.layer == -2) {
+                    m.base = vec4f(alt.emissive.rgb, m.base.a);
+                } else {
+                    m.base = vec4f(alt.base.rgb, m.base.a);
+                    if (alt.params.w == -2. || alt.params.w == -3.) {
+                        m.base.a = alt.base.a;
+                        m.thin_absorption = alt.thin_absorption;
+                    }
+                }
+            }
+        }
+    }
+    let packed_finish = u32(abs(m.rough_flatten));
+    ag_treatment = (packed_finish >> 7u) & 15u;
+    m.rough_flatten = sign(m.rough_flatten) * f32(packed_finish & 127u) * 0.01;
+    return m;
+}
+
 fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     var m = materials[in.material];
     let a = ag_agents[in.agent];
+    if (ag_pipe_cars() && m.params.w < 0. && ag_models[a.model].model_class == AG_VEHICLE) {
+        m = ag_vehicle_instance(m,a);
+    }
+    ag_selected = m;
 // sf:PBR_MATERIALS+
     if (m.emissive.w < 0.) {
         pbr_record = u32(-m.emissive.w);
@@ -611,6 +666,8 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
 // sf:end
     let rail_dx = dpdx(in.local);
     let rail_dy = dpdy(in.local);
+    ag_body_dx = rail_dx;
+    ag_body_dy = rail_dy;
     // (SF_TUNNELS false: no bore, no agent in one, and the test compiled out; look.rs `ShaderFeatures`)
     if (SF_TUNNELS && ((a.flags & AG_IN_BORE) != 0u) != bore) {
         discard;
@@ -779,6 +836,23 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         }
         if (m.layer == -3 || m.layer == -4) {
             em = ag_coupe_optic(&s, lamp, m.layer == -4, in.uv, abs(duvx)+abs(duvy), em);
+            if ((ag.misc.z & 2048u) != 0u) {
+                // The projector is more directional than a diffusing guide.
+                let facing = saturate(abs(dot(n, v)));
+                let edge = select(0.72, 0.38, (lamp & AG_M_HEAD) != 0u);
+                em *= mix(edge, 1., smoothstep(0., 0.86, facing));
+            }
+        }
+        if (m.params.w == -7. || m.params.w == -10.) {
+            let facing = abs(dot(n,v));
+            let peak = max(em.r,max(em.g,em.b));
+            let source = m.emissive.rgb/max(0.001,max(m.emissive.r,max(m.emissive.g,m.emissive.b)));
+            let gain = mix(0.65,1.,smoothstep(0.,0.75,facing))*ag_controls.rough_flatten;
+            em = source*peak*gain;
+            if ((lamp & (AG_M_TAIL|AG_M_BRAKE)) != 0u) {
+                // Angle-dependent absorption in the red film behind the clear face.
+                em *= exp(-vec3f(0.04,0.61,0.87)*(1.-facing));
+            }
         }
         m.emissive = vec4<f32>(em, 0.0);
     }
@@ -1361,7 +1435,9 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     lk_coupe_finish = ag_is_car && g.m.layer == -2 && (ag.misc.z & 512u) != 0u;
     // Note: `M_ROLE_SHIFT` is only populated when `--car-materials` is enabled, whereas
     // `vehicles.rs` sets `F_GLASS` unconditionally on `VehicleGlass` and `VehicleGlassTint` alone.
-    let ag_is_window = ag_is_car && (g.m.flags & F_GLASS) != 0u && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
+    lk_coupe_lacquer = ag_is_car && g.m.layer == -2 && (g.m.flags & AG_M_PAINT) != 0u && (ag.misc.z & 1024u) != 0u;
+    let coupe_cover = ag_is_car && g.m.layer == -5 && (ag.misc.z & 2048u) != 0u;
+    let ag_is_window = ag_is_car && !coupe_cover && (g.m.flags & F_GLASS) != 0u && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
     let ag_is_lamp = (g.m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     if (SF_CINEMATIC && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
         let grime = clamp((g.s.rough - materials[in.material].params.x) / 0.4, 0.0, 1.0);
@@ -1386,7 +1462,26 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     // its coat set before the one look_light, the glass's reflection after.
     var car = AgCar(0u, false, vec3<f32>(0.0), 0u, 0.0, vec4<f32>(0.0));
     let car_on = ag_car_on() && !rail;
-    if (car_on) {
+    if (coupe_cover) {
+        // A single thin dielectric surface over the separate lamp internals.
+        // Keep the reflection neutral. Only the transmitted light passes
+        // through the red tint, which is stronger on a longer grazing path.
+        let shell = ag_selected;
+        let ruby = shell.base.r > shell.base.b;
+        let nv = saturate(dot(g.n, g.v));
+        let path = inverseSqrt(1. - 0.4 * (1. - nv * nv));
+        g.m.flags |= F_GLASS | F_THIN_GLASS;
+        g.m.thin_absorption = shell.base.a * select(0.34, 1.2, ruby) * path;
+        g.s.albedo = vec3f(0.);
+        g.s.metal = 0.;
+        g.s.n = g.n;
+        g.s.rough = ag_car_aa(shell.params.x, cd.dn);
+        sky_coat = 1.;
+        sky_coat_rough = g.s.rough;
+        car.glass = true;
+        car.far = 1u;
+        car.far_rough = g.s.rough;
+    } else if (car_on) {
         car = ag_car_prepare(&g, in, cd);
     } else if (SF_AAA_BRDF && ag_is_window) {
         // Replace frosted matte-grey GLB windshield albedo (`VehicleGlass` [0.55, 0.58, 0.58])
@@ -1434,7 +1529,13 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     let coat_atten_aaa = select(1.0, 1.0 - sky_coat * (0.04 + 0.96 * pow(1.0 - max(dot(g.n, g.v), 1e-4), 5.0)), SKY_CINE_FULL && sky_coat > 0.0);
     // AG_CAR_RT_TRACE (`--car-rt`: agents.rs `car_rt_source` splices the cars' traced reflections in here, in their own pipelines only)
     let stable_sh = (ag.misc.z & 32u) != 0u;
-    let sh_ng = select(g.n, g.ng, stable_sh && !lk_coupe_finish);
+    // All tagged paint uses the continuous panel normal and the shared
+    // two-hemisphere horizon filter, including newly exported vehicles.
+    if (ag_is_car && g.m.layer != -2 && (g.m.params.w == -1. || (g.m.params.w == -8. && g.m.rough_flatten < 0.))) {
+        lk_coupe_finish = true;
+        lk_coupe_lacquer = true;
+    }
+    let sh_ng = select(g.n, g.ng, stable_sh && !lk_coupe_finish && !lk_coupe_lacquer);
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     if (!(person && person_class == PP_SKIN)) {
         let gp_dist = length(look.cam_pos.xyz - in.world);
@@ -1464,9 +1565,54 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     }
 // sf:end
+    // An additive guide contributes radiance on top of its housing, without
+    // changing either the housing's alpha or the lamp controller's state.
+    var guide = vec3f(0.);
+    if (ag_is_car && g.m.params.w == -10.) {
+        guide = g.m.emissive.rgb;
+        g.m.emissive = vec4f(0.);
+    }
     lk_no_contact_shadow = ag_is_car && stable_sh;
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
+    // Reflected alloy is lit by the current sky and key through the
+    // wheel opening. Preserve darkness in covered spaces and at night.
+    if (ag_rim_weight > 0.) {
+        let env_i = sky_w2_env(mix(look.ambient.w * look.env_class.y, 1.0, lk_phys()));
+        var irradiance = look.hemi_sky.xyz + look.ambient.xyz + lk_sh(vec3f(0.,1.,0.))*env_i;
+// sf:ENCLOSED_LIGHT+
+        irradiance *= lk_outdoor_visibility;
+// sf:end
+        irradiance += look.key.xyz * (lk_key_vis * max(look.key_dir.y,0.));
+// sf:GARAGE_LIGHTS+
+        irradiance *= gl_e_last;
+// sf:end
+        let lip = irradiance * (0.82/LK_PI) * g.s.ao;
+        c = vec4f(c.rgb + lip*(ag_rim_weight*(1.-lk_fog_out)),c.a);
+    }
     lk_no_contact_shadow = false;
+    if (ag_is_car && g.m.params.w == -10.) {
+        c = vec4f(c.rgb + guide * look.key.w * (1. - lk_fog_out), c.a);
+    }
+    if (ag_is_car && (g.m.params.w == -2. || g.m.params.w == -3.) && ag_is_window) {
+        let pane = ag_selected.base;
+        let transmitted = mix(vec3f(1.), pane.rgb, pane.a * 0.28);
+        c = vec4f(c.rgb * transmitted, c.a);
+    }
+    if (ag_is_window && (ag_treatment == 8u || ag_treatment == 9u)) {
+        // Two air/glass boundaries with the laminate between them. The
+        // interior interface is attenuated twice by the tinted layer.
+        let nv = saturate(dot(g.v,g.n));
+        let path = inverseSqrt(1.-0.438*(1.-nv*nv));
+        let trans = pow(max(0.02,1.-ag_selected.base.a),path);
+        let edge = min(min(in.uv.x,1.-in.uv.x),min(in.uv.y,1.-in.uv.y));
+        let frit = 1.-smoothstep(0.004,0.019,edge);
+        let band = smoothstep(0.83,0.99,in.uv.y)*ag_controls.thin_absorption;
+        let surface = 1.-mix(1.-frit,0.,band);
+        let internal = ag_rail_fresnel(nv)*trans*trans*select(0.45,0.18,ag_treatment==9u);
+        let opacity = clamp(1.-(1.-c.a)*(1.-surface)*(1.-internal),0.02,0.99);
+        let inner_light = ag_aaa_glass_env(reflect(-g.v,g.n),g.s.rough+0.03)*ag_selected.base.rgb*internal;
+        c = vec4f((c.rgb*c.a + inner_light + vec3f(0.012,0.016,0.021)*surface)/opacity,opacity);
+    }
     if (rail && ag_rail_layered() && (rail_agent.clip & 255u) == 1u && (g.m.flags & F_GLASS) != 0u) {
         // The thin glass branch of look_light already corrects for the
         // framebuffer blend on traced/conserved glass. Do it once on plain raster too.
@@ -1485,7 +1631,24 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     if (car_on) {
         c = ag_car_finish(c, car, in.world, g, in.local, cd.px); // (a person comes back as it went: `ag_car_prepare` leaves them out)
     }
-    if (SF_AAA_BRDF && ag_is_car) {
+    if (coupe_cover) {
+        // The blend pass expects straight alpha. Keep the specular energy
+        // already recovered in ag_car_finish and let the red backing show.
+        let fog = look.fog_color.xyz * lk_fog_out;
+        let r = reflect(-g.v, g.n);
+        let f = ag_rail_fresnel(saturate(dot(g.n, g.v)));
+        // Only the second interface is seen through the dye. The front
+        // reflection of the sky stays white even over the red rear optics.
+        let tint = ag_selected.base.rgb;
+        let second = select(vec3f(1.), tint * tint, tint.r > tint.b);
+        let outer = f / (2. - f);
+        let env = ag_aaa_glass_env(r, g.s.rough) * (g.s.ao * (1. - lk_fog_out))
+            * (vec3f(outer) + (f - outer) * second);
+        let a = max(c.a, 0.04);
+        let reflectance = max((c.rgb - fog) * a, env);
+        c = vec4f(reflectance / a + fog, a);
+    }
+    if (SF_AAA_BRDF && ag_is_car && !coupe_cover) {
         let night_w = max(1.0 - smoothstep(-0.04, 0.08, look.sun.y), clamp(look.rooms_env.x, 0.0, 1.0));
         let nv_v = max(dot(g.n, g.v), 1e-3);
         let fv_v = 0.05 + 0.95 * pow(1.0 - nv_v, 4.5);
@@ -2163,6 +2326,346 @@ fn ag_car_plate(uv: vec2<f32>, duv: vec2<f32>, h: f32, dirt: f32, rear: bool) ->
     return vec4<f32>(c, r);
 }
 
+// Project the shared scan in vehicle metres. The derivatives are taken before
+// any discard. All three projections share a mip footprint on a curved piece.
+fn ag_vehicle_scan(s: ptr<function, Surface>, a: AgAgent, p: vec3f, n: vec3f, layer: i32, strength: f32) {
+    if (layer < 0 || strength < 0.001 || !cc0_on(CC0_RUN_ON)) { return; }
+    let scale = cc0_linv(layer);
+    let weights = n*n*n*n;
+    let w = weights / max(dot(weights,vec3f(1.)),0.0001);
+    var lum = 0.;
+    var relief = vec3f(0.);
+    var rough = 0.;
+    var occlusion = 0.;
+    for (var axis=0u;axis<3u;axis++) {
+        if (w[axis] < 0.002) { continue; }
+        let tx = select(vec3f(1.,0.,0.), vec3f(0.,0.,1.),axis==0u);
+        let ty = select(vec3f(0.,1.,0.), vec3f(0.,0.,1.),axis==1u);
+        let uv = vec2f(dot(p,tx),dot(p,ty))*scale;
+        let dx = vec2f(dot(ag_body_dx,tx),dot(ag_body_dx,ty))*scale;
+        let dy = vec2f(dot(ag_body_dy,tx),dot(ag_body_dy,ty))*scale;
+        let tap = cc0_tap(uv,dx,dy,layer);
+        lum += w[axis]*dot(tap.alb.rgb,CC0_LUMA);
+        rough += w[axis]*tap.rough;
+        occlusion += w[axis]*tap.ao;
+        relief += w[axis]*(tx*tap.n.x + ty*tap.n.y);
+    }
+    (*s).albedo *= mix(1.,clamp(lum/max(cc0_lmean(layer).w,0.025),0.35,1.8),strength);
+    (*s).rough = clamp((*s).rough+(rough-cc0_lmisc(layer).x)*strength,0.08,1.);
+    (*s).ao *= mix(1.,occlusion,strength);
+    (*s).n = normalize((*s).n + ag_rotate(a.rot,relief-n*dot(n,relief))*strength);
+}
+
+// Highlights on leather, pile, carbon and tool marks stay attached to the
+// piece. Fade detail into its mean before repeated features become subpixel.
+fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: vec2f, uv: vec2f, px: f32, family: f32) {
+    let kind = ag_treatment;
+    let grazing = 1.-saturate(dot((*g).s.n,(*g).v));
+    let close = 1.-smoothstep(0.001,0.008,px);
+    let fabric = family == 6.;
+    if (fabric) {
+        let pile = select(0.14,0.42,kind==4u);
+        (*g).s.albedo *= 1.-0.22*pile + pile*grazing*grazing;
+    }
+    if (close <= 0.) { return; }
+    if (fabric || kind == 7u || kind == 6u) {
+        let layer = select(select(VEHICLE_BRUSHED,RAIL_RUBBER004,kind==7u),CC0_L_FABRIC030,fabric);
+        ag_vehicle_scan(&(*g).s,a,p,n,layer,close*select(0.34,0.55,fabric));
+    }
+    if (kind >= 1u && kind <= 3u) {
+        let cell = q/0.0035;
+        let creases = abs(st_noise(cell)*2.-1.);
+        let wrinkle = smoothstep(0.03,0.19,creases);
+        (*g).s.rough = clamp((*g).s.rough+(0.75-wrinkle)*0.14*close,0.2,0.94);
+        (*g).s.albedo *= 1.-0.14*close*(1.-wrinkle);
+        if (kind == 3u) {
+            let hole = length(fract(q/0.006)-0.5);
+            let cut = 1.-smoothstep(0.10,0.18+px*70.,hole);
+            (*g).s.ao *= 1.-0.8*cut*close;
+            (*g).s.albedo *= 1.-0.66*cut*close;
+        }
+        if (kind == 2u && any(uv > vec2f(0.))) {
+            let edge = min(uv.x,1.-uv.x);
+            let line = 1.-smoothstep(0.001,0.004+px,abs(edge-0.036));
+            let stitch = 1.-smoothstep(0.31,0.4,abs(fract(uv.y*52.)-0.5));
+            (*g).s.albedo = mix((*g).s.albedo,vec3f(0.56,0.46,0.34),line*stitch*close);
+        }
+    } else if (kind == 5u) {
+        let tow = vec2f(q.x+q.y,q.x-q.y)*129.;
+        let over = fract((floor(tow.x)+floor(tow.y))*0.25) < 0.5;
+        let strand = select(tow.x,tow.y,over);
+        let roll = sin(fract(strand)*3.14159);
+        let v = ag_rotate(vec4f(-a.rot.xyz,a.rot.w),(*g).v);
+        let flash = abs(select(v.x,v.z,over));
+        (*g).s.albedo *= mix(1.,0.48+roll*(0.54+flash*0.78),close);
+        (*g).s.rough = 0.36+0.1*(1.-roll)*close;
+        sky_coat = 0.92;
+        sky_coat_rough = 0.105;
+    } else if (kind == 6u) {
+        let grain = st_noise(vec2f(q.x*24.,q.y*1650.));
+        (*g).s.rough = clamp((*g).s.rough+close*0.1*(grain-0.5),0.15,0.45);
+// sf:BRUSHED_METAL+
+        let axis = select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),abs(n.x)>abs(n.z));
+        brushed_finish(&(*g).s,q,px,ag_rotate(a.rot,axis));
+// sf:end
+    }
+}
+
+// Work in metres and resolution against the surface footprint. The ripple
+// affects the clear film; grain belongs to the pigment below it.
+fn ag_topcoat(g: ptr<function, AgSurf>, a: AgAgent, p: vec3f, n: vec3f, d: AgCarD, flake: f32) {
+    let resolution = 1.-smoothstep(0.0006,0.004,d.px);
+    let ripple = ag_controls.params.z;
+    let wear = ag_controls.params.w;
+    let thickness = ag_controls.params.x;
+    sky_coat *= clamp(thickness,0.,1.);
+    sky_coat_rough = clamp(sky_coat_rough + 0.012*ripple - 0.036*(thickness-1.),0.035,0.7);
+    if (d.px > 0.009) { return; }
+    let uv = select(p.xy,p.zy,abs(n.x)>abs(n.z));
+    let q = select(uv,p.xz,abs(n.y)>max(abs(n.x),abs(n.z)));
+    if (resolution > 0.) {
+        let r = vec2f(st_noise(q*247.),st_noise(q*253.+vec2f(29.,6.)))-0.5;
+        let slope = ag_rotate(a.rot,vec3f(r.x,r.y,r.x-r.y))*0.018*ripple*resolution;
+        (*g).n = normalize((*g).n+slope);
+        let fine = 1.-smoothstep(0.00032,0.0014,d.px);
+        let grain = (st_noise(q*1230.)-0.5)*fine*flake;
+        (*g).s.metal = saturate((*g).s.metal+grain*0.19);
+        (*g).s.rough = clamp((*g).s.rough-grain*0.045,0.16,0.7);
+    }
+    if (wear>0.) {
+        let field = st_noise(q*vec2f(6.,32.));
+        let arcs = length(fract(q*4.5)-vec2f(0.44,0.17));
+        let lines = smoothstep(0.93,1.,sin(arcs*512.+field*3.))*smoothstep(0.66,0.89,field);
+        let film = smoothstep(0.52,0.8,st_noise(q*16.))*wear;
+        // Sparse fingertip ridges and a broader oil print in the film.
+        let finger = (fract(q*5.)-vec2f(0.37,0.48))*vec2f(1.,0.65);
+        let patch_weight = (1.-smoothstep(0.018,0.055,length(finger)))*smoothstep(0.55,0.82,field);
+        let ridges = cos(length(finger)*2300.)*(1.-smoothstep(0.00013,0.00035,d.px));
+        let print_mask = patch_weight*wear*(0.55+0.45*ridges);
+        sky_coat_rough += film*0.067+lines*wear*resolution*0.14+print_mask*0.15;
+        (*g).s.albedo *= 1.-film*0.056;
+    }
+}
+
+// The wheel and the rotor share an axle. Undo steering before deriving radius,
+// so the turned finish stays circular even at full lock. No additional draw.
+fn ag_wheel_finish(g: ptr<function, AgSurf>, a: AgAgent, local: vec3f, pivot: vec3f,
+                   r: f32, front: bool, role: u32, d: AgCarD) -> AgCar {
+    var k = AgCar(role, false, vec3f(0.), 0u, 0., vec4f(0.));
+    let mat = ag_selected;
+    let atlas = mat.layer == -2;
+    let angle = select(0., a.steer, front);
+    let axis = vec3f(cos(angle), 0., -sin(angle));
+    let side = select(-1., 1., pivot.x > 0.);
+    let outwards = axis * side;
+    let z = vec3f(-axis.z, 0., axis.x);
+    let delta = local - pivot;
+    let p = vec2f(delta.y, dot(delta, z));
+    let radius = max(length(p), 0.0001);
+    let rr = radius / r;
+    let dir = p / radius;
+    let radial = vec3f(0., dir.x, 0.) + z * dir.y;
+    let depth = dot(delta, outwards) / r;
+    let axle = ag_rotate(a.rot, outwards);
+    let spoke = ag_rotate(a.rot, radial);
+    let facing = dot((*g).n, axle);
+    let px = max(d.px, 0.00003);
+    let aa = min(px / r, 0.032);
+    let wear = saturate(ag_controls.params.w);
+    let close = 1. - smoothstep(0.004, 0.015, px);
+
+    if (role == AG_ROLE_BRAKE && mat.params.w == -4.) {
+        // The private atlas bakes dark, blurred pits into an uneven casting.
+        // Derive the swept band from the measured outer radius of each disc.
+        // Fleet rotors retain their shape, UV artwork and selected finish.
+        let rim = select(0.46, 0.475, atlas && !front);
+        let band = smoothstep(0.235-aa, 0.25+aa, rr) * (1.-smoothstep(rim-0.03-aa, rim+aa, rr));
+        let polar = (ag.misc.z & 16384u) != 0u;
+        var track = band * select(smoothstep(0.25, 0.85, facing), 1., atlas);
+        var texel = vec4f(0.5,0.5,0.,0.5);
+        if (polar) {
+            let angle_uv = atan2(dir.y,dir.x) - a.anim;
+            let uv = vec2f(fract(angle_uv/6.2831853),clamp(rr/rim,0.002,0.998));
+            // Analytic derivatives avoid a mip seam across the polar wrap.
+            let tang = z*dir.x - vec3f(0.,dir.y,0.);
+            let du = tang / (6.2831853 * radius);
+            let dv = radial / (r*rim);
+            let dx = vec2f(dot(du,ag_body_dx),dot(dv,ag_body_dx));
+            let dy = vec2f(dot(du,ag_body_dy),dot(dv,ag_body_dy));
+            texel = textureSampleGrad(ag_coupe,kit_sampler,uv,i32(textureNumLayers(ag_coupe))-1,dx,dy);
+            track = smoothstep(0.51-aa,0.535+aa,rr/rim)*(1.-smoothstep(0.964-aa,0.988+aa,rr/rim))
+                * select(smoothstep(0.18,0.75,abs(facing)),1.,atlas);
+        }
+        let strength = abs(mat.rough_flatten);
+        var steel = (*g).s.albedo;
+        if (atlas) {
+            steel = saturate(vec3f(0.485,0.50,0.515) * mat.base.rgb);
+            (*g).s.ao = mix(1.,0.45,smoothstep(0.05,0.83,delta.y/r));
+        }
+        let cut = radius * 1710.;
+        let machining = strength * (0.42*sin(cut)*ag_cf_keep(0.00367,px)
+            + 0.63*sin(radius*513.)*ag_cf_keep(0.01225,px)
+            + 0.38*sin(radius*338.)*ag_cf_keep(0.01859,px));
+        let edge = 1.-smoothstep(0., 0.007+aa, abs(rr-0.249));
+        var recess = 0.;
+        var bevel = 0.;
+        var lip = vec3f(0.);
+        if (atlas && band > 0. && close > 0.) {
+            // Reconstruct the countersunk perforations in three swept rows.
+            // The rim bevel changes the lit normal, the bore only occludes.
+            let pitch = 6.2831853/16.;
+            let row = clamp(round((rr-0.289)/0.058),0.,2.);
+            let theta = atan2(dir.y,dir.x) - a.anim - row*0.089*side;
+            let cell = theta - pitch*round(theta/pitch);
+            let q = vec2f(rr - (0.289+0.058*row), rr*cell);
+            let dist = length(q);
+            let filter_width = max(aa*0.55,0.0004);
+            recess = (1.-smoothstep(0.010-filter_width,0.010+filter_width,dist))*close;
+            bevel = (1.-smoothstep(0.001,0.004+filter_width,abs(dist-0.0115)))*close;
+            let tangent = ag_rotate(a.rot, z*dir.x - vec3f(0.,dir.y,0.));
+            lip = -(spoke*q.x + tangent*q.y) / max(dist, 0.0001);
+        }
+        let corrosion = select(wear * wear * (1.-track*0.94),
+            texel.b * (0.12 + wear*0.88),polar);
+        let hat = mix(steel * 0.32, vec3f(0.125,0.056,0.024),corrosion);
+        let grain = select(machining*0.145,(texel.a-0.5)*strength*0.92,polar);
+        let swept = steel * (1.+grain) * select(1.,1.14,polar);
+        (*g).s.albedo = mix(hat,swept,track)*(1.-0.91*recess);
+        (*g).s.ao *= (0.52 + 0.32*track) * (1.-0.88*recess);
+        (*g).s.metal = mat.params.y * (1.-corrosion) * (1.-recess);
+        let relief = select(machining*0.038, (texel.g-0.5)*0.40*strength-0.055,polar);
+        let rough = mix(0.49,mat.params.x+0.015+relief,track);
+        (*g).s.rough = ag_car_aa(clamp(rough + 0.32*recess - 0.08*bevel,0.17,0.92),d.dn*(1.-track));
+        // Tangential machining broadens the reflected highlight across the
+        // grain. Project the view into the radial plane of the turning tool.
+        let lobe = dot((*g).v,spoke)*strength*select(0.22,0.58,polar)*track;
+        let slope = select(0.012*machining,(texel.r-0.5)*0.14*strength,polar);
+        let turned = normalize(axle + spoke*(lobe + slope + 0.12*edge) + 0.4*lip*bevel);
+        let old = (*g).s.n;
+        let face = select(track, smoothstep(0.14,0.21,rr), atlas);
+        let w = face * smoothstep(0.04,0.2,dot(axle,(*g).v));
+        let normal = mix(old, turned, w);
+        (*g).s.n = select(turned, normal * inverseSqrt(max(dot(normal,normal),0.00001)), dot(normal,normal)>0.00001);
+        (*g).n = (*g).s.n;
+        (*g).s.env = ENV_PAINTED_METAL;
+        k.far = 2u;
+        return k;
+    }
+    if (role == AG_ROLE_BRAKE) {
+        if ((ag.misc.z & 32768u) != 0u && mat.params.w == -5.) {
+            // Project in metres in the steered frame. Unlike the swept disc,
+            // the casting stays still when the tyre spins. Project the sides
+            // along their dominant normal so the grain never stretches.
+            let up = vec3f(0.,1.,0.);
+            let n = (*g).n;
+            let ny = abs(dot(n,ag_rotate(a.rot,up)));
+            let nz = abs(dot(n,ag_rotate(a.rot,z)));
+            let tx = select(z, outwards, nz > max(abs(facing),ny));
+            let ty = select(up, outwards, ny > abs(facing) && ny >= nz);
+            let uv = vec2f(dot(delta,tx),dot(delta,ty)) / 0.256 + 0.5;
+            let dx = vec2f(dot(ag_body_dx,tx),dot(ag_body_dx,ty)) / 0.256;
+            let dy = vec2f(dot(ag_body_dy,tx),dot(ag_body_dy,ty)) / 0.256;
+            // The three optional body layers always precede enamel.
+            let layer = select(0,3,textureNumLayers(ag_coupe) >= 4u);
+            let coat = textureSampleGrad(ag_coupe,kit_sampler,fract(uv),layer,dx,dy);
+            let slope = (coat.rg-0.5)*0.088;
+            let grain = ag_rotate(a.rot,tx*slope.x + ty*slope.y);
+            // Round the broad face of the casting into its shoulders.
+            // Retain the modeled sidewalls, bolt recesses and artwork.
+            let face = smoothstep(0.52,0.95,facing);
+            let crown = clamp((rr-select(0.50,0.46,atlas))/select(0.13,0.083,atlas),-1.,1.);
+            let roll = crown * (0.46 + 1.30*crown*crown);
+            let tangent = ag_rotate(a.rot,z*dir.x-up*dir.y);
+            let casting = spoke*roll - tangent*dir.x*dir.y*0.85;
+            let normal = normalize((*g).s.n + face*casting + close*(grain - n*dot(n,grain)));
+            (*g).s.n = normal;
+            (*g).n = normal;
+            // Opaque enamel hides the substrate. The outer lacquer reflects
+            // the scene separately from the broader pigmented base lobe.
+            let dust = saturate(0.07 + 0.38*wear + 0.28*(1.-face) + 0.44*crown*crown);
+            let relief = (coat.b-0.40)*close;
+            (*g).s.albedo = saturate((*g).s.albedo * (1.+0.66*(coat.a-0.80)) * (1.27-0.96*dust));
+            (*g).s.ao *= 0.93 - 0.38*dust;
+            (*g).s.metal = mat.params.y;
+            (*g).s.rough = ag_car_aa(clamp(mat.params.x + relief + 0.12*dust,0.35,0.55),d.dn);
+            (*g).s.env = ENV_PAINTED_METAL;
+            sky_coat = 1.-0.72*dust;
+            sky_coat_env = ST_ENV_PAINTED_METAL;
+            sky_coat_rough = ag_car_aa(0.10 + 0.11*dust + 0.30*relief,d.dn);
+            // A screen-space ray through a gap in the spokes often misses
+            // the inside lip. Intersect that ray with the wheel face and
+            // filter the two annuli by the coat lobe and pixel footprint.
+            lk_satin_wheel = true;
+            let reflected = reflect(-(*g).v,normal);
+            let axial = dot(reflected,axle);
+            let reach = max(0.32-depth,0.065)/max(axial,0.10);
+            let hit = length(vec2f(rr,0.) + reach*vec2f(dot(reflected,spoke),dot(reflected,tangent)));
+            let width = 0.018 + 2.*aa + reach*sky_coat_rough*sky_coat_rough*3.;
+            let rim = 1.-smoothstep(0.007,0.007+width,abs(hit-0.62));
+            let hub = 1.-smoothstep(0.005,0.005+width,abs(hit-0.205));
+            let nv = saturate(dot(normal,(*g).v));
+            let fresnel = 0.04 + 0.96*pow(1.-nv,5.);
+            ag_rim_weight = (rim + 0.42*hub)*smoothstep(0.10,0.32,axial)*face*close*sky_coat*fresnel;
+            k.far = 1u;
+            k.far_rough = sky_coat_rough;
+            return k;
+        }
+        // The caliper sits inside the barrel, with its own enamel and clear coat.
+        (*g).s.ao *= 0.79;
+        (*g).s.rough = ag_car_aa(mat.params.x + 0.035*wear,d.dn);
+        sky_coat = 0.85 * (1.-0.40*wear);
+        sky_coat_rough = ag_car_aa(0.12 + 0.08*wear,d.dn);
+        k.far = 1u;
+        k.far_rough = sky_coat_rough;
+        return k;
+    }
+    // Clear-coated alloy on the outer face. The barrel is recessed and
+    // catches brake dust while the lip and the edges of spokes stay polished.
+    let back = 1.-smoothstep(0.05,0.245,depth);
+    let wall = smoothstep(0.51,0.68,rr) * (1.-smoothstep(0.19,0.285,depth));
+    let cavity = max(back,wall);
+    let polish = smoothstep(0.48,0.93,facing)*(1.-cavity);
+    let dust = saturate(0.035 + wear*select(0.43,0.62,front) + cavity*0.23);
+    var alloy = (*g).s.albedo;
+    if (atlas) {
+        // Retain relative tints and dark insets, without tinting twice.
+        alloy = saturate(alloy * (1.23 + 0.17*polish));
+    }
+    (*g).s.albedo = mix(alloy,AG_CAR_BRAKE_DUST,dust)*(1.-0.38*cavity);
+    (*g).s.metal = mat.params.y*(1.-0.94*dust);
+    (*g).s.rough = clamp(mat.params.x + 0.028 + 0.15*cavity + dust*0.15,0.22,0.9);
+    (*g).s.ao *= 1.-0.63*cavity;
+    // A satin spoke samples a broad lobe. Retain its side bevel normals.
+    let crown = normalize(axle + spoke*(0.13*(rr-0.42)));
+    (*g).s.n = normalize(mix((*g).s.n,crown,0.65*polish));
+    if (close > 0. && VEHICLE_BRUSHED >= 0 && cc0_on(CC0_RUN_ON)) {
+        // Use the trim's brushed metal scan. Transform both texture axes
+        // and pixel gradients with the wheel, never slide the grain at speed.
+        let cs = cos(a.anim);
+        let sn = sin(a.anim);
+        let tx = vec3f(0.,cs,0.) + z*sn;
+        let ty = z*cs - vec3f(0.,sn,0.);
+        let scale = cc0_linv(VEHICLE_BRUSHED);
+        let uv = vec2f(dot(tx,delta),dot(ty,delta))*scale;
+        let dx = vec2f(dot(tx,ag_body_dx),dot(ty,ag_body_dx))*scale;
+        let dy = vec2f(dot(tx,ag_body_dy),dot(ty,ag_body_dy))*scale;
+        let tap = cc0_tap(uv,dx,dy,VEHICLE_BRUSHED);
+        let weight = close*polish*0.13;
+        (*g).s.rough += (tap.rough-cc0_lmisc(VEHICLE_BRUSHED).x)*weight;
+        (*g).s.n = normalize((*g).s.n + ag_rotate(a.rot,tx*tap.n.x + ty*tap.n.y)*weight);
+    }
+    // A screen ray often lands on the road through a spoke gap. Use the
+    // filtered environment for this thin metal and retain direct specular.
+    lk_satin_wheel = true;
+    (*g).s.rough = ag_car_aa(clamp((*g).s.rough,0.235,0.95),d.dn*0.5);
+    (*g).s.env = ENV_PAINTED_METAL;
+    sky_coat = (0.20+0.35*polish)*(1.-0.82*cavity)*(1.-dust);
+    sky_coat_env = ST_ENV_PAINTED_METAL;
+    sky_coat_rough = ag_car_aa(clamp((*g).s.rough*0.68,0.16,0.4),d.dn);
+    k.far = 2u;
+    return k;
+}
+
 // The surface and material of a car's fragment by its role, and the lacquer
 // (sky_coat) for look_light; what `ag_car_finish` needs after it.
 fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
@@ -2172,7 +2675,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (md.model_class != AG_VEHICLE) {
         return k;
     }
-    let base = materials[in.material];
+    let base = ag_selected;
     let role = (base.flags >> AG_ROLE_SHIFT) & 15u;
     k.role = role;
     let local = in.local;
@@ -2180,7 +2683,16 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // the car's own numbers (as ag_weather keys them): age, grime.
     let hs = vec2<f32>(f32(a.color & 0xfffu), f32(a.model) + f32((a.color >> 12u) & 0xfffu) * 0.37);
     let h = st_hash(hs + vec2<f32>(11.7, 4.3));
-    let age = smoothstep(0.25, 1.0, st_hash(hs + vec2<f32>(7.7, 2.1)));
+    // The private paint already has an authored finish. Leave traffic's
+    // age and paint lottery out of the layer beneath this lacquer.
+    let coupe_paint = lk_coupe_lacquer;
+    // Negative params.w identifies a bound vehicle master. The high clip
+    // byte belongs to player finishes. Traffic retains its own paint color.
+    let family = -base.params.w;
+    let body_vinyl = family == 8. && base.rough_flatten < 0. && (a.clip >> 24u) != 0u;
+    let custom_paint = (family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl;
+    let finish = max(1u, ag_paint_finish);
+    let age = select(smoothstep(0.25, 1.0, st_hash(hs + vec2<f32>(7.7, 2.1))), 0., coupe_paint);
     let hd = st_hash(hs + vec2<f32>(3.3, 1.7));
     let dirt = select(0.2, select(select(WX_CAR_SOME, WX_CAR_FILTHY, hd > 1.0 - WX_CAR_FILTHY_SHARE), WX_CAR_CLEAN, hd < WX_CAR_CLEAN_SHARE), wx_level() != 0u);
     // the normal in the body's frame.
@@ -2222,7 +2734,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         // Lamps (lit as ag_lamp lights them): LED colours, the LEDs' structure.
         let i = max(max((*g).m.emissive.r, (*g).m.emissive.g), (*g).m.emissive.b);
         var col = base.emissive.rgb / max(max(max(base.emissive.r, base.emissive.g), base.emissive.b), 1e-4);
-        if ((base.flags & (AG_M_TAIL | AG_M_BRAKE)) != 0u) {
+        if (family == 7. || family == 10.) {
+            // Only the intensity comes from the signal controller.
+            col = base.emissive.rgb / max(max(max(base.emissive.r, base.emissive.g), base.emissive.b), 1e-4);
+        } else if ((base.flags & (AG_M_TAIL | AG_M_BRAKE)) != 0u) {
             col = AG_CAR_LED_RED;
         } else if ((base.flags & AG_M_INDICATOR) != 0u) {
             col = AG_CAR_LED_AMBER;
@@ -2254,12 +2769,74 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // The base coat under the lacquer: the paint's colour as its pigment
     // gives it back through the lacquer both ways (the lacquer's own
     // reflection is the coat's), older paint chalked toward a warm grey.
-    let muni = ag_muni_bus(a.model) && (base.flags & AG_M_PAINT) != 0u;
+    let muni = ag_muni_bus(a.model) && (base.flags & AG_M_PAINT) != 0u && !(custom_paint && (a.clip >> 24u) != 0u);
     let muni_red = muni && ag_muni_red(local, nb);
     if (muni) {
         (*g).s.albedo = ag_muni_albedo(muni_red); // (`--muni-livery`) the livery in place of the instance's paint
     }
-    if ((base.flags & AG_M_PAINT) != 0u) {
+    // Use only scalar variation from an authored atlas. Its original
+    // pigment must not tint the instance, even at grazing angles.
+    var painted_fraction = 1.;
+    if (custom_paint && !muni) {
+        let rgb = ag_unpack_srgb(a.color);
+        let pigment = min(rgb * (0.85 / max(0.85, max(rgb.r, max(rgb.g, rgb.b)))) + 0.003, vec3f(0.86));
+        let face = saturate(dot((*g).s.n, (*g).v));
+        let coverage = select(0., clamp((*g).s.metal - 0.46, -0.20, 0.20), base.layer == -2);
+        var metal = select(base.params.y, 0.46, body_vinyl);
+        var rough = select(base.params.x, 0.39, body_vinyl);
+        // Workshop glTF: carry the sampled binder and flake coverage
+        // under the independently smoothed, neutral clear film.
+        if (base.layer == -6) {
+            let use_map = (ag.misc.z & 1024u) != 0u;
+            rough = select(0.39, clamp((*g).s.rough, 0.20, 0.66), use_map);
+            metal = select(0.46, saturate((*g).s.metal), use_map);
+        }
+        var tint = pigment;
+        if (finish == 2u) {
+            metal = 0.; rough = 0.38;
+        } else if (finish == 3u) {
+            metal = 0.24; rough = 0.37;
+            // Translucent mica shifts a little toward the complement off-axis.
+            tint = mix(pigment, pigment.brg * 0.72 + 0.07, 0.26 * (1. - face) * (1. - face));
+        } else if (finish == 4u) {
+            metal = 0.12; rough = 0.51;
+        }
+        // Panel joints and recessed handles share the coupe's atlas.
+        // Its bare channels peak at 46/255 and its two pigment plates
+        // start near 158/255. Keep the neutral recesses and mip transitions.
+        if (base.layer == -2) {
+            let plate = (*g).s.albedo;
+            let value = max(plate.r, max(plate.g, plate.b));
+            painted_fraction = smoothstep(0.028, 0.32, value);
+            // Preserve the fine modulation of either input plate.
+            let local_mean = mix(0.342, 0.658, smoothstep(0.38, 0.56, value));
+            tint *= clamp(value / local_mean, 0.82, 1.12);
+        }
+        tint = mix(tint,ag_controls.base.rgb,ag_controls.base.a*pow(1.-face,1.6));
+        // Two longitudinal stripes projected in vehicle space. The coverage
+        // follows curved panels, leaving glass and fixed insignia untouched.
+        if (ag_controls.emissive.a > 0. && nb.y > 0.02) {
+            let band = abs(abs(local.x)-0.123);
+            let aa = clamp(d.px,0.0005,0.05);
+            let stripe = (1.-smoothstep(0.082-aa,0.082+aa,band))*smoothstep(0.02,0.19,nb.y);
+            tint = mix(tint,ag_controls.emissive.rgb,stripe*ag_controls.emissive.a);
+            metal *= 1.-stripe;
+        }
+        let flake = saturate(metal * ag_controls.params.y * (1. + coverage));
+        let base_reflectance = flake * (2. - flake);
+        let coat_tint = tint * mix(1. - metal, 1., face * face);
+        (*g).s.albedo = mix(vec3f(0.023), coat_tint, painted_fraction);
+        (*g).s.metal = painted_fraction * base_reflectance;
+        (*g).s.rough = mix(0.56, rough * (1. - 0.36 * flake), painted_fraction);
+    }
+    let paint_roughness = (*g).s.rough;
+    if (coupe_paint && !custom_paint) {
+        // Metallic paint darkens off-axis as the path through the tinted
+        // binder grows. The clearcoat above it stays neutral at grazing angles.
+        let nv = saturate(dot((*g).s.n, (*g).v));
+        let face = nv * nv;
+        (*g).s.albedo *= mix(vec3f(0.40, 0.28, 0.30), vec3f(1.), face);
+    } else if (!custom_paint && (base.flags & AG_M_PAINT) != 0u) {
         (*g).s.albedo = (*g).s.albedo * AG_CAR_BASE_COAT * mix(vec3<f32>(1.0), AG_CAR_CHALK, age);
     }
     // Road grime (`--grime`) on the body, its trim and liveries.
@@ -2285,7 +2862,8 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         if (wet > 0.02) {
             sky_wet_generic(&(*g).s, (*g).n);
         }
-        let grime = clamp(((*g).s.rough - base.params.x) / 0.4, 0.0, 1.0);
+        let dry_rough = select(base.params.x, paint_roughness, coupe_paint || custom_paint);
+        let grime = clamp(((*g).s.rough - dry_rough) / 0.4, 0.0, 1.0);
         let pc = ag_unpack_srgb(a.color);
         let pl = dot(pc, vec3<f32>(0.2126, 0.7152, 0.0722));
         let grey = max(max(pc.r, pc.g), pc.b) - min(min(pc.r, pc.g), pc.b) < 0.25 * max(max(pc.r, pc.g), pc.b);
@@ -2298,7 +2876,24 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         if (muni) {
             flake = select(1.0, 0.0, muni_red); // (`--muni-livery`) a metallic silver, a solid red
         }
-        if (role != AG_ROLE_LIVERY) {
+        if (custom_paint && !muni) {
+            flake = (*g).s.metal;
+        } else if (coupe_paint) {
+            // The metallic particles add a directional, tinted reflection
+            // beneath the smooth, colourless coat. Preserve the map's variation.
+            let coverage = (*g).s.metal;
+            (*g).s.metal = coverage * (2. - coverage);
+            (*g).s.rough *= mix(1., 0.64, coverage);
+            // Tiny variations stay in panel space. Fade the grain into its
+            // mean as soon as the pixel footprint covers the pattern.
+            let resolved = 1. - smoothstep(0.00035, 0.0015, d.px);
+            if (resolved > 0.) {
+                let uv = (local.xy + local.z * vec2f(0.73, -0.57)) / 0.0015;
+                let grain = st_noise(uv) - 0.5;
+                (*g).s.metal = saturate((*g).s.metal + 0.10 * grain * resolved);
+            }
+            flake = 0.; // subpixel flakes contribute through the filtered base lobe
+        } else if (role != AG_ROLE_LIVERY) {
             (*g).s.metal = AG_CAR_FLAKE_METAL * flake;
         }
         (*g).s.rough = ag_car_aa(max((*g).s.rough, select(0.3, 0.22, SF_REF_LOOKDEV)), d.dn);
@@ -2320,7 +2915,8 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         k.far = 1u;
         k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
         if (ag_car_finish_on()) {
-            ag_cf_paint(g, &k, local, nb, h, age, rain, drop, select(flake, 0.0, role == AG_ROLE_LIVERY), d, role == AG_ROLE_LIVERY);
+            let fixed_art = role == AG_ROLE_LIVERY && !body_vinyl;
+            ag_cf_paint(g, &k, local, nb, h, age, rain, drop, select(flake, 0., fixed_art), d, fixed_art);
         }
 // sf:PHOTOREAL+
         // Applied AFTER `ag_cf_paint` so orange-peel/bead roughening never dulls wet car clearcoat,
@@ -2328,14 +2924,85 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let wet_car = smoothstep(0.08, 0.45, wet);
         let dry_coat = clamp(sky_coat + 0.14 * (1.0 - grime), 0.0, 1.0);
         sky_coat = mix(dry_coat, 0.96, wet_car * 0.86);
-        let target_cr = mix(min(sky_coat_rough * 0.80, 0.055), 0.024, wet_car);
-        sky_coat_rough = ag_car_aa(target_cr, d.dn);
+        // Keep the paint lobe broader than the lacquer. Apply normal
+        // variance once to the dry coat and keep the existing wet-film response.
+        let dry_cr = select(min(sky_coat_rough * 0.80, 0.055),
+            mix(AG_CAR_COAT_NEW + AG_CF_PEEL_ROUGH, AG_CAR_COAT_FILMED, grime), coupe_paint);
+        let target_cr = mix(dry_cr, 0.024, wet_car);
+        // The coupe uses continuous panel normals. Integrate the
+        // subpixel variance of those normals over a one-pixel box filter.
+        sky_coat_rough = ag_car_aa(target_cr, select(d.dn, d.dn / 12., coupe_paint));
         k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
         if (wet_car > 0.01) {
             (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.78, wet_car);
         }
 // sf:end
+        if (custom_paint && !muni) {
+            let satin = finish == 4u;
+            let gloss = select(0.085, 0.055, base.layer == -6 && (ag.misc.z & 1024u) != 0u);
+            let lacquer = select(select(gloss, 0.065, finish == 2u), 0.34, satin);
+            sky_coat = mix(select(1., 0.66, satin), 1., wet) * (1. - 0.42 * grime) * painted_fraction;
+            sky_coat_rough = ag_car_aa(mix(lacquer + 0.07 * grime, 0.04, wet), d.dn / 12.);
+            ag_topcoat(g,a,local,nb,d,flake);
+            k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
+        }
         return k;
+    }
+    // The same surface, lighting, and shadow paths serve all vehicle types.
+    // Filter object-space detail away once the pattern is below a pixel.
+    let amount = base.rough_flatten;
+    let mapped = base.layer == -2;
+    if (mapped && (family == 4. || family == 5. || family == 9.)) {
+        // Mapped pieces carry a relative tint. Retain holes, wear and recesses.
+        (*g).s.albedo = saturate((*g).s.albedo * base.base.rgb);
+        (*g).s.rough = mix((*g).s.rough, base.params.x, 0.25);
+        (*g).s.metal *= base.params.y;
+    }
+    if (role == AG_ROLE_BRAKE && (((ag.misc.z & 16384u) != 0u && family == 4.)
+            || ((ag.misc.z & 32768u) != 0u && family == 5.))) {
+        return ag_wheel_finish(g,a,local,piv,r,wi < 2u,role,d);
+    }
+    if ((ag.misc.z & 8192u) != 0u && ((role == AG_ROLE_WHEEL && family == 5.)
+            || (role == AG_ROLE_BRAKE && (family == 4. || family == 5.)))
+        && dot(local-piv,local-piv) < 1.21*r*r) {
+        return ag_wheel_finish(g,a,local,piv,r,wi < 2u,role,d);
+    }
+    if (family == 4.) {
+        let radius = length(local.yz - piv.yz);
+        let visible = 1. - smoothstep(0.0006, 0.0024, d.px);
+        let rings = sin(radius * 2617.994) * visible * amount;
+        (*g).s.rough = clamp((*g).s.rough + 0.045 * rings, 0.04, 1.);
+        (*g).s.albedo *= 1. + 0.08 * rings;
+        if (d.px < 0.006 && ag_controls.params.w > 0.) {
+            let rust_mask = smoothstep(0.64,0.93,st_noise((local.yz-piv.yz)*27.));
+            let loss = rust_mask*ag_controls.params.w*(1.-smoothstep(0.002,0.006,d.px));
+            let seam = abs(st_noise((local.yz-piv.yz)*61.)-0.5);
+            let fissure = (1.-smoothstep(0.,0.035,seam))*loss*visible;
+            (*g).s.albedo = mix((*g).s.albedo,vec3f(0.14,0.061,0.03),loss)*(1.-0.62*fissure);
+            (*g).s.metal *= 1.-loss;
+            (*g).s.rough = mix((*g).s.rough,0.82,loss);
+        }
+    } else if (family == 5. || family == 6. || family == 9.) {
+        let uv = select(local.xy, local.zy, abs(nb.x) > abs(nb.z));
+        let surface_uv = select(uv, local.xz, abs(nb.y) > max(abs(nb.x), abs(nb.z)));
+        if (family != 9.) { ag_trim_surface(g,a,local,nb,surface_uv,in.uv,d.px,family); }
+        let visible = 1. - smoothstep(0.0008, 0.003, d.px);
+        var grain = 0.;
+        if (family == 9. && !mapped) {
+            let cell = fract(surface_uv / 0.014) - 0.5;
+            if (dot(cell, cell) < amount * 0.31831 && d.px < 0.007) { discard; }
+            (*g).s.albedo *= mix(1., 1. - amount, smoothstep(0.005, 0.009, d.px));
+        } else if (family != 9. && visible > 0.) {
+            if (family == 6.) {
+                let weave = cos(surface_uv * 3141.593);
+                grain = weave.x * weave.y;
+            } else {
+                grain = st_noise(surface_uv * 520.) - 0.5;
+            }
+            grain *= visible * amount;
+            (*g).s.albedo *= 1. + 0.13 * grain;
+            (*g).s.rough = clamp((*g).s.rough + 0.055 * grain, 0.04, 1.);
+        }
     }
     switch role {
         case 1u, 2u, 6u: {
@@ -2382,6 +3049,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.rough = ag_car_aa(AG_CAR_GLASS_ROUGH + 0.05 * dirt * age, d.dn);
             (*g).m.flags = (*g).m.flags | F_GLASS | F_THIN_GLASS;
             (*g).m.thin_absorption = absorb;
+            if (family == 2. || family == 3.) {
+                (*g).s.rough = ag_car_aa(base.params.x, d.dn);
+                (*g).m.thin_absorption = base.base.a;
+            }
             sky_coat = 1.0;
             sky_coat_rough = ag_car_aa(AG_CAR_GLASS_COAT_ROUGH + 0.04 * dirt * age, d.dn);
             k.glass = true;
@@ -2414,8 +3085,8 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             let th = tw - floor(tw / 6.2831853) * 6.2831853;
             let outer = q.x * sign(piv.x) > 0.0;
             let side = abs(nb.x) > 0.55;
-            var c = AG_CAR_RUBBER;
-            var ro = 0.72;
+            var c = select(AG_CAR_RUBBER, (*g).s.albedo, family == 5.);
+            var ro = select(0.72, (*g).s.rough, family == 5.);
             if (side && outer && rr > 0.76 && rr < 0.9) {
                 let cells = max(round(6.2831853 * r / 0.035), 8.0);
                 let t = th / 6.2831853 * cells;
@@ -2491,8 +3162,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             if (ag_car_finish_on()) {
                 // (`--car-finish`) matte dark plastics and cloth (no sun-lit
                 // sheen of a metallic trim), seen through the glass (`ag_car_finish`)
-                let screen = base.params.x < 0.1;
-                (*g).s.albedo = min((*g).s.albedo, vec3<f32>(AG_CF_CABIN_ALBEDO_MAX));
+                let upholstered = family == 5. || family == 6.;
+                let screen = base.params.x < 0.1 || upholstered;
+                if (!upholstered) {
+                    (*g).s.albedo = min((*g).s.albedo, vec3<f32>(AG_CF_CABIN_ALBEDO_MAX));
+                }
                 (*g).s.metal = 0.0;
                 (*g).s.rough = select(max((*g).s.rough, AG_CF_CABIN_ROUGH), (*g).s.rough, screen);
                 k.fx.y = 1.0;
@@ -2531,6 +3205,13 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             }
         }
         case 12u: {
+            if (family == 5.) {
+                // The caliper stays painted, separate from the rotor's wear rings.
+                (*g).s.rough = ag_car_aa(base.params.x, d.dn);
+                sky_coat = 0.72;
+                sky_coat_rough = ag_car_aa(0.13, d.dn);
+                return k;
+            }
             // (`--car-finish`) a caliper (the painted part of the brake) as street
             // cars carry them: most bare cast iron, some black, a few red, the
             // body's own colour on the rest

@@ -198,6 +198,7 @@ impl Vehicle {
             wheel_force = wheel_force.min(s.mass_kg * (REVERSE_ACCEL_MPS2 + uphill)) * taper;
         }
         let force = throttle * wheel_force;
+        self.traction_w = force.abs() * speed.abs().max(2.);
 
         let chassis_mass = p.bodies[self.body].mass();
         let mut grounded = [false; 4];

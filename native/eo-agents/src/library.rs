@@ -62,6 +62,13 @@ pub const PHONE_SLAB_NAME: &str = "phone";
 pub struct Meta {
     pub model_names: Vec<String>,
     pub vehicle_models: BTreeMap<String, u32>,
+    /// Set after the shared library is loaded. The local car never enters the fleet cache.
+    #[serde(skip)]
+    pub workshop_id: Option<String>,
+    #[serde(skip)]
+    pub workshop_paint: Option<String>,
+    #[serde(skip)]
+    pub instruments: Option<local_coupe::instruments::Instruments>,
     /// Body ID, LOD and image pin. Resolve directories from the active catalogue only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vehicle_images: Vec<(String, usize, ExternalImage)>,
@@ -244,6 +251,8 @@ pub struct CookOptions {
     /// (`vehicles::contact_shape`, read by `--car-contact`) in its model's
     /// spare words. Off: the library and its cache key are as before.
     pub car_materials: bool,
+    /// Optional shared finish assignments for vehicle meshes, including the far bodies.
+    pub vehicle_materials: Option<crate::automotive::Bindings>,
     /// `--car-panels` (with `car_materials`): the paint's normals filtered taut
     /// and the badges' emblems in a role and coordinates of their own
     /// (eo-agents `vehicles::cook_body_opts`). Off: the library and its cache
@@ -411,16 +420,16 @@ impl Builder {
         let mut meshes = [NO_MESH; LODS];
         for k in 0..3 {
             meshes[k] = match &lods[k] {
-                Some(c) if compact => self.compact_body(c),
-                Some(c) => self.body(c),
-                None => self.body(&boxed),
+                Some(c) if compact => self.compact_body(c, opts.vehicle_materials),
+                Some(c) => self.body_with_presets(c, opts.vehicle_materials),
+                None => self.body_with_presets(&boxed, opts.vehicle_materials),
             };
         }
         // The far slot: the three boxes, or (`--car-detail`) the coarsest cooked
         // LOD past LOD 0 simplified (LOD 2, else LOD 1; a body with LOD 0 alone keeps the box).
         meshes[3] = match (opts.far_body, lods[2].as_ref().or(lods[1].as_ref())) {
-            (true, Some(src)) => self.body(&far_body(src, FAR_BODY_TRIANGLES, FAR_BODY_ERROR_M)),
-            _ => self.body(&boxed),
+            (true, Some(src)) => self.body_with_presets(&far_body(src, FAR_BODY_TRIANGLES, FAR_BODY_ERROR_M), opts.vehicle_materials),
+            _ => self.body_with_presets(&boxed, opts.vehicle_materials),
         };
         let pivots = lods.iter().flatten().next().map(|c| c.pivots).unwrap_or_default();
         let mut wheel = [[0f32; 4]; 4];
@@ -470,7 +479,21 @@ impl Builder {
 
     /// Append a cooked body as one mesh; returns the mesh index.
     fn body(&mut self, b: &CookedBody) -> u32 {
-        let remap: Vec<u32> = b.materials.iter().enumerate().map(|(i, &m)| {
+        self.body_with_presets(b, None)
+    }
+
+    fn body_with_presets(&mut self, b: &CookedBody, presets: Option<crate::automotive::Bindings>) -> u32 {
+        let remap: Vec<u32> = b.materials.iter().enumerate().map(|(i, &source)| {
+            let mut m = source;
+            if let (Some(set), Some(name)) = (&presets, b.material_names.get(i)) {
+                if b.workshop_pigment {
+                    let has_rm = b.extension_maps.get(i).is_some_and(|maps| maps.iter().any(|map|
+                        map.kind == eo_assets::material_extensions::MapKind::MetallicRoughness));
+                    set.bind_workshop(name, &mut m, has_rm);
+                } else {
+                    set.bind(name, &mut m);
+                }
+            }
             let maps = b.extension_maps.get(i).map(Vec::as_slice).unwrap_or_default();
             let Some(p) = b.extensions.get(i).filter(|p| **p != Default::default() || !maps.is_empty()) else {
                 return self.material(&m);
@@ -518,8 +541,8 @@ impl Builder {
     /// UV islands can leave identical GPU vertices once the material is packed.
     /// Compare all vertex bytes, keeping both draw ranges and their triangle order.
     /// The original cook remains available for the far mesh and collision bounds.
-    fn compact_body(&mut self, body: &CookedBody) -> u32 {
-        let mesh = self.body(body);
+    fn compact_body(&mut self, body: &CookedBody, presets: Option<crate::automotive::Bindings>) -> u32 {
+        let mesh = self.body_with_presets(body, presets);
         let m = &self.lib.meshes[mesh as usize];
         let base = m.base_vertex as usize;
         let vertices = &self.lib.vertices[base..];
@@ -645,6 +668,15 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update([opts.gltf_transmission as u8, opts.gltf_factors_only as u8]);
         h.update(eo_assets::material_extensions::COOK_SOURCE);
         h.update(eo_assets::extension_atlas::COOK_SOURCE);
+    }
+    // Registration also runs when material rendering is switched off.
+    h.update(include_bytes!("automotive/registration.rs"));
+    h.update(include_bytes!("automotive.rs"));
+    h.update(include_bytes!("automotive/surface.rs"));
+    h.update(include_bytes!("vehicles.rs"));
+    if let Some(set) = opts.vehicle_materials {
+        h.update(b"vehicle-materials-v1");
+        h.update(set.0);
     }
     if opts.car_materials {
         h.update(b"car-materials");

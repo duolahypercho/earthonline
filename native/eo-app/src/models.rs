@@ -1003,6 +1003,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // and the CC0 arrays are made, which read them
     eo_render::cc0::set_station_sets(world.station_textures.is_some());
     eo_render::cc0::set_gas_station_sets(world.gas_station.is_some());
+    eo_render::cc0::set_vehicle_scans(args.game.vehicle_materials);
     eo_render::cc0::set_kit_scan_gaps(args.look.kit_scan_gaps); // (`--kit-scan-gaps`) before the material table
     eo_render::cc0::set_cladding_grain(features.continuous_surfaces);
     eo_render::look::set_aged_signs(args.aged_signs && world.gas_station.is_some());
