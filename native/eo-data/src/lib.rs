@@ -185,6 +185,10 @@ pub struct RawBuilding {
     /// `tradeSource` (an OSM POI embedded in the footprint), e.g. "osm-poi".
     #[serde(rename = "tradeSource", default)]
     pub trade_source: Option<String>,
+    /// The OSM address (`addr:housenumber` and `addr:street`), e.g.
+    /// "427 Stockton Street" or "600;604 Bush Street".
+    #[serde(default)]
+    pub addr: Option<String>,
 }
 
 /// The source record's tags the kit classifier reads (slice 3), exactly as
@@ -200,6 +204,8 @@ pub struct BuildingTags {
     pub height: Option<f64>,
     pub area: Option<f64>,
     pub trade_source: Option<String>,
+    /// The OSM address as the file carries it (empty: none recorded).
+    pub addr: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -572,6 +578,7 @@ impl City {
                 height: b.height,
                 area: b.area,
                 trade_source: b.trade_source.clone(),
+                addr: b.addr.clone().unwrap_or_default(),
             };
             buildings.push(Building { id: key, source, height, ring, closed, points: b.points, tags });
         }

@@ -1944,6 +1944,50 @@ mod far_city_tests {
         validate("city, far city", &near_on);
     }
 
+    /// (`--pane-grid`) every glass path on one pane model: the far layer's draw, the city (kit,
+    /// authored and landmark panes, the far box) and its blended glass compose and validate with
+    /// it, alone and with `--window-glass` and `--far-filter`; off, every source is the text of a
+    /// feature set that never heard of it; on, no pane tilts more than the shared model's.
+    #[test]
+    fn the_pane_grid_composes_and_is_as_before_without_it() {
+        let play = ShaderFeatures { aaa_buildings: look::AAA_ALL, window_depth: true, far_filter: true, ..ShaderFeatures::ALL };
+        let sources: [(&str, fn() -> String); 4] = [
+            ("far draw", far_draw),
+            ("city", look::city_shader_source),
+            ("city, far layer", look::city_shader_source_far),
+            ("city, blend", look::city_shader_source_blend),
+        ];
+        for (label, src) in sources {
+            let base = look::with_shader_features(play, src);
+            let off = look::with_shader_features(ShaderFeatures { pane_grid: false, ..play }, src);
+            assert_eq!(base, off, "{label}: off, the source as before");
+            let on = look::with_shader_features(ShaderFeatures { pane_grid: true, ..play }, src);
+            assert_ne!(on, off, "{label}: the switch's code is in");
+            validate(&format!("{label}, pane grid"), &on);
+            validate(&format!("{label}, pane grid + window glass"), &look::with_shader_features(ShaderFeatures { pane_grid: true, window_glass: true, ..play }, src));
+            validate(&format!("{label}, pane grid, plain"), &look::with_shader_features(ShaderFeatures { pane_grid: true, ..ShaderFeatures::NONE }, src));
+        }
+        let city = look::with_shader_features(ShaderFeatures { pane_grid: true, ..play }, look::city_shader_source);
+        assert!(city.contains("fn rm_authored_pane(") && city.contains("rm_authored_pane_slope(world, tf, ob.lod_group, fw)"), "the authored panes on their own storeys and bays");
+        assert!(city.contains("const FB_PANE_JIT: f32 = 2.0 * GLASS_PANE_TILT;") && !city.contains("const FB_PANE_JIT: f32 = 0.044;"));
+        assert!(city.contains("const LM_PANE_TILT_HI: f32 = GLASS_PANE_TILT;") && !city.contains("const LM_PANE_TILT_HI: f32 = 0.022;"));
+        let far = look::with_shader_features(ShaderFeatures { pane_grid: true, ..play }, far_draw);
+        assert!(far.contains("const HL_PANEL_TILT: f32 = 2.0 * GLASS_PANE_TILT;") && !far.contains("const HL_PANEL_TILT: f32 = 0.025;"));
+        // Aligned tilt, bow and wave can exceed the budget even along one axis.
+        // Check the shader's bound on the complete two-axis normal perturbation.
+        let constant = |key: &str| -> f64 {
+            let prefix = format!("const {key}: f32 = ");
+            city.lines().find_map(|s| s.strip_prefix(&prefix)).unwrap().trim_end_matches(';').parse().unwrap()
+        };
+        let (tilt, bow, wave) = (constant("GLASS_PANE_TILT"), constant("GLASS_PANE_BOW"), constant("GLASS_WAVE_SLOPE"));
+        let corner = tilt + bow * (1.0 - 0.45) + wave;
+        let edge = tilt + bow + wave;
+        let worst = constant("GLASS_MAX_SLOPE");
+        assert!(worst > tilt && worst < corner && worst < edge);
+        assert!(city.contains("GLASS_MAX_SLOPE / max(GLASS_MAX_SLOPE, length(slope))"));
+        assert!(worst.to_degrees() < 0.25 && 0.022_f64.to_degrees() > 1.2, "{}", worst.to_degrees());
+    }
+
     /// (`--far-filter`) the far glass's lost pane tilt as roughness: in the far layer's draw and
     /// the far box (the city shader) with the switch, validating; off, every source is the text
     /// of a feature set that never heard of it.

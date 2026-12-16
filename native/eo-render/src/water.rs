@@ -1390,7 +1390,7 @@ impl WaterGpu {
                     module: &vel_module,
                     entry_point: Some("fs_vel"),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: crate::sky::VEL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format: crate::sky::vel_format(), blend: None, write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
                 cache: None,

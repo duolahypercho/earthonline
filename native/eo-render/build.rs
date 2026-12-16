@@ -1,11 +1,15 @@
-// Digests of the code two cached stages can run, baked into the crate so an
+// Digests of the code three cached stages can run, baked into the crate so an
 // entry cached by other code is never read. An edit anywhere else in the
-// renderer leaves both caches valid.
+// renderer leaves these caches valid.
 //
 // SHOP_LIGHTS_SOURCE_HASH: the shop lights' placement (shop_lights.rs, its
 // cache shop_light_cache.rs, eo-sky's trade table shops.rs; shop_light_cache.rs
 // `key`). The kit planner's and the street's own digests reach that key
 // through the kit's inputs key.
+//
+// LOW_FRONTAGE_SOURCE_HASH: the `--low-frontage-floor` front pick
+// (low_frontage.rs), which plans kit buildings from outside the kit crate;
+// it reaches the kit tile key through eo-kit `low_frontage_cache_tag`.
 //
 // LAWN_BLADES_SOURCE_HASH: the lawn blades' build (lawn_blades.rs, its sward
 // and cache, the scene's layout, eo-landmarks' ground cover and vegetation
@@ -41,6 +45,9 @@ fn main() {
 
     let shop = vec![root.join("src/shop_lights.rs"), root.join("src/shop_light_cache.rs"), root.join("../eo-sky/src/shops.rs")];
     println!("cargo:rustc-env=SHOP_LIGHTS_SOURCE_HASH={:016x}", digest(&root, shop));
+
+    let low_frontage = vec![root.join("src/low_frontage.rs")];
+    println!("cargo:rustc-env=LOW_FRONTAGE_SOURCE_HASH={:016x}", digest(&root, low_frontage));
 
     let mut lawn = vec![
         root.join("src/lawn_blades.rs"),

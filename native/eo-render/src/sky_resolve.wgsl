@@ -2227,6 +2227,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             moving = smoothstep(0.05, 0.45, length(v * vec2<f32>(out_dims)));
 // sf:TAA_POLISH&!MOTION_VECTORS+
             moving = 1.0;
+// sf:TAA_POLISH&FOLIAGE_VEL+
+            // Wind motion already maps to the same leaf in the previous frame.
+            if (textureLoad(rs_vel, best_p, 0).z > 0.5) { moving = 0.0; }
 // sf:TAA_POLISH+
         }
 // sf:TAA_POLISH&MOTION_VECTORS+
@@ -2388,6 +2391,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         moving = smoothstep(0.05, 0.45, length(v * vec2<f32>(out_dims)));
 // sf:MOTION_VECTORS-
         moving = 1.0;
+// sf:FOLIAGE_VEL+
+        // Wind motion already maps to the same leaf in the previous frame.
+        if (textureLoad(rs_vel, vel_p, 0).z > 0.5) { moving = 0.0; }
 // sf:end
     }
 // sf:MOTION_VECTORS+

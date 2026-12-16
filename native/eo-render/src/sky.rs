@@ -389,6 +389,11 @@ pub const NOISE_RES: u32 = 64;
 pub const NOISE_MIPS: u32 = 4;
 const SHEET_RES: u32 = eo_sky::clouds::SHEET_RES as u32;
 pub const VEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+
+/// Wind-driven props write a tag in Z. All other velocity producers leave Z clear.
+pub fn vel_format() -> wgpu::TextureFormat {
+    if crate::look::shader_features().foliage_velocity { wgpu::TextureFormat::Rgba16Float } else { VEL_FORMAT }
+}
 /// A velocity texel that says "no object motion here: reproject by the camera".
 pub const VEL_NONE: f64 = 65000.0;
 
@@ -2392,7 +2397,7 @@ impl SkyGpu {
                     module: &fm,
                     entry_point: Some("rain_vel_fs"),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: VEL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format: vel_format(), blend: None, write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -4453,12 +4458,12 @@ impl SkyGpu {
             tex(d, "sky-tsr-conf-1", out_size, wgpu::TextureFormat::Rg8Unorm, ru | wgpu::TextureUsages::COPY_SRC),
         ]);
         let post_hdr = need_post_hdr.then(|| make_post_hdr(d, out_size, hdr_format));
-        let vel = tex(d, "sky-velocity", alloc_render_size, VEL_FORMAT, ru);
+        let vel = tex(d, "sky-velocity", alloc_render_size, vel_format(), ru);
         let mut mips = vec![];
         let mut ups = vec![];
         let mut bytes = half.0 as u64 * half.1 as u64 * (8 + 4) * 2
             + out_size.0 as u64 * out_size.1 as u64 * (8 * 2)
-            + alloc_render_size.0 as u64 * alloc_render_size.1 as u64 * (4 + (8 + 4) * 2)
+            + alloc_render_size.0 as u64 * alloc_render_size.1 as u64 * (u64::from(vel_format().block_copy_size(None).unwrap_or(4)) + (8 + 4) * 2)
             + if tsr_conf.is_some() { out_size.0 as u64 * out_size.1 as u64 * 4 } else { 0 }
             + if post_hdr.is_some() { out_size.0 as u64 * out_size.1 as u64 * 8 } else { 0 };
         // (`--cine-camera`: `CAM_BLOOM_LEVELS`, else `BLOOM_LEVELS`)
@@ -4643,7 +4648,7 @@ impl SkyGpu {
         depth_now: bool,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
     ) -> Option<usize> {
-        let (parity, _mfx) = self.encode_after_no_bloom(enc, look_buf, shadow_array, cmp, depth, hdr, agents, look, ts, depth_now, mid, &mut |_| {});
+        let (parity, _mfx) = self.encode_after_no_bloom(enc, look_buf, shadow_array, cmp, depth, hdr, agents, look, ts, depth_now, mid, &mut |_, _| {});
         self.encode_bloom(enc, parity, None, None, ts);
         parity
     }
@@ -4670,7 +4675,7 @@ impl SkyGpu {
         ts: Option<(&wgpu::QuerySet, u32)>,
         depth_now: bool,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
-        vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>),
+        vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>, bool),
     ) -> (Option<usize>, Option<MetalFxJob>) {
         let tw = |slot: u32| ts.map(|(q, b)| (q, b + slot));
         let empty = |enc: &mut wgpu::CommandEncoder, slot: u32| {
@@ -4775,9 +4780,10 @@ impl SkyGpu {
                 if let Some(a) = agents {
                     a.draw_velocity(&mut pass, look);
                 }
-                if o.motion_vectors && crate::look::shader_features().motion_vectors {
-                    vel_extra(&mut pass);
-                    if draw_rain {
+                let all_motion = o.motion_vectors && crate::look::shader_features().motion_vectors;
+                if all_motion || crate::look::shader_features().foliage_velocity {
+                    vel_extra(&mut pass, all_motion);
+                    if all_motion && draw_rain {
                         if let Some(p) = &self.rain_vel_pipe {
                             pass.set_pipeline(p);
                             pass.set_bind_group(0, &self.fx_bg, &[]);
@@ -5896,6 +5902,8 @@ mod tests {
         // Validate WGSL + macOS MSL across legacy, taa_polish, and taa_polish+taau+camera permutations.
         for (label, f) in [
             ("legacy+mv", F { motion_vectors: true, ..F::ALL }),
+            ("wind+mv", F { foliage_velocity: true, motion_vectors: true, ..F::ALL }),
+            ("wind+polish", F { foliage_velocity: true, taa_polish: true, motion_vectors: true, ..F::ALL }),
             ("polish+mv", F { taa_polish: true, motion_vectors: true, ..F::ALL }),
             ("polish+taau+cam+mv", F { taa_polish: true, taau: true, camera: true, camera_bits: crate::cine_post::CAM_BIT_RESOLVE, motion_vectors: true, ..F::ALL }),
         ] {

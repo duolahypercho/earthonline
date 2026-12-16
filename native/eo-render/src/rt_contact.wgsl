@@ -136,7 +136,7 @@ fn ct_hit(o: vec3<f32>, d: vec3<f32>, tmin: f32, reach: f32, p_surf: vec3<f32>, 
         if (cur_t >= reach) {
             break;
         }
-        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, 0xFFu, cur_t, reach, o, d));
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, cur_t, reach, o, d));
         while (rayQueryProceed(&rq)) {}
         let h = rayQueryGetCommittedIntersection(&rq);
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {

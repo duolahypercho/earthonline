@@ -207,6 +207,19 @@ fn fb_roof(s: ptr<function, Surface>, ob: Object, object: u32, world: vec3<f32>,
 // What a pane reflects beyond the light rig's own 4 %: a pane's Fresnel
 // reflection of the sky (Schlick from the glass's F0), the city below the
 // horizon at a quarter of the horizon (hlod_draw.wgsl `hl_glass_sky`, `hl_reflect_env`).
+// sf:!PANE_GRID+
+// the far box's pane tilt (full widths): a curtain wall's unit (along, up), a window cell, the face's smooth wave.
+const FB_CURTAIN_JIT: vec2<f32> = vec2<f32>(0.035, 0.03);
+const FB_PANE_JIT: f32 = 0.044;
+const FB_FACE_WAVE: vec2<f32> = vec2<f32>(0.022, 0.018);
+// sf:end
+// sf:PANE_GRID+
+// (`--pane-grid`) the shared pane model's sizes (look_common.wgsl `GLASS_PANE_TILT`, `GLASS_WAVE_SLOPE`).
+const FB_CURTAIN_JIT: vec2<f32> = vec2<f32>(2.0 * GLASS_PANE_TILT, 2.0 * GLASS_PANE_TILT);
+const FB_PANE_JIT: f32 = 2.0 * GLASS_PANE_TILT;
+const FB_FACE_WAVE: vec2<f32> = vec2<f32>(2.0 * GLASS_WAVE_SLOPE, 2.0 * GLASS_WAVE_SLOPE);
+// sf:end
+
 fn fb_glass_sky(n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>, cov: f32) -> vec3<f32> {
     if (cov <= 0.0) {
         return vec3<f32>(0.0);
@@ -568,7 +581,7 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
         // once a pane is under a pixel.
         let ph = vec2<f32>(fb_h(in.object, cell, 31u), fb_h(in.object, cell, 32u)) - 0.5;
         let keep = 1.0 - a;
-        glass_n = normalize(n + t * (ph.x * 0.035 * keep) + vec3<f32>(0.0, ph.y * 0.03 * keep, 0.0));
+        glass_n = normalize(n + t * (ph.x * FB_CURTAIN_JIT.x * keep) + vec3<f32>(0.0, ph.y * FB_CURTAIN_JIT.y * keep, 0.0));
         body = body * (1.0 + (fb_h(in.object, cell, 33u) - 0.5) * 0.25 * keep);
     }
     if (lot_code > 0u && !blind) {
@@ -713,9 +726,9 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
             (*s).ao = clamp((*s).ao * (1.0 - 0.22 * cornice_u), 0.18, 1.0);
         }
         let wp_fb = vec2<f32>(bay_x * 0.24 + f32(in.object & 255u) * 0.63, y * 0.095);
-        let pj_fb = (vec2<f32>(fb_h(in.object, cell, 72u), fb_h(in.object, cell, 73u)) - 0.5) * 0.044 * (1.0 - a);
-        let jx_fb = (st_noise(wp_fb) - 0.5) * 0.022 + pj_fb.x;
-        let jy_fb = (st_noise(wp_fb + vec2<f32>(9.7, 5.3)) - 0.5) * 0.018 + pj_fb.y + select(0.014, 0.044, is_curt);
+        let pj_fb = (vec2<f32>(fb_h(in.object, cell, 72u), fb_h(in.object, cell, 73u)) - 0.5) * FB_PANE_JIT * (1.0 - a);
+        let jx_fb = (st_noise(wp_fb) - 0.5) * FB_FACE_WAVE.x + pj_fb.x;
+        let jy_fb = (st_noise(wp_fb + vec2<f32>(9.7, 5.3)) - 0.5) * FB_FACE_WAVE.y + pj_fb.y + select(0.014, 0.044, is_curt);
         let t_fb = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
         let gn_fb = normalize(glass_n + vec3<f32>(t_fb.x * jx_fb, jy_fb, t_fb.y * jx_fb));
         let batch_fb = (st_noise(wp_fb * 1.35 + vec2<f32>(4.1, 7.9)) - 0.5) * 0.16;
@@ -731,7 +744,7 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
         // look_light.wgsl `lk_ggx`) plus the lost one, alpha'^2 = alpha^2 + (s_x^2 + s_y^2)
         // (Toksvig 2005; Kaplanyan et al. 2016). A near pane (a = 0) keeps its own roughness.
         let curtain_fb = sys == FB_SYS_CURTAIN_FLUSH || sys == FB_SYS_CURTAIN_MULLION;
-        let tilt_var_fb = (0.044 * 0.044 + 0.044 * 0.044) / 12.0 + select(0.0, (0.035 * 0.035 + 0.03 * 0.03) / 12.0, curtain_fb);
+        let tilt_var_fb = (FB_PANE_JIT * FB_PANE_JIT + FB_PANE_JIT * FB_PANE_JIT) / 12.0 + select(0.0, (FB_CURTAIN_JIT.x * FB_CURTAIN_JIT.x + FB_CURTAIN_JIT.y * FB_CURTAIN_JIT.y) / 12.0, curtain_fb);
         let r0_fb = mix(0.018, 0.044, a);
         let a2_fb = r0_fb * r0_fb * r0_fb * r0_fb + tilt_var_fb * (1.0 - (1.0 - a) * (1.0 - a));
         aaa_glass_rough = sqrt(sqrt(a2_fb));

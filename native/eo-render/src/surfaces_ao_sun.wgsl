@@ -19,9 +19,16 @@
 // distance), lx[9] (rings drawn, edge fade, fade start share).
 //
 // The map holds no visibility between the point and the wall, and no
-// albedo: walls take SB_WALL_ALBEDO.
+// albedo: walls take SB_WALL_ALBEDO, but with `--bounce-color`, where ring 1's
+// albedo layer gives each texel its caster's own albedo.
 
 @group(0) @binding(5) var ao_far_map: texture_depth_2d_array;
+// sf:BOUNCE_COLOR+
+// (`--bounce-color`, far_shadow.rs `ALBEDO_FORMAT`, look.rs `B_AO_FAR_ALBEDO`) ring 1's
+// albedo layer, its layers the depth's: each texel's diffuse albedo (linear) as its
+// caster draws it, alpha 1 where the caster knew it (0: SB_WALL_ALBEDO).
+@group(0) @binding(12) var ao_far_albedo: texture_2d_array<f32>;
+// sf:end
 
 // A point of ring 1's map at texel `t` (its depth read there): world position.
 // The rows are orthogonal, so world = sum of row_i (c_i - w_i) / |row_i|^2.
@@ -96,6 +103,10 @@ fn ao_sun_bounce(world: vec3<f32>, n: vec3<f32>, rot: f32, jit: f32, near: bool)
     // wide street's sunlit far front (eo-look `sun_bounce::REACH_M`).
     let radius = select(SB_RADIUS_M, SB_REACH_M, (u32(look.ao_params.w + 0.5) & 16u) != 0u);
     let sq_r = sqrt(radius);
+// sf:BOUNCE_COLOR+
+    // (`--bounce-color`, look.ao_params.w bit 6) each wall's own albedo from ring 1's albedo layer.
+    let coloured = (u32(look.ao_params.w + 0.5) & 64u) != 0u;
+// sf:end
     for (var i = 0; i < sb_samples; i = i + 1) {
         let u = (f32(i) + jit) / n_s;
         let r = radius * u * u;
@@ -143,7 +154,20 @@ fn ao_sun_bounce(world: vec3<f32>, n: vec3<f32>, rot: f32, jit: f32, near: bool)
             w = w * min(d2 / (sb_near_m * sb_near_m), 1.0);
         }
         // the wall's radiance less the stand-in's (x pi), at least 0.
+// sf:BOUNCE_COLOR-
         e = e + max(wall - stand_in / cs, vec3<f32>(0.0)) * w;
+// sf:end
+// sf:BOUNCE_COLOR+
+        // (eo-look `sun_bounce::contribution_of`) rho_x E_n in place of SB_WALL_ALBEDO E_n where the layer knows rho_x.
+        var lit = wall;
+        if (coloured) {
+            let rho = textureLoad(ao_far_albedo, t, layer, 0);
+            if (rho.a > 0.5) {
+                lit = rho.rgb * look.key.xyz;
+            }
+        }
+        e = e + max(lit - stand_in / cs, vec3<f32>(0.0)) * w;
+// sf:end
     }
     // cos cos a / (pi d^2) x pi L; the channel holds E / pi.
     return e * (cover / (LK_PI * LK_PI));

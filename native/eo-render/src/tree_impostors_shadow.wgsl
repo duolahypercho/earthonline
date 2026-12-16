@@ -104,3 +104,37 @@ fn ti_shadow_fs(in: TsOut) {
         discard;
     }
 }
+// sf:BOUNCE_COLOR+
+
+// (`--bounce-color`, far_shadow.rs) ring 1 with its albedo layer: the same outline, and the
+// views' leaf and bark albedo (the layers' rgb, sRGB: decoded by the sampler) over it, each
+// view weighted as above where it covers the point.
+@fragment
+fn ti_shadow_albedo_fs(in: TsOut) -> @location(0) vec4<f32> {
+    let layer = in.views.w;
+    let q = in.frame_r * in.at.x + in.frame_u * in.at.y;
+    var cover = 0.0;
+    var rgb = vec3<f32>(0.0);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        let w = in.weights[k];
+        if (w <= 1e-4) {
+            continue;
+        }
+        let v = in.views[k];
+        let g = vec2<f32>(f32(v & 255u), f32((v >> 8u) & 255u));
+        let f = ti_frame_dir(g);
+        let r = ti_right(f);
+        let u = cross(f, r);
+        let p = vec2<f32>(dot(q, r), dot(q, u));
+        if (abs(p.x) <= 1.0 && abs(p.y) <= 1.0) {
+            let s = textureSampleLevel(ti_albedo, ti_sampler, ti_view_uv(g, p, TI_SHADOW_LOD, TI_FRAME), i32(layer), TI_SHADOW_LOD);
+            cover = cover + w * s.a;
+            rgb = rgb + w * s.a * s.rgb;
+        }
+    }
+    if (cover < 0.5) {
+        discard;
+    }
+    return vec4<f32>(rgb / cover, 1.0);
+}
+// sf:end

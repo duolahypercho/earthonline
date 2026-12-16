@@ -778,8 +778,20 @@ fn hl_reflect_env(r: vec3<f32>) -> vec3<f32> {
 }
 
 const HL_CITY_REFL: f32 = 0.25;
+// sf:!PANE_GRID+
 // the panes' tilt (radians at most, before the 0.5 of the hash): about 0.7 degrees.
 const HL_PANEL_TILT: f32 = 0.025;
+// a near AAA tower cell's own tilt (full widths, along and up) and the face's smooth wave.
+const HL_PANE_JIT: vec2<f32> = vec2<f32>(0.044, 0.036);
+const HL_FACE_WAVE: vec2<f32> = vec2<f32>(0.022, 0.018);
+// sf:end
+// sf:PANE_GRID+
+// (`--pane-grid`) the shared pane model's sizes (look_common.wgsl `GLASS_PANE_TILT`): each within
+// ~0.13 degree of its neighbours, the face's wave the size of a sheet's roller wave.
+const HL_PANEL_TILT: f32 = 2.0 * GLASS_PANE_TILT;
+const HL_PANE_JIT: vec2<f32> = vec2<f32>(2.0 * GLASS_PANE_TILT, 2.0 * GLASS_PANE_TILT);
+const HL_FACE_WAVE: vec2<f32> = vec2<f32>(2.0 * GLASS_WAVE_SLOPE, 2.0 * GLASS_WAVE_SLOPE);
+// sf:end
 
 // Lit windows by night: one lit or dark choice per window-sized cell of the
 // wall (2.6 m x 3.2 m), the occupancy, warm/cool share and level of the far
@@ -2113,15 +2125,15 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 var slab_hl = 1.0;
                 if (near_p > 0.0) {
                     let bay_c = floor(vec2<f32>(along_m / grid.x, in.world.y / grid.y - grid.z));
-                    pj_x = (hl_h3(gf, i32(bay_c.y) * 977 + i32(bay_c.x), 72u) - 0.5) * 0.044 * near_p;
-                    pj_y = (hl_h3(gf, i32(bay_c.y) * 977 + i32(bay_c.x), 73u) - 0.5) * 0.036 * near_p;
+                    pj_x = (hl_h3(gf, i32(bay_c.y) * 977 + i32(bay_c.x), 72u) - 0.5) * HL_PANE_JIT.x * near_p;
+                    pj_y = (hl_h3(gf, i32(bay_c.y) * 977 + i32(bay_c.x), 73u) - 0.5) * HL_PANE_JIT.y * near_p;
                     let vn_hl = max(dot(v.xz, normalize(n.xz + vec2<f32>(1e-5, 0.0))), 0.14);
                     let vy_hl = fract(in.world.y / grid.y - grid.z + clamp(v.y / vn_hl * 0.20, -0.32, 0.32));
                     slab_hl = 1.0 - 0.70 * (1.0 - smoothstep(0.06, 0.16, vy_hl) * smoothstep(0.94, 0.82, vy_hl)) * near_p;
                 }
                 let wp_h = vec2<f32>(along_m * 0.085 + f32(in.group & 255u) * 0.71, in.world.y * 0.095);
-                let mjx = (st_noise(wp_h) - 0.5) * 0.022 + pj_x;
-                let mjy = (st_noise(wp_h + vec2<f32>(11.3, 4.7)) - 0.5) * 0.018 + pj_y + 0.044 * cw_t;
+                let mjx = (st_noise(wp_h) - 0.5) * HL_FACE_WAVE.x + pj_x;
+                let mjy = (st_noise(wp_h + vec2<f32>(11.3, 4.7)) - 0.5) * HL_FACE_WAVE.y + pj_y + 0.044 * cw_t;
                 let gn_hl = normalize(n_pane + vec3<f32>(t_ax.x * mjx, mjy, t_ax.y * mjx));
                 let batch_h = (st_noise(wp_h * 1.4 + vec2<f32>(3.7, 8.9)) - 0.5) * 0.16;
 // sf:AAA_BUILDINGS&!FAR_FILTER+
@@ -2131,7 +2143,7 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 // over their widths, variance width^2 / 12 a slope axis) back as roughness, as the
                 // far box's (far_box.wgsl): alpha'^2 = alpha^2 + (s_x^2 + s_y^2), alpha = rough^2.
                 let r0_hl = mix(0.018, 0.044, smoothstep(0.45, 1.8, fy_m / grid.y));
-                let a2_hl = r0_hl * r0_hl * r0_hl * r0_hl + (0.044 * 0.044 + 0.036 * 0.036) / 12.0 * (1.0 - near_p * near_p);
+                let a2_hl = r0_hl * r0_hl * r0_hl * r0_hl + (HL_PANE_JIT.x * HL_PANE_JIT.x + HL_PANE_JIT.y * HL_PANE_JIT.y) / 12.0 * (1.0 - near_p * near_p);
                 aaa_glass_rough = sqrt(sqrt(a2_hl));
 // sf:AAA_BUILDINGS+
                 aaa_glass_f0 = clamp(glass_f0 * (1.0 + batch_h), vec3<f32>(0.09), vec3<f32>(0.46));

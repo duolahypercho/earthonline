@@ -10,9 +10,10 @@
 //    early-outs on sky (`gn.a < 0.25`), backfacing surfaces, night, and beyond
 //    `fade_end_m`. Traces 1 IGN-stratified R2-jittered hardware ray across the
 //    physical 0.5334 deg solar disc via `rt_sun_visibility_primary` (opaque
-//    buildings/glass, vehicles, pedestrians, street props, tree trunks, plus a
-//    `foliage_hit` flag when crossing coarse tree-canopy proxies so
-//    `rt_composite` preserves CSM's crisp alpha-tested lacy leaf shadows).
+//    buildings/glass, vehicles, pedestrians, street props, tree trunks, every
+//    drawn crown's alpha-tested leaf cards (rt_leaf.rs), plus a `foliage_hit`
+//    flag when crossing the coarse stand-in of a crown without cards so
+//    `rt_composite` hands that texel to CSM's alpha-tested lacy leaf shadow).
 //  * `rs_temporal`: camera reprojection with depth/normal rejection, screen-space
 //    velocity & close-blocker adaptive history cap, and tight 3x3 neighborhood
 //    variance clamping (1.5 sigma intersected with [min, max]) so moving cars

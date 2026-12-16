@@ -71,6 +71,9 @@ struct PrVelOut {
     @location(5) @interpolate(flat) material: u32,
     @location(6) @interpolate(flat) inst: u32,
     @location(7) @interpolate(flat) fade: vec2<f32>,
+// sf:FOLIAGE_VEL+
+    @location(10) @interpolate(flat) wind: f32,
+// sf:end
 // cr:on+
     @location(8) local: vec3<f32>,
     @location(9) normal: vec3<f32>,
@@ -88,6 +91,9 @@ fn pr_vel_dead() -> PrVelOut {
     out.material = 0u;
     out.inst = 0u;
     out.fade = vec2<f32>(0.0);
+// sf:FOLIAGE_VEL+
+    out.wind = 0.0;
+// sf:end
 // cr:on+
     out.local = vec3<f32>(0.0);
     out.normal = vec3<f32>(0.0, 1.0, 0.0);
@@ -400,6 +406,9 @@ fn prop_vel_vs(
     out.world = cur_world;
     out.material = material;
     out.inst = idx;
+// sf:FOLIAGE_VEL+
+    out.wind = select(1.0, 0.0, is_bird);
+// sf:end
     let view = ii / max(pr.counts.z, 1u);
     out.fade = vec2<f32>(f32((word >> 17u) & 255u) / 255.0, select(0.0, 1.0, view == 5u));
 // cr:on+
@@ -494,12 +503,18 @@ fn pr_vel_cut(in: PrVelOut, duvx: vec2<f32>, duvy: vec2<f32>, dlx: vec3<f32>, dl
     }
 }
 
-fn pr_vel_encode(cur: vec4<f32>, prev: vec4<f32>) -> vec4<f32> {
+fn pr_vel_encode(in: PrVelOut) -> vec4<f32> {
+    let cur = in.cur;
+    let prev = in.prev;
     let cw = select(cur.w, 1.0, abs(cur.w) < 1e-6);
     let pw = select(prev.w, 1.0, abs(prev.w) < 1e-6);
     let c = cur.xy / cw;
     let p = prev.xy / pw;
+// sf:FOLIAGE_VEL+
+    return vec4<f32>((c - p) * vec2<f32>(0.5, -0.5), in.wind, 1.0);
+// sf:FOLIAGE_VEL-
     return vec4<f32>((c - p) * vec2<f32>(0.5, -0.5), 0.0, 1.0);
+// sf:end
 }
 
 @fragment
@@ -507,7 +522,7 @@ fn prop_vel_fs(in: PrVelOut) -> @location(0) vec4<f32> {
     if (in.motion_m < 1e-6) {
         discard;
     }
-    return pr_vel_encode(in.cur, in.prev);
+    return pr_vel_encode(in);
 }
 
 @fragment
@@ -516,7 +531,7 @@ fn prop_vel_fade_fs(in: PrVelOut) -> @location(0) vec4<f32> {
         discard;
     }
     pr_vel_fade_test(in);
-    return pr_vel_encode(in.cur, in.prev);
+    return pr_vel_encode(in);
 }
 
 @fragment
@@ -535,7 +550,7 @@ fn prop_vel_cut_fs(in: PrVelOut) -> @location(0) vec4<f32> {
         discard;
     }
     pr_vel_cut(in, duvx, duvy, dlx, dly);
-    return pr_vel_encode(in.cur, in.prev);
+    return pr_vel_encode(in);
 }
 
 @fragment
@@ -555,7 +570,7 @@ fn prop_vel_cut_fade_fs(in: PrVelOut) -> @location(0) vec4<f32> {
     }
     pr_vel_fade_test(in);
     pr_vel_cut(in, duvx, duvy, dlx, dly);
-    return pr_vel_encode(in.cur, in.prev);
+    return pr_vel_encode(in);
 }
 
 @fragment
@@ -575,7 +590,7 @@ fn prop_vel_leaf_pbr_fs(in: PrVelOut) -> @location(0) vec4<f32> {
     if (cov <= pr_dither(floor(in.clip.xy) + vec2<f32>(5.588238 * look.post2.w))) {
         discard;
     }
-    return pr_vel_encode(in.cur, in.prev);
+    return pr_vel_encode(in);
 }
 
 @fragment
@@ -596,5 +611,5 @@ fn prop_vel_leaf_pbr_fade_fs(in: PrVelOut) -> @location(0) vec4<f32> {
     if (cov <= pr_dither(floor(in.clip.xy) + vec2<f32>(5.588238 * look.post2.w))) {
         discard;
     }
-    return pr_vel_encode(in.cur, in.prev);
+    return pr_vel_encode(in);
 }

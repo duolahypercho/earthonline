@@ -1773,6 +1773,7 @@ mod tests {
                 height: Some(15.0),
                 area: Some(576.0),
                 trade_source: None,
+                addr: String::new(),
             },
         };
         let sm = Supermarket::load(&building, &|_, _| 2.0, &root, &kit, &mut materials)

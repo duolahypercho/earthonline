@@ -169,6 +169,7 @@ needs-gpu  eo-render  test:integration  culling::planted_offscreen_objects_are_c
 needs-gpu  eo-render  test:integration  culling::real_city_gpu_cull_matches_cpu_reference
 needs-gpu  eo-render  test:integration  daytime_shadow::noon_interior_source_alone_shadows_the_blocked_receiver
 needs-gpu  eo-render  test:integration  drs::gpu_drs_scale_steps_allocate_zero_bind_groups_and_render_cleanly
+needs-gpu  eo-render  test:integration  bounce_color::a_coloured_wall_tints_the_bounce_and_the_old_grey_keeps_its_energy
 needs-gpu  eo-render  test:integration  far_shadow::a_far_box_shadows_the_ground_with_the_far_map_and_not_without
 needs-gpu  eo-render  test:integration  far_shadow::from_the_street_ring_1_ends_softly_and_ring_2_reaches_on
 needs-gpu  eo-render  test:integration  far_shadow::the_cascade_blend_changes_only_the_bands_before_the_splits

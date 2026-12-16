@@ -1009,6 +1009,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-haze-medium" => a.look.sky.haze_medium = false,
             "--far-haze" | "--no-far-haze" => a.look.far_haze = s == "--far-haze",
             "--far-filter" | "--no-far-filter" => a.look.far_filter = s == "--far-filter",
+            // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
+            "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
+            "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => a.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
+            "--foliage-velocity" | "--no-foliage-velocity" => a.look.foliage_velocity = s == "--foliage-velocity",
             // the night's windows (off unless asked, not in the play look; eo-render
             // `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
             "--shop-luminance" | "--no-shop-luminance" => a.look.shop_luminance = s == "--shop-luminance",
@@ -1185,6 +1189,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--soft-shadows" | "--no-soft-shadows" => a.look.soft_shadows = s == "--soft-shadows",
             "--screen-gi" | "--no-screen-gi" => screen_gi = Some(s == "--screen-gi"),
             "--sun-bounce-reach" | "--no-sun-bounce-reach" => a.look.sun_bounce_reach = s == "--sun-bounce-reach",
+            // (`--bounce-color`, eo-render far_shadow.rs) the sun bounce in each sunlit wall's own colour; off by default everywhere
+            "--bounce-color" | "--no-bounce-color" => a.look.bounce_color = s == "--bounce-color",
             // (`--canopy-light`, eo-render canopy.rs) the trees' crowns over the ground; off by default everywhere
             "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light",
             // (`--no-canopy-shade` anywhere on the line keeps the frame before: eo-look light_truth reads the same)

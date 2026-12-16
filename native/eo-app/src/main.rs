@@ -1122,6 +1122,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // canonical group 2: indirect light & bounce (`--screen-gi` / `--no-screen-gi`, expanded after tier.apply)
             "--screen-gi" | "--no-screen-gi" => screen_gi = Some(s == "--screen-gi"),
             "--sun-bounce-reach" | "--no-sun-bounce-reach" => a.look.sun_bounce_reach = s == "--sun-bounce-reach",
+            // (`--bounce-color`, eo-render far_shadow.rs) the sun bounce in each sunlit wall's own colour; off by default everywhere
+            "--bounce-color" | "--no-bounce-color" => a.look.bounce_color = s == "--bounce-color",
             // (`--canopy-light`, eo-render canopy.rs) the trees' crowns over the ground; off by default everywhere
             "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light",
             // (plan LI5.4; opt-in) the crowns' map with measured optics and the corridor palms (eo-look light_truth)
@@ -1157,6 +1159,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // play look; eo-render `LookOptions::far_haze`, `LookOptions::far_filter`)
             "--far-haze" | "--no-far-haze" => a.look.far_haze = s == "--far-haze",
             "--far-filter" | "--no-far-filter" => a.look.far_filter = s == "--far-filter",
+            // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
+            "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
+            "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => a.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
+            "--foliage-velocity" | "--no-foliage-velocity" => a.look.foliage_velocity = s == "--foliage-velocity",
             // the night's windows: a lit shop's room at its window's own luminance, and homes lit
             // by the room near and far (off unless asked, the play look included; eo-render
             // `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
@@ -1783,6 +1789,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
   Lighting & Sky:\n\
     --soft-shadows       Soft sun penumbra & distant shadow refinements (--shadow-slope-bias, --cascade-blend, --far-shadows)\n\
     --screen-gi          Screen-space GI, sun bounce, albedo AO, occluder light & sky dome env (--ambient-volume, --probe-grid)\n\
+                         (--bounce-color, opt-in: the sun bounce in each sunlit wall's own colour, from the far sun map's albedo layer)\n\
     --volumetric-clouds  Deep volumetric cloudscape & cloud depth haze (--cloud-sculpt, --spectral-sky, --god-rays, --marine-fog, --fog, --shafts)\n\
     --weather-fx         Physical rain splashes, standing puddles, wind sway & wet driving physics\n\
     --wet-surfaces       Porous wet darkening, rut ponding, screen reflections & wet tail-lamp streaks (--wet [0..1] / --no-wet)\n\
@@ -1803,6 +1810,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
     --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
     --ground-level       Houses that meet their street: the frontage stops at the outline, front yards drawn from the house's planned front (the walk's concrete before doors, a lawn or bed elsewhere, nothing before shops), stucco storeys in a real band (off by default; yards need --front-walk-floor and --front-yards)\n\
+    --low-frontage-floor A building that also fronts a street a storey or more below its chosen front, where its address or the lidar ground puts it on that street, stands on the lower street: front, floor and shop ground there (off by default; --no-low-frontage-floor: as before)\n\
     --street-dress       A kerb cut and driveway apron at every kit garage or loading door facing a street; parked cars keep off them (off in all presets)\n\
     --street-pbr         Physically based street surfaces, aggregate, setts, walk relief & wear (--road-wear, --pavement-age, --grime, --street-life)\n\
     --street-survey      Surveyed street geometry: tapers, bikeways, parking & midblock crossings (--street-tapers, --bikeways, --survey-parking, --midblock-crossings)\n\
@@ -2026,6 +2034,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --glass-rt           True 3D hardware RT reflections on building glass (opaque + blended; activates --rt-reflect + glass optics)\n\
     --adaptive-glass     Share rays on flat, distant windows with --glass-rt (--no-adaptive-glass to disable)\n\
     --rt-shadows         Primary hardware RT sun shadows (full-scene contact shadows & soft penumbrae; off in all presets)\n\
+    --rt-leaf-shadows    With --rt-shadows, trace leaf cards at the alpha cutoff (--no-rt-leaf-shadows restores proxies)\n\
+    --foliage-velocity   Reproject swaying foliage in TAA while keeping camera-only blur (--no-foliage-velocity restores the default)\n\
     --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (on in --play/--play-look with --car-rt-maps; opt-in in quality tiers; --no-car-rt: off)\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
@@ -2282,6 +2292,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--row-front-floor" | "--no-row-front-floor" => eo_kit::pipeline::set_row_front_floor(flag == "--row-front-floor"),
         "--front-yards" | "--no-front-yards" => eo_street::grounding::set_front_yards(flag == "--front-yards"),
         "--ground-level" | "--no-ground-level" => eo_render::ground_level::set(flag == "--ground-level"),
+        "--low-frontage-floor" | "--no-low-frontage-floor" => eo_render::low_frontage::set(flag == "--low-frontage-floor"),
         "--kit-relief" | "--no-kit-relief" => eo_kit::relief::set_enabled(flag == "--kit-relief"),
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
@@ -2291,6 +2302,9 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--doelger-blueprint" | "--no-doelger-blueprint" => eo_kit::house_plans::set_doelger_blueprint(flag == "--doelger-blueprint"),
         // (off by default everywhere) foundation skirts with their sides' outward normals (eo-render scene.rs)
         "--skirt-normals" | "--no-skirt-normals" => eo_render::scene::set_skirt_normals(flag == "--skirt-normals"),
+        // (off by default everywhere) the skirts' bays as flat inset panels, no dark recesses
+        // (eo-render cc0.rs `set_skirt_panels`; a shader constant, no tile tag)
+        "--skirt-panels" | "--no-skirt-panels" => eo_render::cc0::set_skirt_panels(flag == "--skirt-panels"),
         _ => return false,
     }
     true
@@ -3139,6 +3153,11 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     };
     if let Some(sw) = &street_world {
         startup::hold_street_tiles(sw);
+        // (`--low-frontage-floor`) the planner's grade-aware front pick over this street world,
+        // before anything plans a kit building (off: none installed, the fronts as before)
+        if eo_render::low_frontage::on() {
+            eo_render::low_frontage::install(sw.clone(), &city);
+        }
     }
     laps.lap("load: waiting for the structures' joined street");
     // the paved plazas, planned and laid at the street world's
@@ -5407,6 +5426,19 @@ mod tests {
         assert_eq!(super::last_switch_in(&line(&["--play-look", "--night-sky"]), "night-sky"), Some(true));
         assert_eq!(super::last_switch_in(&line(&["--night-sky", "--no-night-sky"]), "night-sky"), Some(false));
         assert_eq!(super::last_switch_in(&line(&["--no-night-sky", "--night-sky"]), "night-sky"), Some(true));
+    }
+
+    #[test]
+    fn recovered_render_options_are_opt_in_and_last_flag_wins() {
+        let parse = |line: &[&str]| super::parse_args_from(&line.iter().map(|&s| s.into()).collect::<Vec<_>>()).unwrap().look;
+        let bits = |a: eo_render::look::LookOptions| [a.pane_grid, a.bounce_color, a.foliage_velocity, a.rt_leaf_shadows];
+        for base in [&[][..], &["--play-look"][..]] {
+            let on = ["--pane-grid", "--bounce-color", "--foliage-velocity", "--rt-leaf-shadows"];
+            let off = ["--no-pane-grid", "--no-bounce-color", "--no-foliage-velocity", "--no-rt-leaf-shadows"];
+            assert_eq!(bits(parse(base)), [false; 4]);
+            assert_eq!(bits(parse(&[base, &off, &on].concat())), [true; 4]);
+            assert_eq!(bits(parse(&[base, &on, &off].concat())), [false; 4]);
+        }
     }
 
     #[test]

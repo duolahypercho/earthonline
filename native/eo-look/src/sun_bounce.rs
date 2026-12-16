@@ -37,6 +37,18 @@
 //! falloff keep what leaks through a building small (a wall behind one faces
 //! P across a block at least).
 //!
+//! The walls' albedo is `WALL_ALBEDO` for every wall unless eo-render's
+//! `--bounce-color` is on. With it the far map's ring 1 keeps a second layer,
+//! each texel's diffuse albedo as its caster draws it (the paper's flux
+//! layer, `Phi = rho E_n a`, holds the same thing with the key factored out,
+//! the key being one colour over the map). Each sample then sends
+//! `rho_x E_n - hemi_ground / cos_s` (`contribution_of`, `gather_coloured`):
+//! a sunlit pastel front tints the shade across the street with its own
+//! colour, and a wall of `WALL_ALBEDO` sends exactly what it sent before. A
+//! far box's facade is its paint over the opaque share and the pane over the
+//! glazed share (`facade_albedo`, `PANE_ALBEDO`); a texel whose albedo the
+//! caster cannot tell (a textured material) keeps `WALL_ALBEDO`.
+//!
 //! The gather takes `SAMPLES` texels on a disc of `REACH_M` (`RADIUS_M`
 //! without eo-render's `--sun-bounce-reach`) round P's own texel in light
 //! space, sample i at radius `R u^2` (u its stratum,
@@ -89,6 +101,24 @@ pub const GROUND_COS: f64 = 0.7;
 /// measurements, US EPA 2012), their reflectance rising toward the red;
 /// a luminance of 0.28.
 pub const WALL_ALBEDO: Rgb = [0.31, 0.28, 0.24];
+/// (`--bounce-color`) A window's diffuse albedo as the far box draws it at a
+/// distance (eo-render far_box.wgsl, hlod_draw.wgsl): the room seen through
+/// the pane, `ROOM_ALBEDO` (hlod_bake.rs `GLASS_ROOM`), and in a share of
+/// the panes a light blind or net curtain behind it, `BLIND_ALBEDO` (a white
+/// textile of reflectance about 0.6 behind clear double glazing of visible
+/// transmittance about 0.8, through twice; NFRC centre-of-glass data, as
+/// far_box.wgsl cites), drawn in `BLIND_SHARE` of a home's windows on
+/// average (far_box.wgsl `FB_BLIND_SHARE_HOME` x 0.675, its mean once a
+/// window is under a pixel). The pane's own 8 % reflection is specular: it
+/// sends the sun one way, not diffusely, so it is left out here.
+pub const ROOM_ALBEDO: Rgb = [0.022, 0.026, 0.030];
+pub const BLIND_ALBEDO: Rgb = [0.36, 0.35, 0.33];
+pub const BLIND_SHARE: f64 = 0.45 * 0.675;
+pub const PANE_ALBEDO: Rgb = [
+    ROOM_ALBEDO[0] + (BLIND_ALBEDO[0] - ROOM_ALBEDO[0]) * BLIND_SHARE,
+    ROOM_ALBEDO[1] + (BLIND_ALBEDO[1] - ROOM_ALBEDO[1]) * BLIND_SHARE,
+    ROOM_ALBEDO[2] + (BLIND_ALBEDO[2] - ROOM_ALBEDO[2]) * BLIND_SHARE,
+];
 /// A sample's surface is refused when its normal turns from the sun past
 /// this (cos): a broken normal at a building's edge in the map.
 pub const MIN_SUN_COS: f64 = 0.05;
@@ -120,6 +150,14 @@ pub fn sample(i: u32, n: u32, j: f64, rot: f64, radius: f64) -> ([f64; 2], f64) 
 /// x a cos_x cos_p / (pi d^2) x the near-field share. Nothing from the
 /// ground and roofs (the ground bounce's) or a surface turned from the sun.
 pub fn contribution(p: [f64; 3], n: [f64; 3], x: [f64; 3], nx: [f64; 3], to_sun: [f64; 3], area: f64, key: Rgb, stand_in: Rgb) -> Rgb {
+    contribution_of(p, n, x, nx, to_sun, area, key, stand_in, WALL_ALBEDO)
+}
+
+/// (`--bounce-color`) `contribution` from a sunlit surface of its own albedo
+/// `albedo` (linear): rho_x E_n - stand_in / cos_s, at least 0, x the same
+/// factor. `WALL_ALBEDO` gives `contribution` exactly.
+#[allow(clippy::too_many_arguments)]
+pub fn contribution_of(p: [f64; 3], n: [f64; 3], x: [f64; 3], nx: [f64; 3], to_sun: [f64; 3], area: f64, key: Rgb, stand_in: Rgb, albedo: Rgb) -> Rgb {
     let d = [x[0] - p[0], x[1] - p[1], x[2] - p[2]];
     let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     let cs = dot3(nx, to_sun);
@@ -135,7 +173,17 @@ pub fn contribution(p: [f64; 3], n: [f64; 3], x: [f64; 3], nx: [f64; 3], to_sun:
     }
     let near = (d2 / (SCREEN_SPACE_RADIUS_M * SCREEN_SPACE_RADIUS_M)).min(1.0);
     let k = cp * cx * area * near / (std::f64::consts::PI * d2.max(area).max(MIN_DIST2_M2));
-    [0, 1, 2].map(|c| (WALL_ALBEDO[c] * key[c] - stand_in[c] / cs).max(0.0) * k)
+    [0, 1, 2].map(|c| (albedo[c] * key[c] - stand_in[c] / cs).max(0.0) * k)
+}
+
+/// (`--bounce-color`) A far box's facade as one diffuse albedo (eo-render
+/// far_box.rs, the far map's albedo layer): the wall's paint `wall` over the
+/// opaque share and `PANE_ALBEDO` over the glazed share `glazed` (the
+/// window's width over the bay times its height over the storey, the far
+/// box's own shares), each linear.
+pub fn facade_albedo(wall: Rgb, glazed: f64) -> Rgb {
+    let g = glazed.clamp(0.0, 1.0);
+    [0, 1, 2].map(|c| wall[c] * (1.0 - g) + PANE_ALBEDO[c] * g)
 }
 
 /// The CPU reference of the shader's gather at `p` (normal `n`) over a disc
@@ -146,12 +194,19 @@ pub fn contribution(p: [f64; 3], n: [f64; 3], x: [f64; 3], nx: [f64; 3], to_sun:
 /// normal, or None.
 #[allow(clippy::too_many_arguments)]
 pub fn gather(p: [f64; 3], n: [f64; 3], to_sun: [f64; 3], basis: [[f64; 3]; 2], key: Rgb, stand_in: Rgb, j: f64, rot: f64, radius: f64, surface: impl Fn([f64; 3]) -> Option<([f64; 3], [f64; 3])>) -> Rgb {
+    gather_coloured(p, n, to_sun, basis, key, stand_in, j, rot, radius, |q| surface(q).map(|(x, nx)| (x, nx, WALL_ALBEDO)))
+}
+
+/// (`--bounce-color`) `gather` where `surface(q)` also gives the surface's
+/// own albedo (the far map's albedo layer at the sample's texel).
+#[allow(clippy::too_many_arguments)]
+pub fn gather_coloured(p: [f64; 3], n: [f64; 3], to_sun: [f64; 3], basis: [[f64; 3]; 2], key: Rgb, stand_in: Rgb, j: f64, rot: f64, radius: f64, surface: impl Fn([f64; 3]) -> Option<([f64; 3], [f64; 3], Rgb)>) -> Rgb {
     let mut e = [0.0; 3];
     for i in 0..SAMPLES {
         let (o, area) = sample(i, SAMPLES, j, rot, radius);
         let q = [0, 1, 2].map(|c| p[c] + basis[0][c] * o[0] + basis[1][c] * o[1]);
-        if let Some((x, nx)) = surface(q) {
-            let c = contribution(p, n, x, nx, to_sun, area, key, stand_in);
+        if let Some((x, nx, albedo)) = surface(q) {
+            let c = contribution_of(p, n, x, nx, to_sun, area, key, stand_in, albedo);
             for k in 0..3 {
                 e[k] += c[k];
             }
@@ -289,6 +344,120 @@ mod tests {
         for c in 0..3 {
             assert!(net[c] < e[c] && net[c] > 0.0, "{net:?} of {e:?}");
         }
+    }
+
+    /// `converged_at` with each surface's own albedo (`gather_coloured`).
+    fn converged_coloured(p: [f64; 3], n: [f64; 3], s: [f64; 3], key: Rgb, stand_in: Rgb, surface: &dyn Fn([f64; 3]) -> Option<([f64; 3], [f64; 3], Rgb)>) -> Rgb {
+        let b = light_basis(s);
+        let basis = [b[0], b[1]];
+        let k = 4096;
+        let mut e = [0.0; 3];
+        for t in 0..k {
+            let j = ((t as f64 + 0.5) * 0.754_877_666).fract();
+            let rot = ((t as f64 + 0.5) * 0.569_840_29).fract() * TAU;
+            let g = gather_coloured(p, n, s, basis, key, stand_in, j, rot, REACH_M, surface);
+            for c in 0..3 {
+                e[c] += g[c] / k as f64;
+            }
+        }
+        e
+    }
+
+    fn luminance(c: Rgb) -> f64 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+
+    /// (`--bounce-color`) A front of today's constant albedo sends exactly
+    /// today's bounce, with and without the stand-in, under a white and a warm key.
+    #[test]
+    fn a_wall_of_the_old_albedo_bounces_exactly_as_before() {
+        let s = to_sun(10.0, std::f64::consts::PI);
+        let f = facade(s, 20.0, 40.0);
+        let grey = move |q: [f64; 3]| f(q).map(|(x, nx)| (x, nx, WALL_ALBEDO));
+        for key in [[1.0; 3], [1.0, 0.78, 0.52]] {
+            for stand_in in [[0.0; 3], [0.1; 3]] {
+                let old = converged_at([0.0, 10.0, 0.0], [1.0, 0.0, 0.0], s, key, stand_in, facade(s, 20.0, 40.0), REACH_M);
+                let new = converged_coloured([0.0, 10.0, 0.0], [1.0, 0.0, 0.0], s, key, stand_in, &grey);
+                assert_eq!(old, new, "key {key:?}, stand-in {stand_in:?}");
+                assert!(old[1] > 0.0);
+            }
+        }
+    }
+
+    /// (`--bounce-color`) A coloured front sends its own colour: with no
+    /// stand-in the bounce's channels stand as the wall's albedo times the
+    /// key's, and its energy as the albedo's (a pastel coral and a slate blue
+    /// front against the grey).
+    #[test]
+    fn a_coloured_front_tints_the_shade_with_its_own_colour() {
+        let s = to_sun(10.0, std::f64::consts::PI);
+        let p = [0.0, 10.0, 0.0];
+        let n = [1.0, 0.0, 0.0];
+        let grey_e = converged_at(p, n, s, [1.0; 3], [0.0; 3], facade(s, 20.0, 40.0), REACH_M);
+        for (name, albedo) in [("coral", [0.62, 0.36, 0.28]), ("slate blue", [0.20, 0.27, 0.42])] {
+            for key in [[1.0; 3], [1.0, 0.78, 0.52]] {
+                let f = facade(s, 20.0, 40.0);
+                let e = converged_coloured(p, n, s, key, [0.0; 3], &move |q| f(q).map(|(x, nx)| (x, nx, albedo)));
+                // chroma: each channel over green as the wall's over green times the key's.
+                for c in [0, 2] {
+                    let want = albedo[c] * key[c] / (albedo[1] * key[1]);
+                    assert!((e[c] / e[1] / want - 1.0).abs() < 1e-9, "{name}, key {key:?}: channel {c} over green {} for {want}", e[c] / e[1]);
+                }
+                // energy: channel by channel the albedo's share of the grey's.
+                if key == [1.0; 3] {
+                    for c in 0..3 {
+                        let want = albedo[c] / WALL_ALBEDO[c];
+                        assert!((e[c] / grey_e[c] / want - 1.0).abs() < 1e-9, "{name}: channel {c} {} of the grey's for {want}", e[c] / grey_e[c]);
+                    }
+                }
+                println!("{name} front, key {key:?}: {e:?} (grey {grey_e:?})");
+            }
+        }
+        // the coral's shade is warmer than the grey's, the slate's cooler.
+        let f = facade(s, 20.0, 40.0);
+        let coral = converged_coloured(p, n, s, [1.0; 3], [0.0; 3], &move |q| f(q).map(|(x, nx)| (x, nx, [0.62, 0.36, 0.28])));
+        assert!(coral[0] / coral[2] > grey_e[0] / grey_e[2] * 1.5);
+        // with the stand-in a darker wall sends less, never below nothing.
+        let f = facade(s, 20.0, 40.0);
+        let dark = converged_coloured(p, n, s, [1.0; 3], [0.1; 3], &move |q| f(q).map(|(x, nx)| (x, nx, [0.05; 3])));
+        assert!(dark.iter().all(|v| *v >= 0.0));
+        assert!(luminance(dark) < luminance(converged_at(p, n, s, [1.0; 3], [0.1; 3], facade(s, 20.0, 40.0), REACH_M)));
+    }
+
+    /// Two fronts across the shaded point, a coral one and a grey one: the
+    /// bounce is the sum of each one's alone (the colour comes per texel).
+    #[test]
+    fn each_front_sends_its_own_colour() {
+        let s = to_sun(10.0, std::f64::consts::PI);
+        let p = [0.0, 10.0, 0.0];
+        let n = [1.0, 0.0, 0.0];
+        let coral = [0.62, 0.36, 0.28];
+        // the front at x = 20 split along z: coral for z > 0, grey for z <= 0.
+        let split = move |q: [f64; 3]| facade(s, 20.0, 40.0)(q).map(|(x, nx)| (x, nx, if x[2] > 0.0 { coral } else { WALL_ALBEDO }));
+        let only_coral = move |q: [f64; 3]| facade(s, 20.0, 40.0)(q).filter(|(x, _)| x[2] > 0.0).map(|(x, nx)| (x, nx, coral));
+        let only_grey = move |q: [f64; 3]| facade(s, 20.0, 40.0)(q).filter(|(x, _)| x[2] <= 0.0).map(|(x, nx)| (x, nx, WALL_ALBEDO));
+        let both = converged_coloured(p, n, s, [1.0; 3], [0.0; 3], &split);
+        let (a, b) = (converged_coloured(p, n, s, [1.0; 3], [0.0; 3], &only_coral), converged_coloured(p, n, s, [1.0; 3], [0.0; 3], &only_grey));
+        for c in 0..3 {
+            assert!((both[c] - a[c] - b[c]).abs() < 1e-12 * both[c].max(1.0), "{both:?} vs {a:?} + {b:?}");
+        }
+        assert!(both[0] / both[2] > b[0] / b[2], "the coral half warms it");
+    }
+
+    #[test]
+    fn a_facade_is_its_paint_and_its_panes() {
+        let paint = [0.62, 0.55, 0.42];
+        assert_eq!(facade_albedo(paint, 0.0), paint);
+        assert_eq!(facade_albedo(paint, 1.0), PANE_ALBEDO);
+        // the pane between the room and the blind, about an eighth.
+        for c in 0..3 {
+            assert!(PANE_ALBEDO[c] > ROOM_ALBEDO[c] && PANE_ALBEDO[c] < BLIND_ALBEDO[c]);
+        }
+        assert!((luminance(PANE_ALBEDO) - 0.124).abs() < 0.005, "{PANE_ALBEDO:?}");
+        // a row house's quarter of glass takes a light paint down, a dark one up.
+        let quarter = facade_albedo(paint, 0.25);
+        assert!(luminance(quarter) < luminance(paint) && luminance(quarter) > luminance(PANE_ALBEDO));
+        assert!(luminance(facade_albedo([0.05; 3], 0.25)) > 0.05);
     }
 
     #[test]

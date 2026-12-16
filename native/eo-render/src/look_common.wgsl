@@ -770,3 +770,44 @@ fn zstab_project(
     clip.z = clip.z * (1.0 - back_eps);
     return clip;
 }
+
+// ---- Glass panes: the one pane model (`--pane-grid` routes every glass path through it) ----
+// As glazing is set (rooms.wgsl `--window-glass` notes): a pane within about 1/8 in over 5 ft of
+// its neighbours' plane (~0.13 degree; glazing tolerances, INFERRED), so a facade reflects its
+// street as one picture broken at the joints, not pane-sized pieces at different heights; a sealed
+// unit's pillow bow, 1-3 mm at the centre of a 1.5 m unit (~0.2 degree at its edges, INFERRED from
+// IGU deflection under temperature and barometric change); and a tempered sheet's roller wave,
+// ~0.05 mm over a 300 mm period (~0.06 degree; ASTM C1048 allows more, INFERRED). Radians of slope.
+const GLASS_PANE_TILT: f32 = 0.0022;
+const GLASS_PANE_BOW: f32 = 0.0040;
+const GLASS_WAVE_SLOPE: f32 = 0.0011;
+const GLASS_WAVE_M: f32 = 0.30;
+// sf:PANE_GRID+
+// Bound the combined two-axis slope below a quarter degree, including at the edge midpoint.
+const GLASS_MAX_SLOPE: f32 = 0.0043;
+// sf:end
+
+// four uniform 0..1 numbers for the pane keyed by `key` (its cell, and its building or wall)
+fn glass_pane_hash(key: vec3<f32>) -> vec4<f32> {
+    let h1 = fract(sin(dot(key, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    return vec4<f32>(h1, fract(h1 * 31.7 + 0.13), fract(h1 * 57.3 + 0.71), fract(h1 * 83.9 + 0.29));
+}
+
+// the slope (along the wall, up) of a pane's normal off its wall's plane: its small tilt, its
+// pillow (a sealed unit bulges outward more often than in; the slope grows from its centre to its
+// edges, less along an edge's middle than at its corners' diagonals), and its roller wave (crests
+// along the rollers, horizontal as most sheets are hung). `h` the pane's numbers
+// (`glass_pane_hash`), `q` where in the pane (-1..1), `ly` metres up from its bottom edge;
+// `keep` fades it all to the wall's plane as the pane shrinks under a pixel, `wave_keep` the wave.
+fn glass_pane_slope(h: vec4<f32>, q: vec2<f32>, ly: f32, keep: f32, wave_keep: f32) -> vec2<f32> {
+    let tilt = (h.xy - 0.5) * (2.0 * GLASS_PANE_TILT);
+    let bow = (h.z * 1.3 - 0.3) * GLASS_PANE_BOW;
+    let pillow = vec2<f32>(q.x * (1.0 - 0.45 * q.y * q.y), q.y * (1.0 - 0.45 * q.x * q.x)) * bow;
+    let wave = GLASS_WAVE_SLOPE * sin(6.2831853 * (ly / GLASS_WAVE_M + h.w)) * wave_keep;
+// sf:PANE_GRID+
+    let slope = tilt + pillow + vec2<f32>(0.0, wave);
+    return slope * (keep * GLASS_MAX_SLOPE / max(GLASS_MAX_SLOPE, length(slope)));
+// sf:PANE_GRID-
+    return (tilt + pillow + vec2<f32>(0.0, wave)) * keep;
+// sf:end
+}

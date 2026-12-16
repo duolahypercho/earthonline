@@ -121,6 +121,7 @@ pub mod probe_grid; // the reflection probes on the streets round the camera (li
 pub mod front_daylight; // the playable house's measured garden daylight (`--house-front-daylight`)
 pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: driveways, entry paths, beds, lawns
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
+pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
 pub mod rooms;
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
@@ -144,6 +145,7 @@ pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
 pub mod rt_path_trace; // opt-in multi-bounce path tracer (`--path-trace` / `--realtime-pt`)
 pub mod rt_reflect; // ray-traced reflections (`--rt-reflect`)
 pub mod rt_restir_di; // NVIDIA ReSTIR DI direct local-light resampling (`--restir-di` / `--realtime-pt`)
+pub mod rt_leaf; // (`--rt-shadows`) every drawn crown's alpha-tested leaf cards for the traced sun shadow
 pub mod rt_scene; // the traced scene every ray-traced pass shares (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_shadow; // primary hardware ray-traced sun shadows (`--rt-shadows`)
 pub mod rt_sharc; // NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc` / `--realtime-pt`)
@@ -3482,6 +3484,9 @@ impl Renderer {
             if let (Some(s), Some(pl)) = (&self.rt_scene, p.rt_library()) {
                 s.set_prop_library(pl);
             }
+            if let (Some(s), Some(ll)) = (&self.rt_scene, p.take_rt_leaf_library()) {
+                s.set_leaf_library(&ll);
+            }
             let _ = self.props.set(p);
             self.bind_instance_cc0();
         }
@@ -3510,6 +3515,9 @@ impl Renderer {
             }
             if let (Some(s), Some(pl)) = (&self.rt_scene, p.rt_library()) {
                 s.set_prop_library(pl);
+            }
+            if let (Some(s), Some(ll)) = (&self.rt_scene, p.take_rt_leaf_library()) {
+                s.set_leaf_library(&ll);
             }
             let _ = self.props.set(p);
         }
@@ -5273,9 +5281,12 @@ impl Renderer {
             self.agents.get(),
             ts,
             &mut |enc, chain| self.lit_fog.encode(enc, &self.look, active_depth, chain, lts),
-            &mut |pass| {
+            &mut |pass, all_motion| {
                 if let Some(p) = self.props.get() {
                     p.draw_velocity(pass, &self.look);
+                }
+                if !all_motion {
+                    return;
                 }
                 if !ug.no_sky_portal {
                     self.groundcover.draw_velocity(pass, &self.look);

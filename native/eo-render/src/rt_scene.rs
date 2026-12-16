@@ -303,6 +303,44 @@ pub const DYN_IDX_BASE_W: usize = DYN_VERT_BASE_W + DYN_VERT_CAP * 5; // 6_594_5
 pub const DYN_IDX_CAP: usize = 4_194_304;
 pub const DYN_TOTAL_WORDS: usize = DYN_IDX_BASE_W + DYN_IDX_CAP;
 const _: () = assert!(DYN_VERT_BASE_W % 5 == 0);
+/// (`--rt-shadows`, rt_leaf.rs) The traced shadow's leaf region after the shared pool, in `rt_dyn`
+/// only with `--rt-shadows` (mirrored in `rt_scene.wgsl`; its own tables, so the shared pool's
+/// room for props, vehicles and people is today's):
+/// - `[LEAF_GEO_BASE_W .. LEAF_VERT_BASE_W)`: `LEAF_GEO_CAP` part descriptors
+///   `[v_rel, i_rel, RT_DYN_PART_LEAF_CARDS, mask descriptor]`
+/// - `[LEAF_VERT_BASE_W .. LEAF_IDX_BASE_W)`: `LEAF_VERT_CAP` 16-byte card vertices (`rt_leaf::LeafVertex`)
+/// - `[LEAF_IDX_BASE_W .. LEAF_MASK_BASE_W)`: `LEAF_IDX_CAP` u32 indices
+/// - `[LEAF_MASK_BASE_W .. LEAF_TOTAL_WORDS)`: a `LEAF_MASK_HEADER_W`-word header (word 0 the
+///   cascades' alpha cutoff, f32) and the alpha masks, 4 texels a word
+///
+/// Sized from the play look's props library with the park (2026-12-13: 152 crowns, 1.20 M card
+/// vertices, 2.14 M indices, 13 masks in 0.75 M words), about 85 MB in all with the pool.
+pub const LEAF_GEO_BASE_W: usize = DYN_TOTAL_WORDS;
+pub const LEAF_GEO_CAP: usize = 1024;
+pub const LEAF_VERT_WORDS: usize = 4;
+pub const LEAF_VERT_BASE_W: usize = LEAF_GEO_BASE_W + LEAF_GEO_CAP * DYN_GEO_WORDS;
+pub const LEAF_VERT_CAP: usize = 1_572_864;
+pub const LEAF_IDX_BASE_W: usize = LEAF_VERT_BASE_W + LEAF_VERT_CAP * LEAF_VERT_WORDS;
+pub const LEAF_IDX_CAP: usize = 3_145_728;
+pub const LEAF_MASK_BASE_W: usize = LEAF_IDX_BASE_W + LEAF_IDX_CAP;
+pub const LEAF_MASK_HEADER_W: usize = 4;
+pub const LEAF_MASK_CAP: usize = 1_048_576;
+pub const LEAF_TOTAL_WORDS: usize = LEAF_MASK_BASE_W + LEAF_MASK_CAP;
+const _: () = assert!(LEAF_VERT_BASE_W % LEAF_VERT_WORDS == 0);
+const _: () = assert!(LEAF_TOTAL_WORDS * 4 <= 128 << 20, "rt_dyn stays within the default 128 MiB storage binding");
+/// A card part's mask descriptor (geometry word 3): the mask's side as a power of two in the top
+/// 5 bits, its first word (from `LEAF_MASK_BASE_W`) below; `rt_leaf::MASK_OPAQUE` none.
+pub const LEAF_MASK_RES_SHIFT: u32 = 27;
+const _: () = assert!(LEAF_MASK_CAP <= 1 << LEAF_MASK_RES_SHIFT);
+/// (`--rt-shadows`) The instance masks: every instance but a leaf card twin is `0xff`; the card
+/// twins are `RT_MASK_LEAF_CARDS`, which only the primary sun shadow's query includes. Every
+/// other query asks for `RT_MASK_SCENE`.
+pub const RT_MASK_SCENE: u32 = 0x7f;
+pub const RT_MASK_LEAF_CARDS: u32 = 0x80;
+/// A card twin's `custom_data`: `RT_DYN_BIT | RT_LEAF_BIT | geo_base` (its model's first part
+/// descriptor in the leaf region's table).
+pub const RT_LEAF_BIT: u32 = 1 << 22;
+const _: () = assert!(LEAF_GEO_CAP as u32 <= RT_LEAF_BIT);
 
 /// Dynamic instance kind tags stored in `RtDynInstGpu::kind`.
 pub const RT_DYN_KIND_PROP: u32 = 1;
@@ -327,6 +365,11 @@ pub const fn person_rt_model_id(model: u32, pose: u32) -> u32 {
 pub const RT_DYN_PART_OPAQUE: u32 = 0;
 pub const RT_DYN_PART_GLASS: u32 = 1;
 pub const RT_DYN_PART_FOLIAGE: u32 = 2;
+/// (`--rt-shadows`) a leaf card twin's part (rt_leaf.rs): alpha-tested by the primary shadow ray.
+pub const RT_DYN_PART_LEAF_CARDS: u32 = 3;
+/// (`--rt-shadows`) `RtDynInstGpu::meta[3]` bit: the instance has a leaf card twin, so the shadow
+/// ray skips its crown stand-in and takes its foliage-tagged wood as wood.
+pub const RT_DYN_INST_HAS_CARDS: u32 = 1;
 
 /// Per-vertex tag stored in `Vertex::color[3]` inside `rt_dyn` (mirrors `rt_scene.wgsl`).
 pub const RT_DYN_VTAG_OPAQUE: u8 = 0;
@@ -721,6 +764,42 @@ struct DynModelEntry {
     blas: Option<wgpu::Blas>,
 }
 
+/// (`--rt-shadows`) A drawn model's leaf card twin in the leaf region (rt_leaf.rs).
+struct LeafModelEntry {
+    geo_base: u32,
+    /// (first_vertex in 16-byte vertices from the buffer's start, vertex_count, first_index_abs, index_count, always opaque)
+    parts: Vec<(u32, u32, u32, u32, bool)>,
+    triangles: u64,
+    blas: Option<wgpu::Blas>,
+}
+
+/// (`--rt-shadows`) The leaf region's state (None without `--rt-shadows`: no region, no twins).
+#[derive(Default)]
+struct LeafState {
+    picks: HashMap<u32, crate::rt_leaf::RtLeafPick>,
+    /// Mesh per prop at the last acceleration structure build.
+    selected: Vec<Option<u32>>,
+    models: HashMap<u32, LeafModelEntry>,
+    geo_next: u32,
+    vert_next: u32,
+    idx_next: u32,
+    /// Next free mask word (from `LEAF_MASK_BASE_W`, after the header).
+    mask_next: u32,
+    /// Card twins in the last TLAS build (after the dynamic instances).
+    placed: usize,
+}
+
+impl LeafState {
+    fn select_mesh(&self, p: &RtPropInstance, eye: Vec3) -> Option<u32> {
+        let pick = self.picks.get(&p.model)?;
+        let [x, y, z] = pick.center;
+        let m = prop_transform_3x4(p.pos, p.yaw, p.scale);
+        let center = Vec3::from_array([0, 4, 8].map(|i| m[i] * x + m[i + 1] * y + m[i + 2] * z + m[i + 3]));
+        let radius = pick.radius * Vec3::from_array(p.scale).abs().max_element();
+        Some(pick.mesh_at((eye.distance(center) - radius).max(0.0)))
+    }
+}
+
 /// The scene's tunables.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RtSceneConfig {
@@ -832,6 +911,14 @@ pub struct RtSceneStats {
     pub street_instances: usize,
     pub street_triangles: u64,
     pub street_far_instances: usize,
+    /// (`--rt-shadows`, rt_leaf.rs) the leaf card twins: models uploaded and dropped (region
+    /// full), the region's vertices, indices and mask words used, and twins in the last TLAS.
+    pub leaf_models: usize,
+    pub leaf_dropped_models: u64,
+    pub leaf_verts_used: u32,
+    pub leaf_indices_used: u32,
+    pub leaf_mask_words: u32,
+    pub leaf_instances: usize,
 }
 
 impl RtSceneStats {
@@ -847,6 +934,9 @@ impl RtSceneStats {
             "dyn_geos_used": self.dyn_geos_used, "dyn_dropped_models": self.dyn_dropped_models,
             "street_instances": self.street_instances, "street_triangles": self.street_triangles,
             "street_far_instances": self.street_far_instances,
+            "leaf_models": self.leaf_models, "leaf_dropped_models": self.leaf_dropped_models,
+            "leaf_verts_used": self.leaf_verts_used, "leaf_indices_used": self.leaf_indices_used,
+            "leaf_mask_words": self.leaf_mask_words, "leaf_instances": self.leaf_instances,
         })
     }
 }
@@ -953,6 +1043,8 @@ struct SceneState {
     dyn_geo_next: u32,
     dyn_vert_next: u32,
     dyn_idx_next: u32,
+    /// (`--rt-shadows`) the leaf card twins (rt_leaf.rs); None without the region.
+    leaf: Option<LeafState>,
     /// Latest nearby prop, vehicle & pedestrian snapshots synced from CPU.
     props: Vec<RtPropInstance>,
     agents: Vec<RtAgentInstance>,
@@ -1508,7 +1600,9 @@ impl RtScene {
         let layers = init.kit_layers.max(1);
         let grey: Vec<[f32; 4]> = vec![[0.5, 0.5, 0.5, 1.0]; layers as usize];
         let layer_mean_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-layer-means"), contents: bytemuck::cast_slice(&grey), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST });
-        let dyn_buf_bytes = DYN_TOTAL_WORDS as u64 * 4;
+        // (`--rt-shadows`, rt_leaf.rs) the leaf region after the shared pool, with the pass only.
+        let leaf_on = crate::rt_leaf::enabled();
+        let dyn_buf_bytes = if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
         let dyn_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt-dyn-pool"),
             size: dyn_buf_bytes,
@@ -1720,6 +1814,7 @@ impl RtScene {
                 dyn_geo_next: 0,
                 dyn_vert_next: 0,
                 dyn_idx_next: 0,
+                leaf: leaf_on.then(|| LeafState { mask_next: LEAF_MASK_HEADER_W as u32, ..Default::default() }),
                 props: vec![],
                 agents: vec![],
                 people: vec![],
@@ -2002,6 +2097,98 @@ impl RtScene {
     /// Upload cooked pre-skinned pedestrian models (`model_id = person_rt_model_id(agent_model, pose)`) into the dynamic RT pool.
     pub fn set_person_library(&self, lib: RtDynLibrary) {
         self.register_dyn_library(RT_DYN_KIND_PERSON, lib);
+    }
+
+    /// (`--rt-shadows`, rt_leaf.rs) Upload every drawn crown's leaf card twin into the leaf region:
+    /// the cascades' alpha cutoff, the alpha masks, then each model's vertices, indices and part
+    /// descriptors (a model that does not fit is dropped, with a warning). Ignored without the
+    /// region (no `--rt-shadows`).
+    pub fn set_leaf_library(&self, lib: &crate::rt_leaf::RtLeafLibrary) {
+        let mut guard = self.state.lock().unwrap();
+        let st: &mut SceneState = &mut guard;
+        let Some(leaf) = st.leaf.as_mut() else { return };
+        let started = std::time::Instant::now();
+        leaf.picks.extend(lib.picks.iter().map(|p| (p.model_id, *p)));
+        let mask_byte = |w: u32| (LEAF_MASK_BASE_W as u64 + w as u64) * 4;
+        self.queue.write_buffer(&self.dyn_buf, mask_byte(0), bytemuck::cast_slice(&[lib.alpha_test.to_bits(), 0, 0, 0]));
+        // the masks: 4 texels a word, little-endian bytes in row order
+        let mut mask_desc: Vec<u32> = Vec::with_capacity(lib.masks.len());
+        for m in &lib.masks {
+            let words = m.alpha.len().div_ceil(4) as u32;
+            if !m.res.is_power_of_two() || m.alpha.len() != (m.res * m.res) as usize || (leaf.mask_next + words) as usize > LEAF_MASK_CAP {
+                mask_desc.push(crate::rt_leaf::MASK_OPAQUE);
+                continue;
+            }
+            let mut packed = vec![0u32; words as usize];
+            for (i, a) in m.alpha.iter().enumerate() {
+                packed[i / 4] |= (*a as u32) << ((i % 4) * 8);
+            }
+            self.queue.write_buffer(&self.dyn_buf, mask_byte(leaf.mask_next), bytemuck::cast_slice(&packed));
+            mask_desc.push((m.res.trailing_zeros() << LEAF_MASK_RES_SHIFT) | leaf.mask_next);
+            leaf.mask_next += words;
+        }
+        let mut dropped = 0u64;
+        for m in &lib.models {
+            if leaf.models.contains_key(&m.mesh) || m.vertices.is_empty() {
+                continue;
+            }
+            let parts: Vec<&crate::rt_leaf::RtLeafPart> = m.parts.iter().filter(|p| p.indices.len() >= 3).collect();
+            // An unavailable cutout must leave the existing proxy in place.
+            if parts.iter().any(|p| p.mask != crate::rt_leaf::MASK_OPAQUE
+                && mask_desc.get(p.mask as usize).is_none_or(|&d| d == crate::rt_leaf::MASK_OPAQUE)) {
+                dropped += 1;
+                continue;
+            }
+            let nv = m.vertices.len() as u32;
+            let ni: u32 = parts.iter().map(|p| (p.indices.len() / 3 * 3) as u32).sum();
+            let ng = parts.len() as u32;
+            if ng == 0 {
+                continue;
+            }
+            if (leaf.geo_next + ng) as usize > LEAF_GEO_CAP || (leaf.vert_next + nv) as usize > LEAF_VERT_CAP || (leaf.idx_next + ni) as usize > LEAF_IDX_CAP {
+                dropped += 1;
+                continue;
+            }
+            let v_rel = leaf.vert_next;
+            let v_first = (LEAF_VERT_BASE_W / LEAF_VERT_WORDS) as u32 + v_rel;
+            self.queue.write_buffer(&self.dyn_buf, (LEAF_VERT_BASE_W as u64 + v_rel as u64 * LEAF_VERT_WORDS as u64) * 4, bytemuck::cast_slice(&m.vertices));
+            let g_base = leaf.geo_next;
+            let mut geo_words: Vec<[u32; 4]> = Vec::with_capacity(parts.len());
+            let mut metas = Vec::with_capacity(parts.len());
+            let mut cursor = leaf.idx_next;
+            let mut tris = 0u64;
+            for p in parts {
+                let count = (p.indices.len() / 3 * 3) as u32;
+                let i_abs = LEAF_IDX_BASE_W as u32 + cursor;
+                self.queue.write_buffer(&self.dyn_buf, i_abs as u64 * 4, bytemuck::cast_slice(&p.indices[..count as usize]));
+                let desc = if p.mask == crate::rt_leaf::MASK_OPAQUE { crate::rt_leaf::MASK_OPAQUE } else { mask_desc.get(p.mask as usize).copied().unwrap_or(crate::rt_leaf::MASK_OPAQUE) };
+                geo_words.push([v_rel, cursor, RT_DYN_PART_LEAF_CARDS, desc]);
+                metas.push((v_first, nv, i_abs, count, desc == crate::rt_leaf::MASK_OPAQUE));
+                cursor += count;
+                tris += (count / 3) as u64;
+            }
+            self.queue.write_buffer(&self.dyn_buf, (LEAF_GEO_BASE_W as u64 + g_base as u64 * DYN_GEO_WORDS as u64) * 4, bytemuck::cast_slice(&geo_words));
+            leaf.vert_next += nv;
+            leaf.idx_next = cursor;
+            leaf.geo_next += ng;
+            leaf.models.insert(m.mesh, LeafModelEntry { geo_base: g_base, parts: metas, triangles: tris, blas: None });
+        }
+        st.stats.leaf_dropped_models += dropped;
+        st.stats.leaf_models = leaf.models.len();
+        st.stats.leaf_verts_used = leaf.vert_next;
+        st.stats.leaf_indices_used = leaf.idx_next;
+        st.stats.leaf_mask_words = leaf.mask_next;
+        eprintln!(
+            "rt-scene: leaf cards: {} models ({dropped} dropped, region full), {} masks; used geo={}/{LEAF_GEO_CAP}, verts={}/{LEAF_VERT_CAP}, idx={}/{LEAF_IDX_CAP}, mask words={}/{LEAF_MASK_CAP} ({:.0} ms)",
+            leaf.models.len(),
+            lib.masks.len(),
+            leaf.geo_next,
+            leaf.vert_next,
+            leaf.idx_next,
+            leaf.mask_next,
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        st.dyn_dirty = true;
     }
 
     /// Configure minimum frames between dynamic-only TLAS rebuilds (`1` when `--rt-shadows` is active so shadows stay locked to wheels & feet; default `DYN_TLAS_MIN_GAP`).
@@ -2343,7 +2530,7 @@ impl RtScene {
     /// Whether a TLAS with instances is built (no pass traces before).
     pub fn live(&self) -> bool {
         let st = self.state.lock().unwrap();
-        st.tlas_live && (!st.instances.is_empty() || st.dyn_count > 0)
+        st.tlas_live && (!st.instances.is_empty() || st.dyn_count > 0 || st.leaf.as_ref().is_some_and(|l| l.placed > 0))
     }
 
     /// The frame's scene round `eye` (once a frame, before the first pass that
@@ -2461,6 +2648,41 @@ impl RtScene {
                 break;
             }
         }
+        // 2a'. (`--rt-shadows`, rt_leaf.rs) the leaf card twins' BLASes (built once, shared): the
+        // cards non-opaque (the primary shadow ray tests each candidate's texel), a crown's wood
+        // traced whole opaque.
+        let mut new_leaf_blas: Vec<(u32, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
+        if let Some(leaf) = &st.leaf {
+            let mut to_build: Vec<u32> = leaf.models.iter().filter(|(_, m)| m.blas.is_none()).map(|(&k, _)| k).collect();
+            to_build.sort_unstable();
+            for id in to_build {
+                if budget == 0 {
+                    break;
+                }
+                let m = &leaf.models[&id];
+                if m.triangles > budget && built_now > 0 {
+                    break;
+                }
+                budget = budget.saturating_sub(m.triangles);
+                built_now += m.triangles;
+                let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = m
+                    .parts
+                    .iter()
+                    .map(|&(_, vc, _, ic, opaque)| wgpu::BlasTriangleGeometrySizeDescriptor {
+                        vertex_format: wgpu::VertexFormat::Float32x3,
+                        vertex_count: vc,
+                        index_format: Some(wgpu::IndexFormat::Uint32),
+                        index_count: Some(ic),
+                        flags: if opaque { wgpu::AccelerationStructureGeometryFlags::OPAQUE } else { wgpu::AccelerationStructureGeometryFlags::empty() },
+                    })
+                    .collect();
+                let blas = self.device.create_blas(
+                    &wgpu::CreateBlasDescriptor { label: Some("rt-leaf-blas"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                    wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
+                );
+                new_leaf_blas.push((id, blas, sizes));
+            }
+        }
         // 2b. static builds: the nearest unbuilt first, within the remaining budget (one larger alone).
         let mut new_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
         for (_, k) in &want {
@@ -2560,6 +2782,30 @@ impl RtScene {
                 ),
             });
         }
+        if let Some(leaf) = &st.leaf {
+            for (id, blas, sizes) in &new_leaf_blas {
+                let m = &leaf.models[id];
+                entries.push(wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(
+                        m.parts
+                            .iter()
+                            .zip(sizes)
+                            .map(|(&(v_first, _, i_abs, _, _), s)| wgpu::BlasTriangleGeometry {
+                                size: s,
+                                vertex_buffer: &self.dyn_buf,
+                                first_vertex: v_first,
+                                vertex_stride: (LEAF_VERT_WORDS * 4) as u64,
+                                index_buffer: Some(&self.dyn_buf),
+                                first_index: Some(i_abs),
+                                transform_buffer: None,
+                                transform_buffer_offset: None,
+                            })
+                            .collect(),
+                    ),
+                });
+            }
+        }
         let n_builds = entries.len();
         // 4. static instances: what is wanted and built (or built this frame), suppressing superseded stand-ins.
         let built_keys: HashSet<RtKey> = new_blas.iter().zip(&tables).filter(|(_, t)| t.is_some()).map(|((k, _, _), _)| *k).collect();
@@ -2597,20 +2843,43 @@ impl RtScene {
         //    1472 sin/cos + quaternion matrix builds on throttled non-rebuild frames).
         let static_changed = inst != st.instances || n_builds > 0 || !st.tlas_live;
         let dyn_due = force_dyn || st.frame_seq.saturating_sub(st.last_tlas_frame) >= st.dyn_tlas_min_gap;
-        let rebuild = static_changed || (st.dyn_dirty && dyn_due);
+        // An eye can cross a shadow LOD boundary while the prop list stays identical.
+        let leaf_changed = !static_changed && !st.dyn_dirty && dyn_due && st.leaf.as_ref().is_some_and(|leaf| {
+            leaf.selected.len() != st.props.len() || st.props.iter().zip(&leaf.selected).any(|(p, &id)| leaf.select_mesh(p, eye) != id)
+        });
+        let rebuild = static_changed || (st.dyn_dirty && dyn_due) || leaf_changed;
         let mut placed: Vec<DynPlaced> = Vec::new();
+        // (`--rt-shadows`) leaf card twins: (model, transform, the placed prop it rides with)
+        let mut twins: Vec<(u32, [f32; 12], Option<usize>)> = Vec::new();
         if rebuild {
+            if let Some(leaf) = st.leaf.as_mut() {
+                leaf.selected.clear();
+                for p in &st.props {
+                    let mesh = leaf.select_mesh(p, eye);
+                    leaf.selected.push(mesh);
+                }
+            }
             let new_dyn_set: HashSet<(u32, u32)> = new_dyn_blas.iter().map(|(mk, _, _)| *mk).collect();
             let dyn_ready = |mk: (u32, u32)| st.dyn_models.get(&mk).is_some_and(|m| m.blas.is_some()) || new_dyn_set.contains(&mk);
+            let new_leaf_set: HashSet<u32> = new_leaf_blas.iter().map(|(id, _, _)| *id).collect();
+            let leaf_ready = |id: u32| st.leaf.as_ref().is_some_and(|l| l.models.get(&id).is_some_and(|m| m.blas.is_some()) || new_leaf_set.contains(&id));
             let dyn_cap = DYN_INST_CAP.min((MAX_INSTANCES as usize).saturating_sub(inst.len()));
             placed.reserve(dyn_cap.min(st.props.len() + st.agents.len() + st.people.len()));
-            for p in &st.props {
+            for (i, p) in st.props.iter().enumerate() {
                 if placed.len() >= dyn_cap {
                     break;
                 }
                 let mk = (RT_DYN_KIND_PROP, p.model);
+                let twin = st.leaf.as_ref().and_then(|l| l.selected[i]).filter(|&mesh| leaf_ready(mesh));
                 if !dyn_ready(mk) {
+                    // a crown traced whole for the shadow (rt_leaf.rs `Twin::Whole`)
+                    if let Some(mesh) = twin {
+                        twins.push((mesh, prop_transform_3x4(p.pos, p.yaw, p.scale), None));
+                    }
                     continue;
+                }
+                if let Some(mesh) = twin {
+                    twins.push((mesh, prop_transform_3x4(p.pos, p.yaw, p.scale), Some(placed.len())));
                 }
                 let smax = p.scale[0].abs().max(p.scale[1].abs()).max(p.scale[2].abs());
                 placed.push(DynPlaced {
@@ -2670,8 +2939,16 @@ impl RtScene {
                     scale_max: pe.scale.abs(),
                 });
             }
+            // the twins go last, nearest first, in what the TLAS has left
+            twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len()));
         }
-        let total_inst = inst.len() + placed.len();
+        let mut has_cards = if twins.is_empty() { Vec::new() } else { vec![false; placed.len()] };
+        for &(_, _, at) in &twins {
+            if let Some(i) = at {
+                has_cards[i] = true;
+            }
+        }
+        let total_inst = inst.len() + placed.len() + twins.len();
         if rebuild && total_inst > 0 {
             let mut tlas = self.tlas.lock().unwrap();
             let table_of: HashMap<RtKey, u32> = new_blas.iter().zip(&tables).filter_map(|((k, _, _), t)| t.map(|t| (*k, t.0))).collect();
@@ -2690,7 +2967,13 @@ impl RtScene {
                     None => st.dyn_models[&mk].blas.as_ref().unwrap(),
                 }
             };
-            let old_total = st.instances.len() + st.dyn_count;
+            let leaf_blas_of = |id: u32| -> &wgpu::Blas {
+                match new_leaf_blas.iter().find(|(k, _, _)| *k == id) {
+                    Some((_, b, _)) => b,
+                    None => st.leaf.as_ref().unwrap().models[&id].blas.as_ref().unwrap(),
+                }
+            };
+            let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed);
             for (i, k) in inst.iter().enumerate() {
                 let (b, at) = blas_of(k);
                 tlas[i] = Some(wgpu::TlasInstance::new(b, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], at, 0xff));
@@ -2701,13 +2984,19 @@ impl RtScene {
                     let dm = &st.dyn_models[&p.model_key];
                     gpu_insts.push(RtDynInstGpu {
                         color_flags: p.color_flags,
-                        meta: [dm.geo_base, p.model_key.0, p.extra_flags, 0],
+                        meta: [dm.geo_base, p.model_key.0, p.extra_flags, if has_cards.get(di).copied().unwrap_or(false) { RT_DYN_INST_HAS_CARDS } else { 0 }],
                         pos_radius: [p.pos[0], p.pos[1], p.pos[2], dm.radius * p.scale_max],
                     });
                     let b = dyn_blas_of(p.model_key);
                     tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), 0xff));
                 }
                 self.queue.write_buffer(&self.dyn_buf, 0, bytemuck::cast_slice(&gpu_insts));
+            }
+            if let Some(leaf) = &st.leaf {
+                for (ti, &(id, transform, _)) in twins.iter().enumerate() {
+                    let custom = RT_DYN_BIT | RT_LEAF_BIT | leaf.models[&id].geo_base;
+                    tlas[inst.len() + placed.len() + ti] = Some(wgpu::TlasInstance::new(leaf_blas_of(id), transform, custom, RT_MASK_LEAF_CARDS as u8));
+                }
             }
             for i in total_inst..old_total.max(total_inst) {
                 tlas[i] = None;
@@ -2740,14 +3029,32 @@ impl RtScene {
                 m.blas = Some(blas);
             }
         }
+        if let Some(leaf) = st.leaf.as_mut() {
+            for (id, blas, _) in new_leaf_blas {
+                if let Some(m) = leaf.models.get_mut(&id) {
+                    st.stats.blas_builds += 1;
+                    st.stats.built_triangles += m.triangles;
+                    m.blas = Some(blas);
+                }
+            }
+        }
         st.stats.most_triangles_a_frame = st.stats.most_triangles_a_frame.max(built_now);
         if rebuild && total_inst > 0 {
             st.tlas_live = true;
             st.dyn_dirty = false;
             st.last_tlas_frame = st.frame_seq;
             let dyn_tris: u64 = placed.iter().map(|p| st.dyn_models[&p.model_key].triangles).sum();
+            let leaf_tris: u64 = st.leaf.as_ref().map_or(0, |l| twins.iter().map(|t| l.models[&t.0].triangles).sum());
+            if let Some(leaf) = st.leaf.as_mut() {
+                leaf.placed = twins.len();
+                st.stats.leaf_models = leaf.models.len();
+                st.stats.leaf_verts_used = leaf.vert_next;
+                st.stats.leaf_indices_used = leaf.idx_next;
+                st.stats.leaf_mask_words = leaf.mask_next;
+                st.stats.leaf_instances = twins.len();
+            }
             st.stats.instances = total_inst;
-            st.stats.instance_triangles = inst.iter().map(|k| st.entries[k].triangles).sum::<u64>() + dyn_tris;
+            st.stats.instance_triangles = inst.iter().map(|k| st.entries[k].triangles).sum::<u64>() + dyn_tris + leaf_tris;
             st.stats.street_instances = inst.iter().filter(|k| matches!(k, RtKey::Street(_))).count();
             st.stats.street_triangles = inst.iter().filter(|k| matches!(k, RtKey::Street(_))).map(|k| st.entries[k].triangles).sum();
             st.stats.street_far_instances = inst.iter().filter(|k| matches!(k, RtKey::StreetFar(_))).count();
@@ -2770,7 +3077,8 @@ impl RtScene {
             })
             .count();
         let unbuilt_dyn = st.dyn_models.values().filter(|m| m.blas.is_none()).count();
-        unbuilt_static + unbuilt_dyn
+        let unbuilt_leaf = st.leaf.as_ref().map_or(0, |l| l.models.values().filter(|m| m.blas.is_none()).count());
+        unbuilt_static + unbuilt_dyn + unbuilt_leaf
     }
 }
 
@@ -3036,6 +3344,21 @@ mod tests {
     }
 
     #[test]
+    fn leaf_mesh_tracks_distance_to_the_transformed_crown() {
+        let mut leaves = LeafState::default();
+        leaves.picks.insert(9, crate::rt_leaf::RtLeafPick {
+            model_id: 9, near: 42, far: 17, close: 3, close_m: 1.0, level1_m: 50.0,
+            center: [0.0, 4.0, 0.0], radius: 2.0,
+        });
+        let prop = RtPropInstance { pos: [3.0, 0.0, 0.0], yaw: 0.0, scale: [2.0; 3], model: 9, variant: 0, color: [1.0; 3] };
+        let choose = |z| leaves.select_mesh(&prop, Vec3::new(3.0, 8.0, z));
+        assert_eq!(choose(4.5), Some(3));
+        assert_eq!(choose(5.0), Some(42));
+        assert_eq!(choose(14.0), Some(42));
+        assert_eq!(choose(14.1), Some(17));
+    }
+
+    #[test]
     fn rt_scene_wgsl_constants_and_naga_validate_across_permutations() {
         assert!(SCENE_WGSL.contains("r.flags = m_hit.flags & 0x00ffffffu;"), "static material high bits (landmarks F_WET_GROUND/F_LANDMARK/F_LM_FLOOD) must be masked off before ORing RT_HF_*");
         assert!(SCENE_WGSL.contains(&format!("const RT_DYN_BIT: u32 = {RT_DYN_BIT}u;")));
@@ -3048,6 +3371,25 @@ mod tests {
         assert!(SCENE_WGSL.contains(&format!("const RT_DYN_VTAG_PERSON: u32 = {RT_DYN_VTAG_PERSON}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_VEH_PARKED: u32 = {RT_VEH_PARKED}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_VEH_HEADLAMPS: u32 = {RT_VEH_HEADLAMPS}u;")));
+        // (`--rt-shadows`, rt_leaf.rs) the leaf card twins
+        assert!(SCENE_WGSL.contains(&format!("const RT_MASK_SCENE: u32 = {RT_MASK_SCENE}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_MASK_LEAF_CARDS: u32 = {RT_MASK_LEAF_CARDS}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_BIT: u32 = {RT_LEAF_BIT}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_DYN_PART_LEAF_CARDS: u32 = {RT_DYN_PART_LEAF_CARDS}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_DYN_INST_HAS_CARDS: u32 = {RT_DYN_INST_HAS_CARDS}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_GEO_BASE_W: u32 = {LEAF_GEO_BASE_W}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_VERT_BASE_W: u32 = {LEAF_VERT_BASE_W}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_IDX_BASE_W: u32 = {LEAF_IDX_BASE_W}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_BASE_W: u32 = {LEAF_MASK_BASE_W}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_RES_SHIFT: u32 = {LEAF_MASK_RES_SHIFT}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_OPAQUE: u32 = {}u;", crate::rt_leaf::MASK_OPAQUE)));
+        // every query but the primary sun shadow's leaves the card twins out
+        for src in [SCENE_WGSL.as_str(), crate::wgsl!("rt_contact.wgsl")] {
+            for line in src.lines().filter(|l| l.contains("rayQueryInitialize(")) {
+                assert!(line.contains("RT_MASK_SCENE"), "a query without the scene mask: {line}");
+            }
+        }
+        assert_eq!(SCENE_WGSL.lines().filter(|l| l.contains("rayQueryInitialize(") && l.contains("RT_MASK_LEAF_CARDS")).count(), 1, "only rt_sun_visibility_primary meets the cards");
         assert!(SCENE_WGSL.contains(&format!("const RT_LM_SURFACE_SHIFT: u32 = {}u;", crate::landmarks::SURFACE_SHIFT)));
         assert!(SCENE_WGSL.contains(&format!("const RT_LM_SURFACE_HIGH_SHIFT: u32 = {}u;", crate::landmarks::SURFACE_HIGH_SHIFT)));
         assert!(SCENE_WGSL.contains(&format!("const RT_LM_PRECAST: u32 = {}u;", crate::landmarks::SURFACE_PRECAST)));
@@ -3077,6 +3419,8 @@ mod tests {
         let perms = [
             crate::look::ShaderFeatures::NONE,
             crate::look::ShaderFeatures::ALL,
+            crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, source_lighting: true, ..crate::look::ShaderFeatures::ALL },
             crate::look::ShaderFeatures { rt_reflect: true, rt_refine: true, ..crate::look::ShaderFeatures::NONE },
             crate::look::ShaderFeatures { rt_reflect: true, surface_lighting: true, ..crate::look::ShaderFeatures::NONE },
             crate::look::ShaderFeatures { rt_reflect: true, photoreal: true, ..crate::look::ShaderFeatures::NONE },

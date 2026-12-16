@@ -859,9 +859,9 @@ impl FarTrees {
     }
 
     /// (`--tree-impostors`, far_shadow.rs) The tagged trees as the far sun map's casters.
-    pub fn encode_far_shadow(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'_>, views: &wgpu::Buffer, view_size: u64, offset: u32) {
+    pub fn encode_far_shadow(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'_>, views: &wgpu::Buffer, view_size: u64, offset: u32, albedo: bool) {
         if let Some(t) = &self.impostors {
-            t.encode_far_shadow(device, pass, views, view_size, offset, &self.buf, self.count());
+            t.encode_far_shadow(device, pass, views, view_size, offset, &self.buf, self.count(), albedo);
         }
     }
 

@@ -1282,22 +1282,57 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                     alb = alb * (1.0 + bay_tone + 0.14 * in_pil - 0.22 * pil_edge);
                     micro_ao = micro_ao * (1.0 - 0.34 * pil_edge);
                     micro_tn.x = micro_tn.x + select(1.0, -1.0, bay_u < 0.5) * pil_edge * 0.48;
-                    // Bold 2.2 m horizontal rustication / concrete pour-lift shadow bands
                     let lift_f = fract(drop_y / 2.2);
                     let d_lift = min(lift_f, 1.0 - lift_f) * 2.2;
-                    let rust = (1.0 - smoothstep(0.03, 0.11 + fw * 0.4, d_lift)) * keep_m;
-                    alb = alb * (1.0 - 0.26 * rust);
-                    micro_ao = micro_ao * (1.0 - 0.36 * rust);
-                    micro_tn.y = micro_tn.y + select(-1.0, 1.0, lift_f < 0.5) * rust * 0.38;
-                    // Recessed dark basement garage / vent louver bays on tall hillside skirts (`drop_y > 1.6 m`)
-                    let b_open = step(0.35, st_hash(vec2<f32>(bay_cell * 1.7 + 3.1, floor(seed * 41.0))));
-                    let in_open_u = smoothstep(0.22, 0.26, bay_u) * (1.0 - smoothstep(0.74, 0.78, bay_u));
-                    let open_v = fract((drop_y - 0.8) / 3.4);
-                    let in_open_v = step(1.4, drop_y) * smoothstep(0.18, 0.24, open_v) * (1.0 - smoothstep(0.78, 0.84, open_v));
-                    let recess = in_open_u * in_open_v * b_open * keep_m;
-                    alb = mix(alb, alb * 0.38, recess * 0.80);
-                    micro_ao = micro_ao * (1.0 - 0.52 * recess);
-                    micro_rough = mix(micro_rough, 0.96, recess);
+                    if (CC0_SKIRT_PANELS) {
+                        // (`--skirt-panels`) The bays as the open references show them (Russian Hill
+                        // Vallejo crest City retaining walls; SF base storeys): no dark openings. A pour
+                        // lift every 2.2 m is a thin construction joint, not a broad band.
+                        let joint = (1.0 - smoothstep(0.008, 0.020, d_lift)) * keep_j;
+                        alb = alb * (1.0 - 0.10 * joint);
+                        micro_ao = micro_ao * (1.0 - 0.12 * joint);
+                        micro_tn.y = micro_tn.y + select(-1.0, 1.0, lift_f < 0.5) * joint * 0.30;
+                        // Each bay a flat panel cast ~3 cm in, framed 0.30 m from its pilasters and its
+                        // top 0.60 m under the floor (below the water table), running down to the
+                        // sidewalk (no bottom edge: no ground estimate to follow); only on a skirt tall
+                        // enough somewhere (1.6 m from its floor to its foot) to frame one.
+                        let pan_side = d_pil - (pil_w + 0.30);
+                        let pan_top = drop_y - 0.60;
+                        let e = min(pan_side, pan_top);
+                        let tall = smoothstep(1.55, 1.65, kit_base_y - ob.min.y);
+                        let soft = 0.004 + fw * 0.5;
+                        let in_pan = smoothstep(-soft, soft, e) * tall;
+                        // The panel face: the wall's own concrete, a shade lighter (the formed face).
+                        alb = alb * (1.0 + 0.04 * in_pan * keep_m);
+                        // Its reveal: a strip inside the edge facing into the panel, read from the normal
+                        // (lit or shaded by the sun, not painted dark), with the inner corner's occlusion;
+                        // full strength across the strip (soft only at its two sides). 4 cm from about 8 m
+                        // out, so the frame reads over the formwork's 0.5 m joints; narrower nearer (1 cm
+                        // at arm's length), where a wide normal-only bevel would read as a painted band.
+                        let rev_w = clamp(fw * 5.0, 0.01, 0.04);
+                        let rev = smoothstep(-soft, soft, e) * (1.0 - smoothstep(rev_w - soft, rev_w + soft, e)) * tall * keep_j;
+                        var rev_dir = vec2<f32>(0.0, -1.0);
+                        if (e == pan_side) {
+                            rev_dir = vec2<f32>(select(-1.0, 1.0, bay_u < 0.5), 0.0);
+                        }
+                        micro_tn = micro_tn + rev_dir * rev * 0.70;
+                        micro_ao = micro_ao * (1.0 - 0.25 * rev);
+                    } else {
+                        // Bold 2.2 m horizontal rustication / concrete pour-lift shadow bands
+                        let rust = (1.0 - smoothstep(0.03, 0.11 + fw * 0.4, d_lift)) * keep_m;
+                        alb = alb * (1.0 - 0.26 * rust);
+                        micro_ao = micro_ao * (1.0 - 0.36 * rust);
+                        micro_tn.y = micro_tn.y + select(-1.0, 1.0, lift_f < 0.5) * rust * 0.38;
+                        // Recessed dark basement garage / vent louver bays on tall hillside skirts (`drop_y > 1.6 m`)
+                        let b_open = step(0.35, st_hash(vec2<f32>(bay_cell * 1.7 + 3.1, floor(seed * 41.0))));
+                        let in_open_u = smoothstep(0.22, 0.26, bay_u) * (1.0 - smoothstep(0.74, 0.78, bay_u));
+                        let open_v = fract((drop_y - 0.8) / 3.4);
+                        let in_open_v = step(1.4, drop_y) * smoothstep(0.18, 0.24, open_v) * (1.0 - smoothstep(0.78, 0.84, open_v));
+                        let recess = in_open_u * in_open_v * b_open * keep_m;
+                        alb = mix(alb, alb * 0.38, recess * 0.80);
+                        micro_ao = micro_ao * (1.0 - 0.52 * recess);
+                        micro_rough = mix(micro_rough, 0.96, recess);
+                    }
                 }
             }
             // Exact sloped-sidewalk contact crevice AO & rising damp concrete plinth via ambient plane

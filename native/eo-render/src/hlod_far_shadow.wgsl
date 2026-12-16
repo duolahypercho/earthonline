@@ -38,3 +38,40 @@ fn far_cell_vs(@location(0) pos: vec3<f32>, @location(1) grp: u32, @builtin(inst
     }
     return sv.view_proj * vec4<f32>(pos, 1.0);
 }
+// sf:BOUNCE_COLOR+
+
+// (`--bounce-color`, far_shadow.rs) ring 1 with its albedo layer (far_shadow_albedo.wgsl
+// says why): a cell's wall colour (its vertex word's rgb, sRGB as hlod_draw.wgsl decodes
+// it); a district's wall over the opaque share and the pane (FA_PANE_ALBEDO, written by
+// far_shadow.rs) over its window share (the uv word's byte 2, hlod_draw.wgsl `glass`).
+// A cell's baked pages are not read here: the wall colour stands for its facade.
+struct FcOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) albedo: vec4<f32>,
+};
+
+@vertex
+fn far_cell_albedo_vs(@location(0) pos: vec3<f32>, @location(1) grp: u32, @location(2) col: u32, @location(3) uvw: u32, @builtin(instance_index) entry: u32) -> FcOut {
+    var out: FcOut;
+    // (far_cell_vs's position: an entry point is not callable)
+    out.clip = sv.view_proj * vec4<f32>(pos, 1.0);
+    if ((fs_cells[entry].flags & 2u) != 0u) {
+        let cc = fs_map[grp];
+        if (cc != 0xffffffffu && (fs_flags[cc] & 1u) != 0u) {
+            out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0); // its cell casts it
+        }
+    }
+    let c = unpack4x8unorm(col).rgb;
+    var rho = select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+    if ((((col >> 24u) & 255u) & 4u) != 0u) {
+        rho = mix(rho, FA_PANE_ALBEDO, f32((uvw >> 16u) & 255u) / 255.0);
+    }
+    out.albedo = vec4<f32>(rho, 1.0);
+    return out;
+}
+
+@fragment
+fn far_cell_albedo_fs(in: FcOut) -> @location(0) vec4<f32> {
+    return in.albedo;
+}
+// sf:end

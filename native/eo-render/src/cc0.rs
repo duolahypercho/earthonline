@@ -187,6 +187,24 @@ pub fn garage_patina() -> bool {
     GARAGE_PATINA.load(Ordering::Relaxed)
 }
 
+static SKIRT_PANELS: AtomicBool = AtomicBool::new(false);
+
+/// `--skirt-panels` (off in every run, tier and the play look; `--no-skirt-panels` keeps the
+/// skirts as before): the kit foundation skirts' bays (cc0.wgsl `kit_skirt`, `SF_AAA_DETAIL`)
+/// drawn as the open references show them (Russian Hill Vallejo crest City retaining walls,
+/// San Francisco base storeys): a flat panel cast a few centimetres in, its face the wall's
+/// concrete a shade lighter, and thin pour-lift joints. It drops the dark recessed "garage /
+/// vent" rectangles and the broad 2.2 m bands, which no reference wall shows. Shader only (no
+/// kit tile tag). Set before the city's shaders are made.
+pub fn set_skirt_panels(on: bool) {
+    SKIRT_PANELS.store(on, Ordering::Relaxed);
+}
+
+/// Whether `--skirt-panels` is on.
+pub fn skirt_panels() -> bool {
+    SKIRT_PANELS.load(Ordering::Relaxed)
+}
+
 /// The set A uses on (`SET_A_*` bits): set before the city's shaders and arrays are made.
 pub fn set_set_a(bits: u32) {
     SET_A_ON.store(bits, Ordering::Relaxed);
@@ -1649,6 +1667,8 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
             d::garage_floor_decals(), garage_patina(), d::GARAGE_AISLE_ONE_WAY, d::GARAGE_ROW_PITCH_SHIFT, d::GARAGE_ROW_INWARD_NEG, d::HALF_TRACK_M
         ));
     }
+    // (`--skirt-panels`) the foundation skirts' bays as flat inset panels, no dark recesses
+    s.push_str(&format!("const CC0_SKIRT_PANELS: bool = {};\n", skirt_panels()));
     // (`--road-wear`, `--pavement-age`) the parameters a lane or surface record carries above its kind.
     {
         use crate::cc0_decals as d;
@@ -2124,22 +2144,25 @@ mod tests {
     fn city_shader_with_cc0_parses_and_validates() {
         let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
         use wgpu::naga;
-        for (gfd, gp, wd) in [(true, true, true), (false, true, true), (true, false, false)] {
+        for (gfd, gp, wd, sp) in [(true, true, true, false), (false, true, true, true), (true, false, false, false)] {
             crate::cc0_decals::set_garage_floor_decals(gfd);
             crate::cc0_decals::set_world_decals_enabled(wd);
             set_garage_patina(gp);
+            set_skirt_panels(sp);
             let src = crate::look::city_shader_source();
             assert!(src.contains(&format!("const CC0_GARAGE_FLOOR_DECALS: bool = {gfd};")));
             assert!(src.contains(&format!("const CC0_GARAGE_PATINA: bool = {gp};")));
             assert!(src.contains(&format!("const CC0_WORLD_DECALS: bool = {wd};")));
-            let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("city shader (gfd={gfd}, gp={gp}, wd={wd}): {}", e.emit_to_string(&src)));
+            assert!(src.contains(&format!("const CC0_SKIRT_PANELS: bool = {sp};")));
+            let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("city shader (gfd={gfd}, gp={gp}, wd={wd}, sp={sp}): {}", e.emit_to_string(&src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
-                .unwrap_or_else(|e| panic!("city shader (gfd={gfd}, gp={gp}, wd={wd}): {}", e.emit_to_string(&src)));
+                .unwrap_or_else(|e| panic!("city shader (gfd={gfd}, gp={gp}, wd={wd}, sp={sp}): {}", e.emit_to_string(&src)));
         }
         crate::cc0_decals::set_garage_floor_decals(true);
         crate::cc0_decals::set_world_decals_enabled(true);
         set_garage_patina(true);
+        set_skirt_panels(false);
     }
 
     /// The set A switches: off in plain runs unless its own `--<name>` comes last; the play look

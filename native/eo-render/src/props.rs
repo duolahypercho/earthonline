@@ -222,7 +222,7 @@ impl PrVelState {
             None => true,
             Some((prev_eye, prev)) => {
                 eye.distance(prev_eye) > 25.0
-                    || (cur.t - prev.t).abs() > 0.5
+                    || (cur.t - prev.t).abs() > if crate::look::shader_features().foliage_velocity { 0.25 } else { 0.5 }
                     || cur.t < prev.t
                     || cur.wind_enabled != prev.wind_enabled
             }
@@ -1969,6 +1969,9 @@ pub struct PropsGpu {
     dome: [f32; 4],
     /// (`--rt-reflect`, `--glass-rt`) cooked prop models for `RtScene::set_prop_library` (None when RT off).
     rt_lib: Option<crate::rt_scene::RtDynLibrary>,
+    /// (`--rt-shadows`, rt_leaf.rs) every drawn crown's leaf cards for `RtScene::set_leaf_library`,
+    /// taken once (None without `--rt-shadows` or RT).
+    rt_leaf: Mutex<Option<crate::rt_leaf::RtLeafLibrary>>,
     /// Number of bound 4K/2K BC7 hero-prop PBR layers (`pr.extra.w`; `0` when `--no-photoreal` or stand-in).
     hero_layers: u32,
     device: wgpu::Device,
@@ -2162,9 +2165,30 @@ fn texture_array(d: &wgpu::Device, q: &wgpu::Queue, label: &str, filter: MipFilt
     (t, bytes)
 }
 
+/// (`--arbor` & park botanical cards) the albedo array's layers whose alpha keeps its mip 0
+/// coverage at every mip (`texture_array`): every alpha-cutout layer, surviving `.eopl` cache
+/// reload via `lib.materials`. The traced sun shadow's leaf masks read the same set
+/// (rt_leaf.rs), so their cutout is the shadow cascades'.
+pub(crate) fn coverage_layers(lib: &crate::props_lib::PropLibrary) -> Vec<usize> {
+    let mut cov_layers: Vec<usize> = lib.arbor.as_ref().map(|a| a.layers.iter().map(|&l| l as usize).collect()).unwrap_or_default();
+    for m in &lib.materials {
+        if (m.flags & (crate::props_lib::P_TEX | crate::props_lib::P_CUT)) == (crate::props_lib::P_TEX | crate::props_lib::P_CUT)
+            && (m.flags & crate::props_lib::P_BIG) == 0
+            && m.layer > 0
+            && (m.layer as usize) < lib.layers.len()
+        {
+            let l = m.layer as usize;
+            if !cov_layers.contains(&l) {
+                cov_layers.push(l);
+            }
+        }
+    }
+    cov_layers
+}
+
 /// scale each mip's alpha so the fraction of texels passing `test` equals mip 0's
 /// (the standard coverage-preserving alpha mip fix, bisection on the scale).
-fn preserve_coverage(chain: &mut [Vec<u8>], res: usize, test: f32) {
+pub(crate) fn preserve_coverage(chain: &mut [Vec<u8>], res: usize, test: f32) {
     let cov = |m: &[u8], s: f32| m.chunks_exact(4).filter(|p| (p[3] as f32 / 255.0 * s) >= test).count() as f32 / (m.len() / 4).max(1) as f32;
     let target = cov(&chain[0], 1.0);
     for (k, m) in chain.iter_mut().enumerate().skip(1) {
@@ -2393,6 +2417,7 @@ impl PropsGpu {
         let vbuf = init("prop-vertices", bytemuck::cast_slice(&lib.vertices), U::VERTEX | U::STORAGE | blas_input);
         let ibuf = init("prop-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
         let rt_lib = rt_on.then(|| lib.build_rt_library());
+        let rt_leaf = (rt_on && crate::rt_leaf::enabled()).then(|| crate::rt_leaf::build(lib));
         let meshes = init("prop-meshes", bytemuck::cast_slice(&lib.meshes), U::STORAGE);
         let models = init("prop-models", bytemuck::cast_slice(&lib.models), U::STORAGE);
         let materials = init("prop-materials", bytemuck::cast_slice(&lib.materials), U::STORAGE);
@@ -2424,21 +2449,7 @@ impl PropsGpu {
         let alb: Vec<&[u8]> = lib.layers.iter().map(|l| l[0].as_slice()).collect();
         let nor: Vec<&[u8]> = lib.layers.iter().map(|l| l[1].as_slice()).collect();
         let orm: Vec<&[u8]> = lib.layers.iter().map(|l| l[2].as_slice()).collect();
-        // (`--arbor` & park botanical cards) every alpha-cutout layer on the albedo array keeps
-        // its alpha coverage at every mip, surviving `.eopl` cache reload via `lib.materials`.
-        let mut cov_layers: Vec<usize> = lib.arbor.as_ref().map(|a| a.layers.iter().map(|&l| l as usize).collect()).unwrap_or_default();
-        for m in &lib.materials {
-            if (m.flags & (crate::props_lib::P_TEX | crate::props_lib::P_CUT)) == (crate::props_lib::P_TEX | crate::props_lib::P_CUT)
-                && (m.flags & crate::props_lib::P_BIG) == 0
-                && m.layer > 0
-                && (m.layer as usize) < alb.len()
-            {
-                let l = m.layer as usize;
-                if !cov_layers.contains(&l) {
-                    cov_layers.push(l);
-                }
-            }
-        }
+        let cov_layers = coverage_layers(lib);
         let (t_alb, b0) = texture_array(d, q, "prop-albedo", MipFilter::Color, crate::props_lib::ALBEDO_RES, &alb, (!cov_layers.is_empty()).then_some((cov_layers.as_slice(), lib.alpha_test)));
         let (t_nor, b1, t_orm, b2) = texture_array_normal_orm(d, q, crate::props_lib::AUX_RES, &nor, &orm);
         // Restore coverage only for the vegetation atlases, including on a warm library load.
@@ -3047,6 +3058,7 @@ impl PropsGpu {
             face_count: lib.face_count,
             dome: lib.dome,
             rt_lib,
+            rt_leaf: Mutex::new(rt_leaf),
             hero_layers,
             device: d.clone(),
             main_bgl: pi.main_bgl.clone(),
@@ -3063,6 +3075,11 @@ impl PropsGpu {
     /// Cooked dynamic RT prop models for `RtScene::set_prop_library` (`None` when RT is off).
     pub fn rt_library(&self) -> Option<crate::rt_scene::RtDynLibrary> {
         self.rt_lib.clone()
+    }
+
+    /// (`--rt-shadows`) The crowns' leaf cards for `RtScene::set_leaf_library`, once.
+    pub fn take_rt_leaf_library(&self) -> Option<crate::rt_leaf::RtLeafLibrary> {
+        self.rt_leaf.lock().unwrap().take()
     }
 
     /// Put the 12 compacted prop draw lists in the count emulation (no MULTI_DRAW_INDIRECT_COUNT).
@@ -3665,7 +3682,7 @@ impl PropsGpu {
         ];
         let stride = std::mem::size_of::<crate::props_lib::PropVertex>() as u64;
         let targets = [Some(wgpu::ColorTargetState {
-            format: crate::sky::VEL_FORMAT,
+            format: crate::sky::vel_format(),
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         })];
@@ -4328,6 +4345,7 @@ mod velocity_tests {
             ("none", ShaderFeatures::NONE),
             ("all", ShaderFeatures::ALL),
             ("nature_all", ShaderFeatures { nature: NATURE_ALL, ..ShaderFeatures::ALL }),
+            ("wind", ShaderFeatures { foliage_velocity: true, nature: NATURE_ALL, ..ShaderFeatures::ALL }),
         ];
         for (sf_name, sf) in sets {
             with_shader_features(sf, || {
@@ -4436,6 +4454,145 @@ mod velocity_tests {
         assert!(!st.active_motion());
         let p8 = st.step(eye2, snap(1.04, 0.18));
         assert_eq!(p8.clock[3], 0.0);
+    }
+
+    fn ndc(m: glam::Mat4, p: glam::Vec3) -> glam::Vec2 {
+        let c = m * p.extend(1.0);
+        glam::Vec2::new(c.x / c.w, c.y / c.w)
+    }
+
+    /// The velocity's screen motion (uv a frame): sky_velocity.wgsl's convention.
+    fn uv_motion(cur: glam::Vec2, prev: glam::Vec2) -> glam::Vec2 {
+        (cur - prev) * glam::Vec2::new(0.5, -0.5)
+    }
+
+    /// On a moving camera the wind-marked velocity must include the leaf's own
+    /// projected displacement. A rigid point or a paused clock has only camera motion.
+    #[test]
+    fn foliage_velocity_swaying_vertex_moves_by_its_projected_displacement() {
+        use crate::{GpuContext, GpuOptions};
+        use glam::{Vec3, Vec4};
+        let opts = GpuOptions::default();
+        let Ok(ctx) = GpuContext::new(GpuContext::create_instance(&opts), None, opts) else {
+            eprintln!("SKIP: no GPU adapter");
+            return;
+        };
+        let d = &ctx.device;
+        let features = crate::look::ShaderFeatures { foliage_velocity: true, ..crate::look::ShaderFeatures::NONE };
+        let src = crate::look::with_shader_features(features, prop_velocity_source)
+            .replace("@group(2) @binding(0) var<uniform> pr: PrParams;", "var<private> pr: PrParams;");
+        let src = src + r#"
+struct TvIn {
+    now: PrParams,
+    last: PrParams,
+    vp: mat4x4<f32>,
+    prev_vp: mat4x4<f32>,
+    inst: PrInstance,
+    pos: vec4<f32>,
+    uv: vec4<f32>,
+};
+@group(0) @binding(16) var<storage, read> tv: TvIn;
+@group(0) @binding(17) var<storage, read_write> tv_out: array<vec4<f32>, 8>;
+fn tv_position(u: PrParams, weight: f32) -> vec3<f32> {
+    return tv.pos.xyz + pr_leaf_disp_at(tv.inst, tv.pos.xyz, tv.uv.xy, weight, weight > 0.0,
+        u.lens.z, u.wind.xy, u.wind.z, u.wire.w, 0.0, true);
+}
+fn tv_velocity(a: vec3<f32>, b: vec3<f32>, mark: f32) -> vec4<f32> {
+    var input: PrVelOut;
+    input.cur = tv.vp * vec4<f32>(a, 1.0);
+    input.prev = tv.prev_vp * vec4<f32>(b, 1.0);
+    input.wind = mark;
+    return pr_vel_encode(input);
+}
+@compute @workgroup_size(1)
+fn tv_main() {
+    pr = tv.now;
+    let a = tv_position(tv.now, tv.pos.w);
+    let b = tv_position(tv.last, tv.pos.w);
+    let c = tv_position(tv.now, 0.0);
+    let d = tv_position(tv.last, 0.0);
+    let paused = tv_position(tv.now, tv.pos.w);
+    tv_out[0] = vec4<f32>(a, 1.0);
+    tv_out[1] = vec4<f32>(b, 1.0);
+    tv_out[2] = tv_velocity(a, b, 1.0);
+    tv_out[3] = vec4<f32>(c, 1.0);
+    tv_out[4] = vec4<f32>(d, 1.0);
+    tv_out[5] = tv_velocity(c, d, 0.0);
+    tv_out[6] = tv_velocity(a, paused, 1.0);
+    tv_out[7] = vec4<f32>(a - paused, 0.0);
+}
+"#;
+        // the weather wind of a storm (`weather_wind_params`: amplitude, direction, speed 0..1)
+        let mut now = PrParams::zeroed();
+        now.mode[2] = F_WIND | F_WEATHER_WIND;
+        now.lens = [1.0, 0.5, 100.0 + 1.0 / 60.0, 0.0];
+        now.wind = [0.94, 0.34, 0.40, 0.0];
+        now.wire[3] = 0.8;
+        now.cam = [0.0, 3.0, 15.0, 0.0];
+        let last = PrParams { lens: [1.0, 0.5, 100.0, 0.0], ..now };
+        // the game's camera (reverse-Z), looking north and up at the crown, then a frame before
+        // a little east and south of it (a walk past the tree)
+        let vp = Camera::new(Vec3::new(0.0, 3.0, 15.0), 0.0, 0.15, 16.0 / 9.0).view_proj();
+        let prev_vp = Camera::new(Vec3::new(0.25, 3.0, 15.1), 0.01, 0.15, 16.0 / 9.0).view_proj();
+        let inst = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [1.0; 3], model: eo_props::Model::Tree as u32, variant: 3, lamp: 0, slope: 0.0, pad: 0 };
+        let vpos = Vec4::new(1.5, 6.0, 0.3, 0.8); // model metres, wind weight
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(bytemuck::bytes_of(&now));
+        bytes.extend_from_slice(bytemuck::bytes_of(&last));
+        bytes.extend_from_slice(bytemuck::cast_slice(&vp.to_cols_array()));
+        bytes.extend_from_slice(bytemuck::cast_slice(&prev_vp.to_cols_array()));
+        bytes.extend_from_slice(bytemuck::bytes_of(&inst));
+        bytes.extend_from_slice(bytemuck::cast_slice(&vpos.to_array()));
+        bytes.extend_from_slice(bytemuck::cast_slice(&[0.3f32, 0.2, 0.0, 0.0]));
+        let input = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes, usage: wgpu::BufferUsages::STORAGE });
+        let out = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 128, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 128, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("tv_main"), compilation_options: Default::default(), cache: None });
+        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipe.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 16, resource: input.as_entire_binding() }, wgpu::BindGroupEntry { binding: 17, resource: out.as_entire_binding() }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, 128);
+        ctx.queue.submit([enc.finish()]);
+        let raw = crate::read_mapped(&ctx, &read).unwrap();
+        let o: &[[f32; 4]] = bytemuck::cast_slice(&raw);
+        let v3 = |k: usize| Vec3::new(o[k][0], o[k][1], o[k][2]);
+        let (sway_now, sway_last, sway_vel) = (v3(0), v3(1), o[2]);
+        let (still_now, still_last, still_vel) = (v3(3), v3(4), o[5]);
+        let px = glam::Vec2::new(1920.0, 1080.0);
+        // the swaying leaf moved between the frames (a storm's sway, centimetres a frame)
+        let disp = (sway_now - sway_last).length();
+        assert!(disp > 1e-3 && disp < 0.5, "sway displacement {disp} m a frame");
+        // its velocity is its projected displacement: now by this frame's matrix, then by last frame's
+        let want = uv_motion(ndc(vp, sway_now), ndc(prev_vp, sway_last));
+        let got = glam::Vec2::new(sway_vel[0], sway_vel[1]);
+        assert!((got - want).abs().max_element() < 1e-5, "sway velocity {got} != projected displacement {want}");
+        assert_eq!(still_vel[2], 0.0);
+        assert_eq!(sway_vel[2], 1.0, "the sway's mark");
+        let camera_only = uv_motion(ndc(vp, sway_now), ndc(prev_vp, sway_now));
+        let object = ((got - camera_only) * px).length();
+        println!("foliage velocity: sway {:.2} cm a frame; velocity {:.3} px (camera alone {:.3} px, the sway's own {object:.3} px) at 1920 x 1080", disp * 100.0, (got * px).length(), (camera_only * px).length());
+        assert!(object > 0.1, "the sway's own motion over the camera's: {object} px at 1920 x 1080");
+        // the still vertex: the instance's transform alone, the same both frames, the camera's motion only
+        assert!((still_now - Vec3::new(1.5, 6.0, 0.3)).length() < 1e-5, "{still_now}");
+        assert_eq!(still_now, still_last);
+        let still_want = uv_motion(ndc(vp, still_now), ndc(prev_vp, still_now));
+        let still_got = glam::Vec2::new(still_vel[0], still_vel[1]);
+        assert!((still_got - still_want).abs().max_element() < 1e-5, "still velocity {still_got} != camera motion {still_want}");
+        assert!((still_want * px).length() > 1.0, "the camera moved between the frames");
+        // a paused clock (last uniform = this frame's): no motion of its own
+        assert_eq!(v3(7), Vec3::ZERO);
+        let paused = glam::Vec2::new(o[6][0], o[6][1]);
+        assert!((paused - camera_only).abs().max_element() < 1e-5, "paused {paused} != camera motion {camera_only}");
     }
 
     #[test]

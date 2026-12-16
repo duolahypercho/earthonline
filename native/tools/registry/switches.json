@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1267,
-  "names": 2074,
+  "features": 1273,
+  "names": 2086,
   "kill_only": 319,
   "opt_in_only": 141,
-  "both_forms": 807,
+  "both_forms": 813,
   "play_look_on": 273,
   "refused": 38,
   "other_program": 14,
@@ -18,13 +18,13 @@
  },
  "by_stream": {
   "AU": 4,
-  "BU": 166,
+  "BU": 167,
   "CA": 63,
   "CH": 45,
   "DA": 2,
-  "GA": 340,
+  "GA": 342,
   "LF": 19,
-  "LI": 143,
+  "LI": 144,
   "ON": 8,
   "PF": 53,
   "PH": 2,
@@ -33,7 +33,7 @@
   "ST": 62,
   "SU": 20,
   "TE": 48,
-  "VG": 110,
+  "VG": 112,
   "VH": 50,
   "WA": 74
  },
@@ -2764,6 +2764,45 @@
      "play": "unknown",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "bounce-color",
+   "on": "--bounce-color",
+   "off": "--no-bounce-color",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "bcdf414d",
+   "parser": {
+    "--bounce-color": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-bounce-color": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -11900,6 +11939,46 @@
      "ui": "accepted"
     },
     "--no-foliage-photoreal": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "foliage-velocity",
+   "on": "--foliage-velocity",
+   "off": "--no-foliage-velocity",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "bcdf414d",
+   "parser": {
+    "--foliage-velocity": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-foliage-velocity": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -21215,6 +21294,42 @@
    "status": []
   },
   {
+   "feature": "low-frontage-floor",
+   "on": "--low-frontage-floor",
+   "off": "--no-low-frontage-floor",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "03ccb450",
+   "parser": {
+    "--low-frontage-floor": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-low-frontage-floor": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "luminaires",
    "on": "--luminaires",
    "off": "--no-luminaires",
@@ -25005,6 +25120,45 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pane-grid",
+   "on": "--pane-grid",
+   "off": "--no-pane-grid",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "b3b9005c",
+   "parser": {
+    "--pane-grid": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pane-grid": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -31839,6 +31993,46 @@
    "status": []
   },
   {
+   "feature": "rt-leaf-shadows",
+   "on": "--rt-leaf-shadows",
+   "off": "--no-rt-leaf-shadows",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "33286f58",
+   "parser": {
+    "--rt-leaf-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-rt-leaf-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "rt-local-lights",
    "on": "--rt-local-lights",
    "off": "--no-rt-local-lights",
@@ -34530,6 +34724,42 @@
      "ui": "accepted"
     },
     "--no-skirt-normals": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "skirt-panels",
+   "on": "--skirt-panels",
+   "off": "--no-skirt-panels",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "219b2f5d",
+   "parser": {
+    "--skirt-panels": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-skirt-panels": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",

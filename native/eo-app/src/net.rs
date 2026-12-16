@@ -432,6 +432,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-haze-medium" => a.look.sky.haze_medium = false,
             "--far-haze" | "--no-far-haze" => a.look.far_haze = s == "--far-haze",
             "--far-filter" | "--no-far-filter" => a.look.far_filter = s == "--far-filter",
+            // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
+            "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
+            "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => a.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
+            "--foliage-velocity" | "--no-foliage-velocity" => a.look.foliage_velocity = s == "--foliage-velocity",
             // the night's windows (off unless asked; eo-render `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
             "--shop-luminance" | "--no-shop-luminance" => a.look.shop_luminance = s == "--shop-luminance",
             "--lit-windows" | "--no-lit-windows" => a.look.lit_windows = s == "--lit-windows",
@@ -495,6 +499,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--grade-retune" | "--no-grade-retune" => a.look.grade_retune = s == "--grade-retune",
             // the trees' crowns over the ground (render-only, opt-in; eo-render canopy.rs)
             "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light",
+            // the sun bounce in each sunlit wall's own colour (render-only, opt-in; eo-render far_shadow.rs)
+            "--bounce-color" | "--no-bounce-color" => a.look.bounce_color = s == "--bounce-color",
             // (`--no-canopy-shade` anywhere on the line keeps the frame before: eo-look light_truth reads the same)
             "--canopy-shade" => a.look.canopy_light |= !raw.iter().any(|s| s == "--no-canopy-shade"),
             "--no-canopy-shade" => {}
