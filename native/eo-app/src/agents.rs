@@ -734,7 +734,7 @@ fn patch_hero_with_physical_walkers(hero: &eo_agents::HeroFrameOutput, list: &[G
 const SUBWAY_WELL_CLEARANCE_M: f64 = 0.65;
 /// Wider pre-feed deflection buffer so `Feeder::separate()` and `footway_beside()` leave walkers
 /// cleanly outside `SUBWAY_WELL_CLEARANCE_M` with matching grounded feet, handheld props, and heroes.
-const SUBWAY_WELL_PRE_MARGIN_M: f64 = 0.95;
+const SUBWAY_WELL_PRE_MARGIN_M: f64 = eo_sim::navigation::WELL_APPROACH_CLEARANCE;
 
 /// Precomputed convex stairwell exclusion footprint from `eo_landmarks::subway_deck::all_opening_rings()`.
 #[derive(Clone, Debug)]
@@ -2245,6 +2245,30 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
     out
 }
 
+fn daily_walk_map(ground: &Ground, places: Option<Arc<eo_data::places::PlaceIndex>>) -> eo_sim::navigation::WalkMap {
+    use eo_sim::navigation::{Action, Stop, WalkMap};
+    let mut map = WalkMap::default();
+    map.places = places;
+    if let Ground::Street(street) = ground {
+        let street = street.clone();
+        let surface = street.clone();
+        map.pavement = Some(Arc::new(move |p| !matches!(surface.paved_layer_at(p[0],p[1]),
+            Some(eo_street::Layer::Carriageway | eo_street::Layer::CurbFace | eo_street::Layer::Marking))));
+        map.blocked = Some(Arc::new(move |p| street.buildings.contains(p[0], p[1])));
+    }
+    for ring in eo_street::ground_openings() {
+        map.add_opening(&ring);
+    }
+    if let Ok(survey) = eo_props::furniture::data::FurnitureJs::load()
+        && let Some(stops) = survey.street_points.features.get("busStop")
+    {
+        for p in stops.xz.chunks_exact(2) {
+            map.add_stop(Stop { at: [p[0], p[1]], action: Action::Transit, hours: [0.,24.] });
+        }
+    }
+    map
+}
+
 fn subway_opening_zones() -> &'static [SubwayOpeningZone] {
     static ZONES: std::sync::OnceLock<Vec<SubwayOpeningZone>> = std::sync::OnceLock::new();
     if !eo_landmarks::features::subway() {
@@ -2411,6 +2435,7 @@ fn clamp_fed_output_with_surfaces_layer(
         let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
         let on_layer = || (f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5) == elevated_only;
         if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked, on_layer) {
+            if walkers.iter().any(|s| s.index==idx && s.action.is_some()) {continue;}
             let ny = resolve_y(nx, nz, wx, wz, f64::from(a.pos[1]));
             shifts.push((idx, a.pos, [nx as f32, ny, nz as f32]));
         }
@@ -2539,6 +2564,7 @@ fn clamp_posed_walkers_around_subway_openings(
         }
         let blocked: &dyn Fn(f64, f64) -> bool = if elevated_only { &no_blocked } else { &ground_blocked };
         for slot in walkers {
+            if slot.action.is_some(){continue;}
             let Some(a) = agents.get_mut(slot.index) else { continue };
             if a.flags & eo_agents::AGENT_PLAYER != 0 {
                 continue;
@@ -2749,6 +2775,7 @@ impl Default for LifeShared {
 /// (`--npc-life`) What a simulation build needs for the residents.
 #[derive(Clone, Default)]
 struct LifeContext {
+    walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
     npc: crate::quality::NpcLifeOptions,
     places: Option<Arc<eo_data::places::PlaceIndex>>,
     paths: Option<eo_data::DataPaths>,
@@ -2764,11 +2791,56 @@ struct LifeContext {
     dog_ground: Option<eo_sim::life::DogGroundFn>,
 }
 
+/// Online, the server owns all street walkers and traffic. Only the venue
+/// slots registered by the loaded assets are client-side. Step them on the
+/// displayed snapshot ticks and emit into the same buffer as the street.
+struct RemoteVisits {
+    net: eo_sim::Network,
+    life: eo_sim::life::LifeSim,
+    last_tick: Option<i64>,
+}
+
+impl RemoteVisits {
+    fn new(paths: &eo_data::DataPaths, map: Arc<eo_sim::navigation::WalkMap>) -> anyhow::Result<Self> {
+        use eo_sim::standards::{SignalTiming, Standards};
+        let mut net = eo_sim::Network::new(SignalTiming::from_standards(&Standards::load(paths)?)?);
+        net.walk_map = Some(map);
+        let life = eo_sim::life::LifeSim::standalone_for_network(19, &net, false, false, true, false);
+        Ok(Self { net, life, last_tick: None })
+    }
+
+    fn append(&mut self, frame: &mut eo_sim::world::Frame, focus: [f64; 2], hour: f64) {
+        use eo_sim::{consts::FIXED_STEP_S, world::MAX_STEPS_PER_ADVANCE};
+        let Some(buf) = frame.regions.first_mut() else { return };
+        let tick = (frame.time / FIXED_STEP_S).floor() as i64;
+        let last = self.last_tick.unwrap_or(tick - 1);
+        if tick > last {
+            if let Err(e) = crate::subway_life::destinations::register(&self.net, focus) {
+                eprintln!("station circulation unavailable: {e}");
+            }
+            let fleet = eo_sim::vehicles::Fleet::default();
+            for t in last.max(tick - i64::from(MAX_STEPS_PER_ADVANCE)) + 1..=tick {
+                self.life.step(&self.net, &fleet, focus, hour, t as f64 * FIXED_STEP_S, FIXED_STEP_S, &[]);
+            }
+            self.last_tick = Some(tick);
+        }
+        self.life.write_output(buf, buf.origin);
+    }
+}
+
 pub struct AgentRuntime {
+    remote_visits: Option<RemoteVisits>,
+    walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
     pub(crate) trains: Option<crate::trains::Network>,
     pub(crate) rail_view_time: Option<f64>,
     pub opts: AgentOpts,
     pub driver_eye: Option<Vec3>,
+    drivers: std::collections::HashMap<u64, usize>,
+    exiting_driver: Option<(u64, [f64;3])>,
+    // Keep the last pose until the asynchronous feed has the standing person.
+    driver_pose: Option<(u64, GpuAgent, f64)>,
+    /// People on local animation tracks share the player contact pass.
+    rail_anchors: Arc<Vec<eo_sim::activities::Attachment>>,
     traffic_obstacle: Option<TrafficObstacle>,
     on_foot_player: Option<TrafficObstacle>,
     pub lib: Option<Arc<Library>>,
@@ -3130,6 +3202,21 @@ fn map_traffic_observations(
         .collect()
 }
 
+fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw: f64,
+    map: &eo_sim::navigation::WalkMap) -> Option<u32> {
+    let at = [feet.x, feet.z];
+    let on_street = map.elevation.as_ref().is_none_or(|h| (h(at)-feet.y).abs()<1.4);
+    slots.iter().filter_map(|s| {
+        if s.action.is_some_and(|a| a.moving.is_some() || a.pose.anchored()) {return None;}
+        let [x,y,z] = s.feet.map(f64::from);
+        let d = (x-feet.x).hypot(z-feet.z);
+        if d>6. || (y-feet.y).abs()>1.4 || (x-feet.x)*yaw.sin()+(z-feet.z)*yaw.cos()<0.5*d {return None;}
+        if on_street && (!map.clear(at,[x,z]) || map.blocked.as_ref().is_some_and(|blocked|
+            (1..16).any(|i| {let t=f64::from(i)/16.; blocked([feet.x+(x-feet.x)*t,feet.z+(z-feet.z)*t])}))) {return None;}
+        Some((s.id as u32,d))
+    }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(id,_)|id)
+}
+
 impl AgentRuntime {
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
@@ -3144,6 +3231,12 @@ impl AgentRuntime {
     }
 
     /// the library and the feed only; the frames come from the server (`remote`).
+    pub fn set_remote_viewer(&mut self, player: Option<[f64; 3]>) {
+        if let Some(visits) = &mut self.remote_visits {
+            visits.life.player_pos = player;
+        }
+    }
+
     pub fn start_remote(world: &World, args: &Args) -> Self {
         Self::start_mode(world, args, [0.0; 3], true, None)
     }
@@ -3164,7 +3257,20 @@ impl AgentRuntime {
         // (`--subway`) initialize capture-mode Embarcadero commuter layout on the exact elevation grid.
         crate::subway_life::init_capture_layout(&world.elevation);
         let mut rt = AgentRuntime {
+            remote_visits: None,
+            walk_map: (opts.on && opts.npc.daily && opts.npc.any_sim()).then(|| {
+                let mut map = daily_walk_map(&ground, world.places.clone());
+                let surface = ground.clone();
+                let terrain = world.elevation.clone();
+                map.terrain = Some(Arc::new(move |p| terrain.sample(p[0],p[1]).unwrap_or(0.)));
+                map.elevation = Some(Arc::new(move |p| surface.y(p[0],p[1])));
+                Arc::new(map)
+            }),
             opts,
+            rail_anchors: Default::default(),
+            exiting_driver: None,
+            driver_pose: None,
+            drivers: Default::default(),
             driver_eye: None,
             traffic_obstacle: None,
             on_foot_player: None,
@@ -3267,6 +3373,15 @@ impl AgentRuntime {
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
         };
+        if let Some(map) = &rt.walk_map {
+            crate::dolores_visitors::register(&map.activities, &rt.ground, rt.decks.as_deref());
+            if remote_mode {
+                match RemoteVisits::new(&world.paths, map.clone()) {
+                    Ok(visits) => rt.remote_visits = Some(visits),
+                    Err(e) => eprintln!("online venue visits unavailable: {e:#}"),
+                }
+            }
+        }
         rt.player_dna = args.player_dna.clone(); // (`--player-dna`)
         if !opts.on {
             rt.model_footprints.set(None);
@@ -3405,7 +3520,7 @@ impl AgentRuntime {
     }
 
     fn life_context(&self) -> LifeContext {
-        LifeContext { npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
+        LifeContext { walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
     }
 
     /// (`--npc-life`) The drawn hour the next simulation build starts the residents' day at
@@ -3750,6 +3865,7 @@ impl AgentRuntime {
 
     pub(super) fn make_feeder(&self, lib: Arc<Library>) -> anyhow::Result<Feeder> {
         let mut feeder = Feeder::new(lib, self.ground.clone(), self.structures.clone(), SEED_INT)?;
+        feeder.walk_map = self.walk_map.clone();
         feeder.separate = self.opts.crowd;
         feeder.driver_eye = self.driver_eye.filter(|_| self.opts.occupants);
         feeder.plazas = self.plazas.lock().unwrap().clone();
@@ -3776,7 +3892,7 @@ impl AgentRuntime {
                     eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M
                 },
                 hero_cast: n.hero_cast,
-                seated_drivers: n.vehicles,
+                seated_drivers: n.vehicles && !(n.daily && self.opts.occupants),
                 human_dna: n.human_dna,
                 strand_hair: n.strand_hair,
             };
@@ -3807,6 +3923,7 @@ impl AgentRuntime {
         }
         self.walker_slots.clone_from(&feeder.walker_slots);
         self.vehicle_slots.clone_from(&feeder.vehicle_slots);
+        self.drivers.clone_from(&feeder.drivers);
         // (`--npc-hero`) the held frame's heroes too.
         let mut last_hero = (feeder.hero.live_pose && !feeder.hero_output.instances.is_empty()).then(|| Arc::new(std::mem::take(&mut feeder.hero_output)));
         let mut last = Arc::new(instances);
@@ -3838,6 +3955,7 @@ impl AgentRuntime {
             let nearby = glam::Vec3::from_array(a.pos).distance_squared(near) <= 24.0 * 24.0;
             let retained = self.physical_walkers.get(&slot.id).is_some_and(|p|
                 glam::Vec3::from_array(p.feet).distance_squared(near) <= 36.0 * 36.0);
+            if slot.action.is_some_and(|p|p.pose.anchored() || p.moving.is_some() || p.entrance) { return None; }
             if !visible || !impacts || !(nearby || retained) { return None; }
             let forward = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
             Some(WalkerTarget { id: slot.id, feet: slot.feet, drawn: a.pos, model: a.model,
@@ -3961,15 +4079,24 @@ impl AgentRuntime {
         let parked = self.parked.iter().map(|a| (parked_id(a), *a));
         let Some(models) = &self.traffic_models else { return false };
         let choices = takeover::nearby(models, feet, &self.physical_traffic, moving.chain(parked), access.is_some());
-        for choice in choices {
+        for mut choice in choices {
             let id = choice.id;
+            if self.opts.npc.daily && self.opts.npc.any_sim() && access.is_some() {
+                choice.driver = self.drivers.get(&id).and_then(|&i| drawn.get(i)).copied();
+            }
             if !choice.claim(lib, player, cw, visual, traffic, access.as_deref_mut()) { continue; }
             if id >> 62 == 1 {
                 props.take_parked(id);
                 self.parked.retain(|car| parked_id(car) != id);
             } else if let Some(sim) = &self.sim {
                 self.stolen_sim_vehicles.insert(id);
-                sim.take_traffic_vehicle(id, feet.to_array(), player.yaw);
+                if let Some(landing) = access.as_ref().and_then(|a|a.boarding.as_ref()?.driver_landing()) {
+                    self.exiting_driver = Some((id, landing.to_array()));
+                    self.driver_pose = None;
+                    sim.take_occupied(id, feet.to_array(), player.yaw);
+                } else {
+                    sim.take_traffic_vehicle(id, feet.to_array(), player.yaw);
+                }
             }
             self.physical_traffic.remove(&id);
             return true;
@@ -4294,6 +4421,9 @@ impl AgentRuntime {
             self.sim_time = fr.time;
             clock_read = true;
             if let Some(feed) = &self.feed {
+                if let Some(visits) = &mut self.remote_visits {
+                    visits.append(&mut fr, [focus[0], focus[1]], last_hour);
+                }
                 deflect_frame_around_subway_openings(&mut fr, &self.ground, self.open_arcades.as_deref());
                 self.feed_posted = feed.post_visible_with_context(fr, std::mem::take(&mut self.remote_traffic), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx());
             }
@@ -4317,6 +4447,10 @@ impl AgentRuntime {
                 self.walker_slots = o.walkers;
                 self.dog_slots = o.dogs;
                 self.vehicle_slots = o.vehicles;
+                self.drivers = o.drivers;
+                if self.driver_pose.is_some_and(|(key,_,_)| o.landed_drivers.contains(&key)) {
+                    self.driver_pose = None;
+                }
                 self.dog_sounds = o.dog_sounds;
                 if self.interp_on() {
                     self.interp.push(o.agents.clone(), o.time);
@@ -4350,8 +4484,24 @@ impl AgentRuntime {
         let pose_time = if drawn_interp { self.interp.clock().unwrap_or(self.sim_time) } else { self.sim_time };
         if let Some(g) = gpu {
             if self.opts.on {
+                // Keep riders on the rendered car between simulation frames. The train
+                // supplies transforms, the resident feed owns identities and animation.
+                let mut rail = Vec::new();
+                if let (Some(network),Some(map)) = (self.trains.as_mut(), &self.walk_map) {
+                    let anchors = std::cell::RefCell::new(Vec::new());
+                    network.append_with_riders(focus, self.rail_view_time.unwrap_or(pose_time), &mut rail,
+                        self.lib.as_deref().filter(|_| !self.hide_people), Some(&anchors));
+                    let mut anchors = anchors.into_inner();
+                    if !anchors.is_empty() || !self.rail_anchors.is_empty() {
+                        anchors.sort_unstable_by_key(|a|a.key);
+                        self.rail_anchors = Arc::new(anchors);
+                        map.activities.attachments(self.rail_anchors.clone());
+                    }
+                }
+                let riders = self.walk_map.is_some() && self.walker_slots.iter().any(|s|
+                    s.action.is_some_and(|a|a.moving.is_some()));
                 let base: &[GpuAgent] = if drawn_interp { &self.interp_drawn } else { self.last.as_deref().map(|v| v.as_slice()).unwrap_or(&[]) };
-                let base = if self.physical_walkers.is_empty() && self.physical_traffic.is_empty() && self.physical_dogs.is_empty() {
+                let base = if !riders && self.physical_walkers.is_empty() && self.physical_traffic.is_empty() && self.physical_dogs.is_empty() {
                     base
                 } else {
                     self.posed_agents.clear();
@@ -4366,6 +4516,38 @@ impl AgentRuntime {
                     }
                     if !self.physical_traffic.is_empty() {
                         apply_vehicle_poses(&mut self.posed_agents, &self.vehicle_slots, &self.physical_traffic);
+                        if self.opts.npc.daily && let Some(lib) = &self.lib {
+                            for slot in &self.vehicle_slots {
+                                if let Some(&i) = self.drivers.get(&slot.id) {
+                                    let car = self.posed_agents[slot.index];
+                                    let driver = &mut self.posed_agents[i];
+                                    if let Some(cabin) = lib.meta.driver_cabins.get(&car.model) {
+                                        driver.rot = car.rot;
+                                        driver.pos = (Vec3::from(car.pos) + glam::Quat::from_array(car.rot) * (Vec3::from(cabin.seat)*car.scale)).to_array();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if riders {
+                        for slot in &self.walker_slots {
+                            let Some(action) = slot.action else {continue};
+                            let Some(key) = action.moving else {continue};
+                            let Some(body) = self.posed_agents.get_mut(slot.index) else {continue};
+                            let Ok(i) = self.rail_anchors.binary_search_by_key(&key, |a|a.key) else {
+                                body.scale = 0.;
+                                continue;
+                            };
+                            let anchor = &self.rail_anchors[i];
+                            body.pos = anchor.feet.map(|x|x as f32);
+                            body.rot = anchor.rotation;
+                            body.steer = anchor.lighting;
+                            if let Some(lib) = self.lib.as_deref()
+                                && let Some(family) = eo_agents::feed::visit_motion(action.pose)
+                                && let Some(phone) = eo_agents::feed::person_held_phone_instance(lib,body,family) {
+                                rail.push(phone);
+                            }
+                        }
                     }
                     self.posed_agents.as_slice()
                 };
@@ -4374,7 +4556,7 @@ impl AgentRuntime {
                 let base = if self.stolen_sim_vehicles.is_empty() {
                     base
                 } else {
-                    remaining = takeover::without_taken(base, &self.vehicle_slots, &self.stolen_sim_vehicles);
+                    remaining = takeover::without_taken(base, &self.vehicle_slots, &self.stolen_sim_vehicles, &self.drivers);
                     remaining.as_slice()
                 };
                 // without the simulated people (the people pass A/B).
@@ -4386,18 +4568,23 @@ impl AgentRuntime {
                 } else {
                     base
                 };
-                let dolores_on = !self.hide_people && crate::dolores_visitors::active_near(focus);
+                let dolores_on = self.walk_map.is_none() && !self.hide_people && crate::dolores_visitors::active_near(focus);
                 if !self.hide_people && self.lib.as_ref().is_some_and(|l| !l.meta.people_models.is_empty()) {
                     if let Some(footing) = &mut self.footing {
                         footing.update(focus, dt);
                     }
                 }
-                let corridor_on = !self.hide_people && !self.remote_mode && crate::corridor_life::active_near(focus);
+                let corridor_on = self.walk_map.is_none() && !self.hide_people && !self.remote_mode && crate::corridor_life::active_near(focus);
                 let water_visitors = self.water_life.as_mut().is_some_and(|life| {
-                    life.prepare(self.lib.as_deref().filter(|_| !self.hide_people), &self.ground, self.decks.as_deref(), focus, renderer.look.time_of_day())
+                    let ready = life.prepare(self.lib.as_deref().filter(|_| !self.hide_people), &self.ground, self.decks.as_deref(), focus, renderer.look.time_of_day());
+                    if let Some(map) = &self.walk_map {
+                        life.register(&map.activities, ready);
+                        return false;
+                    }
+                    ready
                 });
-                let subway_extra_on = !self.hide_people && !self.extra_people.is_empty();
-                let subway_capture_on = !self.hide_people && !subway_extra_on && crate::subway_life::active_near(focus);
+                let subway_extra_on = self.walk_map.is_none() && !self.hide_people && !self.extra_people.is_empty();
+                let subway_capture_on = self.walk_map.is_none() && !self.hide_people && !subway_extra_on && crate::subway_life::active_near(focus);
                 let lens_clear_on = self.hide_near.is_empty()
                     && self.on_foot_player.is_none()
                     && self.driver_eye.is_none()
@@ -4407,7 +4594,7 @@ impl AgentRuntime {
                 let tod_now = renderer.look.time_of_day();
                 let night_headlight_cull_on = eo_landmarks::features::corridor_plaza_arch()
                     && (tod_now < 6.5 || tod_now > 17.5);
-                let list: &[GpuAgent] = if self.extras.is_empty() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
+                let list: &[GpuAgent] = if self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
                     base
                 } else {
                     self.scratch.clear();
@@ -4441,7 +4628,12 @@ impl AgentRuntime {
                         }
                     }
                     self.scratch.extend_from_slice(&self.extras);
-                    if let Some(network) = self.trains.as_mut() {
+                    if let Some((_, body, _)) = self.driver_pose {
+                        self.scratch.push(body);
+                    }
+                    if self.walk_map.is_some() {
+                        self.scratch.extend_from_slice(&rail);
+                    } else if let Some(network) = self.trains.as_mut() {
                         let people = self.lib.as_deref().filter(|_| !self.hide_people);
                         network.append(focus, self.rail_view_time.unwrap_or(pose_time), &mut self.scratch, people);
                     }
@@ -4737,6 +4929,20 @@ impl AgentRuntime {
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
             let placement = boarding.or(helm.as_ref());
+            if let Some(driver) = boarding.and_then(|b|b.driver) {
+                let mut body = driver.body;
+                driver.posture.apply(lib, &mut body);
+                self.driver_pose = self.exiting_driver.map(|(key,_)| (key,body,0.0));
+                if self.driver_pose.is_none() { self.extras.push(body); }
+            } else if let Some((key,feet)) = self.exiting_driver.take() && let Some(sim) = &self.sim {
+                sim.push_command(eo_sim::output::SimCommand::DriverLanded {
+                    key, feet, player_pos: player.position(cw).to_array(),
+                });
+            }
+            if let Some((_, _, age)) = &mut self.driver_pose {
+                *age += dt;
+                if *age > 1.0 { self.driver_pose = None; }
+            }
             let mut test_drawn = None;
             if let Some(body) = &lib.test_player {
                 let seat = if self.opts.occupants && let eo_player::Mode::Driving(i) = player.mode {
@@ -4837,6 +5043,19 @@ impl AgentRuntime {
     }
 
     /// Replace extra scripted people rendered alongside the simulation (e.g. `SubwayLife` commuters).
+    pub fn daily_walkers(&self) -> Option<&[eo_agents::feed::WalkerSlot]> {
+        self.walk_map.as_ref().map(|_| self.walker_slots.as_slice())
+    }
+
+    pub fn wave_at(&mut self, feet: glam::DVec3, yaw: f64) {
+        let Some(map) = &self.walk_map else { return };
+        if self.hide_people { return; }
+        if let Some(walker_id) = greeting_target(&self.walker_slots, feet, yaw, map)
+            && let Some(sim) = &mut self.sim {
+            sim.push_command(eo_sim::output::SimCommand::Greet {walker_id, player_pos: feet.to_array()});
+        }
+    }
+
     pub fn set_extra_people(&mut self, extra: Vec<GpuAgent>) {
         self.extra_people = extra;
     }
@@ -5109,7 +5328,11 @@ fn build_sim(source: &eo_sim::native::NativeSource, focus: [f64; 3], density: u3
 fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], density: u32, crowd: Option<f64>, mut cfg: RegionConfig, corridors: Option<eo_sim::corridor::Corridors>, steps: usize, life: &LifeContext) -> SimWorld {
     let tiles = source.resident_tiles(focus[0], focus[1], SIM_RADIUS_M);
     let mut net = source.new_network();
+    net.walk_map = life.walk_map.clone();
     net.add(source.build(&tiles));
+    if let Err(e) = crate::subway_life::destinations::register(&net, [focus[0],focus[1]]) {
+        eprintln!("station circulation unavailable: {e}");
+    }
     let mut w = SimWorld::new(net);
     w.corridors = corridors;
     let f = Focus { x: focus[0], z: focus[1], yaw: focus[2] };
@@ -5192,6 +5415,9 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
         if !((f[0] - last[0]).hypot(f[1] - last[1]) < RESTREAM_M) {
             last = f;
             eo_sim::native::stream(w, &src, SIM_RADIUS_M);
+            if let Err(e) = crate::subway_life::destinations::register(&w.net, f) {
+                eprintln!("station circulation unavailable: {e}");
+            }
         }
         if !life_on {
             return;
@@ -6107,7 +6333,7 @@ mod tests {
     fn walker_render_pose_follows_identity_across_slot_reuse() {
         use eo_agents::feed::WalkerSlot;
         use eo_player::people_contact::WalkerPose;
-        let slot = |id, index| WalkerSlot { id, index, feet: [7., 0., 8.], style: 0, phase: 0., stride_m: 1.4 };
+        let slot = |id, index| WalkerSlot { id, index, action: None, feet: [7., 0., 8.], style: 0, phase: 0., stride_m: 1.4 };
         let pose = WalkerPose { model: 5, route_feet: [7., 0., 8.], feet: [8., 0.1, 9.],
             rotation: glam::Quat::from_rotation_z(0.7).to_array(), walking_speed: 0.2, phase: 0.24 };
         let poses = [(41, pose)].into_iter().collect();
@@ -6235,6 +6461,12 @@ mod tests {
     fn startup_failed_detects_terminal_loader_and_feed_failures() {
         let make_rt = |on: bool, remote_mode: bool| AgentRuntime {
             opts: AgentOpts { on, ..Default::default() },
+            walk_map: None,
+            remote_visits: None,
+            rail_anchors: Default::default(),
+            exiting_driver: None,
+            driver_pose: None,
+            drivers: Default::default(),
             driver_eye: None,
             traffic_obstacle: None,
             on_foot_player: None,
@@ -6713,7 +6945,7 @@ mod tests {
         let src = base_src.with_frontage(frontage_edges(&city)).with_paths(walks).with_sections(drawn_sections(&sw)).with_crossings(crossing_points(&paths)).with_zebras(drawn_zebras(&sw));
         let places = Arc::new(eo_data::places::PlaceIndex::load(&paths, &city).unwrap());
         let npc = crate::quality::NpcLifeOptions::life(true);
-        let life = LifeContext { npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, dog_spots: None, dog_ground: None };
+        let life = LifeContext { walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, dog_spots: None, dog_ground: None };
         // the play look's crowd (`--crowd`: groups, window stops, staggered lines, the evening's
         // footfall) and traffic by street class, set here without the process-wide statics.
         let mut cfg = region_config(1, Some(12.0), Some(12.0), npc);
@@ -6939,6 +7171,82 @@ mod tests {
     }
 
     #[test]
+    fn daily_walk_connected_visitors_share_the_snapshot_without_duplicating_street_people() {
+        use eo_sim::activities::{Pose, Site};
+        let map = Arc::new(eo_sim::navigation::WalkMap::default());
+        let mut site = Site::new("pier");
+        let a = site.point([0., 0., 0.]);
+        let b = site.point([5., 0., 0.]);
+        site.start(a);
+        site.path(a, b, 1.);
+        site.action(b, Pose::Photo, 0., 4., [0., 24.]);
+        map.activities.publish("pier", vec![site]);
+        let mut visits = RemoteVisits::new(&eo_data::DataPaths::discover().unwrap(), map).unwrap();
+        let mut draw = |time| {
+            let mut f = eo_sim::world::Frame { time, ..Default::default() };
+            let mut buf = eo_sim::output::AgentBuffer::default();
+            buf.walkers.push(eo_sim::output::AgentInstance { id: 17, ..Default::default() });
+            f.regions.push(buf);
+            visits.append(&mut f, [0., 0.], 13.);
+            let rows = &f.regions[0].walkers;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].id, 17);
+            (rows[1].id, rows[1].pos)
+        };
+        let first = draw(1.);
+        assert_eq!(draw(1.), first);
+        let next = draw(1.1);
+        assert_eq!(first.0, next.0);
+        assert!(next.1[0] > first.1[0] && next.1[0] - first.1[0] < 0.15);
+    }
+
+    #[test]
+    fn daily_walk_wave_reaches_only_visible_people_on_the_players_floor() {
+        use eo_agents::feed::WalkerSlot;
+        let spot=|id,feet| WalkerSlot {id,feet,index:0,action:None,style:0,phase:0.,stride_m:1.};
+        let mut map=eo_sim::navigation::WalkMap::default();
+        let people=[spot(1,[0.,-4.,1.]),spot(2,[0.,0.,-2.]),spot(3,[0.,0.,3.]),spot(4,[3.,0.,3.])];
+        let choose=|map: &eo_sim::navigation::WalkMap| greeting_target(&people,glam::DVec3::ZERO,0.,map);
+        assert_eq!(choose(&map),Some(3));
+        map.add_barrier(&[[-1.,1.6],[0.5,1.6],[0.5,2.],[-1.,2.]],0.1);
+        assert_eq!(choose(&map),Some(4));
+        map.blocked=Some(Arc::new(|p|p[0]>1.));
+        assert_eq!(choose(&map),None);
+    }
+
+    #[test]
+    fn daily_walk_routes_the_full_length_of_each_real_station_opening() {
+        let built = eo_landmarks::subway_deck::build(eo_landmarks::subway::station("Embarcadero").unwrap(),
+            eo_landmarks::subway::dimensions().unwrap(), &|_,_| 2.5).unwrap();
+        let mut map = eo_sim::navigation::WalkMap::default();
+        let rings = eo_landmarks::subway_deck::all_opening_rings().unwrap();
+        let zones: Vec<_> = rings.into_iter().map(|ring| {
+            map.add_barrier(&ring, SUBWAY_WELL_PRE_MARGIN_M);
+            SubwayOpeningZone::from_ring(ring).unwrap()
+        }).collect();
+        assert_eq!(zones.len(), 7);
+        assert_eq!(built.wells.len(), 6);
+        for well in &built.wells {
+            // Two entrances can face each other. Start and finish on clear pavement.
+            let pavement = |s: f64, dir: f64| (4..=40).map(|i| well.xz(s + dir * f64::from(i), 0.))
+                .find(|&p| map.clear(p,p)).unwrap();
+            let a = pavement(0., -1.);
+            let b = pavement(well.open, 1.);
+            let path = map.route(&[a,well.xz(well.arc_s(),0.),b]).unwrap();
+            assert!(path.len()>2);
+            assert_eq!(path[0],a);
+            assert_eq!(*path.last().unwrap(),b);
+            for span in path.windows(2) {
+                for i in 0..=100 {
+                    let t = i as f64 / 100.;
+                    let p = [0,1].map(|j|span[0][j]*(1.-t)+span[1][j]*t);
+                    assert!(zones.iter().all(|zone| !zone.contains_with_margin(p[0], p[1], SUBWAY_WELL_CLEARANCE_M)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn exterior_street_walkers_deflect_clear_of_all_embarcadero_stairwells() {
         use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE};
 
@@ -7012,6 +7320,7 @@ mod tests {
             ]);
             let mut slots = vec![eo_agents::feed::WalkerSlot {
                 id: 7,
+                action: None,
                 index: 0,
                 feet: [pit_pt[0] as f32, 2.5, pit_pt[1] as f32],
                 style: 0,

@@ -580,6 +580,7 @@ pub struct PlayerReaction {
 #[derive(Clone, Debug, Default)]
 pub struct SocialEngine {
     pub graph: RelationshipGraph,
+    pub respect_floors: bool,
     emotions: HashMap<u32, EmotionState>,
     storm_off_until: HashMap<u32, f64>,
     player_reactions: HashMap<u32, PlayerReaction>,
@@ -593,6 +594,7 @@ impl SocialEngine {
     pub fn new(seed: u32) -> Self {
         Self {
             graph: RelationshipGraph::new(),
+            respect_floors: false,
             emotions: HashMap::new(),
             storm_off_until: HashMap::new(),
             player_reactions: HashMap::new(),
@@ -600,6 +602,22 @@ impl SocialEngine {
             prev_pos: HashMap::new(),
             seed,
         }
+    }
+
+    pub(crate) fn forget(&mut self, id: u32) {
+        self.graph.edges.retain(|&(a,b),_|a!=id && b!=id);
+        self.emotions.remove(&id);
+        self.storm_off_until.remove(&id);
+        self.player_reactions.remove(&id);
+        self.prev_pos.remove(&id);
+        self.encounters.retain(|e|e.a!=id && e.b!=id);
+    }
+
+    pub fn greet(&mut self, id: u32, feet: [f64;3], time: f64) {
+        if self.active_player_reaction(id, time).is_some() { return; }
+        self.player_reactions.insert(id, PlayerReaction {
+            state: SocialState::Greeting, target_pos: feet, until_s: time + 1.8, audio_pending: AUDIO_EVENT_NONE,
+        });
     }
 
     /// Trigger an immediate anger/glare/scoff reaction when the player bumps into an NPC.
@@ -779,7 +797,7 @@ impl SocialEngine {
                 continue;
             }
             let dist = geom::hypot(ia.pos[0] - ib.pos[0], ia.pos[1] - ib.pos[1]);
-            if dist > VISION_RANGE_M + 4.0 {
+            if dist > VISION_RANGE_M + 4.0 || (self.respect_floors && (ia.y-ib.y).abs()>1.4) {
                 continue;
             }
             enc.elapsed_s += dt;
@@ -847,7 +865,7 @@ impl SocialEngine {
                     continue;
                 }
                 let dist = geom::hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]);
-                if dist > VISION_RANGE_M {
+                if dist > VISION_RANGE_M || (self.respect_floors && (a.y-b.y).abs()>1.4) {
                     continue;
                 }
                 // Automatic close-contact sidewalk bump detection between non-friendly moving walkers:
@@ -991,7 +1009,7 @@ impl SocialEngine {
                         dir.desired_yaw = to_target;
                         dir.speed_scale = 1.55;
                     }
-                    SocialState::ArgueTalk | SocialState::Glare => {
+                    SocialState::Greeting | SocialState::ArgueTalk | SocialState::Glare => {
                         dir.hold_position = true;
                         dir.desired_yaw = to_target;
                     }
@@ -1114,7 +1132,7 @@ impl SocialEngine {
                     } else if let Some(p) = player_pos {
                         // Subtle natural glance toward nearby player inside vision cone.
                         let d = geom::hypot(p[0] - a.pos[0], p[2] - a.pos[1]);
-                        if d <= 8.0 && in_vision_cone(a.pos, a.yaw, [p[0], p[2]]) {
+                        if (!self.respect_floors || (p[1]-a.y).abs()<1.4) && d <= 8.0 && in_vision_cone(a.pos, a.yaw, [p[0], p[2]]) {
                             dir.look_at_world = [p[0], p[1] + 1.62, p[2]];
                             dir.look_at_weight = (1.0 - (d / 8.0) as f32).clamp(0.25, 0.85);
                         }

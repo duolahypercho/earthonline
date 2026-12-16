@@ -12,6 +12,7 @@ use glam::{DVec3, Quat, Vec3};
 use std::collections::HashSet;
 
 pub(super) struct Choice {
+    pub(super) driver: Option<GpuAgent>,
     pub(super) id: u64,
     car: GpuAgent,
     min: Vec3,
@@ -50,6 +51,7 @@ pub(super) fn nearby(
         let distance = gap.x.hypot(gap.z);
         if f64::from(distance) <= VEHICLE_INTERACT_RANGE_M {
             found.push(Choice {
+                driver: None,
                 id,
                 car,
                 min,
@@ -89,7 +91,10 @@ impl Choice {
                 access.filter(|_| lib.meta.driver_cabins.contains_key(&self.car.model))
             {
                 if player.nearby_vehicle(cw) == Some(idx)
-                    && let Some(transfer) = Transfer::start(player, cw, lib, Some(body))
+                    && let Some(transfer) = Transfer::start(player, cw, lib, Some(body)).and_then(|t| match self.driver {
+                        Some(body) => t.with_driver(body, player, cw),
+                        None => Some(t),
+                    })
                 {
                     access.boarding = Some(transfer);
                     true
@@ -117,8 +122,13 @@ pub(super) fn without_taken(
     base: &[GpuAgent],
     slots: &[VehicleSlot],
     taken: &HashSet<u64>,
+    drivers: &std::collections::HashMap<u64,usize>,
 ) -> Vec<GpuAgent> {
     let mut kept = base.to_vec();
+    // Drivers are emitted at the end of the feed, after all vehicle slots.
+    let mut indices: Vec<_> = taken.iter().filter_map(|id|drivers.get(id).copied()).collect();
+    indices.sort_unstable();
+    for i in indices.into_iter().rev() { if i < kept.len() {kept.remove(i);} }
     for slot in slots.iter().rev() {
         if taken.contains(&slot.id) && slot.index < kept.len() {
             kept.remove(slot.index);
@@ -338,7 +348,7 @@ mod tests {
                 index: 3,
             },
         ];
-        let kept = without_taken(&drawn, &slots, &HashSet::from([slots[1].id, slots[2].id]));
+        let kept = without_taken(&drawn, &slots, &HashSet::from([slots[1].id, slots[2].id]), &Default::default());
         assert_eq!(kept, drawn[..2]);
     }
 }

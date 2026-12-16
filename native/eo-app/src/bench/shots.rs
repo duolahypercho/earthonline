@@ -1822,6 +1822,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
             &io.world.hero_faregate_leaves,
             &io.world.hero_faregate_beacons,
             Some(t_s),
+            io.agents.daily_walkers(),
         );
     }
     let custom_lift = shot.info.get("input").and_then(|i| i.get("lift_pose")).cloned();
@@ -1916,6 +1917,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
             io.renderer,
             &io.world.hero_faregate_leaves,
             &io.world.hero_faregate_beacons,
+            None,
             None,
         );
     }

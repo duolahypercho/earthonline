@@ -177,6 +177,7 @@ pub(crate) struct WaterLife {
     inland: Option<Arc<eo_landmarks::InlandWater>>,
     park: Option<Arc<crate::park::Preview>>,
     centre: Option<(i32, i32)>,
+    registered: Option<(i32,i32)>,
     near: Vec<Visitor>,
     pool: Vec<(usize, u32)>,
     drawn: Vec<(&'static str, [f32; 3])>,
@@ -219,6 +220,7 @@ impl WaterLife {
             coast: world.water.clone(),
             inland: world.inland_water.clone(),
             park: world.park.clone(),
+            registered: None,
             centre: None,
             near: vec![],
             pool: vec![],
@@ -729,6 +731,7 @@ mod tests {
             })),
             inland: None,
             park: None,
+            registered: None,
             centre: None,
             near: vec![],
             pool: vec![],
@@ -878,6 +881,11 @@ mod tests {
         assert_eq!(a.arrival, b.arrival);
         assert_ne!(a.slot, b.slot);
         assert_ne!(a.phase, b.phase);
+        for guest in [a,b] {
+            let site=WaterLife::activity_path(guest,None);
+            assert!(site.valid());
+            assert_eq!(site.starting_points().collect::<Vec<_>>(),vec![[guest.pos.x,guest.y,guest.pos.y]]);
+        }
         life.near.clear();
         life.place(DVec2::new(-5.0, 5.5), key, &Ground::Flat, Some(&deck));
         assert_eq!(life.near.len(), 1);
@@ -946,5 +954,53 @@ mod tests {
         assert!(facing(DVec2::ZERO, &|_| Some(-5.0)).is_none());
         let island = facing(DVec2::X, &|p| Some(p.length() - 5.0));
         assert_eq!(island, Some(DVec2::X));
+    }
+}
+
+impl WaterLife {
+    /// Publish changes only on cell crossings. Site keys are world-space
+    /// survey keys and do not depend on visitor sorting or camera direction.
+    pub(crate) fn register(&mut self,catalog:&eo_sim::activities::Catalog,ready:bool){
+        let cell=if ready {self.centre} else {None};
+        if cell==self.registered{return;}
+        self.registered=cell;
+        let mut sites=vec![];
+        if ready {
+            for visitor in &self.near {
+                sites.push(Self::activity_path(visitor,None));
+                if let Some(other)=visitor.stroll.as_ref().and_then(|p|p.beside.as_deref()).filter(|other|!other.dog) {
+                    sites.push(Self::activity_path(visitor,Some(other)));
+                }
+            }
+        }
+        catalog.publish("water",sites);
+    }
+    fn activity_path(v:&Visitor,friend:Option<&Companion>)->eo_sim::activities::Site{
+        use eo_sim::activities::{Pose,Site};
+        let mut site=Site::new(format!("water/{}",friend.map_or(&v.key,|c|&c.key)));
+        site.radius=VIEW;
+        site.hours=[(5.5+v.arrival*2.5) as f32,(20.5-v.arrival*2.5) as f32];
+        if let Some(path)=v.stroll.as_ref() {
+            if let Some(other)=path.beside.as_ref() {
+                if other.dog {site.dog_offset=Some(other.offset.to_array());}
+                else {site.group=Some(v.slot as u32);}
+            }
+            let side=DVec2::new(-(v.yaw as f64).cos(),(v.yaw as f64).sin());
+            let h=friend.map_or(&path.height,|c|&c.height);
+            for (i,&y) in h.iter().enumerate(){
+                let at=v.pos+side*(i as f64-HALF)+friend.map_or(DVec2::ZERO,|c|c.offset);
+                let a=site.point([at.x,y,at.y]);
+                if i>0 {site.path(a-1,a,path.pace);}
+                if i==0 || i==SPAN || i==SPAN/2 {
+                    site.action(a,if i==SPAN/2 {Pose::Photo}else{Pose::Wait},v.yaw as f64,path.pause.max(1.),[0.,24.]);
+                }
+            }
+            site.start(((path.at(0.).along+HALF).round() as usize).min(SPAN));
+        }else{
+            let a=site.point([v.pos.x,v.y,v.pos.y]);
+            site.start(a);site.tilt(a,v.tilt.unwrap_or(Quat::IDENTITY).to_array());
+            site.action(a,crate::dolores_visitors::pose(v.family),v.yaw as f64,12.,[0.,24.]);
+        }
+        site
     }
 }

@@ -524,6 +524,10 @@ impl Default for VehicleRichState {
 /// simulation thread before its next step (`AsyncSim::push_command`).
 #[derive(Clone, Copy, Debug)]
 pub enum SimCommand {
+    Greet { walker_id:u32, player_pos:[f64;3] },
+    /// The boarding animation owns this driver's pose until both feet land.
+    TakeOccupied { key: u64, player_pos: [f64; 3], player_yaw: f64 },
+    DriverLanded { key: u64, feet: [f64; 3], player_pos: [f64; 3] },
     /// The player takes a simulated car (a resident's, or a stopped traffic car): it
     /// leaves the simulation, its driver (if any) gets out, witnesses react.
     StealVehicle {
@@ -546,6 +550,9 @@ pub enum SimCommand {
 /// One region's agents after a step.
 #[derive(Clone, Debug, Default)]
 pub struct AgentBuffer {
+    pub activities: Vec<(u32,crate::activities::Performance)>,
+    /// Local identity handoff for people who arrived as passing traffic.
+    pub former_drivers: Vec<(u32, u64)>,
     pub origin: [f64; 2],
     pub time: f64,
     pub step: u64,
