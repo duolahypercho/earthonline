@@ -5,10 +5,10 @@
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
   "features": 1274,
-  "names": 2088,
+  "names": 2089,
   "kill_only": 319,
-  "opt_in_only": 141,
-  "both_forms": 814,
+  "opt_in_only": 140,
+  "both_forms": 815,
   "play_look_on": 273,
   "refused": 38,
   "other_program": 14,
@@ -28487,8 +28487,8 @@
   {
    "feature": "play-look",
    "on": "--play-look",
-   "off": null,
-   "form": "opt-in",
+   "off": "--no-play-look",
+   "form": "both",
    "stream": "GA",
    "stream_by": "name",
    "crates": [
@@ -28519,6 +28519,13 @@
     "--play-look": {
      "main": "accepted",
      "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-play-look": {
+     "main": "unknown",
+     "main_play_look": "unknown",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
