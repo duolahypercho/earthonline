@@ -800,3 +800,70 @@ fn gpu_liquid_sim_timestamps_resolve_and_stay_fast() {
     assert!(idle_ms < 0.05, "idle liquid_sim pass must stay ~0 ms: {idle_ms:.3} ms");
     assert!(med_ms < 0.5, "dual-cascade liquid_sim compute exceeded 0.5 ms target: median={med_ms:.3} ms");
 }
+
+/// Compare the same rain sequence with the surveyed inlet present and absent.
+/// The centre of the fine cascade is the cell containing the opening.
+#[test]
+fn gpu_inlet_lowers_the_local_water_surface() {
+    use eo_street::{BuildingIndex, StreetCity, StreetOptions, StreetWorld, Terrain};
+    let opts = GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(c) => c,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP inlet GPU readback: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let f = eo_data::Frame::sf();
+    let [x,z] = eo_data::groundscale::plan([
+        (-122.4055704 - f.center_lon) * f.m_per_deg_lon,
+        (f.center_lat - 37.7907902) * f.m_per_deg_lat,
+    ]);
+    let mut city = StreetCity::load().unwrap();
+    city.segments.retain(|s| s.points.iter().any(|q| (q[0]-x).hypot(q[1]-z) < 150.));
+    let mut o = StreetOptions::load().unwrap();
+    o.streetscape = false;
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let terrain = Terrain {
+        grid: Arc::new(eo_data::ElevationGrid::load(&paths).unwrap()),
+        carpet_lift: o.open_ground_lift,
+    };
+    let streets = Arc::new(StreetWorld::build(o, StreetCity { segments: city.segments, ..Default::default() },
+        terrain, BuildingIndex::new(vec![])));
+    let inlet = streets.inlets_near(eo_street::tile_key(x,z)).into_iter()
+        .min_by(|a,b| {
+            let d = |p: [f64;2]| (p[0]-x).hypot(p[1]-z);
+            d(a.opening).total_cmp(&d(b.opening))
+        }).unwrap();
+    let cam = cam_at(inlet.opening[0] as f32, inlet.elevation as f32 + 1.0, inlet.opening[1] as f32);
+    let sample = |active, fill| {
+        let gpu = LiquidGpu::new(&ctx.device);
+        gpu.configure_micro(true, fill);
+        gpu.set_bed_sampler(SEA_Y, false, Arc::new(move |_,_| [inlet.elevation as f32, -400., 0., 20.]));
+        if active { gpu.set_inlet_source(streets.clone()); }
+        for i in 1..=12 {
+            let rows = step_gpu(&ctx, &gpu, &cam, i as f64 / 60., 0., 0.75, [0.;2], 0., &[]);
+            assert_eq!(rows[1][3], 2.0);
+        }
+        read_rgba16f(&ctx, gpu.micro_texture(), MICRO_GRID, MICRO_GRID)
+    };
+    let base = sample(false, None);
+    let wet = sample(true, None);
+    let empty = sample(true, Some(0.0));
+    let thin = sample(true, Some(0.1));
+    let pooled = sample(true, Some(0.72));
+    let c = MICRO_GRID as usize / 2;
+    let difference = |x,z| wet[idx(x,z)][0] - base[idx(x,z)][0];
+    let drop = -difference(c,c);
+    eprintln!("measured inlet drawdown {:.2} mm", drop * 1000.);
+    assert!(drop > 0.001 && drop < 0.020);
+    assert!(difference(c+40,c).abs() < 0.0001);
+    let center = idx(c, c);
+    let drawdown = |h: f32| base[center][0] - h;
+    assert_eq!(drawdown(empty[center][0]), 0.0);
+    let low = drawdown(thin[center][0]);
+    let high = drawdown(pooled[center][0]);
+    eprintln!("inlet drawdown at 10% / 72% fill {:.3} / {:.3} mm", low * 1000., high * 1000.);
+    assert!(low > 0. && low < high && high < drop);
+}

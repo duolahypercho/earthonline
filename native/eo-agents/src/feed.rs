@@ -1145,6 +1145,7 @@ pub struct VehicleSlot {
 /// A simulation identity and its draw instance in this particular feed result.
 #[derive(Clone, Copy, Debug)]
 pub struct WalkerSlot {
+    pub action: Option<eo_sim::activities::Performance>,
     pub id: u64,
     pub index: usize,
     /// Route target before cosmetic crowd separation.
@@ -1363,6 +1364,10 @@ fn bird_loop(m: &crate::creatures::CreatureMeta, clip: eo_sim::fauna::BirdClip) 
 }
 
 pub struct Feeder {
+    pub walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
+    last_feet: HashMap<u64, ([f32;3], f64)>,
+    /// Vehicle key to its occupant in this publication. Never infer identity from proximity.
+    pub drivers: HashMap<u64, usize>,
     /// Close driver candidates are selected on the feed worker at simulation publication rate.
     pub driver_eye: Option<glam::Vec3>,
     pub walker_slots: Vec<WalkerSlot>,
@@ -1537,6 +1542,18 @@ fn pack_npc_fade_color(alpha: f32) -> u32 {
     0x00ff_ffff | (a << 24)
 }
 
+pub fn visit_motion(p:eo_sim::activities::Pose)->Option<crate::motion::Family> {
+    use eo_sim::activities::Pose as P;
+    use crate::motion::Family as F;
+    Some(match p {
+        P::Walk=>return None, P::Wait=>F::Wait,P::Talk=>F::Talk,P::Listen=>F::Listen,
+        P::Idle=>F::Idle,P::Call=>F::Call,P::Photo=>F::Photo,P::Wave=>F::Wave,P::Browse=>F::PhoneBrowse,
+        P::Sit=>F::SitBench,P::SitPhone=>F::SitBenchPhone,P::SitDown=>F::SitDown,P::StandUp=>F::StandUp,
+        P::Lean=>F::LeanWall,P::Tap=>F::FaregateTap,P::Ticket=>F::TvmUse,P::Lounge=>F::SitLounge,
+        P::LieBack=>F::LieBack,P::LieSide=>F::LieSide,P::LieStomach=>F::LieStomach,
+    })
+}
+
 fn wrap_angle_f32(mut a: f32) -> f32 {
     while a > std::f32::consts::PI {
         a -= std::f32::consts::TAU;
@@ -1578,20 +1595,22 @@ impl Person {
 
 #[derive(Clone, Copy)]
 struct DriverCandidate {
+    id: u64,
     distance: f32,
     car: GpuAgent,
     person: Person,
+    hero: bool,
 }
 
 /// Keep at most the nearest eight, before avatar lookup or skinning.
-fn consider_driver(nearest: &mut Vec<DriverCandidate>, eye: glam::Vec3, car: GpuAgent, person: Person) {
+fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person, hero: bool) {
     use crate::occupants::{DRIVER_RADIUS_M, MAX_NPC_DRIVERS};
     let distance = eye.distance_squared(car.pos.into());
     if !(distance <= DRIVER_RADIUS_M * DRIVER_RADIUS_M) { return; }
     let at = nearest.partition_point(|item| (item.distance, item.person.id) <= (distance, person.id));
     if at == MAX_NPC_DRIVERS { return; }
     if nearest.len() == MAX_NPC_DRIVERS { nearest.pop(); }
-    nearest.insert(at, DriverCandidate { distance, car, person });
+    nearest.insert(at, DriverCandidate { id, distance, car, person, hero });
 }
 
 /// (`--npc-hero`) One person the live poses may take this frame.
@@ -1740,6 +1759,9 @@ impl Feeder {
     /// `structures`: the grade-separated roads beside `ground` (None without `--structures`).
     pub fn new(lib: Arc<Library>, ground: Ground, structures: Option<Arc<eo_structures::StructureWorld>>, seed_int: u32) -> anyhow::Result<Self> {
         Ok(Self {
+            walk_map: None,
+            last_feet: HashMap::new(),
+            drivers: HashMap::new(),
             driver_eye: None,
             walker_slots: vec![],
             vehicle_slots: vec![],
@@ -2175,7 +2197,7 @@ impl Feeder {
             };
             (style, phase, stride_m)
         };
-        self.walker_slots.push(WalkerSlot { id, index, feet, style, phase, stride_m });
+        self.walker_slots.push(WalkerSlot { action:None, id, index, feet, style, phase, stride_m });
     }
 
     /// The corridor layer's vehicles and walkers (eo-sim `corridor`): placed
@@ -2219,7 +2241,7 @@ impl Feeder {
                 if a.kind == eo_sim::output::KIND_BICYCLE && self.emit_cyclist(lib, &car, body, a.anim, (a.flags & eo_sim::output::FLAG_PARKED == 0).then(|| Person::corridor(lib, a.id)), out) { continue; }
                 out.push(body);
                 if let Some(eye) = self.driver_eye && a.flags & eo_sim::output::FLAG_PARKED == 0 {
-                    consider_driver(drivers, eye, *out.last().unwrap(), Person::corridor(lib, a.id));
+                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id), false);
                 }
             } else if !lib.meta.people_models.is_empty() {
                 let route_y = f64::from(y);
@@ -2311,6 +2333,7 @@ impl Feeder {
     pub fn build(&mut self, frame: &Frame, out: &mut Vec<GpuAgent>) {
         self.walker_slots.clear();
         self.vehicle_slots.clear();
+        self.drivers.clear();
         self.dog_slots.clear();
         self.dog_sounds.clear();
         let t0 = Instant::now();
@@ -2329,6 +2352,7 @@ impl Feeder {
         let cur_origin = frame.regions.first().map(|r| r.origin);
         let origin_jump = self.last_origin.zip(cur_origin).is_some_and(|([lx, lz], [cx, cz])| (cx - lx).hypot(cz - lz) > 40.0);
         let is_cut_or_init = self.walkers.is_empty() || dt_frame < -1e-6 || dt_frame > 2.5 || origin_jump;
+        if is_cut_or_init { self.last_feet.clear(); }
         let spawn_first_seen = if is_cut_or_init { frame.time - 10.0 } else { frame.time };
         let mut crowd = CrowdFrame::default();
         // (`--npc-life`) the residents whose hands hold a prop: (agent index, prop, ground y).
@@ -2347,8 +2371,8 @@ impl Feeder {
         let seated_max_dist = self.hero.live_radius_m.max(4.0) * 1.35;
         for (ri, r) in frame.regions.iter().enumerate() {
             let [ox, oz] = r.origin;
-            // (`--npc-hero`) the seated drivers' own records by citizen; empty without the live poses.
-            let seated_rich: HashMap<u32, &NpcRichState> = if live && self.hero.seated_drivers && !r.npc_rich.is_empty() {
+            // Share the seated resident's casting decision with the standing pose.
+            let seated_rich: HashMap<u32, &NpcRichState> = if ((live && self.hero.seated_drivers) || self.walk_map.is_some()) && !r.npc_rich.is_empty() {
                 r.npc_rich.iter().filter(|nr| nr.walker_id == ID_NONE && nr.citizen_id != ID_NONE).map(|nr| (nr.citizen_id, nr)).collect()
             } else {
                 HashMap::new()
@@ -2454,20 +2478,35 @@ impl Feeder {
                     let drawn = body;
                     if let Some(v) = vrich {
                         if v.seated_driver_citizen_id != ID_NONE {
-                            consider_driver(&mut drivers, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override));
+                            let hero = self.walk_map.is_some() && seated_rich.get(&v.seated_driver_citizen_id).is_some_and(|nr| nr.hero_candidate);
+                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override), hero);
                         } else if eye.distance_squared(drawn.pos.into()) <= crate::occupants::DRIVER_RADIUS_M.powi(2) {
                             transferring_cars.insert(a.id, drawn);
                         }
                     } else if a.flags & eo_sim::output::FLAG_PARKED == 0 && !matches!(a.kind, eo_sim::output::KIND_BICYCLE | eo_sim::output::KIND_MOTORCYCLE) {
-                        consider_driver(&mut drivers, eye, drawn, Person::traffic(&lib, ri, a.id));
+                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), false);
                     }
                 }
             }
             if lib.meta.people_models.is_empty() {
                 continue;
             }
+            let activities: HashMap<_,_> = r.activities.iter().copied().collect();
             for a in &r.walkers {
                 let key = (ri, a.id);
+                // A bad sample must not erase a person for one frame. Reuse
+                // only that actor's recent feet, in this region's coordinates.
+                let mut recovered;
+                let a = if self.walk_map.is_some() && (!a.pos[0].is_finite() || !a.pos[2].is_finite() || !a.heading.is_finite() || !a.speed.is_finite()) {
+                    let id = ((ri as u64) << 32) | u64::from(a.id);
+                    let Some(&(p,_)) = self.last_feet.get(&id).filter(|(_,t)| (0.0..=0.5).contains(&(frame.time - *t))) else { continue };
+                    recovered = *a;
+                    recovered.pos = [(p[0] as f64 - ox) as f32, p[1], (p[2] as f64 - oz) as f32];
+                    recovered.speed = 0.0;
+                    if !recovered.heading.is_finite() { recovered.heading = self.walkers.get(&key).and_then(|w|w.vis_yaw).unwrap_or_default(); }
+                    if !recovered.anim.is_finite() { recovered.anim = 0.0; }
+                    &recovered
+                } else { a };
                 let (sx, sz) = (ox + a.pos[0] as f64, oz + a.pos[2] as f64);
                 if !(sx.is_finite() && sz.is_finite()) {
                     // A walker the simulation has at NaN (a standing group's members whose leader's
@@ -2529,7 +2568,16 @@ impl Feeder {
                     // Region's ambient social records repeat the walker ID as citizen_id.
                     // Keep them in the ambient population, including on social state changes.
                     let ambient = nr.citizen_id == ID_NONE || (nr.citizen_id == a.id && a.id < eo_sim::life::RESIDENT_WALKER_ID_BASE);
-                    let person = if ambient {
+                    let former = r.former_drivers.iter().find(|(walker,_)| *walker==a.id);
+                    let person = if let Some(&(_,key)) = former {
+                        if key >> 63 != 0 {
+                            Person::corridor(&lib, key as u32)
+                        } else if key as u32 == eo_sim::life::RESIDENT_VEHICLE_ID_BASE + nr.citizen_id {
+                            Person::resident(&lib, ri, nr.citizen_id, nr.avatar_override)
+                        } else {
+                            Person::traffic(&lib, ri, key as u32)
+                        }
+                    } else if ambient {
                         Person { id: a.id, avatar: nr.avatar_override, outfit: lib.generator.map_or(u32::MAX, |g| g.walker(ri, a.id)) }
                     } else {
                         Person::resident(&lib, ri, nr.citizen_id, nr.avatar_override)
@@ -2550,7 +2598,7 @@ impl Feeder {
                             }
                         } else {
                             let (mut m, mut pool) = self.citizen_person_model(&lib, person, nr.hero_candidate).unwrap_or((lib.meta.people_models[0], 0));
-                            if lib.generator.is_none() && (self.driver_eye.is_none() || nr.vehicle_id == ID_NONE) && nr.avatar_override == AVATAR_DEFAULT && self.separate && lib.meta.people_models.len() > 1 {
+                            if former.is_none() && (self.walk_map.is_none() || ambient) && lib.generator.is_none() && (self.driver_eye.is_none() || nr.vehicle_id == ID_NONE) && nr.avatar_override == AVATAR_DEFAULT && self.separate && lib.meta.people_models.len() > 1 {
                                 (m, pool) = self.crowd_model(ri, [sx, sz], &k, (m, pool));
                             }
                             (m, pool, ((1.0 + 0.04 * shape) * lib.meta.person_scale(pool)) as f32)
@@ -2669,7 +2717,7 @@ impl Feeder {
                     }
                 };
                 if let Some(w) = self.walkers.get_mut(&key) { w.support_y = Some(y); }
-                if self.separate && !in_car_access {
+                if (self.separate || self.walk_map.is_some()) && !in_car_access {
                     let party = if a.flags & FLAG_PARTY != 0 {
                         let slot = ((a.flags & FLAG_PARTY_SLOT_MASK) >> FLAG_PARTY_SLOT_SHIFT) as u32;
                         ((ri as u64) << 32 | a.id.wrapping_sub(slot) as u64) + 1
@@ -2874,10 +2922,15 @@ impl Feeder {
                     }
                 }
                 let agent_index = out.len();
+                let action = activities.get(&a.id).copied().or_else(|| {
+                    (self.walk_map.is_some() && rich.is_some_and(|nr|nr.social_state==SocialState::Greeting && nr.social_partner==ID_NONE))
+                        .then_some(eo_sim::activities::Performance{pose:eo_sim::activities::Pose::Wave,..Default::default()})
+                });
                 if !in_car_access {
                     self.remember_walker(key, ((ri as u64) << 32) | u64::from(a.id), agent_index, [x as f32, y as f32, z as f32], a.speed, anim, active_slot);
+                    self.walker_slots.last_mut().unwrap().action = action;
                 }
-                if has_handheld_pool {
+                if has_handheld_pool && action.is_none() {
                     let prop_kind = effective_prop
                         .or_else(|| on_phone.then_some(HeldPropKind::Phone))
                         .or_else(|| {
@@ -2940,13 +2993,15 @@ impl Feeder {
                 }
                 let walker_color = if self.life.npc_fade {
                     let t = ((frame.time - walker_first_seen).max(0.0) / NPC_FADE_IN_S).clamp(0.0, 1.0) as f32;
-                    let fade_in = t * t * (3.0 - 2.0 * t);
+                    // The departing driver was visible throughout the transfer.
+                    let exiting = r.former_drivers.iter().any(|(id,_)| *id == a.id);
+                    let fade_in = if exiting { 1.0 } else { t * t * (3.0 - 2.0 * t) };
                     let portal = rich.map_or(1.0, |nr| nr.visibility.clamp(0.0, 1.0));
                     w.outfit & pack_npc_fade_color(fade_in * portal)
                 } else {
                     w.outfit
                 };
-                if live {
+                if live && action.is_none() {
                     // (`--npc-hero`) keyed on its citizen (stable across walking, driving and venues).
                     let citizen_key = if lib.generator.is_some() {
                         u64::from(w.outfit & 0xffffff)
@@ -2998,6 +3053,63 @@ impl Feeder {
         if self.separate && !self.walker_slots.is_empty() {
             self.separate_crowd(out, &mut crowd);
         }
+        if let Some(map) = &self.walk_map {
+            // Filter after carriageway correction and separation, before
+            // attaching hands, props and dogs. Never blend different IDs.
+            self.last_feet.retain(|_, (_, t)| (0.0..=0.5).contains(&(frame.time - *t)));
+            for (i, slot) in self.walker_slots.iter_mut().enumerate() {
+                let a = &mut out[slot.index];
+                if let Some(action) = slot.action {
+                    // An authored path is height-aware, including stairs and
+                    // moving seats. Street projection must never move its feet.
+                    if action.pose != eo_sim::activities::Pose::Wave || crowd.interior.binary_search(&i).is_ok() {
+                        a.pos = slot.feet;
+                    }
+                    self.last_feet.insert(slot.id,(a.pos,frame.time));
+                    continue;
+                }
+                let surface = slot.id >> 63 == 0 && crowd.interior.binary_search(&i).is_err();
+                let goal = [f64::from(a.pos[0]), f64::from(a.pos[2])];
+                let mut target = if surface {map.outside(goal)} else {goal};
+                let prev = self.last_feet.get(&slot.id).copied();
+                if let Some((last, time)) = prev {
+                    let from = [last[0] as f64,last[2] as f64];
+                    let dt = (frame.time-time).clamp(0.0,0.12);
+                    let distance = (target[0]-from[0]).hypot(target[1]-from[1]);
+                    let budget = (f64::from(a.speed).abs()+1.8).clamp(2.5,6.0)*dt;
+                    if surface {
+                        target = map.constrain(from, target, budget);
+                    } else if distance > budget {
+                        for j in 0..2 { target[j] = from[j]+(target[j]-from[j])*budget/distance; }
+                    }
+                }
+                if surface && target != goal {
+                    a.pos[1] = walker_y_parts(&self.ground, self.plazas.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), target[0],target[1],
+                        prev.map(|(p,_)|([p[0] as f64,p[2] as f64],p[1] as f64))) as f32;
+                }
+                a.pos[0] = target[0] as f32;
+                a.pos[2] = target[1] as f32;
+                slot.feet = a.pos;
+                self.last_feet.insert(slot.id,(a.pos,frame.time));
+            }
+        }
+        if self.walk_map.is_some() {
+            for slot in &self.walker_slots {
+                let Some(action)=slot.action else {continue};
+                let a=&mut out[slot.index];
+                if action.moving.is_some() {a.rot=action.tilt;}
+                else {a.rot=(Quat::from_array(action.tilt)*Quat::from_array(a.rot)).to_array();}
+                let Some(family)=visit_motion(action.pose) else {continue};
+                let key=crate::motion::walker_key(slot.id as u32);
+                let phase = (slot.id % 89) as f64 / 89.;
+                if matches!(action.pose,eo_sim::activities::Pose::SitDown | eo_sim::activities::Pose::StandUp | eo_sim::activities::Pose::Tap) {
+                    lib.apply_motion_transition(a, family, &key, f64::from(action.phase));
+                } else {
+                    lib.apply_motion_loop(a, family, &key, frame.time, phase);
+                }
+                if action.moving.is_none() && family.holds_phone() && let Some(phone)=person_held_phone_instance(&lib,a,family){ out.push(phone); }
+            }
+        }
         // (`FeedLifeConfig::skinned_dogs`) the dogs beside their owners as drawn, each on its leash.
         if !dogs.is_empty() || !self.dogs.is_empty() {
             if let Some(dog) = lib.creature(crate::creatures::BULLDOG.name) {
@@ -3026,7 +3138,7 @@ impl Feeder {
             }
         }
         for driver in drivers {
-            if let Some((model, pool)) = self.citizen_person_model(&lib, driver.person, false) {
+            if let Some((model, pool)) = self.citizen_person_model(&lib, driver.person, driver.hero) {
                 let scale = driver.person.driver_scale(&lib, pool);
                 // Above this distance the hand movement is too small to resolve. Retain
                 // the driver's identity and the neutral seated frame.
@@ -3036,6 +3148,7 @@ impl Feeder {
                     body.color = driver.person.outfit;
                     body.clip = crate::occupants::CABIN_CLIP;
                     body.flags = driver.car.flags & (crate::AGENT_IN_BORE | (crate::BORE_DEPTH_MAX_Q << crate::BORE_DEPTH_SHIFT));
+                    self.drivers.insert(driver.id, out.len());
                     out.push(body);
                 }
             }
@@ -3255,6 +3368,8 @@ pub struct FeedThread {
 }
 
 pub struct FeedOutput {
+    pub landed_drivers: Vec<u64>,
+    pub drivers: HashMap<u64, usize>,
     pub agents: Arc<Vec<GpuAgent>>,
     pub walkers: Vec<WalkerSlot>,
     pub vehicles: Vec<VehicleSlot>,
@@ -3312,6 +3427,8 @@ impl FeedThread {
                         agents: Arc::new(buf.clone()),
                         walkers: feeder.walker_slots.clone(),
                         vehicles: feeder.vehicle_slots.clone(),
+                        landed_drivers: frame.regions.iter().flat_map(|r| r.former_drivers.iter().map(|&(_, key)| key)).collect(),
+                        drivers: feeder.drivers.clone(),
                         dogs: feeder.dog_slots.clone(),
                         dog_sounds: feeder.dog_sounds.clone(),
                         hero,
@@ -3661,6 +3778,41 @@ mod crowd_model_tests {
         }
         region.walkers.push(AgentInstance { id: 123, kind: KIND_WALKER_BASE, ..Default::default() });
         (feeder, Frame { regions: vec![region], ..Default::default() })
+    }
+
+    #[test]
+    fn daily_walk_follows_identity_through_reordering_and_never_blends_across_a_hole() {
+        let (mut feeder, mut frame) = scene(3, &[(0, -12.)], true);
+        let mut map = eo_sim::navigation::WalkMap::default();
+        map.add_barrier(&[[2.,-1.],[5.,-1.],[5.,1.],[2.,1.]],0.65);
+        let map = Arc::new(map);
+        feeder.walk_map = Some(map.clone());
+        let mut out = Vec::new();
+        feeder.build(&frame, &mut out);
+        let mut prev = [0.,0.];
+        frame.regions[0].walkers.reverse();
+        frame.regions[0].walkers[0].pos[0] = 8.;
+        for _ in 0..360 {
+            frame.time += 1./60.;
+            out.clear();
+            feeder.build(&frame, &mut out);
+            let slot = feeder.walker_slots.iter().find(|s|s.id==123).unwrap();
+            let p = out[slot.index].pos;
+            let next = [f64::from(p[0]), f64::from(p[2])];
+            assert_eq!(p,slot.feet);
+            assert!((next[0]-prev[0]).hypot(next[1]-prev[1]) < 0.05);
+            assert!(map.clear(prev,next));
+            prev = next;
+        }
+        assert!((prev[0]-8.).abs()<0.01);
+        frame.regions[0].walkers[0].pos[0] = f32::NAN;
+        frame.regions[0].walkers[0].heading = f32::NAN;
+        frame.time += 1./60.;
+        out.clear();
+        feeder.build(&frame, &mut out);
+        let held = feeder.walker_slots.iter().find(|s|s.id==123).unwrap();
+        assert!((held.feet[0]-8.).abs()<0.05);
+        assert!(out[held.index].rot.iter().all(|v| v.is_finite()));
     }
 
     #[test]

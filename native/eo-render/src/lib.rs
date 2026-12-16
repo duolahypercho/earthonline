@@ -4069,7 +4069,9 @@ impl Renderer {
             let swell_hs = self.water.get().and_then(|w| w.plan()).map(|p| p.state.swell.hs as f32).unwrap_or(1.8);
             let clock = self.water_clock().max(self.look.sky.world_time());
             let boat_impulses = self.water.get().map(|w| w.hull_impulses()).unwrap_or_default();
-            self.liquid.set_micro_enabled(self.look.options.liquid_micro && look::shader_features().liquid_micro);
+            let micro = self.look.options.liquid_micro && look::shader_features().liquid_micro;
+            let fill = (micro && rain > 0.0 && pbr_pipeline::standing_water()).then(|| self.look.sky.inlet_fill(&wx));
+            self.liquid.configure_micro(micro, fill);
             let lq_rows = self.liquid.update(
                 queue,
                 cam,

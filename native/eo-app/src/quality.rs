@@ -104,9 +104,9 @@ use crate::Args;
 use anyhow::{Result, anyhow, bail};
 use eo_render::look::{LightingOptions, LookProfile};
 
-/// (`--npc-life`) The resident NPC life's parts as bits. No tier sets any of
-/// them: `--npc-life` is off on every tier, `--play` and `--play-look` until
-/// the gate decides otherwise. Bits 3 and 4 and up are kept for the walkable
+/// The game sets the population independently of graphics quality. The
+/// individual preset masks retain their reference values for comparisons.
+/// Bits 3 and 4 and up are kept for the walkable
 /// supermarket and the near-field hero, which extend these options.
 pub const NPC_ROUTINES: u32 = 1 << 0;
 pub const NPC_VEHICLES: u32 = 1 << 1;
@@ -152,6 +152,7 @@ const _: () = assert!(NPC_HERO_ALL & NPC_LIFE_SIM_MASK == 0 && NPC_HERO_ALL & (1
 /// life and near-field hero switches, resolved. All off by default (`OFF`), on every tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NpcLifeOptions {
+    pub daily: bool,
     /// Persistent residents with daily schedules and A* trips (eo-sim `life`).
     pub routines: bool,
     /// Residents' own cars, kerb stalls, door and lock animation (eo-sim `stalls`).
@@ -207,6 +208,7 @@ impl NpcLifeOptions {
 
     pub const fn from_mask(mask: u32) -> Self {
         Self {
+            daily: false,
             routines: mask & NPC_ROUTINES != 0,
             vehicles: mask & NPC_VEHICLES != 0,
             social: mask & NPC_SOCIAL != 0,
@@ -2034,7 +2036,9 @@ impl Switches {
         let hero = hero | if hero != 0 && self.portrait_dof.unwrap_or(false) { NPC_PORTRAIT_DOF } else { 0 };
         // (`--no-npc-dogs` is no bit of the mask: kept as it was given, or the residents' dogs come back)
         let no_dogs = a.npc.no_dogs;
+        let daily = a.npc.daily;
         a.npc = NpcLifeOptions::from_mask((a.npc.mask() & !NPC_HERO_ALL) | hero);
+        a.npc.daily = daily;
         a.npc.no_dogs = no_dogs;
         a.npc.human_generator = self.human_generator;
         if self.human_generator.is_some() {

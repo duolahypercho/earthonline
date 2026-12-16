@@ -1619,7 +1619,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
                 sky_streak_w = 0.0;
                 sky_streak_pud = 0.0;
             }
-        } else if (!concrete && !SF_PHOTOREAL) {
+        } else if (!concrete && !SF_PHOTOREAL && !(SF_WET_OPTICS && sky_w2_on())) {
             // Wet horizontal asphalt: tactile pebbled stone aggregate ridges (`0.34..0.52`, NEVER
             // melted candle-wax) contrasted against coherent glossy tire-track ruts, curb-gutter
             // drainage channels, and rain puddle pools (`0.07..0.16`) that crisply reflect the blue
@@ -1812,6 +1812,25 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         }
     }
 // sf:end
+    if (SF_WET_OPTICS && cc0_inlet_flow.z > 0.0 && sky_on(skyu.flags.x, SKY_WET)) {
+        // Apply the moving film after leveling pooled water. Leave open slots dark.
+        let slot = clamp(cc0_p_grate_slot, 0.0, 1.0);
+        let footprint = max(length(dpx), length(dpy));
+        let resolved = 1.0 - smoothstep(0.02, 0.09, footprint);
+        let strength = resolved * (1.0 - slot);
+        let film = strength * cc0_inlet_flow.z;
+        let liquid_slope = lq_micro_grad_h(in.world.xz);
+        let flow_n = mix(s.n, n_geom, 0.84 * film);
+        let tilt = (0.12 * cc0_inlet_flow.xy - 3.0 * liquid_slope * cc0_inlet_flow.z) * strength;
+        s.n = normalize(flow_n + vec3f(tilt.x, 0., tilt.y));
+        // Only broken crests at the lip scatter light. Preserve the
+        // substrate beneath the clear flowing film and the iron ribs.
+        let bubbles = cc0_inlet_foam * strength * (1.0 - s.metal);
+        s.albedo = mix(s.albedo, vec3f(0.28), 0.12 * bubbles);
+        s.rough = mix(s.rough, 0.10 + 0.18 * bubbles, film);
+        s.rough = mix(s.rough, 0.86, slot);
+        sky_streak_w *= 1.0 - slot;
+    }
 // sf:TAA_POLISH+
     let gc_snx = dpdx(s.n);
     let gc_sny = dpdy(s.n);
@@ -1821,7 +1840,10 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         let dn_dev = 1.0 - clamp(dot(s.n, n_geom), 0.0, 1.0);
         let st_s2 = min(0.18, dn_dev * smoothstep(0.02, 0.18, fw_st) * 1.4);
         let ndf_s2 = select(0.0, min(0.18, 0.5 * (dot(gc_snx, gc_snx) + dot(gc_sny, gc_sny))), SF_GAME_CINEMATIC);
-        s.rough = lk_spec_aa_rough(s.rough, max(st_s2, ndf_s2));
+        // A filtered shoreline already integrates the film and water lobes.
+        // The change in mean slope between them is not extra micro-roughness.
+        let shore = select(0.0, 4.0 * sky_streak_pud * (1.0 - sky_streak_pud), SF_WET_OPTICS);
+        s.rough = lk_spec_aa_rough(s.rough, max(st_s2, ndf_s2 * (1.0 - shore)));
     }
 // sf:end
     if (cls == SC_FOOTWAY && n_geom.y > 0.62) {

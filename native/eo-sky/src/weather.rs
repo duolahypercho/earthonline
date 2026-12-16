@@ -589,6 +589,25 @@ pub struct Ground {
     pub puddle_mm: f64,
 }
 
+/// Fill toward the long-rain preset as rainfall supplies the basin capacity.
+pub fn preset_pool(target: f64, rate_mm_h: f64, elapsed_s: f64) -> f64 {
+    if rate_mm_h <= 0.0 || target <= 0.0 {
+        return target;
+    }
+    let supplied = rate_mm_h * elapsed_s.max(0.0) / 3600.0;
+    target * -(-supplied / (target * PUDDLE_CAPACITY_MM)).exp_m1()
+}
+
+#[test]
+fn preset_pool_grows_with_rain_and_respects_capacity() {
+    assert_eq!(preset_pool(0.6, 6., 0.), 0.);
+    let early = preset_pool(0.6, 6., 60.);
+    assert!(early > 0. && early < preset_pool(0.6, 6., 120.));
+    assert!(early < preset_pool(0.6, 16., 60.));
+    assert!(preset_pool(0.6, 6., 1e9) <= 0.6);
+    assert_eq!(preset_pool(0.4, 0., 60.), 0.4);
+}
+
 impl Ground {
     /// One step of `dt` seconds at a severity.
     pub fn step(&mut self, severity: f64, wind: f64, dt: f64) {

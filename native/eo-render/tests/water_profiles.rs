@@ -494,3 +494,24 @@ fn check(@builtin(global_invocation_id) id: vec3u) {
     }
     assert_eq!(&rows[72][..2], &[0.0, 1.0]);
 }
+
+#[test]
+fn wind_chop_and_reflection_filter_conserve_slope_power() {
+    let code = include_str!("../src/water_capillary.wgsl").to_owned() + r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn check(@builtin(global_invocation_id) id: vec3u) {
+    let t = f32(id.x) / 100.0;
+    let chop = wc_cross_sea(vec2f(1, 0), vec2f(0, 1), 0.66 * t);
+    let sigma = wc_reflection_spread(0.025, 0.020, 0.020 * t);
+    results[id.x] = vec4f(dot(chop, chop), sigma * sigma, dot(sigma, sigma));
+}
+"#;
+    let rows = run_kernel(code, 101, 101 * 16);
+    for (i, &[power, along, across, total]) in rows.iter().enumerate() {
+        assert!((power - 1.0).abs() < 1e-5, "chop loses power at {i}%");
+        assert!((total - 0.025).abs() < 1e-6);
+        assert!((across - (0.0025 + 0.0002 * i as f32)).abs() < 1e-6);
+        assert!((along - (0.0225 - 0.0002 * i as f32)).abs() < 1e-6);
+    }
+}

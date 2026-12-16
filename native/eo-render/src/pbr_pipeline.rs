@@ -9,6 +9,10 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+pub const BIT_STANDING_WATER: u32 = 1 << 21;
+pub const BIT_WET_OPTICS: u32 = 1 << 20;
+pub const BIT_PUDDLE_SHORE: u32 = 1 << 19;
+pub const BIT_CLEAN_PUDDLES: u32 = 1 << 18;
 pub const BIT_ONE_BRDF: u32 = 1 << 0;
 pub const BIT_SCAN_COLOUR: u32 = 1 << 1;
 pub const BIT_HEX_TILING: u32 = 1 << 2;
@@ -32,7 +36,11 @@ pub const BIT_TAG_MATERIALS: u32 = 1 << 17;
 pub const DEFAULT_TEXTURE_POOL_MB: u32 = 768;
 
 /// Every on/off switch owned by this module (paired with its bit for `switch_registry.py`).
-pub const SWITCH_BITS: [(&str, &str, u32); 18] = [
+pub const SWITCH_BITS: [(&str, &str, u32); 22] = [
+    ("--standing-water", "--no-standing-water", BIT_STANDING_WATER),
+    ("--wet-optics", "--no-wet-optics", BIT_WET_OPTICS),
+    ("--puddle-shore", "--no-puddle-shore", BIT_PUDDLE_SHORE),
+    ("--clean-puddles", "--no-clean-puddles", BIT_CLEAN_PUDDLES),
     ("--one-brdf", "--no-one-brdf", BIT_ONE_BRDF),
     ("--scan-colour", "--no-scan-colour", BIT_SCAN_COLOUR),
     ("--hex-tiling", "--no-hex-tiling", BIT_HEX_TILING),
@@ -92,7 +100,11 @@ pub const PLAY_DEFAULT_MASK: u32 = BIT_ONE_BRDF
     | BIT_TAG_MATERIALS;
 
 /// Flat switch list accepted by `eo-app` parsers (`main.rs`, `play.rs`, `ui.rs`, `net.rs`).
-pub const SWITCHES: [&str; 36] = [
+pub const SWITCHES: [&str; 44] = [
+    "--standing-water", "--no-standing-water",
+    "--wet-optics", "--no-wet-optics",
+    "--puddle-shore", "--no-puddle-shore",
+    "--clean-puddles", "--no-clean-puddles",
     "--one-brdf", "--no-one-brdf",
     "--scan-colour", "--no-scan-colour",
     "--hex-tiling", "--no-hex-tiling",
@@ -134,6 +146,7 @@ fn sync_geometry_crates(m: u32) {
     let tag_mats = (m & BIT_TAG_MATERIALS) != 0;
     eo_kit::mesh::set_edge_bevel(bevel);
     eo_street::mesh::set_edge_bevel(bevel);
+    eo_street::inlets::set_material_inlets(m & BIT_WET_OPTICS != 0);
     eo_assets::glb::set_weighted_normals(bevel);
     eo_assets::mesh_polish::set_subdivide_curved(bevel);
     eo_assets::mesh_polish::set_auto_uv(smooth_uv || tag_mats);
@@ -227,6 +240,10 @@ fn has(bit: u32) -> bool {
     (mask() & bit) != 0
 }
 
+pub fn standing_water() -> bool { has(BIT_STANDING_WATER) }
+pub fn wet_optics() -> bool { has(BIT_WET_OPTICS) }
+pub fn puddle_shore() -> bool { has(BIT_PUDDLE_SHORE) }
+pub fn clean_puddles() -> bool { has(BIT_CLEAN_PUDDLES) }
 pub fn one_brdf() -> bool { has(BIT_ONE_BRDF) }
 pub fn scan_colour() -> bool { has(BIT_SCAN_COLOUR) }
 pub fn hex_tiling() -> bool { has(BIT_HEX_TILING) }
@@ -250,6 +267,9 @@ pub fn tag_materials() -> bool { has(BIT_TAG_MATERIALS) }
 pub fn report_json() -> serde_json::Value {
     serde_json::json!({
         "rough_mips": eo_assets::cc0::rough_mips(),
+        "wet_optics": wet_optics(),
+        "puddle_shore": puddle_shore(),
+        "clean_puddles": clean_puddles(),
         "one_brdf": one_brdf(),
         "scan_colour": scan_colour(),
         "hex_tiling": hex_tiling(),
@@ -279,6 +299,10 @@ mod tests {
     #[test]
     fn switches_default_off_and_last_given_wins() {
         assert_eq!(mask_from_args::<&str>(&[]), 0);
+        assert_eq!(mask_from_args(&["--standing-water", "--no-standing-water"]), 0);
+        assert_eq!(mask_from_args(&["--no-standing-water", "--standing-water"]), BIT_STANDING_WATER);
+        assert_eq!(mask_from_args(&["--clean-puddles", "--no-clean-puddles"]), 0);
+        assert_eq!(mask_from_args(&["--no-clean-puddles", "--clean-puddles"]), BIT_CLEAN_PUDDLES);
         let m = mask_from_args(&["--one-brdf", "--hex-tiling", "--no-one-brdf", "--trim-sheets"]);
         assert_eq!(m & BIT_ONE_BRDF, 0);
         assert_ne!(m & BIT_HEX_TILING, 0);
@@ -325,6 +349,26 @@ mod tests {
             #[cfg(not(target_os = "macos"))]
             let _ = info;
         };
+        with_mask(BIT_STANDING_WATER | BIT_WET_OPTICS | BIT_CLEAN_PUDDLES | BIT_PUDDLE_SHORE | BIT_ONE_BRDF, || {
+            crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, || {
+                validate("standing-water", &crate::look::city_shader_source_class(crate::look::CITY_STREET));
+            });
+        });
+        with_mask(BIT_WET_OPTICS | BIT_CLEAN_PUDDLES | BIT_PUDDLE_SHORE | BIT_ONE_BRDF, || {
+            crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, || {
+                validate("wet-optics", &crate::look::city_shader_source_class(crate::look::CITY_STREET));
+            });
+        });
+        with_mask(BIT_CLEAN_PUDDLES | BIT_PUDDLE_SHORE | BIT_ONE_BRDF, || {
+            crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, || {
+                validate("puddle-shore", &crate::look::city_shader_source_class(crate::look::CITY_STREET));
+            });
+        });
+        with_mask(BIT_CLEAN_PUDDLES | BIT_ONE_BRDF, || {
+            crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, || {
+                validate("clean-puddles", &crate::look::city_shader_source_class(crate::look::CITY_STREET));
+            });
+        });
         with_mask(0, || {
             crate::look::with_shader_features(crate::look::ShaderFeatures::NONE, || {
                 let city = crate::look::city_shader_source();

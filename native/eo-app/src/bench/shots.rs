@@ -278,7 +278,7 @@ pub struct Spec {
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose", "transport_only"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose", "transport_only"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -645,6 +645,11 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
             bail!("shot \"{name}\": far {far:?} is too near");
         }
         let what = o.get("what").and_then(Value::as_str).map(String::from);
+        if let Some(speed) = num(o, "bay_wind_mps")? {
+            if !(0.5..=17.0).contains(&speed) {
+                bail!("shot {name}: bay_wind_mps must be between 0.5 and 17 m/s");
+            }
+        }
         let water_clock = num(o, "water_clock")?;
         if water_clock.is_some_and(|c| !(0.0..=1.0e6).contains(&c)) {
             bail!("shot \"{name}\": water_clock {water_clock:?} is not 0 to 1e6 s");
@@ -1794,6 +1799,13 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     }
     // the shot's own water clock (a clip's frames), else the stills' (the foam re-warms on a jump, so each still is a function of its clock)
     if let Some(w) = io.renderer.water.get() {
+        // Hold direction, offshore swell and lighting fixed for wind comparisons.
+        if let Some(speed) = shot.info.get("input").and_then(|i| i["bay_wind_mps"].as_f64()) {
+            let mut state = eo_water::waves::sea_state(shot.hour, [0.0; 2], 0.0);
+            state.bay.u10 = speed;
+            state.bay.dir = eo_water::waves::BAY_DIR;
+            w.set_sea(Some(eo_render::water::SeaInput::Fixed(state)));
+        }
         w.set_time(shot.info.get("water_clock_s").and_then(Value::as_f64).unwrap_or(WATER_CLOCK_S));
     }
     // each shot meters afresh (its clock is stopped: an exposure carried from the last shot never adapts).
@@ -1810,6 +1822,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
             &io.world.hero_faregate_leaves,
             &io.world.hero_faregate_beacons,
             Some(t_s),
+            io.agents.daily_walkers(),
         );
     }
     let custom_lift = shot.info.get("input").and_then(|i| i.get("lift_pose")).cloned();
@@ -1904,6 +1917,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
             io.renderer,
             &io.world.hero_faregate_leaves,
             &io.world.hero_faregate_beacons,
+            None,
             None,
         );
     }
@@ -2012,6 +2026,14 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     }
     if let Some(b) = brick_tone {
         m.insert("brick_tone".into(), b);
+    }
+    if let Some(w) = io.renderer.water.get() {
+        if let Some(plan) = w.plan() {
+            m.insert("bay_wind_mps".into(), json!(plan.state.bay.u10));
+        }
+        if shot.info.get("input").is_some_and(|i| i["bay_wind_mps"].is_number()) {
+            w.set_sea(None);
+        }
     }
     m.insert("shot_s".into(), json!(t0.elapsed().as_secs_f64()));
     // the process's memory as this shot is written (bench `process_memory`: zeros where unread).
@@ -2350,6 +2372,15 @@ mod tests {
     }
 
     /// A photographer's stand (`geo_eye`, a reference photo's EXIF position).
+    #[test]
+    fn bay_wind_shots_reject_out_of_range_speeds() {
+        let shot = |u: f64| parse_specs(&json!([{"name":"bay", "eye":[0,3,0], "yaw":0, "pitch":0, "bay_wind_mps":u}]));
+        for speed in [0.5, 1.0, 5.0, 10.0, 17.0] {
+            assert_eq!(shot(speed).unwrap()[0].input["bay_wind_mps"], speed);
+        }
+        assert!(shot(0.0).is_err() && shot(17.1).is_err());
+    }
+
     #[test]
     fn shot_files_parse_a_geo_eye_pose() {
         let v: Value = serde_json::from_str(

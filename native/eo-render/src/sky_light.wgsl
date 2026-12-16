@@ -552,6 +552,12 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
             let hr = vec2<f32>(-ha.y, ha.x);
             let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
             shape = max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
+            if (SF_WET_OPTICS) {
+                // Match the direct low beam footprint and near-field attenuation.
+                let near = min(max(dist, 0.4) / 6.5, 1.0);
+                let beam = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
+                shape = max(beam, SKY_CINE_STREAK_HEAD_LENS) * side * near * near;
+            }
             src = SKY_CINE_SRC_HEADLAMP;
         } else if (li.kind == SKY_NEON_KIND) {
             // Neon fascia/blade/window sign: soft broad area lobe reflected down wet
@@ -1745,6 +1751,31 @@ fn sky_level_puddle_normal(n_geom: vec3<f32>) -> vec3<f32> {
     return normalize(mix(n_geom, vec3<f32>(0.0, 1.0, 0.0), level_ok));
 }
 
+// Keep optical shore coverage separate from the column that can carry a wave.
+// Input is the signed distance from the bed to the waterline, in metres.
+// A wet sheen below 0.1 mm carries no resolved crowns. Reach full contrast
+// by 1 mm without a hard edge when the pool expands.
+fn sky_impact_gain(depth_m: f32, fill: f32) -> f32 {
+    return smoothstep(0.0001, 0.001, min(depth_m, SP_POND_DRAIN_M * fill));
+}
+
+// Approximate the sub-cell steady head by balancing unit-area inflow
+// (moving sheet entering over the upstream edge) against the same open
+// fraction used by the micro solver, Q/A = 0.32 * sqrt(2 g h).
+fn sky_inlet_head(film: f32, pan: vec2f, grade: f32) -> f32 {
+    let speed_sq = 9.81 * (grade * pan.y + ST_INLET_DROP);
+    let ratio = film / max(2.0 * pan.x * 0.32, 1e-6);
+    return min(film, ratio * ratio * speed_sq / (2.0 * 9.81));
+}
+
+// x is the footprint of the draining pan, y the residual head over its opening.
+var<private> sky_inlet: vec2f;
+fn sky_pool_gain(depth_m: f32) -> f32 {
+    if (!SF_STANDING_WATER) { return 1.0; }
+    let water = mix(depth_m, min(depth_m, sky_inlet.y), sky_inlet.x);
+    return sky_impact_gain(water, skyu.wet.y);
+}
+
 /// Puddle coverage 0..1 at a horizontal point (kerb distance in m, < 0 none).
 /// Pools first along gutters (`sky_drain`) and fills organic carriageway & intersection
 /// depressions in moderate-to-heavy rain rather than leaving mid-road/crosswalks dry.
@@ -1837,11 +1868,19 @@ fn sky_rain_rings_multi(world: vec3<f32>, n_geom: vec3<f32>, fp_g: f32) -> vec3<
         // while smoothly filtering foreshortened grazing edges so zero shimmer can occur.
         let fp_dir = mix(fp_iso, fp_g, cv * cv);
         let aa = 1.0 - smoothstep(0.28 * lam, 0.95 * lam, fp_dir);
-        let cell_fade = 1.0 - smoothstep(cell_r * 0.56, cell_r, r);
+        let cell_fade = 1.0 - smoothstep(cell_r * select(0.56, 0.78, SF_WET_OPTICS), cell_r, r);
         let onset = smoothstep(0.0, 0.08, age);
         let front = min(age * life * speed, cell_r * 0.84);
         let x = (r - front) / lam;
-        let env = onset * (1.0 - age) * (1.0 - age) * cell_fade * exp(-0.34 * x * x) / (1.0 + r / (1.85 * lam));
+        let persistence = select(select(0.0, 1.0, sky_streak_pud > 0.0), sky_streak_pud, SF_WET_OPTICS);
+        let decay = mix(1.0 - age, 1.0 - age * age, select(0.0, persistence, SF_PUDDLE_SHORE));
+        let tail = select(1.0 - age, 1.0 - smoothstep(0.55, 1.0, age), SF_WET_OPTICS);
+        let env = onset * tail * decay * cell_fade * exp(-0.34 * x * x) / (1.0 + r / (1.85 * lam));
+        if (SF_WET_OPTICS) {
+            // The crest briefly scatters the incident light as it travels.
+            let crest = exp(-55.0 * x * x);
+            spark += 0.18 * crest * aa * env * band_w;
+        }
         sl = sl + dir * (sin(6.2831853 * x) * env * amp0 * aa * band_w);
 
         // Crisp transient impact splash crown rim + central Worthington droplet sparkle (bands 0..2).
@@ -1898,7 +1937,7 @@ var<private> sky_rain_spark: f32 = 0.0;
 /// sidewalks and horizontal floors as rainwater accumulates (`skyu.wet.y` +
 /// current rain rate). Returns (puddle_mask, water_depth, soaked_rim).
 fn sky_puddle_fx(p: vec2<f32>, kerb: f32, asphalt: bool) -> vec3<f32> {
-    let fill = clamp(skyu.wet.y + smoothstep(2.5, 20.0, skyu.wet.z) * 0.14, 0.0, 1.0);
+    let fill = clamp(skyu.wet.y + select(smoothstep(2.5, 20.0, skyu.wet.z) * 0.14, 0.0, SF_STANDING_WATER), 0.0, 1.0);
     if (fill <= 0.005) {
         return vec3<f32>(0.0);
     }
@@ -2098,21 +2137,23 @@ fn sky_wet_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>
         let n_pud_base = sky_level_puddle_normal(n_geom);
         n = normalize(mix(n, n_pud_base, smoothstep(0.0, 1.0, pud)));
     }
+    let basin = select(max(0.0, pud - 0.5 * w), pud_depth, fx) * SP_POND_DRAIN_M;
+    let gain = sky_pool_gain(select(basin, sp_pond_water, sp_pond_water > -1.0));
     if (fx && n_geom.y > 0.92) {
         if (pud_depth > 0.05) {
             let fp_g = max(length(world - skyu.eye.xyz) * 2.0 * skyu.cluster.z * skyu.res.w, 1e-4) / max(abs(v.y), 0.14);
             let wr = sky_puddle_wind(world.xz, skyu.wet.w, fp_g) * pud_depth;
             n = normalize(n + vec3<f32>(wr.x, 0.0, wr.y));
         }
-        let imp = sky_rain_floor_fx(world, pud, w, v);
-        let rng = sky_rain_rings_multi(world, n_geom, fp) * max(pud, 0.22 * w);
+        let imp = sky_rain_floor_fx(world, pud, w, v) * gain;
+        let rng = sky_rain_rings_multi(world, n_geom, fp) * gain * select(max(pud, 0.22 * w), pud, SF_STANDING_WATER);
         n = normalize(n + vec3<f32>(imp.x * 0.45 + rng.x, 0.0, imp.y * 0.45 + rng.y));
         sky_rain_spark = max(imp.z, rng.z);
     } else if (pud > 0.01) {
-        let rng = sky_rain_rings_multi(world, n_geom, fp) * pud;
+        let rng = sky_rain_rings_multi(world, n_geom, fp) * pud * gain;
         n = normalize(n + vec3<f32>(rng.x, 0.0, rng.y));
         sky_rain_spark = max(sky_rain_spark, rng.z);
-    } else if (w > 0.35 && n_geom.y > 0.95 && skyu.wet.z > 0.5) {
+    } else if (!SF_STANDING_WATER && w > 0.35 && n_geom.y > 0.95 && skyu.wet.z > 0.5) {
         let rng = sky_rain_rings_multi(world, n_geom, fp) * (0.24 * w);
         n = normalize(n + vec3<f32>(rng.x, 0.0, rng.y));
         sky_rain_spark = max(sky_rain_spark, rng.z * 0.40);
@@ -2120,7 +2161,7 @@ fn sky_wet_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>
     if (pud > 0.03 && lq_active()) {
         let lq_w = lq_window_w(world.xz);
         if (lq_w > 0.01) {
-            let g = clamp(lq_grad_h(world.xz) * (0.65 * pud * lq_w), vec2<f32>(-0.12), vec2<f32>(0.12));
+            let g = clamp(lq_grad_h(world.xz) * (0.65 * pud * lq_w * gain), vec2<f32>(-0.12), vec2<f32>(0.12));
             n = normalize(n + vec3<f32>(-g.x, 0.0, -g.y));
         }
     }
@@ -2148,15 +2189,17 @@ fn sky_wet_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>
     let flat_film = smoothstep(0.955, 0.992, n_geom.y);
     let film_base = normalize(mix(n_geom, vec3<f32>(0.0, 1.0, 0.0), flat_film * w * select(0.45, 0.92, asphalt)));
     var n = normalize(film_base + detail_n * (1.0 - clamp(w * select(0.70, 0.75, asphalt), 0.0, 1.0)));
+    let basin = max(0.0, pud - 0.5 * w) * SP_POND_DRAIN_M;
+    let gain = sky_pool_gain(select(basin, sp_pond_water, sp_pond_water > -1.0));
     if (pud > 0.01) {
         let n_pud_base = sky_level_puddle_normal(n_geom);
         n = normalize(mix(n, n_pud_base, smoothstep(0.0, 1.0, pud)));
-        let rng = sky_rain_rings_multi(world, n_geom, fp) * pud;
+        let rng = sky_rain_rings_multi(world, n_geom, fp) * pud * gain;
         n = normalize(n + vec3<f32>(rng.x, 0.0, rng.y));
         if (pud > 0.03 && lq_active()) {
             let lq_w = lq_window_w(world.xz);
             if (lq_w > 0.01) {
-                let g = clamp(lq_grad_h(world.xz) * (0.65 * pud * lq_w), vec2<f32>(-0.12), vec2<f32>(0.12));
+                let g = clamp(lq_grad_h(world.xz) * (0.65 * pud * lq_w * gain), vec2<f32>(-0.12), vec2<f32>(0.12));
                 n = normalize(n + vec3<f32>(-g.x, 0.0, -g.y));
             }
         }
@@ -2197,13 +2240,14 @@ fn sky_wet_generic_at(s: ptr<function, Surface>, ng: vec3<f32>, world: vec3<f32>
             n = normalize(n + vec3<f32>(wr.x, 0.0, wr.y));
         }
         let fp_gen = sky_ground_footprint(world, ng);
-        let imp = sky_rain_floor_fx(world, pud, w, v);
-        let rng = sky_rain_rings_multi(world, ng, fp_gen) * max(pud, 0.20 * w * hard);
+        let gain = sky_pool_gain(depth * SP_POND_DRAIN_M);
+        let imp = sky_rain_floor_fx(world, pud, w, v) * gain;
+        let rng = sky_rain_rings_multi(world, ng, fp_gen) * gain * select(max(pud, 0.20 * w * hard), pud, SF_STANDING_WATER);
         n = normalize(n + vec3<f32>(imp.x * 0.45 + rng.x, 0.0, imp.y * 0.45 + rng.y));
         if (pud > 0.03 && lq_active()) {
             let lq_w = lq_window_w(world.xz);
             if (lq_w > 0.01) {
-                let g = clamp(lq_grad_h(world.xz) * (2.6 * pud * lq_w), vec2<f32>(-0.45), vec2<f32>(0.45));
+                let g = clamp(lq_grad_h(world.xz) * (2.6 * pud * lq_w * gain), vec2<f32>(-0.45), vec2<f32>(0.45));
                 n = normalize(n + vec3<f32>(-g.x, 0.0, -g.y));
             }
         }
@@ -2723,16 +2767,16 @@ fn sky_w2_hollow(p: vec2<f32>, kerb: f32, fp: f32) -> f32 {
 
 /// The puddle (x, 0..1) and its damp halo (y, 0..1, none inside the water) at a
 /// flat point: `fill` the water level's fill, `fp` the pixel's footprint.
-fn sky_w2_puddle(p: vec2<f32>, kerb: f32, fill: f32, fp: f32) -> vec2<f32> {
+fn sky_w2_puddle(p: vec2<f32>, kerb: f32, fill: f32, fp: f32) -> vec3<f32> {
     if (fill <= 0.0) {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     let depth = sky_w2_hollow(p, kerb, fp) - (SKY_W2_LEVEL.x - SKY_W2_LEVEL.y * pow(fill, SKY_W2_LEVEL.z));
     // the shore: soft capillary meniscus widened to the pixel footprint
-    let shore = max(0.018, 0.62 * fp);
+    let shore = select(max(0.018, 0.62 * fp), 0.085 + 0.95 * fp, SF_WET_OPTICS);
     let pud = smoothstep(-0.5 * shore, 0.5 * shore, depth);
     let halo = smoothstep(-SKY_W2_HALO, 0.0, depth) * (1.0 - pud) * clamp(fill * 2.5, 0.0, 1.0);
-    return vec2<f32>(pud, halo);
+    return vec3f(pud, select(halo, 0.0, SF_WET_OPTICS), depth * SP_POND_DRAIN_M);
 }
 
 /// Rain rings wrapper on tangent plane (`p`, `fp`), delegating to the multi-scale
@@ -2761,9 +2805,10 @@ fn sky_w2_lobe(fp: f32) -> f32 {
 /// levels standing water horizontally under gravity (`sky_level_puddle_normal`) so street
 /// quad diagonals never slice reflections in half, adds wind capillary wavelets, the
 /// multi-scale anti-aliased raindrop ring spectrum, and live `LiquidGpu` wakes.
-fn sky_w2_water_normal_fx(world: vec3<f32>, n_geom: vec3<f32>, fp: f32) -> vec4<f32> {
+fn sky_w2_water_normal_fx(world: vec3<f32>, n_geom: vec3<f32>, fp: f32, gain: f32) -> vec4<f32> {
     let p = world.xz;
     var n = sky_level_puddle_normal(n_geom);
+    if (gain <= 0.0) { return vec4f(n, 0.0); }
     let wind = skyu.wind.xy;
     let ws = length(wind);
     let fade = 1.0 - smoothstep(0.02, 0.12, fp);
@@ -2776,7 +2821,8 @@ fn sky_w2_water_normal_fx(world: vec3<f32>, n_geom: vec3<f32>, fp: f32) -> vec4<
         n = normalize(n + vec3<f32>(hx - h0, 0.0, hz - h0) * amp);
     }
     let rf = sky_rain_rings_multi(world, n_geom, fp);
-    var out_n = normalize(n + vec3<f32>(rf.x, 0.0, rf.y));
+    let impact = vec3<f32>(rf.x, 0.0, rf.y);
+    var out_n = select(normalize(n + impact), n, SF_WET_OPTICS);
     if (lq_active()) {
         let lq_w = lq_window_w(p);
         if (lq_w > 0.01) {
@@ -2784,12 +2830,21 @@ fn sky_w2_water_normal_fx(world: vec3<f32>, n_geom: vec3<f32>, fp: f32) -> vec4<
             out_n = normalize(out_n + vec3<f32>(-g.x, 0.0, -g.y));
         }
     }
-    return vec4<f32>(out_n, rf.z);
+    if (SF_CLEAN_PUDDLES) {
+        // Unresolved wave slopes belong in the roughness lobe.
+        out_n = normalize(mix(out_n, sky_level_puddle_normal(n_geom), 1.0 - fade));
+    }
+    // The impact spectrum already filters each wavelength along the view.
+    if (SF_WET_OPTICS) { out_n = normalize(out_n + impact); }
+    if (SF_STANDING_WATER) {
+        out_n = normalize(mix(sky_level_puddle_normal(n_geom), out_n, gain));
+    }
+    return vec4<f32>(out_n, rf.z * gain);
 }
 
 /// Still water's normal (backwards-compatible wrapper around `sky_w2_water_normal_fx`).
 fn sky_w2_water_normal(p: vec2<f32>, n_geom: vec3<f32>, fp: f32) -> vec3<f32> {
-    return sky_w2_water_normal_fx(vec3<f32>(p.x, skyu.eye.y - 1.65, p.y), n_geom, fp).xyz;
+    return sky_w2_water_normal_fx(vec3<f32>(p.x, skyu.eye.y - 1.65, p.y), n_geom, fp, 1.0).xyz;
 }
 
 /// The street surface wet (`sky_wet_street` with the switch on).
@@ -2807,7 +2862,7 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
         wet_rough = select(SKY_CINE_WET_ROUGH.y, SKY_CINE_WET_ROUGH.x, asphalt);
     }
     let fp = sky_w2_footprint(world, n_geom);
-    var ph = vec2<f32>(0.0);
+    var ph = vec3f(0.0);
     // (`--wet-relief`) where the street pass measured its relief's water: the ponds it holds
     let relief = sky_wr_on();
     let held = relief && (SF_STREET_PBR || SF_STREETSCAPE_LOOK || SF_STRUCTURE_WEATHER) && sp_pond_water > -1.0;
@@ -2825,12 +2880,13 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
             ph = ph * slope_flat;
         }
     }
-    let pud = ph.x;
+    let gain = sky_pool_gain(ph.z);
+    let pud = ph.x * (1.0 - sky_inlet.x * (1.0 - gain));
     // (`--photoreal`) Porous asphalt/concrete capillary darkening and micro-sheen saturate rapidly
     // once steady drizzle wets the pavement (w ~ 0.40..0.47), well before deep puddles pool.
     let w_sat = select(w, clamp(smoothstep(0.04, 0.42, w), w, 1.0), SF_PHOTOREAL);
     // the halo is saturated ground: as wet as the film can be
-    let soak = max(w_sat, ph.y);
+    let soak = select(max(w_sat, ph.y), max(w_sat, pud), SF_PUDDLE_SHORE);
     if (cine && n_geom.y > 0.7) {
         // Attenuate streaks on tilted concrete curb-ramp flares & beveled edges so they never
         // fire glowing white triangle seam lines along nighttime sidewalks.
@@ -2897,11 +2953,26 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
     var w2_spark = 0.0;
     if (pud > 0.01) {
         let pud_r = select(sky_w2_lobe(fp), max(sky_w2_lobe(fp), 0.068), SF_PHOTOREAL);
-        (*s).rough = mix((*s).rough, pud_r, pud);
-        let wn_fx = sky_w2_water_normal_fx(world, n_geom, fp);
-        n = normalize(mix(n, wn_fx.xyz, smoothstep(0.0, 1.0, pud)));
-        w2_spark = wn_fx.w * pud;
-    } else if (soak > 0.25 && n_geom.y > 0.95 && skyu.wet.z > 0.5) {
+        if (SF_PUDDLE_SHORE) {
+            // Interpolate squared roughness across partially covered pixels.
+            let film_r = (*s).rough;
+            (*s).rough = sqrt(mix(film_r * film_r, pud_r * pud_r, pud));
+        } else {
+            (*s).rough = mix((*s).rough, pud_r, pud);
+        }
+        let wn_fx = sky_w2_water_normal_fx(world, n_geom, fp, gain);
+        let cover = smoothstep(0.0, 1.0, pud);
+        // Keep partial asphalt texture and the rain wave train continuous at the shore.
+        if (SF_STANDING_WATER) {
+            n = normalize(mix(n, wn_fx.xyz, cover));
+        } else if (SF_WET_OPTICS) {
+            let ripple = wn_fx.xyz - sky_level_puddle_normal(n_geom);
+            n = normalize(mix(n, wn_fx.xyz, pud) + ripple * (0.24 * soak * (1.0 - pud)));
+        } else {
+            n = normalize(mix(n, wn_fx.xyz, cover));
+        }
+        w2_spark = wn_fx.w * select(pud, mix(0.35 * soak, 1.0, pud), SF_WET_OPTICS && !SF_STANDING_WATER);
+    } else if (!SF_STANDING_WATER && soak > 0.25 && n_geom.y > 0.95 && skyu.wet.z > 0.5) {
         // Subtle rain impact dimples & splash glints on soaked asphalt film in steady/heavy rain.
         let film_fx = sky_rain_rings_multi(world, n_geom, fp);
         n = normalize(n + vec3<f32>(film_fx.x, 0.0, film_fx.y) * (0.24 * soak));
@@ -2967,7 +3038,7 @@ fn sky_w2_generic(s: ptr<function, Surface>, ng: vec3<f32>, world: vec3<f32>, al
             }
             let n_lvl_g = sky_level_puddle_normal(ng);
             var n_g = normalize(mix((*s).n, n_lvl_g, clamp(0.56 * pud_g * wet_g + 0.16 * wet_g, 0.0, 0.72)));
-            let pud_eff_g = pud_g * wet_g;
+            let pud_eff_g = pud_g * wet_g * sky_pool_gain((basin_g - 0.45) * SP_POND_DRAIN_M);
             var g_spark = 0.0;
             if (pud_eff_g > 0.02) {
                 let rf_g = sky_rain_rings_multi(world, ng, fp);
@@ -2994,7 +3065,7 @@ fn sky_w2_generic(s: ptr<function, Surface>, ng: vec3<f32>, world: vec3<f32>, al
             return;
         }
 // sf:end
-        var ph = vec2<f32>(0.0);
+        var ph = vec3f(0.0);
         if (ng.y > 0.95) {
             ph = sky_w2_puddle(world.xz, -1.0, skyu.wet.y * SKY_W2_WALK_FILL, fp);
         }
@@ -3021,10 +3092,10 @@ fn sky_w2_generic(s: ptr<function, Surface>, ng: vec3<f32>, world: vec3<f32>, al
         if (pud > 0.01) {
             let pud_r = select(sky_w2_lobe(fp), max(sky_w2_lobe(fp), 0.068), SF_PHOTOREAL);
             (*s).rough = mix((*s).rough, pud_r, pud);
-            let wn_fx = sky_w2_water_normal_fx(world, ng, fp);
+            let wn_fx = sky_w2_water_normal_fx(world, ng, fp, sky_pool_gain(ph.z));
             n = normalize(mix(n, wn_fx.xyz, smoothstep(0.0, 1.0, pud)));
             gen_spark = wn_fx.w * pud;
-        } else if (soak > 0.25 && ng.y > 0.95) {
+        } else if (!SF_STANDING_WATER && soak > 0.25 && ng.y > 0.95) {
             // Wet plazas, sidewalks, and bridge decks also respond to rain drops and `LiquidGpu` wakes.
             if (skyu.wet.z > 0.5) {
                 let rf_g = sky_rain_rings_multi(world, ng, fp);
@@ -3176,13 +3247,31 @@ fn sky_wr_profile(p: vec2<f32>) -> f32 {
 /// The pond (x) and its saturated ring (y) at `p` where the street pass
 /// measured the relief's water (`sp_pond_water`, m over the drained level),
 /// over the pavement's profile there; the shore over the footprint `fp` (m).
-fn sky_wr_pond(p: vec2<f32>, fp: f32) -> vec2<f32> {
+fn sky_wr_pond(p: vec2<f32>, fp: f32) -> vec3<f32> {
     // the relief's depth there (the street pass's water over what has drained)
     let dip = sp_pond_water + SP_POND_DRAIN_M * (1.0 - clamp(skyu.wet.y, 0.0, 1.0));
-    let water = sp_pond_water + sky_wr_profile(p) * smoothstep(SKY_WR_BASIN.x, SKY_WR_BASIN.y, dip);
+    var water = sp_pond_water + sky_wr_profile(p) * smoothstep(SKY_WR_BASIN.x, SKY_WR_BASIN.y, dip);
+    if (SF_CLEAN_PUDDLES && dip > SKY_WR_BASIN.x && skyu.wet.y > 0.0) {
+        // Join relief and local hollows in signed depth before shading a single
+        // shoreline. Taking the deeper column preserves equal depths, including
+        // zero, so touching dry rims never generate additional water.
+        water = max(water, sp_pond_water);
+    }
+    if (SF_PUDDLE_SHORE) {
+        // Average unresolved hollows toward the measured basin depth.
+        let spread = fp * SKY_WR_SHORE.y;
+        let resolved = SKY_WR_HALO_M / (SKY_WR_HALO_M + spread);
+        let depth = mix(sp_pond_water, water, resolved);
+        // Filter both sides of the waterline, bounded by the filled basin.
+        let width = (SKY_WR_SHORE.x + SKY_WR_HALO_M + spread) * select(1.0, 1.8, SF_WET_OPTICS);
+        let feather = min(width, max(0.0, dip) * skyu.wet.y);
+        let coverage = select(smoothstep(0.0, width, depth),
+            smoothstep(-feather, width + feather, depth), SF_WET_OPTICS);
+        return vec3f(coverage, 0.0, depth);
+    }
     let pud = smoothstep(0.0, SKY_WR_SHORE.x + fp * SKY_WR_SHORE.y, water);
     let ring = smoothstep(-SKY_WR_HALO_M, 0.0, water) * (1.0 - pud);
-    return vec2<f32>(pud, ring);
+    return vec3f(pud, ring, water);
 }
 
 /// Lekner & Dorf's wet albedo over the dry one, for albedo `a`.

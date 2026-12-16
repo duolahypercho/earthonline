@@ -577,7 +577,9 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
 }
 
 fn parse_args() -> Result<Args> {
-    parse_args_from(&std::env::args().skip(1).collect::<Vec<_>>())
+    let mut raw = std::env::args().skip(1).collect();
+    play::apply_population_default(&mut raw);
+    parse_args_from(&raw)
 }
 
 // The play and capture entry points share the opt-in road and bridge switches.
@@ -1508,7 +1510,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge",
             "--no-rocketbox-motions" => eo_agents::motion::set_enabled(false), // no motion, so no people
             // (`--npc-interact`; off by default) interactive play's bumps and car theft (play.rs); nothing here.
-            "--npc-interact" | "--no-npc-interact" => {}
+            "--npc-interact" | "--no-npc-interact" | "--npc-daily" | "--no-npc-daily" => {}
             // (`--npc-life`; off by default) resident NPC life: routines, cars, stalls, social, props.
             "--vehicle-occupants" | "--no-vehicle-occupants" => a.vehicle_occupants = s == "--vehicle-occupants",
             "--npc-life" | "--no-npc-life" => a.npc = a.npc.relife(s == "--npc-life"),
@@ -1954,6 +1956,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --crowd              Place-and-hour crowds, social groups, crosswalks, shading, capsules & idles\n\
     --people-contact     Universal soft NPC ground contact shadows (on by default across all tiers; --no-people-contact: off)\n\
     --people-capsules    Full 13-capsule + local-lamp NPC ground shadows (on in high/hyper/--crowd; --no-people-capsules: soft contact)\n\
+    --no-npc-daily       Disable default map-aware residents, interactions, occupied traffic and vehicle transfers\n\
     --npc-life           Resident NPCs: daily routines, own cars & kerb stalls, chats & conflicts, handheld props, leashed dogs (off in all presets)\n\
     --no-npc-dogs        With --npc-life: the residents' dogs as the old box dog, no leash (the skinned bulldog by default)\n\
     --no-dog-physics     In --play with --npc-life: disable dynamic dog rigid-body physics (mass, collisions, taut-leash tension)\n\
@@ -2133,6 +2136,7 @@ Display, world, capture, streaming & hardware:\n\
         play::play_look_defaults(raw, &mut a, &mut g);
         a.play_globals = Some(g);
     }
+    play::daily_life_options(raw, &mut a);
     apply_natural_grass(&mut a, raw);
     quality::apply_photoreal_bundle(raw, &mut a);
     // Under `--streetscape` (unless `--no-streetscape-look` is explicitly passed), auto-enable the

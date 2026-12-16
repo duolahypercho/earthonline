@@ -814,6 +814,17 @@ impl Network {
         out: &mut Vec<GpuAgent>,
         people: Option<&Library>,
     ) {
+        self.append_with_riders(focus,time,out,people,None);
+    }
+
+    pub fn append_with_riders(
+        &mut self,
+        focus: [f64; 3],
+        time: f64,
+        out: &mut Vec<GpuAgent>,
+        people: Option<&Library>,
+        anchors: Option<&std::cell::RefCell<Vec<eo_sim::activities::Attachment>>>,
+    ) {
         let [x, z, _] = focus;
         self.refresh(cell(x, z));
         if !self.has_tracks {
@@ -836,7 +847,11 @@ impl Network {
             .riders
             .as_ref()
             .zip(people)
-            .map(|(r, lib)| r.frame(lib, focus, time));
+            .map(|(r, lib)| {
+                let mut frame = r.frame(lib, focus, time);
+                frame.anchors = anchors;
+                frame
+            });
         if let Some(riders) = &crowd {
             riders.platforms(out);
         }
