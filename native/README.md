@@ -1587,7 +1587,7 @@ affect the numbers.
 
 * `--sf-street-profiles` reads local survey cells. Build them once from the
   repository root with `python3 scripts/world-data/build-sf-street-profiles.py`
-  (pass `--no-sf-street-profiles-cache` to the script to rebuild). The local
+  (see the script’s help for cache controls). The local
   cache records source URLs, digests and attribution. Keep it local.
   `--no-sf-street-profiles` restores the original material selection (default).
   The 11 primary [SF street types](https://sfbetterstreets.org/design-guidelines/street-types/index.html)
