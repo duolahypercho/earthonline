@@ -1566,6 +1566,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-rt" | "--no-car-rt" => eo_render::agents::set_car_rt(s == "--car-rt"),
             // (`--car-rt-maps`; off in the play look too) the near cars' traced maps (main.rs)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
+            // (`--car-split`; off in the play look too) the cars' pipelines per list (main.rs)
+            "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
             "--people-idles" => g.people_idles = Some(true),
             "--no-people-idles" => g.people_idles = Some(false),
             "--people-gait" => g.people_gait = Some(true),
