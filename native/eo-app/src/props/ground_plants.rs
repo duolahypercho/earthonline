@@ -16,6 +16,11 @@ use std::collections::HashMap;
 /// mode right after its arguments are parsed, before the world, the props library or
 /// any shader is made (the library's models and the props shader's range follow it).
 pub fn apply(args: &crate::Args) {
+    eo_street::options::set_sf_street_profiles(crate::models::opt_street_switch("sf-street-profiles", false));
+    eo_street::options::set_pavement_distress(
+        crate::models::opt_street_switch("pavement-distress", false)
+            && crate::models::opt_street_switch("street-pbr", true),
+    );
     gp::set_switches(args.props2.ground_plants);
     gp::set_native_grass(args.props2.native_street_grass);
 }

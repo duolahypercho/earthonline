@@ -1585,6 +1585,42 @@ affect the numbers.
 
 ### Kill switches
 
+* `--sf-street-profiles` reads local survey cells. Build them once from the
+  repository root with `python3 scripts/world-data/build-sf-street-profiles.py`
+  (pass `--no-sf-street-profiles-cache` to the script to rebuild). The local
+  cache records source URLs, digests and attribution. Keep it local.
+  `--no-sf-street-profiles` restores the original material selection (default).
+  The 11 primary [SF street types](https://sfbetterstreets.org/design-guidelines/street-types/index.html)
+  come from SFMTA's block layer. Special designations cover Park Presidio
+  Boulevard, Fulton along Golden Gate Park, Octavia Boulevard, lower Market
+  and the shared block of Linden. Other blocks can have further designations.
+  Tagged roads and paths use the shared 4K CC0 sets for asphalt, concrete,
+  concrete pavers, brick, setts, cobblestone, gravel, earth, sand and timber.
+  The renderer uses each set's repeat scale and reads its albedo, tangent
+  normal, occlusion and roughness together. The alternate real paving
+  resolver also reads explicit OSM tags. Profiles request the play look's
+  asphalt scan even outside play. Use `--no-asphalt-cracks` to unload it.
+  Use `--no-cc0-4k` to compare the same materials at 2K. A street type or
+  a generic "paved" tag does not imply a specific material. Without survey
+  cells, the normal placement rules remain in effect.
+* Combine `--sf-street-profiles --pavement-distress` to preview damage on
+  qualifying near street spans. The offline join uses open 311 cases filed
+  Jan 1 through Dec 14, 2026. Rebuilding reflects subsequent case closures.
+  A generic pavement report on mapped asphalt can produce a **modeled**
+  pothole. It does not verify a hole. Lifted and collapsed sidewalk reports
+  produce opposite offsets. The dimensions are illustrative severity bands.
+  Points outside the matching quad, ramps and unsupported geometry are skipped.
+  No profile data means no cuts. The alternate streetscape mesh receives
+  the surface tags only. The preview omits procedural gutter gaps and weeds.
+* Alone, `--pavement-distress` cuts up to eight potholes and eight settled panels
+  into each near street tile. The renderer and wheel suspension use the same
+  triangles. Damage locations are procedural. The sidewalk uses one scoring
+  grid over scanned concrete. `--crack-weeds` permits single plants in broken
+  gutter seams and at wall feet. `--no-pavement-distress` restores the
+  original geometry, shading and planting rules (default). The effect enables
+  street PBR unless explicitly disabled. Keep `--street-pbr --crack-weeds`
+  on both sides of a comparison.
+
 The twelve light transport options are off in every preset. Try them together
 with `./target/release/eo-app --play --light-transport` or compare any single
 option with `--play-look --shots`. Switches apply in order. For example,
