@@ -11,6 +11,38 @@
 use std::fmt;
 use std::ops::Deref;
 
+// Only the compilation worker enters a scope. A failed compile (including a
+// panic in a source generator) cannot replace the running game's sources.
+type Overrides = std::collections::BTreeMap<String, String>;
+thread_local! {
+    static PREVIEW: std::cell::RefCell<Overrides> = const { std::cell::RefCell::new(Overrides::new()) };
+}
+
+pub(crate) fn scoped<T>(files: Overrides, compile: impl FnOnce() -> T) -> T {
+    struct Restore(Overrides);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PREVIEW.replace(std::mem::take(&mut self.0));
+        }
+    }
+    let _restore = Restore(PREVIEW.replace(files));
+    compile()
+}
+
+pub(crate) fn current(name: &str, original: &'static str) -> std::borrow::Cow<'static, str> {
+    PREVIEW.with_borrow(|files| match files.get(name) {
+        Some(text) => std::borrow::Cow::Owned(text.clone()),
+        None => std::borrow::Cow::Borrowed(original),
+    })
+}
+
+macro_rules! live_wgsl {
+    ($name:literal) => {
+        (&*$crate::shader_src::current($name, $crate::wgsl!($name)))
+    };
+}
+pub(crate) use live_wgsl;
+
 #[cfg(feature = "disk-shaders")]
 pub fn load(caller_file: &'static str, rel_path: &'static str) -> &'static str {
     use std::collections::HashMap;

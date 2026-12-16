@@ -289,6 +289,10 @@ fn prop_draw_source_with(prop_types: &str) -> String {
         signal_light_select(&crate::look::sf_select(&draw)))
 }
 
+pub(crate) fn prop_draw_source_split(types: &str, opaque: bool) -> String {
+    if opaque { prop_opaque_source_with(types) } else { prop_cutout_source_with(types) }
+}
+
 /// Opaque prop shader (`prop-opaque`, `prop-opaque-fade`, `marine-glass`): keeps all opaque-only
 /// branches (`po:on+`, signal lights, `--aged-signs`, `--streetscape-look`, `--yard-detail`,
 /// `--underpass-dressing`) while stripping cutout-only foliage/crown/leaf-shape paths (`pc:on+`,
@@ -1979,7 +1983,7 @@ pub struct PropsGpu {
     data_bgl: wgpu::BindGroupLayout,
     sample_count: u32,
     debug_ids: bool,
-    prop_types: String,
+    pub(crate) prop_types: String,
     vel_state: Mutex<PrVelState>,
     vel: std::sync::OnceLock<Option<PropVel>>,
     /// GPU bytes allocated here.
@@ -3573,6 +3577,14 @@ impl PropsGpu {
         }
     }
 
+    pub(crate) fn preview_layouts(&self) -> [wgpu::BindGroupLayout; 3] {
+        std::array::from_fn(|i| self.opaque.get_bind_group_layout(i as u32))
+    }
+
+    pub(crate) fn draw_with(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, pipes: [&wgpu::RenderPipeline; 4]) {
+        self.draw_color_with(pass, look, true, pipes);
+    }
+
     fn bind_draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
@@ -3603,21 +3615,25 @@ impl PropsGpu {
     }
 
     fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool) {
+        self.draw_color_with(pass, look, opaque, [&self.opaque, &self.cutout, &self.opaque_fade, &self.cutout_fade]);
+    }
+
+    fn draw_color_with(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool, pipes: [&wgpu::RenderPipeline; 4]) {
         if !self.active.load(Ordering::Relaxed) { return; }
         self.bind_draw(pass, look);
         if opaque {
-            pass.set_pipeline(&self.opaque);
+            pass.set_pipeline(pipes[0]);
             self.draw_list(pass, 0);
         }
-        pass.set_pipeline(&self.cutout);
+        pass.set_pipeline(pipes[1]);
         self.draw_list(pass, 1);
         // the cross-fade pair (leaving level 8/9, arriving level 10/11).
         if opaque {
-            pass.set_pipeline(&self.opaque_fade);
+            pass.set_pipeline(pipes[2]);
             self.draw_list(pass, 8);
             self.draw_list(pass, 10);
         }
-        pass.set_pipeline(&self.cutout_fade);
+        pass.set_pipeline(pipes[3]);
         self.draw_list(pass, 9);
         self.draw_list(pass, 11);
         // (`--leaf-pbr`) the arbor leaves in the leaf pipeline

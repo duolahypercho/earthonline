@@ -413,7 +413,7 @@ fn rail_variant(src: String, has_rail: bool) -> String {
 // Specialize only the pipelines which can draw generated people. The atlas
 // reserves separate swatches for skin, hair, upper layers, bottoms and shoes.
 fn draw_source(generated: bool) -> String {
-    let mut src = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
+    let mut src = crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"));
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -910,7 +910,7 @@ fn agents_city_source() -> String {
 /// A smaller specialization of the same agent and city shaders. Keep
 /// geometry, rigging, the material buffers and the lighting bind layout.
 /// The city and the rest of the frame keep their selected features.
-fn compact_agent_source(generated: bool, cars_only: bool) -> String {
+pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
     use crate::look::{ShaderFeatures, ShadowLevels, with_shader_features};
     with_shader_features(ShaderFeatures::NONE, || {
         let mut src = [
@@ -918,7 +918,7 @@ fn compact_agent_source(generated: bool, cars_only: bool) -> String {
             "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;".to_owned(),
             car_wgsl(),
             crate::wgsl!("agents_types.wgsl").to_string(),
-            crate::wgsl!("agents_common.wgsl").to_string(),
+            crate::shader_src::live_wgsl!("agents_common.wgsl").to_string(),
             // A play library includes the rail network even far from a station.
             // Keep its geometry and rigging, but use ordinary agent materials
             // so the platform, saloon and display branches stay out of Metal IR.
@@ -1432,6 +1432,7 @@ fn glass_draw_end(meshes: &[eo_agents::GpuMesh]) -> u32 {
 }
 
 pub struct AgentsGpu {
+    pub(crate) preview_variant: (bool, bool),
     enabled: AtomicBool,
     active: AtomicBool,
     count: AtomicU32,
@@ -1541,7 +1542,7 @@ pub struct AgentsGpu {
 
 /// What the agents' draw pipelines are made of (agent-opaque, agent-glass;
 /// and, on demand, the bores' pair).
-struct AgentPipes {
+pub(crate) struct AgentPipes {
     device: wgpu::Device,
     module: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
@@ -1550,7 +1551,7 @@ struct AgentPipes {
 }
 
 impl AgentPipes {
-    const ATTRS: [wgpu::VertexAttribute; 6] = [
+    pub(crate) const ATTRS: [wgpu::VertexAttribute; 6] = [
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm16x2, offset: 16, shader_location: 2 },
@@ -2882,6 +2883,7 @@ impl AgentsGpu {
             cc0_run: AtomicU32::new(0),
             data_bg,
             view_bg,
+            preview_variant: (lib.generator.is_some(), !has_atlas_side(lib)),
             opaque,
             receiver,
             glass,
@@ -3560,6 +3562,22 @@ impl AgentsGpu {
     /// vertex and index buffers bound: the caller binds its own again.
     pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
         self.draw_opaque_rt(pass, look, None);
+    }
+
+    pub(crate) fn preview_layouts(&self) -> [wgpu::BindGroupLayout; 3] {
+        std::array::from_fn(|i| self.opaque.get_bind_group_layout(i as u32))
+    }
+
+    pub(crate) fn draw_preview(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, pipe: &wgpu::RenderPipeline, glass: bool) {
+        if !self.active.load(Ordering::Relaxed) { return; }
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
+        look.bind_main(pass);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.set_vertex_buffer(0, self.vbuf.slice(..));
+        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        let offset = if glass { self.mesh_count as u64 * DRAW_ARGS_BYTES } else { 0 };
+        pass.multi_draw_indexed_indirect(&self.cmds, offset, self.mesh_count);
     }
 
     /// `draw_opaque`, and (`--car-rt`) with the traced scene's group `rt_bg` (rt_scene.rs

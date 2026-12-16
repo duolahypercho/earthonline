@@ -266,6 +266,7 @@ needs-gpu  eo-render  test:integration  sky::a_street_lamp_lights_the_ground_at_
 needs-gpu  eo-render  test:integration  sky::a_waterside_lamp_glitters_on_the_sea_and_an_inland_one_does_not
 needs-gpu  eo-render  test:integration  sky::live_point_light_changes_a_frame_and_removal_restores_the_city
 needs-gpu  eo-render  test:integration  agents::agent_colour_pipeline_draws_a_sedan_on_the_ground
+needs-gpu  eo-render  test:integration  agents::worktree_previews_keep_pixels_private_and_reject_invalid_replacements
 needs-gpu  eo-render  test:integration  sky::an_overcast_deck_greys_the_sky_and_clear_air_keeps_it_blue
 needs-gpu  eo-render  test:integration  sky::the_temporal_resolve_converges_on_a_still_scene
 needs-gpu  eo-render  test:integration  smooth_time::a_turn_moves_the_smooth_exposure_a_little_each_frame

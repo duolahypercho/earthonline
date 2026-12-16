@@ -2020,9 +2020,9 @@ pub struct LookGpu {
     /// `--shadow-slope-bias`: the same pass with the slope-scaled caster bias.
     depth_pipeline_sloped: wgpu::RenderPipeline,
     depth_bg: wgpu::BindGroup,
-    sky_pipeline: wgpu::RenderPipeline,
+    pub(crate) sky_pipeline: wgpu::RenderPipeline,
     sky_bg: wgpu::BindGroup,
-    post_pipeline: wgpu::RenderPipeline,
+    pub(crate) post_pipeline: wgpu::RenderPipeline,
     post_bgl: wgpu::BindGroupLayout,
     post: Mutex<Option<PostTarget>>,
     /// (`--photo-finish`) the photo pass (photo.rs), made the first time the option is on.
@@ -4493,7 +4493,7 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
              fn vo_set_streetscape(out: ptr<function, VOut>, kind: u32, vidx: u32) {}\n",
         )
     };
-    let src = crate::wgsl!("draw.wgsl");
+    let src = crate::shader_src::live_wgsl!("draw.wgsl");
     debug_assert_eq!(src.matches(HOUSE_VARYINGS_MARK).count(), 1);
     debug_assert_eq!(src.matches(STREETSCAPE_VARYINGS_MARK).count(), 1);
     // `taau_grad_scale()` moved to `look_common.wgsl` under `// sf:MIP_BIAS+`; strip the legacy
@@ -5663,7 +5663,7 @@ fn ao_use_source() -> std::borrow::Cow<'static, str> {
 
 // The brushed finish needs the draw shader's Surface, absent from standalone passes.
 fn look_light_source(rt_gbuf: bool) -> String {
-    let mut src = crate::rt_composite::splice_look_light(crate::wgsl!("look_light.wgsl"), rt_gbuf);
+    let mut src = crate::rt_composite::splice_look_light(crate::shader_src::live_wgsl!("look_light.wgsl"), rt_gbuf);
     if shader_features().tree_tone {
         src.push('\n');
         src.push_str(crate::wgsl!("tree_tone.wgsl"));
@@ -5686,7 +5686,7 @@ pub fn props_city_base_source() -> String {
         look_common_source(),
         look_light_source(false),
         ao_use_source(),
-        crate::wgsl!("sky_light_core.wgsl"),
+        crate::shader_src::live_wgsl!("sky_light_core.wgsl"),
         crate::sky_reflect::sky_light_source(false),
         LOOK_EXT_WGSL,
         crate::far_shadow::WGSL,
@@ -5932,12 +5932,12 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         look_common_source(),
         look_light_source(rt_gbuf), // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`) the hook, with an option only
         ao_use_source(),
-        crate::wgsl!("facade_age.wgsl"),             // facade
+        crate::shader_src::live_wgsl!("facade_age.wgsl"),             // facade
         crate::facade::facade_constants_wgsl()        // facade
     ) + if f.pbr.materials() { crate::wgsl!("pbr_glass.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
-        + "\n" + &crate::rooms::wgsl_constants() + crate::wgsl!("rooms.wgsl")
-        + "\n" + crate::wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
+        + "\n" + &crate::rooms::wgsl_constants() + crate::shader_src::live_wgsl!("rooms.wgsl")
+        + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
         + "\n" + &crate::far_shadow::WGSL + &shadow_wgsl(shadow) // the far sun shadow map's lookup and the variant's shadow parts (lighting)
@@ -5947,21 +5947,21 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + "\n" + &crate::probe_grid::wgsl(shadow != ShadowLevels::Far) // the probe grid's lookups; the far layer lies past its reach (lighting)
         + "\n" + &crate::light_shadow::use_wgsl(shadow != ShadowLevels::Far && shader_features().light_shadows()) // lamp and headlight shadows; the far layer lies past the lights' clusters, and without the option the test is compiled out (lighting, stage P1)
         + &crate::landmarks::city_wgsl() // landmarks
-        + "\n" + crate::wgsl!("cc0.wgsl") + &crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()) + "\n" + crate::age_model::wgsl() + "\n" + crate::far_surface::wgsl() + "\n" + crate::trim_sheet::wgsl() // cc0 + unified age model (`--age-model`) + far surface cache (`--far-surface`) + 4K trim sheets (`--trim-sheets`)
+        + "\n" + crate::shader_src::live_wgsl!("cc0.wgsl") + &crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()) + "\n" + crate::age_model::wgsl() + "\n" + crate::far_surface::wgsl() + "\n" + crate::trim_sheet::wgsl() // cc0 + unified age model (`--age-model`) + far surface cache (`--far-surface`) + 4K trim sheets (`--trim-sheets`)
         + &crate::station::wgsl() // (`--subway-art`) the station's textured materials (`// sf:STATION`: out without it)
         + &crate::escalators::wgsl() // (`--subway`) the running escalators' belts (`// sf:ESCALATORS`: out without one)
         + &crate::lift_car::wgsl() // a lift car's finishes (`// sf:LIFT_CAR`: out without a finished car)
         + &crate::park_pbr4k::wgsl(park_pbr4k_on) // true-4K park PBR arrays (bindings 38-40, strictly under sf.park_aaa)
         + &crate::aerial_ground::wgsl() // the open ground's colour from the aerial survey (`--no-aerial-ground`)
         + &if shader_features().natural_ground { crate::farshore::terrain_cover::city_wgsl() } else { String::new() } // (`--natural-ground`) the natural ground's canopy model
-        + "\n" + crate::wgsl!("far_box.wgsl") // the far box's facade
+        + "\n" + crate::shader_src::live_wgsl!("far_box.wgsl") // the far box's facade
         + if f.natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
         + if f.clump_sward { crate::wgsl!("clump_sward.wgsl") } else { "" }
         + &crate::lawn_blades::sward::wgsl() // (`--turf-sward`) the lawn sward's material and presets: nothing without it
         + if shader_features().park_margins { crate::wgsl!("park_margins.wgsl") } else { "\nfn park_margin_sample(p:vec2<f32>) -> vec4<f32> {return vec4<f32>(3.0,9.0,-128.0,0.0); }\n" }
         + if shader_features().park_aerial_ground { crate::wgsl!("park_aerial.wgsl") } else { "\nfn park_observation(p:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>) -> vec4<f32> {return vec4<f32>(0.0); }\n" }
-        + "\n" + crate::wgsl!("park_materials.wgsl") + "\n" + crate::wgsl!("fitted_finish.wgsl") + "\n" + crate::wgsl!("window_optics.wgsl") + "\n" + crate::wgsl!("porch_light.wgsl") // the playable house (`--house-*`; every term behind SF_HOUSE)
-        + "\n" + crate::wgsl!("weathering.wgsl") + &crate::weathering::wgsl() // the weathering level (`--grime`; every term behind it)
+        + "\n" + crate::shader_src::live_wgsl!("park_materials.wgsl") + "\n" + crate::shader_src::live_wgsl!("fitted_finish.wgsl") + "\n" + crate::shader_src::live_wgsl!("window_optics.wgsl") + "\n" + crate::shader_src::live_wgsl!("porch_light.wgsl") // the playable house (`--house-*`; every term behind SF_HOUSE)
+        + "\n" + crate::shader_src::live_wgsl!("weathering.wgsl") + &crate::weathering::wgsl() // the weathering level (`--grime`; every term behind it)
         + "\n" + crate::wgsl!("street_life.wgsl") + &crate::street_life::wgsl() // street life (`--street-life`; every term behind it)
         + "\n" + crate::wgsl!("street_pbr.wgsl") + &crate::street_pbr::wgsl() // the street's physically based surface (`--street-pbr`; every call behind SF_STREET_PBR)
         + &crate::yards::wgsl() // the rear yards' measured ground (`--yard-detail`; group 0 binding 30)
@@ -5987,7 +5987,7 @@ pub fn camera_wgsl() -> String {
 /// `LookGpu::camera_lut` there and calls `finish_camera`).
 pub fn camera_wgsl_at(group: u32, lut: u32, sampler: u32) -> String {
     let [mid, lo, inv, n] = camera_look::shaper_uniform();
-    crate::wgsl!("look_camera.wgsl")
+    crate::shader_src::live_wgsl!("look_camera.wgsl")
         .replace("CAM_GROUP", &group.to_string())
         .replace("CAM_BIND_LUT", &lut.to_string())
         .replace("CAM_BIND_SAMP", &sampler.to_string())
@@ -6080,14 +6080,14 @@ pub fn ao_gi_filter_source() -> String {
     }
 }
 
-/// look_common.wgsl with (surfaces) the street field's constants (GF_*), from
-/// eo-look's `GroundField` (data/ground-field.json, the JS DEFAULT_GROUND_FIELD).
 /// The dome's source (inside the city pass): the common look source, (`--urban-sky`) the stars'
 /// constants, look_sky.wgsl with the frame's features, and (`--night-sky`) night_sky.wgsl.
 pub(crate) fn sky_dome_source() -> String {
-    format!("{}\n{}\n{}{}", look_common_source(), crate::sky::urban_sky_wgsl(), sf_select(crate::wgsl!("look_sky.wgsl")), crate::sky::night_sky_wgsl())
+    format!("{}\n{}\n{}{}", look_common_source(), crate::sky::urban_sky_wgsl(), sf_select(crate::shader_src::live_wgsl!("look_sky.wgsl")), crate::sky::night_sky_wgsl())
 }
 
+/// look_common.wgsl with (surfaces) the street field's constants (GF_*), from
+/// eo-look's `GroundField` (data/ground-field.json, the JS DEFAULT_GROUND_FIELD).
 pub fn look_common_source() -> String {
     let g = eo_look::ground_field::GroundField::get();
     let f = |v: f64| format!("{v:.8}");
@@ -6110,18 +6110,19 @@ pub fn look_common_source() -> String {
         ("GF_POOL_COLOR", "vec3<f32>", v3(g.pool_color)),
         ("GF_SPILL_COLOR", "vec3<f32>", v3(g.spill_color)),
     ];
-    let mut s = crate::transport::plan().specialize(sf_select(crate::wgsl!("look_common.wgsl")));
+    let mut s = crate::transport::plan().specialize(sf_select(crate::shader_src::live_wgsl!("look_common.wgsl")));
     s.push_str("\n// generated by look.rs look_common_source (eo-look GroundField)\n");
     for (n, t, v) in consts {
         s.push_str(&format!("const {n}: {t} = {v};\n"));
     }
-    let sky_common = crate::sky::night_sky_common(crate::wgsl!("sky_common.wgsl")); // sky (`--night-sky`: + the uniform's glow_c, glow_l)
+    let sky_text = crate::shader_src::live_wgsl!("sky_common.wgsl");
+    let sky_common = crate::sky::night_sky_common(sky_text); // sky (`--night-sky`: + the uniform's glow_c, glow_l)
     s.push_str(&crate::sky::drs_sky_common(&sky_common)); // (`--dynamic-res`: + the uniform's drs)
     let dolores_optics = dolores_optics_enabled();
     if dolores_optics {
         // (`--dolores-optics`) luminous daytime California sky & coastal 2-4 km aerial perspective
         // haze (`AT_RAY` feeds `vol_aerial`/cloud/wire haze only; LUT passes read raw `sky_atmo.wgsl`).
-        let atmo = crate::wgsl!("sky_atmo.wgsl")
+        let atmo = crate::shader_src::live_wgsl!("sky_atmo.wgsl")
             .replacen("const AT_DAY_OPTICS: f32 = 0.0;", "const AT_DAY_OPTICS: f32 = 1.0;", 1)
             .replacen(
                 "const AT_RAY: vec3<f32> = vec3<f32>(5.802e-3, 13.558e-3, 33.1e-3);",
@@ -6130,7 +6131,7 @@ pub fn look_common_source() -> String {
             );
         s.push_str(&atmo);
     } else {
-        s.push_str(crate::wgsl!("sky_atmo.wgsl")); // the atmosphere tables' sampling helpers
+        s.push_str(crate::shader_src::live_wgsl!("sky_atmo.wgsl")); // the atmosphere tables' sampling helpers
     }
     s.push_str(&crate::sky::sea_wgsl()); // sky
     let sf = shader_features();
@@ -8988,8 +8989,31 @@ impl LookGpu {
 
     /// The sky, inside the city pass, after the opaque list.
     pub fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.sky_pipeline);
+        self.draw_sky_with(pass, &self.sky_pipeline);
+    }
+
+    pub(crate) fn draw_sky_with(&self, pass: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline) {
+        pass.set_pipeline(pipe);
         pass.set_bind_group(0, &self.sky_bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    // The private pass samples the same exposure, LUT and bloom but never
+    // updates the scene meter, temporal history or the player's bindings.
+    pub(crate) fn preview_post(&self, enc: &mut wgpu::CommandEncoder, src: &wgpu::TextureView, out: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>) {
+        let post = self.post.lock().unwrap();
+        let binds = self.post_binds_mode(src, &post.as_ref().expect("frame HDR").bloom, false);
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("worktree post"),
+            timestamp_writes,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: out, resolve_target: None, depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &binds.post, &[]);
         pass.draw(0..3, 0..1);
     }
 
