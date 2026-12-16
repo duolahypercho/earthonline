@@ -4394,9 +4394,11 @@ fn ssl_road(
             let damp_r = mix(0.42, 0.26, clamp(wp * 0.75 + low_spot_w * 0.45, 0.0, 1.0));
             rough = mix(rough, min(rough, damp_r), wet * 0.78);
         }
-        // Dark soaked capillary rim around standing puddles
-        let rim = smoothstep(0.02, 0.35, sp_pond) * (1.0 - smoothstep(0.55, 0.95, sp_pond));
-        a = a * (1.0 - 0.12 * rim * wet);
+        // The depth-based shore already accounts for saturated asphalt.
+        if (!SF_PUDDLE_SHORE) {
+            let rim = smoothstep(0.02, 0.35, sp_pond) * (1.0 - smoothstep(0.55, 0.95, sp_pond));
+            a = a * (1.0 - 0.12 * rim * wet);
+        }
     }
 
     (*s).albedo = a;

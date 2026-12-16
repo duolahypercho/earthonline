@@ -3811,6 +3811,10 @@ impl ShaderFeatures {
                 ("SF_AERIAL_OCEAN", self.aerial_ocean),
                 ("SF_PHOTOREAL", self.photoreal),
                 ("SF_OPTICS_PBR", crate::optics_pbr::enabled()),
+                ("SF_WET_OPTICS", crate::pbr_pipeline::wet_optics()),
+                ("SF_STANDING_WATER", crate::pbr_pipeline::standing_water()),
+                ("SF_PUDDLE_SHORE", crate::pbr_pipeline::puddle_shore()),
+                ("SF_CLEAN_PUDDLES", crate::pbr_pipeline::clean_puddles()),
                 ("SF_ONE_BRDF", crate::pbr_pipeline::one_brdf()),
                 ("SF_SCAN_COLOUR", crate::pbr_pipeline::scan_colour()),
                 ("SF_HEX_TILING", crate::pbr_pipeline::hex_tiling()),
@@ -5630,6 +5634,7 @@ fn lm_fog_depth(m: Material, vd: f32) -> f32 {
 
 var<private> sp_sun_vis: f32 = 1.0;
 var<private> sp_pond: f32 = 0.0;
+var<private> sp_pond_water: f32 = -1.0;
 var<private> fitted_coat_light: vec3<f32>;
 var<private> fitted_pendant_horizontal: vec3<f32>;
 fn porch_lit(base: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
@@ -5682,7 +5687,7 @@ pub fn props_city_base_source() -> String {
     let raw = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}\n{}{}",
         PROPS_CITY_HEADER_WGSL,
-        street_constants_wgsl(),
+        street_constants_wgsl() + &format!("\nconst SP_POND_DRAIN_M: f32 = {};\n", crate::street_pbr::POND_DRAIN_M),
         look_common_source(),
         look_light_source(false),
         ao_use_source(),
@@ -6249,6 +6254,7 @@ pub fn street_constants_wgsl() -> String {
     c_("ST_SILT_DARKEN", "f32", f(sh.gutter_silt_darken));
     c_("ST_GUTTER_POUR_SILT", "f32", f(sh.gutter_pan_pour_silt));
     c_("ST_GUTTER_WIDTH", "f32", f(m.gutter_width));
+    c_("ST_INLET_DROP", "f32", f(crate::street_pbr::GUTTER_DIP_M));
     // A rendering cut-off, not a JS number: 400 m is past every range fade
     // (`detailFarM` 110, aggregate `farM` 85), where a 3 m scan tile is
     // smaller than a pixel and its mip chain has averaged it to the mean.
