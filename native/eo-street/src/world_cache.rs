@@ -504,6 +504,9 @@ fn switches() -> Vec<(&'static str, bool)> {
         ("ROAD_SEAMS", seams::road_seams()),
         ("URBAN_CURB_EDGES", options::urban_curb_edges()),
         ("MARKET_BRICK", options::market_brick()),
+        ("SF_STREET_PROFILES", options::sf_street_profiles()),
+        ("PAVEMENT_DISTRESS", options::pavement_distress()),
+        ("MATERIAL_INLETS", crate::inlets::material_inlets()),
         ("STREETSCAPE", options::streetscape()),
         // (`--streetscape-far-lod`) read by the far and coarse levels and the far-surface view, not
         // by the build: keyed all the same (with it on, the world is built again, not shared)

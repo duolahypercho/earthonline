@@ -176,7 +176,7 @@ fn wx_walk(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u32
             let fill_aa = mix(0.625, select(fill_c, fill_a, da < dc), keep);
             j = aa_filtered_grid(vec2<f32>(r.along, kd) / pitch, vec2<f32>((2.0 * WX_JOINT_DIRT_M) / pitch), fw_w2) * fill_aa;
 // sf:end
-            if (!SF_WALK_RELIEF) {
+            if (!SF_WALK_RELIEF && !SP_DISTRESS) {
                 // (`--walk-relief`: the dirt lies on the groove's floor, street_pbr.wgsl `wr_joint`)
                 (*s).albedo = (*s).albedo * (1.0 - WX_JOINT_DARK * j);
                 (*s).rough = min(1.0, (*s).rough + 0.08 * j);

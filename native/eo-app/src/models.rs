@@ -86,7 +86,7 @@ pub fn set_play_pavement_age(on: bool) {
     PLAY_PAVEMENT_AGE.store(on, Ordering::Relaxed);
 }
 
-fn opt_street_switch(name: &str, default: bool) -> bool {
+pub(crate) fn opt_street_switch(name: &str, default: bool) -> bool {
     let (on, off) = (format!("--{name}"), format!("--no-{name}"));
     let last = std::env::args().rev().find(|a| *a == on || *a == off);
     match last.as_deref() {
@@ -894,7 +894,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // Also auto-enabled under `--streetscape` (unless `--no-streetscape-look` or `--no-street-pbr` is passed).
     let street_pbr_on = opt_street_switch(
         "street-pbr",
-        args.look.street_pbr || PLAY_STREET_DEFAULTS.load(Ordering::Relaxed) || streetscape_auto,
+        args.look.street_pbr || PLAY_STREET_DEFAULTS.load(Ordering::Relaxed) || streetscape_auto
+            || eo_street::options::pavement_distress(),
     );
     features.street_pbr = street_pbr_on;
     if street_pbr_on {

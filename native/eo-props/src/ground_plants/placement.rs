@@ -793,6 +793,7 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
         p.segment_at([f.x / gs, f.z / gs], Some([f.tx, f.tz]), 20.0, 30.0).map(|(seg, _)| seg.pci)
     });
     let dens = pci_density(pci);
+    let distress = eo_street::options::pavement_distress();
     let gutter = ids(&[("moss", 0.35), ("poa", 0.3), ("dandelion", 0.15), ("sowthistle", 0.12), ("alyssum", 0.08)]);
     let kerb = ids(&[("moss", 0.25), ("poa", 0.35), ("dandelion", 0.15), ("alyssum", 0.15), ("plantain", 0.1)]);
     let wall = ids(&[("alyssum", 0.24), ("poa", 0.2), ("dandelion", 0.14), ("sowthistle", 0.2), ("valerian", 0.1), ("moss", 0.12)]);
@@ -804,9 +805,13 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
         }
         let side = if k == 0 { 1.0 } else { -1.0 };
         for (line, mean, mix) in [(0u32, GAP_GUTTER_M, &gutter), (1, GAP_KERB_M, &kerb), (2, GAP_WALL_M, &wall)] {
-            // A curb seam is not evidence of an opening in the concrete.
-            // Keep wall-foot colonizers, but reserve grasses for soil.
-            if super::native_grass() && line != 2 {
+            // 311 does not locate plantable gaps in a gutter. Keep wall
+            // roots and reserve broken gutters for the procedural preview.
+            if distress && (line == 1 || (line == 0 && eo_street::options::sf_street_profiles())) {
+                continue;
+            }
+            let broken_edge = distress && line == 0;
+            if super::native_grass() && line != 2 && !broken_edge {
                 continue;
             }
             let (a, b) = (e.trim_start + 0.3, e.length - e.trim_end - 0.3);
@@ -831,7 +836,7 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                 // a cluster of one to four, a hand's breadth apart along the joint.
                 let m = 1 + (unit(r.rotate_left(5)) * unit(r.rotate_left(6)) * 3.99) as u32;
                 let id0 = pick(mix, unit(r.rotate_left(9)) as f64);
-                for q in 0..m {
+                for q in 0..if distress { 1 } else { m } {
                     let rq = r.rotate_left(11 + q).wrapping_mul(0x2c1b_3c6d) ^ n;
                     let ss = s + (unit(rq) as f64 - 0.5) * 0.4;
                     if e.in_yield_span(ss) || e.walk_yield_spans[k].iter().any(|sp| ss >= sp[0] && ss <= sp[1]) {
@@ -839,7 +844,7 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                     }
                     let id = if unit(rq.rotate_left(2)) < 0.6 { id0 } else { pick(mix, unit(rq.rotate_left(4)) as f64) };
                     let sp: &Species = &table()[id];
-                    if super::native_grass() && (q > 0 || sp.id == "poa") {
+                    if super::native_grass() && (q > 0 || (!broken_edge && sp.id == "poa")) {
                         continue;
                     }
                     // the plant's foot in the joint, its body leaning out of it.
@@ -864,6 +869,13 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                     // arterials) or inside a pedestrian curb ramp!
                     let layers_here = w.street.paved_layers(x, z);
                     if line == 0 {
+                        if broken_edge && (!eo_street::options::gutter_opening(x, z)
+                            || !layers_here.iter().any(|(_, l)| matches!(l, eo_street::Layer::Carriageway))
+                            || layers_here.iter().any(|(_, l)| matches!(l, eo_street::Layer::Marking | eo_street::Layer::Ramp
+                                | eo_street::Layer::Sidewalk | eo_street::Layer::CurbTop | eo_street::Layer::CurbFace)))
+                        {
+                            continue;
+                        }
                         let (wx, wz, _) = at(e, ss, side * (lat + 0.35));
                         let (rx, rz, _) = at(e, ss, side * (lat - 0.35));
                         let walk_ok = w.street.paved_layers(wx, wz).iter().any(|(_, l)| {
@@ -885,8 +897,29 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                     let yaw = moss.then(|| f.tx.atan2(f.tz) as f32);
                     let stretch = if moss { 1.6 + 1.4 * unit(rq.rotate_left(8)) } else { 1.0 };
                     // (smaller in the gutter, where traffic and sweeping keep them.)
-                    let scale = if line == 0 { 0.8 } else { 1.0 };
-                    o.put(id, Site::Crack, x, w.ground(x, z), z, crack_grad_at(w, x, z, f.tx, f.tz), yaw, scale, stretch);
+                    let mut scale = if line == 0 { 0.8 } else { 1.0 };
+                    let mut y = w.ground(x, z);
+                    if distress {
+                        if broken_edge {
+                            let Some(&(road, _)) = layers_here.iter()
+                                .filter(|(_, l)| *l == eo_street::Layer::Carriageway)
+                                .min_by(|a, b| (a.0 - y).abs().total_cmp(&(b.0 - y).abs())) else { continue };
+                            y = road;
+                            scale = 0.58;
+                        }
+                        let cell = eo_street::options::FATIGUE_PIECE_M * 2.0;
+                        let gap = (u16::MAX, (x / cell).floor() as i64, (z / cell).floor() as i64);
+                        if o.taken.contains(&gap) {
+                            continue;
+                        }
+                        let count = o.plants.len();
+                        o.put(id, Site::Crack, x, y, z, crack_grad_at(w, x, z, f.tx, f.tz), yaw, scale, 1.0);
+                        if o.plants.len() > count {
+                            o.taken.insert(gap);
+                        }
+                    } else {
+                        o.put(id, Site::Crack, x, y, z, crack_grad_at(w, x, z, f.tx, f.tz), yaw, scale, stretch);
+                    }
                 }
             }
         }

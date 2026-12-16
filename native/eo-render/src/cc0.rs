@@ -139,11 +139,14 @@ pub const SET_A_PLAY_LOOK: u32 = SET_A_ASPHALT_CRACKS | SET_A_LEAF_LITTER;
 /// `--no-<name>`; when neither is there, on in the play look for `SET_A_PLAY_LOOK`'s, else off.
 pub fn set_a_from_args(args: &[String]) -> u32 {
     let play_look = args.iter().any(|a| a == "--play" || a == "--play-look");
+    let profiles = args.iter().rev().find(|a| matches!(a.as_str(), "--sf-street-profiles" | "--no-sf-street-profiles"))
+        .is_some_and(|a| a == "--sf-street-profiles");
     SET_A_SWITCHES.iter().fold(0, |bits, (name, bit)| {
         let (on, off) = (format!("--{name}"), format!("--no-{name}"));
         match args.iter().rev().find(|a| **a == on || **a == off) {
             Some(a) if *a == on => bits | bit,
             Some(_) => bits,
+            None if profiles && *bit == SET_A_ASPHALT_CRACKS => bits | bit,
             None if play_look && SET_A_PLAY_LOOK & bit != 0 => bits | bit,
             None => bits,
         }
@@ -2192,6 +2195,9 @@ mod tests {
     fn set_a_switches_are_off_unless_asked() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(set_a_from_args(&a(&["eo-app"])), 0);
+        assert_eq!(set_a_from_args(&a(&["eo-app", "--sf-street-profiles"])), SET_A_ASPHALT_CRACKS);
+        assert_eq!(set_a_from_args(&a(&["eo-app", "--sf-street-profiles", "--no-asphalt-cracks"])), 0);
+        assert_eq!(set_a_from_args(&a(&["eo-app", "--sf-street-profiles", "--no-sf-street-profiles"])), 0);
         assert_eq!(set_a_from_args(&a(&["eo-app", "--quality", "hyper", "--street-pbr"])), 0);
         assert_eq!(set_a_from_args(&a(&["eo-app", "--play"])), SET_A_PLAY_LOOK);
         assert_eq!(set_a_from_args(&a(&["eo-app", "--play-look", "--quality", "hyper", "--street-pbr"])), SET_A_PLAY_LOOK);

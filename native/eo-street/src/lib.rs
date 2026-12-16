@@ -30,6 +30,8 @@ mod fillmore_geary;
 pub mod material;
 pub mod mesh;
 pub mod options;
+pub mod distress;
+pub mod profiles;
 pub mod bikeway; // (`--bikeways`) kerbside bike lanes as the city's bike network builds them
 pub mod paint;
 pub mod plan;
@@ -2960,7 +2962,11 @@ impl StreetWorld {
         if let Some(refs) = self.tiles.get(&key) {
             for &(ei, i) in &refs.spans {
                 let first = m.layers.len();
+                let base = m.positions.len();
                 self.emit_span(&mut m, ei as usize, i as usize, with_edges);
+                if with_edges && options::sf_street_profiles() {
+                    self.profile_span(&mut m, ei as usize, i as usize, first, base);
+                }
                 self.pavement_overlap.finish_span(&mut m, ei as usize, i as usize, first);
             }
             for &ni in &refs.nodes {

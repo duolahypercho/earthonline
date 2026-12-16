@@ -1175,6 +1175,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-vsync" => a.vsync = false,
             "--hdr" => a.hdr = true,
             "--no-hdr" => a.hdr = false,
+            "--pavement-distress" | "--no-pavement-distress" | "--sf-street-profiles" | "--no-sf-street-profiles" => {}
             "--out" => a.out_dir = Some(val()?.into()),
             "--cache" => a.cache_dir = Some(val()?.into()),
             "--no-cache" => a.no_cache = true,

@@ -1168,3 +1168,106 @@ fn sidewalk_corners_leave_the_us_101_exit_and_octavia_carriageways_drivable() {
     }
     assert!((walker.position(&world).y - y).abs() < 0.03);
 }
+
+#[test]
+fn pavement_depth_reaches_the_suspension() {
+    // Drive the stock sedan twice over the same strip. Route only its right
+    // wheels through a seeded depression, keeping the other side as a control.
+    struct Strip(Arc<eo_street::TileMesh>);
+    impl GroundProvider for Strip {
+        fn ground_y(&self, _: f64, _: f64) -> f64 { -1.0 }
+        fn surface_tile(&self, key: TileKey) -> Option<SurfaceMesh> {
+            if key != (TileKey { x: 0, z: 0 }) { return None; }
+            let mut s = SurfaceMesh::default();
+            for f in self.0.indices.chunks_exact(3) {
+                s.street.push([0,1,2].map(|k| self.0.positions[f[k] as usize].map(f64::from)));
+            }
+            Some(s)
+        }
+    }
+    for layer in [eo_street::Layer::Carriageway,eo_street::Layer::Sidewalk] {
+        let (flat, damaged) = (0..512).find_map(|i| {
+            let x = 30.0 + i as f32 / 10.0;
+            let mut m = eo_street::TileMesh::default();
+            m.positions = vec![[x,0.,10.],[x,0.,70.],[x+10.,0.,70.],[x+10.,0.,10.]];
+            m.normals = vec![[0.,1.,0.];4];
+            m.kerb = vec![0.5,0.5,10.5,10.5];
+            m.colors = vec![0xff909090;4];
+            m.layers = vec![layer;2];
+            m.indices = vec![0,1,2,0,2,3];
+            let flat = Arc::new(m);
+            let mut damaged = flat.clone();
+            eo_street::distress::apply(&mut damaged,&eo_street::TileMesh::default(),|_,_| -1.0);
+            (damaged.layers.len()>2).then_some((flat,damaged))
+        }).expect("a seeded damaged strip");
+        let bottom = *damaged.positions.iter().min_by(|a,b| a[1].total_cmp(&b[1])).unwrap();
+        let low: Vec<_> = damaged.positions.iter().filter(|p| p[1]==bottom[1]).collect();
+        let x = low.iter().map(|p|p[0] as f64).sum::<f64>()/low.len() as f64
+            - eo_player::vehicle::VehicleSpec::sedan().track_front*0.5;
+        let z = bottom[2] as f64;
+        let drive = |mesh| {
+            let mut world = CollisionWorld::new(Arc::new(Strip(mesh)),Arc::new(BuildingSet::empty()),1);
+            world.load_blocking(DVec3::new(x,0.,z),80.);
+            let mut driver = Player::new(DVec3::new(x,0.,z-10.),0.);
+            driver.spawn_vehicle(&mut world,x,z-7.,0.);
+            for _ in 0..120 {driver.fixed_step(&mut world,&StepInput::default());}
+            driver.fixed_step(&mut world,&StepInput {vehicle_toggle:true,..Default::default()});
+            assert_eq!(driver.mode, Mode::Driving(0));
+            let mut path = Vec::new();
+            let mut deepest = 0.0_f64;
+            for _ in 0..140 {
+                driver.fixed_step(&mut world,&StepInput {throttle:0.6,..Default::default()});
+                let car = &driver.vehicles[0];
+                for w in car.controller.wheels() {
+                    let hit = w.raycast_info();
+                    if hit.is_in_contact { deepest = deepest.min(hit.contact_point_ws.y as f64); }
+                }
+                path.push(car.datum(&world).y);
+            }
+            assert!(world.physics.quarantine().bodies().is_empty());
+            (deepest,path)
+        };
+        let (base,control) = drive(flat);
+        let (hit,path) = drive(damaged);
+        let response = path.iter().zip(control).map(|(a,b)|(a-b).abs()).fold(0.0,f64::max);
+        eprintln!("{layer:?} wheel drop {:.2} mm, peak body response {:.2} mm",(base-hit)*1000.,response*1000.);
+        assert!(base-hit > -0.6*bottom[1] as f64, "tire missed the depression");
+        assert!(response>0.0001 && response<0.1, "missing or explosive response: {response}");
+    }
+}
+
+#[test]
+fn pavement_depth_on_san_francisco_tiles() {
+    let sw = &streets().world;
+    let mut counts = [0;2];
+    let mut extra = 0;
+    let mut original = 0;
+    let mut elapsed = std::time::Duration::ZERO;
+    for x in -2..=2 {
+        for z in -21..=-17 {
+            let mut tile = sw.cached_mesh((x,z));
+            let start = tile.positions.len();
+            let before = tile.layers.len();
+            let overlay = sw.ground_overlay((x,z));
+            let clock = std::time::Instant::now();
+            eo_street::distress::apply(&mut tile,&overlay,|x,z| sw.carpet_y(x,z));
+            elapsed += clock.elapsed();
+            let added = tile.layers.len()-before;
+            original += before;
+            extra += added;
+            assert!(added <= 8*(58+16));
+            for id in start..tile.positions.len() {
+                let [px,y,pz] = tile.positions[id].map(f64::from);
+                let depth = sw.paved_hard_at(px,pz).unwrap_or(y)-y;
+                if depth < 0.01 {continue;}
+                let k = usize::from(depth < 0.02);
+                if counts[k] == 0 || (x,z)==(0,-19) {
+                    eprintln!("tile {x},{z} at {px:.3} {y:.3} {pz:.3}: {depth:.4} m");
+                }
+                counts[k]+=1;
+            }
+        }
+    }
+    eprintln!("25 tiles: {original} original, {extra} additional triangles, {elapsed:?} total cook, lowered vertices {counts:?}");
+    assert!(counts.iter().all(|&n|n>0));
+}

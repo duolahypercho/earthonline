@@ -2309,17 +2309,26 @@ impl StreetWorld {
     /// (`cached_mesh`) and, with the street ground on, its ground (`ground_overlay`).
     pub fn drawn_mesh(&self, key: (i32, i32)) -> std::sync::Arc<TileMesh> {
         let paving = self.cached_mesh(key);
-        if !self.o.pavement_repairs || !street_ground_on() {
+        let distress = crate::options::pavement_distress();
+        let ground = self.o.pavement_repairs && street_ground_on();
+        if !ground && !distress {
             return paving;
         }
         if let Some(m) = self.drawn_cache.get(key) {
             return m;
         }
-        let over = self.ground_overlay(key);
+        // Only the streamed near mesh is shared with the vehicle collider.
+        // Reuse this tile's overlay. Querying overlay_height here would cook
+        // the surrounding eight ground grids on a cold cache.
+        let over = if ground { self.ground_overlay(key) } else { TileMesh::default() };
+        let mut paving = paving;
+        if distress {
+            crate::distress::apply(&mut paving, &over, |x, z| self.carpet_y(x, z));
+        }
         let out = if over.indices.is_empty() {
             paving
         } else {
-            let mut m = (*paving).clone();
+            let mut m = std::sync::Arc::unwrap_or_clone(paving);
             let base = m.positions.len() as u32;
             m.positions.extend_from_slice(&over.positions);
             m.normals.extend_from_slice(&over.normals);

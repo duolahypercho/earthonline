@@ -454,6 +454,7 @@ const SC_PAINT: u32 = 7u;
 const SC_VERGE: u32 = 8u;
 const SC_EAST_SPAN_ROAD: u32 = 9u;
 const SC_CONCRETE_DECK: u32 = 10u;
+const SC_SURVEY_SCAN: u32 = 32u;
 
 const ST_HASH_SCALE = vec2<f32>(0.1031, 0.1030);
 
@@ -1213,6 +1214,29 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         }
         cls = SC_ASPHALT;
     }
+    // A tagged non-asphalt path replaces the asphalt stack. Use the base array,
+    // the survey scan's calibrated metres per repeat, and the common wet look.
+    // Preserve rectangular brick and board joints under hex tiling.
+    if (cls >= SC_SURVEY_SCAN && cls < SC_SURVEY_SCAN + CC0_MAT_LAYERS) {
+        if (cc0_on(CC0_RUN_STREET)) {
+            let layer_id = i32(cls - SC_SURVEY_SCAN);
+            let inv = cc0_linv(layer_id);
+            let t = cc0_tap_raw(in.world.xz * inv, dpx_raw.xz * inv, dpy_raw.xz * inv, layer_id);
+            let tangent = normalize(vec3<f32>(1.0, -n_geom.x / max(n_geom.y, 0.001), 0.0));
+            let bitangent = cross(n_geom, tangent);
+            let nz = sqrt(max(1.0 - dot(t.n, t.n), 0.001));
+            s.albedo = clamp(t.alb.rgb, vec3<f32>(0.03), vec3<f32>(0.85));
+            s.n = normalize(n_geom * nz + tangent * t.n.x + bitangent * t.n.y);
+            s.rough = clamp(t.rough, 0.65, 0.95);
+            s.ao = t.ao;
+            s.metal = 0.0;
+            s.alpha = 1.0;
+            s.env = ENV_ASPHALT;
+            sky_wet_street(&s, in.world, n_geom, -1.0, true);
+            return s;
+        }
+        cls = SC_ASPHALT;
+    }
     // (`--no-street-sharp` off, under TAAU) the footprint at the output's resolution for every
     // read and fade below; the 2K scans' `st_tap` takes the raw one (it scales its own).
     let sg = street_grad_scale();
@@ -1482,7 +1506,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         if (cls == SC_FOOTWAY && !ssl_no_slabs) {
             if (SF_AAA_DETAIL && length(g) < 0.3 && cc0_p_plaza.w < 0.05) {
                 cc0_promenade_scoring(&s, in.world, n_geom, dpx, dpy);
-            } else {
+            } else if (!(SF_STREET_PBR && SP_DISTRESS && in.aux.y >= 0.0 && length(g) > 0.3)) {
                 cc0_scoring(&s, in.rel, n_geom, in.aux.y * 6.35, g, rx, ry);
             }
         } else if (cls == SC_GUTTER || cls == SC_ASPHALT) {
