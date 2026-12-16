@@ -35768,7 +35768,7 @@
     "--no-split-finish": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
@@ -35836,7 +35836,7 @@
     "--no-ssr": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "accepted",
+     "play": "unknown",
      "net": "unknown",
      "ui": "unknown"
     }
