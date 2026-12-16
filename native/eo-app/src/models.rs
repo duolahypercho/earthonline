@@ -1392,6 +1392,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             let f: eo_render::liquid::InlandBankSdfFn = std::sync::Arc::new(move |x, z, max_d| park.lake_bank_sdf_at(x, z, max_d));
             f
         });
+        if eo_render::pbr_pipeline::wet_optics() && args.look.cc0 & eo_render::cc0::RUN_DECALS != 0
+            && r.cc0.decals_buffer().is_some() && let Some(street) = &world.street
+        {
+            r.liquid.set_inlet_source(street.world.clone());
+        }
         r.attach_liquid_bed(eo_render::liquid::LiquidBedSource {
             elevation: std::sync::Arc::new(world.elevation.clone()),
             shore: world.water.as_deref().map(|w| std::sync::Arc::new(w.field.clone())),
@@ -2699,7 +2704,10 @@ fn build_cause_mesh_decals(world: &World) -> Vec<eo_render::mesh_decals::MeshDec
 
     // 1. Surveyed SFPUC storm-drain catch basins → cast-iron storm grates.
     let frame = eo_data::Frame::from_meta(&world.city.meta);
-    if let Ok(paths) = eo_data::DataPaths::discover()
+    // The pavement material draws the fitted grate and its water together.
+    // A second axis-aligned quad at the raw survey point can land on the walk.
+    if !eo_render::pbr_pipeline::wet_optics()
+        && let Ok(paths) = eo_data::DataPaths::discover()
         && let Ok(bytes) = eo_data::read_maybe_gzip(&paths.sf("sf-storm-drains.json.gz"))
         && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
         && let Some(rows) = val["drains"].as_array()

@@ -557,11 +557,22 @@ impl Decal {
             _ => 7,
         }
     }
+    // Include the inlet approach in the query grid, keeping the iron
+    // footprint in the GPU record unchanged. See cc0_street_decals.
+    fn query_half(&self) -> [f32; 2] {
+        if self.kind == DK_GRATE && crate::pbr_pipeline::wet_optics() {
+            [self.half[0] * 3.0, self.half[1] * 1.5]
+        } else {
+            self.half
+        }
+    }
+
     /// Plan bounding box.
     fn bounds(&self) -> ([f32; 2], [f32; 2]) {
         let (ax, az) = (self.a[0], self.a[1]);
-        let ex = (ax * self.half[0]).abs() + (az * self.half[1]).abs();
-        let ez = (az * self.half[0]).abs() + (ax * self.half[1]).abs();
+        let half = self.query_half();
+        let ex = (ax * half[0]).abs() + (az * half[1]).abs();
+        let ez = (az * half[0]).abs() + (ax * half[1]).abs();
         ([self.c[0] - ex, self.c[1] - ez], [self.c[0] + ex, self.c[1] + ez])
     }
 }
@@ -1147,6 +1158,20 @@ pub fn place_with(world: &StreetWorld, key: (i32, i32), weather: bool) -> Vec<De
         }
         k = j + 1;
     }
+    if crate::pbr_pipeline::wet_optics() {
+        for d in world.inlets_near(key) {
+            // The existing scan includes a concrete apron surrounding the opening.
+            out.push(Decal {
+                c: d.opening.map(|v| v as f32),
+                a: d.axis.map(|v| v as f32),
+                half: [world.o.gutter_width as f32; 2],
+                kind: DK_GRATE,
+                // For fitted inlets the last channel carries the signed longitudinal grade.
+                seed: d.grade as f32,
+            });
+        }
+        return out;
+    }
     // Storm-drain inlets at the surveyed points: snapped into the gutter of the
     // nearest kerbed run (its kerb line within 2.5 m of the point), along its heading.
     for p in hot.drains_near(key) {
@@ -1226,7 +1251,8 @@ pub fn pack(key: (i32, i32), tile_m: f32, mut decals: Vec<Decal>) -> TileDecals 
                 let r = cell * 0.5;
                 let along = (q[0] * d.a[0] + q[1] * d.a[1]).abs();
                 let across = (q[0] * n[0] + q[1] * n[1]).abs();
-                if along > d.half[0] + r * (d.a[0].abs() + d.a[1].abs()) || across > d.half[1] + r * (n[0].abs() + n[1].abs()) {
+                let half = d.query_half();
+                if along > half[0] + r * (d.a[0].abs() + d.a[1].abs()) || across > half[1] + r * (n[0].abs() + n[1].abs()) {
                     continue;
                 }
                 let c = cz * CELLS + cx;
@@ -1247,6 +1273,35 @@ pub fn pack(key: (i32, i32), tile_m: f32, mut decals: Vec<Decal>) -> TileDecals 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runoff_reaches_adjacent_cells_without_enlarging_the_grate() {
+        let d = Decal { c: [8.5, 8.5], a: [1.0, 0.0], half: [0.45; 2], kind: DK_GRATE, seed: 0.1 };
+        let pack_one = |mask| crate::pbr_pipeline::with_mask(mask, || pack((0, 0), CELLS as f32, vec![d]));
+        let dry = pack_one(0);
+        let wet = pack_one(crate::pbr_pipeline::BIT_WET_OPTICS);
+        assert_eq!(dry.records, wet.records);
+        let row = CELLS * 8;
+        assert_eq!(dry.cells[row + 9][0], u32::MAX);
+        assert_eq!(wet.cells[row + 9][0] & 0xffff, 0);
+        assert_eq!(wet.cells[row + 10][0], u32::MAX);
+    }
+
+    #[test]
+    fn runoff_crosses_tile_boundary_with_the_same_opening_on_both_sides() {
+        crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_WET_OPTICS, || {
+            // The iron lies entirely in x >= 0. A tile west of the origin still
+            // needs the approach, with the original world-space centre and basis.
+            let d = Decal { c: [0.72, 8.5], a: [0.96, 0.28], half: [0.45; 2], kind: DK_GRATE, seed: 0.25 };
+            let west = pack((-1, 0), CELLS as f32, vec![d]);
+            let east = pack((0, 0), CELLS as f32, vec![d]);
+            assert_eq!((west.count, east.count), (1, 1));
+            assert_eq!(west.records, east.records);
+            assert_eq!(west.cells[9 * CELLS - 1][0] & 0xffff, 0);
+            assert_eq!(east.cells[8 * CELLS][0] & 0xffff, 0);
+            assert_eq!(west.cells[9 * CELLS - 2][0], u32::MAX);
+        });
+    }
 
     #[test]
     fn packing_fills_cells_and_orders_by_priority() {

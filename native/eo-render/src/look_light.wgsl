@@ -17,6 +17,8 @@
 // envMapIntensity classes a surface may name (Surface.env).
 // 0 (a Surface that never set it, e.g. an agent's) and below: none.
 const ENV_ASPHALT: i32 = 1;
+// Reserve oil interference for explicitly authored spill patches.
+const ENV_FUEL_SPILL: i32 = 11;
 const ENV_SIDEWALK: i32 = 2;
 const ENV_PAINTED_METAL: i32 = 3;
 // A film of water over sand (the swash's wet band, landmarks_surface.wgsl): it reflects the environment strongly.
@@ -2044,7 +2046,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let f_tf = brdf_thin_film_fresnel(brdf_vh, f0, opd_glass, 1.54);
             let tf_ratio = clamp(f_tf / max(brdf_f_schlick(brdf_vh, f0), vec3<f32>(0.02)), vec3<f32>(0.45), vec3<f32>(2.40));
             direct_s = direct_s * mix(vec3<f32>(1.0), tf_ratio, 0.78);
-        } else if (ng.y > 0.78 && !is_water && s.env == ENV_ASPHALT && (skyu.wet.x > 0.04 || sky_w2_water > 0.01 || sky_streak_w > 0.01)) {
+        } else if (ng.y > 0.78 && !is_water && s.env == select(ENV_ASPHALT, ENV_FUEL_SPILL, SF_CLEAN_PUDDLES) && (skyu.wet.x > 0.04 || sky_w2_water > 0.01 || sky_streak_w > 0.01)) {
             // Smooth organic hydrocarbon oil-slick spectral thin-film iridescence on damp/wet asphalt.
             let oil_w = smoothstep(0.04, 0.22, max(skyu.wet.x, max(sky_w2_water, sky_streak_w)));
             let op0 = world.xz * 0.34;
@@ -2856,6 +2858,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // sloped/vertical porous concrete walls (`abs(ng.y) < 0.82`) on full-res SSR + unified physical
     // sky + real specular occlusion rather than half-res blurry RT sky-miss wash (mirror puddles
     // `rough <= 0.22` and architectural glass stay traced).
+    // A partly traced pixel still needs its raster reflection underneath.
+    let wet_receiver = SF_WET_OPTICS && !glass && !kitchen && ng.y > 0.6 &&
+        (sky_streak_w > 0.01 || (sky_w2_water > 0.01 && (s.env == ENV_ASPHALT || s.env == ENV_SIDEWALK || s.env == ENV_WET_FILM)));
     let gc_wet_film = !glass && !kitchen && (
         ((SF_GAME_CINEMATIC || SF_OPTICS_PBR) && (
             (ng.y > 0.6 && (sky_w2_water > 0.01 || sky_streak_w > 0.01) && rough > select(0.10, 0.22, SF_OPTICS_PBR && !SF_GAME_CINEMATIC))
@@ -2899,7 +2904,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
 // sf:end
 // sf:LIGHT_BALANCE&GLASS_RT-
-    let lk_rt_opaque_cov = (SF_GLASS_RT || LK_RT_OPAQUE_REFL) && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && rough <= 0.58 && lk_vd > 0.0 && lk_vd < 290.0 && !gc_wet_film && !lk_iv_skip_rt && !gl_rt_skip;
+    let lk_rt_opaque_cov = !wet_receiver && (SF_GLASS_RT || LK_RT_OPAQUE_REFL) && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && rough <= 0.58 && lk_vd > 0.0 && lk_vd < 290.0 && !gc_wet_film && !lk_iv_skip_rt && !gl_rt_skip;
 // sf:LIGHT_BALANCE&GLASS_RT+
     // (`--light-balance`, light_balance.rs) the wet film on the ground is not traced: its one
     // ~0.45-0.5 lobe at half resolution is mostly sky misses, a light grey wash over the wet
@@ -2907,7 +2912,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // near-mirror water (puddles, ponds: LB_MIRROR_ROUGH) stays traced.
     let lb_wet_cut = select(LB_MIRROR_ROUGH, 0.38, SF_PHOTOREAL);
     let lb_wet_film = (LB_PARTS & LB_PART_WET) != 0u && !glass && !kitchen && ng.y > 0.6 && sky_w2_water > 0.0 && rough > lb_wet_cut;
-    let lk_rt_opaque_cov = (SF_GLASS_RT || LK_RT_OPAQUE_REFL) && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && rough <= 0.58 && lk_vd > 0.0 && lk_vd < 290.0 && !lb_wet_film && !gc_wet_film && !lk_iv_skip_rt && !gl_rt_skip;
+    let lk_rt_opaque_cov = !wet_receiver && (SF_GLASS_RT || LK_RT_OPAQUE_REFL) && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && rough <= 0.58 && lk_vd > 0.0 && lk_vd < 290.0 && !lb_wet_film && !gc_wet_film && !lk_iv_skip_rt && !gl_rt_skip;
 // sf:end
     let lk_rt_blend_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && glass && (m.flags & F_BLEND) != 0u && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && !lk_blend_rt_skip && rough <= 0.20 && lk_vd > 0.0 && lk_vd < 180.0;
 // sf:UNIFIED_REFLECT+
@@ -3287,7 +3292,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let f_eg = brdf_thin_film_fresnel(nv, f0, opd_eg, 1.54);
         let eg_ratio = clamp(f_eg / max(brdf_f_schlick(nv, f0), vec3<f32>(0.02)), vec3<f32>(0.42), vec3<f32>(2.45));
         indirect_s = indirect_s * mix(vec3<f32>(1.0), eg_ratio, 0.78);
-    } else if (ng.y > 0.78 && !is_water && s.env == ENV_ASPHALT && (skyu.wet.x > 0.04 || sky_w2_water > 0.01 || sky_streak_w > 0.01 || rough < 0.42)) {
+    } else if (ng.y > 0.78 && !is_water && s.env == select(ENV_ASPHALT, ENV_FUEL_SPILL, SF_CLEAN_PUDDLES) && (skyu.wet.x > 0.04 || sky_w2_water > 0.01 || sky_streak_w > 0.01 || rough < 0.42)) {
         let oil_ew_wet = smoothstep(0.04, 0.22, max(skyu.wet.x, max(sky_w2_water, max(sky_streak_w, (0.42 - rough) * 0.9))));
         let op_e = world.xz * 0.28;
         let oil_ewarp = vec2<f32>(st_noise(op_e * 1.4 + vec2<f32>(2.1, 7.3)), st_noise(op_e * 1.4 + vec2<f32>(9.4, 3.8))) - 0.5;
@@ -3526,6 +3531,13 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
 // sf:PHYSICAL_MATERIALS+
     var finish_skip_ray = gc_wet_film || lk_iv_skip_rt;
+    // Fade both sides of the reflection replacement before the wet-film cutoff.
+    // Preserve the raster reflection where the water only partly covers a pixel.
+    if (SF_PUDDLE_SHORE && SF_GAME_CINEMATIC && !glass && !kitchen &&
+        (s.env == ENV_ASPHALT || s.env == ENV_SIDEWALK) && sky_w2_water > 0.01) {
+        let mirror = 1.0 - smoothstep(select(0.0, 0.045, SF_WET_OPTICS), 0.10, rough);
+        finish_ray_weight *= mirror;
+    }
 // sf:end
     if (gc_wet_film) {
 // sf:PHYSICAL_MATERIALS-
@@ -4115,6 +4127,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:POOL_RETURN&RESTIR_DI+
     local_lit += pool_back * (diffuse * diffuse_share / LK_PI * di_raster_keep);
 // sf:end
+    if (wet_receiver) {
+        // Bound reflected lamp radiance in exposure space. A single scale
+        // preserves coloured signals and keeps the toe and diffuse shadows intact.
+        let peak = max(local_lit.r, max(local_lit.g, local_lit.b)) * max(look.key.w, 0.1);
+        let knee = 0.075;
+        let excess = max(peak - knee, 0.0);
+        let shoulder = knee + excess / (1.0 + excess / 0.18);
+        local_lit *= mix(1.0, shoulder / max(peak, knee), smoothstep(0.0, 0.24, max(sky_streak_w, sky_w2_water)));
+    }
     lit = lit + local_lit;
 // sf:INTERIOR_PBR+
     if (LK_INTERIOR_PBR && sm_coat > 0.001) {

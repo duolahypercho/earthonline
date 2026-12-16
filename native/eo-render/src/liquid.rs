@@ -35,7 +35,7 @@ pub const MICRO_SPAN_M: f32 = MICRO_GRID as f32 * MICRO_CELL_M;
 pub const MAX_IMPULSES: usize = 32;
 /// Maximum dynamic-offset substep slots (normal 60 Hz frames run 2; deep/30 Hz runs 4; warmup runs 6).
 const MAX_SUBSTEPS: usize = 8;
-/// 256-byte aligned stride for dynamic uniform offsets (`size_of::<LiquidStepU>() == 1152` -> 1280).
+/// The final 128 bytes of each aligned slot carry the nearest four gutter openings.
 const STEP_STRIDE: u64 = 1280;
 /// Maximum camera altitude (metres) where the camera-local liquid solver runs.
 const MAX_ALT_M: f32 = 360.0;
@@ -73,6 +73,7 @@ struct LiquidStepU {
     micro_grid: [f32; 4],
     micro_shift: [i32; 4],
     impulses: [LiquidImpulse; MAX_IMPULSES],
+    inlets: [[[f32; 4]; 2]; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<LiquidStepU>() <= STEP_STRIDE as usize);
@@ -239,7 +240,44 @@ impl BedProvider {
     }
 }
 
+#[derive(Default)]
+struct InletWindow {
+    streets: Option<Arc<eo_street::StreetWorld>>,
+    key: Option<(i32, i32)>,
+    candidates: Vec<eo_street::inlets::Inlet>,
+}
+
+impl InletWindow {
+    fn near(&mut self, x: f64, z: f64) -> (i32, [[[f32; 4]; 2]; 4]) {
+        let mut data = [[[0.0; 4]; 2]; 4];
+        let Some(streets) = self.streets.as_ref() else { return (0, data) };
+        let key = eo_street::tile_key(x, z);
+        if self.key != Some(key) {
+            self.candidates = streets.inlets_near(key);
+            self.key = Some(key);
+        }
+        let mut distances = [(MICRO_SPAN_M as f64 * 0.5).powi(2); 4];
+        let mut count = 0;
+        for d in &self.candidates {
+            let [cx, cz] = d.opening;
+            let r2 = (x - cx).powi(2) + (z - cz).powi(2);
+            if r2 >= distances[3] { continue }
+            let j = distances.partition_point(|v| *v <= r2);
+            data[j..].rotate_right(1);
+            distances[j..].rotate_right(1);
+            distances[j] = r2;
+            data[j] = [
+                [cx as f32, cz as f32, d.axis[0] as f32, d.axis[1] as f32],
+                [d.half[0] as f32, d.half[1] as f32, d.grade as f32, crate::street_pbr::GUTTER_DIP_M.min(streets.o.gutter_depth) as f32],
+            ];
+            count = (count + 1).min(4);
+        }
+        (count, data)
+    }
+}
+
 struct State {
+    inlets: InletWindow,
     bed_provider: Option<BedProvider>,
     /// Toroidal ring-buffer CPU shadow of `bed_tex` (indexed by `(gx.rem_euclid(256), gz.rem_euclid(256))`).
     bed_cpu: Vec<[u16; 4]>,
@@ -263,6 +301,7 @@ struct State {
     active: bool,
     /// Whether Cascade 1 micro-ripple solver is enabled (`LookOptions::liquid_micro`).
     micro_enabled: bool,
+    inlet_supply_m: Option<f32>,
     /// Ring-down cooldown frames after inland impulses/rain stop so wakes dissipate smoothly.
     cooldown_frames: u32,
     /// Bytes uploaded to `bed_tex` on the most recent `update()` call (diagnostics & tests).
@@ -466,6 +505,7 @@ impl LiquidGpu {
             micro_bg_ab,
             micro_bg_ba,
             state: Mutex::new(State {
+                inlets: InletWindow::default(),
                 bed_provider: None,
                 bed_cpu: vec![[0; 4]; (GRID * GRID) as usize],
                 strip_buf: vec![[0; 4]; (GRID * 64) as usize],
@@ -481,6 +521,7 @@ impl LiquidGpu {
                 has_coastal: false,
                 active: false,
                 micro_enabled: true,
+                inlet_supply_m: None,
                 cooldown_frames: 0,
                 last_bed_upload_bytes: 0,
             }),
@@ -510,7 +551,19 @@ impl LiquidGpu {
 
     /// Enable or disable the Cascade 1 micro-ripple solver (`--no-liquid-micro` restores Cascade 0 alone).
     pub fn set_micro_enabled(&self, enabled: bool) {
-        self.state.lock().unwrap().micro_enabled = enabled;
+        self.configure_micro(enabled, None);
+    }
+
+    /// Limit inlet drawdown to the accumulated basin fill (0..1), or use steady rain when absent.
+    pub fn configure_micro(&self, enabled: bool, fill: Option<f32>) {
+        let mut st = self.state.lock().unwrap();
+        st.micro_enabled = enabled;
+        st.inlet_supply_m = fill.map(|f| f.clamp(0., 1.) * crate::street_pbr::POND_DRAIN_M as f32);
+    }
+
+    /// The surface material and fluid solver use the same fitted openings.
+    pub fn set_inlet_source(&self, streets: Arc<eo_street::StreetWorld>) {
+        self.state.lock().unwrap().inlets = InletWindow { streets: Some(streets), ..Default::default() };
     }
 
     /// Install the terrain/bathymetry/shoreline source (called once at world load).
@@ -863,7 +916,12 @@ impl LiquidGpu {
         let gs = eo_data::groundscale::scale();
         let ocean_bay = (OCEAN_X_BAY_1TO1 * gs) as f32;
         let ocean_pac = (OCEAN_X_PACIFIC_1TO1 * gs) as f32;
-        let bed_mod = [cx.rem_euclid(GRID as i32), cz.rem_euclid(GRID as i32), i32::from(run_micro), 0];
+        let (inlet_count, inlets) = if run_micro && rain > 0.0 && st.inlet_supply_m != Some(0.0) {
+            st.inlets.near(cam.eye.x as f64, cam.eye.z as f64)
+        } else {
+            (0, [[[0.0; 4]; 2]; 4])
+        };
+        let bed_mod = [cx.rem_euclid(GRID as i32), cz.rem_euclid(GRID as i32), i32::from(run_micro), inlet_count];
         let sea_y = provider.sea_level_y() + eo_water::tide::offset_m() as f32; // (`--real-tide`, WA2) the still water at the tide's level
 
         for s in 0..substeps {
@@ -874,10 +932,11 @@ impl LiquidGpu {
                 env: [wind_xz[0], wind_xz[1], swell_hs.max(0.0), count as f32],
                 shift: if s == 0 { [shift_x, shift_z, i32::from(reset_init), 0] } else { [0, 0, 0, s as i32] },
                 bed_mod,
-                ocean: [ocean_bay, ocean_pac, gs as f32, 0.0],
+                ocean: [ocean_bay, ocean_pac, gs as f32, st.inlet_supply_m.unwrap_or(-1.0)],
                 micro_grid: [micro_origin_x, micro_origin_z, MICRO_CELL_M, micro_dt],
                 micro_shift: if s == 0 { [micro_shift_x, micro_shift_z, i32::from(micro_reset), 0] } else { [0, 0, 0, s as i32] },
                 impulses: imp_arr,
+                inlets,
             };
             queue.write_buffer(&self.step_buf, s as u64 * STEP_STRIDE, bytemuck::bytes_of(&u));
         }

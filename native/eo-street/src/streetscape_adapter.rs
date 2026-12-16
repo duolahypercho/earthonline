@@ -7619,6 +7619,11 @@ impl StreetWorld {
             }
         }
 
+        // In the shared material path, even distant iron is drawn by the
+        // pavement itself. Emitting another marking would cover the openings.
+        if crate::inlets::material_inlets() {
+            return;
+        }
         // 3. Slotted Cast-Iron Gutter Storm-Drain Catch-Basin Grates (DataSF `sf-storm-drains.json.gz`
         //    snapped to `eo-streetscape` curbed gutters using `Rulebook::gutter_width()`).
         let grate_w = (gutter_w * 0.85).clamp(0.32, 0.52);
@@ -7696,8 +7701,9 @@ impl StreetWorld {
         }
         let mut placed_grates: Vec<P2> = Vec::new();
         if !kerb_edges.is_empty() {
-            if let Some(drains) = sf_storm_drains_index().get(&key) {
-                for &dp in drains {
+            if let Some(drains) = crate::inlets::sf_storm_drains_index().get(&key) {
+                for drain in drains {
+                    let dp = drain.point;
                     let mut best: Option<(f64, P2, P2)> = None;
                     for &(edge, inward_sign) in &kerb_edges {
                         for seg in edge.windows(2) {
@@ -8973,45 +8979,6 @@ fn streetscape_bike_dims(o: &crate::StreetOptions) -> Option<crate::bikeway::Bik
         eo_data::CaStandards::bundled()
             .ok()
             .and_then(|ca| crate::bikeway::BikeDims::load(&ca, o).ok())
-    })
-}
-
-/// Lazily loaded spatial tile index of surveyed SFPUC catch-basin inlets from
-/// `public/data/sf/sf-storm-drains.json.gz` (DataSF `d5k7-722c`), projected into the
-/// current SF world frame (`eo_data::Frame::sf()` * `groundscale::scale()`).
-fn sf_storm_drains_index() -> &'static HashMap<(i32, i32), Vec<P2>> {
-    static DRAINS: std::sync::OnceLock<HashMap<(i32, i32), Vec<P2>>> = std::sync::OnceLock::new();
-    DRAINS.get_or_init(|| {
-        let mut by_tile: HashMap<(i32, i32), Vec<P2>> = HashMap::new();
-        let Ok(paths) = eo_data::DataPaths::discover() else {
-            return by_tile;
-        };
-        let Ok(bytes) = eo_data::read_maybe_gzip(&paths.sf("sf-storm-drains.json.gz")) else {
-            return by_tile;
-        };
-        let Ok(root) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            return by_tile;
-        };
-        let Some(arr) = root.get("drains").and_then(|v| v.as_array()) else {
-            return by_tile;
-        };
-        let frame = eo_data::Frame::sf();
-        let scale = eo_data::groundscale::scale();
-        for item in arr {
-            let Some(tuple) = item.as_array() else { continue };
-            let (Some(lat), Some(lon)) = (
-                tuple.first().and_then(|v| v.as_f64()),
-                tuple.get(1).and_then(|v| v.as_f64()),
-            ) else {
-                continue;
-            };
-            let x = (lon - frame.center_lon) * frame.m_per_deg_lon * scale;
-            let z = (frame.center_lat - lat) * frame.m_per_deg_lat * scale;
-            if x.is_finite() && z.is_finite() {
-                by_tile.entry(crate::tile_key(x, z)).or_default().push([x, z]);
-            }
-        }
-        by_tile
     })
 }
 
