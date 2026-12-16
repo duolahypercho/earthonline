@@ -15,6 +15,15 @@ use the same adapter and state directory. The default is
 Use a local filesystem and an owner-only directory. Each directory is an
 independent queue, so use just one per GPU.
 
+**Check one model immediately.** Start the adapter in its checkout and
+call `earth_benchmark_inventory` with
+`{"file":"public/assets/street-props/palm-v2.glb"}`. This reads only
+the static GLB scene manifest. It works with all launch slots occupied.
+It counts referenced primitives, vertices, triangles, material modes
+and expected preview buffer bytes. It cannot validate geometry or
+measure GPU time. For a live measurement see
+[Benchmark a worktree preview](#benchmark-a-worktree-preview).
+
 **Start one game.** Run from `native/` in the worktree whose build
 you want everyone to see. Set `EO_RUN_WRAPPER` to your local game launcher
 on machines that schedule GPU work. Use that same wrapper for the worker.
@@ -61,9 +70,8 @@ A placed model is a visual instance until transferred. For a stock-scale
 and press Enter. Walk up and press F. Transfer creates a physics vehicle
 for this run and clears overlapping edit history. Up to 16 transfers and
 512 visual instances are available per run. The catalog comes from the
-loaded agent library. City geometry, new shader source and Rust changes
-still need their usual builds. Edits stay in the running game unless
-saved as a checkpoint.
+loaded agent library. Edits stay in the running game unless saved as a
+checkpoint. Worktree previews are separate from these edits.
 
 **Use MCP.** Start with `earth_status`, `earth_features` and `earth_assets`.
 Take the `revision` from status and choose a unique `request` for each
@@ -106,6 +114,230 @@ Concurrent requests can share one preview for 180 ms. Supply `revision`
 to avoid reusing a different scene. For `earth_events` and `earth_logs`,
 use `next` as the next `after` cursor. `earth_memory` reports process
 memory, including physical footprint on macOS.
+
+#### Hot reload from separate worktrees
+
+Build the host once and start one live game in edit mode as above.
+Each agent uses its own MCP connection to the same game. Call
+`earth_features` and read `hot_reload.enabled` and `hot_reload.shaders`.
+Pass a watch list to `earth_watch`. For example, to preview changes to
+the final colour pass, send
+
+```json
+{"sources":{"shaders":["look_post.wgsl"]}}
+```
+
+The adapter looks for a checkout above its working directory. If a
+harness starts elsewhere, add `"worktree":"/absolute/path/to/checkout"`
+beside `sources`. Only the host and its registered Git worktrees are
+eligible. A bare shader name selects that file in `native/eo-render/src`.
+A path like `tmp/look_post.wgsl` selects a local copy by module name.
+Unlisted modules use the host build. Give all other paths relative to the
+checkout under `native`, `public`, `external` or `tmp`. Symlinks are rejected.
+
+To include a static mesh and a standalone texture card in the same
+preview, replace the list with one call to `earth_watch`, for example
+
+```json
+{
+  "sources": {
+    "shaders": ["look_post.wgsl"],
+    "models": [
+      {"file":"tmp/sample.glb","albedo":"tmp/base.png","normal":"tmp/n.png","orm":"tmp/orm.png","yaw":30,"scale":1},
+      {"albedo":"tmp/tile.jpg","position":[0,2,0]}
+    ]
+  }
+}
+```
+
+Use world metres, yaw in degrees and a uniform scale. Omit position
+to anchor the preview four metres ahead of the camera at watch time.
+Set an explicit position near the player to compare several objects.
+GLBs use triangle meshes, normals and embedded binary data. Use UV0 for
+textures and embedded PNG or baseline JPEG images. Optional external
+albedo, tangent normal and packed occlusion/roughness/metalness maps
+override the mesh material. Omit the GLB to inspect the maps on a card.
+Maps can be up to 4096 pixels per edge. Each connection can watch 32
+instances and 64 files totalling up to 128 MiB. The 48 connection slots
+share a 1 GiB budget for preview geometry and textures.
+
+1. Save files normally. One background worker waits for two stable
+   file readings 150 ms apart, validates and compiles changed pipelines
+   and uploads changed resources. Identical inputs share GPU resources.
+2. Read `earth_preview_status`. A complete version becomes `ready` at a
+   frame boundary. Check `generation`, `rebuilt`, `source_sha256` and
+   `compile_and_upload_ms`. An `error` leaves the previous good generation
+   available. Correct the file and save again or use `earth_reload` to retry.
+3. Call `earth_preview_frame` for a PNG from the current camera without
+   changing anyone else's view. Pass `generation` to require a specific
+   version. Private captures render on demand. They do not include the HUD.
+4. Use `earth_show_preview` to share the result continuously as you play
+   and save. One connection owns the shared window at a time. Everyone
+   can see its output with `earth_frame`. The owner can call
+   `earth_hide_preview` and the local player can press Escape.
+5. Use `earth_unwatch` when finished. Closing the adapter releases its
+   watch. Abandoned watches expire after 30 minutes without preview commands.
+
+Previews share the player's camera, simulation and draw lists. Final
+colour edits reuse the current HDR frame. Scene edits replay the raster
+passes into a separate target with compact agent shading. They omit
+water, ray tracing and temporal history. A preview model is a visual
+instance with no collision, animation or changes to the shipped catalog.
+The preview does not replace all instances of a cooked asset. Changes
+to Rust, GPU interfaces, simulation, world generation or shaders outside
+the reported list require a normal build. Use trusted local code only.
+
+#### Benchmark a worktree preview
+
+Use a single edit-enabled game with hot reload for all sessions. Check
+`earth_features` for `benchmark.enabled` and `benchmark.gpu_timestamps`.
+Each connection controls its own watch, most recent trial and optional
+baseline. No trial starts another game or runs the offline benchmark.
+
+For a shared host that stays active behind other windows, start
+`python3 -I tools/earth_perf_mcp.py --offscreen --play --devlogs --no-audio`.
+The same game loop renders to a fixed-size GPU texture while its window
+is hidden. This still requires a graphical session, GPU and normal
+launcher slot. Stop the host in its terminal. Check `earth_status.offscreen`.
+Offscreen play waits for each GPU submission instead of presenting to
+the display. Do not compare its wall FPS with windowed play.
+
+For example, pass the following to `earth_watch` to measure a palm on each
+successful save. Use a scale that keeps the model in view.
+
+```json
+{"sources":{"models":[{"file":"public/assets/street-props/palm-v2.glb","scale":0.2}]},"benchmark":"asset"}
+```
+
+1. Use `earth_preview_status` for each model's counts and the latest
+   `benchmark`. Counted bytes include unique vertex and index buffers and
+   bound RGBA8 textures, including fallback texels. Uniforms, padding and
+   backend allocation overhead are excluded. Omit `benchmark` to get the
+   counts without spending GPU time. Automatic choices are `asset` for
+   model zero, `selection` for all models and `shader` for a shader-only watch.
+2. Check `earth_preview_frame` for framing. Use `earth_benchmark_asset`
+   with `{"model":0}` for another sample. For a group, send
+   `{"models":[0,2]}` to `earth_benchmark_selection` with those indices in
+   the watch. Indices start at zero. The comparison pass clears the
+   same private targets and draws no models. Both sides draw one sky
+   pixel outside the visibility query to keep the GPU timers active.
+3. To compare two revisions, call `earth_benchmark_pin` while the original
+   is ready. After saving the edit, call `earth_benchmark_compare` with
+   `{"model":0}`. To compare two models from one watch, use
+   `{"base":0,"model":1}`. Both must have the same pose and scale.
+   A new pin replaces the old one. Unwatch to release the baseline.
+4. For a stress test, send `{"model":0,"copies":100}` to
+   `earth_benchmark_stress`. Compare also accepts `copies`. Each copy gets
+   its own smaller viewport in a square grid. This measures repeated
+   draws with bounded screen coverage. The limit is 1,000 copies, 4,096
+   draws and 8 million triangles per side. No linear extrapolation to a
+   forest or to city FPS is valid.
+5. For shaders alone call `earth_benchmark_shader`. Post edits reuse the
+   same live HDR source. Other supported edits replay the affected
+   raster passes with the same draw lists, once with host shaders and
+   once with the watch. The result includes other work in those passes.
+
+The game alternates order each frame. Each trial discards one warmup
+pair, then takes six pairs by default. Set `pairs` to an even number from
+4 to 24. At most one pair runs per frame. Identical in-flight trials can
+share GPU work. Recording and requested preview images take priority.
+The start call waits up to about 700 ms for a result by default. Use
+`wait_ms: 0` for immediate acknowledgement and `earth_benchmark_status`
+to collect the result. Status also accepts `wait_ms` up to 5,000. A new
+trial supersedes the caller's last request. `earth_benchmark_cancel`
+withdraws just that connection. Pass `generation` to require a specific
+ready version, and verify `current` before using results after an edit.
+
+Read `elapsed_ms` for turnaround and `gpu_ms.paired_delta` for the median
+of candidate minus baseline GPU intervals. The noise estimate is the
+larger of twice the wider quartile distance from the median and half
+the difference between the two draw-order medians. Inspect the raw samples and repeat
+with a stable camera. Visibility is a whole-pass check for any passing
+samples. An off-camera model or an invisible comparison side gives
+`inconclusive_visibility`. Small changes often fall within noise.
+
+Model trials run before city draws using the current view and the last
+available lighting resources. GPU pass intervals can overlap other work.
+These estimates cover private static mesh shading or the indicated
+shader passes. They exclude production mesh culling, LOD transitions,
+animation, shadow-map draws, simulation and streaming. They do not satisfy
+the whole-frame budget or replace the applicable integration checks.
+Run the live smoke test with `python3 -I tools/verify_earth_live.py
+--benchmark /absolute/path/to/another/checkout` from `native/` using
+the normal launcher environment. It writes `bench-out/earth-benchmark-check/results.json`.
+Live samples include the cost of any active previews and captures.
+Use the comparison queue for controlled timings.
+
+To verify with two checkouts, set the normal game launcher environment
+and run `python3 -I tools/verify_earth_live.py --reload /absolute/path/to/second/checkout`
+from `native/`. It starts one test game and 30 adapters, uses temporary
+files under each checkout's `tmp/` and writes screenshots and the game
+log to `bench-out/earth-reload-check/`.
+
+#### Record a worktree preview at 60 fps
+
+The game copies the rendered preview directly to reusable GPU readback
+buffers. A background worker passes the frames to FFmpeg for silent
+H.264 MP4 encoding. No desktop capture permission or extra game window
+is needed. Install FFmpeg with `libx264` on the host and on the local
+adapter's path. Set `EO_FFMPEG` to its full path if needed.
+
+Use an edit-enabled game. The default recording mode is `live`. To
+also allow frame stepping for animation review, start the shared host
+from `native/` with the normal launch wrapper environment and run
+
+```sh
+python3 -I tools/earth_perf_mcp.py --allow-record-step --play --devlogs
+```
+
+| Mode | Timing |
+| --- | --- |
+| `live` | Preserves elapsed time. It samples the game at up to 60 fps and holds the last captured frame across missed slots. Check `repeated_frames` for these holds. |
+| `step` | Advances the shared play clock by 1/60 second per captured frame. The game waits for a free capture buffer before advancing. A slow machine can take longer than the finished clip. This affects everyone playing and requires host opt-in. |
+
+1. Read `earth_features.recording` and wait for `earth_preview_status`
+   to be ready. Start with `earth_record_start`. For example, for three
+   seconds of animation at generation 2, send
+
+   ```json
+   {"source":"preview","generation":2,"mode":"step","seconds":3}
+   ```
+
+   The default source is your own ready preview. Its version stays
+   pinned through the queue and recording even as files change. You can
+   leave it hidden throughout. The camera and world are shared and keep
+   moving. Choose `{"source":"window","seconds":5}` to record the shared
+   game surface with HUD and panels. A window clip includes any preview
+   made visible by its owner. Omit `generation` for window clips.
+2. Check `earth_record_status` on the same connection. A job can be
+   `queued`, `recording`, `encoding`, `ready`, `cancelled` or in `error`.
+   The game handles up to 48 requests in arrival order, one per
+   connection and one active capture at a time. Wait for recording to
+   start before triggering an action. Durations range from 1 to 30
+   seconds, default 5. `earth_record_stop` saves an active clip early.
+   `earth_record_cancel` discards an active capture. Both withdraw a
+   queued request. Closing the adapter withdraws outstanding requests.
+3. On `ready`, open the local MP4 at `path`, or inspect any frame of
+   the latest clip as an MCP image with `earth_record_frame` and
+   `{"index":59}`. Indexing starts at zero. The MP4 uses the game
+   surface size, padding odd dimensions to even. Frame previews have
+   a 960 pixel long-edge limit. The host saves files under
+   `recordings/` inside its state directory. Keep the path to an
+   earlier clip before starting a new one. Completed files remain on
+   disk until you remove them.
+
+Compare `captured_frames`, `repeated_frames`, `frames` and `capture_ms`
+with `duration_seconds`. A frame is a sample of the renderer. Animation
+systems that update less often may show the same pose in multiple
+frames. Use the performance queue for FPS comparisons. Keep the window
+visible at a stable size during recording. Resizing aborts a clip.
+Pausing or entering photo mode interrupts preview and step recordings.
+
+To test with one game, 30 clients and two worktrees, run
+`python3 -I tools/verify_earth_live.py --record /absolute/path/to/second/checkout`
+with the normal launcher environment. It decodes the MP4s, checks
+the moving time marker in the two worktrees and saves clips, sampled
+frames, timing counts and the game log in `bench-out/earth-record-check/`.
 
 **Read shared performance.** `performance_live` returns the latest
 intervals, their ages, the window settings and the most recent hitch.

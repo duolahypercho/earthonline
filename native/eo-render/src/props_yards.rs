@@ -122,14 +122,14 @@ pub(crate) fn draw_wgsl_with(yd: bool, plants: bool, wood: bool, cr: bool, chain
 }
 
 fn draw_wgsl_with_ex(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option<&eo_props::underpass::ChainLink>, lsh: bool, keep_opaque: bool) -> String {
-    let base = select_tag(&select_tag(&select_tag(&select_tag(&select_tag(crate::wgsl!("props_draw.wgsl"), "op", keep_opaque), "lsh", lsh), "yd", yd), "cr", cr), "cl", chain.is_some());
+    let base = select_tag(&select_tag(&select_tag(&select_tag(&select_tag(crate::shader_src::live_wgsl!("props_draw.wgsl"), "op", keep_opaque), "lsh", lsh), "yd", yd), "cr", cr), "cl", chain.is_some());
     // (`--no-leaf-venation`) the leaves' venation programs, or their blocks left out (props_leaf_vein.rs)
     let base = crate::props_leaf_vein::select(&base);
     let base = if lsh { format!("{base}\n{}", leaf_shapes_wgsl()) } else { base };
     let chain = chain.map(crate::props_lib2::chain_link_models::wgsl).unwrap_or_default();
     // (the weathering and the framing's timber come with the yards' plants, `--no-yard-plants` off.)
     let fence = if yd {
-        format!("const PR_FENCE_AGED: bool = {plants};\nconst PR_YARD_WOOD: bool = {wood};\n{}", crate::wgsl!("props_yards.wgsl"))
+        format!("const PR_FENCE_AGED: bool = {plants};\nconst PR_YARD_WOOD: bool = {wood};\n{}", crate::shader_src::live_wgsl!("props_yards.wgsl"))
     } else {
         String::new()
     };

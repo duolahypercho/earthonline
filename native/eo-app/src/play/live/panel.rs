@@ -176,6 +176,9 @@ impl Session {
     }
 
     pub(in crate::play) fn key(&mut self, key: KeyCode, repeat: bool) -> bool {
+        if key == KeyCode::Escape && !repeat && self.previews.as_mut().is_some_and(|p| p.hide()) {
+            return true;
+        }
         self.drawer
             .key(self.drawer.page(&self.scene).is_some(), key, repeat)
     }

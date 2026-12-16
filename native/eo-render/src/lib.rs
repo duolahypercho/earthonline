@@ -18,6 +18,7 @@
 
 pub mod agents; // agents
 pub mod shader_src; // WGSL shader source loader (`--features disk-shaders`)
+pub mod reload;
 mod agents_contact; // (`--car-contact`) the cars' occlusion of the street round them
 pub mod alloc;
 pub mod gpu_turn; // EO_GPU_GATE: processes take turns on the GPU (benches side by side)
@@ -4472,6 +4473,25 @@ impl Renderer {
         ids: Option<&wgpu::TextureView>,
         ts: Option<(&wgpu::QuerySet, u32)>,
     ) {
+        self.encode_with_previews(enc, color, resolve, depth, ids, ts, &[]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with_previews(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        depth: &wgpu::TextureView,
+        ids: Option<&wgpu::TextureView>,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+        previews: &[reload::Output],
+    ) {
+        // Isolated draws need neither the city's cull nor its render
+        // targets. Issue before city work to reduce GPU pipeline overlap.
+        for preview in previews {
+            preview.measure_models(self, enc);
+        }
         let (ug, far_lamps_live) = self.look.sky.city_visibility();
         let far_lights = self.hlod_lights.get().filter(|_| far_lamps_live);
         if let Some(c) = &self.counts {
@@ -4676,7 +4696,20 @@ impl Renderer {
             Rest,
         }
         // (`tsw`: the timestamp set and the slot of the pass's begin; its end is the next.)
-        let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>| {
+        let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>| {
+            // Reuse the real early/late lists and camera for private raster previews.
+            // No second cull, simulation tick, temporal write or shared target.
+            let preview = replay.map(|(_, version)| version);
+            let (color, active_depth, resolve) = match replay {
+                Some((t, _)) => (&t.color, &t.depth, t.resolve.as_ref()),
+                None => (color, active_depth, resolve),
+            };
+            let drs_subrect = drs_subrect && replay.is_none();
+            let water_on = water_on && replay.is_none();
+            let use_blend_rt = use_blend_rt && replay.is_none();
+            let active_blend = if replay.is_some() { &self.blend_pipeline } else { active_blend };
+            let opaque_city = if replay.is_some() { self.opaque_pipeline.as_ref().unwrap_or(opaque_city) } else { opaque_city };
+            let car_rt_bg = car_rt_bg.filter(|_| replay.is_none());
             let tw = tsw.map(|(q, slot)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(slot), end_of_pass_write_index: Some(slot + 1) });
             let mut attachments = vec![Some(wgpu::RenderPassColorAttachment {
                 view: color,
@@ -4806,7 +4839,9 @@ impl Renderer {
                     }
                     if let Some(p) = self.props.get() {
                         // the street props after the opaque city (late pass with occlusion).
-                        if part == CityPart::Rest && self.rt_receivers {
+                        if let Some(pipes) = preview.and_then(reload::Version::props) {
+                            p.draw_with(&mut pass, &self.look, pipes.each_ref());
+                        } else if part == CityPart::Rest && self.rt_receivers {
                             p.draw_rest(&mut pass, &self.look);
                         } else {
                             p.draw(&mut pass, &self.look);
@@ -4829,7 +4864,9 @@ impl Renderer {
                     }
                     if let Some(a) = self.agents.get() {
                         // moving things after the opaque city, then the city buffers again.
-                        if part == CityPart::Rest && self.rt_receivers {
+                        if let Some(pipes) = preview.and_then(reload::Version::agents) {
+                            a.draw_preview(&mut pass, &self.look, &pipes[0], false);
+                        } else if part == CityPart::Rest && self.rt_receivers {
                             a.draw_rest(&mut pass, &self.look, car_rt_bg);
                         } else {
                             a.draw_opaque_rt(&mut pass, &self.look, car_rt_bg);
@@ -4860,7 +4897,14 @@ impl Renderer {
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
                     // the sky where nothing opaque was drawn, before the glass.
-                    self.look.draw_sky(&mut pass);
+                    if let Some(v) = preview {
+                        self.look.draw_sky_with(&mut pass, v.sky().unwrap_or(&self.look.sky_pipeline));
+                        v.draw_models(&mut pass, &draw_bg, &self.look);
+                        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    } else {
+                        self.look.draw_sky(&mut pass);
+                    }
                     pass.set_bind_group(0, &draw_bg, &[]);
                     if water_on {
                         continue; // the glass after the water pass
@@ -4881,7 +4925,7 @@ impl Renderer {
                         pass.set_bind_group(2, scene.city_blend_bind_group(), &[]);
                     }
                 }
-                pass.set_pipeline(pipeline);
+                pass.set_pipeline(preview.map_or(pipeline, |v| v.city(pipeline)));
                 if self.compact {
                     // the emulation's list for the count word: opaque 0, transparent 1, late opaque 10,
                     // the classes' from CLASS_WORD (the bounded draws, which keep the classes together:
@@ -4915,7 +4959,11 @@ impl Renderer {
             }
             if last && !water_on {
                 if let Some(a) = self.agents.get() {
-                    a.draw_glass_rt(&mut pass, &self.look, car_rt_bg); // glass and lenses after the city glass
+                    if let Some(pipes) = preview.and_then(reload::Version::agents) {
+                        a.draw_preview(&mut pass, &self.look, &pipes[1], true);
+                    } else {
+                        a.draw_glass_rt(&mut pass, &self.look, car_rt_bg);
+                    }
                 }
                 if let Some(p) = self.props.get() { p.draw_boat_glass(&mut pass, &self.look); }
                 if let Some(l) = self.landmarks.get().filter(|_| !wire_overlay) {
@@ -4933,7 +4981,7 @@ impl Renderer {
         };
         let first = if rt.is_some() { CityPart::Opaque } else { CityPart::All };
         if occlusion {
-            city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)));
+            city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None);
             {
                 if look::shader_features().drs {
                     self.occlusion.set_active_size(&self.queue, active_depth, active_size);
@@ -4979,9 +5027,9 @@ impl Renderer {
                     }
                 });
             }
-            city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)));
+            city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None);
         } else {
-            city_pass(enc, false, rt.is_none(), first, ts.map(|(q, b)| (q, b + 2)));
+            city_pass(enc, false, rt.is_none(), first, ts.map(|(q, b)| (q, b + 2)), None);
             // The occlusion slots are still written (empty passes), so every
             // query a frame resolves is defined.
             if let Some((q, b)) = ts {
@@ -5163,7 +5211,7 @@ impl Renderer {
                     comp.capture_cache_half(enc, m);
                 }
             }
-            city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)));
+            city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None);
         } else {
             lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
@@ -5486,6 +5534,16 @@ impl Renderer {
             cur_hdr.as_ref(),
             true,
         );
+        for preview in previews {
+            preview.encode(self, enc, &self.look.post_source_view(&hdr), out_size, |enc, target, version, timing| {
+                let replay = Some((target, version));
+                if occlusion {
+                    city_pass(enc, false, false, CityPart::All, timing, replay);
+                }
+                city_pass(enc, occlusion, true, CityPart::All, timing.map(|(q, i)| (q, i + if occlusion { 2 } else { 0 })), replay);
+                occlusion
+            });
+        }
         self.look.set_post_hdr_override(None);
         if let Some(m) = samples { m.capture(enc, "display", output); }
         if let Some(c) = &self.counts {

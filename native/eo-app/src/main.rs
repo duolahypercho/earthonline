@@ -1454,6 +1454,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--smooth-curb-step" | "--no-smooth-curb-step"
             | "--real-time-clock" | "--no-real-time-clock"
             | "--no-live-editor"
+            | "--no-hot-reload"
             | "--sidewalk-blend" | "--no-sidewalk-blend"
             | "--surveyed-frontages" | "--no-surveyed-frontages"
             | "--bike-separators" | "--no-bike-separators"

@@ -492,6 +492,7 @@ fn switches() -> Vec<(&'static str, bool)> {
         ("JUNCTION_GROUND", mesh::junction_ground()),
         ("EDGE_BEVEL", mesh::edge_bevel_enabled()),
         ("STREET_DRESS", street_dress::street_dress()),
+        ("MATERIAL_INLETS", crate::inlets::material_inlets()),
         ("WALK_YIELD_STRICT", plan::walk_yield_strict()),
         ("ON(ground)", ground::street_ground_on()),
         ("ISLANDS", ground::street_islands()),
