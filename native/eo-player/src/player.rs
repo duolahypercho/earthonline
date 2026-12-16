@@ -704,6 +704,7 @@ impl Player {
                             _ => v.keyboard_pedals(world, input.keyboard_reverse),
                         };
                         v.pre_step_with_weather(world, input.steer, throttle, brake, input.handbrake, input.analog_steer, &wx);
+                        v.drive_instruments(world);
                     } else {
                         v.park_with_weather(world, &wx);
                     }
