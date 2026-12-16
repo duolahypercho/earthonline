@@ -31,11 +31,18 @@ fn slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject
     objects.push(GpuObject::new(ObjectKind::Terrain, min.to_array(), max.to_array(), first, 36, base));
 }
 
-/// The library as the play look cooks it for the cars (`--car-materials`: the roles).
-fn library() -> Library {
-    let paths = eo_data::DataPaths::discover().expect("repo data");
-    let opts = eo_agents::library::CookOptions { car_materials: true, ..Default::default() };
-    Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &eo_agents::library::PeopleSource::Off, opts).expect("agent library")
+/// The library as the play look cooks it for the cars (`--car-materials`: the roles),
+/// loaded once for both tests.
+fn library() -> &'static Library {
+    static LIB: std::sync::OnceLock<Library> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| {
+        let paths = eo_data::DataPaths::discover().expect("repo data");
+        let opts = eo_agents::library::CookOptions { car_materials: true, ..Default::default() };
+        let t0 = std::time::Instant::now();
+        let lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &eo_agents::library::PeopleSource::Off, opts).expect("agent library");
+        eprintln!("car split: library loaded in {:.1} s", t0.elapsed().as_secs_f64());
+        lib
+    })
 }
 
 fn f16(h: u16) -> f32 {
@@ -104,8 +111,8 @@ fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, frames: usize) -> Vec<u8>
 #[test]
 fn every_vehicle_role_resolves_to_a_list_that_draws_it() {
     let lib = library();
-    let k = eo_render::agents::person_mesh_split(&lib).unwrap_or(lib.meshes.len() as u32);
-    let (opaque, glass) = list_kinds(&lib, 0..k);
+    let k = eo_render::agents::person_mesh_split(lib).unwrap_or(lib.meshes.len() as u32);
+    let (opaque, glass) = list_kinds(lib, 0..k);
     assert!(opaque != Kinds::ALL && glass != Kinds::ALL, "every index and material in range");
     assert!(opaque.has(Kinds::OPAQUE) && !opaque.has(Kinds::BLEND), "the opaque list draws no blended material: {}", opaque.describe());
     assert!(!glass.has(Kinds::OPAQUE), "the glass list draws only blended materials: {}", glass.describe());
@@ -137,7 +144,7 @@ fn car_split_draws_the_same_pixels_as_one_module() {
     let opts = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
     let lib = library();
-    let bodies = vehicles(&lib, 6);
+    let bodies = vehicles(lib, 6);
     assert!(!bodies.is_empty(), "the library draws vehicles");
     let cam = Camera::new(Vec3::new(0.0, 1.6, 0.0), 0.0, -0.1, W as f32 / H as f32);
     let features = ShaderFeatures { car_materials: true, car_reflections: true, car_finish: true, car_lamps: true, car_wet: true, ..ShaderFeatures::ALL };
@@ -154,7 +161,7 @@ fn car_split_draws_the_same_pixels_as_one_module() {
             let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = ctx.device.push_error_scope(wgpu::ErrorFilter::Internal);
             let t0 = std::time::Instant::now();
-            r.attach_agents(&ctx, &lib).unwrap_or_else(|e| panic!("attach_agents (split {split}): {e:#}"));
+            r.attach_agents(&ctx, lib).unwrap_or_else(|e| panic!("attach_agents (split {split}): {e:#}"));
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             // a row of bodies across the view, each in its own place (no two overlap on screen)
             let agents: Vec<GpuAgent> = bodies
