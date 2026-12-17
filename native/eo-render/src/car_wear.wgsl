@@ -33,6 +33,12 @@ fn ag_wear_texel(i: u32) -> vec4<u32> {
     return textureLoad(ag_wear_table, at, 0);
 }
 
+// (the cars' G-buffer receiver, `fs_rtg`: car_wear.rs `receiver_entry`) `agent_fs`'s two acts.
+fn ag_wear_shade(in: AgOut, prim: u32, bary: vec3<f32>) -> vec4<f32> {
+    ag_wear_begin(in, prim, bary);
+    return ag_shade(in);
+}
+
 // The fragment entry's first act: the coordinate from the triangle's corners.
 fn ag_wear_begin(in: AgOut, prim: u32, bary: vec3<f32>) {
     ag_wear_layer = 0u;

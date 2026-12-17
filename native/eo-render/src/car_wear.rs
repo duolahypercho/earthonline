@@ -98,6 +98,17 @@ pub fn set_view(view: u32) {
     VIEW.store(view, Ordering::Relaxed);
 }
 
+/// The cars' G-buffer receiver's entry (rt_composite.rs `receiver_source`: `fs_rtg`'s input
+/// and its shading call): with the switch, the triangle and barycentrics in, and the masks
+/// found before `ag_shade` (car_wear.wgsl `ag_wear_shade`); as before without it.
+pub(crate) fn receiver_entry() -> (&'static str, &'static str) {
+    if active() {
+        ("AgOut, @builtin(primitive_index) wear_prim: u32, @builtin(barycentric) wear_bary: vec3<f32>", "ag_wear_shade(in, wear_prim, wear_bary)")
+    } else {
+        ("AgOut", "ag_shade(in)")
+    }
+}
+
 /// A whole agents' module with the switch: its `enable` first (no declaration may come
 /// before one). Unchanged without the masks' code in it.
 pub(crate) fn module(src: String) -> String {
