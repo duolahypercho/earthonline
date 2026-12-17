@@ -305,6 +305,127 @@ To confirm in approved photographs of older cars in California sun:
   naga's MSL is the same size with and without the split (naga folds no
   `false` branch); only Metal's compile removes the code.
 
+### 6.2 CM9: stickers and marks
+
+Built before the shader (branch `vehicles/car-materials-cm9`); no shader
+or game pixel changes yet.
+
+- **Facts, with sources.** California plates are 12 x 6 in with two
+  stickers on the rear plate, month upper left and year upper right; the
+  year colour rotates blue, yellow, red, green, orange (CHP HPM 82.5 ch. 2,
+  Feb 2023, sections 6 and 7; DMV VR manual 10.050). Measured on
+  Wikimedia Commons plate photographs: the year sticker 1.72 x 0.95 in,
+  centred at 0.878, 0.817 of the plate (u across as read, v up); the month
+  sticker 1.70 x 1.00 in at 0.111, 0.851; the year colours as
+  photographed (2018 orange through 2026 red), which confirm the rotation
+  from a blue 2024. SF residential permits went on the left rear bumper or
+  the lower left rear window (SFMTA) and became virtual on 2022-04-01, so
+  any still on a car is a relic at least that old. Clean-air decals came
+  in sets of four (rear quarters behind the wheel wells, front bumper
+  sides; 13 CCR 156.00) and ended on 2025-09-30 (CARB). Toll tags sit
+  above or right of the mirror (Bay Area FasTrak). SF taxis show their
+  number in 4 in numerals under the front door windows and on the trunk,
+  San Francisco Taxicab in 2 in letters on the rear quarters and trunk, and
+  their scheme's name on the doors (Transportation Code 1113(c), 2009
+  text). Carriers show USDOT and a number on both sides, legible at 50 ft
+  (49 CFR 390.21). Cut vinyl lasts 6 years on a vertical face, metallic
+  4, brilliant blue 3 (ORACAL 651 data sheet, 05/2026). Sources and
+  downloads: `~/Code/earth/car-materials-evidence/downloads/cm9-stickers/SOURCES.md`.
+- **Records.** `native/eo-agents/data/car-decals.json`, CM2's shape
+  (`eo_assets::material_record`, set `car-decals`, 13 records under
+  `car/decal/` and `car/livery/`, master `decal`): sizes, places, colours,
+  shares and ageing. 26 of 81 values are cited, measured or derived; the
+  other 55 are `estimate, measured in CM9`, owed street photographs (sizes
+  of the permit, tag, cling, clean-air decals; every share; the fade and
+  lift rates). Nothing in `car-finishes.json` changes (CM2 owns it).
+- **Art.** Original vector art per sticker at its real size
+  (`scripts/assets/car-decals/make_art.py` writes 47 SVGs from the records,
+  lettering in its own stroke font, `glyphs.py`): no state name, seal,
+  agency or company mark, no real plate, serial or permit number; invented
+  words; telephone numbers from 555-0100..0199. `build_atlas.py` draws
+  them with its own exact-coverage rasteriser into a 4096 x 4096 sRGB
+  albedo atlas (colours as photographed times the film record's albedo
+  scale; liveries white, tinted per car) and an aux atlas (R ink, G edge
+  band 0 to 3 mm, B fade class, A coverage), each cell on a 16-texel grid
+  with a 16-texel bled gutter (mip-safe to 16 x 16). No image generator
+  was used. The atlas is off-repo like CM8's masks: `external/car-decals/`
+  or `EO_CAR_DECALS_ROOT`, the store by SHA-256, `--push`/`--fetch`/`--check`,
+  pinned by `car-decals-atlas.json` with provenance.
+- **Age.** `decals::Ageing::wear(years, exposure, fast)`: chroma falls
+  exponentially to the record's share at the ink's life (vertical 6 years,
+  blue inks 3, a flat face half, inside the windscreen four times), and
+  the edge band lifts only past the life. It takes a plain number of years
+  today; CM3's car state (model year, months since registration) feeds it
+  later. A renewed year sticker goes over last year's (the record's
+  `stack_keep`, `stack_offset`).
+- **Places.** Plate stickers use the plate's own coordinates (vehicles.rs
+  gives every plate them under `--car-materials`). Everything else uses
+  per-body frames (`car-decal-frames.json`, `frames.py`): origin on the
+  surface, across, up and outward normal in body space, for the rear plate,
+  rear window lower left, windscreen top and driver's top corner, bumpers,
+  rear quarters, doors, trunk and van sides, on all 31 fleet-v3 and fleet-v4
+  bodies. `rear_window_left` is missing on 8 bodies whose rear pane a level
+  ray does not meet (coupes, vans, box truck, patrol sedan): the permit
+  goes to the bumper there. A few bumper frames land on lamps or chrome;
+  `decals::PLACES` names the surface each sticker needs and skips the rest.
+
+Shader work list, after CM2's records land (behind `--car-decals`, off
+until the owner keeps it; off is pixel-equal):
+
+1. Declare the records' constants in `agents_draw.wgsl` from
+   `car-decals.json` (`AG_CAR_DECAL_ROUGH`, `_LIFE`, `_LIFE_BLUE`,
+   `_CHROMA_AT_LIFE`, `_LIFT_RATE`, `_FLAT_LIFE`, `_GLASS_LIFE`,
+   `_YEAR_RECT`, `_MONTH_RECT`) the way CM2 generates its own.
+2. Bind the two atlas textures (mipmapped, sRGB and linear) with the cell
+   table (one `vec4` rectangle per cell, under 64 cells) in the agents' bind
+   group, beside CM8's masks; a body draws no sticker when
+   `decals::atlas_state` says not fetched.
+3. Per car: from its seed and the records' shares, pick its stickers
+   (year and month from CM3's months since registration, age from its model
+   year), at most 6 frames, packed into the model's spare words.
+4. Plate: replace `ag_car_plate`'s hash-coloured year box
+   (`agents_draw.wgsl:2307`, u 0.8..0.93, v 0.74..0.92) with the atlas cells
+   at `AG_CAR_DECAL_YEAR_RECT` and `_MONTH_RECT`, last year's beneath.
+5. Panels and glass: object-space projection. For a fragment of the frame's
+   surface within the frame's box (half width, half height, 3 cm deep),
+   uv = (d . across / w + 0.5, d . up / h + 0.5) from the body-space
+   position, faded out where the surface normal turns more than 60 degrees
+   from the frame's, so the card follows the panel's curve and stops at its
+   edges. Needs a body-space position varying if the vertex stage does not
+   pass one.
+6. Blend onto the surface before lighting: base colour by the albedo's
+   coverage, roughness to `AG_CAR_DECAL_ROUGH`, the clear coat off under
+   film; on glass the film is opaque where covered. No discard and no cut-out,
+   so the depth pass and `ag_holes` stay as they are; a sticker that ever
+   needs a hole adds it to `ag_holes` too. Cabin-side art (toll tag,
+   reminder) is read mirrored through the glass, under its tint.
+7. Age: chroma toward the luminance by `Wear.chroma`; past the life, the
+   aux edge band below `Wear.lift` turns rough and pale (a lifting edge).
+8. Distance: plate and glass stickers stop past the 60 m tier (a 44 mm
+   sticker is under a pixel there at 1080p), liveries at 160 m.
+9. Proof: matched play-look captures with and without `--car-decals` at 1,
+   5 and 15 m beside the real photographs, and the cost within CM3 to CM9's
+   0.3 ms line.
+
+Blender preview (offline, `scripts/assets/car-decals/preview_blender.py`,
+Blender 4.5.3, Cycles, sedan, compact SUV and delivery van at 1, 5 and
+15 m in sun, beside Commons photographs; renders in
+`~/Code/earth/car-materials-evidence/cm9/preview/`). What is wrong:
+the plate in the GLB is blank, so the stickers sit on an empty plate (the
+game draws the plate's characters); the first render's month letters were
+thinner, smaller and paler than the 2025 Commons NOV sticker's, so they now
+follow its measure (cap 0.59 of the sticker's height, stems 0.24 of the
+cap, ink `#4070B2` from a stem's core) and the year digits are heavier; the
+year sticker still shows two digits where the real one has four and a
+serial (no real serials, by decision 5), and the stacked older sticker
+shows at its edge as in that photograph; the plate
+frame band's lower words sit partly under the sedan's modelled frame lip;
+the clean-air decal and bumper sticker frames are estimates, and the bumper
+sticker sits tilted where the compact SUV's bumper curves; nothing is dirty or worn
+at 0.1 years, and lift is not shown; at 15 m only the van's lettering
+reads, as in the photographs. Sizes and places on the plate match the
+photographs.
+
 ## 7. The steps
 
 Sizes follow AGENTS.md "Proof sizes". Almost every step changes the shared
@@ -323,7 +444,7 @@ restores the previous output.
 | **CM6** Lamps (VH13) | Photometry from FMVSS 108; tail and indicator colours inside J578; yellowed covers with age; `--car-lamps` and `--car-wet` on in play | `--car-lamp-master` | Large | CM1, LI7 | Lamps light the road at night; no body glow; colours inside J578 |
 | **CM7** Wheels | Tread normal map; rotor and caliper records; tyre bloom | `--car-wheel-master` | Large | CM2 | Wheels match photographs at 5 m |
 | **CM8** Fleet maps | Baked 4K ambient occlusion, cavity and wear masks per fleet body; re-export through the builders; the registration check requires them | None: assets | Assets, then large when the shader reads them | CM2 | Every fleet body passes the check with maps; dirt follows panel shape in captures |
-| **CM9** Stickers and marks | Parking permit and registration stickers, fleet liveries, projected on the panel's curve; generic marks only | `--car-decals` | Medium | CM2 | Stickers sit on the glass and panels at the right size |
+| **CM9** Stickers and marks | Parking permit and registration stickers, fleet liveries, projected on the panel's curve; generic marks only. Records, art, atlas and per-body frames built; the shader half follows CM2 ([6.2](#62-cm9-stickers-and-marks)) | `--car-decals` | Medium | CM2 | Stickers sit on the glass and panels at the right size |
 | **CM11** Crash marks (section 11) | A per-car damage record written by the contact step; scuffs and paint transfer, dents, broken lamps and glass drawn from it; collision shapes unchanged | `--car-damage` | Large | CM3, CM5, CM6; decision 9 | The crash fixture of section 11.4 matches photographs of real damage at each speed |
 | **CM10** Defaults | The gate's review; the kept steps on in the play look | Each step's switch | Large | The gate | The owner keeps each one after playing it |
 
@@ -660,6 +781,10 @@ and stays out of this plan (decision 9).
 | CM8 cost | 291.1 MB in the store (PNG 267.3, coordinates 23.7), nothing in Git; GLBs unchanged |
 | CM8 proof | Matched play-look `--shots` of the parking cards, base vs branch: owed (launches on hold) |
 | CM8 next | The shader half: read the masks in the car shader behind a switch. LOD1 and LOD2 have no masks yet; the far levels need their own coordinates or a projection |
+| CM9 built (before the shader) | Branch `vehicles/car-materials-cm9` (from `19eb06dfd`, CM2's record shape `c1bbd219f` cherry-picked): the sticker records `native/eo-agents/data/car-decals.json` in CM2's shape; 47 original SVG stickers and the 4096 x 4096 albedo and aux atlases drawn from them (`scripts/assets/car-decals/`), off-repo in `external/car-decals/` and the store, pinned with provenance; per-body frames for 31 fleet bodies; `eo_agents::automotive::decals` (records, rotation, ageing, atlas pin and registration check, frames); `eo_data::external::CAR_DECALS`. Section 6.2 has the design and the shader work list. No shader, switch or game pixel changes |
+| CM9 cost | 1.52 MB in the store (albedo 678,915 B, aux 838,498 B; the first build's two blobs, 1.50 MB, are left unreferenced in the local store); in Git about 155 KB of SVG, 81 KB of frames, 22 KB of records and 12 KB of pin; GLBs unchanged |
+| CM9 proof | `cargo test --release -p eo-agents --test integration car_decals` (8 tests: the records through `RecordSet::parse`; plate rectangles from the measured centres and sizes; the year rotation against the photographs; ageing; the pin's grid, gutters and sizes; the atlas drawn from today's records, art and scripts; registration refusing a changed or half atlas; every frame within 4 mm of its surface on the very GLB in the checkout). The push and fetch round trip through the local store. The Blender preview (section 6.2) with what is wrong |
+| CM9 open | 55 values are CM9 estimates owed street photographs (permit, tag, cling and clean-air sizes; every share; fade and lift rates). Owner: may a drawn taxi or USDOT number be any invented digits, given one could match a real vehicle's; may the taxi's "San Francisco Taxicab" words be drawn as the code requires them. CM2: `car/look/plate`'s three colours say "estimate, measured in CM9"; CM9 measured the stickers, not the plate's sheeting, so they stay for CM2 or a later pass. `rear_window_left` is missing on 8 bodies. The shader half (section 6.2 list) waits for CM2 |
 | Next | CM1's owed proofs through the shared engine (`earth_ab.py`); the owner's call on the mixed module's one-step difference (section 10); CM2 on the list constants; owner decisions 2, 3, 5 and 8 (downloads and data) |
 
 ## References
