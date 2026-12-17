@@ -482,3 +482,28 @@ fn car_damage_a_wall_hit_writes_one_entry_and_dents_as_the_barrier_anchor() {
     assert!(depths[0] > 0.075 && depths[0] < 0.125, "the wall: about the 0.1 m anchor: {}", depths[0]);
     assert!(depths[1] > depths[0], "a narrow pole dents deeper than a wall: {depths:?}");
 }
+
+#[test]
+fn car_damage_a_taken_over_car_keeps_its_record() {
+    // Dent the parked car, then take it over (`TrafficBodies::handoff`, as eo-app's takeover
+    // does): its record, dents and all, is the player's new car's.
+    let mut s = scene(Place::Front, DamageMode::Record, false);
+    s.strike(30.0, 240);
+    let before = s.world.damage.book.get(PARKED).cloned().expect("the parked car's record");
+    assert!(!before.dents.is_empty() && !before.hits.is_empty());
+    let (datum, yaw) = s.world.contact_traffic.cars().find(|&(k, _, _)| k == PARKED).map(|(_, car, _)| (car.datum(&s.world), car.yaw(&s.world))).unwrap();
+    let player = &mut s.player;
+    let taken = s.scripted.handoff(&mut s.world, PARKED, |cw| Some(player.spawn_vehicle(cw, datum.x, datum.z, yaw)));
+    assert!(taken);
+    let key = PLAYER_KEY | 1;
+    let book = &s.world.damage.book;
+    assert!(book.get(PARKED).is_none(), "nothing left under the traffic id");
+    assert_eq!(book.get(key), Some(&before), "the player's car 1 holds the record");
+    assert_eq!(s.world.damage.adopted.get(&key), Some(&SEDAN), "and keeps its traffic class's crush");
+    // The record stays with the car as the player's world steps on.
+    for _ in 0..30 {
+        s.player.fixed_step(&mut s.world, &StepInput::default());
+    }
+    assert_eq!(s.world.damage.book.get(key), Some(&before));
+    println!("taken over: {} entr(ies), {} dent(s) now under {key:#x}", before.hits.len(), before.dents.len());
+}

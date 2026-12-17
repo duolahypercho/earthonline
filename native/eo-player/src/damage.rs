@@ -389,13 +389,34 @@ impl DamageBook {
         self.evict(key);
     }
 
-    /// The record of `from` is now `to`'s (a traffic car the player takes over).
+    /// The record of `from` is now `to`'s (a traffic car the player takes over): its entries,
+    /// its dents, the dents still gathering and its open windows of contact.
     pub fn rekey(&mut self, from: u64, to: u64) {
+        if from == to || from == WORLD_KEY || to == WORLD_KEY {
+            return;
+        }
         if let Some(r) = self.cars.remove(&from) {
             self.cars.insert(to, r);
+            self.evict(to);
         }
         if let Some(m) = self.marks.remove(&from) {
             self.marks.insert(to, m);
+        }
+        let moved: Vec<(u64, u64)> = self.open.keys().copied().filter(|&(a, b)| a == from || b == from).collect();
+        for pair in moved {
+            let mut e = self.open.remove(&pair).unwrap();
+            for car in &mut e.cars {
+                if car.key == from {
+                    car.key = to;
+                }
+            }
+            let [a, b] = e.cars;
+            if a.key > b.key {
+                e.cars = [b, a];
+                e.weighted_point.swap(0, 1);
+                e.weighted_inward.swap(0, 1);
+            }
+            self.open.insert((e.cars[0].key, e.cars[1].key), e);
         }
     }
 
@@ -607,6 +628,8 @@ pub struct CarDamage {
     pub book: DamageBook,
     /// The crush stiffness of a body (`crush_for`; tests give their own).
     pub crush_of: fn(TrafficModel) -> Option<Crush>,
+    /// The traffic model of each of the player's cars that was a traffic car (`adopt`), by key.
+    adopted: BTreeMap<u64, TrafficModel>,
 }
 
 impl Default for CarDamage {
@@ -619,6 +642,7 @@ impl Default for CarDamage {
             steps: Vec::new(),
             book: DamageBook::default(),
             crush_of: crush_for,
+            adopted: BTreeMap::new(),
         }
     }
 }
@@ -659,8 +683,22 @@ impl CarDamage {
             return;
         }
         for (k, car) in cars.iter().enumerate() {
-            self.name(physics, PLAYER_KEY | k as u64, car, TrafficModel::Road(car.spec.config.model));
+            let key = PLAYER_KEY | k as u64;
+            let model = self.adopted.get(&key).copied().unwrap_or(TrafficModel::Road(car.spec.config.model));
+            self.name(physics, key, car, model);
         }
+    }
+
+    /// The player took over traffic car `id` (`TrafficBodies::handoff`) as its car `index`: the
+    /// car's record moves with it, and the car keeps its traffic class's crush (`model`, when
+    /// it was a contact-traffic body). Kept on or off, so a record made before stays the car's.
+    pub fn adopt(&mut self, id: u64, index: usize, model: Option<TrafficModel>) {
+        let key = PLAYER_KEY | index as u64;
+        self.book.rekey(id, key);
+        match model {
+            Some(m) => self.adopted.insert(key, m),
+            None => self.adopted.remove(&key),
+        };
     }
 
     /// Take each named car's state before the step.
