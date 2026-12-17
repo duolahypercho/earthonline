@@ -1,0 +1,168 @@
+{
+ "schemaVersion": 1,
+ "asset": "vehicle-wear-textures",
+ "name": "The cars' tileable imperfection textures (CM3): dust, road specks, run-off streaks, water spots, fingerprints, stone chips, swirls",
+ "licence": "CC0 1.0 for the five scanned masks (ambientCG, by Lennart Demes; https://docs.ambientcg.com/license/); the chips and swirls are generated here (original work of the Earth Online contributors)",
+ "thirdPartyContent": true,
+ "sources": {
+  "dust": {
+   "asset": "SurfaceImperfections015",
+   "url": "https://ambientcg.com/view?id=SurfaceImperfections015",
+   "file": "SurfaceImperfections015_4K-PNG_Opacity.png",
+   "sha256": "baf4171650753b4319a57030ea669d2a1571ef690ebf27fb06a0bd211084e6f8",
+   "licence": "CC0 1.0",
+   "author": "Lennart Demes (ambientCG)",
+   "cover_max": 0.9909,
+   "seam": {
+    "rows": 1.131,
+    "cols": 1.182
+   }
+  },
+  "specks": {
+   "asset": "SurfaceImperfections019",
+   "url": "https://ambientcg.com/view?id=SurfaceImperfections019",
+   "file": "SurfaceImperfections019_4K-PNG_Opacity.png",
+   "sha256": "8e6f044265f678884f22d0b108737eeb062dc9564c539661647333b0c1430545",
+   "licence": "CC0 1.0",
+   "author": "Lennart Demes (ambientCG)",
+   "cover_max": 1.0,
+   "seam": {
+    "rows": 1.112,
+    "cols": 0.983
+   }
+  },
+  "streaks": {
+   "asset": "SurfaceImperfections003",
+   "url": "https://ambientcg.com/view?id=SurfaceImperfections003",
+   "file": "SurfaceImperfections003_4K-PNG_Opacity.png",
+   "sha256": "da355e78d9d7239f757c841270e64d1de4429e5d8609d4297cd8a6ffe2ffc309",
+   "licence": "CC0 1.0",
+   "author": "Lennart Demes (ambientCG)",
+   "cover_max": 1.0,
+   "seam": {
+    "rows": 0.858,
+    "cols": 1.334
+   }
+  },
+  "spots": {
+   "asset": "SurfaceImperfections001",
+   "url": "https://ambientcg.com/view?id=SurfaceImperfections001",
+   "file": "SurfaceImperfections001_4K-PNG_Opacity.png",
+   "sha256": "e16df059c56ab1497e9a1deb91f450b75a3bfcb86c2f34b33f33aaa67fdc2f45",
+   "licence": "CC0 1.0",
+   "author": "Lennart Demes (ambientCG)",
+   "cover_max": 0.947,
+   "seam": {
+    "rows": 1.036,
+    "cols": 0.937
+   },
+   "blob_diameter_px": 108.9
+  },
+  "prints": {
+   "asset": "Fingerprints002",
+   "url": "https://ambientcg.com/view?id=Fingerprints002",
+   "file": "Fingerprints002_4K-PNG_Opacity.png",
+   "sha256": "d7f618904059a704b9282cbaeb2444f19222a35bfdcff642bfa20b45d66508d5",
+   "licence": "CC0 1.0",
+   "author": "Lennart Demes (ambientCG)",
+   "cover_max": 0.9657,
+   "seam": {
+    "rows": 1.07,
+    "cols": 1.076
+   },
+   "ridge_period_px": 7.72
+  }
+ },
+ "location": "not in the repository: external/vehicle-masks/wear/ (or EO_VEHICLE_MASKS_ROOT), from the asset store by SHA-256 (--fetch)",
+ "generator": "scripts/assets/enhance-vehicles/build_wear.py",
+ "generatorSha256": "5601a20b47aa2dc156bc92e92b7965c3e773395664b9b12b7d7511f038c324ed",
+ "recipeSha256": {
+  "scripts/assets/enhance-vehicles/make_wear_textures.py": "b45396385cfc121ad7f48797aa402b666fde7bec51a198bead30ce8ce6b5495c"
+ },
+ "python": "3.11.11",
+ "numpy": "1.26.4",
+ "openimageio": "3.0.6.1",
+ "seed": 20261216,
+ "generated": {
+  "chips": {
+   "tile_m": 1.0,
+   "count": 4000,
+   "diameter_mm": [
+    0.25,
+    3.0
+   ],
+   "cover_at_rank_1": 0.00571
+  },
+  "swirls": {
+   "tile_m": 1.0,
+   "count": 9000,
+   "radius_m": [
+    0.04,
+    0.6
+   ],
+   "straight_share": 0.3,
+   "length_m": [
+    0.015,
+    0.12
+   ],
+   "cover_at_rank_1": 0.15251
+  },
+  "wear-scan.png": {
+   "sha256": "56b224ac2023af87a31b4c3c5046d60225a6cd30937d2df6d038086c5d793965",
+   "bytes": 57288117,
+   "seam": {
+    "R": {
+     "rows": 1.183,
+     "cols": 1.21
+    },
+    "G": {
+     "rows": 1.147,
+     "cols": 0.965
+    },
+    "B": {
+     "rows": 0.954,
+     "cols": 1.234
+    },
+    "A": {
+     "rows": 0.882,
+     "cols": 1.003
+    }
+   }
+  },
+  "wear-marks.png": {
+   "sha256": "23a592f30aa34f81686d80eae1349cade1efa58e5037a419c1fa058b27ab6ec0",
+   "bytes": 21279800,
+   "seam": {
+    "R": {
+     "rows": 1.112,
+     "cols": 1.043
+    },
+    "G": {
+     "rows": 1.377,
+     "cols": 0.736
+    },
+    "B": {
+     "rows": 0.675,
+     "cols": 1.054
+    },
+    "A": {
+     "rows": 0.908,
+     "cols": 1.047
+    }
+   }
+  }
+ },
+ "consumer": "native/eo-agents/data/vehicle-wear-textures.json (eo-agents automotive/wear.rs, registration); no shader reads the textures yet",
+ "outputs": {
+  "scan": {
+   "path": "wear/wear-scan.png",
+   "sha256": "56b224ac2023af87a31b4c3c5046d60225a6cd30937d2df6d038086c5d793965",
+   "bytes": 57288117
+  },
+  "marks": {
+   "path": "wear/wear-marks.png",
+   "sha256": "23a592f30aa34f81686d80eae1349cade1efa58e5037a419c1fa058b27ab6ec0",
+   "bytes": 21279800
+  }
+ }
+}
