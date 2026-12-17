@@ -81,7 +81,7 @@ pub const CHASSIS_RESTITUTION: f64 = 0.05;
 /// Entries per car before hits merge. Estimate, measured in CM11.
 pub const MAX_HITS_PER_CAR: usize = 8;
 /// Dents per car before dents merge. Estimate, measured in CM11 (8 hits and 6 dents fit one
-/// reliable network message, `eo_net::proto::car_damage`).
+/// reliable network message, `eo_net::car_damage`).
 pub const MAX_DENTS_PER_CAR: usize = 6;
 /// A hit this close to an earlier one, m, merges into it. Estimate, measured in CM11.
 pub const MERGE_RADIUS_M: f64 = 0.3;
@@ -245,6 +245,7 @@ impl DamageRecord {
         // Never shallower than either: a merged dent is still as deep as its deepest hit.
         d.depth_m = crush.depth_m(e, d.width_m).max(d.depth_m).max(dent.depth_m);
         d.radius_m = crush.radius_m(d.width_m).max(d.radius_m).max(dent.radius_m);
+        d.zone_m = d.zone_m.max(dent.zone_m);
     }
 }
 
